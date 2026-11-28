@@ -1,4 +1,4 @@
-# RL: no-rescale policy target, one generation from kC on banked pool_C (pre-registration; launch-ready, not launched)
+# RL: no-rescale policy target, one generation from kC on banked pool_C (launched 11-28; held at same_RO on a path field, Amendment 1 fixes the check)
 
 Bank: `~/chess-artifacts/operations/rl-policy-norescale/` (new). Read only: phase B's `pool_C`, the value follow-up
 bank (`common23/`, `seat_state_v.py`, Step 2's arm O and its banked games), `kC_baked.pt`. Pin `d08b03adb`, the
@@ -249,9 +249,9 @@ Codex's 2.7 h estimate omitted the O replay at the new seed and the full look si
 
 ### Harness (fake HOME, no torch, no GPU)
 
-**Files:** `~/chess-artifacts/operations/rl-policy-norescale/test/harness_rn.sh` [`a6b40c9c`] with `.../fake_rn.py` [`90d329e4`]. **16 of 16 pass** on the default
+**Files** (as registered; kept in `test/pre_amend1/`, Amendment 1 extends both): `~/chess-artifacts/operations/rl-policy-norescale/test/pre_amend1/harness_rn.sh` [`a6b40c9c`] with `.../fake_rn.py` [`90d329e4`]. **16 of 16 pass** on the default
 pass (`.../harness_rn.out` [`ba52cf6a`]). A second run with a smaller fake edge took the extension path and also
-passed 16 of 16 (`.../harness_rn.extend.out` [`012dff25`]).
+passed 16 of 16 (`~/chess-artifacts/operations/rl-policy-norescale/test/harness_rn.extend.out` [`012dff25`]).
 
 **Setup:**
 - a tiny zarr pool_C;
@@ -285,3 +285,66 @@ passed 16 of 16 (`.../harness_rn.extend.out` [`012dff25`]).
   `precheck_source` / `settings_diff`. If it does not, `smoke_RO` or `train_RO` fails before any arena.
 - **The 25 % moved-row floor is not measured on pool_C.** If no-rescale moved fewer rows, the launcher HOLDs for the
   owner rather than training.
+
+## Amendment 1: same_RO compared a path field (2026-11-28)
+
+**What happened.** The run (launcher `7b7fa4ea…`) held at `same_RO` after training finished: `HOLD_TRAIN_CHECK` at
+15:09:40 EST, launcher exit 1. Every earlier gate passed, as banked in `run/`:
+- `rt_check`: `changed_frac` 0.758.
+- `rt_fidelity`: (a) 4,497 of 4,500 rows, (b) 4,500 of 4,500.
+- `train_RO`: check ok, 5,174 updates. `opt_RO`: ok.
+- `same_RO`'s other checks were all true:
+  - the run read the retarget;
+  - `target_q_rescale` is false for RO and true for O, the only collect-setting difference;
+  - seeds are equal;
+  - `presented.npz` is equal to O's;
+  - kC's `heldout_before` has `value_nll` and `policy_entropy` equal to O's, and `policy_ce` 0.85248 vs O's 0.86702.
+
+**The failing check was `train_settings_equal_O`,** with `settings_diff` = [`optimizer_hparams_resolved`].
+- Inside that field, `checkpoint_values`, `explicit` and `filled` are identical.
+- Only `source` differs. It is each arm's own run-directory path: `…/rl-policy-norescale/run/arm_RO/gen_0000/model.pt`
+  vs `…/rl-value-followup/step2/arm_O/gen_0000/model.pt`.
+- The two files are byte-identical. Both are kC: sha256
+  `c48a7b2c1cc734a75b9673e2bfbe20233bc5cfb9fe7c622a1290259a5b2b6cc5`, equal to `kC_baked.pt`.
+- So the defect is in the check (a path inside a settings field), not in the recipe. The harness's fake trainer had
+  copied one template's settings into both arms, so it never produced differing paths.
+
+**The change** (`launch_rn.sh` only; `SHA256SUMS` and every file it lists are unchanged):
+- `same_RO` compares the trainer settings with `optimizer_hparams_resolved.source` excluded.
+- It adds `gen0_models_byte_identical`: the sha256 of RO's and O's `gen_0000/model.pt`.
+- `same_RO.json` records the excluded key, both source paths and both hashes.
+- **The new check passes on the real run's files.** I ran it to a scratch file with numpy only, leaving `run/`
+  untouched. All nine checks are true, `settings_diff` is [], and both gen_0000 hashes are `c48a7b2c…`.
+- Because `inputs.txt` records the launcher sha256, the new launcher accepts the pre-amendment line (`PRIOR_INPUTS_A1`,
+  exactly) **once**: it moves that line to `inputs.pre_amend1.txt` and records the new one. Any other difference still
+  refuses (84). This is the same pattern as the value follow-up's Amendment 1.
+
+| File | sha256 |
+|---|---|
+| `launch_rn.sh` (amended) | `4375dde3b96f595719507817ccc71ae58497db87276fc052d4cbc913e081b526` |
+| `test/pre_amend1/launch_rn.sh` (as launched) | `7b7fa4eac357f24780216c94e1577302f3ada7951b9afbf1e14f3bc7cf7f4a51` |
+| `SHA256SUMS` (unchanged) | `6ffba68ac97d4d4fecf4e0a22c7fe7f37a5d96d70258de4c65cce6394ef9d4f8` |
+
+**Harness.** `~/chess-artifacts/operations/rl-policy-norescale/test/harness_rn.sh` [`b07fbcdb`] with `.../fake_rn.py`
+[`c55ef7b2`]: **18 of 18 pass** (`.../harness_rn.out` [`5d36e4a2`]).
+- The fake trainer now writes each arm's own `gen_0000/model.pt` path into `optimizer_hparams_resolved.source`, as the
+  real trainer does, with byte-identical gen_0000 files.
+- Two checks were added:
+  - a recorded `inputs.txt` that is not exactly `PRIOR_INPUTS_A1` is refused (84) and not migrated;
+  - with the prior line, the inputs migrate once, and `same_RO` passes with differing source paths and identical
+    gen_0000 hashes.
+- The registered harness files are kept byte for byte in `test/pre_amend1/`.
+
+**Resume.** Completed steps keep their outputs.
+- `retarget`, `rtcheck`, `rtfid`, `smoke_RO`, `train_RO` and `opt_RO` have exits that read 0, so they are skipped.
+  Step markers do not depend on the launcher sha256.
+- `same_RO` (exit 1) reruns on the CPU, then the run continues at `fits`.
+- The held files are moved, never deleted (the recovery plan):
+```bash
+N=~/chess-artifacts/operations/rl-policy-norescale
+sha256sum $N/launch_rn.sh                     # 4375dde3b96f595719507817ccc71ae58497db87276fc052d4cbc913e081b526
+U=$(date -u +%Y%m%dT%H%M%SZ); mkdir $N/run/held_$U && mv $N/run/HOLD_TRAIN_CHECK $N/run/same_RO.json $N/run/held_$U/
+setsid nohup bash $N/launch_rn.sh >> $N/run/rn.log 2>&1 < /dev/null &
+```
+`RN_GO` and the `rn1` release line are already in place. The guard re-checks that the GPU is idle at launch and again
+before `fits`.
