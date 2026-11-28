@@ -1,4 +1,4 @@
-# RL: start from before the SL learning-rate drop (Stage 0: P = M; Stage 1 read: gate failed, hypothesis not supported at one banked generation; Stage 2 not launched)
+# RL: start from before the SL learning-rate drop (Stage 0: P = M; Stage 1 read: gate failed, `own` unread; E2 half and Stage 2 not launched)
 
 Date: 2026-11-27. Status: registered (revision 2, after the non-author review of #1555), plus **Amendment 1
 (Stage 1 on banked rows)** and **Amendment 2 (Stage 1 scores max-plies games as draws, the value follow-up's
@@ -9,10 +9,9 @@ rule)**.
   - rate_P = C − D = −4.56 [−17.11, +7.99] at 64 sims, so the gate failed. The registered reading is "at one generation
     the higher rate does not beat the floor from P".
   - The E2 half was not run, as registered. `own` is unread.
-  - **The pre-cooldown-start hypothesis is not supported at one generation on banked rows.** The Stage 2 chain from P is
-    not launched. See "Stage 1 verdict".
-- **Stage 0 (as registered; done)** launches when this record is merged, the coordinator writes `stage0/STAGE0_GO`, and a `pc0` release line
-  is written in a gap when no value follow-up launcher is live. "Bank and launchers" says how the guard prevents
+  - **Stage 1 read: gate failed (rate_P −4.56 [−17.11, +7.99], not resolved); by the registered rule the higher rate did not beat the floor from P at one banked generation; `own` unread; E2 half and Stage 2 not launched.** See "Stage 1 verdict".
+- **Stage 0 (as registered; ran 2026-11-28)** launched after this record was merged, the coordinator wrote
+  `stage0/STAGE0_GO`, and a `pc0` release line was written in a gap when no value follow-up launcher was live. "Bank and launchers" says how the guard prevents
   overlap and how to avoid blocking Step 3. Amendment 1 does not change Stage 0, its launcher or its pins.
 - **Stage 1 (Amendment 1)** trains all four arms on the banked rows of deep/fast phase B's `pool_C`, with no
   collection. It launches with `stage1/launch_stage1_banked.sh` after `stage0/STAGE0_DONE`,
@@ -366,16 +365,16 @@ candidate. Seed 2026112811, `--search-shape training`, T 0.1, max plies 600 unde
 - **Each arm's G is labelled "gain over its parent".** Both baked arms beat M at 64 sims.
 - **The 1-sim column is the value-veto instrument, not a measure of policy quality.** See the Stage 0 verdict above and
   the [value follow-up Step 2 record](2026-11-27-rl-value-followup-after-deep-fast.md#scoping-after-step-2-cpu-only-no-rule).
-  Its C − D does not bear on the rate question.
+  It is reported only and decides nothing (registered); at 1 sim the score largely measures the value veto.
 
 **Indirect comparison with the SL base. This was NOT measured head-to-head; it adds two different matches.**
 - M reads −44.6 [−60.2, −28.9] against the SL base (Stage 0: 1,200 games, seed 2026112801, `eval.pgn`).
 - D reads +23.34 over M here (3,200 games, seed 2026112811). By addition, the floor arm D sits at **roughly −21 against
   the SL base**, and C at roughly −26.
-- If the two matches' errors were independent, the half-width would be about ±18. The two matches share no games, use
-  different seeds, and compose non-transitively at best.
-- So, read indirectly, **one banked generation from the pre-cooldown checkpoint did not reach the SL base, let alone
-  kC** (+8.52 [+4.00, +13.05] against the SL base, evidence log).
+- If the two matches' errors were independent, the half-width would be about ±18. The two matches share no games and
+  use different seeds. Adding Elo from two separate matches assumes transitivity, which is not guaranteed.
+- **Read indirectly** (≈ −21 ± 18 by addition, assuming independent errors and transitivity), D sits below the SL base
+  and below kC's +8.52 [+4.00, +13.05] (evidence log).
 - A head-to-head D vs SL base match was not played and is not registered.
 
 **Confounds, stated plainly.**
@@ -389,9 +388,10 @@ candidate. Seed 2026112811, `--search-shape training`, T 0.1, max plies 600 unde
 - **Recalibration** was fitted per arm against M.
 - **One training seed and one match seed.**
 
-**Verdict.** The pre-cooldown-start hypothesis ("continue from before the lr drop at the higher rate") is **not
-supported at one generation on banked rows.**
-- The higher rate did not beat the floor from P, and the floor arm, read indirectly, stays below the SL base.
+**Verdict.** By the registered rule, the gate failed and Stage 1 stops. The registered reading is "at one generation
+the higher rate does not beat the floor from P"; rate_P itself is not resolved, −4.56 [−17.11, +7.99]. H itself
+(`own`) is unread, and the failed gate does not refute "dip, then gain".
+- Read indirectly, as stated above, the floor arm sits below the SL base.
 - **Not launched:** the E2 half (A, B) and the Stage 2 rate chain from P. **Unread:** `own`, G(P, own rate) −
   G(E2, floor).
 - This is a one-generation, off-policy reading. It does not test "dip, then gain" over several on-policy generations,
