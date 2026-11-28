@@ -747,7 +747,8 @@ Stop as before: `kill -TERM $(cat $V/step2/step2.pid)`. Step 3's launch command 
 
 **`step2/test/harness_step23.sh` [`661909ea`] with `step2/test/fake23.py` [`b89a49f4`]: 36 of 36 pass**
 (`step2/test/harness_step23.out` [`eddcd23c`]; the pre-amendment 25-of-25 output [`67ad9ea8`] moved to
-`step2/test/pre_amend1/harness_step23.out`).
+`step2/test/pre_amend1/harness_step23.out`). These two files overwrote the pre-amendment harness and fake; the earlier
+versions cited above (harness 2695d3e0, fake aacf683b) were not preserved, so those two stamps no longer verify.
 - The fake bank is first built from `pre_amend1/`, and Step 2 runs with one fake unresolved game in `hC64_2_B`. The
   fake arena follows the real abort semantics: earlier games are written, the game goes to the sidecar, there is no
   results row, and the exit is 1. That reproduces the real state: launcher 1, `c64_2` 1, seat A 0, seat B 1, sidecar
