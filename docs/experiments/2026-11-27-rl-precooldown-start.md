@@ -1,12 +1,16 @@
-# RL: start from before the SL learning-rate drop (Stage 0 read: P = M; Stage 1 launch-ready, not launched; Stage 2 design only)
+# RL: start from before the SL learning-rate drop (Stage 0: P = M; Stage 1 read: gate failed, hypothesis not supported at one banked generation; Stage 2 not launched)
 
 Date: 2026-11-27. Status: registered (revision 2, after the non-author review of #1555), plus **Amendment 1
 (Stage 1 on banked rows)** and **Amendment 2 (Stage 1 scores max-plies games as draws, the value follow-up's
 rule)**.
 - **Stage 0: DONE and read (2026-11-28): P = M** (step 475,738), 64-sim −44.6 [−60.2, −28.9] vs the SL base; E1
   −155.2 [−169.0, −141.4]. See "Stage 0 verdict".
-- **Stage 1 (banked): launch-ready at launcher `9191300c…25a8`, NOT launched.** Per the guard it follows value
-  follow-up Step 2 (relaunched 2026-11-28 00:55 EST).
+- **Stage 1 (banked): DONE and read (2026-11-28), branch `p_half_stop`.**
+  - rate_P = C − D = −4.56 [−17.11, +7.99] at 64 sims, so the gate failed. The registered reading is "at one generation
+    the higher rate does not beat the floor from P".
+  - The E2 half was not run, as registered. `own` is unread.
+  - **The pre-cooldown-start hypothesis is not supported at one generation on banked rows.** The Stage 2 chain from P is
+    not launched. See "Stage 1 verdict".
 - **Stage 0 (as registered; done)** launches when this record is merged, the coordinator writes `stage0/STAGE0_GO`, and a `pc0` release line
   is written in a gap when no value follow-up launcher is live. "Bank and launchers" says how the guard prevents
   overlap and how to avoid blocking Step 3. Amendment 1 does not change Stage 0, its launcher or its pins.
@@ -294,6 +298,115 @@ pick is unchanged.
 **Next.** Stage 1 (banked, Amendments 1–2) is launch-ready at launcher `9191300c…25a8` and **not launched**. Per the
 guard, it follows value follow-up Step 2, which was relaunched at 00:55 EST: its `pc1` line is written only once no
 value follow-up launcher holds the GPU.
+
+## Stage 1 verdict (read 2026-11-28)
+
+**Run.** Times are EST, from `stage1/banked/resume.log`, `exit` and `STAGE1B_DONE`.
+- **Launch:** 2026-11-28 10:04:47, pid 3650768, launcher sha256 `9191300c32d11f2c7e6c8fa3f94e36ec23e05b13a26f166b40a957e11f1625a8`.
+- **`inputs.txt`:** P = M (`d0d4a97b…`), pool manifest `f5ba4cb3…`, U = 5,174.
+- **Timeline:**
+  - references and plans 10:04–10:06;
+  - smokes 10:06–10:23;
+  - `train_C` 10:23–10:59 and `train_D` 10:59–11:35;
+  - fits and bakes 11:35–11:51;
+  - 64-sim looks 11:53–13:08;
+  - 16- and 1-sim reads until 13:27.
+- **Exit:** 0 at 13:27:37, with `STAGE1B_DONE` and branch `p_half_stop`. That is 3 h 23 min of wall time, against
+  Amendment 1's ≈ 3.1 h estimate for the half.
+
+**Take-effect checks.** All of these passed.
+- **References** (`ref_C/D.check.json`): each arm's collect is the pool reference, with actor kC and seed 2026112703.
+- **Plans** (`plan_C/D.json`): 5,174 updates over 2,648,696 trainable rows, snapshots 2,587 and 5,174.
+- **Training** (`train_C/D.check.json`, `ok`): 5,174 updates each, the init is M (step 475,738), and every non-LR
+  optimizer field equals phase B's arm_C. The realised group lrs were:
+
+  | Arm | Group 0 | Groups 1–3 |
+  |---|---|---|
+  | C | 1.4844e-4 | 7.4220e-6 |
+  | D | 6.0e-5 | 3.0e-6 |
+
+- **Smoke lr checks** after update 1: ok.
+- **Recalibration** against M on the pool's hold-out games:
+
+  | Arm | T | b | Baked net sha256 |
+  |---|---|---|---|
+  | C | 0.7261 | −0.2156 | `70cbbec6…` |
+  | D | 0.7131 | −0.2414 | `8a6e578a…` |
+
+  Bake verify was ok for both, with the policy bit-identical.
+
+**Matches.** Each baked arm played its parent M. Seat A has the arm as the candidate and seat B has M as the
+candidate. Seed 2026112811, `--search-shape training`, T 0.1, max plies 600 under the Amendment 2 draw rule.
+- **Zero max-plies draws in all 12 seats** (every row's `max_plies_unresolved` 0 and `max_plies_aborts_banked` 0).
+- The longest game was 350 plies (`fC16_1_B`).
+- A 64-sim seat of 1,600 games took about 1,110 s, or 0.69 s per game.
+
+| Seat | Sims | Games | W / D / L (candidate) | Score |
+|---|---|---|---|---|
+| `fC64_1_A` (C) | 64 | 1,600 | 521 / 637 / 442 | 0.525 |
+| `fC64_1_B` (M) | 64 | 1,600 | 432 / 642 / 526 | 0.471 |
+| `fD64_1_A` (D) | 64 | 1,600 | 534 / 641 / 425 | 0.534 |
+| `fD64_1_B` (M) | 64 | 1,600 | 428 / 638 / 534 | 0.467 |
+
+**Readings** (`contrast_pc_mp.py`, paired by opening key, linear map):
+
+| Reading | 64 sims, 3,200 games per arm (decides) | 16 sims, 1,600 per arm (reported) | 1 sim, 1,600 per arm (reported) |
+|---|---|---|---|
+| G_C, C over M | **+18.78 [+9.52, +28.05]** | +54.72 [+40.49, +68.95] | +159.17 [+142.17, +176.17] |
+| G_D, D over M | **+23.34 [+14.02, +32.67]** | +54.50 [+39.32, +69.69] | +193.04 [+177.70, +208.39] |
+| **rate_P = C − D** | **−4.56 [−17.11, +7.99]** | +0.22 [−17.88, +18.31] | −33.87 [−55.20, −12.55] |
+
+**By the pre-committed rule.**
+- **rate_P's band:** |x| < 5, so the reading is **"not resolved at 3,200 games"**, final, and there is no extension.
+- **The gate:** the rate_P point estimate −4.56 < 0, so it **FAILED**. The registered reading is **"at one generation
+  the higher rate does not beat the floor from P"**.
+- **The E2 half (arms A and B) was not run, as registered.** The deciding E2 contrast `own` is **unread**.
+- **The contrast itself is unresolved.** The interval [−17.11, +7.99] includes both a zero effect and a gain of up to
+  about 8 Elo for the higher rate.
+- **Each arm's G is labelled "gain over its parent".** Both baked arms beat M at 64 sims.
+- **The 1-sim column is the value-veto instrument, not a measure of policy quality.** See the Stage 0 verdict above and
+  the [value follow-up Step 2 record](2026-11-27-rl-value-followup-after-deep-fast.md#scoping-after-step-2-cpu-only-no-rule).
+  Its C − D does not bear on the rate question.
+
+**Indirect comparison with the SL base. This was NOT measured head-to-head; it adds two different matches.**
+- M reads −44.6 [−60.2, −28.9] against the SL base (Stage 0: 1,200 games, seed 2026112801, `eval.pgn`).
+- D reads +23.34 over M here (3,200 games, seed 2026112811). By addition, the floor arm D sits at **roughly −21 against
+  the SL base**, and C at roughly −26.
+- If the two matches' errors were independent, the half-width would be about ±18. The two matches share no games, use
+  different seeds, and compose non-transitively at best.
+- So, read indirectly, **one banked generation from the pre-cooldown checkpoint did not reach the SL base, let alone
+  kC** (+8.52 [+4.00, +13.05] against the SL base, evidence log).
+- A head-to-head D vs SL base match was not played and is not registered.
+
+**Confounds, stated plainly.**
+- **Cooldown versus RL.** Both arms' gain over M mixes "finishing the cooldown" with learning from the RL rows.
+  - D trains at the floor, below M's own SL rate (3e-6 against 7.42e-6 on groups 1–3).
+  - Both arms take 5,174 more updates at a rate at or below M's.
+  - From M to E2, the rest of epoch 2 (more SL rows plus the rest of the cooldown) is worth about +45 at 64 sims.
+  - This stage cannot separate the two. That holds for G_C and G_D; rate_P differs only in the rate.
+- **Off-policy rows** (Amendment 1). Every arm trained on `pool_C`, played by kC, a stronger net than either start and
+  further from M than from E2.
+- **Recalibration** was fitted per arm against M.
+- **One training seed and one match seed.**
+
+**Verdict.** The pre-cooldown-start hypothesis ("continue from before the lr drop at the higher rate") is **not
+supported at one generation on banked rows.**
+- The higher rate did not beat the floor from P, and the floor arm, read indirectly, stays below the SL base.
+- **Not launched:** the E2 half (A, B) and the Stage 2 rate chain from P. **Unread:** `own`, G(P, own rate) −
+  G(E2, floor).
+- This is a one-generation, off-policy reading. It does not test "dip, then gain" over several on-policy generations,
+  which only a Stage 2 chain could.
+
+**Files.**
+- **Bank:** `~/chess-artifacts/operations/rl-precooldown-start/stage1/banked/`. Its new
+  `PC/stage1/banked/SHA256SUMS.outputs` [`ee5962f2`] lists 52 output files, including every game log and results row. The full
+  sha256s are:
+  - `contrast_rateP_looks1.json`: `7765cf9930c886b5d8579d0064694668fdd494f7cbf32d684bc3d56b5b94b552`
+  - `contrast_P16.json`: `1028b28d110e07cd96ee5342c0fae6045ac3ec59751106f58eba6460c0582dae`
+  - `contrast_P1.json`: `d446fa831a35e5114a0085708cce1d84a75c1a66961427820d51fe4e4272a927`
+  - `verdict.json`: `971bc5dc8f2a7c1778537ac1ac9e8bb656237be96a15a8f92a253da19ad75e59`
+  - `C_baked.pt`: `70cbbec676c101a46ce09283bab0b2f05849af6cb8f1c20a617beca7608fa4c2`
+  - `D_baked.pt`: `8a6e578a8a033114d6358d92cbe3584a9560624a692423165296c8ae9343dbe6`
 
 ## Amendment 1 (2026-11-27): Stage 1 trains on banked rows
 
