@@ -6,7 +6,7 @@ commit every phase B and value follow-up run used.
 
 ## Why
 
-Every trained policy so far gains about 0 at 64 sims (evidence log Table 1: each trained policy on the base's value,
+Every trained policy so far shows a 64-sim gain none distinguishable from 0 (evidence log Table 1: each trained policy on the base's value,
 P1 −3.9, F12 −15.7, Q50 +4.3 against the SL base). The offline audit (run-1 plan, "Target pricing depends on the ruler") prices the stored 64-sim target,
 whose completed Q is min-max rescaled. Over 3,080 positions it shows:
 
@@ -84,6 +84,8 @@ source.
    - the total rows equal pool_C's 2,785,627;
    - the retarget's manifest states `target_q_rescale` false;
    - rows without root statistics or without a policy target are unchanged;
+   - no row is a tablebase policy override (`retarget` keeps those unchanged and this check's denominator does not
+     model them; pool_C has none). `rtfid` refuses on such a row too;
    - **policy targets moved by more than 1e-3 (max abs) on ≥ 25 % of the 2,752,092 rebuildable rows.**
 
    The 25 % floor is a vacuity guard, not a prediction. The audit's flip rates (stored 24.0 %, no-rescale 15.4 %
@@ -101,7 +103,11 @@ source.
    - states `target_q_rescale` false where O's states true, and its collect settings differ from O's in that key only;
    - has trainer settings equal to O's in all 65 fields;
    - has the same base and train seeds;
-   - has a **`presented.npz` (2,648,696 presented row ids, in order) equal to O's**.
+   - has a **`presented.npz` (2,648,696 presented row ids, in order) equal to O's**;
+   - has the trainer's own observation of the target: `metrics.json` `summary.heldout_before` is kC's reading before
+     any update, on the same 136,931 holdout rows. RO's `value_nll` and `policy_entropy` must equal O's within 1e-4
+     (O: 0.74598, 0.90124), and its `policy_ce` must differ from O's 0.86702 by more than 1e-3, since only the
+     policy target changed (#1562 review F3).
 
    Then `opt_RO` repeats Step 2's optimizer take-effect check (`opt_check_v.py`, outcome fraction 0.0) against phase
    B's arm_C.
@@ -142,6 +148,9 @@ extension takes it to 16,000 per arm, about ±5.6.
 - 16 and 1 sims: RO vs kC at seed 2026112721, 1,600 per seat. Reported only, beside Step 2's banked O at the same
   seed. The 1-sim reading is the value-veto regime.
 - **HOLD:** any seat whose max-plies draws exceed 0.25 % of its games (Amendment 1's bound).
+- **Error rate.** Each look is a nominal 95 % interval (z 1.96) and there is no alpha spending. With two looks at an
+  information fraction of 0.6, the overall two-sided false-positive rate is about 7 %, not 5 % (the same structure as
+  the value follow-up's Steps 1 and 2).
 
 **Deciding command** (step `read64_2`; `B=~/chess-artifacts/operations/rl-policy-norescale/run`,
 `F=~/chess-artifacts/operations/rl-value-followup/step2/arenas`, `K=~/chess-artifacts/operations/rl-run1-volume/kC_baked.pt`):
@@ -180,10 +189,10 @@ fresh generation, collected by RO itself. That needs its own record.
 
 | File | sha256 | What |
 |---|---|---|
-| `launch_rn.sh` | `3e1912deefebcbeb68940461fef3c761a06f19040e523a5f8b05f659385427c6` | the launcher |
-| `SHA256SUMS` | `7d0543152f2779c6aebcd4d39d3b64ad75c8680971c19b44b9a8a1d523cefa73` | pinned by the launcher; lists the next six |
-| `rt_check.py` | `1bc70bc9…` | retarget identity + effect (numpy + zarr) |
-| `rt_fidelity.py` | `ead49a15…` | rebuild fidelity (CPU torch) |
+| `launch_rn.sh` | `7b7fa4eac357f24780216c94e1577302f3ada7951b9afbf1e14f3bc7cf7f4a51` | the launcher |
+| `SHA256SUMS` | `6ffba68ac97d4d4fecf4e0a22c7fe7f37a5d96d70258de4c65cce6394ef9d4f8` | pinned by the launcher; lists the next six |
+| `rt_check.py` | `0121fcc9…` | retarget identity + effect (numpy + zarr) |
+| `rt_fidelity.py` | `366e8c86…` | rebuild fidelity (CPU torch) |
 | `contrast_rn.py` | `4898b24a…` | the contrast and rule |
 | `gpu_guard_rn.sh` | `e9b383e7…` (also pinned in the launcher) | the value follow-up's guard with stage `rn1`, this bank's release file and lock, and the value follow-up bank's lock taken read only |
 | `gpu_scan.sh` | `d1aee351…` | copied, as the guard pins |
@@ -207,14 +216,16 @@ fresh generation, collected by RO itself. That needs its own record.
 **Stages:** `retarget` (CPU; refuses with under 20 GiB free, 88), `rtcheck`, `rtfid`, `smoke_RO`, `train_RO`, `opt_RO`,
 `same_RO`, `fits`, `bounds`, `bake_RO`, `msmoke_RO`, `f64_RO_1`, `f64_RO_2`, `f64_O_2`, `read64_2`, (`f64_RO_3`,
 `f64_O_3`, `read64_3`), `f16_RO`, `f1_RO`, `readlow`, then `run/verdict.json` and `run/RN_DONE`.
-- `smoke_RO` is the 3-update GPU memory smoke, with per-update peaks and the realised lr after update 1.
+- `smoke_RO` is the 3-update GPU memory smoke, with per-update peaks and the realised lr after update 1. It is the
+  first GPU stage after up to about 0.7 h of CPU stages, so it re-guards the GPU first (`smoke_rn`; `lib23.sh`'s
+  `step` also re-guards every `smoke_*` step).
 - `opt_RO` is the optimizer take-effect check.
 - Each stage writes `.started` / `.exit`. Exit 0 is skipped on relaunch, and DONE seats are never replayed.
 - The launcher writes `run/rn.pid` and `run/exit`.
 
 ### Launch and stop
 
-1. `sha256sum ~/chess-artifacts/operations/rl-policy-norescale/launch_rn.sh` must print `3e1912de…` (full value
+1. `sha256sum ~/chess-artifacts/operations/rl-policy-norescale/launch_rn.sh` must print `7b7fa4ea…` (full value
    above).
 2. When the GPU is free, measure idle and write the release line:
    `echo "rn1 idle_mib=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | head -1) $(date -Is)" >> ~/chess-artifacts/operations/rl-policy-norescale/GPU_RELEASED_BY_OPERATOR`
@@ -238,7 +249,7 @@ Codex's 2.7 h estimate omitted the O replay at the new seed and the full look si
 
 ### Harness (fake HOME, no torch, no GPU)
 
-**Files:** `~/chess-artifacts/operations/rl-policy-norescale/test/harness_rn.sh` [`a6b40c9c`] with `.../fake_rn.py` [`4881f0a3`]. **16 of 16 pass** on the default
+**Files:** `~/chess-artifacts/operations/rl-policy-norescale/test/harness_rn.sh` [`a6b40c9c`] with `.../fake_rn.py` [`90d329e4`]. **16 of 16 pass** on the default
 pass (`.../harness_rn.out` [`ba52cf6a`]). A second run with a smaller fake edge took the extension path and also
 passed 16 of 16 (`.../harness_rn.extend.out` [`012dff25`]).
 
@@ -255,8 +266,8 @@ passed 16 of 16 (`.../harness_rn.extend.out` [`012dff25`]).
   is smoked or trained.
 - **The full pass:**
   - `rt_check` is ok and pool_C is untouched;
-  - `same_RO` is ok: collect settings differ in `target_q_rescale` only, trainer settings are equal, and seeds and
-    presented rows match;
+  - `same_RO` is ok: collect settings differ in `target_q_rescale` only, trainer settings are equal, seeds and
+    presented rows match, and `heldout_before` has O's value NLL and entropy but a different policy CE;
   - RO's collect reference states false and points at the retarget;
   - O's look 1 is read, not replayed;
   - every new seat runs under `draw`;
