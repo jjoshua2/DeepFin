@@ -1,4 +1,4 @@
-# RL: value-side follow-ups after deep/fast phase B (pre-registration; Step 1 launch-ready, Steps 2–3 design only)
+# RL: value-side follow-ups after deep/fast phase B (Step 1 read 11-27: not resolved; Step 2 read 11-28: search-only worse than the blend, no winner; Step 3 cancelled, not launched)
 
 Date: 2026-11-27. Status: registered. Step 1 launches once deep/fast phase B has finished (its verdict is expected at
 about 16:00 EST today) and the coordinator writes the GO file. Steps 2 and 3 get their launchers in an addendum after
@@ -310,12 +310,12 @@ The launchers for Steps 2 and 3 were written while Step 1 runs. Nothing below ha
 ### Files
 
 Step 1's `SHA256SUMS` and every file it pins are unchanged (byte for byte; its launcher pins that file by hash). The
-Steps 2–3 files are listed in their own `~/chess-artifacts/operations/rl-value-followup/SHA256SUMS.step23` [`e0ed8638`],
+Steps 2–3 files are listed in their own `SHA256SUMS.step23`, as launched `~/chess-artifacts/operations/rl-value-followup/step2/test/pre_amend1/SHA256SUMS.step23` [`e0ed8638`] (Amendment 1 re-pinned the live file),
 which both launchers pin by hash, together with the guard's hash. It lists:
 - **`common23/lib23.sh`**: the shared step machinery, the train / opt-check / fits / bounds / bake sequence of phase B's
   `stage2b_lib.sh`, and Step 1's seat / match / read pattern.
-- **Copied byte for byte** from phase B's bank: `common23/bake_recal.py` [`786bb537`], `common23/recal_bounds.py`
-  [`1a50be12`], `common23/planned_updates.py` [`208995af`].
+- **Copied byte for byte** from phase B's bank: `~/chess-artifacts/operations/rl-value-followup/common23/bake_recal.py` [`786bb537`],
+  `.../recal_bounds.py` [`1a50be12`], `.../planned_updates.py` [`208995af`].
 - **Derived, each change stated in its header:**
   - `common23/opt_check_v.py`: phase B's `~/chess-artifacts/operations/rl-deep-fast/stage2/phaseb/opt_check.py` [`4f8b306f`] with three changes. (1) The realised search-WDL
     fraction is an argument (0.0 / 1.0 / 0.5) instead of the fixed 0.5. (2) The matrix multiplier is an argument
@@ -351,8 +351,8 @@ dirs (all seven checks true, `ok` true). With `0.0` it fails them, as it must.
 
 | Launcher | sha256 |
 |---|---|
-| `~/chess-artifacts/operations/rl-value-followup/step2/launch_step2.sh` [`1a00398c`] | `1a00398c8ac202973179e8e1e78d1076edae97fb6f5d8e13b6d25dc0055db5fb` |
-| `~/chess-artifacts/operations/rl-value-followup/step3/launch_step3.sh` [`5ffac6f0`] | `5ffac6f0494714e9327a1e01b467ab2e1281711ce5214e2b79eb781b9cb137b9` |
+| `~/chess-artifacts/operations/rl-value-followup/step2/test/pre_amend1/launch_step2.sh` [`1a00398c`] (as launched; live file re-pinned by Amendment 1) | `1a00398c8ac202973179e8e1e78d1076edae97fb6f5d8e13b6d25dc0055db5fb` |
+| `~/chess-artifacts/operations/rl-value-followup/step2/test/pre_amend1/launch_step3.sh` [`5ffac6f0`] (as written; live file re-pinned by Amendment 1) | `5ffac6f0494714e9327a1e01b467ab2e1281711ce5214e2b79eb781b9cb137b9` |
 
 **Training.** Each arm trains from `kC_baked.pt` at pin `d08b03adb` with:
 - `--collect-from` phase B's `pool_C` (read only);
@@ -515,7 +515,7 @@ launcher for the owner.
 ### Harness
 
 **`~/chess-artifacts/operations/rl-value-followup/step2/test/harness_step23.sh` [`2695d3e0`]: 25 of 25 pass**
-(`~/chess-artifacts/operations/rl-value-followup/step2/test/harness_step23.out` [`67ad9ea8`]).
+(`~/chess-artifacts/operations/rl-value-followup/step2/test/pre_amend1/harness_step23.out` [`67ad9ea8`]).
 
 **The review blocker reproduced, then fixed.** The fake trainer now writes `lr_schedule.eta_min` = the run's floor. With
 the old `opt_check_v.py` the harness failed 17 of 21: Step 3 `HOLD_TRAIN_CHECK`, `non_lr_fields_equal_reference`
@@ -747,7 +747,8 @@ Stop as before: `kill -TERM $(cat $V/step2/step2.pid)`. Step 3's launch command 
 
 **`step2/test/harness_step23.sh` [`661909ea`] with `step2/test/fake23.py` [`b89a49f4`]: 36 of 36 pass**
 (`step2/test/harness_step23.out` [`eddcd23c`]; the pre-amendment 25-of-25 output [`67ad9ea8`] moved to
-`step2/test/pre_amend1/harness_step23.out`).
+`step2/test/pre_amend1/harness_step23.out`). These two files overwrote the pre-amendment harness and fake; the earlier
+versions cited above (harness 2695d3e0, fake aacf683b) were not preserved, so those two stamps no longer verify.
 - The fake bank is first built from `pre_amend1/`, and Step 2 runs with one fake unresolved game in `hC64_2_B`. The
   fake arena follows the real abort semantics: earlier games are written, the game goes to the sidecar, there is no
   results row, and the exit is 1. That reproduces the real state: launcher 1, `c64_2` 1, seat A 0, seat B 1, sidecar
@@ -794,3 +795,197 @@ With the amended file it passes 36 of 36.
   The fake arena only mirrors its semantics (header key, termination, row counters).
 - **Whether `draw` adds wall time.** A 600-ply game is one game of 4,800; the replay of seat B costs one seat, about
   80 min (seat A of this look took 80 min).
+
+## Step 2 verdict (read 2026-11-28)
+
+Step 2 finished with exit 0 at 10:03:19 EST on 2026-11-28 (`step2/STEP2_DONE`). `step2/winner.txt` reads
+**"none (the control stays)"**.
+
+**Registered verdict.** The final reading (`contrast_v2.py` `rule()`, 12,800 games per arm) gives:
+- **S (search-only value target): worse than the control.** UB95 < 0.
+- **O (outcome-only value target): not resolved at 12,800 games; quote the interval.**
+- No arm is "better than the control", so there is no winner.
+- By their own E: S reads "value loss vs the parent"; O reads "not resolved at 12,800 games".
+
+### What happened (times EST, from `step2/resume.log` and the exit files)
+
+- **Launch and look 1.** Launched 2026-11-27 18:23:08 (pid 3477943, launcher `1a00398c`). Both arms trained, passed
+  their checks and were baked:
+  - O: 5,174 updates; train, opt and bounds checks ok; recal (T, b) = (0.6221, −0.3559); `O_baked.pt` `b17c290e…`.
+  - S: 5,174 updates; checks ok; (0.8934, −0.0730); `S_baked.pt` `e0ba3342…`.
+
+  The look-1 read (`read64_1`, `~/chess-artifacts/operations/rl-value-followup/step2/contrast64_looks1.json` [`15d76688`]) gave **extend** for both arms, so look 2 was
+  required for both arms and the control.
+- **Abort.** `c64_2` started at 22:14:56. Seat A finished with exit 0 (4,800 games). Seat B aborted at 00:17:03 on
+  2026-11-28 after 2,417 games. One game (pair 884, half 0) reached 600 plies unresolved under `--on-max-plies abort`
+  (Amendment 1), and the launcher exited 1.
+- **Set-aside.** Seat B's five files were moved into `step2/arenas/hC64/aborted_20261128T055457Z/` at 00:54:57
+  (05:54:57Z). They are preserved, with their own `~/chess-artifacts/operations/rl-value-followup/step2/arenas/hC64/aborted_20261128T055457Z/SHA256SUMS` [`6ba9b1f3`] (all five verify OK):
+
+  | File | sha256 |
+  |---|---|
+  | `hC64_2_B.exit` | `1489a7c9…` |
+  | `hC64_2_B.games.jsonl` | `35ccdfd2…` |
+  | `hC64_2_B.games.jsonl.unresolved.jsonl` | `611768f5…` |
+  | `hC64_2_B.log` | `996e930e…` |
+  | `hC64_2_B.pgn` | `5137f757…` |
+
+  **The partial seat's score was never read.** It has no results row, and no read names its files.
+- **Relaunch.** Relaunched at 00:55:06 (pid 3604836, launcher `2ba394c6…`). The `inputs.txt` migration ran at 00:55:00
+  (`inputs.pre_amend1.txt` kept). Every exit-0 step was skipped, and seat `hC64_2_A` was "DONE: not replayed". Seat B
+  was replayed from seed 2026112722 with `--on-max-plies draw` and finished with exit 0 at 02:15:47. Then came
+  `x64_O`, `x64_S`, `read64_2` at 07:36:22, the 16-sim reads, the full nets and `readfull` at 10:03:17.
+- **The replay reproduced the aborted seat game for game.**
+  - All 2,417 games in the set-aside log are identical in the replay: the same played-move sha256 (`played_uci_sha256`)
+    and the same result.
+  - Pair 884 half 0 reached 600 plies again, with the same moves. The sha256 of the sidecar's `moves_uci` under the
+    arena's own hashing (`arena-played-uci-v1`) equals the replayed row's `5af6b351…`, and the final FEN is the same.
+  - So at a fixed seed and game count, seat play here is deterministic. This answers Amendment 1's "not verified"
+    item: a replay under `abort` would have aborted again.
+- **The draw rule changed exactly one score.** That game is the only `max_plies` draw in any seat of any Step 2 read:
+  - `hC64_2_B`: `on_max_plies` draw, `max_plies_unresolved` 1, `max_plies_aborts_banked` 0.
+  - Every other seat: 0. That covers the abort-sealed seats (Step 1's hC64/hC16 look 1, `hO64_1`/`hS64_1`, `hC64_2_A`)
+    and every draw seat (`hO64_2`, `hS64_2`, `h*16_1`, `f*{64,16,1}_1`).
+  - **Sensitivity:** rescoring that game as 0 or 1 instead of 0.5 moves the control's E by ∓0.03 Elo and each Δ by
+    ±0.03 Elo. No label changes. The HOLD bound (12 of 4,800) was not approached.
+
+### The numbers
+
+All are recomputed from the game logs with an independent stdlib implementation of the seat-balanced, opening-paired
+estimator (slope 1600 / ln 10, z 1.96). Every value matches the banked JSON to the printed digit.
+
+**Deciding read, 64 sims.** `~/chess-artifacts/operations/rl-value-followup/step2/contrast64_looks12.json` [`dc0c56e2`]. Looks 2026112721 (3,200 games per arm,
+Step 1's hC games for the control) and 2026112722 (9,600 per arm); 12,800 games per arm, 2,702 opening keys.
+
+| Arm (value head on kC's policy) | E vs kC | Δ vs control | Arm-control ρ | Rule |
+|---|---|---|---|---|
+| O (outcome only) | +0.74 [−3.78, +5.26] | **+5.69 [−0.56, +11.94]** | +0.018 | not resolved at 12,800 games |
+| S (search only) | **−15.78 [−20.28, −11.29]** | **−10.83 [−16.99, −4.67]** | +0.042 | **worse than the control**; own E: value loss vs the parent |
+| control hC (0.5 / 0.5, phase B's C) | −4.95 [−9.35, −0.55] | — | — | (the control's own E is not ruled on) |
+
+Look 1 alone (`~/chess-artifacts/operations/rl-value-followup/step2/contrast64_looks1.json` [`15d76688`]): O E +2.50 [−6.64, +11.63], Δ +6.19 [−6.08, +18.46], ρ +0.026; S E
+−17.81 [−26.61, −9.00], Δ −14.11 [−26.12, −2.11], ρ +0.029; control −3.69 [−12.12, +4.74]. The rule said extend for
+both arms.
+
+**Reported only:**
+
+| Read | O | S | Control |
+|---|---|---|---|
+| 16 sims head-swap, look 1, E vs kC (`~/chess-artifacts/operations/rl-value-followup/step2/contrast16_looks1.json` [`23bd1c23`]) | +10.86 [+0.62, +21.09] | −10.31 [−19.80, −0.83] | −7.49 [−17.18, +2.19] |
+| 16 sims head-swap, Δ vs control (ρ) | +18.35 [+5.10, +31.59] (+0.117) | −2.82 [−16.25, +10.60] (+0.019) | — |
+| Full net vs kC, 64 sims (`~/chess-artifacts/operations/rl-value-followup/step2/full64.json` [`25955d20`]) | −0.98 [−10.00, +8.04] | −22.15 [−30.99, −13.31] | — |
+| Full net vs kC, 16 sims (`~/chess-artifacts/operations/rl-value-followup/step2/full16.json` [`51e30469`]) | +2.17 [−7.65, +11.99] | −2.28 [−12.04, +7.48] | — |
+| Full net vs kC, 1 sim (`~/chess-artifacts/operations/rl-value-followup/step2/full1.json` [`b5bb085f`]) | +29.10 [+16.38, +41.82] | −51.25 [−63.66, −38.83] | — |
+
+Full nets: 3,200 games per arm, seed 2026112721.
+
+### What this licenses
+
+- **In this run (one training seed, one match seed per look), the search-only value target's net, read as value on
+  kC's policy, is worse than the 0.5 / 0.5 blend and loses to the parent.** By the registered rule: Δ −10.83
+  [−16.99, −4.67] vs the control, and its own E is a value loss vs the parent. The head-swap reads S's whole value
+  network (trunk and head), not a value head in isolation.
+  - The confound named in the design is empty: pool_C's search share is 1.0 (all 2,785,627 rows carry a stored search
+    WDL, measured before Step 2). So S trained on search WDL alone.
+  - The full S net also loses at 64 sims (−22.15, reported only). This matches the RL pilot's S damage
+    (−20.0 [−36.8, −3.3]) on a different pool and parent.
+- **O vs the blend is not resolved.** The interval runs from −0.56 to +11.94: it excludes O being worse than the blend
+  by more than about 0.6 Elo, and does not show it better. No claim that outcome-only is better.
+- **Dose pattern (observation, not a rule outcome).** At 64 sims the head-swap E orders as outcome-only ≥ 0.5 / 0.5 ≥
+  search-only: +0.74, −4.95, −15.78.
+  - Only the S end is separated by its own interval (S vs control).
+  - O vs control does not exclude 0, and nothing tests linearity.
+  - The 16-sim head-swap reads order the same way (+10.86, −7.49, −10.31) and decide nothing.
+- **The control's own E: what is and is not the same as phase B.** The control's −4.95 [−9.35, −0.55] and phase B's C
+  vs kC −5.81 [−10.07, −1.55] share some ingredients and not others:
+  - **Same:** the value net (`C_baked.pt` `e1d62064…`), the opponent (`kC_baked.pt`), the pin, and the arena settings
+    (64 sims, T 0.1, no noise).
+  - **Not the same:** the policy (here kC's, via the head-swap; in phase B, C's own) and the openings (here seeds
+    2026112721 + 2026112722; in phase B, 2026112711).
+  - Look 1 of the control is Step 1's hC reading (−3.69). Look 2 alone, 9,600 new games, reads −5.43 [−10.30, −0.56].
+  - So it is not a replication of phase B's match. It is a new-sample reading in which **C's value head alone, on the
+    parent's policy, loses about as much as the full C net did.** As a share of the full net's −5.81, the control's
+    interval [−9.35, −0.55] spans about 9 % to 160 % (point 85 %): it excludes a zero share but is as consistent with
+    a small share as with all of it. Besides the policy, the openings differ from phase B, and so does the max-plies
+    policy on look 2 (draw for the replayed seat B; abort elsewhere and in phase B). It is descriptive: the control's
+    own E is not ruled on.
+- **The 1-sim full-net reads** (O +29.10, S −51.25) are the 1-sim value-veto regime (see the scoping below). They decide
+  nothing and are not a strength claim.
+
+## Step 3: cancelled as registered, not launched
+
+**Coordinator decision, 2026-11-28 10:04 EST. This is a design decision, not a rule outcome.**
+- With no Step 2 winner, Step 3's two arms (L1, L3) would raise the value-side learning rate on the 0.5 / 0.5 mix,
+  which is the control's mix.
+- Step 2 reads that mix as carrying a damaging search component: S is worse than the control, and O vs the control
+  points the other way, unresolved.
+- A negative Step 3 reading could therefore not separate "a higher rate harms" from "a higher rate learns more of a
+  damaging target". The question as registered cannot be answered on this mix.
+
+**State:**
+- `step3/launch_step3.sh` (`9c400db92dd53240a6b18c8dbc1ffd607abbdac340a80360fcf37fd35c17da33`) stays in the bank,
+  unchanged.
+- `step3/STEP3_GO` was never written. Nothing of Step 3 was launched, trained or played.
+- A successor (for example the rate question on an outcome-only target) needs its own record and pre-registration.
+
+## Scoping after Step 2 (CPU only, no rule)
+
+Three read-only answers from an external model (Codex, `gpt-6.2-sol`) are banked in
+`~/chess-artifacts/operations/rl-value-followup/scoping-20261128/`. Their `SHA256SUMS` [`4c85bd98`] verifies all six
+files:
+
+| Question | Prompt | Answer |
+|---|---|---|
+| What is the stored search WDL? | `codex_swdl.prompt` `2d64049f…` | `codex_swdl.answer.md` `4dca8535…` |
+| How often and how much is it clipped? | `codex_clip.prompt` `7ba9a7ce…` | `codex_clip.answer.md` `597ee732…` |
+| How does 1-sim play choose a move? | `codex_1sim.prompt` `f960127d…` | `codex_1sim.answer.md` `893458b6…` |
+
+They are an external model's trace. Below, only what was re-checked here is stated as fact; the rest is attributed.
+Brier, log-loss and score error do not judge value strength (`scripts/value_regret.py` does). These numbers are
+scoping only and decide nothing.
+
+**Checked against the pin (`d08b03adb`):**
+- **The stored search WDL is the survivor Q clipped to ±(1 − D), with D the root net's draw probability.**
+  - In `_mcts_tree.c`, the `net_raw` branch (about lines 6499–6506) sets `d_raw = wdl_net[1]`, `rem = max(0, 1 −
+    d_raw)` and `q_clamped = clamp(best_q, −rem, rem)`, and stores `(½(rem + q_clamped), d_raw, rem − W)`.
+  - pool_C's collect manifest records `search_wdl_draw_mode: net_raw`.
+  - So the D in the target is the root net's own, unchanged by search, and any |Q| above 1 − D is cut.
+- **1-sim value veto** (Python twin, `mcts/gumbel.py`; the C wrapper the answer also cites was not re-read):
+  - At `sim_budget <= 1` the shortlist has m = 1, the top-prior move (no noise).
+  - The completed Q of every unvisited move is `(v + N·q̄)/(N + 1)` = (v + q₁)/2 at N = 1 (fpu penalty 0 in this
+    shape), and the vector is min–max rescaled.
+  - So the root-value bonus goes almost entirely to the top-prior move when q₁ > v, or to every alternative when
+    q₁ < v. At T 0.1 a negative q₁ − v can move play off the top-prior move.
+
+**Recomputed on an 11-shard sample of pool_C** (shards 0, 14, …, 140; 202,447 rows with root diagnostics; numpy +
+zarr, one CPU process) against the answer's full-pool figures:
+
+| Quantity | This sample | Codex, all 141 shards |
+|---|---|---|
+| Rows whose survivor Q is clipped | 20.05 % | 19.96 % [19.84, 20.08] |
+| Mean Q removed per clipped row | 0.0877 | 0.0881 |
+| Raw survivor Q − root net value | +0.0212 | +0.0212 |
+| z − raw Q | −0.0136 | −0.0137 |
+| z − clipped Q | −0.0089 | −0.0090 |
+| Log-loss, root net WDL vs banked search WDL | 0.760 vs 0.888 | 0.754 vs 0.882 |
+| Score MAE, root net vs search | 0.192 vs 0.185 | 0.188 vs 0.181 |
+
+- The sample reproduces every sign and ordering. The levels differ in the second or third decimal, as a 7 % sample
+  should. Not reproduced here: the bootstrap intervals, the per-ply and per-outcome tables, the calibration slopes and
+  the inherited-draw table. Those remain the external answer's.
+- **Reading (scoping, no rule):**
+  - The banked search target is optimistic against the outcome (z − raw Q < 0) and more optimistic than the root net
+    (+0.021).
+  - It clips about one row in five.
+  - It carries the root net's draw mass, which the answer reports too high near Q = 0 and too low for |Q| ≥ 0.4.
+  - As an outcome predictor, its log-loss is worse than the root net's own WDL, because it puts zero probability on
+    realised outcomes after clipping. Its score MAE is slightly better.
+  - None of this shows why S loses Elo. It names candidate mechanisms (selection optimism, clipping, inherited D) for a
+    successor to test with a value-regret or play yardstick.
+
+## Status (2026-11-28)
+
+- Step 2 is complete and read (above). Step 3 is cancelled, not launched.
+- The GPU now runs pre-cooldown Stage 1 (banked rows), launched 10:04:47 EST; its pid is in
+  `~/chess-artifacts/operations/rl-precooldown-start/stage1/banked/stage1b.pid`.
+- This record's verdict was computed with stdlib and one numpy / zarr process on the CPU, with no torch.
