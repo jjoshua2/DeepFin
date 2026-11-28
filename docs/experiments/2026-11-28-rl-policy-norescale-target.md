@@ -1,0 +1,276 @@
+# RL: no-rescale policy target, one generation from kC on banked pool_C (pre-registration; launch-ready, not launched)
+
+Bank: `~/chess-artifacts/operations/rl-policy-norescale/` (new). Read only: phase B's `pool_C`, the value follow-up
+bank (`common23/`, `seat_state_v.py`, Step 2's arm O and its banked games), `kC_baked.pt`. Pin `d08b03adb`, the
+commit every phase B and value follow-up run used.
+
+## Why
+
+Every trained policy so far gains about 0 at 64 sims (evidence log Table 1: each trained policy on the base's value,
+P1 −3.9, F12 −15.7, Q50 +4.3 against the SL base). The offline audit (run-1 plan, "Target pricing depends on the ruler") prices the stored 64-sim target,
+whose completed Q is min-max rescaled. Over 3,080 positions it shows:
+
+| Target | Max top-1 gain over the prior, vs BT4 | vs C3 | Deep-SF regret (cp), leak-free n 2,433 |
+|---|---|---|---|
+| Stored 64-sim target (rescaled) | +0.7 pp | +1.4 | 22.8 |
+| The same 64-sim search, rebuilt without the rescale | **+3.7** | **+4.4** | 23.2 |
+
+Sources: evidence log 11-20 pre-screen and 11-21 deep-SF rows.
+
+- On the independent raw-policy rulers, the no-rescale target carries five times the stored target's headroom.
+- On deep SF the two are on par.
+- The policy-target zeros readout (exploratory addendum A2) found the no-rescale target cuts cross-entropy against SF's
+  best move by 0.136 [0.096, 0.182] at +1.0 [−0.6, +2.7] cp.
+- The trained comparison was drafted as run-1 Stage 1 cell b512 and never run (evidence log "Candidates, not
+  queued").
+
+None of these is a strength measurement. This record is the first one.
+
+**Hypothesis.** One generation from kC, trained on pool_C's rows with the no-rescale policy target and everything else
+equal to the value follow-up's Step 2 arm O, plays better at 64 sims than O.
+
+## Design: one variable, the policy target
+
+**Control: Step 2's arm O.** File `step2/O_baked.pt` (`b17c290e…`):
+- start `kC_baked.pt` (`c48a7b2c…`);
+- pool_C, 2,648,696 trainable rows used once, 5,174 updates;
+- phase B's `TRAIN` flags (lr 3e-6 flat, batch 512, Aurora, optimizer hparams from kC, fresh state, holdout 0.05,
+  mirror 0.5);
+- value target outcome only (`--value-outcome-weight 1 --value-search-weight 0`);
+- seed 2026112703, so train seed `seed_for(2026112703, "train", 1)`;
+- recalibrated with `fit_value_recal.py` on pool_C's collect, phase B's bounds, baked;
+- 0 max-plies draws in its full-net seats.
+
+Its recipe is read from its banked manifests. `O_INPUTS.sha256` pins them: train manifest, metrics, `presented.npz`,
+collect reference, `O_baked.pt`, and its look-1 games at 64, 16 and 1 sims.
+
+**Arm RO.** Identical to O in every field except the policy target:
+- **The rebuild.** pool_C's stored target is rebuilt WITHOUT the rescale from each row's own root statistics
+  (`root_log_prior`, `root_child_q`, `root_child_visits`, `root_net_value`), using `scripts/simple_rl_loop.py
+  retarget --source-run-dir <pool_C> --generation 1 --out-run-dir run/rt_pool --no-target-q-rescale`
+  (`chess_anti_engine/simple_rl/retarget.py` at the pin, sha256 pinned).
+- **The trainer.** It gets the same flags as O, plus `--no-target-q-rescale`. The trainer requires that flag:
+  `precheck_source` refuses an arm whose collect settings differ from the source's, and the retarget's sealed settings
+  state `target_q_rescale: false`.
+- **Recalibration.** RO's own value fit, on pool_C's collect exactly as O's.
+
+**What retarget does to pool_C, checked here.** A CPU scan of all 141 shards (numpy + zarr, no torch) found:
+
+| Rows | Count |
+|---|---|
+| All rows | 2,785,627 |
+| Policy rows | 2,785,627 |
+| With root statistics (target rebuilt) | 2,752,092 |
+| Solved roots without statistics (one-hot, kept unchanged) | 33,535 |
+| Tablebase overrides | 0 |
+| Rows that would make the retarget refuse | **0** |
+
+pool_C is a sealed pooled collect, not a reference collect. It has a sealed `gen_0000`, so `retarget` accepts it as a
+source.
+
+**Row identity carries over.**
+- Every array except `policy_target` is copied, including `game_id`, `wdl_target`, `search_wdl` and `x`.
+- The learner's holdout is `sha256("holdout:<game_id>")` (`is_holdout_game`) and its order seed is
+  `seed_for(seed, "train", generation)`. Neither reads the policy target.
+- So RO trains on exactly O's 2,648,696 rows in O's order. The launcher **verifies** this rather than assuming it (next
+  section).
+
+### Take-effect and identity checks (each a HOLD if it fails; all before or right after training)
+
+1. **`rtcheck`** (`rt_check.py`, numpy + zarr, about 11 min: measured at 4.5 s per shard), source pool_C vs the
+   retarget, shard by shard:
+   - every source array is present, and every array but `policy_target` is equal in value (NaN = NaN);
+   - every `.meta.npz`, `games.jsonl` and `starts.txt` is byte-identical;
+   - the total rows equal pool_C's 2,785,627;
+   - the retarget's manifest states `target_q_rescale` false;
+   - rows without root statistics or without a policy target are unchanged;
+   - **policy targets moved by more than 1e-3 (max abs) on ≥ 25 % of the 2,752,092 rebuildable rows.**
+
+   The 25 % floor is a vacuity guard, not a prediction. The audit's flip rates (stored 24.0 %, no-rescale 15.4 %
+   top-1 flips over the prior) imply the two targets differ on far more rows than they flip. A copy that changes
+   nothing fails. That failure was run on two real pool_C shards against themselves: identity checks true,
+   `changed_frac` 0.0, exit 1.
+2. **`rtfid`** (`rt_fidelity.py`, CPU, imports torch with `CUDA_VISIBLE_DEVICES` empty). On 300 rebuildable rows of
+   every 10th shard:
+   - (a) the rebuild WITH the rescale reproduces pool_C's stored target within 1e-3 on ≥ 99.9 % of rows. The pilot
+     collect's audit measured 99.989 % (evidence log I6 and the policy-target-zeros row). This proves that the rebuild
+     and its config, which `retarget` derives from pool_C's own manifest, are the code that made pool_C's targets.
+   - (b) the rebuild WITHOUT the rescale reproduces the retarget's stored target within 1e-6 on every sampled row.
+3. **`same_RO`**, after training. RO's run:
+   - read the retarget (its collect reference's source manifest sha256);
+   - states `target_q_rescale` false where O's states true, and its collect settings differ from O's in that key only;
+   - has trainer settings equal to O's in all 65 fields;
+   - has the same base and train seeds;
+   - has a **`presented.npz` (2,648,696 presented row ids, in order) equal to O's**.
+
+   Then `opt_RO` repeats Step 2's optimizer take-effect check (`opt_check_v.py`, outcome fraction 0.0) against phase
+   B's arm_C.
+
+## Yardstick and rule
+
+- **Arena.** Every seat is 64 sims, seat-balanced, on paired openings (`R/openings/eval.pgn`), with T 0.1, no Gumbel
+  noise, `--search-shape training`, Syzygy and max plies 600. The max-plies policy is **draw** (Amendment 1 of the
+  value follow-up: `common23/run_v3_match.sh`).
+- **Deciding contrast: Δ = E_RO − E_O through the common opponent kC.** It is paired by opening key and uses Step 1's
+  seat-balanced estimator unchanged (slope 1600 / ln 10, z 1.96). It is computed by `contrast_rn.py`, which reuses
+  `contrast_v2.py`'s orientation, header, max-plies and estimator code.
+
+| Look | Seed | RO (per seat) | O (per seat) |
+|---|---|---|---|
+| 1 | 2026112721 | 1,600, new | 1,600, **Step 2's banked `fO64_1` games, read not replayed** |
+| 2 | 2026112821 | 3,200, new | 3,200, new (replayed in this run) |
+| 3 (extension only) | 2026112822 | 3,200 | 3,200 |
+
+**Why O's look 1 is read, not replayed.** Evidence log #1457 says contrasts must be within one commit. Look 1 here is
+on the same pin, with the same arena script, seed and game count.
+- At a fixed pin, seed and game count, play is deterministic. Step 2's replayed control seat reproduced all 2,417
+  games of the aborted seat move for move (value follow-up record, Step 2 verdict).
+- So a replay of O's look 1 would reproduce the banked games.
+- O IS replayed at the new seeds, in this run.
+
+**Size.** After look 2 there are 9,600 games per arm. Step 2 measured a full-net arm-control correlation of about
++0.02 and a paired half-width of ±6.25 at 12,800 games, so the expected half-width is about **±7.2 Elo**. The
+extension takes it to 16,000 per arm, about ±5.6.
+
+**Rule** (`contrast_rn.py`, pre-committed):
+
+| Reading | After look 2 (9,600 per arm) | After look 3 (16,000 per arm) |
+|---|---|---|
+| Δ = E_RO − E_O | LB > 0: **RO better than O** (success). UB < 0: **RO worse than O** (damage). Otherwise \|Δ\| ≥ 2: **extend once**. Otherwise "not resolved at 9,600 games per arm; quote the interval". | LB > 0 better; UB < 0 worse; else "not resolved at 16,000 games per arm; quote the interval". |
+| E_RO vs kC (reported with a label) | LB > 0: generation gain over kC; UB < 0: loss vs kC; else not resolved. | same |
+
+- 16 and 1 sims: RO vs kC at seed 2026112721, 1,600 per seat. Reported only, beside Step 2's banked O at the same
+  seed. The 1-sim reading is the value-veto regime.
+- **HOLD:** any seat whose max-plies draws exceed 0.25 % of its games (Amendment 1's bound).
+
+**Deciding command** (step `read64_2`; `B=~/chess-artifacts/operations/rl-policy-norescale/run`,
+`F=~/chess-artifacts/operations/rl-value-followup/step2/arenas`, `K=~/chess-artifacts/operations/rl-run1-volume/kC_baked.pt`):
+`python3 ~/chess-artifacts/operations/rl-policy-norescale/contrast_rn.py 64 --out $B/contrast64_looks2.json --base $K --look 2026112721 O=$F/fO64/fO64_1_A.games.jsonl,$F/fO64/fO64_1_B.games.jsonl RO=$B/arenas/fRO64/fRO64_1_A.games.jsonl,$B/arenas/fRO64/fRO64_1_B.games.jsonl --look 2026112821 O=$B/arenas/fO64/fO64_2_A.games.jsonl,$B/arenas/fO64/fO64_2_B.games.jsonl RO=$B/arenas/fRO64/fRO64_2_A.games.jsonl,$B/arenas/fRO64/fRO64_2_B.games.jsonl`.
+
+**Optional follow-up, not registered and not launched.** If RO is better than O, RO becomes the parent candidate for a
+fresh generation, collected by RO itself. That needs its own record.
+
+## Confounds (named)
+
+- **One training seed and one match seed per look.** A positive reading is "in this run".
+- **Not off-policy:** pool_C is kC's own games (phase B's stock-64 collection from actor kC). However, both arms learn
+  from targets made under the RESCALED search's play, because the collection sampled its played moves from the stored
+  rescaled target at a positive temperature. RO's target describes the same games, not the games a no-rescale actor
+  would have played. A fresh generation would remove that.
+- **Recalibration is per arm.** Each arm's value is recalibrated on its own fit, by the same procedure. RO's value
+  head differs from O's only through the shared trunk's training on a different policy target. The value target is
+  identical.
+- **The rescale changes target sharpness as well as ranking.** Without it, σ acts in absolute Q units. A result cannot
+  say which of the two carried it.
+- **The control's look 1 was banked by Step 2.** Same pin, script, seed and N, with determinism shown, so this is not
+  a cross-commit contrast. Look 2 is played in this run for both arms.
+
+## Recovery
+
+- Nothing here changes a live config, the live tree, pool_C or the value follow-up bank. They are read through pins.
+- The retarget output (`run/rt_pool`, about 7 GB) is new and disposable.
+- Every artifact is under `run/`.
+- A failed or held stage leaves the earlier stages' exits at 0. Relaunching after the owner clears a `HOLD_*` reruns
+  only the failed stage. It never re-rolls a sealed seat (`run_v3_match.sh` refuses an existing log).
+- A retarget dir left by a failed attempt is refused (85) until it is moved aside.
+
+## Bank and launcher
+
+`~/chess-artifacts/operations/rl-policy-norescale/`:
+
+| File | sha256 | What |
+|---|---|---|
+| `launch_rn.sh` | `3e1912deefebcbeb68940461fef3c761a06f19040e523a5f8b05f659385427c6` | the launcher |
+| `SHA256SUMS` | `7d0543152f2779c6aebcd4d39d3b64ad75c8680971c19b44b9a8a1d523cefa73` | pinned by the launcher; lists the next six |
+| `rt_check.py` | `1bc70bc9…` | retarget identity + effect (numpy + zarr) |
+| `rt_fidelity.py` | `ead49a15…` | rebuild fidelity (CPU torch) |
+| `contrast_rn.py` | `4898b24a…` | the contrast and rule |
+| `gpu_guard_rn.sh` | `e9b383e7…` (also pinned in the launcher) | the value follow-up's guard with stage `rn1`, this bank's release file and lock, and the value follow-up bank's lock taken read only |
+| `gpu_scan.sh` | `d1aee351…` | copied, as the guard pins |
+| `O_INPUTS.sha256` | `ef321361…` | Step 2's O: net, train record, `presented.npz`, collect reference, look-1 games at 64 / 16 / 1 |
+
+**Reused read only and pinned:**
+- the value follow-up's `~/chess-artifacts/operations/rl-value-followup/SHA256SUMS.step23` [`9f7cc7b2`]: `lib23.sh`'s smoke / train / opt / fits / bounds / bake /
+  seat / match, `run_v3_match.sh`, `contrast_v2.py`, `seat_state_v.py`;
+- phase B's `stage2_flags.sh`, `plan_C.json`, pool_C's manifest and arm_C metrics;
+- at the pin: `fit_value_recal.py` and `retarget.py`.
+
+**Launcher refusals.** Recorded in `run/inputs.txt` (84 on change). The launcher refuses, in this order:
+- no `RN_GO` (90);
+- any pin mismatch (92 / 93);
+- `CUDA_VISIBLE_DEVICES` empty (94);
+- `VF_PY` / `VF_TEST_MEMINFO` outside the harness (82);
+- a `HOLD_*` / `STOP` file (81);
+- the PIN worktree off-pin or dirty (97 / 96);
+- the guard: an `rn1` release line in `GPU_RELEASED_BY_OPERATOR`, the GPU idle, the bank lock (8 / 9).
+
+**Stages:** `retarget` (CPU; refuses with under 20 GiB free, 88), `rtcheck`, `rtfid`, `smoke_RO`, `train_RO`, `opt_RO`,
+`same_RO`, `fits`, `bounds`, `bake_RO`, `msmoke_RO`, `f64_RO_1`, `f64_RO_2`, `f64_O_2`, `read64_2`, (`f64_RO_3`,
+`f64_O_3`, `read64_3`), `f16_RO`, `f1_RO`, `readlow`, then `run/verdict.json` and `run/RN_DONE`.
+- `smoke_RO` is the 3-update GPU memory smoke, with per-update peaks and the realised lr after update 1.
+- `opt_RO` is the optimizer take-effect check.
+- Each stage writes `.started` / `.exit`. Exit 0 is skipped on relaunch, and DONE seats are never replayed.
+- The launcher writes `run/rn.pid` and `run/exit`.
+
+### Launch and stop
+
+1. `sha256sum ~/chess-artifacts/operations/rl-policy-norescale/launch_rn.sh` must print `3e1912de…` (full value
+   above).
+2. When the GPU is free, measure idle and write the release line:
+   `echo "rn1 idle_mib=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | head -1) $(date -Is)" >> ~/chess-artifacts/operations/rl-policy-norescale/GPU_RELEASED_BY_OPERATOR`
+3. Authorise: `date -Is > ~/chess-artifacts/operations/rl-policy-norescale/RN_GO`
+4. Launch: `N=~/chess-artifacts/operations/rl-policy-norescale; mkdir -p $N/run; setsid nohup bash $N/launch_rn.sh >> $N/run/rn.log 2>&1 < /dev/null &`
+5. Stop: `kill -TERM $(cat $N/run/rn.pid)`, then check `ps` for arena or trainer processes naming this bank.
+
+### Time (measured basis: the value follow-up's Step 2, same pin, arm O's own stages)
+
+| Stage | Basis | Estimate |
+|---|---|---|
+| retarget (CPU) | 2.75M per-row rebuilds plus rewriting about 7 GB of shards; **not measured** (needs torch) | about 0.5 h, an estimate |
+| rtcheck + rtfid (CPU) | 4.5 s per shard measured × 141; about 4,500 rebuild pairs | 0.2 h |
+| smoke + train + fits + bake (GPU) | O: 6.4 + 34.5 + about 16 (half of the two-arm 31) + 3.5 min | 1.0 h |
+| full-net 64-sim seats (GPU) | fO64: 3,200 games in 39 min (about 4,900 / h); RO look 1 3,200 + RO look 2 6,400 + O look 2 6,400 | 3.2 h |
+| 16 and 1 sims (GPU) | fO16 13 min, fO1 4 min | 0.3 h |
+| **Total** | | **about 4.5 h GPU plus about 0.7 h CPU, about 5.2 h wall** |
+| Extension (if called) | 12,800 more games | +2.6 h |
+
+Codex's 2.7 h estimate omitted the O replay at the new seed and the full look sizes.
+
+### Harness (fake HOME, no torch, no GPU)
+
+**Files:** `~/chess-artifacts/operations/rl-policy-norescale/test/harness_rn.sh` [`a6b40c9c`] with `.../fake_rn.py` [`4881f0a3`]. **16 of 16 pass** on the default
+pass (`.../harness_rn.out` [`ba52cf6a`]). A second run with a smaller fake edge took the extension path and also
+passed 16 of 16 (`.../harness_rn.extend.out` [`012dff25`]).
+
+**Setup:**
+- a tiny zarr pool_C;
+- a fake Step 2 arm O, trained by the stand-in and with its look-1 games played through the real `run_v3_match.sh`;
+- the real `common23/`, `seat_state_v.py`, `contrast_v2.py`, `rt_check.py` and `contrast_rn.py`;
+- stand-ins for the torch calls (retarget, rt_fidelity, smoke, trainer, plan, fit, bake, arena).
+
+**What it proves:**
+- **Refusals:** no GO (90); `CUDA_VISIBLE_DEVICES` empty (94); a tampered `rt_check.py` (93); a changed Step 2 O (92);
+  a HOLD file (81).
+- **A retarget that moves no target:** `rtcheck` fails with `changed_frac` 0.0, writes `HOLD_RETARGET`, and nothing
+  is smoked or trained.
+- **The full pass:**
+  - `rt_check` is ok and pool_C is untouched;
+  - `same_RO` is ok: collect settings differ in `target_q_rescale` only, trainer settings are equal, and seeds and
+    presented rows match;
+  - RO's collect reference states false and points at the retarget;
+  - O's look 1 is read, not replayed;
+  - every new seat runs under `draw`;
+  - the deciding read and the 16 / 1-sim reads are written.
+- **Relaunch:** nothing is played, trained or retargeted.
+
+**Stated differences from a real launch:** a stub guard, and the copy's `SUMS_SHA` / `GUARD_SHA` / `POOLM_SHA` /
+`SHA256SUMS` / `O_INPUTS.sha256` re-stamped to the fake files. There was no mutant series, per the owner's rule.
+
+### Not verified without torch (stated plainly)
+
+- **`retarget` on pool_C itself.** Its refusal conditions were checked on the data (0 refusing rows); its runtime and
+  output were not. `rtcheck` and `rtfid` are the gate.
+- **That the trainer accepts the retarget run via `--collect-from` with `--no-target-q-rescale`.** The code path is
+  `precheck_source` / `settings_diff`. If it does not, `smoke_RO` or `train_RO` fails before any arena.
+- **The 25 % moved-row floor is not measured on pool_C.** If no-rescale moved fewer rows, the launcher HOLDs for the
+  owner rather than training.
