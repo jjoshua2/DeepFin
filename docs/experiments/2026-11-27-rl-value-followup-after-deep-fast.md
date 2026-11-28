@@ -310,12 +310,12 @@ The launchers for Steps 2 and 3 were written while Step 1 runs. Nothing below ha
 ### Files
 
 Step 1's `SHA256SUMS` and every file it pins are unchanged (byte for byte; its launcher pins that file by hash). The
-Steps 2–3 files are listed in their own `~/chess-artifacts/operations/rl-value-followup/SHA256SUMS.step23` [`e0ed8638`],
+Steps 2–3 files are listed in their own `SHA256SUMS.step23`, as launched `~/chess-artifacts/operations/rl-value-followup/step2/test/pre_amend1/SHA256SUMS.step23` [`e0ed8638`] (Amendment 1 re-pinned the live file),
 which both launchers pin by hash, together with the guard's hash. It lists:
 - **`common23/lib23.sh`**: the shared step machinery, the train / opt-check / fits / bounds / bake sequence of phase B's
   `stage2b_lib.sh`, and Step 1's seat / match / read pattern.
-- **Copied byte for byte** from phase B's bank: `common23/bake_recal.py` [`786bb537`], `common23/recal_bounds.py`
-  [`1a50be12`], `common23/planned_updates.py` [`208995af`].
+- **Copied byte for byte** from phase B's bank: `~/chess-artifacts/operations/rl-value-followup/common23/bake_recal.py` [`786bb537`],
+  `.../recal_bounds.py` [`1a50be12`], `.../planned_updates.py` [`208995af`].
 - **Derived, each change stated in its header:**
   - `common23/opt_check_v.py`: phase B's `~/chess-artifacts/operations/rl-deep-fast/stage2/phaseb/opt_check.py` [`4f8b306f`] with three changes. (1) The realised search-WDL
     fraction is an argument (0.0 / 1.0 / 0.5) instead of the fixed 0.5. (2) The matrix multiplier is an argument
@@ -351,8 +351,8 @@ dirs (all seven checks true, `ok` true). With `0.0` it fails them, as it must.
 
 | Launcher | sha256 |
 |---|---|
-| `~/chess-artifacts/operations/rl-value-followup/step2/launch_step2.sh` [`1a00398c`] | `1a00398c8ac202973179e8e1e78d1076edae97fb6f5d8e13b6d25dc0055db5fb` |
-| `~/chess-artifacts/operations/rl-value-followup/step3/launch_step3.sh` [`5ffac6f0`] | `5ffac6f0494714e9327a1e01b467ab2e1281711ce5214e2b79eb781b9cb137b9` |
+| `~/chess-artifacts/operations/rl-value-followup/step2/test/pre_amend1/launch_step2.sh` [`1a00398c`] (as launched; live file re-pinned by Amendment 1) | `1a00398c8ac202973179e8e1e78d1076edae97fb6f5d8e13b6d25dc0055db5fb` |
+| `~/chess-artifacts/operations/rl-value-followup/step2/test/pre_amend1/launch_step3.sh` [`5ffac6f0`] (as written; live file re-pinned by Amendment 1) | `5ffac6f0494714e9327a1e01b467ab2e1281711ce5214e2b79eb781b9cb137b9` |
 
 **Training.** Each arm trains from `kC_baked.pt` at pin `d08b03adb` with:
 - `--collect-from` phase B's `pool_C` (read only);
@@ -515,7 +515,7 @@ launcher for the owner.
 ### Harness
 
 **`~/chess-artifacts/operations/rl-value-followup/step2/test/harness_step23.sh` [`2695d3e0`]: 25 of 25 pass**
-(`~/chess-artifacts/operations/rl-value-followup/step2/test/harness_step23.out` [`67ad9ea8`]).
+(`~/chess-artifacts/operations/rl-value-followup/step2/test/pre_amend1/harness_step23.out` [`67ad9ea8`]).
 
 **The review blocker reproduced, then fixed.** The fake trainer now writes `lr_schedule.eta_min` = the run's floor. With
 the old `opt_check_v.py` the harness failed 17 of 21: Step 3 `HOLD_TRAIN_CHECK`, `non_lr_fields_equal_reference`
@@ -813,13 +813,13 @@ Step 2 finished with exit 0 at 10:03:19 EST on 2026-11-28 (`step2/STEP2_DONE`). 
   - O: 5,174 updates; train, opt and bounds checks ok; recal (T, b) = (0.6221, −0.3559); `O_baked.pt` `b17c290e…`.
   - S: 5,174 updates; checks ok; (0.8934, −0.0730); `S_baked.pt` `e0ba3342…`.
 
-  The look-1 read (`read64_1`, `contrast64_looks1.json` [`15d76688`]) gave **extend** for both arms, so look 2 was
+  The look-1 read (`read64_1`, `~/chess-artifacts/operations/rl-value-followup/step2/contrast64_looks1.json` [`15d76688`]) gave **extend** for both arms, so look 2 was
   required for both arms and the control.
 - **Abort.** `c64_2` started at 22:14:56. Seat A finished with exit 0 (4,800 games). Seat B aborted at 00:17:03 on
   2026-11-28 after 2,417 games. One game (pair 884, half 0) reached 600 plies unresolved under `--on-max-plies abort`
   (Amendment 1), and the launcher exited 1.
 - **Set-aside.** Seat B's five files were moved into `step2/arenas/hC64/aborted_20261128T055457Z/` at 00:54:57
-  (05:54:57Z). They are preserved, with their own `SHA256SUMS` [`6ba9b1f3`] (all five verify OK):
+  (05:54:57Z). They are preserved, with their own `~/chess-artifacts/operations/rl-value-followup/step2/arenas/hC64/aborted_20261128T055457Z/SHA256SUMS` [`6ba9b1f3`] (all five verify OK):
 
   | File | sha256 |
   |---|---|
@@ -846,14 +846,14 @@ Step 2 finished with exit 0 at 10:03:19 EST on 2026-11-28 (`step2/STEP2_DONE`). 
   - Every other seat: 0. That covers the abort-sealed seats (Step 1's hC64/hC16 look 1, `hO64_1`/`hS64_1`, `hC64_2_A`)
     and every draw seat (`hO64_2`, `hS64_2`, `h*16_1`, `f*{64,16,1}_1`).
   - **Sensitivity:** rescoring that game as 0 or 1 instead of 0.5 moves the control's E by ∓0.03 Elo and each Δ by
-    ±0.04 Elo. No label changes. The HOLD bound (12 of 4,800) was not approached.
+    ±0.03 Elo. No label changes. The HOLD bound (12 of 4,800) was not approached.
 
 ### The numbers
 
 All are recomputed from the game logs with an independent stdlib implementation of the seat-balanced, opening-paired
 estimator (slope 1600 / ln 10, z 1.96). Every value matches the banked JSON to the printed digit.
 
-**Deciding read, 64 sims.** `step2/contrast64_looks12.json` [`dc0c56e2`]. Looks 2026112721 (3,200 games per arm,
+**Deciding read, 64 sims.** `~/chess-artifacts/operations/rl-value-followup/step2/contrast64_looks12.json` [`dc0c56e2`]. Looks 2026112721 (3,200 games per arm,
 Step 1's hC games for the control) and 2026112722 (9,600 per arm); 12,800 games per arm, 2,702 opening keys.
 
 | Arm (value head on kC's policy) | E vs kC | Δ vs control | Arm-control ρ | Rule |
@@ -862,7 +862,7 @@ Step 1's hC games for the control) and 2026112722 (9,600 per arm); 12,800 games 
 | S (search only) | **−15.78 [−20.28, −11.29]** | **−10.83 [−16.99, −4.67]** | +0.042 | **worse than the control**; own E: value loss vs the parent |
 | control hC (0.5 / 0.5, phase B's C) | −4.95 [−9.35, −0.55] | — | — | (the control's own E is not ruled on) |
 
-Look 1 alone (`contrast64_looks1.json` [`15d76688`]): O E +2.50 [−6.64, +11.63], Δ +6.19 [−6.08, +18.46], ρ +0.026; S E
+Look 1 alone (`~/chess-artifacts/operations/rl-value-followup/step2/contrast64_looks1.json` [`15d76688`]): O E +2.50 [−6.64, +11.63], Δ +6.19 [−6.08, +18.46], ρ +0.026; S E
 −17.81 [−26.61, −9.00], Δ −14.11 [−26.12, −2.11], ρ +0.029; control −3.69 [−12.12, +4.74]. The rule said extend for
 both arms.
 
@@ -870,18 +870,20 @@ both arms.
 
 | Read | O | S | Control |
 |---|---|---|---|
-| 16 sims head-swap, look 1, E vs kC (`contrast16_looks1.json` [`23bd1c23`]) | +10.86 [+0.62, +21.09] | −10.31 [−19.80, −0.83] | −7.49 [−17.18, +2.19] |
+| 16 sims head-swap, look 1, E vs kC (`~/chess-artifacts/operations/rl-value-followup/step2/contrast16_looks1.json` [`23bd1c23`]) | +10.86 [+0.62, +21.09] | −10.31 [−19.80, −0.83] | −7.49 [−17.18, +2.19] |
 | 16 sims head-swap, Δ vs control (ρ) | +18.35 [+5.10, +31.59] (+0.117) | −2.82 [−16.25, +10.60] (+0.019) | — |
-| Full net vs kC, 64 sims (`full64.json` [`25955d20`]) | −0.98 [−10.00, +8.04] | −22.15 [−30.99, −13.31] | — |
-| Full net vs kC, 16 sims (`full16.json` [`51e30469`]) | +2.17 [−7.65, +11.99] | −2.28 [−12.04, +7.48] | — |
-| Full net vs kC, 1 sim (`full1.json` [`b5bb085f`]) | +29.10 [+16.38, +41.82] | −51.25 [−63.66, −38.83] | — |
+| Full net vs kC, 64 sims (`~/chess-artifacts/operations/rl-value-followup/step2/full64.json` [`25955d20`]) | −0.98 [−10.00, +8.04] | −22.15 [−30.99, −13.31] | — |
+| Full net vs kC, 16 sims (`~/chess-artifacts/operations/rl-value-followup/step2/full16.json` [`51e30469`]) | +2.17 [−7.65, +11.99] | −2.28 [−12.04, +7.48] | — |
+| Full net vs kC, 1 sim (`~/chess-artifacts/operations/rl-value-followup/step2/full1.json` [`b5bb085f`]) | +29.10 [+16.38, +41.82] | −51.25 [−63.66, −38.83] | — |
 
 Full nets: 3,200 games per arm, seed 2026112721.
 
 ### What this licenses
 
-- **A search-only value target, at 64 sims on pool_C, damages the value head.** By the registered rule it is worse
-  than the 0.5 / 0.5 blend (Δ −10.83 [−16.99, −4.67]), and its own E is a value loss vs the parent.
+- **In this run (one training seed, one match seed per look), the search-only value target's net, read as value on
+  kC's policy, is worse than the 0.5 / 0.5 blend and loses to the parent.** By the registered rule: Δ −10.83
+  [−16.99, −4.67] vs the control, and its own E is a value loss vs the parent. The head-swap reads S's whole value
+  network (trunk and head), not a value head in isolation.
   - The confound named in the design is empty: pool_C's search share is 1.0 (all 2,785,627 rows carry a stored search
     WDL, measured before Step 2). So S trained on search WDL alone.
   - The full S net also loses at 64 sims (−22.15, reported only). This matches the RL pilot's S damage
@@ -901,8 +903,11 @@ Full nets: 3,200 games per arm, seed 2026112721.
     2026112721 + 2026112722; in phase B, 2026112711).
   - Look 1 of the control is Step 1's hC reading (−3.69). Look 2 alone, 9,600 new games, reads −5.43 [−10.30, −0.56].
   - So it is not a replication of phase B's match. It is a new-sample reading in which **C's value head alone, on the
-    parent's policy, loses about as much as the full C net did.** That is consistent with C's value target carrying
-    most of C's deficit, which Step 1 could not separate. It is descriptive: the control's own E is not ruled on.
+    parent's policy, loses about as much as the full C net did.** As a share of the full net's −5.81, the control's
+    interval [−9.35, −0.55] spans about 9 % to 160 % (point 85 %): it excludes a zero share but is as consistent with
+    a small share as with all of it. Besides the policy, the openings differ from phase B, and so does the max-plies
+    policy on look 2 (draw for the replayed seat B; abort elsewhere and in phase B). It is descriptive: the control's
+    own E is not ruled on.
 - **The 1-sim full-net reads** (O +29.10, S −51.25) are the 1-sim value-veto regime (see the scoping below). They decide
   nothing and are not a strength claim.
 
