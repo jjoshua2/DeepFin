@@ -412,23 +412,29 @@ The single looks, descriptive:
 | 2 | +7.11 | +3.53 | +3.58 [−5.04, +12.21] |
 | 3 | +3.04 | +0.38 | +2.66 [−5.74, +11.06] |
 
-The point estimates fall from look 1–2 to look 3, as expected of a reading that was extended because it sat near a
-bound.
+The point estimates fall from look 1–2 to look 3. The extension condition was |Δ| ≥ 2 with the interval including
+0, so the extension was taken on a reading with a positive point estimate. Some regression toward a smaller value on
+fresh games is what such a selection predicts. It is descriptive, not a test.
 
 ### What this licenses
 
 - **The deciding contrast is not resolved.** No claim that the no-rescale target beats the rescaled one. The interval
   runs from −1.81 to +9.67: it excludes RO being worse than O by more than about 2 Elo, and does not show RO better.
-- **RO vs kC.** The record registered RO's own E with a label that "decides nothing about the contrast". Its label is
-  "generation gain over kC": +5.54 [+1.20, +9.87].
+- **RO vs kC.** The record registered RO's own E as "reported with a label" (the rule table), not as the deciding
+  reading. Its label is "generation gain over kC": +5.54 [+1.20, +9.87].
   - It is a nominal 95 % interval after an extension. The record's multi-look caveat applies: about 7 % overall
     false-positive rate.
-  - With that status, **RO is the first net trained one generation from kC whose 64-sim interval against kC excludes
-    0.** Compare:
-    - phase B's C: −5.81 [−10.07, −1.55], damage;
-    - phase B's D: −3.34 [−7.68, +1.00];
-    - Step 2's full O: −0.98 [−10.00, +8.04] at 3,200 games, and +1.60 [−2.61, +5.82] here at 16,000;
-    - Step 2's full S: −22.15.
+  - With that status, **RO is the first net trained one generation from kC whose 64-sim interval against kC lies
+    entirely above 0 (LB > 0).** Compare, all at pin `d08b03adb`, 64 sims, seat-balanced against kC:
+    - phase B's C: −5.81 [−10.07, −1.55], damage. 12,800 games, seed 2026112711, phase B's run and recipe (fresh stock
+      rows, blend value target), max-plies abort;
+    - phase B's D: −3.34 [−7.68, +1.00]. 12,800 games, seed 2026112711, phase B, abort;
+    - Step 2's full O: −0.98 [−10.00, +8.04] at 3,200 games (seed 2026112721, Step 2, draw), and +1.60 [−2.61,
+      +5.82] in this run at 16,000 (that look 1 plus seeds 2026112821 / 2026112822, draw);
+    - Step 2's full S: −22.15 [−30.99, −13.31]. 3,200 games, seed 2026112721, Step 2, draw.
+  - **Selection.** "First" follows a scan of five kC children (C, D, O, S, RO). Under a global null, the chance that at
+    least one of five lies entirely above 0 by luck alone is roughly 12–16 %: 1 − 0.975⁵ ≈ 12 % at one look each,
+    more with RO's two looks.
   - One training seed.
   - It does **not** say the target caused it: Δ against O, the same recipe with the rescaled target, is unresolved.
 - **Reported only:**
