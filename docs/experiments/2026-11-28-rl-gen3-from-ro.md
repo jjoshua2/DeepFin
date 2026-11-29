@@ -13,8 +13,8 @@ opening keys): **E = −1.00 [−6.15, +4.15]**. Neither bound excludes 0 and |E
 at 9,600 games; quote the interval". It is final, and the extension was not called. Success is false, damage is false
 (`G3/run/contrast64_looks2.json` [`893931b9`], `G3/run/verdict.json` [`8ce5c501`]).
 
-**Generation 3 did not stack.** The read shows no gain over RO. At nominal 95 % it excludes a gain larger than about
-+4 Elo, and it does not show a loss.
+**Generation 3 did not stack.** The read shows no gain over RO. At nominal 95 % it excludes a gain larger than +4.2
+Elo (upper bound +4.15), and it does not show a loss.
 
 **Reported reads** (no rule; seed 2026112931):
 
@@ -31,7 +31,9 @@ Every seat had 0 max-plies draws.
 - kC vs the SL base read +8.52 [+4.00, +13.05] (evidence log, 11-26);
 - G3 vs the SL base reads +8.69 [+1.27, +16.10].
 
-The steps after kC did not add a measured gain over the base.
+The steps after kC did not add a measured gain over the base. The two reads against the base are separate matches
+(kC vs the SL base: 12,800 games, seed 2026112612; G3 vs the SL base: 4,800 games, seed 2026112931), and G3's ±7.4
+interval cannot separate +8 from +15.
 - **G3 vs kC.** G3 vs kC reads −1.66 [−8.74, +5.41], next to RO vs kC +5.54 [+1.20, +9.87].
 - **The selection reading.** That pattern is consistent with RO's gain over kC having been partly selection: RO was 1
   of 5 kC children scanned, the only one whose interval cleared 0.
