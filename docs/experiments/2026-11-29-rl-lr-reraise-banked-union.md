@@ -36,7 +36,8 @@ Both arms retrain W exactly, changing only the schedule:
 - **Same everything else.** The SL base start, G3's trainer recipe (phase B's `TRAIN` flags, outcome-only value,
   `--no-target-q-rescale`), fresh optimizer state per phase, hparams and saved lrs from each phase's init checkpoint
   (the previous phase's model), W's planned updates and snapshots per phase (checked against W's `plan_W<k>.json`), the
-  same recalibration (SL base reference, pool_G3's hold-out games, lib23's fits / bounds / bake).
+  same recalibration fits (SL base reference, pool_G3's hold-out games, lib23's fits and bake). The recal gate is the
+  same rule re-anchored on W's own fit and applied per arm (see "Recalibration gate").
 
 **The schedule.** One cosine over W's 17,023 planned updates (4,284 / 4,410 / 4,130 / 4,199),
 L(t) = 3e-6 + (P − 3e-6)(1 + cos(πt / 17,023)) / 2, for groups 1–3; the matrix group runs at 20× throughout:
@@ -61,9 +62,10 @@ here). It has no schedule that spans separate phases, and `optimizer_state conti
 W's pinned plans.) The realised curve is four half-cosines that meet the global cosine at every boundary: continuous
 (each phase's floor is the next phase's start), starting at the peak, ending at the floor. Inside a phase it is that
 phase's own half-cosine, not the global curve's segment; the decay shape is the trainer's cosine, the shape the
-brief allowed. The pin applies update j of a phase at position max(0, j − 1), so the last update of phase k runs one
-position before its floor; the resulting step at a boundary is (lr_k − floor_k)(1 − cos(π/U_k)) / 2, below 2e-7 of the
-rate at W's phase sizes.
+brief allowed. The pin applies update j of a phase (counted from 0) at position max(0, j − 1), so the phase's last
+update runs at position U_k − 2 (the optimizer holds U_k − 1 afterwards, which is what `lr_check.py` reads). The next
+phase's first update runs at that phase's `--lr`, so the step at a boundary is (lr_k − floor_k)(1 − cos(2π/U_k)) / 2:
+below 1e-6 of the rate at W's phase sizes (largest 7.8e-7 relative, L10 phase 3).
 
 **The optimizer reset per phase is kept** (W's recipe and the schedule mechanism both need it: `cosine-phase` refuses
 continued optimizer state). Optimizer state restarts at the three boundaries, as in W.
@@ -99,13 +101,18 @@ schedule), records the per-update GPU peaks, and requires group 0 at 20 × peak 
 
 ## Kill rule (divergence)
 
-`HOLD_DIVERGE_<A>` if any phase's training losses or held-out metrics are non-finite, or if after phase 1 the held-out
-policy CE is above the SL base's by more than **0.0100**:
-- The baseline is the SL base on chunk 1's hold-out, 0.9781483 (W1's `heldout_before`). Phase 1 uses the same hold-out
-  rows from the same start, and the check also requires its `heldout_before` to equal W1's within 1e-6.
-- The margin comes from W's trajectory. W1 cut that CE by 0.0905; phases 2–4 moved their own hold-out by at most 0.0013.
-  0.0100 is 11 % of W1's gain and about 8× the largest move of a phase that learned little, so a phase-1 net worse than
-  its own start by more than that has gone backwards beyond noise.
+`HOLD_DIVERGE_<A>` if any phase's training losses or held-out metrics are non-finite, or if after phase 1 either
+held-out metric is above the SL base's by more than its margin: **policy CE + 0.0100** or **value NLL + 0.0100**.
+- The baselines are the SL base on chunk 1's hold-out: policy CE 0.9781483 and value NLL 0.7966574 (W1's
+  `heldout_before`). Phase 1 uses the same hold-out rows from the same start, and the check also requires both
+  `heldout_before` values to equal W1's within 1e-6.
+- The margins come from W's trajectory, the same way for both metrics.
+  - Policy CE: W1 cut it by 0.0905, and phases 2–4 moved their own hold-out by at most 0.0013. 0.0100 is 11 % of W1's
+    gain and about 8× the largest later move.
+  - Value NLL: W1 cut it by 0.0749 (0.7967 → 0.7217), and phases 2–4 moved it by at most 0.0023 (0.7060 → 0.7080 in
+    phase 3, the only rise). 0.0100 is 13 % of W1's gain and about 4× the largest later move.
+  - A phase-1 net worse than its own start by more than that has gone backwards beyond noise. The value check catches a
+    finite but blown-up value head before the recal gate and the matches would.
 - The HOLD stops the launcher. The owner decides (the other arm's state is kept).
 
 ## Yardstick and rule
@@ -126,9 +133,28 @@ follow-up's pinned `contrast_v2.py` helpers; `--on-max-plies draw`, 0.25 % HOLD 
   games' opponent and the openings, which correlates them positively and lowers this somewhat. No correction is
   applied; the record quotes this rate beside any single success.
 
+## Recalibration gate (per arm, anchored on the control)
+
+The gate is the value follow-up's `recal_bounds.py` rule with its anchor moved from generation 1's Zq fit to the control
+W's own final fit, in a bank-local copy, `recal_bounds_lr.py`, pinned in `SHA256SUMS`:
+- **Why the anchor moved.** That file's box is generation 2's, anchored on the generation-1 fit (T1 0.7036, b1 −0.2271,
+  so b ≥ −0.4542). W itself, a healthy net (+8.47 vs the SL base), ends at b −0.4489, 0.0053 inside that edge, after a
+  drift of −0.071 within its last phase at the floor rate (half-way snapshot b −0.3776). An arm trained at 2–5.5× W's
+  rate would miss it on drift alone (review F1 on PR #1569).
+- **R1, every phase-4 checkpoint and the final:** with (T_W, b_W) = (0.6110777644325934, −0.44893575906753536),
+  T ∈ [T_W², 1/T_W] = **[0.3734, 1.6365]** and b ∈ [2·b_W, −b_W] = **[−0.8979, +0.4489]**.
+- **R2, stability, final vs the phase-4 half-way snapshot:** |Δ ln T| and |Δb| each ≤ 0.10 × s, where s is the arm's
+  phase-4 mean rate over W's (the mean of that phase's half-cosine, (lr_4 + floor_4) / 2 / 3e-6). That gives
+  **0.1143 for L3** and **0.1642 for L10**. W's own R2 was |Δb| 0.0713, |Δ ln T| 0.0254.
+- **Per arm.** Steps `bounds_L3` and `bounds_L10`. A miss writes `HOLD_RECAL_<A>` and skips only that arm's bake and
+  matches; the other arm's deciding and reported reads run in full, and "best" is chosen among the arms that passed. The
+  launcher then writes `verdict.json` (the held arm marked "not played") and `LR_PARTIAL` and exits 85. `LR_DONE` only
+  when both arms pass.
+- Applied to W's own fits, the gate passes under both arms' bounds.
+
 **Reported only (no rule):** the arm with the larger final deciding E (L3 on a tie) vs the SL base and vs `G3_baked.pt`
-at 64 sims (seed 2026113001, 2,400 per seat, 4,800 games each); both arms vs W_baked at 16 and 1 sims (seed
-2026113001, 1,600 per seat).
+at 64 sims (seed 2026113001, 2,400 per seat, 4,800 games each); each arm that passed its gate vs W_baked at 16 and
+1 sims (seed 2026113001, 1,600 per seat).
 
 **Order.** Both arms train (L3, then L10) before any match, so a late stop still leaves both nets. Then L3's deciding
 read (with its extension if called), then L10's, then the reported reads. There is no GPU-hour case for putting L10
@@ -139,9 +165,9 @@ first: the two reads cost the same and neither gates the other.
 1. **Off-policy rows.** Every phase trains on four actors' games, none its own (as in W); a higher rate may use
    off-policy rows differently from on-policy ones, so a gain here need not transfer to a fresh chain.
 2. **The recalibration is fit to the SL base** (as W's), on pool_G3's hold-out. A larger rate moves the value head
-   further; the recal gate (the volume bank's box, b ≥ −0.4542) is unchanged. W's own fit ended at b −0.4489, close
-   to that edge, so a re-raised arm may hold at `bounds` (`HOLD_RECAL_<A>`). That is the registered gate, not a defect;
-   the owner decides.
+   further, so the gate is anchored on W's fit with R2 scaled by each arm's phase-4 rate (above), not on the
+   generation-1 box W itself nearly leaves. An arm can still hold (`HOLD_RECAL_<A>`). That stops only that arm, and the
+   owner decides. The two arms' recalibrations differ by construction; the deciding read compares baked nets.
 3. **One seed** (W's), one order of rows; no seed replicate.
 4. **The schedule shape inside a phase** is the phase's own half-cosine, not the global cosine's segment (above).
 5. **The arms vs each other** are not a registered comparison (both are read against W only).
@@ -155,14 +181,15 @@ kept).
 ## Bank and launcher
 
 `~/chess-artifacts/operations/rl-lr-reraise/` (launcher `launch_lr.sh`, sha256
-`3dcb85a0f6d52e2b8ecc233cb3637d0f8f6ac29eacd2ce4bdd74564d8cee8bc7`):
+`905719d4fd7659add75444f6d2f4c12dd8aaa34489e67b4e70c227785428d8ad`):
 
 | File | sha256 | Role |
 |---|---|---|
-| `launch_lr.sh` | `3dcb85a0` | the launcher |
-| `SHA256SUMS` | `b43227d6` | lists the seven files below; pinned in the launcher |
+| `launch_lr.sh` | `905719d4` | the launcher |
+| `SHA256SUMS` | `9e8bfc9e` | lists the eight files below; pinned in the launcher |
 | `lr_plan.py` | `6292864b` | per-phase `--lr` / `--lr-floor` from the global cosine |
-| `lr_check.py` | `5062886a` | per-phase LR take-effect check and the divergence kill rule |
+| `lr_check.py` | `82c22758` | per-phase LR take-effect check and the divergence kill rule (policy CE and value NLL) |
+| `recal_bounds_lr.py` | `568957a0` | the per-arm recal gate, anchored on W's fit |
 | `contrast_lr.py` | `de2951d9` | contrast_ww.py with `--arm`, labels naming W |
 | `saved_lr.py` | `87995aef` | unchanged copy of the wide-window bank's |
 | `W_INPUTS.sha256` | `c41b0df6` | the 22 wide-window files this run reads |
@@ -195,16 +222,20 @@ Measured basis: W's stage markers (same pin, same host, same chunks).
 
 ### Harness (fake HOME, no torch, no GPU)
 
-`test/harness_lr.sh` with `test/fake_lr.py`: PASS=19 WRONG=0
-(`~/chess-artifacts/operations/rl-lr-reraise/test/harness_lr.out` [`b9e89c9a`]). A fake wide-window bank (four sealed
+`test/harness_lr.sh` with `test/fake_lr.py`: PASS=22 WRONG=0
+(`~/chess-artifacts/operations/rl-lr-reraise/test/harness_lr.out` [`f1ebcc51`]). A fake wide-window bank (four sealed
 chunk pools whose gen-0 is the real SL base, W's four flat phases made by the same fake trainer with W's seed, W's plans),
-`lr_plan.py`, `lr_check.py`, `saved_lr.py`, `contrast_lr.py`, `contrast_v2.py`, `seat_state_v.py`, `recal_bounds.py`
+`lr_plan.py`, `lr_check.py`, `saved_lr.py`, `contrast_lr.py`, `contrast_v2.py`, `seat_state_v.py`, `recal_bounds_lr.py`
 and every inline check run for real. The fake trainer implements the pin's flat and cosine-phase schedules with its
 position rule, and writes the realised lrs where the pin does (summary, half-way snapshot metrics, the saved optimizer).
 Covered:
 - refusals 90 / 94 / 93 / 92 (a changed W plan) / 81;
 - **the take-effect mutant** (a phase that records the flags and runs W's flat rate): `HOLD_LR_L3`, nothing after;
-- the kill rule both ways: phase-1 held-out CE 0.99 holds L3 after phase 1; a NaN loss in L10 phase 3 holds L10 with
+- the per-arm recal gate: L10's final fit out of the W-anchored box gives exit 85, `HOLD_RECAL_L10` only, L3 baked and
+  read in full (deciding and reported), no L10 bake or seat, best = L3, `LR_PARTIAL`, no `LR_DONE`; the box and the
+  R2 scale checked against the run's own lr plans;
+- the kill rule: phase-1 held-out CE 0.99 holds L3 after phase 1; phase-1 held-out value NLL 0.82 (policy CE fine)
+  holds L3 after phase 1; a NaN loss in L10 phase 3 holds L10 with
   L3 complete;
 - the clean pass: both plans chained from the peak to the floor; all 8 phases' LR checks; continuity at every boundary;
   `same` with W's exact rows and order in all 8; both smokes at their peaks; the fits (6, SL base, pool_G3's collect);
@@ -222,4 +253,4 @@ Covered:
 - That `ref_banked_pc.py` accepts W's chunks under the new flags: the lr flags are not collect settings, and W's own
   references passed with the same chunk settings.
 - GPU memory at 10× the rate (the smoke measures it; the rate does not change activations) and host RAM (as W's).
-- Whether the recal gate passes for a re-raised arm (Confound 2).
+- Whether the recal gate passes for a re-raised arm (Confound 2); a hold now stops only that arm.
