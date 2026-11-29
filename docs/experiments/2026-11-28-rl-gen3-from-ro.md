@@ -1,4 +1,4 @@
-# RL: third generation, fresh games from RO, no-rescale policy target, outcome-only value (registered 11-28; not launched)
+# RL: third generation, fresh games from RO, no-rescale policy target, outcome-only value (launched 11-28; held at rtfid on saturated roots 11-29, Amendment 1 amends the gate)
 
 Bank: `~/chess-artifacts/operations/rl-gen3-from-ro/` (new). Read only: the no-rescale bank
 (`~/chess-artifacts/operations/rl-policy-norescale/`: `RO_baked.pt`, RO's train record, `rt_check.py`,
@@ -206,7 +206,7 @@ rows are already on disk (`run/pool_G3`), so no new collect is needed.
 
 ## Bank and launcher
 
-`~/chess-artifacts/operations/rl-gen3-from-ro/`:
+`~/chess-artifacts/operations/rl-gen3-from-ro/` (as registered; **Amendment 1 supersedes the launcher and `SHA256SUMS` hashes below**):
 
 | File | sha256 | What |
 |---|---|---|
@@ -218,7 +218,7 @@ rows are already on disk (`run/pool_G3`), so no new collect is needed.
 
 Also stamped here (neither the launcher nor `SHA256SUMS` pins them):
 - `test/ckpt_peek.py` [`a62a2434`] and `test/ro_saved_lr.txt` [`6940adb2`]: RO's saved lr;
-- `test/harness_g3.sh` [`9b5f1eb7`] and `test/fake_g3.py` [`931eae3e`]: the harness.
+- `G3/test/pre_amend1/harness_g3.sh` [`9b5f1eb7`] and `G3/test/pre_amend1/fake_g3.py` [`931eae3e`]: the harness as registered (Amendment 1 extends both).
 
 **Reused read only and pinned:**
 - the value follow-up's `VF/SHA256SUMS.step23` [`9f7cc7b2`]: `lib23.sh`'s run / smoke / opt / fits / bounds / bake /
@@ -255,7 +255,7 @@ and `run/exit`.
 
 ### Launch and stop
 
-1. `sha256sum ~/chess-artifacts/operations/rl-gen3-from-ro/launch_g3.sh` must print `b992730f…` (full value above).
+1. `sha256sum ~/chess-artifacts/operations/rl-gen3-from-ro/launch_g3.sh` must print `b992730f…` (full value above; after Amendment 1, `d32e55fc…`).
 2. When the GPU is free, measure idle and write the release line:
    `echo "g3 idle_mib=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | head -1) $(date -Is)" >> ~/chess-artifacts/operations/rl-gen3-from-ro/GPU_RELEASED_BY_OPERATOR`
 3. Authorise: `date -Is > ~/chess-artifacts/operations/rl-gen3-from-ro/G3_GO`
@@ -281,9 +281,9 @@ the training run about 1.8 GB (RO's `arm_RO`).
 
 ### Harness (fake HOME, no torch, no GPU)
 
-**Files:** `G3/test/harness_g3.sh` [`9b5f1eb7`] with `G3/test/fake_g3.py` [`931eae3e`].
-- The default pass: **21 of 21 pass** (`G3/test/harness_g3.out` [`6b2530b9`]).
-- A second run with a smaller fake edge took the extension path: 21 of 21 (`G3/test/harness_g3.extend.out`
+**Files:** `G3/test/pre_amend1/harness_g3.sh` [`9b5f1eb7`] with `G3/test/pre_amend1/fake_g3.py` [`931eae3e`].
+- The default pass: **21 of 21 pass** (`G3/test/pre_amend1/harness_g3.out` [`6b2530b9`]).
+- A second run with a smaller fake edge took the extension path: 21 of 21 (`G3/test/pre_amend1/harness_g3.extend.out`
   [`7580528a`]).
 
 **Setup:**
@@ -326,3 +326,174 @@ re-stamped to it. There was no mutant series, per the owner's rule.
 - **The collect's settings are checked only after it finishes.** `ckcollect` runs after the collect of about 5.2 h, so
   a wrong setting would cost that GPU time before the HOLD. The flags are the ones phase B's precheck accepted for
   pool_C; the risk was accepted in #1565's review.
+
+## Amendment 1: the fidelity gate on saturated roots (2026-11-29)
+
+### What happened
+
+The launch (launcher `b992730f…`, 22:21 EST 11-28) held at `rtfid` with `run/HOLD_RETARGET` at 04:05:24 EST 11-29
+(launcher exit 1). Nothing was trained. Every earlier stage passed:
+- **collect:** sealed after 5.4 h wall; 27,955 games, 2,846,291 rows;
+- **`ckcollect`:** ok;
+- **`retarget`:** 12.9 min;
+- **`rtcheck`:** ok, `changed_frac` 0.754.
+
+`rt_fidelity.py` failed only check (a):
+- (a) the rescale-ON rebuild reproduced the stored target on **4,411 of 4,500** sampled rows (98.02 %; worst miss
+  0.811). The gate needs ≥ 99.9 %.
+- (b) the rescale-OFF rebuild reproduced the retarget on 4,500 of 4,500.
+
+### Evidence
+
+These scans are mine, on the CPU and read only, confirming Codex's diagnosis. Banked in `G3/amend1/`.
+
+**The gate's own sample** (`G3/amend1/sample_G3.json` [`78e5a207`], tool `G3/amend1/fid_scan.py` [`757d52f2`]):
+- **All 89 misses are saturated roots.** Every entry of the replay's completed-Q vector lies on one side within 0.001
+  of ±1, |root_node_q| ≥ 0.999, and the spread (max − min) is at most **3.2008e-5**.
+- **With the class rule below** (cutoff 3.3e-5), the class holds 147 rows, and all 89 misses are among them. Outside the
+  class, **4,353 of 4,353** rows reproduce.
+- **On class rows the no-rescale target is the prior.** Its max distance to the normalised prior is 4.9e-5.
+- **pool_C's same sample** (`G3/amend1/sample_poolC.json` [`e26006b3`]): 3 misses (4,497 of 4,500, as the no-rescale run
+  read). All 3 are in a 31-row class, and 4,469 of 4,469 reproduce outside it.
+
+**The whole pool**, every rebuildable row (`G3/amend1/pool_G3.json` [`ab4dc09d`], `G3/amend1/pool_poolC.json`
+[`f12b737a`]):
+
+| | G3 | pool_C |
+|---|---|---|
+| Rows / rebuildable | 2,846,291 / 2,813,414 | 2,785,627 / 2,752,092 |
+| Class rows (rule below) | **86,177** (3.06 % of rebuildable) | **32,323** (1.17 %) |
+| All saturated one-sided roots (no spread cutoff) | 121,097 (4.30 %) | 93,937 (3.41 %) |
+| Check (a) misses, all rows | 49,718 (1.77 %) | 7,191 (0.26 %) |
+| ... of them in the class | 48,299 | 6,064 |
+| ... saturated one-sided, spread above the cutoff | 502 (spread ≤ 1.05e-4) | 925 (≤ 1.17e-4) |
+| ... outside the one-sided set | 917 | 202 |
+| Check (a) reproduction outside the class | 99.948 % | 99.959 % |
+| Stored `root_net_value` exactly ±1 | **42,457** | **61** |
+
+Notes on the table:
+- **The 917 and 202 misses outside the one-sided set are the same signature** (`G3/amend1/nonsat_G3.json` [`2886273a`],
+  `G3/amend1/nonsat_poolC.json` [`658cbf37`], tool `G3/amend1/nonsat_fail.py` [`851e4085`]). Every completed Q is within
+  1e-4 of ±1, on one side, with spread ≤ 7.0e-5. They miss the set only through |root_node_q| < 0.999 (median 0.98).
+- **So every check-(a) miss in either pool is a root whose completed Q all sit within 0.001 of ±1, with spread ≤
+  1.2e-4.** I found no miss of any other kind.
+- **Codex's counts are confirmed.** Class G3 86,177, pool_C 32,323; in-class misses 48,299 and 6,064; net value ±1
+  42,457 vs 61.
+- The decisive-game shares are similar: 49.50 % (G3) vs 49.86 % (`collect_C`), from the collect manifests.
+
+### Mechanism (pin `d08b03adb`)
+
+- **Q is stored at float32.** `finalize.py:1275–1280` stores each root's completed child Q (and log prior and visits)
+  as float32. The root net value is stored as float32 too (`root_net_value`, read at `finalize.py:1284`). The search
+  computed them in float64.
+- **The float32 spacing near 1 is 5.96e-8.** A root whose completed Q all sit within ~1e-4 of +1 (or −1) therefore keeps
+  only a few hundred to a few thousand representable values across its spread (3e-5 / 5.96e-8 ≈ 500).
+- **The stored target divides that spread out.** It is the rescaled one: `gumbel.py:1163`,
+  `completed = completed / max(max_q - min_q, 1e-8)`, then × the root σ scale (11.4 at 64 visits, 15.8 at 108). A spread
+  of a few 1e-5 is stretched to [0, 1], so a float32 rounding of one Q moves a logit by up to about
+  σ × 5.96e-8 / spread.
+- **That makes the stored rescaled target precision noise.** On these rows it cannot be reproduced from the stored Q,
+  however correct the rebuild is.
+- **The no-rescale target has no division.** Its logit spread is σ × spread ≈ 1e-4 to 1e-3, so the target is the prior
+  to within 1e-3: check (c) below, worst 4.9e-5 on the sample.
+- **Retarget is fine.** The retarget output (check (b), 4,500 of 4,500) and `rt_check` are unaffected.
+
+### The change
+
+**New gate: `rt_fidelity_a1.py`.** It is in this bank (`5131a488…`, listed in `SHA256SUMS`) and is
+`~/chess-artifacts/operations/rl-policy-norescale/rt_fidelity.py` [`366e8c86`] with check (a) restricted plus two new checks. The no-rescale bank's file is not modified.
+
+**The saturated class.** A sampled row is in the class iff, over its support, all three hold:
+- the replay's completed-Q vector (visited children their stored Q; unvisited the mixed value, as
+  `_completed_q_transform`) has every entry ≥ 0.999 or every entry ≤ −0.999;
+- |root_node_q| ≥ 0.999;
+- the spread is ≤ **3.3e-5**.
+
+**About the cutoff.** The 3.3e-5 cutoff was **chosen from the replay**: it is the smallest round value above the
+largest failing spread in the sample, 3.2008e-5. It is narrower than the worst-case reach of float32 rounding: a 1e-3
+target miss needs a logit error of about 4e-3, so spread ≲ σ × 5.96e-8 / 4e-3 ≈ 1.7e-4 at 64 visits and 2.4e-4 at 108.
+The whole-pool misses reach 1.05e-4 (G3) and 1.17e-4 (pool_C), inside that bound.
+- A narrower class exempts fewer rows, so the gate is stricter for it, never laxer. The whole-pool precision misses
+  just above the cutoff (502 in G3) and those with |root_node_q| < 0.999 (917) still count against (a').
+- I kept the root-Q clause from the coordinator's rule for the same reason, although the mechanism does not need it.
+
+**Checks** (each a HOLD on failure):
+
+| Check | Rule | G3 sample | pool_C sample |
+|---|---|---|---|
+| (a') | rescale-ON reproduces the stored target (1e-3) on ≥ 99.9 % of rows **outside** the class | 4,353 / 4,353 | 4,469 / 4,469 |
+| (s) | the class is ≤ 4 % of the sample (else HOLD: the exemption is no longer small) | 147 (3.27 %) | 31 (0.69 %) |
+| (b) | rescale-OFF reproduces the retarget (1e-6) on **every** row (unchanged) | 4,500 / 4,500 | 4,500 / 4,500 |
+| (c) | on class rows the rescale-OFF rebuild is within 1e-3 of the normalised prior | 147 / 147 (worst 4.9e-5) | 31 / 31 (3.6e-5) |
+
+Runs: `G3/amend1/rt_fidelity_a1.G3.json` [`8dbac8b4`] and `G3/amend1/rt_fidelity_a1.poolC.json` [`716a45f8`], both
+written there, not to `run/`.
+
+**`launch_g3.sh`:**
+- `rtfid` runs `$GB/rt_fidelity_a1.py` instead of the no-rescale bank's `rt_fidelity.py`.
+- The recorded `inputs.txt` of the registered launch (`PRIOR_INPUTS_A1`, exactly) is accepted **once**. It is moved to
+  `inputs.pre_amend1.txt` and replaced; any other difference still refuses (84). This is the no-rescale Amendment 1
+  pattern.
+- Nothing else changed. The registered launcher, `SHA256SUMS` and harness files are kept byte for byte in
+  `G3/test/pre_amend1/`.
+
+| File | sha256 |
+|---|---|
+| `launch_g3.sh` (amended) | `d32e55fcdc1d3aa52cd9874019ca01c2c908852a3c9bd025b2801407490e1f6f` |
+| `SHA256SUMS` (amended; adds `rt_fidelity_a1.py`) | `4a5daac92d90ae0cc3f2219a132bccb573ba787e5ceb509a8bed9ef9e63845cf` |
+| `rt_fidelity_a1.py` | `5131a48818ce18ac15e699e3214ed971c85dc14e6b9b4285c89e5cf1a70dd38e` |
+| `test/pre_amend1/launch_g3.sh` (as launched) | `b992730f0282df530878a8b8cbf5e4a9b814202aa0f9da794d4d727b7e3898df` |
+
+### Harness
+
+`G3/test/harness_g3.sh` [`49144f0a`] with `G3/test/fake_g3.py` [`1143d946`] and `test/stub_pin/`, a numpy stand-in for
+`rebuild_improved_policy` / `gumbel_cfg_for`: **25 of 25 pass** (`G3/test/harness_g3.out` [`034f68c9`]).
+- **The fake collect now carries root statistics.** It has one saturated root per shard: Q within 1e-6 of +1, the
+  stored target built from the float64 Q, and Q stored at float32, as the real ones are.
+- **Both gates run for real** with the stand-in. The real `rt_check.py` passes on the fake retarget.
+
+**What it proves:**
+- **The registered launch reproduced.** With the pre-amendment launcher:
+  - an interrupted collect, then the relaunch resumes it;
+  - `rt_fidelity.py`'s (a) misses on the saturated rows while (b) holds;
+  - `HOLD_RETARGET`, nothing trained.
+- **The Amendment 1 resume:**
+  - after the `held_<UTC>` move, a recorded `inputs.txt` that is not exactly `PRIOR_INPUTS_A1` is refused (84);
+  - with it, the inputs migrate once;
+  - collect, ckcollect, retarget and rtcheck are skipped (no collect or retarget call);
+  - `rtfid` reruns `rt_fidelity_a1.py` and passes: class rows are exempt and miss (a), and every row outside
+    reproduces;
+  - the full pass completes.
+- **A miss outside the class holds.** Two ordinary rows per shard swap stored targets: (a') fails, (c) still passes,
+  `HOLD_RETARGET`, nothing smoked or trained.
+
+### Resume
+
+- Completed steps keep their outputs.
+  - `collect`, `ckcollect`, `retarget` and `rtcheck` have exits that read 0, so they are skipped.
+  - `rtfid` (exit 1) reruns on the CPU, then the run continues at `plan`.
+- The held files are moved, never deleted:
+```bash
+G=~/chess-artifacts/operations/rl-gen3-from-ro
+sha256sum $G/launch_g3.sh                     # d32e55fcdc1d3aa52cd9874019ca01c2c908852a3c9bd025b2801407490e1f6f
+U=$(date -u +%Y%m%dT%H%M%SZ); mkdir $G/run/held_$U && mv $G/run/HOLD_RETARGET $G/run/rt_fidelity.json $G/run/held_$U/
+setsid nohup bash $G/launch_g3.sh >> $G/run/g3.log 2>&1 < /dev/null &
+```
+- `G3_GO` and the `g3` release line are already in place. The guard re-checks that the GPU is idle at launch and again
+  before `smoke_G3`.
+
+### What this adds (open, not resolved here)
+
+- **RO's value output saturates far more often than kC's.** RO's net returns a stored root value of exactly ±1 on
+  42,457 G3 rows. kC returned it on 61 pool_C rows, at similar decisive-game shares (49.50 % vs 49.86 %). The saturated
+  class is 2.7 times as common (3.06 % vs 1.17 % of rebuildable rows).
+  - A possible cause is RO's recalibration: its bake divides the value logits by T 0.6245 and shifts the draw logit by
+    −0.356, which sharpens the WDL.
+  - This amendment does not test that. It is an open observation about RO, and it may matter for G3's value training,
+    for the arena and for the next generation's recalibration.
+- **A new confound.** About 1.7–3 % of G3's training rows train the policy toward approximately the prior:
+  - 86,177 class rows (3.06 %), where (c) shows the no-rescale target equals the prior to 1e-3 on the sample;
+  - 48,299 of them (1.70 % of all rows) are rows whose stored rescaled target was precision noise.
+
+  Under the stored target those rows would have trained toward that noise instead. This is part of the no-rescale
+  target's effect on G3 and adds to the "no control arm" confound: a G3 result also carries RO's value saturation.
