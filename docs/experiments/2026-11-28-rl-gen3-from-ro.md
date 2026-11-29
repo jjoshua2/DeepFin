@@ -16,8 +16,8 @@ rows. Its policy target was rebuilt without the min-max Q rescale, and its value
 - RO − O read +3.93 [−1.81, +9.67], not resolved.
 
 Source: `~/chess-artifacts/operations/rl-policy-norescale/run/contrast64_looks3.json` [`707e536b`] (rule: RO − O
-"not resolved at 16,000 games per arm", RO's own "generation gain over kC"). That record's verdict is being written
-separately, and this record does not edit it.
+"not resolved at 16,000 games per arm", RO's own "generation gain over kC"). The verdict is recorded in
+[the no-rescale record](2026-11-28-rl-policy-norescale-target.md) (#1564, merged as `f585b0bdb`).
 
 RO is the first trained generation since kC whose own interval excludes 0 against its parent. The RL loop is the main
 path to strength (owner, 11-20). Data volume showed that chains need fresh rows (≥ ~2.8M rows per generation, used
@@ -216,7 +216,7 @@ rows are already on disk (`run/pool_G3`), so no new collect is needed.
 | `gpu_guard_g3.sh` | `59f66d87…` (also pinned in the launcher) | the no-rescale guard with stage `g3`, this bank's release file and lock, and the no-rescale, pre-cooldown, value follow-up and deep/fast locks taken read only |
 | `gpu_scan.sh` | `d1aee351…` | copied, as the guard pins |
 
-Also pinned:
+Also stamped here (neither the launcher nor `SHA256SUMS` pins them):
 - `test/ckpt_peek.py` [`a62a2434`] and `test/ro_saved_lr.txt` [`6940adb2`]: RO's saved lr;
 - `test/harness_g3.sh` [`9b5f1eb7`] and `test/fake_g3.py` [`931eae3e`]: the harness.
 
@@ -323,3 +323,6 @@ re-stamped to it. There was no mutant series, per the owner's rule.
   `rtfid` and `plan` before any training.
 - **That a real collect resume at this shape replays the same games.** This rests on #1444's tests and its review (I31),
   not on this harness. The harness shows only that the launcher reruns the identical command.
+- **The collect's settings are checked only after it finishes.** `ckcollect` runs after the collect of about 5.2 h, so
+  a wrong setting would cost that GPU time before the HOLD. The flags are the ones phase B's precheck accepted for
+  pool_C; the risk was accepted in #1565's review.

@@ -1,4 +1,4 @@
-# RL: no-rescale policy target, one generation from kC on banked pool_C (launched 11-28; held at same_RO on a path field, Amendment 1 fixes the check)
+# RL: no-rescale policy target, one generation from kC on banked pool_C (read 11-28: RO − O +3.93 [−1.81, +9.67], not resolved at 16,000 games per arm; RO vs kC +5.54 [+1.20, +9.87])
 
 Bank: `~/chess-artifacts/operations/rl-policy-norescale/` (new). Read only: phase B's `pool_C`, the value follow-up
 bank (`common23/`, `seat_state_v.py`, Step 2's arm O and its banked games), `kC_baked.pt`. Pin `d08b03adb`, the
@@ -189,7 +189,7 @@ fresh generation, collected by RO itself. That needs its own record.
 
 | File | sha256 | What |
 |---|---|---|
-| `launch_rn.sh` | `7b7fa4eac357f24780216c94e1577302f3ada7951b9afbf1e14f3bc7cf7f4a51` | the launcher |
+| `launch_rn.sh` | `7b7fa4eac357f24780216c94e1577302f3ada7951b9afbf1e14f3bc7cf7f4a51` (as launched; amended launcher `4375dde3…`, see Amendment 1) | the launcher |
 | `SHA256SUMS` | `6ffba68ac97d4d4fecf4e0a22c7fe7f37a5d96d70258de4c65cce6394ef9d4f8` | pinned by the launcher; lists the next six |
 | `rt_check.py` | `0121fcc9…` | retarget identity + effect (numpy + zarr) |
 | `rt_fidelity.py` | `366e8c86…` | rebuild fidelity (CPU torch) |
@@ -225,7 +225,7 @@ fresh generation, collected by RO itself. That needs its own record.
 
 ### Launch and stop
 
-1. `sha256sum ~/chess-artifacts/operations/rl-policy-norescale/launch_rn.sh` must print `7b7fa4ea…` (full value
+1. `sha256sum ~/chess-artifacts/operations/rl-policy-norescale/launch_rn.sh` must print `7b7fa4ea…` (as launched; amended launcher `4375dde3…`, see Amendment 1) (full value
    above).
 2. When the GPU is free, measure idle and write the release line:
    `echo "rn1 idle_mib=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | head -1) $(date -Is)" >> ~/chess-artifacts/operations/rl-policy-norescale/GPU_RELEASED_BY_OPERATOR`
@@ -348,3 +348,101 @@ setsid nohup bash $N/launch_rn.sh >> $N/run/rn.log 2>&1 < /dev/null &
 ```
 `RN_GO` and the `rn1` release line are already in place. The guard re-checks that the GPU is idle at launch and again
 before `fits`.
+
+## Verdict (read 2026-11-28)
+
+The run finished with exit 0 at 21:44:54 EST on 2026-11-28 (`run/RN_DONE`). The extension was taken: look 3, seed
+2026112822.
+
+**Registered reading:** Δ = E_RO − E_O = **+3.93 [−1.81, +9.67] at 16,000 games per arm. "Not resolved at 16,000
+games per arm; quote the interval."** This is final.
+
+### Run history (EST, from `run/resume.log`, the exit files and the held dir)
+
+- **First launch.** 14:09:45, pid 3698199, launcher `7b7fa4ea…`.
+  - `retarget`: 14:09:45 to 14:23:53, 14 min of CPU. It rebuilt 2,752,092 rows, kept 33,535 solved roots, and found 0
+    tablebase overrides.
+  - `rtcheck`: to 14:32:01, `changed_frac` **0.758**, so 75.8 % of rebuildable rows moved by more than 1e-3.
+  - `rtfid`: (a) the rescale-on rebuild reproduced pool_C's stored target on **4,497 of 4,500** sampled rows (worst
+    difference 0.027); (b) the rescale-off rebuild reproduced the retarget on **4,500 of 4,500** (worst 0.0).
+  - `smoke_RO`, then `train_RO` (14:37:27 to 15:09:39; 5,174 updates, check ok), then `opt_RO` ok.
+  - `same_RO` held at 15:09:40 on the path field described in Amendment 1. The held `HOLD_TRAIN_CHECK` and
+    `same_RO.json` are kept in `run/held_20261128T201813Z/`.
+- **Relaunch.** 15:18:23, pid 3707805, launcher `4375dde3…`. Every exit-0 step was skipped and `same_RO` passed
+  **9 of 9**:
+  - `presented.npz` equals O's;
+  - the gen_0000 models are byte-identical (`c48a7b2c…`);
+  - kC's held-out reading before any update has `value_nll` and `policy_entropy` equal to O's;
+  - its `policy_ce` is **0.85248** vs O's 0.86702, so the trainer saw the rebuilt target.
+
+  Then came fits, bounds, bake (`RO_baked.pt`), the 64-sim looks 1 and 2, `read64_2` (extend), look 3, `read64_3`,
+  and the 16- and 1-sim reads.
+- **0 max-plies draws** in every seat of every read: 12 seats at 64 sims, 4 at 16, 4 at 1.
+
+### The numbers
+
+Every number was recomputed from the game logs with an independent stdlib implementation of the seat-balanced,
+opening-paired estimator. Every value matches the banked JSON to the printed digit.
+
+| Read | E_RO vs kC | E_O vs kC | Δ = RO − O | ρ | Rule |
+|---|---|---|---|---|---|
+| **64 sims, looks 1–3 (16,000 per arm, 2,848 keys)** | **+5.54 [+1.20, +9.87]** | +1.60 [−2.61, +5.82] | **+3.93 [−1.81, +9.67]** | +0.099 | **not resolved at 16,000 games per arm**; own RO: "generation gain over kC" |
+| 64 sims, looks 1–2 (9,600 per arm, 2,080 keys) | +8.10 [+2.72, +13.48] | +1.63 [−3.53, +6.79] | +6.47 [−0.74, +13.69] | +0.063 | extend (taken) |
+| 16 sims, look 1 (3,200 per arm), reported only | +12.92 [+3.28, +22.56] | +2.17 [−7.65, +11.99] | +10.75 [−1.62, +23.12] | +0.193 | reported only |
+| 1 sim, look 1 (3,200 per arm), reported only | +26.17 [+13.52, +38.81] | +29.10 [+16.38, +41.82] | −2.93 [−18.33, +12.47] | +0.262 | reported only |
+
+**Banked files** (sha256):
+
+| File | sha256 |
+|---|---|
+| `run/contrast64_looks3.json` | `707e536bac6ef9eeb57d59faa8ed5a511876115c9669381863c653f3f895d794` |
+| `run/contrast64_looks2.json` | `81ac7b5a3575aa4db266e5c54ef7752bb9c60200cd0f7ec9d6c8fc9e8383769d` |
+| `run/contrast16.json` | `9fe15db9ea15fe0b4d338d2f36841e8e9b9891983ef6d84b703fa9eb978041c0` |
+| `run/contrast1.json` | `5b9fc7489a4c0c91799f9ec622106f962182ae4aaed134e9d72ba39653a8e817` |
+| `run/verdict.json` | `72fb7615606380ba18494786916627be82f6a766daad26e0d890d3271ec1b0f5` |
+| `run/RO_baked.pt` | `40b5117dde17341795ff27d882cd4f16d07232a014b452a65c798e352eee6ad2` |
+
+`~/chess-artifacts/operations/rl-policy-norescale/SHA256SUMS.outputs` [`4647272c`] (new, 64 lines) lists the run's
+outputs: reads, net, gates, train record, arenas and held files.
+
+The single looks, descriptive:
+
+| Look (6,400 games per arm) | E_RO | E_O | Δ |
+|---|---|---|---|
+| 2 | +7.11 | +3.53 | +3.58 [−5.04, +12.21] |
+| 3 | +3.04 | +0.38 | +2.66 [−5.74, +11.06] |
+
+The point estimates fall from look 1–2 to look 3. The extension condition was |Δ| ≥ 2 with the interval including
+0, so the extension was taken on a reading with a positive point estimate. Some regression toward a smaller value on
+fresh games is what such a selection predicts. It is descriptive, not a test.
+
+### What this licenses
+
+- **The deciding contrast is not resolved.** No claim that the no-rescale target beats the rescaled one. The interval
+  runs from −1.81 to +9.67: it excludes RO being worse than O by more than about 2 Elo, and does not show RO better.
+- **RO vs kC.** The record registered RO's own E as "reported with a label" (the rule table), not as the deciding
+  reading. Its label is "generation gain over kC": +5.54 [+1.20, +9.87].
+  - It is a nominal 95 % interval after an extension. The record's multi-look caveat applies: about 7 % overall
+    false-positive rate.
+  - With that status, **RO is the first net trained one generation from kC whose 64-sim interval against kC lies
+    entirely above 0 (LB > 0).** Compare, all at pin `d08b03adb`, 64 sims, seat-balanced against kC:
+    - phase B's C: −5.81 [−10.07, −1.55], damage. 12,800 games, seed 2026112711, phase B's run and recipe (fresh stock
+      rows, blend value target), max-plies abort;
+    - phase B's D: −3.34 [−7.68, +1.00]. 12,800 games, seed 2026112711, phase B, abort;
+    - Step 2's full O: −0.98 [−10.00, +8.04] at 3,200 games (seed 2026112721, Step 2, draw), and +1.60 [−2.61,
+      +5.82] in this run at 16,000 (that look 1 plus seeds 2026112821 / 2026112822, draw);
+    - Step 2's full S: −22.15 [−30.99, −13.31]. 3,200 games, seed 2026112721, Step 2, draw.
+  - **Selection.** "First" follows a scan of five kC children (C, D, O, S, RO). Under a global null, the chance that at
+    least one of five lies entirely above 0 by luck alone is roughly 12–16 %: 1 − 0.975⁵ ≈ 12 % at one look each,
+    more with RO's two looks.
+  - One training seed.
+  - It does **not** say the target caused it: Δ against O, the same recipe with the rescaled target, is unresolved.
+- **Reported only:**
+  - At 16 sims RO reads +12.92 vs kC and Δ +10.75 [−1.62, +23.12]. Same direction, unresolved.
+  - At 1 sim (the value-veto regime) the two arms are level, Δ −2.93.
+- **Confounds** (as registered): one seed; both targets describe games played under the rescaled target; recalibration
+  per arm; rescale changes sharpness as well as ranking.
+
+### Follow-up
+
+A fresh generation from RO (actor RO, no-rescale target, outcome-only value) is proposed, in its own record.
