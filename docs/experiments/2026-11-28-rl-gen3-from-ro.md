@@ -389,11 +389,19 @@ Notes on the table:
 - **The float32 spacing near 1 is 5.96e-8.** A root whose completed Q all sit within ~1e-4 of +1 (or −1) therefore keeps
   only a few hundred to a few thousand representable values across its spread (3e-5 / 5.96e-8 ≈ 500).
 - **The stored target divides that spread out.** It is the rescaled one: `gumbel.py:1163`,
-  `completed = completed / max(max_q - min_q, 1e-8)`, then × the root σ scale (11.4 at 64 visits, 15.8 at 108). A spread
-  of a few 1e-5 is stretched to [0, 1], so a float32 rounding of one Q moves a logit by up to about
-  σ × 5.96e-8 / spread.
-- **That makes the stored rescaled target precision noise.** On these rows it cannot be reproduced from the stored Q,
-  however correct the rebuild is.
+  `completed = completed / max(max_q - min_q, 1e-8)`, then × the root σ scale (11.4 at 64 visits, 15.8 at 108). The
+  collect computed it from the search's float64 Q; the statistics were rounded to float32 only afterwards, when the row
+  was serialised. A spread of a few 1e-5 is stretched to [0, 1], so a float32 rounding of one Q moves a reconstructed
+  logit by up to about σ × 5.96e-8 / spread.
+- **So the failure is reconstruction sensitivity, a loss of information in the serialised root statistics.** The
+  stored target was computed at collect time from float64 Q and cannot be reproduced from the float32 statistics,
+  however correct the rebuild is. It is not shown to be wrong: on these rows the min-max rescale turns Q differences
+  ≤ 3.3e-5 into a confident target. Those are genuine search values, but the differences are far below any meaningful
+  value resolution.
+- **What the stored target looks like there** (the 147 class rows of the gate sample, numpy; the reviewer of #1566
+  measured the same and I re-ran it): on 73 % of them the stored rescaled target is more than 0.05 from the normalised
+  prior (max |stored − prior| median 0.28, worst 0.92), while the retarget's no-rescale target is within 2.5e-4 of the
+  prior on every one.
 - **The no-rescale target has no division.** Its logit spread is σ × spread ≈ 1e-4 to 1e-3, so the target is the prior
   to within 1e-3: check (c) below, worst 4.9e-5 on the sample.
 - **Retarget is fine.** The retarget output (check (b), 4,500 of 4,500) and `rt_check` are unaffected.
@@ -493,7 +501,35 @@ setsid nohup bash $G/launch_g3.sh >> $G/run/g3.log 2>&1 < /dev/null &
     for the arena and for the next generation's recalibration.
 - **A new confound.** About 1.7–3 % of G3's training rows train the policy toward approximately the prior:
   - 86,177 class rows (3.06 %), where (c) shows the no-rescale target equals the prior to 1e-3 on the sample;
-  - 48,299 of them (1.70 % of all rows) are rows whose stored rescaled target was precision noise.
+  - 48,299 of them (1.70 % of all rows) are rows whose stored rescaled target cannot be reconstructed from the
+    float32 statistics.
 
-  Under the stored target those rows would have trained toward that noise instead. This is part of the no-rescale
-  target's effect on G3 and adds to the "no control arm" confound: a G3 result also carries RO's value saturation.
+  Under the stored target those rows would instead train toward a confident target built from Q differences ≤ 3.3e-5
+  (far from the prior on 73 % of sampled class rows, above). This is part of the no-rescale target's effect on G3 and
+  adds to the "no control arm" confound: a G3 result also carries RO's value saturation.
+- **RO's move choice on those rows.** The collect's actor samples its played moves from the stored rescaled target
+  (temperature 0.5 decaying to 0.1). So on about 1.7 % of G3's rows (the 49,718 irreproducible rows; 7,191,
+  0.26 %, in kC's pool_C), RO's move choice was driven by Q differences ≤ 3.3e-5. The collect statistics, verified
+  from the manifests (the reviewer of #1566 listed the same), show no damage that can be attributed to it. None is
+  claimed:
+
+  | Collect | G3 (actor RO) | `collect_C` (actor kC) |
+  |---|---|---|
+  | Mates | 6,628 | 7,222 |
+  | Tablebase-adjudicated share | 55.2 % | 53.3 % |
+  | Decisive share | 49.50 % | 49.86 % |
+  | Mean game plies | 118.2 | 116.1 |
+- **Likely cause of RO's saturation (hypothesis): bake temperatures compound along the chain.** Each bake divides the
+  value head's last-layer logits by its fitted T, and the next generation trains from the baked file.
+  - kC's T is 0.701 (`VOL/kC_baked.pt.json` [`309d5c91`]).
+  - phase B arm C (blend value) fitted 0.721 (`DF/stage2/phaseb/C_baked.pt.json` [`01034768`]).
+  - Step 2 arm O (outcome-only) fitted 0.622 (`VF/step2/O_baked.pt.json` [`66fa4d4c`]).
+  - RO (outcome-only) fitted 0.6245, applied on top of the already sharpened `kC_baked.pt`
+    (`~/chess-artifacts/operations/rl-policy-norescale/run/RO_baked.pt.json` [`3d470c67`]).
+
+  If the hypothesis holds, a chain sharpens every generation. The outcome-only arms fit about 0.62 against about 0.72
+  for the blend arm.
+  - **Watch items:** G3's own fitted T (`run/fits_G3/recal_final.json`), and the share of `root_net_value` = ±1 in the
+    next collect.
+  - **Gate margin:** gate (s) caps the saturated class at 4 % of the sample, and G3 is at 3.27 %. A later generation
+    whose class grows past the cap HOLDs at `rtfid`, by design.
