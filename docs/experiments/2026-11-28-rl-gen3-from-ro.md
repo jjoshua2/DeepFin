@@ -1,10 +1,102 @@
-# RL: third generation, fresh games from RO, no-rescale policy target, outcome-only value (launched 11-28; held at rtfid on saturated roots 11-29, Amendment 1 amends the gate)
+# RL: third generation, fresh games from RO, no-rescale policy target, outcome-only value (read 11-29: G3 vs RO −1.00 [−6.15, +4.15], not resolved at 9,600 games; generation 3 did not stack)
 
 Bank: `~/chess-artifacts/operations/rl-gen3-from-ro/` (new). Read only: the no-rescale bank
 (`~/chess-artifacts/operations/rl-policy-norescale/`: `RO_baked.pt`, RO's train record, `rt_check.py`,
 `rt_fidelity.py`), the value follow-up's `common23/`, deep/fast phase A's `collect_C` manifest and phase B's
 `stage2_flags.sh` / arm_C metrics, `kC_baked.pt`, `sl_base.pt`. Pin `d08b03adb`, the commit every phase A / B, value
 follow-up and no-rescale run used.
+
+## Verdict (read 2026-11-29)
+
+**By the pre-committed rule: not resolved at 9,600 games.** G3 vs RO at 64 sims, 9,600 games (looks 1 and 2, 2,083
+opening keys): **E = −1.00 [−6.15, +4.15]**. Neither bound excludes 0 and |E| < 2, so the rule's label is "not resolved
+at 9,600 games; quote the interval". It is final, and the extension was not called. Success is false, damage is false
+(`G3/run/contrast64_looks2.json` [`893931b9`], `G3/run/verdict.json` [`8ce5c501`]).
+
+**Generation 3 did not stack.** The read shows no gain over RO. At nominal 95 % it excludes a gain larger than about
++4 Elo, and it does not show a loss.
+
+**Reported reads** (no rule; seed 2026112931):
+
+| Read | Games | E (Elo) [95 %] | File |
+|---|---|---|---|
+| G3 vs kC, 64 sims | 4,800 | −1.66 [−8.74, +5.41] | `G3/run/contrast_kC64.json` [`9f5fc1ee`] |
+| G3 vs the SL base, 64 sims | 4,800 | **+8.69 [+1.27, +16.10]** | `G3/run/contrast_SL64.json` [`7c40231a`] |
+| G3 vs RO, 16 sims | 3,200 | −5.97 [−15.62, +3.68] | `G3/run/contrast16.json` [`2bb279d0`] |
+| G3 vs RO, 1 sim | 3,200 | **−97.72 [−109.57, −85.86]** | `G3/run/contrast1.json` [`385c773c`] |
+
+Every seat had 0 max-plies draws.
+
+**Where the chain stands.** SL base → kC → RO → G3 sits at about +8 over the SL base:
+- kC vs the SL base read +8.52 [+4.00, +13.05] (evidence log, 11-26);
+- G3 vs the SL base reads +8.69 [+1.27, +16.10].
+
+The steps after kC did not add a measured gain over the base.
+- **G3 vs kC.** G3 vs kC reads −1.66 [−8.74, +5.41], next to RO vs kC +5.54 [+1.20, +9.87].
+- **The selection reading.** That pattern is consistent with RO's gain over kC having been partly selection: RO was 1
+  of 5 kC children scanned, the only one whose interval cleared 0.
+- **This is not claimed.** The reads are separate matches on different seeds and opening draws. Elo is not transitive
+  across them, and G3 is a different net from RO.
+
+**The 1-sim read is an observation; its cause is unread.**
+- G3 vs RO at 1 sim is −97.72 [−109.57, −85.86]. In the no-rescale run, RO vs kC at 1 sim read +26.17 [+13.52, +38.81]
+  (`~/chess-artifacts/operations/rl-policy-norescale/run/contrast1.json` [`5b9fc748`]).
+- The 1-sim arena is the value-veto instrument: under the training search shape the veto scale is S = 5.1. It measures
+  how a single network evaluation steers the move, not search strength.
+- A diagnosis is commissioned separately. This record makes no causal claim. Two facts belong beside it:
+  - G3's value head was trained outcome-only from RO's baked head, then recalibrated with RO as the reference (T 0.6581);
+  - RO's value saturation is the open observation in Amendment 1.
+
+**The recipe took effect** (every check passed):
+- **Collect** (`G3/run/collect_check.json` [`080b7b00`]): 27,955 games, 2,846,291 rows, actor RO, settings equal to
+  `collect_C`'s but the seed. `game_resumes` is empty, so no collect was resumed and the resume confound does not apply.
+- **Fidelity gate** (`G3/run/rt_fidelity.json` [`8dbac8b4`], the Amendment 1 gate):
+  - 147 class rows (3.27 %);
+  - outside the class, 4,353 of 4,353 reproduce;
+  - (b) 4,500 of 4,500;
+  - (c) worst 4.9e-5.
+- **Training:**
+  - 5,286 updates, equal to the plan (`G3/run/train_G3.check.json` [`32d959bc`]);
+  - 2,706,342 trainable rows, each presented once;
+  - `same_G3` has all 13 checks true (`G3/run/same_G3.json` [`e28fcdf3`]): the retarget of this collect, rescale false,
+    gen0 and init are RO, RO's settings except seed / snapshots / multiplier, outcome-only value.
+- **Smoke:** peak reserved 16.96 GiB over 3 updates (`G3/run/smoke_mem_G3.json` [`ff6531ac`]). Realised group-0 lr after
+  update 1 is 5.9999999992e-05 (`G3/run/lr_G3.json` [`4d89e88f`]). The optimizer check is ok (`G3/run/opt_G3.json`
+  [`a79cd120`]).
+- **Recalibration** against RO (`G3/run/recal_bounds_G3.json` [`5aaadd14`]): the final fit is T 0.6581, b −0.2258,
+  inside the box, and R2 is ok against the half-way snapshot (T 0.6429).
+- **Bake** (`G3/run/G3_baked.pt.json` [`57dc0859`], `G3/run/G3_baked.pt.verify.json` [`92384d36`]): the policy is
+  bit-identical. `G3_baked.pt` sha256 is `f2b8022f4d4359ef44a9f2a7ff12dc727f12abe095cd7aaf926f19e88e4096b0`.
+
+**Watch items from Amendment 1, as read:**
+- G3's own fitted T is 0.6581, a little less sharp than RO's 0.6245. It is applied on top of a head that RO's bake had
+  already sharpened, so the compounding hypothesis is neither confirmed nor refuted by one value.
+- No next collect exists, so the ±1 share was not measured again.
+
+### Timeline (EST)
+
+| Time | Event |
+|---|---|
+| 11-28 22:21:10 | Launch, launcher `b992730f…`; `collect` starts |
+| 11-29 03:44:13 | Collect sealed (18,786 s active); `ckcollect` ok; `retarget` starts |
+| 03:57:07 | `rtcheck` (ok, `changed_frac` 0.754) |
+| 04:05:24 | **HOLD**: `rtfid` (a) 4,411 of 4,500; `HOLD_RETARGET`, launcher exit 1; nothing trained |
+| — | Amendment 1 (#1566, merged as `ea68f6f14`): the fidelity gate on saturated roots, launcher `d32e55fc…` |
+| 04:41:56 | `HOLD_RETARGET` and the failing `rt_fidelity.json` moved to `run/held_20261129T094156Z/` (`G3/run/held_20261129T094156Z/rt_fidelity.json` [`02d0ba40`]) |
+| 04:42:02 | Inputs migrated once (`inputs.pre_amend1.txt`) |
+| 04:42:08 | Relaunch; collect / ckcollect / retarget / rtcheck skipped; `rtfid` passes |
+| 04:42:31–05:45:00 | plan, smoke, train (04:49:20–05:25:10), opt, same_G3, fits, bounds, bake |
+| 05:45:52–07:45:38 | Deciding seats, looks 1 and 2 |
+| 07:45:39 | `read64_2`: final, no extension |
+| 07:45:39–09:59:52 | Reported seats: kC, SL base, 16 sims, 1 sim |
+| 09:59:54 | `G3_DONE`, launcher exit 0 |
+
+Source: `G3/run/resume.log` [`777b4222`]. Wall time was 11.6 h including the 37-minute hold.
+
+**Output hashes.** `~/chess-artifacts/operations/rl-gen3-from-ro/SHA256SUMS.outputs` covers 125 files: every json,
+exit, log and txt file in `run/`, the held files, the fits, the train manifest and metrics, the arena game logs,
+results, PGNs and logs, and `G3_baked.pt`. It does not cover the pools. Its sha256 is
+`df59c66ddf6ad549e980bf34a974c0bc96c5df7c0bc34be03354b94ba6bd1aee`.
 
 ## Why
 
@@ -509,7 +601,8 @@ setsid nohup bash $G/launch_g3.sh >> $G/run/g3.log 2>&1 < /dev/null &
   adds to the "no control arm" confound: a G3 result also carries RO's value saturation.
 - **RO's move choice on those rows.** The collect's actor samples its played moves from the stored rescaled target
   (temperature 0.5 decaying to 0.1). So on about 1.7 % of G3's rows (the 49,718 irreproducible rows; 7,191,
-  0.26 %, in kC's pool_C), RO's move choice was driven by Q differences ≤ 3.3e-5. The collect statistics, verified
+  0.26 %, in kC's pool_C), RO's move choice was driven by Q differences ≤ 1.2e-4 (the whole-pool bound on those rows;
+  ≤ 3.3e-5 on the 48,299 class rows among them). The collect statistics, verified
   from the manifests (the reviewer of #1566 listed the same), show no damage that can be attributed to it. None is
   claimed:
 
