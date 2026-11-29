@@ -46,6 +46,7 @@ previous citation.
 | `DF/` | `~/chess-artifacts/operations/rl-deep-fast` |
 | `VF/` | `~/chess-artifacts/operations/rl-value-followup` |
 | `PC/` | `~/chess-artifacts/operations/rl-precooldown-start` |
+| `G3/` | `~/chess-artifacts/operations/rl-gen3-from-ro` |
 | `~/chess-artifacts/` | `~/chess-artifacts` |
 | `~/` | `~/` |
 
@@ -384,6 +385,7 @@ and .4555 vs SL base; U2 49.75% vs F1 and 45.375% vs SL base; SL base vs eight-t
 ## Registered but not yet read / queued
 
 - **Pre-cooldown start** ([record](2026-11-27-rl-precooldown-start.md)): Stage 0 and Stage 1 (P half) **read 11-28**; moved to "Already answered". Not launched: the E2 half (A, B; `own` unread) and the Stage 2 chain from P.
+- **Third generation from RO** ([record](2026-11-28-rl-gen3-from-ro.md), registered 11-28, **not launched**): fresh 27,955-game stock-64 collect by `RO_baked.pt` (pool_C's settings, seed 2026112901), target rebuilt without the rescale (`retarget`), G3 trained from RO with RO's recipe. Deciding G3 vs RO at 64 sims (seeds 2026112931 / 2026112932, 9,600 games; extension 2026112933 to 16,000); success LB > 0, damage UB < 0. Reported: G3 vs kC and vs the SL base (64 sims, 4,800 games each), G3 vs RO at 16 / 1 sims. No control arm. Bank `~/chess-artifacts/operations/rl-gen3-from-ro/` (`launch_g3.sh` `b992730f…`).
 - **`search-compose` queue after addendum 7** (`RC/search-compose/PREREG.sha256.addendum`), items not yet read: batch screen `bs_identity`, `bs_accum`, `bs_N256`, `bs_A512`, `bs_A2048`, `bs_N512` (rule in addendum 6: P-noise supported if A2048 beats A512, or N512 beats N256, on changed-row precision at matched KL by ≥ 0.05 on both BT4 raw and C3 raw with the paired CI excluding 0). Added in addendum 5: `ext_ch` (BT4/C3 1-ply child values). Read since and moved to "Already answered": `t0_head`, `t0_F12`, `t0_Q50`, `child_recal`, `uci_lc0` (+ no-TB rerun), `uci_ceres` (stopped).
 - **Parked in addendum 6 with launch conditions:** `rt_cs02` / `rt_cs005` and `rtc_*` (search re-tune); `r4` / `r16` (P1 at s vs base at 2s); `h1_*`; `h64_PbVp`; low-budget GPU searches; `ext_children`; every fresh-seed confirmation unless a rule calls for it.
 - **GPU window (PREREG addendum 8):** complete, including `bs_N256` and the accumcheck rerun; scored in `batch_screen/score.v1.json`. `bs_N512` was not run. The `search-compose/` bank is read-only since 11-21.
