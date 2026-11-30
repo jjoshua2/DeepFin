@@ -267,14 +267,17 @@ written and no trained step was lost.
 | Stop | Time (EST) | Before | Release line | Reading (logged) | Cause |
 |---|---|---|---|---|---|
 | 1 | 20:39:45 (refusing from 20:24:44) | `train_L3p3` | `lr idle_mib=3070` | 13.1–15.2 GB, last 14,773 MiB | the owner playing a game: the guard was right |
-| 2 | 22:33:13 (refusing from 22:18:11) | `train_L3p4` | `lr idle_mib=3288` | 3,970–4,840 MiB at 1–8 % | ordinary desktop drift |
+| 2 | 22:33:13 (refusing from 22:18:11) | `train_L3p4` | `lr idle_mib=3288` | 3,970–4,840 MiB (utilisation not logged) | ordinary desktop drift |
 
 - Between the stops, the 21:49 relaunch skipped every finished step and trained phase 3.
 - L3 phases 1–3 are done and passed all their checks: `lrchk` ok on all three, plus `same` and the train checks.
   `ref_L3p4` and `plan_L3p4` are done; `train_L3p4` never started (the guard refuses before a step's `.started` is
   written).
-- **Stop 2 cause.** After stop 2, memory read 4.3–4.7 GB at 1–8 % utilisation. Windows' per-process GPU view showed
-  only desktop applications (a browser at 1.2 GB, a terminal, a game launcher at 0.3 GB, chat apps) and no game.
+- **Stop 2 cause.** After stop 2, a manual reading (not from `guard.log`) showed memory at 4.3–4.7 GB and
+  utilisation at 1–8 %. Windows' per-process GPU view showed only desktop applications (a browser at 1.2 GB, a
+  terminal, a game launcher at 0.3 GB, chat apps) and no game.
+  - `guard.log` has no utilisation figure for stop 2: the memory check failed first, and utilisation is sampled only
+    after it passes. That manual 1–8 % is the only evidence behind the new 20 % bound.
   - The old band was [idle − 512, idle + 512].
   - The old sanity cap of 4,096 MiB meant an honest new release line (about 4,300) could not even be written.
   - The owner uses this desktop while runs go, and every bank carries the same guard.
@@ -303,13 +306,17 @@ written and no trained step was lost.
 - A game or another training job adds several GB and sustained utilisation. Stop 1's game read 13–15 GB, about 10 GB
   over the band's top; another training job of this repo reserves about 17 GiB.
 - Same-user GPU jobs are also refused by the process scan, whatever their memory.
-- The residual: a process of another Windows user, invisible to the scan, using under 1.5 GB above the baseline at
-  under 20 % would pass. Neither a game nor a training job fits that.
-- As before, the guard checks only at step and seat boundaries, never during a phase.
+- **The residual.** Windows processes are invisible to the process scan, which reads WSL's `/proc` only. So a light
+  Windows game passes at a boundary if it uses under 1.5 GB above the baseline at under 20 % utilisation: a 2D game,
+  a chess GUI, or a game paused in a menu. A full 3D game or a training job does not fit that.
+- **Unchanged from before:** the guard checks only at step and seat boundaries, never during a phase. A game started
+  mid-phase is not seen until the next boundary. A large one is then an out-of-memory risk for the running phase:
+  about 17 + 4.3 + 10 GiB (training, desktop, a game like stop 1's) against 31.82 GiB.
 
 **Memory margin.**
-- The launcher's own measured training peak is the 3-update smoke: 16.96 GiB reserved of 31.82 GiB total
-  (`run/lr_L3.json`).
+- The launcher's own measured training peak is the 3-update smoke: 16.96 GiB reserved
+  (`~/chess-artifacts/operations/rl-lr-reraise/run/lr_L3.json` [`a4f16d65`]) of 31.82 GiB total (`device_total_gib`
+  in `~/chess-artifacts/operations/rl-lr-reraise/run/smoke_mem_L3.json` [`3cf32b71`]).
 - With the desktop at the highest reading the amended guard can accept (7,680 MiB = 7.50 GiB, at the cap), desktop
   plus run is 24.46 GiB. That leaves **7.36 GiB** before the CUDA context, which torch's counters do not include
   (typically 0.5–1 GiB, not measured here), so about 6.4–6.9 GiB in practice.
@@ -328,9 +335,17 @@ written and no trained step was lost.
 **No trained step is redone.** On relaunch, every step whose exit reads 0 is skipped. The run resumes at
 `train_L3p4`, with phase 4's reference and plan already done.
 
-**Before relaunch, the owner** replaces (not appends: the first matching line decides) the `lr` line in
-`GPU_RELEASED_BY_OPERATOR` with a freshly measured baseline, e.g. `lr idle_mib=<about 4300> <ISO time>`. The old
-3,288 line would still refuse stop 2's highest reading (4,840 > 3,288 + 1,536 = 4,824).
+**Before relaunch, the coordinator (acting as operator) writes the release line.** It replaces the `lr` line in
+`GPU_RELEASED_BY_OPERATOR` rather than appending, because the first matching line decides. The line is
+**`lr idle_mib=3450 <ISO time>`**, which gives the band [2,938, 4,986].
+- **3,450 is chosen, not measured.** It must lie between 3,304 and 3,582:
+  - quiet desktop: B − 512 ≤ 3,070 gives B ≤ 3,582 (tonight's quiet readings were 3,070–3,288);
+  - stop 2: B + 1,536 ≥ 4,840 gives B ≥ 3,304 (its readings were 3,970–4,840).
+- **A measured line would be wrong in either direction.** One taken at about 4,300 (a busy desktop) would refuse a
+  quiet desktop (3,070 < 4,300 − 512). The old 3,288 line still refuses stop 2's highest reading
+  (4,840 > 3,288 + 1,536 = 4,824).
+- **The lower edge protects nothing.** Memory below the baseline cannot be a game or a second job, since both add
+  memory. The lower edge exists only because the rule is unchanged, and the chosen baseline keeps it out of the way.
 
 **Harness:**
 - The guard harness (`test/harness_guard_lr.sh`) sources the real amended guard and the pre-amendment copy against a
@@ -339,7 +354,8 @@ written and no trained step was lost.
   - Accepted: 4.6 GB at 8 % with a 4,300 baseline.
   - Refused: 14.8 GB; 25 % utilisation; `idle_mib` 7000.
   - The edges: idle + 1536 at 19 % accepted, idle + 1537 refused, idle − 513 refused, exactly 20 % refused.
-  - 4,840 MiB is refused under the old 3,288 line and accepted under a fresh 4,300 line.
+  - 4,840 MiB is refused under the old 3,288 line and accepted under a 4,300 line. The chosen 3,450 line is not a
+    harness case; its band [2,938, 4,986] follows from the rule the edge cases test.
   - The pre-amendment copy refuses the stop-2 reading, an honest 4,300 line, and 12 % utilisation.
 - The launcher harness adds the three migration cases (migrate once and relaunch with nothing re-run; second
   migration refused; another changed input refused): **PASS=25 WRONG=0**
