@@ -23,8 +23,9 @@ look 2, no extension):
   base reads +9.12 [+1.74, +16.50]. Those are different games and seeds, so this is not a contradiction, but it is not
   corroboration either.
 - 16 sims shows nothing for either arm.
-- **Reading:** a 3× re-raise on the finished base is at worst neutral and probably a few Elo better. 10× hurts at
-  64 sims. Neither is a route to +15 per generation on its own.
+- **Reading:** for a 3× re-raise on the finished base the interval runs from about neutral (+0.8) to +10.7, point
+  +5.7, one seed, with the registered ~7.6 % two-arm false-positive rate. 10× hurts at 64 sims. Neither is a route to
+  +15 per generation on its own.
 - This does not establish an optimal RL rate: two points and a control, on off-policy banked rows, one seed.
 - The owner's standing point: a flat or small result here does not test the pre-cooldown start hypothesis; that is
   what the [pre-cooldown generations 2–6 record](2026-11-29-rl-precooldown-gen2.md) measures.
