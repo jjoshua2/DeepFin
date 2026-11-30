@@ -300,9 +300,10 @@ At this size the expected 95 % half-width is about ±4.5 Elo (G3's 9,600-game re
   - `CUDA_VISIBLE_DEVICES` empty is refused (94), and so are the test-only variables.
 - **Resume.** A step whose exit reads 0 is skipped. A collect resumes at game granularity (#1444). A DONE seat is never
   replayed.
-- **Stopping.** `run/STAGE_STOP` stops the launcher cleanly at the next stage boundary (exit 80; move it aside to
-  continue). The boundaries are bench, collect_G1, train_G1, read_G1, collect_G2, train_G2, read_G2 and reported.
-  `kill -TERM $(cat run/fv.pid)` stops at once.
+- **Stopping.** `$FV/run/STAGE_STOP` (with `FV=$HOME/chess-artifacts/operations/rl-fast-volume`, see Launch) stops the
+  launcher cleanly at the next stage boundary (exit 80; move it aside to continue). The boundaries are bench,
+  collect_G1, train_G1, read_G1, collect_G2, train_G2, read_G2 and reported. `kill -TERM $(cat $FV/run/fv.pid)` stops
+  at once.
 
 ## Confounds (named)
 
@@ -392,11 +393,22 @@ Also banked: the Codex scoping answer (`FV/scoping-20261129/codex_proof_scoping.
 leads, and every one relied on above was re-read from the files cited) and the start audit (`FV/prelaunch/start_audit.py`
 [`e771cf01`]).
 
-**Launch.**
-1. Once the LR verdict is merged, write `echo "arm=<A> pr=<N>" > ~/chess-artifacts/operations/rl-fast-volume/LR_ARM`
-   and `echo go` into the bank's `FV_GO`.
-2. Add the `fv` release line to the bank's `GPU_RELEASED_BY_OPERATOR`.
-3. Run `mkdir -p run && setsid nohup ~/chess-artifacts/operations/rl-fast-volume/launch_fv.sh > run/fv.log 2>&1 &`.
+**Launch.** Every path is absolute, with no `cd`. Before this fix the log path was relative, so where it landed
+depended on the shell's directory. Set the bank once, on its own line:
+
+```bash
+FV=$HOME/chess-artifacts/operations/rl-fast-volume
+```
+
+1. Once the LR verdict is merged, `echo "arm=<A> pr=<N>" > $FV/LR_ARM` and `echo go > $FV/FV_GO`.
+2. Add the `fv` release line to `$FV/GPU_RELEASED_BY_OPERATOR`, replacing any older `fv` line. Like the pre-cooldown
+   bank's, it is a chosen baseline that covers both quiet and busy desktop readings (band [idle − 512, idle + 1536]).
+3. Launch:
+
+   ```bash
+   mkdir -p $FV/run
+   setsid nohup $FV/launch_fv.sh > $FV/run/fv.log 2>&1 &
+   ```
 
 ### Harness (fake HOME, no torch, no GPU)
 

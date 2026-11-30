@@ -375,10 +375,11 @@ other reads"). The arms are compared only through their curves vs the SL base, w
 
 ## Recovery and stop
 
-- **Stop:** `kill -TERM $(cat run_<A>/pg.pid)` stops now. `touch run_<A>/STAGE_STOP` stops at the next stage boundary.
-  Every HOLD stops, and the owner decides.
-- **Reading a partial chain:** after any stop, `rule_pg.py final run_<A>/verdict.json run_<A>` reads the completed
-  generations. It adds "stopped by a HOLD after generation L" when a HOLD file is present.
+All paths below are absolute, with `B=$HOME/chess-artifacts/operations/rl-precooldown-gen2` set first (see Launch).
+- **Stop:** `kill -TERM $(cat $B/run_<A>/pg.pid)` stops now. `touch $B/run_<A>/STAGE_STOP` stops at the next stage
+  boundary (see launch step 4 for when). Every HOLD stops, and the owner decides.
+- **Reading a partial chain:** after any stop, `python3 $B/rule_pg.py final $B/run_<A>/verdict.json $B/run_<A>` reads
+  the completed generations. It adds "stopped by a HOLD after generation L" when a HOLD file is present.
 - **Nothing is deployed.** The launcher writes only under this bank. It reads every other bank read-only and never
   touches the live checkout or its GPU lock.
 - **A relaunch** resumes at the failed step. A collect resumes at game granularity, and finished generations are never
@@ -462,28 +463,41 @@ collect_C's manifest `6b602719…`, and `fit_value_recal.py` `37e27420…` at th
 real pin **for each arm**, then stops at the guard (exit 8, no release line), with nothing run
 (`PG/prelaunch/real_pin_probe.txt` [`72b25caf`]).
 
-**Launch** (after the LR re-raise run has ended; one arm at a time, in the order above):
-1. `echo go > ~/chess-artifacts/operations/rl-precooldown-gen2/PG_GO_C` (or `PG_GO_D`).
-2. Write `pg idle_mib=<B> <ISO time>` in that bank's `GPU_RELEASED_BY_OPERATOR`. Replace any older `pg` line rather
-   than appending, because the first matching line decides.
-   - **B is a chosen baseline, not a measured one** (the LR amendment's lesson). The band is [B − 512, B + 1536], so B
-     must cover both the quiet and the busy desktop readings: B − 512 at or below the quietest reading, and B + 1,536 at
+**Launch** (after the LR re-raise run has ended; one arm at a time, in the order above). Every path is absolute, with
+no `cd`. A `cd … && … &` list runs as one background job, so its `cd` stays in a subshell and later relative paths
+would point elsewhere. Set the bank once, on its own line:
+
+```bash
+B=$HOME/chess-artifacts/operations/rl-precooldown-gen2
+```
+
+1. `echo go > $B/PG_GO_C` (or `$B/PG_GO_D` for arm D).
+2. Write `pg idle_mib=<I> <ISO time>` in `$B/GPU_RELEASED_BY_OPERATOR`. Replace any older `pg` line rather than
+   appending, because the first matching line decides.
+   - **I is a chosen baseline, not a measured one** (the LR amendment's lesson). The band is [I − 512, I + 1536], so I
+     must cover both the quiet and the busy desktop readings: I − 512 at or below the quietest reading, and I + 1,536 at
      or above the busiest.
-   - Example: tonight's readings were 3,070–3,288 MiB quiet and up to 4,840 busy. Those need 3,304 ≤ B ≤ 3,582, and
+   - Example: tonight's readings were 3,070–3,288 MiB quiet and up to 4,840 busy. Those need 3,304 ≤ I ≤ 3,582, and
      `pg idle_mib=3450` gives the band [2,938, 4,986].
    - A line measured on a busy desktop (about 4,300) would refuse a quiet one, since 3,070 < 4,300 − 512.
-   - With B = 3,450 the most desktop memory the guard admits is 4,986 MiB. That leaves about 9.5 GiB against the
+   - With I = 3,450 the most desktop memory the guard admits is 4,986 MiB. That leaves about 9.5 GiB against the
      training peak (32,607 − 4,986 − 17,364 − 495) and about 19 GiB against the collect peak.
-3. `cd ~/chess-artifacts/operations/rl-precooldown-gen2 && mkdir -p run_C && setsid nohup ./launch_pg.sh C > run_C/pg.log 2>&1 &`.
+3. Launch arm C (for D, replace `C` with `D` throughout):
+
+   ```bash
+   mkdir -p $B/run_C
+   setsid nohup $B/launch_pg.sh C > $B/run_C/pg.log 2>&1 &
+   ```
 4. **To stop C after its generation 2 and run D's.** If C2 does not pass, the chain ends by itself (`PG_DONE`) and no
-   marker is needed. Otherwise, `touch run_C/STAGE_STOP` only **after `run_C/resume.log` shows `run msmoke_2`**.
+   marker is needed. Otherwise, `touch $B/run_C/STAGE_STOP` only **after `$B/run_C/resume.log` shows
+   `run msmoke_2`** (`grep -q 'run msmoke_2' $B/run_C/resume.log`).
    - `msmoke_2` is the first step after generation 2's last stage boundary (`read_G2`). From then on, the next boundary
      is `collect_G3`, so C2 finishes its reads and decision and the launcher exits 80 before G3's collect.
    - The marker fires at the **next** boundary. Touched earlier, during C2's collect or training, it stops C at
      `train_G2` or `read_G2`, in the middle of generation 2. That loses nothing: moving the marker aside and relaunching
      resumes at the stopped stage and skips every finished step. But C2 is not yet decided.
-   - Then launch `D` the same way. The same rule applies to stopping D after its generation k: wait for `run msmoke_<k>`
-     in `run_D/resume.log`.
+   - Then launch `D` the same way (steps 1 and 3 with `D`). The same rule applies to stopping D after its generation k:
+     wait for `run msmoke_<k>` in `$B/run_D/resume.log`, then `touch $B/run_D/STAGE_STOP`.
 
 ### Harness (fake HOME, no torch, no GPU)
 
