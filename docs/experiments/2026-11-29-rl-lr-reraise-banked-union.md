@@ -1,9 +1,103 @@
-# RL: learning-rate re-raise on the banked union, W's rows and order with a cosine from 3× / 10× the floor (registered 11-29, launched 19:11; Amendment 1 11-29: desktop-tolerant guard band)
+# RL: learning-rate re-raise on the banked union, W's rows and order with a cosine from 3× / 10× the floor (read 11-30: L3 +5.74 [+0.82, +10.66] success, L10 −8.97 [−14.26, −3.69] damage, final at 9,600 games)
 
 Bank: `~/chess-artifacts/operations/rl-lr-reraise/` (new). Read only: the wide-window bank (its four sealed chunks, W's
 plans, phase train dirs and references, `W_baked.pt`), the gen-3 bank's `pool_G3` (fit rows) and `G3_baked.pt`, the
 pre-cooldown bank's `ref_banked_pc.py`, the value follow-up's `common23/`, phase B's `stage2_flags.sh` and arm_C
 metrics, `sl_base.pt`. Pin `d08b03adb`. Nothing is collected and no row is rebuilt.
+
+
+## Verdict (read 2026-11-30)
+
+**By the registered rule** (deciding read per arm vs `W_baked.pt` at 64 sims, 9,600 games, looks 1 + 2; both final at
+look 2, no extension):
+- **L3 (peak 9e-6 / 1.8e-4): +5.74 [+0.82, +10.66] → "L3 better than W" (success).**
+- **L10 (peak 3e-5 / 6e-4): −8.97 [−14.26, −3.69] → "L10 worse than W" (damage).**
+- Both recal gates passed; best arm = L3.
+- Sources: `~/chess-artifacts/operations/rl-lr-reraise/run/verdict.json` [`c8ed2a47`], `~/chess-artifacts/operations/rl-lr-reraise/run/contrast64_L3_looks2.json` [`6a719b6c`],
+  `~/chess-artifacts/operations/rl-lr-reraise/run/contrast64_L10_looks2.json` [`d35bc56e`].
+
+**Limits, in plain words.**
+- L3's lower bound is +0.8, at the first look that could decide. With two arms the registered chance that at least one
+  falsely reads "better" is about 7.6 %.
+- The indirect comparison does not show the same margin. W vs the SL base read +8.47 [+1.22, +15.72] and L3 vs the SL
+  base reads +9.12 [+1.74, +16.50]. Those are different games and seeds, so this is not a contradiction, but it is not
+  corroboration either.
+- 16 sims shows nothing for either arm.
+- **Reading:** for a 3× re-raise on the finished base the interval runs from about neutral (+0.8) to +10.7, point
+  +5.7, one seed, with the registered ~7.6 % two-arm false-positive rate. 10× hurts at 64 sims. Neither is a route to
+  +15 per generation on its own.
+- This does not establish an optimal RL rate: two points and a control, on off-policy banked rows, one seed.
+- The owner's standing point: a flat or small result here does not test the pre-cooldown start hypothesis; that is
+  what the [pre-cooldown generations 2–6 record](2026-11-29-rl-precooldown-gen2.md) measures.
+
+**All reads** (seat-balanced, paired by opening key; 0 max-plies draws in every seat; W/D/L from the arm's side):
+
+| Read | Sims | Games (keys) | Seeds | E (Elo) [95 %] | W / D / L | Role | Source |
+|---|---:|---|---|---|---|---|---|
+| L3 vs W | 64 | 9,600 (2,057) | 2026113001 + 2026113002 | **+5.74 [+0.82, +10.66]** | 2,687 / 4,388 / 2,525 | decide: success | `contrast64_L3_looks2.json` |
+| L10 vs W | 64 | 9,600 (2,057) | 2026113001 + 2026113002 | **−8.97 [−14.26, −3.69]** | 2,597 / 4,174 / 2,829 | decide: damage | `contrast64_L10_looks2.json` |
+| L3 vs SL base | 64 | 4,800 (1,200) | 2026113001 | +9.12 [+1.74, +16.50] | 1,450 / 2,026 / 1,324 | reported | `~/chess-artifacts/operations/rl-lr-reraise/run/contrast_best_SL64.json` [`fe5c7b4b`] |
+| L3 vs G3 | 64 | 4,800 (1,200) | 2026113001 | +3.98 [−3.28, +11.25] | 1,371 / 2,113 / 1,316 | reported | `~/chess-artifacts/operations/rl-lr-reraise/run/contrast_best_G364.json` [`39084d6e`] |
+| L3 vs W | 16 | 3,200 (800) | 2026113001 | +1.85 [−7.24, +10.93] | 1,081 / 1,055 / 1,064 | reported | `~/chess-artifacts/operations/rl-lr-reraise/run/contrast16_L3.json` [`6b067e32`] |
+| L10 vs W | 16 | 3,200 (800) | 2026113001 | −0.54 [−10.68, +9.60] | 1,081 / 1,033 / 1,086 | reported | `~/chess-artifacts/operations/rl-lr-reraise/run/contrast16_L10.json` [`e45c5060`] |
+| L3 vs W | 1 | 3,200 (800) | 2026113001 | +19.11 [+7.47, +30.75] | 1,554 / 268 / 1,378 | reported | `~/chess-artifacts/operations/rl-lr-reraise/run/contrast1_L3.json` [`3564363c`] |
+| L10 vs W | 1 | 3,200 (800) | 2026113001 | +21.28 [+8.49, +34.07] | 1,556 / 284 / 1,360 | reported | `~/chess-artifacts/operations/rl-lr-reraise/run/contrast1_L10.json` [`56079514`] |
+
+- **1 sim** is the value-veto instrument, not a strength read. Both arms read about +20 vs W there, while L10 is −9 at
+  64 sims; no causal claim is made from it.
+
+**Fast-volume consequence.**
+- By the [fast-volume record's](2026-11-29-rl-fast-volume-proof.md) registered rule, an arm qualifies iff its recal gate
+  passed, its final upper bound vs W is ≥ 0 and E > 0; the higher E wins. L3 qualifies (E +5.74, UB +10.66). L10 does
+  not (E −8.97, UB −3.69). **So the rule picks L3 (peak 9e-6 / 1.8e-4).**
+- The fast-volume proof's start point is still to be fixed by its own amendment, after the pre-cooldown chain results.
+- Nothing was launched, and no `LR_ARM` file was written.
+
+**Recipe checks:**
+- **LR take-effect:** all 8 phases' `lrchk` passed; so did `same`, the train checks and the reference checks (32 of 32
+  ok). Realised end rates, groups 1–3: L3 8.1102e-6 → 5.8990e-6 → 3.8566e-6 → 3.0000e-6; L10 2.5996e-5 → 1.6045e-5 →
+  6.8546e-6 → 3.0000e-6, as planned.
+- **Held-out policy CE / value NLL per phase (before → after):**
+
+  | Phase | W | L3 | L10 |
+  |---|---|---|---|
+  | 1 | 0.9781 → 0.8876 / 0.7967 → 0.7217 | 0.9781 → 0.8951 / 0.7967 → 0.7268 | 0.9781 → 0.9271 / 0.7967 → 0.7542 |
+  | 4 | 0.8851 → 0.8842 / 0.6809 → 0.6787 | 0.8877 → 0.8855 / 0.6837 → 0.6801 | 0.9035 → 0.8961 / 0.7059 → 0.6851 |
+
+  Both arms ended phase 1 with a higher held-out CE than W's, within the kill margin (0.9781 + 0.0100). L10's value NLL
+  rose in phase 2 (0.7212 → 0.7327). L3 beat W in play despite its higher phase-1 CE; fit is not strength.
+- **Recalibration** (both gates pass; the generation-2 box would also have passed both):
+  - L3: T 0.6296, b −0.4193; R2 |Δb| 0.0605 of 0.1143 (`~/chess-artifacts/operations/rl-lr-reraise/run/recal_bounds_L3.json` [`0ad22eeb`]).
+  - L10: T 0.6931, b −0.3327; R2 |Δb| 0.0337 of 0.1642 (`~/chess-artifacts/operations/rl-lr-reraise/run/recal_bounds_L10.json` [`3c123038`]).
+  - Bakes left the policy bit-identical: `L3_baked.pt` `2c2a7463…` from phase 4's `17db7755…`
+    (`~/chess-artifacts/operations/rl-lr-reraise/run/L3_baked.pt.verify.json` [`b080436a`]); `L10_baked.pt` `1da6dd22…` from `b95de37a…`
+    (`~/chess-artifacts/operations/rl-lr-reraise/run/L10_baked.pt.verify.json` [`e53a9c2a`]).
+- **Smoke:** per-update peaks 15.07 / 16.96 / 16.96 GiB for both arms.
+
+**Run history** (`~/chess-artifacts/operations/rl-lr-reraise/run/resume.log` [`13e40084`], `~/chess-artifacts/operations/rl-lr-reraise/run/exit.history` [`c4cb6047`]):
+- Launched 19:11 on 11-29. Guard stops (exit 8) at 20:39:45 (the owner's game) and 22:33:13 (desktop drift), then
+  Amendment 1 (#1572).
+- Relaunched 23:05:14 under launcher `1abf41c1…`, after the one-time `inputs.txt` migration at 23:05:09 and the release
+  line `lr idle_mib=3450`. No guard refusal after that.
+- Every step name in `resume.log` ran exactly once. The relaunches only skipped finished steps; no finished step
+  re-ran.
+- Finished 09:11:40 on 11-30, exit 0, `LR_DONE`. The arenas used the registered seeds (2026113001 / 2026113002 at
+  1,600 / 3,200 per seat; reported reads 2026113001), with W_baked `17743cbe…`, the SL base `a39f900c…` and G3_baked
+  `f2b8022f…`.
+
+| Step | Time |
+|---|---|
+| L3 training (4 phases, 2 interruptions) | 11-29 19:11 → 23:36 |
+| L10 training | 23:36 → 01:57 |
+| fits, bounds, bakes | 01:57 → 02:35 |
+| L3 deciding (2 looks) | 02:35 → 04:36 |
+| L10 deciding | 04:36 → 06:37 |
+| L3 vs SL base, vs G3 | 06:37 → 08:36 |
+| 16 / 1 sims, reads | 08:36 → 09:11 |
+
+**Outputs:** `~/chess-artifacts/operations/rl-lr-reraise/SHA256SUMS.outputs` [`880bd730`] covers 365 files: every
+regular file at `run/`'s top level, both baked nets, the fits, the smoke and every arena file, and each phase's train
+manifest / metrics / `presented.npz` and collect manifest (phase `model.pt` and snapshots excluded, as for W).
 
 ## Why
 
