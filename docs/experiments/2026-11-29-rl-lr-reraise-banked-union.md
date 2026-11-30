@@ -1,4 +1,4 @@
-# RL: learning-rate re-raise on the banked union, W's rows and order with a cosine from 3× / 10× the floor (registered 11-29, not launched)
+# RL: learning-rate re-raise on the banked union, W's rows and order with a cosine from 3× / 10× the floor (registered 11-29, launched 19:11; Amendment 1 11-29: desktop-tolerant guard band)
 
 Bank: `~/chess-artifacts/operations/rl-lr-reraise/` (new). Read only: the wide-window bank (its four sealed chunks, W's
 plans, phase train dirs and references, `W_baked.pt`), the gen-3 bank's `pool_G3` (fit rows) and `G3_baked.pt`, the
@@ -183,19 +183,20 @@ kept).
 ## Bank and launcher
 
 `~/chess-artifacts/operations/rl-lr-reraise/` (launcher `launch_lr.sh`, sha256
-`905719d4fd7659add75444f6d2f4c12dd8aaa34489e67b4e70c227785428d8ad`):
+`1abf41c16d85271bf00c05613df75e11e4005970ce2c3b073608f6a9a88eac5f` since Amendment 1; launched as `905719d4…`, kept in
+`test/pre_amend1/`):
 
 | File | sha256 | Role |
 |---|---|---|
-| `launch_lr.sh` | `905719d4` | the launcher |
-| `SHA256SUMS` | `9e8bfc9e` | lists the eight files below; pinned in the launcher |
+| `launch_lr.sh` | `1abf41c1` | the launcher (Amendment 1; `905719d4` before) |
+| `SHA256SUMS` | `9e46c377` | lists the eight files below; pinned in the launcher (Amendment 1; `9e8bfc9e` before) |
 | `lr_plan.py` | `6292864b` | per-phase `--lr` / `--lr-floor` from the global cosine |
 | `lr_check.py` | `82c22758` | per-phase LR take-effect check and the divergence kill rule (policy CE and value NLL) |
 | `recal_bounds_lr.py` | `568957a0` | the per-arm recal gate, anchored on W's fit |
 | `contrast_lr.py` | `de2951d9` | contrast_ww.py with `--arm`, labels naming W |
 | `saved_lr.py` | `87995aef` | unchanged copy of the wide-window bank's |
 | `W_INPUTS.sha256` | `c41b0df6` | the 22 wide-window files this run reads |
-| `gpu_guard_lr.sh` | `e04a01fe` | gpu_guard_ww.sh with stage `lr`, this bank, and the wide-window lock (read only) |
+| `gpu_guard_lr.sh` | `73a265c8` | gpu_guard_ww.sh with stage `lr`, this bank, and the wide-window lock (read only); Amendment 1's band (`e04a01fe` before) |
 | `gpu_scan.sh` | `d1aee351` | unchanged copy |
 
 Pinned read-only inputs beyond those: `ref_banked_pc.py` `4c79fb3c…`, `SHA256SUMS.step23` `9f7cc7b2…`, `stage2_flags.sh`
@@ -224,8 +225,8 @@ Measured basis: W's stage markers (same pin, same host, same chunks).
 
 ### Harness (fake HOME, no torch, no GPU)
 
-`test/harness_lr.sh` with `test/fake_lr.py`: PASS=22 WRONG=0
-(`~/chess-artifacts/operations/rl-lr-reraise/test/harness_lr.out` [`f1ebcc51`]). A fake wide-window bank (four sealed
+`test/harness_lr.sh` with `test/fake_lr.py`: PASS=25 WRONG=0 (22 before Amendment 1 added the migration cases)
+(`~/chess-artifacts/operations/rl-lr-reraise/test/harness_lr.out` [`8a346dea`]). A fake wide-window bank (four sealed
 chunk pools whose gen-0 is the real SL base, W's four flat phases made by the same fake trainer with W's seed, W's plans),
 `lr_plan.py`, `lr_check.py`, `saved_lr.py`, `contrast_lr.py`, `contrast_v2.py`, `seat_state_v.py`, `recal_bounds_lr.py`
 and every inline check run for real. The fake trainer implements the pin's flat and cosine-phase schedules with its
@@ -256,3 +257,91 @@ Covered:
   references passed with the same chunk settings.
 - GPU memory at 10× the rate (the smoke measures it; the rate does not change activations) and host RAM (as W's).
 - Whether the recal gate passes for a re-raised arm (Confound 2); a hold now stops only that arm.
+
+## Amendment 1: desktop-tolerant guard band (2026-11-29, after two stops)
+
+**What happened.** The run launched at 19:11 (launcher `905719d4…`) and stopped twice on the GPU idle guard. Both stops
+came from the re-guard before a training phase; the guard waited its full 900 s and then exited 8. No HOLD file was
+written and no trained step was lost.
+
+| Stop | Time (EST) | Before | Release line | Reading (logged) | Cause |
+|---|---|---|---|---|---|
+| 1 | 20:39:45 (refusing from 20:24:44) | `train_L3p3` | `lr idle_mib=3070` | 13.1–15.2 GB, last 14,773 MiB | the owner playing a game: the guard was right |
+| 2 | 22:33:13 (refusing from 22:18:11) | `train_L3p4` | `lr idle_mib=3288` | 3,970–4,840 MiB at 1–8 % | ordinary desktop drift |
+
+- Between the stops, the 21:49 relaunch skipped every finished step and trained phase 3.
+- L3 phases 1–3 are done and passed all their checks: `lrchk` ok on all three, plus `same` and the train checks.
+  `ref_L3p4` and `plan_L3p4` are done; `train_L3p4` never started (the guard refuses before a step's `.started` is
+  written).
+- **Stop 2 cause.** After stop 2, memory read 4.3–4.7 GB at 1–8 % utilisation. Windows' per-process GPU view showed
+  only desktop applications (a browser at 1.2 GB, a terminal, a game launcher at 0.3 GB, chat apps) and no game.
+  - The old band was [idle − 512, idle + 512].
+  - The old sanity cap of 4,096 MiB meant an honest new release line (about 4,300) could not even be written.
+  - The owner uses this desktop while runs go, and every bank carries the same guard.
+
+**The rule change (three numbers in `gpu_guard_lr.sh`, nothing else):**
+
+| | Before | Amendment 1 |
+|---|---|---|
+| `idle_mib` sanity cap | 4,096 | **6,144** |
+| memory band | [idle − 512, idle + 512] | **[idle − 512, idle + 1536]** (at most 7,680 MiB by the cap) |
+| utilisation, max of 5 one-second samples | < 10 % | **< 20 %** |
+
+**Unchanged:**
+- The baseline is the operator's release line. The guard never re-measures it, and the first `lr` line in the file
+  decides.
+- Re-baselining at each re-guard was rejected: a slow leak or a second job would walk the baseline up with it.
+- Also unchanged:
+  - the release-line semantics (a revoked or missing line refuses at once);
+  - the 900 s re-guard wait;
+  - the process scan (`gpu_scan.sh`, same pin);
+  - every bank lock;
+  - fail-closed probes;
+  - every launcher step, check, rule and threshold of this record.
+
+**Why this still refuses what it must.**
+- A game or another training job adds several GB and sustained utilisation. Stop 1's game read 13–15 GB, about 10 GB
+  over the band's top; another training job of this repo reserves about 17 GiB.
+- Same-user GPU jobs are also refused by the process scan, whatever their memory.
+- The residual: a process of another Windows user, invisible to the scan, using under 1.5 GB above the baseline at
+  under 20 % would pass. Neither a game nor a training job fits that.
+- As before, the guard checks only at step and seat boundaries, never during a phase.
+
+**Memory margin.**
+- The launcher's own measured training peak is the 3-update smoke: 16.96 GiB reserved of 31.82 GiB total
+  (`run/lr_L3.json`).
+- With the desktop at the highest reading the amended guard can accept (7,680 MiB = 7.50 GiB, at the cap), desktop
+  plus run is 24.46 GiB. That leaves **7.36 GiB** before the CUDA context, which torch's counters do not include
+  (typically 0.5–1 GiB, not measured here), so about 6.4–6.9 GiB in practice.
+- At the realistic 4.3–4.8 GB desktop the headroom is about 10 GiB.
+- The rate does not change activation memory, so L10's peak is the same.
+
+**Launcher.** It pins the new guard and `SHA256SUMS` hashes. A run started under the pre-amendment launcher has its
+`run/inputs.txt` migrated once:
+- The file must equal the new inputs line with exactly the pre-amendment launcher and `SHA256SUMS` hashes in their
+  place, every other input identical (checked against the live `run/inputs.txt`: it qualifies).
+- The old file is kept as `inputs.txt.pre_amend1`, and the migration is logged in `resume.log`.
+- A second migration, or any other differing input, still refuses with exit 84.
+- The pre-amendment launcher, guard and `SHA256SUMS` are kept in `test/pre_amend1/` (`905719d4…`, `e04a01fe…`,
+  `9e8bfc9e…`).
+
+**No trained step is redone.** On relaunch, every step whose exit reads 0 is skipped. The run resumes at
+`train_L3p4`, with phase 4's reference and plan already done.
+
+**Before relaunch, the owner** replaces (not appends: the first matching line decides) the `lr` line in
+`GPU_RELEASED_BY_OPERATOR` with a freshly measured baseline, e.g. `lr idle_mib=<about 4300> <ISO time>`. The old
+3,288 line would still refuse stop 2's highest reading (4,840 > 3,288 + 1,536 = 4,824).
+
+**Harness:**
+- The guard harness (`test/harness_guard_lr.sh`) sources the real amended guard and the pre-amendment copy against a
+  fake `nvidia-smi`, with a stub process scan (the scan rule is unchanged): **PASS=13 WRONG=0**
+  (`~/chess-artifacts/operations/rl-lr-reraise/test/harness_guard_lr.out` [`5cb1a58a`]).
+  - Accepted: 4.6 GB at 8 % with a 4,300 baseline.
+  - Refused: 14.8 GB; 25 % utilisation; `idle_mib` 7000.
+  - The edges: idle + 1536 at 19 % accepted, idle + 1537 refused, idle − 513 refused, exactly 20 % refused.
+  - 4,840 MiB is refused under the old 3,288 line and accepted under a fresh 4,300 line.
+  - The pre-amendment copy refuses the stop-2 reading, an honest 4,300 line, and 12 % utilisation.
+- The launcher harness adds the three migration cases (migrate once and relaunch with nothing re-run; second
+  migration refused; another changed input refused): **PASS=25 WRONG=0**
+  (`~/chess-artifacts/operations/rl-lr-reraise/test/harness_lr.out` [`8a346dea`]).
+
