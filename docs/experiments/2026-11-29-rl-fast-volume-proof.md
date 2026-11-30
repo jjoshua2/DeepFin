@@ -405,7 +405,7 @@ leads, and every one relied on above was re-read from the files cited) and the s
 revision 2's idle rule is tested on the real guard by `FV/test/harness_guard_idle.sh` [`211009e5`]: **PASS=10 WRONG=0**
 (`FV/test/harness_guard_idle.out` [`299c8c75`]). It covers 4.6 GB at 8 % accepted on a 4.3 GB baseline, 14.8 GB
 refused, 25 % refused, `idle_mib` 7000 refused, and the band, cap and utilisation edges. Revision 1's added check is
-note 1's case. The added check is note 1's case. Its mutant was run:
+note 1's case. Its mutant was run:
 the registration's `lr_arm_fv.py` refuses `arm=floor` on that input (exit 2), so the check fails; the revised file
 accepts it (exit 0).
 - **What runs for real:** every stdlib tool of this bank, `contrast_v2.py`, `seat_state_v.py`, `rt_check.py`,

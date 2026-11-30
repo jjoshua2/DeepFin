@@ -214,7 +214,8 @@ ratio are dropped, because the explicit multiplier overrides the ratio. It also 
 - **The fit** (`fits_<k>`, lib23's `fits`): `fit_value_recal.py` with **reference = the parent**, on this generation's
   own collect hold-out (5 %). It fits both snapshots and the final model. This is the procedure every on-policy
   generation of the lineage used. Both generation-1 arms were fitted against M on pool_C's hold-out.
-- **The gate** (`bounds_<k>`, `PG/recal_bounds_fv.py` [`8ce97864`], an unchanged copy of the fast-volume bank's file) is
+- **The gate** (`bounds_<k>`, `PG/recal_bounds_pg.py` [`36b3c155`], the fast-volume bank's `recal_bounds_fv.py` with R2 scaled
+  by the arm's rate, below) is
   anchored on **the parent's own fit**: `recal_<A>.json` for k = 2, and `run_<A>/fits_G<k−1>/recal_final.json` after.
   - R1: every fit inside ln T ∈ [min(2a, −a), max(2a, −a)] and b ∈ [min(2c, −c), max(2c, −c)], where a = ln T and c = b
     of the anchor. For k = 2 that box is:
@@ -224,7 +225,16 @@ ratio are dropped, because the explicit multiplier overrides the ratio. It also 
     | C | [0.5272, 1.3772] | [−0.4312, +0.2156] |
     | D | [0.5085, 1.4023] | [−0.4827, +0.2414] |
 
-  - R2: final vs half-way within 0.10 in ln T and in b (flat, scale 1).
+  - R2: final vs half-way within 0.10 × s in ln T and in b, with s = R / 3e-6 for the flat rate R. That is the LR and
+    fast-volume records' rule of scaling the drift bound by the rate relative to W's 3e-6. The fast-volume file kept
+    s = 1 for flat, because every flat run there is at 3e-6, so it would have held a C generation to D's bound.
+
+    | Arm | s | R2 bound |
+    |---|---|---|
+    | C | 7.4220002861554846e-06 / 3e-6 = 2.474 | 0.2474 |
+    | D | 1 | 0.10 |
+
+    A false hold at `bounds_2` would waste about 6.5 GPU-h (the collect and the training).
   - A miss writes `HOLD_RECAL_G<k>` with all fits banked; the generation is not baked or played.
 - **Bake** (`bake_G<k>`, lib23's `bake_arm`, the train `model.pt` with the final fit).
 
@@ -419,15 +429,15 @@ GPU):
 
 ## Bank and launcher
 
-`~/chess-artifacts/operations/rl-precooldown-gen2/`, launcher `launch_pg.sh`, sha256 `146b709d9ff75ee8891ad20ae4660c978880e6c5b92a191ed9d5e96229a994bd`:
+`~/chess-artifacts/operations/rl-precooldown-gen2/`, launcher `launch_pg.sh`, sha256 `b05b0b763f008174fdc916f7aa5ef1056d729c89f1f18251771ccc8bd3904bb0`:
 
 | File | sha256 | Role |
 |---|---|---|
-| `PG/launch_pg.sh` | `146b709d` | the launcher, `launch_pg.sh C\|D` (adapted from `launch_g3.sh` and `launch_fv.sh`: collect, train, recal, reads; a generation loop) |
-| `PG/SHA256SUMS` | `822d73d0` | lists the nine files below; pinned in the launcher |
+| `PG/launch_pg.sh` | `b05b0b76` | the launcher, `launch_pg.sh C\|D` (adapted from `launch_g3.sh` and `launch_fv.sh`: collect, train, recal, reads; a generation loop) |
+| `PG/SHA256SUMS` | `2d1f0e55` | lists the nine files below; pinned in the launcher |
 | `PG/same_weights_pg.py` | `330bd0ad` | bit-identity of two checkpoints' nets, without torch (`parent0`) |
 | `PG/lr_check_pg.py` | `e17343ca` | the take-effect check (flat, explicit multiplier, reference = the arm's generation 1 at its rate) and the divergence rule |
-| `PG/recal_bounds_fv.py` | `8ce97864` | the recal gate anchored on the parent's fit (an unchanged copy) |
+| `PG/recal_bounds_pg.py` | `36b3c155` | the recal gate anchored on the parent's fit; `recal_bounds_fv.py` [`8ce97864`] with R2 scaled by R / 3e-6 for flat (the fast-volume bank's copy is unchanged; the old copy stays in this bank, unlisted and unused) |
 | `PG/contrast_pg.py` | `caa81226` | `contrast_g3.py` with `--arm` and the chain's rule |
 | `PG/rule_pg.py` | `19479715` | the continue decision and the verdict |
 | `PG/oc_pg.py` | `ad563969` | the operating characteristics |
@@ -450,19 +460,28 @@ collect_C's manifest `6b602719…`, and `fit_value_recal.py` `37e27420…` at th
 
 **Checked against the real banks:** a scratch copy of this bank, with `PG_GO_<A>` and no release file, passes every
 real pin **for each arm**, then stops at the guard (exit 8, no release line), with nothing run
-(`PG/prelaunch/real_pin_probe.txt` [`41d98cae`]).
+(`PG/prelaunch/real_pin_probe.txt` [`72b25caf`]).
 
 **Launch** (after the LR re-raise run has ended; one arm at a time, in the order above):
 1. `echo go > ~/chess-artifacts/operations/rl-precooldown-gen2/PG_GO_C` (or `PG_GO_D`).
-2. Add `pg idle_mib=<MiB> <ISO time>` to that bank's `GPU_RELEASED_BY_OPERATOR`.
+2. Write `pg idle_mib=<B> <ISO time>` in that bank's `GPU_RELEASED_BY_OPERATOR`. Replace any older `pg` line rather
+   than appending, because the first matching line decides.
+   - **B is a chosen baseline, not a measured one** (the LR amendment's lesson). The band is [B − 512, B + 1536], so B
+     must cover both the quiet and the busy desktop readings: B − 512 at or below the quietest reading, and B + 1,536 at
+     or above the busiest.
+   - Example: tonight's readings were 3,070–3,288 MiB quiet and up to 4,840 busy. Those need 3,304 ≤ B ≤ 3,582, and
+     `pg idle_mib=3450` gives the band [2,938, 4,986].
+   - A line measured on a busy desktop (about 4,300) would refuse a quiet one, since 3,070 < 4,300 − 512.
+   - With B = 3,450 the most desktop memory the guard admits is 4,986 MiB. That leaves about 9.5 GiB against the
+     training peak (32,607 − 4,986 − 17,364 − 495) and about 19 GiB against the collect peak.
 3. `cd ~/chess-artifacts/operations/rl-precooldown-gen2 && mkdir -p run_C && setsid nohup ./launch_pg.sh C > run_C/pg.log 2>&1 &`.
 4. To stop C after its generation 2 and run D's: `touch run_C/STAGE_STOP` (it exits 80 before collect_G3), then launch
    `D` the same way.
 
 ### Harness (fake HOME, no torch, no GPU)
 
-`PG/test/harness_pg.sh` [`a03743bb`] with `PG/test/fake_pg.py` [`383f65bd`]: **PASS=38 WRONG=0**, run on the final
-launcher (`PG/test/harness_pg.out` [`63090035`]).
+`PG/test/harness_pg.sh` [`54680adc`] with `PG/test/fake_pg.py` [`383f65bd`]: **PASS=42 WRONG=0**, run on the final
+launcher (`PG/test/harness_pg.out` [`250efde8`]).
 
 **The guard's idle rule** is tested separately on the real guard file: `PG/test/harness_guard_idle.sh` [`211009e5`]
 copies the guard into a scratch dir with a fake `nvidia-smi` and a stub process scan. The one stated difference is the
@@ -524,6 +543,13 @@ Covered, **ARM=C** (once):
   - `same` and the smoke pass;
   - the recal is anchored on `recal_C.json`, then on `fits_G2`;
   - C's own seeds are used, and the vs-SL read keeps the shared 2026120001.
+
+Covered, **R2 scaled by the arm's rate** (the real `recal_bounds_pg.py` on synthetic fits, anchored on the arms' real
+fits):
+- a C fit drifting 0.2 in b passes (bound 0.2474);
+- a C fit drifting 0.3 holds (`HOLD` written);
+- a D fit drifting 0.2 holds (bound 0.10);
+- the ARM=C clean pass's G2 gate used 0.2474, and ARM=D's used 0.10.
 
 ### Not verified without the GPU (stated plainly)
 
