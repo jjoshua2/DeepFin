@@ -10,7 +10,7 @@ metrics, `sl_base.pt`. Pin `d08b03adb`. Nothing is collected and no row is rebui
 The wide-window run W ([record](2026-11-29-rl-wide-window-from-sl-base.md#verdict-read-2026-11-29)) trained the SL base
 once over the lineage's banked union, shuffled into four chunk phases, and landed where the four sequential generations
 landed: W vs G3 +0.52 [−4.84, +5.89] at 9,600 games, W vs the SL base +8.47 [+1.22, +15.72]. So the banked union replayed
-in W's chunks reproduces the chain's endpoint. It is a valid zero-collection testbed for recipe changes, with W as an
+in W's chunks lands within ±6 Elo of the chain's endpoint. It is a valid zero-collection testbed for recipe changes, with W as an
 exact control.
 
 **The untested lever is the learning rate.** The SL base was trained at peak 6e-4 / 3e-5 (matrix group / the rest) and
@@ -151,6 +151,8 @@ W's own final fit, in a bank-local copy, `recal_bounds_lr.py`, pinned in `SHA256
   launcher then writes `verdict.json` (the held arm marked "not played") and `LR_PARTIAL` and exits 85. `LR_DONE` only
   when both arms pass.
 - Applied to W's own fits, the gate passes under both arms' bounds.
+- **Un-holding a held arm** is not a relaunch: the recorded gate is not re-run, so it needs deliberate removal of
+  `run/gate_<A>` and `run/bounds_<A>.exit` (and the `HOLD_RECAL_<A>` file) under a reviewed amendment to this record.
 
 **Reported only (no rule):** the arm with the larger final deciding E (L3 on a tie) vs the SL base and vs `G3_baked.pt`
 at 64 sims (seed 2026113001, 2,400 per seat, 4,800 games each); each arm that passed its gate vs W_baked at 16 and

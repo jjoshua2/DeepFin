@@ -17,9 +17,9 @@ not called. Success is false, damage is false (`~/chess-artifacts/operations/rl-
 
 **Plain reading (not a rule outcome).** One shuffled, off-policy pass from the SL base over the lineage's banked rows
 lands where the four sequential generations landed: W vs the SL base reads +8.47, G3 vs the SL base read +8.69, kC vs
-the SL base +8.52 (separate matches). The direct W vs G3 interval puts any difference inside about −5 to +6 Elo. This
-does not show that fresh on-policy games add nothing; it shows they added no more than that bound here, at equal rows
-and updates.
+the SL base +8.52 (separate matches). The direct W vs G3 interval bounds the difference between the two complete
+recipes at equal rows and updates (Confounds 1–5 change together) to about −5 to +6 Elo. It does not isolate what fresh
+on-policy games contribute: an offsetting confound could hide a larger effect.
 
 **Reported reads** (no rule; seed 2026112951; 2,400 per seat at 64 sims, 1,600 per seat at 16 / 1):
 
