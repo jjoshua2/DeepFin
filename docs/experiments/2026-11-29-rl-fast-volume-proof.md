@@ -6,6 +6,13 @@ the gen-3 bank (`pool_G3`, G3's train record, `rt_fidelity_a1.py`), the no-resca
 the value follow-up's `common23/`, deep/fast phase A's `collect_C` manifest and phase B's `stage2_flags.sh`, the pilot's
 collect, `sl_base.pt`. Pin `d08b03adb`.
 
+**Revision 1 (11-29, after the non-author review of #1570).** It folds in that review's three notes: the LR rule now
+also requires E > 0 (note 1; new launcher and `SHA256SUMS` hashes below, harness rerun); the A3 branch's cost and the
+reason it still runs (note 2); the shared-seed near-miss figure (note 4). **The start point will be fixed by an
+amendment:** this record starts from the SL base with the LR verdict's arm. Whether it should instead start from the
+pre-cooldown line ([pre-cooldown generations 2–6](2026-11-29-rl-precooldown-gen2.md)) is decided by an amendment after
+that chain and the LR verdict are read. Until then the start point is the SL base, as written.
+
 ## Why
 
 The owner's direction (2026-11-29): use the SL base at a higher learning rate, with fast games and only a few saved
@@ -137,8 +144,11 @@ comparable (the same rows and the same reference as the LR / W fits).
 ### The learning-rate schedule: a parameter fixed by the LR verdict, under a rule registered now
 
 The LR re-raise ([record](2026-11-29-rl-lr-reraise-banked-union.md)) is live and unread.
-- **Rule.** An arm A ∈ {L3, L10} **qualifies** iff its recal gate passed and the 95 % **upper bound of its final
-  deciding read vs W is ≥ 0**.
+- **Rule.** An arm A ∈ {L3, L10} **qualifies** iff its recal gate passed, the 95 % **upper bound of its final
+  deciding read vs W is ≥ 0**, and **its point estimate is > 0** (revision 1, #1570 review note 1).
+  - Without the last clause, an arm reading E = −4 [−9.5, +1.5] vs W would be chosen over the floor. The owner's
+    direction is a higher rate, so "not shown worse" is enough, but a raised rate should not be chosen on a negative
+    point estimate. Both clauses are needed; the harness checks the case (two arms with UB ≥ 0 and E ≤ 0 give floor).
   - The chosen arm is the qualifying arm with the **higher point estimate** (L3 on an exact tie).
   - If no arm qualifies, the choice is **floor** (W's flat 3e-6).
 - **Within each generation:**
@@ -203,10 +213,21 @@ At this size the expected 95 % half-width is about ±4.5 Elo (G3's 9,600-game re
     reported".
 
   An ambiguous label triggers nothing. Nothing is extended, re-read or collected; the owner decides.
+- **The A3 branch spends about 21 GPU-h after SUCCESS has become impossible** (revision 1, #1570 review note 2). If
+  G1 reads in [about +4, +15), the stop rule does not fire, but the step-1 bar is missed, so SUCCESS is out of reach.
+  G2 still runs: its collect, training and two reads cost about 20.2 GPU-h projected (22.5 capped; see the budget). It
+  runs on purpose: G2 vs G1 is the only reading of whether a second fast generation **stacks** on the first, which
+  the owner's plan for millions of games depends on whatever G1's size. A weak but positive G1 that stacks is a
+  different result from one that does not.
 - **Operating characteristics** (SD of E ≈ 2.3 Elo at 12,800 games):
   - The step-1 bar is effectively E ≥ +15. A true +15 meets it half the time, a true +18 about 90 % of the time.
   - The stop rule fires when E < about +4.
   - LB(G2 vs G1) > 0 needs E(G2 vs G1) above about +4.5.
+  - **G2 vs SL reuses G1 vs SL's openings (seed 2026113051).** This raises the near-miss false-success rate (true G1
+    +12, true G2 +20). With independent reads it is about 0.097 × 0.94 × 0.015 ≈ 0.14 %. With the shared seed, at an
+    assumed opening correlation ρ = 0.5 between the two reads, it is **about 0.6 %** (revision 1, #1570 review note 4,
+    from the review's own computation). At a true G1 of +8.5 it is about 2e-5. The shared seed raises this error about
+    4×, but it stays below 1 %; the binding clause is E(G1 vs SL) ≥ +15.
 - **Reported only:** G1 vs `W_baked.pt` (seed 2026113053, 2,400 per seat, 4,800 games), at the end, or at the stop. W's
   union cost about 17–18.5 GPU-h of stock collection at 496–546k rows/h; a fast generation's collect is ≤ 16 GPU-h. This
   is the closest compute-matched comparison available, though W's rows are off-policy from four actors.
@@ -315,14 +336,16 @@ The total is within the 48 GPU-h target. **Timeline from launch L**, after the L
 ## Bank and launcher
 
 `~/chess-artifacts/operations/rl-fast-volume/` (launcher `launch_fv.sh`, sha256
-`8fd772a60b64e6ce159e20697ccd3f3f754662df3fbf3e1fc40af2c025e6129d`):
+`f2d534c918ea846ac2bcf59803bac23da93d69bdff0c90072344056a3f39dbd9` at revision 1; it was
+`8fd772a60b64e6ce159e20697ccd3f3f754662df3fbf3e1fc40af2c025e6129d` at registration, and the only change is its
+`SUMS_SHA`, because `lr_arm_fv.py` changed):
 
 | File | sha256 | Role |
 |---|---|---|
-| `FV/launch_fv.sh` | `8fd772a6` | the launcher (adapted from `launch_g3.sh`: collect / retarget / train; and `launch_lr.sh`: LR checks) |
-| `FV/SHA256SUMS` | `027f1074` | lists the eleven files below; pinned in the launcher |
+| `FV/launch_fv.sh` | `f2d534c9` | the launcher (adapted from `launch_g3.sh`: collect / retarget / train; and `launch_lr.sh`: LR checks) |
+| `FV/SHA256SUMS` | `44354787` | lists the eleven files below; pinned in the launcher (`027f1074` at registration) |
 | `FV/bench_fv.py` | `e09a0c7c` | Stage 0 read, the choice rule, the generation size |
-| `FV/lr_arm_fv.py` | `3576f4d5` | the LR rule recomputed from the LR bank; `LR_ARM` must match |
+| `FV/lr_arm_fv.py` | `d8f1d08a` | the LR rule recomputed from the LR bank; `LR_ARM` must match (revision 1: E > 0 added; `3576f4d5` at registration) |
 | `FV/lr_check_fv.py` | `55088365` | the take-effect check (flat or cosine-phase) and the divergence rule |
 | `FV/panel_nll_fv.py` | `3266a2dd` | frozen-panel value NLL (torch; the only new GPU code) |
 | `FV/panel_gate_fv.py` | `3ae67420` | the panel tool's validation and the per-generation panel gate |
@@ -354,8 +377,10 @@ leads, and every one relied on above was re-read from the files cited) and the s
 
 ### Harness (fake HOME, no torch, no GPU)
 
-`FV/test/harness_fv.sh` [`d11c5ce8`] with `FV/test/fake_fv.py` [`89e9da1f`]: **PASS=34 WRONG=0** (`FV/test/harness_fv.out`
-[`86fbe8dd`]).
+`FV/test/harness_fv.sh` [`23646337`] with `FV/test/fake_fv.py` [`89e9da1f`]: **PASS=35 WRONG=0** at revision 1
+(`FV/test/harness_fv.out` [`2d433084`]; 34 of 34 at registration). The added check is note 1's case. Its mutant was run:
+the registration's `lr_arm_fv.py` refuses `arm=floor` on that input (exit 2), so the check fails; the revised file
+accepts it (exit 0).
 - **What runs for real:** every stdlib tool of this bank, `contrast_v2.py`, `seat_state_v.py`, `rt_check.py`,
   `rt_fidelity_a1.py` (with the gen-3 stub pin), and every inline check.
 - **What the fakes stand in for:** the collect, retarget, trainer, planner, smoke, fits, bake, panel and arena. They
@@ -364,6 +389,7 @@ leads, and every one relied on above was re-read from the files cited) and the s
 
 Covered:
 - **refusals:** 90, 94, 93, 81, and 91 (no `LR_ARM`, the wrong arm, no PR);
+- **the LR rule's E > 0 clause** (revision 1): L3 −4.0 [−9.5, +1.5] and L10 −3.0 [−8.5, +2.5] give floor;
 - **`STAGE_STOP`:** before Stage 0, and arriving during it (Stage 0 finishes, then exit 80 before collect_G1);
 - **Stage 0:** both branches of the choice rule (B8 faster but 8 pp more decisive → 16; B8 faster and comparable → 8,
   N capped by the row term), the size formula, and pilot matching;
