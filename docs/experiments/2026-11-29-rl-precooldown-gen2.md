@@ -475,8 +475,15 @@ real pin **for each arm**, then stops at the guard (exit 8, no release line), wi
    - With B = 3,450 the most desktop memory the guard admits is 4,986 MiB. That leaves about 9.5 GiB against the
      training peak (32,607 − 4,986 − 17,364 − 495) and about 19 GiB against the collect peak.
 3. `cd ~/chess-artifacts/operations/rl-precooldown-gen2 && mkdir -p run_C && setsid nohup ./launch_pg.sh C > run_C/pg.log 2>&1 &`.
-4. To stop C after its generation 2 and run D's: `touch run_C/STAGE_STOP` (it exits 80 before collect_G3), then launch
-   `D` the same way.
+4. **To stop C after its generation 2 and run D's.** If C2 does not pass, the chain ends by itself (`PG_DONE`) and no
+   marker is needed. Otherwise, `touch run_C/STAGE_STOP` only **after `run_C/resume.log` shows `run msmoke_2`**.
+   - `msmoke_2` is the first step after generation 2's last stage boundary (`read_G2`). From then on, the next boundary
+     is `collect_G3`, so C2 finishes its reads and decision and the launcher exits 80 before G3's collect.
+   - The marker fires at the **next** boundary. Touched earlier, during C2's collect or training, it stops C at
+     `train_G2` or `read_G2`, in the middle of generation 2. That loses nothing: moving the marker aside and relaunching
+     resumes at the stopped stage and skips every finished step. But C2 is not yet decided.
+   - Then launch `D` the same way. The same rule applies to stopping D after its generation k: wait for `run msmoke_<k>`
+     in `run_D/resume.log`.
 
 ### Harness (fake HOME, no torch, no GPU)
 
