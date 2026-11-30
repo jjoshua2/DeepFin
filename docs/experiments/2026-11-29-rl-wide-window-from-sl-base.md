@@ -1,4 +1,4 @@
-# RL: one pass from the SL base over the four banked pools of the lineage (wide replay window) vs the four-generation chain (registered 11-29, not launched)
+# RL: one pass from the SL base over the four banked pools of the lineage (wide replay window) vs the four-generation chain (read 11-29: W vs G3 +0.52 [−4.84, +5.89], not resolved at 9,600 games, final)
 
 Bank: `~/chess-artifacts/operations/rl-wide-window/` (new). Read only: the four banked collects of the lineage (below),
 the no-rescale bank's `rt_check.py` and `rt_pool` (pool_C's retarget), the gen-3 bank's `rt_fidelity_a1.py`,
@@ -6,6 +6,77 @@ the no-rescale bank's `rt_check.py` and `rt_pool` (pool_C's retarget), the gen-3
 `ref_banked_pc.py`, the value follow-up's `common23/`, phase B's `stage2_flags.sh` and arm_C metrics, `kC_baked.pt`,
 `sl_base.pt`. Pin `d08b03adb`, the commit every phase A / B, value follow-up, no-rescale and gen-3 run used. Nothing is
 collected.
+
+## Verdict (read 2026-11-29)
+
+**By the pre-committed rule: not resolved at 9,600 games.** W vs G3 at 64 sims, 9,600 games (looks 1 and 2, seeds
+2026112951 and 2026112952, 2,070 opening keys, 0 max-plies draws): **E = +0.52 [−4.84, +5.89]**. Neither bound clears 0
+and |E| < 2, so the rule's label is "not resolved at 9,600 games; quote the interval". It is final; the extension was
+not called. Success is false, damage is false (`~/chess-artifacts/operations/rl-wide-window/run/contrast64_looks2.json` [`5b115b72`], `~/chess-artifacts/operations/rl-wide-window/run/verdict.json`
+[`8ce5c501`]). W's W/D/L over both seats: 2,723 / 4,152 / 2,725.
+
+**Plain reading (not a rule outcome).** One shuffled, off-policy pass from the SL base over the lineage's banked rows
+lands where the four sequential generations landed: W vs the SL base reads +8.47, G3 vs the SL base read +8.69, kC vs
+the SL base +8.52 (separate matches). The direct W vs G3 interval bounds the difference between the two complete
+recipes at equal rows and updates (Confounds 1–5 change together) to about −5 to +6 Elo. It does not isolate what fresh
+on-policy games contribute: an offsetting confound could hide a larger effect.
+
+**Reported reads** (no rule; seed 2026112951; 2,400 per seat at 64 sims, 1,600 per seat at 16 / 1):
+
+| Read | Games | E (Elo) [95 %] | W / D / L | File |
+|---|---|---|---|---|
+| W vs kC, 64 sims | 4,800 | −6.30 [−13.35, +0.76] | 1,303 / 2,107 / 1,390 | `~/chess-artifacts/operations/rl-wide-window/run/contrast_kC64.json` [`b0ec431f`] |
+| W vs the SL base, 64 sims | 4,800 | **+8.47 [+1.22, +15.72]** | 1,453 / 2,011 / 1,336 | `~/chess-artifacts/operations/rl-wide-window/run/contrast_SL64.json` [`49958af1`] |
+| W vs G3, 16 sims | 3,200 | +1.30 [−8.72, +11.32] | 1,117 / 978 / 1,105 | `~/chess-artifacts/operations/rl-wide-window/run/contrast16.json` [`4f4a7b58`] |
+| W vs G3, 1 sim | 3,200 | **+29.42 [+17.36, +41.49]** | 1,572 / 327 / 1,301 | `~/chess-artifacts/operations/rl-wide-window/run/contrast1.json` [`0e88e915`] |
+
+Every seat had 0 max-plies draws.
+- W vs kC and W vs the SL base are separate matches from W vs G3; Elo is not transitive across them. W vs kC's interval
+  touches 0 from below; nothing is claimed from it.
+- The 1-sim read is the value-veto instrument, not a strength read. G3 lost to RO by −97.72 at 1 sim; W, which never
+  trained on its own games and was recalibrated once against the SL base, does not show that collapse against G3. The
+  cause of G3's 1-sim weakness stays unread; this is one more observation beside it.
+
+**The recipe took effect** (every check passed):
+- **Phases:** realised updates equal the plan in all four (4,284 / 4,410 / 4,130 / 4,199 = 17,023, exactly the expected
+  plan; `~/chess-artifacts/operations/rl-wide-window/run/train_W1.check.json` [`0797d46f`], `~/chess-artifacts/operations/rl-wide-window/run/train_W2.check.json` [`9577fcd4`],
+  `~/chess-artifacts/operations/rl-wide-window/run/train_W3.check.json` [`3476e16e`], `~/chess-artifacts/operations/rl-wide-window/run/train_W4.check.json` [`db6bf40e`]). Presented rows 2,192,986 /
+  2,257,805 / 2,114,440 / 2,149,513, each once, equal to the expected trainable rows.
+- **same_W1–4 all ok** (`~/chess-artifacts/operations/rl-wide-window/run/same_W1.json` [`c0fe00f2`], `~/chess-artifacts/operations/rl-wide-window/run/same_W2.json` [`cd7abe29`], `~/chess-artifacts/operations/rl-wide-window/run/same_W3.json`
+  [`1c975bdd`], `~/chess-artifacts/operations/rl-wide-window/run/same_W4.json` [`dc9542f1`]): each phase read its own chunk, started from the previous phase's
+  model (W1 from the SL base), G3's settings except seed / snapshots / multiplier, outcome-only, rescale off.
+- **Optimizer:** `opt_W1`–`opt_W4` ok, each on its own init's saved lrs (`~/chess-artifacts/operations/rl-wide-window/run/opt_W1.json` [`ee1774da`],
+  `~/chess-artifacts/operations/rl-wide-window/run/opt_W4.json` [`46eb94ce`]). Smoke peak reserved 15.07 / 16.96 / 16.96 GiB over its three updates; group 0 at
+  6.0e-5 and groups 1–3 at 3e-6 after update 1 (`~/chess-artifacts/operations/rl-wide-window/run/lr_W.json` [`8360d2da`]).
+- **Held-out trajectory** (each phase's own chunk hold-out, `metrics.json` `heldout_before` → `heldout_after`, policy
+  CE): W1 0.9781 → 0.8876, W2 0.8921 → 0.8908, W3 0.8753 → 0.8751, W4 0.8851 → 0.8842. Almost all of the measurable
+  held-out gain came in the first phase; the later three moved their own hold-out by at most 0.0013.
+- **Recalibration** against the SL base (`~/chess-artifacts/operations/rl-wide-window/run/recal_bounds_W.json` [`7a804c79`]): final T 0.6111, b −0.4489,
+  inside the box (b's lower edge is −0.4542), R2 ok against the half-way snapshot (T 0.5958, b −0.3776).
+- **Bake** (`~/chess-artifacts/operations/rl-wide-window/run/W_baked.pt.json` [`5e98af90`], `~/chess-artifacts/operations/rl-wide-window/run/W_baked.pt.verify.json` [`012ae554`]): policy
+  bit-identical; `W_baked.pt` sha256 `17743cbe7b15fec2a6e412f568eee9dfc9d31738c45d23800cef47ccb2a4e4e4`.
+
+### Timeline (EST, 11-29)
+
+| Time | Event |
+|---|---|
+| 10:17–10:35 | The author's CPU retargets of pilot and kC (`retarget_pilot` / `retarget_kC`, exit 0) |
+| 11:02:27 | Launch, launcher `d1e78615…`; retarget steps skipped (exit 0); `rtcheck` / `rtfid` for pilot and kC |
+| 11:16:45 | `reuse`; `union` (chunks built 11:16:45–11:27:42) |
+| 11:27:42–11:35:27 | `ref_W1`, `plan_W1`, `smoke_W` |
+| 11:35:27–13:35:34 | Four phases (train 28.8 / 28.6 / 27.0 / 28.1 min, each with ref, plan, opt, same) |
+| 13:35:34–13:55:27 | fits, bounds, bake |
+| 13:56:24–15:57:38 | Deciding seats, looks 1 and 2 |
+| 15:57:39 | `read64_2`: final, no extension |
+| 15:57:39–18:11:35 | Reported seats: kC, SL base, 16 sims, 1 sim |
+| 18:11:37 | `WW_DONE`, launcher exit 0 |
+
+Source: `~/chess-artifacts/operations/rl-wide-window/run/resume.log` [`b4229146`]. Launch-to-done wall time 7.2 h; 6.7 h from the smoke to the end (the estimate was 6.8 GPU-h).
+
+**Output hashes.** `~/chess-artifacts/operations/rl-wide-window/SHA256SUMS.outputs` covers 233 files: every json, exit, log, started and txt file in `run/`, the
+fits, the four phases' train manifest / metrics / `presented.npz` and reference manifests, `chunks/union.json`, the
+arena game logs, results, PGNs and logs (smoke included), and `W_baked.pt`. It does not cover the retargets or the
+chunks. Its sha256 is `f46d0d0d806a49c9e9881edd24cb7d2c74ecb5dd98937ac187eda7e789893486`.
 
 ## Why
 
