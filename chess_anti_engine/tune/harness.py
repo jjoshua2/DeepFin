@@ -21,6 +21,7 @@ from chess_anti_engine.tune._utils import (
 )
 from chess_anti_engine.utils.atomic import atomic_write_text
 from chess_anti_engine.utils.config_yaml import strict_config_bool
+from chess_anti_engine.utils.self_register_cap import validate_self_register_cap
 from chess_anti_engine.utils.sequential_selfplay import validate_sequential_selfplay_config
 from chess_anti_engine.utils.syzygy_config import refuse_strict_worker_session
 import contextlib
@@ -628,11 +629,22 @@ def _launch_distributed_server(
   # reason in the opposite direction: quietly opening TOFU registration.
   # Raising here is deliberate -- this runs at driver launch, so a bad value
   # stops the process instead of starting a run that is misconfigured.
-    if strict_config_bool(
+    self_register = strict_config_bool(
         base_config.get("worker_self_register", False),
         key="worker_self_register", source="run config",
-    ):
+    )
+  # #410: the global account cap travels with the flag, and is validated HERE
+  # too (before spawning) so a driver handed a config that skipped the yaml
+  # loader still cannot launch an uncapped registration server.
+    self_register_cap = validate_self_register_cap(
+        enabled=self_register,
+        cap=base_config.get("worker_self_register_max_accounts"),
+        source="run config",
+    )
+    if self_register:
         cmd.append("--worker-self-register")
+    if self_register_cap is not None:
+        cmd.extend(["--worker-self-register-max-accounts", str(self_register_cap)])
     if strict_config_bool(
         base_config.get("require_worker_lease", False),
         key="require_worker_lease", source="run config",
