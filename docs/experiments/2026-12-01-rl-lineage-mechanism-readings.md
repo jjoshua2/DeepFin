@@ -312,8 +312,8 @@ known search-value damage. Reading 1 does not.
 - **H1** ("absorbs only scale", meaning a global scale) is therefore not the whole story: something beyond a global
   (T, b) changes in first generations. But nothing shows that the extra change is ordering rather than non-global
   calibration.
-- **H3** ("the value ranking never moves") is not contradicted by any reading here. Readings 3 and 4b see no ordering
-  change.
+- **H3** ("the value ranking never moves"): no reading shows an ordering gain. Reading 3 shows ordering losses for S
+  (−0.0077 against kC) and for C1 and C2 (about −0.004 against SL), with intervals excluding 0.
 - **H2** ("the policy absorbs in generation 1 only") is supported by the policy KL.
 - S's damage is visible on sibling ordering and refit NLL but not on outcome concordance (−0.0004 [−0.0022, +0.0012]).
   Outcome concordance is a coarse ordering measure on about 2,500 rows.
