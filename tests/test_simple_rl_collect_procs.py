@@ -177,17 +177,22 @@ def test_a_killed_k2_collect_resumes_keeping_finished_processes(
         assert content_digest(gen)["games_sha256"] == content_digest(straight)["games_sha256"]
 
 
-def test_a_changed_plan_redoes_the_interrupted_collect_whole(
+def test_a_changed_plan_is_refused_and_redone_whole_only_with_redo(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(collect_mod, "_open_stockfish", scripted_stockfish)
     gen = tmp_path / "r" / "gen_0001" / "collect"
-    monkeypatch.setenv("SIMPLE_RL_TEST_SF_SCRIPT", json.dumps(
-        {"1": {"after": str(gen / "procs" / "00" / "done.json"), "do": "die"}}))
+    done0 = gen / "procs" / "00" / "done.json"
+    monkeypatch.setenv("SIMPLE_RL_TEST_SF_SCRIPT", json.dumps({"1": {"after": str(done0), "do": "die"}}))
     with pytest.raises(RuntimeError):
         _collect(tmp_path, "r", 2)
     monkeypatch.delenv("SIMPLE_RL_TEST_SF_SCRIPT")
     monkeypatch.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
-    stats, _ = _collect(tmp_path, "r", 1)  # K changed: nothing of the K = 2 attempt is kept
+    kept = done0.read_bytes()
+    # K changed: refused, naming what differs, and nothing of the K = 2 attempt is deleted.
+    with pytest.raises(RuntimeError, match=r"plan differs in .*collect_procs.*nothing was deleted.*--redo"):
+        _collect(tmp_path, "r", 1)
+    assert done0.read_bytes() == kept
+    stats, _ = _collect(tmp_path, "r", 1, redo=True)  # --redo: removed and collected whole
     assert stats["procs_resumed"] == []
     assert stats["collect_procs"] == 1
 

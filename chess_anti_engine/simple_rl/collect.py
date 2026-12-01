@@ -903,16 +903,24 @@ def code_identity() -> dict[str, Any]:
     return {"git_sha": git_identity()["sha"], "package_sha256": h.hexdigest()}
 
 
+# Settings that say where the processes run, not which games they play.
+PLAN_EXEMPT_SETTINGS = frozenset({"collect_devices"})
+
+
 def _plan(settings: CollectSettings, generation: int, checkpoint: Path, openings: list[dict[str, Any]],
           cursor_before: dict[str, Any] | None) -> dict[str, Any]:
     """What an interrupted collect must match for its finished processes (and a
     killed process's committed games) to be kept. The code identity is part of
     it: a deploy between a kill and its resume redoes the collect whole instead
-    of mixing games played by two versions."""
+    of mixing games played by two versions. ``collect_devices`` is NOT part of it:
+    placement does not change which games a process plays, so a resume on
+    another device list keeps every finished game and runs the rest on the new
+    assignment (each process records where it ran)."""
     k = int(settings.collect_procs)
+    identity = {key: v for key, v in asdict(settings).items() if key not in PLAN_EXEMPT_SETTINGS}
     return {"generation": int(generation), "collect_procs": k, "checkpoint_sha256": sha256_file(checkpoint),
             "code": code_identity(),
-            "settings": json.loads(json.dumps(asdict(settings), default=str)),
+            "settings": json.loads(json.dumps(identity, default=str)),
             "opening_cursor_before": cursor_before,
             "procs": [{"proc": p, "seed": proc_seed(settings, generation, p),
                        "opening_ids": [row["id"] for row in proc_openings(openings, p, k)]} for p in range(k)]}
@@ -1178,6 +1186,7 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
 
     torch.manual_seed(seed & 0xFFFFFFFF)
     model = load_model_from_checkpoint(checkpoint, device=settings.device).eval()
+    model_device = check_model_device(settings.device, next(model.parameters()).device)
     evaluator = _evaluator(model, settings)
 
     pending: dict[int, list[Any]] = {}
@@ -1321,7 +1330,7 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
             "leaf_rows_required": required_leaf_rows(settings), **evaluator_graph_record(evaluator),
             # Where it played: the device it was assigned (proc_device) and the one its
             # model's weights were observed on (torch reports any CPU device as "cpu").
-            "device": str(settings.device), "model_device": str(next(model.parameters()).device)}
+            "device": str(settings.device), "model_device": model_device}
     write_json_atomic(proc_dir / PROC_DONE, done)
     return done
 
@@ -1339,6 +1348,19 @@ def _proc_main(spec: ProcSpec) -> None:
     torch.set_num_threads(max(1, int(spec.torch_threads)))
     bind_current_cuda_device(spec.settings.device)
     _play_proc(spec)
+
+
+def check_model_device(assigned: str, observed: Any) -> str:
+    """The device the model's weights are on, refused unless it is the assigned
+    one: the same type and, when the assignment names an index, that index (a
+    bare ``cuda`` means whichever card is current)."""
+    import torch
+
+    want, got = torch.device(assigned), torch.device(observed)
+    want_index = cast("int | None", want.index)
+    if got.type != want.type or (want_index is not None and got.index != want_index):
+        raise RuntimeError(f"collect process assigned {assigned!r} loaded its model on {str(got)!r}")
+    return str(got)
 
 
 def bind_current_cuda_device(device: str) -> None:
@@ -1470,7 +1492,8 @@ def _combined_evaluator_record(records: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, train_jsonl: Path,
-                       settings: CollectSettings, pause_markers: tuple[Path, ...] = ()) -> dict[str, Any]:
+                       settings: CollectSettings, pause_markers: tuple[Path, ...] = (),
+                       redo: bool = False) -> dict[str, Any]:
     """Play one generation into ``gen_dir`` with ``settings.collect_procs`` processes.
 
     The opening list is drawn exactly as for one process (the cursor advances by
@@ -1479,8 +1502,9 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
     into ``gen_dir/shards`` in process order and concatenates games.jsonl, and ONE
     manifest seals the collect with every process's seed and evaluator record.
     An interrupted collect whose plan (K, seeds, openings, checkpoint, settings)
-    is unchanged keeps its finished processes and restarts the rest; any other
-    unsealed attempt is redone whole."""
+    is unchanged keeps its finished processes and restarts the rest. Any other
+    existing attempt is removed and redone whole ONLY with ``redo`` (the stage's
+    ``--redo``); without it the collect refuses and nothing is deleted."""
     validate_settings(settings)  # refuse before any work (incl. a leaf-dropping cap)
     vram = check_vram(settings)
     import torch
@@ -1502,11 +1526,17 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
     plan = _plan(settings, generation, checkpoint, openings, cursor_before)
     if gen_dir.exists():
         old = json.loads((gen_dir / PLAN).read_text()) if (gen_dir / PLAN).is_file() else None
-        if old != plan:
-            if old is not None:
-                print(f"[simple_rl] generation {generation}: the interrupted collect's plan differs "
-                      "(processes, seeds, openings, checkpoint or settings); redoing it whole", flush=True)
-            shutil.rmtree(gen_dir)  # an incomplete attempt of another plan is redone whole
+        if old != plan and (old is not None or any(gen_dir.iterdir())):
+            what = ("no plan.json" if old is None else
+                    "its plan differs in " + ", ".join(k for k in sorted(set(old) | set(plan)) if old.get(k) != plan.get(k)))
+            if not redo:
+                raise RuntimeError(
+                    f"generation {generation}: {gen_dir} holds an earlier collect attempt ({what}); nothing was "
+                    "deleted. Resume it with its own settings, or remove it and collect anew with the collect stage's "
+                    f"--redo (simple_rl_loop.py collect --generation {generation} --redo)")
+            print(f"[simple_rl] generation {generation}: --redo: removing the earlier attempt ({what}) and "
+                  "collecting it whole", flush=True)
+            shutil.rmtree(gen_dir)  # only on --redo
     gen_dir.mkdir(parents=True, exist_ok=True)
     write_json_atomic(gen_dir / PLAN, plan)
     starts_path = gen_dir / "starts.txt"

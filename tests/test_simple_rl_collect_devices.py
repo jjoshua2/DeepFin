@@ -138,6 +138,63 @@ def test_a_failing_device_fails_the_collect_and_is_not_replaced_by_another(
     assert sorted(p["proc"] for p in stats["procs"]) == [0, 1]
 
 
+def test_a_resume_on_another_device_list_keeps_the_finished_games(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
+    _, straight = _collect(tmp_path, "straight", _settings(2))
+    monkeypatch.setattr(collect_mod, "_open_stockfish", scripted_stockfish)
+    assigned = _two_gpu_stand_in(monkeypatch)
+    gen = tmp_path / "r" / "gen_0001" / "collect"
+    done0 = gen / "procs" / "00" / "done.json"
+    # Process 1 (cuda:1) dies on its first engine query, once process 0 (cuda:0) has finished.
+    monkeypatch.setenv("SIMPLE_RL_TEST_SF_SCRIPT", json.dumps({"1": {"after": str(done0), "do": "die"}}))
+    with pytest.raises(RuntimeError, match="collect process"):
+        _collect(tmp_path, "r", _settings(2, TWO_GPUS, device="cuda"))
+    kept = {p.relative_to(gen): p.read_bytes() for p in (gen / "procs" / "00").rglob("*") if p.is_file()}
+    assert done0.relative_to(gen) in kept
+    monkeypatch.delenv("SIMPLE_RL_TEST_SF_SCRIPT")
+    # Resume on the reversed list: process 0 is kept as it is, process 1 runs on its new device.
+    seen: list[dict[Any, bytes]] = []
+    real_merge = collect_mod._merge_procs
+
+    def merge(gen_dir: Path, procs: int) -> int:
+        seen.append({p.relative_to(gen): p.read_bytes() for p in (gen / "procs" / "00").rglob("*") if p.is_file()})
+        return real_merge(gen_dir, procs)
+
+    monkeypatch.setattr(collect_mod, "_merge_procs", merge)
+    stats, _ = _collect(tmp_path, "r", _settings(2, ("cuda:1", "cuda:0"), device="cuda"))
+    assert assigned[-1] == [(1, "cuda:0")]
+    assert stats["procs_resumed"] == [0]
+    assert seen == [kept]                                  # nothing of process 0 removed or rewritten
+    assert content_digest(gen)["content_sha256"] == content_digest(straight)["content_sha256"]
+    assert content_digest(gen)["games_sha256"] == content_digest(straight)["games_sha256"]
+
+
+def test_a_model_that_is_not_on_its_assigned_device_is_refused() -> None:
+    assert collect_mod.check_model_device("cpu", "cpu") == "cpu"
+    assert collect_mod.check_model_device("cuda:1", "cuda:1") == "cuda:1"
+    assert collect_mod.check_model_device("cuda", "cuda:0") == "cuda:0"   # bare cuda: whichever card is current
+    for assigned, observed in (("cuda:1", "cuda:0"), ("cuda:0", "cpu"), ("cpu", "cuda:0")):
+        with pytest.raises(RuntimeError, match=f"assigned '{assigned}' loaded its model on '{observed}'"):
+            collect_mod.check_model_device(assigned, observed)
+
+
+def test_the_collect_stage_passes_redo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, Any] = {}
+
+    def fake(**kw: Any) -> dict[str, Any]:
+        seen.update(kw)
+        raise SystemExit(0)
+
+    monkeypatch.setattr(simple_rl_loop, "collect_generation", fake)
+    monkeypatch.setattr(simple_rl_loop, "sealed_model", lambda *_a: tmp_path / "m.pt")
+    for flags, want in (([], False), (["--redo"], True)):
+        a = _driver_args(tmp_path / "run", *flags)
+        with pytest.raises(SystemExit):
+            simple_rl_loop.do_collect(a, tmp_path / "run", 1)
+        assert seen["redo"] is want
+
+
 # --------------------------------------------------------------------------
 # GPU memory: each device checked for its own processes
 # --------------------------------------------------------------------------

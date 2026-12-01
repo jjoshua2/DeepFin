@@ -284,7 +284,8 @@ def do_collect(a: argparse.Namespace, run_dir: Path, g: int) -> None:
     try:
         stats = collect_generation(gen_dir=gen_dir(run_dir, g) / "collect", generation=g, checkpoint=ckpt,
                                    train_jsonl=Path(a.openings_dir) / "train.jsonl", settings=collect_settings(a),
-                                   pause_markers=tuple(Path(m) for m in (a.pause_marker or ())))
+                                   pause_markers=tuple(Path(m) for m in (a.pause_marker or ())),
+                                   redo=bool(getattr(a, "redo", False)))
     except CollectDrained as exc:
         print(f"[simple_rl] {exc}", file=sys.stderr, flush=True)
         raise SystemExit(EXIT_BLOCKED) from exc
@@ -721,10 +722,12 @@ def _common(p: argparse.ArgumentParser) -> None:
                         "1 on CPU (with --collect-devices: that many per device). Refused, never stepped down, "
                         "when it would not fit in usable GPU memory")
     c.add_argument("--collect-devices", default=None, metavar="DEV[,DEV...]",
-                   help="comma-separated devices of --device's type (e.g. cuda:0,cuda:1) for the collect "
+                   help="(collect only; accepted and unused by train / evaluate, like the other collect flags) "
+                        "comma-separated devices of --device's type (e.g. cuda:0,cuda:1) for the collect "
                         "processes: process k plays on device k mod N, with the seed, openings and per-game "
-                        "streams of --collect-procs unchanged, so it is placement only (not pinned; recorded per "
-                        "process as stats.procs[].device). Every device must get a process (--collect-procs >= N) "
+                        "streams of --collect-procs unchanged, so it is placement only (not pinned, not part of an "
+                        "interrupted collect's plan: a resume on another list keeps the finished games; recorded per "
+                        "process as stats.procs[].device and .model_device). Every device must get a process (--collect-procs >= N) "
                         "and is memory-checked for its own processes. Default: every process on --device")
     c.add_argument("--collect-from", default=None, metavar="SOURCE_RUN_DIR",
                    help="training arm: seal each collect as a verified reference to SOURCE_RUN_DIR's sealed "
