@@ -23,11 +23,11 @@ reads which pool is installed, not which option was requested, because
 ``UseVL=true`` against an evaluator without the slot API is accepted and then
 falls through to classic Gumbel):
 
-``gumbel``     classic single-thread Gumbel C path (Threads=1, no UseVL,
+``gumbel``     classic single-thread Gumbel C path (SearchWalkers=1, no UseVL,
                no multi-GPU pool). The tuned play shape lives here.
 ``rpg``        root-parallel Gumbel over >=2 devices (SearchParallel=gumbel).
                Root decisions are Gumbel; the intra-candidate descent is PUCT.
-``walker``     PUCT walker pool (Threads>1). Plain PUCT — no Gumbel knob.
+``walker``     PUCT walker pool (SearchWalkers>1). Plain PUCT — no Gumbel knob.
 ``pucv``       single-thread batched-VL PUCT (UseVL=true). Plain PUCT.
 ``pucv_pool``  multi-GPU shared-tree PUCT pool (UseMultiGpuPUCV). Plain PUCT.
 """
@@ -49,9 +49,9 @@ SEARCH_PATHS: tuple[str, ...] = ("gumbel", "rpg", "walker", "pucv", "pucv_pool")
 # Human-facing one-liners, used verbatim in the info-string warnings so an
 # operator reading a match log knows which engine mode swallowed their knob.
 PATH_DESCRIPTIONS: Mapping[str, str] = {
-    "gumbel": "classic single-thread Gumbel (Threads=1, UseVL off, 1 device)",
+    "gumbel": "classic single-thread Gumbel (SearchWalkers=1, UseVL off)",
     "rpg": "root-parallel Gumbel (SearchParallel=gumbel, >=2 devices)",
-    "walker": "PUCT walker pool (Threads>1)",
+    "walker": "PUCT walker pool (SearchWalkers>1)",
     "pucv": "single-thread batched-VL PUCT (UseVL=true)",
     "pucv_pool": "multi-GPU PUCT pool (UseMultiGpuPUCV=true)",
 }
@@ -139,6 +139,11 @@ _PUCT = PLAY_PUCT_DEFAULTS
 
 # The default chunk budget, mirrored from `uci/__main__.py --chunk-sims`.
 DEFAULT_CHUNK_SIMS = 2048
+# Largest chunk the int32 tree-id headroom covers: the UCI search stops while
+# 2^25 node slots remain, and one sim adds at most 256 nodes, so a classic
+# Gumbel chunk (which cannot be shrunk mid-call) must stay <= 2^25 / 256.
+# `uci/search.py` asserts the two stay consistent.
+MAX_CHUNK_SIMS = 131072
 
 SEARCH_OPTIONS: tuple[SearchOption, ...] = (
     # ── Gumbel search shape ────────────────────────────────────────────────
@@ -216,7 +221,7 @@ SEARCH_OPTIONS: tuple[SearchOption, ...] = (
     # ── budget / batching ──────────────────────────────────────────────────
     SearchOption(
         "ChunkSims", "spin", "chunk_sims", DEFAULT_CHUNK_SIMS,
-        _ALL_PATHS, 32, 1048576,
+        _ALL_PATHS, 32, MAX_CHUNK_SIMS,
         "Sims per search chunk. Higher = fuller GPU batches (more nps) at the "
         "cost of coarser stop/abort latency, and it changes the search: the "
         "Gumbel halving schedule and the Topk budget cap are both per-chunk.",

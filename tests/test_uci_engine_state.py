@@ -50,16 +50,17 @@ def test_run_one_phase_does_not_duplicate_worker_info(capsys) -> None:
     worker = MagicMock()
 
     def _run(*_args: Any, **kwargs: Any) -> SearchResult:
-        kwargs["info_cb"](
-            nodes=7,
-            elapsed_ms=5,
-            score_cp=12,
-            pv=("e2e4",),
-            tbhits=0,
-            score_mate=None,
-            multipv=2,
-            wdl=(500, 0, 500),
-        )
+        for rank, move in ((1, "e2e4"), (2, "d2d4")):
+            kwargs["info_cb"](
+                nodes=7,
+                elapsed_ms=5,
+                score_cp=12,
+                pv=(move,),
+                tbhits=0,
+                score_mate=None,
+                multipv=rank,
+                wdl=(500, 0, 500),
+            )
         return SearchResult(
             bestmove_uci="e2e4",
             ponder_uci=None,
@@ -77,9 +78,12 @@ def test_run_one_phase_does_not_duplicate_worker_info(capsys) -> None:
     engine._run_one_phase(limits, is_ponder=False, board=board)
 
     lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith("info ")]
-    assert len(lines) == 1
-    assert "multipv 2" in lines[0]
-    assert "wdl 500 0 500" in lines[0]
+    # The worker's own final set already led with the played move at the
+    # final node count: nothing is appended after it.
+    assert len(lines) == 2
+    assert "multipv 1" in lines[0]
+    assert "multipv 2" in lines[1]
+    assert all("wdl 500 0 500" in line for line in lines)
 
 
 def test_run_one_phase_refreshes_stale_periodic_node_count(capsys) -> None:
@@ -249,20 +253,23 @@ def test_emit_bestmove_includes_ponder_when_option_true(capsys) -> None:
     assert "bestmove e2e4 ponder e7e5" in out
 
 
-def test_invalid_position_fen_clears_pending_state() -> None:
+def test_invalid_position_fen_keeps_the_previous_position_state() -> None:
+    """A rejected `position` changes nothing: the previous board and pending
+    position stay, and the next `go` answers `bestmove 0000` (see
+    tests/test_uci_compliance_p2.py). It used to reset to the start position."""
     engine = Engine(worker=MagicMock())
     engine._handle_position(CmdPosition(fen=None, moves=("e2e4",)))
 
     assert engine._pending_moves == [chess.Move.from_uci("e2e4")]
+    before = engine._board.copy()
 
     engine._handle_position(CmdPosition(fen="not a valid fen", moves=()))
 
-    assert engine._board == chess.Board()
+    assert engine._board == before
     assert engine._pending_fen is None
-    assert engine._pending_moves == []
-    assert engine._applied_fen is None
-    assert engine._applied_moves == ()
+    assert engine._pending_moves == [chess.Move.from_uci("e2e4")]
     assert engine._popped_ponder_move is None
+    assert engine._position_error is not None
 
 
 def test_isready_does_not_stop_active_search(capsys) -> None:
@@ -337,7 +344,7 @@ def test_use_multi_gpu_pucv_setoption_installs_factories(capsys) -> None:
     assert engine._options.use_multi_gpu_pucv is True
     out = capsys.readouterr().out
     assert "UseMultiGpuPUCV on" in out
-    # Inert-tuning parity with the Threads>1 warning: the pool is plain PUCT,
+    # Inert-tuning parity with the SearchWalkers>1 warning: the pool is plain PUCT,
     # so installing it must surface that c_scale/c_visit stop applying.
     assert "c_scale/c_visit are inactive on the multi-GPU PUCV pool" in out
 
@@ -407,18 +414,23 @@ def test_eval_cache_entries_reinstalls_multi_gpu_pucv(capsys) -> None:
         CmdSetOption(name="EvalCacheEntries", value="256"),
     )
 
-    worker.set_evaluator.assert_called_once_with(rebuilt)
+    # Build-then-swap: the pool is reinstalled FIRST and the primary swapped in
+    # last with the pool kept, so a failed pool rebuild never strands the old
+    # primary's replacement (see Engine._install_rebuilt_primary).
+    worker.set_evaluator.assert_called_once_with(rebuilt, keep_pools=True)
     worker.install_multi_gpu_pucv.assert_called_once_with(
         factories, gather=512, as_factories=True,
     )
+    order = [c[0] for c in worker.mock_calls if c[0] in ("install_multi_gpu_pucv", "set_evaluator")]
+    assert order == ["install_multi_gpu_pucv", "set_evaluator"]
     assert engine._options.use_multi_gpu_pucv is True
+    assert engine._options.eval_cache_entries == 256
     out = capsys.readouterr().out
-    # Reinstall is silent (no second "UseMultiGpuPUCV on"); primary already
-    # rebuilt via set_evaluator under the still-on option.
+    # Reinstall is silent (no second "UseMultiGpuPUCV on").
     assert "EvalCacheEntries set to 256" in out
 
 
-def test_threads_tier_cross_rebuilds_evaluator(capsys) -> None:
+def test_search_walkers_tier_cross_rebuilds_evaluator(capsys) -> None:
     worker = MagicMock()
 
     class _DummyEval:
@@ -439,27 +451,27 @@ def test_threads_tier_cross_rebuilds_evaluator(capsys) -> None:
     engine = Engine(
         worker=worker,
         rebuild_evaluator=rebuild,
-        options=EngineOptions(threads=1),
+        options=EngineOptions(search_walkers=1),
     )
 
     # 1 -> 4 crosses the tier: rebuild with the NEW walker count.
-    engine._handle_setoption(CmdSetOption(name="Threads", value="4"))
+    engine._handle_setoption(CmdSetOption(name="SearchWalkers", value="4"))
     assert calls == [(1024, 0, 4)]
     worker.set_evaluator.assert_called_once_with(rebuilt)
     assert "crosses dispatcher tier" in capsys.readouterr().out
 
     # 4 -> 8 stays in the walker-pool tier: no rebuild.
-    engine._handle_setoption(CmdSetOption(name="Threads", value="8"))
+    engine._handle_setoption(CmdSetOption(name="SearchWalkers", value="8"))
     assert len(calls) == 1
     assert "crosses dispatcher tier" not in capsys.readouterr().out
 
     # 8 -> 1 crosses back: rebuild with n_walkers=1.
-    engine._handle_setoption(CmdSetOption(name="Threads", value="1"))
+    engine._handle_setoption(CmdSetOption(name="SearchWalkers", value="1"))
     assert calls[-1] == (1024, 0, 1)
     assert worker.set_evaluator.call_count == 2
 
 
-def test_threads_tier_cross_defers_while_multi_gpu_pool_active(capsys) -> None:
+def test_search_walkers_tier_cross_defers_while_multi_gpu_pool_active(capsys) -> None:
     worker = MagicMock()
     calls: list[int | None] = []
 
@@ -474,8 +486,8 @@ def test_threads_tier_cross_defers_while_multi_gpu_pool_active(capsys) -> None:
     engine = Engine(
         worker=worker,
         rebuild_evaluator=rebuild,
-        options=EngineOptions(threads=1, use_multi_gpu_pucv=True),
+        options=EngineOptions(search_walkers=1, use_multi_gpu_pucv=True),
     )
-    engine._handle_setoption(CmdSetOption(name="Threads", value="4"))
+    engine._handle_setoption(CmdSetOption(name="SearchWalkers", value="4"))
     assert calls == []
     assert "deferred" in capsys.readouterr().out

@@ -4,7 +4,9 @@ Callers:
   - training / selfplay: game rescoring, DTZ-optimal policy targets,
     in-play TB adjudication (end the game at the first TB-eligible
     position), and optional in-search WDL overrides on MCTS leaves.
-  - UCI search: in-search WDL overrides, DTZ-optimal root-move shortcut.
+  - UCI search: in-search WDL overrides. (The UCI DTZ root-move shortcut
+    probes through the C prober in ``uci/tb_root.py``, reusing the ranking
+    helpers here; :func:`try_tb_root_move` is its python-chess reference.)
 
 Both go through :func:`get_tablebase` so one opened handle is shared per
 path. Eligibility, WDL label mapping, the DTZ move picker, the in-search
@@ -34,6 +36,7 @@ import chess.syzygy
 import numpy as np
 
 from chess_anti_engine.encoding._lc0_ext import CBoard
+from chess_anti_engine.utils.claimable_outcome import outcome_claim_draw
 import contextlib
 
 _log = logging.getLogger(__name__)
@@ -60,6 +63,29 @@ def is_tb_eligible(board: chess.Board) -> bool:
 # in-flight probe from another thread.
 _tablebases: dict[str, chess.syzygy.Tablebase] = {}
 _tablebase_lock = threading.Lock()
+
+
+def new_tablebase() -> chess.syzygy.Tablebase:
+    """An empty python-chess handle with LRU eviction OFF (``max_fds=None``).
+
+    ⚑ Eviction must stay off on any handle more than one thread probes.
+    python-chess 1.11's eviction inverts its own lock order: a prober counts
+    itself into a table's ``read_count`` and then waits for that table's
+    ``write_lock``, while ``Tablebase._bump_lru`` closes the evicted table
+    *holding* ``lru_lock`` -- ``Table.close()`` takes ``write_lock`` and waits
+    for ``read_count == 0``. A reader of the evicted table and the evictor then
+    wait on each other forever and every later probe blocks on ``lru_lock``.
+    Eviction starts once more distinct tables are touched than ``max_fds``
+    (default 128); the production pair holds ~1000 distinct tables, and selfplay
+    probes one cached handle from every ``--selfplay-threads`` thread.
+
+    Cost: every table touched retains its read-only mapping until the handle
+    closes. On Python's default Unix mmap settings the mapping also owns a
+    duplicate file descriptor, even after the original fd closes. Budget both
+    mappings and descriptors alongside other process resources; page cache is
+    shared.
+    """
+    return chess.syzygy.Tablebase(max_fds=None)
 
 
 class MatchTablebaseError(RuntimeError):
@@ -94,7 +120,7 @@ def open_strict_match_tablebase(
         if directory in resolved:
             raise MatchTablebaseError(f"duplicate match Syzygy directory: {part}")
         resolved.append(directory)
-    tablebase = chess.syzygy.Tablebase()
+    tablebase = new_tablebase()
     try:
         for directory in resolved:
             before = len(tablebase.wdl) + len(tablebase.dtz)
@@ -136,7 +162,21 @@ def rule50_match_status(
     DTZ is still required and checked for coverage and WDL-class consistency.
     Missing eligible WDL or DTZ is an error, not neural fallback.
     """
-    natural = board.outcome(claim_draw=True)
+    return rule50_match_status_given(
+        board, tablebase, outcome_claim_draw(board), max_pieces=max_pieces,
+    )
+
+
+def rule50_match_status_given(
+    board: chess.Board,
+    tablebase: chess.syzygy.Tablebase,
+    natural: chess.Outcome | None,
+    *,
+    max_pieces: int = 6,
+) -> int | None:
+    """``rule50_match_status`` for a caller that already holds
+    ``natural == board.outcome(claim_draw=True)``, so the claim check is not
+    computed twice for one position."""
     if natural is not None:
         if natural.winner is None:
             return 2
@@ -201,7 +241,7 @@ def get_tablebase(path: str) -> chess.syzygy.Tablebase | None:
         dirs = [p.strip() for p in path.split(os.pathsep) if p.strip()]
         if not dirs:
             return None
-        tb = chess.syzygy.Tablebase()
+        tb = new_tablebase()
         added = 0
         for d in dirs:
             try:
@@ -250,7 +290,9 @@ _DTZ_BEFORE_ZEROING = {2: 1, 1: 101, 0: 0, -1: -101, -2: -1}
 _TB_PROBE_ERRORS = (KeyError, chess.syzygy.MissingTableError, IndexError)
 
 
-def _dtz_of_played_move(child: chess.Board, tablebase: chess.syzygy.Tablebase) -> int:
+def _dtz_of_played_move(
+    child: chess.Board, tablebase: chess.syzygy.Tablebase, *, rule50: bool = True,
+) -> int:
     """DTZ of the move that produced ``child``, from the mover's perspective.
 
     ``child`` is the position after the move. A zeroing move (counter already
@@ -259,6 +301,10 @@ def _dtz_of_played_move(child: chess.Board, tablebase: chess.syzygy.Tablebase) -
     Checkmate outranks a 50-move claim on the same position; a claimable
     draw is distance 0 because the tables assume a fresh counter and do not
     know this game's history.
+
+    ``rule50=False`` (UCI ``Syzygy50MoveRule=false``): a child whose 50-move
+    counter has run out is not a draw, so only stalemate, insufficient material
+    and threefold repetition count as already drawn.
     """
     if child.is_checkmate():
         return 1
@@ -269,7 +315,7 @@ def _dtz_of_played_move(child: chess.Board, tablebase: chess.syzygy.Tablebase) -
     if (
         child.is_stalemate()
         or child.is_insufficient_material()
-        or child.is_fifty_moves()
+        or (rule50 and child.is_fifty_moves())
         or child.is_repetition(3)
     ):
         return 0
@@ -322,10 +368,25 @@ def _wdl_adjusted_for_rule50(dtz: int, halfmove_clock: int) -> int:
     return 0
 
 
+def _plain_dtz_key(dtz: int) -> tuple[int, int]:
+    """Higher is better, with NO 50-move rule: any win beats any draw beats any
+    loss, the shortest win and the longest loss first. Cursed wins / blessed
+    losses (|dtz| > 100) are plain wins / losses here."""
+    if dtz > 0:
+        return (2, -dtz)
+    if dtz < 0:
+        return (-2, -dtz)
+    return (0, 0)
+
+
 def _select_dtz_move(
-    board: chess.Board, syzygy_path: str,
+    board: chess.Board, syzygy_path: str, *, rule50: bool = True,
 ) -> tuple[chess.Move, int] | None:
-    """Best legal move and its DTZ from the mover's perspective."""
+    """Best legal move and its DTZ from the mover's perspective.
+
+    ``rule50`` (default True, the selfplay / training convention): rank by the
+    50-move-aware Stockfish buckets of :func:`_rule50_dtz_key`. False ranks by
+    plain DTZ (:func:`_plain_dtz_key`) for 50-move-free play."""
     if not is_tb_eligible(board):
         return None
     # Automatic draws have already ended the game. A claimable draw may
@@ -343,7 +404,7 @@ def _select_dtz_move(
         board.push(move)
         try:
             try:
-                dtz = _dtz_of_played_move(board, tablebase)
+                dtz = _dtz_of_played_move(board, tablebase, rule50=rule50)
             except _TB_PROBE_ERRORS:
                 # Incomplete children cannot prove this root shortcut optimal.
                 return None
@@ -354,7 +415,7 @@ def _select_dtz_move(
                 return None
         finally:
             board.pop()
-        key = _rule50_dtz_key(dtz, halfmove)
+        key = _rule50_dtz_key(dtz, halfmove) if rule50 else _plain_dtz_key(dtz)
         if best_key is None or key > best_key:
             best_key = key
             best_move = move
@@ -424,7 +485,7 @@ def tb_adjudicate_result(
 
 
 def try_tb_root_move(
-    board: chess.Board, syzygy_path: str,
+    board: chess.Board, syzygy_path: str, *, rule50: bool = True,
 ) -> tuple[chess.Move, int] | None:
     """Return the DTZ-optimal move and the rule50-adjusted WDL of that move.
 
@@ -436,12 +497,20 @@ def try_tb_root_move(
     a draw reached by that move. Already finished roots return ``None``.
     Raw ``probe_wdl`` assumes the counter is zero and is not what this returns.
 
-    Used by UCI's root shortcut to bypass MCTS when the root is in TB range.
+    No production caller: UCI's root shortcut runs the same choice on C table
+    lookups (``uci/tb_root.py``). This stays as its python-chess reference
+    (``tests/test_uci_tb_root_c.py``).
+
+    ``rule50=False`` (UCI ``Syzygy50MoveRule=false``) picks by plain DTZ and
+    returns +2 / -2 for any win / loss, cursed or blessed included, 0 for a
+    draw: there is no counter to run out.
     """
-    picked = _select_dtz_move(board, syzygy_path)
+    picked = _select_dtz_move(board, syzygy_path, rule50=rule50)
     if picked is None:
         return None
     move, dtz = picked
+    if not rule50:
+        return move, (2 if dtz > 0 else -2 if dtz < 0 else 0)
     child = board.copy(stack=False)
     child.push(move)
     # A zeroing move resets the counter; mate ends the game before a claim.
@@ -463,7 +532,8 @@ class SyzygyProbe:
 
     Consumes leaves as CBoard objects, writes directly into the wdl ndarray
     the evaluator returned. See ``gumbel_c.py:_tb_override`` for the hook
-    points; both UCI and selfplay share this class.
+    points. Selfplay and the arena use this class; the UCI engine uses
+    ``uci/tb_leaf.CLeafProbe`` (same interface and semantics, C prober).
 
     Cursed-win / blessed-loss treated as DRAWS here — matches 50-move-rule
     play. Training *labels* diverge and treat cursed as decisive; use
@@ -541,6 +611,13 @@ class SyzygyProbe:
                 raise MatchTablebaseError("rule50-aware search lacks requested WDL/DTZ capacity")
         self.hits = 0
         self.probes = 0
+
+    @property
+    def cursed_as_draw(self) -> bool:
+        """True when cursed wins / blessed losses count as draws (50-move-rule
+        play). UCI's root shortcut reads this, so the root and the leaves of
+        one search always follow the same ``Syzygy50MoveRule``."""
+        return self._cursed_as_draw
 
     def reset_counts(self) -> None:
         self.hits = 0

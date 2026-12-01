@@ -9,6 +9,7 @@ from typing import Any
 from chess_anti_engine.config_keys import TRAINER_WEIGHT_KEYS
 from chess_anti_engine.tune.fresh_rl_donor import validate_config as validate_fresh_rl_config
 from chess_anti_engine.utils.sequential_selfplay import validate_sequential_selfplay_config
+from chess_anti_engine.utils.syzygy_config import validate_selfplay_syzygy
 
 
 def strict_config_bool(value: Any, *, key: str, source: str) -> bool:
@@ -179,7 +180,7 @@ _SELFPLAY_KEYS = (
     "playout_cap_fraction", "full_ply_pair_fraction", "fast_simulations",
     "fpu_reduction", "fpu_at_root", "gumbel_topk", "gumbel_policy_temp",
     "gumbel_target_batch", "gumbel_vloss_weight",
-    "gumbel_target_max_visit_cap", "gumbel_target_untempered_prior",
+    "gumbel_target_max_visit_cap", "gumbel_target_untempered_prior", "gumbel_root_full_width",
     "gumbel_c_scale", "gumbel_scale", "gumbel_scale_after",
     "gumbel_scale_decay_start_move", "gumbel_scale_decay_moves",
     "curriculum_gumbel_scale", "curriculum_gumbel_scale_after",
@@ -197,7 +198,7 @@ _SELFPLAY_KEYS = (
     "sf_policy_score_mode", "sf_policy_cp_temp",
     "sf_wdl_use_cp_logistic", "sf_wdl_cp_slope", "sf_wdl_cp_draw_width",
     "search_wdl_draw_mode",
-    "syzygy_path", "stockfish_syzygy_path", "syzygy_rescore_policy", "syzygy_adjudicate",
+    "syzygy_outcome_mode", "syzygy_path", "stockfish_syzygy_path", "syzygy_rescore_policy", "syzygy_adjudicate",
     "syzygy_adjudicate_fraction", "syzygy_in_search",
     "timeout_adjudication_threshold",
     "diff_focus_enabled", "diff_focus_q_weight", "diff_focus_pol_scale",
@@ -283,7 +284,7 @@ _TRAIN_KEYS = (
     "warm_start_lr_max_ratio",
     "lr_schedule", "lr_release_cycle_steps", "lr_release_start_frac", "lr_release_min_scale",
     "lr_release_shape",
-    "grad_clip", "zclip_z_thresh", "zclip_alpha", "zclip_clip_factor", "zclip_max_norm",
+    "grad_clip", "grad_clip_mode", "zclip_z_thresh", "zclip_alpha", "zclip_clip_factor", "zclip_max_norm",
     "use_compile", "compile_mode", "log_level", "swa_start", "swa_freq",
     *TRAINER_WEIGHT_KEYS,
     "sf_wdl_frac_floor", "sf_wdl_floor_at_regret",
@@ -642,7 +643,12 @@ def flatten_run_config_defaults(cfg: dict[str, Any]) -> dict[str, Any]:
     if isinstance(tune, dict):
         _apply_tune_section(out, tune)
 
-    flat = {k: v for k, v in out.items() if v is not None}
+    # For clipping caps, explicit null is an operation (disable the cap),
+    # not an absent override. Preserve it through both launch and live reload.
+    flat: dict[str, Any] = {
+        k: v for k, v in out.items()
+        if v is not None or k in {"zclip_max_norm", "grad_clip"}
+    }
     # Validate the effective LR before a live reload can mutate config or its
     # key baseline. Keep the original value: numeric strings and zero retain
     # their existing consumer behavior (`lr: 0` builds the optimizer at LR 0
@@ -671,8 +677,10 @@ def flatten_run_config_defaults(cfg: dict[str, Any]) -> dict[str, Any]:
     _check_boolean_run_values(flat)
     _check_pb2_bounds(flat)
     _check_exploit_replay_share_fraction(flat)
+    _check_pid_node_bounds(flat)
     validate_fresh_rl_config(flat)
     validate_sequential_selfplay_config(flat)
+    validate_selfplay_syzygy(flat)
     return flat
 
 
@@ -884,6 +892,44 @@ def _check_exploit_replay_share_fraction(flat: dict[str, Any]) -> None:
         raise ValueError(
             f"YAML {key} must be a finite number in [0, 1], got {value!r}. "
             f"Out-of-range values used to ingest the WHOLE donor shard."
+        )
+
+
+# The PID's node floor/ceiling, with the default `pid_from_config` realizes
+# when the key is absent (the inversion check must see the realized pair, not
+# only the keys the yaml happens to contain).
+_PID_NODE_BOUND_DEFAULTS: tuple[tuple[str, int], ...] = (
+    ("sf_pid_min_nodes", 100),
+    ("sf_pid_max_nodes", 50000),
+)
+
+
+def _check_pid_node_bounds(flat: dict[str, Any]) -> None:
+    """Refuse node bounds the PID would truncate, zero, or invert.
+
+    Both keys are live (``DifficultyPID.refresh_live_params``), and the PID used
+    to read them with a bare ``int()``: ``1.5`` silently became 1 and ``0`` was
+    accepted. Rejecting here makes a bad live edit a whole-reload rejection
+    (the old config stays in effect) and a bad launch config fatal, instead of
+    a value applied raw inside the iteration loop.
+    """
+    from chess_anti_engine.stockfish.pid import positive_node_count
+
+    realized: dict[str, int] = {}
+    for key, default in _PID_NODE_BOUND_DEFAULTS:
+        if key not in flat:
+            realized[key] = default
+            continue
+        n = positive_node_count(flat[key])
+        if n is None:
+            raise ValueError(
+                f"YAML '{key}' must be a positive integer node count, got {flat[key]!r}"
+            )
+        realized[key] = n
+    lo, hi = realized["sf_pid_min_nodes"], realized["sf_pid_max_nodes"]
+    if lo > hi:
+        raise ValueError(
+            f"YAML sf_pid_min_nodes ({lo}) must not exceed sf_pid_max_nodes ({hi})"
         )
 
 

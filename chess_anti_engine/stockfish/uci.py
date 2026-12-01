@@ -10,10 +10,12 @@ import subprocess
 import termios
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from functools import partial
+from typing import cast
 
 import chess
 import numpy as np
@@ -463,6 +465,106 @@ def _validated_searchmoves(fen: str, searchmoves: Sequence[str]) -> list[str]:
     return tokens
 
 
+def _validated_position_history(
+    fen: str, *, root_fen: object, root_moves: object,
+) -> tuple[str, tuple[str, ...]] | None:
+    """Snapshot an optional legal history before queueing or protocol I/O.
+
+    The legacy bare-FEN path deliberately does not parse or rewrite ``fen``.
+    History callers must supply BOTH fields, including an explicit empty move
+    sequence when the requested position is the root itself.
+    """
+    if root_fen is None and root_moves is None:
+        return None
+    if root_fen is None or root_moves is None:
+        raise ValueError("history requires both root_fen and root_moves")
+    if (
+        not isinstance(root_fen, str)
+        or not isinstance(root_moves, Sequence)
+        or isinstance(root_moves, (str, bytes))
+    ):
+        raise ValueError("history requires a FEN string and a sequence of UCI strings")
+    snapshot = tuple(root_moves)
+    # Non-string tokens are refused by the loop below, in order, exactly as
+    # before; they only must not reach the cache key (a list is unhashable).
+    cacheable = all(isinstance(token, str) for token in snapshot)
+    try:
+        requested = chess.Board(fen)
+        cached = _validated_prefix(root_fen, cast("tuple[str, ...]", snapshot)) if cacheable else None
+        board = chess.Board(root_fen) if cached is None else cached[1]
+    except ValueError as exc:
+        raise ValueError("history requires valid root and requested FENs") from exc
+    if cached is None:
+        if not board.is_valid():
+            raise ValueError("history root is not a valid standard-chess position")
+        # Canonicalize the root so whitespace cannot inject protocol commands;
+        # retain even a non-capturable EP square when the root explicitly has one.
+        root = board.fen(en_passant="fen")
+        done = 0
+    else:
+        root, _board, done = cached
+    for token in snapshot[done:]:
+        if not isinstance(token, str) or not _UCI_MOVE_RE.fullmatch(token):
+            raise ValueError(f"history contains a malformed UCI move: {token!r}")
+        move = chess.Move.from_uci(token)
+        if not board.is_legal(move):
+            raise ValueError(f"history contains an illegal move: {token!r}")
+        board.push(move)
+    validated = cast("tuple[str, ...]", snapshot)  # every token passed the loop
+    _remember_validated_prefix(root_fen, validated, root, board)
+    # Include both clocks, castling, turn and legal EP state. Match the same
+    # canonical FEN convention used by live Board.fen() callers; a phantom EP
+    # square omitted by that convention does not discard the supplied history.
+    if board.fen() != requested.fen():
+        raise ValueError("history does not reproduce the requested final FEN")
+    return root, validated
+
+
+# Successfully validated (root_fen, moves) prefixes -> (canonical root, board).
+# The same game history is validated twice per Stockfish query (pool.submit on
+# the caller's thread, then StockfishUCI.search on the engine's thread), and
+# every later query of that game extends it by a ply or two; each validation
+# used to replay the whole game with python-chess legality checks. Only
+# histories whose every move already passed the checks above are stored, and a
+# hit resumes those exact checks at the first move it does not cover, so the
+# accepted set and every error are unchanged. Bounded LRU, shared by threads.
+# Cached boards are copied WITHOUT their move stack: validation only needs the
+# current position (legality, push, and the final FEN with its clocks, castling,
+# turn and EP square, all position state), never pop() or repetition, and a
+# stack copy is O(game length) per label -- 2.7x of the per-label cost on
+# 160-ply games (878 -> 321 us, identical outputs; 2026-11-20).
+_PREFIX_CACHE_MAX = 1024
+_PREFIX_LOOKBACK = 8
+_prefix_cache: OrderedDict[tuple[str, tuple[str, ...]], tuple[str, chess.Board]] = OrderedDict()
+_prefix_lock = threading.Lock()
+
+
+def _validated_prefix(
+    root_fen: str, moves: tuple[str, ...],
+) -> tuple[str, chess.Board, int] | None:
+    """Longest cached validated prefix of ``moves`` (within the look-back)."""
+    with _prefix_lock:
+        for n in range(len(moves), max(-1, len(moves) - _PREFIX_LOOKBACK - 1), -1):
+            key = (root_fen, moves[:n])
+            hit = _prefix_cache.get(key)
+            if hit is not None:
+                _prefix_cache.move_to_end(key)
+                root, board = hit
+                return root, board.copy(stack=False), n
+    return None
+
+
+def _remember_validated_prefix(
+    root_fen: str, moves: tuple[str, ...], root: str, board: chess.Board,
+) -> None:
+    key = (root_fen, moves)
+    with _prefix_lock:
+        _prefix_cache[key] = (root, board.copy(stack=False))
+        _prefix_cache.move_to_end(key)
+        while len(_prefix_cache) > _PREFIX_CACHE_MAX:
+            _prefix_cache.popitem(last=False)
+
+
 class StockfishUCI:
     # Class-level default so the guard holds for an instance built without
     # __init__ (tests drive the parser through object.__new__).
@@ -831,8 +933,18 @@ class StockfishUCI:
         syzygy_path: str | None = None,
         fresh: bool = False,
         searchmoves: Sequence[str] | None = None,
+        root_fen: str | None = None,
+        root_moves: Sequence[str] | None = None,
     ) -> StockfishResult:
         """Node-limited search from FEN, or DEPTH-limited when ``depth`` is given.
+
+        Optional ``root_fen`` + ``root_moves`` sends the legal history through
+        ``position fen <root> moves ...`` so Stockfish can see repetitions.
+        Both are required together; an empty sequence means the root itself.
+        Replay must match ``fen`` (including clocks) before any engine I/O.
+        Omitting both preserves the existing bare-FEN command verbatim. This
+        supplies history, not a teacher-quality or cold-TT guarantee; ``fresh``
+        still separately controls the latter.
 
         If MultiPV>1 is enabled, we attempt to collect (move, wdl) pairs for the
         top lines so the caller can build a soft "SF policy" target distribution.
@@ -877,6 +989,9 @@ class StockfishUCI:
         # written, and `StockfishPool` then throws the process away. A caller's
         # typo must not cost a Stockfish restart, and nothing has been sent yet
         # at this point, so there is nothing to desync.
+        history = _validated_position_history(
+            fen, root_fen=root_fen, root_moves=root_moves,
+        )
         if depth is not None:
             if nodes is not None:
                 raise ValueError(
@@ -899,7 +1014,12 @@ class StockfishUCI:
                 self._new_game_locked()
             if syzygy_path is not None:
                 self._set_syzygy_path_locked(str(syzygy_path))
-            self._send(f"position fen {fen}")
+            if history is None:
+                self._send(f"position fen {fen}")
+            else:
+                root, moves = history
+                suffix = f" moves {' '.join(moves)}" if moves else ""
+                self._send(f"position fen {root}{suffix}")
             if depth is None:
                 n = int(self.nodes) if nodes is None else int(nodes)
                 go_cmd = f"go nodes {n}"

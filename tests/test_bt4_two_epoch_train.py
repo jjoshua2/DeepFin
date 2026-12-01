@@ -12,6 +12,7 @@ import pytest
 
 from chess_anti_engine.replay.game_epoch import GameEpochPlan, MIRROR_AUGMENTATION_BATCH_COPIES, _balanced_batch_rows
 from scripts import bt4_two_epoch_train as train
+from tests._child_env import gpu_free_env
 
 
 def write(path: Path, value: Any) -> dict[str, str]:
@@ -47,7 +48,7 @@ def fixture(tmp_path: Path) -> tuple[dict[str, Any], dict[str, Any], dict[str, A
                 'epochs': [{'epoch_index': i+1, 'source_logical_order_sha256': str(i+3)*64,
                              'corpus_logical_order_sha256': str(i+3)*64, 'source_plan_sha256': str(i+5)*64, 'plan': plan(i)} for i in range(2)]}
     (tmp_path/'corpus').mkdir()
-    bank = Path(__file__).resolve().parents[1] / 'scratchpad/bt4_joint20/publication_20260908_followup/training-horizon-runtime/py310_fixture/test_two_epochs_use_every_row_0/two/summary.json'
+    bank = Path(__file__).resolve().parent / 'fixtures/bt4_two_epoch_train/two_epoch_summary.json'
     actual_window = json.loads(bank.read_text())['train_window_metrics'][0]
     assert type(actual_window['transient_cuda_retry_batches']) is float
     batch_rows = _balanced_batch_rows(rows=train.ROWS, batch_size=512, max_game_rows=100)
@@ -368,7 +369,7 @@ def test_real_child_bootstrap_normalizes_threads_and_reaches_actual_driver_cli(t
     assert 'TORCHDYNAMO_SUPPRESS_ERRORS' not in env
     env['TORCHINDUCTOR_COMPILE_THREADS'] = '7'
     result = subprocess.run([sys.executable, '-c', train.CHILD_BOOTSTRAP, str(record),
-                             'scripts/lc0_control_train.py', '--help'], cwd=runtime, env=env,
+                             'scripts/lc0_control_train.py', '--help'], cwd=runtime, env=gpu_free_env(env),
                             text=True, capture_output=True, timeout=90, check=False)
     assert result.returncode == 0, result.stderr
     assert '--epochs' in result.stdout

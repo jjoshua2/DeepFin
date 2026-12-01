@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 import torch
 
-from chess_anti_engine.encoding import encode_position, input_plane_count
+from chess_anti_engine.encoding import input_plane_count
 from chess_anti_engine.encoding import rep_fix
 from chess_anti_engine.encoding.features import (
     EXTRA_FEATURES_V1,
@@ -489,12 +489,14 @@ def model_config_to_manifest_dict(cfg: ModelConfig) -> dict:
 
 
 def infer_input_planes(input_extra_features: str | None = None) -> int:
-  # Use startpos to infer plane count.
-    import chess
+    """Input plane count for ``input_extra_features`` (alias of ``input_plane_count``).
 
-    b = chess.Board()
-    x = encode_position(b, add_features=True, input_extra_features=input_extra_features)
-    return int(x.shape[0])
+    This used to run the Python encoder on the start position just to read the
+    plane count; the arithmetic gives the same integer for every registered
+    version and raises the same ``ValueError`` for an unknown one
+    (``tests/test_c_core_required.py``).
+    """
+    return input_plane_count(input_extra_features)
 
 
 def _attach_runtime_model_metadata(model: torch.nn.Module, cfg: ModelConfig) -> torch.nn.Module:
@@ -531,7 +533,7 @@ def build_model(cfg: ModelConfig) -> torch.nn.Module:
             f"(got {cfg.dynamic_relation_count}); the relation set is fixed "
             "by the C extension / shard schema"
         )
-    in_planes = infer_input_planes(cfg.input_extra_features)
+    in_planes = input_plane_count(cfg.input_extra_features)
     if cfg.kind == "tiny":
         return _attach_runtime_model_metadata(TinyNet(in_planes=in_planes), cfg)
     if cfg.kind == "transformer":
@@ -870,13 +872,27 @@ def _filter_shape_mismatches(ckpt_state: dict, model_state: dict) -> tuple[dict,
     return filtered, skipped
 
 
+@dataclass(frozen=True)
+class TolerantLoadReport:
+    """What ``load_state_dict_tolerant`` did, after its migrations.
+
+    ``missing`` and ``shape_skipped`` name model tensors left at their fresh
+    initialisation; ``unexpected`` names checkpoint tensors the model ignored.
+    """
+
+    shape_skipped: tuple[str, ...]
+    missing: tuple[str, ...]
+    unexpected: tuple[str, ...]
+    compile_prefix_normalized: bool
+
+
 def load_state_dict_tolerant(
     model: torch.nn.Module,
     ckpt_state: dict,
     *,
     label: str = "checkpoint",
     require_complete: bool = False,
-) -> None:
+) -> TolerantLoadReport:
     """Load checkpoint into *model*, tolerating shape and key mismatches.
 
     Any key whose shape differs between checkpoint and model is silently
@@ -891,7 +907,9 @@ def load_state_dict_tolerant(
     random-init model would silently corrupt whatever consumes it.
     """
     model_state = model.state_dict()
+    raw_keys = set(ckpt_state)
     ckpt_state = _normalize_orig_mod_prefix(ckpt_state, model_state=model_state)
+    prefix_normalized = set(ckpt_state) != raw_keys
     ckpt_state = _migrate_qkv_keys(ckpt_state, model_state=model_state, label=label)
     ckpt_state = _migrate_input_plane_columns(ckpt_state, model_state=model_state, label=label)
     filtered, skipped = _filter_shape_mismatches(ckpt_state, model_state)
@@ -924,3 +942,7 @@ def load_state_dict_tolerant(
     if skipped or missing or unexpected:
         print(f"[{label}] Tolerant load — shape_skipped={skipped}, "
               f"missing={missing}, unexpected={unexpected}")
+    return TolerantLoadReport(
+        shape_skipped=tuple(skipped), missing=tuple(missing), unexpected=tuple(unexpected),
+        compile_prefix_normalized=prefix_normalized,
+    )

@@ -16,12 +16,14 @@ from dataclasses import dataclass, fields as dataclass_fields, replace as datacl
 from multiprocessing import resource_tracker
 from multiprocessing.shared_memory import SharedMemory
 from pathlib import Path
+from types import ModuleType
 from typing import Any, Protocol, cast
 
 import numpy as np
 import torch
 
 from chess_anti_engine.async_safety import CompletionEvent, ensure_usable, guarded_event, launch_guard
+from chess_anti_engine.cudagraph_threads import compiled_forward_scope
 from chess_anti_engine.broker_hang import (
     BOOT_HANG_ABORT_ENV as _BOOT_HANG_ABORT_ENV,
     DEFAULT_BOOT_HANG_ABORT_S as _DEFAULT_BOOT_HANG_ABORT_S,
@@ -44,6 +46,7 @@ from chess_anti_engine.neural_work import WorkCounters
 from chess_anti_engine.moves import COMPACT_POLICY_SIZE, POLICY_SIZE
 from chess_anti_engine.moves.torch_maps import compact_to_full_index_for as _compact_to_full_index_for
 from chess_anti_engine.utils.amp import inference_autocast
+from chess_anti_engine.utils.thread_join import os_joined
 import contextlib
 
 log = logging.getLogger(__name__)
@@ -133,6 +136,16 @@ def _slot_rows(slot: _InferenceSlot, max_batch: int) -> int:
     notice if it adds a fifth.
     """
     return max(0, min(int(slot.batch_size), int(max_batch)))
+
+
+def _slot_live_rows(slot: _InferenceSlot, rows: int) -> int:
+    """The client's diagnostic live count for a slot evaluated at ``rows``.
+
+    0 (an older client, or a caller that did not pad) or anything outside
+    ``1..rows`` (a torn read) means all ``rows``. Trace-only: never sizes a copy.
+    """
+    live = slot.live_rows
+    return live if 0 < live <= rows else rows
 
 
 def _policy_output_full(out: dict[str, torch.Tensor]) -> torch.Tensor:
@@ -347,6 +360,18 @@ def _posix_shm_name(name: str) -> str:
     return "/" + name
 
 
+def _import_posixshmem() -> ModuleType:
+    """``_posixshmem``, imported by name.
+
+    A plain ``import _posixshmem`` cannot be resolved by the type checker on a
+    python-build-standalone interpreter (uv-managed CPython), where the module
+    is compiled in and has no file and typeshed ships no stub; the Bend CI
+    legs' whole-repo static gate failed on exactly that. Raises ImportError on
+    a platform without POSIX shared memory, like the plain import.
+    """
+    return importlib.import_module("_posixshmem")
+
+
 def _posix_shm_segment_size(name: str) -> int | None:
     """Current size in bytes of the named POSIX segment; None if it does not exist.
 
@@ -354,7 +379,7 @@ def _posix_shm_segment_size(name: str) -> int | None:
     be read and callers must not treat the segment as known-empty.
     """
     try:
-        import _posixshmem
+        _posixshmem = _import_posixshmem()
     except ImportError:
         return None
     try:
@@ -399,7 +424,7 @@ def _unlink_stale_slot_segment(name: str) -> None:
     except ValueError:
         if _posix_shm_segment_size(name) != 0:
             raise
-        import _posixshmem
+        _posixshmem = _import_posixshmem()
 
         # The failed constructor never registered with the resource tracker,
         # so there is nothing to unregister.
@@ -532,6 +557,263 @@ class LocalModelEvaluator:
             return pol, wdl, guarded_event(self, done, stream, xb, pol, wdl)
 
 
+def _is_compiled_module(module: torch.nn.Module) -> bool:
+    """``torch.compile(m)`` wrapper, in-place ``m.compile()``, or a compiled forward."""
+    return (
+        hasattr(module, "_orig_mod")
+        or type(module).__name__ == "OptimizedModule"
+        or getattr(module, "_compiled_call_impl", None) is not None
+        or hasattr(getattr(module, "forward", None), "_torchdynamo_orig_callable")
+    )
+
+
+def _eager_graph_refusal(
+    model: torch.nn.Module, *, use_cuda: bool, pad_to_buckets: bool, legal_bf16: bool,
+) -> str | None:
+    """Why ``DirectGPUEvaluator(cuda_graphs=True)`` cannot run, or None.
+
+    Only the DENSE forward is graphed. ``legal_bf16=True`` sends the C search's
+    leaf and compact-root forwards through ``evaluate_legal_bf16``, which is not,
+    so the flag would be accepted and then bypassed on the hot path: refused.
+    Note that switching a caller from compact bf16 to dense fp32 transport to
+    get graphs changes its numerics (bf16 logits, softmax in C) -- it is not an
+    identity-preserving change for that caller.
+
+    The compiled check covers a ``torch.compile`` wrapper, an in-place
+    ``Module.compile()`` and a compiled ``forward`` on the model or any
+    submodule; it cannot see a compiled function a module calls internally.
+    """
+    if not use_cuda:
+        return "CUDA graphs need a CUDA device"
+    if pad_to_buckets:
+        return "pad_to_compiled_buckets already runs torch.compile cudagraph trees"
+    if legal_bf16:
+        return ("legal_bf16=True routes leaf/compact-root forwards through the compact "
+                "legal BF16 path, which is not graphed; pass legal_bf16=False (dense "
+                "fp32 transport -- a numerics change for a caller now on compact bf16)")
+    if any(_is_compiled_module(m) for m in model.modules()) or _is_compiled_module(model):
+        return "the model (or a submodule) is torch.compile'd; graphs here capture the EAGER forward"
+    return None
+
+
+# Bumped by torch's process-wide registration hooks whenever any module
+# registers a parameter, buffer or submodule (including ``m.weight = P(...)``):
+# the graph caches use it to know their cached parameter list may be stale.
+_REGISTRATION_GENERATION = [0]
+_REGISTRATION_HOOKS: list[Any] = []
+
+
+def _bump_registration_generation(*_args: Any) -> None:
+    _REGISTRATION_GENERATION[0] += 1  # returns None: the registered object is unchanged
+
+
+def _install_registration_hooks() -> None:
+    if _REGISTRATION_HOOKS:
+        return
+    from torch.nn.modules import module as _module
+
+    _REGISTRATION_HOOKS.extend((
+        _module.register_module_parameter_registration_hook(_bump_registration_generation),
+        _module.register_module_buffer_registration_hook(_bump_registration_generation),
+        _module.register_module_module_registration_hook(_bump_registration_generation),
+    ))
+
+
+class _EagerForwardGraphs:
+    """CUDA graphs of the evaluator's own eager dense forward, one per batch size.
+
+    Why: at the batch sizes the batched Gumbel search actually submits (a
+    median of ~100 rows, bucket-padded), the eager forward of the production
+    transformer is launch-bound -- about 35-40 ms of Python/kernel-launch
+    overhead per call whatever the batch -- while the GPU work itself is a few
+    milliseconds. Replaying a captured graph removes the launches.
+
+    What it does NOT change: the graph records the very kernels the eager call
+    launches (same module, same autocast, same ``_policy_output_full`` /
+    ``.float()`` tail, same shapes), and its outputs were MEASURED bitwise
+    identical to the eager forward for the same rows -- unlike
+    ``torch.compile``, which fuses and reorders arithmetic. The measurements
+    are per batch size in ``tests/test_eager_cuda_graphs.py`` and end to end in
+    the selfplay/arena identity runs recorded in PR #1414; it is not a
+    guarantee for a model, kernel library or driver they did not cover.
+
+    Mechanics: one static device input per input dtype (``min(max_rows,
+    max_batch)`` rows -- the largest batch a graph or the over-max-graphs
+    fallback reads; a batch above ``max_rows`` is copied to the device on its
+    own; graph ``b`` reads its first ``b``), one shared memory pool, capture on
+    first sight of a batch size after one eager warm-up on the capture stream.
+    Every graph's outputs live in the shared pool and are only valid until the
+    next replay of ANY graph, so callers copy them out on the replay stream
+    before the next replay is enqueued -- both DirectGPUEvaluator call sites
+    do -- and replays never run concurrently: the sync path waits on the async
+    stream first. That wait is required, not defensive: both paths copy their
+    rows into the SAME static input, from two streams torch creates
+    non-blocking, so without it a sync call can overwrite the rows of an async
+    replay still queued. (The WSL2 test host happens to serialise those
+    cross-stream copies, which hides the race in an output comparison; a spy
+    test pins the call itself.) ``max_graphs`` bounds the number of captured shapes and
+    ``max_rows`` the largest batch captured; past either the forward runs
+    eager (the same forward graphs record). ``max_rows`` exists for memory: a
+    graph pins its activations in the pool for the process lifetime, and
+    capturing the largest leaf batches (up to 4096 rows) raised peak reserved
+    VRAM by over 10 GB in selfplay for no gain -- above ~512 rows the forward
+    is GPU-bound and replay is no faster than eager (see the PR table).
+    Warm-ups and captures run on ONE persistent side stream: a fresh stream
+    per capture strands that stream's cached activation blocks.
+
+    Binding: a graph reads the parameter storages and replays the control flow
+    it saw at capture. ``run`` therefore checks a binding key -- the model
+    object, every parameter/buffer ``data_ptr``, ``_inference_only`` and the
+    TF32/matmul-precision flags -- and drops every graph and recaptures when it
+    changes (``recaptures``). The parameter/buffer list is cached: walking the
+    module tree cost ~0.6 ms per forward on the production net. It is
+    re-walked when the model object changes, when ANY parameter, buffer or
+    submodule is registered anywhere in the process (torch's global
+    registration hooks, which fire for ``module.weight = Parameter(...)``), and
+    every ``RETRAVERSE_EVERY`` calls as a backstop for changes that fire no
+    registration hook -- a direct ``module._parameters[name] = ...`` write and
+    ``del module.weight`` -- so such a change can serve at most
+    ``RETRAVERSE_EVERY - 1`` stale forwards. In-place weight updates (``load_state_dict``,
+    ``copy_``) keep the storages and are picked up by replay as they are. Other
+    Python-side state read inside ``forward`` (the SDPA backend choice, any
+    module flag not in the key) is frozen at capture: change it only on a fresh
+    evaluator.
+
+    Equality with eager is MEASURED, not a theorem: bitwise at every batch
+    size in ``tests/test_eager_cuda_graphs.py`` and end to end in the PR's
+    selfplay/arena digests.
+    """
+
+    RETRAVERSE_EVERY = 64
+
+    def __init__(
+        self, owner: DirectGPUEvaluator, *, max_graphs: int = 96, max_rows: int = 512,
+    ) -> None:
+        self._owner = owner
+        self._max_graphs = int(max_graphs)
+        self._max_rows = int(max_rows)
+        self._pool = torch.cuda.graph_pool_handle()
+        self._side = torch.cuda.Stream(device=owner.device)
+        self._static_in: dict[torch.dtype, torch.Tensor] = {}
+        self._graphs: dict[tuple[int, torch.dtype], tuple[torch.cuda.CUDAGraph, torch.Tensor, torch.Tensor]] = {}
+        self._binding: tuple[Any, ...] | None = None
+        _install_registration_hooks()
+        self._tensors: list[torch.Tensor] = []
+        self._tensors_model: Any = None
+        self._tensors_generation = -1
+        self._calls_since_walk = 0
+        self.walks = 0
+        self.replays = 0
+        self.captures = 0
+        self.recaptures = 0
+        self.eager_over_max_rows = 0
+        self.eager_over_max_graphs = 0
+
+    @property
+    def eager_fallbacks(self) -> int:
+        return self.eager_over_max_rows + self.eager_over_max_graphs
+
+    def stats(self) -> dict[str, int]:
+        return {
+            "replays": self.replays, "captures": self.captures, "recaptures": self.recaptures,
+            "eager_over_max_rows": self.eager_over_max_rows,
+            "eager_over_max_graphs": self.eager_over_max_graphs,
+            "max_rows": self._max_rows, "graphs": len(self._graphs),
+        }
+
+    def _bound_tensors(self, model: Any) -> list[torch.Tensor]:
+        """The model's parameters + buffers, re-walked only when they may differ."""
+        generation = _REGISTRATION_GENERATION[0]
+        if (model is not self._tensors_model or generation != self._tensors_generation
+                or self._calls_since_walk >= self.RETRAVERSE_EVERY):
+            self._tensors = [*model.parameters(), *model.buffers()]
+            self._tensors_model = model
+            self._tensors_generation = generation
+            self._calls_since_walk = 0
+            self.walks += 1
+        self._calls_since_walk += 1
+        return self._tensors
+
+    def _binding_key(self) -> tuple[Any, ...]:
+        model = self._owner.model
+        return (
+            id(model),
+            bool(getattr(model, "_inference_only", False)),
+            torch.backends.cuda.matmul.allow_tf32,
+            torch.backends.cudnn.allow_tf32,
+            torch.get_float32_matmul_precision(),
+            tuple(map(torch.Tensor.data_ptr, self._bound_tensors(model))),
+        )
+
+    def _check_binding(self) -> None:
+        key = self._binding_key()
+        if key == self._binding:
+            return
+        if self._binding is not None:
+            # Model swapped, storages reallocated or a forward flag flipped:
+            # every captured graph replays the OLD binding. Start over.
+            self._graphs.clear()
+            self._pool = torch.cuda.graph_pool_handle()
+            self.recaptures += 1
+        self._binding = key
+
+    def shapes(self) -> tuple[int, ...]:
+        return tuple(sorted({bsz for bsz, _dtype in self._graphs}))
+
+    def _forward(self, xt: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        o = self._owner
+        out = _forward_no_grad(o.model, xt, device=o.device, use_amp=o._use_amp, amp_dtype=o._amp_dtype)
+        return _policy_output_full(out).detach().float(), out["wdl"].detach().float()
+
+    def _static_input(self, host: torch.Tensor) -> torch.Tensor:
+        buf = self._static_in.get(host.dtype)
+        if buf is None:
+            o = self._owner
+            rows = min(self._max_rows, o._max_batch)
+            buf = torch.zeros((rows, *host.shape[1:]), dtype=host.dtype, device=o.device)
+            self._static_in[host.dtype] = buf
+        return buf
+
+    def _capture(self, xt: torch.Tensor) -> tuple[torch.cuda.CUDAGraph, torch.Tensor, torch.Tensor]:
+        caller = torch.cuda.current_stream(xt.device)
+        side = self._side
+        side.wait_stream(caller)
+        with torch.cuda.stream(side):
+            self._forward(xt)  # warm-up: lazy library/workspace init outside capture
+        caller.wait_stream(side)
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph, pool=self._pool, stream=side):
+            pol, wdl = self._forward(xt)
+        caller.wait_stream(side)
+        return graph, pol, wdl
+
+    def run(self, host: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Forward the pinned host rows ``host`` on the current stream."""
+        bsz = int(host.shape[0])
+        self._check_binding()
+        if bsz > self._max_rows:
+            # Never captured, so it never needs the static input (which holds
+            # ``max_rows`` rows): the eager forward reads its own device copy.
+            self.eager_over_max_rows += 1
+            return self._forward(host.to(self._owner.device, non_blocking=True))
+        static = self._static_input(host)
+        xt = static[:bsz]
+        xt.copy_(host, non_blocking=True)
+        key = (bsz, host.dtype)
+        entry = self._graphs.get(key)
+        if entry is None:
+            if len(self._graphs) >= self._max_graphs:
+                self.eager_over_max_graphs += 1
+                return self._forward(xt)
+            entry = self._capture(xt)
+            self._graphs[key] = entry
+            self.captures += 1
+        graph, pol, wdl = entry
+        graph.replay()
+        self.replays += 1
+        return pol, wdl
+
+
 class DirectGPUEvaluator(LocalModelEvaluator):
     """LocalModelEvaluator with pre-allocated pinned buffers.
 
@@ -555,12 +837,26 @@ class DirectGPUEvaluator(LocalModelEvaluator):
         n_slots: int = 1,
         input_bf16: bool = False,
         legal_bf16: bool = True,
+        pad_to_compiled_buckets: bool = False,
+        cuda_graphs: bool = False,
+        cuda_graph_max_rows: int = 512,
+        forward_chunk_rows: int | None = None,
     ) -> None:
         super().__init__(model, device=device, use_amp=use_amp, amp_dtype=amp_dtype)
         self._max_batch = int(max_batch)
         if n_slots < 1:
             raise ValueError(f"n_slots must be >= 1, got {n_slots}")
         self._n_slots = int(n_slots)
+        # Compiled (torch.compile / cudagraph) evaluators round every dense
+        # forward up to ``compiled_forward_rows`` so the set of shapes the graph
+        # ever sees is finite and can be warmed before ``readyok``; the caller's
+        # rows are sliced back out. Off (the default) forwards the exact count,
+        # bit-identical to every evaluator built before this flag existed.
+        self._pad_to_buckets = bool(pad_to_compiled_buckets)
+        self.shape_ledger = ShapeLedger(str(device))
+        # Slowest steady-state (second-pass) warmup call, set by the UCI pool
+        # warmup; MultiGpuPucvPool seeds its stuck-device threshold from it.
+        self.warm_steady_call_s: float | None = None
 
         _pin = self._use_cuda
         self._input_bf16 = bool(input_bf16 and self._use_cuda and use_amp)
@@ -571,15 +867,18 @@ class DirectGPUEvaluator(LocalModelEvaluator):
         # the existing selfplay/broker behavior.
         self._legal_bf16 = bool(legal_bf16)
         _channels = input_plane_count(getattr(model, "input_extra_features", None))
+        # Padding rows are read before any caller writes them; zero them once so
+        # a padded forward never runs on uninitialised memory.
+        _alloc_in = torch.zeros if self._pad_to_buckets else torch.empty
         self._pinned_inputs: list[torch.Tensor] = [
-            torch.empty(
+            _alloc_in(
                 (self._max_batch, _channels, _BOARD_H, _BOARD_W),
                 dtype=torch.float32, pin_memory=_pin,
             ) for _ in range(self._n_slots)
         ]
         self._pinned_inputs_bf16: list[torch.Tensor] | None = (
             [
-                torch.empty(
+                _alloc_in(
                     (self._max_batch, _channels, _BOARD_H, _BOARD_W),
                     dtype=torch.bfloat16, pin_memory=True,
                 ) for _ in range(self._n_slots)
@@ -612,10 +911,148 @@ class DirectGPUEvaluator(LocalModelEvaluator):
         )
         self._pinned_pols_np: list[np.ndarray] = [t.numpy(force=True) for t in self._pinned_pols]
         self._pinned_wdls_np: list[np.ndarray] = [t.numpy(force=True) for t in self._pinned_wdls]
+        self._eager_graphs: _EagerForwardGraphs | None = None
+        if cuda_graphs:
+            reason = _eager_graph_refusal(
+                model, use_cuda=self._use_cuda, pad_to_buckets=self._pad_to_buckets,
+                legal_bf16=self._legal_bf16,
+            )
+            if reason is not None:
+                # Refused, not ignored: an accepted-then-dropped speed knob would
+                # leave a caller benchmarking the eager path under the graph name.
+                raise ValueError(f"cuda_graphs=True is unsupported here: {reason}")
+            self._eager_graphs = _EagerForwardGraphs(self, max_rows=int(cuda_graph_max_rows))
+        # Dense forwards that carried a relations input: those run eager.
+        self._eager_relations_forwards = 0
+        # Rows per network forward. One call above it runs as consecutive
+        # forwards of at most this many rows on the same stream, written into
+        # one output in row order, so peak device memory follows this bound
+        # instead of the largest batch a caller hands over (the full-width
+        # collect's round 0 handed ~5,000 rows to one eager forward per process
+        # and went over the card: mem_wide2_20261122). Principle: no forward
+        # larger than this evaluator's largest captured graph, so with graphs on
+        # it defaults to ``cuda_graph_max_rows`` and every chunk replays a
+        # graph; without graphs (eager, compiled buckets, compact legal bf16)
+        # the default is no bound -- those callers' forwards are unchanged.
+        # A call of at most this many rows runs exactly the unchunked code.
+        if forward_chunk_rows is None:
+            chunk = int(cuda_graph_max_rows) if self._eager_graphs is not None else None
+        else:
+            chunk = int(forward_chunk_rows)
+            if chunk < 1:
+                raise ValueError(f"forward_chunk_rows must be >= 1, got {forward_chunk_rows}")
+        self._forward_chunk_rows: int | None = chunk
+        self._chunked_forwards = 0  # calls split into chunks
+        self._forward_chunks = 0    # chunks those calls ran as
+
+    @property
+    def cuda_graphs(self) -> bool:
+        """Whether dense forwards replay captured CUDA graphs of the eager model."""
+        return self._eager_graphs is not None
+
+    @property
+    def cuda_graph_stats(self) -> dict[str, int] | None:
+        """Graph replay/capture/eager-fallback counters, None when graphs are off.
+
+        The proof that ``cuda_graphs`` took effect: ``replays`` counts dense
+        forwards served by a graph; ``eager_over_max_rows``,
+        ``eager_over_max_graphs`` and ``eager_relations`` count the dense
+        forwards that ran eager instead, and why.
+        """
+        if self._eager_graphs is None:
+            return None
+        return {**self._eager_graphs.stats(), "eager_relations": self._eager_relations_forwards,
+                "chunked_forwards": self._chunked_forwards, "forward_chunks": self._forward_chunks}
+
+    @property
+    def forward_chunk_rows(self) -> int | None:
+        """The most rows one network forward runs (None: no bound)."""
+        return self._forward_chunk_rows
+
+    @property
+    def forward_chunk_stats(self) -> dict[str, int]:
+        """Calls split into chunks and the chunks they ran as (any device)."""
+        return {"chunked_forwards": self._chunked_forwards, "forward_chunks": self._forward_chunks}
+
+    def _exceeds_chunk(self, bsz: int) -> bool:
+        """Whether a call of ``bsz`` rows is chunked (not counted)."""
+        return self._forward_chunk_rows is not None and bsz > self._forward_chunk_rows
+
+    def _chunk_spans(self, bsz: int) -> tuple[tuple[int, int], ...] | None:
+        """The call's chunk spans, counted, or None when it runs unchunked."""
+        n = self._forward_chunk_rows
+        if n is None or not self._exceeds_chunk(bsz):
+            return None
+        spans = forward_chunk_spans(bsz, n)
+        self._chunked_forwards += 1
+        self._forward_chunks += len(spans)
+        return spans
+
+    @property
+    def cuda_graph_shapes(self) -> tuple[int, ...]:
+        """Batch sizes captured so far (empty when graphs are off)."""
+        return self._eager_graphs.shapes() if self._eager_graphs is not None else ()
 
     @property
     def n_slots(self) -> int:
         return self._n_slots
+
+    @property
+    def pads_to_compiled_buckets(self) -> bool:
+        return self._pad_to_buckets
+
+    def _graph_scope(self) -> contextlib.AbstractContextManager[None]:
+        """Around every compiled CUDA forward (``cudagraph_threads``).
+
+        The compiled graphs are shared by every evaluator of this net on the
+        device and bound to one cudagraph tree manager, whichever thread calls:
+        the calling thread's cuBLAS handles are created before its first
+        forward (never inside a capture), and a capture that fails is closed
+        so the shared manager -- and the evaluator this one was meant to
+        replace -- keeps working. Compiled (bucket-padding) evaluators only.
+        """
+        if self._pad_to_buckets and self._use_cuda:
+            return compiled_forward_scope(self.device)
+        return contextlib.nullcontext()
+
+    def reachable_forward_rows(self, max_rows: int | None = None) -> tuple[int, ...]:
+        """Forward shapes this evaluator can run for up to ``max_rows`` live rows.
+
+        Padding off: every count is its own shape, so this is ``1..max_rows`` --
+        callers warm the compiled path only when padding is on.
+        """
+        top = self._max_batch if max_rows is None else min(int(max_rows), self._max_batch)
+        if not self._pad_to_buckets:
+            return tuple(range(1, top + 1))
+        return reachable_forward_rows(top, self._max_batch)
+
+    def _forward_rows(self, bsz: int, entry: str, live_rows: int | None = None) -> int:
+        """Padded forward row count for ``bsz`` rows, noted in the ledger.
+
+        ``live_rows``: the caller's real count when it padded ``bsz`` upstream
+        (recorded by the forward-size diagnostics instead of ``bsz``).
+        """
+        rows = compiled_forward_rows(bsz, self._max_batch) if self._pad_to_buckets else int(bsz)
+        if rows > 0:
+            self.shape_ledger.note(entry, rows)
+            if _FORWARD_SIZE_TRACE:
+                _note_forward("dense", int(bsz if live_rows is None else live_rows), rows,
+                              _forward_chunk_rows_of(self))
+        return rows
+
+    @property
+    def accepts_live_rows(self) -> bool:
+        """The async / in-place / encoded entries take ``live_rows=`` (see
+        `forward_live_rows_kwargs`)."""
+        return True
+
+    @staticmethod
+    def _pad_relations(relations: np.ndarray | None, bsz: int, rows: int) -> np.ndarray | None:
+        if relations is None or rows <= bsz:
+            return relations
+        padded = np.zeros((rows, *relations.shape[1:]), dtype=relations.dtype)
+        padded[:bsz] = relations[:bsz]
+        return padded
 
     @property
     def supports_input_bf16_bits(self) -> bool:
@@ -649,16 +1086,81 @@ class DirectGPUEvaluator(LocalModelEvaluator):
         self._slot_input_bf16[slot] = True
         return self._pinned_inputs_bf16_bits_np[slot][:bsz]
 
-    def _device_input(self, bsz: int, *, slot: int) -> torch.Tensor:
+    def _host_input(self, bsz: int, *, slot: int) -> torch.Tensor:
+        """The pinned host rows the next forward reads (bf16-staged if enabled)."""
         ensure_usable(self)
         pin_in = self._pinned_inputs[slot]
         if self._pinned_inputs_bf16 is not None and self._slot_input_bf16[slot]:
-            return self._pinned_inputs_bf16[slot][:bsz].to(self.device, non_blocking=True)
+            return self._pinned_inputs_bf16[slot][:bsz]
         if self._pinned_inputs_bf16 is not None:
             pin_bf16 = self._pinned_inputs_bf16[slot]
             pin_bf16[:bsz].copy_(pin_in[:bsz])
-            return pin_bf16[:bsz].to(self.device, non_blocking=True)
-        return pin_in[:bsz].to(self.device, non_blocking=True)
+            return pin_bf16[:bsz]
+        return pin_in[:bsz]
+
+    def _device_input(self, bsz: int, *, slot: int) -> torch.Tensor:
+        return self._host_input(bsz, slot=slot).to(self.device, non_blocking=True)
+
+    def _dense_forward_on_stream(
+        self, bsz: int, *, slot: int, relations: np.ndarray | None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Device (dense fp32 policy, fp32 wdl) for ``bsz`` rows of ``slot``.
+
+        Runs on the current stream. With ``cuda_graphs`` on and no relations
+        input this replays a captured graph of the same eager forward instead
+        of launching its kernels one by one; outputs are then static graph
+        buffers valid until the next replay, so callers copy them out on this
+        stream before returning (both callers do).
+        """
+        spans = self._chunk_spans(bsz)
+        if spans is None:  # the unchunked forward, unchanged
+            if self._eager_graphs is not None:
+                if relations is None:
+                    return self._eager_graphs.run(self._host_input(bsz, slot=slot))
+                self._eager_relations_forwards += 1  # surfaced in cuda_graph_stats
+            xt = self._device_input(bsz, slot=slot)
+            out = _forward_no_grad(
+                self.model, xt, device=self.device,
+                use_amp=self._use_amp, amp_dtype=self._amp_dtype,
+                relations_t=_relations_to_device(relations, device=self.device, bsz=bsz),
+            )
+            return _policy_output_full(out).detach().float(), out["wdl"].detach().float()
+        # Chunked: each chunk's outputs (graph-static buffers, or eager tensors
+        # the allocator reuses for the next chunk) are copied into one output on
+        # this stream before the next chunk is enqueued; no host sync.
+        host = self._host_input(bsz, slot=slot)
+        pol_out: torch.Tensor | None = None
+        wdl_out: torch.Tensor | None = None
+        for lo, hi in spans:
+            pol, wdl = self._dense_forward_chunk(
+                host[lo:hi], None if relations is None else relations[lo:hi],
+            )
+            if pol_out is None or wdl_out is None:
+                pol_out = pol.new_empty((bsz, *pol.shape[1:]))
+                wdl_out = wdl.new_empty((bsz, *wdl.shape[1:]))
+            pol_out[lo:hi].copy_(pol)
+            wdl_out[lo:hi].copy_(wdl)
+            del pol, wdl
+        assert pol_out is not None
+        assert wdl_out is not None
+        return pol_out, wdl_out
+
+    def _dense_forward_chunk(
+        self, host: torch.Tensor, relations: np.ndarray | None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """One chunk's network forward of the pinned host rows ``host``: the
+        unchunked forward above, reading a slice of the staged input."""
+        if self._eager_graphs is not None:
+            if relations is None:
+                return self._eager_graphs.run(host)
+            self._eager_relations_forwards += 1  # surfaced in cuda_graph_stats
+        xt = host.to(self.device, non_blocking=True)
+        out = _forward_no_grad(
+            self.model, xt, device=self.device,
+            use_amp=self._use_amp, amp_dtype=self._amp_dtype,
+            relations_t=_relations_to_device(relations, device=self.device, bsz=int(host.shape[0])),
+        )
+        return _policy_output_full(out).detach().float(), out["wdl"].detach().float()
 
     def _stage_encoded_input(self, x: np.ndarray, bsz: int, *, slot: int = 0) -> None:
         """Copy an encoded batch into pinned input ``slot``, tracking bf16 dtype.
@@ -681,7 +1183,7 @@ class DirectGPUEvaluator(LocalModelEvaluator):
 
     def evaluate_inplace(
         self, bsz: int, *, copy_out: bool = True, slot: int = 0,
-        relations: np.ndarray | None = None,
+        relations: np.ndarray | None = None, live_rows: int | None = None,
     ) -> tuple[np.ndarray, np.ndarray]:
         """Run inference on data already written to ``get_input_buffer(slot)``."""
         ensure_usable(self)
@@ -691,10 +1193,18 @@ class DirectGPUEvaluator(LocalModelEvaluator):
             raise ValueError(f"batch {bsz} > max {self._max_batch}")
         if not 0 <= slot < self._n_slots:
             raise ValueError(f"slot {slot} out of range [0, {self._n_slots})")
-        return self._run_forward(bsz, copy_out=copy_out, slot=slot, relations=relations)
+        rows = self._forward_rows(bsz, "sync", live_rows)
+        if rows == bsz:
+            return self._run_forward(bsz, copy_out=copy_out, slot=slot, relations=relations)
+        pol, wdl = self._run_forward(
+            rows, copy_out=copy_out, slot=slot,
+            relations=self._pad_relations(relations, bsz, rows),
+        )
+        return pol[:bsz], wdl[:bsz]
 
     def evaluate_encoded(
         self, x: np.ndarray, relations: np.ndarray | None = None, *, copy_out: bool = True,
+        live_rows: int | None = None,
     ) -> tuple[np.ndarray, np.ndarray]:
         ensure_usable(self)
         if x.ndim != 4:
@@ -704,7 +1214,14 @@ class DirectGPUEvaluator(LocalModelEvaluator):
             raise ValueError(f"batch {bsz} > max {self._max_batch}")
 
         self._stage_encoded_input(x, bsz)
-        return self._run_forward(bsz, copy_out=copy_out, slot=0, relations=relations)
+        rows = self._forward_rows(bsz, "sync", live_rows)
+        if rows == bsz:
+            return self._run_forward(bsz, copy_out=copy_out, slot=0, relations=relations)
+        pol, wdl = self._run_forward(
+            rows, copy_out=copy_out, slot=0,
+            relations=self._pad_relations(relations, bsz, rows),
+        )
+        return pol[:bsz], wdl[:bsz]
 
     def _run_forward(
         self, bsz: int, *, copy_out: bool = True, slot: int = 0,
@@ -714,26 +1231,23 @@ class DirectGPUEvaluator(LocalModelEvaluator):
         pin_pol = self._pinned_pols[slot]
         pin_wdl = self._pinned_wdls[slot]
         if not self._use_cuda:
-            rel_t = _relations_to_device(relations, device=self.device, bsz=bsz)
-            xt = pin_in[:bsz]
-            out = _forward_no_grad(
-                self.model, xt, device=self.device,
-                use_amp=self._use_amp, amp_dtype=self._amp_dtype,
-                relations_t=rel_t,
-            )
-            return _policy_output_full(out).detach().float().numpy(), out["wdl"].detach().float().numpy()
+            spans = self._chunk_spans(bsz)
+            if spans is None:
+                return self._cpu_forward(pin_in[:bsz], relations)
+            parts = [self._cpu_forward(pin_in[lo:hi], None if relations is None else relations[lo:hi])
+                     for lo, hi in spans]
+            return np.concatenate([p for p, _ in parts]), np.concatenate([w for _, w in parts])
 
-        stream = torch.cuda.current_stream(torch.device(self.device)) if str(self.device).startswith("cuda") else None
-        with launch_guard(self, stream):
-            rel_t = _relations_to_device(relations, device=self.device, bsz=bsz)
-            xt = self._device_input(bsz, slot=slot)
-            out = _forward_no_grad(
-                self.model, xt, device=self.device,
-                use_amp=self._use_amp, amp_dtype=self._amp_dtype,
-                relations_t=rel_t,
-            )
-            pin_pol[:bsz].copy_(_policy_output_full(out).detach().float(), non_blocking=True)
-            pin_wdl[:bsz].copy_(out["wdl"].detach().float(), non_blocking=True)
+        # CUDA only from here (`_use_cuda` is `device.startswith("cuda")`).
+        stream = torch.cuda.current_stream(torch.device(self.device))
+        with self._graph_scope(), launch_guard(self, stream):
+            if self._eager_graphs is not None and self._stream is not None:
+                # All graphs share one memory pool: a replay here must not overlap
+                # an async replay still running on the side stream.
+                stream.wait_stream(self._stream)
+            pol_d, wdl_d = self._dense_forward_on_stream(bsz, slot=slot, relations=relations)
+            pin_pol[:bsz].copy_(pol_d, non_blocking=True)
+            pin_wdl[:bsz].copy_(wdl_d, non_blocking=True)
             done = torch.cuda.Event()
             done.record(stream)
             done.synchronize()
@@ -744,12 +1258,59 @@ class DirectGPUEvaluator(LocalModelEvaluator):
             return pol_np.copy(), wdl_np.copy()
         return pol_np, wdl_np
 
+    def evaluate_encoded_with_volatility(
+        self, x: np.ndarray, relations: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """(pol, wdl, volatility), as the base class, under the forward bound: a call
+        above it runs the base forward once per chunk of at most N rows and
+        concatenates the three outputs in row order (Python volatility-aware Gumbel
+        search, roots and leaves). At most N rows: the base code unchanged."""
+        n = int(np.asarray(x).shape[0])
+        spans = self._chunk_spans(n)
+        if spans is None:
+            pol, wdl, vol = super().evaluate_encoded_with_volatility(x, relations)
+        else:
+            parts = [super(DirectGPUEvaluator, self).evaluate_encoded_with_volatility(
+                x[lo:hi], None if relations is None else relations[lo:hi]) for lo, hi in spans]
+            pol, wdl, vol = (np.concatenate([p[i] for p in parts]) for i in range(3))
+        # This path never bucket-pads, and chunks belong to one evaluator call.
+        if _FORWARD_SIZE_TRACE and n > 0:
+            _note_forward("dense", n, n, _forward_chunk_rows_of(self))
+        return pol, wdl, vol
+
+    def _cpu_async(
+        self, rows: int, *, slot: int, relations: np.ndarray | None,
+    ) -> tuple[torch.Tensor, torch.Tensor, CompletionEvent | None]:
+        """The async entries off CUDA, for ``rows`` staged rows of ``slot``. Within the
+        chunk bound: the original unchunked forward. Above it: the chunked sync forward
+        (a CPU forward is synchronous anyway), returned in the async shape."""
+        if not self._exceeds_chunk(rows):
+            return super().evaluate_encoded_async(self._pinned_inputs_np[slot][:rows], relations=relations)
+        pol, wdl = self._run_forward(rows, copy_out=True, slot=slot, relations=relations)
+        return torch.from_numpy(pol), torch.from_numpy(wdl), None
+
+    def _cpu_forward(
+        self, xt: torch.Tensor, relations: np.ndarray | None,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        out = _forward_no_grad(
+            self.model, xt, device=self.device,
+            use_amp=self._use_amp, amp_dtype=self._amp_dtype,
+            relations_t=_relations_to_device(relations, device=self.device, bsz=int(xt.shape[0])),
+        )
+        return _policy_output_full(out).detach().float().numpy(), out["wdl"].detach().float().numpy()
+
     def evaluate_encoded_async(
         self,
         x: np.ndarray,
         relations: np.ndarray | None = None,
+        *,
+        live_rows: int | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, CompletionEvent | None]:
-        """Pinned-memory async eval: H2D via DMA, non-blocking D2H."""
+        """Pinned-memory async eval: H2D via DMA, non-blocking D2H.
+
+        ``live_rows``: the caller's real count when ``x`` is a slice it padded
+        upstream (forward-size diagnostics only; the forward is unchanged).
+        """
         ensure_usable(self)
         if x.ndim != 4:
             raise ValueError(f"expected 4D input, got {x.ndim}D")
@@ -757,14 +1318,33 @@ class DirectGPUEvaluator(LocalModelEvaluator):
         if bsz > self._max_batch:
             raise ValueError(f"batch {bsz} > max {self._max_batch}")
 
-        if not self._use_cuda:
-            return super().evaluate_encoded_async(x, relations=relations)
-
+        if not self._pad_to_buckets:
+            if _FORWARD_SIZE_TRACE and bsz > 0:
+                _note_forward("dense", int(bsz if live_rows is None else live_rows), int(bsz),
+                              _forward_chunk_rows_of(self))
+            if not self._use_cuda:
+                self.shape_ledger.note("async", int(bsz))
+                if self._exceeds_chunk(bsz):
+                    self._stage_encoded_input(x, bsz)
+                    return self._cpu_async(bsz, slot=0, relations=relations)
+                return super().evaluate_encoded_async(x, relations=relations)
+            self._stage_encoded_input(x, bsz)
+            self.shape_ledger.note("async", int(bsz))
+            return self._async_forward(bsz, slot=0, relations=relations)
+        # Padding: stage into the pinned slot so the pad rows have a home, then
+        # run the bucket shape and hand back the live rows only.
         self._stage_encoded_input(x, bsz)
-        return self._async_forward(bsz, slot=0, relations=relations)
+        rows = self._forward_rows(bsz, "async", live_rows)
+        rel = self._pad_relations(relations, bsz, rows)
+        if not self._use_cuda:
+            pol_t, wdl_t, event = self._cpu_async(rows, slot=0, relations=rel)
+        else:
+            pol_t, wdl_t, event = self._async_forward(rows, slot=0, relations=rel)
+        return pol_t[:bsz], wdl_t[:bsz], event
 
     def evaluate_inplace_async(
         self, bsz: int, *, slot: int = 0, relations: np.ndarray | None = None,
+        live_rows: int | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, CompletionEvent | None]:
         """Async forward on data already written to ``get_input_buffer(slot)``.
 
@@ -773,19 +1353,30 @@ class DirectGPUEvaluator(LocalModelEvaluator):
         slots are independent across slot indices, so two concurrent
         in-flight inplace_async calls on different slots don't clobber each
         other's pinned outputs.
+
+        ``live_rows``: the caller's real count when it padded ``bsz`` upstream
+        (forward-size diagnostics only; the forward is unchanged).
         """
         ensure_usable(self)
         if bsz > self._max_batch:
             raise ValueError(f"batch {bsz} > max {self._max_batch}")
         if not 0 <= slot < self._n_slots:
             raise ValueError(f"slot {slot} out of range [0, {self._n_slots})")
+        rows = self._forward_rows(bsz, "async", live_rows)
+        if rows == bsz:
+            if not self._use_cuda:
+                return self._cpu_async(bsz, slot=slot, relations=relations)
+            return self._async_forward(bsz, slot=slot, relations=relations)
+        rel = self._pad_relations(relations, bsz, rows)
         if not self._use_cuda:
-            xb = self._pinned_inputs_np[slot][:bsz]
-            return super().evaluate_encoded_async(xb, relations=relations)
-        return self._async_forward(bsz, slot=slot, relations=relations)
+            pol_t, wdl_t, event = self._cpu_async(rows, slot=slot, relations=rel)
+        else:
+            pol_t, wdl_t, event = self._async_forward(rows, slot=slot, relations=rel)
+        return pol_t[:bsz], wdl_t[:bsz], event
 
     def evaluate_inplace_legal_bf16_async(
         self, bsz: int, legal_flat: np.ndarray, legal_counts: np.ndarray, *, slot: int = 0,
+        live_rows: int | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, CompletionEvent | None]:
         """Async eval returning compact legal policy logits as BF16 bit patterns.
 
@@ -814,12 +1405,36 @@ class DirectGPUEvaluator(LocalModelEvaluator):
                 f"compact legal policy has {n_legal} entries > "
                 f"{self._pinned_legal_pols_bf16_bits[slot].shape[0]} capacity"
             )
+        # Padding: the compact-legal forward is its own compiled graph, padded
+        # through the same ``compiled_forward_rows`` ladder as the dense one and
+        # noted in its own ledger set. Pad rows carry zero legal moves, so the
+        # compact policy output is unchanged; WDL is sliced back to ``bsz``.
+        fwd_rows = (
+            compiled_forward_rows(bsz, self._max_batch) if self._pad_to_buckets else int(bsz)
+        )
+        if fwd_rows > 0:
+            self.shape_ledger.note("legal_bf16", fwd_rows, graph="legal")
+        if _FORWARD_SIZE_TRACE:
+            # ``live_rows``: the caller's real count when it pre-padded ``bsz``
+            # (the non-padding sync wrapper, the threaded dispatcher). The CPU
+            # branch below forwards through `evaluate_inplace`, whose
+            # `_forward_rows` notes the batch with the same ``live_rows``.
+            _note_legal_policy(n_legal)
+            if self._use_cuda and fwd_rows > 0:
+                _note_forward("legal", int(bsz if live_rows is None else live_rows), fwd_rows,
+                              _forward_chunk_rows_of(self))
         if not self._use_cuda:
-            pol, wdl = self.evaluate_inplace(bsz, copy_out=True, slot=slot)
+            pol, wdl = self.evaluate_inplace(bsz, copy_out=True, slot=slot, live_rows=live_rows)
             rows = np.repeat(np.arange(bsz, dtype=np.int64), counts.astype(np.int64, copy=False))
             compact = pol[rows, flat.astype(np.int64, copy=False)].astype(np.float32, copy=False)
             bits = torch.from_numpy(compact).to(torch.bfloat16).view(torch.uint16)
             return bits, torch.from_numpy(wdl), None
+        if fwd_rows > bsz:
+            counts = np.pad(counts, (0, fwd_rows - bsz))
+            pol_t, wdl_t, event = self._async_forward_legal_bf16(
+                fwd_rows, flat, counts, n_legal, slot=slot,
+            )
+            return pol_t, wdl_t[:bsz], event
         return self._async_forward_legal_bf16(bsz, flat, counts, n_legal, slot=slot)
 
     @property
@@ -849,11 +1464,18 @@ class DirectGPUEvaluator(LocalModelEvaluator):
         if flat.ndim != 1:
             raise ValueError(f"legal_flat must be 1D, got {flat.ndim}D")
         self._stage_encoded_input(x, real_n, slot=0)
-        padded = _compiled_padded_batch_size(real_n, capacity=self._max_batch)
+        # A padding evaluator pads inside ``evaluate_inplace_legal_bf16_async``
+        # (``compiled_forward_rows``: a count past the last rung below the cap
+        # runs AT the cap, never at its raw size). The legacy pre-pad below is
+        # kept bit-for-bit for non-padding evaluators.
+        padded = (
+            real_n if self._pad_to_buckets
+            else _compiled_padded_batch_size(real_n, capacity=self._max_batch, record=False)
+        )
         if padded > real_n:
             counts = np.pad(counts, (0, padded - real_n))
         pol_t, wdl_t, event = self.evaluate_inplace_legal_bf16_async(
-            padded, flat, counts, slot=0,
+            padded, flat, counts, slot=0, live_rows=real_n,
         )
         if event is not None:
             event.synchronize()
@@ -869,20 +1491,15 @@ class DirectGPUEvaluator(LocalModelEvaluator):
             self._stream = torch.cuda.Stream(device=self.device)
         stream = self._stream
 
-        with launch_guard(self, stream):
+        with self._graph_scope(), launch_guard(self, stream):
             event_default = torch.cuda.Event()
             event_default.record(torch.cuda.current_stream(self.device))
 
             with torch.cuda.stream(stream):
                 stream.wait_event(cast(Any, event_default))
-                xt = self._device_input(bsz, slot=slot)
-                out = _forward_no_grad(
-                    self.model, xt, device=self.device,
-                    use_amp=self._use_amp, amp_dtype=self._amp_dtype,
-                    relations_t=_relations_to_device(relations, device=self.device, bsz=bsz),
-                )
-                pin_pol[:bsz].copy_(_policy_output_full(out).detach().float(), non_blocking=True)
-                pin_wdl[:bsz].copy_(out["wdl"].detach().float(), non_blocking=True)
+                pol_d, wdl_d = self._dense_forward_on_stream(bsz, slot=slot, relations=relations)
+                pin_pol[:bsz].copy_(pol_d, non_blocking=True)
+                pin_wdl[:bsz].copy_(wdl_d, non_blocking=True)
                 done = torch.cuda.Event()
                 done.record(stream)
 
@@ -898,38 +1515,80 @@ class DirectGPUEvaluator(LocalModelEvaluator):
             self._stream = torch.cuda.Stream(device=self.device)
         stream = self._stream
 
-        with launch_guard(self, stream):
+        with self._graph_scope(), launch_guard(self, stream):
             event_default = torch.cuda.Event()
             event_default.record(torch.cuda.current_stream(self.device))
 
             with torch.cuda.stream(stream):
                 stream.wait_event(cast(Any, event_default))
-                xt = self._device_input(bsz, slot=slot)
-                legal_counts_gpu = torch.as_tensor(legal_counts, dtype=torch.long, device=self.device)
-                legal_flat_gpu = torch.as_tensor(legal_flat, dtype=torch.long, device=self.device)
-                if _supports_legal_policy_forward(self.model):
-                    out = _forward_legal_no_grad(
-                        self.model, xt, legal_flat_gpu, legal_counts_gpu,
-                        device=self.device, use_amp=self._use_amp, amp_dtype=self._amp_dtype,
+                spans = self._chunk_spans(bsz)
+                if spans is None:
+                    self._legal_forward_into(
+                        self._device_input(bsz, slot=slot), legal_flat, legal_counts, n_legal,
+                        pin_pol[:n_legal], pin_wdl[:bsz],
                     )
                 else:
-                    out = _forward_no_grad(
-                        self.model, xt, device=self.device,
-                        use_amp=self._use_amp, amp_dtype=self._amp_dtype,
+                    self._legal_forward_chunks_into(
+                        self._host_input(bsz, slot=slot), legal_flat, legal_counts, spans,
+                        pin_pol, pin_wdl,
                     )
-                if n_legal > 0:
-                    if _supports_legal_policy_forward(self.model):
-                        legal_logits = _policy_output(out).to(torch.bfloat16)
-                    else:
-                        policy = _policy_output_full(out)[:bsz]
-                        rows = torch.repeat_interleave(torch.arange(bsz, device=self.device), legal_counts_gpu)
-                        legal_logits = policy[rows, legal_flat_gpu].to(torch.bfloat16)
-                    pin_pol[:n_legal].copy_(legal_logits.view(torch.uint16), non_blocking=True)
-                pin_wdl[:bsz].copy_(out["wdl"][:bsz].detach().float(), non_blocking=True)
                 done = torch.cuda.Event()
                 done.record(stream)
 
             return pin_pol[:n_legal], pin_wdl[:bsz], guarded_event(self, done, stream, pin_pol, pin_wdl)
+
+    def _legal_forward_chunks_into(
+        self, host: torch.Tensor, legal_flat: np.ndarray, legal_counts: np.ndarray,
+        spans: tuple[tuple[int, int], ...], pol_dst: torch.Tensor, wdl_dst: torch.Tensor,
+    ) -> None:
+        """The chunked compact-legal forward. Chunk ``[lo, hi)`` owns the compact
+        entries between the cumulative legal counts at its bounds (a zero-count
+        row or chunk owns none) and writes its own slices of the outputs; all on
+        the current stream, so the caller records one completion event."""
+        offsets = np.concatenate(([0], np.cumsum(legal_counts, dtype=np.int64)))
+        for lo, hi in spans:
+            f_lo, f_hi = int(offsets[lo]), int(offsets[hi])
+            self._legal_forward_into(
+                host[lo:hi].to(self.device, non_blocking=True),
+                legal_flat[f_lo:f_hi], legal_counts[lo:hi], f_hi - f_lo,
+                pol_dst[f_lo:f_hi], wdl_dst[lo:hi],
+            )
+
+    def _legal_forward_into(
+        self, xt: torch.Tensor, legal_flat: np.ndarray, legal_counts: np.ndarray, n_legal: int,
+        pol_dst: torch.Tensor, wdl_dst: torch.Tensor,
+    ) -> None:
+        """One compact-legal forward of the device rows ``xt``, enqueued on the
+        current stream into the pinned ``pol_dst`` / ``wdl_dst``."""
+        bsz = int(xt.shape[0])
+        legal_counts_gpu = torch.as_tensor(legal_counts, dtype=torch.long, device=self.device)
+        legal_flat_gpu = torch.as_tensor(legal_flat, dtype=torch.long, device=self.device)
+        if _supports_legal_policy_forward(self.model):
+            out = _forward_legal_no_grad(
+                self.model, xt, legal_flat_gpu, legal_counts_gpu,
+                device=self.device, use_amp=self._use_amp, amp_dtype=self._amp_dtype,
+            )
+        else:
+            out = _forward_no_grad(
+                self.model, xt, device=self.device,
+                use_amp=self._use_amp, amp_dtype=self._amp_dtype,
+            )
+        if n_legal > 0:
+            if _supports_legal_policy_forward(self.model):
+                legal_logits = _policy_output(out).to(torch.bfloat16)
+            else:
+                policy = _policy_output_full(out)[:bsz]
+                rows = torch.repeat_interleave(torch.arange(bsz, device=self.device), legal_counts_gpu)
+                legal_logits = policy[rows, legal_flat_gpu].to(torch.bfloat16)
+            pol_dst.copy_(legal_logits.view(torch.uint16), non_blocking=True)
+        wdl_dst.copy_(out["wdl"][:bsz].detach().float(), non_blocking=True)
+
+
+def forward_chunk_spans(rows: int, chunk_rows: int) -> tuple[tuple[int, int], ...]:
+    """``[lo, hi)`` spans of at most ``chunk_rows`` rows covering ``0..rows`` in order."""
+    if chunk_rows < 1:
+        raise ValueError(f"chunk_rows must be >= 1, got {chunk_rows}")
+    return tuple((lo, min(lo + chunk_rows, rows)) for lo in range(0, max(0, int(rows)), int(chunk_rows)))
 
 
 # Bucket ladder for compiled batched GPU forwards. Coarser than the per-batch
@@ -945,10 +1604,137 @@ _COMPILED_LEGAL_POLICY_BUCKETS = (
 )
 
 
+def compiled_forward_rows(rows: int, cap: int) -> int:
+    """The forward batch a bucket-padding ``DirectGPUEvaluator`` runs for ``rows``.
+
+    THE source of truth for which batch shapes reach a compiled model: the
+    evaluator pads through this function, and warmup enumerates it
+    (``reachable_forward_rows``). Size 1 stays 1 (root evaluations; dynamo
+    specialises 0/1 anyway); every other count rounds up to the next
+    ``_COMPILED_BATCH_BUCKETS`` entry, capped at ``cap`` (the evaluator's
+    ``max_batch``), and a count above the largest bucket runs at ``cap``. The
+    image over ``1..cap`` is therefore finite: the buckets below ``cap`` plus
+    ``cap`` itself.
+    """
+    n = int(rows)
+    if n <= 1:
+        return max(0, n)
+    c = int(cap)
+    for bucket in _COMPILED_BATCH_BUCKETS:
+        if bucket >= n:
+            return min(bucket, c)
+    return c
+
+
+def reachable_forward_rows(max_rows: int, cap: int) -> tuple[int, ...]:
+    """Every shape ``compiled_forward_rows`` can produce for 1..``max_rows`` rows.
+
+    Enumerated through the padding function itself rather than re-derived, so
+    the warm set cannot drift from what the runtime submits.
+    """
+    top = min(int(max_rows), int(cap))
+    return tuple(sorted({compiled_forward_rows(n, cap) for n in range(1, top + 1)}))
+
+
+# Called as ``hook(label, entry, rows)`` for a batch shape first seen AFTER the
+# evaluator's warmup armed its ledger. UCI installs one that prints an
+# ``info string``; without a hook the event is logged at WARNING.
+_COLD_SHAPE_HOOK: Any = None
+
+
+def set_cold_shape_hook(hook: Any) -> None:
+    """Install (or clear, with None) the first-seen-shape-after-warmup reporter."""
+    global _COLD_SHAPE_HOOK
+    _COLD_SHAPE_HOOK = hook
+
+
+class ShapeLedger:
+    """Forward batch shapes one evaluator has run, plus the post-warmup guard.
+
+    Every forward notes its (padded) row count. ``arm()`` is called once the
+    evaluator's warmup has covered every reachable shape; after that a shape not
+    yet in the ledger means a compile / cudagraph capture is happening on the
+    clock, which is reported once per shape through ``_COLD_SHAPE_HOOK``. The
+    hot path is one set lookup.
+    """
+
+    def __init__(self, label: str) -> None:
+        self.label = str(label)
+        # One shape set per compiled graph: the dense forward and the compact
+        # legal-policy forward (``evaluate_*legal_bf16*``) are different traced
+        # graphs, so a dense batch-400 capture does not warm the legal one.
+        self._seen_by_graph: dict[str, set[int]] = {"dense": set(), "legal": set()}
+        self._armed = False
+        self._lock = threading.Lock()
+        self.cold_shapes: list[tuple[str, int]] = []
+        # (graph, rows) -> forwards, only between start_counting/stop_counting
+        # (the health re-check proving each shape really ran; off otherwise).
+        self._counts: dict[tuple[str, int], int] | None = None
+
+    def note(self, entry: str, rows: int, *, graph: str = "dense") -> None:
+        counts = self._counts
+        if counts is not None:
+            with self._lock:
+                counts[(graph, rows)] = counts.get((graph, rows), 0) + 1
+        seen = self._seen_by_graph[graph]
+        if rows in seen:
+            return
+        with self._lock:
+            if rows in seen:
+                return
+            seen.add(rows)
+            armed = self._armed
+            if armed:
+                self.cold_shapes.append((entry, rows))
+        if not armed:
+            return
+        hook = _COLD_SHAPE_HOOK
+        if hook is not None:
+            try:
+                hook(self.label, entry, rows)
+                return
+            except Exception:
+                log.debug("cold-shape hook raised", exc_info=True)
+        log.warning(
+            "first-seen batch shape after warmup: device=%s entry=%s batch=%d",
+            self.label, entry, rows,
+        )
+
+    def seen(self, graph: str = "dense") -> frozenset[int]:
+        with self._lock:
+            return frozenset(self._seen_by_graph[graph])
+
+    def arm(self) -> None:
+        with self._lock:
+            self._armed = True
+
+    def start_counting(self) -> None:
+        """Count every forward from now on, per (graph, padded rows)."""
+        with self._lock:
+            self._counts = {}
+
+    def counted(self, rows: int, graph: str = "dense") -> int:
+        """Forwards of ``rows`` on ``graph`` since ``start_counting`` (0 if off)."""
+        with self._lock:
+            return (self._counts or {}).get((graph, rows), 0)
+
+    def stop_counting(self) -> dict[tuple[str, int], int]:
+        """The counts since ``start_counting`` (empty if it was not called)."""
+        with self._lock:
+            counts, self._counts = self._counts or {}, None
+        return counts
+
+    @property
+    def armed(self) -> bool:
+        return self._armed
+
+
 # --- Optional forward size histogram (bucket-design diagnostic) ------------
 # Set CAE_BUCKET_HIST=/path/to/hist.json to record the RAW pre-pad forward
-# sizes across whichever inference path is live (broker / dispatcher / threaded
-# all pad through these two functions). Records two axes:
+# sizes across whichever inference path is live: the broker pads through the
+# two functions below; `DirectGPUEvaluator` (every entry, padding or not -- the
+# UCI engine's compiled path) and `AOTEvaluator` note theirs through
+# `_note_forward` / `_note_legal_policy`. Records two axes:
 #   "batch"        — the forward batch total (sizes the _COMPILED_BATCH_BUCKETS
 #                    / AOT _BATCH_BUCKETS ladder must cover)
 #   "legal_policy" — the flat legal-move policy size (the second axis the
@@ -1006,6 +1792,201 @@ if _BUCKET_HIST_ENABLED:
     atexit.register(_flush_bucket_hist_atexit)
 
 
+# --- Optional per-forward timeline JSONL (search batch-size diagnostic) ------
+# Set CAE_BATCH_TRACE=/path/to/trace.jsonl to append one record per EVALUATOR
+# CALL (not per network forward):
+#   {"t": time.monotonic(), "pid": ..., "graph": ...,
+#    "live_rows": rows of the call that are real positions,
+#    "call_rows": rows the call ran at (after its own / the broker's padding),
+#    "chunk_rows": the evaluator's per-forward row bound, null if it has none,
+#    "chunks": network forwards the call ran as = ceil(call_rows / chunk_rows),
+#              1 when unbounded or call_rows <= chunk_rows}
+# A chunking evaluator (DirectGPUEvaluator's ``forward_chunk_rows``) runs one
+# call as several forwards; the network-forward size histogram is derived from
+# (call_rows, chunk_rows, chunks): chunks-1 forwards of chunk_rows plus one of
+# call_rows - (chunks-1)*chunk_rows.
+# Writers: `DirectGPUEvaluator` (graph "dense" / "legal", every entry, padding
+# or not), `AOTEvaluator` ("aot", once per forward entry), the `SlotBroker`
+# gather ("broker_dense" / "broker_legal" / "broker_aot", live_rows = the sum of each
+# slot's diagnostic live_rows header field) and `SharedSlotBroker`
+# ("shared_broker", unpadded).
+# Live rows: a caller that pads upstream (the Gumbel leaf drains, the threaded
+# dispatcher) passes its true count as ``live_rows=`` -- see
+# `forward_live_rows_kwargs`; otherwise the entry's own batch is the live count.
+# Every evaluator / wrapper class that a padding search can call declares
+# `accepts_live_rows` and forwards the keyword (the slot clients write it to the
+# slot header for the broker), or is in the exempt table of
+# tests/test_forward_size_trace.py with its reason.
+# ⚑ With `EncodedEvalCache` in the chain the record is the FORWARD size (the
+# cache's de-duplicated misses), not the search's batch size.
+# `time.monotonic` is the system CLOCK_MONOTONIC on Linux, so a driver process
+# can line its own `go` times up with the records.
+# The file is opened for append ONCE, at import, and an unopenable path raises
+# there (fail loud, never a silently empty trace). Records are buffered and
+# written every _BATCH_TRACE_FLUSH_EVERY_N records and at exit, each flush ONE
+# O_APPEND write of whole lines, so several processes may share one path; a
+# SIGKILLed process loses at most its unflushed buffer (< that many records).
+# A forked child starts with an empty buffer (it never re-writes the parent's);
+# a child that leaves through `os._exit` skips atexit and loses its buffer.
+# Every process that imports this module with CAE_BATCH_TRACE set opens (and so
+# creates) the file, whether or not it ever runs a forward.
+# Off: every entry checks one module-level bool, `_FORWARD_SIZE_TRACE`.
+_BATCH_TRACE_PATH = os.environ.get("CAE_BATCH_TRACE", "").strip()
+_BATCH_TRACE_ENABLED = bool(_BATCH_TRACE_PATH)
+_FORWARD_SIZE_TRACE = _BUCKET_HIST_ENABLED or _BATCH_TRACE_ENABLED
+_batch_trace_buf: list[str] = []
+_batch_trace_lock = threading.Lock()
+_BATCH_TRACE_FLUSH_EVERY_N = 256
+_batch_trace_pid = os.getpid()
+_NO_KWARGS: Mapping[str, Any] = {}
+
+
+def _open_batch_trace(path: str) -> int:
+    """Open ``path`` for whole-line appends; raise loudly if it cannot be."""
+    try:
+        return os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+    except OSError as exc:
+        raise RuntimeError(
+            f"CAE_BATCH_TRACE={path!r} cannot be opened for append ({exc}); "
+            "unset it or point it at a writable file"
+        ) from exc
+
+
+_batch_trace_fd: int | None = _open_batch_trace(_BATCH_TRACE_PATH) if _BATCH_TRACE_ENABLED else None
+
+
+def _flush_batch_trace() -> None:
+    """Write buffered records to CAE_BATCH_TRACE (caller holds the lock).
+
+    One ``os.write`` of whole lines per flush (looped only on a short write).
+    The buffer is cleared BEFORE writing, so a failed write is raised, not
+    retried forever, and never re-sent.
+    """
+    if not _batch_trace_buf:
+        return
+    data = "".join(_batch_trace_buf).encode("utf-8")
+    _batch_trace_buf.clear()
+    if _batch_trace_fd is None:
+        raise RuntimeError("CAE_BATCH_TRACE records buffered but no trace file is open")
+    view = memoryview(data)
+    while view:
+        view = view[os.write(_batch_trace_fd, view):]
+
+
+def _trace_chunks(call_rows: int, chunk_rows: int | None) -> int:
+    """Network forwards a call of ``call_rows`` runs as under a per-forward
+    bound of ``chunk_rows`` rows (None: unbounded, one forward)."""
+    if chunk_rows is None or chunk_rows < 1 or call_rows <= chunk_rows:
+        return 1
+    return -(-int(call_rows) // int(chunk_rows))
+
+
+def _forward_chunk_rows_of(evaluator: object) -> int | None:
+    """The evaluator's per-forward row bound, if it chunks calls (the
+    ``_forward_chunk_rows`` attribute; absent = no chunking)."""
+    n = getattr(evaluator, "_forward_chunk_rows", None)
+    return n if isinstance(n, int) and not isinstance(n, bool) and n >= 1 else None
+
+
+def _note_batch_trace(graph: str, rows: int, padded: int, chunk_rows: int | None = None) -> None:
+    """Append one trace record (no histogram); see the CAE_BATCH_TRACE block."""
+    chunks = _trace_chunks(int(padded), chunk_rows)
+    line = (f'{{"t":{time.monotonic():.6f},"pid":{_batch_trace_pid},"graph":"{graph}",'
+            f'"live_rows":{int(rows)},"call_rows":{int(padded)},'
+            f'"chunk_rows":{"null" if chunk_rows is None else int(chunk_rows)},"chunks":{chunks}}}\n')
+    with _batch_trace_lock:
+        _batch_trace_buf.append(line)
+        if len(_batch_trace_buf) >= _BATCH_TRACE_FLUSH_EVERY_N:
+            _flush_batch_trace()
+
+
+def _note_forward(graph: str, rows: int, padded: int, chunk_rows: int | None = None) -> None:
+    """One evaluator call of ``rows`` live rows run at ``padded`` rows, as
+    ``_trace_chunks(padded, chunk_rows)`` network forwards."""
+    if _BUCKET_HIST_ENABLED:
+        _record_bucket_hist("batch", int(rows))
+    if _BATCH_TRACE_ENABLED:
+        _note_batch_trace(graph, rows, padded, chunk_rows)
+
+
+def _note_legal_policy(total: int) -> None:
+    if _BUCKET_HIST_ENABLED and total > 0:
+        _record_bucket_hist("legal_policy", int(total))
+
+
+def accepts_live_rows(evaluator: object) -> bool:
+    """True when every entry a padding search calls on ``evaluator``
+    (`evaluate_encoded`, `evaluate_encoded_async`, `evaluate_inplace_async`,
+    whichever it has) takes ``live_rows=``.
+
+    Read from the CLASS, so an instance ``__getattr__`` that forwards unknown
+    attributes to an inner evaluator (``EncodedEvalCache``) cannot claim it for
+    methods of its own that would reject the keyword. Wrappers that forward the
+    keyword define the property and recurse into their inner.
+    """
+    if not isinstance(getattr(type(evaluator), "accepts_live_rows", None), property):
+        return False
+    return getattr(evaluator, "accepts_live_rows", False) is True
+
+
+def forward_live_rows_kwargs(evaluator: object, live_rows: int) -> Mapping[str, Any]:
+    """``{"live_rows": n}`` for an evaluator call whose batch was padded upstream.
+
+    Empty -- the call is byte-for-byte what it was -- unless a forward-size
+    diagnostic (CAE_BUCKET_HIST / CAE_BATCH_TRACE) is on AND ``evaluator``
+    declares ``accepts_live_rows`` (`DirectGPUEvaluator`, `AOTEvaluator`, the
+    slot clients and the wrappers that forward to one). For an evaluator that
+    does not declare it, `_warn_live_rows_unsupported` says once what that means.
+    """
+    if not _FORWARD_SIZE_TRACE:
+        return _NO_KWARGS
+    if accepts_live_rows(evaluator):
+        return {"live_rows": int(live_rows)}
+    _warn_live_rows_unsupported(evaluator)
+    return _NO_KWARGS
+
+
+_live_rows_unsupported_warned: set[str] = set()
+
+
+def _warn_live_rows_unsupported(evaluator: object) -> None:
+    # An evaluator that asks for unpadded leaf rows (`EncodedEvalCache`) is
+    # handed the live rows already; what reaches the recorder behind it is its
+    # de-duplicated misses, i.e. forward size. Nothing to warn about.
+    if getattr(evaluator, "wants_unpadded_leaf_rows", False) is True:
+        return
+    name = type(evaluator).__name__
+    if name in _live_rows_unsupported_warned:
+        return
+    _live_rows_unsupported_warned.add(name)
+    log.warning(
+        "forward-size diagnostic on, but %s does not take live_rows: when its "
+        "caller padded a batch upstream, a recording evaluator behind it counts "
+        "that padding as live rows", name,
+    )
+
+
+def _flush_batch_trace_atexit() -> None:
+    with _batch_trace_lock:
+        _flush_batch_trace()
+
+
+def _reset_batch_trace_in_child() -> None:
+    """A forked child keeps the inherited fd (shared O_APPEND offset) but must
+    not re-write the parent's buffered records, and stamps its own pid."""
+    global _batch_trace_pid, _batch_trace_lock
+    _batch_trace_lock = threading.Lock()  # a parent thread may have held it at fork
+    _batch_trace_buf.clear()
+    _batch_trace_pid = os.getpid()
+
+
+if _BATCH_TRACE_ENABLED:
+    import atexit
+
+    atexit.register(_flush_batch_trace_atexit)
+    os.register_at_fork(after_in_child=_reset_batch_trace_in_child)
+
+
 # --- Optional arrival-trace JSONL (gather-policy diagnostic) ----------------
 # Set CAE_ARRIVAL_TRACE=/path/to/trace.jsonl to record per-dispatched-batch
 # arrival timestamps (perf_counter) as seen by SlotBroker.serve_forever.
@@ -1059,10 +2040,14 @@ if _ARRIVAL_TRACE_ENABLED:
     atexit.register(_flush_arrival_trace_atexit)
 
 
-def _compiled_padded_batch_size(total: int, *, capacity: int | None = None) -> int:
+def _compiled_padded_batch_size(
+    total: int, *, capacity: int | None = None, record: bool = True,
+) -> int:
+    """``record``: False when the caller's forward entry notes the batch itself
+    (`DirectGPUEvaluator.evaluate_legal_bf16` pre-pads for the legal entry)."""
     if total <= 0:
         return 0
-    if _BUCKET_HIST_ENABLED:
+    if _BUCKET_HIST_ENABLED and record:
         _record_bucket_hist("batch", int(total))
     for bucket in _COMPILED_BATCH_BUCKETS:
         if bucket >= total:
@@ -1276,7 +2261,7 @@ def load_aot_packages(
     def _load(item: tuple[int, Path]) -> tuple[int, Any]:
         return item[0], _aoti_load_package(str(item[1]))
 
-    with ThreadPoolExecutor(max_workers=min(4, len(pkgs))) as pool:
+    with os_joined(ThreadPoolExecutor(max_workers=min(4, len(pkgs)))) as pool:  # AOTI loads: torch
         models = dict(pool.map(_load, list(pkgs.items())))
     log.info(
         "AOT packages loaded from %s: buckets=%s",
@@ -1415,6 +2400,19 @@ class AOTEvaluator:
                 return b
         raise ValueError(f"no AOT package can serve batch {bsz}")
 
+    @property
+    def accepts_live_rows(self) -> bool:
+        """`evaluate_encoded` / `evaluate_encoded_async` / `evaluate_inplace_async`
+        take ``live_rows=``."""
+        return True
+
+    @staticmethod
+    def _note_aot_forward(bsz: int, bucket: int, live_rows: int | None) -> None:
+        """One record per FORWARD, never per bucket lookup: `get_input_buffer`
+        sizes capacity buffers through `_pick_bucket` without running one."""
+        if _FORWARD_SIZE_TRACE and bsz > 0:
+            _note_forward("aot", int(bsz if live_rows is None else live_rows), bucket)
+
     def _completion(self, event: Any, stream: Any, *retained: Any) -> CompletionEvent:
         receipt = _AOTCompletion(self, guarded_event(self, event, stream, *retained))
         self._pending.add(receipt)
@@ -1471,7 +2469,8 @@ class AOTEvaluator:
         )
 
     def evaluate_encoded(
-        self, x: np.ndarray, relations: np.ndarray | None = None,
+        self, x: np.ndarray, relations: np.ndarray | None = None, *,
+        live_rows: int | None = None,
     ) -> tuple[np.ndarray, np.ndarray]:
         with self._ownership:
             ensure_usable(self)
@@ -1488,6 +2487,7 @@ class AOTEvaluator:
                 raise ValueError(f"batch {bsz} > max {self._max_batch}")
             bucket = self._pick_bucket(bsz)
             model = self._models[bucket]
+            self._note_aot_forward(bsz, bucket, live_rows)
 
             # Native search can supply bit-packed BF16 directly; float32 callers
             # convert during H2D.
@@ -1503,7 +2503,7 @@ class AOTEvaluator:
             return pol, wdl
 
     def evaluate_encoded_async(
-        self, x: np.ndarray,
+        self, x: np.ndarray, *, live_rows: int | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, CompletionEvent | None]:
         with self._ownership:
             ensure_usable(self)
@@ -1514,6 +2514,7 @@ class AOTEvaluator:
                 raise ValueError(f"batch {bsz} > max {self._max_batch}")
             bucket = self._pick_bucket(bsz)
             model = self._models[bucket]
+            self._note_aot_forward(bsz, bucket, live_rows)
 
             stream = torch.cuda.current_stream(torch.device(self.device)) if str(self.device).startswith("cuda") else None
             with launch_guard(self, stream):
@@ -1540,6 +2541,7 @@ class AOTEvaluator:
         *,
         slot: int = 0,
         relations: np.ndarray | None = None,
+        live_rows: int | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, CompletionEvent | None]:
         with self._ownership:
             ensure_usable(self)
@@ -1550,6 +2552,7 @@ class AOTEvaluator:
             self._validate_input_slot(bsz, slot)
             bucket = self._pick_bucket(bsz)
             model = self._models[bucket]
+            self._note_aot_forward(bsz, bucket, live_rows)
             stream = torch.cuda.current_stream(torch.device(self.device)) if str(self.device).startswith("cuda") else None
             with launch_guard(self, stream):
                 xt = self._device_input_inplace(bucket=bucket, slot=slot)
@@ -1581,7 +2584,10 @@ class AOTEvaluator:
 #   [8:12]     request_id uint32  (client-stamped tag; broker echoes it — see below)
 #   [12:16]    magic      uint32  (_SLOT_MAGIC; written once at slot creation)
 #   [16:20]    layout_id  uint32  (_SlotLayout.identity(); written once at creation)
-#   [20:24]    reserved
+#   [20:24]    live_rows  int32   (diagnostic only: how many of batch_size rows
+#                                  are live when the client's caller padded
+#                                  upstream; 0 = all. Read only by the
+#                                  CAE_BATCH_TRACE record; never sizes a copy)
 #   [24:...]   input      float32 or bf16-bits[max_batch, planes, 8, 8]
 #   [after input]  policy/output float32[max_batch, 4672] or compact metadata/bf16 bits
 #   [after policy] wdl    float32[max_batch, 3]
@@ -1695,6 +2701,7 @@ _OFF_BATCH_SIZE = 4
 _OFF_REQUEST_ID = 8
 _OFF_MAGIC = 12
 _OFF_LAYOUT_ID = 16
+_OFF_LIVE_ROWS = 20
 
 # Bumped whenever the wire format changes. Broker and clients are launched
 # together by distributed_runtime, so a format change is deployable as long as
@@ -1907,6 +2914,15 @@ class _InferenceSlot:
     @request_id.setter
     def request_id(self, v: int) -> None:
         struct.pack_into("<I", self._buf, _OFF_REQUEST_ID, int(v) & _REQUEST_ID_MASK)
+
+    @property
+    def live_rows(self) -> int:
+        """Diagnostic live-row count (0 = all of ``batch_size``); see the header map."""
+        return struct.unpack_from("<i", self._buf, _OFF_LIVE_ROWS)[0]
+
+    @live_rows.setter
+    def live_rows(self, v: int) -> None:
+        struct.pack_into("<i", self._buf, _OFF_LIVE_ROWS, int(v))
 
     def write_protocol_header(self) -> None:
         """Stamp layout id + magic. Called once by whoever CREATES the segment.
@@ -2458,6 +3474,7 @@ class SlotBroker:
         legal_counts_by_slot: list[np.ndarray] = []
         legal_flat_by_slot: list[np.ndarray] = []
         total = 0
+        live_total = 0  # CAE_BATCH_TRACE only: clients' upstream padding excluded
         unanswered_rows = 0
         # ``request_ids`` was snapshotted by _process_batch before it read any
         # other field of these slots; see the ordering note on the header map.
@@ -2549,6 +3566,8 @@ class SlotBroker:
             batch_sizes.append(bsz)
             active_request_ids.append(req_id)
             total += bsz
+            if _BATCH_TRACE_ENABLED:
+                live_total += _slot_live_rows(slot, bsz)
 
         assert total <= self._pinned_input.shape[0], (
             f"gather overflow: {total} > {self._pinned_input.shape[0]}"
@@ -2644,6 +3663,18 @@ class SlotBroker:
                 and not use_legal_rows_forward
                 and _supports_legal_policy_forward(self._model)
             )
+            if _BATCH_TRACE_ENABLED:
+                # The gathered LIVE total (each slot's diagnostic live_rows, so a
+                # Gumbel drain's upstream padding is not counted as live) vs the
+                # rows this forward runs at. The histogram half was already
+                # noted by `_compiled_padded_batch_size`, on the submitted total
+                # its bucket ladder pads.
+                _note_batch_trace(
+                    "broker_aot" if use_aot
+                    else "broker_legal" if (use_legal_rows_forward or use_legal_forward)
+                    else "broker_dense",
+                    live_total, forward_total,
+                )
             if use_aot:
                 assert self._aot_models is not None
                 # AOT packages are statically bf16 (no autocast wrapper like the
@@ -3232,8 +4263,15 @@ class SlotInferenceClient:
         """
         return True
 
+    @property
+    def accepts_live_rows(self) -> bool:
+        """`evaluate_encoded` takes ``live_rows=`` and writes it to the slot's
+        diagnostic header field for the broker's trace record."""
+        return True
+
     def evaluate_encoded(
-        self, x: np.ndarray, relations: np.ndarray | None = None,
+        self, x: np.ndarray, relations: np.ndarray | None = None, *,
+        live_rows: int | None = None,
     ) -> tuple[np.ndarray, np.ndarray]:
         if relations is not None:
             raise NotImplementedError(
@@ -3242,9 +4280,13 @@ class SlotInferenceClient:
                 "check_dynamic_relations_transport)"
             )
         with self._lock:
-            return self._evaluate_encoded_locked(x)
+            if live_rows is None:  # the call shape it always had
+                return self._evaluate_encoded_locked(x)
+            return self._evaluate_encoded_locked(x, live_rows)
 
-    def _evaluate_encoded_locked(self, x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:  # skylos: ignore — called from evaluate_encoded above
+    def _evaluate_encoded_locked(  # skylos: ignore — called from evaluate_encoded above
+        self, x: np.ndarray, live_rows: int | None = None,
+    ) -> tuple[np.ndarray, np.ndarray]:
         if x.dtype == np.uint16:
             xb = _coerce_bf16_bits_batch(x)
             request_mode = _MODE_DENSE_BF16
@@ -3265,6 +4307,7 @@ class SlotInferenceClient:
                 slot.input[:bsz] = xb
             slot.request_mode = request_mode
             slot.batch_size = bsz
+            slot.live_rows = 0 if live_rows is None else int(live_rows)
             # Tag AFTER the payload, state last. See the ordering note on the
             # header map: the broker reads the tag first, so publishing the tag
             # before the payload would let it echo a tag for data it has not
@@ -3303,6 +4346,7 @@ class SlotInferenceClient:
                 slot.policy_i32[1 + bsz:1 + bsz + n_legal] = flat
                 slot.request_mode = _MODE_LEGAL_BF16
                 slot.batch_size = bsz
+                slot.live_rows = 0  # never a stale dense request's count
                 # Tag last-but-one, state last -- see _evaluate_encoded_locked.
                 slot.request_id = request_id
                 slot.state = _STATE_REQUEST
@@ -3482,8 +4526,14 @@ class MultiSlotInferenceClient:
         """Slot width in input planes — must match the broker's and the model's."""
         return self._input_planes
 
+    @property
+    def accepts_live_rows(self) -> bool:
+        """See ``SlotInferenceClient.accepts_live_rows``."""
+        return True
+
     def evaluate_encoded(
-        self, x: np.ndarray, relations: np.ndarray | None = None,
+        self, x: np.ndarray, relations: np.ndarray | None = None, *,
+        live_rows: int | None = None,
     ) -> tuple[np.ndarray, np.ndarray]:
         if relations is not None:
             raise NotImplementedError(
@@ -3494,7 +4544,9 @@ class MultiSlotInferenceClient:
         xb = _coerce_bf16_bits_batch(x) if x.dtype == np.uint16 else _coerce_input_batch(x)
         positions = int(xb.shape[0])
         with self._client_lease(positions=positions, legal=False) as client:
-            return client.evaluate_encoded(xb)
+            if live_rows is None:
+                return client.evaluate_encoded(xb)
+            return client.evaluate_encoded(xb, live_rows=live_rows)
 
     @property
     def supports_input_bf16_bits(self) -> bool:
@@ -4152,6 +5204,15 @@ class SharedSlotBroker:
             for trial_id, ready, batch_sizes, request_ids, xt in trial_data:
                 model = self._trial_models[trial_id]
                 stream = self._trial_streams.get(trial_id)
+                if _FORWARD_SIZE_TRACE:
+                    # This broker forwards exactly the gathered rows (no padding
+                    # of its own); the slots' diagnostic live_rows exclude the
+                    # clients' callers' upstream padding, as on SlotBroker.
+                    _note_forward(
+                        "shared_broker",
+                        sum(_slot_live_rows(s, b) for s, b in zip(ready, batch_sizes, strict=True)),
+                        int(xt.shape[0]),
+                    )
 
                 if use_cuda and stream is not None:
                     with torch.cuda.stream(stream):

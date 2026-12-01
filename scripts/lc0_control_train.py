@@ -74,7 +74,8 @@ downstream can raise the frac, and the only way past guard 1 also skipped the
 assert. So `--allow-leak` on a production-blend config now runs the steps,
 prints the realized leak, and then EXITS 1 WITHOUT A CHECKPOINT. That is the
 demonstration; `scratchpad/lc0_positive_control/RIG_VERIFICATION_20260816.md`
-records it.
+records it (moved out of git to the repo-slim-20261113 artifacts archive;
+recoverable from tag `pre-slim-20261113`).
 
 ⚑ AND UNDER `--allow-leak` THE PARTIAL-CORPUS REFUSAL IS A PRINT, SO A MIXED
 CORPUS *IS* REACHABLE — check 3 is the only thing left, and it is what actually
@@ -2093,7 +2094,11 @@ def main(argv: list[str] | None = None) -> int:
         "--allow-packed-zarr", action="store_true",
         help="allow immutable ordinary .zarr.zip shards in game_epoch mode; overlays are unsupported",
     )
+    from chess_anti_engine.utils.gpu_gate import add_allow_busy_gpu_argument, require_gpu_idle
+    add_allow_busy_gpu_argument(parser)
     args = parser.parse_args(argv)
+    # GPU launch gate (docs/operations.md): refuse beside a running GPU job unless --allow-busy-gpu.
+    require_gpu_idle("lc0_control_train", allow_reason=args.allow_busy_gpu, device=args.device)
     if args.resume_checkpoint is not None:
         if (
             args.sampling_mode != "game_epoch"

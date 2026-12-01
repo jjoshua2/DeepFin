@@ -71,8 +71,8 @@ A bad live value fails in one of four ways, which code comments cite by letter:
 
 - **(a) Rejected by the loader**: a key not in the schema (`utils/config_yaml.py`), or
   a value failing a check in `flatten_run_config_defaults` (strict booleans,
-  `pb2_bounds_*` shape, flag pairings, the `lr`/`pb2_bounds_lr` checks, one range
-  check; read the function). Mid-run the whole reload is rejected and the old config kept, so other
+  `pb2_bounds_*` shape, flag pairings, the `lr`/`pb2_bounds_lr` checks, the range
+  checks on `exploit_replay_share_fraction` and the PID node bounds; read the function). Mid-run the whole reload is rejected and the old config kept, so other
   edits in the same save are not applied; at launch it is fatal. Before a restart,
   compare the live YAML's keys with the target revision's schema.
 - **(b) In the schema, rejected by a validator that runs inside the iteration loop**
@@ -129,8 +129,9 @@ themselves establish playing strength.
 
 ## Semantics worth knowing
 
-- The SF component of the WDL blend has been load-bearing in prior runs. Consult the
-  ledger before removing it; a sharper teacher-fit score is not sufficient evidence.
+- Changes to the WDL blend's SF share need a fresh controlled comparison. The ledger's
+  2026-08-23 operator note rejects the old uncontrolled removal result as mechanism
+  evidence; a sharper teacher-fit score is also insufficient to establish strength.
 - `policy_sf` predicts the opponent's reply at P1 after the network's move. It is not
   a teacher distribution over the network's current moves.
 - MCTS uses the `wdl` value head; `sf_eval` and `categorical` are auxiliary.
@@ -158,6 +159,15 @@ configuration propagation through the real worker path. This project's recurring
 failure is a value that is accepted but silently ignored. Ask what observable result
 proves the intended effect. [Development](docs/development.md) defines validation by
 change scope; avoid repeated full suites after checks pass without a new reason.
+
+Local lint matches CI only from the locked environment; any other torch gives
+different basedpyright findings in both directions. Per machine, then per worktree:
+
+```bash
+UV_PROJECT_ENVIRONMENT="$LINT_VENV_DIR" uv sync --locked --extra dev --extra cpu --no-install-project
+"$LINT_VENV_DIR/bin/python" setup.py build_ext --inplace    # unbuilt extensions do not resolve
+CAE_LINT_VENV="$LINT_VENV_DIR" ./scripts/lint.sh            # bare run; judge by exit code
+```
 
 Delegate bounded independent work when useful, with clear ownership and enough
 context to judge it. Inherit the selected model unless the task warrants another;

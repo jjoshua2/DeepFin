@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -39,10 +40,21 @@ from chess_anti_engine.encoding import input_plane_count
 from chess_anti_engine.encoding._lc0_ext import CBoard as _CBoard
 from chess_anti_engine.encoding.features import RELATION_COUNT
 from chess_anti_engine.mcts._mcts_tree import MCTSTree
+from chess_anti_engine.mcts.headroom import reserve_concurrent_headroom
 from chess_anti_engine.mcts.puct_history import puct_history_args
 from chess_anti_engine.mcts.vloss import release_paths
+from chess_anti_engine.tablebase import SyzygyProbe
+from chess_anti_engine.uci import wedge
 
 _log = logging.getLogger(__name__)
+
+# `WalkerPool.batch_ms_hi` decays its running maximum by this factor per FULL
+# batch (one of the configured gather), so one stall is forgotten within a few
+# dozen full batches while the slowest recent one still sets it. Partial batches
+# (a stop mid-gather, a chunk smaller than the walkers' gathers, terminal
+# leaves) neither set nor decay it: they are faster, and with eight walkers
+# per-batch decay from them drove it to a fraction of a full batch's time.
+_BATCH_HI_DECAY = 0.95
 
 
 class _Evaluator(Protocol):
@@ -81,6 +93,7 @@ class _Job:
     root_cboard: _CBoard
     budget: threading.Semaphore
     stop_event: threading.Event
+    tb_probe: SyzygyProbe | None
 
 
 class WalkerPool:
@@ -122,10 +135,18 @@ class WalkerPool:
         # Semaphore residual is not portably readable, so walkers count leaves.
         self._completed_lock = threading.Lock()
         self._completed: int = 0
+        # Decayed maximum wall time (ms) of one walker's in-flight FULL batch:
+        # from its evaluator call to the last leaf integrated. A walker that has
+        # submitted a batch cannot see a stop until that batch is done, so this
+        # is how long before a deadline the stop must reach the pool (read by
+        # the UCI search: `SearchWorker._walker_stop_reserve_ms`).
+        self._batch_hi_ms: float = 0.0
 
         self._threads = [
             threading.Thread(
-                target=self._worker_loop,
+                # Persistent and runs evaluator work: after a device fault it
+                # parks instead of ending (``uci.wedge``).
+                target=wedge.parking(self._worker_loop),
                 args=(i,),
                 name=f"walker-{i}",
                 daemon=True,
@@ -156,6 +177,21 @@ class WalkerPool:
     def __exit__(self, *_args) -> None:
         self.close()
 
+    def batch_ms_hi(self) -> float:
+        """Decayed maximum duration (ms) of one walker's in-flight full batch
+        (`_BATCH_HI_DECAY`; 0.0 before any): the latency between a stop and
+        the last walker seeing it."""
+        with self._completed_lock:
+            return float(self._batch_hi_ms)
+
+    def _note_batch_ms(self, dt_ms: float) -> None:
+        with self._completed_lock:
+            self._batch_hi_ms = max(float(dt_ms), self._batch_hi_ms * _BATCH_HI_DECAY)
+
+    @property
+    def closed(self) -> bool:
+        return self._shutdown.is_set()
+
     def close(self) -> None:
         """Wake walkers with shutdown=True; let them exit. Idempotent."""
         if self._shutdown.is_set():
@@ -164,9 +200,10 @@ class WalkerPool:
         for ev in self._wakes:
             ev.set()
   # Walkers won't hit the barrier in shutdown mode, so don't wait on it.
-        for th in self._started_threads:
-  # daemon=True; bounded join just ensures clean teardown for tests.
-            th.join(timeout=2.0)
+  # daemon=True; bounded join (ended, or parked after a device fault).
+        lingering = [th for th in self._started_threads
+                     if not wedge.join_unless_wedged(th, 2.0)]
+        wedge.warn_outlived_close(_log, "walker pool", lingering, 2.0)
 
     def run(
         self,
@@ -176,11 +213,19 @@ class WalkerPool:
         root_cboard: _CBoard,
         target_sims: int,
         stop_event: threading.Event,
+        tb_probe: SyzygyProbe | None = None,
     ) -> int:
         if target_sims <= 0:
             return 0
         if self._shutdown.is_set():
             raise RuntimeError("WalkerPool is closed")
+  # A stop already set: no walker would descend, so do not reserve the
+  # worst-case arena first (a 1M-sim target on a small tree zero-filled ~14 GB).
+        if stop_event.is_set():
+            return 0
+  # Walkers descend lock-free while others expand under tree_lock: an arena
+  # realloc mid-run is a use-after-free in the descending thread.
+        reserve_concurrent_headroom(tree, target_sims)
 
   # Publish the job and wake every walker. Walkers signal completion
   # via the barrier; we participate too, so the caller blocks here
@@ -192,6 +237,7 @@ class WalkerPool:
                 tree=tree, root_id=root_id, root_cboard=root_cboard,
                 budget=threading.Semaphore(target_sims),
                 stop_event=stop_event,
+                tb_probe=tb_probe,
             )
         for ev in self._wakes:
             ev.set()
@@ -264,6 +310,8 @@ class WalkerPool:
         budget = job.budget
         stop_event = job.stop_event
         evaluator = self._evaluator
+        tb_probe = job.tb_probe
+        tb_enabled = tb_probe is not None and tb_probe.max_pieces > 0
         tree.set_cpuct_scaling(
             float(self._cfg.cpuct_factor), float(self._cfg.cpuct_base),
         )
@@ -274,6 +322,7 @@ class WalkerPool:
             pending_slots: list[int] = []
             pending_paths = []
             pending_legals = []
+            pending_tb = []
             acquired = 0
   # walker_descend_puct APPLIES vloss and walker_integrate_leaf REMOVES
   # it, with an evaluator call that can raise in between. The tree is
@@ -288,12 +337,22 @@ class WalkerPool:
                     if stop_event.is_set() or not budget.acquire(blocking=False):
                         break
                     acquired += 1
-                    _, path, legal, term_q = tree.walker_descend_puct(
-                        root_id, root_cb, c_puct, fpu_root, fpu_red, vloss,
-                        enc[i:i+1],
-                        rel[i:i+1] if rel is not None else None,
-                        *self._input_history_args,
-                    )
+                    if tb_enabled:
+                        assert tb_probe is not None
+                        _, path, legal, term_q, leaf_board = tree.walker_descend_puct_tb(
+                            root_id, root_cb, c_puct, fpu_root, fpu_red, vloss,
+                            enc[i:i+1], tb_probe.max_pieces,
+                            rel[i:i+1] if rel is not None else None,
+                            *self._input_history_args,
+                        )
+                    else:
+                        _, path, legal, term_q = tree.walker_descend_puct(
+                            root_id, root_cb, c_puct, fpu_root, fpu_red, vloss,
+                            enc[i:i+1],
+                            rel[i:i+1] if rel is not None else None,
+                            *self._input_history_args,
+                        )
+                        leaf_board = None
                     if term_q is not None:
                         # Terminal leaves carry no vloss (descend backprops
                         # them inline), so they never enter pending_paths.
@@ -302,12 +361,15 @@ class WalkerPool:
                         pending_slots.append(i)
                         pending_paths.append(path)
                         pending_legals.append(legal)
+                        if tb_enabled:
+                            pending_tb.append(leaf_board)
                 if acquired == 0:
                     return
                 if pending_paths:
   # Hot path is full-gather with no terminals → contiguous slice. Fancy
   # indexing copies, so reserve it for the partial-gather case.
                     n_pending = len(pending_slots)
+                    batch_t0 = time.monotonic()
                     if n_pending == gather:
                         xs = enc[:n_pending]
                         rels = rel[:n_pending] if rel is not None else None
@@ -318,12 +380,36 @@ class WalkerPool:
                         pol, wdl_arr = evaluator.evaluate_encoded(xs)
                     else:
                         pol, wdl_arr = evaluator.evaluate_encoded(xs, relations=rels)
+                    # The evaluator/cache owns raw predictions. Override a copy
+                    # after materialization, never write TB truth into that cache.
+                    # A CBoard FEN cannot prove repetition history: only a fresh
+                    # irreversible move (clock zero) permits this leaf shortcut.
+                    solved = None
+                    eligible = [
+                        k for k, cb in enumerate(pending_tb)
+                        if cb is not None and int(cb.halfmove_clock) == 0
+                    ]
+                    if eligible:
+                        assert tb_probe is not None
+                        solved = np.zeros(n_pending, dtype=np.int8)
+                        wdl_arr = np.array(wdl_arr, dtype=np.float32, copy=True)
+                        statuses = np.zeros(len(eligible), dtype=np.int8)
+                        tb_probe.apply(
+                            [pending_tb[k] for k in eligible], wdl_arr,
+                            indices=np.asarray(eligible, dtype=np.int32),
+                            solved_out=statuses,
+                        )
+                        solved[eligible] = statuses
                     for k in range(n_pending):
                         tree.walker_integrate_leaf(
                             pending_paths[k], pending_legals[k],
                             pol[k], wdl_arr[k], vloss,
                         )
                         integrated = k + 1
+                        if solved is not None and solved[k]:
+                            tree.mark_solved_path(pending_paths[k], int(solved[k]))
+                    if n_pending == gather:  # partial batches say nothing (above)
+                        self._note_batch_ms((time.monotonic() - batch_t0) * 1000.0)
             finally:
                 release_paths(
                     tree, pending_paths[integrated:], vloss_weight=vloss,

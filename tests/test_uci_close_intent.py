@@ -13,6 +13,7 @@ import chess_anti_engine.uci.engine as engine_module
 from chess_anti_engine.uci.engine import Engine, SearchNotQuiescent
 from chess_anti_engine.uci.protocol import CmdGo, CmdPonderHit, CmdPosition, CmdStop, GoArgs
 from chess_anti_engine.uci.search import SearchResult
+from tests.uci_println_capture import capture_into
 
 
 def _worker():
@@ -27,7 +28,7 @@ def _worker():
 def _held_ponder(monkeypatch):
     monkeypatch.setattr(engine_module, "_JOIN_TIMEOUT_S", 0.01)
     output: list[str] = []
-    monkeypatch.setattr(engine_module, "_println", output.append)
+    monkeypatch.setattr(engine_module, "_println", capture_into(output))
     worker = _worker()
     entered = threading.Event()
     release = threading.Event()
@@ -150,8 +151,8 @@ def test_prelaunch_warmup_error_releases_custody(monkeypatch):
 def test_cli_eof_suppresses_late_result_without_retiring_live_worker(monkeypatch):
     monkeypatch.setattr(engine_module, "_JOIN_TIMEOUT_S", 0.01)
     output: list[str] = []
-    monkeypatch.setattr(engine_module, "_println", output.append)
-    monkeypatch.setattr(uci_main, "_println", output.append)
+    monkeypatch.setattr(engine_module, "_println", capture_into(output))
+    monkeypatch.setattr(uci_main, "_println", capture_into(output))
     worker = _worker()
     entered = threading.Event()
     release = threading.Event()
@@ -187,20 +188,26 @@ def test_cli_eof_suppresses_late_result_without_retiring_live_worker(monkeypatch
     monkeypatch.setattr(uci_main, "_startup_engine_options", lambda *_args, **_kwargs: SimpleNamespace(
         eval_cache_entries=0, max_batch=1, vl_gather=1,
         use_multi_gpu_pucv=False, search_parallel="pucv",
+        search_walkers=1, leaf_gather=1,
     ))
     monkeypatch.setattr(uci_main, "_load_models", lambda *_args: [SimpleNamespace()])
     monkeypatch.setattr(uci_main, "_make_evaluator_factory", lambda *_args, **_kwargs: lambda *_a, **_k: object())
     monkeypatch.setattr(uci_main, "_engine_search_kwargs", lambda _args: {})
     monkeypatch.setattr(uci_main, "_build_engine", lambda **_kwargs: engine)
+    exits: list[int] = []
+    monkeypatch.setattr(uci_main, "_hard_exit", exits.append)
+    thread = None
     try:
         assert uci_main.main() == 1, "non-quiescent EOF must report shutdown failure"
-        thread = engine._search_thread
-        assert thread is not None
+        # The search that ignored its stop is parked as an orphan (still owning
+        # the worker), and main leaves without finalizing under it.
+        assert engine._search_thread is None
+        (thread,) = engine._orphan_threads
         assert thread.is_alive()
+        assert exits == [1]
         worker.close.assert_not_called()
     finally:
         release.set()
-        thread = engine._search_thread
         if thread is not None:
             thread.join(2)
     assert not any(line.startswith("bestmove ") for line in output)

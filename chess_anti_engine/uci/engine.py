@@ -9,19 +9,23 @@ path end-to-end so we can play a game.
 """
 from __future__ import annotations
 
+import gc
 import logging
 import math
+import os
 import sys
 import threading
 import time
-from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, ClassVar, Protocol
+import weakref
+from dataclasses import dataclass, fields, replace
+from typing import TYPE_CHECKING, Any, ClassVar, Protocol, TypeVar, cast
 from collections.abc import Callable
 
 import chess
 
+from chess_anti_engine.inference import set_cold_shape_hook
 from chess_anti_engine.mcts.solved_root import SolvedRootWitnessUnavailable
-from chess_anti_engine.moves import index_to_move
+from chess_anti_engine.moves import index_to_move, move_to_index
 from chess_anti_engine.mcts.search_options import (
     branch_note,
     OPTIONS_BY_NAME,
@@ -31,11 +35,19 @@ from chess_anti_engine.mcts.search_options import (
     inert_reason,
     realized_rows,
 )
-from chess_anti_engine.tablebase import SyzygyProbe, get_tablebase
+from chess_anti_engine.uci import tb_leaf, tb_root, wedge
 from chess_anti_engine.utils.bitboards import unsearchable_king_reason
 from chess_anti_engine.utils.gil_probe import GilContentionProbe
+from chess_anti_engine.utils.thread_join import (
+    OS_EXIT_WAIT_S,
+    await_os_thread_exit,
+    join_thread,
+    note_started,
+    task_start_time,
+)
 
 from .protocol import (
+    CmdDebug,
     CmdGo,
     CmdIsReady,
     CmdPonderHit,
@@ -47,26 +59,33 @@ from .protocol import (
     CmdUci,
     CmdUciNewGame,
     Command,
+    GoArgs,
     InfoFields,
     format_bestmove,
     format_id_lines,
     format_info,
     format_readyok,
     format_uciok,
+    set_uci_debug,
 )
-from .search import SearchResult, SearchWorker
+from .search import _TREE_ANSWER_MIN_VISITS, DEFAULT_LEAF_GATHER, SearchResult, SearchWorker
 from .time_manager import (
+    GO_IMPLICIT_CAP_MS,
     _DEFAULT_MOVES_REMAINING,
+    _MIN_DEADLINE_MS,
     _OPTIMUM_FRACTION,
     Deadline,
     SearchLimits,
     limits_from_go,
 )
 
+_log = logging.getLogger(__name__)
+
 _ENGINE_NAME = "DeepFin"
 _ENGINE_AUTHOR = "jjosh"
 
 if TYPE_CHECKING:
+    from chess_anti_engine.encoding._lc0_ext import CBoard as _CBoard
     from chess_anti_engine.inference import BatchEvaluator
 
 
@@ -110,11 +129,17 @@ def emit_handshake(options: EngineOptions) -> None:
     for line in format_id_lines(_ENGINE_NAME, _ENGINE_AUTHOR):
         _println(line)
     _println(
-        f"option name Hash type spin default {options.hash_mb} "
-        f"min {_MIN_HASH_MB} max 524288"
+        f"option name Hash type spin default {options.hash_mb} {_spin_range('Hash')}"
     )
-    _println(f"option name Threads type spin default {options.threads} min 1 max 64")
-    _println(f"option name LeafGather type spin default {options.leaf_gather} min 1 max 64")
+    _println(f"option name Threads type spin default {options.threads} {_spin_range('Threads')}")
+    _println(
+        f"option name SearchWalkers type spin default {options.search_walkers} "
+        f"{_spin_range('SearchWalkers')}"
+    )
+    _println(
+        f"option name LeafGather type spin default {options.leaf_gather} "
+        f"{_spin_range('LeafGather')}"
+    )
     _println(f"option name UseVL type check default {'true' if options.use_vl else 'false'}")
     _println(
         "option name UseMultiGpuPUCV type check default "
@@ -132,26 +157,32 @@ def emit_handshake(options: EngineOptions) -> None:
     # -1 = auto (open/min_vpa→VLGather, min_keep→#devices); 0 = off; >0 = fixed.
     _println(
         f"option name RPGOpenVPA type spin default {options.rpg_open_vpa} "
-        "min -1 max 4096"
+        f"{_spin_range('RPGOpenVPA')}"
     )
     _println(
         f"option name RPGMinVPA type spin default {options.rpg_min_vpa} "
-        "min -1 max 4096"
+        f"{_spin_range('RPGMinVPA')}"
     )
     _println(
         f"option name RPGMinKeep type spin default {options.rpg_min_keep} "
-        "min -1 max 64"
+        f"{_spin_range('RPGMinKeep')}"
     )
     _println(
         "option name RPGOpenBudgetFrac type string default "
         f"{options.rpg_open_budget_frac}"
     )
-    _println(f"option name VLGather type spin default {options.vl_gather} min 32 max 4096")
-    _println(f"option name MaxBatch type spin default {options.max_batch} min 64 max 8192")
-    _println(f"option name EvalCacheEntries type spin default {options.eval_cache_entries} min 0 max 1048576")
-    _println(f"option name MultiPV type spin default {options.multi_pv} min 1 max 256")
+    _println(f"option name VLGather type spin default {options.vl_gather} {_spin_range('VLGather')}")
+    _println(f"option name MaxBatch type spin default {options.max_batch} {_spin_range('MaxBatch')}")
+    _println(
+        f"option name EvalCacheEntries type spin default {options.eval_cache_entries} "
+        f"{_spin_range('EvalCacheEntries')}"
+    )
+    _println(f"option name MultiPV type spin default {options.multi_pv} {_spin_range('MultiPV')}")
     _println(f"option name UCI_ShowWDL type check default {'true' if options.show_wdl else 'false'}")
-    _println(f"option name MoveOverheadMs type spin default {options.move_overhead_ms} min 0 max 5000")
+    _println(
+        f"option name MoveOverheadMs type spin default {options.move_overhead_ms} "
+        f"{_spin_range('MoveOverheadMs')}"
+    )
     _println(
         "option name ClockBatchMarginSigmas type string default "
         f"{options.clock_batch_margin_sigmas}",
@@ -173,15 +204,261 @@ def emit_handshake(options: EngineOptions) -> None:
 # stale bestmove against the next board — a cold CUDA-graph compile on
 # the first search is ~3-4s on its own.
 _JOIN_TIMEOUT_S = 30.0
+# A `go` waits for the worker at most this fraction of its own hard deadline
+# (clamped to [_GO_WAIT_MIN_S, _JOIN_TIMEOUT_S]), or _GO_WAIT_NO_CLOCK_S with no
+# clock, then answers from the busy-worker fallback. Normally the previous
+# search has already exited and the wait is zero. On a very short clock the
+# floor itself shrinks to _GO_WAIT_MAX_SHARE of the deadline, so the wait plus
+# a fallback's fresh eval (<= a tenth of what is left) stays inside the clock.
+_GO_WAIT_FRACTION = 0.1
+_GO_WAIT_MIN_S = 0.1
+_GO_WAIT_MAX_SHARE = 0.25
+_GO_WAIT_NO_CLOCK_S = 1.0
+# The wait above is sized from what is LEFT of the deadline once the `go`'s age
+# (queued behind earlier commands) is taken off, never less than this: a
+# healthy search stops within its current chunk. With less than this left, a
+# live search is parked at once (no wait) and the `go` answered from the
+# busy-worker fallback.
+_GO_WAIT_STOP_FLOOR_S = 0.01
+# The one fresh root eval a fallback may run: at most this long (and at most a
+# tenth of the remaining clock), then first-legal. A hung evaluator must not
+# withhold the bestmove.
+_FRESH_EVAL_TIMEOUT_S = 0.15
+# A no-time-to-search answer (`_answer_clock_exhausted`) tries a fresh root eval
+# only when at least this much of the clock is left for it; below that the eval
+# helper would be abandoned mid-call and hold the worker into the next move.
+_CLOCK_EXHAUSTED_MIN_EVAL_S = 0.005
+# ... and spends on it at most this share of the clock left after MoveOverheadMs
+# (never less than `_CLOCK_EXHAUSTED_EVAL_FLOOR_S`): in sudden death every
+# remaining move may be answered this way, and an eval at the 150 ms fallback cap
+# (a slow device) would drain a 900 ms clock in six moves.
+_CLOCK_EXHAUSTED_EVAL_CLOCK_SHARE = 0.05
+_CLOCK_EXHAUSTED_EVAL_FLOOR_S = 0.01
+# ... except when a ``movetime`` is what binds (no side clock tighter than it):
+# then the one fresh eval always gets at least this long, even past the
+# movetime's last moment. That answer is either a `go` that queued until its
+# movetime was gone or a movetime too short to search; without the eval it was
+# the FIRST legal move (it played g1h1 with Ra8# on the board, and walked a king
+# away from an attacked queen). A movetime has no flag to fall, so a bounded
+# 30 ms overrun (the default MoveOverheadMs) buys the net's move; an eval that
+# has not finished by then still falls back to the first legal move. A clock
+# that binds keeps the share above: there an overrun loses the game.
+_AT_ONCE_MOVETIME_EVAL_S = 0.03
+# Deadline watchdog (see `_DeadlineWatchdog`): it answers a clocked `go` the
+# search is not going to answer in time, and leaves a search that is making
+# progress alone. Two thresholds, both from the moment the clock started:
+#   EARLY (needs no progress): past the search's own hard deadline AND no chunk
+#     completed for S = clamp(K x chunk_ms, S_FLOOR, S_CEIL) ms. chunk_ms is the
+#     slowest chunk this search has completed (inter-chunk wall time); before
+#     its second chunk, recent healthy searches' slowest chunk; before its
+#     FIRST chunk, recent healthy searches' phase-start-to-first-chunk time
+#     (root eval, tree setup and compaction included, typically 2-4x a chunk).
+#     "Recent" is a running max that decays x0.9 per search, so
+#     one quick search does not shrink the scale. With no previous search,
+#     S = _WATCHDOG_STALL_NO_ESTIMATE_MS. A
+#     search the watchdog answered (silenced) never sets these. A healthy search
+#     completes a chunk every ~chunk_ms and stops at the first chunk boundary
+#     after the deadline, so it is at most one chunk from a heartbeat when it
+#     answers.
+#   LAST MOMENT (unconditional): the move's real budget (movetime, or the
+#     remaining clock) minus M = _WATCHDOG_LAST_MOMENT_MS, never before the
+#     search's own deadline. M is the watchdog's wake-up latency plus its
+#     answer: wake latency measured during real CPU searches is p99 0.37 /
+#     max 0.73 ms, p99 2.2 ms beside a Python thread holding the GIL half the
+#     time, and up to one 5 ms GIL switch interval beside one that never yields;
+#     on a loaded host under injected search stalls one answer came 4.4 ms
+#     after its 3 ms mark, past the hard limit, so M is 3 ms + one switch
+#     interval. The answer (snapshot or cached-prior read, two lines) is under
+#     0.5 ms. A search that has not answered by then would answer in the last
+#     M ms of its budget at best, and the watchdog's answer is out no later.
+#     A hang is normally caught much earlier, by the EARLY rule.
+_WATCHDOG_STALL_CHUNKS = 4.0
+_WATCHDOG_STALL_FLOOR_MS = 300.0
+_WATCHDOG_STALL_CEIL_MS = 2000.0
+_WATCHDOG_STALL_NO_ESTIMATE_MS = 1000.0
+_WATCHDOG_SCALE_DECAY = 0.9
+_WATCHDOG_LAST_MOMENT_MS = 8.0
+# A `movetime` search's deadline sits at least this far before the watchdog's
+# last moment (`_fit_movetime_limits`), the movetime analogue of the clock's
+# `_CLOCK_SEARCH_SLACK_MS`: a search answers up to one small chunk plus its
+# result build after its deadline. With the deadline AT the last moment
+# (`go movetime 28`, 20 ms deadline) the watchdog answered 10-12 of 12 moves on
+# a loaded CPU, each one a counted fallback; 12 ms of slack (`movetime 40`) still
+# lost 2 of 12; at 22 ms (`movetime 50`) none in any mode. Below 48 ms there is
+# no room for a 20 ms search and this slack, and the move is answered at once.
+_MOVETIME_FINISH_SLACK_MS = 20.0
+# `close()` waits this long for a search / helper; a thread still alive after
+# that is left to `__main__`, which hard-exits instead of finalizing under it.
+_SHUTDOWN_JOIN_S = 3.0
+
+# After a device fault every rebuilt pool / walker pool leaves its old worker
+# threads parked with their evaluators (``uci.wedge``): about one thread per
+# device and ~30 MB RSS per rebuild on CPU, and the old evaluators' device
+# memory on GPU. Option changes that rebuild are refused (announced) once this
+# many threads are parked; a restart frees them.
+_PARKED_REBUILD_CAP = 16
+
+
+# (options snapshot, `SearchWorker.search_state()` or None for a test double)
+_SetoptionSnapshot = tuple["EngineOptions", object]
+
+# Consecutive fallback moves that mark the engine unhealthy (see
+# `_note_fallback_phase`). Every published unsearched move counts: a raised
+# search, a solved root without a witness, a ponder transition past its
+# deadline, a reply-only answer for a `go` whose handler raised, and a
+# busy-worker answer. Nothing is rebuilt mid-game; an unhealthy engine keeps
+# answering every `go` and is rebuilt and re-checked at the next game boundary.
+_UNHEALTHY_FALLBACK_STREAK = 3
 
 
 class SearchNotQuiescent(TimeoutError):
     """The search still owns the worker; mutation and teardown must wait."""
 
+
+#: An ``info string`` SyzygyPath refusal is not cut before this: it names every
+#: stray file the operator must remove or rename.
+_TB_REFUSAL_LIMIT = 8000
+
+
+def _one_line(exc: BaseException, limit: int = 300) -> str:
+    """``Type: message`` on one line, for an ``info string``.
+
+    A GUI parses stdout line by line; a multi-line exception message (torch's
+    are) would put free text on lines that do not start with a UCI keyword.
+    """
+    text = " ".join(f"{type(exc).__name__}: {exc}".split())
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+# Status flags of an UNREACHABLE but playable position: legal moves exist and
+# the king predicate holds, but the C move generator's assumptions are not
+# guaranteed, so `_validated_position` accepts these only when the C board and
+# python-chess agree on the legal-move set (`_movegen_disagreement`).
+_TOLERATED_STATUS = (
+    chess.STATUS_TOO_MANY_WHITE_PAWNS
+    | chess.STATUS_TOO_MANY_BLACK_PAWNS
+    | chess.STATUS_TOO_MANY_WHITE_PIECES
+    | chess.STATUS_TOO_MANY_BLACK_PIECES
+    | chess.STATUS_IMPOSSIBLE_CHECK
+    | chess.STATUS_TOO_MANY_CHECKERS
+)
+
+
+def _combo_refusal(option: str, value: str, choices: tuple[str, ...], current: str) -> str:
+    """The `info string` for a combo value the option does not have."""
+    return (f"info string {option}: {value.strip()!r} is not one of "
+            f"{' / '.join(choices)}; keeping {current}")
+
+
+def _status_names(status: int) -> str:
+    return ", ".join(
+        str(flag.name).lower().replace("_", " ")
+        for flag in chess.Status
+        if flag and flag & status
+    )
+
+
+_CASTLING_BITS = ((1, chess.H1), (2, chess.A1), (4, chess.H8), (8, chess.A8))  # C: K Q k q
+
+
+def _py_board_state(board: chess.Board) -> tuple[int | bool | None, ...]:
+    """Everything the C board holds about a position, read from python-chess."""
+    rights = board.clean_castling_rights()
+    return (
+        int(board.occupied_co[chess.WHITE]), int(board.occupied_co[chess.BLACK]),
+        int(board.pawns), int(board.knights), int(board.bishops), int(board.rooks),
+        int(board.queens), int(board.kings), board.ep_square,
+        sum(bit for bit, sq in _CASTLING_BITS if rights & chess.BB_SQUARES[sq]),
+        bool(board.turn),
+    )
+
+
+def _c_board_state(cb: _CBoard) -> tuple[int | bool | None, ...]:
+    """The same fields as `_py_board_state`, read from a ``CBoard``."""
+    ep = cb.ep_square
+    return (
+        int(cb.occ_white), int(cb.occ_black), int(cb.pawns), int(cb.knights),
+        int(cb.bishops), int(cb.rooks), int(cb.queens), int(cb.kings),
+        None if ep is None else int(ep), int(cb.castling), bool(cb.turn),
+    )
+
+
+def _movegen_disagreement(board: chess.Board) -> str | None:
+    """None when ``CBoard`` and python-chess hold the same position for
+    ``board``, generate the same legal moves (as 4672 action ids), and reach
+    the same position after every one of them (all six piece bitboards, both
+    colour masks, en-passant square, castling rights, side to move); else a
+    one-line description of the first difference."""
+    from chess_anti_engine.encoding._lc0_ext import CBoard
+
+    try:
+        cb = CBoard.from_board(board)
+        c_ids = {int(i) for i in cb.legal_move_indices()}
+    except Exception as exc:
+        return f"the C board cannot load it ({_one_line(exc)})"
+    if _c_board_state(cb) != _py_board_state(board):
+        return "the C board disagrees with python-chess on the position itself"
+    py_ids = {move_to_index(mv, board) for mv in board.legal_moves}
+    if c_ids != py_ids:
+        return (
+            f"the C move generator disagrees with python-chess "
+            f"({len(c_ids)} vs {len(py_ids)} legal moves)"
+        )
+    for move in board.legal_moves:
+        after = board.copy(stack=False)
+        after.push(move)
+        c_after = cb.copy()
+        c_after.push_index(move_to_index(move, board))
+        if _c_board_state(c_after) != _py_board_state(after):
+            return f"the C board disagrees with python-chess on {move.uci()}'s result"
+    return None
+
+
+def _ep_square_is_real(board: chess.Board) -> bool:
+    """The en-passant square is one a double push COULD have left: on the
+    right rank, the enemy pawn that pushed stands behind it, and a capture on
+    it is legal. Only the squares the push passed over can be wrong (occupied
+    start square), which python-chess and the C board both ignore."""
+    ep = board.ep_square
+    if ep is None:
+        return False
+    us = board.turn
+    if chess.square_rank(ep) != (5 if us == chess.WHITE else 2):
+        return False
+    behind = ep - 8 if us == chess.WHITE else ep + 8
+    return board.piece_at(behind) == chess.Piece(chess.PAWN, not us) and board.has_legal_en_passant()
+
+
 # Advertised (and now enforced) floor for the `Hash` UCI option, in MB. Keep this
 # in step with the `min` field `emit_handshake` prints — the two disagreeing is
 # exactly the defect this constant closes.
 _MIN_HASH_MB = 1024
+
+# The ONE table of hand-written spin-option bounds. `emit_handshake` prints these
+# numbers as `min`/`max` and every setoption handler clamps to them, so what a GUI
+# is told and what the engine accepts cannot drift. The maxima used to be printed
+# and never enforced: `MaxBatch 50000000` reached the evaluator factory, tried to
+# allocate 2.2 TB of pinned input and killed the process. Registry search options
+# (mcts/search_options.py) carry their own lo/hi and are range-checked by
+# `_parse_search_value`; they are deliberately not repeated here.
+_SPIN_BOUNDS: dict[str, tuple[int, int]] = {
+    "Hash": (_MIN_HASH_MB, 524288),
+    "Threads": (1, 64),
+    "SearchWalkers": (1, 64),
+    "LeafGather": (1, 64),
+    "RPGOpenVPA": (-1, 4096),
+    "RPGMinVPA": (-1, 4096),
+    "RPGMinKeep": (-1, 64),
+    "VLGather": (32, 4096),
+    "MaxBatch": (64, 8192),
+    "EvalCacheEntries": (0, 1048576),
+    "MultiPV": (1, 256),
+    "MoveOverheadMs": (0, 5000),
+}
+
+
+def _spin_range(name: str) -> str:
+    lo, hi = _SPIN_BOUNDS[name]
+    return f"min {lo} max {hi}"
 
 # The one registry field whose EngineOptions attribute does not match its name:
 # `CPuct` predates the registry and stores into `cpuct`. Renaming the attribute
@@ -212,16 +489,23 @@ class EngineOptions:
   # would cause. It is NOT a bounded transposition table; we rebuild rather
   # than evict.
     hash_mb: int = 16384
-  # Number of MCTS walker threads. 1 = classic Gumbel path; >1 = PUCT
-  # walker pool with virtual loss. Set via UCI `Threads`.
-    threads: int = 2
+  # The GUI-facing UCI `Threads` value. Stored and echoed, NEVER read by the
+  # search: a GUI sends it from its own CPU-thread setting, and letting it pick
+  # the search algorithm moved tournament play off the validated Gumbel path.
+    threads: int = 1
+  # Number of MCTS walker threads. 1 = classic Gumbel path (the validated
+  # tournament search); >1 = PUCT walker pool with virtual loss, where most
+  # tuned Gumbel knobs are inert. Operator-only: `--walkers` / `SearchWalkers`.
+    search_walkers: int = 1
   # Per-walker leaf gather: each walker does G descents → one NN batch
   # instead of one descent per submit. Amplifies effective batch to
-  # N_walkers×G without spawning more threads. 1 = classic. Lc0's
-  # canonical value is 8. Set via UCI `LeafGather`.
-    leaf_gather: int = 1
+  # N_walkers×G without spawning more threads. Read only by the walker pool
+  # (SearchWalkers > 1); the classic path never consults it. At the default
+  # of 1 a GPU sees ~1-2 leaves per call (~450 nps at two walkers against
+  # classic's ~13,400; see DEFAULT_LEAF_GATHER). Set via UCI `LeafGather`.
+    leaf_gather: int = DEFAULT_LEAF_GATHER
   # Single-thread async-pipeline batched-VL PUCT. Active only at
-  # `Threads=1` with a 2-slot inplace-async evaluator. Bench: +112%
+  # `SearchWalkers=1` with a 2-slot inplace-async evaluator. Bench: +112%
   # over sync gumbel walkers=1 (54k vs 26k nps on a 10-layer model).
   # Set via UCI `UseVL`.
     use_vl: bool = False
@@ -372,8 +656,21 @@ class Engine:
         search_devices: tuple[str, ...] | None = None,
         options: EngineOptions | None = None,
         gil_profile: bool = False,
+        verify_evaluator: Callable[[Any], None] | None = None,
     ) -> None:
         self._worker = worker
+  # The health re-check's evaluator check (``__main__.health_check_evaluator``),
+  # given the worker: empties its eval caches and reruns every compiled batch
+  # shape on the evaluator it holds NOW.
+        self._verify_evaluator = verify_evaluator
+  # A compiled evaluator that meets a batch shape its warmup did not run
+  # compiles / captures on the clock; say so (once per shape and device).
+        set_cold_shape_hook(_report_cold_shape)
+  # Where the multi-GPU pool's degrade-path announcements go (a dropped
+  # device), and the device names they use; every later pool install reuses it.
+        configure_notes = getattr(worker, "configure_device_notes", None)
+        if callable(configure_notes):
+            configure_notes(emit_info_string_unless_silenced, tuple(search_devices or ()))
   # Factory that takes a max_batch and returns a warmed-up evaluator
   # (model + devices + coalesce flag are captured at construction).
   # When None, the MaxBatch setoption silently no-ops.
@@ -386,8 +683,14 @@ class Engine:
         self._options = options if options is not None else EngineOptions()
         self._gil_probe = GilContentionProbe(interval_s=0.010) if gil_profile else None
         self._worker.set_max_tree_mb(self._options.hash_mb)
+        self._leaf_tb_noted: str | None = None
+  # The C table-set generation this engine loaded (``tb_root``), released on
+  # clear/close only while it is still the loaded one; and the refusal line
+  # of a SyzygyPath the C prober refused, repeated on every isready.
+        self._tb_generation: int | None = None
+        self._tb_refusal: str | None = None
   # Set by setoption handlers that reshape the search path / evaluator
-  # (Threads/UseVL/UseMultiGpuPUCV/LeafGather/VLGather/MaxBatch/
+  # (SearchWalkers/UseVL/UseMultiGpuPUCV/LeafGather/VLGather/MaxBatch/
   # EvalCacheEntries). The build-time ``warmup_search`` runs BEFORE any
   # setoption is applied, so such a change leaves its cudagraph stale;
   # ``_handle_isready`` re-warms the configured path before ``readyok``
@@ -401,7 +704,32 @@ class Engine:
   # with no simulation. Deliberately separate from the fault counter above —
   # see `_report_declined_root`.
         self._prior_only_roots = 0
+  # Search phases in a row that published a fallback move (reset by any phase
+  # that returns a searched result). See `_note_fallback_phase`.
+        self._consecutive_search_failures = 0
+  # Solved roots whose proof named no move (`SolvedRootWitnessUnavailable`):
+  # counted here, NOT in the streak above -- a property of the position.
+        self._witness_unavailable_roots = 0
+  # A ponder phase that fell back has not published anything yet: ponderhit
+  # hands the move to a real phase, which then decides the streak. Only a
+  # ponder reply that IS published (stop) counts. See `_run_search`.
+        self._ponder_fallback_pending = False
+  # Why the engine is unhealthy (None = healthy). Set after
+  # `_UNHEALTHY_FALLBACK_STREAK` fallbacks in a row; cleared only by passing the
+  # strict warmup at the next game boundary, after a synchronous evaluator
+  # rebuild there. A failed re-check sets ``_exit_code`` and requests quit;
+  # `__main__` exits with that code.
+        self._unhealthy: str | None = None
+        self._exit_code = 0
+  # True from the first `go` until the next game boundary: `ucinewgame`, or a
+  # `position` that starts a game (see `_handle_position`). The health re-check
+  # and the exit it can trigger run only while this is False; the plain
+  # re-warm after an option rebuild runs on ANY isready while the worker is free.
+        self._in_game = False
         self._board = chess.Board()
+  # Why the last `position` was rejected, or None. While set, every `go` answers
+  # `bestmove 0000` (see `_handle_position`).
+        self._position_error: str | None = None
         self._search_thread: threading.Thread | None = None
         self._stop_event = threading.Event()
         self._cancel_event = threading.Event()
@@ -438,6 +766,68 @@ class Engine:
   # search thread advances the tree root by this move before switching
   # to time-bounded search.
         self._popped_ponder_move: chess.Move | None = None
+  # The reply-only thread `_answer_failed_go` starts, while it is the current
+  # search thread; ponderhit releases it like stop.
+        self._fallback_reply_thread: threading.Thread | None = None
+  # Search threads that outlived their join timeout and were superseded by a
+  # fallback reply. They may still own the worker, so the quiescence barrier
+  # waits for them too.
+        self._orphan_threads: list[threading.Thread] = []
+  # Fresh-eval helpers that returned within their budget while their OS thread
+  # was still in its thread-local (torch) teardown: the at-once answer does not
+  # wait for that, so they are waited for at the next `_wait_for_search` (quit
+  # and every evaluator-closing path) and keep `_search_free_locked` false.
+        # (thread, native id, task start time) -- see `_ExitingHelper`.
+        self._exiting_helpers: list[_ExitingHelper] = []
+  # (board, searchmoves) of the `go` the current search thread answers, so a
+  # search parked as an orphan by `_wait_for_search` still gets its one bestmove.
+        self._live_go: tuple[chess.Board, tuple[str, ...]] | None = None
+        self._go_received_at: float | None = None
+  # Who answers a go: the generation whose bestmove has been printed. Every
+  # bestmove writer (the search's emit, the reply-only thread, the parked-search
+  # answer at `stop`, the deadline watchdog) claims it under `_state_lock`
+  # first (`_claim_answer`), so a go is answered exactly once under any
+  # interleaving.
+        self._claimed_gen = 0
+  # Generations parked WITHOUT an answer (`_park_search_thread(answer=False)`:
+  # a later go or other command superseded them). A search that had already
+  # claimed such a go's answer and sits between its claim and its print must
+  # not print it: the GUI has moved on, and a late bestmove is read as the
+  # reply to its NEXT go -- for the wrong board. Checked under `_PRINT_LOCK`.
+        self._superseded_through_gen = 0
+  # The search's latest best move, published by the search thread as ONE
+  # immutable ``(fen, uci)`` tuple swapped atomically; the watchdog reads it
+  # from its own thread and uses it only for the position it is keyed to.
+        self._pv_snapshot: tuple[str, str] | None = None
+  # The snapshot a ponderhit seeded from the finished ponder tree (the tuple
+  # object itself): while `_pv_snapshot` is still this object, the watchdog's
+  # answer comes from the ponder tree -- a searched move, reported as
+  # ``source=ponder_tree`` and not counted as a fallback. The real phase's first
+  # PV publish replaces `_pv_snapshot`, and each `go` clears both.
+        self._ponder_seed: tuple[str, str] | None = None
+        # (go generation, first move) of the last `info ... pv` line actually
+        # printed with `multipv` 1 or absent; `_publish_bestmove` reads it.
+        self._pv_line_head: tuple[int, str] | None = None
+        self._watchdog_fires = 0
+        self._watchdog = _DeadlineWatchdog(self._watchdog_poll)
+  # Search heartbeat: ``(gen, monotonic time of the last completed chunk,
+  # slowest inter-chunk time in ms or None)``, one tuple swapped by a single
+  # assignment from the search thread's per-chunk callback; read lock-free by
+  # the watchdog, which uses it only when ``gen`` is the armed go's.
+        self._heartbeat: tuple[int, float, float | None] | None = None
+  # The slowest chunk of the last search that completed normally: the stall
+  # scale before the current search has timed a chunk of its own.
+        self._prev_chunk_ms: float | None = None
+  # The same for the stretch from phase start to the first chunk, which also
+  # holds the root eval, tree setup and any compaction: the stall scale while
+  # the current search has not completed a chunk at all.
+        self._prev_first_chunk_ms: float | None = None
+  # The real budget of the pending ponder go (movetime or remaining clock).
+        self._pending_real_budget_ms: int | None = None
+  # Set by `position` / `ucinewgame` when the tree must not be reused; consumed by
+  # `_sync_tree_root` at the next `go`, when the worker is free. `position` never
+  # touches the worker itself.
+        self._force_tree_reset = False
 
   # -- main-thread command dispatch -----------------------------------------
 
@@ -445,10 +835,288 @@ class Engine:
         if self._quit_requested or self._closed:
             _println("info string command rejected: engine is shutting down")
             return
+        # A setoption is a transaction over BOTH the options and the worker-side
+        # search state (`set_gumbel_field` writes `_cfg` before a helper rebuild
+        # that can fail). On a raise both are restored and the matching path
+        # reinstalled; on success OR rollback the realized path must be the one
+        # the options name. See `_restore_after_failed_setoption`.
+        snapshot: _SetoptionSnapshot | None = None
+        if isinstance(cmd, CmdSetOption):
+            snapshot = (replace(self._options), self._worker_search_state())
         try:
             self._dispatch(cmd)
+            if snapshot is not None:
+                self._enforce_path_invariant(after="setoption")
         except SearchNotQuiescent as exc:
             _println(f"info string command rejected ({type(cmd).__name__}): {exc}")
+            if isinstance(cmd, CmdGo):
+  # The previous search did not stop within the wait budget and still owns the
+  # worker. This `go` must still be answered exactly once, from a fallback that
+  # does not touch the busy worker's evaluator.
+                self._answer_failed_go(cmd, worker_busy=True)
+        except Exception as exc:
+  # A handler bug or a resource failure must never end the process: a dead
+  # engine forfeits every remaining game, a lost option costs nothing. One
+  # line on stdout for the GUI, the traceback to stderr / LogFile for the
+  # operator. KeyboardInterrupt / SystemExit are not Exceptions and still exit.
+            _log.error("UCI command %r failed", cmd, exc_info=True)
+            _println(
+                f"info string error handling {type(cmd).__name__}: "
+                f"{_one_line(exc)}; engine continues"
+            )
+            if isinstance(cmd, CmdGo):
+                self._answer_failed_go(cmd)
+            elif isinstance(cmd, CmdIsReady):
+  # `readyok` is the handler's last statement, so it was not printed. A GUI
+  # blocks on it; the engine is alive and answers `go`, so say ready.
+                _println(format_readyok())
+            elif snapshot is not None:
+                self._restore_after_failed_setoption(snapshot)
+
+    def _worker_search_state(self) -> object:
+        snap = getattr(self._worker, "search_state", None)
+        return snap() if callable(snap) else None
+
+    def _restore_after_failed_setoption(
+        self, snapshot: _SetoptionSnapshot, *, what: str = "setoption",
+    ) -> None:
+        """Put the engine back on a working configuration that matches its options.
+
+        Preferred: the configuration before the failed setoption -- options AND
+        worker-side search state from ``snapshot``, with the matching path
+        reinstalled if the failure tore it down or the restored state no longer
+        matches the installed helpers. If that cannot be done, or the realized
+        path still disagrees with the options, fall back to the last-resort
+        single-evaluator classic Gumbel path and make the options SAY so.
+        One info string names the outcome and the realized path.
+        """
+        options, worker_state = snapshot
+        for f in fields(EngineOptions):
+            setattr(self._options, f.name, getattr(options, f.name))
+        try:
+            restore = getattr(self._worker, "restore_search_state", None)
+            changed = bool(restore(worker_state)) if callable(restore) else False
+            self._ensure_configured_path_installed(force=changed)
+            mismatch = self._path_mismatch()
+            if mismatch is not None:
+                raise RuntimeError(mismatch)
+            outcome = "previous configuration kept"
+        except Exception as exc:
+            _log.error("restoring the previous configuration failed", exc_info=True)
+            outcome = (
+                f"previous configuration could not be restored ({_one_line(exc)}); "
+                + self._fall_back_to_single_evaluator_gumbel()
+            )
+        self._warmup_dirty = True
+        _println(
+            f"info string {what} failed; {outcome}: "
+            f"path={self._worker.realized_search_path()}"
+        )
+
+    def _set_configured_walkers(self, n: int) -> None:
+        self._options.search_walkers = n
+
+    def _path_mismatch(self) -> str | None:
+        """Why the realized search path is not the one the options name, or None.
+
+        ``UseVL`` may legitimately realize classic Gumbel (an evaluator without
+        the slot API); every other combination names exactly one path.
+        """
+        realized = getattr(self._worker, "realized_search_path")()
+        if not isinstance(realized, str):  # a test double without a real worker
+            return None
+        allowed = self._paths_named_by(self._options)
+        if realized in allowed:
+            return None
+        return f"realized path={realized} but the options name {'/'.join(allowed)}"
+
+    def _paths_named_by(self, o: EngineOptions) -> tuple[str, ...]:
+        """The realized search path(s) a set of options names."""
+        if o.search_parallel == "gumbel":
+            allowed: tuple[str, ...] = ("rpg",)
+        elif o.use_multi_gpu_pucv:
+            allowed = ("pucv_pool",)
+        elif int(o.search_walkers) > 1:
+            allowed = ("walker",)
+        elif o.use_vl:
+            allowed = ("pucv", "gumbel")
+        else:
+            allowed = ("gumbel",)
+        return allowed
+
+    def _enforce_path_invariant(self, *, after: str) -> None:
+        mismatch = self._path_mismatch()
+        if mismatch is None:
+            return
+        _log.error("%s left an inconsistent search path: %s", after, mismatch)
+        outcome = self._fall_back_to_single_evaluator_gumbel()
+        self._warmup_dirty = True
+        _println(
+            f"info string {after}: {mismatch}; {outcome}: "
+            f"path={self._worker.realized_search_path()}"
+        )
+
+    def _fall_back_to_single_evaluator_gumbel(self) -> str:
+        """Last resort: classic Gumbel on the current primary, options to match.
+
+        Builds nothing: it only tears pools and helpers DOWN, so it cannot fail
+        for lack of memory.
+        """
+        # Each option is written right AFTER the teardown it describes, so at
+        # every point -- including after a raise part-way -- the options name
+        # what is actually installed.
+        o = self._options
+        try:
+            worker = self._worker
+            worker.clear_root_parallel_gumbel()
+            o.search_parallel = "pucv"
+            worker.clear_multi_gpu_pucv(restore_fallback=False)
+            o.use_multi_gpu_pucv = False
+            worker.set_use_pucv(False)
+            o.use_vl = False
+            worker.set_num_threads(1)
+            self._set_configured_walkers(1)
+        except Exception as exc:
+            _log.error("single-evaluator fallback failed", exc_info=True)
+            return (
+                f"no working search path could be installed ({_one_line(exc)}); "
+                "moves will be unsearched fallbacks"
+            )
+        return ("fell back to the single-evaluator classic Gumbel path "
+                "(multi-GPU pools OFF, UseVL off, 1 walker)")
+
+    def _ensure_configured_path_installed(self, *, force: bool = False) -> None:
+        """Install the path the options name if it is missing (or ``force``).
+
+        ``force``: the worker-side search state was rolled back, so helpers
+        built from the failed state must be rebuilt from the restored one.
+        Raises if impossible.
+        """
+        worker = self._worker
+        rpg = getattr(worker, "_rpg_pool", None)
+        pucv_pool = getattr(worker, "_pucv_pool", None)
+        if self._options.search_parallel == "gumbel":
+            if (rpg is None or force) and not self._try_install_root_parallel_gumbel():
+                raise RuntimeError("root-parallel Gumbel pool could not be reinstalled")
+        elif self._options.use_multi_gpu_pucv:
+            if (pucv_pool is None or force) and self._install_multi_gpu_pucv_pool() is None:
+                raise RuntimeError("multi-GPU PUCV pool could not be reinstalled")
+        else:
+            # A pool install tears the walker pool / PUCV chunker down before it
+            # builds; if it then failed, the classic helpers are missing -- and a
+            # CLOSED pool is missing too (see `classic_helpers_missing`).
+            missing = getattr(worker, "classic_helpers_missing", None)
+            helpers_missing = bool(missing()) if callable(missing) else False
+            if rpg is not None or pucv_pool is not None or helpers_missing or force:
+                worker.clear_root_parallel_gumbel()
+                worker.clear_multi_gpu_pucv(restore_fallback=False)
+                worker.restore_classic_search_path()
+
+    def _answer_failed_go(self, cmd: CmdGo, *, worker_busy: bool = False) -> None:
+        """Guarantee exactly one bestmove for a ``go`` whose handler raised.
+
+        If the handler got as far as starting the search thread, that thread owns
+        the reply (and the generation gate already keeps it to one). Otherwise
+        nothing would ever answer and the GUI would flag us on time, so start a
+        reply-only thread under a NEW generation: it obeys the same UCI rules as a
+        real search -- a ponder reply waits for ``ponderhit``/``stop``, an
+        open-ended one for ``stop`` -- and the same gate drops it if a newer
+        ``go`` or ``quit`` supersedes it.
+
+        ``worker_busy``: the go was rejected because the PREVIOUS search did not
+        stop. That thread is parked as an orphan (every later command still
+        waits for it -- see `_wait_for_search`), the new generation silences its
+        stale result, and the fallback reads only the cached prior, never the
+        evaluator the orphan is still using.
+        """
+        thread = self._search_thread
+        if worker_busy:
+            if thread is not None and thread.is_alive():
+                self._park_search_thread(thread, answer=False)
+            self._search_thread = None
+        elif thread is not None and thread.ident is not None:
+            return
+        if self._position_error is not None:
+            # No fallback move either: it would be for a board the GUI did not send.
+            self._refuse_go_for_rejected_position(cmd.args)
+            return
+        args = cmd.args
+        try:
+            open_ended = limits_from_go(
+                args, side_to_move_is_white=self._board.turn == chess.WHITE,
+            ).is_open_ended()
+        except Exception:
+            open_ended = args.infinite or args.ponder
+        board = self._board.copy()
+        self._stop_event = threading.Event()
+        self._cancel_event = threading.Event()
+        self._ponderhit_at = None
+        self._ponderhit_event = threading.Event()
+        self._ponder_release = threading.Event()
+        self._pending_real_limits = None
+        self._popped_ponder_move = None
+        with self._state_lock:
+            self._search_gen += 1
+            gen = self._search_gen
+        # Recorded like a search's, so a `stop` that has to park this thread
+        # (stalled before it could answer) answers its go from the main thread.
+        self._live_go = (board.copy(), tuple(args.searchmoves))
+        self._bestmove_fallback_used += 1
+        self._note_unsearched_reply()
+        fresh_budget_s = self._failed_go_fresh_eval_budget_s(cmd)
+        # Not wrapped in ``wedge.parking``: per-go threads end after every
+        # move by design (parking them would leak one thread per move), and
+        # the reviewer's loops measured per-go threads ending every move after
+        # a device fault with 0 crashes when the persistent workers parked.
+        reply = threading.Thread(
+            target=self._run_failed_go_reply,
+            args=(gen, board, args.searchmoves, args.ponder, open_ended, not worker_busy,
+                  fresh_budget_s),
+            kwargs={"cancel_event": self._cancel_event, "ponder_release": self._ponder_release},
+            daemon=True,
+        )
+        self._search_thread = reply
+        self._fallback_reply_thread = reply
+        try:
+            reply.start()
+        except Exception:
+  # No thread to wait for UCI's permission: answer now rather than never.
+            self._search_thread = None
+            self._fallback_reply_thread = None
+            self._run_failed_go_reply(
+                gen, board, args.searchmoves, False, False, not worker_busy, fresh_budget_s,
+            )
+
+    def _run_failed_go_reply(
+        self, gen: int, board: chess.Board, searchmoves: tuple[str, ...],
+        ponder: bool, open_ended: bool, allow_fresh_eval: bool = True,
+        fresh_budget_s: float | None = None,
+        *, cancel_event: threading.Event | None = None,
+        ponder_release: threading.Event | None = None,
+    ) -> None:
+        # Wait on THIS go's events, handed over at thread creation: `self._...`
+        # is replaced by every later go, and a superseded thread waiting on the
+        # new, never-set event would hold the worker forever.
+        if ponder:
+            (ponder_release or self._ponder_release).wait()
+        elif open_ended:
+            (cancel_event or self._cancel_event).wait()
+        with self._state_lock:
+            if gen != self._search_gen or self._quit_requested:
+                return
+        move, source = self._bestmove_fallback(
+            board, searchmoves, allow_fresh_eval=allow_fresh_eval, budget_s=fresh_budget_s,
+        )
+        # Claimed only once the move is in hand: if this thread stalls inside
+        # the fallback and `stop` parks it, park answers the go instead.
+        if not self._claim_answer(gen):
+            return
+        with _answer_owner():
+            _println(
+                f"info string search not started; bestmove_fallback_used="
+                f"{self._bestmove_fallback_used} source={source} move={move}"
+            )
+            self._publish_bestmove(gen, move)
 
     def _dispatch(self, cmd: Command) -> None:
         if isinstance(cmd, CmdUci):
@@ -464,7 +1132,7 @@ class Engine:
         elif isinstance(cmd, CmdStop):
             self._handle_stop()
         elif isinstance(cmd, CmdPonderHit):
-            self._handle_ponderhit()
+            self._handle_ponderhit(cmd)
         elif isinstance(cmd, CmdSetOption):
             self._handle_setoption(cmd)
         elif isinstance(cmd, CmdSearchConfig):
@@ -472,6 +1140,17 @@ class Engine:
         elif isinstance(cmd, CmdQuit):
             self._quit_requested = True
             self._handle_stop()
+        elif isinstance(cmd, CmdDebug):
+            if cmd.on is None:
+                _println(f"info string debug: {cmd.raw!r} is not 'on' or 'off'; ignored")
+            else:
+                set_uci_debug(cmd.on)
+        else:  # CmdUnknown
+            head = cmd.raw.split()[0] if cmd.raw.split() else ""
+            if head == "register":
+  # A UCI spec command this engine does not implement. Unknown commands stay
+  # silent (the spec says to ignore them, and a blank line is one).
+                _println(f"info string {head}: not implemented by this engine; ignored")
 
     @property
     def quit_requested(self) -> bool:
@@ -491,16 +1170,67 @@ class Engine:
   # shared tree / eval caches. On an isready mid-ponder, leave _warmup_dirty set and
   # re-warm on the next idle isready rather than corrupting the live search.
   # Idempotent: the flag is cleared so we don't warm again until the next reshape.
-        searching = self._search_thread is not None and self._search_thread.is_alive()
-        if self._warmup_dirty and not searching:
-            self._warmup_dirty = False
-            self.warmup_search()
+        # Not free (a search or an orphan still inside the worker): answer at once
+        # and touch nothing. Free: re-warm a dirty path on ANY isready, mid-game
+        # too (no clock runs between `bestmove` and the next `go`). The health
+        # re-check and the exit it can trigger run only at a game boundary.
+        if self.worker_is_free():
+            if not self._in_game and not _on_short_lived_thread(self._game_boundary_checks):
+                return  # exiting non-zero; no readyok over a broken search
+            if self._warmup_dirty:
+                try:
+                    _on_short_lived_thread(self.warmup_search)
+                except Exception as exc:
+                    # The path stays dirty (the next free isready retries) and
+                    # the next game boundary rebuilds and strictly re-checks.
+                    _log.error("search-path re-warm failed", exc_info=True)
+                    _println(
+                        f"info string search-path re-warm failed ({_one_line(exc)}); "
+                        "the engine still answers every go"
+                    )
+                    self._mark_unhealthy("the search-path re-warm at isready failed")
+                else:
+                    self._warmup_dirty = False
+        # A degraded multi-GPU pool is reported, never treated as unhealthy:
+        # the engine keeps playing on the devices it has.
+        degraded = self._pool_degraded_summary()
+        if degraded is not None:
+            _println(f"info string {degraded}")
+        # A refused SyzygyPath means NO tablebases: say so on every isready.
+        refusal = self._tb_refusal
+        if refusal is not None:
+            _println(refusal)
         _println(format_readyok())
 
+    def _pool_degraded_summary(self) -> str | None:
+        """The worker's multi-GPU degraded line, or None (healthy / no pool /
+        a test double that does not implement it)."""
+        get = getattr(self._worker, "pool_degraded_summary", None)
+        if not callable(get):
+            return None
+        try:
+            text = get()
+        except Exception:
+            _log.debug("pool_degraded_summary raised", exc_info=True)
+            return None
+        return text if isinstance(text, str) else None
+
     def _handle_newgame(self) -> None:
-        self._wait_for_search()
-        self._worker.reset_tree()
+        self._in_game = False
+        try:
+            self._wait_for_search()
+        except SearchNotQuiescent as exc:
+            # The Python-side game state still resets; the tree resets at the
+            # first `go` that gets the worker.
+            _println(f"info string ucinewgame: {exc}; tree reset deferred")
+            self._force_tree_reset = True
+        else:
+            # Only opens the boundary: the health rebuild / re-check runs at the
+            # next free isready, never here -- a GUI may send `position` + `go`
+            # right after `ucinewgame` and would not see an exit until it wrote.
+            self._worker.reset_tree()
         self._board = chess.Board()
+        self._position_error = None
         self._pending_fen = None
         self._pending_moves = []
         self._applied_fen = None
@@ -508,117 +1238,188 @@ class Engine:
         self._popped_ponder_move = None
 
     def _handle_position(self, cmd: CmdPosition) -> None:
-        self._wait_for_search()
+  # Records Python-side board state only: never waits on, rejects for, or touches
+  # the worker. The board every later reply is for is therefore always the latest
+  # one the GUI sent, even while an orphaned search is still inside the worker.
+  #
+  # A `position` the engine cannot take EXACTLY as sent is rejected as a whole
+  # (see `_validated_position`). The previous position is KEPT -- no state
+  # changes -- and every `go` until the next valid `position` / `ucinewgame`
+  # answers `bestmove 0000` with an `info string` naming the rejection
+  # (`_refuse_go_for_rejected_position`). Never a move for a board the GUI did
+  # not send: the old behaviour (the start position for a bad FEN, the legal
+  # prefix for a bad move list) answered confidently for a different board.
+        validated = self._validated_position(cmd)
+        if isinstance(validated, str):
+            self._position_error = validated
+            _println(
+                f"info string position: rejected ({validated}); keeping the previous "
+                "position; go answers bestmove 0000 until a valid position arrives"
+            )
+            return
+        new_board, parsed, root_fen, notes = validated
+        for note in notes:
+            _println(f"info string position: {note}")
+        self._position_error = None
+        self._board = new_board
+  # Game boundary for a GUI that never sends `ucinewgame`: the standard start
+  # position with NO moves. Inside a game every `position` carries the moves
+  # played so far, so this is never sent mid-game -- not after a ponder miss
+  # (same move count), a takeback or an analysis jump (each still carries its
+  # moves), nor a per-move `position fen <current>` (not the start position);
+  # the one exception, a takeback all the way to the initial position, IS a
+  # game start. It only opens the boundary: the checks run at the next free
+  # isready, never here, because a `go` (and our clock) may follow at once.
+        if not cmd.moves and new_board.board_fen() == chess.STARTING_BOARD_FEN \
+                and new_board.fen() == chess.STARTING_FEN:
+            self._in_game = False
+  # Record intent; the tree is advanced in _handle_go so ponder mode
+  # can choose to stop one ply short.
+        self._pending_fen = root_fen
+        self._pending_moves = parsed
+  # `_popped_ponder_move` is left alone: a live ponder search reads it at
+  # ponderhit, and every `go` sets it afresh.
+
+    @staticmethod
+    def _validated_position(
+        cmd: CmdPosition,
+    ) -> tuple[chess.Board, list[chess.Move], str | None, tuple[str, ...]] | str:
+        """``(board, moves, root_fen, notes)`` for a `position` the engine can
+        answer, else the reason it cannot.
+
+        ``root_fen`` is the FEN every later rebuild of the root uses (tree sync,
+        the ponder board, and through them the C board and the net's planes):
+        ``cmd.fen`` unchanged for a ``Board.status()``-VALID root, the NORMALISED
+        FEN otherwise, so python-chess, the C board and the planes all see the
+        same castling rights and en-passant square. ``notes`` names each
+        normalisation, for one `info string` apiece.
+
+        Normalised (a legal answer exists; python-chess's own move generation
+        already ignores these, the C board did not): castling rights without the
+        king and rook on their squares -> ``clean_castling_rights()``; an
+        "impossible" en-passant square -> none, unless `_ep_square_is_real`.
+
+        An impossible en-passant square that is real in every other respect
+        (right rank, the enemy pawn that double-pushed behind it, a capture on
+        it legal; only the push's start square is occupied, as in
+        ``4k3/8/8/8/3pP3/8/4P3/4K3 b - e3``) is KEPT, so ``moves d4e3`` plays
+        on; the root is then tolerated, below. Every other impossible square
+        is dropped with a note, never rejected: python-chess also allows a
+        "capture" on an empty square with nothing, or a non-pawn, behind it
+        (``4k3/8/8/8/3pN3/8/8/4K3 b - e3``), and the C board resolves that
+        capture differently.
+
+        Rejected (no answer exists, or the C board cannot search it): a
+        malformed command (``cmd.error``); an unparseable FEN; missing / extra
+        kings, an empty board, pawns on the back rank, the side NOT to move in
+        check (``unsearchable_king_reason`` too); any status flag this method
+        does not know; and any move in ``moves`` that is not legal where it is
+        played.
+
+        Tolerated only when the C board agrees (too many pieces / pawns, an
+        impossible check, too many checkers, a kept impossible-but-capturable
+        ep square -- legal moves exist, but the position is unreachable, so the
+        C move generator's assumptions are not guaranteed): accepted iff
+        ``CBoard`` and python-chess produce the same legal-move set, and the
+        same board after every en-passant capture, on the root and on every
+        board the move list reaches (`_movegen_disagreement`), else rejected
+        with that reason. Deeper in the search tree nothing re-checks: the C
+        generator caps a node at ``CBOARD_MAX_LEGAL_MOVES`` (256) and truncates
+        silently past it, which only an unreachable root can reach; the played
+        move is still always from an agreeing root's set.
+        """
+        if cmd.error is not None:
+            return cmd.error
+        notes: list[str] = []
+        root_fen: str | None = cmd.fen
+        tolerated = False
         if cmd.fen is None:
             start = chess.Board()
         else:
-  # Two rejection causes, one rejection path: a FEN that will not parse, and a
-  # FEN that parses into a position whose kings the Python and C halves of the
-  # engine would disagree about (unsearchable_king_reason). Both fall back to
-  # the start position with the same operator-visible message, so a driver only
-  # has to recognise one failure shape.
-  # ⚑ This covers the FEN ONLY. The `moves` loop below can reach the same state
-  # from a legal FEN, and is guarded separately — see there.
-            reason: str | None
             try:
                 start = chess.Board(cmd.fen)
             except ValueError as exc:
-                start, reason = chess.Board(), str(exc)
-            else:
-                reason = unsearchable_king_reason(start)
-            if reason is not None:
-  # Falling back to the start position is a silent wrong-position answer: the
-  # engine then returns a confidently-scored move for a board the caller never
-  # asked about. Say so — EPD/puzzle/blind-spot drivers feed arbitrary FENs.
-                _println(
-                    f"info string position: rejected FEN {cmd.fen!r} ({reason}); "
-                    "using the start position"
+                return f"FEN {cmd.fen!r}: {exc}"
+            status = start.status()
+            if status != chess.STATUS_VALID:
+                if status & chess.STATUS_BAD_CASTLING_RIGHTS:
+                    # The FEN's own field: `castling_xfen()` already prints
+                    # the cleaned rights.
+                    fields = cmd.fen.split()
+                    before = fields[2] if len(fields) > 2 else "?"
+                    start.castling_rights = start.clean_castling_rights()
+                    notes.append(
+                        f"normalised castling rights {before} -> {start.castling_xfen()} "
+                        "(a right without its king/rook on the home square)"
+                    )
+                tolerable = _TOLERATED_STATUS
+                if status & chess.STATUS_INVALID_EP_SQUARE and start.ep_square is not None:
+                    square = chess.square_name(start.ep_square)
+                    if _ep_square_is_real(start):
+                        # Only the push's start square is occupied: the capture
+                        # is a real one, so keep the square (behind the movegen
+                        # gate) rather than reject a move list playing it.
+                        tolerable |= chess.STATUS_INVALID_EP_SQUARE
+                        notes.append(
+                            f"kept en-passant square {square}: unreachable by a double "
+                            "push, but the pushed pawn is behind it and a capture on it "
+                            "is legal"
+                        )
+                    else:
+                        notes.append(f"normalised en-passant square {square} is impossible -> none")
+                        start.ep_square = None
+                status = start.status()
+                hard = status & ~tolerable
+                if hard:
+                    return f"FEN {cmd.fen!r} is not a legal position: {_status_names(hard)}"
+                tolerated = bool(status)
+                root_fen = start.fen(en_passant="fen")
+            king = unsearchable_king_reason(start)
+            if king is not None:
+                return f"FEN {cmd.fen!r}: {king}"
+        board = start.copy(stack=False)
+        if tolerated:
+            disagreement = _movegen_disagreement(board)
+            if disagreement is not None:
+                return (
+                    f"FEN {cmd.fen!r} is unreachable ({_status_names(board.status())}) "
+                    f"and {disagreement}"
                 )
-                # Discard the old root before recording empty fallback history.
-                self._worker.reset_tree()
-                self._board = chess.Board()
-                self._pending_fen = None
-                self._pending_moves = []
-                self._applied_fen = None
-                self._applied_moves = ()
-                self._popped_ponder_move = None
-                return
-        new_board = start.copy(stack=False)
         parsed: list[chess.Move] = []
-        for uci in cmd.moves:
-  # A bad move truncates the game and the engine then searches a position n
-  # plies behind the real one, emitting a move that is very likely illegal
-  # there — a forfeit, delivered silently. Diagnose every truncation.
+        for ply, uci in enumerate(cmd.moves, start=1):
             try:
                 mv = chess.Move.from_uci(uci)
             except ValueError:
-                self._warn_moves_truncated(cmd.moves, parsed, uci, "not valid UCI")
-                break
-            if mv not in new_board.legal_moves:
-                self._warn_moves_truncated(
-                    cmd.moves, parsed, uci, f"illegal in {new_board.fen()}",
-                )
-                break
-            new_board.push(mv)
-  # ⚑ LEGAL IS NOT ENOUGH. python-chess's legal_moves includes CAPTURING THE
-  # ENEMY KING whenever the side not to move is already in check — and such a
-  # position is one we deliberately ACCEPT above, because EPD/puzzle drivers
-  # send them. So `position fen <opposite-check FEN> moves <...>`, the ordinary
-  # GUI idiom, walks a legal FEN into a kingless board one push at a time and
-  # the FEN guard never sees it. Measured end to end:
-  #   4k2r/8/8/8/3p4/8/2P5/4R1K1 w - - 0 1  moves e1e8 h8h7 c2c4
-  #   -> 4R3/7r/8/8/2Pp4/8/8/6K1 b - c3 0 2, which python-chess says has a
-  #      legal ep and bitboards_have_legal_ep says does not: the key-MERGING
-  #      divergence _cboard_impl.h's precondition (i) is about.
-  # Checked AFTER the push, against the same predicate, so any future way of
-  # breaking the precondition is caught by the one rule rather than by a
-  # hand-enumerated list of move shapes.
-  # ⚑ Two narrowings of this line are SEMANTICALLY EQUIVALENT today, and mutants
-  # that make them correctly survive the suite on purpose: (a) guard only
-  # CAPTURE pushes, and (b) guard only the FIRST ply. Both hold for the same
-  # reason -- only a capture can remove a king, no push can duplicate one or add
-  # a promoted marker, and a king capture needs the side not to move to be in
-  # check, which cannot recur after a push. Measured for (b): exhaustive 3-ply
-  # expansion from opposite-check roots fires at ply 1 only.
-  # It is still written unconditionally, because that equivalence is a property
-  # of the CURRENT predicate (three king clauses) and evaporates the moment a
-  # fourth is added — which is exactly how the FEN-only version of this guard
-  # became wrong. Cheap unconditional beats a correctness argument with a
-  # shelf life.
-            post_reason = unsearchable_king_reason(new_board)
+                return f"move {ply} {uci!r} is not valid UCI"
+            if mv not in board.legal_moves:
+                return f"move {ply} {uci!r} is illegal in {board.fen()}"
+            board.push(mv)
+  # Defence in depth. python-chess's legal_moves includes CAPTURING THE ENEMY
+  # KING when the side not to move is already in check, which walked a legal-
+  # looking FEN + move list into a kingless board (measured:
+  # 4k2r/8/8/8/3p4/8/2P5/4R1K1 w - - 0 1 moves e1e8 h8h7 c2c4 gave a board the
+  # Python and C halves disagree about -- the key-MERGING divergence
+  # _cboard_impl.h's precondition (i) is about). OPPOSITE_CHECK roots are
+  # rejected above, and legal play from a VALID position cannot reach one; this
+  # stays because that argument is a property of the current rules, and an
+  # unreachable (tolerated) root weakens it.
+            post_reason = unsearchable_king_reason(board)
             if post_reason is not None:
-                new_board.pop()
-                self._warn_moves_truncated(
-                    cmd.moves, parsed, uci,
-                    f"leaves an unsearchable position ({post_reason})",
-                )
-                break
+                return f"move {ply} {uci!r} leaves an unsearchable position ({post_reason})"
+            if tolerated:
+                disagreement = _movegen_disagreement(board)
+                if disagreement is not None:
+                    return f"after move {ply} {uci!r}: {disagreement}"
             parsed.append(mv)
-        self._board = new_board
-  # Record intent; the tree is advanced in _handle_go so ponder mode
-  # can choose to stop one ply short.
-        self._pending_fen = cmd.fen
-        self._pending_moves = parsed
-  # Any popped-ponder state from a prior `go ponder` is invalid now.
-        self._popped_ponder_move = None
-
-    @staticmethod
-    def _warn_moves_truncated(
-        sent: tuple[str, ...], parsed: list[chess.Move], offender: str, why: str,
-    ) -> None:
-        """Report that ``position ... moves`` stopped early at ``offender``."""
-        _println(
-            f"info string position: ignored {len(sent) - len(parsed)} of "
-            f"{len(sent)} move(s) from {offender!r} onward ({why}); "
-            "searching the truncated position"
-        )
+        return board, parsed, root_fen, tuple(notes)
 
     def _sync_tree_root(self, target_moves: list[chess.Move]) -> None:
         """Descend (or reset) the worker's tree so its root matches
         ``self._pending_fen`` plus ``target_moves``. Updates ``_applied_*`` to
         reflect the post-sync state."""
         reused = (
-            self._applied_fen == self._pending_fen
+            not self._force_tree_reset
+            and self._applied_fen == self._pending_fen
             and len(target_moves) >= len(self._applied_moves)
             and tuple(target_moves[:len(self._applied_moves)]) == self._applied_moves
         )
@@ -633,12 +1434,39 @@ class Engine:
             reused = self._worker.advance_root(from_board, extras)
         if not reused:
             self._worker.reset_tree()
+        self._force_tree_reset = False
         self._applied_fen = self._pending_fen
         self._applied_moves = tuple(target_moves)
 
     def _handle_go(self, cmd: CmdGo) -> None:
-        # A timeout cannot transfer ownership of the still-live worker.
-        self._wait_for_search()
+        # First, before anything that can raise: every route that answers a
+        # `go` -- a search, the reply-only answer for a handler fault, the
+        # busy-worker answer when the wait below raises -- is a move of a game,
+        # so a later isready must not run the boundary checks.
+        self._in_game = True
+        # The move clock starts when the `go` arrived on stdin (`_receipt_time`):
+        # any wait behind earlier commands, the bounded wait for a live search, tree sync (including any
+        # reuse work) and thread start-up below are all charged to this move's
+        # deadline.
+        go_received_at = _receipt_time(cmd.received_at)
+        self._go_received_at = go_received_at
+        # A timeout cannot transfer ownership of the still-live worker; it is
+        # bounded by what is left of this move's clock after its age, then
+        # `dispatch` answers from the busy-worker fallback for the latest board
+        # (the parked search is silenced: its bestmove is never this go's).
+        self._wait_for_search(
+            timeout_s=self._go_wait_budget_s(cmd, age_s=time.monotonic() - go_received_at),
+            tolerate_exiting_helpers=True,
+        )
+        # How long the `go` had waited before this handler's own work: behind
+        # earlier commands, then for the previous search. Whole milliseconds,
+        # the UCI clock's resolution: with no real wait, the handler's own
+        # setup must not tip a deadline sitting exactly at the minimum search.
+        waited_ms = int((time.monotonic() - go_received_at) * 1000.0)
+        if self._position_error is not None:
+            self._refuse_go_for_rejected_position(cmd.args)
+            return
+        self._report_go_args(cmd)
   # Ponder mode: search at the position BEFORE opponent's predicted
   # reply. That node's root expansion creates a child for every legal
   # opponent move, so whichever one they play — predicted or not — we
@@ -655,6 +1483,7 @@ class Engine:
             target_moves = self._pending_moves
             self._popped_ponder_move = None
             search_board = self._board
+        self._note_leaf_tb_inactive()
         self._sync_tree_root(target_moves)
         overhead = self._options.move_overhead_ms
         limits = limits_from_go(
@@ -665,7 +1494,32 @@ class Engine:
             optimum_fraction=self._options.optimum_fraction,
             moves_horizon=self._options.moves_horizon,
             pieces=chess.popcount(search_board.occupied),
+            min_chunk_ms=self._measured_min_chunk_ms(),
         )
+        limits = _fit_movetime_limits(cmd.args, limits)
+        # Re-sampled after the join and the tree sync: everything spent so far.
+        queued_ms = int((time.monotonic() - go_received_at) * 1000.0)
+        if (not limits.clock_exhausted and not limits.ponder and not limits.infinite
+                and not limits.implicit_cap
+                and limits.deadline_ms is not None
+                and limits.deadline_ms >= _MIN_DEADLINE_MS
+                and waited_ms >= 1
+                and limits.deadline_ms - queued_ms < _MIN_DEADLINE_MS):
+            # The `go` waited (behind earlier commands, for the previous search)
+            # until less than the minimum search is left of a deadline that had
+            # room for one: answer at once, as for a clock that cannot pay for
+            # a search, rather than start a search already past its deadline
+            # (which the watchdog then answered unsearched). A deadline under
+            # the minimum from the start (an explicit work bound, the priced
+            # sudden-death rule) keeps its own handling, and so does a `go`
+            # that did not wait at all.
+            limits = replace(limits, clock_exhausted=True)
+            self._answer_clock_exhausted(cmd.args, search_board, limits, go_received_at,
+                                         queued_ms=queued_ms)
+            return
+        if limits.clock_exhausted:
+            self._answer_clock_exhausted(cmd.args, search_board, limits, go_received_at)
+            return
         self._stop_event = threading.Event()
         self._cancel_event = threading.Event()
         self._ponderhit_at = None
@@ -686,40 +1540,417 @@ class Engine:
                 real_board.push(self._popped_ponder_move)
             # Bare FEN/startpos already names the real board; it still needs
             # a clocked handoff on ponderhit without any root advancement.
-            self._pending_real_limits = limits_from_go(
-                replace(cmd.args, ponder=False),
+            real_args = replace(cmd.args, ponder=False)
+            self._pending_real_limits = _fit_movetime_limits(real_args, limits_from_go(
+                real_args,
                 side_to_move_is_white=(real_board.turn == chess.WHITE),
                 move_overhead_ms=overhead,
                 time_budget_scale=self._options.time_budget_scale,
                 optimum_fraction=self._options.optimum_fraction,
                 moves_horizon=self._options.moves_horizon,
                 pieces=chess.popcount(real_board.occupied),
-            )
+                min_chunk_ms=self._measured_min_chunk_ms(),
+            ))
         else:
             self._pending_real_limits = None
+        self._pending_real_budget_ms = (
+            self._move_budget_ms(replace(cmd.args, ponder=False),
+                                 white_to_move=self._board.turn == chess.WHITE)
+            if cmd.args.ponder else None
+        )
         with self._state_lock:
             self._search_gen += 1
             gen = self._search_gen
+        self._pv_snapshot = None  # only this go's search may publish one
+        self._ponder_seed = None
+        self._live_go = (self._board.copy(), tuple(cmd.args.searchmoves))
+        # Per-go search thread: not wrapped in ``wedge.parking`` (it ends after
+        # every move by design; see ``_run_failed_go_reply``'s note).
         self._search_thread = threading.Thread(
             target=self._run_search,
-            args=(limits, gen, search_board),
+            args=(limits, gen, search_board, go_received_at),
+            kwargs={"cancel_event": self._cancel_event, "ponder_release": self._ponder_release},
             daemon=True,
         )
+        if not cmd.args.ponder and not limits.is_open_ended():
+            # Armed before the thread starts, so the search's disarm can never
+            # precede it. Ponder arms at ponderhit, with the real limits; pure
+            # `go nodes` / `go depth` have no deadline and are not armed.
+            self._arm_watchdog(
+                gen, started_at=go_received_at, deadline_ms=limits.deadline_ms,
+                budget_ms=self._move_budget_ms(
+                    cmd.args, white_to_move=self._board.turn == chess.WHITE,
+                ),
+                board=self._board, searchmoves=tuple(cmd.args.searchmoves),
+                thread=self._search_thread, stops=(self._stop_event, self._cancel_event),
+            )
         self._search_thread.start()
+        # Its task start time, for the OS-thread wait once it has ended
+        # (``_wait_for_search``): a reused tid then costs nothing.
+        note_started(self._search_thread)
+
+    def _refuse_go_for_rejected_position(self, args: GoArgs) -> None:
+        """Answer this `go` with ``bestmove 0000``: the last `position` was
+        rejected, and any move would be for a board the GUI did not send.
+
+        Why not answer for the previous valid position instead: that board is
+        the one BEFORE the GUI's current one (usually the opponent's turn or an
+        earlier move), so its move is illegal in the real game -- or, worse,
+        legal and silently wrong. ``0000`` is UCI's null move: the GUI rejects it
+        at once and the game log shows the `info string` naming the rejection,
+        rather than the engine flagging on time or playing an unrelated move.
+
+        Timing obeys UCI like any search: `go ponder` holds the answer until
+        ``ponderhit`` / ``stop``, `go infinite` until ``stop`` (a reply-only
+        thread, released by the same events as `_run_failed_go_reply`); every
+        other `go` answers at once. One writer, through the usual claim."""
+        self._stop_event = threading.Event()
+        self._cancel_event = threading.Event()
+        self._ponderhit_at = None
+        self._ponderhit_event = threading.Event()
+        self._ponder_release = threading.Event()
+        self._pending_real_limits = None
+        self._popped_ponder_move = None
+        with self._state_lock:
+            self._search_gen += 1
+            gen = self._search_gen
+        self._live_go = None  # nothing to fall back to: no move is legal to send
+        reason = self._position_error
+        _println(
+            f"info string go refused: the last position command was rejected "
+            f"({reason}); send a valid position"
+        )
+        if not (args.ponder or args.infinite):
+            self._print_refusal(gen)
+            return
+        hold = self._ponder_release if args.ponder else self._cancel_event
+        reply = threading.Thread(  # runs no evaluator work: not parked
+            target=self._held_refusal, args=(gen, hold), daemon=True,
+        )
+        self._search_thread = reply
+        self._fallback_reply_thread = reply
+        try:
+            reply.start()
+        except Exception:
+            self._search_thread = None
+            self._fallback_reply_thread = None
+            self._print_refusal(gen)
+
+    def _answer_clock_exhausted(
+        self, args: GoArgs, board: chess.Board, limits: SearchLimits,
+        go_received_at: float, *, queued_ms: float | None = None,
+    ) -> None:
+        """Answer a clocked `go` at once, without a search: the side to move's
+        clock less ``MoveOverheadMs`` and the search slack leaves less than the
+        minimum search time (`SearchLimits.clock_exhausted`). Searching for the
+        old 20 ms floor answered `go wtime 1` at ~21 ms and `go wtime 22` at 22.8 ms.
+        A ``movetime`` too short for the minimum search plus its finishing slack
+        before the watchdog's last moment (`_fit_movetime_limits`, under 48 ms)
+        is answered here too: searched, ``go movetime 5`` and ``10`` answered
+        10-17 ms past their limit, and from 20 to 47 ms the search raced the
+        watchdog (each lost race a counted fallback).
+
+        The move is the best thing already known, cheapest first: the reused
+        tree's most-visited move at this position, the previous tree's choice
+        (`reply_book_bestmove`), the cached root prior, one fresh root eval if
+        what is left of the clock allows it, and only then the first legal move.
+        Not a fault: it neither counts in ``bestmove_fallback_used`` nor extends
+        the unhealthy streak. One writer, through the usual claim."""
+        self._stop_event = threading.Event()
+        self._cancel_event = threading.Event()
+        self._ponderhit_at = None
+        self._ponderhit_event = threading.Event()
+        self._ponder_release = threading.Event()
+        self._pending_real_limits = None
+        self._popped_ponder_move = None
+        with self._state_lock:
+            self._search_gen += 1
+            gen = self._search_gen
+        self._live_go = None
+        white = board.turn == chess.WHITE
+        clock_ms = args.wtime_ms if white else args.btime_ms
+        clock_left_ms = self._move_budget_ms(args, white_to_move=white) or 0
+        # The latest the answer may be written (less the watchdog's own margin),
+        # and no more than a small share of what is left for the moves after it.
+        answer_by_ms = _at_once_answer_by_ms(
+            clock_left_ms, (time.monotonic() - go_received_at) * 1000.0,
+        )
+        searchmoves = tuple(args.searchmoves)
+        # A movetime binds when no side clock (less MoveOverheadMs) is at or
+        # below it: only then may the eval run past the movetime's last moment
+        # -- and never past the side clock's: the floor is capped at what is
+        # LEFT of that clock now (less MoveOverheadMs and the watchdog's own
+        # margin), since the go may already have spent most of it queued.
+        overhead_ms = max(0, int(self._options.move_overhead_ms))
+        movetime_binds = args.movetime_ms is not None and (
+            clock_ms is None or int(clock_ms) - overhead_ms > int(args.movetime_ms)
+        )
+        min_eval_s = _AT_ONCE_MOVETIME_EVAL_S if movetime_binds else 0.0
+        if movetime_binds and clock_ms is not None:
+            clock_left_now_ms = (int(clock_ms) - overhead_ms - _WATCHDOG_LAST_MOMENT_MS
+                                 - (time.monotonic() - go_received_at) * 1000.0)
+            min_eval_s = max(0.0, min(min_eval_s, clock_left_now_ms / 1000.0))
+        move, source = self._clock_exhausted_move(
+            board, searchmoves, answer_by_ms, go_received_at, min_eval_s=min_eval_s,
+        )
+        if not self._claim_answer(gen):
+            return
+        with _answer_owner():
+            # Blame the movetime only when it alone leaves no room to search
+            # (`_fit_movetime_limits`); otherwise the clock (its cap or its
+            # funding rule) is what answered at once.
+            movetime_alone_too_short = args.movetime_ms is not None and (
+                args.movetime_ms - _WATCHDOG_LAST_MOMENT_MS - _MOVETIME_FINISH_SLACK_MS
+                < _MIN_DEADLINE_MS
+            )
+            clock_binds = clock_ms is not None and (
+                args.movetime_ms is None
+                or not movetime_alone_too_short
+                or int(clock_ms) - max(0, int(self._options.move_overhead_ms)) < args.movetime_ms
+            )
+            if queued_ms is not None:
+                _println(
+                    f"info string go waited {int(queued_ms)} ms behind earlier commands: its "
+                    f"{max(0, int(limits.deadline_ms or 0))} ms deadline leaves under the "
+                    f"{_MIN_DEADLINE_MS} ms minimum search; answering at once "
+                    f"source={source} move={move}"
+                )
+            elif not clock_binds:
+                _println(
+                    f"info string movetime too short to search: movetime {args.movetime_ms} "
+                    f"ms leaves a {max(0, int(limits.deadline_ms or 0))} ms deadline, under "
+                    f"the {_MIN_DEADLINE_MS} ms minimum search; answering at once "
+                    f"source={source} move={move}"
+                )
+            else:
+                _println(
+                    f"info string clock too short to search: {clock_ms} ms on the clock, "
+                    f"MoveOverheadMs {self._options.move_overhead_ms}, deadline "
+                    f"{max(0, int(limits.deadline_ms or 0))} ms; answering at once "
+                    f"source={source} move={move}"
+                )
+            # Through the bestmove guard like every other answer: this go
+            # printed no PV, so it adds no line, but it stays the one exit.
+            self._publish_bestmove(gen, move)
+
+    def _clock_exhausted_move(
+        self, board: chess.Board, searchmoves: tuple[str, ...], answer_by_ms: float,
+        go_received_at: float, *, min_eval_s: float = 0.0,
+    ) -> tuple[str, str]:
+        """``(uci, source)`` for `_answer_clock_exhausted` (worker free).
+        ``answer_by_ms``: when, after ``go_received_at``, the answer must be out;
+        ``min_eval_s``: the fresh eval's budget is never less than this
+        (`_AT_ONCE_MOVETIME_EVAL_S` when a movetime binds)."""
+        for source, name in (
+            ("tree", "tree_root_bestmove"),
+            ("prev_tree", "reply_book_bestmove"),
+            ("root_policy", "root_policy_bestmove"),
+        ):
+            reader = getattr(self._worker, name, None)
+            if not callable(reader):
+                continue
+            try:
+                candidate = reader(board, searchmoves=searchmoves)
+            except Exception:
+                candidate = None
+            if isinstance(candidate, str) and _is_playable_fallback(board, candidate, searchmoves):
+                return candidate, source
+        budget_s = max(
+            min_eval_s, answer_by_ms / 1000.0 - (time.monotonic() - go_received_at),
+        )
+        if budget_s >= _CLOCK_EXHAUSTED_MIN_EVAL_S:
+            fresh = self._bounded_fresh_eval(board, searchmoves, budget_s)
+            if isinstance(fresh, str) and _is_playable_fallback(board, fresh, searchmoves):
+                return fresh, "fresh_root_eval"
+        return _legal_fallback_move(board, searchmoves), "first_legal"
+
+    def _held_refusal(self, gen: int, hold: threading.Event) -> None:
+        hold.wait()
+        self._print_refusal(gen)
+
+    def _print_refusal(self, gen: int) -> None:
+        with self._state_lock:
+            if gen != self._search_gen or self._quit_requested:
+                return
+        if not self._claim_answer(gen):
+            return
+        with _answer_owner():
+            _println(format_bestmove("0000"))
+
+    def _report_go_args(self, cmd: CmdGo) -> None:
+        """Name every part of this `go` that will not be honoured as sent."""
+        args = cmd.args
+        if args.errors:
+            _println(
+                "info string go: ignored unusable value(s) "
+                + ", ".join(repr(e) for e in args.errors)
+                + (" (mate needs N >= 1)" if any(e.startswith("mate ") for e in args.errors) else "")
+            )
+        if args.truncated:
+            _println(
+                "info string go: non-integer value(s) rounded toward zero: "
+                + ", ".join(args.truncated)
+            )
+        if args.searchmoves:
+            illegal = []
+            for uci in args.searchmoves:
+                try:
+                    ok = chess.Move.from_uci(uci) in self._board.legal_moves
+                except ValueError:
+                    ok = False
+                if not ok:
+                    illegal.append(uci)
+            if illegal:
+                kept = len(args.searchmoves) - len(illegal)
+                _println(
+                    f"info string go: searchmoves {' '.join(illegal)} not legal here, "
+                    f"ignored ({kept} of {len(args.searchmoves)} kept"
+                    + ("; nothing left to search, answering bestmove 0000)" if kept == 0 else ")")
+                )
+        if args.ponder or args.infinite:
+            if args.mate is not None and args.infinite:
+                _println(
+                    f"info string go: mate {args.mate} with infinite: the mate stop is "
+                    "not applied; searching until stop"
+                )
+            elif args.mate is not None:
+                _println(
+                    f"info string go: mate {args.mate} with ponder: pondering until "
+                    f"ponderhit / stop; after ponderhit the search stops once a mate in "
+                    f"<= {args.mate} is proven"
+                )
+            return
+        try:
+            limits = limits_from_go(
+                args, side_to_move_is_white=self._board.turn == chess.WHITE,
+                move_overhead_ms=self._options.move_overhead_ms,
+            )
+        except Exception:
+            return
+        if limits.implicit_cap:
+            what = (
+                f"mate {args.mate} with no other bound" if args.mate is not None
+                else "every time/node bound was unparseable"
+            )
+            _println(
+                f"info string go: {what} -- searching at most "
+                f"{GO_IMPLICIT_CAP_MS} ms"
+                + (", stopping as soon as a mate in <= "
+                   f"{args.mate} is proven" if limits.mate_moves is not None else "")
+            )
+
+    def _measured_min_chunk_ms(self) -> float | None:
+        """The worker's predicted wall time of its smallest chunk, or None (not
+        yet measured, or a worker double without one)."""
+        get = getattr(self._worker, "measured_min_chunk_ms", None)
+        try:
+            ms = get() if callable(get) else None
+        except Exception:
+            return None
+        return float(ms) if isinstance(ms, (int, float)) and ms > 0 else None
+
+    def _move_budget_ms(self, args: GoArgs, *, white_to_move: bool) -> int | None:
+        """The latest moment (ms after the clock started) this move's answer may
+        be written: ``movetime``; else the side to move's remaining clock less
+        ``MoveOverheadMs`` (the GUI's pipe and bookkeeping latency, which the
+        clock is charged for too: a last-moment answer timed to the raw clock
+        landed 0.2 ms and once 31 ms past it); else None (no clock: no
+        last-moment threshold). With both, the earlier of the two: a ``movetime``
+        longer than the clock must not let the watchdog answer after the flag.
+        The watchdog answers its own margin before it."""
+        remaining = args.wtime_ms if white_to_move else args.btime_ms
+        clock = (
+            None if remaining is None
+            else max(0, int(remaining) - max(0, int(self._options.move_overhead_ms)))
+        )
+        if args.movetime_ms is not None:
+            return int(args.movetime_ms) if clock is None else min(int(args.movetime_ms), clock)
+        return clock
+
+    def _go_wait_budget_s(self, cmd: CmdGo, age_s: float = 0.0) -> float:
+        """How long `go` waits for a live search: a share of what is left of its
+        deadline after ``age_s`` (the time since the `go` arrived), never less
+        than `_GO_WAIT_STOP_FLOOR_S` (capped at the share a fresh `go` would
+        wait); 0 (park at once) when no more than that is left. No clock:
+        `_GO_WAIT_NO_CLOCK_S`."""
+        try:
+            limits = limits_from_go(
+                cmd.args, side_to_move_is_white=self._board.turn == chess.WHITE,
+                move_overhead_ms=self._options.move_overhead_ms,
+            )
+        except Exception:
+            return _GO_WAIT_NO_CLOCK_S
+        limits = _fit_movetime_limits(cmd.args, limits)
+        if cmd.args.ponder or limits.deadline_ms is None:
+            return _GO_WAIT_NO_CLOCK_S
+        if limits.implicit_cap:
+            # `GO_IMPLICIT_CAP_MS` (a bare `go mate N`) is a safety cap, not a
+            # GUI clock: the go's age does not eat into it.
+            age_s = 0.0
+        deadline_s = max(0.0, limits.deadline_ms / 1000.0)
+        left_s = max(0.0, deadline_s - max(0.0, age_s))
+        # The stop floor, itself no more than the share a fresh `go` of this
+        # deadline would wait: with no age the budget is exactly the old one.
+        stop_floor_s = min(_GO_WAIT_STOP_FLOOR_S, _GO_WAIT_MAX_SHARE * deadline_s)
+        if age_s > 0.0 and left_s - stop_floor_s < _MIN_DEADLINE_MS / 1000.0:
+            # Even a join of the stop floor would leave less than the minimum
+            # search: park the live search now (silenced, never answered for
+            # this `go`) and answer from the busy-worker fallback at once.
+            return 0.0
+        if left_s <= stop_floor_s:
+            return 0.0
+        floor_s = min(_GO_WAIT_MIN_S, _GO_WAIT_MAX_SHARE * left_s)
+        budget = min(_JOIN_TIMEOUT_S, max(floor_s, _GO_WAIT_FRACTION * left_s))
+        # With an age, the branch above leaves left_s - 20 ms >= the stop
+        # floor, and the share is at most a quarter of left_s (<= left_s - 20 ms
+        # from 26.7 ms up): the join always ends with a minimum search left.
+        return max(stop_floor_s, budget)
+
+    def _failed_go_fresh_eval_budget_s(self, cmd: CmdGo) -> float | None:
+        """A tenth of what is left of this `go`'s clock since receipt (None: no clock).
+
+        The reply for a `go` whose handler raised runs after the bounded wait;
+        its fresh eval must fit in what remains, not take a fixed 150 ms."""
+        received = self._go_received_at
+        if received is None or cmd.args.ponder:
+            return None
+        try:
+            limits = limits_from_go(
+                cmd.args, side_to_move_is_white=self._board.turn == chess.WHITE,
+                move_overhead_ms=self._options.move_overhead_ms,
+            )
+        except Exception:
+            return None
+        if limits.deadline_ms is None:
+            return None
+        remaining_s = limits.deadline_ms / 1000.0 - (time.monotonic() - received)
+        return max(0.0, remaining_s) * 0.1
 
     def _handle_stop(self) -> None:
         try:
-            self._wait_for_search()
+            # The GUI is waiting for this bestmove: a search that has not stopped
+            # within a second is parked and answered from the fallback.
+            self._wait_for_search(
+                timeout_s=min(_JOIN_TIMEOUT_S, _GO_WAIT_NO_CLOCK_S), answer_parked=True,
+            )
         except SearchNotQuiescent as exc:
             # Stop remains requested. Keep the owner available for a later join.
-            _println(f"info string {exc}")
+            # Under `quit` the line is bounded: the search that did not stop may
+            # be a writer blocked on a stdout the GUI no longer drains.
+            (_println_bounded if self._quit_requested else _println)(f"info string {exc}")
 
-    def _handle_ponderhit(self) -> None:
+    def _handle_ponderhit(self, cmd: CmdPonderHit | None = None) -> None:
         """Opponent played our predicted move. Convert open-ended ponder
         search into a time-bounded real search, keeping the MCTS tree.
         """
-        if (self._search_thread is None or not self._search_thread.is_alive()
-                or self._pending_real_limits is None):
+        if self._search_thread is None or not self._search_thread.is_alive():
+            return
+        if self._search_thread is self._fallback_reply_thread:
+            # A failed `go ponder` is answered by a reply-only thread; ponderhit
+            # releases it exactly as `stop` would.
+            self._ponder_release.set()
+            return
+        if self._pending_real_limits is None:
             return
   # Signal the search loop: next iteration, swap ponder-deadline
   # for real-deadline.
@@ -727,8 +1958,22 @@ class Engine:
             if self._ponderhit_at is not None:
                 return
             ponder_stop = self._stop_event
-            self._ponderhit_at = time.monotonic()
+            # The real phase's clock started when the ponderhit arrived on
+            # stdin, not when this handler got the GIL.
+            self._ponderhit_at = _receipt_time(None if cmd is None else cmd.received_at)
             self._ponderhit_event.set()
+            gen = self._search_gen
+        real = self._pending_real_limits
+        if not real.is_open_ended():
+            # The real phase's clock starts at ponderhit; its stop event is the
+            # go's cancel event (see `_run_search`).
+            live = self._live_go
+            self._arm_watchdog(
+                gen, started_at=self._ponderhit_at, deadline_ms=real.deadline_ms,
+                budget_ms=self._pending_real_budget_ms,
+                board=self._board, searchmoves=live[1] if live is not None else (),
+                thread=self._search_thread, stops=(self._cancel_event,),
+            )
         ponder_stop.set()
         self._ponder_release.set()
 
@@ -737,23 +1982,44 @@ class Engine:
   # options must not mutate while a search thread is still reading them.
   # In particular SyzygyPath swaps the shared tablebase cache, which the
   # search thread probes through on every leaf batch.
-        self._wait_for_search()
         name = cmd.name.lower()
+        try:
+            self._wait_for_search()
+        except SearchNotQuiescent:
+  # A stuck search (orphan) still holds the worker. Reporting-only options write
+  # one plain field the next info emission reads (no evaluator, tree or pool),
+  # and the orphan's own output is silenced, so they apply now. Everything else
+  # -- Hash resizes the growth step of the C tree the orphan is still searching
+  # -- stays rejected (the previous value stays in force).
+            if name not in self._REPORTING_ONLY_OPTIONS:
+                raise
+            _println(
+                f"info string setoption {cmd.name}: applied while a stuck search still "
+                "holds the worker (reporting option only)"
+            )
+  # A building option mid-game is applied here, synchronously, inside the
+  # setoption transaction of `dispatch` (rolled back on failure). Nothing is
+  # deferred: no background build exists that it could race.
   # SyzygyPath is special: empty value is meaningful (sentinel for unset),
   # all others bail when value is None.
         if name == "syzygypath":
             self._set_syzygy_path(cmd.value)
             return
-        if cmd.value is None:
-            return
         handler = self._SETOPTION_HANDLERS.get(name)
+        search_opt = OPTIONS_BY_NAME.get(name)
+        if handler is None and search_opt is None:
+  # UCI says to ignore an unknown option; ignoring it SILENTLY is how a typo in
+  # a tournament config (`Syzygy50MoveRul`) goes unnoticed for a whole event.
+            _println(f"info string setoption {cmd.name!r}: unknown option, ignored")
+            return
+        if cmd.value is None:
+            _println(f"info string setoption {cmd.name}: no value given, ignored")
+            return
         if handler is not None:
             handler(self, cmd.value)
             return
-        search_opt = OPTIONS_BY_NAME.get(name)
-        if search_opt is not None:
-            self._set_search_option(search_opt, cmd.value)
-  # All other options silently accepted — we don't expose any yet.
+        assert search_opt is not None
+        self._set_search_option(search_opt, cmd.value)
 
   # ─── search-parameter options ─────────────────────────────────────────────
 
@@ -768,6 +2034,13 @@ class Engine:
         """
         parsed = self._parse_search_value(opt, raw)
         if parsed is None:
+            return
+        if (opt.field in self._REBUILDING_SEARCH_FIELDS
+                and parsed == self._options.search_value(opt.field)):
+            self._unchanged(opt.name, parsed)
+            return
+        if (opt.field in self._REBUILDING_SEARCH_FIELDS
+                and self._rebuild_refused_after_fault(opt.name)):
             return
         self._options.set_search_value(opt.field, parsed)
         self._apply_search_option(opt, parsed)
@@ -822,8 +2095,8 @@ class Engine:
             )
         except ValueError:
             _println(
-                f"info string {opt.name}: {text!r} is not a "
-                f"{'integer' if opt.kind == 'spin' else 'number'}; "
+                f"info string {opt.name}: {text!r} is not "
+                f"{'an integer' if opt.kind == 'spin' else 'a number'}; "
                 f"keeping {self._options.search_value(opt.field)}"
             )
             return None
@@ -847,6 +2120,11 @@ class Engine:
             )
             return None
         return value
+
+    # Search options whose apply reinstalls a pool / PUCT helper
+    # (``_apply_search_option``): an unchanged value must not rebuild.
+    _REBUILDING_SEARCH_FIELDS: ClassVar[frozenset[str]] = frozenset(
+        {"vloss_weight", "c_puct", "cpuct_factor", "cpuct_base", "fpu_reduction"})
 
     def _apply_search_option(
         self, opt: SearchOption, value: float | int | bool,
@@ -894,8 +2172,14 @@ class Engine:
         values = self._worker.realized_search_values()
         _println(
             f"info string searchconfig path={path} "
-            f"({PATH_DESCRIPTIONS.get(path, path)})"
+            f"({PATH_DESCRIPTIONS.get(path, path)}) {self._searchconfig_devices(path)}"
         )
+        failed = getattr(self._worker, "failed_pool_devices", None)
+        failed_devices = failed() if callable(failed) else ()
+        if isinstance(failed_devices, tuple) and failed_devices:
+            _println(
+                f"info string searchconfig {self._pool_degraded_summary() or 'multi-GPU degraded'}"
+            )
         for name, value, status, why in realized_rows(path, values):
             suffix = f" — {why}" if why else ""
             _println(f"info string searchconfig {name} = {value} [{status}]{suffix}")
@@ -911,38 +2195,89 @@ class Engine:
             f"{branch} branch-pinned, {inert} inert on path={path}"
         )
 
+    def _searchconfig_devices(self, path: str) -> str:
+        """``devices=N`` for the searchconfig path line: the devices the search
+        evaluates on, read off the engine rather than implied by the path name.
+        Several devices on a non-pool path are the routing dispatcher, which
+        runs them one call at a time; say so."""
+        n = max(1, len(self._search_devices or ()))
+        if n > 1 and path not in ("pucv_pool", "rpg"):
+            return f"devices={n} (routing dispatcher: one device call at a time)"
+        return f"devices={n}"
+
   # ─── setoption handlers ────────────────────────────────────────────────────
   # Each takes the raw value string and is responsible for parsing + clamping.
-  # Non-int values silently keep the prior value (mirrors original behavior).
+  # Non-int values keep the prior value, and say so.
     @staticmethod
-    def _parse_clamped_int(value: str, lo: int) -> int | None:
+    def _parse_clamped_int(value: str, name: str) -> int | None:
+        """Parse hand-written spin option ``name`` and clamp it to ``_SPIN_BOUNDS``.
+
+        CLAMP, not reject, at both ends: clamping is what this engine always did
+        at the low end (``Hash 256`` -> 1024 is pinned by a test), and a GUI that
+        sends ``Threads 128`` or ``MaxBatch 50000000`` means "as much as you
+        allow", which the advertised maximum answers. Every clamp is announced on
+        an ``info string`` -- a silently moved value is this repo's signature
+        defect. Registry search options keep their own reject-with-reason rule
+        (``_parse_search_value``).
+        """
         try:
-            return max(lo, int(value))
+            requested = int(value.strip())
         except ValueError:
+            _println(f"info string {name}: {value.strip()!r} is not an integer; ignored")
             return None
+        lo, hi = _SPIN_BOUNDS[name]
+        n = min(hi, max(lo, requested))
+        if requested < lo:
+            _println(
+                f"info string {name} {requested} is below the advertised minimum "
+                f"{lo}; using {n}"
+            )
+        elif requested > hi:
+            _println(
+                f"info string {name} {requested} is above the advertised maximum "
+                f"{hi}; using {n}"
+            )
+        return n
+
+    @staticmethod
+    def _parse_check(value: str, name: str, current: bool) -> bool | None:
+        """``true`` / ``false`` (any case) for a check option, else None with an
+        `info string`: anything else used to read as false, silently."""
+        text = value.strip().lower()
+        if text in ("true", "false"):
+            return text == "true"
+        _println(
+            f"info string {name}: expected true/false, got {value.strip()!r}; "
+            f"keeping {'true' if current else 'false'}"
+        )
+        return None
+
+    def _path_note(self, applies_on: tuple[str, ...], when: str) -> str:
+        """`` -- NO EFFECT ...`` when the live search path is not one of
+        ``applies_on``; empty when the value reaches the live search."""
+        path = self._worker.realized_search_path()
+        if path in applies_on:
+            return ""
+        return f" — NO EFFECT on the live search (path={path}); used {when}"
 
     def _set_hash(self, value: str) -> None:
-        try:
-            requested = int(value)
-        except ValueError:
-            return
   # The handshake advertises `min 1024` but enforcement used to floor at 1, so a
   # GUI's conventional `Hash 256` was accepted and then quietly crippled the
   # engine: `advance_root` refuses cross-move reuse once the tree passes
   # `max_tree_bytes // 2`, and the initial reserve alone is ~8.6 MB — so any
   # Hash below ~17 MB kills reuse from move one and throttles every chunk.
   # Advertisement and enforcement now agree, and a clamp is announced.
-        n = max(_MIN_HASH_MB, requested)
-        if n != requested:
-            _println(
-                f"info string Hash {requested} is below the advertised minimum "
-                f"{_MIN_HASH_MB}; using {n}"
-            )
+        n = self._parse_clamped_int(value, "Hash")
+        if n is None:
+            return
         self._options.hash_mb = n
         self._worker.set_max_tree_mb(n)
 
     def _set_ponder(self, value: str) -> None:
-        self._options.ponder = value.strip().lower() == "true"
+        enabled = self._parse_check(value, "Ponder", self._options.ponder)
+        if enabled is None:
+            return
+        self._options.ponder = enabled
 
     def _multi_gpu_path_active(self) -> bool:
         """True when a multi-GPU pool (RPG or PUCV) owns search dispatch."""
@@ -952,13 +2287,72 @@ class Engine:
         )
 
     def _set_threads(self, value: str) -> None:
-        n = self._parse_clamped_int(value, lo=1)
+        """`Threads`: accepted (GUIs send it) and reported as having no effect.
+
+        DeepFin is a GPU engine; CPU threads are not its scaling axis, and the
+        search algorithm must not follow a GUI's generic concurrency setting.
+        Stored so the handshake echoes it back, and said out loud -- an accepted
+        and silently ignored value is this repo's signature defect.
+        """
+        n = self._parse_clamped_int(value, "Threads")
         if n is None:
             return
-        old_threads = self._options.threads
         self._options.threads = n
-        self._worker.set_num_threads(n)
+        _println(
+            f"info string Threads set to {n} — NO EFFECT on the search: the "
+            f"search path is path={self._worker.realized_search_path()} "
+            f"(SearchWalkers={self._options.search_walkers}); walker count is set "
+            "only by SearchWalkers / --walkers"
+        )
+
+    @staticmethod
+    def _unchanged(name: str, value: object) -> None:
+        """A rebuilding option set to the value already in force: nothing is
+        rebuilt. GUIs resend every option at each engine start or game, and a
+        rebuild after a device fault leaves the old workers parked (``wedge``)
+        -- so a resend must never be a rebuild. Said out loud, not dropped."""
+        _println(f"info string {name} already {value}; nothing rebuilt")
+
+    @staticmethod
+    def _rebuild_refused_after_fault(name: str) -> bool:
+        """True (and announced) when a rebuilding option change must be
+        refused: a device fault this session has already left
+        ``_PARKED_REBUILD_CAP`` worker threads parked. The current value
+        stays in force."""
+        fault = wedge.device_fault()
+        if fault is None:
+            return False
+        parked = len(wedge.parked_threads())
+        if parked < _PARKED_REBUILD_CAP:
+            return False
+        _println(
+            f"info string WARNING {name} not changed: {parked} worker threads are "
+            f"parked after a device fault this session ({fault}), the limit is "
+            f"{_PARKED_REBUILD_CAP} (each rebuild parks more and keeps their evaluators); "
+            "restart the engine to change it"
+        )
+        return True
+
+    def _set_search_walkers(self, value: str) -> None:
+        """`SearchWalkers` (operator-only): 1 = classic Gumbel, >1 = PUCT walker pool.
+
+        This is the ONLY setoption that selects between those two paths. It used
+        to be `Threads`, which every GUI sends from its own concurrency setting,
+        so a routine `Threads 8` silently moved a tournament engine off the
+        validated Gumbel search onto a pool where most tuned knobs are inert.
+        """
+        n = self._parse_clamped_int(value, "SearchWalkers")
+        if n is None:
+            return
+        old_walkers = self._options.search_walkers
+        if n == old_walkers:
+            self._unchanged("SearchWalkers", n)
+            return
+        if self._rebuild_refused_after_fault("SearchWalkers"):
+            return
         if self._multi_gpu_path_active():
+            self._options.search_walkers = n
+            self._worker.set_num_threads(n)
             # Worker stores n_walkers for leave-multi-GPU restore; live
             # dispatch still uses the RPG / multi-GPU PUCV pool.
             mode = (
@@ -967,54 +2361,87 @@ class Engine:
                 else "UseMultiGpuPUCV"
             )
             _println(
-                f"info string Threads set to {n} "
+                f"info string SearchWalkers set to {n} "
                 f"(deferred — {mode} is active)",
             )
             return
-        self._warmup_dirty = True
         # Crossing 1 <-> >1 changes which dispatcher tier the factory builds
         # (compiled: CUDAOwner at 1 walker vs BatchCoalescing at >1). The
         # walker-pool rebuild alone leaves the old wrapper in place — walkers
         # would then serialize through the owner queue (1->N) or lose the
         # pinned in-place path (N->1). Same-tier changes skip the rebuild.
+        # The rebuild runs BEFORE any option or worker state moves, so a
+        # failed one leaves the engine exactly as it was.
+        new_eval = None
         if (
-            (n == 1) != (old_threads == 1)
+            (n == 1) != (old_walkers == 1)
             and self._rebuild_evaluator is not None
         ):
             _println(
-                f"info string Threads {old_threads}->{n} crosses dispatcher "
+                f"info string SearchWalkers {old_walkers}->{n} crosses dispatcher "
                 "tier; rebuilding evaluator…"
             )
-            new_eval = self._rebuild_evaluator(
-                self._options.max_batch, self._options.eval_cache_entries,
-                n_walkers=n,
+            new_eval = self._rebuild_or_keep(
+                f"SearchWalkers {n}", self._options.max_batch,
+                self._options.eval_cache_entries, n_walkers=n,
             )
-            self._worker.set_evaluator(new_eval)
+            if new_eval is None:
+                return
+        # Both worker steps build before they swap, so a raise leaves the old
+        # pool / evaluator live; undo the first if the second fails.
+        try:
+            self._worker.set_num_threads(n)
+        except Exception:
+            _close_quietly(new_eval)
+            raise
+        if new_eval is not None:
+            try:
+                self._worker.set_evaluator(new_eval)
+            except Exception:
+                self._worker.set_num_threads(old_walkers)
+                raise
+        self._options.search_walkers = n
+        self._warmup_dirty = True
+        if new_eval is not None:
             self._reinstall_configured_search_path()
         _println(
-            f"info string Threads set to {n} "
+            f"info string SearchWalkers set to {n} "
             f"({'walker pool' if n > 1 else 'classic Gumbel path'})"
         )
         # The walker pool selects on raw Q and never reads c_scale/c_visit (Gumbel
-        # sigma(q) only), so switching to Threads>1 silently drops the tuned
-        # c_scale value. Surface it; Threads=1 restores the c_scale-tuned path.
+        # sigma(q) only), so switching to SearchWalkers>1 silently drops the tuned
+        # c_scale value. Surface it; SearchWalkers=1 restores the c_scale-tuned path.
         if n > 1:
             _println(
                 "info string note: c_scale/c_visit are inactive on the walker pool; "
-                "Threads=1 uses the c_scale-tuned classic Gumbel path"
+                "SearchWalkers=1 uses the c_scale-tuned classic Gumbel path"
             )
 
     def _set_leaf_gather(self, value: str) -> None:
-        n = self._parse_clamped_int(value, lo=1)
+        n = self._parse_clamped_int(value, "LeafGather")
         if n is None:
+            return
+        if n == self._options.leaf_gather:
+            self._unchanged("LeafGather", n)
+            return
+        if self._rebuild_refused_after_fault("LeafGather"):
             return
         self._options.leaf_gather = n
         self._worker.set_walker_gather(n)
         self._warmup_dirty = True
-        _println(f"info string LeafGather set to {n}")
+        _println(
+            f"info string LeafGather set to {n}"
+            + self._path_note(("walker",), "by the SearchWalkers>1 walker pool")
+        )
 
     def _set_use_vl(self, value: str) -> None:
-        enabled = value.strip().lower() == "true"
+        parsed = self._parse_check(value, "UseVL", self._options.use_vl)
+        if parsed is None:
+            return
+        enabled = parsed
+        if enabled == self._options.use_vl:
+            self._unchanged("UseVL", "on" if enabled else "off")
+            return
         self._options.use_vl = enabled
         self._worker.set_use_pucv(enabled, gather=self._options.vl_gather)
         if self._multi_gpu_path_active():
@@ -1033,24 +2460,49 @@ class Engine:
         _println(
             f"info string UseVL {'on' if enabled else 'off'} "
             f"(gather={self._options.vl_gather}; "
-            f"requires Threads=1 + 2-slot async evaluator)"
+            f"requires SearchWalkers=1 + 2-slot async evaluator)"
         )
 
     def _set_use_multi_gpu_pucv(self, value: str) -> None:
-        enabled = value.strip().lower() == "true"
+        parsed = self._parse_check(value, "UseMultiGpuPUCV", self._options.use_multi_gpu_pucv)
+        if parsed is None:
+            return
+        enabled = parsed
+        pool_live = getattr(self._worker, "_pucv_pool", None) is not None
+        if enabled == self._options.use_multi_gpu_pucv and (
+                not enabled or (self._options.search_parallel != "gumbel" and pool_live)):
+            # "on" is a resend only while the pool is installed: on while
+            # SearchParallel=gumbel switches pools, and leaving gumbel calls
+            # this to reinstall the pool the RPG install tore down.
+            self._unchanged("UseMultiGpuPUCV", "on" if enabled else "off")
+            return
+        if self._rebuild_refused_after_fault("UseMultiGpuPUCV"):
+            return
         if not enabled:
             had_pool = getattr(self._worker, "_pucv_pool", None) is not None
-            self._options.use_multi_gpu_pucv = False
-            self._worker.clear_multi_gpu_pucv()
             # Size the primary for the remaining path: RPG still needs only
             # device 0; the routing/walker path uses all devices.
+            # Build the replacement primary BEFORE tearing the pool down: a
+            # failed build leaves pool, primary and options exactly as they were.
+            new_eval = None
             if (
                 self._rebuild_evaluator is not None
                 and self._rebuild_multi_gpu_pucv_factories is not None
             ):
-                new_eval = self._rebuild_evaluator(
-                    self._options.max_batch, self._options.eval_cache_entries,
-                )
+                previous = self._options.use_multi_gpu_pucv
+                self._options.use_multi_gpu_pucv = False
+                try:
+                    new_eval = self._rebuild_or_keep(
+                        "UseMultiGpuPUCV off", self._options.max_batch,
+                        self._options.eval_cache_entries,
+                    )
+                finally:
+                    self._options.use_multi_gpu_pucv = previous
+                if new_eval is None:
+                    return
+            self._options.use_multi_gpu_pucv = False
+            self._worker.clear_multi_gpu_pucv()
+            if new_eval is not None:
                 self._worker.set_evaluator(new_eval)
             self._warmup_dirty = True
             _println("info string UseMultiGpuPUCV off")
@@ -1063,7 +2515,7 @@ class Engine:
                 # install_multi_gpu_pucv tears down walker / UseVL; restore
                 # them the same way leave-Gumbel does. Without this,
                 # gumbel → UseMultiGpuPUCV on (forces sp=pucv) → off leaves
-                # UseVL/Threads flags set but no live path materialised.
+                # UseVL/SearchWalkers flags set but no live path materialised.
                 self._reinstall_configured_search_path(after_leaving_gumbel=True)
             return
         n_devices = self._install_multi_gpu_pucv_pool(rebuild_primary=True)
@@ -1080,12 +2532,12 @@ class Engine:
             f"info string UseMultiGpuPUCV on "
             f"(devices={n_devices} gather={gather})"
         )
-        # Same inertness as the Threads>1 walker pool (see _set_threads): the
+        # Same inertness as the SearchWalkers>1 walker pool: the
         # pool selects with plain PUCT and never reads c_scale/c_visit, so the
         # tuned Gumbel values silently stop applying while it is installed.
         _println(
             "info string note: c_scale/c_visit are inactive on the multi-GPU "
-            "PUCV pool (plain PUCT); a single device with Threads=1 restores "
+            "PUCV pool (plain PUCT); a single device with SearchWalkers=1 restores "
             "the c_scale-tuned classic Gumbel path"
         )
 
@@ -1109,6 +2561,7 @@ class Engine:
             self._options.use_multi_gpu_pucv = False
             _println("info string UseMultiGpuPUCV unavailable — need at least two devices")
             return None
+        new_eval = None
         if rebuild_primary and self._rebuild_evaluator is not None:
             # The entry factory closes over these shared options. Construction
             # must see the intended topology, including when leaving RPG.
@@ -1123,15 +2576,32 @@ class Engine:
                 )
             finally:
                 self._options.use_multi_gpu_pucv, self._options.search_parallel = previous
-            self._worker.set_evaluator(new_eval)
-        self._worker.install_multi_gpu_pucv(
-            factories, gather=gather, as_factories=True,
-        )
+        # Pool first, primary swap last: if the pool install raises, the old
+        # primary is still installed and the new one is retired here.
+        try:
+            self._worker.install_multi_gpu_pucv(
+                factories, gather=gather, as_factories=True,
+            )
+        except BaseException:
+            _close_quietly(new_eval)
+            raise
+        if new_eval is not None:
+            self._worker.set_evaluator(new_eval, keep_pools=True)
+        warm = getattr(self._worker, "warm_primary_runner", None)
+        if callable(warm):
+            warm()  # the (possibly new) primary's guarded thread, before readyok
         return len(factories)
 
     def _set_pucv_pending_mode(self, value: str) -> None:
         normalized = value.strip().lower().replace("_", "-")
         if normalized not in ("legacy", "virtual-mean"):
+            _println(_combo_refusal("PUCVPendingMode", value, ("legacy", "virtual-mean"),
+                                    self._options.pucv_pending_mode))
+            return
+        if normalized == self._options.pucv_pending_mode:
+            self._unchanged("PUCVPendingMode", normalized)
+            return
+        if self._rebuild_refused_after_fault("PUCVPendingMode"):
             return
         self._options.pucv_pending_mode = normalized
         self._worker.set_pucv_vloss_mode(1 if normalized == "virtual-mean" else 0)
@@ -1152,11 +2622,21 @@ class Engine:
         """Switch the multi-GPU search mode: ``gumbel`` installs the
         root-parallel Gumbel pool (>= 2 device factories required, else the
         option reverts to ``pucv``); ``pucv`` tears it down and restores the
-        UseMultiGpuPUCV / Threads / UseVL routing. Single-device configs never
+        UseMultiGpuPUCV / SearchWalkers / UseVL routing. Single-device configs never
         construct the new module — dispatch falls through to the classic
         paths untouched."""
         normalized = value.strip().lower()
         if normalized not in ("pucv", "gumbel"):
+            _println(_combo_refusal("SearchParallel", value, ("pucv", "gumbel"),
+                                    self._options.search_parallel))
+            return
+        if normalized == self._options.search_parallel and (
+                normalized == "pucv" or getattr(self._worker, "_rpg_pool", None) is not None):
+            # "gumbel" is a resend only while the root-parallel pool is live
+            # (after a retirement it rebuilds the pool, as documented).
+            self._unchanged("SearchParallel", normalized)
+            return
+        if self._rebuild_refused_after_fault("SearchParallel"):
             return
         if normalized == "gumbel":
             if not self._try_install_root_parallel_gumbel(
@@ -1165,19 +2645,32 @@ class Engine:
                 return
             return
         was_gumbel = self._options.search_parallel == "gumbel"
-        self._options.search_parallel = "pucv"
-        self._worker.clear_root_parallel_gumbel()
+        # Build the replacement primary BEFORE clearing the RPG pool, under the
+        # target topology: a failed build leaves the pool and options as they were.
+        new_eval = None
         if (was_gumbel and not self._options.use_multi_gpu_pucv
                 and self._rebuild_evaluator is not None):
-            self._worker.set_evaluator(self._rebuild_evaluator(
-                self._options.max_batch, self._options.eval_cache_entries,
-            ))
+            previous = self._options.search_parallel
+            self._options.search_parallel = "pucv"
+            try:
+                new_eval = self._rebuild_or_keep(
+                    "SearchParallel pucv", self._options.max_batch,
+                    self._options.eval_cache_entries,
+                )
+            finally:
+                self._options.search_parallel = previous
+            if new_eval is None:
+                return
+        self._options.search_parallel = "pucv"
+        self._worker.clear_root_parallel_gumbel()
+        if new_eval is not None:
+            self._worker.set_evaluator(new_eval)
         self._warmup_dirty = True
         _println("info string SearchParallel pucv")
         # Restore whichever non-RPG path is configured. install_root_parallel
         # gumbel closed the walker pool and cleared single-thread PUCV, so
         # leaving only clear_root_parallel_gumbel would fall through to
-        # single-thread classic Gumbel even with Threads>1 / UseVL / PUCV on.
+        # single-thread classic Gumbel even with SearchWalkers>1 / UseVL / PUCV on.
         self._reinstall_configured_search_path(after_leaving_gumbel=True)
 
     def _try_install_root_parallel_gumbel(self, *, rebuild_primary: bool = False) -> bool:
@@ -1204,6 +2697,7 @@ class Engine:
                 "need at least two devices",
             )
             return False
+        new_eval = None
         if rebuild_primary and self._rebuild_evaluator is not None:
             # Preflight factories first, then let the primary factory observe
             # the intended topology, as in the multi-GPU PUCV transition.
@@ -1215,22 +2709,33 @@ class Engine:
                 )
             finally:
                 self._options.search_parallel = previous
-            self._worker.set_evaluator(new_eval)
+        previous_mode = self._options.search_parallel
         self._options.search_parallel = "gumbel"
         # search_parallel is the source of truth while Gumbel is selected:
         # _reinstall_configured_search_path prefers it over use_multi_gpu_pucv
         # so MaxBatch/EvalCache/VLGather rebuilds reinstall RPG, not PUCV.
         # The use_multi_gpu_pucv flag is left intact so switching back to
         # SearchParallel=pucv can restore the multi-GPU PUCV pool.
-        self._worker.install_root_parallel_gumbel(
-            factories, gather=gather, as_factories=True,
-            devices=list(self._search_devices) if self._search_devices else None,
-            info_string_cb=_emit_info_string,
-            open_vpa=int(self._options.rpg_open_vpa),
-            min_vpa=int(self._options.rpg_min_vpa),
-            min_keep=int(self._options.rpg_min_keep),
-            open_budget_frac=float(self._options.rpg_open_budget_frac),
-        )
+        # Pool first, primary swap last (see _install_multi_gpu_pucv_pool).
+        try:
+            self._worker.install_root_parallel_gumbel(
+                factories, gather=gather, as_factories=True,
+                devices=list(self._search_devices) if self._search_devices else None,
+                info_string_cb=_emit_info_string,
+                open_vpa=int(self._options.rpg_open_vpa),
+                min_vpa=int(self._options.rpg_min_vpa),
+                min_keep=int(self._options.rpg_min_keep),
+                open_budget_frac=float(self._options.rpg_open_budget_frac),
+            )
+        except BaseException:
+            self._options.search_parallel = previous_mode
+            _close_quietly(new_eval)
+            raise
+        if new_eval is not None:
+            self._worker.set_evaluator(new_eval, keep_pools=True)
+        warm = getattr(self._worker, "warm_primary_runner", None)
+        if callable(warm):
+            warm()  # the (possibly new) primary's guarded thread, before readyok
         self._warmup_dirty = True
         _println(
             f"info string SearchParallel gumbel on "
@@ -1251,38 +2756,74 @@ class Engine:
         _println(f"info string RPG reinstalled after {reason}")
 
     def _set_rpg_open_vpa(self, value: str) -> None:
-        n = self._parse_clamped_int(value, lo=-1)
+        n = self._parse_clamped_int(value, "RPGOpenVPA")
         if n is None:
             return
-        self._options.rpg_open_vpa = min(4096, n)
-        _println(f"info string RPGOpenVPA set to {self._options.rpg_open_vpa}")
+        if n == self._options.rpg_open_vpa:
+            self._unchanged("RPGOpenVPA", n)
+            return
+        if self._rebuild_refused_after_fault("RPGOpenVPA"):
+            return
+        self._options.rpg_open_vpa = n
+        _println(
+            f"info string RPGOpenVPA set to {self._options.rpg_open_vpa}"
+            + self._path_note(("rpg",), "when SearchParallel=gumbel installs the root-parallel pool")
+        )
         self._reinstall_rpg_if_active(reason="RPGOpenVPA")
 
     def _set_rpg_min_vpa(self, value: str) -> None:
-        n = self._parse_clamped_int(value, lo=-1)
+        n = self._parse_clamped_int(value, "RPGMinVPA")
         if n is None:
             return
-        self._options.rpg_min_vpa = min(4096, n)
-        _println(f"info string RPGMinVPA set to {self._options.rpg_min_vpa}")
+        if n == self._options.rpg_min_vpa:
+            self._unchanged("RPGMinVPA", n)
+            return
+        if self._rebuild_refused_after_fault("RPGMinVPA"):
+            return
+        self._options.rpg_min_vpa = n
+        _println(
+            f"info string RPGMinVPA set to {self._options.rpg_min_vpa}"
+            + self._path_note(("rpg",), "when SearchParallel=gumbel installs the root-parallel pool")
+        )
         self._reinstall_rpg_if_active(reason="RPGMinVPA")
 
     def _set_rpg_min_keep(self, value: str) -> None:
-        n = self._parse_clamped_int(value, lo=-1)
+        n = self._parse_clamped_int(value, "RPGMinKeep")
         if n is None:
             return
-        self._options.rpg_min_keep = min(64, n)
-        _println(f"info string RPGMinKeep set to {self._options.rpg_min_keep}")
+        if n == self._options.rpg_min_keep:
+            self._unchanged("RPGMinKeep", n)
+            return
+        if self._rebuild_refused_after_fault("RPGMinKeep"):
+            return
+        self._options.rpg_min_keep = n
+        _println(
+            f"info string RPGMinKeep set to {self._options.rpg_min_keep}"
+            + self._path_note(("rpg",), "when SearchParallel=gumbel installs the root-parallel pool")
+        )
         self._reinstall_rpg_if_active(reason="RPGMinKeep")
 
     def _set_rpg_open_budget_frac(self, value: str) -> None:
         try:
             frac = float(value.strip())
         except ValueError:
-            return
+            frac = math.nan
         if not (0.0 < frac <= 1.0):
+            _println(
+                f"info string RPGOpenBudgetFrac: {value.strip()!r} is not a number in "
+                f"(0, 1]; keeping {self._options.rpg_open_budget_frac}"
+            )
+            return
+        if frac == self._options.rpg_open_budget_frac:
+            self._unchanged("RPGOpenBudgetFrac", frac)
+            return
+        if self._rebuild_refused_after_fault("RPGOpenBudgetFrac"):
             return
         self._options.rpg_open_budget_frac = frac
-        _println(f"info string RPGOpenBudgetFrac set to {frac}")
+        _println(
+            f"info string RPGOpenBudgetFrac set to {frac}"
+            + self._path_note(("rpg",), "when SearchParallel=gumbel installs the root-parallel pool")
+        )
         self._reinstall_rpg_if_active(reason="RPGOpenBudgetFrac")
 
     def _sync_cpuct_to_worker(self) -> None:
@@ -1300,7 +2841,7 @@ class Engine:
         # walker pool and the single-thread PucvChunker used to fall off the
         # end of this chain -- `set_use_pucv(True)` early-returns when pucv is
         # already on, and there was no walker branch at all -- so on the
-        # SHIPPED default (Threads=2 -> walker) four options `searchconfig`
+        # then-shipped default (Threads=2 -> walker) four options `searchconfig`
         # certifies as [LIVE] could not be moved by a `setoption`.
         if self._options.search_parallel == "gumbel":
             self._reinstall_rpg_if_active(reason="CPuct")
@@ -1313,7 +2854,7 @@ class Engine:
         self, *, after_leaving_gumbel: bool = False,
     ) -> None:
         """Reinstall the search path that ``search_parallel`` / multi-GPU /
-        Threads / UseVL currently advertise.
+        SearchWalkers / UseVL currently advertise.
 
         Used after evaluator rebuilds (MaxBatch, EvalCacheEntries) and after
         VLGather reshape so Gumbel mode is not silently dropped when
@@ -1347,8 +2888,13 @@ class Engine:
                 self._worker.set_use_pucv(True, gather=self._options.vl_gather)
 
     def _set_vl_gather(self, value: str) -> None:
-        n = self._parse_clamped_int(value, lo=32)
+        n = self._parse_clamped_int(value, "VLGather")
         if n is None:
+            return
+        if n == self._options.vl_gather:
+            self._unchanged("VLGather", n)
+            return
+        if self._rebuild_refused_after_fault("VLGather"):
             return
         self._options.vl_gather = n
         if self._options.search_parallel == "gumbel":
@@ -1362,21 +2908,30 @@ class Engine:
         # VLGather reshapes the pucv / multi-GPU / RPG per-worker batch, the
         # same way LeafGather reshapes the walker batch — re-warm the path.
         self._warmup_dirty = True
-        _println(f"info string VLGather set to {n}")
+        _println(
+            f"info string VLGather set to {n}"
+            + self._path_note(
+                ("pucv", "pucv_pool", "rpg"),
+                "by UseVL / UseMultiGpuPUCV / SearchParallel=gumbel",
+            )
+        )
 
     def _set_multi_pv(self, value: str) -> None:
-        n = self._parse_clamped_int(value, lo=1)
+        n = self._parse_clamped_int(value, "MultiPV")
         if n is None:
             return
         self._options.multi_pv = n
         self._worker.set_multi_pv(n)
 
     def _set_show_wdl(self, value: str) -> None:
-        self._options.show_wdl = value.strip().lower() == "true"
+        enabled = self._parse_check(value, "UCI_ShowWDL", self._options.show_wdl)
+        if enabled is None:
+            return
+        self._options.show_wdl = enabled
         self._worker.set_show_wdl(self._options.show_wdl)
 
     def _set_move_overhead_ms(self, value: str) -> None:
-        n = self._parse_clamped_int(value, lo=0)
+        n = self._parse_clamped_int(value, "MoveOverheadMs")
         if n is None:
             return
         self._options.move_overhead_ms = n
@@ -1385,18 +2940,36 @@ class Engine:
         try:
             s = float(value.strip())
         except ValueError:
+            s = math.nan
+        if not math.isfinite(s):
+            _println(
+                f"info string ClockBatchMarginSigmas: {value.strip()!r} is not a number; "
+                f"keeping {self._options.clock_batch_margin_sigmas}"
+            )
             return
+        if s < 0.0:
+            _println(f"info string ClockBatchMarginSigmas {s} is below 0; using 0.0")
         s = max(0.0, s)
         self._options.clock_batch_margin_sigmas = s
         self._worker.set_batch_margin_sigmas(s)
 
     def _set_syzygy_50_move_rule(self, value: str) -> None:
-        self._options.syzygy_50_move_rule = value.strip().lower() == "true"
+        enabled = self._parse_check(
+            value, "Syzygy50MoveRule", self._options.syzygy_50_move_rule,
+        )
+        if enabled is None:
+            return
+        self._options.syzygy_50_move_rule = enabled
   # Re-install probe so the new semantics take effect for the
   # next search. Cheap — just wraps the same path with different
-  # cursed/blessed handling.
+  # cursed/blessed handling. The probe carries the rule to BOTH tablebase
+  # paths: the leaf probes and the root DTZ shortcut (`cursed_as_draw`).
         if self._options.syzygy_path:
             self._install_tablebase(self._options.syzygy_path)
+        _println(
+            f"info string Syzygy50MoveRule set to {'true' if enabled else 'false'}"
+            + ("" if self._options.syzygy_path else "; takes effect once SyzygyPath is set")
+        )
 
     def _set_log_file(self, value: str) -> None:
         path = value.strip()
@@ -1404,7 +2977,7 @@ class Engine:
         _attach_log_file(path)
 
     def _set_max_batch(self, value: str) -> None:
-        mb = self._parse_clamped_int(value, lo=64)
+        mb = self._parse_clamped_int(value, "MaxBatch")
         if mb is None:
             return
         if self._rebuild_evaluator is None:
@@ -1412,39 +2985,120 @@ class Engine:
             return
         if mb == self._options.max_batch:
             return
+        if self._rebuild_refused_after_fault("MaxBatch"):
+            return
   # Rebuild is 5-10s (CUDA graph recapture on first forward).
   # User sees the stall only if they poll isready soon after.
         _println(f"info string MaxBatch rebuilding evaluator at {mb}…")
-        new_eval = self._rebuild_evaluator(mb, self._options.eval_cache_entries)
-        self._options.max_batch = mb
-        self._worker.set_evaluator(new_eval)
-        # set_evaluator clears multi-GPU pools; reinstall from search_parallel
-        # (Gumbel) or use_multi_gpu_pucv — not only the PUCV flag.
-        self._reinstall_configured_search_path()
+        new_eval = self._rebuild_or_keep(
+            f"MaxBatch {mb}", mb, self._options.eval_cache_entries,
+        )
+        if new_eval is None:
+            return
+        self._install_rebuilt_primary(new_eval, max_batch=mb)
         # The rebuilt evaluator's raw forward is warmed, but the SEARCH-path
         # cudagraph is captured separately — re-warm it before the clock.
         self._warmup_dirty = True
         _println(f"info string MaxBatch set to {mb}; evaluator rebuilt + warmed")
 
     def _set_eval_cache_entries(self, value: str) -> None:
-        n = self._parse_clamped_int(value, lo=0)
+        n = self._parse_clamped_int(value, "EvalCacheEntries")
         if n is None:
             return
         if n == self._options.eval_cache_entries:
+            return
+        if self._rebuild_refused_after_fault("EvalCacheEntries"):
             return
         if self._rebuild_evaluator is None:
             _println("info string EvalCacheEntries ignored — no evaluator factory wired")
             return
         _println(f"info string EvalCacheEntries rebuilding evaluator at {n}")
-        new_eval = self._rebuild_evaluator(self._options.max_batch, n)
-        self._options.eval_cache_entries = n
+        new_eval = self._rebuild_or_keep(
+            f"EvalCacheEntries {n}", self._options.max_batch, n,
+        )
+        if new_eval is None:
+            return
+        previous = self._options.eval_cache_entries
         self._worker.set_eval_cache_entries(n)
-        self._worker.set_evaluator(new_eval)
-        self._reinstall_configured_search_path()
+        try:
+            self._install_rebuilt_primary(new_eval, eval_cache_entries=n)
+        except BaseException:
+            self._worker.set_eval_cache_entries(previous)
+            raise
         # Same as MaxBatch: evaluator rebuilt cold, so the search-path
         # cudagraph must be re-warmed before the first real ``go``.
         self._warmup_dirty = True
         _println(f"info string EvalCacheEntries set to {n}; evaluator rebuilt + warmed")
+
+    def _install_rebuilt_primary(self, new_eval: BatchEvaluator, **option_updates: int) -> None:
+        """Commit ``option_updates`` and make ``new_eval`` the primary, all or nothing.
+
+        Classic path: ``set_evaluator`` builds the walker / PUCV helpers before
+        it swaps, so a raise leaves the old evaluator live. Multi-GPU path: the
+        pool is rebuilt from the new options FIRST and the primary swapped in
+        last with the pool kept; if the pool rebuild raises, the old primary is
+        still installed and the setoption transaction in `dispatch` reinstalls
+        the previous pool. Options are restored here on any raise.
+        """
+        previous = {k: getattr(self._options, k) for k in option_updates}
+        for key, value in option_updates.items():
+            setattr(self._options, key, value)
+        handed_over = False
+        try:
+            if self._multi_gpu_path_active():
+                self._reinstall_configured_search_path()
+                handed_over = True
+                self._worker.set_evaluator(new_eval, keep_pools=True)
+            else:
+                handed_over = True
+                self._worker.set_evaluator(new_eval)
+        except BaseException:
+            for key, value in previous.items():
+                setattr(self._options, key, value)
+            if not handed_over:
+                _close_quietly(new_eval)
+            raise
+
+    def _rebuild_or_keep(
+        self, what: str, max_batch: int, eval_cache_entries: int,
+        *, n_walkers: int | None = None,
+    ) -> BatchEvaluator | None:
+        """A replacement evaluator, or ``None`` with the current one kept.
+
+        Every caller builds BEFORE it changes an option or calls
+        ``set_evaluator``, so on failure the worker still holds the previous,
+        working evaluator and every setting still describes it. A raise here
+        used to escape the handler: the process died (``MaxBatch`` OOM) or, once
+        dispatch is guarded, the options would claim a batch size nothing was
+        built for. Say so instead and keep playing on the last good setup.
+        """
+        rebuild = self._rebuild_evaluator
+        assert rebuild is not None
+        try:
+            # Off the main thread like every other torch call here (see
+            # `_on_short_lived_thread`): the factory's warm forward would give
+            # the main thread a torch worker-thread team for the process's life.
+            if n_walkers is None:
+                return _on_short_lived_thread(lambda: rebuild(max_batch, eval_cache_entries))
+            return _on_short_lived_thread(
+                lambda: rebuild(max_batch, eval_cache_entries, n_walkers=n_walkers),
+            )
+        except NameError:
+            # A code defect, never a device or memory failure: keeping the last
+            # good setup here would hide it as an ordinary refused rebuild.
+            raise
+        except Exception as exc:
+            _log.error("evaluator rebuild for %s failed (%s)", what, type(exc).__name__,
+                       exc_info=True)
+            reason = _one_line(exc)
+        # Outside the except block, so the traceback (and the half-built
+        # evaluator's buffers it references) is already released.
+        gc.collect()
+        _println(
+            f"info string {what}: evaluator rebuild failed ({reason}); "
+            "keeping the previous evaluator and settings"
+        )
+        return None
 
     def _set_syzygy_path(self, value: str | None) -> None:
         v = (value or "").strip()
@@ -1454,10 +3108,19 @@ class Engine:
         self._options.syzygy_path = v
         self._install_tablebase(v)
 
+    # Options whose handler writes only a reporting field read at the next info
+    # emission; safe to apply while an orphan is still inside the worker. They
+    # still pass through the setoption transaction (snapshot, restore on
+    # failure), which is safe beside a live orphan only because these handlers
+    # cannot raise and never change the search path. A handler that can raise
+    # or rebuild anything must NOT be added here.
+    _REPORTING_ONLY_OPTIONS: ClassVar[frozenset[str]] = frozenset({"multipv", "uci_showwdl"})
+
     _SETOPTION_HANDLERS: ClassVar[dict[str, Callable[[Engine, str], None]]] = {
         "hash": _set_hash,
         "ponder": _set_ponder,
         "threads": _set_threads,
+        "searchwalkers": _set_search_walkers,
         "leafgather": _set_leaf_gather,
         "usevl": _set_use_vl,
         "usemultigpupucv": _set_use_multi_gpu_pucv,
@@ -1478,34 +3141,82 @@ class Engine:
         "evalcacheentries": _set_eval_cache_entries,
     }
 
-    def _install_tablebase(self, path: str) -> None:
-        """Validate ``path`` by opening the tablebase once, then install a
-        path-backed SyzygyProbe on the worker (or clear it if ``path`` is
-        empty). The open handle is cached in ``chess_anti_engine.tablebase``
-        and shared with training-time rescoring.
+    def _clear_tablebases(self) -> None:
+        """Tablebases off everywhere: leaf probe, root shortcut, and the C
+        table set if this engine loaded the current one (another engine in
+        the process may own a later one; ``tb_root.unload`` checks)."""
+        self._worker.set_tb_probe(None)
+        self._worker.set_tb_root(None)
+        generation = self._tb_generation
+        if generation is not None:
+            tb_root.unload(generation, owner=self)
+        self._tb_generation = None
 
-        Calling ``get_tablebase`` unconditionally — including for empty paths
-        — is what closes any previously-cached handle when the user clears
-        or swaps SyzygyPath.
+    def _install_tablebase(self, path: str) -> None:
+        """Load ``path`` into BOTH tablebase consumers, or into neither.
+
+        * Root DTZ shortcut: the C prober (vendored Fathom, ``uci/tb_root.py``),
+          a process-wide table set this (re)initialises. Loaded first: a path
+          it refuses (a component that is not a readable directory, or no table
+          at all) turns tablebases OFF with an ``info string error`` line,
+          rather than playing on with the root shortcut silently missing.
+        * Leaf and root-eval WDL overrides: ``tb_leaf.CLeafProbe``, the same
+          C table set (python-chess's ``SyzygyProbe`` interface; selfplay keeps
+          the python-chess implementation). No python-chess table is opened.
+
+        Re-running it for the same path (``Syzygy50MoveRule``) keeps the open
+        C tables and rebuilds both consumers with the new rule.
         """
-        tb = get_tablebase(path)
+        self._tb_refusal = None
         if not path:
-            self._worker.set_tb_probe(None)
+            self._clear_tablebases()
             _println("info string SyzygyPath cleared; tablebase probing disabled")
             return
-        if tb is None:
-            self._worker.set_tb_probe(None)
-            _println(f"info string SyzygyPath {path!r} did not open any tablebase directories")
+        try:
+            tables = tb_root.load(path, owner=self)
+        except tb_root.RootTablebaseError as exc:
+            self._clear_tablebases()
+            # Printed here AND before every `readyok` while this path stays
+            # configured, so a GUI's first `isready` after `setoption` shows it
+            # twice. Deliberate: some GUIs log only the isready exchange. Never
+            # a third time per isready (tests/test_uci_tb_root_c.py pins 2).
+            # The limit keeps every named stray file (tb_root.validate_loaded).
+            self._tb_refusal = (
+                f"info string error: SyzygyPath {path!r} REFUSED by the C tablebase prober "
+                f"({_one_line(exc, limit=_TB_REFUSAL_LIMIT)}); tablebase probing disabled"
+            )
+            _println(self._tb_refusal)
             return
-        probe = SyzygyProbe(
-            path, cursed_as_draw=self._options.syzygy_50_move_rule,
-        )
+        rule50 = self._options.syzygy_50_move_rule
+        probe = tb_leaf.CLeafProbe(tables, cursed_as_draw=rule50)
         self._worker.set_tb_probe(probe)
+        self._worker.set_tb_root(tb_root.RootTablebase(tables, rule50=rule50), notice=_println)
+        self._tb_generation = tables.generation
         _println(
             f"info string SyzygyPath loaded from {path!r}: "
             f"{probe.n_wdl} WDL + {probe.n_dtz} DTZ tables, "
-            f"up to {probe.max_pieces}-piece positions"
+            f"up to {probe.max_pieces}-piece positions; leaf prober: {probe.prober}"
         )
+        _println(f"info string Syzygy root prober: {tables.describe()}")
+        if tables.n_dtz < tables.n_wdl:
+            _println(
+                f"info string warning: {tables.n_wdl - tables.n_dtz} of {tables.n_wdl} WDL tables "
+                "have no DTZ table in SyzygyPath; the root DTZ shortcut cannot answer those "
+                "materials and they are searched instead (give every directory, e.g. both "
+                "halves of a split 6-man set)"
+            )
+        self._leaf_tb_noted = None
+        self._note_leaf_tb_inactive()
+
+    def _note_leaf_tb_inactive(self) -> None:
+        """Say once per mode that the active search path ignores SyzygyPath at leaves."""
+        mode = self._worker.leaf_tb_inactive_mode()
+        if mode is not None and mode != self._leaf_tb_noted:
+            _println(
+                f"info string note: leaf tablebase probing is inactive on search path {mode}; "
+                "SyzygyPath reaches only the root move shortcut and root eval on this path"
+            )
+        self._leaf_tb_noted = mode
 
   # -- search thread body ---------------------------------------------------
 
@@ -1516,8 +3227,8 @@ class Engine:
                 return
             if not self._warmup_done.is_set():
                 raise SearchNotQuiescent("warmup already owns the worker")
-            if self._search_thread is not None and self._search_thread.is_alive():
-                raise SearchNotQuiescent("active search owns the worker; warmup deferred")
+            if not self._search_free_locked():
+                raise SearchNotQuiescent("a search owns the worker; warmup deferred")
             self._warmup_done.clear()
         try:
             self._warmup_search_owned()
@@ -1537,7 +3248,9 @@ class Engine:
         uses, so the search-path graphs are captured on the dispatcher's
         persistent submitter thread and every later move just replays them.
         One full chunk (the configured ``chunk_sims``) covers the real batch
-        shapes. Best-effort: a real ``go`` surfaces any genuine error.
+        shapes. STRICT on every path: a failure raises. A best-effort warmup
+        used to answer ``readyok`` over a broken search, and every move after
+        that was the unsearched root-policy fallback.
 
         Multi-GPU PUCV caveat: that pool fans a single ``run`` budget across
         every GPU worker through one shared semaphore (each greedily grabs up
@@ -1584,22 +3297,37 @@ class Engine:
                 optimum_ms=None,
                 abort_factor=self._options.abort_factor,
             )
-        except Exception as exc:
-  # Multi-GPU tournament path: a silent warmup failure leaves cold
-  # workers that then crash on the first clocked go. Surface it so
-  # isready fails loud before the GUI starts the clock. Single-GPU
-  # keeps best-effort (a real go still reports the error).
-            if self._multi_gpu_path_active():
-                raise
-            logging.getLogger(__name__).debug(
-                "warmup_search best-effort failure: %r", exc,
-            )
+            self._calibrate_chunk_model()
         finally:
             self._worker.reset_tree()
 
-    def _run_search(self, limits: SearchLimits, gen: int, board: chess.Board) -> None:
+    def _calibrate_chunk_model(self) -> None:
+        """Let the worker time a few small chunks after the warmup (see
+        `SearchWorker.calibrate_chunk_model`); a worker without it is skipped."""
+        calibrate = getattr(self._worker, "calibrate_chunk_model", None)
+        if callable(calibrate):
+            calibrate(abort_factor=self._options.abort_factor)
+
+    def _run_search(
+        self, limits: SearchLimits, gen: int, board: chess.Board,
+        go_received_at: float | None = None,
+        *, cancel_event: threading.Event | None = None,
+        ponder_release: threading.Event | None = None,
+    ) -> None:
+  # THIS go's events, handed over at thread creation. Every later `go` replaces
+  # `self._cancel_event` / `self._ponder_release`; a search parked after `stop`
+  # that returned later and then waited on the NEW, never-set event would stay
+  # an orphan for good -- every later move a busy-worker fallback.
+        cancel = cancel_event if cancel_event is not None else self._cancel_event
+        release = ponder_release if ponder_release is not None else self._ponder_release
+        # The predicted reply this ponder search stopped one ply short of; read
+        # now, before ponderhit's handoff clears it.
+        popped_at_start = self._popped_ponder_move if limits.ponder else None
   # Ponder search: no deadline yet; runs until ponderhit or stop.
-        result = self._run_one_phase(limits, is_ponder=limits.ponder, board=board)
+        result = self._run_one_phase(
+            limits, is_ponder=limits.ponder, board=board, clock_started_at=go_received_at,
+            gen=gen,
+        )
   # The worker can return before the GUI does. A mated root, a tablebase
   # hit, a declined draw, a full hash, or a search exception is not a
   # ponder release: this phase is still the position *before* the predicted
@@ -1607,9 +3335,21 @@ class Engine:
   # until ``stop`` or ``ponderhit``. Those commands set ``_ponder_release``.
   # ``_stop_event`` does not: a pool fault sets it and then raises, and
   # treating that as a release publishes the pre-reply fallback.
-        if limits.ponder and not self._ponder_release.is_set():
-            self._ponder_release.wait()
-        if self._ponderhit_event.is_set() and self._pending_real_limits is not None:
+        if limits.ponder and not release.is_set():
+            release.wait()
+        ponderhit = self._ponderhit_event.is_set() and self._pending_real_limits is not None
+        if self._ponder_fallback_pending and self._counts_for_streak():
+            # Gated like the streak: a parked ponder search must neither print
+            # this warning nor consume the flag the live search owns.
+            self._ponder_fallback_pending = False
+            if not ponderhit:  # stop: the ponder fallback IS the published move
+                self._note_fallback_phase()
+                _println(
+                    "info string WARNING search failed on "
+                    f"{self._consecutive_search_failures} consecutive move(s); this move "
+                    "is UNSEARCHED (fallback)"
+                )
+        if ponderhit and self._pending_real_limits is not None:
   # Ponderhit: opponent played our predicted move. Advance root by
   # one ply (the popped move) so the real phase searches at the
   # actual current position, reusing sims the ponder accumulated
@@ -1629,51 +3369,397 @@ class Engine:
             if popped is not None:
                 real_board.push(popped)
             transition_deadline = Deadline(real_limits.deadline_ms, now=started_at)
+            # No time left to search after the hit (an exhausted clock, or the
+            # ponder chunk in flight outlasted it): the ponder tree's answer at
+            # the hit position, which `_run_one_phase` would otherwise replace
+            # with the cached prior of the PRE-hit board, i.e. first legal.
+            # Read BEFORE `advance_root`: the tree is still rooted at the
+            # ponder board, which `child_bestmove` requires.
+            quick = (
+                self._ponderhit_tree_answer(board, popped, tuple(real_limits.searchmoves))
+                if popped is not None and not self._cancel_event.is_set()
+                and (real_limits.clock_exhausted or transition_deadline.expired())
+                else None
+            )
+            # (`gen` check: a parked search that wakes into the NEXT go's
+            # ponderhit must not overwrite that go's snapshot.)
+            if popped is not None and quick is None and gen == self._search_gen:
+                # Seed the watchdog's answer while the tree is still the
+                # finished ponder tree (nothing runs on it until `advance_root`
+                # below): should the real phase stall past its deadline, the
+                # watchdog answers this searched move instead of an unsearched
+                # one, without ever reading the tree itself.
+                self._seed_ponder_answer(board, popped, real_board, tuple(real_limits.searchmoves))
             if (popped is not None and not self._cancel_event.is_set()
                     and not transition_deadline.expired()):
                 if not self._worker.advance_root(board, [popped]):
-  # Defensive: ponder-at-M root-expanded the popped child, so
-  # this shouldn't fail. Reset rather than search stale tree.
+  # The popped child exists (ponder-at-M root-expanded it), but
+  # `advance_root` refuses one that is unexpanded or carries an
+  # unsupported proof -- e.g. a reply repeating a game position,
+  # a never-expanded twofold DRAW. Reset rather than search it.
                     self._worker.reset_tree()
                 self._applied_moves = (*self._applied_moves, popped)
-            result = self._run_one_phase(
-                real_limits, is_ponder=False, board=real_board, started_at=started_at,
-            )
+            if quick is not None:
+                result = quick
+            else:
+                result = self._run_one_phase(
+                    real_limits, is_ponder=False, board=real_board, started_at=started_at,
+                    gen=gen,
+                )
             limits = real_limits
+        elif limits.ponder and popped_at_start is not None and gen == self._search_gen:
+            # (A superseded search -- parked, or a newer go owns the worker --
+            # must not read the worker's tree; its answer is dropped anyway.)
+            # `stop` during ponder (a ponder miss): the search ran on the board
+            # BEFORE the predicted reply, so its move is the opponent's. UCI
+            # still owes a bestmove for the GUI's position (that board plus the
+            # predicted reply) -- a GUI may check it is legal before discarding it.
+            result = self._ponder_miss_result(
+                result, board, popped_at_start, tuple(limits.searchmoves),
+            )
         # A completed infinite search is still owned by the GUI until stop.
         # Pool failures can set _stop_event without cancelling that ownership.
         # After ponderhit, use the real phase's limits so finite searches emit.
         if not limits.ponder and limits.is_open_ended():
-            self._cancel_event.wait()
+            cancel.wait()
   # Gate the emit: if a newer `go` has started, our result is stale
   # and the new search owns bestmove. Silently drop.
+        if not self._claim_answer(gen):
+            return  # a newer go, quit, `stop`'s parked answer or the watchdog owns it
+        self._watchdog.disarm(gen)
+        with _answer_owner():
+            self._emit_bestmove(result, gen=gen)
+
+  # -- unhealthy engine: streak, boundary rebuild, strict re-check ------------
+  #
+  # A search phase that cannot produce a searched move plays the fallback (never
+  # lose on time) and extends the streak. Nothing is rebuilt mid-game: a rebuild
+  # beside a live search would double VRAM exactly when the fault may have been an
+  # OOM, and its safety rests on GPU behaviour no CPU test can check. After
+  # `_UNHEALTHY_FALLBACK_STREAK` fallbacks in a row the engine is marked unhealthy
+  # (one WARNING); at the next game boundary -- worker free, no clock running --
+  # it rebuilds the evaluator synchronously and reruns the strict startup check,
+  # exiting 1 only if that check fails.
+
+    def _mark_unhealthy(self, reason: str) -> None:
         with self._state_lock:
-            if gen != self._search_gen or self._quit_requested:
-                return
-        self._emit_bestmove(result)
+            first = self._unhealthy is None
+            if first:
+                self._unhealthy = reason
+        if first:
+            _println(
+                f"info string WARNING engine unhealthy: {reason}; every go is still "
+                "answered; at the next game boundary the evaluator is rebuilt and the "
+                "strict startup check rerun, and the engine exits if it fails"
+            )
+
+    def _game_boundary_checks(self) -> bool:
+        """Between games, worker free. Unhealthy: rebuild, then strict re-check.
+
+        Returns False when the re-check failed and the engine is exiting.
+        """
+        if self._unhealthy is None:
+            return True
+        reason = self._unhealthy
+        _println(
+            f"info string engine unhealthy ({reason}): rebuilding the evaluator and "
+            "rerunning the strict startup check before the next game"
+        )
+        named_before = self._paths_named_by(replace(self._options))
+        try:
+            self._rebuild_for_health_check()
+        except Exception as exc:
+            # One outcome, reported once: the strict re-check below still decides.
+            _log.error("health rebuild raised", exc_info=True)
+            _println(f"info string health rebuild raised ({_one_line(exc)}); "
+                     "the strict re-check decides")
+        try:
+            realized = self._worker.realized_search_path()
+        except Exception:
+            realized = None
+        degraded = None
+        if isinstance(realized, str) and realized not in named_before:
+            degraded = (f"realized path={realized} but the options named "
+                        f"{'/'.join(named_before)} before the rebuild")
+        return self._recheck_health(degraded=degraded)
+
+    def _rebuild_for_health_check(self) -> None:
+        """Build a fresh evaluator for the configured path and install it.
+
+        Build-then-swap: a failed build or install keeps the current evaluator,
+        and the strict re-check that follows decides. The path invariant runs
+        afterwards exactly as after a setoption.
+        """
+        if self._rebuild_evaluator is None:
+            _println("info string health rebuild skipped: no evaluator factory wired")
+            return
+        new_eval = self._rebuild_or_keep(
+            "health rebuild", self._options.max_batch, self._options.eval_cache_entries,
+        )
+        if new_eval is None:
+            return
+        # Transactional like a setoption: a failed install (which on a multi-GPU
+        # path may already have torn the pool down) restores the previous
+        # options, worker search state and pool via the same restore.
+        snapshot = (replace(self._options), self._worker_search_state())
+        try:
+            self._install_rebuilt_primary(new_eval)
+        except Exception as exc:
+            _log.error("installing the health-rebuild evaluator failed", exc_info=True)
+            _println(f"info string health rebuild: install failed ({_one_line(exc)})")
+            self._restore_after_failed_setoption(snapshot, what="health rebuild")
+            return
+        self._enforce_path_invariant(after="health rebuild")
+        self._warmup_dirty = True
+        _println("info string health rebuild: evaluator rebuilt")
+
+    def _note_unsearched_reply(self) -> None:
+        # A reply-only or busy-worker fallback is a published unsearched move: it
+        # extends the streak, so a `go` that always fails still goes unhealthy.
+        self._note_fallback_phase()
+
+    def _recheck_health(self, *, degraded: str | None = None) -> bool:
+        """Rerun the strict startup warmup; False = failed, engine is exiting.
+
+        Called only from `_game_boundary_checks` (worker free, between games).
+        """
+        reason = self._unhealthy
+        try:
+            # Every compiled batch shape first, on the evaluator kept or just
+            # installed: the real search below reaches only the shapes its
+            # budget happens to touch, and a broken shape it misses passed this
+            # check while every longer `go` raised (real-GPU run 2026-11-18).
+            # The eval caches are emptied too: a search answered from cached
+            # evals proves nothing about the evaluator.
+            if self._verify_evaluator is not None:
+                self._verify_evaluator(self._worker)
+            self.warmup_search()
+        except Exception as exc:
+            _log.error("health re-check failed", exc_info=True)
+            text = " ".join(f"{type(exc).__name__}: {exc}".split())[:500]
+            _println(f"info string engine health check failed ({reason}): {text}; exiting")
+            print(f"deepfin: engine health check failed: {text}", file=sys.stderr, flush=True)
+            self._exit_code = 1
+            with self._state_lock:
+                self._quit_requested = True
+                self._search_gen += 1
+            return False
+        self._warmup_dirty = False
+        self._unhealthy = None
+        self._consecutive_search_failures = 0
+        if degraded is not None:
+            _println(
+                f"info string WARNING engine health check passed on a DEGRADED path "
+                f"({degraded}); unhealthy state cleared"
+            )
+        else:
+            _println("info string engine health check passed; unhealthy state cleared")
+        return True
+
+    @property
+    def exit_code(self) -> int:
+        """Process exit code the UCI loop should use (1 after a failed health re-check)."""
+        return self._exit_code
+
+    def _claim_answer(self, gen: int) -> bool:
+        """Become the one writer of generation ``gen``'s bestmove, or False.
+
+        The winner prints its bestmove inside `_answer_owner()`: a thread parked
+        between its claim and its print is silenced, but the answer it owns
+        must still reach the GUI, since nobody else will answer that go."""
+        with self._state_lock:
+            if self._quit_requested or gen != self._search_gen or self._claimed_gen == gen:
+                return False
+            self._claimed_gen = gen
+            return True
+
+    @staticmethod
+    def _watchdog_last_moment_ms() -> float:
+        return _WATCHDOG_LAST_MOMENT_MS
+
+    def _arm_watchdog(
+        self, gen: int, *, started_at: float, deadline_ms: int | None,
+        budget_ms: int | None,
+        board: chess.Board, searchmoves: tuple[str, ...],
+        thread: threading.Thread | None, stops: tuple[threading.Event, ...],
+    ) -> None:
+        """Arm for a clocked phase; an unclocked one (infinite, ponder, nodes,
+        depth: ``deadline_ms is None``) gets no watchdog."""
+        if deadline_ms is None or thread is None:
+            return
+        deadline_at = started_at + float(deadline_ms) / 1000.0
+        last_moment_at = None
+        if budget_ms is not None:
+            last_moment_at = max(
+                deadline_at,
+                started_at + (float(budget_ms) - self._watchdog_last_moment_ms()) / 1000.0,
+            )
+        self._watchdog.arm(_WatchdogEntry(
+            gen=gen, check_at=deadline_at, deadline_at=deadline_at,
+            last_moment_at=last_moment_at, budget_ms=budget_ms,
+            board=board.copy(), searchmoves=searchmoves,
+            thread=thread, stops=stops, started_at=started_at,
+        ))
+
+    def _watchdog_stall_ms(self, chunk_ms: float | None, *, any_chunk: bool) -> float:
+        """How long without a completed chunk counts as a stall."""
+        if chunk_ms is None:
+            chunk_ms = self._prev_chunk_ms if any_chunk else self._prev_first_chunk_ms
+        if chunk_ms is None:
+            return _WATCHDOG_STALL_NO_ESTIMATE_MS
+        return min(_WATCHDOG_STALL_CEIL_MS,
+                   max(_WATCHDOG_STALL_FLOOR_MS, _WATCHDOG_STALL_CHUNKS * chunk_ms))
+
+    def _watchdog_poll(self, entry: _WatchdogEntry) -> float | None:
+        """Runs on the watchdog thread at ``entry.check_at``. Answers the go
+        now (returns None), or returns when to look again."""
+        with self._state_lock:
+            if (self._quit_requested or entry.gen != self._search_gen
+                    or self._claimed_gen == entry.gen):
+                return None  # answered, superseded or quitting: drop the entry
+        now = time.monotonic()
+        if entry.last_moment_at is not None and now >= entry.last_moment_at:
+            self._watchdog_fire(entry, f"no bestmove {self._watchdog_last_moment_ms():.0f} ms "
+                                       f"before the {entry.budget_ms} ms budget")
+            return None
+        last_at, chunk_ms, any_chunk = entry.started_at, None, False
+        beat = self._heartbeat
+        if beat is not None and beat[0] == entry.gen and beat[1] >= entry.started_at:
+            last_at, chunk_ms, any_chunk = beat[1], beat[2], True
+        stall_s = self._watchdog_stall_ms(chunk_ms, any_chunk=any_chunk) / 1000.0
+        if now >= entry.deadline_at and now - last_at >= stall_s:
+            self._watchdog_fire(
+                entry, f"no search progress for {int((now - last_at) * 1000)} ms "
+                       f"(stall limit {int(stall_s * 1000)} ms) past the deadline",
+            )
+            return None
+        next_at = max(entry.deadline_at, last_at + stall_s)
+        if entry.last_moment_at is not None:
+            next_at = min(next_at, entry.last_moment_at)
+        return next_at
+
+    def _watchdog_fire(self, entry: _WatchdogEntry, reason: str = "stalled") -> None:
+        """Answer ``entry``'s go. Never touches the worker's evaluator."""
+        if not self._claim_answer(entry.gen):
+            return  # already answered (the search won, `stop`, a newer go, quit)
+        # The stuck search's later output and streak bookkeeping are dropped;
+        # the next command that needs the worker parks it (`_wait_for_search`).
+        _SILENCED_THREADS.add(entry.thread)
+        for stop in entry.stops:
+            stop.set()
+        snap = self._pv_snapshot
+        if (snap is not None and snap[0] == entry.board.fen()
+                and _is_playable_fallback(entry.board, snap[1], entry.searchmoves)):
+            # The ponderhit's seed (still unreplaced by a real-phase PV) is
+            # the finished ponder tree's searched answer, not a fallback.
+            move, source = snap[1], ("ponder_tree" if snap is self._ponder_seed else "last_pv")
+        else:
+            move, source = self._bestmove_fallback(
+                entry.board, entry.searchmoves, allow_fresh_eval=False,
+            )
+        self._watchdog_fires += 1
+        if source != "ponder_tree":
+            self._bestmove_fallback_used += 1
+            self._note_unsearched_reply()
+        elapsed_ms = int((time.monotonic() - entry.started_at) * 1000)
+        with _answer_owner():
+            self._publish_bestmove(entry.gen, move, prelude=(
+                f"info string WARNING search stalled: {reason}; {elapsed_ms} ms into a "
+                f"clocked move; deadline watchdog answers "
+                f"{'from the ponder tree' if source == 'ponder_tree' else 'unsearched'} "
+                f"source={source} "
+                f"move={move} bestmove_fallback_used={self._bestmove_fallback_used}"
+            ))
+
+    def _counts_for_streak(self) -> bool:
+        """False on a parked search, or one the deadline watchdog answered: its
+        result was discarded, so it says nothing about the moves actually played."""
+        current = threading.current_thread()
+        if current in _SILENCED_THREADS:
+            return False
+        with self._state_lock:
+            return current not in self._orphan_threads
+
+    def _note_searched_phase(self) -> None:
+        if not self._counts_for_streak():
+            return
+        self._consecutive_search_failures = 0
+        self._ponder_fallback_pending = False
+
+    def _note_fallback_phase(self, *, is_ponder: bool = False) -> None:
+        """Count a fallback move.
+
+        Every published fallback extends the streak (an unsearched move is an
+        unsearched move, whatever produced it). A ponder phase's fallback is held
+        as pending until `_run_search` knows whether it is published (stop) or
+        superseded (ponderhit). A parked search's result is not counted.
+        """
+        if not self._counts_for_streak():
+            return
+        if is_ponder:
+            self._ponder_fallback_pending = True
+            return
+        self._consecutive_search_failures += 1
+        if self._consecutive_search_failures >= _UNHEALTHY_FALLBACK_STREAK:
+            self._mark_unhealthy(
+                f"{self._consecutive_search_failures} consecutive moves were fallbacks"
+            )
 
     def _run_one_phase(
         self, limits: SearchLimits, *, is_ponder: bool, board: chess.Board,
         started_at: float | None = None,
+        clock_started_at: float | None = None,
+        gen: int | None = None,
     ) -> SearchResult:
+        """``gen``: the go this phase belongs to (`_run_search` passes its own,
+        as it does its events); it stamps the watchdog heartbeat. Direct callers
+        with no go of their own (warmup, tests) get the current generation."""
         deadline_ms = None if is_ponder else limits.deadline_ms
         max_nodes = None if is_ponder else limits.max_nodes
         max_depth = None if is_ponder else limits.max_depth
         optimum_ms = None if is_ponder else limits.optimum_ms
-        deadline = Deadline(deadline_ms=deadline_ms, now=started_at)
+        deadline = Deadline(
+            deadline_ms=deadline_ms,
+            now=started_at if started_at is not None else clock_started_at,
+        )
         if started_at is not None and (self._stop_event.is_set() or deadline.expired()):
             reason = ("ponder_transition_cancelled" if self._stop_event.is_set()
                       else "ponder_transition_deadline")
-            move, source = self._bestmove_fallback(board, limits.searchmoves)
+            move, source = self._bestmove_fallback(
+                board, limits.searchmoves, budget_s=_fresh_eval_budget_s(deadline),
+            )
             _println(f"info string search incomplete reason={reason} move={move} source={source}")
+            self._note_fallback_phase()
             return SearchResult(
                 bestmove_uci=move, ponder_uci=None, nodes=0, pv=(), score_cp=0,
                 search_incomplete=reason,
             )
-        last_emitted_nodes = [-1]
+        # First move of this phase's last rank-1 `info ... pv` line (None: none).
+        phase_pv_head: list[str | None] = [None]
+        phase_nodes = [-1]  # node count of this phase's last info line
         profile_start = time.perf_counter()
         if self._gil_probe is not None:
             self._gil_probe.reset()
+
+        board_fen = board.fen()
+        beat_gen = self._search_gen if gen is None else gen
+        # [last chunk end, chunks completed, slowest inter-chunk ms, phase start
+        # to first chunk ms]. The first chunk's time includes root eval / tree
+        # setup / compaction, so it is a heartbeat and its own sample, not a
+        # chunk-time sample. Both samples are committed to the next search's
+        # scale only when this phase finishes un-silenced (below).
+        beat: list[float] = [time.monotonic(), 0.0, 0.0, 0.0]
+
+        def _phase_on_chunk(_total_nodes: int) -> None:
+            now = time.monotonic()
+            if beat[1] >= 1.0:
+                beat[2] = max(beat[2], (now - beat[0]) * 1000.0)
+            else:
+                beat[3] = (now - beat[0]) * 1000.0
+            beat[0] = now
+            beat[1] += 1.0
+            # One tuple, one assignment: the watchdog reads it lock-free.
+            self._heartbeat = (beat_gen, now, beat[2] if beat[1] >= 2.0 else None)
 
         def _phase_info_cb(
             *,
@@ -1689,7 +3775,14 @@ class Engine:
             hashfull: int | None = None,
             seldepth: int | None = None,
         ) -> None:
-            last_emitted_nodes[0] = int(nodes)
+            phase_nodes[0] = int(nodes)
+            if pv and multipv in (None, 1):
+                phase_pv_head[0] = pv[0]
+                if threading.current_thread() not in _SILENCED_THREADS:
+                    # Keyed by the board this phase searches: a ponder phase's PV
+                    # starts with the opponent's move and must not answer after
+                    # ponderhit. One tuple, swapped by a single assignment.
+                    self._pv_snapshot = (board_fen, pv[0])
             self._emit_info(
                 nodes=nodes,
                 elapsed_ms=elapsed_ms,
@@ -1702,12 +3795,26 @@ class Engine:
                 string=string,
                 hashfull=hashfull,
                 seldepth=seldepth,
+                gen=beat_gen,
             )
 
+        # Pools poll this event between batches, whereas their caller only
+        # checks Deadline between whole chunks. A slow model can take longer
+        # than the entire clock to finish one chunk. Wake cooperative workers
+        # at the actual deadline, without relying on a bootstrap nodes/s guess.
+        # Capture this phase's event: a later go/ponder phase owns another one.
+        phase_stop = self._stop_event
+        deadline_timer: threading.Timer | None = None
+        remaining_ms = deadline.remaining_ms()
+        if remaining_ms is not None:
+            deadline_timer = threading.Timer(remaining_ms / 1000.0, phase_stop.set)
+            deadline_timer.name = "uci-phase-deadline"
+            deadline_timer.daemon = True
+            deadline_timer.start()
         try:
             result = self._worker.run(
                 board,
-                stop_event=self._stop_event,
+                stop_event=phase_stop,
                 deadline=deadline,
                 max_nodes=max_nodes,
                 max_depth=max_depth,
@@ -1717,8 +3824,29 @@ class Engine:
                 info_cb=_phase_info_cb,
                 include_ponder=self._options.ponder,
                 allow_terminal_shortcuts=not is_ponder and not limits.is_open_ended(),
+                stop_sensitive=is_ponder or limits.infinite,
+                on_chunk=_phase_on_chunk,
+                # `movetime`: stop one measured chunk before the deadline, as
+                # clock games already do, instead of overrunning it by a chunk.
+                fixed_time_margin=not is_ponder and limits.fixed_time,
+                # `go mate N`: stop once a mate in <= N is proven at the root.
+                mate_moves=None if is_ponder else limits.mate_moves,
+                # The search's last info lines lead with the move it returns.
+                final_info=not is_ponder,
             )
-            if not is_ponder and last_emitted_nodes[0] != result.nodes:
+            if threading.current_thread() not in _SILENCED_THREADS:
+                # The next search's stall scale -- never from a search the
+                # watchdog answered: its stall would be learned as a chunk.
+                if beat[1] >= 1.0:
+                    self._prev_first_chunk_ms = _decayed_max(self._prev_first_chunk_ms, beat[3])
+                if beat[1] >= 2.0:
+                    self._prev_chunk_ms = _decayed_max(self._prev_chunk_ms, beat[2])
+            # A searched root already ended on lines led by the played move at
+            # the final node count (`final_info`). This line is for answers that
+            # bypassed the tree (mate in one, declined root, mated / stalemated
+            # root) and, defensively, a worker whose last line is stale.
+            if not is_ponder and (phase_pv_head[0] != result.bestmove_uci
+                                  or phase_nodes[0] != result.nodes):
                 self._emit_info(
                     nodes=result.nodes,
                     elapsed_ms=deadline.elapsed_ms(),
@@ -1726,14 +3854,16 @@ class Engine:
                     pv=result.pv,
                     tbhits=result.tbhits,
                     score_mate=result.score_mate,
-                    multipv=None,
+                    multipv=1 if self._options.multi_pv > 1 and result.pv else None,
                     wdl=None,
+                    gen=beat_gen,
                 )
             self._emit_gil_profile(
                 nodes=result.nodes,
                 elapsed_s=time.perf_counter() - profile_start,
                 is_ponder=is_ponder,
             )
+            self._note_searched_phase()
             return result
         except SolvedRootWitnessUnavailable as exc:
             candidate = exc.fallback_actions.get(0)
@@ -1741,15 +3871,22 @@ class Engine:
             if move is not None and _is_playable_fallback(board, move, limits.searchmoves):
                 source = "unknown_root_child"
             else:
-                move, source = self._bestmove_fallback(board, limits.searchmoves)
+                move, source = self._bestmove_fallback(
+                    board, limits.searchmoves, budget_s=_fresh_eval_budget_s(deadline),
+                )
             self._bestmove_fallback_used += 1
+            self._witness_unavailable_roots += 1
             reason = "solved_root_without_move_witness"
             _println(
                 f"info string search incomplete reason={reason} root_status={exc.outcomes.get(0)} "
                 f"child_checks={exc.child_checks.get(0, 0)} move={move} "
                 f"outcome_preserved=UNVERIFIED source={source} "
-                f"bestmove_fallback_used={self._bestmove_fallback_used}"
+                f"bestmove_fallback_used={self._bestmove_fallback_used} "
+                f"witness_unavailable_roots={self._witness_unavailable_roots}"
             )
+  # A property of the POSITION (the root is proved solved, the proof names no
+  # move), not of the engine: an evaluator or search fault raises a different
+  # exception. It neither extends nor resets the unhealthy streak.
             return SearchResult(
                 bestmove_uci=move, ponder_uci=None, nodes=0, pv=(), score_cp=0,
                 search_incomplete=reason,
@@ -1761,16 +3898,37 @@ class Engine:
                 is_ponder=is_ponder,
             )
             _println(f"info string search error: {exc!r}")
-            fallback, source = self._bestmove_fallback(board, limits.searchmoves)
+            _log.error("search failed; playing the fallback move", exc_info=True)
+            fallback, source = self._bestmove_fallback(
+                board, limits.searchmoves, budget_s=_fresh_eval_budget_s(deadline),
+            )
             self._bestmove_fallback_used += 1
+            self._note_fallback_phase(is_ponder=is_ponder)
             _println(
                 f"info string bestmove_fallback_used={self._bestmove_fallback_used} "
                 f"source={source} move={fallback} exception={type(exc).__name__} "
                 f"phase={'ponder' if is_ponder else 'main'}"
             )
+            if is_ponder:
+                _println(
+                    "info string WARNING ponder search failed; the reply is UNSEARCHED "
+                    "(fallback) unless the search after ponderhit succeeds"
+                )
+            else:
+                _println(
+                    "info string WARNING search failed on "
+                    f"{self._consecutive_search_failures} consecutive move(s); this move "
+                    "is UNSEARCHED (fallback)"
+                )
             return SearchResult(
                 bestmove_uci=fallback, ponder_uci=None, nodes=0, pv=(), score_cp=0, tbhits=0,
             )
+        finally:
+            # Join even after cancellation: an already-running callback must
+            # finish before another search can reuse an event or the tree.
+            if deadline_timer is not None:
+                deadline_timer.cancel()
+                deadline_timer.join()
 
     def _report_declined_root(self, result: SearchResult) -> None:
         """Announce and count a published bestmove the search REFUSED to produce.
@@ -1809,6 +3967,7 @@ class Engine:
 
     def _bestmove_fallback(
         self, board: chess.Board, searchmoves: tuple[str, ...],
+        *, allow_fresh_eval: bool = True, budget_s: float | None = None,
     ) -> tuple[str, str]:
         """``(uci, source)`` for a bestmove the search could not produce.
 
@@ -1824,6 +3983,16 @@ class Engine:
         that is illegal in the real position is a forfeit, which is strictly
         worse than the random move it replaces.
         """
+        reader = getattr(self._worker, "reply_book_bestmove", None)
+        # The tree's own choice for THIS position (the snapshot's root, enough
+        # visits) beats the raw prior: it is what the search has preferred.
+        try:
+            candidate = (reader(board, searchmoves=searchmoves, root_only=True)
+                         if callable(reader) else None)
+        except Exception:
+            candidate = None
+        if isinstance(candidate, str) and _is_playable_fallback(board, candidate, searchmoves):
+            return candidate, "prev_tree"
         try:
             candidate = self._worker.root_policy_bestmove(board, searchmoves=searchmoves)
         except Exception as exc:
@@ -1831,6 +4000,24 @@ class Engine:
             candidate = None
         if isinstance(candidate, str) and _is_playable_fallback(board, candidate, searchmoves):
             return candidate, "root_policy"
+  # The previous tree's choice: a snapshot taken between chunks, so it is safe to
+  # read while a search still owns the worker. That is the busy-worker case: the
+  # cached prior belongs to the position the stuck search is on, and the GUI's
+  # board is usually that position + our answered move + the reply, which the
+  # snapshot covers when the earlier tree looked at that reply.
+        try:
+            candidate = reader(board, searchmoves=searchmoves) if callable(reader) else None
+        except Exception:
+            candidate = None
+        if isinstance(candidate, str) and _is_playable_fallback(board, candidate, searchmoves):
+            return candidate, "prev_tree"
+  # The cache is empty or belongs to another position (a `go` that failed before
+  # its own root eval). One forward pass on THIS board, no search, beats a
+  # square-order move. Skipped when another thread may still own the evaluator.
+        if allow_fresh_eval:
+            fresh = self._bounded_fresh_eval(board, searchmoves, budget_s)
+            if isinstance(fresh, str) and _is_playable_fallback(board, fresh, searchmoves):
+                return fresh, "fresh_root_eval"
         return _legal_fallback_move(board, searchmoves), "first_legal"
 
     @property
@@ -1870,9 +4057,10 @@ class Engine:
         tbhits: int, score_mate: int | None, multipv: int | None,
         wdl: tuple[int, int, int] | None, string: str | None = None,
         hashfull: int | None = None, seldepth: int | None = None,
+        gen: int | None = None,
     ) -> None:
         nps = int(nodes * 1000 / max(1, elapsed_ms))
-        _println(format_info(InfoFields(
+        line = format_info(InfoFields(
             depth=len(pv),
             seldepth=seldepth,
             multipv=multipv,
@@ -1886,12 +4074,149 @@ class Engine:
             tbhits=tbhits,
             wdl=wdl,
             string=string,
-        )))
+        ))
+        # Print and record under one lock hold, from `_println`'s own answer,
+        # so `_publish_bestmove` never reads a head that was not on stdout.
+        with _PRINT_LOCK:
+            printed = _println(line)
+            if printed and gen is not None and pv and multipv in (None, 1):
+                self._pv_line_head = (gen, pv[0])
 
-    def _emit_bestmove(self, result: SearchResult) -> None:
+    def _publish_bestmove(
+        self, gen: int | None, move: str, ponder: str | None = None,
+        *, pv: tuple[str, ...] = (), prelude: str | None = None,
+    ) -> None:
+        """Print ``bestmove``; first, if go ``gen``'s last printed PV line led
+        with another move, print a line for ``move`` so it is the last PV.
+
+        A searched answer already ended on lines led by its move (the search's
+        `final_info`, `_run_one_phase`), so this prints only when an answer
+        replaced the searched one: the deadline watchdog, a parked search, a
+        fault fallback, a stop during ponder. Such a move has no searched
+        score or node count for this root, so the line carries neither: just
+        ``depth``, ``multipv 1`` under MultiPV, and ``pv`` -- ``pv`` itself
+        when it starts with ``move`` (a ponder-tree continuation), else
+        ``move`` alone.
+
+        ``prelude`` (a line to print first, e.g. the watchdog's warning) and
+        all of the above go out in ONE write and flush: between separate writes
+        the printing thread must re-take the GIL, and beside a busy search
+        thread each re-take can wait a whole switch interval (5 ms) -- a
+        last-moment answer measured 5.6 ms from its first line to its bestmove."""
+        with _PRINT_LOCK:
+            if gen is not None and gen <= self._superseded_through_gen:
+                # Claimed before a park that superseded it (see
+                # `_superseded_through_gen`): the go it answers is gone, and
+                # the go that replaced it answers once, for the new board.
+                return
+            lines = [] if prelude is None else [prelude]
+            head = self._pv_line_head
+            guard = (gen is not None and head is not None and head[0] == gen
+                     and head[1] != move and move != "0000")
+            if guard:
+                line_pv = pv if pv and pv[0] == move else (move,)
+                multipv = 1 if self._options.multi_pv > 1 else None
+                lines.append(format_info(InfoFields(
+                    depth=len(line_pv), multipv=multipv, pv=line_pv,
+                )))
+            lines.append(format_bestmove(move, ponder=ponder))
+            if _println("\n".join(lines)) and guard and gen is not None:
+                self._pv_line_head = (gen, move)
+
+    def _seed_ponder_answer(
+        self, board: chess.Board, popped: chess.Move, real_board: chess.Board,
+        searchmoves: tuple[str, ...],
+    ) -> None:
+        """Publish the ponder tree's answer to the played reply as this go's
+        `_pv_snapshot` (see `_ponder_seed`). Only a child with at least
+        `_TREE_ANSWER_MIN_VISITS` visits seeds it: the watchdog reports the seed
+        as a searched move, and below that the tree is the engine's own
+        definition of noise (`SearchWorker.tree_root_bestmove`)."""
+        child = getattr(self._worker, "child_bestmove", None)
+        try:
+            move = (
+                child(board, popped, searchmoves=searchmoves, min_visits=_TREE_ANSWER_MIN_VISITS)
+                if callable(child) else None
+            )
+        except Exception:
+            move = None
+        # Not re-validated here: the watchdog checks the move against the board
+        # and the go's searchmoves before it answers with it.
+        if isinstance(move, str):
+            seed = (real_board.fen(), move)
+            self._ponder_seed = seed
+            self._pv_snapshot = seed
+
+    def _ponderhit_tree_answer(
+        self, board: chess.Board, popped: chess.Move, searchmoves: tuple[str, ...],
+    ) -> SearchResult | None:
+        """The ponder tree's most-visited answer to the predicted (and played)
+        reply, or None. ``board`` is the ponder root (before the reply)."""
+        child = getattr(self._worker, "child_bestmove", None)
+        try:
+            move = child(board, popped, searchmoves=searchmoves) if callable(child) else None
+        except Exception:
+            move = None
+        real = board.copy(stack=False)
+        real.push(popped)
+        if not (isinstance(move, str) and _is_playable_fallback(real, move, searchmoves)):
+            return None
+        _println(f"info string ponderhit with no time left to search; answering "
+                 f"source=ponder_tree move={move}")
+        return SearchResult(move, None, 0, (move,), 0)
+
+    def _ponder_miss_result(
+        self, result: SearchResult, ponder_board: chess.Board, popped: chess.Move,
+        searchmoves: tuple[str, ...] = (),
+    ) -> SearchResult:
+        """``result`` re-targeted to the GUI's board after a `stop` in ponder.
+
+        Our reply, in order: from the ponder PV when it starts with the
+        predicted move; else the most-visited move below the predicted move in
+        the ponder tree (`SearchWorker.child_bestmove`, visit counts only);
+        else the usual fallback with no fresh eval -- whose cached root prior
+        belongs to the PONDER root, so in practice that last resort is the
+        first legal move. No new evaluation on this path: the GUI discards this
+        move, so no time is spent on it. The
+        ponder root's `root_declined` is not carried over: the published move is
+        not that root's raw prior, so it must not count as a prior-only root.
+        ``searchmoves`` (the go's own, which name moves of the GUI's position)
+        restrict it exactly as they restrict a searched answer."""
+        real_board = ponder_board.copy(stack=True)
+        real_board.push(popped)
+        pv = tuple(result.pv or ())
+        new_pv: tuple[str, ...] = ()
+        if (len(pv) >= 2 and pv[0] == popped.uci()
+                and _is_playable_fallback(real_board, pv[1], searchmoves)):
+            move, source, new_pv = pv[1], "ponder_pv", pv[1:]
+        else:
+            child = getattr(self._worker, "child_bestmove", None)
+            try:
+                below = (
+                    child(ponder_board, popped, searchmoves=searchmoves)
+                    if callable(child) else None
+                )
+            except Exception:
+                below = None
+            if isinstance(below, str) and _is_playable_fallback(real_board, below, searchmoves):
+                move, source = below, "ponder_tree"
+            else:
+                move, source = self._bestmove_fallback(
+                    real_board, searchmoves, allow_fresh_eval=False,
+                )
+        _println(
+            f"info string ponder miss: stop before ponderhit; the ponder search was for "
+            f"the position before {popped.uci()}, so bestmove is for the GUI's position "
+            f"(source={source} move={move})"
+        )
+        return replace(
+            result, bestmove_uci=move, ponder_uci=None, pv=new_pv, root_declined=None,
+        )
+
+    def _emit_bestmove(self, result: SearchResult, *, gen: int | None = None) -> None:
         self._report_declined_root(result)
         ponder = result.ponder_uci if self._options.ponder else None
-        _println(format_bestmove(result.bestmove_uci, ponder=ponder))
+        self._publish_bestmove(gen, result.bestmove_uci, ponder, pv=tuple(result.pv or ()))
 
     def close(self) -> None:
         """Stop any running search and release the worker's evaluator. Call
@@ -1905,25 +4230,404 @@ class Engine:
         with self._state_lock:
             self._quit_requested = True
             self._search_gen += 1
-        self._wait_for_search()
+        self._watchdog.close()
+        self._wait_for_search(timeout_s=min(_SHUTDOWN_JOIN_S, _JOIN_TIMEOUT_S))
         if self._gil_probe is not None:
             self._gil_probe.close()
         self._worker.close()
+        generation = self._tb_generation
+        if generation is not None:
+            # Only if it is still this engine's table set and no other engine
+            # in the process still holds it (tb_root owner refcount).
+            tb_root.unload(generation, owner=self)
         self._closed = True
+
+    def quiesce_for_exit(self) -> None:
+        """The search-stopping half of ``close`` without releasing the worker
+        or its evaluators: the exit after a device fault (``uci.wedge``)
+        leaves those to the process exit. Raises ``SearchNotQuiescent`` as
+        ``close`` would, so the exit status is the same."""
+        if self._closed:
+            return
+        with self._state_lock:
+            self._quit_requested = True
+            self._search_gen += 1
+        self._watchdog.close()
+        self._wait_for_search(timeout_s=min(_SHUTDOWN_JOIN_S, _JOIN_TIMEOUT_S))
 
   # -- helpers --------------------------------------------------------------
 
-    def _wait_for_search(self) -> None:
-        if self._search_thread is not None and self._search_thread.is_alive():
+    def worker_is_free(self) -> bool:
+        """No search thread, no live orphan, no warmup: the worker is ours.
+
+        The single predicate every path that touches the worker, tree or
+        evaluator outside a search uses (re-warm, the boundary
+        health rebuild and re-check; setoption rebuilds go through `_wait_for_search`,
+        which raises on the same condition).
+        """
+        with self._state_lock:
+            return self._search_free_locked() and self._warmup_done.is_set()
+
+    def _search_free_locked(self) -> bool:
+        self._orphan_threads = [t for t in self._orphan_threads if t.is_alive()]
+        # One /proc look each, no wait: a helper still exiting keeps the worker
+        # and evaluators off limits (a rebuild or exit would race its teardown).
+        self._exiting_helpers = [h for h in self._exiting_helpers if h.still_exiting()]
+        thread = self._search_thread
+        return ((thread is None or not thread.is_alive()) and not self._orphan_threads
+                and not self._exiting_helpers)
+
+    def has_live_threads(self) -> bool:
+        """A search, orphan or fallback helper is still running (e.g. in torch).
+
+        `__main__` hard-exits after `close()` when this is True rather than
+        finalizing the interpreter under a live thread.
+        """
+        with self._state_lock:
+            if not self._search_free_locked():
+                return True
+        # A multi-GPU pool worker left inside a device call by a dropped
+        # (wedged) device: finalizing under it can abort the process too.
+        wedged = getattr(self._worker, "has_wedged_device_threads", None)
+        return callable(wedged) and wedged() is True
+
+    def only_wedged_device_threads(self) -> bool:
+        """The only live threads are pool workers wedged in a device call."""
+        with self._state_lock:
+            if not self._search_free_locked():
+                return False
+        wedged = getattr(self._worker, "has_wedged_device_threads", None)
+        return callable(wedged) and wedged() is True
+
+    def _wait_for_search(
+        self, *, timeout_s: float | None = None, answer_parked: bool = False,
+        tolerate_exiting_helpers: bool = False,
+    ) -> None:
+        """Stop the current search and make sure nothing else owns the worker.
+
+        Waits at most ``timeout_s`` (default `_JOIN_TIMEOUT_S`) IN TOTAL. A
+        search that does not stop in time is parked as an orphan, ONCE, and its
+        late result is silenced by a generation bump. Later commands only POLL
+        orphans (no join on every command); `go` passes its clock-bounded budget.
+        ``answer_parked`` (only `stop`, whose GUI is waiting for exactly that
+        bestmove): answer the parked search's `go` from the fallback now. Any
+        other command must NOT: a late bestmove after the GUI has moved on is
+        read as the reply to its NEXT `go`, for the wrong board.
+        Raises `SearchNotQuiescent` while anything still owns the worker,
+        including a fallback eval helper whose thread has not exited by the end
+        of the budget -- unless ``tolerate_exiting_helpers`` (only `go`): the
+        helper then stays recorded and keeps the worker non-free for every
+        evaluator-closing path.
+        """
+        budget = _JOIN_TIMEOUT_S if timeout_s is None else max(0.0, timeout_s)
+        end = time.monotonic() + budget
+        thread = self._search_thread
+        if thread is not None and thread.is_alive():
             self._cancel_event.set()
             self._stop_event.set()
             self._ponder_release.set()
-            self._search_thread.join(timeout=_JOIN_TIMEOUT_S)
-            if self._search_thread.is_alive():
-                raise SearchNotQuiescent("search stop timed out; thread still running; worker unchanged")
-        if not self._warmup_done.wait(timeout=_JOIN_TIMEOUT_S):
+            # OS-thread wait (utils/thread_join): the search ran evaluator work and
+            # ``quit`` closes the evaluators next.
+            join_thread(thread, max(0.0, end - time.monotonic()), deadline=end)
+            if thread.is_alive():
+                self._park_search_thread(thread, answer=answer_parked)
+                if budget <= 0.0:
+                    raise SearchNotQuiescent(
+                        "no time left on this go's clock to wait for the live search; "
+                        "parked at once; worker unchanged"
+                    )
+                raise SearchNotQuiescent(
+                    f"search did not stop within {budget:.3f}s; parked; worker unchanged"
+                )
+        elif thread is not None:
+            # Ended on its own (``quit`` right after its ``bestmove``): its OS
+            # thread may still be in torch's thread-local teardown. Reached on
+            # every go/stop/setoption too, so bounded by this call's budget and
+            # checked against the start time noted at its start (a reused tid
+            # costs nothing). Only ``go`` passes a budget below the 1 s cap (its
+            # clock share, ~0 for ``go movetime 1``); running out there is
+            # harmless: the go path closes no evaluator -- the next search
+            # reuses them -- and the lingering thread is only finishing its own
+            # thread-local teardown. The paths that close evaluators (setoption
+            # rebuilds, ucinewgame, quit) wait with budgets of 1 s or more.
+            await_os_thread_exit(thread, cap_s=max(0.0, end - time.monotonic()))
+        if not self._warmup_done.wait(timeout=max(0.0, end - time.monotonic())):
             raise SearchNotQuiescent("warmup stop timed out; worker unchanged")
+        for orphan in list(self._orphan_threads):
+            wait = 0.0 if timeout_s is None else max(0.0, end - time.monotonic())
+            join_thread(orphan, wait, deadline=end)
+            if orphan.is_alive():
+                raise SearchNotQuiescent(
+                    "an earlier search that missed its stop deadline still owns the worker"
+                )
+            with self._state_lock:
+                if orphan in self._orphan_threads:
+                    self._orphan_threads.remove(orphan)
+        # Fresh-eval helpers that answered but had not fully exited: polled (by
+        # /proc, never through the Thread, so the budget holds on 3.13 too) until
+        # gone or this call's budget ends. One still exiting then owns the
+        # worker like an orphan, except for `go` (``tolerate_exiting_helpers``),
+        # which closes no evaluator and must not answer from a fallback over a
+        # thread-local teardown.
+        # A default-budget call (setoption, ucinewgame, searchconfig: 30 s) waits
+        # for them at most `OS_EXIT_WAIT_S` in total, and only ONCE per helper:
+        # a helper that outlived that cap is afterwards only polled, as orphans
+        # are, so a wedged teardown cannot stall every later command.
+        helpers_end = end if timeout_s is not None else min(
+            end, time.monotonic() + OS_EXIT_WAIT_S)
+        for helper in list(self._exiting_helpers):
+            capped_out = timeout_s is None and helper.capped_out
+            if helper.wait_exited(time.monotonic() if capped_out else helpers_end):
+                with self._state_lock:
+                    if helper in self._exiting_helpers:
+                        self._exiting_helpers.remove(helper)
+                continue
+            if timeout_s is None:
+                helper.capped_out = True
+            if not tolerate_exiting_helpers:
+                raise SearchNotQuiescent(
+                    "a fallback eval helper is still exiting the evaluator"
+                )
         self._search_thread = None
+        self._live_go = None
+
+    def _park_search_thread(self, thread: threading.Thread, *, answer: bool) -> None:
+        """Retire a search that missed its stop: orphan it, silence it, answer it.
+
+        The reply-only thread is answered the same way: its go was already
+        counted when the thread was started, so it is not counted again."""
+        with self._state_lock:
+            # Answer only a go nobody has claimed yet (the thread may have
+            # claimed and be about to print; then it prints, as the owner; or the
+            # deadline watchdog may already have answered).
+            claim = answer and not self._quit_requested and self._claimed_gen != self._search_gen
+            if claim:
+                self._claimed_gen = self._search_gen
+            parked_gen = self._search_gen
+            self._search_gen += 1
+            if not answer:
+                self._superseded_through_gen = max(self._superseded_through_gen, parked_gen)
+        if thread not in self._orphan_threads:
+            self._orphan_threads.append(thread)
+        _SILENCED_THREADS.add(thread)  # its later info lines must not reach stdout
+        self._search_thread = None
+        live, self._live_go = self._live_go, None
+        if not claim or live is None:
+            return
+        board, searchmoves = live
+        move, source = self._bestmove_fallback(board, searchmoves, allow_fresh_eval=False)
+        if thread is not self._fallback_reply_thread:
+            self._bestmove_fallback_used += 1
+            self._note_unsearched_reply()
+        _println(
+            "info string search did not stop in time; answering unsearched "
+            f"bestmove_fallback_used={self._bestmove_fallback_used} source={source} move={move}"
+        )
+        self._publish_bestmove(parked_gen, move)
+
+    def _bounded_fresh_eval(
+        self, board: chess.Board, searchmoves: tuple[str, ...], budget_s: float | None,
+    ) -> str | None:
+        """One fresh root eval of ``board`` on a helper thread, time-bounded.
+
+        A helper still running after the budget is still inside the evaluator, so
+        it is parked with the orphans: nothing reuses the worker until it ends.
+        """
+        timeout = _FRESH_EVAL_TIMEOUT_S if budget_s is None else min(_FRESH_EVAL_TIMEOUT_S, budget_s)
+        box: dict[str, object] = {}
+        done = threading.Event()
+
+        def run() -> None:
+            try:
+                box["move"] = self._worker.fresh_root_policy_bestmove(
+                    board, searchmoves=searchmoves,
+                )
+            except Exception as exc:
+                box["error"] = exc
+            finally:
+                done.set()
+
+        # One evaluator call per fallback reply, ending after it like a per-go
+        # thread: not wrapped in ``wedge.parking`` (one parked thread per
+        # fallback would grow without bound).
+        helper = threading.Thread(target=run, daemon=True, name="uci-fresh-eval")
+        # Wait for the eval itself, never for the thread's exit: an at-once
+        # answer to `go movetime 20` waited out a torch thread-local teardown,
+        # and from CPython 3.13 `Thread.join(timeout)` on a thread whose Python
+        # part has ended blocks until the OS thread exits, ignoring the timeout.
+        # A helper that answered but has not fully exited is recorded and joined
+        # by the next `_wait_for_search`, before anything closes an evaluator.
+        helper.start()
+        # Read now, while the helper runs: on 3.13 even `is_alive()` blocks
+        # through the exit window, so the later checks look only at /proc.
+        exiting = _ExitingHelper.of(helper)
+        # ONE read of the event decides both branches: a helper finishing
+        # between two reads would be neither recorded nor orphaned.
+        finished = done.wait(max(0.0, timeout))
+        if finished and exiting.still_exiting():
+            with self._state_lock:
+                self._exiting_helpers.append(exiting)
+        if not finished:
+            with self._state_lock:
+                self._orphan_threads.append(helper)
+            _SILENCED_THREADS.add(helper)
+            _println(
+                f"info string fresh root-eval fallback timed out after {timeout * 1000:.0f} ms; "
+                "using the first legal move"
+            )
+            return None
+        error = box.get("error")
+        if isinstance(error, BaseException):
+            _println(f"info string fresh root-eval fallback unavailable: {_one_line(error)}")
+            return None
+        move = box.get("move")
+        return move if isinstance(move, str) else None
+
+
+@dataclass
+class _ExitingHelper:
+    """A helper thread and its task identity, read while it ran.
+
+    ``still_exiting`` never calls into the ``Thread``: from CPython 3.13 both
+    ``join(timeout)`` and ``is_alive()`` on a thread whose Python part has
+    ended block until its OS thread exits. It reads ``/proc`` once: the task
+    with this tid and start time still exists. Without ``/proc`` (not Linux) it
+    falls back to ``is_alive()``.
+    """
+
+    thread: threading.Thread
+    tid: int | None
+    start_time: int | None
+    # A default-budget `_wait_for_search` already spent its `OS_EXIT_WAIT_S`
+    # cap on this helper: later default-budget calls only poll it.
+    capped_out: bool = False
+
+    @classmethod
+    def of(cls, thread: threading.Thread) -> _ExitingHelper:
+        tid = thread.native_id
+        return cls(thread, tid, task_start_time(tid) if tid is not None else None)
+
+    def still_exiting(self) -> bool:
+        if not _HAS_PROC_TASKS:
+            return self.thread.is_alive()
+        if self.tid is None or self.start_time is None:
+            return False
+        return task_start_time(self.tid) == self.start_time
+
+    def wait_exited(self, deadline: float) -> bool:
+        """Poll ``still_exiting`` until the task is gone (True) or
+        ``deadline`` (``time.monotonic()``) passes (False). Without ``/proc``
+        it joins the Thread instead (bounded there before 3.13)."""
+        if not _HAS_PROC_TASKS:
+            join_thread(self.thread, max(0.0, deadline - time.monotonic()), deadline=deadline)
+            return not self.thread.is_alive()
+        while self.still_exiting():
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(_EXIT_POLL_S)
+        return True
+
+
+_HAS_PROC_TASKS = os.path.isdir("/proc/self/task")
+_EXIT_POLL_S = 0.0005
+
+
+def _at_once_answer_by_ms(clock_left_ms: float, elapsed_ms: float) -> float:
+    """When (ms after the clock started) an at-once answer must be written,
+    ``elapsed_ms`` into a move whose real budget is ``clock_left_ms``: no later
+    than the watchdog's last moment (the budget less `_WATCHDOG_LAST_MOMENT_MS`),
+    and spending at most a small share of the clock (never less than the floor)
+    on the eval that may produce it."""
+    return min(
+        clock_left_ms - _WATCHDOG_LAST_MOMENT_MS,
+        elapsed_ms + max(_CLOCK_EXHAUSTED_EVAL_FLOOR_S * 1000.0,
+                         _CLOCK_EXHAUSTED_EVAL_CLOCK_SHARE * clock_left_ms),
+    )
+
+
+def _receipt_time(received_at: float | None) -> float:
+    """The clock origin of a `go` / `ponderhit`: the command's ``received_at``,
+    never later than now; now when unstamped. ``received_at`` is when the line
+    arrived on stdin (`__main__._StdinFeed`'s reader thread), or when the engine
+    became ready for a line that arrived before that (`__main__._clock_origin`).
+    Time the line spent waiting behind an earlier command IS counted: the GUI's
+    clock was running. A `go` whose wait leaves less than the minimum search is
+    answered at once (`_handle_go`)."""
+    now = time.monotonic()
+    return now if received_at is None else min(float(received_at), now)
+
+
+def _fit_movetime_limits(args: GoArgs, limits: SearchLimits) -> SearchLimits:
+    """``go movetime N``: the search's hard deadline is never later than
+    ``N - _WATCHDOG_LAST_MOMENT_MS - _MOVETIME_FINISH_SLACK_MS``: the watchdog's
+    last moment less the time a search takes to finish after its deadline (a
+    deadline past the last moment made that moment the deadline itself, and the
+    answer came after ``N``). A movetime that leaves less than the
+    `_MIN_DEADLINE_MS` minimum search before that is `clock_exhausted`: answered
+    at once, like a clock that cannot pay for a search. Other limits are
+    returned unchanged."""
+    if (args.movetime_ms is None or limits.ponder or limits.infinite
+            or limits.deadline_ms is None):
+        return limits
+    latest = math.floor(
+        args.movetime_ms - _WATCHDOG_LAST_MOMENT_MS - _MOVETIME_FINISH_SLACK_MS,
+    )
+    if latest < _MIN_DEADLINE_MS:
+        return replace(limits, deadline_ms=max(0, latest), clock_exhausted=True)
+    if limits.deadline_ms > latest:
+        return replace(limits, deadline_ms=latest)
+    return limits
+
+
+def _fresh_eval_budget_s(deadline: Deadline) -> float | None:
+    """A tenth of what is left of this phase's clock (None: no clock)."""
+    remaining = deadline.remaining_ms()
+    return None if remaining is None else max(0.0, remaining / 1000.0) * 0.1
+
+
+
+_T = TypeVar("_T")
+
+
+def _on_short_lived_thread(fn: Callable[[], _T]) -> _T:
+    """Run ``fn`` on a fresh thread, wait for it AND its OS thread to end, and
+    return its result (or re-raise its exception) on the caller's thread.
+
+    For torch work the main (UCI command) thread would otherwise do itself:
+    the health rebuild and strict re-check at a game boundary, the search-path
+    re-warm at isready, an evaluator rebuild for a setoption. The first
+    parallel CPU op a thread runs gives that thread its own torch/OpenMP
+    worker team (``OMP_NUM_THREADS - 1`` threads) that lives as long as the
+    thread does -- for the main thread, the whole process: the first health
+    rebuild took the engine from 3 to 4 threads at ``OMP_NUM_THREADS=2`` and
+    from 4 to 8 at 4, for good. A thread that ends takes its team with it
+    (per-go search threads already do). The caller blocks exactly as long as
+    it did when it ran ``fn`` itself."""
+    box: dict[str, object] = {}
+
+    def run() -> None:
+        try:
+            box["result"] = fn()
+        except BaseException as exc:  # handed back to the caller below
+            box["error"] = exc
+
+    worker = threading.Thread(target=run, daemon=True, name="uci-main-offload")
+    worker.start()
+    join_thread(worker)
+    error = box.get("error")
+    if isinstance(error, BaseException):
+        raise error
+    return cast("_T", box.get("result"))
+
+
+def _close_quietly(evaluator: object) -> None:
+    """Retire an evaluator that was built but never installed."""
+    close = getattr(evaluator, "close", None)
+    if callable(close):
+        try:
+            close()
+        except Exception:
+            _log.warning("closing an uninstalled evaluator failed", exc_info=True)
 
 
 def _is_playable_fallback(
@@ -1964,13 +4668,193 @@ def _legal_fallback_move(board: chess.Board, searchmoves: tuple[str, ...]) -> st
 # `info string` swallowing the `id name` handshake line and breaking the UCI
 # handshake. Hold a lock across the write+flush so every logical line is atomic
 # on stdout; all UCI output (including __main__'s startup prints) routes here.
-_PRINT_LOCK = threading.Lock()
+# Re-entrant: a bestmove is printed with the lock held across the alignment
+# check, the aligned `info` line and the `bestmove` line (`_publish_bestmove`).
+_PRINT_LOCK = threading.RLock()
 
 
-def _println(s: str) -> None:
+def _decayed_max(previous: float | None, sample: float) -> float:
+    """A running maximum that forgets slowly (x0.9 per search): one fast
+    search must not shrink the stall scale below what recent searches needed."""
+    return sample if previous is None else max(sample, _WATCHDOG_SCALE_DECAY * previous)
+
+
+@dataclass(frozen=True)
+class _WatchdogEntry:
+    gen: int
+    check_at: float  # when the watchdog next looks (see `Engine._watchdog_poll`)
+    deadline_at: float  # the search's own hard deadline
+    last_moment_at: float | None  # budget minus the answer margin; None: no clock
+    budget_ms: int | None  # the move's real budget (movetime or remaining clock)
+    board: chess.Board
+    searchmoves: tuple[str, ...]
+    thread: threading.Thread
+    stops: tuple[threading.Event, ...]
+    started_at: float
+
+
+class _DeadlineWatchdog:
+    """One long-lived daemon thread per engine, started at the first arm.
+
+    Holds at most ONE armed entry (the current go's clocked phase; arming
+    replaces it) and calls ``poll(entry)`` at ``entry.check_at``; ``poll``
+    answers the go (returns None) or returns the next time to look. A timed
+    wait on a Condition, not a thread per go: arming and disarming are
+    notifications.
+    ``close()`` stops and joins it; nothing else holds a reference.
+    """
+
+    def __init__(self, poll: Callable[[_WatchdogEntry], float | None]) -> None:
+        self._poll = poll
+        self._cond = threading.Condition()
+        self._entry: _WatchdogEntry | None = None
+        self._closed = False
+        self._thread: threading.Thread | None = None
+
+    @property
+    def thread(self) -> threading.Thread | None:
+        return self._thread
+
+    @property
+    def armed(self) -> _WatchdogEntry | None:
+        return self._entry
+
+    def arm(self, entry: _WatchdogEntry) -> None:
+        with self._cond:
+            if self._closed:
+                return
+            self._entry = entry
+            if self._thread is None:
+                self._thread = threading.Thread(
+                    target=self._loop, name="uci-deadline-watchdog", daemon=True,
+                )
+                self._thread.start()
+            self._cond.notify()
+
+    def disarm(self, gen: int) -> None:
+        with self._cond:
+            if self._entry is not None and self._entry.gen == gen:
+                self._entry = None
+                self._cond.notify()
+
+    def close(self, timeout_s: float = 1.0) -> None:
+        with self._cond:
+            self._closed = True
+            self._entry = None
+            self._cond.notify()
+            thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            join_thread(thread, timeout_s)
+
+    def _loop(self) -> None:
+        while True:
+            with self._cond:
+                while not self._closed:
+                    entry = self._entry
+                    if entry is None:
+                        self._cond.wait()
+                        continue
+                    remaining = entry.check_at - time.monotonic()
+                    if remaining > 0:
+                        self._cond.wait(remaining)
+                        continue
+                    self._entry = None
+                    break
+                else:
+                    return
+            try:
+                next_at = self._poll(entry)
+            except Exception:
+                _log.error("deadline watchdog failed", exc_info=True)
+                next_at = None
+            if next_at is not None:
+                with self._cond:
+                    if self._entry is None and not self._closed:  # not re-armed meanwhile
+                        self._entry = replace(entry, check_at=next_at)
+
+
+# Threads parked as orphans (a search that missed its stop, a hung fresh-eval
+# helper). Once parked, their `go` has been answered (or will be by a fallback),
+# so anything they print -- info lines, warnings -- would land in the middle of
+# another move. `_println` drops it; logging to stderr is unaffected.
+_SILENCED_THREADS: weakref.WeakSet[threading.Thread] = weakref.WeakSet()
+
+
+# Set on a thread while it prints a bestmove it has claimed (`_claim_answer`).
+_ANSWER_OWNER = threading.local()
+
+
+class _answer_owner:  # lowercase: used like a function, `with _answer_owner():`
+    def __enter__(self) -> None:
+        _ANSWER_OWNER.active = True
+
+    def __exit__(self, *_exc: object) -> None:
+        _ANSWER_OWNER.active = False
+
+
+def _silenced() -> bool:
+    return (threading.current_thread() in _SILENCED_THREADS
+            and not getattr(_ANSWER_OWNER, "active", False))
+
+
+def _println(s: str) -> bool:
+    """Write one UCI line; False when this thread is silenced (nothing written).
+
+    The silence check is inside the lock: a thread silenced while another
+    holds it (the watchdog printing a bestmove) cannot print after that line."""
     with _PRINT_LOCK:
+        if _silenced():
+            return False
         sys.stdout.write(s + "\n")
         sys.stdout.flush()
+        global _PRINTS_DONE
+        _PRINTS_DONE += 1
+        return True
+
+
+# The quit / exit path writes through `_println_bounded`: a GUI that has
+# stopped draining our stdout leaves a writer blocked inside `write` holding
+# `_PRINT_LOCK`, and an unbounded print there kept `quit` from ever exiting.
+# `stdout_stuck` says the latest bounded print found the lock stuck (cleared by
+# the next one that gets it); `_hard_exit` then skips its stdout flush. The
+# `__main__` quit guard watches `stdout_progress` and `print_lock_held`.
+_QUIT_PRINT_WAIT_S = 0.25
+_STDOUT_STUCK = threading.Event()
+_PRINTS_DONE = 0
+
+
+def stdout_stuck() -> bool:
+    """The latest quit/exit-path print found the print lock held past its wait."""
+    return _STDOUT_STUCK.is_set()
+
+
+def stdout_progress() -> int:
+    """How many UCI lines have been written (a writer blocked in `write` stops it)."""
+    return _PRINTS_DONE
+
+
+def print_lock_held() -> bool:
+    """Some thread holds the print lock right now (is writing, or blocked in
+    `write`). The caller must not hold it itself."""
+    if _PRINT_LOCK.acquire(blocking=False):
+        _PRINT_LOCK.release()
+        return False
+    return True
+
+
+def _println_bounded(s: str, timeout_s: float = _QUIT_PRINT_WAIT_S) -> bool:
+    """`_println` for the quit / exit path only: skip the line (False) rather
+    than wait more than ``timeout_s`` for the print lock -- held by a writer
+    stuck in `write` -- and set `stdout_stuck`; a print that gets the lock
+    clears it. Otherwise it is `_println` (the same bytes)."""
+    if not _PRINT_LOCK.acquire(timeout=max(0.0, timeout_s)):
+        _STDOUT_STUCK.set()
+        return False
+    try:
+        _STDOUT_STUCK.clear()
+        return _println(s)
+    finally:
+        _PRINT_LOCK.release()
 
 
 def _emit_info_string(s: str) -> None:
@@ -1978,3 +4862,25 @@ def _emit_info_string(s: str) -> None:
     per-phase lines). Runs on the search thread at phase barriers, protected
     by the same stdout lock as every other UCI line."""
     _println(f"info string {s}")
+
+
+def _report_cold_shape(label: str, entry: str, rows: int) -> None:
+    """`ShapeLedger` hook: a compiled batch shape first seen after warmup."""
+    _println(
+        f"info string WARNING first-seen batch shape after warmup: device={label} "
+        f"entry={entry} batch={rows}; its compile / CUDA-graph capture ran on the "
+        "search clock (please report: the warm set missed a reachable shape)"
+    )
+
+
+def emit_info_string_unless_silenced(s: str) -> bool:
+    """Like `_emit_info_string`, but report whether the line went out.
+
+    A parked or watchdog-answered search thread is silenced; a one-time
+    announcement (a dropped GPU) from such a thread must wait for the next
+    search rather than vanish."""
+    if (threading.current_thread() in _SILENCED_THREADS
+            and not getattr(_ANSWER_OWNER, "active", False)):
+        return False
+    _println(f"info string {s}")
+    return True

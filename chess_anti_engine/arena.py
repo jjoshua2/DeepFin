@@ -16,6 +16,7 @@ from chess_anti_engine.model import (
     normalize_ffn_mult_by_layer,
     normalize_phase_piece_thresholds,
 )
+from chess_anti_engine.utils.search_type import gumbel_search_cli_arg
 from chess_anti_engine.selfplay.match import play_match_batch
 
 
@@ -146,9 +147,8 @@ def main() -> None:
     ap.add_argument("--games", type=int, default=50)
     ap.add_argument("--max-plies", type=int, default=200)
 
-    ap.add_argument("--mcts", type=str, default="puct", choices=["puct", "gumbel"])
+    ap.add_argument("--mcts", type=gumbel_search_cli_arg, default="gumbel")
     ap.add_argument("--mcts-simulations", type=int, default=200)
-    ap.add_argument("--c-puct", type=float, default=2.5)
 
     ap.add_argument("--seed", type=int, default=0)
 
@@ -156,8 +156,12 @@ def main() -> None:
     sides.add_argument("--swap-sides", dest="swap_sides", action="store_true")
     sides.add_argument("--no-swap-sides", dest="swap_sides", action="store_false")
     ap.set_defaults(swap_sides=True)
+    from chess_anti_engine.utils.gpu_gate import add_allow_busy_gpu_argument, require_gpu_idle
+    add_allow_busy_gpu_argument(ap)
 
     args = ap.parse_args()
+    # GPU launch gate (docs/operations.md), before torch.cuda.is_available() initialises CUDA.
+    require_gpu_idle("chess_anti_engine.arena", allow_reason=args.allow_busy_gpu, device=args.device)
 
     device = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
     rng = np.random.default_rng(int(args.seed))
@@ -209,7 +213,6 @@ def main() -> None:
         mcts_type=str(args.mcts),
         mcts_simulations=int(args.mcts_simulations),
         temperature=0.0,
-        c_puct=float(args.c_puct),
     )
 
     winrate = (float(stats.a_win) + 0.5 * float(stats.a_draw)) / float(max(1, stats.games))

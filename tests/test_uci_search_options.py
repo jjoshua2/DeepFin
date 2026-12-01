@@ -128,7 +128,7 @@ def _make_engine(
         n_walkers=threads,
         vloss_weight=3,
     )
-    options = EngineOptions(threads=threads)
+    options = EngineOptions(search_walkers=threads)
   # Copy worker -> options exactly as `_build_engine` does. Without it the
   # harness diverges from production in a way that MAKES ITS OWN FINDINGS:
   # EngineOptions defaults to the PLAY_PUCT values (c_puct 1.75, fpu 0.33,
@@ -374,7 +374,7 @@ def test_puct_option_is_reported_inert_under_classic_gumbel(
 def test_gumbel_option_is_reported_inert_on_the_walker_pool(
     name: str, capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Threads>1 is plain PUCT: every Gumbel shape knob stops applying.
+    """SearchWalkers>1 is plain PUCT: every Gumbel shape knob stops applying.
 
     The report is asserted behaviourally-by-proxy rather than by a visit-count
     diff, because the walker pool races N threads onto a shared tree and its
@@ -473,7 +473,7 @@ def test_minibatch_size_marks_the_captured_cudagraph_stale(
 
 
 def test_vloss_weight_reaches_the_walker_pool_on_the_shipped_default() -> None:
-    """Threads=2 is the shipped default, and the walker pool copies
+    """SearchWalkers=2 (the shipped default until 2026-11) and the walker pool copies
     `vloss_weight` into `WalkerPoolConfig` at CONSTRUCTION.
 
     So `SearchWorker.set_vloss_weight`'s pool rebuild is the part that makes the
@@ -574,7 +574,7 @@ def test_searchconfig_reports_a_value_the_setoption_actually_applied(
         ("setoption name PolicyTemperature value nan", "out of range"),
         ("setoption name CScale value nan", "out of range"),
         ("setoption name Topk value 1", "out of range"),
-        ("setoption name HalvingDiv value 1.5", "not a integer"),
+        ("setoption name HalvingDiv value 1.5", "not an integer"),
     ],
 )
 def test_a_rejected_value_says_so_and_keeps_the_old_one(
@@ -2150,3 +2150,67 @@ def test_main_builds_the_engine_from_the_args_it_advertised(
     assert captured["chunk_sims"] == 777
     assert captured["cpuct_factor"] == 7.0
     assert printed["CScale"] == "0.077"
+
+
+_LEAF_TB_NOTE = "leaf tablebase probing is inactive on search path"
+
+
+def test_syzygy_path_reports_no_inactive_note_for_implemented_routes(
+    tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Walker, Gumbel and the real asynchronous PUCV route all receive it."""
+    tb_dir = tmp_path / "tb"
+    tb_dir.mkdir()
+    for name in ("KQvK.rtbw", "KQvK.rtbz"):  # names only: never probed here
+        (tb_dir / name).write_bytes(b"")
+
+    walker = _make_engine(threads=2)
+    try:
+        assert walker._worker.realized_search_path() == "walker"
+        capsys.readouterr()
+        _setoption(walker, f"setoption name SyzygyPath value {tb_dir}")
+        assert _LEAF_TB_NOTE not in capsys.readouterr().out
+    finally:
+        walker._worker.close()
+
+    gumbel = _make_engine(
+        threads=1, evaluator=_DetAsyncEval(input_plane_count("v2_threats")),
+    )
+    try:
+        assert gumbel._worker.realized_search_path() == "gumbel"
+        capsys.readouterr()
+        _setoption(gumbel, f"setoption name SyzygyPath value {tb_dir}")
+        assert _LEAF_TB_NOTE not in capsys.readouterr().out
+        _setoption(gumbel, "setoption name UseVL value true")
+        assert gumbel._worker.realized_search_path() == "pucv"
+        capsys.readouterr()
+        gumbel.dispatch(parse_command(f"position fen {FEN}"))
+        gumbel.dispatch(parse_command("go nodes 64"))
+        gumbel._wait_for_search()
+        out = capsys.readouterr().out
+        assert _LEAF_TB_NOTE not in out
+        gumbel.dispatch(parse_command("go nodes 64"))
+        gumbel._wait_for_search()
+        assert _LEAF_TB_NOTE not in capsys.readouterr().out
+    finally:
+        gumbel._worker.close()
+
+
+def test_unknown_future_leaf_route_keeps_warning_dedup(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from chess_anti_engine.tablebase import SyzygyProbe
+
+    engine = _make_engine(threads=1)
+    try:
+        engine._worker._tb_probe = SyzygyProbe("not opened", max_pieces=3)
+        monkeypatch.setattr(engine._worker, "realized_search_path", lambda: "future_unwired")
+        capsys.readouterr()
+        engine._note_leaf_tb_inactive()
+        engine._note_leaf_tb_inactive()
+        assert capsys.readouterr().out.count(f"{_LEAF_TB_NOTE} future_unwired") == 1
+        monkeypatch.setattr(engine._worker, "realized_search_path", lambda: "gumbel")
+        engine._note_leaf_tb_inactive()
+        assert _LEAF_TB_NOTE not in capsys.readouterr().out
+    finally:
+        engine._worker.close()

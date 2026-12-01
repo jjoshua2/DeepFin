@@ -14,11 +14,54 @@ Environment variables:
                          when running Python with ASAN.
   CAE_EXT_WERROR=1     — promote warnings to errors (strict builds)
 """
+import importlib.util
 import os
 import platform
+import shutil
+from pathlib import Path
 
 from setuptools import setup, Extension
+from setuptools.command.build_ext import build_ext as _build_ext
 import numpy as np
+
+_ROOT = Path(__file__).resolve().parent
+
+
+def _load_by_path(name: str, path: Path):
+    """Import a stdlib-only helper from this tree, or None when it is absent.
+
+    ``spec_from_file_location`` does not return None for a missing file (the
+    failure only surfaces in ``exec_module``), so the existence check is ours.
+    """
+    if not path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        return None
+    module = importlib.util.module_from_spec(spec)
+    import sys
+    sys.modules[name] = module  # dataclasses resolve annotations through sys.modules
+    spec.loader.exec_module(module)
+    return module
+
+
+# ⚑ ONE SOURCE OF TRUTH FOR WHAT EACH EXTENSION IS COMPILED FROM.
+# scripts/check_c_extensions_fresh.py lists every extension's transitive
+# .c/.h inputs (plus setup.py itself) for the training gate; the same list is
+# each Extension's ``depends`` below, so a header-only edit makes setuptools
+# recompile instead of reusing build/lib (and copying that stale object back
+# in place), and it is what build records hash. A tree without scripts/ (not
+# a supported install) builds with no depends and writes no records.
+_FRESHNESS_TOOL = _load_by_path(
+    "_cae_check_c_extensions_fresh", _ROOT / "scripts" / "check_c_extensions_fresh.py")
+_EXT_DEPENDENCIES: dict[str, tuple[str, ...]] = (
+    {} if _FRESHNESS_TOOL is None
+    else {spec.module: tuple(spec.dependencies) for spec in _FRESHNESS_TOOL.EXTENSION_SPECS}
+)
+
+
+def _depends(module: str) -> list[str]:
+    return list(_EXT_DEPENDENCIES.get(module, ()))
 
 
 def _env_enabled(name: str) -> bool:
@@ -176,6 +219,7 @@ _CBOARD_FAST_SLIDER_MACROS: list[tuple[str, str | None]] = [
 # once per encoded position, not per search node).
 features_ext = Extension(
     "chess_anti_engine.encoding._features_ext",
+    depends=_depends("chess_anti_engine.encoding._features_ext"),
     sources=["chess_anti_engine/encoding/_features_ext.c"],
     include_dirs=[np.get_include(), "chess_anti_engine/encoding"],
     extra_compile_args=_ext_compile_args(),
@@ -184,6 +228,7 @@ features_ext = Extension(
 
 lc0_ext = Extension(
     "chess_anti_engine.encoding._lc0_ext",
+    depends=_depends("chess_anti_engine.encoding._lc0_ext"),
     sources=["chess_anti_engine/encoding/_lc0_ext.c"],
     include_dirs=[np.get_include()],
     define_macros=_CBOARD_FAST_SLIDER_MACROS,
@@ -197,11 +242,7 @@ perft_ext = Extension(
     "chess_anti_engine.encoding._perft_ext",
     sources=["chess_anti_engine/encoding/_perft_ext.c"],
     include_dirs=["chess_anti_engine/encoding"],
-    depends=[
-        "chess_anti_engine/encoding/_cboard_impl.h",
-        "chess_anti_engine/encoding/_bitboard_planes_impl.h",
-        "chess_anti_engine/encoding/_slider_attacks_impl.h",
-    ],
+    depends=_depends("chess_anti_engine.encoding._perft_ext"),
     define_macros=_CBOARD_FAST_SLIDER_MACROS,
     extra_compile_args=_ext_compile_args(),
     extra_link_args=_ext_link_args(),
@@ -209,6 +250,7 @@ perft_ext = Extension(
 
 mcts_tree_ext = Extension(
     "chess_anti_engine.mcts._mcts_tree",
+    depends=_depends("chess_anti_engine.mcts._mcts_tree"),
     sources=["chess_anti_engine/mcts/_mcts_tree.c"],
     # The tree includes the encoding headers directly (_cboard_impl.h,
     # _features_impl.h, and the eval-plugin seam _value_provider.h, which itself
@@ -237,6 +279,7 @@ mcts_tree_ext = Extension(
 # gated against Stockfish precisely to keep that true.
 nnue_ext = Extension(
     "chess_anti_engine.nnue._nnue_ext",
+    depends=_depends("chess_anti_engine.nnue._nnue_ext"),
     sources=["chess_anti_engine/nnue/_nnue_ext.c"],
     include_dirs=[np.get_include(), "chess_anti_engine/encoding"],
     # ⚑ THIS IS THE EXTENSION PR-S2 EXISTS FOR. _nnue_ext.c includes
@@ -253,4 +296,133 @@ nnue_ext = Extension(
     extra_link_args=_ext_link_args(openmp=True),
 )
 
-setup(ext_modules=[features_ext, lc0_ext, perft_ext, mcts_tree_ext, nnue_ext])
+# Syzygy prober: the vendored Fathom (MIT, chess_anti_engine/tb/fathom/, with
+# one small marked local patch, see its VENDORED.md) compiled in _tb_fathom.c,
+# wrapped by _tb_ext.c. Pure C, so it avoids the host's C++ runtime mismatch.
+# The UCI engine's root DTZ shortcut imports it (uci/tb_root.py,
+# docs/tablebase_prober.md).
+#
+# ⚑ NO fast-slider macros, deliberately. define_macros apply to EVERY source
+# of an Extension, and Fathom's tbchess.c defines its own bishop_attacks /
+# rook_attacks / queen_attacks: the macros would silently rename Fathom's
+# functions inside _tb_fathom.c. _tb_ext.c includes _cboard_impl.h only for the
+# CBoard struct layout and calls no movegen or slider code, so the macros
+# would buy nothing there either.
+tb_ext = Extension(
+    "chess_anti_engine.tb._tb_ext",
+    depends=_depends("chess_anti_engine.tb._tb_ext"),
+    sources=["chess_anti_engine/tb/_tb_ext.c", "chess_anti_engine/tb/_tb_fathom.c"],
+    # fathom/src for tbprobe.h's `#include <tbconfig.h>`.
+    include_dirs=["chess_anti_engine/tb/fathom/src"],
+    # Export only PyInit__tb_ext: Fathom's tb_init/tb_probe_* are extern and
+    # would otherwise be global dynamic symbols that could interpose with
+    # another library's Fathom (or Stockfish's tbprobe) in the same process.
+    extra_compile_args=[*_ext_compile_args(), "-fvisibility=hidden"],
+    extra_link_args=[*_ext_link_args(), "-pthread"],
+)
+
+
+class build_ext_with_record(_build_ext):
+    """build_ext that writes a build record for every extension it COMPILED.
+
+    The record (chess_anti_engine/ext_build_record.py) holds the sha256 of the
+    built file and of each source in its dependency list, so the UCI engine's
+    startup gate can tell a real source edit from a timestamp-only change.
+
+    ⚑ A RECORD TRAVELS WITH THE OBJECT OF THE COMPILE THAT PRODUCED IT.
+    setuptools compiles into build/lib and, for an in-place build (editable
+    installs, scripts/build_production_extensions.py), then copies every
+    object into the source tree -- compiled this run or not. So:
+
+    - the record is written beside the build/lib object the moment that
+      object is linked, with the source hashes taken just BEFORE the compile
+      (if a source changes while it compiles, the record therefore reads
+      stale until the next build -- it fails closed, never open);
+    - whenever setuptools copies an object in place, its record is copied
+      with it, and an in-place record is deleted when the build/lib object
+      has none.
+
+    An in-place object therefore always carries the record of its own
+    compile: a header edited behind build/lib's back (an older mtime, as
+    extracting an archive over the tree gives) reads stale even though
+    nothing recompiled, and an object compiled by a build that later failed
+    on another extension carries its new record, not the old one.
+
+    A build/lib object with no record (built by a setup.py older than build
+    records, e.g. the production host's existing build/) is copied in place
+    without one when setuptools decides it is up to date; the gate then uses
+    its mtime fallback ("no build record"), against the object's own build
+    time, which the copy preserves. The next compile of it writes a record.
+    Wheels ship the build/lib record beside each extension.
+    """
+
+    _RECORD_MODULE = None
+
+    @classmethod
+    def _record_module(cls):
+        if cls._RECORD_MODULE is None:
+            cls._RECORD_MODULE = _load_by_path(
+                "_cae_ext_build_record", _ROOT / "chess_anti_engine" / "ext_build_record.py")
+        return cls._RECORD_MODULE
+
+    @staticmethod
+    def _stamp(path: Path):
+        try:
+            st = path.stat()
+        except OSError:
+            return None
+        return (st.st_ino, st.st_mtime_ns, st.st_size)
+
+    def build_extension(self, ext) -> None:
+        record_mod = self._record_module()
+        deps = _EXT_DEPENDENCIES.get(ext.name)
+        if record_mod is None or deps is None:
+            super().build_extension(ext)
+            return
+        # During setuptools' run() this is the build/lib path even for an
+        # in-place build: the object the compiler and linker write.
+        output = Path(self.get_ext_fullpath(ext.name))
+        before = self._stamp(output)
+        hashes = record_mod.hash_inputs(_ROOT, deps)
+        super().build_extension(ext)
+        if self._stamp(output) in (None, before):
+            return  # skipped as up to date: nothing compiled, keep its record
+        record = record_mod.record_path(output)
+        if hashes is None:
+            record.unlink(missing_ok=True)  # an input is missing: no claim at all
+            return
+        written = record_mod.write_record(output, module=ext.name, input_hashes=hashes)
+        print(f"build record: {written}")
+        if record_mod.hash_inputs(_ROOT, deps) != hashes:
+            print(f"build record: {ext.name}: a source changed during the compile; "
+                  "the record keeps the pre-compile hashes, so it reads stale until rebuilt")
+
+    def copy_extensions_to_source(self) -> None:
+        super().copy_extensions_to_source()
+        record_mod = self._record_module()
+        if record_mod is None:
+            return
+        build_py = self.get_finalized_command("build_py")
+        for ext in self.extensions:
+            fullname = self.get_ext_fullname(ext.name)
+            filename = self.get_ext_filename(fullname)
+            package = ".".join(fullname.split(".")[:-1])
+            regular = Path(self.build_lib) / filename
+            package_dir = getattr(build_py, "get_package_dir")(package)  # build_py, typed as Command
+            inplace = Path(package_dir) / Path(filename).name
+            if not regular.is_file():
+                continue  # not copied
+            src_record = record_mod.record_path(regular)
+            dst_record = record_mod.record_path(inplace)
+            if src_record.is_file():
+                shutil.copy2(src_record, dst_record)
+                print(f"build record: {dst_record} (copied with its object)")
+            elif dst_record.exists():
+                dst_record.unlink()  # it described some other object
+                print(f"build record: removed {dst_record}; {regular} has no record")
+
+
+setup(
+    ext_modules=[features_ext, lc0_ext, perft_ext, mcts_tree_ext, nnue_ext, tb_ext],
+    cmdclass={"build_ext": build_ext_with_record},
+)

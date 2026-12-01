@@ -15,9 +15,17 @@ from typing import Any, ClassVar
 import threading
 import time
 import unittest
+from chess_anti_engine.uci import __main__ as uci_main
+from chess_anti_engine.uci import wedge as uci_wedge
+from chess_anti_engine.uci.engine import _decayed_max as _engine_decayed_max
+from chess_anti_engine.uci.engine import _on_short_lived_thread as _engine_on_short_lived_thread
+from chess_anti_engine.uci.search import PoolSearchCounts, _EarlyStopEvent
+from chess_anti_engine.uci.tb_leaf import CLeafProbe
+from tests.uci_println_capture import capture_into
 
 SOURCE = Path(os.environ.get('UCI_TEST_SOURCE', str(Path(__file__).resolve().parents[1])))
 MODULE_HASHES = {}
+
 
 
 def definitions(relative, wanted, namespace: dict[str, Any]) -> dict[str, Any]:
@@ -92,16 +100,19 @@ class EvalWorker:
             self._pucv_pool.close()
         self._pucv_pool = None
 
-    def set_evaluator(self, primary):
+    def set_evaluator(self, primary, keep_pools=False):
         old, self.primary = self.primary, primary
-        self.clear_multi_gpu_pucv()
-        self._rpg_pool = None
+        if not keep_pools:
+            self.clear_multi_gpu_pucv()
+            self._rpg_pool = None
         old.close()
 
     def install_multi_gpu_pucv(self, factories, **_kwargs):
         self.pool_factory_calls += 1
         if self.refuse_install:
             raise self.refuse_install
+        # Like SearchWorker.install_multi_gpu_pucv: the pool replaces RPG.
+        self._rpg_pool = None
         self._pucv_pool = Wrapper([factory() for factory in factories])
 
 
@@ -111,9 +122,16 @@ def engine_fixture(enabled=False, parallel='pucv', devices=2):
     models = [SimpleNamespace(input_history_encoding='legacy', input_extra_features='v1') for _ in range(devices)]
     device_names = ['inert:' + str(i) for i in range(devices)]
     namespace: dict[str, Any] = {'os': os, 'DirectGPUEvaluator': Direct, 'MultiGPUDispatcher': Wrapper,
+                     'DegradingMultiGPUDispatcher': Wrapper,
                      'ThreadSafeGPUDispatcher': Wrapper, 'CUDAOwnerDispatcher': Wrapper,
                      'BatchCoalescingDispatcher': Wrapper, 'EncodedEvalCache': Wrapper,
-                     '_warmup_evaluator': lambda *_args, **_kwargs: None}
+                     '_warmup_evaluator': lambda *_args, **_kwargs: None,
+                     'wedge': uci_wedge, '_println': lambda *_args: True}
+    # The factory's module-level helpers, real (they only read the names they are given).
+    for helper in ('_release_cached_device_memory', '_close_chain', '_label_evaluator',
+                   'device_labels', 'graph_modes_per_device', '_announce_repeated_devices',
+                   '_pad_kw', 'resolve_multi_gpu_compile_mode'):
+        namespace[helper] = getattr(uci_main, helper)
     defs = definitions('chess_anti_engine/uci/__main__.py', ['_make_evaluator_factory', 'main._build.rebuild_evaluator'], namespace)
     build_eval = defs['_make_evaluator_factory'](models, device_names, False, 1, 8)
     options = SimpleNamespace(use_multi_gpu_pucv=enabled, search_parallel=parallel,
@@ -135,11 +153,26 @@ def engine_fixture(enabled=False, parallel='pucv', devices=2):
     if enabled and parallel == 'pucv' and devices >= 2:
         worker._pucv_pool = Wrapper([factory() for factory in factories(64, 8)])
 
-    ns = {'_println': messages.append}
+    def close_quietly(evaluator):
+        if evaluator is not None:
+            evaluator.close()
+
+    ns: dict[str, Any] = {'_println': capture_into(messages), '_close_quietly': close_quietly, 'gc': SimpleNamespace(collect=lambda: 0),
+          '_log': SimpleNamespace(error=lambda *_a, **_k: None),
+          '_on_short_lived_thread': _engine_on_short_lived_thread,
+          '_one_line': lambda exc: f'{type(exc).__name__}: {exc}'}
+    ns['OPTIONS_BY_NAME'] = {}
     methods = definitions('chess_anti_engine/uci/engine.py',
-                          ['Engine._handle_setoption', 'Engine._set_use_multi_gpu_pucv', 'Engine._install_multi_gpu_pucv_pool'], ns)
+                          ['Engine._handle_setoption', 'Engine._set_use_multi_gpu_pucv', 'Engine._install_multi_gpu_pucv_pool',
+                           'Engine._rebuild_or_keep', 'Engine._parse_check'], ns)
     cls = type('ActualOptionHandlers', (), {name.rsplit('.', 1)[-1]: fn for name, fn in methods.items()})
+    setattr(cls, '_parse_check', staticmethod(methods['Engine._parse_check']))  # `definitions` drops decorators
     engine: Any = cls()
+    # Real helpers (module globals intact): unchanged-value no-op and the
+    # post-fault rebuild cap the setters call.
+    from chess_anti_engine.uci.engine import Engine as _RealEngine
+    engine._unchanged = _RealEngine._unchanged
+    engine._rebuild_refused_after_fault = _RealEngine._rebuild_refused_after_fault
     engine._worker, engine._options = worker, options
     engine._rebuild_evaluator, engine._rebuild_multi_gpu_pucv_factories = observed_rebuild, factories
     engine._warmup_dirty = False
@@ -199,21 +232,30 @@ def search_fixture(rpg=True):
     class Witness(Exception):
         pass
     ns = {'dataclasses': dataclasses, 'threading': threading, 'time': time,
+              'cast': lambda _type, value: value, 'Any': Any,
               'chess': SimpleNamespace(Move=Move), 'move_to_index': lambda move, _board: {'d2d4':1, 'e2e4':2, 'g1f3':3}[move],
               '_DEFAULT_ABORT_FACTOR': 1.0, '_SOLVED_ROOT_TB_CHECK_LIMIT': 16,
               'SolvedRootWitnessUnavailable': Witness, 'run_gumbel_root_many_c': native_boundary,
-              '_try_immediate_checkmate': lambda *_args, **_kwargs: None, 'SearchResult': SimpleNamespace}
-    names = ['SearchWorker.run', 'SearchWorker._run_one_chunk', 'SearchWorker._run_gumbel_chunk',
+              '_try_immediate_checkmate': lambda *_args, **_kwargs: None, 'SearchResult': SimpleNamespace,
+              '_TREE_NODE_ID_LIMIT': 1 << 30, 'CLeafProbe': CLeafProbe,
+              '_EarlyStopEvent': _EarlyStopEvent,
+              'PoolSearchCounts': PoolSearchCounts}
+    names = ['SearchWorker.run', 'SearchWorker._drop_stale_tb_probe', 'SearchWorker._run_one_chunk', 'SearchWorker._run_gumbel_chunk',
+             'SearchWorker._run_gumbel_chunk_inner',
              'SearchWorker._pre_expand_root_for_pool', 'SearchWorker._chunk_budget',
-             'SearchWorker._should_stop_search', 'SearchWorker.reset_tree', '_allowed_root_indices']
+             'SearchWorker._should_stop_search', 'SearchWorker._depth_pv_len', 'SearchWorker._walker_chunk_stop', 'SearchWorker._walker_stop_reserve_ms', 'SearchWorker.reset_tree', '_allowed_root_indices',
+             'SearchWorker._root_visits_added', 'SearchWorker._root_visit_snapshot',
+             '_root_move_count']
     defs = definitions('chess_anti_engine/uci/search.py', names, ns)
     cls = type('ActualSearchCallers', (), {name.rsplit('.', 1)[-1]: fn for name, fn in defs.items() if name.startswith('SearchWorker.')})
     worker: Any = cls()
     worker._tree = worker._root_id = worker._tree_fen = None
     worker._root_pol_logits = worker._root_wdl_logits = None
+    worker._root_pol_key = None
     worker._rpg_pool = SimpleNamespace(n_groups=2, gather=8) if rpg else None
     worker._pucv_pool = worker._walker_pool = worker._pucv = None
     worker._tb_probe = None
+    worker._tb_leaf_disabled_notice = None
     worker._device, worker._rng, worker._cfg = 'cpu-stub', None, Config()
     worker._root_noise_scale, worker._minibatch_size, worker._vloss_weight = 0.0, 8, 1
     worker._evaluator, worker._chunk_sims, worker._max_tree_bytes = object(), 8, 0
@@ -222,15 +264,34 @@ def search_fixture(rpg=True):
     worker._invalidate_root_caches = invalidate
     worker._reset_batch_timing = lambda: None
     worker._record_batch_ms = lambda *_args: None
+    worker._note_chunk_time = lambda *_args: None  # chunk-time model (not under test)
+    worker._snapshot_reply_book = lambda *_args, **_kwargs: None  # busy-worker fallback snapshot
+    worker._note_chunk_overrun = lambda *_args: None  # chunk-time overrun estimate (not under test)
+    worker._timed_stop_margin_ms = lambda *_args, **_kwargs: 0.0
+    # The stub tree's `visits` counter stands in for the root's child visits,
+    # which `_run_one_chunk` now reads as the chunk's real completed count.
+    worker._emit_pv_info = lambda *_args, **_kwargs: None  # final-info hook (not under test)
+    worker._root_visit_total = lambda: (
+        getattr(worker._tree, 'visits', 0) if worker._root_id is not None else 0
+    )
     def root_eval(*_args):
         worker._root_pol_logits = [[0.0, 1.0, 2.0]]
         worker._root_wdl_logits = [[0.0, 0.0, 0.0]]
     worker._ensure_root_eval_cached = root_eval
+    # Hash accounting hooks (real tree memory API; the stub tree has none).
+    worker._sync_tree_growth_step = lambda: None
+    worker._tree_footprint_bytes = lambda: 0
+    worker._resolve_pending_compaction = lambda *_args, **_kwargs: None
+    worker._tree_node_count = lambda: 0
+    worker._record_growth_rate = lambda *_args: None
     worker._try_tb_shortcut = lambda *_args, **_kwargs: None
+    worker._chain_degrade_source = lambda: None  # no routing-chain degrade source
+    worker._rows_source = lambda: None  # no surviving-device rows source (healthy primary)
+    worker._classic_evaluator = lambda: worker._evaluator
     worker._time_capped_chunk = lambda chunk, *_args: chunk
     worker._is_shared_tree_path = lambda _allowed: False
     worker._maybe_emit_pv_info = lambda **kw: ([], 0, 0)
-    worker._clock_time_margin_ms = lambda *_args: 0.0
+    worker._clock_time_margin_ms = lambda *_args, **_kwargs: 0.0
     worker._abort_ready = lambda *_args: False
     worker._build_final_search_result = lambda **kw: SimpleNamespace(nodes=kw['total_nodes'],
         bestmove_uci='d2d4', ponder_uci=None, pv=('d2d4',), score_cp=0, tbhits=0, score_mate=None)
@@ -242,13 +303,18 @@ def phase_fixture(worker):
     class Witness(Exception):
         pass
     namespace = {'Deadline': Deadline, 'time': time, 'SolvedRootWitnessUnavailable': Witness,
-                     '_println': lambda text: None}
+                     '_println': lambda text: True, 'threading': threading,
+                     '_SILENCED_THREADS': set(), '_decayed_max': _engine_decayed_max}
     phase = definitions('chess_anti_engine/uci/engine.py', ['Engine._run_one_phase'], namespace)['Engine._run_one_phase']
     engine = SimpleNamespace(_worker=worker, _stop_event=threading.Event(), _gil_probe=None,
-                             _options=SimpleNamespace(abort_factor=1.0, ponder=False),
-                             _emit_info=lambda **kw: None, _emit_gil_profile=lambda **kw: None)
+                             _search_gen=0, _heartbeat=None, _prev_chunk_ms=None,
+                             _prev_first_chunk_ms=None,
+                             _options=SimpleNamespace(abort_factor=1.0, ponder=False, multi_pv=1),
+                             _emit_info=lambda **kw: None, _emit_gil_profile=lambda **kw: None,
+                             _note_searched_phase=lambda: None)
     limits = SimpleNamespace(deadline_ms=None, max_nodes=20, max_depth=None, optimum_ms=None,
-                             searchmoves=('d2d4', 'e2e4'), is_open_ended=lambda: False)
+                             searchmoves=('d2d4', 'e2e4'), is_open_ended=lambda: False, infinite=False,
+                             fixed_time=False, mate_moves=None)
     return lambda: phase(engine, limits, is_ponder=False, board=Board())
 
 
@@ -297,12 +363,17 @@ class TopologyTests(unittest.TestCase):
         old = worker.primary
         error = Refusal('pool-refusal')
         worker.refuse_install = error
+        before = set(map(id, Direct.instances))
         with self.assertRaises(Refusal) as caught:  # noqa: PT027 - stdlib-only inert harness
             engine.command('true')
         assert caught.exception is error
-        assert worker.primary is not old
-        assert all(x.closed == 1 for x in leaves(old))
-        assert all(not x.closed for x in leaves(worker.primary))
+        # Build-then-swap: the pool install failed, so the OLD primary is still
+        # installed and live, and the primary built for the pool was retired.
+        assert worker.primary is old
+        assert all(not x.closed for x in leaves(old))
+        built = [x for x in Direct.instances if id(x) not in before]
+        assert built
+        assert all(x.closed == 1 for x in built)
         assert not engine._options.use_multi_gpu_pucv
         assert not any(' on ' in text for text in messages)
 

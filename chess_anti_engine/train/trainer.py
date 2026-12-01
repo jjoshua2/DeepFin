@@ -12,7 +12,7 @@ from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Se
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import torch
@@ -20,6 +20,9 @@ from zclip import ZClip
 
 from chess_anti_engine.utils.amp import inference_autocast
 from chess_anti_engine.utils.atomic import atomic_write
+
+if TYPE_CHECKING:
+    from .frozen_policy_anchor import FrozenPolicyAnchor
 
 try:
     from torch.utils.tensorboard import SummaryWriter as _ImportedSummaryWriter
@@ -117,6 +120,29 @@ from .muon import MuonWithAuxAdam
 from .soda import SODA_STEP_KEY, SODAWeightDecayWrapper, mark_soda_weight_decay_groups
 
 SummaryWriter = _SummaryWriter  # skylos: ignore (used via runtime fallback)
+
+
+def _restore_nadam_host_scalars(optimizer: torch.optim.Optimizer) -> None:
+    """Restore NAdam's non-capturable scalar placement after any state load."""
+    if not isinstance(optimizer, torch.optim.NAdam):
+        return
+    for group in optimizer.param_groups:
+        if group.get("capturable", False):
+            continue
+        for parameter in group["params"]:
+            state = optimizer.state.get(parameter)
+            if not state:
+                continue
+            for key in ("step", "mu_product"):
+                value = state.get(key)
+                if isinstance(value, torch.Tensor) and value.device.type != "cpu":
+                    # NAdam initializes these on CPU when not capturable, but
+                    # torch.load(map_location=device) moves step to CUDA and
+                    # Optimizer.load_state_dict casts mu_product there even
+                    # from a CPU checkpoint. Eager NAdam reads both via .item()
+                    # per parameter/update. Restore placement, not their value,
+                    # dtype or shape; moments must stay with the parameters.
+                    state[key] = value.to(device="cpu")
 
 
 class UnsupportedWarmStartError(Exception):
@@ -2679,6 +2705,7 @@ def trainer_kwargs_from_config(config: dict, *, log_dir: Path | None = None) -> 
         "zclip_alpha": _f("zclip_alpha", 0.97),
         "zclip_clip_factor": _f("zclip_clip_factor", 1.0),
         "zclip_max_norm": zclip_max_norm,
+        "grad_clip_mode": config.get("grad_clip_mode", "zclip"),
         "use_amp": bool(config.get("use_amp", True)),
         "feature_dropout_p": _f("feature_dropout_p", 0.3),
         "rebuild_sf_targets": bool(config.get("rebuild_sf_targets", False)),
@@ -2871,6 +2898,7 @@ class Trainer:
         zclip_alpha: float = 0.97,
         zclip_clip_factor: float = 1.0,
         zclip_max_norm: float | None = 1.0,
+        grad_clip_mode: str = "zclip",
         log_dir: Path | None = None,
         use_amp: bool = True,
         feature_dropout_p: float = 0.3,
@@ -2967,6 +2995,11 @@ class Trainer:
         prefetch_split_timing: bool = False,
         model_config: ModelConfig | None = None,
     ):
+        if grad_clip_mode not in ("zclip", "none"):
+            raise ValueError("grad_clip_mode must be 'zclip' or 'none'")
+        if grad_clip_mode == "none" and zclip_max_norm is not None:
+            raise ValueError("grad_clip_mode='none' requires zclip_max_norm=None")
+        self.grad_clip_mode = grad_clip_mode
         self.device = device
   # Declared as nn.Module; torch.compile (below) wraps it in a Module
   # subclass at runtime, but its stub types return Callable — cast on
@@ -3188,6 +3221,8 @@ class Trainer:
                 param_groups, lr=lr, betas=(0.9, 0.98), eps=1e-7,
                 decoupled_weight_decay=True,
             )
+            # A post-hook covers exact, warm and delegated optimizer restores.
+            self.opt.register_load_state_dict_post_hook(_restore_nadam_host_scalars)
         elif optimizer == "adamw":
             self.opt = torch.optim.AdamW(param_groups, lr=lr)
         elif optimizer == "muon" or optimizer == "aurora":
@@ -3333,6 +3368,9 @@ class Trainer:
         self.step = 0
         self._tb_log_interval = max(1, int(tb_log_interval))
         self._prefetch_batches = bool(prefetch_batches)
+        # Explicit finite-family opt-in only; no YAML/default/reload surface.
+        self._frozen_policy_anchor: FrozenPolicyAnchor | None = None
+        self._frozen_policy_anchor_identity: dict[str, Any] | None = None
         self._prefetch_split_timing = bool(prefetch_split_timing)
 
         self.use_amp = bool(use_amp)
@@ -4056,6 +4094,17 @@ class Trainer:
         return True
 
     def _zclip_step(self, *, collect_stats: bool) -> tuple[float, dict[str, float] | None]:
+        if self.grad_clip_mode == "none":
+            # Measure through the same local/distributed norm implementation,
+            # without ZClip.step's gradient scaling OR adaptive-state update.
+            # The optimizer-step nonfinite guard still consumes this norm.
+            total_norm = float(self.zclip._compute_grad_norm(self._grad_clip_target))
+            stats = {
+                "total_norm": total_norm, "effective_clip": total_norm,
+                "adaptive_clip": 0.0, "adaptive_bound": 0.0,
+                "hard_clip": 0.0, "clipped": 0.0,
+            } if collect_stats else None
+            return total_norm, stats
         if not collect_stats:
             return float(self.zclip.step(self._grad_clip_target)), None
 
@@ -4870,7 +4919,8 @@ class Trainer:
         split_timing: _BatchPrefetchSplitTiming | None = None,
     ) -> Iterator[dict[str, torch.Tensor]]:
         """Training batches, serialized when exact replay owns a hard cap."""
-        if not bool(getattr(buf, "exact_without_replacement", False)):
+        if not (bool(getattr(buf, "exact_without_replacement", False))
+                or bool(getattr(buf, "stored_row_quota", False))):
             if split_timing is not None:
                 yield from self._iter_timed_prefetched_training_batches(
                     buf, batch_size=batch_size, mirror_prob=mirror_prob,
@@ -4932,11 +4982,16 @@ class Trainer:
                     host_batch, split_timing,
                 )
             del host_batch
-            yield device_batch
-            # A suspended generator retains its locals.  Drop the yielded
-            # mapping before constructing the next host batch; on CPU its
-            # tensors may alias the NumPy storage directly.
-            del device_batch
+            try:
+                yield device_batch
+            finally:
+                # Release the final CPU tensor alias before returning borrowed
+                # host-byte credit. Optimizer success is acknowledged separately;
+                # faults must retain taint and cannot produce a clean checkpoint.
+                del device_batch
+                if bool(getattr(buf, "borrowed_row_batches", False)):
+                    release_completed = getattr(buf, "release_completed_batch")
+                    release_completed()
 
     def _iter_exact_overlapped_batches(
         self, buf: ReplayBuffer, *, batch_size: int, mirror_prob: float,
@@ -5378,6 +5433,13 @@ class Trainer:
                 flush=True,
             )
             return False
+        if getattr(self, "grad_clip_mode", "zclip") == "none" and new is not None:
+            print(
+                "[trainer] REFUSING zclip_max_norm while grad_clip_mode='none'; "
+                "changing clipping mode requires restart",
+                flush=True,
+            )
+            return False
         if new == old:
             return False
         self.zclip.max_grad_norm = new  # pyright: ignore[reportAttributeAccessIssue]
@@ -5714,6 +5776,40 @@ class Trainer:
         self._log_metrics(metrics, tag)
         return metrics
 
+    def configure_frozen_policy_anchor(self, specification: dict[str, Any]) -> None:
+        """One explicit new-family setup; coefficient0 never touches a reference."""
+        from chess_anti_engine.policy_anchor_spec import validate_spec
+        from .frozen_policy_anchor import FrozenPolicyAnchor
+
+        if self._frozen_policy_anchor_identity is not None or self._model_config is None:
+            raise ValueError("frozen policy anchor requires one complete explicit setup")
+        arch = {"_schema_version": ARCH_SCHEMA_VERSION, **dataclasses.asdict(self._model_config)}
+        identity = validate_spec(specification, arch)
+        if identity["coefficient"] == 0:
+            self._frozen_policy_anchor_identity = identity
+            return
+        if self._prefetch_batches or self.accum_steps != 1 or hasattr(self.model, "_orig_mod") or self.resid_channel_dropout != 0:
+            raise ValueError("frozen policy anchor supports eager single-microbatch replacement replay only")
+        anchor = FrozenPolicyAnchor(identity, self.model)
+        optimized = {id(p) for group in self.opt.param_groups for p in group["params"]}
+        if any(id(p) in optimized for p in anchor.model.parameters()):
+            raise ValueError("reference belongs to student optimizer")
+        self._frozen_policy_anchor = anchor
+        self._frozen_policy_anchor_identity = identity
+
+    def frozen_policy_anchor_state(self) -> dict[str, Any] | None:
+        """Fixed identity only, never duplicate reference weights in student state."""
+        from copy import deepcopy
+
+        if self._frozen_policy_anchor is not None:
+            self._frozen_policy_anchor.custody()
+        return deepcopy(self._frozen_policy_anchor_identity)
+
+    def frozen_policy_anchor_diagnostics(self) -> dict[str, Any] | None:
+        if self._frozen_policy_anchor is None:
+            return None
+        return self._frozen_policy_anchor.diagnostics()
+
     def _apply_feature_group_dropout(self, x: torch.Tensor) -> None:
         """Per-group classical-feature dropout applied in-place on x[:, base:, ...]."""
         base = int(self._base_input_planes)
@@ -5779,6 +5875,7 @@ class Trainer:
             exact_epoch = bool(
                 getattr(buf, "exact_without_replacement", False)
             )
+            stored_row_quota = bool(getattr(buf, "stored_row_quota", False))
             with phases.phase("fwd_loss_s"):
                 self._apply_feature_group_dropout(batch["x"])
                 with self._amp_context():
@@ -5803,21 +5900,27 @@ class Trainer:
                     if balance_loss is not None and self.resid_channel_balance_weight > 0.0:
                         losses["channel_balance"] = balance_loss
                         losses["total"] = losses["total"] + self.resid_channel_balance_weight * balance_loss
-                    # ``compute_loss`` returns a row mean. Exact preflight
-                    # refuses a long game that would force extra undersized
-                    # optimizer steps; every accepted schedule is at least 99%
-                    # full (the production plan is 511/512). Preserve a constant
-                    # 1/requested_batch_size gradient
-                    # coefficient per row before Aurora/AdamW transforms it;
-                    # ordinary replacement replay keeps its historical scale.
+                    # ``compute_loss`` returns a row mean. Exact epochs and
+                    # stored-row quotas keep a constant 1/requested_batch_size
+                    # coefficient per real row, including a final partial batch.
+                    # The scale below applies after any anchor penalty is added.
+                    # The tail is still one real adaptive optimizer/decay step;
+                    # no padded-batch or fixed-update arithmetic equivalence is
+                    # claimed. Ordinary replacement keeps its historical scale.
                     exact_row_scale = (
                         float(realized_batch_rows) / float(batch_size)
-                        if exact_epoch
+                        if exact_epoch or stored_row_quota
                         else 1.0
                     )
-                    loss = (
-                        losses["total"] * exact_row_scale / self.accum_steps
-                    )
+                    training_total = losses["total"]
+                    if self._frozen_policy_anchor is not None:
+                        if exact_epoch:
+                            raise ValueError("frozen policy anchor refuses exact-epoch replay")
+                        penalty = self._frozen_policy_anchor.penalty(out, batch)
+                        if penalty is not None:
+                            training_total = training_total + penalty
+                        del penalty
+                    loss = training_total * exact_row_scale / self.accum_steps
             with phases.phase("bwd_s"):
                 loss.backward()
 
@@ -5833,7 +5936,7 @@ class Trainer:
                 total_scale=float(self.accum_steps),
                 mean_weight=(
                     float(realized_batch_rows)
-                    if exact_epoch
+                    if exact_epoch or stored_row_quota
                     else 1.0
                 ),
             )
@@ -5849,7 +5952,7 @@ class Trainer:
             # evaluates its RHS first, so merely reusing the name on the next
             # loop iteration would otherwise keep this batch alive throughout
             # construction of its successor.
-            del batch, out, losses, loss, _rel
+            del batch, out, losses, loss, _rel, training_total
 
         step_opt_stats["samples_seen"] = float(step_samples_seen)
 
@@ -5902,7 +6005,8 @@ class Trainer:
             step_opt_stats["nonfinite_grad"] = 1.0
             step_opt_stats["lr"] = float(self.opt.param_groups[0]["lr"])
             self.opt.zero_grad(set_to_none=True)
-            if bool(getattr(buf, "exact_without_replacement", False)):
+            if (bool(getattr(buf, "exact_without_replacement", False))
+                    or bool(getattr(buf, "stored_row_quota", False))):
                 raise RuntimeError(
                     "exact without-replacement training cannot discard a "
                     "non-finite-gradient update after consuming its rows; "
@@ -5984,6 +6088,12 @@ class Trainer:
         #     prevents. Training-only placement keeps the measurement's call graph
         #     byte-identical.
         self._assert_gated_heads_exist()
+        if bool(getattr(buf, "borrowed_row_batches", False)):
+            if (not bool(getattr(buf, "stored_row_quota", False)) or self.accum_steps != 1
+                    or self._prefetch_batches or bool(getattr(buf, "host_batch_overlap", False))):
+                raise ValueError("borrowed row batches require serialized single-microbatch training")
+            if not callable(getattr(buf, "mark_batch_completed", None)) or not callable(getattr(buf, "release_completed_batch", None)):
+                raise TypeError("borrowed row batch completion hooks required")
         self.model.train()
   # Always on, one instance per window, no config key. See
   # `_PipelinePhaseTimer` for why there is no switch and what the two clocks
@@ -6093,7 +6203,8 @@ class Trainer:
                     # CUDA retry branch -- otherwise the first fault advances
                     # the one-shot iterator and the run can still report a
                     # complete step count over an incomplete corpus.
-                    if bool(getattr(buf, "exact_without_replacement", False)):
+                    if (bool(getattr(buf, "exact_without_replacement", False))
+                            or bool(getattr(buf, "stored_row_quota", False))):
                         raise
                     if "CUDA" not in str(exc) or _attempt >= 2:
                         raise
@@ -6147,7 +6258,8 @@ class Trainer:
                     else:
                         step_loss_denominator = (
                             int(step_opt_stats.get("samples_seen", 0.0))
-                            if bool(getattr(buf, "exact_without_replacement", False))
+                            if (bool(getattr(buf, "exact_without_replacement", False))
+                                or bool(getattr(buf, "stored_row_quota", False)))
                             else step_n_micro
                         )
                         pending_step_loss.append((
@@ -6157,7 +6269,17 @@ class Trainer:
                     self.writer.add_scalar("train/lr", self.opt.param_groups[0]["lr"], self.step)
                 self.step += 1
                 train_steps_done += 1
+                if bool(getattr(buf, "borrowed_row_batches", False)):
+                    mark_completed = getattr(buf, "mark_batch_completed")
+                    mark_completed()
                 break
+        except BaseException as error:
+            if bool(getattr(buf, "stored_row_quota", False)):
+                abort = getattr(buf, "abort_consumption", None)
+                if not callable(abort):
+                    raise TypeError("stored-row quota buffer lacks abort_consumption") from error
+                abort()
+            raise
         finally:
             batch_iter.close()
 
@@ -6284,7 +6406,8 @@ class Trainer:
             )
         metric_denominator = (
             train_samples_seen
-            if bool(getattr(buf, "exact_without_replacement", False))
+            if (bool(getattr(buf, "exact_without_replacement", False))
+                or bool(getattr(buf, "stored_row_quota", False)))
             else n_micro
         )
         metrics = self._build_metrics(
@@ -6377,6 +6500,7 @@ class Trainer:
   # while `initialized` is False), so the run drops into a hard-cap-only
   # regime and then re-converges the EMA from wherever warmup put it.
             "zclip": self.zclip_state_dict(),
+            "grad_clip_mode": self.grad_clip_mode,
         }
   # ⚑ The NAMES behind `opt`'s integer indices. `Optimizer.state_dict()` keys
   # its `state` by position in the flattened `param_groups` order and records
@@ -6395,6 +6519,10 @@ class Trainer:
   # trade a true-but-unused record for a special case, and would silently start
   # lying the moment `_ChainedOptimizer.state_dict` learns to emit groups.
         opt_param_names = self._optimizer_param_names()
+        if self._frozen_policy_anchor_identity is not None:
+            from chess_anti_engine.policy_anchor_spec import CHECKPOINT_KEY
+
+            state[CHECKPOINT_KEY] = self.frozen_policy_anchor_state()
         if opt_param_names is not None:
             state["opt_param_names"] = opt_param_names
         if self._model_config is not None:
@@ -6998,6 +7126,8 @@ class Trainer:
         # Trainer checkpoints include optimizer/scheduler/RNG pickles, so resume needs the
         # full trusted checkpoint payload rather than PyTorch's weights-only loader.
         ckpt = torch.load(str(path), map_location=self.device, weights_only=False)
+        if exact_resume and ckpt.get("grad_clip_mode", "zclip") != self.grad_clip_mode:
+            raise ValueError("exact resume requires identical grad_clip_mode")
         self.fresh_rl_donor_provenance = ckpt.get("fresh_rl_donor_provenance")
         if exact_resume:
             # Fixed-epoch restart must refuse the warm-start loader's deliberate

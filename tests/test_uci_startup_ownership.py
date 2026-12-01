@@ -9,6 +9,7 @@ import pytest
 
 from chess_anti_engine.inference_dispatcher import BatchCoalescingDispatcher
 from chess_anti_engine.uci import __main__ as main
+from chess_anti_engine.uci import wedge
 from chess_anti_engine.uci.engine import Engine
 from chess_anti_engine.uci.search import SearchWorker
 
@@ -36,8 +37,8 @@ class CpuEvaluator:
 
 
 class CountingDispatcher(BatchCoalescingDispatcher):
-    def __init__(self, *, fail_close=False):
-        super().__init__(CpuEvaluator(), max_batch=64)
+    def __init__(self, *, fail_close=False, inner=None):
+        super().__init__(inner if inner is not None else CpuEvaluator(), max_batch=64)
         self.close_calls = 0
         self.fail_close = fail_close
 
@@ -68,6 +69,19 @@ def configure_main(monkeypatch, primary, factory_builder):
     monkeypatch.setattr(main.sys, "stdin", iter(["isready\n", "quit\n"]))
 
 
+def _record_startup_failures(monkeypatch) -> list[BaseException]:
+    """Startup failure is reported and turned into exit code 1, not raised."""
+    reported: list[BaseException] = []
+    real = main._report_startup_failure
+
+    def record(exc):
+        reported.append(exc)
+        real(exc)
+
+    monkeypatch.setattr(main, "_report_startup_failure", record)
+    return reported
+
+
 def clean_probe(workers, primary):
     for worker, walker in workers:
         # Baseline failures retain idle threads; retire them after observations.
@@ -82,9 +96,10 @@ def clean_probe(workers, primary):
             pass
 
 
-@pytest.mark.parametrize("failed_index", [0, 1])
 @pytest.mark.parametrize("cleanup_fails", [False, True])
-def test_main_secondary_factory_failure_releases_primary_once(monkeypatch, failed_index, cleanup_fails):
+def test_main_every_secondary_factory_failing_releases_primary_once(monkeypatch, cleanup_fails):
+    """With every device failing there is nothing to degrade onto: startup is
+    reported, exits 1 before readyok, and releases everything it owned."""
     primary = CountingDispatcher(fail_close=cleanup_fails)
     workers = record_workers(monkeypatch)
     helpers = [CpuEvaluator(), CpuEvaluator()]
@@ -92,27 +107,82 @@ def test_main_secondary_factory_failure_releases_primary_once(monkeypatch, faile
     error = RuntimeError("secondary factory failure")
 
     def factory(index):
+        del index
+        factory_threads.append(threading.current_thread())
+        raise error
+
+    configure_main(monkeypatch, primary, lambda *_a, **_kw: [lambda: factory(0), lambda: factory(1)])
+    try:
+        reported = _record_startup_failures(monkeypatch)
+        assert main.main() == 1  # reported and exited non-zero, before readyok
+        assert len(reported) == 1
+        assert "secondary factory failure" in str(reported[0])
+        assert primary.close_calls == 1
+        assert primary._shutdown.is_set()
+        assert not primary._submitter.is_alive()
+        assert len(factory_threads) == 2
+        assert not any(t.is_alive() for t in factory_threads)
+        assert len(workers) == 1
+        assert not any(t.is_alive() for t in workers[0][1]._threads)
+        assert [h.close_calls for h in helpers] == [0, 0]
+    finally:
+        clean_probe(workers, primary)
+
+
+@pytest.mark.parametrize("failed_index", [0, 1])
+def test_main_one_secondary_factory_failing_starts_degraded(monkeypatch, capsys, failed_index):
+    """One of N devices failing at startup no longer refuses to start: the
+    engine answers readyok on the others and says DEGRADED (a selfcheck failure
+    marker) before it. That drop is a device fault (``uci.wedge``): the failed
+    device's thread does not end but parks, and the survivor's evaluator is
+    kept for its (parked) worker, never closed. (The real ``quit`` then leaves
+    with ``os._exit``; conftest makes that return so ``main()`` can be read.)"""
+    primary = CountingDispatcher(inner=_FullPolicyEvaluator())
+    workers = record_workers(monkeypatch)
+    helpers = [_FullPolicyEvaluator(), _FullPolicyEvaluator()]
+    factory_threads = []
+
+    def factory(index):
         factory_threads.append(threading.current_thread())
         if index == failed_index:
-            raise error
+            raise RuntimeError("secondary factory failure")
         return helpers[index]
 
     configure_main(monkeypatch, primary, lambda *_a, **_kw: [lambda: factory(0), lambda: factory(1)])
     try:
-        with pytest.raises(RuntimeError) as caught:
-            main.main()
-        assert "secondary factory failure" in str(caught.value)
-        assert primary.close_calls == 1
-        assert primary._shutdown.is_set()
-        assert not primary._submitter.is_alive()
-        assert factory_threads
-        assert not any(t.is_alive() for t in factory_threads)
-        assert len(workers) == 1
-        assert not any(t.is_alive() for t in workers[0][1]._threads)
-        assert helpers[1 - failed_index].close_calls == 1
+        reported = _record_startup_failures(monkeypatch)
+        assert main.main() == 0
+        assert reported == []
+        out = capsys.readouterr().out
+        degraded = [ln for ln in out.splitlines() if "multi-GPU DEGRADED" in ln]
+        assert len(degraded) == 1, out
+        assert "failed at startup" in degraded[0]
+        assert "1 of 2" in degraded[0]
+        assert out.index(degraded[0]) < out.index("readyok")
+        failed = factory_threads[failed_index]
+        assert not failed.is_alive() or failed in wedge.parked_threads()
+        assert wedge.device_fault() is not None
         assert helpers[failed_index].close_calls == 0
+        assert helpers[1 - failed_index].close_calls == 0
+        assert primary.close_calls == 1
     finally:
         clean_probe(workers, primary)
+
+
+class _FullPolicyEvaluator(CpuEvaluator):
+    """An evaluator whose answers a real (tiny) search can consume."""
+
+    def evaluate_encoded(self, xs, relations=None):
+        del relations
+        return np.zeros((len(xs), 4672), np.float32), np.zeros((len(xs), 3), np.float32)
+
+    def evaluate_inplace_async(self, batch, *, slot=0, relations=None):
+        del slot, relations
+        return np.zeros((batch, 4672), np.float32), np.zeros((batch, 3), np.float32), None
+
+    def get_input_buffer(self, batch, *, slot=0):
+        del slot
+        return np.zeros((batch, 146, 8, 8), np.float32)  # the default v1 planes
 
 
 @pytest.mark.parametrize("cleanup_fails", [False, True])
@@ -132,9 +202,9 @@ def test_main_factory_builder_failure_retires_partial_worker_and_preserves_error
         monkeypatch.setattr(SearchWorker, "close", failed_cleanup)
     configure_main(monkeypatch, primary, factory_builder)
     try:
-        with pytest.raises(RuntimeError) as caught:
-            main.main()
-        assert caught.value is error
+        reported = _record_startup_failures(monkeypatch)
+        assert main.main() == 1
+        assert reported == [error]
         assert primary.close_calls == 1
         assert primary._shutdown.is_set()
         assert not primary._submitter.is_alive()
@@ -161,6 +231,7 @@ def test_main_success_transfers_primary_and_closes_owned_helpers_once(monkeypatc
     monkeypatch.setattr(Engine, "warmup_search", lambda _self: None)
     try:
         assert main.main() == 0
+        assert wedge.device_fault() is None  # the no-fault path: closes, no parking
         assert primary.close_calls == 1
         assert primary._shutdown.is_set()
         assert not primary._submitter.is_alive()
@@ -180,6 +251,7 @@ def test_engine_close_retires_owned_idle_walkers():
     try:
         engine.close()
         engine.close()
+        assert wedge.device_fault() is None
         assert primary.close_calls == 1
         assert pool._shutdown.is_set()
         assert not any(t.is_alive() for t in pool._threads)

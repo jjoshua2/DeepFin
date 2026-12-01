@@ -59,6 +59,9 @@
  * file so the check resolver decides "terminal, and worth what" with the SAME
  * code the tree does, rather than a second copy that can drift. */
 #include "_search_terminal.h"
+/* Diagnostic census uses the SAME structural equality as the canonical graph.
+ * No graph or search state is added to MCTSTree. */
+#include "_position_dag.h"
 
 /* PyCBoard layout — must match _lc0_ext.c's typedef exactly. */
 typedef struct { PyObject_HEAD CBoard board; } PyCBoard;
@@ -210,6 +213,9 @@ static int extract_cboards(PyObject *list, int32_t n,
 
 #define INITIAL_NODE_CAP   4096
 #define INITIAL_CHILD_CAP  65536
+/* Node and child ids are int32: no pool may hold more slots than this. The
+ * UCI search stops (tree_ids) well before node_count gets near it. */
+#define TREE_MAX_SLOTS     ((int64_t)INT32_MAX - 1)
 
 /* Solved-node status, from the node's side-to-move perspective.
  * Stored in TreeData.solved[node_id] as int8_t.
@@ -275,10 +281,25 @@ typedef struct {
     int32_t child_count;
     int32_t child_cap;
 
-    /* Optional CBoard cache for prepare_gumbel_leaves (lazily allocated) */
-    CBoard  *cb_cache;      /* one CBoard per node (indexed by node_id) */
-    int8_t  *cb_valid;      /* 1 if cb_cache[node_id] is populated */
-    int32_t  cb_cache_cap;  /* allocated capacity */
+    /* Optional CBoard cache for prepare_gumbel_leaves (lazily allocated).
+     * DENSE: cb_slot maps node_id -> index into cb_pool (-1 = no entry), and
+     * cb_pool holds only the boards actually cached (about one per evaluated
+     * leaf, i.e. ~1 in 25 nodes). The previous layout stored one CBoard
+     * (~1.6 KB) per node id, so it ALLOCATED ~25x the boards it held and made
+     * one or two 4 KB pages resident per entry — the capacity-based
+     * memory_bytes() then reported ~41 KB per visit against ~7 KB of RSS. */
+    int32_t *cb_slot;       /* [cb_slot_cap] pool index per node id, -1 = none */
+    int32_t  cb_slot_cap;   /* allocated length of cb_slot (tracks node_cap) */
+    CBoard  *cb_pool;       /* [cb_pool_cap] cached boards, insertion order */
+    int32_t  cb_pool_count; /* live entries in cb_pool */
+    int32_t  cb_pool_cap;   /* allocated length of cb_pool */
+
+    /* Upper bound on node slots ONE tree_grow_nodes call may add (0 = plain
+     * doubling, the selfplay/training default). The UCI engine sets it so a
+     * growth step near the Hash cap cannot double a multi-GB node arena in
+     * one go (node arrays are zero-filled on growth, so capacity is resident).
+     * Configuration, not tree state: survives reset() and reset_compact(). */
+    int32_t  grow_step_max;
 
     /* Per-node Zobrist hash (for DAG transposition detection) */
     uint64_t *node_hash;    /* hash per node_id */
@@ -318,6 +339,13 @@ typedef struct {
     pthread_mutex_t tree_lock;
     int tree_lock_initialized;
 } TreeData;
+
+/* Cached board of node `nid`, or NULL when it has none. */
+static inline const CBoard *tree_cb_lookup(const TreeData *t, int32_t nid) {
+    if (nid < 0 || nid >= t->cb_slot_cap) return NULL;
+    int32_t slot = t->cb_slot[nid];
+    return slot >= 0 ? &t->cb_pool[slot] : NULL;
+}
 
 /* One parent-perspective Q contract for public queries and root halving.
  * A proven parent loss applies to every child, even when a tablebase solved
@@ -399,9 +427,12 @@ static int tree_init(TreeData *t) {
     t->child_action = (int32_t *)malloc(t->child_cap * sizeof(int32_t));
     t->child_node = (int32_t *)malloc(t->child_cap * sizeof(int32_t));
 
-    t->cb_cache = NULL;
-    t->cb_valid = NULL;
-    t->cb_cache_cap = 0;
+    t->cb_slot = NULL;
+    t->cb_slot_cap = 0;
+    t->cb_pool = NULL;
+    t->cb_pool_count = 0;
+    t->cb_pool_cap = 0;
+    t->grow_step_max = 0;
 
     /* Per-node hash + hash table for DAG transposition detection */
     t->node_hash = (uint64_t *)calloc(t->node_cap, sizeof(uint64_t));
@@ -460,8 +491,8 @@ static void tree_free(TreeData *t) {
     free(t->has_solved_child);
     free(t->child_action);
     free(t->child_node);
-    free(t->cb_cache);
-    free(t->cb_valid);
+    free(t->cb_slot);
+    free(t->cb_pool);
     free(t->node_hash);
     free(t->hash_table);
     memset(t, 0, sizeof(TreeData));
@@ -469,7 +500,12 @@ static void tree_free(TreeData *t) {
 
 
 static int tree_grow_nodes(TreeData *t) {
-    int32_t new_cap = t->node_cap * 2;
+    if (t->node_cap >= TREE_MAX_SLOTS) return -1;
+    int64_t want = (int64_t)t->node_cap * 2;
+    if (t->grow_step_max > 0 && want - t->node_cap > t->grow_step_max)
+        want = (int64_t)t->node_cap + t->grow_step_max;
+    if (want > TREE_MAX_SLOTS) want = TREE_MAX_SLOTS;
+    int32_t new_cap = (int32_t)want;
 
     /* Each realloc is committed to the struct only on success so that an
      * OOM mid-growth leaves t->* pointing at the still-valid old buffers
@@ -639,9 +675,9 @@ static int cboard_context_match(const CBoard *d, const CBoard *own,
 
 static int tt_donor_context_match(const TreeData *t, int32_t donor,
                                   const CBoard *own) {
-    if (donor < 0 || donor >= t->cb_cache_cap || !t->cb_valid[donor])
-        return 0;
-    return cboard_context_match(&t->cb_cache[donor], own, 0);
+    const CBoard *d = tree_cb_lookup(t, donor);
+    if (!d) return 0;
+    return cboard_context_match(d, own, 0);
 }
 
 /* Newly built/manual roots are unbound until their first Gumbel search.
@@ -650,8 +686,9 @@ static int tt_donor_context_match(const TreeData *t, int32_t donor,
 static int tree_root_context_match(const TreeData *t, int32_t root,
                                    const CBoard *own) {
     if (root < 0 || root >= t->node_count) return 0;
-    if (root < t->cb_cache_cap && t->cb_valid[root])
-        return cboard_context_match(&t->cb_cache[root], own, 1);
+    const CBoard *root_cb = tree_cb_lookup(t, root);
+    if (root_cb)
+        return cboard_context_match(root_cb, own, 1);
     if (t->parent[root] < 0) return 1;  /* new/manual unbound top-level root */
 
     /* Forced collapse can expand or solve intermediate nodes without caching
@@ -660,13 +697,13 @@ static int tree_root_context_match(const TreeData *t, int32_t root,
      * replace evaluated/solved state on an advanced root. */
     int32_t actions[MCTS_MAX_PATH], n = 0, ancestor = root;
     while (ancestor >= 0 && ancestor < t->node_count &&
-           !(ancestor < t->cb_cache_cap && t->cb_valid[ancestor])) {
+           !tree_cb_lookup(t, ancestor)) {
         if (n >= MCTS_MAX_PATH || t->action_from_parent[ancestor] < 0) return 0;
         actions[n++] = t->action_from_parent[ancestor];
         ancestor = t->parent[ancestor];
     }
     if (ancestor < 0 || ancestor >= t->node_count) return 0;
-    CBoard cb = t->cb_cache[ancestor];
+    CBoard cb = *tree_cb_lookup(t, ancestor);
     for (int32_t i = n - 1; i >= 0; i--)
         cboard_push_index(&cb, actions[i]);
     return cboard_context_match(&cb, own, 1);
@@ -679,7 +716,9 @@ static int tree_root_context_match(const TreeData *t, int32_t root,
 static int32_t tree_ht_probe(const TreeData *t, uint64_t hash) {
     int32_t slot = (int32_t)(hash & (uint64_t)t->ht_mask);
     int32_t nid = __atomic_load_n(&t->hash_table[slot], __ATOMIC_ACQUIRE);
-    if (nid >= 0 && t->node_hash[nid] == hash)
+    /* Bound by node_count too: a stale slot (e.g. one a compaction failed to
+     * remap) must read as a miss, never index past the live arena. */
+    if (nid >= 0 && nid < t->node_count && t->node_hash[nid] == hash)
         return nid;
     return -1;
 }
@@ -708,10 +747,17 @@ static void tree_ht_insert(TreeData *t, uint64_t hash, int32_t node_id) {
 
 
 static int tree_grow_children(TreeData *t, int32_t need) {
-    int32_t new_cap = t->child_cap;
-    while (new_cap < t->child_count + need)
-        new_cap *= 2;
-    if (new_cap == t->child_cap) return 0;
+    /* int64 throughout: an int32 `new_cap *= 2` wrapped to 0 past 2^30 and
+     * spun forever holding tree_lock. Child ids are int32, so the pool can
+     * never exceed TREE_MAX_SLOTS entries; a request beyond that fails. */
+    if (need < 0) return -1;
+    int64_t want = (int64_t)t->child_count + (int64_t)need;
+    if (want > TREE_MAX_SLOTS) return -1;
+    int64_t grown = t->child_cap > 0 ? t->child_cap : INITIAL_CHILD_CAP;
+    while (grown < want) grown *= 2;
+    if (grown > TREE_MAX_SLOTS) grown = TREE_MAX_SLOTS;
+    int32_t new_cap = (int32_t)grown;
+    if (new_cap <= t->child_cap) return 0;
 
     /* Commit each realloc only on success — leaves t->* valid on OOM. */
     int32_t *new_action = (int32_t *)realloc(t->child_action, new_cap * sizeof(int32_t));
@@ -726,20 +772,44 @@ static int tree_grow_children(TreeData *t, int32_t need) {
 }
 
 
-/* Ensure CBoard cache can hold at least `need` entries. All-or-nothing: on
- * any failure t->cb_cache/cb_valid/cb_cache_cap remain mutually consistent. */
+/* Turn the CBoard cache on / make cb_slot cover node ids [0, need). The slot
+ * array tracks node_cap (not a doubling of `need`), so its resident size
+ * follows the node arena's bounded growth. All-or-nothing: on failure
+ * cb_slot/cb_slot_cap remain mutually consistent. */
 static int tree_ensure_cb_cache(TreeData *t, int32_t need) {
-    if (need <= t->cb_cache_cap) return 0;
-    int32_t new_cap = t->cb_cache_cap ? t->cb_cache_cap : 256;
-    while (new_cap < need) new_cap *= 2;
-    CBoard *new_cb = (CBoard *)realloc(t->cb_cache, new_cap * sizeof(CBoard));
-    if (!new_cb) return -1;
-    t->cb_cache = new_cb;
-    int8_t *new_valid = (int8_t *)realloc(t->cb_valid, new_cap * sizeof(int8_t));
-    if (!new_valid) return -1;
-    t->cb_valid = new_valid;
-    memset(t->cb_valid + t->cb_cache_cap, 0, (new_cap - t->cb_cache_cap) * sizeof(int8_t));
-    t->cb_cache_cap = new_cap;
+    if (need <= t->cb_slot_cap) return 0;
+    int32_t new_cap = need > t->node_cap ? need : t->node_cap;
+    int32_t *new_slot = (int32_t *)realloc(t->cb_slot, (size_t)new_cap * sizeof(int32_t));
+    if (!new_slot) return -1;
+    memset(new_slot + t->cb_slot_cap, -1,
+           (size_t)(new_cap - t->cb_slot_cap) * sizeof(int32_t));
+    t->cb_slot = new_slot;
+    t->cb_slot_cap = new_cap;
+    return 0;
+}
+
+/* Store `cb` as node `nid`'s cached board (overwriting any existing entry in
+ * place). Returns 0, or -1 on OOM with the cache unchanged — the cache is an
+ * optimisation, callers may ignore the failure. */
+static int tree_cb_store(TreeData *t, int32_t nid, const CBoard *cb) {
+    if (nid < 0) return -1;
+    if (nid >= t->cb_slot_cap && tree_ensure_cb_cache(t, nid + 1) < 0) return -1;
+    int32_t slot = t->cb_slot[nid];
+    if (slot < 0) {
+        if (t->cb_pool_count >= t->cb_pool_cap) {
+            if (t->cb_pool_cap >= TREE_MAX_SLOTS) return -1;
+            int64_t grown = t->cb_pool_cap ? (int64_t)t->cb_pool_cap * 2 : 256;
+            if (grown > TREE_MAX_SLOTS) grown = TREE_MAX_SLOTS;
+            int32_t new_cap = (int32_t)grown;
+            CBoard *np = (CBoard *)realloc(t->cb_pool, (size_t)new_cap * sizeof(CBoard));
+            if (!np) return -1;
+            t->cb_pool = np;
+            t->cb_pool_cap = new_cap;
+        }
+        slot = t->cb_pool_count++;
+        t->cb_slot[nid] = slot;
+    }
+    t->cb_pool[slot] = *cb;
     return 0;
 }
 
@@ -1404,11 +1474,7 @@ static void softmax_inplace(double *arr, int n);
 
 /* Store a CBoard into the tree's per-node cache slot, growing if needed. */
 static inline void tree_cb_cache_put(TreeData *t, int32_t leaf_id, const CBoard *cb) {
-    if (leaf_id >= t->cb_cache_cap) tree_ensure_cb_cache(t, leaf_id + 1);
-    if (leaf_id < t->cb_cache_cap) {
-        t->cb_cache[leaf_id] = *cb;
-        t->cb_valid[leaf_id] = 1;
-    }
+    (void)tree_cb_store(t, leaf_id, cb);
 }
 
 /* Append a terminal leaf (path + value) to StoredPrepState.
@@ -1512,6 +1578,15 @@ typedef struct {
      * flush degenerates to per-rep batching. */
     int32_t q_resume;
     int32_t q_pending_n;
+
+    /* Buffer-full flushes this search (reset by start_gumbel_sims). A leaf
+     * that finds the encode buffer full is NOT evaluated in place: the batch
+     * is returned for evaluation and the query list resumes at that leaf (the
+     * q_resume cursor). Each flush means the evaluator cap re-batched the
+     * search, so the result differs from an uncapped run -- legitimately,
+     * like a smaller target_batch -- and callers that pin a search shape
+     * refuse on > 0. Read via gumbel_buffer_full_flushes(). */
+    int64_t buffer_full_flushes;
 
     /* State machine phase */
     int phase;    /* 0=not started, 1=needs_eval, 2=done */
@@ -1816,7 +1891,7 @@ static int32_t gss_prepare_batch(
     TreeData *t, StoredPrepState *s, GumbelSimState *g,
     int32_t n_queries, void *enc_data)
 {
-    int cache_ok = (t->cb_cache != NULL);
+    int cache_ok = (t->cb_slot != NULL);
     int32_t path_buf[MCTS_MAX_PATH];
     int32_t old_n_leaves = s->n_leaves;
     int vloss_w = g->sel.vloss_weight;
@@ -1851,8 +1926,9 @@ static int32_t gss_prepare_batch(
         if (cache_ok) {
             int32_t nid = leaf_id;
             while (nid >= 0 && nid != rid && n_replay < MCTS_MAX_PATH) {
-                if (nid < t->cb_cache_cap && t->cb_valid[nid]) {
-                    cb = t->cb_cache[nid];
+                const CBoard *hit = tree_cb_lookup(t, nid);
+                if (hit) {
+                    cb = *hit;
                     found_cached = 1;
                     break;
                 }
@@ -1860,10 +1936,12 @@ static int32_t gss_prepare_batch(
                 if (act >= 0) replay_actions[n_replay++] = act;
                 nid = t->parent[nid];
             }
-            if (!found_cached && nid == rid &&
-                nid < t->cb_cache_cap && t->cb_valid[nid]) {
-                cb = t->cb_cache[nid];
-                found_cached = 1;
+            if (!found_cached && nid == rid) {
+                const CBoard *hit = tree_cb_lookup(t, nid);
+                if (hit) {
+                    cb = *hit;
+                    found_cached = 1;
+                }
             }
         }
         if (!found_cached) {
@@ -1954,10 +2032,23 @@ static int32_t gss_prepare_batch(
         }
 
         if (s->n_leaves >= g->enc_capacity) {
-            /* Buffer full — fall back to root Q (not 0.0 which biases toward draws).
-             * Not a proven terminal, so SOLVED_UNKNOWN. */
-            if (stored_append_terminal(s, path_buf, path_len, g->root_qs[bi], SOLVED_UNKNOWN) < 0) return -1;
-            continue;
+            /* Buffer full: flush and resume HERE, exactly like the C17
+             * duplicate flush below. No leaf has been appended and no virtual
+             * loss applied for this query, so re-walking it after the pending
+             * evals land evaluates the leaf it reaches then. (A forced chain
+             * try_forced_collapse expanded above stays expanded -- harmless,
+             * the re-walk follows it, exactly as after a C17 flush.)
+             *
+             * This used to back the leaf up as a pseudo-terminal carrying the
+             * ROOT's Q. tree_backprop reads `value` from the LEAF's side to
+             * move, so every starved leaf at an odd depth got the wrong sign
+             * and every one at an even depth a fabricated value (2026-11-20:
+             * a 512 cap at 128 boards x 16 candidates absorbed ~31% of leaf
+             * visits). n_leaves >= enc_capacity >= 1 here, so the flush
+             * always has leaves to return (gss_step's q_resume branch). */
+            g->buffer_full_flushes++;
+            g->q_resume = qi;
+            break;
         }
 
         /* C17 duplicate guard. A pending leaf is the ONLY unexpanded node that
@@ -2136,12 +2227,8 @@ static int32_t gss_step(TreeData *t, StoredPrepState *s, GumbelSimState *g, void
             for (int32_t qi = 0; qi < n_queries; qi++) {
                 int32_t rid = g->q_root_ids[qi];
                 int32_t bi = g->q_board_idx[qi];
-                if (rid >= 0 && rid < t->cb_cache_cap) {
-                    if (!t->cb_valid[rid]) {
-                        t->cb_cache[rid] = g->root_cboards[bi];
-                        t->cb_valid[rid] = 1;
-                    }
-                }
+                if (rid >= 0 && rid < t->cb_slot_cap && t->cb_slot[rid] < 0)
+                    (void)tree_cb_store(t, rid, &g->root_cboards[bi]);
             }
 
             if (gss_prepare_batch(t, s, g, n_queries, enc_data) < 0) return -1;
@@ -2364,9 +2451,11 @@ static PyObject *MCTSTree_add_root(MCTSTreeObject *self, PyObject *args) {
     }
     __atomic_store_n(&self->tree.N[id], N, __ATOMIC_RELAXED);
     atomic_store_double(&self->tree.W[id], W);
-    if (cb) {
-        self->tree.cb_cache[id] = *cb;
-        self->tree.cb_valid[id] = 1;
+    if (cb && tree_cb_store(&self->tree, id, cb) < 0) {
+        /* Roll the root back out: a bound-less root left behind would leak a
+         * node and later bind to whatever context searches it first. */
+        self->tree.node_count = id;
+        return PyErr_NoMemory();
     }
     return PyLong_FromLong(id);
 }
@@ -2557,14 +2646,26 @@ static PyObject *MCTSTree_backprop(MCTSTreeObject *self, PyObject *args) {
  *
  * enc_out must be writable float32 (>=1, registered_planes, 8, 8). Only
  * enc_out[0] is written. */
-static PyObject *MCTSTree_walker_descend_puct(MCTSTreeObject *self, PyObject *args) {
+static PyObject *walker_descend_puct(MCTSTreeObject *self, PyObject *args, int with_tb) {
     int root_id;
     PyObject *root_cb_obj, *enc_obj;
     PyObject *rel_obj = Py_None;
     double c_puct, fpu_root, fpu_reduction;
     int vloss_weight;
     int input_history_mode = 0;
-    if (!PyArg_ParseTuple(args, "iOdddiO|Oi",
+    int tb_max_pieces = 0;
+    if (with_tb) {
+        if (!PyArg_ParseTuple(args, "iOdddiOi|Oi",
+                              &root_id, &root_cb_obj,
+                              &c_puct, &fpu_root, &fpu_reduction,
+                              &vloss_weight, &enc_obj, &tb_max_pieces,
+                              &rel_obj, &input_history_mode))
+            return NULL;
+        if (tb_max_pieces < 1 || tb_max_pieces > 7) {
+            PyErr_SetString(PyExc_ValueError, "tb_max_pieces must be between 1 and 7");
+            return NULL;
+        }
+    } else if (!PyArg_ParseTuple(args, "iOdddiO|Oi",
                           &root_id, &root_cb_obj,
                           &c_puct, &fpu_root, &fpu_reduction,
                           &vloss_weight, &enc_obj, &rel_obj, &input_history_mode))
@@ -2651,6 +2752,8 @@ static PyObject *MCTSTree_walker_descend_puct(MCTSTreeObject *self, PyObject *ar
             PyObject *legal_arr = PyArray_SimpleNew(1, ldims, NPY_INT32);
             if (!legal_arr) { Py_DECREF(node_path); return NULL; }
             tree_mark_solved_and_propagate(t, path_buf, path_len, term_solved);
+            if (with_tb)
+                return Py_BuildValue("(iNNdO)", leaf_id, node_path, legal_arr, term_q, Py_None);
             return Py_BuildValue("(iNNd)", leaf_id, node_path, legal_arr, term_q);
         }
     }
@@ -2673,6 +2776,8 @@ static PyObject *MCTSTree_walker_descend_puct(MCTSTreeObject *self, PyObject *ar
         PyObject *legal_arr = PyArray_SimpleNew(1, ldims, NPY_INT32);
         if (!legal_arr) { Py_DECREF(node_path); return NULL; }
         double term_q = (double)cboard_terminal_value(&cb);
+        if (with_tb)
+            return Py_BuildValue("(iNNdO)", leaf_id, node_path, legal_arr, term_q, Py_None);
         return Py_BuildValue("(iNNd)", leaf_id, node_path, legal_arr, term_q);
     }
     /* Non-terminal collapse may still have advanced the leaf — rebuild the
@@ -2684,6 +2789,23 @@ static PyObject *MCTSTree_walker_descend_puct(MCTSTreeObject *self, PyObject *ar
         if (!node_path) { Py_XDECREF(rel_arr); Py_DECREF(enc_arr); return NULL; }
         memcpy(PyArray_DATA((PyArrayObject *)node_path), path_buf,
                path_len * sizeof(int32_t));
+    }
+
+    /* Copy the exact POST-collapse board only for an eligible TB leaf. It is
+     * caller-owned: the Gumbel pending batch is shared state and cannot serve
+     * concurrent walkers. Allocate before applying virtual loss. */
+    PyObject *tb_leaf = NULL;
+    if (with_tb && cb.castling == 0 &&
+        popcount64(cb.occ[0] | cb.occ[1]) <= tb_max_pieces) {
+        PyCBoard *cp = (PyCBoard *)cb_type->tp_alloc(cb_type, 0);
+        if (!cp) {
+            Py_XDECREF(rel_arr);
+            Py_DECREF(enc_arr);
+            Py_DECREF(node_path);
+            return NULL;
+        }
+        cp->board = cb;
+        tb_leaf = (PyObject *)cp;
     }
 
     /* Non-terminal: apply vloss along path[1:] before exposing the leaf to
@@ -2708,13 +2830,29 @@ static PyObject *MCTSTree_walker_descend_puct(MCTSTreeObject *self, PyObject *ar
     PyObject *legal_arr = PyArray_SimpleNew(1, ldims, NPY_INT32);
     if (!legal_arr) {
         if (vloss_weight > 0) tree_remove_vloss_path(t, path_buf, path_len);
+        Py_XDECREF(tb_leaf);
         Py_DECREF(node_path);
         return NULL;
     }
     int32_t *legal_out = (int32_t *)PyArray_DATA((PyArrayObject *)legal_arr);
     for (int i = 0; i < n_legal_i; i++) legal_out[i] = legal_tmp[i];
 
-    return Py_BuildValue("(iNNO)", leaf_id, node_path, legal_arr, Py_None);
+    PyObject *result = with_tb
+        ? Py_BuildValue("(iNNOO)", leaf_id, node_path, legal_arr, Py_None,
+                        tb_leaf ? tb_leaf : Py_None)
+        : Py_BuildValue("(iNNO)", leaf_id, node_path, legal_arr, Py_None);
+    Py_XDECREF(tb_leaf);
+    if (!result && vloss_weight > 0)
+        tree_remove_vloss_path(t, path_buf, path_len);
+    return result;
+}
+
+static PyObject *MCTSTree_walker_descend_puct(MCTSTreeObject *self, PyObject *args) {
+    return walker_descend_puct(self, args, 0);
+}
+
+static PyObject *MCTSTree_walker_descend_puct_tb(MCTSTreeObject *self, PyObject *args) {
+    return walker_descend_puct(self, args, 1);
 }
 
 
@@ -2830,7 +2968,7 @@ static PyObject *MCTSTree_walker_integrate_leaf(MCTSTreeObject *self, PyObject *
  * the path layout for sibling iterations; layered back in once the bench
  * confirms the basic primitive is fast.
  */
-static PyObject *MCTSTree_batch_descend_puct(MCTSTreeObject *self, PyObject *args) {
+static PyObject *batch_descend_puct(MCTSTreeObject *self, PyObject *args, int with_tb) {
     int root_id, n_leaves, vloss_weight;
     int vloss_mode = VLOSS_MODE_LEGACY;
     PyObject *root_cb_obj;
@@ -2840,7 +2978,20 @@ static PyObject *MCTSTree_batch_descend_puct(MCTSTreeObject *self, PyObject *arg
     PyObject *rel_obj = Py_None;
     double c_puct, fpu_root, fpu_reduction;
     int input_history_mode = 0;
-    if (!PyArg_ParseTuple(args, "iOidddiOOOOOOOO|iOOi",
+    int tb_max_pieces = 0;
+    if (with_tb) {
+        if (!PyArg_ParseTuple(args, "iOiidddiOOOOOOOO|iOOi",
+                              &root_id, &root_cb_obj, &n_leaves, &tb_max_pieces,
+                              &c_puct, &fpu_root, &fpu_reduction, &vloss_weight,
+                              &enc_obj, &leaf_ids_obj, &path_obj, &path_lens_obj,
+                              &legal_obj, &legal_lens_obj, &term_qs_obj, &is_term_obj,
+                              &vloss_mode, &cache_keys_obj, &rel_obj, &input_history_mode))
+            return NULL;
+        if (tb_max_pieces < 1 || tb_max_pieces > 7) {
+            PyErr_SetString(PyExc_ValueError, "tb_max_pieces must be between 1 and 7");
+            return NULL;
+        }
+    } else if (!PyArg_ParseTuple(args, "iOidddiOOOOOOOO|iOOi",
                           &root_id, &root_cb_obj, &n_leaves,
                           &c_puct, &fpu_root, &fpu_reduction, &vloss_weight,
                           &enc_obj, &leaf_ids_obj, &path_obj, &path_lens_obj,
@@ -2861,7 +3012,17 @@ static PyObject *MCTSTree_batch_descend_puct(MCTSTreeObject *self, PyObject *arg
         PyErr_SetString(PyExc_ValueError, "root_id out of range");
         return NULL;
     }
-    if (n_leaves <= 0) return PyLong_FromLong(0);
+    if (n_leaves <= 0) {
+        if (with_tb) {
+            npy_intp empty[1] = {0};
+            PyObject *rows = PyArray_SimpleNew(1, empty, NPY_INT32);
+            PyObject *boards = PyList_New(0);
+            PyObject *result = rows && boards ? PyTuple_Pack(2, rows, boards) : NULL;
+            Py_XDECREF(rows); Py_XDECREF(boards);
+            return result;
+        }
+        return PyLong_FromLong(0);
+    }
 
     if (ensure_cboard_type() < 0) return NULL;
     PyTypeObject *cb_type = _cached_cboard_type;
@@ -2939,6 +3100,12 @@ static PyObject *MCTSTree_batch_descend_puct(MCTSTreeObject *self, PyObject *arg
     int8_t *is_term = (int8_t *)PyArray_DATA(is_term_arr);
     uint64_t *cache_keys = cache_keys_arr ? (uint64_t *)PyArray_DATA(cache_keys_arr) : NULL;
 
+    /* Sparse, call-owned POST-descent snapshots. No global Gumbel pending
+     * state, no CBoard allocation at all for off/ineligible batches. Grow only
+     * after an eligible reset-clock row exists; Python objects wait for GIL. */
+    CBoard *tb_boards = NULL;
+    int32_t *tb_rows = NULL;
+    int tb_count = 0, tb_capacity = 0, completed = 0, snapshot_oom = 0;
     Py_BEGIN_ALLOW_THREADS
     for (int i = 0; i < n_leaves; i++) {
         int32_t *path_i = path_data + (size_t)i * MCTS_MAX_PATH;
@@ -2980,10 +3147,27 @@ static PyObject *MCTSTree_batch_descend_puct(MCTSTreeObject *self, PyObject *arg
             }
             tree_mark_solved_and_propagate(t, path_i, path_len, term_solved);
             tree_backprop(t, path_i, path_len, term_q);
+            completed = i + 1;
             continue;
         }
 
         is_term[i] = 0;
+        if (with_tb && cb.castling == 0 && cb.halfmove_clock == 0 &&
+            popcount64(cb.occ[0] | cb.occ[1]) <= tb_max_pieces) {
+            if (tb_count == tb_capacity) {
+                int capacity = tb_capacity ? (tb_capacity <= n_leaves / 2 ? tb_capacity * 2 : n_leaves)
+                                           : (n_leaves < 8 ? n_leaves : 8);
+                CBoard *boards = (CBoard *)realloc(tb_boards, (size_t)capacity * sizeof(CBoard));
+                if (!boards) { snapshot_oom = 1; break; }
+                tb_boards = boards;
+                int32_t *rows = (int32_t *)realloc(tb_rows, (size_t)capacity * sizeof(int32_t));
+                if (!rows) { snapshot_oom = 1; break; }
+                tb_rows = rows;
+                tb_capacity = capacity;
+            }
+            tb_rows[tb_count] = i;
+            tb_boards[tb_count++] = cb;
+        }
         if (vloss_weight > 0) {
             tree_apply_vloss_path(t, path_i, path_len);
         }
@@ -3005,8 +3189,44 @@ static PyObject *MCTSTree_batch_descend_puct(MCTSTreeObject *self, PyObject *arg
         int32_t *legal_dst = legal_data + (size_t)i * 256;
         for (int k = 0; k < n_legal_i; k++) legal_dst[k] = (int32_t)legal_tmp[k];
         legal_lens[i] = n_legal_i;
+        completed = i + 1;
     }
     Py_END_ALLOW_THREADS
+
+    PyObject *result = NULL;
+    if (snapshot_oom) {
+        PyErr_NoMemory();
+    } else if (with_tb) {
+        npy_intp dims[1] = {tb_count};
+        PyObject *rows = PyArray_SimpleNew(1, dims, NPY_INT32);
+        PyObject *boards = PyList_New(tb_count);
+        if (rows && boards) {
+            if (tb_count) memcpy(PyArray_DATA((PyArrayObject *)rows), tb_rows,
+                                 (size_t)tb_count * sizeof(int32_t));
+            int good = 1;
+            for (int i = 0; i < tb_count; i++) {
+                PyCBoard *cp = (PyCBoard *)cb_type->tp_alloc(cb_type, 0);
+                if (!cp) { good = 0; break; }
+                cp->board = tb_boards[i];
+                PyList_SET_ITEM(boards, i, (PyObject *)cp);
+            }
+            if (good) result = PyTuple_Pack(2, rows, boards);
+        }
+        Py_XDECREF(rows);
+        Py_XDECREF(boards);
+    } else {
+        result = PyLong_FromLong(n_leaves);
+    }
+    free(tb_boards);
+    free(tb_rows);
+    /* The caller cannot register outstanding rows until this call returns.
+     * Allocation failure must unwind exactly the already applied paths. */
+    if (!result && vloss_weight > 0) {
+        for (int i = 0; i < completed; i++) {
+            if (!is_term[i]) tree_remove_vloss_path(t,
+                path_data + (size_t)i * MCTS_MAX_PATH, path_lens[i]);
+        }
+    }
 
     Py_XDECREF(rel_arr);
     Py_DECREF(enc_arr); Py_DECREF(leaf_ids_arr);
@@ -3014,9 +3234,17 @@ static PyObject *MCTSTree_batch_descend_puct(MCTSTreeObject *self, PyObject *arg
     Py_DECREF(legal_arr); Py_DECREF(legal_lens_arr);
     Py_DECREF(term_qs_arr); Py_DECREF(is_term_arr);
     Py_XDECREF(cache_keys_arr);
-    return PyLong_FromLong(n_leaves);
+    return result;
 }
 
+
+static PyObject *MCTSTree_batch_descend_puct(MCTSTreeObject *self, PyObject *args) {
+    return batch_descend_puct(self, args, 0);
+}
+
+static PyObject *MCTSTree_batch_descend_puct_tb(MCTSTreeObject *self, PyObject *args) {
+    return batch_descend_puct(self, args, 1);
+}
 
 /* batch_integrate_leaves(n, path_buf, path_lens, legal_buf, legal_lens,
  *                        is_term, pol_logits_NxP, wdl_logits_Nx3,
@@ -3672,6 +3900,14 @@ static PyObject *MCTSTree_node_capacity(MCTSTreeObject *self, PyObject *Py_UNUSE
 }
 
 
+/* Bytes per node slot across every per-node array (N, W, prior, expanded,
+ * parent, action_from_parent, num_children, children_offset, virtual_loss,
+ * solved, has_solved_child, node_hash). */
+#define TREE_NODE_BYTES ( \
+    sizeof(int32_t) + sizeof(double) + sizeof(double) + sizeof(int8_t) \
+  + sizeof(int32_t) + sizeof(int32_t) + sizeof(int32_t) + sizeof(int32_t) \
+  + sizeof(int32_t) + sizeof(int8_t) + sizeof(int8_t) + sizeof(uint64_t))
+
 /* memory_bytes() -> int — rough total bytes allocated for the tree's own
  * buffers. Sums the realloc'd node arrays (sized to node_cap), the children
  * pool (child_cap), the lazy CBoard cache (cb_cache_cap, a big per-entry
@@ -3681,31 +3917,535 @@ static PyObject *MCTSTree_memory_bytes(MCTSTreeObject *self, PyObject *Py_UNUSED
     const TreeData *t = &self->tree;
     int64_t bytes = 0;
     /* Per-node arrays sized to node_cap. */
-    bytes += (int64_t)t->node_cap * (
-        sizeof(int32_t)   /* N */
-      + sizeof(double)    /* W */
-      + sizeof(double)    /* prior */
-      + sizeof(int8_t)    /* expanded */
-      + sizeof(int32_t)   /* parent */
-      + sizeof(int32_t)   /* action_from_parent */
-      + sizeof(int32_t)   /* num_children */
-      + sizeof(int32_t)   /* children_offset */
-      + sizeof(int32_t)   /* virtual_loss */
-      + sizeof(int8_t)    /* solved */
-      + sizeof(int8_t)    /* has_solved_child */
-      + sizeof(uint64_t)  /* node_hash */
-    );
+    bytes += (int64_t)t->node_cap * (int64_t)TREE_NODE_BYTES;
     /* Children pool. */
     bytes += (int64_t)t->child_cap * (sizeof(int32_t) + sizeof(int32_t));
     /* CBoard cache (only if lazily allocated). */
-    if (t->cb_cache) {
-        bytes += (int64_t)t->cb_cache_cap * (sizeof(CBoard) + sizeof(int8_t));
+    if (t->cb_slot) {
+        bytes += (int64_t)t->cb_slot_cap * (int64_t)sizeof(int32_t);
+        bytes += (int64_t)t->cb_pool_cap * (int64_t)sizeof(CBoard);
     }
     /* Transposition hash table. */
     bytes += (int64_t)t->ht_cap * sizeof(int32_t);
     return PyLong_FromLongLong(bytes);
 }
 
+
+/* Bytes the tree really holds resident — the quantity the UCI Hash budget
+ * and `hashfull` are measured against. Differs from memory_bytes() (allocated
+ * capacity) where capacity is not touched:
+ *   - per-node arrays: node_cap slots (tree_grow_nodes zero-fills new slots,
+ *     so the whole capacity is resident);
+ *   - children pool: child_count entries (realloc'd, never zero-filled, so
+ *     the untouched tail costs address space only);
+ *   - CBoard cache: the slot index (memset to -1 → resident at cb_slot_cap)
+ *     plus the LIVE pool entries;
+ *   - transposition table: ht_cap (memset at init).
+ * Validated against process RSS by the UCI Hash-accounting harness. */
+static int64_t tree_footprint_bytes(const TreeData *t) {
+    int64_t bytes = (int64_t)t->node_cap * (int64_t)TREE_NODE_BYTES;
+    bytes += (int64_t)t->child_count * (int64_t)(sizeof(int32_t) + sizeof(int32_t));
+    bytes += (int64_t)t->cb_slot_cap * (int64_t)sizeof(int32_t);
+    bytes += (int64_t)t->cb_pool_count * (int64_t)sizeof(CBoard);
+    bytes += (int64_t)t->ht_cap * (int64_t)sizeof(int32_t);
+    return bytes;
+}
+
+static PyObject *MCTSTree_footprint_bytes(MCTSTreeObject *self, PyObject *Py_UNUSED(args)) {
+    return PyLong_FromLongLong(tree_footprint_bytes(&self->tree));
+}
+
+/* memory_stats() -> dict. Diagnostic breakdown of the tree's buffers:
+ * allocated capacities and live counts for every buffer memory_bytes() and
+ * footprint_bytes() sum, plus the per-element sizes, so tests and the
+ * Hash-accounting harness can compare both against measured RSS. */
+static PyObject *MCTSTree_memory_stats(MCTSTreeObject *self, PyObject *Py_UNUSED(args)) {
+    const TreeData *t = &self->tree;
+    return Py_BuildValue(
+        "{s:i,s:i,s:i,s:i,s:i,s:i,s:i,s:i,s:i,s:n,s:n,s:n,s:n}",
+        "node_count", (int)t->node_count,
+        "node_cap", (int)t->node_cap,
+        "child_count", (int)t->child_count,
+        "child_cap", (int)t->child_cap,
+        "cb_slot_cap", (int)t->cb_slot_cap,
+        "cb_pool_count", (int)t->cb_pool_count,
+        "cb_pool_cap", (int)t->cb_pool_cap,
+        "ht_cap", (int)t->ht_cap,
+        "grow_step_max", (int)t->grow_step_max,
+        "node_bytes", (Py_ssize_t)TREE_NODE_BYTES,
+        "child_bytes", (Py_ssize_t)(sizeof(int32_t) + sizeof(int32_t)),
+        "cb_slot_bytes", (Py_ssize_t)sizeof(int32_t),
+        "cboard_bytes", (Py_ssize_t)sizeof(CBoard));
+}
+
+/* tt_entry_stats() -> (live_entries, max_node_id). Diagnostic scan of the
+ * transposition table (max_node_id -1 when empty); lets tests assert that
+ * every surviving entry addresses a live node after compaction. */
+static PyObject *MCTSTree_tt_entry_stats(MCTSTreeObject *self, PyObject *Py_UNUSED(args)) {
+    const TreeData *t = &self->tree;
+    long long live = 0;
+    int32_t mx = -1;
+    for (int32_t sl = 0; sl < t->ht_cap; sl++) {
+        int32_t nid = t->hash_table[sl];
+        if (nid >= 0) { live++; if (nid > mx) mx = nid; }
+    }
+    return Py_BuildValue("(Li)", live, (int)mx);
+}
+
+/* Post-search occupancy census. Nothing is recorded by the search hot path.
+ *
+ * The cache contains bound roots, evaluated leaves AND TT-reused recipients.
+ * Counting it is NOT counting NN requests, visits or saved work. All cached
+ * boards are inspected, including nodes outside a subsequently advanced root.
+ * The caller must have stopped every worker using this tree. Keeping the GIL
+ * prevents Python calls from overlapping, not GIL-released native walkers.
+ * Enforcement is asymmetric: only a pending GUMBEL batch is refused (gsim.phase
+ * == 1 below). PUCT has no such flag -- select_leaves/integrate, the pucv pool
+ * and walker_descend_puct[_tb]/walker_integrate_leaf release the GIL inside one
+ * call and leave no tree-level in-flight marker -- so a census taken while a
+ * PUCT walker runs on another thread is NOT detected and may read a torn cache.
+ * Refusing it would need an atomic in-flight counter on every GIL-released
+ * entry (hot-path cost for a diagnostic); the PUCT case is a documented limit.
+ *
+ * Hashes only select candidates. Structural, context and encoded-row equality
+ * are each verified exactly before a group is reused. Two row buffers keep
+ * memory O(cached boards), rather than storing a full encoded row per board.
+ */
+static uint64_t census_hash_bytes(uint64_t h, const void *data, size_t size) {
+    const unsigned char *bytes = (const unsigned char *)data;
+    for (size_t i = 0; i < size; i++) {
+        h ^= (uint64_t)bytes[i];
+        h *= UINT64_C(1099511628211);
+    }
+    return h;
+}
+
+static uint64_t census_context_hash(const CBoard *b) {
+    uint64_t h = UINT64_C(14695981039346656037);
+    /* Exactly the fields compared by cboard_context_match(..., 0). Never hash
+     * padding, inactive stack slots, bookkeeping ply or ring-buffer layout. */
+#define CENSUS_HASH_FIELD(field) \
+    h = census_hash_bytes(h, &b->field, sizeof(b->field))
+    CENSUS_HASH_FIELD(bb);
+    CENSUS_HASH_FIELD(occ);
+    CENSUS_HASH_FIELD(turn);
+    CENSUS_HASH_FIELD(castling);
+    CENSUS_HASH_FIELD(ep_square);
+    CENSUS_HASH_FIELD(halfmove_clock);
+    CENSUS_HASH_FIELD(hash);
+    CENSUS_HASH_FIELD(hist_len);
+    CENSUS_HASH_FIELD(hash_stack_len);
+    h = census_hash_bytes(h, b->hash_stack,
+                         (size_t)b->hash_stack_len * sizeof(uint64_t));
+    for (int hi = 0; hi < b->hist_len; hi++) {
+        int i = (b->hist_head - 1 - hi + CBOARD_HISTORY_MAX) % CBOARD_HISTORY_MAX;
+        CENSUS_HASH_FIELD(hist_bb[i]);
+        CENSUS_HASH_FIELD(hist_occ[i]);
+        CENSUS_HASH_FIELD(hist_turn[i]);
+        CENSUS_HASH_FIELD(hist_castling[i]);
+        CENSUS_HASH_FIELD(hist_hash[i]);
+        CENSUS_HASH_FIELD(hist_was_rep[i]);
+    }
+#undef CENSUS_HASH_FIELD
+    return h;
+}
+
+static PyObject *MCTSTree_transposition_census(
+    MCTSTreeObject *self, PyObject *args, PyObject *kwargs)
+{
+    int input_history_mode, n_extra, max_cached_boards = 8192;
+    static char *kwlist[] = {
+        "input_history_mode", "n_extra", "max_cached_boards", NULL
+    };
+    if (!PyArg_ParseTupleAndKeywords(
+            args, kwargs, "ii|i:transposition_census", kwlist,
+            &input_history_mode, &n_extra, &max_cached_boards))
+        return NULL;
+    if (input_history_mode < 0 || input_history_mode > 2) {
+        PyErr_SetString(PyExc_ValueError, "input_history_mode must be 0, 1 or 2");
+        return NULL;
+    }
+    if (!IS_SUPPORTED_EXTRA_FEATURES(n_extra)) {
+        PyErr_SetString(PyExc_ValueError, "n_extra must be a registered feature width");
+        return NULL;
+    }
+    if (max_cached_boards <= 0) {
+        PyErr_SetString(PyExc_ValueError, "max_cached_boards must be positive");
+        return NULL;
+    }
+    if (self->gsim.phase == 1) {
+        PyErr_SetString(PyExc_RuntimeError,
+                        "transposition_census requires a completed search; batch pending");
+        return NULL;
+    }
+
+    const TreeData *t = &self->tree;
+    const int32_t n = t->cb_pool_count;
+    if (n > max_cached_boards) {
+        PyErr_Format(PyExc_ValueError,
+                     "transposition_census requires all %d cached boards; limit is %d "
+                     "(no partial census was taken)", (int)n, max_cached_boards);
+        return NULL;
+    }
+    /* The next-power-of-two tables use fewer than four slots per board.
+     * Guard the byte arithmetic before doubling, including on 32-bit hosts. */
+    if ((size_t)n > SIZE_MAX / (4 * sizeof(int32_t)))
+        return PyErr_NoMemory();
+    size_t ht_cap = 1;
+    while (ht_cap < (size_t)n * 2) ht_cap <<= 1;
+    const size_t mask = ht_cap - 1;
+    const size_t count = n > 0 ? (size_t)n : 1;
+    const size_t row_bytes = (size_t)(112 + n_extra) * 64 * sizeof(float);
+    CaeDagPosition *positions = PyMem_Calloc(count, sizeof(*positions));
+    uint64_t *context_hashes = PyMem_Calloc(count, sizeof(*context_hashes));
+    uint64_t *row_hashes = PyMem_Calloc(count, sizeof(*row_hashes));
+    int32_t *structural_table = PyMem_Malloc(ht_cap * sizeof(*structural_table));
+    int32_t *context_table = PyMem_Malloc(ht_cap * sizeof(*context_table));
+    int32_t *row_table = PyMem_Malloc(ht_cap * sizeof(*row_table));
+    int32_t *contexts_per_position = PyMem_Calloc(count, sizeof(*contexts_per_position));
+    float *row = PyMem_Malloc(row_bytes);
+    float *representative_row = PyMem_Malloc(row_bytes);
+    PyObject *result = NULL;
+    if (!positions || !context_hashes || !row_hashes || !structural_table ||
+        !context_table || !row_table || !contexts_per_position ||
+        !row || !representative_row) {
+        PyErr_NoMemory();
+        goto cleanup;
+    }
+    for (size_t i = 0; i < ht_cap; i++)
+        structural_table[i] = context_table[i] = row_table[i] = -1;
+
+    int32_t unique_structures = 0, unique_contexts = 0, unique_rows = 0;
+    for (int32_t i = 0; i < n; i++) {
+        const CBoard *b = &t->cb_pool[i];
+        if (!cboard_context_match(b, b, 0)) {
+            PyErr_SetString(PyExc_RuntimeError, "invalid cached board context in census");
+            goto cleanup;
+        }
+        cae_dag_position_from_cboard(b, &positions[i]);
+        size_t slot = (size_t)positions[i].key & mask;
+        while (structural_table[slot] >= 0 &&
+               !cae_dag_position_equal(&positions[structural_table[slot]], &positions[i]))
+            slot = (slot + 1) & mask;
+        if (structural_table[slot] < 0) {
+            structural_table[slot] = i;
+            unique_structures++;
+        }
+        const int32_t structural_representative = structural_table[slot];
+
+        context_hashes[i] = census_context_hash(b);
+        slot = (size_t)context_hashes[i] & mask;
+        while (context_table[slot] >= 0) {
+            int32_t j = context_table[slot];
+            if (context_hashes[j] == context_hashes[i] &&
+                cboard_context_match(&t->cb_pool[j], b, 0))
+                break;
+            slot = (slot + 1) & mask;
+        }
+        if (context_table[slot] < 0) {
+            context_table[slot] = i;
+            unique_contexts++;
+            contexts_per_position[structural_representative]++;
+        }
+
+        cboard_encode_history_planes_into(b, row, n_extra, input_history_mode);
+        row_hashes[i] = census_hash_bytes(UINT64_C(14695981039346656037), row, row_bytes);
+        slot = (size_t)row_hashes[i] & mask;
+        while (row_table[slot] >= 0) {
+            int32_t j = row_table[slot];
+            if (row_hashes[j] == row_hashes[i]) {
+                cboard_encode_history_planes_into(
+                    &t->cb_pool[j], representative_row, n_extra, input_history_mode);
+                if (memcmp(row, representative_row, row_bytes) == 0) break;
+            }
+            slot = (slot + 1) & mask;
+        }
+        if (row_table[slot] < 0) {
+            row_table[slot] = i;
+            unique_rows++;
+        }
+    }
+
+    int32_t multiple_context_positions = 0, max_contexts = 0;
+    for (int32_t i = 0; i < n; i++) {
+        if (contexts_per_position[i] > 1) multiple_context_positions++;
+        if (contexts_per_position[i] > max_contexts) max_contexts = contexts_per_position[i];
+    }
+    result = Py_BuildValue(
+        "{s:s,s:O,s:s,s:i,s:i,s:i,s:i,s:i,s:i,s:i,s:i,s:i,s:i,s:i,s:i}",
+        "scope", "all_cached_boards",
+        "complete", Py_True,
+        "encoded_dtype", "reconstructed_float32_planes",
+        "input_history_mode", input_history_mode,
+        "n_extra", n_extra,
+        "max_cached_boards", max_cached_boards,
+        "cached_boards", (int)n,
+        "unique_structural_positions", (int)unique_structures,
+        "structural_duplicate_nodes", (int)(n - unique_structures),
+        "unique_search_contexts", (int)unique_contexts,
+        "same_context_duplicate_nodes", (int)(n - unique_contexts),
+        "unique_encoded_inputs", (int)unique_rows,
+        "same_input_duplicate_nodes", (int)(n - unique_rows),
+        "positions_with_multiple_contexts", (int)multiple_context_positions,
+        "max_contexts_per_position", (int)max_contexts);
+
+cleanup:
+    PyMem_Free(positions);
+    PyMem_Free(context_hashes);
+    PyMem_Free(row_hashes);
+    PyMem_Free(structural_table);
+    PyMem_Free(context_table);
+    PyMem_Free(row_table);
+    PyMem_Free(contexts_per_position);
+    PyMem_Free(row);
+    PyMem_Free(representative_row);
+    return result;
+}
+
+/* set_growth_step(max_nodes) -> None. Cap on node slots one arena growth may
+ * add (0 = plain doubling, the default every non-UCI caller keeps). */
+static PyObject *MCTSTree_set_growth_step(MCTSTreeObject *self, PyObject *args) {
+    int step;
+    if (!PyArg_ParseTuple(args, "i", &step)) return NULL;
+    if (step < 0) {
+        PyErr_SetString(PyExc_ValueError, "growth step must be >= 0");
+        return NULL;
+    }
+    self->tree.grow_step_max = step;
+    Py_RETURN_NONE;
+}
+
+/* Shrink one realloc'd array to `n` elements; keeps the old block on failure
+ * (realloc leaves it valid), which only forgoes the memory return. */
+#define SHRINK_ARRAY(ptr, type, n) do { \
+    type *_p = (type *)realloc((ptr), (size_t)(n) * sizeof(type)); \
+    if (_p) (ptr) = _p; \
+} while (0)
+
+/* compact_to_subtree(root_id, max_footprint_bytes) -> int
+ *
+ * Rebuild the arena so it holds ONLY the subtree under `root_id`, which
+ * becomes node 0 (parent -1). Cross-move tree reuse otherwise just repoints
+ * the root: the discarded siblings stay in the arena and the footprint climbs
+ * monotonically across a game. Compaction is in place — nodes keep their
+ * relative order (a child is always created after its parent, so new id <=
+ * old id and an ascending copy never clobbers unread data); the
+ * virtual_loss array is the old->new id map during the rebuild (it is zero
+ * for every node at the quiescent points this is called from and is zeroed
+ * again on exit). Transient extra memory: the kept children pool and a
+ * 4-byte owner index per cached board. The node arrays, slot index and CBoard
+ * pool are then shrunk so the freed memory goes back to the allocator.
+ *
+ * Refuses (returns -1, tree unchanged apart from cleared virtual loss) when
+ * the compacted footprint would exceed `max_footprint_bytes` (<= 0: no
+ * limit). Returns the new root id (0) on success. Pending Gumbel/stored batch
+ * state references old node ids and is discarded, exactly as reset() does. */
+static PyObject *MCTSTree_compact_to_subtree(MCTSTreeObject *self, PyObject *args) {
+    int rid;
+    long long max_bytes = 0;
+    if (!PyArg_ParseTuple(args, "i|L", &rid, &max_bytes)) return NULL;
+    TreeData *t = &self->tree;
+    if (!validate_node_id(t, rid, "root_id")) return NULL;
+    const int32_t n = t->node_count;
+    int32_t *map = t->virtual_loss;
+
+    /* Pass 1: old -> new id map (ascending; parent[id] < id). */
+    for (int32_t i = 0; i < rid; i++) map[i] = -1;
+    map[rid] = 0;
+    int32_t m = 1;
+    int64_t kept_children = t->num_children[rid];
+    int64_t kept_cb = tree_cb_lookup(t, rid) ? 1 : 0;
+    for (int32_t i = rid + 1; i < n; i++) {
+        int32_t p = t->parent[i];
+        if (p >= rid && p < i && map[p] >= 0) {
+            map[i] = m++;
+            kept_children += t->num_children[i];
+            if (tree_cb_lookup(t, i)) kept_cb++;
+        } else {
+            map[i] = -1;
+        }
+    }
+
+    /* A searched root normally has its own cached board; an advanced root
+     * that was only expanded by forced collapse does not. Derive it from
+     * the nearest cached ancestor (as tree_root_context_match does) so the
+     * compacted root stays bound to its history context. */
+    CBoard root_cb;
+    int have_root_cb = 0;
+    if (t->cb_slot) {
+        const CBoard *own = tree_cb_lookup(t, rid);
+        if (own) {
+            root_cb = *own;
+            have_root_cb = 1;
+        } else {
+            int32_t actions[MCTS_MAX_PATH], na = 0, anc = rid;
+            int ok = 1;
+            while (anc >= 0 && !tree_cb_lookup(t, anc)) {
+                if (na >= MCTS_MAX_PATH || t->action_from_parent[anc] < 0) { ok = 0; break; }
+                actions[na++] = t->action_from_parent[anc];
+                anc = t->parent[anc];
+            }
+            if (ok && anc >= 0) {
+                root_cb = *tree_cb_lookup(t, anc);
+                for (int32_t i = na - 1; i >= 0; i--) cboard_push_index(&root_cb, actions[i]);
+                have_root_cb = 1;
+                kept_cb++;
+            }
+        }
+    }
+
+    const int32_t new_node_cap = m > INITIAL_NODE_CAP ? m : INITIAL_NODE_CAP;
+    const int32_t new_child_cap = kept_children > INITIAL_CHILD_CAP
+        ? (int32_t)kept_children : INITIAL_CHILD_CAP;
+    if (max_bytes > 0) {
+        int64_t projected = (int64_t)new_node_cap * (int64_t)TREE_NODE_BYTES
+            + kept_children * (int64_t)(sizeof(int32_t) + sizeof(int32_t))
+            + (t->cb_slot ? (int64_t)new_node_cap * (int64_t)sizeof(int32_t) : 0)
+            + kept_cb * (int64_t)sizeof(CBoard)
+            + (int64_t)t->ht_cap * (int64_t)sizeof(int32_t);
+        if (projected > (int64_t)max_bytes) {
+            memset(map, 0, (size_t)n * sizeof(int32_t));
+            return PyLong_FromLong(-1);
+        }
+    }
+
+    int32_t *new_action = (int32_t *)malloc((size_t)new_child_cap * sizeof(int32_t));
+    int32_t *new_cnode = (int32_t *)malloc((size_t)new_child_cap * sizeof(int32_t));
+    int32_t *owner = NULL;
+    if (t->cb_pool_count > 0)
+        owner = (int32_t *)malloc((size_t)t->cb_pool_count * sizeof(int32_t));
+    if (!new_action || !new_cnode || (t->cb_pool_count > 0 && !owner)) {
+        free(new_action); free(new_cnode); free(owner);
+        memset(map, 0, (size_t)n * sizeof(int32_t));
+        return PyErr_NoMemory();
+    }
+
+    pthread_mutex_lock(&t->tree_lock);
+    gss_free(&self->gsim);
+    stored_free(&self->stored);
+
+    /* Pass 2: move per-node data down (new id <= old id). children_offset
+     * keeps the OLD offset until pass 3 rebuilds the children pool. */
+    for (int32_t i = rid; i < n; i++) {
+        int32_t j = map[i];
+        if (j < 0) continue;
+        int32_t old_parent = t->parent[i];
+        t->N[j] = t->N[i];
+        t->W[j] = t->W[i];
+        t->prior[j] = t->prior[i];
+        t->expanded[j] = t->expanded[i];
+        t->action_from_parent[j] = (i == rid) ? -1 : t->action_from_parent[i];
+        t->parent[j] = (i == rid) ? -1 : map[old_parent];
+        t->num_children[j] = t->num_children[i];
+        t->children_offset[j] = t->children_offset[i];
+        t->solved[j] = t->solved[i];
+        t->has_solved_child[j] = t->has_solved_child[i];
+        t->node_hash[j] = t->node_hash[i];
+    }
+
+    /* Pass 3: children pool rebuilt in new-id order. */
+    int32_t k = 0;
+    for (int32_t j = 0; j < m; j++) {
+        int32_t nc = t->num_children[j];
+        int32_t off = t->children_offset[j];
+        for (int32_t c = 0; c < nc; c++) {
+            new_action[k + c] = t->child_action[off + c];
+            new_cnode[k + c] = map[t->child_node[off + c]];
+        }
+        t->children_offset[j] = nc > 0 ? k : 0;
+        k += nc;
+    }
+    free(t->child_action);
+    free(t->child_node);
+    t->child_action = new_action;
+    t->child_node = new_cnode;
+    t->child_count = k;
+    t->child_cap = new_child_cap;
+
+    /* Transposition table: keep each surviving entry, remapped; drop the rest. */
+    for (int32_t sl = 0; sl < t->ht_cap; sl++) {
+        int32_t nid = t->hash_table[sl];
+        t->hash_table[sl] = (nid >= rid && nid < n) ? map[nid] : -1;
+    }
+
+    /* CBoard cache: compact the pool in slot order (k <= slot), re-index. */
+    if (t->cb_slot) {
+        int32_t pool_n = t->cb_pool_count;
+        if (owner) {
+            for (int32_t q = 0; q < pool_n; q++) owner[q] = -1;
+            int32_t lim = t->cb_slot_cap < n ? t->cb_slot_cap : n;
+            for (int32_t i = 0; i < lim; i++)
+                if (t->cb_slot[i] >= 0) owner[t->cb_slot[i]] = i;
+        }
+        memset(t->cb_slot, -1, (size_t)t->cb_slot_cap * sizeof(int32_t));
+        int32_t kc = 0;
+        for (int32_t q = 0; q < pool_n; q++) {
+            int32_t i = owner[q];
+            if (i < rid || map[i] < 0) continue;
+            if (kc != q) t->cb_pool[kc] = t->cb_pool[q];
+            t->cb_slot[map[i]] = kc++;
+        }
+        t->cb_pool_count = kc;
+        if (have_root_cb && t->cb_slot[0] < 0)
+            (void)tree_cb_store(t, 0, &root_cb);  /* derived root board */
+    }
+    free(owner);
+
+    /* Clear the scratch map and the vacated tail, then return memory. */
+    memset(t->virtual_loss, 0, (size_t)n * sizeof(int32_t));
+    t->node_count = m;
+    #define SHRINK_NODE_FIELD(field, type) SHRINK_ARRAY(t->field, type, new_node_cap)
+    SHRINK_NODE_FIELD(N, int32_t);
+    SHRINK_NODE_FIELD(W, double);
+    SHRINK_NODE_FIELD(prior, double);
+    SHRINK_NODE_FIELD(expanded, int8_t);
+    SHRINK_NODE_FIELD(parent, int32_t);
+    SHRINK_NODE_FIELD(action_from_parent, int32_t);
+    SHRINK_NODE_FIELD(num_children, int32_t);
+    SHRINK_NODE_FIELD(children_offset, int32_t);
+    SHRINK_NODE_FIELD(virtual_loss, int32_t);
+    SHRINK_NODE_FIELD(solved, int8_t);
+    SHRINK_NODE_FIELD(has_solved_child, int8_t);
+    SHRINK_NODE_FIELD(node_hash, uint64_t);
+    #undef SHRINK_NODE_FIELD
+    if (new_node_cap < t->node_cap) t->node_cap = new_node_cap;  /* m <= n <= node_cap */
+    /* Vacated slots [m, node_cap) must look freshly zero-filled, as
+     * tree_grow_nodes leaves them (parent/action -1). */
+    {
+        int32_t tail = t->node_cap - m;
+        if (tail > 0) {
+            memset(t->N + m, 0, (size_t)tail * sizeof(int32_t));
+            memset(t->W + m, 0, (size_t)tail * sizeof(double));
+            memset(t->prior + m, 0, (size_t)tail * sizeof(double));
+            memset(t->expanded + m, 0, (size_t)tail * sizeof(int8_t));
+            memset(t->parent + m, -1, (size_t)tail * sizeof(int32_t));
+            memset(t->action_from_parent + m, -1, (size_t)tail * sizeof(int32_t));
+            memset(t->num_children + m, 0, (size_t)tail * sizeof(int32_t));
+            memset(t->children_offset + m, 0, (size_t)tail * sizeof(int32_t));
+            memset(t->solved + m, 0, (size_t)tail * sizeof(int8_t));
+            memset(t->has_solved_child + m, 0, (size_t)tail * sizeof(int8_t));
+            memset(t->node_hash + m, 0, (size_t)tail * sizeof(uint64_t));
+        }
+    }
+    if (t->cb_slot && t->cb_slot_cap > t->node_cap) {
+        SHRINK_ARRAY(t->cb_slot, int32_t, t->node_cap);
+        t->cb_slot_cap = t->node_cap;
+    }
+    if (t->cb_pool && t->cb_pool_cap > 256 && t->cb_pool_count < t->cb_pool_cap) {
+        int32_t pc = t->cb_pool_count > 256 ? t->cb_pool_count : 256;
+        CBoard *np = (CBoard *)realloc(t->cb_pool, (size_t)pc * sizeof(CBoard));
+        if (np) { t->cb_pool = np; t->cb_pool_cap = pc; }
+    }
+    pthread_mutex_unlock(&t->tree_lock);
+    return PyLong_FromLong(0);
+}
+
+
+/* gumbel_buffer_full_flushes() -> int: buffer-full flushes of the last (or
+ * current) Gumbel search on this tree; reset by start_gumbel_sims. */
+static PyObject *MCTSTree_gumbel_buffer_full_flushes(MCTSTreeObject *self, PyObject *Py_UNUSED(args)) {
+    return PyLong_FromLongLong((long long)self->gsim.buffer_full_flushes);
+}
 
 /* reset() -> None  (clear tree for reuse) */
 static PyObject *MCTSTree_reset(MCTSTreeObject *self, PyObject *Py_UNUSED(args)) {
@@ -3716,8 +4456,9 @@ static PyObject *MCTSTree_reset(MCTSTreeObject *self, PyObject *Py_UNUSED(args))
     self->tree.node_count = 0;
     self->tree.child_count = 0;
     /* Invalidate CBoard cache */
-    if (self->tree.cb_valid && self->tree.cb_cache_cap > 0)
-        memset(self->tree.cb_valid, 0, self->tree.cb_cache_cap * sizeof(int8_t));
+    if (self->tree.cb_slot && self->tree.cb_slot_cap > 0)
+        memset(self->tree.cb_slot, -1, (size_t)self->tree.cb_slot_cap * sizeof(int32_t));
+    self->tree.cb_pool_count = 0;
     /* Clear transposition hash table to prevent stale lookups */
     if (self->tree.hash_table && self->tree.ht_cap > 0)
         memset(self->tree.hash_table, -1, self->tree.ht_cap * sizeof(int32_t));
@@ -3744,6 +4485,7 @@ static PyObject *MCTSTree_reset_compact(MCTSTreeObject *self, PyObject *Py_UNUSE
      * struct comment promises it survives both reset paths). */
     fresh.puct_cpuct_factor = self->tree.puct_cpuct_factor;
     fresh.puct_cpuct_base = self->tree.puct_cpuct_base;
+    fresh.grow_step_max = self->tree.grow_step_max;
     gss_free(&self->gsim);
     stored_free(&self->stored);
     tree_free(&self->tree);
@@ -4220,7 +4962,7 @@ static PyObject *MCTSTree_start_gumbel_sims(MCTSTreeObject *self, PyObject *args
             return NULL;
         }
         if (rid >= 0 && self->tree.parent[rid] < 0 &&
-            (rid >= self->tree.cb_cache_cap || !self->tree.cb_valid[rid])) {
+            !tree_cb_lookup(&self->tree, rid)) {
             /* An unbound root may appear twice in a raw batch, but can bind to
              * only one context. Normal Python roots are already bound, so this
              * duplicate check costs no pairwise work on the production path. */
@@ -4468,6 +5210,17 @@ static PyObject *MCTSTree_start_gumbel_sims(MCTSTreeObject *self, PyObject *args
         g->rel_arr_ref = (PyObject *)rel_arr;  /* may be NULL (no relations) */
     }
     g->enc_capacity = (int32_t)PyArray_DIM(enc_arr, 0);
+    if (g->enc_capacity < 1) {
+        /* The buffer-full flush needs room for at least one leaf, or it
+         * would return with nothing to evaluate. */
+        g->enc_data = NULL;
+        Py_XDECREF(g->rel_arr_ref);
+        g->rel_arr_ref = NULL;
+        g->rel_data = NULL;
+        Py_DECREF(enc_arr);
+        PyErr_SetString(PyExc_ValueError, "start_gumbel_sims: enc_buf must have at least one row");
+        return NULL;
+    }
     Py_INCREF(enc_arr);
     g->enc_arr_ref = (PyObject *)enc_arr;
 
@@ -4475,6 +5228,7 @@ static PyObject *MCTSTree_start_gumbel_sims(MCTSTreeObject *self, PyObject *args
     g->target_batch = (int32_t)target_batch;
     g->q_resume = -1;
     g->q_pending_n = 0;
+    g->buffer_full_flushes = 0;
 
     /* Start every virtual-loss search from a clean slate. Every penalty this
      * path applies is removed in gss_finish_batch, but a search ABANDONED
@@ -4492,10 +5246,8 @@ static PyObject *MCTSTree_start_gumbel_sims(MCTSTreeObject *self, PyObject *args
     tree_ensure_cb_cache(&self->tree, self->tree.node_count);
     for (int32_t i = 0; i < n_boards; i++) {
         int32_t rid = g->root_ids[i];
-        if (rid >= 0 && rid < self->tree.cb_cache_cap) {
-            self->tree.cb_cache[rid] = g->root_cboards[i];
-            self->tree.cb_valid[rid] = 1;
-        }
+        if (rid >= 0 && rid < self->tree.cb_slot_cap)
+            (void)tree_cb_store(&self->tree, rid, &g->root_cboards[i]);
     }
 
     Py_DECREF(root_ids_arr);
@@ -5299,6 +6051,31 @@ static PyMethodDef MCTSTree_methods[] = {
      "is_expanded(node_id) -> bool"},
     {"memory_bytes", (PyCFunction)MCTSTree_memory_bytes, METH_NOARGS,
      "memory_bytes() -> int. Approximate total bytes allocated for tree buffers."},
+    {"memory_stats", (PyCFunction)MCTSTree_memory_stats, METH_NOARGS,
+     "memory_stats() -> dict. Capacities, live counts and element sizes of the tree buffers."},
+    {"tt_entry_stats", (PyCFunction)MCTSTree_tt_entry_stats, METH_NOARGS,
+     "tt_entry_stats() -> (live_entries, max_node_id). Transposition-table scan (diagnostic)."},
+    {"transposition_census", (PyCFunction)(void (*)(void))MCTSTree_transposition_census,
+     METH_VARARGS | METH_KEYWORDS,
+     "transposition_census(input_history_mode, n_extra, max_cached_boards=8192) -> dict.\n\n"
+     "Read-only full census of cached board occupancy after a completed search.\n"
+     "Expensive and opt-in: call outside timed search, never from an eval loop.\n"
+     "Counts structures, exact TT contexts and reconstructed float32 plane rows;\n"
+     "not visits, NN requests or saved evaluations. Includes roots and TT recipients.\n"
+     "Refuses an exceeded bound or pending Gumbel batch. Caller must stop all native\n"
+     "walkers; holding the GIL alone does not exclude GIL-released workers.\n"
+     "PUCT walkers (select/integrate, pucv pool, walker_*) are NOT detected: no\n"
+     "in-flight flag exists, so a concurrent PUCT descent is a documented limit.\n"
+     "Reconstructed planes are not a log of actual BF16/relations input transport."},
+    {"footprint_bytes", (PyCFunction)MCTSTree_footprint_bytes, METH_NOARGS,
+     "footprint_bytes() -> int. Bytes the tree really holds resident (the UCI Hash measure)."},
+    {"set_growth_step", (PyCFunction)MCTSTree_set_growth_step, METH_VARARGS,
+     "set_growth_step(max_nodes) -> None. Cap node slots added per arena growth (0 = doubling)."},
+    {"compact_to_subtree", (PyCFunction)MCTSTree_compact_to_subtree, METH_VARARGS,
+     "compact_to_subtree(root_id, max_footprint_bytes=0) -> int. Keep only root_id's subtree "
+     "(new root id 0); -1 = refused because the compacted footprint exceeds the limit."},
+    {"gumbel_buffer_full_flushes", (PyCFunction)MCTSTree_gumbel_buffer_full_flushes, METH_NOARGS,
+     "Buffer-full flushes of the last Gumbel search (the evaluator cap re-batched it)."},
     {"node_count", (PyCFunction)MCTSTree_node_count, METH_NOARGS,
      "node_count() -> int"},
     {"node_capacity", (PyCFunction)MCTSTree_node_capacity, METH_NOARGS,
@@ -5321,10 +6098,14 @@ static PyMethodDef MCTSTree_methods[] = {
      "remove_vloss_path(path: int32[]) -> None (floors at 0; pair with apply_vloss_path)"},
     {"walker_descend_puct", (PyCFunction)MCTSTree_walker_descend_puct, METH_VARARGS,
      "walker_descend_puct(root_id, root_cboard, c_puct, fpu_root, fpu_reduction, vloss_weight, enc_out, rel_out=None, input_history_mode=0) -> (leaf_id, node_path, legal, terminal_q_or_None)"},
+    {"walker_descend_puct_tb", (PyCFunction)MCTSTree_walker_descend_puct_tb, METH_VARARGS,
+     "walker_descend_puct_tb(root_id, root_cboard, c_puct, fpu_root, fpu_reduction, vloss_weight, enc_out, tb_max_pieces, rel_out=None, input_history_mode=0) -> (leaf_id, node_path, legal, terminal_q_or_None, eligible_cboard_or_None)"},
     {"walker_integrate_leaf", (PyCFunction)MCTSTree_walker_integrate_leaf, METH_VARARGS,
      "walker_integrate_leaf(node_path, legal, pol_logits, wdl_logits, vloss_weight) -> None"},
     {"batch_descend_puct", (PyCFunction)MCTSTree_batch_descend_puct, METH_VARARGS,
      "batch_descend_puct(root_id, root_cboard, n, c_puct, fpu_root, fpu_red, vloss, enc_buf, leaf_ids, path_buf, path_lens, legal_buf, legal_lens, term_qs, is_term, vloss_mode=0, cache_keys=None, rel_buf=None, input_history_mode=0) -> int. Single-call N-leaf descent with vloss; GIL released. Optional cache_keys is uint64[N,2] encoded-row fingerprint output."},
+    {"batch_descend_puct_tb", (PyCFunction)MCTSTree_batch_descend_puct_tb, METH_VARARGS,
+     "batch_descend_puct_tb(root_id, root_cboard, n, tb_max_pieces, c_puct, fpu_root, fpu_red, vloss, enc_buf, leaf_ids, path_buf, path_lens, legal_buf, legal_lens, term_qs, is_term, vloss_mode=0, cache_keys=None, rel_buf=None, input_history_mode=0) -> (rows, boards). Sparse caller-owned reset-clock eligible POST-descent snapshots; old ABI unchanged."},
     {"batch_integrate_leaves", (PyCFunction)MCTSTree_batch_integrate_leaves, METH_VARARGS,
      "batch_integrate_leaves(n, path_buf, path_lens, legal_buf, legal_lens, is_term, pol, wdl, vloss) -> None. Companion to batch_descend_puct: integrates GPU results for non-terminal leaves; GIL released."},
     {NULL}
@@ -6540,8 +7321,14 @@ PyMODINIT_FUNC PyInit__mcts_tree(void) {
      * 7 = solved-root child witnesses + exact solved-value queries. Stale
      * binaries can discard a tablebase win or report an averaged proven loss.
      * 8 = explicit incomplete survivors for bounded caller witness recovery.
-     * 9 = optional PUCT leaf input-history mode (legacy/root/root-legacy-meta). */
-    if (PyModule_AddIntConstant(m, "ABI_VERSION", 9) < 0) {
+     * 9 = optional PUCT leaf input-history mode (legacy/root/root-legacy-meta).
+     * 10 = dense CBoard cache + footprint_bytes()/memory_stats()/
+     * set_growth_step()/compact_to_subtree() (UCI Hash accounting).
+     * 11 = buffer-full flush-and-resume + gumbel_buffer_full_flushes(). ABI 10
+     * backs a leaf that finds the encode buffer full with the ROOT's Q
+     * (wrong-signed at every odd depth) whenever an evaluator cap binds: a
+     * silent, data-affecting semantic, so stale binaries must fail fast. */
+    if (PyModule_AddIntConstant(m, "ABI_VERSION", 11) < 0) {
         Py_DECREF(m);
         return NULL;
     }

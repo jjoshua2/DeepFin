@@ -1,0 +1,522 @@
+# RL: fast-game volume proof, two generations from the SL base (registered, start point fixed 12-01 (SL base, L3), not launched)
+
+Bank: `~/chess-artifacts/operations/rl-fast-volume/` (new, prefix `FV/`). Read only: the LR re-raise bank (its verdict,
+gates, deciding reads and the chosen arm's fit), the wide-window bank (`W_baked.pt`, `fits_W`, W's raw phase-4 model),
+the gen-3 bank (`pool_G3`, G3's train record, `rt_fidelity_a1.py`), the no-rescale bank (`rt_check.py`, `RO_baked.pt`),
+the value follow-up's `common23/`, deep/fast phase A's `collect_C` manifest and phase B's `stage2_flags.sh`, the pilot's
+collect, `sl_base.pt`. Pin `d08b03adb`.
+
+**Revision 1 (11-29, after the non-author review of #1570).** It folds in that review's three notes: the LR rule now
+also requires E > 0 (note 1; new launcher and `SHA256SUMS` hashes below, harness rerun); the A3 branch's cost and the
+reason it still runs (note 2); the shared-seed near-miss figure (note 4). **The start point will be fixed by an
+amendment:** this record starts from the SL base with the LR verdict's arm. Whether it should instead start from the
+pre-cooldown line ([pre-cooldown generations 2–6](2026-11-29-rl-precooldown-gen2.md)) is decided by an amendment after
+that chain and the LR verdict are read. Until then the start point is the SL base, as written.
+
+**Revision 2 (11-29, the idle rule for a desktop in use).** The LR run stopped at 22:33 EST on 4.2 GB of ordinary
+desktop GPU memory (browser, chat, launchers; no game), and the guard's 4096 MiB cap on `idle_mib` blocked an honest new
+release line. `gpu_guard_fv.sh` takes the same rule as the LR bank's amendment (made separately, by another author).
+Three numbers change and nothing else:
+- the `idle_mib` sanity cap goes from 4096 to 6144;
+- the accepted memory band goes from [idle − 512, idle + 512] to [idle − 512, idle + 1536];
+- utilisation over the same 5 samples must be < 20 %, not < 10 %.
+
+The baseline is still the operator's release line; a re-guard never re-measures it. The guard, `SHA256SUMS` and the
+launcher's `SUMS_SHA` / `GUARD_SHA` lines change (hashes below). The margin left against the measured peaks is stated
+under GPU below.
+
+## Amendment 1 (12-01): the start point
+
+Revision 1 deferred the start point to an amendment, to be written after two things were read: the LR verdict (#1573,
+merged `e5e8048b7`) and the pre-cooldown chains (arm C in #1574, merged `2e6bdcf1a`; arm D in the PR adding this
+amendment).
+
+**Decision: the start point stays the SL base, as written.**
+- **Why:** neither pre-drop arm passed its generation 2, and both sit below the SL base after two generations:
+  - C2 vs C1: −3.66 [−9.11, +1.78]; D2 vs D1: −6.43 [−11.70, −1.16];
+  - vs the SL base: C2 −12.45, D2 −15.71.
+
+  See [the chain record](2026-11-29-rl-precooldown-gen2.md#overall-verdict-both-arms-read-2026-12-01).
+- **Nothing else changes:** no launcher, pin, seed, dose or threshold changes. The launcher is still
+  `313a9bdf2a83491a783516769c47404c09ea3e571bf8780f1956dea2cf24e300` and `SHA256SUMS` is still
+  `01c0e8a8195aa9fb22bbd3f8c40994951a5fc7009d9840fc0e81324ac5eb17c5`; both were re-hashed against the bank on 12-01, and
+  every listed file verifies.
+
+**The LR arm is L3** (`LR_ARM` = `arm=L3 pr=1573`), by the registered rule:
+- L3 read +5.74 [+0.82, +10.66] vs W (success), and L10 read −8.97 [−14.26, −3.69] (damage).
+- `FV/lr_arm_fv.py` was run read-only on a scratch `LR_ARM` file (CPU, stdlib only) against the LR bank's run and W's
+  fit. It printed `"arm": "L3", "pr": 1573, "peak": "9e-06", "floor": "3e-06", "schedule": "cosine-phase"`, with both
+  gates passing and `qualifies` L3 true / L10 false. The anchor fit is the LR bank's `fits_L3/recal_final.json`
+  (sha256 `9f862be4…`, T 0.6296, b −0.4193).
+- The same script given `arm=L10` refuses with exit 2.
+- Nothing was written to this bank. The operator writes `LR_ARM`, `FV_GO` and the release line after this amendment
+  merges.
+
+**Operational note (facts; no rule change).**
+- **Two different gates apply.**
+  - At the pin, `simple_rl_loop.py run` (training) and `arena_standard.py` (seats) run
+    `chess_anti_engine/utils/gpu_gate.py` before GPU work. That gate allows at most 3,894 MiB (the largest banked idle
+    reading, 3,382, plus 512, because `GPU_IDLE_BASELINE` does not exist) and requires utilisation < 10 %.
+  - `simple_rl_loop.py collect` does not run that gate. Its only `require_gpu_idle` call is in the `run` subcommand
+    (`scripts/simple_rl_loop.py:541-542`). In arm D's run, `collect_G2.log` has no `gpu_gate` line, while `train_G2.log`
+    and the arena seat logs have them.
+  - So bench and collect steps are held only by `gpu_guard_fv.sh` (idle_mib + 1,536 MiB, < 20 %).
+- **What that means for a launch.** A launch above the gate but inside the guard proceeds through Stage 0 and G1's
+  collect (about 16 h). It is then refused at G1's training or at its first arena seat, with launcher exit 8; a refused
+  seat is left PARTIAL with zero games and must be moved aside as the launcher's message says. Arm D of the chain record
+  hit the seat case once. Launching inside the gate avoids this.
+- At 06:45 EST 12-01 the GPU read 3,832 MiB at 0 %, inside both, so the planned launch is unaffected.
+
+**Disk.** The record states no total disk need. Its launcher's floors are 10 GiB free before each bench, 40 GiB before
+each collect and 20 GiB before each retarget (exit 88). An estimate from the measured stock collects at this pin:
+- a stock 27,955-game collect used 7.85 GB (7.31 GiB, allocated blocks) for 2.82M rows (`pool_G2` of the chain's arm C);
+- G3's retargeted pool used 7.90 GB (7.36 GiB) for 2.85M rows;
+- an arm dir uses about 1.9 GB.
+
+At the registered dose of about 1.78M stored rows per generation that comes to **about 12.6 GB per generation and about
+25 GB for both**, with Stage 0 and the reads under 1 GB. The components are about 5.0 GB for the collect, 4.9 GB for the
+retarget, 0.4 GB for the game log and 1.9 GB for the arm dir; scaling the whole earlier estimate gives the slightly larger
+12.6, which is kept as the bound. At the row cap of 2.5M per generation it is **about 33 GB**.
+
+About 60 GiB (63.4 GB) was free on 12-01. **That covers the registered dose.** Even at the row cap, about 47 GB (44 GiB)
+would remain before G2's collect, above its 40 GiB floor, provided nothing else writes to the disk meanwhile.
+
+## Why
+
+The owner's direction (2026-11-29): use the SL base at a higher learning rate, with fast games and only a few saved
+evaluations per game, to produce millions of games. Before spending weeks on that he wants to see the idea work: "gain
+like 15 elo twice or something reasonable in a day or two".
+
+**The bar is about +8.5 over the SL base.** Every recipe the lineage has read lands there:
+- one stock generation (kC) reads +8.52;
+- three generations (G3) read +8.69;
+- one off-policy pass over the whole banked union (W, 9.16M rows, the floor rate) reads **+8.47 [+1.22, +15.72]**
+  (`~/chess-artifacts/operations/rl-wide-window/run/contrast_SL64.json` [`49958af1`],
+  [wide-window verdict](2026-11-29-rl-wide-window-from-sl-base.md#verdict-read-2026-11-29)).
+
+A fast generation therefore has to beat what any recipe so far has reached, and a second one has to add to it.
+
+**What a fast game buys, and what it costs.**
+- *Fast/full selfplay already exists at the pin.* Every net turn is a fast ply at F sims, except that a random fraction
+  p gets the stock 64-sim search, and only those plies are stored (`--sims 64 --topk 16 --full-prob p --fast-sims F`;
+  fast plies carry no root noise, use the same move temperature and are not stored).
+- *The 11-21 bench, from the SL base at 3×128* (`RC/collect-throughput/playout-cap/logs/bench.txt` [`88dbc362`];
+  evidence log Table 3):
+
+  | p | Whole-run games/h | Steady games/h | Stored rows/game | Decisive share |
+  |---:|---:|---:|---:|---:|
+  | 0.25 | 10,745 | 12,208 | 23.99 | 0.606 |
+  | 0.125 | 13,197 | 15,077 | 12.18 | 0.620 |
+  | stock (pilot) | 5,204 | — | 95.25 | 0.510 |
+
+- *Projected for this design (p = 0.08, F = 16).* Extrapolating per-game time linearly in p through the two bench points
+  gives **14,378 games/h whole-run** (16,471 steady) and about **7.7 stored rows per game** (0.08 × ~97 plies). These are
+  projections; Stage 0 measures them.
+- *Measured against stock-64 (pool_G3: 5,357 games/h, 545k rows/h).* The projection is **2.7× more games per GPU-hour**
+  but **4.9× fewer stored rows**.
+- *Effective rows.* The playout-cap rule of #1464 discounts correlated rows within a game as rows / (1 + (m − 1) · 0.03),
+  where m is rows per game. On that model the fast collect yields about **0.68× stock's effective rows per GPU-hour**
+  (92k against 135k).
+- *What is being tested.* The owner's idea is a bet that independent games and outcomes are worth more than the row
+  count says. This record tests that bet. The bet is not free: rows per GPU-hour fall.
+
+**Fast games are more decisive from the same actor.** The decisive share was 0.606 and 0.620 against stock's 0.510.
+Value training here is outcome only, so this is the main risk. It is guarded by a frozen stock-position panel (see
+"Guards").
+
+**Precedent.** The deep/fast arm D stored only 25 % of its plies. It read −3.34 [−7.68, +1.00] vs its parent: adoptable,
+and not a gain ([deep/fast record](2026-11-26-rl-deep-fast-root-allocation.md)). D's full plies were 80-wide (topk 40),
+which this design does not use.
+
+**Hypothesis.** Two fresh fast generations from the SL base each add measurable strength: G1 beats the SL base by
+≥ +15, clearing W's one-pass gain, and G2 beats G1, reaching ≥ +25 over the SL base. The schedule is the LR verdict's
+choice, applied within each generation.
+
+## Design
+
+### Stage 0 (≤ 1 GPU-h): the fast budget and the generation size, measured
+
+- **The bench.** Two collects of 2,000 games each from the SL base: B16 (`--fast-sims 16`) and B8 (`--fast-sims 8`).
+  Both use phase A's collect_C flags with `--sims 64 --topk 16 --full-prob 0.08` and seed **2026112100**, so B16 and B8
+  play the same starts. That is also the pilot's seed: if the pilot's older pin doled openings the same way, the bench
+  replays the pilot's first 2,000 starts. `bench_fv.py` matches the three by `opening_id` and reports the count.
+- **What is measured, per arm, from the collect's own manifest and `games.jsonl`:**
+  - games/h: the pin's whole-run `games_per_hour`, which includes start-up and the tail of a 2,000-game run, so it
+    under-states a 230k-game collect;
+  - stored rows/game and the zero-row-game share;
+  - decisive, tablebase-adjudicated and unresolved-or-capped shares;
+  - plies after the book: mean and p10 / p50 / p90;
+  - the same quantities on the pilot-matched starts (reported).
+
+  The registered checks: the bench collects are the registered ones (settings equal collect_C's except seed, games,
+  full_prob and fast_sims; actor the SL base; no buffer-full flush). Otherwise `HOLD_BENCH`.
+- **Choice rule (registered).** Use **8 iff** both of these hold; otherwise use 16:
+  - B8's games/h ≥ **1.3×** B16's;
+  - **comparable coverage**, meaning every one of:
+    - rows/game ≥ 0.95× B16's;
+    - zero-row share ≤ B16's + 1 pp;
+    - |decisive − B16's| ≤ 5 pp (about 3 SE at 2,000 games);
+    - |plies after the book / B16's − 1| ≤ 10 %;
+    - |tablebase share − B16's| ≤ 5 pp;
+    - unresolved-or-capped share ≤ 0.25 %.
+- **Generation size (registered).** With G the chosen arm's games/h and r its rows/game:
+  **N = 1000 · floor(min(16 · G, 2,500,000 / r) / 1000)**.
+  - The two terms give a collect of ≤ 16 GPU-h at the bench rate and ≤ 2.5M rows, which stays under the 2.6M host-RAM
+    bound of a training phase.
+  - `HOLD_SIZE` if N · r < 1.5M rows (the dose would fall below ~80 % of the registered ~1.9M) or if the chosen arm's
+    unresolved share exceeds 0.25 %.
+  - At the projection (G 14,378, r 7.7): N = 230,000 games, about 1.78M rows, and about 14 h at the steady rate.
+- **Not recorded:** the share of 16-sim root children with ≥ 2 visits. It is not free from existing statistics, because
+  root statistics are written for full plies only.
+- **The panel tool is proven in Stage 0, before any generation is collected.** `panel_ref` runs `panel_nll_fv.py` on
+  RO_baked, which must reproduce the gen-3 trainer's own held-out value NLL on the same rows (see "Guards").
+
+### Two generations
+
+| | G1 | G2 |
+|---|---|---|
+| Actor, init and recal reference | `sl_base.pt` | `G1_baked.pt` |
+| Collect seed | 2026113041 | 2026113042 |
+| Games | N (Stage 0) | N |
+| Flags | collect_C's + `--sims 64 --topk 16 --full-prob 0.08 --fast-sims F` | same |
+
+Each generation follows the lineage's recipe, as in G3 and W:
+- **Target.** The stored target is rebuilt without the rescale: the pin's `retarget --no-target-q-rescale` on CPU, then
+  the no-rescale bank's `rt_check.py` and the gen-3 bank's amended `rt_fidelity_a1.py`, both pinned. A failure writes
+  `HOLD_RETARGET_G<g>`.
+- **Training.** G3's trainer flags (phase B's `TRAIN`), outcome-only value, `--no-target-q-rescale`, fresh optimizer
+  state, hparams and saved lrs from the parent, each row once, updates from the pin's own plan, snapshots (U+1)/2 and
+  U.
+- **Recalibration and bake.** Recalibrated with the parent as the reference, then baked.
+
+**Recal rows (a deliberate change from G3's practice).** Every fit uses `pool_G3`'s hold-out rows (stock positions; the
+rows W and the LR arms were fit on), not the generation's own fast-game collect. The fit matches the reference net's WDL,
+not outcomes. Fitting on stock rows keeps fast-game positions out of the bake, and it makes generation 1's anchor
+comparable (the same rows and the same reference as the LR / W fits).
+
+**Opening starts (audited, `FV/prelaunch/start_audit.txt` [`4ada4301`]).**
+- There are 153,842 TRAIN lines (143,274 in book 1, 10,568 in book 2; book mix 0.95 / 0.05). The pin's
+  `cycle_openings` walks each book once before reusing a line.
+- At 230,000 games (seed 2026113041), **33.1 %** of a generation's games replay a start already played in that
+  generation (75,114 + 1,044). At 240,000 games the share is 35.9 %.
+- Every TRAIN line is played in G1, so every G2 start was also a G1 start, played by a different actor.
+- **Whether a replayed start duplicates a trajectory is measured, not assumed.** The collect's exact
+  `repeat_rate_within` (the share of stored rows whose input planes, history included, repeat within the collect;
+  pool_G3: 0.16 %) must be ≤ **5 %** (`HOLD_COLLECT_G<g>`). Duplicated trajectories would push it toward the
+  replayed-start share. Fast plies are sampled at the same move temperature as full plies, so replays should diverge.
+- Reported only: the replayed-start share (from the manifest's cursor), and G2's stored rows whose input hash also
+  occurs in G1 (`rows_seen_in_G1_share`).
+- Hold-out is by game id, as before. A held-out game can share its start with a trained game in the same generation;
+  the frozen panel is a different collect.
+
+### The learning-rate schedule: a parameter fixed by the LR verdict, under a rule registered now
+
+The LR re-raise ([record](2026-11-29-rl-lr-reraise-banked-union.md)) is live and unread.
+- **Rule.** An arm A ∈ {L3, L10} **qualifies** iff its recal gate passed, the 95 % **upper bound of its final
+  deciding read vs W is ≥ 0**, and **its point estimate is > 0** (revision 1, #1570 review note 1).
+  - Without the last clause, an arm reading E = −4 [−9.5, +1.5] vs W would be chosen over the floor. The owner's
+    direction is a higher rate, so "not shown worse" is enough, but a raised rate should not be chosen on a negative
+    point estimate. Both clauses are needed; the harness checks the case (two arms with UB ≥ 0 and E ≤ 0 give floor).
+  - The chosen arm is the qualifying arm with the **higher point estimate** (L3 on an exact tie).
+  - If no arm qualifies, the choice is **floor** (W's flat 3e-6).
+- **Within each generation:**
+  - L3 runs one cosine from 9e-6 to 3e-6 over the generation's planned updates (`--lr P --lr-floor 3e-06
+    --lr-schedule cosine-phase`, the matrix group at 20× throughout);
+  - L10 runs the same from 3e-5;
+  - floor runs flat at 3e-6.
+- **The launcher refuses (exit 91) unless the bank's `LR_ARM` file holds exactly `arm=<L3|L10|floor> pr=<N>`.** N is the merged PR
+  of the LR verdict. `lr_arm_fv.py` recomputes the rule from the LR bank's own banked gates and deciding reads, and the
+  launcher also refuses if the file names a different arm.
+  - It refuses while the LR run is unfinished. This was checked against the real banks: with a copy of this bank,
+    every real pin passes and the launcher stops at 91 because the LR run is still running.
+  - The arm, the PR and generation 1's recal anchor are written into `run/inputs.txt`, so a later change refuses (84).
+- **Take-effect check per generation** (`lr_check_fv.py`). This is the LR bank's `lr_check.py` for one phase, in both of
+  the pin's schedules. A miss writes `HOLD_LR_G<g>`. It checks:
+  - the settings, and base_lrs = [lr × LR0/LR2 of the parent, lr, lr, lr] with group 0 at 20 × lr;
+  - the scheduler record: `GroupFloorCosine` with T_0 = U and per-group floors, or flat's T_0 1e9 scalar floor;
+  - the realised lrs against the closed form, at three observations: the end-of-phase records, the half-way snapshot
+    and the saved optimizer in `model.pt`;
+  - that the cosine reached the floor;
+  - non-LR optimizer fields and the value mix equal G3's.
+
+  The smoke runs at the peak, flat (the pinned smoke cannot build a cosine-phase trainer). It requires group 0 at
+  20 × peak after update 1.
+- **Verified on the real trainer's output, no GPU:**
+  - the flat branch passes every check on G3's real train dir (`FV/prelaunch/lrchk_fv_on_G3.json` [`6508fb6a`]);
+  - the cosine branch passes every check, at relative 1e-12, on the LR run's real phase L3p1 (cosine 9e-6 →
+    8.1102e-6 over 4,284 updates, init the SL base): `FV/prelaunch/lrchk_fv_on_L3p1.json` [`dea21712`], from
+    `~/chess-artifacts/operations/rl-lr-reraise/run/arm_L3p1/gen_0001/train/metrics.json` [`a5fb2be0`];
+  - the harness runs the mutant, a trainer that records `--lr 9e-06 cosine-phase` but runs the flat 3e-6, and gets
+    `HOLD_LR_G1`.
+
+## Yardstick and rule
+
+**Reads.** Every deciding read is at 64 sims, played seat-balanced by lib23's `run_v3_match.sh` (`--on-max-plies draw`;
+a seat over the 0.25 % max-plies bound holds) on `eval.pgn`, paired by opening, with opening-clustered 95 % intervals.
+The estimator is `contrast_fv.py`: the gen-3 bank's `contrast_g3.py` with the arm's name as an argument, using the
+pinned `contrast_v2.py` helpers. Each read is one look of **12,800 games (6,400 per seat)**:
+
+| Read | Seed |
+|---|---|
+| **G1 vs the SL base** | 2026113051 |
+| **G2 vs G1_baked** | 2026113052 |
+| **G2 vs the SL base** | 2026113051 (the same openings as G1's read) |
+
+At this size the expected 95 % half-width is about ±4.5 Elo (G3's 9,600-game read: ±5.15).
+
+**Rule** (`rule_fv.py`, pre-committed):
+- **After G1.**
+  - If the **UB of G1 vs SL is < +8.5**: **stop**. There is no second collect, and the verdict is "FAIL at G1".
+  - Otherwise continue to G2, whether or not the step-1 bar below is met.
+- **After G2, SUCCESS iff all of:**
+  - E(G1 vs SL) ≥ **+15** and LB(G1 vs SL) > **+8.5**;
+  - LB(G2 vs G1) > **0**;
+  - E(G2 vs SL) ≥ **+25**.
+- **FAIL (no stacking)** iff UB(G2 vs G1) < 0.
+- **Otherwise AMBIGUOUS.** Exactly one of these applies, checked in order:
+  - **A1:** the step-1 bar is met and G2 vs G1 is not resolved: "one fast generation shown; stacking not shown".
+  - **A2:** the step-1 bar is met and LB(G2 vs G1) > 0, but E(G2 vs SL) < +25: "two positive steps; the two-step total is
+    below the bar".
+  - **A3:** the step-1 bar is missed (E < +15 or LB ≤ +8.5, with UB ≥ +8.5): "step 1 below the bar; the G2 reads are
+    reported".
+
+  An ambiguous label triggers nothing. Nothing is extended, re-read or collected; the owner decides.
+- **The A3 branch spends about 21 GPU-h after SUCCESS has become impossible** (revision 1, #1570 review note 2). If
+  G1 reads in [about +4, +15), the stop rule does not fire, but the step-1 bar is missed, so SUCCESS is out of reach.
+  G2 still runs: its collect, training and two reads cost about 20.2 GPU-h projected (22.5 capped; see the budget). It
+  runs on purpose: G2 vs G1 is the only reading of whether a second fast generation **stacks** on the first, which
+  the owner's plan for millions of games depends on whatever G1's size. A weak but positive G1 that stacks is a
+  different result from one that does not.
+- **Operating characteristics** (SD of E ≈ 2.3 Elo at 12,800 games):
+  - The step-1 bar is effectively E ≥ +15. A true +15 meets it half the time, a true +18 about 90 % of the time.
+  - The stop rule fires when E < about +4.
+  - LB(G2 vs G1) > 0 needs E(G2 vs G1) above about +4.5.
+  - **G2 vs SL reuses G1 vs SL's openings (seed 2026113051).** This raises the near-miss false-success rate (true G1
+    +12, true G2 +20). With independent reads it is about 0.097 × 0.94 × 0.015 ≈ 0.14 %. With the shared seed, at an
+    assumed opening correlation ρ = 0.5 between the two reads, it is **about 0.6 %** (revision 1, #1570 review note 4,
+    from the review's own computation). At a true G1 of +8.5 it is about 2e-5. The shared seed raises this error about
+    4×, but it stays below 1 %; the binding clause is E(G1 vs SL) ≥ +15.
+- **Reported only:** G1 vs `W_baked.pt` (seed 2026113053, 2,400 per seat, 4,800 games), at the end, or at the stop. W's
+  union cost about 17–18.5 GPU-h of stock collection at 496–546k rows/h; a fast generation's collect is ≤ 16 GPU-h. This
+  is the closest compute-matched comparison available, though W's rows are off-policy from four actors.
+- **Not played** (owner: no nice-to-have tests): no 1-, 16- or 256-sim reads.
+
+## Guards
+
+- **Fast-game outcome bias: a frozen stock-position panel.**
+  - *The panel.* `pool_G3`'s 1,367 hold-out games (139,949 rows, stock 64 sims from RO; manifest `d4b72b87`). No net of
+    this record trains on them.
+  - *The tool.* `panel_nll_fv.py` computes each net's value NLL to the outcome using only the pin's own pieces: the
+    loader and split that `fit_value_recal.py` uses, the arena's model loader, and the trainer's held-out forward and
+    NLL expression.
+  - *Validation first (`panel_ref`, Stage 0).* RO_baked must reproduce the gen-3 trainer's own `heldout_before`
+    value_nll on these rows, 0.7487183, within 0.002, with the same 139,949 rows. Otherwise `HOLD_PANEL_TOOL`, and
+    nothing is collected. The SL base and W's raw phase-4 model are reported beside it.
+  - *Per generation.* `HOLD_PANEL_G<g>` if value NLL(raw trained net) > NLL(its init) + **0.0100**. The margin is the LR
+    record's value margin, derived from W: W1 cut its hold-out value NLL by 0.0749, and later phases moved theirs by at
+    most 0.0023. A healthy stock generation lowered this very panel: G3 moved it 0.7487 → 0.7071.
+- **Divergence on the generation's own hold-out** (`lr_check_fv.py`): `HOLD_DIVERGE_G<g>` on a non-finite loss or
+  metric, or on held-out policy CE or value NLL above its start + 0.0100.
+- **Recal gate per generation, anchored on the parent's fit** (`recal_bounds_fv.py`, the LR bank's
+  `recal_bounds_lr.py` rule with the anchor read from a file):
+  - *The box.* With a = ln T_anchor and c = b_anchor: ln T ∈ [min(2a, −a), max(2a, −a)] and b ∈ [min(2c, −c),
+    max(2c, −c)], at both snapshots and at the final.
+  - *R2.* Final vs the half-way snapshot, |Δ ln T| and |Δb| each ≤ 0.10 × s. Here s is the generation's second-half
+    mean LR over 3e-6: L3 1.3634, L10 2.6352, floor 1.
+  - *Generation 1's anchor.* The SL base's own fit is the identity, so the anchor is the final fit of the run the LR
+    rule chose: the same recipe at the same rate, from the SL base, on the same rows, against the same reference. That
+    is `fits_<A>/recal_final.json`, or W's fit for floor.
+  - *Generation 2's anchor.* G1's own final fit.
+  - *Anchors close to the identity.* An anchor within 0.01 of the identity holds.
+  - *A miss* writes `HOLD_RECAL_G<g>`.
+  - *Checked on W.* Applied to W's own fits with W's anchor, it reproduces the LR bank's box [0.3734, 1.6365] ×
+    [−0.8979, +0.4489] and passes (`FV/prelaunch/recal_bounds_fv_on_W.json` [`4db6624b`]).
+- **Host RAM:** a collect above **2.6M rows** holds before the retarget. lib23's 86 GiB floor applies before every
+  smoke and train.
+- **Max plies.** Seats use the draw rule with the 0.25 % bound. Collects must have ≤ 0.25 % unresolved or capped games;
+  under strict Syzygy those rows are dropped, so outcomes would be biased toward short games.
+- **Settings compared by value.** ckcollect (collect_C's settings but the four registered knobs) and `same_<g>` (G3's
+  train settings but seed, snapshots, matrix multiplier and the LR keys, each against its expected value) compare
+  values, never a run-dir path.
+- **GPU.**
+  - `FV_GO` and the operator release line `fv idle_mib=<MiB> <ISO time>`.
+  - `gpu_guard_fv.sh` is the LR guard with stage `fv`. It also takes the LR re-raise bank's lock read-only, so it
+    refuses while that run holds it, and it re-guards before every GPU step and seat.
+  - **Idle rule (revision 2):** `idle_mib` ≤ 6144, memory within [idle − 512, idle + 1536] MiB, utilisation < 20 % over
+    5 samples. The worst case it admits is 7,680 MiB of desktop memory (idle 6,144 + 1,536) on the card's 32,607 MiB
+    (nvidia-smi total). Against the measured peaks at this pin, that leaves:
+    - training: about 7.1 GiB (32,607 − 7,680 − 17,364 MiB peak reserved in G3's and both pre-cooldown arms' smokes −
+      about 495 MiB CUDA context = 7,068 MiB);
+    - collect: about 16.5 GiB (3 × 2,684 MiB measured per process at 3 × 128 and 64 sims = 8,052 MiB; the collect's own
+      check needs 8.65 GiB, G3's `gpu_memory_check`, and still passes).
+
+    At the 4.3 GB baseline of the case that prompted this, both margins are about 3.2 GiB larger. The guard checks only
+    between steps, so desktop memory that grows **during** a step is not caught. A training OOM would end that step,
+    and the relaunch resumes at the failed step.
+  - `CUDA_VISIBLE_DEVICES` empty is refused (94), and so are the test-only variables.
+- **Resume.** A step whose exit reads 0 is skipped. A collect resumes at game granularity (#1444). A DONE seat is never
+  replayed.
+- **Stopping.** `$FV/run/STAGE_STOP` (with `FV=$HOME/chess-artifacts/operations/rl-fast-volume`, see Launch) stops the
+  launcher cleanly at the next stage boundary (exit 80; move it aside to continue). The boundaries are bench,
+  collect_G1, train_G1, read_G1, collect_G2, train_G2, read_G2 and reported. `kill -TERM $(cat $FV/run/fv.pid)` stops
+  at once.
+
+## Confounds (named)
+
+1. **The LR schedule is chosen by a verdict read on off-policy banked rows.** A schedule that helps W's union may act
+   differently on fresh fast-game rows. The arm is a parameter, not a variable of this record.
+2. **Rows per GPU-hour fall 4.9× against stock** (0.68× on #1464's effective-row model). A failure here does not show
+   that more games cannot help. It shows that this trade, at p = 0.08, does not beat the floor recipe's one pass.
+3. **33 % replayed starts per generation,** and every G2 start was a G1 start. The within-collect repeat bound bounds
+   duplicate rows, not opening diversity.
+4. **The recal anchor of G1 is a different run's fit** (the LR-chosen arm or W), on the same rows and reference.
+5. **One seed per generation,** and no stock-collect control arm at equal GPU-hours. G1 vs W is the nearest
+   comparison, and it is reported only.
+
+## Recovery
+
+Nothing live changes. Every other bank is read only, and outputs go under `rl-fast-volume/run/` only. A HOLD stops the
+launcher with nothing past the failing step. A failed step reruns from its start; earlier exit-0 steps are kept, and a
+collect resumes.
+
+## Budget and timeline
+
+Measured bases:
+- matches: 4,718 and 4,855 games/h at 64 sims (G3's two looks, from the step markers);
+- training: G3's step took 35.8 min for 5,286 updates (25.5 min of updates at 3.45 / s); smoke 6.7 min, three fits
+  16.7 min, bake 2.9 min;
+- the CPU stages take about 0.4 h per generation with the GPU idle (G3: retarget 12.9 min and rt_check 8.3 min for
+  2.85M rows).
+
+| Stage | Projected GPU-h | Cap GPU-h |
+|---|---:|---:|
+| Stage 0: 2 × 2,000-game bench, panel_ref | 0.4 | 0.6 |
+| G1 collect (N ≈ 230k at ~16.5k/h steady) | 14.0 | 16.0 |
+| G1 smoke, train (~3,300 updates), panel, 3 fits, bake | 0.9 | 1.0 |
+| G1 read: G1 vs SL, 12,800 (+ 4-game smoke) | 2.7 | 2.8 |
+| G2 collect | 14.0 | 16.0 |
+| G2 smoke, train, panel, fits, bake | 0.9 | 1.0 |
+| G2 reads: vs G1 and vs SL, 2 × 12,800 | 5.3 | 5.5 |
+| Reported: G1 vs W, 4,800 | 1.0 | 1.0 |
+| **Total** | **39.2** | **43.9** |
+| Stop at G1 (Stage 0, G1, G1 read, reported) | 19.0 | 21.4 |
+
+The total is within the 48 GPU-h target. **Timeline from launch L**, after the LR verdict merges and the GPU is released:
+
+| Time | Event |
+|---|---|
+| L + 0.5 h | Stage 0 read |
+| L + 15 h | G1 collected |
+| L + 16 h | G1 baked |
+| **L + 18.5 h** | **G1's read: the first "+15" answer, inside a day** |
+| L + 33 h | G2 collected |
+| L + 34.5 h | G2 baked |
+| **L + 40 h** | **G2's reads and the verdict, inside two days** |
+
+## Bank and launcher
+
+`~/chess-artifacts/operations/rl-fast-volume/` (launcher `launch_fv.sh`, sha256
+`313a9bdf2a83491a783516769c47404c09ea3e571bf8780f1956dea2cf24e300` at revision 2; it was `f2d534c9…` at revision 1 and
+`8fd772a60b64e6ce159e20697ccd3f3f754662df3fbf3e1fc40af2c025e6129d` at registration. Each revision changed only its
+`SUMS_SHA` line (revision 1: `lr_arm_fv.py` changed) and, at revision 2, its `GUARD_SHA` line too (the guard changed)):
+
+| File | sha256 | Role |
+|---|---|---|
+| `FV/launch_fv.sh` | `313a9bdf` | the launcher (adapted from `launch_g3.sh`: collect / retarget / train; and `launch_lr.sh`: LR checks) |
+| `FV/SHA256SUMS` | `01c0e8a8` | lists the eleven files below; pinned in the launcher (`44354787` at revision 1, `027f1074` at registration) |
+| `FV/bench_fv.py` | `e09a0c7c` | Stage 0 read, the choice rule, the generation size |
+| `FV/lr_arm_fv.py` | `d8f1d08a` | the LR rule recomputed from the LR bank; `LR_ARM` must match (revision 1: E > 0 added; `3576f4d5` at registration) |
+| `FV/lr_check_fv.py` | `55088365` | the take-effect check (flat or cosine-phase) and the divergence rule |
+| `FV/panel_nll_fv.py` | `3266a2dd` | frozen-panel value NLL (torch; the only new GPU code) |
+| `FV/panel_gate_fv.py` | `3ae67420` | the panel tool's validation and the per-generation panel gate |
+| `FV/recal_bounds_fv.py` | `8ce97864` | the recal gate anchored on the parent's fit |
+| `FV/contrast_fv.py` | `fed4ba45` | `contrast_g3.py` with `--arm`, one look, no rule |
+| `FV/rule_fv.py` | `421a18be` | the pre-committed rule (after G1; final) |
+| `FV/saved_lr.py` | `87995aef` | unchanged copy |
+| `FV/gpu_guard_fv.sh` | `417ff6c1` | `gpu_guard_lr.sh` with stage `fv`, this bank, the LR lock read only; revision 2's idle rule (`8326d22a` before) |
+| `FV/gpu_scan.sh` | `d1aee351` | unchanged copy |
+
+Pinned read-only inputs beyond those:
+- `SHA256SUMS.step23` `9f7cc7b2…`, `rt_check.py` `0121fcc9…`, `rt_fidelity_a1.py` `5131a488…`, `stage2_flags.sh`
+  `043b4810…`, collect_C's manifest `6b602719…`;
+- at the pin: `fit_value_recal.py` `37e27420…`, `retarget.py` `2147719a…`, `learn.py` `bfb34c92…`;
+- nets: `sl_base.pt` `a39f900c…`, `W_baked.pt` `17743cbe…`, W's raw phase-4 model `4c21b74a…`, `fits_W` `c0daa0c5…`,
+  `RO_baked.pt` `40b5117d…`;
+- G3's train manifest `1609636b…` and metrics `20c3d439…`, pool_G3's manifest `d4b72b87…`, and the pilot's collect
+  manifest `61fc049f…` and `games.jsonl` `0ac540bf…`.
+
+Also banked: the Codex scoping answer (`FV/scoping-20261129/codex_proof_scoping.out` [`e0af1c44`]; its numbers were
+leads, and every one relied on above was re-read from the files cited) and the start audit (`FV/prelaunch/start_audit.py`
+[`e771cf01`]).
+
+**Launch.** Every path is absolute, with no `cd`. Before this fix the log path was relative, so where it landed
+depended on the shell's directory. Set the bank once, on its own line:
+
+```bash
+FV=$HOME/chess-artifacts/operations/rl-fast-volume
+```
+
+1. Once the LR verdict is merged, `echo "arm=<A> pr=<N>" > $FV/LR_ARM` and `echo go > $FV/FV_GO`.
+2. Add the `fv` release line to `$FV/GPU_RELEASED_BY_OPERATOR`, replacing any older `fv` line. Like the pre-cooldown
+   bank's, it is a chosen baseline that covers both quiet and busy desktop readings (band [idle − 512, idle + 1536]).
+3. Launch:
+
+   ```bash
+   mkdir -p $FV/run
+   setsid nohup $FV/launch_fv.sh > $FV/run/fv.log 2>&1 &
+   ```
+
+### Harness (fake HOME, no torch, no GPU)
+
+`FV/test/harness_fv.sh` [`23646337`] with `FV/test/fake_fv.py` [`89e9da1f`]: **PASS=35 WRONG=0**, rerun at revision 2
+(`FV/test/harness_fv.out` [`263eae23`]; 35 of 35 at revision 1, 34 of 34 at registration). Its guard is a stub, so
+revision 2's idle rule is tested on the real guard by `FV/test/harness_guard_idle.sh` [`211009e5`]: **PASS=10 WRONG=0**
+(`FV/test/harness_guard_idle.out` [`299c8c75`]). It covers 4.6 GB at 8 % accepted on a 4.3 GB baseline, 14.8 GB
+refused, 25 % refused, `idle_mib` 7000 refused, and the band, cap and utilisation edges. Revision 1's added check is
+note 1's case. Its mutant was run:
+the registration's `lr_arm_fv.py` refuses `arm=floor` on that input (exit 2), so the check fails; the revised file
+accepts it (exit 0).
+- **What runs for real:** every stdlib tool of this bank, `contrast_v2.py`, `seat_state_v.py`, `rt_check.py`,
+  `rt_fidelity_a1.py` (with the gen-3 stub pin), and every inline check.
+- **What the fakes stand in for:** the collect, retarget, trainer, planner, smoke, fits, bake, panel and arena. They
+  are built on the gen-3 harness's fakes. The fake trainer models both of the pin's schedules with the position rule.
+- **Inputs:** the real SL base's saved lrs, G3's real train records as templates, and the real pilot `games.jsonl`.
+
+Covered:
+- **refusals:** 90, 94, 93, 81, and 91 (no `LR_ARM`, the wrong arm, no PR);
+- **the LR rule's E > 0 clause** (revision 1): L3 −4.0 [−9.5, +1.5] and L10 −3.0 [−8.5, +2.5] give floor;
+- **`STAGE_STOP`:** before Stage 0, and arriving during it (Stage 0 finishes, then exit 80 before collect_G1);
+- **Stage 0:** both branches of the choice rule (B8 faster but 8 pp more decisive → 16; B8 faster and comparable → 8,
+  N capped by the row term), the size formula, and pilot matching;
+- **`HOLD_PANEL_TOOL`:** a panel tool off by 0.01 holds before any collect;
+- **resume:** an interrupted G1 collect resumes with the identical command;
+- **take-effect mutant:** `HOLD_LR_G1`;
+- **host RAM:** a 2.7M-row collect gives `HOLD_COLLECT_G1`;
+- **divergence:** `HOLD_DIVERGE_G1`;
+- **panel rise:** `HOLD_PANEL_G1`;
+- **floor arm with the stop rule:** flat flags, the flat check, the anchor on W, no G2 collect, G1 vs W read, verdict
+  `fail_g1`;
+- **parent-anchored recal:** G2's final b −0.60 holds on G1's box (b ≥ −0.46) though G1's own box would pass it;
+- **the clean L3 pass:**
+  - Stage 0's choice used by both collects, and G2's actor is G1_baked;
+  - cosine flags with every take-effect check passing;
+  - `same_<g>` with by-design keys only;
+  - fit references SL then G1_baked, on pool_G3;
+  - panels before and after;
+  - every seat drawn at max plies;
+  - read seeds and sizes as registered;
+  - verdict `success`;
+- **relaunch:** a relaunch does nothing.
+
+### Not verified without the GPU (stated plainly)
+
+- `panel_nll_fv.py` has never run (it imports torch). `panel_ref` checks it against the trainer's own number on the GPU
+  before any generation is collected. A mismatch holds and costs minutes.
+- The realised fast/full throughput, rows/game and decisive share at p = 0.08. These are extrapolated from the 11-21
+  bench (same actor, older pin); Stage 0 measures them and sizes the generation from the measurement.
+- `rt_fidelity_a1.py` on fast-game collects. Its saturated-root class must stay ≤ 4 % of the sample. The SL base's
+  saturated share in fast games is unknown, so a breach holds (`HOLD_RETARGET_G<g>`).
+- GPU memory (the smoke measures it) and host RAM at ~1.8M rows (bounded at 2.6M).
+- Whether a re-raised generation passes its recal gate (Confound 4); a hold stops the run and the owner decides.
+- Whether `LR_ARM`'s PR is merged. The launcher checks the arm against the banked reads; the PR number is the owner's
+  statement.

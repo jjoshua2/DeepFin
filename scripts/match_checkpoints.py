@@ -16,6 +16,7 @@ import numpy as np
 from chess_anti_engine.selfplay.match import play_match_batch
 from chess_anti_engine.selfplay.opening import OpeningConfig
 from chess_anti_engine.uci.model_loader import load_model_from_checkpoint
+from chess_anti_engine.utils.search_type import gumbel_search_cli_arg
 
 _LOG_DIR = Path("runs/matches")
 
@@ -37,7 +38,7 @@ def main() -> None:
                    help="MCTS sims/move for model B; defaults to --sims")
     p.add_argument("--temperature", type=float, default=0.1)
     p.add_argument("--max-plies", type=int, default=300)
-    p.add_argument("--mcts", default="gumbel", choices=["gumbel", "puct"])
+    p.add_argument("--mcts", type=gumbel_search_cli_arg, default="gumbel")
     p.add_argument("--no-gumbel-noise", action="store_true",
                    help="Disable root Gumbel noise for deterministic strength matches")
     p.add_argument("--device", default="cuda")
@@ -51,7 +52,11 @@ def main() -> None:
     p.add_argument("--log-dir", default=str(_LOG_DIR),
                    help="Directory for match result logs (default: runs/matches)")
     p.add_argument("--no-log", action="store_true", help="Skip writing log file")
+    from chess_anti_engine.utils.gpu_gate import add_allow_busy_gpu_argument, require_gpu_idle
+    add_allow_busy_gpu_argument(p)
     args = p.parse_args()
+    # GPU launch gate (docs/operations.md): refuse beside a running GPU job unless --allow-busy-gpu.
+    require_gpu_idle("match_checkpoints", allow_reason=args.allow_busy_gpu, device=args.device)
 
     if args.games <= 0:
         raise SystemExit("--games must be > 0")

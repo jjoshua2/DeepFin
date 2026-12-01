@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+
 import argparse
 from collections import deque
 import dataclasses
@@ -20,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlparse
 from contextlib import nullcontext, suppress
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar, overload
+from typing import TYPE_CHECKING, Any, NamedTuple, TypedDict, TypeVar, overload
 from collections.abc import Callable
 
 import chess
@@ -31,6 +32,12 @@ if TYPE_CHECKING:
     import requests
 
 from chess_anti_engine.heap_census import maybe_start_heap_census
+# Moved to a stdlib-only module so the UCI engine can share it without importing
+# this module; the private name stays importable for its existing callers.
+from chess_anti_engine.compile_cache import (
+    configure_shared_compile_cache as _configure_shared_compile_cache,
+)
+from chess_anti_engine.utils.syzygy_config import refuse_strict_worker_session
 from chess_anti_engine.broker_hang import (
     WORKER_HANG_ABORT_EXIT_CODE,
     BrokerHangWatchdog,
@@ -42,7 +49,9 @@ from chess_anti_engine.mcts.gumbel import (
     SELFPLAY_GUMBEL_C_SCALE,
     policy_temp_active,
 )
-from chess_anti_engine.encoding import encode_positions_batch, input_plane_count
+from chess_anti_engine.encoding import input_plane_count
+from chess_anti_engine.encoding._lc0_ext import CBoard
+from chess_anti_engine.encoding.cboard_encode import encode_cboard_batch
 from chess_anti_engine.moves.encode import legal_move_indices
 from chess_anti_engine.inference import (
     AOTEvaluator,
@@ -66,6 +75,8 @@ from chess_anti_engine.model import (
     load_state_dict_tolerant,
     model_config_from_manifest_dict,
 )
+from chess_anti_engine.uci.model_loader import model_config_from_arch
+from chess_anti_engine.utils.thread_join import join_thread, os_joined
 from chess_anti_engine.utils.config_yaml import strict_config_bool
 from chess_anti_engine.replay.shard import (
     LOCAL_SHARD_SUFFIX,
@@ -88,6 +99,7 @@ from chess_anti_engine.selfplay.diff_focus_norm import DiffFocusNormalizer
 from chess_anti_engine.selfplay.manager import BatchStats
 from chess_anti_engine.selfplay.state import build_diff_focus_normalizer
 from chess_anti_engine.train.target_builder import SfTargetParams
+from chess_anti_engine.utils.search_type import gumbel_search_cli_arg, require_gumbel_search
 from chess_anti_engine.selfplay.match import play_match_batch
 from chess_anti_engine.selfplay.resume import (
     count_unclaimed_resume_files,
@@ -172,6 +184,29 @@ class _UnsupportedSfBudgetForTopology(_MissingRequiredReco):
     until the server publishes a usable reco.
     """
 
+
+class _ArenaBestModelRefused(RuntimeError):
+    """The arena's best checkpoint cannot be loaded as the net it claims to be.
+
+    Raised (via ``_load_and_compile_model(checkpoint_arch=True)``) when the
+    best checkpoint's embedded ``arch`` is invalid (``model_config_from_arch``) or its weights do not load completely
+    into the model built from that arch (or, for an arch-less legacy export,
+    into the active manifest config). Before this, the best was built from the
+    ACTIVE model's config and loaded tolerantly, so an architecture difference
+    fresh-initialised the mismatched tensors and the arena scored the current
+    net against a half-random opponent with no error.
+
+    ``run()`` contains it like ``ActionDecodeError``: log at ERROR, write no
+    arena result, keep the worker alive and re-poll. It is raised ONLY for
+    failures that are a pure function of the sha-verified file (plus this
+    worker's fixed slot width): a ValueError from arch parsing, config
+    validation or the slot-plane check, or a non-OOM RuntimeError from the
+    state-dict load. So ``_run_arena`` remembers the refused sha and does not
+    reload it every poll. Out-of-memory and other transient errors are not
+    converted; they propagate as before and the sha is not remembered.
+    """
+
+
   # Wire-protocol values sent in X-CAE-Worker-State; tests assert on them
   # (tests/test_distributed_selfplay_backpressure.py).
 _MANIFEST_STATE_ACTIVE = "active"
@@ -182,6 +217,24 @@ _MANIFEST_STATE_PAUSED = "paused_selfplay"
 # healthy publish never trips it, while staying far under one training
 # iteration — the window in which stale uploads still cost a whole iteration.
 _MODEL_STALE_ALARM_S = 180.0
+
+# How long _cleanup waits for an in-flight model-watch iteration (a manifest
+# poll / model download / load holding _model_watch_lock) before closing the
+# inference client and Stockfish anyway. Cleanup runs on the way out of run(),
+# so an unbounded wait would turn one stuck network read into a worker that
+# never exits; past this bound the daemon watcher is abandoned, which is
+# exactly what happened unconditionally before the join existed.
+_MODEL_WATCH_CLEANUP_TIMEOUT_S = 60.0
+
+# Upper bound on how long session teardown may wait for an in-flight model
+# update (_set_selfplay_session_active(False)) before the selfplay stall
+# watchdog treats it as wedged and exits the worker. While teardown waits, the
+# per-session stall timeout (CAE_WORKER_STALL_TIMEOUT_S, 300 s) is suspended:
+# no games are being played, so "no progress" is not a selfplay stall, and a
+# healthy local-model swap can legitimately take longer than 300 s (up to a
+# 600 s shared-download lock wait, plus 30 s-read-timeout download, load and
+# compile). Comfortably above that worst case, still finite and loud.
+_SESSION_HANDOFF_DRAIN_LIMIT_S = 1800.0
 
 
 def _require_compact_policy_encoding(raw: object) -> str:
@@ -391,24 +444,6 @@ def _restart_process() -> None:
     os.execv(sys.executable, [sys.executable, *sys.argv])
 
 
-def _configure_shared_compile_cache(*, cache_dir: Path) -> None:
-    """Point TorchInductor/Triton caches at a shared worker cache root.
-
-    Uses forced env var assignment (not setdefault) so it overrides the
-    system default /tmp location.  All workers sharing the same cache_dir
-    reuse autotuned kernels and FX graph compilations.
-    """
-    compile_cache_root = cache_dir / "compile_cache"
-    inductor_dir = compile_cache_root / "torchinductor"
-    triton_dir = compile_cache_root / "triton"
-    inductor_dir.mkdir(parents=True, exist_ok=True)
-    triton_dir.mkdir(parents=True, exist_ok=True)
-    os.environ["TORCHINDUCTOR_CACHE_DIR"] = str(inductor_dir)
-    os.environ["TRITON_CACHE_DIR"] = str(triton_dir)
-  # Enable FX graph cache so compiled graphs persist across restarts.
-    os.environ["TORCHINDUCTOR_FX_GRAPH_CACHE"] = "1"
-
-
 def _configure_worker_torch_env() -> None:
     """Set PyTorch / CUDA env tuning that must precede any imports of torch ops.
 
@@ -613,6 +648,70 @@ def _resolve_worker_password(args, cfg: dict) -> str:
     return getpass.getpass("Password: ")
 
 
+_C_CORE_NOTE_NO_SELF_UPDATE = (
+    "Self-update was not attempted (--self-update is off). Rebuild the "
+    "extensions in this checkout: python scripts/build_production_extensions.py "
+    "(or pip install --no-deps -e .)."
+)
+_C_CORE_NOTE_ALREADY_UPDATED = (
+    "A self-update was already applied in this run (CAE_SELF_UPDATED=1) and "
+    "the installed wheel is still incomplete; reinstall or rebuild it."
+)
+_C_CORE_NOTE_NO_APPLICABLE_UPDATE = (
+    "Self-update was attempted at the first manifest poll and no applicable "
+    "worker wheel was offered. Rebuild the extensions: python "
+    "scripts/build_production_extensions.py (or pip install --no-deps -e .)."
+)
+
+
+def _self_update_would_run(args: argparse.Namespace) -> bool:
+    """Mirror of ``WorkerSession._self_update_enabled`` usable before a session exists."""
+    return bool(getattr(args, "self_update", False)) and os.environ.get("CAE_SELF_UPDATED") != "1"
+
+
+def _log_file_handlers(log: logging.Logger) -> list[logging.FileHandler]:
+    """The FileHandlers a record from ``log`` would reach (``--log-file``)."""
+    found: list[logging.FileHandler] = []
+    current: logging.Logger | None = log
+    while current is not None:
+        found += [h for h in current.handlers if isinstance(h, logging.FileHandler)]
+        current = current.parent if current.propagate else None
+    return found
+
+
+def _require_c_core_or_exit(log: logging.Logger, *, note: str) -> None:
+    """Refuse to run on a stale or partial C extension build.
+
+    The selfplay code would otherwise reach a Python fallback (or a
+    point-of-use refusal mid-session); this names every missing symbol before
+    any selfplay work. Exits with ``ext_check.C_CORE_REFUSAL_EXIT_CODE`` so the
+    trial supervisor stops relaunching this worker into the same refusal.
+    """
+    from chess_anti_engine.ext_check import (
+        C_CORE_REFUSAL_EXIT_CODE,
+        CCoreIncompleteError,
+        require_c_core,
+    )
+
+    try:
+        require_c_core("worker startup")
+    except CCoreIncompleteError as exc:
+        message = f"{exc}\n{note}"
+        # Once on stderr (the supervisor captures it into worker.out), and once
+        # in each --log-file (worker.log) -- handed to the FileHandlers directly,
+        # never via log.error: with no file handler logging's lastResort, or any
+        # stream handler up the tree, would print it on stderr a second time.
+        print(message, file=sys.stderr, flush=True)
+        handlers = _log_file_handlers(log)
+        if handlers:
+            record = log.makeRecord(
+                log.name, logging.ERROR, __file__, 0, "%s", (message,), None,
+            )
+            for handler in handlers:
+                handler.handle(record)
+        raise SystemExit(C_CORE_REFUSAL_EXIT_CODE) from None
+
+
 def main() -> None:
     _configure_worker_torch_env()
     ap = argparse.ArgumentParser(description="Distributed selfplay worker")
@@ -780,7 +879,7 @@ def main() -> None:
   # selfplay: if omitted, defaults come from server manifest `recommended_worker`.
     ap.add_argument("--games-per-batch", type=int, default=None)
     ap.add_argument("--max-plies", type=int, default=None)
-    ap.add_argument("--mcts", type=str, default=None, choices=["puct", "gumbel"])
+    ap.add_argument("--mcts", type=gumbel_search_cli_arg, default=None)
     ap.add_argument("--mcts-simulations", type=int, default=None)
     ap.add_argument("--playout-cap-fraction", type=float, default=None)
     ap.add_argument("--fast-simulations", type=int, default=None)
@@ -859,6 +958,33 @@ def main() -> None:
 
     _merge_cli_with_yaml_defaults(args, cfg)
 
+  # C-core check. With self-update enabled the refusal waits for the first
+  # manifest poll (WorkerSession._poll_manifest), so a stale install can still
+  # be fixed by the server's wheel: nothing that needs the C core runs before
+  # that point (session construction, lease, pending-shard upload and the
+  # manifest fetch are pure Python). Without self-update, refuse now.
+    defer_c_core_check = False
+    if _self_update_would_run(args):
+        from chess_anti_engine.ext_check import extension_problems
+
+        startup_problems = extension_problems()
+        if startup_problems:
+            defer_c_core_check = True
+            log.warning(
+                "C core incomplete (%s); --self-update is on, so the refusal is "
+                "deferred until the first manifest's self-update check",
+                "; ".join(startup_problems),
+            )
+    else:
+        _require_c_core_or_exit(
+            log,
+            note=(
+                _C_CORE_NOTE_ALREADY_UPDATED
+                if bool(getattr(args, "self_update", False))
+                else _C_CORE_NOTE_NO_SELF_UPDATE
+            ),
+        )
+
     if args.username is None:
         raise SystemExit("--username is required (or set username in worker config)")
     if args.stockfish_path is None and not bool(args.stockfish_from_server):
@@ -894,7 +1020,13 @@ def main() -> None:
         pinned_games_per_batch_cli=pinned_games_per_batch_cli,
         requests_mod=requests,
     )
+    session._c_core_check_deferred = defer_c_core_check
     session.run()
+
+
+class _StrictSfOptions(TypedDict, total=False):
+    syzygy_50_move_rule: bool
+    syzygy_probe_limit: int
 
 
 class WorkerSession:
@@ -944,6 +1076,9 @@ class WorkerSession:
   # and adding defaults would mint two more two-source-of-truth pairs.
     _shutdown_requested: bool = False
     _shutdown_signal: int = 0
+  # Set by main() when --self-update deferred the C-core refusal to the first
+  # manifest poll (see main and _poll_manifest).
+    _c_core_check_deferred: bool = False
 
     def __init__(
         self,
@@ -1033,7 +1168,7 @@ class WorkerSession:
             _server_managed_keys = [
                 "max_plies", "mcts", "mcts_simulations", "playout_cap_fraction",
                 "fast_simulations", "gumbel_topk", "gumbel_target_max_visit_cap",
-                "gumbel_target_untempered_prior",
+                "gumbel_target_untempered_prior", "gumbel_root_full_width",
                 "gumbel_c_scale", "gumbel_scale", "gumbel_scale_after",
                 "gumbel_scale_decay_start_move", "gumbel_scale_decay_moves",
                 "curriculum_gumbel_scale", "curriculum_gumbel_scale_after",
@@ -1047,7 +1182,7 @@ class WorkerSession:
                 "temperature_endgame",
                 "selfplay_temperature", "selfplay_temperature_decay_start_move",
                 "selfplay_temperature_decay_moves", "selfplay_temperature_endgame",
-                "syzygy_path", "stockfish_syzygy_path", "syzygy_rescore_policy",
+                "syzygy_outcome_mode", "syzygy_path", "stockfish_syzygy_path", "syzygy_rescore_policy",
                 "syzygy_adjudicate", "syzygy_adjudicate_fraction", "syzygy_in_search",
             ]
             overridden = [k for k in _server_managed_keys if getattr(args, k, None) is not None]
@@ -1070,6 +1205,7 @@ class WorkerSession:
         self.sf_multipv_active: int | None = None
         self.sf_hash_mb_active: int | None = None
         self.sf_syzygy_path_active: str | None = None
+        self.sf_syzygy_strict_active = False
   # Resolved binary path the live engine was built with; re-init on change so a
   # hot-swapped Stockfish (new SHA -> new cached path) is actually loaded.
         self.sf_path_active: str | None = None
@@ -1099,6 +1235,8 @@ class WorkerSession:
 
         self.last_best_sha = None
         self.best_model = None
+        # sha of a best checkpoint _run_arena refused (_ArenaBestModelRefused).
+        self._refused_best_sha: str | None = None
 
   # Opening book paths (set by _sync_opening_books each iteration).
         self.opening_book_path: str | None = None
@@ -1236,7 +1374,17 @@ class WorkerSession:
   # _start_model_watch_thread). The lock keeps it from running concurrently
   # with the per-ply on_step call; _model_stale_since_s drives the alarm.
         self._model_watch_started = False
+        # Guards model/manifest mutation by the watcher and on_step AND the
+        # _selfplay_session_active handoff (_set_selfplay_session_active), so a
+        # swap admitted during a session finishes before run() regains
+        # ownership, and none is admitted after.
         self._model_watch_lock = threading.Lock()
+        # Set once by _cleanup: wakes an idle watcher and makes it exit.
+        self._model_watch_stop = threading.Event()
+        self._model_watch_thread: threading.Thread | None = None
+        # time.time() at which session teardown began waiting for an in-flight
+        # model update; None otherwise. Read by _selfplay_stalled.
+        self._session_handoff_draining_since_s: float | None = None
         self._model_stale_since_s: float | None = None
         self._model_stale_alarmed = False
   # Manifest-watch state (lazy-init in _check_model_update via getattr fallback).
@@ -1383,6 +1531,7 @@ class WorkerSession:
                 manifest = self._poll_manifest()
                 if manifest is None:
                     continue
+                refuse_strict_worker_session(manifest.get("recommended_worker") or {})
                 self._sync_assets(manifest)
   # Ingest a won dole HERE — after assets sync (FEN path current), before the
   # model-not-ready retry and the arena branch below — so a session-start dole
@@ -1413,6 +1562,18 @@ class WorkerSession:
                             "arena batch VOID: %s. No arena result was written. "
                             "An action id from the search decoded to no legal "
                             "move, so this match cannot be scored; re-polling.",
+                            exc,
+                        )
+                        time.sleep(float(self.args.poll_seconds))
+                        continue
+                    except _ArenaBestModelRefused as exc:
+                        # Same containment as above: one unloadable best
+                        # checkpoint must not exit the worker. Logged once per
+                        # refused sha (_run_arena skips that sha afterwards).
+                        self.log.error(
+                            "arena batch VOID: %s. No arena result was written; "
+                            "this best model will not be retried until a new "
+                            "best sha is published.",
                             exc,
                         )
                         time.sleep(float(self.args.poll_seconds))
@@ -1721,21 +1882,20 @@ class WorkerSession:
                 break
         return last_uploaded_at
 
-    def _load_and_compile_model(self, path: Path, cfg: ModelConfig, *, label: str, sha_short: str) -> torch.nn.Module:
-        """Build model, load checkpoint, optionally compile."""
-        model = build_model(cfg)
-        # Slot width vs the model actually built here. NOT the production
-        # selfplay check: a worker with a broker client does not reach this
-        # function at all (see _require_slot_planes_match_manifest, which runs on
-        # the manifest path every selfplay worker takes). This covers the case
-        # where a local model IS built alongside a client — arena tasks — where
-        # the built model is the more specific source of truth than the manifest.
-        client = self.inference_client
-        if client is not None:
-            require_model_planes(
-                model, int(client.input_planes),
-                where="worker inference slot (local model)",
-            )
+    def _load_and_compile_model(
+        self, path: Path, cfg: ModelConfig, *, label: str, sha_short: str,
+        checkpoint_arch: bool = False,
+    ) -> torch.nn.Module:
+        """Build model, load checkpoint, optionally compile.
+
+        ``checkpoint_arch=True`` (the arena's best model): build from the
+        checkpoint's own embedded ``arch`` when it has one, falling back to
+        ``cfg`` only for an arch-less legacy export, and require a COMPLETE
+        state-dict load either way. The best is a different checkpoint from the
+        active manifest, so ``cfg`` says nothing about its topology. Default
+        (False) keeps the manifest-authoritative tolerant load the selfplay
+        model has always used.
+        """
   # weights_only=True blocks arbitrary pickle execution on a file that came
   # off the network. The manifest sha is verified before we get here, but the
   # sha arrives over the SAME channel as the file, so it does not authenticate
@@ -1746,7 +1906,50 @@ class WorkerSession:
   # Same rationale as uci/model_loader.py.
         ckpt = torch.load(str(path), map_location="cpu", weights_only=True)
         sd = ckpt.get("model", ckpt)
-        load_state_dict_tolerant(model, sd, label=label)
+        try:
+            if checkpoint_arch:
+                arch = ckpt.get("arch") if isinstance(ckpt, dict) else None
+                if isinstance(arch, dict):
+                    # Same strict helper the serving loader
+                    # (load_model_from_checkpoint, both sides of
+                    # scripts/arena_standard.py) uses: refuses a newer schema or
+                    # unknown keys instead of defaulting them away.
+                    cfg = dataclasses.replace(
+                        model_config_from_arch(arch), use_gradient_checkpointing=False,
+                    )
+            model = build_model(cfg)
+            # Slot width vs the model actually built here. NOT the production
+            # selfplay check: a worker with a broker client does not reach this
+            # function at all (see _require_slot_planes_match_manifest, which runs on
+            # the manifest path every selfplay worker takes). This covers the case
+            # where a local model IS built alongside a client — arena tasks — where
+            # the built model is the more specific source of truth than the manifest.
+            client = self.inference_client
+            if client is not None:
+                require_model_planes(
+                    model, int(client.input_planes),
+                    where="worker inference slot (local model)",
+                )
+            try:
+                load_state_dict_tolerant(model, sd, label=label, require_complete=checkpoint_arch)
+            except torch.OutOfMemoryError:
+                raise
+            except RuntimeError as exc:
+                # Incomplete / catastrophic state-dict load: determined by the
+                # file's tensors vs the model its own arch built.
+                if not checkpoint_arch:
+                    raise
+                raise _ArenaBestModelRefused(f"[{label}] sha={sha_short}: {exc}") from exc
+        except ValueError as exc:
+            # Invalid embedded arch (model_config_from_arch), a config the arch
+            # describes that build_model rejects, or a slot-width mismatch: a
+            # pure function of the sha-verified file plus this worker's fixed
+            # slot width. Any OTHER error (out-of-memory, a transient
+            # RuntimeError from build_model, device transfer, compile below)
+            # propagates exactly as before and is NOT remembered as refused.
+            if not checkpoint_arch:
+                raise
+            raise _ArenaBestModelRefused(f"[{label}] sha={sha_short}: {exc}") from exc
         # `.to(device)` is the first driver-touching call on this path and the
         # one observed to wedge (audit R1). It runs while a server lease is
         # already held, so an unbounded block here is a silently stalled worker.
@@ -2567,9 +2770,40 @@ class WorkerSession:
         if not self._model_watch_lock.acquire(blocking=False):
             return
         try:
-            self._check_model_update_locked()
+            # Re-checked UNDER the lock: teardown flips this flag while holding
+            # the same lock (_set_selfplay_session_active), so a caller admitted
+            # before the handoff completes first and one admitted after it
+            # cannot touch the next session's setup.
+            if self._selfplay_session_active and not self._model_watch_stop.is_set():
+                self._check_model_update_locked()
         finally:
             self._model_watch_lock.release()
+
+    def _set_selfplay_session_active(self, active: bool) -> None:
+        """Hand manifest/model ownership between the session and run().
+
+        Blocks until any in-flight ``_check_model_update`` (watcher thread or a
+        selfplay thread's ``on_step``) has finished. The caller (the main
+        thread in ``_run_selfplay``) holds no other lock here, and the lock
+        holder never waits on the main thread, so this cannot deadlock. The
+        wait is bounded by the holder's own network/disk timeouts.
+
+        Teardown (``active=False``) marks the wait as a handoff DRAIN first.
+        The session flag must stay True until the lock is held (dropping it
+        early would readmit the race this lock closes), so without the mark
+        the selfplay stall watchdog would read a healthy slow swap as a stalled
+        session after 300 s and ``os._exit`` the worker, losing the completed
+        games still in the upload buffer. ``_selfplay_stalled`` instead bounds
+        a drain by ``_SESSION_HANDOFF_DRAIN_LIMIT_S``, so a genuinely wedged
+        swap still ends in a loud exit.
+        """
+        if not active:
+            self._session_handoff_draining_since_s = time.time()
+        try:
+            with self._model_watch_lock:
+                self._selfplay_session_active = active
+        finally:
+            self._session_handoff_draining_since_s = None
 
     def _check_model_update_locked(self) -> None:
         """Body of _check_model_update; caller holds _model_watch_lock."""
@@ -2873,12 +3107,59 @@ class WorkerSession:
         refreshes the progress timer rather than counting as a stall — the
         watchdog must never hard-exit a healthy paused worker.
         """
+        return self._selfplay_stall_kind(
+            now, timeout_s, self._session_handoff_draining_since_s,
+        ) is not None
+
+    def _selfplay_stall_kind(
+        self, now: float, timeout_s: float, draining_since: float | None,
+    ) -> str | None:
+        """``"drain"``, ``"stall"`` or None, judged on ONE read of the drain mark.
+
+        The caller passes ``draining_since`` (read once) so the verdict and the
+        message the watchdog prints cannot disagree when teardown clears the
+        mark between two reads.
+        """
         if not self._selfplay_session_active:
-            return False
+            return None
+        if draining_since is not None:
+            # Teardown is waiting out an in-flight model update: not a selfplay
+            # stall, but still bounded (see _set_selfplay_session_active).
+            if (now - float(draining_since)) >= _SESSION_HANDOFF_DRAIN_LIMIT_S:
+                return "drain"
+            return None
         if self._hold_selfplay:
             self._last_selfplay_progress_s = now
-            return False
-        return (now - float(self._last_selfplay_progress_s)) >= timeout_s
+            return None
+        if (now - float(self._last_selfplay_progress_s)) >= timeout_s:
+            return "stall"
+        return None
+
+    def _stall_watchdog_tick(self, now: float, timeout_s: float) -> None:
+        """One stall-watchdog check: log the matching cause and hard-exit."""
+        draining_since = self._session_handoff_draining_since_s
+        kind = self._selfplay_stall_kind(now, timeout_s, draining_since)
+        if kind is None:
+            return
+        if kind == "drain":
+            assert draining_since is not None
+            self.log.error(
+                "session teardown waited %.0fs (limit=%.0fs) for an "
+                "in-flight model update to release the model-watch "
+                "lock; the swap is wedged. Exiting so the launcher "
+                "restarts this worker",
+                now - float(draining_since), _SESSION_HANDOFF_DRAIN_LIMIT_S,
+            )
+        else:
+            idle_s = now - float(self._last_selfplay_progress_s)
+            self.log.error(
+                "selfplay stalled for %.0fs (limit=%.0fs) with no phase-stats/"
+                "completions; exiting so the launcher restarts this worker "
+                "(set CAE_WORKER_STALL_TIMEOUT_S=0 to disable)",
+                idle_s, timeout_s,
+            )
+        # Hard exit: daemon threads / stuck GIL holders will not join.
+        os._exit(2)
 
     def _start_selfplay_stall_watchdog(self) -> None:
         """Exit the process if a selfplay session produces no progress for too long.
@@ -2919,17 +3200,7 @@ class WorkerSession:
         def _loop() -> None:
             while True:
                 time.sleep(poll_s)
-                if not self._selfplay_stalled(time.time(), timeout_s):
-                    continue
-                idle_s = time.time() - float(self._last_selfplay_progress_s)
-                self.log.error(
-                    "selfplay stalled for %.0fs (limit=%.0fs) with no phase-stats/"
-                    "completions; exiting so the launcher restarts this worker "
-                    "(set CAE_WORKER_STALL_TIMEOUT_S=0 to disable)",
-                    idle_s, timeout_s,
-                )
-                # Hard exit: daemon threads / stuck GIL holders will not join.
-                os._exit(2)
+                self._stall_watchdog_tick(time.time(), timeout_s)
 
         threading.Thread(
             target=_loop, name="selfplay-stall-watchdog", daemon=True,
@@ -2954,7 +3225,7 @@ class WorkerSession:
         down by a selfplay thread, so the worst case is a slow swap, never a
         permanently stale one.
         """
-        if self._model_watch_started:
+        if self._model_watch_started or self._model_watch_stop.is_set():
             return
         raw = os.environ.get("CAE_WORKER_MODEL_WATCH_S", "5").strip()
         try:
@@ -2977,14 +3248,21 @@ class WorkerSession:
         )
 
         def _loop() -> None:
-            while True:
-                time.sleep(poll_s)
+            # Event wait, not sleep: _cleanup's stop wakes an idle watcher
+            # immediately so it can be joined.
+            while not self._model_watch_stop.wait(poll_s):
                 if not self._selfplay_session_active:
                     # Between sessions the outer run() loop owns the manifest;
                     # a concurrent swap here would race its session setup.
+                    # (Fast path only -- _check_model_update re-checks under
+                    # the handoff lock, which is what makes this safe.)
                     continue
                 try:
                     self._check_model_update()
+                    # Deliberately OUTSIDE the lock: it only reads the local
+                    # manifest and writes the stale-alarm fields, and it must
+                    # still fire while another caller is wedged mid-swap
+                    # holding the lock -- that is the failure it reports.
                     self._check_model_freshness()
                 except Exception as exc:
                     # Never let a transient failure kill the watch thread —
@@ -2995,9 +3273,45 @@ class WorkerSession:
                         poll_s, exc, exc_info=True,
                     )
 
-        threading.Thread(
+        self._model_watch_thread = threading.Thread(
             target=_loop, name="model-watch", daemon=True,
-        ).start()
+        )
+        self._model_watch_thread.start()
+
+    def _stop_model_watch_thread(self, timeout_s: float = _MODEL_WATCH_CLEANUP_TIMEOUT_S) -> bool:
+        """Stop and join the watcher, draining an in-flight update first.
+
+        Terminal: once called, ``_start_model_watch_thread`` is a no-op. Waits
+        at most ``timeout_s`` in total; returns False (and logs) if the
+        watcher was still busy, in which case the caller proceeds anyway and
+        the daemon thread is abandoned.
+        """
+        self._model_watch_stop.set()
+        deadline = time.monotonic() + max(0.0, float(timeout_s))
+        if self._model_watch_lock.acquire(timeout=max(0.0, float(timeout_s))):
+            try:
+                self._selfplay_session_active = False
+            finally:
+                self._model_watch_lock.release()
+        else:
+            self._selfplay_session_active = False
+            self.log.warning(
+                "model watch: an in-flight model update did not finish within "
+                "%.0fs of shutdown; closing clients anyway", float(timeout_s),
+            )
+            return False
+        thread = self._model_watch_thread
+        if thread is None or thread is threading.current_thread():
+            return True
+        # + its OS thread (utils/thread_join): it loads weights into the evaluator.
+        join_thread(thread, max(0.0, deadline - time.monotonic()))
+        if thread.is_alive():
+            self.log.warning(
+                "model watch thread did not exit within %.0fs of shutdown; "
+                "abandoning the daemon thread", float(timeout_s),
+            )
+            return False
+        return True
 
     def _check_model_freshness(self) -> None:
         """Alarm when our shard tag has lagged the published model too long.
@@ -3497,6 +3811,11 @@ class WorkerSession:
         manifest = r.json()
         compat = self._check_manifest_compat(manifest)
         self._maybe_self_update_from_manifest(manifest, compat)
+  # Self-update did not exec (no applicable wheel): the deferred C-core
+  # refusal from main() fires now, before any asset sync or selfplay.
+        if self._c_core_check_deferred:
+            self._c_core_check_deferred = False
+            _require_c_core_or_exit(self.log, note=_C_CORE_NOTE_NO_APPLICABLE_UPDATE)
   # Self-update may not have returned; if we're still here and behind, exit.
         if compat.protocol_mismatch:
             raise SystemExit(f"Protocol mismatch: worker={PROTOCOL_VERSION} server_required={compat.req_proto}")
@@ -3761,6 +4080,7 @@ class WorkerSession:
         sf_multipv: int,
         sf_hash_mb: int,
         syzygy_path: str | None = None,
+        strict_tb: bool = False,
     ) -> str:
         """Download SF and reinitialize when its process-level options change.
 
@@ -3798,13 +4118,17 @@ class WorkerSession:
         sz_path = syzygy_path or None
         multipv_changed = self.sf_multipv_active is None or int(self.sf_multipv_active) != int(sf_multipv)
         hash_changed = self.sf_hash_mb_active is None or int(self.sf_hash_mb_active) != int(sf_hash_mb)
-        syzygy_changed = self.sf_syzygy_path_active != sz_path
+        syzygy_changed = (self.sf_syzygy_path_active != sz_path
+                          or getattr(self, "sf_syzygy_strict_active", False) != strict_tb)
         binary_changed = self.sf_path_active != stockfish_path
         if self.sf is None or multipv_changed or hash_changed or syzygy_changed or binary_changed:
             if self.sf is not None:
                 with suppress(Exception):
                     self.sf.close()
 
+            strict_sf_options: _StrictSfOptions = (
+                {"syzygy_50_move_rule": True, "syzygy_probe_limit": 6} if strict_tb else {}
+            )
             if sf_workers_use_pool(self.args.sf_workers):
                 self.sf = StockfishPool(
                     path=str(stockfish_path),
@@ -3813,6 +4137,7 @@ class WorkerSession:
                     multipv=int(sf_multipv),
                     hash_mb=int(sf_hash_mb),
                     syzygy_path=sz_path,
+                    **strict_sf_options,
                     nice=int(self.args.sf_nice),
                 )
             else:
@@ -3822,11 +4147,13 @@ class WorkerSession:
                     multipv=int(sf_multipv),
                     hash_mb=int(sf_hash_mb),
                     syzygy_path=sz_path,
+                    **strict_sf_options,
                     nice=int(self.args.sf_nice),
                 )
             self.sf_multipv_active = int(sf_multipv)
             self.sf_hash_mb_active = int(sf_hash_mb)
             self.sf_syzygy_path_active = sz_path
+            self.sf_syzygy_strict_active = strict_tb
             self.sf_path_active = stockfish_path
         else:
   # update nodes dynamically (same live-update used by _apply_live_reco)
@@ -3853,6 +4180,12 @@ class WorkerSession:
             time.sleep(float(self.args.poll_seconds))
             return
 
+        if best_sha == self._refused_best_sha:
+            # Already refused and reported; the file is sha-pinned, so a reload
+            # would fail identically. Wait for a new best to be published.
+            time.sleep(float(self.args.poll_seconds))
+            return
+
         if best_sha != self.last_best_sha:
             self.log.info("arena task: loading best model sha=%s", best_sha)
             best_path = self.cache_dir / f"best_{best_sha}.pt"
@@ -3874,9 +4207,16 @@ class WorkerSession:
                     time.sleep(float(self.args.poll_seconds))
                     return
 
-            self.best_model = self._load_and_compile_model(
-                best_path, self.model_cfg_active, label="worker-best", sha_short=str(best_sha)[:8],
-            )
+            try:
+                best_model = self._load_and_compile_model(
+                    best_path, self.model_cfg_active, label="worker-best",
+                    sha_short=str(best_sha)[:8], checkpoint_arch=True,
+                )
+            except _ArenaBestModelRefused:
+                # The prior best_model / last_best_sha stay as they were.
+                self._refused_best_sha = best_sha
+                raise
+            self.best_model = best_model
             self.last_best_sha = best_sha
 
         if self.best_model is None:
@@ -3886,9 +4226,8 @@ class WorkerSession:
         arena_cfg = task.get("arena") or {}
         batch_games = int(arena_cfg.get("batch_games", 8))
         max_plies_arena = int(arena_cfg.get("max_plies", 240))
-        mcts_type_arena = str(arena_cfg.get("mcts", "puct"))
+        mcts_type_arena = require_gumbel_search(arena_cfg.get("mcts", "gumbel"))
         mcts_sims_arena = int(arena_cfg.get("mcts_simulations", 200))
-        c_puct_arena = float(arena_cfg.get("c_puct", 2.5))
         swap_sides = bool(arena_cfg.get("swap_sides", True))
         temperature_arena = float(arena_cfg.get("temperature", 0.1))
         random_start_plies_arena = int(arena_cfg.get("random_start_plies", 2))
@@ -3917,7 +4256,6 @@ class WorkerSession:
             mcts_type=mcts_type_arena,
             mcts_simulations=mcts_sims_arena,
             temperature=temperature_arena,
-            c_puct=c_puct_arena,
             opening_cfg=arena_opening_cfg,
         )
 
@@ -3937,7 +4275,6 @@ class WorkerSession:
             "max_plies": int(stats.max_plies),
             "mcts": str(mcts_type_arena),
             "mcts_simulations": int(mcts_sims_arena),
-            "c_puct": float(c_puct_arena),
             "swap_sides": bool(swap_sides),
         }
 
@@ -3991,6 +4328,7 @@ class WorkerSession:
   # a search -- the exact shape of a verdict for an experiment that never ran.
         "gumbel_target_max_visit_cap",
         "gumbel_target_untempered_prior",
+        "gumbel_root_full_width",
   # Same reason again, plus a second one: the diff-focus norm group is baked
   # into a frozen DiffFocusConfig at session start, and `norm_enabled`
   # additionally decides whether SelfplayState.create builds a normalizer at
@@ -4039,7 +4377,7 @@ class WorkerSession:
         # Syzygy knobs affect adjudication + in-search overrides — without a
         # restart, workers keep producing shards under stale TB settings until
         # an unrelated key changes. Flagged by Codex adversarial review.
-        "syzygy_path", "stockfish_syzygy_path", "syzygy_rescore_policy",
+        "syzygy_outcome_mode", "syzygy_path", "stockfish_syzygy_path", "syzygy_rescore_policy",
         "syzygy_adjudicate", "syzygy_adjudicate_fraction", "syzygy_in_search",
         "policy_encoding", "input_extra_features",
         "use_dynamic_relations", "record_relations",
@@ -4143,6 +4481,7 @@ class WorkerSession:
   # target for its own position.
         "gumbel_target_batch", "gumbel_vloss_weight",
         "gumbel_target_max_visit_cap", "gumbel_target_untempered_prior",
+        "gumbel_root_full_width",
         "mcts_simulations", "fast_simulations", "mcts", "playout_cap_fraction",
         "full_ply_pair_fraction",
         "gumbel_topk", "gumbel_policy_temp",
@@ -4443,7 +4782,7 @@ class WorkerSession:
             ),
             "search": SearchConfig(
                 simulations=self._resolve_reco(reco, "mcts_simulations", 50, int),
-                mcts_type=self._resolve_reco(reco, "mcts", "puct", str),
+                mcts_type=self._resolve_reco(reco, "mcts", "gumbel", require_gumbel_search),
                 playout_cap_fraction=self._resolve_reco(reco, "playout_cap_fraction", 0.25),
                 full_ply_pair_fraction=self._resolve_reco(
                     reco, "full_ply_pair_fraction", 0.0,
@@ -4464,6 +4803,9 @@ class WorkerSession:
                 ),
                 gumbel_target_untempered_prior=self._resolve_reco(
                     reco, "gumbel_target_untempered_prior", False, bool,
+                ),
+                gumbel_root_full_width=self._resolve_reco(
+                    reco, "gumbel_root_full_width", False, bool,
                 ),
                 volatility_q_scale=self._resolve_reco(reco, "volatility_q_scale", 0.0),
                 volatility_fpu=self._resolve_reco(reco, "volatility_fpu", 0.0),
@@ -4617,6 +4959,7 @@ class WorkerSession:
   # mix two target sharpnesses inside one replay window.
                 soft_policy_temp=float(reco.get("soft_policy_temp", 2.0)),
                 timeout_adjudication_threshold=float(reco.get("timeout_adjudication_threshold", 0.90)),
+                syzygy_outcome_mode=str(reco.get("syzygy_outcome_mode", "theoretical_wdl")),
                 syzygy_path=syzygy_path,
                 stockfish_syzygy_path=stockfish_syzygy_path,
                 syzygy_rescore_policy=bool(reco.get("syzygy_rescore_policy", False)),
@@ -4784,7 +5127,8 @@ class WorkerSession:
             )
 
         try:
-            with ThreadPoolExecutor(max_workers=n_threads) as pool:
+            # os_joined: the selfplay threads may run evaluator (torch) work.
+            with os_joined(ThreadPoolExecutor(max_workers=n_threads)) as pool:
                 futures = [pool.submit(_run_one_thread, i) for i in range(n_threads)]
                 all_stats = [f.result()[1] for f in futures]
         finally:
@@ -5049,8 +5393,10 @@ class WorkerSession:
         try:
             game_cfg = cfgs["game"]
             board = chess.Board()
-            x = encode_positions_batch(
-                [board],
+            # The production C encoder (bit-identical to the Python E3 encoder
+            # on the start position for every history/feature mode).
+            x = encode_cboard_batch(
+                [CBoard.from_board(board)],
                 input_history_encoding=str(game_cfg.input_history_encoding),
                 input_extra_features=str(game_cfg.input_extra_features),
             )
@@ -5108,6 +5454,7 @@ class WorkerSession:
 
     def _run_selfplay(self, manifest: dict) -> None:
         """Continuous selfplay — runs until stop signal (task change/pause/shutdown)."""
+        refuse_strict_worker_session(manifest.get("recommended_worker") or {})
   # Do not start a session we have already been told to shut down. `run()`'s
   # loop-head check cannot cover the gap between itself and here — a SIGTERM
   # landing while the worker is between sessions (blocked in `_poll_manifest`'s
@@ -5203,6 +5550,7 @@ class WorkerSession:
         warm_opening_book_cache(cfgs["opening"])
         self._sync_stockfish(
             manifest, sf_nodes, sf_multipv, sf_hash_mb, syzygy_path=syzygy_path,
+            strict_tb=cfgs["game"].syzygy_outcome_mode == "rule50_match_v1",
         )
         assert self.sf is not None  # _sync_stockfish always assigns
 
@@ -5222,7 +5570,7 @@ class WorkerSession:
         t0 = time.time()
         self._saw_completed_game = False
         self._note_selfplay_progress()
-        self._selfplay_session_active = True
+        self._set_selfplay_session_active(True)
         self._start_selfplay_stall_watchdog()
         self._start_model_watch_thread()
         n_dole = len(fen_dole_queue)
@@ -5253,7 +5601,9 @@ class WorkerSession:
                 fen_sf_refute_queue=fen_sf_refute_queue,
             )
         finally:
-            self._selfplay_session_active = False
+            # Waits out an in-flight watcher/on_step swap before run() takes
+            # the manifest back (see _set_selfplay_session_active).
+            self._set_selfplay_session_active(False)
   # Session over: whatever the session did NOT drain is preserved for the next
   # session start — a normally-stopped-but-empty session (games=0) keeps its full
   # batch, a recoverable dispatch failure (stats is None) keeps the remainder,
@@ -5368,6 +5718,10 @@ class WorkerSession:
         return killed
 
     def _cleanup(self) -> None:
+        # First: drain an in-flight model update before its clients are closed,
+        # and while the boot-hang watchdog still covers its model.to(device).
+        # The stop event also wakes an idle watcher so it is joined, not leaked.
+        self._stop_model_watch_thread()
         self._boot_hang_watchdog.stop()
         self._gil_probe.close()
         if self.inference_client is not None and hasattr(self.inference_client, "close"):

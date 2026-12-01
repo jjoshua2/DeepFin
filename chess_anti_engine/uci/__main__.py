@@ -12,13 +12,28 @@ import argparse
 import concurrent.futures
 import contextlib
 import io
-from collections.abc import Mapping
+from collections.abc import Iterable, Iterator, Mapping
 import logging
 import math
 import os
+import queue
+import select
 import sys
 import threading
-from typing import TypedDict
+import time
+from typing import Any, TypedDict, cast
+
+if __name__ == "__main__":
+  # `python -m chess_anti_engine.uci` lands here BEFORE the imports below, which
+  # load torch and the C extensions. Hand over to the import-light launcher
+  # (uci/cli.py), as the `deepfin` script does: it runs --selfcheck without the
+  # engine and turns a missing/broken extension into the same refusal (exit 2,
+  # nothing on stdout) instead of a raw ImportError traceback. It then imports
+  # this file again as `chess_anti_engine.uci.__main__`, where this branch is
+  # false, and calls `main()`. The imports below are therefore below a statement
+  # (ruff E402 is waived for this file in pyproject.toml).
+    from chess_anti_engine.uci.cli import main as _launch
+    raise SystemExit(_launch())
 
 import chess
 import numpy as np
@@ -26,13 +41,14 @@ import numpy as np
 from chess_anti_engine.encoding._lc0_ext import CBoard
 from chess_anti_engine.encoding.cboard_encode import encode_cboard
 from chess_anti_engine.inference import DirectGPUEvaluator
-from chess_anti_engine.inference_cache import EncodedEvalCache
+from chess_anti_engine.inference import DirectGPUEvaluator as _RealDirectGPUEvaluator
+from chess_anti_engine.inference_cache import EncodedEvalCache, PucvEvalCache
 from chess_anti_engine.inference_dispatcher import (
     BatchCoalescingDispatcher,
     CUDAOwnerDispatcher,
-    MultiGPUDispatcher,
     ThreadSafeGPUDispatcher,
     bootstrap_cudagraph_tls,
+    supports_inplace_api,
 )
 from chess_anti_engine.mcts.gumbel import (
     PLAY_PUCT_DEFAULTS,
@@ -40,12 +56,30 @@ from chess_anti_engine.mcts.gumbel import (
     PLAY_SEARCH_VLOSS_WEIGHT,
     GumbelConfig,
 )
-from chess_anti_engine.mcts.search_options import SEARCH_OPTIONS, SearchOption
+from chess_anti_engine.mcts.search_options import MAX_CHUNK_SIMS, SEARCH_OPTIONS, SearchOption
+from chess_anti_engine.utils.thread_join import join_thread, os_joined
 
-from .engine import Engine, EngineOptions, SearchNotQuiescent, _emit_info_string, _println, emit_handshake
+from .engine import (
+    _SPIN_BOUNDS,
+    DEFAULT_LEAF_GATHER,
+    Engine,
+    EngineOptions,
+    SearchNotQuiescent,
+    _emit_info_string,
+    _println,
+    _STDOUT_STUCK,
+    _println_bounded,
+    emit_handshake,
+    print_lock_held,
+    stdout_progress,
+    stdout_stuck,
+)
+from . import startup_progress, wedge
+from .device_guard import DegradingMultiGPUDispatcher, find_degrade_source
 from .model_loader import load_model_from_checkpoint
-from .protocol import CmdQuit, CmdUci, parse_command
+from .protocol import CmdQuit, CmdUci, parse_command, stamp_received
 from .search import SearchWorker
+from .selfcheck import enforce_startup_gate
 
 # torch.compile modes that enable Inductor CUDA graphs (cudagraph_trees).
 _CUDAGRAPH_COMPILE_MODES = frozenset({"reduce-overhead", "max-autotune"})
@@ -60,7 +94,10 @@ _MULTI_GPU_NO_CUDAGRAPH_MODE = "default"
 # races dynamo + the CUDA caching allocator even with per-thread TLS
 # bootstrapped; serial capture is a few minutes cold and seconds warm.
 # Concurrent REPLAY after capture is the multi-GPU NPS win.
-_MULTI_GPU_COMPILE_LOCK = threading.Lock()
+# A ``StartupTurn``: a plain mutex, except that a device whose build makes no
+# progress for ``--device-startup-timeout`` has its turn revoked and handed to
+# the next device, so one hung GPU cannot starve the ones queued behind it.
+_MULTI_GPU_COMPILE_LOCK = startup_progress.StartupTurn()
 
 
 def resolve_multi_gpu_compile_mode(
@@ -99,15 +136,210 @@ def resolve_multi_gpu_compile_mode(
     return compile_mode
 
 
+def _one_line(exc: BaseException, limit: int = 200) -> str:
+    text = " ".join(f"{type(exc).__name__}: {exc}".split())
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+def device_labels(devices) -> list[str]:
+    """Per-device labels: the device name, or ``name#k`` when it is listed twice."""
+    names = [str(d) for d in devices]
+    return [n if names.count(n) == 1 else f"{n}#{k}" for k, n in enumerate(names)]
+
+
+def _physical_device_key(device) -> str:
+    name = str(device)
+    return "cuda:0" if name == "cuda" else name
+
+
+def graph_modes_per_device(mode: str | None, devices) -> list[str | None]:
+    """The compile mode each listed device builds with.
+
+    A CUDA-graph mode applies to the FIRST listing of each physical device
+    only; its repeats build with ``_MULTI_GPU_NO_CUDAGRAPH_MODE``. Every
+    evaluator of one net on one device replays the same compiled graphs
+    through ONE cudagraph tree manager and memory pool (``cudagraph_threads``),
+    which two evaluators cannot replay into at the same time. On a box with
+    one entry per GPU (the tournament topology) nothing changes.
+    """
+    if mode not in _CUDAGRAPH_COMPILE_MODES:
+        return [mode for _ in devices]
+    seen: set[str] = set()
+    out: list[str | None] = []
+    for d in devices:
+        key = _physical_device_key(d)
+        # CUDA graphs exist only on CUDA devices; a repeated CPU entry (tests)
+        # keeps the requested mode.
+        out.append(_MULTI_GPU_NO_CUDAGRAPH_MODE if key in seen else mode)
+        if key.startswith("cuda"):
+            seen.add(key)
+    return out
+
+
+# Repeated-device notes already printed (once per label per process: the pool
+# builder and the routing-chain factory would otherwise both say it, and every
+# chain rebuild again).
+_REPEAT_NOTES_PRINTED: set[str] = set()
+
+
+def _announce_repeated_devices(labels, modes, mode: str | None) -> None:
+    for lab, m in zip(labels, modes):
+        if mode in _CUDAGRAPH_COMPILE_MODES and m != mode and lab not in _REPEAT_NOTES_PRINTED:
+            _REPEAT_NOTES_PRINTED.add(lab)
+            _println(
+                f"info string multi-GPU: {lab} repeats a device already listed; CUDA graphs "
+                "are captured once per device per process and two evaluators cannot replay "
+                f"them at once, so {lab} compiles with mode {m!r} (no CUDA graphs)"
+            )
+
+
+def _pad_kw(mode: str | None) -> dict[str, Any]:
+    """Compiled evaluators pad every forward to the bucket ladder (finite,
+    warmable shape set); eager ones forward exact counts. Passed only when on,
+    so evaluator stand-ins without the parameter keep working."""
+    return {"pad_to_compiled_buckets": True} if mode else {}
+
+
+def _release_cached_device_memory(devices) -> None:
+    """Return the CUDA caching allocator's unused blocks before a rebuild.
+
+    Every DirectGPUEvaluator launches on its own CUDA stream, and the caching
+    allocator keeps a freed block for reuse on the stream that freed it only.
+    A replaced evaluator's blocks (its H2D inputs; a no-graph worker's whole
+    activation working set) therefore stayed reserved for the life of the
+    process: on the real GPU each pool rebuild added ~0.3-0.8 GB of reserved
+    VRAM while allocated memory and the live evaluator count stayed flat
+    (2026-11-18). Called at the start of every rebuild, after the previous
+    replacement was closed; CUDA-graph pools are not touched.
+    """
+    if not any(str(d).startswith("cuda") for d in devices):
+        return
+    import gc
+
+    import torch
+
+    gc.collect()
+    if torch.cuda.is_available():
+        # cuBLAS keeps one workspace per (handle, stream); a replaced
+        # evaluator's stream leaves its workspace allocated (~9 MB per pool
+        # rebuild measured). Eager workspaces are recreated on demand; a
+        # captured graph owns the one it captured with (Inductor clears these
+        # before every capture itself).
+        clear_workspaces = getattr(torch._C, "_cuda_clearCublasWorkspaces", None)
+        if callable(clear_workspaces):
+            clear_workspaces()
+        torch.cuda.empty_cache()
+
+
+def _label_evaluator(evaluator, label: str) -> None:
+    """Name ``evaluator`` in warm-up / cold-shape lines (``cuda:0#1``, not ``cuda:0``)."""
+    ledger = getattr(evaluator, "shape_ledger", None)
+    if ledger is not None:
+        ledger.label = str(label)
+
+
+def _close_chain(evaluator) -> None:
+    """Close a primary chain that will not be installed: its owner / submitter
+    thread and, on a routing chain, every per-device call thread."""
+    source = find_degrade_source(evaluator)
+    for ev in (evaluator, source):
+        close = getattr(ev, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:
+                logging.getLogger(__name__).debug("closing a failed build raised", exc_info=True)
+
+
+def direct_evaluators(chain) -> list:
+    """Every bucket-padding ``DirectGPUEvaluator`` under a dispatcher chain.
+
+    Walks the wrapper attributes the UCI chain is built from
+    (``EncodedEvalCache._inner``, ``CUDAOwnerDispatcher._inner``,
+    ``BatchCoalescingDispatcher._inner``, ``ThreadSafeGPUDispatcher._eval``,
+    ``MultiGPUDispatcher._evals``). Only padding evaluators are returned:
+    they are the ones whose shape set is finite and therefore warmable.
+    """
+    found: list = []
+    seen: set[int] = set()
+    stack = [chain]
+    while stack:
+        node = stack.pop()
+        if node is None or id(node) in seen:
+            continue
+        seen.add(id(node))
+        # The real class, not the module name: tests swap ``DirectGPUEvaluator``
+        # for fakes, which keep the endpoint-only warmup they were written for.
+        if isinstance(node, _RealDirectGPUEvaluator):
+            if node.pads_to_compiled_buckets:
+                found.append(node)
+            continue
+        for attr in ("_inner", "_eval"):
+            child = node.__dict__.get(attr) if hasattr(node, "__dict__") else None
+            if child is not None:
+                stack.append(child)
+        # A degrading routing chain: only the devices still in service (a
+        # device dropped during warm-up is not warmed and not checked).
+        if isinstance(node, DegradingMultiGPUDispatcher):
+            stack.extend(reversed(node.live_evaluators()))
+            continue
+        children = node.__dict__.get("_evals") if hasattr(node, "__dict__") else None
+        if isinstance(children, list):
+            stack.extend(reversed(children))
+    return found
+
+
+def _bucket_warm_progress(label: str, i: int, n: int, rows: int, started: float) -> None:
+    # Each announced shape means the previous one finished: startup progress.
+    startup_progress.beat()
+    _println(
+        f"info string warmup {label}: batch {rows} ({i}/{n}, "
+        f"{time.monotonic() - started:.1f}s)"
+    )
+
+
+def _verify_and_arm(directs, max_rows_by_eval, *, legal: bool = False) -> None:
+    """Strict: every reachable shape is in each ledger; then arm the guard.
+
+    ``legal``: the compact legal-policy graph was warmed too, so its own shape
+    set must be complete on every evaluator that supports it."""
+    for ev in directs:
+        want = set(ev.reachable_forward_rows(max_rows_by_eval(ev)))
+        graphs = ["dense"]
+        if legal and bool(getattr(ev, "supports_legal_bf16", False)):
+            graphs.append("legal")
+        for graph in graphs:
+            missing = sorted(want - set(ev.shape_ledger.seen(graph)))
+            if missing:
+                which = "" if graph == "dense" else f" ({graph} graph)"
+                raise RuntimeError(
+                    f"evaluator warmup incomplete on {ev.shape_ledger.label}{which}: "
+                    f"batch shapes {missing} were never run"
+                )
+    for ev in directs:
+        ev.shape_ledger.arm()
+    startup_progress.beat()
+    # The observable proof the strict check ran (``--selfcheck`` requires it on
+    # the compiled path): every evaluator, its shape count, guard armed.
+    for ev in directs:
+        n = len(ev.reachable_forward_rows(max_rows_by_eval(ev)))
+        _println(
+            f"info string warmup verified: {ev.shape_ledger.label} ran all {n} batch "
+            f"shapes{' (dense + legal graphs)' if legal and getattr(ev, 'supports_legal_bf16', False) else ''}; "
+            "first-seen-shape guard armed"
+        )
+
+
 def _warmup_evaluator(
     evaluator,
     *,
     n_walkers: int = 1,
-    walker_gather: int = 1,
+    walker_gather: int = DEFAULT_LEAF_GATHER,
     n_devices: int = 1,
     input_history_encoding: str = "legacy",
     input_extra_features: str | None = None,
     compute_relations: bool = False,
+    max_batch: int | None = None,
 ) -> None:
     """Trigger torch.compile + CUDA graph capture for the shapes the UCI
     search will actually hit, so the first `go` doesn't pay compile
@@ -128,8 +360,17 @@ def _warmup_evaluator(
     pay its compile/capture stall on a mid-game root eval, on the clock
     and outside the chunk clock-guard.
 
-    Warmup is skipped silently on failure — the real ``go`` will see the
-    same error and surface it there.
+    STRICT: a failure raises. At startup the builder turns that into a clear
+    error and a non-zero exit before ``readyok``. Mid-session this factory is
+    reached two ways: through ``Engine._rebuild_or_keep`` (``MaxBatch``,
+    ``EvalCacheEntries``, ``SearchWalkers``, the game-boundary health rebuild),
+    which catches the raise and keeps the previous evaluator; or as the
+    primary rebuild inside a multi-GPU pool install, where the raise unwinds
+    to the setoption / health-rebuild transaction, which restores the
+    previous configuration. This warms the PRIMARY chain only: the per-device
+    pool evaluators are warmed (strictly) by ``_warmup_pucv_evaluator`` in the
+    pool factory builder. Skipping silently used to hand a cold or broken
+    evaluator to the first ``go``.
     """
     cb = CBoard.from_board(chess.Board())
     encoded = encode_cboard(
@@ -137,6 +378,18 @@ def _warmup_evaluator(
         input_history_encoding=input_history_encoding,
         input_extra_features=input_extra_features,
     )
+    directs = direct_evaluators(evaluator)
+    chain_source = find_degrade_source(evaluator)
+    if directs:
+        # Compiled chain: the padded shape set is finite, so warm ALL of it
+        # (not the two endpoints) and arm the first-seen-shape guard.
+        _warmup_compiled_buckets(
+            evaluator, directs, cb=cb, encoded=encoded,
+            n_devices=n_devices, compute_relations=compute_relations,
+        )
+        if chain_source is not None:
+            chain_source.arm()
+        return
     if n_walkers > 1:
   # batch=1 covers the pre-gather single-descent phase (e.g. when
   # budget runs out mid-gather). walker_gather is the per-walker
@@ -145,6 +398,11 @@ def _warmup_evaluator(
     else:
   # Gumbel path: root eval at 1, bucket flushes at 128.
         batches = [1, 128]
+  # The evaluator cannot take more than ``max_batch`` rows (the search never
+  # submits more), so warm the cap instead of a shape it would refuse. While
+  # warmup was best-effort, MaxBatch 64 silently skipped the 128 shape.
+    if max_batch is not None:
+        batches = sorted({min(int(b), int(max_batch)) for b in batches})
     rel_row = cb.compute_relations() if compute_relations else None
     for batch in batches:
         xs = np.broadcast_to(encoded, (batch, *encoded.shape)).astype(np.float32, copy=True)
@@ -171,19 +429,266 @@ def _warmup_evaluator(
                 legal_flat = np.tile(legal_one, batch)
                 for _ in range(max(1, int(n_devices))):
                     evaluator.evaluate_legal_bf16(xs, legal_flat, legal_counts)
-        except Exception:
-            break
+        except Exception as exc:
+            raise RuntimeError(f"evaluator warmup failed at batch={batch}") from exc
+        startup_progress.beat()
+    if chain_source is not None:
+        chain_source.arm()
+
+
+def _warmup_compiled_buckets(
+    chain, directs, *, cb, encoded, n_devices: int, compute_relations: bool,
+) -> None:
+    """Run every reachable padded batch shape through ``chain`` on every device.
+
+    The shape set comes from the evaluators' own padding function
+    (``DirectGPUEvaluator.reachable_forward_rows`` -> ``compiled_forward_rows``)
+    over their full ``max_batch``, which bounds every search path that can
+    reach this chain (classic Gumbel leaves, root evals, walkers, UseVL, the
+    eval cache's misses). Each shape goes through the entry the search uses on
+    this chain -- the pinned in-place async path when the chain has one, the
+    synchronous path otherwise -- and batch 1 (root evals) always through the
+    synchronous one. Already-seen shapes are skipped, so a re-warm of the same
+    evaluator costs nothing. STRICT: a failure, or a shape that never reached
+    a device, raises before ``readyok``.
+    """
+    shapes = sorted(set().union(*(ev.reachable_forward_rows() for ev in directs)))
+    use_async = supports_inplace_api(chain)
+    rel_row = cb.compute_relations() if compute_relations else None
+    warm_legal = (
+        rel_row is None
+        and bool(getattr(chain, "supports_legal_bf16", False))
+        and hasattr(chain, "evaluate_legal_bf16")
+    )
+    labels = ",".join(ev.shape_ledger.label for ev in directs)
+    started = time.monotonic()
+
+    def cold(rows: int) -> bool:
+        for ev in directs:
+            if rows not in ev.shape_ledger.seen():
+                return True
+            if warm_legal and ev.supports_legal_bf16 and rows not in ev.shape_ledger.seen("legal"):
+                return True
+        return False
+
+    todo = [r for r in shapes if cold(r)]
+    for i, rows in enumerate(todo, 1):
+        _bucket_warm_progress(labels, i, len(todo), rows, started)
+        try:
+            _run_bucket_shape(
+                chain, rows, cb=cb, encoded=encoded, rel_row=rel_row,
+                use_async=use_async, warm_legal=warm_legal, n_devices=n_devices,
+            )
+        except Exception as exc:
+            raise RuntimeError(f"evaluator warmup failed at batch={rows}") from exc
+    # Re-walk the chain: a degrading routing chain may have dropped a device
+    # during the warm-up; the strict check covers the devices still in service.
+    _verify_and_arm(direct_evaluators(chain) or directs, lambda _ev: None, legal=warm_legal)
+
+
+def _run_bucket_shape(
+    chain, rows: int, *, cb, encoded, rel_row, use_async: bool, warm_legal: bool, n_devices: int,
+) -> None:
+    """One padded batch shape through ``chain``'s search entry, on every device."""
+    xs = np.broadcast_to(encoded, (rows, *encoded.shape)).astype(np.float32, copy=True)
+    rels = None if rel_row is None else np.broadcast_to(rel_row, (rows, *rel_row.shape)).copy()
+    for _ in range(max(1, int(n_devices))):
+        if use_async and rows != 1:
+            buf = chain.get_input_buffer(rows, slot=0)
+            buf[:] = xs
+            if rels is None:
+                _pol, _wdl, event = chain.evaluate_inplace_async(rows, slot=0)
+            else:
+                _pol, _wdl, event = chain.evaluate_inplace_async(rows, slot=0, relations=rels)
+            if event is not None:
+                event.synchronize()
+        elif rels is None:
+            chain.evaluate_encoded(xs)
+        else:
+            chain.evaluate_encoded(xs, relations=rels)
+    if warm_legal:
+        legal_one = cb.legal_move_indices().astype(np.int32, copy=False)
+        legal_counts = np.full((rows,), legal_one.size, dtype=np.int32)
+        legal_flat = np.tile(legal_one, rows)
+        for _ in range(max(1, int(n_devices))):
+            chain.evaluate_legal_bf16(xs, legal_flat, legal_counts)
+
+
+def below_eval_cache(chain):
+    """``chain`` without its ``EncodedEvalCache`` layer(s): what the factory warms.
+
+    The cache dedupes identical rows and answers repeats without a forward, so
+    a check run through it would run one batch-1 forward and call every other
+    shape verified.
+    """
+    while isinstance(chain, EncodedEvalCache):
+        chain = chain._inner
+    return chain
+
+
+def reverify_compiled_evaluator(
+    chain,
+    *,
+    input_history_encoding: str = "legacy",
+    input_extra_features: str | None = None,
+    compute_relations: bool = False,
+    passes: int = 2,
+) -> int:
+    """The health re-check's evaluator half: EVERY compiled shape, run again.
+
+    Runs below any eval cache. Unlike the startup warm-up, already-seen shapes
+    are not skipped: each reachable padded shape goes through the chain's
+    search entry ``passes`` times on every device of a routing chain (a
+    cudagraph tree warms a shape on one call and records it on a later one).
+    The forwards are COUNTED on each evaluator's shape ledger, and a shape that
+    did not really run ``passes`` times on a device still in service fails the
+    check, as does any raise. Returns the number of shapes; 0, said plainly,
+    when nothing under ``chain`` is compiled (an eager primary, e.g. beside a
+    multi-GPU pool), where the real search alone decides.
+    """
+    target = below_eval_cache(chain)
+    directs = direct_evaluators(target) if target is not None else []
+    if not directs:
+        _println(
+            "info string health check: no compiled evaluator under the primary "
+            "(eager), so no batch shapes were re-run; the real search decides "
+            "(multi-GPU pool workers are covered by the DEGRADED path)"
+        )
+        return 0
+    cb = CBoard.from_board(chess.Board())
+    encoded = encode_cboard(
+        cb,
+        input_history_encoding=input_history_encoding,
+        input_extra_features=input_extra_features,
+    )
+    shapes = sorted(set().union(*(ev.reachable_forward_rows() for ev in directs)))
+    rel_row = cb.compute_relations() if compute_relations else None
+    warm_legal = (
+        rel_row is None
+        and bool(getattr(target, "supports_legal_bf16", False))
+        and hasattr(target, "evaluate_legal_bf16")
+    )
+    n_devices = len(directs)
+    use_async = supports_inplace_api(target)
+    want = max(1, int(passes))
+    for ev in directs:
+        ev.shape_ledger.start_counting()
+    counts: dict[int, dict[tuple[str, int], int]] = {}
+    def run(rows: int, calls: int) -> None:
+        try:
+            _run_bucket_shape(
+                target, rows, cb=cb, encoded=encoded, rel_row=rel_row,
+                use_async=use_async, warm_legal=warm_legal, n_devices=calls,
+            )
+        except Exception as exc:
+            raise RuntimeError(f"evaluator re-check failed at batch={rows}") from exc
+
+    def short(rows: int) -> bool:
+        """A live device that has not yet run ``rows`` ``want`` times."""
+        for ev in direct_evaluators(target):
+            if rows not in ev.reachable_forward_rows():
+                continue
+            graphs = ["dense"] + (["legal"] if warm_legal and ev.supports_legal_bf16 else [])
+            if any(ev.shape_ledger.counted(rows, g) < want for g in graphs):
+                return True
+        return False
+
+    try:
+        for _ in range(want):
+            for rows in shapes:
+                run(rows, n_devices)
+        # The router decides which device takes a call; on a degraded chain (or
+        # under any routing) n calls need not reach each live device once. Keep
+        # submitting a short shape, one call at a time, up to a bound; a live
+        # device still short after that is a failure below.
+        for rows in shapes:
+            for _ in range(4 * want * n_devices):
+                if not short(rows):
+                    break
+                run(rows, 1)
+    finally:
+        for ev in directs:
+            counts[id(ev)] = ev.shape_ledger.stop_counting()
+    live = direct_evaluators(target)  # a device dropped meanwhile is the DEGRADED path
+    total = 0
+    least: int | None = None
+    for ev in live:
+        got = counts.get(id(ev), {})
+        graphs = ["dense"] + (["legal"] if warm_legal and ev.supports_legal_bf16 else [])
+        for rows in ev.reachable_forward_rows():
+            for graph in graphs:
+                n = got.get((graph, rows), 0)
+                if n < want:
+                    raise RuntimeError(
+                        f"evaluator re-check ran batch={rows} ({graph}) {n}x on "
+                        f"{ev.shape_ledger.label}, not {want}x"
+                    )
+                least = n if least is None else min(least, n)
+        total += sum(got.values())
+    labels = ",".join(ev.shape_ledger.label for ev in live)
+    _println(
+        f"info string health check: re-ran {len(shapes)} compiled batch shapes on "
+        f"{labels}: {total} real forwards, at least {least} per shape per device"
+    )
+    return len(shapes)
+
+
+def clear_eval_caches(root, *, max_depth: int = 6) -> int:
+    """Empty every eval cache reachable from ``root`` (the search worker).
+
+    Walks instance attributes of this package's objects (and the lists, tuples
+    and dicts holding them) -- the evaluator chain, a multi-GPU pool, a walker
+    pool -- and clears each ``EncodedEvalCache`` / ``PucvEvalCache``. The
+    health check's real search then evaluates on the evaluator instead of being
+    answered from evals cached before it broke. Returns the caches cleared.
+    """
+    cleared = 0
+    seen: set[int] = set()
+    stack: list[tuple[object, int]] = [(root, 0)]
+    while stack:
+        node, depth = stack.pop()
+        if node is None or id(node) in seen or depth > max_depth:
+            continue
+        seen.add(id(node))
+        if isinstance(node, (EncodedEvalCache, PucvEvalCache)):
+            node.clear()
+            cleared += 1
+            continue
+        if isinstance(node, (list, tuple)):
+            children = list(node)
+        elif isinstance(node, dict):
+            children = list(node.values())
+        elif type(node).__module__.startswith("chess_anti_engine") and hasattr(node, "__dict__"):
+            children = list(vars(node).values())
+        else:
+            continue
+        stack.extend((child, depth + 1) for child in children)
+    return cleared
+
+
+def health_check_evaluator(worker, **kwargs) -> int:
+    """The engine's health re-check before its real search: every eval cache
+    emptied, then every compiled shape re-run (``reverify_compiled_evaluator``)."""
+    cleared = clear_eval_caches(worker)
+    if cleared:
+        _println(
+            f"info string health check: emptied {cleared} eval cache(s) so the "
+            "real search runs on the evaluator"
+        )
+    return reverify_compiled_evaluator(getattr(worker, "_evaluator", None), **kwargs)
 
 
 def _pucv_warmup_batch_sizes(gather: int) -> list[int]:
-    """Batch sizes MultiGpuPucvPool / RPG submit in the steady state.
+    """Endpoint shapes {1, gather} for a NON-padding (eager) pool/RPG worker.
 
-    Full-gather is the common case; batch=1 covers root / short-budget
-    edges. CUDA graphs are process-local (not disk-cached), so every
-    isready re-captures — keep this set minimal for the tournament
-    ~30s warm-launch budget. Mid-size remainders recompile once mid-
-    search under the factory lock's warm shapes only if they appear;
-    production gather-aligned budgets rarely need them.
+    Used only when the evaluator does not pad (no ``torch.compile``): an eager
+    forward has no per-shape compile or CUDA-graph capture, so the endpoints
+    just exercise the path. A compiled worker pads every submission through
+    ``compiled_forward_rows`` and ``_warmup_pucv_evaluator`` warms its WHOLE
+    finite ladder (``reachable_forward_rows(gather)``) instead, so no shape is
+    first met on the search clock. Either way every shape is run twice: pass 1
+    pays compile / capture, pass 2 is the steady-state timing that seeds the
+    pool's stuck-device threshold (``warm_steady_call_s``).
     """
     g = max(1, int(gather))
     return sorted({1, g})
@@ -197,8 +702,15 @@ def _warmup_pucv_evaluator(
     input_extra_features: str | None = None,
     compute_relations: bool = False,
     strict: bool = False,
-) -> None:
-    """Warm the exact inplace-async shapes used by MultiGpuPucvPool.
+) -> float | None:
+    """Warm the exact inplace-async shapes used by MultiGpuPucvPool, TWICE.
+
+    Pass 1 runs every shape once (compile / CUDA-graph capture happen here).
+    Pass 2 runs the same shapes again and times each call (submit + wait):
+    that is the device's steady-state cost, and the slowest pass-2 call is
+    returned so the pool can seed its stuck-device threshold from it. Pass-1
+    timings are never used -- a compile-inflated seed would make the threshold
+    meaningless. Returns None when a non-strict warmup gave up.
 
     ``strict=True`` re-raises the first failure so multi-GPU factory install
     cannot silently return a cold evaluator that then crashes on the first
@@ -212,13 +724,32 @@ def _warmup_pucv_evaluator(
         input_extra_features=input_extra_features,
     )
     rel_row = cb.compute_relations() if compute_relations else None
-    batches = _pucv_warmup_batch_sizes(gather)
     n_slots = min(2, int(getattr(evaluator, "n_slots", 1)))
-    for batch in batches:
-        for slot in range(n_slots):
+    padded = isinstance(evaluator, _RealDirectGPUEvaluator) and evaluator.pads_to_compiled_buckets
+    if padded:
+        # Compiled pool/RPG worker: it submits 1..gather rows (budget
+        # remainders, cache-miss subsets, RPG's batch-1 expansions), padded to
+        # a finite ladder. Warm every shape of it on slot 0 and the historical
+        # endpoints (1 and the full gather) on both slots, then arm the guard.
+        shapes = evaluator.reachable_forward_rows(gather)
+        endpoints = {shapes[0], shapes[-1]}
+        work = [(b, s) for b in shapes for s in range(n_slots) if s == 0 or b in endpoints]
+    else:
+        work = [(b, s) for b in _pucv_warmup_batch_sizes(gather) for s in range(n_slots)]
+    started = time.monotonic()
+    n_shapes = len({b for b, _ in work})
+    label = getattr(getattr(evaluator, "shape_ledger", None), "label", "pool")
+    steady = 0.0
+    for pass_no in (1, 2):
+        shape_no = 0
+        for batch, slot in work:
+            if padded and slot == 0:
+                shape_no += 1
+                _bucket_warm_progress(f"{label} pass {pass_no}/2", shape_no, n_shapes, batch, started)
             try:
                 buf = evaluator.get_input_buffer(batch, slot=slot)
                 buf[:] = np.broadcast_to(encoded, (batch, *encoded.shape))
+                t0 = time.monotonic()
                 if rel_row is None:
                     _pol, _wdl, event = evaluator.evaluate_inplace_async(batch, slot=slot)
                 else:
@@ -228,10 +759,16 @@ def _warmup_pucv_evaluator(
                     )
                 if event is not None:
                     event.synchronize()
+                startup_progress.beat()
+                if pass_no == 2:
+                    steady = max(steady, time.monotonic() - t0)
             except Exception:
                 if strict:
                     raise
-                return
+                return None
+    if padded:
+        _verify_and_arm([evaluator], lambda _ev: gather)
+    return steady
 
 
 def _load_models(checkpoint: str, devices: list[str]):
@@ -239,7 +776,8 @@ def _load_models(checkpoint: str, devices: list[str]):
     evaluator rebuilds (e.g., when the UCI ``MaxBatch`` option changes)."""
     if len(devices) > 1:
   # Parallel load — each is hundreds of MB of weight copy + CUDA init.
-        with concurrent.futures.ThreadPoolExecutor(max_workers=len(devices)) as pool:
+        # The loader threads ran torch (CUDA init): wait for their OS threads too.
+        with os_joined(concurrent.futures.ThreadPoolExecutor(max_workers=len(devices))) as pool:
             return list(pool.map(
                 lambda d: load_model_from_checkpoint(checkpoint, device=d),
                 devices,
@@ -250,6 +788,7 @@ def _load_models(checkpoint: str, devices: list[str]):
 def _make_evaluator_factory(
     models, devices, coalesce, n_walkers, walker_gather,
     *, compile_mode: str | None = None,
+    device_startup_timeout_s: float | None = None,
 ):
     """Return a ``build(max_batch) -> evaluator`` closure. The models are
     captured once at startup; each call constructs fresh evaluator
@@ -268,7 +807,7 @@ def _make_evaluator_factory(
     use_relations = bool(getattr(models[0], "use_dynamic_relations", False))
     compact_bf16 = os.environ.get("CAE_UCI_COMPACT_BF16", "0") == "1"
 
-  # Live-updatable walker count: the runtime `Threads` setoption crosses
+  # Live-updatable walker count: the runtime `SearchWalkers` setoption crosses
   # the dispatcher tier (CUDAOwner at 1 walker vs BatchCoalescing at >1),
   # so rebuilds must see the NEW count, and later rebuilds (MaxBatch /
   # EvalCacheEntries) must keep it — hence remembered, not re-frozen.
@@ -290,76 +829,155 @@ def _make_evaluator_factory(
         evaluator/buffer/cudagraph memory after auto-enable made the pool
         the multi-device default.
         """
-        if n_walkers is not None:
-            walker_state["n_walkers"] = max(1, int(n_walkers))
-        nw = walker_state["n_walkers"]
+        # Remembered only once the build SUCCEEDS: a failed rebuild keeps the
+        # previous evaluator, so the next rebuild must keep its tier too.
+        nw = walker_state["n_walkers"] if n_walkers is None else max(1, int(n_walkers))
+        _release_cached_device_memory(devices)
         active_models = models
         active_devices = devices
         if primary_only and len(devices) > 1:
             active_models = models[:1]
             active_devices = devices[:1]
 
-        if compile_mode:
-            import torch
-            from typing import cast
-            compiled_models = [
-                cast("torch.nn.Module", torch.compile(m, mode=compile_mode))
-                for m in active_models
-            ]
-        else:
-            compiled_models = list(active_models)
+        # Multi-device routing chain: the multi-GPU compile-mode override
+        # (CAE_UCI_MULTI_GPU_COMPILE_MODE) applies here as on the pool, and a
+        # device listed twice gets CUDA graphs on its first listing only.
+        multi = len(active_devices) > 1
+        base_mode = (
+            resolve_multi_gpu_compile_mode(compile_mode, len(active_devices), announce=False)
+            if multi else compile_mode
+        )
 
-        if len(active_devices) > 1:
-            evaluators = [
-                DirectGPUEvaluator(
-                    m, device=d, max_batch=max_batch, n_slots=2,
-                    input_bf16=compact_bf16, legal_bf16=compact_bf16,
+        chain_labels: list[str] = []
+        if multi:
+  # A rebuild after a device wedged this session leaves that device out
+  # (building on it would likely hang until the startup timeout), announced.
+            all_labels = device_labels(active_devices)
+            keep = [k for k, lab in enumerate(all_labels) if wedge.wedged_earlier(lab) is None]
+            chain_labels = all_labels
+            if keep and len(keep) < len(all_labels):
+                for k, lab in enumerate(all_labels):
+                    if k not in keep:
+                        _println(
+                            f"info string WARNING multi-GPU DEGRADED: device {lab} left out of "
+                            f"the rebuild: it wedged earlier this session ({wedge.wedged_earlier(lab)})"
+                        )
+                active_models = [active_models[k] for k in keep]
+                active_devices = [active_devices[k] for k in keep]
+                chain_labels = [all_labels[k] for k in keep]
+
+        def assemble(modes: list[str | None]):
+            """(evaluator, warm_target) for one compile mode per device."""
+            compiled_models = []
+            for m, mode in zip(active_models, modes):
+                if mode:
+                    import torch
+                    from typing import cast
+                    compiled_models.append(cast("torch.nn.Module", torch.compile(m, mode=mode)))
+                else:
+                    compiled_models.append(m)
+            if len(active_devices) > 1:
+                evaluators = []
+                for m, d, mode, lab in zip(compiled_models, active_devices, modes, chain_labels):
+  # Compiled evaluators pad every forward to the bucket ladder so the shape
+  # set is finite and warmup can cover all of it (``_warmup_compiled_buckets``).
+  # Eager evaluators forward exact counts, exactly as before. Passed only when
+  # on, so evaluator stand-ins without the parameter keep working.
+                    pad_kw = _pad_kw(mode)
+                    ev = DirectGPUEvaluator(
+                        m, device=d, max_batch=max_batch, n_slots=2,
+                        input_bf16=compact_bf16, legal_bf16=compact_bf16,
+                        **pad_kw,
+                    )
+                    _label_evaluator(ev, lab)
+                    evaluators.append(ev)
+  # The degrading dispatcher: a device that raises or stops answering is
+  # dropped (announced) and its batch redone on another; during the warm-up
+  # below a call may take up to the device startup timeout.
+                evaluator = DegradingMultiGPUDispatcher(
+                    evaluators, labels=list(chain_labels), devices=[str(d) for d in active_devices],
+                    startup_timeout_s=device_startup_timeout_s,
                 )
-                for m, d in zip(compiled_models, active_devices)
-            ]
-            evaluator = MultiGPUDispatcher(evaluators)
-        else:
-            evaluator = DirectGPUEvaluator(
-                compiled_models[0], device=active_devices[0],
-                max_batch=max_batch, n_slots=2, input_bf16=compact_bf16, legal_bf16=compact_bf16,
-            )
-  # Always wrap in ThreadSafeGPUDispatcher so the UCI `Threads`
+            else:
+                pad_kw = _pad_kw(modes[0])
+                evaluator = DirectGPUEvaluator(
+                    compiled_models[0], device=active_devices[0],
+                    max_batch=max_batch, n_slots=2, input_bf16=compact_bf16, legal_bf16=compact_bf16,
+                    **pad_kw,
+                )
+  # Always wrap in ThreadSafeGPUDispatcher so the UCI `SearchWalkers`
   # option can bump walker count at runtime without a race. Lock
   # is uncontended at 1 thread — overhead is ~10ns.
-            evaluator = ThreadSafeGPUDispatcher(evaluator)
+                evaluator = ThreadSafeGPUDispatcher(evaluator)
   # A persistent owner thread is mandatory for compiled evaluators: CUDA graph
   # capture and replay need to stay on the same thread. Single-walker search
   # forwards the direct evaluator's pinned in-place API; concurrent walkers use
   # the heavier coalescer so their requests can still become one GPU batch.
   # For eager evaluation coalescing is only a batching optimization, so
   # --no-coalesce can bypass it.
-        if compile_mode is not None or (coalesce and nw > 1):
-            if compile_mode is not None and nw == 1:
-                evaluator = CUDAOwnerDispatcher(evaluator)
-            else:
-                evaluator = BatchCoalescingDispatcher(evaluator, max_batch=max_batch)
+            if compile_mode is not None or (coalesce and nw > 1):
+                if compile_mode is not None and nw == 1:
+                    evaluator = CUDAOwnerDispatcher(evaluator)
+                else:
+                    evaluator = BatchCoalescingDispatcher(evaluator, max_batch=max_batch)
   # Warm BELOW the eval cache: EncodedEvalCache dedupes identical rows and
   # serves full-hit batches without touching the inner evaluator, so warming
   # through it would compile/capture only the first call's shape on one
   # device and leave every other shape/device cold. Warming the pre-cache
   # chain still runs on the persistent owner/submitter thread (the thread that
   # replays cudagraphs in real searches).
-        warm_target = evaluator
-        if eval_cache_entries > 0:
-            evaluator = EncodedEvalCache(
-                evaluator, max_entries=int(eval_cache_entries),
+            warm_target = evaluator
+            if eval_cache_entries > 0:
+                evaluator = EncodedEvalCache(
+                    evaluator, max_entries=int(eval_cache_entries),
   # The model, not the evaluator stack: it is what declares the
   # encoding, and reading it live means a reload behind the
   # evaluator cannot serve entries built under the old one.
-                encoding_source=models[0],
+                    encoding_source=models[0],
+                )
+            return evaluator, warm_target
+
+        def warm(warm_target) -> None:
+            _warmup_evaluator(
+                warm_target, n_walkers=nw, walker_gather=walker_gather,
+                n_devices=len(active_devices), max_batch=max_batch,
+                input_history_encoding=input_history_encoding,
+                input_extra_features=input_extra_features,
+                compute_relations=use_relations,
             )
-        _warmup_evaluator(
-            warm_target, n_walkers=nw, walker_gather=walker_gather,
-            n_devices=len(active_devices),
-            input_history_encoding=input_history_encoding,
-            input_extra_features=input_extra_features,
-            compute_relations=use_relations,
-        )
+
+        modes = graph_modes_per_device(base_mode, active_devices) if multi else [base_mode]
+        if multi:
+            _announce_repeated_devices(chain_labels, modes, base_mode)
+        evaluator, warm_target = assemble(modes)
+        failure: str | None = None
+        try:
+            warm(warm_target)
+        except Exception as exc:
+            # A failed build must not live on: its owner thread references the
+            # whole chain (pinned buffers, per-device call threads) forever.
+            _close_chain(evaluator)
+            if not (multi and any(m in _CUDAGRAPH_COMPILE_MODES for m in modes)):
+                raise
+            failure = _one_line(exc)
+        if failure is not None:
+            # The fallback the multi-GPU announcement promises, on the chain
+            # too: rebuild every device without CUDA graphs, said once.
+            _println(
+                f"info string multi-GPU: cudagraph warmup failed on the routing chain "
+                f"({failure}); rebuilding it with compile mode {_MULTI_GPU_NO_CUDAGRAPH_MODE!r}"
+            )
+            evaluator, warm_target = assemble([_MULTI_GPU_NO_CUDAGRAPH_MODE] * len(active_devices))
+            try:
+                warm(warm_target)
+            except Exception:
+                _close_chain(evaluator)
+                raise
+            _println(
+                f"info string multi-GPU: routing chain fell back to compile mode "
+                f"{_MULTI_GPU_NO_CUDAGRAPH_MODE!r}"
+            )
+        walker_state["n_walkers"] = nw
         return evaluator
     return build
 
@@ -374,10 +992,11 @@ def _make_multi_gpu_pucv_factory_builder(
 
     Each factory compiles, constructs, and warms its evaluator on the pool
     worker thread that will later run search. Compile+warmup is serialized
-    across workers (see ``_MULTI_GPU_COMPILE_LOCK``) and uses a no-cudagraph
-    mode when the requested mode would enable CUDA graphs — concurrent
-    cudagraph capture/replay across GPU worker threads is not safe in
-    PyTorch 2.6 (TLS tree_manager + mempool races).
+    across workers (see ``_MULTI_GPU_COMPILE_LOCK``). The requested mode,
+    CUDA graphs included, is kept for the first listing of each physical
+    device; a device listed again builds without CUDA graphs
+    (``graph_modes_per_device``): one device's compiled graphs replay through
+    one cudagraph tree manager, which two concurrent workers cannot share.
     """
     input_history_encoding = str(getattr(models[0], "input_history_encoding", "legacy"))
     input_extra_features = str(getattr(models[0], "input_extra_features", "v1"))
@@ -388,12 +1007,16 @@ def _make_multi_gpu_pucv_factory_builder(
     effective_compile_mode = resolve_multi_gpu_compile_mode(
         compile_mode, len(devices), announce=True,
     )
+    labels = device_labels(devices)
+    device_modes = graph_modes_per_device(effective_compile_mode, devices)
+    if len(devices) > 1:
+        _announce_repeated_devices(labels, device_modes, effective_compile_mode)
 
     def build(max_batch: int, gather: int):
         effective_gather = min(max(1, int(gather)), int(max_batch))
         factories = []
-        for model, device in zip(models, devices):
-            def make_one(m=model, d=device):
+        for model, device, label, device_mode in zip(models, devices, labels, device_modes):
+            def make_one(m=model, d=device, lab=label, mode=device_mode):
   # Bind this pool worker thread to its device BEFORE compile /
   # construction / warmup: threads inherit current-device cuda:0.
   # cpu devices (tests) skip set_device.
@@ -414,8 +1037,19 @@ def _make_multi_gpu_pucv_factory_builder(
                 if dev.type == "cuda":
   # bare "cuda" yields index None; `or 0` collapses None/0 to the default device.
                     torch.cuda.set_device(dev.index or 0)
-                mode = effective_compile_mode
                 with _MULTI_GPU_COMPILE_LOCK:
+                    # Under the turn: no other worker is capturing meanwhile.
+                    _release_cached_device_memory([d])
+                    if mode and _MULTI_GPU_COMPILE_LOCK.revoked_holder_running():
+  # A device timed out holding this turn may still be compiling: compiling here
+  # too would be the concurrent compile the turn exists to prevent. Build eager
+  # (no Inductor compile, no CUDA-graph capture), announced.
+                        _println(
+                            f"info string WARNING multi-GPU DEGRADED: device {lab} builds without "
+                            f"torch.compile (eager, slower): a device timed out at startup "
+                            "may still be compiling"
+                        )
+                        mode = None
                     evaluator = _compile_and_warm_pucv_evaluator(
                         m, d,
                         max_batch=max_batch,
@@ -425,6 +1059,7 @@ def _make_multi_gpu_pucv_factory_builder(
                         input_history_encoding=input_history_encoding,
                         input_extra_features=input_extra_features,
                         use_relations=use_relations,
+                        label=lab,
                     )
                 return evaluator
 
@@ -445,6 +1080,7 @@ def _compile_and_warm_pucv_evaluator(
     input_history_encoding: str,
     input_extra_features: str,
     use_relations: bool,
+    label: str | None = None,
 ):
     """Compile + strict-warmup one multi-GPU worker evaluator.
 
@@ -462,9 +1098,10 @@ def _compile_and_warm_pucv_evaluator(
         modes = [compile_mode, _MULTI_GPU_NO_CUDAGRAPH_MODE]
     else:
         modes = [compile_mode]
+    name = label or str(device)
 
-    last_exc: BaseException | None = None
     for i, mode in enumerate(modes):
+        failure: str | None = None
         try:
             if mode:
                 compiled = cast(
@@ -475,9 +1112,10 @@ def _compile_and_warm_pucv_evaluator(
                 compiled = model
             evaluator = DirectGPUEvaluator(
                 compiled, device=device, max_batch=max_batch, n_slots=2,
-                input_bf16=compact_bf16, legal_bf16=compact_bf16,
+                input_bf16=compact_bf16, legal_bf16=compact_bf16, **_pad_kw(mode),
             )
-            _warmup_pucv_evaluator(
+            _label_evaluator(evaluator, name)
+            steady = _warmup_pucv_evaluator(
                 evaluator,
                 gather=gather,
                 input_history_encoding=input_history_encoding,
@@ -485,24 +1123,27 @@ def _compile_and_warm_pucv_evaluator(
                 compute_relations=use_relations,
                 strict=True,
             )
+            if isinstance(steady, float):
+                evaluator.warm_steady_call_s = steady
             if i > 0:
                 _println(
                     f"info string multi-GPU: cudagraph warmup failed on "
-                    f"{device}; fell back to compile mode {mode!r}"
+                    f"{name}; fell back to compile mode {mode!r}"
                 )
             return evaluator
         except BaseException as exc:
-            last_exc = exc
-            if i + 1 < len(modes):
-                _println(
-                    f"info string multi-GPU: compile/warmup failed on "
-                    f"{device} with mode {mode!r}: {exc!r}; retrying "
-                    f"{modes[i + 1]!r}"
-                )
-                continue
-            raise
-    assert last_exc is not None
-    raise last_exc
+            if i + 1 >= len(modes):
+                raise
+            failure = _one_line(exc)
+        # Outside the handler: the failed attempt's evaluator (referenced by
+        # the traceback) is released before the retry builds another.
+        evaluator = None
+        _println(
+            f"info string multi-GPU: compile/warmup failed on "
+            f"{name} with mode {mode!r}: {failure}; retrying "
+            f"{modes[i + 1]!r}"
+        )
+    raise AssertionError("unreachable: the last mode returns or raises")
 
 
 def _build_engine(
@@ -558,6 +1199,8 @@ def _build_engine(
     rebuild_multi_gpu_pucv_factories=None,
     options: EngineOptions | None = None,
     gil_profile: bool = False,
+    device_startup_timeout_s: float | None = None,
+    verify_evaluator=None,
 ) -> Engine:
     worker = SearchWorker(
         evaluator,
@@ -590,6 +1233,9 @@ def _build_engine(
         eval_cache_entries=eval_cache_entries,
     )
     try:
+        # Every pool install (now and on later rebuilds) times out a device
+        # whose build makes no progress, instead of hanging before readyok.
+        worker.set_device_startup_timeout(device_startup_timeout_s)
         worker.set_root_noise_scale(root_noise_scale)
         # Same default Engine applies when options is None; resolved here too so
         # the RPG install below reads concrete knobs.
@@ -601,6 +1247,7 @@ def _build_engine(
             search_devices=devices,
             options=opts,
             gil_profile=gil_profile,
+            verify_evaluator=verify_evaluator,
         )
       # The two multi-GPU modes are mutually exclusive; the gumbel branch reuses
       # the same per-device evaluator factories as the pucv pool (identical
@@ -625,6 +1272,11 @@ def _build_engine(
                 worker.install_multi_gpu_pucv(
                     factories, gather=effective_gather, as_factories=True,
                 )
+      # The primary is guarded beside a multi-GPU pool: warm its call thread now
+      # (one measured call, before readyok) -- not on the first move's clock.
+        warm = getattr(worker, "warm_primary_runner", None)
+        if callable(warm):
+            warm()
       # Advertise what was BUILT, not what EngineOptions happens to default to.
       # These knobs arrive as CLI args and land on the worker; the handshake reads
       # EngineOptions. Copying worker -> options here makes the worker the single
@@ -705,12 +1357,53 @@ def _resolve_multi_gpu_startup(
     The two pools are mutually exclusive, but retaining the PUCV intent while
     root Gumbel is active lets a later UCI ``SearchParallel=pucv`` switch
     restore concurrent multi-GPU search instead of the serialized dispatcher.
+
+    A multi-device mode asked for EXPLICITLY on one device cannot be honoured
+    (both pools need at least two device factories) and refuses to start --
+    running classic Gumbel under a flag that names another search is the
+    silent fallback this engine does not do. ``--search-parallel pucv`` is the
+    default, so only ``gumbel`` counts as asked for.
     """
+    if n_devices <= 1:
+        asked = [
+            flag for flag, on in (
+                ("--multi-gpu-pucv", pucv_flag is True),
+                ("--search-parallel gumbel", search_parallel == "gumbel"),
+            ) if on
+        ]
+        if asked:
+            raise SystemExit(
+                f"{' and '.join(asked)} with {n_devices} device: the multi-GPU "
+                "search pools need --devices with at least two entries, and "
+                "this engine does not fall back silently to classic Gumbel. "
+                "Drop the flag for the single-device search, or list two or "
+                "more --devices. Refusing to start."
+            )
     root_gumbel = search_parallel == "gumbel" and n_devices > 1
     pucv_fallback = _resolve_use_multi_gpu_pucv(
         pucv_flag, n_devices, announce=not root_gumbel,
     )
     return root_gumbel, pucv_fallback, pucv_fallback and not root_gumbel
+
+
+def _startup_timeout_arg(value: str) -> float | None:
+    """``--device-startup-timeout``: seconds > 0, or 0 for no limit."""
+    try:
+        n = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"{value!r} is not a number of seconds") from exc
+    if not math.isfinite(n) or n < 0:
+        raise argparse.ArgumentTypeError(f"{value!r} must be >= 0 (0 = no limit)")
+    return None if n == 0 else n
+
+
+def _chunk_sims_arg(value: str) -> int:
+    """``--chunk-sims``: reject a chunk the int32 tree-id headroom cannot cover
+    (the same ceiling as the ``ChunkSims`` spin option)."""
+    n = int(value)
+    if n > MAX_CHUNK_SIMS:
+        raise argparse.ArgumentTypeError(f"{n} exceeds the maximum {MAX_CHUNK_SIMS}")
+    return n
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -721,6 +1414,9 @@ def _build_parser() -> argparse.ArgumentParser:
     can be built without running the engine.
     """
     p = argparse.ArgumentParser(prog="chess-anti-engine-uci")
+    p.add_argument("--selfcheck", action="store_true",
+                   help="verify this install (torch/GPU, C extensions, optional --checkpoint/"
+                        "--syzygy, a UCI exchange) and exit; see --selfcheck --help")
   # --checkpoint is required, but we accept DEEPFIN_CKPT as the default so
   # the `deepfin` console-script entry point (from pyproject.toml) can be
   # launched as a bare executable by chess GUIs that don't pass CLI args.
@@ -733,7 +1429,7 @@ def _build_parser() -> argparse.ArgumentParser:
   # chunk=512/topk=32/mb=1024 gave ~7.3x startpos nps vs 32/16/32. Chunk cap
   # of 512 (not the full node budget) keeps `stop` latency under ~400ms on
   # single-game CUDA searches.
-    p.add_argument("--chunk-sims", type=int, default=2048,
+    p.add_argument("--chunk-sims", type=_chunk_sims_arg, default=2048,
                    help="sims per start_gumbel_sims call (default: 2048). Higher = fuller GPU batches "
                         "(more NPS) at the cost of coarser stop/abort latency; 2048 favours throughput "
                         "for long time controls while leaving ample chunks per move for the abort.")
@@ -842,23 +1538,25 @@ def _build_parser() -> argparse.ArgumentParser:
         "--gil-profile", action="store_true",
         help="emit per-search delayed-GIL-reacquisition telemetry as UCI info strings",
     )
-  # --walkers > 1 switches from the Gumbel-chunked path to a PUCT walker
-  # pool with virtual loss. Better dispatch-bound throughput, no
-  # sequential-halving semantics. walkers=2 is ~10x the baseline on CUDA
-  # (bench_uci_engine --walker-sweep, 2026-04-22) — we default to 2 so the
-  # ship path gets the win. --walkers 1 opts into the classic Gumbel path.
-    p.add_argument("--walkers", type=int, default=2,
-                   help="PUCT walker threads (default: 2; 1 = classic Gumbel; >2 = noisy scaling)")
+  # SearchWalkers / --walkers defaults to 1: classic Gumbel search.
+  # Explicit values > 1 select the PUCT walker pool with virtual loss,
+  # without sequential-halving semantics. UCI Threads does not select this route.
+    p.add_argument("--walkers", type=int, default=1,
+                   help="search walkers (UCI option SearchWalkers): 1 = classic Gumbel, the "
+                        "validated tournament search (default); >1 = PUCT walker pool, where "
+                        "most tuned Gumbel knobs are inert. The UCI `Threads` option never "
+                        "changes this.")
     p.add_argument("--vloss-weight", type=int, default=PLAY_SEARCH_VLOSS_WEIGHT,
                    help="virtual-loss weight, walker AND classic-Gumbel modes "
                         f"(default: {PLAY_SEARCH_VLOSS_WEIGHT}, lc0 default)")
   # Per-walker leaf gather: each walker does G descents → one NN batch.
-  # Default 1 = current behavior. Increase (4-8) to amplify effective
-  # submit batch size without more walker threads. Matches lc0's
-  # MinibatchSize semantic (our --minibatch-size UCI option controls
-  # the separate Gumbel path's C state machine, not this).
-    p.add_argument("--walker-gather", type=int, default=1,
-                   help="per-walker leaf gather (default: 1; lc0-style amplification at 4-8)")
+  # Walker pool only (--walkers > 1); the classic path never reads it. A
+  # larger gather raises walker throughput (see DEFAULT_LEAF_GATHER).
+  # Matches lc0's MinibatchSize semantic (our --minibatch-size UCI option
+  # controls the separate Gumbel path's C state machine, not this).
+    p.add_argument("--walker-gather", type=int, default=DEFAULT_LEAF_GATHER,
+                   help="per-walker leaf gather, walker pool only "
+                        f"(default: {DEFAULT_LEAF_GATHER})")
     p.add_argument("--vl-gather", type=int, default=512,
                    help="leaf gather for UseVL and UseMultiGpuPUCV (default: 512)")
   # Tri-state: None = unset (auto-enable with >1 devices), True/False =
@@ -867,7 +1565,7 @@ def _build_parser() -> argparse.ArgumentParser:
                    action="store_true", default=None,
                    help="with --devices, use shared-tree per-GPU PUCV workers instead of the "
                         "routing dispatcher (default: auto-enabled when --devices lists more "
-                        "than one device)")
+                        "than one device; with a single device it refuses to start)")
     p.add_argument("--no-multi-gpu-pucv", dest="multi_gpu_pucv",
                    action="store_false",
                    help="force the routing dispatcher even with multiple --devices "
@@ -878,7 +1576,8 @@ def _build_parser() -> argparse.ArgumentParser:
                         "baseline); gumbel = root-parallel Gumbel over evaluator groups "
                         "(quality-preserving — classic sequential-halving root decisions, "
                         "per-candidate subtrees parallelized across devices). With a single "
-                        "device both values leave the classic search paths untouched.")
+                        "device the default pucv leaves the classic search paths "
+                        "untouched, and gumbel refuses to start (exit 1).")
     p.add_argument("--pucv-pending-mode", choices=["legacy", "virtual-mean"],
                    default="legacy",
                    help="pending accounting for batched PUCV paths (default: legacy)")
@@ -904,6 +1603,16 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--compile-mode", default="max-autotune",
                    help="torch.compile mode: max-autotune (default; ~52k nps benchmark) | "
                    "reduce-overhead (~44k nps; faster cold compile) | default (eager-ish)")
+    p.add_argument("--device-startup-timeout", dest="device_startup_timeout_s",
+                   type=_startup_timeout_arg,
+                   default=startup_progress.DEFAULT_DEVICE_STARTUP_TIMEOUT_S,
+                   help="seconds one device's evaluator build / warm-up may go WITHOUT "
+                        "PROGRESS (no warm-up batch shape completed) before it is dropped "
+                        "(multi-GPU: the engine starts on the other devices) or, with no "
+                        "device left, startup fails with exit 1 instead of hanging; "
+                        "0 = wait forever (default: "
+                        f"{startup_progress.DEFAULT_DEVICE_STARTUP_TIMEOUT_S:.0f}, far above one "
+                        "cold max-autotune compile step)")
     p.add_argument("--compile-cache-dir",
                    default=os.environ.get(
                        "DEEPFIN_COMPILE_CACHE",
@@ -1106,6 +1815,26 @@ def _refuse_out_of_range_startup_value(
     )
 
 
+def _clamp_startup_spin(name: str, flag: str, raw: int) -> int:
+    """A CLI value for spin option ``name``, clamped to its advertised range.
+
+    The startup half of ``Engine._parse_clamped_int``, same ``_SPIN_BOUNDS``:
+    the first ``uci`` advertises this value as the option's default, and a
+    default outside its own ``min``/``max`` is one the engine would clamp if the
+    GUI sent it back. stdout is not ready for UCI text yet, so say it on stderr.
+    """
+    requested = int(raw)
+    lo, hi = _SPIN_BOUNDS[name]
+    value = min(hi, max(lo, requested))
+    if value != requested:
+        print(
+            f"deepfin: {flag} {requested} is outside {name}'s advertised range "
+            f"[{lo}, {hi}]; using {value}",
+            file=sys.stderr,
+        )
+    return value
+
+
 def _startup_engine_options(
     args: argparse.Namespace,
     *,
@@ -1120,14 +1849,16 @@ def _startup_engine_options(
     rather than an error.
     """
     options = EngineOptions(
-        threads=max(1, int(args.walkers)),
-        leaf_gather=max(1, int(args.walker_gather)),
+        search_walkers=_clamp_startup_spin("SearchWalkers", "--walkers", args.walkers),
+        leaf_gather=_clamp_startup_spin("LeafGather", "--walker-gather", args.walker_gather),
         use_multi_gpu_pucv=restore_multi_gpu_pucv,
         pucv_pending_mode=str(args.pucv_pending_mode),
         search_parallel=search_parallel,
-        vl_gather=max(32, int(args.vl_gather)),
-        max_batch=max(64, int(args.max_batch)),
-        eval_cache_entries=max(0, int(args.eval_cache_entries)),
+        vl_gather=_clamp_startup_spin("VLGather", "--vl-gather", args.vl_gather),
+        max_batch=_clamp_startup_spin("MaxBatch", "--max-batch", args.max_batch),
+        eval_cache_entries=_clamp_startup_spin(
+            "EvalCacheEntries", "--eval-cache-entries", args.eval_cache_entries,
+        ),
   # Clamp the time knobs (like the spin options above): a non-positive
   # time_budget_scale would collapse every move to the 20ms floor, and a
   # negative abort_factor would abort the instant the move leads. 0.0 is the
@@ -1147,8 +1878,15 @@ def _startup_engine_options(
 
 
 def main() -> int:
+    if "--selfcheck" in sys.argv[1:]:
+        from .selfcheck import main as selfcheck_main
+        return selfcheck_main(sys.argv[1:])
     p = _build_parser()
     args = p.parse_args()
+  # Refuse a missing/stale/ABI-mismatched extension before any protocol line.
+    refused = enforce_startup_gate()
+    if refused is not None:
+        return refused
 
     if not args.checkpoint:
         p.error(
@@ -1156,20 +1894,16 @@ def main() -> int:
             "GUI launchers typically set DEEPFIN_CKPT in the shell profile."
         )
 
-  # Logs must go to stderr — stdout is reserved for UCI protocol.
-    logging.basicConfig(
-        level=getattr(logging, args.log_level.upper(), logging.WARNING),
-        stream=sys.stderr,
-        format="%(asctime)s %(name)s %(levelname)s %(message)s",
-    )
+    _configure_logging(args.log_level)
 
   # Configure shared inductor + triton cache before any torch.compile
   # call. Mirrors selfplay (worker._configure_shared_compile_cache) so a
   # `deepfin` UCI invocation reuses the same compiled kernels as training.
+  # Imported from compile_cache, not worker: worker pulls in zarr/replay.
     if args.compile:
-        from chess_anti_engine.worker import _configure_shared_compile_cache
+        from chess_anti_engine.compile_cache import configure_shared_compile_cache
         from pathlib import Path
-        _configure_shared_compile_cache(
+        configure_shared_compile_cache(
             cache_dir=Path(args.compile_cache_dir).expanduser(),
         )
 
@@ -1202,9 +1936,15 @@ def main() -> int:
   # Any command other than uci/quit blocks on `engine_ready` below, which
   # gives us correct `readyok` semantics (readyok only fires once the
   # engine truly exists) for free.
+    device_startup_timeout_s = getattr(
+        args, "device_startup_timeout_s", startup_progress.DEFAULT_DEVICE_STARTUP_TIMEOUT_S,
+    )
     engine_ref: list[Engine | None] = [None]
     engine_error: list[BaseException | None] = [None]
     engine_ready = threading.Event()
+    # When the engine became ready (`_receipt_clock`): the clock origin of a
+    # `go` / `ponderhit` that arrived before it (`_clock_origin`).
+    ready_at: list[float | None] = [None]
     engine_owner_lock = threading.Lock()
     shutdown_requested = threading.Event()
 
@@ -1212,10 +1952,10 @@ def main() -> int:
         building_engine: Engine | None = None
         building_evaluator = None
         try:
-            n_walkers = max(1, int(args.walkers))
-            walker_gather = max(1, int(args.walker_gather))
+            n_walkers = startup_options.search_walkers
+            walker_gather = startup_options.leaf_gather
   # c_scale / c_visit shape the Gumbel sigma(q) value transform; the PUCT
-  # walker pool (n_walkers > 1, the --walkers/Threads default) selects on
+  # walker pool (n_walkers > 1, opt-in via --walkers/SearchWalkers) selects on
   # raw Q and never reads them, so the tuned c_scale=0.025 win only lands on
   # the classic Gumbel path. Warn so the inert tuning isn't silent. The
   # multi-GPU pucv pool is plain PUCT too and overrides both other paths,
@@ -1224,16 +1964,20 @@ def main() -> int:
                 _println(
                     "info string c-scale/c-visit are Gumbel-only and ignored "
                     "while the multi-GPU PUCV pool is active (plain PUCT); "
-                    "run a single device with Threads/--walkers 1 for the "
+                    "run a single device with SearchWalkers/--walkers 1 for the "
                     "c_scale-tuned classic Gumbel path"
                 )
             elif n_walkers > 1:
                 _println(
                     "info string c-scale/c-visit are Gumbel-only and ignored at "
-                    f"walkers={n_walkers} (PUCT walker pool); set Threads/--walkers 1 "
+                    f"walkers={n_walkers} (PUCT walker pool); set SearchWalkers/--walkers 1 "
                     "for the c_scale-tuned classic Gumbel path"
                 )
             models = _load_models(args.checkpoint, devices)
+  # quit/EOF arrived while we were inside torch: stop between phases instead of
+  # starting another multi-second build the main thread would have to outwait.
+            if shutdown_requested.is_set():
+                return
             input_history_encoding = str(getattr(models[0], "input_history_encoding", "legacy"))
             input_extra_features = str(getattr(models[0], "input_extra_features", "v1"))
             policy_encoding = str(getattr(models[0], "policy_encoding", "lc0_1858"))
@@ -1263,6 +2007,7 @@ def main() -> int:
                 models, devices, coalesce=bool(args.coalesce),
                 n_walkers=n_walkers, walker_gather=walker_gather,
                 compile_mode=primary_compile_mode,
+                device_startup_timeout_s=device_startup_timeout_s,
             )
             build_pucv_factories = (
                 _make_multi_gpu_pucv_factory_builder(
@@ -1297,6 +2042,8 @@ def main() -> int:
             building_evaluator = rebuild_evaluator(
                 startup_options.max_batch, startup_options.eval_cache_entries,
             )
+            if shutdown_requested.is_set():
+                return
             building_engine = _build_engine(
                 evaluator=building_evaluator, primary_device=devices[0],
                 **_engine_search_kwargs(args),
@@ -1317,6 +2064,13 @@ def main() -> int:
                 rebuild_multi_gpu_pucv_factories=build_pucv_factories,
                 options=startup_options,
                 gil_profile=bool(args.gil_profile),
+                device_startup_timeout_s=device_startup_timeout_s,
+                verify_evaluator=lambda worker: health_check_evaluator(
+                    worker,
+                    input_history_encoding=input_history_encoding,
+                    input_extra_features=input_extra_features,
+                    compute_relations=use_dynamic_relations,
+                ),
             )
   # Warm the SEARCH path (not just the evaluator) before reporting ready, so
   # the first real `go` doesn't pay cudagraph capture mid-move and forfeit on
@@ -1324,6 +2078,8 @@ def main() -> int:
   # readyok (the standard handshake) never starts the clock until this returns.
             # Successful construction transfers the primary to this engine.
             building_evaluator = None
+            if shutdown_requested.is_set():
+                return
             building_engine.warmup_search()
             # Only a drained builder can transfer worker ownership to the loop.
             with engine_owner_lock:
@@ -1349,12 +2105,16 @@ def main() -> int:
                     if engine_error[0] is None:
                         engine_error[0] = exc
                     _println(f"info string evaluator startup cleanup failed: {exc!r}")
+            ready_at[0] = _receipt_clock()
             engine_ready.set()
 
-    threading.Thread(target=_build, daemon=True, name="deepfin-build").start()
+    builder = threading.Thread(target=wedge.parking(_build), daemon=True, name="deepfin-build")
+    builder.start()
 
+    rc = 0
+    feed = _StdinFeed(sys.stdin)
     try:
-        for raw in sys.stdin:
+        for raw, arrived_at in feed:
             cmd = parse_command(raw)
             if isinstance(cmd, CmdUci):
                 emit_handshake(startup_options)
@@ -1365,13 +2125,28 @@ def main() -> int:
                     eng.dispatch(cmd)
                 break
             if not engine_ready.is_set():
-                engine_ready.wait()
+                stalled = _await_builder(engine_ready, device_startup_timeout_s)
+                if stalled is not None:
+                    # The build is stuck inside a device call (no device made
+                    # progress for the whole timeout): fail loudly, never hang.
+                    # The builder thread cannot be interrupted, so leave
+                    # without finalizing under it.
+                    _report_startup_failure(stalled)
+                    _hard_exit(1)
             if engine_error[0] is not None:
-                _println(f"info string engine load failed: {engine_error[0]!r}")
-                raise engine_error[0]
+                _report_startup_failure(engine_error[0])
+                rc = 1
+                break
             engine = engine_ref[0]
             assert engine is not None
-            engine.dispatch(cmd)
+            cmd = stamp_received(cmd, _clock_origin(arrived_at, ready_at[0]))
+            try:
+                engine.dispatch(cmd)
+            except Exception as exc:
+  # `dispatch` already contains handler failures; this catches a failure in
+  # its own reporting so that, too, cannot end the session.
+                logging.getLogger(__name__).error("dispatch failed", exc_info=True)
+                _println(f"info string command failed: {type(exc).__name__}; engine continues")
             if engine.quit_requested:
                 break
     finally:
@@ -1380,18 +2155,329 @@ def main() -> int:
   # via ``SearchWorker.set_evaluator``, which already closes the old
   # one; ``engine.close()`` then closes the live one. An unfinished builder
   # retains its local engine and closes it only after its warmup drains.
+        feed.arm_quit_guard()
         with engine_owner_lock:
-            shutdown_requested.set()
+            _request_builder_shutdown(shutdown_requested)
             eng = engine_ref[0]
+        if eng is not None:
+  # A failed in-play health re-check (see Engine._recheck_health) requested quit
+  # before readyok; it must not look like a clean exit.
+            code = getattr(eng, "exit_code", 0)
+            if isinstance(code, int) and not isinstance(code, bool):
+                rc = max(rc, code)
+        wedged = _device_thread_wedged(eng)
+        fault = wedge.device_fault()
+        if wedged or fault is not None:
+  # A device thread is stuck inside a device call, or a device failed this
+  # session: closing pools would end evaluator-running worker threads, and
+  # finalizing the interpreter can crash the process (see ``wedge``). Stop the
+  # search (a search that never ended gives status 1, as ``close`` would),
+  # say why, and leave without closing anything.
+            quiesce = getattr(eng, "quiesce_for_exit", None) if eng is not None else None
+            if callable(quiesce):
+                try:
+                    quiesce()
+                except SearchNotQuiescent as exc:
+                    _println_bounded(f"info string engine shutdown failed: {exc}")
+                    rc = 1
+                except Exception:
+                    pass
+            if wedged or fault is None:
+                _announce_wedged_exit(rc)
+            else:
+                _announce_fault_exit(fault, rc)
+            _hard_exit(rc)
         if eng is not None:
             try:
                 eng.close()
             except SearchNotQuiescent as exc:
-                _println(f"info string engine shutdown failed: {exc}")
-                return 1
+                _println_bounded(f"info string engine shutdown failed: {exc}")
+                rc = 1
             except Exception:
                 pass
-    return 0
+        _drain_builder(builder, rc)
+        if _device_thread_wedged(eng):
+            _announce_wedged_exit(rc)
+            _hard_exit(rc)
+        if wedge.parked_threads() or wedge.device_fault() is not None:
+  # A device failed during the close itself: workers parked, nothing is stuck.
+            _announce_fault_exit(wedge.device_fault() or "a device call failed", rc)
+            _hard_exit(rc)
+        if eng is not None and getattr(eng, "has_live_threads", lambda: False)() is True:
+  # A search that ignored its stop, or a fallback eval stuck in the evaluator:
+  # finalizing the interpreter under it can abort (exit 134) after a clean quit.
+  # The last line on each channel says why the process exits, and with what.
+            why = ("a search that ignored stop, or a fallback eval stuck in the "
+                   "evaluator, is still running")
+            if getattr(eng, "only_wedged_device_threads", lambda: False)() is True:
+                why = "a multi-GPU worker is still stuck inside a dropped device's call"
+            _println_bounded(f"info string quit: {why}; exiting with status {rc} without waiting for it")
+            _stderr_note(f"deepfin: {why} at shutdown; exiting with status {rc} without waiting for it")
+            _hard_exit(rc)
+    feed.disarm_quit_guard()
+    return rc
+
+
+# How long `quit` / EOF waits for a startup build that is still running. The
+# builder cannot be interrupted inside torch.compile / cudagraph capture, and a
+# GUI that quits during startup usually kills us a few seconds later anyway.
+_BUILDER_JOIN_TIMEOUT_S = 3.0
+
+# The clock `_received_lines` stamps each line with (a seam for tests).
+_receipt_clock = time.monotonic
+
+
+# `quit` must end the process within a bound even when the GUI stopped reading
+# our stdout. Then a printing thread -- the search's info line, the main
+# thread's reply to `stop` -- sits in `write` holding the print lock (or waits
+# for it), and the main thread may never read `quit` at all. So stdin is read on
+# its own thread (each line stamped as it arrives, `_received_lines`: the move
+# clock's origin, `_clock_origin`), and a
+# `quit` command (or the main loop's end) arms a guard. The guard hard-exits with
+# status 1 (`_exit_stdout_stuck`) only when a writer is actually blocked: the
+# print lock was held at every look and no print completed for
+# `_STDOUT_STALL_S`. A free lock or a completed print restarts the window, so a
+# slow but progressing writer, a GUI that reads late, or a slow teardown with
+# stdout idle never trips it. It uses no `select`: on Windows, `select` on a
+# pipe raises, and the lock works the same there.
+#
+# The bound: about 2 s typical. The window runs from when a writer blocks, and
+# `quit` is followed by a block at most about 1 s later (stop latency: `stop`
+# waits `_GO_WAIT_NO_CLOCK_S` before parking the search), so by construction the
+# exit is within about 3 s of `quit`. Measured: 1.87-2.09 s under two busy
+# loops, about 2.4 s under heavier load. The window itself: a 2.0 s target, less
+# the bounded stderr note (`_stderr_note`, 0.25 s) and one look
+# (`_GUARD_LOOK_S`), leaves 1.7 s. A GUI may stop reading for up to that long
+# and still get the clean exit (status 0, everything closed) -- longer than the
+# 1.0 s our own `stop` gives a search before declaring it unresponsive.
+_STDOUT_STALL_S = 1.7
+_GUARD_LOOK_S = 0.05
+
+
+class _StdinFeed:
+    """stdin's lines with their arrival times (`_received_lines`), read on a
+    daemon thread and consumed in order by the main loop; ends after a `quit`
+    command or EOF as the main loop does. A read error is raised in the main
+    loop, where it was raised before."""
+
+    _EOF = object()
+
+    def __init__(self, stream: Iterable[str]) -> None:
+        self._lines: queue.SimpleQueue[object] = queue.SimpleQueue()
+        self._disarmed = threading.Event()
+        self._guard_lock = threading.Lock()
+        self._guard: threading.Thread | None = None
+        self._reader = threading.Thread(
+            target=self._read, args=(stream,), daemon=True, name="deepfin-stdin",
+        )
+        self._reader.start()
+
+    def _read(self, stream: Iterable[str]) -> None:
+        try:
+            for raw, arrived_at in _received_lines(stream):
+                self._lines.put((raw, arrived_at))
+                if isinstance(parse_command(raw), CmdQuit):
+                    self.arm_quit_guard()
+                    return
+        except BaseException as exc:  # handed to the main loop
+            self._lines.put(exc)
+            return
+        self._lines.put(self._EOF)
+
+    def __iter__(self) -> Iterator[tuple[str, float]]:
+        while True:
+            item = self._lines.get()
+            if item is self._EOF:
+                return
+            if isinstance(item, BaseException):
+                raise item
+            yield cast(tuple[str, float], item)
+
+    def arm_quit_guard(self) -> None:
+        with self._guard_lock:
+            if self._guard is not None or self._disarmed.is_set():
+                return
+            self._guard = threading.Thread(
+                target=self._guard_quit, daemon=True, name="deepfin-quit-guard",
+            )
+            self._guard.start()
+
+    def disarm_quit_guard(self) -> None:
+        """`main` is returning normally: nothing left for the guard to rescue."""
+        self._disarmed.set()
+
+    def _guard_quit(self) -> None:
+        seen = stdout_progress()
+        since = time.monotonic()
+        while not self._disarmed.wait(_GUARD_LOOK_S):
+            done = stdout_progress()
+            if done != seen or not print_lock_held():
+                seen, since = done, time.monotonic()  # a print completed, or nobody is blocked
+                continue
+            if time.monotonic() - since >= _STDOUT_STALL_S and not self._disarmed.is_set():
+                _exit_stdout_stuck(1)
+
+
+def _exit_stdout_stuck(rc: int) -> None:
+    """Leave now: stdout is not being read, so a writer is blocked in `write` and
+    no search or evaluator thread can be joined. The OS reclaims the evaluators,
+    the device context and every thread. Status at least 1, as for any quit whose
+    search could not be quiesced: 0 means every thread joined and every evaluator
+    closed."""
+    rc = max(rc, 1)
+    _stderr_note(f"deepfin: stdout is not being read (a write is blocked); quit exits with "
+                 f"status {rc} without closing the evaluators")
+    _STDOUT_STUCK.set()
+    _hard_exit(rc)
+
+
+def _received_lines(stream: Iterable[str]) -> Iterator[tuple[str, float]]:
+    """Each line of ``stream`` with the moment it was read off stdin (by
+    `_StdinFeed`'s reader thread, as it arrives): the GUI starts our clock when
+    it sends `go` / `ponderhit`, so time the line then waits behind an earlier
+    command is this move's time (`_clock_origin`)."""
+    for raw in stream:
+        yield raw, _receipt_clock()
+
+
+def _clock_origin(arrived_at: float, ready_at: float | None) -> float:
+    """A `go` / `ponderhit`'s clock origin: when it arrived, or -- for one that
+    arrived before the engine was ready -- when the engine became ready. A GUI
+    must not send `go` before `readyok` (UCI: `isready` is answered once the
+    engine can take commands); one that does gets its move timed from when the
+    engine could first act on it, not charged for the model load."""
+    return arrived_at if ready_at is None else max(arrived_at, ready_at)
+
+
+def _report_startup_failure(exc: BaseException) -> None:
+    """Say why startup failed, on both channels, before exiting non-zero.
+
+    Exit, not "withhold readyok": cutechess-cli treats an engine that never
+    answers `isready` as unresponsive only after its own timeout and then
+    kills it, while a process that exits is reported at once as a failed
+    engine start (the game is not played on a crippled engine). The TCEC GUI
+    likewise sees a dead pipe immediately. An engine sitting silently on a
+    broken warmup just burns the round's start-up time. Answering readyok over
+    a broken search -- the old behaviour -- was worst of all: every move was
+    then the unsearched fallback.
+    """
+    text = " ".join(f"{type(exc).__name__}: {exc}".split())[:500]
+    logging.getLogger(__name__).error("engine startup failed", exc_info=exc)
+    _println(f"info string engine startup failed: {text}")
+    print(f"deepfin: engine startup failed: {text}", file=sys.stderr, flush=True)
+
+
+def _await_builder(ready: threading.Event, timeout_s: float | None) -> TimeoutError | None:
+    """Wait for the startup build; a ``TimeoutError`` if it stops progressing.
+
+    Progress is any ``startup_progress.beat()`` (a warm-up shape done on any
+    device, a device dropped). The limit is the per-device timeout plus
+    ``BUILDER_TIMEOUT_GRACE_S``, so a multi-GPU pool first gets to drop a hung
+    device and start on the others; this fires only when the whole startup is
+    stuck (one device, the primary evaluator, or every device hung)."""
+    if timeout_s is None:
+        ready.wait()
+        return None
+    limit = float(timeout_s) + startup_progress.BUILDER_TIMEOUT_GRACE_S
+    startup_progress.beat()  # the clock starts when someone first waits
+    while not ready.wait(min(1.0, limit)):
+        idle = time.monotonic() - startup_progress.last_beat()
+        if idle > limit:
+            return TimeoutError(
+                f"startup made no progress for {idle:.0f}s (device startup timeout "
+                f"{float(timeout_s):g}s + {startup_progress.BUILDER_TIMEOUT_GRACE_S:g}s): "
+                "an evaluator build or warm-up is stuck inside a device call"
+            )
+    return None
+
+
+def _request_builder_shutdown(event: threading.Event) -> None:
+    """Tell the startup builder to stop at its next phase boundary."""
+    event.set()
+
+
+def _device_thread_wedged(eng: Any) -> bool:
+    """A device thread (pool worker, RPG group, device-call runner, startup
+    build) is stuck inside a device call."""
+    if wedge.any_wedged():
+        return True
+    check = getattr(eng, "only_wedged_device_threads", None) if eng is not None else None
+    return callable(check) and check() is True
+
+
+def _stderr_note(line: str, timeout_s: float = 0.25) -> None:
+    """One diagnostic line on stderr, skipped if stderr does not take it within
+    ``timeout_s`` (its reader may be gone with the GUI's stdout reader), and
+    skipped when its writability cannot be known: on Windows `select` on a pipe
+    raises, and an unbounded write there could block the exit."""
+    try:
+        fd = sys.stderr.fileno()
+    except (AttributeError, OSError, ValueError):
+        fd = None  # not a real file (a test's stand-in): writes cannot block
+    if fd is not None:
+        try:
+            _r, w, _x = select.select([], [fd], [], timeout_s)
+        except (OSError, ValueError):
+            return
+        if not w:
+            return
+    print(line, file=sys.stderr)
+
+
+def _announce_wedged_exit(rc: int) -> None:
+    why = "a multi-GPU worker is still stuck inside a dropped device's call"
+    _println_bounded(f"info string quit: {why}; exiting with status {rc} without waiting for it")
+    _stderr_note(f"deepfin: {why} at shutdown; exiting with status {rc} without waiting for it")
+
+
+def _announce_fault_exit(fault: str, rc: int) -> None:
+    _println_bounded(f"info string quit: a device failed this session ({fault}); "
+                     f"exiting with status {rc} without closing the evaluators")
+    _stderr_note(f"deepfin: a device failed this session ({fault}); "
+                 f"exiting with status {rc} without closing the evaluators")
+
+
+def _hard_exit(rc: int) -> None:
+    """Flush both streams, then leave without interpreter finalization.
+
+    Not stdout once a quit-path print found it stuck: the flush would block on
+    the same undrained pipe (or on the buffer lock its blocked writer holds)."""
+    streams = (sys.stderr,) if stdout_stuck() else (sys.stdout, sys.stderr)
+    for stream in streams:
+        with contextlib.suppress(Exception):
+            stream.flush()
+    os._exit(rc)
+
+
+def _configure_logging(level_name: str) -> None:
+    """Logs go to stderr: stdout is reserved for the UCI protocol."""
+    logging.basicConfig(
+        level=getattr(logging, level_name.upper(), logging.WARNING),
+        stream=sys.stderr,
+        format="%(asctime)s %(name)s %(levelname)s %(message)s",
+    )
+
+
+def _drain_builder(builder: threading.Thread, rc: int) -> None:
+    """Join the startup builder, bounded; hard-exit if it is still in torch.
+
+    ``quit`` during compile/warmup used to return from ``main`` with the daemon
+    builder still inside torch. Interpreter finalization then tore down state
+    under a live C++ thread and the process sometimes died with "terminate
+    called without an active exception" (SIGABRT, exit 134) -- a crash report
+    for a clean quit. The builder was already signalled; give it a bounded
+    chance to close what it built, and if it is still running, flush stdout and
+    exit with ``rc`` without finalizing anything it holds.
+    """
+    # An already-ended builder returns at once from the join; the OS-thread wait
+    # (utils/thread_join) still runs: it ran torch work and teardown follows.
+    join_thread(builder, _BUILDER_JOIN_TIMEOUT_S)
+    if builder.is_alive():
+        print(
+            "deepfin: startup build still running at shutdown; exiting without it",
+            file=sys.stderr,
+        )
+        _hard_exit(rc)
 
 
 if __name__ == "__main__":
