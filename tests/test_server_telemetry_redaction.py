@@ -257,9 +257,13 @@ def test_an_unknown_name_on_a_public_route_is_charged_to_the_throttle(tmp_path) 
         server_root, worker_self_register=True, worker_self_register_max_accounts=100,
     )
 
-    # Sweep invented names against the credential-free telemetry route.
+    # Sweep invented names against the credential-free telemetry route. Each
+    # name is distinct, so it is the per-ADDRESS ceiling (over all usernames)
+    # that has to engage, not the per-account budget.
+    from chess_anti_engine.server.access import DEFAULT_FAILED_AUTH_IP_MAX_PER_WINDOW
+
     statuses = set()
-    for i in range(40):
+    for i in range(DEFAULT_FAILED_AUTH_IP_MAX_PER_WINDOW + 5):
         r = client.get("/v1/worker_throughput", auth=(f"invented_{i}", "a-long-password"))
         statuses.add(r.status_code)
 
@@ -273,6 +277,6 @@ def test_an_unknown_name_on_a_public_route_is_charged_to_the_throttle(tmp_path) 
     # same IP is now refused, which it would not be if misses were free.
     probe = client.post("/v1/report_bad_shard", json={"shard": "x"}, auth=("u", "wrong"))
     assert probe.status_code == 429, (
-        "40 unknown-name probes did not charge the per-IP failed-sign-in throttle, "
+        "the unknown-name probes did not charge the per-IP failed-sign-in throttle, "
         "so username enumeration on this route is unthrottled"
     )
