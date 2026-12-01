@@ -17,12 +17,14 @@ from __future__ import annotations
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
 import chess
 import pytest
 
+from chess_anti_engine.mcts.gumbel_c import _realized_candidate_width
 from chess_anti_engine.uci.engine import Engine, _ponder_line_for_gui
 from chess_anti_engine.uci.search import (
     _BOOTSTRAP_NPS_PER_MS,
@@ -52,6 +54,15 @@ def test_the_latency_cap_fits_chunks_to_the_cap() -> None:
     # Never below the minimal chunk, never above the chunk asked for.
     assert w._latency_capped_chunk(2048, 0.0, 0, 0) == _MIN_TIME_CAPPED_CHUNK
     assert w._latency_capped_chunk(64, 10_000.0, 0, 0) == 64
+    # With a Gumbel config the floor is the full-width chunk: the smallest
+    # chunk whose sequential halving still ranks all topk root candidates
+    # (a 16-sim chunk ranks 8 -- the same 8 top-prior moves every chunk).
+    w._cfg = SimpleNamespace(topk=32)
+    assert w._latency_capped_chunk(2048, 0.0, 0, 0) == 63
+    assert w._latency_capped_chunk(48, 0.0, 0, 0) == 48
+    assert _realized_candidate_width(63, 32, 40) == 32 > _realized_candidate_width(62, 32, 40)
+    w._cfg = SimpleNamespace(topk=4)
+    assert w._latency_capped_chunk(2048, 0.0, 0, 0) == _MIN_TIME_CAPPED_CHUNK
     # Root-parallel Gumbel keeps its schedule-sized chunk.
     w._rpg_pool = object()
     assert w._latency_capped_chunk(8192, 0.0, 0, 0) == 8192
@@ -77,7 +88,8 @@ def test_a_capped_open_ended_search_runs_small_chunks(monkeypatch: pytest.Monkey
         # Calibrate the model, then a ponder-like search: no deadline, no node bound.
         worker.calibrate_chunk_model()
         cap_ms = 5.0
-        limit = max(_MIN_TIME_CAPPED_CHUNK, worker._sims_for_ms(cap_ms / worker._chunk_overrun_hi()) or 0)
+        limit = max(worker._full_width_chunk_sims(),
+                    worker._sims_for_ms(cap_ms / worker._chunk_overrun_hi()) or 0)
         asked.clear()
         worker.run(chess.Board(), stop_event=stop, deadline=Deadline(None), max_nodes=None,
                    on_chunk=on_chunk, chunk_ms_cap=cap_ms)
