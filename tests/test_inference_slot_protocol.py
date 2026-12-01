@@ -818,3 +818,54 @@ def test_a_header_change_during_the_response_copy_is_rejected_not_accepted(
     assert a.stale_responses_rejected == 1, (
         "the client accepted a response whose header changed during the copy"
     )
+
+
+def test_a_close_racing_the_requests_lock_release_is_never_lost(
+    running_broker: _RunningBroker,
+) -> None:
+    """close() landing between a request's pending-close check and its lock
+    release must still release ownership (PR #1585 review). The request lock is
+    wrapped so close() is fired from another thread at exactly that point."""
+    rb = running_broker
+    a = _client(rb.slot_name, 5.0)
+    a.evaluate_encoded(_row(1.0))
+    closer: list[threading.Thread] = []
+    inner = a._lock
+
+    class _LockSpy:
+        def acquire(self, *args: object, **kwargs: object) -> bool:
+            return inner.acquire(*args, **kwargs)  # pyright: ignore[reportArgumentType]
+
+        def release(self) -> None:
+            if not closer:  # once: close() itself releases this lock too
+                t = threading.Thread(target=a.close)
+                t.start()
+                closer.append(t)
+                t.join(timeout=0.2)  # let close() run inside the window if it can
+            inner.release()
+
+    a._lock = cast("threading.Lock", cast("object", _LockSpy()))
+    assert float(a.evaluate_encoded(_row(7.0))[1][0, 0]) == pytest.approx(7.0)
+    closer[0].join(timeout=5.0)
+    assert a._owner_fd == -1, "close() raced the request's lock release and was lost"
+    successor = _client(rb.slot_name, 0.3)
+    assert float(successor.evaluate_encoded(_row(8.0))[1][0, 0]) == pytest.approx(8.0)
+    successor.close()
+
+
+def test_inference_imports_where_fcntl_does_not_exist() -> None:
+    """Slot ownership is POSIX-only, but DirectGPUEvaluator / the UCI engine import
+    this module on every OS; ``fcntl`` must stay a lazy, slot-path-only import."""
+    import subprocess
+    import sys
+
+    code = (
+        "import sys; sys.modules['fcntl'] = None; "
+        "import chess_anti_engine.inference as m; print(m.DirectGPUEvaluator.__name__)"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=120, check=False,
+        cwd=str(Path(__file__).resolve().parents[1]),
+    )
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert "DirectGPUEvaluator" in out.stdout

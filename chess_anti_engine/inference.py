@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import fcntl
 import importlib
 import json
 import logging
@@ -4149,7 +4148,7 @@ class SlotInferenceClient:
         # drop ownership under that request: a successor client could then
         # write the slot while this one is still mid-submit, which is the very
         # collision ownership exists to rule out. The in-flight request
-        # releases it instead when it ends (see _release_if_close_pending).
+        # releases it instead when it ends (see _end_request).
         self._close_pending = False
         self._close_state = threading.Lock()
 
@@ -4165,6 +4164,8 @@ class SlotInferenceClient:
         fd = self._owner_fd
         self._owner_fd = -1
         if fd >= 0:
+            import fcntl  # POSIX-only; lazy so non-broker paths import on any OS
+
             # Explicit unlock: SharedMemory.close() can fail part-way while
             # numpy views still export its buffer, which would otherwise keep
             # the descriptor -- and the ownership -- alive until GC.
@@ -4181,6 +4182,8 @@ class SlotInferenceClient:
         path, so a broker that unlinks + recreates the name in between cannot
         hand the lock and the mapping two different inodes.
         """
+        import fcntl  # POSIX-only; lazy so non-broker paths import on any OS
+
         fd = int(getattr(shm, "_fd", -1))
         if fd < 0:
             raise RuntimeError(
@@ -4194,13 +4197,23 @@ class SlotInferenceClient:
         self._owner_fd = fd
         return True
 
-    def _release_if_close_pending(self) -> None:
-        """Called by a request, holding ``self._lock``, as it ends."""
+    def _end_request(self) -> None:
+        """Release ``self._lock`` at the end of a request, honouring a deferred close.
+
+        The pending-close check and the lock release happen under
+        ``_close_state``, and ``close()`` makes its lock attempt under the same
+        mutex: either close() sees the request lock held and this check sees its
+        flag, or close() finds the lock free and disconnects itself. Releasing
+        the lock outside it left a window where neither did, and an idle client
+        kept the slot until GC (PR #1585 review).
+        """
         with self._close_state:
-            pending = self._close_pending
-            self._close_pending = False
-        if pending:
-            self._disconnect()
+            try:
+                if self._close_pending:
+                    self._close_pending = False
+                    self._disconnect()
+            finally:
+                self._lock.release()
 
     def _alloc_request_id(self) -> int:
         rid = self._next_request_id & _REQUEST_ID_MASK
@@ -4366,13 +4379,13 @@ class SlotInferenceClient:
                 "use worker-local direct inference (see "
                 "check_dynamic_relations_transport)"
             )
-        with self._lock:
-            try:
-                if live_rows is None:  # the call shape it always had
-                    return self._evaluate_encoded_locked(x)
-                return self._evaluate_encoded_locked(x, live_rows)
-            finally:
-                self._release_if_close_pending()
+        self._lock.acquire()
+        try:
+            if live_rows is None:  # the call shape it always had
+                return self._evaluate_encoded_locked(x)
+            return self._evaluate_encoded_locked(x, live_rows)
+        finally:
+            self._end_request()
 
     def _evaluate_encoded_locked(  # skylos: ignore — called from evaluate_encoded above
         self, x: np.ndarray, live_rows: int | None = None,
@@ -4417,11 +4430,11 @@ class SlotInferenceClient:
     def evaluate_legal_bf16(
         self, x: np.ndarray, legal_flat: np.ndarray, legal_counts: np.ndarray,
     ) -> tuple[np.ndarray, np.ndarray]:
-        with self._lock:
-            try:
-                return self._evaluate_legal_bf16_locked(x, legal_flat, legal_counts)
-            finally:
-                self._release_if_close_pending()
+        self._lock.acquire()
+        try:
+            return self._evaluate_legal_bf16_locked(x, legal_flat, legal_counts)
+        finally:
+            self._end_request()
 
     def _evaluate_legal_bf16_locked(
         self, x: np.ndarray, legal_flat: np.ndarray, legal_counts: np.ndarray,
@@ -4568,12 +4581,14 @@ class SlotInferenceClient:
         otherwise the request releases it as it ends.
         """
         with self._close_state:
-            self._close_pending = True
-        if self._lock.acquire(blocking=False):
-            try:
-                self._release_if_close_pending()
-            finally:
-                self._lock.release()
+            if self._lock.acquire(blocking=False):
+                try:
+                    self._close_pending = False
+                    self._disconnect()
+                finally:
+                    self._lock.release()
+            else:
+                self._close_pending = True
 
 
 class MultiSlotInferenceClient:
