@@ -410,6 +410,7 @@ and .4555 vs SL base; U2 49.75% vs F1 and 45.375% vs SL base; SL base vs eight-t
 
 ## Registered but not yet read / queued
 
+- **Fit probe** ([record](2026-12-01-rl-fit-probe.md)): registered 12-01, not launched; bank `~/chess-artifacts/operations/rl-fit-probe/SHA256SUMS` [`929c9192`]; runs only after the fast-volume proof and the sibling test are done or parked. Diagnostic (curves only, no net kept).
 - **Pre-cooldown start** ([record](2026-11-27-rl-precooldown-start.md)): Stage 0 and Stage 1 (P half) **read 11-28**; moved to "Already answered". Not launched: the E2 half (A, B; `own` unread) and the Stage 2 chain from P.
 - **LR re-raise on the banked union** ([record](2026-11-29-rl-lr-reraise-banked-union.md)): **read 11-30**; moved to "Already answered".
 - **Fast-game volume proof** ([record](2026-11-29-rl-fast-volume-proof.md)): registered 11-29, **start point fixed 12-01 by Amendment 1: the SL base with L3 (`arm=L3 pr=1573`)**, launcher and pins unchanged; not launched. Stage 0 bench (fast 16 vs 8, p = 0.08, 2,000 games each), then G1 from the SL base and G2 from baked G1, ~230k fast/full games each; G1 vs SL, G2 vs G1, G2 vs SL at 64 sims, 12,800 games each; stop after G1 if its UB < +8.5. Bank `~/chess-artifacts/operations/rl-fast-volume/`.
