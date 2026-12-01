@@ -1,0 +1,158 @@
+"""scripts/stack_equivalence.py: the cross-stack readouts of docs/operations.md (CPU only)."""
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+
+from scripts import rl_audit_score as ras
+from scripts import simple_rl_loop
+from scripts import stack_equivalence as se
+from tests.test_simple_rl_resume import _setup
+from tests.test_simple_rl_snapshots_arms import _argv, _stage
+
+N_MOVES = 1858
+
+
+@pytest.fixture
+def collect(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A real tiny sealed CPU collect (the same one tests/test_simple_rl_collect_gates.py reads)."""
+    openings, model_config = _setup(tmp_path, monkeypatch)
+    src = tmp_path / "src"
+    assert simple_rl_loop.main(_stage(_argv(src, openings, model_config), "collect")) == 0
+    return src / "gen_0001" / "collect"
+
+
+def _rows(tmp_path: Path, n: int = 12) -> Path:
+    rng = np.random.default_rng(0)
+    legal = np.zeros((n, N_MOVES), dtype=bool)
+    legal[:, :6] = True
+    path = tmp_path / "rows.npz"
+    np.savez(path, x=rng.standard_normal((n, 4)).astype(np.float32), legal=legal,
+             game_id=np.arange(n) // 3)
+    np.savez(tmp_path / "mask.npz", leak=np.arange(n) == 0)  # row 0 is "leaked"
+    return path
+
+
+def _priors(path: Path, rows: Path, pol: np.ndarray, wdl: np.ndarray) -> Path:
+    sha = ras.load_rows(rows)["_record"]["rows_sha256"]
+    np.savez(path, rows_sha256=np.array(sha), pol_base=pol, wdl_base=wdl, sha_base=np.array("x"))
+    return path
+
+
+def _forward(tmp_path: Path, rows: Path, a: Path, b: Path, *mask: str) -> dict[str, Any]:
+    out = tmp_path / f"pair_{len(mask)}.json"
+    assert se.main(["forward", str(a), str(b), "--rows", str(rows), *mask, "--out", str(out)]) == 0
+    return json.loads(out.read_text())
+
+
+def test_forward_identical_inputs_agree_exactly_and_a_flip_is_counted_on_kept_rows(tmp_path: Path) -> None:
+    rows = _rows(tmp_path)
+    rng = np.random.default_rng(1)
+    pol = rng.standard_normal((12, N_MOVES)).astype(np.float32)
+    wdl = rng.standard_normal((12, 3)).astype(np.float32)
+    a = _priors(tmp_path / "a.npz", rows, pol, wdl)
+    same = _forward(tmp_path, rows, a, _priors(tmp_path / "b.npz", rows, pol.copy(), wdl.copy()))
+    assert same["bitwise_equal"]
+    assert same["rows"] == 12
+    assert all(v == 0.0 for v in same["disagreement"].values())
+
+    pol[0, :6] = np.arange(6)[::-1]  # row 0: the reference's legal argmax is move 0 ...
+    flipped = pol.copy()
+    flipped[0, :6] = np.arange(6)  # ... and the other forward's is move 5
+    a = _priors(tmp_path / "a.npz", rows, pol, wdl)
+    b = _priors(tmp_path / "b.npz", rows, flipped, wdl)
+    both = _forward(tmp_path, rows, a, b)
+    assert both["disagreement"]["argmax_disagreement"] == pytest.approx(1 / 12)
+    assert both["disagreement"]["wdl_max_abs"] == 0.0
+    kept = _forward(tmp_path, rows, a, b, "--mask", f"{tmp_path / 'mask.npz'}:leak", "--mask-invert")
+    assert kept["rows"] == 11
+    assert kept["disagreement"]["argmax_disagreement"] == 0.0
+
+
+def test_forward_refuses_priors_of_other_rows(tmp_path: Path) -> None:
+    rows = _rows(tmp_path)
+    pol, wdl = np.zeros((12, N_MOVES), np.float32), np.zeros((12, 3), np.float32)
+    a = _priors(tmp_path / "a.npz", rows, pol, wdl)
+    np.savez(tmp_path / "b.npz", rows_sha256=np.array("other"), pol_base=pol, wdl_base=wdl)
+    with pytest.raises(SystemExit, match="re-run forward"):
+        se.main(["forward", str(a), str(tmp_path / "b.npz"), "--rows", str(rows)])
+
+
+def test_search_on_the_same_collect_agrees_exactly_and_sees_changed_visits(collect: Path, tmp_path: Path) -> None:
+    from chess_anti_engine.replay.shard import (
+        ShardMeta,
+        load_shard_arrays,
+        save_local_shard_arrays,
+    )
+
+    out = tmp_path / "same.json"
+    assert se.main(["search", str(collect), str(collect), "--out", str(out)]) == 0
+    same = json.loads(out.read_text())
+    assert same["rows"] > 0
+    assert same["visits_bitwise_equal"]
+    assert all(v == 0.0 for v in same["disagreement"].values())
+
+    copy = tmp_path / "copy" / "gen_0001" / "collect"
+    shutil.copytree(collect, copy)
+    for shard in sorted((copy / "shards").glob("shard_*.zarr")):
+        arrays, meta = load_shard_arrays(shard, lazy=False, validate=True)
+        visits = np.asarray(arrays["root_child_visits"]).copy()
+        top = visits.argmax(1)
+        visits[np.arange(len(visits)), top] = -1  # every root's most-visited child loses its lead
+        arrays["root_child_visits"] = visits
+        fields = {k: v for k, v in meta.items() if k in ShardMeta.__dataclass_fields__}
+        shutil.rmtree(shard)
+        save_local_shard_arrays(shard, arrs=arrays, meta=ShardMeta(**fields))
+    out2 = tmp_path / "changed.json"
+    assert se.main(["search", str(collect), str(copy), "--out", str(out2)]) == 0
+    changed = json.loads(out2.read_text())
+    assert changed["rows"] == same["rows"]
+    assert changed["disagreement"]["top_visit_disagreement"] > 0.0
+    assert changed["disagreement"]["log_prior_max_abs"] == 0.0  # the net outputs did not move
+
+
+def _pair(kind: str, **d: float) -> dict[str, Any]:
+    return {"kind": kind, "rows_sha256": "r", "disagreement": d}
+
+
+def test_judge_scales_the_repeat_and_flags_an_unscalable_zero(tmp_path: Path) -> None:
+    rep = _pair("forward", argmax_disagreement=0.001, wdl_max_abs=0.002)
+    assert se.judge(rep, _pair("forward", argmax_disagreement=0.003, wdl_max_abs=0.006), 3.0)["verdict"] == "PASS"
+    assert se.judge(rep, _pair("forward", argmax_disagreement=0.0031, wdl_max_abs=0.0), 3.0)["verdict"] == "FAIL"
+    zero = _pair("forward", argmax_disagreement=0.0, wdl_max_abs=0.002)
+    assert se.judge(zero, _pair("forward", argmax_disagreement=0.0, wdl_max_abs=0.001), 3.0)["verdict"] == "PASS"
+    assert se.judge(zero, _pair("forward", argmax_disagreement=1e-4, wdl_max_abs=0.001), 3.0)["verdict"] \
+        == "DEGENERATE_REPEAT"
+    other = dict(rep, rows_sha256="q")
+    with pytest.raises(SystemExit, match="different rows"):
+        se.judge(other, rep, 3.0)
+    for name, obj in (("r.json", rep), ("c.json", _pair("forward", argmax_disagreement=1.0, wdl_max_abs=0.0))):
+        (tmp_path / name).write_text(json.dumps(obj))
+    assert se.main(["judge", "--repeat", str(tmp_path / "r.json"), "--candidate", str(tmp_path / "c.json")]) == 1
+
+
+def test_rl_audit_forward_batch_takes_effect_and_is_never_reused_across_sizes(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    rows = _rows(tmp_path)
+    ckpt = tmp_path / "net.pt"
+    ckpt.write_bytes(b"weights")
+    seen: list[int] = []
+
+    def fake_forward(_ck: Path, x: np.ndarray, *, batch: int = 64, **_kw: Any) -> tuple[Any, Any]:
+        seen.append(batch)
+        return np.zeros((len(x), N_MOVES), np.float32), np.zeros((len(x), 3), np.float32)
+
+    monkeypatch.setattr(ras, "forward_logits", fake_forward)
+    out = tmp_path / "pri.npz"
+    argv = ["forward", "--rows", str(rows), "--model", f"base={ckpt}", "--out", str(out)]
+    assert ras.main([*argv, "--batch", "48"]) == 0
+    assert ras.main([*argv, "--batch", "48"]) == 0  # same readout: reused
+    assert ras.main(argv) == 0  # default 64: another readout, recomputed
+    assert seen == [48, 64]
+    with np.load(out) as z:
+        assert int(z["batch_base"]) == 64
