@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 import json
@@ -21,7 +22,7 @@ from native.bend_engine.session_probe import run_probe as sessions
 from native.bend_engine.session_probe.search_draws import automatic_draw, draw_reply, reconstruct_leaf
 from native.bend_engine.session_probe.claims import Claim, claim_option
 from .adapter import HistoryEncoder, board_position, decode_key
-from .backend import BATCHES, NativeEvaluator, build_worker
+from .backend import BATCHES, CHECKPOINT_FORMAT, NativeEvaluator, build_worker
 from .batching import Batch, Batcher, Completion, Key
 from .package import export_smoke
 from .run_probe import check_encoding, worker_failures
@@ -152,6 +153,62 @@ def roots() -> list[chess.Board]:
             chess.Board('4k3/8/8/8/8/8/p7/4K3 b - - 0 1'), history]
 
 
+class PackageReference:
+    """Python AOTI execution of the SAME package the native worker loaded (#808).
+
+    An external migration/test oracle, not a controller: it answers "did the
+    native process run this package faithfully on these exact rows", including
+    the zero-padded rows nobody receives a reply for. It cannot say the model or
+    encoder is right -- the independent eager singleton check does that.
+    """
+    def __init__(self, package: Path, *, device: str, device_index: int):
+        self.device = torch.device('cpu') if device == 'cpu' else torch.device('cuda', device_index)
+        self.dtype = torch.float32 if device == 'cpu' else torch.bfloat16
+        self.runner = torch._inductor.aoti_load_package(
+            str(package), device_index=device_index if device == 'cuda' else -1)
+
+    def __call__(self, x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        with torch.no_grad():
+            policy, wdl = self.runner(torch.from_numpy(x.copy()).to(device=self.device, dtype=self.dtype))
+        return policy.detach().float().cpu().numpy(), wdl.detach().float().cpu().numpy()
+
+
+def assert_package_parity(reference: Callable[[np.ndarray], tuple[np.ndarray, np.ndarray]],
+                          x: np.ndarray, policy: np.ndarray, wdl: np.ndarray) -> int:
+    """Native and Python execution of one package on the identical FULL padded batch.
+
+    Bit-exact, every row including padding: same package, shape, device and
+    thread count on both sides, so any difference is an IO, lane, stale-weight
+    or serialization defect, never a tolerance question.
+    """
+    expected_policy, expected_wdl = reference(x)
+    for name, actual, expected in (('policy', policy, expected_policy), ('wdl', wdl, expected_wdl)):
+        if actual.shape != expected.shape or actual.shape[0] != x.shape[0]:
+            raise AssertionError(f'native/Python package {name} shape mismatch: '
+                                 f'{actual.shape} vs {expected.shape} for input {x.shape}')
+        np.testing.assert_array_equal(
+            actual, expected,
+            err_msg=f'native vs Python package {name} differs (full batch including padded rows)')
+    # The number of rows ACTUALLY compared, read from the compared arrays.
+    return int(policy.shape[0])
+
+
+def flight_package_parity(reference: Callable[[np.ndarray], tuple[np.ndarray, np.ndarray]],
+                          x: np.ndarray, policy: np.ndarray, wdl: np.ndarray, *,
+                          real_rows: int, batch: int) -> int:
+    """Compare one dispatched flight and return the PADDED rows actually compared.
+
+    The padded count is derived from what the comparison saw, never from
+    ``batch - real_rows`` arithmetic, and a comparison that did not cover the
+    whole fixed batch is refused -- so slicing to the real rows cannot pass
+    while the report still claims padding was checked.
+    """
+    compared = assert_package_parity(reference, x, policy, wdl)
+    if compared != batch:
+        raise AssertionError(f'package parity compared {compared} rows, not the full batch of {batch}')
+    return compared - real_rows
+
+
 def group_limits(batch: int, max_rows: int | None) -> tuple[int, int]:
     """Match the package bucket without losing the bounded queue contract."""
     if type(batch) is not int or batch not in BATCHES:
@@ -164,8 +221,13 @@ def group_limits(batch: int, max_rows: int | None) -> tuple[int, int]:
 
 def group(binary: Path, oracle: sessions.Oracle, evaluator: NativeEvaluator,
           eager: torch.nn.Module, *, max_rows: int | None = None, faults: bool = False,
-          atol: float = 2e-6, rtol: float = 2e-5
+          atol: float = 2e-6, rtol: float = 2e-5,
+          package_reference: Callable[[np.ndarray], tuple[np.ndarray, np.ndarray]] | None = None,
           ) -> tuple[dict[str, object], list[Observation]]:
+    # A checkpoint package is the path #808 requires the native-vs-Python
+    # comparison on; refuse to qualify one without it rather than skip it.
+    if evaluator.manifest.get('format') == CHECKPOINT_FORMAT and package_reference is None:
+        raise ValueError('checkpoint qualification requires the native-vs-Python package reference')
     max_rows, capacity = group_limits(evaluator.batch, max_rows)
     broker = Batcher(evaluator.batch, evaluator.encoding.channels, capacity=capacity, max_wait=0.002)
     actors: list[Actor] = []
@@ -175,6 +237,7 @@ def group(binary: Path, oracle: sessions.Oracle, evaluator: NativeEvaluator,
     histogram: dict[int, int] = {}
     cancellations: set[int] = set()
     max_error, rows, peak_reserved, peak_queued = 0.0, 0, 0, 0
+    parity_batches = parity_padded_rows = 0
     calls_before = evaluator.sequence - 1
     deadline = time.monotonic() + 120
     try:
@@ -215,6 +278,11 @@ def group(binary: Path, oracle: sessions.Oracle, evaluator: NativeEvaluator,
                         for reply in broker.fail(flight):
                             actors[reply.key.session].deliver(reply)
                         raise
+                    if package_reference is not None:
+                        parity_padded_rows += flight_package_parity(
+                            package_reference, flight.x, policy, wdl,
+                            real_rows=len(flight.jobs), batch=evaluator.batch)
+                        parity_batches += 1
                     # Check every real row against independent eager SINGLETON inference,
                     # including cancelled rows. This catches wrong lanes/padding effects.
                     for i, job in enumerate(flight.jobs):
@@ -256,6 +324,8 @@ def group(binary: Path, oracle: sessions.Oracle, evaluator: NativeEvaluator,
             'peak_reserved_rows': peak_reserved, 'peak_queued_rows': peak_queued,
             'cancelled_sessions': sorted(cancellations),
             'max_logit_absolute_error': max_error,
+            'package_parity_batches': parity_batches,
+            'package_parity_padded_rows': parity_padded_rows,
             'epochs': [o.summary for a in actors for o in a.results],
         }
         return report, completed

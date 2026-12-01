@@ -6,12 +6,15 @@ import hashlib
 import json
 from pathlib import Path
 
+import numpy as np
 import pytest
 import torch
 
 from chess_anti_engine.model import ARCH_SCHEMA_VERSION, ModelConfig
 from native.bend_engine.neural_probe import checkpoint as cp
-from native.bend_engine.neural_probe.backend import CHECKPOINT_FORMAT, execution_spec
+from native.bend_engine.neural_probe.backend import (
+    CHECKPOINT_FORMAT, execution_spec, runtime_fingerprint, validate_target_runtime,
+)
 from native.bend_engine.neural_probe.checkpoint_probe import tolerances
 
 
@@ -179,6 +182,7 @@ def test_checkpoint_package_rejects_conflicting_metadata_before_execution(
             'torch_version': str(torch.__version__),
             'sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
             'channels': 175, 'batch': 1, 'policy_width': 1858, 'row_independent': True,
+            **runtime_fingerprint('cpu', 0),
             **asdict(cp.Encoding(cfg.input_history_encoding, cfg.input_extra_features, cfg.history_rep_fix))}
     sidecar = path.with_suffix('.json')
     sidecar.write_text(json.dumps(data))
@@ -253,3 +257,217 @@ def test_atomic_checkpoint_replacement_cannot_mix_identity_and_weights(monkeypat
     assert loaded.identity['checkpoint_sha256'] == digest
     assert torch.equal(loaded.model.state_dict()['weight'], torch.ones(2, 2))
     assert hashlib.sha256(path.read_bytes()).hexdigest() != digest
+
+
+# ---------------------------------------------------------------------------
+# #808 (from #780): target-runtime fingerprints and native-vs-Python package
+# parity on full padded batches. Both are checked BEFORE / DURING native use,
+# never inferred from a package hash.
+# ---------------------------------------------------------------------------
+
+
+class _FakeNet(torch.nn.Module):
+    def forward(self, x):
+        b = x.shape[0]
+        return {'policy': x.new_zeros(b, 1858), 'wdl': x.new_zeros(b, 3)}
+
+
+def _export_fixture(monkeypatch, tmp_path: Path) -> Path:
+    """Drive the REAL export_checkpoint with compilation stubbed out, so the
+    sidecar it writes is the one under test (no hand-built manifest)."""
+    import native.bend_engine.aoti_probe.build_test_package as build_pkg
+    import torch._inductor
+    monkeypatch.setattr(build_pkg, '_resolve_package_cxx', lambda: 'c++')
+    monkeypatch.setattr(torch.export, 'export', lambda module, args: None)
+    monkeypatch.setattr(torch._inductor, 'aoti_compile_and_package',
+                        lambda graph, package_path: Path(package_path).write_bytes(b'stub package'))
+    arch = payload()['arch']
+    cfg = cp.model_config_from_arch(arch)
+    encoding = cp.Encoding(cfg.input_history_encoding, cfg.input_extra_features, cfg.history_rep_fix)
+    identity: dict[str, object] = {'checkpoint_sha256': 'a' * 64, 'checkpoint_name': 'trainer.pt', 'weights_key': 'model',
+                'weights': 'fixture', 'arch': arch, 'resolved_model_config': asdict(cfg),
+                'parameter_count': 0}
+    package = tmp_path / 'checkpoint.pt2'
+    cp.export_checkpoint(cp.LoadedCheckpoint(_FakeNet(), encoding, identity), package, batch=4)
+    return package
+
+
+def test_export_records_the_runtime_fingerprint_and_round_trips(monkeypatch, tmp_path: Path) -> None:
+    from native.bend_engine.neural_probe.backend import package_manifest
+    package = _export_fixture(monkeypatch, tmp_path)
+    sidecar = json.loads(package.with_suffix('.json').read_text())
+    assert {k: sidecar[k] for k in ('torch_cuda', 'cxx11_abi', 'cuda_capability')} == runtime_fingerprint('cpu', 0)
+    assert sidecar['cuda_capability'] is None
+    package_manifest(package)  # the exporter's own output is accepted
+    sidecar['cxx11_abi'] = not sidecar['cxx11_abi']
+    package.with_suffix('.json').write_text(json.dumps(sidecar))
+    with pytest.raises(ValueError, match='C\\+\\+ ABI mismatch'):
+        package_manifest(package)
+
+
+@pytest.mark.parametrize('key', ['torch_cuda', 'cxx11_abi', 'cuda_capability'])
+def test_v3_package_without_a_runtime_fingerprint_is_refused(key: str) -> None:
+    data = {**spec(), **runtime_fingerprint('cpu', 0)}
+    del data[key]
+    with pytest.raises(ValueError, match='lacks target-runtime fingerprint'):
+        validate_target_runtime(data)
+
+
+@pytest.mark.parametrize(('key', 'value', 'match'), [
+    ('cxx11_abi', 'flip', 'C\\+\\+ ABI mismatch'),
+    ('cxx11_abi', 1, 'C\\+\\+ ABI mismatch'),
+    ('cuda_capability', [8, 9], 'must not declare a CUDA capability'),
+])
+def test_cpu_package_runtime_mismatch_is_refused(key: str, value: object, match: str) -> None:
+    data = {**spec(), **runtime_fingerprint('cpu', 0)}
+    data[key] = (not data[key]) if value == 'flip' else value
+    with pytest.raises(ValueError, match=match):
+        validate_target_runtime(data)
+
+
+def test_cpu_package_does_not_require_a_matching_cuda_build() -> None:
+    """CPU packages link no CUDA code; the exact torch_version already pins
+    the local build tag. Only the C++ ABI is a CPU compatibility fact."""
+    data = {**spec(), **runtime_fingerprint('cpu', 0), 'torch_cuda': 'some-other-build'}
+    validate_target_runtime(data)
+
+
+def _fake_gpu(monkeypatch, capability=(12, 0), cuda='12.8') -> dict[str, object]:
+    monkeypatch.setattr(torch.cuda, 'is_available', lambda: True)
+    monkeypatch.setattr(torch.cuda, 'device_count', lambda: 1)
+    monkeypatch.setattr(torch.cuda, 'get_device_capability', lambda index=None: capability)
+    monkeypatch.setattr(torch.version, 'cuda', cuda)
+    data = spec()
+    data.update(device='cuda', dtype='bfloat16', device_index=0)
+    return data
+
+
+@pytest.mark.parametrize(('key', 'value', 'match'), [
+    (None, None, None),
+    ('torch_cuda', '12.4', 'CUDA toolkit mismatch'),
+    ('cuda_capability', [8, 9], 'capability mismatch'),
+    ('cuda_capability', None, 'capability mismatch'),
+])
+def test_cuda_package_requires_its_toolkit_and_gpu_capability(
+    monkeypatch, key: str | None, value: object, match: str | None,
+) -> None:
+    data = _fake_gpu(monkeypatch)
+    data.update(runtime_fingerprint('cuda', 0))
+    assert data['cuda_capability'] == [12, 0]
+    assert data['torch_cuda'] == '12.8'
+    if key is None:
+        validate_target_runtime(data)
+        return
+    data[key] = value
+    with pytest.raises(ValueError, match=match):
+        validate_target_runtime(data)
+
+
+def test_cuda_package_on_a_host_without_that_gpu_is_refused_not_run(monkeypatch) -> None:
+    data = _fake_gpu(monkeypatch)
+    data.update(runtime_fingerprint('cuda', 0))
+    monkeypatch.setattr(torch.cuda, 'is_available', lambda: False)
+    with pytest.raises(ValueError, match=r'target mismatch.*no CPU fallback'):
+        validate_target_runtime(data)
+
+
+def test_legacy_batched_cpu_packages_keep_their_behaviour(tmp_path: Path) -> None:
+    """v1/v2 CPU manifests never carried runtime fields and are not refused."""
+    from native.bend_engine.neural_probe.backend import BATCH_FORMAT, package_manifest
+    path = tmp_path / 'legacy.pt2'
+    path.write_bytes(b'legacy')
+    path.with_suffix('.json').write_text(json.dumps({
+        'format': BATCH_FORMAT, 'batch': 4, 'row_independent': True, 'policy_width': 1858,
+        'torch_version': str(torch.__version__), 'sha256': hashlib.sha256(b'legacy').hexdigest(),
+        'input_history_encoding': 'lc0_root', 'input_extra_features': 'v2_threats',
+        'history_rep_fix': False, 'channels': 175}))
+    assert package_manifest(path)[0]['format'] == BATCH_FORMAT
+
+
+def _padded_batch() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    rng = np.random.default_rng(808)
+    x = np.zeros((4, 175, 8, 8), dtype=np.float32)
+    x[:2] = rng.standard_normal((2, 175, 8, 8))  # two real rows, two zero-padded
+    policy = rng.standard_normal((4, 1858)).astype(np.float32)
+    wdl = rng.standard_normal((4, 3)).astype(np.float32)
+    return x, policy, wdl
+
+
+def test_package_parity_accepts_identical_full_batches() -> None:
+    from native.bend_engine.neural_probe.batch_probe import assert_package_parity
+    x, policy, wdl = _padded_batch()
+    seen = []
+    def reference(arg):
+        seen.append(arg)
+        return policy.copy(), wdl.copy()
+    assert_package_parity(reference, x, policy, wdl)
+    assert seen[0] is x, 'the reference must see the FULL padded batch'
+    assert seen[0].shape[0] == 4
+
+
+@pytest.mark.parametrize('where', ['padded-policy', 'padded-wdl', 'real-policy', 'one-ulp'])
+def test_package_parity_refuses_any_differing_row_including_padding(where: str) -> None:
+    from native.bend_engine.neural_probe.batch_probe import assert_package_parity
+    x, policy, wdl = _padded_batch()
+    expected_policy, expected_wdl = policy.copy(), wdl.copy()
+    if where == 'padded-policy':
+        expected_policy[3, 7] += 1.0
+    elif where == 'padded-wdl':
+        expected_wdl[2, 1] += 1.0
+    elif where == 'real-policy':
+        expected_policy[0, 0] += 1.0
+    else:
+        expected_policy[3, 0] = np.nextafter(expected_policy[3, 0], np.float32(np.inf))
+    with pytest.raises(AssertionError, match='differs'):
+        assert_package_parity(lambda _x: (expected_policy, expected_wdl), x, policy, wdl)
+
+
+def test_package_parity_refuses_a_reference_that_drops_padded_rows() -> None:
+    from native.bend_engine.neural_probe.batch_probe import assert_package_parity
+    x, policy, wdl = _padded_batch()
+    with pytest.raises(AssertionError, match='shape mismatch'):
+        assert_package_parity(lambda _x: (policy[:2], wdl[:2]), x, policy, wdl)
+
+
+def test_checkpoint_search_groups_refuse_to_run_without_the_package_reference() -> None:
+    """group() refuses a v3 checkpoint evaluator without the reference BEFORE it
+    touches binaries or peers, so a caller cannot silently drop the check."""
+    from native.bend_engine.neural_probe.batch_probe import group
+
+    class _Evaluator:
+        def __init__(self) -> None:
+            self.manifest = {'format': CHECKPOINT_FORMAT}
+            self.batch = 4
+
+    with pytest.raises(ValueError, match='requires the native-vs-Python package reference'):
+        group(Path('/nonexistent'), None, _Evaluator(), torch.nn.Identity())  # pyright: ignore[reportArgumentType]
+
+
+def test_flight_parity_counts_padded_rows_from_what_was_compared() -> None:
+    from native.bend_engine.neural_probe.batch_probe import flight_package_parity
+    x, policy, wdl = _padded_batch()
+    seen: list[int] = []
+    def reference(arg):
+        seen.append(arg.shape[0])
+        return policy.copy(), wdl.copy()
+    assert flight_package_parity(reference, x, policy, wdl, real_rows=2, batch=4) == 2
+    assert seen == [4], 'the reference must run on the full padded batch, not the real rows'
+
+
+def test_flight_parity_catches_a_padded_row_difference() -> None:
+    from native.bend_engine.neural_probe.batch_probe import flight_package_parity
+    x, policy, wdl = _padded_batch()
+    expected = policy.copy()
+    expected[3, 5] += 1.0  # row 3 is padding (two real rows)
+    with pytest.raises(AssertionError, match='differs'):
+        flight_package_parity(lambda _x: (expected, wdl.copy()), x, policy, wdl, real_rows=2, batch=4)
+
+
+def test_flight_parity_refuses_a_comparison_of_only_the_real_rows() -> None:
+    """A caller that slices to the real rows must fail, not report padding it
+    never compared."""
+    from native.bend_engine.neural_probe.batch_probe import flight_package_parity
+    x, policy, wdl = _padded_batch()
+    with pytest.raises(AssertionError, match='not the full batch of 4'):
+        flight_package_parity(lambda _x: (policy[:2].copy(), wdl[:2].copy()),
+                              x[:2], policy[:2], wdl[:2], real_rows=2, batch=4)

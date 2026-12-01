@@ -18,7 +18,7 @@ import torch
 from chess_anti_engine.model import ARCH_SCHEMA_VERSION, ModelConfig, build_model
 from native.bend_engine.session_probe import run_probe as sessions
 from .backend import BATCHES, NativeEvaluator, build_worker
-from .batch_probe import group
+from .batch_probe import PackageReference, group
 from .checkpoint import export_checkpoint, load_checkpoint
 from .qualification import (
     compilation_cache, device_snapshot, protect_inputs, reuse_reference,
@@ -160,21 +160,27 @@ def main() -> None:
                     enter('native-start')
                     evaluator = NativeEvaluator(worker, package)
                     try:
+                        # Same package executed by Python on every identical full
+                        # padded batch, bit-exact (#808); eager singletons stay too.
+                        reference = PackageReference(package, device=args.device, device_index=args.device_index)
                         oracle = sessions.Oracle(binaries['reference'], with_python_chess=True)
                         for mode in args.modes:
                             enter(mode + '-control')
-                            control, original = group(binaries[mode], oracle, evaluator, eager, max_rows=1, atol=atol, rtol=rtol)
+                            control, original = group(binaries[mode], oracle, evaluator, eager, max_rows=1, atol=atol, rtol=rtol,
+                                                      package_reference=reference)
                             results.append({'mode': mode, **control})
                             for faults in (False, True):
                                 enter(mode + ('-recovery' if faults else '-batched'))
-                                observed, final = group(binaries[mode], oracle, evaluator, eager, faults=faults, atol=atol, rtol=rtol)
+                                observed, final = group(binaries[mode], oracle, evaluator, eager, faults=faults, atol=atol, rtol=rtol,
+                                                        package_reference=reference)
                                 # Bank completed groups even if a later comparison fails.
                                 results.append({'mode': mode, **observed})
                                 for a, b in zip(original, final, strict=True):
                                     if a.structure != b.structure or any(a.summary[k] != b.summary[k] for k in ('best', 'nodes', 'completed', 'stop')):
                                         raise AssertionError('checkpoint batching/recovery changed search; retain the mismatch')
                         evaluator.finish()
-                        report.update(status='passed', qualification='passed')
+                        report.update(status='passed', qualification='passed',
+                                      native_vs_python_package='bit-exact on every full batch including padded rows')
                     finally:
                         report['native_calls'] = evaluator.sequence - 1
                         try:

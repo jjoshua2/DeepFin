@@ -56,7 +56,69 @@ def package_manifest(package: Path) -> tuple[dict[str, object], Encoding]:
     execution_spec(data)
     if data['format'] == CHECKPOINT_FORMAT:
         validate_checkpoint_encoding(data, encoding)
+        validate_target_runtime(data)
     return data, encoding
+
+
+def runtime_fingerprint(device: str, index: int) -> dict[str, object]:
+    """The runtime facts a v3 AOTI package is compiled against (#808, from #780).
+
+    Recorded at export and compared before any native process starts. These are
+    COMPATIBILITY facts, not authentication: they say the package was built for
+    this LibTorch C++ ABI, CUDA toolkit and GPU architecture, nothing about who
+    built it or whether the model is correct.
+    """
+    import torch
+    capability: list[int] | None = None
+    if device == 'cuda':
+        if not torch.cuda.is_available() or index >= torch.cuda.device_count():
+            raise RuntimeError('requested CUDA device is unavailable; no CPU fallback')
+        capability = list(torch.cuda.get_device_capability(index))
+    return {'torch_cuda': torch.version.cuda,
+            'cxx11_abi': bool(torch._C._GLIBCXX_USE_CXX11_ABI),
+            'cuda_capability': capability}
+
+
+def validate_target_runtime(data: dict[str, object]) -> None:
+    """Refuse a v3 package built for a different runtime BEFORE native execution.
+
+    What compatibility actually requires:
+
+    * C++ ABI (both devices): the package's compiled object calls LibTorch C++
+      symbols, and a `_GLIBCXX_USE_CXX11_ABI` mismatch fails at load or, worse,
+      misreads std::string/std::list layouts.
+    * CUDA toolkit (CUDA packages only): kernels and their runtime calls are
+      built against `torch.version.cuda`. CPU packages link no CUDA code, and the
+      exact `torch_version` check (which carries the `+cpu`/`+cuNNN` local build
+      tag) already pins the build variant.
+    * GPU capability (CUDA packages only): generated cubins target one compute
+      capability; re-export for a different GPU rather than hoping for PTX JIT.
+      CPU packages must declare none.
+
+    v1/v2 CPU packages never carried these fields and keep their behaviour. A
+    v3 package exported before the fields existed is refused: re-export it.
+    """
+    device, _dtype, index = execution_spec(data)
+    missing = [k for k in ('torch_cuda', 'cxx11_abi', 'cuda_capability') if k not in data]
+    if missing:
+        raise ValueError('checkpoint package lacks target-runtime fingerprint ' + str(missing)
+                         + '; re-export it with this exporter')
+    try:
+        current = runtime_fingerprint(device, index)
+    except RuntimeError as error:
+        # A package for a device this host lacks is a mismatch, refused here.
+        raise ValueError('checkpoint package target mismatch: ' + str(error)) from error
+    abi = data['cxx11_abi']
+    if type(abi) is not bool or abi != current['cxx11_abi']:
+        raise ValueError('checkpoint package/runtime C++ ABI mismatch')
+    if device == 'cpu':
+        if data['cuda_capability'] is not None:
+            raise ValueError('CPU checkpoint package must not declare a CUDA capability')
+        return
+    if data['torch_cuda'] != current['torch_cuda']:
+        raise ValueError('checkpoint package/runtime CUDA toolkit mismatch')
+    if data['cuda_capability'] != current['cuda_capability']:
+        raise ValueError('checkpoint CUDA capability mismatch; re-export for this GPU')
 
 
 def validate_checkpoint_encoding(data: dict[str, object], encoding: Encoding) -> None:
