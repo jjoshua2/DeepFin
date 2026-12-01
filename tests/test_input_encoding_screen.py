@@ -277,3 +277,23 @@ def test_cli_default_families_are_the_registered_first_screen(monkeypatch) -> No
         "attacks_typed", "threats_all", "extras_all",
     ]
     assert seen["modes"] == ["zero", "spatial_shuffle"]
+
+
+def test_cuda_run_is_gated_before_any_work(monkeypatch) -> None:
+    """`run --device cuda` asks the GPU launch gate first; a refusal stops before the screen starts."""
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    def refuse(tool: str, **kwargs: Any) -> None:
+        calls.append((tool, kwargs))
+        raise SystemExit(8)
+
+    def must_not_run(*_args: Any, **_kwargs: Any) -> dict[str, str]:
+        raise AssertionError("run_screen started although the gate refused")
+
+    monkeypatch.setattr(screen, "require_gpu_idle", refuse)
+    monkeypatch.setattr(screen, "run_screen", must_not_run)
+    with pytest.raises(SystemExit) as stopped:
+        screen.main(["run", "--bank", "b.npz", "--checkpoint", "c.pt", "--out-dir", "o",
+                     "--device", "cuda:0", "--gpu-mem-fraction", "0.1"])
+    assert stopped.value.code == 8
+    assert calls == [("input_encoding_screen", {"allow_reason": None, "device": "cuda:0"})]

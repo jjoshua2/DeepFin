@@ -20,6 +20,7 @@ from typing import Any
 
 import numpy as np
 
+from chess_anti_engine.utils.gpu_gate import add_allow_busy_gpu_argument, require_gpu_idle
 from scripts.input_feature_diagnostics import (
     FEATURE_GROUPS,
     compare_outputs,
@@ -421,6 +422,7 @@ def main(argv: list[str] | None = None) -> None:
     run.add_argument("--device", default="cpu")
     run.add_argument("--gpu-mem-fraction", type=float)
     run.add_argument("--max-seconds", type=float, default=900)
+    add_allow_busy_gpu_argument(run)
     args = parser.parse_args(argv)
     if args.command == "freeze":
         result = freeze_bank(args.manifest, args.out, max_rows=args.max_rows,
@@ -428,6 +430,8 @@ def main(argv: list[str] | None = None) -> None:
                              max_seconds=args.max_seconds)
         print(json.dumps({key: result[key] for key in ("bank", "sha256", "rows", "population_rows")}))
     else:
+        # An exact "cpu" device passes without probing; CUDA is refused while another job holds the GPU.
+        require_gpu_idle("input_encoding_screen", allow_reason=args.allow_busy_gpu, device=args.device)
         result = run_screen(args.bank, args.checkpoint, args.out_dir, families=args.families,
                             modes=args.modes, batch_size=args.batch_size, bootstrap=args.bootstrap,
                             seed=args.seed, device=args.device, threads=args.threads,

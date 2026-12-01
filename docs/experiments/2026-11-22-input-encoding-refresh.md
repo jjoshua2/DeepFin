@@ -168,7 +168,8 @@ an explicit `--gpu-mem-fraction` chosen from measured available capacity. No fra
 guarantees safety beside another job. This is the same sealed data and experiment,
 not a new sample; label the backend change and establish its identity floor.
 Use `--max-seconds 600` for that execution; the cooperative-deadline limitation
-above still applies.
+above still applies. Since 2026-12-01, `run` on any device other than an exact `cpu` first passes
+the GPU launch gate (`require_gpu_idle`), which refuses it while another job holds the GPU.
 
 Required engineering witnesses:
 
@@ -368,6 +369,9 @@ because it is small and is development data from a smoke collection:
   on a 3,191,189-parameter random-init checkpoint with the same input contract.
   Status `complete`, 17 cases, identity control exactly zero, 3.4 s wall, 286 MiB
   peak RSS.
+- A rerun of `run` with default families, after the GPU-gate change, printed
+  `gpu_gate: input_encoding_screen: OK cpu-only`. It completed all eight declared
+  families (`attacks_typed` included) in 17 cases.
 - Outputs (not in git) are under
   `~/chess-artifacts/bl-docs1504-input-screen-smoke-20261201/`.
 
