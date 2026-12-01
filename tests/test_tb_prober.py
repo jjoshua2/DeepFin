@@ -23,6 +23,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -373,7 +374,8 @@ def test_fathom_notice_ships_in_the_package(tmp_path: Path) -> None:
                           cwd=REPO_ROOT, capture_output=True, text=True, timeout=600, check=False)
     assert proc.returncode == 0, proc.stderr[-2000:]
     sources = next(tmp_path.glob("*.egg-info")).joinpath("SOURCES.txt").read_text().splitlines()
-    for rel in ("fathom/LICENSE", "fathom/VENDORED.md"):
+    # ... and the checksum manifest the selfcheck falls back to (tb/checksums.py).
+    for rel in ("fathom/LICENSE", "fathom/VENDORED.md", "syzygy_standard_3-4-5-6.md5"):
         assert f"chess_anti_engine/tb/{rel}" in sources
 
 
@@ -666,42 +668,73 @@ def test_concurrent_probes_agree_with_serial(tables) -> None:
         assert out == serial
 
 
+def _one_class_dir(tables_path: str, dest: Path, cls: str) -> str:
+    """A table directory holding only ``cls`` (symlinks to its .rtbw/.rtbz)."""
+    dest.mkdir()
+    for root in tables_path.split(":"):
+        if (Path(root) / f"{cls}.rtbw").is_file():
+            for ext in (".rtbw", ".rtbz"):
+                if (Path(root) / f"{cls}{ext}").is_file():
+                    (dest / f"{cls}{ext}").symlink_to(Path(root) / f"{cls}{ext}")
+            return os.path.realpath(dest)
+    pytest.skip(f"no {cls} table under {tables_path}")
+
+
+def _interleave(first: Callable[[], object], second: Callable[[], object]) -> None:
+    """Run ``first`` on a thread that is descheduled right after its locked
+    section (`_pause_next_lifecycle`), and ``second`` to completion inside that
+    gap: anything ``first`` still wrote after unlocking would land last."""
+    errors: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            first()
+        except ValueError as exc:  # an empty directory loads nothing: expected
+            if "no Syzygy tables found" not in str(exc):
+                errors.append(exc)
+        except BaseException as exc:  # surfaced below
+            errors.append(exc)
+
+    before = _tb_ext.generation()
+    _tb_ext._pause_next_lifecycle(400_000)
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 10.0
+    while _tb_ext.generation() == before:  # first's locked section has run
+        assert time.monotonic() < deadline, "first lifecycle call never ran"
+        time.sleep(0.001)
+    try:
+        second()
+    except ValueError as exc:
+        if "no Syzygy tables found" not in str(exc):
+            raise
+    assert thread.is_alive(), "second call did not finish inside first's gap"
+    thread.join(timeout=10)
+    assert not thread.is_alive(), "table lifecycle deadlock"
+    assert not errors, errors
+
+
 @needs_tables
-def test_concurrent_lifecycle_keeps_path_and_tables_coherent(tables, tmp_path: Path) -> None:
-    """After competing lifecycle calls finish, metadata must match table custody.
-
-    This stress check supplements deterministic lock-interleaving validation;
-    scheduling alone is not guaranteed to expose a broken implementation.
-    """
+def test_lifecycle_metadata_is_written_with_the_tables(tables, tmp_path: Path) -> None:
+    """path() names the table set the last lifecycle call left loaded, whatever
+    the interleaving. init()/free() used to write it after releasing the table
+    lock, so a call descheduled there overwrote a later call's metadata: a
+    loaded set with path() None, a freed set with a path, or the wrong path."""
     path, _ = tables
-    empty = str(tmp_path)
-    for first in (lambda: _tb_ext.init(path), _tb_ext.free, lambda: _tb_ext.init(empty)):
-        for _ in range(4):
-            barrier = threading.Barrier(2)
-            errors: list[BaseException] = []
+    kqk = _one_class_dir(path, tmp_path / "kqk", "KQvK")
+    krk = _one_class_dir(path, tmp_path / "krk", "KRvK")
+    empty = tmp_path / "empty"
+    empty.mkdir()
 
-            def run(
-                action: Callable[[], object], barrier: threading.Barrier,
-                errors: list[BaseException],
-            ) -> None:
-                barrier.wait()
-                try:
-                    action()
-                except ValueError as exc:
-                    # An existing but empty table directory is expected to fail.
-                    if "no Syzygy tables found" not in str(exc):
-                        errors.append(exc)
-                except BaseException as exc:
-                    errors.append(exc)
+    def loaded() -> tuple[str | None, list[str]]:
+        return _tb_ext.path(), [name for name, _ in _tb_ext.table_names()]
 
-            a = threading.Thread(target=run, args=(first, barrier, errors), daemon=True)
-            b = threading.Thread(target=run, args=(lambda: _tb_ext.init(path), barrier, errors), daemon=True)
-            a.start()
-            b.start()
-            a.join(timeout=10)
-            b.join(timeout=10)
-            assert not a.is_alive(), "table lifecycle deadlock"
-            assert not b.is_alive(), "table lifecycle deadlock"
-            assert not errors, errors
-            # These reads occur only after both writers have completed.
-            assert (_tb_ext.path() is None) == (_tb_ext.largest() == 0)
+    _interleave(lambda: _tb_ext.init(kqk), lambda: _tb_ext.init(krk))
+    assert loaded() == (krk, ["KRvK"])
+    _interleave(lambda: _tb_ext.init(str(empty)), lambda: _tb_ext.init(kqk))
+    assert loaded() == (kqk, ["KQvK"])
+    _interleave(_tb_ext.free, lambda: _tb_ext.init(krk))
+    assert loaded() == (krk, ["KRvK"])
+    _interleave(lambda: _tb_ext.init(kqk), _tb_ext.free)
+    assert loaded() == (None, [])
+    assert _tb_ext.largest() == 0
