@@ -582,3 +582,58 @@ def test_promotion_guard_keeps_a_non_pawn_off_the_round_trip_fallback(
         "the decode fell through to the round-trip scan: the promotion guard "
         "let a queen promotion be constructed for a rook"
     )
+
+
+# ---------------------------------------------------------------------------
+# Range check at the root of every decoder (`_decode_action`).
+# ---------------------------------------------------------------------------
+
+
+def test_a_negative_id_no_longer_wraps_to_the_move_it_names() -> None:
+    """NumPy wraps a negative LUT index, so ``id - 4672`` decoded as ``id``'s move
+    in every decoder, strict included. Now it is a decode miss."""
+    board = chess.Board()
+    e2e4 = chess.Move.from_uci("e2e4")
+    assert e2e4 != FIRST_LEGAL_STARTPOS
+    wrapped = move_to_index(e2e4, board) - encode.POLICY_SIZE
+    assert int(_INDEX_TO_MOVE_LUT[int(board.turn), wrapped][0]) == chess.E2  # what the old read saw
+    with pytest.raises(ActionDecodeError, match="outside"):
+        index_to_move_strict(wrapped, board)
+    before = decode_fallback_count()
+    assert index_to_move_fast(wrapped, board) == FIRST_LEGAL_STARTPOS
+    assert decode_fallback_count() == before + 1
+
+
+def test_the_minus_one_sentinel_keeps_its_old_behaviour() -> None:
+    """``-1`` always read ``LUT[:, 4671]``, which is empty, so it was already a
+    decode miss: substituted and counted by the resilient decoder, raised by the
+    strict one. The range check must not change that."""
+    assert all(int(_INDEX_TO_MOVE_LUT[t, -1][0]) < 0 for t in (0, 1))
+    board = chess.Board()
+    before = decode_fallback_count()
+    assert index_to_move_fast(-1, board) == FIRST_LEGAL_STARTPOS
+    assert decode_fallback_count() == before + 1
+    with pytest.raises(ActionDecodeError):
+        index_to_move_strict(-1, board)
+
+
+@pytest.mark.parametrize("index", [encode.POLICY_SIZE, encode.POLICY_SIZE + 1, 10**9])
+def test_an_id_at_or_above_policy_size_raises_in_every_decoder(index: int) -> None:
+    """It used to raise ``IndexError`` from the LUT; it must still raise, never substitute."""
+    before = decode_fallback_count()
+    for decode in (index_to_move_fast, index_to_move_strict, encode.index_to_move):
+        with pytest.raises(ActionDecodeError, match="outside"):
+            decode(index, chess.Board())
+    assert decode_fallback_count() == before
+
+
+def test_checked_action_id_accepts_integers_and_refuses_everything_else() -> None:
+    for ok in (0, 877, encode.POLICY_SIZE - 1, np.int64(877), np.int32(877), np.uint16(877)):
+        assert encode.checked_action_id(ok) == int(ok)
+        assert type(encode.checked_action_id(ok)) is int
+    for bad in (877.7, 877.0, "877", True, False, np.bool_(True), np.float32(877), None):
+        with pytest.raises(TypeError):
+            encode.checked_action_id(bad)
+    for out in (-1, -4672, encode.POLICY_SIZE, np.int64(-3)):
+        with pytest.raises(ValueError, match="outside"):
+            encode.checked_action_id(out)
