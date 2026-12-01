@@ -27,9 +27,9 @@ import shutil
 import time
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import chess
 import numpy as np
@@ -123,6 +123,12 @@ class CollectSettings:
     # CUDA (measured fast setting) and 1 on CPU; 1 is the same code path.
     collect_procs: int = 1
     seed: int = 0
+    # Devices the collect processes play on (``--collect-devices``): process k
+    # uses ``collect_devices[k % len]`` (``proc_device``). Empty (default) =
+    # every process on ``device``. Placement only: the seeds, opening slices and
+    # per-game streams are those of ``collect_procs``, so a game is the same
+    # game on any device up to the floating point of that device's forward.
+    collect_devices: tuple[str, ...] = ()
     extra: dict[str, Any] = field(default_factory=dict)
 
 
@@ -445,6 +451,56 @@ def validate_settings(settings: CollectSettings) -> None:
     if str(settings.device).startswith("cuda"):
         realised_eval_max_batch(settings)  # a leaf-dropping evaluator cap
         realised_eval_chunk_rows(settings)
+    validate_collect_devices(settings)
+
+
+def validate_collect_devices(settings: CollectSettings) -> None:
+    """Refuse a ``--collect-devices`` list that would not be used exactly as written.
+
+    Every entry must parse as a torch device of ``device``'s type (``device``
+    decides bf16 autocast for the whole run, so a CPU run cannot collect on a
+    GPU or the reverse), a CUDA entry must name its index (``cuda`` alone is
+    whatever device a process happens to make current), a CPU entry is exactly
+    ``cpu`` (so a CPU list is at most that one entry), no entry may repeat,
+    and every listed device must receive at least one process (K >= devices):
+    a listed device that plays nothing would be accepted and silently unused."""
+    devices = tuple(settings.collect_devices)
+    if not devices:
+        return
+    import torch
+
+    want = str(settings.device).split(":", 1)[0]
+    for d in devices:
+        try:
+            parsed = torch.device(d)
+        except (RuntimeError, ValueError) as exc:
+            raise ValueError(f"--collect-devices: {d!r} is not a device ({exc})") from None
+        if parsed.type != want:
+            raise ValueError(f"--collect-devices: {d!r} is not a {want!r} device like --device {settings.device!r} "
+                             "(--device decides bf16 autocast for collect and train)")
+        index = cast("int | None", parsed.index)  # typed int by torch's stubs; None when unindexed
+        if parsed.type == "cuda" and index is None:
+            raise ValueError(f"--collect-devices: {d!r} must name its index (cuda:N)")
+        if parsed.type == "cpu" and index is not None:
+            # torch.load cannot restore a checkpoint to "cpu:N"; the process would die loading its model.
+            raise ValueError(f"--collect-devices: {d!r}: the CPU is the one device 'cpu'")
+    if len(set(devices)) != len(devices):
+        raise ValueError(f"--collect-devices {','.join(devices)} lists a device twice")
+    if int(settings.collect_procs) < len(devices):
+        raise ValueError(f"--collect-procs {settings.collect_procs} is below the {len(devices)} --collect-devices: "
+                         "a listed device would play nothing")
+
+
+def proc_device(settings: CollectSettings, proc: int) -> str:
+    """The device collect process ``proc`` plays on: round-robin over
+    ``collect_devices``, else ``device``."""
+    devices = tuple(settings.collect_devices)
+    return str(devices[int(proc) % len(devices)]) if devices else str(settings.device)
+
+
+def procs_per_device(settings: CollectSettings) -> dict[str, int]:
+    """{device: number of collect processes on it}, in first-use order."""
+    return dict(Counter(proc_device(settings, p) for p in range(int(settings.collect_procs))))
 
 
 def _evaluator(model: Any, settings: CollectSettings) -> Any:
@@ -709,7 +765,7 @@ def _nvidia_smi_target(index: int) -> str | None:
     return entry if entry.isdigit() or entry.startswith("GPU-") else None
 
 
-def _gpu_memory(settings: CollectSettings) -> tuple[int, int, str]:
+def _gpu_memory(settings: CollectSettings, *, in_driver: bool | None = None) -> tuple[int, int, str]:
     """(free, total) bytes of the collect's device, and which instrument read them.
 
     With K > 1 the driver plays nothing on the GPU, so it asks nvidia-smi rather
@@ -718,13 +774,18 @@ def _gpu_memory(settings: CollectSettings) -> tuple[int, int, str]:
     plays in the driver, which needs the context anyway. nvidia-smi is used only
     when it can name torch's device unambiguously (a UUID, a single card, or
     ``CUDA_DEVICE_ORDER=PCI_BUS_ID``); otherwise, and when it fails, torch reads
-    it and the source says so."""
+    it and the source says so. ``in_driver`` (default: K == 1) says whether the
+    collect plays in the driver; a per-device check of a multi-device collect
+    passes False, since its processes are children even where one device
+    carries a single process."""
     import os
 
     import torch
 
     device = torch.device(settings.device)
-    if int(settings.collect_procs) > 1:
+    if in_driver is None:
+        in_driver = int(settings.collect_procs) == 1
+    if not in_driver:
         import subprocess
 
         target = _nvidia_smi_target(device.index or 0)  # "cuda" alone means the current (first) device
@@ -755,10 +816,26 @@ def check_vram(settings: CollectSettings) -> dict[str, Any] | None:
     Usable = min(free, VRAM_USABLE_FRACTION x total): past ~83% of the card the
     collect slows down instead of failing (measured). K is pinned (it sets every
     process's RNG stream), so it is never stepped down silently: the refusal names
-    the value that would fit."""
+    the value that would fit.
+
+    With ``collect_devices`` each listed device is checked for the processes
+    ``proc_device`` puts on it, and the record is ``{"devices": {device:
+    record}}``; without it the record is the one-device record unchanged."""
     if not str(settings.device).startswith("cuda"):
         return None
-    free, total, source = _gpu_memory(settings)
+    if settings.collect_devices:
+        k = int(settings.collect_procs)
+        return {"devices": {
+            d: _check_vram_one(replace(settings, device=d, collect_procs=n, collect_devices=()),
+                               in_driver=k == 1, device_note=f" on {d} ({n} of {k} processes)")
+            for d, n in procs_per_device(settings).items()}}
+    return _check_vram_one(settings)
+
+
+def _check_vram_one(settings: CollectSettings, *, in_driver: bool | None = None,
+                    device_note: str = "") -> dict[str, Any]:
+    """``check_vram`` for the ``collect_procs`` processes sharing ``device``."""
+    free, total, source = _gpu_memory(settings, in_driver=in_driver)
     usable = min(free, VRAM_USABLE_FRACTION * total) / 2**30
     detail = vram_settings_detail(settings)
     need, why = detail["need_gib"], detail["why"]
@@ -775,11 +852,12 @@ def check_vram(settings: CollectSettings) -> dict[str, Any] | None:
     if need > usable:
         per = need / int(settings.collect_procs)
         fit = int(usable // per)
-        advice = (f"pass --collect-procs {fit} explicitly (a pinned run also needs --allow-config-change: K "
+        what = f"--collect-procs {fit}" if not device_note else f"a --collect-procs that puts at most {fit} on each device"
+        advice = (f"pass {what} explicitly (a pinned run also needs --allow-config-change: K "
                   "sets the RNG streams)" if fit >= 1 else
                   f"no process count fits at --concurrency {settings.concurrency}: lower --concurrency")
         raise ValueError(
-            f"--collect-procs {settings.collect_procs} x --concurrency {settings.concurrency} at --sims "
+            f"--collect-procs {settings.collect_procs}{device_note} x --concurrency {settings.concurrency} at --sims "
             f"{settings.sims} needs about {need:.1f} GiB of GPU memory ({per:.1f} GiB per process, fitted peak x "
             f"{_VRAM_SAFETY}{', extrapolated' if extrapolated else ''}), but only {usable:.1f} GiB is usable: {free / 2**30:.1f} of {total / 2**30:.1f} GiB "
             f"free, and the measured usable limit is ~{VRAM_USABLE_FRACTION:.0%} of the card (31.0 GB of 32 ran "
@@ -1240,7 +1318,10 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
             "games_sha256": sha256_file(proc_dir / GAMES),
             # Observed in THIS process (gumbel_c's counter is per process).
             "buffer_full_flushes": int(buffer_full_flushes() - flushes_before),
-            "leaf_rows_required": required_leaf_rows(settings), **evaluator_graph_record(evaluator)}
+            "leaf_rows_required": required_leaf_rows(settings), **evaluator_graph_record(evaluator),
+            # Where it played: the device it was assigned (proc_device) and the one its
+            # model's weights were observed on (torch reports any CPU device as "cpu").
+            "device": str(settings.device), "model_device": str(next(model.parameters()).device)}
     write_json_atomic(proc_dir / PROC_DONE, done)
     return done
 
@@ -1256,7 +1337,23 @@ def _proc_main(spec: ProcSpec) -> None:
     import torch
 
     torch.set_num_threads(max(1, int(spec.torch_threads)))
+    bind_current_cuda_device(spec.settings.device)
     _play_proc(spec)
+
+
+def bind_current_cuda_device(device: str) -> None:
+    """Make a spawned collect process's CURRENT CUDA device its assigned one.
+
+    The collect passes its device explicitly to the model, evaluator and
+    play_batch, but any call that takes the current device implicitly (a bare
+    ``torch.cuda`` query, a library default) would otherwise open a context on
+    ``cuda:0`` beside a process meant for ``cuda:1``. No-op off CUDA."""
+    import torch
+
+    parsed = torch.device(device)
+    index = cast("int | None", parsed.index)  # typed int by torch's stubs; None for a bare "cuda"
+    if parsed.type == "cuda" and index is not None:
+        torch.cuda.set_device(index)
 
 
 def _stop_children(children: list[Any], grace_s: float = 10.0) -> None:
@@ -1417,8 +1514,13 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
     arch = _arch(checkpoint)
     cfg = build_configs(settings, arch, starts_path)
 
+    if settings.collect_devices:
+        print(f"[simple_rl] generation {generation}: collect processes per device {procs_per_device(settings)}",
+              flush=True)
+    # Each process's settings name ITS device (``proc_device``), so its model,
+    # evaluator and play_batch all run there; everything else is shared.
     specs = [ProcSpec(proc=p, gen_dir=str(gen_dir), generation=int(generation), checkpoint=str(checkpoint),
-                      starts_path=str(starts_path), settings=settings,
+                      starts_path=str(starts_path), settings=replace(settings, device=proc_device(settings, p)),
                       openings=tuple(proc_openings(openings, p, k_procs)),
                       seed=proc_seed(settings, generation, p), sf_factory=_open_stockfish,
                       torch_threads=int(torch.get_num_threads()), run_dir=str(run_dir),

@@ -423,6 +423,21 @@ before the flag counts as 1). The distribution is argued equivalent, not
 identical: each game runs the same search, targets and sampling at any K; the
 collect gates (G-C1 to G-C11) are the check.
 
+Several GPUs: `--collect-devices cuda:0,cuda:1` puts process k on device
+k mod N (`collect.proc_device`). Placement only: seeds, opening slices and
+per-game streams are those of K, so the rows are the rows of the same K on one
+device up to each device's floating point (CPU stand-in: bit-identical,
+`tests/test_simple_rl_collect_devices.py`). It is not pinned and an arm need not
+match it, but it is in `plan.json`, so a resume with another list redoes the
+generation whole. Every entry must be of `--device`'s type (which still decides
+autocast), CUDA entries name their index, none repeats, and K must be at least N
+(no listed device may sit idle). A defaulted K is the table's process count per
+device (2 GPUs above 16 sims: 6 x 128). Each device is memory-checked for its own
+processes (`stats.gpu_memory_check.devices`), and each process records its
+assigned `device` and observed `model_device` in `stats.procs`. Spawned processes
+make their device current (`torch.cuda.set_device`). The GPU launch gate stays
+whole-machine: it refuses if any card is busy.
+
 Resume: `plan.json` records K, the per-process seeds and opening ids, the
 checkpoint sha256 and the settings. A killed collect whose plan is unchanged
 keeps every process that wrote `done.json` (and whose shards and games.jsonl

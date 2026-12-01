@@ -420,11 +420,11 @@ def test_an_arm_must_match_the_source_k() -> None:
 
 def test_vram_refusal_uses_free_memory_and_the_usable_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     gib = 2**30
-    monkeypatch.setattr(collect_mod, "_gpu_memory", lambda *_a: (5 * gib, 32 * gib, "nvidia-smi"))
+    monkeypatch.setattr(collect_mod, "_gpu_memory", lambda *_a, **_k: (5 * gib, 32 * gib, "nvidia-smi"))
     settings = replace(_settings(3, games=512), concurrency=128, sims=64, device="cuda")
     with pytest.raises(ValueError, match=r"--collect-procs 3 x --concurrency 128 .* pass --collect-procs 1 explicitly"):
         collect_mod.check_vram(settings)
-    monkeypatch.setattr(collect_mod, "_gpu_memory", lambda *_a: (31 * gib, 32 * gib, "torch"))
+    monkeypatch.setattr(collect_mod, "_gpu_memory", lambda *_a, **_k: (31 * gib, 32 * gib, "torch"))
     record = collect_mod.check_vram(settings)  # Stage 3's driver shape: fits
     assert record is not None
     assert record["usable_gib"] == pytest.approx(0.83 * 32)
@@ -637,7 +637,7 @@ def test_vram_marks_every_unmeasured_shape_extrapolated() -> None:
 
 def test_the_memory_record_carries_every_term_of_the_charge(monkeypatch: pytest.MonkeyPatch) -> None:
     gib = 2**30
-    monkeypatch.setattr(collect_mod, "_gpu_memory", lambda *_a: (31 * gib, 32 * gib, "torch"))
+    monkeypatch.setattr(collect_mod, "_gpu_memory", lambda *_a, **_k: (31 * gib, 32 * gib, "torch"))
     rec = collect_mod.check_vram(_fit_shape(32, 1024, True))
     assert rec is not None
     assert (rec["knot_mib"], rec["line_ratio"], rec["forward_rows"], rec["leaf_rows"], rec["reserved_row_mib"]) == (
