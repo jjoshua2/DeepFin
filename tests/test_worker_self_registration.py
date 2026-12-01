@@ -254,21 +254,96 @@ def test_failed_signins_are_throttled_and_cleared_by_a_success() -> None:
 
     The clear matters: a worker that restarts with a stale secret and then gets
     the right one must not be held out for the rest of the window by its own
-    earlier retries.
+    earlier retries. It clears THAT account's failures only.
     """
     guard = AccessGuard(Path("/nonexistent/bans.json"), failed_auth_limit=3)
     for _ in range(3):
-        guard.check_auth_attempt_allowed("10.0.0.1")
-        guard.note_auth_failure("10.0.0.1")
+        guard.check_auth_attempt_allowed("10.0.0.1", "w")
+        guard.note_auth_failure("10.0.0.1", "w")
     with pytest.raises(RateLimited):
-        guard.check_auth_attempt_allowed("10.0.0.1")
+        guard.check_auth_attempt_allowed("10.0.0.1", "w")
 
     # A different address is unaffected — the limit is per-IP, not global.
-    guard.check_auth_attempt_allowed("10.0.0.2")
+    guard.check_auth_attempt_allowed("10.0.0.2", "w")
 
-    guard.note_auth_success("10.0.0.1")
-    guard.check_auth_attempt_allowed("10.0.0.1")
+    guard.note_auth_success("10.0.0.1", "w")
+    guard.check_auth_attempt_allowed("10.0.0.1", "w")
     assert guard.failed_auth_count("10.0.0.1") == 0
+
+
+def test_a_success_clears_only_its_own_accounts_failures() -> None:
+    """Another account's success must not reset this account's budget."""
+    guard = AccessGuard(Path("/nonexistent/bans.json"), failed_auth_limit=3)
+    for _ in range(3):
+        guard.note_auth_failure("10.0.0.1", "victim")
+    guard.note_auth_success("10.0.0.1", "attacker")
+    assert guard.failed_auth_count("10.0.0.1", "victim") == 3
+    with pytest.raises(RateLimited):
+        guard.check_auth_attempt_allowed("10.0.0.1", "victim")
+
+
+def _seed_many(root: Path, creds: dict[str, str]) -> None:
+    users = {}
+    for name, password in creds.items():
+        salt, hsh, iters = hash_password(password)
+        users[name] = UserRecord(username=name, salt_b64=salt, hash_b64=hsh, iterations=iters)
+    save_users(root / "users.json", users)
+
+
+def test_one_valid_credential_cannot_reset_the_guessing_budget_for_another(
+    tmp_path: Path,
+) -> None:
+    """THE REPRO. Before the fix, any successful sign-in cleared the address's
+    whole failure count, so a holder of ONE valid account (any volunteer; anyone
+    at all with self-registration on) could guess a victim's password forever:
+    `limit - 1` wrong guesses, one good sign-in with their own account, repeat.
+    Measured on the pre-fix code: 3 x LIMIT guesses, zero 429s.
+    """
+    from chess_anti_engine.server.access import DEFAULT_FAILED_AUTH_MAX_PER_WINDOW as LIMIT
+
+    _seed_many(tmp_path, {"mine": "mine-password", "victim": "victim-password"})
+    client = _client(tmp_path, self_register=False)
+    codes: list[int] = []
+    for i in range(3 * LIMIT):
+        codes.append(_ping(client, "victim", f"guess-{i}").status_code)
+        if i % (LIMIT - 1) == LIMIT - 2:
+            assert _ping(client, "mine", "mine-password").status_code == 200
+    assert codes[:LIMIT] == [401] * LIMIT, codes
+    assert set(codes[LIMIT:]) == {429}, (
+        f"the victim's guessing budget was reset by another account's success: {codes}"
+    )
+
+
+def test_a_misconfigured_worker_does_not_lock_out_its_neighbours(tmp_path: Path) -> None:
+    """The LAN fleet all dials one address. One worker with a stale secret spends
+    its OWN account's budget; a correctly configured worker behind the same
+    address keeps working. Pre-fix, the shared per-address counter locked every
+    worker on 127.0.0.1 out once nothing else was succeeding to clear it."""
+    from chess_anti_engine.server.access import DEFAULT_FAILED_AUTH_MAX_PER_WINDOW as LIMIT
+
+    _seed_many(tmp_path, {"stale": "stale-password", "good": "good-password"})
+    client = _client(tmp_path, self_register=False)
+    for _ in range(LIMIT):
+        assert _ping(client, "stale", "old-secret").status_code == 401
+    assert _ping(client, "stale", "old-secret").status_code == 429
+    assert _ping(client, "good", "good-password").status_code == 200
+
+
+def test_spraying_many_usernames_from_one_address_is_still_bounded(tmp_path: Path) -> None:
+    """The per-address ceiling over all usernames: per-account budgets alone
+    would give a sprayer `LIMIT` guesses per name it can think of."""
+    from chess_anti_engine.server.access import (
+        DEFAULT_FAILED_AUTH_IP_MAX_PER_WINDOW as IP_LIMIT,
+        DEFAULT_FAILED_AUTH_MAX_PER_WINDOW as LIMIT,
+    )
+
+    assert IP_LIMIT > LIMIT
+    _seed(tmp_path)
+    client = _client(tmp_path, self_register=False)
+    for i in range(IP_LIMIT):
+        assert _ping(client, f"name-{i}", "x").status_code == 401, i
+    assert _ping(client, "another-name", "x").status_code == 429
+    assert _ping(client, "known", "pw").status_code == 429
 
 
 def test_the_guard_raises_rather_than_returning_a_verdict() -> None:
@@ -632,11 +707,11 @@ def test_a_racing_wrong_password_is_charged_against_the_failed_signin_quota(
     assert len(losers) == 1, f"expected exactly one refusal, got {results}"
 
     for i in range(LIMIT - 1):
-        assert _ping(client, "known", "wrong").status_code == 401, (
+        assert _ping(client, "racer", "wrong").status_code == 401, (
             f"budget ran out after {i} further failures — the race charged more "
             "than one"
         )
-    assert _ping(client, "known", "wrong").status_code == 429, (
+    assert _ping(client, "racer", "wrong").status_code == 429, (
         "the quota was not charged for the racing failure: the window still had "
         "room for a full LIMIT of failures after it"
     )
@@ -852,18 +927,19 @@ def test_a_disabled_account_counts_at_the_locked_recheck_too(
 def test_a_cap_refusal_is_charged_as_a_failed_signin(tmp_path: Path) -> None:
     """A full server must not become a free enumeration oracle: an unknown name
     costs what it costs with the flag off, so the failed-sign-in throttle
-    eventually answers 429 instead of 403."""
-    from chess_anti_engine.server.access import DEFAULT_FAILED_AUTH_MAX_PER_WINDOW
+    eventually answers 429 instead of 403. Every name is distinct, so it is the
+    per-address ceiling over all usernames that engages."""
+    from chess_anti_engine.server.access import (
+        DEFAULT_FAILED_AUTH_IP_MAX_PER_WINDOW as IP_LIMIT,
+    )
 
     _seed(tmp_path)
     client = _capped_client(tmp_path, cap=1)
     codes = [
         _ping(client, f"stranger{i}", "secret-stranger").status_code
-        for i in range(DEFAULT_FAILED_AUTH_MAX_PER_WINDOW + 1)
+        for i in range(IP_LIMIT + 1)
     ]
-    assert codes[:DEFAULT_FAILED_AUTH_MAX_PER_WINDOW] == (
-        [403] * DEFAULT_FAILED_AUTH_MAX_PER_WINDOW
-    ), codes
+    assert codes[:IP_LIMIT] == [403] * IP_LIMIT, codes
     assert codes[-1] == 429, codes
 
 

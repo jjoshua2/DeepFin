@@ -4021,7 +4021,7 @@ def create_app(
         ip = _client_ip(request)
         try:
             access_guard.check_not_banned(username=username, ip=ip)
-            access_guard.check_auth_attempt_allowed(ip)
+            access_guard.check_auth_attempt_allowed(ip, username)
         except BannedIdentity as exc:
   # 403, not 401: a 401 reads as "your password is wrong" and invites a
   # retry loop; 403 tells the client to stop.
@@ -4045,7 +4045,7 @@ def create_app(
         if rec is None:
             if known is None:
                 if not allow_register:
-                    access_guard.note_auth_failure(ip)
+                    access_guard.note_auth_failure(ip, username)
                     raise HTTPException(status_code=401, detail="unknown user")
                 try:
                     rec = _register_new_user(username, str(creds.password), ip)
@@ -4068,7 +4068,7 @@ def create_app(
   # 403, not 401: the password is not wrong and retrying will not help. Charged
   # as a failed sign-in so a full server is not a free enumeration oracle --
   # exactly what an unknown name costs with the flag off.
-                    access_guard.note_auth_failure(ip)
+                    access_guard.note_auth_failure(ip, username)
                     raise HTTPException(status_code=403, detail=str(exc)) from exc
                 except _RegistrationRaceLost as exc:
   # Indistinguishable from any other wrong password, on purpose: 401 and
@@ -4076,7 +4076,7 @@ def create_app(
   # would tell an attacker that the name was claimed in the last
   # millisecond, and leaving the charge off would make racing a name a
   # free way to guess at it.
-                    access_guard.note_auth_failure(ip)
+                    access_guard.note_auth_failure(ip, username)
                     raise HTTPException(
                         status_code=401, detail="bad password",
                     ) from exc
@@ -4090,11 +4090,11 @@ def create_app(
                         status_code=400, detail=f"cannot register: {exc}",
                     ) from exc
             else:
-                access_guard.note_auth_failure(ip)
+                access_guard.note_auth_failure(ip, username)
                 raise HTTPException(status_code=401, detail="bad password")
         if rec.disabled:
             raise HTTPException(status_code=403, detail="user disabled")
-        access_guard.note_auth_success(ip)
+        access_guard.note_auth_success(ip, username)
         return username
 
     def _auth_user(
