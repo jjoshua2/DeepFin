@@ -13,7 +13,8 @@ refuses either one unless it was forwarded on these exact rows, and reports poli
 and WDL disagreement on the rows the mask keeps.
 
 ``search`` joins two collects' fresh-root rows (``root_start_visits == 0``) on
-``(opening_id, ply_index, x_hash)`` (rows whose ``has_root_*`` flags are all set) and reports disagreement in ``root_child_visits``,
+``(opening_id, ply_index, x_hash)`` (rows whose ``has_root_*`` flags are all set; an opening played
+by more than one game is excluded, since the key cannot tell its games apart) and reports disagreement in ``root_child_visits``,
 ``root_log_prior`` and ``root_net_wdl``, the outputs of the production collect evaluator. Until
 the first numerical divergence the two collects play the same positions, so every game's first
 fresh root joins. The judged figures use those first roots; later joined rows are reported only.
@@ -75,14 +76,15 @@ def forward_pair(a: dict[str, np.ndarray], b: dict[str, np.ndarray], legal: np.n
     }
 
 
-def _fresh_roots(collect_dir: Path) -> dict[tuple[str, int, int], dict[str, np.ndarray]]:
+def _fresh_roots(collect_dir: Path) -> tuple[dict[tuple[str, int, int], dict[str, np.ndarray]], int]:
+    """(fresh roots of single-occurrence openings keyed for the join, openings excluded as repeated)."""
     from chess_anti_engine.replay.shard import load_shard_arrays
     from chess_anti_engine.simple_rl.common import resolve_collect_dir
 
     shards = sorted((resolve_collect_dir(collect_dir) / "shards").glob("shard_*.zarr"))
     if not shards:
         raise SystemExit(f"no shards under {collect_dir}")
-    out: dict[tuple[str, int, int], dict[str, np.ndarray]] = {}
+    found: list[tuple[tuple[str, int, int], int, dict[str, np.ndarray]]] = []
     for s in shards:
         arrs, _ = load_shard_arrays(s, lazy=False, validate=True)
         missing = [k for k in ROOT_FIELDS if k not in arrs]
@@ -91,10 +93,27 @@ def _fresh_roots(collect_dir: Path) -> dict[tuple[str, int, int], dict[str, np.n
         cols = {k: np.asarray(arrs[k]) for k in ROOT_FIELDS}
         flags = {k: np.asarray(arrs[f"has_{k}"]) if f"has_{k}" in arrs else None for k in ROOT_FIELDS}
         with np.load(s.with_name(s.name.replace(".zarr", ".meta.npz"))) as m:
-            oid, ply, xh = m["opening_id"], m["ply_index"], m["x_hash"]
-        for i in fresh_root_rows(cols, flags):
-            out[(str(oid[i]), int(ply[i]), int(xh[i]))] = {k: v[i] for k, v in cols.items()}
-    return out
+            oid, ply, xh, gid = m["opening_id"], m["ply_index"], m["x_hash"], m["game_id"]
+        found.extend(((str(oid[i]), int(ply[i]), int(xh[i])), int(gid[i]), {k: v[i] for k, v in cols.items()})
+                     for i in fresh_root_rows(cols, flags))
+    keep, repeated = single_occurrence([(k, g) for k, g, _ in found])
+    return {k: row for (k, _, row), ok in zip(found, keep) if ok}, repeated
+
+
+def single_occurrence(keyed: list[tuple[tuple[str, int, int], int]]) -> tuple[list[bool], int]:
+    """Keep only rows of openings played by exactly one game, with a key seen once.
+
+    A book cycled within one collect gives several games the same first root, but each game draws its
+    own noise stream, and which occurrences a collect keeps can differ between collects. The join key
+    cannot tell those games apart, so such an opening is dropped from both the join and the first-root
+    grouping. Returns (keep per row, number of openings excluded)."""
+    games: dict[str, set[int]] = {}
+    seen: dict[tuple[str, int, int], int] = {}
+    for key, gid in keyed:
+        games.setdefault(key[0], set()).add(gid)
+        seen[key] = seen.get(key, 0) + 1
+    bad = {o for o, g in games.items() if len(g) > 1} | {k[0] for k, n in seen.items() if n > 1}
+    return [key[0] not in bad for key, _ in keyed], len(bad)
 
 
 def fresh_root_rows(cols: dict[str, np.ndarray], flags: dict[str, np.ndarray | None]) -> np.ndarray:
@@ -136,7 +155,7 @@ def _root_stats(a: dict, b: dict, keys: list[tuple[str, int, int]]) -> dict[str,
     }
 
 
-def search_pair(a: dict, b: dict) -> dict[str, Any]:
+def search_pair(a: dict, b: dict, repeated: tuple[int, int] = (0, 0)) -> dict[str, Any]:
     keys = sorted(set(a) & set(b))
     if not keys:
         raise SystemExit("no fresh root joins on (opening_id, ply_index, x_hash): not the same openings and seed")
@@ -150,7 +169,8 @@ def search_pair(a: dict, b: dict) -> dict[str, Any]:
             "selection_sha256": hashlib.sha256(json.dumps(judged_keys).encode()).hexdigest(),
             "disagreement": judged["disagreement"],
             "all_joined_reported_only": _root_stats(a, b, keys),
-            "unjoined_fresh_roots": {"a": len(set(a) - set(b)), "b": len(set(b) - set(a))}}
+            "unjoined_fresh_roots": {"a": len(set(a) - set(b)), "b": len(set(b) - set(a))},
+            "openings_excluded_as_repeated": {"a": repeated[0], "b": repeated[1]}}
 
 
 def judge(repeat: dict[str, Any], candidate: dict[str, Any], multiple: float) -> dict[str, Any]:
@@ -218,7 +238,8 @@ def main(argv: list[str] | None = None) -> int:
         _write(res, a.out)
         return 0
     if a.cmd == "search":
-        res = search_pair(_fresh_roots(Path(a.a)), _fresh_roots(Path(a.b)))
+        (ra, xa), (rb, xb) = _fresh_roots(Path(a.a)), _fresh_roots(Path(a.b))
+        res = search_pair(ra, rb, (xa, xb))
         res["rows_sha256"] = None  # collects are matched by the join itself
         res["inputs"] = {"a": a.a, "b": a.b}
         _write(res, a.out)

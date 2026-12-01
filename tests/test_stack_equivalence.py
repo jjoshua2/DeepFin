@@ -187,3 +187,12 @@ def test_support_comes_from_the_visit_sentinel_not_the_zero_filled_prior() -> No
     assert d["prior_support_mismatch_rows"] == 1.0
     assert d["log_prior_max_abs"] == 0.0  # compared on the shared support only
 
+
+def test_an_opening_played_by_two_games_is_excluded_from_the_join() -> None:
+    keyed = [(("o1", 8, 11), 1), (("o1", 10, 12), 1),   # o1: one game
+             (("o2", 8, 21), 2), (("o2", 8, 21), 3),    # o2: two games share the first root
+             (("o3", 8, 31), 4), (("o3", 9, 32), 5)]    # o3: two games, distinct keys
+    keep, repeated = se.single_occurrence(keyed)
+    assert keep == [True, True, False, False, False, False]
+    assert repeated == 2
+
