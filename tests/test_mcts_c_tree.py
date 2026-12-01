@@ -405,6 +405,67 @@ def test_continue_gumbel_sims_rejects_mis_shaped_arrays() -> None:
     assert all(int(a) in set(remaining) for a in rem[0])
 
 
+@pytest.mark.parametrize(
+    "case",
+    ["bad_relations_shape", "zero_row_enc_buf"],
+)
+def test_start_gumbel_sims_refusals_release_every_input_reference(case: str) -> None:
+    """A refused start_gumbel_sims must drop every reference it took.
+
+    The relations-buffer and empty-encode-buffer refusals used to release only
+    the encode buffer, so each refused call leaked one reference to the
+    root_ids / budget / root_qs arrays (PyArray_FROMANY hands back the caller's
+    own array when it is already int32/float64 C-contiguous). Observable as a
+    refcount that grows by one per call. A later well-formed call must still
+    run, so the refusal must not leave a half-built simulation state behind.
+    """
+    import sys
+
+    cboard_cls = _require_cboard()
+    cb = cboard_cls.from_board(chess.Board())
+    legal = cb.legal_move_indices().astype(np.int32, copy=False)
+    tree = MCTSTree()
+    rid = tree.add_root(1, 0.0)
+    tree.expand(rid, legal, np.full(legal.size, 1.0 / legal.size, dtype=np.float64))
+    pri = np.zeros(4672, dtype=np.float64)
+    pri[legal] = 1.0 / legal.size
+    gum = np.zeros(4672, dtype=np.float64)
+    remaining = [int(legal[0]), int(legal[1])]
+    root_ids = np.array([rid], dtype=np.int32)
+    budget = np.array([8], dtype=np.int32)
+    root_qs = np.array([0.0], dtype=np.float64)
+    if case == "bad_relations_shape":
+        enc_buf = np.empty((64, 146, 8, 8), dtype=np.float32)
+        rel_buf: np.ndarray | None = np.zeros((64, 5, 64, 63), dtype=np.uint8)
+        match = "relations buffer"
+    else:
+        enc_buf = np.empty((0, 146, 8, 8), dtype=np.float32)
+        rel_buf = None
+        match = "at least one row"
+
+    def _start(enc: np.ndarray, rel: np.ndarray | None):
+        return tree.start_gumbel_sims(
+            [cb], root_ids, [remaining], [gum], [pri], budget, root_qs,
+            0.1, 50.0, 2.5, 1.2, True, enc, 0, 0, 0, rel,
+        )
+
+    arrays = (root_ids, budget, root_qs, enc_buf)
+    before = [sys.getrefcount(a) for a in arrays]
+    for _ in range(25):
+        with pytest.raises(ValueError, match=match):
+            _start(enc_buf, rel_buf)
+    after = [sys.getrefcount(a) for a in arrays]
+    assert after == before, f"refcount drift (root_ids, budget, root_qs, enc_buf): {before} -> {after}"
+
+    result = _start(np.empty((64, 146, 8, 8), dtype=np.float32), None)
+    while result is not None:
+        n = int(result)
+        result = tree.continue_gumbel_sims(
+            np.zeros((n, 4672), dtype=np.float32), np.zeros((n, 3), dtype=np.float32),
+        )
+    assert len(tree.get_gumbel_remaining()[0]) >= 1
+
+
 def test_compact_gumbel_state_keeps_scores_aligned_during_halving() -> None:
     """Distinct candidate scores must follow actions through every in-place sort."""
     cboard_cls = _require_cboard()
