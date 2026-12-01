@@ -50,12 +50,22 @@ static PyTypeObject *g_cboard_type = NULL;
 
 static pthread_rwlock_t g_tables_lock = PTHREAD_RWLOCK_INITIALIZER;
 static pthread_mutex_t g_root_lock = PTHREAD_MUTEX_INITIALIZER;
-static PyObject *g_path = NULL;  /* str of the last successful init, or NULL */
+/* Path of the last successful init, or NULL. C-owned so it is swapped and
+ * cleared under the same exclusive lock as the table set it names (path()
+ * reads it under the shared lock). Never wait for the GIL while holding the
+ * exclusive lock: largest()/path() hold the GIL while acquiring the shared
+ * lock. */
+static char *g_path = NULL;
 /* Bumped (under the exclusive lock) by every init() that reached Fathom and by
  * every free(): the identity of the table set now loaded. probe_wdl_batch
  * compares it under the shared lock, so a caller holding the number of the set
  * it was configured for can never be answered from another set. */
 static unsigned long long g_generation = 1;
+/* Test seam (`_pause_next_lifecycle`): microseconds the next init()/free()
+ * sleeps after releasing the exclusive lock, as if descheduled there. Read and
+ * cleared under that lock, so exactly one lifecycle call pauses. Anything such
+ * a call still wrote after the unlock would land after a later call's. */
+static unsigned g_lifecycle_pause_us = 0;
 
 static int ensure_cboard_type(void) {
     if (g_cboard_type) return 0;
@@ -375,19 +385,29 @@ static PyObject *tb_init_py(PyObject *self, PyObject *args) {
         Py_DECREF(keep);
         return NULL;
     }
+    char *new_path = path[0] != '\0' ? strdup(path) : NULL;
+    if (path[0] != '\0' && new_path == NULL) {
+        Py_DECREF(keep);
+        return PyErr_NoMemory();
+    }
     int rc;
-    unsigned largest;
+    unsigned largest, pause_us;
     Py_BEGIN_ALLOW_THREADS
     pthread_rwlock_wrlock(&g_tables_lock);
     rc = df_tb_init(path);
     largest = df_tb_largest();
+    free(g_path);
+    g_path = (rc == 0 && largest > 0) ? new_path : NULL;
+    if (g_path != new_path) free(new_path);
     g_generation++;
+    pause_us = g_lifecycle_pause_us;
+    g_lifecycle_pause_us = 0;
     pthread_rwlock_unlock(&g_tables_lock);
+    if (pause_us) usleep(pause_us);
     Py_END_ALLOW_THREADS
     if (rc != 0) {
         PyErr_Format(PyExc_RuntimeError, "Fathom tb_init failed for %s", path);
         Py_DECREF(keep);
-        Py_CLEAR(g_path);
         return NULL;
     }
     if (path[0] != '\0' && largest == 0) {
@@ -396,22 +416,36 @@ static PyObject *tb_init_py(PyObject *self, PyObject *args) {
          * now empty, and path() says so. */
         PyErr_Format(PyExc_ValueError, "no Syzygy tables found under %s", path);
         Py_DECREF(keep);
-        Py_CLEAR(g_path);
         return NULL;
     }
-    if (path[0] == '\0') Py_CLEAR(keep);
-    Py_XSETREF(g_path, keep);
+    Py_DECREF(keep);
     return PyLong_FromUnsignedLong(largest);
 }
 
 static PyObject *tb_free_py(PyObject *self, PyObject *Py_UNUSED(ignored)) {
+    unsigned pause_us;
     Py_BEGIN_ALLOW_THREADS
     pthread_rwlock_wrlock(&g_tables_lock);
     df_tb_free();
+    free(g_path);
+    g_path = NULL;
     g_generation++;
+    pause_us = g_lifecycle_pause_us;
+    g_lifecycle_pause_us = 0;
+    pthread_rwlock_unlock(&g_tables_lock);
+    if (pause_us) usleep(pause_us);
+    Py_END_ALLOW_THREADS
+    Py_RETURN_NONE;
+}
+
+static PyObject *tb_pause_next_lifecycle_py(PyObject *self, PyObject *args) {
+    unsigned int us;
+    if (!PyArg_ParseTuple(args, "I", &us)) return NULL;
+    Py_BEGIN_ALLOW_THREADS
+    pthread_rwlock_wrlock(&g_tables_lock);
+    g_lifecycle_pause_us = us;
     pthread_rwlock_unlock(&g_tables_lock);
     Py_END_ALLOW_THREADS
-    Py_CLEAR(g_path);
     Py_RETURN_NONE;
 }
 
@@ -475,8 +509,18 @@ static PyObject *tb_validate_table_py(PyObject *self, PyObject *args) {
 }
 
 static PyObject *tb_path_py(PyObject *self, PyObject *Py_UNUSED(ignored)) {
-    if (!g_path) Py_RETURN_NONE;
-    return Py_NewRef(g_path);
+    /* Copy under the shared lock, build the str after releasing it: creating
+     * a Python object can run arbitrary code (GC finalizers) that may call
+     * free()/init() on this thread, which would wait on the lock held here. */
+    pthread_rwlock_rdlock(&g_tables_lock);
+    char *copy = g_path ? strdup(g_path) : NULL;
+    int lost = g_path != NULL && copy == NULL;
+    pthread_rwlock_unlock(&g_tables_lock);
+    if (lost) return PyErr_NoMemory();
+    if (!copy) Py_RETURN_NONE;
+    PyObject *result = PyUnicode_FromString(copy);
+    free(copy);
+    return result;
 }
 
 static PyObject *tb_probe_wdl_py(PyObject *self, PyObject *obj) {
@@ -663,6 +707,9 @@ static PyMethodDef tb_methods[] = {
      "probe_dtz(cboard) -> int | None. DTZ for the side to move; ignores the "
      "halfmove clock (python-chess probe_dtz contract)."},
     {"probe_wdl_fen", tb_probe_wdl_fen_py, METH_VARARGS, "probe_wdl for a FEN string."},
+    {"_pause_next_lifecycle", tb_pause_next_lifecycle_py, METH_VARARGS,
+     "_pause_next_lifecycle(us) -> None. Tests only: the next init()/free() sleeps "
+     "``us`` microseconds after releasing the table lock, before it returns."},
     {"generation", tb_generation_py, METH_NOARGS,
      "generation() -> int. Identity of the loaded table set: changes on every init() "
      "that reaches Fathom and every free()."},

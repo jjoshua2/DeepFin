@@ -296,11 +296,26 @@ def test_real_position_batch_honours_the_history_encoding() -> None:
     assert differing > 50, f"only {differing} planes differ — layouts too close"
 
 
-class _StubPackage:
-    """Stands in for a loaded AOTInductor package."""
+def _stub_heads(xt: torch.Tensor, w: torch.Tensor) -> dict:
+    """Outputs that depend on the bound weight ``w`` (64 per-feature gains).
 
-    def __init__(self, out: dict) -> None:
+    They must: verify's rebind-tracking probe (issue #420) perturbs the declared
+    constants and requires the package to follow, and refuses a model whose
+    outputs do not move at all.
+    """
+    g = torch.Generator().manual_seed(0)
+    proj_p = torch.randn(64, POLICY_SIZE, generator=g)
+    proj_w = torch.randn(64, 3, generator=g)
+    feat = xt.reshape(int(xt.shape[0]), -1)[:, :64].float() * w.float()
+    return {"policy": (feat @ proj_p) * 0.25, "wdl": (feat @ proj_w) * 0.25}
+
+
+class _StubPackage:
+    """Stands in for a loaded AOTInductor package; computes from what it was bound."""
+
+    def __init__(self, out: dict | None = None) -> None:
         self._out = out
+        self._w = torch.ones(64, dtype=torch.bfloat16)  # build-time constant
         self.rebinds: list[tuple[dict, bool]] = []
         self.fed: list[torch.Tensor] = []
 
@@ -309,10 +324,12 @@ class _StubPackage:
 
     def load_constants(self, constants: dict, *, check_full_update: bool = True) -> None:
         self.rebinds.append((constants, check_full_update))
+        if "w" in constants:
+            self._w = constants["w"].detach().clone()
 
     def __call__(self, xt: torch.Tensor) -> dict:
         self.fed.append(xt)
-        return self._out
+        return _stub_heads(xt, self._w) if self._out is None else self._out
 
 
 class _StubModel(torch.nn.Module):
@@ -320,7 +337,8 @@ class _StubModel(torch.nn.Module):
 
     def __init__(self) -> None:
         super().__init__()
-        self.w = torch.nn.Parameter(torch.zeros(1))
+        # bf16 like production's reference model, so the payload cast is exact.
+        self.w = torch.nn.Parameter(torch.ones(64, dtype=torch.bfloat16))
         self.input_history_encoding = _PROD_HISTORY
         self.input_extra_features = _PROD_EXTRA
         self.policy_encoding = "lc0_1858"
@@ -328,11 +346,7 @@ class _StubModel(torch.nn.Module):
 
     def forward(self, xt: torch.Tensor) -> dict:
         self.seen.append(xt)
-        n = int(xt.shape[0])
-        return {
-            "policy": torch.zeros((n, POLICY_SIZE), dtype=torch.float32),
-            "wdl": torch.zeros((n, 3), dtype=torch.float32),
-        }
+        return _stub_heads(xt, self.w)
 
 
 @pytest.mark.parametrize("coverage_error", [False, True])
@@ -357,10 +371,7 @@ def test_verify_packages_uses_runtime_constant_coverage_check(
             if coverage_error and check_full_update:
                 raise RuntimeError("incomplete constant update")
 
-    package = CoverageCheckingPackage({
-        "policy": torch.zeros((2, POLICY_SIZE), dtype=torch.float32),
-        "wdl": torch.zeros((2, 3), dtype=torch.float32),
-    })
+    package = CoverageCheckingPackage()
     monkeypatch.setattr(MOD, "_aoti_load_package", lambda p: package)
     (tmp_path / "chess_b2.pt2").write_bytes(b"synthetic package")
     model = _StubModel()
@@ -370,18 +381,22 @@ def test_verify_packages_uses_runtime_constant_coverage_check(
         input_planes=175, tv_ratio_max=1.5, verify_n=1, seed=3,
     )
 
-    assert len(package.rebinds) == 1
     constants, actual_check_full = package.rebinds[0]
     assert set(constants) == {"w"}
     if coverage_error and check_full:
+        assert len(package.rebinds) == 1
         assert (n_pass, n_fail) == (0, 1), rows
         assert rows == [(2, "FAIL", "RuntimeError: incomplete constant update")]
         assert not package.fed
         assert not model.seen
     else:
         # The healthy rebind and explicit runtime escape hatch remain usable.
+        # Two rebinds: the real weights, then the rebind-tracking probe's
+        # perturbed ones (issue #420) -- both under the same coverage policy.
         assert (n_pass, n_fail) == (1, 0), rows
-        assert len(package.fed) == 1
+        assert len(package.rebinds) == 2
+        assert len(package.fed) == 2
+        assert package.rebinds[1][1] is check_full
     assert actual_check_full is check_full
 
 
@@ -405,13 +420,8 @@ def test_verify_packages_encodes_in_the_models_own_encoding(
         return real_batch(n, **kwargs)  # pyright: ignore[reportArgumentType]
 
     monkeypatch.setattr(MOD, "_real_position_batch", recording)
-    monkeypatch.setattr(MOD, "build_aot_constants", lambda *a, **k: {})
     model = _StubModel()
-    stub_out = {
-        "policy": torch.zeros((2, POLICY_SIZE), dtype=torch.float32),
-        "wdl": torch.zeros((2, 3), dtype=torch.float32),
-    }
-    monkeypatch.setattr(MOD, "_aoti_load_package", lambda p: _StubPackage(stub_out))
+    monkeypatch.setattr(MOD, "_aoti_load_package", lambda p: _StubPackage())
     (tmp_path / "chess_b2.pt2").write_bytes(b"x")
 
     n_pass, n_fail, rows = MOD.verify_packages(
@@ -429,9 +439,9 @@ def test_verify_packages_encodes_in_the_models_own_encoding(
     # construction re-runs the same rows at a different batch size.
     fed = model.seen[0].float().numpy()
     assert fed.shape == (2, 175, 8, 8)
-    assert [int(t.shape[0]) for t in model.seen[1:]] == [1, 1], (
+    assert [int(t.shape[0]) for t in model.seen[1:3]] == [1, 1], (
         "the eager control must re-run the batch at a DIFFERENT shape, got "
-        f"{[int(t.shape[0]) for t in model.seen[1:]]}"
+        f"{[int(t.shape[0]) for t in model.seen[1:3]]}"
     )
     legacy = _real_position_batch(
         2, input_extra_features=_PROD_EXTRA,

@@ -5,9 +5,12 @@ Bank `~/chess-artifacts/operations/rl-sibling-compact/` (prefix `SC/`): `launch_
 (`rt_G1`, G1's train record, `G1_baked.pt`, its verdict files, its launcher's definitions and tools), the L3 arm's fit,
 `pool_G3`'s hold-out, `common23/`. Code: the plan store in this PR. Matches at the pin `d08b03adb`.
 
-**Pre-launch amendment (the operator fills this ONE line before `SC_GO`; the merge sha is unknown until merge):**
-`TSHA = <merge commit>; launch_sc.sh <sha256>; SHA256SUMS <sha256>; LEARN_DIFF_SHA <sha256>` — then, after the CPU and
-GPU pre-launch stages, `SEALED.json <sha256>, W = <value>` on the same line before `SC_GO_TRAIN`.
+**Pre-launch amendment (filled 12-01 after the merge; bank v2, after the round-2 review; v1 files kept as `*.v1`):**
+`TSHA = 9948b096b; launch_sc.sh 3e8cdb3fc51e4e2635e79997bf546adbb184f3999de24670749ec97822d3c92e; SHA256SUMS
+c01fa91909d336d90e5f218c8e5b3377fb9fc98d3891c713ef567c22fa682d8e; LEARN_DIFF_SHA
+f0c7e36dd7806c24067f742eccb4803141df1aa9d376d9f12fe13311e93002ff` (pin→9948b096b; equal to the reviewed pin→`b7dfd65ac`
+diff, the merge's tree being the PR head's) — then, after the CPU and GPU pre-launch stages, the operator adds
+`SEALED.json <sha256>, W = <value>` on this line before `SC_GO_TRAIN`.
 
 **Up front:** if the deep-SF ordering reading improves but the 64-sim match does not resolve, the result is reported as
 **"value head improved, strength not resolved"**. It is not a strength claim and not a failure of the idea.
@@ -75,7 +78,10 @@ only in `simple_rl/learn.py` (its diff sha256 must equal the reviewed `LEARN_DIF
 `inference.py` and `utils/gpu_entry_points.py`, with no `.c`/`.h`/`.pyx`/`setup.py` change. **`inference.py` IS in the
 closure** (`rep_fix.apply` → `mcts/__init__` → `mcts/gumbel.py`; an earlier draft said otherwise). Its pin→main change
 is forward-size tracing gated on `CAE_BATCH_TRACE` (off unless set; training builds no evaluator); the launcher refuses
-to start with `CAE_BATCH_TRACE` or `CAE_BUCKET_HIST` set. On the tiny fixture the closure is 93 files, and pin→head
+to start with `CAE_BATCH_TRACE` or `CAE_BUCKET_HIST` set. The same change also threads an optional `live_rows` count
+through the `DirectGPUEvaluator` / `AOTEvaluator` / `SlotBroker` entries, read only by that trace and histogram; it is
+equally inert for training, which constructs none of them (`run --collect-from` reuses `rt_G1` via `reference_collect`,
+never `collect_generation`, the only `simple_rl/` path that builds an evaluator; `--no-eval` plays no arena). On the tiny fixture the closure is 93 files, and pin→head
 differs in exactly `inference.py`, `learn.py`, `sibling_store.py`. Snapshot command (any phase, CPU):
 `CUDA_VISIBLE_DEVICES= PYTHONPATH=. $PY scripts/sibling_store_probe.py share OUT.json 1 INIT RUN -- <run flags>
 --w-sibling 1 ...` → `OUT.json → repo_modules`.
@@ -85,17 +91,21 @@ differs in exactly `inference.py`, `learn.py`, `sibling_store.py`. Snapshot comm
 `launch_sc.sh cpu` (CUDA_VISIBLE_DEVICES set and empty; may run while the proof holds the GPU): P1 store
 (`--plan-store`, run seed 2026113041 = G1's `SEED_C1`, batch 512, rows 128, pair seed 0, hold-out 0.05), P2 leakage
 (`sc_check.py leak`: audit game ids vs `rt_G1`'s, and audit inputs vs its row `x_hash`; both 0 else `HOLD_LEAK`), P3 W,
-codecheck. `launch_sc.sh` (GPU, under `gpu_guard_sc.sh` = `gpu_guard_fv.sh` [417ff6c1] with stage `sc`, this bank,
-fv's lock read-only; idle rule unchanged: cap 6,144, band −512/+1,536, utilisation < 20 %): the CPU steps if not done,
+codecheck, `presame` (S's train arguments resolved by the train worktree's own `train_settings`, diffed against G1's
+train-manifest settings before any GPU work; only the term may differ, else `HOLD_TRAIN_CHECK`). `launch_sc.sh` (GPU,
+under `gpu_guard_sc.sh` = `gpu_guard_fv.sh` [417ff6c1] with stage `sc`, this bank, and fv's launch lock locked
+EXCLUSIVELY, so a fast-volume relaunch refuses while it runs: run it only after `FV_DONE` or with fast-volume parked;
+idle rule unchanged: cap 6,144, band −512/+1,536, utilisation < 20 %): the CPU steps if not done,
 P4 3-update smoke and P5 50 updates (`sibling_store_probe.py steps`: per-update peaks; `HOLD_MEM` if peak reserved >
-0.85 × total, `HOLD_COST` if the P5 median step > 1.5 s; the consumer's own w and pairs every update), then `seal`. It
+0.85 × total, `HOLD_COST` if the P5 median step > 1.5 s; the consumer's own w and pairs every update), codecheck again
+on the union of the CPU and GPU import closures, then `seal`, then `presame` again at the sealed W. It
 trains only once `SC_GO_TRAIN` names `SEALED.json`'s sha256: `simple_rl_loop.py run --run-dir run/arm_S --collect-from
 $FV/run/rt_G1 --generations 1` + G1's flags (launch_fv.sh's definitions, verbatim) + the term at the sealed W +
 G1's snapshot updates, then the take-effect and same-recipe checks (`HOLD_TRAIN_CHECK`), then at the pin: lib23's fits
 and bake, `recal_bounds_fv.py`, the match, `contrast_fv.py`, `sc_check.py rule` → `run/verdict.json`. It refuses unless
 G1's verdict files exist, pins G1_baked / `rt_G1` / G1's train manifest by sha256 in `run/inputs.txt`, and has
 GO / release / pid / exit / resume.log / HOLD_* / disk and RAM floors as launch_fv.sh. Harness `test/harness_sc.sh`
-(fake HOME, `CUDA_VISIBLE_DEVICES=` empty): PASS=27 WRONG=0. The three mechanism readings follow `SC_DONE`.
+(fake HOME, `CUDA_VISIBLE_DEVICES=` empty): PASS=35 WRONG=0 (bank v2). The three mechanism readings follow `SC_DONE`.
 
 ## Confounds
 
