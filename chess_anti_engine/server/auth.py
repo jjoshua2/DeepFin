@@ -9,6 +9,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import threading
 import time
 from collections.abc import Generator
@@ -118,6 +119,44 @@ def check_new_password(password: str) -> None:
         raise WeakPassword(
             f"password must be at least {MIN_PASSWORD_LENGTH} characters; "
             f"got {len(password)}"
+        )
+
+
+MAX_USERNAME_LENGTH = 64
+"""Longest username self-registration will create."""
+
+_NEW_USERNAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+class InvalidUsername(ValueError):
+    """A username being CREATED by self-registration is not acceptable."""
+
+
+def check_new_username(username: str) -> None:
+    """Raise :class:`InvalidUsername` unless self-registration may create it.
+
+    A self-registered name is chosen by an unknown client and then used as ONE
+    path component (the per-user quarantine and arena buckets), a `users.json`
+    key and a `%s` argument in operator-facing warnings. Measured before this
+    check existed: a name with a newline forged a second line in the server
+    log, and a name with a NUL byte or longer than the filesystem's 255-byte
+    component limit was CREATED and then answered 500 on every route it used,
+    while counting against the account cap.
+
+    ASCII letters, digits, `.`, `_`, `-`; starts with a letter or digit (so not
+    `.`/`..` and not an option-looking `-name`); at most
+    :data:`MAX_USERNAME_LENGTH` characters. Like the password policy it applies
+    on CREATION only: operator-made accounts are not re-checked.
+    """
+    name = str(username)
+    if len(name) > MAX_USERNAME_LENGTH:
+        raise InvalidUsername(
+            f"username must be at most {MAX_USERNAME_LENGTH} characters; got {len(name)}"
+        )
+    if not _NEW_USERNAME_RE.fullmatch(name):
+        raise InvalidUsername(
+            "username may contain only ASCII letters, digits, '.', '_' and '-', "
+            "and must start with a letter or digit"
         )
 
 
