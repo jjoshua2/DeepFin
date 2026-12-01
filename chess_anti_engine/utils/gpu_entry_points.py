@@ -131,6 +131,7 @@ GPU_ENTRY_POINT_NAMES: frozenset[str] = frozenset({
     "harvest_gate_step.py",
     "holdout_policy_screen.py",
     "host_overlap_probe.py",
+    "input_encoding_screen.py",
     "inspect_onnx.py",
     "launch_gen2.sh",
     "launch_stage3.sh",

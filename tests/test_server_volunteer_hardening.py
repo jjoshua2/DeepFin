@@ -372,6 +372,100 @@ def test_require_worker_lease_reaches_the_server_command_line(monkeypatch, tmp_p
         assert ("--require-worker-lease" in built[0]) is expected, built[0]
 
 
+def _drive_harness_argv(monkeypatch, tmp_path, extra: dict) -> list[list[str]]:
+    import chess_anti_engine.tune.distributed_runtime as dr_mod
+    import chess_anti_engine.tune.harness as harness_mod
+
+    built: list[list[str]] = []
+
+    def _fake_spawn(cmd, **_kwargs):
+        built.append([str(c) for c in cmd])
+        raise RuntimeError("stop after argv is built")
+
+    monkeypatch.setattr(dr_mod, "_spawn_with_reap", _fake_spawn)
+    monkeypatch.setattr(
+        harness_mod, "_prepare_distributed_worker_auth", lambda **kw: ("tester", None),
+    )
+    cfg = {
+        "distributed_workers_per_trial": 1,
+        "distributed_server_host": "127.0.0.1",
+        "distributed_server_port": 45999,
+        **extra,
+    }
+    with contextlib.suppress(RuntimeError):
+        harness_mod._launch_distributed_server(base_config=cfg, work_dir=tmp_path / "wd")
+    return built
+
+
+def test_self_register_cap_reaches_the_server_command_line(monkeypatch, tmp_path) -> None:
+    """#410 hop 1->2, EXECUTED: the cap travels with the flag."""
+    built = _drive_harness_argv(
+        monkeypatch, tmp_path,
+        {"worker_self_register": True, "worker_self_register_max_accounts": 50},
+    )
+    assert built, "driver never built a server command line"
+    argv = built[0]
+    assert "--worker-self-register" in argv
+    i = argv.index("--worker-self-register-max-accounts")
+    assert argv[i + 1] == "50", argv
+
+
+def test_the_driver_refuses_self_register_without_a_cap_before_spawning(
+    monkeypatch, tmp_path,
+) -> None:
+    with pytest.raises(ValueError, match="worker_self_register_max_accounts is not set"):
+        _drive_harness_argv(monkeypatch, tmp_path, {"worker_self_register": True})
+
+
+def test_self_register_cap_reaches_create_app(monkeypatch) -> None:
+    """#410 hop 3->4, EXECUTED: parse real argv and see what `create_app` gets."""
+    import chess_anti_engine.server.app as app_mod
+    import chess_anti_engine.server.run_server as run_server_mod
+    import uvicorn
+
+    seen: dict[str, object] = {}
+    monkeypatch.setattr(app_mod, "create_app", lambda **kw: seen.update(kw) or object())
+    monkeypatch.setattr(uvicorn, "run", lambda *a, **k: None)
+    for argv, expected in (([], None), (["--worker-self-register-max-accounts", "7"], 7)):
+        seen.clear()
+        monkeypatch.setattr("sys.argv", ["run_server", "--server-root", "/tmp/x", *argv])
+        run_server_mod.main()
+        assert seen["worker_self_register_max_accounts"] == expected, (argv, seen)
+
+
+@pytest.mark.parametrize(
+    ("cfg", "match"),
+    [
+        ({"tune": {"worker_self_register": True}}, "is not set"),
+        ({"worker_self_register": True}, "is not set"),
+        ({"tune": {"worker_self_register": True,
+                   "worker_self_register_max_accounts": 200}}, "quarantine_max_entries=200"),
+        ({"tune": {"worker_self_register_max_accounts": "50"}}, "must be an integer"),
+        ({"tune": {"worker_self_register_max_accounts": 0}}, ">= 1"),
+        ({"tune": {"worker_self_register": "false",
+                   "worker_self_register_max_accounts": 5}}, "must be a boolean"),
+    ],
+    ids=["tune-no-cap", "root-no-cap", "cap-at-ceiling", "str-cap", "zero-cap", "quoted-flag"],
+)
+def test_the_yaml_loader_refuses_an_unsafe_self_register_cap(cfg: dict, match: str) -> None:
+    """#410 at config load: fatal at launch, and a live reload carrying the
+    same pair is rejected whole (the loader runs on both)."""
+    from chess_anti_engine.utils.config_yaml import flatten_run_config_defaults
+
+    with pytest.raises(ValueError, match=match):
+        flatten_run_config_defaults(cfg)
+
+
+def test_the_yaml_loader_accepts_a_safe_cap_and_the_closed_default() -> None:
+    from chess_anti_engine.utils.config_yaml import flatten_run_config_defaults
+
+    flat = flatten_run_config_defaults(
+        {"tune": {"worker_self_register": True, "worker_self_register_max_accounts": 199}}
+    )
+    assert flat["worker_self_register_max_accounts"] == 199
+    assert "worker_self_register_max_accounts" not in flatten_run_config_defaults({})
+
+
 def test_cleartext_guard_is_on_the_worker_startup_path() -> None:
     """The pure function is tested above; this proves it is CALLED.
 

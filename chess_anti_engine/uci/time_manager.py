@@ -7,7 +7,7 @@ is a tuning exercise that should land after the engine plays at all.
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .protocol import GoArgs
 
@@ -359,6 +359,34 @@ def _at_once_threshold_ms(search_cost_ms: float, inc_ms: int, movestogo: int | N
     if movestogo is not None and movestogo > 0:
         funded = min(funded, int(movestogo))
     return max(search_cost_ms, funded * max(0.0, search_cost_ms - max(0, int(inc_ms))))
+
+
+def fill_missing_own_clock(
+    args: GoArgs, *, side_to_move_is_white: bool,
+) -> tuple[GoArgs, str | None]:
+    """``(args, note)``: a `go` that sends the OPPONENT's clock but not the
+    side to move's, and no other bound, gets the side to move's clock as 0 ms;
+    ``note`` says so (None: ``args`` unchanged).
+
+    Without this, ``go wtime 5000 winc 100`` with Black to move named no bound
+    for the search at all, ran open-ended, and never answered: a loss on time
+    for a single dropped token. Stockfish reads the missing clock as 0 the same
+    way, so the move is answered at once (`clock_exhausted`). A `go` with
+    neither clock (``go winc 100 binc 100``) is left alone: UCI reads it, like
+    a bare ``go``, as an untimed search that ends on ``stop``."""
+    own, other = ("wtime", "btime") if side_to_move_is_white else ("btime", "wtime")
+    own_ms = args.wtime_ms if side_to_move_is_white else args.btime_ms
+    other_ms = args.btime_ms if side_to_move_is_white else args.wtime_ms
+    if (own_ms is not None or other_ms is None or args.infinite
+            or args.movetime_ms is not None or args.nodes is not None
+            or args.depth is not None or args.mate is not None):
+        return args, None
+    filled = replace(args, **{f"{own}_ms": 0})
+    side = "white" if side_to_move_is_white else "black"
+    return filled, (
+        f"go: no {own} for the side to move ({side}), only {other}; "
+        f"treating {side}'s clock as 0 ms"
+    )
 
 
 def _select_clock(args: GoArgs, white: bool) -> tuple[int | None, int | None]:

@@ -5199,11 +5199,14 @@ static PyObject *MCTSTree_start_gumbel_sims(MCTSTreeObject *self, PyObject *args
         uint8_t *rel_data = NULL;
         if (!parse_relations_buffer(rel_buf_obj, (int)PyArray_DIM(enc_arr, 0),
                                     &rel_arr, &rel_data)) {
-            /* We still own the PyArray_FROMANY ref on enc_arr here (the
-             * strong ref into g is only taken below), and g->enc_data was
-             * already set — clear it so a half-initialized g can't be used. */
-            g->enc_data = NULL;
-            Py_DECREF(enc_arr);
+            /* Same release set as every earlier error return: the three
+             * PyArray_FROMANY refs and enc_arr's (the strong ref into g is
+             * only taken below), and gss_free so a half-initialized g can't
+             * be used. These returns used to release enc_arr ONLY, leaking
+             * one reference to root_ids/budget/root_qs per refused call. */
+            gss_free(g);
+            Py_DECREF(root_ids_arr); Py_DECREF(budget_arr);
+            Py_DECREF(root_qs_arr); Py_DECREF(enc_arr);
             return NULL;
         }
         g->rel_data = rel_data;
@@ -5212,12 +5215,11 @@ static PyObject *MCTSTree_start_gumbel_sims(MCTSTreeObject *self, PyObject *args
     g->enc_capacity = (int32_t)PyArray_DIM(enc_arr, 0);
     if (g->enc_capacity < 1) {
         /* The buffer-full flush needs room for at least one leaf, or it
-         * would return with nothing to evaluate. */
-        g->enc_data = NULL;
-        Py_XDECREF(g->rel_arr_ref);
-        g->rel_arr_ref = NULL;
-        g->rel_data = NULL;
-        Py_DECREF(enc_arr);
+         * would return with nothing to evaluate. gss_free also drops the
+         * relations ref taken just above. */
+        gss_free(g);
+        Py_DECREF(root_ids_arr); Py_DECREF(budget_arr);
+        Py_DECREF(root_qs_arr); Py_DECREF(enc_arr);
         PyErr_SetString(PyExc_ValueError, "start_gumbel_sims: enc_buf must have at least one row");
         return NULL;
     }
