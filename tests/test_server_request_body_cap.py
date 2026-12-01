@@ -31,9 +31,9 @@ def spooled(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
     real = fp.SpooledTemporaryFile
 
     class _Counting(real):  # type: ignore[misc, valid-type]
-        def write(self, data):  # type: ignore[override]
-            counter["bytes"] += len(data)
-            return super().write(data)
+        def write(self, s):
+            counter["bytes"] += len(s)
+            return super().write(s)
 
     monkeypatch.setattr(fp, "SpooledTemporaryFile", _Counting)
     return counter
