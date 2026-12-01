@@ -73,7 +73,6 @@ from chess_anti_engine.mcts.gumbel import (
     _softmax,
     policy_temp_active,
     _wdl_to_q,
-    REPETITION_DRAW_IN_TREE_TWOFOLD,
     assert_c_path_can_run,
     gumbel_policy_diagnostics,
     repetition_rule_code,
@@ -89,25 +88,16 @@ from chess_anti_engine.mcts.solved_root import SolvedRootWitnessUnavailable
 from chess_anti_engine.moves import POLICY_SIZE
 
 
-def _apply_repetition_rule(tree: object, code: int) -> None:
+def _apply_repetition_rule(tree: MCTSTree, code: int) -> None:
     """Hand ``GumbelConfig.repetition_draw`` (#1581) to a tree before its search.
 
     Set on EVERY call, not only off the default: the rule is tree-object state,
     so a caller-owned tree searched once under the in-tree rule would otherwise
-    keep it for the next default-config search. A compiled tree without the
-    method predates the option and runs only the legacy rule -- fine for the
-    default, refused for anything else (accepted-then-ignored otherwise).
+    keep it for the next default-config search. The method is in
+    ``ext_check.REQUIRED_MCTSTREE_METHODS``, so a build without it is refused
+    at every entry point rather than silently running the legacy rule.
     """
-    setter = getattr(tree, "set_repetition_rule", None)
-    if setter is not None:
-        setter(int(code))
-    elif int(code) != 0:
-        raise RuntimeError(
-            "run_gumbel_root_many_c: repetition_draw="
-            f"{REPETITION_DRAW_IN_TREE_TWOFOLD!r} needs MCTSTree.set_repetition_rule, which "
-            "this compiled _mcts_tree lacks; rebuild with "
-            "python3 scripts/build_production_extensions.py"
-        )
+    tree.set_repetition_rule(int(code))
 
 
 # --- opt-in duplicate telemetry (audit C17) -------------------------------
