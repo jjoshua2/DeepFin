@@ -481,6 +481,9 @@ def build_recommended_worker(
         "syzygy_path": config.get("syzygy_path") or None,
         "stockfish_syzygy_path": config.get("stockfish_syzygy_path") or None,
         "syzygy_rescore_policy": bool(config.get("syzygy_rescore_policy", False)),
+  # Opt-in rule-aware result rescore (#1596); default = historical last_wdl.
+        "syzygy_rescore_mode": str(config.get("syzygy_rescore_mode", "last_wdl")),
+        "syzygy_rescore_path": config.get("syzygy_rescore_path") or None,
         "syzygy_adjudicate": bool(config.get("syzygy_adjudicate", False)),
         "syzygy_adjudicate_fraction": float(config.get("syzygy_adjudicate_fraction", 1.0)),
         "syzygy_in_search": bool(config.get("syzygy_in_search", False)),

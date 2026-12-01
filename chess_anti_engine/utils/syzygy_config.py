@@ -10,11 +10,27 @@ def syzygy_outcome_mode(value: object) -> str:
     return value
 
 
+# Kept literal here (not imported from tablebase) so this module stays free of
+# native imports; tests pin it equal to tablebase.RESCORE_MODES.
+SYZYGY_RESCORE_MODES = ("last_wdl", "rule_aware")
+
+
+def syzygy_rescore_mode_value(value: object) -> str:
+    if not isinstance(value, str) or value not in SYZYGY_RESCORE_MODES:
+        raise ValueError(f"syzygy_rescore_mode must be one of {list(SYZYGY_RESCORE_MODES)}, got {value!r}")
+    return value
+
+
 def validate_selfplay_syzygy(config: Mapping[str, object]) -> None:
     """Validate effective strict options; legacy settings retain their behavior."""
     mode = syzygy_outcome_mode(config.get("syzygy_outcome_mode", "theoretical_wdl"))
+    rescore_mode = syzygy_rescore_mode_value(config.get("syzygy_rescore_mode", "last_wdl"))
     if mode != "rule50_match_v1":
         return
+    if rescore_mode != "last_wdl":
+        # Strict mode never rewrites a game's result from an earlier position,
+        # so the knob would be accepted and silently ignored there.
+        raise ValueError("rule50_match_v1 does not rescore results; syzygy_rescore_mode must stay last_wdl")
     path = config.get("syzygy_path")
     if not isinstance(path, str) or not path.strip():
         raise ValueError("rule50_match_v1 requires syzygy_path")

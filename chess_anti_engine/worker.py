@@ -4379,6 +4379,7 @@ class WorkerSession:
         # an unrelated key changes. Flagged by Codex adversarial review.
         "syzygy_outcome_mode", "syzygy_path", "stockfish_syzygy_path", "syzygy_rescore_policy",
         "syzygy_adjudicate", "syzygy_adjudicate_fraction", "syzygy_in_search",
+        "syzygy_rescore_mode", "syzygy_rescore_path",
         "policy_encoding", "input_extra_features",
         "use_dynamic_relations", "record_relations",
   # Remaining session-fixed fields built from reco. They used to propagate only
@@ -4499,6 +4500,7 @@ class WorkerSession:
         "record_sf_p0_regret", "record_fast_ply_value", "policy_encoding",
         "categorical_blend_frac", "categorical_search_blend_frac",
         "syzygy_path", "stockfish_syzygy_path", "syzygy_rescore_policy",
+        "syzygy_rescore_mode", "syzygy_rescore_path",
         "syzygy_adjudicate", "syzygy_adjudicate_fraction", "syzygy_in_search",
         "timeout_adjudication_threshold", "max_plies",
         "blindspot_harvest_out_path",
@@ -4963,6 +4965,8 @@ class WorkerSession:
                 syzygy_path=syzygy_path,
                 stockfish_syzygy_path=stockfish_syzygy_path,
                 syzygy_rescore_policy=bool(reco.get("syzygy_rescore_policy", False)),
+                syzygy_rescore_mode=str(reco.get("syzygy_rescore_mode", "last_wdl")),
+                syzygy_rescore_path=(str(reco.get("syzygy_rescore_path")) if reco.get("syzygy_rescore_path") else None),
                 syzygy_adjudicate=bool(reco.get("syzygy_adjudicate", False)),
                 syzygy_adjudicate_fraction=float(reco.get("syzygy_adjudicate_fraction", 1.0)),
                 syzygy_in_search=bool(reco.get("syzygy_in_search", False)),

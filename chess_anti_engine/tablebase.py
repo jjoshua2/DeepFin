@@ -21,6 +21,10 @@ Cursed-win / blessed-loss (±1) handling differs by purpose:
   * in-search functions (:class:`SyzygyProbe`) treat cursed as DRAW to
     match actual play under the 50-move rule, where a cursed win really
     does draw.
+  * the opt-in rule-aware rescore (:func:`rescore_game_rule_aware`,
+    ``syzygy_rescore_mode: rule_aware``) never lets a cursed/blessed
+    position, or a ±2 whose DTZ exceeds its 50-move budget, decide a game;
+    it also keeps a result the board itself ended by rule (#1596).
 """
 from __future__ import annotations
 
@@ -28,6 +32,7 @@ import logging
 import os
 import threading
 from collections.abc import Iterable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
@@ -482,6 +487,156 @@ def tb_adjudicate_result(
     if wdl == 2:
         return "1-0" if board.turn == chess.WHITE else "0-1"
     return "0-1" if board.turn == chess.WHITE else "1-0"
+
+
+# ── Rule-aware game rescoring (opt-in; #1596) ────────────────────────────────
+
+RESCORE_MODE_LAST_WDL = "last_wdl"
+RESCORE_MODE_RULE_AWARE = "rule_aware"
+RESCORE_MODES = (RESCORE_MODE_LAST_WDL, RESCORE_MODE_RULE_AWARE)
+
+
+@dataclass(frozen=True)
+class RuleAwareRescore:
+    """What :func:`rescore_game_rule_aware` decided, and from where.
+
+    ``reason`` is one of:
+      * ``"rule_ended"`` -- the game ended ON THE BOARD (checkmate, stalemate,
+        insufficient material, a genuine threefold, the fifty-move rule); its
+        natural result is kept and no tablebase position is consulted.
+      * ``"tb_position"`` -- the earliest tablebase position whose value is
+        reachable under its own 50-move clock decided ``result``; ``ply``,
+        ``fen``, ``wdl``, ``dtz`` and ``halfmove_clock`` describe it.
+      * ``"no_deciding_position"`` -- no eligible position decided (none
+        probed, or every probed one was cursed/blessed or out of clock
+        budget); the recorded result is kept.
+      * ``"no_tablebase"`` -- the table set could not be opened.
+    """
+
+    result: str
+    recorded_result: str
+    reason: str
+    ply: int | None = None
+    fen: str | None = None
+    wdl: int | None = None
+    dtz: int | None = None
+    halfmove_clock: int | None = None
+    probed_positions: int = 0
+    skipped_out_of_budget: int = 0
+
+    @property
+    def rescored(self) -> bool:
+        return self.result != self.recorded_result
+
+
+def _on_board_rule_result(board: chess.Board) -> str | None:
+    """The result if ``board`` ENDED the game by rule, else ``None``.
+
+    Genuine endings only: a threefold that has happened (not one claimable on
+    the next move), a fifty-move counter that has run out, mate, stalemate,
+    insufficient material. Mate outranks a fifty-move count on the same
+    position, as in :func:`_dtz_of_played_move`.
+    """
+    if board.is_checkmate():
+        return "0-1" if board.turn == chess.WHITE else "1-0"
+    if (
+        board.is_stalemate()
+        or board.is_insufficient_material()
+        or board.is_repetition(3)
+        or board.is_fifty_moves()
+    ):
+        return "1/2-1/2"
+    return None
+
+
+def rescore_game_rule_aware(
+    start: chess.Board,
+    moves: Iterable[chess.Move],
+    recorded_result: str,
+    syzygy_path: str,
+    *,
+    stopped_by_tablebase: bool = False,
+) -> RuleAwareRescore:
+    """Relabel a finished game from the tablebase WITHOUT overriding its rules.
+
+    The opt-in alternative to :func:`rescore_game_samples` (which takes the
+    LAST eligible board's plain WDL and so turns a threefold or fifty-move
+    draw in a won ending into a win, #1596).
+
+    * A game that ended by rule on the board keeps that result.
+    * Otherwise the EARLIEST tablebase-eligible position (``start`` included)
+      whose TB value is reachable under that position's own halfmove clock
+      decides: a TB draw always; a TB win/loss (WDL ±2) only when
+      ``|dtz| + halfmove_clock <= 100`` (:func:`_wdl_adjusted_for_rule50`).
+    * ⚑ Label convention of THIS mode: a cursed win / blessed loss (WDL ±1),
+      and a ±2 whose DTZ no longer fits the clock, never decide -- their
+      tablebase value is not reachable under the fifty-move rule. That is
+      the in-search convention (``SyzygyProbe(cursed_as_draw=True)``), NOT the
+      theoretical training-label convention of :func:`probe_wdl`, which this
+      mode deliberately does not use. Such a position is skipped and a later
+      one (after the next capture resets the clock, say) may still decide.
+    * No deciding position: the recorded result stands -- except when
+      ``stopped_by_tablebase`` (in-play adjudication ended the game AT its
+      final position, so no later position can decide): a final position
+      that was skipped then decides as a draw, its fifty-move value, rather
+      than leaving the theoretical cursed/out-of-budget adjudication in place.
+
+    ``start`` must carry its move stack (the repetition test reads it);
+    ``syzygy_path`` is the table set and is a PARAMETER on purpose: rescoring
+    a game with larger tables than its generating worker had (6- or 7-man
+    over a 5-man worker) is the intended use, at finalize or offline.
+    Python-chess documents that DTZ may be off by one in rare positions;
+    the clock boundary inherits that.
+    """
+    board = start.copy(stack=True)
+    played = list(moves)
+    for mv in played:
+        board.push(mv)
+    natural = _on_board_rule_result(board)
+    if natural is not None:
+        return RuleAwareRescore(result=natural, recorded_result=recorded_result, reason="rule_ended")
+    tablebase = get_tablebase(syzygy_path)
+    if tablebase is None:
+        return RuleAwareRescore(
+            result=recorded_result, recorded_result=recorded_result, reason="no_tablebase",
+        )
+    replay = start.copy(stack=True)
+    probed = 0
+    skipped = 0
+    for idx in range(len(played) + 1):
+        if idx > 0:
+            replay.push(played[idx - 1])
+        if not is_tb_eligible(replay) or replay.is_game_over(claim_draw=False):
+            continue
+        try:
+            wdl = int(tablebase.probe_wdl(replay))
+            dtz = int(tablebase.probe_dtz(replay))
+        except _TB_PROBE_ERRORS:
+            continue  # not covered by this table set
+        probed += 1
+        clock = int(replay.halfmove_clock)
+        if wdl == 0:
+            outcome = "1/2-1/2"
+        elif abs(wdl) == 2 and abs(_wdl_adjusted_for_rule50(dtz, clock)) == 2:
+            stm_wins = wdl > 0
+            white_wins = stm_wins == (replay.turn == chess.WHITE)
+            outcome = "1-0" if white_wins else "0-1"
+        elif stopped_by_tablebase and idx == len(played):
+            skipped += 1
+            outcome = "1/2-1/2"
+        else:
+            skipped += 1
+            continue
+        return RuleAwareRescore(
+            result=outcome, recorded_result=recorded_result, reason="tb_position",
+            ply=int(replay.ply()), fen=replay.fen(), wdl=wdl, dtz=dtz,
+            halfmove_clock=clock, probed_positions=probed, skipped_out_of_budget=skipped,
+        )
+    return RuleAwareRescore(
+        result=recorded_result, recorded_result=recorded_result,
+        reason="no_deciding_position", probed_positions=probed,
+        skipped_out_of_budget=skipped,
+    )
 
 
 def try_tb_root_move(

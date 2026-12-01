@@ -69,6 +69,13 @@ class GameProvenance:
     tablebase_witness: TablebaseWitness | None = None
     tablebase_policy_applied_plies: tuple[int, ...] = ()
     tablebase_policy_abstained_plies: tuple[int, ...] = ()
+    # syzygy_rescore_mode='rule_aware' only (None otherwise): why the result
+    # was kept or replaced (tablebase.RuleAwareRescore.reason) and, for
+    # 'tb_position', the absolute ply and FEN of the position that decided.
+    # natural vs rescored is resolved_result vs result.
+    tablebase_rescore_reason: str | None = None
+    tablebase_rescore_ply: int | None = None
+    tablebase_rescore_fen: str | None = None
 
 
 def capture_game_start(

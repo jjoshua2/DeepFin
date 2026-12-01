@@ -28,7 +28,11 @@ from chess_anti_engine.utils.architecture import (
     normalize_phase_piece_thresholds,
 )
 from chess_anti_engine.utils.sequential_selfplay import validate_sequential_selfplay_config
-from chess_anti_engine.utils.syzygy_config import validate_selfplay_syzygy, syzygy_outcome_mode
+from chess_anti_engine.utils.syzygy_config import (
+    syzygy_outcome_mode,
+    syzygy_rescore_mode_value,
+    validate_selfplay_syzygy,
+)
 
 if TYPE_CHECKING:
     from chess_anti_engine.train.trainer import TrainMetrics
@@ -396,6 +400,8 @@ class TrialConfig:
     syzygy_path: str | None = None
     stockfish_syzygy_path: str | None = None
     syzygy_rescore_policy: bool = False
+    syzygy_rescore_mode: str = "last_wdl"
+    syzygy_rescore_path: str | None = None
     syzygy_adjudicate: bool = False
     syzygy_adjudicate_fraction: float = 1.0
     syzygy_in_search: bool = False
@@ -930,6 +936,8 @@ class TrialConfig:
             syzygy_path=_get("syzygy_path", None),
             stockfish_syzygy_path=_get("stockfish_syzygy_path", None),
             syzygy_rescore_policy=bool(config.get("syzygy_rescore_policy", False)),
+            syzygy_rescore_mode=syzygy_rescore_mode_value(config.get("syzygy_rescore_mode", "last_wdl")),
+            syzygy_rescore_path=(str(config.get("syzygy_rescore_path")) if config.get("syzygy_rescore_path") else None),
             syzygy_adjudicate=bool(config.get("syzygy_adjudicate", False)),
             syzygy_adjudicate_fraction=float(config.get("syzygy_adjudicate_fraction", 1.0)),
             syzygy_in_search=bool(config.get("syzygy_in_search", False)),

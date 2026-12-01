@@ -61,8 +61,11 @@ from chess_anti_engine.stockfish.wdl import mate_to_effective_cp
 from chess_anti_engine.stockfish.pool import StockfishPool
 from chess_anti_engine.stockfish.uci import StockfishResult
 from chess_anti_engine.tablebase import (
+    RESCORE_MODE_RULE_AWARE,
+    RuleAwareRescore,
     is_tb_eligible,
     probe_best_move,
+    rescore_game_rule_aware,
     rescore_game_samples,
 )
 from chess_anti_engine.train.constants import SF_OWN_REGRET_CAP_CP
@@ -164,6 +167,8 @@ def _rescore_with_syzygy(
     result: str,
     *,
     on_result: Callable[[str], None] | None = None,
+    on_decision: Callable[[RuleAwareRescore], None] | None = None,
+    stopped_by_tablebase: bool = False,
 ) -> tuple[str, dict[int, np.ndarray]]:
     """Apply syzygy-tablebase rescoring + per-sample policy overrides.
 
@@ -205,7 +210,12 @@ def _rescore_with_syzygy(
             replay.push(move)
         return result, overrides
     tb_policy_overrides: dict[int, np.ndarray] = {}
-    if not state.game.syzygy_path or state.starting_boards is None:
+    rule_aware = getattr(state.game, "syzygy_rescore_mode", "last_wdl") == RESCORE_MODE_RULE_AWARE
+    rescore_path = (
+        (getattr(state.game, "syzygy_rescore_path", None) or state.game.syzygy_path)
+        if rule_aware else state.game.syzygy_path
+    )
+    if not rescore_path or state.starting_boards is None:
         return result, tb_policy_overrides
 
     starting = state.starting_boards[i]
@@ -218,15 +228,31 @@ def _rescore_with_syzygy(
     # contains opening + network moves.
     opening_len = 0 if state.has_c_ply else len(starting.move_stack)
 
-    for mv in move_stack[opening_len:]:
-        replay_board.push(mv)
-        replay_boards.append(replay_board.copy())
+    if rule_aware:
+        # Opt-in (#1596): keep a rule-ended result; otherwise the EARLIEST
+        # position whose TB value fits its own 50-move clock decides. Probes
+        # `syzygy_rescore_path`, which may hold more men than the play tables.
+        decision = rescore_game_rule_aware(
+            starting, move_stack[opening_len:], result, rescore_path,
+            stopped_by_tablebase=stopped_by_tablebase,
+        )
+        if on_decision is not None:
+            on_decision(decision)
+        if decision.reason == "tb_position" and on_result is not None:
+            on_result(decision.result)
+        result = decision.result
+    else:
+        for mv in move_stack[opening_len:]:
+            replay_board.push(mv)
+            replay_boards.append(replay_board.copy())
 
-    tb_result = rescore_game_samples(replay_boards, state.game.syzygy_path)
-    if tb_result is not None:
-        result = tb_result
-        if on_result is not None:
-            on_result(tb_result)
+        tb_result = rescore_game_samples(replay_boards, rescore_path)  # == syzygy_path here
+        if tb_result is not None:
+            result = tb_result
+            if on_result is not None:
+                on_result(tb_result)
+    if not state.game.syzygy_path:
+        return result, tb_policy_overrides
 
     if not state.game.syzygy_rescore_policy:
         return result, tb_policy_overrides
@@ -1622,16 +1648,32 @@ def finalize_game(
     records = state.samples_per_game[i]
     flush_async_sf_labels_for_records(state, records)
     rescore_results: list[str] | None = [] if on_game_provenance is not None else None
+    rescore_decisions: list[RuleAwareRescore] = []
     if rescore_results is None:
-        result, tb_policy_overrides = _rescore_with_syzygy(state, i, b, records, result)
+        result, tb_policy_overrides = _rescore_with_syzygy(
+            state, i, b, records, result,
+            on_decision=rescore_decisions.append,
+            stopped_by_tablebase=was_tb_adjudicated,
+        )
     else:
         result, tb_policy_overrides = _rescore_with_syzygy(
             state, i, b, records, result, on_result=rescore_results.append,
+            on_decision=rescore_decisions.append,
+            stopped_by_tablebase=was_tb_adjudicated,
         )
+    rescore_decision = rescore_decisions[0] if rescore_decisions else None
     counters = _update_aggregate_stats(
         state, i, result=result,
         was_adjudicated=was_adjudicated, game_plies=game_plies,
     )
+    if rescore_decision is not None:
+        # Proof of effect for the opt-in mode: keys appear only when it runs.
+        assert counters.outcome_stats is not None
+        keys = {f"tb_rescore_rule_aware_{rescore_decision.reason}": 1}
+        if rescore_decision.rescored:
+            keys["tb_rescore_rule_aware_changed"] = 1
+        _merge_outcome_stats(counters.outcome_stats, keys)
+        _merge_outcome_stats(state.stats.outcome_stats, keys)
 
     ply_to_index = {int(rec.ply_index): idx for idx, rec in enumerate(records)}
     sf_d6_sum_before = state.stats.sf_d6_sum
@@ -1714,6 +1756,9 @@ def finalize_game(
                 if getattr(state, "strict_tb", None) is not None else ()
             ),
             tablebase_policy_abstained_plies=tuple(getattr(state, "strict_tb_policy_abstained", {}).get(i, ())),
+            tablebase_rescore_reason=None if rescore_decision is None else rescore_decision.reason,
+            tablebase_rescore_ply=None if rescore_decision is None else rescore_decision.ply,
+            tablebase_rescore_fen=None if rescore_decision is None else rescore_decision.fen,
         )
 
     if on_game_complete is not None:

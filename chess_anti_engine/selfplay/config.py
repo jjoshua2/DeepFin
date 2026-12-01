@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from chess_anti_engine.encoding.features import EXTRA_FEATURES_V2_THREATS
 from chess_anti_engine.mcts.gumbel import DEFAULT_VOLATILITY_ANCHOR, SELFPLAY_GUMBEL_C_SCALE
 from chess_anti_engine.utils.search_type import require_gumbel_search
+from chess_anti_engine.utils.syzygy_config import syzygy_rescore_mode_value
 from chess_anti_engine.encoding.lc0 import LC0_HISTORY_LEGACY
 from chess_anti_engine.moves import MODEL_POLICY_ENCODING
 from chess_anti_engine.stockfish.wdl import (
@@ -340,6 +341,17 @@ class GameConfig:
     # roots to syzygy_path for DTZ-correct play-throughs.
     stockfish_syzygy_path: str | None = None
     syzygy_rescore_policy: bool = False
+  # How finalize relabels a finished game's RESULT from the tablebase (the
+  # non-strict path). "last_wdl" (default, historical): the LAST eligible
+  # board's plain WDL, cursed counted decisive -- it also overrides threefold
+  # and fifty-move draws (#1596). "rule_aware" (opt-in, OWNER DECISION: changes
+  # labels when enabled): a rule-ended game keeps its result; otherwise the
+  # EARLIEST position whose TB value fits its own 50-move clock decides
+  # (tablebase.rescore_game_rule_aware). `syzygy_rescore_path` is the table
+  # set that mode probes (None = syzygy_path); it may be LARGER than the set
+  # the game was generated with.
+    syzygy_rescore_mode: str = "last_wdl"
+    syzygy_rescore_path: str | None = None
   # If true, end the game as soon as the position becomes TB-eligible and
   # use the TB-proven WDL as the outcome. Saves the rest of the MCTS work
   # that would have been spent playing out a known-result endgame.
@@ -467,6 +479,9 @@ class GameConfig:
                 f"sf_policy_cp_temp must be > 0 (centipawns), got "
                 f"{self.sf_policy_cp_temp!r}"
             )
+        # Literal-compared like the modes below: a typo must not silently keep
+        # the historical rescore while the config claims the arm is live.
+        syzygy_rescore_mode_value(self.syzygy_rescore_mode)
         # Same reason as sf_policy_score_mode: every consumer compares against a
         # literal, so a typo'd mode would silently keep producing the OLD target
         # while the config claims the arm is live.

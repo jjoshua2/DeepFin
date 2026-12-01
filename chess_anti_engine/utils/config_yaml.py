@@ -202,6 +202,7 @@ _SELFPLAY_KEYS = (
     "search_wdl_draw_mode",
     "syzygy_outcome_mode", "syzygy_path", "stockfish_syzygy_path", "syzygy_rescore_policy", "syzygy_adjudicate",
     "syzygy_adjudicate_fraction", "syzygy_in_search",
+    "syzygy_rescore_mode", "syzygy_rescore_path",
     "timeout_adjudication_threshold",
     "diff_focus_enabled", "diff_focus_q_weight", "diff_focus_pol_scale",
     "diff_focus_slope", "diff_focus_min",
