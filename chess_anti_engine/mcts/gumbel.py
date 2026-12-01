@@ -50,6 +50,74 @@ from chess_anti_engine.mcts.sampling import sample_action_with_temperature  # no
 from chess_anti_engine.utils.numpy_helpers import softmax_1d as _softmax  # noqa: E402
 
 
+# Search-time twofold rule (#1581); `GumbelConfig.repetition_draw`.
+# "any_twofold" (default, the legacy rule): a position that occurred ANYWHERE
+# earlier in the game -- the pre-root history included -- is scored as an exact
+# draw (q 0, solved DRAW) the first time the search reaches it.
+# "in_tree_twofold" (lc0's rule): only an earlier occurrence at or after the
+# search root counts; a position that repeats the pre-root history alone is
+# searched normally and is a draw only on a genuine threefold.
+REPETITION_DRAW_ANY_TWOFOLD = "any_twofold"
+REPETITION_DRAW_IN_TREE_TWOFOLD = "in_tree_twofold"
+# The value is the C code (`REPETITION_DRAW_*` in _search_terminal.h) that
+# `MCTSTree.set_repetition_rule` takes.
+REPETITION_DRAW_RULES: dict[str, int] = {
+    REPETITION_DRAW_ANY_TWOFOLD: 0,
+    REPETITION_DRAW_IN_TREE_TWOFOLD: 1,
+}
+
+
+def repetition_rule_code(rule: str) -> int:
+    """The C code of a ``repetition_draw`` value; ValueError on anything else."""
+    try:
+        return REPETITION_DRAW_RULES[str(rule)]
+    except KeyError:
+        raise ValueError(
+            f"repetition_draw must be one of {sorted(REPETITION_DRAW_RULES)}, got {rule!r}"
+        ) from None
+
+
+def is_repetition_since(board: chess.Board, min_stack_len: int) -> bool:
+    """True when ``board``'s position occurred earlier at a move-stack length of
+    at least ``min_stack_len`` (the root's, for the in-tree rule). The Python
+    twin of ``cboard_is_repetition_since`` (_search_terminal.h)."""
+    key = board._transposition_key()
+    popped: list[chess.Move] = []
+    try:
+        while len(board.move_stack) > int(min_stack_len):
+            move = board.pop()
+            popped.append(move)
+            if board.is_irreversible(move):
+                return False
+            if board._transposition_key() == key:
+                return True
+        return False
+    finally:
+        while popped:
+            board.push(popped.pop())
+
+
+def search_terminal_value(
+    board: chess.Board, *, rule: str, root_stack_len: int,
+) -> float | None:
+    """The Python reference search's terminal test for a NON-root node: the
+    value from the side to move, or None when the search continues.
+
+    Mirrors ``cboard_search_terminal_rule``: game over, else a twofold under
+    ``rule``. A genuine threefold is a draw under both rules (python-chess's
+    ``is_game_over()`` does not count it, so the in-tree branch adds it).
+    """
+    if board.is_game_over():
+        return _terminal_value(board)
+    if rule == REPETITION_DRAW_IN_TREE_TWOFOLD:
+        if board.is_repetition(3) or is_repetition_since(board, root_stack_len):
+            return 0.0
+        return None
+    if board.is_repetition(2):
+        return 0.0
+    return None
+
+
 # Dataset-mean default for the volatility anchor; re-derive per experiment
 # (see configs/exp_volatility_search.yaml) — this is the single source the
 # SearchConfig/TrialConfig/worker plumbing defaults mirror.
@@ -446,6 +514,14 @@ class GumbelConfig:
     # `halving_rounds_left` below -- see their note, the Python path having its
     # own hardcoded div-2 copy was a real defect.
     halving_div: int = 2
+    # Search-time twofold rule (#1581): REPETITION_DRAW_ANY_TWOFOLD (default,
+    # bit-identical: an earlier occurrence anywhere in the game, history
+    # included, scores the position as a draw) or REPETITION_DRAW_IN_TREE_TWOFOLD
+    # (lc0: only an occurrence at or after the root; a carried subtree's stale
+    # draw marks are reverted at the next search). BOTH paths read it: the C
+    # through `MCTSTree.set_repetition_rule` before `start_gumbel_sims`, the
+    # Python reference search in `search_terminal_value`.
+    repetition_draw: str = REPETITION_DRAW_ANY_TWOFOLD
     # Root-halving c_visit override (value-transform floor at the root sequential-
     # halving site only; descent keeps c_visit). Root and descent want different
     # floors: a large root floor (~670) makes one c_scale fit every sim count's
@@ -739,6 +815,11 @@ def validate_gumbel_config(cfg: GumbelConfig, *, where: str) -> None:
             runs_instead=f"a {MIN_TOPK}-candidate root",
         )
     )
+    if str(cfg.repetition_draw) not in REPETITION_DRAW_RULES:
+        problems.append(
+            f"repetition_draw={cfg.repetition_draw!r} is not one of "
+            f"{sorted(REPETITION_DRAW_RULES)}"
+        )
     problems.extend(_c_only_knob_problems(cfg))
     if problems:
         raise ValueError(f"{where}: " + "; ".join(problems))
@@ -1290,8 +1371,12 @@ def _collect_forced_leaf(
   # Expanded nodes with children are never terminal — skip is_game_over()
   # here. Terminal detection happens after the loop exits.
 
-    if node.board.is_game_over():
-        return None, path, _terminal_value(node.board)
+    tv = search_terminal_value(
+        node.board, rule=str(cfg.repetition_draw),
+        root_stack_len=len(root.board.move_stack),
+    )
+    if tv is not None:
+        return None, path, tv
     return node, path, None
 
 

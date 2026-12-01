@@ -163,6 +163,29 @@ def _bool_gumbel_fields_driven_by_search() -> dict[str, str]:
     return driven
 
 
+def _str_gumbel_fields_driven_by_search() -> dict[str, str]:
+    """GumbelConfig STRING knob -> SearchConfig attribute, by differencing.
+
+    The bool probe's twin for the string-valued search knobs (today only
+    ``gumbel_repetition_draw``): set the non-default value and record which
+    ``GumbelConfig`` field arrives carrying it.
+    """
+    from chess_anti_engine.selfplay import network_turn
+
+    alternatives = {"gumbel_repetition_draw": "in_tree_twofold"}
+    driven: dict[str, str] = {}
+    for attr, value in alternatives.items():
+        assert getattr(SearchConfig(), attr) != value
+        cfg = network_turn.build_selfplay_gumbel_config(
+            search=dataclasses.replace(SearchConfig(), **{attr: value}),
+            game=GameConfig(), simulations=_PROBE_SIMULATIONS,
+        )
+        for field in dataclasses.fields(GumbelConfig):
+            if getattr(cfg, field.name) == value:
+                driven[field.name] = attr
+    return driven
+
+
 def _selfplay_gumbel_fields_driven_by_search() -> dict[str, str]:
     """GumbelConfig field -> SearchConfig attribute, proved by CALLING the mapping.
 
@@ -190,6 +213,7 @@ def _selfplay_gumbel_fields_driven_by_search() -> dict[str, str]:
         if attr is not None:
             driven[field.name] = attr
     driven.update(_bool_gumbel_fields_driven_by_search())
+    driven.update(_str_gumbel_fields_driven_by_search())
     return driven
 
 
@@ -614,6 +638,9 @@ def test_every_config_driven_knob_reaches_the_arena_or_is_provably_inert() -> No
         # Search-shape knob the arena CAN see: the full-width root round changes
         # which candidates halving searches, so it moves the played move too.
         "gumbel_root_full_width",
+        # Search-time twofold rule (#1581): changes which children are
+        # terminal draws, so it moves the played move and an arena CAN see it.
+        "gumbel_repetition_draw",
         # Direct-caller research knobs of the simple RL loop (not yaml keys).
         # c_visit moves the descent and the root halving, so an arena CAN see
         # it; target_q_rescale is store-arm only. Both default to the
@@ -721,6 +748,9 @@ _EXPECTED_CARRIED_FIELDS = {
     # The full-width root round: a property of the training search (yaml
     # `gumbel_root_full_width`), owned by neither arm, so both sides carry it.
     "root_full_width",
+    # The search-time twofold rule (#1581): a property of the search, owned by
+    # neither arm by default; an arm overrides it with --*-gumbel.
+    "repetition_draw",
     "volatility_q_scale",
     "volatility_fpu",
     "volatility_anchor",

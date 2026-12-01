@@ -71,6 +71,8 @@ class CollectSettings:
     policy_temp: float = 1.0
     target_untempered_prior: bool = False
     root_full_width: bool = False
+    # Search-time twofold rule (#1581), GumbelConfig.repetition_draw.
+    repetition_draw: str = "any_twofold"
     vloss_weight: int = 1
     temp_start: float = 0.5
     temp_floor: float = 0.1
@@ -187,6 +189,7 @@ def build_configs(settings: CollectSettings, arch: dict[str, Any], starts_path: 
         gumbel_policy_temp=float(settings.policy_temp),
         gumbel_target_untempered_prior=bool(settings.target_untempered_prior),
         gumbel_root_full_width=bool(settings.root_full_width),
+        gumbel_repetition_draw=str(settings.repetition_draw),
         gumbel_vloss_weight=int(settings.vloss_weight),
         gumbel_scale=float(settings.root_noise_scale),
         gumbel_scale_after=float(settings.root_noise_after),
@@ -440,6 +443,8 @@ def validate_settings(settings: CollectSettings) -> None:
     """
     if settings.opening_sampling not in OPENING_SAMPLING:
         raise ValueError(f"opening_sampling must be one of {OPENING_SAMPLING}")
+    if settings.repetition_draw not in ("any_twofold", "in_tree_twofold"):
+        raise ValueError(f"repetition_draw must be any_twofold or in_tree_twofold, got {settings.repetition_draw!r}")
     if not 1 <= int(settings.collect_procs) <= int(settings.games):
         raise ValueError(f"--collect-procs {settings.collect_procs} must be between 1 and --games {settings.games}")
     if str(settings.device).startswith("cuda"):

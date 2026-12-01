@@ -151,6 +151,7 @@ def collect_settings(a: argparse.Namespace) -> CollectSettings:
         fast_value_rows=a.fast_value_rows, tree_reuse=not a.no_tree_reuse, topk=a.topk, c_scale=a.c_scale,
         c_visit=a.c_visit, target_q_rescale=not a.no_target_q_rescale, policy_temp=a.policy_temp,
         target_untempered_prior=a.target_untempered_prior, root_full_width=a.root_full_width,
+        repetition_draw=a.repetition_draw,
         vloss_weight=a.vloss_weight,
         temp_start=a.temp_start, temp_floor=a.temp_floor, temp_decay_plies=a.temp_decay_plies,
         root_noise_scale=a.root_noise, root_noise_after=a.root_noise_after,
@@ -353,6 +354,8 @@ ADDED_SINCE_PINNING = {"init_optimizer_state": "fresh",
                        "value_rows_per_game": 0,
                        # Every run before --root-full-width searched the plain topk root.
                        "root_full_width": False,
+                       # Every run before --repetition-draw searched with the legacy twofold rule.
+                       "repetition_draw": "any_twofold",
                        # Every run before --w-sibling trained no sibling term.
                        "w_sibling": 0.0, "sibling_rows": 128, "sibling_dir": None,
                        # Every run before --sibling-chunk-pairs forwarded the step's pairs in one graph; the chunked
@@ -672,6 +675,10 @@ def _common(p: argparse.ArgumentParser) -> None:
                    help="evaluate every unvisited legal root child once before sequential halving and choose the "
                         "--topk candidates with sigma(q) (GumbelConfig.root_full_width); the round-0 simulations "
                         "are spent on top of --sims and counted in search_budget")
+    c.add_argument("--repetition-draw", choices=("any_twofold", "in_tree_twofold"), default="any_twofold",
+                   help="search-time twofold rule (GumbelConfig.repetition_draw, #1581): any_twofold (default, "
+                        "legacy: a repeat of any earlier game position is a draw) or in_tree_twofold (lc0: only "
+                        "a repeat of a position at or after the search root; pre-root history needs a threefold)")
     c.add_argument("--vloss-weight", type=int, default=1)
     c.add_argument("--temp-start", type=float, default=0.5, help="move temperature on the first ply after the book")
     c.add_argument("--temp-floor", type=float, default=0.1)

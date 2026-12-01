@@ -352,7 +352,7 @@ def test_a_root_with_one_eligible_child_writes_no_list(run: dict[str, Path], mon
     keep exactly one eligible child: they carry no pair, so no list is written."""
     calls = {"n": 0}
 
-    def every_third(_board: Any) -> str | None:
+    def every_third(_board: Any, **_kw: Any) -> str | None:
         calls["n"] += 1
         return None if calls["n"] % 3 == 0 else "game_over"
 

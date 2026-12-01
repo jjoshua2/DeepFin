@@ -141,6 +141,7 @@ Every engine flag, with the default the argument parser really has:
 | `--c-visit` | 50.0 | Gumbel descent `c_visit` (UCI `CVisit`). |
 | `--policy-temp` | 1.0 | Prior temperature (UCI `PolicyTemperature`). |
 | `--halving-div` | 2 | Sequential-halving divisor (UCI `HalvingDiv`). |
+| `--repetition-draw` | `any_twofold` | Search-time twofold rule (UCI `RepetitionDraw`); see section 4. |
 | `--gumbel-scale` | 0.0 | Root Gumbel noise; 0 = deterministic (UCI `GumbelScale`). |
 | `--c-puct` | 1.75 | PUCT constant, PUCT paths only (UCI `CPuct`). |
 | `--cpuct-factor` | 3.89 | UCI `CPuctFactor`. |
@@ -244,6 +245,7 @@ between moves, and on failure the previous settings and evaluator stay).
 | `HalvingDiv` | spin 2..8 | 2 | Sequential-halving divisor. | no |
 | `Topk` | spin 2..256 | 32 | Gumbel root candidates. | no |
 | `GumbelScale` | string 0.0..5.0 | 0.0 | Root noise; 0 = deterministic. | no |
+| `RepetitionDraw` | combo `any_twofold` / `in_tree_twofold` | any_twofold | Search-time twofold rule: `in_tree_twofold` counts only repeats of positions at or after the root (lc0); classic Gumbel only. | no |
 | `ChunkSims` | spin 32..131072 | 2048 | Simulations per chunk. | no |
 | `VLossWeight` | spin 0..64 | 3 | Virtual loss on in-flight leaves. | no |
 | `MinibatchSize` | spin 0..8192 | 0 | Leaves batched by the C Gumbel search; 0 = its default. Classic Gumbel only. | no |
@@ -280,7 +282,7 @@ to the setting depends on the option:
 |---|---|---|
 | `Hash`, `Threads`, `SearchWalkers`, `LeafGather`, `VLGather`, `MaxBatch`, `EvalCacheEntries`, `MultiPV`, `MoveOverheadMs`, `RPGOpenVPA`, `RPGMinVPA`, `RPGMinKeep` | clamped to the nearest bound, then applied: `info string Hash 512 is below the advertised minimum 1024; using 1024` | ignored: `info string Hash: 'abc' is not an integer; ignored` |
 | `ClockBatchMarginSigmas` | below 0 is clamped: `info string ClockBatchMarginSigmas -1.0 is below 0; using 0.0` | kept: `... is not a number; keeping ...` |
-| The search options: `PolicyTemperature`, `CScale`, `CVisit`, `CScaleRoot`, `CVisitRoot`, `QVisitExpRoot`, `HalvingDiv`, `Topk`, `GumbelScale`, `ChunkSims`, `VLossWeight`, `MinibatchSize`, `CPuct`, `CPuctFactor`, `CPuctBase`, `FpuReduction` | refused, the current value kept: `info string Topk: 1 is out of range [2, 256]; keeping 32` | kept: `info string Topk: 'abc' is not an integer; keeping 32` (spin), `info string PolicyTemperature: 'abc' is not a number; keeping 1.0` (string) |
+| The search options: `PolicyTemperature`, `CScale`, `CVisit`, `CScaleRoot`, `CVisitRoot`, `QVisitExpRoot`, `HalvingDiv`, `Topk`, `GumbelScale`, `RepetitionDraw`, `ChunkSims`, `VLossWeight`, `MinibatchSize`, `CPuct`, `CPuctFactor`, `CPuctBase`, `FpuReduction` | refused, the current value kept: `info string Topk: 1 is out of range [2, 256]; keeping 32` | kept: `info string Topk: 'abc' is not an integer; keeping 32` (spin), `info string PolicyTemperature: 'abc' is not a number; keeping 1.0` (string), `info string RepetitionDraw: 'bogus' is not one of any_twofold / in_tree_twofold; keeping any_twofold` (combo) |
 | `RPGOpenBudgetFrac` | refused, kept: `... is not a number in (0, 1]; keeping 0.5` | the same |
 | `UseVL`, `UseMultiGpuPUCV`, `UCI_ShowWDL`, `Syzygy50MoveRule`, `Ponder` | not applicable | kept: `... expected true/false, got 'maybe'; keeping false` |
 | `SearchParallel`, `PUCVPendingMode` | not applicable | refused, kept: `info string SearchParallel: 'bogus' is not one of pucv / gumbel; keeping pucv` |
@@ -410,6 +412,7 @@ nothing.
   does not stop `go mate` on a drawn root for that reason; the score it reports
   can still read 0.00 there. `go depth` stops on it only once every root move
   is proven (above).
+- The two items above describe the default `RepetitionDraw any_twofold`; `RepetitionDraw in_tree_twofold` (classic Gumbel only) counts a repeat as a draw only when the earlier occurrence is at or after the root.
 - When the network thinks the root is winning, the search leaves out moves that
   draw at once. If every move it did search is then proven lost, the engine plays
   a move that ends the game drawn on the board (stalemate, insufficient material,

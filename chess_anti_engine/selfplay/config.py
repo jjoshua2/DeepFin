@@ -82,6 +82,11 @@ class SearchConfig:
     # spent on top of `simulations` and counted in the row's search_budget.
     # False = off and bit-identical. Rationale: mcts.gumbel.GumbelConfig.root_full_width.
     gumbel_root_full_width: bool = False
+    # Search-time twofold rule (#1581): "any_twofold" (default, bit-identical:
+    # an earlier occurrence anywhere in the game is a draw) or
+    # "in_tree_twofold" (lc0: only an occurrence at or after the root).
+    # Rationale: mcts.gumbel.GumbelConfig.repetition_draw.
+    gumbel_repetition_draw: str = "any_twofold"
     # lc0's PolicyTemperature for SELFPLAY search: the policy-head logits are
     # divided by this before they seed the tree, at the root AND at every leaf
     # (mcts.gumbel.apply_policy_temp, shared by the Python and C paths).

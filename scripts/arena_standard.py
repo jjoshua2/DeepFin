@@ -372,6 +372,10 @@ CHECKPOINT_OWNED_GUMBEL_FIELDS: frozenset[str] = frozenset(
 SEARCH_SHAPES = ("play", "training")
 
 _GUMBEL_INT_KEYS = {"topk", "halving_div", "simulations"}
+# String-valued `--*-gumbel` fields and the values each accepts.
+_GUMBEL_STR_CHOICES: dict[str, tuple[str, ...]] = {
+    "repetition_draw": ("any_twofold", "in_tree_twofold"),
+}
 
 # Spellings a `--*-gumbel` BOOL field accepts. Anything else is refused: the
 # number parser used to turn `target_untempered_prior=0.5` into 0.5, which every
@@ -417,7 +421,7 @@ class SideSearch:
 
     shape: str
     source: str
-    gumbel: dict[str, float]
+    gumbel: dict[str, float | str]
     vloss_weight: int
     target_batch: int
   # Whether the search tree is carried across plies. EVERY arena move is a
@@ -491,7 +495,7 @@ class SideSearch:
                 "realized search."
             ) from exc
 
-    def realized_gumbel(self) -> dict[str, float | int]:
+    def realized_gumbel(self) -> dict[str, float | int | str]:
         """Every shape-defining knob's REALIZED value, overrides or not.
 
         Keys not overridden fall back to the GumbelConfig dataclass default,
@@ -510,10 +514,13 @@ class SideSearch:
         )
 
         base = GumbelConfig()
-        out: dict[str, float | int] = {}
+        out: dict[str, float | int | str] = {}
         keys = (set(PLAY_SEARCH_DEFAULTS) | set(self.gumbel)) - INERT_GUMBEL_KNOBS
         for key in sorted(keys):
             value = self.gumbel[key] if key in self.gumbel else getattr(base, key, None)
+            if key in _GUMBEL_STR_CHOICES and isinstance(value, str):
+                out[key] = value
+                continue
             if not isinstance(value, (int, float)):
                 raise SystemExit(
                     f"gumbel knob {key!r} is not a numeric GumbelConfig field "
@@ -682,7 +689,7 @@ def production_selfplay_gumbel_config(cfgs: dict | None = None):
 
 
 def _assert_training_shape_is_production(
-    gumbel: dict[str, float],
+    gumbel: dict[str, float | str],
     flat: dict,
     cfg: LiveConfig | None = None,
     *,
@@ -892,7 +899,7 @@ def resolve_search_shape(shape: str) -> SideSearch:
 
 def overrides_with_volatility(
     side: SideSearch, vol: dict[str, float] | None,
-) -> dict[str, float]:
+) -> dict[str, float | str]:
     """The shape's knobs with an EXPLICIT ``--volatility-*`` request layered ON TOP.
 
     ⚑ Precedence, and it is not academic. ``pick_moves_for_boards`` builds its
@@ -958,6 +965,15 @@ def apply_search_overrides(
             )
         if k in bool_fields:
             gumbel[k] = _parse_gumbel_bool(k, v)
+            extra.append(part)
+            continue
+        if k in _GUMBEL_STR_CHOICES:
+            v = v.strip()
+            if v not in _GUMBEL_STR_CHOICES[k]:
+                raise SystemExit(
+                    f"--*-gumbel: {k}={v!r}; pass one of {', '.join(_GUMBEL_STR_CHOICES[k])}"
+                )
+            gumbel[k] = v
             extra.append(part)
             continue
         try:

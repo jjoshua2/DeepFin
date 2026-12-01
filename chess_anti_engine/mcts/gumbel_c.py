@@ -73,8 +73,10 @@ from chess_anti_engine.mcts.gumbel import (
     _softmax,
     policy_temp_active,
     _wdl_to_q,
+    REPETITION_DRAW_IN_TREE_TWOFOLD,
     assert_c_path_can_run,
     gumbel_policy_diagnostics,
+    repetition_rule_code,
     target_log_prior,
 )
 from chess_anti_engine.mcts.root_tactics import (
@@ -85,6 +87,27 @@ from chess_anti_engine.mcts.root_tactics import (
 from chess_anti_engine.mcts.sampling import sample_action_with_temperature
 from chess_anti_engine.mcts.solved_root import SolvedRootWitnessUnavailable
 from chess_anti_engine.moves import POLICY_SIZE
+
+
+def _apply_repetition_rule(tree: object, code: int) -> None:
+    """Hand ``GumbelConfig.repetition_draw`` (#1581) to a tree before its search.
+
+    Set on EVERY call, not only off the default: the rule is tree-object state,
+    so a caller-owned tree searched once under the in-tree rule would otherwise
+    keep it for the next default-config search. A compiled tree without the
+    method predates the option and runs only the legacy rule -- fine for the
+    default, refused for anything else (accepted-then-ignored otherwise).
+    """
+    setter = getattr(tree, "set_repetition_rule", None)
+    if setter is not None:
+        setter(int(code))
+    elif int(code) != 0:
+        raise RuntimeError(
+            "run_gumbel_root_many_c: repetition_draw="
+            f"{REPETITION_DRAW_IN_TREE_TWOFOLD!r} needs MCTSTree.set_repetition_rule, which "
+            "this compiled _mcts_tree lacks; rebuild with "
+            "python3 scripts/build_production_extensions.py"
+        )
 
 
 # --- opt-in duplicate telemetry (audit C17) -------------------------------
@@ -1512,6 +1535,8 @@ def run_gumbel_root_many_c(
     _own_tree = tree is None
     if _own_tree:
         tree = MCTSTree()
+    _rep_code = repetition_rule_code(cfg.repetition_draw)
+    _apply_repetition_rule(tree, _rep_code)
 
     probs_out: list[np.ndarray | None] = [None] * n_boards
     actions_out: list[int | None] = [None] * n_boards
@@ -1708,6 +1733,12 @@ def run_gumbel_root_many_c(
                     if _support == _ROOT_SUPPORT_EQUAL:
                         root_ids[i] = rid
                         _reused = True
+                        # In-tree twofold rule (#1581): the carried subtree's
+                        # twofold DRAW marks were computed against the OLD
+                        # root. Revert the ones whose earlier occurrence is now
+                        # pre-root, before anything below reads solved state.
+                        if _rep_code == 1:
+                            tree.invalidate_repetition_draws(rid, root_cboards[i])
                     elif _support == _ROOT_SUPPORT_MISSING_ACTION:
                         _warn_root_coverage_miss()
                     else:
@@ -1794,6 +1825,8 @@ def run_gumbel_root_many_c(
         mid = n_boards // 2
         _grp = [list(range(mid)), list(range(mid, n_boards))]
         _trees = [MCTSTree(), MCTSTree()]
+        for _t in _trees:
+            _apply_repetition_rule(_t, _rep_code)
         _leaf_cap = leaf_buffer_rows(n_boards, topk=cfg.topk, pipelined=True)
         if _inplace:
   # Pinned-host views: C writes encodes directly here, eval reads from the

@@ -456,6 +456,10 @@ def test_start_gumbel_sims_refusals_release_every_input_reference(case: str) -> 
             _start(enc_buf, rel_buf)
     after = [sys.getrefcount(a) for a in arrays]
     assert after == before, f"refcount drift (root_ids, budget, root_qs, enc_buf): {before} -> {after}"
+    # The refusal also frees the simulation state (#1580): asking for the
+    # candidates of a refused search raises instead of returning unsearched ones.
+    with pytest.raises(RuntimeError, match="No gumbel simulation state"):
+        tree.get_gumbel_remaining()
 
     result = _start(np.empty((64, 146, 8, 8), dtype=np.float32), None)
     while result is not None:

@@ -711,9 +711,11 @@ def _printed_handshake_defaults(options: EngineOptions) -> dict[str, str]:
     return out
 
 
-def _fmt_expected(opt, value: float | int | bool) -> str:
+def _fmt_expected(opt, value: float | int | bool | str) -> str:
     """How `declaration()` renders `value` — computed from the value, not from
     the registry, so this helper cannot agree with a `self.default` mutant."""
+    if opt.kind == "combo":
+        return str(value)
     if opt.kind == "check":
         return "true" if value else "false"
     if opt.kind == "spin":
@@ -2134,8 +2136,9 @@ def test_main_builds_the_engine_from_the_args_it_advertised(
         if opt.field in absent:
             continue
         built = captured[opt.field]
-        assert isinstance(built, (float, int, bool)), (
-            f"main() passed a non-numeric {opt.field}={built!r} to _build_engine"
+        assert isinstance(built, str if opt.kind == "combo" else (float, int, bool)), (
+            f"main() passed a {type(built).__name__} {opt.field}={built!r} to _build_engine "
+            f"for a {opt.kind} option"
         )
         assert printed[opt.name] == _fmt_expected(opt, built), (
             f"main() advertised {opt.name}={printed[opt.name]} on the `uci` it "

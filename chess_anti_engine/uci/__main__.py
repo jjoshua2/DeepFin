@@ -54,9 +54,16 @@ from chess_anti_engine.mcts.gumbel import (
     PLAY_PUCT_DEFAULTS,
     PLAY_SEARCH_DEFAULTS,
     PLAY_SEARCH_VLOSS_WEIGHT,
+    REPETITION_DRAW_ANY_TWOFOLD,
+    REPETITION_DRAW_RULES,
     GumbelConfig,
 )
-from chess_anti_engine.mcts.search_options import MAX_CHUNK_SIMS, SEARCH_OPTIONS, SearchOption
+from chess_anti_engine.mcts.search_options import (
+    MAX_CHUNK_SIMS,
+    SEARCH_OPTIONS,
+    SearchOption,
+    SearchValue,
+)
 from chess_anti_engine.utils.thread_join import join_thread, os_joined
 
 from .engine import (
@@ -1181,6 +1188,8 @@ def _build_engine(
   # Root Gumbel-noise strength (UCI `GumbelScale`). 0 = the deterministic
   # search every prior build ran.
     root_noise_scale: float = 0.0,
+  # Search-time twofold rule (UCI `RepetitionDraw`, #1581).
+    repetition_draw: str = REPETITION_DRAW_ANY_TWOFOLD,
     n_walkers: int,
     vloss_weight: int,
     walker_gather: int,
@@ -1219,6 +1228,7 @@ def _build_engine(
             q_visit_exp_root=q_visit_exp_root,
             policy_temp=policy_temp,
             halving_div=halving_div,
+            repetition_draw=str(repetition_draw),
             add_noise=False,
             input_history_encoding=input_history_encoding,
             input_extra_features=input_extra_features,
@@ -1453,6 +1463,15 @@ def _build_parser() -> argparse.ArgumentParser:
              "policy TARGET and never runs during play.",
     )
     p.add_argument(
+        "--repetition-draw", choices=tuple(REPETITION_DRAW_RULES),
+        default=REPETITION_DRAW_ANY_TWOFOLD,
+        help="Search-time twofold rule (#1581): any_twofold (default, legacy: "
+             "an earlier occurrence anywhere in the game, pre-root history "
+             "included, is a draw) or in_tree_twofold (lc0: only an occurrence "
+             "at or after the root). Classic Gumbel path only. Also UCI "
+             "`RepetitionDraw`.",
+    )
+    p.add_argument(
         "--halving-div", type=int, default=2,
         help="Gumbel sequential-halving divisor: each round keeps "
              "ceil(n_cands/div). 2 = standard halving (default). Also UCI "
@@ -1654,6 +1673,7 @@ _SEARCH_OPTION_ARG: Mapping[str, str | None] = {
     "cpuct_factor": "cpuct_factor",
     "cpuct_base": "cpuct_base",
     "fpu_reduction": "fpu_reduction",
+    "repetition_draw": "repetition_draw",
 }
 
 
@@ -1681,6 +1701,7 @@ class _EngineSearchKwargs(TypedDict):
     halving_div: int
     root_noise_scale: float
     vloss_weight: int
+    repetition_draw: str
 
 
 def _engine_search_kwargs(args: argparse.Namespace) -> _EngineSearchKwargs:
@@ -1715,6 +1736,7 @@ def _engine_search_kwargs(args: argparse.Namespace) -> _EngineSearchKwargs:
         "halving_div": int(args.halving_div),
         "root_noise_scale": float(args.gumbel_scale),
         "vloss_weight": int(args.vloss_weight),
+        "repetition_draw": str(args.repetition_draw),
     }
 
 
@@ -1762,9 +1784,11 @@ def _seed_search_options_from_args(
         if dest is None:
             continue
         raw = getattr(args, dest)
-        value: float | int | bool
+        value: SearchValue
         if opt.kind == "check":
             value = bool(raw)
+        elif opt.kind == "combo":
+            value = str(raw)
         elif opt.kind == "spin":
             value = int(raw)
         else:
@@ -1774,7 +1798,7 @@ def _seed_search_options_from_args(
 
 
 def _refuse_out_of_range_startup_value(
-    opt: SearchOption, dest: str, value: float | int | bool,
+    opt: SearchOption, dest: str, value: SearchValue,
 ) -> None:
     """The startup half of the ``setoption`` range check, same bounds object.
 
@@ -1787,6 +1811,13 @@ def _refuse_out_of_range_startup_value(
     so startup does too.
     """
     if isinstance(value, bool):
+        return
+    if isinstance(value, str):
+        if value not in opt.choices:
+            raise SystemExit(
+                f"--{dest.replace('_', '-')} {value!r}: {opt.name} must be one of "
+                f"{', '.join(opt.choices)}"
+            )
         return
   # ⚑ Finiteness FIRST, before the "no bounds" early return. Every registered
   # float option has bounds today, so the chained comparison below already

@@ -32,6 +32,7 @@ from chess_anti_engine.mcts.search_options import (
     PATH_DESCRIPTIONS,
     SEARCH_OPTIONS,
     SearchOption,
+    SearchValue,
     inert_reason,
     realized_rows,
 )
@@ -479,6 +480,14 @@ def _search_default(field: str) -> float:
     raise KeyError(field)
 
 
+def _search_default_str(field: str) -> str:
+    """``_search_default`` for a ``combo`` option, whose values are strings."""
+    for opt in SEARCH_OPTIONS:
+        if opt.field == field:
+            return str(opt.default)
+    raise KeyError(field)
+
+
 @dataclass
 class EngineOptions:
   # Soft cap on MCTS tree memory in MB. Allocated lazily — the tree only
@@ -624,12 +633,13 @@ class EngineOptions:
     chunk_sims: int = int(_search_default("chunk_sims"))
     vloss_weight: int = int(_search_default("vloss_weight"))
     fpu_reduction: float = _search_default("fpu_reduction")
+    repetition_draw: str = _search_default_str("repetition_draw")
 
-    def search_value(self, field: str) -> float | int | bool:
+    def search_value(self, field: str) -> SearchValue:
         """The configured value of one registry field."""
         return getattr(self, _SEARCH_ATTR.get(field, field))
 
-    def set_search_value(self, field: str, value: float | int | bool) -> None:
+    def set_search_value(self, field: str, value: SearchValue) -> None:
         setattr(self, _SEARCH_ATTR.get(field, field), value)
 
 
@@ -2071,7 +2081,7 @@ class Engine:
 
     def _parse_search_value(
         self, opt: SearchOption, raw: str,
-    ) -> float | int | bool | None:
+    ) -> SearchValue | None:
         """Value for ``opt`` from a UCI token, or None (with a reason printed).
 
         Floats ride `type string` because UCI has no float type — lc0's
@@ -2089,6 +2099,13 @@ class Engine:
                 )
                 return None
             return lowered == "true"
+        if opt.kind == "combo":
+            if text not in opt.choices:
+                _println(_combo_refusal(
+                    opt.name, text, opt.choices, str(self._options.search_value(opt.field)),
+                ))
+                return None
+            return text
         try:
             value: float | int = (
                 int(text) if opt.kind == "spin" else float(text)
@@ -2127,7 +2144,7 @@ class Engine:
         {"vloss_weight", "c_puct", "cpuct_factor", "cpuct_base", "fpu_reduction"})
 
     def _apply_search_option(
-        self, opt: SearchOption, value: float | int | bool,
+        self, opt: SearchOption, value: SearchValue,
     ) -> None:
         """Push one option into the object the search actually reads.
 
