@@ -101,9 +101,14 @@ def _engine_with_recording_worker() -> tuple[Engine, MagicMock]:
     return Engine(worker=worker), worker
 
 
-def test_a_ponder_phase_caps_its_chunks_at_the_real_moves_deadline() -> None:
+def test_a_ponder_phase_caps_its_chunks_at_a_share_of_the_real_moves_clock() -> None:
     engine, worker = _engine_with_recording_worker()
     engine._pending_real_limits = SearchLimits(deadline_ms=37, optimum_ms=25)
+    engine._pending_real_budget_ms = 470  # the clock less MoveOverheadMs
+    engine._run_one_phase(SearchLimits(ponder=True), is_ponder=True, board=chess.Board())
+    assert worker.run.call_args.kwargs["chunk_ms_cap"] == pytest.approx(0.25 * 470)
+    # No budget recorded: the real move's deadline.
+    engine._pending_real_budget_ms = None
     engine._run_one_phase(SearchLimits(ponder=True), is_ponder=True, board=chess.Board())
     assert worker.run.call_args.kwargs["chunk_ms_cap"] == 37.0
     # Ponder with no clock to come (`go ponder nodes N`, `go ponder infinite`): uncapped.
@@ -112,6 +117,7 @@ def test_a_ponder_phase_caps_its_chunks_at_the_real_moves_deadline() -> None:
     assert worker.run.call_args.kwargs["chunk_ms_cap"] is None
     # The real phase is capped by its own deadline, not by this.
     engine._pending_real_limits = SearchLimits(deadline_ms=37)
+    engine._pending_real_budget_ms = 470
     engine._run_one_phase(SearchLimits(deadline_ms=500), is_ponder=False, board=chess.Board())
     assert worker.run.call_args.kwargs["chunk_ms_cap"] is None
 
@@ -133,6 +139,10 @@ def test_a_ponder_line_is_re_expressed_for_the_guis_position() -> None:
     assert _ponder_line_for_gui(
         "g8h8", pv=("g8h8", "a1a8"), score_cp=0, score_mate=-2, wdl=None, seldepth=2,
     ) == (("a1a8",), 0, 2, None, 1)
+    # The reply alone: no continuation to print.
+    assert _ponder_line_for_gui(
+        "e7e5", pv=("e7e5",), score_cp=10, score_mate=None, wdl=None, seldepth=1,
+    ) is None
     # Led by another reply: not this position's line.
     assert _ponder_line_for_gui(
         "e7e5", pv=("d7d5", "e4d5"), score_cp=10, score_mate=None, wdl=None, seldepth=2,

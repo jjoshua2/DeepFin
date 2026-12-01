@@ -278,6 +278,9 @@ _WATCHDOG_STALL_CEIL_MS = 2000.0
 _WATCHDOG_STALL_NO_ESTIMATE_MS = 1000.0
 _WATCHDOG_SCALE_DECAY = 0.9
 _WATCHDOG_LAST_MOMENT_MS = 8.0
+# A ponder phase's chunks are capped at this share of the clock (less
+# MoveOverheadMs) of the move ponderhit starts (`_ponder_chunk_cap_ms`).
+_PONDER_CHUNK_BUDGET_FRACTION = 0.25
 # A `movetime` search's deadline sits at least this far before the watchdog's
 # last moment (`_fit_movetime_limits`), the movetime analogue of the clock's
 # `_CLOCK_SEARCH_SLACK_MS`: a search answers up to one small chunk plus its
@@ -3748,12 +3751,11 @@ class Engine:
         # reply): print them from the reply's side (`_ponder_line_for_gui`).
         popped = self._popped_ponder_move if is_ponder else None
         gui_ponder_move = popped.uci() if popped is not None else None
-        # ... and a ponderhit / stop must not wait on a chunk longer than the
-        # move it ends is allowed to take (`SearchWorker._latency_capped_chunk`).
-        real_limits = self._pending_real_limits if is_ponder else None
+        # ... and a ponderhit / stop must not wait on a chunk much longer than
+        # the move it ends is allowed to take (`_ponder_chunk_cap_ms`).
         chunk_ms_cap = (
-            float(real_limits.deadline_ms)
-            if real_limits is not None and real_limits.deadline_ms is not None else None
+            _ponder_chunk_cap_ms(self._pending_real_limits, self._pending_real_budget_ms)
+            if is_ponder else None
         )
         # [last chunk end, chunks completed, slowest inter-chunk ms, phase start
         # to first chunk ms]. The first chunk's time includes root eval / tree
@@ -4562,6 +4564,27 @@ _HAS_PROC_TASKS = os.path.isdir("/proc/self/task")
 _EXIT_POLL_S = 0.0005
 
 
+def _ponder_chunk_cap_ms(real: SearchLimits | None, budget_ms: int | None) -> float | None:
+    """Wall-time cap for a ponder phase's chunks (`SearchWorker.run`'s
+    ``chunk_ms_cap``), or None (no clock to come: ``go ponder nodes`` /
+    ``infinite``, or no real phase).
+
+    A ``ponderhit`` / ``stop`` landing mid-chunk waits for the chunk on a
+    running clock; uncapped, one 2048-sim chunk (~550 ms on CPU) could outlast
+    the whole clock. The cap is `_PONDER_CHUNK_BUDGET_FRACTION` of the move's
+    budget (its clock less MoveOverheadMs, else its movetime), so the wait
+    costs at most a quarter of it. Not the move's own deadline: at an at-once
+    clock that is ~20 ms, and 16-sim chunks leave the predicted reply's
+    subtree too thin for the ponder tree to answer the hit at all (the first
+    legal move was played instead). At ordinary clocks the cap exceeds a
+    ChunkSims chunk and changes nothing."""
+    if real is None or real.deadline_ms is None:
+        return None
+    if budget_ms is None:
+        return float(real.deadline_ms)
+    return _PONDER_CHUNK_BUDGET_FRACTION * max(0, int(budget_ms))
+
+
 def _ponder_line_for_gui(
     ponder_move: str, *, pv: tuple[str, ...], score_cp: int, score_mate: int | None,
     wdl: tuple[int, int, int] | None, seldepth: int | None,
@@ -4575,8 +4598,9 @@ def _ponder_line_for_gui(
     continuation, from our side: the reply stripped, cp and W/L negated, and
     ``mate N`` (they mate in N, the reply being the first move) becomes
     ``mate -(N-1)``, ``mate -N`` becomes ``mate N``. A line led by another
-    reply is about a position the GUI did not send: None (not printed)."""
-    if not pv or pv[0] != ponder_move:
+    reply is about a position the GUI did not send, and a line that is the
+    reply alone has no continuation: None (not printed)."""
+    if len(pv) < 2 or pv[0] != ponder_move:
         return None
     mate: int | None = None
     if score_mate is not None:

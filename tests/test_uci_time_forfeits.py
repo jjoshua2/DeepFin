@@ -781,7 +781,12 @@ def test_a_real_ponder_tree_answers_a_ponderhit_with_no_time_left(out, monkeypat
             real.push_uci(mv)
         assert chess.Move.from_uci(moves[0]) in real.legal_moves
         assert len(runs) == 1  # only the ponder phase searched
-        _assert_answer_line(out, moves[0])
+        # The go's last PV line leads with the answer. Ponder lines are printed
+        # for the GUI's position now (led by our reply to the predicted move),
+        # so that line may be the ponder tree's own, not a score-less one.
+        pv_lines = [ln for ln in out.text().splitlines() if ln.startswith("info") and " pv " in ln]
+        assert pv_lines, out.text()
+        assert pv_lines[-1].split(" pv ")[1].split()[0] == moves[0], out.text()
     finally:
         engine.close()
         worker.close()
