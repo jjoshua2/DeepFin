@@ -290,6 +290,10 @@ class _PerGameCounters:
     curriculum_adjudicated_games: int = 0
     curriculum_draw_games: int = 0
     outcome_stats: dict[str, int] | None = None
+    # The PROCESS-level counts this game drained into its outcome_stats
+    # (``pending_outcome_stats`` + ``action_decode_fallbacks``). Not about this
+    # game; kept apart so a game that emits no batch can hand them on.
+    carried_outcome_stats: dict[str, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -387,18 +391,21 @@ def _merge_outcome_stats(dst: dict[str, int], src: dict[str, int]) -> None:
 def _note_zero_row_game(
     state: SelfplayState, counters: _PerGameCounters, *, emits_batches: bool,
 ) -> None:
-    """Count a finalized game that kept no row, and keep its counts uploadable.
+    """Count a finalized game that kept no row, and keep lost counters uploadable.
 
     ⚑ A game whose every record was dropped (fast plies, diff-focus keep_prob,
     soft-resign sample_weight) emits no ``CompletedGameBatch``, and that batch is
     the ONLY channel by which its W/D/L reaches the shard meta -> ingest
     ``matching_w/d/l`` -> PID sample. The drop is length-correlated (a short
     game has few records), hence outcome-correlated, and it was invisible.
-    This does NOT add the game's W/D/L to any batch's w/d/l (that would move
-    the PID): it makes the loss observable as ``zero_row_*`` outcome keys,
-    and carries the game's own outcome_stats -- including any
-    ``pending_outcome_stats`` it drained (resume discards, decode fallbacks),
-    which were otherwise lost with it -- to the next emitted batch.
+
+    Carried to the next emitted batch: the new ``zero_row_*`` keys, and the
+    PROCESS-level counts this game drained (``pending_outcome_stats``: the
+    resume discard / left-on-disk / preserved counts; ``action_decode_fallbacks``)
+    which were otherwise lost with it. NOT carried: the game's own per-source
+    keys (``opening_*``, ``curriculum_*``, ...), which must keep counting
+    exactly the games ``matching_games``/``matching_w/d/l`` count, and its W/D/L
+    (moving that would move the PID -- an owner decision, #1597).
     """
     keys: dict[str, int] = {"zero_row_games": 1}
     if counters.curriculum_games:
@@ -413,7 +420,7 @@ def _note_zero_row_game(
     unemitted = getattr(state, "unemitted_outcome_stats", None)
     if unemitted is None:
         return
-    _merge_outcome_stats(unemitted, dict(counters.outcome_stats or {}))
+    _merge_outcome_stats(unemitted, dict(counters.carried_outcome_stats or {}))
     _merge_outcome_stats(unemitted, keys)
 
 
@@ -582,7 +589,10 @@ def _update_aggregate_stats(
     # and the first finalized game carries it out on the same path the success
     # takes. Drained, not copied: it must be counted exactly once.
     pending = getattr(state, "pending_outcome_stats", None)
+    carried: dict[str, int] = {}
+    c.carried_outcome_stats = carried
     if pending:
+        _merge_outcome_stats(carried, dict(pending))
         _merge_outcome_stats(outcome_stats, dict(pending))
         pending.clear()
     # Action ids that named no legal move and were silently replaced with the
@@ -594,6 +604,7 @@ def _update_aggregate_stats(
     # production path reads would be the same defect it exists to expose.
     decode_fallbacks = drain_decode_fallback_count()
     if decode_fallbacks:
+        _inc_outcome(carried, "action_decode_fallbacks", decode_fallbacks)
         _inc_outcome(outcome_stats, "action_decode_fallbacks", decode_fallbacks)
     if source.startswith("fenlist"):
         # Blind-spot FEN seeds are otherwise invisible in result.json (the
