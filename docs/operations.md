@@ -525,8 +525,21 @@ default** and stays off until someone flips it:
 
 ```yaml
 tune:
-  worker_self_register: true   # DEFAULT false
+  worker_self_register: true                # DEFAULT false
+  worker_self_register_max_accounts: 150    # REQUIRED with the flag (#410)
 ```
+
+**The flag is refused without a global account cap** — at yaml load (fatal at
+launch; a live reload carrying it is rejected whole), by the driver before it
+spawns the server, and by `create_app`. The cap counts **every** account in
+`users.json` (admin-created and disabled ones included, because each is a
+retention bucket); once that count reaches the cap, an unknown username gets
+**403 `self-registration closed`** and is charged a failed sign-in. The check is
+made under the same locks as the write, so two registrations racing at cap−1
+cannot both succeed. The cap must be **below every retention entry ceiling**
+(`quarantine_max_entries` 200, `arena_max_entries` 5000) — see the storage-budget
+residual below for why the inequality, not the cap, is the fix. The admin CLI is
+not capped.
 
 **Restart-gated, and not a live reload.** `create_app` captures the flag once,
 and the driver bakes `--worker-self-register` into the server's command line at
@@ -537,7 +550,7 @@ the next restart. The first server log line tells you which world you are in:
 
 ```
 worker self-registration is disabled (unknown usernames are refused)
-worker self-registration is ENABLED (unknown usernames will create accounts)
+worker self-registration is ENABLED (unknown usernames will create accounts, up to 150 accounts in total)
 ```
 
 **Trust on first use.** With the flag on, the first client to present an unknown
@@ -651,13 +664,18 @@ diagnoses a defect happening *now*. Entry counts are bounded as well as bytes
 because the growth mode is many small unique files — a byte budget alone lets an
 account burn inodes.
 
-⚑ **Known residual, live only if `worker_self_register` is on** (it is off by
-default and absent from production's yaml): because the ceiling is a fixed entry
-count, an attacker minting more buckets than that count forces someone to hold
-zero, and largest-first zeroes the legitimate heavy user first. Measured at 5
-accounts — the per-IP hourly registration limit — a victim goes to **0 retained**.
-The fix belongs at the identity layer, and a global account cap only closes it if
-`account_cap < entry_ceiling`.
+⚑ **Closed by the account cap (#410), and only because of the inequality.**
+Because the ceiling is a fixed entry count, more buckets than that count force
+someone to hold zero, and largest-first zeroes the legitimate heavy user first
+(measured in #407: 5 minted accounts took a victim to **0 retained**). Self-
+registration now requires `worker_self_register_max_accounts`, and the server
+refuses to start unless it is `< quarantine_max_entries` and `< arena_max_entries`.
+Buckets are then at most cap + 1 (the unattributed legacy bucket) ≤ ceiling, so
+every bucket keeps at least one entry. `tests/test_shard_meta_invariants.py` pins
+both halves: the victim-zero reproduction (accounts provisioned by an admin, which
+the cap does not limit) and the capped self-registration case where it no longer
+holds. An operator who admin-creates more accounts than the ceiling re-opens it
+deliberately.
 
 ### Requiring a lease for uploads
 

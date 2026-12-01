@@ -1011,6 +1011,7 @@ _DRIVER_LAUNCH_FIXED_KEYS = frozenset({
     "distributed_upload_compact_buffer_bytes",
     "distributed_upload_compact_buffer_uploads",
     "worker_self_register",
+    "worker_self_register_max_accounts",
     "require_worker_lease",
   # Read through a LOOP VARIABLE (`base_config.get(cfg_key)`), which is why the
   # coverage test has to account for non-literal reads rather than skip them.
