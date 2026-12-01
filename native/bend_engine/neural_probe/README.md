@@ -209,6 +209,26 @@ on an NVIDIA host with compatible CUDA PyTorch/LibTorch, during a budgeted or
 training-paused window. No GPU is reserved by this command and no live training
 is paused automatically. Compilation/inference can consume significant GPU memory.
 
+Each v3 sidecar also records the **target runtime** it was compiled against
+(#808): the LibTorch C++ ABI flag, the CUDA toolkit (`torch.version.cuda`) and,
+for CUDA, the GPU compute capability. `package_manifest` compares them with the
+running process **before** any native worker starts: the ABI must match on both
+devices; CUDA packages also need the same toolkit and the same capability (cubins
+target one architecture; re-export for a different GPU). A CPU package must
+declare no capability and does not compare the CUDA build, because it links no
+CUDA code and the exact Torch version already pins the local build tag. v1/v2 CPU
+packages are unchanged; a v3 package exported before these fields existed is
+refused and must be re-exported. These are compatibility facts, not
+authentication or a portability proof.
+
+Every checkpoint search batch is also executed by Python on the **same package**
+with the identical full padded input, and the native outputs must be bit-exact on
+every row **including zero-padded rows** (same package, shape, device and two
+threads on both sides). `group()` refuses a v3 checkpoint evaluator without this
+reference. It catches IO, lane, stale-weight and serialization defects; it says
+nothing about whether the model or encoder is right, which is why the
+independent eager singleton comparison stays.
+
 The package and native worker are built from the same Torch version. Input wire
 payloads remain F32; CUDA transfers/casts to BF16 before inference and returns F32
 policy/WDL logits via a blocking host copy. Device identity and output dtype/shape

@@ -41,7 +41,8 @@ def package_at(path: Path, value: LoadedCheckpoint) -> dict:
                 'channels': 146, 'batch': 4, 'policy_width': 1858, 'row_independent': True,
                 'device': 'cpu', 'dtype': 'float32', 'device_index': 0,
                 'input_history_encoding': 'lc0_root', 'input_extra_features': 'v1',
-                'history_rep_fix': False, **value.identity}
+                'history_rep_fix': False, **backend.runtime_fingerprint('cpu', 0),
+                **value.identity}
     path.with_suffix('.json').write_text(json.dumps(manifest))
     # Match a deserialized sidecar, without aliasing the loaded checkpoint dicts.
     return json.loads(path.with_suffix('.json').read_text())

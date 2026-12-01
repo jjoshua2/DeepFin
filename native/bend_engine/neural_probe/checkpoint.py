@@ -17,7 +17,7 @@ from chess_anti_engine.inference import _policy_output
 from chess_anti_engine.model import ARCH_SCHEMA_VERSION, build_model
 from chess_anti_engine.uci.model_loader import model_config_from_arch
 from .adapter import Encoding
-from .backend import BATCHES, CHECKPOINT_FORMAT
+from .backend import BATCHES, CHECKPOINT_FORMAT, runtime_fingerprint
 
 
 @dataclass
@@ -157,6 +157,8 @@ def export_checkpoint(loaded: LoadedCheckpoint, package: Path, *, batch: int = 4
         # Only project eval-mode models are accepted. The runner tests actual rows;
         # this declaration alone is not a numeric qualification or proof.
         'row_independent': True, 'qualification': 'not established by export alone',
+        # Compared by backend.validate_target_runtime before native execution.
+        **runtime_fingerprint(device, device_index),
         **asdict(loaded.encoding), **loaded.identity,
     }
     package.with_suffix('.json').write_text(json.dumps(manifest, indent=2) + '\n')
