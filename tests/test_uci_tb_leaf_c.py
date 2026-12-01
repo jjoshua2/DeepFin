@@ -161,6 +161,11 @@ class _ScriptedC:
     def generation(self) -> int:
         return self._generation
 
+    def probe_dtz(self, _cboard) -> int | None:
+        """The scripted set has no DTZ: a positive-clock win/loss falls back
+        to the clock-0 rule (`_with_clock_rule`)."""
+        return None
+
     def probe_wdl_batch(self, boards, generation: int) -> bytes | None:
         if generation != self._generation:
             return None
@@ -219,8 +224,10 @@ def _with_clock_rule(
 ) -> tuple[np.ndarray, np.ndarray, int]:
     """``SyzygyProbe``'s answers with ``CLeafProbe``'s one deliberate
     difference applied: under ``Syzygy50MoveRule`` a decisive answer at a
-    positive halfmove clock is no TB answer (the net's row stays, a probe but
-    not a hit). The reference probe's ``hits`` counter is corrected too."""
+    positive halfmove clock is decided by python-chess's DTZ for the leaf
+    (``_wdl_adjusted_for_rule50``: kept, or a DRAW), and with no DTZ answer it
+    is no TB answer (the net's row stays, a probe but not a hit). The
+    reference probe's ``hits`` counter is corrected too."""
     wdl, solved, hits = reference
     if not cursed_as_draw:
         return reference
@@ -229,11 +236,31 @@ def _with_clock_rule(
     for j, cb in enumerate(leaves):
         if solved[j] in (1, -1) and int(cb.halfmove_clock) != 0:
             row = j if rows is None else int(rows[j])
+            dtz = _python_chess_dtz(py, cb)
+            if dtz is not None and (dtz > 0) == (solved[j] == 1):
+                if abs(tbmod._wdl_adjusted_for_rule50(dtz, int(cb.halfmove_clock))) == 1:
+                    wdl[row] = tbmod._DRAW_LOGITS
+                    solved[j] = 2
+                continue
             wdl[row] = net[row]
             solved[j] = 0
             hits -= 1
             py.hits -= 1
     return wdl, solved, hits
+
+
+def _python_chess_dtz(py: tbmod.SyzygyProbe, cb: CBoard) -> int | None:
+    """python-chess's DTZ for ``cb`` on ``py``'s own table handle, or None
+    (no DTZ table for it, or a stand-in table with no ``probe_dtz``)."""
+    tb = py._tablebase if py._tablebase is not None else tbmod.get_tablebase(py._path)
+    probe_dtz = getattr(tb, "probe_dtz", None)
+    if probe_dtz is None:
+        return None
+    try:
+        dtz = int(probe_dtz(chess.Board(cb.fen())))
+    except (KeyError, IndexError, chess.syzygy.MissingTableError):
+        return None
+    return dtz if dtz != 0 else None
 
 
 @pytest.mark.parametrize("cursed_as_draw", [True, False])
@@ -742,7 +769,7 @@ def test_leaf_probes_under_concurrent_reinit_never_answer_from_another_set(
     want = np.zeros((len(leaves), 3), dtype=np.float32)
     want_solved = np.zeros(len(leaves), dtype=np.int8)
     py.apply(leaves, want, solved_out=want_solved)
-    # CLeafProbe's clock rule (`_with_clock_rule`): decisive needs clock 0.
+    # CLeafProbe's clock rule (`_with_clock_rule`): DTZ-decided at a positive clock.
     want, want_solved, _ = _with_clock_rule(
         (want, want_solved, 0), py, leaves, np.zeros_like(want),
         with_indices=False, cursed_as_draw=True,
@@ -834,7 +861,10 @@ from chess_anti_engine.inference_dispatcher import ThreadSafeGPUDispatcher
 from chess_anti_engine.mcts.gumbel import GumbelConfig
 from chess_anti_engine.model import ModelConfig, build_model
 import numpy as np
-from chess_anti_engine.tablebase import _LOSS_LOGITS, _WIN_LOGITS, SyzygyProbe
+import chess.syzygy
+from chess_anti_engine.tablebase import (
+    _DRAW_LOGITS, _LOSS_LOGITS, _WIN_LOGITS, SyzygyProbe, _wdl_adjusted_for_rule50, get_tablebase,
+)
 from chess_anti_engine.uci import tb_root
 from chess_anti_engine.uci.search import SearchWorker
 from chess_anti_engine.uci.tb_leaf import CLeafProbe
@@ -859,18 +889,32 @@ if mode == "pool1":
     w.install_multi_gpu_pucv([ev()], gather=24, as_factories=False)
 class ClockRuleSyzygyProbe(SyzygyProbe):
     """python-chess's leaf probe with CLeafProbe's one deliberate difference:
-    under the 50-move rule a decisive answer at a positive halfmove clock is no
-    TB answer (the row the search wrote stays, a probe but not a hit)."""
+    under the 50-move rule a decisive answer at a positive halfmove clock is
+    decided by python-chess's DTZ (kept, or a DRAW past the clock's budget),
+    and with no DTZ table it is no TB answer (the row the search wrote stays,
+    a probe but not a hit)."""
 
     def apply(self, leaf_cboards, wdl, indices=None, solved_out=None):
         before = wdl.copy()
         hits = super().apply(leaf_cboards, wdl, indices=indices, solved_out=solved_out)
         if not self.cursed_as_draw:
             return hits
+        tb = get_tablebase(self._path)
         for j, cb in enumerate(leaf_cboards):
             i = j if indices is None else int(indices[j])
-            decisive = any(np.array_equal(wdl[i], v) for v in (_WIN_LOGITS, _LOSS_LOGITS))
+            won = np.array_equal(wdl[i], _WIN_LOGITS)
+            decisive = won or np.array_equal(wdl[i], _LOSS_LOGITS)
             if int(cb.halfmove_clock) != 0 and decisive and not np.array_equal(wdl[i], before[i]):
+                try:
+                    dtz = int(tb.probe_dtz(chess.Board(cb.fen())))
+                except (KeyError, IndexError, chess.syzygy.MissingTableError):
+                    dtz = 0
+                if dtz != 0 and (dtz > 0) == won:
+                    if abs(_wdl_adjusted_for_rule50(dtz, int(cb.halfmove_clock))) == 1:
+                        wdl[i] = _DRAW_LOGITS
+                        if solved_out is not None:
+                            solved_out[j] = 2
+                    continue
                 wdl[i] = before[i]
                 if solved_out is not None:
                     solved_out[j] = 0

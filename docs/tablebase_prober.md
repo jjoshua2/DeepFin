@@ -349,15 +349,24 @@ place of a `chess.Board(cb.fen())` + `Tablebase.probe_wdl` per leaf:
   `Syzygy50MoveRule` on (`cursed_as_draw`) a cursed win / blessed loss is a
   draw, with it off it is decisive. `solved_out` gets 1 / -1 / 2.
 - **The halfmove clock (the one deliberate difference from `SyzygyProbe`).**
-  With `Syzygy50MoveRule` on, a WIN/LOSS is written only at halfmove clock 0:
-  a WDL win is a win within 50 moves of a zeroing move, so at a positive clock
-  it may be a 50-move draw (KRvK at clock 80 with DTZ 23 searched as a proven
-  win while the root shortcut, which is clock-aware, scored it 0). At a
-  positive clock a decisive answer is "no TB answer" (the leaf keeps the net's
-  WDL; a probe, not a hit) and a draw (including cursed / blessed) stays a
-  draw: lc0's clock-0 rule for decisive results, and the statuses of the
-  selfplay strict probe (`rule50_match_status`). With the rule off the clock
-  is not read.
+  With `Syzygy50MoveRule` on, a WDL win is a win within 50 moves of a zeroing
+  move, so at a positive clock it may be a 50-move draw (KRvK at clock 80 with
+  DTZ 23 searched as a proven win while the root shortcut, which is
+  clock-aware, scored it 0). At clock 0 a WIN/LOSS is written as before. At a
+  positive clock a WIN/LOSS is decided by the leaf's DTZ when a DTZ table
+  covers it (`_tb_ext.probe_dtz`, one scalar call per such leaf):
+  `tablebase._wdl_adjusted_for_rule50(dtz, clock)`, the rule the root
+  shortcut ranks by, so the WIN/LOSS stands when `|dtz| + clock <= 100` and is
+  a DRAW (`solved_out` 2: cursed / blessed at this clock) when it does not.
+  With no DTZ table for the material (`n_dtz` 0, more men than
+  `largest_dtz`, or `probe_dtz` returns None / a DTZ contradicting the WDL)
+  the clock-0 rule applies: "no TB answer" (the leaf keeps the net's WDL; a
+  probe, not a hit), as in lc0. `probe_dtz` takes no generation, so after a
+  batch that used one, `is_current()` is checked and, if the set was
+  replaced, the whole batch is refused (no leaf answered, `stale_batches`
+  counts it), exactly as a stale `probe_wdl_batch`. A draw (including
+  cursed / blessed) is a draw at any clock. With the rule off the clock is not
+  read. `dtz_probes` counts the leaves a DTZ probe decided.
 - **Counting, unchanged.** `probes` counts every leaf handed to the prober,
   `hits` every answered one; `tbhits` in `info` is `hits` (plus the root
   shortcut's 1). The counters take a lock: the GIL is released inside the

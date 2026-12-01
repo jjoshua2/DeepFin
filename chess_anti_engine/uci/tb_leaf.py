@@ -22,15 +22,15 @@ line for line, docs/tablebase_prober.md "UCI leaf probe"):
   counted as draws under ``Syzygy50MoveRule`` (``cursed_as_draw``) and as
   decisive without it;
 * ONE deliberate difference, the halfmove clock:
-  under ``Syzygy50MoveRule`` a WIN/LOSS is written only at a reset clock. A
-  WDL win is a win within 50 moves *of a zeroing move*; at a positive clock
-  the remaining moves may not cover the DTZ, so the leaf was "proven" won
-  when it was a 50-move draw (KRvK at clock 80, DTZ 23: searched as mate
-  score while the root shortcut said 0). At a positive clock a decisive
-  answer is no TB answer (the net's WDL stays) and a draw stays a draw --
-  lc0's clock-0 rule for decisive results, and the same statuses as the
-  selfplay strict probe (`tablebase.rule50_match_status`). Without the rule
-  the clock decides nothing and every answer stands;
+  under ``Syzygy50MoveRule`` a WDL win is a win within 50 moves *of a zeroing
+  move*; at a positive clock the remaining moves may not cover the DTZ, so the
+  leaf was "proven" won when it was a 50-move draw (KRvK at clock 80, DTZ 23:
+  searched as mate score while the root shortcut said 0). At a positive clock
+  a WIN/LOSS is decided by the leaf's DTZ when a DTZ table covers it
+  (`tablebase._wdl_adjusted_for_rule50`, the root shortcut's rule: decisive
+  when ``|dtz| + clock <= 100``, else a draw); with no DTZ table it is no TB
+  answer (the net's WDL stays) -- lc0's clock-0 rule. A draw stays a draw.
+  Without the rule the clock decides nothing and every answer stands;
 * "no TB answer" (the leaf keeps the net's WDL and counts as a probe, not a
   hit): every case where python-chess raised (castling rights, a missing
   table, an illegal position) is a C ``None`` / refusal here. The cases where
@@ -60,6 +60,7 @@ from chess_anti_engine.tablebase import (
     _LOSS_LOGITS,
     _WIN_LOGITS,
     SyzygyProbe,
+    _wdl_adjusted_for_rule50,
 )
 from chess_anti_engine.tb import _tb_ext
 from chess_anti_engine.uci.tb_root import PROBER_NAME, LoadedTables
@@ -90,8 +91,11 @@ class CLeafProbe(SyzygyProbe):
         self.n_wdl = tables.n_wdl
         self.n_dtz = tables.n_dtz
         self.max_pieces = tables.largest_wdl
+        self.largest_dtz = tables.largest_dtz
         self.hits = 0
         self.probes = 0
+        #: Leaves whose positive-clock win/loss was decided by a DTZ probe.
+        self.dtz_probes = 0
         #: Leaf batches refused because the table set was replaced under us.
         self.stale_batches = 0
         # Walker / pool threads share one probe; the GIL is released inside
@@ -143,29 +147,36 @@ class CLeafProbe(SyzygyProbe):
             boards = leaf_cboards
         codes = _tb_ext.probe_wdl_batch(boards, self.tables.c_generation)
         if codes is None:
-            with self._count_lock:
-                self.probes += len(picked)
-                self.stale_batches += 1
-                first = self.stale_batches == 1
-            if first:
-                _log.warning(
-                    "C Syzygy table set was re-initialised after this leaf probe was built "
-                    "(%s); its leaves get no tablebase answer", self.tables.configured,
-                )
-            return 0
+            return self._refuse_stale_batch(len(picked))
         # Decisive threshold: with the 50-move rule only +-2 is a result,
         # without it cursed wins / blessed losses (+-1) count too.
         win_thresh = 2 if self._cursed_as_draw else 1
         # Without the 50-move rule the clock decides nothing.
         clock_rule = self._cursed_as_draw
-        hits = 0
+        # (j, value) of each answered leaf, written below once the DTZ answers
+        # (if any were needed) are known to come from our table set.
+        answered: list[tuple[int, int]] = []
+        dtz_used = 0
         for k, j in enumerate(picked):
             code = codes[k]
             if code > _CODE_MAX_WDL:
                 continue  # None / refused: no TB answer, the net's WDL stays
             value = code - 2
             if clock_rule and abs(value) >= win_thresh and int(boards[k].halfmove_clock) != 0:
-                continue  # decisive only within 50 moves of a reset: unproven here
+                # Decisive within 50 moves of a reset; at this clock only when
+                # the DTZ fits the moves left. No DTZ table: unproven here.
+                value = self._rule50_value_at_clock(boards[k], value)
+                if value is None:
+                    continue
+                dtz_used += 1
+            answered.append((j, value))
+        if dtz_used and not self.is_current():
+            # A DTZ probe takes no generation: one answered after init()/free()
+            # replaced the set may come from tables this probe was not built
+            # for. The whole batch is refused, as a stale WDL batch is.
+            return self._refuse_stale_batch(len(picked))
+        hits = 0
+        for j, value in answered:
             i = j if indices is None else int(indices[j])
             if value >= win_thresh:
                 wdl[i] = _WIN_LOGITS
@@ -183,4 +194,36 @@ class CLeafProbe(SyzygyProbe):
         with self._count_lock:
             self.probes += len(picked)
             self.hits += hits
+            self.dtz_probes += dtz_used
         return hits
+
+    def _refuse_stale_batch(self, n_leaves: int) -> int:
+        """The table set was replaced under this probe: no leaf gets an
+        answer (all count as probes), warned once."""
+        with self._count_lock:
+            self.probes += n_leaves
+            self.stale_batches += 1
+            first = self.stale_batches == 1
+        if first:
+            _log.warning(
+                "C Syzygy table set was re-initialised after this leaf probe was built "
+                "(%s); its leaves get no tablebase answer", self.tables.configured,
+            )
+        return 0
+
+    def _rule50_value_at_clock(self, cb: CBoard, value: int) -> int | None:
+        """A WDL win/loss (``value`` +-2) at a positive halfmove clock, under
+        the 50-move rule: +-2 when the DTZ fits inside the moves left at this
+        clock, +-1 (a 50-move draw: cursed / blessed at this clock) when it
+        does not -- `tablebase._wdl_adjusted_for_rule50`, the rule the root
+        shortcut ranks by. None (no TB answer: the clock-0 rule) when no DTZ
+        table covers the position."""
+        if self.n_dtz <= 0 or (int(cb.occ_white) | int(cb.occ_black)).bit_count() > self.largest_dtz:
+            return None
+        try:
+            dtz = _tb_ext.probe_dtz(cb)
+        except ValueError:  # a position Fathom refuses: no TB answer, as for WDL
+            return None
+        if dtz is None or int(dtz) == 0 or (int(dtz) > 0) != (value > 0):
+            return None  # missing table, or an answer that contradicts the WDL
+        return _wdl_adjusted_for_rule50(int(dtz), int(cb.halfmove_clock))

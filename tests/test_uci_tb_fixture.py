@@ -226,9 +226,9 @@ def test_engine_subprocess_on_the_fixture(tmp_path: Path) -> None:
     assert best[1] == want[0].uci(), best
 
 
-# -- the halfmove clock: decisive leaf answers need a reset clock --------------
+# -- the halfmove clock: a positive-clock win/loss is decided by its DTZ ---------
 
-_KRK_D23 = "8/8/8/4k3/8/8/3K4/3R4 {stm} - - {clock} 100"  # KRvK, White wins in DTZ 23
+_KRK_D23 = "8/8/8/4k3/8/8/3K4/3R4 {stm} - - {clock} 100"  # KRvK: White DTZ 23, Black DTZ -28
 
 
 def _leaf_status(probe: CLeafProbe, fen: str, *, with_indices: bool) -> int:
@@ -241,36 +241,81 @@ def _leaf_status(probe: CLeafProbe, fen: str, *, with_indices: bool) -> int:
     return int(solved[0])
 
 
+def _wdl_only(tmp_path: Path, stems: tuple[str, ...]) -> str:
+    """A copy of the fixture's WDL files for ``stems`` with no DTZ files."""
+    out = tmp_path / "wdl_only"
+    out.mkdir()
+    for stem in stems:
+        (out / f"{stem}.rtbw").write_bytes((FIXTURE / f"{stem}.rtbw").read_bytes())
+    return str(out)
+
+
 @pytest.mark.parametrize("with_indices", [False, True])
-def test_a_decisive_leaf_answer_needs_a_reset_clock_under_the_50_move_rule(
-    with_indices: bool,
-) -> None:
-    """KRvK with DTZ 23 at clock 80 is a 50-move draw with best defence, yet the
-    leaf probe marked it SOLVED_WIN (the clock-aware root shortcut said 0)."""
+def test_a_positive_clock_leaf_win_is_decided_by_its_dtz(with_indices: bool) -> None:
+    """KRvK, White to move, DTZ 23: under the 50-move rule a win while
+    23 + clock <= 100, a 50-move draw after (it was SOLVED_WIN at any clock,
+    then -- #1589 -- no TB answer at every positive clock). Black's DTZ -28:
+    a loss through clock 72, a draw (blessed by the clock) from 73."""
     tables = tb_root.load(str(FIXTURE))
+    assert tables.n_dtz > 0
     rule50 = CLeafProbe(tables, cursed_as_draw=True)
-    assert _leaf_status(rule50, _KRK_D23.format(stm="w", clock=0), with_indices=with_indices) == 1
-    assert _leaf_status(rule50, _KRK_D23.format(stm="w", clock=80), with_indices=with_indices) == 0
-    assert _leaf_status(rule50, _KRK_D23.format(stm="w", clock=1), with_indices=with_indices) == 0
-    # The losing side's LOSS needs the reset clock too (it may be blessed by the clock).
-    lost = "8/8/8/4k3/8/8/3K4/3R4 b - - {clock} 100"
-    assert _leaf_status(rule50, lost.format(clock=0), with_indices=with_indices) == -1
-    assert _leaf_status(rule50, lost.format(clock=80), with_indices=with_indices) == 0
+    white = {clock: _leaf_status(rule50, _KRK_D23.format(stm="w", clock=clock),
+                                 with_indices=with_indices) for clock in (0, 1, 77, 78, 80)}
+    assert white == {0: 1, 1: 1, 77: 1, 78: 2, 80: 2}
+    black = {clock: _leaf_status(rule50, _KRK_D23.format(stm="b", clock=clock),
+                                 with_indices=with_indices) for clock in (0, 72, 73)}
+    assert black == {0: -1, 72: -1, 73: 2}
     # A draw is a draw at any clock.
     drawn = "8/8/8/8/4k3/8/4P3/4K3 w - - 60 1"
     assert _leaf_status(rule50, drawn, with_indices=with_indices) == 2
-    assert (rule50.hits, rule50.probes) == (3, 6)
+    assert (rule50.hits, rule50.probes) == (9, 9)
+    assert rule50.dtz_probes == 6  # clock 0 and the draw need none
     # Without the 50-move rule the clock decides nothing.
     no_rule = CLeafProbe(tables, cursed_as_draw=False)
     assert _leaf_status(no_rule, _KRK_D23.format(stm="w", clock=80), with_indices=with_indices) == 1
+    assert no_rule.dtz_probes == 0
 
 
-def test_a_searched_tb_root_at_a_high_clock_is_not_a_proven_win(tmp_path: Path) -> None:
+@pytest.mark.parametrize("with_indices", [False, True])
+def test_without_a_dtz_table_a_positive_clock_win_is_no_tb_answer(
+    tmp_path: Path, with_indices: bool,
+) -> None:
+    """WDL present, DTZ absent: the clock-0 rule (#1589) -- decisive only at a
+    reset clock, no TB answer at a positive one; a draw stays a draw."""
+    tables = tb_root.load(_wdl_only(tmp_path, ("KRvK", "KPvK")))
+    assert tables.n_dtz == 0
+    rule50 = CLeafProbe(tables, cursed_as_draw=True)
+    assert _leaf_status(rule50, _KRK_D23.format(stm="w", clock=0), with_indices=with_indices) == 1
+    assert _leaf_status(rule50, _KRK_D23.format(stm="w", clock=1), with_indices=with_indices) == 0
+    assert _leaf_status(rule50, _KRK_D23.format(stm="b", clock=80), with_indices=with_indices) == 0
+    assert _leaf_status(rule50, "8/8/8/8/4k3/8/4P3/4K3 w - - 60 1", with_indices=with_indices) == 2
+    assert (rule50.hits, rule50.probes, rule50.dtz_probes) == (2, 4, 0)
+
+
+def test_a_batch_whose_dtz_answers_may_be_from_a_replaced_set_is_refused(monkeypatch) -> None:
+    """``probe_dtz`` takes no generation: when the set changed during a batch
+    that used it, the whole batch is refused like a stale WDL batch (no
+    answers, all probes, one stale batch); a batch with no DTZ probe stands."""
+    tables = tb_root.load(str(FIXTURE))
+    rule50 = CLeafProbe(tables, cursed_as_draw=True)
+    monkeypatch.setattr(rule50, "is_current", lambda: False)
+    leaves = [CBoard.from_board(chess.Board(_KRK_D23.format(stm="w", clock=c))) for c in (0, 40, 80)]
+    net = np.full((3, 3), 0.25, dtype=np.float32)
+    solved = np.zeros(3, dtype=np.int8)
+    assert rule50.apply(leaves, net, solved_out=solved) == 0
+    assert solved.tolist() == [0, 0, 0]
+    assert np.array_equal(net, np.full((3, 3), 0.25, dtype=np.float32))
+    assert (rule50.hits, rule50.probes, rule50.stale_batches) == (0, 3, 1)
+    assert rule50.apply(leaves[:1], net, solved_out=solved) == 1  # clock 0: no DTZ used
+
+
+def test_a_searched_tb_root_is_a_proven_win_only_while_the_clock_allows(tmp_path: Path) -> None:
     """Production path: `searchmoves` bypasses the root shortcut, so the
-    classic Gumbel search's leaf probe decides the score. At clock 80 the
-    DTZ-23 win is a 50-move draw: no TB-proven win score (it was cp 41890).
-    (Every child of this root has a positive clock, so at clock 0 the search
-    gets no decisive leaf answer either; a TB root is the shortcut's to answer.)"""
+    classic Gumbel search's leaf probe decides the score. Every child of the
+    root has a positive clock, so its leaf answers are DTZ-decided: at clock 40
+    the DTZ-23 win is the TB-proven win score again (the clock-0 rule gave no
+    leaf answer, so the net's guess); at clock 80 it is a 50-move draw (it was
+    cp 41890 before #1589)."""
     from chess_anti_engine.uci.subprocess_client import LineReader
     from chess_anti_engine.uci.subprocess_client import send_line as send
     from tests.test_uci_smoke import _make_tiny_checkpoint, _spawn_engine
@@ -284,7 +329,7 @@ def test_a_searched_tb_root_at_a_high_clock_is_not_a_proven_win(tmp_path: Path) 
         send(proc, "isready")
         reader.read_until("readyok", timeout_s=120.0)
         scores = {}
-        for clock in (80,):
+        for clock in (40, 80):
             fen = _KRK_D23.format(stm="w", clock=clock)
             moves = " ".join(m.uci() for m in chess.Board(fen).legal_moves)
             send(proc, "ucinewgame")
@@ -293,6 +338,7 @@ def test_a_searched_tb_root_at_a_high_clock_is_not_a_proven_win(tmp_path: Path) 
             lines = reader.read_until("bestmove", timeout_s=120.0)
             last = [line for line in lines if " score cp " in line][-1]
             scores[clock] = int(last.split(" score cp ")[1].split()[0])
+        assert scores[40] > 10_000, scores
         assert scores[80] < 10_000, scores
         send(proc, "quit")
         proc.wait(timeout=10)
