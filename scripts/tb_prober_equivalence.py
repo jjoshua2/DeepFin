@@ -11,7 +11,12 @@ Categories per material class (see docs/tablebase_prober.md for the mapping
 and every expected difference):
 
 * ``random``     uniformly placed legal positions, either side to move, halfmove
-                 clock 0 (half), 99 (a fifth) or 1..98;
+                 clock 0, 1, 50, 99, 100 or 1..98 (``_clock``);
+* ``rule50_edge``  a ``random`` TB win/loss whose clock is set to straddle its
+                 DTZ (``100 - |dtz| + {-1, 0, +1}``): the 50-move boundary;
+* ``ep_decisive``  an ``ep`` position whose WDL differs with and without the
+                 en-passant right (the tables do not store ep; the prober must
+                 resolve the capture by search);
 * ``ep``         a double pawn push just happened, en-passant square set;
 * ``castling``   castling rights present -- neither prober may answer;
 * ``bogus_ep``   a legal board given an arbitrary, often impossible, ep square
@@ -27,14 +32,27 @@ and every expected difference):
                  python-chess's parser does (clean, stale and absent rights).
 
 Root moves: for the first ``--root-per-class`` ``random`` positions of each
-class, every legal move's DTZ (from the mover's view) and Fathom's
-``root_probe_dtz`` rank are compared against the repo's python-chess root
-logic (``tablebase._dtz_of_played_move``).
+class (plus every ``rule50_edge`` and ``ep_decisive`` board), every legal
+move's DTZ (from the mover's view) and Fathom's ``root_probe_dtz`` rank are
+compared against the repo's python-chess root logic
+(``tablebase._dtz_of_played_move``). The UCI root's actual pick
+(``uci.tb_root.RootTablebase.root_move``, C tables) is then judged against an
+independent python-chess oracle (``oracle_move_classes``): with
+``Syzygy50MoveRule`` on, a move that certainly keeps the win within the clock
+must be chosen when one exists, a drawing move must never lose, and the
+reported WDL must match the chosen move's class; with the rule off, the pick
+must hold the theoretical value.
+
+``--edge-checks`` additionally probes, with the C prober only: positions with
+more men than the tables hold, a directory missing the tables a capture
+resolves into, and a WDL-only directory (no DTZ files) -- each must give "no
+answer" (None) or the full-table answer, never a different value.
 
 Usage (read-only tables; at most two worker processes)::
 
     PYTHONPATH=. nice -n 10 python3 -u scripts/tb_prober_equivalence.py \\
-        --syzygy-path data/syzygy_3-4-5:data/syzygy_6 --out <dir> --workers 2
+        --tables data/syzygy_3-4-5:data/syzygy_6 --out <dir> --workers 2 \\
+        --per-men 3000 --edge-checks
 """
 from __future__ import annotations
 
@@ -99,11 +117,18 @@ def _put(board: chess.Board, rng: random.Random, letters: str, color: chess.Colo
 
 
 def _clock(rng: random.Random) -> int:
+    """Halfmove clock: the rule-50 edges (0, 1, 50, 99, 100) and the range between."""
     u = rng.random()
-    if u < 0.5:
+    if u < 0.4:
         return 0
-    if u < 0.7:
+    if u < 0.45:
+        return 1
+    if u < 0.5:
+        return 50
+    if u < 0.65:
         return 99
+    if u < 0.7:
+        return 100
     return rng.randint(1, 98)
 
 
@@ -435,6 +460,304 @@ def compare_root(board: chess.Board, py_rows, c_rows) -> dict[str, Any]:
     return out
 
 
+# ------------------------------------------------- root move-choice oracle
+#
+# Move classes from the MOVER's point of view, computed from python-chess
+# probes only (no repo helper). Conventions:
+#
+# * DTZ is python-chess's ``probe_dtz`` (= Fathom's ``probe_dtz``): plies to
+#   the next zeroing move, which "can be off by one" (a stored n may mean
+#   n + 1) except for positions exactly on the 50-move edge.
+# * Engine convention for the 50-move rule (Stockfish, Fathom, cutechess
+#   adjudication): a position with the clock at 100 or more is drawn unless it
+#   is checkmate. From a child with clock k whose side to move loses with a
+#   stored distance n (real n or n + 1), the winner's zeroing move lands in
+#   time iff ``k + real <= 100``: certain when ``k + n <= 99``, ON THE EDGE
+#   (possibly off by one) when ``k + n == 100``, a 50-move draw otherwise.
+WIN_CERTAIN, WIN_EDGE, WIN_RULE_DRAW, DRAW = 4, 3, 1, 0
+LOSS_RULE_DRAW, LOSS_EDGE, LOSS_CERTAIN = -1, -3, -4
+_CLASS_NAME = {4: "win", 3: "win_edge", 1: "cursed_draw", 0: "draw", -1: "blessed_draw",
+               -3: "loss_edge", -4: "loss"}
+
+
+def oracle_move_classes(board: chess.Board, tb: chess.syzygy.Tablebase, *,
+                        rule50: bool = True) -> dict[str, int] | None:
+    """uci -> class (constants above) for every legal move; None if a probe fails.
+
+    ``rule50=False`` (``Syzygy50MoveRule`` off) collapses to the theoretical
+    value: WIN_CERTAIN / DRAW / LOSS_CERTAIN.
+    """
+    out: dict[str, int] = {}
+    for move in list(board.legal_moves):
+        board.push(move)
+        try:
+            if board.is_checkmate():
+                cls = WIN_CERTAIN
+            elif (board.is_stalemate() or board.is_insufficient_material()
+                  or (rule50 and board.halfmove_clock >= 100)):
+                cls = DRAW
+            elif board.halfmove_clock == 0:
+                w = -int(tb.probe_wdl(board))
+                if not rule50:
+                    cls = WIN_CERTAIN if w > 0 else LOSS_CERTAIN if w < 0 else DRAW
+                else:
+                    cls = {2: WIN_CERTAIN, 1: WIN_RULE_DRAW, 0: DRAW,
+                           -1: LOSS_RULE_DRAW, -2: LOSS_CERTAIN}[w]
+            else:
+                d = int(tb.probe_dtz(board))  # child's view
+                k = board.halfmove_clock
+                if d == 0:
+                    cls = DRAW
+                elif not rule50:
+                    cls = WIN_CERTAIN if d < 0 else LOSS_CERTAIN
+                elif d < 0:
+                    cls = (WIN_CERTAIN if k - d <= 99 else WIN_EDGE if k - d == 100
+                           else WIN_RULE_DRAW)
+                else:
+                    cls = (LOSS_CERTAIN if k + d <= 99 else LOSS_EDGE if k + d == 100
+                           else LOSS_RULE_DRAW)
+        except _PROBE_ERRORS:
+            return None
+        finally:
+            board.pop()
+        out[move.uci()] = cls
+    return out
+
+
+def _expected_reported_wdl(cls: int) -> set[int]:
+    """WDL ``root_move`` may report for a pick of this class (rule50 on)."""
+    return {WIN_CERTAIN: {2}, WIN_EDGE: {2, 1}, WIN_RULE_DRAW: {1}, DRAW: {0},
+            LOSS_RULE_DRAW: {-1}, LOSS_EDGE: {-2, -1}, LOSS_CERTAIN: {-2}}[cls]
+
+
+def judge_root_pick(classes: dict[str, int], pick: str, reported_wdl: int, *,
+                    rule50: bool) -> str:
+    """'' when ``pick`` is acceptable under the oracle, else why not.
+
+    Hard rules: the best available class tier must be chosen -- a certain win
+    if one exists, else an edge win (Stockfish ranks it above every draw),
+    else any drawing move (never a loss) when one exists, else an edge loss
+    over a certain loss. The reported WDL must match the pick's class.
+    """
+    best = max(classes.values())
+    got = classes[pick]
+    if rule50:
+        tiers = [(WIN_CERTAIN, {WIN_CERTAIN}), (WIN_EDGE, {WIN_EDGE}),
+                 (WIN_RULE_DRAW, {WIN_RULE_DRAW, DRAW, LOSS_RULE_DRAW}),
+                 (DRAW, {DRAW, LOSS_RULE_DRAW}), (LOSS_RULE_DRAW, {LOSS_RULE_DRAW}),
+                 (LOSS_EDGE, {LOSS_EDGE}), (LOSS_CERTAIN, {LOSS_CERTAIN})]
+        allowed = next(ok for tier, ok in tiers if best >= tier)
+        if got not in allowed:
+            return (f"pick {pick} is {_CLASS_NAME[got]} but best available is "
+                    f"{_CLASS_NAME[best]}")
+        if reported_wdl not in _expected_reported_wdl(got):
+            return f"pick {pick} ({_CLASS_NAME[got]}) reported wdl {reported_wdl}"
+        return ""
+    if got != best:
+        return f"pick {pick} is {_CLASS_NAME[got]} but best available is {_CLASS_NAME[best]}"
+    want = 2 if got > 0 else -2 if got < 0 else 0
+    if reported_wdl != want:
+        return f"pick {pick} ({_CLASS_NAME[got]}) reported wdl {reported_wdl}, want {want}"
+    return ""
+
+
+def loaded_tables_for_harness(syzygy_path: str):
+    """A ``tb_root.LoadedTables`` for the CURRENT ``_tb_ext`` set, without
+    ``tb_root.load``'s eager validation of every table (the harness only needs
+    the handle; ``deepfin --selfcheck`` validates)."""
+    from chess_anti_engine.tb import _tb_ext
+    from chess_anti_engine.uci import tb_root
+
+    n_wdl, n_dtz, largest_dtz = _tb_ext.table_counts()
+    return tb_root.LoadedTables(
+        configured=tb_root.normalise_path(syzygy_path), resolved=str(_tb_ext.path()),
+        largest=int(_tb_ext.largest()), n_wdl=int(n_wdl), n_dtz=int(n_dtz),
+        largest_dtz=int(largest_dtz), generation=tb_root._current_generation(),
+        c_generation=int(_tb_ext.generation()),
+        largest_wdl=max((len(n) - 1 for n, _ in _tb_ext.table_names()), default=0),
+    )
+
+
+def check_root_pick(board: chess.Board, tb: chess.syzygy.Tablebase, tables) -> dict[str, Any]:
+    """The UCI root pick (C) vs the oracle, with the 50-move rule on and off."""
+    from chess_anti_engine.uci.tb_root import RootTablebase
+
+    out: dict[str, Any] = {"pick_ok": True, "pick_why": "", "picks": {}}
+    for rule50 in (True, False):
+        classes = oracle_move_classes(board, tb, rule50=rule50)
+        got = RootTablebase(tables, rule50=rule50).root_move(board.copy(stack=False))
+        key = "rule50" if rule50 else "no_rule50"
+        if classes is None or not classes:
+            # Oracle could not resolve every child: the C root may still answer
+            # only if python-chess's own root logic also answers (compare_root).
+            out["picks"][key] = None if got is None else [got[0].uci(), got[1]]
+            continue
+        if got is None:
+            out["picks"][key] = None
+            if not board.is_game_over(claim_draw=False):
+                out.update(pick_ok=False, pick_why=f"{key}: no C root answer, oracle {classes}")
+            continue
+        move, wdl = got
+        out["picks"][key] = [move.uci(), wdl, classes[move.uci()]]
+        why = judge_root_pick(classes, move.uci(), wdl, rule50=rule50)
+        if why:
+            out.update(pick_ok=False, pick_why=f"{key}: {why}; classes {classes}")
+            return out
+    return out
+
+
+def gen_rule50_edge(rng: random.Random, cls: str, tb: chess.syzygy.Tablebase) -> chess.Board | None:
+    """A decisive ``random`` board with its clock moved onto the 50-move edge."""
+    board = gen_random(rng, cls)
+    if board is None:
+        return None
+    board.halfmove_clock = 0
+    try:
+        dtz = int(tb.probe_dtz(board))
+    except _PROBE_ERRORS:
+        return None
+    if dtz == 0 or abs(dtz) > 100:
+        return None
+    board.halfmove_clock = max(0, min(100, 100 - abs(dtz) + rng.choice((-1, 0, 1))))
+    return board
+
+
+def gen_ep_decisive(rng: random.Random, cls: str, tb: chess.syzygy.Tablebase) -> chess.Board | None:
+    """An ``ep`` board whose WDL changes when the en-passant right is removed."""
+    board = gen_ep(rng, cls)
+    if board is None or not board.has_legal_en_passant():
+        return None
+    plain = board.copy(stack=False)
+    plain.ep_square = None
+    try:
+        if int(tb.probe_wdl(board)) == int(tb.probe_wdl(plain)):
+            return None
+    except _PROBE_ERRORS:
+        return None
+    return board
+
+
+def _table_file(syzygy_path: str, name: str) -> str | None:
+    for part in syzygy_path.split(SEPARATOR):
+        full = os.path.join(part, name)
+        if os.path.exists(full):
+            return full
+    return None
+
+
+def _link_dir(syzygy_path: str, dest: Path, names: list[str]) -> list[str]:
+    """``dest`` holding symlinks to exactly ``names`` (those that exist)."""
+    dest.mkdir(parents=True, exist_ok=True)
+    for old in dest.iterdir():
+        old.unlink()
+    linked = []
+    for name in names:
+        src = _table_file(syzygy_path, name)
+        if src is not None:
+            os.symlink(src, dest / name)
+            linked.append(name)
+    return linked
+
+
+def edge_checks(syzygy_path: str, tmp: Path, *, seed: int = 20261201, n: int = 200) -> dict[str, Any]:
+    """C-only availability checks; every answer must be None or the full answer.
+
+    * ``above_tables``: positions with one man more than the loaded tables'
+      largest (7-man on the production pair): WDL, DTZ and root all None;
+    * ``missing_subtables``: a directory holding ONE material's WDL+DTZ but not
+      the smaller tables its captures resolve into;
+    * ``wdl_only``: every 3- and 4-man WDL file but no DTZ file. A DTZ (and a
+      root) may still be answered when zeroing moves decide it -- both probers
+      shortcut those without the DTZ file -- but must then equal the full set's.
+
+    python-chess on the full path is the oracle for WDL/DTZ, the full set's C
+    root rows (checked against python-chess by the main loop) for the root.
+    The C table set is left re-initialised on ``syzygy_path``.
+    """
+    from chess_anti_engine.tb import _tb_ext
+
+    rng = random.Random(seed)
+    full_tb = open_python_tablebase(syzygy_path)
+    rows: list[dict[str, Any]] = []
+    failures: list[dict[str, Any]] = []
+    tally: Counter[str] = Counter()
+
+    def c_answers(fen: str) -> tuple[Any, Any, Any]:
+        return (_c_call(_tb_ext.probe_wdl_fen, fen), _c_call(_tb_ext.probe_dtz_fen, fen),
+                _c_call(_tb_ext.probe_root_fen, fen))
+
+    def record(check: str, board: chess.Board, got, want_wdl, want_dtz, *,
+               want_root: Any = None) -> None:
+        """``want_root``: the full set's C root rows (checked against python-chess
+        by the main loop); a partial set's root must be None or equal them."""
+        c_wdl, c_dtz, c_root = got
+        bad = []
+        if c_wdl is not None and c_wdl != want_wdl:
+            bad.append(f"wdl {c_wdl} != full {want_wdl}")
+        # A DTZ can be answered without the DTZ file when a zeroing move decides
+        # it (Fathom's and python-chess's probe_dtz shortcut): fine if equal.
+        if c_dtz is not None and c_dtz != want_dtz:
+            bad.append(f"dtz {c_dtz} != full {want_dtz}")
+        if c_root is not None and c_root != want_root:
+            bad.append(f"root {c_root} != full {want_root}")
+        tally[f"{check}_n"] += 1
+        tally[f"{check}_wdl_none"] += c_wdl is None
+        tally[f"{check}_dtz_none"] += c_dtz is None
+        row = {"check": check, "fen": board.fen(), "c": [c_wdl, c_dtz, c_root is not None],
+               "full": [want_wdl, want_dtz], "bad": "; ".join(bad)}
+        rows.append(row)
+        if bad:
+            failures.append(row)
+
+    try:
+        _tb_ext.init(syzygy_path)
+        largest = int(_tb_ext.largest())
+        # Above the tables: one more man than the largest table.
+        above = {7: ["KQRPvKRP", "KRBPvKRN", "KQPPvKQP"], 6: ["KQRvKRP", "KRPPvKR"],
+                 5: ["KQRvKR", "KRPvKP"], 4: ["KQvKR", "KPvKP"]}.get(largest + 1, [])
+        for cls in above:
+            got_n = tries = 0
+            while got_n < n // max(1, len(above)) and tries < n * 50:
+                tries += 1
+                b = gen_random(rng, cls)
+                if b is None:
+                    continue
+                got_n += 1
+                record("above_tables", b, c_answers(b.fen()), None, None)
+        # One material without its capture targets.
+        samples: dict[str, list[tuple[chess.Board, Any]]] = {}
+        for cls in ("KQvKR", "KRvKN", "KQRvKR", "KRPvKR", "KPvKP", "KRvKP", "KBNvK"):
+            if _table_file(syzygy_path, f"{cls}.rtbw") is None:
+                continue
+            got_n = 0
+            while got_n < n // 4:
+                b = gen_random(rng, cls)
+                if b is not None:
+                    got_n += 1
+                    samples.setdefault(cls, []).append((b, _c_call(_tb_ext.probe_root_fen, b.fen())))
+        for cls in ("KQvKR", "KRvKN", "KQRvKR", "KRPvKR"):
+            if _table_file(syzygy_path, f"{cls}.rtbw") is None:
+                continue
+            _link_dir(syzygy_path, tmp / "missing", [f"{cls}.rtbw", f"{cls}.rtbz"])
+            _tb_ext.init(str(tmp / "missing"))
+            for b, full_root in samples[cls]:
+                record("missing_subtables", b, c_answers(b.fen()), *py_probe(full_tb, b),
+                       want_root=full_root)
+        # WDL files only.
+        wdl_names = [f"{c}.rtbw" for c in material_classes(syzygy_path) if len(c) - 1 <= 4]
+        _link_dir(syzygy_path, tmp / "wdl_only", wdl_names)
+        _tb_ext.init(str(tmp / "wdl_only"))
+        for cls in ("KQvKR", "KPvKP", "KRvKP", "KBNvK"):
+            for b, full_root in samples.get(cls, []):
+                record("wdl_only", b, c_answers(b.fen()), *py_probe(full_tb, b),
+                       want_root=full_root)
+    finally:
+        _tb_ext.init(syzygy_path)
+        full_tb.close()
+    return {"failures": len(failures), "tally": dict(tally), "failed_rows": failures[:200],
+            "rows": rows}
+
+
 def _flags(board: chess.Board) -> dict[str, Any]:
     def safe(fn, default):
         try:
@@ -451,6 +774,13 @@ def _flags(board: chess.Board) -> dict[str, Any]:
         "has_pawn_move": any(board.piece_type_at(m.from_square) == chess.PAWN for m in legal),
         "mate": safe(board.is_checkmate, False),
         "stalemate": safe(board.is_stalemate, False),
+        "in_check": safe(board.is_check, False),
+        # Side-to-move pawns on their 7th rank (promotion next) / 2nd rank
+        # (double push available).
+        "pawn_7th": bool(board.pawns & board.occupied_co[board.turn]
+                         & (chess.BB_RANK_7 if board.turn else chess.BB_RANK_2)),
+        "pawn_2nd": bool(board.pawns & board.occupied_co[board.turn]
+                         & (chess.BB_RANK_2 if board.turn else chess.BB_RANK_7)),
         "men": chess.popcount(board.occupied),
     }
 
@@ -504,6 +834,17 @@ def run_class(job: tuple[str, str, int, int, int, int]) -> dict[str, Any]:
         while got < want and tries < want * 200:
             tries += 1
             got += add(cat, gen(rng, cls))
+    extra_roots: list[chess.Board] = []
+    for tb_gen, cat, want in ((gen_rule50_edge, "rule50_edge", max(2, per_class // 8)),
+                              (gen_ep_decisive, "ep_decisive", max(1, per_class // 16))):
+        got = tries = 0
+        while got < want and tries < want * 200:
+            tries += 1
+            b = tb_gen(rng, cls, tb)
+            if add(cat, b):
+                assert b is not None
+                extra_roots.append(b)
+                got += 1
     term = tries = 0
     while term < terminal_cap and tries < terminal_cap * 100:
         tries += 1
@@ -533,14 +874,19 @@ def run_class(job: tuple[str, str, int, int, int, int]) -> dict[str, Any]:
             mismatches.append(row)
 
     root_rows = []
-    for b in randoms[:root_per_class]:
+    tables = loaded_tables_for_harness(syzygy_path)
+    for b in randoms[:root_per_class] + extra_roots:
         if b.is_checkmate() or b.is_stalemate():
             continue
         py_rows = py_root(b, tb)
         c_rows = _tb_ext.probe_root(CBoard.from_board(b))
         cmp = compare_root(b, py_rows, c_rows)
+        pick = check_root_pick(b, tb, tables)
+        if not pick["pick_ok"]:
+            cmp["ok"] = False
+            cmp["why"] = (cmp["why"] + "; " if cmp["why"] else "") + pick["pick_why"]
         root_rows.append({"key": b.fen(en_passant="fen"), "cls": cls, "clock": b.halfmove_clock,
-                          "py": py_rows, "c": c_rows, **cmp})
+                          "py": py_rows, "c": c_rows, **cmp, "picks": pick["picks"]})
     return {"cls": cls, "rows": rows, "mismatches": mismatches, "root": root_rows}
 
 
@@ -600,15 +946,21 @@ def throughput(rows: list[dict[str, Any]], syzygy_path: str) -> dict[str, Any]:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--syzygy-path", required=True)
+    ap.add_argument("--tables", "--syzygy-path", dest="syzygy_path", required=True,
+                    help="':'-separated Syzygy directories (read-only)")
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--seed", type=int, default=20261114)
     ap.add_argument("--per-class", type=int, default=360)
+    ap.add_argument("--per-men", type=int, default=0,
+                    help="instead of --per-class: about this many random positions per man "
+                         "count, split evenly over that count's material classes")
     ap.add_argument("--root-per-class", type=int, default=10)
     ap.add_argument("--terminal-cap", type=int, default=30)
     ap.add_argument("--workers", type=int, default=2)
     ap.add_argument("--classes", default="", help="comma list to restrict (pilot runs)")
     ap.add_argument("--throughput", action="store_true")
+    ap.add_argument("--edge-checks", action="store_true",
+                    help="also run the C-only availability checks (edge_checks)")
     args = ap.parse_args()
     if args.workers > 2:
         ap.error("at most 2 workers beside a live run")
@@ -618,8 +970,15 @@ def main() -> int:
     if args.classes:
         wanted = set(args.classes.split(","))
         classes = [c for c in classes if c in wanted]
-    jobs = [(c, args.syzygy_path, args.seed, args.per_class, args.root_per_class, args.terminal_cap)
+    per_class: dict[str, int] = dict.fromkeys(classes, int(args.per_class))
+    if args.per_men:
+        men = Counter(len(c) - 1 for c in classes)
+        per_class = {c: max(8, -(-args.per_men // men[len(c) - 1])) for c in classes}
+    jobs = [(c, args.syzygy_path, args.seed, per_class[c], args.root_per_class, args.terminal_cap)
             for c in classes]
+    edge = edge_checks(args.syzygy_path, args.out / "edge_tmp") if args.edge_checks else None
+    if edge is not None:
+        print(f"edge checks: {json.dumps({k: v for k, v in edge.items() if k != 'rows'})}", flush=True)
     t0 = time.time()
     positions_path = args.out / "positions.jsonl.gz"
     root_path = args.out / "root_moves.jsonl.gz"
@@ -638,6 +997,12 @@ def main() -> int:
                 all_rows.append(row)
                 cats = [row["cat"], f"stm_{row['stm']}",
                         "clock0" if row["clock"] == 0 else ("clock99+" if row["clock"] >= 99 else "clock1-98")]
+                cats += [f"men{row['men']}"]
+                if row["clock"] in (1, 50, 99, 100):
+                    cats.append(f"clock{row['clock']}")
+                for flag in ("in_check", "pawn_7th", "pawn_2nd"):
+                    if row[flag]:
+                        cats.append(flag)
                 if row["ep_legal"]:
                     cats.append("ep_legal")
                 if row["has_capture"]:
@@ -670,6 +1035,11 @@ def main() -> int:
                 root_tally["moves"] += row["n_moves"]
                 root_tally["fifty_claim_moves"] += row["fifty_moves"]
                 root_tally["clock99+"] += int(row["clock"] >= 99)
+                for key, pick in (row.get("picks") or {}).items():
+                    if pick is not None and len(pick) == 3:
+                        root_tally[f"pick_{key}_{_CLASS_NAME[pick[2]]}"] += 1
+                        if pick[2] == WIN_EDGE:
+                            root_tally[f"pick_{key}_win_edge_reported_{pick[1]}"] += 1
                 if row.get("py_best_in_fathom_top") is False:
                     root_tally["py_best_not_in_fathom_top"] += 1
                 if not row["ok"]:
@@ -707,6 +1077,7 @@ def main() -> int:
         "root_mismatches": len(root_bad),
         "by_class": {k: dict(v) for k, v in by_class.items()},
         "throughput": tp,
+        "edge_checks": edge,
         "files": {p.name: _sha256(p) for p in (positions_path, root_path)},
         "row_schema": "positions: key=FEN(raw ep), py_*=python-chess, c_*=C via FEN, cb_*=C via "
                       "CBoard; None = not probeable. root_moves: py=[uci, dtz, dtz_ignoring_fifty, "
@@ -715,7 +1086,7 @@ def main() -> int:
     (args.out / "manifest.json").write_text(json.dumps(manifest, indent=1))
     print(json.dumps({k: manifest[k] for k in ("totals", "root_totals", "position_mismatches",
                                                   "root_mismatches", "elapsed_s")}, indent=1))
-    return 1 if mismatches or root_bad else 0
+    return 1 if mismatches or root_bad or (edge is not None and edge["failures"]) else 0
 
 
 if __name__ == "__main__":
