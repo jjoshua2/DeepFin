@@ -718,3 +718,94 @@ def test_recurrence_fields_and_every_looks_inputs_are_reported(tmp_path: Path) -
     assert [li["look"] for li in rep["look_inputs"]] == [1, 2]
     assert rep["look_inputs"][1]["input_sha256"]["a_games"] == pool_mod.sha256_file(l2[0])
     assert rep["look_inputs"][1]["seed"] == 102
+
+
+# --------------------------------------------------------------------------
+# legs on different devices (one seat process per card)
+# --------------------------------------------------------------------------
+
+def _gpu(index: int, **over: Any) -> dict[str, Any]:
+    """A device_identity as arena_standard records it for one card of a model."""
+    ident: dict[str, Any] = {
+        "type": "cuda", "torch": "2.10.0+cu128", "torch_cuda": "12.8", "index": index,
+        "name": "NVIDIA GeForce RTX 5090", "capability": [12, 0], "total_memory_mib": 32607,
+        "multi_processor_count": 170, "uuid": f"GPU-{index}", "cudnn": 91002, "cuda_driver_api": 12090,
+        "driver_version": "581.57"}
+    ident.update(over)
+    return ident
+
+
+def _on(index: int, **ident_over: Any) -> dict[str, Any]:
+    return {"device": f"cuda:{index}", "device_identity": _gpu(index, **ident_over)}
+
+
+EX_A, EX_B = [0.25, 0.0, -0.25, 0.5, 0.0], [0.0, -0.25, 0.0, 0.25, 0.25]
+
+
+def test_one_device_string_pools_as_before_with_no_device_record(tmp_path: Path) -> None:
+    rep = _pair(tmp_path, EX_A, EX_B, a_over=_on(0), b_over={**_on(0), "device_identity": _gpu(0, name="other")})
+    assert "device_check" not in rep    # equal strings: the single-device rule, identities not consulted
+    assert not any("device" in n for n in rep["notes"])
+    assert "device" in rep["compared_row_fields"]
+
+
+def test_two_cards_of_one_model_pool_to_the_one_device_result(tmp_path: Path) -> None:
+    (tmp_path / "one").mkdir()
+    one = _pair(tmp_path / "one", EX_A, EX_B, a_over=_on(0), b_over=_on(0))
+    two = _pair(tmp_path, EX_A, EX_B, a_over=_on(0), b_over=_on(1))
+    assert two["result"] == one["result"]
+    check = two["device_check"]
+    assert check["mode"] == "same_identity"
+    assert check["devices"] == {"look 1 run A": "cuda:0", "look 1 run B": "cuda:1"}
+    assert check["identities"]["look 1 run B"]["index"] == 1     # both identities are recorded whole
+    assert not {"index", "uuid"} & set(check["compared_identity_keys"])
+    assert "name" in check["compared_identity_keys"]
+    assert any("different devices" in n for n in two["notes"])
+
+
+@pytest.mark.parametrize(("b_over", "match"), [
+    (_on(1, name="NVIDIA GeForce RTX 4090"), "differs from look 1 run A .* in name"),
+    (_on(1, driver_version="575.10"), "in driver_version"),
+    (_on(1, torch="2.9.0"), "in torch"),
+    (_on(1, driver_version=None), r"look 1 run B \(cuda:1\): unknown driver_version"),
+    ({"device": "cuda:1"}, "no device_identity recorded for look 1 run B"),
+    ({"device": "cpu", "device_identity": {"type": "cpu", "torch": "2.10.0+cu128", "torch_cuda": "12.8",
+                                           "cpu": "x"}}, "differs from"),
+])
+def test_legs_on_devices_that_cannot_be_shown_comparable_are_refused(
+        tmp_path: Path, b_over: dict[str, Any], match: str) -> None:
+    with pytest.raises(pool_mod.PoolError, match=f"played on different devices.*{match}"):
+        _pair(tmp_path, EX_A, EX_B, a_over=_on(0), b_over=b_over)
+
+
+def test_a_device_mismatch_pools_only_with_a_reason_which_is_recorded(tmp_path: Path) -> None:
+    a_log, a_res = _write_run(tmp_path, "A", candidate=_nets(tmp_path)[0], reference=_nets(tmp_path)[1],
+                              openings=["f0", "f1", "f2"], game_scores=[_split(x) for x in EX_A[:3]], row_over=_on(0))
+    b_log, b_res = _write_run(tmp_path, "B", candidate=_nets(tmp_path)[1], reference=_nets(tmp_path)[0],
+                              openings=["f0", "f1", "f2"], game_scores=[_split(x) for x in EX_B[:3]],
+                              row_over=_on(1, name="NVIDIA GeForce RTX 4090"))
+    arm = _nets(tmp_path)[0]
+    with pytest.raises(pool_mod.PoolError, match="non-empty REASON"):
+        pool_mod.run(a_log, b_log, a_res, b_res, arm=arm, allow_device_mismatch="  ")
+    rep = pool_mod.run(a_log, b_log, a_res, b_res, arm=arm, allow_device_mismatch="4090 leg, owner ok")
+    assert rep["device_check"]["mode"] == "override"
+    assert rep["device_check"]["override_reason"] == "4090 leg, owner ok"
+    assert any(n.startswith("DEVICE MISMATCH OVERRIDE") and "4090 leg, owner ok" in n for n in rep["notes"])
+    out = tmp_path / "p.json"
+    argv = ["--arm", arm, "--a-games", str(a_log), "--b-games", str(b_log), "--a-result", str(a_res),
+            "--b-result", str(b_res), "--out", str(out)]
+    with pytest.raises(pool_mod.PoolError):
+        pool_mod.main(argv)
+    assert pool_mod.main([*argv, "--allow-device-mismatch", "cli reason"]) == 0
+    assert json.loads(out.read_text())["device_check"]["override_reason"] == "cli reason"
+
+
+def test_a_look_played_on_another_card_of_the_model_pools_and_another_model_is_refused(tmp_path: Path) -> None:
+    arm = str(tmp_path / "arm.pt")
+    one = _look(tmp_path, 1, [0.25, 0.0], [0.0, 0.25], ["p", "q"], row=_on(0))
+    two = _look(tmp_path, 2, [0.0, 0.5], [0.25, 0.0], ["r", "s"], row=_on(1))
+    rep = pool_mod.run_looks([one, two], arm=arm)
+    assert set(rep["device_check"]["devices"].values()) == {"cuda:0", "cuda:1"}
+    bad = _look(tmp_path, 3, [0.0, 0.5], [0.25, 0.0], ["r", "s"], row=_on(1, capability=[8, 9]))
+    with pytest.raises(pool_mod.PoolError, match=r"look 2 run A \(cuda:1\) differs .* in capability"):
+        pool_mod.run_looks([one, bad], arm=arm)

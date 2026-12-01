@@ -79,6 +79,7 @@ from chess_anti_engine.eval.seat_value import SeatValue, parse_recal
 from chess_anti_engine.eval.sprt import SprtMonitor, SprtSpec
 from chess_anti_engine.moves import ActionDecodeError
 from chess_anti_engine.utils.claimable_outcome import outcome_claim_draw
+from chess_anti_engine.eval.device_identity import bind_current_device, device_identity
 from chess_anti_engine.eval.model_provenance import (
     ProvenanceError,
     openings_sha256,
@@ -3386,6 +3387,11 @@ def run_arena(
     # not small (data/ratchet/arena_2026-07-31_vs_boot512.log spent its whole
     # 880s window before the play loop started).
     deadline = None if max_seconds is None else _arena_clock() + float(max_seconds)
+    # The card this run plays on: made current (no stray context on cuda:0 from a
+    # seat meant for cuda:1) and identified, so a seat-balanced pool can tell
+    # legs played on two cards of one model from legs that are not comparable.
+    bind_current_device(device)
+    played_on = device_identity(device)
 
     if (openings_path is None) == (openings_fen is None):
         raise SystemExit("exactly one of openings_path / openings_fen is required")
@@ -4543,6 +4549,9 @@ def run_arena(
     )
     # The policy actually APPLIED: without --syzygy the arena is not strict and
     # a capped game is always scored a draw, whatever the (default) flag says.
+    # Read at the start of the run (above). `device` alone cannot say whether two
+    # rows ran on comparable cards; arena_seat_balanced_pool compares this.
+    record["device_identity"] = played_on
     record["on_max_plies"] = on_max_plies if syzygy_path is not None else "draw_non_strict"
     record["max_plies_unresolved"], record["max_plies_unkeyable_rows"] = count_max_plies_games(log_path)
     record["max_plies_aborts_banked"] = count_banked_aborts(unresolved_path)

@@ -46,7 +46,16 @@ unless:
   swap: every ``*_candidate`` key of A equals B's ``*_reference`` key and vice
   versa (``candidate`` <-> ``reference``), every other key is equal, and
   ``volatility_candidate`` is null in both (it has no reference-side twin);
-* the result-row fields in ``ROW_MATCH_FIELDS`` are equal;
+* the result-row fields in ``ROW_MATCH_FIELDS`` are equal, except ``device``:
+  every run (of every look) on the same device string pools as before; runs on
+  DIFFERENT device strings (one seat process per card) pool only when every row
+  records a ``device_identity`` (written by the arena since multi-device reads)
+  and those identities are equal with the per-instance keys (``index``,
+  ``uuid``) left out -- the same card model, memory, driver, CUDA / cuDNN and
+  torch build -- with no field unknown. Anything else is refused unless
+  ``--allow-device-mismatch REASON`` is given, which pools it with the reason in
+  the notes. A cross-device pool reports both strings and identities under
+  ``device_check`` (absent when every run used one device string);
 * the index -> opening maps are identical: pair id p has the same opening key
   in A and in B, for every p, and both colourings of a pair share it;
 * ``--arm`` (required) resolves to run A's candidate and to run B's reference,
@@ -125,6 +134,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from chess_anti_engine.eval.device_identity import comparable as comparable_identity
 from chess_anti_engine.eval.model_provenance import ProvenanceError, seat_files
 
 Z95 = 1.96
@@ -138,6 +148,10 @@ ROW_MATCH_FIELDS = (
     "games_requested",
 )
 LEGACY_OPTIONAL = ("buffer_full_flushes", "eval_max_batch_realised")
+# ``device`` is in ROW_MATCH_FIELDS (and so in the report's ``compared_row_fields``) but is
+# compared by ``check_devices``: equal strings, or comparable recorded identities.
+DEVICE_FIELD = "device"
+STRICT_ROW_FIELDS = tuple(f for f in ROW_MATCH_FIELDS if f != DEVICE_FIELD)
 
 Games = dict[tuple[int, int], dict[str, Any]]
 
@@ -484,7 +498,7 @@ def check_pairing(a_header: dict[str, Any], b_header: dict[str, Any],
             problems.append(f"settings.{k} in A != settings.{twin} in B" if twin != k
                             else f"settings.{k}: A {sa.get(k)!r} != B {sb.get(k)!r}")
     problems.extend(f"{f}: A {a_row.get(f)!r} != B {b_row.get(f)!r}"
-                    for f in ROW_MATCH_FIELDS if a_row.get(f) != b_row.get(f))
+                    for f in STRICT_ROW_FIELDS if a_row.get(f) != b_row.get(f))
     if problems:
         raise PoolError("runs A and B are not a seat-balanced pair: " + "; ".join(problems))
     return keys
@@ -665,7 +679,7 @@ def check_looks_are_one_match(looks: Sequence[dict[str, Any]]) -> None:
                             if k not in LOOK_FREE_SETTINGS and s0.get(k) != si.get(k))
             r0, ri = first[f"{side}_row"], look[f"{side}_row"]
             problems.extend(f"look {i + 1} run {side.upper()}: {f} {ri.get(f)!r} != look 1's {r0.get(f)!r}"
-                            for f in ROW_MATCH_FIELDS
+                            for f in STRICT_ROW_FIELDS
                             if f not in LOOK_FREE_ROW_FIELDS and r0.get(f) != ri.get(f))
         if look["nets"] != first["nets"]:
             problems.append(f"look {i + 1}: the nets (pool-time sha256s / seat values) differ from look 1's")
@@ -675,11 +689,53 @@ def check_looks_are_one_match(looks: Sequence[dict[str, Any]]) -> None:
         raise PoolError("the looks are not one match: " + "; ".join(problems))
 
 
+def check_devices(rows: Sequence[tuple[str, dict[str, Any]]],
+                  allow_mismatch: str | None = None) -> dict[str, Any] | None:
+    """Every run's device, compared. None when every run used ONE device string (the
+    single-device rule, unchanged); else the record of the cross-device comparison.
+
+    Different strings pool when every row's ``device_identity`` is recorded, has no
+    unknown (null) field, and all are equal without their per-instance keys. Otherwise
+    the pool is refused, unless ``allow_mismatch`` (a non-empty reason) is given."""
+    devices = {name: row.get(DEVICE_FIELD) for name, row in rows}
+    if len(set(devices.values())) <= 1:
+        return None
+    identities = {name: row.get("device_identity") for name, row in rows}
+    problems: list[str] = []
+    missing = [name for name, ident in identities.items() if not isinstance(ident, dict)]
+    if missing:
+        problems.append(f"no device_identity recorded for {', '.join(missing)} (a row from before the arena "
+                        "recorded it), so legs on different devices cannot be shown comparable")
+    present = {name: comparable_identity(ident) for name, ident in identities.items() if isinstance(ident, dict)}
+    keys = sorted({k for ident in present.values() for k in ident})
+    for name, ident in present.items():
+        unknown = [k for k in keys if ident.get(k) is None]
+        if unknown:
+            problems.append(f"{name} ({devices[name]}): unknown {', '.join(unknown)}")
+    if present:
+        first_name, first = next(iter(present.items()))
+        for name, ident in present.items():
+            differ = [k for k in keys if ident.get(k) != first.get(k)]
+            if differ:
+                problems.append(f"{name} ({devices[name]}) differs from {first_name} ({devices[first_name]}) in "
+                                + ", ".join(f"{k} {ident.get(k)!r} vs {first.get(k)!r}" for k in differ))
+    reason = None if allow_mismatch is None else allow_mismatch.strip()
+    if allow_mismatch is not None and not reason:
+        raise PoolError("--allow-device-mismatch needs a non-empty REASON")
+    if problems and reason is None:
+        raise PoolError(f"the runs played on different devices {devices} that cannot be shown comparable: "
+                        + "; ".join(problems) + "; --allow-device-mismatch REASON pools them anyway, recorded")
+    return {"devices": devices, "identities": identities, "compared_identity_keys": keys,
+            "mode": "override" if problems else "same_identity", "problems": problems,
+            "override_reason": reason if problems else None}
+
+
 def run_looks(paths: Sequence[tuple[Path, Path, Path, Path]], *, arm: str,
               labels: Sequence[tuple[str | None, str | None]] | None = None, allow_legacy: bool = False,
               rule: str | None = None, z: float = Z95, relocate: Relocate | None = None,
               boundaries: Sequence[float] | None = None,
-              look_seeds: Sequence[int] | None = None) -> dict[str, Any]:
+              look_seeds: Sequence[int] | None = None,
+              allow_device_mismatch: str | None = None) -> dict[str, Any]:
     """Pool looks 1..k of a match.
 
     With ``boundaries`` (the pre-registered z per look) the z read is
@@ -709,6 +765,8 @@ def run_looks(paths: Sequence[tuple[Path, Path, Path, Path]], *, arm: str,
     looks = [check_look(*p, arm=arm, a_label=la, b_label=lb, allow_legacy=allow_legacy, relocate=relocate)
              for p, (la, lb) in zip(paths, labels, strict=True)]
     check_looks_are_one_match(looks)
+    device_check = check_devices([(f"look {i + 1} run {side.upper()}", lk[f"{side}_row"])
+                                  for i, lk in enumerate(looks) for side in ("a", "b")], allow_device_mismatch)
     seeds = [(lk["a_header"].get("settings") or {}).get("seed") for lk in looks]
     if look_seeds is not None and seeds != [int(x) for x in look_seeds[:len(looks)]]:
         raise PoolError(f"the looks given have seeds {seeds}, but looks 1..{len(looks)} are registered as "
@@ -716,6 +774,12 @@ def run_looks(paths: Sequence[tuple[Path, Path, Path, Path]], *, arm: str,
     first = looks[0]
     sa = first["a_header"]["settings"]
     notes = [n for look in looks for n in look["notes"]]
+    if device_check is not None:
+        where = ", ".join(f"{k} {v}" for k, v in device_check["devices"].items())
+        notes.append(f"runs played on different devices ({where}): identities equal without index/uuid"
+                     if device_check["mode"] == "same_identity" else
+                     f"DEVICE MISMATCH OVERRIDE (--allow-device-mismatch {device_check['override_reason']!r}): "
+                     f"{where}; " + "; ".join(device_check["problems"]))
     report: dict[str, Any] = {
         "arm": sa.get("candidate"), "base": sa.get("reference"),
         "input_sha256": first["input_sha256"],          # look 1's; every look's is in look_inputs
@@ -737,6 +801,8 @@ def run_looks(paths: Sequence[tuple[Path, Path, Path, Path]], *, arm: str,
         "look_inputs": [{"look": i + 1, "seed": seeds[i], "a": lk["a"], "b": lk["b"],
                          "input_sha256": lk["input_sha256"]} for i, lk in enumerate(looks)],
     }
+    if device_check is not None:
+        report["device_check"] = device_check
     if len(looks) > 1:
         report["method"]["looks"] = ("cumulative over every look; an opening drawn in several looks is one "
                                      "cluster; looks differ only in seed and games")
@@ -754,10 +820,12 @@ def run_looks(paths: Sequence[tuple[Path, Path, Path, Path]], *, arm: str,
 
 def run(a_games_path: Path, b_games_path: Path, a_result: Path, b_result: Path, *, arm: str,
         a_label: str | None = None, b_label: str | None = None, allow_legacy: bool = False,
-        rule: str | None = None, z: float = Z95, relocate: Relocate | None = None) -> dict[str, Any]:
+        rule: str | None = None, z: float = Z95, relocate: Relocate | None = None,
+        allow_device_mismatch: str | None = None) -> dict[str, Any]:
     """One look (the classic two-run pool)."""
     return run_looks([(a_games_path, b_games_path, a_result, b_result)], arm=arm,
-                     labels=[(a_label, b_label)], allow_legacy=allow_legacy, rule=rule, z=z, relocate=relocate)
+                     labels=[(a_label, b_label)], allow_legacy=allow_legacy, rule=rule, z=z, relocate=relocate,
+                     allow_device_mismatch=allow_device_mismatch)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -789,6 +857,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--relocate", action="append", default=None, metavar="OLD=NEW",
                    help="a net recorded at OLD was moved to NEW after it was played: hash it at NEW against the "
                         "recorded sha256 (never skipped) and record the mapping (repeatable)")
+    p.add_argument("--allow-device-mismatch", default=None, metavar="REASON",
+                   help="pool runs played on different device strings whose recorded device_identity is missing, "
+                        "has an unknown field or differs (card model, memory, driver, CUDA / cuDNN, torch); the "
+                        "reason and every difference are written to the notes and device_check")
     p.add_argument("--out", default=None, help="write the JSON report here")
     a = p.parse_args(argv)
     n = len(a.a_games)
@@ -809,7 +881,7 @@ def main(argv: list[str] | None = None) -> int:
         p.error(f"--boundaries / --look-seeds: {exc}")
     report = run_looks(paths, arm=a.arm, labels=labels, allow_legacy=a.allow_legacy_rows, rule=a.verdict_rule,
                        z=Z95 if a.z is None else a.z, relocate=parse_relocate(a.relocate),
-                       boundaries=bounds, look_seeds=seeds)
+                       boundaries=bounds, look_seeds=seeds, allow_device_mismatch=a.allow_device_mismatch)
     if a.out:
         Path(a.out).write_text(json.dumps(report, indent=1, sort_keys=True) + "\n")
     print(summary_text(report))
