@@ -2844,9 +2844,11 @@ def create_app(
     from .access import BANS_FILENAME, AccessGuard, BannedIdentity, RateLimited
     from .auth import UserRecord as _UserRecord
     from .auth import (
+        InvalidUsername,
         VerifiedCredentialCache,
         WeakPassword,
         check_new_password,
+        check_new_username,
         hash_password,
         verify_password,
         load_user_stats,
@@ -3902,6 +3904,9 @@ def create_app(
         write plaintext.
         """
         access_guard.check_registration_allowed(ip)
+  # The name becomes a path component, a users.json key and a log argument;
+  # refuse one that cannot safely be all three before anything else is spent.
+        check_new_username(username)
   # Cheap early refusal from the cached view, so a full server spends no KDF
   # work. NOT the enforcement -- that is the recheck under the locks below.
         _check_account_cap(len(auth_cache.users()))
@@ -4079,6 +4084,12 @@ def create_app(
                     access_guard.note_auth_failure(ip)
                     raise HTTPException(
                         status_code=401, detail="bad password",
+                    ) from exc
+                except InvalidUsername as exc:
+  # 400 and uncharged, for the same reason as a weak password below: the name
+  # is unacceptable, not wrong, and retrying it will never succeed.
+                    raise HTTPException(
+                        status_code=400, detail=f"cannot register: {exc}",
                     ) from exc
                 except WeakPassword as exc:
   # 400, not 401: the credential is not wrong, it is unacceptable, and a
