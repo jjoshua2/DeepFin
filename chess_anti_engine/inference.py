@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import importlib
 import json
 import logging
@@ -2755,6 +2756,31 @@ _REQUEST_ID_NONE = 0
 _REQUEST_ID_MASK = 0xFFFFFFFF
 
 
+class SlotOwnershipConflict(RuntimeError):
+    """Another live client already owns this slot (issue #420).
+
+    The slot protocol is single-writer on the client side: input, metadata,
+    ``request_id`` and ``state`` are written as separate stores, and the
+    request_id echo can only tell a client whether the broker answered the tag
+    it stamped -- NOT whether the payload under that tag was its own. With two
+    clients on one slot, A can write its payload, B overwrite it, and A then
+    stamp its tag over B's payload: the broker answers B's position under A's
+    tag and A accepts it. Measured on main before this guard: 10 of 3000
+    accepted answers belonged to the other client with two client processes on
+    one slot, 31 of 3000 with two threads -- each run ALSO moving
+    ``stale_responses_rejected``, so the counter that looks like it covers this
+    cannot tell it from a benign timeout.
+
+    Ownership is an exclusive ``flock`` on the attached segment's own file
+    descriptor, taken once at connect and released at disconnect. The kernel
+    drops it when the owning process dies, so a crashed worker never leaves a
+    slot locked; a LIVE duplicate (an orphaned worker that computes the same
+    slot names) makes the newcomer fail here, loudly, instead of both being
+    served each other's answers. The message names the slot and says "inference
+    broker slot" so the worker's existing broker-error recovery sees it.
+    """
+
+
 class SlotProtocolMismatch(RuntimeError):
     """The attached shared-memory segment is not a slot this client can use.
 
@@ -4117,6 +4143,15 @@ class SlotInferenceClient:
         # counter a fixed race is indistinguishable from a race that never
         # fired -- see the house rule about gates that cannot be observed.
         self.stale_responses_rejected = 0
+        # fd holding this client's exclusive slot ownership (issue #420), or -1.
+        self._owner_fd = -1
+        # close() from another thread while a request is in flight must NOT
+        # drop ownership under that request: a successor client could then
+        # write the slot while this one is still mid-submit, which is the very
+        # collision ownership exists to rule out. The in-flight request
+        # releases it instead when it ends (see _release_if_close_pending).
+        self._close_pending = False
+        self._close_state = threading.Lock()
 
     @property
     def input_planes(self) -> int:
@@ -4127,9 +4162,45 @@ class SlotInferenceClient:
         shm = self._shm
         self._slot = None
         self._shm = None
+        fd = self._owner_fd
+        self._owner_fd = -1
+        if fd >= 0:
+            # Explicit unlock: SharedMemory.close() can fail part-way while
+            # numpy views still export its buffer, which would otherwise keep
+            # the descriptor -- and the ownership -- alive until GC.
+            with contextlib.suppress(OSError):
+                fcntl.flock(fd, fcntl.LOCK_UN)
         if shm is not None:
             with contextlib.suppress(Exception):
                 shm.close()
+
+    def _claim_ownership(self, shm: SharedMemory) -> bool:
+        """Take the exclusive slot lock on *shm*'s own descriptor; False if held.
+
+        Locks the descriptor of the segment actually mapped, never a re-opened
+        path, so a broker that unlinks + recreates the name in between cannot
+        hand the lock and the mapping two different inodes.
+        """
+        fd = int(getattr(shm, "_fd", -1))
+        if fd < 0:
+            raise RuntimeError(
+                f"inference broker slot {self._slot_name!r}: attached segment has no "
+                "file descriptor to lock, so slot ownership cannot be enforced"
+            )
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        self._owner_fd = fd
+        return True
+
+    def _release_if_close_pending(self) -> None:
+        """Called by a request, holding ``self._lock``, as it ends."""
+        with self._close_state:
+            pending = self._close_pending
+            self._close_pending = False
+        if pending:
+            self._disconnect()
 
     def _alloc_request_id(self) -> int:
         rid = self._next_request_id & _REQUEST_ID_MASK
@@ -4238,6 +4309,22 @@ class SlotInferenceClient:
                     time.sleep(0.01)
                     continue
                 raise SlotProtocolMismatch(reason)
+            if not self._claim_ownership(shm):
+                with contextlib.suppress(Exception):
+                    shm.close()
+                if time.monotonic() < deadline:
+                    # A predecessor's in-flight request still owns it (close()
+                    # defers the release to that request's end); that ends
+                    # within its own request timeout, so wait like a missing slot.
+                    time.sleep(0.01)
+                    continue
+                raise SlotOwnershipConflict(
+                    f"inference broker slot {self._slot_name!r} is owned by another "
+                    f"live client and stayed owned for {self._request_timeout_s:.3f}s. "
+                    "Two clients on one slot silently swap answers (issue #420); "
+                    "refusing to share it. Look for a duplicate or orphaned worker "
+                    "with the same trial id and worker index."
+                )
             self._shm = shm
             self._slot = _InferenceSlot(shm, self._layout, owns=False)
             return self._slot
@@ -4280,9 +4367,12 @@ class SlotInferenceClient:
                 "check_dynamic_relations_transport)"
             )
         with self._lock:
-            if live_rows is None:  # the call shape it always had
-                return self._evaluate_encoded_locked(x)
-            return self._evaluate_encoded_locked(x, live_rows)
+            try:
+                if live_rows is None:  # the call shape it always had
+                    return self._evaluate_encoded_locked(x)
+                return self._evaluate_encoded_locked(x, live_rows)
+            finally:
+                self._release_if_close_pending()
 
     def _evaluate_encoded_locked(  # skylos: ignore — called from evaluate_encoded above
         self, x: np.ndarray, live_rows: int | None = None,
@@ -4328,33 +4418,41 @@ class SlotInferenceClient:
         self, x: np.ndarray, legal_flat: np.ndarray, legal_counts: np.ndarray,
     ) -> tuple[np.ndarray, np.ndarray]:
         with self._lock:
-            xb = _coerce_bf16_bits_batch(x)
-            bsz = xb.shape[0]
-            if bsz > self._layout.max_batch:
-                raise ValueError(
-                    f"batch size {bsz} exceeds slot max {self._layout.max_batch}"
-                )
-            counts, flat, n_legal = _prepare_legal_metadata(
-                legal_counts, legal_flat, batch_size=bsz,
-                policy_bytes=self._layout.policy_bytes,
+            try:
+                return self._evaluate_legal_bf16_locked(x, legal_flat, legal_counts)
+            finally:
+                self._release_if_close_pending()
+
+    def _evaluate_legal_bf16_locked(
+        self, x: np.ndarray, legal_flat: np.ndarray, legal_counts: np.ndarray,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        xb = _coerce_bf16_bits_batch(x)
+        bsz = xb.shape[0]
+        if bsz > self._layout.max_batch:
+            raise ValueError(
+                f"batch size {bsz} exceeds slot max {self._layout.max_batch}"
             )
+        counts, flat, n_legal = _prepare_legal_metadata(
+            legal_counts, legal_flat, batch_size=bsz,
+            policy_bytes=self._layout.policy_bytes,
+        )
 
-            def _submit(slot: _InferenceSlot, request_id: int) -> None:
-                slot.input_bf16_bits[:bsz] = xb
-                slot.policy_i32[0] = n_legal
-                slot.policy_i32[1:1 + bsz] = counts
-                slot.policy_i32[1 + bsz:1 + bsz + n_legal] = flat
-                slot.request_mode = _MODE_LEGAL_BF16
-                slot.batch_size = bsz
-                slot.live_rows = 0  # never a stale dense request's count
-                # Tag last-but-one, state last -- see _evaluate_encoded_locked.
-                slot.request_id = request_id
-                slot.state = _STATE_REQUEST
+        def _submit(slot: _InferenceSlot, request_id: int) -> None:
+            slot.input_bf16_bits[:bsz] = xb
+            slot.policy_i32[0] = n_legal
+            slot.policy_i32[1:1 + bsz] = counts
+            slot.policy_i32[1 + bsz:1 + bsz + n_legal] = flat
+            slot.request_mode = _MODE_LEGAL_BF16
+            slot.batch_size = bsz
+            slot.live_rows = 0  # never a stale dense request's count
+            # Tag last-but-one, state last -- see _evaluate_encoded_locked.
+            slot.request_id = request_id
+            slot.state = _STATE_REQUEST
 
-            def _read(slot: _InferenceSlot) -> tuple[np.ndarray, np.ndarray]:
-                return slot.policy_u16[:n_legal].copy(), slot.wdl[:bsz].copy()
+        def _read(slot: _InferenceSlot) -> tuple[np.ndarray, np.ndarray]:
+            return slot.policy_u16[:n_legal].copy(), slot.wdl[:bsz].copy()
 
-            return self._submit_and_wait_locked(_submit, _read)
+        return self._submit_and_wait_locked(_submit, _read)
 
     def _submit_and_wait_locked(
         self,
@@ -4402,6 +4500,28 @@ class SlotInferenceClient:
                         retry = True
                         break
                     pol, wdl = read(slot)
+                    # Seqlock re-read (issue #420 finding 4): the tag check
+                    # above and the copy are separate steps, so confirm the
+                    # header still names THIS answer after copying it. Two
+                    # header loads per request; any writer that slipped in
+                    # (a second broker, or a peer from older code that takes
+                    # no ownership lock) turns into a counted, re-submitted
+                    # stale answer rather than a torn one.
+                    if (
+                        int(slot.request_id) != request_id
+                        or int(slot.state) != _STATE_RESPONSE
+                    ):
+                        self.stale_responses_rejected += 1
+                        last_stale = True
+                        log.warning(
+                            "inference slot %s changed while its response was "
+                            "being copied (request_id=%d); discarding and "
+                            "re-submitting (%d rejected on this client)",
+                            self._slot_name, request_id,
+                            self.stale_responses_rejected,
+                        )
+                        retry = True
+                        break
                     slot.state = _STATE_IDLE
                     return pol, wdl
                 if state in (_STATE_SHUTDOWN, _STATE_IDLE):
@@ -4440,7 +4560,20 @@ class SlotInferenceClient:
                 time.sleep(0.01)
 
     def close(self) -> None:
-        self._disconnect()
+        """Disconnect and release slot ownership -- deferred if a request is in flight.
+
+        Releasing ownership under an in-flight request on another thread would
+        let a successor client write the slot while that request is still
+        submitting (issue #420). If the request lock is free, release now;
+        otherwise the request releases it as it ends.
+        """
+        with self._close_state:
+            self._close_pending = True
+        if self._lock.acquire(blocking=False):
+            try:
+                self._release_if_close_pending()
+            finally:
+                self._lock.release()
 
 
 class MultiSlotInferenceClient:

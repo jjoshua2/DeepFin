@@ -649,3 +649,172 @@ def test_slot_prefix_agreement_test_is_sabotage_proof(
         "distributed_runtime._trial_slot_prefix does not delegate to the shared "
         "helper -- it is re-deriving the name, which is how the two sides drift"
     )
+
+
+# ---------------------------------------------------------------------------
+# Issue #420 — slot ownership: two clients on one slot swapped answers
+# ---------------------------------------------------------------------------
+
+
+class _HookedSlot:
+    """Duck-typed ``_InferenceSlot`` that runs a hook on one header write/read."""
+
+    def __init__(self, inner: _InferenceSlot, *, on_set: str = "", on_get: str = "",
+                 hook=None) -> None:
+        object.__setattr__(self, "_inner", inner)
+        object.__setattr__(self, "_on_set", on_set)
+        object.__setattr__(self, "_on_get", on_get)
+        object.__setattr__(self, "_hook", hook)
+
+    def _fire(self) -> None:
+        hook = object.__getattribute__(self, "_hook")
+        if hook is not None:
+            object.__setattr__(self, "_hook", None)  # once
+            hook()
+
+    def __getattr__(self, name: str):
+        if name == object.__getattribute__(self, "_on_get"):
+            self._fire()
+        return getattr(object.__getattribute__(self, "_inner"), name)
+
+    def __setattr__(self, name: str, value: object) -> None:
+        if name == object.__getattribute__(self, "_on_set"):
+            self._fire()
+        setattr(object.__getattribute__(self, "_inner"), name, value)
+
+
+def _hook_slot(client: SlotInferenceClient, *, on_set: str = "", on_get: str = "",
+               hook=None) -> None:
+    slot = client._connect(deadline=time.monotonic() + 5.0)
+    client._slot = cast(
+        "_InferenceSlot",
+        cast("object", _HookedSlot(slot, on_set=on_set, on_get=on_get, hook=hook)),
+    )
+
+
+def test_a_forced_collision_cannot_serve_one_client_the_others_answer(
+    running_broker: _RunningBroker,
+) -> None:
+    """The exact interleaving #420 measured, forced deterministically.
+
+    A writes its payload; before A stamps its tag, B runs a COMPLETE request on
+    the same slot (payload, tag, state, answer); then A stamps its tag over B's
+    payload. Without ownership the broker answers B's position under A's tag
+    and A accepts it -- the echo matches, so nothing is counted. With ownership
+    B cannot attach while A holds the slot, so it fails loudly and A is served
+    its own position.
+    """
+    rb = running_broker
+    a = _client(rb.slot_name, 5.0)
+    b = _client(rb.slot_name, 0.3)
+    b_outcome: list[object] = []
+
+    def _b_runs_a_whole_request() -> None:
+        try:
+            b_outcome.append(float(b.evaluate_encoded(_row(222.0))[1][0, 0]))
+        except Exception as exc:  # recorded and asserted on below
+            b_outcome.append(exc)
+
+    _hook_slot(a, on_set="request_id", hook=_b_runs_a_whole_request)
+    _, wdl = a.evaluate_encoded(_row(111.0))
+    a.close()
+    b.close()
+
+    assert float(wdl[0, 0]) == pytest.approx(111.0), (
+        f"client A was served {float(wdl[0, 0])} -- client B's position (issue #420)"
+    )
+    assert len(b_outcome) == 1, b_outcome
+    assert isinstance(b_outcome[0], inf.SlotOwnershipConflict), (
+        f"the second client on an owned slot must fail loudly, got {b_outcome!r}"
+    )
+    assert "issue #420" in str(b_outcome[0])
+    assert 222.0 not in rb.model.seen, "B's position reached the broker through A's slot"
+
+
+def test_ownership_is_released_on_close_and_the_next_client_is_served(
+    running_broker: _RunningBroker,
+) -> None:
+    """Ownership must not outlive the client: the worker's reset path closes the
+    old client and builds a new one on the same slot (``_reset_inference_client``)."""
+    rb = running_broker
+    a = _client(rb.slot_name, 5.0)
+    assert float(a.evaluate_encoded(_row(1.0))[1][0, 0]) == pytest.approx(1.0)
+    b = _client(rb.slot_name, 0.2)
+    with pytest.raises(inf.SlotOwnershipConflict):
+        b.evaluate_encoded(_row(2.0))
+    # A is unaffected by the refused newcomer.
+    assert float(a.evaluate_encoded(_row(3.0))[1][0, 0]) == pytest.approx(3.0)
+    a.close()
+    assert float(b.evaluate_encoded(_row(4.0))[1][0, 0]) == pytest.approx(4.0)
+    b.close()
+
+
+def test_ownership_conflict_reaches_the_workers_broker_error_recovery() -> None:
+    """worker.py routes a RuntimeError to `_reset_inference_client` only when its
+    text names the inference/broker/slot path; anything else is re-raised and
+    kills the worker. The conflict must be the recoverable kind."""
+    assert issubclass(inf.SlotOwnershipConflict, RuntimeError)
+    msg = str(inf.SlotOwnershipConflict(
+        "inference broker slot 'x' is owned by another live client"
+    )).lower()
+    assert any(tok in msg for tok in ("inference", "broker", "slot"))
+
+
+def test_close_during_an_in_flight_request_defers_the_ownership_release(
+    running_broker: _RunningBroker,
+) -> None:
+    """close() from another thread must not hand the slot to a successor while a
+    request is still in flight -- the successor would then write the slot under
+    it. The successor waits until the in-flight request ends, so it never has
+    to discard a stale answer."""
+    rb = running_broker
+    a = _client(rb.slot_name, 5.0)
+    a.evaluate_encoded(_row(1.0))  # connected and owning
+    rb.model.delay_s = 0.6
+    a_out: list[float] = []
+    t = threading.Thread(
+        target=lambda: a_out.append(float(a.evaluate_encoded(_row(10.0))[1][0, 0])),
+    )
+    t.start()
+    time.sleep(0.15)  # A's request is in the broker's forward now
+    a.close()
+    rb.model.delay_s = 0.0
+    c = _client(rb.slot_name, 5.0)
+    _, wdl = c.evaluate_encoded(_row(20.0))
+    t.join(timeout=5.0)
+    c.close()
+
+    assert a_out == [pytest.approx(10.0)]
+    assert float(wdl[0, 0]) == pytest.approx(20.0)
+    assert c.stale_responses_rejected == 0, (
+        "the successor submitted while A's request was still in flight -- close() "
+        "released ownership under a live request"
+    )
+    assert a._owner_fd == -1, "the deferred release never happened"
+
+
+def test_a_header_change_during_the_response_copy_is_rejected_not_accepted(
+    running_broker: _RunningBroker,
+) -> None:
+    """Seqlock re-read (#420 finding 4): the tag is re-checked after the copy.
+
+    A writer slipping in between the tag check and the copy (simulated here by
+    re-stamping the tag as the client reads the WDL) must turn into a counted,
+    re-submitted stale answer, never an accepted torn one.
+    """
+    rb = running_broker
+    a = _client(rb.slot_name, 5.0)
+    a.evaluate_encoded(_row(1.0))
+    inner = a._slot
+    assert inner is not None
+
+    def _restamp() -> None:
+        inner.request_id = (int(inner.request_id) + 1) & 0xFFFFFFFF
+
+    _hook_slot(a, on_get="wdl", hook=_restamp)
+    _, wdl = a.evaluate_encoded(_row(5.0))
+    a.close()
+    assert float(wdl[0, 0]) == pytest.approx(5.0)
+    assert a.stale_responses_rejected == 1, (
+        "the client accepted a response whose header changed during the copy"
+    )
