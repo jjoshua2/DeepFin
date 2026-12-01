@@ -76,6 +76,7 @@ from .time_manager import (
     _OPTIMUM_FRACTION,
     Deadline,
     SearchLimits,
+    fill_missing_own_clock,
     limits_from_go,
 )
 
@@ -1450,6 +1451,15 @@ class Engine:
         # deadline.
         go_received_at = _receipt_time(cmd.received_at)
         self._go_received_at = go_received_at
+        # Only the opponent's clock sent: the side to move's reads as 0 ms
+        # rather than leaving a clocked `go` with no bound (it never answered).
+        # `self._board` is the GUI's position, whose side to move is ours for a
+        # `go ponder` too. Named on an `info string` below, after the wait.
+        filled_args, clock_note = fill_missing_own_clock(
+            cmd.args, side_to_move_is_white=self._board.turn == chess.WHITE,
+        )
+        if clock_note is not None:
+            cmd = replace(cmd, args=filled_args)
         # A timeout cannot transfer ownership of the still-live worker; it is
         # bounded by what is left of this move's clock after its age, then
         # `dispatch` answers from the busy-worker fallback for the latest board
@@ -1466,6 +1476,8 @@ class Engine:
         if self._position_error is not None:
             self._refuse_go_for_rejected_position(cmd.args)
             return
+        if clock_note is not None:
+            _println(f"info string {clock_note}")
         self._report_go_args(cmd)
   # Ponder mode: search at the position BEFORE opponent's predicted
   # reply. That node's root expansion creates a child for every legal
