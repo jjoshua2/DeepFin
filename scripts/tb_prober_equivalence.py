@@ -654,7 +654,7 @@ def _link_dir(syzygy_path: str, dest: Path, names: list[str]) -> list[str]:
     for name in names:
         src = _table_file(syzygy_path, name)
         if src is not None:
-            os.symlink(src, dest / name)
+            os.symlink(os.path.realpath(src), dest / name)  # absolute: a relative target dangles
             linked.append(name)
     return linked
 
