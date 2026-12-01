@@ -1,4 +1,4 @@
-# RL: fast-game volume proof, two generations from the SL base (registered 11-29, not launched)
+# RL: fast-game volume proof, two generations from the SL base (registered, start point fixed 12-01 (SL base, L3), not launched)
 
 Bank: `~/chess-artifacts/operations/rl-fast-volume/` (new, prefix `FV/`). Read only: the LR re-raise bank (its verdict,
 gates, deciding reads and the chosen arm's fit), the wide-window bank (`W_baked.pt`, `fits_W`, W's raw phase-4 model),
@@ -24,6 +24,62 @@ Three numbers change and nothing else:
 The baseline is still the operator's release line; a re-guard never re-measures it. The guard, `SHA256SUMS` and the
 launcher's `SUMS_SHA` / `GUARD_SHA` lines change (hashes below). The margin left against the measured peaks is stated
 under GPU below.
+
+## Amendment 1 (12-01): the start point
+
+Revision 1 deferred the start point to an amendment, to be written after two things were read: the LR verdict (#1573,
+merged `e5e8048b7`) and the pre-cooldown chains (arm C in #1574, merged `2e6bdcf1a`; arm D in the PR adding this
+amendment).
+
+**Decision: the start point stays the SL base, as written.**
+- **Why:** neither pre-drop arm passed its generation 2, and both sit below the SL base after two generations:
+  - C2 vs C1: −3.66 [−9.11, +1.78]; D2 vs D1: −6.43 [−11.70, −1.16];
+  - vs the SL base: C2 −12.45, D2 −15.71.
+
+  See [the chain record](2026-11-29-rl-precooldown-gen2.md#overall-verdict-both-arms-read-2026-12-01).
+- **Nothing else changes:** no launcher, pin, seed, dose or threshold changes. The launcher is still
+  `313a9bdf2a83491a783516769c47404c09ea3e571bf8780f1956dea2cf24e300` and `SHA256SUMS` is still
+  `01c0e8a8195aa9fb22bbd3f8c40994951a5fc7009d9840fc0e81324ac5eb17c5`; both were re-hashed against the bank on 12-01, and
+  every listed file verifies.
+
+**The LR arm is L3** (`LR_ARM` = `arm=L3 pr=1573`), by the registered rule:
+- L3 read +5.74 [+0.82, +10.66] vs W (success), and L10 read −8.97 [−14.26, −3.69] (damage).
+- `FV/lr_arm_fv.py` was run read-only on a scratch `LR_ARM` file (CPU, stdlib only) against the LR bank's run and W's
+  fit. It printed `"arm": "L3", "pr": 1573, "peak": "9e-06", "floor": "3e-06", "schedule": "cosine-phase"`, with both
+  gates passing and `qualifies` L3 true / L10 false. The anchor fit is the LR bank's `fits_L3/recal_final.json`
+  (sha256 `9f862be4…`, T 0.6296, b −0.4193).
+- The same script given `arm=L10` refuses with exit 2.
+- Nothing was written to this bank. The operator writes `LR_ARM`, `FV_GO` and the release line after this amendment
+  merges.
+
+**Operational note (facts; no rule change).**
+- **Two different gates apply.**
+  - At the pin, `simple_rl_loop.py run` (training) and `arena_standard.py` (seats) run
+    `chess_anti_engine/utils/gpu_gate.py` before GPU work. That gate allows at most 3,894 MiB (the largest banked idle
+    reading, 3,382, plus 512, because `GPU_IDLE_BASELINE` does not exist) and requires utilisation < 10 %.
+  - `simple_rl_loop.py collect` does not run that gate. Its only `require_gpu_idle` call is in the `run` subcommand
+    (`scripts/simple_rl_loop.py:541-542`). In arm D's run, `collect_G2.log` has no `gpu_gate` line, while `train_G2.log`
+    and the arena seat logs have them.
+  - So bench and collect steps are held only by `gpu_guard_fv.sh` (idle_mib + 1,536 MiB, < 20 %).
+- **What that means for a launch.** A launch above the gate but inside the guard proceeds through Stage 0 and G1's
+  collect (about 16 h). It is then refused at G1's training or at its first arena seat, with launcher exit 8; a refused
+  seat is left PARTIAL with zero games and must be moved aside as the launcher's message says. Arm D of the chain record
+  hit the seat case once. Launching inside the gate avoids this.
+- At 06:45 EST 12-01 the GPU read 3,832 MiB at 0 %, inside both, so the planned launch is unaffected.
+
+**Disk.** The record states no total disk need. Its launcher's floors are 10 GiB free before each bench, 40 GiB before
+each collect and 20 GiB before each retarget (exit 88). An estimate from the measured stock collects at this pin:
+- a stock 27,955-game collect used 7.85 GB (7.31 GiB, allocated blocks) for 2.82M rows (`pool_G2` of the chain's arm C);
+- G3's retargeted pool used 7.90 GB (7.36 GiB) for 2.85M rows;
+- an arm dir uses about 1.9 GB.
+
+At the registered dose of about 1.78M stored rows per generation that comes to **about 12.6 GB per generation and about
+25 GB for both**, with Stage 0 and the reads under 1 GB. The components are about 5.0 GB for the collect, 4.9 GB for the
+retarget, 0.4 GB for the game log and 1.9 GB for the arm dir; scaling the whole earlier estimate gives the slightly larger
+12.6, which is kept as the bound. At the row cap of 2.5M per generation it is **about 33 GB**.
+
+About 60 GiB (63.4 GB) was free on 12-01. **That covers the registered dose.** Even at the row cap, about 47 GB (44 GiB)
+would remain before G2's collect, above its 40 GiB floor, provided nothing else writes to the disk meanwhile.
 
 ## Why
 

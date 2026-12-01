@@ -1,9 +1,109 @@
-# RL: pre-cooldown start, generations 2–6 for arms C and D: does the +20 repeat? (registered 11-29; arm C read 11-30: does not repeat; arm D running)
+# RL: pre-cooldown start, generations 2–6 for arms C and D: does the +20 repeat? (registered 11-29; read 11-30 / 12-01: neither arm repeats; closed)
 
 Bank: `~/chess-artifacts/operations/rl-precooldown-gen2/` (new, prefix `PG/`). Read only: the pre-cooldown bank (arms
 C and D: `C_baked.pt`, `D_baked.pt`, their train dirs and fits, the Stage 1 reads), the value follow-up's `common23/`,
 deep/fast phase A's `collect_C` manifest and phase B's `stage2_flags.sh`, `sl_base.pt`. Pin `d08b03adb`, interpreter
 `~/projects/chess/.venv/bin/python`.
+
+## Overall verdict (both arms read; 2026-12-01)
+
+**Neither pre-drop arm repeats its generation-1 gain in its first on-policy generation.**
+
+| Arm | Rate (flat) | Generation 1 vs M | **Generation 2 vs generation 1** (decides) | G1 vs the SL base | G2 vs the SL base |
+|---|---|---|---|---|---|
+| C | 7.422e-6 / 1.4844e-4 | +18.78 [+9.52, +28.05] | **−3.66 [−9.11, +1.78]**, does not repeat | −14.26 [−21.79, −6.73] | −12.45 [−19.84, −5.06] |
+| D | 3e-6 / 6e-5 | +23.34 [+14.02, +32.67] | **−6.43 [−11.70, −1.16]**, does not repeat | −12.59 [−20.12, −5.07] | −15.71 [−23.28, −8.14] |
+
+All reads are at 64 sims. Generation 2 vs generation 1 is 9,600 games per arm. The vs-SL reads are 4,800 games each,
+on seed 2026120001, so all four use the same openings.
+
+- **By the pre-committed rule**, both chains ended at generation 2 with 0 consecutive passes. Neither extension was due,
+  since both upper bounds are below +10.
+- **After two generations both arms sit about 12–16 Elo below the finished SL base** on the same openings.
+- **The owner's hypothesis is not supported by this test.** He proposed that starting before the SL rate drop and staying
+  at the higher rate gives a higher ceiling. Arm C is that recipe, and it did not repeat. This is not a refutation: the
+  test is narrow (below).
+- **Limits.**
+  - One seed per read, one chain per arm, and a stock 64-sim collect of 27,955 games per generation.
+  - This does not test a pre-drop start under a different recipe, such as more games per generation or a cooldown at
+    the end.
+  - It says nothing about why. **Confound 1** stays a named, untested candidate: generation 1 trained on kC's off-policy
+    rows, which came from a stronger actor, while generation 2 trained on the arm's own games.
+- **Spent:** about 21.5 h of wall time over both arms, including a 38-minute wait in arm D for a quiet GPU. The record
+  budgeted 21.2 GPU-h for "C2 then D2, both stop".
+- The chain record is **closed**. No generation 3 runs for either arm.
+
+## Arm D verdict (read 2026-12-01)
+
+**By the pre-committed rule, arm D does not repeat its generation-1 gain.** Arm D is the pre-drop net trained flat at
+the floor, 3e-6 / 6e-5, and its generation 1 gained +23.34 over M. Generation 2 (D2) against generation 1 (D1) read
+**−6.43 [−11.70, −1.16]** at 64 sims over 9,600 games. The upper bound is below +10, so the rule labels it "does not
+repeat", and the chain ended after generation 2 with 0 consecutive passes. The interval excludes zero on the negative
+side. The rule has no label for that; it is stated here as the interval.
+
+| Read (64 v 64, matched sims, T 0.1, no noise, max-plies draw) | Games | Openings, seeds | E [95 % CI] | W / D / L (the D net) | File |
+|---|---:|---|---|---|---|
+| **D2 vs D1** (decides) | 9,600: look 1 (1,600 per seat) + look 2 (3,200 per seat), 2,100 keys | `eval.pgn`, 2026120021 + 2026120022 | **−6.43 [−11.70, −1.16]**, final at look 2 (no extension) | 2,685 / 4,053 / 2,862 | `PG/run_D/contrast_G2_parent_looks2.json` [`2afe63ba`] |
+| D1 vs the SL base (reported) | 4,800 (2,400 per seat), 1,200 keys | `eval.pgn`, 2026120001 (shared) | −12.59 [−20.12, −5.07] | 1,321 / 1,984 / 1,495 | `PG/run_D/contrast_G1_SL.json` [`f50cb774`] |
+| D2 vs the SL base (reported) | 4,800 (2,400 per seat), 1,200 keys | `eval.pgn`, 2026120001 (the same openings) | −15.71 [−23.28, −8.14] | 1,279 / 2,025 / 1,496 | `PG/run_D/contrast_G2_SL.json` [`c5ed6799`] |
+
+- Every seat had 0 max-plies draws.
+- The rule's output is `PG/run_D/decision_2.json` [`48adb9e0`] (passes false, continue false).
+- The verdict is `PG/run_D/verdict.json` [`44b1b5e2`]: "does not repeat", 0 consecutive passes, no HOLD.
+- On the cumulative curve, D1 read −12.59 and D2 −15.71 against the SL base, a difference of −3.12 Elo on the same
+  openings. No opening-paired contrast of the two reads was computed, so whether that difference is significant is left
+  unresolved. The registered verdict ("does not repeat") comes from the direct D2-vs-D1 read and is unaffected.
+- As for C, D1's direct read against the SL base (−12.59) is above the record's estimate by addition (about −21.3).
+
+**Generation 2's facts (all checks passed; no HOLD):**
+- **Parent.** `parent0` re-baked D1 bit-identical to `D_baked.pt`'s net, with the 4-group saved optimizer at 3e-6, ratio
+  20 (`PG/run_D/parent0_check.json` [`9a332cf0`]). `G1_baked.pt` is `a77af5c9…` and `G2_baked.pt` is `cec3c2ac…`.
+- **Collect** (`PG/run_D/collect_check_G2.json` [`29a6c4c7`]):
+  - 27,955 games and 2,833,018 rows, at 5,374 games/h over 18,727 active seconds;
+  - decisive share 50.5 %, mean 102.3 plies after book, 0 unresolved or capped games;
+  - settings equal collect_C's except the seed (2026120102), and the actor is D1.
+- **Plan and training:**
+  - U = 5,271 updates, snapshots at 2,636 and 5,271, presented rows 2,698,450;
+  - the memory smoke passed at a 16.96 GiB peak reserved;
+  - the train settings equal arm D's generation 1 except the seed and snapshots (`PG/run_D/same_G2.json` [`ebb798d9`]).
+- **Realised LR** (`PG/run_D/lrchk_G2.json` [`fe23e74e`]): all 11 checks pass, with base lrs [6e-05, 3e-06 × 3].
+- **Held-out losses** on 134,568 rows, before → after:
+  - policy CE 0.8625 → 0.8593;
+  - value NLL 0.7956 → 0.7472.
+- **Recalibration** against D1 (`PG/run_D/recal_bounds_G2.json` [`6bd21e43`]): passed.
+  - Half-way: T 0.7063, b −0.2044. Final: T 0.7099, b −0.2656.
+  - The box was T [0.5085, 1.4023], b [−0.4827, +0.2414].
+  - R2: |Δ ln T| 0.0050 and |Δ b| 0.0612, against the bound 0.10 (s = 1).
+
+**Run history** (`PG/run_D/exit.history` [`61cacfd5`], `PG/run_D/resume.log` [`e4646fde`]):
+1. **Launched 19:42:41 EST 11-30.**
+2. **Exit 8 at 19:46:48.** The arena driver's own gate, `arena_standard`'s `gpu_gate` at the pin, refused seat `rSL1_1_A`
+   on "GPU utilisation reached 10 % (5 samples; needs < 10 %)", with zero games played
+   (`PG/run_D/aborted_20261201T005118/rSL1_1_A.log` [`52bf1726`]).
+3. **Relaunch at 19:48:32, exit 87.** The seat was PARTIAL, at 0 of 2,400 games.
+4. **The seat was moved aside.** The coordinator moved its two files to `run_D/aborted_20261201T005118/`, as the
+   launcher's message instructs. Nothing was deleted.
+5. **Relaunch at 20:26:41**, once the GPU was quiet. The gate passed at 3,889 MiB against its ceiling of 3,894 MiB, with
+   utilisation at most 1 %. That ceiling is the gate's default: the largest banked idle reading, 3,382, plus 512, because
+   `GPU_IDLE_BASELINE` does not exist.
+6. **The run then went straight through:**
+   - D1 vs the SL base: 20:26–21:24;
+   - collect_2: 21:24:12–02:46:19;
+   - smoke and train: 02:46–03:28;
+   - fits, gate and bake: 03:28–03:47;
+   - reads: 03:47:52–06:43:22;
+   - `PG_DONE` at 06:43:22 with exit 0.
+
+What `resume.log` confirms about the two relaunches:
+- **No finished step re-ran.** Both relaunches logged `skip parent0` and `skip msmoke_1`, and only `rSL1` ran again.
+- **The registered seeds were used:** collect 2026120102, vs parent 2026120021 / 22, vs SL 2026120001.
+- **No guard or baseline file was changed.**
+
+The arena gate (3,894 MiB, < 10 %) is stricter than this bank's `gpu_guard_pg.sh`, which is why the guard passed and the
+seat did not.
+
+**Outputs pinned.** `PG/SHA256SUMS.outputs.D` [`f57e977e`] lists 147 files under `run_D/`, the same pattern as
+`SHA256SUMS.outputs.C`, plus the two files in `aborted_20261201T005118/`.
 
 ## Arm C verdict (read 2026-11-30)
 
@@ -24,8 +124,10 @@ false), and the verdict is `PG/run_C/verdict.json` [`e4ea07d2`] ("does not repea
 completed generation 2, no HOLD).
 
 **The cumulative curve.** After two generations at the pre-drop rate, arm C is still about 12–14 Elo below the finished
-SL base on the same openings. On that curve too, generation 2 added nothing measurable: −14.26 went to −12.45 on the
-same seed, and the two intervals overlap almost entirely. That is not a gain.
+SL base on the same openings. C1 read −14.26 and C2 −12.45, a difference of +1.81 Elo on the same seed. No
+opening-paired contrast of the two reads was computed, so whether that difference is significant is left unresolved, and
+it is not claimed as a gain. The registered verdict ("does not repeat") comes from the direct C2-vs-C1 read and is
+unaffected.
 - A side note, not resolved here: C1's direct read against the SL base (−14.26) is about 11.5 Elo above the estimate
   by addition the record used (M −44.6 vs the SL base, plus C's +18.78 vs M, gives about −25.8). Those reads used
   different seeds and opponents.
@@ -145,7 +247,7 @@ Each chain is bounded at five new generations (k = 2 … 6) per the owner's foll
 **Planned order.** The coordinator sequences the launches; the launcher only continues its own arm.
 1. C generation 2.
 2. D generation 2.
-3. Continue whichever passed. (C generation 2 did not pass; see the arm C verdict above.)
+3. Continue whichever passed. (Neither generation 2 passed; see the verdicts above. The chain record is closed.)
 
 **A C chain held at a high flat rate may need a final cooldown generation to realise its gain** (the SL run's own
 lesson: the cooldown was worth about +45 from M). Each C generation's reads measure the net as it stands at the high
