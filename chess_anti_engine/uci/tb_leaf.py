@@ -20,7 +20,17 @@ line for line, docs/tablebase_prober.md "UCI leaf probe"):
   table's man count, which is what ``SyzygyProbe`` derived from its keys;
 * the value: WIN/DRAW/LOSS one-hot logits, cursed wins / blessed losses
   counted as draws under ``Syzygy50MoveRule`` (``cursed_as_draw``) and as
-  decisive without it; the halfmove clock is not read by either prober;
+  decisive without it;
+* ONE deliberate difference, the halfmove clock:
+  under ``Syzygy50MoveRule`` a WIN/LOSS is written only at a reset clock. A
+  WDL win is a win within 50 moves *of a zeroing move*; at a positive clock
+  the remaining moves may not cover the DTZ, so the leaf was "proven" won
+  when it was a 50-move draw (KRvK at clock 80, DTZ 23: searched as mate
+  score while the root shortcut said 0). At a positive clock a decisive
+  answer is no TB answer (the net's WDL stays) and a draw stays a draw --
+  lc0's clock-0 rule for decisive results, and the same statuses as the
+  selfplay strict probe (`tablebase.rule50_match_status`). Without the rule
+  the clock decides nothing and every answer stands;
 * "no TB answer" (the leaf keeps the net's WDL and counts as a probe, not a
   hit): every case where python-chess raised (castling rights, a missing
   table, an illegal position) is a C ``None`` / refusal here. The cases where
@@ -146,12 +156,16 @@ class CLeafProbe(SyzygyProbe):
         # Decisive threshold: with the 50-move rule only +-2 is a result,
         # without it cursed wins / blessed losses (+-1) count too.
         win_thresh = 2 if self._cursed_as_draw else 1
+        # Without the 50-move rule the clock decides nothing.
+        clock_rule = self._cursed_as_draw
         hits = 0
         for k, j in enumerate(picked):
             code = codes[k]
             if code > _CODE_MAX_WDL:
                 continue  # None / refused: no TB answer, the net's WDL stays
             value = code - 2
+            if clock_rule and abs(value) >= win_thresh and int(boards[k].halfmove_clock) != 0:
+                continue  # decisive only within 50 moves of a reset: unproven here
             i = j if indices is None else int(indices[j])
             if value >= win_thresh:
                 wdl[i] = _WIN_LOGITS
