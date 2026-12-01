@@ -1,0 +1,181 @@
+"""CPU tests for scripts/search_stage_timing.py: the real UCI engine with a tiny model, plus unit pieces."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+
+from scripts import search_stage_timing as sst
+from tests.test_uci_smoke import _make_tiny_checkpoint
+
+
+@pytest.fixture(scope="module")
+def tiny(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return _make_tiny_checkpoint(tmp_path_factory.mktemp("tiny"))
+
+
+def _run(tiny: Path, out: Path, *extra: str) -> dict[str, Any]:
+    argv = ["run", "--checkpoint", str(tiny), "--device", "cpu", "--out", str(out), "--nodes", "300",
+            "--reps", "2", "--engine-arg=--no-compile", "--search-timeout", "120", "--ready-timeout", "120",
+            *extra]
+    assert sst.main(argv) == 0
+    return json.loads((out / "summary.json").read_text())
+
+
+def test_run_banks_every_evaluator_call_of_the_real_engine_and_excludes_profiled_searches(
+        tiny: Path, tmp_path: Path) -> None:
+    res = _run(tiny, tmp_path / "run", "--warmup", "0", "--stub-forward", "--kernel-profile-calls", "0:1")
+    raw = [json.loads(ln) for ln in (tmp_path / "run" / "calls.jsonl").read_text().splitlines()]
+    assert raw, "no raw per-call records banked"
+    assert {"t0", "t_end", "call_ns", "rows", "method"} <= set(raw[0])
+    assert len(res["searches"]) == 2 * len(sst.DEFAULT_FENS)
+    # The search's in-place entry went through the wrapper: the instrumentation took effect.
+    assert "evaluate_inplace_async" in res["timed"]["methods"]
+    first = res["searches"][0]
+    assert first["profiled"], "calls 0..1 fall in the first search"
+    assert res["timed"]["searches"] == len(res["searches"]) - 1, "a profiled search must not be timed"
+    kern = json.loads((tmp_path / "run" / "calls.jsonl.kernels.json").read_text())
+    assert kern["calls"] == [0, 1]
+    assert kern["events"]
+    assert res["kernel_split_us"] == kern["split_us"]
+    per_call = res["timed"]["stage_us_per_call"]
+    assert per_call["call"]["n"] == res["timed"]["calls"]
+    assert per_call["between"]["n"] == res["timed"]["calls"] - res["timed"]["searches"]
+    assert res["env"]["torch"]
+    assert res["stub_forward"] is True
+
+
+def test_no_trace_installs_no_wrapper_and_refuses_a_used_directory(tiny: Path, tmp_path: Path) -> None:
+    res = _run(tiny, tmp_path / "plain", "--no-trace", "--reps", "1")
+    assert res["traced"] is False
+    assert res["timed"]["calls"] == 0
+    assert res["timed"]["nps_wall"] > 0
+    assert not (tmp_path / "plain" / "calls.jsonl").exists()
+    with pytest.raises(SystemExit, match="not empty"):
+        _run(tiny, tmp_path / "plain", "--no-trace")
+
+
+def _rec(i: int, t0: int, t_end: int, *, thread: int = 1, wait: int = 0) -> dict[str, Any]:
+    return {"i": i, "thread": thread, "method": "evaluate_inplace_async", "rows": 8, "live_rows": None,
+            "profiled": False, "t0": t0, "call_ns": 10, "t_end": t_end, "wait_ns": wait}
+
+
+def test_between_is_measured_within_one_search_only() -> None:
+    searches = [{"go_ns": 0, "bestmove_ns": 1000}, {"go_ns": 5000, "bestmove_ns": 6000}]
+    recs = [_rec(0, 100, 200, wait=50), _rec(1, 500, 600), _rec(2, 5100, 5200)]
+    stages = sst.derive_stages(recs, searches)
+    assert [s["search"] for s in stages] == [0, 0, 1]
+    assert stages[0]["between"] is None
+    assert stages[1]["between"] == pytest.approx(0.3)  # 500 - 200 ns
+    assert stages[2]["between"] is None, "the idle gap between two searches is not search work"
+    assert stages[0]["wait"] == pytest.approx(0.05)
+
+
+class _Event:
+    def __init__(self) -> None:
+        self.synced = 0
+        self.tag = "event"
+
+    def synchronize(self) -> None:
+        self.synced += 1
+
+
+class _Inner:
+    n_slots = 2
+
+    def __init__(self) -> None:
+        self.event = _Event()
+
+    def evaluate_inplace_async(self, *_a: Any, **_k: Any) -> Any:
+        return "pol", "wdl", self.event
+
+    def evaluate_encoded(self, *_a: Any) -> Any:
+        return "pol", "wdl"
+
+    def close(self) -> str:
+        return "closed"
+
+
+def test_wrapper_times_evaluate_calls_and_their_wait_and_forwards_the_rest(tmp_path: Path) -> None:
+    trace = sst.Trace(tmp_path / "calls.jsonl", None, None)
+    inner = _Inner()
+    ev = sst.TimedEvaluator(inner, trace)
+    assert ev.n_slots == 2
+    assert ev.close() == "closed"
+    assert not trace.records, "a non-evaluate method is not a call"
+    pol, wdl, event = ev.evaluate_inplace_async(8, slot=0, live_rows=5)
+    assert (pol, wdl) == ("pol", "wdl")
+    assert event.tag == "event"
+    assert "t_end" not in trace.records[0], "an async call ends at its wait, not at its return"
+    event.synchronize()
+    assert inner.event.synced == 1
+    assert trace.records[0]["rows"] == 8
+    assert trace.records[0]["live_rows"] == 5
+    assert "wait_ns" in trace.records[0]
+    assert "t_end" in trace.records[0]
+    ev.evaluate_encoded(np.zeros((3, 1)))
+    assert trace.records[1]["rows"] == 3
+    assert "t_end" in trace.records[1]
+    trace.flush()
+    assert len((tmp_path / "calls.jsonl").read_text().splitlines()) == 2
+
+
+def test_kernel_split_and_compare() -> None:
+    cuda = "DeviceType.CUDA"
+    rows = [{"key": "Memcpy HtoD (Pinned -> Device)", "self_device_us": 3.0, "device_type": cuda},
+            {"key": "Memcpy DtoH (Device -> Pinned)", "self_device_us": 2.0, "device_type": cuda},
+            {"key": "triton_poi_fused_add_0", "self_device_us": 10.0, "device_type": cuda},
+            # The eager op that launched a kernel carries that kernel's time again: not counted.
+            {"key": "aten::mm", "self_device_us": 10.0, "device_type": "DeviceType.CPU"}]
+    assert sst.kernel_split(rows) == {"htod": 3.0, "dtoh": 2.0, "dtod": 0.0, "compute": 10.0}
+
+    def summary(call: float, nps: float) -> dict[str, Any]:
+        stats = {st: {"mean": call if st == "call" else 1.0} for st in sst.STAGES}
+        return {"timed": {"stage_us_per_call": stats, "calls": 10, "wall_s": 1.0, "nps_wall": nps}}
+
+    res = sst.compare([summary(100, 10.0), summary(101, 10.2)], [summary(120, 9.0), summary(119, 9.1)])
+    assert res["call"]["resolved"]
+    assert res["call"]["gap"] == pytest.approx(19.0)
+    assert not res["between"]["resolved"]
+    close = sst.compare([summary(100, 10.0), summary(110, 10.2)], [summary(105, 9.0), summary(104, 9.1)])
+    assert not close["call"]["resolved"], "a gap inside the within-stack spread is not resolved"
+    with pytest.raises(SystemExit, match="two runs per stack"):
+        sst.compare([summary(1, 1)], [summary(1, 1), summary(1, 1)])
+
+
+def test_env_snapshot_reports_flags_and_compile_modes_without_cuda() -> None:
+    snap = sst.env_snapshot()
+    assert snap["torch"]
+    assert "matmul.allow_tf32" in snap["flags"]
+    assert "max-autotune" in snap["compile_modes"]
+
+
+def test_a_traced_run_whose_wrapper_saw_no_call_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_calls(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return {"ready_s": 1.0, "transcript": [], "returncode": 0,
+                "searches": [{"rep": 0, "fen": "x", "go_ns": 0, "bestmove_ns": 10, "wall_s": 1e-8,
+                              "bestmove": "e2e4", "nodes": 1, "nps": 1}]}
+
+    monkeypatch.setattr(sst, "drive", no_calls)
+    with pytest.raises(SystemExit, match="did not take effect"):
+        sst.main(["run", "--checkpoint", "c", "--device", "cpu", "--out", str(tmp_path / "r")])
+
+
+def test_compare_kernels_normalises_per_call_and_ranks_the_largest_difference_first() -> None:
+    def kern(gemm: float, attn: float) -> dict[str, Any]:
+        return {"calls": [0, 9], "events": [
+            {"key": "gemm", "count": 20, "self_device_us": gemm, "device_type": "DeviceType.CUDA"},
+            {"key": "fmha", "count": 10, "self_device_us": attn, "device_type": "DeviceType.CUDA"},
+            {"key": "aten::mm", "count": 20, "self_device_us": gemm, "device_type": "DeviceType.CPU"},
+            {"key": "Memcpy HtoD (Pinned -> Device)", "count": 10, "self_device_us": 5.0,
+             "device_type": "DeviceType.CUDA"}]}
+
+    res = sst.compare_kernels([kern(100, 50), kern(100, 50)], [kern(100, 80), kern(100, 80)])
+    first = res["largest_differences_us_per_call"][0]
+    assert first["kernel"] == "fmha"
+    assert first["delta_us"] == pytest.approx(3.0)  # (80 - 50) / 10 calls
+    assert res["kernel_launches_per_call"]["old"] == [3.0, 3.0], "memcpy is not a kernel launch"
