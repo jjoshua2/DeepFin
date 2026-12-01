@@ -53,6 +53,7 @@ from chess_anti_engine.tune.trainable_init import (
     _init_replay_buffers,
     _maybe_load_bootstrap,
     _restore_checkpoint_or_salvage,
+    IncompleteResumeCheckpointError,
     peek_checkpoint_arch,
 )
 from chess_anti_engine.tune.promotion_gate import (
@@ -338,15 +339,34 @@ def _init_eval_stockfish(tc: TrialConfig) -> StockfishUCI | None:
     return _make_stockfish_uci(tc, nodes=tc.eval_sf_nodes, multipv=1)
 
 
-def _init_pid(tc: TrialConfig, config: dict, restored_pid_state, sf):
-    """Build PID from config + optional restored state. Sync local SF nodes if any."""
+def _init_pid(
+    tc: TrialConfig, config: dict, restored_pid_state, sf, *, require_complete: bool = False,
+):
+    """Build PID from config + optional restored state. Sync local SF nodes if any.
+
+    ``require_complete`` is set for a same-trial resume from a Ray checkpoint
+    (``startup_source == "checkpoint"``): there a saved state that restores only
+    in part is refused, not reported, because the run would continue at a
+    difficulty it never had (see ``trainable_init`` "Resume completeness").
+    Salvage imports keep the tolerant, reported fallback.
+    """
     if not tc.sf_pid_enabled:
         return None
     pid = pid_from_config(config)
+    if require_complete and restored_pid_state is None:
+        raise IncompleteResumeCheckpointError(
+            "REFUSING to resume: the checkpoint's PID state did not reach the "
+            "controller (pid_state.json missing or unreadable)"
+        )
     if restored_pid_state is not None:
         try:
             pid.load_state_dict(restored_pid_state)
         except (KeyError, ValueError, TypeError) as exc:
+            if require_complete:
+                raise IncompleteResumeCheckpointError(
+                    f"REFUSING to resume: the checkpoint's pid_state.json could "
+                    f"not be restored ({exc})"
+                ) from exc
   # Silent fallback would lose regret/winrate history AND inject a difficulty
   # step at restart that reads like the net changing; make it unmissable.
             saved_nodes = (
@@ -360,6 +380,12 @@ def _init_pid(tc: TrialConfig, config: dict, restored_pid_state, sf):
                 "state only partly restored (pid_restore_fallbacks=%d in the result)",
                 exc, saved_nodes, int(pid.nodes), pid.restore_fallbacks,
             )
+    if require_complete and int(getattr(pid, "restore_fallbacks", 0) or 0) > 0:
+        raise IncompleteResumeCheckpointError(
+            "REFUSING to resume: pid_state.json restored only in part "
+            f"(pid_restore_fallbacks={pid.restore_fallbacks}; the unreadable "
+            "fields are named in the log above). Repair the file's values."
+        )
   # Keep gate-game SF in lock-step with restored PID nodes so gate plays
   # at the same difficulty distributed workers do. Cosmetic — fail quietly.
     if sf is not None:
@@ -1022,7 +1048,10 @@ def train_trial(config: dict):
         )
 
     eval_sf = _init_eval_stockfish(tc)
-    pid = _init_pid(tc, config, restored_pid_state, sf)
+    pid = _init_pid(
+        tc, config, restored_pid_state, sf,
+        require_complete=restore.startup_source == "checkpoint",
+    )
     puzzle_suite = _load_puzzle_suite(tc)
   # Loaded ONCE, here, before the first iteration: the whole point of the
   # instrument is that a forgetting hinge shows up in days, which needs the

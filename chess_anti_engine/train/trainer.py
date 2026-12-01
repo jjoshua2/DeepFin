@@ -186,6 +186,34 @@ class UnsupportedWarmStartError(Exception):
     """
 
 
+@dataclass(frozen=True)
+class CheckpointLoadReport:
+    """What ``Trainer.load`` actually restored from a ``trainer.pt``.
+
+    ``Trainer.load`` is deliberately tolerant: it is the warm-start loader as
+    well as the resume loader, so a missing or incompatible optimizer,
+    scheduler, ZClip EMA, step or peak LR falls back to a fresh value with at
+    most a log line. A warm start wants that. A resume of the SAME trial must
+    not: model, optimizer, RNG, sampler and schedule are restored together or
+    not at all. This record is what lets the resume path
+    (``tune.trainable_init._restore_from_ray_checkpoint``) tell the two apart
+    without re-reading the checkpoint.
+
+    ``payload_keys`` is the set of top-level keys the file carried; the
+    ``model_*`` tuples are ``TolerantLoadReport``'s (tensors left at their
+    fresh initialisation, or checkpoint tensors the model ignored).
+    """
+
+    payload_keys: frozenset[str]
+    model_missing: tuple[str, ...]
+    model_shape_skipped: tuple[str, ...]
+    model_unexpected: tuple[str, ...]
+    optimizer_restored: bool
+    scheduler_restored: bool
+    swa_expected: bool
+    swa_restored: bool
+
+
 class UntrustedOptimizerStateError(ValueError):
     """The donor optimizer state could not be re-keyed by NAME, and its INDEX
     order must not be trusted either.
@@ -3012,6 +3040,8 @@ class Trainer:
   # with direct Trainer() construction in tests.
         self._model_config = model_config
         self.fresh_rl_donor_provenance: dict[str, Any] | None = None
+        # Set by every ``load()``; see ``CheckpointLoadReport``.
+        self.last_load_report: CheckpointLoadReport | None = None
         self._input_history_encoding = normalize_lc0_history_encoding(
             model_config.input_history_encoding if model_config is not None else None
         )
@@ -7125,6 +7155,7 @@ class Trainer:
 
         # Trainer checkpoints include optimizer/scheduler/RNG pickles, so resume needs the
         # full trusted checkpoint payload rather than PyTorch's weights-only loader.
+        self.last_load_report = None
         ckpt = torch.load(str(path), map_location=self.device, weights_only=False)
         if exact_resume and ckpt.get("grad_clip_mode", "zclip") != self.grad_clip_mode:
             raise ValueError("exact resume requires identical grad_clip_mode")
@@ -7154,8 +7185,15 @@ class Trainer:
                 )
             self.step = int(ckpt["step"])
             self.writer.add_scalar("zclip/restored", 1.0, self.step)
+            self.last_load_report = CheckpointLoadReport(
+                payload_keys=frozenset(str(k) for k in ckpt),
+                model_missing=(), model_shape_skipped=(), model_unexpected=(),
+                optimizer_restored=True, scheduler_restored=True,
+                swa_expected=self._swa_model is not None,
+                swa_restored=self._swa_model is not None,
+            )
             return
-        load_state_dict_tolerant(self.model, ckpt["model"], label="resume")
+        model_report = load_state_dict_tolerant(self.model, ckpt["model"], label="resume")
         fresh_opt_state = self.opt.state_dict()
         fresh_scheduler_state = self._scheduler.state_dict()
         optimizer_state_loaded = True
@@ -7413,6 +7451,7 @@ class Trainer:
                 "checkpoint's gradient-norm statistics describe a different "
                 "model. Starting a fresh EMA warmup",
             )
+        swa_restored = False
         if "swa_model" in ckpt and self._swa_model is not None:
             try:
                 # Checkpoints store SWA weights wrap-agnostic (module.*), but a
@@ -7425,6 +7464,7 @@ class Trainer:
                         ckpt["swa_model"], reference=self._swa_model.state_dict(),
                     )
                 )
+                swa_restored = True
             except (RuntimeError, KeyError) as exc:
                 logging.getLogger(__name__).warning(
                     "SWA model state incompatible, reinitialising: %s", exc,
@@ -7444,6 +7484,16 @@ class Trainer:
         if zclip_restored and self.zclip.initialized:
             self.writer.add_scalar("zclip/ema_mean", float(self.zclip.mean or 0.0), self.step)
             self.writer.add_scalar("zclip/ema_var", float(self.zclip.var or 0.0), self.step)
+        self.last_load_report = CheckpointLoadReport(
+            payload_keys=frozenset(str(k) for k in ckpt),
+            model_missing=tuple(model_report.missing),
+            model_shape_skipped=tuple(model_report.shape_skipped),
+            model_unexpected=tuple(model_report.unexpected),
+            optimizer_restored=optimizer_state_loaded,
+            scheduler_restored=scheduler_state_loaded,
+            swa_expected=self._swa_model is not None,
+            swa_restored=swa_restored,
+        )
 
     def export_swa(self, path: Path, dataloader: Any = None) -> None:
         """Export the SWA-averaged model weights.

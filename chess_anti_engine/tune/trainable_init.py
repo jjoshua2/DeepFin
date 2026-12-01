@@ -172,6 +172,106 @@ def peek_checkpoint_arch(ckpt) -> dict | None:
     return arch if isinstance(arch, dict) else None
 
 
+# ── Resume completeness ────────────────────────────────────────────────────
+# A Ray checkpoint handed to a trial means "continue this run". The owner's rule
+# for recovery is that model, optimizer, RNG, sampler and schedule come back
+# TOGETHER; a partial restore is never acceptable. Before this check a folder
+# without `trainer.pt` restored PID, RNG and trial meta and then trained the
+# freshly initialised net, silently (the 2026-12-01 deploy-readiness audit found
+# every live checkpoint in exactly that state after an archive pass).
+#
+# How a first launch is told apart from a broken resume: Ray passes a checkpoint
+# ONLY when it restores a trial. A first launch, a fresh bootstrap and a
+# salvage-pool import all arrive with ``ckpt is None`` and never reach these
+# checks. Salvage keeps its own, deliberately partial, ``salvage_restore_*``
+# contract (``_restore_from_salvage_pool``).
+#
+# Required in every Ray checkpoint (the trial checkpoint writer,
+# ``trainable_report._save_trial_checkpoint`` plus the PID persist in
+# ``trainable_phases``, writes each of these on every save):
+#   trainer.pt        model, optimizer, scheduler, step, peak LR, ZClip EMA
+#   trial_meta.json   owner trial (cross-trial detection), global_iter
+#                     (iteration/schedule counter), current_window (sampler window)
+#   pid_state.json    difficulty controller -- only when sf_pid_enabled
+#   rng_state.json    replay sampling RNG -- only for a SAME-trial resume; a
+#                     PB2 exploit clone forks a fresh stream by design
+# Optional, with the reason:
+#   holdout.npz       a zero-row holdout writes no file; the holdout refills
+#   swa_model         present only when SWA is enabled (then required)
+#   arch, opt_param_names, grad_clip_mode, fresh_rl_donor_provenance
+#                     older writers omitted them; each has a defined fallback
+#   holdout/EMA/yaml_keys/salvage fields in trial_meta.json  (same)
+# After `Trainer.load`, a same-trial resume must also show every model tensor
+# loaded and the optimizer and scheduler state accepted (``CheckpointLoadReport``);
+# the loader's warm-start fallbacks are a partial restore on a resume. The
+# model-only restore of a cross-trial clone whose optimizer family differs is
+# the one documented partial path and is left as it was.
+RESUME_REQUIRED_TRAINER_KEYS: tuple[str, ...] = (
+    "model", "opt", "scheduler", "step", "peak_lr", "zclip",
+)
+RESUME_REQUIRED_META_KEYS: tuple[str, ...] = (
+    "owner_trial_id", "global_iter", "current_window",
+)
+
+
+class IncompleteResumeCheckpointError(RuntimeError):
+    """A trial resume whose checkpoint cannot restore every component."""
+
+
+def _refuse_incomplete_resume(ckpt_dir: Path, problems: list[str]) -> None:
+    if not problems:
+        return
+    raise IncompleteResumeCheckpointError(
+        f"REFUSING to resume from {ckpt_dir}: the checkpoint is incomplete -- "
+        + "; ".join(problems)
+        + ". A resume restores model, optimizer, RNG, sampler, schedule and PID "
+        "together or not at all; continuing would train a partially fresh run "
+        "under the old run's identity. Restore the missing file(s) into this "
+        "folder (e.g. from an archive copy), or start a NEW trial deliberately "
+        "(fresh launch, or a salvage-pool import) instead of resuming."
+    )
+
+
+def _required_sidecar(ckpt_dir: Path, name: str, what: str, problems: list[str]) -> dict | None:
+    path = ckpt_dir / name
+    if not path.exists():
+        problems.append(f"{name} ({what}) is missing")
+        return None
+    obj = load_optional_json(path)
+    if obj is None:
+        problems.append(f"{name} ({what}) exists but is unreadable")
+    return obj
+
+
+def _check_resume_load_report(ckpt_dir: Path, trainer) -> None:
+    """Refuse a same-trial resume that `Trainer.load` restored only in part."""
+    report = getattr(trainer, "last_load_report", None)
+    if report is None:
+        _refuse_incomplete_resume(ckpt_dir, [
+            "trainer.pt was loaded but the trainer reported nothing about what "
+            "it restored, so completeness cannot be shown",
+        ])
+        return
+    problems: list[str] = []
+    absent = [k for k in RESUME_REQUIRED_TRAINER_KEYS if k not in report.payload_keys]
+    if absent:
+        problems.append(f"trainer.pt lacks {absent}")
+    if report.model_missing or report.model_shape_skipped or report.model_unexpected:
+        problems.append(
+            "trainer.pt did not load every model tensor "
+            f"(missing={list(report.model_missing)[:5]}, "
+            f"shape_skipped={list(report.model_shape_skipped)[:5]}, "
+            f"unexpected={list(report.model_unexpected)[:5]})"
+        )
+    if not report.optimizer_restored:
+        problems.append("the optimizer state in trainer.pt was rejected (it would cold-start)")
+    if not report.scheduler_restored:
+        problems.append("the LR scheduler state in trainer.pt was not restored")
+    if report.swa_expected and not report.swa_restored:
+        problems.append("SWA is enabled but trainer.pt's swa_model was not restored")
+    _refuse_incomplete_resume(ckpt_dir, problems)
+
+
 def _restore_from_ray_checkpoint(
     *, ckpt, trainer, config: dict, device: str, trial_id: str, rr: RestoreResult,
 ) -> tuple[dict | None, dict | None]:
@@ -186,11 +286,36 @@ def _restore_from_ray_checkpoint(
     ckpt_dir = Path(ckpt.to_directory())
     maybe = ckpt_dir / "trainer.pt"
     rr.holdout_state_dir = ckpt_dir
-    rr.restored_pid_state = load_optional_json(ckpt_dir / SIDECAR_PID_STATE)
-    restored_rng_state = load_optional_json(ckpt_dir / SIDECAR_RNG_STATE)
-    restored_trial_meta = load_optional_json(ckpt_dir / SIDECAR_TRIAL_META)
-    if not maybe.exists():
-        return restored_trial_meta, restored_rng_state
+    # Every required FILE is checked before anything is loaded, so this refusal
+    # leaves the trainer and RNG untouched (see "Resume completeness" above).
+    problems: list[str] = []
+    if not maybe.is_file():
+        problems.append(
+            "trainer.pt (model, optimizer, scheduler, step, ZClip) is missing"
+        )
+    restored_trial_meta = _required_sidecar(
+        ckpt_dir, SIDECAR_TRIAL_META, "owner trial, global_iter, sampler window", problems,
+    )
+    same_trial = True
+    if restored_trial_meta is not None:
+        absent = [k for k in RESUME_REQUIRED_META_KEYS if k not in restored_trial_meta]
+        if absent:
+            problems.append(f"{SIDECAR_TRIAL_META} lacks {absent}")
+        owner = str(restored_trial_meta.get("owner_trial_id", "") or "")
+        same_trial = not owner or owner == trial_id
+    if bool(config.get("sf_pid_enabled", True)):
+        rr.restored_pid_state = _required_sidecar(
+            ckpt_dir, SIDECAR_PID_STATE, "PID difficulty state", problems,
+        )
+    else:
+        rr.restored_pid_state = load_optional_json(ckpt_dir / SIDECAR_PID_STATE)
+    if same_trial:
+        restored_rng_state = _required_sidecar(
+            ckpt_dir, SIDECAR_RNG_STATE, "replay sampling RNG", problems,
+        )
+    else:
+        restored_rng_state = load_optional_json(ckpt_dir / SIDECAR_RNG_STATE)
+    _refuse_incomplete_resume(ckpt_dir, problems)
 
     owner_optimizer = (
         str(restored_trial_meta.get("optimizer", "") or "")
@@ -213,6 +338,8 @@ def _restore_from_ray_checkpoint(
     else:
         trainer.load(maybe)
         rr.startup_source = "checkpoint"
+        if same_trial:
+            _check_resume_load_report(ckpt_dir, trainer)
     if "lr" in config:
         # Warmup consumes the restored group LR before the scheduler updates it.
         trainer.set_peak_lr(float(config["lr"]), rescale_current=True)
@@ -503,6 +630,12 @@ def _restore_checkpoint_or_salvage(
   # stream.
             rr.sampling_rng_restored = True
         except (ValueError, TypeError, KeyError) as exc:
+            if ckpt is not None:
+                # A same-trial resume whose sampling RNG cannot be installed is
+                # a partial restore (see "Resume completeness" above).
+                _refuse_incomplete_resume(Path(ckpt.to_directory()), [
+                    f"{SIDECAR_RNG_STATE} (replay sampling RNG) was rejected: {exc}",
+                ])
             log.warning(
                 "[trial] failed to restore RNG state from checkpoint (%s); continuing with current rng",
                 exc,
