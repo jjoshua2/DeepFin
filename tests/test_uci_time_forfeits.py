@@ -241,6 +241,41 @@ def test_a_slow_spell_does_not_lock_the_rate_in() -> None:
     assert not at_once(1300)  # 20 x (20 + ~9 + 8) ~ 750 ms
 
 
+def test_a_long_think_of_equal_chunks_does_not_price_a_minimal_search_as_one() -> None:
+    """Every chunk of a long think is ChunkSims, so the decayed spread collapses
+    and the model stops separating fixed from per-sim cost. Pricing the 16-sim
+    search as the mean (2048-sim) chunk raised the sudden-death at-once
+    threshold to ~16 s: every later move was answered unsearched, and with no
+    chunk ever timed again the price could not recover."""
+    w = _bare_worker()
+    _feed(w, [(128, 52.0), (32, 20.0), (64, 30.7)])  # the startup calibration
+    calibrated = w.measured_min_chunk_ms()
+    assert calibrated == pytest.approx(14.7, abs=1.0)  # ~9.3 ms fixed + 16 x 0.33
+    _feed(w, [(2048, 690.0)] * 20)  # the long think
+    fitted, *_ = w._chunk_model()
+    assert not fitted
+    assert w._predict_chunk_ms(16) == pytest.approx(690.0, rel=0.05)  # chunk sizing: unchanged
+    priced = w.measured_min_chunk_ms()
+    assert priced is not None
+    assert priced < 20.0  # ~9.3 fixed + 16 x 0.33, not 690
+
+    def at_once(clock: int) -> bool:
+        return limits_from_go(GoArgs(btime_ms=clock, wtime_ms=clock), side_to_move_is_white=False,
+                              move_overhead_ms=30, min_chunk_ms=w.measured_min_chunk_ms()).clock_exhausted
+
+    assert not at_once(5000)  # 20 x (20 + 690 + 8) = 14.4 s before
+    assert at_once(800)  # the rule itself still holds: 20 x (20 + ~15 + 8)
+
+
+def test_minimal_chunks_alone_are_priced_as_measured() -> None:
+    w = _bare_worker()
+    _feed(w, [(16, 9.0)] * 6)  # one size, and it IS the minimal chunk
+    assert w.measured_min_chunk_ms() == pytest.approx(9.0)
+    w2 = _bare_worker()
+    _feed(w2, [(512, 160.0)] * 6)  # one size, never separable: its rate alone
+    assert w2.measured_min_chunk_ms() == pytest.approx(5.0)
+
+
 # -- F4: the previous tree's choice --------------------------------------------
 
 

@@ -347,9 +347,17 @@ place of a `chess.Board(cb.fen())` + `Tablebase.probe_wdl` per leaf:
   derived from its `wdl` keys (`LoadedTables.largest_wdl`).
 - **Value, unchanged.** One-hot WIN/DRAW/LOSS logits; with
   `Syzygy50MoveRule` on (`cursed_as_draw`) a cursed win / blessed loss is a
-  draw, with it off it is decisive. `solved_out` gets 1 / -1 / 2. The
-  halfmove clock is read by neither prober: neither the old nor the new probe
-  considers the 50-move counter or DTZ at a leaf.
+  draw, with it off it is decisive. `solved_out` gets 1 / -1 / 2.
+- **The halfmove clock (the one deliberate difference from `SyzygyProbe`).**
+  With `Syzygy50MoveRule` on, a WIN/LOSS is written only at halfmove clock 0:
+  a WDL win is a win within 50 moves of a zeroing move, so at a positive clock
+  it may be a 50-move draw (KRvK at clock 80 with DTZ 23 searched as a proven
+  win while the root shortcut, which is clock-aware, scored it 0). At a
+  positive clock a decisive answer is "no TB answer" (the leaf keeps the net's
+  WDL; a probe, not a hit) and a draw (including cursed / blessed) stays a
+  draw: lc0's clock-0 rule for decisive results, and the statuses of the
+  selfplay strict probe (`rule50_match_status`). With the rule off the clock
+  is not read.
 - **Counting, unchanged.** `probes` counts every leaf handed to the prober,
   `hits` every answered one; `tbhits` in `info` is `hits` (plus the root
   shortcut's 1). The counters take a lock: the GIL is released inside the
