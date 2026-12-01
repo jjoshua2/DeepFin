@@ -22,10 +22,13 @@ fresh root joins. The judged figures use those first roots; later joined rows ar
 ``judge`` holds a candidate pair (new stack vs old) to a repeat pair (old stack vs old stack, the
 same rows and the same readout; both pairs must have judged the same row selection, i.e. the same
 mask or the same joined roots). Each disagreement figure must be at most ``--multiple`` times
-the repeat's. No tolerance is fixed in advance. A repeat figure of exactly 0 with a non-zero
-candidate figure cannot be scaled. The verdict is then DEGENERATE_REPEAT (exit 2), and the repeat
-is re-run with a kernel-shape perturbation, as the operations section describes.
-Exit 0 PASS, 1 FAIL, 2 DEGENERATE_REPEAT.
+the repeat's (``--multiple`` 3 is a proposed default, pending the owner). No tolerance is fixed in
+advance. ``--figures a,b`` judges a named subset. A repeat figure of exactly 0 with a non-zero
+candidate figure cannot be scaled. The verdict is then DEGENERATE_REPEAT, and the repeat is re-run
+with a kernel-shape perturbation, as the operations section describes. A failing figure outranks a
+degenerate one. Inputs that cannot be judged are refused: different kinds, rows or selections, the
+same readout as both pairs, no figures, unequal figure sets, or unknown ``--figures``.
+Exit 0 PASS, 1 FAIL, 2 REFUSED, 3 DEGENERATE_REPEAT.
 """
 from __future__ import annotations
 
@@ -173,16 +176,34 @@ def search_pair(a: dict, b: dict, repeated: tuple[int, int] = (0, 0)) -> dict[st
             "openings_excluded_as_repeated": {"a": repeated[0], "b": repeated[1]}}
 
 
-def judge(repeat: dict[str, Any], candidate: dict[str, Any], multiple: float) -> dict[str, Any]:
+class Refused(Exception):
+    """``judge`` cannot form a verdict from these inputs (exit 2); the reason is the message."""
+
+
+def judge(repeat: dict[str, Any], candidate: dict[str, Any], multiple: float,
+          figures: list[str] | None = None) -> dict[str, Any]:
     if repeat.get("kind") != candidate.get("kind"):
-        raise SystemExit(f"repeat is a {repeat.get('kind')} readout, candidate a {candidate.get('kind')} one")
+        raise Refused(f"repeat is a {repeat.get('kind')} readout, candidate a {candidate.get('kind')} one")
     if repeat.get("rows_sha256") != candidate.get("rows_sha256"):
-        raise SystemExit("repeat and candidate were read on different rows")
+        raise Refused("repeat and candidate were read on different rows")
     if repeat.get("selection_sha256") is None or repeat.get("selection_sha256") != candidate.get("selection_sha256"):
-        raise SystemExit("repeat and candidate judged different row selections (mask / joined roots)")
+        raise Refused("repeat and candidate judged different row selections (mask / joined roots)")
+    if repeat.get("inputs") is not None and repeat.get("inputs") == candidate.get("inputs"):
+        raise Refused("repeat and candidate are the same readout (same inputs): pass old-vs-old and new-vs-old")
+    rep, cand = dict(repeat.get("disagreement") or {}), dict(candidate.get("disagreement") or {})
+    if not rep:
+        raise Refused("no disagreement figures to judge")
+    if set(rep) != set(cand):
+        raise Refused(f"figure sets differ: repeat only {sorted(set(rep) - set(cand))}, "
+                      f"candidate only {sorted(set(cand) - set(rep))}")
+    if figures is not None:
+        unknown = sorted(set(figures) - set(rep))
+        if not figures or unknown:
+            raise Refused(f"--figures names unknown or empty: {unknown or figures} (known: {sorted(rep)})")
+        rep = {k: rep[k] for k in figures}
     per: dict[str, dict[str, Any]] = {}
-    for name, r in repeat["disagreement"].items():
-        c = float(candidate["disagreement"][name])
+    for name, r in rep.items():
+        c = float(cand[name])
         r = float(r)
         if c <= multiple * r:
             status = "ok"
@@ -192,11 +213,13 @@ def judge(repeat: dict[str, Any], candidate: dict[str, Any], multiple: float) ->
             status = "fail"
         per[name] = {"repeat": r, "candidate": c, "limit": multiple * r, "status": status}
     statuses = {v["status"] for v in per.values()}
+    # A real failure outranks an unscalable zero: rerunning the repeat cannot rescue a figure that already fails.
     verdict = "FAIL" if "fail" in statuses else ("DEGENERATE_REPEAT" if "degenerate" in statuses else "PASS")
-    return {"kind": repeat["kind"], "multiple": multiple, "verdict": verdict, "figures": per}
+    return {"kind": repeat["kind"], "multiple": multiple, "figures_judged": sorted(per), "verdict": verdict,
+            "figures": per}
 
 
-EXIT = {"PASS": 0, "FAIL": 1, "DEGENERATE_REPEAT": 2}
+EXIT = {"PASS": 0, "FAIL": 1, "REFUSED": 2, "DEGENERATE_REPEAT": 3}
 
 
 def _write(obj: dict[str, Any], out: str | None) -> None:
@@ -224,7 +247,10 @@ def main(argv: list[str] | None = None) -> int:
     j = sub.add_parser("judge")
     j.add_argument("--repeat", required=True)
     j.add_argument("--candidate", required=True)
-    j.add_argument("--multiple", type=float, default=3.0)
+    j.add_argument("--multiple", type=float, default=3.0,
+                   help="proposed default, pending the owner (docs/operations.md)")
+    j.add_argument("--figures", default=None, metavar="A,B",
+                   help="judge only these disagreement figures (unknown names are refused)")
     a = p.parse_args(argv)
 
     if a.cmd == "forward":
@@ -244,7 +270,15 @@ def main(argv: list[str] | None = None) -> int:
         res["inputs"] = {"a": a.a, "b": a.b}
         _write(res, a.out)
         return 0
-    res = judge(json.loads(Path(a.repeat).read_text()), json.loads(Path(a.candidate).read_text()), a.multiple)
+    try:
+        if Path(a.repeat).resolve() == Path(a.candidate).resolve():
+            raise Refused("--repeat and --candidate are the same file")
+        figures = None if a.figures is None else [f.strip() for f in a.figures.split(",") if f.strip()]
+        res = judge(json.loads(Path(a.repeat).read_text()), json.loads(Path(a.candidate).read_text()), a.multiple,
+                    figures)
+    except Refused as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
+        return EXIT["REFUSED"]
     _write(res, None)
     return EXIT[res["verdict"]]
 

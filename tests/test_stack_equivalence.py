@@ -73,7 +73,7 @@ def test_forward_identical_inputs_agree_exactly_and_a_flip_is_counted_on_kept_ro
     assert kept["rows"] == 11
     assert kept["disagreement"]["argmax_disagreement"] == 0.0
     # Same rows file, another mask: a repeat read on all rows cannot judge a candidate read on fewer.
-    with pytest.raises(SystemExit, match="different row selections"):
+    with pytest.raises(se.Refused, match="different row selections"):
         se.judge(both, kept, 3.0)
 
 
@@ -132,13 +132,47 @@ def test_judge_scales_the_repeat_and_flags_an_unscalable_zero(tmp_path: Path) ->
     assert se.judge(zero, _pair("forward", argmax_disagreement=1e-4, wdl_max_abs=0.001), 3.0)["verdict"] \
         == "DEGENERATE_REPEAT"
     other = dict(rep, rows_sha256="q")
-    with pytest.raises(SystemExit, match="different rows"):
+    with pytest.raises(se.Refused, match="different rows"):
         se.judge(other, rep, 3.0)
-    with pytest.raises(SystemExit, match="different row selections"):
+    with pytest.raises(se.Refused, match="different row selections"):
         se.judge(dict(rep, selection_sha256="t"), rep, 3.0)
     for name, obj in (("r.json", rep), ("c.json", _pair("forward", argmax_disagreement=1.0, wdl_max_abs=0.0))):
         (tmp_path / name).write_text(json.dumps(obj))
     assert se.main(["judge", "--repeat", str(tmp_path / "r.json"), "--candidate", str(tmp_path / "c.json")]) == 1
+
+
+def test_judge_refuses_what_it_cannot_compare_and_a_failure_outranks_a_degenerate_zero(tmp_path: Path) -> None:
+    rep = dict(_pair("forward", argmax_disagreement=0.001, wdl_max_abs=0.0), inputs={"a": "old1", "b": "old2"})
+    cand = dict(_pair("forward", argmax_disagreement=0.01, wdl_max_abs=0.002), inputs={"a": "old1", "b": "new"})
+    # One figure fails (0.01 > 3 x 0.001) while another is degenerate (repeat 0): the verdict is FAIL.
+    assert se.judge(rep, cand, 3.0)["verdict"] == "FAIL"
+    with pytest.raises(se.Refused, match="same readout"):
+        se.judge(rep, dict(rep), 3.0)
+    with pytest.raises(se.Refused, match="no disagreement figures"):
+        se.judge(dict(rep, disagreement={}), dict(cand, disagreement={}), 3.0)
+    with pytest.raises(se.Refused, match="figure sets differ"):
+        se.judge(rep, dict(cand, disagreement={**cand["disagreement"], "extra": 9.0}), 3.0)
+    with pytest.raises(se.Refused, match="unknown or empty"):
+        se.judge(rep, cand, 3.0, ["argmax_disagreement", "nope"])
+    with pytest.raises(se.Refused, match="unknown or empty"):
+        se.judge(rep, cand, 3.0, [])
+    # --figures judges only the named subset: the degenerate wdl figure is left out, the argmax one fails.
+    only = se.judge(rep, cand, 3.0, ["wdl_max_abs"])
+    assert only["figures_judged"] == ["wdl_max_abs"]
+    assert only["verdict"] == "DEGENERATE_REPEAT"
+    passing = dict(cand, disagreement={"argmax_disagreement": 0.002, "wdl_max_abs": 0.002})
+    assert se.judge(rep, passing, 3.0, ["argmax_disagreement"])["verdict"] == "PASS"
+
+    r, c = tmp_path / "r.json", tmp_path / "c.json"
+    r.write_text(json.dumps(rep))
+    c.write_text(json.dumps(passing))
+    assert se.main(["judge", "--repeat", str(r), "--candidate", str(r)]) == 2  # the same file twice
+    bare = tmp_path / "bare.json"  # no recorded inputs: only the path check can see the slip
+    bare.write_text(json.dumps({k: v for k, v in rep.items() if k != "inputs"}))
+    assert se.main(["judge", "--repeat", str(bare), "--candidate", str(bare)]) == 2
+    assert se.main(["judge", "--repeat", str(r), "--candidate", str(c)]) == 3  # wdl: degenerate
+    assert se.main(["judge", "--repeat", str(r), "--candidate", str(c), "--figures", "argmax_disagreement"]) == 0
+    assert se.main(["judge", "--repeat", str(r), "--candidate", str(c), "--figures", "bogus"]) == 2
 
 
 def test_rl_audit_forward_batch_takes_effect_and_is_never_reused_across_sizes(

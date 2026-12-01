@@ -1330,10 +1330,13 @@ Run these steps on a free GPU, cheapest first, and stop at the first failure.
 **No tolerance is fixed in advance.** Each step's pass limit is derived in the same session from
 an old-vs-old repeat on the same inputs. `scripts/stack_equivalence.py judge --repeat
 <old-vs-old.json> --candidate <new-vs-old.json> --multiple 3` passes only when every
-disagreement figure is at most 3× the repeat's. A repeat figure of exactly 0 cannot be scaled:
-the judge returns `DEGENERATE_REPEAT` (exit 2). Deterministic kernels give this on a repeat run
-with identical shapes. When that happens, rerun the repeat with a kernel-shape perturbation (each
-step names it) and judge against that run.
+disagreement figure is at most 3× the repeat's. The 3× is a proposed default for the owner, not
+yet decided, like the cut-over rule below. A repeat figure of exactly 0 cannot be scaled: the
+judge returns `DEGENERATE_REPEAT` (exit 3). Deterministic kernels give this on a repeat run with
+identical shapes. When that happens, rerun the repeat with a kernel-shape perturbation (each step
+names it) and judge against that run. A figure that fails outranks a degenerate one (exit 1).
+The judge refuses (exit 2) inputs it cannot compare: the same readout passed as both files, no
+figures, unequal figure sets, different rows or row selections, or unknown `--figures` names.
 
 1. **Setup (CPU).**
    - Sync the candidate: `UV_PROJECT_ENVIRONMENT=<new venv> uv sync --locked --extra dev
@@ -1357,7 +1360,7 @@ step names it) and judge against that run.
      first fresh root of every game on `(opening_id, ply_index, x_hash)`. Then judge.
    - Perturbation if degenerate: repeat the old run with a different `--concurrency`. This changes
      the batch shapes, and may also change which game gets which noise. In that case judge only
-     the net-output figures (`log_prior_max_abs`, `wdl_max_abs`) against it.
+     the net-output figures against it: `judge ... --figures log_prior_max_abs,wdl_max_abs`.
 4. **Throughput, in old/new/new/old order.**
    - Collect games/h at the fast-volume B8 bench settings
      ([record](experiments/2026-11-29-rl-fast-volume-proof.md), Stage 0), changing only the
