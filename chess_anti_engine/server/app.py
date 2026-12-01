@@ -2771,12 +2771,18 @@ def _flush_buffered_upload_to_inbox(
 
 
 _UPLOAD_ROUTE_RE = re.compile(r"^/v1/(?:trials/[^/]+/)?upload_shard$")
+_ARENA_ROUTE_RE = re.compile(r"^/v1/(?:trials/[^/]+/)?upload_arena_result$")
 # Multipart framing around the shard: boundaries and part headers. Generous,
 # because a legitimate upload refused here is lost selfplay.
 _UPLOAD_MULTIPART_SLACK_BYTES = 1024 * 1024
-# The floor for every other POST body. The largest legitimate one is an arena
-# result, bounded separately by `arena_max_body_bytes` (1 MiB by default).
+# The floor for every other POST body (lease, bad-shard report, seed dole).
 _DEFAULT_POST_BODY_CAP_BYTES = 1024 * 1024
+# The arena route compares its OWN re-serialisation (`json.dumps(sort_keys=
+# True)`) against `arena_max_body_bytes`, which is the same length as what a
+# worker sends (`requests` json= uses the same separators) but can be shorter
+# for a client that pads with whitespace. Refusing at 2x the route cap leaves
+# that margin to the route, which answers anything in between itself.
+_ARENA_RAW_BODY_FACTOR = 2
 
 
 class _RequestBodyCap:
@@ -2793,10 +2799,20 @@ class _RequestBodyCap:
     its size. On a LAN that is a nuisance; on a port open to volunteers it is
     anonymous disk and memory exhaustion.
 
-    A declared `Content-Length` over the cap is answered 413 without reading a
-    byte. A body sent without one (chunked) is counted as it streams and cut
-    off at the cap. The caps are derived from the existing per-route limits, so
-    no request that the route itself would accept is refused here.
+    A declared `Content-Length` over the cap is answered without reading a
+    byte -- 413, except on a route whose protocol needs a different terminal
+    answer (`cap_for` returns it). A body sent without one (chunked) is counted
+    as it streams and cut off at the cap with 413. The caps are derived from
+    the existing per-route limits, so no request that the route itself would
+    accept is refused here.
+
+    ⚑ THE ARENA ROUTE ANSWERS AN OVERSIZED RESULT WITH 200 `terminal: true`,
+    NOT 413, and so must this. The worker drains arena results in timestamp
+    order and keeps (and `break`s on) anything not accepted; only `terminal`
+    moves a permanently refused file out of the queue. A 413 here would wedge
+    the head of that queue forever (Codex review of #1606). Workers send
+    arena results with a Content-Length, so the declared-length path is the
+    one that carries this answer.
     """
 
     def __init__(self, app: Any, *, cap_for: Any) -> None:
@@ -2804,8 +2820,8 @@ class _RequestBodyCap:
         self.cap_for = cap_for
 
     @staticmethod
-    async def _refuse(send: Any, status: int, detail: str) -> None:
-        body = json.dumps({"detail": detail}).encode("utf-8")
+    async def _answer(send: Any, status: int, content: dict[str, Any]) -> None:
+        body = json.dumps(content).encode("utf-8")
         await send({
             "type": "http.response.start",
             "status": status,
@@ -2821,20 +2837,26 @@ class _RequestBodyCap:
         if scope.get("type") != "http":
             await self.app(scope, receive, send)
             return
-        cap = self.cap_for(str(scope.get("method", "")), str(scope.get("path", "")))
-        if cap is None:
+        rule = self.cap_for(str(scope.get("method", "")), str(scope.get("path", "")))
+        if rule is None:
             await self.app(scope, receive, send)
             return
+        cap, terminal_body = rule
         declared: int | None = None
         for key, value in scope.get("headers") or ():
             if key.lower() == b"content-length":
                 try:
                     declared = int(value)
                 except ValueError:
-                    await self._refuse(send, 400, "invalid Content-Length")
+                    await self._answer(send, 400, {"detail": "invalid Content-Length"})
                     return
         if declared is not None and declared > cap:
-            await self._refuse(send, 413, f"request body too large: {declared} > {cap} bytes")
+            if terminal_body is not None:
+                await self._answer(send, 200, terminal_body(declared))
+            else:
+                await self._answer(
+                    send, 413, {"detail": f"request body too large: {declared} > {cap} bytes"},
+                )
             return
 
         # FastAPI's body reader re-raises an HTTPException raised from inside
@@ -3075,20 +3097,38 @@ def create_app(
 
     upload_body_cap = max(0, int(max_upload_mb)) * 1024 * 1024 + _UPLOAD_MULTIPART_SLACK_BYTES
     # A route cap <= 0 means "disabled" for the arena and seed-dole bounds, so
-    # the generic POST cap then steps aside rather than re-imposing one.
+    # the middleware then steps aside rather than re-imposing one.
     post_body_cap: int | None = (
-        None if int(arena_max_body_bytes) <= 0 or int(seed_dole_max_body_bytes) <= 0
-        else max(
-            _DEFAULT_POST_BODY_CAP_BYTES, int(arena_max_body_bytes), int(seed_dole_max_body_bytes),
-        )
+        None if int(seed_dole_max_body_bytes) <= 0
+        else max(_DEFAULT_POST_BODY_CAP_BYTES, int(seed_dole_max_body_bytes))
+    )
+    arena_body_cap: int | None = (
+        None if int(arena_max_body_bytes) <= 0
+        else _ARENA_RAW_BODY_FACTOR * int(arena_max_body_bytes)
     )
 
-    def _body_cap_for(method: str, path: str) -> int | None:
+    def _arena_terminal_body(declared: int) -> dict[str, Any]:
+        # Same shape as `_upload_arena_result_impl`'s own size refusal; the
+        # worker switches on `terminal`.
+        return {
+            "stored": False,
+            "rejected": True,
+            "terminal": True,
+            "reason_code": "arena_body_too_large",
+            "reason": (
+                f"arena result body is {declared} bytes, over the "
+                f"{int(arena_max_body_bytes)} byte limit"
+            ),
+        }
+
+    def _body_cap_for(method: str, path: str) -> tuple[int, Any] | None:
         if method != "POST":
             return None
         if _UPLOAD_ROUTE_RE.fullmatch(path):
-            return upload_body_cap
-        return post_body_cap
+            return upload_body_cap, None
+        if _ARENA_ROUTE_RE.fullmatch(path):
+            return None if arena_body_cap is None else (arena_body_cap, _arena_terminal_body)
+        return None if post_body_cap is None else (post_body_cap, None)
 
     app.add_middleware(_RequestBodyCap, cap_for=_body_cap_for)
 

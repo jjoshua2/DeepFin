@@ -122,8 +122,8 @@ def test_an_unauthenticated_oversized_json_post_is_refused(tmp_path: Path) -> No
 
 
 def test_a_disabled_route_cap_keeps_the_generic_cap_out_of_the_way(tmp_path: Path) -> None:
-    """`arena_max_body_bytes <= 0` already means "no arena body cap"."""
-    client = _client(tmp_path / "s", arena_max_body_bytes=0)
+    """`seed_dole_max_body_bytes <= 0` already means "no body cap" there."""
+    client = _client(tmp_path / "s", seed_dole_max_body_bytes=0)
     big = b'{"sha256": "' + b"0" * (2 * _MIB) + b'"}'
     r = client.post(
         "/v1/report_bad_shard", content=big,
@@ -143,3 +143,38 @@ def test_the_cap_admits_exactly_what_the_route_admits(tmp_path: Path) -> None:
     )
     assert r.status_code == 200, (r.status_code, r.text)
     assert r.json().get("rejected") is True  # not a tar: rejected BY THE ROUTE
+
+
+def test_an_oversized_arena_result_gets_the_terminal_answer_not_413(tmp_path: Path) -> None:
+    """The arena route's protocol: a permanently refused result is a 200 with
+    `terminal: true`, the ONLY answer that makes the worker move the file out
+    of its timestamp-ordered retry queue. A 413 would wedge the queue head
+    forever (Codex review of #1606)."""
+    import json
+
+    client = _client(tmp_path / "s", arena_max_body_bytes=1024)
+    big = json.dumps({"pad": "x" * 4096}).encode()
+    r = client.post(
+        "/v1/upload_arena_result", content=big,
+        headers={**_NO_AUTH, "Content-Type": "application/json"},
+    )
+    assert r.status_code == 200, (r.status_code, r.text)
+    body = r.json()
+    assert body["terminal"] is True
+    assert body["rejected"] is True
+    assert body["reason_code"] == "arena_body_too_large"
+
+
+def test_an_arena_result_between_the_route_cap_and_the_raw_cap_reaches_the_route(
+    tmp_path: Path,
+) -> None:
+    """Under 2x the route cap the route itself answers (here: auth first)."""
+    import json
+
+    client = _client(tmp_path / "s", arena_max_body_bytes=1024)
+    mid = json.dumps({"pad": "x" * 1500}).encode()
+    r = client.post(
+        "/v1/upload_arena_result", content=mid,
+        headers={**_NO_AUTH, "Content-Type": "application/json"},
+    )
+    assert r.status_code == 401, (r.status_code, r.text)
