@@ -241,11 +241,39 @@ under the venv's numpy 2.x.
 | Prior experiments and measurements | [Experiment navigation](experiments/README.md), [loop audit](rl_loop_audit.md) |
 
 Use checkpoint architecture metadata for comparisons and the resolved YAML for current
-values. For tablebases, inspect both `syzygy_path` and `stockfish_syzygy_path`: they can
-intentionally differ. Record each engine's actual paths and coverage; directory names
-alone do not prove which WDL/DTZ tables are installed.
+values; tablebase settings are covered [below](#tablebases).
 
 Overlay storage optimization and reuse boundaries are documented in [overlay qualification reuse](overlay_qualification_reuse.md).
+
+## Tablebases
+
+Every engine and label path that can probe Syzygy does so: our search and selfplay,
+Stockfish, lc0/Ceres/BT4 references, label generation, arenas and engine checks. A
+tablebase-off run (`--eval-no-syzygy`, an omitted `--syzygy`) is an explicitly
+authorized control, labelled as such and never a stand-in for the enabled reference.
+Unit tests may use the small `data/syzygy_3-4man` set.
+
+- **Production pair**:
+  `/home/josh/projects/chess/data/syzygy_3-4-5:/home/josh/projects/chess/data/syzygy_6`
+  (`SYZYGY_DIRS` and `default_syzygy_path()` in `chess_anti_engine/utils/syzygy.py`;
+  `$CAE_SYZYGY_PATH` overrides, and a worktree resolves to the main checkout's
+  `data/`). The names lie: `syzygy_3-4-5` holds 3–6-man WDL and 3–5-man DTZ,
+  `syzygy_6` holds only the 6-man DTZ, and `syzygy_3-4-5-6` is an alias of
+  `syzygy_3-4-5` with no 6-man DTZ. Count `.rtbw`/`.rtbz` files, not names.
+- **Two keys**: `syzygy_path` and `stockfish_syzygy_path` can intentionally differ. In
+  `configs/pbt2_small.yaml` on `main`, Stockfish's ordinary curriculum search uses
+  the first directory only and non-adjudicated play-through roots switch to the full
+  pair (`selfplay/stockfish_turn.py`); read the resolved YAML for what a run uses.
+- **A path is not evidence**: Stockfish accepts a directory with no tables and prints
+  only `Found 0 WDL and 0 DTZ`. Check with `require_tablebases()` or the engine's
+  loaded-table line and keep that line with the run settings. Zero hits in one
+  search does not show probing was off.
+- **Opt-in flags**: `scripts/arena_standard.py --syzygy` and
+  `scripts/simple_rl_loop.py --syzygy` default to none, so pass the pair. Strict
+  arena adjudication needs WDL and DTZ; see the [evaluation protocol](eval_protocol.md).
+- **Cursed wins**: training-label helpers count cursed wins and blessed losses as
+  decisive; in-search `SyzygyProbe` counts them as draws under the 50-move rule
+  (`chess_anti_engine/tablebase.py`).
 
 ## Grok wrapper artifact directories
 

@@ -1,8 +1,6 @@
 # Project guidance
 
 Shared guidance for every agent. `AGENTS.md` points here; keep one copy.
-Also follow the mandatory [tablebase requirement](AGENTS.md#required-tablebase-use)
-in AGENTS.md for every applicable workflow, including training, matches and experiments.
 This guide holds durable project constraints. Task-specific procedures live in
 Skills and the linked documentation. Explicit user direction sets the task scope;
 historical plans and experiment entries are evidence, not new assignments.
@@ -135,6 +133,11 @@ themselves establish playing strength.
 - `policy_sf` predicts the opponent's reply at P1 after the network's move. It is not
   a teacher distribution over the network's current moves.
 - MCTS uses the `wdl` value head; `sf_eval` and `categorical` are auxiliary.
+- Use the Syzygy tablebases wherever an engine or label can probe them, including
+  external reference engines (owner instruction). Tablebase-off is an explicitly
+  authorized, labelled control, never a default. The directory names misstate their
+  contents; the production pair and per-consumer semantics are in
+  [development](docs/development.md#tablebases).
 - Higher PID `wdl_regret` permits worse Stockfish moves and makes the opponent weaker.
   Best-move-based labels are distinct from the handicapped move actually played.
 - `wdl_regret` measures the agent (network plus search), not the network. The PID
