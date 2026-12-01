@@ -241,11 +241,46 @@ under the venv's numpy 2.x.
 | Prior experiments and measurements | [Experiment navigation](experiments/README.md), [loop audit](rl_loop_audit.md) |
 
 Use checkpoint architecture metadata for comparisons and the resolved YAML for current
-values. For tablebases, inspect both `syzygy_path` and `stockfish_syzygy_path`: they can
-intentionally differ. Record each engine's actual paths and coverage; directory names
-alone do not prove which WDL/DTZ tables are installed.
+values; tablebase settings are covered [below](#tablebases).
 
 Overlay storage optimization and reuse boundaries are documented in [overlay qualification reuse](overlay_qualification_reuse.md).
+
+## Tablebases
+
+Rule for anyone designing a new launch (owner instruction): give the tablebases to
+every engine and label path that can probe them — our search and selfplay,
+Stockfish, lc0/Ceres/BT4 references, label generation, arenas and engine checks. The
+code does not do this for you: several scripts default to no tablebases (below).
+
+- **Scope.** The rule applies when a launch is designed. A registered experiment,
+  and any chain compared against banked results, keeps the tablebase settings its
+  record states. Changing them within a chain is a data-affecting change: record it,
+  as a new arm or an amendment, never as a silent fix to a launch command.
+- **Off.** Otherwise run without tablebases (`--eval-no-syzygy`, an omitted
+  `--syzygy`) only as an explicitly authorized, labelled control, never by default
+  and never as a stand-in for the enabled reference. Unit and CPU smoke tests, which CI runs without the
+  tables, may use the small `data/syzygy_3-4man` set or none.
+- **Production pair**: `data/syzygy_3-4-5:data/syzygy_6` in the main checkout.
+  Pass it as absolute paths; `python3 -m chess_anti_engine.utils.syzygy` prints the
+  resolved pair from any worktree (`SYZYGY_DIRS` and `default_syzygy_path()` in
+  `chess_anti_engine/utils/syzygy.py`; `$CAE_SYZYGY_PATH` overrides). The names
+  lie: `syzygy_3-4-5` holds 3–6-man WDL and 3–5-man DTZ, `syzygy_6` holds only the
+  6-man DTZ, and `syzygy_3-4-5-6` is an alias of `syzygy_3-4-5` with no 6-man DTZ. Count `.rtbw`/`.rtbz` files, not names.
+- **Two keys**: `syzygy_path` and `stockfish_syzygy_path` can intentionally differ. In
+  `configs/pbt2_small.yaml` on `main`, Stockfish's ordinary curriculum search uses
+  the first directory only; non-adjudicated play-through roots with at most six
+  pieces and no castling rights switch to the full pair
+  (`selfplay/stockfish_turn.py`). Read the resolved YAML for what a run uses.
+- **A path is not evidence**: Stockfish accepts a directory with no tables and prints
+  only `Found 0 WDL and 0 DTZ`. Check with `require_tablebases()` or the engine's
+  loaded-table line and keep that line with the run settings. Zero hits in one
+  search does not show probing was off.
+- **Opt-in flags**: `scripts/arena_standard.py --syzygy` and
+  `scripts/simple_rl_loop.py --syzygy` default to none, so pass the pair. Strict
+  arena adjudication needs WDL and DTZ; see the [evaluation protocol](eval_protocol.md).
+- **Cursed wins**: training-label helpers count cursed wins and blessed losses as
+  decisive; in-search `SyzygyProbe` counts them as draws under the 50-move rule
+  (`chess_anti_engine/tablebase.py`).
 
 ## Grok wrapper artifact directories
 

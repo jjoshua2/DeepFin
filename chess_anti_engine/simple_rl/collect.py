@@ -917,12 +917,30 @@ def _uci_moves(start_fen: str, actions: Any, final_fen: str) -> list[str]:
     """A game's played moves as UCI, replayed from its start position (the
     write-only move-list record: games.jsonl keeps both this and the action ids).
     Refuses a list that does not reach the game's final position."""
-    from chess_anti_engine.moves.encode import index_to_move
+    from chess_anti_engine.moves.encode import (
+        ActionDecodeError,
+        checked_action_id,
+        index_to_move_strict,
+        move_to_index,
+    )
 
     board = chess.Board(start_fen)
     out = []
-    for a in actions:
-        move = index_to_move(int(a), board)
+    for k, a in enumerate(actions):
+        where = f"move {k} (ply {board.ply()})"
+        try:
+            index = checked_action_id(a)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"played action {a!r} at {where}: {exc}") from exc
+        try:
+            move = index_to_move_strict(index, board)
+        except ActionDecodeError as exc:
+            raise ValueError(f"played action id {index} at {where} does not decode: {exc}") from exc
+        # python-chess also accepts king-to-rook castling aliases (e1h1 for
+        # e1g1); those decode and re-encode to themselves, so only comparing
+        # against the board's canonical UCI catches them.
+        if board.uci(move) != move.uci() or move_to_index(move, board) != index:
+            raise ValueError(f"played action id {index} at {where} is noncanonical for {move.uci()}")
         out.append(move.uci())
         board.push(move)
     # Compare python-chess's normal form on both sides: the C board writes an en
@@ -1170,7 +1188,11 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
                              f"not its doled opening #{dole_index} ({row['line']!r})")
         tb_plies = {int(p) for p in audit.tablebase_policy_applied_plies}
         final = chess.Board(audit.final_fen)
-        uci = _uci_moves(audit.start.start_fen, audit.played_move_indices, audit.final_fen)
+        try:
+            uci = _uci_moves(audit.start.start_fen, audit.played_move_indices, audit.final_fen)
+        except ValueError as exc:  # name the game: a long collect must be diagnosable from this line
+            raise ValueError(f"collect process {spec.proc}: game {int(audit.game_id)} (dole index {dole_index}, "
+                             f"opening {row['id']}) refused: {exc}") from exc
         for s in samples:
             buffered.append(s)
             buffered_meta.append((int(audit.game_id), int(s.ply_index), row["id"],

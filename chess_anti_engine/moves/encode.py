@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import operator
 import sys
 import threading
 from typing import TYPE_CHECKING
@@ -493,9 +494,10 @@ _INDEX_TO_MOVE_LUT = _build_index_to_move_lut()
 class ActionDecodeError(ValueError):
     """An action id did not name a legal move on this board.
 
-    Raised only by :func:`index_to_move_strict`. The resilient decoders
-    substitute the first legal move instead and count the event — see
-    :func:`decode_fallback_count`.
+    Raised by :func:`index_to_move_strict`, and by every decoder for an id at
+    or above ``POLICY_SIZE`` (which used to raise ``IndexError`` from the LUT).
+    Otherwise the resilient decoders substitute the first legal move instead
+    and count the event — see :func:`decode_fallback_count`.
     """
 
     # ⚑ ValueError base, so a play loop wrapped in `except ValueError` swallows
@@ -535,8 +537,19 @@ def _decode_action(index: int, board: chess.Board) -> chess.Move | None:
     legal move encoding back to this id. Handing those back as ``None`` rather
     than substituting here is what lets the caller choose between resilience and
     a raise without either one re-deriving the decode rule.
+
+    Range first, before the LUT: NumPy wraps a negative index, so ``id - 4672``
+    used to decode as the move ``id`` names, in every decoder. A negative id is
+    now a decode miss, exactly what ``-1`` always was (``LUT[:, 4671]`` is
+    empty), so a ``-1`` "no move" sentinel keeps its old behaviour. An id at or
+    above ``POLICY_SIZE`` raises, as its ``IndexError`` did before.
     """
-    entry = _INDEX_TO_MOVE_LUT[int(board.turn), int(index)]
+    i = int(index)
+    if i >= POLICY_SIZE:
+        raise ActionDecodeError(i, board, f"outside [0, {POLICY_SIZE})")
+    if i < 0:
+        return None
+    entry = _INDEX_TO_MOVE_LUT[int(board.turn), i]
     f, t, promo = int(entry[0]), int(entry[1]), int(entry[2])
     if f < 0:
         return None
@@ -560,6 +573,8 @@ def _decode_action(index: int, board: chess.Board) -> chess.Move | None:
 
 def _decode_failure_detail(index: int, board: chess.Board) -> str:
     """Why :func:`_decode_action` returned ``None``. Error/warning paths only."""
+    if not 0 <= int(index) < POLICY_SIZE:
+        return f"outside [0, {POLICY_SIZE})"
     entry = _INDEX_TO_MOVE_LUT[int(board.turn), int(index)]
     f, t, promo = int(entry[0]), int(entry[1]), int(entry[2])
     if f < 0:
@@ -622,6 +637,24 @@ def drain_decode_fallback_count() -> int:
         delta = total - _DECODE_FALLBACKS_PUBLISHED
         _DECODE_FALLBACKS_PUBLISHED = total
     return delta
+
+
+def checked_action_id(value: object) -> int:
+    """A recorded played action id as an ``int`` in ``[0, POLICY_SIZE)``, or raise.
+
+    For ids read back from records (game ledgers, journals, resume files), where
+    a malformed value must stop the reader rather than decode as some move.
+    ``operator.index`` lets NumPy integer scalars through and refuses
+    ``877.7`` and ``'877'`` (``TypeError``) where ``int()`` would truncate or
+    parse; ``bool`` and ``np.bool_`` are refused explicitly because
+    ``operator.index(True)`` is ``1``. Out of range raises ``ValueError``.
+    """
+    if isinstance(value, (bool, np.bool_)):
+        raise TypeError(f"action id {value!r} is a bool, not an integer")
+    index = operator.index(value)  # pyright: ignore[reportArgumentType]
+    if not 0 <= index < POLICY_SIZE:
+        raise ValueError(f"action id {index} is outside [0, {POLICY_SIZE})")
+    return index
 
 
 def index_to_move_fast(index: int, board: chess.Board) -> chess.Move:

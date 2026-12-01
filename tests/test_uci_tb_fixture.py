@@ -224,3 +224,79 @@ def test_engine_subprocess_on_the_fixture(tmp_path: Path) -> None:
     want = tbmod.try_tb_root_move(chess.Board("8/8/8/4k3/8/8/8/KR6 w - - 0 1"), str(FIXTURE))
     assert want is not None
     assert best[1] == want[0].uci(), best
+
+
+# -- the halfmove clock: decisive leaf answers need a reset clock --------------
+
+_KRK_D23 = "8/8/8/4k3/8/8/3K4/3R4 {stm} - - {clock} 100"  # KRvK, White wins in DTZ 23
+
+
+def _leaf_status(probe: CLeafProbe, fen: str, *, with_indices: bool) -> int:
+    net = np.full((1, 3), 0.25, dtype=np.float32)
+    solved = np.zeros(1, dtype=np.int8)
+    idx = np.zeros(1, dtype=np.int32) if with_indices else None
+    probe.apply([CBoard.from_board(chess.Board(fen))], net, indices=idx, solved_out=solved)
+    if solved[0] == 0:
+        assert np.array_equal(net, np.full((1, 3), 0.25, dtype=np.float32))  # net's WDL kept
+    return int(solved[0])
+
+
+@pytest.mark.parametrize("with_indices", [False, True])
+def test_a_decisive_leaf_answer_needs_a_reset_clock_under_the_50_move_rule(
+    with_indices: bool,
+) -> None:
+    """KRvK with DTZ 23 at clock 80 is a 50-move draw with best defence, yet the
+    leaf probe marked it SOLVED_WIN (the clock-aware root shortcut said 0)."""
+    tables = tb_root.load(str(FIXTURE))
+    rule50 = CLeafProbe(tables, cursed_as_draw=True)
+    assert _leaf_status(rule50, _KRK_D23.format(stm="w", clock=0), with_indices=with_indices) == 1
+    assert _leaf_status(rule50, _KRK_D23.format(stm="w", clock=80), with_indices=with_indices) == 0
+    assert _leaf_status(rule50, _KRK_D23.format(stm="w", clock=1), with_indices=with_indices) == 0
+    # The losing side's LOSS needs the reset clock too (it may be blessed by the clock).
+    lost = "8/8/8/4k3/8/8/3K4/3R4 b - - {clock} 100"
+    assert _leaf_status(rule50, lost.format(clock=0), with_indices=with_indices) == -1
+    assert _leaf_status(rule50, lost.format(clock=80), with_indices=with_indices) == 0
+    # A draw is a draw at any clock.
+    drawn = "8/8/8/8/4k3/8/4P3/4K3 w - - 60 1"
+    assert _leaf_status(rule50, drawn, with_indices=with_indices) == 2
+    assert (rule50.hits, rule50.probes) == (3, 6)
+    # Without the 50-move rule the clock decides nothing.
+    no_rule = CLeafProbe(tables, cursed_as_draw=False)
+    assert _leaf_status(no_rule, _KRK_D23.format(stm="w", clock=80), with_indices=with_indices) == 1
+
+
+def test_a_searched_tb_root_at_a_high_clock_is_not_a_proven_win(tmp_path: Path) -> None:
+    """Production path: `searchmoves` bypasses the root shortcut, so the
+    classic Gumbel search's leaf probe decides the score. At clock 80 the
+    DTZ-23 win is a 50-move draw: no TB-proven win score (it was cp 41890).
+    (Every child of this root has a positive clock, so at clock 0 the search
+    gets no decisive leaf answer either; a TB root is the shortcut's to answer.)"""
+    from chess_anti_engine.uci.subprocess_client import LineReader
+    from chess_anti_engine.uci.subprocess_client import send_line as send
+    from tests.test_uci_smoke import _make_tiny_checkpoint, _spawn_engine
+
+    proc = _spawn_engine(_make_tiny_checkpoint(tmp_path))
+    reader = LineReader(proc)
+    try:
+        send(proc, "uci")
+        reader.read_until("uciok")
+        send(proc, f"setoption name SyzygyPath value {FIXTURE}")
+        send(proc, "isready")
+        reader.read_until("readyok", timeout_s=120.0)
+        scores = {}
+        for clock in (80,):
+            fen = _KRK_D23.format(stm="w", clock=clock)
+            moves = " ".join(m.uci() for m in chess.Board(fen).legal_moves)
+            send(proc, "ucinewgame")
+            send(proc, f"position fen {fen}")
+            send(proc, f"go searchmoves {moves} nodes 2000")
+            lines = reader.read_until("bestmove", timeout_s=120.0)
+            last = [line for line in lines if " score cp " in line][-1]
+            scores[clock] = int(last.split(" score cp ")[1].split()[0])
+        assert scores[80] < 10_000, scores
+        send(proc, "quit")
+        proc.wait(timeout=10)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=5)

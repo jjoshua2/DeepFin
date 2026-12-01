@@ -209,7 +209,31 @@ def _apply_both(
         else:
             hits = probe.apply(leaves, wdl, solved_out=solved)
         results.append((wdl, solved, hits))
-    return results[0], results[1]
+    return _with_clock_rule(results[0], py, leaves, net, with_indices=with_indices,
+                            cursed_as_draw=c.cursed_as_draw), results[1]
+
+
+def _with_clock_rule(
+    reference: tuple[np.ndarray, np.ndarray, int], py: tbmod.SyzygyProbe,
+    leaves: list[CBoard], net: np.ndarray, *, with_indices: bool, cursed_as_draw: bool,
+) -> tuple[np.ndarray, np.ndarray, int]:
+    """``SyzygyProbe``'s answers with ``CLeafProbe``'s one deliberate
+    difference applied: under ``Syzygy50MoveRule`` a decisive answer at a
+    positive halfmove clock is no TB answer (the net's row stays, a probe but
+    not a hit). The reference probe's ``hits`` counter is corrected too."""
+    wdl, solved, hits = reference
+    if not cursed_as_draw:
+        return reference
+    wdl, solved = wdl.copy(), solved.copy()
+    rows = (np.arange(len(leaves), dtype=np.int32) + 3)[::-1] if with_indices else None
+    for j, cb in enumerate(leaves):
+        if solved[j] in (1, -1) and int(cb.halfmove_clock) != 0:
+            row = j if rows is None else int(rows[j])
+            wdl[row] = net[row]
+            solved[j] = 0
+            hits -= 1
+            py.hits -= 1
+    return wdl, solved, hits
 
 
 @pytest.mark.parametrize("cursed_as_draw", [True, False])
@@ -379,7 +403,9 @@ def test_engine_installs_the_c_leaf_probe_and_never_opens_python_chess(
     ``searchmoves`` search (no root shortcut) probes the root eval and leaves
     through it, and the GUI's ``tbhits`` counts its hits."""
     calls = _no_python_chess_tablebase(monkeypatch)
-    fake_c.leaf_code = lambda fen: 4 if chess.Board(fen).turn == chess.WHITE else 0
+    # The root (White, clock 0) is a win; every child (Black, clock 1) a draw:
+    # a decisive answer needs a reset clock under the 50-move rule, a draw not.
+    fake_c.leaf_code = lambda fen: 4 if chess.Board(fen).turn == chess.WHITE else 2
     engine, worker = _engine()
     try:
         engine.dispatch(CmdSetOption(name="SyzygyPath", value="stub-tables"))
@@ -716,6 +742,11 @@ def test_leaf_probes_under_concurrent_reinit_never_answer_from_another_set(
     want = np.zeros((len(leaves), 3), dtype=np.float32)
     want_solved = np.zeros(len(leaves), dtype=np.int8)
     py.apply(leaves, want, solved_out=want_solved)
+    # CLeafProbe's clock rule (`_with_clock_rule`): decisive needs clock 0.
+    want, want_solved, _ = _with_clock_rule(
+        (want, want_solved, 0), py, leaves, np.zeros_like(want),
+        with_indices=False, cursed_as_draw=True,
+    )
     stop = threading.Event()
     reinit_done = threading.Event()
     errors: list[str] = []
@@ -802,7 +833,8 @@ from chess_anti_engine.inference import DirectGPUEvaluator
 from chess_anti_engine.inference_dispatcher import ThreadSafeGPUDispatcher
 from chess_anti_engine.mcts.gumbel import GumbelConfig
 from chess_anti_engine.model import ModelConfig, build_model
-from chess_anti_engine.tablebase import SyzygyProbe
+import numpy as np
+from chess_anti_engine.tablebase import _LOSS_LOGITS, _WIN_LOGITS, SyzygyProbe
 from chess_anti_engine.uci import tb_root
 from chess_anti_engine.uci.search import SearchWorker
 from chess_anti_engine.uci.tb_leaf import CLeafProbe
@@ -825,7 +857,28 @@ w = SearchWorker(ev(), device="cpu",
                  chunk_sims=128, n_walkers=1)
 if mode == "pool1":
     w.install_multi_gpu_pucv([ev()], gather=24, as_factories=False)
-probe = (SyzygyProbe(path, cursed_as_draw=rule50) if probe_kind == "py"
+class ClockRuleSyzygyProbe(SyzygyProbe):
+    """python-chess's leaf probe with CLeafProbe's one deliberate difference:
+    under the 50-move rule a decisive answer at a positive halfmove clock is no
+    TB answer (the row the search wrote stays, a probe but not a hit)."""
+
+    def apply(self, leaf_cboards, wdl, indices=None, solved_out=None):
+        before = wdl.copy()
+        hits = super().apply(leaf_cboards, wdl, indices=indices, solved_out=solved_out)
+        if not self.cursed_as_draw:
+            return hits
+        for j, cb in enumerate(leaf_cboards):
+            i = j if indices is None else int(indices[j])
+            decisive = any(np.array_equal(wdl[i], v) for v in (_WIN_LOGITS, _LOSS_LOGITS))
+            if int(cb.halfmove_clock) != 0 and decisive and not np.array_equal(wdl[i], before[i]):
+                wdl[i] = before[i]
+                if solved_out is not None:
+                    solved_out[j] = 0
+                hits -= 1
+                self.hits -= 1
+        return hits
+
+probe = (ClockRuleSyzygyProbe(path, cursed_as_draw=rule50) if probe_kind == "py"
          else CLeafProbe(tables, cursed_as_draw=rule50))
 w.set_tb_probe(probe)
 w.set_tb_root(tb_root.RootTablebase(tables, rule50=rule50))
@@ -856,7 +909,8 @@ def test_search_identity_python_chess_leaf_vs_c_leaf(tables: str, tmp_path: Path
                                                      rule50: bool) -> None:
     """Fixed-seed CPU search from TB-rich roots: bestmove, score, PV, nodes,
     tbhits and the root visit vector are identical with the python-chess leaf
-    probe (main) and the C leaf probe (this PR)."""
+    probe and the C leaf probe (the python one given CLeafProbe's clock rule,
+    `ClockRuleSyzygyProbe`)."""
     script = tmp_path / "identity.py"
     script.write_text(_IDENTITY)
     env = dict(os.environ, CUDA_VISIBLE_DEVICES="", OMP_NUM_THREADS="1", MKL_NUM_THREADS="1")
