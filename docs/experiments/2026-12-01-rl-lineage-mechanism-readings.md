@@ -1,7 +1,7 @@
 # 2026-12-01: RL lineage mechanism readings (diagnostic, no rule)
 
 **Status: diagnostic.** These are report-only CPU readings. No rule was pre-committed and nothing is decided by them.
-Bank: `~/chess-artifacts/operations/rl-lineage-mechanism-20261201/` (`SHA256SUMS` [`ab1d1d6a`] covers `nets.tsv`, `scripts/`, `out/`).
+Bank: `~/chess-artifacts/operations/rl-lineage-mechanism-20261201/` (`SHA256SUMS` [`3b8aff76`] covers `nets.tsv`, `scripts/`, `out/`).
 
 ## Question
 
@@ -12,6 +12,14 @@ The lineage plateaus at about +8 Elo over the SL base at 64 sims. The working hy
 These readings ask:
 - Where does each generation move? Each lineage net is compared with the SL base and with its parent.
 - How much of the 64-sim target is learnable at all?
+
+Three candidate explanations for the plateau were on the table. Each reading below is held against them:
+- **H1, "the learner absorbs only scale":** training changes only the value head's overall temperature and draw bias,
+  which a global (T, b) recalibration would undo.
+- **H2, "the policy absorbs in generation 1 only":** the policy moves toward the search target in a first generation
+  and not after.
+- **H3, "the value ranking never moves":** no generation changes how the value head orders positions, either sibling
+  moves against deep SF or positions against their outcome.
 
 ## Nets
 
@@ -62,6 +70,9 @@ All runs are CPU fp32 with `CUDA_VISIBLE_DEVICES=` empty, at most 4 threads, nic
   difference by construction.
 - Intervals: game bootstrap with the fold fits held fixed, which makes the intervals somewhat narrow.
 - Scripts: `scripts/reading4_rows.py`, `scripts/reading4_analyze.py`; output `out/reading4.json`.
+
+**Reading 4b: outcome concordance (Harrell's C) of the predicted expected score.** It is invariant to any monotone
+recalibration, so it separates an ordering change from calibration. It runs on reading 4's banked forwards.
 
 **Reading 5: how much of the 64-sim policy target is learnable.**
 - Inputs: the banked search targets on the same 2,433 rows (`rl-audit/search_bank.npz`), all from the SL base's own
@@ -154,13 +165,49 @@ including the baked duplicates and the absolute values per net, are in `out/read
 **Control against the code reviewer.**
 - Refit difference: G3raw − RO is −0.0014 [−0.0064, +0.0035] against the reviewer's +0.0001 [−0.0048, +0.0052].
   The intervals overlap almost entirely.
-- Absolute level: my refit sits about 0.02 lower (RO 0.7030 against 0.7235). The cause is sampling. Both draws use the
-  same hold-out rule and differ only in stride (a global stride of 55 here, a per-shard `[::56]` there). The game-level
-  standard error of an absolute NLL is about 0.02: my RO raw NLL is 0.7447 [0.7052, 0.7837], and the reviewer's 0.7637
-  lies inside it. Paired differences are unaffected.
+- Absolute level: my refit sits about 0.02 lower (RO 0.7030 against 0.7235). Both draws use the same hold-out rule and
+  differ only in stride: a global stride of 55 here, a per-shard `[::56]` there. **Same rows, same level:** rebuilding the reviewer's exact rows (2,567 rows / 1,353 games) and forwarding RO_baked on
+  CPU gives raw NLL 0.76373, the reviewer's figure to five digits, against 0.7447 on reading 4's rows (game bootstrap
+  [0.7052, 0.7837]). So the gap is the row draw. The two draws share 1,343 games but take different rows within them;
+  which rows drive the 0.019 is not resolved (`scripts/gap_check.py`, `out/gap_check.json`). Paired differences are
+  unaffected.
 - Policy CE: the reviewer's 0.8366 → 0.8371 is the training manifests' figure, scored against the no-rescale target
   RO and G3 trained on. This reading scores against the stored target, so the levels differ (0.8471 → 0.8504). Neither
   shows an improvement.
+
+### Reading 4b: does the refit gain change ordering or only calibration?
+
+**Method.** This uses reading 4's banked forwards on the same rows; no new forwards.
+- Each net's predicted expected score is s = P(W) + ½ P(D).
+- **Concordance** (Harrell's C) of s against the outcome is computed over every row pair with different outcomes, with
+  W > D > L, and ties in s count ½.
+- C is unchanged by any strictly monotone recalibration of s, so a child − parent change in C is a change in how
+  positions are ordered, not in calibration.
+- The per-class AUCs are also reported: W against the rest, and L against the rest.
+- Intervals: paired game bootstrap, 2,000 draws.
+- Files: `scripts/reading4b.py`, `out/reading4b.json`. C was checked against a brute-force pair count on one net
+  (identical).
+
+| Pair @ pool | Concordance | AUC (win) | AUC (loss) |
+|---|---|---|---|
+| kCraw − SL @kC | +.0014 [−.0013, +.0039] | +.0011 [−.0020, +.0041] | +.0024 [−.0011, +.0057] |
+| W − SL @G3 | +.0019 [−.0013, +.0051] | +.0056 [+.0017, +.0095] | −.0018 [−.0060, +.0023] |
+| L3 − SL @G3 | +.0013 [−.0020, +.0046] | +.0054 [+.0012, +.0096] | −.0026 [−.0069, +.0015] |
+| L10 − SL @G3 | −.0002 [−.0042, +.0039] | +.0048 [−.0005, +.0099] | −.0044 [−.0099, +.0010] |
+| C1 − M @C | +.0011 [−.0014, +.0038] | +.0024 [−.0010, +.0061] | −.0004 [−.0034, +.0026] |
+| D1 − M @C | −.0001 [−.0025, +.0023] | +.0002 [−.0030, +.0035] | −.0003 [−.0030, +.0024] |
+| Oraw − kC @C | +.0013 [−.0015, +.0040] | +.0050 [+.0015, +.0085] | −.0013 [−.0050, +.0025] |
+| RO − kC @C | +.0004 [−.0020, +.0029] | +.0023 [−.0006, +.0053] | −.0014 [−.0045, +.0018] |
+| Sraw − kC @C | −.0004 [−.0022, +.0012] | +.0019 [−.0004, +.0043] | −.0031 [−.0051, −.0013] |
+| G3raw − RO @G3 | +.0009 [−.0021, +.0042] | +.0029 [−.0011, +.0068] | +.0004 [−.0034, +.0043] |
+| C2 − C1 @G2C | +.0006 [−.0017, +.0028] | −.0021 [−.0050, +.0006] | +.0031 [+.0004, +.0060] |
+| D2 − D1 @G2D | +.0006 [−.0010, +.0023] | +.0032 [+.0012, +.0055] | −.0023 [−.0043, −.0005] |
+
+Absolute concordance is 0.79–0.81 for every net.
+
+**Result.** Concordance moves in no pair; every interval contains 0. Where a per-class AUC moves, the win and loss AUCs
+mostly move in opposite directions (W, L3, O, D2). That pattern is a shift in how scores sit around draws, not a better
+overall ordering.
 
 ### Reading 5
 
@@ -242,21 +289,34 @@ This section stays within the intervals; it is diagnostic, with no rule.
 **What the instruments can see.** Reading 3 (−0.0077 against kC) and reading 4's refit NLL (+0.0142) both see S's
 known search-value damage. Reading 1 does not.
 
-**First generations absorb both policy and value.** Every first generation (SL→kC, SL→W, L3 and L10, M→C1 and D1):
-- lowers policy KL against the stored target by 0.08–0.16;
-- lowers refit value NLL by 0.008–0.016;
-- has intervals excluding 0 on both.
+**What each reading shows.**
+- **Policy.** Every first generation (SL→kC, SL→W, L3 and L10, M→C1 and D1) lowers policy KL against the stored
+  target by 0.08–0.16, with intervals excluding 0. Later generations move it by at most 0.005: O, RO and C1→C2 include
+  0; G3 is +0.003, worse; D1→D2 and S are −0.003 to −0.005.
+- **Value, refit NLL (reading 4).** Every first generation lowers the outcome NLL left after a global (T, b) refit by
+  0.008–0.016, with intervals excluding 0. It still improves one generation later (kC→O −0.008, kC→RO −0.009) and is
+  null by generation 3 (RO→G3, C1→C2, D1→D2).
+- **Value, ordering against deep SF (reading 3).** Sibling ordering does not move in any first generation measured
+  (kC −0.0009 [−0.0037, +0.0020] and L3 +0.0021 [−0.0008, +0.0053] against SL). C1 and C2 lose a little
+  (−0.004 against SL).
+- **Value, ordering against the outcome (reading 4b).** Outcome concordance does not move in any pair; every interval
+  contains 0 and lies within ±0.005.
 
-**Later generations absorb almost nothing in policy.**
-- Policy KL moves by at most 0.005: O, RO and C1→C2 include 0; G3 is +0.003, worse; D1→D2 and S are −0.003 to −0.005.
-- The value refit still improves one generation later (kC→O −0.008, kC→RO −0.009), then is null by generation 3
-  (RO→G3, C1→C2, D1→D2).
-
-**Against the three hypotheses.**
-- "The value ranking never moves" is not supported on reading 4.
-- "The learner absorbs only scale" is not supported: the refit removes scale and bias, and the remaining gain still
-  excludes 0.
-- "The policy absorbs in generation 1 only" is supported.
+**Against the three explanations.**
+- The refit removes only a global temperature and draw bias. A lower refit NLL is therefore consistent with a better
+  ranking, and equally with calibration that is not global, such as a phase- or material-dependent miscalibration being
+  corrected with no change in ordering.
+- Both ordering measures stay flat: sibling ordering against deep SF (reading 3) and outcome concordance, which no
+  monotone recalibration can change (reading 4b). Together with the refit gain, this is **consistent with calibration
+  that is not global**. It **does not establish a ranking gain** in any generation.
+- **H1** ("absorbs only scale", meaning a global scale) is therefore not the whole story: something beyond a global
+  (T, b) changes in first generations. But nothing shows that the extra change is ordering rather than non-global
+  calibration.
+- **H3** ("the value ranking never moves") is not contradicted by any reading here. Readings 3 and 4b see no ordering
+  change.
+- **H2** ("the policy absorbs in generation 1 only") is supported by the policy KL.
+- S's damage is visible on sibling ordering and refit NLL but not on outcome concordance (−0.0004 [−0.0022, +0.0012]).
+  Outcome concordance is a coarse ordering measure on about 2,500 rows.
 
 **Reading 5.**
 - A trained net's residual KL to the SL base's 64-sim target (0.28–0.32) is not mostly search-seed noise: g is 0.040,
@@ -267,8 +327,9 @@ known search-value damage. Reading 1 does not.
 - Trained nets did not move toward the 800-sim target more than toward the 64-sim one.
 
 **What these readings cannot distinguish.**
-- Whether the refit gains are value ranking that matters at 64 sims. RO's −0.009 coexists with a +5.5 Elo nomination
-  and S's damage with −15.8 Elo; the instrument is not calibrated to Elo.
+- Whether the refit gains are ranking or non-global calibration. Readings 3 and 4b see no ordering change, and an
+  isotonic per-net recalibration was not run. Separately, the instrument is not calibrated to Elo: RO's −0.009
+  coexists with a +5.5 Elo nomination and S's damage with −15.8 Elo.
 - Whether the first-generation drop is learning or adaptation of an SL-trained net to RL-pool positions. Every
   hold-out is the child's own training distribution, generated by its parent or a stronger net.
 - Whether the policy null in later generations is real, or an artefact of scoring against the stored rather than the
