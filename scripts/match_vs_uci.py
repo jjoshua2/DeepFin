@@ -494,11 +494,14 @@ def _tb_adjudicate_result(
     *,
     max_pieces: int,
 ) -> str | None:
-    """Return a WDL tablebase result for covered positions.
+    """Tablebase result for a covered position under the 50-move rule, or None.
 
-    This is theoretical WDL only. The caller checks normal claimable game rules
-    before probing, but WDL does not account for DTZ-vs-halfmove-clock nuance in
-    theoretically won positions close to the fifty-move counter.
+    The caller checks normal claimable game rules before probing. A cursed win
+    or blessed loss (WDL +-1) is a 50-move draw and is adjudicated as one. A
+    win or loss (WDL +-2) is certain at a reset halfmove clock; at a positive
+    clock only when the DTZ fits the remaining moves (``|dtz| + clock <= 99``:
+    Syzygy DTZ may be one ply short, so ``== 100`` is not proof), otherwise the
+    game plays on (None), as it does when the DTZ table is missing.
     """
     if tablebase is None:
         return None
@@ -510,11 +513,18 @@ def _tb_adjudicate_result(
         wdl = int(tablebase.probe_wdl(board))
     except (KeyError, IndexError, chess.syzygy.MissingTableError):
         return None
+    if wdl in (-1, 0, 1):
+        return "1/2-1/2"
+    if board.halfmove_clock > 0:
+        try:
+            dtz = int(tablebase.probe_dtz(board))
+        except (KeyError, IndexError, chess.syzygy.MissingTableError):
+            return None
+        if (dtz > 0) != (wdl > 0) or abs(dtz) + board.halfmove_clock > 99:
+            return None
     if wdl > 0:
         return "1-0" if board.turn == chess.WHITE else "0-1"
-    if wdl < 0:
-        return "0-1" if board.turn == chess.WHITE else "1-0"
-    return "1/2-1/2"
+    return "0-1" if board.turn == chess.WHITE else "1-0"
 
 
 def _warmup_engine(
@@ -1144,7 +1154,8 @@ def main() -> None:
     p.add_argument(
         "--syzygy-adjudicate-path",
         default="",
-        help="adjudicate covered tablebase positions using theoretical WDL",
+        help="adjudicate covered tablebase positions under the 50-move rule "
+             "(cursed wins / blessed losses are draws; a positive-clock win needs DTZ)",
     )
     p.add_argument(
         "--syzygy-adjudicate-max-pieces",

@@ -6,6 +6,7 @@ from typing import Any, ClassVar
 
 import chess
 import chess.engine
+import chess.syzygy
 import pytest
 
 from tests.script_loading import load_script_module
@@ -171,6 +172,41 @@ def test_tb_adjudicate_result_maps_wdl_from_side_to_move() -> None:
 
     assert module._tb_adjudicate_result(white_to_move, FakeTablebase(), max_pieces=4) == "1-0"
     assert module._tb_adjudicate_result(black_to_move, FakeTablebase(), max_pieces=4) == "0-1"
+
+
+class _FixedTablebase:
+    def __init__(self, wdl: int, dtz: int | None = None) -> None:
+        self.wdl, self.dtz = wdl, dtz
+
+    def probe_wdl(self, board: chess.Board) -> int:
+        del board
+        return self.wdl
+
+    def probe_dtz(self, board: chess.Board) -> int:
+        del board
+        if self.dtz is None:
+            raise chess.syzygy.MissingTableError("no dtz")
+        return self.dtz
+
+
+@pytest.mark.parametrize(("wdl", "dtz", "clock", "want"), [
+    (1, 105, 0, "1/2-1/2"),     # cursed win: a 50-move draw, never "1-0"
+    (-1, -105, 0, "1/2-1/2"),   # blessed loss
+    (2, 9, 0, "1-0"),           # reset clock: WDL alone is proof
+    (-2, -9, 0, "0-1"),
+    (2, 40, 59, "1-0"),         # 40 + 59 <= 99: wins in time
+    (2, 40, 60, None),          # == 100: DTZ may be one short, play on
+    (2, 40, 80, None),          # the clock runs out first
+    (-2, -30, 69, "0-1"),
+    (-2, -30, 71, None),
+    (2, None, 10, None),        # positive clock, no DTZ table: play on
+])
+def test_tb_adjudicate_result_follows_the_fifty_move_rule(
+    wdl: int, dtz: int | None, clock: int, want: str | None,
+) -> None:
+    module = _load_match_vs_uci_module()
+    board = chess.Board(f"6k1/8/8/8/8/8/8/KQ6 w - - {clock} 80")
+    assert module._tb_adjudicate_result(board, _FixedTablebase(wdl, dtz), max_pieces=4) == want
 
 
 def test_validate_syzygy_adjudicator_requires_wdl_tables() -> None:
