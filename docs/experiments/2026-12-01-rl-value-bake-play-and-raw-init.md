@@ -30,13 +30,20 @@ is the first snapshot.
 | W4 | W3's raw `model.pt` (unbaked) | outcome | 0.6809 → 0.6775 @2100 → 0.6787 | 0.8851 → 0.8842 (−0.0008) |
 
 - Every baked-init run whose value target contains the outcome re-learns about 0.04 nats of value NLL by its first
-  snapshot and is then flat. The unbaked W4 and the search-only S do not.
+  snapshot and is then flat. The search-only S does not. W4 does not either, but W4 is a weak contrast: it is phase 4
+  of one continuing wide-window run (init = the same run's W3 phase, not a separate generation with its own
+  collect), so "unbaked init" is confounded with "continues the same run".
 - On G3's trained net the bake alone, with the trunk identical, creates a coherent value gradient on the trunk:
   full-batch norm 0.94 on the Aurora group (39 % of E‖g‖² at batch 512) and 1.09 on the AdamW decay group (14 %).
   Unbaked, neither is detectable. Without the bake that gradient was not detectable, and with it it is about 8× the
   policy's measured signal (0.116 at G3's parent). Estimator: 12 batches × 64 real G3 rows, unbiased pairwise.
+  Scripts and outputs: `~/chess-artifacts/review-trainer-20261201/` (`README.md`; `out/e5_parent.json`,
+  `out/e6_baked.json`, `out/e6_unbaked.json`, produced by `scripts/e5_snr_v1_used_for_e5_e6.py`; `SHA256SUMS`).
+  The same estimator at `kC_baked.pt` on pool_C rows (`out/e8_kCbaked.json`) reads value 1.02 / 1.17 (39 % / 16 %)
+  and policy 0.244 / 0.753 (10 % / 25 %): policy signal at the parent falls with lineage depth.
 - **This does not explain the policy plateau, and the record does not claim it does.** kC started from a BAKED net
-  and learned the most policy of any generation (−0.0145). W4 started UNBAKED and learned almost none (−0.0008).
+  and learned the most policy of any generation (−0.0145). W4 started unbaked and learned almost none (−0.0008), with
+  the confound above.
   Policy gains shrink with lineage depth whatever the init.
 - What the bake does cost is about 0.04 nats of value re-learn per generation and the trunk movement that goes with
   it. That is the variable step 2 removes.
@@ -63,7 +70,10 @@ from disk on 12-01 and equal the `src_sha256` / `out_sha256` in each `*_baked.pt
 **Arena.** The lineage's seat runner at the pin, `rl-value-followup/common23/run_v3_match.sh`. It runs
 `arena_standard.py --mode matched_sims --sims 64 --search-shape training --no-gumbel-noise --compile off`, the pilot's
 `eval.pgn` with 16 opening plies, `--max-plies 600 --on-max-plies draw`, the production Syzygy pair, and 128
-concurrent games. Seat-balanced as lib23's `match` with kind `f`:
+concurrent games. Game-end rule: the owner decided on 12-01 that NEW launches score game ends TCEC-style (genuine
+threefold). Step 1 deliberately runs at the pin under the rule the banked lineage was played with
+(`--max-plies 600 --on-max-plies draw`, the pin's repetition handling), so its numbers stay comparable with every
+lineage match. Seat-balanced as lib23's `match` with kind `f`:
 - seat A is `--candidate RAW --reference BAKED`;
 - seat B is the reverse;
 - 6,400 games per seat, so 12,800 per pair.
@@ -87,11 +97,16 @@ SE = ½·√(SE₁² + SE₂²), and 95 % interval E ± 1.96·SE. Each pair's ow
 **Rule (pre-committed).**
 - **Baked better** iff UB95(pooled) < 0. Keep the bake for play.
 - **Raw better** iff LB95(pooled) > 0. Drop the bake for play.
-- **Not resolved** otherwise. The tie rule: run step 2. If step 2 also does not favour the baked-init control
-  (step 2 not resolved, or U better), drop the bake: play raw and train raw, the simpler pipeline. If step 2 favours
-  the control, keep the bake.
+- **Not resolved** otherwise. Then a **simplicity default, not evidence**, applies: run step 2. If step 2 also does
+  not favour the baked-init control (step 2 not resolved, or U better), drop the bake: play raw and train raw, the
+  simpler pipeline. If step 2 favours the control, keep the bake. Step 2's arm is itself played baked, so step 2 says
+  nothing about raw PLAY. A raw-play choice made under this default rests only on step 1 not resolving, and is
+  recorded as a default.
 - **Sign conflict.** If both pairs are individually resolved with opposite signs, report it as net-dependent and keep
   the bake until a third pair is read.
+- **Precedence.** The sign-conflict clause overrides the pooled verdict. If both pairs are resolved with opposite
+  signs, the result is "net-dependent, keep the bake" whatever the pooled interval says. The pooled rule applies only
+  when that clause does not fire.
 
 **Second readings, reported and not deciding:** per arm the draw rate, mean game length in plies, the count of
 max-plies draws, and wins/losses by colour.
@@ -149,11 +164,15 @@ look seed 2026120203 (fallback: the pilot's `eval.pgn`, 2026120204), read with `
 **Mechanism readings, beside the verdict and not deciding:**
 - the trainer's own hold-out (`heldout_before` / snapshots / `heldout_after`): policy CE, policy entropy, raw value
   NLL, at mid and end;
-- refit value NLL: the `fit_value_recal.py` objective after the fit, vs the outcome on the same hold-out;
+- outcome NLL after recalibration: U's and the control's WDL logits passed through each net's own fitted
+  `softmax(l / T + [0, b, 0])`, scored against the held-out game outcomes, computed separately. The fitter's own
+  objective, `cross_entropy_fitted` (`scripts/fit_value_recal.py:281-295`), is cross-entropy against the REFERENCE
+  net's WDL, not against outcomes. It is reported under that name as reference-net CE and is never read as outcome
+  NLL;
 - `probe_vs_previous`: KL and Δq on the run's probe;
 - readings 1–4 of `rl-lineage-mechanism-20261201/scripts/analyze.py`, with that bank's commands and the audit sets
-  read only: raw-policy deep-SF regret, value 1-ply regret, sibling-ordering accuracy, and reading 4's raw vs refit
-  value NLL.
+  read only: raw-policy deep-SF regret, value 1-ply regret, sibling-ordering accuracy, and reading 4 (raw vs
+  recalibrated value NLL on that bank's definition).
 
 The expected signature if the bake-undo was costing anything: no ~0.04 raw value-NLL drop by U's first snapshot, a
 smaller trunk displacement, and policy CE at least as good as the control's.
