@@ -26,6 +26,7 @@ import torch
 
 from chess_anti_engine.uci import selfcheck as sc
 from chess_anti_engine.utils.syzygy import syzygy_roots
+from tests._child_env import gpu_free_env
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -566,6 +567,8 @@ _FAKE_ENGINE = textwrap.dedent("""
         if cmd == "uci":
             print("id name fake"); print("uciok", flush=True)
         elif cmd == "isready":
+            # What the real compiled engine prints once its bucket warm-up is verified.
+            print("info string warmup verified: fake ran all 1 batch shapes; first-seen-shape guard armed")
             print("readyok", flush=True)
         elif cmd.startswith("go"):
             print("{extra}", flush=True)
@@ -689,7 +692,7 @@ def test_main_fails_overall_when_any_component_fails(
     out = capsys.readouterr().out.splitlines()
     assert rc == 1
     assert out[-1].startswith("SELFCHECK FAIL (")
-    assert "skipped: checkpoint, syzygy, uci" in out[-1]
+    assert "skipped: checkpoint, syzygy-checksums, syzygy, uci" in out[-1]
     assert any(line.startswith("FAIL") and "python" in line and "simulated" in line for line in out)
     assert any(line.startswith("SKIP") and "uci" in line for line in out)
 
@@ -709,7 +712,7 @@ def test_main_json_matches_results(
     assert by_name["python"] == {"name": "python", "status": "FAIL", "detail": "simulated"}
     assert by_name["encoder"]["status"] == "PASS"
     assert by_name["checkpoint"]["status"] == "SKIP"
-    assert payload["skipped"] == ["checkpoint", "syzygy", "uci"]
+    assert payload["skipped"] == ["checkpoint", "syzygy-checksums", "syzygy", "uci"]
     assert payload["uci_mode"] is None
 
 
@@ -790,7 +793,7 @@ def _engine_subprocess(prelude: str, *args: str) -> subprocess.CompletedProcess[
     env["CUDA_VISIBLE_DEVICES"] = ""
     return subprocess.run(
         [sys.executable, "-c", code, *args], input="uci\nisready\nquit\n",
-        capture_output=True, text=True, timeout=120, env=env, cwd=REPO_ROOT, check=False,
+        capture_output=True, text=True, timeout=120, env=gpu_free_env(env), cwd=REPO_ROOT, check=False,
     )
 
 
@@ -871,7 +874,7 @@ def _entry_subprocess(prelude: str, entry: str, *args: str) -> subprocess.Comple
     env.update(PYTHONPATH=str(REPO_ROOT), CUDA_VISIBLE_DEVICES="")
     return subprocess.run(
         [sys.executable, "-c", code, *args], input="uci\nisready\nquit\n",
-        capture_output=True, text=True, timeout=180, env=env, cwd=REPO_ROOT, check=False,
+        capture_output=True, text=True, timeout=180, env=gpu_free_env(env), cwd=REPO_ROOT, check=False,
     )
 
 
@@ -942,7 +945,7 @@ def _setup_build(root: Path, *extra: str, ok: bool = True) -> list[str]:
            if not k.startswith("CAE_EXT_") and k not in ("CFLAGS", "LDFLAGS", "LDSHARED")}
     proc = subprocess.run(
         [sys.executable, "setup.py", "build_ext", "--inplace", *extra],
-        cwd=root, env=env, capture_output=True, text=True, timeout=600, check=False,
+        cwd=root, env=gpu_free_env(env), capture_output=True, text=True, timeout=600, check=False,
     )
     assert (proc.returncode == 0) is ok, proc.stdout[-3000:] + proc.stderr[-3000:]
     return sorted(line.split("/")[-1].split(".")[0]
@@ -954,7 +957,7 @@ def _delete_inplace_objects(root: Path, *, records: bool = False) -> None:
     (with ``records``, `rm **/*.so*`, which takes the records too)."""
     suffix = importlib.machinery.EXTENSION_SUFFIXES[0]
     gone = [p for p in (root / "chess_anti_engine").rglob(f"*{suffix}") if p.is_file()]
-    assert len(gone) == 5, gone
+    assert len(gone) == len(_ALL_EXTS), gone
     for p in gone:
         p.unlink()
         if records:
@@ -970,8 +973,9 @@ def _edit_header(root: Path) -> None:
         fh.write("/* header-only edit */\n")
 
 
-_ALL_EXTS = ["_features_ext", "_lc0_ext", "_mcts_tree", "_nnue_ext", "_perft_ext"]
-_CBOARD_EXTS = ["_lc0_ext", "_mcts_tree", "_nnue_ext", "_perft_ext"]
+_ALL_EXTS = ["_features_ext", "_lc0_ext", "_mcts_tree", "_nnue_ext", "_perft_ext", "_tb_ext"]
+# _tb_ext includes _cboard_impl.h for the CBoard struct layout.
+_CBOARD_EXTS = ["_lc0_ext", "_mcts_tree", "_nnue_ext", "_perft_ext", "_tb_ext"]
 
 
 def test_setup_header_edit_recompiles_on_a_lazy_rebuild(tmp_path: Path) -> None:
@@ -1031,7 +1035,7 @@ def test_setup_failed_build_then_fix_passes_without_force(tmp_path: Path) -> Non
     tree_c.write_text(good + "\n#error simulated build failure\n", encoding="utf-8")
     _setup_build(root, ok=False)
     tree_c.write_text(good, encoding="utf-8")
-    assert _setup_build(root) == ["_mcts_tree", "_nnue_ext"]
+    assert _setup_build(root) == ["_mcts_tree", "_nnue_ext", "_tb_ext"]
     rows = sc._freshness_rows(root)
     assert all(method == "content" and problem is None for _, method, problem in rows), rows
 
@@ -1112,7 +1116,7 @@ def test_setup_without_scripts_builds_without_records(
     monkeypatch.chdir(root)
     ns = runpy.run_path(str(root / "setup.py"))
     assert ns["_FRESHNESS_TOOL"] is None
-    assert len(captured["ext_modules"]) == 5
+    assert len(captured["ext_modules"]) == len(_ALL_EXTS)
     assert all(ext.depends == [] for ext in captured["ext_modules"])
 
 

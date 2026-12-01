@@ -32,7 +32,7 @@ from chess_anti_engine.uci.root_parallel_gumbel import (
     _SearchState,
     _WorkItem,
 )
-from chess_anti_engine.uci.search import SearchWorker
+from chess_anti_engine.uci.search import PoolSearchCounts, SearchWorker
 
 
 class Event:
@@ -319,6 +319,11 @@ def test_rpg_first_forced_candidate_is_probed_before_backprop(
     assert tables.positions == ([expected.fen()] if pawn_move else [])
     assert arena.expanded
     assert tree.get_solved_status(cid) == status
+    # The proof stops at the candidate; the root is decided by
+    # `_resolve_root_solved` (after each phase), which applies the
+    # pruned-terminal-draw rule that C propagation cannot.
+    assert tree.get_solved_status(root) == 0
+    assert pool._resolve_root_solved(st) == (-status if status not in (0, 2) else status)
     assert tree.get_solved_status(root) == (-status if status not in (0, 2) else status)
     assert arena.terminal_value == (
         None if status == 0 else 0 if status == 2 else status
@@ -360,6 +365,12 @@ def test_rpg_descendant_solved_path_includes_global_root(monkeypatch):
             pool._run_item(0, ev, chunker, _WorkItem(arena, 1, 0), threading.Event())
             == 1
         )
+        # A descendant's proof reaches the candidate only; the global root is
+        # resolved from the candidates by `_resolve_root_solved`.
+        assert tree.get_solved_status(root) == 0
+        st = pool._state
+        assert st is not None
+        assert pool._resolve_root_solved(st) == 1
     child_board.push_uci("b4a3")
     assert tables.positions == [child_board.fen()]
     assert tree.get_solved_status(cid) == -1
@@ -452,6 +463,7 @@ def test_search_dispatch_passes_the_live_probe_to_each_route(route, monkeypatch)
     worker._tree, worker._root_id, _ = branch(board, ["a2a3"])
     worker._pucv_cboard = worker._pucv_pool_cboard = CBoard.from_board(board)
     worker._walker_pool = worker._pucv = worker._pucv_pool = worker._rpg_pool = None
+    worker._pool_search_counts = PoolSearchCounts()
     observed = []
 
     def consume(**kwargs):
@@ -459,7 +471,10 @@ def test_search_dispatch_passes_the_live_probe_to_each_route(route, monkeypatch)
         return (0.0, -1) if route == "rpg" else 1
 
     helper = SimpleNamespace(
-        run=consume, last_stats=lambda: SimpleNamespace(phases=(), root_finished=False)
+        run=consume, last_stats=lambda: SimpleNamespace(
+            phases=(), root_finished=False,
+            leaves=0, evaluated_rows=0, terminal_leaves=0, duplicate_leaves=0,
+        )
     )
     setattr(
         worker,

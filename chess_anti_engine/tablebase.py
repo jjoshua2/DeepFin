@@ -4,7 +4,9 @@ Callers:
   - training / selfplay: game rescoring, DTZ-optimal policy targets,
     in-play TB adjudication (end the game at the first TB-eligible
     position), and optional in-search WDL overrides on MCTS leaves.
-  - UCI search: in-search WDL overrides, DTZ-optimal root-move shortcut.
+  - UCI search: in-search WDL overrides. (The UCI DTZ root-move shortcut
+    probes through the C prober in ``uci/tb_root.py``, reusing the ranking
+    helpers here; :func:`try_tb_root_move` is its python-chess reference.)
 
 Both go through :func:`get_tablebase` so one opened handle is shared per
 path. Eligibility, WDL label mapping, the DTZ move picker, the in-search
@@ -34,6 +36,7 @@ import chess.syzygy
 import numpy as np
 
 from chess_anti_engine.encoding._lc0_ext import CBoard
+from chess_anti_engine.utils.claimable_outcome import outcome_claim_draw
 import contextlib
 
 _log = logging.getLogger(__name__)
@@ -159,7 +162,21 @@ def rule50_match_status(
     DTZ is still required and checked for coverage and WDL-class consistency.
     Missing eligible WDL or DTZ is an error, not neural fallback.
     """
-    natural = board.outcome(claim_draw=True)
+    return rule50_match_status_given(
+        board, tablebase, outcome_claim_draw(board), max_pieces=max_pieces,
+    )
+
+
+def rule50_match_status_given(
+    board: chess.Board,
+    tablebase: chess.syzygy.Tablebase,
+    natural: chess.Outcome | None,
+    *,
+    max_pieces: int = 6,
+) -> int | None:
+    """``rule50_match_status`` for a caller that already holds
+    ``natural == board.outcome(claim_draw=True)``, so the claim check is not
+    computed twice for one position."""
     if natural is not None:
         if natural.winner is None:
             return 2
@@ -480,7 +497,9 @@ def try_tb_root_move(
     a draw reached by that move. Already finished roots return ``None``.
     Raw ``probe_wdl`` assumes the counter is zero and is not what this returns.
 
-    Used by UCI's root shortcut to bypass MCTS when the root is in TB range.
+    No production caller: UCI's root shortcut runs the same choice on C table
+    lookups (``uci/tb_root.py``). This stays as its python-chess reference
+    (``tests/test_uci_tb_root_c.py``).
 
     ``rule50=False`` (UCI ``Syzygy50MoveRule=false``) picks by plain DTZ and
     returns +2 / -2 for any win / loss, cursed or blessed included, 0 for a
@@ -513,7 +532,8 @@ class SyzygyProbe:
 
     Consumes leaves as CBoard objects, writes directly into the wdl ndarray
     the evaluator returned. See ``gumbel_c.py:_tb_override`` for the hook
-    points; both UCI and selfplay share this class.
+    points. Selfplay and the arena use this class; the UCI engine uses
+    ``uci/tb_leaf.CLeafProbe`` (same interface and semantics, C prober).
 
     Cursed-win / blessed-loss treated as DRAWS here — matches 50-move-rule
     play. Training *labels* diverge and treat cursed as decisive; use

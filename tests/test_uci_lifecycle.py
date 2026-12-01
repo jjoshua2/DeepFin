@@ -14,6 +14,7 @@ from chess_anti_engine.uci.protocol import (
     CmdUciNewGame, GoArgs,
 )
 from chess_anti_engine.uci.search import SearchResult
+from tests.uci_println_capture import capture_into
 
 
 def _result(board: chess.Board) -> SearchResult:
@@ -167,7 +168,9 @@ def _ponder_engine(monkeypatch, *, advance_ms=0):
     # behaviour is tested in tests/test_uci_deadline_watchdog.py.
     monkeypatch.setattr(engine._watchdog, "arm", lambda _entry: None)
     engine.dispatch(CmdPosition(None, ("e2e4", "e7e5")))
-    engine.dispatch(CmdGo(GoArgs(ponder=True, movetime_ms=100)))
+    # movetime 128 with no overhead: a 100 ms real deadline (capped 8 + 20 ms
+    # before the watchdog's last moment; see `_fit_movetime_limits`).
+    engine.dispatch(CmdGo(GoArgs(ponder=True, movetime_ms=128)))
     assert entered.wait(1)
     assert engine._pending_real_limits is not None
     worker.advance_root.reset_mock()
@@ -382,7 +385,7 @@ def test_repeated_ponderhit_cannot_signal_the_replacement_cancel_event(monkeypat
 @pytest.mark.parametrize("fen", [None, "8/8/8/4k3/8/8/4P3/4K3 w - - 0 1"])
 def test_bare_position_ponderhit_releases_and_searches_same_real_board(monkeypatch, fen, held):
     lines = []
-    monkeypatch.setattr("chess_anti_engine.uci.engine._println", lines.append)
+    monkeypatch.setattr("chess_anti_engine.uci.engine._println", capture_into(lines))
     entered = threading.Event()
     calls = []
     worker = MagicMock()

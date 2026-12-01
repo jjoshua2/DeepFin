@@ -15,8 +15,14 @@ For YAML changes, trace `utils/config_yaml.py`, `tune/trial_config.py`, the relo
 path in `tune/trainable_config_ops.py`, and the actual consumer. An unknown key can
 reject a whole mid-run reload while leaving the old config active; at launch there is
 no old config to fall back to. A schema-known value can still fail validation and kill
-a trial, reach an unchecked consumer, or be skipped by live reload. Removing a key
-may not remove its previous overlay. Validate a copy with
+a trial, reach an unchecked consumer, or be skipped by live reload. A few keys are
+declined rather than fatal mid-run: the old value is kept, the other edits in the save
+still apply, and the same value refuses to start at launch. This covers dead keys
+(`dead_config_keys()`), the SF budget/topology combination, and `selfplay.mcts`. For
+`selfplay.mcts`, anything but `gumbel` in any case is declined. That includes `puct`,
+retired for selfplay/arena on 2026-11-14, blank, and `off`, which YAML reads as
+`false`. The trial log then shows `[trial] ERROR YAML reload: mcts=... NOT applied`.
+Removing a key may not remove its previous overlay. Validate a copy with
 `flatten_run_config_defaults` and `TrialConfig.from_dict`, then check the consumer and
 verify the realized setting after adoption. Parsing alone proves none of those effects.
 Before restart, compare the live keys with the target revision's schema, not just with
@@ -33,6 +39,19 @@ an older checkpoint. Inspect the export and record its donor, weights, optimizer
 replay coverage and revision. Allow for its actual disk cost. Copy long-lived baselines
 outside Ray's pruned directories. Consult the relevant procedure below before restore;
 restoring a config alone leaves trained weights and changed replay in place.
+
+For non-capturable NAdam, `Trainer` restores the optimizer's `step` and
+`mu_product` tensors to CPU after loading state, matching fresh NAdam's placement.
+Moments stay on the parameter device. A CUDA checkpoint load can otherwise place
+these scalar tensors on CUDA, where eager NAdam repeatedly reads them through
+`.item()`. The load hook covers both exact and ordinary resume, including delegated
+optimizer loads; it leaves capturable groups and other optimizers unchanged.
+Checkpoint values, scalar dtypes/shapes and parameter identities are preserved;
+existing checkpoints do not need rewriting. Value fingerprints alone do not prove
+device placement. The CUDA-conditional tests in `test_nadam_resume_host_scalars.py`
+check placement and the next update against a same-device uninterrupted control;
+they do not establish a measured speedup or CPU/CUDA bitwise equivalence. Adoption
+still requires a separately selected runtime; a merge does not alter a live process.
 
 ## Driving training
 
@@ -817,7 +836,7 @@ its realized value and a LIVE/INERT verdict for the path that will actually
 run:
 
 ```
-info string searchconfig path=gumbel (classic single-thread Gumbel (SearchWalkers=1, UseVL off, 1 device))
+info string searchconfig path=gumbel (classic single-thread Gumbel (SearchWalkers=1, UseVL off)) devices=1
 info string searchconfig PolicyTemperature = 1.0 [LIVE]
 info string searchconfig CScale = 0.025 [LIVE]
 info string searchconfig CPuct = 1.75 [INERT] — CPuct does not reach the gumbel path (...)
@@ -1157,6 +1176,109 @@ quoting an absolute number.
 
 ΔH ≈ 0 in the **prior** column means the knob is being dropped between the CLI
 and the search — find where before reporting any number from that run.
+
+## GPU launch gate
+
+Agent tools and benchmarks that put work on the GPU first call one shared gate
+(`chess_anti_engine/utils/gpu_gate.py`; shell launchers call `scripts/gpu_gate.sh`). It exists to
+stop **accidental** GPU launches beside a running GPU job: on 2026-11-21 an agent-run launcher
+reached the GPU beside a live job twice, and out-of-memory in the live job is the failure that has
+happened. **It is not a security control.** It cannot authenticate anyone, and it is meant to be
+cheap to pass deliberately and impossible to pass by accident.
+
+**What it checks.** This is the operator GPU check's rule. Every probe fails closed.
+
+- `nvidia-smi --query-gpu=memory.used`: every line is at most the idle ceiling.
+  - The ceiling is `idle_mib + 512`, read from `~/chess-artifacts/operations/GPU_IDLE_BASELINE`
+    (one token `idle_mib=<MiB>`, at most 4,096) when that file exists.
+  - Otherwise it is 3,894 MiB: the largest idle reading banked on this machine (3,382 MiB) plus
+    512. The derivation is in the code.
+  - A refusal prints the measured value and the ceiling.
+  - `--query-compute-apps` is not used. Under WSL2 it does not list another process tree.
+- `nvidia-smi --query-gpu=utilization.gpu`: 5 samples one second apart, maximum < 10 %.
+- A process scan of your own processes. The caller's ancestors and descendants are excluded, so a
+  second copy of the same launcher still refuses. A process counts as busy when:
+  - its argv names a GPU entry point (`chess_anti_engine/utils/gpu_entry_points.py`, or any
+    `python -m chess_anti_engine.*`). Exemption, for this clause only: its exec environment holds
+    exactly `CUDA_VISIBLE_DEVICES=` (empty);
+  - it holds the GPU device open (`/dev/dxg` or `/dev/nvidia*`, matched by rdev);
+  - its fds cannot be read. A process with an empty command line is still fd-scanned; only a
+    zombie (`State: Z`, which holds no fds) is skipped.
+
+The live run counts as busy. `scripts/train.sh` and everything it starts never call the gate.
+
+**Passes without probing:**
+
+- **Cpu-only.** The tool's own environment holds `CUDA_VISIBLE_DEVICES=` (empty), or the
+  resolved device is exactly `cpu`. Any other device string (`0`, `gpu`, `mps`, `auto`, `cuda:1`)
+  is probed.
+- **No-gpu.** The host has neither a GPU device node nor `nvidia-smi`.
+- **Inherited.** A child of a launcher that already passed. The parent exports
+  `CAE_GPU_GATE_PASSED=<pid>:<tool>`, and the child verifies through `/proc` that the pid is a
+  strict ancestor other than init. A marker naming pid 1 or the child's own pid is ignored, and
+  `--for-pid` refuses both. A launcher that starts K GPU processes therefore gates once, and the
+  children do not refuse each other. When the parent passed by override, the marker is
+  `<pid>:<tool>:allowed`, and each child prints the loud override line too.
+
+**The override** is the per-invocation flag `--allow-busy-gpu "<reason>"`. The reason is required
+and non-empty, and the gate prints one loud stderr line with the reason and what it saw. Wrappers
+that cannot pass flags use the environment twin `CAE_ALLOW_BUSY_GPU="<reason>"`. Use it for:
+
+- the owner's engine checks beside training ("GPU use OK for engine checks");
+- arenas inside an operator pause window.
+
+**Agents may not pass it.** That is a rule in their briefs, not a mechanism.
+
+Exit codes: 0 pass, 8 refused (with the reason), 2 usage error (an empty reason). In a shell
+launcher, before the first GPU child:
+
+```bash
+_gate=$(bash scripts/gpu_gate.sh --tool NAME --for-pid $$ ${ALLOW_BUSY[@]+"${ALLOW_BUSY[@]}"}) || exit $?
+[ -z "$_gate" ] || export "$_gate"
+```
+
+**The most likely benign refusal** is a process of yours holding `/dev/dxg` while doing no GPU
+work: a CPU-only pytest that imported torch without `CUDA_VISIBLE_DEVICES=` (empty), or an
+`nvidia-smi -l` / `nvtop` monitor. The refusal names the pid and its command line. Stop that process,
+or run your CPU work with `CUDA_VISIBLE_DEVICES=` (empty).
+
+**Experiment banks and other launchers that run their own guard** should hand the pass on, so their
+gated children (arenas, `lc0_control_train.py`) do not refuse the parent's own GPU memory. Right
+after the bank's own guard passes:
+
+```bash
+export CAE_GPU_GATE_PASSED=$$:<bank-name>
+```
+
+The variable must name the bank's own shell (`$$`), so the children can verify it as an ancestor.
+
+Gated today:
+
+- `arena_standard.py`;
+- `match_vs_uci.py`: the harness only, never the engine (`chess_anti_engine.uci` / `deepfin`);
+- `match_checkpoints.py`, `match_vs_handicapped_sf.py`, `lc0_control_train.py`;
+- `bench_uci_engine.py`, `uci_prewarm.py`, `tcec_autotune.sh`;
+- the HIGH `bench_*` / `profile_*` tools, `bench_batch_wait.sh`;
+- `train_bootstrap.py`, `e2e_strength_test.py`;
+- `factorial_prepare_and_train.py`: at startup, and again right before training A, with a bounded
+  900 s wait;
+- `python -m chess_anti_engine.arena`, `build_aot_packages.py`, `validate_time_mgmt.py`;
+- `simple_rl_loop.py run`. It gates once at start, then trains in-process, and its arena child
+  inherits the pass. Its single-stage subcommands (`collect`, `train`, `evaluate`) are not gated:
+  owners drive them under their own guards.
+
+Every other GPU script is named, with a reason, in `tests/gpu_gate_ungated.py`: live-run
+infrastructure, owner-run research launchers, pinned launchers, and MEDIUM agent tools. Ungated
+parents that start gated children:
+
+- `bt4_confirmation.py`, `bt4_direct_screen.py`, `bt4_one_epoch_screen.py`,
+  `combined_corpus_train.py`. Checked: the parent imports no torch and runs one child at a time from
+  its pinned runtime, so a gated child does not see a busy parent.
+- `run_host_overlap_pair.py` starts two trainings at once by design, so a gated second trainer
+  would refuse the first. Its own SHA-256 pins it. A plan that runs gated trainers must re-pin it so
+  that it exports `CAE_GPU_GATE_PASSED=$$:run_host_overlap_pair` first.
+
+`tests/test_gpu_gate_coverage.py` keeps this list, and the entry-point list, true to the code.
 
 ## Static analysis
 
