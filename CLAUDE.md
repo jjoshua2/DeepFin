@@ -137,8 +137,9 @@ themselves establish playing strength.
   path that can probe them, including external reference engines (owner
   instruction); several scripts default to none. A registered experiment, and any
   chain compared with banked results, keeps the tablebase settings its record
-  states; changing them mid-chain is a recorded data-affecting change. Tablebase-off
-  is otherwise an explicitly authorized, labelled control. The directory names
+  states; changing them mid-chain is a recorded data-affecting change. Otherwise run
+  without tablebases only as an explicitly authorized, labelled control, never by
+  default. The directory names
   misstate their contents; the production pair and per-consumer semantics are in
   [development](docs/development.md#tablebases).
 - Higher PID `wdl_regret` permits worse Stockfish moves and makes the opponent weaker.

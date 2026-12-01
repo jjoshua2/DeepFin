@@ -256,9 +256,9 @@ code does not do this for you: several scripts default to no tablebases (below).
   and any chain compared against banked results, keeps the tablebase settings its
   record states. Changing them within a chain is a data-affecting change: record it,
   as a new arm or an amendment, never as a silent fix to a launch command.
-- **Off.** Otherwise a tablebase-off run (`--eval-no-syzygy`, an omitted `--syzygy`)
-  is an explicitly authorized control, labelled as such and never a stand-in for
-  the enabled reference. Unit and CPU smoke tests, which CI runs without the
+- **Off.** Otherwise run without tablebases (`--eval-no-syzygy`, an omitted
+  `--syzygy`) only as an explicitly authorized, labelled control, never by default
+  and never as a stand-in for the enabled reference. Unit and CPU smoke tests, which CI runs without the
   tables, may use the small `data/syzygy_3-4man` set or none.
 - **Production pair**: `data/syzygy_3-4-5:data/syzygy_6` in the main checkout.
   Pass it as absolute paths; `python3 -m chess_anti_engine.utils.syzygy` prints the
