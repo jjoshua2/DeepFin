@@ -9,6 +9,8 @@ from typing import Any
 from chess_anti_engine.config_keys import TRAINER_WEIGHT_KEYS
 from chess_anti_engine.tune.fresh_rl_donor import validate_config as validate_fresh_rl_config
 from chess_anti_engine.utils.sequential_selfplay import validate_sequential_selfplay_config
+from chess_anti_engine.utils.self_register_cap import CAP_KEY as SELF_REGISTER_CAP_KEY
+from chess_anti_engine.utils.self_register_cap import validate_self_register_cap
 from chess_anti_engine.utils.syzygy_config import validate_selfplay_syzygy
 
 
@@ -362,6 +364,9 @@ _TUNE_KEYS = (
     # RESTART-GATED: the server captures it at create_app time, so a live
     # reload cannot open or close registration on a running server.
     "worker_self_register",
+    # Global account cap for the above (#410). REQUIRED when the flag is on and
+    # must be < every retention entry ceiling; see `_check_self_register_cap`.
+    "worker_self_register_max_accounts",
     "require_worker_lease",
     "distributed_inference_broker_enabled", "distributed_inference_shared_broker",
     "distributed_inference_batch_wait_ms",
@@ -678,6 +683,7 @@ def flatten_run_config_defaults(cfg: dict[str, Any]) -> dict[str, Any]:
     _check_pb2_bounds(flat)
     _check_exploit_replay_share_fraction(flat)
     _check_pid_node_bounds(flat)
+    _check_self_register_cap(flat)
     validate_fresh_rl_config(flat)
     validate_sequential_selfplay_config(flat)
     validate_selfplay_syzygy(flat)
@@ -893,6 +899,27 @@ def _check_exploit_replay_share_fraction(flat: dict[str, Any]) -> None:
             f"YAML {key} must be a finite number in [0, 1], got {value!r}. "
             f"Out-of-range values used to ingest the WHOLE donor shard."
         )
+
+
+def _check_self_register_cap(flat: dict[str, Any]) -> None:
+    """Refuse ``worker_self_register`` without a valid global account cap (#410).
+
+    Both keys are driver-launch-fixed (baked into the server command line), so
+    the loader is the one place a bad pair can be refused before a server ever
+    starts: fatal at launch, and a live reload carrying one is rejected whole
+    rather than sitting in the yaml until the next ``run.py`` restart opens
+    registration uncapped. ``create_app`` re-checks the same rule against the
+    ceilings it was actually built with.
+    """
+    enabled = strict_config_bool(
+        flat.get("worker_self_register", False),
+        key="worker_self_register", source="YAML",
+    )
+    validate_self_register_cap(
+        enabled=enabled,
+        cap=flat.get(SELF_REGISTER_CAP_KEY),
+        source="YAML",
+    )
 
 
 # The PID's node floor/ceiling, with the default `pid_from_config` realizes

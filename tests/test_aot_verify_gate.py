@@ -611,11 +611,16 @@ class _StubModel(torch.nn.Module):
     def __init__(self, jitter: float = 0.0) -> None:
         super().__init__()
         self.jitter = float(jitter)
-        # verify_packages reads the device off next(model.parameters())
-        self.anchor = torch.nn.Parameter(torch.zeros(1))
+        # The projection is the model's WEIGHTS, so a package has to be rebound
+        # to follow it (issue #420: the rebind-tracking probe perturbs these).
+        # bf16, as production's reference model is, so the payload's bf16 cast
+        # is exact and a healthy package reproduces eager bit for bit.
+        wp, ww = _stub_projection()
+        self.wp = torch.nn.Parameter(wp.to(torch.bfloat16))
+        self.ww = torch.nn.Parameter(ww.to(torch.bfloat16))
 
     def forward(self, x: torch.Tensor) -> dict[str, torch.Tensor]:
-        return _stub_logits(x)
+        return _stub_logits(x, self.wp, self.ww)
 
 
 def _stub_projection() -> tuple[torch.Tensor, torch.Tensor]:
@@ -623,7 +628,9 @@ def _stub_projection() -> tuple[torch.Tensor, torch.Tensor]:
     return (torch.randn(64, 1858, generator=g), torch.randn(64, 3, generator=g))
 
 
-def _stub_logits(x: torch.Tensor) -> dict[str, torch.Tensor]:
+def _stub_logits(
+    x: torch.Tensor, wp: torch.Tensor | None = None, ww: torch.Tensor | None = None,
+) -> dict[str, torch.Tensor]:
     """⚑ ROW-DETERMINISTIC, which is the whole point of this stub.
 
     An earlier version drew fresh `torch.randn(n, ...)` per call. That made the
@@ -637,17 +644,35 @@ def _stub_logits(x: torch.Tensor) -> dict[str, torch.Tensor]:
     control degenerates to TV 0 exactly as it does on real CPU hardware, and the
     ULP floor is what carries the gate — the regime worth testing.
     """
-    wp, ww = _stub_projection()
+    if wp is None or ww is None:
+        wp, ww = (t.to(torch.bfloat16) for t in _stub_projection())
     feat = x.reshape(int(x.shape[0]), -1)[:, :64].float()
-    return {"policy": (feat @ wp) * 0.25, "wdl": (feat @ ww) * 0.25}
+    return {"policy": (feat @ wp.float()) * 0.25, "wdl": (feat @ ww.float()) * 0.25}
 
 
 class _StubPackage:
-    def __init__(self, offset: float) -> None:
+    """Computes from the constants it was last BOUND, like a real package.
+
+    Starts on the build-time projection (what a package compiled from the
+    checkpoint holds before any rebind). ``noop_rebind`` models issue #420's
+    defect: ``load_constants`` accepted and ignored.
+    """
+
+    def __init__(self, offset: float, *, noop_rebind: bool = False,
+                 swap_rows: bool = False) -> None:
         self.offset = offset
+        self.noop_rebind = noop_rebind
+        self.swap_rows = swap_rows
+        wp, ww = _stub_projection()
+        self.bound = {"wp": wp.to(torch.bfloat16), "ww": ww.to(torch.bfloat16)}
 
     def __call__(self, xt: torch.Tensor) -> dict[str, torch.Tensor]:
-        out = _stub_logits(xt)
+        out = _stub_logits(xt, self.bound["wp"], self.bound["ww"])
+        if self.swap_rows:
+            # A package that hands row 0 the answer for row 1 and vice versa.
+            perm = torch.arange(int(xt.shape[0]))
+            perm[0], perm[1] = 1, 0
+            out = {k: v[perm] for k, v in out.items()}
         if self.offset:
             n = int(xt.shape[0])
             g2 = torch.Generator().manual_seed(99)
@@ -655,19 +680,23 @@ class _StubPackage:
             out["wdl"] = out["wdl"] + torch.randn(n, 3, generator=g2) * self.offset
         return out
 
-    def load_constants(self, *_a: object, **_k: object) -> None:
-        return None
+    def load_constants(self, constants: dict, **_k: object) -> None:
+        if not self.noop_rebind:
+            self.bound = {k: v.detach().clone() for k, v in constants.items()}
 
     def get_constant_fqns(self) -> list[str]:
         # Non-empty: verify_packages refuses a package with no externalized
         # constants, and that refusal would mask every gate verdict below.
-        return ["anchor"]
+        return ["wp", "ww"]
 
 
 def _run_verify(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, offset: float,
-                tv_ratio_max: float = 1.5, verify_n: int = 1, argmax_min: float = 0.90):
-    monkeypatch.setattr(MOD, "build_aot_constants", lambda *a, **k: {})
-    monkeypatch.setattr(MOD, "_aoti_load_package", lambda p: _StubPackage(offset))
+                tv_ratio_max: float = 1.5, verify_n: int = 1, argmax_min: float = 0.90,
+                noop_rebind: bool = False, swap_rows: bool = False):
+    monkeypatch.setattr(
+        MOD, "_aoti_load_package",
+        lambda p: _StubPackage(offset, noop_rebind=noop_rebind, swap_rows=swap_rows),
+    )
     (tmp_path / "chess_b8.pt2").write_bytes(b"x")
     return MOD.verify_packages(
         out_dir=tmp_path, model=_StubModel(), buckets=[8], max_batch=8,
@@ -689,6 +718,90 @@ def test_end_to_end_a_broken_package_fails(tmp_path: Path, monkeypatch: pytest.M
     """
     n_pass, n_fail, rows = _run_verify(tmp_path, monkeypatch, offset=4.0)
     assert (n_pass, n_fail) == (0, 1), rows
+
+
+def test_end_to_end_a_NOOP_rebind_FAILS(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """⚑⚑ Issue #420 finding 2: the gate could not fail on a broken rebind.
+
+    The package here ignores ``load_constants`` entirely. On the checkpoint it
+    was built from, its baked-in constants ARE the right ones, so every
+    real-weight arm reads healthy -- the premise asserted below. Only the
+    rebind-tracking probe (perturbed weights, rebound, must be followed) can
+    see it. Before the probe this returned (1, 0).
+    """
+    n_pass, n_fail, rows = _run_verify(tmp_path, monkeypatch, offset=0.0, noop_rebind=True)
+    assert (n_pass, n_fail) == (0, 1), rows
+    detail = rows[0][2]
+    assert "⚑REBIND-NOT-TRACKED" in detail, detail
+    # Premise: nothing else in the gate had anything to fire on.
+    assert "pooled_argmax=8/8=1.0000" in detail, detail
+    assert "n0:" in detail, detail
+    assert "pol_mean=x0.00" in detail, detail
+
+
+def test_end_to_end_a_healthy_rebind_is_reported_as_tracked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = _run_verify(tmp_path, monkeypatch, offset=0.0)[2]
+    assert "rebind_probe=tracked(2 constants)" in rows[0][2], rows
+
+
+def test_end_to_end_a_SWAPPED_answer_FAILS(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A package that hands one row another row's answer must fail the gate --
+    the in-package analogue of the broker slot swap in the same issue."""
+    n_pass, n_fail, rows = _run_verify(tmp_path, monkeypatch, offset=0.0, swap_rows=True)
+    assert (n_pass, n_fail) == (0, 1), rows
+
+
+def test_the_rebind_probe_restores_the_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The probe perturbs the reference model IN PLACE; a later bucket compared
+    against a still-perturbed reference would be judged on the wrong weights."""
+    model = _StubModel()
+    before = {k: v.detach().clone() for k, v in model.state_dict().items()}
+    monkeypatch.setattr(MOD, "_aoti_load_package", lambda p: _StubPackage(0.0))
+    for b in (8, 16):
+        (tmp_path / f"chess_b{b}.pt2").write_bytes(b"x")
+    n_pass, n_fail, rows = MOD.verify_packages(
+        out_dir=tmp_path, model=model, buckets=[8, 16], max_batch=16,
+        input_planes=175, tv_ratio_max=1.5, verify_n=1, argmax_min=0.90, seed=3,
+    )
+    assert (n_pass, n_fail) == (2, 0), rows
+    after = model.state_dict()
+    assert all(torch.equal(before[k], after[k]) for k in before)
+
+
+def test_a_rebind_probe_without_power_FAILS_rather_than_passing() -> None:
+    """If perturbing the declared constants cannot move eager, the probe cannot
+    tell a working rebind from a no-op -- that must read as FAIL, never PASS."""
+
+    class _Inert(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.unused = torch.nn.Parameter(torch.ones(4, dtype=torch.bfloat16))
+
+        def forward(self, x: torch.Tensor) -> dict[str, torch.Tensor]:
+            return _stub_logits(x)
+
+    class _Pkg:
+        def __call__(self, xt: torch.Tensor) -> dict[str, torch.Tensor]:
+            return _stub_logits(xt)
+
+        def load_constants(self, *_a: object, **_k: object) -> None:
+            return None
+
+    xt = torch.from_numpy(
+        np.random.default_rng(0).integers(0, 2, (8, 175, 8, 8)).astype(np.float32)
+    )
+    ok, detail = MOD.rebind_tracking_probe(
+        _Pkg(), _Inert(), ["unused"], xt, device="cpu", tv_ratio_max=1.5, floor_seed=0,
+    )
+    assert not ok, detail
+    assert "NO-POWER" in detail, detail
+    ok, detail = MOD.rebind_tracking_probe(
+        _Pkg(), _Inert(), [], xt, device="cpu", tv_ratio_max=1.5, floor_seed=0,
+    )
+    assert not ok, detail
+    assert "NO-POWER" in detail, detail
 
 
 def test_end_to_end_tv_ratio_max_reaches_the_comparison(

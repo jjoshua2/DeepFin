@@ -46,6 +46,9 @@ def _client(root: Path, *, self_register: bool):
         create_app(
             server_root=str(root), users_db="users.json",
             worker_self_register=self_register,
+            # #410: the flag is refused without a cap. 100 is far above
+            # anything these tests register and below both entry ceilings.
+            worker_self_register_max_accounts=100 if self_register else None,
         ),
         # The ASGI transport supplies a client host, which the IP-scoped
         # throttles and bans need in order to be exercised at all.
@@ -225,6 +228,7 @@ def test_registration_is_rate_limited_per_ip(tmp_path: Path) -> None:
     _seed(tmp_path)
     app = create_app(
         server_root=str(tmp_path), users_db="users.json", worker_self_register=True,
+        worker_self_register_max_accounts=100,
     )
     client = TestClient(app, client=("198.51.100.9", 4444))
 
@@ -708,3 +712,189 @@ def test_x_forwarded_for_cannot_move_the_rate_limit_bucket(tmp_path: Path) -> No
     assert response.status_code == 429, (
         "a new X-Forwarded-For value bought a fresh registration quota"
     )
+
+
+# ---------------------------------------------------------------------------
+# #410: the global account cap. Registration needs BOTH the flag and a cap,
+# the cap must sit below every retention entry ceiling, and it is enforced
+# under the same locks as the write, so racing registrations cannot pass it.
+# ---------------------------------------------------------------------------
+
+
+def _capped_client(root: Path, cap: int):
+    from fastapi.testclient import TestClient
+
+    from chess_anti_engine.server.app import create_app
+
+    return TestClient(
+        create_app(
+            server_root=str(root), users_db="users.json",
+            worker_self_register=True, worker_self_register_max_accounts=cap,
+        ),
+        client=("203.0.113.7", 5555),
+    )
+
+
+def test_the_flag_without_a_cap_refuses_to_build_the_server(tmp_path: Path) -> None:
+    from chess_anti_engine.server.app import create_app
+
+    with pytest.raises(ValueError, match="worker_self_register_max_accounts is not set"):
+        create_app(server_root=str(tmp_path), worker_self_register=True)
+    # Flag off: no cap needed, and the closed deployment is unchanged.
+    create_app(server_root=str(tmp_path / "off"), worker_self_register=False)
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"worker_self_register_max_accounts": 200}, "quarantine_max_entries=200"),
+        ({"worker_self_register_max_accounts": 10, "arena_max_entries": 10},
+         "arena_max_entries=10"),
+        ({"worker_self_register_max_accounts": 0}, ">= 1"),
+        ({"worker_self_register_max_accounts": True}, "must be an integer"),
+        ({"worker_self_register_max_accounts": "50"}, "must be an integer"),
+    ],
+    ids=["cap-equals-quarantine-ceiling", "cap-equals-arena-ceiling", "zero", "bool", "str"],
+)
+def test_an_unsafe_cap_refuses_to_build_the_server(
+    tmp_path: Path, kwargs: dict, match: str,
+) -> None:
+    from chess_anti_engine.server.app import create_app
+
+    with pytest.raises(ValueError, match=match):
+        create_app(server_root=str(tmp_path), worker_self_register=True, **kwargs)
+
+
+def test_the_cap_constants_are_create_apps_real_defaults() -> None:
+    """The loader checks the inequality against these constants because the
+    ceilings are not yaml-configurable. If `create_app`'s defaults drifted from
+    them, the loader would be checking a ceiling the server does not use."""
+    import inspect
+
+    from chess_anti_engine.server.app import create_app
+    from chess_anti_engine.utils.self_register_cap import DEFAULT_ENTRY_CEILINGS
+
+    params = inspect.signature(create_app).parameters
+    for name, value in DEFAULT_ENTRY_CEILINGS.items():
+        assert params[name].default == value, (name, params[name].default, value)
+
+
+def test_registration_stops_at_the_cap_and_known_users_still_sign_in(tmp_path: Path) -> None:
+    _seed(tmp_path, password="known-password")
+    client = _capped_client(tmp_path, cap=3)
+
+    assert _ping(client, "vol0", "secret-000").status_code == 200
+    assert _ping(client, "vol1", "secret-001").status_code == 200
+    refused = _ping(client, "vol2", "secret-002")
+    assert refused.status_code == 403, refused.text
+    assert "account cap of 3 reached" in refused.json()["detail"]
+
+    users = json.loads((tmp_path / "users.json").read_text(encoding="utf-8"))
+    assert sorted(users) == ["known", "vol0", "vol1"]
+    # The cap gates NEW accounts only.
+    assert _ping(client, "known", "known-password").status_code == 200
+    assert _ping(client, "vol1", "secret-001").status_code == 200
+
+
+def test_a_disabled_account_still_holds_its_cap_slot(tmp_path: Path) -> None:
+    """Disabling an abuser must NOT free a slot. Its retention bucket stays on
+    disk, so if disabled accounts stopped counting, the operator's natural
+    response to abuse would let buckets exceed cap + 1 and re-open #410."""
+    salt, hsh, iters = hash_password("seeded-password")
+    users = {
+        name: UserRecord(username=name, salt_b64=salt, hash_b64=hsh, iterations=iters,
+                         disabled=(name == "abuser"))
+        for name in ("known", "abuser", "other")
+    }
+    save_users(tmp_path / "users.json", users)
+    client = _capped_client(tmp_path, cap=3)
+
+    refused = _ping(client, "newcomer", "newcomer-password")
+    assert refused.status_code == 403, refused.text
+    assert "account cap of 3 reached" in refused.json()["detail"]
+    assert sorted(json.loads((tmp_path / "users.json").read_text(encoding="utf-8"))) == [
+        "abuser", "known", "other",
+    ]
+
+
+def test_a_disabled_account_counts_at_the_locked_recheck_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Same property at the AUTHORITATIVE check: the early check sees 2 accounts
+    (cap 3) and lets the request through; an operator then adds a DISABLED
+    account while it hashes. The locked recheck must count it and refuse."""
+    from chess_anti_engine.server import auth as auth_mod
+
+    _seed(tmp_path)
+    real_hash = auth_mod.hash_password
+    salt, hsh, iters = real_hash("seeded-password")
+
+    def hash_then_operator_adds_disabled(password: str) -> tuple[str, str, int]:
+        material = real_hash(password)
+        users = auth_mod.load_users(tmp_path / "users.json")
+        users["banned"] = UserRecord(username="banned", salt_b64=salt, hash_b64=hsh,
+                                     iterations=iters, disabled=True)
+        save_users(tmp_path / "users.json", users)
+        return material
+
+    salt2, hsh2, iters2 = real_hash("seeded-password")
+    users = auth_mod.load_users(tmp_path / "users.json")
+    users["second"] = UserRecord(username="second", salt_b64=salt2, hash_b64=hsh2, iterations=iters2)
+    save_users(tmp_path / "users.json", users)
+    monkeypatch.setattr(auth_mod, "hash_password", hash_then_operator_adds_disabled)
+    client = _capped_client(tmp_path, cap=3)
+
+    refused = _ping(client, "newcomer", "newcomer-password")
+    assert refused.status_code == 403, refused.text
+    assert "newcomer" not in json.loads((tmp_path / "users.json").read_text(encoding="utf-8"))
+
+
+def test_a_cap_refusal_is_charged_as_a_failed_signin(tmp_path: Path) -> None:
+    """A full server must not become a free enumeration oracle: an unknown name
+    costs what it costs with the flag off, so the failed-sign-in throttle
+    eventually answers 429 instead of 403."""
+    from chess_anti_engine.server.access import DEFAULT_FAILED_AUTH_MAX_PER_WINDOW
+
+    _seed(tmp_path)
+    client = _capped_client(tmp_path, cap=1)
+    codes = [
+        _ping(client, f"stranger{i}", "secret-stranger").status_code
+        for i in range(DEFAULT_FAILED_AUTH_MAX_PER_WINDOW + 1)
+    ]
+    assert codes[:DEFAULT_FAILED_AUTH_MAX_PER_WINDOW] == (
+        [403] * DEFAULT_FAILED_AUTH_MAX_PER_WINDOW
+    ), codes
+    assert codes[-1] == 429, codes
+
+
+def test_two_registrations_racing_at_cap_minus_one_cannot_both_succeed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Both requests pass the cheap early check (one account, cap 2) and are
+    held at a barrier AFTER hashing, so they reach the locked recheck together.
+    Exactly one may commit."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from chess_anti_engine.server import auth as auth_mod
+
+    _seed(tmp_path)
+    real_hash = auth_mod.hash_password
+    hashed = threading.Barrier(2)
+
+    def synchronized_hash(password: str) -> tuple[str, str, int]:
+        material = real_hash(password)
+        hashed.wait(timeout=10)
+        return material
+
+    monkeypatch.setattr(auth_mod, "hash_password", synchronized_hash)
+    with _capped_client(tmp_path, cap=2) as client:
+        def attempt(index: int) -> int:
+            return _ping(client, f"racer-{index}", f"racer-password-{index}").status_code
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = sorted(pool.map(attempt, range(2)))
+
+    assert results == [200, 403], results
+    users = json.loads((tmp_path / "users.json").read_text(encoding="utf-8"))
+    assert len(users) == 2, sorted(users)

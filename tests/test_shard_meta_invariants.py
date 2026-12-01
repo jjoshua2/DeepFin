@@ -996,6 +996,98 @@ def test_one_users_own_flood_still_evicts_its_own_older_evidence(tmp_path) -> No
 # ---------------------------------------------------------------------------
 
 
+def _seed_accounts(server_root, names: list[str], password: str = "pw12345678") -> None:
+    """Admin-provision several accounts (one KDF, shared material)."""
+    from chess_anti_engine.server.auth import UserRecord, hash_password, save_users
+
+    salt, hsh, iters = hash_password(password)
+    save_users(
+        server_root / "users.json",
+        {
+            n: UserRecord(username=n, salt_b64=salt, hash_b64=hsh, iterations=iters)
+            for n in names
+        },
+    )
+
+
+def _bucket_counts(server_root) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for p in _retained_quarantine(server_root, "invalid"):
+        out[p.parent.name] = out.get(p.parent.name, 0) + 1
+    return out
+
+
+def _flood_victim_then_attack(client, attackers: list[str]) -> list[int]:
+    """#410's measured shape: the victim fills the sink with LARGE entries,
+    then each attacker account adds one TINY entry. Returns attacker statuses."""
+    for i in range(6):
+        client.post(
+            "/v1/upload_shard", auth=("victim", "pw12345678"),
+            files={"file": (f"v{i}.zarr.tar", b"victim-shard %d " % i + b"x" * 4096,
+                            "application/x-tar")},
+        )
+    return [
+        client.post(
+            "/v1/upload_shard", auth=(name, "pw12345678"),
+            files={"file": ("a.zarr.tar", b"tiny", "application/x-tar")},
+        ).status_code
+        for name in attackers
+    ]
+
+
+def test_more_accounts_than_entries_zeroes_the_victim_positive_control(tmp_path) -> None:
+    """#410 REPRODUCED -- the hole the account cap exists to close. With more
+    buckets than ceiling entries, largest-first eviction takes the legitimate
+    heavy user to ZERO. Provisioned administratively, because self-registration
+    can no longer reach this shape (next test). Without this control the next
+    test's "victim survives" could be an artifact of a fixture that never
+    evicts at all."""
+    from .test_server_upload_security import _build_client
+
+    server_root = tmp_path / "server"
+    server_root.mkdir()
+    attackers = [f"attacker_{i}" for i in range(6)]
+    _seed_accounts(server_root, ["victim", *attackers])
+    client = _build_client(server_root, quarantine_max_entries=6, quarantine_max_bytes=0)
+
+    statuses = _flood_victim_then_attack(client, attackers)
+
+    # Every attacker really landed an entry: without this the control could
+    # pass vacuously on a fixture where nothing but the victim uploads.
+    assert all(code not in (401, 403, 429) for code in statuses), statuses
+    counts = _bucket_counts(server_root)
+    assert sorted(k for k in counts if k != "victim") == sorted(attackers), counts
+    assert counts.get("victim", 0) == 0, counts
+    assert sum(counts.values()) == 6, counts
+
+
+def test_the_account_cap_keeps_the_victim_above_zero(tmp_path) -> None:
+    """#410 FIXED. Same victim, same flood, same 6-entry ceiling, but the
+    attacker must MINT its accounts through self-registration -- and the
+    largest cap the server accepts is ceiling - 1 = 5 accounts in total,
+    victim included. So 4 attacker accounts register, the rest are refused
+    403, and with 5 buckets under a 6-entry ceiling the victim keeps entries."""
+    from .test_server_upload_security import _build_client
+
+    server_root = tmp_path / "server"
+    server_root.mkdir()
+    _seed_accounts(server_root, ["victim"])
+    client = _build_client(
+        server_root, quarantine_max_entries=6, quarantine_max_bytes=0,
+        worker_self_register=True, worker_self_register_max_accounts=5,
+    )
+
+    statuses = _flood_victim_then_attack(client, [f"attacker_{i}" for i in range(6)])
+
+    # Four attackers DID register and upload (so the victim's survival is not a
+    # fixture where registration refused everyone); the 5th and 6th hit the cap.
+    assert all(code not in (401, 403, 429) for code in statuses[:4]), statuses
+    assert statuses[4:] == [403, 403], statuses
+    counts = _bucket_counts(server_root)
+    assert sorted(k for k in counts if k != "victim") == [f"attacker_{i}" for i in range(4)], counts
+    assert counts.get("victim", 0) >= 1, counts
+
+
 def test_minted_accounts_cannot_raise_the_quarantine_ceiling(tmp_path) -> None:
     """⚑⚑ REGRESSION (#407 re-review, P2). The per-user budget's stated premise
     was "usernames are administrator-created, so the bucket count is bounded".
@@ -1019,9 +1111,13 @@ def test_minted_accounts_cannot_raise_the_quarantine_ceiling(tmp_path) -> None:
 
     server_root = tmp_path / "server"
     server_root.mkdir()
+    # #410: self-registration now refuses to start with `cap >= ceiling`, which
+    # is the point of #410 -- so the buckets this test needs are provisioned
+    # the way an operator would. The property under test is the same: more
+    # accounts than ceiling entries must not buy ceiling.
+    _seed_accounts(server_root, ["attacker_a", "attacker_b", "attacker_c"])
     client = _build_client(
         server_root, quarantine_max_entries=3, quarantine_max_bytes=0,
-        worker_self_register=True,
     )
 
     for account in ("attacker_a", "attacker_b", "attacker_c"):
@@ -1058,9 +1154,9 @@ def test_minted_accounts_cannot_raise_the_arena_ceiling(tmp_path) -> None:
 
     server_root = tmp_path / "server"
     server_root.mkdir()
+    _seed_accounts(server_root, ["a_one", "a_two", "a_three"])  # see the test above
     client = _build_client(
         server_root, arena_max_entries=2, arena_max_bytes=0,
-        worker_self_register=True,
     )
 
     for account in ("a_one", "a_two", "a_three"):
