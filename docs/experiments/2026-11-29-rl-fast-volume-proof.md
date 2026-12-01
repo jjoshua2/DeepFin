@@ -53,26 +53,33 @@ amendment).
   merges.
 
 **Operational note (facts; no rule change).**
-- At the pin, `scripts/simple_rl_loop.py` (collect) and `scripts/arena_standard.py` (seats) each run
-  `chess_anti_engine/utils/gpu_gate.py` before GPU work. That gate allows at most 3,894 MiB of GPU memory (the largest
-  banked idle reading, 3,382, plus 512, because `GPU_IDLE_BASELINE` does not exist) and requires utilisation < 10 %. It
-  is stricter than `gpu_guard_fv.sh`'s idle rule.
-- So a start during desktop use above that gate is refused. The launcher exits 8, and a seat refused this way is left
-  PARTIAL with zero games; move it aside as the launcher's message says. Arm D of the chain record hit exactly this once.
-- The operator launches when the GPU reads inside that gate. At 06:45 EST 12-01 it read 3,832 MiB at 0 %.
+- **Two different gates apply.**
+  - At the pin, `simple_rl_loop.py run` (training) and `arena_standard.py` (seats) run
+    `chess_anti_engine/utils/gpu_gate.py` before GPU work. That gate allows at most 3,894 MiB (the largest banked idle
+    reading, 3,382, plus 512, because `GPU_IDLE_BASELINE` does not exist) and requires utilisation < 10 %.
+  - `simple_rl_loop.py collect` does not run that gate. Its only `require_gpu_idle` call is in the `run` subcommand
+    (`scripts/simple_rl_loop.py:541-542`). In arm D's run, `collect_G2.log` has no `gpu_gate` line, while `train_G2.log`
+    and the arena seat logs have them.
+  - So bench and collect steps are held only by `gpu_guard_fv.sh` (idle_mib + 1,536 MiB, < 20 %).
+- **What that means for a launch.** A launch above the gate but inside the guard proceeds through Stage 0 and G1's
+  collect (about 16 h). It is then refused at G1's training or at its first arena seat, with launcher exit 8; a refused
+  seat is left PARTIAL with zero games and must be moved aside as the launcher's message says. Arm D of the chain record
+  hit the seat case once. Launching inside the gate avoids this.
+- At 06:45 EST 12-01 the GPU read 3,832 MiB at 0 %, inside both, so the planned launch is unaffected.
 
 **Disk.** The record states no total disk need. Its launcher's floors are 10 GiB free before each bench, 40 GiB before
 each collect and 20 GiB before each retarget (exit 88). An estimate from the measured stock collects at this pin:
-- a stock 27,955-game collect used 7.49 GB for 2.82M rows (`pool_G2` of the chain's arm C);
-- G3's retargeted pool used 7.53 GB for 2.85M rows;
-- an arm dir uses about 1.8 GB.
+- a stock 27,955-game collect used 7.85 GB (7.31 GiB, allocated blocks) for 2.82M rows (`pool_G2` of the chain's arm C);
+- G3's retargeted pool used 7.90 GB (7.36 GiB) for 2.85M rows;
+- an arm dir uses about 1.9 GB.
 
-At the registered dose of about 1.78M stored rows per generation, that is about 4.7 GB for the collect, 4.7 GB for the
-retarget, 0.4 GB for the game log and 1.8 GB for the arm dir: **about 12 GB per generation and about 24 GB for both**,
-with Stage 0 and the reads under 1 GB. At the row cap of 2.5M per generation it is about 31 GB.
+At the registered dose of about 1.78M stored rows per generation that comes to **about 12.6 GB per generation and about
+25 GB for both**, with Stage 0 and the reads under 1 GB. The components are about 5.0 GB for the collect, 4.9 GB for the
+retarget, 0.4 GB for the game log and 1.9 GB for the arm dir; scaling the whole earlier estimate gives the slightly larger
+12.6, which is kept as the bound. At the row cap of 2.5M per generation it is **about 33 GB**.
 
-60 GB was free at 06:45 EST 12-01. **That covers the registered dose.** Even at the row cap, the 40 GiB floor before
-G2's collect still has about 44 GB free, provided nothing else writes to the disk meanwhile.
+About 60 GiB (63.4 GB) was free on 12-01. **That covers the registered dose.** Even at the row cap, about 47 GB (44 GiB)
+would remain before G2's collect, above its 40 GiB floor, provided nothing else writes to the disk meanwhile.
 
 ## Why
 
