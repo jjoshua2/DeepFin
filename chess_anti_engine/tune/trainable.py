@@ -339,6 +339,15 @@ def _init_eval_stockfish(tc: TrialConfig) -> StockfishUCI | None:
     return _make_stockfish_uci(tc, nodes=tc.eval_sf_nodes, multipv=1)
 
 
+# The difficulty state every PID checkpoint carries (``DifficultyPID.state_dict``).
+# The remaining keys (held_*, metric_min/max_nodes, last_regret_fit_slope,
+# regret_stage_complete) have documented legacy fallbacks in ``load_state_dict``.
+PID_RESUME_REQUIRED_KEYS: tuple[str, ...] = (
+    "nodes", "wdl_regret", "ema_winrate", "games_since_adjust",
+    "regret_history", "nodes_history",
+)
+
+
 def _init_pid(
     tc: TrialConfig, config: dict, restored_pid_state, sf, *, require_complete: bool = False,
 ):
@@ -358,6 +367,19 @@ def _init_pid(
             "REFUSING to resume: the checkpoint's PID state did not reach the "
             "controller (pid_state.json missing or unreadable)"
         )
+    if require_complete and isinstance(restored_pid_state, dict):
+        absent = [
+            k for k in PID_RESUME_REQUIRED_KEYS
+            if k not in restored_pid_state
+            and not (k == "regret_history" and "inverse_history" in restored_pid_state)
+        ]
+        if absent:
+            # `load_state_dict` fills absent keys from the just-built
+            # controller WITHOUT counting a fallback, so an empty or truncated
+            # file would otherwise resume at a newly initialised difficulty.
+            raise IncompleteResumeCheckpointError(
+                f"REFUSING to resume: pid_state.json lacks {absent}"
+            )
     if restored_pid_state is not None:
         try:
             pid.load_state_dict(restored_pid_state)

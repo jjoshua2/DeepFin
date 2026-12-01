@@ -78,7 +78,14 @@ class _Ckpt:
 
 
 _SAVED_RNG = np.random.default_rng(41).bit_generator.state
-_PID_STATE = {"nodes": 75000, "ema_winrate": 0.5}
+def _pid_state() -> dict:
+    """A real controller's ``state_dict``, as the checkpoint writer saves it."""
+    pid = _init_pid(TrialConfig(sf_pid_enabled=True), {}, None, None)
+    assert pid is not None
+    return json.loads(json.dumps(pid.state_dict()))
+
+
+_PID_STATE = _pid_state()
 
 
 def _complete_checkpoint(tmp_path: Path) -> tuple[Path, Trainer]:
@@ -243,7 +250,7 @@ def _pid_tc() -> TrialConfig:
 
 
 def test_a_resume_refuses_a_pid_state_that_restores_only_in_part() -> None:
-    bad = {"nodes": "not-a-number"}
+    bad = {**_PID_STATE, "nodes": "not-a-number"}
     with pytest.raises(IncompleteResumeCheckpointError, match="pid_restore_fallbacks"):
         _init_pid(_pid_tc(), {}, bad, None, require_complete=True)
     pid = _init_pid(_pid_tc(), {}, bad, None)  # salvage/legacy: tolerated, counted
@@ -301,3 +308,59 @@ def test_the_trial_wires_resume_strictness_into_the_pid() -> None:
 
     src = inspect.getsource(trainable.train_trial)
     assert 'require_complete=restore.startup_source == "checkpoint"' in src
+
+
+# Spelled out, not imported (see the meta-key test).
+@pytest.mark.parametrize("key", [
+    "nodes", "wdl_regret", "ema_winrate", "games_since_adjust", "regret_history", "nodes_history",
+])
+def test_a_resume_refuses_a_pid_state_missing_a_core_field(key: str) -> None:
+    """`load_state_dict` back-fills absent keys from the fresh controller without
+    counting a fallback, so the counter alone cannot see a truncated file."""
+    state = {k: v for k, v in _PID_STATE.items() if k != key}
+    with pytest.raises(IncompleteResumeCheckpointError, match=key):
+        _init_pid(_pid_tc(), {}, state, None, require_complete=True)
+    assert _init_pid(_pid_tc(), {}, state, None) is not None  # salvage: tolerated
+
+
+def test_the_legacy_inverse_history_name_still_resumes() -> None:
+    state = dict(_PID_STATE)
+    state["inverse_history"] = state.pop("regret_history")
+    assert _init_pid(_pid_tc(), {}, state, None, require_complete=True) is not None
+
+
+def test_a_lost_zclip_ema_refuses(tmp_path: Path) -> None:
+    ckpt_dir, _ = _complete_checkpoint(tmp_path)
+    payload = torch.load(ckpt_dir / "trainer.pt", map_location="cpu", weights_only=False)
+    payload["zclip"] = None
+    torch.save(payload, ckpt_dir / "trainer.pt")
+    _assert_refused(tmp_path, ckpt_dir, "ZClip")
+
+
+def test_a_poisoned_zclip_ema_is_reset_not_refused(tmp_path: Path) -> None:
+    """The loader refuses a non-finite EMA on purpose; warmup is the recovery."""
+    ckpt_dir, _ = _complete_checkpoint(tmp_path)
+    payload = torch.load(ckpt_dir / "trainer.pt", map_location="cpu", weights_only=False)
+    payload["zclip"] = {"initialized": True, "mean": float("nan"), "var": 1.0, "buffer": []}
+    torch.save(payload, ckpt_dir / "trainer.pt")
+    restore, _, target = _resume(tmp_path, ckpt_dir)
+    assert restore.startup_source == "checkpoint"
+    report = target.last_load_report
+    assert report is not None
+    assert not report.zclip_restored
+    assert report.zclip_payload_poisoned
+
+
+def test_dropped_optimizer_moments_refuse(tmp_path: Path) -> None:
+    ckpt_dir, _ = _complete_checkpoint(tmp_path)
+    payload = torch.load(ckpt_dir / "trainer.pt", map_location="cpu", weights_only=False)
+    slot, state = next(
+        (k, v) for k, v in payload["opt"]["state"].items()
+        if any(torch.is_tensor(t) and t.dim() >= 1 and t.numel() > 1 for t in v.values())
+    )
+    for key, value in list(state.items()):
+        if torch.is_tensor(value) and value.dim() >= 1 and value.numel() > 1:
+            state[key] = torch.zeros(1, 1)
+    payload["opt"]["state"][slot] = state
+    torch.save(payload, ckpt_dir / "trainer.pt")
+    _assert_refused(tmp_path, ckpt_dir, "optimizer moments")

@@ -200,6 +200,8 @@ def peek_checkpoint_arch(ckpt) -> dict | None:
 #   swa_model         present only when SWA is enabled (then required)
 #   arch, opt_param_names, grad_clip_mode, fresh_rl_donor_provenance
 #                     older writers omitted them; each has a defined fallback
+#   a POISONED ZClip EMA (non-finite / negative variance): the loader refuses it
+#                     on purpose and restarts warmup -- the designed recovery
 #   holdout/EMA/yaml_keys/salvage fields in trial_meta.json  (same)
 # After `Trainer.load`, a same-trial resume must also show every model tensor
 # loaded and the optimizer and scheduler state accepted (``CheckpointLoadReport``);
@@ -265,6 +267,15 @@ def _check_resume_load_report(ckpt_dir: Path, trainer) -> None:
         )
     if not report.optimizer_restored:
         problems.append("the optimizer state in trainer.pt was rejected (it would cold-start)")
+    if report.optimizer_slots_reset:
+        problems.append(
+            "the optimizer moments of "
+            f"{list(report.optimizer_slots_reset)[:5]} did not fit and were dropped"
+        )
+    if not report.zclip_restored and not report.zclip_payload_poisoned:
+        # A poisoned (non-finite / negative-variance) EMA is refused by the
+        # loader on purpose and restarts warmup; that stays allowed.
+        problems.append("the ZClip adaptive EMA in trainer.pt was not restored")
     if not report.scheduler_restored:
         problems.append("the LR scheduler state in trainer.pt was not restored")
     if report.swa_expected and not report.swa_restored:

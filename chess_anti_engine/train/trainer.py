@@ -212,6 +212,34 @@ class CheckpointLoadReport:
     scheduler_restored: bool
     swa_expected: bool
     swa_restored: bool
+    # Parameters whose optimizer moments were DROPPED after an accepted load
+    # (``reset_mismatched_optimizer_state``): they restart at zero moments.
+    optimizer_slots_reset: tuple[str, ...] = ()
+    # ``load_zclip_state`` took the checkpoint's adaptive EMA. False with
+    # ``zclip_payload_poisoned`` is the loader's deliberate refusal of a
+    # non-finite or negative-variance EMA (a fresh warmup is the designed
+    # recovery from a poisoned clipper); False without it is a lost EMA.
+    zclip_restored: bool = True
+    zclip_payload_poisoned: bool = False
+
+
+def zclip_payload_is_poisoned(state: Any) -> bool:
+    """True for a ZClip payload ``load_zclip_state`` refuses as poisoned.
+
+    Mirrors that method's two deliberate refusals (non-finite mean/var/buffer,
+    negative variance); malformed or absent payloads are NOT poisoned, they
+    are missing state.
+    """
+    if not isinstance(state, dict):
+        return False
+    try:
+        mean, var = state.get("mean"), state.get("var")
+        values = [float(v) for v in (mean, var, *(state.get("buffer") or [])) if v is not None]
+    except (TypeError, ValueError):
+        return False
+    if not all(math.isfinite(v) for v in values):
+        return True
+    return var is not None and float(var) < 0.0
 
 
 class UntrustedOptimizerStateError(ValueError):
@@ -7197,6 +7225,7 @@ class Trainer:
         fresh_opt_state = self.opt.state_dict()
         fresh_scheduler_state = self._scheduler.state_dict()
         optimizer_state_loaded = True
+        optimizer_slots_reset: tuple[str, ...] = ()
         try:
             opt_state = ckpt["opt"]
             n_ckpt_params = sum(len(g.get("params", ())) for g in opt_state.get("param_groups", []))
@@ -7360,6 +7389,7 @@ class Trainer:
                 self.opt,
                 param_names={id(p): n for n, p in self.model.named_parameters()},
             )
+            optimizer_slots_reset = tuple(reset)
             if reset:
                 logging.getLogger(__name__).warning(
                     "Dropped donor optimizer state for %d parameter(s) whose "
@@ -7493,6 +7523,9 @@ class Trainer:
             scheduler_restored=scheduler_state_loaded,
             swa_expected=self._swa_model is not None,
             swa_restored=swa_restored,
+            optimizer_slots_reset=optimizer_slots_reset,
+            zclip_restored=zclip_restored,
+            zclip_payload_poisoned=zclip_payload_is_poisoned(ckpt.get("zclip")),
         )
 
     def export_swa(self, path: Path, dataloader: Any = None) -> None:
