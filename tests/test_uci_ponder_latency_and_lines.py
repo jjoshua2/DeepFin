@@ -25,6 +25,7 @@ import chess
 import pytest
 
 from chess_anti_engine.mcts.gumbel_c import _realized_candidate_width
+from chess_anti_engine.moves import index_to_move
 from chess_anti_engine.uci.engine import Engine, _ponder_line_for_gui
 from chess_anti_engine.uci.search import (
     _BOOTSTRAP_NPS_PER_MS,
@@ -113,12 +114,20 @@ def _engine_with_recording_worker() -> tuple[Engine, MagicMock]:
     return Engine(worker=worker), worker
 
 
-def test_a_ponder_phase_caps_its_chunks_at_a_share_of_the_real_moves_clock() -> None:
+def test_a_ponder_phase_caps_its_chunks_at_the_real_moves_deadline_and_clock_share() -> None:
     engine, worker = _engine_with_recording_worker()
     engine._pending_real_limits = SearchLimits(deadline_ms=37, optimum_ms=25)
     engine._pending_real_budget_ms = 470  # the clock less MoveOverheadMs
     engine._run_one_phase(SearchLimits(ponder=True), is_ponder=True, board=chess.Board())
-    assert worker.run.call_args.kwargs["chunk_ms_cap"] == pytest.approx(0.25 * 470)
+    # A low clock: the move's own deadline binds (a quarter of the clock, 117 ms,
+    # let the wait overspend a 37 ms move).
+    assert worker.run.call_args.kwargs["chunk_ms_cap"] == 37.0
+    # A deadline above a quarter of the clock: the quarter binds.
+    engine._pending_real_limits = SearchLimits(deadline_ms=4000, optimum_ms=2500)
+    engine._pending_real_budget_ms = 10_000
+    engine._run_one_phase(SearchLimits(ponder=True), is_ponder=True, board=chess.Board())
+    assert worker.run.call_args.kwargs["chunk_ms_cap"] == pytest.approx(0.25 * 10_000)
+    engine._pending_real_limits = SearchLimits(deadline_ms=37, optimum_ms=25)
     # No budget recorded: the real move's deadline.
     engine._pending_real_budget_ms = None
     engine._run_one_phase(SearchLimits(ponder=True), is_ponder=True, board=chess.Board())
@@ -132,6 +141,55 @@ def test_a_ponder_phase_caps_its_chunks_at_a_share_of_the_real_moves_clock() -> 
     engine._pending_real_budget_ms = 470
     engine._run_one_phase(SearchLimits(deadline_ms=500), is_ponder=False, board=chess.Board())
     assert worker.run.call_args.kwargs["chunk_ms_cap"] is None
+
+
+def test_a_ponder_phase_ranks_the_predicted_reply_first_in_its_info() -> None:
+    engine, worker = _engine_with_recording_worker()
+    engine._popped_ponder_move = chess.Move.from_uci("e7e5")
+    engine._run_one_phase(SearchLimits(ponder=True), is_ponder=True, board=chess.Board("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"))
+    assert worker.run.call_args.kwargs["info_lead_move"] == "e7e5"
+    engine._run_one_phase(SearchLimits(deadline_ms=500), is_ponder=False, board=chess.Board())
+    assert worker.run.call_args.kwargs["info_lead_move"] is None
+
+
+def test_info_lines_rank_the_lead_move_first_with_its_own_line() -> None:
+    """The search ranks lines by visits; with ``info_lead_move`` the named root
+    move's own line (its Q, its PV) is rank 1 -- the line a ponder phase needs
+    while the opponent's favourite is another reply. Search unchanged."""
+    after_e4 = chess.Board()
+    after_e4.push_uci("e2e4")
+    runs = {}
+    for lead in (None, "lead"):
+        worker = _tiny_worker()
+        lines: list[tuple[tuple[str, ...], int]] = []
+
+        def info_cb(**kw: Any) -> None:
+            if kw.get("pv") and kw.get("multipv") in (None, 1):
+                lines.append((tuple(kw["pv"]), int(kw["score_cp"])))  # noqa: B023
+
+        try:
+            if lead is None:
+                result = worker.run(after_e4, stop_event=threading.Event(), deadline=Deadline(None),
+                                    max_nodes=512, info_cb=info_cb)
+                acts, vis = worker._tree.get_children_visits(worker._root_id)
+                ranked = sorted(zip(vis.tolist(), acts.tolist(), strict=True), reverse=True)
+                # A reply the search visited well but does not prefer.
+                lead_move = next(
+                    index_to_move(int(a), after_e4).uci() for v, a in ranked[1:] if v >= 4
+                )
+            else:
+                result = worker.run(after_e4, stop_event=threading.Event(), deadline=Deadline(None),
+                                    max_nodes=512, info_cb=info_cb,
+                                    info_lead_move=lead_move)
+            runs[lead] = (result, lines)
+        finally:
+            worker.close()
+    plain, led = runs[None], runs["lead"]
+    assert plain[0].bestmove_uci == led[0].bestmove_uci != lead_move  # search unchanged
+    assert plain[1][-1][0][0] != lead_move
+    assert led[1], "no info line"
+    assert led[1][-1][0][0] == lead_move
+    assert len(led[1][-1][0]) >= 2  # its own continuation, re-expressible for the GUI
 
 
 # -- info lines ---------------------------------------------------------------
