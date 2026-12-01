@@ -52,7 +52,9 @@ unless:
   records a ``device_identity`` (written by the arena since multi-device reads)
   and those identities are equal with the per-instance keys (``index``,
   ``uuid``) left out -- the same card model, memory, driver, CUDA / cuDNN and
-  torch build -- with no field unknown. Anything else is refused unless
+  torch build -- with no field unknown, and every scored game of each run
+  carries that run's ``device_identity_sha256`` (a run resumed on another card
+  is not certified by its last invocation). Anything else is refused unless
   ``--allow-device-mismatch REASON`` is given, which pools it with the reason in
   the notes. A cross-device pool reports both strings and identities under
   ``device_check`` (absent when every run used one device string);
@@ -135,6 +137,7 @@ from pathlib import Path
 from typing import Any
 
 from chess_anti_engine.eval.device_identity import comparable as comparable_identity
+from chess_anti_engine.eval.device_identity import identity_digest
 from chess_anti_engine.eval.model_provenance import ProvenanceError, seat_files
 
 Z95 = 1.96
@@ -690,13 +693,17 @@ def check_looks_are_one_match(looks: Sequence[dict[str, Any]]) -> None:
 
 
 def check_devices(rows: Sequence[tuple[str, dict[str, Any]]],
-                  allow_mismatch: str | None = None) -> dict[str, Any] | None:
+                  allow_mismatch: str | None = None,
+                  games: Sequence[Games] | None = None) -> dict[str, Any] | None:
     """Every run's device, compared. None when every run used ONE device string (the
     single-device rule, unchanged); else the record of the cross-device comparison.
 
     Different strings pool when every row's ``device_identity`` is recorded, has no
-    unknown (null) field, and all are equal without their per-instance keys. Otherwise
-    the pool is refused, unless ``allow_mismatch`` (a non-empty reason) is given."""
+    unknown (null) field, and all are equal without their per-instance keys, and every
+    scored game of each run (``games``, parallel to ``rows``) carries that row's
+    ``device_identity_sha256`` -- a run resumed on another card or stack would
+    otherwise be certified by its last invocation alone. Otherwise the pool is
+    refused, unless ``allow_mismatch`` (a non-empty reason) is given."""
     devices = {name: row.get(DEVICE_FIELD) for name, row in rows}
     if len(set(devices.values())) <= 1:
         return None
@@ -712,6 +719,19 @@ def check_devices(rows: Sequence[tuple[str, dict[str, Any]]],
         unknown = [k for k in keys if ident.get(k) is None]
         if unknown:
             problems.append(f"{name} ({devices[name]}): unknown {', '.join(unknown)}")
+    for (name, _row), run_games in zip(rows, games or [None] * len(rows), strict=True):
+        ident = identities[name]
+        if run_games is None or not isinstance(ident, dict):
+            continue
+        want = identity_digest(ident)
+        tags = Counter(g.get("device_identity_sha256") for g in run_games.values())
+        if tags.get(None):
+            problems.append(f"{name}: {tags[None]} game(s) carry no device_identity_sha256 (played by an arena "
+                            "before it recorded one), so the card that played them is unknown")
+        other = sum(n for t, n in tags.items() if t is not None and t != want)
+        if other:
+            problems.append(f"{name}: {other} game(s) were played on another device identity than the row's "
+                            "(a resume across cards or software)")
     if present:
         first_name, first = next(iter(present.items()))
         for name, ident in present.items():
@@ -766,7 +786,8 @@ def run_looks(paths: Sequence[tuple[Path, Path, Path, Path]], *, arm: str,
              for p, (la, lb) in zip(paths, labels, strict=True)]
     check_looks_are_one_match(looks)
     device_check = check_devices([(f"look {i + 1} run {side.upper()}", lk[f"{side}_row"])
-                                  for i, lk in enumerate(looks) for side in ("a", "b")], allow_device_mismatch)
+                                  for i, lk in enumerate(looks) for side in ("a", "b")], allow_device_mismatch,
+                                 games=[lk[f"{side}_games"] for lk in looks for side in ("a", "b")])
     seeds = [(lk["a_header"].get("settings") or {}).get("seed") for lk in looks]
     if look_seeds is not None and seeds != [int(x) for x in look_seeds[:len(looks)]]:
         raise PoolError(f"the looks given have seeds {seeds}, but looks 1..{len(looks)} are registered as "

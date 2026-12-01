@@ -5,8 +5,9 @@ Without GPUs the two seats of a small real read (tiny nets, CPU) are played
 as a caller launches one ``arena_standard.py --device cuda:N`` per card. Every
 game must be identical. The result rows are then relabelled as the rows of
 cuda:0 / cuda:1 of one card model -- ``device``, ``device_identity`` and the
-``eval_max_batch_realised`` a hoisted CUDA run records; the game logs are not
-touched -- and the pool must give the same contrast as the one-device read,
+``eval_max_batch_realised`` a hoisted CUDA run records, and each game row's
+``device_identity_sha256`` to match; moves, scores and results are not touched --
+and the pool must give the same contrast as the one-device read,
 with the cross-device comparison recorded. What only two real cards can show
 (bit-identity across cards of one model, contexts, memory) is not claimed here.
 """
@@ -29,7 +30,7 @@ from tests.simple_rl_helpers import save_tiny_checkpoint
 REPO = Path(__file__).resolve().parents[1]
 GPU = {"type": "cuda", "torch": "2.10.0+cu128", "torch_cuda": "12.8", "name": "NVIDIA GeForce RTX 5090",
        "capability": [12, 0], "total_memory_mib": 32607, "multi_processor_count": 170, "cudnn": 91002,
-       "cuda_driver_api": 12090, "driver_version": "581.57"}
+       "driver_version": "581.57"}
 
 
 def _inputs(tmp: Path) -> tuple[Path, Path, Path]:
@@ -73,11 +74,16 @@ def _games(path: Path) -> dict[tuple[int, int], tuple[Any, ...]]:
     return out
 
 
-def _relabel(results: Path, index: int) -> None:
+def _relabel(results: Path, games: Path, index: int) -> None:
+    ident = {**GPU, "index": index, "uuid": f"GPU-{index}"}
     rows = [json.loads(r) for r in results.read_text().splitlines() if r.strip()]
-    rows[-1].update(device=f"cuda:{index}", device_identity={**GPU, "index": index, "uuid": f"GPU-{index}"},
-                    eval_max_batch_realised=rows[-1]["eval_max_batch"])
+    rows[-1].update(device=f"cuda:{index}", device_identity=ident, eval_max_batch_realised=rows[-1]["eval_max_batch"])
     results.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    lines = [json.loads(r) for r in games.read_text().splitlines() if r.strip()]
+    for line in lines:
+        if line.get("kind") == "game":
+            line["device_identity_sha256"] = ident_mod.identity_digest(ident)
+    games.write_text("".join(json.dumps(r) + "\n" for r in lines))
 
 
 def _pool(tmp: Path, arm: Path) -> dict[str, Any]:
@@ -99,10 +105,11 @@ def test_seats_split_over_two_processes_play_the_same_games_and_pool_to_the_same
         row = json.loads((two / f"{seat}.jsonl").read_text().splitlines()[-1])
         assert row["device"] == "cpu"
         assert row["device_identity"]["type"] == "cpu"   # recorded by every run, read at its start
-    _relabel(one / "A.jsonl", 0)
-    _relabel(one / "B.jsonl", 0)
-    _relabel(two / "A.jsonl", 0)
-    _relabel(two / "B.jsonl", 1)
+        tags = {json.loads(r).get("device_identity_sha256") for r in (two / f"{seat}.games.jsonl").read_text().splitlines()
+                if json.loads(r).get("kind") == "game"}
+        assert tags == {ident_mod.identity_digest(row["device_identity"])}   # every game names the card
+    for d, seat, index in ((one, "A", 0), (one, "B", 0), (two, "A", 0), (two, "B", 1)):
+        _relabel(d / f"{seat}.jsonl", d / f"{seat}.games.jsonl", index)
     single, split = _pool(one, arm), _pool(two, arm)
     assert split["result"] == single["result"]
     assert "device_check" not in single
@@ -127,6 +134,14 @@ def test_the_identity_names_the_card_and_its_stack(monkeypatch: pytest.MonkeyPat
     assert (got["name"], got["capability"], got["total_memory_mib"]) == ("Card X", [12, 0], 32768)
     assert (got["driver_version"], got["cudnn"]) == ("581.57", 91002)
     assert ident_mod.comparable(got).keys() == got.keys() - {"index", "uuid"}
+    # Codex on #1590: every field of a healthy card is read through an API this torch has, so two
+    # cards of one model pass the pool's completeness rule without an override.
+    assert None not in ident_mod.comparable(got).values()
+    rows = [(f"run {i}", {"device": f"cuda:{i}", "device_identity": {**got, "index": i, "uuid": f"GPU-{i}"}})
+            for i in (0, 1)]
+    check = pool_mod.check_devices(rows)
+    assert check is not None
+    assert check["mode"] == "same_identity"
     cpu = ident_mod.device_identity("cpu")
     assert cpu["type"] == "cpu"
     assert "index" not in cpu

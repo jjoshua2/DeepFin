@@ -79,7 +79,7 @@ from chess_anti_engine.eval.seat_value import SeatValue, parse_recal
 from chess_anti_engine.eval.sprt import SprtMonitor, SprtSpec
 from chess_anti_engine.moves import ActionDecodeError
 from chess_anti_engine.utils.claimable_outcome import outcome_claim_draw
-from chess_anti_engine.eval.device_identity import bind_current_device, device_identity
+from chess_anti_engine.eval.device_identity import bind_current_device, device_identity, identity_digest
 from chess_anti_engine.eval.model_provenance import (
     ProvenanceError,
     openings_sha256,
@@ -3392,6 +3392,7 @@ def run_arena(
     # legs played on two cards of one model from legs that are not comparable.
     bind_current_device(device)
     played_on = device_identity(device)
+    played_on_sha256 = identity_digest(played_on)   # on every game row: a resume across cards shows per game
 
     if (openings_path is None) == (openings_fen is None):
         raise SystemExit("exactly one of openings_path / openings_fen is required")
@@ -3870,6 +3871,9 @@ def run_arena(
             # fingerprint, so a resumed log can hold both values.
             "compile": this_compile,
             "eval_hoist": this_hoist,
+            # The card / stack that played THIS game (device_identity.identity_digest of
+            # the result row's device_identity); device is outside the fingerprint too.
+            "device_identity_sha256": played_on_sha256,
             "chunk": None if chunk is None else int(chunk),
             "loop": loop,
             "duration_s": round(float(duration_s), 2),

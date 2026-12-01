@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from chess_anti_engine.eval.device_identity import identity_digest
 from chess_anti_engine.eval.model_provenance import seat_files
 from scripts import arena_seat_balanced_pool as pool_mod
 
@@ -69,8 +70,13 @@ def _row(label: str, *, pairs: int, scores: list[float], over: dict[str, Any]) -
 def _write_run(tmp: Path, label: str, *, candidate: str, reference: str, openings: list[str],
                game_scores: list[tuple[float, float]], row_over: dict[str, Any] | None = None,
                settings_over: dict[str, Any] | None = None, created: str = CREATED,
-               drop_game: tuple[int, int] | None = None) -> tuple[Path, Path]:
-    """One arena run: game_scores[p] = the candidate's two game scores of pair p. Returns (games, results)."""
+               drop_game: tuple[int, int] | None = None,
+               game_over: dict[tuple[int, int], dict[str, Any]] | None = None) -> tuple[Path, Path]:
+    """One arena run: game_scores[p] = the candidate's two game scores of pair p. Returns (games, results).
+    A row with a ``device_identity`` tags every game with its digest, as the arena does; ``game_over``
+    overrides fields of single games."""
+    ident = (row_over or {}).get("device_identity")
+    tag = {"device_identity_sha256": identity_digest(ident)} if isinstance(ident, dict) else {}
     log = tmp / f"{label}.games.jsonl"
     header = {"kind": "header", "fingerprint": f"fp_{label}", "created": created,
               "settings": _settings(candidate, reference, len(openings), settings_over or {})}
@@ -80,7 +86,8 @@ def _write_run(tmp: Path, label: str, *, candidate: str, reference: str, opening
             if (p, half) == drop_game:
                 continue
             lines.append(json.dumps({"kind": "game", "pair_id": p, "half": half, "opening_fen": fen,
-                                     "opening_uci": ["e2e4"], "score_candidate": s, "a_is_white": half == 0}))
+                                     "opening_uci": ["e2e4"], "score_candidate": s, "a_is_white": half == 0,
+                                     **tag, **(game_over or {}).get((p, half), {})}))
     log.write_text("\n".join(lines) + "\n")
     # What the current arena banks in every result row (arena_standard.arena_provenance).
     cand_files, ref_files = seat_files(candidate), seat_files(reference)
@@ -729,8 +736,7 @@ def _gpu(index: int, **over: Any) -> dict[str, Any]:
     ident: dict[str, Any] = {
         "type": "cuda", "torch": "2.10.0+cu128", "torch_cuda": "12.8", "index": index,
         "name": "NVIDIA GeForce RTX 5090", "capability": [12, 0], "total_memory_mib": 32607,
-        "multi_processor_count": 170, "uuid": f"GPU-{index}", "cudnn": 91002, "cuda_driver_api": 12090,
-        "driver_version": "581.57"}
+        "multi_processor_count": 170, "uuid": f"GPU-{index}", "cudnn": 91002, "driver_version": "581.57"}
     ident.update(over)
     return ident
 
@@ -809,3 +815,20 @@ def test_a_look_played_on_another_card_of_the_model_pools_and_another_model_is_r
     bad = _look(tmp_path, 3, [0.0, 0.5], [0.25, 0.0], ["r", "s"], row=_on(1, capability=[8, 9]))
     with pytest.raises(pool_mod.PoolError, match=r"look 2 run A \(cuda:1\) differs .* in capability"):
         pool_mod.run_looks([one, bad], arm=arm)
+
+
+@pytest.mark.parametrize(("game_over", "match"), [
+    ({(1, 0): {"device_identity_sha256": "f" * 64}}, r"look 1 run B: 1 game\(s\) were played on another device identity"),
+    ({(2, 1): {"device_identity_sha256": None}}, r"look 1 run B: 1 game\(s\) carry no device_identity_sha256"),
+])
+def test_a_run_whose_games_did_not_all_play_on_its_identity_is_refused(
+        tmp_path: Path, game_over: dict[tuple[int, int], dict[str, Any]], match: str) -> None:
+    """Codex on #1590: a seat resumed on another card must not be certified by its last invocation."""
+    arm, base = _nets(tmp_path)
+    fens = ["f0", "f1", "f2"]
+    a_log, a_res = _write_run(tmp_path, "A", candidate=arm, reference=base, openings=fens,
+                              game_scores=[_split(x) for x in EX_A[:3]], row_over=_on(0))
+    b_log, b_res = _write_run(tmp_path, "B", candidate=base, reference=arm, openings=fens,
+                              game_scores=[_split(x) for x in EX_B[:3]], row_over=_on(1), game_over=game_over)
+    with pytest.raises(pool_mod.PoolError, match=f"played on different devices.*{match}"):
+        pool_mod.run(a_log, b_log, a_res, b_res, arm=arm)

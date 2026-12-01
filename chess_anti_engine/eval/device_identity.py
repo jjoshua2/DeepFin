@@ -8,6 +8,8 @@ records with the per-instance keys (which card) left out.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import subprocess
 from typing import Any, cast
 
@@ -18,6 +20,12 @@ INSTANCE_KEYS = frozenset({"index", "uuid"})
 def comparable(identity: dict[str, Any]) -> dict[str, Any]:
     """The identity without its per-instance keys."""
     return {k: v for k, v in identity.items() if k not in INSTANCE_KEYS}
+
+
+def identity_digest(identity: dict[str, Any]) -> str:
+    """sha256 of the comparable identity: what every game row of a run carries, so a
+    seat resumed on another card or stack is visible game by game."""
+    return hashlib.sha256(json.dumps(comparable(identity), sort_keys=True).encode()).hexdigest()
 
 
 def _nvidia_driver_version() -> str | None:
@@ -55,18 +63,16 @@ def device_identity(device: str) -> dict[str, Any]:
         return out
     index = cast("int | None", dev.index)  # typed int by torch's stubs; None for a bare "cuda"
     out.update(index=index, name=None, capability=None, total_memory_mib=None, multi_processor_count=None,
-               uuid=None, cudnn=None, cuda_driver_api=None, driver_version=_nvidia_driver_version())
+               uuid=None, cudnn=None, driver_version=_nvidia_driver_version())
     if not torch.cuda.is_available():
         return out
     idx = int(torch.cuda.current_device()) if index is None else int(index)
     props = torch.cuda.get_device_properties(idx)
-    driver_api = getattr(torch._C, "_cuda_getDriverVersion", None)
     out.update(index=idx, name=str(props.name), capability=[int(props.major), int(props.minor)],
                total_memory_mib=int(props.total_memory) // 2**20,
                multi_processor_count=int(props.multi_processor_count),
                uuid=str(getattr(props, "uuid", "") or "") or None,
-               cudnn=torch.backends.cudnn.version(),
-               cuda_driver_api=None if driver_api is None else int(driver_api()))
+               cudnn=torch.backends.cudnn.version())
     return out
 
 
