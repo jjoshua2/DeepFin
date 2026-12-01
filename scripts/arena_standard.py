@@ -46,6 +46,7 @@ import datetime
 import hashlib
 import json
 import math
+import os
 import shlex
 import subprocess
 import sys
@@ -74,8 +75,15 @@ from chess_anti_engine.eval.arena_durable import (
     file_span,
     validate_source_seal,
 )
+from chess_anti_engine.eval.seat_value import SeatValue, parse_recal
 from chess_anti_engine.eval.sprt import SprtMonitor, SprtSpec
 from chess_anti_engine.moves import ActionDecodeError
+from chess_anti_engine.utils.claimable_outcome import outcome_claim_draw
+from chess_anti_engine.eval.model_provenance import (
+    ProvenanceError,
+    openings_sha256,
+    seat_provenance,
+)
 from chess_anti_engine.utils.game_log import (
     GameLogWriter,
     default_game_log_path,
@@ -83,6 +91,7 @@ from chess_anti_engine.utils.game_log import (
     latest_rows_by_key,
     read_game_log,
     refuse_existing_log_message,
+    repair_truncated_tail,
     refuse_settings_mismatch_message,
     settings_fingerprint,
     take_over_header_only_log,
@@ -95,10 +104,80 @@ from chess_anti_engine.utils.game_log import (
 # rides the same hook.
 PgnSink = Callable[..., None]
 
+# What a strict-Syzygy matched_sims arena does with a game that reaches
+# --max-plies neither over nor tablebase-resolved. "abort" (the default since
+# #854) refuses to score it; "draw" scores it 0.5. Either way the choice is
+# named in advance: "draw" is bound into the settings fingerprint, stamped in
+# the PGN and the result row, and every such game is counted.
+ON_MAX_PLIES_ABORT = "abort"
+ON_MAX_PLIES_DRAW = "draw"
+ON_MAX_PLIES_CHOICES = (ON_MAX_PLIES_ABORT, ON_MAX_PLIES_DRAW)
+
+
+def _bank_unresolved(sink: PgnSink | None, **game: Any) -> None:
+    """Hand the game an abort is about to discard to ``sink`` BEFORE raising.
+
+    Without it the offending game's moves die with the process, and the one
+    piece of evidence about why the run stopped is lost.
+    """
+    if sink is not None:
+        sink(**game)
+
 
 def _opening_history(board: chess.Board) -> tuple[str, tuple[str, ...]]:
     """Record the pre-play root and ordered book moves, not just their final FEN."""
     return board.root().fen(), tuple(move.uci() for move in board.move_stack)
+
+
+class _ArenaPause:
+    """Cooperative pause: ``--pause-marker PATH`` (repeatable).
+
+    While any marker exists the arena plays no ply (matched_sims: checked before
+    every ply of both loops; matched_time: before every game, since a UCI game
+    keeps its own clocks) and sleeps, holding every in-flight game, its boards
+    and evaluator memory; it continues exactly where it stopped once the markers
+    are gone. ``_arena_clock`` excludes paused time, so ``--max-seconds``
+    budgets and per-game ``duration_s`` count only time spent playing; the
+    result record carries ``paused_seconds`` / ``pause_intervals`` and
+    ``timing_independent`` (False once paused).
+    """
+
+    def __init__(self) -> None:
+        self.paths: list[Path] = []
+        self.intervals: list[tuple[float, float]] = []
+        self.total = 0.0
+
+    def configure(self, paths: Sequence[str | Path]) -> None:
+        self.paths = [Path(p).expanduser() for p in paths]
+
+    def _held(self) -> bool:
+        return any(p.exists() or p.is_symlink() for p in self.paths)
+
+    def hold(self) -> None:
+        if not self.paths or not self._held():
+            return
+        start = time.time()
+        print(f"[arena] paused by {[str(p) for p in self.paths if p.exists() or p.is_symlink()]}", flush=True)
+        while self._held():
+            time.sleep(0.5)
+        end = time.time()
+        self.intervals.append((start, end))
+        self.total += end - start
+        print(f"[arena] resumed after {end - start:.0f}s paused", flush=True)
+
+
+_PAUSE = _ArenaPause()
+
+
+def _pause_record() -> dict[str, Any]:
+    """The result record's pause fields: a paused run's timing is not independent."""
+    return {"paused_seconds": _PAUSE.total, "pause_intervals": list(_PAUSE.intervals),
+            "timing_independent": not _PAUSE.intervals}
+
+
+def _arena_clock() -> float:
+    """Wall-clock seconds minus time spent paused (``_ArenaPause``)."""
+    return time.time() - _PAUSE.total
 
 
 def _played_uci_sha256(moves: Sequence[chess.Move]) -> str:
@@ -293,6 +372,20 @@ CHECKPOINT_OWNED_GUMBEL_FIELDS: frozenset[str] = frozenset(
 SEARCH_SHAPES = ("play", "training")
 
 _GUMBEL_INT_KEYS = {"topk", "halving_div", "simulations"}
+
+# Spellings a `--*-gumbel` BOOL field accepts. Anything else is refused: the
+# number parser used to turn `target_untempered_prior=0.5` into 0.5, which every
+# consumer's `bool(...)` reads as True while the record banks 0.5.
+_GUMBEL_BOOL_SPELLINGS = {"1": True, "true": True, "0": False, "false": False}
+
+
+def _parse_gumbel_bool(k: str, v: str) -> bool:
+    try:
+        return _GUMBEL_BOOL_SPELLINGS[v.strip().lower()]
+    except KeyError:
+        raise SystemExit(
+            f"--*-gumbel: {k}={v!r} is a bool field; pass one of 0, 1, true, false"
+        ) from None
 
 
 def training_shape_carried_fields() -> tuple[str, ...]:
@@ -834,6 +927,7 @@ def apply_search_overrides(
     from chess_anti_engine.mcts.gumbel import INERT_GUMBEL_KNOBS, GumbelConfig
 
     fields = {f.name for f in dataclasses.fields(GumbelConfig)}
+    bool_fields = {f.name for f in dataclasses.fields(GumbelConfig) if isinstance(f.default, bool)}
     gumbel = dict(base.gumbel)
     extra: list[str] = []
     for part in (spec or "").split(","):
@@ -862,6 +956,10 @@ def apply_search_overrides(
                 "scratchpad/code_audit_20260803/repro_inert_knobs.py). A Swiss "
                 "over it would return a flat null and read as a measurement."
             )
+        if k in bool_fields:
+            gumbel[k] = _parse_gumbel_bool(k, v)
+            extra.append(part)
+            continue
         try:
             gumbel[k] = int(v) if k in _GUMBEL_INT_KEYS else float(v)
         except ValueError:
@@ -1071,6 +1169,120 @@ def announce_sprt_armed(sprt: SprtMonitor | None, *, where: str) -> None:
 # Keep the stopping specification beside the game settings so fixed-N headers
 # and fingerprints remain unchanged. Resume validates the specification exactly.
 SPRT_LOG_INFO_KEY = "sprt"
+# The game-log header's NON-fingerprinted record of which bytes were played:
+# sha256 of both seats (every file a seat is made of) and of the openings
+# source. Outside ``settings`` so a log written before it existed still resumes;
+# checked on resume whenever the log carries it.
+PROVENANCE_LOG_INFO_KEY = "provenance"
+
+
+def hybrid_engine_name(name: str, seat: SeatValue | None) -> str:
+    """A default PGN engine name that cannot collide with the plain seat's.
+
+    Two players with one name are ONE player in a pooled Ordo fit, so a hybrid
+    seat without an explicit ``--pgn-*-name`` gets a suffix naming its value.
+    """
+    if seat is None or not seat.active:
+        return name
+    suffix = ""
+    if seat.value_from is not None:
+        suffix += "+V" + engine_name_from_checkpoint(seat.value_from, fallback="value")
+    if seat.recal is not None:
+        suffix += f"+recal({seat.recal[0]:g},{seat.recal[1]:g})"
+    return name + suffix
+
+
+def seat_value_pgn_tags(provenance: Mapping[str, Any]) -> dict[str, str]:
+    """PGN tags naming each hybrid seat's value-from checkpoint, its sha256 and [T, b]."""
+    tags: dict[str, str] = {}
+    for role, prefix in (("candidate", "Candidate"), ("reference", "Reference")):
+        block = (provenance.get(role) or {}).get("value")
+        if not block:
+            continue
+        tags[f"{prefix}SHA256"] = str((provenance.get(role) or {}).get("sha256"))
+        vf = block.get("value_from")
+        if vf is not None:
+            tags[f"{prefix}ValueFrom"] = str(vf.get("path"))
+            tags[f"{prefix}ValueFromSHA256"] = str(vf.get("sha256"))
+        if block.get("recal") is not None:
+            t, b = block["recal"]
+            tags[f"{prefix}ValueRecal"] = f"T={float(t)!r},b={float(b)!r}"
+    return tags
+
+
+def _path_provenance(path: str, flag: str) -> dict[str, Any]:
+    try:
+        return seat_provenance(path)
+    except ProvenanceError as exc:
+        if Path(path).exists():
+            raise SystemExit(f"[arena] {flag}: {exc}") from exc
+        return {"path": str(path), "sha256": None, "files": []}
+
+
+def seat_value_provenance(seat: SeatValue, *, role: str) -> dict[str, Any]:
+    """A hybrid seat's value block: the value-from checkpoint's sha256 and the recalibration."""
+    return {
+        "value_from": (None if seat.value_from is None
+                       else _path_provenance(seat.value_from, f"--{role}-value-from")),
+        "recal": None if seat.recal is None else [float(seat.recal[0]), float(seat.recal[1])],
+    }
+
+
+def arena_provenance(
+    candidate: str, reference: str, openings_source: str | None, *,
+    value_candidate: SeatValue | None = None, value_reference: SeatValue | None = None,
+) -> dict[str, Any]:
+    """sha256 of what each seat loads and of the openings source, computed once per run.
+
+    A seat path that does not exist is recorded with ``sha256: null`` (the
+    loader then fails on it in a real run; the test doubles never load it). A
+    seat that exists but cannot be hashed consistently -- a JSON spec whose
+    recorded ``<key>_sha256`` disagrees with the file it names -- is refused:
+    the spec would otherwise claim nets it does not load.
+
+    A seat whose value is not its own (``--<role>-value-from`` /
+    ``--<role>-value-recal``) also carries a ``value`` block: the value-from
+    checkpoint's provenance and ``[T, b]``. A plain seat has no ``value`` key,
+    so a plain log's header is unchanged.
+    """
+    out: dict[str, Any] = {}
+    for role, path, seat in (("candidate", candidate, value_candidate),
+                             ("reference", reference, value_reference)):
+        out[role] = _path_provenance(path, f"--{role}")
+        if seat is not None and seat.active:
+            out[role]["value"] = seat_value_provenance(seat, role=role)
+    out["openings_sha256"] = openings_sha256(openings_source)
+    return out
+
+
+def _value_signature(block: Mapping[str, Any] | None) -> tuple[Any, Any] | None:
+    if not block:
+        return None
+    vf = block.get("value_from")
+    return ((None if vf is None else vf.get("sha256")), block.get("recal"))
+
+
+def provenance_differences(recorded: Mapping[str, Any], current: Mapping[str, Any]) -> list[str]:
+    """The provenance fields a resume would silently change, as readable lines."""
+    diffs = []
+    for role in ("candidate", "reference"):
+        was = (recorded.get(role) or {}).get("sha256")
+        now = (current.get(role) or {}).get("sha256")
+        if was != now:
+            diffs.append(f"{role} sha256 {was} -> {now}")
+        was_files = [(f.get("role"), f.get("sha256")) for f in (recorded.get(role) or {}).get("files") or []]
+        now_files = [(f.get("role"), f.get("sha256")) for f in (current.get(role) or {}).get("files") or []]
+        if was == now and was_files != now_files:
+            diffs.append(f"{role} member files {was_files} -> {now_files}")
+        was_value = _value_signature((recorded.get(role) or {}).get("value"))
+        now_value = _value_signature((current.get(role) or {}).get("value"))
+        if was_value != now_value:
+            diffs.append(f"{role} value (value-from sha256, recal) {was_value} -> {now_value}")
+    if recorded.get("openings_sha256") != current.get("openings_sha256"):
+        diffs.append(f"openings sha256 {recorded.get('openings_sha256')} -> {current.get('openings_sha256')}")
+    return diffs
+
+
 SPRT_SPEC_FIELDS = ("elo0", "elo1", "alpha", "beta")
 
 
@@ -1142,6 +1354,14 @@ COMPILE_UNKNOWN = "unknown"
 HOIST_UNKNOWN = "unknown"
 
 
+def graphs_can_run(*, device: str, eval_max_batch: int, volatility: bool) -> bool:
+    """Whether a matched_sims arena gets a hoisted evaluator the eager-forward
+    CUDA graphs can serve: CUDA, the hoist on (``--eval-max-batch`` > 0) and no
+    ``--volatility-*`` (that side searches on the Python path, unhoisted).
+    torch.compile is the remaining exclusion, applied by the callers."""
+    return bool(str(device).startswith("cuda") and int(eval_max_batch) > 0 and not volatility)
+
+
 def compile_tag(compile_models: bool, *, mode: str) -> str:
     """What a game row records about the invocation's ``torch.compile`` state.
 
@@ -1170,8 +1390,8 @@ def hoist_tag(
     resume fingerprint (a pre-hoist log must stay resumable under post-hoist
     code), and it can change the arithmetic that plays the games. Unlike
     compile, it can change the SEARCH: below the uncapped leaf-buffer size the
-    C tree absorbs surplus leaves as root-Q pseudo-terminals instead of
-    evaluating them.
+    C tree flushes and re-batches (ABI >= 11; older builds backed surplus
+    leaves up with the root's Q instead of evaluating them).
 
     So the tag is the effective configuration, not the raw flag:
     ``"n/a"`` off the matched_sims path, ``"off"`` when no evaluator is hoisted,
@@ -1284,10 +1504,15 @@ class ArenaResume:
     # The SPRT spec the log's header records, or None when it records none —
     # a fixed-N run. Kept outside the fingerprint but checked strictly on resume.
     sprt_spec: dict[str, Any] | None = None
+    # "recorded": the header's provenance matched this invocation's; "absent":
+    # a log written before provenance was recorded (resumed, unverifiable);
+    # "unchecked": the caller passed no provenance.
+    log_provenance: str = "unchecked"
 
 
 def load_arena_resume(
     path: Path, *, settings: dict, openings: list[chess.Board],
+    provenance: Mapping[str, Any] | None = None,
 ) -> ArenaResume:
     """Load finished pairs from ``path``, refusing anything that does not match.
 
@@ -1313,6 +1538,23 @@ def load_arena_resume(
         raise SystemExit(refuse_settings_mismatch_message(
             path, differences=diffs, resume_flag="--resume",
         ))
+    log_provenance = "unchecked"
+    if provenance is not None:
+        recorded_provenance = log.info.get(PROVENANCE_LOG_INFO_KEY)
+        if recorded_provenance is None:
+            log_provenance = "absent"
+        elif not isinstance(recorded_provenance, dict):
+            raise SystemExit("--resume: malformed provenance block in game log")
+        else:
+            moved = provenance_differences(recorded_provenance, provenance)
+            if moved:
+                raise SystemExit(
+                    f"--resume: {path} was played with different bytes than this invocation loads "
+                    f"(same paths, so the settings fingerprint cannot see it): " + "; ".join(moved)
+                    + ". Resuming would splice two populations' games into one Elo. Restore the original "
+                    "files or start a new log with --games-out."
+                )
+            log_provenance = "recorded"
     rows = latest_rows_by_key(
         log.games, key=lambda r: (int(r["pair_id"]), int(r["half"])),
     )
@@ -1418,6 +1660,7 @@ def load_arena_resume(
         compile_tags=sorted(kept_tags),
         hoist_tags=sorted(kept_htags),
         sprt_spec=dict(recorded_sprt) if isinstance(recorded_sprt, dict) else None,
+        log_provenance=log_provenance,
     )
 
 
@@ -1526,7 +1769,10 @@ without raising this is what the cap exists to stop.
 """
 
 
-def build_arena_evaluator(model: Any, *, device: str, max_batch: int, n_slots: int = 2) -> Any:
+def build_arena_evaluator(
+    model: Any, *, device: str, max_batch: int, n_slots: int = 2, cuda_graphs: bool = False,
+    cuda_graph_max_rows: int = 512,
+) -> Any:
     """One LONG-LIVED evaluator for one arena side.
 
     Without this, ``pick_moves_for_boards`` passes no evaluator and every C
@@ -1566,6 +1812,12 @@ def build_arena_evaluator(model: Any, *, device: str, max_batch: int, n_slots: i
         max_batch=int(max_batch),
         n_slots=int(n_slots),
         legal_bf16=False,
+        # Replays CUDA graphs of the same eager forward: outputs measured
+        # bitwise identical to eager (PR #1414), without the per-call launch
+        # overhead that dominates the forward at the batch sizes the search
+        # submits (on wherever it can run; see run_arena).
+        cuda_graphs=bool(cuda_graphs),
+        cuda_graph_max_rows=int(cuda_graph_max_rows),
     )
 
 
@@ -1618,9 +1870,10 @@ def arena_uncapped_leaf_rows(
     ⚑ The number ``--eval-max-batch`` has to be compared against, and the reason
     that flag is a SEARCH-SHAPE knob rather than a memory one: ``gumbel_c`` mins
     its leaf buffer against the evaluator's ``_max_batch``, and when the buffer
-    fills the C tree does not flush -- it absorbs the leaf as a SOLVED_UNKNOWN
-    pseudo-terminal carrying the ROOT's Q. Below this value, leaves stop being
-    evaluated and moves change.
+    fills the C tree flushes the batch and resumes (ABI >= 11; counted in
+    ``gumbel_c.buffer_full_flushes()``). Below this value the search is
+    re-batched and moves can change; before ABI 11 the leaf was backed up with
+    the ROOT's Q instead of being evaluated.
 
     Computed from ``mcts/gumbel_c.leaf_buffer_rows`` -- the search's own
     expression -- over every board count either loop can hand one side (1 ..
@@ -1729,14 +1982,13 @@ def _warn_leaf_cap_binds(
         f"this arena's uncapped leaf-buffer size {uncapped_leaf_rows}, so it is "
         f"acting as a SEARCH-SHAPE knob, not a memory knob. gumbel_c mins its "
         f"leaf buffer against the evaluator's cap, and when that buffer fills "
-        f"the C tree does NOT flush and retry — it absorbs the leaf as a "
-        f"SOLVED_UNKNOWN pseudo-terminal carrying the ROOT's Q. Leaves beyond "
-        f"{eval_max_batch} are therefore never evaluated: measured on CPU, 128 "
-        f"vs 4096 dropped 57-75% of leaf evaluations and changed the chosen "
-        f"move on 53 of 64 boards. THIS ARENA'S SEARCH IS NOT COMPARABLE TO AN "
-        f"UNCAPPED ONE. Pass --eval-max-batch {uncapped_leaf_rows} (or 0) if "
-        f"that was not intended; the result record and every game row store "
-        f"which it was.",
+        f"the C tree flushes the batch and resumes at the leaf that did not fit "
+        f"(every leaf is still evaluated, but later leaves see a fresher tree, "
+        f"as with a smaller target_batch). THIS ARENA'S SEARCH IS NOT COMPARABLE "
+        f"(BYTE FOR BYTE) TO AN UNCAPPED ONE. Pass --eval-max-batch "
+        f"{uncapped_leaf_rows} (or 0) if that was not intended; the result "
+        f"record stores the cap and the realised buffer_full_flushes count, and "
+        f"every game row stores the cap.",
         file=sys.stderr, flush=True,
     )
 
@@ -1785,44 +2037,32 @@ def _find_nested(cfg: object, key: str) -> object | None:
     return None
 
 
+# Research entry points (arena, match scripts) keep their torch.compile cache
+# OUTSIDE every checkout: resolving the production worker cache put it inside
+# the live tree (runs/pbt2_small/server/worker_cache), and research compiles
+# wrote there. The distributed worker keeps its own shared cache, untouched.
+RESEARCH_COMPILE_CACHE_ENV = "CAE_RESEARCH_COMPILE_CACHE_DIR"
+RESEARCH_COMPILE_CACHE_DEFAULT = "~/chess-artifacts/caches/research-compile"
+
+
 def default_compile_cache_dir() -> Path:
-    """The production worker's shared torch.compile/triton cache root.
+    """The torch.compile/triton cache root research entry points use by default.
 
-    Mirrors ``tune.distributed_runtime._resolve_shared_cache_root``: the
-    explicit ``distributed_worker_shared_cache_dir`` from the production config
-    wins (that is exactly the dir the live workers populate), otherwise we fall
-    back to ``<work_dir>/server/worker_cache``. Pointing the arena's compile at
-    this reuses the autotuned kernels + FX graphs that training already baked,
-    so an arena run skips most of its cold-compile cost.
-
-    Falls back to the documented literal ``runs/pbt2_small/server/worker_cache``
-    (the production worker cache) if the config can't be read; an absent dir is
-    harmless (just no reuse that run). Always returns an absolute path.
+    ``$CAE_RESEARCH_COMPILE_CACHE_DIR`` when set, else
+    ``~/chess-artifacts/caches/research-compile`` -- never a path inside a
+    checkout. ``--compile-cache-dir`` overrides both. The cost: no reuse of the
+    kernels the training workers baked, so a first compile is cold. Always
+    returns an absolute path.
     """
-    fallback = REPO_ROOT / "runs" / "pbt2_small" / "server" / "worker_cache"
-    try:
-        import yaml
-
-        cfg = yaml.safe_load(production_config_path().read_text())
-    except (OSError, ValueError):
-        return fallback
-    explicit = _find_nested(cfg, "distributed_worker_shared_cache_dir")
-    if explicit and str(explicit).strip():
-        return Path(str(explicit).strip()).expanduser().resolve()
-    work_dir = _find_nested(cfg, "work_dir")
-    if work_dir and str(work_dir).strip():
-        root = Path(str(work_dir).strip()).expanduser()
-        if not root.is_absolute():
-            root = REPO_ROOT / root
-        return (root / "server" / "worker_cache").resolve()
-    return fallback
+    raw = os.environ.get(RESEARCH_COMPILE_CACHE_ENV, "").strip() or RESEARCH_COMPILE_CACHE_DEFAULT
+    return Path(raw).expanduser().resolve()
 
 
 def _configure_shared_compile_cache(cache_dir: Path) -> None:
     """Point TorchInductor/Triton at ``cache_dir`` for cross-run kernel reuse.
 
-    Mirrors ``worker._configure_shared_compile_cache`` so the arena hits the
-    same on-disk cache layout the training workers populate. Uses
+    Same on-disk layout as ``worker._configure_shared_compile_cache`` (the
+    directory differs: see ``default_compile_cache_dir``). Uses
     ``os.environ.setdefault`` so an explicitly-exported env var still wins, and
     must be called BEFORE any ``torch.compile`` (i.e. before run_arena loads
     torch). Creating the dirs is harmless when they don't exist yet.
@@ -1838,8 +2078,7 @@ def _configure_shared_compile_cache(cache_dir: Path) -> None:
     os.environ.setdefault("TRITON_CACHE_DIR", str(triton_dir))
     os.environ.setdefault("TORCHINDUCTOR_FX_GRAPH_CACHE", "1")
     print(
-        f"[arena] compile cache: {inductor_dir} "
-        f"(reusing training kernels if present)",
+        f"[arena] compile cache: {inductor_dir}",
         flush=True,
     )
 
@@ -1982,6 +2221,8 @@ def play_paired_games_matched_sims(
     chunk: int | None = None,
     evaluator_candidate: Any = None,
     evaluator_reference: Any = None,
+    on_max_plies: str = ON_MAX_PLIES_ABORT,
+    unresolved_sink: PgnSink | None = None,
 ) -> list[float]:
     """Play each opening twice (colors swapped) and return per-pair scores.
 
@@ -2053,7 +2294,7 @@ def play_paired_games_matched_sims(
     done = [False] * g
     adjudicated: list[str | None] = [None] * g  # Syzygy-adjudicated result per game
     emitted = [False] * g
-    t0 = time.time()
+    t0 = _arena_clock()
 
     def _emit(i: int, termination: str, result_override: str | None = None) -> None:
         if pgn_sink is None or emitted[i]:
@@ -2072,11 +2313,12 @@ def play_paired_games_matched_sims(
             result=res,
             termination=termination,
             plies=len(mv),
-            duration_s=time.time() - t0,
+            duration_s=_arena_clock() - t0,
             chunk=chunk,
             loop="chunked",
         )
     for ply in range(int(max_plies)):
+        _PAUSE.hold()
         for i in range(g):
             if done[i]:
                 continue
@@ -2103,7 +2345,7 @@ def play_paired_games_matched_sims(
         if ply and ply % 20 == 0:
             print(
                 f"[arena] ply {ply}: {g - len(active)}/{g} games finished "
-                f"({time.time() - t0:.0f}s)",
+                f"({_arena_clock() - t0:.0f}s)",
                 flush=True,
             )
         a_to_move, b_to_move = split_active_by_side_to_move(
@@ -2122,7 +2364,7 @@ def play_paired_games_matched_sims(
                 model, [boards[i] for i in idxs],
                 device=device, rng=rng,
                 mcts_type="gumbel", mcts_simulations=int(sims),
-                temperature=float(temperature), c_puct=2.5,
+                temperature=float(temperature),
                 gumbel_add_noise=bool(gumbel_add_noise),
                 gumbel_overrides=overrides_with_volatility(side, extra),
                 gumbel_vloss_weight=side.vloss_weight,
@@ -2152,14 +2394,34 @@ def play_paired_games_matched_sims(
                 done[i] = True
                 _emit(i, "syzygy")
 
+    if tb_probe is not None and on_max_plies == ON_MAX_PLIES_ABORT:
+        unresolved = [i for i in range(g)
+                      if (adjudicated[i] or boards[i].result(claim_draw=True)) == "*"]
+        if unresolved:
+            # Every game that DID finish is already written: in this strict
+            # branch the reap above emitted each game that is over (including
+            # one decided on the very last ply) or TB-resolved, before this
+            # point. EVERY unresolved game is banked, not just the first.
+            for i in unresolved:
+                _bank_unresolved(
+                    unresolved_sink, pair_id=ids[i // 2], half=i % 2,
+                    a_is_white=bool(a_plays_white[i]), start_fen=start_fens[i],
+                    moves=tuple(boards[i].move_stack[start_offsets[i]:]),
+                    duration_s=_arena_clock() - t0, loop="chunked",
+                )
+            first = unresolved[0]
+            raise RuntimeError(
+                f"strict Syzygy arena reached max_plies with {len(unresolved)} unresolved game(s), first "
+                f"pair={ids[first // 2]} half={first % 2}; refusing a fabricated draw "
+                f"(--on-max-plies abort)"
+            )
+
     def _game_score(i: int) -> float:
         res = adjudicated[i] or boards[i].result(claim_draw=True)
-        if res == "*":  # unfinished at max_plies, not TB-covered: adjudicate as draw
-            if tb_probe is not None:
-                raise RuntimeError(
-                    f"strict Syzygy arena reached max_plies with unresolved game "
-                    f"pair={ids[i // 2]} half={i % 2}; refusing a fabricated draw"
-                )
+        if res == "*":  # unfinished at max_plies, not TB-covered
+            # --on-max-plies draw, or a non-Syzygy arena: scored and WRITTEN
+            # as a draw with termination "max_plies" (see the sweep below),
+            # and counted in the result row's max_plies_unresolved.
             return 0.5
         return {1: 1.0, 0: 0.5, -1: 0.0}[
             result_from_a_pov(res, a_is_white=bool(a_plays_white[i]))
@@ -2228,6 +2490,8 @@ def play_paired_games_matched_sims_rolling(
     evaluator_candidate: Any = None,
     evaluator_reference: Any = None,
     free_cached_vram: bool = True,
+    on_max_plies: str = ON_MAX_PLIES_ABORT,
+    unresolved_sink: PgnSink | None = None,
 ) -> list[float]:
     """Rolling-pool variant: keep ``pool_size`` games active at all times, starting
     a fresh game the instant one finishes (like production selfplay), instead of
@@ -2243,7 +2507,7 @@ def play_paired_games_matched_sims_rolling(
     game_id ``2k``/``2k+1`` are the white/black halves of opening ``k``, so the
     flat ``game_scores`` reassemble into the same pairs as the lockstep path.
 
-    ``deadline`` (``time.time()`` epoch seconds) stops the loop between plies
+    ``deadline`` (``_arena_clock()`` seconds: wall clock minus paused time) stops the loop between plies
     and returns whatever COMPLETE pairs exist. Only complete pairs are ever
     returned: a half-played game contributes nothing, because filling it in as
     a draw would let a truncated run report pairs it never finished.
@@ -2336,7 +2600,7 @@ def play_paired_games_matched_sims_rolling(
             groots.append(root_fen)
             gstacks.append(opening_uci)
             goffs.append(len(opening.move_stack))
-            gt0.append(time.time())
+            gt0.append(_arena_clock())
 
     def _record(j: int, res: str, termination: str) -> None:
         if res == "*":
@@ -2361,17 +2625,18 @@ def play_paired_games_matched_sims_rolling(
                 result="1/2-1/2" if res == "*" else res,
                 termination=termination,
                 plies=len(mv),
-                duration_s=time.time() - gt0[j],
+                duration_s=_arena_clock() - gt0[j],
                 chunk=None,
                 loop="rolling",
             )
 
-    t0 = time.time()
+    t0 = _arena_clock()
     done = 0
     last_report = 0
     drain_freed = False
     announce_sprt_armed(sprt, where="rolling")
     while queue or boards:
+        _PAUSE.hold()
         # Stop on our OWN clock rather than waiting to be SIGKILLed by the
         # caller's `timeout`. A killed process returns nothing at all; stopping
         # here returns every pair that finished and lets run_arena print the
@@ -2387,12 +2652,14 @@ def play_paired_games_matched_sims_rolling(
         ks: list[tuple[str, ...]] = []
         ko: list[int] = []
         kt: list[float] = []
+        unresolved_js: list[int] = []
         for j in range(len(boards)):
             b = boards[j]
             res: str | None = None
             termination = "rules"
-            if b.is_game_over(claim_draw=True):
-                res = b.result(claim_draw=True)
+            outcome = outcome_claim_draw(b)
+            if outcome is not None:
+                res = outcome.result()
             elif syzygy_tablebase is not None:
                 res = (
                     rule50_match_result(b, syzygy_tablebase, max_pieces=tb_max_pieces)
@@ -2402,13 +2669,15 @@ def play_paired_games_matched_sims_rolling(
                 if res is not None:
                     termination = "syzygy"
             if res is None and gplies[j] >= int(max_plies):
-                if tb_probe is not None:
-                    raise RuntimeError(
-                        f"strict Syzygy arena reached max_plies with unresolved game "
-                        f"pair={ids[gids[j] // 2]} half={gids[j] % 2}; "
-                        "refusing a fabricated draw"
-                    )
-                res = "*"  # not naturally decided and not TB-covered: adjudicate draw
+                if tb_probe is not None and on_max_plies == ON_MAX_PLIES_ABORT:
+                    # Finish the pass first: the games it reaps are recorded,
+                    # then EVERY unresolved game is banked and the run raises.
+                    unresolved_js.append(j)
+                    continue
+                # Not naturally decided and not TB-covered: under
+                # --on-max-plies draw (or without Syzygy) scored as a draw,
+                # termination "max_plies", counted in max_plies_unresolved.
+                res = "*"
                 termination = "max_plies"
             if res is not None:
                 _record(j, res, termination)
@@ -2423,6 +2692,20 @@ def play_paired_games_matched_sims_rolling(
                 ks.append(gstacks[j])
                 ko.append(goffs[j])
                 kt.append(gt0[j])
+        if unresolved_js:
+            for j in unresolved_js:
+                _bank_unresolved(
+                    unresolved_sink, pair_id=ids[gids[j] // 2], half=gids[j] % 2,
+                    a_is_white=bool(awhite[j]), start_fen=gfens[j],
+                    moves=tuple(boards[j].move_stack[goffs[j]:]),
+                    duration_s=_arena_clock() - gt0[j], loop="rolling",
+                )
+            first = unresolved_js[0]
+            raise RuntimeError(
+                f"strict Syzygy arena reached max_plies with {len(unresolved_js)} unresolved game(s), first "
+                f"pair={ids[gids[first] // 2]} half={gids[first] % 2}; "
+                "refusing a fabricated draw (--on-max-plies abort)"
+            )
         boards[:], gids[:], awhite[:], gplies[:] = kb, kg, ka, kp
         gfens[:], goffs[:], gt0[:] = kf, ko, kt
         groots[:], gstacks[:] = kr, ks
@@ -2442,9 +2725,9 @@ def play_paired_games_matched_sims_rolling(
         # banked 100 games but scored 96, and 118 but scored 114. Reaping first
         # costs nothing (no ply is played below this point) and cannot fabricate
         # anything, because `_record` still only runs for a game with a result.
-        if deadline is not None and time.time() >= deadline:
+        if deadline is not None and _arena_clock() >= deadline:
             print(
-                f"[arena] max-seconds reached after {time.time() - t0:.0f}s: "
+                f"[arena] max-seconds reached after {_arena_clock() - t0:.0f}s: "
                 f"stopping with {done}/{n_games} games finished — "
                 f"scoring COMPLETE PAIRS only",
                 flush=True,
@@ -2465,7 +2748,7 @@ def play_paired_games_matched_sims_rolling(
         if done - last_report >= report_every:
             print(
                 f"[arena] rolling: {done}/{n_games} games done, "
-                f"{len(boards)} active ({time.time() - t0:.0f}s)",
+                f"{len(boards)} active ({_arena_clock() - t0:.0f}s)",
                 flush=True,
             )
             # Running Elo over the pairs that have BOTH colorings finished so far,
@@ -2493,7 +2776,7 @@ def play_paired_games_matched_sims_rolling(
                 model, [boards[i] for i in idxs],
                 device=device, rng=rng,
                 mcts_type="gumbel", mcts_simulations=int(sims),
-                temperature=float(temperature), c_puct=2.5,
+                temperature=float(temperature),
                 gumbel_add_noise=bool(gumbel_add_noise),
                 gumbel_overrides=overrides_with_volatility(side, extra),
                 gumbel_vloss_weight=side.vloss_weight,
@@ -2576,7 +2859,7 @@ def play_paired_games_matched_time(
         print(f"[arena] starting reference engine: {engine_cmd(reference_ckpt)}")
         eng_b = _open_engine(engine_cmd(reference_ckpt), cwd=str(REPO_ROOT))
         for pair_idx, opening in enumerate(openings):
-            if deadline is not None and time.time() >= deadline:
+            if deadline is not None and _arena_clock() >= deadline:
                 print(
                     f"[arena] max-seconds reached: stopping before pair "
                     f"{pair_idx + 1}/{len(openings)} with {len(pair_scores)} "
@@ -2586,8 +2869,9 @@ def play_paired_games_matched_time(
                 break
             scores: list[float] = []
             for a_is_white in (True, False):
+                _PAUSE.hold()
                 eng_w, eng_b_side = (eng_a, eng_b) if a_is_white else (eng_b, eng_a)
-                _g_t0 = time.time()
+                _g_t0 = _arena_clock()
                 record = play_one_game(
                     eng_w, eng_b_side,
                     limit_w=limit, limit_b=limit,
@@ -2607,7 +2891,7 @@ def play_paired_games_matched_time(
                         result=record.result,
                         termination=record.termination,
                         plies=record.plies,
-                        duration_s=time.time() - _g_t0,
+                        duration_s=_arena_clock() - _g_t0,
                         chunk=None,
                         loop="matched_time",
                     )
@@ -2710,6 +2994,8 @@ def build_result_record(
     max_concurrent_games: int | None = None,
     arena_pool: int | None = None,
     sprt: dict[str, Any] | None = None,
+    eval_cuda_graphs: bool | None = None,
+    eval_cuda_graph_stats: dict[str, Any] | None = None,
 ) -> dict:
     elo_lo, elo_hi = summary.elo_ci95
     return {
@@ -2769,6 +3055,13 @@ def build_result_record(
         "eval_hoist_values": list(hoist_values) or [hoist_setting],
         "mixed_eval_hoist": len(set(hoist_values)) > 1,
         "eval_max_batch": eval_max_batch,
+        # Realized off the evaluator objects (None: no hoisted evaluator).
+        # Outcome-neutral (measured bitwise-identical forwards), so it is
+        # recorded, not fingerprinted -- like `compile`, minus the numerics.
+        "eval_cuda_graphs": eval_cuda_graphs,
+        # Per side: graph replays vs dense forwards that ran eager, and why --
+        # the evidence that "graphs on" took effect (None when graphs are off).
+        "eval_cuda_graph_stats": eval_cuda_graph_stats,
         "eval_leaf_cap_uncapped": eval_leaf_cap_uncapped,
         "eval_leaf_cap_bound": bool(eval_leaf_cap_bound),
         # ⚑ THE INPUTS the two fields above are a FUNCTION OF, banked so a row
@@ -2888,6 +3181,47 @@ def print_summary(summary: PentanomialSummary) -> None:
 # Orchestration
 # ---------------------------------------------------------------------------
 
+def unresolved_games_path(log_path: Path) -> Path:
+    """Sidecar that banks games an --on-max-plies abort refused to score."""
+    return log_path.with_name(log_path.name + ".unresolved.jsonl")
+
+
+def count_max_plies_games(log_path: Path) -> tuple[int | None, int]:
+    """(scored games that reached --max-plies unresolved, rows that could not be keyed).
+
+    Read from the game log's latest row per (pair_id, half), so a resumed run
+    counts its kept games as well as this process's. It runs AFTER every game
+    is played, so it must never raise: a row without an integer pair_id / half
+    is skipped and counted, and an unreadable log gives None.
+    """
+    try:
+        log = read_game_log(log_path)
+    except (OSError, ValueError):
+        return None, 0
+    keyed: list[dict[str, Any]] = []
+    unkeyable = 0
+    for r in log.games:
+        try:
+            keyed.append({**r, "_key": (int(r["pair_id"]), int(r["half"]))})
+        except (KeyError, TypeError, ValueError):
+            unkeyable += 1
+    rows = latest_rows_by_key(keyed, lambda r: r["_key"])
+    return sum(1 for r in rows.values() if r.get("termination") == "max_plies"), unkeyable
+
+
+def count_banked_aborts(path: Path) -> int:
+    """Games banked by earlier --on-max-plies aborts of this log (a resumed run's evidence)."""
+    if not path.exists():
+        return 0
+    n = 0
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            n += json.loads(line).get("kind") == "unresolved_at_max_plies"
+        except (json.JSONDecodeError, AttributeError):
+            continue
+    return n
+
+
 def run_arena(
     *,
     candidate: str,
@@ -2914,6 +3248,7 @@ def run_arena(
     max_seconds: float | None = None,
     syzygy_path: str | None = None,
     tb_max_pieces: int = 6,
+    on_max_plies: str = ON_MAX_PLIES_ABORT,
     compile_models: bool = True,
     rolling: bool = True,
     search_candidate: SideSearch | None = None,
@@ -2929,6 +3264,8 @@ def run_arena(
     durable_source_seal: ValidatedSourceSeal | None = None,
     durable_source_seal_sha256: str | None = None,
     pair_receipts_dir: Path | None = None,
+    value_candidate: SeatValue | None = None,
+    value_reference: SeatValue | None = None,
 ) -> dict:
     """Run one standardized arena and return (and optionally log) the record.
 
@@ -2988,8 +3325,43 @@ def run_arena(
             raise SystemExit("--syzygy requires compiled Gumbel search")
     if games < 2 or games % 2 != 0:
         raise SystemExit("--games must be even and >= 2 (paired openings)")
+    value_candidate = value_candidate if value_candidate is not None and value_candidate.active else None
+    value_reference = value_reference if value_reference is not None and value_reference.active else None
+    hybrid_seats = [role for role, seat in (("candidate", value_candidate),
+                                            ("reference", value_reference)) if seat is not None]
+    if hybrid_seats:
+        if mode != "matched_sims":
+            raise SystemExit("--<seat>-value-from / --<seat>-value-recal need matched_sims: matched_time "
+                             "plays UCI subprocesses that load their own nets")
+        if volatility_candidate is not None:
+            raise SystemExit("--<seat>-value-from / --<seat>-value-recal cannot combine with --volatility-*: "
+                             "that search runs the Python path and reads the volatility head, which the "
+                             "hybrid does not define")
+        if compile_models:
+            raise SystemExit(
+                "--compile on is refused with --<seat>-value-from / --<seat>-value-recal: the hybrid "
+                "forward is untested under torch.compile. Run --compile off (or auto, which resolves to "
+                "off): on CUDA the evaluator's graphs capture the hybrid's eager forward, both nets in "
+                "one graph per batch shape")
     if eval_max_batch < 0:
         raise SystemExit("--eval-max-batch must be >= 0 (0 disables the hoist)")
+    # CUDA graphs of the hoisted evaluator's eager dense forward are the ONE
+    # fast path (outputs measured bitwise identical to eager, PR #1414) and are
+    # used wherever they can run: matched_sims with a hoisted evaluator on CUDA,
+    # eager models. They cannot run (and the eager forward is used) on CPU,
+    # with --eval-max-batch 0 or --volatility-* (no hoisted evaluator), in
+    # matched_time (the engines own their evaluators), or under torch.compile
+    # (the graphs capture the EAGER forward; only an explicit --compile on
+    # compiles where graphs could run). The realised mode is recorded.
+    eval_cuda_graphs = bool(
+        mode == "matched_sims" and not compile_models
+        and graphs_can_run(device=device, eval_max_batch=eval_max_batch,
+                           volatility=volatility_candidate is not None)
+    )
+    # What the hoisted evaluators REALIZED, read back off them once built;
+    # None when no evaluator was hoisted (matched_time, CPU, --eval-max-batch 0).
+    _realized_eval_cuda_graphs: bool | None = None
+    _graph_evaluators: tuple[Any, Any] | None = None
     if mode == "matched_sims" and (search_candidate is None or search_reference is None):
         raise SystemExit(
             "matched_sims needs an explicit search shape: pass --search-shape "
@@ -3013,7 +3385,7 @@ def run_arena(
     # are what the caller's `timeout` counts, and on a contended box they are
     # not small (data/ratchet/arena_2026-07-31_vs_boot512.log spent its whole
     # 880s window before the play loop started).
-    deadline = None if max_seconds is None else time.time() + float(max_seconds)
+    deadline = None if max_seconds is None else _arena_clock() + float(max_seconds)
 
     if (openings_path is None) == (openings_fen is None):
         raise SystemExit("exactly one of openings_path / openings_fen is required")
@@ -3068,7 +3440,7 @@ def run_arena(
         # ⚑ The remedy deliberately does NOT say "raise it to the pool size".
         # That is the value at which the ROOT submit stops raising and the LEAF
         # cap binds HARDEST: at a pool of 128 the search asks for 4096 leaf
-        # rows, so a cap of 128 would run and absorb most of the leaves. Naming
+        # rows, so a cap of 128 would run and flush ~32 times per halving rep. Naming
         # the bare minimum would trade a loud crash for a quiet search change.
         raise SystemExit(
             f"--eval-max-batch {eval_max_batch} is below this arena's pool of "
@@ -3096,6 +3468,10 @@ def run_arena(
     # compile to play zero games.
     openings_source = str(openings_fen if openings_fen is not None else openings_path)
     openings_kind = "fen" if openings_fen is not None else "book"
+    # Hashed ONCE, before any resume decision: a resume onto rewritten files is
+    # refused, and every result row carries what was actually played.
+    provenance = arena_provenance(candidate, reference, openings_source,
+                                  value_candidate=value_candidate, value_reference=value_reference)
     log_settings = arena_game_log_settings(
         mode=mode,
         candidate=candidate,
@@ -3124,6 +3500,26 @@ def run_arena(
         log_settings["sprt_lookahead_pairs"] = sprt_lookahead_pairs
     if durable:
         log_settings["durable_source_seal_sha256"] = durable_source_seal_sha256
+    # A hybrid seat plays a different evaluator from the plain checkpoint of
+    # the same path, so its settings (value-from path, [T, b]) are bound into
+    # the fingerprint: a hybrid run keys its own game log and can never resume
+    # into, or pool as, a plain run. Added only when set, so every plain
+    # fingerprint is unchanged byte for byte.
+    if on_max_plies not in ON_MAX_PLIES_CHOICES:
+        raise SystemExit(f"--on-max-plies must be one of {ON_MAX_PLIES_CHOICES}, got {on_max_plies!r}")
+    if on_max_plies == ON_MAX_PLIES_DRAW and syzygy_path is None:
+        raise SystemExit("--on-max-plies draw applies only with --syzygy: without it every game reaching "
+                         "--max-plies is already scored a draw, so the flag would change nothing but the fingerprint")
+    if on_max_plies != ON_MAX_PLIES_ABORT:
+        # A run that scores max-plies games as draws is a different ruler from
+        # one that refuses them; bound in so the two never resume into or pool
+        # as each other. Added only when not the default, so every existing
+        # fingerprint is unchanged byte for byte.
+        log_settings["on_max_plies"] = on_max_plies
+    if value_candidate is not None:
+        log_settings["value_candidate"] = value_candidate.settings_record()
+    if value_reference is not None:
+        log_settings["value_reference"] = value_reference.settings_record()
     fingerprint = settings_fingerprint(log_settings)
     log_path = (
         Path(game_log_path) if game_log_path is not None
@@ -3150,8 +3546,11 @@ def run_arena(
             raise SystemExit(message + ("\n" + note if note else ""))
     if had_log:
         resumed = load_arena_resume(
-            log_path, settings=log_settings, openings=openings,
+            log_path, settings=log_settings, openings=openings, provenance=provenance,
         )
+        if resumed.log_provenance == "absent":
+            print(f"[arena] --resume: {log_path} predates recorded provenance; its earlier games' "
+                  "nets cannot be checked against this invocation's sha256", flush=True)
     elif resume:
         # Not an error: wrappers pass --resume unconditionally (the ratchet
         # does, so its retries continue rather than abort). Never silent
@@ -3288,10 +3687,12 @@ def run_arena(
     cand_name = ref_name = ""
     cand_search = ref_search = ""
     if pgn_out is not None:
-        cand_name = pgn_candidate_name or engine_name_from_checkpoint(
-            candidate, fallback="candidate")
-        ref_name = pgn_reference_name or engine_name_from_checkpoint(
-            reference, fallback="reference")
+        # An explicit name gets the hybrid suffix too: a hybrid seat must never share a
+        # pooled-fit player name with the plain seat of the same checkpoint.
+        cand_name = hybrid_engine_name(
+            pgn_candidate_name or engine_name_from_checkpoint(candidate, fallback="candidate"), value_candidate)
+        ref_name = hybrid_engine_name(
+            pgn_reference_name or engine_name_from_checkpoint(reference, fallback="reference"), value_reference)
         if cand_name == ref_name:
             # Two players that share a name become ONE player in a pooled fit,
             # and the resulting rating is a silent average of both. Refuse
@@ -3312,8 +3713,10 @@ def run_arena(
         if syzygy_path is not None:
             base_tags["SyzygyProtocol"] = SYZYGY_MATCH_PROTOCOL
             base_tags["SyzygyMaxPieces"] = str(tb_max_pieces)
+            base_tags["OnMaxPlies"] = on_max_plies
         if label:
             base_tags["ArenaLabel"] = label
+        base_tags.update(seat_value_pgn_tags(provenance))
         pgn_writer = ArenaPgnWriter(
             pgn_out, event=label or "arena", base_tags=base_tags,
             durable=durable,
@@ -3334,10 +3737,10 @@ def run_arena(
         # without it. Resume compares this specification separately from game
         # settings. None on a fixed-N run,
         # and then the header keeps its pre-branch shape exactly.
-        info=(
-            None if sprt is None
-            else {SPRT_LOG_INFO_KEY: sprt.as_record()}
-        ),
+        info={
+            PROVENANCE_LOG_INFO_KEY: provenance,
+            **({} if sprt is None else {SPRT_LOG_INFO_KEY: sprt.as_record()}),
+        },
     )
     print(f"[arena] game log -> {log_path} (fingerprint {fingerprint})", flush=True)
 
@@ -3401,7 +3804,7 @@ def run_arena(
                 # Provenance for a POOLED fit. Two runs with the same engine
                 # names, ConfigHash, GitSha and SideSearch but different
                 # evaluator caps played DIFFERENT searches -- a binding cap
-                # makes the C tree absorb leaves instead of evaluating them --
+                # makes the C tree re-batch the search (flush-and-resume) --
                 # and Ordo would fit them as ONE player. The value is the
                 # effective hoist state ("4096", "512<4032", "off", "n/a"),
                 # the same string the game-log row carries, and its ABSENCE
@@ -3483,6 +3886,49 @@ def run_arena(
             )
 
     pgn_sink = _on_game
+    unresolved_path = unresolved_games_path(log_path)
+
+    def unresolved_sink(
+        *, pair_id: int, half: int, a_is_white: bool, start_fen: str,
+        moves: tuple[chess.Move, ...], duration_s: float, loop: str,
+    ) -> None:
+        """Bank the game an --on-max-plies abort discards.
+
+        NOT written to the game log or the match PGN: the game log is the
+        resume's commit record (a row there is a FINISHED game), and a ``*``
+        PGN game is dropped by Ordo. A sidecar beside the log keeps it apart
+        from every scored population while preserving its moves.
+        """
+        board = chess.Board(start_fen)
+        san: list[str] = []
+        for m in moves:
+            san.append(board.san(m))
+            board.push(m)
+        row = {
+            "kind": "unresolved_at_max_plies",
+            "game_log": str(log_path),
+            "fingerprint": fingerprint,
+            "pair_id": int(pair_id),
+            "half": int(half),
+            "a_is_white": bool(a_is_white),
+            "start_fen": start_fen,
+            "final_fen": board.fen(),
+            "moves_uci": [m.uci() for m in moves],
+            "moves_san": san,
+            "plies": len(moves),
+            "max_plies": int(max_plies),
+            "result": "*",
+            "on_max_plies": on_max_plies,
+            "loop": loop,
+            "duration_s": round(float(duration_s), 2),
+            "ts": datetime.datetime.now().isoformat(timespec="seconds"),
+        }
+        repair_truncated_tail(unresolved_path)   # a torn line from a killed write must not fuse with this one
+        with open(unresolved_path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, separators=(",", ":")) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        print(f"[arena] unresolved max-plies game banked -> {unresolved_path}", flush=True)
 
     # ---- optional GSPRT early stop --------------------------------------
     # Built AFTER the resume load, and seeded with the resumed pairs: the
@@ -3514,7 +3960,13 @@ def run_arena(
     # A no-op resume never constructs a probe. Keep telemetry explicitly
     # scoped to this process rather than implying resumed games were reprobed.
     tb_probe: SyzygyProbe | None = None
-    t0 = time.time()
+    t0 = _arena_clock()
+    # Before any model is loaded or engine started: an arena launched under a
+    # pause marker puts nothing on the GPU until the marker is gone.
+    _PAUSE.hold()
+    from chess_anti_engine.mcts.gumbel_c import buffer_full_flushes
+    buffer_full_before = buffer_full_flushes()
+    eval_max_batch_realised: int | None = None  # read off the hoisted evaluators below
     if not openings_to_play:
         print(
             f"[arena] resume: all {len(openings)} pairs are already complete "
@@ -3567,6 +4019,27 @@ def run_arena(
         model_reference = load_model_from_checkpoint(reference, device=device)
         print(f"[arena] both checkpoints loaded "
               f"(reference in {time.time() - _t_load:.0f}s)", flush=True)
+        if hybrid_seats:
+            from chess_anti_engine.eval.hybrid_value import build_seat_model
+
+            for role, seat in (("candidate", value_candidate), ("reference", value_reference)):
+                if seat is None:
+                    continue
+                print(f"[arena] {role} value: {seat.describe()}", flush=True)
+                plain = model_candidate if role == "candidate" else model_reference
+                built = build_seat_model(plain, seat, device=device, load=load_model_from_checkpoint)
+                if role == "candidate":
+                    model_candidate = built
+                else:
+                    model_reference = built
+                # Read back off the BUILT module (the consumer), not the CLI.
+                print(
+                    f"[arena] {role} HYBRID built: value_net="
+                    f"{'own' if getattr(built, 'value_net', None) is None else 'loaded'} "
+                    f"recal_T={getattr(built, 'recal_t', None)} "
+                    f"recal_bias={[float(v) for v in getattr(built, 'recal_bias').tolist()]}",
+                    flush=True,
+                )
   # RE-DERIVE the uncapped leaf size now that the checkpoints exist. The launch
   # check had to run before this point so a refusal beats a multi-minute
   # compile, and there it could only assume relations OFF -- a FLOOR. A model
@@ -3686,9 +4159,36 @@ def run_arena(
 
             evaluator_candidate = build_arena_evaluator(
                 model_candidate, device=device, max_batch=eval_max_batch,
+                cuda_graphs=eval_cuda_graphs,
             )
             evaluator_reference = build_arena_evaluator(
                 model_reference, device=device, max_batch=eval_max_batch,
+                cuda_graphs=eval_cuda_graphs,
+            )
+            # The cap the SEARCH reads (gumbel_c: getattr(eval_impl,
+            # "_max_batch", ...)), read back off the built objects rather than
+            # trusted from the request; the bound is re-derived from it.
+            eval_max_batch_realised = min(
+                int(getattr(e, "_max_batch", eval_max_batch))
+                for e in (evaluator_candidate, evaluator_reference)
+            )
+            if eval_max_batch_realised != eval_max_batch:
+                print(f"[arena] evaluator realised max_batch {eval_max_batch_realised} != requested "
+                      f"{eval_max_batch}", file=sys.stderr, flush=True)
+            _was_bound = leaf_cap_bound
+            leaf_cap_bound = eval_max_batch_realised < uncapped_leaf_rows
+            if leaf_cap_bound and not _was_bound:
+                _warn_leaf_cap_binds(eval_max_batch_realised, uncapped_leaf_rows, late=True)
+            # Read off the objects: an evaluator without the attribute (any
+            # non-DirectGPUEvaluator) is not replaying graphs, whatever was asked.
+            graphs_candidate = bool(getattr(evaluator_candidate, "cuda_graphs", False))
+            graphs_reference = bool(getattr(evaluator_reference, "cuda_graphs", False))
+            _realized_eval_cuda_graphs = graphs_candidate and graphs_reference
+            _graph_evaluators = (evaluator_candidate, evaluator_reference)
+            print(
+                "[arena] eval CUDA graphs (eager-forward replay): "
+                f"candidate={graphs_candidate} reference={graphs_reference}",
+                flush=True,
             )
   # Announced off the OBJECTS, through the very expressions mcts/gumbel_c.py
   # uses to read them (`getattr(eval_impl, "_max_batch", ...)`,
@@ -3791,6 +4291,8 @@ def run_arena(
                     evaluator_candidate=evaluator_candidate,
                     evaluator_reference=evaluator_reference,
                     free_cached_vram=bool(eval_max_batch),
+                    on_max_plies=on_max_plies,
+                    unresolved_sink=unresolved_sink,
                 )
             else:
                 # Chunked: plays each chunk of `max_concurrent_games` to completion
@@ -3808,7 +4310,7 @@ def run_arena(
                     # BEFORE starting one that would run past the budget rather
                     # than mid-chunk. Rolling (the default, and what the ratchet
                     # runs) stops per ply.
-                    if deadline is not None and time.time() >= deadline:
+                    if deadline is not None and _arena_clock() >= deadline:
                         print(
                             f"[arena] max-seconds reached: stopping before chunk "
                             f"{ci // chunk_pairs + 1}/{n_chunks} with "
@@ -3838,6 +4340,8 @@ def run_arena(
                         chunk=ci // chunk_pairs,
                         evaluator_candidate=evaluator_candidate,
                         evaluator_reference=evaluator_reference,
+                        on_max_plies=on_max_plies,
+                        unresolved_sink=unresolved_sink,
                     ))
                     # The chunk has drained; its widest batch shapes are gone for
                     # good until the next chunk rebuilds them. Skipped under
@@ -3873,7 +4377,7 @@ def run_arena(
         )
     else:
         raise SystemExit(f"unknown mode {mode!r}")
-    duration_s = time.time() - t0
+    duration_s = _arena_clock() - t0  # paused time excluded (paused_seconds)
     # Fixed-N folds every completed pair. Sequential scoring uses only the
     # monitor's canonical prefix, even if more games completed speculatively.
     played_pair_scores = list(pair_scores)
@@ -3974,7 +4478,7 @@ def run_arena(
         sprt_monitor.finalize(
             stop_reason=(
                 "max_seconds"
-                if deadline is not None and time.time() >= deadline
+                if deadline is not None and _arena_clock() >= deadline
                 else "cap" if len(pair_scores) >= len(openings)
                 else "incomplete"
             ),
@@ -4020,6 +4524,12 @@ def run_arena(
         hoist_setting=this_hoist,
         hoist_values=sorted(scored_hoist_tags),
         eval_max_batch=int(eval_max_batch),
+        eval_cuda_graphs=_realized_eval_cuda_graphs,
+        eval_cuda_graph_stats=(
+            {"candidate": getattr(_graph_evaluators[0], "cuda_graph_stats", None),
+             "reference": getattr(_graph_evaluators[1], "cuda_graph_stats", None)}
+            if _realized_eval_cuda_graphs and _graph_evaluators is not None else None
+        ),
         eval_leaf_cap_uncapped=(uncapped_leaf_rows or None),
         eval_leaf_cap_bound=leaf_cap_bound,
         # Banked UNCONDITIONALLY, unlike the leaf-cap fields above: those are
@@ -4031,6 +4541,11 @@ def run_arena(
         arena_pool=int(pool_size),
         sprt=sprt_record,
     )
+    # The policy actually APPLIED: without --syzygy the arena is not strict and
+    # a capped game is always scored a draw, whatever the (default) flag says.
+    record["on_max_plies"] = on_max_plies if syzygy_path is not None else "draw_non_strict"
+    record["max_plies_unresolved"], record["max_plies_unkeyable_rows"] = count_max_plies_games(log_path)
+    record["max_plies_aborts_banked"] = count_banked_aborts(unresolved_path)
     if syzygy_path is not None:
         record["syzygy_protocol"] = SYZYGY_MATCH_PROTOCOL
         record["syzygy_path"] = syzygy_path
@@ -4046,6 +4561,35 @@ def run_arena(
         )
     if sprt_lookahead_pairs is not None:
         record["sprt_lookahead_pairs"] = sprt_lookahead_pairs
+    # The OBSERVATION behind eval_leaf_cap_bound (a configuration-derived
+    # prediction): buffer-full flushes the C searches of this invocation
+    # actually took, read off gumbel_c's process counter. Kept as a recorded
+    # count, not a refusal: since ABI 11 a binding cap re-batches the search
+    # (every leaf evaluated) instead of fabricating leaf values, so the games
+    # are valid searches at a different batching -- the same class of change
+    # as a smaller target_batch, which the arena also only records. Readers
+    # comparing arenas compare this field.
+    record.update(_pause_record())
+    record["buffer_full_flushes"] = int(buffer_full_flushes() - buffer_full_before)
+    record["eval_max_batch_realised"] = eval_max_batch_realised
+    # Which BYTES were played (paths alone cannot say): sha256 computed once at
+    # the start of this invocation; a resume refuses a log whose header records
+    # other sha256s. "absent" = resumed a log written before this was recorded.
+    record["candidate_sha256"] = provenance["candidate"]["sha256"]
+    record["reference_sha256"] = provenance["reference"]["sha256"]
+    record["openings_sha256"] = provenance["openings_sha256"]
+    record["candidate_files"] = provenance["candidate"]["files"]
+    record["reference_files"] = provenance["reference"]["files"]
+    # Present only for a hybrid seat: the value-from checkpoint's sha256 and [T, b].
+    for role in ("candidate", "reference"):
+        if "value" in provenance[role]:
+            record[f"{role}_value"] = provenance[role]["value"]
+    record["game_log_provenance"] = (
+        "this_run" if resumed is None else resumed.log_provenance
+    )
+    if record["buffer_full_flushes"] > 0:
+        print(f"[arena] ⚑ buffer_full_flushes={record['buffer_full_flushes']}: the evaluator cap re-batched "
+              "this arena's searches (see the --eval-max-batch warning).", file=sys.stderr, flush=True)
     if receipts is not None:
         record["durable_source_seal_sha256"] = durable_source_seal_sha256
         record["pair_receipts_dir"] = str(receipts.directory)
@@ -4102,8 +4646,8 @@ def add_common_args(p: argparse.ArgumentParser) -> None:
                         "batch the search asks for). ⚑ BELOW that it is a "
                         "SEARCH-SHAPE knob, not a memory knob: gumbel_c mins its "
                         "leaf buffer against this, and a full buffer makes the C "
-                        "tree ABSORB surplus leaves as root-Q pseudo-terminals "
-                        "instead of evaluating them, so the moves change. Values "
+                        "tree flush and re-batch the search (counted as "
+                        "buffer_full_flushes), so the moves can change. Values "
                         "below the arena's POOL SIZE (--max-concurrent-games "
                         "capped by the loaded opening pairs; elo_vs_sims runs "
                         "the 128 default) are refused — the root submit would "
@@ -4134,7 +4678,13 @@ def add_common_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--opening-plies", type=int, default=16,
                    help="book plies to apply per opening (default: 16 = 8 moves)")
     p.add_argument("--max-plies", type=int, default=300,
-                   help="adjudicate as draw after this many plies (default: 300)")
+                   help="ply cap (default: 300). Without --syzygy a game reaching it is "
+                   "scored a draw; with --syzygy see --on-max-plies")
+    p.add_argument("--on-max-plies", choices=ON_MAX_PLIES_CHOICES, default=ON_MAX_PLIES_ABORT,
+                   help="strict-Syzygy matched_sims: what a game that reaches --max-plies "
+                   "neither over nor TB-resolved does. abort (default) banks the game to "
+                   "<games-log>.unresolved.jsonl and refuses to score it; draw scores it 0.5 "
+                   "(fingerprinted, PGN-tagged, counted as max_plies_unresolved)")
     p.add_argument("--temperature", type=float, default=0.1,
                    help="move-selection temperature for matched_sims (default: 0.1)")
     p.add_argument("--no-gumbel-noise", action="store_true",
@@ -4307,6 +4857,17 @@ def main() -> None:
                         "— two arms that share a name become ONE player.")
     p.add_argument("--pgn-reference-name", default=None,
                    help="stable engine identity for the reference in --pgn-out")
+    for seat in ("candidate", "reference"):
+        p.add_argument(f"--{seat}-value-from", default=None, metavar="CKPT",
+                       help=f"the {seat} plays its own checkpoint's POLICY with the WDL of CKPT: both "
+                            "nets run a full forward on every batch (about 2x the evaluation cost; the "
+                            "checkpoints have separate trunks, so one forward cannot serve both). "
+                            "CKPT's sha256 goes into the provenance, the result row and the PGN tags")
+        p.add_argument(f"--{seat}-value-recal", default=None, metavar="T,b",
+                       help=f"the {seat}'s WDL logits (W,D,L, side-to-move) become logits/T + [0,b,0] "
+                            "at every forward, root and leaves (applied to --"
+                            f"{seat}-value-from's net when both are given). Fit T and b with "
+                            "scripts/fit_value_recal.py on rows disjoint from the match openings")
     p.add_argument("--mode", choices=["matched_sims", "matched_time"],
                    default="matched_sims")
     p.add_argument("--sims", type=int, default=64,
@@ -4327,6 +4888,11 @@ def main() -> None:
                         "is simply lost. 2026-07-26: a 32-sim rung was stopped at "
                         "18 min having printed nothing, because the first block "
                         "only lands at 64 games.")
+    p.add_argument("--pause-marker", action="append", default=[], metavar="PATH",
+                   help="cooperative pause: while PATH exists the arena plays no ply (matched_time: no "
+                        "new game) and holds every in-flight game; it continues when PATH is removed. "
+                        "Paused time is excluded from --max-seconds and per-game durations and recorded "
+                        "as paused_seconds. Repeatable")
     p.add_argument("--max-seconds", type=float, default=None,
                    help="stop after this many wall-clock seconds and score the "
                         "COMPLETE PAIRS finished so far, printing the summary and "
@@ -4345,17 +4911,22 @@ def main() -> None:
                         "many men (default: 6)")
     p.add_argument("--compile", choices=["auto", "on", "off"], default="auto",
                    help="matched_sims torch.compile policy (default: auto). "
-                        "on=always compile; off=eager; auto=compile only when "
+                        "on=always compile (and no CUDA graphs); off=eager; "
+                        "auto=eager wherever the eager-forward CUDA graphs can run "
+                        "(CUDA, --eval-max-batch > 0, no --volatility-*: they are "
+                        "faster than compile), else compile only when "
                         f"games*sims >= {AUTO_COMPILE_WORK_THRESHOLD} (else the "
-                        "~2-4 min compile cost isn't worth it for a quick run).")
+                        "~2-4 min compile cost isn't worth it for a quick run). "
+                        "Off and auto replay CUDA graphs wherever they can run.")
     p.add_argument("--no-compile", action="store_true",
                    help="matched_sims: back-compat alias for --compile off "
                         "(disables torch.compile regardless of --compile).")
     p.add_argument("--compile-cache-dir", type=Path, default=None,
-                   help="matched_sims: torch.compile/triton cache root to reuse "
-                        "(default: the production worker cache, so arena reuses "
-                        "the kernels training already baked). Overridable; an "
-                        "absent dir just means no reuse that run.")
+                   help="matched_sims: torch.compile/triton cache root (default: "
+                        f"${RESEARCH_COMPILE_CACHE_ENV}, else "
+                        f"{RESEARCH_COMPILE_CACHE_DEFAULT} -- outside every "
+                        "checkout; it no longer reuses the training workers' "
+                        "cache, which lives in the live tree).")
     p.add_argument("--no-rolling", action="store_true",
                    help="matched_sims: disable the rolling pool and use fixed chunks "
                         "instead. Rolling (on by default) keeps a fixed pool of "
@@ -4447,7 +5018,12 @@ def main() -> None:
                         "preregistered boundary is the principled alternative to "
                         "'never look'.")
     add_common_args(p)
+    from chess_anti_engine.utils.gpu_gate import add_allow_busy_gpu_argument, require_gpu_idle
+    add_allow_busy_gpu_argument(p)
     args = p.parse_args()
+    # GPU launch gate (docs/operations.md): refuse beside a running GPU job unless --allow-busy-gpu.
+    require_gpu_idle("arena_standard", allow_reason=args.allow_busy_gpu, device=args.device)
+    _PAUSE.configure(args.pause_marker)
 
     validated_durable_seal: ValidatedSourceSeal | None = None
     durable_args = (
@@ -4522,12 +5098,27 @@ def main() -> None:
 
     # Resolve the matched_sims torch.compile decision (matched_time is a UCI
     # subprocess and unaffected). --no-compile is the back-compat "off" alias and
-    # wins over --compile. auto compiles only when the run does enough inference
-    # work to amortize the ~2-4 min compile cost.
+    # wins over --compile. auto never compiles where the CUDA graphs can run
+    # (they are faster); elsewhere it compiles only when the run does enough
+    # inference work to amortize the ~2-4 min compile cost.
     sims_cand = int(args.sims if args.sims_candidate is None else args.sims_candidate)
     sims_ref = int(args.sims if args.sims_reference is None else args.sims_reference)
     effective_sims = max(sims_cand, sims_ref)
+    try:
+        value_candidate = SeatValue(
+            value_from=args.candidate_value_from,
+            recal=None if args.candidate_value_recal is None else parse_recal(args.candidate_value_recal))
+        value_reference = SeatValue(
+            value_from=args.reference_value_from,
+            recal=None if args.reference_value_recal is None else parse_recal(args.reference_value_recal))
+    except ValueError as exc:
+        raise SystemExit(f"[arena] {exc}") from None
     compile_mode = "off" if args.no_compile else args.compile
+    if compile_mode == "auto" and (value_candidate.active or value_reference.active):
+        # The hybrid forward is not compiled (run_arena refuses --compile on);
+        # auto resolves to the eager forward, which CUDA graphs capture.
+        compile_mode = "off"
+        print("[arena] compile=auto -> off (a hybrid value seat is never compiled)", flush=True)
     if compile_mode == "off":
         compile_models = False
         if args.mode == "matched_sims":
@@ -4536,7 +5127,17 @@ def main() -> None:
         compile_models = True
         if args.mode == "matched_sims":
             print("[arena] compile=on -> COMPILE", flush=True)
-    else:  # auto
+    elif args.mode == "matched_sims" and graphs_can_run(
+        device=args.device, eval_max_batch=int(args.eval_max_batch),
+        volatility=_volatility_kwargs_from_args(args) is not None,
+    ):
+        # auto, where the eager-forward CUDA graphs can run: they are the one
+        # fast path. Measured faster than compile at every size tried (256-game
+        # SL-base self-match, 64 sims: 0.65 vs 0.76 s/game in steady state, and
+        # no 2-4 min compile), so auto no longer compiles here.
+        compile_models = False
+        print("[arena] compile=auto -> EAGER + CUDA graphs (the one fast path)", flush=True)
+    else:  # auto, where graphs cannot run
         work = int(effective_games) * int(effective_sims)
         compile_models = work >= AUTO_COMPILE_WORK_THRESHOLD
         if args.mode == "matched_sims":
@@ -4605,6 +5206,7 @@ def main() -> None:
         max_seconds=args.max_seconds,
         syzygy_path=args.syzygy,
         tb_max_pieces=args.syzygy_max_pieces,
+        on_max_plies=args.on_max_plies,
         compile_models=compile_models,
         rolling=not args.no_rolling,
         openings_path=openings_path,
@@ -4634,6 +5236,8 @@ def main() -> None:
         sprt_lookahead_pairs=args.sprt_lookahead_pairs,
         durable_source_seal=validated_durable_seal,
         pair_receipts_dir=args.pair_receipts_dir,
+        value_candidate=value_candidate,
+        value_reference=value_reference,
     )
 
 

@@ -26,6 +26,7 @@ import torch
 
 from chess_anti_engine.uci import selfcheck as sc
 from chess_anti_engine.utils.syzygy import syzygy_roots
+from tests._child_env import gpu_free_env
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -566,6 +567,8 @@ _FAKE_ENGINE = textwrap.dedent("""
         if cmd == "uci":
             print("id name fake"); print("uciok", flush=True)
         elif cmd == "isready":
+            # What the real compiled engine prints once its bucket warm-up is verified.
+            print("info string warmup verified: fake ran all 1 batch shapes; first-seen-shape guard armed")
             print("readyok", flush=True)
         elif cmd.startswith("go"):
             print("{extra}", flush=True)
@@ -689,7 +692,7 @@ def test_main_fails_overall_when_any_component_fails(
     out = capsys.readouterr().out.splitlines()
     assert rc == 1
     assert out[-1].startswith("SELFCHECK FAIL (")
-    assert "skipped: checkpoint, syzygy, uci" in out[-1]
+    assert "skipped: checkpoint, syzygy-checksums, syzygy, uci" in out[-1]
     assert any(line.startswith("FAIL") and "python" in line and "simulated" in line for line in out)
     assert any(line.startswith("SKIP") and "uci" in line for line in out)
 
@@ -709,7 +712,7 @@ def test_main_json_matches_results(
     assert by_name["python"] == {"name": "python", "status": "FAIL", "detail": "simulated"}
     assert by_name["encoder"]["status"] == "PASS"
     assert by_name["checkpoint"]["status"] == "SKIP"
-    assert payload["skipped"] == ["checkpoint", "syzygy", "uci"]
+    assert payload["skipped"] == ["checkpoint", "syzygy-checksums", "syzygy", "uci"]
     assert payload["uci_mode"] is None
 
 
@@ -790,7 +793,7 @@ def _engine_subprocess(prelude: str, *args: str) -> subprocess.CompletedProcess[
     env["CUDA_VISIBLE_DEVICES"] = ""
     return subprocess.run(
         [sys.executable, "-c", code, *args], input="uci\nisready\nquit\n",
-        capture_output=True, text=True, timeout=120, env=env, cwd=REPO_ROOT, check=False,
+        capture_output=True, text=True, timeout=120, env=gpu_free_env(env), cwd=REPO_ROOT, check=False,
     )
 
 
@@ -871,7 +874,7 @@ def _entry_subprocess(prelude: str, entry: str, *args: str) -> subprocess.Comple
     env.update(PYTHONPATH=str(REPO_ROOT), CUDA_VISIBLE_DEVICES="")
     return subprocess.run(
         [sys.executable, "-c", code, *args], input="uci\nisready\nquit\n",
-        capture_output=True, text=True, timeout=180, env=env, cwd=REPO_ROOT, check=False,
+        capture_output=True, text=True, timeout=180, env=gpu_free_env(env), cwd=REPO_ROOT, check=False,
     )
 
 
@@ -942,7 +945,7 @@ def _setup_build(root: Path, *extra: str, ok: bool = True) -> list[str]:
            if not k.startswith("CAE_EXT_") and k not in ("CFLAGS", "LDFLAGS", "LDSHARED")}
     proc = subprocess.run(
         [sys.executable, "setup.py", "build_ext", "--inplace", *extra],
-        cwd=root, env=env, capture_output=True, text=True, timeout=600, check=False,
+        cwd=root, env=gpu_free_env(env), capture_output=True, text=True, timeout=600, check=False,
     )
     assert (proc.returncode == 0) is ok, proc.stdout[-3000:] + proc.stderr[-3000:]
     return sorted(line.split("/")[-1].split(".")[0]

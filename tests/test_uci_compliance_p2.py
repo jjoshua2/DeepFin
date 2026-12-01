@@ -27,7 +27,7 @@ import torch
 
 import chess_anti_engine.tablebase as tbmod
 import chess_anti_engine.uci.engine as engine_module
-from chess_anti_engine.moves import move_to_index
+from chess_anti_engine.moves import index_to_move, move_to_index
 from chess_anti_engine.uci.engine import Engine, EngineOptions
 from chess_anti_engine.uci.protocol import CmdGo, CmdPosition, CmdSetOption, GoArgs, parse_command
 from chess_anti_engine.uci.search import (
@@ -745,6 +745,24 @@ def test_go_mate_on_a_longer_proven_mate_stops_instead_of_idling() -> None:
         worker.close()
 
 
+def test_a_solved_root_that_still_grows_does_not_stop_on_mate_solved_root(monkeypatch) -> None:
+    """The `mate_solved_root` stop needs BOTH a solved root and a chunk that
+    grew nothing. Here the root reads as solved (no mate in <= N) while every
+    chunk still completes visits: the search must run to its node bound."""
+    worker = _tiny_worker()
+    try:
+        monkeypatch.setattr(worker, "_root_solved_status", lambda: 1)
+        monkeypatch.setattr(worker, "_proven_mate_within", lambda *_a, **_k: None)
+        result = worker.run(
+            chess.Board(), stop_event=threading.Event(), deadline=Deadline(30_000),
+            max_nodes=256, mate_moves=1,
+        )
+        assert worker.last_stop_reason != "mate_solved_root"
+        assert result.nodes >= 256
+    finally:
+        worker.close()
+
+
 # --- 2. position rejection --------------------------------------------------
 
 _BAD_POSITIONS = {
@@ -908,6 +926,103 @@ def test_stop_on_a_ponder_miss_answers_for_the_gui_board(out, pv, expect) -> Non
         engine.close()
 
 
+def test_a_ponder_miss_without_a_pv_reply_reads_the_ponder_tree(out) -> None:
+    """PV not through the predicted reply: the answer comes from the ponder
+    tree's subtree for the GUI position (visit counts), not a new evaluation
+    and not the first legal move."""
+    worker = _ponder_worker(lambda _b: ("b7b5", "a2a3"))
+    worker.child_bestmove.return_value = "g1f3"
+    engine = Engine(worker, options=EngineOptions(ponder=True))
+    try:
+        engine.dispatch(parse_command("position startpos moves e2e4 e7e5"))
+        engine.dispatch(parse_command("go ponder wtime 5000 btime 5000"))
+        engine.dispatch(parse_command("stop"))
+        assert out.wait_bestmoves(1) == ["g1f3"]
+        assert "source=ponder_tree move=g1f3" in out.text()
+        (call,) = worker.child_bestmove.call_args_list
+        board, popped = call.args
+        assert board.turn == chess.BLACK
+        assert popped == chess.Move.from_uci("e7e5")
+        worker.fresh_root_policy_bestmove.assert_not_called()
+    finally:
+        engine.close()
+
+
+def test_a_superseded_ponder_search_never_reads_the_worker_tree(out, monkeypatch) -> None:
+    """A ponder search whose generation is no longer current (parked after
+    `stop`, or a newer `go` owns the worker) must not compute a ponder-miss
+    answer: that reads the worker's tree while another search may own it, and
+    `_claim_answer` drops the answer anyway."""
+    worker = _ponder_worker(lambda _b: ("b7b5", "a2a3"))
+    engine = Engine(worker, options=EngineOptions(ponder=True))
+    try:
+        board = chess.Board()
+        board.push_uci("e2e4")
+        engine._popped_ponder_move = chess.Move.from_uci("e7e5")
+        stale = SearchResult("b7b5", "a2a3", 8, ("b7b5", "a2a3"), 0)
+        monkeypatch.setattr(engine, "_run_one_phase", lambda *a, **k: stale)
+        misses: list[object] = []
+        answer = SearchResult("g1f3", None, 8, ("g1f3",), 0)
+
+        def miss(*a: object, **_k: object) -> SearchResult:
+            misses.append(a)
+            return answer
+
+        monkeypatch.setattr(engine, "_ponder_miss_result", miss)
+        release = threading.Event()
+        release.set()
+        limits = limits_from_go(GoArgs(ponder=True, wtime_ms=5000, btime_ms=5000),
+                                side_to_move_is_white=False)
+        engine._run_search(limits, engine._search_gen - 1, board, ponder_release=release)
+        assert misses == []
+        worker.child_bestmove.assert_not_called()
+        assert out.bestmoves() == []
+        # Control: the same call at the current generation does take the path.
+        engine._popped_ponder_move = chess.Move.from_uci("e7e5")
+        engine._run_search(limits, engine._search_gen, board, ponder_release=release,
+                           cancel_event=release)
+        assert len(misses) == 1
+    finally:
+        engine.close()
+
+
+def test_child_bestmove_reads_the_most_visited_reply_from_a_real_tree() -> None:
+    worker = _tiny_worker()
+    try:
+        board = chess.Board()
+        board.push_uci("e2e4")
+        worker.run(board, stop_event=threading.Event(), deadline=Deadline(None), max_nodes=512)
+        tree, root = worker._tree, worker._root_id
+        assert tree is not None
+        assert root is not None
+        actions, visits = tree.get_children_visits(root)
+        reply = index_to_move(int(actions[int(np.argmax(visits))]), board)
+        node = tree.find_child(root, int(move_to_index(reply, board)))
+        kids, kid_visits = tree.get_children_visits(node)
+        assert kids.size > 0
+        after = board.copy()
+        after.push(reply)
+        want = index_to_move(int(kids[int(np.argmax(kid_visits))]), after).uci()
+        assert worker.child_bestmove(board, reply) == want
+        assert chess.Move.from_uci(want) in after.legal_moves
+        # min_visits: the leader answers only with at least that many visits.
+        top = int(np.max(kid_visits))
+        assert worker.child_bestmove(board, reply, min_visits=top) == want
+        assert worker.child_bestmove(board, reply, min_visits=top + 1) is None
+        # searchmoves restrict it; a board that is not the tree's root reads nothing.
+        other = next(m.uci() for m in after.legal_moves if m.uci() != want)
+        assert worker.child_bestmove(board, reply, searchmoves=(other,)) in (other, None)
+        # A board that is not the tree's root reads nothing -- even a move whose
+        # (side-relative) action id IS a root child: the mirror of the reply,
+        # played from the start position, has the reply's id.
+        mirror = chess.Move(chess.square_mirror(reply.from_square), chess.square_mirror(reply.to_square))
+        assert mirror in chess.Board().legal_moves
+        assert int(move_to_index(mirror, chess.Board())) == int(move_to_index(reply, board))
+        assert worker.child_bestmove(chess.Board(), mirror) is None
+    finally:
+        worker.close()
+
+
 def test_ponderhit_still_answers_from_the_real_phase(out) -> None:
     calls: list[chess.Board] = []
 
@@ -982,6 +1097,110 @@ def test_stale_castling_rights_are_normalised_everywhere(label: str, out) -> Non
         assert chess.Move.from_uci(move) in engine._board.legal_moves
     finally:
         engine.close()
+
+
+# Impossible ep squares that are real except for the push's occupied start
+# square: (fen, ep square, the capture).
+_KEPT_EP = (
+    ("4k3/8/8/8/3pP3/8/4P3/4K3 b - e3 0 1", chess.E3, "d4e3"),
+    ("4k3/3p4/8/3pP3/8/8/8/4K3 w - d6 0 1", chess.D6, "e5d6"),
+)
+
+# python-chess "captures" en passant with no pawn of the opponent behind the
+# square too: nothing, a non-pawn, an own piece, the king.
+_DROPPED_EP = (
+    "4k3/8/8/8/3pN3/8/8/4K3 b - e3 0 1",
+    "4k3/8/8/8/3pB3/8/8/4K3 b - e3 0 1",
+    "4k3/8/8/3Pn3/8/8/8/4K3 w - e6 0 1",
+    "4k3/8/8/8/3pK3/8/8/8 b - e3 0 1",
+    "4k3/8/8/8/3pb3/8/8/4K3 b - e3 0 1",
+    "4k3/8/8/8/3pp3/8/8/4K3 b - e3 0 1",
+    "4k3/8/8/8/3pQ3/8/8/4K3 b - e3 0 1",
+    "4k3/8/8/8/3pR3/8/8/4K3 b - e3 0 1",
+    "4k3/8/8/8/3p4/8/8/4K3 b - e3 0 1",
+)
+
+
+def _c_matches_python_after_every_move(board: chess.Board) -> None:
+    """Independent of the engine's gate: every field of the C board equals
+    python-chess's at the root and after every legal move."""
+    from chess_anti_engine.encoding._lc0_ext import CBoard
+
+    def state(b: chess.Board) -> tuple:
+        return (b.occupied_co[chess.WHITE], b.occupied_co[chess.BLACK], b.pawns,
+                b.knights, b.bishops, b.rooks, b.queens, b.kings, b.ep_square, b.turn)
+
+    def c_state(cb) -> tuple:
+        return (cb.occ_white, cb.occ_black, cb.pawns, cb.knights, cb.bishops, cb.rooks,
+                cb.queens, cb.kings, cb.ep_square, bool(cb.turn))
+
+    cb = CBoard.from_board(board)
+    assert c_state(cb) == state(board)
+    assert sorted(int(i) for i in cb.legal_move_indices()) == sorted(
+        move_to_index(mv, board) for mv in board.legal_moves)
+    for mv in board.legal_moves:
+        after = board.copy(stack=False)
+        after.push(mv)
+        c_after = CBoard.from_board(board)
+        c_after.push_index(move_to_index(mv, board))
+        assert c_state(c_after) == state(after), mv.uci()
+
+
+@pytest.mark.parametrize(("fen", "square", "capture"), _KEPT_EP)
+def test_an_unreachable_ep_square_with_its_pushed_pawn_is_kept_everywhere(
+    fen: str, square: int, capture: str, out,
+) -> None:
+    """Dropping it would reject the capture, which python-chess accepts (main
+    answered e1d1). Kept: python-chess, the searched board, `_pending_fen`, the
+    C board and every position after a legal move all agree."""
+    from chess_anti_engine.encoding._lc0_ext import CBoard
+
+    assert chess.Board(fen).status() & chess.STATUS_INVALID_EP_SQUARE
+    worker = _worker()
+    engine = Engine(worker)
+    try:
+        engine.dispatch(parse_command(f"position fen {fen}"))
+        assert f"kept en-passant square {chess.square_name(square)}" in out.text()
+        assert engine._board.ep_square == square
+        assert engine._pending_fen is not None
+        assert chess.Board(engine._pending_fen).ep_square == square
+        assert CBoard.from_board(engine._board).ep_square == square
+        _c_matches_python_after_every_move(engine._board)
+        engine.dispatch(parse_command(f"position fen {fen} moves {capture}"))
+        assert "rejected" not in out.text()
+        assert engine._board.piece_at(square) is not None
+        _c_matches_python_after_every_move(engine._board)
+        _go(engine, "go nodes 64")
+        searched = _searched_boards(worker)[-1]
+        assert searched.move_stack == [chess.Move.from_uci(capture)]
+        (move,) = out.bestmoves()
+        assert chess.Move.from_uci(move) in engine._board.legal_moves
+    finally:
+        engine.close()
+
+
+@pytest.mark.parametrize("fen", _DROPPED_EP)
+def test_an_ep_square_without_its_pushed_pawn_is_dropped_never_rejected(fen: str) -> None:
+    cmd = parse_command(f"position fen {fen}")
+    assert isinstance(cmd, CmdPosition)
+    result = Engine._validated_position(cmd)
+    assert not isinstance(result, str), result
+    board, _moves, root_fen, notes = result
+    assert board.ep_square is None
+    assert root_fen is not None
+    assert chess.Board(root_fen).ep_square is None
+    assert any(n.startswith("normalised en-passant square") for n in notes), notes
+    _c_matches_python_after_every_move(board)
+
+
+@pytest.mark.parametrize("fen", _DROPPED_EP[:8])
+def test_the_gate_catches_a_c_board_an_ep_capture_leaves_inconsistent(fen: str) -> None:
+    """Called on the un-normalised board, the movegen gate must see what the
+    C board does with these captures: a phantom knight/bishop/king/queen/rook
+    type bit, or an own piece removed. Comparing only occupancy and pawns
+    passed the first four."""
+    reason = engine_module._movegen_disagreement(chess.Board(fen))
+    assert reason is not None, fen
 
 
 def test_an_impossible_en_passant_square_is_dropped(out) -> None:
@@ -1078,20 +1297,61 @@ def test_movegen_disagreement_reports_a_c_board_that_differs(monkeypatch) -> Non
     real = lc0_ext.CBoard
 
     class _Short:
+        """The real board, but its generator drops one move."""
+
         def __init__(self, board: chess.Board) -> None:
-            self._ids = real.from_board(board).legal_move_indices()[1:]
+            self._cb = real.from_board(board)
 
         @classmethod
         def from_board(cls, board: chess.Board) -> _Short:
             return cls(board)
 
         def legal_move_indices(self):
-            return self._ids
+            return self._cb.legal_move_indices()[1:]
+
+        def __getattr__(self, name: str):
+            return getattr(self._cb, name)
 
     monkeypatch.setattr(lc0_ext, "CBoard", _Short)
     reason = engine_module._movegen_disagreement(chess.Board())
     assert reason is not None
     assert "19 vs 20 legal moves" in reason
+
+
+@pytest.mark.parametrize(
+    ("field", "wrong"),
+    [
+        ("castling", lambda v: int(v) ^ 1),             # loses White's kingside right
+        ("ep_square", lambda v: chess.E3 if v is None else None),
+        ("turn", lambda v: not v),
+    ],
+)
+def test_movegen_disagreement_reports_a_c_board_whose_state_differs(
+    monkeypatch, field: str, wrong,
+) -> None:
+    """Same pieces, same moves, but the C board holds a different castling
+    right / en-passant square / side to move: the gate must see it."""
+    import chess_anti_engine.encoding._lc0_ext as lc0_ext
+
+    real = lc0_ext.CBoard
+
+    class _Off:
+        def __init__(self, cb) -> None:
+            self._cb = cb
+
+        @classmethod
+        def from_board(cls, board: chess.Board) -> _Off:
+            return cls(real.from_board(board))
+
+        def copy(self) -> _Off:
+            return _Off(self._cb.copy())
+
+        def __getattr__(self, name: str):
+            value = getattr(self._cb, name)
+            return wrong(value) if name == field else value
+
+    monkeypatch.setattr(lc0_ext, "CBoard", _Off)
+    assert engine_module._movegen_disagreement(chess.Board()) is not None
 
 
 def test_movegen_disagreement_reads_both_generators() -> None:
@@ -1188,12 +1448,63 @@ def test_probe_best_move_default_follows_the_fifty_move_ranking(monkeypatch) -> 
     assert picked[0] == rule50[0]
 
 
+class _CursedCExt:
+    """The C prober (``tb._tb_ext``) as ``uci/tb_root.py`` sees it, answering
+    `_CursedTable`'s KRvK: every root move wins in 30 plies (child dtz -29)."""
+
+    FATHOM_COMMIT = "0" * 40
+
+    def __init__(self) -> None:
+        self._path: str | None = None
+        self._generation = 1
+
+    def init(self, path: str) -> int:
+        self._generation += 1
+        self._path = path or None
+        return 3 if path else 0
+
+    def free(self) -> None:
+        self._generation += 1
+        self._path = None
+
+    def generation(self) -> int:
+        return self._generation
+
+    def probe_wdl_batch(self, boards, generation: int) -> bytes | None:
+        """Leaf probes: every KRvK leaf is a win for White (code 4 = WDL +2)."""
+        if generation != self._generation:
+            return None
+        return bytes(4 if cb.fen().split()[1] == "w" else 0 for cb in boards)
+
+    def path(self) -> str | None:
+        return self._path
+
+    def table_counts(self) -> tuple[int, int, int]:
+        return (1, 1, 3) if self._path else (0, 0, 0)
+
+    def table_names(self) -> list[tuple[str, bool]]:
+        return [("KRvK", True)] if self._path else []
+
+    def validate_table(self, _i: int) -> str | None:
+        return None
+
+    def probe_root_fen(self, fen: str, has_repeated: bool = False, use_rule50: bool = True):
+        assert has_repeated is False  # tb_root applies the repo's own claim rules
+        assert use_rule50 is True
+        return [(m.uci(), 30, 0, 0) for m in chess.Board(fen).legal_moves]
+
+
 @pytest.mark.parametrize(("value", "score"), [("true", 0), ("false", 41890)])
 def test_syzygy50moverule_changes_the_engine_root_shortcut(monkeypatch, out, value: str, score: int) -> None:
-    """The engine path: `setoption` -> the probe the worker holds -> the root
-    shortcut -> the `score` the GUI sees. Read from the worker's own probe."""
+    """The engine path: `setoption` -> the root handle and leaf probe the worker
+    holds -> the root shortcut -> the `score` the GUI sees. Read from the
+    worker's own objects."""
+    from chess_anti_engine.uci import tb_leaf, tb_root
+
     monkeypatch.setattr(tbmod, "get_tablebase", lambda _path: _CursedTable())
-    monkeypatch.setattr(engine_module, "get_tablebase", lambda _path: _CursedTable())
+    fake_c = _CursedCExt()
+    monkeypatch.setattr(tb_root, "_tb_ext", fake_c)
+    monkeypatch.setattr(tb_leaf, "_tb_ext", fake_c)
     worker = _tiny_worker()
     engine = Engine(worker)
     try:
@@ -1202,6 +1513,9 @@ def test_syzygy50moverule_changes_the_engine_root_shortcut(monkeypatch, out, val
         probe = worker._tb_probe
         assert probe is not None
         assert probe.cursed_as_draw is (value == "true")
+        root = worker._tb_root
+        assert root is not None
+        assert root.rule50 is (value == "true")
         engine.dispatch(parse_command(f"position fen {_CURSED_FEN}"))
         _go(engine, "go nodes 64")
         infos = [ln for ln in out.lines if ln.startswith("info depth")]
@@ -1256,6 +1570,8 @@ def test_syzygy50moverule_on_the_real_smoke_tables(out, value: str, score: int) 
         ("Syzygy50MoveRule", "on", "Syzygy50MoveRule: expected true/false"),
         ("ClockBatchMarginSigmas", "abc", "ClockBatchMarginSigmas: 'abc' is not a number"),
         ("RPGOpenBudgetFrac", "2", "RPGOpenBudgetFrac: '2' is not a number in (0, 1]"),
+        ("Topk", "abc", "Topk: 'abc' is not an integer; keeping 32"),
+        ("PolicyTemperature", "abc", "PolicyTemperature: 'abc' is not a number; keeping 1.0"),
         ("RPGOpenVPA", "8", "NO EFFECT on the live search (path=gumbel)"),
         ("LeafGather", "8", "NO EFFECT on the live search (path=gumbel)"),
     ],
@@ -1308,7 +1624,7 @@ def test_illegal_searchmoves_are_named(out) -> None:
         engine.close()
 
 
-@pytest.mark.parametrize("line", ["debug on", "register later"])
+@pytest.mark.parametrize("line", ["register later"])
 def test_unimplemented_spec_commands_say_so(out, line: str) -> None:
     engine = Engine(_worker())
     try:
@@ -1327,3 +1643,39 @@ def test_position_parse_errors() -> None:
     padded = _position("position fen 4k3/8/8/8/8/8/8/4K3 w - -")
     assert padded.error is None
     assert padded.fen == "4k3/8/8/8/8/8/8/4K3 w - - 0 1"
+
+
+# --- combo options answer a value they do not have -----------------------------
+
+
+@pytest.mark.parametrize(
+    ("option", "field", "current"),
+    [("PUCVPendingMode", "pucv_pending_mode", "legacy"),
+     ("SearchParallel", "search_parallel", "pucv")],
+)
+def test_a_combo_value_the_option_does_not_have_is_answered_and_changes_nothing(
+    out, option: str, field: str, current: str,
+) -> None:
+    worker = _worker()
+    engine = Engine(worker)
+    try:
+        assert getattr(engine._options, field) == current
+        engine.dispatch(parse_command(f"setoption name {option} value bogus"))
+        assert f"info string {option}: 'bogus' is not one of" in out.text(), out.text()
+        assert f"; keeping {current}" in out.text(), out.text()
+        assert getattr(engine._options, field) == current
+        worker.set_pucv_vloss_mode.assert_not_called()
+    finally:
+        engine.close()
+
+
+def test_a_valid_combo_value_is_not_refused(out) -> None:
+    worker = _worker()
+    engine = Engine(worker)
+    try:
+        engine.dispatch(parse_command("setoption name PUCVPendingMode value virtual-mean"))
+        assert "is not one of" not in out.text()
+        assert engine._options.pucv_pending_mode == "virtual-mean"
+        worker.set_pucv_vloss_mode.assert_called_once_with(1)
+    finally:
+        engine.close()

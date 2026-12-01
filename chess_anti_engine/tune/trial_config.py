@@ -13,7 +13,7 @@ from chess_anti_engine.mcts.gumbel import (
     POLICY_TEMP_MIN,
     SELFPLAY_GUMBEL_C_SCALE,
 )
-from chess_anti_engine.utils.search_type import normalize_mcts_type
+from chess_anti_engine.utils.search_type import require_gumbel_search
 from chess_anti_engine.stockfish.wdl import SEARCH_WDL_DRAW_MODES, SEARCH_WDL_DRAW_NET_RAW
 from chess_anti_engine.train.constants import DEFAULT_GUMBEL_TOPK, normalize_gumbel_topk
 from chess_anti_engine.train.losses import SfPolicyFloorParams, SfShapeParams
@@ -90,6 +90,14 @@ def _optional_pause_file(value: Any) -> str | None:
             "pause the trial permanently; name a file inside it instead"
         )
     return expanded
+
+
+def _strict_bool(value: Any, name: str) -> bool:
+    """A real YAML bool only: ``bool("false")`` is True, so a quoted string or a
+    number would otherwise switch a search knob on while the file says off."""
+    if not isinstance(value, bool):
+        raise ValueError(f"{name} must be true or false, got {value!r}")
+    return value
 
 
 def _unit_fraction(value: Any, *, name: str) -> float:
@@ -294,8 +302,6 @@ class TrialConfig:
     playout_cap_fraction: float = 0.25
     full_ply_pair_fraction: float = 0.0
     fast_simulations: int = 8
-    fpu_reduction: float = 1.2
-    fpu_at_root: float = 1.0
     gumbel_topk: int = 16
   # lc0 PolicyTemperature on the SELFPLAY search prior; 1.0 = no-op.
   # See SearchConfig.gumbel_policy_temp for the cost note.
@@ -316,6 +322,8 @@ class TrialConfig:
   # loop's own training target. False = off/bit-identical.
   # See mcts.gumbel.GumbelConfig.target_untempered_prior for the fixed point.
     gumbel_target_untempered_prior: bool = False
+  # See mcts.gumbel.GumbelConfig.root_full_width. False = off/bit-identical.
+    gumbel_root_full_width: bool = False
     volatility_q_scale: float = 0.0
     volatility_fpu: float = 0.0
     volatility_anchor: float = DEFAULT_VOLATILITY_ANCHOR
@@ -768,7 +776,7 @@ class TrialConfig:
                 config.get("slot_oversubscribe", 1.0), name="slot_oversubscribe",
             ),
             max_plies=int(config.get("max_plies", 240)),
-            mcts=normalize_mcts_type(config.get("mcts", "gumbel")),
+            mcts=require_gumbel_search(config.get("mcts", "gumbel")),
             mcts_simulations=int(config.get("mcts_simulations", 50)),
             mcts_start_simulations=int(config.get("mcts_start_simulations", 50)),
             mcts_ramp_steps=int(config.get("mcts_ramp_steps", 10_000)),
@@ -777,8 +785,6 @@ class TrialConfig:
             playout_cap_fraction=float(config.get("playout_cap_fraction", 0.25)),
             full_ply_pair_fraction=float(config.get("full_ply_pair_fraction", 0.0)),
             fast_simulations=int(config.get("fast_simulations", 8)),
-            fpu_reduction=float(config.get("fpu_reduction", 1.2)),
-            fpu_at_root=float(config.get("fpu_at_root", 1.0)),
             gumbel_topk=normalize_gumbel_topk(
                 config.get("gumbel_topk", DEFAULT_GUMBEL_TOPK),
             ),
@@ -792,6 +798,9 @@ class TrialConfig:
             ),
             gumbel_target_untempered_prior=bool(
                 config.get("gumbel_target_untempered_prior", False),
+            ),
+            gumbel_root_full_width=_strict_bool(
+                config.get("gumbel_root_full_width", False), "gumbel_root_full_width",
             ),
             volatility_q_scale=float(config.get("volatility_q_scale", 0.0)),
             volatility_fpu=float(config.get("volatility_fpu", 0.0)),

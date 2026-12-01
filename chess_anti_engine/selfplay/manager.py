@@ -5,7 +5,7 @@ from dataclasses import asdict
 import logging
 import math
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, wait
 from typing import Any
 
@@ -51,7 +51,10 @@ from chess_anti_engine.selfplay.stockfish_turn import (
 from chess_anti_engine.stockfish.pool import StockfishPool
 from chess_anti_engine.stockfish.uci import StockfishUCI
 from chess_anti_engine.tablebase import tb_adjudicate_result
-from chess_anti_engine.selfplay.strict_tb import full_history_board, validate_stockfish_contract
+from chess_anti_engine.selfplay.strict_tb import (
+    replayed_history_board,
+    validate_stockfish_contract,
+)
 from chess_anti_engine.utils.syzygy_config import validate_selfplay_syzygy
 
 
@@ -75,9 +78,13 @@ def _tb_adjudicate_active_games(state: SelfplayState) -> int:
                 continue
             if state.done_arr[i]:
                 continue  # finalizer rechecks full-history rules, including caps
-            board = full_history_board(state, i)
-            witness = strict_tb.resolve(board, move_offset=len(state.move_idx_history[i]))
-            if witness.result == "*":
+            # Read-only replay (no copy): resolve_if_decided only reads it and
+            # builds a decided witness from its own copy.
+            board = replayed_history_board(state, i)
+            witness = strict_tb.resolve_if_decided(
+                board, move_offset=len(state.move_idx_history[i]),
+            )
+            if witness is None:
                 continue  # positive-clock decisive TB remains play-on
             state.strict_tb_witnesses[i] = witness
             if witness.origin == "TB_ADJUDICATED":
@@ -235,8 +242,14 @@ def _finalize_completed_slots(
     recycle: bool = True,
     on_game_provenance: Callable[[GameProvenance], None] | None = None,
     game_starts: list[GameStartProvenance] | None = None,
+    released_rows: list[int] | None = None,
 ) -> None:
     """Finalize done-but-not-yet-finalized games; recycle slots while target allows.
+
+    ``released_rows`` (finite mode with ``retain_samples=False``): after each
+    game's callbacks have run, its rows are dropped from ``all_samples`` and
+    their count added to ``released_rows[0]``, so the call holds only in-flight
+    games instead of every sample it ever produced.
 
     ``recycle=False`` is the STOP teardown: finished games are still finalized
     and delivered exactly as in the running loop, but their slots are NOT
@@ -260,9 +273,13 @@ def _finalize_completed_slots(
                     state, i, all_samples, on_game_complete,
                     on_game_provenance=on_game_provenance, game_start=game_starts[i],
                 )
+            if released_rows is not None:
+                released_rows[0] += len(all_samples)
+                all_samples.clear()
             state.finalized_arr[i] = 1
             state.games_completed += 1
-            if recycle and (continuous or state.games_started < target):
+            deal = getattr(state, "deal_fn", None)  # absent from lightweight state doubles
+            if recycle and (continuous or state.games_started < target) and (deal is None or deal()):
                 ordinal = state.games_started
                 state.recycle_slot(i)
                 if game_starts is not None:
@@ -307,7 +324,7 @@ def _reset_search_tree(tree: Any) -> None:
 def _require_compiled_search() -> None:
     """Refuse a play_batch whose compiled search runners failed to import.
 
-    ``network_turn`` imports ``gumbel_c``/``puct_c`` under ``try`` and used to
+    ``network_turn`` imports ``gumbel_c`` under ``try`` and used to
     run the pure-Python search when either failed (a stale or partial build),
     with no warning. The missing per-ply / classify symbols are refused by
     ``SelfplayState.create``. Volatility arms still select the Python Gumbel
@@ -316,16 +333,13 @@ def _require_compiled_search() -> None:
     # Read at call time (not bound at import) so the flags a stale build set
     # at import are what is checked.
     from chess_anti_engine.selfplay.network_turn import (
-        _C_TREE_IMPORT_ERROR,
         _GUMBEL_C_IMPORT_ERROR,
-        _HAS_C_TREE,
         _HAS_GUMBEL_C,
     )
 
     missing = [
         f"{name} ({err or 'not imported'})" for name, ok, err in (
             ("mcts.gumbel_c.run_gumbel_root_many_c", _HAS_GUMBEL_C, _GUMBEL_C_IMPORT_ERROR),
-            ("mcts.puct_c.run_mcts_many_c", _HAS_C_TREE, _C_TREE_IMPORT_ERROR),
         ) if not ok
     ]
     if missing:
@@ -360,6 +374,12 @@ def play_batch(
     fen_dole_queue: list[str] | None = None,
     fen_sf_refute_queue: list[str] | None = None,
     diff_focus_norm: DiffFocusNormalizer | None = None,
+    game_rng_base: int | None = None,
+    doled_game_indices: Sequence[int] | None = None,
+    game_journal: Callable[[list[dict[str, Any]]], None] | None = None,
+    forced_prefixes: Mapping[int, Sequence[Mapping[str, Any]]] | None = None,
+    deal_fn: Callable[[], bool] | None = None,
+    retain_samples: bool = True,
 ) -> tuple[list[ReplaySample], BatchStats]:
     """Play a batch of games.
 
@@ -375,6 +395,13 @@ def play_batch(
 
     Finite mode (target_games > 0 or stop_fn is None): plays exactly
     target_games (or `games` if target_games=0) then returns all samples.
+
+    ``retain_samples=False`` (finite mode, requires ``on_game_complete``): each
+    game's rows are delivered through the callback and then dropped, so memory
+    holds in-flight games only; the returned list is empty and
+    ``BatchStats.positions`` still counts every row produced. Game generation is
+    unchanged (same RNG draws, same rows). The default keeps every row for the
+    whole call, about 9 MB per 100-row game -- a long collect OOMed on it.
 
     ``on_game_provenance`` is finite-only, opt-in observation of EVERY completed
     game, including games with zero retained samples. Its frozen payload carries
@@ -415,6 +442,22 @@ def play_batch(
     1.0 preserves current scheduling; values above one provide independent
     network work while curriculum slots wait on asynchronous Stockfish moves.
 
+    ``game_rng_base`` / ``doled_game_indices`` (opt-in, the simple_rl collect):
+    per-game RNG streams. The k-th game drawn from ``fen_dole_queue`` is game
+    ``doled_game_indices[k]`` of the caller's list and draws every random number
+    from its own generator, seeded by (``game_rng_base``, that index), never from
+    ``rng``. A replayed opening then plays the game it would have played in an
+    uninterrupted call, up to floating-point differences of batched network
+    outputs. Requires a finite call in which every game is a doled selfplay game.
+
+    ``game_journal`` / ``forced_prefixes`` (opt-in, need per-game streams): the
+    move journal of a killable caller and the replay of games that were in flight
+    at a kill. See ``SelfplayState.game_journal``.
+
+    ``deal_fn`` (opt-in, finite mode): drain. While it returns False no finished
+    slot is refilled; the in-flight games finish and the call returns with the
+    games completed so far (fewer than ``target_games``).
+
     ``diff_focus_norm`` (opt-in, ``diff_focus_norm_shared``) is an already-built
     difficulty-scale estimator to ADOPT rather than build. The worker uses it to
     hand one instance to all ``--selfplay-threads`` calls, so the quantile
@@ -438,7 +481,7 @@ def play_batch(
             raise ValueError("rule50_match_v1 requires on_game_provenance, including censored/zero-row attempts")
         if (stop_fn is not None and int(target_games) <= 0) or on_suspend is not None:
             raise ValueError("rule50_match_v1 requires finite play_batch without suspend/resume")
-        if search.mcts_type != "gumbel" or search.volatility_q_scale or search.volatility_fpu:
+        if search.volatility_q_scale or search.volatility_fpu:
             raise ValueError("rule50_match_v1 requires the compiled Gumbel TB consumer")
         from chess_anti_engine.selfplay.network_turn import _HAS_GUMBEL_C
         if not _HAS_GUMBEL_C:
@@ -486,6 +529,11 @@ def play_batch(
         fen_dole_queue=fen_dole_queue,
         fen_sf_refute_queue=fen_sf_refute_queue,
         diff_focus_norm=diff_focus_norm,
+        game_rng_base=game_rng_base,
+        doled_game_indices=doled_game_indices,
+        game_journal=game_journal,
+        forced_prefixes=forced_prefixes,
+        deal_fn=deal_fn,
     )
 
     strict_contract = (
@@ -507,11 +555,23 @@ def play_batch(
             on_state_ready(state)
 
         all_samples: list[ReplaySample] = []
+        if not retain_samples and on_game_complete is None:
+            raise ValueError("retain_samples=False needs on_game_complete: the rows would be lost")
+        released_rows: list[int] | None = None if retain_samples else [0]
 
         # Continuous mode: stop_fn controls exit.  Finite mode: safety bound
         # lets us abort if something goes sideways and no game ever finalizes.
+        # One step moves every in-flight game one ply, so a game needs up to
+        # max_plies steps (plus finalization) and the target needs at most
+        # ceil(target / batch) waves of them. The older bound,
+        # target * (max_plies // 2 + 2), is below that whenever a slot plays more
+        # than two games' worth -- one game alone, or 3 games on 2 slots -- and the
+        # loop then ended with games unplayed. Unchanged wherever it sufficed.
         max_steps = (
-            2**62 if continuous else int(target) * (int(game.max_plies) // 2 + 2)
+            2**62 if continuous else max(
+                int(target) * (int(game.max_plies) // 2 + 2),
+                -(-int(target) // max(1, int(batch_size))) * (int(game.max_plies) + 4),
+            )
         )
         t_net = 0.0
         t_sf = 0.0
@@ -534,6 +594,7 @@ def play_batch(
                     all_samples=all_samples,
                     on_game_complete=on_game_complete,
                     on_game_provenance=on_game_provenance, game_starts=game_starts,
+                    released_rows=released_rows,
                     batch_size=batch_size,
                     continuous=continuous,
                     target=target,
@@ -662,6 +723,7 @@ def play_batch(
                     state, all_samples=all_samples,
                     on_game_complete=on_game_complete,
                     on_game_provenance=on_game_provenance, game_starts=game_starts,
+                    released_rows=released_rows,
                     batch_size=batch_size, continuous=continuous, target=target,
                     defer_pending_labels=continuous,
                 )
@@ -684,6 +746,7 @@ def play_batch(
                 state, all_samples=all_samples,
                 on_game_complete=on_game_complete,
                 on_game_provenance=on_game_provenance, game_starts=game_starts,
+                released_rows=released_rows,
                 batch_size=batch_size, continuous=continuous, target=target,
                 defer_pending_labels=continuous,
             )
@@ -742,7 +805,7 @@ def play_batch(
         sf_nodes = int(getattr(stockfish, "nodes", 0) or 0)
         return all_samples, state.stats.to_batch_stats(
             games=state.games_completed,
-            positions=len(all_samples),
+            positions=len(all_samples) + (released_rows[0] if released_rows is not None else 0),
             sf_nodes=sf_nodes if sf_nodes > 0 else None,
         )
     finally:

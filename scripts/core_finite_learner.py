@@ -17,8 +17,62 @@ import random
 import re
 import sys
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
 import uuid
+
+if TYPE_CHECKING:
+    class P0Profile(Protocol):
+        """Internal callback shape without importing the caller that uses it."""
+
+        @property
+        def STAGE(self) -> str: ...
+
+        @property
+        def BOUNDARY(self) -> str: ...
+
+        def validate_and_project(self, c: dict[str, Any], stage: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]: ...
+
+        def closed_parent(self, binding: dict[str, Any], c: dict[str, Any], contract_ref: dict[str, str],
+                          stage: dict[str, Any]) -> dict[str, Any]: ...
+
+        def prepare(self, c: dict[str, Any], stage: dict[str, Any], generations: list[dict[str, Any]]) -> None: ...
+
+        def on_draw(self, rows: Any) -> None: ...
+
+        def wrap(self, replay: Any, c: dict[str, Any]) -> Any: ...
+
+        def decorate_boundary(self, boundary: dict[str, Any], c: dict[str, Any], stage: dict[str, Any]) -> None: ...
+
+
+    class RetainedSearchProfile(Protocol):
+        """Retained-search callback shape, independent of its public caller."""
+
+        @property
+        def STAGE(self) -> str: ...
+
+        @property
+        def BOUNDARY(self) -> str: ...
+
+        def validate_and_project(self, c: dict[str, Any], stage: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]: ...
+
+        def closed_parent(self, binding: dict[str, Any], c: dict[str, Any], contract_ref: dict[str, str],
+                          stage: dict[str, Any]) -> dict[str, Any]: ...
+
+        def validate_arrays(self, arrays: dict[str, Any], rows: int) -> None: ...
+
+        def bind_checkpoint(self, path: Path, c: dict[str, Any], contract_ref: dict[str, str]) -> None: ...
+
+        def check_checkpoint(self, ref: dict[str, str], c: dict[str, Any], contract_ref: dict[str, str]) -> None: ...
+
+        def decorate_boundary(self, boundary: dict[str, Any], c: dict[str, Any]) -> None: ...
+
+
+    class MainPolicyProfile(P0Profile, Protocol):
+        """Main-policy overlay; neither existing value-profile contract applies."""
+
+        def bind_checkpoint(self, path: Path, c: dict[str, Any], contract_ref: dict[str, str]) -> None: ...
+
+        def check_checkpoint(self, ref: dict[str, str], c: dict[str, Any], contract_ref: dict[str, str]) -> None: ...
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -237,21 +291,35 @@ def closed_parent(binding: dict[str, Any], c: dict[str, Any], contract_ref: dict
     return parent
 
 
-def metadata(c: dict[str, Any], stage: dict[str, Any], contract_ref: dict[str, str]) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+def metadata(c: dict[str, Any], stage: dict[str, Any], contract_ref: dict[str, str],
+             *, _sf_p0: P0Profile | None = None,
+             _retained_search: RetainedSearchProfile | None = None,
+             _main_policy: MainPolicyProfile | None = None) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    fixed_bank = _sf_p0 is not None or _retained_search is not None or _main_policy is not None
     contract_sha = contract_ref["sha256"]
-    require(set(stage) == {"schema", "contract_sha256", "generation", "generations", "parent", "output"},
+    stage_keys = {"schema", "contract_sha256", "generation", "generations", "parent", "output"}
+    if _sf_p0 is not None:
+        stage_keys.add("sf_p0_sidecars")
+    if _main_policy is not None:
+        stage_keys.add("main_policy_sidecars")
+    require(set(stage) == stage_keys,
             "unknown or missing stage fields")
-    require(stage["schema"] == "core_finite_stage_v1" and stage["contract_sha256"] == contract_sha,
+    stage_schema = (_main_policy.STAGE if _main_policy is not None else _retained_search.STAGE if _retained_search is not None else
+                    "core_finite_stage_v1" if _sf_p0 is None else _sf_p0.STAGE)
+    require(stage["schema"] == stage_schema and stage["contract_sha256"] == contract_sha,
             "stage contract mismatch")
     g = integer(stage["generation"], "generation")
-    require(g <= len(c["updates_per_generation"]) and len(stage["generations"]) == g, "generation horizon mismatch")
+    data_count = 1 if fixed_bank else g
+    require(g <= len(c["updates_per_generation"]) and len(stage["generations"]) == data_count, "generation horizon mismatch")
+    data_identity = (c["sf_p0_main_policy"]["data_identity"] if _main_policy is not None else c["retained_search"]["data_identity"] if _retained_search is not None else
+                     c if _sf_p0 is None else c["sf_p0"]["data_identity"])
     generations = []
     physical_ids: set[str] = set()
     for i, ref in enumerate(stage["generations"], 1):
         _, gen = read_ref(ref, max_bytes=GENERATION_METADATA_LIMIT)
         require(gen["schema"] == "ROOT_ACCEPTED_CORE_TRAIN_GENERATION_V1", "unadmitted generation")
         require((gen["run_uuid"], gen["source_revision"], gen["generation"]) ==
-                (c["run_uuid"], c["source_revision"], i), "generation identity mismatch")
+                (data_identity["run_uuid"], data_identity["source_revision"], i), "generation identity mismatch")
         require(c["games_per_generation"] <= len(gen["games"]) <= c["max_games_per_generation"],
                 "admitted generation game count outside minimum/maximum")
         _, serving = read_ref(gen["actor_serving"])
@@ -267,7 +335,7 @@ def metadata(c: dict[str, Any], stage: dict[str, Any], contract_ref: dict[str, s
             _, proof = read_ref(game["producer_proof"])
             expected = {"status": "VERIFIED_RESOLVED_CORE_TRAIN_GAME_V1", "bank": "train",
                         "physical_game_id": pid, "game_id": game["game_id"], "rows": game["rows"],
-                        "source_revision": c["source_revision"], "actor_sha256": gen["actor_sha256"],
+                        "source_revision": data_identity["source_revision"], "actor_sha256": gen["actor_sha256"],
                         "resolved": True, "full_history_verified": True, "raw_targets_verified": True,
                         "label_class": game["label_class"], "shard_inventory_sha256": digest(game["shard"]["files"])}
             require(all(proof.get(k) == v and type(proof.get(k)) is type(v) for k, v in expected.items()),
@@ -282,7 +350,7 @@ def metadata(c: dict[str, Any], stage: dict[str, Any], contract_ref: dict[str, s
                     "missing original producing evidence")
             for kind, evidence in proof["evidence"].items():
                 _, original = read_ref(evidence)
-                identity = {"source_revision": c["source_revision"], "run_uuid": c["run_uuid"],
+                identity = {"source_revision": data_identity["source_revision"], "run_uuid": data_identity["run_uuid"],
                             "generation": i, "physical_game_id": pid, "game_id": game["game_id"],
                             "rows": game["rows"], "actor_sha256": gen["actor_sha256"], "served_state_sha256": served}
                 require(all(original.get(k) == v and type(original.get(k)) is type(v)
@@ -308,22 +376,31 @@ def metadata(c: dict[str, Any], stage: dict[str, Any], contract_ref: dict[str, s
     if g == 1:
         require(stage["parent"] is None, "first generation cannot resume")
     else:
-        parent = closed_parent(stage["parent"], c, contract_ref, stage)
-        require(parent["status"] == "COMPLETED_CORE_GENERATION_V1" and parent["generation"] == g - 1,
+        parent = (_main_policy.closed_parent(stage["parent"], c, contract_ref, stage)
+                  if _main_policy is not None else _retained_search.closed_parent(stage["parent"], c, contract_ref, stage)
+                  if _retained_search is not None else
+                  closed_parent(stage["parent"], c, contract_ref, stage) if _sf_p0 is None
+                  else _sf_p0.closed_parent(stage["parent"], c, contract_ref, stage))
+        parent_status = (_main_policy.BOUNDARY if _main_policy is not None else _retained_search.BOUNDARY if _retained_search is not None else
+                         "COMPLETED_CORE_GENERATION_V1" if _sf_p0 is None else _sf_p0.BOUNDARY)
+        require(parent["status"] == parent_status and parent["generation"] == g - 1,
                 "only closed consecutive boundaries may resume")
         require(parent["contract_sha256"] == contract_sha and parent["source_revision"] == c["source_revision"],
                 "parent contract/source mismatch")
         require(parent["run_uuid"] == c["run_uuid"] and parent["donor"] == c["donor"], "parent donor/run mismatch")
-        require(parent["generation_manifests"] == stage["generations"][:-1], "parent data history changed")
+        prior_data = stage["generations"] if fixed_bank else stage["generations"][:-1]
+        require(parent["generation_manifests"] == prior_data, "parent data history changed")
         require(parent["step"] == sum(c["updates_per_generation"][:g - 1]), "parent dose mismatch")
-        require(generations[-1]["actor_sha256"] == parent["checkpoint"]["sha256"], "actor/parent checkpoint mismatch")
+        if not fixed_bank:
+            require(generations[-1]["actor_sha256"] == parent["checkpoint"]["sha256"], "actor/parent checkpoint mismatch")
         checkpoint = external(parent["checkpoint"]["path"])
         require(checkpoint.stat().st_mode & 0o222 == 0
                 and file_sha(checkpoint) == parent["checkpoint"]["sha256"], "parent checkpoint changed or writable")
     return generations, parent
 
 
-def make_trainer(c: dict[str, Any], log_dir: Path) -> Any:
+def make_trainer(c: dict[str, Any], log_dir: Path, *, sf_p0_alpha: float | None = None,
+                 retained_search_share: float | None = None) -> Any:
     import torch
     from chess_anti_engine.model import ARCH_SCHEMA_VERSION, build_model, model_config_from_manifest_dict
     from chess_anti_engine.train import Trainer
@@ -353,9 +430,15 @@ def make_trainer(c: dict[str, Any], log_dir: Path) -> Any:
     require(canonical({"_schema_version": ARCH_SCHEMA_VERSION, **asdict(cfg)}) == canonical(arch),
             "architecture fields would be defaulted or dropped")
     lr = c["lr"]
+    require(sf_p0_alpha is None or retained_search_share is None, "target families cannot be combined")
+    kwargs = CORE_KWARGS if sf_p0_alpha is None else {**CORE_KWARGS, "sf_wdl_frac": sf_p0_alpha}
+    if retained_search_share is not None:
+        require(type(retained_search_share) in (int, float) and math.isfinite(retained_search_share)
+                and 0 <= retained_search_share <= 1, "retained search share must be finite in [0,1]")
+        kwargs = {**CORE_KWARGS, "search_wdl_frac": retained_search_share}
     return NoRetryTrainer(
         build_model(cfg), model_config=cfg, log_dir=log_dir,
-        **CORE_KWARGS, device=c["runtime"]["device"], use_amp=c["runtime"]["use_amp"],
+        **kwargs, device=c["runtime"]["device"], use_amp=c["runtime"]["use_amp"],
         lr=lr["peak"], lr_eta_min=lr["floor"], warmup_steps=lr["warmup_steps"],
         warmup_lr_start=lr["warmup_start"], lr_schedule="cosine", lr_T0=lr["first_period"],
         lr_T_mult=1, mirror_prob=c["mirror_prob"],
@@ -382,14 +465,15 @@ def backend_profile(torch: Any) -> dict[str, Any]:
             "interop_threads": torch.get_num_interop_threads()}
 
 
-def load_replay(c: dict[str, Any], generations: list[dict[str, Any]], rng: Any, on_draw: Any) -> Any:
+def load_replay(c: dict[str, Any], generations: list[dict[str, Any]], rng: Any, on_draw: Any,
+                *, _retained_search: RetainedSearchProfile | None = None, first_generation: int = 1) -> Any:
     import numpy as np
     from chess_anti_engine.model import infer_input_planes
     from chess_anti_engine.replay.generation import GenerationChunk, GenerationReplay
     from chess_anti_engine.replay.shard import load_shard_arrays
     from chess_anti_engine.replay.shard import history_rep_fix_from_arrays
 
-    replay = GenerationReplay(generations=4, rng=rng, on_draw=on_draw)
+    replay = GenerationReplay(generations=4, rng=rng, on_draw=on_draw, first_generation=first_generation)
     byte_counts: list[int] = []
     for gen in generations:
         chunks = []
@@ -414,6 +498,8 @@ def load_replay(c: dict[str, Any], generations: list[dict[str, Any]], rng: Any, 
                     "loaded policy encoding mismatch")
             require(history_rep_fix_from_arrays(arrays) == c["architecture"]["history_rep_fix"],
                     "loaded repetition encoding mismatch")
+            if _retained_search is not None:
+                _retained_search.validate_arrays(arrays, game["rows"])
             require(verify_inventory(game["shard"])[1] == sha, "shard changed during eager load")
             for array in arrays.values():
                 array.setflags(write=False)
@@ -470,16 +556,41 @@ def publish_boundary(output: Path, boundary: dict[str, Any]) -> None:
 
 
 def execute(contract_ref: dict[str, str], stage_ref: dict[str, str]) -> dict[str, Any]:
+    return _execute(contract_ref, stage_ref)
+
+
+def _execute(contract_ref: dict[str, str], stage_ref: dict[str, str],
+             *, sf_p0: P0Profile | None = None,
+             retained_search: RetainedSearchProfile | None = None,
+             main_policy: MainPolicyProfile | None = None) -> dict[str, Any]:
+    """Shared engine; separately versioned finite families opt in explicitly."""
+    require(sum(p is not None for p in (sf_p0, retained_search, main_policy)) <= 1, "target families cannot be combined")
     _, c = read_ref(contract_ref)
     _, stage = read_ref(stage_ref)
-    validate_contract(c)
+    if main_policy is not None:
+        c, stage = main_policy.validate_and_project(c, stage)
+    elif retained_search is not None:
+        c, stage = retained_search.validate_and_project(c, stage)
+    elif sf_p0 is None:
+        validate_contract(c)
+    else:
+        c, stage = sf_p0.validate_and_project(c, stage)
+    active_sf_p0 = sf_p0 is not None and c["sf_p0"]["alpha"] > 0
+    active_main_policy = main_policy is not None and c["sf_p0_main_policy"]["teacher_share"] == 1
+    active_search = retained_search is not None and c["retained_search"]["search_share"] == 1
     # A Git read cannot refresh the pinned worktree index.
     import subprocess
     git_env = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, env=git_env, text=True).strip()
     require(head == c["source_revision"], "source revision mismatch")
     require(not subprocess.check_output(["git", "diff", "HEAD", "--name-only"], cwd=REPO, env=git_env), "dirty tracked source")
-    generations, parent = metadata(c, stage, contract_ref)
+    generations, parent = metadata(c, stage, contract_ref, _sf_p0=sf_p0, _retained_search=retained_search, _main_policy=main_policy)
+    if active_sf_p0:
+        assert sf_p0 is not None
+        sf_p0.prepare(c, stage, generations)
+    if active_main_policy:
+        assert main_policy is not None
+        main_policy.prepare(c, stage, generations)
     output = external(stage["output"])
     require(not failure_marker(output).exists(), "failed attempt output cannot be replayed")
     output.mkdir(parents=False, exist_ok=False)
@@ -504,7 +615,9 @@ def execute(contract_ref: dict[str, str], stage_ref: dict[str, str]) -> dict[str
         np.random.seed(c["seed"])
         torch.manual_seed(c["seed"])
         rng = np.random.default_rng(c["seed"])
-        trainer = make_trainer(c, output / "tb")
+        trainer = (make_trainer(c, output / "tb", retained_search_share=1) if active_search else
+                   make_trainer(c, output / "tb") if not active_sf_p0 else
+                   make_trainer(c, output / "tb", sf_p0_alpha=c["sf_p0"]["alpha"]))
         import_custody()
         if parent is None:
             from chess_anti_engine.model import ARCH_SCHEMA_VERSION
@@ -526,6 +639,10 @@ def execute(contract_ref: dict[str, str], stage_ref: dict[str, str]) -> dict[str
             from scripts.bootstrap_checkpoint_resume import resume_bootstrap
             require(Path(inspect.getfile(resume_bootstrap)).resolve() == REPO / "scripts/bootstrap_checkpoint_resume.py",
                     "resume helper came from another checkout")
+            if retained_search is not None:
+                retained_search.check_checkpoint(parent["checkpoint"], c, contract_ref)
+            if main_policy is not None:
+                main_policy.check_checkpoint(parent["checkpoint"], c, contract_ref)
             resume_bootstrap(trainer, external(parent["checkpoint"]["path"]), parent["checkpoint"]["sha256"],
                              parent["step"], c["seed"])
 
@@ -536,8 +653,21 @@ def execute(contract_ref: dict[str, str], stage_ref: dict[str, str]) -> dict[str
                 journal.flush()
                 os.fsync(journal.fileno())
                 drawn += len(rows)
+                if active_sf_p0:
+                    assert sf_p0 is not None
+                    sf_p0.on_draw(rows)
+                if active_main_policy:
+                    assert main_policy is not None
+                    main_policy.on_draw(rows)
 
-            replay = load_replay(c, generations, rng, on_draw)
+            replay = (load_replay(c, generations, rng, on_draw, _retained_search=retained_search)
+                      if active_search else load_replay(c, generations, rng, on_draw))
+            if active_sf_p0:
+                assert sf_p0 is not None
+                replay = sf_p0.wrap(replay, c)
+            if active_main_policy:
+                assert main_policy is not None
+                replay = main_policy.wrap(replay, c)
             import_custody()
             # Restore AFTER model construction/load and source reconstruction.
             # The reused helper's 'mask' field is NumPy's global RandomState here.
@@ -561,6 +691,10 @@ def execute(contract_ref: dict[str, str], stage_ref: dict[str, str]) -> dict[str
             torch.cuda.synchronize()
         checkpoint = output / "learner.pt"
         trainer.save(checkpoint)
+        if retained_search is not None:
+            retained_search.bind_checkpoint(checkpoint, c, contract_ref)
+        if main_policy is not None:
+            main_policy.bind_checkpoint(checkpoint, c, contract_ref)
         trainer.writer.close()
         with checkpoint.open("rb") as stream:
             os.fsync(stream.fileno())
@@ -577,6 +711,12 @@ def execute(contract_ref: dict[str, str], stage_ref: dict[str, str]) -> dict[str
                     "rng": _rng_state(rng, cast(Any, np.random)), "backend": backend,
                     "champion_changed": False,
                     "recovery_scope": "closed generation boundary only; interrupted output is terminal/unqualified"}
+        if sf_p0 is not None:
+            sf_p0.decorate_boundary(boundary, c, stage)
+        if retained_search is not None:
+            retained_search.decorate_boundary(boundary, c)
+        if main_policy is not None:
+            main_policy.decorate_boundary(boundary, c, stage)
         publish_boundary(output, boundary)
         return boundary
     except BaseException as exc:

@@ -2130,9 +2130,25 @@ _CALL_SITE_ARGS: dict[str, str] = {
         "a literal: selfplay always allows them. Not config-derived, and it "
         "must not BECOME config-derived without landing on the shape"
     ),
+    "per_game_rng=None if game_rngs is None else [game_rngs[j] for j in group]": (
+        "each searched game's own generator (simple_rl collect's per-game streams, "
+        "keyed by process seed and dole index) — runtime RNG state like `rng=rng`. "
+        "Opted into by the play_batch caller, not by any config value; None on "
+        "every other path, where the shared `rng` is used as before"
+    ),
+    "per_game_root_full_width=None if per_game_full is None else [per_game_full[j] for j in group]": (
+        "the playout-cap is_full mask (runtime, per ply): `root_full_width`'s round 0 "
+        "runs on full plies only. The knob itself rides on the shape's cfg; this only "
+        "says which boards of this call are full plies"
+    ),
     "witness_stop_fn=witness_stop_fn": (
         "the current run cancellation callback for bounded solved-root witness "
         "recovery; supplied by the caller at runtime, with no config value"
+    ),
+    "root_stats_out=root_stats_sub": (
+        "an OUTPUT list the runner fills with per-root statistics; it changes "
+        "no search arithmetic. Gated by GameConfig.record_root_stats (None when "
+        "off), which decides only whether those statistics are kept on the row"
     ),
     "return_diagnostics=True": (
         "a literal: selfplay always wants the per-move diagnostics"

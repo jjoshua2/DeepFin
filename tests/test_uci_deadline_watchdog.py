@@ -161,6 +161,38 @@ def test_hang_at_the_first_batch_is_answered_once_before_the_flag(out) -> None:
         engine.close()
 
 
+def test_the_watchdog_answer_is_one_write(out, monkeypatch) -> None:
+    """Warning, guard PV line and bestmove leave in ONE write: between writes
+    the watchdog must re-take the GIL, which beside a busy search thread can
+    wait a whole switch interval each time, past the hard limit."""
+    writes: list[str] = []
+    real_write = out.write
+
+    def counting_write(s: str) -> int:
+        writes.append(s)
+        return real_write(s)
+
+    monkeypatch.setattr(out, "write", counting_write)
+    gate = _Gate()
+    worker = _worker()
+    worker.run.side_effect = gate
+    engine = _engine(worker)
+    try:
+        engine.dispatch(parse_command("position startpos moves e2e4"))
+        engine.dispatch(parse_command("go movetime 100"))
+        assert gate.entered.wait(5)
+        assert len(out.wait_bestmoves(1)) == 1
+        answer = [w for w in writes if "\nbestmove " in "\n" + w]
+        assert len(answer) == 1
+        lines = answer[0].splitlines()
+        assert lines[-1].startswith("bestmove ")
+        assert "deadline watchdog answers unsearched" in lines[0]
+    finally:
+        gate.release.set()
+        _join_all(engine)
+        engine.close()
+
+
 def test_hang_mid_search_answers_with_the_published_pv_move(out) -> None:
     gate = _Gate(before=lambda board, kw: _publish(kw["info_cb"], "g1f3"))
     worker = _worker()
@@ -252,8 +284,11 @@ class _Wedged:
 
 def test_multi_gpu_cpu_cpu_one_hung_evaluator_still_answers(out) -> None:
     """A real two-device pool on cpu,cpu; device 1's evaluator wedges on its
-    first batch, so the search never returns. The watchdog answers from the
-    root prior the primary already cached, without touching any evaluator."""
+    first batch. Either the pool's stop-aware stall check abandons device 1
+    and the search answers from its own tree (announcing the drop), or -- if
+    the deadline watchdog gets there first -- the watchdog answers from the
+    root prior the primary already cached. Both are legal, searched-or-prior
+    answers; never first_legal, never two bestmoves."""
     from chess_anti_engine.inference import DirectGPUEvaluator
     from chess_anti_engine.inference_dispatcher import ThreadSafeGPUDispatcher
     from chess_anti_engine.mcts.gumbel import GumbelConfig
@@ -289,7 +324,9 @@ def test_multi_gpu_cpu_cpu_one_hung_evaluator_still_answers(out) -> None:
         board.push_uci("e2e4")
         _legal(board, moves)
         text = out.text()
-        assert "deadline watchdog answers unsearched" in text
+        watchdog = "deadline watchdog answers unsearched" in text
+        degraded = "multi-GPU DEGRADED: device #1 stopped answering" in text
+        assert watchdog or degraded, text
         assert "source=first_legal" not in text  # the cached prior or a PV answered
         release.set()
         _join_all(engine)
@@ -325,9 +362,15 @@ def test_unclocked_searches_are_not_armed(go) -> None:
         engine.close()
 
 
-# overhead 0: the last moment is never before the search's own deadline, which
-# is then the budget itself (an engine with no overhead already races the flag).
-@pytest.mark.parametrize(("overhead", "margin"), [(0, 0.0), (30, 3.0), (100, 3.0), (1000, 3.0)])
+# The last moment is never before the search's own deadline; a `movetime`
+# deadline is capped `_MOVETIME_FINISH_SLACK_MS` before it, so with any overhead
+# (0 included: it used to put the deadline, and the last moment, at the budget
+# itself) the last moment is the budget less the margin.
+_M = engine_module._WATCHDOG_LAST_MOMENT_MS
+_MT_CAP = 5000 - _M - engine_module._MOVETIME_FINISH_SLACK_MS
+
+
+@pytest.mark.parametrize(("overhead", "margin"), [(0, _M), (30, _M), (100, _M), (1000, _M)])
 @pytest.mark.usefixtures("out")
 def test_thresholds_are_the_search_deadline_and_the_budget_minus_the_margin(overhead, margin) -> None:
     gate = _Gate()
@@ -339,7 +382,8 @@ def test_thresholds_are_the_search_deadline_and_the_budget_minus_the_margin(over
         armed = engine._watchdog.armed
         assert armed is not None
         assert armed.started_at == engine._go_received_at
-        assert (armed.deadline_at - armed.started_at) * 1000 == pytest.approx(5000 - overhead)
+        assert (armed.deadline_at - armed.started_at) * 1000 == pytest.approx(
+            min(5000 - overhead, _MT_CAP))
         assert armed.last_moment_at is not None
         assert (armed.last_moment_at - armed.started_at) * 1000 == pytest.approx(5000 - margin)
         assert armed.check_at == armed.deadline_at
@@ -349,19 +393,24 @@ def test_thresholds_are_the_search_deadline_and_the_budget_minus_the_margin(over
         engine.close()
 
 
+# A clock game's answer must be on the wire MoveOverheadMs before the clock
+# runs out (the GUI charges its pipe latency to us): the soak's last-moment
+# answers timed to the raw clock landed 0.2 ms, and once 31 ms, past it.
+@pytest.mark.parametrize("overhead", [0, 30, 500])
 @pytest.mark.usefixtures("out")
-def test_a_clock_game_budget_is_the_side_to_moves_remaining_clock() -> None:
+def test_a_clock_game_budget_is_the_side_to_moves_remaining_clock(overhead) -> None:
     gate = _Gate()
     worker = _worker()
     worker.run.side_effect = gate
-    engine = _engine(worker)
+    engine = _engine(worker, move_overhead_ms=overhead)
     try:
         engine.dispatch(parse_command("position startpos moves e2e4"))  # black to move
         engine.dispatch(parse_command("go wtime 7000 btime 9000"))
         armed = engine._watchdog.armed
         assert armed is not None
         assert armed.last_moment_at is not None
-        assert (armed.last_moment_at - armed.started_at) * 1000 == pytest.approx(9000 - 3.0)
+        assert (armed.last_moment_at - armed.started_at) * 1000 == pytest.approx(9000 - overhead - engine_module._WATCHDOG_LAST_MOMENT_MS)
+        assert armed.deadline_at < armed.last_moment_at
     finally:
         gate.release.set()
         _join_all(engine)
@@ -709,11 +758,11 @@ def test_a_healthy_short_movetime_search_never_fires(out) -> None:
     Timing is chosen so the outcome does not depend on host load: MoveOverheadMs
     150 puts the search deadline at 130 ms and the last moment at 277 ms, so a
     healthy search (done at ~150 ms) has ~127 ms of slack before the last-moment
-    rule. (With the default overhead 30 the slack is only overhead - 3 ms - the
+    rule. (With the default overhead 30 the slack is only overhead - the margin - the
     overrun, whatever the movetime, and a loaded host fired the last-moment
     rule by design.) A rule that fired at the search deadline itself -- no
     stall grace, or a last moment at the deadline -- still fires inside the
-    20 ms overrun and fails this test. The 3 ms margin itself is pinned exactly
+    20 ms overrun and fails this test. The last-moment margin itself is pinned exactly
     by `test_thresholds_are_the_search_deadline_and_the_budget_minus_the_margin`."""
     worker = _worker()
 
@@ -1131,3 +1180,121 @@ def _wake_latency_p99_ms() -> float:
         watchdog.close()
     lateness.sort()
     return lateness[int(len(lateness) * 0.99) - 1]
+
+
+_QUIT_WITH_A_WEDGED_DEVICE_DRIVER = r'''
+import sys
+import threading
+from types import SimpleNamespace
+
+import torch
+
+from chess_anti_engine.inference import DirectGPUEvaluator
+from chess_anti_engine.inference_dispatcher import ThreadSafeGPUDispatcher
+from chess_anti_engine.mcts.gumbel import GumbelConfig
+from chess_anti_engine.model import ModelConfig, build_model
+from chess_anti_engine.uci import __main__ as uci_main
+from chess_anti_engine.uci.engine import Engine, EngineOptions
+from chess_anti_engine.uci.search import SearchWorker
+
+torch.set_num_threads(1)
+
+
+def evaluator():
+    cfg = ModelConfig(input_extra_features="v1", embed_dim=16, num_layers=1,
+                      num_heads=2, ffn_mult=2.0)
+    model = build_model(cfg)
+    model.eval()
+    return ThreadSafeGPUDispatcher(DirectGPUEvaluator(
+        model, device="cpu", max_batch=64, use_amp=False, n_slots=2,
+    ))
+
+
+class NeverReturns:
+    """Device whose batch call never returns: it spins in torch (GIL released
+    inside each op), the shape that used to abort interpreter finalization."""
+
+    def __init__(self, inner):
+        self._inner = inner
+
+    def __getattr__(self, name):
+        attr = getattr(self._inner, name)
+        if not callable(attr) or not name.startswith("evaluate"):
+            return attr
+
+        def wedged(*_a, **_k):
+            a = torch.ones(64, 64)
+            while True:
+                a = torch.mm(a, a).clamp_(-1.0, 1.0)
+
+        return wedged
+
+
+worker = SearchWorker(
+    evaluator(), device="cpu",
+    gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=64, add_noise=False),
+    chunk_sims=64, n_walkers=1,
+)
+worker.install_multi_gpu_pucv(
+    [evaluator(), NeverReturns(evaluator())], gather=8, as_factories=False,
+)
+engine = Engine(worker, options=EngineOptions())
+engine.warmup_search = lambda: None
+sys.argv = ["deepfin", "--checkpoint", "dummy"]
+uci_main._pick_device = lambda _device: "cpu"
+uci_main._resolve_multi_gpu_startup = lambda *_a: (False, False, False)
+uci_main._startup_engine_options = lambda *_a, **_k: SimpleNamespace(
+    eval_cache_entries=0, max_batch=1, vl_gather=1, use_multi_gpu_pucv=False,
+    search_parallel="pucv", search_walkers=1, leaf_gather=1,
+)
+uci_main._load_models = lambda *_a: [SimpleNamespace()]
+uci_main._make_evaluator_factory = lambda *_a, **_k: lambda *_x, **_y: object()
+uci_main._engine_search_kwargs = lambda _args: {}
+uci_main._build_engine = lambda **_k: engine
+sys.exit(uci_main.main())
+'''
+
+
+def test_quit_with_a_never_returning_device_exits_zero(tmp_path) -> None:
+    """Subprocess engine on a cpu,cpu pool whose device 1 never returns from
+    its batch call: go is answered, quit exits 0 with the reason printed --
+    never the finalization abort (rc 134, "terminate called without an active
+    exception") a still-running abandoned worker used to cause."""
+    import os
+    import subprocess
+    import sys
+
+    driver = tmp_path / "driver.py"
+    driver.write_text(_QUIT_WITH_A_WEDGED_DEVICE_DRIVER)
+    env = dict(os.environ, CUDA_VISIBLE_DEVICES="", PYTHONUNBUFFERED="1",
+               OMP_NUM_THREADS="1", MKL_NUM_THREADS="1")
+    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env["PYTHONPATH"] = repo + os.pathsep + env.get("PYTHONPATH", "")
+    proc = subprocess.Popen(
+        [sys.executable, str(driver)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, text=True, env=env, cwd=str(tmp_path),
+    )
+    try:
+        assert proc.stdin is not None
+        assert proc.stdout is not None
+        proc.stdin.write("position startpos moves e2e4\ngo movetime 2000\n")
+        proc.stdin.flush()
+        lines = []
+        for line in proc.stdout:
+            lines.append(line.rstrip("\n"))
+            if line.startswith("bestmove"):
+                break
+        assert any(ln.startswith("bestmove") for ln in lines), lines
+        proc.stdin.write("quit\n")
+        proc.stdin.flush()
+        rest, err = proc.communicate(timeout=60)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate()
+    text = "\n".join(lines) + "\n" + rest
+    assert "terminate called" not in err, err
+    assert proc.returncode == 0, (proc.returncode, text, err)
+    assert "multi-GPU DEGRADED: device #1 stopped answering" in text, text
+    assert ("info string quit: a multi-GPU worker is still stuck inside a dropped "
+            "device's call; exiting with status 0") in text, text

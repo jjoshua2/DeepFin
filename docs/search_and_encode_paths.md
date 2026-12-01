@@ -2,7 +2,8 @@
 
 **Mapped at commit `863f12aa9` on `main` (2026-11-13); the selfplay, encode and
 gate statements were re-verified at `9a5afddcb` and updated for the
-refuse-instead-of-fall-back change (section 8).** `file:line` references are as
+refuse-instead-of-fall-back change (section 8); the section-1 driver rows 1-5 were
+re-verified line by line at `040ff8a96`.** `file:line` references are as
 of those commits; later commits will move them. Paths are relative to
 `chess_anti_engine/` unless they start with `scripts/`, `docs/` or `tests/`.
 
@@ -36,13 +37,16 @@ true game over, plus a 2-fold repetition scored as a draw, lc0 style).
 
 ### Drivers
 
+Line references in rows 1-5 were verified against `main` at `32fc19a85` merged
+with PR #1305 (the PUCT retirement); re-check them before relying on them.
+
 | # | Driver | Language | Primitive | Callers |
 |---|---|---|---|---|
-| 1 | `mcts/gumbel_c.py:824 run_gumbel_root_many_c` | Python over C | A | **Production selfplay** (`selfplay/network_turn.py:1226`); arena matched_sims (`selfplay/match.py:194`, used by `scripts/arena_standard.py`, `scripts/match_vs_handicapped_sf.py`, `arena.py`, `scripts/match_checkpoints.py`, the worker arena task); UCI classic mode (`uci/search.py:2440`); `eval/puzzles.py:476` (the default puzzle search, and the training puzzle eval, which runs the compiled search selfplay runs, `tune/trainable_phases.py:228`); `scripts/audit_targets.py`; `scripts/search_gain_probe.py`; `scripts/diagnose_gumbel_roots.py`; benches; 35 test files |
-| 2 | `mcts/gumbel.py:1726 run_gumbel_root_many` | Pure Python, python-chess boards, own `Node` tree | — | Selfplay (`network_turn.py:1277`) and arena (`match.py:228`) only when volatility search is configured (refused for selfplay at yaml load, `utils/config_yaml.py`) or inside the explicit `ext_check.python_reference_paths` opt-in; a stale build that cannot import the C runner is **refused** (section 8). Research: `scripts/audit_targets.py`, `scripts/lc0_adapter_probe.py`, `scripts/gumbel_scale_probe.py`, `bench/play_batch_timing.py`; 17 test files incl. the parity test `tests/test_mcts_uci_parity_gates.py` |
-| 3 | `mcts/puct_c.py:79 run_mcts_many_c` | Python over C | B | Selfplay PUCT branch (`network_turn.py:1315`), only under an explicit `mcts: puct` above `max(64, fast_simulations)` sims (`SearchConfig.mcts_type` defaults to `"gumbel"`, `selfplay/config.py:43`, validated by `utils/search_type.normalize_mcts_type`); `match.py:240` when `mcts_type="puct"` is passed explicitly (the worker arena task, `worker.py:4207`, and the `arena.py` CLI, :150, default to `gumbel`); `eval/puzzles.py:512` `search="puct"` (`scripts/eval_puzzles.py --mode search`, and the training puzzle eval under a PUCT selfplay config). Kept: an explicit `mcts: puct` is still a supported config (`configs/default.yaml`, `run.py --mcts puct`), and that selection needs a compiled driver. The UCI PUCT engines (#5-#8) do not use it |
-| 4 | `mcts/puct.py:337 run_mcts_many` | Pure Python, own tree | — | Stood in for #3 when `puct_c` failed to import (now refused, section 8); `eval/puzzles.py:516` `search="python_puct_reference"` (test reference only); benches; 7 test files |
-| 5 | `uci/walker_pool.py WalkerPool` | Python threads over C | C | UCI `--walkers > 1` / `SearchWalkers` only (default now 1, `uci/__main__.py:899`); it was the default launch at `863f12aa9` |
+| 1 | `mcts/gumbel_c.py:829 run_gumbel_root_many_c` | Python over C | A | **Production selfplay** (`selfplay/network_turn.py:1186`); arena matched_sims (`selfplay/match.py:183`, used by `scripts/arena_standard.py`, `scripts/match_vs_handicapped_sf.py`, `arena.py`, `scripts/match_checkpoints.py`, the worker arena task); UCI classic mode (`uci/search.py:3163`); `eval/puzzles.py:454` (the default puzzle search, and the training puzzle eval, which runs the compiled search selfplay runs, `tune/trainable_phases.py:228`); `scripts/audit_targets.py`; `scripts/search_gain_probe.py`; `scripts/diagnose_gumbel_roots.py`; benches; 35 test files |
+| 2 | `mcts/gumbel.py:1726 run_gumbel_root_many` | Pure Python, python-chess boards, own `Node` tree | — | Selfplay (`network_turn.py:1235`) and arena (`match.py:217`) only when volatility search is configured (refused for selfplay at yaml load, `utils/config_yaml.py`) or inside the explicit `ext_check.python_reference_paths` opt-in; a stale build that cannot import the C runner is **refused** (section 8). Research: `scripts/audit_targets.py`, `scripts/lc0_adapter_probe.py`, `scripts/gumbel_scale_probe.py`, `bench/play_batch_timing.py`; 17 test files incl. the parity test `tests/test_mcts_uci_parity_gates.py` |
+| 3 | ~~`mcts/puct_c.py run_mcts_many_c`~~ | — | B | **Deleted 2026-11-14** (step 4). It was the selfplay PUCT branch (only under an explicit `mcts: puct` above `max(64, fast_simulations)` sims), `match.py` under an explicit `mcts_type="puct"`, and `eval/puzzles.py` `search="puct"`. `puct` is now refused at every one of those boundaries (`utils/search_type.require_gumbel_search`). Present on `main` up to the merge of #1305 (any `main` commit before that merge, e.g. the merge commit's first parent); also in tag `pre-slim-20261113`. The UCI PUCT engines (#5-#8) never used it |
+| 4 | ~~`mcts/puct.py run_mcts_many`~~ | — | — | **Deleted 2026-11-14** with #3, together with `MCTSConfig`/`run_mcts`. `mcts/puct.py` keeps only the tree primitives #2 is built on (`Node`, `_expand_sparse`, `_backprop`, `_terminal_value`) and `_value_scalar_from_wdl_logits`, which the UCI engine reads |
+| 5 | `uci/walker_pool.py WalkerPool` | Python threads over C | C | UCI `--walkers > 1` / `SearchWalkers` only (default now 1, `uci/__main__.py:897`); it was the default launch at `863f12aa9` |
 | 6 | `mcts/puct_vl.py:74 PucvChunker` | Python 2-slot async pipeline over C | D | UCI `UseVL=true` at 1 thread (`uci/search.py:879`); also the per-candidate engine inside #8 |
 | 7 | `uci/multi_gpu_pucv_pool.py MultiGpuPucvPool` | One Python thread per GPU over C | D | UCI with `--devices` listing >= 2 devices; switched on automatically (`__main__.py:866`, `search.py:610`) |
 | 8 | `uci/root_parallel_gumbel.py RootParallelGumbelPool` | Python orchestration + Python halving | D | UCI `SearchParallel=gumbel` with >= 2 devices (`search.py:671`) |
@@ -50,10 +54,10 @@ true game over, plus a 2-fold repetition scored as a draw, lc0 style).
 
 What each driver re-implements:
 
-- **#2 and #4** decide terminality with python-chess `board.is_game_over()`
-  (`gumbel.py:1259`, `puct.py:402`): no claimable draws, no 2-fold rule, so
-  their terminal semantics differ from every C path.
-- **#3** decides leaf terminality in Python too (`puct_c.py:228`).
+- **#2** decides terminality with python-chess `board.is_game_over()`
+  (`gumbel.py:1259`): no claimable draws, no 2-fold rule, so its terminal
+  semantics differ from every C path. (#3 and #4 did the same in Python until
+  they were deleted on 2026-11-14.)
 - **#8** re-implements completed-Q scoring, the halving schedule and final
   selection in Python (sharing `halving_keep_count` and
   `_select_top_m_with_gumbel` from `gumbel.py`). Its inner descent is PUCT,
@@ -69,11 +73,10 @@ What each driver re-implements:
 - **Production selfplay: #1.** The production yaml sets `mcts: gumbel`,
   `gumbel_vloss_weight: 1`, `gumbel_c_scale: 0.1`, `syzygy_in_search: true`
   (read the live yaml for the current sims/topk/policy_temp — do not copy them
-  from here). The PUCT branch is unreachable there: `use_gumbel` is true
-  whenever the type is gumbel or sims <= max(64, fast_simulations)
-  (`network_turn.py:1198`, `selfplay_search_is_gumbel`). A config without
-  `mcts:` gets the `SearchConfig` default `"gumbel"`; only an explicit
-  `mcts: puct` takes the PUCT branch above that sim count.
+  from here). Since 2026-11-14 there is no PUCT branch to reach: the
+  `max(64, fast_simulations)` dispatch rule (`selfplay_search_is_gumbel`) was
+  deleted with #3, and `mcts: puct` is refused (fatal at launch, declined on a
+  live reload).
 - **Default UCI launch: #1** (classic Gumbel, `--walkers 1`). At `863f12aa9` it
   was #5, the PUCT walker pool with 2 walkers.
 
@@ -97,8 +100,7 @@ What each driver re-implements:
 
 ## 2. Config surface
 
-Config objects: `GumbelConfig` (`mcts/gumbel.py:323`); `MCTSConfig`
-(`mcts/puct.py:43`); selfplay `SearchConfig` (`selfplay/config.py`);
+Config objects: `GumbelConfig` (`mcts/gumbel.py:323`); selfplay `SearchConfig` (`selfplay/config.py`);
 `SelfplaySearchShape` (`selfplay/network_turn.py`, which exists because
 `vloss_weight` and `target_batch` are runner arguments, not `GumbelConfig`
 fields); `WalkerPoolConfig`, `MultiGpuPucvConfig`, `RootParallelGumbelConfig`;
@@ -115,31 +117,34 @@ refused on the C path (`gumbel.py:135`, `:246`); `C_ONLY_GUMBEL_KNOBS =
 
 Columns: SC = selfplay C (#1), Ar = arena C (#1), UG = UCI Gumbel (#1),
 Py = Python Gumbel (#2), RPG = #8, W = walker (#5), V = pucv (#6),
-Pool = #7, PC = `run_mcts_many_c` (#3). Y = honoured, – = dropped/inert,
-R = refused loudly.
+Pool = #7. Y = honoured, – = dropped/inert, R = refused loudly. (The PC
+column, `run_mcts_many_c` (#3), was dropped when #3 was deleted on 2026-11-14.
+The selfplay `fpu_reduction` / `fpu_at_root` yaml keys are dead keys since then:
+`trainable_config_ops._DEAD_CONFIG_KEY_INERT_VALUES`.)
 
-| Field | SC | Ar | UG | Py | RPG | W | V | Pool | PC |
-|---|---|---|---|---|---|---|---|---|---|
-| simulations | Y | Y | Y (per chunk) | Y | Y (per chunk) | Y | Y | Y | Y |
-| topk | Y | Y | Y | Y | Y | – | – | – | – |
-| c_scale / c_visit (descent) | Y | Y | Y | Y | root fallback only | – | – | – | – |
-| c_scale_root / c_visit_root / q_visit_exp_root | Y | Y | Y | Y | Y | – | – | – | – |
-| halving_div | Y | Y | Y | Y | Y | – | – | – | – |
-| policy_temp | Y (disables bf16 compact leaves) | Y | Y | Y | Y (`set_policy_temp`, rpg:1150) | – | – (method exists on `PucvChunker`; only RPG calls it) | – | – (no field) |
-| add_noise / gumbel_scale | Y per game | Y | Y (`root_noise_scale`) | Y | Y | – | – | – | Dirichlet only |
-| temperature | 0, then per-game resample | Y | forced 0 | Y | 0 | – | – | – | Y (visits) |
-| full_tree | Y | Y | Y | R | – | – | – | – | – |
-| target_max_visit_cap / target_untempered_prior / target_q_rescale | Y (stored target only) | n/a | n/a | Y | n/a | – | – | – | – |
-| volatility_* | R (yaml loader) | R / reroutes to Py | – | Y | – | – | – | – | – |
-| vloss_weight | Y (yaml) | Y (explicit arg) | Y (3) | – | Y | Y | Y | Y | – |
-| target_batch / MinibatchSize | Y | Y | Y | – | – | – | – | – | – |
-| c_puct | – (inert) | – | – | – | Y (descent) | Y | Y | Y | Y |
-| cpuct_factor / cpuct_base | – | – | – | – | Y | Y | Y | Y | – (no field) |
-| fpu_reduction | – | – | – | – | Y | Y | Y | Y | Y |
-| fpu_at_root | – (yaml key inert) | – | – | – | read, pinned 0.0 | read, pinned 0.0 | read, pinned 0.0 | read, pinned 0.0 | Y |
-| tb_probe in leaves | Y | Y | Y | R | Y | Y | Y | Y | – |
-| compute_relations | Y | Y | Y | Y | Y | Y | Y | Y | R (`puct_c.py:94`) |
-| input_history_encoding / extra features | Y | Y | Y | Y | Y | Y | Y | Y | Y |
+| Field | SC | Ar | UG | Py | RPG | W | V | Pool |
+|---|---|---|---|---|---|---|---|---|
+| simulations | Y | Y | Y (per chunk) | Y | Y (per chunk) | Y | Y | Y |
+| topk | Y | Y | Y | Y | Y | – | – | – |
+| c_scale / c_visit (descent) | Y | Y | Y | Y | root fallback only | – | – | – |
+| c_scale_root / c_visit_root / q_visit_exp_root | Y | Y | Y | Y | Y | – | – | – |
+| halving_div | Y | Y | Y | Y | Y | – | – | – |
+| policy_temp | Y (disables bf16 compact leaves) | Y | Y | Y | Y (`set_policy_temp`, rpg:1150) | – | – (method exists on `PucvChunker`; only RPG calls it) | – |
+| add_noise / gumbel_scale | Y per game | Y | Y (`root_noise_scale`) | Y | Y | – | – | – |
+| temperature | 0, then per-game resample | Y | forced 0 | Y | 0 | – | – | – |
+| full_tree | Y | Y | Y | R | – | – | – | – |
+| root_full_width | Y (sequential path only; turns the 2-group pipeline off) | Y (training shape / `--cand-gumbel`) | – | R | – | – | – | – |
+| target_max_visit_cap / target_untempered_prior / target_q_rescale | Y (stored target only) | n/a | n/a | Y | n/a | – | – | – |
+| volatility_* | R (yaml loader) | R / reroutes to Py | – | Y | – | – | – | – |
+| vloss_weight | Y (yaml) | Y (explicit arg) | Y (3) | – | Y | Y | Y | Y |
+| target_batch / MinibatchSize | Y | Y | Y | – | – | – | – | – |
+| c_puct | – (inert) | – | – | – | Y (descent) | Y | Y | Y |
+| cpuct_factor / cpuct_base | – | – | – | – | Y | Y | Y | Y |
+| fpu_reduction | – | – | – | – | Y | Y | Y | Y |
+| fpu_at_root | – (dead yaml key) | – | – | – | read, pinned 0.0 | read, pinned 0.0 | read, pinned 0.0 | read, pinned 0.0 |
+| tb_probe in leaves | Y | Y | Y | R | Y | Y | Y | Y |
+| compute_relations | Y | Y | Y | Y | Y | Y | Y | Y |
+| input_history_encoding / extra features | Y | Y | Y | Y | Y | Y | Y | Y |
 
 **`fpu_at_root` on the PUCT engines (settled by reading).** Every UCI PUCT
 engine carries the value into its C descent: `WalkerPoolConfig.fpu_at_root`
@@ -164,13 +169,13 @@ except RPG drops policy_temp entirely.
   `batch_encode_146[_lc0_root[_legacy_meta]][_bf16]` (`_mcts_tree.c:6610-6626`)
   and the leaf encoders inside the Gumbel state machine and the walker/batch
   descents (`cboard_encode_planes_into*`, :4130-4200). Used by the selfplay root
-  batch (`network_turn.py:505-529`), `gumbel_c` leaves, `puct_c`, and every
+  batch (`network_turn.py:505-529`), `gumbel_c` leaves, and every
   UCI descent.
 - **E2 — C encoders compiled into `_lc0_ext`.** `CBoard.encode_full` /
   `encode_*` and `encode_full_batch` (`_lc0_ext.c:979-997`), reached through
   `encoding/cboard_encode.py encode_cboard` / `encode_cboard_batch`. Used for
   the UCI root eval (`uci/search.py _ensure_root_eval_cached`), the production
-  selfplay `record_lc0_root_input` side row (`network_turn.py:747`,
+  selfplay `record_lc0_root_input` side row (`network_turn.py:723`,
   `encode_cboard_batch`), `stockfish_turn`, `resume`, RPG, `model_inputs` and
   the worker's broker warmup probe.
 - **E1 and E2 are the same headers compiled twice** (`_cboard_impl.h`,
@@ -182,10 +187,10 @@ except RPG drops policy_temp entirely.
   `_features_ext.compute_extra_features`. Repetition planes are computed in
   Python with full look-back (`encoding/lc0.py:583 _check_repetitions`), so
   **E3 always encodes the `history_rep_fix=on` regime regardless of the global
-  flag.** Used by the Python searches (#2, #4), `puct_c`'s no-CBoard branch,
+  flag.** Used by the Python Gumbel search (#2),
   `eval/puzzles.py`, the `deepfin --selfcheck` oracle
   (`uci/selfcheck.py _python_reference_planes`), research scripts, and the
-  side row of the Python per-ply reference recorder (`network_turn.py:937`;
+  side row of the Python per-ply reference recorder (`network_turn.py:924`;
   never the production recorder, which uses E2). `build_model` no longer
   encodes a position to count planes (it uses `input_plane_count`), and the
   worker broker warmup probe uses E2; both were shown bit-identical
@@ -200,8 +205,8 @@ except RPG drops policy_temp entirely.
   is still an error.
 - **History handling.** `CBoard.from_board` reads python-chess's private
   `board._stack` (`_lc0_ext.c:415`). `cboard_from_board_fast`
-  (`cboard_encode.py:29`) builds a board with no history; it is `puct_c`'s
-  fallback. The trainer repairs stored planes (`train/trainer.py`,
+  (`cboard_encode.py:29`) builds a board with no history; it was `puct_c`'s
+  fallback (deleted 2026-11-14). The trainer repairs stored planes (`train/trainer.py`,
   `lc0.py x_to_lc0_planes` / `fill_lc0_history_repeat`). Selfplay also has the
   C ply recorder `batch_process_ply` (`_mcts_tree.c:5511`).
 - **`rep_fix.apply` is all-or-nothing:** it resolves the setter in both
@@ -210,15 +215,16 @@ except RPG drops policy_temp entirely.
   `set_history_rep_fix`; it used to skip that module with a warning, leaving
   the two encoders in different regimes.
 - **rep_fix application points:** `model/__init__.py:518` (`build_model`, also
-  the UCI route via `uci/model_loader.py`); `selfplay/manager.py:421`;
-  `selfplay/match.py:157` (re-applied every move, per model);
+  the UCI route via `uci/model_loader.py`); `selfplay/manager.py:466`;
+  `selfplay/match.py:155` (re-applied every move, per model);
   `scripts/net_source.py:582` (ONNX); `scripts/shared_teacher_owner.py:282`,
   `scripts/generate_bootstrap.py:140/228`, `scripts/gen_sf_rooted_corpus.py:1807`,
   `scripts/gen_random_selfplay_shards.py:2343`,
   `scripts/bt4_root_policy_worker.py:1192`, `scripts/nnue_*_readout.py`,
   `scripts/fuzz_*`.
 - **The buffer plane-count guard** `check_encode_buffer_planes` is repeated at
-  each evaluator-sourced encode site; `puct_c.py:265` calls itself the eighth.
+  each evaluator-sourced encode site (the eighth was `puct_c.py:265`, deleted
+  2026-11-14).
 
 ## 4. Board representation (python-chess usage)
 
@@ -243,8 +249,16 @@ python-chess APIs the engine runtime relies on:
   `legal_moves`, `gives_check`, `copy`.
 - **`tablebase.py`:** every probe uses `chess.syzygy.Tablebase`, and
   **`SyzygyProbe.apply` builds `chess.Board(cb.fen())` for every
-  tablebase-eligible leaf** (:624) — python-chess in the leaf hot path of every
-  search that uses tablebases.
+  tablebase-eligible leaf** — python-chess in the leaf hot path of selfplay and
+  arena searches that use tablebases. The UCI engine no longer uses it: its
+  leaves and root eval probe through `uci/tb_leaf.CLeafProbe` (the C prober)
+  and its root shortcut through `uci/tb_root.py`. What remains of
+  `chess.syzygy` on the UCI side: the self-check's reference probe
+  (`selfcheck._probe_wdl_raw`, deliberately, to compare both probers) and the
+  table-name helpers `is_tablename` / `normalize_tablename` that
+  `tb_root._why_dropped` uses to explain a refused file (nothing opened or
+  probed). The engine process imports `chess.syzygy` (through
+  `tablebase.py`) but opens no python-chess tablebase.
 - **`_lc0_ext.c:415`:** depends on the private `_stack` attribute.
 
 ## 5. Evaluator / inference paths
@@ -266,15 +280,56 @@ python-chess APIs the engine runtime relies on:
   (`scripts/arena_standard.py:1563`), or a throwaway `LocalModelEvaluator`
   per call when none is passed (the stream-pool OOM hazard documented at
   `selfplay/match.py:119`).
+- **Eager CUDA graphs:** `DirectGPUEvaluator(cuda_graphs=True)`
+  replays a captured graph of its own eager DENSE forward per batch size
+  (`inference._EagerForwardGraphs`); measured bitwise-identical to eager,
+  and several times faster at the leaf batch sizes the Gumbel search
+  submits, where the eager forward is launch-bound. The arena and the loop
+  driver's collect use it wherever it can run, with no flag (since
+  2026-11-21: one fast path). An in-process collector can pass
+  `cuda_graphs: true` only if its serving already uses dense transport
+  (`legal_bf16: false`); with the default `legal_bf16=True` the compact
+  legal-BF16 path carries the leaves and is not graphed, so the combination
+  is refused. Switching a collector from compact bf16 to dense fp32 to get
+  graphs changes its numerics. Batches above `cuda_graph_max_rows`
+  (default 512; larger ones are GPU-bound, and capturing them pins >10 GB)
+  and relation-carrying forwards run eager; `cuda_graph_stats` counts
+  replays and each kind of eager fallback (the arena records it as
+  `eval_cuda_graph_stats`). Replacing the model, reallocating its
+  parameters or flipping `_inference_only`/TF32 drops and recaptures the
+  graphs. Also refused off CUDA, with `pad_to_compiled_buckets`, or for a
+  `torch.compile`d model or submodule.
+  - **Where it applies:** in-process evaluators on dense transport only --
+    the arena (always, on CUDA matched_sims with the hoisted evaluator and an
+    eager model; eager on CPU, with `--eval-max-batch 0`, `--volatility-*`,
+    in matched_time and under `--compile on`; `--compile auto` no longer
+    compiles where graphs can run, as they measured faster: 0.65 vs 0.76
+    s/game in steady state, 256-game SL-base self-match at 64 sims, with no
+    compile wait), `scripts/core_finite_collect.py`
+    (protocol serving `cuda_graphs: true`) and the loop driver's collect stage
+    (always on CUDA; eager on CPU, recorded as `evaluator_mode`). The distributed
+    selfplay worker (inference broker / compact transport) and the UCI engine
+    cannot use it.
+  - **Memory:** graphs pin their activations for the process lifetime: +1.5
+    to +1.7 GB reserved per evaluator at the default 512-row cap on the
+    production net (an arena builds one per side). Check headroom before
+    running beside training or another GPU job; an OOM there takes the other
+    job down too.
+  - **Measured speed-ups** (PR #1414: 1.4-2.3x selfplay, 2.1x arena) were all
+    taken with the GPU shared with another job; the ratio on an idle GPU has
+    not been measured.
 - **ONNX:** `onnx/load.py` wraps `onnxruntime` as an `nn.Module` (4672-wide
   policy, Ceres input), used via `scripts/net_source.py` and the lc0 adapter.
 - **Python searches** fall back to `LocalModelEvaluator` (`gumbel.py`,
-  `puct.py`, `puct_c.py:107`, `selfplay/state.py:870`).
+  `selfplay/state.py:870`).
 
 ## 6. Tablebase probing per path
 
-Leaf probing: one class, `SyzygyProbe` (`tablebase.py:484`), but **three
-wirings with two eligibility rules**:
+Leaf probing: one interface, `SyzygyProbe` (`tablebase.py`), with two
+implementations (python-chess `SyzygyProbe` for selfplay and the arena; the C
+`uci/tb_leaf.CLeafProbe` for the UCI engine, same eligibility, values and
+counting, `docs/tablebase_prober.md` "UCI leaf probe"), and **three wirings
+with two eligibility rules**:
 
 | Wiring | Used by | Eligibility | Writes into |
 |---|---|---|---|
@@ -309,8 +364,7 @@ Other probing:
   `selfplay/manager.py`, `selfplay/strict_tb.py` via `tb_adjudicate_result` /
   `rescore_game_samples` / `rule50_match_*`. In `rule50_match_v1` mode strict
   selfplay runs only on the C Gumbel path (`network_turn.py:1076`).
-- **Unsupported:** the Python searches refuse tablebases (`match.py:141/181`);
-  `run_mcts_many_c` has none.
+- **Unsupported:** the Python search refuses tablebases (`match.py`).
 
 ## 7. Duplicated-logic hot spots
 
@@ -379,9 +433,13 @@ file), or the Python interpreter updated under a running trial. **Never rebuild
 extensions in a tree with a live run**; build in a separate checkout and switch
 only at a planned restart.
 
-`_tb_ext` (#1296) is optional and not imported by production code today, so it
-is not in `REQUIRED_EXTENSIONS`; it must be added there (and its symbols to
-`REQUIRED_SYMBOLS`) in the same change that makes a production path import it.
+`_tb_ext` (#1296) is imported by the UCI engine only (its root DTZ shortcut,
+`uci/tb_root.py`, and its leaf / root-eval probe, `uci/tb_leaf.py`). It is therefore required by the UCI startup gate and the
+self-check (`uci/selfcheck.UCI_EXTRA_SYMBOLS`, freshness included), but not in the
+shared `REQUIRED_EXTENSIONS`: selfplay, the worker and training do not import
+it, and listing it there would make a worker refuse to start over a module it
+never loads. Move it there in the change that makes one of those paths import
+it.
 
 | Entry point | Check | On failure |
 |---|---|---|
@@ -391,8 +449,8 @@ is not in `REQUIRED_EXTENSIONS`; it must be added there (and its symbols to
 | trial supervisor (`tune/distributed_runtime.py`) | a worker that exited 78 | not relaunched: `CCoreIncompleteError` ends the trial (both the mid-iteration revive and the phase-boundary `_ensure_distributed_workers`, each scanning for 78 before relaunching anything); every other exit code is relaunched as before |
 | `worker_pool.py --respawn` | a child that exited 78 | not respawned (logged once); the pool exits 78 when every child has refused; other exit codes respawn as before |
 | `scripts/train.sh` | `check_c_extensions_fresh.py --check-symbols` (presence, mtime, gcc, LTO recipe, plus symbols + ABI in a child interpreter); `scripts/graceful_restart.py` preflight passes the same flags | refuses to start (bypass `TRAIN_SKIP_C_EXT_CHECK=1`) |
-| `play_batch` (any caller: worker, `tune/trainable_phases.py` eval games, scripts) | `_require_compiled_search` (gumbel_c / puct_c imported) and `SelfplayState.create` → `_probe_c_extensions` (tree, per-ply, encoders incl. bf16, `classify_games`, `temperature_resample`) | `CCoreIncompleteError` |
-| point of use | network turn (Python Gumbel / PUCT search, Python per-ply recorder), arena move selection (`match.py`), `run_gumbel_root_many_c` (bf16 encoders; a compact-legal bf16 evaluator on a tree without the legal-bf16 methods; `GSS_HALVING_REV`; `tt_stats`), the selfplay tree reset (`reset_compact`), `puct_c` (no CBoard), `encode.py`, `plane_decode.py`, `cboard_encode.py`, `moves/encode.py`, `root_tactics.py` | `CCoreIncompleteError` via `ext_check.refuse_fallback`; the refusal for an unimportable `gumbel_c`/`puct_c` carries the original ImportError text |
+| `play_batch` (any caller: worker, `tune/trainable_phases.py` eval games, scripts) | `_require_compiled_search` (gumbel_c imported) and `SelfplayState.create` → `_probe_c_extensions` (tree, per-ply, encoders incl. bf16, `classify_games`, `temperature_resample`) | `CCoreIncompleteError` |
+| point of use | network turn (Python Gumbel search, Python per-ply recorder), arena move selection (`match.py`), `run_gumbel_root_many_c` (bf16 encoders; a compact-legal bf16 evaluator on a tree without the legal-bf16 methods; `GSS_HALVING_REV`; `tt_stats`), the selfplay tree reset (`reset_compact`), `encode.py`, `plane_decode.py`, `cboard_encode.py`, `moves/encode.py`, `root_tactics.py` | `CCoreIncompleteError` via `ext_check.refuse_fallback`; the refusal for an unimportable `gumbel_c` carries the original ImportError text |
 | `rep_fix.apply` | both setters present before either is called | `RepFixUnavailableError` |
 
 The Python reference implementations stay importable as parity oracles.
@@ -431,8 +489,10 @@ python-chess-free protocol layer, and multi-GPU as RPG running its
 per-candidate work on primitive A rather than `PucvChunker`.
 
 **Keep only as test references:** `gumbel.py run_gumbel_root_many` (the parity
-oracle and the only home of volatility search) and `puct.py`.
-**Delete:** `puct_c.run_mcts_many_c` and the selfplay PUCT branch.
+oracle and the only home of volatility search) and the tree primitives it uses
+in `puct.py`.
+**Delete — done 2026-11-14:** `puct_c.run_mcts_many_c`, the pure-Python PUCT
+search and the selfplay PUCT branch.
 **Retire or mark experimental:** the single-GPU walker pool and single-GPU
 pucv.
 
@@ -473,16 +533,16 @@ Sizes: S/M/L. "Risk" says what the step can change.
    (`worker.py:4137`) and the `arena.py --mcts` default from puct to gumbel,
    then delete `run_mcts_many_c` and the selfplay PUCT branch; keep `puct.py`
    as a test reference. Changes those arena rulers, not training data; note
-   the ruler break in the record. **Done in part 2026-11-14:** every search-type
-   default is now `gumbel` (`docs/eval_protocol.md`). `run_mcts_many_c` and the
-   selfplay PUCT branch were **kept**: an explicit `mcts: puct` is still a
-   supported config that needs a compiled driver. Deleting them needs
-   `mcts: puct` refused for selfplay first. Follow-up (not done): refuse
-   `mcts: puct` for selfplay, or at least warn when diff-focus is on. Explicit
-   PUCT selfplay records almost no rows at production shape, because the
-   default-on `DiffFocusConfig` thresholds are calibrated to Gumbel's KL scale
-   and silently discard about 92% of PUCT rows (root-caused in the PR #1295
-   review).
+   the ruler break in the record. **Done 2026-11-14**, in two PRs. First
+   every search-type default became `gumbel` (`docs/eval_protocol.md`). Then
+   `mcts: puct` was refused at every selfplay/arena/puzzle boundary, and
+   `run_mcts_many_c`, the pure-Python PUCT search, the selfplay PUCT branch and
+   the `max(64, fast)` dispatch rule were deleted. The reason to refuse rather
+   than keep it: explicit PUCT selfplay recorded almost no rows at production
+   shape, because the default-on `DiffFocusConfig` thresholds are calibrated to
+   Gumbel's KL scale and silently discarded about 92% of PUCT rows
+   (root-caused in the PR #1295 review). `puct.py` keeps only the tree
+   primitives the Python Gumbel reference uses.
 5. **(M, no behaviour change)** Extract one pipelined PUCT runner shared by
    `PucvChunker` and `MultiGpuPucvPool`. Proof:
    `tests/test_async_pipeline_safety.py`, `tests/test_pucv_leaf_tablebase.py`,
@@ -524,9 +584,10 @@ Sizes: S/M/L. "Risk" says what the step can change.
     engine take a `CBoard` plus a move list; UCI move parsing and legality via
     `CBoard.legal_move_indices`; `CBoard.from_board` stops reading `_stack`;
     `SyzygyProbe` probes from `CBoard` fields (a C prober, or at least no
-    `chess.Board` per leaf). Safe if a fixed-node UCI move log stays
-    byte-identical. A prober change also touches selfplay leaves, so it needs
-    bit-identical override rows on a frozen leaf set.
+    `chess.Board` per leaf; **done for the UCI engine**, `uci/tb_leaf.py`).
+    Safe if a fixed-node UCI move log stays byte-identical. Moving selfplay
+    leaves to the C prober is separate: it needs bit-identical override rows
+    on a frozen leaf set and an experiment record.
 
 **Steps that would change selfplay training targets** — each needs an
 experiment record and the deep-SF audit first: step 6 if the rule moves on

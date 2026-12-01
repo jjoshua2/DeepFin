@@ -467,7 +467,7 @@ def test_play_batch_refuses_a_missing_per_ply_symbol(monkeypatch: pytest.MonkeyP
         play_batch(model, **kwargs)
 
 
-@pytest.mark.parametrize("flag", ["_HAS_GUMBEL_C", "_HAS_C_TREE"])
+@pytest.mark.parametrize("flag", ["_HAS_GUMBEL_C"])
 def test_play_batch_refuses_when_a_compiled_runner_did_not_import(
     monkeypatch: pytest.MonkeyPatch, flag: str,
 ) -> None:
@@ -483,7 +483,8 @@ def test_play_batch_refuses_when_a_compiled_runner_did_not_import(
 
 @pytest.mark.parametrize(("flag", "mcts_type", "sims", "what"), [
     ("_HAS_GUMBEL_C", "gumbel", 2, "pure-Python Gumbel search"),
-    ("_HAS_C_TREE", "puct", 80, "pure-Python PUCT search"),
+    # Above the old max(64, fast) cutoff, where PUCT used to run: still Gumbel.
+    ("_HAS_GUMBEL_C", "gumbel", 80, "pure-Python Gumbel search"),
 ])
 def test_network_turn_refuses_the_python_search_at_point_of_use(
     monkeypatch: pytest.MonkeyPatch, flag: str, mcts_type: str, sims: int, what: str,
@@ -547,7 +548,7 @@ def _arena(monkeypatch: pytest.MonkeyPatch, flag: str, mcts_type: str) -> None:
     )
 
 
-@pytest.mark.parametrize(("flag", "mcts_type"), [("_HAS_GUMBEL_C", "gumbel"), ("_HAS_C_TREE", "puct")])
+@pytest.mark.parametrize(("flag", "mcts_type"), [("_HAS_GUMBEL_C", "gumbel")])
 def test_arena_refuses_a_missing_compiled_runner(
     monkeypatch: pytest.MonkeyPatch, flag: str, mcts_type: str,
 ) -> None:
@@ -555,7 +556,7 @@ def test_arena_refuses_a_missing_compiled_runner(
         _arena(monkeypatch, flag, mcts_type)
 
 
-@pytest.mark.parametrize(("flag", "mcts_type"), [("_HAS_GUMBEL_C", "gumbel"), ("_HAS_C_TREE", "puct")])
+@pytest.mark.parametrize(("flag", "mcts_type"), [("_HAS_GUMBEL_C", "gumbel")])
 @pytest.mark.usefixtures("python_reference_paths")
 def test_arena_reference_search_runs_with_opt_in(
     monkeypatch: pytest.MonkeyPatch, flag: str, mcts_type: str,
@@ -663,19 +664,6 @@ def test_tree_reset_refuses_without_reset_compact() -> None:
     assert calls == ["reset"]
 
 
-def test_puct_c_refuses_without_cboard(monkeypatch: pytest.MonkeyPatch) -> None:
-    from chess_anti_engine.mcts import puct_c
-    from chess_anti_engine.mcts.puct import MCTSConfig
-    from tests.selfplay_helpers import UniformPolicyValueModel
-
-    monkeypatch.setattr(puct_c, "_HAS_CBOARD", False)
-    with pytest.raises(CCoreIncompleteError, match="CBoard"):
-        puct_c.run_mcts_many_c(
-            UniformPolicyValueModel().eval(), [chess.Board()], device="cpu",
-            rng=np.random.default_rng(0), cfg=MCTSConfig(simulations=2),
-        )
-
-
 def test_refusals_carry_the_original_import_error(monkeypatch: pytest.MonkeyPatch) -> None:
     from chess_anti_engine.selfplay import match as match_mod
     from chess_anti_engine.selfplay import network_turn as nt
@@ -732,7 +720,7 @@ def run():
     if consumer == "network_turn":
         # Past play_batch's up-front check, so the dispatch site itself refuses.
         manager._require_compiled_search = lambda: None
-    sims = 2 if branch == "gumbel" else 80  # PUCT runs only above max(64, fast)
+    sims = 2
     play_batch(
         UniformPolicyValueModel().eval(), device="cpu", rng=np.random.default_rng(0),
         stockfish=FakeStockfish([0.0, 1.0, 0.0]), games=2,
@@ -755,11 +743,8 @@ else:
 
 @pytest.mark.parametrize(("blocked", "consumer", "branch", "site"), [
     ("gumbel_c", "play_batch", "gumbel", "play_batch"),
-    ("puct_c", "play_batch", "puct", "play_batch"),
     ("gumbel_c", "network_turn", "gumbel", "selfplay network turn"),
-    ("puct_c", "network_turn", "puct", "selfplay network turn"),
     ("gumbel_c", "arena", "gumbel", "arena move selection"),
-    ("puct_c", "arena", "puct", "arena move selection"),
 ])
 def test_refusal_carries_the_real_import_error_text(
     blocked: str, consumer: str, branch: str, site: str,
@@ -803,6 +788,67 @@ def _worker_main_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, extra: lis
         "--stockfish-path", "/inert/sf", "--no-save-config", *extra,
     ])
     return built
+
+
+_WORKER_ENTRY_PROBE = r"""
+import runpy
+import sys
+
+import chess_anti_engine.mcts._mcts_tree as tree
+
+del tree.classify_games  # a partial build: one required symbol missing
+sys.argv = ["chess_anti_engine.worker", *sys.argv[1:]]
+runpy.run_module("chess_anti_engine.worker", run_name="__main__", alter_sys=True)
+"""
+
+
+def test_worker_entry_point_refusal_lands_once_in_worker_out_and_worker_log(tmp_path: Path) -> None:
+    """The real entry point, launched the way the supervisor launches it.
+
+    stdout+stderr go to one file (the supervisor's ``worker.out``, stderr=STDOUT)
+    and ``--log-file`` names ``worker.log``: the refusal must be in each exactly once.
+    """
+    root = Path(__file__).resolve().parents[1]
+    worker_out = tmp_path / "worker.out"
+    worker_log = tmp_path / "worker.log"
+    env = dict(os.environ, CUDA_VISIBLE_DEVICES="", OMP_NUM_THREADS="2",
+               PYTHONPATH=os.pathsep.join([str(root), os.environ.get("PYTHONPATH", "")]))
+    env.pop("CAE_SELF_UPDATED", None)
+    with worker_out.open("wb") as out:
+        proc = subprocess.run(
+            [sys.executable, "-c", _WORKER_ENTRY_PROBE,
+             "--work-dir", str(tmp_path / "work"), "--username", "u", "--password", "p",
+             "--stockfish-path", "/inert/sf", "--no-save-config",
+             "--log-file", str(worker_log), "--log-level", "info"],
+            cwd=root, env=env, stdout=out, stderr=subprocess.STDOUT, timeout=300, check=False,
+        )
+    out_text = worker_out.read_text(encoding="utf-8", errors="replace")
+    log_text = worker_log.read_text(encoding="utf-8", errors="replace") if worker_log.exists() else ""
+    assert proc.returncode == ext_check.C_CORE_REFUSAL_EXIT_CODE, out_text[-3000:]
+    marker = "Self-update was not attempted"
+    assert out_text.count(marker) == 1, out_text[-3000:]
+    assert log_text.count(marker) == 1, log_text[-3000:]
+    assert "classify_games" in out_text
+    assert "classify_games" in log_text
+
+
+def test_supervisor_refusal_names_the_worker_out_and_log_paths(tmp_path: Path) -> None:
+    from chess_anti_engine.tune import distributed_runtime
+
+    class _Exited:
+        returncode = ext_check.C_CORE_REFUSAL_EXIT_CODE
+
+        def poll(self) -> int:
+            return self.returncode
+
+    proc = _Exited()
+    setattr(proc, "_cae_worker_log_paths", (tmp_path / "worker.out", tmp_path / "worker.log"))
+    with pytest.raises(CCoreIncompleteError) as info:
+        distributed_runtime._raise_if_c_core_refusal(
+            cast(Any, proc), idx=0, trial_id="t",
+        )
+    assert str(tmp_path / "worker.out") in str(info.value)
+    assert str(tmp_path / "worker.log") in str(info.value)
 
 
 def test_worker_startup_refuses_without_self_update(

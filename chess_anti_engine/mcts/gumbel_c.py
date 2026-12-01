@@ -17,8 +17,10 @@ from __future__ import annotations
 import logging as _logging
 import os
 import sys as _sys
+import threading
 import time as _time
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from typing import Literal, NamedTuple, cast, overload
 
 import chess
@@ -43,6 +45,7 @@ from chess_anti_engine.inference import (  # skylos: ignore (AsyncBatchEvaluator
     BatchEvaluator,
     LocalModelEvaluator,
     _COMPILED_BATCH_BUCKETS,
+    forward_live_rows_kwargs,
 )
 import chess_anti_engine.mcts._mcts_tree as _mcts_tree_ext
 from chess_anti_engine.mcts._mcts_tree import (
@@ -75,7 +78,9 @@ from chess_anti_engine.mcts.gumbel import (
     target_log_prior,
 )
 from chess_anti_engine.mcts.root_tactics import (
+    forced_draw_actions_cboard,
     immediate_terminal_cboard_policy_or_draws,
+    one_hot_root_policy,
 )
 from chess_anti_engine.mcts.sampling import sample_action_with_temperature
 from chess_anti_engine.mcts.solved_root import SolvedRootWitnessUnavailable
@@ -291,7 +296,11 @@ def _start_gumbel_trailing_args(
 # Raised to 8 for explicit incomplete survivors and bounded caller recovery.
 # Raised to 9 for the shared extension's optional PUCT leaf history mode.
 # Raised to 10 for the dense CBoard cache + Hash footprint API (UCI accounting).
-_REQUIRED_MCTS_ABI = 10
+# Raised to 11 for the buffer-full fix: an older extension backs a leaf that
+# finds the encode buffer full with the ROOT's Q (wrong-signed at odd depths)
+# instead of flushing, silently, whenever an evaluator cap binds; and it lacks
+# gumbel_buffer_full_flushes(), which this module reads after every search.
+_REQUIRED_MCTS_ABI = 11
 
 # Mirrors the VLOSS_MODE_* defines in _mcts_tree.c (205-206). LEGACY scores a
 # pending leaf as a loss (parallel-PUCT pessimism); VIRTUAL_MEAN scores it at
@@ -299,6 +308,88 @@ _REQUIRED_MCTS_ABI = 10
 # Gumbel descent only implements LEGACY correctly.
 VLOSS_MODE_LEGACY = 0
 VLOSS_MODE_VIRTUAL_MEAN = 1
+
+@dataclass(frozen=True)
+class RootSearchStats:
+    """Everything the stored improved policy was built from, for one root.
+
+    ``legal`` is the searched support (full-4672 action ids, sorted); the three
+    arrays are aligned with it. ``log_prior`` is the search's own prior, i.e.
+    already divided by ``policy_temp`` when that is not 1.0 (the stored target
+    undoes it only under ``target_untempered_prior``). ``completed_q`` holds
+    the child Q for visited children and ``root_q`` for unvisited ones, exactly
+    as handed to ``_completed_q_transform``. ``survivor`` is the
+    sequential-halving survivor before any final-move temperature.
+
+    Three DIFFERENT scalar values, named apart because they differ materially:
+
+    * ``net_value`` -- the raw network value at the root, ``_wdl_to_q`` of
+      ``net_wdl`` (the softmaxed root WDL head). This is the ``raw_value`` the
+      completed-Q transform fills unvisited children with, so the rebuild
+      takes it, not either search value.
+    * ``survivor_q`` -- the completed Q of the survivor (the move the search
+      settles on); NaN if the survivor fell outside the searched support.
+    * ``node_q`` -- the tree's root-node Q after the search: a visit average
+      over every candidate sequential halving is forced to try, so it sits
+      BELOW ``survivor_q`` -- a biased value estimate, kept for diagnosis.
+
+    ``start_visits`` is the summed child visits of the root BEFORE this
+    search: nonzero only when the root was carried from an earlier ply (tree
+    reuse), so the realised budget of the row is ``start_visits`` plus the
+    simulations run now. ``completed_q``/``visits`` include the carried part.
+
+    With these and the run's ``GumbelConfig``, the stored target is
+    ``softmax(target_log_prior(log_prior) + _completed_q_transform(...))``
+    -- see ``rebuild_improved_policy`` below, which is that formula.
+    """
+
+    legal: np.ndarray
+    log_prior: np.ndarray
+    completed_q: np.ndarray
+    visits: np.ndarray
+    net_value: float
+    net_wdl: np.ndarray
+    survivor: int
+    survivor_q: float
+    node_q: float
+    start_visits: int
+  # Simulations the full-width round 0 (`GumbelConfig.root_full_width`) spent
+  # on this root before sequential halving, read off the tree (one per searched
+  # legal child that had no visits; 0 on a playout-cap fast ply, which skips
+  # round 0). None when the knob is off, so nothing new is stored. Included in
+  # ``visits``: the root's visits are ``start_visits + prelude_visits`` plus the
+  # halving budget.
+    prelude_visits: int | None = None
+
+
+def rebuild_improved_policy(
+    *, log_prior: np.ndarray, completed_q: np.ndarray, visits: np.ndarray,
+    net_value: float, cfg: GumbelConfig, store: bool = True,
+) -> np.ndarray:
+    """Re-derive the improved policy over ``log_prior``'s support.
+
+    ``store=True`` returns the STORED-target arm (``target_max_visit_cap``,
+    ``target_q_rescale`` and ``target_untempered_prior`` applied); ``False``
+    the play arm. Same calls, in the same order, as the per-board block of
+    ``run_gumbel_root_many_c``; no search is run.
+    """
+    lp = np.asarray(log_prior, dtype=np.float64)
+    priors = np.exp(lp)
+    actions = np.arange(lp.size)
+    v = np.asarray(visits, dtype=np.float64)
+    q = np.asarray(completed_q, dtype=np.float64)
+    if not store:
+        return _softmax(lp + _completed_q_transform(
+            actions=actions, priors=priors, visits=v, qvalues=q, raw_value=float(net_value),
+            cfg=cfg, root=True,
+        ))
+    q_store = _completed_q_transform(
+        actions=actions, priors=priors, visits=v, qvalues=q, raw_value=float(net_value),
+        cfg=cfg, root=True, max_visit_cap=int(cfg.target_max_visit_cap),
+        rescale=bool(cfg.target_q_rescale),
+    )
+    return _softmax(target_log_prior(lp, cfg=cfg) + q_store)
+
 
 GumbelManyCResult = tuple[list[np.ndarray], list[int], list[float], list[np.ndarray], MCTSTree, list[int]]
 GumbelManyCDiagnosticsResult = tuple[
@@ -328,7 +419,13 @@ _EncodeBuffer = NDArray[np.float32] | NDArray[np.uint16]
 # (audit F5 tree-carry vs pipeline, F7 policy_temp vs compact-legal bf16).
 # Module-level so a per-ply search does not re-log every move.
 _PIPELINE_TREE_WARNED = False
+_PIPELINE_FULL_WIDTH_WARNED = False
 _LEGAL_BF16_TEMP_WARNED = False
+
+
+def _mark_pipeline_full_width_warned() -> None:
+    global _PIPELINE_FULL_WIDTH_WARNED
+    _PIPELINE_FULL_WIDTH_WARNED = True
 
 
 def _mark_pipeline_tree_warned() -> None:
@@ -436,6 +533,40 @@ def root_support_narrowed_count() -> int:
 _TT_HEALTH_INTERVAL_S = 60.0
 _tt_health_next_check = 0.0
 _tt_health_reported = (0, 0, 0, 0)
+
+
+# Buffer-full flushes (``_mcts_tree.c``: a leaf that found the encode buffer
+# full is now flushed-and-resumed instead of backed up with the root's Q). One
+# count per flush, summed over every C Gumbel search in this process; a flush
+# means the evaluator cap re-batched that search (valid, but a different search
+# shape than the uncapped one). Read with ``buffer_full_flushes()``; callers that
+# pin a search shape bank the delta around their own calls.
+_BUFFER_FULL_FLUSHES = 0
+_BUFFER_FULL_LOCK = threading.Lock()
+_BUFFER_FULL_WARNED = False
+
+
+def buffer_full_flushes() -> int:
+    """Buffer-full flushes summed over every C Gumbel search since process start."""
+    return _BUFFER_FULL_FLUSHES
+
+
+def _bank_buffer_full(trees: list[MCTSTree], *, buffer_rows: int, n_boards: int) -> int:
+    """Read each tree's per-search counter (consumer-side), add it to the process total."""
+    global _BUFFER_FULL_FLUSHES, _BUFFER_FULL_WARNED
+    n = sum(int(t.gumbel_buffer_full_flushes()) for t in trees)
+    if n <= 0:
+        return 0
+    with _BUFFER_FULL_LOCK:
+        _BUFFER_FULL_FLUSHES += n
+        first = not _BUFFER_FULL_WARNED
+        _BUFFER_FULL_WARNED = True
+    if first:
+        print(f"[mcts] gumbel leaf buffer FULL: {n} flush(es) in one search of {n_boards} board(s) at "
+              f"{buffer_rows} buffer rows -- the evaluator's max batch is below what this search asks for, so "
+              "it was re-batched (every leaf is still evaluated). Counted in buffer_full_flushes(); further "
+              "occurrences are counted, not printed.", file=_sys.stderr, flush=True)
+    return n
 
 
 def _report_guard_health() -> None:
@@ -624,11 +755,13 @@ def leaf_buffer_rows(n_boards: int, *, topk: int, pipelined: bool) -> int:
     """Rows the C leaf encode buffer is sized to, BEFORE any evaluator cap.
 
     ⚑ THIS IS A SEARCH-SHAPE QUANTITY, not a memory knob. When the buffer
-    fills, ``_mcts_tree.c`` does NOT flush and retry: it appends the leaf as a
-    ``SOLVED_UNKNOWN`` pseudo-terminal carrying the ROOT's Q
-    (``stored_append_terminal(..., g->root_qs[bi], SOLVED_UNKNOWN)``), so leaves
-    beyond the buffer are ABSORBED rather than evaluated. Shrinking this below
-    what the search asked for silently changes which move is played.
+    fills, ``_mcts_tree.c`` flushes the batch for evaluation and resumes at the
+    leaf that did not fit (counted: ``buffer_full_flushes()``). Every leaf is
+    evaluated, but later leaves see a fresher tree than they would in one big
+    batch, so a cap below what the search asks for changes the search the way
+    a smaller ``target_batch`` does. Before ABI 11 the leaf was instead backed
+    up with the ROOT's Q -- wrong-signed at every odd depth -- which is why
+    results from capped runs on older builds are suspect.
 
     An evaluator's ``_max_batch`` is min'd against the value returned here, so a
     caller that sets ``max_batch`` below it is choosing a smaller search. This
@@ -658,7 +791,7 @@ def _noninplace_leaf_rows(eval_impl: object, single_leaf_rows: int) -> int:
     ``search_leaf_row_cap``: ``EncodedEvalCache`` declines the in-place path
     so that it sees every request, and reports the ``_max_batch`` cap its inner
     in-place evaluator would have imposed, so enabling the cache does not
-    change which leaves are evaluated vs absorbed (see ``leaf_buffer_rows``)
+    change where the search is re-batched (see ``leaf_buffer_rows``)
     nor hand the inner a batch above its max.
     """
     cap = getattr(eval_impl, "search_leaf_row_cap", None)
@@ -765,6 +898,132 @@ def _recover_root_witness(tree, rid: int, cb, pri: np.ndarray, legal: np.ndarray
     return None, fallback, checks
 
 
+def _root_child_visit_sum(tree: MCTSTree, rid: int) -> int:
+    return int(np.asarray(tree.get_children_visits(rid)[1]).sum())
+
+
+def _full_width_round0(
+    *,
+    tree: MCTSTree,
+    n_boards: int,
+    root_ids: list[int],
+    candidates_per_board: list[list[int] | None],
+    remaining_per_board: list[list[int] | None],
+    root_prep: list[_RootPrep | None],
+    root_pri: list[np.ndarray | None],
+    gumbels_per_board: list[np.ndarray | None],
+    root_qs: list[float],
+    cfg: GumbelConfig,
+    buffer_rows: int,
+    candidate_cap: int,
+    start: Callable[[list[list[int] | None], np.ndarray], int | None],
+    drain: Callable[[int | None], None],
+    prelude_visits: list[int],
+    board_mask: list[bool] | None = None,
+) -> None:
+    """``GumbelConfig.root_full_width``: one simulation per unvisited root child,
+    then re-choose the halving candidates with sigma(q).
+
+    Round 0 drives the UNCHANGED C state machine: a board whose candidate list
+    is its k unvisited children and whose budget is k gets exactly one forced
+    visit per child in one rep, after which its budget is spent and the board
+    goes inactive. So no C or ABI change is needed. The boards are packed into
+    calls of at most ``buffer_rows`` leaves (and at most ``candidate_cap``
+    children per board per call), so a round-0 call can never overflow the leaf
+    buffer and register a buffer-full flush -- the buffer and ``check_vram`` keep
+    their topk-based size; a wide batch takes one or a few more GPU calls.
+
+    The halving candidates are then the top ``m`` of gumbel + log prior +
+    sigma(completed q), with sigma the PLAY-arm root transform -- the one the
+    played move's improved policy uses (``_completed_q_transform(root=True)``
+    with no ``target_max_visit_cap``, ``target_q_rescale=False`` or untempered
+    prior), which is the right one for choosing what to search. Its scale grows
+    with the root's max child visit count: 1 on a fresh root, the carried count
+    on a reused one, so at production ``c_visit`` a reused root's re-ranking is
+    close to "rank by Q". The Gumbel draws are the ones the mutating pass already made, so the
+    RNG streams consume exactly what they consume with the knob off. The
+    halving call that follows still spends ``budget_remaining`` (unchanged);
+    the realised round-0 simulations are written to ``prelude_visits`` from the
+    tree's own visit counts, not from the plan.
+    """
+    boards: list[int] = []
+    pieces: list[tuple[int, list[int]]] = []
+    step = max(1, min(int(candidate_cap), int(buffer_rows)))
+    for i in range(n_boards):
+        prep = root_prep[i]
+        rid = root_ids[i]
+        if candidates_per_board[i] is None or prep is None or rid < 0:
+            continue
+        if board_mask is not None and not board_mask[i]:
+            continue  # a playout-cap fast ply: no round 0, candidates unchanged
+        boards.append(i)
+        if tree.get_solved_status(rid) != 0:
+            continue
+        acts, vis = tree.get_children_visits(rid)
+        searched = {int(a) for a in prep.legal_idx}
+        todo = sorted(
+            int(a) for a, n in zip(np.asarray(acts), np.asarray(vis))
+            if int(n) == 0 and int(a) in searched
+        )
+        pieces.extend((i, todo[k:k + step]) for k in range(0, len(todo), step))
+
+    before = {i: _root_child_visit_sum(tree, root_ids[i]) for i in boards}
+  # First-fit packing: a board appears at most once per call (its list is its
+  # candidate set for that call) and a call never asks for more leaves than
+  # the buffer holds.
+    calls: list[tuple[dict[int, list[int]], int]] = []
+    for i, piece in pieces:
+        for c, (members, size) in enumerate(calls):
+            if i not in members and size + len(piece) <= buffer_rows:
+                members[i] = piece
+                calls[c] = (members, size + len(piece))
+                break
+        else:
+            calls.append(({i: piece}, len(piece)))
+    for members, _size in calls:
+        remaining: list[list[int] | None] = [None] * n_boards
+        budget = np.zeros(n_boards, dtype=np.int32)
+        for i, piece in members.items():
+          # A child found mate/a TB proof in an earlier call: the root is now
+          # solved and the C's witness logic, not round 0, owns it.
+            if tree.get_solved_status(root_ids[i]) != 0:
+                continue
+            remaining[i] = list(piece)
+            budget[i] = len(piece)
+        if budget.any():
+            drain(start(remaining, budget))
+
+    for i in boards:
+        rid = root_ids[i]
+        prelude_visits[i] = _root_child_visit_sum(tree, rid) - before[i]
+        prep = root_prep[i]
+        pri = root_pri[i]
+        g_full = gumbels_per_board[i]
+        assert prep is not None
+        assert pri is not None
+        assert g_full is not None
+        legal = prep.legal_idx
+        root_q = float(root_qs[i])
+        acts, vis, q = tree.get_children_q(rid, root_q)
+        slot = {int(a): j for j, a in enumerate(np.asarray(acts))}
+        visits = np.zeros(legal.size, dtype=np.float64)
+        qvalues = np.full(legal.size, root_q, dtype=np.float64)
+        for j, a in enumerate(legal):
+            sj = slot.get(int(a))
+            if sj is not None and int(vis[sj]) > 0:
+                visits[j] = float(vis[sj])
+                qvalues[j] = float(q[sj])
+        sigma = _completed_q_transform(
+            actions=legal, priors=pri[legal], visits=visits, qvalues=qvalues,
+            raw_value=root_q, cfg=cfg, root=True,
+        )
+        score: np.ndarray = g_full[legal] + np.log(np.maximum(pri[legal], 1e-12)) + sigma
+        order = np.argsort(np.negative(score), kind="stable")[: int(prep.m)]
+        cands = legal[order].astype(int).tolist()
+        candidates_per_board[i] = list(cands)
+        remaining_per_board[i] = list(cands)
+
+
 @torch.no_grad()
 @overload
 def run_gumbel_root_many_c(
@@ -792,6 +1051,9 @@ def run_gumbel_root_many_c(
     vloss_weight: int = 0,
     vloss_mode: int = 0,
     witness_stop_fn: Callable[[], bool] | None = None,
+    root_stats_out: list[RootSearchStats | None] | None = None,
+    per_game_rng: Sequence[np.random.Generator] | None = None,
+    per_game_root_full_width: Sequence[bool] | None = None,
     return_diagnostics: Literal[False] = False,
 ) -> GumbelManyCResult: ...
 
@@ -822,6 +1084,9 @@ def run_gumbel_root_many_c(
     vloss_weight: int = 0,
     vloss_mode: int = 0,
     witness_stop_fn: Callable[[], bool] | None = None,
+    root_stats_out: list[RootSearchStats | None] | None = None,
+    per_game_rng: Sequence[np.random.Generator] | None = None,
+    per_game_root_full_width: Sequence[bool] | None = None,
     return_diagnostics: Literal[True],
 ) -> GumbelManyCDiagnosticsResult: ...
 
@@ -851,6 +1116,9 @@ def run_gumbel_root_many_c(
     vloss_weight: int = 0,
     vloss_mode: int = 0,
     witness_stop_fn: Callable[[], bool] | None = None,
+    root_stats_out: list[RootSearchStats | None] | None = None,
+    per_game_rng: Sequence[np.random.Generator] | None = None,
+    per_game_root_full_width: Sequence[bool] | None = None,
     return_diagnostics: bool = False,
 ) -> GumbelManyCResult | GumbelManyCDiagnosticsResult:
     """Gumbel root search with MCTSTree C tree + CBoard.
@@ -874,6 +1142,19 @@ def run_gumbel_root_many_c(
     already has reusable state, passing it here is a caller assertion that the
     root belongs to the supplied board and history. If that cannot be
     guaranteed, omit that root id and let the runner create a fresh root.
+
+    ``per_game_rng``
+        One generator per board. When given, board ``i``'s Gumbel noise and
+        temperature draw come from ``per_game_rng[i]`` and ``rng`` is not drawn
+        from, so a game's draws depend only on its own positions, not on which
+        other games share the batch or in what order (the simple_rl collect's
+        per-game streams). None keeps the one shared ``rng``.
+
+    ``per_game_root_full_width``
+        Which boards run ``cfg.root_full_width``'s round 0. None = every board
+        (when the knob is on). Selfplay passes its playout-cap ``is_full`` mask:
+        a fast ply is played but stores no policy target, so spending round 0
+        on it would defeat the cap. Ignored while the knob is off.
 
     ``allow_candidate_cap_truncation``
         False by default. The compiled sequential-halving scorer owns a fixed
@@ -920,7 +1201,8 @@ def run_gumbel_root_many_c(
             "(missing the start_gumbel_sims root-scale args, the audit-W1 "
             "transposition-key fix, history-safe TT evaluation reuse, "
             "batch_process_ply's search_wdl draw-mode args, bound root history or "
-            "the ABI-10 dense CBoard cache / Hash footprint API); "
+            "the ABI-10 dense CBoard cache / Hash footprint API, or the ABI-11 "
+            "buffer-full flush); "
             "rebuild the C "
             "extension: "
             "python3 scripts/build_production_extensions.py"
@@ -988,6 +1270,18 @@ def run_gumbel_root_many_c(
     _t_func_start = _time.perf_counter()
 
     n_boards = len(boards)
+    if per_game_rng is not None and len(per_game_rng) != n_boards:
+        raise ValueError(f"per_game_rng has {len(per_game_rng)} generators for {n_boards} boards")
+    if per_game_root_full_width is not None and len(per_game_root_full_width) != n_boards:
+        raise ValueError(f"per_game_root_full_width has {len(per_game_root_full_width)} entries for {n_boards} boards")
+    if root_stats_out is not None:
+        # Opt-in observation only: filled per board below, never read back.
+        # A board whose result did not come from the ordinary completed-Q
+        # arithmetic (terminal shortcut, solved root, unresolved witness)
+        # keeps None, so no caller can mistake a one-hot proof for a search.
+        root_stats_out[:] = [None] * n_boards
+    start_visits_by_board = [0] * n_boards
+    prelude_visits = [0] * n_boards
     if n_boards == 0:
         out_empty = ([], [], [], [], (tree if tree is not None else MCTSTree()), [])
         if return_diagnostics:
@@ -1057,6 +1351,20 @@ def run_gumbel_root_many_c(
                 n_boards,
             )
             _mark_pipeline_tree_warned()
+        _use_pipeline = False
+  # The full-width round 0 runs on the single shared tree before the halving
+  # call (see `_full_width_round0`); the pipeline's ephemeral sub-trees have no
+  # such step, so the knob takes the sequential path.
+    if _use_pipeline and bool(cfg.root_full_width):
+        if not _PIPELINE_FULL_WIDTH_WARNED:
+            _log.warning(
+                "gumbel_c: disabling the 2-group eval pipeline for this call because "
+                "root_full_width is on (n_boards=%d >= 64). Round 0 runs on the single "
+                "shared tree; the pipeline's ephemeral sub-trees have no such step and "
+                "would silently search the plain topk root.",
+                n_boards,
+            )
+            _mark_pipeline_full_width_warned()
         _use_pipeline = False
 
   # Zero-copy path: when the evaluator exposes get_input_buffer + evaluate_inplace_async
@@ -1242,6 +1550,7 @@ def run_gumbel_root_many_c(
   # non-trivial cost here -- exactly ONCE per board, same as before the split;
   # the mutating pass consumes `_root_preps` and recomputes nothing.
     _root_preps: list[_RootPrep | None] = [None] * n_boards
+    root_pruned_draws: list[list[int]] = [[] for _ in range(n_boards)]
     for i in range(n_boards):
         root_cb = root_cboards[i]
         legal_idx = (
@@ -1283,7 +1592,21 @@ def run_gumbel_root_many_c(
         if float(root_qs[i]) > 0.0 and legal_idx.size > 1 and terminal_draws:
             draw_arr = np.fromiter(terminal_draws, dtype=np.int32)
             keep = ~np.isin(legal_idx, draw_arr)
-            if keep.any():
+            # Prune only while at least two moves survive. A single survivor
+            # is not a forced move: the one-move shortcut below would return
+            # it with zero simulations even when it loses and the pruned move
+            # draws. Leaving the draws in makes this an ordinary unpruned root
+            # (exactly what a root with root_q <= 0 searches), where each draw
+            # competes on its exact terminal value 0.
+            if np.count_nonzero(keep) > 1:
+                # Remember the pruned moves that END the game drawn on the
+                # board (not mere reply-claims) for the post-search check in
+                # section 4: if every searched move comes back below 0, the
+                # premise of the prune (root_q > 0) was wrong and the draw is
+                # played instead.
+                root_pruned_draws[i] = forced_draw_actions_cboard(
+                    root_cb, legal_idx[~keep].tolist(),
+                )
                 legal_idx = legal_idx[keep]
                 if compact_ll is not None:
                     compact_ll = compact_ll[keep]
@@ -1394,6 +1717,8 @@ def run_gumbel_root_many_c(
                 rid = tree.add_root(1, float(root_qs[i]), root_cboards[i])
                 root_ids[i] = rid
                 tree.expand(rid, legal_idx.astype(np.int32), priors)
+            elif root_stats_out is not None:
+                start_visits_by_board[i] = int(np.asarray(tree.get_children_visits(root_ids[i])[1]).sum())
 
         if terminal_mate is not None:
             probs_out[i], actions_out[i], values_out[i] = terminal_mate
@@ -1428,7 +1753,7 @@ def run_gumbel_root_many_c(
             else float(cfg.gumbel_scale)
         ) if _noise_this else 0.0
         g = (
-            _gumbel_scale * _gumbel(rng, legal_idx.size)
+            _gumbel_scale * _gumbel(rng if per_game_rng is None else per_game_rng[i], legal_idx.size)
             if _gumbel_scale > 0.0
             else np.zeros(legal_idx.size, dtype=np.float64)
         )
@@ -1556,11 +1881,12 @@ def run_gumbel_root_many_c(
                 nl = int(_n_leaves[g])
                 padded = _pad_for_bucket(nl, len(_enc_bufs[g]))
                 _record_batch_dup(_enc_bufs[g], nl, padded)
+                _live = forward_live_rows_kwargs(eval_impl, nl)
                 _tg0 = _time.perf_counter()
                 if _inplace:
-                    _pending_receipt = eval_impl.evaluate_inplace_async(padded, slot=g)  # pyright: ignore[reportAttributeAccessIssue]
+                    _pending_receipt = eval_impl.evaluate_inplace_async(padded, slot=g, **_live)  # pyright: ignore[reportAttributeAccessIssue]
                 else:
-                    _pending_receipt = _async_eval.evaluate_encoded_async(_enc_bufs[g][:padded])
+                    _pending_receipt = _async_eval.evaluate_encoded_async(_enc_bufs[g][:padded], **_live)
                 pol_t, wdl_t, ev = _pending_receipt
                 if ev is not None:
                     ev.synchronize()
@@ -1618,11 +1944,12 @@ def run_gumbel_root_many_c(
                 nl0 = int(_n_leaves[0])
                 padded0 = _pad_for_bucket(nl0, len(_enc_bufs[0]))
                 _record_batch_dup(_enc_bufs[0], nl0, padded0)
+                _live0 = forward_live_rows_kwargs(eval_impl, nl0)
                 _tg0 = _time.perf_counter()
                 if _inplace:
-                    _pending_receipt = eval_impl.evaluate_inplace_async(padded0, slot=0)  # pyright: ignore[reportAttributeAccessIssue]
+                    _pending_receipt = eval_impl.evaluate_inplace_async(padded0, slot=0, **_live0)  # pyright: ignore[reportAttributeAccessIssue]
                 else:
-                    _pending_receipt = _async_eval.evaluate_encoded_async(_enc_bufs[0][:padded0])
+                    _pending_receipt = _async_eval.evaluate_encoded_async(_enc_bufs[0][:padded0], **_live0)
                 pol_t0, wdl_t0, ev0 = _pending_receipt
 
       # 2) While GPU processes group 0, do C tree walks for group 1
@@ -1676,11 +2003,12 @@ def run_gumbel_root_many_c(
                     nl1 = int(_n_leaves[1])
                     padded1 = _pad_for_bucket(nl1, len(_enc_bufs[1]))
                     _record_batch_dup(_enc_bufs[1], nl1, padded1)
+                    _live1 = forward_live_rows_kwargs(eval_impl, nl1)
                     _tg1 = _time.perf_counter()
                     if _inplace:
-                        _pending_receipt = eval_impl.evaluate_inplace_async(padded1, slot=1)  # pyright: ignore[reportAttributeAccessIssue]
+                        _pending_receipt = eval_impl.evaluate_inplace_async(padded1, slot=1, **_live1)  # pyright: ignore[reportAttributeAccessIssue]
                     else:
-                        _pending_receipt = _async_eval.evaluate_encoded_async(_enc_bufs[1][:padded1])
+                        _pending_receipt = _async_eval.evaluate_encoded_async(_enc_bufs[1][:padded1], **_live1)
                     pol_t1, wdl_t1, ev1 = _pending_receipt
 
       # 5) While GPU processes group 1, do C tree walks for group 0
@@ -1727,6 +2055,7 @@ def run_gumbel_root_many_c(
             raise
 
   # Retrieve remaining candidates from both trees, merge back
+        _bank_buffer_full(list(_trees), buffer_rows=len(_enc_bufs[0]), n_boards=n_boards)
         _rem_a = _trees[0].get_gumbel_remaining(True)
         _rem_b = _trees[1].get_gumbel_remaining(True)
         remaining_per_board = [None] * n_boards
@@ -1826,84 +2155,121 @@ def run_gumbel_root_many_c(
             np.zeros((len(_enc_buf), 5, 64, 64), dtype=np.uint8)
             if cfg.compute_relations else None
         )
-        _tp0 = _time.perf_counter()
-        n_leaves = tree.start_gumbel_sims(
-            root_cboards, _root_ids_arr,
-            cast("list[list[int]]", remaining_per_board),
-            cast("list[np.ndarray]", gumbels_per_board),
-            cast("list[np.ndarray]", root_pri),
-            _budget_arr, _root_qs_arr,
-            _c_scale, _c_visit, _c_puct, _fpu_reduction, _full_tree,
-            cast(np.ndarray, _enc_buf),
-          # Same twelve trailing args as the group site above, from the same
-          # helper: this is the only one of the two an argument spy can observe.
-            *_start_gumbel_trailing_args(
-                cfg=cfg, vloss_weight=vloss_weight, target_batch=target_batch,
-                vloss_mode=vloss_mode, rel_buf=_rel_buf,
-            ),
-        )
-        _t_prepare += _time.perf_counter() - _tp0
+        _seq_tree = tree
+        assert _seq_tree is not None
 
-        while n_leaves is not None:
-            n_leaves = int(n_leaves)
-            padded = _pad_for_bucket(n_leaves, len(_enc_buf))
-            # Above the branch on purpose: every arm below sends the same
-            # `_enc_buf` rows, and the zero-copy (`_inplace`) arm is the one
-            # production actually takes -- wiring this only into the copying
-            # arms would have made the instrument read nothing live.
-            _record_batch_dup(
-                _enc_buf, n_leaves,
-                n_leaves if (_use_legal_bf16 or _submit_live_rows_only) else padded,
-            )
-            _tg0 = _time.perf_counter()
-            if _use_legal_bf16:
-                legal_flat, legal_counts = tree.get_pending_legal_indices()
-                pol_all, wdl_all = eval_impl.evaluate_legal_bf16(  # pyright: ignore[reportAttributeAccessIssue]
-                    _enc_buf[:n_leaves], legal_flat, legal_counts,
-                )
-            elif _inplace:
-                if _rel_buf is not None:
-                    pol_t, wdl_t, event = eval_impl.evaluate_inplace_async(  # pyright: ignore[reportAttributeAccessIssue]
-                        padded, slot=0, relations=_rel_buf[:padded],
-                    )
-                else:
-                    pol_t, wdl_t, event = eval_impl.evaluate_inplace_async(padded, slot=0)  # pyright: ignore[reportAttributeAccessIssue]
-                if event is not None:
-                    event.synchronize()
-                pol_all = pol_t[:n_leaves].numpy()
-                wdl_all = wdl_t[:n_leaves].numpy()
-            elif _has_async:
-                pol_t, wdl_t, event = (
-                    _async_eval.evaluate_encoded_async(_enc_buf[:padded], relations=_rel_buf[:padded])
-                    if _rel_buf is not None
-                    else _async_eval.evaluate_encoded_async(_enc_buf[:padded])
-                )
-                if event is not None:
-                    event.synchronize()
-                pol_all = pol_t[:n_leaves].numpy()
-                wdl_all = wdl_t[:n_leaves].numpy()
-            else:
-                _rows = n_leaves if _submit_live_rows_only else padded
-                pol_all, wdl_all = (
-                    eval_impl.evaluate_encoded(_enc_buf[:_rows], relations=_rel_buf[:_rows])
-                    if _rel_buf is not None
-                    else eval_impl.evaluate_encoded(_enc_buf[:_rows])
-                )
-                pol_all = pol_all[:n_leaves]
-                wdl_all = wdl_all[:n_leaves]
-            _t_gpu += _time.perf_counter() - _tg0
-            _n_gpu_calls += 1
-            _n_gpu_positions += n_leaves
-
+        def _start_single(remaining: list[list[int] | None], budget_arr: np.ndarray) -> int | None:
+            nonlocal _t_prepare
             _tp0 = _time.perf_counter()
-            _tb_override(tree, tb_probe, wdl_all)
-            if _use_legal_bf16:
-                n_leaves = tree.continue_gumbel_sims_legal_bf16(pol_all, wdl_all)
-            else:
-                pol_all = _policy_logits_to_full(pol_all, cfg=cfg)
-                n_leaves = tree.continue_gumbel_sims(pol_all, wdl_all)
+            n = _seq_tree.start_gumbel_sims(
+                root_cboards, _root_ids_arr,
+                cast("list[list[int]]", remaining),
+                cast("list[np.ndarray]", gumbels_per_board),
+                cast("list[np.ndarray]", root_pri),
+                budget_arr, _root_qs_arr,
+                _c_scale, _c_visit, _c_puct, _fpu_reduction, _full_tree,
+                cast(np.ndarray, _enc_buf),
+              # Same twelve trailing args as the group site above, from the same
+              # helper: this is the only one of the two an argument spy can observe.
+                *_start_gumbel_trailing_args(
+                    cfg=cfg, vloss_weight=vloss_weight, target_batch=target_batch,
+                    vloss_mode=vloss_mode, rel_buf=_rel_buf,
+                ),
+            )
             _t_prepare += _time.perf_counter() - _tp0
+            return n
 
+        def _drain_single(n_leaves: int | None) -> None:
+            """Evaluate and back up leaves until the started C search is done."""
+            nonlocal _t_gpu, _t_prepare, _n_gpu_calls, _n_gpu_positions
+            tree = _seq_tree
+            while n_leaves is not None:
+                n_leaves = int(n_leaves)
+                padded = _pad_for_bucket(n_leaves, len(_enc_buf))
+                # Above the branch on purpose: every arm below sends the same
+                # `_enc_buf` rows, and the zero-copy (`_inplace`) arm is the one
+                # production actually takes -- wiring this only into the copying
+                # arms would have made the instrument read nothing live.
+                _record_batch_dup(
+                    _enc_buf, n_leaves,
+                    n_leaves if (_use_legal_bf16 or _submit_live_rows_only) else padded,
+                )
+                # Every arm below that forwards `padded` rows reports the live
+                # count (forward-size diagnostics only; empty when they are off).
+                _live = forward_live_rows_kwargs(eval_impl, n_leaves)
+                _tg0 = _time.perf_counter()
+                if _use_legal_bf16:
+                    legal_flat, legal_counts = tree.get_pending_legal_indices()
+                    pol_all, wdl_all = eval_impl.evaluate_legal_bf16(  # pyright: ignore[reportAttributeAccessIssue]
+                        _enc_buf[:n_leaves], legal_flat, legal_counts,
+                    )
+                elif _inplace:
+                    if _rel_buf is not None:
+                        pol_t, wdl_t, event = eval_impl.evaluate_inplace_async(  # pyright: ignore[reportAttributeAccessIssue]
+                            padded, slot=0, relations=_rel_buf[:padded], **_live,
+                        )
+                    else:
+                        pol_t, wdl_t, event = eval_impl.evaluate_inplace_async(padded, slot=0, **_live)  # pyright: ignore[reportAttributeAccessIssue]
+                    if event is not None:
+                        event.synchronize()
+                    pol_all = pol_t[:n_leaves].numpy()
+                    wdl_all = wdl_t[:n_leaves].numpy()
+                elif _has_async:
+                    pol_t, wdl_t, event = (
+                        _async_eval.evaluate_encoded_async(
+                            _enc_buf[:padded], relations=_rel_buf[:padded], **_live,
+                        )
+                        if _rel_buf is not None
+                        else _async_eval.evaluate_encoded_async(_enc_buf[:padded], **_live)
+                    )
+                    if event is not None:
+                        event.synchronize()
+                    pol_all = pol_t[:n_leaves].numpy()
+                    wdl_all = wdl_t[:n_leaves].numpy()
+                else:
+                    _rows = n_leaves if _submit_live_rows_only else padded
+                    # The live selfplay path (slot clients at policy_temp != 1):
+                    # `padded` rows go to the broker, `n_leaves` of them live.
+                    pol_all, wdl_all = (
+                        eval_impl.evaluate_encoded(
+                            _enc_buf[:_rows], relations=_rel_buf[:_rows], **_live,
+                        )
+                        if _rel_buf is not None
+                        else eval_impl.evaluate_encoded(_enc_buf[:_rows], **_live)
+                    )
+                    pol_all = pol_all[:n_leaves]
+                    wdl_all = wdl_all[:n_leaves]
+                _t_gpu += _time.perf_counter() - _tg0
+                _n_gpu_calls += 1
+                _n_gpu_positions += n_leaves
+
+                _tp0 = _time.perf_counter()
+                _tb_override(tree, tb_probe, wdl_all)
+                if _use_legal_bf16:
+                    n_leaves = tree.continue_gumbel_sims_legal_bf16(pol_all, wdl_all)
+                else:
+                    pol_all = _policy_logits_to_full(pol_all, cfg=cfg)
+                    n_leaves = tree.continue_gumbel_sims(pol_all, wdl_all)
+                _t_prepare += _time.perf_counter() - _tp0
+            _bank_buffer_full([tree], buffer_rows=len(_enc_buf), n_boards=n_boards)
+
+        if bool(cfg.root_full_width):
+            _full_width_round0(
+                tree=_seq_tree, n_boards=n_boards, root_ids=root_ids,
+                candidates_per_board=candidates_per_board,
+                remaining_per_board=remaining_per_board,
+                root_prep=_root_preps, root_pri=root_pri,
+                gumbels_per_board=gumbels_per_board, root_qs=root_qs,
+                cfg=cfg,
+                buffer_rows=len(_enc_buf), candidate_cap=_c_candidate_cap,
+                start=_start_single, drain=_drain_single,
+                prelude_visits=prelude_visits,
+                board_mask=(None if per_game_root_full_width is None
+                            else [bool(x) for x in per_game_root_full_width]),
+            )
+
+        _drain_single(_start_single(remaining_per_board, _budget_arr))
+        tree = _seq_tree
         remaining_per_board = cast("list[list[int] | None]", tree.get_gumbel_remaining(True))
         _tree_for_board = None  # signal to use single tree
         _rid_for_board = None
@@ -2049,7 +2415,8 @@ def run_gumbel_root_many_c(
         best_in_legal = j_best < legal.size and int(legal[j_best]) == best_a
         if best_in_legal:
             action = sample_action_with_temperature(
-                rng, legal, imp_all, float(cfg.temperature), argmax_idx=j_best,
+                rng if per_game_rng is None else per_game_rng[i], legal, imp_all, float(cfg.temperature),
+                argmax_idx=j_best,
             )
         else:
   # Pre-F10 behaviour at temperature <= 0. It also differs from pre-F10 at
@@ -2061,6 +2428,20 @@ def run_gumbel_root_many_c(
 
         probs_out[i] = probs
         actions_out[i] = action
+        if root_stats_out is not None:
+            root_stats_out[i] = RootSearchStats(
+                legal=legal.astype(np.int32, copy=True),
+                log_prior=np.array(log_prior, dtype=np.float64),
+                completed_q=np.array(completed_q, dtype=np.float64),
+                visits=np.array(visits, dtype=np.float64),
+                net_value=float(root_q_i),
+                net_wdl=_softmax(np.asarray(wdl_logits_batch[i], dtype=np.float64)),
+                survivor=int(best_a),
+                survivor_q=float(completed_q[j_best]) if best_in_legal else float("nan"),
+                node_q=float(_qtree.node_q(rid)),
+                start_visits=int(start_visits_by_board[i]),
+                prelude_visits=int(prelude_visits[i]) if bool(cfg.root_full_width) else None,
+            )
 
   # Value from child
         slot = action_to_slot.get(best_a)
@@ -2070,6 +2451,26 @@ def run_gumbel_root_many_c(
             values_out[i] = float(completed_q[j_best])
         else:
             values_out[i] = root_q_i
+
+  # Pruned-draw fallback. A winning-looking root (root_q > 0) left its
+  # on-board drawing moves out of the search. When every move the search DID
+  # visit comes back below 0 (a proven-lost root is the extreme case), the
+  # draw's exact 0 beats all of them by the search's own values, so it is
+  # played (the lowest-index one if several) -- one-hot, value 0, like the
+  # other exact root shortcuts. Fires only on roots that pruned a forced draw;
+  # every other root is unchanged.
+        _pruned = root_pruned_draws[i]
+        if _pruned:
+            _visited = visits > 0
+            if _visited.any() and float(completed_q[_visited].max()) < 0.0:
+                probs_out[i], actions_out[i], values_out[i] = one_hot_root_policy(
+                    min(_pruned), value=0.0,
+                )
+                # The returned row is no longer the completed-Q arithmetic the
+                # statistics describe (the draw is not a searched child), so
+                # they are withdrawn, like every other exact shortcut's.
+                if root_stats_out is not None:
+                    root_stats_out[i] = None
 
   # Build legal masks
     legal_masks_out: list[np.ndarray] = []

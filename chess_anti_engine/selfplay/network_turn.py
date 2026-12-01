@@ -1,8 +1,12 @@
 """Run one network turn for a batch of network-assigned slots.
 
-The C fast paths (``batch_encode_146``, ``batch_process_ply``,
-``temperature_resample``) consume plain Python lists of ``CBoard``
-objects + numpy arrays by reference; the zero-copy inplace path writes
+The C fast paths (``batch_encode_146``, ``batch_process_ply``) consume
+plain Python lists of ``CBoard`` objects + numpy arrays by reference.
+``temperature_resample`` is still a required C symbol (in
+``ext_check.REQUIRED_SYMBOLS`` and probed by ``selfplay/state.py``; the
+``scripts/core_finite_collect.py`` gate depends on that requirement, so keep
+it), but nothing in selfplay calls it since the PUCT retirement (2026-11-14):
+temperature resampling is Python-only. The zero-copy inplace path writes
 into the evaluator's pinned buffer. Torch-compile shape-stability
 buckets are kept as a module constant so the evaluator sees a stable
 set of batch shapes.
@@ -16,9 +20,9 @@ from __future__ import annotations
 
 import math
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import chess
 import numpy as np
@@ -40,27 +44,20 @@ from chess_anti_engine.encoding.lc0 import (
     normalize_lc0_history_encoding,
     uses_lc0_root_history,
 )
-from chess_anti_engine.mcts import GumbelConfig, MCTSConfig
+from chess_anti_engine.mcts import GumbelConfig
 from chess_anti_engine.mcts.gumbel import (
     run_gumbel_root_many,
     volatility_search_enabled,
     warn_volatility_python_path,
 )
-from chess_anti_engine.mcts.puct import run_mcts_many
 from chess_anti_engine.mcts.sampling import sample_action_with_temperature
 from chess_anti_engine.mcts.solved_root import SolvedRootWitnessUnavailable
 
+if TYPE_CHECKING:
+    from chess_anti_engine.mcts.gumbel_c import RootSearchStats
+
 # The ImportError text is kept: a refusal (manager._require_compiled_search
 # and the dispatch below) names what actually failed to import.
-try:
-    from chess_anti_engine.mcts.puct_c import run_mcts_many_c as _run_mcts_many_c
-    _HAS_C_TREE = True
-    _C_TREE_IMPORT_ERROR: str | None = None
-except ImportError as _exc:
-    _run_mcts_many_c = run_mcts_many
-    _HAS_C_TREE = False
-    _C_TREE_IMPORT_ERROR = f"{type(_exc).__name__}: {_exc}"
-
 try:
     from chess_anti_engine.mcts.gumbel_c import (
         run_gumbel_root_many_c as _run_gumbel_root_many_c,
@@ -184,58 +181,52 @@ def _root_submit_size(eval_impl: Any, bsz: int, *, use_inplace: bool) -> int:
     return _padded_batch_size(bsz)
 
 
+def _temperature_clock(state: SelfplayState, slot: int) -> int:
+    """The step the move-temperature schedule is evaluated at for ``slot``.
+
+    Default: the board's 1-based fullmove number. With
+    ``TemperatureConfig.schedule_plies_from_start``: plies played since the
+    slot's starting position (0 on the first move after the opening book).
+    """
+    ply = int(state.cboards[slot].ply)
+    if not bool(getattr(state.temp, "schedule_plies_from_start", False)):
+        return ply // 2 + 1
+    return max(0, ply - int(state.starting_ply_arr[slot]))
+
+
 def _resample_actions_with_temperature(
     probs_list: list[np.ndarray],
     actions: list[int],
     temps: list[float],
     rng: np.random.Generator,
-    *,
-    c_temp_resample: Any | None,
-    use_c_resample: bool,
-    preserve_zero_temperature_actions: bool,
+    per_game_rng: Sequence[np.random.Generator] | None = None,
 ) -> None:
-    """Apply final move temperature to search policies in-place.
+    """Apply final move temperature to Gumbel search policies in-place.
 
     Gumbel's temperature-0 action is the sequential-halving survivor, not the
-    argmax of the returned improved policy. ``preserve_zero_temperature_actions``
-    keeps that survivor and only resamples when the requested temperature is
-    positive.
+    argmax of the returned improved policy, so a temperature <= 0 keeps the
+    survivor and only a positive temperature resamples (falling back to the
+    survivor when the policy is degenerate). The PUCT variant (argmax at
+    temperature 0, and the C ``temperature_resample`` helper that treated
+    t == 1 as a no-op because PUCT had already sampled) went with the selfplay
+    PUCT search on 2026-11-14.
     """
     temps_arr = np.array(temps, dtype=np.float64)
-    if preserve_zero_temperature_actions:
-        need_resample = temps_arr > 0.0
-    else:
-        need_resample = temps_arr != 1.0
+    need_resample = temps_arr > 0.0
     if not need_resample.any():
         return
 
     p_stack = np.stack(probs_list)  # (G, 4672)
-    if use_c_resample and not preserve_zero_temperature_actions:
-        # The C helper treats t == 1 as a no-op, which is correct for PUCT
-        # because its search call already sampled at temperature 1. Gumbel
-        # uses the Python path so t == 1 can sample from the improved policy
-        # after starting from the halving survivor.
-        actions_arr = np.array(actions, dtype=np.int32)
-        rand_arr = rng.random(len(temps))
-        assert c_temp_resample is not None
-        c_temp_resample(p_stack, temps_arr, actions_arr, rand_arr)
-        for gi in range(len(actions)):
-            actions[gi] = int(actions_arr[gi])
-        return
-
     for gi in need_resample.nonzero()[0]:
         p = p_stack[gi]
         t = float(temps_arr[gi])
         legal = np.flatnonzero(p > 0)
         if len(legal) == 0:
             continue
-        if preserve_zero_temperature_actions:
-            matches = np.flatnonzero(legal == int(actions[gi]))
-            fallback_idx = int(matches[0]) if matches.size else 0
-        else:
-            fallback_idx = int(np.argmax(p[legal]))
+        matches = np.flatnonzero(legal == int(actions[gi]))
+        fallback_idx = int(matches[0]) if matches.size else 0
         actions[gi] = sample_action_with_temperature(
-            rng,
+            rng if per_game_rng is None else per_game_rng[gi],
             legal,
             p[legal],
             t,
@@ -321,8 +312,11 @@ def build_selfplay_gumbel_config(
         temperature=0.0,
         policy_temp=float(search.gumbel_policy_temp),
         c_scale=float(search.gumbel_c_scale),
+        c_visit=float(search.gumbel_c_visit),
         target_max_visit_cap=int(search.gumbel_target_max_visit_cap),
         target_untempered_prior=bool(search.gumbel_target_untempered_prior),
+        target_q_rescale=bool(search.gumbel_target_q_rescale),
+        root_full_width=bool(search.gumbel_root_full_width),
         add_noise=True,
         gumbel_scale=1.0,
         input_history_encoding=game.input_history_encoding,
@@ -401,19 +395,6 @@ class SelfplaySearchShape:
         }
 
 
-def selfplay_search_is_gumbel(search: SearchConfig, simulations: int) -> bool:
-    """Whether production selfplay runs Gumbel (else PUCT) at this budget.
-
-    The one statement of the selfplay dispatch rule: Gumbel when the config
-    says so, and also for any budget at or below ``max(64, fast_simulations)``
-    even under ``mcts_type="puct"``. Public so other consumers that must
-    "search the way configured selfplay does" (the training puzzle eval)
-    call the rule instead of re-deriving it.
-    """
-    gumbel_low_sims = max(64, int(search.fast_simulations))
-    return (str(search.mcts_type) == "gumbel") or (int(simulations) <= int(gumbel_low_sims))
-
-
 def build_selfplay_search_shape(
     *, search: SearchConfig, game: GameConfig, simulations: int,
 ) -> SelfplaySearchShape:
@@ -439,6 +420,7 @@ def _draw_is_full(
     playout_cap_fraction: float,
     pair_fraction: float,
     force_flags: list[bool],
+    per_game_rng: Sequence[np.random.Generator] | None = None,
 ) -> np.ndarray:
     """Full/fast schedule, optionally forcing consecutive full-ply PAIRS.
 
@@ -453,13 +435,21 @@ def _draw_is_full(
     finalize's sf_p0 block).
     """
     n = len(net_idxs)
-    if pair_fraction <= 0.0:
-        return rng.random(size=n) < float(playout_cap_fraction)
+    if per_game_rng is not None:
+        # One draw (two with pairs) from each game's own stream, so a game's
+        # schedule does not depend on the other games of the batch.
+        draws = np.asarray([g.random() for g in per_game_rng], dtype=np.float64)
+        if pair_fraction <= 0.0:
+            return draws < float(playout_cap_fraction)
+        pair_draws = np.asarray([g.random() for g in per_game_rng], dtype=np.float64)
+    else:
+        if pair_fraction <= 0.0:
+            return rng.random(size=n) < float(playout_cap_fraction)
+        draws = rng.random(size=n)
+        pair_draws = rng.random(size=n)
     p_pair = min(1.0, float(pair_fraction))
     f = float(playout_cap_fraction)
     base_rate = f / (1.0 + p_pair * (1.0 - f))
-    draws = rng.random(size=n)
-    pair_draws = rng.random(size=n)
     out = np.zeros(n, dtype=bool)
     for j, idx in enumerate(net_idxs):
         if force_flags[idx]:
@@ -1103,7 +1093,7 @@ def run_network_turn(state: SelfplayState, net_idxs: list[int], *,
         return
 
     if (getattr(state.game, "syzygy_outcome_mode", "theoretical_wdl") == "rule50_match_v1"
-            and (state.search.mcts_type != "gumbel" or not _HAS_GUMBEL_C
+            and (not _HAS_GUMBEL_C
                  or state.search.volatility_q_scale or state.search.volatility_fpu
                  or getattr(state, "strict_tb", None) is None)):
         raise ValueError("strict TB selfplay cannot fall back to a search without its TB consumer")
@@ -1120,12 +1110,33 @@ def run_network_turn(state: SelfplayState, net_idxs: list[int], *,
     xs_batch, pol_logits, wdl_logits_raw, wdl_est = _evaluate_root_batch(state, net_idxs)
     _cb_encode_list = [state.cboards[_idx] for _idx in net_idxs]
 
+    # Per-game streams (simple_rl collect): every draw for slot i comes from
+    # that game's own generator, never from the batch-shared one.
+    # (read by getattr: the opt-in fields are absent from lightweight state doubles)
+    game_rngs = state.game_rngs_for(net_idxs) if getattr(state, "game_rngs", None) is not None else None
+    # A journaled ply of a game being replayed after a kill: its stream is set to
+    # the state it had before that ply's draws, so the search re-runs under the
+    # same noise; its full/fast choice and played move are then forced below.
+    forced = [state.forced_entry(i) for i in net_idxs] if getattr(state, "forced_prefixes", None) else None
+    if forced is not None:
+        for i, entry in zip(net_idxs, forced, strict=True):
+            if entry is not None:
+                state.rng_for(i).bit_generator.state = entry["s0"]
+    stream_before = (
+        {i: g.bit_generator.state for i, g in zip(net_idxs, game_rngs, strict=True)}
+        if getattr(state, "game_journal", None) is not None and game_rngs is not None else None
+    )
     is_full = _draw_is_full(
         rng, net_idxs,
         playout_cap_fraction=float(search.playout_cap_fraction),
         pair_fraction=float(getattr(search, "full_ply_pair_fraction", 0.0)),
         force_flags=state.force_full_next,
+        per_game_rng=game_rngs,
     )
+    if forced is not None:
+        for j, entry in enumerate(forced):
+            if entry is not None:
+                is_full[j] = bool(entry["f"])
     full_sims = int(search.simulations)
     fast_sims = int(search.fast_simulations)
     sample_weights = _compute_resign_weights(state, wdl_est, net_idxs)
@@ -1135,12 +1146,14 @@ def run_network_turn(state: SelfplayState, net_idxs: list[int], *,
     values_list: list[float | None] = [None] * len(net_idxs)
     masks_list: list[np.ndarray | None] = [None] * len(net_idxs)
     gumbel_diags: list[dict[str, float] | None] = [None] * len(net_idxs)
+    record_root_stats = bool(getattr(state.game, "record_root_stats", False))
+    root_stats_list: list[RootSearchStats | None] = [None] * len(net_idxs)
 
     # Per-game action temperature based on each game's own ply count.  Pure
     # selfplay can keep exploration while SF-curriculum games stay sharp.
     temps = [
         temperature_for_ply(
-            ply=state.cboards[i].ply // 2 + 1,
+            ply=_temperature_clock(state, i),
             temperature=(
                 float(temp.selfplay_temperature)
                 if bool(state.selfplay_arr[i]) and temp.selfplay_temperature is not None
@@ -1183,29 +1196,27 @@ def run_network_turn(state: SelfplayState, net_idxs: list[int], *,
         *,
         per_game_noise: list[bool] | None = None,
         per_game_gumbel_scale: list[float] | None = None,
+        per_game_full: list[bool] | None = None,
     ) -> None:
         if not idxs:
             return
 
-        # Gumbel accepts per-game budgets; PUCT callers group equal budgets.
-        # Apply each game's temperature after search.
+        # Gumbel accepts per-game budgets. Apply each game's temperature after search.
         group = idxs
         sub_cboards = [state.cboards[net_idxs[j]] for j in group]
         sub_temps = [temps[j] for j in group]
         sub_sims = [int(sims_per[j]) for j in group]
         sim_count = max(sub_sims)
 
-        use_gumbel = selfplay_search_is_gumbel(search, int(sim_count))
         sub_pol = pol_logits[group, :]
         sub_wdl = wdl_logits_raw[group, :]
         diag_sub: list[dict[str, float] | None]
 
-        if use_gumbel:
-            sub_noise = [per_game_noise[j] for j in group] if per_game_noise is not None else None
-            sub_scale = [
-                float(per_game_gumbel_scale[j])
-                for j in group
-            ] if per_game_gumbel_scale is not None else [float(search.gumbel_scale) for _ in group]
+        sub_noise = [per_game_noise[j] for j in group] if per_game_noise is not None else None
+        sub_scale = [
+            float(per_game_gumbel_scale[j])
+            for j in group
+        ] if per_game_gumbel_scale is not None else [float(search.gumbel_scale) for _ in group]
           # ⚑ ONE object supplies EVERY config-derived argument the C runner
           # gets. `cfg=`, `target_batch=` and `vloss_weight=` used to be three
           # independent expressions here, and the two that were not
@@ -1213,128 +1224,114 @@ def run_network_turn(state: SelfplayState, net_idxs: list[int], *,
           # certified itself "field-complete over GumbelConfig". Sourcing them
           # from one shape is what makes that certification a claim about this
           # call site.
-            search_shape = build_selfplay_search_shape(
-                search=search, game=state.game, simulations=int(sim_count),
+        search_shape = build_selfplay_search_shape(
+            search=search, game=state.game, simulations=int(sim_count),
+        )
+        gumbel_cfg = search_shape.cfg
+        if volatility_search_enabled(gumbel_cfg):
+            warn_volatility_python_path()
+        used_gumbel_c = _HAS_GUMBEL_C and not volatility_search_enabled(gumbel_cfg)
+        if record_root_stats and not used_gumbel_c:
+            raise ValueError(
+                "record_root_stats needs the compiled Gumbel search; the Python "
+                "search path does not export per-child statistics",
             )
-            gumbel_cfg = search_shape.cfg
-            if volatility_search_enabled(gumbel_cfg):
-                warn_volatility_python_path()
-            used_gumbel_c = _HAS_GUMBEL_C and not volatility_search_enabled(gumbel_cfg)
-            if used_gumbel_c:
-                # Map group indices to game-level root IDs for tree reuse.
-                sub_root_ids = [state.root_ids[net_idxs[j]] for j in group] if state.mcts_tree is not None else None
-                gumbel_c_fn = cast(Any, _run_gumbel_root_many_c)
-                try:
-                    _gumbel_result = gumbel_c_fn(
-                        state.model,
-                        sub_cboards,
-                        device=state.device,
-                        rng=rng,
-                        evaluator=eval_impl,
-                        pre_pol_logits=sub_pol,
-                        pre_wdl_logits=sub_wdl,
-                        per_game_simulations=sub_sims,
-                        per_game_add_noise=sub_noise,
-                        per_game_gumbel_scale=sub_scale,
-                        cboards=sub_cboards,
-                        tree=state.mcts_tree,
-                        root_node_ids=sub_root_ids,
-                        tb_probe=state.tb_probe if state.game.syzygy_in_search else None,
-                        allow_terminal_root_shortcuts=True,
-                        return_diagnostics=True,
-                        witness_stop_fn=witness_stop_fn,
-                        **search_shape.runner_kwargs(),
-                    )
-                except SolvedRootWitnessUnavailable as exc:
-                    _gumbel_result = exc.partial_result
-                    for local_j, status in exc.outcomes.items():
-                        row = group[local_j]
-                        slot = net_idxs[row]
-                        if status == 2:
-                            result = "1/2-1/2"
-                        else:
-                            white_wins = (status == 1) == bool(state.cboards[slot].turn)
-                            result = "1-0" if white_wins else "0-1"
-                        # Emergency adjudication from an existing search proof,
-                        # independent of the ordinary TB play-through roll.
-                        state.tb_result_arr[slot] = result
-                        state.done_arr[slot] = 1
-                        adjudicated_rows.add(row)
-                        logging.getLogger(__name__).warning(
-                            "search witness exhausted: adjudicating slot %d result=%s child_checks=%d",
-                            slot, result, exc.child_checks.get(local_j, 0),
-                        )
-            else:
-                if not _HAS_GUMBEL_C:
-                    # Volatility selects the Python search by config; a missing
-                    # compiled Gumbel runner must not select it silently.
-                    refuse_fallback(
-                        "selfplay network turn",
-                        f"mcts.gumbel_c ({_GUMBEL_C_IMPORT_ERROR or 'not imported'})",
-                        "the pure-Python Gumbel search",
-                    )
-                sub_boards = [state.replay_board(net_idxs[j]) for j in group]
-                _gumbel_result = run_gumbel_root_many(
+        root_stats_sub: list[RootSearchStats | None] | None = (
+            [] if record_root_stats else None
+        )
+        if used_gumbel_c:
+            # Map group indices to game-level root IDs for tree reuse.
+            # SearchConfig.gumbel_tree_reuse=False hands the runner no carried
+            # roots, so every ply searches a fresh root on its own budget.
+            sub_root_ids = (
+                [state.root_ids[net_idxs[j]] for j in group]
+                if state.mcts_tree is not None and bool(getattr(search, "gumbel_tree_reuse", True))
+                else None
+            )
+            gumbel_c_fn = cast(Any, _run_gumbel_root_many_c)
+            try:
+                _gumbel_result = gumbel_c_fn(
                     state.model,
-                    sub_boards,
+                    sub_cboards,
                     device=state.device,
                     rng=rng,
-                    cfg=gumbel_cfg,
                     evaluator=eval_impl,
                     pre_pol_logits=sub_pol,
                     pre_wdl_logits=sub_wdl,
                     per_game_simulations=sub_sims,
                     per_game_add_noise=sub_noise,
                     per_game_gumbel_scale=sub_scale,
+                    cboards=sub_cboards,
+                    tree=state.mcts_tree,
+                    root_node_ids=sub_root_ids,
+                    tb_probe=state.tb_probe if state.game.syzygy_in_search else None,
+                    allow_terminal_root_shortcuts=True,
                     return_diagnostics=True,
+                    witness_stop_fn=witness_stop_fn,
+                    root_stats_out=root_stats_sub,
+                    per_game_rng=None if game_rngs is None else [game_rngs[j] for j in group],
+                    per_game_root_full_width=None if per_game_full is None else [per_game_full[j] for j in group],
+                    **search_shape.runner_kwargs(),
                 )
-            # C diagnostics return tree/root ids before diagnostics; Python diagnostics do not.
-            p_sub, a_sub, v_sub, m_sub = _gumbel_result[:4]
-            if used_gumbel_c and len(_gumbel_result) >= 7:
-                diag_sub = cast(list[dict[str, float] | None], _gumbel_result[6])
-            elif (not used_gumbel_c) and len(_gumbel_result) >= 5:
-                diag_sub = cast(list[dict[str, float] | None], _gumbel_result[4])
-            else:
-                diag_sub = [None] * len(group)
-            # Store returned root IDs for tree reuse
-            if state.mcts_tree is not None and len(_gumbel_result) >= 6:
-                _ret_root_ids = _gumbel_result[5]
-                for gi, jj in enumerate(group):
-                    state.root_ids[net_idxs[jj]] = _ret_root_ids[gi]
+            except SolvedRootWitnessUnavailable as exc:
+                _gumbel_result = exc.partial_result
+                for local_j, status in exc.outcomes.items():
+                    row = group[local_j]
+                    slot = net_idxs[row]
+                    if status == 2:
+                        result = "1/2-1/2"
+                    else:
+                        white_wins = (status == 1) == bool(state.cboards[slot].turn)
+                        result = "1-0" if white_wins else "0-1"
+                    # Emergency adjudication from an existing search proof,
+                    # independent of the ordinary TB play-through roll.
+                    state.tb_result_arr[slot] = result
+                    state.done_arr[slot] = 1
+                    adjudicated_rows.add(row)
+                    logging.getLogger(__name__).warning(
+                        "search witness exhausted: adjudicating slot %d result=%s child_checks=%d",
+                        slot, result, exc.child_checks.get(local_j, 0),
+                    )
         else:
-            # PUCT needs python-chess boards.  When the C fast path is
-            # active, boards[idx] stays at the starting position — rebuild
-            # current state from move_idx_history (handled inside replay_board).
-            sub_boards = [state.replay_board(net_idxs[j]) for j in group]
-            if not _HAS_C_TREE:
+            if not _HAS_GUMBEL_C:
+                # Volatility selects the Python search by config; a missing
+                # compiled Gumbel runner must not select it silently.
                 refuse_fallback(
                     "selfplay network turn",
-                    f"mcts.puct_c ({_C_TREE_IMPORT_ERROR or 'not imported'})",
-                    "the pure-Python PUCT search",
+                    f"mcts.gumbel_c ({_GUMBEL_C_IMPORT_ERROR or 'not imported'})",
+                    "the pure-Python Gumbel search",
                 )
-            _puct_fn = _run_mcts_many_c if _HAS_C_TREE else run_mcts_many
-            p_sub, a_sub, v_sub, m_sub = _puct_fn(
+            if game_rngs is not None:
+                raise ValueError("per-game RNG streams need the compiled Gumbel search; the Python "
+                                 "search draws every game from one shared generator")
+            sub_boards = [state.replay_board(net_idxs[j]) for j in group]
+            _gumbel_result = run_gumbel_root_many(
                 state.model,
                 sub_boards,
                 device=state.device,
                 rng=rng,
-                cfg=MCTSConfig(
-                    simulations=int(sim_count),
-                    temperature=1.0,
-                    fpu_reduction=float(search.fpu_reduction),
-                    fpu_at_root=float(search.fpu_at_root),
-                    input_history_encoding=state.game.input_history_encoding,
-                    input_extra_features=state.game.input_extra_features,
-                    policy_encoding=state.game.policy_encoding,
-                    compute_relations=bool(state.game.record_relations),
-                ),
+                cfg=gumbel_cfg,
                 evaluator=eval_impl,
                 pre_pol_logits=sub_pol,
                 pre_wdl_logits=sub_wdl,
-                cboards=sub_cboards,
+                per_game_simulations=sub_sims,
+                per_game_add_noise=sub_noise,
+                per_game_gumbel_scale=sub_scale,
+                return_diagnostics=True,
             )
+        # C diagnostics return tree/root ids before diagnostics; Python diagnostics do not.
+        p_sub, a_sub, v_sub, m_sub = _gumbel_result[:4]
+        if used_gumbel_c and len(_gumbel_result) >= 7:
+            diag_sub = cast(list[dict[str, float] | None], _gumbel_result[6])
+        elif (not used_gumbel_c) and len(_gumbel_result) >= 5:
+            diag_sub = cast(list[dict[str, float] | None], _gumbel_result[4])
+        else:
             diag_sub = [None] * len(group)
-
+        # Store returned root IDs for tree reuse
+        if state.mcts_tree is not None and len(_gumbel_result) >= 6:
+            _ret_root_ids = _gumbel_result[5]
+            for gi, jj in enumerate(group):
+                state.root_ids[net_idxs[jj]] = _ret_root_ids[gi]
         # Re-select actions with per-game temperature from the returned policy.
         # For Gumbel, temperature <= 0 must preserve the sequential-halving
         # survivor returned by the search instead of taking policy argmax.
@@ -1345,13 +1342,21 @@ def run_network_turn(state: SelfplayState, net_idxs: list[int], *,
             active_actions,
             [sub_temps[j] for j in active],
             rng,
-            c_temp_resample=state.c_temp_resample,
-            use_c_resample=bool(state.has_classify_c),
-            preserve_zero_temperature_actions=bool(use_gumbel),
+            per_game_rng=None if game_rngs is None else [game_rngs[group[j]] for j in active],
         )
 
         for j, action in zip(active, active_actions, strict=True):
             a_sub[j] = action
+        if forced is not None:
+            for j in active:
+                entry = forced[group[j]]
+                if entry is not None:
+                    move = int(entry["m"])
+                    slot = net_idxs[group[j]]
+                    if move not in {int(x) for x in state.cboards[slot].legal_move_indices()}:
+                        raise ValueError(f"journaled move {move} at ply {entry['p']} is not legal in slot {slot}'s "
+                                         "position: the journal does not belong to this game")
+                    a_sub[j] = move
         for local_j, (jj, p, a, v, m) in enumerate(zip(group, p_sub, a_sub, v_sub, m_sub, strict=True)):
             if jj in adjudicated_rows:
                 continue
@@ -1359,10 +1364,9 @@ def run_network_turn(state: SelfplayState, net_idxs: list[int], *,
             actions[jj] = a
             values_list[jj] = float(v)
             masks_list[jj] = m
-            gumbel_diags[jj] = (
-                _refresh_gumbel_action_diag(diag_sub[local_j], p, int(a))
-                if use_gumbel else diag_sub[local_j]
-            )
+            gumbel_diags[jj] = _refresh_gumbel_action_diag(diag_sub[local_j], p, int(a))
+            if root_stats_sub is not None:
+                root_stats_list[jj] = root_stats_sub[local_j]
             # Advance tree root to chosen move's child for next-ply reuse
             if state.mcts_tree is not None:
                 game_idx = net_idxs[jj]
@@ -1382,26 +1386,14 @@ def run_network_turn(state: SelfplayState, net_idxs: list[int], *,
         for j in all_idxs
     ]
     noise_py = [scale > 0.0 for scale in scale_py]
-    groups = [all_idxs]
-    if (
-        str(search.mcts_type) != "gumbel"
-        and max(combined_sims) > max(64, int(search.fast_simulations))
-        and len(set(combined_sims)) > 1
-    ):
-        # PUCT has a scalar budget. Keep each budget in its own call so a
-        # fast row does not inherit the full-search maximum. Low-budget
-        # groups retain the existing standalone Gumbel routing.
-        groups = [
-            [j for j in all_idxs if combined_sims[j] == simulations]
-            for simulations in dict.fromkeys(combined_sims)
-        ]
-    for group in groups:
-        _run_mcts_group(
-            group,
-            combined_sims,
-            per_game_noise=noise_py,
-            per_game_gumbel_scale=scale_py,
-        )
+    # One call: the Gumbel runner takes per-game budgets.
+    _run_mcts_group(
+        all_idxs,
+        combined_sims,
+        per_game_noise=noise_py,
+        per_game_gumbel_scale=scale_py,
+        per_game_full=[bool(f) for f in is_full_py],
+    )
 
     if adjudicated_rows:
         keep = [j for j in range(len(net_idxs)) if j not in adjudicated_rows]
@@ -1416,9 +1408,34 @@ def run_network_turn(state: SelfplayState, net_idxs: list[int], *,
         probs_list = [probs_list[j] for j in keep]
         masks_list = [masks_list[j] for j in keep]
         gumbel_diags = [gumbel_diags[j] for j in keep]
+        root_stats_list = [root_stats_list[j] for j in keep]
         is_full_py, is_full = [is_full_py[j] for j in keep], is_full[keep]
         sample_weights = [sample_weights[j] for j in keep]
 
+    if forced is not None:
+        # The last journaled ply: the stream continues from the state the
+        # original game had after it, exactly.
+        for i, entry in zip(net_idxs, [state.forced_entry(i) for i in net_idxs], strict=True):
+            if entry is not None and entry.get("last"):
+                state.rng_for(i).bit_generator.state = entry["s1"]
+    if stream_before is not None:
+        assert state.game_journal is not None
+        # Journaled BEFORE the moves are applied: a kill loses no applied move.
+        state.game_journal([
+            {"i": state.slot_dole_index[i], "p": int(state.cboards[i].ply), "m": int(a),
+             "f": bool(f), "s0": stream_before[i], "s1": state.rng_for(i).bit_generator.state}
+            for i, a, f in zip(net_idxs, actions, is_full_py, strict=True) if a is not None
+        ])
+        for i in net_idxs:
+            state.consume_forced_entry(i)
+    elif forced is not None:
+        for i in net_idxs:
+            state.consume_forced_entry(i)
+
+    records_before = (
+        [len(state.samples_per_game[idx]) for idx in net_idxs]
+        if record_root_stats else None
+    )
     if state.has_c_ply and len(net_idxs) > 0:
         _append_records_via_c(
             state, net_idxs,
@@ -1440,6 +1457,32 @@ def run_network_turn(state: SelfplayState, net_idxs: list[int], *,
             is_full=is_full, sample_weights=sample_weights,
             diff_focus=diff_focus,
         )
+    if records_before is not None:
+        budgets = [full_sims if bool(f) else fast_sims for f in is_full_py]
+        _attach_root_stats(state, net_idxs, records_before, root_stats_list, actions, budgets)
+
+
+def _attach_root_stats(
+    state: SelfplayState, net_idxs: list[int], records_before: list[int],
+    root_stats_list: list[RootSearchStats | None], actions: list[int | None],
+    budgets: list[int],
+) -> None:
+    """Pin each new record to the root statistics its target came from.
+
+    Exactly one record per searched slot is appended per turn; anything else
+    means the pairing below would attach one ply's search to another's row,
+    so it is refused rather than guessed.
+    """
+    for j, idx in enumerate(net_idxs):
+        records = state.samples_per_game[idx]
+        if len(records) != records_before[j] + 1:
+            raise ValueError("record_root_stats: expected exactly one new record per searched slot")
+        rec = records[-1]
+        rec.root_stats = root_stats_list[j]
+        rec.played_action = None if actions[j] is None else int(cast(int, actions[j]))
+      # The budget the ply was GIVEN (full vs fast). `root_full_width`'s round-0
+      # simulations are stored apart, as root_prelude_visits (from root_stats).
+        rec.search_budget = int(budgets[j])
 
 
 __all__ = [

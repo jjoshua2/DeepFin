@@ -6,15 +6,17 @@ from dataclasses import asdict
 import hashlib
 import importlib
 import json
+import math
 import os
 from pathlib import Path
+import re
 import signal
 import stat
 import subprocess
 import sys
 import threading
 import time
-from typing import TYPE_CHECKING, Any, TypedDict
+from typing import TYPE_CHECKING, Any, TypedDict, cast
 import uuid
 from unittest.mock import patch
 
@@ -30,6 +32,10 @@ class CollectionConfigs(TypedDict):
     opening: OpeningConfig
     opponent: OpponentConfig
     diff_focus: DiffFocusConfig
+
+
+HOLDOUT_PROTOCOL = 'CORE_FINITE_HOLDOUT_GENERATION_V1'
+HOLDOUT_ADMISSION = 'ROOT_ADMITS_CORE_HOLDOUT_GENERATION_V1'
 
 
 INITIAL_DONOR_SHA256 = 'a39f900c944477c4ecf7f56cf0e1a6dd9486b67e5c2abb00973254e4bb6749b0'
@@ -105,6 +111,21 @@ def sync_dir(path: Path) -> None:
         os.close(fd)
 
 
+def bank_graph_serving(serving: dict[str, Any], evaluator: Any) -> None:
+    """Bank the evaluator's REALISED CUDA-graph flag and counters in ``serving``.
+
+    With protocol serving ``cuda_graphs`` on, a graph REPLAY runs no Python
+    forward: ``serving['forwards']`` then counts captures and eager forwards
+    only (each replayed shape passed observed_encode once, at capture), and the
+    replays are in ``cuda_graph_stats``. Read off the evaluator, so it records
+    what was realised, not what the protocol asked for.
+    """
+    serving['cuda_graphs'] = bool(getattr(evaluator, 'cuda_graphs', False))
+    serving['cuda_graph_stats'] = getattr(evaluator, 'cuda_graph_stats', None)
+    if serving['cuda_graphs']:
+        serving['forwards']['scope'] += '; graph replays excluded (see cuda_graph_stats)'
+
+
 def inventory(path: Path, *, seal: bool = False) -> list[dict[str, Any]]:
     require(not path.is_symlink(), 'inventory root is symlink')
     entries = [path] if path.is_file() else sorted(path.rglob('*'))
@@ -150,7 +171,7 @@ def seal_readout(out: Path, readout: dict[str, Any]) -> None:
         write_json(out / 'readout.json', readout)
         inventory(out, seal=True)
     except BaseException as error:
-        mark_failure(out, {'status': 'FAILED_CORE_GENERATION_V1', 'phase': 'final_output_seal',
+        mark_failure(out, {'status': 'FAILED_CORE_HOLDOUT_GENERATION_V1' if readout['status'] == 'COLLECTED_CORE_HOLDOUT_GENERATION_V1' else 'FAILED_CORE_GENERATION_V1', 'phase': 'final_output_seal',
                           'error': repr(error), 'run_uuid': readout['run_uuid'],
                           'generation': readout['generation'], 'learning_admitted': False,
                           'root_acceptance_issued': False, 'replacement_permitted': False})
@@ -193,19 +214,217 @@ def closed_predecessor(binding: dict[str, Any]) -> dict[str, Any]:
     return boundary
 
 
-def validate_protocol(protocol: dict[str, Any], roster: list[dict[str, Any]]) -> None:
-    require(protocol['schema'] == 'CORE_FINITE_GENERATION_V1', 'wrong generation protocol schema')
+
+BANK_LINEAGE_SCHEMA = 'core_generation_bank_actor_lineage_v1'
+BANK_CHECKPOINT_KEY = 'core_generation_bank_learner_v1'
+ANCHOR_BANK_CHECKPOINT_KEY = 'core_generation_bank_policy_anchor_v1'
+ANCHOR_BANK_KIND = 'bank_policy_anchor'
+ANCHOR_BANK_LINEAGE_SCHEMA = 'core_generation_bank_policy_anchor_actor_lineage_v1'
+BANK_PARENT_SOURCE_FILES = {
+    'scripts/core_finite_learner.py', 'scripts/bootstrap_checkpoint_resume.py', 'scripts/offline_epoch_resume.py',
+    'chess_anti_engine/train/trainer.py', 'chess_anti_engine/train/losses.py', 'chess_anti_engine/config_keys.py',
+    'chess_anti_engine/tune/fresh_rl_donor.py', 'chess_anti_engine/replay/generation.py', 'chess_anti_engine/replay/shard.py',
+    'scripts/core_generation_bank_learner.py', 'scripts/core_generation_bank_acceptance.py',
+}
+
+BANK_CONTRACT_FIELDS = {'schema', 'run_uuid', 'source_revision', 'source_files', 'architecture', 'initial_model',
+    'initial_actor_step', 'first_generation', 'batch_size', 'games_per_generation', 'max_games_per_generation',
+    'updates_per_segment', 'replay_generations', 'seed', 'runtime', 'lr', 'mirror_prob', 'limits', 'bank_limits'}
+
+
+def _bank_external(value: Any) -> Path:
+    require(type(value) is str, 'invalid bank artifact path')
+    path = Path(cast(str, value))
+    require(path.is_absolute() and path.resolve() == path
+            and not any((parent / '.git').exists() for parent in (path, *path.parents)), 'bank artifact must be canonical and external')
+    return path
+
+
+def _bank_ref(ref: Any) -> Path:
+    require(isinstance(ref, dict) and set(ref) == {'path', 'sha256'} and type(ref['sha256']) is str
+            and re.fullmatch('[0-9a-f]{64}', ref['sha256']) is not None, 'invalid bank metadata reference')
+    path = _bank_external(ref['path'])
+    require(path.suffix == '.json', 'bank identity must be JSON metadata')
+    return path
+
+
+def _bank_checked(ref: dict[str, Any], *, readonly: bool = True) -> dict[str, Any]:
+    """Bounded stable metadata only; no historical source or checkpoint decode."""
+    path = _bank_ref(ref)
+    def stamp(value: os.stat_result) -> tuple[int, ...]:
+        return tuple(getattr(value, key) for key in ('st_dev', 'st_ino', 'st_size', 'st_mtime_ns', 'st_ctime_ns', 'st_mode'))
+    before = path.lstat()
+    require(stat.S_ISREG(before.st_mode) and before.st_size <= (32 << 20)
+            and (not readonly or (before.st_mode & 0o222) == 0), 'bank metadata must be bounded regular readonly JSON')
+    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+    with os.fdopen(os.open(path, flags), 'rb') as stream:
+        require(stamp(os.fstat(stream.fileno())) == stamp(before), 'bank metadata changed before open')
+        raw = stream.read(before.st_size + 1)
+        require(stamp(os.fstat(stream.fileno())) == stamp(before), 'bank metadata changed while reading')
+    require(len(raw) == before.st_size and stamp(path.lstat()) == stamp(before) and path.resolve() == path
+            and hashlib.sha256(raw).hexdigest() == ref['sha256'], 'bank metadata changed or hash differs')
+    def pairs(items: list[tuple[str, Any]]) -> dict[str, Any]:
+        value: dict[str, Any] = {}
+        for key, item in items:
+            require(key not in value, 'duplicate bank metadata key')
+            value[key] = item
+        return value
+    def number(value: str) -> float:
+        parsed = float(value)
+        require(math.isfinite(parsed), 'nonfinite bank metadata number')
+        return parsed
+    def constant(_value: str) -> Any:
+        raise ValueError('nonfinite bank metadata constant')
+    value = json.loads(raw, object_pairs_hook=pairs, parse_float=number, parse_constant=constant)
+    require(isinstance(value, dict), 'bank identity metadata must be an object')
+    return value
+
+
+def bank_lineage_identity(actor: dict[str, Any]) -> dict[str, Any]:
+    """Explicit adjacent bank families; never an arbitrary compatibility flag."""
+    anchored = actor.get('kind') == ANCHOR_BANK_KIND
+    require(set(actor) == {'kind', 'path', 'sha256', 'expected_checkpoint_step', 'architecture', 'predecessor', 'lineage'}
+            and actor['kind'] in ('bank_learner', ANCHOR_BANK_KIND), 'invalid bank actor fields')
+    lineage = actor['lineage']
+    require(isinstance(lineage, dict) and set(lineage) == ({'schema', 'run_uuid', 'source_revision', 'contract_sha256', 'segment', 'logical_generation'} | ({'policy_anchor'} if anchored else set()))
+            and lineage['schema'] == (ANCHOR_BANK_LINEAGE_SCHEMA if anchored else BANK_LINEAGE_SCHEMA), 'invalid bank actor lineage schema/fields')
+    if anchored:
+        from chess_anti_engine.policy_anchor_spec import validate_spec
+
+        require(validate_spec(lineage['policy_anchor'], actor['architecture']) == lineage['policy_anchor'], 'invalid historical frozen policy identity')
+    require(type(lineage['run_uuid']) is str and str(uuid.UUID(lineage['run_uuid'])) == lineage['run_uuid'], 'invalid bank learner UUID')
+    for key, size in (('source_revision', 40), ('contract_sha256', 64)):
+        require(type(lineage[key]) is str and re.fullmatch('[0-9a-f]{' + str(size) + '}', lineage[key]) is not None,
+                'invalid bank learner digest: ' + key)
+    for key in ('segment', 'logical_generation'):
+        require(type(lineage[key]) is int and lineage[key] > 0, 'invalid bank learner integer: ' + key)
+    require(type(actor['expected_checkpoint_step']) is int and actor['expected_checkpoint_step'] > 0,
+            'bank actor requires a positive completed optimizer step')
+    require(type(actor['sha256']) is str and re.fullmatch('[0-9a-f]{64}', actor['sha256']) is not None,
+            'invalid bank actor checkpoint SHA')
+    require(type(actor['path']) is str and _bank_external(actor['path']).name == 'learner.pt',
+            'invalid bank actor path')
+    return {key: lineage[key] for key in ('run_uuid', 'source_revision', 'contract_sha256', 'segment', 'logical_generation')} | ({'policy_anchor': lineage['policy_anchor']} if anchored else {})
+
+
+def closed_bank_predecessor(protocol: dict[str, Any]) -> dict[str, Any]:
+    """Authenticate a real bank-learner boundary without executing its old source."""
+    actor = protocol['actor']
+    identity = bank_lineage_identity(actor)
+    anchored = actor['kind'] == ANCHOR_BANK_KIND
+    require(type(protocol['generation']) is int and protocol['generation'] > 1
+            and identity['logical_generation'] == protocol['generation'] - 1, 'bank actor is not logically adjacent')
+    binding = actor['predecessor']
+    require(isinstance(binding, dict) and set(binding) == {'boundary', 'owner_terminal', 'owner_sha256', 'command'},
+            'bank predecessor requires closed owner envelope')
+    boundary = _bank_checked(binding['boundary'])
+    terminal = _bank_checked(binding['owner_terminal'], readonly=False)
+    command = binding['command']
+    require(isinstance(command, list) and len(command) > 10 and all(type(arg) is str and arg for arg in command)
+            and command[-10:-7] == ['-m', 'scripts.core_generation_bank_policy_anchor' if anchored else 'scripts.core_generation_bank_learner', '--contract']
+            and command[-6:] == ['--contract-sha256', identity['contract_sha256'], '--stage', boundary['stage']['path'],
+                                  '--stage-sha256', boundary['stage']['sha256']], 'bank predecessor command differs')
+    require(type(binding['owner_sha256']) is str and re.fullmatch('[0-9a-f]{64}', binding['owner_sha256']) is not None
+            and terminal['status'] == 'PASS' and type(terminal['returncode']) is int and terminal['returncode'] == 0
+            and terminal['owned_processes_closed'] is True and terminal['custody'] == 'OWNED_PROCESSES_CLOSED'
+            and terminal['supervisor_sha256'] == binding['owner_sha256'] and terminal['command'] == command,
+            'bank predecessor owner not closed PASS')
+    contract = _bank_checked({'path': command[-7], 'sha256': identity['contract_sha256']})
+    stage = _bank_checked(boundary['stage'])
+    require(set(contract) == (BANK_CONTRACT_FIELDS | ({'policy_anchor'} if anchored else set())) and contract['schema'] == ('core_generation_bank_policy_anchor_v1' if anchored else 'core_generation_bank_learning_v1')
+            and stage['schema'] == ('core_generation_bank_policy_anchor_stage_v1' if anchored else 'core_generation_bank_stage_v1')
+            and set(stage) == {'schema', 'contract_sha256', 'segment', 'banks', 'parent', 'output'}, 'bank predecessor contract/stage schema differs')
+    require(contract['run_uuid'] == boundary['run_uuid'] == identity['run_uuid']
+            and contract['source_revision'] == boundary['source_revision'] == identity['source_revision']
+            and boundary['contract_sha256'] == stage['contract_sha256'] == identity['contract_sha256']
+            and type(stage['segment']) is int and stage['segment'] == boundary['segment'] == identity['segment']
+            and type(boundary['segment']) is int and boundary['status'] == ('COMPLETED_CORE_GENERATION_BANK_POLICY_ANCHOR_SEGMENT_V1' if anchored else 'COMPLETED_CORE_GENERATION_BANK_SEGMENT_V1'),
+            'bank predecessor family/run/source/segment differs')
+    pins = contract['source_files']
+    required_pins = BANK_PARENT_SOURCE_FILES | ({'scripts/core_generation_bank_policy_anchor.py', 'chess_anti_engine/train/frozen_policy_anchor.py', 'chess_anti_engine/policy_anchor_spec.py'} if anchored else set())
+    require(isinstance(pins, dict) and pins.keys() >= required_pins,
+            'bank predecessor source pins missing')
+    for name, expected in pins.items():
+        require(type(name) is str and name != '' and not Path(name).is_absolute() and '..' not in Path(name).parts
+                and str(Path(name)) == name and type(expected) is str and re.fullmatch('[0-9a-f]{64}', expected) is not None,
+                'invalid historical bank learner source pin')
+    if anchored:
+        require(canonical(contract['policy_anchor']) == canonical(boundary.get('policy_anchor')) == canonical(identity['policy_anchor']), 'frozen policy parent identity differs')
+    first, segment = contract['first_generation'], identity['segment']
+    updates = contract['updates_per_segment']
+    require(type(first) is int and first > 0 and isinstance(updates, list) and len(updates) >= segment
+            and all(type(value) is int and value > 0 for value in updates), 'invalid bank predecessor generation/dose')
+    require(type(boundary['logical_generation']) is int and first + segment - 1 == boundary['logical_generation'] == identity['logical_generation']
+            and type(boundary['step']) is int and boundary['step'] == sum(updates[:segment]) == actor['expected_checkpoint_step']
+            and type(boundary['step_start']) is int and boundary['step_start'] == sum(updates[:segment - 1])
+            and type(boundary['applied_updates']) is int and boundary['applied_updates'] == updates[segment - 1],
+            'bank predecessor logical generation/optimizer step differs')
+    require(type(contract['batch_size']) is int and contract['batch_size'] > 0
+            and type(boundary['applied_views']) is int and boundary['applied_views'] == updates[segment - 1] * contract['batch_size']
+            and type(boundary['drawn_rows']) is int and boundary['drawn_rows'] == boundary['applied_views'], 'bank predecessor applied view count differs')
+    require(isinstance(stage['banks'], list) and len(stage['banks']) == segment
+            and stage['banks'] == boundary['accepted_banks'] and stage['parent'] == boundary['parent']
+            and (stage['parent'] is None if segment == 1 else isinstance(stage['parent'], dict)), 'bank predecessor stage/history differs')
+    identities = boundary['bank_identities']
+    require(isinstance(identities, list) and len(identities) == segment, 'bank predecessor logical bank history differs')
+    for index, row in enumerate(identities):
+        require(isinstance(row, dict) and set(row) == {'run_uuid', 'collection_uuid', 'generation', 'source_revision',
+                'architecture', 'actor_sha256', 'actor_checkpoint_step'} and type(row['generation']) is int
+                and row['generation'] == first + index and canonical(row['architecture']) == canonical(contract['architecture']),
+                'bank predecessor logical bank history differs')
+        for key in ('run_uuid', 'collection_uuid'):
+            require(type(row[key]) is str and str(uuid.UUID(row[key])) == row[key], 'invalid bank history UUID')
+        for key, length in (('source_revision', 40), ('actor_sha256', 64)):
+            require(type(row[key]) is str and re.fullmatch('[0-9a-f]{' + str(length) + '}', row[key]) is not None,
+                    'invalid bank history digest')
+        require(type(row['actor_checkpoint_step']) is int and row['actor_checkpoint_step'] ==
+                (contract['initial_actor_step'] if index == 0 else sum(updates[:index])), 'bank history actor step differs')
+    for bank in stage['banks']:
+        require(isinstance(bank, dict) and set(bank) == {'root_acceptance', 'independent_review'}, 'invalid bank predecessor acceptance history')
+        for ref in bank.values():
+            _bank_ref(ref)  # Preserve exact history pins; no bank payload is reopened.
+    initial = contract['initial_model']
+    require(isinstance(initial, dict) and set(initial) == {'path', 'sha256'} and type(initial['sha256']) is str
+            and re.fullmatch('[0-9a-f]{64}', initial['sha256']) is not None, 'invalid historical initial model reference')
+    _bank_external(initial['path'])  # A metadata identity, never reopen the historical weights.
+    require(boundary['initial_model'] == contract['initial_model'] and type(contract['initial_actor_step']) is int
+            and contract['initial_actor_step'] >= 0 and type(boundary['initial_actor_step']) is int
+            and boundary['initial_actor_step'] == contract['initial_actor_step']
+            and identities[0]['actor_sha256'] == contract['initial_model']['sha256']
+            and identities[0]['actor_checkpoint_step'] == contract['initial_actor_step']
+            and canonical(contract['architecture']) == canonical(actor['architecture']), 'bank predecessor bootstrap/architecture differs')
+    output = _bank_external(stage['output'])
+    require(output.is_absolute() and Path(binding['boundary']['path']) == output / 'boundary.json'
+            and not failure_marker(output).exists() and not (output / 'boundary.pending.json').exists()
+            and boundary['checkpoint'] == {'path': actor['path'], 'sha256': actor['sha256']}
+            and Path(actor['path']) == output / 'learner.pt', 'bank predecessor output/checkpoint differs')
+    for ref, value, readonly in ((binding['boundary'], boundary, True), (binding['owner_terminal'], terminal, False),
+                                 ({'path': command[-7], 'sha256': identity['contract_sha256']}, contract, True), (boundary['stage'], stage, True)):
+        require(_bank_checked(ref, readonly=readonly) == value, 'bank predecessor metadata changed during join')
+    # Owner wrapper and present producer revisions are deliberately NOT compared
+    # with the historical learner revision. Its contract pin authenticates it.
+    return boundary
+
+
+def _validate_protocol(protocol: dict[str, Any], roster: list[dict[str, Any]], *, holdout: bool) -> None:
+    require(protocol['schema'] == (HOLDOUT_PROTOCOL if holdout else 'CORE_FINITE_GENERATION_V1'), 'wrong generation protocol schema')
     require(str(uuid.UUID(protocol['run_uuid'])) == protocol['run_uuid'] and
             str(uuid.UUID(protocol['collection_uuid'])) == protocol['collection_uuid'], 'noncanonical run/collection UUID')
     for key in ('generation', 'attempts', 'concurrent_slots', 'seed'):
         require(type(protocol[key]) is int and protocol[key] >= (0 if key == 'seed' else 1), 'invalid integer: ' + key)
     require(protocol['concurrent_slots'] <= protocol['attempts'] == len(roster), 'roster/attempt/slot count differs')
     actor = protocol['actor']
-    require(actor['kind'] in ('donor', 'learner') and type(actor['expected_checkpoint_step']) is int and
+    require(actor['kind'] in ('donor', 'learner', 'bank_learner', ANCHOR_BANK_KIND, 'closed_once_learner') and type(actor['expected_checkpoint_step']) is int and
             actor['expected_checkpoint_step'] >= 0 and len(actor['sha256']) == 64, 'actor identity contract')
     require(actor['architecture']['_schema_version'] == 20 and
             actor['architecture']['input_extra_features'] == 'v2_threats', 'full A39 architecture contract required')
-    if protocol['generation'] == 1:
+    if actor['kind'] == 'closed_once_learner':
+        from scripts.core_closed_once_actor import validate_actor
+
+        validate_actor(actor)
+    elif actor['kind'] in ('bank_learner', ANCHOR_BANK_KIND):
+        closed_bank_predecessor(protocol)
+    elif protocol['generation'] == 1:
         require(actor['kind'] == 'donor' and actor['sha256'] == INITIAL_DONOR_SHA256 and
                 actor['predecessor'] is None, 'initial actor must be immutable A39, not a selected candidate')
     else:
@@ -217,8 +436,8 @@ def validate_protocol(protocol: dict[str, Any], roster: list[dict[str, Any]]) ->
                 parent['checkpoint'] == {'path': actor['path'], 'sha256': actor['sha256']},
                 'actor is not the preplanned previous-generation final checkpoint')
     require([g['start_ordinal'] for g in roster] == list(range(len(roster))) and
-            all(g['bank'] == 'train' and g['physical_game_id'] == protocol['collection_uuid'] + ':' + str(i)
-                for i, g in enumerate(roster)), 'fixed TRAIN attempt identities/order differ')
+            all(g['bank'] == ('holdout' if holdout else 'train') and g['physical_game_id'] == protocol['collection_uuid'] + ':' + str(i)
+                for i, g in enumerate(roster)), 'fixed HOLDOUT attempt identities/order differ' if holdout else 'fixed TRAIN attempt identities/order differ')
     require(len({g['physical_game_id'] for g in roster}) == len(roster), 'duplicate physical attempt identity')
     require(len({canonical([g['root_fen'], g['opening_moves']]) for g in roster}) == len(roster), 'duplicate planned opening history')
     output = Path(protocol['output_root'])
@@ -235,7 +454,17 @@ def validate_protocol(protocol: dict[str, Any], roster: list[dict[str, Any]]) ->
             protocol['serving']['amp_dtype'] == 'bfloat16', 'qualified eager BF16 serving contract required')
 
 
-def source_guard(protocol: dict[str, Any]) -> dict[str, Any]:
+def validate_protocol(protocol: dict[str, Any], roster: list[dict[str, Any]]) -> None:
+    """Legacy TRAIN descriptor; HOLD schemas/rosters remain refused."""
+    _validate_protocol(protocol, roster, holdout=False)
+
+
+def validate_holdout_protocol(protocol: dict[str, Any], roster: list[dict[str, Any]]) -> None:
+    """Explicit HOLD descriptor with the same actor/lineage/resource predicates."""
+    _validate_protocol(protocol, roster, holdout=True)
+
+
+def _source_guard(protocol: dict[str, Any], *, holdout: bool) -> dict[str, Any]:
     source = protocol['source']
     repo = Path(source['checkout']).resolve()
     require(Path(__file__).resolve() == repo / 'scripts/core_finite_collect.py', 'foreign collector entrypoint')
@@ -243,6 +472,28 @@ def source_guard(protocol: dict[str, Any]) -> dict[str, Any]:
     require(subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo, env=git_env).decode().strip() == source['revision'], 'source revision changed')
     require(not subprocess.check_output(['git', 'status', '--porcelain'], cwd=repo, env=git_env).strip(), 'source checkout dirty')
     require(set(REQUIRED_SOURCE_FILES) <= set(source['sha256']), 'incomplete source fingerprint')
+    if holdout:
+        require(protocol['schema'] == HOLDOUT_PROTOCOL and 'scripts/core_finite_holdout_collect.py' in source['sha256'],
+                'incomplete HOLDOUT source fingerprint')
+    if protocol['actor']['kind'] == ANCHOR_BANK_KIND:
+        require('chess_anti_engine/policy_anchor_spec.py' in source['sha256'], 'incomplete source fingerprint')
+    if protocol['actor']['kind'] == 'closed_once_learner':
+        from scripts import core_closed_once_actor as closed_actor
+
+        require({'scripts/core_closed_once_actor.py', 'scripts/core_finite_learner.py',
+                 'scripts/core_selfplay_union_stored_row_once_proof.py'} <= set(source['sha256']),
+                'incomplete closed once actor source fingerprint')
+        require(Path(closed_actor.__file__).resolve() == repo / 'scripts/core_closed_once_actor.py',
+                'foreign closed once actor bridge')
+        if protocol['actor']['lineage']['family'] == 'capped_cycle':
+            from scripts import core_capped_on_policy_cycle as cycle
+
+            require(set(cycle.SOURCE_FILES) <= set(source['sha256'])
+                    and Path(cycle.__file__).resolve() == repo / 'scripts/core_capped_on_policy_cycle.py',
+                    'incomplete or foreign capped cycle actor source closure')
+        closed_actor.validate_actor(protocol['actor'])  # Recheck before/after collection; no extra model load.
+    if isinstance(protocol.get('exclusions', {}).get('prior'), dict) and 'schema' in protocol['exclusions']['prior']:
+        require('scripts/core_exclusion_index.py' in source['sha256'], 'incomplete chunked exclusion source fingerprint')
     for relative, expected in source['sha256'].items():
         path = (repo / relative).resolve()
         require(path.is_relative_to(repo) and digest(path) == expected, 'source bytes changed: ' + relative)
@@ -274,6 +525,14 @@ def source_guard(protocol: dict[str, Any]) -> dict[str, Any]:
             sf_qualification['syzygy_path'] == protocol['tablebase']['path'], 'qualified SF binary/TB path differs')
     sys.path.insert(0, str(repo))
     return native
+
+
+def source_guard(protocol: dict[str, Any]) -> dict[str, Any]:
+    return _source_guard(protocol, holdout=False)
+
+
+def holdout_source_guard(protocol: dict[str, Any]) -> dict[str, Any]:
+    return _source_guard(protocol, holdout=True)
 
 
 def project_import_origins(protocol: dict[str, Any]) -> dict[str, Any]:
@@ -333,8 +592,8 @@ def build_configs(protocol: dict[str, Any], roster: list[dict[str, Any]]) -> tup
                  'diff_focus': asdict(cfg['diff_focus'])}
 
 
-def verify_execution(protocol: dict[str, Any], protocol_sha256: str, admission: dict[str, Any]) -> None:
-    require(admission['status'] == 'ROOT_ADMITS_CORE_GENERATION_V1' and
+def _verify_execution(protocol: dict[str, Any], protocol_sha256: str, admission: dict[str, Any], *, holdout: bool) -> None:
+    require(admission['status'] == (HOLDOUT_ADMISSION if holdout else 'ROOT_ADMITS_CORE_GENERATION_V1') and
             admission['protocol_sha256'] == protocol_sha256 and admission['run_uuid'] == protocol['run_uuid'] and
             admission['generation'] == protocol['generation'] and admission['actor_sha256'] == protocol['actor']['sha256'] and
             admission['source_revision'] == protocol['source']['revision'], 'separate root stage admission absent or changed')
@@ -346,6 +605,14 @@ def verify_execution(protocol: dict[str, Any], protocol_sha256: str, admission: 
             os.environ.get('CUDA_VISIBLE_DEVICES') == '0' and
             os.environ.get('OMP_NUM_THREADS') == os.environ.get('MKL_NUM_THREADS') == '2' and
             __debug__ and os.environ.get('PYTHONOPTIMIZE', '0') == '0', 'resource/guard context differs')
+
+
+def verify_execution(protocol: dict[str, Any], protocol_sha256: str, admission: dict[str, Any]) -> None:
+    _verify_execution(protocol, protocol_sha256, admission, holdout=False)
+
+
+def verify_holdout_execution(protocol: dict[str, Any], protocol_sha256: str, admission: dict[str, Any]) -> None:
+    _verify_execution(protocol, protocol_sha256, admission, holdout=True)
 
 
 def state_sha256(state: dict[str, Any]) -> str:
@@ -376,6 +643,12 @@ def load_actor(protocol: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
     from chess_anti_engine.uci import model_loader
 
     actor = protocol['actor']
+    if actor['kind'] in ('bank_learner', ANCHOR_BANK_KIND):
+        closed_bank_predecessor(protocol)
+    elif actor['kind'] == 'closed_once_learner':
+        from scripts.core_closed_once_actor import validate_actor
+
+        validate_actor(actor)
     path = Path(actor['path'])
     before = path.lstat()
     before_stamp = file_stamp(path)
@@ -393,6 +666,20 @@ def load_actor(protocol: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
                 type(payload.get('step')) is int and payload['step'] == actor['expected_checkpoint_step'],
                 'actor embedded architecture/historical checkpoint step differs')
         require(isinstance(payload.get('model'), dict) and len(payload['model']) == 494, 'incomplete494 actor checkpoint')
+        if actor['kind'] in ('bank_learner', ANCHOR_BANK_KIND):
+            anchored = actor['kind'] == ANCHOR_BANK_KIND
+            tag = payload.get(ANCHOR_BANK_CHECKPOINT_KEY if anchored else BANK_CHECKPOINT_KEY)
+            require((BANK_CHECKPOINT_KEY if anchored else ANCHOR_BANK_CHECKPOINT_KEY) not in payload, 'ambiguous loaded bank actor family')
+            require(isinstance(tag, dict) and canonical(tag) == canonical(bank_lineage_identity(actor)), 'loaded bank actor family tag differs')
+            if anchored:
+                require(canonical(payload.get('frozen_reference_policy_anchor_v1')) == canonical(actor['lineage']['policy_anchor']), 'loaded reference identity differs')
+            observed.update({('policy_anchor_bank_tag' if anchored else 'bank_learner_tag'): tag}, actor_lineage=actor['lineage'], predecessor_boundary=actor['predecessor']['boundary'])
+        elif actor['kind'] == 'closed_once_learner':
+            from scripts.core_closed_once_actor import validate_payload
+
+            actual_typed_hash = validate_payload(actor, payload, torch)
+            observed.update(closed_once_actor_lineage=actor['lineage'], closed_once_model_state_sha256=actual_typed_hash,
+                            predecessor_boundary=actor['predecessor']['boundary'])
         observed.update(checkpoint_step=payload['step'], checkpoint_model_state_sha256=state_sha256(payload['model']))
         return payload
 
@@ -490,7 +777,17 @@ def attach_mirror_ids(rows: list[dict[str, Any]], stored_x: Any, history_encodin
 def exclusion_inputs(protocol: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Authenticate the fixed exclusions before any actor or engine is created."""
     rules = protocol['exclusions']
-    prior = checked(rules['prior'])
+    if isinstance(rules['prior'], dict) and 'schema' in rules['prior']:
+        helper = Path(__file__).resolve().parent / 'core_exclusion_index.py'
+        require(protocol['source']['sha256'].get('scripts/core_exclusion_index.py') == digest(helper),
+                'chunked exclusion helper source mismatch')
+        from scripts import core_exclusion_index
+
+        require(Path(core_exclusion_index.__file__).resolve() == Path(__file__).resolve().parent / 'core_exclusion_index.py',
+                'foreign chunked exclusion helper')
+        prior = core_exclusion_index.load(rules['prior'])
+    else:
+        prior = checked(rules['prior'])
     playing = checked(rules['playing_starts'])
     require(set(prior) >= {'history_sha256', 'stored_input_float16_sha256', 'coverage_scope'} and
             prior.get('donor_pretraining_exposure') == 'UNKNOWN', 'exposure coverage must be explicit')
@@ -547,8 +844,10 @@ def failure_sample_evidence(samples: list[Any]) -> dict[str, Any]:
             'learning_eligible': False}
 
 
-def execute(protocol: dict[str, Any], protocol_sha256: str, roster: list[dict[str, Any]],
-            cfg: CollectionConfigs, profile: dict[str, Any], native: dict[str, Any]) -> int:
+def _execute(protocol: dict[str, Any], protocol_sha256: str, roster: list[dict[str, Any]],
+             cfg: CollectionConfigs, profile: dict[str, Any], native: dict[str, Any], *, holdout: bool) -> int:
+    if isinstance(protocol.get('exclusions', {}).get('prior'), dict) and 'schema' in protocol['exclusions']['prior']:
+        exclusion_inputs(protocol)  # Direct API also refuses invalid chunks before actor/engine work.
     import numpy as np
     import torch
     from chess_anti_engine.core_generation_data import capture_raw_targets, validate_stored_targets
@@ -675,7 +974,7 @@ def execute(protocol: dict[str, Any], protocol_sha256: str, roster: list[dict[st
                           'source_revision': protocol['source']['revision'], 'generation': protocol['generation'],
                           'actor_sha256': protocol['actor']['sha256'], 'served_state_sha256': serving['pre_state_sha256'],
                           'physical_game_id': planned['physical_game_id'], 'game_id': audit.game_id,
-                          'bank': 'train', 'rows': len(samples), 'scientific_class': verified['scientific_class']}
+                          'bank': 'holdout' if holdout else 'train', 'rows': len(samples), 'scientific_class': verified['scientific_class']}
                 write_json(stage / 'provenance.json', {'schema': 'CORE_GAME_PROVENANCE_V1', **common,
                            'planned': planned, 'actual': asdict(audit)})
                 write_json(stage / 'outcome-proof.json', {'schema': 'CORE_PRODUCING_OUTCOME_PROOF_V1', **common,
@@ -767,15 +1066,20 @@ def execute(protocol: dict[str, Any], protocol_sha256: str, roster: list[dict[st
                 digest(protocol['actor']['path']) == protocol['actor']['sha256'] and
                 file_stamp(Path(protocol['actor']['path'])) == serving['checkpoint_stat'], 'served actor mutated during generation')
         serving['forwards'] = {**forwards, 'scope': 'actual _encode_tokens calls, including compact legal-policy forwards'}
+        bank_graph_serving(serving, evaluator)
+
         write_json(out / 'actor-serving.json', serving)
         overlap = exclusions_gate(completed, protocol)
         write_json(out / 'input-exclusions.json', overlap)
         lifecycle = close_pool()
         write_json(out / 'stockfish-lifecycle.json', lifecycle)
         verifier.close()
-        source_guard(protocol)
+        if holdout:
+            holdout_source_guard(protocol)
+        else:
+            source_guard(protocol)
         write_json(out / 'project-imports.json', project_import_origins(protocol))
-        readout = {'status': 'COLLECTED_CORE_GENERATION_V1', 'run_uuid': protocol['run_uuid'],
+        readout = {'status': 'COLLECTED_CORE_HOLDOUT_GENERATION_V1' if holdout else 'COLLECTED_CORE_GENERATION_V1', 'run_uuid': protocol['run_uuid'],
             'collection_uuid': protocol['collection_uuid'], 'generation': protocol['generation'],
             'source_revision': protocol['source']['revision'], 'protocol_sha256': protocol_sha256,
             'actor_sha256': protocol['actor']['sha256'], 'actor_serving': {'path': str(out / 'actor-serving.json'),
@@ -792,7 +1096,7 @@ def execute(protocol: dict[str, Any], protocol_sha256: str, roster: list[dict[st
         return 0 if overlap['qualified'] else 2
     except BaseException as error:
         cleanup_errors: list[str] = []
-        failure = {'status': 'FAILED_CORE_GENERATION_V1', 'error': repr(error),
+        failure = {'status': 'FAILED_CORE_HOLDOUT_GENERATION_V1' if holdout else 'FAILED_CORE_GENERATION_V1', 'error': repr(error),
             'run_uuid': protocol['run_uuid'], 'collection_uuid': protocol['collection_uuid'],
             'generation': protocol['generation'], 'completed_ordinals': sorted(completed),
             'uncompleted_ordinals_unknown_start_state': sorted(set(range(protocol['attempts'])) - set(completed)),
@@ -831,7 +1135,7 @@ def execute(protocol: dict[str, Any], protocol_sha256: str, roster: list[dict[st
             torch.cuda.empty_cache()
 
 
-def main() -> int:
+def _main(*, holdout: bool) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--check', action='store_true')
@@ -843,14 +1147,23 @@ def main() -> int:
     parser.add_argument('--report', type=Path)
     args = parser.parse_args()
     protocol = checked({'path': str(args.protocol), 'sha256': args.protocol_sha256})
+    if protocol['actor']['kind'] in ('bank_learner', ANCHOR_BANK_KIND):
+        protocol = _bank_checked({'path': str(args.protocol), 'sha256': args.protocol_sha256})
     roster = checked(protocol['roster'])
     require(digest(protocol['starts']['path']) == protocol['starts']['sha256'], 'starts changed')
-    validate_protocol(protocol, roster)
+    if holdout:
+        validate_holdout_protocol(protocol, roster)
+    else:
+        validate_protocol(protocol, roster)
     exclusion_inputs(protocol)
     if args.execute:
         require(args.admission is not None and args.admission_sha256 is not None, 'separate finite root admission required')
-        verify_execution(protocol, args.protocol_sha256, checked({'path': str(args.admission), 'sha256': args.admission_sha256}))
-    native = source_guard(protocol)
+        admission = checked({'path': str(args.admission), 'sha256': args.admission_sha256})
+        if holdout:
+            verify_holdout_execution(protocol, args.protocol_sha256, admission)
+        else:
+            verify_execution(protocol, args.protocol_sha256, admission)
+    native = holdout_source_guard(protocol) if holdout else source_guard(protocol)
     cfg, profile = build_configs(protocol, roster)
     require(hashlib.sha256(canonical(profile)).hexdigest() == protocol['resolved_profile_sha256'], 'actual realized config profile changed')
     require(not Path(protocol['output_root']).exists() and
@@ -858,14 +1171,34 @@ def main() -> int:
     if args.check:
         import torch
         require(not torch.cuda.is_initialized(), 'descriptor check initialized CUDA')
-        report = {'status': 'CHECKED_CORE_GENERATION_DESCRIPTOR_V1', 'source_revision': protocol['source']['revision'],
+        report = {'status': 'CHECKED_CORE_HOLDOUT_GENERATION_DESCRIPTOR_V1' if holdout else 'CHECKED_CORE_GENERATION_DESCRIPTOR_V1', 'source_revision': protocol['source']['revision'],
                   'profile': profile, 'models_created': False, 'engines_created': False,
                   'tablebase_handles_opened': False, 'execution_admitted': False,
                   'project_imports': project_import_origins(protocol)}
         if args.report:
             write_json(args.report, report)
         return 0
-    return execute(protocol, args.protocol_sha256, roster, cfg, profile, native)
+    return execute_holdout(protocol, args.protocol_sha256, roster, cfg, profile, native) if holdout else execute(protocol, args.protocol_sha256, roster, cfg, profile, native)
+
+
+def execute(protocol: dict[str, Any], protocol_sha256: str, roster: list[dict[str, Any]],
+            cfg: CollectionConfigs, profile: dict[str, Any], native: dict[str, Any]) -> int:
+    require(protocol['schema'] == 'CORE_FINITE_GENERATION_V1', 'wrong generation protocol schema')
+    return _execute(protocol, protocol_sha256, roster, cfg, profile, native, holdout=False)
+
+
+def execute_holdout(protocol: dict[str, Any], protocol_sha256: str, roster: list[dict[str, Any]],
+                    cfg: CollectionConfigs, profile: dict[str, Any], native: dict[str, Any]) -> int:
+    validate_holdout_protocol(protocol, roster)
+    return _execute(protocol, protocol_sha256, roster, cfg, profile, native, holdout=True)
+
+
+def main() -> int:
+    return _main(holdout=False)
+
+
+def holdout_main() -> int:
+    return _main(holdout=True)
 
 
 if __name__ == '__main__':

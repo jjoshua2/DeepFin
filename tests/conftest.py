@@ -29,18 +29,23 @@ is the only site that does not depend on the next test author remembering.
 """
 from __future__ import annotations
 
+import atexit
 import contextlib
+import importlib.abc
+import importlib.machinery
 import os
-import re
 import sys
 import threading
 import time
+import types
 import weakref
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+
+from tests.serial_phase import runs_in_serial_phase
 
 if TYPE_CHECKING:
     # Type-only: the runtime lookup goes through `sys.modules` so that this
@@ -100,6 +105,38 @@ def resolve_thread_cap() -> int | None:
     return cap
 
 
+# ⚑⚑ `CUDA_VISIBLE_DEVICES=` (empty) does NOT keep a process off the GPU on
+# WSL2. `torch.cuda.is_available()` defaults to `cudaGetDeviceCount`, which runs
+# `cuInit`, and on WSL2 the driver opens the adapter (/dev/dxg) BEFORE it
+# applies the visibility mask -- and holds that fd for the life of the process.
+# Measured 2026-11-22 with torch 2.10.0+cu128 and 2.11.0+cu128: with the
+# variable empty, `is_available()` returns False and the process holds
+# /dev/dxg; `device_count()` (the NVML path, which returns 0 for an empty mask
+# before it even loads NVML) opens nothing. The suite reached the real device
+# eight times from `tests/test_uci_selfcheck.py` alone (a real `check_torch`,
+# and engine children started with `--device auto`). A test must never
+# initialise the real GPU: on this box that has crashed training before.
+#
+# `PYTORCH_NVML_BASED_CUDA_CHECK=1` routes `is_available()` through that NVML
+# path. torch reads it on EVERY `is_available()` call (`os.getenv` in
+# `torch.cuda._nvml_based_avail`), not at import, so a plugin that imported
+# torch before this line does not make it late. Children inherit it, like the
+# thread caps below; a child started with an `env` built from scratch does not.
+# Caveat: if NVML discovery/initialisation fails, torch falls back to
+# `cudaGetDeviceCount` (and so to `cuInit`). With a GPU visible (the variable
+# unset), NVML counts it and `is_available()` is still True. `setdefault`: an
+# explicitly exported value (e.g. `0`) still wins.
+os.environ.setdefault("PYTORCH_NVML_BASED_CUDA_CHECK", "1")
+# ⚑ What this does NOT cover (accepted, 2026-11-22): on WSL2 the first CPU
+# `backward()` makes the C++ autograd engine count CUDA devices
+# (`cudaGetDeviceCount` -> `cuInit`), which opens /dev/dxg for the process
+# lifetime even with `CUDA_VISIBLE_DEVICES=` empty and the NVML switch on;
+# tests that run a backward pass therefore still touch the adapter; nothing is
+# allocated (no visible device, no context). Reproduction:
+#     x = torch.ones(3, requires_grad=True)
+#     (x * 2).sum()            # no /dev/dxg fd yet
+#     (x * 2).sum().backward() # /dev/dxg fd now held
+
 _RAW = os.environ.get(_ENV)
 _CAP, _CAP_IS_FALLBACK = classify_thread_cap(_RAW)
 
@@ -152,43 +189,7 @@ def thread_cap_regime_line() -> str:
     return line
 
 
-# Which files run in the validator's one-process phase instead of under xdist.
-#
-# A file that starts processes, installs or sends signals, or asserts on the set
-# of live threads depends on state that belongs to the whole process and on the
-# host not being saturated. Under xdist such files failed in a different place
-# on every run: a neighbour's leftover thread or SIGINT handler, or a kill
-# timeout missed on a loaded runner. The rule is read off the source so a new
-# file of that kind is covered without anyone remembering a list.
-_SERIAL_SOURCE = re.compile(
-    r"\bsubprocess\b|\bsignal\.|\bmultiprocessing\b|ProcessPoolExecutor|os\.fork\("
-    r"|threading\.enumerate\(|threading\.active_count\("
-    # A real Stockfish started through production code rather than in the test.
-    r"|StockfishUCI|stockfish_binary|find_stockfish"
-    # Wall-clock dependence: short timeouts, measured durations, sleeps and
-    # threads raced against a deadline all assume an unloaded host.
-    r"|timeout(_s|_seconds)?\s*=\s*0?\.\d|time\.(monotonic|perf_counter|time|sleep)\("
-    r"|threading\.Thread\(|ThreadPoolExecutor|elapsed\s*[<>]"
-)
-# Load-sensitive files the rule does not reach: they race threads against
-# wall-clock deadlines without touching processes or signals.
-SERIAL_TEST_FILES = frozenset({
-    "test_cross_unit_teacher_generation.py",
-    "test_lc0_control_drivers.py",
-    "test_selfplay_label_overlap.py",
-    "test_server_lease_assign_lock_multiwaiter.py",
-})
-_serial_by_path: dict[str, bool] = {}
 _REPO_ROOT = Path(__file__).resolve().parents[1]
-
-
-def runs_in_serial_phase(path: os.PathLike[str]) -> bool:
-    key = os.fspath(path)
-    if key not in _serial_by_path:
-        name = os.path.basename(key)
-        with open(key, encoding="utf-8") as handle:
-            _serial_by_path[key] = name in SERIAL_TEST_FILES or bool(_SERIAL_SOURCE.search(handle.read()))
-    return _serial_by_path[key]
 
 
 def change_scoped_deselection(items: list[pytest.Item]) -> list[pytest.Item]:
@@ -506,3 +507,245 @@ def python_reference_paths() -> Iterator[None]:
 
     with _opt_in("test exercises the Python reference path"):
         yield
+
+
+
+# ── Test runs must not write into the checkout ───────────────────────────────
+#
+# Two production defaults are relative to the checkout and are right for
+# production but wrong for a test process:
+#
+# * ``Trainer`` writes ``SummaryWriter(log_dir=str(log_dir or "tb"))``: with no
+#   ``log_dir`` the events go to ``./tb`` in the CURRENT DIRECTORY, i.e. the
+#   checkout pytest runs from (127 event files per full-suite run). Production
+#   always passes ``log_dir`` (``tune/trainable.py`` -> ``<work_dir>/tb``).
+# * ``scripts/arena_standard.py`` banks every game under
+#   ``DEFAULT_GAME_LOG_DIR = REPO_ROOT / "runs" / "arena_games"``; a test that
+#   drives ``run_arena`` without patching it appends to ``runs/`` in the checkout.
+#
+# The defaults are left alone; only the TEST process redirects them to a
+# session temp dir. An explicit ``log_dir`` passes through untouched, and a test
+# that monkeypatches ``DEFAULT_GAME_LOG_DIR`` itself still wins.
+#
+# Each patch is applied when its module is imported (a meta-path finder wraps
+# the loader), or at once if it already is, so a test that imports the module
+# lazily is covered and a test that never touches it pays nothing.
+
+_TRAINER_MODULE = "chess_anti_engine.train.trainer"
+_ARENA_MODULE = "scripts.arena_standard"
+_TB_DEFAULT = "tb"
+_checkout_redirect_root: Path | None = None
+
+
+def _redirect_trainer_default_tb(module: types.ModuleType) -> None:
+    real = getattr(module, "SummaryWriter")
+    if getattr(real, "_cae_default_tb_redirect", False):
+        return
+
+    def _summary_writer(*args: object, **kwargs: object) -> object:
+        root = _checkout_redirect_root
+        if root is not None and kwargs.get("log_dir") == _TB_DEFAULT and not args:
+            kwargs["log_dir"] = str(root / "trainer_default_tb")
+        return real(*args, **kwargs)
+
+    setattr(_summary_writer, "_cae_default_tb_redirect", True)
+    setattr(module, "SummaryWriter", _summary_writer)
+
+
+def _redirect_arena_game_log_dir(module: types.ModuleType) -> None:
+    if _checkout_redirect_root is not None:
+        setattr(module, "DEFAULT_GAME_LOG_DIR", _checkout_redirect_root / "arena_games")
+
+
+_CHECKOUT_REDIRECTS = {
+    _TRAINER_MODULE: _redirect_trainer_default_tb,
+    _ARENA_MODULE: _redirect_arena_game_log_dir,
+}
+
+
+class _CheckoutRedirectImportHook(importlib.abc.MetaPathFinder):
+    """Meta-path finder: patch a redirected module right after it executes."""
+
+    def find_spec(
+        self,
+        fullname: str,
+        path: Sequence[str] | None,
+        target: types.ModuleType | None = None,
+    ) -> importlib.machinery.ModuleSpec | None:
+        del target
+        patch = _CHECKOUT_REDIRECTS.get(fullname)
+        if patch is None:
+            return None
+        spec = importlib.machinery.PathFinder.find_spec(fullname, path)
+        if spec is None or spec.loader is None:
+            return spec
+        loader = spec.loader
+        original_exec = loader.exec_module
+
+        def _exec_module(module: types.ModuleType) -> None:
+            original_exec(module)
+            patch(module)
+
+        setattr(loader, "exec_module", _exec_module)
+        return spec
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _test_writes_stay_outside_the_checkout(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    global _checkout_redirect_root
+    _checkout_redirect_root = tmp_path_factory.mktemp("checkout_redirects")
+    hook = _CheckoutRedirectImportHook()
+    sys.meta_path.insert(0, hook)
+    for name, patch in _CHECKOUT_REDIRECTS.items():
+        if name in sys.modules:
+            patch(sys.modules[name])
+    try:
+        yield
+    finally:
+        # Untested on purpose: it runs after the last test, and a missed removal
+        # is harmless. It only matters for an in-process re-run (pytest.main
+        # twice), where a second hook would stack in front of the first. The
+        # import system stops at the first finder that returns a spec, so only
+        # one hook ever wraps a loader, and both patches are idempotent: the
+        # trainer patch checks its `_cae_default_tb_redirect` marker, and the
+        # arena patch assigns a constant.
+        with contextlib.suppress(ValueError):
+            sys.meta_path.remove(hook)
+
+
+class InProcessHardExit(BaseException):
+    """``os._exit`` was called from the pytest process itself.
+
+    A ``BaseException`` so ``except Exception`` in the code under test cannot
+    swallow it. Raised instead of exiting: a real ``os._exit`` in this process
+    ends the whole run with the status the caller chose -- ``0`` for a clean
+    UCI ``quit`` -- so the run would look green with every later test unrun."""
+
+
+# The pid of the pytest process (an xdist worker is its own), set by
+# ``pytest_configure``, which only a pytest process runs. Not taken at import:
+# a ``spawn`` multiprocessing child that imports a test module imports this
+# conftest afresh, and must not mistake itself for the pytest process.
+_PYTEST_PID: int | None = None
+_REAL_OS_EXIT = os._exit
+_INTERCEPTED_HARD_EXITS: list[str] = []
+_SESSION_STATE = {"started": False, "finished": False}
+
+
+def _guarded_os_exit(status: int) -> None:
+    # Forked children (multiprocessing, os.fork in tests) inherit this wrapper
+    # but have their own pid, and spawned children never ran pytest_configure:
+    # both get the real exit.
+    if _PYTEST_PID is None or os.getpid() != _PYTEST_PID:
+        _REAL_OS_EXIT(status)
+    where = os.environ.get("PYTEST_CURRENT_TEST", "<outside any test>")
+    _INTERCEPTED_HARD_EXITS.append(f"os._exit({status}) in {where}")
+    raise InProcessHardExit(
+        f"os._exit({status}) called inside the pytest process ({where}); it would "
+        "have ended the run silently. Stub the caller (see _reset_uci_wedge_latch)."
+    )
+
+
+os._exit = _guarded_os_exit
+
+
+def pytest_configure() -> None:
+    global _PYTEST_PID
+    _PYTEST_PID = os.getpid()
+
+
+def pytest_sessionstart() -> None:
+    _SESSION_STATE["started"] = True
+
+
+_EXIT_MARK = pytest.StashKey[int]()
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    item.stash[_EXIT_MARK] = len(_INTERCEPTED_HARD_EXITS)
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)  # outermost: sees the final xfail/skip outcome
+def pytest_runtest_makereport(item: pytest.Item):
+    """Fail the offending test's own report when an ``os._exit`` was
+    intercepted during it (setup, call or teardown), even if the code under
+    test swallowed the ``InProcessHardExit``. The session-level check below
+    cannot do this under xdist: a worker's ``session.exitstatus`` never reaches
+    the controller, so a swallowed exit there read as a green run."""
+    report = yield
+    new = _INTERCEPTED_HARD_EXITS[item.stash.get(_EXIT_MARK, len(_INTERCEPTED_HARD_EXITS)):]
+    item.stash[_EXIT_MARK] = len(_INTERCEPTED_HARD_EXITS)
+    # Anything but an existing failure: a pass, a skip raised after the
+    # swallowed exit, or an xfail-marked test that then failed (XFAIL reads green).
+    if new and not report.failed:
+        report.outcome = "failed"
+        # pytest counts a failure only without ``wasxfail`` (_pytest/main.py):
+        # left in place, a flipped xfail reads FAILED yet the run exits 0.
+        if hasattr(report, "wasxfail"):
+            del report.wasxfail
+        report.longrepr = (
+            "conftest: intercepted in-process " + "; ".join(new)
+            + " (the code under test swallowed InProcessHardExit; outside pytest this "
+            "would have ended the process)"
+        )
+    return report
+
+
+def pytest_sessionfinish(session: pytest.Session) -> None:
+    """Fail the run if any test reached ``os._exit`` in-process, even when the
+    code under test caught the ``InProcessHardExit`` it raised."""
+    _SESSION_STATE["finished"] = True
+    if _INTERCEPTED_HARD_EXITS and session.exitstatus == 0:
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+    for line in _INTERCEPTED_HARD_EXITS:
+        sys.stderr.write(f"conftest: intercepted in-process {line}\n")
+
+
+def _check_session_reached_its_end() -> None:
+    # A run that started but is exiting without ``pytest_sessionfinish`` was
+    # ended from inside (an exit path that bypassed pytest): never let it
+    # leave with a status that reads as success.
+    if (_SESSION_STATE["started"] and not _SESSION_STATE["finished"]
+            and os.getpid() == _PYTEST_PID):
+        sys.stderr.write("conftest: the pytest session ended before pytest_sessionfinish; "
+                         "exiting 3\n")
+        sys.stderr.flush()
+        _REAL_OS_EXIT(3)
+
+
+atexit.register(_check_session_reached_its_end)
+
+
+@pytest.fixture(autouse=True)
+def _reset_uci_wedge_latch():
+    """Each test is a fresh engine session for the multi-GPU wedge latch
+    (``chess_anti_engine.uci.wedge``): a device wedged or failed in one test
+    must not be left out of, or make workers park in, the next. Imports no torch.
+
+    In-process ``uci.__main__.main()`` calls: after a device fault the real
+    ``quit`` leaves with ``os._exit`` (no interpreter teardown), which would end
+    the pytest process. While the module is loaded, ``_hard_exit`` becomes a
+    recorder that returns, so ``main()`` falls through to its ordinary close
+    and returns its status. The real exit is covered by the subprocess tests
+    (``tests/test_uci_degrade_gaps_subprocess.py``). A module imported only
+    inside a test escapes this stub; the module-level ``os._exit`` guard above
+    then raises ``InProcessHardExit`` and fails the run instead of ending it."""
+    import sys
+
+    from chess_anti_engine.uci import wedge
+
+    # Patched by hand, not via ``monkeypatch``: an autouse fixture requesting
+    # ``monkeypatch`` reorders its teardown against other fixtures (it undid a
+    # test's ``signal.signal`` patch only after that test's handler restore).
+    uci_main = sys.modules.get("chess_anti_engine.uci.__main__")
+    real_hard_exit = getattr(uci_main, "_hard_exit", None) if uci_main is not None else None
+    if real_hard_exit is not None:
+        setattr(uci_main, "_hard_exit", lambda rc: None)
+    wedge.reset_session_for_tests()
+    try:
+        yield
+    finally:
+        wedge.reset_session_for_tests()
+        if real_hard_exit is not None:
+            setattr(uci_main, "_hard_exit", real_hard_exit)

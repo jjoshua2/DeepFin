@@ -81,25 +81,37 @@ PYTHONPATH=. python scripts/arena_standard.py \
 - **Search-type defaults are Gumbel since 2026-11-14.** `chess_anti_engine/arena.py`
   (`--mcts`), `play_match_batch`, the worker arena task (`arena.mcts`), `run.py --mcts`,
   `SearchConfig.mcts_type` and the `mcts` config key all used to default to PUCT; they
-  now default to `gumbel`, the search the production yaml runs. `--mcts puct` still
-  selects the compiled PUCT driver; the value is case-insensitive and normalised, and
-  anything other than `gumbel`/`puct` is refused. `scripts/arena_standard.py` and
+  now default to `gumbel`, the search the production yaml runs. `scripts/arena_standard.py` and
   `scripts/match_checkpoints.py` always defaulted to Gumbel and are unaffected. Only
   `chess_anti_engine/arena.py` and the worker arena task changed ruler: a reading from
   either banked before that date without an explicit `--mcts` / `arena.mcts` measured
   PUCT and is not comparable with one after it.
+- **Selfplay/arena PUCT is retired (2026-11-14, later the same day).** The compiled
+  selfplay/arena PUCT driver (`run_mcts_many_c`) and the pure-Python PUCT search were
+  deleted; selfplay, arena and puzzle eval have one search, compiled Gumbel. `puct` (any
+  case) is now refused at every boundary that took it: `--mcts` on `arena.py`, `run.py`,
+  the worker and the play-batch bench, `arena.mcts`, the `mcts` config key (fatal at
+  launch, declined on a live reload), `SearchConfig`, `play_match_batch` and
+  `run_puzzle_eval`. An **explicit-PUCT arena reading** (`--mcts puct` / `arena.mcts:
+  puct`) can no longer be reproduced on `main` after the merge of #1305. Reproduce
+  it from tag `pre-slim-20261113`, or from any `main` commit before the merge of
+  #1305 (e.g. that merge commit's first parent); `mcts/puct_c.py` exists on `main`
+  until that merge. The UCI engine's PUCT paths (walker pool, pucv, multi-GPU pool,
+  root-parallel Gumbel) are separate and unchanged.
 - **Puzzle eval is not comparable across 2026-11-14.** The training puzzle eval
   (`puzzle_interval > 0`, off in production) used to call `run_puzzle_eval` with no
-  search arguments, i.e. the pure-Python PUCT search. It now runs the compiled search
-  configured selfplay runs (`selfplay_search_is_gumbel`; with Gumbel, the selfplay
-  search shape including `gumbel_target_batch`/`gumbel_vloss_weight`) at temperature 0
-  and no root noise. The PUCT routes now also zero `dirichlet_eps`: the old puzzle PUCT
-  path kept `MCTSConfig`'s default 0.25 Dirichlet root noise, so its answers depended on
-  the rng. `run_puzzle_eval`'s own default became the compiled Gumbel search,
-  and `scripts/eval_puzzles.py --mode search` became the compiled PUCT driver (its log
-  label is now `puct_c`). The pure-Python PUCT survives only as
-  `search="python_puct_reference"`, a test reference. Puzzle accuracies banked before
-  and after this change measure different searches and must not be compared.
+  search arguments, i.e. the pure-Python PUCT search. It now runs the compiled Gumbel
+  search with the selfplay search shape (including
+  `gumbel_target_batch`/`gumbel_vloss_weight`) at temperature 0 and no root noise. The
+  old puzzle PUCT path kept `MCTSConfig`'s default 0.25 Dirichlet root noise, so its
+  answers depended on the rng. `run_puzzle_eval` accepts only `search="gumbel"`; `puct`
+  is refused and `python_puct_reference` no longer exists.
+  **`scripts/eval_puzzles.py --mode search` is now Gumbel-only**: it is an alias of
+  `--mode gumbel` (same search, same `gumbel` log label). It was the pure-Python PUCT
+  until 2026-11-14 and the compiled PUCT driver briefly that day, so a `--mode search`
+  reading banked before the retirement is **not comparable** with one after it. Puzzle
+  accuracies banked before and after this change measure different searches and must not
+  be compared.
 
 ## Historical instruments and measurement notes
 
@@ -137,6 +149,36 @@ must be verified on the machine being used.
   ±35 Elo near the null at the same variance. Small screens identify large
   differences; more games and independent training seeds answer finer questions.
 
+## A seat with another net's value, or a recalibrated value
+
+`scripts/arena_standard.py --candidate-value-from CKPT` plays the candidate's
+policy with CKPT's WDL. Both nets run a full forward on every batch, because the
+checkpoints have separate trunks. The bank's hybrid arms ran 2.4–3.5× the wall
+of a plain arm without CUDA graphs.
+
+`--candidate-value-recal T,b` turns the WDL logits (W, D, L, side to move) into
+`logits / T + [0, b, 0]` at every forward, root and leaves. Alone it costs no
+second forward. Both options also exist as `--reference-*` for the reference
+seat.
+
+- **Recorded.** The settings (the value-from path and `[T, b]`) are in the
+  game-log fingerprint, so a hybrid run keys its own log and cannot resume or pool
+  as a plain one. The value-from sha256 and `[T, b]` are in the provenance block,
+  the result row (`candidate_value` / `reference_value`) and the PGN tags
+  (`CandidateValueFrom[SHA256]`, `CandidateValueRecal`). A default PGN engine name
+  gets a `+V<net>` / `+recal(T,b)` suffix.
+- **Refused combinations.** `--compile on` is refused; `auto` resolves to off,
+  and on CUDA the evaluator's graphs capture the hybrid's eager forward. Also
+  refused: `--volatility-*` and `matched_time`.
+- **Identity controls (tests).** Value from the seat's own checkpoint with
+  `1,0` plays the plain seat's games move for move. A W/L-swapped value flips
+  the evaluator's WDL and declines a free queen.
+- **Fitting T and b.** Use `scripts/fit_value_recal.py`. It runs the head-swap
+  bank's cross-entropy-to-the-reference fit, and given the bank's logits it
+  reproduces the bank's parameters exactly. Fit on rows disjoint from the
+  match's openings, for example a simple-RL collect's hold-out games
+  (`--collect-dir`), and pre-register the rows.
+
 ## A crashed match is resumable — never replay a finished game
 
 Both drivers (`scripts/arena_standard.py`, `scripts/match_vs_uci.py`) append one
@@ -173,6 +215,62 @@ minutes the same way.
 - ⚑ A resumed PGN keeps the discarded orphan game (append-only). Its
   replacements carry `ResumeReplay "1"`, so for any `PairId` that has the tag,
   the games WITHOUT it are the stale ones — drop those before a pooled fit.
+- ⚑ **A resumed game is NOT the game that was lost.** Arena play draws every
+  board's moves from ONE `np.random.default_rng(seed)` shared across all active
+  boards, so the replayed pairs are new games. In the 2026-11-19 head-swap bank
+  (f12_A_full), a game that was unresolved at 300 plies came back as a
+  109-ply win. That makes `--resume` a selection whenever the crash correlates
+  with the games in flight, most of all after a max-plies abort. A registered
+  match does not resume: it is played in looks, and `--pause-marker` holds state,
+  so pausing is safe.
+  - A look killed for an outside reason (OOM, CUDA error, power) is rerun whole on
+    its own seed: a fresh run on the same seed and commit is deterministic.
+  - That determinism means rerunning a **max-plies-aborted** look on its own seed
+    reproduces the abort exactly (same game, same moves). Such a look is void. It
+    is reported with its `.unresolved.jsonl` sidecar, and it is rerun whole on its
+    pre-registered BACKUP seed only after the stop-and-report tripwire, with the
+    owner's decision.
+  - Rerunning on the backup seed is itself a selection: it conditions on no abort.
+    That is acceptable only because P(abort) is negligible at the registered
+    600-ply limit (13,707 banked games, longest 298 plies).
+
+### A game that reaches `--max-plies` under strict Syzygy
+
+With `--syzygy`, a matched-sims game that reaches `--max-plies` while it is
+neither over nor tablebase-resolved is handled by `--on-max-plies`:
+
+- **`abort` (default).** Before raising "refusing a fabricated draw", the run
+  writes EVERY game unresolved at that moment to `<games-out>.unresolved.jsonl`
+  (repairing a torn final line first), and writes every game that did finish to
+  the game log and PGN as usual. The
+  sidecar records the start FEN, the UCI and SAN moves, the final FEN, the ply
+  count, result `*` and the log fingerprint. The game is not written to the game
+  log, which is the resume's commit record, nor to the match PGN, where Ordo
+  would drop a `*` game.
+- **`draw`.** The game is scored 0.5 and written as a draw with termination
+  `max_plies`.
+  - The choice is bound into the settings fingerprint, so a `draw` run never
+    resumes into or pools as an `abort` run. It is recorded in the fingerprint
+    only when it is not the default, so existing fingerprints are unchanged.
+  - `draw` is refused without `--syzygy`, because a non-strict arena already
+    scores every capped game a draw. A non-strict row records
+    `on_max_plies: "draw_non_strict"`, the policy it actually applied.
+  - Every PGN game is stamped `OnMaxPlies`.
+  - The result row records `on_max_plies` and `max_plies_unresolved`, the
+    number of scored games that reached the cap. A non-Syzygy arena counts its
+    capped draws there too.
+  - The row also records `max_plies_unkeyable_rows`, game-log rows the count
+    could not key, which are skipped, never fatal. It also records
+    `max_plies_aborts_banked`, the games an earlier abort of this log banked in
+    the sidecar: a resumed run's evidence.
+  - simple-RL `evaluate` carries `max_plies_unresolved` into its results
+    summary.
+
+The default `--max-plies 300` is too short for a long registered match. The 13,707
+completed games in the 2026-11-19 and 2026-11-21 banks reach a p99.9 of 262
+plies and a maximum of 298, and four arms aborted at 300 (about 3e-4 per game).
+Registered pilot matches use `--max-plies 600 --on-max-plies abort` (see
+`docs/experiments/2026-11-21-rl-run1-pilot-launch-record.md`).
 
 ## Pooled multi-player ratings (Ordo) — when 3+ arms play a round robin
 

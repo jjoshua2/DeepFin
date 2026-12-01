@@ -24,6 +24,7 @@ weights for the reference.
 from __future__ import annotations
 
 import inspect
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -211,7 +212,7 @@ def test_the_evaluator_reaches_the_c_search_entry_by_identity(
     match_mod.pick_moves_for_boards(
         _DummyModel().eval(), [chess.Board()],
         device="cpu", rng=np.random.default_rng(0),
-        mcts_type="gumbel", mcts_simulations=2, temperature=0.0, c_puct=2.5,
+        mcts_type="gumbel", mcts_simulations=2, temperature=0.0,
         gumbel_add_noise=False, evaluator=stub,
     )
     assert seen, "the C search was never invoked"
@@ -240,7 +241,7 @@ def test_omitting_it_lands_as_an_explicit_none_at_the_search(
     match_mod.pick_moves_for_boards(
         _DummyModel().eval(), [chess.Board()],
         device="cpu", rng=np.random.default_rng(0),
-        mcts_type="gumbel", mcts_simulations=2, temperature=0.0, c_puct=2.5,
+        mcts_type="gumbel", mcts_simulations=2, temperature=0.0,
         gumbel_add_noise=False,
     )
     assert seen
@@ -268,34 +269,12 @@ def test_the_python_gumbel_fallback_is_handed_it_too(
     match_mod.pick_moves_for_boards(
         _DummyModel().eval(), [chess.Board()],
         device="cpu", rng=np.random.default_rng(0),
-        mcts_type="gumbel", mcts_simulations=2, temperature=0.0, c_puct=2.5,
+        mcts_type="gumbel", mcts_simulations=2, temperature=0.0,
         gumbel_add_noise=False,
         volatility_q_scale=0.5,  # forces the Python path
         evaluator=stub,
     )
     assert seen, "the Python gumbel search was never invoked"
-    assert seen[0]["evaluator"] is stub
-
-
-@pytest.mark.usefixtures("python_reference_paths")
-def test_the_puct_path_is_handed_it_too(monkeypatch: pytest.MonkeyPatch) -> None:
-    """mcts_type='puct' is a different entry point with the same kwarg."""
-    seen: list[dict[str, Any]] = []
-
-    def fake(_model: Any, boards: list[chess.Board], **kwargs: Any):
-        seen.append(kwargs)
-        return _fake_search_result(boards)
-
-    monkeypatch.setattr(match_mod, "_HAS_C_TREE", False)
-    monkeypatch.setattr(match_mod, "run_mcts_many", fake)
-    stub = _StubEvaluator("puct")
-    match_mod.pick_moves_for_boards(
-        _DummyModel().eval(), [chess.Board()],
-        device="cpu", rng=np.random.default_rng(0),
-        mcts_type="puct", mcts_simulations=2, temperature=0.0, c_puct=2.5,
-        gumbel_add_noise=False, evaluator=stub,
-    )
-    assert seen, "the PUCT search was never invoked"
     assert seen[0]["evaluator"] is stub
 
 
@@ -603,13 +582,10 @@ def test_the_cli_flag_reaches_run_arena(monkeypatch: pytest.MonkeyPatch) -> None
 # --eval-max-batch is a SEARCH-SHAPE knob below the uncapped leaf buffer
 #
 # gumbel_c mins its leaf buffer against the evaluator's `_max_batch`, and when
-# that buffer fills `_mcts_tree.c` does NOT flush and retry -- it appends the
-# leaf as a SOLVED_UNKNOWN pseudo-terminal carrying the ROOT's Q
-# (`stored_append_terminal(s, path_buf, path_len, g->root_qs[bi],
-# SOLVED_UNKNOWN)`). Leaves beyond the buffer are absorbed, not evaluated, so a
-# cap below what the search asked for changes which move is played. Reviewer
-# measured 128 vs 4096 on CPU: 57-75% of leaf evaluations gone, 53/64 boards
-# picking a different action.
+# that buffer fills `_mcts_tree.c` flushes the batch and resumes (ABI 11; it
+# used to back the leaf up with the ROOT's Q -- see
+# tests/test_gumbel_buffer_full_flush.py). Every leaf is evaluated, but a cap
+# below what the search asked for re-batches it, so moves can change.
 # ---------------------------------------------------------------------------
 
 
@@ -766,7 +742,7 @@ def test_a_cap_that_shrinks_the_search_warns_loudly_and_still_runs(
     err = capsys.readouterr().err
     assert "512" in err, "the cap must be named"
     assert "4032" in err, "the uncapped leaf-buffer size must be named"
-    assert "SOLVED_UNKNOWN" in err, "the mechanism must be stated, not just the fact"
+    assert "flushes the batch" in err, "the mechanism must be stated, not just the fact"
     assert "NOT COMPARABLE" in err.upper()
     assert seen, "a capped arena must still PLAY -- this is warn, not refuse"
 
@@ -788,7 +764,7 @@ def test_a_cap_at_or_above_the_uncapped_size_is_silent(
     # returns scores without writing rows, so the unrelated game-log
     # disagreement warning is on stderr too and a bare "WARNING" check would
     # pass for the wrong reason.
-    assert "SOLVED_UNKNOWN" not in capsys.readouterr().err
+    assert "flushes the batch" not in capsys.readouterr().err
 
 
 def test_the_refusal_recommends_the_uncapped_size_not_the_bare_minimum(
@@ -1254,7 +1230,7 @@ def test_a_relations_model_flips_the_recorded_bound_in_the_blind_window(
     assert record["eval_leaf_cap_bound"] is True
     assert record["eval_hoist"] == "4096<8192"
     err = capsys.readouterr().err
-    assert "SOLVED_UNKNOWN" in err, "the late warning must still fire"
+    assert "flushes the batch" in err, "the late warning must still fire"
     assert "after loading the checkpoints" in err, "and say why it is late"
 
 
@@ -1281,7 +1257,7 @@ def test_a_relations_off_model_records_exactly_the_pre_load_floor(
     assert record["eval_leaf_cap_uncapped"] == floor == 4096
     assert record["eval_leaf_cap_bound"] is False
     assert record["eval_hoist"] == "4096"
-    assert "SOLVED_UNKNOWN" not in capsys.readouterr().err
+    assert "flushes the batch" not in capsys.readouterr().err
 
 
 def test_a_model_without_the_attribute_is_treated_as_relations_off(
@@ -1445,7 +1421,7 @@ def test_a_cap_inert_for_the_real_pool_does_not_cry_wolf(
         search_candidate=side, search_reference=side,
         games=2, openings_fen=_openings_file(tmp_path, 1),
     )
-    assert "SOLVED_UNKNOWN" not in capsys.readouterr().err
+    assert "flushes the batch" not in capsys.readouterr().err
 
 
 def test_the_root_submit_refusal_is_against_the_pool(
@@ -1906,3 +1882,107 @@ def test_the_games_refusal_does_not_catch_games_per_rung(
     """
     seen = _ladder_run_arena_kwargs(monkeypatch, ["--games-per-rung", "6"])
     assert [kw["games"] for kw in seen] == [6, 6]
+
+
+@pytest.mark.parametrize(("overrides", "asked_for"), [
+    ({}, [True, True]),                                  # CUDA, eager, hoisted: graphs
+    ({"compile_models": True}, [False, False]),          # compiled: the graphs capture the EAGER forward
+    ({"eval_max_batch": 0}, []),                         # no hoisted evaluator
+    ({"device": "cpu"}, []),                             # no hoist off CUDA
+    ({"volatility_candidate": {"volatility_q_scale": 0.5, "volatility_fpu": 0.0}}, []),  # no hoist
+])
+def test_graphs_are_used_wherever_they_can_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, overrides: dict[str, Any], asked_for: list[bool],
+) -> None:
+    """No flag: CUDA graphs are requested exactly where they can run, and the
+    eager forward is used everywhere else; the record banks the realised mode."""
+    _stub_model_loader(monkeypatch)
+    _stub_play_loops(monkeypatch)
+    monkeypatch.setattr(torch, "compile", lambda m, *a, **k: m)
+    asked: list[Any] = []
+
+    def _fake_build(model: Any, **kw: Any) -> Any:
+        asked.append(kw.get("cuda_graphs"))
+        return _GraphStubEvaluator(getattr(model, "tag", "?"), bool(kw.get("cuda_graphs")))
+
+    monkeypatch.setattr(arena, "build_arena_evaluator", _fake_build)
+    record = _run(tmp_path, **{"device": "cuda", **overrides})
+    assert asked == asked_for
+    assert record["eval_cuda_graphs"] is (None if not asked_for else asked_for[0])
+
+
+def test_the_eval_cuda_graphs_flag_is_gone(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(sys, "argv", ["arena_standard.py", "--candidate", "c.pt", "--reference", "r.pt",
+                                      "--eval-cuda-graphs"])
+    with pytest.raises(SystemExit) as exc:
+        arena.main()
+    assert exc.value.code == 2
+    assert "unrecognized arguments: --eval-cuda-graphs" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("extra", "compiled"), [
+    (["--device", "cuda"], False),                                 # graphs can run: auto never compiles
+    (["--device", "cuda", "--compile", "on"], True),               # explicit on still compiles
+    (["--device", "cuda", "--eval-max-batch", "0"], True),         # no hoist: the work threshold decides
+    (["--device", "cpu"], True),                                   # no graphs off CUDA: threshold decides
+    (["--device", "cuda", "--volatility-q-scale", "0.5"], True),   # volatility: no hoist, threshold decides
+])
+def test_compile_auto_prefers_the_cuda_graphs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, extra: list[str], compiled: bool,
+) -> None:
+    """--compile auto picks the eager graph path wherever graphs can run, even
+    above the work threshold (400 games x 64 sims here), and keeps the
+    threshold rule elsewhere."""
+    seen: dict[str, Any] = {}
+
+    def _fake_run_arena(**kwargs: Any) -> dict:
+        seen.update(kwargs)
+        return {"elo": 0.0, "elo_ci95": [0.0, 0.0], "pairs": 0}
+
+    monkeypatch.setattr(arena, "run_arena", _fake_run_arena)
+    # A compiled run points inductor at a cache dir and exports it: keep both
+    # inside the test (never the production worker cache) and restore the env.
+    for var in ("TORCHINDUCTOR_CACHE_DIR", "TRITON_CACHE_DIR", "TORCHINDUCTOR_FX_GRAPH_CACHE"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr("sys.argv", [
+        "arena_standard.py", "--candidate", "a.pt", "--reference", "b.pt",
+        "--games", "400", "--sims", "64", "--mode", "matched_sims", "--search-shape", "play",
+        "--compile-cache-dir", str(tmp_path / "cache"), *extra,
+    ])
+    arena.main()
+    assert arena.AUTO_COMPILE_WORK_THRESHOLD <= 400 * 64
+    assert seen["compile_models"] is compiled
+
+
+class _GraphStubEvaluator(_StubEvaluator):
+    def __init__(self, name: str, graphs: bool) -> None:
+        super().__init__(name)
+        self.cuda_graphs = graphs
+        self.cuda_graph_stats = {"replays": 7, "side": name} if graphs else None
+
+
+@pytest.mark.parametrize("realised", [True, False])
+def test_the_realised_graph_flag_and_stats_are_banked_off_the_evaluators(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, realised: bool,
+) -> None:
+    """The record reports what the evaluators did, not what was asked: a
+    requested flag the evaluators do not realise banks False and no stats."""
+    _stub_model_loader(monkeypatch)
+    _stub_play_loops(monkeypatch)
+    asked: list[Any] = []
+
+    def _fake_build(model: Any, **kw: Any) -> Any:
+        asked.append(kw.get("cuda_graphs"))
+        return _GraphStubEvaluator(getattr(model, "tag", "?"), realised)
+
+    monkeypatch.setattr(arena, "build_arena_evaluator", _fake_build)
+    record = _run(tmp_path, device="cuda")
+    assert asked == [True, True]
+    assert record["eval_cuda_graphs"] is realised
+    if realised:
+        stats = record["eval_cuda_graph_stats"]
+        assert set(stats) == {"candidate", "reference"}
+        assert stats["candidate"]["replays"] == 7
+        assert stats["candidate"]["side"] != stats["reference"]["side"]
+    else:
+        assert record["eval_cuda_graph_stats"] is None

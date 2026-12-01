@@ -25,6 +25,7 @@ from chess_anti_engine.encoding.cboard_encode import CBoard, encode_cboard
 from chess_anti_engine.inference import BatchEvaluator
 from chess_anti_engine.mcts import _mcts_tree as _mcts_tree_ext
 from chess_anti_engine.mcts._mcts_tree import MCTSTree
+from chess_anti_engine.mcts.headroom import MAX_NODES_PER_SIM
 from chess_anti_engine.mcts.gumbel import (
     PLAY_SEARCH_TARGET_BATCH,
     PLAY_SEARCH_VLOSS_WEIGHT,
@@ -44,6 +45,7 @@ from chess_anti_engine.mcts.search_options import MAX_CHUNK_SIMS, SEARCH_OPTIONS
 from chess_anti_engine.mcts.root_tactics import immediate_mate_move
 from chess_anti_engine.mcts.puct import _value_scalar_from_wdl_logits
 from chess_anti_engine.mcts.puct_vl import PucvChunker
+from .multi_gpu_pucv_pool import ALL_DEVICES_FAILED as MULTI_GPU_ALL_DEVICES_FAILED
 from .multi_gpu_pucv_pool import (
     MultiGpuPucvConfig,
     MultiGpuPucvPool,
@@ -51,17 +53,30 @@ from .multi_gpu_pucv_pool import (
     MultiGpuPucvWorkerStats,
 )
 from .root_parallel_gumbel import (
+    root_forced_draw_actions,
     RootParallelGumbelConfig,
     RootParallelGumbelPool,
     RootParallelGumbelStats,
+    RPGDeviceFailure,
     resolve_rpg_schedule_knobs,
 )
+from .device_guard import (
+    DeviceCallRunner,
+    DeviceStalled,
+    GuardedPrimaryEvaluator,
+    PoolRowsEvaluator,
+    find_degrade_source,
+    idle_survivor_threshold_s,
+)
 from chess_anti_engine.moves import index_to_move, move_to_index
-from chess_anti_engine.tablebase import SyzygyProbe, try_tb_root_move
 
+from .protocol import uci_debug_enabled
 from .score import q_to_cp
-from .time_manager import Deadline
+from .tb_leaf import CLeafProbe
+from .tb_root import RootTablebase, RootTablebaseError
+from .time_manager import MIN_SEARCH_CHUNK_SIMS, Deadline
 from .walker_pool import WalkerPool, WalkerPoolConfig
+from . import wedge
 import contextlib
 import logging as _logging
 import time
@@ -101,6 +116,21 @@ _INFO_EMIT_INTERVAL_MS = 1000
 # spending a full `chunk_sims` chunk on a decided move. `run` emits the info
 # line (score from the root evaluation / the visited child, pv = the move).
 _FORCED_ROOT_CHUNK_SIMS = 64
+# Walker-pool leaf gather default -- the ONE source for `LeafGather`,
+# `--walker-gather`, `SearchWorker(walker_gather=...)` and the evaluator warm-up.
+# The single-walker path never reads it. A larger gather raises walker throughput
+# (CPU tiny net, 6 s movetime: walkers 2/4/8 at gather 1 ran 1.4k/1.6k/2.2k nps,
+# at 32 4.7k/5.5k/5.5k; GPU (review): 2 walkers 450 -> 5.5k nps), but one walker
+# batch cannot be interrupted, and at full concurrency on a slow device it can
+# outlast a short move's budget (walkers 8, a slow CPU net: the stall watchdog
+# answered clock moves unsearched). Raising the default is a separate change.
+DEFAULT_LEAF_GATHER = 1
+# `go mate N` on a forced root (one legal / `searchmoves` move): simulations
+# spent looking for a mate for the mover behind the forced move, per mate move
+# asked, before answering (`run`'s "mate_forced_root" stop). The move itself is
+# decided; this only bounds the mate search behind it. A proven child ends the
+# search sooner.
+_FORCED_ROOT_MATE_SIMS_PER_MOVE = 4096
 # Back-off after a chunk that completed no simulation (see `run`).
 _IDLE_CHUNK_WAIT_S = 0.01
 
@@ -131,7 +161,7 @@ _IDLE_CHUNK_WAIT_S = 0.01
 # 256 covers the worst case (218 + 16 = 234) with margin.
 _MAX_LEGAL_MOVES = 218
 _FORCED_COLLAPSE_DEPTH = 16  # try_forced_collapse depth cap in walker_descend_puct
-_TREE_MAX_LEAF_BRANCHING = 256
+_TREE_MAX_LEAF_BRANCHING = MAX_NODES_PER_SIM  # the pools reserve the same bound
 # Hash-capped arena growth: one node-array growth adds at most
 # min(Hash/64, 32 MiB) of node slots (MCTSTree.set_growth_step). The `tree_bytes`
 # stop reserves the previous chunk's growth, so the tree FOOTPRINT ends within
@@ -223,6 +253,58 @@ _ABORT_MIN_STABLE_CHUNKS = 2
 # full _chunk_sims. Lower-bounding nps means we under-spend the budget, never over.
 _BOOTSTRAP_NPS_PER_MS = 6.0
 _MIN_FIRST_CHUNK = 64
+# Chunk wall time is modelled per topology as ``fixed + sims * per_sim`` (ms):
+# exponentially-weighted least squares over the chunks this worker has timed
+# (`_note_chunk_time`, every completed chunk: warmup and node-bounded searches
+# too). A single "slowest recent rate" was poisoned by small chunks, whose time
+# is mostly fixed cost (tree sync, result build): 2-3 sims/ms measured against a
+# real 5.2, which then sized every short search's chunks a factor 2 too small and
+# could lock the sudden-death at-once rule in for the rest of a game. The decay
+# lets the model recover toward recent measurements. Until the chunk sizes vary
+# enough to separate the two terms (relative sd >= `_CHUNK_MODEL_MIN_SPREAD`,
+# >= 3 chunks), it predicts conservatively from the mean chunk: never faster
+# than the mean chunk for a smaller one, never faster per sim for a larger one.
+_CHUNK_MODEL_DECAY = 0.85
+# Chunk sizes `calibrate_chunk_model` times after the startup warmup: three
+# sizes, so the model fits and the overrun bound has three judged chunks.
+_CALIBRATION_CHUNK_SIMS = (128, 32, 64)
+_CHUNK_MODEL_MIN_SPREAD = 0.25
+# The first chunk of a timed search (no running measurement of its own yet) is
+# sized to at most 1 / max(B, this) of the usable time, B the overrun bound below.
+_FIRST_CHUNK_MIN_OVERRUN = 2.0
+# Every chunk is sized so that ``B * predicted_ms`` fits the remaining time less
+# the finishing reserve, where B = `_chunk_overrun_hi()` bounds actual / predicted
+# chunk time: mean + K*sd (K = ClockBatchMarginSigmas). A chunk sized to the
+# WHOLE remainder at the expected time ends past it about half the time, and it
+# cannot be interrupted. Until `_CHUNK_OVERRUN_MIN_SAMPLES` chunks are timed on
+# this topology, B is `_DEFAULT_CHUNK_OVERRUN` and the older whole-chunk stop
+# margin also applies: an uncalibrated worker, or one whose device just failed
+# and halved its speed, must not bet the move on a full-size last chunk.
+_DEFAULT_CHUNK_OVERRUN = 2.0
+_MAX_CHUNK_OVERRUN = 2.0
+# The stop margin also keeps this much for the work after the last chunk (final
+# info, result build, bestmove), capped at `_STOP_RESERVE_SHARE` of the move's
+# starting budget. Without it a search under CPU contention stopped ~15 ms before
+# a 1470 ms deadline and the finish lost the race to the watchdog's last moment.
+_STOP_RESERVE_MS = 25.0
+_STOP_RESERVE_SHARE = 0.02
+_CHUNK_OVERRUN_MIN_SAMPLES = 3
+_CHUNK_OVERRUN_ALPHA = 0.2
+# Smallest chunk a time cap may size once a model exists (first chunk or later).
+# Lower than `_MIN_FIRST_CHUNK`: on a slow device (the production net on CPU
+# measured ~15 sims/s) even 64 sims outlast a 2 s move.
+_MIN_TIME_CAPPED_CHUNK = MIN_SEARCH_CHUNK_SIMS
+# The previous tree's choice (`reply_book_bestmove`): for the most-visited root
+# moves, and the most-visited replies to each, the reply's most-visited answer --
+# read between chunks, never during one, and kept for the busy-worker fallback
+# (a search still inside a chunk owns the tree and the evaluator). Refreshed at
+# search start and at most every `_REPLY_BOOK_INTERVAL_S` between chunks.
+_REPLY_BOOK_OUR_MOVES = 4
+_REPLY_BOOK_REPLIES = 8
+_REPLY_BOOK_INTERVAL_S = 0.2
+# `tree_root_bestmove` trusts the reused tree only when its best move has at
+# least this many visits; fewer is noise next to the previous search's choice.
+_TREE_ANSWER_MIN_VISITS = 8
 
 # Where each PUCT path keeps the family it will actually descend on. All four
 # snapshot the values at CONSTRUCTION, so these -- not the shared `GumbelConfig`
@@ -288,6 +370,32 @@ def _visit_gap(actions: np.ndarray, visits: np.ndarray, best_action: int) -> flo
 
 
 @dataclass
+class PoolSearchCounts:
+    """Multi-GPU PUCV pool counters summed over every chunk of one search.
+
+    ``MultiGpuPucvStats`` (``last_multi_gpu_pucv_stats``) covers only the most
+    recent chunk; these accumulate its fields over all chunks of a ``go`` that
+    returned normally (a chunk that raised is not added: the pool's last stats
+    could still be the previous chunk's). ``evals`` = rows forwarded to the
+    device (cache misses only with the eval cache on, so evals + terminal +
+    duplicate <= leaves); evals/terminal/duplicate count prepared batches,
+    ``leaves`` integrated ones."""
+
+    chunks: int = 0
+    leaves: int = 0
+    evals: int = 0
+    terminal: int = 0
+    duplicate: int = 0
+
+    def add(self, stats: MultiGpuPucvStats) -> None:
+        self.chunks += 1
+        self.leaves += int(stats.leaves)
+        self.evals += int(stats.evaluated_rows)
+        self.terminal += int(stats.terminal_leaves)
+        self.duplicate += int(stats.duplicate_leaves)
+
+
+@dataclass
 class SearchResult:
     bestmove_uci: str
     ponder_uci: str | None
@@ -323,6 +431,7 @@ def _pucv_stats_string(
     stats: MultiGpuPucvStats | None,
     *,
     pending_mode: int,
+    search: PoolSearchCounts | None = None,
 ) -> str | None:
     if stats is None or stats.leaves <= 0:
         return None
@@ -338,10 +447,18 @@ def _pucv_stats_string(
             f" cache={stats.cache_hits}/{stats.cache_requests}"
             f"({stats.cache_hit_rate:.1%})"
         )
+    # Fields up to `pending`/`cache` describe the LAST CHUNK (the pool's
+    # stats object); from `search_chunks` on they are summed over every chunk
+    # of this search (``PoolSearchCounts``; without one, this chunk alone).
+    if search is None:
+        search = PoolSearchCounts()
+        search.add(stats)
     return (
         f"pucv leaves={stats.leaves} batches={stats.batches} "
         f"avg_batch={stats.avg_batch:.1f} max_batch={max_batch} "
-        f"workers={worker_leaves} pending={mode}{cache_part}"
+        f"workers={worker_leaves} pending={mode}{cache_part} "
+        f"search_chunks={search.chunks} search_leaves={search.leaves} "
+        f"evals={search.evals} terminal={search.terminal} duplicate={search.duplicate}"
     )
 
 
@@ -425,8 +542,20 @@ def pool_root_support_corruption_count() -> int:
     return _POOL_ROOT_SUPPORT_CORRUPTIONS
 
 
+
+def _unique_labels(names: Any) -> tuple[str, ...]:
+    """Device labels with repeats numbered (``cpu,cpu`` -> ``cpu#0, cpu#1``),
+    so each announcement -- and the wedged-device registry -- names one device."""
+    plain = [str(n) for n in names]
+    return tuple(n if plain.count(n) == 1 else f"{n}#{k}" for k, n in enumerate(plain))
+
 class SearchWorker:
     """Owns one MCTS tree + one evaluator. Single-search at a time."""
+
+    # `_pv_info_key` of the last `_emit_pv_info` in this `run` (None: none yet).
+    _last_pv_info_key: tuple[int, int, int, tuple[tuple[int, ...], ...]] | None = None
+    # bestmove of the last `run` when it is the proven-loss drawing escape.
+    _drawing_escape_uci: str | None = None
 
     def __init__(
         self,
@@ -437,7 +566,7 @@ class SearchWorker:
         chunk_sims: int = _DEFAULT_CHUNK_SIMS,
         n_walkers: int = 1,
         vloss_weight: int = PLAY_SEARCH_VLOSS_WEIGHT,
-        walker_gather: int = 1,
+        walker_gather: int = DEFAULT_LEAF_GATHER,
         pucv_vloss_mode: int = 0,
         eval_cache_entries: int = 0,
     ) -> None:
@@ -499,8 +628,41 @@ class SearchWorker:
   # Caller is responsible for building the per-GPU evaluators (typically
   # via ``_make_evaluator_factory`` repeated per device).
         self._pucv_pool: MultiGpuPucvPool | None = None
+        # Pool workers still stuck in a device call after their pool closed.
+        self._wedged_device_threads: list[threading.Thread] = []
         self._pucv_pool_evals: list[Any] = []
+        # Indices of a closed pool's evaluators whose worker thread is still
+        # alive (stuck inside it, or parked): never closed under that thread.
+        self._pucv_evals_in_use: set[int] = set()
         self._pucv_pool_cboard: CBoard | None = None
+  # Degrade-path announcements (a dropped device, a failed primary) waiting
+  # for an `info string`. The emitter returns False when it could not print
+  # (e.g. a parked search thread), so the note waits for the next search.
+        self._device_notes: list[str] = []
+        self._device_note_cb: Callable[[str], bool | None] | None = None
+        self._device_labels: tuple[str, ...] = ()
+  # The primary (root-eval) evaluator failed while a pool was live: root
+  # evals go to a surviving pool device until the primary is replaced.
+        self._primary_failed = False
+        self._primary_failure_reason: str | None = None
+  # With a pool live, primary calls run on this thread under the stall watch
+  # (``_primary_call``), so a primary that stops answering is dropped like a
+  # pool device instead of hanging the search thread. Created on first use.
+        self._primary_runner: DeviceCallRunner | None = None
+  # Set when the root-parallel Gumbel pool was retired after a device failure
+  # (the search continues on the classic path); the per-go degraded line.
+        self._rpg_retired_reason: str | None = None
+        # A retired root-parallel Gumbel pool kept to serve the classic path
+        # from a surviving group's thread (``_retire_rpg_after_failure``).
+        self._rpg_rows_pool: Any = None
+        # Retired root-parallel pools (and their evaluators) whose group threads
+        # are parked after a device fault: kept referenced, never closed.
+        self._rpg_retired_keepalive: list[tuple[Any, list[Any]]] = []
+  # (evaluator id, its DegradingMultiGPUDispatcher or None): the routing
+  # chain's degrade source, looked up once per evaluator.
+        self._chain_source_cache: tuple[int, Any] | None = None
+  # ``--device-startup-timeout``: passed to every multi-GPU pool install.
+        self._device_startup_timeout_s: float | None = None
   # Root-parallel Gumbel pool (multi-GPU search v2, quality-preserving
   # alternative to the pucv pool): per-device evaluator groups run each
   # surviving Gumbel candidate's phase budget in its own subtree of the
@@ -531,6 +693,14 @@ class SearchWorker:
   # Optional Syzygy probe. When set, MCTS leaves in the TB range get
   # their NN wdl overridden with the TB-truth distribution.
         self._tb_probe = None
+  # Root DTZ shortcut on the C prober (``tb_root``); the engine installs it
+  # beside ``_tb_probe`` and clears both together.
+        self._tb_root: RootTablebase | None = None
+        self._tb_root_notice: Callable[[str], object] | None = None
+        # Set while leaf tablebase probing is off because the C table set was
+        # replaced under this engine; repeated before every search until
+        # ``set_tb_probe`` installs (or explicitly clears) a probe.
+        self._tb_leaf_disabled_notice: str | None = None
   # Soft memory cap (UCI ``Hash``) on the tree's RESIDENT footprint
   # (``MCTSTree.footprint_bytes()``): the search halts between chunks once the
   # footprint reaches it, and says so with an ``info string``. 0 = unbounded.
@@ -540,6 +710,7 @@ class SearchWorker:
   # Why the last `run()` stopped (`_should_stop_search` reason, or "tree_bytes"
   # from the shared-tree headroom check); None = budget/abort/early return.
         self.last_stop_reason: str | None = None
+        self._pool_search_counts = PoolSearchCounts()
   # `go mate N` bookkeeping (`_proven_mate_within`): the (tree, root, solved
   # status, node count) of the last mate walk, so an unchanged tree is not
   # re-walked; and the node visits that walk spent (test / diagnostics read).
@@ -550,6 +721,8 @@ class SearchWorker:
   # the move budget. `last_reuse_inputs` records the numbers the decision used.
         self._compaction_pending: bool = False
         self.last_reuse_decision: str | None = None
+        # `advance_root` refusals by reason ("unexpanded", "stale_status").
+        self.reroots_refused: dict[str, int] = {}
         self.last_reuse_inputs: dict[str, float] = {}
   # Growth rate measured by the last `run()` that did enough visits: visits per
   # ms of search and resident tree bytes added per visit. Feeds the reuse rule.
@@ -572,6 +745,21 @@ class SearchWorker:
         self._batch_n: int = 0
         self._batch_mean_ms: float = 0.0
         self._batch_m2_ms: float = 0.0
+        # Chunk-time model (see `_CHUNK_MODEL_DECAY`): decayed sums of
+        # [1, s, t, s*s, s*t] over timed chunks on topology `_cm_key`.
+        self._cm_key: tuple[int, ...] | None = None
+        self._cm: list[float] = [0.0] * 5
+        self._cm_n: int = 0
+  # Running (EWMA) mean/variance of actual / predicted chunk time.
+        self._overrun_n: int = 0
+        self._overrun_mean: float = 1.0
+        self._overrun_var: float = 0.0
+  # The previous tree's choices (`_snapshot_reply_book`): FEN -> UCI move.
+  # Replaced whole, never mutated, so another thread reads it without a lock.
+        # (root FEN, {FEN: UCI}) replaced as ONE object, so a reader on another
+        # thread never pairs one snapshot's root with another's book.
+        self._reply_book: tuple[str, dict[str, str]] | None = None
+        self._reply_book_at: float = float("-inf")
   # MultiPV: emit this many top-ranked lines per info tick. 1 = one PV
   # (classic behavior). >1 triggers a loop that extracts each of the
   # top-N root children by visits, walks a most-visited PV from each,
@@ -616,7 +804,7 @@ class SearchWorker:
         if self._rpg_pool is not None:
             return "root_parallel_gumbel", max(1, len(self._rpg_pool_evals))
         if self._pucv_pool is not None:
-            return "multi_gpu_pucv", max(1, len(self._pucv_pool_evals))
+            return "multi_gpu_pucv", max(1, self._pucv_pool.n_devices)
         if self._walker_pool is not None:
             return "walker_puct", max(1, int(self._n_walkers))
         if self._pucv is not None:
@@ -713,8 +901,15 @@ class SearchWorker:
         *,
         gather: int = 384,
         as_factories: bool = False,
+        device_labels: list[str] | None = None,
+        info_string_cb: Callable[[str], bool | None] | None = None,
     ) -> None:
         """Install N per-GPU evaluators driven by ``MultiGpuPucvPool``.
+
+        ``device_labels`` name the devices in degrade-path announcements;
+        ``info_string_cb`` prints them (returning False = not printed, retry
+        later). A factory that fails here leaves the pool DEGRADED on the rest
+        (announced at once); only all factories failing raises.
 
         Two modes:
           - ``as_factories=False`` (default): pre-built evaluators. Only
@@ -756,7 +951,18 @@ class SearchWorker:
             input_planes=input_plane_count(self._cfg.input_extra_features),
             compute_relations=bool(self._cfg.compute_relations),
             input_history_encoding=self._cfg.input_history_encoding,
+            device_labels=_unique_labels(
+                device_labels if device_labels is not None
+                else getattr(self, "_device_labels", ())
+            ),
+            # UCI: one device failing to build must not cost the game -- start
+            # on the rest (announced; --selfcheck reports it).
+            degrade_on_startup_failure=True,
+            # ... and one whose build HANGS is timed out the same way.
+            startup_timeout_s=getattr(self, "_device_startup_timeout_s", None),
         )
+        if info_string_cb is not None:
+            self._device_note_cb = info_string_cb
         if as_factories:
             self._pucv_pool = MultiGpuPucvPool(
                 cfg, evaluator_factories=evaluators_or_factories,
@@ -769,15 +975,221 @@ class SearchWorker:
                 cfg, evaluators=evaluators_or_factories,
             )
         self.reset_tree()
+        if self._pucv_pool.n_devices > 0:
+            self._ensure_primary_runner()
+        self._flush_device_notes()
+
+    def set_device_startup_timeout(self, seconds: float | None) -> None:
+        """No-progress limit for a device's evaluator build / warm-up in every
+        later pool install (``--device-startup-timeout``); None = unbounded."""
+        self._device_startup_timeout_s = None if seconds is None else float(seconds)
+
+    def configure_device_notes(
+        self, info_string_cb: Callable[[str], bool | None] | None, device_labels: tuple[str, ...],
+    ) -> None:
+        """Set the degrade-note emitter and device names for every pool install."""
+        self._device_note_cb = info_string_cb
+        self._device_labels = tuple(str(d) for d in device_labels)
+
+    def _chain_degrade_source(self) -> Any:
+        """The routing chain's ``DegradingMultiGPUDispatcher`` (the
+        ``--no-multi-gpu-pucv`` multi-device path), or None."""
+        ev = getattr(self, "_evaluator", None)
+        cached = getattr(self, "_chain_source_cache", None)
+        if cached is not None and cached[0] == id(ev):
+            return cached[1]
+        src = find_degrade_source(ev)
+        self._chain_source_cache = (id(ev), src)
+        return src
+
+    def _degrade_sources(self) -> list[Any]:
+        """Every object that drops / restores devices and announces it."""
+        out: list[Any] = []
+        pool: Any = getattr(self, "_pucv_pool", None)
+        if pool is not None:
+            out.append(pool)
+        chain = self._chain_degrade_source()
+        if chain is not None:
+            out.append(chain)
+        return out
+
+    def _flush_device_notes(self) -> None:
+        """Print pending degrade-path notes; keep any the emitter could not print."""
+        # getattr: unit tests build SearchWorker via object.__new__.
+        notes: list[str] = getattr(self, "_device_notes", None) or []
+        for source in self._degrade_sources():
+            drain = getattr(source, "drain_notes", None)
+            if callable(drain):
+                notes.extend(cast("list[str]", drain()))
+        for rpg in (getattr(self, "_rpg_pool", None), getattr(self, "_rpg_rows_pool", None)):
+            drain = getattr(rpg, "drain_rows_notes", None)
+            if callable(drain):
+                notes.extend(cast("list[str]", drain()))
+        self._device_notes = notes
+        if not notes:
+            return
+        cb = getattr(self, "_device_note_cb", None)
+        if cb is None:
+            for note in self._device_notes:
+                _log.warning("%s", note)
+            self._device_notes = []
+            return
+        kept: list[str] = []
+        for note in self._device_notes:
+            try:
+                printed = cb(note)
+            except Exception:
+                _log.debug("device note emitter raised", exc_info=True)
+                printed = False
+            if printed is False:
+                kept.append(note)
+        self._device_notes = kept
+
+    def _close_pucv_pool_evals(self) -> None:
+        """Close the closed pool's evaluators -- except one whose worker
+        thread is still alive (stuck inside it, or parked by ``wedge``)."""
+        keep = getattr(self, "_pucv_evals_in_use", set())
+        for k, ev in enumerate(self._pucv_pool_evals):
+            if k in keep:
+                continue
+            close = getattr(ev, "close", None)
+            if callable(close):
+                with contextlib.suppress(Exception):
+                    close()
+        self._pucv_pool_evals = []
+        self._pucv_evals_in_use = set()
+
+    def _close_pucv_pool(self, pool: Any) -> None:
+        """Close a multi-GPU pool, remembering any worker still alive after
+        it: stuck in a device call, or parked after a device fault -- told
+        apart at quit (see ``has_wedged_device_threads``)."""
+        pool.close()
+        threads = list(getattr(pool, "_threads", ()))
+        self._pucv_evals_in_use = {k for k, th in enumerate(threads) if th.is_alive()}
+        live = getattr(pool, "live_worker_threads", None)
+        if callable(live):
+            wedged: list[threading.Thread] = list(getattr(self, "_wedged_device_threads", ()))
+            wedged.extend(cast("list[threading.Thread]", live()))
+            self._wedged_device_threads = wedged
+
+    def has_wedged_device_threads(self) -> bool:
+        """A closed pool left a worker stuck inside a device call, or a
+        device-call thread (routing chain, guarded primary) is stuck in one.
+
+        A remembered worker that has since parked (``wedge.park_if_wedged``,
+        after a device fault) is not stuck: its call returned and it is blocked
+        on purpose, so ``quit`` reports the fault, not a stuck call."""
+        if wedge.any_wedged():
+            return True
+        parked = wedge.parked_threads()
+        if any(th.is_alive() and th not in parked
+               for th in getattr(self, "_wedged_device_threads", ())):
+            return True
+        chain = self._chain_degrade_source()
+        if chain is not None and chain.wedged_threads():
+            return True
+        runner = getattr(self, "_primary_runner", None)
+        return runner is not None and runner.wedged()
+
+    def failed_pool_devices(self) -> tuple[str, ...]:
+        """Devices the multi-GPU paths have dropped (empty when healthy)."""
+        failed: list[str] = []
+        for source in self._degrade_sources():
+            failed.extend(source.failed_devices())
+        if getattr(self, "_primary_failed", False) and self._pucv_pool is not None:
+            failed.append("primary")
+        if getattr(self, "_rpg_retired_reason", None) is not None:
+            failed.append("root-parallel Gumbel")
+        return tuple(failed)
+
+    def pool_degraded_summary(self) -> str | None:
+        """``multi-GPU degraded: k of n devices (...)`` while a device is
+        dropped (pool, routing chain), the primary has failed beside a pool,
+        or root-parallel Gumbel was retired; None when healthy. Read by the
+        per-search line, ``isready`` and ``searchconfig``."""
+        parts: list[str] = []
+        for source in self._degrade_sources():
+            summary = getattr(source, "degraded_summary", None)
+            text = summary() if callable(summary) else None
+            if isinstance(text, str):
+                parts.append(text)
+        if getattr(self, "_primary_failed", False) and getattr(self, "_pucv_pool", None) is not None:
+            parts.append(
+                "multi-GPU degraded: the primary evaluator is out "
+                f"({getattr(self, '_primary_failure_reason', None) or 'unknown'}); "
+                "root evaluations and searchmoves run on the pool devices"
+            )
+        rpg = getattr(self, "_rpg_retired_reason", None)
+        if rpg is not None:
+            parts.append(f"multi-GPU degraded: {rpg}")
+            carrier = self._rpg_rows_carrier()
+            if carrier is not None:
+                # Truthful after a later failure: what carries classic Gumbel NOW.
+                parts[-1] += f"; now searching classic Gumbel on {carrier}"
+        # (Only devices out now: one re-admitted after its stall is serving.)
+        failed_now = set(self.failed_pool_devices())
+        out_for_session = [lab for lab in wedge.wedged_devices()
+                           if lab in failed_now or rpg is not None]
+        if parts and out_for_session:
+            # A device that stopped answering is left out of every later
+            # rebuild (``wedge.wedged_earlier``) -- also a false-positive stall
+            # drop -- so only a restart brings it back. Say so at every go.
+            names = ", ".join(out_for_session)
+            parts.append(f"device {names} out until the engine restarts (stopped answering this session; restart between games to get it back)")  # one literal: quoted in docs/TCEC_SETUP.md
+        return " | ".join(parts) if parts else None
+
+    def _rpg_rows_carrier(self) -> str | None:
+        """After a retirement that kept the root-parallel pool to carry
+        classic Gumbel (the primary out): which groups carry it now, or that
+        none is left. None when classic Gumbel runs on the primary."""
+        rows = getattr(self, "_rpg_rows_pool", None)
+        if rows is None or not getattr(self, "_primary_failed", False):
+            return None
+        usable = rows.usable_groups() if hasattr(rows, "usable_groups") else []
+        if not usable:
+            return "no device: every root-parallel device has failed"
+        names = [rows.label(k) if hasattr(rows, "label") else str(k) for k in usable]
+        return "device " + ", ".join(names)
+
+    def _start_of_search_device_report(self) -> None:
+        for source in self._degrade_sources():
+            begin = getattr(source, "begin_search", None)
+            arm = getattr(source, "arm", None)
+            restore = getattr(source, "restore_recovered_devices", None)
+            try:
+                if callable(begin):
+                    begin()
+                # A routing chain built without the UCI warm-up (tests) is
+                # armed here; production arms it when its warm-up finishes.
+                if callable(arm) and not getattr(source, "armed", True):
+                    arm()
+                if callable(restore):
+                    restore()
+            except Exception:
+                _log.exception("multi-GPU device restore failed")
+        self._restore_primary_if_recovered()
+        self._flush_device_notes()
+        summary = self.pool_degraded_summary()
+        cb = getattr(self, "_device_note_cb", None)
+        if summary is None:
+            return
+        if cb is None:
+            _log.warning("%s", summary)
+            return
+        try:
+            cb(summary)
+        except Exception:
+            _log.debug("device note emitter raised", exc_info=True)
 
     def clear_multi_gpu_pucv(self, *, restore_fallback: bool = True) -> None:
         """Tear down the multi-GPU pool; optionally restore walker/pucv routing.
 
         ``install_multi_gpu_pucv`` closes ``_walker_pool`` and nulls ``_pucv``
         so the pool is the sole search path. Dropping the pool without
-        rebuilding those fallbacks leaves the advertised default
-        ``Threads=2`` on the single-thread Gumbel path (and leaves
-        ``UseVL`` inert even though ``_use_pucv`` is still set).
+        rebuilding those fallbacks leaves configured ``SearchWalkers > 1``
+        on the classic Gumbel path, or ``UseVL`` inert while ``_use_pucv``
+        is still set. Routing follows ``SearchWalkers`` / ``--walkers`` and
+        ``UseVL``, not ``Threads``.
 
         Pass ``restore_fallback=False`` from callers that immediately rebuild
         the path they want (``install_multi_gpu_pucv``, ``set_evaluator``) so
@@ -786,14 +1198,9 @@ class SearchWorker:
         """
         had_pool = self._pucv_pool is not None or bool(self._pucv_pool_evals)
         if self._pucv_pool is not None:
-            self._pucv_pool.close()
+            self._close_pucv_pool(self._pucv_pool)
             self._pucv_pool = None
-        for ev in self._pucv_pool_evals:
-            close = getattr(ev, "close", None)
-            if callable(close):
-                with contextlib.suppress(Exception):
-                    close()
-        self._pucv_pool_evals = []
+        self._close_pucv_pool_evals()
         self._pucv_pool_cboard = None
         if not had_pool or not restore_fallback:
             return
@@ -805,6 +1212,10 @@ class SearchWorker:
         if self._pucv_pool is None:
             return None
         return self._pucv_pool.last_stats()
+
+    def pool_search_counts(self) -> PoolSearchCounts:
+        """Pool counters summed over every chunk of the current (or last) search."""
+        return self._pool_search_counts
 
     def last_single_pucv_cache_stats(self) -> Any | None:
         """Return cache stats for the active single-thread PUCV chunker."""
@@ -839,7 +1250,24 @@ class SearchWorker:
         """
         if not evaluators_or_factories:
             raise ValueError("at least one evaluator/factory required")
+        n_dev = len(evaluators_or_factories)
+        labels = _unique_labels(devices if devices is not None else [f"#{k}" for k in range(n_dev)])
+        wedged = [(lab, wedge.wedged_earlier(lab)) for lab in labels]
+        wedged = [(lab, what) for lab, what in wedged if what is not None]
+        if wedged:
+            # A rebuild after a device wedged this session: root-parallel
+            # Gumbel needs every group, and building on the wedged device would
+            # hang (or fail) the startup. Stay on the classic path, announced.
+            lab, what = wedged[0]
+            self.clear_root_parallel_gumbel()
+            self._rpg_retired_reason = (
+                f"root-parallel Gumbel stays retired: device {lab} wedged earlier this "
+                f"session ({what}); searching classic Gumbel on the primary evaluator"
+            )
+            self.restore_classic_search_path()
+            return
         self.clear_root_parallel_gumbel()
+        self._rpg_retired_reason = None
         # Teardown only — install immediately owns the path.
         self.clear_multi_gpu_pucv(restore_fallback=False)
         if self._walker_pool is not None:
@@ -890,6 +1318,7 @@ class SearchWorker:
                 evaluator_factories=evaluators_or_factories,
                 devices=devices,
                 info_string_cb=info_string_cb,
+                startup_timeout_s=getattr(self, "_device_startup_timeout_s", None),
             )
   # Keep refs to evaluators built inside workers, for close() teardown.
             self._rpg_pool_evals = list(self._rpg_pool._evals)
@@ -900,8 +1329,13 @@ class SearchWorker:
                 evaluators=evaluators_or_factories,
                 devices=devices,
                 info_string_cb=info_string_cb,
+                startup_timeout_s=getattr(self, "_device_startup_timeout_s", None),
             )
         self.reset_tree()
+        if multi:
+            # The primary is guarded beside the pool (a failure moves root
+            # evaluations onto a surviving group): build its thread now.
+            self._ensure_primary_runner()
 
     def clear_root_parallel_gumbel(self) -> None:
         """Tear down the root-parallel Gumbel pool and revert to the
@@ -918,11 +1352,24 @@ class SearchWorker:
         ``gss_score_and_halve`` reading ``W[root]/N[root]`` — no longer holds:
         it takes the fresh ``root_qs``.
         """
+        self._close_rpg_rows_pool()
         had_pool = self._rpg_pool is not None
+        in_use: set[int] = set()
         if self._rpg_pool is not None:
             self._rpg_pool.close()
+            # A group thread still alive (stuck, or parked after a device
+            # fault, see ``wedge``) keeps its evaluator: never close it.
+            threads = list(getattr(self._rpg_pool, "_threads", ()))
+            in_use = {k for k, th in enumerate(threads) if th.is_alive()}
+            if in_use:
+                self._rpg_retired_keepalive = [
+                    *getattr(self, "_rpg_retired_keepalive", []),
+                    (self._rpg_pool, list(self._rpg_pool_evals)),
+                ]
             self._rpg_pool = None
-        for ev in self._rpg_pool_evals:
+        for k, ev in enumerate(self._rpg_pool_evals):
+            if k in in_use:
+                continue
             close = getattr(ev, "close", None)
             if callable(close):
                 with contextlib.suppress(Exception):
@@ -1419,6 +1866,162 @@ class SearchWorker:
         self._batch_mean_ms += delta / self._batch_n
         self._batch_m2_ms += delta * (dt_ms - self._batch_mean_ms)
 
+    def _chunk_rate_topology(self) -> tuple[int, ...]:
+        """Identity of what a chunk runs on: the evaluator and every search
+        helper. A rate measured on one topology says nothing about another
+        (a rebuilt evaluator, a walker pool, a multi-GPU pool), nor on the same
+        pool after one of its devices failed (the count of dropped devices is
+        part of the key, so the rate and the overrun bound start over)."""
+        try:
+            failed = len(self.failed_pool_devices())
+        except Exception:
+            failed = 0
+        return (*(
+            id(getattr(self, name, None))
+            for name in ("_evaluator", "_pucv", "_pucv_pool", "_walker_pool", "_rpg_pool")
+        ), failed)
+
+    def _note_chunk_time(self, completed: int, dt_ms: float) -> None:
+        """Fold one completed chunk into the chunk-time model of the current
+        topology (a new topology starts the model and the overrun bound over)."""
+        if completed <= 0 or dt_ms <= 0.0:
+            return
+        key = self._chunk_rate_topology()
+        if getattr(self, "_cm_key", None) != key:
+            self._cm_key, self._cm, self._cm_n = key, [0.0] * 5, 0
+            self._overrun_n, self._overrun_mean, self._overrun_var = 0, 1.0, 0.0
+        d = _CHUNK_MODEL_DECAY
+        x, t = float(completed), float(dt_ms)
+        c = self._cm
+        self._cm = [c[0] * d + 1.0, c[1] * d + x, c[2] * d + t, c[3] * d + x * x, c[4] * d + x * t]
+        self._cm_n += 1
+
+    def _chunk_model(self) -> tuple[bool, float, float, float, float] | None:
+        """``(fitted, fixed_ms, per_sim_ms, mean_sims, mean_ms)`` for the current
+        topology, or None before it has timed a chunk. ``fitted`` False: the two
+        terms are not separable yet (see `_CHUNK_MODEL_MIN_SPREAD`)."""
+        if getattr(self, "_cm_n", 0) <= 0 or self._cm_key != self._chunk_rate_topology():
+            return None
+        s0, sx, sy, sxx, sxy = self._cm
+        mean_s, mean_t = sx / s0, sy / s0
+        var = sxx / s0 - mean_s * mean_s
+        if self._cm_n >= 3 and var > (_CHUNK_MODEL_MIN_SPREAD * mean_s) ** 2:
+            per_sim = (sxy / s0 - mean_s * mean_t) / var
+            fixed = mean_t - per_sim * mean_s
+            if per_sim > 0.0:
+                if fixed < 0.0:  # noise: all of it per-sim
+                    fixed, per_sim = 0.0, mean_t / mean_s
+                return True, fixed, per_sim, mean_s, mean_t
+        return False, 0.0, 0.0, mean_s, mean_t
+
+    def _predict_chunk_ms(self, sims: int) -> float | None:
+        """Predicted wall time of a ``sims``-sim chunk, or None (no model)."""
+        m = self._chunk_model()
+        if m is None:
+            return None
+        fitted, fixed, per_sim, mean_s, mean_t = m
+        if fitted:
+            return fixed + per_sim * float(sims)
+        return max(mean_t, mean_t * float(sims) / mean_s)
+
+    def _sims_for_ms(self, ms: float) -> int | None:
+        """Largest chunk predicted to fit ``ms`` (may be <= 0), or None."""
+        m = self._chunk_model()
+        if m is None:
+            return None
+        fitted, fixed, per_sim, mean_s, mean_t = m
+        if fitted:
+            return int((ms - fixed) / per_sim)
+        return int(mean_s * ms / mean_t) if ms >= mean_t else 0
+
+    def calibrate_chunk_model(self, *, abort_factor: float | None = None) -> None:
+        """Time a few small real chunks (`_CALIBRATION_CHUNK_SIMS`, capped by
+        ChunkSims), each from a fresh tree on the start position, so the
+        chunk-time model can separate fixed cost from cost per simulation and
+        the overrun bound has its judged chunks before the first ``go``. The
+        engine calls this after the startup warmup: with only the one big
+        warmup chunk timed, the model must price a 16-simulation chunk like the
+        whole warmup chunk, and the first move at a short budget stopped after
+        a single 16-sim chunk. Leaves no tree behind."""
+        factor = _DEFAULT_ABORT_FACTOR if abort_factor is None else float(abort_factor)
+        try:
+            for sims in _CALIBRATION_CHUNK_SIMS:
+                self.reset_tree()
+                self.run(
+                    chess.Board(), stop_event=threading.Event(),
+                    deadline=Deadline(deadline_ms=None),
+                    max_nodes=min(int(sims), int(self._chunk_sims)), optimum_ms=None,
+                    abort_factor=factor,
+                )
+        finally:
+            self.reset_tree()
+
+    def measured_min_chunk_ms(self) -> float | None:
+        """Predicted wall time of the smallest time-capped chunk on the current
+        topology, or None before it has timed a chunk. Prices the minimal
+        search of the sudden-death at-once rule."""
+        return self._predict_chunk_ms(_MIN_TIME_CAPPED_CHUNK)
+
+    def _note_chunk_overrun(self, completed: int, dt_ms: float) -> None:
+        """Fold actual / predicted time of one completed chunk into the running
+        overrun estimate. Call BEFORE `_note_chunk_time` folds the same chunk
+        into the model it is judged against."""
+        if completed <= 0 or dt_ms <= 0.0:
+            return
+        pred = self._predict_chunk_ms(completed)
+        if pred is None or pred <= 0.0:
+            return
+        ratio = float(dt_ms) / pred
+        n = getattr(self, "_overrun_n", 0)
+        if n == 0:
+            mean, var = ratio, 0.0
+        else:
+            mean = getattr(self, "_overrun_mean", 1.0)
+            var = getattr(self, "_overrun_var", 0.0)
+            delta = ratio - mean
+            mean += _CHUNK_OVERRUN_ALPHA * delta
+            var = (1.0 - _CHUNK_OVERRUN_ALPHA) * (var + _CHUNK_OVERRUN_ALPHA * delta * delta)
+        self._overrun_n, self._overrun_mean, self._overrun_var = n + 1, mean, var
+
+    def _chunk_overrun_hi(self) -> float:
+        """Upper bound on actual / predicted chunk time: mean + K*sd with K =
+        ClockBatchMarginSigmas, clamped to [1, `_MAX_CHUNK_OVERRUN`];
+        `_DEFAULT_CHUNK_OVERRUN` before `_CHUNK_OVERRUN_MIN_SAMPLES` chunks."""
+        if getattr(self, "_overrun_n", 0) < _CHUNK_OVERRUN_MIN_SAMPLES:
+            return _DEFAULT_CHUNK_OVERRUN
+        k = max(0.0, float(getattr(self, "_batch_margin_sigmas", _BATCH_MARGIN_SIGMAS)))
+        hi = self._overrun_mean + k * max(0.0, self._overrun_var) ** 0.5
+        return min(_MAX_CHUNK_OVERRUN, max(1.0, hi))
+
+    def _timed_stop_margin_ms(
+        self, optimum_ms: int | None, start_remaining_ms: int | None,
+        deadline: Deadline, total_nodes: int, *, fixed_time: bool,
+    ) -> float:
+        """Stop launching chunks when not even a `_MIN_TIME_CAPPED_CHUNK` chunk
+        fits before the deadline (its modelled time, or this search's nps before
+        a model exists, times the overrun bound), plus `_STOP_RESERVE_MS` for
+        finishing the move.
+        Same gating as `_clock_time_margin_ms` (clock games, or ``movetime``
+        when the engine opts in; ClockBatchMarginSigmas 0 disables); root-
+        parallel Gumbel keeps that older batch-duration margin."""
+        if getattr(self, "_rpg_pool", None) is not None:
+            return self._clock_time_margin_ms(optimum_ms, start_remaining_ms, fixed_time=fixed_time)
+        if optimum_ms is None and not (fixed_time and start_remaining_ms is not None):
+            return 0.0
+        if getattr(self, "_batch_margin_sigmas", _BATCH_MARGIN_SIGMAS) <= 0.0:
+            return 0.0
+        smallest = self._predict_chunk_ms(_MIN_TIME_CAPPED_CHUNK)
+        if smallest is None:
+            elapsed = deadline.elapsed_ms()
+            if total_nodes <= 0 or elapsed <= 0:
+                return 0.0
+            smallest = _MIN_TIME_CAPPED_CHUNK * elapsed / total_nodes
+        margin = smallest * self._chunk_overrun_hi() + _stop_reserve_ms(deadline)
+        if getattr(self, "_overrun_n", 0) < _CHUNK_OVERRUN_MIN_SAMPLES:
+            margin = max(margin, self._clock_time_margin_ms(
+                optimum_ms, start_remaining_ms, fixed_time=fixed_time))
+        return margin
+
     def _batch_margin_ms(self, min_samples: int = _BATCH_MARGIN_MIN_SAMPLES) -> float:
         """Clock reserve = mean + K*std of measured chunk time.
 
@@ -1472,22 +2075,19 @@ class SearchWorker:
             self._walker_pool = None
         self.clear_root_parallel_gumbel()
         if self._pucv_pool is not None:
-            self._pucv_pool.close()
+            self._close_pucv_pool(self._pucv_pool)
             self._pucv_pool = None
   # Each per-GPU evaluator may also need close() (BatchCoalescingDispatcher
   # submitter etc.).
-        for ev in self._pucv_pool_evals:
-            close = getattr(ev, "close", None)
-            if callable(close):
-                with contextlib.suppress(Exception):
-                    close()
-        self._pucv_pool_evals = []
+        self._close_pucv_pool_evals()
+        self._retire_primary_runner()
         if close_evaluator:
             ev = self._evaluator
             close = getattr(ev, "close", None)
             if callable(close):
                 with contextlib.suppress(Exception):
                     close()
+            self._close_chain_source(ev)
 
     def set_evaluator(self, evaluator: BatchEvaluator, *, keep_pools: bool = False) -> None:
         """Swap in a freshly-built (and warmed-up) evaluator. BUILD, THEN SWAP.
@@ -1513,6 +2113,9 @@ class SearchWorker:
         old = self._evaluator
         pools_kept = keep_pools and (self._rpg_pool is not None or self._pucv_pool is not None)
         self._evaluator = evaluator
+        self._primary_failed = False
+        self._primary_failure_reason = None
+        self._retire_primary_runner()
         new_pool: WalkerPool | None = None
         new_pucv: PucvChunker | None = None
         try:
@@ -1545,6 +2148,33 @@ class SearchWorker:
                     close()
             except Exception:
                 pass  # the replacement is installed; a failed retire is not a failed swap
+            self._close_chain_source(old)
+
+    def _retire_primary_runner(self) -> None:
+        """Drop the primary's call thread (a new primary gets a fresh one); a
+        thread still stuck in a call is remembered for the quit-time exit."""
+        runner = getattr(self, "_primary_runner", None)
+        self._primary_runner = None
+        if runner is None:
+            return
+        if runner.wedged():
+            self._wedged_device_threads = list(getattr(self, "_wedged_device_threads", ()))
+            self._wedged_device_threads.append(runner._thread)
+        runner.close(0.5)
+
+    def _close_chain_source(self, evaluator: Any) -> None:
+        """Stop a retired routing chain's device threads (its outer wrappers do
+        not close the dispatcher inside them); remember any wedged one."""
+        src = find_degrade_source(evaluator)
+        if src is None:
+            return
+        if src.wedged_threads():
+            self._wedged_device_threads = list(getattr(self, "_wedged_device_threads", ()))
+            self._wedged_device_threads.extend(
+                r._thread for r in src._runners if r.wedged()
+            )
+        with contextlib.suppress(Exception):
+            src.close()
 
     def set_num_threads(self, n: int) -> None:
         """Rebuild the walker pool at thread count ``n`` (1 = classic Gumbel
@@ -1616,11 +2246,16 @@ class SearchWorker:
         *,
         allowed_root_indices: set[int] | None = None,
         note: str | None = None,
+        lead_move: str | None = None,
     ) -> None:
         """Emit one or more ``info`` lines, one per top-ranked PV.
 
         ``note`` (e.g. the tree-full stop reason) is appended to the first
         line's ``string`` field, so it reaches the GUI log next to the PV.
+
+        ``lead_move`` (the final emission of ``run``): rank this root move
+        first (see ``_multipv_lines``), and emit nothing when the previous
+        emission of this ``run`` already showed exactly these lines.
 
         When ``self._multi_pv`` == 1 the ``multipv`` field is omitted
         (classic single-PV UCI). When > 1 each line gets ``multipv 1..N``.
@@ -1636,9 +2271,14 @@ class SearchWorker:
             self._multi_pv,
             root_q,
             allowed_root_indices=allowed_root_indices,
+            lead_action=None if lead_move is None else _uci_to_index(board, lead_move),
         )
         if not lines:
             return
+        key = _pv_info_key(self._tree, self._root_id, total_nodes, lines)
+        if lead_move is not None and not self._is_new_pv_emission(key):
+            return
+        self._last_pv_info_key = key
         emit_multipv = self._multi_pv > 1
         tbhits = tb_probe.hits if tb_probe is not None else 0
         draw_rate = (
@@ -1646,15 +2286,21 @@ class SearchWorker:
             if self._show_wdl and self._root_wdl_logits is not None
             else 0.0
         )
-        pucv_info = _pucv_stats_string(
-            self.last_multi_gpu_pucv_stats(),
-            pending_mode=self._pucv_vloss_mode,
-        )
-        if pucv_info is None:
-            pucv_info = _single_pucv_cache_stats_string(
-                self.last_single_pucv_cache_stats(),
+        # Pool batch statistics are a diagnostic: UCI `debug on` only. Whatever
+        # string survives is printed on its own `info string` line after the
+        # PV line (`format_info`), never after `pv` on it.
+        pucv_info: str | None = None
+        if uci_debug_enabled():
+            pucv_info = _pucv_stats_string(
+                self.last_multi_gpu_pucv_stats(),
                 pending_mode=self._pucv_vloss_mode,
+                search=self._pool_search_counts,
             )
+            if pucv_info is None:
+                pucv_info = _single_pucv_cache_stats_string(
+                    self.last_single_pucv_cache_stats(),
+                    pending_mode=self._pucv_vloss_mode,
+                )
         if note is not None:
             pucv_info = note if pucv_info is None else f"{pucv_info}; {note}"
         hashfull = self._hashfull_permille()
@@ -1663,9 +2309,31 @@ class SearchWorker:
         self._seldepth = max(
             self._seldepth, max((len(pv_idx) for _, _, pv_idx in lines), default=0),
         )
+        root_key = _board_root_key(board)
         mates = _proven_line_mates(
             self._tree, self._root_id, board, [pv_idx[0] if pv_idx else None for _, _, pv_idx in lines],
+            root_key,
         )
+        # A first move that ends the game in a draw on the board (stalemate,
+        # insufficient material) scores exactly 0, whatever the tree's Q says.
+        lines = [
+            (rank, 0.0, pv_idx)
+            if pv_idx and mate is None and _board_line_is_draw(board, pv_idx[0], root_key)
+            else (rank, q, pv_idx)
+            for (rank, q, pv_idx), mate in zip(lines, mates, strict=True)
+        ]
+        # A first move the search never visited (the classic Gumbel path returns
+        # a forced root's sole move without a simulation) has no searched score:
+        # its Q is the root's network evaluation. Say so instead of passing it off
+        # as a search result; an exact mate or draw on the board is reported as such.
+        if (lines[0][2] and mates[0] is None
+                and not _board_line_is_draw(board, lines[0][2][0], root_key)
+                and _root_action_visits(self._tree, self._root_id, lines[0][2][0]) == 0):
+            unsearched = (
+                "move unsearched (0 visits): score is the network's evaluation "
+                "of this position, not a search result"
+            )
+            pucv_info = unsearched if pucv_info is None else f"{unsearched}; {pucv_info}"
         for (rank, q, pv_idx), score_mate in zip(lines, mates, strict=True):
             uci_pv = _uci_pv(board, pv_idx)
             wdl = _q_to_wdl_permille(q, draw_rate) if self._show_wdl else None
@@ -1682,6 +2350,12 @@ class SearchWorker:
                 hashfull=hashfull,
                 seldepth=self._seldepth,
             )
+
+    def _is_new_pv_emission(
+        self, key: tuple[int, int, int, tuple[tuple[int, ...], ...]],
+    ) -> bool:
+        """False when ``key`` is what the last `_emit_pv_info` already showed."""
+        return key != self._last_pv_info_key
 
     def set_max_tree_mb(self, mb: int) -> None:
         """Soft cap on the tree's resident footprint; 0 disables. Checked
@@ -1703,7 +2377,46 @@ class SearchWorker:
         regimes and could back-propagate stale values. Simpler and correct
         to reset and let the next search rebuild from scratch."""
         self._tb_probe = probe
+        self._tb_leaf_disabled_notice = None
         self.reset_tree()
+
+    def _drop_stale_tb_probe(self) -> None:
+        """Before a search: drop a C leaf probe whose table set was replaced.
+
+        Another engine in the process (or anything else calling ``_tb_ext``)
+        re-initialised or freed the one C table set after this probe was
+        built. ``probe_wdl_batch`` already refuses such a probe atomically (no
+        leaf is answered from the new set); this makes it visible and stops
+        paying for refused batches. The tree goes too: it was grown with TB
+        values from the old set. Same notice channel as the root shortcut.
+
+        The notice is repeated before EVERY later search until ``SyzygyPath``
+        is set again (like the refused-path line), so a GUI that logs only
+        part of the session cannot miss that this engine plays without leaf
+        tablebases. Re-installing automatically is not done: loading this
+        engine's path again would re-initialise the one process-wide set and
+        take it from the engine that loaded the newer one.
+        """
+        probe = self._tb_probe
+        if isinstance(probe, CLeafProbe) and not probe.is_current():
+            self.set_tb_probe(None)
+            self._tb_leaf_disabled_notice = (
+                "info string leaf tablebase probing disabled (the C Syzygy table set was "
+                "re-initialised after it was installed); set SyzygyPath again to restore it")
+            _log.warning("%s", self._tb_leaf_disabled_notice)
+        if self._tb_leaf_disabled_notice is not None and self._tb_root_notice is not None:
+            self._tb_root_notice(self._tb_leaf_disabled_notice)
+
+    def set_tb_root(
+        self, root: RootTablebase | None, *, notice: Callable[[str], object] | None = None,
+    ) -> None:
+        """Install (or clear) the root DTZ shortcut. It answers a tablebase
+        root before any tree exists, so the tree is left alone. Caller holds
+        the search barrier, as for ``set_tb_probe``. ``notice`` prints an
+        ``info string`` line (the engine's printer) when the shortcut has to
+        be dropped mid-session."""
+        self._tb_root = root
+        self._tb_root_notice = notice
 
     def leaf_tb_inactive_mode(self) -> str | None:
         """The realized search path whose leaves never see the installed Syzygy probe.
@@ -1723,7 +2436,9 @@ class SearchWorker:
         we push each move onto a local copy to compute its policy index.
 
         Returns True if the whole walk succeeded (tree reusable), False if any
-        step fell off the expanded tree (caller must call ``reset_tree``).
+        step fell off the expanded tree, or the new root is unexpanded or carries
+        a solved status its children do not re-derive (``_reroot_refusal``);
+        the caller must then call ``reset_tree``.
 
         Rerooting in place only repoints ``self._root_id`` — the discarded
         sibling subtrees stay in the arena, so the footprint climbs across a
@@ -1746,6 +2461,23 @@ class SearchWorker:
             if rid < 0:
                 return False
             b.push(mv)
+  # The self-play reuse gate (`gumbel_c.py`, `is_expanded` + root context),
+  # mirrored for the PUCT pool / walker paths, which have none of their own.
+  # A twofold repetition is a search terminal marked DRAW and never expanded,
+  # and the mark is kept when the node becomes the root: the runner then
+  # treated the root as solved with no child supporting it (a pool / walker
+  # root stayed DRAW through `go nodes 2000`; a hand-marked expanded node made
+  # the classic runner play the repeating move with `score cp 0`). So refuse
+  # (the caller resets the tree) a root that is unexpanded (nothing to reuse)
+  # or whose solved status the kept subtree does not re-derive.
+  # The root context needs no check here: reuse requires the same root FEN and
+  # move prefix (`Engine._sync_tree_root`, ponderhit), so the history is equal
+  # by construction; and PUCT-built trees bind no boards, so
+  # `root_context_matches` reads False on every descendant of them.
+        reason = _reroot_refusal(self._tree, int(rid))
+        if reason is not None:
+            self.reroots_refused[reason] = self.reroots_refused.get(reason, 0) + 1
+            return False
   # The reuse decision is deferred to `run()`, which knows the move's time
   # budget and runs under its clock (see `_resolve_pending_compaction`). Even a
   # half-empty arena can starve this move if it grows faster than the room left.
@@ -1906,7 +2638,6 @@ class SearchWorker:
     def _try_tb_shortcut(
         self,
         board: chess.Board,
-        tb_probe,
         deadline: Deadline,
         info_cb: InfoCallback | None,
         *,
@@ -1918,9 +2649,22 @@ class SearchWorker:
         to "most-popular NN prior" and yields valid but DTZ-suboptimal play.
         Bypassing MCTS here is a correctness win, not just a speed win.
         """
-        if tb_probe is None:
+        tb_root = self._tb_root
+        if tb_root is None:
             return None
-        short = _try_tb_root_bestmove(board, tb_probe, include_ponder=include_ponder)
+        try:
+            short = _try_tb_root_bestmove(board, tb_root, include_ponder=include_ponder)
+        except RootTablebaseError as exc:
+            # The C table set changed under this handle (another engine in the
+            # process re-loaded or freed it). Never answer from it: drop the
+            # shortcut, say so once, and search this root normally.
+            self._tb_root = None
+            message = (f"info string root tablebase shortcut disabled ({exc}); "
+                       "searching instead; set SyzygyPath again to restore it")
+            _log.warning("%s", message)
+            if self._tb_root_notice is not None:
+                self._tb_root_notice(message)
+            return None
         if short is None:
             return None
         if info_cb is not None:
@@ -1960,11 +2704,8 @@ class SearchWorker:
             input_history_encoding=self._cfg.input_history_encoding,
             input_extra_features=self._cfg.input_extra_features,
         )
-        if self._cfg.compute_relations:
-            rels = root_cb.compute_relations()[None, ...]
-            pol, wdl = self._evaluator.evaluate_encoded(xs, relations=rels)
-        else:
-            pol, wdl = self._evaluator.evaluate_encoded(xs)
+        rels = root_cb.compute_relations()[None, ...] if self._cfg.compute_relations else None
+        pol, wdl = self._root_eval(xs, rels)
         pol_np = np.asarray(pol, dtype=np.float32)
         wdl_np = np.asarray(wdl, dtype=np.float32).copy()
   # Probe at root so score_cp reflects TB truth on the very first chunk's
@@ -1974,6 +2715,159 @@ class SearchWorker:
         self._root_pol_logits = pol_np
         self._root_wdl_logits = wdl_np
         self._root_pol_key = board.fen()
+
+    def _root_eval(
+        self, xs: np.ndarray, rels: np.ndarray | None,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """One root evaluation: the primary, or a surviving pool device.
+
+        In multi-GPU PUCV mode the primary lives on ``devices[0]`` beside that
+        device's pool worker. If it raises while the pool still has a live
+        device, the root prior comes from the pool instead (announced once),
+        so losing the first GPU does not cost every later move its search.
+        Without a live pool the primary's error propagates unchanged.
+        """
+        source = self._rows_source()
+        primary_failed = getattr(self, "_primary_failed", False)
+        if not (primary_failed and source is not None):
+            ev = self._evaluator
+            try:
+                if rels is not None:
+                    return self._primary_call(lambda: ev.evaluate_encoded(xs, relations=rels))
+                return self._primary_call(lambda: ev.evaluate_encoded(xs))
+            except Exception as exc:
+                if source is None:
+                    raise
+                self._note_primary_failed(exc)
+        source = self._rows_source()
+        if source is None:
+            raise RuntimeError(f"{MULTI_GPU_ALL_DEVICES_FAILED} (primary and every pool device)")
+        try:
+            if source is self._pucv_pool:
+                return source.evaluate_root(xs, rels)
+            # Nothing else progresses while the search waits on its root
+            # evaluation: a stuck group is dropped at the idle-survivor
+            # threshold when another group can take the batch.
+            return source.evaluate_rows(xs, rels, idle_limit=True)
+        finally:
+            self._flush_device_notes()
+
+    def _rows_source(self) -> Any:
+        """What can evaluate rows on surviving devices' own threads once the
+        primary is out: the live multi-GPU PUCV pool, else the root-parallel
+        Gumbel pool (searching, or kept after retirement to serve the classic
+        path); None when there is neither (single device, or all dead)."""
+        pool = getattr(self, "_pucv_pool", None)
+        n_pool = getattr(pool, "n_devices", 0) if pool is not None else 0
+        if isinstance(n_pool, int) and n_pool > 0:
+            return pool
+        for rpg in (getattr(self, "_rpg_pool", None), getattr(self, "_rpg_rows_pool", None)):
+            n = getattr(rpg, "n_devices", 0) if rpg is not None else 0
+            if isinstance(n, int) and n > 0:
+                return rpg
+        return None
+
+    def _primary_call(self, fn: Callable[[], Any]) -> Any:
+        """One primary-evaluator call. With a live multi-GPU pool it runs on
+        the primary's own thread under the pool's stall rule (the 1 s idle-
+        survivor threshold: a surviving pool device can take over), so a
+        primary that stops answering raises ``DeviceStalled`` instead of
+        hanging the search thread. Without a live pool there is nothing to
+        degrade onto and the call runs inline, exactly as before."""
+        if self._rows_source() is None:
+            return fn()
+        runner = self._ensure_primary_runner()
+        return runner.call(fn, limit_s=idle_survivor_threshold_s(runner.slowest_call_s))
+
+    def _ensure_primary_runner(self) -> DeviceCallRunner:
+        """The primary's call thread; built at pool install, never on a move's clock."""
+        runner = getattr(self, "_primary_runner", None)
+        if runner is None:
+            # No Inductor TLS bootstrap: in pool mode the primary is eager (or
+            # a CUDAOwnerDispatcher, which runs its calls on its own thread).
+            runner = DeviceCallRunner(
+                "primary", device=str(getattr(self, "_device", "") or "") or None, bootstrap=False,
+            )
+            runner.timing = True
+            self._primary_runner = runner
+        return runner
+
+    def warm_primary_runner(self) -> None:
+        """Run one root-sized call on the primary's guarded thread.
+
+        The UCI engine calls this once the multi-GPU pool and the primary it
+        guards are both installed (before ``readyok``): the thread's first
+        device call (per-thread handle setup on a GPU) is not paid on a move's
+        clock, and its stall limit is seeded from a measured call, as pool
+        devices are. No-op without a pool beside the primary."""
+        if self._rows_source() is None:
+            return
+        runner = self._ensure_primary_runner()
+        if getattr(runner, "warmed", False):
+            return
+        ev = self._evaluator
+        # The same inputs a real root evaluation sends (``_ensure_root_eval_cached``):
+        # startpos encoded with this net's history encoding and extra planes,
+        # plus relations when the net uses them -- so the warmed shape / graph
+        # is the one real calls take.
+        x = np.empty((1, input_plane_count(self._cfg.input_extra_features), 8, 8), dtype=np.float32)
+        cb = CBoard.from_board(chess.Board())
+        x[0] = encode_cboard(
+            cb,
+            input_history_encoding=self._cfg.input_history_encoding,
+            input_extra_features=self._cfg.input_extra_features,
+        )
+        rels = cb.compute_relations()[None, ...] if self._cfg.compute_relations else None
+
+        def warm_call() -> Any:
+            if rels is not None:
+                return ev.evaluate_encoded(x, relations=rels)
+            return ev.evaluate_encoded(x)
+
+        try:
+            runner.call(warm_call, limit_s=getattr(self, "_device_startup_timeout_s", None))
+        except Exception as exc:
+            # A primary that cannot answer one call at install is out from the
+            # start: root evaluations go to the pool (announced at the first go).
+            if self._rows_source() is not None:
+                self._note_primary_failed(exc)
+            else:
+                _log.warning("primary warm call failed", exc_info=True)
+            return
+        runner.warmed = True
+
+    def _restore_primary_if_recovered(self) -> None:
+        """A primary dropped for a STALL whose late call came back clean is
+        re-admitted at the next ``go`` (announced), like pool devices. One that
+        raised, or was set aside with a failed device, stays out."""
+        runner = getattr(self, "_primary_runner", None)
+        if not getattr(self, "_primary_failed", False) or runner is None or not runner.restorable:
+            return
+        runner.restore()
+        self._primary_failed = False
+        self._primary_failure_reason = None
+        self._device_notes = getattr(self, "_device_notes", None) or []
+        self._device_notes.append(
+            "multi-GPU RESTORED: the primary (root-eval) evaluator answered again after its "
+            "stall; root evaluations return to it"
+        )
+
+    def _note_primary_failed(self, exc: BaseException) -> None:
+        """The primary raised or stalled beside a live pool: route root evals
+        and ``searchmoves`` to the pool from now on; announce once."""
+        if getattr(self, "_primary_failed", False):
+            return
+        wedge.note_device_fault("the primary evaluator failed")
+        self._primary_failed = True
+        what = "stopped answering" if isinstance(exc, DeviceStalled) else "failed"
+        reason = " ".join(f"{type(exc).__name__}: {exc}".split())[:160]
+        self._primary_failure_reason = f"{what}: {reason}"
+        _log.error("primary evaluator %s; root evals move to the pool", what, exc_info=exc)
+        self._device_notes = getattr(self, "_device_notes", None) or []
+        self._device_notes.append(
+            f"WARNING multi-GPU DEGRADED: the primary (root-eval) evaluator {what} "
+            f"({reason}); root evaluations and searchmoves now run on the surviving pool devices"
+        )
 
     def _root_policy_move(
         self, board: chess.Board, allowed_root_indices: set[int] | None,
@@ -2026,6 +2920,183 @@ class SearchWorker:
             return None
         move = self._root_policy_move(board, allowed)
         return move.uci() if move is not None else None
+
+    def child_bestmove(
+        self, board: chess.Board, move: chess.Move, *, searchmoves: tuple[str, ...] = (),
+        min_visits: int = 1,
+    ) -> str | None:
+        """The most-visited move at the node ``board`` + ``move`` of the CURRENT
+        tree (``board`` must be its root), or ``None``: no tree for ``board``, no
+        such child, or no child inside ``searchmoves`` with at least
+        ``min_visits`` visits.
+
+        Reads visit counts only -- no evaluation, no search. ``Engine`` uses it
+        on a ponder miss: the ponder tree's root is the position BEFORE the
+        predicted reply, and the reply's subtree is the GUI's position. Call
+        only while no search runs on this worker."""
+        tree, root_id = self._tree, self._root_id
+        if tree is None or root_id is None or self._tree_fen != board.fen():
+            return None
+        try:
+            node = int(tree.find_child(root_id, int(move_to_index(move, board))))
+            if node < 0:
+                return None
+            actions, visits = tree.get_children_visits(node)
+        except Exception:
+            return None
+        after = board.copy(stack=False)
+        after.push(move)
+        allowed = _allowed_root_indices(after, searchmoves)
+        best: int | None = None
+        best_visits = 0
+        for action, n in zip(actions.tolist(), visits.tolist(), strict=True):
+            if allowed is not None and int(action) not in allowed:
+                continue
+            if int(n) > best_visits:
+                best, best_visits = int(action), int(n)
+        if best is None or best_visits < max(1, int(min_visits)):
+            return None
+        return index_to_move(best, after).uci()
+
+    def tree_root_bestmove(
+        self, board: chess.Board, *, searchmoves: tuple[str, ...] = (),
+    ) -> str | None:
+        """The most-visited root move of the CURRENT tree when its root is
+        ``board`` and that move has at least `_TREE_ANSWER_MIN_VISITS` visits,
+        else ``None`` (the caller then prefers the previous search's choice or
+        the prior over a near-unvisited tree). Ties go to the higher completed
+        Q (the C tree keeps no per-child prior), then the lower action id.
+
+        The root match is by FEN, which ignores repetition history: a tree
+        reached through a different move order answers the same position. That
+        is acceptable for an unsearched fallback move -- the engine re-checks
+        legality, and history only changes which draws are claimable.
+        On a root proven lost the visit leader is arbitrary, so the same
+        proven-root choices as a finished search apply first, cheaply: a move
+        that draws on the board when every searched move is proven lost (the
+        drawing escape), else -- at any visit count -- the most-visited move
+        after which the opponent has no mate in one, if there is one (the full
+        longest-loss walk is too slow for an at-once answer). On a root proven
+        won, a child proven lost for the opponent, at any visit count (the
+        visit leader can be a move searched before the proof).
+        Reads the tree only. Call only while no search runs on this worker."""
+        tree, root_id = self._tree, self._root_id
+        if tree is None or root_id is None or root_id < 0 or self._tree_fen != board.fen():
+            return None
+        allowed = _allowed_root_indices(board, searchmoves)
+        try:
+            actions, visits, qs = tree.get_children_q(int(root_id), 0.0)
+        except Exception:
+            return None
+        try:
+            escape = self._drawing_escape_action(board, allowed)
+            if escape is not None:
+                return index_to_move(int(escape), board).uci()
+            root_status = int(tree.get_solved_status(int(root_id)))
+        except Exception:
+            root_status = 0
+        lost_root = root_status == -1
+        if root_status == 1:
+            # Proven won: the visit leader can predate the proof; play a
+            # child proven lost for the opponent (the most-visited one, ties
+            # as below), as `_book_answer` does. At any visit count.
+            won: tuple[int, float, int] | None = None
+            for a, n, q in zip(actions.tolist(), visits.tolist(), qs.tolist(), strict=True):
+                if allowed is not None and int(a) not in allowed:
+                    continue
+                child = int(tree.find_child(int(root_id), int(a)))
+                if child < 0 or int(tree.get_solved_status(child)) != -1:
+                    continue
+                key = (int(n), float(q), -int(a))
+                if won is None or key > won:
+                    won = key
+            if won is not None:
+                return index_to_move(-won[2], board).uci()
+        if lost_root:
+            longest: tuple[int, int, float, int] | None = None
+            for a, n, q in zip(actions.tolist(), visits.tolist(), qs.tolist(), strict=True):
+                if allowed is not None and int(a) not in allowed:
+                    continue
+                after = board.copy(stack=False)
+                after.push(index_to_move(int(a), after))
+                key = (int(not _has_mate_in_one(after)), int(n), float(q), -int(a))
+                if longest is None or key > longest:
+                    longest = key
+            if longest is not None:
+                return index_to_move(-longest[3], board).uci()
+        best: tuple[int, float, int] | None = None
+        for a, n, q in zip(actions.tolist(), visits.tolist(), qs.tolist(), strict=True):
+            if allowed is not None and int(a) not in allowed:
+                continue
+            key = (int(n), float(q), -int(a))
+            if best is None or key > best:
+                best = key
+        if best is None or best[0] < _TREE_ANSWER_MIN_VISITS:
+            return None
+        return index_to_move(-best[2], board).uci()
+
+    def reply_book_bestmove(
+        self, board: chess.Board, *, searchmoves: tuple[str, ...] = (),
+        root_only: bool = False,
+    ) -> str | None:
+        """The previous tree's choice at ``board``, or ``None``.
+
+        Safe from any thread, including while a search owns the worker: it
+        reads only the snapshot `_snapshot_reply_book` took between chunks.
+        That is what a busy-worker answer can use when the cached root prior
+        belongs to the position the stuck search is still on: the GUI's board
+        is then normally that position plus our answered move plus the reply.
+        The caller re-validates legality; ``searchmoves`` is honoured here.
+        ``root_only``: answer only when ``board`` is the snapshot's own root (the
+        tree's most-visited move there, with at least `_TREE_ANSWER_MIN_VISITS`
+        visits), which the engine prefers even over the cached prior."""
+        snap = getattr(self, "_reply_book", None)
+        if not snap:
+            return None
+        root_fen, book = snap
+        fen = board.fen()
+        if root_only and fen != root_fen:
+            return None
+        uci = book.get(fen)
+        if uci is None or (searchmoves and uci not in searchmoves):
+            return None
+        return uci
+
+    def _snapshot_reply_book(self, board: chess.Board, *, force: bool = False) -> None:
+        """Record the tree's choices around ``board`` (the root) for
+        `reply_book_bestmove`: the root itself, and the position after each of
+        the `_REPLY_BOOK_OUR_MOVES` most-visited root moves and each of the
+        `_REPLY_BOOK_REPLIES` most-visited replies to it. Runs between chunks
+        on the search thread (the tree is quiescent); at most every
+        `_REPLY_BOOK_INTERVAL_S` unless ``force``. A tree without a visited
+        root leaves the previous snapshot in place."""
+        now = time.monotonic()
+        if not force and now - getattr(self, "_reply_book_at", float("-inf")) < _REPLY_BOOK_INTERVAL_S:
+            return
+        tree, root_id = self._tree, self._root_id
+        if tree is None or root_id is None or root_id < 0 or self._tree_fen != board.fen():
+            return
+        try:
+            ours = _most_visited_children(tree, root_id, _REPLY_BOOK_OUR_MOVES, None)
+            if not ours:
+                return
+            book: dict[str, str] = {}
+            root_answer = self.tree_root_bestmove(board)  # min visits, Q tie-break
+            if root_answer is not None:
+                book[board.fen()] = root_answer
+            for action, node in ours:
+                after = board.copy(stack=False)
+                after.push(index_to_move(action, board))
+                for reply, reply_node in _most_visited_children(tree, node, _REPLY_BOOK_REPLIES, None):
+                    pos = after.copy(stack=False)
+                    pos.push(index_to_move(reply, after))
+                    answer = _book_answer(tree, reply_node, pos)
+                    if answer is not None:
+                        book[pos.fen()] = index_to_move(answer, pos).uci()
+        except Exception:
+            return  # a snapshot is an optimisation; never fail a search for it
+        self._reply_book = (board.fen(), book)
+        self._reply_book_at = now
 
     def fresh_root_policy_bestmove(
         self, board: chess.Board, *, searchmoves: tuple[str, ...] = (),
@@ -2167,6 +3238,15 @@ class SearchWorker:
             # Do NOT "optimize" this back onto the pools without first teaching them to
             # honor allowed_root_indices, or the restriction is silently ignored.
             #
+            # Beside a live multi-GPU pool the primary is one device among
+            # several: ``_run_restricted_chunk_beside_pool`` keeps the
+            # restriction when it fails, rerunning on the pool's devices.
+            if self._rows_source() is not None:
+                return self._run_restricted_chunk_beside_pool(
+                    chunk, board, tb_probe, allowed_root_indices,
+                    allow_terminal_shortcuts=allow_terminal_shortcuts,
+                    witness_stop_fn=witness_stop_fn,
+                )
             visits_before = self._root_visit_snapshot()
             value = self._run_gumbel_chunk(
                 chunk, board, tb_probe, allowed_root_indices,
@@ -2176,7 +3256,32 @@ class SearchWorker:
             return value, self._root_visits_added(visits_before)
         tb_args = () if tb_probe is None else (tb_probe,)
         if self._rpg_pool is not None:
-            return self._run_rpg_chunk(chunk, stop_event, *tb_args)
+            try:
+                return self._run_rpg_chunk(chunk, stop_event, *tb_args)
+            except Exception as exc:
+                # One RPG device failed (raised, or stuck: RPGDeviceFailure):
+                # retire the pool and carry on with the same search on the
+                # classic path (announced; per-go line). Anything else is not
+                # a device failure and propagates as before.
+                failure = exc if isinstance(exc, RPGDeviceFailure) else None
+                if failure is None:
+                    last = getattr(self._rpg_pool, "last_group_failure", None)
+                    failure = last() if callable(last) else None
+                if not isinstance(failure, RPGDeviceFailure):
+                    raise
+                self._retire_rpg_after_failure(failure, board)
+                self._pre_expand_root_for_pool(
+                    board, allowed_root_indices,
+                    allow_terminal_shortcuts=allow_terminal_shortcuts,
+                )
+                # RPG chunks are sized for a whole halving schedule across all
+                # devices; the classic path takes its own (smaller) chunk.
+                return self._run_one_chunk(
+                    min(int(chunk), self._chunk_budget(allowed_root_indices)),
+                    board, stop_event, tb_probe, allowed_root_indices,
+                    allow_terminal_shortcuts=allow_terminal_shortcuts,
+                    witness_stop_fn=witness_stop_fn,
+                )
         if self._pucv_pool is not None:
             return self._run_pucv_pool_chunk(chunk, stop_event, *tb_args)
         if self._walker_pool is not None:
@@ -2191,6 +3296,155 @@ class SearchWorker:
             witness_stop_fn=witness_stop_fn,
         )
         return value, self._root_visits_added(visits_before)
+
+    def _reset_tree_keep_root_eval(self, board: chess.Board) -> None:
+        """Drop the tree mid-search but keep this position's cached root eval
+        (the fallback move and the next chunk's priors need it)."""
+        pol, wdl, key = self._root_pol_logits, self._root_wdl_logits, self._root_pol_key
+        self.reset_tree()
+        self._tree_fen = board.fen()
+        if key == board.fen():
+            self._root_pol_logits, self._root_wdl_logits = pol, wdl
+            self._root_pol_key = key
+
+    def _run_restricted_chunk_beside_pool(
+        self,
+        chunk: int,
+        board: chess.Board,
+        tb_probe,
+        allowed_root_indices: set[int],
+        *,
+        allow_terminal_shortcuts: bool,
+        witness_stop_fn: Callable[[], bool] | None,
+    ) -> tuple[float, int]:
+        """A ``searchmoves`` chunk (classic Gumbel, restriction honoured by the
+        C path) while a multi-GPU pool is live.
+
+        The primary runs it through ``_primary_call`` (stall-watched). If the
+        primary raises or stalls, it is marked failed (announced once), the
+        half-run tree is dropped, and the SAME restricted chunk is rerun with
+        the pool's surviving devices evaluating the leaves
+        (``PoolRowsEvaluator``); later restricted chunks go there directly.
+        """
+        if not self._primary_failed:
+            guarded = GuardedPrimaryEvaluator(self._evaluator, self._primary_call)
+            visits_before = self._root_visit_snapshot()
+            try:
+                value = self._run_gumbel_chunk(
+                    chunk, board, tb_probe, allowed_root_indices,
+                    allow_terminal_shortcuts=allow_terminal_shortcuts,
+                    witness_stop_fn=witness_stop_fn,
+                    evaluator=guarded,
+                )
+                return value, self._root_visits_added(visits_before)
+            except Exception:
+                if guarded.failure is None or self._rows_source() is None:
+                    raise  # not the primary's failure (or nothing to degrade onto)
+                self._note_primary_failed(guarded.failure)
+                self._flush_device_notes()
+                self._reset_tree_keep_root_eval(board)
+        source = self._rows_source()
+        if source is None:
+            raise RuntimeError(f"{MULTI_GPU_ALL_DEVICES_FAILED} (primary and every pool device)")
+        visits_before = self._root_visit_snapshot()
+        try:
+            value = self._run_gumbel_chunk(
+                chunk, board, tb_probe, allowed_root_indices,
+                allow_terminal_shortcuts=allow_terminal_shortcuts,
+                witness_stop_fn=witness_stop_fn,
+                evaluator=PoolRowsEvaluator(source),
+            )
+        finally:
+            self._flush_device_notes()
+        return value, self._root_visits_added(visits_before)
+
+    def _retire_rpg_after_failure(self, exc: RPGDeviceFailure, board: chess.Board) -> None:
+        """Retire a root-parallel Gumbel pool one of whose devices failed.
+
+        Its candidate subtrees are half-updated and a stuck group may still
+        hold one, so the pool cannot keep searching. The same ``go`` carries on
+        with classic Gumbel:
+
+        - on the primary evaluator, when the failed device is not the
+          primary's (``devices[0]``) and the primary is healthy; the pool is
+          closed (its group threads end -- or park while a device is wedged,
+          see ``wedge``);
+        - otherwise on a surviving group's own evaluator and thread
+          (``evaluate_rows``): the pool is kept to serve those evaluations and
+          the primary is set aside (root evaluations move there too).
+
+        Announced once (naming the device that carries on), then on every go,
+        isready and searchconfig until a rebuild reinstalls the pool."""
+        pool = self._rpg_pool
+        assert pool is not None
+        abandoned: set[int] = {int(k) for k in getattr(pool, "_abandoned", ())}
+        labels: list[str] = [str(lab) for lab in getattr(pool, "_labels", ())]
+        failed_k = labels.index(exc.label) if exc.label in labels else -1
+        primary_shares_device = failed_k == 0
+        pol, wdl, key = self._root_pol_logits, self._root_wdl_logits, self._root_pol_key
+        self._rpg_pool = None
+        evals = list(self._rpg_pool_evals)
+        self._rpg_pool_evals = []
+        usable = pool.usable_groups() if hasattr(pool, "usable_groups") else []
+        use_rows = (primary_shares_device or getattr(self, "_primary_failed", False)) and bool(usable)
+        if use_rows:
+            carrier = f"device {labels[usable[0]] if labels else usable[0]}"
+            self._rpg_rows_pool = pool
+            if not getattr(self, "_primary_failed", False):
+                self._primary_failed = True
+                self._primary_failure_reason = (
+                    f"set aside: it shares device {exc.label}, which {exc.what}"
+                )
+        else:
+            carrier = "the primary evaluator"
+            # Stop without waiting for a stuck group (it is on this move's
+            # clock). After a device fault the group threads park instead of
+            # ending (``wedge``), so their evaluators are kept, not closed:
+            # closing them (or letting the threads end) crashed the process.
+            pool.close(abandoned_join_s=0.0)
+            self._rpg_retired_keepalive = [*getattr(self, "_rpg_retired_keepalive", []), (pool, evals)]
+        reason = (f"root-parallel Gumbel retired after device {exc.label} {exc.what} "
+                  f"({exc.reason}); searching classic Gumbel on {carrier}")
+        _log.error("%s", reason)
+        self._device_notes = getattr(self, "_device_notes", None) or []
+        self._device_notes.append(
+            f"WARNING multi-GPU DEGRADED: root-parallel Gumbel device {exc.label} {exc.what} "
+            f"({exc.reason}); this and later moves search classic Gumbel on {carrier} "
+            "until the pool is rebuilt"
+        )
+        self._rpg_retired_reason = reason
+        threads = list(getattr(pool, "_threads", ()))
+        self._wedged_device_threads = list(getattr(self, "_wedged_device_threads", ()))
+        self._wedged_device_threads.extend(threads[k] for k in sorted(abandoned) if k < len(threads))
+        if use_rows:
+            # Walker pool / single-thread PUCV would run on the primary.
+            if self._walker_pool is not None:
+                self._walker_pool.close()
+                self._walker_pool = None
+            self._pucv = None
+            self.reset_tree()
+        else:
+            self.restore_classic_search_path()
+        self._tree_fen = board.fen()
+        if key == board.fen():
+            self._root_pol_logits, self._root_wdl_logits = pol, wdl
+            self._root_pol_key = key
+        self._flush_device_notes()
+
+    def _classic_evaluator(self) -> Any:
+        """The evaluator classic Gumbel uses: the primary, or -- once the
+        primary is out after a root-parallel Gumbel retirement -- a surviving
+        group's own evaluator via ``evaluate_rows``."""
+        rows = getattr(self, "_rpg_rows_pool", None)
+        if rows is not None and getattr(self, "_primary_failed", False):
+            return PoolRowsEvaluator(rows)
+        return self._evaluator
+
+    def _close_rpg_rows_pool(self) -> None:
+        rows = getattr(self, "_rpg_rows_pool", None)
+        self._rpg_rows_pool = None
+        if rows is not None:
+            rows.close(abandoned_join_s=0.0)
 
     def _root_visit_total(self) -> int:
         """Visits summed over every root child (unfiltered); 0 without a root."""
@@ -2283,7 +3537,24 @@ class SearchWorker:
                 root_declined=_declined_root_reason(board),
             )
         actions, visits = self._filtered_root_visits(allowed_root_indices)
+        escape = self._drawing_escape_action(board, allowed_root_indices)
+        if escape is not None:
+            # Every searched move is proven lost, but a move left out of the
+            # tree (a winning-looking root prunes terminal draws) ends the game
+            # drawn: play it. The draw is exact, so the score is 0.
+            escape_uci = _index_to_uci(board, escape)
+            self._drawing_escape_uci = escape_uci
+            return SearchResult(
+                bestmove_uci=escape_uci,
+                ponder_uci=None,
+                nodes=total_nodes,
+                pv=(escape_uci,),
+                score_cp=q_to_cp(0.5),
+                tbhits=tb_probe.hits if tb_probe is not None else 0,
+                score_mate=None,
+            )
         bestmove_idx = self._emitted_action(actions, visits, allowed_root_indices)
+        bestmove_idx = self._longest_proven_loss(board, actions, visits, bestmove_idx)
         pv_indices = (
             _pv_from_root_action(self._tree, self._root_id, bestmove_idx)
             if bestmove_idx >= 0 else []
@@ -2320,6 +3591,139 @@ class SearchWorker:
                 if bestmove_idx >= 0 else None
             ),
         )
+
+    def _drawing_escape_action(
+        self, board: chess.Board, allowed_root_indices: set[int] | None,
+    ) -> int | None:
+        """A drawing move to play instead of a proven loss, or None.
+
+        When the network thinks the root is winning, every search path prunes
+        root moves that draw at once (classic `gumbel_c`, root-parallel
+        `prepare_root`). If every move that WAS searched is then proven lost,
+        the root is lost on the tree (classic, pool) or drawn only through the
+        pruned draw (root-parallel), and the search would play a losing move.
+        Only a move that ends the game drawn on the board counts
+        (`root_forced_draw_actions`), not one the opponent may merely claim.
+
+        The classic runner makes the same choice itself, before any proof,
+        when every move it searched scored below 0 (`gumbel_c` pruned-draw
+        fallback): its survivor is then a pruned draw that is not a tree child,
+        which `_emitted_action` cannot select, so it is honoured here."""
+        tree, root_id = self._tree, self._root_id
+        if tree is None or root_id is None:
+            return None
+        # getattr: tree-only workers built without __init__ (the tests' and
+        # tools' bare instances) have no classic survivor.
+        gi = getattr(self, "_last_gumbel_action_idx", None)
+        if (
+            gi is not None
+            and tree.find_child(root_id, int(gi)) == -1
+            and (allowed_root_indices is None or int(gi) in allowed_root_indices)
+            and root_forced_draw_actions(board, [int(gi)])
+        ):
+            return int(gi)
+        status = int(tree.get_solved_status(root_id))
+        if status not in (-1, 2):
+            return None
+        children, _ = tree.get_children_visits(root_id)
+        child_status = [
+            int(tree.get_solved_status(tree.find_child(root_id, int(a))))
+            for a in children.tolist()
+        ]
+        if status == 2 and any(cs == 2 for cs in child_status):
+            return None  # a searched move draws: normal proof-preserving choice
+        if any(cs != 1 for cs in child_status):
+            return None  # a searched move is not proven lost
+        legal = [int(move_to_index(m, board)) for m in board.legal_moves]
+        if allowed_root_indices is not None:
+            legal = [a for a in legal if a in allowed_root_indices]
+        draws = root_forced_draw_actions(board, legal)
+        return draws[0] if draws else None
+
+    def _longest_proven_loss(
+        self, board: chess.Board, actions: np.ndarray, visits: np.ndarray, chosen: int,
+    ) -> int:
+        """On a proven-lost root, the move that delays mate longest.
+
+        Every child is proven lost, so the visit leader / halving survivor is
+        arbitrary and can be the fastest loss (mated in 1 where another move
+        survives longer). Each child is ranked by how many moves it is mated
+        in: exactly 1 when the opponent has a mate in one on the board after
+        it (checked first, a board fact that needs no tree); else the proven
+        line's distance, measured by a mate walk with its own fair share of
+        the node budget (`_MATE_WALK_NODE_LIMIT` over the children, so one
+        child's large proof cannot leave the later ones unmeasured). A walk
+        that runs out counts as mated in 2 -- all that is known, since mate in
+        one was ruled out -- and ranks just above a measured mate in 2. A
+        child whose proof has no mate distance (a tablebase loss, a proof the
+        walk cannot measure) ranks first. Ties keep ``chosen``, then visits."""
+        tree, root_id = self._tree, self._root_id
+        if (tree is None or root_id is None or actions.size < 2 or chosen < 0
+                or int(tree.get_solved_status(root_id)) != -1):
+            return chosen
+        share = max(1, _MATE_WALK_NODE_LIMIT // int(actions.size))
+        walk = _MateWalk(share)  # the memo is shared: it holds finished answers only
+        best_key: tuple[float, int, int, int] | None = None
+        best = chosen
+        for action, n in zip(actions.tolist(), visits.tolist(), strict=True):
+            after = board.copy(stack=False)
+            after.push(index_to_move(int(action), after))
+            exhausted = 0
+            if _has_mate_in_one(after):
+                moves = 1.0
+            else:
+                walk.visits, walk.exhausted = 0, False
+                mate = _proven_line_mate(tree, root_id, board, int(action), walk)
+                if walk.exhausted:
+                    moves, exhausted = 2.0, 1
+                else:
+                    moves = float("inf") if mate is None else float(abs(mate))
+            key = (moves, exhausted, int(int(action) == chosen), int(n))
+            if best_key is None or key > best_key:
+                best_key, best = key, int(action)
+        return best
+
+    def _depth_pv_len(self, pv_indices: list[int], max_depth: int | None) -> int:
+        """PV length as the ``go depth`` bound sees it.
+
+        A PV that ends on a proven node cannot be deepened, but that alone
+        does not decide the move: the visit leader can sit on a drawn or lost
+        line (a stalemate in a won KQK, an in-tree twofold repetition) while an
+        unproven sibling is better. So the proven end counts as complete --
+        ``max_depth`` -- only when nothing better can exist: the ROOT is proven
+        won or lost, the root is proven drawn AND every one of its children is
+        proven, or the PV's first move is a proven win for the side to move.
+        A drawn root alone does not count: the C tree marks an in-tree twofold
+        LEAF drawn, and after `advance_root` reroots onto such a node (status
+        copied by compaction) the new root reads drawn with unproven children
+        -- `go depth 4` then stopped after one chunk on an arbitrary move. With
+        every child proven no further search can reach an unproven sibling or
+        change the verdict (statuses are never cleared), so waiting cannot
+        improve the move even when a child's draw rests on a twofold. (A
+        position whose only move stalemates never answered `go depth 4` on the
+        pool / walker paths.) Otherwise the raw length, and a ``go depth`` the
+        search cannot complete waits for ``stop`` as before. On the pool /
+        walker / root-parallel paths a proven root re-visits its proven lines
+        forever, so without this the depth bound never ended."""
+        n = len(pv_indices)
+        tree, root = self._tree, self._root_id
+        if max_depth is None or n == 0 or n >= max_depth or tree is None or root is None:
+            return n
+        first = int(tree.find_child(root, int(pv_indices[0])))
+        root_status = int(tree.get_solved_status(root))
+        decided = (
+            root_status in (1, -1)
+            or (root_status == 2 and _every_child_proven(tree, root))
+            or (first >= 0 and int(tree.get_solved_status(first)) == -1)
+        )
+        if not decided:
+            return n
+        node = root
+        for action in pv_indices:
+            node = int(tree.find_child(node, int(action)))
+            if node < 0:
+                return n
+        return int(max_depth) if int(tree.get_solved_status(node)) != 0 else n
 
     def _root_solved_status(self) -> int:
         tree, root_id = self._tree, self._root_id
@@ -2461,40 +3865,58 @@ class SearchWorker:
     ) -> int:
         """Shrink ``chunk`` to the sims that fit in the remaining deadline.
 
-        The hard deadline is only checked between chunks and the pucv pool isn't
-        handed the deadline, so a big scaled multi-GPU chunk could run past the
-        time budget. Once an nps estimate exists (after the first chunk), cap the
-        chunk at ``nps * remaining_ms``; floor it at ``_chunk_sims`` so the base
-        single-GPU granularity (whose overrun is ~one base chunk = negligible) is
-        never reduced. No-op for open-ended (no deadline) searches."""
+        The hard deadline is only checked between chunks (the classic Gumbel
+        chunk cannot be interrupted) and the pucv pool isn't handed the
+        deadline, so a chunk sized without the clock runs past it. Once this
+        search has an nps estimate (after its first chunk), cap the chunk at
+        the modelled sims for ``(remaining_ms - reserve) / _chunk_overrun_hi()``
+        (this search's own nps before a model exists), floored at
+        `_MIN_TIME_CAPPED_CHUNK` -- NOT at
+        ``_chunk_sims``: a deadline shorter than one base chunk used to overrun
+        by a whole chunk (57 ms deadline, 365 ms wall on CPU). Root-parallel
+        Gumbel keeps the ``_chunk_sims`` floor (its schedule needs the sims).
+        No-op for open-ended (no deadline) searches, so ``go nodes`` / untimed
+        searches are untouched."""
         remaining_ms = deadline.remaining_ms()
         if remaining_ms is None:
             return chunk
+        # getattr: unit tests may construct SearchWorker via object.__new__
+        # without running __init__.
+        rpg = getattr(self, "_rpg_pool", None) is not None
         if total_nodes <= 0:
-  # First chunk: no nps estimate yet. A scaled multi-GPU chunk (per_device *
-  # n_devices) could run unbounded past the deadline before the between-chunks
-  # check — a time forfeit on move 1. Bound it to the base single-GPU granularity,
-  # AND to a conservative bootstrap-nps time cap so a tight budget (e.g. 100ms
-  # matched_time, where one full _chunk_sims=2048 chunk would itself overrun)
-  # shrinks the first chunk. A normal/long budget leaves it at _chunk_sims; the
-  # measured nps then caps every later chunk.
+  # First chunk: no nps estimate for this search yet. A scaled multi-GPU chunk
+  # (per_device * n_devices) could run unbounded past the deadline before the
+  # between-chunks check — a time forfeit on move 1. Bound it to the base
+  # single-GPU granularity AND to a time cap: the chunk-time model's fit to
+  # 1 / max(B, `_FIRST_CHUNK_MIN_OVERRUN`) of the usable time, or before any
+  # chunk has been timed on this topology a conservative bootstrap nps. A
+  # normal/long budget leaves it at _chunk_sims.
   #
   # Exception: root-parallel Gumbel *requires* a large first schedule or
   # early-phase vpa collapses (vpa≈5 at 512 sims → GPU batch starvation).
-  # Cap only by bootstrap time, not by base _chunk_sims.
-            boot_cap = int(_BOOTSTRAP_NPS_PER_MS * remaining_ms)
-            time_bound = max(_MIN_FIRST_CHUNK, boot_cap)
-            # getattr: unit tests may construct SearchWorker via
-            # object.__new__ without running __init__.
-            if getattr(self, "_rpg_pool", None) is not None:
+  # Cap only by time, not by base _chunk_sims.
+            usable = max(0.0, remaining_ms - _stop_reserve_ms(deadline))
+            fit = self._sims_for_ms(
+                usable / max(self._chunk_overrun_hi(), _FIRST_CHUNK_MIN_OVERRUN),
+            )
+            if fit is not None:
+                time_bound = max(_MIN_TIME_CAPPED_CHUNK, fit)
+            else:
+                time_bound = max(_MIN_FIRST_CHUNK, int(_BOOTSTRAP_NPS_PER_MS * remaining_ms))
+            if rpg:
                 return min(chunk, time_bound)
             return min(chunk, self._chunk_sims, time_bound)
         elapsed = deadline.elapsed_ms()
         if elapsed <= 0:
             return chunk
         nps = total_nodes / elapsed
-        time_cap = int(nps * remaining_ms)
-        return min(chunk, max(self._chunk_sims, time_cap))
+        if rpg:
+            return min(chunk, max(self._chunk_sims, int(nps * remaining_ms)))
+        usable_ms = max(0.0, remaining_ms - _stop_reserve_ms(deadline))
+        time_cap = self._sims_for_ms(usable_ms / self._chunk_overrun_hi())
+        if time_cap is None:  # no model on this topology yet: this search's nps
+            time_cap = int(nps * usable_ms / self._chunk_overrun_hi())
+        return min(chunk, max(_MIN_TIME_CAPPED_CHUNK, time_cap))
 
     def _ensure_shared_tree_headroom(self, upcoming_sims: int) -> int:
         """Pre-grow the shared tree for the next concurrent chunk and return the
@@ -2736,6 +4158,7 @@ class SearchWorker:
         stop_sensitive: bool = False,
         fixed_time_margin: bool = False,
         mate_moves: int | None = None,
+        final_info: bool = True,
     ) -> SearchResult:
         """Search until any of: stop_event set, deadline expired, max_nodes hit,
         PV length ≥ max_depth, or (``optimum_ms`` set) the visit-margin abort
@@ -2751,14 +4174,29 @@ class SearchWorker:
 
         ``mate_moves`` (UCI ``go mate N``): also stop as soon as a mate in
         <= N moves is proven at the root (see ``_proven_line_mate``).
+
+        ``final_info`` (with ``info_cb``): after the last chunk, emit the info
+        lines once more with the returned ``bestmove`` as rank 1 (its own Q and
+        mate score), unless the last emission already showed exactly that. The
+        in-search lines rank by visits; the Gumbel survivor can differ. Off for
+        a ponder phase, whose root is the position before the predicted reply.
         """
         fen = board.fen()
+  # Multi-GPU degrade bookkeeping, once per search: re-admit devices whose
+  # stalled call came back clean, print pending drop/restore notes (including
+  # one a parked, silenced search could not print), then -- while still
+  # degraded -- say so on EVERY search, not just once.
+        if (getattr(self, "_device_notes", None) or self._pucv_pool is not None
+                or getattr(self, "_rpg_retired_reason", None) is not None
+                or self._chain_degrade_source() is not None):
+            self._start_of_search_device_report()
   # A compaction `advance_root` scheduled runs here, on this move's clock.
   # `stop_sensitive`: ponder / `go infinite`, where an uninterruptible
   # compaction would delay the answer to `stop` / `ponderhit`.
         self._resolve_pending_compaction(
             deadline, optimum_ms, max_nodes=max_nodes, stop_sensitive=stop_sensitive,
         )
+        self._drop_stale_tb_probe()
         if self._tree is None or self._tree_fen != fen:
             self._tree = None
             self._root_id = None
@@ -2805,7 +4243,6 @@ class SearchWorker:
             if allowed_root_indices is not None
             else self._try_tb_shortcut(
                 board,
-                tb_probe,
                 deadline,
                 info_cb,
                 include_ponder=include_ponder,
@@ -2826,7 +4263,10 @@ class SearchWorker:
 
         self._last_gumbel_action_idx = None
         self._seldepth = 0
+        self._last_pv_info_key = None
+        self._drawing_escape_uci = None
         self.last_stop_reason = None
+        self._pool_search_counts = PoolSearchCounts()
         self._mate_check_key = None
         self._ensure_root_eval_cached(board, tb_probe)
         if allowed_root_indices is not None and self._rpg_pool is not None:
@@ -2877,6 +4317,9 @@ class SearchWorker:
         forced_root = optimum_ms is not None and _root_move_count(
             board, allowed_root_indices,
         ) == 1
+        mate_forced_root = mate_moves is not None and _root_move_count(
+            board, allowed_root_indices,
+        ) == 1
 
         def witness_stop() -> bool:
             nonlocal witness_checks_remaining
@@ -2885,6 +4328,9 @@ class SearchWorker:
             witness_checks_remaining -= 1
             return False
 
+  # The carried subtree's choices, before the first chunk can make this search
+  # unreachable (see `reply_book_bestmove`).
+        self._snapshot_reply_book(board, force=True)
         while True:
   # Hash-capped growth step on whatever tree the previous chunk left (the
   # classic Gumbel path creates its tree inside the first chunk).
@@ -2933,9 +4379,22 @@ class SearchWorker:
             _chunk_t0 = time.monotonic()
             _footprint_before = self._tree_footprint_bytes()
             _visits_before = self._root_visit_snapshot()
+  # The reserve this chunk's early stop is computed with. `batch_ms_hi` decays
+  # with every batch, so the reserve re-read after the chunk can be smaller: a
+  # chunk that stopped inside the launch reserve (possibly before any sim) would
+  # then not count as a time stop and ended the go through the zero-progress
+  # break with no stop reason. The stop check below uses the larger of the two.
+            chunk_reserve_ms = self._walker_stop_reserve_ms(
+                deadline, start_remaining_ms, allowed_root_indices,
+            )
+            chunk_stop = self._walker_chunk_stop(
+                stop_event, deadline, start_remaining_ms, allowed_root_indices,
+                reserve_ms=chunk_reserve_ms,
+            )
             try:
                 last_value, completed = self._run_one_chunk(
-                    chunk, board, stop_event, tb_probe, allowed_root_indices,
+                    chunk, board, chunk_stop,
+                    tb_probe, allowed_root_indices,
                     allow_terminal_shortcuts=allow_terminal_shortcuts,
                     witness_stop_fn=witness_stop,
                 )
@@ -2964,7 +4423,7 @@ class SearchWorker:
                 if self._should_stop_search(
                     stop_event=stop_event, deadline=deadline,
                     max_nodes=max_nodes, max_depth=max_depth,
-                    total_nodes=total_nodes, pv_len=len(pv_indices),
+                    total_nodes=total_nodes, pv_len=self._depth_pv_len(pv_indices, max_depth),
                     time_margin_ms=self._clock_time_margin_ms(optimum_ms, start_remaining_ms, fixed_time=fixed_time_margin),
                 ) is not None:
                     raise
@@ -2987,7 +4446,11 @@ class SearchWorker:
   # work (declined/forced root) took ~0 ms and would drag the batch-time
   # statistics toward zero, shrinking the margin for the real chunks.
             if int(completed) > 0:
-                self._record_batch_ms((time.monotonic() - _chunk_t0) * 1000.0)
+                _chunk_ms = (time.monotonic() - _chunk_t0) * 1000.0
+                self._record_batch_ms(_chunk_ms)
+                self._note_chunk_overrun(int(completed), _chunk_ms)  # judged first,
+                self._note_chunk_time(int(completed), _chunk_ms)  # then folded in
+                self._snapshot_reply_book(board)
   # Count the sims actually completed, not the requested chunk: a pool chunk
   # cut short by stop_event would otherwise inflate reported nodes AND the nps
   # estimate `_time_capped_chunk` sizes later chunks with.
@@ -3028,14 +4491,29 @@ class SearchWorker:
 
   # Batch-time-variance clock margin: clock games only, capped so a bad early
   # estimate can't reserve away the whole move (see `_clock_time_margin_ms`).
-            time_margin_ms = self._clock_time_margin_ms(optimum_ms, start_remaining_ms, fixed_time=fixed_time_margin)
+            time_margin_ms = self._timed_stop_margin_ms(
+                optimum_ms, start_remaining_ms, deadline, total_nodes, fixed_time=fixed_time_margin,
+            )
+  # A walker chunk launched with less than one walker batch left would stop at
+  # once (`_walker_chunk_stop`): stop here instead of spinning empty chunks.
+            time_margin_ms = max(time_margin_ms, chunk_reserve_ms, self._walker_stop_reserve_ms(
+                deadline, start_remaining_ms, allowed_root_indices,
+            ))
             stop_reason = self._should_stop_search(
                 stop_event=stop_event, deadline=deadline,
                 max_nodes=max_nodes, max_depth=max_depth,
-                total_nodes=total_nodes, pv_len=len(pv_indices),
+                total_nodes=total_nodes, pv_len=self._depth_pv_len(pv_indices, max_depth),
                 time_margin_ms=time_margin_ms,
                 tree_growth_bytes=self._tree_footprint_bytes() - _footprint_before,
             )
+  # A walker chunk whose reserve stop has fired is a time stop, whatever the
+  # re-check above says: `remaining_ms()` floors to whole ms, so a chunk that
+  # stopped at its reserve with no batch in flight re-reads remaining == reserve
+  # and `rem < reserve` is false. The next chunk then launched already stopped,
+  # completed 0 sims, and a depth/node-bounded go ended as `no_progress`.
+            if (stop_reason not in ("external", "time_margin")
+                    and isinstance(chunk_stop, _EarlyStopEvent) and chunk_stop.reserve_reached()):
+                stop_reason = "time_margin"
             if stop_reason is None and mate_moves is not None:
                 if self._proven_mate_within(board, mate_moves, allowed_root_indices) is not None:
                     stop_reason = "mate"
@@ -3045,6 +4523,27 @@ class SearchWorker:
                     # no later chunk can prove anything new, so idling to the
                     # implicit cap would only burn the clock.
                     stop_reason = "mate_solved_root"
+                elif mate_forced_root and (
+                    int(completed) == 0
+                    # Won / lost; a drawn forced root (no mate for the mover
+                    # can exist) ends at the forced-root budget below.
+                    or self._root_solved_status() in (1, -1)
+                    or total_nodes >= _FORCED_ROOT_MATE_SIMS_PER_MOVE * int(mate_moves)
+                ):
+                    # A forced root: the move is decided, so the only open
+                    # question is a mate for the mover behind it. Answer when
+                    # the search cannot grow (the classic path returns the sole
+                    # move without simulating), when the root is proven (its
+                    # one child is: won with no mate <= N found, drawn, lost),
+                    # or once the forced-root mate budget is spent. The pool /
+                    # walker paths simulate a forced root (completed > 0) and
+                    # would otherwise run to the implicit 60 s cap.
+                    stop_reason = "mate_forced_root"
+                elif self._root_solved_status() == -1:
+                    # The side to move is proven lost: no mate for it can be
+                    # found, and the pool / walker paths, which keep visiting
+                    # the proven lines, would otherwise run to the implicit cap.
+                    stop_reason = "mate_unreachable"
             if stop_reason is not None:
                 self.last_stop_reason = stop_reason
   # Tree-bytes stops emit a final info line whose `string` names the reason —
@@ -3075,27 +4574,92 @@ class SearchWorker:
   # briefly on the stop event instead of spinning a core.
             if int(completed) == 0 and not stop_event.is_set():
                 if max_nodes is not None or max_depth is not None:
+                    self.last_stop_reason = "no_progress"
                     break
                 stop_event.wait(_IDLE_CHUNK_WAIT_S)
-
-  # Every search that reached the tree reports at least one info line (score +
-  # pv) before bestmove: a forced root banks after one chunk, long before the
-  # first 1 s info tick, and GUIs / broadcasts expect a line per move.
-        if info_cb is not None and not info_emitted[0] and self._root_id is not None:
-            self._emit_pv_info(
-                info_cb, board, float(last_value), total_nodes,
-                deadline.elapsed_ms(), tb_probe,
-                allowed_root_indices=allowed_root_indices,
-            )
 
         self._record_growth_rate(
             total_nodes, _rate_nodes_before, (time.monotonic() - _rate_t0) * 1000.0,
         )
-        return self._build_final_search_result(
+        result = self._build_final_search_result(
             board=board, total_nodes=total_nodes,
             last_value=last_value, tb_probe=tb_probe,
             allowed_root_indices=allowed_root_indices,
             include_ponder=include_ponder,
+        )
+  # Every search that reached the tree reports at least one info line (score +
+  # pv) before bestmove: a forced root banks after one chunk, long before the
+  # first 1 s info tick, and GUIs / broadcasts expect a line per move. With
+  # `final_info` the last line set leads with the move `bestmove` plays: GUIs
+  # and match logs show the last PV and score as the engine's choice.
+        if info_cb is not None and self._drawing_escape_uci is not None:
+            # The drawing escape is not a tree child, so the PV lines cannot
+            # lead with it: report it on its own line, matching bestmove.
+            info_cb(
+                nodes=total_nodes,
+                elapsed_ms=deadline.elapsed_ms(),
+                score_cp=q_to_cp(0.5),
+                pv=(self._drawing_escape_uci,),
+                tbhits=tb_probe.hits if tb_probe is not None else 0,
+                score_mate=None,
+                multipv=1 if self._multi_pv > 1 else None,
+                wdl=(0, 1000, 0) if self._show_wdl else None,
+                string="every searched move is lost or below a draw; playing a move that draws",
+                hashfull=self._hashfull_permille(),
+                seldepth=max(self._seldepth, 1),
+            )
+        elif info_cb is not None and self._root_id is not None and (
+                final_info or not info_emitted[0]):
+            self._emit_pv_info(
+                info_cb, board, float(last_value), total_nodes,
+                deadline.elapsed_ms(), tb_probe,
+                allowed_root_indices=allowed_root_indices,
+                lead_move=result.bestmove_uci if final_info else None,
+            )
+        return result
+
+    def _walker_stop_reserve_ms(
+        self, deadline: Deadline, start_remaining_ms: int | None,
+        allowed_root_indices: set[int] | None,
+    ) -> float:
+        """How long before a finite deadline a walker-pool chunk must be told
+        to stop: one walker's in-flight batch (`WalkerPool.batch_ms_hi`, the
+        decayed maximum measured on this pool). A walker that has submitted a
+        batch sees a stop only after that batch is evaluated and integrated, so
+        a stop AT the deadline ended the search one batch late -- with the
+        default gather (32 leaves a batch) late enough on CPU that the deadline
+        watchdog answered an unsearched move. Capped at
+        `_MAX_BATCH_MARGIN_FRACTION` of the move's starting budget. 0.0 off the
+        walker path, without a deadline, or before the pool has timed a batch."""
+        # getattr: unit tests may construct SearchWorker via object.__new__.
+        pool = getattr(self, "_walker_pool", None)
+        if (allowed_root_indices is not None or pool is None
+                or getattr(self, "_rpg_pool", None) is not None
+                or getattr(self, "_pucv_pool", None) is not None
+                or deadline.remaining_ms() is None):
+            return 0.0
+        reserve = float(pool.batch_ms_hi())
+        if start_remaining_ms is not None:
+            reserve = min(reserve, _MAX_BATCH_MARGIN_FRACTION * float(start_remaining_ms))
+        return max(0.0, reserve)
+
+    def _walker_chunk_stop(
+        self, stop_event: threading.Event, deadline: Deadline,
+        start_remaining_ms: int | None, allowed_root_indices: set[int] | None,
+        *, reserve_ms: float | None = None,
+    ) -> threading.Event:
+        """The stop event a walker-pool chunk polls: ``stop_event``, or also set
+        once the deadline is within `_walker_stop_reserve_ms` (one walker
+        batch), so batches in flight at the stop finish by the deadline.
+        ``stop_event`` itself off the walker path or without a reserve."""
+        reserve = reserve_ms if reserve_ms is not None else self._walker_stop_reserve_ms(
+            deadline, start_remaining_ms, allowed_root_indices,
+        )
+        remaining = deadline.remaining_ms()
+        if reserve <= 0.0 or remaining is None:
+            return stop_event
+        return _EarlyStopEvent(
+            stop_event, time.monotonic() + (float(remaining) - reserve) / 1000.0,
         )
 
     def _run_walker_chunk(
@@ -3123,6 +4687,33 @@ class SearchWorker:
         allowed_root_indices: set[int] | None = None,
         allow_terminal_shortcuts: bool = True,
         witness_stop_fn: Callable[[], bool] | None = None,
+        evaluator: Any = None,
+    ) -> float:
+        try:
+            return self._run_gumbel_chunk_inner(
+                chunk, board, tb_probe, allowed_root_indices,
+                allow_terminal_shortcuts=allow_terminal_shortcuts,
+                witness_stop_fn=witness_stop_fn,
+                evaluator=evaluator if evaluator is not None else self._classic_evaluator(),
+            )
+        finally:
+            # A routing-chain device, or a root-parallel group carrying classic
+            # Gumbel after a retirement, dropped mid-chunk is announced here --
+            # before this move's bestmove.
+            if (self._chain_degrade_source() is not None
+                    or getattr(self, "_rpg_rows_pool", None) is not None):
+                self._flush_device_notes()
+
+    def _run_gumbel_chunk_inner(
+        self,
+        chunk: int,
+        board: chess.Board,
+        tb_probe,
+        allowed_root_indices: set[int] | None,
+        *,
+        allow_terminal_shortcuts: bool,
+        witness_stop_fn: Callable[[], bool] | None,
+        evaluator: Any,
     ) -> float:
         gumbel_result = run_gumbel_root_many_c(
             model=None,
@@ -3142,7 +4733,7 @@ class SearchWorker:
                 gumbel_scale=self._root_noise_scale,
                 temperature=0.0,
             ),
-            evaluator=self._evaluator,
+            evaluator=evaluator,
             pre_pol_logits=self._root_pol_logits,
             pre_wdl_logits=self._root_wdl_logits,
             tree=self._tree,
@@ -3188,13 +4779,24 @@ class SearchWorker:
         assert self._root_id is not None
         assert self._pucv_pool is not None
         assert self._pucv_pool_cboard is not None
-        completed = self._pucv_pool.run(
-            tree=self._tree,
-            root_id=self._root_id,
-            root_cboard=self._pucv_pool_cboard,
-            target_sims=chunk,
-            stop_event=stop_event, **({"tb_probe": tb_probe} if tb_probe is not None else {}),
-        )
+        # Re-admit a device whose stalled call has since answered: a false
+        # drop then costs one slow call, not the rest of the move. Lock-free
+        # no-op on the healthy path (nothing restorable).
+        restore = getattr(self._pucv_pool, "restore_recovered_devices", None)
+        if callable(restore):
+            restore()
+        try:
+            completed = self._pucv_pool.run(
+                tree=self._tree,
+                root_id=self._root_id,
+                root_cboard=self._pucv_pool_cboard,
+                target_sims=chunk,
+                stop_event=stop_event, **({"tb_probe": tb_probe} if tb_probe is not None else {}),
+            )
+            self._pool_search_counts.add(self._pucv_pool.last_stats())
+        finally:
+            # A device dropped mid-chunk is announced here, on the search thread.
+            self._flush_device_notes()
         return self._tree.node_q(self._root_id), int(completed)
 
     def _run_rpg_chunk(
@@ -3533,17 +5135,107 @@ def _proven_line_mate(
 
 def _proven_line_mates(
     tree: MCTSTree | None, root_id: int | None, board: chess.Board,
-    first_actions: list[int | None],
+    first_actions: list[int | None], root_key: object | None = None,
 ) -> list[int | None]:
     """`_proven_line_mate` for each line of one info emission (None for a line
     with no first move), all under ONE shared `_MateWalk` budget."""
     if tree is None or root_id is None:
         return [None] * len(first_actions)
     walk = _MateWalk()
-    return [
-        None if action is None else _proven_line_mate(tree, root_id, board, int(action), walk)
-        for action in first_actions
-    ]
+    if root_key is None:
+        root_key = _board_root_key(board)
+    out: list[int | None] = []
+    for action in first_actions:
+        if action is None:
+            out.append(None)
+            continue
+        mate = _proven_line_mate(tree, root_id, board, int(action), walk)
+        if mate is None:
+            # Exact distance-1 facts the tree may not have proven (a forced
+            # move the classic path never visits; a pool tree whose PV missed
+            # the opponent's mate).
+            mate = _board_line_mate(board, int(action), root_key)
+        out.append(mate)
+    return out
+
+
+def _root_action_visits(tree: MCTSTree | None, root_id: int | None, action: int) -> int:
+    """Visits of root ``action`` (0 when it has no edge or there is no tree)."""
+    if tree is None or root_id is None:
+        return 0
+    actions, visits = tree.get_children_visits(root_id)
+    hit = actions == int(action)
+    return int(visits[hit].max()) if bool(hit.any()) else 0
+
+
+# The board facts of a root move (exact distance-1 mate, drawn on the board)
+# depend only on the root position and its reversible history, so they are
+# computed once per (root, move) instead of once per info emission: at MultiPV
+# 256 every emission asks for every legal move. Bounded; cleared when full.
+_BOARD_FACTS_CACHE: dict[tuple[object, int], tuple[int | None, bool]] = {}
+_BOARD_FACTS_CACHE_MAX = 8192
+
+
+def _board_root_key(board: chess.Board) -> tuple[str, tuple[str, ...]]:
+    """Identifies ``board`` for the board-facts cache: the FEN plus the moves
+    since the last irreversible one (what the repetition guard reads)."""
+    stack = board.move_stack
+    hm = board.halfmove_clock
+    tail = tuple(m.uci() for m in stack[len(stack) - hm:]) if hm and stack else ()
+    return board.fen(), tail
+
+
+def _board_line_facts(
+    board: chess.Board, action: int, root_key: object | None = None,
+) -> tuple[int | None, bool]:
+    """``(_board_move_mate, _board_move_is_draw)`` for root policy index
+    ``action``, cached per root position."""
+    key = (_board_root_key(board) if root_key is None else root_key, int(action))
+    facts = _BOARD_FACTS_CACHE.get(key)
+    if facts is None:
+        move = index_to_move(int(action), board)
+        facts = (_board_move_mate(board, move), _board_move_is_draw(board, move))
+        if len(_BOARD_FACTS_CACHE) >= _BOARD_FACTS_CACHE_MAX:
+            _BOARD_FACTS_CACHE.clear()
+        _BOARD_FACTS_CACHE[key] = facts
+    return facts
+
+
+def _board_line_mate(board: chess.Board, action: int, root_key: object | None = None) -> int | None:
+    """`_board_move_mate` for root policy index ``action``."""
+    return _board_line_facts(board, action, root_key)[0]
+
+
+def _board_move_mate(board: chess.Board, move: chess.Move) -> int | None:
+    """Exact ``score mate`` for ``move`` from the board alone: 1 when it mates,
+    -1 when the opponent then has a mate in one (the worst value a move can
+    have, and one the opponent can always take), else None. None too when the
+    move makes a draw claimable (50-move counter, threefold): the mover may
+    claim it instead of facing the mate."""
+    after = board.copy(stack=False)
+    after.push(move)
+    if after.is_checkmate():
+        return 1
+    if after.halfmove_clock >= 100 or not _has_mate_in_one(after):
+        return None
+    full = board.copy()  # the repetition check needs the move stack
+    full.push(move)
+    return None if full.is_repetition(3) else -1
+
+
+def _board_line_is_draw(board: chess.Board, action: int, root_key: object | None = None) -> bool:
+    """`_board_move_is_draw` for root policy index ``action``."""
+    return _board_line_facts(board, action, root_key)[1]
+
+
+def _board_move_is_draw(board: chess.Board, move: chess.Move) -> bool:
+    """True when ``move`` ends the game drawn on the board: stalemate,
+    insufficient material, or the 75-move rule (exact score 0). A draw that is
+    merely claimable (threefold, 50-move) is not one: the game goes on."""
+    after = board.copy(stack=False)
+    after.push(move)
+    return (after.is_stalemate() or after.is_insufficient_material()
+            or after.is_seventyfive_moves())
 
 
 def _child_visit_order(
@@ -3573,10 +5265,15 @@ def _multipv_lines(
     n: int,
     root_q_default: float,
     allowed_root_indices: set[int] | None = None,
+    lead_action: int | None = None,
 ) -> list[tuple[int, float, list[int]]]:
     """Return up to ``n`` (rank, q, pv_indices) triples, ranking known WIN/DRAW
     witnesses before visits. Rank is 1-based (UCI convention: ``multipv 1`` = best).
     Each pv_indices preserves known WIN/DRAW proofs before following most visits.
+
+    ``lead_action`` (a root child) is moved to rank 1, the rest keep their order:
+    the final emission puts the move ``bestmove`` plays first, since the Gumbel
+    survivor need not be the visit leader. Absent from the children: no change.
 
     At n=1 this is equivalent to ``_best_move_and_pv`` plus a Q read,
     so callers can always route through this helper.
@@ -3591,7 +5288,12 @@ def _multipv_lines(
         qs = qs[keep]
         if actions.size == 0:
             return []
-    order = _child_visit_order(tree, root_id, actions, visits)[:max(1, int(n))]
+    order = _child_visit_order(tree, root_id, actions, visits)
+    if lead_action is not None:
+        at = np.flatnonzero(actions[order] == int(lead_action))
+        if at.size:
+            order = np.concatenate((order[at[:1]], np.delete(order, int(at[0]))))
+    order = order[:max(1, int(n))]
     out: list[tuple[int, float, list[int]]] = []
     for rank, i in enumerate(order.tolist(), start=1):
         move = int(actions[i])
@@ -3607,6 +5309,15 @@ def _multipv_lines(
             cid = tree.find_child(cid, nxt)
         out.append((rank, q, pv))
     return out
+
+
+def _pv_info_key(
+    tree: MCTSTree, root_id: int, total_nodes: int,
+    lines: list[tuple[int, float, list[int]]],
+) -> tuple[int, int, int, tuple[tuple[int, ...], ...]]:
+    """What one `_emit_pv_info` call showed: same tree, root and node count
+    means the same Q/mate per line, so equal keys mean equal lines (bar time)."""
+    return (id(tree), int(root_id), int(total_nodes), tuple(tuple(pv) for _, _, pv in lines))
 
 
 
@@ -3635,22 +5346,23 @@ def _allowed_root_indices(board: chess.Board, root_moves: tuple[str, ...]) -> se
 
 
 def _try_tb_root_bestmove(
-    board: chess.Board, tb_probe: SyzygyProbe, *, include_ponder: bool,
+    board: chess.Board, tb_root: RootTablebase, *, include_ponder: bool,
 ) -> SearchResult | None:
     """Return a SearchResult built from the TB's DTZ-optimal move at root,
-    or None if the position isn't TB-eligible (or the probe fails)."""
-    # The probe carries UCI `Syzygy50MoveRule` (as `cursed_as_draw`), so the
-    # root shortcut and the leaf probes of one search follow the same rule.
-    rule50 = bool(tb_probe.cursed_as_draw)
-    root = try_tb_root_move(board, tb_probe._path, rule50=rule50)
+    or None if the position isn't TB-eligible (or the probe fails).
+
+    The tables come from the C prober (``tb_root``); the move choice is
+    ``tablebase.try_tb_root_move``'s. ``tb_root`` carries UCI
+    ``Syzygy50MoveRule``; the engine builds it and the leaf probe from the same
+    option, so the root shortcut and the leaves of one search follow one rule.
+    """
+    root = tb_root.root_move(board)
     if root is None:
         return None
     best, wdl_val = root
 
-  # Count the root probe toward tbhits so downstream info emission shows
-  # a non-zero hit count (MCTS path isn't run in the shortcut).
-    tb_probe.probes += 1
-    tb_probe.hits += 1
+  # tbhits of the shortcut's answer is the SearchResult's own `tbhits=1`
+  # below (the root probe); no tree runs, so no leaf counter is involved.
 
     if wdl_val >= 2:
         score_cp = _TB_WIN_CP
@@ -3662,10 +5374,10 @@ def _try_tb_root_bestmove(
     ponder_uci = None
     if include_ponder:
         # Ponder move: after our best, what's the opponent's DTZ-optimal reply?
-        # Re-runs try_tb_root_move; still cheap (a few legal-move probes).
+        # One more C root probe.
         board_after = board.copy(stack=False)
         board_after.push(best)
-        ponder = try_tb_root_move(board_after, tb_probe._path, rule50=rule50)
+        ponder = tb_root.root_move(board_after)
         ponder_uci = ponder[0].uci() if ponder is not None else None
 
     return SearchResult(
@@ -3675,7 +5387,9 @@ def _try_tb_root_bestmove(
         pv=(best.uci(),),
         score_cp=score_cp,
         tbhits=1,
-        score_mate=None,
+        # Syzygy has no mate distances; the board gives the exact distance-1
+        # cases (being mated next move most of all) at no table cost.
+        score_mate=_board_move_mate(board, best),
     )
 
 
@@ -3809,12 +5523,155 @@ def _uci_pv(root_board: chess.Board, pv_indices: list[int]) -> tuple[str, ...]:
     return tuple(out)
 
 
+class _EarlyStopEvent(threading.Event):
+    """A stop event for one walker-pool chunk: set when ``parent`` is set or
+    from ``stop_at`` (monotonic seconds) on, whichever comes first. Walkers
+    only poll ``is_set`` (per gathered leaf) and call ``set`` on an error,
+    which is forwarded to ``parent`` as the plain event would have been."""
+
+    def __init__(self, parent: threading.Event, stop_at: float) -> None:
+        super().__init__()
+        self._parent = parent
+        self._stop_at = float(stop_at)
+
+    def is_set(self) -> bool:
+        return (super().is_set() or self._parent.is_set()
+                or time.monotonic() >= self._stop_at)
+
+    def set(self) -> None:
+        super().set()
+        self._parent.set()
+
+    def reserve_reached(self) -> bool:
+        """True once ``stop_at`` has passed: the chunk was (or is being)
+        stopped by the batch reserve, not by its own budget."""
+        return time.monotonic() >= self._stop_at
+
+
+def _stop_reserve_ms(deadline: Deadline) -> float:
+    """Time kept after the last chunk for finishing the move:
+    min(`_STOP_RESERVE_MS`, `_STOP_RESERVE_SHARE` of the move's budget)."""
+    remaining = deadline.remaining_ms()
+    if remaining is None:
+        return 0.0
+    budget = float(deadline.elapsed_ms() + max(0, remaining))
+    return min(_STOP_RESERVE_MS, _STOP_RESERVE_SHARE * budget)
+
+
+def _reroot_refusal(tree: Any, node: int) -> str | None:
+    """Why ``node`` must not be adopted as a reused root, or None.
+
+    "unexpanded": no children (a twofold or other terminal leaf, or a node never
+    searched): nothing to reuse. "stale_status": a nonzero solved status that
+    `_resolve_from_children` (the C `tree_resolve_from_children` rule) does not
+    re-derive from the children.
+    """
+    children, _ = tree.get_children_visits(int(node))
+    if not tree.is_expanded(int(node)) or len(children) == 0:
+        return "unexpanded"
+    status = int(tree.get_solved_status(int(node)))
+    if status == 0:
+        return None
+    child_statuses = []
+    for a in children.tolist():
+        child = int(tree.find_child(int(node), int(a)))
+        child_statuses.append(0 if child < 0 else int(tree.get_solved_status(child)))
+    return None if _resolve_from_children(child_statuses) == status else "stale_status"
+
+
+def _resolve_from_children(child_statuses: list[int]) -> int:
+    """The C `tree_resolve_from_children` (`_mcts_tree.c`), on the children's
+    own statuses (1 win, -1 loss, 2 draw, 0 unknown, each from the child's side
+    to move): WIN if any child is lost; else, with every child solved, DRAW if
+    any child is drawn and LOSS if none is; else unknown."""
+    if any(cs == -1 for cs in child_statuses):
+        return 1
+    if not child_statuses or any(cs == 0 for cs in child_statuses):
+        return 0
+    return 2 if any(cs == 2 for cs in child_statuses) else -1
+
+
+def _every_child_proven(tree: Any, node: int) -> bool:
+    """``node`` has children and every one has a nonzero solved status."""
+    children, _ = tree.get_children_visits(int(node))
+    if len(children) == 0:
+        return False
+    for a in children.tolist():
+        child = int(tree.find_child(int(node), int(a)))
+        if child < 0 or int(tree.get_solved_status(child)) == 0:
+            return False
+    return True
+
+
+def _book_answer(tree: Any, node: int, board: chess.Board) -> int | None:
+    """The reply book's move at ``node`` (``board`` is its position): the
+    most-visited child, except on a node the tree has proven. Proven won: the
+    most-visited child proven lost for the opponent (the visit leader can be a
+    move searched before the proof, which is not the win). Proven lost: the
+    most-visited child after which the opponent has no mate in one, if there is
+    one (the visit leader of a lost node is arbitrary and can be mated at once;
+    `tree_root_bestmove` applies the same rule at the root). None: no visited
+    child."""
+    ranked = _most_visited_children(tree, node, 256, None)  # every visited child
+    if not ranked:
+        return None
+    status = int(tree.get_solved_status(int(node)))
+    if status == 1:
+        for action, child in ranked:
+            if int(tree.get_solved_status(int(child))) == -1:
+                return action
+    elif status == -1:
+        # Worst case ~14 ms per fully scanned node (every visited child
+        # checked for a mate in one), at most 4 x 8 = 32 nodes a snapshot;
+        # proven-lost nodes are rare and the snapshot runs at most every
+        # `_REPLY_BOOK_INTERVAL_S` between chunks.
+        for action, _child in ranked:
+            after = board.copy(stack=False)
+            after.push(index_to_move(action, board))
+            if not _has_mate_in_one(after):
+                return action
+    return ranked[0][0]
+
+
+def _most_visited_children(
+    tree: Any, node: int, k: int, allowed: set[int] | None,
+) -> list[tuple[int, int]]:
+    """Up to ``k`` visited children of ``node`` as ``(action, child_node)``,
+    most visits first (ties: higher completed Q, then lower action id -- the
+    same order as `SearchWorker.tree_root_bestmove`), restricted to ``allowed``."""
+    actions, visits, qs = tree.get_children_q(int(node), 0.0)
+    ranked = sorted(
+        (
+            (-int(n), -float(q), int(a))
+            for a, n, q in zip(actions.tolist(), visits.tolist(), qs.tolist(), strict=True)
+            if int(n) > 0 and (allowed is None or int(a) in allowed)
+        ),
+    )[:k]
+    out: list[tuple[int, int]] = []
+    for _, _, action in ranked:
+        child = int(tree.find_child(int(node), action))
+        if child >= 0:
+            out.append((action, child))
+    return out
+
+
 def _index_to_uci(board: chess.Board, idx: int) -> str:
     if idx < 0:
   # Fallback: any legal move. Should not happen except on game-ended positions.
         legal = list(board.legal_moves)
         return legal[0].uci() if legal else "0000"
     return index_to_move(int(idx), board).uci()
+
+
+def _uci_to_index(board: chess.Board, uci: str) -> int | None:
+    """Root action index of legal move ``uci``; None for "0000" or anything illegal."""
+    try:
+        move = chess.Move.from_uci(uci)
+    except ValueError:
+        return None
+    if not move or move not in board.legal_moves:
+        return None
+    return int(move_to_index(move, board))
 
 
 def _board_after(board: chess.Board, idx: int) -> chess.Board | None:

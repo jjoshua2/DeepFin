@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from chess_anti_engine.encoding.features import EXTRA_FEATURES_V2_THREATS
 from chess_anti_engine.mcts.gumbel import DEFAULT_VOLATILITY_ANCHOR, SELFPLAY_GUMBEL_C_SCALE
-from chess_anti_engine.utils.search_type import normalize_mcts_type
+from chess_anti_engine.utils.search_type import require_gumbel_search
 from chess_anti_engine.encoding.lc0 import LC0_HISTORY_LEGACY
 from chess_anti_engine.moves import MODEL_POLICY_ENCODING
 from chess_anti_engine.stockfish.wdl import (
@@ -35,6 +35,14 @@ class TemperatureConfig:
     selfplay_decay_start_move: int | None = None
     selfplay_decay_moves: int | None = None
     selfplay_endgame: float | None = None
+  # Direct finite-call research control, not a Worker/YAML setting. False
+  # (default) = the schedule above counts the 1-based FULLMOVE number of the
+  # board, so a game that starts after a 16-ply book is already at move 9.
+  # True = it counts PLIES played since the game's starting position (0 at
+  # the first move after the book), so decay_start_move/decay_moves are in
+  # plies and every opening gets the same early-exploration window however
+  # long its book line is (scripts/simple_rl_loop.py).
+    schedule_plies_from_start: bool = False
 
 
 @dataclass(frozen=True)
@@ -53,8 +61,6 @@ class SearchConfig:
     # coverage for free. 1.0 = every base full is paired (~2x coverage).
     full_ply_pair_fraction: float = 0.0
     fast_simulations: int = 8
-    fpu_reduction: float = 1.2
-    fpu_at_root: float = 1.0
     gumbel_topk: int = 16
     # Clamps max_visit when sizing sigma(q) for the STORED training target
     # only -- 'search deep, trust it like a shallow search'. The played move
@@ -70,6 +76,12 @@ class SearchConfig:
     # this either. False = off and bit-identical.
     # Rationale: mcts.gumbel.GumbelConfig.target_untempered_prior.
     gumbel_target_untempered_prior: bool = False
+    # Full-width first round at the root: every unvisited legal root child is
+    # evaluated once before sequential halving, and the topk candidates are
+    # chosen with sigma(q) from those evaluations. The round-0 simulations are
+    # spent on top of `simulations` and counted in the row's search_budget.
+    # False = off and bit-identical. Rationale: mcts.gumbel.GumbelConfig.root_full_width.
+    gumbel_root_full_width: bool = False
     # lc0's PolicyTemperature for SELFPLAY search: the policy-head logits are
     # divided by this before they seed the tree, at the root AND at every leaf
     # (mcts.gumbel.apply_policy_temp, shared by the Python and C paths).
@@ -83,6 +95,22 @@ class SearchConfig:
     # docs/experiment_ledger.md, "selfplay search policy temperature".
     gumbel_policy_temp: float = 1.0
     gumbel_c_scale: float = SELFPLAY_GUMBEL_C_SCALE
+  # Direct finite-call research controls (scripts/simple_rl_loop.py), not
+  # Worker/YAML settings. Defaults equal GumbelConfig's own defaults, so the
+  # production mapping is bit-identical while they are untouched.
+  # gumbel_c_visit -> GumbelConfig.c_visit: the sigma(q) floor at the root
+  # halving AND in the descent, so it moves play and the stored target alike.
+  # gumbel_target_q_rescale -> GumbelConfig.target_q_rescale: store-arm only
+  # (see that field). ⚑ With a POSITIVE move temperature the played move is
+  # sampled from the stored target, so a store-arm knob then reaches play too
+  # (network_turn._resample_actions_with_temperature).
+    gumbel_c_visit: float = 50.0
+    gumbel_target_q_rescale: bool = True
+  # gumbel_tree_reuse: True (production) carries the chosen child's subtree
+  # into the next ply's search (network_turn passes root_node_ids), so a
+  # "N sims" row's visits and sigma include inherited visits. False searches
+  # every ply from a fresh root on exactly its own budget.
+    gumbel_tree_reuse: bool = True
     gumbel_scale: float = 1.0
     gumbel_scale_after: float = 0.0
     gumbel_scale_decay_start_move: int = 0
@@ -121,8 +149,9 @@ class SearchConfig:
     gumbel_vloss_weight: int = 0
 
     def __post_init__(self) -> None:
-        # Dispatch compares ``== "gumbel"``: "Gumbel" would silently run PUCT.
-        object.__setattr__(self, "mcts_type", normalize_mcts_type(self.mcts_type))
+        # Selfplay has one search, compiled Gumbel: "puct" is refused, and a
+        # mixed-case "Gumbel" is normalised.
+        object.__setattr__(self, "mcts_type", require_gumbel_search(self.mcts_type))
 
 
 @dataclass(frozen=True)
@@ -392,6 +421,17 @@ class GameConfig:
   # a side output itself; the cadenced monitor later vets and promotes candidates
   # into opening_fen_list_path through the validated feed step.
     blindspot_harvest_out_path: str = ""
+
+  # Direct finite-call research control, not a Worker/YAML setting (default
+  # off; adds three policy-sized float32 shard arrays per policy row plus
+  # scalars). Stores what the stored policy target was built from -- log
+  # prior over the searched support, completed Q and visit count per root
+  # child, the raw net value/WDL, the survivor's completed Q, the root-node
+  # Q, the visits inherited by tree reuse, the halving survivor and the move
+  # played -- so a target can be re-derived under different sigma knobs
+  # without re-searching (mcts.gumbel_c.rebuild_improved_policy); and the
+  # ply's simulation budget on every net-turn row. Compiled Gumbel path only.
+    record_root_stats: bool = False
 
     def __post_init__(self) -> None:
         if self.policy_row_retention not in ("legacy", "all_eligible"):
