@@ -1830,14 +1830,23 @@ def build_sibling_term(settings: TrainSettings, *, trainer: Any, sampler: Any, r
     import torch
 
     from chess_anti_engine.simple_rl.sibling import SiblingListTerm, SiblingTerm, load_sidecars
+    from chess_anti_engine.simple_rl.sibling_store import is_plan_store, load_plan_store
 
     if float(settings.w_sibling) <= 0:
         raise ValueError("build_sibling_term needs w_sibling > 0")
     if not isinstance(sampler, ScheduledSampler):
         raise ValueError("w_sibling > 0 needs the exact-once ScheduledSampler")
     assert settings.sibling_dir is not None  # validate()
-    sidecar = load_sidecars(run_dir, gens, row_ids, Path(settings.sibling_dir),
-                            holdout_frac=float(settings.holdout_frac), newest=generation, unit=settings.sibling_unit)
+    sidecar: Any
+    if is_plan_store(Path(settings.sibling_dir), generation):
+        # A plan-ordered store (sibling_store.py) is checked against THIS sampler's realised plan, not a recomputed one.
+        sidecar = load_plan_store(Path(settings.sibling_dir), run_dir=run_dir, gens=gens, generation=generation,
+                                  row_ids=row_ids, batches=sampler.batches, holdout_frac=float(settings.holdout_frac),
+                                  rows=int(settings.sibling_rows), unit=settings.sibling_unit)
+    else:
+        sidecar = load_sidecars(run_dir, gens, row_ids, Path(settings.sibling_dir),
+                                holdout_frac=float(settings.holdout_frac), newest=generation,
+                                unit=settings.sibling_unit)
     scaler_cls = getattr(torch.amp, "GradScaler", None)
     if scaler_cls is not None and any(isinstance(v, scaler_cls) and v.is_enabled() for v in vars(trainer).values()):
         raise ValueError("w_sibling > 0 with an active GradScaler is refused: the term's per-chunk backward runs "
@@ -2121,11 +2130,14 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
     after = heldout_metrics(trainer.model, holdout, settings.device)
     sibling_summary: dict[str, Any] | None = None
     if sibling is not None:
+        from chess_anti_engine.simple_rl.sibling_store import PlanStorePairs
+
         gen_cfg = next(iter(sibling_pairs.record["generations"].values()))["config"]
         sibling_summary = {
             **sibling.summary(), "k": gen_cfg["k"], "min_visits": gen_cfg["min_visits"],
             "probe_before": sibling_probe_before, "probe_after": sibling.probe_abs_resid(),
-            "train_rows_with_pairs": int((sibling_pairs.row_count > 0).sum()),
+            "train_rows_with_pairs": int(sibling_pairs.train_rows_with_pairs if isinstance(sibling_pairs, PlanStorePairs)
+                                         else (sibling_pairs.row_count > 0).sum()),
             "sidecars": sibling_pairs.record,
             # How it composes: the KL anchor (kl_policy / kl_wdl) and this term share
             # the penalty hook through PenaltyChain and add; the anchor reads the
