@@ -1,125 +1,250 @@
-"""Mate-stop selection must retain its witness, not merely a winning outcome."""
+"""`go mate N` / `score mate N`: what the engine prints is the mate it proved.
+
+1. A `mate` stop plays the root move whose proof met the bound. Final selection
+   is outcome-only (Gumbel survivor, then visits among proven wins), and
+   root-parallel Gumbel proves several candidates at once: it answered
+   `go mate 2` with a proven mate in 3 (the high-prior survivor), after stopping
+   because a different move mates in 2.
+2. A `score mate N` line's pv is the line that delivers that mate. The visit PV
+   follows the most visited proven child below a WIN node, which can mate later
+   than the proof the distance was read from (`score mate 2 ... pv` of nine plies).
+
+Both run the real engine (`Engine.dispatch` over parsed UCI lines, as the stdin
+loop does) on deterministic CPU evaluators: a flat value and a policy that
+favours checks, so small searches prove short mates.
+"""
 from __future__ import annotations
 
-import threading
+import sys
+from collections.abc import Iterator
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, cast
+from typing import Any
 
 import chess
 import numpy as np
 import pytest
+import torch
 
-import chess_anti_engine.uci.search as search
-from chess_anti_engine.moves import move_to_index
+import chess_anti_engine.uci.engine as engine_module
+from chess_anti_engine.encoding.encode import encode_position
+from chess_anti_engine.encoding.plane_decode import _board_from_bitboards, decode_step0_bitboards
+from chess_anti_engine.inference import DirectGPUEvaluator
+from chess_anti_engine.mcts.gumbel import GumbelConfig
+from chess_anti_engine.moves import POLICY_SIZE, move_to_index
+from chess_anti_engine.uci import protocol
+from chess_anti_engine.uci.engine import Engine
+from chess_anti_engine.uci.protocol import parse_command
+from chess_anti_engine.uci.search import SearchWorker, _pv_from_root_action, _uci_pv, _uci_to_index
+from tests.test_uci_compliance_p2 import _Out
+from tests.test_uci_final_info_matches_bestmove import _parse_info, _segments
+from tests.test_uci_info_line_protocol import _SpreadEvaluator
 
-if TYPE_CHECKING:
-    from chess_anti_engine.mcts._mcts_tree import MCTSTree
+# White mates in 2 with the quiet Qg3 (f4g3) only; Re5+ (e4e5) mates in 3 by checks.
+TWO_MATES = "8/8/8/7k/4RQ2/2K5/8/8 w - - 0 1"
+SHORT, LONG = "f4g3", "e4e5"
+
+# K+Q+R v K roots with a mate in 2 or 3 and no mate in 1 (the immediate-mate
+# shortcut would answer those without a tree).
+MATE_ROOTS = (
+    "K6k/8/4R3/8/5Q2/8/8/8 w - - 0 1",
+    "8/3K1k2/6R1/8/8/6Q1/8/8 w - - 0 1",
+    "5k2/8/6Q1/8/1R6/8/8/7K w - - 0 1",
+    "2R5/8/2Q1K3/8/8/8/8/k7 w - - 0 1",
+    "8/8/8/6K1/3Q4/k7/8/6R1 w - - 0 1",
+    "8/k7/4R3/8/1Q6/8/8/4K3 w - - 0 1",
+    "8/8/QK6/6R1/8/7k/8/8 w - - 0 1",
+    "8/8/8/R7/7Q/4K3/8/6k1 w - - 0 1",
+    "1k6/7Q/8/R7/8/8/K7/8 w - - 0 1",
+    "1R6/1K5k/8/8/8/8/8/Q7 w - - 0 1",
+    "8/1K4R1/8/8/2Q5/k7/8/8 w - - 0 1",
+    "8/8/8/2QK4/7k/8/6R1/8 w - - 0 1",
+    "8/1K3Q2/3k4/8/R7/8/8/8 w - - 0 1",
+    "7K/3R4/1Q6/8/8/8/8/2k5 w - - 0 1",
+    "8/8/7R/8/4K3/8/1Q6/6k1 w - - 0 1",
+    TWO_MATES,
+)
 
 
-@pytest.mark.parametrize("other_mate", [3, None])
-@pytest.mark.parametrize("gumbel", [False, True])
-def test_mate_witness_overrides_competing_win(
-    monkeypatch: pytest.MonkeyPatch, other_mate: int | None, gumbel: bool,
-) -> None:
-    board = chess.Board()
-    short = int(move_to_index(chess.Move.from_uci("a2a3"), board))
-    other = int(move_to_index(chess.Move.from_uci("b2b3"), board))
+@pytest.fixture(autouse=True)
+def _debug_off() -> Iterator[None]:
+    protocol.set_uci_debug(False)
+    yield
+    protocol.set_uci_debug(False)
 
-    class Tree:
-        def get_solved_status(self, node):
-            return 1 if node == 0 else -1
 
-        def get_children_visits(self, _node):
-            return np.array([short, other]), np.array([5, 100])
+@pytest.fixture
+def out(monkeypatch) -> _Out:
+    capture = _Out()
+    monkeypatch.setattr(engine_module, "sys", SimpleNamespace(stdout=capture, stderr=sys.stderr))
+    return capture
 
-        def find_child(self, _node, action):
-            return action
 
-        def node_count(self):
-            return 3
+class _CheckSeeker:
+    """Flat value; the policy favours checks (mates most). At ``root`` (matched
+    on the side-to-move piece planes) the policy is ``root_logits`` instead."""
 
-        def set_cpuct_scaling(self, _factor, _base):
-            pass
+    def __init__(self, root: chess.Board | None = None,
+                 root_logits: dict[str, float] | None = None) -> None:
+        self._root_key = None
+        self._root_pol = np.zeros(POLICY_SIZE, np.float32)
+        if root is not None:
+            self._root_key = decode_step0_bitboards(
+                encode_position(root, input_extra_features="v1")[None])[0]
+            for uci, logit in (root_logits or {}).items():
+                self._root_pol[int(move_to_index(chess.Move.from_uci(uci), root))] = logit
 
-    worker = object.__new__(search.SearchWorker)
-    worker._tree = cast("MCTSTree", cast(object, Tree()))
-    worker._root_id = 0
-    worker._mate_check_key = None
-    worker._mate_witness_action = None
-    worker._last_gumbel_action_idx = other if gumbel else None
-    distances = {short: 2, other: other_mate}
-    monkeypatch.setattr(search, "_proven_line_mate", lambda tree, root, board, action, walk=None: distances[action])
-    monkeypatch.setattr(search, "_pv_from_root_action", lambda tree, root, action: [action])
+    def evaluate_encoded(self, x: Any, relations: Any = None) -> tuple[np.ndarray, np.ndarray]:
+        del relations
+        keys = decode_step0_bitboards(np.asarray(x))
+        pol = np.zeros((len(keys), POLICY_SIZE), np.float32)
+        for i, key in enumerate(keys):
+            if self._root_key is not None and np.array_equal(key, self._root_key):
+                pol[i] = self._root_pol
+                continue
+            # Side-to-move frame: moves index the same as on the real board.
+            b = _board_from_bitboards(key[:6], key[6:], -1)
+            for move in b.legal_moves:
+                if b.gives_check(move):
+                    b.push(move)
+                    mate = b.is_checkmate()
+                    b.pop()
+                    pol[i, int(move_to_index(move, b))] = 8.0 if mate else 4.0
+        return pol, np.zeros((len(keys), 3), np.float32)
 
-    def result(allowed):
-        return worker._build_final_search_result(
-            board=board, total_nodes=105, last_value=1.0,
-            tb_probe=None, allowed_root_indices=allowed,
-        )
 
-    # Ordinary Gumbel/visit selection is unchanged when no mate stop applies.
-    assert result(None).bestmove_uci == "b2b3"
-    assert worker._proven_mate_within(board, 2, None) == 2
-    assert worker._mate_witness_action == short
-    final = result({worker._mate_witness_action})
-    assert final.bestmove_uci == "a2a3"
-    assert final.score_mate == 2
-    assert final.pv[0] == "a2a3"
+class _SeekerModule(torch.nn.Module):
+    """`_CheckSeeker` as a model, for the device pools' DirectGPUEvaluator."""
 
-    # A new search cannot reuse the witness or escape its searchmoves support.
-    worker._mate_check_key = None
-    assert worker._proven_mate_within(board, 2, {other}) is None
-    assert worker._mate_witness_action is None
-    worker._mate_check_key = None
-    assert worker._proven_mate_within(board, 1, None) is None
-    assert worker._mate_witness_action is None
+    def __init__(self, seeker: _CheckSeeker) -> None:
+        super().__init__()
+        self.seeker = seeker
+        self.anchor = torch.nn.Parameter(torch.zeros(1))
 
-    # Exercise the real run loop: only expensive search/clock helpers are
-    # stubbed. Do NOT manually narrow allowed_root_indices in this regression.
-    worker._tree_fen = board.fen()
-    worker._tb_probe = None
-    worker._rpg_pool = None
-    monkeypatch.setattr(worker, "_cfg", SimpleNamespace(cpuct_factor=0.0, cpuct_base=38739.0), raising=False)
-    for name in (
-        "_resolve_pending_compaction", "_reset_batch_timing",
-        "_ensure_root_eval_cached", "_pre_expand_root_for_pool",
-        "_sync_tree_growth_step", "_record_batch_ms", "_record_growth_rate",
-    ):
-        monkeypatch.setattr(worker, name, lambda *args, **kwargs: None)
-    monkeypatch.setattr(worker, "_try_tb_shortcut", lambda *args, **kwargs: None)
-    monkeypatch.setattr(worker, "_tree_node_count", lambda: 3)
-    monkeypatch.setattr(worker, "_chunk_budget", lambda allowed: 1)
-    monkeypatch.setattr(worker, "_time_capped_chunk", lambda chunk, *args: chunk)
-    monkeypatch.setattr(worker, "_is_shared_tree_path", lambda allowed: False)
-    monkeypatch.setattr(worker, "_tree_footprint_bytes", lambda: 0)
-    monkeypatch.setattr(worker, "_root_visit_snapshot", lambda: None)
-    monkeypatch.setattr(worker, "_maybe_emit_pv_info", lambda **kwargs: ([], 0, 0))
-    monkeypatch.setattr(worker, "_clock_time_margin_ms", lambda *args, **kwargs: 0)
-    monkeypatch.setattr(worker, "_abort_ready", lambda *args: False)
-    monkeypatch.setattr(
-        worker, "_should_stop_search",
-        lambda **kwargs: "nodes" if kwargs["total_nodes"] >= 2 else None,
+    def forward(self, x: torch.Tensor, *_args: Any, **_kwargs: Any) -> dict[str, torch.Tensor]:
+        pol, wdl = self.seeker.evaluate_encoded(x.detach().float().cpu().numpy())
+        return {"policy": torch.from_numpy(pol), "wdl": torch.from_numpy(wdl)}
+
+
+def _gumbel() -> GumbelConfig:
+    return GumbelConfig(input_extra_features="v1", simulations=64, topk=16,
+                        temperature=0.0, add_noise=False)
+
+
+def _go(engine: Engine, out: _Out, fen: str, go: str) -> tuple[list[str], str]:
+    start = len(out.lines)
+    answered = len(out.bestmoves())
+    for line in (f"position fen {fen}", go):
+        engine.dispatch(parse_command(line))
+    assert len(out.wait_bestmoves(answered + 1, timeout=120.0)) == answered + 1, out.text()
+    seg, best = _segments(out.lines[start:])[-1]
+    return seg, best
+
+
+def _assert_mate_lines_deliver(seg: list[str], best: str, fen: str, bound: int | None) -> int:
+    """Every `score mate` line's pv is legal and ends in checkmate within the
+    announced distance (``mate N``: the mover mates in at most 2N-1 plies;
+    ``mate -N``: the mover is mated in at most 2N); the final line leads with
+    `bestmove`. Returns the final line's distance (``0 < N <= bound`` when a
+    bound is given)."""
+    infos = [_parse_info(ln) for ln in seg if ln.startswith("info ") and " pv " in ln]
+    assert infos, seg
+    for info in infos:
+        kind, n = info["score"]
+        if kind != "mate" or n == 0:
+            continue
+        b = chess.Board(fen)
+        for tok in info["pv"]:
+            move = chess.Move.from_uci(tok)
+            assert move in b.legal_moves, (fen, info)
+            b.push(move)
+        assert b.is_checkmate(), f"{fen}: score mate {n} pv {info['pv']} does not mate"
+        assert len(info["pv"]) <= (2 * n - 1 if n > 0 else -2 * n), (
+            f"{fen}: score mate {n} pv {info['pv']}")
+    last = infos[-1]
+    assert last["pv"][0] == best, (fen, last, best)
+    kind, n = last["score"]
+    assert kind == "mate", (fen, last)
+    if bound is not None:
+        assert 0 < n <= bound, f"{fen}: go mate {bound} answered {best} with score mate {n}"
+    return n
+
+
+def test_root_parallel_go_mate_plays_the_move_that_met_the_bound(out: _Out) -> None:
+    board = chess.Board(TWO_MATES)
+    logits = {LONG: 8.0, SHORT: 2.0}  # the survivor is the longer mate
+    worker = SearchWorker(_CheckSeeker(board, logits), device="cpu", chunk_sims=64,
+                          gumbel_cfg=_gumbel())
+    worker.install_root_parallel_gumbel(
+        [DirectGPUEvaluator(_SeekerModule(_CheckSeeker(board, logits)).eval(), device="cpu",
+                            max_batch=64, use_amp=False, n_slots=2) for _ in range(2)],
+        gather=8, as_factories=False,
     )
+    engine = Engine(worker)
+    try:
+        seg, best = _go(engine, out, TWO_MATES, "go mate 2")
+        assert worker.last_stop_reason == "mate"
+        assert _assert_mate_lines_deliver(seg, best, TWO_MATES, 2) == 2
+        assert best == SHORT
+        # Non-vacuous: the longer mate was proven too, and outcome-only final
+        # selection (no witness) would have played it.
+        unrestricted = worker._build_final_search_result(
+            board=board, total_nodes=0, last_value=1.0, tb_probe=None)
+        assert (unrestricted.bestmove_uci, unrestricted.score_mate) == (LONG, 3)
+    finally:
+        engine.close()
 
-    def chunk(*_args, **_kwargs):
-        worker._last_gumbel_action_idx = other if gumbel else None
-        return 1.0, 1
 
-    monkeypatch.setattr(worker, "_run_one_chunk", chunk)
-    deadline = cast(search.Deadline, cast(object, SimpleNamespace(
-        remaining_ms=lambda: 10000, elapsed_ms=lambda: 0, expired=lambda: False,
-    )))
-    final = worker.run(
-        board, stop_event=threading.Event(), deadline=deadline, max_nodes=2,
-        mate_moves=2, allow_terminal_shortcuts=False,
-    )
-    assert worker.last_stop_reason == "mate"
-    assert final.nodes == 1
-    assert final.bestmove_uci == "a2a3"
-    assert final.score_mate == 2
-    # The next unrestricted ordinary go retains visit/Gumbel behavior.
-    ordinary = worker.run(
-        board, stop_event=threading.Event(), deadline=deadline, max_nodes=2,
-        allow_terminal_shortcuts=False,
-    )
-    assert ordinary.bestmove_uci == "b2b3"
+@pytest.mark.parametrize("walkers", [1, 2])
+def test_score_mate_pv_is_the_line_that_delivers_it(out: _Out, walkers: int) -> None:
+    # Pseudo-random priors and values: the visit PV wanders off the mate line.
+    worker = SearchWorker(_SpreadEvaluator(), device="cpu", chunk_sims=64, n_walkers=walkers,
+                          walker_gather=8, gumbel_cfg=_gumbel())
+    engine = Engine(worker)
+    answered = visit_pv_differs = 0
+    try:
+        for fen in MATE_ROOTS:
+            seg, best = _go(engine, out, fen, "go mate 3 nodes 6000")
+            if worker.last_stop_reason != "mate":
+                continue
+            answered += 1
+            _assert_mate_lines_deliver(seg, best, fen, 3)
+            # Non-vacuous: count roots whose visit PV is not the mate line.
+            board = chess.Board(fen)
+            tree, root = worker._tree, worker._root_id
+            assert tree is not None
+            assert root is not None
+            action = _uci_to_index(board, best)
+            assert action is not None
+            visit_pv = _uci_pv(board, _pv_from_root_action(tree, root, action))
+            mate_pv = [_parse_info(ln) for ln in seg if " pv " in ln][-1]["pv"]
+            visit_pv_differs += list(visit_pv) != mate_pv
+    finally:
+        engine.close()
+    assert answered >= 10, answered
+    assert visit_pv_differs >= 1, visit_pv_differs
+
+
+@pytest.mark.parametrize("walkers", [1, 2])
+@pytest.mark.parametrize("fen", [
+    "8/5k2/8/5P2/8/7r/4q3/2K5 w - - 0 1",  # every white move allows a mate in one
+    "7k/8/6KQ/8/8/8/8/8 b - - 0 1",  # Kg8 only (unsearched on classic), then Qg7#
+    "k7/8/1K6/8/8/8/8/1Q6 b - - 0 1",  # mated in 2
+])
+def test_a_mated_line_shows_the_opponents_mate(out: _Out, walkers: int, fen: str) -> None:
+    """`score mate -N`: the pv runs to the opponent's mate, not the visit line."""
+    worker = SearchWorker(_SpreadEvaluator(), device="cpu", chunk_sims=64, n_walkers=walkers,
+                          walker_gather=8, gumbel_cfg=_gumbel())
+    engine = Engine(worker)
+    mated = 0
+    try:
+        for go in ("go nodes 64", "go nodes 2000"):
+            seg, best = _go(engine, out, fen, go)
+            infos = [_parse_info(ln) for ln in seg if " pv " in ln]
+            mated += any(f["score"][0] == "mate" and f["score"][1] < 0 for f in infos)
+            if infos[-1]["score"][0] == "mate":
+                _assert_mate_lines_deliver(seg, best, fen, None)
+    finally:
+        engine.close()
+    if fen.startswith("k7") and walkers == 1:
+        return  # classic proves no distance here (scored in cp): nothing to check
+    assert mated, fen
