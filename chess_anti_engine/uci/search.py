@@ -4379,6 +4379,15 @@ class SearchWorker:
             chunk = self._time_capped_chunk(chunk, deadline, total_nodes)
             if forced_root:
                 chunk = min(chunk, _FORCED_ROOT_CHUNK_SIMS)
+            if max_depth is not None:
+  # UCI `go depth N`: the PV length is checked only between chunks, so a first
+  # chunk of ChunkSims ran 2048 sims for `go depth 3` (reported depth 5) and
+  # `go depth 0` searched. No search for depth <= 0; otherwise the nodes at
+  # most double per chunk, so the search stops within 2x the sims it needed.
+                if max_depth <= 0:
+                    self.last_stop_reason = "max_depth"
+                    break
+                chunk = min(chunk, max(_MIN_TIME_CAPPED_CHUNK, total_nodes))
 
   # Shared-tree (walker / multi-GPU pucv) chunks descend lock-free from N
   # threads; grow the arena now, while quiescent, so the chunk can't realloc

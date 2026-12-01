@@ -417,6 +417,25 @@ def test_every_go_is_answered_once_and_legally(engine: UciProc, go: str) -> None
     assert not [line for line in engine.drain() if line.startswith("bestmove")]
 
 
+def test_go_depth_stops_near_its_depth(engine: UciProc) -> None:
+    """The PV length is checked between chunks: a first chunk of ChunkSims
+    (2048) answered `go depth 3` with a depth-5 PV, and `go depth 0` searched.
+    Now `go depth 0` does not search and nodes at most double per chunk."""
+    nodes = {}
+    for depth in (0, 2, 4):
+        engine.send("ucinewgame")
+        lines, _ = engine.go("position startpos", f"go depth {depth}", timeout_s=120.0)
+        _check_answer(chess.Board(), lines)
+        last = [line for line in lines if line.startswith("info depth")][-1]
+        nodes[depth] = int(last.split(" nodes ")[1].split()[0])
+        reached = int(last.split()[2])
+        if depth > 0:
+            assert reached >= depth, last
+    assert nodes[0] == 0, nodes  # no search at all
+    assert nodes[2] < 2048, nodes  # not a whole ChunkSims chunk for a 2-ply PV
+    assert nodes[2] <= nodes[4], nodes
+
+
 def test_go_mate_finds_and_scores_a_mate(engine: UciProc) -> None:
     position = "position fen 6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1"
     lines, _ = engine.go(position, "go mate 1")
