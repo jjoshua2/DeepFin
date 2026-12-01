@@ -1,0 +1,190 @@
+"""``match_vs_uci``: what a crash/hang IS scored as, PV substitution, node accounting.
+
+Driven against the scripted UCI subprocess ``tests/_fake_uci_engine.py``.
+"""
+from __future__ import annotations
+
+import csv
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import chess
+import chess.engine
+import pytest
+
+from tests.script_loading import load_script_module
+
+ROOT = Path(__file__).resolve().parent.parent
+FAKE = ROOT / "tests" / "_fake_uci_engine.py"
+E4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+
+
+def _module():
+    return load_script_module("match_vs_uci.py", "match_vs_uci_aborts_and_nodes_test")
+
+
+def _spec(*args: str) -> str:
+    return " ".join([sys.executable, str(FAKE), *args, "--device", "cpu"])
+
+
+def _engine(module, *args: str) -> chess.engine.SimpleEngine:
+    return module._open_engine(_spec(*args), timeout_s=20.0)
+
+
+def _game(module, white_args, black_args, **kwargs: Any):
+    white, black = _engine(module, *white_args), _engine(module, *black_args)
+    try:
+        return module.play_one_game(white, black, game=1, **{
+            "limit_w": chess.engine.Limit(nodes=10), "limit_b": chess.engine.Limit(nodes=10),
+            "enforce_nodes_w": False, "enforce_nodes_b": False, "max_plies": 20, **kwargs,
+        })
+    finally:
+        for eng in (white, black):
+            module._release_engine(eng, wedged=True)
+
+
+def test_a_crash_is_not_scored_it_aborts_with_the_state_a_policy_needs() -> None:
+    """Black's process exits on its first go: no result, an abort event."""
+    module = _module()
+    with pytest.raises(module.MatchAborted) as caught:
+        _game(module, [], ["--crash-at", "1"])
+    event = caught.value.event
+    assert event["kind"] == "engine_terminated"
+    assert event["policy_applied"] == "abort_unscored"
+    assert (event["mover_color"], event["ply"], event["moves_uci"]) == ("B", 2, ["a2a3"])
+    assert chess.Board(event["fen"]).turn == chess.BLACK
+    assert event["result_if_mover_forfeits"] == "1-0"   # recorded, NOT applied
+
+
+def test_a_hang_under_native_go_nodes_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    module = _module()
+    monkeypatch.setattr(module, "_node_timeout_s", lambda nodes: 1.0)
+    started = time.monotonic()
+    with pytest.raises(module.MatchAborted) as caught:
+        _game(module, ["--hang-at", "2"], [])
+    assert time.monotonic() - started < 15.0   # was: forever
+    event = caught.value.event
+    assert event["kind"] == "no_bestmove_before_deadline"
+    assert (event["mover_color"], event["ply"], event["deadline_s"]) == ("W", 3, 1.0)
+
+
+def test_a_hang_on_the_clock_is_bounded_and_records_the_clocks(monkeypatch: pytest.MonkeyPatch) -> None:
+    module = _module()
+    monkeypatch.setattr(module, "_NO_BESTMOVE_SLACK_S", 0.5)
+    started = time.monotonic()
+    with pytest.raises(module.MatchAborted) as caught:
+        _game(module, [], ["--hang-at", "1"], clock_base_w_ms=1000, clock_base_b_ms=1000,
+              clock_grace_ms=100)
+    assert time.monotonic() - started < 15.0
+    event = caught.value.event
+    assert event["kind"] == "no_bestmove_before_deadline"
+    assert event["mover_color"] == "B"
+    assert event["black_clock_before_s"] == pytest.approx(1.0)
+    assert event["deadline_s"] == pytest.approx(1.0 + 0.1 + 0.5, abs=1e-3)
+    # A time forfeit by the clock rule, if a policy ever applies it.
+    assert event["result_if_mover_forfeits"] == "1-0"
+
+
+def test_a_null_bestmove_after_a_legal_pv_forfeits_under_enforced_nodes_too() -> None:
+    """The enforced path used to play the last PV move for ``bestmove 0000``."""
+    module = _module()
+    record = _game(module, ["--null-at", "2"], [],
+                   limit_w=chess.engine.Limit(nodes=300), enforce_nodes_w=True)
+    assert (record.result, record.termination, record.plies) == ("0-1", "illegal_or_null", 2)
+    assert record.move_records[-1].move == "0000"
+
+
+def test_duplicate_and_transposed_openings_are_one_cluster() -> None:
+    module = _module()
+
+    def line(*ucis: str) -> chess.Board:
+        board = chess.Board()
+        for uci in ucis:
+            board.push_uci(uci)
+        return board
+
+    openings = [
+        line("e2e4", "e7e5", "g1f3"),
+        line("g1f3", "e7e5", "e2e4"),   # same position, other move order
+        line("e2e4", "e7e5", "g1f3"),   # duplicate row
+        line("d2d4"),
+    ]
+    keys = module._pair_cluster_keys(openings, games=8)
+    assert keys[0] == keys[1] == keys[2] != keys[3]
+    points = [1.0, 0.5, 1.0, 0.5, 1.0, 0.5, 0.5, 0.5]
+    # Two clusters, not four: wider than the per-pair interval.
+    clustered = module._score_ci(points, clusters=keys)
+    naive = module._score_ci(points)
+    assert clustered is not None
+    assert naive is not None
+    assert clustered[1] - clustered[0] > naive[1] - naive[0]
+
+
+def test_a_resumed_moves_csv_from_the_old_accounting_is_refused(tmp_path: Path) -> None:
+    module = _module()
+    old = tmp_path / "moves.csv"
+    with old.open("w", newline="") as fh:
+        csv.writer(fh).writerow([f for f in module.MOVE_LOG_FIELDS if f != "node_accounting"])
+    with pytest.raises(SystemExit, match="node_accounting"):
+        module._refuse_mixed_move_log(old, resuming=True)
+    module._refuse_mixed_move_log(old, resuming=False)   # a fresh run overwrites it
+
+
+def _run_main(tmp_path: Path, *extra: str, engine_b: tuple[str, ...] = ()) -> subprocess.CompletedProcess[str]:
+    openings = tmp_path / "openings.epd"
+    openings.write_text(E4 + "\n")
+    env = {**os.environ, "PYTHONPATH": str(ROOT), "CUDA_VISIBLE_DEVICES": "", "OMP_NUM_THREADS": "1"}
+    return subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "match_vs_uci.py"),
+         "--engine-a", _spec("--mode", "greedy"),
+         "--engine-b", _spec("--mode", "greedy", "--seed", "1", *engine_b),
+         "--games", "2", "--max-plies", "16", "--openings", str(openings),
+         "--games-out", str(tmp_path / "m.games.jsonl"),
+         "--move-log-out", str(tmp_path / "m.moves.csv"), *extra],
+        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=240, check=False,
+    )
+
+
+def _game_rows(path: Path) -> list[dict[str, Any]]:
+    return [r for r in map(json.loads, path.read_text().splitlines()) if "game_index" in r]
+
+
+def test_realised_nodes_reach_the_game_log_the_csv_and_the_summary(tmp_path: Path) -> None:
+    """B is stopped externally at 1,000 nodes and searches 5,000 more each move."""
+    proc = _run_main(tmp_path, "--nodes", "1000", "--enforce-nodes-b",
+                     engine_b=("--stop-lag-nodes", "5000"))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    rows = _game_rows(tmp_path / "m.games.jsonl")
+    assert len(rows) == 2
+    for row in rows:
+        assert row["nodes_b"]
+        assert min(row["nodes_b"]) >= 6000
+        assert (row["node_accounting_a"], row["node_accounting_b"]) == ("engine_reported", "post_stop_v1")
+    header = json.loads((tmp_path / "m.games.jsonl").read_text().splitlines()[0])
+    assert json.dumps(header).count("post_stop_v1") == 1   # the settings marker
+    with (tmp_path / "m.moves.csv").open(newline="") as fh:
+        moves = list(csv.DictReader(fh))
+    by_engine = {m["engine"]: m["node_accounting"] for m in moves}
+    assert by_engine == {"A": "engine_reported", "B": "post_stop_v1"}
+    assert "Realised nodes B (B): median" in proc.stdout
+    assert "(declared 1000, x6." in proc.stdout
+    assert "ENFORCED externally" in proc.stdout
+
+
+def test_main_records_an_abort_event_and_scores_nothing(tmp_path: Path) -> None:
+    """B crashes on its second go (game 1): no game row, an event row, exit != 0."""
+    proc = _run_main(tmp_path, "--nodes", "10", engine_b=("--crash-at", "2"))
+    assert proc.returncode != 0
+    assert "ABORTED UNSCORED" in proc.stderr
+    assert "A score" not in proc.stdout
+    assert _game_rows(tmp_path / "m.games.jsonl") == []
+    events = (tmp_path / "m.games.jsonl.events.jsonl").read_text().splitlines()
+    assert len(events) == 1
+    event = json.loads(events[0])
+    assert (event["kind"], event["offender"], event["offender_seat"]) == ("engine_terminated", "B", "B")
+    assert (event["game_index"], event["a_is_white"], event["policy_applied"]) == (0, True, "abort_unscored")

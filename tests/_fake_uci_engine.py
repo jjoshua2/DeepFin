@@ -95,11 +95,12 @@ def main() -> None:
         send(f"info depth 1 nodes {nodes}{score} pv {move}" if move != "0000" else f"info nodes {nodes}")
         send(f"bestmove {move}")
 
-    def run_infinite(move: str) -> None:
+    def run_infinite(pv_move: str, move: str) -> None:
+        # The PV is always a legal move; only the final bestmove carries a fault.
         nodes = 0
         while not stop_event.is_set():
             nodes += args.nodes_step
-            send(f"info nodes {nodes} pv {move}")
+            send(f"info nodes {nodes} pv {pv_move}")
             time.sleep(0.002)
         finish(move, nodes + args.stop_lag_nodes)
 
@@ -142,7 +143,7 @@ def main() -> None:
                 move = choose()
             if "infinite" in line.split() or line.split() == ["go"]:
                 stop_event.clear()
-                worker = threading.Thread(target=run_infinite, args=(move,), daemon=True)
+                worker = threading.Thread(target=run_infinite, args=(choose(), move), daemon=True)
                 worker.start()
             else:
                 finish(move, args.nodes_step)

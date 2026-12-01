@@ -276,7 +276,9 @@ def test_play_node_limited_preserves_latest_analysis_info() -> None:
 
     result = module._play_node_limited(FakeEngine(), chess.Board(), nodes=7)
 
-    assert result.move == move
+    # ``bestmove (none)`` is the engine's answer: no PV move is substituted for
+    # it (it forfeits in play_one_game, as under native ``go``).
+    assert result.move is None
     assert result.info["nodes"] == 7
     assert result.info["time"] == 0.125
     assert module._score_cp(result.info["score"]) == 23

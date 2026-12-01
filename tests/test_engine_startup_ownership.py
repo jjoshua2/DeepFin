@@ -65,7 +65,8 @@ def test_actual_match_finalizer_attempts_every_owner(failed_owner):
         owners["eng_a"].quit.side_effect = error
     code = ast.Module(body=finalizer.finalbody, type_ignores=[])
     with pytest.raises(TimeoutError) as caught:
-        exec(compile(code, match.__file__, "exec"), {**vars(match), **owners})
+        # `wedged`: ids of engines that stopped answering (closed, never quit).
+        exec(compile(code, match.__file__, "exec"), {**vars(match), **owners, "wedged": set()})
     assert caught.value is error
     owners["tb_adjudicator"].close.assert_called_once()
     for name in ("eng_a", "eng_b"):
