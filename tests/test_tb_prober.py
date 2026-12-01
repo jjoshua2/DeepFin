@@ -671,11 +671,11 @@ def test_concurrent_probes_agree_with_serial(tables) -> None:
 def _one_class_dir(tables_path: str, dest: Path, cls: str) -> str:
     """A table directory holding only ``cls`` (symlinks to its .rtbw/.rtbz)."""
     dest.mkdir()
-    for root in tables_path.split(":"):
-        if (Path(root) / f"{cls}.rtbw").is_file():
+    for root in (Path(r).resolve() for r in tables_path.split(":")):
+        if (root / f"{cls}.rtbw").is_file():  # resolved: a relative target would dangle
             for ext in (".rtbw", ".rtbz"):
-                if (Path(root) / f"{cls}{ext}").is_file():
-                    (dest / f"{cls}{ext}").symlink_to(Path(root) / f"{cls}{ext}")
+                if (root / f"{cls}{ext}").is_file():
+                    (dest / f"{cls}{ext}").symlink_to(root / f"{cls}{ext}")
             return os.path.realpath(dest)
     pytest.skip(f"no {cls} table under {tables_path}")
 
