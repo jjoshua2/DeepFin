@@ -869,6 +869,12 @@ class SelfplayState:
     # count rides the ordinary CompletedGameBatch -> shard meta -> result.json
     # path. A session that finalizes no game at all reports it in the log only.
     pending_outcome_stats: dict[str, int] = field(default_factory=dict)
+    # outcome_stats of finalized games that kept NO row and so emitted no
+    # CompletedGameBatch. Those counts are already in `stats` (this worker's
+    # BatchStats), but the per-game batch is the only channel to the upload, so
+    # without this they never reach a shard. Drained into the NEXT emitted
+    # batch only -- never back into `stats`, which would count them twice.
+    unemitted_outcome_stats: dict[str, int] = field(default_factory=dict)
     strict_tb: StrictSelfplayTablebase | None = None
     strict_tb_witnesses: dict[int, TablebaseWitness] = field(default_factory=dict)
     strict_tb_policy_abstained: dict[int, list[int]] = field(default_factory=dict)

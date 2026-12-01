@@ -384,6 +384,39 @@ def _merge_outcome_stats(dst: dict[str, int], src: dict[str, int]) -> None:
         _inc_outcome(dst, str(key), int(val))
 
 
+def _note_zero_row_game(
+    state: SelfplayState, counters: _PerGameCounters, *, emits_batches: bool,
+) -> None:
+    """Count a finalized game that kept no row, and keep its counts uploadable.
+
+    ⚑ A game whose every record was dropped (fast plies, diff-focus keep_prob,
+    soft-resign sample_weight) emits no ``CompletedGameBatch``, and that batch is
+    the ONLY channel by which its W/D/L reaches the shard meta -> ingest
+    ``matching_w/d/l`` -> PID sample. The drop is length-correlated (a short
+    game has few records), hence outcome-correlated, and it was invisible.
+    This does NOT add the game's W/D/L to any batch's w/d/l (that would move
+    the PID): it makes the loss observable as ``zero_row_*`` outcome keys,
+    and carries the game's own outcome_stats -- including any
+    ``pending_outcome_stats`` it drained (resume discards, decode fallbacks),
+    which were otherwise lost with it -- to the next emitted batch.
+    """
+    keys: dict[str, int] = {"zero_row_games": 1}
+    if counters.curriculum_games:
+        keys["zero_row_curriculum_games"] = 1
+    for flag, outcome in ((counters.w, "w"), (counters.d, "d"), (counters.l, "l")):
+        if flag:
+            # Exactly the games state.stats.w/d/l (the PID sample) counted.
+            keys[f"zero_row_pid_{outcome}"] = 1
+    _merge_outcome_stats(state.stats.outcome_stats, keys)
+    if not emits_batches:
+        return
+    unemitted = getattr(state, "unemitted_outcome_stats", None)
+    if unemitted is None:
+        return
+    _merge_outcome_stats(unemitted, dict(counters.outcome_stats or {}))
+    _merge_outcome_stats(unemitted, keys)
+
+
 def _compute_diff_focus_game_stats(
     records: list[_NetRecord],
     samples: list[ReplaySample],
@@ -1723,6 +1756,13 @@ def finalize_game(
         _update_diff_focus_stats(state, diff_focus_stats)
         _update_gumbel_policy_stats(state, gumbel_policy_stats)
         if game_samples:
+            unemitted = getattr(state, "unemitted_outcome_stats", None)
+            if unemitted:
+                # Batch-only: these are already in state.stats (see
+                # _note_zero_row_game), so they must not pass through it again.
+                assert counters.outcome_stats is not None
+                _merge_outcome_stats(counters.outcome_stats, dict(unemitted))
+                unemitted.clear()
             _emit_completed_game_batch(
                 samples=game_samples, counters=counters,
                 game_plies=game_plies, is_cm=is_cm, is_sm=is_sm,
@@ -1735,6 +1775,8 @@ def finalize_game(
                 history_rep_fix=bool(state.game.history_rep_fix),
                 on_game_complete=on_game_complete,
             )
+        else:
+            _note_zero_row_game(state, counters, emits_batches=True)
     else:
         game_samples = list(all_samples[sample_start:])
         _update_diff_focus_stats(
@@ -1743,6 +1785,8 @@ def finalize_game(
         _update_gumbel_policy_stats(
             state, _compute_gumbel_policy_game_stats(records),
         )
+        if not game_samples:
+            _note_zero_row_game(state, counters, emits_batches=False)
 
     if on_game_provenance is not None:
         assert provenance is not None
