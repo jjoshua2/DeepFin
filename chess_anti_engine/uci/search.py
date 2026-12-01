@@ -4999,16 +4999,19 @@ def _root_draw_rate(wdl_logits: np.ndarray) -> float:
 def _q_to_wdl_permille(q: float, draw_rate: float) -> tuple[int, int, int]:
     """Split Q ∈ [-1, 1] into (W, D, L) per-mille using a fixed draw rate.
     Q = W - L after expected draws are removed. Clamps draw so W and L
-    stay non-negative."""
+    stay non-negative. The three always sum to exactly 1000 (lc0's
+    ``UCI_ShowWDL`` convention, which GUIs rely on): rounding each share on
+    its own printed 999 / 1001, so each is floored and the leftover permille
+    go to the largest remainders."""
     q = max(-1.0, min(1.0, float(q)))
     d = max(0.0, min(1.0 - abs(q), float(draw_rate)))
     w = (q + 1.0 - d) / 2.0
-    l = (1.0 - q - d) / 2.0
-    return (
-        round(w * 1000),
-        round(d * 1000),
-        round(l * 1000),
-    )
+    l = max(0.0, 1.0 - w - d)
+    shares = [w * 1000.0, d * 1000.0, l * 1000.0]
+    floors = [int(x) for x in shares]
+    for i in sorted(range(3), key=lambda k: shares[k] - floors[k], reverse=True)[:1000 - sum(floors)]:
+        floors[i] += 1
+    return floors[0], floors[1], floors[2]
 
 
 def _proof_preserving_mask(
