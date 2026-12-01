@@ -72,6 +72,9 @@ def test_forward_identical_inputs_agree_exactly_and_a_flip_is_counted_on_kept_ro
     kept = _forward(tmp_path, rows, a, b, "--mask", f"{tmp_path / 'mask.npz'}:leak", "--mask-invert")
     assert kept["rows"] == 11
     assert kept["disagreement"]["argmax_disagreement"] == 0.0
+    # Same rows file, another mask: a repeat read on all rows cannot judge a candidate read on fewer.
+    with pytest.raises(SystemExit, match="different row selections"):
+        se.judge(both, kept, 3.0)
 
 
 def test_forward_refuses_priors_of_other_rows(tmp_path: Path) -> None:
@@ -117,7 +120,7 @@ def test_search_on_the_same_collect_agrees_exactly_and_sees_changed_visits(colle
 
 
 def _pair(kind: str, **d: float) -> dict[str, Any]:
-    return {"kind": kind, "rows_sha256": "r", "disagreement": d}
+    return {"kind": kind, "rows_sha256": "r", "selection_sha256": "s", "disagreement": d}
 
 
 def test_judge_scales_the_repeat_and_flags_an_unscalable_zero(tmp_path: Path) -> None:
@@ -131,6 +134,8 @@ def test_judge_scales_the_repeat_and_flags_an_unscalable_zero(tmp_path: Path) ->
     other = dict(rep, rows_sha256="q")
     with pytest.raises(SystemExit, match="different rows"):
         se.judge(other, rep, 3.0)
+    with pytest.raises(SystemExit, match="different row selections"):
+        se.judge(dict(rep, selection_sha256="t"), rep, 3.0)
     for name, obj in (("r.json", rep), ("c.json", _pair("forward", argmax_disagreement=1.0, wdl_max_abs=0.0))):
         (tmp_path / name).write_text(json.dumps(obj))
     assert se.main(["judge", "--repeat", str(tmp_path / "r.json"), "--candidate", str(tmp_path / "c.json")]) == 1
@@ -156,3 +161,29 @@ def test_rl_audit_forward_batch_takes_effect_and_is_never_reused_across_sizes(
     assert seen == [48, 64]
     with np.load(out) as z:
         assert int(z["batch_base"]) == 64
+
+
+def test_fresh_roots_need_every_presence_flag() -> None:
+    cols = {"root_start_visits": np.array([0, 0, 3, 0]), "root_child_visits": np.zeros((4, 2)),
+            "root_log_prior": np.zeros((4, 2)), "root_net_wdl": np.zeros((4, 3))}
+    flags: dict[str, np.ndarray | None] = {k: np.array([1, 1, 1, 1], np.uint8) for k in cols}
+    flags["root_child_visits"] = np.array([1, 0, 1, 1], np.uint8)  # row 1: zero-filled, never searched
+    assert se.fresh_root_rows(cols, flags).tolist() == [0, 3]
+    flags["root_net_wdl"] = None
+    with pytest.raises(SystemExit, match="no has_\\* flag"):
+        se.fresh_root_rows(cols, flags)
+
+
+def test_support_comes_from_the_visit_sentinel_not_the_zero_filled_prior() -> None:
+    def root(visits: list[int], log_prior: list[float]) -> dict[str, np.ndarray]:
+        return {"root_child_visits": np.array(visits), "root_log_prior": np.array(log_prior),
+                "root_net_wdl": np.zeros(3), "root_start_visits": np.array(0)}
+
+    key = ("o", 0, 1)
+    # a searched moves 0-1; b searched moves 0-2. Move 2 is zero-filled (0.0, finite) in a.
+    a = {key: root([5, 3, -1], [-0.5, -1.0, 0.0])}
+    b = {key: root([5, 3, 0], [-0.5, -1.0, -27.6])}
+    d = se.search_pair(a, b)["disagreement"]
+    assert d["prior_support_mismatch_rows"] == 1.0
+    assert d["log_prior_max_abs"] == 0.0  # compared on the shared support only
+
