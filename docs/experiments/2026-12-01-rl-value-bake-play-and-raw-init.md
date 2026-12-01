@@ -1,0 +1,203 @@
+# RL: does the value bake still help play, and does training from the raw parent help? (registered, not launched)
+
+Record only. Nothing has been launched and no launcher has been written yet; the section "What the launcher needs" says
+what one must do. Both steps run at the deep/fast pin `d08b03adb`
+(`~/projects/chess-worktrees/rl-deep-fast-d08b03adb`, read only), where every lineage net was trained, baked and
+played. No `TrainerConfig` / `TrainSettings` field is added, and the live fast-volume proof is not touched.
+
+## Background
+
+**What the bake is.** `rl-value-followup/common23/bake_recal.py:53-54` replaces the WDL logit layer
+`value_wdl.net.2` by `W' = W / T` and `c' = c / T + [0, b, 0]`. No other tensor changes, and the policy output is
+verified bit-identical (`:95`). `(T, b)` comes from `scripts/fit_value_recal.py`, called by `lib23.sh:80-86` (fits)
+and `:92-96` (`bake_arm`). It is the minimiser of `CE(p_reference ‖ softmax(l / T + [0, b, 0]))` on the hold-out games
+of the fit collect. The reference is the parent, or for a first generation the SL base. Every lineage net has T < 1:
+kC (0.701, −0.199), O (0.622, −0.356), G3 (0.658, −0.226), W 0.611. So the bake sharpens the trained net's WDL logits
+by ×1.4–1.6, back to the reference's scale, which is the SL base's cp-logistic scale. The lineage then trains the next
+generation FROM the baked net with an outcome-only value target.
+
+**What that costs (trainer review, 2026-12-01, CPU).** These are banked train manifests and snapshot held-out
+metrics, the trainer's own hold-out. The trainer logs only per-chunk and per-snapshot values, so the earliest reading
+is the first snapshot.
+
+| run | init | value target | held-out value NLL: before → first snapshot → end | held-out policy CE: before → end |
+|---|---|---|---|---|
+| kC | `gen1_baked.pt` (baked) | 0.5 outcome + 0.5 search | 0.7408 → 0.7014 @1478 → 0.7007 | 0.9297 → 0.9153 (−0.0145) |
+| C | `kC_baked.pt` | 0.5 / 0.5 | 0.7460 → 0.7103 @2587 → 0.7111 | 0.8670 → 0.8623 (−0.0047) |
+| O | `kC_baked.pt` | outcome | 0.7460 → 0.7026 @2587 → 0.7036 | 0.8670 → 0.8633 (−0.0037) |
+| S | `kC_baked.pt` | search | 0.7460 → 0.7468 (end) | 0.8670 → 0.8618 (−0.0052) |
+| G3 | `RO_baked.pt` | outcome | 0.7487 → 0.7069 @2643 → 0.7071 | 0.8366 → 0.8371 (+0.0005) |
+| W4 | W3's raw `model.pt` (unbaked) | outcome | 0.6809 → 0.6775 @2100 → 0.6787 | 0.8851 → 0.8842 (−0.0008) |
+
+- Every baked-init run whose value target contains the outcome re-learns about 0.04 nats of value NLL by its first
+  snapshot and is then flat. The unbaked W4 and the search-only S do not.
+- On G3's trained net the bake alone, with the trunk identical, creates a coherent value gradient on the trunk:
+  full-batch norm 0.94 on the Aurora group (39 % of E‖g‖² at batch 512) and 1.09 on the AdamW decay group (14 %).
+  Unbaked, neither is detectable. Without the bake that gradient was not detectable, and with it it is about 8× the
+  policy's measured signal (0.116 at G3's parent). Estimator: 12 batches × 64 real G3 rows, unbiased pairwise.
+- **This does not explain the policy plateau, and the record does not claim it does.** kC started from a BAKED net
+  and learned the most policy of any generation (−0.0145). W4 started UNBAKED and learned almost none (−0.0008).
+  Policy gains shrink with lineage depth whatever the init.
+- What the bake does cost is about 0.04 nats of value re-learn per generation and the trunk movement that goes with
+  it. That is the variable step 2 removes.
+
+**Is the bake needed for play at all?** Its play benefit was measured only on nets whose value target included the
+search value:
+- 11-20, R1–R4 diagnostics at 800 games;
+- 11-21, match 7: Zq (0.5 outcome + 0.5 search), recal vs raw, +21.4 [+15.1, +27.6] at 6,400 games.
+
+The recipe has been outcome-only since 11-28. Every net since has been played baked, and raw vs baked of an
+outcome-only net has never been played. The owner's question: "im not convinced that we really need to rescale to be
+like SL for good search strength … it might be outdated". Step 1 answers it with no training.
+
+## Step 1 (no training; first in the queue): raw vs baked of the same net, for play
+
+**Pairs.** These are two outcome-only nets, so the answer does not rest on one net's `(T, b)`. sha256 values are read
+from disk on 12-01 and equal the `src_sha256` / `out_sha256` in each `*_baked.pt.json`.
+
+| pair | raw | baked | (T, b) |
+|---|---|---|---|
+| G3 | `rl-gen3-from-ro/run/arm_G3/gen_0001/train/model.pt` `7ba1e971c2e88bad5352ddc6e672c9d2c98a81752be2c249967f04f3c9c375c2` | `rl-gen3-from-ro/run/G3_baked.pt` `f2b8022f4d4359ef44a9f2a7ff12dc727f12abe095cd7aaf926f19e88e4096b0` | 0.6581, −0.2258 |
+| O | `rl-value-followup/step2/arm_O/gen_0001/train/model.pt` `94ce92163f9f143baef5031b643729d096c2ddd432f32a7380cabb42cb8da3f9` | `rl-value-followup/step2/O_baked.pt` `b17c290ed1129f5b51dce539c0811dfaec87ce8374b11b000e3920e035eaa2df` | 0.6221, −0.3559 |
+
+**Arena.** The lineage's seat runner at the pin, `rl-value-followup/common23/run_v3_match.sh`. It runs
+`arena_standard.py --mode matched_sims --sims 64 --search-shape training --no-gumbel-noise --compile off`, the pilot's
+`eval.pgn` with 16 opening plies, `--max-plies 600 --on-max-plies draw`, the production Syzygy pair, and 128
+concurrent games. Seat-balanced as lib23's `match` with kind `f`:
+- seat A is `--candidate RAW --reference BAKED`;
+- seat B is the reverse;
+- 6,400 games per seat, so 12,800 per pair.
+
+Look seeds, new and never used: 2026120201 (G3 pair) and 2026120202 (O pair). In the bank's conventions:
+
+```bash
+# in a new bank B=~/chess-artifacts/operations/rl-value-bake-play, D=$B/run, KC set per pair by lib23's `vs`
+vs $G3B $D rawG3 1 2026120201 6400 64 f $G3R     # G3 raw (candidate) vs G3 baked
+vs $OB  $D rawO  1 2026120202 6400 64 f $OR      # O raw  (candidate) vs O baked
+cfv 64 --arm rawG3 --out $D/contrast_rawG3.json --base $G3B --look 2026120201 $(seats rawG3 2026120201 rawG3)
+cfv 64 --arm rawO  --out $D/contrast_rawO.json  --base $OB  --look 2026120202 $(seats rawO 2026120202 rawO)
+```
+
+`cfv` is `launch_fv.sh:356`, `rl-fast-volume/contrast_fv.py`: the paired-opening normal interval, with exit 3 →
+`HOLD_MAXPLIES`.
+
+**Deciding yardstick.** E = Elo(raw − baked), pooled over the two pairs: the mean of the two pairs' E, with
+SE = ½·√(SE₁² + SE₂²), and 95 % interval E ± 1.96·SE. Each pair's own interval is reported too.
+
+**Rule (pre-committed).**
+- **Baked better** iff UB95(pooled) < 0. Keep the bake for play.
+- **Raw better** iff LB95(pooled) > 0. Drop the bake for play.
+- **Not resolved** otherwise. The tie rule: run step 2. If step 2 also does not favour the baked-init control
+  (step 2 not resolved, or U better), drop the bake: play raw and train raw, the simpler pipeline. If step 2 favours
+  the control, keep the bake.
+- **Sign conflict.** If both pairs are individually resolved with opposite signs, report it as net-dependent and keep
+  the bake until a third pair is read.
+
+**Second readings, reported and not deciding:** per arm the draw rate, mean game length in plies, the count of
+max-plies draws, and wins/losses by colour.
+
+**What step 1 does not test.**
+- The search constants were tuned with nets at the SL value scale: `gumbel_c_scale` (0.1 in the training shape),
+  `c_visit` (50), and the completed-Q value transform built from them. A raw net might do better still with retuned
+  constants. That is a separate experiment and is not proposed here; production `c_scale` is chosen for target
+  quality, not the play optimum.
+- FPU is not a live knob on this path. `fpu_reduction` is in `INERT_GUMBEL_KNOBS` (`mcts/gumbel.py`), since the
+  full-tree Gumbel search never reaches the PUCT descent.
+- Step 1 reads 64 sims only.
+- A raw-vs-baked effect on a net trained from a raw init (step 2's U) can differ from these two nets, which were
+  trained from baked inits.
+
+**Cost.** 25,600 games at 64 sims, about 4 GPU-h (the sibling record's estimate is about 2 h per 12,800 games). No
+CPU training.
+
+## Step 2 (one training run; meaningful only if the bake stays for play)
+
+If step 1 reads **raw better**, step 2 collapses: the lineage becomes raw throughout (no bake before the next
+generation or for play), and there is no separate arm. Otherwise:
+
+**Question (one variable).** Does training a generation from the parent's RAW weights, baking only afterwards for
+play, beat the same generation trained from the parent's BAKED weights?
+
+**Primary, on the fast-volume proof's own artifacts once `FV/run/FV_DONE` exists and only if the proof trained G2**
+(its rule skips G2 when G1's UB < +8.5).
+- **Arm U**: G2's exact recipe: `launch_fv.sh`'s `train_g 2` flags, the same `rt_G2` rows each once in the same
+  order, the seed `SEED_C2`, the same snapshots. The only change is the init: `FV/run/arm_G1/gen_0001/train/model.pt`
+  (G1 raw) instead of `FV/run/G1_baked.pt`.
+- The two inits differ ONLY in `value_wdl.net.2`. The checkpoint's saved optimizer block, which supplies
+  `matrix_lr_multiplier` under `--optimizer-hparams-source init-checkpoint`, is copied unchanged by the bake.
+- Then the standard recal for play: fit vs `G1_baked.pt` (the control's reference) on `pool_G3`'s hold-out,
+  `recal_bounds_fv.py` anchored on G1's fit, and bake.
+- **Control**: the proof's G2 (`FV/run/G2_baked.pt`, by sha256), not retrained.
+
+**Fallback, which needs no fast-volume artifact: banked pool_C.**
+- **Arm O′**: arm O's exact recipe (outcome-only value, pool_C rows once, O's seed and 5,174 updates, lib23's
+  `train_arm`) from `rl-run1-volume/arm_kC/gen_0001/train/model.pt` (kC raw, sha256 `6d679b16a24cf57030d5146460d78f36c1fac91540f29e2825fffefc5f66871e`).
+  O's own init was `kC_baked.pt` `c48a7b2c1cc734a75b9673e2bfbe20233bc5cfb9fe7c622a1290259a5b2b6cc5`, and again only
+  `value_wdl.net.2` differs.
+- Recal as O's: fit vs `kC_baked.pt` on pool_C's hold-out, then bake.
+- **Control**: banked `O_baked.pt` (sha above).
+- Raw checkpoints that exist: kC raw, O raw and G3 raw are on disk. RO raw was archived, not deleted:
+  `/mnt/e/DeepFin-Archive-20261201/chess-artifacts__operations__rl-policy-norescale__run__arm_RO.tar`, member
+  `arm_RO/gen_0001/train/model.pt`, sha256 `338b8c02a6fd548a784eeb863a9e6f52d7cbee343558b104a9b6dd4703c54782` per its
+  `.src.sha256`. It must be restored before any RO-based arm.
+
+**Deciding yardstick.** U_baked vs control at 64 sims, seat-balanced, 12,800 games, on the proof's openings with
+look seed 2026120203 (fallback: the pilot's `eval.pgn`, 2026120204), read with `contrast_fv.py`.
+
+**Rule.** **Better** iff LB95 > 0, **worse** iff UB95 < 0, otherwise **not resolved**.
+
+**Mechanism readings, beside the verdict and not deciding:**
+- the trainer's own hold-out (`heldout_before` / snapshots / `heldout_after`): policy CE, policy entropy, raw value
+  NLL, at mid and end;
+- refit value NLL: the `fit_value_recal.py` objective after the fit, vs the outcome on the same hold-out;
+- `probe_vs_previous`: KL and Δq on the run's probe;
+- readings 1–4 of `rl-lineage-mechanism-20261201/scripts/analyze.py`, with that bank's commands and the audit sets
+  read only: raw-policy deep-SF regret, value 1-ply regret, sibling-ordering accuracy, and reading 4's raw vs refit
+  value NLL.
+
+The expected signature if the bake-undo was costing anything: no ~0.04 raw value-NLL drop by U's first snapshot, a
+smaller trunk displacement, and policy CE at least as good as the control's.
+
+**Take-effect, from the consumer** (VOID on a miss):
+- U's train manifest `inputs.init_checkpoint.sha256` equals the raw file's sha;
+- its settings equal the control's except the init path;
+- `presented.npz` equals the control's presented rows, in order;
+- U's `heldout_before.value_nll` differs from the control's while `heldout_before.policy_ce` is identical, which
+  proves the init differs only in the value head.
+
+**Cost.** Train about 1.2 GPU-h (fallback about 1.5), fits and bake about 0.35, match about 2. About 4 GPU-h in total.
+
+## What the launcher needs (not written)
+
+Follow `rl-sibling-compact`'s conventions:
+- a bank dir with `GO` (`BP_GO` for step 1, `BU_GO` for step 2), a `README.md` with the operator steps, and
+  `SHA256SUMS` pinned by the launcher;
+- `gpu_guard` = `gpu_guard_fv.sh` [417ff6c1] with its own stage name, taking fv's launch lock EXCLUSIVELY, so it runs
+  only after `FV_DONE` or with the proof parked;
+- `GPU_RELEASED_BY_OPERATOR`, pid / exit / `resume.log`, and `HOLD_*` files (`HOLD_MAXPLIES`, `HOLD_TRAIN_CHECK`,
+  `HOLD_RECAL`), with disk and RAM floors as `launch_fv.sh`.
+
+Step 1 needs only lib23's `vs`/`match` and `cfv` at the pin, plus a `rule.py` that applies the pooled rule above and
+writes `verdict_step1.json`. Step 2 needs:
+- a `train` step that reuses the control's flag definitions verbatim (sourced, not retyped), with `--init-checkpoint`
+  swapped;
+- a `presame` check (settings diff vs the control's manifest = the init path only);
+- the take-effect checks above;
+- the fits / bounds / bake sequence of the control's bank;
+- the match and `rule.py`.
+
+Harness tests use a fake HOME and `CUDA_VISIBLE_DEVICES=` set to empty.
+
+## Confounds
+
+1. **Step 1.** Two nets, one seed per look. Both nets were trained from baked inits; a raw-trained net (U) is not
+   covered.
+2. **Step 2.** The control was trained separately, so GPU run-to-run nondeterminism sits on top of the init change.
+   U's recal is fit against the control's reference, so U and the control end up at the same play scale by
+   construction.
+3. **Step 2 fallback.** It is a generation on banked off-policy rows (pool_C was played by kC), as O was.
+4. **Neither step bears on the policy plateau.** The background shows the bake does not explain it.
+
+## Recovery
+
+Step 1 writes only game logs in its own bank. Step 2's arm is a separate run directory; nothing deployed reads it.
