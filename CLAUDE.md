@@ -133,10 +133,13 @@ themselves establish playing strength.
 - `policy_sf` predicts the opponent's reply at P1 after the network's move. It is not
   a teacher distribution over the network's current moves.
 - MCTS uses the `wdl` value head; `sf_eval` and `categorical` are auxiliary.
-- Use the Syzygy tablebases wherever an engine or label can probe them, including
-  external reference engines (owner instruction). Tablebase-off is an explicitly
-  authorized, labelled control, never a default. The directory names misstate their
-  contents; the production pair and per-consumer semantics are in
+- When designing a new launch, give the Syzygy tablebases to every engine or label
+  path that can probe them, including external reference engines (owner
+  instruction); several scripts default to none. A registered experiment, and any
+  chain compared with banked results, keeps the tablebase settings its record
+  states; changing them mid-chain is a recorded data-affecting change. Tablebase-off
+  is otherwise an explicitly authorized, labelled control. The directory names
+  misstate their contents; the production pair and per-consumer semantics are in
   [development](docs/development.md#tablebases).
 - Higher PID `wdl_regret` permits worse Stockfish moves and makes the opponent weaker.
   Best-move-based labels are distinct from the handicapped move actually played.

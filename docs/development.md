@@ -247,23 +247,30 @@ Overlay storage optimization and reuse boundaries are documented in [overlay qua
 
 ## Tablebases
 
-Every engine and label path that can probe Syzygy does so: our search and selfplay,
-Stockfish, lc0/Ceres/BT4 references, label generation, arenas and engine checks. A
-tablebase-off run (`--eval-no-syzygy`, an omitted `--syzygy`) is an explicitly
-authorized control, labelled as such and never a stand-in for the enabled reference.
-Unit tests may use the small `data/syzygy_3-4man` set.
+Rule for anyone designing a new launch (owner instruction): give the tablebases to
+every engine and label path that can probe them — our search and selfplay,
+Stockfish, lc0/Ceres/BT4 references, label generation, arenas and engine checks. The
+code does not do this for you: several scripts default to no tablebases (below).
 
-- **Production pair**: `data/syzygy_3-4-5:data/syzygy_6` in the main checkout,
-  passed as absolute paths (`~/projects/chess/data/...` on the training host;
-  `SYZYGY_DIRS` and `default_syzygy_path()` in `chess_anti_engine/utils/syzygy.py`;
-  `$CAE_SYZYGY_PATH` overrides, and a worktree resolves to the main checkout's
-  `data/`). The names lie: `syzygy_3-4-5` holds 3–6-man WDL and 3–5-man DTZ,
-  `syzygy_6` holds only the 6-man DTZ, and `syzygy_3-4-5-6` is an alias of
-  `syzygy_3-4-5` with no 6-man DTZ. Count `.rtbw`/`.rtbz` files, not names.
+- **Scope.** The rule applies when a launch is designed. A registered experiment,
+  and any chain compared against banked results, keeps the tablebase settings its
+  record states. Changing them within a chain is a data-affecting change: record it,
+  as a new arm or an amendment, never as a silent fix to a launch command.
+- **Off.** Otherwise a tablebase-off run (`--eval-no-syzygy`, an omitted `--syzygy`)
+  is an explicitly authorized control, labelled as such and never a stand-in for
+  the enabled reference. Unit and CPU smoke tests, which CI runs without the
+  tables, may use the small `data/syzygy_3-4man` set or none.
+- **Production pair**: `data/syzygy_3-4-5:data/syzygy_6` in the main checkout.
+  Pass it as absolute paths; `python3 -m chess_anti_engine.utils.syzygy` prints the
+  resolved pair from any worktree (`SYZYGY_DIRS` and `default_syzygy_path()` in
+  `chess_anti_engine/utils/syzygy.py`; `$CAE_SYZYGY_PATH` overrides). The names
+  lie: `syzygy_3-4-5` holds 3–6-man WDL and 3–5-man DTZ, `syzygy_6` holds only the
+  6-man DTZ, and `syzygy_3-4-5-6` is an alias of `syzygy_3-4-5` with no 6-man DTZ. Count `.rtbw`/`.rtbz` files, not names.
 - **Two keys**: `syzygy_path` and `stockfish_syzygy_path` can intentionally differ. In
   `configs/pbt2_small.yaml` on `main`, Stockfish's ordinary curriculum search uses
-  the first directory only and non-adjudicated play-through roots switch to the full
-  pair (`selfplay/stockfish_turn.py`); read the resolved YAML for what a run uses.
+  the first directory only; non-adjudicated play-through roots with at most six
+  pieces and no castling rights switch to the full pair
+  (`selfplay/stockfish_turn.py`). Read the resolved YAML for what a run uses.
 - **A path is not evidence**: Stockfish accepts a directory with no tables and prints
   only `Found 0 WDL and 0 DTZ`. Check with `require_tablebases()` or the engine's
   loaded-table line and keep that line with the run settings. Zero hits in one
