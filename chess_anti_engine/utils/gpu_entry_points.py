@@ -186,6 +186,7 @@ GPU_ENTRY_POINT_NAMES: frozenset[str] = frozenset({
     "shrink_ffn_checkpoint.py",
     "sibling_holdout.py",
     "sibling_order.py",
+    "sibling_store_probe.py",
     "simple_rl_loop.py",
     "simple_rl_model_gates.py",
     "stage1_score.py",

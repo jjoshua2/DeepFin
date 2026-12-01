@@ -10,7 +10,10 @@ Covered:
 - the reader refuses one call's pairs spanning two updates;
 - the CLI's --plan-store mode writes a store and refuses missing or misplaced flags;
 - the pre-launch probe (scripts/sibling_store_probe.py) builds the term on the store from the run's flags: share
-  mode measures both gradient norms and w, steps mode records the consumer's own per-step counters.
+  mode refuses a visible GPU and measures both gradient norms, the per-batch spread and w to 2 significant figures;
+  steps mode records the consumer's own per-step counters;
+- a phase killed after a snapshot resumes on the store into the uninterrupted phase: the same child bytes per term
+  call and bit-identical weights.
 """
 from __future__ import annotations
 
@@ -187,17 +190,32 @@ def _probe_flags(run: dict[str, Path], w: float) -> list[str]:
             "--w-sibling", str(w), "--sibling-rows", str(ROWS), "--sibling-dir", str(run["store"])]
 
 
-def test_probe_share_and_steps_build_the_term_on_the_store(run: dict[str, Path]) -> None:
-    from scripts.sibling_store_probe import main
+def test_probe_share_and_steps_build_the_term_on_the_store(run: dict[str, Path],
+                                                           monkeypatch: pytest.MonkeyPatch) -> None:
+    from scripts.sibling_store_probe import main, two_sig
 
     out = run["tmp"] / "probe" / "share.json"
-    assert main(["share", str(out), "2", str(run["ckpt"]), str(run["run"]), "--", *_probe_flags(run, 1.0)]) == 0
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    with pytest.raises(SystemExit, match="CPU only"):   # share refuses a visible GPU
+        main(["share", str(out), "2", str(run["ckpt"]), str(run["run"]), "--", *_probe_flags(run, 1.0)])
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
+    assert main(["share", str(out), "3", str(run["ckpt"]), str(run["run"]), "--", *_probe_flags(run, 1.0)]) == 0
     res = json.loads(out.read_text())
-    assert len(res["batches"]) == 2
+    assert len(res["batches"]) == 3
     assert all(b["grad_norm_root_wdl"] > 0 for b in res["batches"])
     assert any(b["grad_norm_term_w1"] > 0 and b["term_step"][0] > 0 for b in res["batches"])
-    assert res["w"] == round(res["pooled_grad_norm_root_wdl"] / res["pooled_grad_norm_term_w1"])
+    ratio = res["pooled_grad_norm_root_wdl"] / res["pooled_grad_norm_term_w1"]
+    assert res["w_unrounded"] == pytest.approx(ratio)
+    assert res["w"] == two_sig(ratio) > 0   # 2 significant figures, not an integer
+    assert res["per_batch_ratio"]["n"] >= 1
+    assert res["per_batch_ratio"]["min"] <= res["per_batch_ratio"]["median"] <= res["per_batch_ratio"]["max"]
     assert res["store"]["source"] == store_mod.PLAN_STORE_KIND
+    mods = set(res["repo_modules"])
+    assert {"chess_anti_engine/simple_rl/learn.py", "chess_anti_engine/simple_rl/sibling_store.py",
+            "chess_anti_engine/train/trainer.py"} <= mods
+    assert two_sig(1234.0) == 1200.0
+    assert two_sig(0.0042) == 0.0042
+    assert two_sig(0.0) == 0.0
     with pytest.raises(SystemExit, match="w = 1"):
         main(["share", str(out.with_name("w2.json")), "1", str(run["ckpt"]), str(run["run"]), "--",
               *_probe_flags(run, 2.0)])
@@ -208,3 +226,63 @@ def test_probe_share_and_steps_build_the_term_on_the_store(run: dict[str, Path])
     assert all(x["term_w"] == 3.0 for x in lines)   # the consumer's own w, not the flag's echo
     assert sum(x["term_step"][0] for x in lines) > 0
     assert json.loads(steps_out.read_text())["verdict"] == "PASS"
+
+
+class Killed(Exception):
+    pass
+
+
+def test_a_store_phase_killed_after_a_snapshot_resumes_into_the_uninterrupted_phase(
+        run: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    from chess_anti_engine.simple_rl import learn as learn_mod
+
+    calls: list[tuple[bytes, ...]] = []
+    real_tensors = sib.SiblingTerm._tensors
+
+    def spy(self: sib.SiblingTerm, ids: np.ndarray) -> Any:
+        xa, xb = self.pairs.child_inputs(ids)
+        calls.append((ids.tobytes(), xa.tobytes(), xb.tobytes(), self.pairs.dq[ids].tobytes()))
+        return real_tensors(self, ids)
+
+    monkeypatch.setattr(sib.SiblingTerm, "_tensors", spy)
+    snap = 3
+    straight = _train(run, "resume_straight", run["store"], snapshot_updates=(snap,))
+    assert straight["updates"] > snap
+    whole = list(calls)
+    calls.clear()
+    real_write = learn_mod.write_snapshot
+
+    def die(**kw: Any) -> Any:
+        rec = real_write(**kw)
+        if kw["update"] == snap:
+            raise Killed
+        return rec
+
+    monkeypatch.setattr(learn_mod, "write_snapshot", die)
+    killed_dir = _fresh_run(run, "resume_killed")
+    settings = _settings(sibling_dir=str(run["store"]), snapshot_updates=(snap,))
+    with pytest.raises(Killed):
+        train_generation(run_dir=killed_dir, generation=1, init_checkpoint=run["ckpt"], prev_trainer_checkpoint=None,
+                         settings=settings)
+    first = list(calls)
+    calls.clear()
+    monkeypatch.setattr(learn_mod, "write_snapshot", real_write)
+    done = train_generation(run_dir=killed_dir, generation=1, init_checkpoint=run["ckpt"], prev_trainer_checkpoint=None,
+                            settings=settings)
+    second = list(calls)
+    assert done["resumed_from_snapshot"] == snap
+    # Each process first scores the probe (same calls); after it, the killed run's steps 1..3 then the resumed run's
+    # steps 4..U and the probe after are exactly the uninterrupted run's calls, byte for byte.
+    n_train = json.loads((run["store"] / "gen_0001" / sib.SIDECAR_MANIFEST).read_text())["totals"]["pairs_trained"]
+    is_probe = [int(np.frombuffer(c[0], np.int64).min()) >= n_train for c in whole]
+    n_probe = is_probe.index(False)   # the probe-before calls come first, then the steps
+    assert n_probe > 0
+    assert len(first) > n_probe   # the killed process trained steps 1..3 before it died
+    assert second[:n_probe] == whole[:n_probe]
+    assert first + second[n_probe:] == whole
+    for key in ("pairs", "per_step", "steps", "probe_before", "probe_after"):
+        assert done["sibling"][key] == straight["sibling"][key], key
+    wa = torch.load(killed_dir / "gen_0001" / "train" / "model.pt", weights_only=False)["model"]
+    wb = torch.load(run["tmp"] / "resume_straight" / "gen_0001" / "train" / "model.pt", weights_only=False)["model"]
+    for k in wa:
+        assert torch.equal(wa[k], wb[k]), k

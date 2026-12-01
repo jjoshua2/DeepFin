@@ -1,8 +1,13 @@
 # RL: sibling-ordering term on fast-volume G1's rows, compact plan store (registered, not launched)
 
-Bank `~/chess-artifacts/operations/rl-sibling-compact/` (new, prefix `SC/`; created by the operator). Read only: the
-fast-volume bank `FV/` (`rt_G1`, G1's train record, `G1_baked.pt`, its verdict files, `gpu_guard_fv.sh`, the launcher's
-definitions) and the value-anchor instruments. Code: the plan store in this PR. Matches at the pin `d08b03adb`.
+Bank `~/chess-artifacts/operations/rl-sibling-compact/` (prefix `SC/`): `launch_sc.sh`, `gpu_guard_sc.sh`,
+`sc_check.py`, `README.md` (operator steps), `test/` (harness), `SHA256SUMS`. Read only: the fast-volume bank `FV/`
+(`rt_G1`, G1's train record, `G1_baked.pt`, its verdict files, its launcher's definitions and tools), the L3 arm's fit,
+`pool_G3`'s hold-out, `common23/`. Code: the plan store in this PR. Matches at the pin `d08b03adb`.
+
+**Pre-launch amendment (the operator fills this ONE line before `SC_GO`; the merge sha is unknown until merge):**
+`TSHA = <merge commit>; launch_sc.sh <sha256>; SHA256SUMS <sha256>; LEARN_DIFF_SHA <sha256>` — then, after the CPU and
+GPU pre-launch stages, `SEALED.json <sha256>, W = <value>` on the same line before `SC_GO_TRAIN`.
 
 **Up front:** if the deep-SF ordering reading improves but the 64-sim match does not resolve, the result is reported as
 **"value head improved, strength not resolved"**. It is not a strength claim and not a failure of the idea.
@@ -16,9 +21,10 @@ Does a sibling-ordering value term, trained on the search's ≥ 2-visit root chi
   vs the SL base, baked). Term flags: `--sibling-loss order --sibling-order-margin 0.0556 --sibling-order-min-dq 0.0203
   --sibling-unit pairs --sibling-rows 128 --sibling-chunk-pairs 64 --w-sibling W --sibling-dir $SC/store`.
 - **W**: the step-0 share rule at s = 0.50, measured on G1's recipe at the SL base before launch
-  (`sibling_store_probe.py share`, 4 batches: the first 4 updates of the real plan) and sealed into `SC/SHA256SUMS`.
-  The rule is w = s/(1−s) × ‖g_WDL(value_wdl)‖ / ‖g_term(w=1)(value_wdl)‖, rounded. The commands read W from
-  `SC/share.json`, never by hand.
+  (`sibling_store_probe.py share`, CPU, the first 16 updates of the real plan): w = s/(1−s) × mean‖g_WDL(value_wdl)‖ /
+  mean‖g_term(w=1)(value_wdl)‖, to **2 significant figures**, with the per-batch ratio's spread (min, median, max, CV)
+  recorded in `share.json` and sealed with it in `run/SEALED.json`. The launcher reads W from those files, never typed.
+  **A ratio that rounds to 0** exits 4 with no W: `HOLD_W`, the launch is refused and this record is amended.
 - **Control**: fast-volume G1 itself, not retrained: `FV/run/G1_baked.pt` by sha256, recorded by the launcher, which
   refuses unless G1's verdict files `FV/run/decision_1.json` and `FV/run/contrast_G1_SL.json` exist.
 
@@ -52,76 +58,44 @@ Does a sibling-ordering value term, trained on the search's ≥ 2-visit root chi
 - **Oracle**: `tests/test_simple_rl_sibling_store.py` trains the same phase through `train_generation` from the raw
   sidecar and from the store. Every child tensor, dq and min-visits value of every step and of the probe is
   byte-equal, and the weights are bit-identical. Mutant "the replay never rewinds within a game" fails it (call 2
-  differs). Real data (12-01, CPU, not banked): a 40-update store of the pilot collect (bridged moves) vs the banked
+  differs). A resume test kills the store phase after its snapshot and resumes: the same child bytes per call and
+  bit-identical weights (mutant "a sequential reader that counts updates instead of reading the ids" fails only it).
+  Real data (12-01, CPU, not banked): a 40-update store of the pilot collect (bridged moves) vs the banked
   pilot v2 sidecar, by row key: 11,162 pairs (10,138 trained + 1,024 probe), 0 mismatches; 61× smaller than raw.
 - **Unchanged**: the raw sidecar path and `--w-sibling 0` (the store is reached only inside `build_sibling_term`). No
   new `TrainerConfig` or `TrainSettings` field.
 
-**Train-sha / match-sha split.** S trains at `TSHA`, the main commit that merges this PR (or a later one passing these
-checks); fits, bakes, arenas and instruments run at the pin `d08b03adb`, as G1's did. The match cannot see
-training-side code: arenas load only the baked `.pt` files through the pin's `arena_standard.py`, model and encoder.
-For the training side, `git diff --quiet d08b03adb $TSHA -- chess_anti_engine/{train,model,encoding,moves,replay,utils}
-chess_anti_engine/uci/model_loader.py chess_anti_engine/simple_rl/{collect,common,sibling}.py scripts/simple_rl_loop.py`
-must exit 0, and `git diff d08b03adb $TSHA -- chess_anti_engine/simple_rl/learn.py` must equal this PR's `learn.py`
-diff. (At main `28baf4e67` the pin→main diff in `chess_anti_engine/` touches only the inference modules,
-`mcts/gumbel_c.py`, `selfplay/stockfish_turn.py` and `uci/device_guard.py`; the trainer imports none of them.) So S − G1
-carries no trainer-code difference besides the term.
+**Train-sha / match-sha split.** S trains at `TSHA` (the merge commit; the train worktree, extensions rebuilt there);
+fits, bakes, arenas and instruments run at the pin `d08b03adb`, as G1's did. The match cannot see training-side code:
+arenas load only the baked `.pt` files through the pin's `arena_standard.py`, model and encoder. The training side is
+checked from a real **train-only import closure**: `share` (P3) records every repo file loaded after it has built the
+phase with the training constructor and stepped it (`repo_modules`); `sc_check.py codecheck` adds the whole
+`simple_rl/` package, `scripts/simple_rl_loop.py` and the GPU gate, and refuses (`HOLD_CODE`) unless pin→`TSHA` differs
+only in `simple_rl/learn.py` (its diff sha256 must equal the reviewed `LEARN_DIFF_SHA`), `simple_rl/sibling_store{,_build}.py`,
+`inference.py` and `utils/gpu_entry_points.py`, with no `.c`/`.h`/`.pyx`/`setup.py` change. **`inference.py` IS in the
+closure** (`rep_fix.apply` → `mcts/__init__` → `mcts/gumbel.py`; an earlier draft said otherwise). Its pin→main change
+is forward-size tracing gated on `CAE_BATCH_TRACE` (off unless set; training builds no evaluator); the launcher refuses
+to start with `CAE_BATCH_TRACE` or `CAE_BUCKET_HIST` set. On the tiny fixture the closure is 93 files, and pin→head
+differs in exactly `inference.py`, `learn.py`, `sibling_store.py`. Snapshot command (any phase, CPU):
+`CUDA_VISIBLE_DEVICES= PYTHONPATH=. $PY scripts/sibling_store_probe.py share OUT.json 1 INIT RUN -- <run flags>
+--w-sibling 1 ...` → `OUT.json → repo_modules`.
 
-## Pre-launch steps (operator; `TW` = a worktree at `TSHA` with extensions built, `PY` the venv)
+## Launch (`SC/README.md` has the operator's commands)
 
-```bash
-FV=~/chess-artifacts/operations/rl-fast-volume; D=$FV/run; SC=~/chess-artifacts/operations/rl-sibling-compact
-SL=~/chess-artifacts/operations/rl-run1-pilot/sl_base.pt
-# ARGS = exactly what launch_fv.sh [313a9bdf] train_g 1 passes: "$(cflags 1) $TRAIN $(arm_flags) $(lrflags)"
-sib() { echo "--w-sibling $1 --sibling-loss order --sibling-order-margin 0.0556 --sibling-order-min-dq 0.0203 \
-  --sibling-unit pairs --sibling-rows 128 --sibling-chunk-pairs 64 --sibling-dir $SC/store"; }
-# P1 store (CPU, after retarget_1; --run-seed = G1's --seed, SEED_C1; --seed 0 = the pair seed)
-cd $TW && CUDA_VISIBLE_DEVICES= PYTHONPATH=. nice -n 19 ionice -c3 $PY -u scripts/simple_rl_sibling_pairs.py \
-  --collect $D/rt_G1/gen_0001/collect --out $SC/store/gen_0001 --plan-store --generation 1 --batch-size 512 \
-  --run-seed 2026113041 --sibling-rows 128 --k 2 --min-visits 2 --seed 0 --holdout-frac 0.05 > $SC/store.log 2>&1
-# P2 leakage (CPU, numpy): audit game ids vs rt_G1 game ids, and audit inputs vs rt_G1 row x_hash; both must be 0
-CUDA_VISIBLE_DEVICES= PYTHONPATH=. $PY - $D/rt_G1/gen_0001/collect > $SC/leakage.json <<'PY'
-import json, sys, numpy as np, pathlib as p
-from chess_anti_engine.simple_rl.collect import generation_shards, shard_row_meta, x_hash
-RC = p.Path.home() / "chess-artifacts/operations/rl-claude-20261119"; c = p.Path(sys.argv[1])
-P = np.load(RC / "rl-audit/positions.npz")
-rows = [int(r) for r in (RC / "search-compose/leakfree_rows.txt").read_text().split()]
-ga = {str(P["game_id"][r]) for r in rows}
-gc = {str(json.loads(l)["game_id"]) for l in (c / "games.jsonl").read_text().splitlines() if l.strip()}
-hc = set(np.concatenate([shard_row_meta(s)["x_hash"] for s in generation_shards(c)]).tolist())
-shared_x = sorted({str(P["game_id"][r]) for r in rows if int(x_hash(P["x"][r])) in hc})
-print(json.dumps({"audit_rows": len(rows), "shared_game_ids": len(ga & gc), "games_with_shared_inputs": shared_x}))
-sys.exit(0 if not (ga & gc) and not shared_x else 1)
-PY
-# P3 W (CPU fp32, train RAM floor; the first 4 updates of the real plan at the SL base)
-cd $TW && CUDA_VISIBLE_DEVICES= OMP_NUM_THREADS=4 PYTHONPATH=. nice -n 19 $PY -u scripts/sibling_store_probe.py share \
-  $SC/share.json 4 $SL $D/rt_G1 -- $ARGS $(sib 1)
-W=$($PY -c "import json; print(json.load(open('$SC/share.json'))['w'])")   # sealed into SC/SHA256SUMS here
-# P4 3-update GPU smoke (alone on the card, under the guard): per-update peak; ABORT = peak reserved > 0.85 x total
-cd $TW && PYTHONPATH=. $PY -u scripts/sibling_store_probe.py steps $SC/smoke3.json 3 $SL $D/rt_G1 -- $ARGS $(sib $W)
-# P5 50-update step time (median wall of updates 6..50; also per-update peaks)
-cd $TW && PYTHONPATH=. $PY -u scripts/sibling_store_probe.py steps $SC/steps50.json 50 $SL $D/rt_G1 -- $ARGS $(sib $W)
-```
-
-HOLD (the owner decides) on a non-zero exit from P1–P5, a smoke ABORT, or a P5 median step above 1.5 s (revision 6
-measured about 0.85 s with the term, about 0.29 s without).
-
-## Launcher `SC/launch_sc.sh` (built by the operator, sha-pinned in `SC/SHA256SUMS` before launch)
-
-It is `launch_fv.sh` [313a9bdf] reduced to S's steps, with these changes:
-- **Bank**: `D=$SC`.
-- **Guard**: a copy of `gpu_guard_fv.sh` [417ff6c1] as `gpu_guard_sc.sh`, with stage `sc`, this bank (release
-  file, guard.log, its own lock), and fv's launch lock taken read-only. Revision 2's idle rule is unchanged: cap 6,144,
-  band −512/+1,536, utilisation < 20 %.
-- **Preconditions**: refuse unless `decision_1.json` and `contrast_G1_SL.json` exist in `FV/run`; record
-  `sha256sum $FV/run/G1_baked.pt` and `$FV/run/rt_G1/gen_0001/collect/manifest.json`; refuse unless P1–P5 passed.
-- **Train**, at `TSHA`: `simple_rl_loop.py run --run-dir $SC/arm_S --collect-from $D/rt_G1 --generations 1 $ARGS
-  $(sib $W) --snapshot-updates <G1's, from FV/run/plan_G1.json> --pause-marker $SC/STOP`. Then the take-effect and
-  same-recipe checks.
-- **At the pin**: lib23's `fits` and `bake_arm` with `ARMS=S KC=$SL COLLECT=<fv's>`; `recal_bounds_fv.py` with G1's
-  anchor; then `vs $FV/run/G1_baked.pt $SC rSG1 1 2026120101 6400 64 f $SC/S_baked.pt` and `contrast_fv.py 64 --arm S
-  --out $SC/contrast_S_G1.json --base $FV/run/G1_baked.pt --look 2026120101 S=<A log>,<B log>`.
-- **Then** the three mechanism readings.
+`launch_sc.sh cpu` (CUDA_VISIBLE_DEVICES set and empty; may run while the proof holds the GPU): P1 store
+(`--plan-store`, run seed 2026113041 = G1's `SEED_C1`, batch 512, rows 128, pair seed 0, hold-out 0.05), P2 leakage
+(`sc_check.py leak`: audit game ids vs `rt_G1`'s, and audit inputs vs its row `x_hash`; both 0 else `HOLD_LEAK`), P3 W,
+codecheck. `launch_sc.sh` (GPU, under `gpu_guard_sc.sh` = `gpu_guard_fv.sh` [417ff6c1] with stage `sc`, this bank,
+fv's lock read-only; idle rule unchanged: cap 6,144, band −512/+1,536, utilisation < 20 %): the CPU steps if not done,
+P4 3-update smoke and P5 50 updates (`sibling_store_probe.py steps`: per-update peaks; `HOLD_MEM` if peak reserved >
+0.85 × total, `HOLD_COST` if the P5 median step > 1.5 s; the consumer's own w and pairs every update), then `seal`. It
+trains only once `SC_GO_TRAIN` names `SEALED.json`'s sha256: `simple_rl_loop.py run --run-dir run/arm_S --collect-from
+$FV/run/rt_G1 --generations 1` + G1's flags (launch_fv.sh's definitions, verbatim) + the term at the sealed W +
+G1's snapshot updates, then the take-effect and same-recipe checks (`HOLD_TRAIN_CHECK`), then at the pin: lib23's fits
+and bake, `recal_bounds_fv.py`, the match, `contrast_fv.py`, `sc_check.py rule` → `run/verdict.json`. It refuses unless
+G1's verdict files exist, pins G1_baked / `rt_G1` / G1's train manifest by sha256 in `run/inputs.txt`, and has
+GO / release / pid / exit / resume.log / HOLD_* / disk and RAM floors as launch_fv.sh. Harness `test/harness_sc.sh`
+(fake HOME, `CUDA_VISIBLE_DEVICES=` empty): PASS=27 WRONG=0. The three mechanism readings follow `SC_DONE`.
 
 ## Confounds
 
@@ -136,11 +110,16 @@ It is `launch_fv.sh` [313a9bdf] reduced to S's steps, with these changes:
    head improved where search does not use it. The rule calls that "not resolved" (the statement up front).
 5. **Audit-set leakage** against the fast-volume games is checked by P2, by game id and by exact input (`x_hash`, which
    matches only under the same encoding). A position reached with different history would not be caught.
+6. **The recalibration absorbs part of S's value change.** The term moves the value head, so S's fitted T/b differs
+   from G1's and the bake undoes part of the change. The procedure is G1's exactly: fit vs the SL base on `pool_G3`'s
+   hold-out (fv's `COLLECT`; not `rt_G1`'s), bounds anchored on the L3 arm's fit (`anchor1` `9f862be4…`), as for G1.
+7. **Pairs come only from the stored plies**: the 8 % of net turns searched at 64 sims, never the 8-sim fast plies.
+8. **S's extensions are rebuilt in the train worktree**, G1's were the pin's (no native source differs; checked).
 
 ## Cost and recovery
 
 - **CPU**: P1 scaled from the pilot check (pass 1 1,198 s per 762k rows; pass 2 about 0.25 s per update) about 65 +
-  20 min for 2.49M rows and 4,860 updates; P3 about 0.2 h with the window loaded as the trainer loads it.
+  20 min for 2.49M rows and 4,860 updates; P3 (16 CPU updates, the window loaded as the trainer loads it) under 0.5 h.
 - **GPU, about 4 h**: P4–P5 about 0.1, train about 1.2 (4,860 updates × about 0.85 s), fits and bake about 0.35,
   match about 2, instruments about 0.35.
 - **Recovery**: S is a separate run directory and nothing deployed reads it. A crash resumes from S's snapshots; the

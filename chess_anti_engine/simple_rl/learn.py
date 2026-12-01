@@ -2136,6 +2136,8 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
         sibling_summary = {
             **sibling.summary(), "k": gen_cfg["k"], "min_visits": gen_cfg["min_visits"],
             "probe_before": sibling_probe_before, "probe_after": sibling.probe_abs_resid(),
+            # Window rows carrying any pair. Raw sidecar: counted here from the loaded index. Plan store: COPIED from the
+            # store manifest's totals (the builder's count; the store holds only the presented rows' pairs).
             "train_rows_with_pairs": int(sibling_pairs.train_rows_with_pairs if isinstance(sibling_pairs, PlanStorePairs)
                                          else (sibling_pairs.row_count > 0).sum()),
             "sidecars": sibling_pairs.record,
