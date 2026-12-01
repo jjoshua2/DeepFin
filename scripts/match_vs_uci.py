@@ -518,12 +518,14 @@ def _tb_adjudicate_result(
     that disagree) this returns None and the game plays on: no result is ever
     taken from a probe the strict rule refuses.
     """
-    from chess_anti_engine.tablebase import MatchTablebaseError, rule50_match_status
-
     if tablebase is None:
         return None
     if chess.popcount(board.occupied) > max_pieces or board.castling_rights:
         return None
+    # Imported only past the guards: with adjudication off this helper still
+    # runs every ply, and the tablebase module loads native extensions.
+    from chess_anti_engine.tablebase import MatchTablebaseError, rule50_match_status
+
     try:
         status = rule50_match_status(board, tablebase, max_pieces=max_pieces)
     except MatchTablebaseError:

@@ -228,6 +228,19 @@ def test_tb_adjudicate_result_maps_black_to_move() -> None:
     assert module._tb_adjudicate_result(board, _FixedTablebase(-2, -9), max_pieces=4) == "1-0"
 
 
+def test_tb_adjudicate_result_without_tables_loads_no_tablebase_module(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With adjudication off the helper runs every ply; it must not import the
+    tablebase module (native extensions) -- a match without Syzygy runs in a
+    checkout without built extensions."""
+    module = _load_match_vs_uci_module()
+    monkeypatch.setitem(sys.modules, "chess_anti_engine.tablebase", None)  # import raises
+    board = chess.Board("6k1/8/8/8/8/8/8/KQ6 b - - 0 80")
+    assert module._tb_adjudicate_result(board, None, max_pieces=6) is None
+    assert module._tb_adjudicate_result(chess.Board(), _FixedTablebase(2, 9), max_pieces=6) is None
+
+
 def test_validate_syzygy_adjudicator_requires_wdl_tables() -> None:
     module = _load_match_vs_uci_module()
 
