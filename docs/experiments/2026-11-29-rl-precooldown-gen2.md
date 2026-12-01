@@ -50,8 +50,9 @@ side. The rule has no label for that; it is stated here as the interval.
 - Every seat had 0 max-plies draws.
 - The rule's output is `PG/run_D/decision_2.json` [`48adb9e0`] (passes false, continue false).
 - The verdict is `PG/run_D/verdict.json` [`44b1b5e2`]: "does not repeat", 0 consecutive passes, no HOLD.
-- On the cumulative curve, −12.59 went to −15.71 on the same openings. The intervals overlap, so there is no
-  measurable change.
+- On the cumulative curve, D1 read −12.59 and D2 −15.71 against the SL base, a difference of −3.12 Elo on the same
+  openings. No opening-paired contrast of the two reads was computed, so whether that difference is significant is left
+  unresolved. The registered verdict ("does not repeat") comes from the direct D2-vs-D1 read and is unaffected.
 - As for C, D1's direct read against the SL base (−12.59) is above the record's estimate by addition (about −21.3).
 
 **Generation 2's facts (all checks passed; no HOLD):**
@@ -123,8 +124,10 @@ false), and the verdict is `PG/run_C/verdict.json` [`e4ea07d2`] ("does not repea
 completed generation 2, no HOLD).
 
 **The cumulative curve.** After two generations at the pre-drop rate, arm C is still about 12–14 Elo below the finished
-SL base on the same openings. On that curve too, generation 2 added nothing measurable: −14.26 went to −12.45 on the
-same seed, and the two intervals overlap almost entirely. That is not a gain.
+SL base on the same openings. C1 read −14.26 and C2 −12.45, a difference of +1.81 Elo on the same seed. No
+opening-paired contrast of the two reads was computed, so whether that difference is significant is left unresolved, and
+it is not claimed as a gain. The registered verdict ("does not repeat") comes from the direct C2-vs-C1 read and is
+unaffected.
 - A side note, not resolved here: C1's direct read against the SL base (−14.26) is about 11.5 Elo above the estimate
   by addition the record used (M −44.6 vs the SL base, plus C's +18.78 vs M, gives about −25.8). Those reads used
   different seeds and opponents.
