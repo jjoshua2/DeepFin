@@ -68,7 +68,13 @@ from .protocol import (
     format_uciok,
     set_uci_debug,
 )
-from .search import _TREE_ANSWER_MIN_VISITS, DEFAULT_LEAF_GATHER, SearchResult, SearchWorker
+from .search import (
+    _TREE_ANSWER_MIN_VISITS,
+    DEFAULT_LEAF_GATHER,
+    GO_DEPTH_ZERO,
+    SearchResult,
+    SearchWorker,
+)
 from .time_manager import (
     GO_IMPLICIT_CAP_MS,
     _DEFAULT_MOVES_REMAINING,
@@ -3987,6 +3993,13 @@ class Engine:
         one thing it is for. Two counters; both emit an `info string`, and both
         return `nodes=0` so the behavioural proxy sees either.
         """
+        if getattr(result, "search_incomplete", None) == GO_DEPTH_ZERO:
+            # Asked for, not refused: its own line, and no prior_only_root count.
+            _println(
+                f"info string search skipped reason={GO_DEPTH_ZERO} move={result.bestmove_uci} "
+                "nodes=0 (go depth 0 asks for no search; move is the raw policy prior)"
+            )
+            return
         reason = getattr(result, "root_declined", None)
         if not isinstance(reason, str):
             return
