@@ -253,9 +253,9 @@ tablebase-off run (`--eval-no-syzygy`, an omitted `--syzygy`) is an explicitly
 authorized control, labelled as such and never a stand-in for the enabled reference.
 Unit tests may use the small `data/syzygy_3-4man` set.
 
-- **Production pair**:
-  `/home/josh/projects/chess/data/syzygy_3-4-5:/home/josh/projects/chess/data/syzygy_6`
-  (`SYZYGY_DIRS` and `default_syzygy_path()` in `chess_anti_engine/utils/syzygy.py`;
+- **Production pair**: `data/syzygy_3-4-5:data/syzygy_6` in the main checkout,
+  passed as absolute paths (`~/projects/chess/data/...` on the training host;
+  `SYZYGY_DIRS` and `default_syzygy_path()` in `chess_anti_engine/utils/syzygy.py`;
   `$CAE_SYZYGY_PATH` overrides, and a worktree resolves to the main checkout's
   `data/`). The names lie: `syzygy_3-4-5` holds 3–6-man WDL and 3–5-man DTZ,
   `syzygy_6` holds only the 6-man DTZ, and `syzygy_3-4-5-6` is an alias of
