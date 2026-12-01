@@ -29,6 +29,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+from chess_anti_engine.utils.claimable_outcome import recorded_collect_draw_rule
 from chess_anti_engine.simple_rl.common import (
     COLLECT_REFERENCE, input_ref, read_manifest, sha256_file, sha256_tree, write_manifest,
 )
@@ -54,6 +55,9 @@ SETTINGS_ADDED_SINCE = {"collect_procs": 1}
 
 def settings_diff(source_manifest: dict[str, Any], settings: Any) -> dict[str, Any]:
     have = {**SETTINGS_ADDED_SINCE, **dict(source_manifest.get("config", {}).get("settings", {}))}
+    # draw_rule (#1604): a source sealed before it played claimable on the strict
+    # route and the genuine threefold on the native one.
+    have["draw_rule"] = recorded_collect_draw_rule(have)
     want = {k: (list(v) if isinstance(v, tuple) else v) for k, v in asdict(settings).items()}
     return {k: {"source": have.get(k), "arm": v} for k, v in sorted(want.items())
             if k not in EXECUTION_ONLY_SETTINGS and have.get(k) != v}

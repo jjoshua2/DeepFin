@@ -47,6 +47,8 @@ unless:
   versa (``candidate`` <-> ``reference``), every other key is equal, and
   ``volatility_candidate`` is null in both (it has no reference-side twin);
 * the result-row fields in ``ROW_MATCH_FIELDS`` are equal;
+* both logs and both rows record the same game-end ``draw_rule`` (#1604; a
+  record without it predates the field and reads as ``claimable``);
 * the index -> opening maps are identical: pair id p has the same opening key
   in A and in B, for every p, and both colourings of a pair share it;
 * ``--arm`` (required) resolves to run A's candidate and to run B's reference,
@@ -126,6 +128,7 @@ from pathlib import Path
 from typing import Any
 
 from chess_anti_engine.eval.model_provenance import ProvenanceError, seat_files
+from chess_anti_engine.utils.claimable_outcome import recorded_draw_rule
 
 Z95 = 1.96
 PAIR_SCORE_BINS = (2.0, 1.5, 1.0, 0.5, 0.0)          # arena_standard.PAIR_SCORES order
@@ -490,6 +493,25 @@ def check_pairing(a_header: dict[str, Any], b_header: dict[str, Any],
     return keys
 
 
+def check_draw_rule(a_header: dict[str, Any], b_header: dict[str, Any],
+                    a_row: dict[str, Any], b_row: dict[str, Any]) -> str:
+    """The one game-end draw rule (#1604) both runs were played under.
+
+    A header or row without the field predates it (= claimable). The header
+    settings are already compared key by key; the result rows are checked too,
+    so a row that disagrees with its own log is refused rather than pooled."""
+    try:
+        rules = {name: recorded_draw_rule(rec) for name, rec in (
+            ("A log", a_header.get("settings") or {}), ("B log", b_header.get("settings") or {}),
+            ("A row", a_row), ("B row", b_row))}
+    except ValueError as exc:
+        raise PoolError(f"unknown draw rule: {exc}") from exc
+    if len(set(rules.values())) != 1:
+        raise PoolError("runs played under different draw rules cannot be pooled: "
+                        + ", ".join(f"{k} {v}" for k, v in rules.items()))
+    return next(iter(rules.values()))
+
+
 def check_opening_maps(a_games: Games, b_games: Games, pairs: int) -> None:
     diff = [p for p in range(pairs) if opening_key(a_games[(p, 0)]) != opening_key(b_games[(p, 0)])]
     if diff:
@@ -575,6 +597,7 @@ def summary_text(report: dict[str, Any]) -> str:
         f"  arm  {report['arm']}  (--arm; run A candidate, run B reference)",
         f"  base {report['base']}",
         f"  nets checked by: {report['net_check']}",
+        f"  draw rule: {report.get('draw_rule', 'claimable')}",
         f"  {r['n_clusters']} opening clusters, {r['pairs_per_run']} pairs per run, "
         f"{r['openings_repeated_within_run']} opening(s) repeated within a run; "
         f"A/B correlation {'n/a' if corr is None else f'{corr:+.3f}'}",
@@ -613,6 +636,7 @@ def check_look(a_games_path: Path, b_games_path: Path, a_result: Path, b_result:
     notes = check_complete("A", a_row, a_header, a_g, allow_legacy=allow_legacy)
     notes += check_complete("B", b_row, b_header, b_g, allow_legacy=allow_legacy)
     compared = check_pairing(a_header, b_header, a_row, b_row)
+    draw_rule = check_draw_rule(a_header, b_header, a_row, b_row)
     pairs = int(a_row["pairs"])
     check_opening_maps(a_g, b_g, pairs)
     sa, sb = a_header["settings"], b_header["settings"]
@@ -626,7 +650,7 @@ def check_look(a_games_path: Path, b_games_path: Path, a_result: Path, b_result:
     return {
         "a_header": a_header, "b_header": b_header, "a_row": a_row, "b_row": b_row,
         "a_games": a_g, "b_games": b_g, "pairs": pairs, "compared": compared,
-        "nets": nets, "net_check": net_check, "notes": notes,
+        "nets": nets, "net_check": net_check, "notes": notes, "draw_rule": draw_rule,
         "input_sha256": {"a_games": sha256_file(a_games_path), "b_games": sha256_file(b_games_path),
                          "a_result": sha256_file(a_result), "b_result": sha256_file(b_result)},
         "a": {"label": a_row.get("label"), "games": str(a_games_path), "result": str(a_result),
@@ -720,6 +744,7 @@ def run_looks(paths: Sequence[tuple[Path, Path, Path, Path]], *, arm: str,
         "arm": sa.get("candidate"), "base": sa.get("reference"),
         "input_sha256": first["input_sha256"],          # look 1's; every look's is in look_inputs
         "nets": first["nets"], "net_check": first["net_check"],
+        "draw_rule": first["draw_rule"],
         "relocated": dict(relocate or {}),
         "z": z, "coverage": two_sided_coverage(z),
         "a": first["a"], "b": first["b"],

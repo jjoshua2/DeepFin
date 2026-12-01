@@ -754,3 +754,45 @@ def test_engine_command_timeout_stays_at_the_backstop_without_a_warmup(
     assert timeouts["engine-a"] == 300.0
     assert timeouts["engine-b"] == 300.0
     assert module._ENGINE_COMMAND_TIMEOUT_S == 300.0
+
+
+@pytest.mark.parametrize(("draw_rule", "plies"), [("threefold", 8), ("claimable", 7)])
+def test_play_one_game_ends_a_knight_shuffle_by_the_draw_rule(
+    monkeypatch: pytest.MonkeyPatch, draw_rule: str, plies: int,
+) -> None:
+    # #1604: the claimable rule ends the shuffle when the third occurrence
+    # becomes reachable (ply 7); the genuine-threefold rule at the third
+    # occurrence itself (ply 8).
+    module = _load_match_vs_uci_module()
+    cycle = ["g1f3", "g8f6", "f3g1", "f6g8"] * 3
+
+    def fake_play_move(_engine: object, board: chess.Board, *args: object, **kwargs: object):
+        del args, kwargs
+        return module.MoveResult(chess.Move.from_uci(cycle[len(board.move_stack)]), {"nodes": 1, "time": 0.0})
+
+    monkeypatch.setattr(module, "_play_move", fake_play_move)
+    record = module.play_one_game(
+        object(), object(), limit_w=chess.engine.Limit(nodes=1), limit_b=chess.engine.Limit(nodes=1),
+        enforce_nodes_w=False, enforce_nodes_b=False, max_plies=50, draw_rule=draw_rule,
+    )
+    assert (record.result, record.plies, record.termination) == ("1/2-1/2", plies, "rules")
+
+
+def test_match_draw_rule_is_in_the_resume_identity_only_when_new() -> None:
+    import argparse
+    import inspect
+    module = _load_match_vs_uci_module()
+
+    def settings(rule: str) -> dict[str, object]:
+        a = argparse.Namespace(engine_a="a", engine_b="b", label_a="A", label_b="B", games=2,
+                               clock_grace_ms=0, max_plies=300, openings=None, openings_limit=None,
+                               openings_offset=0, syzygy_adjudicate_path=None, syzygy_adjudicate_max_pieces=7,
+                               draw_rule=rule)
+        return module.match_game_log_settings(
+            a, time_ms_a=1, time_ms_b=1, nodes_a=None, nodes_b=None, clock_base_a=None, clock_base_b=None,
+            clock_inc_a=0, clock_inc_b=0, enforce_nodes_a=False, enforce_nodes_b=False, warmup_nodes_a=None,
+            warmup_nodes_b=None, opts_a={}, opts_b={}, openings=[chess.Board()])
+
+    assert "draw_rule" not in settings("claimable")      # a pre-#1604 log keeps its identity
+    assert settings("threefold")["draw_rule"] == "threefold"
+    assert "draw_rule=args.draw_rule" in inspect.getsource(module.main)

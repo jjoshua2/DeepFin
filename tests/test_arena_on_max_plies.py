@@ -144,7 +144,7 @@ def strict_tb_stubbed(monkeypatch: pytest.MonkeyPatch, never_resolved: None) -> 
     monkeypatch.setattr(tb_mod, "SyzygyProbe", lambda *_a, **_k: _FakeProbe())
 
 
-def _run(tmp_path: Path, tag: str, on_max_plies: str, *, syzygy: bool = True) -> dict:
+def _run(tmp_path: Path, tag: str, on_max_plies: str, *, syzygy: bool = True, **extra: Any) -> dict:
     fen = tmp_path / "openings.fen"
     fen.write_text(_FEN + "\n")
     side = arena.resolve_search_shape("training")
@@ -156,7 +156,7 @@ def _run(tmp_path: Path, tag: str, on_max_plies: str, *, syzygy: bool = True) ->
         out_path=tmp_path / f"{tag}.jsonl", game_log_path=tmp_path / f"{tag}.games.jsonl",
         pgn_out=tmp_path / f"{tag}.pgn", max_concurrent_games=4, compile_models=False,
         search_candidate=side, search_reference=side, syzygy_path=str(tmp_path / "tb") if syzygy else None,
-        on_max_plies=on_max_plies,
+        on_max_plies=on_max_plies, **extra,
     )
 
 
@@ -242,3 +242,33 @@ def test_draw_without_syzygy_is_refused_and_a_non_strict_row_says_what_it_applie
     assert rec["on_max_plies"] == "draw_non_strict"
     assert rec["max_plies_unresolved"] == 2
     assert rec["max_plies_aborts_banked"] == 0
+
+
+@pytest.mark.usefixtures("strict_tb_stubbed")
+@pytest.mark.parametrize("rule", ["threefold", "claimable"])
+def test_the_draw_rule_is_recorded_and_only_a_new_rule_enters_the_fingerprint(tmp_path: Path, rule: str) -> None:
+    # #1604: every result row records the game-end rule; the fingerprint and PGN
+    # carry it only when it is not the legacy claimable rule, so every log
+    # written before the field (= claimable) keeps its fingerprint.
+    rec = _run(tmp_path, rule, "draw", draw_rule=rule)
+    assert rec["draw_rule"] == rule
+    settings = read_game_log(tmp_path / f"{rule}.games.jsonl").header["settings"]
+    with (tmp_path / f"{rule}.pgn").open() as fh:
+        g = chess.pgn.read_game(fh)
+    assert g is not None
+    if rule == "claimable":
+        assert "draw_rule" not in settings
+        assert "DrawRule" not in g.headers
+    else:
+        assert settings["draw_rule"] == rule
+        assert g.headers["DrawRule"] == rule
+
+
+def test_arena_default_draw_rule_is_threefold() -> None:
+    import inspect
+    assert inspect.signature(arena.run_arena).parameters["draw_rule"].default == "threefold"
+    import argparse
+    p = argparse.ArgumentParser()
+    arena.add_common_args(p)
+    assert p.get_default("draw_rule") == "threefold"
+    assert "draw_rule=args.draw_rule" in inspect.getsource(arena.main)

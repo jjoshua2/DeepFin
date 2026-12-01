@@ -7,10 +7,11 @@ Results describe the declared engines and conditions, not an absolute Elo rating
 
 Each side plays White and Black equally. Per-move budget can be fixed time
 (``--time-ms``), fixed nodes (``--nodes-a`` / ``--nodes-b``), or a game clock
-(``--clock-base-ms`` + ``--clock-inc-ms``). A game ends as soon as a draw
-is claimable (``is_game_over(claim_draw=True)``: threefold repetition or the
-50-move rule), on insufficient material, or at mate/stalemate. Adjudicates
-after ``--max-plies``.
+(``--clock-base-ms`` + ``--clock-inc-ms``). A game ends at mate, stalemate or
+insufficient material, and by ``--draw-rule`` (#1604): ``threefold`` (default,
+TCEC/cutechess) draws a position that has occurred three times or reached
+clock 100; ``claimable`` (legacy) draws as soon as the side to move could claim
+(``is_game_over(claim_draw=True)``). Adjudicates after ``--max-plies``.
 
 Result tabulation prints:
 - A wins / draws / A losses
@@ -56,6 +57,14 @@ import chess.pgn
 import chess.syzygy
 import contextlib
 
+from chess_anti_engine.utils.claimable_outcome import (
+    DEFAULT_DRAW_RULE,
+    DRAW_RULES,
+    LEGACY_DRAW_RULE,
+    is_game_over_for_rule,
+    result_for_rule,
+    validate_draw_rule,
+)
 from chess_anti_engine.utils.game_log import (
     GameLogWriter,
     default_game_log_path,
@@ -634,8 +643,11 @@ def play_one_game(
     syzygy_adjudicator: Any | None = None,
     syzygy_adjudicate_max_pieces: int = 7,
     game: object = None,
+    draw_rule: str = DEFAULT_DRAW_RULE,
 ) -> GameRecord:
     """Play one game. Result string is in {"1-0","0-1","1/2-1/2"}.
+
+    ``draw_rule`` is the game-end draw rule (``DRAW_RULES``; #1604).
 
     ``game`` is the python-chess game identifier: a new value triggers
     ``ucinewgame`` on both engines, so hash/tree state doesn't leak between
@@ -643,6 +655,7 @@ def play_one_game(
     """
     # External matches opt in below. Legacy arena matched_time records remain
     # FEN-only until their separate resume/readout contract supports histories.
+    draw_rule = validate_draw_rule(draw_rule)
     board = chess.Board() if start_board is None else start_board.copy(stack=preserve_opening_history)
     initial = board.copy(stack=preserve_opening_history)
     clock_mode = clock_base_w_ms is not None or clock_base_b_ms is not None
@@ -661,7 +674,7 @@ def play_one_game(
     plies = 0
     moves: list[chess.Move] = []
     move_records: list[MoveRecord] = []
-    while not board.is_game_over(claim_draw=True) and plies < max_plies:
+    while not is_game_over_for_rule(board, draw_rule) and plies < max_plies:
         tb_result = _tb_adjudicate_result(
             board,
             syzygy_adjudicator,
@@ -768,8 +781,8 @@ def play_one_game(
         moves.append(move)
         board.push(move)
         plies += 1
-    if board.is_game_over(claim_draw=True):
-        return GameRecord(board.result(claim_draw=True), plies, initial, tuple(moves), tuple(move_records))
+    if is_game_over_for_rule(board, draw_rule):
+        return GameRecord(result_for_rule(board, draw_rule), plies, initial, tuple(moves), tuple(move_records))
     return GameRecord("1/2-1/2", plies, initial, tuple(moves), tuple(move_records), "max_plies")
 
 
@@ -784,6 +797,7 @@ def _play_one_pairing(
     syzygy_adjudicate_max_pieces: int,
     clock_grace_ms: int = 0,
     game: object = None,
+    draw_rule: str = DEFAULT_DRAW_RULE,
 ) -> GameRecord:
     return play_one_game(
         white.engine,
@@ -804,6 +818,7 @@ def _play_one_pairing(
         syzygy_adjudicator=syzygy_adjudicator,
         syzygy_adjudicate_max_pieces=syzygy_adjudicate_max_pieces,
         game=game,
+        draw_rule=draw_rule,
     )
 
 
@@ -939,6 +954,10 @@ def match_game_log_settings(
         "options_b": dict(opts_b),
         "syzygy_adjudicate_path": args.syzygy_adjudicate_path,
         "syzygy_adjudicate_max_pieces": int(args.syzygy_adjudicate_max_pieces),
+        # Added only when not the legacy rule, so a log written before the
+        # field (= claimable) resumes under --draw-rule claimable unchanged and
+        # is refused under any other rule (#1604).
+        **({} if args.draw_rule == LEGACY_DRAW_RULE else {"draw_rule": args.draw_rule}),
     }
 
 
@@ -1102,6 +1121,10 @@ def main() -> None:
     p.add_argument("--enforce-nodes-a", action="store_true", help="externally stop engine A at --nodes-a/--nodes")
     p.add_argument("--enforce-nodes-b", action="store_true", help="externally stop engine B at --nodes-b/--nodes")
     p.add_argument("--max-plies", type=_positive_int, default=300)
+    p.add_argument("--draw-rule", choices=DRAW_RULES, default=DEFAULT_DRAW_RULE,
+                   help="game-end draw rule (#1604): threefold (default; TCEC/cutechess) draws a position that "
+                        "has occurred three times or reached clock 100; claimable (legacy) draws as soon as the "
+                        "side to move could claim. Recorded in every game-log row; part of the resume identity")
     p.add_argument("--openings", type=Path, default=None, help="FEN/EPD or 'root FEN | UCI moves' file; paired with swapped colors")
     p.add_argument("--openings-limit", type=_positive_int, default=None, help="maximum opening rows to load")
     p.add_argument("--openings-offset", type=int, default=0, help="skip this many valid opening rows before loading")
@@ -1350,7 +1373,7 @@ def main() -> None:
             f"[match] playing {args.games} games, "
             f"A budget={_play_label(time_ms=time_ms_a, nodes=nodes_a, clock_base_ms=clock_base_a, clock_inc_ms=clock_inc_a)}, "
             f"B budget={_play_label(time_ms=time_ms_b, nodes=nodes_b, clock_base_ms=clock_base_b, clock_inc_ms=clock_inc_b)}, "
-            f"max_plies={args.max_plies}, "
+            f"max_plies={args.max_plies}, draw_rule={args.draw_rule}, "
             f"enforce_nodes=A:{enforce_nodes_a} B:{enforce_nodes_b}, "
             f"openings={len(openings)}"
         )
@@ -1467,6 +1490,7 @@ def main() -> None:
                     syzygy_adjudicate_max_pieces=args.syzygy_adjudicate_max_pieces,
                     clock_grace_ms=args.clock_grace_ms,
                     game=i + 1,
+                    draw_rule=args.draw_rule,
                 )
                 if (record.start_board.fen() != start_board.fen()
                         or _opening_identity(record.start_board) != _opening_identity(start_board)):
@@ -1515,6 +1539,7 @@ def main() -> None:
                     "score_a": point,
                     "plies": int(plies),
                     "termination": record.termination,
+                    "draw_rule": args.draw_rule,
                     "duration_s": round(time.time() - _g_t0, 2),
                 })
                 total_plies += plies
@@ -1569,6 +1594,7 @@ def main() -> None:
     print(f"  A losses : {a_losses}")
     print(f"  A score  : {score:.3f}  (incl. half for draws)")
     print(f"  A as W/B : {a_white_count}/{a_black_count}")
+    print(f"  draw rule: {args.draw_rule}")
     ci = _score_ci([points[i] for i in range(args.games)])
     if ci is not None:
         lo, hi = ci

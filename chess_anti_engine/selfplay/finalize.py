@@ -39,6 +39,7 @@ from chess_anti_engine.selfplay.blindspot_harvest import (
 )
 from chess_anti_engine.selfplay.game import _result_to_wdl
 from chess_anti_engine.selfplay.strict_tb import full_history_board
+from chess_anti_engine.utils.claimable_outcome import result_for_rule
 from chess_anti_engine.selfplay.provenance import (
     GameProvenance,
     GameStartProvenance,
@@ -1302,6 +1303,7 @@ def _resolve_terminal_result(
     if strict_tb is not None:
         witness = strict_tb.resolve(
             full_history_board(state, i), move_offset=len(state.move_idx_history[i]),
+            draw_rule=state.game.draw_rule,
         )
         state.strict_tb_witnesses[i] = witness
         is_tb = witness.origin == "TB_ADJUDICATED"
@@ -1701,7 +1703,7 @@ def finalize_game(
             ) for rec in records),
             result=result, resolved_result=resolved_result,
             natural_result=(
-                full_history_board(state, i).result(claim_draw=True)
+                result_for_rule(full_history_board(state, i), state.game.draw_rule)
                 if getattr(state, "strict_tb", None) is not None else str(cb.result())
             ), resolution=resolution,
             tablebase_rescore_result=rescore_results[0] if rescore_results else None,

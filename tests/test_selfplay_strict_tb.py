@@ -197,7 +197,7 @@ def test_full_history_keeps_opening_claim_boundary_separate_from_encoder_replay(
 @pytest.mark.parametrize("tokens", [CYCLE + CYCLE[:3], CYCLE * 2])
 def test_claim_has_natural_precedence_without_a_tb_query(tokens):
     tables = SyntheticTables()
-    witness = session(tables).resolve(history(tokens), move_offset=1)
+    witness = session(tables).resolve(history(tokens), move_offset=1, draw_rule="claimable")
     assert witness.origin == "NATURAL"
     assert witness.result == "1/2-1/2"
     assert witness.wdl is witness.dtz is None
@@ -207,7 +207,7 @@ def test_claim_has_natural_precedence_without_a_tb_query(tokens):
 @pytest.mark.parametrize(("wdl", "dtz", "result"), [(0, 0, "1/2-1/2"), (1, 101, "1/2-1/2"),
                                           (-1, -101, "1/2-1/2"), (2, 3, "1-0"), (-2, -3, "0-1")])
 def test_reset_clock_results_preserve_raw_classes_and_witness(wdl, dtz, result):
-    witness = session(SyntheticTables(wdl=wdl, dtz=dtz)).resolve(chess.Board(ROOT), move_offset=0)
+    witness = session(SyntheticTables(wdl=wdl, dtz=dtz)).resolve(chess.Board(ROOT), move_offset=0, draw_rule="claimable")
     assert witness.origin == "TB_ADJUDICATED"
     assert witness.result == result
     assert (witness.wdl, witness.dtz, witness.turn, witness.halfmove_clock) == (wdl, dtz, True, 0)
@@ -228,20 +228,53 @@ def test_positive_clock_decisive_root_plays_on_in_actual_adjudicator():
     assert state.strict_tb_witnesses[0].origin == "TB_ADJUDICATED"
 
 
+def test_a_merely_claimable_position_is_not_natural_under_threefold():
+    # CYCLE + 3 plies: the current position is a 2-fold and the next move would
+    # make a third occurrence -- claimable, not a threefold (#1604).
+    claim_only = history(CYCLE + CYCLE[:3])
+    tables = SyntheticTables(wdl=2, dtz=3)
+    witness = session(tables).resolve(claim_only.copy(stack=True), move_offset=1, draw_rule="threefold")
+    # Not natural: the TB is asked, and a positive-clock decisive root plays on.
+    assert witness.origin == "UNRESOLVED"
+    assert witness.result == "*"
+    assert tables.calls
+    assert session().resolve_if_decided(claim_only, move_offset=1, draw_rule="threefold") is None
+    assert session().resolve(claim_only.copy(stack=True), move_offset=1,
+                             draw_rule="claimable").origin == "NATURAL"
+    # The actual third occurrence is natural under both rules, with no TB query.
+    third = history(CYCLE * 2)
+    for rule in ("threefold", "claimable"):
+        tables = SyntheticTables()
+        w = session(tables).resolve(third.copy(stack=True), move_offset=1, draw_rule=rule)
+        assert (w.origin, w.result, tables.calls) == ("NATURAL", "1/2-1/2", [])
+    with pytest.raises(ValueError, match="draw_rule"):
+        session().resolve(third, move_offset=1, draw_rule="twofold")
+
+
+@pytest.mark.parametrize(("rule", "done"), [("threefold", 0), ("claimable", 1)])
+def test_the_per_step_scan_ends_a_claimable_game_only_under_claimable(rule, done):
+    state = state_for(history(CYCLE + CYCLE[:3]))
+    state.game = GameConfig(**STRICT, draw_rule=rule)
+    manager._tb_adjudicate_active_games(state)
+    assert state.done_arr == [done]
+    if done:
+        assert state.strict_tb_witnesses[0].origin == "NATURAL"
+
+
 @pytest.mark.parametrize("missing", ["wdl", "dtz"])
 def test_missing_eligible_probe_never_becomes_fallback(missing):
     tables = SyntheticTables()
     setattr(tables, "probe_" + missing, lambda _board: (_ for _ in ()).throw(KeyError("missing")))
     with pytest.raises(MatchTablebaseError, match="missing eligible"):
-        session(tables).resolve(chess.Board(ROOT), move_offset=0)
+        session(tables).resolve(chess.Board(ROOT), move_offset=0, draw_rule="claimable")
 
 
 def test_zeroing_move_permits_a_decisive_result_after_unresolved_clock():
     owner = session()
     board = chess.Board("7k/8/8/8/8/8/P7/KQ6 w - - 12 8")
-    assert owner.resolve(board, move_offset=0).result == "*"
+    assert owner.resolve(board, move_offset=0, draw_rule="claimable").result == "*"
     board.push_uci("a2a3")
-    assert owner.resolve(board, move_offset=1).result == "0-1"  # synthetic STM win is black
+    assert owner.resolve(board, move_offset=1, draw_rule="claimable").result == "0-1"  # synthetic STM win is black
 
 
 def test_policy_missing_child_is_error_even_if_root_would_abstain(monkeypatch):
@@ -666,8 +699,8 @@ def test_incremental_full_history_rebuilds_for_a_transposed_start_with_equal_fen
 def test_resolve_if_decided_is_resolve_minus_undecided_witnesses(board, wdl, dtz):
     owner = session(SyntheticTables(wdl=wdl, dtz=dtz))
     before = (board.fen(), list(board.move_stack))
-    full = owner.resolve(board.copy(stack=True), move_offset=3)
-    fast = owner.resolve_if_decided(board, move_offset=3)
+    full = owner.resolve(board.copy(stack=True), move_offset=3, draw_rule="claimable")
+    fast = owner.resolve_if_decided(board, move_offset=3, draw_rule="claimable")
     assert (board.fen(), list(board.move_stack)) == before  # read-only
     if full.result == "*":
         assert fast is None

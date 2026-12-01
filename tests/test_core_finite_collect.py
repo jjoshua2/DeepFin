@@ -295,3 +295,26 @@ def test_the_generation_writes_actor_serving_through_the_banking_helper() -> Non
     banked = source.index('bank_graph_serving(serving, evaluator)')
     written = source.index("write_json(out / 'actor-serving.json', serving)")
     assert banked < written
+
+
+@pytest.mark.parametrize(("game", "want"), [({}, "claimable"), ({"draw_rule": "threefold"}, "threefold")])
+def test_a_protocol_without_draw_rule_plays_the_legacy_claimable_rule(
+        monkeypatch: pytest.MonkeyPatch, game: dict[str, Any], want: str) -> None:
+    # #1604: GameConfig's default (threefold) must not silently change what a
+    # protocol written before the field plays.
+    import chess_anti_engine.selfplay.config as config_mod
+
+    seen: dict[str, Any] = {}
+
+    class Stop(Exception):
+        pass
+
+    def recorder(**kw: Any) -> None:
+        seen.update(kw)
+        raise Stop
+
+    monkeypatch.setattr(config_mod, "GameConfig", recorder)
+    groups = {k: {} for k in ("search", "temp", "opening", "opponent", "diff_focus")}
+    with pytest.raises(Stop):
+        collect.build_configs({"configs": {"game": dict(game), **groups}}, [])
+    assert seen["draw_rule"] == want

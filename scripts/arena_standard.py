@@ -78,7 +78,15 @@ from chess_anti_engine.eval.arena_durable import (
 from chess_anti_engine.eval.seat_value import SeatValue, parse_recal
 from chess_anti_engine.eval.sprt import SprtMonitor, SprtSpec
 from chess_anti_engine.moves import ActionDecodeError
-from chess_anti_engine.utils.claimable_outcome import outcome_claim_draw
+from chess_anti_engine.utils.claimable_outcome import (
+    DEFAULT_DRAW_RULE,
+    DRAW_RULES,
+    LEGACY_DRAW_RULE,
+    is_game_over_for_rule,
+    outcome_for_rule,
+    result_for_rule,
+    validate_draw_rule,
+)
 from chess_anti_engine.eval.model_provenance import (
     ProvenanceError,
     openings_sha256,
@@ -2223,6 +2231,7 @@ def play_paired_games_matched_sims(
     evaluator_reference: Any = None,
     on_max_plies: str = ON_MAX_PLIES_ABORT,
     unresolved_sink: PgnSink | None = None,
+    draw_rule: str = DEFAULT_DRAW_RULE,
 ) -> list[float]:
     """Play each opening twice (colors swapped) and return per-pair scores.
 
@@ -2300,7 +2309,7 @@ def play_paired_games_matched_sims(
         if pgn_sink is None or emitted[i]:
             return
         emitted[i] = True
-        res = result_override or adjudicated[i] or boards[i].result(claim_draw=True)
+        res = result_override or adjudicated[i] or result_for_rule(boards[i], draw_rule)
         mv = tuple(boards[i].move_stack[start_offsets[i]:])
         pgn_sink(
             pair_id=ids[i // 2],
@@ -2322,7 +2331,7 @@ def play_paired_games_matched_sims(
         for i in range(g):
             if done[i]:
                 continue
-            if boards[i].is_game_over(claim_draw=True):
+            if is_game_over_for_rule(boards[i], draw_rule):
                 done[i] = True
                 _emit(i, "rules")
             elif syzygy_tablebase is not None:
@@ -2331,7 +2340,8 @@ def play_paired_games_matched_sims(
                 # contract as the in-search probe; legacy callers keep their
                 # historical adjudication behavior.
                 _tb = (
-                    rule50_match_result(boards[i], syzygy_tablebase, max_pieces=tb_max_pieces)
+                    rule50_match_result(boards[i], syzygy_tablebase, max_pieces=tb_max_pieces,
+                                        draw_rule=draw_rule)
                     if tb_probe is not None else
                     _tb_adjudicate_result(boards[i], syzygy_tablebase, max_pieces=tb_max_pieces)
                 )
@@ -2384,11 +2394,12 @@ def play_paired_games_matched_sims(
         for i in range(g):
             if done[i]:
                 continue
-            if boards[i].is_game_over(claim_draw=True):
+            if is_game_over_for_rule(boards[i], draw_rule):
                 done[i] = True
                 _emit(i, "rules")
                 continue
-            _tb = rule50_match_result(boards[i], syzygy_tablebase, max_pieces=tb_max_pieces)
+            _tb = rule50_match_result(boards[i], syzygy_tablebase, max_pieces=tb_max_pieces,
+                                      draw_rule=draw_rule)
             if _tb is not None:
                 adjudicated[i] = _tb
                 done[i] = True
@@ -2396,7 +2407,7 @@ def play_paired_games_matched_sims(
 
     if tb_probe is not None and on_max_plies == ON_MAX_PLIES_ABORT:
         unresolved = [i for i in range(g)
-                      if (adjudicated[i] or boards[i].result(claim_draw=True)) == "*"]
+                      if (adjudicated[i] or result_for_rule(boards[i], draw_rule)) == "*"]
         if unresolved:
             # Every game that DID finish is already written: in this strict
             # branch the reap above emitted each game that is over (including
@@ -2417,7 +2428,7 @@ def play_paired_games_matched_sims(
             )
 
     def _game_score(i: int) -> float:
-        res = adjudicated[i] or boards[i].result(claim_draw=True)
+        res = adjudicated[i] or result_for_rule(boards[i], draw_rule)
         if res == "*":  # unfinished at max_plies, not TB-covered
             # --on-max-plies draw, or a non-Syzygy arena: scored and WRITTEN
             # as a draw with termination "max_plies" (see the sweep below),
@@ -2453,7 +2464,7 @@ def play_paired_games_matched_sims(
     # "*" case, scored 0.5 by `_game_score` and written as a draw — the two
     # still agree, which is the property that matters.
     for i in range(g):
-        res = adjudicated[i] or boards[i].result(claim_draw=True)
+        res = adjudicated[i] or result_for_rule(boards[i], draw_rule)
         if res == "*":
             _emit(i, "max_plies", result_override="1/2-1/2")
         else:
@@ -2492,6 +2503,7 @@ def play_paired_games_matched_sims_rolling(
     free_cached_vram: bool = True,
     on_max_plies: str = ON_MAX_PLIES_ABORT,
     unresolved_sink: PgnSink | None = None,
+    draw_rule: str = DEFAULT_DRAW_RULE,
 ) -> list[float]:
     """Rolling-pool variant: keep ``pool_size`` games active at all times, starting
     a fresh game the instant one finishes (like production selfplay), instead of
@@ -2657,12 +2669,12 @@ def play_paired_games_matched_sims_rolling(
             b = boards[j]
             res: str | None = None
             termination = "rules"
-            outcome = outcome_claim_draw(b)
+            outcome = outcome_for_rule(b, draw_rule)
             if outcome is not None:
                 res = outcome.result()
             elif syzygy_tablebase is not None:
                 res = (
-                    rule50_match_result(b, syzygy_tablebase, max_pieces=tb_max_pieces)
+                    rule50_match_result(b, syzygy_tablebase, max_pieces=tb_max_pieces, draw_rule=draw_rule)
                     if tb_probe is not None else
                     _tb_adjudicate_result(b, syzygy_tablebase, max_pieces=tb_max_pieces)
                 )
@@ -2814,6 +2826,7 @@ def play_paired_games_matched_time(
     pgn_sink: PgnSink | None = None,
     pair_ids: Sequence[int] | None = None,
     sprt: SprtMonitor | None = None,
+    draw_rule: str = DEFAULT_DRAW_RULE,
 ) -> list[float]:
     """Pair-by-pair UCI match using the production engine inference path.
 
@@ -2879,6 +2892,7 @@ def play_paired_games_matched_time(
                     max_plies=int(max_plies),
                     start_board=opening,
                     game=(pair_idx, a_is_white),
+                    draw_rule=draw_rule,
                 )
                 scores.append(_score_for_a(record.result, a_is_white=a_is_white))
                 if pgn_sink is not None:
@@ -3249,6 +3263,7 @@ def run_arena(
     syzygy_path: str | None = None,
     tb_max_pieces: int = 6,
     on_max_plies: str = ON_MAX_PLIES_ABORT,
+    draw_rule: str = DEFAULT_DRAW_RULE,
     compile_models: bool = True,
     rolling: bool = True,
     search_candidate: SideSearch | None = None,
@@ -3516,6 +3531,14 @@ def run_arena(
         # as each other. Added only when not the default, so every existing
         # fingerprint is unchanged byte for byte.
         log_settings["on_max_plies"] = on_max_plies
+    draw_rule = validate_draw_rule(draw_rule)
+    if draw_rule != LEGACY_DRAW_RULE:
+        # The game-end draw rule changes which games are draws (#1604): bound in
+        # so runs under different rules never resume into or pool as each other
+        # (the seat-balanced pool compares header settings key by key). Added
+        # only when not the legacy rule, so a log written before the field --
+        # played under "claimable" -- keeps its fingerprint byte for byte.
+        log_settings["draw_rule"] = draw_rule
     if value_candidate is not None:
         log_settings["value_candidate"] = value_candidate.settings_record()
     if value_reference is not None:
@@ -3714,6 +3737,8 @@ def run_arena(
             base_tags["SyzygyProtocol"] = SYZYGY_MATCH_PROTOCOL
             base_tags["SyzygyMaxPieces"] = str(tb_max_pieces)
             base_tags["OnMaxPlies"] = on_max_plies
+        if draw_rule != LEGACY_DRAW_RULE:
+            base_tags["DrawRule"] = draw_rule
         if label:
             base_tags["ArenaLabel"] = label
         base_tags.update(seat_value_pgn_tags(provenance))
@@ -3919,6 +3944,7 @@ def run_arena(
             "max_plies": int(max_plies),
             "result": "*",
             "on_max_plies": on_max_plies,
+            "draw_rule": draw_rule,
             "loop": loop,
             "duration_s": round(float(duration_s), 2),
             "ts": datetime.datetime.now().isoformat(timespec="seconds"),
@@ -4293,6 +4319,7 @@ def run_arena(
                     free_cached_vram=bool(eval_max_batch),
                     on_max_plies=on_max_plies,
                     unresolved_sink=unresolved_sink,
+                    draw_rule=draw_rule,
                 )
             else:
                 # Chunked: plays each chunk of `max_concurrent_games` to completion
@@ -4342,6 +4369,7 @@ def run_arena(
                         evaluator_reference=evaluator_reference,
                         on_max_plies=on_max_plies,
                         unresolved_sink=unresolved_sink,
+                        draw_rule=draw_rule,
                     ))
                     # The chunk has drained; its widest batch shapes are gone for
                     # good until the next chunk rebuilds them. Skipped under
@@ -4373,7 +4401,7 @@ def run_arena(
             candidate, reference, openings_to_play,
             device=device, ms_per_move=ms_per_move, max_plies=max_plies,
             uci_args=uci_args, deadline=deadline, pgn_sink=pgn_sink,
-            pair_ids=remaining_ids, sprt=sprt_monitor,
+            pair_ids=remaining_ids, sprt=sprt_monitor, draw_rule=draw_rule,
         )
     else:
         raise SystemExit(f"unknown mode {mode!r}")
@@ -4544,6 +4572,7 @@ def run_arena(
     # The policy actually APPLIED: without --syzygy the arena is not strict and
     # a capped game is always scored a draw, whatever the (default) flag says.
     record["on_max_plies"] = on_max_plies if syzygy_path is not None else "draw_non_strict"
+    record["draw_rule"] = draw_rule  # every result row; a row without it predates #1604 = claimable
     record["max_plies_unresolved"], record["max_plies_unkeyable_rows"] = count_max_plies_games(log_path)
     record["max_plies_aborts_banked"] = count_banked_aborts(unresolved_path)
     if syzygy_path is not None:
@@ -4680,6 +4709,12 @@ def add_common_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--max-plies", type=int, default=300,
                    help="ply cap (default: 300). Without --syzygy a game reaching it is "
                    "scored a draw; with --syzygy see --on-max-plies")
+    p.add_argument("--draw-rule", choices=DRAW_RULES, default=DEFAULT_DRAW_RULE,
+                   help="game-end draw rule (#1604): threefold (default; TCEC/cutechess) draws a position that "
+                   "has occurred three times or reached clock 100; claimable (legacy, every arena before the "
+                   "flag) draws as soon as the side to move could claim. Recorded in the result row, the game "
+                   "log and (when not claimable) the fingerprint and PGN tags, so runs under different rules "
+                   "never resume into or pool as each other")
     p.add_argument("--on-max-plies", choices=ON_MAX_PLIES_CHOICES, default=ON_MAX_PLIES_ABORT,
                    help="strict-Syzygy matched_sims: what a game that reaches --max-plies "
                    "neither over nor TB-resolved does. abort (default) banks the game to "
@@ -5207,6 +5242,7 @@ def main() -> None:
         syzygy_path=args.syzygy,
         tb_max_pieces=args.syzygy_max_pieces,
         on_max_plies=args.on_max_plies,
+        draw_rule=args.draw_rule,
         compile_models=compile_models,
         rolling=not args.no_rolling,
         openings_path=openings_path,

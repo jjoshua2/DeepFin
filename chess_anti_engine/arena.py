@@ -218,7 +218,7 @@ def main() -> None:
     winrate = (float(stats.a_win) + 0.5 * float(stats.a_draw)) / float(max(1, stats.games))
     print(
         "arena latest vs best:\n"
-        f"  games={stats.games} max_plies={stats.max_plies} latest_as_white={stats.a_as_white} latest_as_black={stats.a_as_black}\n"
+        f"  games={stats.games} max_plies={stats.max_plies} draw_rule={stats.draw_rule} latest_as_white={stats.a_as_white} latest_as_black={stats.a_as_black}\n"
         f"  latest W/D/L = {stats.a_win}/{stats.a_draw}/{stats.a_loss}  winrate={winrate:.3f}"
     )
 

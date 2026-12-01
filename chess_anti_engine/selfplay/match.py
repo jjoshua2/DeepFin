@@ -20,7 +20,12 @@ from chess_anti_engine.mcts.gumbel import (
     warn_volatility_python_path,
 )
 from chess_anti_engine.utils.search_type import require_gumbel_search
-from chess_anti_engine.utils.claimable_outcome import is_game_over_claim_draw
+from chess_anti_engine.utils.claimable_outcome import (
+    DEFAULT_DRAW_RULE,
+    is_game_over_for_rule,
+    result_for_rule,
+    validate_draw_rule,
+)
 from chess_anti_engine.moves import index_to_move_fast, index_to_move_strict
 from chess_anti_engine.selfplay.opening import OpeningConfig, make_starting_board
 
@@ -55,6 +60,8 @@ class MatchStats:
 
     a_as_white: int
     a_as_black: int
+    # The game-end draw rule the games were played under (#1604).
+    draw_rule: str = DEFAULT_DRAW_RULE
 
 
 def result_from_a_pov(result: str, *, a_is_white: bool) -> int:
@@ -270,13 +277,14 @@ def split_active_by_side_to_move(
 
 
 def _tally_match_results(
-    boards: list[chess.Board], a_plays_white: list[bool],
+    boards: list[chess.Board], a_plays_white: list[bool], draw_rule: str,
 ) -> tuple[int, int, int]:
-    """Count (a_win, a_draw, a_loss) over the finished boards."""
+    """Count (a_win, a_draw, a_loss) over the finished boards (an unfinished
+    board, "*", counts as a draw: the max_plies cap)."""
     a_win = a_draw = a_loss = 0
     for i, b in enumerate(boards):
         outcome = result_from_a_pov(
-            b.result(claim_draw=True), a_is_white=bool(a_plays_white[i]),
+            result_for_rule(b, draw_rule), a_is_white=bool(a_plays_white[i]),
         )
         if outcome == 0:
             a_draw += 1
@@ -304,8 +312,14 @@ def play_match_batch(
     gumbel_add_noise: bool = True,
     opening_cfg: OpeningConfig | None = None,
     gumbel_overrides: dict[str, float] | None = None,
+    draw_rule: str = DEFAULT_DRAW_RULE,
 ) -> MatchStats:
     """Play model-vs-model matches.
+
+    `draw_rule` is the game-end draw rule (utils/claimable_outcome.DRAW_RULES):
+    "threefold" (default) draws a position that has occurred three times or
+    reached clock 100; "claimable" is the legacy rule (drawn as soon as the side
+    to move could claim). It is returned on the MatchStats.
 
     `a_plays_white[i]` controls which side model_a plays in game i.
 
@@ -335,6 +349,7 @@ def play_match_batch(
     """
     # Refuse a retired search type before building openings, not on ply 1.
     mcts_type = require_gumbel_search(mcts_type)
+    draw_rule = validate_draw_rule(draw_rule)
     g = int(games)
     if g <= 0:
         raise ValueError("games must be > 0")
@@ -370,7 +385,7 @@ def play_match_batch(
 
     for _ply in range(int(max_plies)):
         for i in range(g):
-            if not done[i] and is_game_over_claim_draw(boards[i]):
+            if not done[i] and is_game_over_for_rule(boards[i], draw_rule):
                 done[i] = True
         active = [i for i in range(g) if not done[i]]
         if not active:
@@ -389,7 +404,7 @@ def play_match_batch(
             boards, b_to_move, _pick(model_b, b_to_move, sims=sims_b), strict=True,
         )
 
-    a_win, a_draw, a_loss = _tally_match_results(boards, a_plays_white)
+    a_win, a_draw, a_loss = _tally_match_results(boards, a_plays_white, draw_rule)
 
     return MatchStats(
         games=g,
@@ -399,4 +414,5 @@ def play_match_batch(
         a_loss=int(a_loss),
         a_as_white=int(sum(1 for v in a_plays_white if bool(v))),
         a_as_black=int(sum(1 for v in a_plays_white if not bool(v))),
+        draw_rule=draw_rule,
     )

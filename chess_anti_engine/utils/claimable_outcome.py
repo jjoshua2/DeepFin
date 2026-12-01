@@ -1,4 +1,9 @@
-"""``board.outcome(claim_draw=True)`` without python-chess's legal-move sweep.
+"""The game-end draw rules, and ``board.outcome(claim_draw=True)`` without
+python-chess's legal-move sweep.
+
+Two named rules decide when a game ends drawn (``DRAW_RULES``, see the block
+above ``outcome_for_rule``): ``claimable`` (legacy) and ``threefold`` (the
+default for new launches). What follows describes the claimable fast path.
 
 python-chess decides a claimable threefold by popping back to the last
 irreversible move to count position keys, and then -- whether or not any
@@ -23,6 +28,8 @@ The board is temporarily popped and restored, exactly as python-chess's own
 claim check does; callers must not share it with another thread meanwhile.
 """
 from __future__ import annotations
+
+from collections.abc import Mapping
 
 import chess
 
@@ -67,4 +74,111 @@ def is_game_over_claim_draw(board: chess.Board) -> bool:
 def result_claim_draw(board: chess.Board) -> str:
     """Same value as ``board.result(claim_draw=True)``."""
     outcome = outcome_claim_draw(board)
+    return outcome.result() if outcome is not None else "*"
+
+
+# ---------------------------------------------------------------------------
+# The game-end draw rule (issue #1604).
+#
+# "claimable" (legacy): the game ends as soon as the side to move COULD claim a
+#   draw -- python-chess ``outcome(claim_draw=True)``: the position occurred a
+#   third time, OR some legal move would make a position occur a third time, OR
+#   the clock is 100, OR the clock is 99 and some non-zeroing move exists. The
+#   side to move claims automatically, even when it is winning.
+# "threefold" (TCEC / lc0 / cutechess, and the production C self-play path): the
+#   game is drawn only when the position HAS occurred three times, or at clock
+#   100 (a mate delivered on that move is still mate). Nobody claims; a side that
+#   is winning must actually win rather than be drawn by a repetition it could
+#   have avoided.
+#
+# The threefold count is the C board's own (``cboard_is_threefold_repetition``,
+# _cboard_impl.h), which the production self-play already ends games on: the
+# same legal-ep repetition key, the same window back to the last pawn move or
+# capture. python-chess ``Board.is_repetition(3)`` keys positions the same way
+# (``_transposition_key`` counts the ep square only when an ep capture is legal)
+# and walks the same window; tests/test_draw_rule.py pins the two equal,
+# including the ep-pseudo-legal case where a raw ep square would split them.
+# ---------------------------------------------------------------------------
+
+DRAW_RULE_CLAIMABLE = "claimable"
+DRAW_RULE_THREEFOLD = "threefold"
+DRAW_RULES = (DRAW_RULE_CLAIMABLE, DRAW_RULE_THREEFOLD)
+# The rule a NEW launch uses. A record written before the rule existed is read as
+# LEGACY_DRAW_RULE (that is what produced it).
+DEFAULT_DRAW_RULE = DRAW_RULE_THREEFOLD
+LEGACY_DRAW_RULE = DRAW_RULE_CLAIMABLE
+
+
+def validate_draw_rule(rule: object) -> str:
+    """Return ``rule`` if it names a draw rule, else raise ValueError."""
+    if rule not in DRAW_RULES:
+        raise ValueError(f"draw_rule must be one of {DRAW_RULES}, got {rule!r}")
+    return str(rule)
+
+
+def recorded_draw_rule(record: Mapping[str, object] | None) -> str:
+    """The draw rule a settings/result record was produced under.
+
+    A record without the field predates it and was played under the legacy
+    claimable rule; an unknown value is refused rather than guessed."""
+    rule = LEGACY_DRAW_RULE if record is None else record.get("draw_rule", LEGACY_DRAW_RULE)
+    return validate_draw_rule(rule)
+
+
+def recorded_collect_draw_rule(settings: Mapping[str, object]) -> str:
+    """The draw rule a selfplay collect's settings record was played under.
+
+    Unlike an arena or match record, a collect written before the field did not
+    always play the claimable rule: only the strict route (``syzygy`` set) did;
+    the native route ends games on the C board, i.e. the genuine threefold."""
+    if "draw_rule" in settings:
+        return validate_draw_rule(settings["draw_rule"])
+    return DRAW_RULE_CLAIMABLE if settings.get("syzygy") else DRAW_RULE_THREEFOLD
+
+
+def is_genuine_threefold(board: chess.Board) -> bool:
+    """Whether the current position has occurred three times (no claim-by-move).
+
+    Decided by the C board (``CBoard.from_board`` rebuilds the repetition stack
+    from the move stack), behind a cheap python prefilter: without a repeated
+    key in the reversible window no threefold exists."""
+    if not _reversible_window_repeats(board):
+        return False
+    from chess_anti_engine.encoding._lc0_ext import CBoard
+
+    return bool(CBoard.from_board(board).is_threefold_repetition())
+
+
+def outcome_threefold(board: chess.Board) -> chess.Outcome | None:
+    """The game's outcome under the genuine-threefold rule, or None (play on).
+
+    Checkmate, stalemate and insufficient material come first (python-chess
+    ``outcome(claim_draw=False)``, which also covers the automatic 75-move and
+    fivefold rules), so a mate on the 100th ply is a mate."""
+    natural = board.outcome(claim_draw=False)
+    if natural is not None:
+        return natural
+    if is_genuine_threefold(board):
+        return chess.Outcome(chess.Termination.THREEFOLD_REPETITION, None)
+    if board.halfmove_clock >= 100:
+        return chess.Outcome(chess.Termination.FIFTY_MOVES, None)
+    return None
+
+
+def outcome_for_rule(board: chess.Board, rule: str) -> chess.Outcome | None:
+    """The game's outcome under ``rule`` (``DRAW_RULES``), or None (play on)."""
+    if rule == DRAW_RULE_THREEFOLD:
+        return outcome_threefold(board)
+    if rule == DRAW_RULE_CLAIMABLE:
+        return outcome_claim_draw(board)
+    raise ValueError(f"draw_rule must be one of {DRAW_RULES}, got {rule!r}")
+
+
+def is_game_over_for_rule(board: chess.Board, rule: str) -> bool:
+    return outcome_for_rule(board, rule) is not None
+
+
+def result_for_rule(board: chess.Board, rule: str) -> str:
+    """``board.result(claim_draw=...)`` under ``rule``: "1-0" / "0-1" / "1/2-1/2" / "*"."""
+    outcome = outcome_for_rule(board, rule)
     return outcome.result() if outcome is not None else "*"

@@ -45,6 +45,12 @@ from chess_anti_engine.simple_rl.common import (
 )
 from chess_anti_engine.simple_rl.dup_sketch import sketch_path
 from chess_anti_engine.simple_rl.openings import load_lines
+from chess_anti_engine.utils.claimable_outcome import (
+    DEFAULT_DRAW_RULE,
+    DRAW_RULE_THREEFOLD,
+    recorded_collect_draw_rule,
+    validate_draw_rule,
+)
 
 ROW_META = "row_meta.npz"
 GAMES = "games.jsonl"
@@ -80,6 +86,12 @@ class CollectSettings:
     root_noise_decay_start_move: int = 12
     root_noise_decay_moves: int = 3
     max_plies: int = 450
+    # Game-end draw rule (utils/claimable_outcome.DRAW_RULES, #1604): "threefold"
+    # (default for new launches) draws only a position that has occurred three
+    # times, or clock 100; "claimable" is the legacy rule every collect before
+    # the field played (drawn as soon as the side to move could claim). The
+    # strict route (--syzygy) reads it; without --syzygy only "threefold" exists.
+    draw_rule: str = DEFAULT_DRAW_RULE
     syzygy: str | None = None
     sf_path: str = ""
     sf_nodes: int = 1
@@ -173,6 +185,7 @@ def build_configs(settings: CollectSettings, arch: dict[str, Any], starts_path: 
         syzygy_adjudicate=strict,
         syzygy_adjudicate_fraction=1.0,
         syzygy_in_search=strict,
+        draw_rule=str(settings.draw_rule),
     )
     search = SearchConfig(
         simulations=int(settings.sims),
@@ -440,6 +453,10 @@ def validate_settings(settings: CollectSettings) -> None:
     """
     if settings.opening_sampling not in OPENING_SAMPLING:
         raise ValueError(f"opening_sampling must be one of {OPENING_SAMPLING}")
+    validate_draw_rule(settings.draw_rule)
+    if settings.draw_rule != DRAW_RULE_THREEFOLD and settings.syzygy is None:
+        raise ValueError(f"--draw-rule {settings.draw_rule} needs --syzygy (the strict route): without it the "
+                         "native board ends games on the genuine threefold / clock-100 rule only")
     if not 1 <= int(settings.collect_procs) <= int(settings.games):
         raise ValueError(f"--collect-procs {settings.collect_procs} must be between 1 and --games {settings.games}")
     if str(settings.device).startswith("cuda"):
@@ -838,6 +855,21 @@ def _plan(settings: CollectSettings, generation: int, checkpoint: Path, openings
             "opening_cursor_before": cursor_before,
             "procs": [{"proc": p, "seed": proc_seed(settings, generation, p),
                        "opening_ids": [row["id"] for row in proc_openings(openings, p, k)]} for p in range(k)]}
+
+
+def refuse_draw_rule_change(old_plan: dict[str, Any], settings: CollectSettings) -> None:
+    """Refuse to resume an interrupted collect under a different game-end rule.
+
+    Any other plan difference redoes the collect whole; a draw-rule difference
+    is refused instead, so a resume that silently picked up the new default
+    neither mixes rules nor discards the games already played. A plan written
+    before the field played the claimable rule on the strict route and the
+    genuine threefold on the native one (``recorded_collect_draw_rule``)."""
+    was = recorded_collect_draw_rule(old_plan.get("settings") or {})
+    if was != settings.draw_rule:
+        raise ValueError(f"the interrupted collect was played under --draw-rule {was}, this resume asks for "
+                         f"--draw-rule {settings.draw_rule}: pass --draw-rule {was} to finish it, or remove the "
+                         "unsealed generation directory yourself to redo it under the new rule")
 
 
 def _proc_done(spec: ProcSpec) -> dict[str, Any] | None:
@@ -1427,6 +1459,8 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
     plan = _plan(settings, generation, checkpoint, openings, cursor_before)
     if gen_dir.exists():
         old = json.loads((gen_dir / PLAN).read_text()) if (gen_dir / PLAN).is_file() else None
+        if old is not None:
+            refuse_draw_rule_change(old, settings)
         if old != plan:
             if old is not None:
                 print(f"[simple_rl] generation {generation}: the interrupted collect's plan differs "

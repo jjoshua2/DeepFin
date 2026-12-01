@@ -36,7 +36,7 @@ import chess.syzygy
 import numpy as np
 
 from chess_anti_engine.encoding._lc0_ext import CBoard
-from chess_anti_engine.utils.claimable_outcome import outcome_claim_draw
+from chess_anti_engine.utils.claimable_outcome import DRAW_RULE_CLAIMABLE, outcome_for_rule
 import contextlib
 
 _log = logging.getLogger(__name__)
@@ -152,10 +152,13 @@ def rule50_match_status(
     tablebase: chess.syzygy.Tablebase,
     *,
     max_pieces: int = 6,
+    draw_rule: str = DRAW_RULE_CLAIMABLE,
 ) -> int | None:
     """Return STM +1 win, -1 loss, 2 draw, or unresolved ``None``.
 
-    Natural claimable outcomes take precedence. At a covered nonterminal root,
+    The game's natural outcome under ``draw_rule`` takes precedence (default
+    the legacy claimable rule; a game played under ``threefold`` must pass it,
+    or a merely claimable position would come back as a draw, #1604). At a covered nonterminal root,
     ±1 WDL is a 50-move draw. ±2 WDL is certified decisive only at a reset
     clock. At a positive clock, even a short DTZ does not rule out a future
     threefold claim against earlier game history, so the result stays unknown.
@@ -163,7 +166,7 @@ def rule50_match_status(
     Missing eligible WDL or DTZ is an error, not neural fallback.
     """
     return rule50_match_status_given(
-        board, tablebase, outcome_claim_draw(board), max_pieces=max_pieces,
+        board, tablebase, outcome_for_rule(board, draw_rule), max_pieces=max_pieces,
     )
 
 
@@ -175,8 +178,9 @@ def rule50_match_status_given(
     max_pieces: int = 6,
 ) -> int | None:
     """``rule50_match_status`` for a caller that already holds
-    ``natural == board.outcome(claim_draw=True)``, so the claim check is not
-    computed twice for one position."""
+    ``natural``, the position's outcome under the game's draw rule
+    (``claimable_outcome.outcome_for_rule``), so it is not computed twice for
+    one position."""
     if natural is not None:
         if natural.winner is None:
             return 2
@@ -210,9 +214,10 @@ def rule50_match_result(
     tablebase: chess.syzygy.Tablebase,
     *,
     max_pieces: int = 6,
+    draw_rule: str = DRAW_RULE_CLAIMABLE,
 ) -> str | None:
-    """White-relative game result from :func:`rule50_match_status`."""
-    status = rule50_match_status(board, tablebase, max_pieces=max_pieces)
+    """White-relative game result from :func:`rule50_match_status` (``draw_rule`` as there)."""
+    status = rule50_match_status(board, tablebase, max_pieces=max_pieces, draw_rule=draw_rule)
     if status is None:
         return None
     if status == 2:

@@ -105,13 +105,15 @@ def _pair(tmp: Path, a_excess: list[float], b_excess: list[float], *, openings: 
           b_openings: list[str] | None = None, b_over: dict[str, Any] | None = None,
           a_over: dict[str, Any] | None = None,
           b_settings: dict[str, Any] | None = None, drop_b: tuple[int, int] | None = None,
+          a_settings: dict[str, Any] | None = None,
           rule: str | None = None, allow_legacy: bool = False, arm: str | None = None,
           created: str = CREATED) -> dict[str, Any]:
     """Run A (arm candidate) with per-pair candidate excess a_excess, run B (base candidate) with b_excess."""
     arm_path, base_path = _nets(tmp)
     openings = openings or [f"fen{i}" for i in range(len(a_excess))]
     a_log, a_res = _write_run(tmp, "A", candidate=arm_path, reference=base_path, openings=openings,
-                              game_scores=[_split(x) for x in a_excess], row_over=a_over, created=created)
+                              game_scores=[_split(x) for x in a_excess], row_over=a_over,
+                              settings_over=a_settings, created=created)
     b_log, b_res = _write_run(tmp, "B", candidate=base_path, reference=arm_path, openings=b_openings or openings,
                               game_scores=[_split(x) for x in b_excess], row_over=b_over,
                               settings_over=b_settings, drop_game=drop_b, created=created)
@@ -216,6 +218,23 @@ def test_mismatched_header_settings_are_refused(tmp_path: Path, field: str, valu
     ex = [0.0, 0.25, -0.25]
     with pytest.raises(SystemExit, match=f"not a seat-balanced pair.*settings.{field}"):
         _pair(tmp_path, ex, ex, b_settings={field: value})
+
+
+def test_the_draw_rule_is_reported_and_mixed_rules_are_refused(tmp_path: Path) -> None:
+    # #1604: a log/row without draw_rule predates it (claimable).
+    ex = [0.0, 0.25, -0.25]
+    assert _pair(tmp_path, ex, ex)["draw_rule"] == "claimable"
+    new = {"draw_rule": "threefold"}
+    (tmp_path / "t").mkdir()
+    rep = _pair(tmp_path / "t", ex, ex, a_over=new, b_over=new, a_settings=new, b_settings=new)
+    assert rep["draw_rule"] == "threefold"
+    assert "draw rule: threefold" in pool_mod.summary_text(rep)
+    (tmp_path / "h").mkdir()
+    with pytest.raises(SystemExit, match=r"settings\.draw_rule"):        # headers differ
+        _pair(tmp_path / "h", ex, ex, a_over=new, b_over=new, a_settings=new)
+    (tmp_path / "r").mkdir()
+    with pytest.raises(SystemExit, match="different draw rules"):     # a row disagrees with its log
+        _pair(tmp_path / "r", ex, ex, a_over=new, a_settings=new, b_settings=new)
 
 
 @pytest.mark.parametrize(("field", "value"), [("config_hash", "zzz"), ("eval_max_batch_realised", 2048),

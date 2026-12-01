@@ -57,6 +57,7 @@ from chess_anti_engine.simple_rl.learn import (
 from chess_anti_engine.simple_rl.lineage import later_sealed, unseal_after, verify_before, verify_stage
 from chess_anti_engine.simple_rl.openings import split_openings
 from chess_anti_engine.simple_rl.reference import precheck_source, reference_collect
+from chess_anti_engine.utils.claimable_outcome import DEFAULT_DRAW_RULE, DRAW_RULES, recorded_collect_draw_rule
 
 EXIT_TRIPWIRE = 3
 EXIT_BLOCKED = 4
@@ -155,7 +156,7 @@ def collect_settings(a: argparse.Namespace) -> CollectSettings:
         temp_start=a.temp_start, temp_floor=a.temp_floor, temp_decay_plies=a.temp_decay_plies,
         root_noise_scale=a.root_noise, root_noise_after=a.root_noise_after,
         root_noise_decay_start_move=a.root_noise_decay_start_move,
-        root_noise_decay_moves=a.root_noise_decay_moves, max_plies=a.max_plies,
+        root_noise_decay_moves=a.root_noise_decay_moves, max_plies=a.max_plies, draw_rule=a.draw_rule,
         syzygy=a.syzygy, sf_path=a.sf_path or "", sf_nodes=a.sf_nodes,
         book_mix=tuple(float(x) for x in a.book_mix.split(",")), rows_per_shard=a.rows_per_shard,
         opening_sampling=a.opening_sampling, dup_sketch_budget=a.dup_sketch_budget,
@@ -249,7 +250,7 @@ def eval_settings(a: argparse.Namespace) -> EvalSettings:
                         device=a.eval_device or a.device,
                         syzygy=None if a.eval_no_syzygy else a.syzygy, max_plies=a.eval_max_plies,
                         opening_plies=eval_opening_plies(a), max_concurrent_games=a.eval_concurrency,
-                        root_noise=a.eval_root_noise,
+                        root_noise=a.eval_root_noise, draw_rule=a.draw_rule,
                         extra_args=tuple(a.arena_arg or ()))
 
 
@@ -361,6 +362,8 @@ ADDED_SINCE_PINNING = {"init_optimizer_state": "fresh",
                        # Every run before --sibling-loss trained the diff form.
                        "sibling_loss": "diff", "sibling_order_margin": None, "sibling_order_min_dq": None,
                        "sibling_unit": "pairs"}
+# draw_rule (#1604) is added since pinning too, but its legacy value depends on the
+# route: check_run_config fills it from recorded_collect_draw_rule.
 
 
 def _pinned_value(path: Path, key: str, legacy: Any) -> Any:
@@ -517,6 +520,7 @@ def check_run_config(a: argparse.Namespace, run_dir: Path) -> None:
     # collect_cuda_graphs, retired 2026-11-21: CUDA graphs are the only collect
     # path on CUDA) still loads from an older run_config.json, whatever its value.
     pinned = {**ADDED_SINCE_PINNING, **stored["settings"]}
+    pinned["draw_rule"] = recorded_collect_draw_rule(pinned)
     diff = {k: {"was": pinned.get(k), "now": v} for k, v in current.items() if pinned.get(k) != v}
     if not diff:
         return
@@ -681,6 +685,11 @@ def _common(p: argparse.ArgumentParser) -> None:
     c.add_argument("--root-noise-decay-start-move", type=int, default=12)
     c.add_argument("--root-noise-decay-moves", type=int, default=3)
     c.add_argument("--max-plies", type=int, default=450)
+    c.add_argument("--draw-rule", choices=DRAW_RULES, default=DEFAULT_DRAW_RULE,
+                   help="game-end draw rule for the collect AND the arena (#1604): threefold (default) draws only "
+                        "a position that has occurred three times, or clock 100; claimable is the legacy rule "
+                        "(drawn as soon as the side to move could claim). Pinned in run_config.json: a run pinned "
+                        "before the flag reads as claimable")
     c.add_argument("--syzygy", default=None, help="Syzygy path(s); enables the strict rule50 TB route")
     c.add_argument("--sf-path", default=None, help="Stockfish binary (required by play_batch; labels unused)")
     c.add_argument("--sf-nodes", type=int, default=1)
