@@ -927,7 +927,10 @@ def _uci_moves(start_fen: str, actions: Any, final_fen: str) -> list[str]:
         if not 0 <= index < POLICY_SIZE:
             raise ValueError(f"played action id {index} is outside [0, {POLICY_SIZE})")
         move = index_to_move_strict(index, board)
-        if move_to_index(move, board) != index:
+        # python-chess also accepts king-to-rook castling aliases (e1h1 for
+        # e1g1); those decode and re-encode to themselves, so only comparing
+        # against the board's canonical UCI catches them.
+        if board.uci(move) != move.uci() or move_to_index(move, board) != index:
             raise ValueError(f"played action id {index} is noncanonical for {move.uci()}")
         out.append(move.uci())
         board.push(move)
