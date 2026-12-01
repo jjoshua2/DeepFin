@@ -420,7 +420,9 @@ def test_every_go_is_answered_once_and_legally(engine: UciProc, go: str) -> None
 def test_go_depth_stops_near_its_depth(engine: UciProc) -> None:
     """The PV length is checked between chunks: a first chunk of ChunkSims
     (2048) answered `go depth 3` with a depth-5 PV, and `go depth 0` searched.
-    Now `go depth 0` does not search and nodes at most double per chunk."""
+    Now `go depth 0` does not search (and says so, without the declined-root
+    line), and the chunks are 16, 16, 32, 64, ...: the total is 16 * 2**k, so
+    the search stops within 2x the nodes the depth needed."""
     nodes = {}
     for depth in (0, 2, 4):
         engine.send("ucinewgame")
@@ -431,8 +433,16 @@ def test_go_depth_stops_near_its_depth(engine: UciProc) -> None:
         reached = int(last.split()[2])
         if depth > 0:
             assert reached >= depth, last
+        else:
+            assert any("search skipped reason=go_depth_0" in line for line in lines), lines
+            assert not any("prior_only_root" in line for line in lines), lines
     assert nodes[0] == 0, nodes  # no search at all
-    assert nodes[2] < 2048, nodes  # not a whole ChunkSims chunk for a 2-ply PV
+    for depth in (2, 4):
+        n = nodes[depth]
+        assert n >= 16, nodes
+        assert n % 16 == 0, nodes
+        assert (n // 16) & (n // 16 - 1) == 0, nodes  # 16 * 2**k
+    assert nodes[2] <= 32, nodes  # a 2-ply PV needs at most two minimal chunks here
     assert nodes[2] <= nodes[4], nodes
 
 
