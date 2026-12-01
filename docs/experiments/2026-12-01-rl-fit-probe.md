@@ -22,8 +22,9 @@ Bank: `~/chess-artifacts/operations/rl-fit-probe/` (new; prefix `FP/`). It conta
 | `gpu_guard_fp.sh` | the guard |
 | `gpu_scan.sh` | the same pinned copy every bank uses |
 | `test/harness_fp.sh` | the CPU harness (results in `results/`) |
+| `test/test_fp_analyze.py` | synthetic cases for the readout's rule |
 | `README.md` | the operator's steps |
-| `SHA256SUMS` [`90c56118`] | pins the files above |
+| `SHA256SUMS` [`5f721cdb`] | pins the files above |
 
 Read only:
 - `rl-gen3-from-ro/run/rt_pool` (pool_G3's no-rescale retarget) and `pool_G3`;
@@ -39,6 +40,15 @@ The trainer is not modified.
 - The search-seed noise floor is g ≈ 0.040 [0.034, 0.047], leaving about 0.24–0.28 above it.
 - One generation closes about 0.04 of that, and later generations close nothing.
 
+The trainer review (`~/chess-artifacts/review-trainer-20261201/README.md` [`631225cc`]) adds two findings:
+- **The policy gradient's signal share falls with lineage depth.** At batch 512 it is about 10 / 25 / 47 % by param
+  group at kC, the parent of RO (`out/e8_kCbaked.json` [`897162dc`]). At G3's parent, RO, it is 4 % in one group and
+  undetectable in the others (`out/e5_parent.json` [`4bb57b55`]).
+- **Weights move about 1 % per generation, mostly as a random walk** (`out/e1.json` [`6b593a4f`]).
+
+The probe's weight-movement and segment-cosine logs test the second finding directly. Optional arm D (below) tests the
+first.
+
 The question is which of two explanations holds:
 - **(A) Data-limited.** The net fits its training rows, but the gain does not generalise to new positions. The remedy
   would be far more distinct positions.
@@ -53,8 +63,10 @@ The question is which of two explanations holds:
   excluded by the pin's own `holdout_mask` at 0.05.
 - Targets: the no-rescale policy target and outcome-only value, which is G3's recipe.
 - **E = 12 exact epochs.** The driver's `EpochSampler` serves a fresh seeded permutation of the subset each epoch, taking
-  batches consecutively across permutation boundaries. At each epoch boundary, every row has been presented exactly that
-  many times; each eval logs the realised min / max / mean presentation count. That is 2,344 updates at batch 512.
+  batches consecutively across permutation boundaries. Each eval logs the realised min / max / mean presentation count.
+  That is 2,344 updates at batch 512. Epoch boundaries fall between updates (N / 512 = 195.3), so the "end of epoch 1"
+  eval at update 195 has served 99,840 rows: 160 of the 100,000 rows (0.16 %) are not yet seen and none is seen twice.
+  Later boundaries are off by the same fraction of a batch. That is negligible next to the rule's margins.
   (Round 1 of this record used `--sample-with-replacement`. Under that sampler, at the "end of epoch 1" 36.8 % of rows
   were unseen and 26.4 % had been seen twice or more, so "epoch" did not mean what the rule assumed.)
 
@@ -65,6 +77,11 @@ The question is which of two explanations holds:
 | A | the floor: `--lr 3e-6`, group 0 at 20× = 6e-5 (the init checkpoint's matrix multiplier), flat | standard | always |
 | B | the LR re-raise L3 schedule's peak, held flat: 9e-6 / 1.8e-4 | standard | always |
 | C | arm A's floor | policy only (`--w-wdl 0`), removing value/policy interference | only if A + B together took < 28 minutes of wall |
+| D (optional) | arm A's floor, **from RO_baked** (`40b5117d…`, sha-checked; RO generated pool_G3's games and never trained on them) | standard | only if the arms already run took < 40 minutes (their `DONE` seconds); decided once |
+
+Arm D is the same fixed-subset fit from a deep-lineage net, where the review reports the policy signal gone. It gets its
+own reading by the same per-arm conditions. It does not enter the A/B reading. If RO can still fit the fixed subset, the
+vanishing signal is about target or batch noise, not capacity.
 
 All other train flags are G3's train-manifest settings: aurora, init-checkpoint optimizer hparams, fresh optimizer state,
 mirror 0.5, no KL anchor, no SL mix.
@@ -128,15 +145,33 @@ seen exactly once.
 
 | Reading | Rule, on interval bounds |
 |---|---|
-| **(A) Data-limited** | in arm A or arm B: **LB95(ΔT − ΔH) > 0.03** and **UB95(ΔH) < 0.01**. The train rows keep improving while the hold-out does not improve by 0.01; a worsening hold-out (ΔH < 0, overfitting) counts as (A). |
-| **(B) Learner-limited** | in **both** arms A and B: **UB95(ΔT) < 0.02**, **and** a large residual remains: mean KL_train(end) > 0.5 × mean KL_train(update 0), and LB95(KL_train(end)) > 0.08. Repeated presentations do not move the training rows, and they are not already fitted. |
-| **Mixed** | anything else (including "already fitted": ΔT small with a small residual): report the curves; no reading. |
+| **(A) Data-limited** | in arm A or arm B: **LB95(ΔT) ≥ 0.02** and **LB95(ΔT − ΔH) > 0.03** and **UB95(ΔH) < 0.01**. The train rows improve, and keep improving beyond the hold-out, which does not improve by 0.01. A worsening hold-out (overfitting) counts as (A). |
+| **(B) Learner-limited** | in **both** arms A and B: **−0.02 < LB95(ΔT)** and **UB95(ΔT) < 0.02** (train flat, neither improving nor worsening), **and LB95(ΔH) > −0.01** (the hold-out does not worsen), **and** a large residual remains: mean KL_train(end) > 0.5 × mean KL_train(update 0), and LB95(KL_train(end)) > 0.08. |
+| **Mixed** | anything else: report the curves; no reading. This includes "already fitted" (ΔT small with a small residual), both sets improving equally, train flat with the hold-out worsening, and joint deterioration. |
 
-(A) is checked first.
+(A) and (B) are exclusive on interval bounds: (A) needs LB95(ΔT) ≥ 0.02, (B) needs UB95(ΔT) < 0.02.
+
+**Test of the rule** (`test/test_fp_analyze.py`; synthetic per-row data with 300 + 300 rows over 60 + 60 games, run
+through `fp_analyze.py` end to end). All six cases read as expected
+(`~/chess-artifacts/operations/rl-fit-probe/results/test_fp_analyze.txt` [`e24543b2`]):
+
+| Case | Expected reading |
+|---|---|
+| overfit | A |
+| no fit, large residual | B |
+| already fitted | mixed |
+| both improving equally | mixed |
+| train flat, hold-out worse | mixed |
+| joint deterioration | mixed |
+
+Two mutants were caught:
+- dropping LB95(ΔT) ≥ 0.02 from (A) turns "train flat, hold-out worse" and "joint deterioration" into A;
+- dropping LB95(ΔH) > −0.01 from (B) turns "train flat, hold-out worse" into B.
 
 **Margins.** In reading 4, a paired policy-CE difference on about 2,500 rows / 1,350 games had a CI half-width of
-0.003–0.006, and a generation-sized held-out move was about 0.012 or more. 0.01 sits at that scale. The (A) margin of
-0.03 is about 2.5 generation-sized moves, and the (B) bound of 0.02 is under 2.
+0.003–0.006, and generation-sized held-out moves were 0.08–0.16 in first generations and up to about 0.005 later.
+0.01 is about 2 CI half-widths. The (A) margin of 0.03 and the (B) band of ±0.02 are each several half-widths, and both
+are far below a first-generation move.
 
 **The residual level in (B), with its provenance.** 0.08 is 2 × g. g ≈ 0.040 [0.034, 0.047] is the only search-seed
 noise estimate available, and it was measured on the SL base's search (rescaled R64n, seeds 1 and 2) on the 2,433 audit
@@ -225,7 +260,7 @@ A fifth case checks that:
 - the exact-epoch sampler's presentation counts differ by at most 1;
 - the weight displacement is logged and non-zero.
 
-**Result, round 2 (12-01, after the exact-epoch sampler and per-row banking): 5 of 5 pass**
+**Result, round 2 (12-01, after the exact-epoch sampler and per-row banking; the driver is unchanged by round 3; round 3's launcher was re-checked by hand against the refusal paths: 90, 81 and 94, plus `FP_DONE` → exit 0): 5 of 5 pass**
 (`~/chess-artifacts/operations/rl-fit-probe/results/harness_summary.txt` [`f1b1c90f`]).
 - The preflight is all true, including game disjointness
   (`~/chess-artifacts/operations/rl-fit-probe/results/harness_preflight.json` [`282bf77d`]).
@@ -246,7 +281,7 @@ refuses on any difference. Loading happens before the trainer is built, so the G
 ## Cost and recovery
 
 **Cost.** The 2026-11-26 control measured 3.73 updates/s at batch 512. At that rate one arm is about 10.5 minutes of
-training plus 17 evals of about 5,000 forward rows each. Three arms come to about 40 minutes.
+training plus 17 evals of about 5,000 forward rows each. Three arms come to about 40 minutes, and arm D adds about 13 minutes when it runs.
 
 **Recovery.** There is nothing to recover. No live state, pool or other bank is written; the outputs are
 `FP/run/<arm>/{curve.jsonl, evals/, settings.json, preflight.json, DONE}`, `FP/run/readout.json` and the launcher's
