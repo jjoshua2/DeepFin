@@ -488,6 +488,19 @@ def _validate_syzygy_adjudicator(
     return wdl_count, dtz_count, wdl_max, dtz_max
 
 
+#: The adjudication rule this driver applies, recorded in every game log's
+#: settings (``match_game_log_settings``) so a ``--resume`` or a comparison can
+#: never mix two rules. ``"none"`` when no adjudication path is set.
+SYZYGY_ADJUDICATION_RULE = "rule50_match_v1"
+#: What a log written before the key existed was adjudicated with: theoretical
+#: WDL (cursed wins / blessed losses decisive, the halfmove clock ignored).
+LEGACY_SYZYGY_ADJUDICATION_RULE = "theoretical_wdl"
+
+
+def syzygy_adjudication_rule(adjudicate_path: str) -> str:
+    return SYZYGY_ADJUDICATION_RULE if adjudicate_path else "none"
+
+
 def _tb_adjudicate_result(
     board: chess.Board,
     tablebase: Any | None,
@@ -496,35 +509,31 @@ def _tb_adjudicate_result(
 ) -> str | None:
     """Tablebase result for a covered position under the 50-move rule, or None.
 
-    The caller checks normal claimable game rules before probing. A cursed win
-    or blessed loss (WDL +-1) is a 50-move draw and is adjudicated as one. A
-    win or loss (WDL +-2) is certain at a reset halfmove clock; at a positive
-    clock only when the DTZ fits the remaining moves (``|dtz| + clock <= 99``:
-    Syzygy DTZ may be one ply short, so ``== 100`` is not proof), otherwise the
-    game plays on (None), as it does when the DTZ table is missing.
+    The ONE strict rule (``tablebase.rule50_match_status``, also used by
+    ``arena_standard.py`` and strict selfplay), not a copy: a cursed win or
+    blessed loss (WDL +-1) is a draw; a win or loss (WDL +-2) is decisive only
+    at a reset halfmove clock -- at a positive clock even a short DTZ cannot
+    rule out a threefold claim against earlier history, so the game plays on.
+    Where the strict rule raises (a missing WDL or DTZ table, or WDL and DTZ
+    that disagree) this returns None and the game plays on: no result is ever
+    taken from a probe the strict rule refuses.
     """
+    from chess_anti_engine.tablebase import MatchTablebaseError, rule50_match_status
+
     if tablebase is None:
         return None
-    if chess.popcount(board.occupied) > max_pieces:
-        return None
-    if board.has_castling_rights(chess.WHITE) or board.has_castling_rights(chess.BLACK):
+    if chess.popcount(board.occupied) > max_pieces or board.castling_rights:
         return None
     try:
-        wdl = int(tablebase.probe_wdl(board))
-    except (KeyError, IndexError, chess.syzygy.MissingTableError):
+        status = rule50_match_status(board, tablebase, max_pieces=max_pieces)
+    except MatchTablebaseError:
         return None
-    if wdl in (-1, 0, 1):
+    if status is None:
+        return None
+    if status == 2:
         return "1/2-1/2"
-    if board.halfmove_clock > 0:
-        try:
-            dtz = int(tablebase.probe_dtz(board))
-        except (KeyError, IndexError, chess.syzygy.MissingTableError):
-            return None
-        if (dtz > 0) != (wdl > 0) or abs(dtz) + board.halfmove_clock > 99:
-            return None
-    if wdl > 0:
-        return "1-0" if board.turn == chess.WHITE else "0-1"
-    return "0-1" if board.turn == chess.WHITE else "1-0"
+    white_wins = (status == 1) == (board.turn == chess.WHITE)
+    return "1-0" if white_wins else "0-1"
 
 
 def _warmup_engine(
@@ -949,6 +958,9 @@ def match_game_log_settings(
         "options_b": dict(opts_b),
         "syzygy_adjudicate_path": args.syzygy_adjudicate_path,
         "syzygy_adjudicate_max_pieces": int(args.syzygy_adjudicate_max_pieces),
+        # The rule, not just the tables: a log adjudicated under another rule
+        # must not be resumed or compared as the same match.
+        "syzygy_adjudication_rule": syzygy_adjudication_rule(args.syzygy_adjudicate_path),
     }
 
 
@@ -983,12 +995,24 @@ class MatchResume:
 _OPENING_IDENTITY_KEYS = ("opening_history_version", "opening_panel_sha256")
 
 
+def _with_legacy_adjudication_rule(recorded: Mapping[str, Any]) -> dict[str, Any]:
+    """A log written before ``syzygy_adjudication_rule`` existed reads as the
+    rule it was adjudicated with: theoretical WDL when it had an adjudication
+    path, none otherwise (so a log without tablebases stays resumable)."""
+    out = dict(recorded)
+    if "syzygy_adjudication_rule" not in out and "syzygy_adjudicate_path" in out:
+        out["syzygy_adjudication_rule"] = (
+            LEGACY_SYZYGY_ADJUDICATION_RULE if out["syzygy_adjudicate_path"] else "none"
+        )
+    return out
+
+
 def load_match_resume(
     path: Path, *, settings: Mapping[str, Any], openings: Sequence[chess.Board],
 ) -> MatchResume:
     """Reload finished games, refusing anything that is not the same match."""
     log = read_game_log(path)
-    diffs = fingerprint_differences(log.settings, settings)
+    diffs = fingerprint_differences(_with_legacy_adjudication_rule(log.settings), settings)
     missing_identity = [k for k in _OPENING_IDENTITY_KEYS if k not in log.settings]
     if diffs and missing_identity:
         # Still refused; "re-run without the changes" is impossible here.
@@ -1155,7 +1179,8 @@ def main() -> None:
         "--syzygy-adjudicate-path",
         default="",
         help="adjudicate covered tablebase positions under the 50-move rule "
-             "(cursed wins / blessed losses are draws; a positive-clock win needs DTZ)",
+             "(tablebase.rule50_match_status: cursed wins / blessed losses are draws, "
+             "wins/losses only at a reset halfmove clock; needs WDL and DTZ)",
     )
     p.add_argument(
         "--syzygy-adjudicate-max-pieces",
