@@ -53,6 +53,7 @@ import numpy as np
 
 from chess_anti_engine.encoding.cboard_encode import encode_cboard
 from chess_anti_engine.moves import POLICY_SIZE, index_to_move
+from chess_anti_engine.moves.encode import checked_action_id
 from chess_anti_engine.selfplay.state import SelfplayState, _NetRecord
 
 if TYPE_CHECKING:
@@ -901,7 +902,7 @@ def _replay_and_reencode(
     from chess_anti_engine.encoding._lc0_ext import CBoard as _CBoard
 
     opening_board = _rebuild_opening_board(meta)
-    moves = [int(m) for m in meta["moves"]]
+    moves = list(meta["moves"])  # raw: checked_action_id below refuses a float, str or bool
     offsets = [int(f["move_offset"]) for f in fields]
     if any(b <= a for a, b in itertools.pairwise(offsets)):
         raise ResumeStateError(
@@ -989,13 +990,21 @@ def _replay_and_reencode(
                                            want_relations=want_relations))
         if k >= len(moves):
             break
-        move = index_to_move(moves[k], board)
+        # Type/range first: a negative id used to wrap in the decoder's LUT
+        # while the CBoard below pushed the raw id, and int() truncated 877.0.
+        try:
+            action = checked_action_id(moves[k])
+        except (TypeError, ValueError) as exc:
+            raise ResumeStateError(
+                "illegal_action", f"action {moves[k]!r} at move {k}: {exc}",
+            ) from exc
+        move = index_to_move(action, board)
         if move not in board.legal_moves:
             raise ResumeStateError(
                 "illegal_action", f"action {moves[k]} at move {k}",
             )
         board.push(move)
-        cb.push_index(moves[k])
+        cb.push_index(action)
 
     if len(records) != len(fields):
         raise ResumeStateError(
