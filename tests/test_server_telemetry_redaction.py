@@ -185,7 +185,9 @@ def test_telemetry_get_never_registers_an_account(tmp_path) -> None:
     users = server_root / "users.json"
     before = set(json.loads(users.read_text()))
 
-    client = _build_client(server_root, worker_self_register=True)
+    client = _build_client(
+        server_root, worker_self_register=True, worker_self_register_max_accounts=100,
+    )
     r = client.get("/v1/worker_throughput", auth=("attacker_invented", "pw12345678"))
 
     assert r.status_code == 200, r.text
@@ -208,7 +210,9 @@ def test_positive_control_self_registration_really_is_enabled(tmp_path) -> None:
     users = server_root / "users.json"
     before = set(json.loads(users.read_text()))
 
-    client = _build_client(server_root, worker_self_register=True)
+    client = _build_client(
+        server_root, worker_self_register=True, worker_self_register_max_accounts=100,
+    )
     r = client.post(
         "/v1/report_bad_shard",
         auth=("attacker_invented", "pw12345678"),
@@ -249,7 +253,9 @@ def test_an_unknown_name_on_a_public_route_is_charged_to_the_throttle(tmp_path) 
     users = server_root / "users.json"
     before = set(json.loads(users.read_text()))
 
-    client = _build_client(server_root, worker_self_register=True)
+    client = _build_client(
+        server_root, worker_self_register=True, worker_self_register_max_accounts=100,
+    )
 
     # Sweep invented names against the credential-free telemetry route.
     statuses = set()

@@ -22,6 +22,13 @@ def main() -> None:
         help="Allow unknown usernames to create an account on first use (TOFU). "
              "Volunteer deployments only; default off.",
     )
+  # #410: required with --worker-self-register (create_app refuses the flag
+  # without it) and must be < every retention entry ceiling. Unset = no cap.
+    ap.add_argument(
+        "--worker-self-register-max-accounts", type=int, default=None,
+        help="Global cap on accounts in the users db; self-registration is "
+             "refused once it is reached. Required with --worker-self-register.",
+    )
     ap.add_argument(
         "--require-worker-lease", action="store_true",
         help="⚑ DO NOT SET THIS ON THE IN-TREE FLEET -- it takes ingest to ZERO. "
@@ -65,6 +72,7 @@ def main() -> None:
         opening_book_path=args.opening_book_path,
         opening_book_path_2=getattr(args, "opening_book_path_2", None),
         worker_self_register=bool(args.worker_self_register),
+        worker_self_register_max_accounts=args.worker_self_register_max_accounts,
         require_worker_lease=bool(args.require_worker_lease),
         max_upload_mb=int(args.max_upload_mb),
         min_workers_per_trial=int(args.min_workers_per_trial),
