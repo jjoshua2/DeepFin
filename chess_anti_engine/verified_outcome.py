@@ -108,6 +108,7 @@ class VerifiedOutcomeVerifier:
         from chess_anti_engine.encoding._lc0_ext import CBoard
         from chess_anti_engine.encoding import rep_fix
         from chess_anti_engine.moves import index_to_move_strict
+        from chess_anti_engine.moves.encode import checked_action_id
         from chess_anti_engine.selfplay.finalize import _stable_game_id
         from chess_anti_engine.utils.syzygy_config import validate_selfplay_syzygy
 
@@ -133,7 +134,10 @@ class VerifiedOutcomeVerifier:
         before = []
         for action in a['played_move_indices']:
             before.append(board.copy(stack=True))
-            move = index_to_move_strict(int(action), board)
+            # Range/type-check before decoding: a negative id used to wrap in the
+            # LUT, and game_id is hashed from this same trace, so a wrapped id
+            # would pass every other check here.
+            move = index_to_move_strict(checked_action_id(action), board)
             require(move in board.legal_moves, 'illegal played4672 action')
             board.push(move)
         require(len(a['played_move_indices']) <= int(cfg['max_plies']), 'played trace exceeds fixed additional-ply horizon')
