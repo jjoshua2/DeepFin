@@ -142,8 +142,9 @@ def _go(engine: Engine, out: _Out, fen: str, go: str) -> tuple[list[str], str]:
 
 def _assert_mate_lines_deliver(seg: list[str], best: str, fen: str, bound: int | None) -> int:
     """Every `score mate` line's pv is legal and ends in checkmate within the
-    announced distance (``mate N``: the mover mates in at most 2N-1 plies;
-    ``mate -N``: the mover is mated in at most 2N); the final line leads with
+    announced distance (``mate N``: the mover mates in exactly 2N-1 plies;
+    ``mate -N``: the mover is mated in exactly 2N -- shorter means the pv shows
+    a weaker defence than the one the distance was read from); the final line leads with
     `bestmove`. Returns the final line's distance (``0 < N <= bound`` when a
     bound is given)."""
     infos = [_parse_info(ln) for ln in seg if ln.startswith("info ") and " pv " in ln]
@@ -158,7 +159,7 @@ def _assert_mate_lines_deliver(seg: list[str], best: str, fen: str, bound: int |
             assert move in b.legal_moves, (fen, info)
             b.push(move)
         assert b.is_checkmate(), f"{fen}: score mate {n} pv {info['pv']} does not mate"
-        assert len(info["pv"]) <= (2 * n - 1 if n > 0 else -2 * n), (
+        assert len(info["pv"]) == (2 * n - 1 if n > 0 else -2 * n), (
             f"{fen}: score mate {n} pv {info['pv']}")
     last = infos[-1]
     assert last["pv"][0] == best, (fen, last, best)
