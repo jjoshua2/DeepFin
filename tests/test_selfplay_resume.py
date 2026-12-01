@@ -790,6 +790,29 @@ def test_negative_control_dropped_trailing_move_is_rejected(tmp_path: Path) -> N
     assert report.reasons.get("final_position_mismatch") == 1
 
 
+@pytest.mark.parametrize("tamper", ["wrapped", "float"])
+def test_negative_control_malformed_action_id_is_rejected(tmp_path: Path, tamper: str) -> None:
+    """A persisted move id shifted by -4672 used to decode (NumPy LUT
+    wraparound) as the move it names, and ``877.0`` was truncated by ``int()``;
+    either resumed silently. Both are now an ``illegal_action`` discard."""
+    path, game, _src = _one_suspended_game(tmp_path)
+
+    def _bad(arrays: dict[str, np.ndarray]) -> None:
+        meta = _meta_of(arrays)
+        moves = list(meta["moves"])
+        moves[0] = int(moves[0]) - 4672 if tamper == "wrapped" else float(moves[0])
+        meta["moves"] = moves
+        _set_meta(arrays, meta)
+
+    _rewrite(path, _bad)
+    target, report = _resume_one(path, game)
+
+    assert report.resumed == 0
+    assert report.discarded == 1
+    assert report.reasons.get("illegal_action") == 1
+    assert not any(target.samples_per_game[i] for i in range(target.batch_size))
+
+
 def test_negative_control_truncated_record_column_is_rejected(tmp_path: Path) -> None:
     """Drop the last row of ONE per-record column. The header still claims
     n_records, so a loader that trusted array lengths would silently build a
