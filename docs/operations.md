@@ -1280,6 +1280,50 @@ parents that start gated children:
 
 `tests/test_gpu_gate_coverage.py` keeps this list, and the entry-point list, true to the code.
 
+## Moving RL work to a new Torch/CUDA stack
+
+The live and RL runtimes use the shared `.venv` (CPython 3.10, torch 2.10.0+cu128). It is not
+built from `uv.lock`: it lacks `zstandard` and `msgspec`, so it cannot be recreated from the
+repository. Never change it in place. CI tests only the locked stack (CPython 3.13, torch
+2.14.0+cpu); no CI job runs torch 2.10. The candidate is the lock's `cu130` profile (torch
+2.14.0+cu130), synced into a new directory. Do not use the CUDA 13.2 or 13.4 wheels: on this WSL
+driver their `cudaGetDeviceCount` aborts with `free(): invalid pointer`, even without Python.
+
+Before any experiment uses the new stack, run this on a free GPU, cheapest step first. Stop at
+the first failure.
+
+1. **Setup (CPU).** Run `UV_PROJECT_ENVIRONMENT=<new venv> uv sync --locked --extra dev --extra
+   cu130 --no-install-project`. Then, in one detached worktree at the pin, run
+   `build_production_extensions.py` once with each interpreter. The `cpython-310` and
+   `cpython-313` builds sit side by side. Check that `PYTHONPATH=. <py> -c "import
+   chess_anti_engine; print(chess_anti_engine.__file__)"` prints the worktree for both
+   interpreters. An editable install in an older venv can point at another checkout.
+2. **Forward equivalence.** Run `scripts/rl_audit_score.py forward --device cuda` with the SL
+   base on the rl-audit rows, once per stack. Compare the two runs on the 2,433 leak-free rows.
+   Pass: argmax agreement ≥ 99.55 % and max abs policy/WDL probability difference ≤ 0.023 (the
+   banked CPU-vs-GPU envelope). On CPU the two stacks give bitwise-equal logits.
+3. **Search equivalence on the production evaluator.** Run the same short `simple_rl_loop.py
+   collect` (same openings, seed and flags) on the old stack, the old stack again, and the new
+   stack. Join fresh-root rows on `(opening_id, ply_index, x_hash)` and compare
+   `root_log_prior`, `root_net_wdl` and `root_child_visits`. Pass: the first root of each game
+   is within step 2's envelope, and its top-visit agreement is no more than 2 pp below the
+   old-vs-old figure.
+4. **Throughput, in old/new/new/old order.** Measure collect games/h at the fast-volume B8 bench
+   settings, and the trainer's `window_timing` s/update on one banked pool.
+5. **Three-update memory smoke** (`train_mem_smoke.py`). Pass: peak reserved ≤ 0.85 × the
+   device's memory, ≤ 1.1 × the old stack's peak, and flat from update 2 to 3.
+6. **Self-match screen.** Play 400 games with `scripts/match_vs_uci.py`: the same net, the same
+   nodes, one engine per interpreter. Pass: score within 0.45–0.55. This is a screen, not
+   evidence of strength.
+
+Cut over only if games/h improves by at least 5 %, with each new arm faster than each old arm;
+trainer s/update is no more than 2 % worse; and steps 2, 3, 5 and 6 pass. Faster UCI startup
+does not count, because the collect path does not use `torch.compile`. Every arm and control of
+an experiment trains and plays on one stack, and the record names that stack. Compare data
+across stacks with `scripts/simple_rl_collect_gates.py`'s decoded `content_digest`. Do not
+compare `sha256_tree` lineage digests across stacks: Blosc's compressed chunk bytes differ
+between numcodecs 0.13.1 and 0.15.1, although the decoded arrays are bit-identical.
+
 ## Static analysis
 
 Choose validation scope using [development guidance](development.md#validation-by-change-scope).
