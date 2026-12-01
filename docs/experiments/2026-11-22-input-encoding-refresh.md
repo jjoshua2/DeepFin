@@ -7,6 +7,12 @@ Engineering checks on synthetic inputs do not fill any scientific result below.
 The owner's request is to prepare the plan and first tests; later training stages
 need their concrete data, implementation and measured cost recorded before launch.
 
+**Launch readiness (2026-12-01).** **Stage 1 is NOT launch-ready.** It first needs an
+SL-base-generated bank that is named, byte-checked by re-encoding a sample of its
+rows from their games' move histories under the corrected-history encoder (step 0a
+below), and then sealed. Stages 2 and 3 are specifications only: their seeds,
+horizons, margins and arena command are frozen later, before any compute.
+
 **Question.** Which inexpensive chess information should DeepFin receive, and in
 what representation, given the current network and data? Compare what the network
 already uses, what it can learn equally well without, and information a different
@@ -116,6 +122,17 @@ whether a net retrained without the family would improve. Historical near-inert
 classical groups and the unresolved lean experiment illustrate that distinction.
 
 ## Stage 0 — seal the input bank and qualify the instrument
+
+Steps, in order; none may be skipped:
+
+- **0a. Provenance.** Name one SL-base-generated bank of prepared shards. For a seeded
+  sample of its rows, re-encode each position from its game's move history with the
+  current corrected-history encoder and compare with the stored `x` byte for byte,
+  together with the legal mask. Any mismatch stops the screen. The freezer cannot do
+  this: it trusts the stored metadata and stored `x`.
+- **0b. Seal.** Write the source manifest, freeze the bank and record its hash and
+  selected-row identities before looking at any feature response.
+- **0c. Instrument witnesses** (below) on the frozen bank.
 
 Use permitted, existing **prepared Zarr shards** with genuine recorded inputs, legal
 moves and source-qualified game identities. Prefer an SL-base-generated bank from the
@@ -287,15 +304,16 @@ shards, not raw FEN rows:
   "schema_version": 1,
   "sources": [
     {
-      "source_id": "a39-existing-bank-namespace",
+      "source_id": "sl-base-existing-bank-namespace",
       "shards": ["/absolute/shared/prepared-shard.zarr"]
     }
   ]
 }
 ```
 
-From the review checkout, with the appropriate already prepared development
-environment, replace the three absolute paths below with the declared source
+From the review checkout, with the development environment prepared and the C
+extensions built first (`python3 scripts/build_production_extensions.py`; without them
+`history_rep_fix: true` inputs raise `RepFixUnavailableError`), replace the three absolute paths below with the declared source
 manifest, unique shared output directory and verified SL-base checkpoint:
 
 ```bash
@@ -330,8 +348,8 @@ The bounded engineering check is:
 python -m pytest tests/test_input_feature_diagnostics.py tests/test_input_encoding_screen.py
 ```
 
-These use synthetic inputs and small fixtures, not the SL base. **39 tests passed**
-(22 kernel and 17 end-to-end/provenance checks), on Python 3.13.15 and PyTorch
+These use synthetic inputs and small fixtures, not the SL base. At the first
+revision 39 tests passed (22 kernel and 17 end-to-end/provenance checks), on Python 3.13.15 and PyTorch
 2.14.0+cpu with two Torch threads. The integration test encodes actual move-history
 fixtures, writes ordinary replay shards, freezes their inputs, loads a small real
 transformer checkpoint and executes both interventions through the CLI entry point.
@@ -345,7 +363,7 @@ alternative encoders and playing studies below are future work.
 
 | Required readout | Current state |
 |---|---|
-| Instrument revision and synthetic CPU checks | **39 passed**; independent review's strict-state finding fixed and regression tested; rerun on the 2026-12-01 merge of main: 39 passed, then 40 with a new test pinning the CLI's default families to the eight declared below (the default had omitted `attacks_typed`) |
+| Instrument revision and synthetic CPU checks | **41 passed** at the 2026-12-01 revision: the original 39, a test pinning the CLI's default families to the eight declared below (the default had omitted `attacks_typed`), and a test that `run` on CUDA passes the GPU launch gate first; the first review's strict-state finding is fixed and regression tested |
 | CPU smoke of both CLI stages on a real shard (2026-12-01, engineering only) | **PASSED**, details below; random-init model, no SL-base inference |
 | SL-base checkpoint contract readback (2026-12-01, engineering only) | **PASSED**, no forward pass; the scientific run must still stamp its own |
 | Raw, corrected-history SL-base input provenance | **NOT ESTABLISHED**, see below |
@@ -393,10 +411,9 @@ policy encoding) and its stored `x`. It does not re-encode any position from
 the source games, so it cannot detect a shard whose flags claim corrected history
 over inputs built differently. No bank has yet been named whose rows the SL base
 generated and whose raw inputs have been re-derived from the games under the
-corrected-history encoder. Until such a bank is named, sealed and checked (for
-example, re-encoding a sample of rows from their move histories and comparing
-bytes), any Stage 1 reading is a statement about that shard's stored inputs, not
-qualified evidence about the SL base's input reliance.
+corrected-history encoder. Stage 0a is that check, and Stage 1 does not run until it
+passes. A reading taken without it would describe only that shard's stored inputs,
+not the SL base's input reliance.
 
 ## Stage 2 — matched training, before selecting a new encoding
 
@@ -545,8 +562,10 @@ sample under a new output version. No live rollback is needed. Training stages u
 isolated checkpoints/optimizers and never resume or prune live state; stopped or
 failed arms remain recorded and cannot silently turn into a new random seed.
 
-The bounded synthetic checks and independent review are complete. On the training
-host, the first scientific
-action is the declared checkpoint/data readback and bounded Stage 1 execution.
+The bounded synthetic checks and the first independent review (2026-11-22) are
+complete; the 2026-12-01 revision (default families, GPU gate, smoke, readback) has
+its own review on the PR. The next action is Stage 0a, the provenance check of a
+named SL-base-generated bank. Only after 0a passes and the bank is sealed (0b) does
+the bounded Stage 1 execution run, on the training host.
 That report informs which trained comparison deserves work; it does not change
 the SL base or the live RL program.
