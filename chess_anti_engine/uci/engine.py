@@ -3247,6 +3247,23 @@ class Engine:
             )
         self._leaf_tb_noted = mode
 
+    def announce_inert_startup_options(self, fields: tuple[str, ...]) -> None:
+        """Startup twin of the `setoption` NO EFFECT notice, for ``fields``
+        whose startup value is off its registry default: a startup flag the
+        realized search path cannot read is reported, not silently run."""
+        path = self._worker.realized_search_path()
+        values = self._worker.realized_search_values()
+        for opt in SEARCH_OPTIONS:
+            if opt.field not in fields or self._options.search_value(opt.field) == opt.default:
+                continue
+            why = inert_reason(opt, path, values)
+            if why is not None:
+                _println(
+                    f"info string {opt.name} is "
+                    f"{self._options.search_value(opt.field)} at startup — NO EFFECT on the "
+                    f"live search: {why}. Use `searchconfig` to see every realized value."
+                )
+
   # -- search thread body ---------------------------------------------------
 
     def warmup_search(self) -> None:

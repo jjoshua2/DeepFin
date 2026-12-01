@@ -235,6 +235,32 @@ def test_invalidation_subtracts_the_reverted_visits_from_the_root() -> None:
     assert tree.invalidate_repetition_draws(rid, CBoard.from_board(board)) == 0
 
 
+# Black has exactly one legal move every turn (Ka8-b8-a8: a7/b6 blocked, b7 hit by
+# a6, c8 by Bh3, c7 by Nd5), so a black node is solved by its single child alone.
+_SHUTTLE_FEN = "k7/p7/Pp6/1P1N4/8/7B/6PP/7K w - - 0 1"
+
+
+def test_invalidation_drops_an_ancestor_proof_that_rested_on_a_reverted_draw() -> None:
+    """The bottom-up re-resolve, exercised: 1.Kg1 Kb8 2.Kh1 Ka8 returns to the
+    first root, an in-tree twofold DRAW, and the black node after 2.Kh1 (one legal
+    move) is solved DRAW from that leaf alone. After 1.Kg1 Kb8 is played the leaf
+    repeats a pre-root position, so it is reverted -- and the proof above it must
+    go with it, or the reused search would treat 2.Kh1 as a proven draw."""
+    from chess_anti_engine.encoding.cboard_encode import CBoard
+
+    board = chess.Board(_SHUTTLE_FEN)
+    out = _c_search(board, _cfg(REPETITION_DRAW_IN_TREE_TWOFOLD, sims=512), evaluator=ZeroEval())
+    tree, rid = out[4], int(out[5][0])
+    for u in ("h1g1", "a8b8"):
+        rid = tree.find_child(rid, _idx(board, u))
+        board.push_uci(u)
+    after_kh1 = tree.find_child(rid, _idx(board, "g1h1"))
+    assert after_kh1 >= 0
+    assert tree.get_solved_status(after_kh1) == 2, "no proof rests on the twofold leaf (vacuous)"
+    assert tree.invalidate_repetition_draws(rid, CBoard.from_board(board)) >= 1
+    assert tree.get_solved_status(after_kh1) == 0
+
+
 # --- the tree object and the config ---------------------------------------------
 
 
@@ -354,6 +380,31 @@ def test_uci_option_reaches_the_live_search() -> None:
             engine._worker.close()
     assert solved[REPETITION_DRAW_ANY_TWOFOLD] == 2
     assert solved[REPETITION_DRAW_IN_TREE_TWOFOLD] != 2
+
+
+def test_a_startup_rule_on_a_non_gumbel_uci_path_is_announced(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`--repetition-draw in_tree_twofold` with `--walkers 2` must say NO EFFECT at
+    startup (the setoption path already does); the default, or a Gumbel path,
+    says nothing."""
+    from tests.test_uci_search_options import _make_engine
+
+    engine = _make_engine()
+    try:
+        engine.announce_inert_startup_options(("repetition_draw",))
+        assert "RepetitionDraw" not in capsys.readouterr().out   # default value
+        engine._options.set_search_value("repetition_draw", REPETITION_DRAW_IN_TREE_TWOFOLD)
+        engine.announce_inert_startup_options(("repetition_draw",))
+        assert "RepetitionDraw" not in capsys.readouterr().out   # gumbel path: live
+        monkeypatch.setattr(engine._worker, "realized_search_path", lambda: "walker")
+        engine.announce_inert_startup_options(("repetition_draw",))
+        out = capsys.readouterr().out
+        assert "RepetitionDraw is in_tree_twofold at startup" in out
+        assert "NO EFFECT" in out
+        assert "walker" in out
+    finally:
+        engine._worker.close()
 
 
 def test_sibling_exclusion_follows_the_collect_rule() -> None:

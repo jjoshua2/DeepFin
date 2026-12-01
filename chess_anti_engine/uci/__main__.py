@@ -2111,6 +2111,8 @@ def main() -> int:
             building_evaluator = None
             if shutdown_requested.is_set():
                 return
+            # Startup flags with no path-specific warning of their own above.
+            building_engine.announce_inert_startup_options(("repetition_draw",))
             building_engine.warmup_search()
             # Only a drained builder can transfer worker ownership to the loop.
             with engine_owner_lock:
