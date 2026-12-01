@@ -24,6 +24,13 @@ def test_the_shares_sum_to_1000_and_keep_q() -> None:
             assert w + d + l == 1000, (q, draw_rate, (w, d, l))
             assert min(w, d, l) >= 0
             assert abs((w - l) - 1000.0 * q) <= 1.0 + 1e-9, (q, draw_rate, (w, d, l))
+            # Each share is within one permille of its exact value: the
+            # residue is not dumped on one share (e.g. always on draws).
+            d_exact = max(0.0, min(1.0 - abs(float(q)), draw_rate))
+            w_exact = (float(q) + 1.0 - d_exact) / 2.0
+            exact = (w_exact, d_exact, max(0.0, 1.0 - w_exact - d_exact))
+            for got, want in zip((w, d, l), exact, strict=True):
+                assert abs(got - 1000.0 * want) < 1.0, (q, draw_rate, (w, d, l), exact)
     assert _q_to_wdl_permille(1.0, 0.3) == (1000, 0, 0)
     assert _q_to_wdl_permille(-1.0, 0.3) == (0, 0, 1000)
     assert _q_to_wdl_permille(0.0, 0.0) == (500, 0, 500)
