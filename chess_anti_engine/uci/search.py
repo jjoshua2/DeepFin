@@ -753,6 +753,9 @@ class SearchWorker:
         self._cm_key: tuple[int, ...] | None = None
         self._cm: list[float] = [0.0] * 5
         self._cm_n: int = 0
+        # Fixed cost (ms) of the last separable fit on `_cm_key` (None: none
+        # yet): prices a small chunk once only one chunk size is being timed.
+        self._cm_last_fixed: float | None = None
   # Running (EWMA) mean/variance of actual / predicted chunk time.
         self._overrun_n: int = 0
         self._overrun_mean: float = 1.0
@@ -1892,12 +1895,16 @@ class SearchWorker:
         key = self._chunk_rate_topology()
         if getattr(self, "_cm_key", None) != key:
             self._cm_key, self._cm, self._cm_n = key, [0.0] * 5, 0
+            self._cm_last_fixed = None
             self._overrun_n, self._overrun_mean, self._overrun_var = 0, 1.0, 0.0
         d = _CHUNK_MODEL_DECAY
         x, t = float(completed), float(dt_ms)
         c = self._cm
         self._cm = [c[0] * d + 1.0, c[1] * d + x, c[2] * d + t, c[3] * d + x * x, c[4] * d + x * t]
         self._cm_n += 1
+        model = self._chunk_model()
+        if model is not None and model[0]:
+            self._cm_last_fixed = model[1]
 
     def _chunk_model(self) -> tuple[bool, float, float, float, float] | None:
         """``(fitted, fixed_ms, per_sim_ms, mean_sims, mean_ms)`` for the current
@@ -1962,8 +1969,31 @@ class SearchWorker:
     def measured_min_chunk_ms(self) -> float | None:
         """Predicted wall time of the smallest time-capped chunk on the current
         topology, or None before it has timed a chunk. Prices the minimal
-        search of the sudden-death at-once rule."""
-        return self._predict_chunk_ms(_MIN_TIME_CAPPED_CHUNK)
+        search of the sudden-death at-once rule.
+
+        Not `_predict_chunk_ms` once the model cannot separate fixed from
+        per-sim cost: that prices a small chunk like the mean chunk, which is
+        the safe side for sizing a chunk against a deadline but the wrong side
+        here. Every chunk of a long think is ChunkSims, the decayed spread
+        collapses within ~10 of them, and the 16-sim price became a whole
+        2048-sim chunk (~550 ms on CPU): the at-once threshold rose to ~16 s,
+        every later sudden-death move was answered unsearched, and with no
+        chunk ever timed again the model could not recover for the rest of the
+        game. Instead keep the last separable fit's fixed cost and take the
+        per-sim cost from the current mean chunk (no fit yet on this topology:
+        the mean chunk's rate alone)."""
+        m = self._chunk_model()
+        if m is None:
+            return None
+        fitted, fixed, per_sim, mean_s, mean_t = m
+        sims = float(_MIN_TIME_CAPPED_CHUNK)
+        if fitted:
+            return fixed + per_sim * sims
+        if mean_s <= sims * (1.0 + _CHUNK_MODEL_MIN_SPREAD):
+            return mean_t  # the chunks timed ARE minimal chunks
+        last_fixed = getattr(self, "_cm_last_fixed", None)
+        fixed = 0.0 if last_fixed is None else min(float(last_fixed), mean_t)
+        return fixed + (mean_t - fixed) * sims / mean_s
 
     def _note_chunk_overrun(self, completed: int, dt_ms: float) -> None:
         """Fold actual / predicted time of one completed chunk into the running
@@ -4990,16 +5020,19 @@ def _root_draw_rate(wdl_logits: np.ndarray) -> float:
 def _q_to_wdl_permille(q: float, draw_rate: float) -> tuple[int, int, int]:
     """Split Q ∈ [-1, 1] into (W, D, L) per-mille using a fixed draw rate.
     Q = W - L after expected draws are removed. Clamps draw so W and L
-    stay non-negative."""
+    stay non-negative. The three always sum to exactly 1000 (lc0's
+    ``UCI_ShowWDL`` convention, which GUIs rely on): rounding each share on
+    its own printed 999 / 1001, so each is floored and the leftover permille
+    go to the largest remainders."""
     q = max(-1.0, min(1.0, float(q)))
     d = max(0.0, min(1.0 - abs(q), float(draw_rate)))
     w = (q + 1.0 - d) / 2.0
-    l = (1.0 - q - d) / 2.0
-    return (
-        round(w * 1000),
-        round(d * 1000),
-        round(l * 1000),
-    )
+    l = max(0.0, 1.0 - w - d)
+    shares = [w * 1000.0, d * 1000.0, l * 1000.0]
+    floors = [int(x) for x in shares]
+    for i in sorted(range(3), key=lambda k: shares[k] - floors[k], reverse=True)[:1000 - sum(floors)]:
+        floors[i] += 1
+    return floors[0], floors[1], floors[2]
 
 
 def _proof_preserving_mask(
