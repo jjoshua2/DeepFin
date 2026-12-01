@@ -441,3 +441,33 @@ def test_checkpoint_search_groups_refuse_to_run_without_the_package_reference() 
 
     with pytest.raises(ValueError, match='requires the native-vs-Python package reference'):
         group(Path('/nonexistent'), None, _Evaluator(), torch.nn.Identity())  # pyright: ignore[reportArgumentType]
+
+
+def test_flight_parity_counts_padded_rows_from_what_was_compared() -> None:
+    from native.bend_engine.neural_probe.batch_probe import flight_package_parity
+    x, policy, wdl = _padded_batch()
+    seen: list[int] = []
+    def reference(arg):
+        seen.append(arg.shape[0])
+        return policy.copy(), wdl.copy()
+    assert flight_package_parity(reference, x, policy, wdl, real_rows=2, batch=4) == 2
+    assert seen == [4], 'the reference must run on the full padded batch, not the real rows'
+
+
+def test_flight_parity_catches_a_padded_row_difference() -> None:
+    from native.bend_engine.neural_probe.batch_probe import flight_package_parity
+    x, policy, wdl = _padded_batch()
+    expected = policy.copy()
+    expected[3, 5] += 1.0  # row 3 is padding (two real rows)
+    with pytest.raises(AssertionError, match='differs'):
+        flight_package_parity(lambda _x: (expected, wdl.copy()), x, policy, wdl, real_rows=2, batch=4)
+
+
+def test_flight_parity_refuses_a_comparison_of_only_the_real_rows() -> None:
+    """A caller that slices to the real rows must fail, not report padding it
+    never compared."""
+    from native.bend_engine.neural_probe.batch_probe import flight_package_parity
+    x, policy, wdl = _padded_batch()
+    with pytest.raises(AssertionError, match='not the full batch of 4'):
+        flight_package_parity(lambda _x: (policy[:2].copy(), wdl[:2].copy()),
+                              x[:2], policy[:2], wdl[:2], real_rows=2, batch=4)

@@ -174,7 +174,7 @@ class PackageReference:
 
 
 def assert_package_parity(reference: Callable[[np.ndarray], tuple[np.ndarray, np.ndarray]],
-                          x: np.ndarray, policy: np.ndarray, wdl: np.ndarray) -> None:
+                          x: np.ndarray, policy: np.ndarray, wdl: np.ndarray) -> int:
     """Native and Python execution of one package on the identical FULL padded batch.
 
     Bit-exact, every row including padding: same package, shape, device and
@@ -189,6 +189,24 @@ def assert_package_parity(reference: Callable[[np.ndarray], tuple[np.ndarray, np
         np.testing.assert_array_equal(
             actual, expected,
             err_msg=f'native vs Python package {name} differs (full batch including padded rows)')
+    # The number of rows ACTUALLY compared, read from the compared arrays.
+    return int(policy.shape[0])
+
+
+def flight_package_parity(reference: Callable[[np.ndarray], tuple[np.ndarray, np.ndarray]],
+                          x: np.ndarray, policy: np.ndarray, wdl: np.ndarray, *,
+                          real_rows: int, batch: int) -> int:
+    """Compare one dispatched flight and return the PADDED rows actually compared.
+
+    The padded count is derived from what the comparison saw, never from
+    ``batch - real_rows`` arithmetic, and a comparison that did not cover the
+    whole fixed batch is refused -- so slicing to the real rows cannot pass
+    while the report still claims padding was checked.
+    """
+    compared = assert_package_parity(reference, x, policy, wdl)
+    if compared != batch:
+        raise AssertionError(f'package parity compared {compared} rows, not the full batch of {batch}')
+    return compared - real_rows
 
 
 def group_limits(batch: int, max_rows: int | None) -> tuple[int, int]:
@@ -261,9 +279,10 @@ def group(binary: Path, oracle: sessions.Oracle, evaluator: NativeEvaluator,
                             actors[reply.key.session].deliver(reply)
                         raise
                     if package_reference is not None:
-                        assert_package_parity(package_reference, flight.x, policy, wdl)
+                        parity_padded_rows += flight_package_parity(
+                            package_reference, flight.x, policy, wdl,
+                            real_rows=len(flight.jobs), batch=evaluator.batch)
                         parity_batches += 1
-                        parity_padded_rows += evaluator.batch - len(flight.jobs)
                     # Check every real row against independent eager SINGLETON inference,
                     # including cancelled rows. This catches wrong lanes/padding effects.
                     for i, job in enumerate(flight.jobs):
