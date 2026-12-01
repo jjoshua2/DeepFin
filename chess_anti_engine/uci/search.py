@@ -3918,6 +3918,28 @@ class SearchWorker:
             time_cap = int(nps * usable_ms / self._chunk_overrun_hi())
         return min(chunk, max(_MIN_TIME_CAPPED_CHUNK, time_cap))
 
+    def _latency_capped_chunk(
+        self, chunk: int, cap_ms: float, total_nodes: int, elapsed_ms: int,
+    ) -> int:
+        """Shrink ``chunk`` to the sims predicted to run in ``cap_ms`` of wall
+        time (the chunk-time model with this topology's overrun bound; before a
+        model exists, this search's own nps, then the bootstrap rate), floored
+        at `_MIN_TIME_CAPPED_CHUNK`.
+
+        A ponder phase has no deadline, so `_time_capped_chunk` never shrinks
+        its chunks, and a ``ponderhit`` or ``stop`` landing mid-chunk waits for
+        the whole chunk: 300-550 ms of a full 2048-sim chunk on CPU, charged to
+        a clock that is already running. Measured: ponderhit at 1000 ms on the
+        clock (at-once territory) answered 287 ms later. Root-parallel Gumbel
+        keeps its chunk (its schedule needs the sims)."""
+        if getattr(self, "_rpg_pool", None) is not None:
+            return chunk
+        fit = self._sims_for_ms(float(cap_ms) / self._chunk_overrun_hi())
+        if fit is None:
+            fit = (int(total_nodes * float(cap_ms) / elapsed_ms) if total_nodes > 0 and elapsed_ms > 0
+                   else int(_BOOTSTRAP_NPS_PER_MS * float(cap_ms)))
+        return min(chunk, max(_MIN_TIME_CAPPED_CHUNK, fit))
+
     def _ensure_shared_tree_headroom(self, upcoming_sims: int) -> int:
         """Pre-grow the shared tree for the next concurrent chunk and return the
         sim budget that actually fits under the Hash cap (0 = stop the search).
@@ -4159,6 +4181,7 @@ class SearchWorker:
         fixed_time_margin: bool = False,
         mate_moves: int | None = None,
         final_info: bool = True,
+        chunk_ms_cap: float | None = None,
     ) -> SearchResult:
         """Search until any of: stop_event set, deadline expired, max_nodes hit,
         PV length ≥ max_depth, or (``optimum_ms`` set) the visit-margin abort
@@ -4180,6 +4203,11 @@ class SearchWorker:
         mate score), unless the last emission already showed exactly that. The
         in-search lines rank by visits; the Gumbel survivor can differ. Off for
         a ponder phase, whose root is the position before the predicted reply.
+
+        ``chunk_ms_cap``: size every chunk to fit this many ms of wall time
+        (`_latency_capped_chunk`). For an open-ended phase whose end is awaited
+        on a running clock -- a ponder phase, ended by ``ponderhit`` or ``stop``
+        -- since a chunk in flight cannot be interrupted.
         """
         fen = board.fen()
   # Multi-GPU degrade bookkeeping, once per search: re-admit devices whose
@@ -4347,6 +4375,10 @@ class SearchWorker:
   # remaining time (estimated from the running nps), but never below the base
   # chunk so single-GPU stop latency is unchanged.
             chunk = self._time_capped_chunk(chunk, deadline, total_nodes)
+            if chunk_ms_cap is not None:
+                chunk = self._latency_capped_chunk(
+                    chunk, chunk_ms_cap, total_nodes, deadline.elapsed_ms(),
+                )
             if forced_root:
                 chunk = min(chunk, _FORCED_ROOT_CHUNK_SIMS)
 

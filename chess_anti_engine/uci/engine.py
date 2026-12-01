@@ -3743,6 +3743,18 @@ class Engine:
 
         board_fen = board.fen()
         beat_gen = self._search_gen if gen is None else gen
+        # A ponder phase searches the board BEFORE the predicted reply, but its
+        # info lines are read against the GUI's position (that board plus the
+        # reply): print them from the reply's side (`_ponder_line_for_gui`).
+        popped = self._popped_ponder_move if is_ponder else None
+        gui_ponder_move = popped.uci() if popped is not None else None
+        # ... and a ponderhit / stop must not wait on a chunk longer than the
+        # move it ends is allowed to take (`SearchWorker._latency_capped_chunk`).
+        real_limits = self._pending_real_limits if is_ponder else None
+        chunk_ms_cap = (
+            float(real_limits.deadline_ms)
+            if real_limits is not None and real_limits.deadline_ms is not None else None
+        )
         # [last chunk end, chunks completed, slowest inter-chunk ms, phase start
         # to first chunk ms]. The first chunk's time includes root eval / tree
         # setup / compaction, so it is a heartbeat and its own sample, not a
@@ -3783,6 +3795,23 @@ class Engine:
                     # starts with the opponent's move and must not answer after
                     # ponderhit. One tuple, swapped by a single assignment.
                     self._pv_snapshot = (board_fen, pv[0])
+            if gui_ponder_move is not None:
+                gui = _ponder_line_for_gui(
+                    gui_ponder_move, pv=pv, score_cp=score_cp, score_mate=score_mate,
+                    wdl=wdl, seldepth=seldepth,
+                )
+                if gui is None:
+                    # A line for another reply says nothing about this position.
+                    # It still counts as this go's last PV line for the bestmove
+                    # guard (`_publish_bestmove`), as it did when it was printed:
+                    # a ponder miss then ends on a line led by its own move.
+                    if pv and multipv in (None, 1) and threading.current_thread() not in _SILENCED_THREADS:
+                        with _PRINT_LOCK:
+                            self._pv_line_head = (beat_gen, "")
+                    return
+                pv, score_cp, score_mate, wdl, seldepth = gui
+                # Ranked among the opponent's replies; it is the one line left.
+                multipv = None if multipv is None else 1
             self._emit_info(
                 nodes=nodes,
                 elapsed_ms=elapsed_ms,
@@ -3833,6 +3862,7 @@ class Engine:
                 mate_moves=None if is_ponder else limits.mate_moves,
                 # The search's last info lines lead with the move it returns.
                 final_info=not is_ponder,
+                chunk_ms_cap=chunk_ms_cap,
             )
             if threading.current_thread() not in _SILENCED_THREADS:
                 # The next search's stall scale -- never from a search the
@@ -4530,6 +4560,30 @@ class _ExitingHelper:
 
 _HAS_PROC_TASKS = os.path.isdir("/proc/self/task")
 _EXIT_POLL_S = 0.0005
+
+
+def _ponder_line_for_gui(
+    ponder_move: str, *, pv: tuple[str, ...], score_cp: int, score_mate: int | None,
+    wdl: tuple[int, int, int] | None, seldepth: int | None,
+) -> tuple[tuple[str, ...], int, int | None, tuple[int, int, int] | None, int | None] | None:
+    """A ponder-phase info line re-expressed for the GUI's position, or None.
+
+    The ponder search's root is the board before the predicted reply
+    ``ponder_move``, so its lines are the OPPONENT's: the PV starts with their
+    move (illegal in the GUI's position, where it has been played) and the
+    score is from their side. A line led by ``ponder_move`` becomes its
+    continuation, from our side: the reply stripped, cp and W/L negated, and
+    ``mate N`` (they mate in N, the reply being the first move) becomes
+    ``mate -(N-1)``, ``mate -N`` becomes ``mate N``. A line led by another
+    reply is about a position the GUI did not send: None (not printed)."""
+    if not pv or pv[0] != ponder_move:
+        return None
+    mate: int | None = None
+    if score_mate is not None:
+        mate = -(score_mate - 1) if score_mate > 0 else -score_mate
+    flipped_wdl = None if wdl is None else (wdl[2], wdl[1], wdl[0])
+    depth_sel = None if seldepth is None else max(0, seldepth - 1)
+    return pv[1:], -int(score_cp), mate, flipped_wdl, depth_sel
 
 
 def _at_once_answer_by_ms(clock_left_ms: float, elapsed_ms: float) -> float:
