@@ -38,10 +38,12 @@ same seed, and the two intervals overlap almost entirely. That is not a gain.
 - No cause is claimed. Untested candidates for why generation 1 gained and generation 2 did not include:
   - generation 1 trained off-policy on kC's stronger rows (Confounds 1);
   - selection of a high generation-1 read (Confounds 2);
-  - the generation-1 gain being consolidation at a fresh rate that does not recur;
-  - a net held at a high flat rate measuring below what a cooldown would realise (Confounds 3).
+  - the generation-1 gain being consolidation at a fresh rate that does not recur.
 
   None of these was tested by this chain.
+- **The label may understate strength that a cooldown would show** (Confounds 3). C1 and C2 were both read uncooled, at
+  the same high flat rate, so this cannot explain the gap between generation 1 and generation 2. It is a reason "does
+  not repeat" may understate what a final cooldown would realise, not a candidate cause of the gap.
 - Per the plan, C does not continue. A cooldown generation for C is not registered, and this result does not register
   it.
 
@@ -66,8 +68,8 @@ same seed, and the two intervals overlap almost entirely. That is not a gain.
   - Half-way: T 0.7327, b −0.2193. Final: T 0.7311, b −0.1127.
   - R1 box (anchor `recal_C.json`): T [0.5272, 1.3772], b [−0.4312, +0.2156].
   - R2: |Δ ln T| 0.0022 and |Δ b| 0.1067, against the rate-scaled bound 0.2474.
-  - The unscaled bound of 0.10 (the fast-volume file's, before #1571's review fix) **would have held this generation**
-    on |Δ b| 0.1067.
+  - Under the unscaled bound of 0.10 (the fast-volume file's, before #1571's review fix), |Δ b| 0.1067 **would have
+    tripped `HOLD_RECAL_G2`**. Generation 2 would then not have been baked or played.
 
 **Timeline and cost:**
 - Launched 09:12:51 EST 11-30 (launcher `b05b0b76…`, the coordinator's release line `pg idle_mib=3450`).
