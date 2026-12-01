@@ -2904,7 +2904,11 @@ def create_app(
         source="create_app",
     )
   # `_log`, not `log`: the create_app-local logger is bound further down.
-    _log.info(
+  # ⚑ WARNING when ENABLED: under uvicorn's logging config INFO records from
+  # this package never reach server.log, and an operator must be able to see
+  # that the server is creating accounts for strangers. The disabled (LAN
+  # default) line stays at INFO so a normal start logs nothing new.
+    (_log.warning if self_register_enabled else _log.info)(
         "worker self-registration is %s",
         f"ENABLED (unknown usernames will create accounts, up to "
         f"{self_register_cap} accounts in total)" if self_register_enabled
@@ -3955,7 +3959,7 @@ def create_app(
   # `note_registration`. The loser is an ordinary sign-in from here on.
             auth_cache.invalidate()
             if not verify_password(password, record):
-                _log.info(
+                _log.warning(
                     "first-connect for %r from %s lost the registration race and "
                     "its password does not match the stored credential",
                     username, ip or "?",
@@ -3964,7 +3968,10 @@ def create_app(
             return record
 
         auth_cache.invalidate()
-        _log.info(
+  # WARNING, not INFO: account creation by an unknown client is THE event an
+  # operator of an open server needs to see, and INFO from this package is
+  # discarded under uvicorn (see the seed-dole GRANTED line for the measurement).
+        _log.warning(
             "registered new worker account %r from %s (trust-on-first-use)",
             username, ip or "?",
         )
