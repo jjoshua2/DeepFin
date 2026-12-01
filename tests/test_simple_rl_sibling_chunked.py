@@ -376,9 +376,11 @@ def test_the_new_sibling_settings_leave_the_resume_key_unchanged_at_their_defaul
                                          probe_path=tmp_path / "probe.npz",
                                          batches=[(np.arange(4), np.zeros(0, np.int64))])
 
-    base = TrainSettings(device="cpu")
+    # Older code trained mirror_rule "all" (its neutral value; the new default is keyed, see
+    # tests/test_simple_rl_mirror_rule.py), the sibling settings at their defaults.
+    base = TrainSettings(device="cpu", mirror_rule="all")
     assert set(learn.KEY_NEUTRAL_DEFAULTS) == {"sibling_loss", "sibling_order_margin", "sibling_order_min_dq",
-                                               "sibling_unit"}
+                                               "sibling_unit", "mirror_rule"}
     assert learn.KEY_EXCLUDED == ("sibling_chunk_pairs",)
     for k, v in learn.KEY_NEUTRAL_DEFAULTS.items():
         assert getattr(base, k) == v

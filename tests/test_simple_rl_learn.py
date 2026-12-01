@@ -474,7 +474,11 @@ def test_training_refuses_an_unsealed_collect(tmp_path: Path) -> None:
 def _first_batch_inputs(mirror_prob: float) -> tuple[Any, np.ndarray]:
     """The ``x`` the model is actually called with on the first training step."""
     torch.manual_seed(0)
-    trainer = build_trainer(tiny_model_config(), TrainSettings(mirror_prob=mirror_prob), log_dir=None)
+    # The fixture's x is random noise, so its castling planes read as set on every row: the default
+    # no_castling_rights rule would mirror none of them. This test is about mirror_prob, so it runs the
+    # legacy rule (the rule itself: tests/test_simple_rl_mirror_rule.py).
+    trainer = build_trainer(tiny_model_config(), TrainSettings(mirror_prob=mirror_prob, mirror_rule="all"),
+                            log_dir=None)
     seen: list[np.ndarray] = []
 
     def grab(_module: Any, args: Any) -> None:

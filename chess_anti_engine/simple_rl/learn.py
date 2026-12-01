@@ -133,6 +133,15 @@ class TrainSettings:
     matrix_optimizer_scope: str = "default"
     weight_decay_mode: str = "weight_decay"
     mirror_prob: float = 0.5
+    # Which rows the mirror may flip (replay/augment.py MIRROR_RULES). The default
+    # keeps every row with a castling right for either side unmirrored (its flip is
+    # an impossible position: king on d1/d8 with castling rights; owner-approved
+    # 2026-12-01). "all" is the legacy rule every run before it trained, kept so
+    # banked runs reproduce exactly. The coins are drawn as under "all"; an
+    # ineligible row whose coin says mirror is presented once, unmirrored -- each
+    # stored row is still presented exactly `presentations` times, and the mirrored
+    # share falls from mirror_prob to mirror_prob * (1 - castling-rights share).
+    mirror_rule: str = "no_castling_rights"
     w_policy: float = 1.0
     w_wdl: float = 1.0
     value_outcome_weight: float = 1.0
@@ -250,6 +259,9 @@ class TrainSettings:
                              "schedule presents each row exactly `presentations` times")
         if self.value_search_source not in VALUE_SOURCES:
             raise ValueError(f"value_search_source must be one of {VALUE_SOURCES}")
+        from chess_anti_engine.replay.augment import validate_mirror_rule
+
+        validate_mirror_rule(self.mirror_rule)
         if self.value_draw_source not in DRAW_SOURCES:
             raise ValueError(f"value_draw_source must be one of {DRAW_SOURCES}")
         if self.prior_mix_source not in PRIOR_MIX_SOURCES:
@@ -1086,7 +1098,7 @@ def trainer_kwargs(settings: TrainSettings, *, phase_updates: int | None = None)
         "warmup_lr_start": settings.warmup_start, "lr_schedule": "cosine",
         "lr_T0": (schedule_period(settings, phase_updates)
                   if settings.lr_schedule == "flat" or phase_updates is not None else 10**9),
-        "lr_T_mult": 1, "mirror_prob": settings.mirror_prob,
+        "lr_T_mult": 1, "mirror_prob": settings.mirror_prob, "mirror_rule": settings.mirror_rule,
     }
 
 
@@ -2174,6 +2186,8 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
         "sampling": "with_replacement" if settings.sample_with_replacement else "scheduled_exact_once",
         "presentations": int(settings.presentations),
         "presentation_histograms": histograms,
+        "mirror": mirror_summary(trainer, train_rows, served, sl_rows, sl_served,
+                                 tracked=isinstance(sampler, ScheduledSampler)),
         "sl_cursor": [sl_cursor, sl_end],
         "window_generations": gens, "window_rows": sampler.n, "holdout_rows": int(holdout["x"].shape[0]),
         "drawn_rows": sampler.drawn_rows, "sl_rows_drawn": sampler.realised_sl_rows,
@@ -2239,6 +2253,8 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
                            # realised, read off the objects that consumed them
                            "realised": {"optimizer": realised_opt, "amp": bool(trainer.use_amp),
                                         "device": str(trainer.device),
+                                        "mirror_prob": float(trainer.mirror_prob),
+                                        "mirror_rule": str(trainer.mirror_rule),
                                         "accum_steps": int(trainer.accum_steps),
                                         "effective_batch": int(settings.batch_size) * int(trainer.accum_steps)}},
                    inputs=inputs, outputs={"model": input_ref(model_path), "presented": input_ref(out_dir / PRESENTED),
@@ -2252,6 +2268,32 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
     return summary
 
 
+def mirror_summary(trainer: Any, rows: dict[str, np.ndarray], served: np.ndarray,
+                   sl_rows: dict[str, np.ndarray] | None, sl_served: np.ndarray, *, tracked: bool) -> dict[str, Any]:
+    """The mirror rule the Trainer ran (read off it) and how many presented rows it
+    kept unmirrored: castling-rights rows among the rows this phase presented
+    (exact-once), or among the window (with replacement, where presentations are
+    not tracked). ``expected_mirrored_share`` is prob x eligible share."""
+    from chess_anti_engine.replay.augment import MIRROR_RULE_ALL, castling_rights_rows
+
+    enc = getattr(trainer, "_input_history_encoding", None)
+
+    def rights(arrs: dict[str, np.ndarray] | None, idx: np.ndarray | None) -> tuple[int, int]:
+        if arrs is None:
+            return 0, 0
+        x = np.asarray(arrs["x"]) if idx is None else np.asarray(arrs["x"])[idx]
+        return int(x.shape[0]), int(castling_rights_rows(x, input_history_encoding=enc).sum()) if x.shape[0] else 0
+
+    n_own, c_own = rights(rows, served if tracked else None)
+    n_sl, c_sl = rights(sl_rows, sl_served) if tracked and sl_served.size else (0, 0)
+    n, c = n_own + n_sl, c_own + c_sl
+    prob, rule = float(trainer.mirror_prob), str(trainer.mirror_rule)
+    eligible = n if rule == MIRROR_RULE_ALL else n - c
+    return {"rule": rule, "prob": prob, "counted_over": "presented" if tracked else "window",
+            "rows": n, "castling_rights_rows": c, "sl_rows": n_sl, "sl_castling_rights_rows": c_sl,
+            "eligible_rows": eligible, "expected_mirrored_share": prob * eligible / max(n, 1)}
+
+
 def _rows_per_step(sampler: Any, accum_steps: int) -> dict[str, Any] | None:
     """Exact-once: rows each optimizer step presented (min / max / steps), from the plan served."""
     if not isinstance(sampler, ScheduledSampler) or not sampler.served:
@@ -2261,10 +2303,12 @@ def _rows_per_step(sampler: Any, accum_steps: int) -> dict[str, Any] | None:
     return {"steps": len(per), "min": min(per), "max": max(per), "rows": sum(per)}
 
 
-# Settings added after snapshots existed, dropped from the resume key at their default so an unsealed phase begun on
-# older code (which trained exactly the default) still resumes; any other value is keyed.
+# Settings added after snapshots existed, dropped from the resume key at the value older code trained so an unsealed
+# phase begun on older code still resumes under that value; any other value is keyed. That value is the field's
+# default, except mirror_rule: older code mirrored every row ("all"), the new default is "no_castling_rights", so a
+# phase begun on older code resumes only under an explicit "all" and is refused under the new default.
 KEY_NEUTRAL_DEFAULTS: dict[str, Any] = {"sibling_loss": "diff", "sibling_order_margin": None,
-                                        "sibling_order_min_dq": None, "sibling_unit": "pairs"}
+                                        "sibling_order_min_dq": None, "sibling_unit": "pairs", "mirror_rule": "all"}
 # Settings that never enter the key: they change memory, not the update (gradient-equivalent up to float summation
 # order), so a phase may resume under another value -- the natural out-of-memory recovery. The term records each
 # value per segment in its own state and summary.

@@ -24,6 +24,7 @@ from typing import Any
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from chess_anti_engine.replay.augment import MIRROR_RULES
 from chess_anti_engine.simple_rl.collect import (
     CollectDrained,
     CollectSettings,
@@ -176,7 +177,7 @@ def train_settings(a: argparse.Namespace, run_dir: Path) -> TrainSettings:
         optimizer=a.optimizer, optimizer_state=a.optimizer_state,
         reapply_optimizer_hparams=a.reapply_optimizer_hparams, init_optimizer_state=a.init_optimizer_state,
         adopt_checkpoint_optimizer_hparams=a.adopt_checkpoint_optimizer_hparams,
-        matrix_optimizer_scope=a.matrix_optimizer_scope, mirror_prob=a.mirror_prob,
+        matrix_optimizer_scope=a.matrix_optimizer_scope, mirror_prob=a.mirror_prob, mirror_rule=a.mirror_rule,
         w_policy=a.w_policy, w_wdl=a.w_wdl, value_outcome_weight=a.value_outcome_weight,
         value_search_weight=a.value_search_weight, value_search_source=a.value_search_source,
         value_draw_source=a.value_draw_source, policy_prior_mix=a.policy_prior_mix,
@@ -360,7 +361,10 @@ ADDED_SINCE_PINNING = {"init_optimizer_state": "fresh",
                        "sibling_chunk_pairs": 64,
                        # Every run before --sibling-loss trained the diff form.
                        "sibling_loss": "diff", "sibling_order_margin": None, "sibling_order_min_dq": None,
-                       "sibling_unit": "pairs"}
+                       "sibling_unit": "pairs",
+                       # Every run before --mirror-rule mirrored every row, castling rights or not: a run pinned
+                       # earlier resumes only under --mirror-rule all (the new default is refused on resume).
+                       "mirror_rule": "all"}
 
 
 def _pinned_value(path: Path, key: str, legacy: Any) -> Any:
@@ -828,6 +832,10 @@ def _common(p: argparse.ArgumentParser) -> None:
                    help="with --w-sibling: directory holding gen_<g>/ sidecars written by "
                         "scripts/simple_rl_sibling_pairs.py for every generation the phase trains on")
     t.add_argument("--mirror-prob", type=float, default=0.5)
+    t.add_argument("--mirror-rule", choices=MIRROR_RULES, default="no_castling_rights",
+                   help="which rows the left-right mirror may flip: no_castling_rights (default) keeps every row "
+                        "with a castling right for either side unmirrored (its flip is an impossible position); "
+                        "all = the legacy rule, every run before this flag (use it to reproduce or resume them)")
     t.add_argument("--w-policy", type=float, default=1.0)
     t.add_argument("--w-wdl", type=float, default=1.0, help="0 = policy only")
     t.add_argument("--value-outcome-weight", type=float, default=1.0)

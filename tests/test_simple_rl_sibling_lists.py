@@ -480,6 +480,7 @@ def _key_1501(*, settings: TrainSettings, generation: int, init_checkpoint: Path
         h.update(b"\n")
     keyed = dataclasses.asdict(settings)
     assert keyed.pop("sibling_unit") == "pairs"
+    assert keyed.pop("mirror_rule") == "all"   # that code had no mirror_rule: it mirrored every row
     for k, default in _NEUTRAL_1501.items():
         if keyed[k] == default:
             del keyed[k]
@@ -524,10 +525,10 @@ def test_the_rebuilt_legacy_keys_equal_the_keys_the_1501_code_wrote(
     forms: tuple[tuple[str, dict[str, Any]], ...] = (("diff", {}), ("order", order))
     for form, extra in forms:
         s = TrainSettings(device="cpu", w_sibling=1.0, sibling_dir="side", sibling_rows=8,
-                          sibling_chunk_pairs=now_chunk, **extra)
+                          sibling_chunk_pairs=now_chunk, mirror_rule="all", **extra)
         for then in (5, 64):   # the chunk size the #1501-era phase ran at, recorded in its snapshot
             then_s = TrainSettings(device="cpu", w_sibling=1.0, sibling_dir="side", sibling_rows=8,
-                                   sibling_chunk_pairs=then, **extra)
+                                   sibling_chunk_pairs=then, mirror_rule="all", **extra)
             assert _key_1501(settings=then_s, **kw) == _FROZEN_1501[f"{form}_c{then}"]   # the re-implementation
             compatible, incompatible = learn.legacy_resume_keys(chunks=[then], settings=s, **kw)
             own = learn.snapshot_resume_key(settings=s, **kw)
@@ -546,7 +547,8 @@ def _phase_1501(run: dict[str, Path], name: str, monkeypatch: pytest.MonkeyPatch
     from chess_anti_engine.simple_rl import learn as learn_mod
     from chess_anti_engine.simple_rl.learn import train_generation
 
-    s = _settings(run, w_sibling=1.0, sibling_rows=8, sibling_dir=str(run["side"]), snapshot_updates=(3,), **kw)
+    s = _settings(run, w_sibling=1.0, sibling_rows=8, sibling_dir=str(run["side"]), snapshot_updates=(3,),
+                  mirror_rule="all", **kw)   # the #1501-era code mirrored every row
     d = _fresh_run(run, name)
     real_key: Any = learn_mod.snapshot_resume_key
     real_state: Any = sib.SiblingTerm.state

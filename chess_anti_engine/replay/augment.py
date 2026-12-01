@@ -32,6 +32,50 @@ def _castling_swap_pairs(input_history_encoding: str | None) -> tuple[tuple[int,
     return _LC0_ROOT_CASTLING_SWAP_PAIRS if uses_lc0_root_history(input_history_encoding) else _LEGACY_CASTLING_SWAP_PAIRS
 
 
+# Which rows the left-right mirror may flip. ``all`` is the legacy rule (every
+# row is eligible; byte-identical to the code before the rule existed).
+# ``no_castling_rights`` keeps every row that has any castling right for either
+# side unmirrored: its file flip puts the king on d1/d8 while the castling
+# planes still claim rights, a position that cannot occur in chess.
+MIRROR_RULE_ALL = "all"
+MIRROR_RULE_NO_CASTLING_RIGHTS = "no_castling_rights"
+MIRROR_RULES: tuple[str, ...] = (MIRROR_RULE_ALL, MIRROR_RULE_NO_CASTLING_RIGHTS)
+
+
+def validate_mirror_rule(rule: str) -> str:
+    if rule not in MIRROR_RULES:
+        raise ValueError(f"mirror_rule must be one of {MIRROR_RULES}, got {rule!r}")
+    return rule
+
+
+def castling_rights_rows(x: np.ndarray, *, input_history_encoding: str | None = None) -> np.ndarray:
+    """(N,) bool: the row has any castling right for either side.
+
+    Read off the encoded input itself -- the four constant castling planes the
+    mirror swaps (96..99 for the legacy/v2_threats layout, 104..107 for LC0
+    root history), so the rule judges exactly the tensor it would flip. Raises
+    when ``x`` is too narrow to hold those planes: an unreadable right must not
+    be read as "none".
+    """
+    arr = np.asarray(x)
+    if arr.ndim != 4 or tuple(arr.shape[-2:]) != (8, 8):
+        raise ValueError(f"x must be (N,C,8,8); got {arr.shape}")
+    planes = [p for pair in _castling_swap_pairs(input_history_encoding) for p in pair]
+    if arr.shape[1] <= max(planes):
+        raise ValueError(f"x has {arr.shape[1]} planes; the castling planes {planes} "
+                         f"({input_history_encoding!r}) are not all present")
+    return np.asarray(arr[:, planes].reshape(arr.shape[0], -1).any(axis=1), dtype=bool)
+
+
+def mirror_eligible_rows(x: np.ndarray, *, rule: str, input_history_encoding: str | None = None) -> np.ndarray:
+    """(N,) bool: rows the mirror rule allows to be flipped."""
+    validate_mirror_rule(rule)
+    n = int(np.asarray(x).shape[0])
+    if rule == MIRROR_RULE_ALL:
+        return np.ones(n, dtype=bool)
+    return ~castling_rights_rows(x, input_history_encoding=input_history_encoding)
+
+
 def _swap_constant_planes(x: np.ndarray, pairs: tuple[tuple[int, int], ...]) -> None:
     for a, b in pairs:
         if x.shape[-3] <= max(a, b):
@@ -234,16 +278,27 @@ def maybe_mirror_samples(
     rng: np.random.Generator,
     prob: float,
     input_history_encoding: str | None = None,
+    rule: str = MIRROR_RULE_ALL,
 ) -> list[ReplaySample]:
-    """Apply mirroring augmentation to a batch of samples with given probability."""
+    """Apply mirroring augmentation to a batch of samples with given probability.
+
+    One coin per sample is drawn whatever ``rule`` says, so the RNG stream (and
+    every other row's decision) is the legacy one; a row the rule makes
+    ineligible is presented unmirrored when its coin says mirror.
+    """
+    validate_mirror_rule(rule)
     p = float(prob)
     if p <= 0.0:
         return samples
 
-    return [
-        mirror_sample(s, input_history_encoding=input_history_encoding) if float(rng.random()) < p else s
-        for s in samples
-    ]
+    out: list[ReplaySample] = []
+    for s in samples:
+        coin = float(rng.random()) < p
+        if coin and rule != MIRROR_RULE_ALL:
+            coin = bool(mirror_eligible_rows(np.asarray(s.x)[None], rule=rule,
+                                             input_history_encoding=input_history_encoding)[0])
+        out.append(mirror_sample(s, input_history_encoding=input_history_encoding) if coin else s)
+    return out
 
 
 def maybe_mirror_batch_arrays(
@@ -252,8 +307,15 @@ def maybe_mirror_batch_arrays(
     rng: np.random.Generator,
     prob: float,
     input_history_encoding: str | None = None,
+    rule: str = MIRROR_RULE_ALL,
 ) -> dict[str, np.ndarray]:
-    """Apply mirroring augmentation to array-backed replay batches."""
+    """Apply mirroring augmentation to array-backed replay batches.
+
+    The per-row coins are drawn exactly as under the legacy rule (``all``), then
+    restricted to the rows ``rule`` allows: a row the rule makes ineligible is
+    presented once, unmirrored, never dropped or redrawn.
+    """
+    validate_mirror_rule(rule)
     p = float(prob)
     if p <= 0.0:
         return arrs
@@ -264,6 +326,8 @@ def maybe_mirror_batch_arrays(
         return arrs
 
     mask = rng.random(n) < p
+    if rule != MIRROR_RULE_ALL:
+        mask &= mirror_eligible_rows(x, rule=rule, input_history_encoding=input_history_encoding)
     if not np.any(mask):
         return arrs
 

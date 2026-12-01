@@ -83,6 +83,7 @@ from chess_anti_engine.moves import torch_maps
 from chess_anti_engine.replay.augment import (
     maybe_mirror_batch_arrays,
     maybe_mirror_samples,
+    validate_mirror_rule,
 )
 from chess_anti_engine.replay.buffer import ReplayBuffer, ReplaySample
 from chess_anti_engine.replay.dataset import collate, collate_arrays
@@ -2888,6 +2889,11 @@ def _checkpoint_output_mode(path: Path) -> int | None:
 
 
 class Trainer:
+  # The constructor default, also for the bare `object.__new__(Trainer)` hosts that
+  # call the host-batch path without __init__ (scripts/qualify_host_overlap_cpu.py
+  # and its tests): they reproduce production batches, which use the legacy rule.
+    mirror_rule: str = "all"
+
     def __init__(
         self,
         model: torch.nn.Module,
@@ -2949,6 +2955,11 @@ class Trainer:
         swa_start: int = 0,
         swa_freq: int = 50,
         mirror_prob: float = 0.5,
+  # Which rows the mirror may flip (replay/augment.py MIRROR_RULES). Default the
+  # legacy "all": production has no yaml key for it (as for mirror_prob) and
+  # reproducers such as scripts/rvg_label_pass.py redraw production's mirror
+  # with the shared function's legacy rule. simple_rl passes its own setting.
+        mirror_rule: str = "all",
   # Loss weights (all tunable for Ray Tune ablations)
         w_policy: float = 1.0,
         w_soft: float = 0.5,
@@ -3511,6 +3522,7 @@ class Trainer:
 
   # Data augmentation: mirror positions left-right (files) with given probability.
         self.mirror_prob = float(mirror_prob)
+        self.mirror_rule = validate_mirror_rule(str(mirror_rule))
 
   # Optional torch.compile for training throughput. Failures and recompile
   # thrash are surfaced via apply_compile + CompileProbe instead of being
@@ -4766,6 +4778,7 @@ class Trainer:
             rng=rng,
             prob=mirror_prob,
             input_history_encoding=self._input_history_encoding,
+            rule=self.mirror_rule,
         )
 
     def _sample_batch_host(
@@ -4797,6 +4810,7 @@ class Trainer:
             rng=buf.rng,
             prob=mirror_prob,
             input_history_encoding=self._input_history_encoding,
+            rule=self.mirror_rule,
         )
 
     def _host_batch_to_tensors(self, batch: dict[str, np.ndarray] | list) -> dict[str, torch.Tensor]:
