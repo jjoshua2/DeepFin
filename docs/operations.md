@@ -539,7 +539,11 @@ made under the same locks as the write, so two registrations racing at cap−1
 cannot both succeed. The cap must be **below every retention entry ceiling**
 (`quarantine_max_entries` 200, `arena_max_entries` 5000) — see the storage-budget
 residual below for why the inequality, not the cap, is the fix. The admin CLI is
-not capped.
+not capped. **Disable an abusive account, never hand-delete it from `users.json`:**
+deleting frees a cap slot but leaves that user's retention buckets
+(`quarantine/*/<username>/` and `arena_inbox/<username>/` under the server root and
+every `trials/<id>/`) on disk, so buckets can exceed cap + 1; if you must delete,
+remove those bucket directories in the same step.
 
 **Restart-gated, and not a live reload.** `create_app` captures the flag once,
 and the driver bakes `--worker-self-register` into the server's command line at

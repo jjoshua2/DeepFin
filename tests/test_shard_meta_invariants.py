@@ -1050,9 +1050,13 @@ def test_more_accounts_than_entries_zeroes_the_victim_positive_control(tmp_path)
     _seed_accounts(server_root, ["victim", *attackers])
     client = _build_client(server_root, quarantine_max_entries=6, quarantine_max_bytes=0)
 
-    _flood_victim_then_attack(client, attackers)
+    statuses = _flood_victim_then_attack(client, attackers)
 
+    # Every attacker really landed an entry: without this the control could
+    # pass vacuously on a fixture where nothing but the victim uploads.
+    assert all(code not in (401, 403, 429) for code in statuses), statuses
     counts = _bucket_counts(server_root)
+    assert sorted(k for k in counts if k != "victim") == sorted(attackers), counts
     assert counts.get("victim", 0) == 0, counts
     assert sum(counts.values()) == 6, counts
 
@@ -1075,10 +1079,13 @@ def test_the_account_cap_keeps_the_victim_above_zero(tmp_path) -> None:
 
     statuses = _flood_victim_then_attack(client, [f"attacker_{i}" for i in range(6)])
 
+    # Four attackers DID register and upload (so the victim's survival is not a
+    # fixture where registration refused everyone); the 5th and 6th hit the cap.
+    assert all(code not in (401, 403, 429) for code in statuses[:4]), statuses
     assert statuses[4:] == [403, 403], statuses
     counts = _bucket_counts(server_root)
+    assert sorted(k for k in counts if k != "victim") == [f"attacker_{i}" for i in range(4)], counts
     assert counts.get("victim", 0) >= 1, counts
-    assert len(counts) <= 5, counts
 
 
 def test_minted_accounts_cannot_raise_the_quarantine_ceiling(tmp_path) -> None:

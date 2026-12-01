@@ -796,6 +796,59 @@ def test_registration_stops_at_the_cap_and_known_users_still_sign_in(tmp_path: P
     assert _ping(client, "vol1", "secret-001").status_code == 200
 
 
+def test_a_disabled_account_still_holds_its_cap_slot(tmp_path: Path) -> None:
+    """Disabling an abuser must NOT free a slot. Its retention bucket stays on
+    disk, so if disabled accounts stopped counting, the operator's natural
+    response to abuse would let buckets exceed cap + 1 and re-open #410."""
+    salt, hsh, iters = hash_password("seeded-password")
+    users = {
+        name: UserRecord(username=name, salt_b64=salt, hash_b64=hsh, iterations=iters,
+                         disabled=(name == "abuser"))
+        for name in ("known", "abuser", "other")
+    }
+    save_users(tmp_path / "users.json", users)
+    client = _capped_client(tmp_path, cap=3)
+
+    refused = _ping(client, "newcomer", "newcomer-password")
+    assert refused.status_code == 403, refused.text
+    assert "account cap of 3 reached" in refused.json()["detail"]
+    assert sorted(json.loads((tmp_path / "users.json").read_text(encoding="utf-8"))) == [
+        "abuser", "known", "other",
+    ]
+
+
+def test_a_disabled_account_counts_at_the_locked_recheck_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Same property at the AUTHORITATIVE check: the early check sees 2 accounts
+    (cap 3) and lets the request through; an operator then adds a DISABLED
+    account while it hashes. The locked recheck must count it and refuse."""
+    from chess_anti_engine.server import auth as auth_mod
+
+    _seed(tmp_path)
+    real_hash = auth_mod.hash_password
+    salt, hsh, iters = real_hash("seeded-password")
+
+    def hash_then_operator_adds_disabled(password: str) -> tuple[str, str, int]:
+        material = real_hash(password)
+        users = auth_mod.load_users(tmp_path / "users.json")
+        users["banned"] = UserRecord(username="banned", salt_b64=salt, hash_b64=hsh,
+                                     iterations=iters, disabled=True)
+        save_users(tmp_path / "users.json", users)
+        return material
+
+    salt2, hsh2, iters2 = real_hash("seeded-password")
+    users = auth_mod.load_users(tmp_path / "users.json")
+    users["second"] = UserRecord(username="second", salt_b64=salt2, hash_b64=hsh2, iterations=iters2)
+    save_users(tmp_path / "users.json", users)
+    monkeypatch.setattr(auth_mod, "hash_password", hash_then_operator_adds_disabled)
+    client = _capped_client(tmp_path, cap=3)
+
+    refused = _ping(client, "newcomer", "newcomer-password")
+    assert refused.status_code == 403, refused.text
+    assert "newcomer" not in json.loads((tmp_path / "users.json").read_text(encoding="utf-8"))
+
+
 def test_a_cap_refusal_is_charged_as_a_failed_signin(tmp_path: Path) -> None:
     """A full server must not become a free enumeration oracle: an unknown name
     costs what it costs with the flag off, so the failed-sign-in throttle
