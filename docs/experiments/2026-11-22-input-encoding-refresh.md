@@ -1,7 +1,7 @@
 # Input and encoding refresh: evidence, first diagnostics, and training sequence
 
 **Status: prospective.** The first deliverable is a bounded, read-only input-reliance
-instrument and its CPU engineering checks. No A39 inference, feature comparison,
+instrument and its CPU engineering checks. No SL-base inference, feature comparison,
 training, collection, arena, or production change has been run for this record.
 Engineering checks on synthetic inputs do not fill any scientific result below.
 The owner's request is to prepare the plan and first tests; later training stages
@@ -19,7 +19,8 @@ instructions. Preserve stopped studies and their artifacts.
 
 ## Baseline and invariants
 
-The primary frozen model is the retained SL base **A39**, checkpoint SHA-256
+The primary frozen model is **the SL base** (earlier records call it A39, from its
+hash prefix), checkpoint SHA-256
 `a39f900c944477c4ecf7f56cf0e1a6dd9486b67e5c2abb00973254e4bb6749b0`.
 Its relevant input contract is **175 planes: 112 history/metadata plus 63
 `v2_threats` classical planes**, `lc0_root_legacy_meta`, compact `lc0_1858` policy,
@@ -86,6 +87,19 @@ variability estimates, not current rejection thresholds. Its correction explicit
 withdraws the inference that small v3/lean loss differences established harm.
 Later shorthand such as "input features exhausted" does not supply stronger data.
 
+**This record reopens a closed verdict, on purpose.** The ledger's summary table
+closes "v3 feature adds AND v2_lean removals" as "both directions negative; v2
+planes are a local optimum" (`docs/experiment_ledger.md`, 2026-06 row near line
+3766). The July 3 retrospective (near line 13436) kept that decision but changed its
+basis. "v3 adds ≈ 0" now rests on the prescreen and the 256-simulation puzzle bench
+(v2 0.601 vs v3 0.570–0.583), not on loss deltas. "Lean removal hurts" became
+"unproven; keep v2 on decision theory". This record does not challenge the
+puzzle-bench leg and does not re-propose the six v3 planes. It challenges only the
+prescreen leg, for the reason in the next section. Compact143 re-tests the
+lean subset because its sign was left unresolved. The typed pair adapter is a
+representation the June campaign did not test. A reader citing the closed verdict
+should cite the July 3 form.
+
 ### Two traps the new study must avoid
 
 The old
@@ -104,7 +118,7 @@ classical groups and the unresolved lean experiment illustrate that distinction.
 ## Stage 0 — seal the input bank and qualify the instrument
 
 Use permitted, existing **prepared Zarr shards** with genuine recorded inputs, legal
-moves and source-qualified game identities. Prefer an A39-generated bank from the
+moves and source-qualified game identities. Prefer an SL-base-generated bank from the
 current RL evidence chain; do not reopen cancelled studies or silently borrow
 their rows. The freezer accepts only recorded `x` with exactly 175 planes and
 metadata `lc0_root_legacy_meta`, `history_rep_fix: true`, `lc0_1858`; stored
@@ -143,8 +157,8 @@ in-flight operation can finish after the nominal deadline; these are cooperative
 bounds, not a hard process-kill guarantee. Add actual wall time and peak RSS to the
 execution receipt; the first CLI does not itself instrument peak RSS.
 Read at most the stated source/selected-row caps; stop for insufficient RAM/disk
-before starting. A synthetic cost smoke can check the CLI but cannot predict A39's
-runtime. If the current-network pass cannot finish within budget, preserve it as
+before starting. A synthetic cost smoke can check the CLI but cannot predict the SL
+base's runtime. If the current-network pass cannot finish within budget, preserve it as
 **INCOMPLETE**, not a null result; use the same sealed bank after a prospective
 budget amendment rather than silently extending or choosing only favourable cases.
 
@@ -183,9 +197,9 @@ sample. No test below is a comparison with Stockfish playing strength.
 
 ### Hypotheses and treatments
 
-**H1:** on A39, direct threats influence policy/value more than the older summary
+**H1:** on the SL base, direct threats influence policy/value more than the older summary
 families. **H2:** some of that reliance depends on where a feature occurs, beyond
-its amount. These hypotheses describe A39, not the optimal trained encoding.
+its amount. These hypotheses describe the SL base, not the optimal trained encoding.
 
 The first run fixes eight families: `king_safety`, `pins`, `pawn_structure`,
 `mobility`, `outposts_space`, `attacks_typed`, `threats_all`, `extras_all`. Their
@@ -281,18 +295,18 @@ shards, not raw FEN rows:
 
 From the review checkout, with the appropriate already prepared development
 environment, replace the three absolute paths below with the declared source
-manifest, unique shared output directory and verified A39 checkpoint:
+manifest, unique shared output directory and verified SL-base checkpoint:
 
 ```bash
 SCREEN_ROOT=/absolute/shared/input-encoding-refresh-run1
-A39_CHECKPOINT=/absolute/shared/a39-checkpoint.pt
+SL_BASE_CHECKPOINT=/absolute/shared/sl-base-checkpoint.pt
 python -m scripts.input_encoding_screen freeze \
   --manifest /absolute/shared/input-encoding-sources.json \
   --out "$SCREEN_ROOT/bank.npz" \
   --max-rows 4096 --max-source-rows 50000 --max-seconds 300 --seed 20261122
 
 python -m scripts.input_encoding_screen run \
-  --bank "$SCREEN_ROOT/bank.npz" --checkpoint "$A39_CHECKPOINT" \
+  --bank "$SCREEN_ROOT/bank.npz" --checkpoint "$SL_BASE_CHECKPOINT" \
   --out-dir "$SCREEN_ROOT/report-cpu" \
   --families king_safety pins pawn_structure mobility outposts_space \
     attacks_typed threats_all extras_all \
@@ -315,7 +329,7 @@ The bounded engineering check is:
 python -m pytest tests/test_input_feature_diagnostics.py tests/test_input_encoding_screen.py
 ```
 
-These use synthetic inputs and small fixtures, not A39. **39 tests passed**
+These use synthetic inputs and small fixtures, not the SL base. **39 tests passed**
 (22 kernel and 17 end-to-end/provenance checks), on Python 3.13.15 and PyTorch
 2.14.0+cpu with two Torch threads. The integration test encodes actual move-history
 fixtures, writes ordinary replay shards, freezes their inputs, loads a small real
@@ -330,12 +344,55 @@ alternative encoders and playing studies below are future work.
 
 | Required readout | Current state |
 |---|---|
-| Instrument revision and synthetic CPU checks | **39 passed**; independent review's strict-state finding fixed and regression tested |
-| A39 checkpoint/architecture readback | **NOT RUN** |
+| Instrument revision and synthetic CPU checks | **39 passed**; independent review's strict-state finding fixed and regression tested; rerun on the 2026-12-01 merge of main: 39 passed, then 40 with a new test pinning the CLI's default families to the eight declared below (the default had omitted `attacks_typed`) |
+| CPU smoke of both CLI stages on a real shard (2026-12-01, engineering only) | **PASSED**, details below; random-init model, no SL-base inference |
+| SL-base checkpoint contract readback (2026-12-01, engineering only) | **PASSED**, no forward pass; the scientific run must still stamp its own |
+| Raw, corrected-history SL-base input provenance | **NOT ESTABLISHED**, see below |
 | Sealed source manifest and selected-row IDs | **NOT CREATED** |
-| Actual A39 CPU/GPU cost and completed case count | **NOT RUN** |
+| Actual SL-base CPU/GPU cost and completed case count | **NOT RUN** |
 | Family reliance and geometry estimates | **NOT RUN** |
 | Current-network strength or encoding adoption | **NO CLAIM** |
+
+**CPU smoke on a real shard (2026-12-01).** Run from merge `267f4eac2` (clean tree)
+with the CI-locked CPU environment (Python 3.13.15, torch 2.14.0+cpu), two threads,
+`CUDA_VISIBLE_DEVICES=` empty. The source was one prepared shard, chosen only
+because it is small and is development data from a smoke collection:
+`~/chess-artifacts/operations/rl-claude-20261119/loop-smoke-gpu/run/gen_0001/collect/shards/shard_00000.zarr`,
+12,396 rows. Its stored metadata passed every freezer check: 175 planes,
+`lc0_root_legacy_meta`, `history_rep_fix: true`, `lc0_1858`, and `legal_mask`,
+`game_id` and both presence flags.
+
+- `freeze --max-rows 64`: 64 rows from 53 games, 0 duplicate inputs, 3.0 s wall,
+  256 MiB peak RSS. Bank sha256 `0ba50701…`.
+- `run`: all eight declared families × `zero`/`spatial_shuffle`, `--bootstrap 200`,
+  on a 3,191,189-parameter random-init checkpoint with the same input contract.
+  Status `complete`, 17 cases, identity control exactly zero, 3.4 s wall, 286 MiB
+  peak RSS.
+- Outputs (not in git) are under
+  `~/chess-artifacts/bl-docs1504-input-screen-smoke-20261201/`.
+
+The SL base was deliberately **not** run. Feature responses seen before the source
+manifest is sealed would breach Stage 0. The smoke therefore says nothing about any
+family. Its 3 s runtime does not predict the 61M-parameter model's cost.
+
+**SL-base checkpoint contract readback (2026-12-01).** This used the screen's own
+loader steps, with no forward pass, on
+`~/chess-artifacts/operations/rl-claude-20261119/a39.pt`. Its sha256 is
+`a39f900c…4bb6749b0`. All four `ENCODING` fields match, relation inputs are off,
+and 494 state keys load with `strict=True` into 16 layers × 512 × 16 heads. That
+gives 61,444,448 unique parameters, matching the epoch-two readback above. Wall
+time was 4.8 s and peak RSS 1.1 GiB.
+
+**Input provenance is not established by this record or its PR.** The freezer
+accepts a shard's *stored* metadata (`input_history_encoding`, `history_rep_fix`,
+policy encoding) and its stored `x`. It does not re-encode any position from
+the source games, so it cannot detect a shard whose flags claim corrected history
+over inputs built differently. No bank has yet been named whose rows the SL base
+generated and whose raw inputs have been re-derived from the games under the
+corrected-history encoder. Until such a bank is named, sealed and checked (for
+example, re-encoding a sample of rows from their move histories and comparing
+bytes), any Stage 1 reading is a statement about that shard's stored inputs, not
+qualified evidence about the SL base's input reliance.
 
 ## Stage 2 — matched training, before selecting a new encoding
 
@@ -362,8 +419,8 @@ Masked175 separates information removal from width/layout. Share the initial kep
 input columns and trunk/head tensors across arms rather than allowing changed fan-in
 initialization to decide the comparison. Use identical feature dropout (off), with
 explicit take-effect checks on train and serve. Train each arm consistently from
-the same fresh initialization scheme. A later A39 continuation is a separate
-migration question; masking a co-adapted A39 is not this from-scratch comparison.
+the same fresh initialization scheme. A later SL-base continuation is a separate
+migration question; masking the co-adapted SL base is not this from-scratch comparison.
 
 **Primary offline endpoint:** held-out legal policy cross-entropy against the same
 frozen policy target. Main-WDL proper score is a separately reported guard; do not
@@ -488,4 +545,4 @@ The bounded synthetic checks and independent review are complete. On the trainin
 host, the first scientific
 action is the declared checkpoint/data readback and bounded Stage 1 execution.
 That report informs which trained comparison deserves work; it does not change
-A39 or the live RL program.
+the SL base or the live RL program.

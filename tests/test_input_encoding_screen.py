@@ -260,3 +260,20 @@ def test_identity_control_stops_unstable_model(
     assert calls == 2
     assert report["status"] == "failed"
     assert report["cases"] == {}
+
+
+def test_cli_default_families_are_the_registered_first_screen(monkeypatch) -> None:
+    """The record's Stage 1 fixes eight families; running with defaults must use them."""
+    seen: dict[str, Any] = {}
+
+    def capture(*_args: Any, **kwargs: Any) -> dict[str, str]:
+        seen.update(kwargs)
+        return {"status": "complete"}
+
+    monkeypatch.setattr(screen, "run_screen", capture)
+    screen.main(["run", "--bank", "b.npz", "--checkpoint", "c.pt", "--out-dir", "o"])
+    assert seen["families"] == [
+        "king_safety", "pins", "pawn_structure", "mobility", "outposts_space",
+        "attacks_typed", "threats_all", "extras_all",
+    ]
+    assert seen["modes"] == ["zero", "spatial_shuffle"]

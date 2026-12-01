@@ -29,7 +29,7 @@ For future bootstrap choices, see the [adaptive decision policy](2026-09-08-boot
 
 ## Records
 
-- [2026-11-22: Input and encoding refresh](2026-11-22-input-encoding-refresh.md) — historical feature verdicts corrected for seed noise; prospective A39 175-plane reliance/geometry screen, then matched compact-input and typed source-target relation training controls; first instrument only, no new A39 measurement or strength claim.
+- [2026-11-22: Input and encoding refresh](2026-11-22-input-encoding-refresh.md) — historical feature verdicts corrected for seed noise (explicitly reopens the closed 2026-06 "v2 planes are a local optimum" verdict in its July 3 form); prospective SL-base 175-plane reliance/geometry screen, then matched compact-input and typed source-target relation training controls. First instrument only: CPU smoke on a real shard and SL-base checkpoint readback pass (12-01); input provenance not established; no SL-base measurement or strength claim.
 
 - [2026-11-22: Transposition reuse and exploration accounting — direction and first diagnostic](2026-11-22-transposition-exploration-direction.md) — prior C17/DAG/cache/PUCT evidence; opt-in exact post-search cached-board census and frozen-history CPU replay; distinguishes structural boards, search contexts and reconstructed inputs. Production overlap/request accounting pending; no learned-count adoption or strength claim.
 

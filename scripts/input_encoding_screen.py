@@ -33,9 +33,11 @@ ENCODING = {
     "history_rep_fix": True,
     "policy_encoding": "lc0_1858",
 }
+# The eight families the record's first screen declares, in its order. A default
+# that silently dropped one (attacks_typed was missing) would change the readout.
 DEFAULT_FAMILIES = (
     "king_safety", "pins", "pawn_structure", "mobility", "outposts_space",
-    "threats_all", "extras_all",
+    "attacks_typed", "threats_all", "extras_all",
 )
 
 
