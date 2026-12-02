@@ -112,8 +112,9 @@ under `tests/` belongs to exactly one shard. `tests/ci_file_durations.json` (mea
 seconds per file and phase) balances the shards and sizes a scoped run; a file it
 does not list is still assigned, at the median. Regenerate it from the uploaded
 `cpu-test-results-shard-*` artifacts with `python scripts/ci_file_durations.py <dir>...`
-when the shards drift apart. The required `test` check is a final job that fails
-unless every shard passed.
+when the shards drift apart, using only full-suite runs (a push to `main`): a scoped
+run uploads timings for part of the suite. The required `test` check is a final job
+that fails unless every shard passed.
 
 On a pull request, CI runs only the test files the change can affect. The change
 set is the PR's merge commit diffed against its first parent; a HEAD that is not a
@@ -124,9 +125,11 @@ and a test file that either rule finds unaffected is skipped:
   anywhere in a file (lazy ones included), repository modules and files named in
   string literals (`python -m chess_anti_engine.x`, `scripts/foo.sh`,
   `_fake_engine.py`), and directories a file reads by name or walks from its
-  `__file__`. A test file runs when it changed or when anything it reaches changed,
-  followed transitively; a change under `docs/` or to a top-level `*.md` reaches
-  only the files that read it. Its module docstring lists the approximations.
+  `__file__` or lists with `git ls-files`. `python -m pkg` also reaches
+  `pkg/__main__.py`, and every test depends on what its `conftest.py` imports. A test
+  file runs when it changed or when anything it reaches changed, followed
+  transitively; a change under `docs/` or to a top-level `*.md` reaches only the
+  files that read it, including those that read the whole checkout. Its module docstring lists the approximations.
   Anything it cannot follow runs everything: `.github/`, build and dependency
   files, C sources, configs and data, non-Python files under the source
   directories, any `conftest.py`, `tests/serial_phase.py`, `tests/__init__.py`,
@@ -156,7 +159,9 @@ branch, runs the whole suite: a dependency the map misses shows up there.
 
 Locally, nothing is skipped unless you pass `--changed-vs REF`, which compares
 against the merge base with REF and also counts uncommitted and untracked files.
-`python scripts/validate.py cpu --plan --changed-vs REF` prints what CI would select.
+`python scripts/validate.py cpu --plan --changed-vs REF` prints whether CI would scope
+the run, how many test files it would select and on how many shards; the summary on
+stderr gives the reason.
 `validate.py` decides once and hands pytest the list of files to skip through
 `CAE_DESELECT_LIST`; a missing or unreadable list skips nothing.
 

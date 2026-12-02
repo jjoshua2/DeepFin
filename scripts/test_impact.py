@@ -13,18 +13,25 @@ checked-out tree on every call:
   a bare quoted script name, ``"uci.engine"`` for a module under the package),
   and on the directories it reads: a string that names an existing repository
   directory, or a glob in one. A test file that walks directories relative to
-  its own ``__file__`` reads all of them. Comments and docstrings are not read;
-  a shell script, or Python the tokenizer cannot read, is read word by word.
+  its own ``__file__``, or lists them with ``git ls-files``/``git grep``, reads
+  all of them and every top-level ``*.md``. A string naming a package also
+  depends on its ``__main__.py`` (``python -m pkg``, ``runpy.run_module``).
+  Comments and docstrings are not read; a shell script, or Python the tokenizer
+  cannot read, is read word by word.
+* pytest runs a ``conftest.py`` around every test under its directory, so those
+  tests depend on what it imports.
 * ``import a.b.c`` executes ``a`` and ``a.b`` too. A change to ``a/__init__.py``
   itself therefore reaches every importer of ``a.b.c``; what ``a/__init__.py``
   imports in turn reaches only the files that use those names (``from a import
   name`` follows a package's re-export to the module that defines ``name``; a
   star import binds everything).
 * The package ``chess_anti_engine`` never depends on ``tests/``, and its string
-  literals do not make it depend on ``scripts/`` or ``tools/`` files unless it
-  loads files by path (``runpy``, ``spec_from_file_location``): it names scripts
-  in registries and messages without running them. Its string literals never
-  read ``docs/``. Scripts and tools do not depend on the test files they name.
+  literals make it depend on a ``scripts/`` or ``tools/`` file only when it loads
+  files by path (``runpy``, ``spec_from_file_location``) or a literal is exactly
+  that file's path, or its file name beside its directory's name: it names
+  scripts in registries and messages without running them. Its string literals
+  never read ``docs/``. Scripts, tools and test helpers do not depend on the test
+  files their strings name, only on those they import.
 
 A test file is affected when it changed, or when anything it depends on changed,
 followed transitively. Change sets the map cannot reason about run everything:
@@ -64,7 +71,10 @@ _DOTTED = re.compile(r"\b(?:chess_anti_engine|scripts|tests|tools)(?:\.\w+)+")
 _REPO_PATH = re.compile(r"\b((?:chess_anti_engine|scripts|tests|tools)(?:/[\w.-]+)+)")
 _FILE_NAME = re.compile(r"\b([\w-]+\.(?:py|sh))\b")
 _QUOTES = re.compile(r"^[rRbBuUfF]{0,2}('''|\"\"\"|'|\")")
-_TRAVERSAL = re.compile(r"\b(?:walk_packages|iter_modules|rglob|iterdir|scandir|listdir|glob)\(|(?<!\bast)\.walk\(")
+_TRAVERSAL = re.compile(
+    r"\b(?:walk_packages|iter_modules|rglob|iterdir|scandir|listdir|glob)\(|(?<!\bast)\.walk\("
+    r"|\bls-files\b|[\"']git[\"'],\s*[\"']grep[\"']|\bgit grep\b"
+)
 _DOCS_IN_TEXT = re.compile(r"(?:^|[\s\"'(/])docs/")
 _RELATIVE_DOTTED = re.compile(r"\w+(?:\.\w+)+")
 _LOADS_BY_PATH = re.compile(r"\b(?:spec_from_file_location|run_path|runpy)\b")
@@ -184,19 +194,27 @@ class ImpactMap:
         self.full: dict[str, set[str]] = {}
         self.touch: dict[str, set[str]] = {}
         self.reads: dict[str, set[str]] = {}
+        imported: dict[str, set[str]] = {}
         for rel in self.files:
-            full, touch, reads = self._edges(rel)
+            full, touch, reads, imported[rel] = self._edges(rel)
             if rel.startswith("chess_anti_engine/"):
                 full = {dep for dep in full if not dep.startswith("tests/")}
                 touch = {dep for dep in touch if not dep.startswith("tests/")}
                 # Its own name is a logger or resource lookup; docs/ appears only in messages.
                 reads -= {"chess_anti_engine", "docs"}
-            elif not rel.startswith("tests/"):
-                # A script naming a test file (a suite list, a hint in a message) does
-                # not run differently when that test changes; the test itself runs.
-                full = {dep for dep in full if not TEST_FILE.match(dep)}
             full.discard(rel)
             self.full[rel], self.touch[rel], self.reads[rel] = full, touch - full - {rel}, reads
+        # pytest runs a conftest.py's code (its imports, autouse fixtures and hooks)
+        # around every test under its directory, so those tests depend on what it
+        # imports. A conftest change itself runs everything; the files its strings
+        # name (phase lists, messages) are not imports of every test.
+        for conftest in (rel for rel in self.files if rel.rsplit("/", 1)[-1] == "conftest.py"):
+            scope = conftest[: -len("conftest.py")]
+            runs = {dep for dep in imported[conftest] if not TEST_FILE.match(dep)} - {conftest}
+            for rel in self.files:
+                if rel.startswith(scope) and TEST_FILE.match(rel):
+                    self.full[rel] |= runs - {rel}
+                    self.touch[rel] |= self.touch[conftest] - self.full[rel] - {rel}
         self.dependents_full: dict[str, set[str]] = {}
         self.dependents_touch: dict[str, set[str]] = {}
         for rel in self.files:
@@ -277,7 +295,8 @@ class ImpactMap:
 
     # -- edges ---------------------------------------------------------------
 
-    def _edges(self, rel: str) -> tuple[set[str], set[str], set[str]]:
+    def _edges(self, rel: str) -> tuple[set[str], set[str], set[str], set[str]]:
+        """``(full, touch, reads, imported)``; ``imported`` is the part of ``full`` that import statements give."""
         full: set[str] = set()
         touch: set[str] = set()
         here = rel.rsplit("/", 1)[0]
@@ -301,24 +320,38 @@ class ImpactMap:
                     else:  # `from . import x` at the top of a source directory
                         for alias in statement.names:
                             self._add_bare(alias.name, here, full)
+        imported = set(full)
         reads: set[str] = set()
         named: set[str] = set()
         for text in strings:
             self._string_edges(text, named, touch, reads)
         if rel.startswith("chess_anti_engine/") and not _LOADS_BY_PATH.search(self.texts[rel]):
-            # The package names scripts in registries and messages; it runs none of them.
-            named = {dep for dep in named if not dep.startswith(("scripts/", "tools/"))}
+            # The package names scripts in registries and messages, which runs none of
+            # them. A literal that is exactly a script's path, or its file name in a
+            # file that also names its directory, builds a path to run it
+            # (REPO_ROOT / "scripts" / "arena_standard.py").
+            whole = {text.strip().strip("/") for text in strings}
+            named = {dep for dep in named if not dep.startswith(("scripts/", "tools/")) or dep in whole
+                     or (dep.rsplit("/", 1)[-1] in whole and dep.split("/", 1)[0] in whole)}
+        elif not TEST_FILE.match(rel):
+            # A script or test helper naming a test file (a suite or phase list, a hint
+            # in a message) does not run differently when that test changes; the test
+            # itself runs. Importing from a test file is a dependency.
+            named = {dep for dep in named if not TEST_FILE.match(dep)}
         full |= named
         if rel.startswith("tests/") and "__file__" in self.texts[rel] and _TRAVERSAL.search(self.texts[rel]):
             reads.update(READABLE_DIRS)
-        return full, touch, reads
+        return full, touch, reads, imported
 
     def _string_edges(self, text: str, full: set[str], touch: set[str], reads: set[str]) -> None:
         for match in _DOTTED.finditer(text):
             parts = match.group(0).split(".")
             for end in range(len(parts), 0, -1):
-                if ".".join(parts[:end]) in self.modules:
-                    self._add_module(".".join(parts[:end]), full, touch)
+                name = ".".join(parts[:end])
+                if name in self.modules:
+                    self._add_module(name, full, touch)
+                    if f"{name}.__main__" in self.modules:  # `python -m pkg`, runpy.run_module("pkg")
+                        self._add_module(f"{name}.__main__", full, touch)
                     break
         for match in _REPO_PATH.finditer(text):
             path = match.group(1).rstrip(".")
@@ -420,7 +453,8 @@ def impact_deselection(
     top_md = {name for name in dirs if name.endswith(".md")}
     affected = impact.affected(seeds, dirs - top_md)
     if top_md:
-        readers = {rel for rel in impact.files if any(impact.mentions(rel, name) for name in top_md)}
+        readers = {rel for rel in impact.files if any(impact.mentions(rel, name) for name in top_md)
+                   or impact.reads[rel] >= set(READABLE_DIRS)}  # walks the whole checkout
         affected |= impact.affected(readers)
     tests = [rel for rel in impact.files if TEST_FILE.match(rel)]
     deselected = frozenset(rel for rel in tests if rel not in affected)

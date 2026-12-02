@@ -360,7 +360,6 @@ def test_scoped_run_hands_both_phases_one_list_and_still_fails_an_empty_phase(
     assert f"deselecting {len(expected)} " in out
 
 
-
 def test_a_shard_without_a_plan_keeps_only_the_script_only_rule(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
@@ -380,6 +379,7 @@ def test_a_shard_without_a_plan_keeps_only_the_script_only_rule(
     assert by_impact is not None
     assert by_impact - by_script
     assert seen == ["".join(f"{path}\n" for path in sorted(by_script))] * 2
+
 
 def test_changed_vs_is_cpu_only() -> None:
     with pytest.raises(SystemExit):

@@ -176,3 +176,67 @@ def test_a_relative_dotted_name_resolves_under_the_package(tmp_path: Path) -> No
 def test_python_the_tokenizer_cannot_read_is_read_as_plain_text(tmp_path: Path) -> None:
     root = _tree(tmp_path, {**_PACKAGE, "tests/test_broken.py": 'X = """unterminated chess_anti_engine.other\n'})
     assert "tests/test_broken.py" in _kept(root, ["chess_anti_engine/other.py"])
+
+
+def test_running_a_package_as_a_program_depends_on_its_main(tmp_path: Path) -> None:
+    root = _tree(tmp_path, {
+        **_PACKAGE,
+        "chess_anti_engine/uci/__init__.py": "",
+        "chess_anti_engine/uci/__main__.py": "from chess_anti_engine.other import VALUE\n",
+        "tests/test_engine_cli.py": 'CMD = ["python", "-m", "chess_anti_engine.uci"]\n',
+        "tests/test_run_module.py": 'import runpy\nrunpy.run_module("chess_anti_engine.uci", run_name="__main__")\n',
+        "tests/test_imports_uci.py": "import chess_anti_engine.uci\n",
+    })
+    assert _kept(root, ["chess_anti_engine/uci/__main__.py"]) == {"tests/test_engine_cli.py", "tests/test_run_module.py"}
+    assert {"tests/test_engine_cli.py", "tests/test_run_module.py"} <= _kept(root, ["chess_anti_engine/other.py"])
+
+
+def test_a_test_that_lists_tracked_files_reads_the_whole_checkout(tmp_path: Path) -> None:
+    root = _tree(tmp_path, {
+        **_PACKAGE,
+        "tests/test_tracked.py": "import subprocess\nfrom pathlib import Path\n"
+                                 "ROOT = Path(__file__).parents[1]\n"
+                                 'FILES = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True)\n',
+    })
+    assert "tests/test_tracked.py" in _kept(root, ["chess_anti_engine/other.py"])
+    assert _kept(root, ["CLAUDE.md"]) == {"tests/test_tracked.py"}  # top-level files are tracked files too
+
+
+def test_what_a_conftest_imports_reaches_every_test_under_it(tmp_path: Path) -> None:
+    root = _tree(tmp_path, {
+        **_PACKAGE,
+        "chess_anti_engine/guard.py": "from chess_anti_engine.other import VALUE\n",
+        "tests/conftest.py": 'import pytest\n\nPHASES = ["test_clock.py"]\n\n\n@pytest.fixture(autouse=True)\n'
+                             "def _guard():\n    from chess_anti_engine import guard\n    yield guard\n",
+    })
+    everything = {"tests/test_board.py", "tests/test_clock.py", "tests/test_other.py", "tests/test_lazy.py"}
+    assert _kept(root, ["chess_anti_engine/other.py"]) == everything
+    # A test file the conftest names in a string is not an import of every test.
+    assert _kept(root, ["tests/test_clock.py"]) == {"tests/test_clock.py"}
+
+
+def test_a_script_that_imports_from_a_test_file_depends_on_it(tmp_path: Path) -> None:
+    root = _tree(tmp_path, {
+        **_PACKAGE,
+        "scripts/__init__.py": "",
+        "scripts/reuse.py": "from tests.test_clock import CASES\n",
+        "scripts/mention.py": 'HINT = "see tests/test_board.py"\n',
+        "tests/test_reuse.py": "import scripts.reuse\n",
+        "tests/test_mention.py": "import scripts.mention\n",
+    })
+    assert _kept(root, ["tests/test_clock.py"]) == {"tests/test_clock.py", "tests/test_reuse.py"}
+    assert _kept(root, ["tests/test_board.py"]) == {"tests/test_board.py"}
+
+
+def test_the_package_running_a_script_by_a_path_built_from_parts_depends_on_it(tmp_path: Path) -> None:
+    root = _tree(tmp_path, {
+        **_PACKAGE,
+        "scripts/__init__.py": "",
+        "scripts/arena.py": "VALUE = 2\n",
+        "chess_anti_engine/launch.py": 'import sys\nfrom pathlib import Path\nROOT = Path(__file__).parents[1]\n'
+                                       'CMD = [sys.executable, str(ROOT / "scripts" / "arena.py")]\n',
+        "chess_anti_engine/names.py": 'GPU_SCRIPTS = frozenset({"arena.py"})\n',
+        "tests/test_launch.py": "import chess_anti_engine.launch\n",
+        "tests/test_names.py": "import chess_anti_engine.names\n",
+    })
+    assert _kept(root, ["scripts/arena.py"]) == {"tests/test_launch.py"}
