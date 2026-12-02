@@ -4,10 +4,13 @@ on:
   pull_request:
   push:
     branches: [main]
+  # "Run workflow" on any branch runs every suite in full (it is not a pull request).
+  workflow_dispatch:
 
 # Cancel superseded runs on the same ref (e.g. rapid pushes to a PR branch).
+# A manual run is its own group, so it never cancels a push run on that branch.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && 'manual-' || '' }}${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -28,11 +31,23 @@ jobs:
   # (scripts/validate.py RECORD_TESTS) and the shards are skipped. Anything else
   # — a push to main, an API error, an empty file list, one path outside that
   # directory — leaves `records_only` unset and the full suites run.
+  #
+  # ⚑ CHANGE-SCOPED SHARDS. `plan` picks the test files a pull request can
+  # affect (scripts/test_impact.py; anything it cannot follow runs everything)
+  # and how many shards to split them over, so a small change uses fewer
+  # runners. A push to main or a manual run plans the whole suite on 10 shards.
+  # If planning fails, the 10 shards keep only the older script-only scoping.
+  # Every shard recomputes the selection and fails unless it matches `digest`,
+  # so no shard splits a different list.
   classify:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     outputs:
       records_only: ${{ steps.scope.outputs.records_only }}
+      scoped: ${{ steps.plan.outputs.scoped }}
+      shards: ${{ steps.plan.outputs.shards }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      digest: ${{ steps.plan.outputs.digest }}
     steps:
       - name: Classify the change
         id: scope
@@ -50,14 +65,25 @@ jobs:
           cat changed.txt
           if [ "$n" -gt 0 ] && [ "$other" -eq 0 ]; then echo "records_only=true" >> "$GITHUB_OUTPUT"; fi
           rm -f changed.txt
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: ".python-version"
+      # Standard library only: no dependencies, no build. On failure the outputs
+      # stay unset and the shards fall back to 10, scoped only by the script-only rule.
+      - name: Plan the test shards
+        id: plan
+        continue-on-error: true
+        run: python scripts/validate.py cpu --plan >> "$GITHUB_OUTPUT"
 
   # The CPU suite, split by test file into parallel jobs: one runner took ~58
   # min, bound by the one-process serial phase. scripts/validate.py assigns
-  # every test file under tests/ to exactly one shard (balanced by
+  # every selected test file to exactly one shard (balanced by
   # tests/ci_file_durations.json; a file missing from it is still assigned).
-  # The shard count is written twice below, in the matrix and in --shard;
-  # tests/test_validation_runner.py fails when they differ. Runs unless the
-  # change is record-only, also when `classify` itself failed.
+  # The shard count comes from `classify`; its fallback (10) is written twice
+  # below, in the matrix and in --shard, and tests/test_validation_runner.py
+  # fails when they differ. Runs unless the change is record-only, also when
+  # `classify` itself failed.
   test-shard:
     needs: classify
     if: ${{ !cancelled() && needs.classify.outputs.records_only != 'true' }}
@@ -66,7 +92,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        shard: ${{ fromJSON(needs.classify.outputs.matrix || '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -93,7 +119,9 @@ jobs:
         env:
           CAE_TEST_THREADS: auto
           CAE_EXPECT_SLIDER_BACKEND: magic
-        run: python scripts/validate.py cpu --require-cpu-wheel --shard ${{ matrix.shard }}/10
+          SHARDS: ${{ needs.classify.outputs.shards || '10' }}
+          SCOPE_DIGEST: ${{ needs.classify.outputs.digest }}
+        run: python scripts/validate.py cpu --require-cpu-wheel --shard "${{ matrix.shard }}/$SHARDS" ${SCOPE_DIGEST:+--expect-scope "$SCOPE_DIGEST"}
       - name: Upload test timings and results
         if: always()
         uses: actions/upload-artifact@v4
@@ -121,14 +149,16 @@ jobs:
       # A shard phase that selects no test passes (some shards hold no file of
       # one phase). If the `serial` marking ever broke, every serial phase
       # would be empty and its tests would run under xdist instead, green.
+      # Checked whenever the whole suite ran: a change-scoped selection may
+      # hold no serial file, and any change to the marking runs everything.
       - name: Download the shards' test reports
-        if: needs.classify.outputs.records_only != 'true'
+        if: needs.classify.outputs.records_only != 'true' && needs.classify.outputs.scoped != 'true'
         uses: actions/download-artifact@v4
         with:
           pattern: cpu-test-results-shard-*
           path: shard-reports
       - name: Require the serial phase to have run tests
-        if: needs.classify.outputs.records_only != 'true'
+        if: needs.classify.outputs.records_only != 'true' && needs.classify.outputs.scoped != 'true'
         run: |
           n=$(cat shard-reports/*/cpu-serial.xml | grep -o '<testcase ' | wc -l)
           echo "serial-phase test cases across the shards: $n"

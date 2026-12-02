@@ -107,32 +107,58 @@ routed by `tests/conftest.py` to a second, one-process phase, reported in
 the pure-computation files.
 
 CI runs the CPU suite as parallel jobs: `validate.py cpu --shard K/N` runs both
-phases on the test files of shard K only. Every `test_*.py`/`*_test.py` under `tests/`
-belongs to exactly one shard. `tests/ci_file_durations.json` (measured seconds per
-file and phase) only balances the shards; a file it does not list is still assigned,
-at the median. Regenerate it from the uploaded `cpu-test-results-shard-*` artifacts
-with `python scripts/ci_file_durations.py <dir>...` when the shards drift apart. The
-required `test` check is a final job that fails unless every shard passed.
+phases on the test files of shard K only. Every selected `test_*.py`/`*_test.py`
+under `tests/` belongs to exactly one shard. `tests/ci_file_durations.json` (measured
+seconds per file and phase) balances the shards and sizes a scoped run; a file it
+does not list is still assigned, at the median. Regenerate it from the uploaded
+`cpu-test-results-shard-*` artifacts with `python scripts/ci_file_durations.py <dir>...`
+when the shards drift apart. The required `test` check is a final job that fails
+unless every shard passed.
 
-On a pull request, `validate.py cpu` skips script-only test files the PR cannot
-affect, and prints how many it skipped. The change set is the PR's merge commit
-diffed against its first parent; a HEAD that is not a two-parent merge, a push
-build or any git failure runs everything. A script-only file names an existing
-`scripts/` module (`scripts.X`, `from scripts import X`, or an `X.py`/`X.sh` file
-name) and never mentions `chess_anti_engine`. Files that read `docs/`, `tests/` or a
-top-level `*.md`, or that scan `scripts/`, never count as script-only. Skipping
-happens only when every changed path is a top-level `scripts/*.py`/`*.sh`, a
-`tests/test_*.py`, something under `docs/`, or a top-level `*.md`. Any other path
-runs everything: the package, C sources, configs, `tests/conftest.py`, other test
-helpers, dependency files, `.github/`, any other `scripts/` file, and
-`scripts/validate.py` itself, which holds the rule. A script-only file still runs
-when it changed, or when a script or test file it references changed, followed
-transitively; any quoted script or test name counts as a reference, so dynamic
-imports are followed too. Locally, nothing is skipped unless you pass
-`--changed-vs REF`, which compares against the merge base with REF and also counts
-uncommitted and untracked files. `validate.py` decides once and hands pytest the
-list of files to skip through `CAE_DESELECT_LIST`; a missing or unreadable list
-skips nothing.
+On a pull request, CI runs only the test files the change can affect. The change
+set is the PR's merge commit diffed against its first parent; a HEAD that is not a
+two-parent merge, a push build or any git failure runs everything. Two rules decide,
+and a test file that either rule finds unaffected is skipped:
+
+- `scripts/test_impact.py` builds a static map of the tree on every run: imports
+  anywhere in a file (lazy ones included), repository modules and files named in
+  string literals (`python -m chess_anti_engine.x`, `scripts/foo.sh`,
+  `_fake_engine.py`), and directories a file reads by name or walks from its
+  `__file__`. A test file runs when it changed or when anything it reaches changed,
+  followed transitively; a change under `docs/` or to a top-level `*.md` reaches
+  only the files that read it. Its module docstring lists the approximations.
+  Anything it cannot follow runs everything: `.github/`, build and dependency
+  files, C sources, configs and data, non-Python files under the source
+  directories, any `conftest.py`, `tests/serial_phase.py`, `tests/__init__.py`,
+  `scripts/validate.py` and `scripts/test_impact.py`.
+- The older script-only rule skips script-only test files. A script-only file names
+  an existing `scripts/` module (`scripts.X`, `from scripts import X`, or an
+  `X.py`/`X.sh` file name) and never mentions `chess_anti_engine`. Files that read
+  `docs/`, `tests/` or a top-level `*.md`, or that scan `scripts/`, never count as
+  script-only. It applies only when every changed path is a top-level
+  `scripts/*.py`/`*.sh`, a `tests/test_*.py`, something under `docs/`, or a top-level
+  `*.md`. A script-only file still runs when it changed, or when a script or test
+  file it references changed, followed transitively; any quoted script or test name
+  counts as a reference, so dynamic imports are followed too.
+
+CI's `classify` job runs `validate.py cpu --plan`, which needs only the standard
+library. It prints whether the run is scoped, how many test files it selected, the
+shard count and a digest of the selection. A scoped run gets the fewest shards (at
+most 10) whose predicted longest shard fits `SCOPED_SHARD_TARGET_SECONDS`, so a
+small change occupies fewer runners and waits less behind other runs; the whole
+suite always gets 10. Each shard recomputes the selection with `--expect-scope
+DIGEST` and fails without running anything when its digest differs from the plan's;
+a shard left with no file passes without starting pytest. If planning fails, the 10
+shards fall back to the script-only rule alone, as before planning existed. A scoped
+run skips the gate's check that the serial phase ran tests somewhere, since a
+selection may hold no serial file. Every push to `main`, and "Run workflow" on any
+branch, runs the whole suite: a dependency the map misses shows up there.
+
+Locally, nothing is skipped unless you pass `--changed-vs REF`, which compares
+against the merge base with REF and also counts uncommitted and untracked files.
+`python scripts/validate.py cpu --plan --changed-vs REF` prints what CI would select.
+`validate.py` decides once and hands pytest the list of files to skip through
+`CAE_DESELECT_LIST`; a missing or unreadable list skips nothing.
 
 The shared validator prints the interpreter, Torch build, requested thread count,
 native backend, elapsed time and failing command. Test suites print their 20 slowest

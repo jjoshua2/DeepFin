@@ -349,13 +349,37 @@ def test_scoped_run_hands_both_phases_one_list_and_still_fails_an_empty_phase(
     # Script-only files are a minority of both phases, so an empty phase is a
     # real fault even when scoping is on.
     assert validate.main(["cpu", "--threads", "auto", "--report-dir", str(tmp_path)]) == 5
-    expected, _ = validate.script_test_deselection(["docs/x.md"], validate.ROOT)
-    assert expected
+    by_script, _ = validate.script_test_deselection(["docs/x.md"], validate.ROOT)
+    by_impact, _ = validate.test_impact.impact_deselection(["docs/x.md"], validate.ROOT)
+    assert by_script
+    assert by_impact is not None
+    expected = by_script | by_impact  # a file either rule finds unaffected is left out
     assert seen == ["".join(f"{path}\n" for path in sorted(expected))] * 2
     out = capsys.readouterr().out
     assert "change scoping: on" in out
     assert f"deselecting {len(expected)} " in out
 
+
+
+def test_a_shard_without_a_plan_keeps_only_the_script_only_rule(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """CI's `classify` failed, so no digest reached the shards: scope as before planning existed.
+
+    The gate then checks that the serial phase ran somewhere, which a selection
+    narrowed by the impact map need not satisfy.
+    """
+    for name, value in {**_CI_PR, "GITHUB_SHA": _MERGE["rev-parse"][0]}.items():
+        monkeypatch.setenv(name, value)
+    _fake_git(monkeypatch, {**_MERGE, "diff": ["docs/x.md"]})
+    seen = _fake_pytest_runs(monkeypatch, (0, 0))
+    assert validate.main(["cpu", "--threads", "auto", "--shard", "1/1", "--report-dir", str(tmp_path)]) == 0
+    by_script, _ = validate.script_test_deselection(["docs/x.md"], validate.ROOT)
+    by_impact, _ = validate.test_impact.impact_deselection(["docs/x.md"], validate.ROOT)
+    assert by_script
+    assert by_impact is not None
+    assert by_impact - by_script
+    assert seen == ["".join(f"{path}\n" for path in sorted(by_script))] * 2
 
 def test_changed_vs_is_cpu_only() -> None:
     with pytest.raises(SystemExit):
