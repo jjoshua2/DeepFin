@@ -9,6 +9,7 @@ matched by arms, the VRAM refusal and the collect-level evaluator record.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import signal
@@ -177,17 +178,22 @@ def test_a_killed_k2_collect_resumes_keeping_finished_processes(
         assert content_digest(gen)["games_sha256"] == content_digest(straight)["games_sha256"]
 
 
-def test_a_changed_plan_redoes_the_interrupted_collect_whole(
+def test_a_changed_plan_is_refused_and_redone_whole_only_with_redo(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(collect_mod, "_open_stockfish", scripted_stockfish)
     gen = tmp_path / "r" / "gen_0001" / "collect"
-    monkeypatch.setenv("SIMPLE_RL_TEST_SF_SCRIPT", json.dumps(
-        {"1": {"after": str(gen / "procs" / "00" / "done.json"), "do": "die"}}))
+    done0 = gen / "procs" / "00" / "done.json"
+    monkeypatch.setenv("SIMPLE_RL_TEST_SF_SCRIPT", json.dumps({"1": {"after": str(done0), "do": "die"}}))
     with pytest.raises(RuntimeError):
         _collect(tmp_path, "r", 2)
     monkeypatch.delenv("SIMPLE_RL_TEST_SF_SCRIPT")
     monkeypatch.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
-    stats, _ = _collect(tmp_path, "r", 1)  # K changed: nothing of the K = 2 attempt is kept
+    kept = done0.read_bytes()
+    # K changed: refused, naming what differs, and nothing of the K = 2 attempt is deleted.
+    with pytest.raises(RuntimeError, match=r"plan differs in .*collect_procs.*nothing was deleted.*--redo"):
+        _collect(tmp_path, "r", 1)
+    assert done0.read_bytes() == kept
+    stats, _ = _collect(tmp_path, "r", 1, redo=True)  # --redo: removed and collected whole
     assert stats["procs_resumed"] == []
     assert stats["collect_procs"] == 1
 
@@ -314,12 +320,30 @@ _LAUNCHER = textwrap.dedent("""
 
 
 def _alive(pid: int) -> bool:
+    """Running (not a zombie). A process can be reaped between any two of these
+    steps: ``/proc/<pid>/stat`` then vanishes (FileNotFoundError), or reads as
+    ESRCH once opened (ProcessLookupError, CI on PR #1587). Either means gone."""
     try:
         os.kill(pid, 0)
-    except ProcessLookupError:
+        return Path(f"/proc/{pid}/stat").read_text().split(")")[-1].split()[0] != "Z"
+    except (ProcessLookupError, FileNotFoundError):
         return False
-    stat = Path(f"/proc/{pid}/stat")
-    return stat.exists() and stat.read_text().split(")")[-1].split()[0] != "Z"
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc/<pid>/stat is Linux-only")
+def test_alive_reads_a_process_reaped_mid_check_as_gone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The observer above must not raise when its target exits under it."""
+    real_read_text = Path.read_text
+    for error in (ProcessLookupError(3, "No such process"), FileNotFoundError(2, "gone")):
+        def read_text(self: Path, *args: object, _error: OSError = error, **kwargs: object) -> str:
+            if self == Path(f"/proc/{os.getpid()}/stat"):
+                raise _error
+            return real_read_text(self, *args, **kwargs)  # pyright: ignore[reportArgumentType]
+
+        monkeypatch.setattr(Path, "read_text", read_text)
+        assert _alive(os.getpid()) is False
+    monkeypatch.setattr(Path, "read_text", real_read_text)
+    assert _alive(os.getpid()) is True
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="parent-death signal is Linux-only")
@@ -353,7 +377,8 @@ def test_no_collect_process_or_engine_outlives_the_driver(tmp_path: Path, how: s
         time.sleep(0.2)
     survivors = [p for p in pids if _alive(p)]
     for p in survivors:  # never leave them behind, even when failing
-        os.kill(p, signal.SIGKILL)
+        with contextlib.suppress(ProcessLookupError):  # it may exit on its own meanwhile
+            os.kill(p, signal.SIGKILL)
     assert not survivors, f"processes outlived the driver ({how}): {survivors}"
 
 
@@ -420,11 +445,11 @@ def test_an_arm_must_match_the_source_k() -> None:
 
 def test_vram_refusal_uses_free_memory_and_the_usable_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     gib = 2**30
-    monkeypatch.setattr(collect_mod, "_gpu_memory", lambda *_a: (5 * gib, 32 * gib, "nvidia-smi"))
+    monkeypatch.setattr(collect_mod, "_gpu_memory", lambda *_a, **_k: (5 * gib, 32 * gib, "nvidia-smi"))
     settings = replace(_settings(3, games=512), concurrency=128, sims=64, device="cuda")
     with pytest.raises(ValueError, match=r"--collect-procs 3 x --concurrency 128 .* pass --collect-procs 1 explicitly"):
         collect_mod.check_vram(settings)
-    monkeypatch.setattr(collect_mod, "_gpu_memory", lambda *_a: (31 * gib, 32 * gib, "torch"))
+    monkeypatch.setattr(collect_mod, "_gpu_memory", lambda *_a, **_k: (31 * gib, 32 * gib, "torch"))
     record = collect_mod.check_vram(settings)  # Stage 3's driver shape: fits
     assert record is not None
     assert record["usable_gib"] == pytest.approx(0.83 * 32)
@@ -637,7 +662,7 @@ def test_vram_marks_every_unmeasured_shape_extrapolated() -> None:
 
 def test_the_memory_record_carries_every_term_of_the_charge(monkeypatch: pytest.MonkeyPatch) -> None:
     gib = 2**30
-    monkeypatch.setattr(collect_mod, "_gpu_memory", lambda *_a: (31 * gib, 32 * gib, "torch"))
+    monkeypatch.setattr(collect_mod, "_gpu_memory", lambda *_a, **_k: (31 * gib, 32 * gib, "torch"))
     rec = collect_mod.check_vram(_fit_shape(32, 1024, True))
     assert rec is not None
     assert (rec["knot_mib"], rec["line_ratio"], rec["forward_rows"], rec["leaf_rows"], rec["reserved_row_mib"]) == (

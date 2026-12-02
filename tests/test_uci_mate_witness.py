@@ -1,0 +1,312 @@
+"""`go mate N` / `score mate N`: what the engine prints is the mate it proved.
+
+1. A `mate` stop plays the root move whose proof met the bound. Final selection
+   is outcome-only (Gumbel survivor, then visits among proven wins), and
+   root-parallel Gumbel proves several candidates at once: it answered
+   `go mate 2` with a proven mate in 3 (the high-prior survivor), after stopping
+   because a different move mates in 2.
+2. A `score mate N` line's pv is the line that delivers that mate. The visit PV
+   follows the most visited proven child below a WIN node, which can mate later
+   than the proof the distance was read from (`score mate 2 ... pv` of nine plies).
+
+Both run the real engine (`Engine.dispatch` over parsed UCI lines, as the stdin
+loop does) on deterministic CPU evaluators: a flat value and a policy that
+favours checks, so small searches prove short mates.
+"""
+from __future__ import annotations
+
+import sys
+import time
+from collections.abc import Iterator
+from types import SimpleNamespace
+from typing import Any
+
+import chess
+import numpy as np
+import pytest
+import torch
+
+import chess_anti_engine.uci.engine as engine_module
+from chess_anti_engine.encoding.encode import encode_position
+from chess_anti_engine.encoding.plane_decode import _board_from_bitboards, decode_step0_bitboards
+from chess_anti_engine.inference import DirectGPUEvaluator
+from chess_anti_engine.mcts.gumbel import GumbelConfig
+from chess_anti_engine.moves import POLICY_SIZE, move_to_index
+from chess_anti_engine.uci import protocol
+from chess_anti_engine.uci.engine import Engine, EngineOptions
+from chess_anti_engine.uci.protocol import parse_command
+from chess_anti_engine.uci.search import SearchWorker, _pv_from_root_action, _uci_pv, _uci_to_index
+from tests.test_uci_compliance_p2 import _Out
+from tests.test_uci_final_info_matches_bestmove import _parse_info, _segments
+from tests.test_uci_info_line_protocol import _SpreadEvaluator
+
+# White mates in 2 with the quiet Qg3 (f4g3) only; Re5+ (e4e5) mates in 3 by checks.
+TWO_MATES = "8/8/8/7k/4RQ2/2K5/8/8 w - - 0 1"
+SHORT, LONG = "f4g3", "e4e5"
+
+# K+Q+R v K roots with a mate in 2 or 3 and no mate in 1 (the immediate-mate
+# shortcut would answer those without a tree).
+MATE_ROOTS = (
+    "K6k/8/4R3/8/5Q2/8/8/8 w - - 0 1",
+    "8/3K1k2/6R1/8/8/6Q1/8/8 w - - 0 1",
+    "5k2/8/6Q1/8/1R6/8/8/7K w - - 0 1",
+    "2R5/8/2Q1K3/8/8/8/8/k7 w - - 0 1",
+    "8/8/8/6K1/3Q4/k7/8/6R1 w - - 0 1",
+    "8/k7/4R3/8/1Q6/8/8/4K3 w - - 0 1",
+    "8/8/QK6/6R1/8/7k/8/8 w - - 0 1",
+    "8/8/8/R7/7Q/4K3/8/6k1 w - - 0 1",
+    "1k6/7Q/8/R7/8/8/K7/8 w - - 0 1",
+    "1R6/1K5k/8/8/8/8/8/Q7 w - - 0 1",
+    "8/1K4R1/8/8/2Q5/k7/8/8 w - - 0 1",
+    "8/8/8/2QK4/7k/8/6R1/8 w - - 0 1",
+    "8/1K3Q2/3k4/8/R7/8/8/8 w - - 0 1",
+    "7K/3R4/1Q6/8/8/8/8/2k5 w - - 0 1",
+    "8/8/7R/8/4K3/8/1Q6/6k1 w - - 0 1",
+    TWO_MATES,
+)
+
+
+@pytest.fixture(autouse=True)
+def _debug_off() -> Iterator[None]:
+    protocol.set_uci_debug(False)
+    yield
+    protocol.set_uci_debug(False)
+
+
+@pytest.fixture
+def out(monkeypatch) -> _Out:
+    capture = _Out()
+    monkeypatch.setattr(engine_module, "sys", SimpleNamespace(stdout=capture, stderr=sys.stderr))
+    return capture
+
+
+class _CheckSeeker:
+    """Flat value; the policy favours checks (mates most). At ``root`` (matched
+    on the side-to-move piece planes) the policy is ``root_logits`` instead."""
+
+    def __init__(self, root: chess.Board | None = None,
+                 root_logits: dict[str, float] | None = None) -> None:
+        self._root_key = None
+        self._root_pol = np.zeros(POLICY_SIZE, np.float32)
+        if root is not None:
+            self._root_key = decode_step0_bitboards(
+                encode_position(root, input_extra_features="v1")[None])[0]
+            for uci, logit in (root_logits or {}).items():
+                self._root_pol[int(move_to_index(chess.Move.from_uci(uci), root))] = logit
+
+    def evaluate_encoded(self, x: Any, relations: Any = None) -> tuple[np.ndarray, np.ndarray]:
+        del relations
+        keys = decode_step0_bitboards(np.asarray(x))
+        pol = np.zeros((len(keys), POLICY_SIZE), np.float32)
+        for i, key in enumerate(keys):
+            if self._root_key is not None and np.array_equal(key, self._root_key):
+                pol[i] = self._root_pol
+                continue
+            # Side-to-move frame: moves index the same as on the real board.
+            b = _board_from_bitboards(key[:6], key[6:], -1)
+            for move in b.legal_moves:
+                if b.gives_check(move):
+                    b.push(move)
+                    mate = b.is_checkmate()
+                    b.pop()
+                    pol[i, int(move_to_index(move, b))] = 8.0 if mate else 4.0
+        return pol, np.zeros((len(keys), 3), np.float32)
+
+
+class _SeekerModule(torch.nn.Module):
+    """`_CheckSeeker` as a model, for the device pools' DirectGPUEvaluator."""
+
+    def __init__(self, seeker: _CheckSeeker) -> None:
+        super().__init__()
+        self.seeker = seeker
+        self.anchor = torch.nn.Parameter(torch.zeros(1))
+
+    def forward(self, x: torch.Tensor, *_args: Any, **_kwargs: Any) -> dict[str, torch.Tensor]:
+        pol, wdl = self.seeker.evaluate_encoded(x.detach().float().cpu().numpy())
+        return {"policy": torch.from_numpy(pol), "wdl": torch.from_numpy(wdl)}
+
+
+def _gumbel() -> GumbelConfig:
+    return GumbelConfig(input_extra_features="v1", simulations=64, topk=16,
+                        temperature=0.0, add_noise=False)
+
+
+def _go(engine: Engine, out: _Out, fen: str, go: str) -> tuple[list[str], str]:
+    start = len(out.lines)
+    answered = len(out.bestmoves())
+    for line in (f"position fen {fen}", go):
+        engine.dispatch(parse_command(line))
+    assert len(out.wait_bestmoves(answered + 1, timeout=120.0)) == answered + 1, out.text()
+    seg, best = _segments(out.lines[start:])[-1]
+    return seg, best
+
+
+def _assert_mate_lines_deliver(seg: list[str], best: str, fen: str, bound: int | None) -> int:
+    """Every `score mate` line's pv is legal and ends in checkmate within the
+    announced distance (``mate N``: the mover mates in exactly 2N-1 plies;
+    ``mate -N``: the mover is mated in exactly 2N -- shorter means the pv shows
+    a weaker defence than the one the distance was read from); the final line leads with
+    `bestmove`. Returns the final line's distance (``0 < N <= bound`` when a
+    bound is given)."""
+    infos = [_parse_info(ln) for ln in seg if ln.startswith("info ") and " pv " in ln]
+    assert infos, seg
+    for info in infos:
+        kind, n = info["score"]
+        if kind != "mate" or n == 0:
+            continue
+        b = chess.Board(fen)
+        for tok in info["pv"]:
+            move = chess.Move.from_uci(tok)
+            assert move in b.legal_moves, (fen, info)
+            b.push(move)
+        assert b.is_checkmate(), f"{fen}: score mate {n} pv {info['pv']} does not mate"
+        assert len(info["pv"]) == (2 * n - 1 if n > 0 else -2 * n), (
+            f"{fen}: score mate {n} pv {info['pv']}")
+    last = infos[-1]
+    assert last["pv"][0] == best, (fen, last, best)
+    kind, n = last["score"]
+    assert kind == "mate", (fen, last)
+    if bound is not None:
+        assert 0 < n <= bound, f"{fen}: go mate {bound} answered {best} with score mate {n}"
+    return n
+
+
+def test_root_parallel_go_mate_plays_the_move_that_met_the_bound(out: _Out) -> None:
+    board = chess.Board(TWO_MATES)
+    logits = {LONG: 8.0, SHORT: 2.0}  # the survivor is the longer mate
+    worker = SearchWorker(_CheckSeeker(board, logits), device="cpu", chunk_sims=64,
+                          gumbel_cfg=_gumbel())
+    worker.install_root_parallel_gumbel(
+        [DirectGPUEvaluator(_SeekerModule(_CheckSeeker(board, logits)).eval(), device="cpu",
+                            max_batch=64, use_amp=False, n_slots=2) for _ in range(2)],
+        gather=8, as_factories=False,
+    )
+    engine = Engine(worker)
+    try:
+        seg, best = _go(engine, out, TWO_MATES, "go mate 2")
+        assert worker.last_stop_reason == "mate"
+        assert _assert_mate_lines_deliver(seg, best, TWO_MATES, 2) == 2
+        assert best == SHORT
+        # Non-vacuous: the longer mate was proven too, and outcome-only final
+        # selection (no witness) would have played it.
+        unrestricted = worker._build_final_search_result(
+            board=board, total_nodes=0, last_value=1.0, tb_probe=None)
+        assert (unrestricted.bestmove_uci, unrestricted.score_mate) == (LONG, 3)
+    finally:
+        engine.close()
+
+
+@pytest.mark.parametrize("walkers", [1, 2])
+def test_score_mate_pv_is_the_line_that_delivers_it(out: _Out, walkers: int) -> None:
+    # Pseudo-random priors and values: the visit PV wanders off the mate line.
+    worker = SearchWorker(_SpreadEvaluator(), device="cpu", chunk_sims=64, n_walkers=walkers,
+                          walker_gather=8, gumbel_cfg=_gumbel())
+    engine = Engine(worker)
+    answered = visit_pv_differs = 0
+    try:
+        for fen in MATE_ROOTS:
+            seg, best = _go(engine, out, fen, "go mate 3 nodes 6000")
+            if worker.last_stop_reason != "mate":
+                continue
+            answered += 1
+            _assert_mate_lines_deliver(seg, best, fen, 3)
+            # Non-vacuous: count roots whose visit PV is not the mate line.
+            board = chess.Board(fen)
+            tree, root = worker._tree, worker._root_id
+            assert tree is not None
+            assert root is not None
+            action = _uci_to_index(board, best)
+            assert action is not None
+            visit_pv = _uci_pv(board, _pv_from_root_action(tree, root, action))
+            mate_pv = [_parse_info(ln) for ln in seg if " pv " in ln][-1]["pv"]
+            visit_pv_differs += list(visit_pv) != mate_pv
+    finally:
+        engine.close()
+    assert answered >= 10, answered
+    assert visit_pv_differs >= 1, visit_pv_differs
+
+
+@pytest.mark.parametrize("walkers", [1, 2])
+@pytest.mark.parametrize("fen", [
+    "8/5k2/8/5P2/8/7r/4q3/2K5 w - - 0 1",  # every white move allows a mate in one
+    "7k/8/6KQ/8/8/8/8/8 b - - 0 1",  # Kg8 only (unsearched on classic), then Qg7#
+    "k7/8/1K6/8/8/8/8/1Q6 b - - 0 1",  # mated in 2
+])
+def test_a_mated_line_shows_the_opponents_mate(out: _Out, walkers: int, fen: str) -> None:
+    """`score mate -N`: the pv runs to the opponent's mate, not the visit line."""
+    worker = SearchWorker(_SpreadEvaluator(), device="cpu", chunk_sims=64, n_walkers=walkers,
+                          walker_gather=8, gumbel_cfg=_gumbel())
+    engine = Engine(worker)
+    mated = 0
+    try:
+        for go in ("go nodes 64", "go nodes 2000"):
+            seg, best = _go(engine, out, fen, go)
+            infos = [_parse_info(ln) for ln in seg if " pv " in ln]
+            mated += any(f["score"][0] == "mate" and f["score"][1] < 0 for f in infos)
+            if infos[-1]["score"][0] == "mate":
+                _assert_mate_lines_deliver(seg, best, fen, None)
+    finally:
+        engine.close()
+    if fen.startswith("k7") and walkers == 1:
+        return  # classic proves no distance here (scored in cp): nothing to check
+    assert mated, fen
+
+
+# -- #1587 x #1299: a ponder phase's mate lines, for the GUI's board -----------
+
+# Ponder roots: Black to move, every reply mated in 2; the predicted reply leads
+# to a MATE_ROOTS position (no mate in 1). The root prior favours it, so the
+# ponder search's visit leader -- the line printed for the GUI; a line led by
+# another reply is not -- is the predicted reply. (Not `8/8/8/8/4RQk1/2K5/8/8 b`
+# -> TWO_MATES: there the visit leader is the other reply g4h3 and no line
+# reaches the GUI at all, the #1587 follow-up that ranks the reply's line first
+# adds it.) A root with ONE legal reply will not do: the classic path returns
+# a forced root's move without simulating it, so the reply has no subtree.
+PONDER_MATES = (
+    ("K7/6k1/4R3/8/5Q2/8/8/8 b - - 0 1", "g7h8"),  # -> MATE_ROOTS[0]
+)
+
+
+@pytest.mark.parametrize(("fen", "reply"), PONDER_MATES)
+def test_a_ponder_mate_line_is_for_the_guis_board_and_delivers_the_mate(
+    out: _Out, fen: str, reply: str,
+) -> None:
+    """The ponder search proves Black is mated (`score mate -N`, pv led by the
+    reply). #1587 re-expresses its lines for the GUI's board (reply stripped,
+    `mate N` for us); #1299 makes a mate line's pv the line that delivers the
+    mate. Together: every `score mate` line the GUI sees is ours (N > 0), legal
+    on the GUI's board, and mates in exactly 2N-1 plies."""
+    root = chess.Board(fen)
+    worker = SearchWorker(_CheckSeeker(root, {reply: 8.0}), device="cpu", chunk_sims=64,
+                          n_walkers=1, gumbel_cfg=_gumbel())
+    engine = Engine(worker, options=EngineOptions(ponder=True))
+    gui = chess.Board(fen)
+    gui.push_uci(reply)
+    try:
+        start = len(out.lines)
+        engine.dispatch(parse_command(f"position fen {fen} moves {reply}"))
+        engine.dispatch(parse_command("go ponder wtime 10000 btime 10000"))
+        deadline = time.monotonic() + 60.0
+        while time.monotonic() < deadline and not any(
+            " score mate " in ln for ln in out.lines[start:]
+        ):
+            time.sleep(0.05)
+        engine.dispatch(parse_command("stop"))
+        assert out.wait_bestmoves(1, timeout=60.0), out.text()
+        infos = [_parse_info(ln) for ln in out.lines[start:]
+                 if ln.startswith("info ") and " pv " in ln]
+        mates = [info for info in infos if info.get("score", ("cp", 0))[0] == "mate"]
+        assert mates, infos  # non-vacuous: the ponder phase proved and printed a mate
+        for info in mates:
+            n = info["score"][1]
+            assert n > 0, f"the opponent's side of the line reached the GUI: {info}"
+            b = gui.copy()
+            for tok in info["pv"]:
+                move = chess.Move.from_uci(tok)
+                assert move in b.legal_moves, (gui.fen(), info)
+                b.push(move)
+            assert b.is_checkmate(), f"score mate {n} pv {info['pv']} does not mate"
+            assert len(info["pv"]) == 2 * n - 1, info
+            assert n in (2, 3), info  # the GUI's board has no mate in 1
+    finally:
+        engine.close()
