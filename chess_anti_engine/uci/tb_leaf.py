@@ -60,6 +60,7 @@ from chess_anti_engine.tablebase import (
     _LOSS_LOGITS,
     _WIN_LOGITS,
     SyzygyProbe,
+    rule50_leaf_status,
 )
 from chess_anti_engine.tb import _tb_ext
 from chess_anti_engine.uci.tb_root import PROBER_NAME, LoadedTables
@@ -84,6 +85,7 @@ class CLeafProbe(SyzygyProbe):
         # The attributes SyzygyProbe's own methods and callers read.
         self._path = tables.configured
         self._cursed_as_draw = bool(cursed_as_draw)
+        self._rule50_clock = self._cursed_as_draw
         self._rule50_aware = False
         self._tablebase = None
         self.tables = tables
@@ -157,15 +159,20 @@ class CLeafProbe(SyzygyProbe):
         # without it cursed wins / blessed losses (+-1) count too.
         win_thresh = 2 if self._cursed_as_draw else 1
         # Without the 50-move rule the clock decides nothing.
-        clock_rule = self._cursed_as_draw
+        clock_rule = self._rule50_clock
         hits = 0
         for k, j in enumerate(picked):
             code = codes[k]
             if code > _CODE_MAX_WDL:
                 continue  # None / refused: no TB answer, the net's WDL stays
             value = code - 2
-            if clock_rule and abs(value) >= win_thresh and int(boards[k].halfmove_clock) != 0:
-                continue  # decisive only within 50 moves of a reset: unproven here
+            if clock_rule:
+                # The shared 50-move rule (tablebase.rule50_leaf_status):
+                # decisive only within 50 moves of a reset, unproven here.
+                status = rule50_leaf_status(value, int(boards[k].halfmove_clock))
+                if status is None:
+                    continue
+                value = 2 if status == 1 else -2 if status == -1 else 0
             i = j if indices is None else int(indices[j])
             if value >= win_thresh:
                 wdl[i] = _WIN_LOGITS

@@ -149,6 +149,121 @@ def test_utilisation_at_ten_percent_refuses_nine_passes(world):
     assert "utilisation reached 10" in d.reasons[0]
 
 
+def _full_sampling_reference(smi, sleep):
+    """``probe_utilisation`` before the early refusal (main at 4a5b75e6a), verbatim but for names:
+    the oracle the early-exit version must agree with on every decision."""
+    peak = 0
+    try:
+        for i in range(g.UTIL_SAMPLES):
+            peak = max(peak, *g._int_lines(smi(["--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"]),
+                                           "utilisation"))
+            if i < g.UTIL_SAMPLES - 1:
+                sleep(1.0)
+    except Exception as exc:
+        return f"utilisation probe failed: {exc}", "utilisation: unreadable"
+    seen = f"utilisation max {peak} % over {g.UTIL_SAMPLES} samples"
+    if peak >= g.UTIL_LIMIT_PCT:
+        return f"GPU utilisation reached {peak} % ({g.UTIL_SAMPLES} samples; needs < {g.UTIL_LIMIT_PCT} %)", seen
+    return None, seen
+
+
+class _RaiseError:
+    pass
+
+
+class _RaiseTimeout:
+    pass
+
+
+# Readings around the 10 % limit, a two-GPU reading on each side, and every unreadable shape:
+# a raising probe (nonzero exit), a timed-out probe, no line, "N/A", and a None return.
+_READINGS = ["0", "9", "10", "11", "97", "3\n9", "9\n10", _RaiseError, _RaiseTimeout, "", "N/A", None]
+
+
+def _limit_reached(reading) -> bool:
+    return isinstance(reading, str) and reading.strip() != "" and all(v.isdigit() for v in reading.split()) \
+        and max(int(v) for v in reading.split()) >= g.UTIL_LIMIT_PCT
+
+
+def _readable(reading) -> bool:
+    return isinstance(reading, str) and reading.strip() != "" and all(v.isdigit() for v in reading.split())
+
+
+class _Sequence:
+    def __init__(self, readings):
+        self.readings, self.calls, self.sleeps = readings, 0, []
+
+    def smi(self, _args):
+        reading = self.readings[self.calls]
+        self.calls += 1
+        if reading is _RaiseError:
+            raise RuntimeError("nvidia-smi --query-gpu=utilization.gpu exited 9")
+        if reading is _RaiseTimeout:
+            raise subprocess.TimeoutExpired("nvidia-smi", 20)
+        return reading
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+
+
+def test_early_refusal_decides_exactly_what_full_sampling_decides_on_every_sequence():
+    """Every 5-sample sequence over _READINGS (12**5 = 248,832). A pass stays a pass with the same
+    five samples and spacing; every refusal stays a refusal. The one stated difference: a sample at
+    or above the limit followed later by an unreadable sample was refused as "probe failed" and is
+    now refused as "utilisation reached" (same decision, same exit code; the unreadable sample is
+    never taken). An unreadable sample before any refusing one is still "probe failed"."""
+    import itertools
+
+    assert g.UTIL_SAMPLES == 5
+    for readings in itertools.product(_READINGS, repeat=g.UTIL_SAMPLES):
+        old, new = _Sequence(readings), _Sequence(readings)
+        old_reason, old_seen = _full_sampling_reference(old.smi, old.sleep)
+        new_reason, new_seen = g.probe_utilisation(new.smi, new.sleep)
+        decisive = next(i for i, r in enumerate([*readings, "0"]) if i == len(readings) or not _readable(r)
+                        or _limit_reached(r))
+        if old_reason is None:
+            assert new_reason is None, readings
+            assert (new_seen, new.calls, new.sleeps) == (old_seen, 5, [1.0] * 4), readings
+            continue
+        assert new_reason is not None, readings  # a refusal never turns into a pass
+        assert new.calls == decisive + 1, readings
+        assert new.sleeps == [1.0] * decisive, readings
+        if _limit_reached(readings[decisive]):
+            taken = [r for r in readings[:decisive + 1] if isinstance(r, str)]  # all readable up to here
+            assert len(taken) == decisive + 1, readings
+            peak = max(int(v) for r in taken for v in r.split())
+            assert new_reason == (f"GPU utilisation reached {peak} % at sample {decisive + 1}/5 "
+                                  f"(needs < {g.UTIL_LIMIT_PCT} %)"), readings
+        else:
+            assert new_reason == old_reason, readings  # the same probe error, never swallowed
+            assert new_reason.startswith("utilisation probe failed: "), readings
+
+
+def test_an_idle_gpu_still_takes_every_utilisation_sample_one_second_apart(world):
+    sleeps: list[float] = []
+    d = decide(world, seams=world.seams(sleep=sleeps.append))
+    assert d.code == 0
+    assert sleeps == [1.0] * (g.UTIL_SAMPLES - 1)
+    assert world.smi.calls == 1 + g.UTIL_SAMPLES  # one memory query, every utilisation sample
+
+
+@pytest.mark.parametrize(("util", "fail_after"), [((97,), None), ((10,), None), ((97,), "util")])
+def test_a_busy_first_sample_refuses_through_check_with_exit_8(world, util, fail_after):
+    class FirstBusyThenFails(FakeSmi):
+        def __call__(self, args):
+            if fail_after and "utilization" in args[0] and self.calls >= 2:
+                raise RuntimeError("nvidia-smi utilization exited 9")
+            return super().__call__(args)
+
+    smi = FirstBusyThenFails(util=util)
+    sleeps: list[float] = []
+    d = decide(world, seams=world.seams(nvidia_smi=smi, sleep=sleeps.append))
+    assert d.code == g.EXIT_REFUSED
+    assert f"GPU utilisation reached {util[0]} % at sample 1/{g.UTIL_SAMPLES}" in d.reasons[0]
+    assert sleeps == []
+    assert smi.calls == 2  # memory, then one utilisation sample
+
+
 @pytest.mark.parametrize("smi", [FakeSmi(fail="memory"), FakeSmi(fail="util"),
                                  FakeSmi(raw={"memory": "N/A\n"}), FakeSmi(raw={"util": ""})])
 def test_every_nvidia_smi_failure_refuses(world, smi):

@@ -4,20 +4,34 @@ Reference detail for `ChessNet`'s multi-task heads (moved out of CLAUDE.md;
 source of truth for the loss wiring is `train/losses.py`).
 
 Policy heads emit policy-size logits — **lc0_1858 compact in production**,
-legacy az_4672 (see the Move Encoding section of CLAUDE.md).
+legacy az_4672 (search itself uses the 4672 action ids; the shared lookups are
+in `moves/torch_maps.py`).
 
 | Head output | Shape | Training target | Target source | Loss | Weight knob |
 |---|---|---|---|---|---|
 | `policy` / `policy_own` | policy logits | `policy_t` (soft) | Gumbel completed-Q **improved policy** over all legal moves (`rec.policy_probs` = softmax(log prior + σ(completed Q)) at the searched root — the paper's recommended target, NOT raw visit counts). Move-selection temperature affects only the played move, not this target. **Optionally retempered at loss time by `policy_target_temp` (default 1.0 = identity, accepted range [0.5, 4.0], startup-only) — see the note below.** | CE, legal-masked | `w_policy` |
 | `policy_soft` | policy logits | `policy_soft_t` (soft) | Same improved policy as `policy_t`, retempered via `apply_policy_temperature(soft_policy_temp)` (typically softer) | CE, legal-masked | `w_soft` |
-| `policy_future` | policy logits | `future_policy_t` (soft) | The t+2 record's `policy_probs` — improved policy at position t+2 (predict-own-reply) | CE, **no** mask | `w_future` |
-| `policy_sf` | policy logits | `sf_policy_t` (soft) | Softmax over SF's MultiPV candidate WDL scores + label smoothing. SF labels are queried at **P1** (after the net's move), so this is the **opponent's reply distribution**, NOT a move-teacher for the sample's own position — the `sf_p0_*` fields (one-ply shift, selfplay rows) provide that. `sf_move_index` is the stored bestmove pointer, used only by the `sf_move_acc` metric. | CE (soft), no mask | `w_sf_move` |
+| `policy_future` | policy logits | `future_policy_t` (soft) | The t+2 record's `policy_probs` — improved policy at position t+2 (predict-own-reply) | CE, masked by the t+2 legal set `future_legal_mask` on rows with `has_future_legal_mask` (unmasked only where the row carries no mask) | `w_future` |
+| `policy_sf` | policy logits | `sf_policy_t` (soft) | Softmax over SF's MultiPV candidate WDL scores + label smoothing. SF labels are queried at **P1** (after the net's move), so this is the **opponent's reply distribution**, NOT a move-teacher for the sample's own position — the `sf_p0_*` fields (one-ply shift, selfplay rows) provide that. `sf_move_index` is the stored bestmove pointer, used only by the `sf_move_acc` metric. | CE (soft), masked by the P1 legal set `sf_legal_mask` on rows with `has_sf_legal_mask`; with `sf_policy_sparse_ce` on, rows carrying `sf_multipv_raw` use sparse CE (`train/sparse_sf_ce.py`) instead | `w_sf_move` |
 | `wdl` | 3 logits | three-way soft blend | `game_frac`·game outcome (one-hot) + `sf_wdl_frac`·SF eval + `search_wdl_frac`·own MCTS root WDL (fracs live-tunable). `sf_wdl` is a **cp-logistic** label (`sf_wdl_use_cp_logistic`, slope/draw-width in config), soft by construction, not SF's native near-one-hot WDL. See the blend note below. Within `wdl_terminal_outcome_plies` of the game's end part of the search share moves to the outcome (default 0 = off) | soft CE on the blend | `w_wdl` + the three `*_frac` knobs |
 | `sf_eval` | 3 logits | `sf_wdl` (soft) | SF's WDL eval only (auxiliary, **not** used in MCTS) | Soft CE | `w_sf_eval` |
 | `categorical` | 32 logits | `categorical_t` (HL-Gauss) | Game outcome as 32-bin Gaussian distribution (distributional value) | CE | `w_categorical` |
 | `volatility` | N scalars | `volatility_t` | Net-derived position volatility signal | Huber (δ=0.1) | `w_volatility` |
 | `sf_volatility` | N scalars | `sf_volatility_t` | SF-derived position volatility signal | Huber (δ=0.1) | `w_sf_volatility` |
 | `moves_left` | 1 scalar | `moves_left` | Plies remaining in the game | smooth L1 | `w_moves_left` |
+| `policy_own` (`sf_own`) | policy logits | `sf_p0_policy_t` (soft) | SF's move distribution at the sample's OWN position (P0, the one-ply-shifted `sf_p0_*` fields, eligible selfplay rows only) | CE, legal-masked, rows with `has_sf_p0` | `w_sf_own` (default 0) |
+| `policy_own` (`sf_own_regret`) | policy logits | `sf_p0_regret_t` | Per-move normalized SF cp-regret at P0 | expected regret Σ p·r, scaled by `sf_regret_gate_scale`, rows with `has_sf_p0_regret` | `w_sf_own_regret` (default 0; see the warning at the term in `losses.py`) |
+| `policy_own` (`sf_policy_floor`) | policy logits | `sf_p0_regret_t` + the stored target's argmax | One-sided probability floor on the SF-approved moves (`sf_policy_floor_deficit`) | floor deficit, rows with `has_sf_p0_regret` | `w_sf_policy_floor` (default 0) |
+| `policy_own` (`sf_shape`) | policy logits | `sf_p0_regret_t` | SF's conditional distribution over the moves it surfaced (`sf_shape_conditional_kl`) | conditional KL, rows with `has_sf_p0_regret` | `w_sf_shape` (default 0) |
+
+The table lists every term of the objective (`EXACT_OBJECTIVE_NAMES` in
+`train/losses.py`: 14 terms). Each term enters `total` only when its weight is
+non-zero (`if w == 0.0: continue`), so a zero-weighted head receives no gradient
+at all, not a `0 * loss` one. Every term is a masked mean over its own rows
+(`masked_mean`, denominator clamped to 1; exact-epoch replay,
+`report_exact_masked_sums`, renormalizes each term corpus-wide instead). Under simple-RL
+`value_rows_per_game > 0` the `wdl` term's per-row loss is multiplied by the
+batch's `value_row_weight` before that mean.
 
 ⚑ **`policy_target_temp` — the MAIN policy target's optional loss-time reshape,
 and it touches TWO heads.** Default `1.0` is an exact identity (the function
@@ -38,9 +52,13 @@ pre-registered in `docs/experiment_ledger.md` (PR #373) and NO arm has run.
 Implementation details:
 
 - Each of the 4 policy heads is a separate `AttentionPolicyHead` (Q/K/underpromo
-  projections) that shares the trunk. Uses `Q@K^T` with `1/√d` scaling plus a
+  projections) that shares the trunk — and, with `policy_embedding_mode` on
+  (`linear` in the SL base and the RL lineage built on it), one shared `policy_embedding`
+  projection in front of all four. Uses `Q@K^T` with `1/√d` scaling plus a
   learnable `log_temp` scalar per head (added Apr 2026 — the `1/√d` scale alone
-  squashed output sharpness below what MCTS targets required).
+  squashed output sharpness below what MCTS targets required). `log_temp` is a
+  1-D parameter, so the Aurora/Muon split puts it in the AdamW no-decay group at
+  the base `lr` (not the matrix multiplier).
 - `wdl` is the ONLY value head used in MCTS search. `sf_eval` and `categorical`
   are auxiliary supervision signals that share the trunk but don't feed the
   search.
@@ -84,6 +102,14 @@ that SF supervision is necessary for the current model nor explains a new
 regression. Compare a declared target change with a matched control under
 the actual optimizer, data and dose, then require fresh playing evidence
 before claiming strength.
+
+**Game outcome under tablebases.** The outcome in the blend (and the
+`categorical` target) is the game result after Syzygy adjudication and
+rescoring. Under the default `syzygy_outcome_mode: rule50_v1` a cursed win or
+blessed loss is a DRAW, and a tablebase win counts only at a reset halfmove
+clock; before 2026-12-01 production labels used `theoretical_wdl`, which
+counted cursed wins as wins. `ShardMeta.syzygy_outcome_mode` records which
+(see [development](development.md#tablebases)).
 
 The cp-logistic SF label is deliberately soft. The historical calibration
 check (2026-07-01) describes that run's selfplay distribution, not every

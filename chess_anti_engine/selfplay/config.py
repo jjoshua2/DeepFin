@@ -82,6 +82,15 @@ class SearchConfig:
     # spent on top of `simulations` and counted in the row's search_budget.
     # False = off and bit-identical. Rationale: mcts.gumbel.GumbelConfig.root_full_width.
     gumbel_root_full_width: bool = False
+    # Search-time twofold rule (#1581): "any_twofold" (default, bit-identical:
+    # an earlier occurrence anywhere in the game is a draw) or
+    # "in_tree_twofold" (lc0: only an occurrence at or after the root).
+    # Rationale: mcts.gumbel.GumbelConfig.repetition_draw.
+    gumbel_repetition_draw: str = "any_twofold"
+    # Floor on the completed-Q spread the min-max rescale divides by (#1582).
+    # 1e-8 = the legacy epsilon, bit-identical.
+    # Rationale: mcts.gumbel.GumbelConfig.q_spread_floor.
+    gumbel_q_spread_floor: float = 1e-8
     # lc0's PolicyTemperature for SELFPLAY search: the policy-head logits are
     # divided by this before they seed the tree, at the root AND at every leaf
     # (mcts.gumbel.apply_policy_temp, shared by the Python and C paths).
@@ -333,7 +342,13 @@ class GameConfig:
     soft_policy_temp: float = 2.0
     timeout_adjudication_threshold: float = 0.90
     volatility_source: str = "raw"
-    syzygy_outcome_mode: str = "theoretical_wdl"
+  # Tablebase outcome rule (chess_anti_engine/tablebase.py, module docstring):
+  # "rule50_v1" (default since 2026-12-01, owner decision) -- cursed wins /
+  # blessed losses are draws, wins/losses decisive only at a reset halfmove
+  # clock -- for in-play adjudication, label rescoring and the in-search probe;
+  # "theoretical_wdl" the legacy theoretical labels; "rule50_match_v1" the
+  # strict finite route. Recorded in ShardMeta.syzygy_outcome_mode.
+    syzygy_outcome_mode: str = "rule50_v1"
     syzygy_path: str | None = None
     # Optional lower-IO Syzygy path for ordinary high-volume Stockfish
     # searches. When set, selfplay can still route non-adjudicated <=6-piece

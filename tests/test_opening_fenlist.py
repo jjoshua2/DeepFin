@@ -151,8 +151,8 @@ def test_tb_adjudication_defers_virgin_fenlist_slot(monkeypatch) -> None:
     st.starting_boards = [board.copy(), board.copy(), board.copy()]
     st.starting_ply_arr = np.full(3, board.ply(), dtype=np.int32)
     st.tb_probe = SimpleNamespace(max_pieces=6)
-    st.game = SimpleNamespace(syzygy_path="/nonexistent-tb-path")
-    monkeypatch.setattr(mgr, "tb_adjudicate_result", lambda _b, _p: "1/2-1/2")
+    st.game = SimpleNamespace(syzygy_path="/nonexistent-tb-path", syzygy_outcome_mode="rule50_v1")
+    monkeypatch.setattr(mgr, "outcome_result", lambda _b, _p, _m: "1/2-1/2")
 
     assert mgr._tb_adjudicate_active_games(st) == 2
     assert list(st.done_arr) == [0, 1, 1]

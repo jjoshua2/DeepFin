@@ -14,20 +14,27 @@ path. Eligibility, WDL label mapping, the DTZ move picker, the in-search
 shortcut and selfplay's adjudication path all live here — anything
 tablebase-shaped rather than training- or search-shaped.
 
-Cursed-win / blessed-loss (±1) handling differs by purpose:
-  * training-label functions (:func:`probe_wdl`, :func:`rescore_game_samples`,
-    :func:`tb_adjudicate_result`) treat cursed as WIN to match the
-    theoretical game outcome the value head is supposed to predict.
-  * in-search functions (:class:`SyzygyProbe`) treat cursed as DRAW to
-    match actual play under the 50-move rule, where a cursed win really
-    does draw.
+Outcome rules (``GameConfig.syzygy_outcome_mode``, recorded in shard meta):
+  * ``rule50_v1`` (the default): ONE 50-move rule, :func:`rule50_status_from_wdl`
+    inside :func:`rule50_match_status`. A cursed win / blessed loss (WDL ±1) is
+    a draw; a win or loss (±2) is decisive only at a reset halfmove clock (at a
+    positive clock even a short DTZ cannot rule out a threefold claim against
+    earlier history, so the position is unresolved: adjudication plays on,
+    rescoring skips it). In-play adjudication (:func:`outcome_result`) and
+    label rescoring (:func:`rescore_game_samples`) use it, and the in-search
+    :class:`SyzygyProbe` applies the same statuses (:func:`rule50_leaf_status`).
+  * ``theoretical_wdl`` (legacy, opt-in): labels count cursed wins / blessed
+    losses as decisive and ignore the clock (:func:`tb_adjudicate_result`,
+    :func:`probe_wdl`), the theoretical game value.
+  * ``rule50_match_v1``: the strict finite route (``selfplay/strict_tb.py``),
+    the same :func:`rule50_match_status` with full-history witnesses.
 """
 from __future__ import annotations
 
 import logging
 import os
 import threading
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import cast
 
@@ -147,6 +154,74 @@ def open_strict_match_tablebase(
         raise
 
 
+#: ``GameConfig.syzygy_outcome_mode`` values (validated in
+#: ``utils/syzygy_config.syzygy_outcome_mode``).
+OUTCOME_RULE50 = "rule50_v1"
+OUTCOME_THEORETICAL = "theoretical_wdl"
+OUTCOME_RULE50_MATCH = "rule50_match_v1"
+
+
+def rule50_status_from_wdl(wdl: int, halfmove_clock: int) -> int | None:
+    """The 50-move rule on a WDL: STM +1 win, -1 loss, 2 draw, None unresolved.
+
+    A cursed win / blessed loss (±1) and a draw are draws at any clock. A win
+    or loss (±2) is decisive at a reset clock -- within 50 moves of a zeroing
+    move it always converts -- and unresolved at a positive clock. The single
+    decision behind :func:`rule50_match_status` (strict selfplay, arena and
+    match adjudication), the default selfplay labels (:func:`outcome_result`)
+    and the in-search probe (:func:`rule50_leaf_status`).
+    """
+    if wdl not in (-2, -1, 0, 1, 2):
+        raise ValueError(f"invalid Syzygy WDL {wdl}")
+    if abs(wdl) <= 1:
+        return 2
+    if halfmove_clock == 0:
+        return 1 if wdl > 0 else -1
+    return None
+
+
+def rule50_leaf_status(
+    wdl: int, halfmove_clock: int, dtz: Callable[[], int | None] | None = None,
+) -> int | None:
+    """:func:`rule50_status_from_wdl` for a search leaf, optionally DTZ-aware.
+
+    With ``dtz`` (a thunk returning the leaf's DTZ, or None when no DTZ table
+    covers it) a positive-clock win/loss is decided by the DTZ with the
+    conservative bound: decisive when ``|dtz| + clock <= 99``, a draw when
+    ``>= 101``, unresolved at exactly 100. Why: a stored DTZ can be one ply
+    SHORT of the real distance, never long (Fathom ``tbprobe.c``,
+    ``probe_dtz``: "a return value -n can mean a loss in n+1 ply and a return
+    value +n can mean a win in n+1 ply"; certain only "if dtz +
+    50-move-counter <= 99"). Reproduced on the production tables (reviewer D,
+    #1619: 6 of 375 decisive positions one ply short, all losses, e.g.
+    ``8/8/8/5K2/1nR4k/8/8/8 b - - 99``), and the ``<= 100`` root rule claimed a
+    win at ``8/8/8/5K2/1n5k/8/8/2R5 w - - 98`` that a play-out shows is a draw.
+    No caller in this module passes ``dtz`` yet; the UCI root/leaf follow-ups
+    bring the callers and their play-out tests. Without it (the python-chess selfplay probe, where a DTZ
+    probe per leaf is too slow) it stays unresolved: lc0's clock-0 rule. A DTZ
+    that contradicts the WDL is unresolved.
+
+    ⚑ The DTZ only bounds the 50-move rule. At a positive clock the game
+    since the last zeroing move can still be repeated into a threefold claim
+    (reviewer D on #1619: `8/8/8/4k3/8/8/3K4/3R4 w - - 0 1` then
+    d2e2 e5f6 e2d2 f6e5 d2c2 e5f5 c2d2 reads LOSS by DTZ, yet f5e5 claims a
+    draw). Pass ``dtz`` only where no position of that window can recur;
+    otherwise keep the clock-0 rule.
+    """
+    status = rule50_status_from_wdl(wdl, halfmove_clock)
+    if status is not None or dtz is None:
+        return status
+    d = dtz()
+    if d is None or d == 0 or (d > 0) != (wdl > 0):
+        return None
+    total = abs(int(d)) + int(halfmove_clock)
+    if total <= 99:
+        return 1 if wdl > 0 else -1
+    if total >= 101:
+        return 2
+    return None
+
+
 def rule50_match_status(
     board: chess.Board,
     tablebase: chess.syzygy.Tablebase,
@@ -198,11 +273,7 @@ def rule50_match_status_given(
         raise MatchTablebaseError(f"WDL/DTZ sign mismatch: {board.fen()}")
     if (abs(wdl) == 2 and abs(dtz) > 100) or (abs(wdl) == 1 and abs(dtz) <= 100):
         raise MatchTablebaseError(f"WDL/DTZ magnitude mismatch: {board.fen()}")
-    if abs(wdl) == 1:
-        return 2
-    if board.halfmove_clock == 0:
-        return 1 if wdl > 0 else -1
-    return None
+    return rule50_status_from_wdl(wdl, board.halfmove_clock)
 
 
 def rule50_match_result(
@@ -440,9 +511,68 @@ def probe_best_move(board: chess.Board, syzygy_path: str) -> chess.Move | None:
     return picked[0]
 
 
+def rule50_result(
+    board: chess.Board, tablebase: chess.syzygy.Tablebase, *, max_pieces: int = 7,
+) -> str | None:
+    """``rule50_v1`` result string for ``board`` on a GIVEN table set, or None:
+    not covered, unresolved (a positive-clock win/loss), or a probe the strict
+    rule refuses (a missing WDL or DTZ table, WDL and DTZ that disagree). It is
+    :func:`rule50_match_status`, never a copy -- callers with their own table
+    set (an offline rescore on larger tables) call this."""
+    if chess.popcount(board.occupied) > max_pieces or board.castling_rights:
+        return None
+    try:
+        status = rule50_match_status(board, tablebase, max_pieces=max_pieces)
+    except MatchTablebaseError:
+        return None
+    if status is None:
+        return None
+    if status == 2:
+        return "1/2-1/2"
+    return "1-0" if (status == 1) == (board.turn == chess.WHITE) else "0-1"
+
+
+def earliest_rule50_decision(
+    boards: Iterable[chess.Board], tablebase: chess.syzygy.Tablebase, *, max_pieces: int = 7,
+) -> tuple[int, str] | None:
+    """(index, result) of the FIRST board at which :func:`rule50_result` gives a
+    decided result, or None. For callers that adjudicate a game at its earliest
+    decided position (e.g. an offline rescore); ``rescore_game_samples`` uses
+    the last one."""
+    for index, board in enumerate(boards):
+        result = rule50_result(board, tablebase, max_pieces=max_pieces)
+        if result is not None:
+            return index, result
+    return None
+
+
+def rule50_adjudicate_result(board: chess.Board, syzygy_path: str) -> str | None:
+    """:func:`rule50_result` on the cached handle for ``syzygy_path``."""
+    if not is_tb_eligible(board):
+        return None
+    tb = get_tablebase(syzygy_path)
+    if tb is None:
+        return None
+    return rule50_result(board, tb)
+
+
+def outcome_result(
+    board: chess.Board, syzygy_path: str, outcome_mode: str = OUTCOME_RULE50,
+) -> str | None:
+    """In-play adjudication / label result under ``outcome_mode``:
+    :func:`rule50_adjudicate_result` for ``rule50_v1``, the legacy
+    :func:`tb_adjudicate_result` for ``theoretical_wdl``."""
+    if outcome_mode == OUTCOME_RULE50:
+        return rule50_adjudicate_result(board, syzygy_path)
+    if outcome_mode == OUTCOME_THEORETICAL:
+        return tb_adjudicate_result(board, syzygy_path)
+    raise ValueError(f"outcome_result: unsupported syzygy_outcome_mode {outcome_mode!r}")
+
+
 def rescore_game_samples(
     boards_history: list[chess.Board],
     syzygy_path: str,
+    outcome_mode: str = OUTCOME_RULE50,
 ) -> str | None:
     """Walk ``boards_history`` and relabel the whole game to the LAST
     TB-proven result (``"1-0"`` / ``"0-1"`` / ``"1/2-1/2"``).
@@ -453,13 +583,19 @@ def rescore_game_samples(
     be the drawn KRvKR position; the last is the won KRvK, which is correct.
 
     Returns ``None`` if no board in the history was TB-eligible.
+
+    ``outcome_mode`` picks the rule (:func:`outcome_result`). Under
+    ``rule50_v1`` a cursed win is a draw and a positive-clock win/loss is
+    unresolved (skipped), so the last RESOLVED position decides.
     """
-    last: str | None = None
-    for board in boards_history:
-        result = tb_adjudicate_result(board, syzygy_path)
+    # The LAST decided position wins, so walk backwards and stop at the first
+    # one: a rule50 probe (claim check + DTZ) costs ~2 ms, and a game that
+    # played an endgame through holds dozens of eligible positions.
+    for board in reversed(boards_history):
+        result = outcome_result(board, syzygy_path, outcome_mode)
         if result is not None:
-            last = result
-    return last
+            return result
+    return None
 
 
 def tb_adjudicate_result(
@@ -467,12 +603,10 @@ def tb_adjudicate_result(
 ) -> str | None:
     """If ``board`` is TB-eligible and in a probable material, return the
     game result string ("1-0" / "0-1" / "1/2-1/2") from the TB's view.
-    Cursed/blessed treated as decisive (training-label convention).
-
-    Used by selfplay in-play adjudication (end the game here, save the
-    remaining compute) and by :func:`rescore_game_samples` (relabel an
-    already-finished game). Returns ``None`` if not TB-eligible or the
-    probe fails.
+    Cursed/blessed treated as decisive, clock ignored: the legacy
+    ``theoretical_wdl`` rule (:func:`outcome_result`; the default
+    ``rule50_v1`` is :func:`rule50_adjudicate_result`). Returns ``None`` if
+    not TB-eligible or the probe fails.
     """
     wdl = probe_wdl(board, syzygy_path)
     if wdl is None:
@@ -536,8 +670,11 @@ class SyzygyProbe:
     ``uci/tb_leaf.CLeafProbe`` (same interface and semantics, C prober).
 
     Cursed-win / blessed-loss treated as DRAWS here — matches 50-move-rule
-    play. Training *labels* diverge and treat cursed as decisive; use
-    :func:`tb_adjudicate_result` or :func:`probe_wdl` for that.
+    play — and (``rule50_clock=True``, the default) a win/loss is a result
+    only at a reset halfmove clock (:func:`rule50_leaf_status`, the same
+    statuses as the default ``rule50_v1`` labels and the UCI leaf probe); at a
+    positive clock the leaf keeps the net's WDL. ``rule50_clock=False`` is the
+    legacy clock-blind probe (selfplay under ``theoretical_wdl``).
 
     Holds only the path string. The actual :class:`chess.syzygy.Tablebase`
     handle is fetched (and cached) via :func:`get_tablebase`, so multiple
@@ -559,6 +696,7 @@ class SyzygyProbe:
         cursed_as_draw: bool = True,
         rule50_aware: bool = False,
         tablebase: chess.syzygy.Tablebase | None = None,
+        rule50_clock: bool = True,
     ) -> None:
         """``max_pieces`` caps the filter piece-count; if None (default) we
         detect it from the opened tables' material keys so a user with only
@@ -580,6 +718,8 @@ class SyzygyProbe:
         self._path = syzygy_path
         self._cursed_as_draw = bool(cursed_as_draw)
         self._rule50_aware = bool(rule50_aware)
+        # The clock-0 rule applies only under the 50-move rule.
+        self._rule50_clock = bool(rule50_clock) and self._cursed_as_draw
         if self._rule50_aware and tablebase is None:
             raise MatchTablebaseError(
                 "rule50-aware search requires an explicitly opened strict match tablebase"
@@ -682,6 +822,15 @@ class SyzygyProbe:
             except Exception as exc:
                 _log.debug("syzygy probe failed on %s: %r", cb.fen(), exc)
                 continue
+            if self._rule50_clock:
+                # The 50-move rule (rule50_leaf_status, clock-0 rule): ±1 is a
+                # draw, ±2 decisive only at a reset clock; at a positive clock
+                # the DTZ may not fit the moves left, so no TB answer (the
+                # net's WDL stays), as the UCI leaf probe does.
+                status = rule50_leaf_status(int(wdl_val), int(cb.halfmove_clock))
+                if status is None:
+                    continue
+                wdl_val = 2 if status == 1 else -2 if status == -1 else 0
   # Decisive threshold depends on 50-move-rule semantics:
   # cursed_as_draw=True (default) => only ±2 counts as decisive;
   # cursed_as_draw=False          => ±1 counts too.

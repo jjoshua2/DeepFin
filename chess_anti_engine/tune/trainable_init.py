@@ -9,8 +9,12 @@ Four phases that run once at trial startup (before the main loop):
 """
 from __future__ import annotations
 
+import dataclasses
 import logging
 import math
+import os
+from dataclasses import dataclass, field
+from typing import Any
 from pathlib import Path
 
 import numpy as np
@@ -32,7 +36,12 @@ from chess_anti_engine.model import (
 from chess_anti_engine.moves import policy_size_for_encoding
 from chess_anti_engine.replay import ArrayReplayBuffer, DiskReplayBuffer
 from chess_anti_engine.replay.disk_buffer import resume_open_capacity
-from chess_anti_engine.replay.shard import copy_or_link_shard, iter_shard_paths, load_shard_arrays
+from chess_anti_engine.replay.shard import (
+    copy_or_link_shard,
+    delete_shard_path,
+    iter_shard_paths,
+    load_shard_arrays,
+)
 from chess_anti_engine.tune._utils import (
     DURABLE_GATE_STATE,
     SIDECAR_PID_STATE,
@@ -63,6 +72,11 @@ from chess_anti_engine.tune.trainable_config_ops import (
     reject_sf_budget_topology,
 )
 from chess_anti_engine.tune.trainable_metrics import _count_jsonl_rows
+from chess_anti_engine.tune.replay_identity import (
+    SIDECAR_REPLAY_IDENTITY,
+    directory_fingerprint,
+    verify_replay_identity,
+)
 from chess_anti_engine.tune.trial_config import RestoreResult, TrialConfig
 
 log = logging.getLogger(__name__)
@@ -172,6 +186,382 @@ def peek_checkpoint_arch(ckpt) -> dict | None:
     return arch if isinstance(arch, dict) else None
 
 
+# ── Resume completeness ────────────────────────────────────────────────────
+# A Ray checkpoint handed to a trial means "continue this run". The owner's rule
+# for recovery is that model, optimizer, RNG, sampler and schedule come back
+# TOGETHER; a partial restore is never acceptable. Before this check a folder
+# without `trainer.pt` restored PID, RNG and trial meta and then trained the
+# freshly initialised net, silently (the 2026-12-01 deploy-readiness audit found
+# every live checkpoint in exactly that state after an archive pass).
+#
+# How a first launch is told apart from a broken resume: Ray passes a checkpoint
+# ONLY when it restores a trial. A first launch, a fresh bootstrap and a
+# salvage-pool import all arrive with ``ckpt is None`` and never reach these
+# checks. Salvage keeps its own, deliberately partial, ``salvage_restore_*``
+# contract (``_restore_from_salvage_pool``).
+#
+# Required in every Ray checkpoint (the trial checkpoint writer,
+# ``trainable_report._save_trial_checkpoint`` plus the PID persist in
+# ``trainable_phases``, writes each of these on every save):
+#   trainer.pt        model, optimizer, scheduler, step, peak LR, ZClip EMA
+#   trial_meta.json   owner trial (cross-trial detection), global_iter
+#                     (iteration/schedule counter), current_window (sampler window)
+#   pid_state.json    difficulty controller -- only when sf_pid_enabled
+#   rng_state.json    replay sampling RNG -- only for a SAME-trial resume; a
+#                     PB2 exploit clone forks a fresh stream by design
+# Optional, with the reason:
+#   holdout.npz       required when trial_meta.json says holdout_rows_saved > 0;
+#                     otherwise optional (a zero-row holdout writes no file)
+#   replay_identity.json  required when trial_meta.json records replay_fingerprint;
+#                     the replay directory is checked against it before the
+#                     buffer opens (``_check_replay_identity``; rules in
+#                     tune/replay_identity.py). Absent on older checkpoints: WARNING.
+#   trainer.pt torch_rng  torch's generator states; installed on a same-trial
+#                     resume, refused if recorded but not installable. Absent on
+#                     older checkpoints: WARNING.
+#   swa_model         present only when SWA is enabled (then required)
+#   arch, opt_param_names, grad_clip_mode, fresh_rl_donor_provenance
+#                     older writers omitted them; each has a defined fallback
+#   Acknowledged migrations: a run config whose config-owned model keys
+#                     (``_RESUME_CONFIG_OWNED_ENCODING_KEYS``) differ from the
+#                     checkpoint's REFUSES, naming each changed key and the
+#                     tensors it re-initialises or drops (``derive_resume_migration``),
+#                     unless RESUME_ACCEPT_MIGRATION_ENV names EXACTLY those keys.
+#                     Accepted, it is logged and recorded. Any other loss refuses.
+#   A POISONED ZClip EMA (non-finite / negative variance) refuses unless
+#                     RESUME_RESET_NONFINITE_ZCLIP_ENV=1 (the only override).
+#   holdout/EMA/yaml_keys/salvage fields in trial_meta.json  (same)
+# After `Trainer.load`, a same-trial resume must also show every model tensor
+# loaded and the optimizer and scheduler state accepted (``CheckpointLoadReport``);
+# the loader's warm-start fallbacks are a partial restore on a resume. The
+# model-only restore of a cross-trial clone whose optimizer family differs is
+# the one documented partial path and is left as it was.
+RESUME_REQUIRED_TRAINER_KEYS: tuple[str, ...] = (
+    "model", "opt", "scheduler", "step", "peak_lr", "zclip",
+)
+RESUME_REQUIRED_META_KEYS: tuple[str, ...] = (
+    "owner_trial_id", "global_iter", "current_window",
+)
+
+
+class IncompleteResumeCheckpointError(RuntimeError):
+    """A trial resume whose checkpoint cannot restore every component."""
+
+
+# The ONE override of the resume completeness check, and it is narrow: a saved
+# ZClip EMA that is poisoned (non-finite, or a negative variance) must not be
+# loaded, and resetting it silently would be a partial restore. With this
+# environment variable set to exactly "1" the resume proceeds with ONLY the
+# clip statistics reset; it is logged at WARNING and recorded in the next
+# checkpoint's trial_meta.json (``resume_reset_nonfinite_zclip``).
+RESUME_RESET_NONFINITE_ZCLIP_ENV = "CAE_RESUME_RESET_NONFINITE_ZCLIP"
+
+# A resume under a run config whose config-owned model keys differ from the
+# checkpoint's is a MIGRATION (tensors re-initialised or dropped, or the same
+# tensors fed a different encoding). It refuses unless this variable names the
+# changed keys, comma-separated, and the set matches the derived set EXACTLY: a
+# subset, a superset, or a value set when nothing changed (stale) all refuse.
+RESUME_ACCEPT_MIGRATION_ENV = "CAE_RESUME_ACCEPT_MIGRATION"
+
+# Accepts a refused replay check for the directory EXACTLY as it is now: the
+# value must equal ``replay_identity.directory_fingerprint`` (printed in the
+# refusal). Set when nothing is refused, or with no record, it refuses (stale).
+RESUME_ACCEPT_REPLAY_ENV = "CAE_RESUME_ACCEPT_REPLAY"
+# Accepts a recorded torch generator state that cannot be installed on a CUDA
+# resume (only the value "1"); stale use refuses.
+RESUME_ACCEPT_RNG_RESET_ENV = "CAE_RESUME_ACCEPT_RNG_RESET"
+
+
+def _plain_name(name: str) -> str:
+    """A state-dict / parameter name without torch.compile's wrapper segment."""
+    return name.removeprefix("_orig_mod.").replace("._orig_mod.", ".")
+
+
+@dataclass(frozen=True)
+class ResumeMigration:
+    """How the running model departs from the checkpoint's own ``arch``.
+
+    ``changed`` maps each config-owned key whose run-config value differs from
+    the checkpoint's to ``(checkpoint value, run value)``; ``tensors_by_key``
+    names the state-dict keys that change alone would add, drop or reshape
+    (``None``: the key cannot be built on its own, only together with the other
+    changed keys); ``tensors`` is every state-dict key that differs between the
+    checkpoint-arch model and the running one.
+    """
+
+    changed: dict[str, tuple[Any, Any]] = field(default_factory=dict)
+    tensors_by_key: dict[str, tuple[str, ...] | None] = field(default_factory=dict)
+    tensors: frozenset[str] = frozenset()
+
+    def describe(self) -> str:
+        parts = []
+        for key in sorted(self.changed):
+            old, new = self.changed[key]
+            own = self.tensors_by_key.get(key)
+            if own is None:
+                what = "tensors: only buildable together with the other changed keys"
+            elif own:
+                what = f"tensors re-initialised or dropped: {list(own)}"
+            else:
+                what = "no tensor changes shape -- the SAME weights see a different encoding"
+            parts.append(f"{key}: {old!r} -> {new!r} ({what})")
+        attributed = {t for own in self.tensors_by_key.values() if own for t in own}
+        joint = sorted(self.tensors - attributed)
+        if joint:
+            parts.append(f"changed only by the combination: {joint}")
+        return "; ".join(parts)
+
+
+def _shape_map(model) -> dict[str, tuple[int, ...]]:
+    return {_plain_name(k): tuple(v.shape) for k, v in model.state_dict().items()}
+
+
+def _shape_diff(a: dict, b: dict) -> frozenset[str]:
+    return frozenset(k for k in a.keys() | b.keys() if a.get(k) != b.get(k))
+
+
+def derive_resume_migration(arch: dict | None, live_cfg: Any, model) -> ResumeMigration:
+    """The migration a resume of a checkpoint with ``arch`` into ``model`` is.
+
+    On resume the model is built with topology from the checkpoint ``arch`` and
+    the ``_RESUME_CONFIG_OWNED_ENCODING_KEYS`` from the run config
+    (``model.resume_model_config_from_arch``), so the only way the running model
+    departs from the checkpoint is through those keys. ``live_cfg`` is the
+    running model's ``ModelConfig`` (``Trainer._model_config``); ``model`` is the
+    running model (``None``: built from ``live_cfg``). The models are
+    built on the ``meta`` device (no memory). No arch (older checkpoints) or no
+    live config means nothing is derivable, and any tensor loss then refuses.
+    """
+    if not isinstance(arch, dict) or live_cfg is None:
+        return ResumeMigration()
+    from chess_anti_engine.model import (
+        _RESUME_CONFIG_OWNED_ENCODING_KEYS,
+        build_model,
+        model_config_from_manifest_dict,
+    )
+
+    saved_cfg = model_config_from_manifest_dict(arch)
+    changed = {
+        k: (getattr(saved_cfg, k), getattr(live_cfg, k))
+        for k in _RESUME_CONFIG_OWNED_ENCODING_KEYS
+        if getattr(saved_cfg, k) != getattr(live_cfg, k)
+    }
+    if not changed:
+        return ResumeMigration()
+    with torch.device("meta"):
+        saved = _shape_map(build_model(saved_cfg))
+    by_key: dict[str, tuple[str, ...] | None] = {}
+    for key, (_old, new) in changed.items():
+        try:
+            with torch.device("meta"):
+                alone = _shape_map(build_model(dataclasses.replace(saved_cfg, **{key: new})))
+        except (ValueError, TypeError, KeyError, RuntimeError):
+            by_key[key] = None
+            continue
+        by_key[key] = tuple(sorted(_shape_diff(saved, alone)))
+    if model is None:
+        with torch.device("meta"):
+            model = build_model(live_cfg)
+    return ResumeMigration(
+        changed=changed, tensors_by_key=by_key, tensors=_shape_diff(saved, _shape_map(model)),
+    )
+
+
+def _acknowledged_migration_keys() -> frozenset[str] | None:
+    raw = os.environ.get(RESUME_ACCEPT_MIGRATION_ENV)
+    if raw is None or not raw.strip():
+        return None
+    return frozenset(k.strip() for k in raw.split(",") if k.strip())
+
+
+def _json_safe(value: Any) -> Any:
+    return value if isinstance(value, (str, int, float, bool, type(None))) else repr(value)
+
+
+def _refuse_incomplete_resume(ckpt_dir: Path, problems: list[str]) -> None:
+    if not problems:
+        return
+    raise IncompleteResumeCheckpointError(
+        f"REFUSING to resume from {ckpt_dir}: the checkpoint is incomplete -- "
+        + "; ".join(problems)
+        + ". A resume restores model, optimizer, RNG, sampler, schedule and PID "
+        "together or not at all; continuing would train a partially fresh run "
+        "under the old run's identity. Restore the missing file(s) into this "
+        "folder (e.g. from an archive copy), or start a NEW trial deliberately "
+        "(fresh launch, or a salvage-pool import) instead of resuming."
+    )
+
+
+def _required_sidecar(ckpt_dir: Path, name: str, what: str, problems: list[str]) -> dict | None:
+    path = ckpt_dir / name
+    if not path.exists():
+        problems.append(f"{name} ({what}) is missing")
+        return None
+    obj = load_optional_json(path)
+    if obj is None:
+        problems.append(f"{name} ({what}) exists but is unreadable")
+    return obj
+
+
+def _check_resume_load_report(
+    ckpt_dir: Path, trainer, *, migration: ResumeMigration | None = None,
+    torch_rng_why: str | None = None,
+) -> None:
+    """Refuse a same-trial resume that `Trainer.load` restored only in part.
+
+    ``migration`` is ``derive_resume_migration``. A non-empty one refuses unless
+    ``RESUME_ACCEPT_MIGRATION_ENV`` names exactly its changed keys; accepted,
+    its tensors may come up fresh, and the keys and tensors are logged at
+    WARNING and recorded (``trainer.resume_accepted_migration`` -> trial_meta
+    and the result row). Any other missing, shape-skipped or unexpected tensor
+    -- or dropped optimizer moment -- refuses regardless.
+    """
+    migration = migration if migration is not None else ResumeMigration()
+    migrated = migration.tensors
+    report = getattr(trainer, "last_load_report", None)
+    if report is None:
+        _refuse_incomplete_resume(ckpt_dir, [
+            "trainer.pt was loaded but the trainer reported nothing about what "
+            "it restored, so completeness cannot be shown",
+        ])
+        return
+    problems: list[str] = []
+    ack = _acknowledged_migration_keys()
+    if migration.changed:
+        wanted = ",".join(sorted(migration.changed))
+        if ack != frozenset(migration.changed):
+            given = (
+                f"{RESUME_ACCEPT_MIGRATION_ENV}={','.join(sorted(ack))} does not match"
+                if ack is not None else "it is not acknowledged"
+            )
+            problems.append(
+                "the run config changes config-owned model keys from the "
+                f"checkpoint's -- {migration.describe()} -- and {given}. To "
+                "continue the run as it was, resume under a copy of ITS OWN yaml; "
+                f"to migrate deliberately, set {RESUME_ACCEPT_MIGRATION_ENV}={wanted} "
+                "(exactly these keys)"
+            )
+    elif ack is not None:
+        problems.append(
+            f"{RESUME_ACCEPT_MIGRATION_ENV}={','.join(sorted(ack))} is set but the "
+            "run config changes no config-owned model key from the checkpoint's "
+            "(a stale acknowledgement); unset it"
+        )
+    absent = [k for k in RESUME_REQUIRED_TRAINER_KEYS if k not in report.payload_keys]
+    if absent:
+        problems.append(f"trainer.pt lacks {absent}")
+    fresh = tuple(_plain_name(k) for k in (
+        *report.model_missing, *report.model_shape_skipped, *report.model_unexpected,
+    ))
+    slots_reset = tuple(_plain_name(k) for k in report.optimizer_slots_reset)
+    undeclared = sorted({k for k in fresh if k not in migrated})
+    if undeclared:
+        problems.append(
+            "trainer.pt did not load every model tensor, and these are not part "
+            f"of a declared migration: {undeclared[:8]}"
+            + (f" (+{len(undeclared) - 8} more)" if len(undeclared) > 8 else "")
+        )
+    if not report.optimizer_restored:
+        problems.append("the optimizer state in trainer.pt was rejected (it would cold-start)")
+    elif report.optimizer_state_empty:
+        problems.append(
+            "the optimizer state in trainer.pt holds no per-parameter moments for "
+            f"{list(report.optimizer_empty_parts) or ['the optimizer']} although the "
+            "checkpoint trained (step > 0); those moments would cold-start"
+        )
+    undeclared_moments = sorted(k for k in slots_reset if k not in migrated)
+    if undeclared_moments:
+        problems.append(
+            f"the optimizer moments of {undeclared_moments[:5]} did not fit and were dropped"
+        )
+    if not report.scheduler_restored:
+        problems.append(
+            "the LR scheduler state in trainer.pt was not restored"
+            + (f" ({report.scheduler_problem})" if report.scheduler_problem else "")
+        )
+    rng_ack = os.environ.get(RESUME_ACCEPT_RNG_RESET_ENV)
+    rng_failed = report.torch_rng_recorded and not report.torch_rng_restored
+    if rng_failed and rng_ack == "1":
+        msg = (
+            f"[trial] WARNING: {RESUME_ACCEPT_RNG_RESET_ENV}=1 -- torch's generator "
+            f"states in {ckpt_dir}/trainer.pt could not be restored ({torch_rng_why}); "
+            "torch's RNG continues from this process's seed. Recorded in "
+            "trial_meta.json and the result row."
+        )
+        print(msg, flush=True)
+        log.warning(msg)
+        trainer.resume_accepted_rng_reset = True
+    elif rng_failed:
+        problems.append(
+            "torch's generator states in trainer.pt could not be restored"
+            + (f" ({torch_rng_why})" if torch_rng_why else "")
+            + f"; to resume with torch's RNG reset, set {RESUME_ACCEPT_RNG_RESET_ENV}=1"
+        )
+    elif rng_ack is not None:
+        problems.append(
+            f"{RESUME_ACCEPT_RNG_RESET_ENV}={rng_ack} is set but nothing needs it "
+            "(a stale acknowledgement); unset it"
+        )
+    if report.torch_rng_cuda_skipped:
+        msg = (
+            f"[trial] WARNING: resume from {ckpt_dir}: CPU resume -- torch's CPU "
+            "generator was restored; the recorded CUDA generator states were skipped "
+            "(no CUDA here; they drive nothing on CPU)"
+        )
+        print(msg, flush=True)
+        log.warning(msg)
+    if not report.torch_rng_recorded:
+        msg = (
+            f"[trial] WARNING: resume from {ckpt_dir}: trainer.pt records no torch "
+            "generator state (written before #1627); torch's RNG continues from "
+            "this process's seed"
+        )
+        print(msg, flush=True)
+        log.warning(msg)
+    if report.swa_expected and not report.swa_restored and not migrated:
+        # Under a declared migration the SWA average holds the OLD shapes and
+        # cannot load as a whole; it restarts, and the log below says so.
+        problems.append("SWA is enabled but trainer.pt's swa_model was not restored")
+    if not report.zclip_restored:
+        if not report.zclip_payload_poisoned:
+            problems.append("the ZClip adaptive EMA in trainer.pt could not be restored")
+        elif os.environ.get(RESUME_RESET_NONFINITE_ZCLIP_ENV) == "1":
+            msg = (
+                f"[trial] WARNING: {RESUME_RESET_NONFINITE_ZCLIP_ENV}=1 -- the "
+                f"checkpoint's ZClip EMA in {ckpt_dir} is poisoned (non-finite or "
+                "negative variance); ONLY the clip statistics restart warmup, "
+                "every other component was restored. Recorded in trial_meta.json."
+            )
+            print(msg, flush=True)
+            log.warning(msg)
+            trainer.resume_reset_nonfinite_zclip = True
+        else:
+            problems.append(
+                "the ZClip adaptive EMA in trainer.pt is poisoned (non-finite or "
+                "negative variance) and must not be loaded; to resume with ONLY "
+                f"the clip statistics reset, set {RESUME_RESET_NONFINITE_ZCLIP_ENV}=1"
+            )
+    _refuse_incomplete_resume(ckpt_dir, problems)
+    if migration.changed:
+        swa_note = (
+            "; the SWA average restarts" if report.swa_expected and not report.swa_restored else ""
+        )
+        msg = (
+            f"[trial] WARNING: resume from {ckpt_dir}: ACKNOWLEDGED config-owned "
+            f"migration ({RESUME_ACCEPT_MIGRATION_ENV}) -- {migration.describe()}"
+            f"{swa_note}. Recorded in trial_meta.json and the result row."
+        )
+        print(msg, flush=True)
+        log.warning(msg)
+        trainer.resume_accepted_migration = {
+            "keys": {
+                k: [_json_safe(old), _json_safe(new)]
+                for k, (old, new) in sorted(migration.changed.items())
+            },
+            "tensors": sorted(migration.tensors),
+        }
+
+
 def _restore_from_ray_checkpoint(
     *, ckpt, trainer, config: dict, device: str, trial_id: str, rr: RestoreResult,
 ) -> tuple[dict | None, dict | None]:
@@ -186,11 +576,56 @@ def _restore_from_ray_checkpoint(
     ckpt_dir = Path(ckpt.to_directory())
     maybe = ckpt_dir / "trainer.pt"
     rr.holdout_state_dir = ckpt_dir
-    rr.restored_pid_state = load_optional_json(ckpt_dir / SIDECAR_PID_STATE)
-    restored_rng_state = load_optional_json(ckpt_dir / SIDECAR_RNG_STATE)
-    restored_trial_meta = load_optional_json(ckpt_dir / SIDECAR_TRIAL_META)
-    if not maybe.exists():
-        return restored_trial_meta, restored_rng_state
+    # Every required FILE is checked before anything is loaded, so this refusal
+    # leaves the trainer and RNG untouched (see "Resume completeness" above).
+    problems: list[str] = []
+    if not maybe.is_file():
+        problems.append(
+            "trainer.pt (model, optimizer, scheduler, step, ZClip) is missing"
+        )
+    restored_trial_meta = _required_sidecar(
+        ckpt_dir, SIDECAR_TRIAL_META, "owner trial, global_iter, sampler window", problems,
+    )
+    same_trial = True
+    if restored_trial_meta is not None:
+        absent = [k for k in RESUME_REQUIRED_META_KEYS if k not in restored_trial_meta]
+        if absent:
+            problems.append(f"{SIDECAR_TRIAL_META} lacks {absent}")
+        owner = str(restored_trial_meta.get("owner_trial_id", "") or "")
+        same_trial = not owner or owner == trial_id
+        saved_rows = restored_trial_meta.get("holdout_rows_saved")
+        if type(saved_rows) is int and saved_rows > 0 and not (ckpt_dir / "holdout.npz").is_file():
+            problems.append(
+                f"holdout.npz (the {saved_rows} frozen holdout rows trial_meta.json "
+                "says were saved) is missing"
+            )
+    if (
+        same_trial and restored_trial_meta is not None
+        and "replay_fingerprint" in restored_trial_meta
+    ):
+        record = _required_sidecar(
+            ckpt_dir, SIDECAR_REPLAY_IDENTITY, "replay window identity", problems,
+        )
+        if record is not None:
+            if record.get("fingerprint") != restored_trial_meta["replay_fingerprint"]:
+                problems.append(
+                    f"{SIDECAR_REPLAY_IDENTITY} does not match the replay fingerprint "
+                    f"{SIDECAR_TRIAL_META} recorded"
+                )
+            rr.replay_identity = record
+    if bool(config.get("sf_pid_enabled", True)):
+        rr.restored_pid_state = _required_sidecar(
+            ckpt_dir, SIDECAR_PID_STATE, "PID difficulty state", problems,
+        )
+    else:
+        rr.restored_pid_state = load_optional_json(ckpt_dir / SIDECAR_PID_STATE)
+    if same_trial:
+        restored_rng_state = _required_sidecar(
+            ckpt_dir, SIDECAR_RNG_STATE, "replay sampling RNG", problems,
+        )
+    else:
+        restored_rng_state = load_optional_json(ckpt_dir / SIDECAR_RNG_STATE)
+    _refuse_incomplete_resume(ckpt_dir, problems)
 
     owner_optimizer = (
         str(restored_trial_meta.get("optimizer", "") or "")
@@ -213,6 +648,20 @@ def _restore_from_ray_checkpoint(
     else:
         trainer.load(maybe)
         rr.startup_source = "checkpoint"
+        if same_trial:
+            restore_torch_rng = getattr(trainer, "restore_checkpoint_torch_rng", None)
+            _check_resume_load_report(
+                ckpt_dir, trainer,
+                torch_rng_why=(
+                    str(restore_torch_rng() or "") or None
+                    if callable(restore_torch_rng) else "not recorded"
+                ),
+                migration=derive_resume_migration(
+                    peek_checkpoint_arch(ckpt),
+                    getattr(trainer, "_model_config", None),
+                    getattr(trainer, "model", None),
+                ),
+            )
     if "lr" in config:
         # Warmup consumes the restored group LR before the scheduler updates it.
         trainer.set_peak_lr(float(config["lr"]), rescale_current=True)
@@ -503,6 +952,12 @@ def _restore_checkpoint_or_salvage(
   # stream.
             rr.sampling_rng_restored = True
         except (ValueError, TypeError, KeyError) as exc:
+            if ckpt is not None:
+                # A same-trial resume whose sampling RNG cannot be installed is
+                # a partial restore (see "Resume completeness" above).
+                _refuse_incomplete_resume(Path(ckpt.to_directory()), [
+                    f"{SIDECAR_RNG_STATE} (replay sampling RNG) was rejected: {exc}",
+                ])
             log.warning(
                 "[trial] failed to restore RNG state from checkpoint (%s); continuing with current rng",
                 exc,
@@ -701,6 +1156,92 @@ def _refresh_replay_after_exploit(
     return current_window
 
 
+def _check_replay_identity(*, restore: RestoreResult, replay_shard_dir: Path) -> None:
+    """Refuse a same-trial resume whose replay directory is not the window the
+    checkpoint recorded (beyond newer shards and oldest-first trimming), unless
+    ``RESUME_ACCEPT_REPLAY_ENV`` names the directory's current fingerprint."""
+    ack = os.environ.get(RESUME_ACCEPT_REPLAY_ENV)
+    if restore.startup_source != "checkpoint" or restore.cross_trial_restore:
+        return
+    if restore.replay_identity is None:
+        if ack:
+            raise IncompleteResumeCheckpointError(
+                f"REFUSING to resume: {RESUME_ACCEPT_REPLAY_ENV}={ack} is set but the "
+                "checkpoint records no replay window identity (a stale "
+                "acknowledgement); unset it"
+            )
+        restore.replay_check = "unrecorded"
+        msg = (
+            f"[trial] WARNING: resume: the checkpoint records no replay window "
+            f"identity (written before #1627); {replay_shard_dir} is used unchecked"
+        )
+        print(msg, flush=True)
+        log.warning(msg)
+        return
+    check, problems = verify_replay_identity(replay_shard_dir, restore.replay_identity)
+    if problems:
+        current = directory_fingerprint(replay_shard_dir)
+        if ack != current:
+            given = (
+                f" ({RESUME_ACCEPT_REPLAY_ENV}={ack} does not match)" if ack else ""
+            )
+            raise IncompleteResumeCheckpointError(
+                f"REFUSING to resume: the replay directory {replay_shard_dir} is not the "
+                "window the checkpoint recorded -- " + "; ".join(problems) + f"{given}. "
+                "Restore the replay directory the run was using, or start a NEW trial "
+                "deliberately. To resume against the directory exactly as it is now, "
+                f"set {RESUME_ACCEPT_REPLAY_ENV}={current}"
+            )
+        restore.replay_check = "accepted"
+        restore.replay_accepted = {"fingerprint": current, "problems": problems}
+        msg = (
+            f"[trial] WARNING: resume: {RESUME_ACCEPT_REPLAY_ENV} accepts the replay "
+            f"directory {replay_shard_dir} (fingerprint {current}) despite: "
+            + "; ".join(problems) + ". Recorded in trial_meta.json and the result row."
+        )
+        print(msg, flush=True)
+        log.warning(msg)
+    else:
+        if ack:
+            raise IncompleteResumeCheckpointError(
+                f"REFUSING to resume: {RESUME_ACCEPT_REPLAY_ENV}={ack} is set but the "
+                f"replay directory {replay_shard_dir} matches the checkpoint's record "
+                "(a stale acknowledgement); unset it"
+            )
+        restore.replay_check = "verified"
+    trimmed = check.trimmed
+    if check.half_deleted is not None and not problems:
+        # Finish the deletion the crashed trim started, so the buffer does not
+        # track (or try to load) a damaged shard. Only on a clean trim shape:
+        # `verify_replay_identity` reports a half-deleted shard only while other
+        # shards still hold rows, and a refusal (raised above) deletes nothing.
+        delete_shard_path(replay_shard_dir / check.half_deleted)
+        msg = (
+            f"[trial] WARNING: resume: {check.half_deleted} was left partly deleted by "
+            "a window trim that did not finish; its deletion was completed"
+        )
+        print(msg, flush=True)
+        log.warning(msg)
+    elif check.half_deleted is not None:
+        # Accepted by fingerprint "exactly as it is now": delete nothing more.
+        # The buffer tracks the short shard and trims it by its own window rule.
+        trimmed -= 1
+        msg = (
+            f"[trial] WARNING: resume: {check.half_deleted} reads fewer rows than "
+            f"recorded; under {RESUME_ACCEPT_REPLAY_ENV} it is left as it is"
+        )
+        print(msg, flush=True)
+        log.warning(msg)
+    restore.replay_shards_trimmed = trimmed
+    restore.replay_shards_newer = check.newer
+    print(
+        f"[trial] resume: replay window {restore.replay_check} against the checkpoint "
+        f"record (trimmed_oldest={trimmed} newer={check.newer} "
+        f"rows_now={check.rows_now})",
+        flush=True,
+    )
+
+
 def _init_replay_buffers(
     *,
     tc: TrialConfig,
@@ -727,6 +1268,9 @@ def _init_replay_buffers(
 
     current_window = tc.replay_window_start
     replay_shard_dir = _trial_replay_shard_dir(config=config, trial_dir=trial_dir)
+    # BEFORE anything seeds or opens the directory: opening enforces the window,
+    # which deletes shards (see tune.replay_identity for the rules).
+    _check_replay_identity(restore=restore, replay_shard_dir=replay_shard_dir)
     selfplay_shards_dir = work_dir / "selfplay_shards"
     selfplay_shards_dir.mkdir(parents=True, exist_ok=True)
 

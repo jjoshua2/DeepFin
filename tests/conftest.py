@@ -33,13 +33,14 @@ import atexit
 import contextlib
 import importlib.abc
 import importlib.machinery
+import importlib.util
 import os
 import sys
 import threading
 import time
 import types
 import weakref
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -192,6 +193,82 @@ def thread_cap_regime_line() -> str:
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
+# ⚑ STALE C EXTENSIONS: a test run against a .so built from OTHER sources tests
+# the wrong code and says nothing (2026-12-01: a reviewer's worktrees held .so
+# files copied from a worktree one C commit behind, and every test ran against
+# them). The mtime gate cannot see it: a copy is NEWER than the sources. So the
+# session starts by comparing each built extension with the build record setup.py
+# wrote beside it (sha256 of the .so and of every source it was compiled from;
+# chess_anti_engine/ext_build_record.py) — about 0.1 s — and refuses to run when
+# any built extension is stale, was replaced after its build, or has no record
+# (copied without one: unverifiable). A missing extension is not this check's
+# business; its tests fail on import.
+_EXT_FRESHNESS_OPT_OUT = "CAE_TEST_SKIP_EXT_FRESHNESS"
+
+
+def _load_by_path(name: str, path: Path) -> types.ModuleType:
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None, path
+    assert spec.loader is not None, path
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module  # dataclasses resolves annotations through sys.modules
+    spec.loader.exec_module(module)
+    return module
+
+
+def _ext_freshness_skipped(env: Mapping[str, str]) -> str | None:
+    """Why the check does not run, or None when it does."""
+    if env.get(_EXT_FRESHNESS_OPT_OUT, "") not in ("", "0"):
+        return f"OFF — {_EXT_FRESHNESS_OPT_OUT}={env[_EXT_FRESHNESS_OPT_OUT]!r} (results may come from a stale or mutated build)"
+    if env.get("GITHUB_ACTIONS") == "true":
+        return "not run in CI (GITHUB_ACTIONS: CI builds the extensions from source)"
+    return None
+
+
+def _built_extension_verdicts(root: Path) -> list[tuple[str, str, str]]:
+    """(module, verdict, detail) for each extension built under ``root``."""
+    if not (root / "scripts" / "check_c_extensions_fresh.py").is_file():
+        return []  # not this repo's tree (a subprocess pytest in a tmp dir)
+    tool = _load_by_path("_cae_conftest_ext_fresh", root / "scripts" / "check_c_extensions_fresh.py")
+    record = _load_by_path("_cae_conftest_ext_record", root / "chess_anti_engine" / "ext_build_record.py")
+    verdicts = []
+    for spec in tool.EXTENSION_SPECS:
+        built = tool._first_existing(tool._extension_outputs(root, spec.module))
+        if built is not None:
+            res = record.check_record(built, root=root, inputs=spec.dependencies)
+            verdicts.append((spec.module, res.verdict, res.detail))
+    return verdicts
+
+
+def stale_extension_problems(root: Path, env: Mapping[str, str]) -> list[str]:
+    """Built extensions under ``root`` that do not provably match its sources."""
+    if _ext_freshness_skipped(env) is not None:
+        return []
+    return [f"{module}: {detail}" for module, verdict, detail in _built_extension_verdicts(root) if verdict != "ok"]
+
+
+def stale_extension_message(problems: Sequence[str]) -> str:
+    return "\n".join([
+        "C extensions under test do not match the sources in this tree:",
+        *(f"  - {problem}" for problem in problems),
+        "Rebuild them here: `pip install --no-deps -e .` (or `python setup.py build_ext --inplace --force`; "
+        "after .c/.h changes on the production host, `python3 scripts/build_production_extensions.py`).",
+        "A .so copied from another worktree must be copied WITH its .build-record.json, which then proves "
+        "whether it matches these sources.",
+        f"Deliberately testing a mutated build (a mutant harness): set {_EXT_FRESHNESS_OPT_OUT}=1.",
+    ])
+
+
+def extension_freshness_line(root: Path, env: Mapping[str, str]) -> str:
+    """The session's freshness regime, printed beside the thread-cap line."""
+    skipped = _ext_freshness_skipped(env)
+    if skipped is not None:
+        return f"C extension freshness check: {skipped}"
+    verdicts = _built_extension_verdicts(root)
+    matching = sum(verdict == "ok" for _, verdict, _ in verdicts)
+    return f"C extension freshness check: {matching} of {len(verdicts)} built extension(s) match their build records"
+
+
 def change_scoped_deselection(items: list[pytest.Item]) -> list[pytest.Item]:
     """Items of the test files ``scripts/validate.py`` listed for deselection.
 
@@ -244,6 +321,7 @@ def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
     when they wonder why the suite felt slow.
     """
     terminalreporter.write_line(thread_cap_regime_line())
+    terminalreporter.write_line(extension_freshness_line(_REPO_ROOT, os.environ))
 
 
 @pytest.fixture(scope="session")
@@ -654,7 +732,13 @@ def pytest_configure() -> None:
     _PYTEST_PID = os.getpid()
 
 
-def pytest_sessionstart() -> None:
+def pytest_sessionstart(session: pytest.Session) -> None:
+    # Before "started": a refusal here ends the session through pytest with its
+    # own status (4), not as a session that ended from inside (3).
+    if not hasattr(session.config, "workerinput"):  # an xdist worker: the controller checked
+        problems = stale_extension_problems(_REPO_ROOT, os.environ)
+        if problems:
+            pytest.exit(stale_extension_message(problems), returncode=pytest.ExitCode.USAGE_ERROR)
     _SESSION_STATE["started"] = True
 
 

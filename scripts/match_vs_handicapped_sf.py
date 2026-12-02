@@ -175,7 +175,11 @@ DEFAULT_SF_WORKERS = 8
 #      shared play-order stream, so scores depended on --max-concurrent-games);
 #      no-PV now plays production's bestmove substitution (was a uniform random
 #      legal move); no-PV moves excluded from the played-regret statistics.
-HARNESS_VERSION = 2
+#   3  Syzygy adjudication follows the strict 50-move rule
+#      (match_vs_uci._tb_adjudicate_result -> tablebase.rule50_match_status):
+#      cursed wins / blessed losses are draws, wins/losses only at a reset
+#      clock (was theoretical WDL).
+HARNESS_VERSION = 3
 
 SCORE_SATURATION_HI = 0.9
 SCORE_SATURATION_LO = 0.1
@@ -494,7 +498,7 @@ def build_fingerprint_payload(
         "sf_binary_sha256": sf_binary_sha,
         "sims": int(args.sims),
         "search_shape": side.shape,
-        "search_gumbel": {k: float(v) for k, v in side.realized_gumbel().items()},
+        "search_gumbel": {k: v if isinstance(v, str) else float(v) for k, v in side.realized_gumbel().items()},
         "search_vloss_weight": int(side.vloss_weight),
         "search_target_batch": int(side.target_batch),
         "tree_reuse": side.tree_reuse,

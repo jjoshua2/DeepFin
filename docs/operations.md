@@ -28,6 +28,39 @@ verify the realized setting after adoption. Parsing alone proves none of those e
 Before restart, compare the live keys with the target revision's schema, not just with
 that revision's sample YAML.
 
+⚑ **Tablebase labels change on restart (#1631).** Code from #1631 on defaults
+`syzygy_outcome_mode` to `rule50_v1`: cursed wins / blessed losses become draws, and
+tablebase wins count only at a reset halfmove clock. That applies to adjudication,
+label rescoring and the in-search probe. A run whose yaml does not set the key
+switches labels at the restart onto that code, which is a data-affecting change that
+needs its record. To keep the old labels, put `syzygy_outcome_mode: theoretical_wdl`
+in the live yaml **before** the restart. The key is valid on old and new code, so
+adding it is not a category (a) edit. Shards record the rule in
+`ShardMeta.syzygy_outcome_mode`.
+
+Switching a live run to `rule50_v1` needs an experiment record on main before the
+restart (CLAUDE.md "Experiments" rule 1), one data-affecting change per readout window.
+Its required fields, to be filled in (this is a stub, not a launch):
+
+- **Hypothesis:** labelling cursed wins / blessed losses as draws and wins only at a
+  reset clock (the TCEC rules the engine plays under) does not cost strength, and
+  stops the value head learning results the 50-move rule does not award.
+- **Control:** the same run's net at the restart iteration, with labels under
+  `theoretical_wdl` (or the pre-switch window), pinned by path and step.
+- **Yardstick (one, exact command):** to be chosen per `docs/eval_protocol.md`, e.g. a
+  banked `scripts/arena_standard.py` final of the post-switch net against the control.
+- **Threshold:** the pre-committed kill and success rule on that yardstick.
+- **Recovery:** pin `syzygy_outcome_mode: theoretical_wdl` again (yaml key, category
+  (b)), plus a salvage export taken before the switch; the replay window keeps
+  `rule50_v1` rows until they age out (`ShardMeta.syzygy_outcome_mode` identifies them).
+- **Confounds:** expected effect is small (23 of 35,223 sampled TB positions are
+  cursed/blessed), plus games that play on from positive-clock wins and search leaves
+  that lose their TB value at positive clocks.
+
+The 2026-12-01 audit of deploying main over the live `ops/live-20260725` run (config,
+checkpoint/replay state, extensions, behaviour changes, plan and rollback) is
+[deploy_readiness_2026-12-01.md](deploy_readiness_2026-12-01.md).
+
 Before a change whose effects survive a config revert, export current recovery state:
 
 ```bash
@@ -486,6 +519,99 @@ A pool is a one-shot seed; once trials are past startup it plays no further role
 `./scripts/train.sh best-save | best-list` manages named good-checkpoint pools under
 `data/best_pools/`.
 
+### A resume restores everything or refuses
+
+`--resume` from a Ray checkpoint raises `IncompleteResumeCheckpointError`, naming the
+folder and each missing component, unless every component can be restored.
+`tune/trainable_init.py` "Resume completeness" lists what is required and what is
+optional. The exceptions:
+- **A config-owned migration refuses unless acknowledged.** If the run yaml's
+  `_RESUME_CONFIG_OWNED_ENCODING_KEYS` values (e.g. `aux_policy_head_dim`,
+  `policy_embedding_mode`) differ from the checkpoint's, the error names each changed key
+  and the tensors it would re-initialise or drop. To continue a run as it was, resume
+  under a COPY of that run's own yaml. To migrate deliberately, set
+  `CAE_RESUME_ACCEPT_MIGRATION=<key>,<key>` naming exactly the changed keys; a subset, a
+  superset, or the variable set when nothing changed (stale) refuses. Unset it after
+  the first migrated checkpoint. An accepted migration is logged at WARNING and recorded
+  in `trial_meta.json` (`resume_accepted_migration`) and the result row
+  (`resume_accepted_migration_keys` / `_tensors`).
+- A poisoned ZClip EMA (non-finite, or a negative variance) refuses unless
+  `CAE_RESUME_RESET_NONFINITE_ZCLIP=1`. That is the only override, and it is recorded in
+  `trial_meta.json`.
+
+Recovery depends on the cause:
+- **A file was archived away:** copy it back into the folder.
+- **An `rng_state.json` write failed:** import into a new trial from a salvage pool,
+  with full trainer state. Note that `salvage-export` skips folders that hold only
+  sidecars (`salvage.py:134`).
+
+Replay window, torch RNG and scheduler (since #1627):
+- **Replay:** each checkpoint banks the window's identity in `replay_identity.json`:
+  every shard's name and row count, oldest first, plus a SHA-256 over that list. It
+  does not hash row content. Before the buffer opens, a same-trial resume checks the
+  replay directory against the record. The rule is the *shape* of what survives, not
+  how much was trimmed: the surviving recorded shards must be a contiguous
+  newest-side suffix of the record with unchanged row counts, and any newer shards
+  may follow. That covers a lowered `replay_window_max`, which trims with no new
+  data. The oldest survivor alone may be short: a kill during a trim's `rmtree`
+  leaves it that way. It is accepted only while some other recorded or newer shard
+  still holds rows, and then the resume finishes deleting it before the buffer opens.
+  Under an accepted `CAE_RESUME_ACCEPT_REPLAY` it is left in place for the buffer's
+  own window rule, and a refused resume deletes nothing.
+  The resume refuses on a hole, any other changed row count, an unrecorded shard at
+  or below the newest recorded index, every recorded shard gone with nothing newer, a
+  short oldest survivor holding the only rows left, or a damaged record.
+- **Escape hatches.** Each refusal prints the exact variable and value that accepts
+  it. Each acceptance is logged at WARNING and recorded in `trial_meta.json` and the
+  result row. Leaving a variable set when nothing needs it refuses (a stale value).
+  - `CAE_RESUME_ACCEPT_REPLAY=<fingerprint>` accepts the replay directory exactly as
+    it is now (`replay_identity.directory_fingerprint`). Recorded as
+    `resume_accepted_replay` and `resume_replay_accepted_fingerprint`.
+  - `CAE_RESUME_ACCEPT_RNG_RESET=1` accepts a CUDA resume that cannot install the
+    recorded torch generator state. Recorded as `resume_accepted_rng_reset` and
+    `resume_torch_rng=accepted_reset`.
+- **torch RNG:** `trainer.pt` saves torch's CPU generator state, plus CUDA when CUDA
+  is initialised. Only a same-trial resume installs it; a warm start keeps its own
+  seed. A **CPU** resume of a GPU checkpoint installs the CPU state and skips the
+  CUDA states with a WARNING (`resume_torch_rng=cpu_only_cuda_skipped`). A **CUDA**
+  resume that cannot install them refuses.
+- **Scheduler:** the entry must carry the fields its position depends on (sqrt-release:
+  `base_lrs`, `_last_lr`, `last_epoch`; cosine: `last_epoch`, `T_cur`, `T_i`, `T_0`,
+  `T_mult`, `eta_min`, `base_lrs`, `_last_lr`), the recorded `scheduler_class` must
+  match, and those fields must load back equal. Other keys that differ (torch's
+  private bookkeeping, which changes between versions) produce a WARNING.
+- Checkpoints written before #1627 resume as before, with a WARNING. The result row
+  reports `resume_replay_check` (`verified` / `accepted` / `unrecorded` /
+  `not_checked`), `resume_replay_shards_trimmed`, `resume_replay_shards_newer`,
+  `resume_replay_accepted_fingerprint` and `resume_torch_rng`.
+
+**Clearing a restart with a strict CPU resume (read-only).** Run this before
+restarting a run on new code, as #1653 did for live checkpoint 727:
+1. Build a scratch checkpoint folder. Copy in the sidecars (`trial_meta.json`,
+   `pid_state.json`, `rng_state.json`, and `replay_identity.json` when present) from
+   `<trial>/checkpoint_NNNNNN/`. Symlink `trainer.pt` and `holdout.npz` from wherever
+   they live (for 727, the external archive named in the live tree's
+   `docs/nvme_archive_20260917.md`). Symlinks keep the source read-only.
+2. Copy the run's yaml.
+3. Under `CUDA_VISIBLE_DEVICES=`, run a script that does what `train_trial` does, then
+   prints the step, the equal-tensor count and every `CheckpointLoadReport` field:
+   build `TrialConfig` from the copied yaml, rebuild the model with
+   `resume_model_config_from_arch(peek_checkpoint_arch(ckpt), ...)`, construct
+   `Trainer(model, model_config=..., **trainer_kwargs_from_config(config |
+   {"device": "cpu", "use_compile": False}, log_dir=<scratch>))`, and call
+   `_restore_checkpoint_or_salvage(..., trial_id=<owner_trial_id>, ckpt=<scratch dir>)`.
+   The script #1653 used is in its PR body.
+4. To check the replay record against a *copy* of the replay directory, call
+   `_check_replay_identity`. Never point the real buffer at a live directory: opening
+   it trims.
+
+Still unguarded:
+- replay shard *contents* (a shard replaced by one with the same name and row count
+  passes; only names and row counts are banked)
+- `holdout.npz` contents (presence is checked when `holdout_rows_saved > 0`)
+- PID values clamped into the live bounds on load
+- `best/` and `gate_state.json`
+
 ## Blind-spot FEN seeding — the active data lever
 
 Seeds selfplay openings from positions the net misplays. The active list is
@@ -519,6 +645,8 @@ holes. To upgrade known bare holes, re-mine from PGN without them in `--existing
 new versioned list, and feed it as a replacement — vetting/gating still applies.
 
 ## Volunteer workers — registration and bans
+
+⚑ **Before admitting anyone, read [`volunteer_readiness.md`](volunteer_readiness.md).** It lists five open blockers (transport, unauthenticated asset downloads, unbounded `priority`, bans that never reach the trainer, unsigned self-update), each with options and a recommendation awaiting the owner's choice.
 
 The server can accept workers from people who are not you. It is **off by
 default** and stays off until someone flips it:
@@ -863,7 +991,7 @@ info string searchconfig PolicyTemperature = 1.0 [LIVE]
 info string searchconfig CScale = 0.025 [LIVE]
 info string searchconfig CPuct = 1.75 [INERT] — CPuct does not reach the gumbel path (...)
 info string searchconfig QVisitExpRoot = -1.0 [BRANCH] — every value < 0 is the same search: ...
-info string searchconfig 11 live, 1 branch-pinned, 4 inert on path=gumbel
+info string searchconfig 13 live, 1 branch-pinned, 4 inert on path=gumbel
 ```
 
 The path is read off the **live worker**, not off the options: `UseVL true`
@@ -1301,6 +1429,276 @@ parents that start gated children:
   that it exports `CAE_GPU_GATE_PASSED=$$:run_host_overlap_pair` first.
 
 `tests/test_gpu_gate_coverage.py` keeps this list, and the entry-point list, true to the code.
+
+## Moving RL work to a new Torch/CUDA stack
+
+The live and RL runtimes use the shared `.venv`: CPython 3.10 with torch 2.10.0+cu128. That venv
+is not built from `uv.lock`. It lacks `zstandard` and `msgspec`, so it cannot be recreated from
+the repository. Never change it in place.
+
+No CI job runs torch 2.10. CI's test, lint and records jobs run CPython 3.13 with torch
+2.14.0+cpu from the lock. `join-race-py310` runs CPython 3.10 from
+`.github/join-race-py310-requirements.txt`, also with torch 2.14.0+cpu, and only for the join
+tests (`scripts/validate.py join-race`).
+
+The candidate stack is the lock's `cu130` profile (torch 2.14.0+cu130), synced into a new
+directory. Avoid the CUDA 13.2 and 13.4 wheels. The 2026-11-24 Codex probes on this WSL driver
+(621.01, UMD 13.5) recorded aborts in `cudaGetDeviceCount` with `free(): invalid pointer`:
+- CUDA 13.2 aborted in a C probe that loads only `libcudart`, with no Python involved. CUDA 13.0
+  passed the same probe. Receipt: `task-13/deepfin-nov24-next/torch-new-search-preflight/native-cudart-trace/run-readback.json`,
+  sha256 `9b66e020…4bca4d26`.
+- CUDA 13.4 aborted in the Python ctypes probes. Receipt: `cu134-runtime-probe-readback.json`
+  in the same directory, sha256 `b9f04613…ec65e77`.
+
+The directory is the Codex handoff folder `Documents/Codex/2026-10-02/` in the Windows user
+profile.
+
+Run these steps on a free GPU, cheapest first, and stop at the first failure.
+
+**No tolerance is fixed in advance.** Each step's pass limit is derived in the same session from
+an old-vs-old repeat on the same inputs. `scripts/stack_equivalence.py judge --repeat
+<old-vs-old.json> --candidate <new-vs-old.json> --multiple 3` passes only when every
+disagreement figure is at most 3× the repeat's. The 3× is a proposed default for the owner, not
+yet decided, like the cut-over rule below. A repeat figure of exactly 0 cannot be scaled: the
+judge returns `DEGENERATE_REPEAT` (exit 3). Deterministic kernels give this on a repeat run with
+identical shapes. When that happens, rerun the repeat with a kernel-shape perturbation (each step
+names it) and judge against that run. A figure that fails outranks a degenerate one (exit 1).
+The judge refuses (exit 2) inputs it cannot compare: the same readout passed as both files, no
+figures, unequal figure sets, different rows or row selections, or unknown `--figures` names.
+
+1. **Setup (CPU).**
+   - Sync the candidate: `UV_PROJECT_ENVIRONMENT=<new venv> uv sync --locked --extra dev
+     --extra cu130 --no-install-project`.
+   - In one detached worktree at the pin, run `build_production_extensions.py` once with each
+     interpreter. The `cpython-310` and `cpython-313` builds sit side by side.
+   - Check that `PYTHONPATH=. <py> -c "import chess_anti_engine;
+     print(chess_anti_engine.__file__)"` prints the worktree for both interpreters. An editable
+     install in an older venv can point at another checkout.
+2. **fp32 forward.**
+   - Run `scripts/rl_audit_score.py forward --device cuda` with the SL base on the rl-audit rows,
+     each time into a new `--out`: old at `--batch 64`, old at `--batch 64` again, and new at
+     `--batch 64`.
+   - Read each pair with `stack_equivalence.py forward A B --rows <rows> --mask
+     <leak_mask.npz>:leak --mask-invert`, then judge new-vs-old against old-vs-old.
+   - Perturbation if degenerate: old at `--batch 48`.
+3. **Production precision (bf16 CUDA-graph collect evaluator) and search.**
+   - Run the same short `simple_rl_loop.py collect` three times: old, old again, new. Use the
+     same openings, seed and flags, 64 sims and `--full-prob 1.0`.
+   - Read each pair with `stack_equivalence.py search <collect A> <collect B>`. It joins the
+     first fresh root of every game on `(opening_id, ply_index, x_hash)`. Then judge.
+   - Perturbation if degenerate: repeat the old run with a different `--concurrency`. This changes
+     the batch shapes, and may also change which game gets which noise. In that case judge only
+     the net-output figures against it: `judge ... --figures log_prior_max_abs,wdl_max_abs`.
+4. **Throughput, in old/new/new/old order.**
+   - Collect games/h at the fast-volume B8 bench settings
+     ([record](experiments/2026-11-29-rl-fast-volume-proof.md), Stage 0), changing only the
+     interpreter.
+   - The trainer's `window_timing` s/update on one banked pool.
+   - Compiled UCI search nodes/s, with its per-stage breakdown: `scripts/search_stage_timing.py`
+     (next section).
+5. **Three-update memory smoke.**
+   - Use the banked
+     `~/chess-artifacts/operations/rl-run1-volume/prelaunch/train_mem_smoke.py`, sha256
+     `2ce38774…2d5c54`. It produced the banked 16.96 GiB reading, and its kC flags (the `argv` in
+     that run's `smoke_mem.json`) still parse on main under both interpreters.
+   - Run the same file under each interpreter. The repository has no copy, and the banks hold
+     several divergent ones; name the file by sha256.
+   - Pass: peak reserved ≤ 0.85 × the device's memory, ≤ 1.1 × the old stack's peak in the same
+     session, and flat from update 2 to 3.
+6. **Self-match screen.** Play 400 games with `scripts/match_vs_uci.py`: the same net and nodes,
+   one engine per interpreter, separate compile caches. Pass: score within 0.45–0.55. This is a
+   screen, not evidence of strength.
+
+**Proposed cut-over rule (for the owner; not yet decided).** His standing instruction is "faster
+and 5090-safe". As a reading of that, cut over only if all of these hold:
+- games/h is up at least 5 %, with each new arm faster than each old arm;
+- trainer s/update is no more than 2 % worse;
+- steps 2, 3, 5 and 6 pass.
+
+Faster UCI startup does not count, because the collect path does not use `torch.compile`.
+
+Every arm and control of one experiment trains and plays on one stack, and the record names that
+stack. To compare data across stacks, use the decoded `content_digest` from
+`scripts/simple_rl_collect_gates.py`, not `sha256_tree` lineage digests. Between the shared venv
+(zarr 2.18.3, numcodecs 0.13.1) and the lock (zarr 2.18.7, numcodecs 0.15.1), about 10 % of
+compressed chunk files differ in bytes, while the decoded arrays are bit-identical.
+
+## What blocks the cut-over, and how to measure it
+
+The owner wants the newer stack (2026-12-01). The only recorded reason against it is search
+speed. Codex's warm old/new/new/old pair (2026-11-24, `FABLE-HANDOFF-20261125-0402Z.md` in the
+Codex `task-13/deepfin-nov24-next/` folder) ran the compiled UCI engine at max-autotune, three
+positions at 20,000 nodes:
+
+| Stack | Warm readiness | Steady search |
+|---|---:|---:|
+| CPython 3.10, torch 2.10.0+cu128, Triton 3.6 | 60.1 s | 13,419 nodes/s |
+| CPython 3.13, torch 2.14.1+cu130, Triton 3.8 | 37.9 s | 12,553 nodes/s (−6.45 %) |
+
+What the receipts fix:
+- **Geometry.** The two traces made the same calls: 208 calls / 57,062 rows (old) and 207 /
+  57,202 (new) over the three searches (`PROFILE-RECEIPT.md`). That is about 21.5 ms against
+  23.1 ms per evaluator call, a gap of about 1.6 ms per call.
+- **GPU busy share.** GPU busy was 70–74 % during search (new stack only, about 1 Hz samples,
+  `cu130-baseline/PHASE-UTILIZATION.md`). So the CPU side is about a quarter of the wall time.
+- **Caches.** Each stack ran from a different compile-cache seed: old from an earlier
+  measurement, new from its own cold run.
+- **Spread.** No within-stack spread was reported.
+- **Not measured.** Codex's per-call profiler patch (`b74-uci-async-profile.patch`) was never
+  run.
+
+`scripts/search_stage_timing.py` measures the split. Its `run` subcommand:
+- starts the real engine with the interpreter that runs the script, passing every engine flag
+  through `--engine-arg`;
+- wraps the one evaluator object the search calls, and changes nothing else;
+- banks every evaluator call raw (`calls.jsonl`), in four stages:
+  - `between`: C backup, the C tree walk that writes encoded leaves into the pinned buffer, and
+    the search loop's Python;
+  - `call`: the dispatcher chain's Python, the owner-thread hop, and the H2D/graph launch;
+  - `overlap`: from the call's return to the start of its wait. A pipelined search (two slots,
+    `gumbel_c.py`, only with `n_boards >= 64` and no persistent tree) walks the C tree for the
+    other group here while the GPU works, so a slower walk shows up in this stage. The UCI
+    single-game search does not pipeline, so this stage should stay near zero there;
+  - `wait`: the GPU tail.
+- reports each search's `residual`: its wall time minus the sum of all four stages. That covers
+  the time before the first call and after the last one, plus UCI overhead.
+- measures only the UCI defaults that the stage model is valid for: it refuses an `--engine-arg`
+  of `--walkers` other than 1 or `--eval-cache-entries` other than 0.
+- marks the run INVALID and exits non-zero, keeping `summary.json` and `calls.jsonl`, when any of
+  these hold:
+  - a search's stages sum to more than its wall time;
+  - a search called the evaluator from more than one thread;
+  - the unexplained residual is above `--max-residual-share` (default 10 % of the timed wall);
+  - a search ended on an evaluator other than the wrapper (a rebuild or health re-check);
+  - the wrapper's call count after warm-up differs from the evaluator's own forward count
+    (its `shape_ledger`);
+  - the engine's check file (`calls.jsonl.check.json`) is missing, unreadable or incomplete.
+
+  The forward-count equality has so far been verified on CPU only. The first CUDA run prints both
+  counts (`forward_count_check`) and must show them equal.
+
+  `compare` refuses invalid runs.
+- with `--kernel-profile-calls A:B`, runs `torch.profiler` inside the same engine over calls A..B
+  after the engine's own warm-up. It banks per-kernel device time and the HtoD / DtoH / compute
+  split at the realized shapes. Searches containing a profiled call are left out of the timing.
+
+Calls 40:60 normally fall inside the untimed `--warmup` search. A timed search that contains
+them is left out. A window longer than its search closes at the end of that search, because each
+`go` runs on a new thread and the profiler can only stop on its own; `kernels.json` then records
+`ended: search_boundary` and the calls actually profiled. CUDA activity is profiled only when the
+engine runs on CUDA; a `--device cpu` run never initialises CUDA (`engine_cuda_initialized` in
+`summary.json`).
+
+`compare` takes four run directories (old/new/new/old). For each stage it reports the gap between
+stacks against the spread within each stack, and with kernel profiles, the per-kernel differences
+per call. `env` prints the stack settings; `run` also banks them from inside the engine.
+
+### Ranked hypotheses for the 6.45 %
+
+Ranks 1–4 are priors from the code and the receipts, not measurements. Ranks 5–8 are already
+checked on CPU or in the receipts.
+
+0. **The gap is noise.** It rests on one pair per stack with no spread. Confirm with step 1
+   below: the gap must exceed the within-stack spread.
+1. **Forward compute is slower on the GPU.** The forward is about three quarters of each call.
+   Candidates:
+   - Triton 3.6 → 3.8 codegen and inductor 2.10 → 2.14 fusion choices;
+   - cuBLAS 12.8.4 → 13.1.1 GEMM kernels;
+   - the mem-efficient SDPA kernel, which the smolgen float mask selects over flash, built with
+     nvcc 12.8 against 13.0;
+   - a change in an autocast op list.
+
+   Confirm: the `compute` split per call differs by about the call gap. In
+   `kernels.largest_differences_us_per_call`, the kernel family names the cause: `triton_*`
+   (codegen/fusion), GEMM names (cuBLAS or `triton_tem_*` templates), `fmha*` (SDPA), or a dtype
+   change in a name (autocast). `kernel_launches_per_call` also changes when fusion did.
+2. **Autotune selection and cache state, not the stack.** Max-autotune plus
+   `coordinate_descent_tuning` benchmark candidate kernels at compile time and cache the winners,
+   and the two arms used different seeds. Confirm in step 1, where every run compiles into its
+   own empty cache: if the within-stack spread reaches the gap, the pair measured caches. Then
+   repeat with `--engine-arg=--compile-mode --engine-arg=reduce-overhead`, which does no
+   autotune. If the gap disappears there, the cause is autotune choice.
+3. **The CUDA-only launch path costs more.** This is dynamo guard evaluation, cudagraph-tree
+   replay bookkeeping (Python in inductor, changed between the versions), and fp32 input staging.
+   Confirm: the `call` gap is resolved in step 2.
+4. **Host↔device copies.** cudart moves from 12.8 to 13.0 on the WSL2 `dxg` path. The input is
+   fp32, because `CAE_UCI_COMPACT_BF16` is off by default: 175 planes × 64 × 4 B = 44.8 KB per
+   row, about 17 MB per 384-row bucket. Confirm: the `htod` / `dtoh` split per call.
+5. **Python 3.13 in the per-call glue.** Checked on CPU on 2026-12-01: old/new/new/old with
+   `--stub-forward`, a tiny model, eager, 20,000 nodes × 3 positions × 3, on a host at load
+   18–22:
+   - `between` per call: 5,981 / 6,598 µs (old) against 6,036 / 6,401 µs (new). Gap −71 µs,
+     within-stack spread 617 µs.
+   - `call` per call: gap −81 µs, spread 299 µs.
+   - The owner-thread hop (`hop`, 20,000 calls) is faster on 3.13: about 98 µs against 115 µs
+     mean.
+   - A rerun with the overlap/residual accounting, pinned to one shared core at load 28
+     (everything about 2× slower and noisier), was also unresolved: `between` gap +1.1 ms
+     inside a 2.2 ms spread, `call` gap 0.0 ms inside 1.5 ms. `overlap` was 0 (no pipeline) and
+     the residual was 3 % of the wall.
+
+   A 1.6 ms per-call loss on the CPU side would be a 25 % slowdown of that side, so this is
+   excluded at CPU. On the GPU, the `between` and `overlap` gaps in step 2 recheck it on the
+   production tree.
+6. **More or smaller calls.** Excluded by the receipt's call and row counts. Each run's
+   `rows_per_call` and `bucket_rows_histogram` recheck it.
+7. **Changed backend-flag defaults.** Excluded: `search_stage_timing.py env` on both venvs
+   (2026-12-01) gives identical values for:
+   - every `torch.backends` flag the repo relies on implicitly: matmul TF32 off, because the UCI
+     path never sets it (`run.py` and `worker.py` do); cuDNN TF32 on; bf16 reduced-precision
+     reduction on; `float32_matmul_precision` "highest"; `cudnn.benchmark` off;
+   - SDPA: flash, mem-efficient, math and cuDNN all enabled, in the same priority order;
+   - cuBLAS as the preferred BLAS;
+   - the inductor and dynamo config keys, and the mode presets (`max-autotune` =
+     `max_autotune` + `coordinate_descent_tuning` + `triton.cudagraphs` on both).
+
+   Only versions differ: CUDA runtime 12.8.90 → 13.0.96, cuBLAS 12.8.4.1 → 13.1.1.3, cuDNN
+   9.10.2 → 9.24.0, Triton 3.6.0 → 3.8.0, NCCL. torch 2.14.0 (lock) and 2.14.1 (the measured
+   venv) differ in nothing else. Flags the engine sets at run time on CUDA are in each run's
+   `calls.jsonl.env.json`.
+8. **Not candidates for this gap:**
+   - AOT packages: the UCI engine compiles JIT, and AOTInductor is a broker-only path;
+   - channels-last: nothing in the repo uses it, and the net is a 64-token transformer;
+   - the allocator: cudagraph trees replay from a private pool captured at warm-up, and the UCI
+     path sets no `PYTORCH_CUDA_ALLOC_CONF`.
+
+   A kernel table with grown layout-conversion kernels would reopen the second.
+
+### Commands
+
+Run in one worktree at the pin, with the C extensions built for both interpreters (protocol
+step 1), on a free GPU. `run` goes through the GPU launch gate. Each run gets a new directory
+under `~/chess-artifacts/`.
+
+```bash
+OLD=~/projects/chess/.venv/bin/python                       # never modified
+NEW=<candidate venv>/bin/python                             # protocol step 1
+CK=<checkpoint>; R=~/chess-artifacts/torch_cutover/stage_timing_<date>
+# Step 1 (H0, H2): nps only, each run compiling into its own empty cache.
+for i in 1 2 3 4; do PY=$OLD; [ $i = 2 ] || [ $i = 3 ] && PY=$NEW
+  PYTHONPATH=. $PY scripts/search_stage_timing.py run --checkpoint $CK --device cuda \
+    --out $R/nps$i --label nps$i --no-trace \
+    --engine-arg=--compile-cache-dir --engine-arg=$R/cache$i; done
+PYTHONPATH=. $OLD scripts/search_stage_timing.py compare $R/nps1 $R/nps2 $R/nps3 $R/nps4
+# Step 2 (H1, H3, H4, H5): traced, reusing step 1's caches, kernel profile in the warm-up search.
+for i in 1 2 3 4; do PY=$OLD; [ $i = 2 ] || [ $i = 3 ] && PY=$NEW
+  PYTHONPATH=. $PY scripts/search_stage_timing.py run --checkpoint $CK --device cuda \
+    --out $R/stage$i --label stage$i --kernel-profile-calls 40:60 \
+    --engine-arg=--compile-cache-dir --engine-arg=$R/cache$i; done
+PYTHONPATH=. $OLD scripts/search_stage_timing.py compare $R/stage1 $R/stage2 $R/stage3 $R/stage4
+```
+
+Read step 1 first. Stop if `nps_wall` is not resolved.
+
+In step 2, read every row of `compare`: the four stages, `residual_per_call` and
+`wall_per_call`. A verdict needs `residual_per_call` near zero and its gap unresolved. Otherwise
+time is going somewhere the stages do not see, and no stage can be named. Given that, the blocker
+is the resolved stage gaps that add up to about the `wall_per_call` gap (about 1.6 ms per call).
+A smaller `wait` together with a larger `overlap` or `between` means the CPU side got slower,
+not the GPU faster.
+
+The wrapper's own cost is the step-1 vs step-2 `nps_wall` difference on the same cache. A fix
+lands as its own change, and the throughput step of the protocol above is rerun on it.
 
 ## Static analysis
 

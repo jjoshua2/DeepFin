@@ -175,7 +175,7 @@ def run_control(kind: str, cache: int, boundary: str, completion_failure: str = 
         stream_syncs = ev.receipts[-1][2]._stream.syncs
         assert stream_syncs == int(bool(completion_failure))
         if completion_failure:
-            assert any("pending receipt drain failed" in note for note in getattr(primary, "__notes__", ()))
+            assert any("pending receipt drain failed" in note for note in async_safety.cleanup_notes(primary))
         if completion_failure == "stream":
             for owner in (ev, helper):
                 with pytest.raises(RuntimeError, match="poisoned"):

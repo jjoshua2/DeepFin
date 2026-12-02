@@ -706,6 +706,16 @@ class DiskReplayBuffer:
         with self._prefetch_lock:
             return list(self._shard_paths)
 
+    def shard_inventory(self) -> list[tuple[str, int]]:
+        """``(shard name, row count)`` of every tracked shard, oldest first.
+
+        One consistent snapshot of the window (paths and sizes under the same
+        lock); the trial checkpoint banks it as the replay identity
+        (``tune.replay_identity``).
+        """
+        with self._prefetch_lock:
+            return [(p.name, int(n)) for p, n in zip(self._shard_paths, self._shard_sizes)]
+
     def _append_shard_record(self, path: Path, n: int) -> None:
         with self._prefetch_lock:
             self._shard_paths.append(path)

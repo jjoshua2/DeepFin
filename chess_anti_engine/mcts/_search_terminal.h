@@ -71,4 +71,46 @@ static inline int cboard_search_terminal(const CBoard *b,
     return 0;
 }
 
+/* Repetition rules for the search-time twofold (#1581). */
+#define REPETITION_DRAW_ANY_TWOFOLD     0  /* any earlier occurrence, game history included (legacy default) */
+#define REPETITION_DRAW_IN_TREE_TWOFOLD 1  /* LC0: the earlier occurrence must be at or after the root */
+
+/* Is the current position a repetition of one at absolute ply >= min_ply?
+ *
+ * hash_stack[i] is the repetition key of the position at absolute ply
+ * (b->ply - b->hash_stack_len + i): cboard_push appends the pre-move key and
+ * then increments ply, and from_board fills the stack with the most recent
+ * positions ending at ply - 1. The alignment breaks only once the stack
+ * saturates (CBOARD_HASH_STACK_MAX reversible plies), which is past the
+ * 50-move draw the game-over test fires on first. */
+static inline int cboard_is_repetition_since(const CBoard *b, int min_ply) {
+    uint64_t h = cboard_repetition_key(b);
+    int base = (int)b->ply - (int)b->hash_stack_len;
+    for (int i = 0; i < b->hash_stack_len; i++) {
+        if (b->hash_stack[i] == h && base + i >= min_ply) return 1;
+    }
+    return 0;
+}
+
+/* cboard_search_terminal under an explicit repetition rule. root_ply is the
+ * absolute ply of the search root; it is read only by the in-tree rule. A
+ * genuine threefold (two earlier occurrences, wherever they are) is game over
+ * under both rules. */
+static inline int cboard_search_terminal_rule(const CBoard *b, int rule, int root_ply,
+                                              double *out_q, int8_t *out_solved) {
+    if (rule != REPETITION_DRAW_IN_TREE_TWOFOLD)
+        return cboard_search_terminal(b, out_q, out_solved);
+    if (cboard_is_game_over(b)) {
+        *out_q = (double)cboard_terminal_value(b);
+        *out_solved = cboard_terminal_solved_status(b);
+        return 1;
+    }
+    if (cboard_is_repetition_since(b, root_ply)) {
+        *out_q = 0.0;
+        *out_solved = SOLVED_DRAW;
+        return 1;
+    }
+    return 0;
+}
+
 #endif /* CAE_SEARCH_TERMINAL_H */

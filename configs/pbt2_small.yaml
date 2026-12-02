@@ -511,11 +511,23 @@ selfplay:
   # its own entry, yardstick and kill rule before anyone edits this line.
   soft_policy_temp: 2.0
 
+  # Tablebase outcome rule for adjudication, label rescoring and in-search
+  # probes (docs/development.md#tablebases). rule50_v1 (owner decision
+  # 2026-12-01): cursed wins / blessed losses are draws, wins count only at a
+  # reset halfmove clock. Set explicitly although it is the default: before
+  # 2026-12-01 labels used theoretical_wdl, and a run restarted onto code with
+  # rule50_v1 changes its training targets unless this line says otherwise.
+  syzygy_outcome_mode: rule50_v1
   syzygy_path: /home/josh/projects/chess/data/syzygy_3-4-5:/home/josh/projects/chess/data/syzygy_6
-  # Ordinary high-volume Stockfish curriculum searches stay on local SSD TBs.
-  # Non-adjudicated <=6-piece play-through roots temporarily switch to
-  # syzygy_path above so Stockfish can use E-drive DTZ for conversion play.
-  stockfish_syzygy_path: /home/josh/projects/chess/data/syzygy_3-4-5
+  # null = Stockfish uses syzygy_path above, the full production pair (every
+  # consumer reads `stockfish_syzygy_path or syzygy_path`). It used to name the
+  # first directory alone (2026-05-07) because the 6-man DTZ then lived on the
+  # slow E: drive; it is local now (data/syzygy_6), and the live config has given
+  # Stockfish the full pair since 2026-08-07 (ledger: "CONFIG: SF gets 6-man
+  # DTZ", 6e3d8ee4c). Set a separate value only to give Stockfish a different
+  # path on purpose; selfplay/stockfish_turn.py then switches <=6-piece
+  # play-through roots to syzygy_path.
+  stockfish_syzygy_path: null
   # End games at the first TB-eligible position and use the TB-proven result
   # as the outcome. Skips MCTS compute on the endgame tail (~25% of replay
   # positions are in <=7-man range — see the piece-count audit).
@@ -1027,7 +1039,18 @@ tune:
   distributed_inference_slots_per_worker: 4
   distributed_inference_use_compile: true
   distributed_inference_compile_mode: reduce-overhead  # 2026-07-14: see distributed_worker_compile_mode — the BROKER's max-autotune first-inference compile is what hung. reduce-overhead avoids the autotune GPU benchmarking that deadlocked on the flaky bridge.
-  distributed_inference_aot_dir: data/aot_models_512  # 2026-07-15 RETRY on fresh bridge (driver 610.74 + reboot): packages ==eager, verified. Prior kill was a bridge-wedge side effect, not a perf/quality failure — watch recover_stall cadence; if clockwork ~100-min wedges return, blank this key + restart. History: 07-15 KILLED (reverted): AOT enabled (07-14 22:36) turned the sporadic WSL dxg host-bridge wedge into a CLOCKWORK ~100-min wedge/recover loop (9 recoveries 07-15, zero healthy stretches vs a 6.5h healthy stretch pre-AOT) — ~90% downtime, no training progress. Loading/replaying 14 AOT cudagraph packages at startup reliably trips the flaky bridge (same class as the max-autotune compile-hang variant). Blank = pure reduce-overhead known-good. Packages kept in data/aot_models_512 for the match/UCI path. See docs/experiment_ledger.md.
+  # Empty = no AOT packages: the broker runs the live model through
+  # torch.compile reduce-overhead (the known-good path). It used to name
+  # data/aot_models_512, a machine-local build artifact resolved against the
+  # checkout root (tune/distributed_runtime.py launches the broker there): in a
+  # worktree or fresh clone it does not exist and the broker refuses to boot
+  # (inference.py load_aot_packages: FileNotFoundError), and in the live tree its
+  # packages were compiled 2026-07-14 from one model's weights, before the
+  # 2026-08-14 head surgery -- the live config emptied this key 2026-08-15 for
+  # that reason. To re-enable: rebuild the whole directory from ONE current model
+  # (scripts/build_aot_packages.py), verify, then set it. History: 07-15 AOT
+  # retry after a bridge-wedge kill (commit 1acdfa067, docs/experiment_ledger.md).
+  distributed_inference_aot_dir: ''
   distributed_pause_selfplay_during_training: false  # Compile done; overlap for speed
   # 2026-04-29: enable shard prefetch + 1-iter-lagged async test eval. Both
   # overlap iter-boundary work onto the prior iter's selfplay phase. Saves

@@ -12,6 +12,16 @@ is claimable (``is_game_over(claim_draw=True)``: threefold repetition or the
 50-move rule), on insufficient material, or at mate/stalemate. Adjudicates
 after ``--max-plies``.
 
+An illegal or null ``bestmove`` loses the game for its sender (native and
+``--enforce-nodes`` alike; no PV move is substituted). An engine that crashes,
+or sends no ``bestmove`` before the harness's per-move bound (``--move-timeout-s``;
+default the move's budget + a margin; each engine's first move of a game gets
+``--engine-start-timeout-s`` on top, as does the isready ping at open, so a slow
+load or first compile never trips it), stops the match UNSCORED: the
+game is not logged, ``--resume`` replays it, and the event (who was to move,
+the position, the clocks, what a forfeit would have scored) is appended to
+``<games-out>.events.jsonl``. Forfeit-vs-replay for those is the owner's call.
+
 Result tabulation prints:
 - A wins / draws / A losses
 - A score (winrate including half-credit for draws)
@@ -37,11 +47,14 @@ Usage::
 from __future__ import annotations
 
 import argparse
+import asyncio
+import concurrent.futures
 import csv
 import hashlib
 import json
 import math
 import os
+import re
 import shlex
 import sys
 import time
@@ -113,20 +126,61 @@ def _elo_from_score(score: float) -> float | None:
     return -400.0 * math.log10(1.0 / score - 1.0)
 
 
-def _score_ci(points: list[float], *, z: float = 1.96) -> tuple[float, float] | None:
-    """Normal CI over paired, color-swapped opening scores."""
+def _score_ci(
+    points: list[float],
+    *,
+    z: float = 1.96,
+    clusters: Sequence[object] | None = None,
+) -> tuple[float, float] | None:
+    """Normal CI over paired, color-swapped opening scores.
+
+    ``clusters[k]`` names the opening of pair ``k``. Pairs that share an
+    opening are not independent samples (two engines without an RNG replay the
+    same pair move for move), so the variance is the cluster-robust one over
+    openings. With every opening played once this is exactly the plain
+    per-pair variance, so a match without repeated openings reads the same
+    interval as before. ``None`` (no names) treats every pair as its own
+    opening.
+    """
     if len(points) % 2:
         raise ValueError("paired match score needs an even number of games")
     pair_scores = [(points[i] + points[i + 1]) / 2 for i in range(0, len(points), 2)]
     n = len(pair_scores)
-    if n < 2:
+    keys: list[object] = list(range(n)) if clusters is None else list(clusters)
+    if len(keys) != n:
+        raise ValueError(f"{len(keys)} cluster names for {n} opening pairs")
+    sums: dict[object, float] = {}
+    counts: dict[object, int] = {}
+    for key, score in zip(keys, pair_scores):
+        sums[key] = sums.get(key, 0.0) + score
+        counts[key] = counts.get(key, 0) + 1
+    g = len(sums)
+    if g < 2:
         return None
     mean = sum(pair_scores) / n
-    var = sum((p - mean) ** 2 for p in pair_scores) / (n - 1)
-    if var == 0.0:
+    # Cluster-robust (CR1) variance of the mean; equals s^2 / n when g == n.
+    var_mean = (
+        g / (g - 1)
+        * sum((sums[k] - counts[k] * mean) ** 2 for k in sums)
+        / (n * n)
+    )
+    if var_mean == 0.0:
         return None
-    half = z * math.sqrt(var / n)
+    half = z * math.sqrt(var_mean)
     return max(0.0, mean - half), min(1.0, mean + half)
+
+
+def _pair_cluster_keys(openings: Sequence[chess.Board], games: int) -> list[str]:
+    """The opening each colour-swapped pair starts from, as a position key.
+
+    Keyed on the start POSITION (``epd``: placement, side to move, castling,
+    en passant), so a panel row repeated by wrap-around, a duplicate row and a
+    transposed row all land in one cluster.
+    """
+    return [
+        openings[_game_schedule(2 * k, openings)[1]].epd()
+        for k in range(games // 2)
+    ]
 
 
 def _parse_opening_line(line: str) -> chess.Board | None:
@@ -288,18 +342,84 @@ def _node_timeout_s(nodes: int) -> float:
     return max(30.0, min(600.0, nodes / 10_000.0))
 
 
-# Off-clock warmup deadline: must comfortably exceed the one-time torch.compile
-# (max-autotune) of a neural engine, which can take well over a minute cold.
+# Off-clock warmup deadline (--warmup-timeout-s): bounds the warmup SEARCH, i.e.
+# the time to reach the warmup's node budget. An engine that compiles on its
+# first search pays that compile here. One that loads and compiles before it
+# answers ``readyok`` (DeepFin does) pays it at open, under
+# ``_ENGINE_START_TIMEOUT_S`` (--engine-start-timeout-s), never under this.
 _WARMUP_TIMEOUT_S = 300.0
 
-# ⚑ python-chess's PER-COMMAND deadline, passed to ``SimpleEngine.popen_uci(timeout=)``.
-# This is the deadline that actually kills a cold compile, NOT ``_WARMUP_TIMEOUT_S``:
-# ``_WARMUP_TIMEOUT_S`` bounds the node-counting loop that runs AFTER ``eng.analysis()``
-# has already returned, whereas the compile stalls INSIDE ``eng.analysis()``, which
-# python-chess bounds with this value. Raising --warmup-timeout-s alone therefore could
-# not extend a compile window (measured 2026-08-11: a 60-game Cheese block died at
-# exactly 300s of warmup under --warmup-timeout-s 1800), so ``main`` lifts BOTH.
+# ⚑ python-chess's PER-COMMAND deadline (``SimpleEngine.timeout``): the backstop for
+# every command once an engine has started, and the floor of the warmup's per-command
+# deadline, max(this, --warmup-timeout-s). That max bounds the warmup's
+# ``eng.analysis()``; --warmup-timeout-s itself bounds the node-counting loop that
+# runs after ``analysis()`` returns.
+# It no longer bounds a compile that happens before ``readyok``: the handshake, the
+# options and an ``isready`` ping at open run under --engine-start-timeout-s, and
+# that ping is where such an engine compiles. (Before #1637 the first ``isready`` went
+# out inside the warmup's ``analysis()``, under max(this, --warmup-timeout-s); the
+# flag alone could not extend the compile window then -- measured 2026-08-11: a
+# 60-game Cheese block died at exactly 300s of warmup under --warmup-timeout-s 1800.)
 _ENGINE_COMMAND_TIMEOUT_S = 300.0
+
+# How long an externally stopped engine may take between our ``stop`` and its
+# ``bestmove``, on top of whatever is left of the node deadline. A chunked
+# neural search finishes its current chunk first (measured 100-700 ms).
+_BESTMOVE_AFTER_STOP_S = 30.0
+
+# Per-move bound when no --move-timeout-s is given: the move's own budget plus
+# --move-timeout-margin-s. Clock: own clock + grace (any move returned after
+# that is already a time forfeit, so the margin only bounds never-answers).
+# Native ``go nodes``: nodes at this deliberately slow rate (a CPU neural search).
+_MOVE_TIMEOUT_MARGIN_S = 60.0
+_SLOWEST_NODES_PER_S = 1000.0
+# Three bounds share this value (--engine-start-timeout-s):
+# - engine start: the handshake, the options and an ``isready`` ping at open,
+#   where a neural engine that compiles before ``readyok`` does so;
+# - the per-game reset: ``ucinewgame`` + ``isready``, which the harness sends
+#   itself, off the clock, before each engine's first move (``_reset_for_game``);
+# - the allowance added to EACH engine's first move of every game: a neural
+#   engine may still compile on its first search, so that move is never judged
+#   by the steady-state bound.
+_ENGINE_START_TIMEOUT_S = 600.0
+
+# What a timed-out ``SimpleEngine`` command raises: ``asyncio.TimeoutError`` is
+# a distinct class from the builtin on 3.10 (one class from 3.11).
+_TIMEOUT_ERRORS = (TimeoutError, asyncio.TimeoutError, concurrent.futures.TimeoutError)
+
+
+def _move_deadline_s(
+    *,
+    limit: chess.engine.Limit,
+    clock_mode: bool,
+    own_clock_s: float,
+    clock_grace_s: float,
+    enforce_nodes: bool,
+    move_timeout_s: float | None,
+    margin_s: float,
+    first_move_allowance_s: float,
+) -> float | None:
+    """The harness's wait for one ``bestmove``, or None where another bound applies.
+
+    The same budget + margin rule for native and externally enforced nodes
+    (enforced: the time to reach the budget, counted from the search start;
+    the post-``stop`` bestmove wait adds ``_BESTMOVE_AFTER_STOP_S``). None only
+    for ``movetime``, which python-chess bounds itself (command timeout + time),
+    so ``move_timeout_s`` / ``margin_s`` never reach a movetime seat; ``main``
+    refuses them when both seats are on movetime. ``enforce_nodes`` is kept
+    for the call site's symmetry; it no longer changes the bound (the enforced
+    path's fixed 30 s floor is gone).
+    """
+    del enforce_nodes
+    if clock_mode:
+        base = max(0.0, own_clock_s) + clock_grace_s + margin_s
+    elif limit.nodes is not None:
+        base = int(limit.nodes) / _SLOWEST_NODES_PER_S + margin_s
+    else:
+        return None
+    if move_timeout_s is not None:
+        base = float(move_timeout_s)
+    return base + first_move_allowance_s
 
 
 def _info_int(value: Any) -> int | None:
@@ -338,17 +458,18 @@ def _open_engine(
     binary's directory — many engines (rofChade, Stockfish with NNUE
     sidecar) look for net/data files relative to cwd.
 
-    ``timeout_s`` is python-chess's PER-COMMAND deadline, and it is the one that
-    actually aborts a cold ``torch.compile``. See ``_warmup_engine``.
+    ``timeout_s`` is python-chess's PER-COMMAND deadline. It bounds the ``uci``
+    handshake here and every later command until the caller changes it;
+    ``_open_warm_engine`` passes the START bound (--engine-start-timeout-s).
     """
     parts = shlex.split(spec)
     if not parts:
         raise ValueError(f"empty engine spec: {spec!r}")
-    # Generous per-command timeout: a neural engine's first command may pay a cold
-    # torch.compile (max-autotune, up to a few minutes). python-chess defaults to
-    # 10s, which aborts mid-compile (asyncio TimeoutError in analysis/play setup),
-    # so the off-clock warmup is meant to absorb it. The default is a finite backstop
-    # that still catches a genuinely hung engine; --warmup-timeout-s raises it.
+    # Generous per-command timeout: a neural engine may load and compile (cold
+    # torch.compile, max-autotune, minutes) before it answers its first isready.
+    # python-chess defaults to 10s, which aborts mid-compile. The default is a
+    # finite backstop that still catches a genuinely hung engine; main passes
+    # --engine-start-timeout-s.
     if len(parts) == 1 and Path(parts[0]).is_file():
         binary = Path(parts[0]).resolve()
         return chess.engine.SimpleEngine.popen_uci(
@@ -364,8 +485,16 @@ def _open_warm_engine(
     nodes: int | None,
     label: str,
     warmup_timeout_s: float,
+    start_timeout_s: float = _ENGINE_COMMAND_TIMEOUT_S,
 ) -> chess.engine.SimpleEngine:
     """Open an engine, warm it off-clock, and hand back a engine on the plain backstop.
+
+    ``start_timeout_s`` bounds the START: the ``uci`` handshake, the options and
+    an ``isready`` ping (``eng.ping()``), which returns only once the engine
+    says it is ready -- a neural engine's model load, and any compile it does
+    before ``readyok``, lands here, never on a move's bound. It is deliberately
+    separate from the per-move bound. A startup timeout prints which bound fired
+    and its flag, then re-raises the original exception.
 
     ⚑ The relaxed deadline MUST NOT outlive the warmup. ``SimpleEngine.timeout`` is set
     once at popen and re-read by EVERY later command, so leaving it raised would give the
@@ -376,25 +505,54 @@ def _open_warm_engine(
 
     An engine given no warmup never leaves the backstop at all.
     """
-    command_timeout = (
-        max(_ENGINE_COMMAND_TIMEOUT_S, warmup_timeout_s)
-        if nodes is not None
-        else _ENGINE_COMMAND_TIMEOUT_S
-    )
-    print(f"[match]   command timeout: {command_timeout:.0f}s during warmup, "
-          f"{_ENGINE_COMMAND_TIMEOUT_S:.0f}s thereafter")
-    eng = _open_engine(spec, timeout_s=command_timeout)
+    # Each phase gets exactly its own bound (Codex on #1637): the start bound
+    # covers the handshake, options and isready ping; the warmup bound only the
+    # warmup; the backstop everything after.
+    start_s = float(start_timeout_s)
+    warm_s = max(_ENGINE_COMMAND_TIMEOUT_S, warmup_timeout_s) if nodes is not None else None
+    print(f"[match]   command timeout: {start_s:.0f}s start"
+          + (f", {warm_s:.0f}s warmup" if warm_s is not None else "")
+          + f", {_ENGINE_COMMAND_TIMEOUT_S:.0f}s thereafter")
+    phase = "start"
     try:
+        eng = _open_engine(spec, timeout_s=start_s)
         try:
-            _set_options(eng, opts)
-            print(f"[match]   id={eng.id.get('name', '?')!r}")
-            _warmup_engine(eng, nodes=nodes, label=label, timeout_s=warmup_timeout_s)
-        finally:
-            eng.timeout = _ENGINE_COMMAND_TIMEOUT_S
-    except BaseException:
-        # Ownership transfers only on return; failed startup is ours to close.
-        with contextlib.suppress(Exception):
-            _quit_engine(eng)
+            try:
+                _set_options(eng, opts)
+                print(f"[match]   id={eng.id.get('name', '?')!r}")
+                ping = getattr(eng, "ping", None)
+                if callable(ping):  # a test double may not speak isready
+                    started = time.monotonic()
+                    ping()
+                    print(f"[match]   ready after {time.monotonic() - started:.1f}s", flush=True)
+                if warm_s is not None:
+                    eng.timeout = warm_s
+                    phase = "warmup"
+                _warmup_engine(eng, nodes=nodes, label=label, timeout_s=warmup_timeout_s)
+            finally:
+                eng.timeout = _ENGINE_COMMAND_TIMEOUT_S
+        except BaseException as exc:
+            # Ownership transfers only on return; failed startup is ours to close.
+            # A timed-out engine (the ping, the options or the warmup) is closed,
+            # not quit: quit() would first wait out the 300 s backstop restored
+            # above, so even a 1 s start bound took ~300 s to fail (Codex on #1637).
+            with contextlib.suppress(Exception):
+                _release_engine(eng, wedged=isinstance(exc, _TIMEOUT_ERRORS))
+            raise
+    except _TIMEOUT_ERRORS:
+        # A python-chess timeout carries no message: name the bound and its flag.
+        # The exception itself is re-raised unchanged.
+        if phase == "start":
+            hint = (f"no answer within --engine-start-timeout-s ({start_s:.0f}s) while "
+                    "starting (uci handshake, options, isready ping; a neural engine "
+                    "loads and compiles here before readyok). Raise "
+                    "--engine-start-timeout-s for a slow cold start.")
+        else:
+            hint = (f"the off-clock warmup timed out (--warmup-timeout-s "
+                    f"{float(warmup_timeout_s):.0f}s for the search, {warm_s:.0f}s per "
+                    "command). Raise --warmup-timeout-s for an engine that compiles "
+                    "on its first search.")
+        print(f"[match] {label}: {hint}", file=sys.stderr, flush=True)
         raise
     return eng
 
@@ -405,6 +563,49 @@ def _quit_engine(eng: chess.engine.SimpleEngine) -> None:
     finally:
         # Force transport closure even when the graceful quit timed out.
         eng.close()
+
+
+def _release_engine(eng: chess.engine.SimpleEngine, *, wedged: bool) -> None:
+    """Quit a healthy engine; close (kill the transport of) one that stopped answering."""
+    if wedged:
+        with contextlib.suppress(Exception):
+            eng.close()
+        return
+    _quit_engine(eng)
+
+
+def match_events_path(game_log_path: Path) -> Path:
+    """Sidecar of the game log for moves that ended a match unscored."""
+    return game_log_path.with_name(game_log_path.name + ".events.jsonl")
+
+
+def _append_event(path: Path, event: Mapping[str, Any]) -> None:
+    from chess_anti_engine.utils.game_log import repair_truncated_tail
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        repair_truncated_tail(path)  # a torn line from a killed write must not fuse with this one
+    with path.open("a") as fh:
+        fh.write(json.dumps(dict(event), sort_keys=True) + "\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
+def _recorded_bounds(game_log_path: Path) -> dict[str, Any] | None:
+    """The execution bounds an existing log last ran under, or None if it never said.
+
+    The header holds the first run's bounds and is not rewritten on resume, so a
+    later ``bounds_changed`` event in the sidecar supersedes it.
+    """
+    bounds = read_game_log(game_log_path).info.get("bounds")
+    events = match_events_path(game_log_path)
+    if events.exists():
+        for line in events.read_text(encoding="utf-8").splitlines():
+            with contextlib.suppress(json.JSONDecodeError):
+                row = json.loads(line)
+                if isinstance(row, dict) and row.get("kind") == "bounds_changed":
+                    bounds = row.get("new")
+    return dict(bounds) if isinstance(bounds, dict) else None
 
 
 def _set_options(eng: chess.engine.SimpleEngine, opts: dict[str, str]) -> None:
@@ -488,33 +689,54 @@ def _validate_syzygy_adjudicator(
     return wdl_count, dtz_count, wdl_max, dtz_max
 
 
+#: The adjudication rule this driver applies, recorded in every game log's
+#: settings (``match_game_log_settings``) so a ``--resume`` or a comparison can
+#: never mix two rules. ``"none"`` when no adjudication path is set.
+SYZYGY_ADJUDICATION_RULE = "rule50_match_v1"
+#: What a log written before the key existed was adjudicated with: theoretical
+#: WDL (cursed wins / blessed losses decisive, the halfmove clock ignored).
+LEGACY_SYZYGY_ADJUDICATION_RULE = "theoretical_wdl"
+
+
+def syzygy_adjudication_rule(adjudicate_path: str) -> str:
+    return SYZYGY_ADJUDICATION_RULE if adjudicate_path else "none"
+
+
 def _tb_adjudicate_result(
     board: chess.Board,
     tablebase: Any | None,
     *,
     max_pieces: int,
 ) -> str | None:
-    """Return a WDL tablebase result for covered positions.
+    """Tablebase result for a covered position under the 50-move rule, or None.
 
-    This is theoretical WDL only. The caller checks normal claimable game rules
-    before probing, but WDL does not account for DTZ-vs-halfmove-clock nuance in
-    theoretically won positions close to the fifty-move counter.
+    The ONE strict rule (``tablebase.rule50_match_status``, also used by
+    ``arena_standard.py`` and strict selfplay), not a copy: a cursed win or
+    blessed loss (WDL +-1) is a draw; a win or loss (WDL +-2) is decisive only
+    at a reset halfmove clock -- at a positive clock even a short DTZ cannot
+    rule out a threefold claim against earlier history, so the game plays on.
+    Where the strict rule raises (a missing WDL or DTZ table, or WDL and DTZ
+    that disagree) this returns None and the game plays on: no result is ever
+    taken from a probe the strict rule refuses.
     """
     if tablebase is None:
         return None
-    if chess.popcount(board.occupied) > max_pieces:
+    if chess.popcount(board.occupied) > max_pieces or board.castling_rights:
         return None
-    if board.has_castling_rights(chess.WHITE) or board.has_castling_rights(chess.BLACK):
-        return None
+    # Imported only past the guards: with adjudication off this helper still
+    # runs every ply, and the tablebase module loads native extensions.
+    from chess_anti_engine.tablebase import MatchTablebaseError, rule50_match_status
+
     try:
-        wdl = int(tablebase.probe_wdl(board))
-    except (KeyError, IndexError, chess.syzygy.MissingTableError):
+        status = rule50_match_status(board, tablebase, max_pieces=max_pieces)
+    except MatchTablebaseError:
         return None
-    if wdl > 0:
-        return "1-0" if board.turn == chess.WHITE else "0-1"
-    if wdl < 0:
-        return "0-1" if board.turn == chess.WHITE else "1-0"
-    return "1/2-1/2"
+    if status is None:
+        return None
+    if status == 2:
+        return "1/2-1/2"
+    white_wins = (status == 1) == (board.turn == chess.WHITE)
+    return "1-0" if white_wins else "0-1"
 
 
 def _warmup_engine(
@@ -528,12 +750,18 @@ def _warmup_engine(
         return
     print(f"[match] warming {label}: {nodes} nodes (off-clock)", flush=True)
     started = time.monotonic()
-    # Generous timeout: the warmup's first search pays the one-time torch.compile
-    # (max-autotune); the 512x16 net compiles in >300s cold, so the deadline is a
-    # flag — the node-derived deadline would cancel the compile and crash.
+    # Generous timeout: an engine that compiles on its first search (max-autotune;
+    # the 512x16 net compiles in >300s cold) pays it here, so the deadline is a
+    # flag — the node-derived deadline would cancel the compile and crash. An
+    # engine that compiles before readyok (DeepFin) already did so at open.
     result = _play_node_limited(eng, chess.Board(), nodes=nodes, timeout_s=timeout_s)
     elapsed = time.monotonic() - started
     info = result.info
+    if "illegal_bestmove" in info:
+        # Off the board: nobody forfeits a warmup, so it stays a startup failure.
+        raise chess.engine.EngineError(
+            f"{label} warmup answered an illegal bestmove {info['illegal_bestmove']!r}"
+        )
     nodes_seen = _info_int(info.get("nodes"))
     print(
         f"[match] warmed {label}: move={result.move} elapsed={elapsed:.1f}s "
@@ -554,13 +782,94 @@ def _play_node_limited(
     # whose first search may pay a long one-time torch.compile that the default
     # _node_timeout_s(nodes) would prematurely cancel (then crash on the late readyok).
     eff_timeout = _node_timeout_s(nodes) if timeout_s is None else float(timeout_s)
+    with _refused_bestmoves(eng) as refused:
+        return _play_node_limited_inner(
+            eng, board, nodes=nodes, game=game, eff_timeout=eff_timeout, refused=refused,
+        )
+
+
+@contextlib.contextmanager
+def _refused_bestmoves(eng: Any):
+    """Collect the bestmoves python-chess refuses during one analysis.
+
+    ⚑ In ANALYSIS mode python-chess parses ``bestmove`` before it finishes the
+    analysis handle, so an illegal one raises inside the protocol, is handed to
+    the event loop's exception handler, and the handle is never finished:
+    ``analysis.wait()`` blocks forever. The refusal is only observable at the
+    loop's exception handler, so it is captured there for the duration of the
+    search. A test double without a python-chess event loop yields a list that
+    stays empty.
+    """
+    refused: list[chess.engine.EngineError] = []
+    loop = getattr(getattr(eng, "protocol", None), "loop", None)
+    if loop is None:
+        yield refused
+        return
+    previous = loop.get_exception_handler()
+
+    def capture(lp: asyncio.AbstractEventLoop, context: dict[str, Any]) -> None:
+        exc = context.get("exception")
+        if isinstance(exc, chess.engine.EngineError) and _illegal_bestmove(exc) is not None:
+            refused.append(exc)
+            return
+        if previous is not None:
+            previous(lp, context)
+        else:
+            lp.default_exception_handler(context)
+
+    loop.set_exception_handler(capture)
+    try:
+        yield refused
+    finally:
+        loop.set_exception_handler(previous)
+
+
+def _await_bestmove(
+    eng: Any,
+    analysis: Any,
+    *,
+    refused: list[chess.engine.EngineError],
+    timeout_s: float,
+) -> Any:
+    """``analysis.wait()`` that returns a refused bestmove instead of hanging."""
+    inner = getattr(analysis, "inner", None)
+    loop = getattr(getattr(eng, "protocol", None), "loop", None)
+    if inner is None or loop is None:
+        return analysis.wait()
+    future = asyncio.run_coroutine_threadsafe(inner.wait(), loop)
+    end = time.monotonic() + timeout_s
+    while True:
+        try:
+            return future.result(timeout=0.02)
+        except concurrent.futures.TimeoutError:
+            if refused:
+                future.cancel()
+                raise refused[0] from None
+            if time.monotonic() >= end:
+                future.cancel()
+                raise TimeoutError(
+                    f"engine sent no bestmove within {timeout_s:.1f}s of stop"
+                ) from None
+
+
+def _play_node_limited_inner(
+    eng: chess.engine.SimpleEngine,
+    board: chess.Board,
+    *,
+    nodes: int,
+    game: object,
+    eff_timeout: float,
+    refused: list[chess.engine.EngineError],
+) -> MoveResult:
     analysis = eng.analysis(board, chess.engine.Limit(), game=game, info=chess.engine.INFO_ALL)
     deadline = time.monotonic() + eff_timeout
-    best_from_pv: chess.Move | None = None
     latest_info: dict[str, Any] = {}
     nodes_seen = 0
     try:
         while True:
+            if refused:
+                # The engine answered on its own, illegally; nothing more comes.
+                break
             if not analysis.would_block():
                 try:
                     info = analysis.get()
@@ -569,9 +878,6 @@ def _play_node_limited(
                 latest_info.update(info)
                 with contextlib.suppress(TypeError, ValueError):
                     nodes_seen = max(nodes_seen, int(info.get("nodes", 0)))
-                pv = info.get("pv")
-                if pv:
-                    best_from_pv = pv[0]
                 if nodes_seen >= nodes:
                     analysis.stop()
                     break
@@ -584,13 +890,131 @@ def _play_node_limited(
                 )
             else:
                 time.sleep(0.005)
-        best: Any = analysis.wait()
+        try:
+            best: Any = _await_bestmove(
+                eng, analysis, refused=refused,
+                timeout_s=max(0.0, deadline - time.monotonic()) + _BESTMOVE_AFTER_STOP_S,
+            )
+        except chess.engine.EngineError as exc:
+            illegal = _illegal_bestmove(exc)
+            if illegal is None:
+                raise
+            return MoveResult(None, {**latest_info, "illegal_bestmove": illegal})
+        # ⚑ The engine keeps searching between our ``stop`` and its
+        # ``bestmove`` (a chunked neural search finishes its chunk; an
+        # alpha-beta engine only reports nodes at iteration boundaries), and
+        # the info lines it sends in that window never pass through the loop
+        # above. ``analysis.info`` aggregates every line up to ``bestmove``,
+        # so the recorded count is what the move actually searched, not the
+        # first report that crossed the budget.
+        with contextlib.suppress(TypeError, ValueError):
+            nodes_seen = max(nodes_seen, int(getattr(analysis, "info", {}).get("nodes", 0)))
     finally:
         with contextlib.suppress(chess.engine.EngineError):
             analysis.stop()
     if nodes_seen:
         latest_info["nodes"] = nodes_seen
-    return MoveResult(best.move or best_from_pv, latest_info)
+    # ``bestmove (none)`` / ``0000`` is the engine's answer and forfeits, as it
+    # does under native ``go``; the last PV move is NOT substituted for it.
+    return MoveResult(best.move, latest_info)
+
+
+def _illegal_bestmove(exc: chess.engine.EngineError) -> str | None:
+    """The offending token when ``exc`` is python-chess refusing a bestmove.
+
+    python-chess parses ``bestmove`` with ``board.push_uci`` and re-raises the
+    resulting ``IllegalMoveError`` / ``InvalidMoveError`` (both ``ValueError``)
+    as ``EngineError(err)``. Every other ``EngineError`` (a dead pipe, a
+    protocol state error) is not the engine choosing a move, and returns None.
+    """
+    cause = exc.args[0] if exc.args else None
+    if not isinstance(cause, ValueError):
+        return None
+    match = re.search(r"'([^']*)'", str(cause))
+    return match.group(1) if match else str(cause)
+
+
+class EngineNoBestmove(TimeoutError):
+    """An engine sent no ``bestmove`` before the harness's deadline."""
+
+
+class EngineResetTimeout(TimeoutError):
+    """An engine did not answer ``isready`` after ``ucinewgame`` in time: a START
+    failure (it never got to search), not a move-time loss."""
+
+    def __init__(self, message: str, *, elapsed_s: float) -> None:
+        super().__init__(message)
+        self.elapsed_s = elapsed_s
+
+
+def _reset_for_game(eng: Any, game: object, *, timeout_s: float) -> bool:
+    """Send python-chess's per-game reset ourselves, under the START bound.
+
+    python-chess sends ``ucinewgame`` + ``isready`` inside the first ``play`` /
+    ``analysis`` of a new ``game``, under ``SimpleEngine.timeout`` (the 300 s
+    backstop) and before the enforced-nodes deadline starts, so a slow reset
+    was bounded by neither ``--engine-start-timeout-s`` nor the move's bound.
+    Same condition and the same two commands, here; python-chess then sees the
+    game as current and sends neither again. Off the clock: the reset is not
+    charged to the mover. Returns True when a reset was sent; False for an
+    unchanged game or a test double without a python-chess UCI protocol.
+    """
+    protocol = getattr(eng, "protocol", None)
+    if not isinstance(protocol, chess.engine.UciProtocol):
+        return False
+    if not (protocol.first_game or protocol.game != game):
+        return False
+
+    async def reset() -> None:
+        protocol.game = game
+        protocol._ucinewgame()
+        await protocol.ping()
+
+    started = time.monotonic()
+    future = asyncio.run_coroutine_threadsafe(
+        asyncio.wait_for(reset(), timeout_s), protocol.loop,
+    )
+    try:
+        future.result()
+    except (asyncio.TimeoutError, concurrent.futures.TimeoutError):
+        raise EngineResetTimeout(
+            f"engine did not answer isready within {timeout_s:.1f}s of ucinewgame",
+            elapsed_s=time.monotonic() - started,
+        ) from None
+    except chess.engine.EngineTerminatedError as exc:
+        exc.elapsed_s = time.monotonic() - started  # pyright: ignore[reportAttributeAccessIssue]
+        raise
+    return True
+
+
+def _play_bounded(
+    eng: chess.engine.SimpleEngine,
+    board: chess.Board,
+    limit: chess.engine.Limit,
+    *,
+    game: object,
+    deadline_s: float,
+) -> chess.engine.PlayResult:
+    """``eng.play`` with a deadline python-chess does not apply itself.
+
+    ⚑ ``SimpleEngine.play`` times out only when ``limit.time`` is set
+    (``_timeout_for``); a clock or ``go nodes`` move waits for ``bestmove``
+    forever, so one hung engine blocked a match indefinitely. Same coroutine,
+    same event loop, with ``asyncio.wait_for`` bounding it.
+    """
+    protocol = getattr(eng, "protocol", None)
+    if protocol is None:  # a test double without a python-chess transport
+        return eng.play(board, limit, game=game, info=chess.engine.INFO_ALL)
+    coro = asyncio.wait_for(
+        protocol.play(board, limit, game=game, info=chess.engine.INFO_ALL), deadline_s,
+    )
+    future = asyncio.run_coroutine_threadsafe(coro, protocol.loop)
+    try:
+        return future.result()
+    except asyncio.TimeoutError as exc:  # distinct from TimeoutError on 3.10
+        raise EngineNoBestmove(
+            f"engine sent no bestmove within {deadline_s:.1f}s"
+        ) from exc
 
 
 def _play_move(
@@ -600,11 +1024,89 @@ def _play_move(
     *,
     enforce_nodes: bool,
     game: object = None,
+    deadline_s: float | None = None,
 ) -> MoveResult:
     if enforce_nodes and limit.nodes is not None:
-        return _play_node_limited(eng, board, nodes=int(limit.nodes), game=game)
-    result = eng.play(board, limit, game=game, info=chess.engine.INFO_ALL)
+        return _play_node_limited(
+            eng, board, nodes=int(limit.nodes), game=game, timeout_s=deadline_s,
+        )
+    try:
+        if deadline_s is None:
+            result = eng.play(board, limit, game=game, info=chess.engine.INFO_ALL)
+        else:
+            result = _play_bounded(eng, board, limit, game=game, deadline_s=deadline_s)
+    except chess.engine.EngineError as exc:
+        # An illegal bestmove is the engine's move, and it loses the game
+        # (``play_one_game``'s illegal_or_null branch). Raising instead aborted
+        # the whole match and left the game to be replayed on --resume, which
+        # erases the forfeit whenever the replay happens not to repeat it.
+        illegal = _illegal_bestmove(exc)
+        if illegal is None:
+            raise
+        return MoveResult(None, {"illegal_bestmove": illegal})
     return MoveResult(result.move, dict(result.info))
+
+
+class MatchAborted(RuntimeError):
+    """A move ended without a usable answer; the match stops UNSCORED.
+
+    ``event`` carries the state either policy needs later (forfeit for the
+    engine to move, or replay of the game): who was to move, the position
+    with its history, the clocks and the deadline. Which policy applies is the
+    owner's decision; this harness applies neither and scores nothing, as it
+    always has. A GPU wedge on our side must not be silently scored as a loss.
+    """
+
+    def __init__(self, event: dict[str, Any]) -> None:
+        super().__init__(f"{event['kind']}: {event['error']}")
+        self.event = event
+
+
+def _abort_event(
+    exc: BaseException,
+    *,
+    board: chess.Board,
+    initial: chess.Board,
+    moves: Sequence[chess.Move],
+    elapsed_s: float,
+    deadline_s: float | None,
+    clock_mode: bool,
+    white_clock_s: float | None,
+    black_clock_s: float | None,
+) -> dict[str, Any]:
+    if isinstance(exc, chess.engine.EngineTerminatedError):
+        kind = "engine_terminated"
+    elif isinstance(exc, EngineResetTimeout):
+        kind = "engine_start_timeout"
+    elif isinstance(exc, EngineNoBestmove):
+        kind = "no_bestmove_before_deadline"
+    else:
+        kind = "timeout"
+    mover_white = board.turn == chess.WHITE
+    root_fen, opening_uci = _opening_identity(initial)
+    return {
+        "kind": kind,
+        "error": str(exc) or type(exc).__name__,
+        "policy_applied": "abort_unscored",
+        "mover_color": "W" if mover_white else "B",
+        "ply": len(moves) + 1,
+        "fen": board.fen(),
+        "opening_root_fen": root_fen,
+        "opening_uci": opening_uci,
+        "moves_uci": [m.uci() for m in moves],
+        "elapsed_s": round(elapsed_s, 3),
+        "deadline_s": None if deadline_s is None else round(deadline_s, 3),
+        "white_clock_before_s": white_clock_s,
+        "black_clock_before_s": black_clock_s,
+        # What a forfeit policy WOULD score, so it can be applied later without
+        # replaying anything. Not applied here.
+        # A START failure is never a time loss: the engine never got the move.
+        "failure_phase": "engine_start" if kind == "engine_start_timeout" else "move",
+        "result_if_mover_forfeits": (
+            _clock_forfeit_result(board) if clock_mode and kind != "engine_start_timeout"
+            else ("0-1" if mover_white else "1-0")
+        ),
+    }
 
 
 def _clock_forfeit_result(board: chess.Board) -> str:
@@ -634,6 +1136,10 @@ def play_one_game(
     syzygy_adjudicator: Any | None = None,
     syzygy_adjudicate_max_pieces: int = 7,
     game: object = None,
+    move_timeout_s: float | None = None,
+    move_timeout_margin_s: float = _MOVE_TIMEOUT_MARGIN_S,
+    first_move_allowance_s: float = _ENGINE_START_TIMEOUT_S,
+    reset_timeout_s: float = _ENGINE_START_TIMEOUT_S,
 ) -> GameRecord:
     """Play one game. Result string is in {"1-0","0-1","1/2-1/2"}.
 
@@ -661,6 +1167,7 @@ def play_one_game(
     plies = 0
     moves: list[chess.Move] = []
     move_records: list[MoveRecord] = []
+    moved: set[chess.Color] = set()  # colours whose engine has had its first move
     while not board.is_game_over(claim_draw=True) and plies < max_plies:
         tb_result = _tb_adjudicate_result(
             board,
@@ -684,8 +1191,44 @@ def play_one_game(
         else:
             limit = limit_w if white_to_move else limit_b
             enforce_nodes = enforce_nodes_w if white_to_move else enforce_nodes_b
+        first_move = board.turn not in moved
+        deadline_s = _move_deadline_s(
+            limit=limit, clock_mode=clock_mode,
+            own_clock_s=white_clock_s if white_to_move else black_clock_s,
+            clock_grace_s=clock_grace_s, enforce_nodes=enforce_nodes,
+            move_timeout_s=move_timeout_s, margin_s=move_timeout_margin_s,
+            first_move_allowance_s=first_move_allowance_s if first_move else 0.0,
+        )
+        moved.add(board.turn)
+        if first_move:
+            # No clock read unless a reset is actually sent (off the clock).
+            try:
+                _reset_for_game(eng, game, timeout_s=reset_timeout_s)
+            except (*_TIMEOUT_ERRORS, chess.engine.EngineTerminatedError) as exc:
+                raise MatchAborted(_abort_event(
+                    exc, board=board, initial=initial, moves=moves,
+                    elapsed_s=float(getattr(exc, "elapsed_s", 0.0)), deadline_s=reset_timeout_s,
+                    clock_mode=clock_mode,
+                    white_clock_s=white_clock_s if clock_mode else None,
+                    black_clock_s=black_clock_s if clock_mode else None,
+                )) from exc
         started = time.monotonic()
-        move_result = _play_move(eng, board, limit, enforce_nodes=enforce_nodes, game=game)
+        try:
+            move_result = _play_move(
+                eng, board, limit, enforce_nodes=enforce_nodes, game=game,
+                deadline_s=deadline_s,
+            )
+        # _TIMEOUT_ERRORS, not the builtin alone: a movetime move is bounded by
+        # python-chess itself, whose timeout is asyncio.TimeoutError -- its own
+        # class on 3.10, so it escaped the abort handling there.
+        except (*_TIMEOUT_ERRORS, chess.engine.EngineTerminatedError) as exc:
+            raise MatchAborted(_abort_event(
+                exc, board=board, initial=initial, moves=moves,
+                elapsed_s=time.monotonic() - started, deadline_s=deadline_s,
+                clock_mode=clock_mode,
+                white_clock_s=white_clock_s if clock_mode else None,
+                black_clock_s=black_clock_s if clock_mode else None,
+            )) from exc
         elapsed_s = time.monotonic() - started
         move = move_result.move
         info = move_result.info
@@ -723,7 +1266,7 @@ def play_one_game(
 
         if move is None or move not in board.legal_moves:
             append_move_record(
-                "0000" if move is None else move.uci(),
+                str(info.get("illegal_bestmove", "0000")) if move is None else move.uci(),
                 white_after_s=white_clock_s if clock_mode else None,
                 black_after_s=black_clock_s if clock_mode else None,
             )
@@ -784,7 +1327,14 @@ def _play_one_pairing(
     syzygy_adjudicate_max_pieces: int,
     clock_grace_ms: int = 0,
     game: object = None,
+    move_timeout_s: float | None = None,
+    move_timeout_margin_s: float = _MOVE_TIMEOUT_MARGIN_S,
+    first_move_allowance_s: float = _ENGINE_START_TIMEOUT_S,
+    reset_timeout_s: float = _ENGINE_START_TIMEOUT_S,
+    **rule_kwargs: Any,
 ) -> GameRecord:
+    """``rule_kwargs`` reach ``play_one_game`` unchanged (e.g. a game-end
+    ``draw_rule`` where this version's ``play_one_game`` takes one)."""
     return play_one_game(
         white.engine,
         black.engine,
@@ -804,7 +1354,17 @@ def _play_one_pairing(
         syzygy_adjudicator=syzygy_adjudicator,
         syzygy_adjudicate_max_pieces=syzygy_adjudicate_max_pieces,
         game=game,
+        move_timeout_s=move_timeout_s,
+        move_timeout_margin_s=move_timeout_margin_s,
+        first_move_allowance_s=first_move_allowance_s,
+        reset_timeout_s=reset_timeout_s,
+        **rule_kwargs,
     )
+
+
+def _game_rule_kwargs(args: argparse.Namespace) -> dict[str, Any]:
+    """Game-rule options the CLI defines, passed through only when present."""
+    return {k: getattr(args, k) for k in ("draw_rule",) if hasattr(args, k)}
 
 
 def _write_pgn_game(
@@ -834,6 +1394,79 @@ def _write_pgn_game(
     print(game, file=fh, end="\n\n")
 
 
+# What a recorded node count means. Under --enforce-nodes it is everything the
+# engine searched up to its bestmove, INCLUDING the search between our ``stop``
+# and its answer (before this marker: the first report that crossed the budget).
+# Under native ``go nodes`` it is the engine's own last report. Stamped on every
+# moves-CSV row, in each game-log row, and (with enforcement) in the settings
+# fingerprint, so a resume cannot mix the two meanings unnoticed.
+NODE_ACCOUNTING_ENFORCED = "post_stop_v1"
+NODE_ACCOUNTING_NATIVE = "engine_reported"
+
+# How a clock match charges time. Since this marker the per-game reset
+# (``ucinewgame`` + ``isready``, ``_reset_for_game``) runs OFF the clock under
+# the start bound; before it, python-chess sent the reset inside the first
+# move and the mover's clock paid for it, so a slow reset could flag. Stamped
+# in the settings fingerprint of clock matches only, so a resume cannot mix
+# games scored under the two rules (Codex on #1637).
+CLOCK_ACCOUNTING = "reset_off_clock_v1"
+
+MOVE_LOG_FIELDS = (
+    "game", "opening", "ply", "color", "engine", "move", "elapsed_s", "nodes",
+    "node_accounting", "engine_time_s", "score_cp_white",
+    "white_clock_before_s", "black_clock_before_s",
+    "white_clock_after_s", "black_clock_after_s",
+)
+
+
+def _node_accounting(enforced: bool) -> str:
+    return NODE_ACCOUNTING_ENFORCED if enforced else NODE_ACCOUNTING_NATIVE
+
+
+def _refuse_mixed_move_log(path: Path | None, *, resuming: bool) -> None:
+    """A resumed moves CSV must carry this version's columns, or rows of two
+    node-accounting meanings (and two column sets) would share one file."""
+    if path is None or not resuming or not path.exists() or path.stat().st_size == 0:
+        return
+    with path.open(newline="") as fh:
+        header = next(csv.reader(fh), [])
+    if tuple(header) != MOVE_LOG_FIELDS:
+        raise SystemExit(
+            f"--resume: {path} has columns {header}, not this version's "
+            f"{list(MOVE_LOG_FIELDS)} (node counts before `node_accounting` "
+            "stopped at the budget report under --enforce-nodes). Point "
+            "--move-log-out at a new file."
+        )
+
+
+def _seat_nodes(record: GameRecord, *, a_is_white: bool) -> tuple[list[int | None], list[int | None]]:
+    """Realised nodes per move for seat A and seat B, in move order."""
+    nodes_a: list[int | None] = []
+    nodes_b: list[int | None] = []
+    for move in record.move_records:
+        (nodes_a if (move.color == "W") == a_is_white else nodes_b).append(move.nodes)
+    return nodes_a, nodes_b
+
+
+def _realised_nodes_line(
+    seat: str, label: str, nodes: Sequence[int], *, declared: int | None, enforced: bool,
+) -> str | None:
+    if not nodes:
+        return None
+    ordered = sorted(nodes)
+    median = ordered[len(ordered) // 2] if len(ordered) % 2 else (
+        (ordered[len(ordered) // 2 - 1] + ordered[len(ordered) // 2]) / 2
+    )
+    line = (
+        f"  Realised nodes {seat} ({label}): median {median:.0f} mean "
+        f"{sum(ordered) / len(ordered):.0f} max {ordered[-1]} over {len(ordered)} moves"
+    )
+    if declared is not None:
+        line += f" (declared {declared}, x{median / declared:.2f}"
+        line += ", ENFORCED externally: searched past the budget)" if enforced else ", native)"
+    return line
+
+
 def _write_move_record(
     writer: csv.DictWriter,
     *,
@@ -843,8 +1476,11 @@ def _write_move_record(
     label_b: str,
     opening_index: int,
     move: MoveRecord,
+    enforced_a: bool = False,
+    enforced_b: bool = False,
 ) -> None:
-    engine = label_a if (move.color == "W") == a_is_white else label_b
+    mover_is_a = (move.color == "W") == a_is_white
+    engine = label_a if mover_is_a else label_b
     writer.writerow({
         "game": game_index,
         "opening": opening_index,
@@ -854,6 +1490,7 @@ def _write_move_record(
         "move": move.move,
         "elapsed_s": f"{move.elapsed_s:.6f}",
         "nodes": "" if move.nodes is None else move.nodes,
+        "node_accounting": _node_accounting(enforced_a if mover_is_a else enforced_b),
         "engine_time_s": "" if move.engine_time_s is None else f"{move.engine_time_s:.6f}",
         "score_cp_white": "" if move.score_cp is None else move.score_cp,
         "white_clock_before_s": "" if move.white_clock_before_s is None else f"{move.white_clock_before_s:.6f}",
@@ -908,7 +1545,7 @@ def match_game_log_settings(
     Everything here changes what the games ARE. ``--pgn-out`` /
     ``--move-log-out`` / ``--games-out`` are output paths and are excluded.
     """
-    return {
+    settings: dict[str, Any] = {
         "engine_a": args.engine_a,
         "engine_b": args.engine_b,
         "label_a": args.label_a,
@@ -939,7 +1576,19 @@ def match_game_log_settings(
         "options_b": dict(opts_b),
         "syzygy_adjudicate_path": args.syzygy_adjudicate_path,
         "syzygy_adjudicate_max_pieces": int(args.syzygy_adjudicate_max_pieces),
+        # The rule, not just the tables: a log adjudicated under another rule
+        # must not be resumed or compared as the same match.
+        "syzygy_adjudication_rule": syzygy_adjudication_rule(args.syzygy_adjudicate_path),
     }
+    if enforce_nodes_a or enforce_nodes_b:
+        # Only with enforcement, so a native-budget match keeps its fingerprint;
+        # an enforced log from before the post-stop accounting cannot resume.
+        settings["node_accounting"] = NODE_ACCOUNTING_ENFORCED
+    if clock_base_a is not None or clock_base_b is not None:
+        # Only on a clock, so every other match keeps its fingerprint; a clock
+        # log from before the off-clock reset cannot resume.
+        settings["clock_accounting"] = CLOCK_ACCOUNTING
+    return settings
 
 
 def resolve_game_log_path(args: argparse.Namespace, *, fingerprint: str) -> Path:
@@ -973,12 +1622,24 @@ class MatchResume:
 _OPENING_IDENTITY_KEYS = ("opening_history_version", "opening_panel_sha256")
 
 
+def _with_legacy_adjudication_rule(recorded: Mapping[str, Any]) -> dict[str, Any]:
+    """A log written before ``syzygy_adjudication_rule`` existed reads as the
+    rule it was adjudicated with: theoretical WDL when it had an adjudication
+    path, none otherwise (so a log without tablebases stays resumable)."""
+    out = dict(recorded)
+    if "syzygy_adjudication_rule" not in out and "syzygy_adjudicate_path" in out:
+        out["syzygy_adjudication_rule"] = (
+            LEGACY_SYZYGY_ADJUDICATION_RULE if out["syzygy_adjudicate_path"] else "none"
+        )
+    return out
+
+
 def load_match_resume(
     path: Path, *, settings: Mapping[str, Any], openings: Sequence[chess.Board],
 ) -> MatchResume:
     """Reload finished games, refusing anything that is not the same match."""
     log = read_game_log(path)
-    diffs = fingerprint_differences(log.settings, settings)
+    diffs = fingerprint_differences(_with_legacy_adjudication_rule(log.settings), settings)
     missing_identity = [k for k in _OPENING_IDENTITY_KEYS if k not in log.settings]
     if diffs and missing_identity:
         # Still refused; "re-run without the changes" is impossible here.
@@ -988,6 +1649,30 @@ def load_match_resume(
             f"which opening history its games were played from:\n"
             + "\n".join(diffs)
             + "\n  This log cannot be continued; restart the match in a new log."
+        )
+    # "Re-run without the changes" is impossible for a code-version marker:
+    # the change is this code.
+    start_a_new_log = (
+        "\n  This version cannot continue that log. Start a new log (a new "
+        "--games-out, or drop --resume after moving the old one aside); the old "
+        "log stays readable as it is."
+    )
+    if diffs and settings.get("node_accounting") and "node_accounting" not in log.settings:
+        raise SystemExit(
+            f"--resume: {path} was written before per-move node accounting changed "
+            f"(enforced nodes are now counted to bestmove, {settings['node_accounting']}), "
+            "so its enforced-node games measured a different budget:\n"
+            + "\n".join(diffs)
+            + start_a_new_log
+        )
+    if diffs and settings.get("clock_accounting") and "clock_accounting" not in log.settings:
+        raise SystemExit(
+            f"--resume: {path} was written before the per-game reset moved off the "
+            "clock (ucinewgame + isready are no longer charged to the mover, "
+            f"{settings['clock_accounting']}), so its clock games were scored under "
+            "a different time rule:\n"
+            + "\n".join(diffs)
+            + start_a_new_log
         )
     if diffs:
         raise SystemExit(refuse_settings_mismatch_message(
@@ -1132,19 +1817,43 @@ def main() -> None:
     p.add_argument("--warmup-nodes-b", type=_positive_int, default=None, help="run an unrated warmup search for engine B")
     p.add_argument("--warmup-timeout-s", type=_positive_float, default=_WARMUP_TIMEOUT_S,
                    help=(
-                       "off-clock warmup deadline; must exceed the one-time torch.compile of a "
-                       f"neural engine. RAISES ONLY: the engine's per-command deadline is "
-                       f"max(this, {_ENGINE_COMMAND_TIMEOUT_S:.0f}s), so a value below "
-                       f"{_ENGINE_COMMAND_TIMEOUT_S:.0f} does NOT make the warmup fail faster than "
-                       f"{_ENGINE_COMMAND_TIMEOUT_S:.0f}s -- the floor keeps the uciok/isready "
-                       "handshake from timing out"
+                       "off-clock warmup deadline (only with --warmup-nodes): bounds the warmup "
+                       "SEARCH, so it must exceed a compile that an engine pays on its first "
+                       "search. The per-command deadline during the warmup is "
+                       f"max(this, {_ENGINE_COMMAND_TIMEOUT_S:.0f}s). It does NOT bound a load "
+                       "or compile that happens before the engine answers isready (DeepFin "
+                       "compiles before readyok): that is the isready ping at open, under "
+                       "--engine-start-timeout-s"
                    ))
+    p.add_argument("--engine-start-timeout-s", type=_positive_float, default=_ENGINE_START_TIMEOUT_S,
+                   help="bound on each engine's START (uci handshake, options and an isready "
+                        "ping at open; a neural engine loads and compiles here before "
+                        "readyok, so this must exceed a cold compile), on each per-game reset "
+                        "(ucinewgame + isready, sent off the clock; a timeout there is a start "
+                        "failure, never a time loss), and the allowance ADDED to each "
+                        "engine's first move of every game (a first search that may "
+                        "compile). Separate from the per-move bound.")
+    # Default None (resolved after parsing) so an explicit value can be told from
+    # the default: both flags are refused when no seat has a clock or go nodes.
+    p.add_argument("--move-timeout-s", type=_positive_float, default=None,
+                   help="per-move bound for a bestmove under a clock or go nodes (native or enforced) "
+                        "(default: the move's budget + --move-timeout-margin-s: own clock + "
+                        f"grace, or nodes / {_SLOWEST_NODES_PER_S:.0f} per s). Past it the match "
+                        "stops UNSCORED and the event is logged. A go movetime seat is bounded "
+                        "by python-chess instead (its command backstop + the movetime), so "
+                        "this is REFUSED when neither seat has a clock or go nodes.")
+    p.add_argument("--move-timeout-margin-s", type=_positive_float, default=None,
+                   help="margin added to the derived per-move bound (default "
+                        f"{_MOVE_TIMEOUT_MARGIN_S:.0f}); refused, like --move-timeout-s, when "
+                        "neither seat has a clock or go nodes")
     p.add_argument("--option-a", action="append", default=[], help="Set UCI option on A (Name=Value)")
     p.add_argument("--option-b", action="append", default=[], help="Set UCI option on B (Name=Value)")
     p.add_argument(
         "--syzygy-adjudicate-path",
         default="",
-        help="adjudicate covered tablebase positions using theoretical WDL",
+        help="adjudicate covered tablebase positions under the 50-move rule "
+             "(tablebase.rule50_match_status: cursed wins / blessed losses are draws, "
+             "wins/losses only at a reset halfmove clock; needs WDL and DTZ)",
     )
     p.add_argument(
         "--syzygy-adjudicate-max-pieces",
@@ -1191,9 +1900,31 @@ def main() -> None:
         raise SystemExit("engine B cannot combine clock and fixed nodes")
     if (clock_base_a is None) != (clock_base_b is None):
         raise SystemExit("clock mode requires a base time for both engines")
+    explicit_bounds = [
+        flag for flag, value in (
+            ("--move-timeout-s", args.move_timeout_s),
+            ("--move-timeout-margin-s", args.move_timeout_margin_s),
+        ) if value is not None
+    ]
+    if explicit_bounds and clock_base_a is None and nodes_a is None and nodes_b is None:
+        # Both seats play go movetime, which python-chess bounds itself (command
+        # backstop + movetime); the flags would be written into the log's bounds
+        # without ever applying.
+        raise SystemExit(
+            f"{' and '.join(explicit_bounds)} bound a move under a clock or go nodes, but "
+            "neither engine has one: both play go movetime, which python-chess bounds "
+            f"itself ({_ENGINE_COMMAND_TIMEOUT_S:.0f}s command backstop + the movetime). "
+            "The value would be recorded in the game log without taking effect. Drop "
+            "it, or give a seat --nodes or a clock."
+        )
+    move_timeout_margin_s = (
+        _MOVE_TIMEOUT_MARGIN_S if args.move_timeout_margin_s is None
+        else float(args.move_timeout_margin_s)
+    )
     if args.openings_offset < 0:
         raise SystemExit("--openings-offset must be >= 0")
     tb_adjudicator = _open_syzygy_tablebase(args.syzygy_adjudicate_path)
+    wedged: set[int] = set()
     eng_a: chess.engine.SimpleEngine | None = None
     eng_b: chess.engine.SimpleEngine | None = None
     try:
@@ -1291,17 +2022,20 @@ def main() -> None:
                     file=sys.stderr, flush=True,
                 )
         if args.move_log_out is not None:
+            _refuse_mixed_move_log(args.move_log_out, resuming=resumed is not None)
             args.move_log_out.parent.mkdir(parents=True, exist_ok=True)
 
         print(f"[match] opening A: {args.engine_a}")
         eng_a = _open_warm_engine(
             args.engine_a, opts_a, nodes=warmup_nodes_a, label=args.label_a,
             warmup_timeout_s=float(args.warmup_timeout_s),
+            start_timeout_s=float(args.engine_start_timeout_s),
         )
         print(f"[match] opening B: {args.engine_b}")
         eng_b = _open_warm_engine(
             args.engine_b, opts_b, nodes=warmup_nodes_b, label=args.label_b,
             warmup_timeout_s=float(args.warmup_timeout_s),
+            start_timeout_s=float(args.engine_start_timeout_s),
         )
         side_a = EngineSide(
             label=args.label_a,
@@ -1329,6 +2063,7 @@ def main() -> None:
         a_black_count = 0
         total_plies = 0
         points: dict[int, float] = {}
+        realised_nodes: dict[str, list[int]] = {"A": [], "B": []}
         for _idx in sorted(done_games):
             _row = done_games[_idx]
             _point = float(_row["score_a"])
@@ -1344,6 +2079,10 @@ def main() -> None:
             else:
                 a_black_count += 1
             total_plies += int(_row["plies"])
+            for _seat in ("A", "B"):
+                realised_nodes[_seat].extend(
+                    int(n) for n in (_row.get(f"nodes_{_seat.lower()}") or []) if n is not None
+                )
         resumed_games = len(done_games)
         t0 = time.time()
         print(
@@ -1386,25 +2125,7 @@ def main() -> None:
             raise
         move_writer: csv.DictWriter | None = None
         if move_fh is not None:
-            move_writer = csv.DictWriter(
-                move_fh,
-                fieldnames=[
-                    "game",
-                    "opening",
-                    "ply",
-                    "color",
-                    "engine",
-                    "move",
-                    "elapsed_s",
-                    "nodes",
-                    "engine_time_s",
-                    "score_cp_white",
-                    "white_clock_before_s",
-                    "black_clock_before_s",
-                    "white_clock_after_s",
-                    "black_clock_after_s",
-                ],
-            )
+            move_writer = csv.DictWriter(move_fh, fieldnames=list(MOVE_LOG_FIELDS))
             if not move_log_had_rows:
                 # A resumed CSV already carries its header; a second one mid-file
                 # would be parsed as a data row by every reader of it.
@@ -1430,14 +2151,42 @@ def main() -> None:
                     label_b=args.label_b,
                     opening_index=opening_index,
                     move=move,
+                    enforced_a=enforce_nodes_a,
+                    enforced_b=enforce_nodes_b,
                 )
                 fh.flush()
 
             return _write_live
 
+        # Execution bounds: recorded in the header, NOT fingerprinted -- a resume
+        # at a longer bound is the remedy for an engine that started slowly.
+        bounds = {
+            "engine_start_timeout_s": float(args.engine_start_timeout_s),
+            "move_timeout_s": args.move_timeout_s,
+            "move_timeout_margin_s": move_timeout_margin_s,
+        }
+        print(f"[match] bounds: {bounds}", flush=True)
+        if had_log:
+            # Not fingerprinted, so a resume may change them; the header is not
+            # rewritten, so the change goes to the sidecar with the game it
+            # takes effect from (every game row also carries its own bounds).
+            previous = _recorded_bounds(game_log_path)
+            if previous != bounds:
+                pending = [g for g in range(args.games) if g not in done_games]
+                _append_event(match_events_path(game_log_path), {
+                    "kind": "bounds_changed",
+                    "old": previous,
+                    "new": bounds,
+                    "games_finished": len(done_games),
+                    "first_game_index": pending[0] if pending else None,
+                    "fingerprint": fingerprint,
+                    "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                })
+                print(f"[match] bounds changed on resume: {previous} -> {bounds} "
+                      f"(recorded in {match_events_path(game_log_path)})", flush=True)
         game_log = GameLogWriter(
             game_log_path, driver="match_vs_uci", settings=log_settings,
-            resuming=had_log,
+            resuming=had_log, info={"bounds": bounds},
         )
         print(f"[match] game log -> {game_log_path} (fingerprint {fingerprint})",
               flush=True)
@@ -1453,25 +2202,59 @@ def main() -> None:
                     a_white_count += 1
                 else:
                     a_black_count += 1
-                record = _play_one_pairing(
-                    white=white,
-                    black=black,
-                    max_plies=args.max_plies,
-                    start_board=start_board,
-                    move_callback=live_move_callback(
-                        game_index=i + 1,
-                        a_is_white=a_white,
-                        opening_index=opening_idx + 1,
-                    ),
-                    syzygy_adjudicator=tb_adjudicator,
-                    syzygy_adjudicate_max_pieces=args.syzygy_adjudicate_max_pieces,
-                    clock_grace_ms=args.clock_grace_ms,
-                    game=i + 1,
-                )
+                try:
+                    record = _play_one_pairing(
+                        white=white,
+                        black=black,
+                        max_plies=args.max_plies,
+                        start_board=start_board,
+                        move_callback=live_move_callback(
+                            game_index=i + 1,
+                            a_is_white=a_white,
+                            opening_index=opening_idx + 1,
+                        ),
+                        syzygy_adjudicator=tb_adjudicator,
+                        syzygy_adjudicate_max_pieces=args.syzygy_adjudicate_max_pieces,
+                        clock_grace_ms=args.clock_grace_ms,
+                        game=i + 1,
+                        move_timeout_s=args.move_timeout_s,
+                        move_timeout_margin_s=move_timeout_margin_s,
+                        first_move_allowance_s=args.engine_start_timeout_s,
+                        reset_timeout_s=args.engine_start_timeout_s,
+                        **_game_rule_kwargs(args),
+                    )
+                except MatchAborted as aborted:
+                    offender = white if aborted.event["mover_color"] == "W" else black
+                    # Never `quit` an engine that stopped answering: the graceful
+                    # quit would wait out the command backstop first.
+                    wedged.add(id(offender.engine))
+                    event = {
+                        **aborted.event,
+                        "game_index": i,
+                        "game_number": i + 1,
+                        "opening_index": opening_idx,
+                        "a_is_white": bool(a_white),
+                        "offender": offender.label,
+                        "offender_seat": "A" if offender is side_a else "B",
+                        "fingerprint": fingerprint,
+                    }
+                    events_path = match_events_path(game_log_path)
+                    _append_event(events_path, event)
+                    print(
+                        f"[match] ABORTED UNSCORED in game {i + 1}: {event['kind']} by "
+                        f"{offender.label} ({event['mover_color']}) at ply {event['ply']}; "
+                        f"the game is NOT in {game_log_path} and --resume replays it. "
+                        f"Event recorded in {events_path}.",
+                        file=sys.stderr, flush=True,
+                    )
+                    raise
                 if (record.start_board.fen() != start_board.fen()
                         or _opening_identity(record.start_board) != _opening_identity(start_board)):
                     raise ValueError("play record did not preserve the declared opening history")
                 opening_root_fen, opening_uci = _opening_identity(record.start_board)
+                game_nodes_a, game_nodes_b = _seat_nodes(record, a_is_white=a_white)
+                realised_nodes["A"].extend(n for n in game_nodes_a if n is not None)
+                realised_nodes["B"].extend(n for n in game_nodes_b if n is not None)
                 result = record.result
                 plies = record.plies
                 point = _score_for_a(result, a_is_white=a_white)
@@ -1516,6 +2299,11 @@ def main() -> None:
                     "plies": int(plies),
                     "termination": record.termination,
                     "duration_s": round(time.time() - _g_t0, 2),
+                    "bounds": bounds,
+                    "nodes_a": game_nodes_a,
+                    "nodes_b": game_nodes_b,
+                    "node_accounting_a": _node_accounting(enforce_nodes_a),
+                    "node_accounting_b": _node_accounting(enforce_nodes_b),
                 })
                 total_plies += plies
                 elapsed = time.time() - t0
@@ -1542,10 +2330,10 @@ def main() -> None:
         finally:
             try:
                 if eng_a is not None:
-                    _quit_engine(eng_a)
+                    _release_engine(eng_a, wedged=id(eng_a) in wedged)
             finally:
                 if eng_b is not None:
-                    _quit_engine(eng_b)
+                    _release_engine(eng_b, wedged=id(eng_b) in wedged)
 
     total = a_wins + a_draws + a_losses
     if total == 0:
@@ -1569,7 +2357,15 @@ def main() -> None:
     print(f"  A losses : {a_losses}")
     print(f"  A score  : {score:.3f}  (incl. half for draws)")
     print(f"  A as W/B : {a_white_count}/{a_black_count}")
-    ci = _score_ci([points[i] for i in range(args.games)])
+    pair_keys = _pair_cluster_keys(openings, args.games)
+    n_openings = len(set(pair_keys))
+    if n_openings < len(pair_keys):
+        print(
+            f"  ⚑ {len(pair_keys)} opening pairs from only {n_openings} distinct "
+            f"start position(s): repeated openings are not independent, so the "
+            f"interval below is clustered by opening (effective n = {n_openings})"
+        )
+    ci = _score_ci([points[i] for i in range(args.games)], clusters=pair_keys)
     if ci is not None:
         lo, hi = ci
         elo_lo = _elo_from_score(lo)
@@ -1583,14 +2379,25 @@ def main() -> None:
             for i in range(0, args.games, 2)
         ]
         reason = (
-            "zero observed between-opening variance"
-            if len(pair_points) >= 2 and len(set(pair_points)) == 1
+            "fewer than two distinct openings"
+            if n_openings < 2
+            else "zero observed between-opening variance"
+            if len(pair_points) >= 2
             else "fewer than two complete opening pairs"
         )
         print(f"  Score 95% CI: unavailable ({reason})")
     elo = _elo_from_score(score)
     if elo is not None:
         print(f"  Elo (A - B) ≈ {elo:+.0f}")
+    for seat, label, declared, enforced in (
+        ("A", args.label_a, nodes_a, enforce_nodes_a),
+        ("B", args.label_b, nodes_b, enforce_nodes_b),
+    ):
+        line = _realised_nodes_line(
+            seat, label, realised_nodes[seat], declared=declared, enforced=enforced,
+        )
+        if line is not None:
+            print(line)
 
 
 if __name__ == "__main__":
