@@ -798,16 +798,26 @@ def test_a_real_ponder_tree_answers_a_ponderhit_with_no_time_left(out, monkeypat
         return real_run(*a, **kw)
 
     worker.run = counting_run  # type: ignore[method-assign]
+    # Ponderhit once the tree holds an answer below the reply. Checked on the
+    # search thread between chunks (the ponder phase's chunks are latency-
+    # capped, so every chunk passes here), never by reading the C tree while a
+    # chunk runs. `node_count()` is no proxy: it counts allocated slots, and on
+    # a loaded host the first small chunk passes 200 with the reply at 1 visit.
+    answered = threading.Event()
+    real_capped = worker._latency_capped_chunk
+    reply_move = chess.Move.from_uci(reply)
+
+    def watching_capped(*a: Any, **kw: Any) -> int:
+        if worker.child_bestmove(after, reply_move) is not None:
+            answered.set()
+        return real_capped(*a, **kw)
+
+    worker._latency_capped_chunk = watching_capped  # type: ignore[method-assign]
     engine = Engine(worker, options=EngineOptions(ponder=True))
     try:
         engine.dispatch(parse_command(f"position startpos moves e2e4 {reply}"))
         engine.dispatch(parse_command("go ponder wtime 500 btime 500"))  # sudden death: at once
-        end = time.monotonic() + 20
-        while time.monotonic() < end:
-            tree, rid = worker._tree, worker._root_id
-            if tree is not None and rid is not None and int(tree.node_count()) > 200:
-                break
-            time.sleep(0.02)
+        assert answered.wait(timeout=60), "the ponder tree never visited a move below the reply"
         engine.dispatch(parse_command("ponderhit"))
         moves = out.wait_bestmoves(1, timeout=20)
         assert "source=ponder_tree" in out.text(), out.text()
@@ -816,7 +826,12 @@ def test_a_real_ponder_tree_answers_a_ponderhit_with_no_time_left(out, monkeypat
             real.push_uci(mv)
         assert chess.Move.from_uci(moves[0]) in real.legal_moves
         assert len(runs) == 1  # only the ponder phase searched
-        _assert_answer_line(out, moves[0])
+        # The go's last PV line leads with the answer. Ponder lines are printed
+        # for the GUI's position now (led by our reply to the predicted move),
+        # so that line may be the ponder tree's own, not a score-less one.
+        pv_lines = [ln for ln in out.text().splitlines() if ln.startswith("info") and " pv " in ln]
+        assert pv_lines, out.text()
+        assert pv_lines[-1].split(" pv ")[1].split()[0] == moves[0], out.text()
     finally:
         engine.close()
         worker.close()
