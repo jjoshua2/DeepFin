@@ -763,7 +763,9 @@ class ShardMeta:
   # string "none" when the worker had no tablebase path. None on shards written
   # before this field existed: those were produced under "theoretical_wdl"
   # whenever tablebases were on. Part of the buffer and compaction identity,
-  # so one shard never mixes two rules.
+  # so one shard never mixes two rules. A "+rule_aware" suffix means the result
+  # labels came from the opt-in ``syzygy_rescore_mode: rule_aware`` rescore
+  # (``selfplay/finalize._outcome_rule``); the default stamp has no suffix.
     syzygy_outcome_mode: str | None = None
     games: int | None = None
     positions: int | None = None

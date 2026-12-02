@@ -72,7 +72,8 @@ class GameProvenance:
     # syzygy_rescore_mode='rule_aware' only (None otherwise): why the result
     # was kept or replaced (tablebase.RuleAwareRescore.reason) and, for
     # 'tb_position', the absolute ply and FEN of the position that decided.
-    # natural vs rescored is resolved_result vs result.
+    # natural vs rescored is resolved_result vs result; the stamp below
+    # then ends in '+rule_aware'.
     tablebase_rescore_reason: str | None = None
     tablebase_rescore_ply: int | None = None
     tablebase_rescore_fen: str | None = None

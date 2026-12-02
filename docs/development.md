@@ -291,6 +291,17 @@ code does not do this for you: several scripts default to no tablebases (below).
   `theoretical_wdl` mode (cursed wins decisive, clock ignored) stays available.
   Shards record the rule in `ShardMeta.syzygy_outcome_mode`; `None` means a shard
   from before the field, which used `theoretical_wdl` when tablebases were on.
+- **Rule-aware result rescore** (`syzygy_rescore_mode`, default `last_wdl`; opt-in
+  `rule_aware`, #1596; enabling it is an owner decision because it changes labels):
+  finalize keeps a result the board ended by rule (genuine threefold, clock 100,
+  mate, stalemate, insufficient material) and otherwise takes the EARLIEST position
+  the same `rule50_match_status` rule decides, on `syzygy_rescore_path` (default
+  `syzygy_path`), which may be a larger table set than the worker played with. It
+  adds no rule. The shard stamp becomes `<syzygy_outcome_mode>+rule_aware`. The
+  loader refuses `syzygy_rescore_path` without `rule_aware`, `rule_aware` without
+  any table path, and `rule_aware` on the strict route. `scripts/tb_rescore_games.py`
+  runs the same function offline over banked game logs; it needs `--draw-rule`,
+  the rule the games were played under.
 
 ## Grok wrapper artifact directories
 

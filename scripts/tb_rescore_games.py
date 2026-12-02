@@ -5,28 +5,45 @@ decision of ``tablebase.rescore_game_rule_aware`` against a table set you
 choose -- typically LARGER than the generating worker had (6- or 7-man over a
 5-man worker). The same function runs at finalize under
 ``syzygy_rescore_mode: rule_aware``; this is the offline twin, so a banked pool
-can be re-labelled without regenerating it.
+can be re-labelled without regenerating it. It adds no tablebase rule: a game
+the board ended by rule keeps its result, otherwise the EARLIEST position the
+shared 50-move rule (``tablebase.rule50_match_status_given``) decides sets it.
 
-Each input line needs ``result`` and the moves played, plus a start position:
+Each input line needs ``result`` (``1-0``, ``0-1``, ``1/2-1/2`` or ``*``) and
+``uci`` (the UCI moves played from the start position), plus a start position,
+first match wins:
 
-  * ``start_fen`` (the position the moves start from), or
   * ``root_fen`` + ``opening_moves`` (UCI), whose replay gives the start
     position WITH its move stack, so repetitions spanning the opening count;
+  * ``start_fen`` (no move stack before it);
+  * ``opening_id`` resolved through ``--openings`` (simple_rl's
+    ``train.jsonl``: ``{"id", "line"}``, ``line`` = ``<root_fen> | <uci ...>``).
+    simple_rl's ``games.jsonl`` rows carry ``opening_id`` and ``uci`` but no
+    FEN, so they need this join.
 
-and ``uci`` (list of UCI moves from the start position; simple_rl's
-``games.jsonl`` carries it). ``game_id`` is copied through if present, and so
-is ``stopped_by_tablebase`` (true for a game ended by in-play TB adjudication).
+A ``final_fen`` on the row is checked against the replay. ``game_id`` is copied
+through.
+
+``--draw-rule`` is the game-end draw rule the games were PLAYED under, which
+decides whether a game's final position ended it (and so keeps its result):
+``threefold`` (a position that has occurred three times, or clock 100: the
+native selfplay rule and #1604's default) or ``claimable`` (drawn as soon as a
+claim exists: the strict collect's rule before #1604). It is required, because
+reading claim-ended games as ``threefold`` would let an earlier tablebase
+position overwrite their natural draw. A row's own ``draw_rule`` must agree.
 
 Output: one JSON line per game with ``game_id``, ``recorded_result``,
-``result``, ``rescored``, ``reason``, and for ``reason == "tb_position"`` the
-deciding ``ply``/``fen``/``wdl``/``dtz``/``halfmove_clock``. To relabel replay
-rows from it, ``row_wdl_target(result, ply_index)`` below gives the row's new
+``result``, ``rescored``, ``reason``, ``probed_positions``,
+``unresolved_positions``, and for ``reason == "tb_position"`` the deciding
+``ply``/``fen``/``wdl``/``dtz``/``halfmove_clock``. To relabel replay rows from
+it, ``row_wdl_target(result, ply_index)`` below gives the row's new
 ``wdl_target`` (0=W/1=D/2=L, side to move at that absolute ply).
 
 ⚑ OWNER DECISION: applying these results changes training labels.
 
 Usage:
   PYTHONPATH=. python scripts/tb_rescore_games.py --games games.jsonl \
+      --openings openings/train.jsonl --draw-rule claimable \
       --tables /path/syzygy_3-4-5:/path/syzygy_6 --out decisions.jsonl
 """
 from __future__ import annotations
@@ -35,13 +52,20 @@ import argparse
 import json
 import sys
 from collections import Counter
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
 import chess
 
-from chess_anti_engine.tablebase import RuleAwareRescore, get_tablebase, rescore_game_rule_aware
+from chess_anti_engine.tablebase import (
+    RESCORE_DRAW_RULES,
+    RuleAwareRescore,
+    get_tablebase,
+    rescore_game_rule_aware,
+)
+
+_RESULTS = ("1-0", "0-1", "1/2-1/2", "*")
 
 
 def row_wdl_target(result: str, ply_index: int) -> int:
@@ -58,22 +82,42 @@ def row_wdl_target(result: str, ply_index: int) -> int:
     return 0 if (result == "1-0") == white_to_move else 2
 
 
-def _start_board(game: dict[str, Any]) -> chess.Board:
+def _replay(root_fen: str, opening_moves: Iterable[object]) -> chess.Board:
+    board = chess.Board(root_fen)
+    for uci in opening_moves:
+        board.push_uci(str(uci))  # raises on an illegal move
+    return board
+
+
+def _start_board(game: Mapping[str, Any], openings: Mapping[str, str]) -> chess.Board:
     if game.get("root_fen"):
-        board = chess.Board(str(game["root_fen"]))
-        for uci in game.get("opening_moves") or ():
-            board.push_uci(str(uci))
-        if game.get("start_fen") and board.fen() != chess.Board(str(game["start_fen"])).fen():
-            raise ValueError("root_fen + opening_moves does not reach start_fen")
-        return board
-    if game.get("start_fen"):
+        board = _replay(str(game["root_fen"]), game.get("opening_moves") or ())
+    elif game.get("start_fen"):
         return chess.Board(str(game["start_fen"]))
-    raise ValueError("game needs start_fen or root_fen (+ opening_moves)")
+    elif game.get("opening_id") is not None:
+        line = openings.get(str(game["opening_id"]))
+        if line is None:
+            raise ValueError(f"opening_id {game['opening_id']!r} is not in --openings")
+        root, _, moves = line.partition("|")
+        board = _replay(root.strip(), moves.split())
+    else:
+        raise ValueError("game needs root_fen (+ opening_moves), start_fen, or opening_id with --openings")
+    if game.get("start_fen") and board.fen() != chess.Board(str(game["start_fen"])).fen():
+        raise ValueError("the opening replay does not reach start_fen")
+    return board
 
 
-def rescore_game_record(game: dict[str, Any], tables: str) -> RuleAwareRescore:
-    start = _start_board(game)
-    probe = start.copy()
+def rescore_game_record(
+    game: Mapping[str, Any], tables: str, *, draw_rule: str, openings: Mapping[str, str] | None = None,
+) -> RuleAwareRescore:
+    row_rule = game.get("draw_rule")
+    if row_rule is not None and row_rule != draw_rule:
+        raise ValueError(f"game was played under draw_rule={row_rule!r}, not --draw-rule {draw_rule!r}")
+    result = str(game["result"])
+    if result not in _RESULTS:
+        raise ValueError(f"unknown result {result!r}")
+    start = _start_board(game, openings or {})
+    probe = start.copy(stack=False)
     moves = []
     for uci in game.get("uci") or ():
         mv = chess.Move.from_uci(str(uci))
@@ -81,13 +125,12 @@ def rescore_game_record(game: dict[str, Any], tables: str) -> RuleAwareRescore:
             raise ValueError(f"illegal move {uci} in {probe.fen()}")
         probe.push(mv)
         moves.append(mv)
-    return rescore_game_rule_aware(
-        start, moves, str(game["result"]), tables,
-        stopped_by_tablebase=bool(game.get("stopped_by_tablebase", False)),
-    )
+    if game.get("final_fen") and probe.fen() != chess.Board(str(game["final_fen"])).fen():
+        raise ValueError(f"the moves reach {probe.fen()!r}, not final_fen {game['final_fen']!r}")
+    return rescore_game_rule_aware(start, moves, result, tables, draw_rule=draw_rule)
 
 
-def decision_row(game: dict[str, Any], decision: RuleAwareRescore) -> dict[str, Any]:
+def decision_row(game: Mapping[str, Any], decision: RuleAwareRescore) -> dict[str, Any]:
     row: dict[str, Any] = {
         "game_id": game.get("game_id"),
         "recorded_result": decision.recorded_result,
@@ -95,7 +138,7 @@ def decision_row(game: dict[str, Any], decision: RuleAwareRescore) -> dict[str, 
         "rescored": decision.rescored,
         "reason": decision.reason,
         "probed_positions": decision.probed_positions,
-        "skipped_out_of_budget": decision.skipped_out_of_budget,
+        "unresolved_positions": decision.unresolved_positions,
     }
     if decision.reason == "tb_position":
         row.update(ply=decision.ply, fen=decision.fen, wdl=decision.wdl,
@@ -103,9 +146,12 @@ def decision_row(game: dict[str, Any], decision: RuleAwareRescore) -> dict[str, 
     return row
 
 
-def rescore_games(games: Iterable[dict[str, Any]], tables: str) -> Iterator[dict[str, Any]]:
+def rescore_games(
+    games: Iterable[Mapping[str, Any]], tables: str, *, draw_rule: str,
+    openings: Mapping[str, str] | None = None,
+) -> Iterator[dict[str, Any]]:
     for game in games:
-        yield decision_row(game, rescore_game_record(game, tables))
+        yield decision_row(game, rescore_game_record(game, tables, draw_rule=draw_rule, openings=openings))
 
 
 def _read_jsonl(path: Path) -> Iterator[dict[str, Any]]:
@@ -115,18 +161,34 @@ def _read_jsonl(path: Path) -> Iterator[dict[str, Any]]:
                 yield json.loads(line)
 
 
+def load_openings(path: Path) -> dict[str, str]:
+    """``id`` -> ``line`` from a simple_rl openings JSONL (``train.jsonl``)."""
+    out: dict[str, str] = {}
+    for row in _read_jsonl(path):
+        key = str(row["id"])
+        if key in out and out[key] != row["line"]:
+            raise ValueError(f"opening id {key!r} names two different lines in {path}")
+        out[key] = str(row["line"])
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--games", type=Path, required=True)
     ap.add_argument("--tables", required=True, help="Syzygy dirs, os.pathsep-separated")
+    ap.add_argument("--draw-rule", required=True, choices=RESCORE_DRAW_RULES,
+                    help="the game-end draw rule the games were played under")
+    ap.add_argument("--openings", type=Path, default=None,
+                    help="simple_rl openings JSONL to resolve rows' opening_id")
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args(argv)
     if get_tablebase(args.tables) is None:
         print(f"no tablebase could be opened from {args.tables!r}", file=sys.stderr)
         return 2
+    openings = load_openings(args.openings) if args.openings is not None else None
     counts: Counter[str] = Counter()
     with args.out.open("w") as out:
-        for row in rescore_games(_read_jsonl(args.games), args.tables):
+        for row in rescore_games(_read_jsonl(args.games), args.tables, draw_rule=args.draw_rule, openings=openings):
             counts[row["reason"]] += 1
             counts["rescored"] += int(bool(row["rescored"]))
             out.write(json.dumps(row) + "\n")

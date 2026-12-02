@@ -61,6 +61,8 @@ from chess_anti_engine.stockfish.wdl import mate_to_effective_cp
 from chess_anti_engine.stockfish.pool import StockfishPool
 from chess_anti_engine.stockfish.uci import StockfishResult
 from chess_anti_engine.tablebase import (
+    RESCORE_DRAW_RULE_THREEFOLD,
+    RESCORE_MODE_LAST_WDL,
     RESCORE_MODE_RULE_AWARE,
     RuleAwareRescore,
     is_tb_eligible,
@@ -159,6 +161,15 @@ def _compute_terminal_result(
     return result, True, sf_res
 
 
+def _rule_aware_rescore_path(game: object) -> str | None:
+    """The table set ``syzygy_rescore_mode: rule_aware`` probes, or None when
+    that mode is off (``last_wdl``, the default). ``syzygy_rescore_path``, else
+    ``syzygy_path``; GameConfig refuses rule_aware with neither."""
+    if getattr(game, "syzygy_rescore_mode", RESCORE_MODE_LAST_WDL) != RESCORE_MODE_RULE_AWARE:
+        return None
+    return getattr(game, "syzygy_rescore_path", None) or getattr(game, "syzygy_path", None) or None
+
+
 def _rescore_with_syzygy(
     state: SelfplayState,
     i: int,
@@ -168,13 +179,14 @@ def _rescore_with_syzygy(
     *,
     on_result: Callable[[str], None] | None = None,
     on_decision: Callable[[RuleAwareRescore], None] | None = None,
-    stopped_by_tablebase: bool = False,
 ) -> tuple[str, dict[int, np.ndarray]]:
     """Apply syzygy-tablebase rescoring + per-sample policy overrides.
 
     Returns ``(result, tb_policy_overrides)``.  ``result`` may be
     overridden when the TB proves the outcome; ``tb_policy_overrides``
     is populated only when ``game.syzygy_rescore_policy`` is enabled.
+    ``on_decision`` receives the :class:`RuleAwareRescore` when (and only
+    when) ``syzygy_rescore_mode: rule_aware`` ran.
     """
     strict_tb = getattr(state, "strict_tb", None)
     if strict_tb is not None:
@@ -210,17 +222,11 @@ def _rescore_with_syzygy(
             replay.push(move)
         return result, overrides
     tb_policy_overrides: dict[int, np.ndarray] = {}
-    rule_aware = getattr(state.game, "syzygy_rescore_mode", "last_wdl") == RESCORE_MODE_RULE_AWARE
-    rescore_path = (
-        (getattr(state.game, "syzygy_rescore_path", None) or state.game.syzygy_path)
-        if rule_aware else state.game.syzygy_path
-    )
-    if not rescore_path or state.starting_boards is None:
+    rescore_path = _rule_aware_rescore_path(state.game)
+    if (rescore_path is None and not state.game.syzygy_path) or state.starting_boards is None:
         return result, tb_policy_overrides
 
     starting = state.starting_boards[i]
-    replay_board = starting.copy()
-    replay_boards: list[chess.Board] = []
     move_stack = list(b.move_stack)
     # With ``state.has_c_ply``, ``b`` was rebuilt via ``copy(stack=False)``
     # + replayed network moves, so ``b.move_stack`` contains only network
@@ -228,13 +234,14 @@ def _rescore_with_syzygy(
     # contains opening + network moves.
     opening_len = 0 if state.has_c_ply else len(starting.move_stack)
 
-    if rule_aware:
-        # Opt-in (#1596): keep a rule-ended result; otherwise the EARLIEST
-        # position whose TB value fits its own 50-move clock decides. Probes
+    if rescore_path is not None:
+        # Opt-in (#1596): keep a result the board ended by rule; otherwise the
+        # EARLIEST position the shared 50-move rule decides sets it. Probes
         # `syzygy_rescore_path`, which may hold more men than the play tables.
+        # Selfplay games end on the native genuine-threefold rule.
         decision = rescore_game_rule_aware(
             starting, move_stack[opening_len:], result, rescore_path,
-            stopped_by_tablebase=stopped_by_tablebase,
+            draw_rule=RESCORE_DRAW_RULE_THREEFOLD,
         )
         if on_decision is not None:
             on_decision(decision)
@@ -242,6 +249,8 @@ def _rescore_with_syzygy(
             on_result(decision.result)
         result = decision.result
     else:
+        replay_board = starting.copy()
+        replay_boards: list[chess.Board] = []
         for mv in move_stack[opening_len:]:
             replay_board.push(mv)
             replay_boards.append(replay_board.copy())
@@ -253,9 +262,9 @@ def _rescore_with_syzygy(
             result = tb_result
             if on_result is not None:
                 on_result(tb_result)
-    if not state.game.syzygy_path:
-        return result, tb_policy_overrides
 
+    if not state.game.syzygy_path:
+        return result, tb_policy_overrides  # policy overrides use the play tables
     if not state.game.syzygy_rescore_policy:
         return result, tb_policy_overrides
 
@@ -1412,8 +1421,17 @@ def _log_terminal_anomalies(
 def _outcome_rule(state: SelfplayState) -> str:
     """The tablebase outcome rule these labels were produced under: the game's
     ``syzygy_outcome_mode``, or "none" without a tablebase path (recorded in
-    ShardMeta / GameProvenance)."""
-    return str(state.game.syzygy_outcome_mode) if state.game.syzygy_path else "none"
+    ShardMeta / GameProvenance).
+
+    With the opt-in ``syzygy_rescore_mode: rule_aware`` the RESULT label comes
+    from :func:`rescore_game_rule_aware` instead of that mode's own rescore, so
+    the stamp says so ("<mode>+rule_aware"): the field is buffer and compaction
+    identity, and a shard must not mix the two labels under one name. The
+    default (``last_wdl``) stamp is unchanged."""
+    rule = str(state.game.syzygy_outcome_mode) if state.game.syzygy_path else "none"
+    if _rule_aware_rescore_path(state.game) is not None:
+        rule = f"{rule}+{RESCORE_MODE_RULE_AWARE}"
+    return rule
 
 
 def _emit_completed_game_batch(
@@ -1687,15 +1705,12 @@ def finalize_game(
     rescore_decisions: list[RuleAwareRescore] = []
     if rescore_results is None:
         result, tb_policy_overrides = _rescore_with_syzygy(
-            state, i, b, records, result,
-            on_decision=rescore_decisions.append,
-            stopped_by_tablebase=was_tb_adjudicated,
+            state, i, b, records, result, on_decision=rescore_decisions.append,
         )
     else:
         result, tb_policy_overrides = _rescore_with_syzygy(
             state, i, b, records, result, on_result=rescore_results.append,
             on_decision=rescore_decisions.append,
-            stopped_by_tablebase=was_tb_adjudicated,
         )
     rescore_decision = rescore_decisions[0] if rescore_decisions else None
     counters = _update_aggregate_stats(
