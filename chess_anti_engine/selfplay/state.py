@@ -127,9 +127,12 @@ class BatchStats:
 class CompletedGameBatch:
     """One completed game's worth of samples + per-game counters.
 
-    Delivered to ``play_batch``'s ``on_game_complete`` callback.  Counters
-    mirror the accumulator fields in ``BatchStats`` so the driver can sum
-    them up to reconstruct the aggregate stats for the whole batch.
+    Delivered to ``play_batch``'s ``on_game_complete`` callback for EVERY
+    finished game.  Counters mirror the accumulator fields in ``BatchStats`` so
+    the driver can sum them up to reconstruct the aggregate stats for the whole
+    batch.  ⚑ ``samples`` may be EMPTY (``positions == 0``): a game that kept no
+    row is still delivered so its W/D/L reaches the upload (#1597).  A consumer
+    must not index ``samples[0]`` without checking.
     """
 
     samples: list[ReplaySample]
