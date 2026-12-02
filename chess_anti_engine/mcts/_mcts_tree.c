@@ -4447,6 +4447,36 @@ static PyObject *MCTSTree_gumbel_buffer_full_flushes(MCTSTreeObject *self, PyObj
     return PyLong_FromLongLong((long long)self->gsim.buffer_full_flushes);
 }
 
+/* abandon_gumbel_sims() -> bool. End a Gumbel search that is waiting for the
+ * evaluation of a pending batch (phase 1) WITHOUT backing that batch up: the
+ * pending leaves' virtual loss is removed from their paths, the batch is
+ * discarded, and the search is marked done, so `continue_gumbel_sims` refuses
+ * it and the next `start_gumbel_sims` starts clean. Every visit in the tree is
+ * then a completed backup: leaves are only visited by `gss_finish_batch`, and
+ * terminals were backed up when they were collected. Nodes allocated for the
+ * discarded leaves stay unexpanded with N = 0 (a later search evaluates them
+ * as new leaves). Returns False (nothing changed) when no batch is pending.
+ * Opt-in: only a caller that asks for it (the UCI engine on `stop`) calls it. */
+static PyObject *MCTSTree_abandon_gumbel_sims(MCTSTreeObject *self, PyObject *Py_UNUSED(args)) {
+    GumbelSimState *g = &self->gsim;
+    StoredPrepState *s = &self->stored;
+    if (g->phase != 1) Py_RETURN_FALSE;
+    if (g->sel.vloss_weight > 0 && self->tree.virtual_loss != NULL) {
+        for (int32_t li = 0; li < s->n_leaves; li++)
+            tree_remove_vloss_path(&self->tree, s->path_flat + s->path_offset[li],
+                                   s->path_count[li]);
+    }
+    s->n_leaves = 0;
+    s->n_terminals = 0;
+    s->legal_flat_used = 0;
+    s->path_flat_used = 0;
+    s->term_path_flat_used = 0;
+    g->q_resume = -1;
+    g->q_pending_n = 0;
+    g->phase = 2;
+    Py_RETURN_TRUE;
+}
+
 /* reset() -> None  (clear tree for reuse) */
 static PyObject *MCTSTree_reset(MCTSTreeObject *self, PyObject *Py_UNUSED(args)) {
     /* Pending batches contain node ids from the discarded tree. Reject
@@ -6076,6 +6106,9 @@ static PyMethodDef MCTSTree_methods[] = {
     {"compact_to_subtree", (PyCFunction)MCTSTree_compact_to_subtree, METH_VARARGS,
      "compact_to_subtree(root_id, max_footprint_bytes=0) -> int. Keep only root_id's subtree "
      "(new root id 0); -1 = refused because the compacted footprint exceeds the limit."},
+    {"abandon_gumbel_sims", (PyCFunction)MCTSTree_abandon_gumbel_sims, METH_NOARGS,
+     "abandon_gumbel_sims() -> bool. End a search waiting on a pending batch without backing "
+     "it up (virtual loss removed, batch discarded); False when nothing is pending."},
     {"gumbel_buffer_full_flushes", (PyCFunction)MCTSTree_gumbel_buffer_full_flushes, METH_NOARGS,
      "Buffer-full flushes of the last Gumbel search (the evaluator cap re-batched it)."},
     {"node_count", (PyCFunction)MCTSTree_node_count, METH_NOARGS,

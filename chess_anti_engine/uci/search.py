@@ -3264,8 +3264,14 @@ class SearchWorker:
         allowed_root_indices: set[int] | None,
         allow_terminal_shortcuts: bool,
         witness_stop_fn: Callable[[], bool] | None = None,
+        abandon_on_stop: bool = False,
     ) -> tuple[float, int]:
         """Returns ``(root_value, completed_sims)``.
+
+        ``abandon_on_stop`` (a ponder / ``go infinite`` phase): the classic
+        Gumbel chunk abandons its in-flight remainder between NN batches once
+        ``stop_event`` is set (`_run_gumbel_chunk`'s ``abandon_event``), so
+        ``stop`` / ``ponderhit`` waits for one batch, not the whole chunk.
 
         Multi-GPU pool and walker pool report real completed counts (either
         can stop mid-chunk on ``stop_event``). Single-thread PUCV and the
@@ -3297,6 +3303,7 @@ class SearchWorker:
                 chunk, board, tb_probe, allowed_root_indices,
                 allow_terminal_shortcuts=allow_terminal_shortcuts,
                 witness_stop_fn=witness_stop_fn,
+                abandon_event=stop_event if abandon_on_stop else None,
             )
             return value, self._root_visits_added(visits_before)
         tb_args = () if tb_probe is None else (tb_probe,)
@@ -3339,6 +3346,7 @@ class SearchWorker:
             chunk, board, tb_probe, allowed_root_indices,
             allow_terminal_shortcuts=allow_terminal_shortcuts,
             witness_stop_fn=witness_stop_fn,
+            abandon_event=stop_event if abandon_on_stop else None,
         )
         return value, self._root_visits_added(visits_before)
 
@@ -4519,6 +4527,7 @@ class SearchWorker:
                     tb_probe, allowed_root_indices,
                     allow_terminal_shortcuts=allow_terminal_shortcuts,
                     witness_stop_fn=witness_stop,
+                    abandon_on_stop=stop_sensitive,
                 )
             except SolvedRootWitnessUnavailable as exc:
                 self._tree = exc.partial_result[4]
@@ -4820,6 +4829,7 @@ class SearchWorker:
         allow_terminal_shortcuts: bool = True,
         witness_stop_fn: Callable[[], bool] | None = None,
         evaluator: Any = None,
+        abandon_event: threading.Event | None = None,
     ) -> float:
         try:
             return self._run_gumbel_chunk_inner(
@@ -4827,6 +4837,7 @@ class SearchWorker:
                 allow_terminal_shortcuts=allow_terminal_shortcuts,
                 witness_stop_fn=witness_stop_fn,
                 evaluator=evaluator if evaluator is not None else self._classic_evaluator(),
+                abandon_event=abandon_event,
             )
         finally:
             # A routing-chain device, or a root-parallel group carrying classic
@@ -4846,7 +4857,20 @@ class SearchWorker:
         allow_terminal_shortcuts: bool,
         witness_stop_fn: Callable[[], bool] | None,
         evaluator: Any,
+        abandon_event: threading.Event | None = None,
     ) -> float:
+        # Opt-in abandon (ponder / `go infinite` only, `_run_one_chunk`'s
+        # ``abandon_on_stop``): polled between NN batches; True discards the
+        # in-flight remainder of this chunk.
+        abandoned = [False]
+
+        def _abandon() -> bool:
+            assert abandon_event is not None
+            if abandon_event.is_set():
+                abandoned[0] = True
+                return True
+            return False
+
         gumbel_result = run_gumbel_root_many_c(
             model=None,
             boards=[board],
@@ -4883,6 +4907,7 @@ class SearchWorker:
   # `self._vloss_weight`; this one silently did not, so the knob (and its UCI
   # `--vloss-weight` flag) was dead on the only path that uses Gumbel.
             vloss_weight=self._vloss_weight,
+            abandon_fn=_abandon if abandon_event is not None else None,
         )
         _, actions, values, _, tree, root_ids = gumbel_result[:6]
         self._tree = tree
@@ -4898,6 +4923,12 @@ class SearchWorker:
         rid = int(root_ids[0])
         if rid < 0:
             self._root_id = None
+            self._last_gumbel_action_idx = None
+        elif abandoned[0]:
+            # Sequential halving stopped mid-round: its survivor is not a
+            # finished choice. The answer is the visit leader among completed
+            # simulations (`_build_final_search_result` without a survivor).
+            self._root_id = rid
             self._last_gumbel_action_idx = None
         else:
             self._root_id = rid
