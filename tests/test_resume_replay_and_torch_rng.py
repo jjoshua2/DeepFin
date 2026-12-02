@@ -373,3 +373,129 @@ def test_the_replay_check_runs_before_the_buffer_opens() -> None:
 
     src = inspect.getsource(trainable_init._init_replay_buffers)
     assert src.index("_check_replay_identity(") < src.index("DiskReplayBuffer(")
+
+
+# --- scheduler contents (Codex P2 on #1618, 4763571183) -----------------------
+# Both schedulers the trainer builds accept a partial mapping silently:
+# _SqrtReleaseLRScheduler falls back to constructor defaults and torch's
+# CosineAnnealingWarmRestarts treats {} as a no-op update.
+
+_SCHEDULERS = {"sqrt_release": "_SqrtReleaseLRScheduler", "cosine": "CosineAnnealingWarmRestarts"}
+
+
+def _sched_trainer(log_dir: Path, schedule: str, *, seed: int = 0):
+    from chess_anti_engine.train.trainer import Trainer
+    from tests.test_resume_completeness import _Model
+
+    torch.manual_seed(seed)
+    return Trainer(
+        _Model(), device="cpu", lr=3e-5, optimizer="aurora", matrix_optimizer_scope="mlp_out",
+        use_amp=False, use_compile=False, aurora_cuda_graphs=False, aurora_polar_steps=1,
+        aurora_polar_dtype="fp32", swa_start=-1, warmup_steps=0, lr_schedule=schedule,
+        lr_T0=4, log_dir=log_dir, tb_log_interval=10**9, prefetch_batches=False,
+    )
+
+
+def _sched_checkpoint(tmp_path: Path, schedule: str) -> Path:
+    from tests.test_resume_completeness import _PID_STATE, _SAVED_RNG, _train_a_little
+
+    source = _sched_trainer(tmp_path / "source-tb", schedule)
+    _train_a_little(source)
+    for _ in range(6):  # move the schedule off its constructor state
+        source._scheduler.step()
+    ckpt_dir = tmp_path / "checkpoint_000007"
+    ckpt_dir.mkdir()
+    source.save(ckpt_dir / "trainer.pt")
+    (ckpt_dir / "trial_meta.json").write_text(json.dumps({
+        "owner_trial_id": _TRIAL, "optimizer": "aurora", "global_iter": 7, "current_window": 4,
+    }), encoding="utf-8")
+    (ckpt_dir / "rng_state.json").write_text(json.dumps(_SAVED_RNG), encoding="utf-8")
+    (ckpt_dir / "pid_state.json").write_text(json.dumps(_PID_STATE), encoding="utf-8")
+    return ckpt_dir
+
+
+def _resume_sched(tmp_path: Path, ckpt_dir: Path, schedule: str):
+    from chess_anti_engine.tune.trainable_init import _restore_checkpoint_or_salvage
+    from tests.test_resume_completeness import _Ckpt
+
+    target = _sched_trainer(tmp_path / "target-tb", schedule, seed=1)
+    restore, _ = _restore_checkpoint_or_salvage(
+        config={"optimizer": "aurora"}, trainer=target, device="cpu", trial_id=_TRIAL,
+        trial_dir=tmp_path / _TRIAL, base_seed=1, active_seed=2,
+        rng=np.random.default_rng(3), ckpt=_Ckpt(ckpt_dir),
+    )
+    return restore, target
+
+
+def _edit_payload(ckpt_dir: Path, edit) -> dict:
+    payload = torch.load(ckpt_dir / "trainer.pt", map_location="cpu", weights_only=False)
+    edit(payload)
+    torch.save(payload, ckpt_dir / "trainer.pt")
+    return payload
+
+
+@pytest.mark.parametrize("schedule", sorted(_SCHEDULERS))
+def test_each_scheduler_restores_its_saved_state(tmp_path: Path, schedule: str) -> None:
+    ckpt_dir = _sched_checkpoint(tmp_path, schedule)
+    payload = torch.load(ckpt_dir / "trainer.pt", map_location="cpu", weights_only=False)
+    assert payload["scheduler_class"] == _SCHEDULERS[schedule]
+    restore, target = _resume_sched(tmp_path, ckpt_dir, schedule)
+    assert restore.startup_source == "checkpoint"
+    assert target.last_load_report is not None
+    assert target.last_load_report.scheduler_restored
+
+
+@pytest.mark.parametrize("schedule", sorted(_SCHEDULERS))
+def test_an_empty_scheduler_entry_refuses(tmp_path: Path, schedule: str) -> None:
+    ckpt_dir = _sched_checkpoint(tmp_path, schedule)
+    saved = _edit_payload(ckpt_dir, lambda p: p.update(scheduler_saved=p["scheduler"], scheduler={}))
+    with pytest.raises(IncompleteResumeCheckpointError, match="the scheduler entry lacks") as info:
+        _resume_sched(tmp_path, ckpt_dir, schedule)
+    for key in saved["scheduler_saved"]:
+        assert key in str(info.value)
+
+
+@pytest.mark.parametrize(("schedule", "dropped"), [
+    ("sqrt_release", "last_epoch"), ("cosine", "T_cur"), ("cosine", "T_i"),
+])
+def test_a_partial_scheduler_entry_refuses_naming_the_field(
+    tmp_path: Path, schedule: str, dropped: str,
+) -> None:
+    ckpt_dir = _sched_checkpoint(tmp_path, schedule)
+    _edit_payload(ckpt_dir, lambda p: p["scheduler"].pop(dropped))
+    with pytest.raises(IncompleteResumeCheckpointError, match=rf"lacks \['{dropped}'\]"):
+        _resume_sched(tmp_path, ckpt_dir, schedule)
+
+
+def test_a_wrong_class_scheduler_entry_refuses(tmp_path: Path) -> None:
+    # A cosine entry carries a superset of the sqrt-release fields; only the
+    # recorded class tells them apart.
+    ckpt_dir = _sched_checkpoint(tmp_path, "cosine")
+    with pytest.raises(IncompleteResumeCheckpointError, match="scheduler is a CosineAnnealingWarmRestarts"):
+        _resume_sched(tmp_path, ckpt_dir, "sqrt_release")
+
+
+@pytest.mark.parametrize("schedule", sorted(_SCHEDULERS))
+def test_an_older_checkpoint_with_a_complete_entry_is_unaffected(tmp_path: Path, schedule: str) -> None:
+    ckpt_dir = _sched_checkpoint(tmp_path, schedule)
+    _edit_payload(ckpt_dir, lambda p: p.pop("scheduler_class"))
+    restore, target = _resume_sched(tmp_path, ckpt_dir, schedule)
+    assert restore.startup_source == "checkpoint"
+    assert target.last_load_report is not None
+    assert target.last_load_report.scheduler_restored
+
+
+def test_a_complete_entry_that_loads_to_different_state_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from chess_anti_engine.train.trainer import _SqrtReleaseLRScheduler
+
+    ckpt_dir = _sched_checkpoint(tmp_path, "sqrt_release")
+    original = _SqrtReleaseLRScheduler.load_state_dict
+
+    def lossy(self, state):  # a loader that drops the saved position
+        original(self, {**state, "last_epoch": 0})
+
+    monkeypatch.setattr(_SqrtReleaseLRScheduler, "load_state_dict", lossy)
+    with pytest.raises(IncompleteResumeCheckpointError, match=r"differs from the saved one in \['last_epoch'\]"):
+        _resume_sched(tmp_path, ckpt_dir, "sqrt_release")

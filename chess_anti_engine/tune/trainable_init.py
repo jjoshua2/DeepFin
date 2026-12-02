@@ -461,7 +461,10 @@ def _check_resume_load_report(
             f"the optimizer moments of {undeclared_moments[:5]} did not fit and were dropped"
         )
     if not report.scheduler_restored:
-        problems.append("the LR scheduler state in trainer.pt was not restored")
+        problems.append(
+            "the LR scheduler state in trainer.pt was not restored"
+            + (f" ({report.scheduler_problem})" if report.scheduler_problem else "")
+        )
     if report.torch_rng_recorded and not report.torch_rng_restored:
         problems.append(
             "torch's generator states in trainer.pt could not be restored"

@@ -235,6 +235,9 @@ class CheckpointLoadReport:
     # ``restore_checkpoint_torch_rng``, which sets ``torch_rng_restored``.
     torch_rng_recorded: bool = False
     torch_rng_restored: bool = False
+    # Why an ACCEPTED scheduler payload still did not restore the saved state
+    # (``scheduler_payload_problem`` or a post-load mismatch); "" otherwise.
+    scheduler_problem: str = ""
 
 
 def torch_rng_state() -> dict[str, Any]:
@@ -268,6 +271,26 @@ def set_torch_rng_state(state: Any) -> str | None:
     except (RuntimeError, TypeError, ValueError, AttributeError) as exc:
         return f"installing it failed: {exc}"
     return None
+
+
+def scheduler_payload_problem(
+    saved: Any, fresh: dict[str, Any], *, saved_class: Any, live_class: str,
+) -> str:
+    """Why a saved scheduler entry cannot restore the live scheduler, or "".
+
+    ``fresh`` is a freshly built scheduler's ``state_dict()``: the saved entry
+    must carry every field it has. ``saved_class`` is the class the checkpoint
+    recorded (``scheduler_class``, written since #1627); older checkpoints have
+    none, and their complete entries are accepted as before.
+    """
+    if not isinstance(saved, dict):
+        return f"the scheduler entry is a {type(saved).__name__}, not a state mapping"
+    if saved_class is not None and str(saved_class) != live_class:
+        return f"the checkpoint's scheduler is a {saved_class}, this run builds a {live_class}"
+    missing = sorted(set(fresh) - set(saved))
+    if missing:
+        return f"the scheduler entry lacks {missing}"
+    return ""
 
 
 def _int_or_zero(value: Any) -> int:
@@ -6645,6 +6668,9 @@ class Trainer:
   # torch's global generators (dropout, sampling, any torch.rand in training):
   # restored only by a same-trial resume (`restore_checkpoint_torch_rng`).
             "torch_rng": torch_rng_state(),
+  # Which scheduler class wrote `scheduler`: a cosine entry carries a superset
+  # of the sqrt-release fields, so key sets alone cannot tell them apart.
+            "scheduler_class": type(self._scheduler).__name__,
         }
   # ⚑ The NAMES behind `opt`'s integer indices. `Optimizer.state_dict()` keys
   # its `state` by position in the flattened `param_groups` order and records
@@ -7537,10 +7563,28 @@ class Trainer:
   # configured values back (rl_loop_audit I13).
         self._reapply_configured_param_group_hparams()
         scheduler_state_loaded = False
+        scheduler_problem = ""
         if "scheduler" in ckpt and optimizer_state_loaded:
+            scheduler_problem = scheduler_payload_problem(
+                ckpt["scheduler"], fresh_scheduler_state,
+                saved_class=ckpt.get("scheduler_class"),
+                live_class=type(self._scheduler).__name__,
+            )
             try:
                 self._scheduler.load_state_dict(ckpt["scheduler"])
                 scheduler_state_loaded = True
+                if not scheduler_problem:
+                    # Both scheduler classes accept a partial mapping silently
+                    # (constructor defaults / a no-op update), so the proof of a
+                    # restore is the loaded state equalling the saved one.
+                    loaded = self._scheduler.state_dict()
+                    differs = sorted(
+                        k for k in fresh_scheduler_state if loaded.get(k) != ckpt["scheduler"].get(k)
+                    )
+                    if differs:
+                        scheduler_problem = (
+                            f"the loaded scheduler state differs from the saved one in {differs}"
+                        )
             except (ValueError, KeyError, RuntimeError) as exc:
                 logging.getLogger(__name__).warning(
                     "Scheduler state incompatible with current optimizer layout, "
@@ -7614,7 +7658,7 @@ class Trainer:
             model_shape_skipped=tuple(model_report.shape_skipped),
             model_unexpected=tuple(model_report.unexpected),
             optimizer_restored=optimizer_state_loaded,
-            scheduler_restored=scheduler_state_loaded,
+            scheduler_restored=scheduler_state_loaded and not scheduler_problem,
             swa_expected=self._swa_model is not None,
             swa_restored=swa_restored,
             optimizer_slots_reset=optimizer_slots_reset,
@@ -7623,6 +7667,7 @@ class Trainer:
             optimizer_state_empty=bool(empty_parts),
             optimizer_empty_parts=empty_parts,
             torch_rng_recorded="torch_rng" in ckpt,
+            scheduler_problem=scheduler_problem if scheduler_state_loaded else "",
         )
         self._checkpoint_torch_rng = ckpt.get("torch_rng")
 
