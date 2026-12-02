@@ -321,3 +321,48 @@ def test_game_rule_options_pass_through_only_when_the_cli_defines_them(
     assert ("draw_rule" in seen) == (draw_rule is not None)
     if draw_rule is not None:
         assert seen["draw_rule"] == draw_rule
+
+
+
+_RESET_BOUND_S = 2.0
+_EPS_S = 0.6
+
+
+@pytest.mark.parametrize("seat", ["enforced_nodes", "clock"])
+@pytest.mark.parametrize("over", [False, True])
+def test_a_slow_per_game_reset_is_bounded_by_the_start_bound_not_the_move(
+    seat: str, over: bool,
+) -> None:
+    """Black answers the isready after ucinewgame in (bound -+ eps).
+
+    Under the bound the game plays normally (and, on a clock, the reset is not
+    charged: no time loss with a 1 s clock and a 1.4 s reset). Over it the
+    match aborts unscored as an ENGINE START failure, never a time loss. Before,
+    the reset ran under the 300 s backstop on both seats.
+    """
+    module = _module()
+    delay = _RESET_BOUND_S + (_EPS_S if over else -_EPS_S)
+    kwargs: dict[str, Any] = {"reset_timeout_s": _RESET_BOUND_S, "first_move_allowance_s": 0.0}
+    if seat == "enforced_nodes":
+        kwargs |= {"limit_b": chess.engine.Limit(nodes=300), "enforce_nodes_b": True,
+                   "move_timeout_s": 1.0}
+    else:
+        kwargs |= {"clock_base_w_ms": 1000, "clock_base_b_ms": 1000, "clock_grace_ms": 100,
+                   "move_timeout_margin_s": 0.5}
+    started = time.monotonic()
+    if not over:
+        record = _game(module, [], ["--newgame-ready-delay", str(delay)], **kwargs)
+        assert record.termination != "time"
+        assert record.plies >= 2
+        return
+    with pytest.raises(module.MatchAborted) as caught:
+        _game(module, [], ["--newgame-ready-delay", str(delay)], **kwargs)
+    assert time.monotonic() - started < _RESET_BOUND_S + 10.0
+    event = caught.value.event
+    assert (event["kind"], event["failure_phase"], event["policy_applied"]) == (
+        "engine_start_timeout", "engine_start", "abort_unscored",
+    )
+    assert (event["mover_color"], event["ply"], event["deadline_s"]) == ("B", 2, _RESET_BOUND_S)
+    assert event["elapsed_s"] == pytest.approx(_RESET_BOUND_S, abs=1.0)
+    # Never scored as a clock flag: a forfeit policy would score a plain loss.
+    assert event["result_if_mover_forfeits"] == "1-0"

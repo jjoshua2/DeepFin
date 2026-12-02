@@ -45,6 +45,9 @@ def main() -> None:
     p.add_argument("--sleep-at", default="")
     p.add_argument("--slow-ready", type=float, default=0.0,
                    help="sleep this long before the process's FIRST readyok (a model load)")
+    p.add_argument("--newgame-ready-delay", type=float, default=0.0,
+                   help="sleep this long before the readyok that answers the isready "
+                        "after a ucinewgame (a slow per-game reset)")
     p.add_argument("--hang-once-file", default="",
                    help="with --hang-at: hang only if this file is absent, creating it "
                         "(the hang happens once across restarts)")
@@ -68,6 +71,7 @@ def main() -> None:
     board = chess.Board()
     go_count = 0
     ready_once = False
+    after_newgame = False
     stop_event = threading.Event()
     worker: threading.Thread | None = None
 
@@ -121,10 +125,14 @@ def main() -> None:
         elif line == "isready":
             if args.slow_ready and not ready_once:
                 time.sleep(args.slow_ready)
+            if after_newgame and args.newgame_ready_delay:
+                time.sleep(args.newgame_ready_delay)
             ready_once = True
+            after_newgame = False
             send("readyok")
         elif line == "ucinewgame":
             board = chess.Board()
+            after_newgame = True
         elif line.startswith("position"):
             tokens = line.split()
             if tokens[1] == "startpos":

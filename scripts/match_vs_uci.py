@@ -896,6 +896,55 @@ class EngineNoBestmove(TimeoutError):
     """An engine sent no ``bestmove`` before the harness's deadline."""
 
 
+class EngineResetTimeout(TimeoutError):
+    """An engine did not answer ``isready`` after ``ucinewgame`` in time: a START
+    failure (it never got to search), not a move-time loss."""
+
+    def __init__(self, message: str, *, elapsed_s: float) -> None:
+        super().__init__(message)
+        self.elapsed_s = elapsed_s
+
+
+def _reset_for_game(eng: Any, game: object, *, timeout_s: float) -> bool:
+    """Send python-chess's per-game reset ourselves, under the START bound.
+
+    python-chess sends ``ucinewgame`` + ``isready`` inside the first ``play`` /
+    ``analysis`` of a new ``game``, under ``SimpleEngine.timeout`` (the 300 s
+    backstop) and before the enforced-nodes deadline starts, so a slow reset
+    was bounded by neither ``--engine-start-timeout-s`` nor the move's bound.
+    Same condition and the same two commands, here; python-chess then sees the
+    game as current and sends neither again. Off the clock: the reset is not
+    charged to the mover. Returns True when a reset was sent; False for an
+    unchanged game or a test double without a python-chess UCI protocol.
+    """
+    protocol = getattr(eng, "protocol", None)
+    if not isinstance(protocol, chess.engine.UciProtocol):
+        return False
+    if not (protocol.first_game or protocol.game != game):
+        return False
+
+    async def reset() -> None:
+        protocol.game = game
+        protocol._ucinewgame()
+        await protocol.ping()
+
+    started = time.monotonic()
+    future = asyncio.run_coroutine_threadsafe(
+        asyncio.wait_for(reset(), timeout_s), protocol.loop,
+    )
+    try:
+        future.result()
+    except (asyncio.TimeoutError, concurrent.futures.TimeoutError):
+        raise EngineResetTimeout(
+            f"engine did not answer isready within {timeout_s:.1f}s of ucinewgame",
+            elapsed_s=time.monotonic() - started,
+        ) from None
+    except chess.engine.EngineTerminatedError as exc:
+        exc.elapsed_s = time.monotonic() - started  # pyright: ignore[reportAttributeAccessIssue]
+        raise
+    return True
+
+
 def _play_bounded(
     eng: chess.engine.SimpleEngine,
     board: chess.Board,
@@ -985,6 +1034,8 @@ def _abort_event(
 ) -> dict[str, Any]:
     if isinstance(exc, chess.engine.EngineTerminatedError):
         kind = "engine_terminated"
+    elif isinstance(exc, EngineResetTimeout):
+        kind = "engine_start_timeout"
     elif isinstance(exc, EngineNoBestmove):
         kind = "no_bestmove_before_deadline"
     else:
@@ -1007,8 +1058,10 @@ def _abort_event(
         "black_clock_before_s": black_clock_s,
         # What a forfeit policy WOULD score, so it can be applied later without
         # replaying anything. Not applied here.
+        # A START failure is never a time loss: the engine never got the move.
+        "failure_phase": "engine_start" if kind == "engine_start_timeout" else "move",
         "result_if_mover_forfeits": (
-            _clock_forfeit_result(board) if clock_mode
+            _clock_forfeit_result(board) if clock_mode and kind != "engine_start_timeout"
             else ("0-1" if mover_white else "1-0")
         ),
     }
@@ -1044,6 +1097,7 @@ def play_one_game(
     move_timeout_s: float | None = None,
     move_timeout_margin_s: float = _MOVE_TIMEOUT_MARGIN_S,
     first_move_allowance_s: float = _ENGINE_START_TIMEOUT_S,
+    reset_timeout_s: float = _ENGINE_START_TIMEOUT_S,
 ) -> GameRecord:
     """Play one game. Result string is in {"1-0","0-1","1/2-1/2"}.
 
@@ -1104,6 +1158,18 @@ def play_one_game(
             first_move_allowance_s=first_move_allowance_s if first_move else 0.0,
         )
         moved.add(board.turn)
+        if first_move:
+            # No clock read unless a reset is actually sent (off the clock).
+            try:
+                _reset_for_game(eng, game, timeout_s=reset_timeout_s)
+            except (TimeoutError, chess.engine.EngineTerminatedError) as exc:
+                raise MatchAborted(_abort_event(
+                    exc, board=board, initial=initial, moves=moves,
+                    elapsed_s=float(getattr(exc, "elapsed_s", 0.0)), deadline_s=reset_timeout_s,
+                    clock_mode=clock_mode,
+                    white_clock_s=white_clock_s if clock_mode else None,
+                    black_clock_s=black_clock_s if clock_mode else None,
+                )) from exc
         started = time.monotonic()
         try:
             move_result = _play_move(
@@ -1219,6 +1285,7 @@ def _play_one_pairing(
     move_timeout_s: float | None = None,
     move_timeout_margin_s: float = _MOVE_TIMEOUT_MARGIN_S,
     first_move_allowance_s: float = _ENGINE_START_TIMEOUT_S,
+    reset_timeout_s: float = _ENGINE_START_TIMEOUT_S,
     **rule_kwargs: Any,
 ) -> GameRecord:
     """``rule_kwargs`` reach ``play_one_game`` unchanged (e.g. a game-end
@@ -1245,6 +1312,7 @@ def _play_one_pairing(
         move_timeout_s=move_timeout_s,
         move_timeout_margin_s=move_timeout_margin_s,
         first_move_allowance_s=first_move_allowance_s,
+        reset_timeout_s=reset_timeout_s,
         **rule_kwargs,
     )
 
@@ -1688,7 +1756,9 @@ def main() -> None:
                    ))
     p.add_argument("--engine-start-timeout-s", type=_positive_float, default=_ENGINE_START_TIMEOUT_S,
                    help="bound on each engine's START (uci handshake + an isready ping at "
-                        "open, where a neural engine loads) and the allowance ADDED to each "
+                        "open, where a neural engine loads), on each per-game reset "
+                        "(ucinewgame + isready, sent off the clock; a timeout there is a start "
+                        "failure, never a time loss), and the allowance ADDED to each "
                         "engine's first move of every game (ucinewgame + isready + a first "
                         "search that may compile). Separate from the per-move bound.")
     p.add_argument("--move-timeout-s", type=_positive_float, default=None,
@@ -2051,6 +2121,7 @@ def main() -> None:
                         move_timeout_s=args.move_timeout_s,
                         move_timeout_margin_s=args.move_timeout_margin_s,
                         first_move_allowance_s=args.engine_start_timeout_s,
+                        reset_timeout_s=args.engine_start_timeout_s,
                         **_game_rule_kwargs(args),
                     )
                 except MatchAborted as aborted:
