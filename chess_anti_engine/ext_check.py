@@ -77,6 +77,8 @@ REQUIRED_SYMBOLS: dict[str, tuple[str, ...]] = {
         "set_history_rep_fix",
         # gumbel_c reports the root sequential-halving rule it loaded
         "GSS_HALVING_REV",
+        # start_gumbel_sims takes the trailing q_spread_floor (#1582)
+        "GSS_Q_SPREAD_FLOOR_ARG",
         # imported or read unguarded by network_turn / gumbel_c
         "batch_compute_relations", "SWDL_DRAW_NET_RAW", "SWDL_DRAW_PARAMETRIC_Q",
         "GSS_MAX_CANDS", "tt_stats",
