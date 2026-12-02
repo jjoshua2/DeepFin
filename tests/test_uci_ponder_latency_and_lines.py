@@ -159,6 +159,7 @@ def test_info_lines_rank_the_lead_move_first_with_its_own_line() -> None:
     after_e4 = chess.Board()
     after_e4.push_uci("e2e4")
     runs = {}
+    lead_move = ""
     for lead in (None, "lead"):
         worker = _tiny_worker()
         lines: list[tuple[tuple[str, ...], int]] = []
@@ -171,6 +172,8 @@ def test_info_lines_rank_the_lead_move_first_with_its_own_line() -> None:
             if lead is None:
                 result = worker.run(after_e4, stop_event=threading.Event(), deadline=Deadline(None),
                                     max_nodes=512, info_cb=info_cb)
+                assert worker._tree is not None
+                assert worker._root_id is not None
                 acts, vis = worker._tree.get_children_visits(worker._root_id)
                 ranked = sorted(zip(vis.tolist(), acts.tolist(), strict=True), reverse=True)
                 # A reply the search visited well but does not prefer.
@@ -184,6 +187,7 @@ def test_info_lines_rank_the_lead_move_first_with_its_own_line() -> None:
             runs[lead] = (result, lines)
         finally:
             worker.close()
+    assert lead_move
     plain, led = runs[None], runs["lead"]
     assert plain[0].bestmove_uci == led[0].bestmove_uci != lead_move  # search unchanged
     assert plain[1][-1][0][0] != lead_move
