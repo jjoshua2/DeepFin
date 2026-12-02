@@ -1994,6 +1994,16 @@ def _warn_leaf_cap_binds(
     )
 
 
+def _uci_device_override(uci_args: str) -> str | None:
+    """The first ``--uci-args`` token that sets the UCI engine's device (``--device``,
+    ``--devices``, ``=`` forms and argparse abbreviations), or None."""
+    for tok in shlex.split(uci_args or ""):
+        key = tok.split("=", 1)[0]
+        if key.startswith("--dev") and "--devices".startswith(key):
+            return tok
+    return None
+
+
 def _observed_device(requested: str, model: Any) -> str:
     """The device a loaded seat model's weights are on, refused unless it is ``requested``
     (``simple_rl.collect.check_model_device``). Every real checkpoint load returns a
@@ -3393,6 +3403,13 @@ def run_arena(
         raise SystemExit(
             "matched_time plays through UCI engine subprocesses, which use their "
             "own play shape; --search-shape cannot apply. Use --uci-args."
+        )
+    if mode == "matched_time" and (moved := _uci_device_override(uci_args)) is not None:
+        # The engines would play on another card than the one this run identifies (the UCI
+        # engine's --devices overrides --device), so the recorded provenance would be false.
+        raise SystemExit(
+            f"matched_time: --uci-args sets the engine device ({moved!r}); pass the card with "
+            "--device so the arena identifies the card the games play on"
         )
     n_pairs = games // 2
     rng = np.random.default_rng(seed)

@@ -201,3 +201,29 @@ def test_the_arena_checks_both_loaded_seats(tmp_path: Path, monkeypatch: pytest.
     assert seen == [("cpu", "cpu"), ("cpu", "cpu")]
     row = json.loads(out.read_text().splitlines()[-1])
     assert row["device_identity"] == ident_mod.device_identity("cpu")
+
+
+@pytest.mark.parametrize("uci_args", ["--devices cuda:2", "--device=cuda:2", "--threads 1 --devices=cuda:0,cuda:1"])
+def test_matched_time_refuses_uci_args_that_move_the_engine_device(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, uci_args: str,
+) -> None:
+    """Codex on 02fccf0c1: the UCI engine's --devices overrides --device, so the identity
+    recorded for --device would not describe the card the games played on."""
+    from scripts import arena_standard as arena
+
+    arm, base, openings = _inputs(tmp_path)
+    monkeypatch.setenv("CAE_GPU_GATE_PASSED", "1:test")
+    monkeypatch.delenv("CAE_GPU_GATE_TEST", raising=False)
+    monkeypatch.setattr(sys, "argv", ["arena_standard.py", "--candidate", str(arm), "--reference", str(base),
+                "--mode", "matched_time", "--games", "2", "--openings-fen", str(openings),
+                "--device", "cpu", f"--uci-args={uci_args}", "--out", str(tmp_path / "r.jsonl")])
+    with pytest.raises(SystemExit, match="sets the engine device"):
+        arena.main()
+
+
+def test_uci_args_that_do_not_move_the_device_pass() -> None:
+    from scripts import arena_standard as arena
+
+    assert arena._uci_device_override("") is None
+    assert arena._uci_device_override("--threads 2 --device-startup-timeout 30") is None
+    assert arena._uci_device_override("--devices cuda:1") == "--devices"
