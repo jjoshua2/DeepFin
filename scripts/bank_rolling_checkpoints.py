@@ -39,6 +39,14 @@ _VERDICT = ".bank-verdict.json"
 # marker alone (e.g. a stage renamed into the bank by hand) never authorises deletion.
 _TRIM = ".bank-trim.json"
 _NOT_PAYLOAD = _MARKERS | {_VERDICT, _TRIM}
+# The temp files _write_reserved creates before os.replace. A kill between the two
+# leaves one behind; it is bank metadata, never payload, and never evidence.
+_RESERVED_TEMP = re.compile(r"(?:" + re.escape(_VERDICT) + "|" + re.escape(_TRIM) + r")\.tmp-\d+\Z")
+
+
+def _metadata(rel: str) -> bool:
+    """Whether a (relative) name under an entry or stage is bank metadata, not payload."""
+    return rel in _NOT_PAYLOAD or _RESERVED_TEMP.fullmatch(rel) is not None
 # mkdtemp prefix of a pass's private copy. A stage dir exists only inside one
 # pass, which holds the exclusive bank lock from discovery to cleanup.
 _STAGE_PREFIX = ".bank-stage-"
@@ -130,7 +138,7 @@ def _payload(root: Path) -> dict[str, list]:
     Raises OSError if any of it cannot be listed or read (see ``_walk``)."""
     records: dict[str, list] = {}
     for rel, path, s in _walk(root):
-        if rel in _NOT_PAYLOAD:
+        if _metadata(rel):
             continue
         if stat.S_ISLNK(s.st_mode):
             records[rel] = ["l", os.readlink(path)]
@@ -262,7 +270,7 @@ def _payload_key(stage: Path) -> list:
     """(path, size, mtime_ns, ctime_ns) per payload file. ctime cannot be set by hand, so a
     repair that restores a file's bytes AND its size and mtime still invalidates the cache."""
     return [[rel, st.st_size, st.st_mtime_ns, st.st_ctime_ns]
-            for rel, _path, st in _walk(stage) if rel not in _NOT_PAYLOAD]
+            for rel, _path, st in _walk(stage) if not _metadata(rel)]
 
 
 MATCH, MISMATCH, UNKNOWN = "match", "mismatch", "unknown"
@@ -336,6 +344,109 @@ def _verify(stage: Path, expected: dict | None, *, cache: bool = True) -> tuple[
     return MISMATCH, "its payload does not match the recorded digests"
 
 
+INTACT, PARTIAL = "intact", "partial"
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _recorded_state(path: Path, expected: dict | None) -> tuple[str, str]:
+    """(INTACT | PARTIAL | UNKNOWN, why): is every RECORDED payload item present and unchanged?
+
+    The evidence rule for any deletion of a committed copy:
+    - PARTIAL needs POSITIVE evidence: a recorded item missing, or present with
+      another type, size, link target or digest, found by a complete, error-free
+      enumeration and error-free reads.
+    - EXTRA files (anything not in the record: a stale temp, an editor file, a stray)
+      are evidence of nothing; with every recorded item intact the copy is INTACT.
+    - Any error, or nothing recorded to compare with, is UNKNOWN. The one exception:
+      with no digests recorded, a missing trainer.pt is still positive evidence, since
+      every complete copy has one.
+    """
+    if expected is None:
+        try:
+            (path / "trainer.pt").lstat()
+        except FileNotFoundError:
+            return PARTIAL, "no digests were recorded, and trainer.pt is gone"
+        except OSError as exc:
+            return UNKNOWN, f"could not check for trainer.pt ({exc})"
+        return UNKNOWN, "no digests were recorded to verify its payload against"
+    reserved = sorted(rel for rel in expected if _metadata(rel))
+    if reserved:
+        return UNKNOWN, f"its recorded payload holds names now reserved for bank metadata: {reserved}"
+    try:
+        listing = {rel: (item, st) for rel, item, st in _walk(path)}
+    except OSError as exc:
+        return UNKNOWN, f"its payload could not be listed ({exc})"
+    damaged: list[str] = []
+    try:
+        for rel, want in sorted(expected.items()):
+            if rel not in listing:
+                damaged.append(f"{rel} (missing)")
+                continue
+            item, st = listing[rel]
+            kind = want[0] if isinstance(want, list) and want else None
+            if kind == "d":
+                same = stat.S_ISDIR(st.st_mode)
+            elif kind == "l":
+                same = stat.S_ISLNK(st.st_mode) and os.readlink(item) == want[1]
+            elif kind == "f":
+                same = stat.S_ISREG(st.st_mode) and st.st_size == want[1] and _sha256(item) == want[2]
+            else:
+                return UNKNOWN, f"its record of {rel} is not understood"
+            if not same:
+                damaged.append(rel)
+    except (OSError, IndexError) as exc:
+        return UNKNOWN, f"its payload could not be read to verify it ({exc})"
+    if damaged:
+        return PARTIAL, "recorded payload missing or changed: " + ", ".join(damaged)
+    return INTACT, "every recorded payload item is present and unchanged"
+
+
+def _entry_state(path: Path, memo: dict[Path, str]) -> str:
+    """INTACT / PARTIAL / UNKNOWN for a bank_* dir, by whichever marker it carries."""
+    if path not in memo:
+        state = UNKNOWN
+        if path.name.startswith("bank_") and not path.is_symlink() and path.is_dir():
+            for marker in (_PROVENANCE, _PENDING):
+                if (path / marker).is_file() and not (path / marker).is_symlink():
+                    read = _read_provenance(path / marker)
+                    if read is not None and read[0].name == path.name:
+                        state = _recorded_state(path, read[1])[0]
+                    break
+            else:
+                state = _recorded_state(path, None)[0]
+        memo[path] = state
+    return memo[path]
+
+
+def _deletion_allowed(destination: Path, victim: Path, need: int, memo: dict[Path, str]) -> tuple[bool, str]:
+    """THE LAST LINE, independent of every rule that chose ``victim``.
+
+    Deleting something that is provably not an intact committed copy (a stage, a
+    partly deleted entry) cannot lower the number of intact copies, so it is allowed.
+    Deleting an INTACT or undeterminable entry is allowed only if at least ``need``
+    OTHER entries are verified intact (provenance valid, every recorded digest
+    matching) after it is gone."""
+    if not victim.name.startswith("bank_"):
+        return True, "a stage holds no committed copy"
+    if _entry_state(victim, memo) == PARTIAL:
+        return True, "it is provably not an intact copy"
+    intact = 0
+    for other in sorted(destination.iterdir()):
+        if other != victim and _managed(other) is not None and _entry_state(other, memo) == INTACT:
+            intact += 1
+            if intact >= need:
+                return True, f"{intact} other verified-intact entries remain"
+    return False, (f"only {intact} other verified-intact entr{'y' if intact == 1 else 'ies'} would remain, "
+                   f"fewer than {need}")
+
+
 PUBLISH, REMOVE, PIN = "publish", "remove", "pin"
 
 
@@ -352,7 +463,7 @@ def stage_fate(stage: Path) -> tuple[str, Entry | None, str]:
         names = {child.name for child in stage.iterdir()}
     except OSError as exc:
         return PIN, None, f"its contents could not be listed ({exc})"
-    if not names - _NOT_PAYLOAD:
+    if all(_metadata(name) for name in names):
         return REMOVE, None, "it holds no checkpoint payload, only metadata"
     if _PROVENANCE in names:
         read = _read_provenance(stage / _PROVENANCE)
@@ -400,8 +511,7 @@ def _publish_stage(stage: Path, entry: Entry, destination: Path) -> bool:
     target = destination / entry.name
     if target.exists() or target.is_symlink():
         return False
-    if (stage / _VERDICT).exists():
-        (stage / _VERDICT).unlink()  # a stale mismatch cache from before a repair
+    _drop_metadata_files(stage)  # a stale mismatch cache from before a repair, stale temps
     if not (stage / _PROVENANCE).exists():
         os.replace(stage / _PENDING, stage / _PROVENANCE)  # verified against the recorded digests
     stage.rename(target)
@@ -429,6 +539,14 @@ def _trim_entry(path: Path, keep: int) -> None:
     path.rmdir()
 
 
+def _drop_metadata_files(path: Path) -> None:
+    """Unlink the mismatch cache and any stale _write_reserved temps in ``path`` (owned
+    by this code; unlink removes a link itself, never its target)."""
+    for child in path.iterdir():
+        if child.name == _VERDICT or _RESERVED_TEMP.fullmatch(child.name):
+            child.unlink()
+
+
 def _trim_intent(path: Path) -> bool:
     intent = path / _TRIM
     if intent.is_symlink() or not intent.is_file():
@@ -440,7 +558,7 @@ def _trim_intent(path: Path) -> bool:
     return isinstance(data, dict) and data.get("trim_intent") == 1 and data.get("entry") == path.name
 
 
-def _resolve_interrupted_trims(destination: Path) -> None:
+def _resolve_interrupted_trims(destination: Path, keep: int = 1, memo: dict[Path, str] | None = None) -> None:
     """Restore or finish trims a dead pass started. Call ONLY while holding the bank lock.
 
     Only a ``bank_*`` dir carrying a trim intent that names it is touched:
@@ -455,6 +573,7 @@ def _resolve_interrupted_trims(destination: Path) -> None:
       digests, a read error while hashing): pinned with a WARNING, never deleted, and
       tried again by the next pass.
     """
+    memo = {} if memo is None else memo
     for path in sorted(destination.iterdir()):
         if (not path.name.startswith("bank_") or path.is_symlink() or not path.is_dir()
                 or not _trim_intent(path)):
@@ -464,7 +583,7 @@ def _resolve_interrupted_trims(destination: Path) -> None:
             print(f"[bank] restoring {path.name}: its trim was interrupted before deleting anything", flush=True)
             continue
         try:
-            left = {child.name for child in path.iterdir()} - {_PENDING, _TRIM, _VERDICT}
+            left = {child.name for child in path.iterdir() if not _metadata(child.name)}
         except OSError as exc:
             _pin(path, f"its trim was interrupted and its contents could not be listed ({exc})")
             continue
@@ -475,32 +594,59 @@ def _resolve_interrupted_trims(destination: Path) -> None:
                      "another entry, so whether its payload is intact cannot be determined")
                 continue
             # Re-hashed, never read from the mismatch cache: this verdict can delete.
-            verdict, detail = _verify(path, read[1], cache=False)
-            if verdict == MATCH:
-                if (path / _VERDICT).exists() or (path / _VERDICT).is_symlink():
-                    (path / _VERDICT).unlink()
+            state, detail = _recorded_state(path, read[1])
+            memo[path] = state
+            if state == INTACT:
+                _drop_metadata_files(path)
                 os.replace(path / _PENDING, path / _PROVENANCE)
                 (path / _TRIM).unlink()
+                memo.pop(path, None)
                 print(f"[bank] restoring {path.name}: its trim was interrupted and its payload is intact",
                       flush=True)
                 continue
-            if verdict != MISMATCH:
+            if state != PARTIAL:
                 _pin(path, f"its trim was interrupted and {detail}; retried on the next pass")
                 continue
             why = f"its payload was already partly deleted ({detail})"
         else:
             why = "nothing of its payload is left"
-        print(f"[bank] finishing an interrupted trim of {path.name}: {why}", flush=True)
-        for child in sorted(path.iterdir()):
-            if child.name not in (_PENDING, _TRIM):
-                _delete(child)
-        if (path / _PENDING).exists():
-            (path / _PENDING).unlink()
-        (path / _TRIM).unlink()
-        path.rmdir()
+        if delete_under_invariant(destination, path, "finish", need=max(1, keep), memo=memo, why=why):
+            print(f"[bank] finishing an interrupted trim of {path.name}: {why} (done)", flush=True)
 
 
-def _recover_stages(destination: Path) -> None:
+def _finish_trim(path: Path) -> None:
+    for child in sorted(path.iterdir()):
+        if child.name not in (_PENDING, _TRIM):
+            _delete(child)
+    if (path / _PENDING).exists():
+        (path / _PENDING).unlink()
+    (path / _TRIM).unlink()
+    path.rmdir()
+
+
+def delete_under_invariant(destination: Path, victim: Path, kind: str, *, need: int, memo: dict[Path, str],
+                           why: str, keep: int | None = None) -> bool:
+    """EVERY deletion of a stage or entry dir goes through here (kind: stage / trim /
+    finish). The last-line invariant is consulted first; a refusal pins the victim with
+    a WARNING and deletes nothing."""
+    allowed, because = _deletion_allowed(destination, victim, need, memo)
+    if not allowed:
+        _pin(victim, f"NOT deleted ({kind}: {why}) by the last-line invariant: {because}")
+        return False
+    if kind == "stage":
+        _remove_stage(victim)
+    elif kind == "trim":
+        assert keep is not None
+        _trim_entry(victim, keep)
+    elif kind == "finish":
+        _finish_trim(victim)
+    else:
+        raise ValueError(f"unknown deletion kind {kind!r}")
+    memo.pop(victim, None)
+    return True
+
+
+def _recover_stages(destination: Path, keep: int = 1, memo: dict[Path, str] | None = None) -> None:
     """Resolve stage dirs a dead pass left behind. Call ONLY while holding the bank lock.
 
     A pass creates, publishes and cleans up its stages while it holds the
@@ -522,8 +668,9 @@ def _recover_stages(destination: Path) -> None:
             else:
                 _pin(path, f"{why}, but its entry name {entry.name} is already taken")
         elif fate == REMOVE:
-            print(f"[bank] removing orphaned stage {path.name}: {why}", flush=True)
-            _remove_stage(path)
+            if delete_under_invariant(destination, path, "stage", need=max(1, keep),
+                                      memo={} if memo is None else memo, why=why):
+                print(f"[bank] removing orphaned stage {path.name}: {why} (done)", flush=True)
         else:
             _pin(path, why)
 
@@ -548,8 +695,9 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
         fcntl.flock(fd, fcntl.LOCK_EX)
         if os.fstat(fd).st_size:
             raise ValueError("nonempty reserved .bank.lock; refusing to treat it as bank control state")
-        _recover_stages(destination)
-        _resolve_interrupted_trims(destination)
+        memo: dict[Path, str] = {}  # entry states for this pass, under the lock
+        _recover_stages(destination, keep, memo)
+        _resolve_interrupted_trims(destination, keep, memo)
         managed: dict[str, Entry] = {}
         legacy: list[Path] = []
         for path in destination.iterdir():
@@ -614,10 +762,17 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
                 temp.rename(target)
                 published += 1
                 print(f"[bank] banked checkpoint_{entry.index:06d} from {entry.source} -> {target.name}", flush=True)
+            refused = []
             for identity, entry in managed.items():
                 if identity not in selected_ids:
                     print(f"[bank] trimming managed {entry.name}", flush=True)
-                    _trim_entry(destination / entry.name, keep)
+                    if not delete_under_invariant(destination, destination / entry.name, "trim",
+                                                  need=max(1, capacity), memo=memo,
+                                                  why="ranked out by KEEP", keep=keep):
+                        refused.append(entry.name)
+            if refused:
+                raise ValueError(f"global KEEP was not realized: the last-line invariant refused to trim "
+                                 f"{', '.join(refused)} (see the WARNINGs); nothing was deleted for them")
             # No claim that failures/temporary staging also obey this final cap.
             if len(list(destination.iterdir())) - 1 > keep:
                 raise ValueError("bank contents changed concurrently; global KEEP was not realized")
@@ -632,7 +787,7 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
                     continue
                 fate, _fate_entry, why = stage_fate(temp)
                 if fate == REMOVE:
-                    _remove_stage(temp)
+                    delete_under_invariant(destination, temp, "stage", need=max(1, keep), memo={}, why=why)
                 elif fate == PUBLISH:
                     print(f"[bank] left {temp.name} for the next pass to publish: {why}", file=sys.stderr, flush=True)
                 else:

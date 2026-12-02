@@ -932,6 +932,15 @@ def _delete(path):
     _real_delete(path)
     _park()
 """,
+    # B published; the KEEP=1 trim of A has created its intent's temp file, not renamed it
+    "trim_temp_written": """
+_real_replace = os.replace
+def _parked_replace(src, dst):
+    if Path(src).name.startswith(".bank-trim.json.tmp-"):
+        _park()
+    return _real_replace(src, dst)
+os.replace = _parked_replace
+""",
     # B published; the KEEP=1 trim of A has written its intent, nothing else
     "trim_after_intent": """
 _real_replace = os.replace
@@ -1045,6 +1054,7 @@ def test_sigkill_at_every_step_loses_no_committed_entry_and_no_only_copy(tmp_pat
     leaves_stage, fate, committed = _MATRIX[point, source]
     script, tune, bank, source_b = _two_sources_a_banked(tmp_path)
     keep = 2
+    intact_before = _intact_count(bank)
 
     _kill_a_parked_pass(tmp_path, script, tune, point, "SIGKILL", keep,
                         before_signal=(lambda: shutil.rmtree(source_b)) if source == "pruned" else None)
@@ -1066,6 +1076,19 @@ def test_sigkill_at_every_step_loses_no_committed_entry_and_no_only_copy(tmp_pat
         assert (published / "pid_state.json").read_text() == '{"pid": "B"}'
     if fate == "remove":
         assert f"removing orphaned stage {staged[0].name}" in result.stdout
+    assert _intact_count(bank) >= min(keep, intact_before)
+
+
+def _intact_count(bank: Path) -> int:
+    """Committed entries whose every recorded payload item is present and unchanged."""
+    module = load_script_module("bank_rolling_checkpoints.py", "bank_identity_intact_count")
+    count = 0
+    for entry in bank.glob("bank_*"):
+        read = module._read_provenance(entry / ".bank-provenance.json")
+        if read is not None and module._managed(entry) is not None \
+                and module._recorded_state(entry, read[1])[0] == module.INTACT:
+            count += 1
+    return count
 
 
 def _every_committed_entry_matches_its_digests(bank: Path) -> None:
@@ -1089,6 +1112,7 @@ def test_a_killed_trim_is_restored_while_intact_and_finished_only_when_not(
     deleted A is finished (and recopied if its source is still there)."""
     script, tune, bank, _source_b = _two_sources_a_banked(tmp_path)
     source_a = tune / "train_trial_A/checkpoint_000005"
+    intact_before = _intact_count(bank)
 
     _kill_a_parked_pass(tmp_path, script, tune, point, "SIGKILL", 1,
                         before_signal=(lambda: shutil.rmtree(source_a)) if source == "pruned" else None)
@@ -1108,6 +1132,7 @@ def test_a_killed_trim_is_restored_while_intact_and_finished_only_when_not(
     assert list(bank.glob(".bank-stage-*")) == []
     assert "WARNING" not in result.stderr
     _every_committed_entry_matches_its_digests(bank)
+    assert _intact_count(bank) >= min(next_keep, intact_before)
 
 
 @pytest.mark.parametrize("name", [".bank-provenance.json", ".bank-provenance.pending.json",
@@ -1588,9 +1613,9 @@ _THREE_FILES = ("a_meta.json", "pid_state.json", "trainer.pt")  # sorted: first,
 
 
 def _killed_trim_after_rename(module: Any, tmp_path: Path, *, intent_entry: str | None = None,
-                              nested: bool = False) -> Path:
+                              nested: bool = False, trial: str = "train_trial_B") -> Path:
     """A committed entry whose trim wrote its intent and renamed its marker, then died."""
-    source = _checkpoint(tmp_path / "tune", "train_trial_B", 5, "B", 20)
+    source = _checkpoint(tmp_path / "tune", trial, 5, "B", 20)
     for name in _THREE_FILES[:2]:
         (source / name).write_text(f"{name} of B")
     if nested:
@@ -1787,8 +1812,8 @@ def test_an_unreadable_or_vanishing_part_of_a_killed_trim_pins_it_and_deletes_no
     assert module._managed(path) is not None
 
 
-def _committed_entry(module: Any, tmp_path: Path) -> Path:
-    path = _killed_trim_after_rename(module, tmp_path)
+def _committed_entry(module: Any, tmp_path: Path, trial: str = "train_trial_B") -> Path:
+    path = _killed_trim_after_rename(module, tmp_path, trial=trial)
     os.replace(path / ".bank-provenance.pending.json", path / ".bank-provenance.json")
     (path / ".bank-trim.json").unlink()
     assert module._managed(path) is not None
@@ -1859,3 +1884,190 @@ def test_payload_listing_raises_instead_of_skipping_an_unlistable_directory(
     monkeypatch.setattr(os, "scandir", failing_scandir)
     with pytest.raises(PermissionError):
         getattr(module, function)(path)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc-based exit wait")
+def test_two_kills_leave_a_stale_temp_in_an_intact_entry_and_it_is_restored_not_deleted(tmp_path: Path) -> None:
+    """#1652 review round 4 repro (Codex P2 4765158694). Kill 1: a KEEP=1 trim of A has
+    created its intent's temp but not renamed it. Kill 2: the next KEEP=1 trim of A (a
+    new pid, so the first temp stays) has renamed A's marker. A's source is pruned and
+    KEEP raised to 3: A is intact apart from the stray temp, so it is restored and kept."""
+    script, tune, bank, _source_b = _two_sources_a_banked(tmp_path)
+    source_a = tune / "train_trial_A/checkpoint_000005"
+    _kill_a_parked_pass(tmp_path, script, tune, "trim_temp_written", "SIGKILL", 1)
+    (tmp_path / "parked").unlink()
+    (stale,) = bank.glob("bank_*/.bank-trim.json.tmp-*")
+    _kill_a_parked_pass(tmp_path, script, tune, "trim_after_rename", "SIGKILL", 1,
+                        before_signal=lambda: shutil.rmtree(source_a))
+    assert stale.exists()
+    (mid,) = [p for p in bank.glob("bank_*") if (p / ".bank-trim.json").exists()]
+    result = _run(script, tune, keep=3)
+    assert result.returncode == 0, result.stderr
+    assert f"restoring {mid.name}" in result.stdout
+    assert _committed(bank) == ["A", "B"]
+    assert not list(bank.glob("bank_*/.bank-trim.json*"))
+    _every_committed_entry_matches_its_digests(bank)
+
+
+@pytest.mark.parametrize("extra", [".bank-trim.json.tmp-424242", ".bank-verdict.json.tmp-7", "notes.txt~",
+                                   "sub/stray.bin", ".hidden"])
+def test_an_extra_file_in_an_intact_killed_trim_is_evidence_of_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], extra: str,
+) -> None:
+    module = load_script_module("bank_rolling_checkpoints.py", f"bank_identity_extra_{abs(hash(extra))}")
+    path = _killed_trim_after_rename(module, tmp_path)
+    (path / extra).parent.mkdir(parents=True, exist_ok=True)
+    (path / extra).write_text("not in the record")
+    module._resolve_interrupted_trims(path.parent, 3)
+    out = capsys.readouterr().out
+    assert f"restoring {path.name}" in out
+    assert "finishing" not in out
+    assert module._managed(path) is not None
+    assert not list(path.glob(".bank-trim.json*")), "the owned temps are cleaned up on restore"
+
+
+def _bank_with_a_damaged_newer_entry(tmp_path: Path) -> tuple[Path, Path, Path]:
+    """A (older) and B (newer) committed and intact, then B's trainer.pt damaged in the bank."""
+    root, script = _checkout(tmp_path)
+    tune = tmp_path / "tune"
+    bank = _bank(root)
+    _checkpoint(tune, "train_trial_A", 5, "A", 10)
+    _checkpoint(tune, "train_trial_B", 5, "B", 15)
+    assert _run(script, tune, keep=2).returncode == 0
+    assert _committed(bank) == ["A", "B"]
+    (damaged,) = [p for p in bank.glob("bank_*") if (p / "trainer.pt").read_text() == "B"]
+    (damaged / "trainer.pt").write_text("X")  # same size, other bytes: bit rot
+    assert _intact_count(bank) == 1
+    return script, tune, bank
+
+
+def test_the_last_line_keeps_the_only_intact_copy_when_the_ranked_winner_is_damaged(tmp_path: Path) -> None:
+    """KEEP=1, B (newer) wins the ranking but is damaged: trimming A would leave no intact
+    copy. Nothing is deleted; the pass fails loudly."""
+    script, tune, bank = _bank_with_a_damaged_newer_entry(tmp_path)
+    before = _snapshot(bank)
+    result = _run(script, tune, keep=1)
+    assert result.returncode != 0
+    assert "last-line invariant" in result.stderr
+    assert _snapshot(bank) == before
+    assert _intact_count(bank) == 1
+
+
+def test_the_last_line_keeps_keep_intact_copies_when_a_ranked_entry_is_damaged(tmp_path: Path) -> None:
+    """KEEP=2 with a new C: the ranking keeps C and damaged B and trims A, which would leave
+    one intact copy where KEEP asks for two. A stays; C is still banked."""
+    script, tune, bank = _bank_with_a_damaged_newer_entry(tmp_path)
+    _checkpoint(tune, "train_trial_C", 5, "C", 20)
+    result = _run(script, tune, keep=2)
+    assert result.returncode != 0
+    assert "last-line invariant" in result.stderr
+    assert sorted(_committed(bank)) == ["A", "C", "X"]
+    assert _intact_count(bank) == 2
+
+
+def test_a_bank_of_intact_entries_trims_exactly_the_ranked_out_victim(tmp_path: Path) -> None:
+    root, script = _checkout(tmp_path)
+    tune = tmp_path / "tune"
+    bank = _bank(root)
+    _checkpoint(tune, "train_trial_A", 5, "A", 10)
+    _checkpoint(tune, "train_trial_B", 5, "B", 15)
+    assert _run(script, tune, keep=2).returncode == 0
+    _checkpoint(tune, "train_trial_C", 5, "C", 20)
+    result = _run(script, tune, keep=2)
+    assert result.returncode == 0, result.stderr
+    assert _committed(bank) == ["B", "C"]
+    assert _intact_count(bank) == 2
+
+
+@pytest.mark.parametrize("site", ["trim", "finish", "recovered_stage", "failed_pass_stage"])
+def test_every_deletion_site_consults_the_last_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                    site: str) -> None:
+    """With the invariant refusing, each deletion site deletes nothing and says so."""
+    module = load_script_module("bank_rolling_checkpoints.py", f"bank_identity_gate_{site}")
+    asked: list[Path] = []
+
+    def refusing(_destination: Path, victim: Path, _need: int, _memo: dict) -> tuple[bool, str]:
+        asked.append(victim)
+        return False, "refused by the test"
+
+    monkeypatch.setattr(module, "_deletion_allowed", refusing)
+    tune, bank = tmp_path / "tune", tmp_path / "bank"
+    if site == "finish":
+        victim = _killed_trim_after_rename(module, tmp_path)
+        (victim / _THREE_FILES[0]).unlink()  # provably partly deleted
+        before = _snapshot(victim.parent)
+        module._resolve_interrupted_trims(victim.parent, 1)
+    elif site == "recovered_stage":
+        victim, _src = _fate_stage(module, tmp_path, marker="pending", payload=False)
+        before = _snapshot(victim.parent)
+        module._recover_stages(victim.parent, 1)
+    elif site == "trim":
+        _checkpoint(tune, "train_trial_A", 5, "A", 10)
+        module.bank_once(tune, bank, every=5, keep=1)
+        _checkpoint(tune, "train_trial_B", 5, "B", 20)
+        (victim,) = bank.glob("bank_*")
+        with pytest.raises(ValueError, match="last-line invariant refused"):
+            module.bank_once(tune, bank, every=5, keep=1)
+        before = None
+    else:
+        _checkpoint(tune, "train_trial_A", 5, "A", 10)
+
+        def failing_copy(*_args: Any, **_kwargs: Any) -> Any:
+            raise OSError("injected copy failure")
+
+        monkeypatch.setattr(module.shutil, "copytree", failing_copy)
+        with pytest.raises(OSError, match="injected copy failure"):
+            module.bank_once(tune, bank, every=5, keep=1)
+        (victim,) = bank.glob(".bank-stage-*")
+        before = None
+    assert victim in asked
+    assert victim.exists()
+    if before is not None:
+        assert _snapshot(victim.parent) == before
+
+
+def test_deleting_what_is_not_an_intact_copy_never_needs_other_intact_entries(tmp_path: Path) -> None:
+    """A provably partly deleted entry, and an orphan stage, are removed even in a bank with
+    no other intact entry: removing them cannot lower the intact count."""
+    module = load_script_module("bank_rolling_checkpoints.py", "bank_identity_gate_nonintact")
+    partial = _killed_trim_after_rename(module, tmp_path)
+    (partial / _THREE_FILES[0]).unlink()
+    module._resolve_interrupted_trims(partial.parent, 3)
+    assert not partial.exists()
+    stage, _src = _fate_stage(module, tmp_path / "second", marker="pending", payload=False)
+    module._recover_stages(stage.parent, 3)
+    assert not stage.exists()
+
+
+def test_the_evidence_rule_alone_pins_an_unverifiable_trim_when_the_last_line_would_allow_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Another intact entry exists, so the last line would allow deleting the victim: the
+    EIO verdict alone (UNKNOWN, not PARTIAL) must keep it."""
+    module = load_script_module("bank_rolling_checkpoints.py", "bank_identity_evidence_alone")
+    other = _committed_entry(module, tmp_path, trial="train_trial_C")
+    victim = _killed_trim_after_rename(module, tmp_path)
+    assert other.parent == victim.parent
+    before = _snapshot(victim.parent)
+    real_open = Path.open
+
+    def failing_open(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if self.parent == victim and self.name == "trainer.pt":
+            raise OSError(errno.EIO, "Input/output error", str(self))
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", failing_open)
+    module._resolve_interrupted_trims(victim.parent, 1)
+    monkeypatch.setattr(Path, "open", real_open)
+    assert _snapshot(victim.parent) == before
+    assert "finishing" not in capsys.readouterr().out
+
+
+def test_a_stage_with_a_stale_cache_temp_still_verifies_and_publishes(tmp_path: Path) -> None:
+    """A kill inside the mismatch-cache write leaves `.bank-verdict.json.tmp-<pid>`: metadata,
+    not payload, so an otherwise verified stage still publishes."""
+    module = load_script_module("bank_rolling_checkpoints.py", "bank_identity_stage_temp")
+    stage, src = _fate_stage(module, tmp_path, marker="pending")
+    shutil.rmtree(src)
+    (stage / ".bank-verdict.json.tmp-31337").write_text("{")
+    assert module.stage_fate(stage)[0] == module.PUBLISH
