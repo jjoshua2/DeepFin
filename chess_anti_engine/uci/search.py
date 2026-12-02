@@ -416,6 +416,11 @@ class SearchResult:
     search_incomplete: str | None = None
 
 
+#: ``SearchResult.search_incomplete`` of a ``go depth 0`` (or below): no search
+#: was asked for, so the move is the raw policy prior. Not a declined root.
+GO_DEPTH_ZERO = "go_depth_0"
+
+
 class InfoCallback(Protocol):
     def __call__(
         self, *,
@@ -3556,8 +3561,13 @@ class SearchWorker:
         tb_probe,
         allowed_root_indices: set[int] | None = None,
         include_ponder: bool = False,
+        unsearched_reason: str | None = None,
     ) -> SearchResult:
-        """Final snapshot of the searched tree → SearchResult."""
+        """Final snapshot of the searched tree → SearchResult.
+
+        ``unsearched_reason``: the go asked for no search (`GO_DEPTH_ZERO`). A
+        tree-less result is then that request, not a root the C path declined:
+        it is reported under this reason, never as ``root_declined``."""
         if self._tree is None or self._root_id is None:
   # No tree to read: the C Gumbel path declined this root (see the
   # `root_ids[0] < 0` note in `_run_gumbel_chunk`). The cached root prior is
@@ -3574,7 +3584,8 @@ class SearchWorker:
                 score_cp=q_to_cp(0.5 * (last_value + 1.0)),
                 tbhits=tb_probe.hits if tb_probe is not None else 0,
                 score_mate=None,
-                root_declined=_declined_root_reason(board),
+                root_declined=None if unsearched_reason else _declined_root_reason(board),
+                search_incomplete=unsearched_reason,
             )
         actions, visits = self._filtered_root_visits(allowed_root_indices)
         escape = self._drawing_escape_action(board, allowed_root_indices)
@@ -3969,6 +3980,47 @@ class SearchWorker:
             time_cap = int(nps * usable_ms / self._chunk_overrun_hi())
         return min(chunk, max(_MIN_TIME_CAPPED_CHUNK, time_cap))
 
+    def _latency_capped_chunk(
+        self, chunk: int, cap_ms: float, total_nodes: int, elapsed_ms: int,
+    ) -> int:
+        """Shrink ``chunk`` to the sims predicted to run in ``cap_ms`` of wall
+        time (the chunk-time model with this topology's overrun bound; before a
+        model exists, this search's own nps, then the bootstrap rate), floored
+        at the full-width chunk (`_full_width_chunk_sims`).
+
+        A ponder phase has no deadline, so `_time_capped_chunk` never shrinks
+        its chunks, and a ``ponderhit`` or ``stop`` landing mid-chunk waits for
+        the whole chunk: 300-550 ms of a full 2048-sim chunk on CPU, charged to
+        a clock that is already running. Measured: ponderhit at 1000 ms on the
+        clock (at-once territory) answered 287 ms later. Root-parallel Gumbel
+        keeps its chunk (its schedule needs the sims).
+
+        Why the floor is the full width and not `_MIN_TIME_CAPPED_CHUNK`: every
+        chunk is its own sequential-halving search, which ranks only
+        ``min(topk, (sims + 1) // 2)`` root candidates, picked by prior alone
+        when root noise is off (the default). A ponder phase capped to 16-sim
+        chunks ranks the same 8 top-prior moves for the opponent's whole think
+        time; measured on the test net, the predicted reply (outside those 8)
+        had 0-1 visits after 1200 nodes, so the ponder tree had no answer to
+        it. A 2 * topk - 1 sim chunk ranks every candidate a full chunk would
+        (63 sims at the play default topk 32)."""
+        if getattr(self, "_rpg_pool", None) is not None:
+            return chunk
+        fit = self._sims_for_ms(float(cap_ms) / self._chunk_overrun_hi())
+        if fit is None:
+            fit = (int(total_nodes * float(cap_ms) / elapsed_ms) if total_nodes > 0 and elapsed_ms > 0
+                   else int(_BOOTSTRAP_NPS_PER_MS * float(cap_ms)))
+        return min(chunk, max(self._full_width_chunk_sims(), fit))
+
+    def _full_width_chunk_sims(self) -> int:
+        """The smallest chunk whose sequential halving ranks ``topk`` root
+        candidates (``(sims + 1) // 2 >= topk``; see
+        ``gumbel_c._realized_candidate_width``), never below
+        `_MIN_TIME_CAPPED_CHUNK`."""
+        # getattr: unit tests construct SearchWorker via object.__new__.
+        topk = int(getattr(getattr(self, "_cfg", None), "topk", 0) or 0)
+        return max(_MIN_TIME_CAPPED_CHUNK, 2 * topk - 1)
+
     def _ensure_shared_tree_headroom(self, upcoming_sims: int) -> int:
         """Pre-grow the shared tree for the next concurrent chunk and return the
         sim budget that actually fits under the Hash cap (0 = stop the search).
@@ -4210,6 +4262,7 @@ class SearchWorker:
         fixed_time_margin: bool = False,
         mate_moves: int | None = None,
         final_info: bool = True,
+        chunk_ms_cap: float | None = None,
     ) -> SearchResult:
         """Search until any of: stop_event set, deadline expired, max_nodes hit,
         PV length ≥ max_depth, or (``optimum_ms`` set) the visit-margin abort
@@ -4231,6 +4284,11 @@ class SearchWorker:
         mate score), unless the last emission already showed exactly that. The
         in-search lines rank by visits; the Gumbel survivor can differ. Off for
         a ponder phase, whose root is the position before the predicted reply.
+
+        ``chunk_ms_cap``: size every chunk to fit this many ms of wall time
+        (`_latency_capped_chunk`). For an open-ended phase whose end is awaited
+        on a running clock -- a ponder phase, ended by ``ponderhit`` or ``stop``
+        -- since a chunk in flight cannot be interrupted.
         """
         fen = board.fen()
   # Multi-GPU degrade bookkeeping, once per search: re-admit devices whose
@@ -4398,8 +4456,21 @@ class SearchWorker:
   # remaining time (estimated from the running nps), but never below the base
   # chunk so single-GPU stop latency is unchanged.
             chunk = self._time_capped_chunk(chunk, deadline, total_nodes)
+            if chunk_ms_cap is not None:
+                chunk = self._latency_capped_chunk(
+                    chunk, chunk_ms_cap, total_nodes, deadline.elapsed_ms(),
+                )
             if forced_root:
                 chunk = min(chunk, _FORCED_ROOT_CHUNK_SIMS)
+            if max_depth is not None:
+  # UCI `go depth N`: the PV length is checked only between chunks, so a first
+  # chunk of ChunkSims ran 2048 sims for `go depth 3` (reported depth 5) and
+  # `go depth 0` searched. No search for depth <= 0; otherwise the nodes at
+  # most double per chunk, so the search stops within 2x the sims it needed.
+                if max_depth <= 0:
+                    self.last_stop_reason = "max_depth"
+                    break
+                chunk = min(chunk, max(_MIN_TIME_CAPPED_CHUNK, total_nodes))
 
   # Shared-tree (walker / multi-GPU pucv) chunks descend lock-free from N
   # threads; grow the arena now, while quiescent, so the chunk can't realloc
@@ -4646,6 +4717,7 @@ class SearchWorker:
             last_value=last_value, tb_probe=tb_probe,
             allowed_root_indices=result_allowed,
             include_ponder=include_ponder,
+            unsearched_reason=GO_DEPTH_ZERO if max_depth is not None and max_depth <= 0 else None,
         )
   # Every search that reached the tree reports at least one info line (score +
   # pv) before bestmove: a forced root banks after one chunk, long before the

@@ -9,6 +9,7 @@ matched by arms, the VRAM refusal and the collect-level evaluator record.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import signal
@@ -319,12 +320,30 @@ _LAUNCHER = textwrap.dedent("""
 
 
 def _alive(pid: int) -> bool:
+    """Running (not a zombie). A process can be reaped between any two of these
+    steps: ``/proc/<pid>/stat`` then vanishes (FileNotFoundError), or reads as
+    ESRCH once opened (ProcessLookupError, CI on PR #1587). Either means gone."""
     try:
         os.kill(pid, 0)
-    except ProcessLookupError:
+        return Path(f"/proc/{pid}/stat").read_text().split(")")[-1].split()[0] != "Z"
+    except (ProcessLookupError, FileNotFoundError):
         return False
-    stat = Path(f"/proc/{pid}/stat")
-    return stat.exists() and stat.read_text().split(")")[-1].split()[0] != "Z"
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc/<pid>/stat is Linux-only")
+def test_alive_reads_a_process_reaped_mid_check_as_gone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The observer above must not raise when its target exits under it."""
+    real_read_text = Path.read_text
+    for error in (ProcessLookupError(3, "No such process"), FileNotFoundError(2, "gone")):
+        def read_text(self: Path, *args: object, _error: OSError = error, **kwargs: object) -> str:
+            if self == Path(f"/proc/{os.getpid()}/stat"):
+                raise _error
+            return real_read_text(self, *args, **kwargs)  # pyright: ignore[reportArgumentType]
+
+        monkeypatch.setattr(Path, "read_text", read_text)
+        assert _alive(os.getpid()) is False
+    monkeypatch.setattr(Path, "read_text", real_read_text)
+    assert _alive(os.getpid()) is True
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="parent-death signal is Linux-only")
@@ -358,7 +377,8 @@ def test_no_collect_process_or_engine_outlives_the_driver(tmp_path: Path, how: s
         time.sleep(0.2)
     survivors = [p for p in pids if _alive(p)]
     for p in survivors:  # never leave them behind, even when failing
-        os.kill(p, signal.SIGKILL)
+        with contextlib.suppress(ProcessLookupError):  # it may exit on its own meanwhile
+            os.kill(p, signal.SIGKILL)
     assert not survivors, f"processes outlived the driver ({how}): {survivors}"
 
 
