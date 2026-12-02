@@ -1439,7 +1439,7 @@ the repository. Never change it in place.
 No CI job runs torch 2.10. CI's test, lint and records jobs run CPython 3.13 with torch
 2.14.0+cpu from the lock. `join-race-py310` runs CPython 3.10 from
 `.github/join-race-py310-requirements.txt`, also with torch 2.14.0+cpu, and only for the join
-tests (`scripts/validate.py join-race`).
+tests plus two `match_vs_uci` timeout tests (`scripts/validate.py join-race`).
 
 The candidate stack is the lock's `cu130` profile (torch 2.14.0+cu130), synced into a new
 directory. Avoid the CUDA 13.2 and 13.4 wheels. The 2026-11-24 Codex probes on this WSL driver

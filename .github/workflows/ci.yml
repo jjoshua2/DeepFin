@@ -223,7 +223,9 @@ jobs:
   # interpreter), with the engine's minimal install: the tests model the
   # destructor with a pthread TLS key, so the torch version does not matter.
   # The client extras the worker-site tests import (pyyaml, zarr, requests) are
-  # installed too, so the worker sites are guarded here as well.
+  # installed too, so the worker sites are guarded here as well. The suite
+  # (JOIN_RACE_TESTS in scripts/validate.py) also holds two match_vs_uci
+  # timeout tests, real only on 3.10, whose asyncio TimeoutError is not the builtin.
   join-race-py310:
     runs-on: ubuntu-latest
     timeout-minutes: 15

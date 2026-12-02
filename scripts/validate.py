@@ -49,10 +49,15 @@ CAPPED_TESTS = (
 # run its thread-local destructors; the join-race CI leg runs them on 3.10 with
 # the engine's minimal install plus the client extras the worker sites import
 # (.github/join-race-py310-requirements.txt).
+# The leg also runs two torch-free match_vs_uci tests that only 3.10 (production)
+# can exercise for real: there asyncio's and concurrent.futures' TimeoutError are
+# not the builtin, and a hung `go movetime` raises asyncio's (#1662 review).
 JOIN_RACE_TESTS = (
     "tests/test_thread_join.py",
     "tests/test_thread_join_sites.py",
     "tests/test_uci_degrade_gaps.py::test_join_waits_until_the_os_thread_ran_its_tls_destructors",
+    "tests/test_match_vs_uci_aborts_and_nodes.py::test_the_timeout_classes_include_asyncio_and_futures_by_identity",
+    "tests/test_match_vs_uci_aborts_and_nodes.py::test_a_movetime_hang_is_bounded_by_python_chess_and_aborts_unscored",
 )
 # What a pull request that changes only docs/experiments/*.md can break: the
 # tests that read those records. CI runs this suite instead of capped + cpu for
