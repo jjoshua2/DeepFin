@@ -321,6 +321,14 @@ def _pin(path: Path, why: str) -> None:
           f"{_BY_HAND}", file=sys.stderr, flush=True)
 
 
+def _keep_unreadable(path: Path, why: str, unreadable: dict[str, str]) -> None:
+    """Record a bank dir that an I/O error kept this pass from reading (see bank_once)."""
+    unreadable[path.name] = why
+    print(f"[bank] WARNING: keeping {path.name}, which could not be read: {why}. Whether it is a valid "
+          "entry, and where it ranks, is unknown, so this pass never trims it and counts it as a KEEP "
+          "slot of unknown rank; the next pass reads it again", file=sys.stderr, flush=True)
+
+
 def _payload_key(stage: Path) -> list:
     """(path, size, mtime_ns, ctime_ns) per payload file. ctime cannot be set by hand, so a
     repair that restores a file's bytes AND its size and mtime still invalidates the cache."""
@@ -410,7 +418,7 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _recorded_state(path: Path, expected: dict | None) -> tuple[str, str]:
+def _recorded_state(path: Path, expected: dict | None, *, strict: bool = False) -> tuple[str, str]:
     """(INTACT | PARTIAL | UNKNOWN, why): is every RECORDED payload item present and unchanged?
 
     The evidence rule for any deletion of a committed copy:
@@ -422,6 +430,9 @@ def _recorded_state(path: Path, expected: dict | None) -> tuple[str, str]:
     - Any error, or nothing recorded to compare with, is UNKNOWN. The one exception:
       with no digests recorded, a missing trainer.pt is still positive evidence, since
       every complete copy has one.
+
+    ``strict``: an OSError is raised instead of read as UNKNOWN, so that the caller can tell a
+    copy it could not read from one that cannot be verified whatever is read.
     """
     if expected is None:
         try:
@@ -429,6 +440,8 @@ def _recorded_state(path: Path, expected: dict | None) -> tuple[str, str]:
         except FileNotFoundError:
             return PARTIAL, "no digests were recorded, and trainer.pt is gone"
         except OSError as exc:
+            if strict:
+                raise
             return UNKNOWN, f"could not check for trainer.pt ({exc})"
         return UNKNOWN, "no digests were recorded to verify its payload against"
     reserved = sorted(rel for rel in expected if _metadata(rel))
@@ -437,6 +450,8 @@ def _recorded_state(path: Path, expected: dict | None) -> tuple[str, str]:
     try:
         listing = {rel: (item, st) for rel, item, st in _walk(path)}
     except OSError as exc:
+        if strict:
+            raise
         return UNKNOWN, f"its payload could not be listed ({exc})"
     damaged: list[str] = []
     try:
@@ -457,6 +472,8 @@ def _recorded_state(path: Path, expected: dict | None) -> tuple[str, str]:
             if not same:
                 damaged.append(rel)
     except (OSError, IndexError) as exc:
+        if strict and isinstance(exc, OSError):
+            raise
         return UNKNOWN, f"its payload could not be read to verify it ({exc})"
     if damaged:
         return PARTIAL, "recorded payload missing or changed: " + ", ".join(damaged)
@@ -647,13 +664,15 @@ def _drop_metadata_files(path: Path) -> None:
 
 def _trim_intent(path: Path) -> int:
     """The version of a valid trim intent naming ``path`` (1, or 2 for a trim that deletes
-    trainer.pt first), or 0 if there is none."""
+    trainer.pt first), or 0 if there is none. An OSError while checking or reading it is
+    raised: an intent that cannot be read is not the same as no intent."""
     intent = path / _TRIM
-    if intent.is_symlink() or not intent.is_file():
+    mode = _lstat_mode(intent)
+    if mode is None or not stat.S_ISREG(mode):
         return 0
     try:
         data = json.loads(intent.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except ValueError:  # its bytes were read, and they are not an intent
         return 0
     if not isinstance(data, dict) or data.get("entry") != path.name:
         return 0
@@ -669,12 +688,10 @@ def _is_regular_file(path: Path) -> bool:
 
 
 def _is_empty_dir(path: Path) -> bool:
-    """Whether the directory ``path`` lists nothing at all; any error reads as False."""
-    try:
-        with os.scandir(path) as listing:
-            return next(listing, None) is None
-    except OSError:
-        return False
+    """Whether the directory ``path`` lists nothing at all. An OSError is raised: emptiness
+    that cannot be determined is never assumed, and neither is the opposite."""
+    with os.scandir(path) as listing:
+        return next(listing, None) is None
 
 
 def _restore(path: Path, memo: Memo, why: str, expected: dict | None) -> None:
@@ -693,7 +710,7 @@ def _restore(path: Path, memo: Memo, why: str, expected: dict | None) -> None:
     print(f"[bank] restoring {path.name}: its trim was interrupted and {why}", flush=True)
 
 
-def _resolve_interrupted_trims(destination: Path, keep: int = 1, memo: Memo | None = None) -> None:
+def _resolve_interrupted_trims(destination: Path, keep: int = 1, memo: Memo | None = None) -> dict[str, str]:
     """Restore or finish trims a dead pass started. Call ONLY while holding the bank lock.
 
     Only a ``bank_*`` dir carrying a trim intent that names it is touched:
@@ -707,9 +724,11 @@ def _resolve_interrupted_trims(destination: Path, keep: int = 1, memo: Memo | No
       and it is restored the same way (with trainer.pt gone it is PARTIAL, below);
     - nothing of its payload is left, or it PROVABLY differs from its digests (the
       trim already deleted some of it): the trim is finished, as the dead pass would have;
-    - anything that cannot be determined (an unreadable or foreign pending marker, no
-      digests, a read error while hashing): pinned with a WARNING, never deleted, and
-      tried again by the next pass.
+    - anything that cannot be determined whatever is read (a missing, invalid or foreign
+      pending marker, no digests): pinned with a WARNING, never deleted, and tried again by
+      the next pass;
+    - anything an I/O error kept from being read (below): kept with a WARNING, never
+      deleted, reported to bank_once, and tried again by the next pass.
 
     One case carries no intent: an EMPTY dir with an entry's exact name. A trim (and a
     finish) unlinks its intent and then rmdirs the dir, so a kill between the two leaves
@@ -717,39 +736,55 @@ def _resolve_interrupted_trims(destination: Path, keep: int = 1, memo: Memo | No
     source's recopy (#1652 review m1). It holds nothing, so removing it loses nothing, and
     rmdir refuses a dir that is not empty; it still goes through the last line (PARTIAL:
     no trainer.pt). Anything else without an intent is left to classification, which pins it.
+
+    Returns the bank_* dirs an I/O error kept from being determined (name -> why): the dir's
+    lstat, its intent's lstat or read, the listing that decides whether it is an empty husk,
+    an interrupted trim's listing, its markers' lstat or read, or the hashing of its payload.
+    Nothing is done to them, and bank_once counts them as unreadable, never as legacy slots.
+    Read as "no intent", an unreadable intent made a partly trimmed entry look like an invalid
+    one, a legacy slot that lowered capacity, so the ranking trimmed an intact entry the policy
+    keeps; raised, it failed the pass before classification (follow-up review of #1652, m1).
     """
     memo = {} if memo is None else memo
+    unreadable: dict[str, str] = {}
     for path in sorted(destination.iterdir()):
         if not path.name.startswith("bank_"):
             continue
         try:
             mode = _lstat_mode(path)
-        except OSError:
-            continue  # cannot be determined: classification reports it, and the pass ranks nothing
-        if mode is None or not stat.S_ISDIR(mode):
+            is_dir = mode is not None and stat.S_ISDIR(mode)
+            version = _trim_intent(path) if is_dir else 0
+            empty = (is_dir and not version and _ENTRY_NAME.fullmatch(path.name) is not None
+                     and _is_empty_dir(path))
+        except OSError as exc:
+            _keep_unreadable(path, f"whether it is an interrupted trim or an empty dir could not be "
+                             f"determined ({exc})", unreadable)
             continue
-        version = _trim_intent(path)
+        if empty:
+            why = "it is empty, as a trim killed between deleting its intent and the dir leaves it"
+            _entry_verdict(path, memo)  # nothing to hash; memoised so the last line checks it first
+            try:
+                if delete_under_invariant(destination, path, "empty", need=max(1, keep), memo=memo, why=why):
+                    print(f"[bank] removing {path.name}: {why} (done)", flush=True)
+            except OSError as exc:
+                _pin(path, f"{why}, but it could not be removed ({exc})")
+            continue
         if not version:
-            if _ENTRY_NAME.fullmatch(path.name) is not None and _is_empty_dir(path):
-                why = "it is empty, as a trim killed between deleting its intent and the dir leaves it"
-                _entry_verdict(path, memo)  # nothing to hash; memoised so the last line checks it first
-                try:
-                    if delete_under_invariant(destination, path, "empty", need=max(1, keep), memo=memo, why=why):
-                        print(f"[bank] removing {path.name}: {why} (done)", flush=True)
-                except OSError as exc:
-                    _pin(path, f"{why}, but it could not be removed ({exc})")
             continue
-        if (path / _PROVENANCE).is_file() and not (path / _PROVENANCE).is_symlink():
+        try:
+            marker = _lstat_mode(path / _PROVENANCE)
+            committed = marker is not None and stat.S_ISREG(marker)
+            left = set() if committed else {child.name for child in path.iterdir() if not _metadata(child.name)}
+            read = _read_provenance(path / _PENDING, strict=True) if left else None
+        except OSError as exc:
+            _keep_unreadable(path, f"its trim was interrupted, and its contents or pending marker could not "
+                             f"be read ({exc})", unreadable)
+            continue
+        if committed:
             (path / _TRIM).unlink()
             print(f"[bank] restoring {path.name}: its trim was interrupted before deleting anything", flush=True)
             continue
-        try:
-            left = {child.name for child in path.iterdir() if not _metadata(child.name)}
-        except OSError as exc:
-            _pin(path, f"its trim was interrupted and its contents could not be listed ({exc})")
-            continue
         if left:
-            read = _read_provenance(path / _PENDING)
             if read is None or read[0].name != path.name:
                 _pin(path, "its trim was interrupted and its pending marker is missing, unreadable or names "
                      "another entry, so whether its payload is intact cannot be determined")
@@ -759,7 +794,12 @@ def _resolve_interrupted_trims(destination: Path, keep: int = 1, memo: Memo | No
                          "was deleted", read[1])
                 continue
             # Re-hashed, never read from the mismatch cache: this verdict can delete.
-            state, detail = _recorded_state(path, read[1])
+            try:
+                state, detail = _recorded_state(path, read[1], strict=True)
+            except OSError as exc:
+                _keep_unreadable(path, f"its trim was interrupted, and its payload could not be read to verify "
+                                 f"it ({exc})", unreadable)
+                continue
             memo[path] = (state, detail)
             if state == INTACT:
                 _restore(path, memo, "its payload is intact", read[1])
@@ -773,6 +813,7 @@ def _resolve_interrupted_trims(destination: Path, keep: int = 1, memo: Memo | No
             _entry_verdict(path, memo)  # nothing to hash; memoised so the last line checks it first
         if delete_under_invariant(destination, path, "finish", need=max(1, keep), memo=memo, why=why):
             print(f"[bank] finishing an interrupted trim of {path.name}: {why} (done)", flush=True)
+    return unreadable
 
 
 def _finish_trim(path: Path) -> None:
@@ -860,19 +901,19 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
             raise ValueError("nonempty reserved .bank.lock; refusing to treat it as bank control state")
         memo: Memo = {}  # entry verdicts for this pass, under the lock
         _recover_stages(destination, keep, memo)
-        _resolve_interrupted_trims(destination, keep, memo)
+        # Dirs an I/O error kept from being read: name -> why (see `publish_capacity` below).
+        unreadable = _resolve_interrupted_trims(destination, keep, memo)
         managed: dict[str, Entry] = {}
         pinned: dict[str, Entry] = {}  # valid entries that are never trimmed (and never recopied)
         legacy: list[Path] = []
-        unreadable: list[str] = []
         for path in destination.iterdir():
-            if path.name == ".bank.lock":
+            if path.name == ".bank.lock" or path.name in unreadable:
                 continue
             try:
                 entry = _managed(path, strict=True)
                 foreign_intent = entry is not None and _lstat_mode(path / _TRIM) is not None
             except OSError as exc:
-                unreadable.append(f"{path.name} ({exc})")
+                _keep_unreadable(path, str(exc), unreadable)
                 continue
             if entry is None:
                 if path.name.startswith("bank_"):
@@ -889,18 +930,6 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
                 pinned[entry.identity] = entry
             else:
                 managed[entry.identity] = entry
-        if unreadable:
-            # #1652 review m4. Whether such a dir is a valid entry, and where it ranks, is
-            # unknown. Counted as a legacy slot (as an invalid entry is), it lowered capacity, so
-            # the ranking trimmed an entry the policy keeps; and if its source still existed, the
-            # pass stopped the daemon ("untrusted existing bank entry blocks"). Ranking needs every
-            # entry, so nothing is ranked, published or trimmed, and the next pass tries again. A
-            # read error that persists (a failing disk, a changed permission) stops banking, with
-            # this WARNING on every pass, until it is fixed; the bank does not grow meanwhile.
-            print(f"[bank] WARNING: publishing and trimming nothing this pass: {'; '.join(unreadable)} could "
-                  "not be read, so whether it is a valid entry, and where it ranks, is unknown; no entry was "
-                  "ranked, copied or trimmed, and the next pass tries again", file=sys.stderr, flush=True)
-            return
         capacity = keep - len(legacy)
         if capacity <= 0:
             raise ValueError(
@@ -909,6 +938,31 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
                 "Legacy entries were not validated, migrated or deleted; choose BANK_DIR "
                 "or explicitly resolve the legacy bank."
             )
+        # An unreadable dir (#1652 review m4 and its follow-up M1) may be a valid entry of any rank,
+        # or not a valid entry at all (a legacy slot). Counted as a legacy slot, it lowered
+        # capacity, so the ranking trimmed an entry the policy keeps; pausing the pass instead
+        # stopped banking for good while a read error persisted. So it is a slot of unknown rank:
+        # - never trimmed, and never a witness of the last line unless it verifies;
+        # - it holds a slot for PUBLICATION: a new copy is published only if it ranks in the top
+        #   `publish_capacity` = capacity - (unreadable dirs), so it is selected whatever they are;
+        # - TRIMMING ranks managed and just-published entries against `capacity`, the dirs counted
+        #   as nothing: an entry ranked out without them is ranked out whatever they turn out to be
+        #   (a newer entry only pushes it further down; an older one changes nothing; an invalid one
+        #   lowers capacity). With nothing unreadable, both are the old ranking.
+        # So banking goes on, nothing the policy keeps is trimmed, and the bank holds at most one
+        # extra entry per unreadable dir. A pass that could publish nothing at all fails loudly.
+        publish_capacity = capacity - len(unreadable)
+        if unreadable:
+            print(f"[bank] WARNING: {len(unreadable)} bank dir{'' if len(unreadable) == 1 else 's'} could not be "
+                  f"read ({', '.join(sorted(unreadable))}): kept, never trimmed, and each counted as a KEEP slot "
+                  f"of unknown rank, so this pass publishes into at most {max(0, publish_capacity)} of {capacity} "
+                  "slots", file=sys.stderr, flush=True)
+        if publish_capacity <= 0:
+            raise ValueError(
+                f"{len(unreadable)} unreadable bank dirs and {len(legacy)} legacy entries leave no slot to publish "
+                f"into under KEEP={keep}; nothing was copied or trimmed. Fix the read errors above (or move those "
+                "dirs OUT of BANK_DIR) and restart"
+            )
         need = min(_LAST_LINE_FLOOR, capacity)  # the last line's floor for a trim
         new: dict[str, Entry] = {}
         for identity, entry in _sources(tune, every, {**managed, **pinned}).items():
@@ -916,6 +970,8 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
             if previous is not None and previous != entry:
                 raise ValueError(f"source signature/provenance changed for already banked {entry.source}; "
                                  "immutable checkpoint-location contract violated")
+            if previous is None and entry.name in unreadable:
+                continue  # it may already be this source's copy; the next pass that can read it decides
             if previous is None and ((destination / entry.name).exists() or (destination / entry.name).is_symlink()):
                 raise ValueError(f"untrusted existing bank entry blocks {entry.name}")
             if previous is None:
@@ -934,7 +990,8 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
         # healthy bank; 2 more than was already over budget for a digest-less bank whose reads
         # fail (it pauses after two publishing passes); and KEEP + D (2 x KEEP for a full
         # pre-#1640 bank) when every new copy is damaged, since the KEEP newest (damaged)
-        # copies are kept and nothing verifies to trim the D. Never more than that.
+        # copies are kept and nothing verifies to trim the D. Never more than that, plus one per
+        # unreadable dir (see `publish_capacity`).
         # This only evaluates the last line; nothing is deleted here.
         stuck = [e.name for e in ranked(list(managed.values()))[capacity:]
                  if not _deletion_allowed(destination, destination / e.name, need, memo)[0]]
@@ -956,10 +1013,9 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
                   file=sys.stderr, flush=True)
         else:
             candidates.update(new)
-        selected = ranked(list(candidates.values()))[:capacity]
-        selected_ids = {entry.identity for entry in selected}
+        selected = ranked(list(candidates.values()))[:publish_capacity]
         staged: list[tuple[Path, Entry]] = []
-        published = 0
+        published: list[Entry] = []
         try:
             # Stage only ranked winners. A failed copy cannot trigger eviction.
             for entry in selected:
@@ -987,11 +1043,13 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
                 if target.exists() or target.is_symlink():
                     raise ValueError(f"bank target appeared during publication: {target}")
                 temp.rename(target)
-                published += 1
+                published.append(entry)
                 print(f"[bank] banked checkpoint_{entry.index:06d} from {entry.source} -> {target.name}", flush=True)
             refused = []
+            # Ranked after publishing, against `capacity` with the unreadable dirs counted as nothing.
+            kept = {entry.identity for entry in ranked([*managed.values(), *published])[:capacity]}
             for identity, entry in managed.items():
-                if identity not in selected_ids:
+                if identity not in kept:
                     print(f"[bank] trimming managed {entry.name}", flush=True)
                     if not delete_under_invariant(destination, destination / entry.name, "trim",
                                                   need=need, memo=memo,
@@ -1004,7 +1062,7 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
                       f"{', '.join(refused)} (see the WARNINGs above); nothing was deleted for them, and "
                       "the next pass tries again", file=sys.stderr, flush=True)
             # No claim that failures/temporary staging also obey this final cap.
-            if len(list(destination.iterdir())) - 1 > keep + len(refused):
+            if len(list(destination.iterdir())) - 1 > keep + len(refused) + len(unreadable):
                 raise ValueError("bank contents changed concurrently; global KEEP was not realized")
         except BaseException:
             if published:
