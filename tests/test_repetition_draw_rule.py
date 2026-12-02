@@ -27,6 +27,7 @@ from chess_anti_engine.mcts.gumbel import (
     validate_gumbel_config,
 )
 from chess_anti_engine.mcts.gumbel_c import run_gumbel_root_many_c
+from chess_anti_engine.mcts.vloss import MAX_PATH
 from chess_anti_engine.moves import index_to_move, move_to_index
 
 RULES = (REPETITION_DRAW_ANY_TWOFOLD, REPETITION_DRAW_IN_TREE_TWOFOLD)
@@ -388,6 +389,41 @@ def _first_visited_child(tree: MCTSTree, rid: int) -> int:
     return int(tree.find_child(rid, a))
 
 
+# The PUCT descents (walkers, UseVL / pool): c_puct, fpu at root, fpu
+# reduction, vloss weight; and a registered input plane count.
+_PUCT_ARGS = (1.4, 0.0, 0.2, 1)
+_PUCT_PLANES = 146
+
+
+def _walker_descend(tree: MCTSTree, rid: int, board: chess.Board) -> tuple[Any, Any, float | None]:
+    """One walker descent (it terminal-tests under the legacy rule, so it can
+    mark a twofold DRAW); returns the leaf's path, legal moves and terminal Q
+    (None unless the leaf is terminal)."""
+    enc = np.zeros((1, _PUCT_PLANES, 8, 8), dtype=np.float32)
+    _leaf, path, legal, term_q = tree.walker_descend_puct(rid, _cb(board), *_PUCT_ARGS, enc)
+    return path, legal, term_q
+
+
+def _batch_descend(tree: MCTSTree, rid: int, board: chess.Board, n: int = 8) -> dict[str, Any]:
+    """One batched descent of ``n`` leaves, as the UseVL / pool chunker runs it."""
+    bufs: dict[str, Any] = {
+        "n": n,
+        "enc": np.zeros((n, _PUCT_PLANES, 8, 8), dtype=np.float32),
+        "leaf_ids": np.zeros(n, dtype=np.int32),
+        "path_buf": np.zeros(n * MAX_PATH, dtype=np.int32),
+        "path_lens": np.zeros(n, dtype=np.int32),
+        "legal_buf": np.zeros(n * 256, dtype=np.int32),
+        "legal_lens": np.zeros(n, dtype=np.int32),
+        "term_qs": np.zeros(n, dtype=np.float64),
+        "is_term": np.zeros(n, dtype=np.int8),
+    }
+    assert tree.batch_descend_puct(
+        rid, _cb(board), n, *_PUCT_ARGS, bufs["enc"], bufs["leaf_ids"], bufs["path_buf"],
+        bufs["path_lens"], bufs["legal_buf"], bufs["legal_lens"], bufs["term_qs"], bufs["is_term"],
+    ) == n
+    return bufs
+
+
 _FORGETTING_OPS = {
     "mark_solved_path": lambda t, r, b: t.mark_solved_path(
         np.array([r, _first_visited_child(t, r)], dtype=np.int32), 2),
@@ -397,6 +433,8 @@ _FORGETTING_OPS = {
     "select_leaves": lambda t, r, b: t.select_leaves(np.array([r], dtype=np.int32), 1.0, 0.0, 0.0),
     "search_on_another_root": _other_root_search,
     "search_on_two_roots": _two_root_search,
+    "walker_descend_puct": _walker_descend,
+    "batch_descend_puct": _batch_descend,
 }
 
 
@@ -414,6 +452,111 @@ def test_anything_else_that_adds_visits_or_marks_forces_the_next_walk(op: str) -
     _FORGETTING_OPS[op](tree, rid, board)
     walks = tree.repetition_walks()   # a search op walks its own reused roots
     tree.invalidate_repetition_draws(rid, _cb(board))
+    assert tree.repetition_walks() == walks + 1, op
+
+
+def _walker_descend_to_an_eval(tree: MCTSTree, rid: int, board: chess.Board) -> Any:
+    """Walker descents until one stops at a leaf that needs the network (a
+    terminal is backed up, as the walker pool does)."""
+    for _ in range(64):
+        path, legal, term_q = _walker_descend(tree, rid, board)
+        if term_q is None:
+            return path, legal
+        tree.backprop(path, term_q)
+    raise AssertionError("every descent ended at a terminal")
+
+
+def _walker_integrate(tree: MCTSTree, pending: Any) -> None:
+    path, legal = pending
+    tree.walker_integrate_leaf(path, legal, np.zeros(4672, dtype=np.float32),
+                               np.zeros(3, dtype=np.float32), _PUCT_ARGS[3])
+
+
+def _batch_descend_to_an_eval(tree: MCTSTree, rid: int, board: chess.Board) -> dict[str, Any]:
+    bufs = _batch_descend(tree, rid, board)
+    assert not bufs["is_term"].all(), "every leaf terminal: nothing to integrate (vacuous)"
+    return bufs
+
+
+def _batch_integrate(tree: MCTSTree, bufs: dict[str, Any]) -> None:
+    n = bufs["n"]
+    tree.batch_integrate_leaves(
+        n, bufs["path_buf"], bufs["path_lens"], bufs["legal_buf"], bufs["legal_lens"],
+        bufs["is_term"], np.zeros((n, 4672), dtype=np.float32), np.zeros((n, 3), dtype=np.float32),
+        _PUCT_ARGS[3],
+    )
+
+
+_PUCT_INTEGRATIONS = {
+    "walker_integrate_leaf": (_walker_descend_to_an_eval, _walker_integrate),
+    "batch_integrate_leaves": (_batch_descend_to_an_eval, _batch_integrate),
+}
+
+
+@pytest.mark.parametrize("op", sorted(_PUCT_INTEGRATIONS))
+def test_integrating_a_puct_leaf_forces_the_next_walk(op: str) -> None:
+    """A PUCT descent and the integration of its evaluated leaf are separate
+    calls, with the network in between. The descent already forgets the clean
+    root; the integration (which expands the leaf and backs up its value) must
+    too, so a walk that re-made the clean root between the two cannot keep the
+    skip."""
+    tree, rid, board = _advanced_in_tree_tree()
+    _chunk(tree, rid, board)
+    descend, integrate = _PUCT_INTEGRATIONS[op]
+    pending = descend(tree, rid, board)
+    tree.invalidate_repetition_draws(rid, _cb(board))
+    walks = tree.repetition_walks()
+    tree.invalidate_repetition_draws(rid, _cb(board))
+    assert tree.repetition_walks() == walks                     # the skip, re-made
+    integrate(tree, pending)
+    tree.invalidate_repetition_draws(rid, _cb(board))
+    assert tree.repetition_walks() == walks + 1, op
+
+
+def _rebuild_first_root(tree: MCTSTree) -> None:
+    """The first root again, at node 0, on the emptied tree."""
+    assert tree.add_root(0, 0.0, _cb(chess.Board(_BLOCKED_FEN))) == 0
+
+
+def _reset(tree: MCTSTree) -> None:
+    tree.reset()
+    _rebuild_first_root(tree)
+
+
+def _reset_compact(tree: MCTSTree) -> None:
+    tree.reset_compact()
+    _rebuild_first_root(tree)
+
+
+def _compact_at_node_0(tree: MCTSTree) -> None:
+    n = tree.node_count()
+    assert tree.compact_to_subtree(0) == 0
+    assert tree.node_count() == n, "compaction at node 0 dropped nodes (ids moved)"
+
+
+_RENUMBERING_OPS = {
+    "reset": _reset,
+    "reset_compact": _reset_compact,
+    "compact_to_subtree": _compact_at_node_0,
+}
+
+
+@pytest.mark.parametrize("op", sorted(_RENUMBERING_OPS))
+def test_anything_that_renumbers_the_nodes_forces_the_next_walk(op: str) -> None:
+    """reset and reset_compact reuse node ids from 0, and compact_to_subtree
+    renumbers every kept node, so the clean root's id stops meaning the node
+    that was walked. Each must make the next call walk, even where the id and
+    the root board come back unchanged: node 0 with the first root's board
+    after a reset, and every id after a compaction at node 0 (which keeps
+    them all)."""
+    tree, _rid, _board = _advanced_in_tree_tree()
+    first = _cb(chess.Board(_BLOCKED_FEN))
+    tree.invalidate_repetition_draws(0, first)
+    walks = tree.repetition_walks()
+    tree.invalidate_repetition_draws(0, first)
+    assert tree.repetition_walks() == walks                     # the skip, before
+    _RENUMBERING_OPS[op](tree)
+    tree.invalidate_repetition_draws(0, first)
     assert tree.repetition_walks() == walks + 1, op
 
 
@@ -446,6 +589,7 @@ def test_a_tablebase_draw_keeps_the_skip_and_a_forced_walk_reverts_nothing() -> 
               tree=tree, root_node_ids=[rid], tb_probe=probe)
     assert probe.marked > 0
     assert tree.repetition_walks() == walks
+    assert _stale_twofold_marks(tree, rid, board) == {}
     tree.invalidate_repetition_draws(0, _cb(chess.Board(_BLOCKED_FEN)))
     assert tree.repetition_walks() == walks + 1
     assert tree.invalidate_repetition_draws(rid, _cb(board)) == 0
