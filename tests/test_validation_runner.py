@@ -720,7 +720,11 @@ def test_join_race_suite_runs_the_join_tests_and_refuses_an_unexposed_interprete
 
 def test_every_named_suite_selector_names_an_existing_test() -> None:
     """A renamed or moved test fails here, in the required suite. Otherwise only the suite
-    that lists it would notice, and join-race runs on a separate, optional 3.10 leg."""
+    that lists it would notice, and join-race runs on a separate, optional 3.10 leg.
+
+    Only a file, or a file and a top-level ``def`` test (``path::test_x``), is understood. A
+    selector naming a class method, an ``async def`` test or a parametrize id fails here, loudly,
+    until this check learns that form."""
     import ast
 
     for selector in (*validate.PEXT_TESTS, *validate.CAPPED_TESTS, *validate.JOIN_RACE_TESTS,
