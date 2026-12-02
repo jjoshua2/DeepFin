@@ -80,7 +80,8 @@ The question is which of two explanations holds:
 | D (optional) | arm A's floor, **from RO_baked** (`40b5117d…`, sha-checked; RO generated pool_G3's games and never trained on them) | standard | only if the arms already run took < 40 minutes (their `DONE` seconds); decided once |
 
 Arm D is the same fixed-subset fit from a deep-lineage net, where the review reports the policy signal gone. It gets its
-own reading by the same per-arm conditions. It does not enter the A/B reading. If RO can still fit the fixed subset, the
+own reading by the same per-arm conditions. It does not enter the A/B reading. Arm D's KL levels are not
+comparable with A and B: its targets come from RO's own search, so they sit at a different distance from its init. If RO can still fit the fixed subset, the
 vanishing signal is about target or batch noise, not capacity.
 
 All other train flags are G3's train-manifest settings: aurora, init-checkpoint optimizer hparams, fresh optimizer state,
@@ -147,7 +148,7 @@ seen exactly once.
 |---|---|
 | **(A) Data-limited** | in arm A or arm B: **LB95(ΔT) ≥ 0.02** and **LB95(ΔT − ΔH) > 0.03** and **UB95(ΔH) < 0.01**. The train rows improve, and keep improving beyond the hold-out, which does not improve by 0.01. A worsening hold-out (overfitting) counts as (A). |
 | **(B) Learner-limited** | in **both** arms A and B: **−0.02 < LB95(ΔT)** and **UB95(ΔT) < 0.02** (train flat, neither improving nor worsening), **and LB95(ΔH) > −0.01** (the hold-out does not worsen), **and** a large residual remains: mean KL_train(end) > 0.5 × mean KL_train(update 0), and LB95(KL_train(end)) > 0.08. |
-| **Mixed** | anything else: report the curves; no reading. This includes "already fitted" (ΔT small with a small residual), both sets improving equally, train flat with the hold-out worsening, and joint deterioration. |
+| **Mixed** | anything else: report the curves; no reading. This includes "already fitted" (ΔT small with a small residual), both sets improving equally, train flat with the hold-out worsening, joint deterioration, and a split case (one arm meets (B) while the higher-LR arm's train KL rises). |
 
 (A) and (B) are exclusive on interval bounds: (A) needs LB95(ΔT) ≥ 0.02, (B) needs UB95(ΔT) < 0.02.
 

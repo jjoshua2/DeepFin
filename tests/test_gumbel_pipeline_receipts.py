@@ -253,7 +253,7 @@ def test_returned_receipt_is_owned_before_cpu_unpack(monkeypatch, inplace):
 def test_cpu_primary_survives_receipt_failure_with_existing_quarantine(monkeypatch, inplace, cleanup):
     case = run_pipeline_case(monkeypatch, inplace=inplace, stage="callback", cleanup=cleanup)
     assert case["error"] is case["primary"]
-    assert any("pending receipt drain failed" in note for note in getattr(case["error"], "__notes__", ()))
+    assert any("pending receipt drain failed" in note for note in async_safety.cleanup_notes(case["error"]))
     assert sum(stream.drains for stream in case["streams"]) == 1
     if cleanup == "stream":
         with pytest.raises(RuntimeError, match="poisoned"):

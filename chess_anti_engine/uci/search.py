@@ -713,8 +713,11 @@ class SearchWorker:
         self._pool_search_counts = PoolSearchCounts()
   # `go mate N` bookkeeping (`_proven_mate_within`): the (tree, root, solved
   # status, node count) of the last mate walk, so an unchanged tree is not
-  # re-walked; and the node visits that walk spent (test / diagnostics read).
+  # re-walked; the root move whose proof met the bound on the last check that
+  # did (None otherwise), which a `mate` stop plays; and the node visits that
+  # walk spent (test / diagnostics read).
         self._mate_check_key: tuple[int, int, int, int] | None = None
+        self._mate_witness_action: int | None = None
         self.last_mate_walk_visits: int = 0
   # Set by `advance_root` on every in-place reroot under a Hash cap; resolved
   # (keep / compact / rebuild) at the start of the next `run()`, which knows
@@ -2334,15 +2337,22 @@ class SearchWorker:
         if note is not None:
             pucv_info = note if pucv_info is None else f"{pucv_info}; {note}"
         hashfull = self._hashfull_permille()
+        root_key = _board_root_key(board)
+        walk = _MateWalk()
+        mates = _proven_line_mates(
+            self._tree, self._root_id, board, [pv_idx[0] if pv_idx else None for _, _, pv_idx in lines],
+            root_key, walk,
+        )
+        # A line with a mate score shows the line that delivers it.
+        lines = [
+            (rank, q, (_mate_line_pv(self._tree, self._root_id, board, pv_idx[0], mate, walk)
+                       if pv_idx else None) or pv_idx)
+            for (rank, q, pv_idx), mate in zip(lines, mates, strict=True)
+        ]
   # seldepth is the deepest PV any emitted line reaches, kept monotonic across
   # the search so it climbs like a real selective-depth counter.
         self._seldepth = max(
             self._seldepth, max((len(pv_idx) for _, _, pv_idx in lines), default=0),
-        )
-        root_key = _board_root_key(board)
-        mates = _proven_line_mates(
-            self._tree, self._root_id, board, [pv_idx[0] if pv_idx else None for _, _, pv_idx in lines],
-            root_key,
         )
         # A first move that ends the game in a draw on the board (stalemate,
         # insufficient material) scores exactly 0, whatever the tree's Q says.
@@ -3585,9 +3595,16 @@ class SearchWorker:
             )
         bestmove_idx = self._emitted_action(actions, visits, allowed_root_indices)
         bestmove_idx = self._longest_proven_loss(board, actions, visits, bestmove_idx)
+        walk = _MateWalk()
+        score_mate = (
+            _proven_line_mate(self._tree, self._root_id, board, bestmove_idx, walk)
+            if bestmove_idx >= 0 else None
+        )
+        # A mate score's pv is the line that delivers it, not the visit line.
         pv_indices = (
-            _pv_from_root_action(self._tree, self._root_id, bestmove_idx)
-            if bestmove_idx >= 0 else []
+            _mate_line_pv(self._tree, self._root_id, board, bestmove_idx, score_mate, walk)
+            or (_pv_from_root_action(self._tree, self._root_id, bestmove_idx)
+                if bestmove_idx >= 0 else [])
         )
         bestmove = _index_to_uci(board, bestmove_idx)
         ponder = None
@@ -3616,10 +3633,7 @@ class SearchWorker:
             pv=_uci_pv(board, pv_indices),
             score_cp=q_to_cp(0.5 * (last_value + 1.0)),
             tbhits=tb_probe.hits if tb_probe is not None else 0,
-            score_mate=(
-                _proven_line_mate(self._tree, self._root_id, board, bestmove_idx)
-                if bestmove_idx >= 0 else None
-            ),
+            score_mate=score_mate,
         )
 
     def _drawing_escape_action(
@@ -3770,7 +3784,9 @@ class SearchWorker:
         `_MateWalk` budget for all root actions, and no walk at all unless the
         root's solved status or the tree's size changed since the last check
         (an idle solved root -- nothing left to expand -- would otherwise re-walk
-        every `_IDLE_CHUNK_WAIT_S`)."""
+        every `_IDLE_CHUNK_WAIT_S`). Sets ``_mate_witness_action`` to the root
+        move with that mate when one is returned, and clears it otherwise."""
+        self._mate_witness_action = None
         tree, root_id = self._tree, self._root_id
         if tree is None or root_id is None:
             return None
@@ -3784,14 +3800,19 @@ class SearchWorker:
         actions, _ = tree.get_children_visits(root_id)
         walk = _MateWalk()
         best: int | None = None
+        witness: int | None = None
         for action in actions.tolist():
             if allowed_root_indices is not None and int(action) not in allowed_root_indices:
                 continue
             mate = _proven_line_mate(tree, root_id, board, int(action), walk)
             if mate is not None and mate > 0 and (best is None or mate < best):
                 best = mate
+                witness = int(action)
         self.last_mate_walk_visits = walk.visits
-        return best if best is not None and best <= mate_moves else None
+        if best is not None and best <= mate_moves:
+            self._mate_witness_action = witness
+            return best
+        return None
 
     def _should_stop_search(
         self,
@@ -4611,10 +4632,19 @@ class SearchWorker:
         self._record_growth_rate(
             total_nodes, _rate_nodes_before, (time.monotonic() - _rate_t0) * 1000.0,
         )
+  # A `go mate N` stop plays the root move whose proof met the bound. Final
+  # selection is outcome-only (Gumbel survivor, then visits among the proven
+  # wins), so it could otherwise answer another proven win with a longer mate
+  # or no distance at all (root-parallel Gumbel proves several candidates at
+  # once). The final info lines keep their full support: `lead_move` ranks the
+  # witness first.
+        result_allowed = allowed_root_indices
+        if self.last_stop_reason == "mate" and self._mate_witness_action is not None:
+            result_allowed = {self._mate_witness_action}
         result = self._build_final_search_result(
             board=board, total_nodes=total_nodes,
             last_value=last_value, tb_probe=tb_probe,
-            allowed_root_indices=allowed_root_indices,
+            allowed_root_indices=result_allowed,
             include_ponder=include_ponder,
         )
   # Every search that reached the tree reports at least one info line (score +
@@ -4990,16 +5020,19 @@ def _root_draw_rate(wdl_logits: np.ndarray) -> float:
 def _q_to_wdl_permille(q: float, draw_rate: float) -> tuple[int, int, int]:
     """Split Q ∈ [-1, 1] into (W, D, L) per-mille using a fixed draw rate.
     Q = W - L after expected draws are removed. Clamps draw so W and L
-    stay non-negative."""
+    stay non-negative. The three always sum to exactly 1000 (lc0's
+    ``UCI_ShowWDL`` convention, which GUIs rely on): rounding each share on
+    its own printed 999 / 1001, so each is floored and the leftover permille
+    go to the largest remainders."""
     q = max(-1.0, min(1.0, float(q)))
     d = max(0.0, min(1.0 - abs(q), float(draw_rate)))
     w = (q + 1.0 - d) / 2.0
-    l = (1.0 - q - d) / 2.0
-    return (
-        round(w * 1000),
-        round(d * 1000),
-        round(l * 1000),
-    )
+    l = max(0.0, 1.0 - w - d)
+    shares = [w * 1000.0, d * 1000.0, l * 1000.0]
+    floors = [int(x) for x in shares]
+    for i in sorted(range(3), key=lambda k: shares[k] - floors[k], reverse=True)[:1000 - sum(floors)]:
+        floors[i] += 1
+    return floors[0], floors[1], floors[2]
 
 
 def _proof_preserving_mask(
@@ -5166,12 +5199,14 @@ def _proven_line_mate(
 def _proven_line_mates(
     tree: MCTSTree | None, root_id: int | None, board: chess.Board,
     first_actions: list[int | None], root_key: object | None = None,
+    walk: _MateWalk | None = None,
 ) -> list[int | None]:
     """`_proven_line_mate` for each line of one info emission (None for a line
-    with no first move), all under ONE shared `_MateWalk` budget."""
+    with no first move), all under ONE shared `_MateWalk` budget (``walk``, or
+    a fresh one; pass it to read the lines back with `_mate_line_pv`)."""
     if tree is None or root_id is None:
         return [None] * len(first_actions)
-    walk = _MateWalk()
+    walk = _MateWalk() if walk is None else walk
     if root_key is None:
         root_key = _board_root_key(board)
     out: list[int | None] = []
@@ -5187,6 +5222,56 @@ def _proven_line_mates(
             mate = _board_line_mate(board, int(action), root_key)
         out.append(mate)
     return out
+
+
+def _mate_line_pv(
+    tree: MCTSTree, root_id: int, board: chess.Board, action: int,
+    mate: int | None, walk: _MateWalk,
+) -> list[int] | None:
+    """The PV that delivers the ``score mate`` ``mate`` of root ``action``, or
+    None (no mate, or a line this cannot rebuild: keep the visit PV).
+
+    A visit PV need not be the mate line: below a WIN node it follows the most
+    visited proven child, which may mate later than the shortest proof (or
+    only by a tablebase WDL), so ``score mate 2`` could print a five-move pv.
+    This follows the proof instead: ``walk`` is the walk that produced
+    ``mate`` (`_proven_line_mate` / `_proven_line_mates`), and its memo holds
+    the distance of every node on the line, so each step takes the child the
+    node's distance was read from (the mover's shortest mate, the defender's
+    longest) down to checkmate. A WIN node at distance 1 (the board shortcut,
+    expanded or not) ends with its mating move. Exact board facts with no
+    tree proof (`_board_move_mate`): +1 is ``action`` itself, -1 is ``action``
+    and the opponent's mate in one."""
+    if mate is None:
+        return None
+    child = tree.find_child(root_id, int(action))
+    d = walk.memo.get(child) if child >= 0 else None
+    after = board.copy(stack=False)
+    after.push(index_to_move(int(action), after))
+    pv = [int(action)]
+    if d is None:
+        if mate == 1:
+            return pv
+        reply = immediate_mate_move(after) if mate == -1 else None
+        return [*pv, reply[1]] if reply is not None else None
+    node = child
+    while d > 0:
+        if d == 1 and int(tree.get_solved_status(node)) == 1:
+            reply = immediate_mate_move(after)
+            return [*pv, reply[1]] if reply is not None else None
+        actions, _ = tree.get_children_visits(node)
+        step: tuple[int, int] | None = None
+        for a in actions.tolist():
+            c = int(tree.find_child(node, int(a)))
+            if c >= 0 and walk.memo.get(c) == d - 1:
+                step = (int(a), c)
+                break
+        if step is None:
+            return None
+        after.push(index_to_move(step[0], after))
+        pv.append(step[0])
+        node, d = step[1], d - 1
+    return pv
 
 
 def _root_action_visits(tree: MCTSTree | None, root_id: int | None, action: int) -> int:
