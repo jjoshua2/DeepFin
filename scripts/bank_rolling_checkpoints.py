@@ -53,6 +53,9 @@ _STAGE_PREFIX = ".bank-stage-"
 # The exact names mkdtemp gives it (8 chars of tempfile's name alphabet). Any
 # other `.bank-stage-*` name was not made by a pass and stays a pinned legacy slot.
 _STAGE_NAME = re.compile(re.escape(_STAGE_PREFIX) + r"[a-z0-9_]{8}\Z")
+# The exact names Entry.name gives a committed entry. Only an EMPTY dir with such a name
+# is removed as a trim's leftover (_resolve_interrupted_trims); any other bank_* name stays pinned.
+_ENTRY_NAME = re.compile(r"bank_[0-9a-f]{64}__checkpoint_[0-9]{6,}\Z")
 _CHECKPOINT = re.compile(r"checkpoint_(\d+)\Z")
 # The last line's floor for a trim: deleting an intact or undeterminable ranked-out entry
 # needs this many OTHER verified-intact entries (fewer only when capacity is smaller).
@@ -110,19 +113,40 @@ def _signature(source: Path) -> str:
     return hashlib.sha256(json.dumps(records, separators=(",", ":")).encode()).hexdigest()
 
 
-def _managed(path: Path) -> Entry | None:
+def _managed(path: Path, *, strict: bool = False) -> Entry | None:
+    """The Entry ``path`` is a valid committed copy of, or None. ``strict``: see _complete_copy."""
     if not path.name.startswith("bank_"):
         return None
-    entry = _complete_copy(path)
+    entry = _complete_copy(path, strict=strict)
     return entry if entry is not None and entry.name == path.name else None
 
 
-def _complete_copy(path: Path) -> Entry | None:
-    """The Entry a directory is a complete, provenance-validated copy of, whatever its name."""
-    if (path.is_symlink() or not path.is_dir()
-            or (path / "trainer.pt").is_symlink() or not (path / "trainer.pt").is_file()):
+def _lstat_mode(path: Path) -> int | None:
+    """``path``'s lstat mode, or None if nothing is there. Any other OSError (EIO, EACCES) is
+    raised: it means what is there cannot be determined, never that nothing is."""
+    try:
+        return path.lstat().st_mode
+    except (FileNotFoundError, NotADirectoryError):
         return None
-    read = _read_provenance(path / _PROVENANCE)
+
+
+def _complete_copy(path: Path, *, strict: bool = False) -> Entry | None:
+    """The Entry a directory is a complete, provenance-validated copy of, whatever its name.
+
+    ``strict``: an OSError while reading what decides this (the dir's, trainer.pt's or the
+    provenance's lstat, or the provenance's contents) is raised instead of read as "not a valid
+    copy". bank_once's classification needs that: a misread valid entry counted as a legacy slot
+    lowered capacity, so the ranking trimmed an entry the policy keeps (#1652 review m4)."""
+    try:
+        mode = _lstat_mode(path)
+        weights = _lstat_mode(path / "trainer.pt") if mode is not None and stat.S_ISDIR(mode) else None
+        if weights is None or not stat.S_ISREG(weights):
+            return None
+        read = _read_provenance(path / _PROVENANCE, strict=True)
+    except OSError:
+        if strict:
+            raise
+        return None
     return None if read is None else read[0]
 
 
@@ -172,12 +196,24 @@ def _payload(root: Path) -> dict[str, list]:
     return records
 
 
-def _read_provenance(provenance: Path) -> tuple[Entry, dict | None] | None:
-    """(Entry, payload digests or None for a provenance written before digests were recorded)."""
-    if provenance.is_symlink() or not provenance.is_file():
+def _read_provenance(provenance: Path, *, strict: bool = False) -> tuple[Entry, dict | None] | None:
+    """(Entry, payload digests or None for a provenance written before digests were recorded).
+
+    None if it is not a regular file or does not validate. ``strict``: an OSError while
+    checking or reading the file is raised instead of read as None."""
+    try:
+        mode = _lstat_mode(provenance)
+        if mode is None or not stat.S_ISREG(mode):
+            return None
+        text = provenance.read_text(encoding="utf-8")
+    except OSError:
+        if strict:
+            raise
+        return None
+    except ValueError:  # undecodable: its bytes were read, and they are not a provenance
         return None
     try:
-        m = json.loads(provenance.read_text(encoding="utf-8"))
+        m = json.loads(text)
         if not isinstance(m, dict) or type(m.get("format_version")) is not int or m["format_version"] != 1:
             return None
         source = Path(m["source_path"])
@@ -580,7 +616,9 @@ def _trim_entry(path: Path, keep: int) -> None:
     trainer.pt goes first so that, under a version-2 intent, trainer.pt still being there
     proves the trim deleted nothing. That is the only evidence an entry without digests
     (banked before #1640) can give, so its interrupted trim is restored or finished
-    instead of left as a pinned husk (_resolve_interrupted_trims)."""
+    instead of left as a pinned husk (_resolve_interrupted_trims). A kill between the
+    intent's unlink and the rmdir (here or in _finish_trim) leaves an empty dir, which the
+    next pass removes."""
     if (path / _TRIM).exists() or (path / _TRIM).is_symlink():
         # Any intent this daemon wrote was resolved before ranking, so this is a file
         # from before the name was reserved (possibly a link out of the bank). bank_once
@@ -630,9 +668,25 @@ def _is_regular_file(path: Path) -> bool:
         return False
 
 
-def _restore(path: Path, memo: Memo, why: str) -> None:
-    """Undo an interrupted trim that deleted nothing: the marker renamed back, the intent last."""
-    _drop_metadata_files(path)
+def _is_empty_dir(path: Path) -> bool:
+    """Whether the directory ``path`` lists nothing at all; any error reads as False."""
+    try:
+        with os.scandir(path) as listing:
+            return next(listing, None) is None
+    except OSError:
+        return False
+
+
+def _restore(path: Path, memo: Memo, why: str, expected: dict | None) -> None:
+    """Undo an interrupted trim that deleted nothing: the marker renamed back, the intent last.
+
+    Stale metadata files (the mismatch cache, _write_reserved temps) are dropped only when
+    ``expected``, the entry's recorded digests, proves that none of them is payload: digests
+    recorded, and no recorded name reserved for bank metadata. An entry banked before #1640
+    has no record, so a payload file of its own with a metadata name could not be told apart:
+    it keeps every file, and a stale temp is an extra file, evidence of nothing."""
+    if expected is not None and not any(_metadata(rel) for rel in expected):
+        _drop_metadata_files(path)
     os.replace(path / _PENDING, path / _PROVENANCE)
     (path / _TRIM).unlink()
     memo.pop(path, None)
@@ -656,13 +710,34 @@ def _resolve_interrupted_trims(destination: Path, keep: int = 1, memo: Memo | No
     - anything that cannot be determined (an unreadable or foreign pending marker, no
       digests, a read error while hashing): pinned with a WARNING, never deleted, and
       tried again by the next pass.
+
+    One case carries no intent: an EMPTY dir with an entry's exact name. A trim (and a
+    finish) unlinks its intent and then rmdirs the dir, so a kill between the two leaves
+    exactly that, which used to stay pinned for good, costing a KEEP slot and blocking its
+    source's recopy (#1652 review m1). It holds nothing, so removing it loses nothing, and
+    rmdir refuses a dir that is not empty; it still goes through the last line (PARTIAL:
+    no trainer.pt). Anything else without an intent is left to classification, which pins it.
     """
     memo = {} if memo is None else memo
     for path in sorted(destination.iterdir()):
-        if not path.name.startswith("bank_") or path.is_symlink() or not path.is_dir():
+        if not path.name.startswith("bank_"):
+            continue
+        try:
+            mode = _lstat_mode(path)
+        except OSError:
+            continue  # cannot be determined: classification reports it, and the pass ranks nothing
+        if mode is None or not stat.S_ISDIR(mode):
             continue
         version = _trim_intent(path)
         if not version:
+            if _ENTRY_NAME.fullmatch(path.name) is not None and _is_empty_dir(path):
+                why = "it is empty, as a trim killed between deleting its intent and the dir leaves it"
+                _entry_verdict(path, memo)  # nothing to hash; memoised so the last line checks it first
+                try:
+                    if delete_under_invariant(destination, path, "empty", need=max(1, keep), memo=memo, why=why):
+                        print(f"[bank] removing {path.name}: {why} (done)", flush=True)
+                except OSError as exc:
+                    _pin(path, f"{why}, but it could not be removed ({exc})")
             continue
         if (path / _PROVENANCE).is_file() and not (path / _PROVENANCE).is_symlink():
             (path / _TRIM).unlink()
@@ -681,13 +756,13 @@ def _resolve_interrupted_trims(destination: Path, keep: int = 1, memo: Memo | No
                 continue
             if read[1] is None and version >= 2 and _is_regular_file(path / "trainer.pt"):
                 _restore(path, memo, "its trainer.pt, which a trim deletes first, is still there, so nothing "
-                         "was deleted")
+                         "was deleted", read[1])
                 continue
             # Re-hashed, never read from the mismatch cache: this verdict can delete.
             state, detail = _recorded_state(path, read[1])
             memo[path] = (state, detail)
             if state == INTACT:
-                _restore(path, memo, "its payload is intact")
+                _restore(path, memo, "its payload is intact", read[1])
                 continue
             if state != PARTIAL:
                 _pin(path, f"its trim was interrupted and {detail}; retried on the next pass")
@@ -713,8 +788,8 @@ def _finish_trim(path: Path) -> None:
 def delete_under_invariant(destination: Path, victim: Path, kind: str, *, need: int, memo: Memo,
                            why: str, keep: int | None = None) -> bool:
     """EVERY deletion of a stage or entry dir goes through here (kind: stage / trim /
-    finish). The last-line invariant is consulted first; a refusal pins the victim with
-    a WARNING and deletes nothing."""
+    finish / empty). The last-line invariant is consulted first; a refusal pins the victim
+    with a WARNING and deletes nothing."""
     allowed, because = _deletion_allowed(destination, victim, need, memo)
     if not allowed:
         _pin(victim, f"NOT deleted ({kind}: {why}) by the last-line invariant: {because}")
@@ -726,6 +801,8 @@ def delete_under_invariant(destination: Path, victim: Path, kind: str, *, need: 
         _trim_entry(victim, keep)
     elif kind == "finish":
         _finish_trim(victim)
+    elif kind == "empty":
+        victim.rmdir()  # the OS refuses a dir that is not empty
     else:
         raise ValueError(f"unknown deletion kind {kind!r}")
     memo.pop(victim, None)
@@ -787,17 +864,23 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
         managed: dict[str, Entry] = {}
         pinned: dict[str, Entry] = {}  # valid entries that are never trimmed (and never recopied)
         legacy: list[Path] = []
+        unreadable: list[str] = []
         for path in destination.iterdir():
             if path.name == ".bank.lock":
                 continue
-            entry = _managed(path)
+            try:
+                entry = _managed(path, strict=True)
+                foreign_intent = entry is not None and _lstat_mode(path / _TRIM) is not None
+            except OSError as exc:
+                unreadable.append(f"{path.name} ({exc})")
+                continue
             if entry is None:
                 if path.name.startswith("bank_"):
                     # Not a trim this daemon started (those were resolved above), so not removed.
                     print(f"[bank] WARNING: {path.name} has a bank entry's name but is not a valid entry; "
                           f"pinned as legacy (counts against KEEP); {_BY_HAND}", file=sys.stderr, flush=True)
                 legacy.append(path)
-            elif (path / _TRIM).exists() or (path / _TRIM).is_symlink():
+            elif foreign_intent:
                 # Every intent this daemon wrote was resolved above, so this predates the name's
                 # reservation (possibly a link out of the bank). A trim would have to write over
                 # it, so the entry is pinned, never trimmed, and the pass goes on.
@@ -806,6 +889,18 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
                 pinned[entry.identity] = entry
             else:
                 managed[entry.identity] = entry
+        if unreadable:
+            # #1652 review m4. Whether such a dir is a valid entry, and where it ranks, is
+            # unknown. Counted as a legacy slot (as an invalid entry is), it lowered capacity, so
+            # the ranking trimmed an entry the policy keeps; and if its source still existed, the
+            # pass stopped the daemon ("untrusted existing bank entry blocks"). Ranking needs every
+            # entry, so nothing is ranked, published or trimmed, and the next pass tries again. A
+            # read error that persists (a failing disk, a changed permission) stops banking, with
+            # this WARNING on every pass, until it is fixed; the bank does not grow meanwhile.
+            print(f"[bank] WARNING: publishing and trimming nothing this pass: {'; '.join(unreadable)} could "
+                  "not be read, so whether it is a valid entry, and where it ranks, is unknown; no entry was "
+                  "ranked, copied or trimmed, and the next pass tries again", file=sys.stderr, flush=True)
+            return
         capacity = keep - len(legacy)
         if capacity <= 0:
             raise ValueError(

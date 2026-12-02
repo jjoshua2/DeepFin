@@ -975,6 +975,16 @@ def _delete(path):
     if Path(path).parent.name.startswith("bank_"):
         _park()
 """,
+    # the first bank_* rmdir of the pass (a trim's or a finish's last step): everything in the
+    # dir is deleted, its intent last, and the dir itself is not
+    "before_entry_rmdir": """
+_real_rmdir = Path.rmdir
+def _parked_rmdir(self):
+    if self.name.startswith("bank_"):
+        _park()
+    return _real_rmdir(self)
+Path.rmdir = _parked_rmdir
+""",
 }
 
 
@@ -2216,14 +2226,15 @@ def test_a_digest_less_bank_of_24_at_keep_23_keeps_banking_through_the_daemon(tm
 
 
 def _bank_with_two_failing_newest_copies(module: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-                                         damage: str) -> tuple[Path, Path]:
-    """I1, I2 (older, intact) and F1, F2 (the newest copies) banked at KEEP=4; then F1 and F2
-    cannot be read (EIO on trainer.pt) or are bit-rotten, or (mixed) F1 is bit-rotten and F2
-    cannot be read. A new D waits in the tune dir."""
+                                         damage: str, older: tuple[str, ...] = ("I1", "I2")) -> tuple[Path, Path]:
+    """``older`` (intact; I1, I2 by default) and F1, F2 (the newest copies) banked, all kept; then
+    F1 and F2 cannot be read (EIO on trainer.pt) or are bit-rotten, or (mixed) F1 is bit-rotten
+    and F2 cannot be read. A new D waits in the tune dir."""
     tune, bank = tmp_path / "tune", tmp_path / "bank"
-    for marker, clock in (("I1", 5), ("I2", 6), ("F1", 20), ("F2", 21)):
+    markers = [*((marker, clock) for clock, marker in enumerate(older, start=5)), ("F1", 20), ("F2", 21)]
+    for marker, clock in markers:
         _checkpoint(tune, f"train_trial_{marker}", 5, marker, clock)
-    module.bank_once(tune, bank, every=5, keep=4)
+    module.bank_once(tune, bank, every=5, keep=len(markers))
     newest = {marker: _entry_of(bank, marker) for marker in ("F1", "F2")}
     unreadable = {"unreadable": {"F1", "F2"}, "mixed": {"F2"}, "damaged": set()}[damage]
     for marker in sorted(newest.keys() - unreadable):
@@ -2473,3 +2484,182 @@ def test_one_unreadable_newest_copy_does_not_pause_publication(
     assert "D" in committed
     assert ("O1" in committed) is not verified_copy
     assert ("O2" in committed) is not verified_copy
+
+
+# ---- #1652 review round 2 follow-ups (m1, m4 and two NITs) ----
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc-based exit wait")
+@pytest.mark.parametrize("step", ["trim", "finish"])
+@pytest.mark.parametrize("next_keep", [1, 3])
+@pytest.mark.parametrize("source", ["kept", "pruned"])
+def test_a_trim_or_finish_killed_before_its_rmdir_leaves_no_husk(
+    tmp_path: Path, step: str, next_keep: int, source: str,
+) -> None:
+    """m1 with real SIGKILLs. A KEEP=1 pass trims A for B. ``trim``: the trim is killed between
+    unlinking A's intent and rmdir'ing A. ``finish``: the trim is killed after its first deletion,
+    then the next pass's finish of it is killed at that same last step. Both leave an empty dir
+    with A's name, which used to stay pinned for good: at KEEP=1 every later pass failed (a legacy
+    slot consumes KEEP), and with A's source still there every pass failed ("untrusted existing
+    bank entry blocks"). The next pass now removes it, so A's slot and name are free again."""
+    script, tune, bank, _source_b = _two_sources_a_banked(tmp_path)
+    source_a = tune / "train_trial_A/checkpoint_000005"
+    prune = (lambda: shutil.rmtree(source_a)) if source == "pruned" else None
+    if step == "finish":
+        _kill_a_parked_pass(tmp_path, script, tune, "mid_trim", "SIGKILL", 1, before_signal=prune)
+        (tmp_path / "parked").unlink()
+        prune = None
+        assert [p for p in bank.glob("bank_*") if (p / ".bank-trim.json").exists()]
+    _kill_a_parked_pass(tmp_path, script, tune, "before_entry_rmdir", "SIGKILL", 1, before_signal=prune)
+    (husk,) = [p for p in bank.glob("bank_*") if not any(p.iterdir())]
+    result = _run(script, tune, keep=next_keep)
+    assert result.returncode == 0, result.stderr
+    assert "WARNING" not in result.stderr
+    assert f"removing {husk.name}: it is empty" in result.stdout
+    assert _committed(bank) == (["A", "B"] if next_keep == 3 and source == "kept" else ["B"])
+    _every_committed_entry_matches_its_digests(bank)  # every bank_* dir is a valid entry again
+
+
+_AN_ENTRY_NAME = "bank_" + "a" * 64 + "__checkpoint_000005"
+
+
+@pytest.mark.parametrize("what", ["empty_entry_name", "empty_other_bank_name", "a_stray_file",
+                                  "a_reserved_temp", "a_link_to_an_empty_dir"])
+def test_only_an_empty_dir_with_an_entry_name_is_removed_without_a_trim_intent(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], what: str,
+) -> None:
+    """m1's boundary: only what a trim's last step leaves (a dir with an entry's exact name
+    and nothing at all in it) is removed. A bank_* name made by hand, a dir holding anything,
+    and a link are left alone (classification pins them)."""
+    module = load_script_module("bank_rolling_checkpoints.py", f"bank_identity_empty_{what}")
+    bank, outside = tmp_path / "bank", tmp_path / "outside"
+    bank.mkdir()
+    outside.mkdir()
+    path = bank / ("bank_by_hand" if what == "empty_other_bank_name" else _AN_ENTRY_NAME)
+    if what == "a_link_to_an_empty_dir":
+        path.symlink_to(outside, target_is_directory=True)
+    else:
+        path.mkdir()
+    if what == "a_stray_file":
+        (path / "notes.txt").write_text("kept")
+    elif what == "a_reserved_temp":
+        (path / ".bank-trim.json.tmp-7").write_text("")
+    before = sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*"))
+    module._resolve_interrupted_trims(bank, 3)
+    out = capsys.readouterr().out
+    if what == "empty_entry_name":
+        assert f"removing {path.name}: it is empty" in out
+        assert list(bank.iterdir()) == []
+    else:
+        assert "removing" not in out
+        assert sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*")) == before
+        assert outside.is_dir()
+
+
+_EIO_SITES = ("provenance_read", "provenance_stat", "weights_stat", "entry_stat")
+
+
+@pytest.mark.parametrize("site", _EIO_SITES)
+@pytest.mark.parametrize("source", ["kept", "pruned"])
+def test_an_entry_that_cannot_be_read_stops_the_pass_before_ranking_and_nothing_is_trimmed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], site: str, source: str,
+) -> None:
+    """m4. A, B, C banked at KEEP=3 and D new; one I/O error while classifying A. Reading A's
+    provenance: A used to read as an invalid entry and count as a legacy slot, so capacity
+    dropped to 2 and the ranking trimmed B, which the policy keeps; with A's source still there,
+    the pass instead raised "untrusted existing bank entry blocks" and the daemon exited. An lstat
+    of A's provenance, its trainer.pt or the dir: Path.is_symlink re-raises EIO, so the pass
+    failed and the daemon exited. Now each pass ranks, copies and trims nothing, and exits
+    normally. Once A reads again, the next pass banks D and trims A, as the policy says."""
+    module = load_script_module("bank_rolling_checkpoints.py", f"bank_identity_eio_class_{site}_{source}")
+    tune, bank = tmp_path / "tune", tmp_path / "bank"
+    sources = [_checkpoint(tune, f"train_trial_{marker}", 5, marker, clock)
+               for marker, clock in (("A", 10), ("B", 11), ("C", 12))]
+    module.bank_once(tune, bank, every=5, keep=3)
+    if source == "pruned":
+        for checkpoint in sources:
+            shutil.rmtree(checkpoint)
+    _checkpoint(tune, "train_trial_D", 5, "D", 20)
+    victim = _entry_of(bank, "A")
+    target = {"provenance_read": victim / ".bank-provenance.json", "provenance_stat": victim / ".bank-provenance.json",
+              "weights_stat": victim / "trainer.pt", "entry_stat": victim}[site]
+    eio = OSError(errno.EIO, "Input/output error", str(target))
+    before = _snapshot(bank)
+    if site == "provenance_read":
+        real_open = Path.open
+
+        def failing_open(self: Path, *args: Any, **kwargs: Any) -> Any:
+            if self == target:
+                raise eio
+            return real_open(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", failing_open)
+    else:
+        # Path.lstat, Path.is_symlink and Path.is_dir end in Path.stat (which on 3.10 calls an
+        # os.stat bound at import), and the os.path checks in os.stat or os.lstat.
+        for owner, name in ((os, "stat"), (os, "lstat"), (Path, "stat")):
+            def failing(path: Any, *args: Any, _real: Any = getattr(owner, name), **kwargs: Any) -> Any:
+                if isinstance(path, (str, os.PathLike)) and os.fspath(path) == str(target):
+                    raise eio
+                return _real(path, *args, **kwargs)
+
+            monkeypatch.setattr(owner, name, failing)
+    capsys.readouterr()
+    module.bank_once(tune, bank, every=5, keep=3)
+    monkeypatch.undo()
+    err = capsys.readouterr().err
+    assert f"publishing and trimming nothing this pass: {victim.name} (" in err
+    assert "Input/output error" in err
+    assert _snapshot(bank) == before  # nothing copied, nothing deleted, B not trimmed
+    module.bank_once(tune, bank, every=5, keep=3)
+    assert "WARNING" not in capsys.readouterr().err
+    assert _committed(bank) == ["B", "C", "D"]
+
+
+def test_the_stuck_check_uses_the_floor_not_keep(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Round 2 NIT: the stuck check's ``need`` was pinned only from below (need=1 was caught,
+    need=capacity was not). KEEP=4 over I1, I2, I3 (intact) and F1, F2 (the newest copies,
+    unreadable): I1 is over budget, and I3 and I2 verify, which is the floor (2), so I1 can be
+    trimmed and nothing is stuck. Evaluated at need=capacity (4), I1 would be stuck, and with
+    both newest copies unreadable the pass would publish nothing. D is banked and the two
+    oldest are trimmed."""
+    module = load_script_module("bank_rolling_checkpoints.py", "bank_identity_stuck_at_the_floor")
+    tune, bank = _bank_with_two_failing_newest_copies(module, tmp_path, monkeypatch, "unreadable",
+                                                      older=("I1", "I2", "I3"))
+    capsys.readouterr()
+    module.bank_once(tune, bank, every=5, keep=4)
+    monkeypatch.undo()  # the checks below read F1's and F2's trainer.pt
+    assert "publishing no new checkpoint" not in capsys.readouterr().err
+    assert _committed(bank) == ["D", "F1", "F2", "I3"]
+
+
+@pytest.mark.parametrize("name", [".bank-verdict.json", ".bank-verdict.json.tmp-7", ".bank-trim.json.tmp-424242"])
+def test_restoring_a_digest_less_entry_keeps_its_files_with_metadata_names(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], name: str,
+) -> None:
+    """Round 2 NIT: _restore dropped metadata-named files with no reserved-name check. A
+    digest-bearing entry is restored only when its record holds no reserved name, so such a
+    file is provably not payload (and is dropped: test_an_extra_file_in_an_intact_killed_trim_
+    is_evidence_of_nothing). An entry banked before #1640 has no record, so a payload file of its
+    own with such a name cannot be told apart: it is kept. (Ray never writes these names.)"""
+    module = load_script_module("bank_rolling_checkpoints.py", f"bank_identity_restore_keeps_{abs(hash(name))}")
+    path = _killed_trim_after_rename(module, tmp_path, digests=False, version=2)
+    (path / name).write_text("payload of a copy banked before #1640")
+    module._resolve_interrupted_trims(path.parent, 3)
+    assert f"restoring {path.name}" in capsys.readouterr().out
+    assert module._managed(path) is not None
+    assert (path / name).read_text() == "payload of a copy banked before #1640"
+
+
+def test_restore_keeps_metadata_names_that_the_record_holds(tmp_path: Path) -> None:
+    """The check is in _restore itself, not only in its callers: a record that holds a reserved
+    name does not prove a file with that name is metadata, so nothing is dropped."""
+    module = load_script_module("bank_rolling_checkpoints.py", "bank_identity_restore_record_reserved")
+    path = _killed_trim_after_rename(module, tmp_path, version=2)
+    (path / ".bank-verdict.json").write_text("recorded payload")
+    expected = {**module._payload(path), ".bank-verdict.json": ["f", 16, "0" * 64]}
+    module._restore(path, {}, "a test", expected)
+    assert (path / ".bank-verdict.json").read_text() == "recorded payload"
+    assert module._managed(path) is not None
