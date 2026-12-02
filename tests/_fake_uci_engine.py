@@ -28,6 +28,7 @@ import hashlib
 import sys
 import threading
 import time
+from pathlib import Path
 
 import chess
 
@@ -42,6 +43,14 @@ def main() -> None:
     p.add_argument("--crash-at", type=int, default=0)
     p.add_argument("--hang-at", type=int, default=0)
     p.add_argument("--sleep-at", default="")
+    p.add_argument("--slow-ready", type=float, default=0.0,
+                   help="sleep this long before the process's FIRST readyok (a model load)")
+    p.add_argument("--newgame-ready-delay", type=float, default=0.0,
+                   help="sleep this long before the readyok that answers the isready "
+                        "after a ucinewgame (a slow per-game reset)")
+    p.add_argument("--hang-once-file", default="",
+                   help="with --hang-at: hang only if this file is absent, creating it "
+                        "(the hang happens once across restarts)")
     p.add_argument("--score-cp", type=int, default=None)
     p.add_argument("--nodes-step", type=int, default=100)
     p.add_argument("--stop-lag-nodes", type=int, default=0)
@@ -61,6 +70,8 @@ def main() -> None:
 
     board = chess.Board()
     go_count = 0
+    ready_once = False
+    after_newgame = False
     stop_event = threading.Event()
     worker: threading.Thread | None = None
 
@@ -95,11 +106,12 @@ def main() -> None:
         send(f"info depth 1 nodes {nodes}{score} pv {move}" if move != "0000" else f"info nodes {nodes}")
         send(f"bestmove {move}")
 
-    def run_infinite(move: str) -> None:
+    def run_infinite(pv_move: str, move: str) -> None:
+        # The PV is always a legal move; only the final bestmove carries a fault.
         nodes = 0
         while not stop_event.is_set():
             nodes += args.nodes_step
-            send(f"info nodes {nodes} pv {move}")
+            send(f"info nodes {nodes} pv {pv_move}")
             time.sleep(0.002)
         finish(move, nodes + args.stop_lag_nodes)
 
@@ -111,9 +123,16 @@ def main() -> None:
             send("option name SyzygyPath type string default <empty>")
             send("uciok")
         elif line == "isready":
+            if args.slow_ready and not ready_once:
+                time.sleep(args.slow_ready)
+            if after_newgame and args.newgame_ready_delay:
+                time.sleep(args.newgame_ready_delay)
+            ready_once = True
+            after_newgame = False
             send("readyok")
         elif line == "ucinewgame":
             board = chess.Board()
+            after_newgame = True
         elif line.startswith("position"):
             tokens = line.split()
             if tokens[1] == "startpos":
@@ -131,7 +150,12 @@ def main() -> None:
             if go_count == args.crash_at:
                 sys.exit(3)
             if go_count == args.hang_at:
-                continue
+                if not args.hang_once_file:
+                    continue
+                marker = Path(args.hang_once_file)
+                if not marker.exists():
+                    marker.write_text("hung\n")
+                    continue
             if go_count == sleep_at:
                 time.sleep(sleep_s)
             if go_count == args.illegal_at:
@@ -142,7 +166,7 @@ def main() -> None:
                 move = choose()
             if "infinite" in line.split() or line.split() == ["go"]:
                 stop_event.clear()
-                worker = threading.Thread(target=run_infinite, args=(move,), daemon=True)
+                worker = threading.Thread(target=run_infinite, args=(choose(), move), daemon=True)
                 worker.start()
             else:
                 finish(move, args.nodes_step)

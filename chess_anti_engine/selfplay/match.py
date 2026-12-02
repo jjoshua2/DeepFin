@@ -4,6 +4,7 @@ import dataclasses
 
 
 from dataclasses import dataclass
+from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
 import chess
@@ -90,7 +91,7 @@ def pick_moves_for_boards(
     volatility_q_scale: float = 0.0,
     volatility_fpu: float = 0.0,
     volatility_anchor: float | None = None,
-    gumbel_overrides: dict[str, float] | None = None,
+    gumbel_overrides: Mapping[str, float | str] | None = None,
     gumbel_vloss_weight: int = 0,
     gumbel_target_batch: int = 0,
     evaluator: BatchEvaluator | None = None,

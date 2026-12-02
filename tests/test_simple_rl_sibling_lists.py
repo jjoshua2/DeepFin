@@ -139,7 +139,7 @@ def _run(term_cls: type, *, chunk: int, w_policy: float = 1.0, w_wdl: float = 1.
     settings = TrainSettings(device="cpu", mirror_prob=0.0, batch_size=BATCH, w_policy=w_policy, w_wdl=w_wdl)
     torch.manual_seed(0)
     trainer = build_trainer(tiny_model_config(), settings, log_dir=None)
-    sampler = ScheduledSampler(rows, _plan(), rng=np.random.default_rng(0))
+    sampler = ScheduledSampler(rows, _plan(), rng=np.random.default_rng(0), mirror_rule="all")
     lists: Any = FakeLists(N_ROWS, int(rows["x"].shape[1]))
     term = term_cls(trainer.model, sampler, lists, w=W, rows=ROOTS, chunk_pairs=chunk, batch_size=BATCH,
                     device="cpu", loss="order", order_margin=M, order_min_dq=T)
@@ -197,7 +197,7 @@ def test_the_list_term_alone_trains_and_the_comparison_is_not_vacuous() -> None:
 def test_the_list_term_records_its_child_positions_per_step() -> None:
     s = _run(sib.SiblingListTerm, chunk=4)["summary"]
     lists = FakeLists(N_ROWS, int(_arrays(N_ROWS)["x"].shape[1]))   # the same draws as _run
-    served = ScheduledSampler(_arrays(N_ROWS), _plan(), rng=np.random.default_rng(0))
+    served = ScheduledSampler(_arrays(N_ROWS), _plan(), rng=np.random.default_rng(0), mirror_rule="all")
     want = 0
     for _ in range(3):
         served.sample_batch_arrays(BATCH)
@@ -352,7 +352,7 @@ def test_a_root_with_one_eligible_child_writes_no_list(run: dict[str, Path], mon
     keep exactly one eligible child: they carry no pair, so no list is written."""
     calls = {"n": 0}
 
-    def every_third(_board: Any) -> str | None:
+    def every_third(_board: Any, **_kw: Any) -> str | None:
         calls["n"] += 1
         return None if calls["n"] % 3 == 0 else "game_over"
 
@@ -377,7 +377,7 @@ def _setup(kind: str, *, w_policy: float, w_wdl: float, empty: bool) -> tuple[An
     settings = TrainSettings(device="cpu", mirror_prob=0.0, batch_size=BATCH, w_policy=w_policy, w_wdl=w_wdl)
     torch.manual_seed(0)
     trainer = build_trainer(tiny_model_config(), settings, log_dir=None)
-    sampler = ScheduledSampler(rows, _plan(), rng=np.random.default_rng(0))
+    sampler = ScheduledSampler(rows, _plan(), rng=np.random.default_rng(0), mirror_rule="all")
     planes = int(rows["x"].shape[1])
     form: dict[str, Any] = {} if kind == "pairs_diff" else {"loss": "order", "order_margin": M, "order_min_dq": T}
     if kind == "roots_order":
@@ -480,6 +480,7 @@ def _key_1501(*, settings: TrainSettings, generation: int, init_checkpoint: Path
         h.update(b"\n")
     keyed = dataclasses.asdict(settings)
     assert keyed.pop("sibling_unit") == "pairs"
+    assert keyed.pop("mirror_rule") == "all"   # that code had no mirror_rule: it mirrored every row
     for k, default in _NEUTRAL_1501.items():
         if keyed[k] == default:
             del keyed[k]
@@ -524,10 +525,10 @@ def test_the_rebuilt_legacy_keys_equal_the_keys_the_1501_code_wrote(
     forms: tuple[tuple[str, dict[str, Any]], ...] = (("diff", {}), ("order", order))
     for form, extra in forms:
         s = TrainSettings(device="cpu", w_sibling=1.0, sibling_dir="side", sibling_rows=8,
-                          sibling_chunk_pairs=now_chunk, **extra)
+                          sibling_chunk_pairs=now_chunk, mirror_rule="all", **extra)
         for then in (5, 64):   # the chunk size the #1501-era phase ran at, recorded in its snapshot
             then_s = TrainSettings(device="cpu", w_sibling=1.0, sibling_dir="side", sibling_rows=8,
-                                   sibling_chunk_pairs=then, **extra)
+                                   sibling_chunk_pairs=then, mirror_rule="all", **extra)
             assert _key_1501(settings=then_s, **kw) == _FROZEN_1501[f"{form}_c{then}"]   # the re-implementation
             compatible, incompatible = learn.legacy_resume_keys(chunks=[then], settings=s, **kw)
             own = learn.snapshot_resume_key(settings=s, **kw)
@@ -546,7 +547,8 @@ def _phase_1501(run: dict[str, Path], name: str, monkeypatch: pytest.MonkeyPatch
     from chess_anti_engine.simple_rl import learn as learn_mod
     from chess_anti_engine.simple_rl.learn import train_generation
 
-    s = _settings(run, w_sibling=1.0, sibling_rows=8, sibling_dir=str(run["side"]), snapshot_updates=(3,), **kw)
+    s = _settings(run, w_sibling=1.0, sibling_rows=8, sibling_dir=str(run["side"]), snapshot_updates=(3,),
+                  mirror_rule="all", **kw)   # the #1501-era code mirrored every row
     d = _fresh_run(run, name)
     real_key: Any = learn_mod.snapshot_resume_key
     real_state: Any = sib.SiblingTerm.state

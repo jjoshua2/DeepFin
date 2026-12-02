@@ -66,6 +66,7 @@ import asyncio
 import fnmatch
 import functools
 import hashlib
+import importlib
 import json
 import os
 import sys
@@ -196,9 +197,13 @@ _BLOCKING_FS_EVENTS = frozenset({
 })
 # Import machinery: a lazy import on the loop thread opens source/bytecode and
 # lists package directories. That is not request work and depends on import
-# order, so it is excluded by what it touches.
+# order. Opens are excluded by what they touch (source and bytecode suffixes).
+# Directory listings are excluded by WHO lists: only when the caller is the
+# import system itself (FileFinder in <frozen importlib._bootstrap_external>,
+# or zipimport). Excluding every listing under a sys.path root, as before, also
+# hid a route that lists a directory inside the checkout or site-packages.
 _IMPORT_SUFFIXES = (".py", ".pyc", ".pyi", ".so", ".pth", ".typed")
-_IMPORT_ROOTS = tuple(sorted({os.path.realpath(p) for p in sys.path if p and os.path.isdir(p)}, key=len, reverse=True))
+_IMPORT_MACHINERY_FILES = ("<frozen importlib.", "<frozen zipimport>")
 _ACTIVE_FS_AUDIT: list[_LoopFsAudit] = []
 _FS_AUDIT_HOOK_INSTALLED = False
 
@@ -245,9 +250,7 @@ class _LoopFsAudit:
         real = os.path.realpath(path)
         if real.endswith(_IMPORT_SUFFIXES) or "__pycache__" in real:
             return
-        if event in ("os.listdir", "os.scandir") and any(
-            real == root or real.startswith(root + os.sep) for root in _IMPORT_ROOTS
-        ):
+        if event in ("os.listdir", "os.scandir") and _listed_by_the_import_system():
             return
         # Starlette spools a large multipart body through tempfile, in the
         # framework, before the route runs: the temp dir itself (O_TMPFILE) or
@@ -268,6 +271,16 @@ class _LoopFsAudit:
 _FS_AUDIT_REENTRY = threading.local()
 
 
+def _listed_by_the_import_system() -> bool:
+    """Whether the Python frame that called the audited listdir/scandir is the import system.
+
+    The audited call is C code, so the first frame above the hook's own frames is its caller."""
+    frame = sys._getframe(1)
+    while frame is not None and frame.f_code in _HOOK_CODES:
+        frame = frame.f_back
+    return frame is not None and frame.f_code.co_filename.startswith(_IMPORT_MACHINERY_FILES)
+
+
 def _dispatch_fs_audit(event: str, args: tuple) -> None:
     # os.path.realpath and friends inside `record` raise audit events of their
     # own; never record (or recurse into) those.
@@ -279,6 +292,53 @@ def _dispatch_fs_audit(event: str, args: tuple) -> None:
             audit.record(event, args)
     finally:
         _FS_AUDIT_REENTRY.active = False
+
+
+_HOOK_CODES = frozenset({_LoopFsAudit.record.__code__, _dispatch_fs_audit.__code__,
+                         _listed_by_the_import_system.__code__})
+
+
+def test_the_fs_audit_ignores_the_import_system_but_records_a_route_listing_an_import_root(
+    tmp_path, monkeypatch,
+) -> None:
+    """#1623 review (LOW): listings under any sys.path root were ignored, so a route
+    listing a directory in the checkout or site-packages went unseen. Only the import
+    system's own listings are ignored now; a direct listing of the same root is recorded."""
+    # A route listing a real import root (site-packages, on sys.path since startup).
+    root = os.path.realpath(os.path.dirname(os.path.dirname(pytest.__file__)))
+    assert root in {os.path.realpath(p) for p in sys.path if p}
+    with _LoopFsAudit() as audit:
+        os.listdir(root)
+        with os.scandir(root):
+            pass
+    assert audit.events == [("os.listdir", root), ("os.scandir", root)], audit.events
+    # #1655 review: the caller test is the import system's own files, not "<frozen":
+    # on 3.11+ `os` is frozen too (os.walk's frame is "<frozen os>"), so a broader
+    # prefix would hide a route's os.walk. A walk is recorded, and so is a listing
+    # from any other frozen-named frame (the same check on a 3.10 stack, where os.py
+    # is a plain file).
+    walked = tmp_path / "walked"
+    (walked / "sub").mkdir(parents=True)
+    with _LoopFsAudit() as audit:
+        list(os.walk(walked))
+    assert audit.events == [("os.scandir", str(walked)), ("os.scandir", str(walked / "sub"))], audit.events
+    frozen_caller = compile("os.listdir(path)", "<frozen fs_audit_probe>", "exec")
+    with _LoopFsAudit() as audit:
+        exec(frozen_caller, {"os": os, "path": str(walked)})  # a fixed literal
+    assert audit.events == [("os.listdir", str(walked))], audit.events
+    # The import system listing a directory and opening a module in it.
+    package = tmp_path / "fs_audit_probe_pkg"
+    package.mkdir()
+    (package / "__init__.py").write_text("VALUE = 7\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    importlib.invalidate_caches()
+    try:
+        with _LoopFsAudit() as audit:
+            module = importlib.import_module("fs_audit_probe_pkg")  # FileFinder lists tmp_path
+        assert module.VALUE == 7
+        assert audit.events == [], audit.events
+    finally:
+        sys.modules.pop("fs_audit_probe_pkg", None)
 
 
 class _CriticalSectionProbe:

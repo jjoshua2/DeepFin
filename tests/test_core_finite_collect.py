@@ -318,3 +318,17 @@ def test_a_protocol_without_draw_rule_plays_the_legacy_claimable_rule(
     with pytest.raises(Stop):
         collect.build_configs({"configs": {"game": dict(game), **groups}}, [])
     assert seen["draw_rule"] == want
+
+
+def test_a_zero_row_game_batch_pends_nothing_and_does_not_fail() -> None:
+    """#1597: a finished game that kept no row is emitted with ``samples=[]``."""
+    pending: dict[Any, list[Any]] = {}
+    collect.pend_completed_game(pending, SimpleNamespace(games=1, positions=0, samples=[]))
+    assert pending == {}
+    row = SimpleNamespace(game_id=7)
+    collect.pend_completed_game(pending, SimpleNamespace(games=1, positions=1, samples=[row]))
+    assert pending == {7: [row]}
+    with pytest.raises(ValueError, match="duplicate pending game"):
+        collect.pend_completed_game(pending, SimpleNamespace(games=1, positions=1, samples=[row]))
+    with pytest.raises(ValueError, match="not one complete game"):
+        collect.pend_completed_game(pending, SimpleNamespace(games=1, positions=2, samples=[row]))

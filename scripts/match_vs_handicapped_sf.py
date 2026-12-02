@@ -505,7 +505,7 @@ def build_fingerprint_payload(
         "sf_binary_sha256": sf_binary_sha,
         "sims": int(args.sims),
         "search_shape": side.shape,
-        "search_gumbel": {k: float(v) for k, v in side.realized_gumbel().items()},
+        "search_gumbel": {k: v if isinstance(v, str) else float(v) for k, v in side.realized_gumbel().items()},
         "search_vloss_weight": int(side.vloss_weight),
         "search_target_batch": int(side.target_batch),
         "tree_reuse": side.tree_reuse,

@@ -1309,12 +1309,13 @@ def test_every_restart_key_is_classified_for_resume() -> None:
     restart = set(WorkerSession._RECO_RESTART_KEYS)
     compat = set(WorkerSession._RESUME_COMPAT_KEYS)
     exempt = set(WorkerSession._RESUME_COMPAT_EXEMPT_KEYS)
-    # Strict outcomes are finite-only: neither fingerprinting them nor calling
-    # them ordinary finalizer exemptions would describe a supported resume.
-    unsupported = {"syzygy_outcome_mode"}
-    classified = compat | exempt | unsupported
+    # The outcome rule is fingerprinted by its effective value outside the
+    # tuple (legacy theoretical_wdl keeps pre-#1631 fingerprints); its strict
+    # mode stays refused for worker sessions, checked below.
+    outcome = {WorkerSession._RESUME_COMPAT_OUTCOME_KEY}
+    classified = compat | exempt | outcome
     assert not compat & exempt, sorted(compat & exempt)
-    assert not (compat | exempt) & unsupported, sorted((compat | exempt) & unsupported)
+    assert not (compat | exempt) & outcome, sorted((compat | exempt) & outcome)
     assert not restart - classified, sorted(restart - classified)
     assert not classified - restart, sorted(classified - restart)
 
@@ -1471,10 +1472,47 @@ def test_compat_fingerprint_moves_only_with_record_shaping_keys() -> None:
         moved = dict(base)
         moved[key] = "changed"
         assert session._resume_compat_fingerprint(moved) == fp, key
-    for key in WorkerSession._RESUME_COMPAT_KEYS:
+    for key in (*WorkerSession._RESUME_COMPAT_KEYS, WorkerSession._RESUME_COMPAT_OUTCOME_KEY):
         moved = dict(base)
         moved[key] = "changed"
         assert session._resume_compat_fingerprint(moved) != fp, key
+
+
+def test_a_game_suspended_under_another_outcome_rule_is_not_resumed() -> None:
+    """#1631: a game made under theoretical_wdl (including one suspended before
+    the key existed) must not be finished under rule50_v1 and vice versa --
+    its in-search TB values were made under the old rule while the shard is
+    stamped with the new one. Pre-#1631 files carry the fingerprint of a reco
+    without the key; they resume under theoretical_wdl only."""
+    from chess_anti_engine.selfplay.resume import RESUME_FORMAT_VERSION, should_resume_game
+    from chess_anti_engine.worker import WorkerSession
+
+    session = object.__new__(WorkerSession)
+    base: dict[str, Any] = {k: i for i, k in enumerate(WorkerSession._RESUME_COMPAT_KEYS)}
+    legacy = dict(base)  # a pre-#1631 reco: no outcome key at all
+
+    def legacy_fp() -> str:
+        # The pre-#1631 fingerprint: exactly the tuple's keys.
+        import hashlib
+        payload = json.dumps({k: legacy.get(k) for k in sorted(WorkerSession._RESUME_COMPAT_KEYS)},
+                             sort_keys=True, default=str)
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
+
+    theo = session._resume_compat_fingerprint({**base, "syzygy_outcome_mode": "theoretical_wdl"})
+    rule50 = session._resume_compat_fingerprint({**base, "syzygy_outcome_mode": "rule50_v1"})
+    default = session._resume_compat_fingerprint(legacy)  # absent = rule50_v1 now
+    assert theo == legacy_fp()
+    assert rule50 == default != theo
+
+    def verdict(stored: str, active: str) -> str | None:
+        meta = {"format_version": RESUME_FORMAT_VERSION, "compat_fingerprint": stored}
+        return should_resume_game(meta, compat_fingerprint=active, trial_id="t")
+
+    assert verdict(legacy_fp(), rule50) == "config_mismatch"
+    assert verdict(theo, rule50) == "config_mismatch"
+    assert verdict(rule50, theo) == "config_mismatch"
+    assert verdict(legacy_fp(), theo) != "config_mismatch"
+    assert verdict(rule50, rule50) != "config_mismatch"
 
 
 # ── refusals about OUR state must not destroy the file ──────────────────────

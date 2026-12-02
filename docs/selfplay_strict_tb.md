@@ -1,7 +1,10 @@
 # Strict finite selfplay tablebases
 
-`selfplay.syzygy_outcome_mode` defaults to `theoretical_wdl`, preserving the
-legacy collector and its historical whole-game rescoring. The opt-in
+`selfplay.syzygy_outcome_mode` defaults to `rule50_v1` (since 2026-12-01): the
+continuous collector's adjudication, whole-game rescoring and in-search probe
+use the same `rule50_match_status` decision as this strict route, without its
+witnesses, censoring or Stockfish contract (see `docs/development.md`,
+Tablebases). `theoretical_wdl` keeps the legacy theoretical labels. The opt-in
 `rule50_match_v1` contract is supported by **finite `play_batch` calls only**.
 Ray Tune, continuous Worker sessions, suspension and persisted-game resume are refused;
 the Worker checks before asset/model synchronization. This feature does not

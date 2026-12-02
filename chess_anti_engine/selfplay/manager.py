@@ -50,7 +50,7 @@ from chess_anti_engine.selfplay.stockfish_turn import (
 )
 from chess_anti_engine.stockfish.pool import StockfishPool
 from chess_anti_engine.stockfish.uci import StockfishUCI
-from chess_anti_engine.tablebase import tb_adjudicate_result
+from chess_anti_engine.tablebase import outcome_result
 from chess_anti_engine.selfplay.strict_tb import (
     replayed_history_board,
     validate_stockfish_contract,
@@ -116,7 +116,10 @@ def _tb_adjudicate_active_games(state: SelfplayState) -> int:
         if state._fenlist_awaiting_net_move(i):
             continue
         board = chess.Board(cb.fen())
-        result = tb_adjudicate_result(board, state.game.syzygy_path)
+        # The game's outcome rule (default rule50_v1: a cursed win is a draw, a
+        # positive-clock win/loss is unresolved and the game plays on until a
+        # zeroing move makes it decidable).
+        result = outcome_result(board, state.game.syzygy_path, state.game.syzygy_outcome_mode)
         if result is not None:
             state.tb_result_arr[i] = result
             state.done_arr[i] = 1

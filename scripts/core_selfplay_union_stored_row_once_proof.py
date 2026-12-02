@@ -66,13 +66,18 @@ def aliases(state: dict[str, Any]) -> list[list[str]]:
 
 def state_snapshot(trainer: Any) -> dict[str, Any]:
     from chess_anti_engine.model import ARCH_SCHEMA_VERSION
+    from chess_anti_engine.train.trainer import torch_rng_state
 
     core.require(trainer._swa_model is None and not hasattr(trainer.model, "_orig_mod")
                  and trainer._frozen_policy_anchor_identity is None, "union proof requires ordinary unanchored model")
+    # Every key `Trainer.save` writes. `torch_rng` is torch's generator state at
+    # this moment; the save brackets already require the five RNG streams (torch
+    # among them) unchanged from before_save through the save and final decode.
     result = {"model": trainer.model.state_dict(), "opt": trainer.opt.state_dict(),
               "scheduler": trainer._scheduler.state_dict(), "step": trainer.step, "peak_lr": float(trainer._peak_lr),
               "fresh_rl_donor_provenance": trainer.fresh_rl_donor_provenance,
               "zclip": trainer.zclip_state_dict(), "grad_clip_mode": trainer.grad_clip_mode,
+              "torch_rng": torch_rng_state(), "scheduler_class": type(trainer._scheduler).__name__,
               "arch": {"_schema_version": ARCH_SCHEMA_VERSION, **asdict(trainer._model_config)}}
     names = trainer._optimizer_param_names()
     if names is not None:
