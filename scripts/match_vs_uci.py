@@ -372,6 +372,10 @@ _SLOWEST_NODES_PER_S = 1000.0
 # first search, so the first move is never judged by the steady-state bound.
 _ENGINE_START_TIMEOUT_S = 600.0
 
+# What a timed-out ``SimpleEngine`` command raises: ``asyncio.TimeoutError`` is
+# a distinct class from the builtin on 3.10 (one class from 3.11).
+_TIMEOUT_ERRORS = (TimeoutError, asyncio.TimeoutError, concurrent.futures.TimeoutError)
+
 
 def _move_deadline_s(
     *,
@@ -508,10 +512,13 @@ def _open_warm_engine(
             _warmup_engine(eng, nodes=nodes, label=label, timeout_s=warmup_timeout_s)
         finally:
             eng.timeout = _ENGINE_COMMAND_TIMEOUT_S
-    except BaseException:
+    except BaseException as exc:
         # Ownership transfers only on return; failed startup is ours to close.
+        # A timed-out engine (the ping, the options or the warmup) is closed,
+        # not quit: quit() would first wait out the 300 s backstop restored
+        # above, so even a 1 s start bound took ~300 s to fail (Codex on #1637).
         with contextlib.suppress(Exception):
-            _quit_engine(eng)
+            _release_engine(eng, wedged=isinstance(exc, _TIMEOUT_ERRORS))
         raise
     return eng
 
@@ -1358,6 +1365,14 @@ def _write_pgn_game(
 NODE_ACCOUNTING_ENFORCED = "post_stop_v1"
 NODE_ACCOUNTING_NATIVE = "engine_reported"
 
+# How a clock match charges time. Since this marker the per-game reset
+# (``ucinewgame`` + ``isready``, ``_reset_for_game``) runs OFF the clock under
+# the start bound; before it, python-chess sent the reset inside the first
+# move and the mover's clock paid for it, so a slow reset could flag. Stamped
+# in the settings fingerprint of clock matches only, so a resume cannot mix
+# games scored under the two rules (Codex on #1637).
+CLOCK_ACCOUNTING = "reset_off_clock_v1"
+
 MOVE_LOG_FIELDS = (
     "game", "opening", "ply", "color", "engine", "move", "elapsed_s", "nodes",
     "node_accounting", "engine_time_s", "score_cp_white",
@@ -1531,6 +1546,10 @@ def match_game_log_settings(
         # Only with enforcement, so a native-budget match keeps its fingerprint;
         # an enforced log from before the post-stop accounting cannot resume.
         settings["node_accounting"] = NODE_ACCOUNTING_ENFORCED
+    if clock_base_a is not None or clock_base_b is not None:
+        # Only on a clock, so every other match keeps its fingerprint; a clock
+        # log from before the off-clock reset cannot resume.
+        settings["clock_accounting"] = CLOCK_ACCOUNTING
     return settings
 
 
@@ -1593,16 +1612,29 @@ def load_match_resume(
             + "\n".join(diffs)
             + "\n  This log cannot be continued; restart the match in a new log."
         )
+    # "Re-run without the changes" is impossible for a code-version marker:
+    # the change is this code.
+    start_a_new_log = (
+        "\n  This version cannot continue that log. Start a new log (a new "
+        "--games-out, or drop --resume after moving the old one aside); the old "
+        "log stays readable as it is."
+    )
     if diffs and settings.get("node_accounting") and "node_accounting" not in log.settings:
-        # "Re-run without the changes" is impossible: the change is this code.
         raise SystemExit(
             f"--resume: {path} was written before per-move node accounting changed "
             f"(enforced nodes are now counted to bestmove, {settings['node_accounting']}), "
             "so its enforced-node games measured a different budget:\n"
             + "\n".join(diffs)
-            + "\n  This version cannot continue that log. Start a new log (a new "
-            "--games-out, or drop --resume after moving the old one aside); the old "
-            "log stays readable as it is."
+            + start_a_new_log
+        )
+    if diffs and settings.get("clock_accounting") and "clock_accounting" not in log.settings:
+        raise SystemExit(
+            f"--resume: {path} was written before the per-game reset moved off the "
+            "clock (ucinewgame + isready are no longer charged to the mover, "
+            f"{settings['clock_accounting']}), so its clock games were scored under "
+            "a different time rule:\n"
+            + "\n".join(diffs)
+            + start_a_new_log
         )
     if diffs:
         raise SystemExit(refuse_settings_mismatch_message(

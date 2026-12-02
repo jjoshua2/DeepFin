@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import asyncio
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,12 +14,20 @@ from scripts import match_vs_uci as match
 from chess_anti_engine.stockfish import uci as stockfish
 
 
-@pytest.mark.parametrize("stage", ["configure", "warmup", "interrupt"])
-def test_warm_helper_closes_failed_owner_and_preserves_startup_error(monkeypatch, stage):
+@pytest.mark.parametrize(("stage", "error"), [
+    ("configure", RuntimeError("configure")),
+    ("warmup", RuntimeError("warmup")),
+    ("interrupt", KeyboardInterrupt()),
+    ("configure", TimeoutError("configure")),
+    ("ping", TimeoutError("ping")),
+    ("ping", asyncio.TimeoutError()),   # what SimpleEngine raises; a distinct class on 3.10
+    ("warmup", TimeoutError("warmup")),
+], ids=["configure", "warmup", "interrupt", "configure-timeout", "ping-timeout",
+        "ping-asyncio-timeout", "warmup-timeout"])
+def test_warm_helper_closes_failed_owner_and_preserves_startup_error(monkeypatch, stage, error):
     engine = MagicMock()
     engine.id = {"name": "fake"}
     engine.options = {"Hash": SimpleNamespace(type="spin")}
-    error = KeyboardInterrupt() if stage == "interrupt" else TimeoutError(stage)
     engine.quit.side_effect = TimeoutError("cleanup also failed")
     monkeypatch.setattr(match, "_open_engine", lambda *_a, **_kw: engine)
 
@@ -27,6 +36,8 @@ def test_warm_helper_closes_failed_owner_and_preserves_startup_error(monkeypatch
 
     if stage == "configure":
         engine.configure.side_effect = error
+    elif stage == "ping":
+        engine.ping.side_effect = error
     else:
         monkeypatch.setattr(match, "_warmup_engine", fail)
     with pytest.raises(type(error)) as caught:
@@ -34,7 +45,12 @@ def test_warm_helper_closes_failed_owner_and_preserves_startup_error(monkeypatch
                                 label="fake", warmup_timeout_s=120)
     assert caught.value is error
     assert engine.timeout == match._ENGINE_COMMAND_TIMEOUT_S
-    engine.quit.assert_called_once()
+    if isinstance(error, (TimeoutError, asyncio.TimeoutError)):
+        # Timed out: closed at once. quit() would first wait out the 300 s
+        # backstop restored above, on an engine that already stopped answering.
+        engine.quit.assert_not_called()
+    else:
+        engine.quit.assert_called_once()
     engine.close.assert_called_once()
 
 

@@ -4,6 +4,7 @@ Driven against the scripted UCI subprocess ``tests/_fake_uci_engine.py``.
 """
 from __future__ import annotations
 
+import asyncio
 import csv
 import json
 import os
@@ -215,6 +216,46 @@ def test_an_engine_that_takes_35s_to_become_ready_plays_normally(tmp_path: Path)
     assert len(_game_rows(tmp_path / "m.games.jsonl")) == 2
 
 
+def test_an_engine_that_never_becomes_ready_fails_at_the_start_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """B answers its first isready only after 30 s; the start bound is 2 s.
+
+    The ping times out at 2 s and the engine is closed (its process killed), so
+    the failure is reported then. Before, cleanup restored the 300 s backstop
+    and quit() waited for an engine that was not reading its input: here until
+    its readyok at 30 s, and the full 300 s for one that never answers.
+    """
+    module = _module()
+    real_open = module._open_engine
+    opened: list[tuple[chess.engine.SimpleEngine, float]] = []
+
+    def open_engine(spec: str, cwd: str | None = None, *, timeout_s: float = 0.0):
+        # The handshake gets the helper's 20 s, so a slow CI box cannot time out
+        # there; the isready ping then runs under the start bound, as in main.
+        eng = real_open(spec, cwd, timeout_s=20.0)
+        eng.timeout = timeout_s
+        opened.append((eng, time.monotonic()))
+        return eng
+
+    monkeypatch.setattr(module, "_open_engine", open_engine)
+    try:
+        with pytest.raises((TimeoutError, asyncio.TimeoutError)):
+            module._open_warm_engine(
+                _spec("--slow-ready", "30"), {}, nodes=None, label="B",
+                warmup_timeout_s=1.0, start_timeout_s=2.0,
+            )
+        failed_at = time.monotonic()
+        assert len(opened) == 1
+        eng, opened_at = opened[0]
+        assert failed_at - opened_at < 10.0   # was: 30 s here, 300 s for a wedged engine
+        # Closed, not quit: killed by the transport, not exited on ``quit`` (code 0).
+        assert eng.returncode.result(timeout=10.0) != 0
+    finally:
+        for eng, _ in opened:
+            eng.close()
+
+
 def test_a_hang_aborts_unscored_and_the_resume_completes_without_looping(tmp_path: Path) -> None:
     """B (slow to start every time) never answers its 3rd go, once ever.
 
@@ -290,6 +331,55 @@ def test_an_enforced_log_from_before_the_node_accounting_change_says_start_a_new
 
     resumed = _run_main(tmp_path, *args, "--resume")
     assert resumed.returncode != 0
+    assert "This version cannot continue that log. Start a new log" in resumed.stderr
+    assert "Re-run without the changes" not in resumed.stderr
+
+
+def test_a_clock_log_from_before_the_off_clock_reset_says_start_a_new_log(
+    tmp_path: Path,
+) -> None:
+    """The per-game reset (ucinewgame + isready) used to be charged to the
+    mover's clock and is now off it, so a clock log written before scored its
+    games under another time rule: a resume is refused, not silently mixed.
+    Matches without a clock keep their fingerprints (no marker)."""
+    import argparse
+
+    from chess_anti_engine.utils.game_log import settings_fingerprint
+
+    module = _module()
+    ns = argparse.Namespace(
+        engine_a="a", engine_b="b", label_a="A", label_b="B", games=2, clock_grace_ms=0,
+        max_plies=100, openings=None, openings_limit=None, openings_offset=0,
+        syzygy_adjudicate_path="", syzygy_adjudicate_max_pieces=6,
+    )
+
+    def settings(clock_base_ms: int | None, nodes: int | None) -> dict[str, Any]:
+        return module.match_game_log_settings(
+            ns, time_ms_a=0, time_ms_b=0, nodes_a=nodes, nodes_b=nodes,
+            clock_base_a=clock_base_ms, clock_base_b=clock_base_ms, clock_inc_a=0,
+            clock_inc_b=0, enforce_nodes_a=False, enforce_nodes_b=nodes is not None,
+            warmup_nodes_a=None, warmup_nodes_b=None, opts_a={}, opts_b={},
+            openings=[chess.Board()],
+        )
+
+    assert "clock_accounting" not in settings(None, None)
+    assert "clock_accounting" not in settings(None, 10)
+    assert settings(1000, None)["clock_accounting"] == "reset_off_clock_v1"
+
+    args = ("--clock-base-ms", "60000", "--clock-inc-ms", "100")
+    first = _run_main(tmp_path, *args)
+    assert first.returncode == 0, first.stdout + first.stderr
+    log = tmp_path / "m.games.jsonl"
+    lines = log.read_text().splitlines()
+    header = json.loads(lines[0])
+    assert header["settings"]["clock_accounting"] == "reset_off_clock_v1"
+    del header["settings"]["clock_accounting"]   # as a clock log before #1637 was written
+    header["fingerprint"] = settings_fingerprint(header["settings"])
+    log.write_text("\n".join([json.dumps(header), *lines[1:]]) + "\n")
+
+    resumed = _run_main(tmp_path, *args, "--resume")
+    assert resumed.returncode != 0
+    assert "before the per-game reset moved off the clock" in resumed.stderr
     assert "This version cannot continue that log. Start a new log" in resumed.stderr
     assert "Re-run without the changes" not in resumed.stderr
 
