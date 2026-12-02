@@ -1440,8 +1440,18 @@ What the receipts fix:
   - `wait`: the GPU tail.
 - reports each search's `residual`: its wall time minus the sum of all four stages. That covers
   the time before the first call and after the last one, plus UCI overhead.
-- refuses a run in which a search called the evaluator from more than one thread (`--walkers` above
-  the default 1), because overlapping calls cannot be attributed to one wall clock.
+- measures only the UCI defaults that the stage model is valid for: it refuses an `--engine-arg`
+  of `--walkers` other than 1 or `--eval-cache-entries` other than 0.
+- marks the run INVALID and exits non-zero, keeping `summary.json` and `calls.jsonl`, when any of
+  these hold:
+  - a search's stages sum to more than its wall time;
+  - a search called the evaluator from more than one thread;
+  - the unexplained residual is above `--max-residual-share` (default 10 % of the timed wall);
+  - a search ended on an evaluator other than the wrapper (a rebuild or health re-check);
+  - the wrapper's call count after warm-up differs from the evaluator's own forward count
+    (its `shape_ledger`).
+
+  `compare` refuses invalid runs.
 - with `--kernel-profile-calls A:B`, runs `torch.profiler` inside the same engine over calls A..B
   after the engine's own warm-up. It banks per-kernel device time and the HtoD / DtoH / compute
   split at the realized shapes. Searches containing a profiled call are left out of the timing.

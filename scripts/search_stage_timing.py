@@ -202,6 +202,23 @@ class Trace:
         self._prof_thread: int | None = None
         self._prof_calls = 0
         self._flushed = False
+        self.wrapper: Any = None          # the TimedEvaluator handed to the engine
+        self.unwrapped_searches = 0       # searches that ended with another evaluator installed
+        self._ledgers: list[Any] = []     # the innermost evaluators' own forward counters
+
+    def mark_ready(self) -> None:
+        """After the engine's first search warm-up: start counting, here and in the evaluator itself."""
+        if self.ready_at is not None:
+            return  # a later warm-up (health re-check) does not move the anchor
+        self.ready_at = len(self.records)
+        self._ledgers = shape_ledgers(self.wrapper)
+        for ledger in self._ledgers:
+            ledger.start_counting()
+
+    def search_returned(self, worker: Any) -> None:
+        if self.wrapper is not None and getattr(worker, "_evaluator", None) is not self.wrapper:
+            self.unwrapped_searches += 1
+        self.search_ended()
 
     def begin(self, method: str, rows: int | None, live_rows: int | None) -> dict[str, Any]:
         with self.lock:
@@ -280,6 +297,12 @@ class Trace:
         # Evidence for a cpu run: the engine never initialised CUDA (this query does not either).
         Path(str(self.out) + ".cuda.json").write_text(json.dumps(
             {"cuda_initialized": bool(torch.cuda.is_initialized())}))
+        # Did every forward after warm-up go through the wrapper? The evaluator's own count says.
+        forwards = sum(sum(ledger.stop_counting().values()) for ledger in self._ledgers) if self._ledgers else None
+        after = len(self.records) - self.ready_at if self.ready_at is not None else None
+        Path(str(self.out) + ".check.json").write_text(json.dumps(
+            {"unwrapped_searches": self.unwrapped_searches, "wrapper_calls_after_ready": after,
+             "evaluator_forwards_after_ready": forwards, "ledgers": len(self._ledgers)}))
         with self.lock, self.out.open("w") as fh:
             for rec in self.records:
                 fh.write(json.dumps(rec, separators=(",", ":")) + "\n")
@@ -376,6 +399,26 @@ class TimedEvaluator:
         return attr
 
 
+def _chain(evaluator: Any) -> list[Any]:
+    """The evaluator and every object under it along ``_inner`` / ``_eval`` (the UCI chain)."""
+    out, ev = [], evaluator
+    for _ in range(8):
+        out.append(ev)
+        nxt = next((ev.__dict__[k] for k in ("_inner", "_eval") if k in getattr(ev, "__dict__", {})), None)
+        if nxt is None:
+            break
+        ev = nxt
+    return out
+
+
+def shape_ledgers(evaluator: Any) -> list[Any]:
+    """The innermost evaluators' ``shape_ledger``: they note every forward they run."""
+    # Instance attribute only: wrappers forward ``shape_ledger`` through ``__getattr__``, and the one
+    # ledger would otherwise be counted once per wrapper.
+    found = [getattr(ev, "__dict__", {}).get("shape_ledger") for ev in _chain(evaluator)]
+    return [led for led in found if hasattr(led, "start_counting")]
+
+
 def pads_to_buckets(evaluator: Any) -> bool | None:
     """Whether the evaluator chain pads forwards to the compiled bucket ladder (None: unknown)."""
     ev = evaluator
@@ -445,18 +488,18 @@ def engine_main(argv: list[str]) -> int:
             lo, hi = (int(v) for v in a.kernel_profile_calls.split(":"))
             profile = (lo, hi)
 
-        if profile is not None:
-            import chess_anti_engine.uci.search as search_mod
+        import chess_anti_engine.uci.search as search_mod
 
-            real_run = search_mod.SearchWorker.run
+        real_run = search_mod.SearchWorker.run
 
-            def run(self: Any, *ra: Any, **rk: Any) -> Any:
-                try:
-                    return real_run(self, *ra, **rk)
-                finally:
-                    for tr in installed:
-                        tr.search_ended()
-            search_mod.SearchWorker.run = run
+        def run(self: Any, *ra: Any, **rk: Any) -> Any:
+            try:
+                return real_run(self, *ra, **rk)
+            finally:
+                # On the search's own thread: identity check, and an open profile window closes here.
+                for tr in installed:
+                    tr.search_returned(self)
+        search_mod.SearchWorker.run = run
 
         def build(*ba: Any, **bk: Any) -> Any:
             trace = Trace(out, profile, bk.get("max_batch"), profile_cuda=a.profile_cuda)
@@ -464,7 +507,7 @@ def engine_main(argv: list[str]) -> int:
             Path(str(out) + ".meta.json").write_text(json.dumps(
                 {"max_batch": bk.get("max_batch"), "pads_to_buckets": pads_to_buckets(bk["evaluator"])}))
             installed.append(trace)
-            bk["evaluator"] = TimedEvaluator(bk["evaluator"], trace)
+            bk["evaluator"] = trace.wrapper = TimedEvaluator(bk["evaluator"], trace)
             Path(str(out) + ".env.json").write_text(json.dumps(env_snapshot(), indent=1, sort_keys=True))
             engine = real_build(*ba, **bk)
             warm = engine.warmup_search
@@ -473,7 +516,7 @@ def engine_main(argv: list[str]) -> int:
                 try:
                     return warm(*wa, **wk)
                 finally:
-                    trace.ready_at = len(trace.records)
+                    trace.mark_ready()
             engine.warmup_search = warmup_search
             return engine
         uci._build_engine = build
@@ -648,16 +691,69 @@ def summarize(records: list[dict[str, Any]], searches: list[dict[str, Any]],
     }
 
 
-def _refuse_device_override(engine_args: list[str]) -> None:
-    """The gate checks ``--device``; an engine flag choosing another device would bypass it."""
+def _engine_flag_values(engine_args: list[str], flag: str) -> list[str]:
+    """Every value given for ``flag`` in either spelling (``--flag V`` or ``--flag=V``)."""
+    values = []
+    for j, arg in enumerate(engine_args):
+        if arg == flag and j + 1 < len(engine_args):
+            values.append(engine_args[j + 1])
+        elif arg.startswith(flag + "="):
+            values.append(arg.split("=", 1)[1])
+    return values
+
+
+def _refuse_engine_args(engine_args: list[str]) -> None:
+    """Engine flags that would bypass the gate or leave the measured configuration."""
     for arg in engine_args:
         flag = arg.split("=", 1)[0]
         if flag in ("--device", "--devices"):
             raise SystemExit(f"{arg!r} in --engine-arg: pass the device as --device, which the GPU gate checks")
+    # Production UCI defaults, and the only configuration the stage model is valid for: one walker
+    # (concurrent walkers overlap their calls on one wall clock) and no eval cache (the cache answers
+    # calls without a forward, and the wrapper sits above it).
+    for flag, allowed in (("--walkers", "1"), ("--eval-cache-entries", "0")):
+        bad = [v for v in _engine_flag_values(engine_args, flag) if v.strip() != allowed]
+        if bad:
+            raise SystemExit(f"{flag} {bad[0]} in --engine-arg: this measures the UCI default "
+                             f"{flag} {allowed} only")
+
+
+# Above this share of the timed wall, time is going where no stage sees it: the run is invalid.
+DEFAULT_MAX_RESIDUAL_SHARE = 0.10
+# Stage sums may exceed a search's wall only by clock granularity.
+_OVERLAP_TOLERANCE = (0.005, 1e-4)  # (relative, absolute seconds)
+
+
+def validate(result: dict[str, Any], checks: dict[str, Any] | None, max_residual_share: float) -> list[str]:
+    """Why this run's stage attribution cannot be trusted (empty: valid)."""
+    reasons = []
+    for k, e in enumerate(result["searches"]):
+        if e.get("calling_threads", 0) > 1:
+            reasons.append(f"search {k} called the evaluator from {e['calling_threads']} threads (walkers > 1): "
+                           "overlapping calls cannot share one wall clock")
+        wall = float(e.get("wall_s") or 0.0)
+        staged = sum(float(e.get(f"{st}_s") or 0.0) for st in STAGES)
+        rel, absolute = _OVERLAP_TOLERANCE
+        if staged > wall * (1 + rel) + absolute:
+            reasons.append(f"search {k}: stages sum to {staged:.6f} s, more than its wall {wall:.6f} s "
+                           "(overlapping attribution)")
+    share = result["timed"].get("residual_share_of_wall")
+    if share is not None and share > max_residual_share:
+        reasons.append(f"unexplained residual is {share:.1%} of the timed wall (limit {max_residual_share:.0%})")
+    if checks is not None:
+        if checks.get("unwrapped_searches"):
+            reasons.append(f"{checks['unwrapped_searches']} search(es) ran on an evaluator other than the "
+                           "wrapper (a rebuild or health re-check replaced it): their calls were not timed")
+        if not checks.get("ledgers"):
+            reasons.append("no evaluator forward counter was found under the wrapper")
+        elif checks.get("wrapper_calls_after_ready") != checks.get("evaluator_forwards_after_ready"):
+            reasons.append(f"the wrapper timed {checks.get('wrapper_calls_after_ready')} calls but the evaluator "
+                           f"ran {checks.get('evaluator_forwards_after_ready')} forwards after warm-up")
+    return reasons
 
 
 def run_main(a: argparse.Namespace) -> int:
-    _refuse_device_override(a.engine_arg)
+    _refuse_engine_args(a.engine_arg)
     require_gpu_idle("search_stage_timing", allow_reason=a.allow_busy_gpu, device=a.device)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -712,16 +808,18 @@ def run_main(a: argparse.Namespace) -> int:
     if a.kernel_profile_calls and not kern.exists():
         raise SystemExit("--kernel-profile-calls was given but no profile was written: the window "
                          "was never reached after the engine's warm-up (see summary.json)")
-    concurrent = [k for k, e in enumerate(result["searches"]) if e["calling_threads"] > 1]
-    if concurrent:
-        raise SystemExit(
-            f"searches {concurrent} called the evaluator from more than one thread (walkers > 1): "
-            "overlapping calls cannot be attributed to one search's wall time. Run with one walker "
-            "(the UCI default, --walkers 1); the raw calls.jsonl is kept")
+    check_file = out / "calls.jsonl.check.json"
+    checks = json.loads(check_file.read_text()) if check_file.exists() else None
+    reasons = [] if a.no_trace else validate(result, checks, a.max_residual_share)
+    result.update({"checks": checks, "valid": not reasons, "invalid_reasons": reasons})
+    (out / "summary.json").write_text(json.dumps(result, indent=1, sort_keys=True) + "\n")
+    if reasons:
+        raise SystemExit("run is INVALID (summary.json and calls.jsonl kept):\n  - " + "\n  - ".join(reasons))
     t: dict[str, Any] = result["timed"]
     print(json.dumps({"label": a.label, "ready_s": round(result["ready_s"], 2), "nps_wall": t["nps_wall"],
                       "calls": t["calls"], "methods": t["methods"],
                       "us_per_call_mean": {k: v.get("mean") for k, v in t["stage_us_per_call"].items()},
+                      "residual_share_of_wall": t["residual_share_of_wall"],
                       "kernel_split_us": result.get("kernel_split_us")}, indent=1))
     return 0
 
@@ -821,6 +919,9 @@ def compare_kernels(old: list[dict[str, Any]], new: list[dict[str, Any]], top: i
 def compare_main(a: argparse.Namespace) -> int:
     dirs = [Path(p) for p in a.runs]
     runs = [json.loads((d / "summary.json").read_text()) for d in dirs]
+    invalid = [str(d) for d, r in zip(dirs, runs) if r.get("valid") is False]
+    if invalid:
+        raise SystemExit(f"invalid runs cannot be compared: {invalid} (see invalid_reasons in each summary)")
     res = compare([runs[0], runs[3]], [runs[1], runs[2]])
     kerns = [d / "calls.jsonl.kernels.json" for d in dirs]
     if all(k.exists() for k in kerns):
@@ -850,6 +951,8 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--no-trace", action="store_true", help="no wrapper: nps only, to price the wrapper")
     r.add_argument("--stub-forward", action="store_true", help="instant forward: CPU side only")
     r.add_argument("--kernel-profile-calls", default=None, metavar="A:B")
+    r.add_argument("--max-residual-share", type=float, default=DEFAULT_MAX_RESIDUAL_SHARE,
+                   help="unexplained wall share above which the run is invalid (default %(default)s)")
     r.add_argument("--ready-timeout", type=float, default=900.0)
     r.add_argument("--search-timeout", type=float, default=600.0)
     add_allow_busy_gpu_argument(r)

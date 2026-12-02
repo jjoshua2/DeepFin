@@ -28,6 +28,9 @@ def _no_gpu(monkeypatch: pytest.MonkeyPatch) -> None:
 def _run(tiny: Path, out: Path, *extra: str) -> dict[str, Any]:
     argv = ["run", "--checkpoint", str(tiny), "--device", "cpu", "--out", str(out), "--nodes", "300",
             "--reps", "2", "--engine-arg=--no-compile", "--search-timeout", "120", "--ready-timeout", "120",
+            # 300-node searches last milliseconds, so the UCI time around them is a large share of
+            # the wall; production's 20,000-node searches are held to the 10 % default.
+            "--max-residual-share", "0.9",
             *extra]
     assert sst.main(argv) == 0
     return json.loads((out / "summary.json").read_text())
@@ -61,6 +64,12 @@ def test_run_banks_every_evaluator_call_of_the_real_engine_and_excludes_profiled
     assert res["timed"]["bucket_rows_histogram"] == res["timed"]["rows_histogram"]
     assert "--profile-cuda" not in res["cmd"], "a cpu run never profiles CUDA"
     assert res["engine_cuda_initialized"] is False, "a cpu engine run must not initialise CUDA"
+    # Every forward after warm-up went through the wrapper, by the evaluator's own count.
+    checks = res["checks"]
+    assert checks["unwrapped_searches"] == 0
+    assert checks["ledgers"] == 1
+    assert checks["wrapper_calls_after_ready"] == checks["evaluator_forwards_after_ready"] > 0
+    assert res["valid"] is True
     # Every timed second is a stage or the residual.
     timed = res["timed"]
     assert sum(timed["stage_s"].values()) + timed["residual_s"] == pytest.approx(timed["wall_s"])
@@ -420,6 +429,58 @@ def test_concurrent_evaluator_callers_are_refused(tmp_path: Path, monkeypatch: p
                               "bestmove": "e2e4", "nodes": 1, "nps": 1}]}
 
     monkeypatch.setattr(sst, "drive", two_threads)
-    with pytest.raises(SystemExit, match="more than one thread"):
+    with pytest.raises(SystemExit, match=r"INVALID(.|\n)*2 threads"):
         sst.main(["run", "--checkpoint", "c", "--device", "cpu", "--out", str(out)])
     assert json.loads((out / "summary.json").read_text())["searches"][0]["calling_threads"] == 2
+
+
+@pytest.mark.parametrize("args", [["--engine-arg=--walkers=2"], ["--engine-arg=--walkers", "--engine-arg=4"],
+                                  ["--engine-arg=--eval-cache-entries=4096"]])
+def test_engine_configurations_outside_the_measured_default_are_refused(tmp_path: Path, args: list[str]) -> None:
+    with pytest.raises(SystemExit, match="UCI default"):
+        sst.main(["run", "--checkpoint", "c", "--device", "cpu", "--out", str(tmp_path / "r"), *args])
+    assert not (tmp_path / "r").exists()
+
+
+def _valid_result(**search: Any) -> dict[str, Any]:
+    entry = {"calling_threads": 1, "wall_s": 1.0, "between_s": 0.3, "call_s": 0.1, "overlap_s": 0.0,
+             "wait_s": 0.55, **search}
+    return {"searches": [entry], "timed": {"residual_share_of_wall": 1.0 - sum(
+        entry[f"{st}_s"] for st in sst.STAGES)}}
+
+
+def test_validate_marks_overlapping_or_unexplained_time_and_lost_calls_invalid() -> None:
+    ok_checks = {"unwrapped_searches": 0, "ledgers": 1, "wrapper_calls_after_ready": 5,
+                 "evaluator_forwards_after_ready": 5}
+    assert sst.validate(_valid_result(), ok_checks, 0.10) == []
+    # A fake overlapping stage: the stages claim more time than the search had.
+    over = sst.validate(_valid_result(wait_s=0.9), ok_checks, 0.10)
+    assert any("more than its wall" in r for r in over)
+    assert any("unexplained residual" in r for r in sst.validate(_valid_result(wait_s=0.3), ok_checks, 0.10))
+    assert any("other than the wrapper" in r
+               for r in sst.validate(_valid_result(), {**ok_checks, "unwrapped_searches": 1}, 0.10))
+    assert any("forwards after warm-up" in r
+               for r in sst.validate(_valid_result(), {**ok_checks, "evaluator_forwards_after_ready": 7}, 0.10))
+    assert any("no evaluator forward counter" in r
+               for r in sst.validate(_valid_result(), {**ok_checks, "ledgers": 0}, 0.10))
+
+
+def test_compare_refuses_an_invalid_run(tmp_path: Path) -> None:
+    for i in range(4):
+        (tmp_path / f"r{i}").mkdir()
+        (tmp_path / f"r{i}" / "summary.json").write_text(json.dumps({"valid": i != 2, "timed": {}}))
+    with pytest.raises(SystemExit, match="invalid runs"):
+        sst.main(["compare", *(str(tmp_path / f"r{i}") for i in range(4))])
+
+
+def test_a_search_that_ends_on_a_replaced_evaluator_is_counted(tmp_path: Path) -> None:
+    class _Worker:
+        def __init__(self, ev: Any) -> None:
+            self._evaluator = ev
+
+    trace = sst.Trace(tmp_path / "c", None, None)
+    trace.wrapper = sst.TimedEvaluator(_Inner(), trace)
+    trace.search_returned(_Worker(trace.wrapper))
+    assert trace.unwrapped_searches == 0
+    trace.search_returned(_Worker(_Inner()))  # a rebuild / health re-check installed a bare evaluator
+    assert trace.unwrapped_searches == 1
