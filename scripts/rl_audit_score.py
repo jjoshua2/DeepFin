@@ -11,7 +11,7 @@ array is either (N, 1858) (a policy / visit distribution or logits: its move
 is the legal argmax) or (N,) int (a move index in the 1858 compact space).
 
 Subcommands:
-  forward    NAME=CKPT ... -> priors npz (pol_NAME, wdl_NAME, sha_NAME)
+  forward    NAME=CKPT ... -> priors npz (pol_NAME, wdl_NAME, sha_NAME, batch_NAME)
   score      per net and ruler: top-1, calibration gap, entropy, each with a
              game-clustered SE; paired top-1 difference vs --reference; value
              SHAPE columns from the saved WDL logits; optional deep-SF regret
@@ -270,10 +270,14 @@ def cmd_forward(a: argparse.Namespace) -> int:
     have["rows_sha256"] = np.array(rows_sha)
     for name, ck in named(a.model):
         sha = sha256_file(Path(ck))
-        if f"pol_{name}" in have and str(have.get(f"sha_{name}")) == sha:
+        # A forward at another --batch is another readout (other GPU kernels): recompute, never reuse.
+        # Files written before --batch existed used 64.
+        if (f"pol_{name}" in have and str(have.get(f"sha_{name}")) == sha
+                and int(have.get(f"batch_{name}", 64)) == int(a.batch)):
             continue
-        pol, wdl = forward_logits(Path(ck), rows["x"], device=a.device)
-        have.update({f"pol_{name}": pol, f"wdl_{name}": wdl, f"sha_{name}": np.array(sha)})
+        pol, wdl = forward_logits(Path(ck), rows["x"], device=a.device, batch=a.batch)
+        have.update({f"pol_{name}": pol, f"wdl_{name}": wdl, f"sha_{name}": np.array(sha),
+                     f"batch_{name}": np.array(int(a.batch))})
         np.savez_compressed(out, **have)
         print(f"forward {name}: {pol.shape[0]} rows, sha {sha[:12]}", flush=True)
     return 0
@@ -826,6 +830,9 @@ def parser() -> argparse.ArgumentParser:
     f.add_argument("--model", action="append", required=True, metavar="NAME=CKPT")
     f.add_argument("--out", required=True)
     f.add_argument("--device", default="cpu")
+    f.add_argument("--batch", type=int, default=64,
+                   help="rows per forward; a different size changes the kernels a GPU picks "
+                        "(the stack cut-over's repeat perturbation, docs/operations.md)")
     s = sub.add_parser("score")
     s.add_argument("--rows", required=True)
     s.add_argument("--priors", required=True)

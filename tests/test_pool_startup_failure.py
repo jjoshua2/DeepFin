@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 
+from chess_anti_engine.async_safety import cleanup_notes
 from chess_anti_engine.uci.multi_gpu_pucv_pool import MultiGpuPucvConfig, MultiGpuPucvPool
 from chess_anti_engine.uci.walker_pool import WalkerPool, WalkerPoolConfig
 from tests.test_async_pipeline_safety import SentinelEvaluator, tree_root
@@ -132,7 +133,7 @@ def test_factory_startup_failure_retires_all_owned_evaluators(monkeypatch, stage
         assert all(ev.closed == 1 for ev in created)
         assert all(ev.closed_on.startswith('pucv-gpu-') for ev in created)
         if fail_close:
-            assert any('secondary evaluator close' in n for n in getattr(exc.value, '__notes__', ()))
+            assert any('secondary evaluator close' in n for n in cleanup_notes(exc.value))
     finally:
         if pool is not None:
             pool.close()
