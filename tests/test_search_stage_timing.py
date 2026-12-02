@@ -484,3 +484,33 @@ def test_a_search_that_ends_on_a_replaced_evaluator_is_counted(tmp_path: Path) -
     assert trace.unwrapped_searches == 0
     trace.search_returned(_Worker(_Inner()))  # a rebuild / health re-check installed a bare evaluator
     assert trace.unwrapped_searches == 1
+
+
+def test_a_missing_unreadable_or_incomplete_check_file_makes_the_run_invalid(tmp_path: Path) -> None:
+    for checks, why in ((None, "missing or unreadable"), ({"ledgers": 1}, "incomplete")):
+        reasons = sst.validate(_valid_result(), checks, 0.10)
+        assert any(why in r for r in reasons), (checks, reasons)
+    bad = tmp_path / "check.json"
+    bad.write_text("{not json")
+    assert sst.read_checks(bad) is None
+    assert sst.read_checks(tmp_path / "absent.json") is None
+    bad.write_text("[1, 2]")
+    assert sst.read_checks(bad) is None
+
+
+def test_a_traced_run_without_the_engine_check_file_is_refused_and_compare_rejects_it(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    out = tmp_path / "r"
+
+    def no_check_file(*_a: Any, **_k: Any) -> dict[str, Any]:
+        rec = {"i": 0, "thread": 1, "method": "evaluate_inplace_async", "rows": 8, "live_rows": None,
+               "profiled": False, "t0": 10, "call_ns": 50, "t_end": 60}
+        (out / "calls.jsonl").write_text(json.dumps(rec) + "\n")
+        return {"ready_s": 1.0, "transcript": [], "returncode": 0,
+                "searches": [{"rep": 0, "fen": "x", "go_ns": 0, "bestmove_ns": 100, "wall_s": 1e-7,
+                              "bestmove": "e2e4", "nodes": 1, "nps": 1}]}
+
+    monkeypatch.setattr(sst, "drive", no_check_file)
+    with pytest.raises(SystemExit, match=r"check\.json is missing"):
+        sst.main(["run", "--checkpoint", "c", "--device", "cpu", "--out", str(out), "--max-residual-share", "1"])
+    assert json.loads((out / "summary.json").read_text())["valid"] is False

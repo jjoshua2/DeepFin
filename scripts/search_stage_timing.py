@@ -724,6 +724,18 @@ DEFAULT_MAX_RESIDUAL_SHARE = 0.10
 _OVERLAP_TOLERANCE = (0.005, 1e-4)  # (relative, absolute seconds)
 
 
+_CHECK_KEYS = ("unwrapped_searches", "wrapper_calls_after_ready", "evaluator_forwards_after_ready", "ledgers")
+
+
+def read_checks(path: Path) -> dict[str, Any] | None:
+    """The engine child's check file, or None when it is missing or unreadable (never an exception)."""
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def validate(result: dict[str, Any], checks: dict[str, Any] | None, max_residual_share: float) -> list[str]:
     """Why this run's stage attribution cannot be trusted (empty: valid)."""
     reasons = []
@@ -740,7 +752,15 @@ def validate(result: dict[str, Any], checks: dict[str, Any] | None, max_residual
     share = result["timed"].get("residual_share_of_wall")
     if share is not None and share > max_residual_share:
         reasons.append(f"unexplained residual is {share:.1%} of the timed wall (limit {max_residual_share:.0%})")
-    if checks is not None:
+    # Fail closed: without the engine's own checks nothing proves every call was timed.
+    missing = None if checks is None else [k for k in _CHECK_KEYS if k not in checks]
+    if checks is None:
+        reasons.append("calls.jsonl.check.json is missing or unreadable: the engine's wrapper-identity and "
+                       "forward-count checks cannot be confirmed")
+    elif missing:
+        reasons.append(f"calls.jsonl.check.json is incomplete (missing {missing}): the engine's checks "
+                       "cannot be confirmed")
+    else:
         if checks.get("unwrapped_searches"):
             reasons.append(f"{checks['unwrapped_searches']} search(es) ran on an evaluator other than the "
                            "wrapper (a rebuild or health re-check replaced it): their calls were not timed")
@@ -809,7 +829,7 @@ def run_main(a: argparse.Namespace) -> int:
         raise SystemExit("--kernel-profile-calls was given but no profile was written: the window "
                          "was never reached after the engine's warm-up (see summary.json)")
     check_file = out / "calls.jsonl.check.json"
-    checks = json.loads(check_file.read_text()) if check_file.exists() else None
+    checks = read_checks(check_file)
     reasons = [] if a.no_trace else validate(result, checks, a.max_residual_share)
     result.update({"checks": checks, "valid": not reasons, "invalid_reasons": reasons})
     (out / "summary.json").write_text(json.dumps(result, indent=1, sort_keys=True) + "\n")
@@ -820,6 +840,11 @@ def run_main(a: argparse.Namespace) -> int:
                       "calls": t["calls"], "methods": t["methods"],
                       "us_per_call_mean": {k: v.get("mean") for k, v in t["stage_us_per_call"].items()},
                       "residual_share_of_wall": t["residual_share_of_wall"],
+                      # Verified equal on CPU only so far: the first GPU run must show these two equal.
+                      "forward_count_check": {
+                          "wrapper_calls_after_ready": (checks or {}).get("wrapper_calls_after_ready"),
+                          "evaluator_forwards_after_ready": (checks or {}).get("evaluator_forwards_after_ready"),
+                          "note": "equality verified on CPU only; confirm it on the first CUDA run"},
                       "kernel_split_us": result.get("kernel_split_us")}, indent=1))
     return 0
 
