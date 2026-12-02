@@ -185,7 +185,7 @@ def test_slot_broker_failed_launch_drains_before_retry_or_retires(monkeypatch, m
         assert broker._hang_watchdog.pending
         assert stream.loans
         assert any(entry[0] is broker for entry in safety._quarantine)
-        assert any("backend poisoned" in note for note in getattr(error, "__notes__", ()))
+        assert any("backend poisoned" in note for note in safety.cleanup_notes(error))
         before = len(events)
         with pytest.raises(RuntimeError, match="poisoned"):
             broker._process_batch([slot])
@@ -395,7 +395,7 @@ def test_partial_thread_start_unwinds_started_workers(monkeypatch, kind, failed_
             assert all(ch is None for ch in pool._chunkers)
             assert all(ev is None for ev in pool._evals)
             if cleanup_fails and failed_index:
-                assert any("startup evaluator cleanup failed" in note for note in getattr(primary, "__notes__", ()))
+                assert any("startup evaluator cleanup failed" in note for note in safety.cleanup_notes(primary))
         else:
             assert all(not ev.closed for ev in evaluators)
     finally:

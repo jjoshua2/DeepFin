@@ -617,8 +617,18 @@ def _merge_cli_with_yaml_defaults(args, cfg: dict) -> None:
     if args.password_file is None and cfg.get("password_file"):
         args.password_file = str(cfg.get("password_file"))
 
+  # ⚑ strict_config_bool, not truthiness, for the same reason as
+  # allow_cleartext_http above. Both flags make this worker RUN code the server
+  # sends -- `self_update` pip-installs a server-provided wheel and re-execs,
+  # `stockfish_from_server` executes a server-provided binary -- so
+  # `self_update: "false"` must not turn them ON. `bool("false")` is True.
+  # A null value is treated as absent (the off direction).
     for flag in ("self_update", "stockfish_from_server"):
-        if not bool(getattr(args, flag)) and bool(cfg.get(flag, False)):
+        if (
+            not bool(getattr(args, flag))
+            and cfg.get(flag) is not None
+            and strict_config_bool(cfg.get(flag), key=flag, source="worker.yaml")
+        ):
             setattr(args, flag, True)
 
     if args.sf_workers is None:
