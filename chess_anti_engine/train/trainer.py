@@ -186,6 +186,77 @@ class UnsupportedWarmStartError(Exception):
     """
 
 
+@dataclass(frozen=True)
+class CheckpointLoadReport:
+    """What ``Trainer.load`` actually restored from a ``trainer.pt``.
+
+    ``Trainer.load`` is deliberately tolerant: it is the warm-start loader as
+    well as the resume loader, so a missing or incompatible optimizer,
+    scheduler, ZClip EMA, step or peak LR falls back to a fresh value with at
+    most a log line. A warm start wants that. A resume of the SAME trial must
+    not: model, optimizer, RNG, sampler and schedule are restored together or
+    not at all. This record is what lets the resume path
+    (``tune.trainable_init._restore_from_ray_checkpoint``) tell the two apart
+    without re-reading the checkpoint.
+
+    ``payload_keys`` is the set of top-level keys the file carried; the
+    ``model_*`` tuples are ``TolerantLoadReport``'s (tensors left at their
+    fresh initialisation, or checkpoint tensors the model ignored).
+    """
+
+    payload_keys: frozenset[str]
+    model_missing: tuple[str, ...]
+    model_shape_skipped: tuple[str, ...]
+    model_unexpected: tuple[str, ...]
+    optimizer_restored: bool
+    scheduler_restored: bool
+    swa_expected: bool
+    swa_restored: bool
+    # Parameters whose optimizer moments were DROPPED after an accepted load
+    # (``reset_mismatched_optimizer_state``): they restart at zero moments.
+    optimizer_slots_reset: tuple[str, ...] = ()
+    # ``load_zclip_state`` took the checkpoint's adaptive EMA. False with
+    # ``zclip_payload_poisoned`` is the loader's deliberate refusal of a
+    # non-finite or negative-variance EMA (a fresh warmup is the designed
+    # recovery from a poisoned clipper); False without it is a lost EMA.
+    zclip_restored: bool = True
+    zclip_payload_poisoned: bool = False
+    # The optimizer payload was ACCEPTED, the checkpoint had trained
+    # (``step > 0``), yet some optimizer PART holds no per-parameter state at
+    # all (``optimizer_parts_without_state``: the whole optimizer, or one child
+    # of a chained one): its moments would cold-start while
+    # ``optimizer_restored`` reads True. Individual parameters may legitimately
+    # lack slots -- unused ones -- so only an all-empty part is decided.
+    optimizer_state_empty: bool = False
+    optimizer_empty_parts: tuple[str, ...] = ()
+
+
+def _int_or_zero(value: Any) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+def zclip_payload_is_poisoned(state: Any) -> bool:
+    """True for a ZClip payload ``load_zclip_state`` refuses as poisoned.
+
+    Mirrors that method's two deliberate refusals (non-finite mean/var/buffer,
+    negative variance); malformed or absent payloads are NOT poisoned, they
+    are missing state.
+    """
+    if not isinstance(state, dict):
+        return False
+    try:
+        mean, var = state.get("mean"), state.get("var")
+        values = [float(v) for v in (mean, var, *(state.get("buffer") or [])) if v is not None]
+    except (TypeError, ValueError):
+        return False
+    if not all(math.isfinite(v) for v in values):
+        return True
+    return var is not None and float(var) < 0.0
+
+
 class UntrustedOptimizerStateError(ValueError):
     """The donor optimizer state could not be re-keyed by NAME, and its INDEX
     order must not be trusted either.
@@ -1111,6 +1182,27 @@ def _unwrap_optimizer(opt: torch.optim.Optimizer) -> torch.optim.Optimizer:
             break
         opt = base
     return opt
+
+
+def optimizer_parts_without_state(opt: torch.optim.Optimizer) -> list[str]:
+    """The parts of ``opt`` that hold NO per-parameter state, as labels.
+
+    Asks each layout the trainer builds where its state lives instead of
+    probing one payload key: a ``.base`` wrapper (``SODAWeightDecayWrapper``)
+    is unwrapped to what it wraps; a ``_ChainedOptimizer`` (scoped SOAP) keeps
+    its state in its children, each checked on its own; every other optimizer
+    (NAdam, AdamW, SOAP, Muon/Aurora with aux Adam) keeps it in ``.state``.
+    After a trained checkpoint is loaded, every part should hold some; one that
+    holds none would cold-start all of its moments.
+    """
+    inner = _unwrap_optimizer(opt)
+    if isinstance(inner, _ChainedOptimizer):
+        return [
+            f"optimizers[{i}] ({type(child).__name__})"
+            for i, child in enumerate(inner.optimizers)
+            if optimizer_parts_without_state(child)
+        ]
+    return [] if any(bool(v) for v in inner.state.values()) else [type(inner).__name__]
 
 
 @dataclass(frozen=True)
@@ -3012,6 +3104,14 @@ class Trainer:
   # with direct Trainer() construction in tests.
         self._model_config = model_config
         self.fresh_rl_donor_provenance: dict[str, Any] | None = None
+        # Set by every ``load()``; see ``CheckpointLoadReport``.
+        self.last_load_report: CheckpointLoadReport | None = None
+        # Set by the resume check when the ONE opt-in override was used.
+        self.resume_reset_nonfinite_zclip: bool = False
+        # Set by the resume path when an ACKNOWLEDGED config-owned migration was
+        # applied ({"keys": {key: [checkpoint, run]}, "tensors": [...]}); written
+        # into trial_meta.json and the result row.
+        self.resume_accepted_migration: dict[str, Any] | None = None
         self._input_history_encoding = normalize_lc0_history_encoding(
             model_config.input_history_encoding if model_config is not None else None
         )
@@ -7125,6 +7225,7 @@ class Trainer:
 
         # Trainer checkpoints include optimizer/scheduler/RNG pickles, so resume needs the
         # full trusted checkpoint payload rather than PyTorch's weights-only loader.
+        self.last_load_report = None
         ckpt = torch.load(str(path), map_location=self.device, weights_only=False)
         if exact_resume and ckpt.get("grad_clip_mode", "zclip") != self.grad_clip_mode:
             raise ValueError("exact resume requires identical grad_clip_mode")
@@ -7154,11 +7255,19 @@ class Trainer:
                 )
             self.step = int(ckpt["step"])
             self.writer.add_scalar("zclip/restored", 1.0, self.step)
+            self.last_load_report = CheckpointLoadReport(
+                payload_keys=frozenset(str(k) for k in ckpt),
+                model_missing=(), model_shape_skipped=(), model_unexpected=(),
+                optimizer_restored=True, scheduler_restored=True,
+                swa_expected=self._swa_model is not None,
+                swa_restored=self._swa_model is not None,
+            )
             return
-        load_state_dict_tolerant(self.model, ckpt["model"], label="resume")
+        model_report = load_state_dict_tolerant(self.model, ckpt["model"], label="resume")
         fresh_opt_state = self.opt.state_dict()
         fresh_scheduler_state = self._scheduler.state_dict()
         optimizer_state_loaded = True
+        optimizer_slots_reset: tuple[str, ...] = ()
         try:
             opt_state = ckpt["opt"]
             n_ckpt_params = sum(len(g.get("params", ())) for g in opt_state.get("param_groups", []))
@@ -7322,6 +7431,8 @@ class Trainer:
                 self.opt,
                 param_names={id(p): n for n, p in self.model.named_parameters()},
             )
+            # Entries read 'name (shape) <- stale ...'; the report keeps the name.
+            optimizer_slots_reset = tuple(str(r).split(" ", 1)[0] for r in reset)
             if reset:
                 logging.getLogger(__name__).warning(
                     "Dropped donor optimizer state for %d parameter(s) whose "
@@ -7413,6 +7524,7 @@ class Trainer:
                 "checkpoint's gradient-norm statistics describe a different "
                 "model. Starting a fresh EMA warmup",
             )
+        swa_restored = False
         if "swa_model" in ckpt and self._swa_model is not None:
             try:
                 # Checkpoints store SWA weights wrap-agnostic (module.*), but a
@@ -7425,6 +7537,7 @@ class Trainer:
                         ckpt["swa_model"], reference=self._swa_model.state_dict(),
                     )
                 )
+                swa_restored = True
             except (RuntimeError, KeyError) as exc:
                 logging.getLogger(__name__).warning(
                     "SWA model state incompatible, reinitialising: %s", exc,
@@ -7444,6 +7557,25 @@ class Trainer:
         if zclip_restored and self.zclip.initialized:
             self.writer.add_scalar("zclip/ema_mean", float(self.zclip.mean or 0.0), self.step)
             self.writer.add_scalar("zclip/ema_var", float(self.zclip.var or 0.0), self.step)
+        empty_parts = (
+            tuple(optimizer_parts_without_state(self.opt))
+            if optimizer_state_loaded and _int_or_zero(ckpt.get("step")) > 0 else ()
+        )
+        self.last_load_report = CheckpointLoadReport(
+            payload_keys=frozenset(str(k) for k in ckpt),
+            model_missing=tuple(model_report.missing),
+            model_shape_skipped=tuple(model_report.shape_skipped),
+            model_unexpected=tuple(model_report.unexpected),
+            optimizer_restored=optimizer_state_loaded,
+            scheduler_restored=scheduler_state_loaded,
+            swa_expected=self._swa_model is not None,
+            swa_restored=swa_restored,
+            optimizer_slots_reset=optimizer_slots_reset,
+            zclip_restored=zclip_restored,
+            zclip_payload_poisoned=zclip_payload_is_poisoned(ckpt.get("zclip")),
+            optimizer_state_empty=bool(empty_parts),
+            optimizer_empty_parts=empty_parts,
+        )
 
     def export_swa(self, path: Path, dataloader: Any = None) -> None:
         """Export the SWA-averaged model weights.

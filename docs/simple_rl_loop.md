@@ -423,6 +423,22 @@ before the flag counts as 1). The distribution is argued equivalent, not
 identical: each game runs the same search, targets and sampling at any K; the
 collect gates (G-C1 to G-C11) are the check.
 
+Several GPUs: `--collect-devices cuda:0,cuda:1` puts process k on device
+k mod N (`collect.proc_device`). Placement only: seeds, opening slices and
+per-game streams are those of K, so the rows are the rows of the same K on one
+device up to each device's floating point (CPU stand-in: bit-identical,
+`tests/test_simple_rl_collect_devices.py`). It is not pinned and an arm need not
+match it, and it is left out of `plan.json`: a resume on another list keeps every
+finished process and committed game and runs the rest on the new assignment. Each
+process refuses to start unless its model loaded on its assigned device. Every entry must be of `--device`'s type (which still decides
+autocast), CUDA entries name their index, none repeats, and K must be at least N
+(no listed device may sit idle). A defaulted K is the table's process count per
+device (2 GPUs above 16 sims: 6 x 128). Each device is memory-checked for its own
+processes (`stats.gpu_memory_check.devices`), and each process records its
+assigned `device` and observed `model_device` in `stats.procs`. Spawned processes
+make their device current (`torch.cuda.set_device`). The GPU launch gate stays
+whole-machine: it refuses if any card is busy.
+
 Resume: `plan.json` records K, the per-process seeds and opening ids, the
 checkpoint sha256 and the settings. A killed collect whose plan is unchanged
 keeps every process that wrote `done.json` (and whose shards and games.jsonl
@@ -500,7 +516,7 @@ still match it). An unfinished process resumes at game granularity:
   the merge still refuses an opening (or dole index) played twice or dropped.
 - `plan.json` includes the code identity (git commit and a digest of every
   source and compiled-extension file of the package): a deploy between a kill
-  and its resume redoes the collect whole instead of mixing versions.
+  and its resume refuses instead of mixing versions (redo it with `--redo`).
 - Durability: games.jsonl lines are fsynced; the zarr stores, meta files,
   commit records and the journal are not. The commit protocol covers a killed
   process (SIGKILL, OOM kill, Ctrl-C), whose completed writes the kernel still
@@ -525,7 +541,9 @@ rerun to continue at the next dole index; the resume record says
 `previous_stop: "drain"` and `dealt_before`. Nothing is in flight after a drain,
 so the journal is empty and nothing is forced.
 
-Any other unsealed attempt (changed plan) is redone whole.
+Any other unsealed attempt (changed plan) is refused with the keys that differ and
+nothing is deleted; `collect --generation G --redo` removes it and collects the
+generation whole.
 
 Process hygiene: children are spawned (never forked). Each child arms a
 parent-death signal against the driver, so a SIGKILL or SIGTERM of the driver

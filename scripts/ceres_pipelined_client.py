@@ -15,6 +15,27 @@ import select
 from typing import Any
 
 
+# ⚑ A HOST-WIDE /proc SCAN RACES EVERY PROCESS EXIT ON THE MACHINE. The retained
+# cleanup's ``members``/``descendants`` read ``/proc/<pid>/stat`` for EVERY pid,
+# catching only FileNotFoundError. A process reaped between that file's open()
+# and its read() raises ESRCH (ProcessLookupError) instead, so any unrelated
+# process exiting mid-scan aborted the wire turn and failed every pending
+# future (CI run 46747303900, shard 9). A fresh scan no longer lists the reaped
+# pid, so the scan is retried; an error that persists still raises.
+PROC_SCAN_ATTEMPTS = 8
+
+
+def owned_identities(cleanup: Any, pid: int) -> list[Any]:
+    """``cleanup.members(pid) + cleanup.descendants(pid)``, retried across ESRCH."""
+    for attempt in range(PROC_SCAN_ATTEMPTS):
+        try:
+            return cleanup.members(pid) + cleanup.descendants(pid)
+        except ProcessLookupError:
+            if attempt == PROC_SCAN_ATTEMPTS - 1:
+                raise
+    raise AssertionError("unreachable")
+
+
 class PipelinedCompanion:
     def __init__(self, client: Any, units: tuple[str, ...], *, max_pending: int, wire_bytes: int) -> None:
         self.validate_bounds(units, max_pending=max_pending, wire_bytes=wire_bytes)
@@ -96,7 +117,7 @@ class PipelinedCompanion:
             c.check_priority()
             if c.child.poll() is not None:
                 raise RuntimeError("owned Ceres service exited with pending publication")
-            c.seen.extend(identity for identity in c.cleanup.members(c.child.pid) + c.cleanup.descendants(c.child.pid)
+            c.seen.extend(identity for identity in owned_identities(c.cleanup, c.child.pid)
                           if identity not in c.seen)
             if self._out:
                 try:

@@ -70,6 +70,12 @@ MIN_SEARCH_CHUNK_SIMS = 16
 _MIN_SEARCH_FIXED_MS = 8.0
 
 
+def unmeasured_min_chunk_ms() -> float:
+    """The minimal chunk's wall time `minimal_search_cost_ms` assumes before
+    any chunk is timed: its default price less the fixed per-search cost."""
+    return float(_CLOCK_SEARCH_SLACK_MS) - _MIN_SEARCH_FIXED_MS
+
+
 def minimal_search_cost_ms(min_chunk_ms: float | None) -> float:
     """Wall time of one minimal search, given the predicted wall time of one
     `MIN_SEARCH_CHUNK_SIMS`-sim chunk (None: not measured yet)."""
