@@ -66,6 +66,16 @@ def note_cleanup(error: BaseException, message: str) -> None:
         setattr(error, "_async_cleanup_notes", (*notes, message))
 
 
+def cleanup_notes(error: BaseException) -> tuple[str, ...]:
+    """Every note ``note_cleanup`` attached, on any Python.
+
+    CPython 3.11+ keeps them in ``__notes__``; on 3.10 (the production venv)
+    ``BaseException.add_note`` does not exist and they live in
+    ``_async_cleanup_notes``. A reader of ``__notes__`` alone sees nothing there.
+    """
+    return (*getattr(error, "__notes__", ()), *getattr(error, "_async_cleanup_notes", ()))
+
+
 def pending_receipt(handle: tuple[Any, ...]) -> Any:
     return handle[3] if handle[0] == "gpu_full" else handle[5]
 
