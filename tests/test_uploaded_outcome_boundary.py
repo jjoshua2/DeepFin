@@ -33,6 +33,7 @@ from chess_anti_engine.selfplay.config import (
 )
 from chess_anti_engine.selfplay.manager import CompletedGameBatch
 from chess_anti_engine.selfplay.opening import OpeningConfig
+from chess_anti_engine.worker_buffer import _buffer_add_completed_game, _BufferedUpload
 from tests.selfplay_helpers import FakeStockfish, UniformPolicyValueModel
 
 TB_3MAN = str(Path(__file__).parent / "fixtures" / "syzygy_3man")
@@ -61,9 +62,23 @@ def _run(*, games: int, search: SearchConfig, game: GameConfig,
     return stats, completed, audits
 
 
+def _upload_buffer(completed: list[CompletedGameBatch]) -> _BufferedUpload:
+    """Feed the batches through the worker's real upload buffer.
+
+    Its counters are what `_flush_upload_buffer_to_pending` writes verbatim into
+    the shard meta that ingest reads. Summing the callbacks alone would let a
+    fix that emits the batch, but has the buffer drop it, pass.
+    """
+    buf = _BufferedUpload()
+    for batch in completed:
+        _buffer_add_completed_game(buf=buf, game_batch=batch, now_s=0.0,
+                                   model_sha="ab" * 32, model_step=1)
+    return buf
+
+
 def _uploaded_wdl(completed: list[CompletedGameBatch]) -> tuple[int, int, int, int]:
-    return (sum(b.games for b in completed), sum(b.w for b in completed),
-            sum(b.d for b in completed), sum(b.l for b in completed))
+    buf = _upload_buffer(completed)
+    return (buf.games, buf.w, buf.d, buf.l)
 
 
 # ---- #1597: zero-row games ---------------------------------------------------
@@ -116,6 +131,7 @@ def _fifty_move_game(tmp_path: Path, *, syzygy_path: str | None):
 
 def _assert_uploaded_as_fifty_move_draws(completed: list[CompletedGameBatch]) -> None:
     assert len(completed) == 2
+    assert _upload_buffer(completed).total_draw_games == 2, "uploaded results are not the board's draws"
     for batch in completed:
         # The game really is the fixture's two plies (both kept), not some
         # other game that happened to draw.
