@@ -388,3 +388,14 @@ class AccessGuard:
     def failed_auth_count(self, ip: str, username: str | None = None) -> int:
         with self._lock:
             return self._failed_auth.count(ip, time.time(), username)
+
+    def failed_auth_blocked(self, ip: str | None, username: str | None = None) -> str | None:
+        """Which budget is spent for this caller now: "account", "address" or None.
+
+        The same predicate `check_auth_attempt_allowed` raises on, as a value,
+        so a caller can log the failure that spent a budget.
+        """
+        if not ip:
+            return None
+        with self._lock:
+            return self._failed_auth.blocked_reason(ip, username, time.time())

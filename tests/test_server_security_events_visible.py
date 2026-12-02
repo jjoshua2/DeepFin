@@ -66,3 +66,39 @@ def test_the_lan_default_start_adds_no_visible_line(
     disabled = _records(caplog, "worker self-registration is disabled")
     assert len(disabled) == 1
     assert disabled[0].levelno < floor
+
+
+def test_the_registration_line_escapes_the_username(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The username is rendered with `%r`, so a CR/LF in it cannot forge a
+    second log line. Asserted on the quoting, which holds for every name the
+    username policy admits, too."""
+    from fastapi.testclient import TestClient
+
+    with caplog.at_level(logging.DEBUG, logger="chess_anti_engine.server"):
+        client = TestClient(_app(tmp_path, self_register=True), client=("203.0.113.7", 1))
+        r = client.post(
+            "/v1/report_bad_shard", json={"sha256": "0" * 64, "reason": "probe"},
+            auth=("newcomer", "a-long-enough-password"), headers=_HEADERS,
+        )
+    assert r.status_code == 200, r.text
+    (created,) = _records(caplog, "registered new worker account")
+    assert repr("newcomer") in created.getMessage()
+
+
+def test_the_registration_race_loser_line_reaches_server_log(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from tests.test_worker_self_registration import _race
+
+    floor = _uvicorn_effective_level("chess_anti_engine.server")
+    client = TestClient(_app(tmp_path, self_register=True), client=("203.0.113.7", 1))
+    with caplog.at_level(logging.DEBUG, logger="chess_anti_engine.server"):
+        results = _race(client, "racer", [f"password-number-{i}" for i in range(6)])
+    assert sum(1 for _, code in results if code == 200) == 1, results
+    losers = _records(caplog, "lost the registration race")
+    assert losers, "no race-loser line was logged"
+    assert all(rec.levelno >= floor for rec in losers), [r.levelname for r in losers]
