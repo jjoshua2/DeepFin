@@ -417,6 +417,35 @@ def test_every_go_is_answered_once_and_legally(engine: UciProc, go: str) -> None
     assert not [line for line in engine.drain() if line.startswith("bestmove")]
 
 
+def test_go_depth_stops_near_its_depth(engine: UciProc) -> None:
+    """The PV length is checked between chunks: a first chunk of ChunkSims
+    (2048) answered `go depth 3` with a depth-5 PV, and `go depth 0` searched.
+    Now `go depth 0` does not search (and says so, without the declined-root
+    line), and the chunks are 16, 16, 32, 64, ...: the total is 16 * 2**k, so
+    the search stops within 2x the nodes the depth needed."""
+    nodes = {}
+    for depth in (0, 2, 4):
+        engine.send("ucinewgame")
+        lines, _ = engine.go("position startpos", f"go depth {depth}", timeout_s=120.0)
+        _check_answer(chess.Board(), lines)
+        last = [line for line in lines if line.startswith("info depth")][-1]
+        nodes[depth] = int(last.split(" nodes ")[1].split()[0])
+        reached = int(last.split()[2])
+        if depth > 0:
+            assert reached >= depth, last
+        else:
+            assert any("search skipped reason=go_depth_0" in line for line in lines), lines
+            assert not any("prior_only_root" in line for line in lines), lines
+    assert nodes[0] == 0, nodes  # no search at all
+    for depth in (2, 4):
+        n = nodes[depth]
+        assert n >= 16, nodes
+        assert n % 16 == 0, nodes
+        assert (n // 16) & (n // 16 - 1) == 0, nodes  # 16 * 2**k
+    assert nodes[2] <= 32, nodes  # a 2-ply PV needs at most two minimal chunks here
+    assert nodes[2] <= nodes[4], nodes
+
+
 def test_go_mate_finds_and_scores_a_mate(engine: UciProc) -> None:
     position = "position fen 6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1"
     lines, _ = engine.go(position, "go mate 1")

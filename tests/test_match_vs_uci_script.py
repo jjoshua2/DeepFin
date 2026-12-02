@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast
 
 import chess
 import chess.engine
+import chess.syzygy
 import pytest
 
 from tests.script_loading import load_script_module
@@ -166,11 +167,78 @@ def test_tb_adjudicate_result_maps_wdl_from_side_to_move() -> None:
             del board
             return 2
 
+        def probe_dtz(self, board: chess.Board) -> int:
+            del board
+            return 9
+
     white_to_move = chess.Board("6k1/8/8/8/8/8/8/KQ6 w - - 0 1")
     black_to_move = chess.Board("6k1/8/8/8/8/8/8/KQ6 b - - 0 1")
 
     assert module._tb_adjudicate_result(white_to_move, FakeTablebase(), max_pieces=4) == "1-0"
     assert module._tb_adjudicate_result(black_to_move, FakeTablebase(), max_pieces=4) == "0-1"
+
+
+class _FixedTablebase:
+    def __init__(self, wdl: int, dtz: int | None = None) -> None:
+        self.wdl, self.dtz = wdl, dtz
+
+    def probe_wdl(self, board: chess.Board) -> int:
+        del board
+        return self.wdl
+
+    def probe_dtz(self, board: chess.Board) -> int:
+        del board
+        if self.dtz is None:
+            raise chess.syzygy.MissingTableError("no dtz")
+        return self.dtz
+
+
+@pytest.mark.parametrize(("wdl", "dtz", "clock", "want"), [
+    (1, 105, 0, "1/2-1/2"),     # cursed win: a 50-move draw, never "1-0"
+    (-1, -105, 0, "1/2-1/2"),   # blessed loss
+    (1, 105, 40, "1/2-1/2"),    # ... at any clock
+    (0, 0, 70, "1/2-1/2"),
+    (2, 9, 0, "1-0"),           # reset clock: decisive
+    (-2, -9, 0, "0-1"),
+    (2, 40, 59, None),          # positive clock: the strict rule plays on
+    (-2, -3, 1, None),
+    (2, -9, 0, None),           # WDL/DTZ sign mismatch: strict refuses -> play on
+    (2, 150, 0, None),          # WDL/DTZ magnitude mismatch
+    (2, None, 0, None),         # no DTZ table: strict refuses -> play on
+])
+def test_tb_adjudicate_result_is_the_strict_rule50_status(
+    wdl: int, dtz: int | None, clock: int, want: str | None,
+) -> None:
+    module = _load_match_vs_uci_module()
+    board = chess.Board(f"6k1/8/8/8/8/8/8/KQ6 w - - {clock} 80")
+    assert module._tb_adjudicate_result(board, _FixedTablebase(wdl, dtz), max_pieces=4) == want
+    # The same answer as the strict primitive arena_standard uses (not a copy).
+    from chess_anti_engine.tablebase import MatchTablebaseError, rule50_match_result
+    try:
+        strict = rule50_match_result(board, cast(Any, _FixedTablebase(wdl, dtz)), max_pieces=4)
+    except MatchTablebaseError:
+        strict = None
+    assert strict == want
+
+
+def test_tb_adjudicate_result_maps_black_to_move() -> None:
+    module = _load_match_vs_uci_module()
+    board = chess.Board("6k1/8/8/8/8/8/8/KQ6 b - - 0 80")
+    assert module._tb_adjudicate_result(board, _FixedTablebase(2, 9), max_pieces=4) == "0-1"
+    assert module._tb_adjudicate_result(board, _FixedTablebase(-2, -9), max_pieces=4) == "1-0"
+
+
+def test_tb_adjudicate_result_without_tables_loads_no_tablebase_module(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With adjudication off the helper runs every ply; it must not import the
+    tablebase module (native extensions) -- a match without Syzygy runs in a
+    checkout without built extensions."""
+    module = _load_match_vs_uci_module()
+    monkeypatch.setitem(sys.modules, "chess_anti_engine.tablebase", None)  # import raises
+    board = chess.Board("6k1/8/8/8/8/8/8/KQ6 b - - 0 80")
+    assert module._tb_adjudicate_result(board, None, max_pieces=6) is None
+    assert module._tb_adjudicate_result(chess.Board(), _FixedTablebase(2, 9), max_pieces=6) is None
 
 
 def test_validate_syzygy_adjudicator_requires_wdl_tables() -> None:
