@@ -92,7 +92,14 @@ def test_uci_incomplete_bank_rejected(tmp_path):
         op.validate_match_bank(item, {'wins': 2, 'draws': 0, 'losses': 0})
 
 
-def test_arena_launch_caps_threads_and_persists_intent(tmp_path, monkeypatch):
+def _runtime_script(runtime, script, *, draw_rule_flag):
+    path = runtime/'scripts'/script
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('p.add_argument("--draw-rule", choices=DRAW_RULES)\n' if draw_rule_flag else 'p.parse_args()\n')
+
+
+@pytest.mark.parametrize('draw_rule_flag', [False, True], ids=['pre_1604_runtime', 'post_1604_runtime'])
+def test_arena_launch_caps_threads_and_persists_intent(tmp_path, monkeypatch, draw_rule_flag):
     loop = tmp_path/'loop'
     loop.mkdir()
     item = {'id': 'new', 'out': str(tmp_path/'out'), 'games': 2, 'sims': 1,
@@ -100,6 +107,7 @@ def test_arena_launch_caps_threads_and_persists_intent(tmp_path, monkeypatch):
             'candidate': 'candidate.pt', 'reference': 'reference.pt'}
     monkeypatch.setattr(op, 'LOOP', loop)
     monkeypatch.setattr(op, 'RUNTIME', tmp_path)
+    _runtime_script(tmp_path, 'arena_standard.py', draw_rule_flag=draw_rule_flag)
     monkeypatch.setattr(op, 'gpu_apps', lambda: '')
     monkeypatch.setattr(op, 'mem_avail_gib', lambda: 64)
     monkeypatch.setattr(op, 'disk_free_gib', lambda _path: 200)
@@ -117,12 +125,31 @@ def test_arena_launch_caps_threads_and_persists_intent(tmp_path, monkeypatch):
     assert 'OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2' in wrapper
     assert '--kill-after=30s 100s' in wrapper
     assert item['status'] == 'running'
-    # #1604: the rule is passed explicitly and written into the item's plan; an
-    # item registered without it reads as the legacy claimable rule.
+    # #1604: an item registered without a rule reads as the legacy claimable
+    # rule, written into the item's plan. A runtime that defines --draw-rule is
+    # told it explicitly; the frozen pre-#1604 runtime has no such flag (its
+    # argparse would refuse the launch) and plays only claimable.
     command = op.load(Path(str(item['out'])) / 'command.json')
     assert command['draw_rule'] == 'claimable'
     argv = command['command']
-    assert argv[argv.index('--draw-rule') + 1] == 'claimable'
+    if draw_rule_flag:
+        assert argv[argv.index('--draw-rule') + 1] == 'claimable'
+    else:
+        assert '--draw-rule' not in argv
+
+
+@pytest.mark.parametrize('script', ['arena_standard.py', 'match_vs_uci.py'])
+def test_the_draw_rule_argument_follows_what_the_runtime_defines(tmp_path, monkeypatch, script):
+    monkeypatch.setattr(op, 'RUNTIME', tmp_path)
+    with pytest.raises(SystemExit, match='cannot read'):
+        op.runtime_draw_rule_args({'id': 'x'}, script)          # no script: refused, not guessed
+    _runtime_script(tmp_path, script, draw_rule_flag=False)
+    assert op.runtime_draw_rule_args({'id': 'x'}, script) == []
+    with pytest.raises(SystemExit, match='predates'):
+        op.runtime_draw_rule_args({'id': 'x', 'draw_rule': 'threefold'}, script)
+    _runtime_script(tmp_path, script, draw_rule_flag=True)
+    for rule in ('claimable', 'threefold'):
+        assert op.runtime_draw_rule_args({'id': 'x', 'draw_rule': rule}, script) == ['--draw-rule', rule]
 
 
 @pytest.mark.parametrize('rule', ['claimable', 'threefold'])

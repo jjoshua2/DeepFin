@@ -1395,7 +1395,14 @@ def _write_pgn_game(
     white_name: str,
     black_name: str,
     round_name: str,
+    draw_rule: str,
 ) -> None:
+    """One game as PGN. ``draw_rule`` is the game-end rule it was played under
+    (#1604): tagged ``DrawRule`` when not the legacy rule, as ``arena_standard``
+    tags its PGNs, so a pooled reader (``ordo_pooled_fit``, which reads an
+    absent tag as ``claimable``) never mixes a threefold match with banked
+    claimable games. Required, so no caller can write an untagged threefold game."""
+    draw_rule = validate_draw_rule(draw_rule)
     game = chess.pgn.Game()
     game.headers["Event"] = event
     game.headers["Round"] = round_name
@@ -1403,6 +1410,8 @@ def _write_pgn_game(
     game.headers["Black"] = black_name
     game.headers["Result"] = record.result
     game.headers["Termination"] = record.termination
+    if draw_rule != LEGACY_DRAW_RULE:
+        game.headers["DrawRule"] = draw_rule
     root = record.start_board.root()
     if root.fen() != chess.Board().fen():
         game.setup(root)
@@ -2301,6 +2310,7 @@ def main() -> None:
                         white_name=white.label,
                         black_name=black.label,
                         round_name=str(i + 1),
+                        draw_rule=args.draw_rule,
                     )
                 if pgn_fh is not None:
                     pgn_fh.flush()

@@ -43,7 +43,7 @@ import chess.syzygy
 import numpy as np
 
 from chess_anti_engine.encoding._lc0_ext import CBoard
-from chess_anti_engine.utils.claimable_outcome import DRAW_RULE_CLAIMABLE, outcome_for_rule
+from chess_anti_engine.utils.claimable_outcome import DRAW_RULE_CLAIMABLE, outcome_for_rule, validate_draw_rule
 import contextlib
 
 _log = logging.getLogger(__name__)
@@ -691,6 +691,14 @@ class SyzygyProbe:
     an immediate zeroing capture/pawn move still permits ±2 guidance. Even a
     full-board present claim check plus short DTZ cannot prove a future line
     will avoid repeating positions from earlier game history.
+
+    That mode's natural-outcome check follows ``draw_rule``, the game's
+    game-end rule (#1604): the leaf board is FEN-only, so no threefold can be
+    seen there, but a fifty-move CLAIM can (clock 99, any non-zeroing move).
+    Under ``claimable`` such a leaf is a proven draw, as the game would be;
+    under ``threefold`` it is not (``6k1/8/6K1/8/8/8/8/R7 w - - 99`` still has
+    Ra8#), so a strict selfplay or arena game under ``threefold`` must pass its
+    rule or the search prunes wins its own game would allow.
     """
 
     def __init__(
@@ -702,6 +710,7 @@ class SyzygyProbe:
         rule50_aware: bool = False,
         tablebase: chess.syzygy.Tablebase | None = None,
         rule50_clock: bool = True,
+        draw_rule: str | None = None,
     ) -> None:
         """``max_pieces`` caps the filter piece-count; if None (default) we
         detect it from the opened tables' material keys so a user with only
@@ -715,11 +724,19 @@ class SyzygyProbe:
 
         ``rule50_aware`` requires ``cursed_as_draw=True`` and an explicitly
         opened strict ``tablebase``. Legacy construction remains unchanged.
+
+        ``draw_rule`` (``claimable_outcome.DRAW_RULES``) is read only by the
+        rule50-aware probe; omitted there it is the legacy ``claimable``. The
+        legacy probe has no natural-outcome check, so it refuses the argument
+        rather than accept and ignore it.
         """
         if type(cast(object, rule50_aware)) is not bool:
             raise TypeError("rule50_aware must be a bool")
         if rule50_aware and not cursed_as_draw:
             raise ValueError("rule50-aware search requires cursed_as_draw=True")
+        if draw_rule is not None and not rule50_aware:
+            raise ValueError("draw_rule is read only by the rule50-aware probe (rule50_aware=True)")
+        self.draw_rule = validate_draw_rule(DRAW_RULE_CLAIMABLE if draw_rule is None else draw_rule)
         self._path = syzygy_path
         self._cursed_as_draw = bool(cursed_as_draw)
         self._rule50_aware = bool(rule50_aware)
@@ -806,7 +823,7 @@ class SyzygyProbe:
             self.probes += 1
             if self._rule50_aware:
                 board = chess.Board(cb.fen())
-                status = rule50_match_status(board, tb, max_pieces=max_pieces)
+                status = rule50_match_status(board, tb, max_pieces=max_pieces, draw_rule=self.draw_rule)
                 if status is None:
                     continue
                 if status == 1:

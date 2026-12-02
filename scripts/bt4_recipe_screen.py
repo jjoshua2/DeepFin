@@ -347,11 +347,11 @@ def command(m: dict[str, Any], rt: dict[str, Any], stage: str, out: Path) -> lis
         "16",
         "--max-plies",
         "300",
-        # #1604: this screen's protocol (and the expected settings cpu_probe
-        # derives) were frozen under the legacy claimable rule; pin it rather
-        # than inherit the arena's new threefold default.
-        "--draw-rule",
-        "claimable",
+        # No --draw-rule (#1604): the arena runs in the qualified overlay
+        # runtime (cwd=runtime, its arena_standard.py pinned by hash above),
+        # which predates the flag -- its argparse would refuse it -- and plays
+        # only the legacy claimable rule this screen was frozen under (Codex on
+        # #1622). The readout accepts the flag only absent or claimable.
         "--temperature",
         "0.1",
         "--search-shape",

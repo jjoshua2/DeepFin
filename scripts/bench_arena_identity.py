@@ -110,7 +110,9 @@ def main() -> None:
         setattr(ev, name, wrap)
 
     tb = open_strict_match_tablebase(args.syzygy, max_pieces=6)
-    probe = SyzygyProbe(args.syzygy, max_pieces=6, rule50_aware=True, tablebase=tb)
+    # The tree's in-search probe follows the same rule as its games, as run_arena builds it.
+    probe = SyzygyProbe(args.syzygy, max_pieces=6, rule50_aware=True, tablebase=tb,
+                        **_draw_rule_kwargs(SyzygyProbe, args.draw_rule))
     games: dict[tuple[int, int], str] = {}
     plies = [0]
 

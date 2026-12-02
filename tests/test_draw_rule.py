@@ -252,26 +252,59 @@ def test_collect_settings_refuse_claimable_without_the_strict_route() -> None:
 DRAW_RULES_ALL = ("claimable", "threefold")
 
 
-@pytest.mark.parametrize(("syzygy", "legacy"), [(None, "threefold"), ("/tb", "claimable")])
-def test_a_run_pinned_before_the_flag_resumes_only_under_its_own_rule(tmp_path, syzygy, legacy) -> None:
-    import json
-
+def _pinned_run(tmp_path, *flags: str):
     from scripts import simple_rl_loop as loop
 
     run = tmp_path / "run"
     run.mkdir()
-    argv = ["run", "--run-dir", str(run), "--openings-dir", str(tmp_path), "--generations", "1", "--random-init"]
-    if syzygy:
-        argv += ["--syzygy", syzygy]
-    loop.check_run_config(loop.parser().parse_args([*argv, "--draw-rule", legacy]), run)
+    argv = ["run", "--run-dir", str(run), "--openings-dir", str(tmp_path), "--generations", "1", "--random-init",
+            *flags]
+    return loop, run, argv
+
+
+@pytest.mark.parametrize(("syzygy", "collect", "refused", "remedy"), [
+    # Native route: the collect already played the genuine threefold, but every arena
+    # ended games on a claim, so only the arena's rule must be pinned back (review 4763926992).
+    (None, "threefold", ["--draw-rule", "threefold"], "--eval-draw-rule claimable"),
+    (None, "threefold", ["--draw-rule", "claimable"], "--draw-rule threefold --eval-draw-rule claimable"),
+    # Strict route: both were claimable; --draw-rule claimable restores both.
+    ("/tb", "claimable", ["--draw-rule", "threefold"], "--draw-rule claimable"),
+])
+def test_a_run_pinned_before_the_flag_resumes_only_under_its_own_rules(tmp_path, syzygy, collect, refused,
+                                                                     remedy) -> None:
+    import json
+
+    loop, run, argv = _pinned_run(tmp_path, *(["--syzygy", syzygy] if syzygy else []))
+    loop.check_run_config(loop.parser().parse_args(argv), run)
     stored = json.loads((run / "run_config.json").read_text())
-    stored["settings"].pop("draw_rule")                          # as written before the flag
+    stored["settings"].pop("draw_rule")                          # as written before the flags
+    stored["settings"].pop("eval_draw_rule")
     (run / "run_config.json").write_text(json.dumps(stored))
-    loop.check_run_config(loop.parser().parse_args([*argv, "--draw-rule", legacy]), run)
-    other = "threefold" if legacy == "claimable" else "claimable"
-    with pytest.raises(SystemExit, match=rf"run settings differ.*draw_rule.*pass --draw-rule {legacy} to continue"):
-        loop.check_run_config(loop.parser().parse_args([*argv, "--draw-rule", other]), run)
+    with pytest.raises(SystemExit, match=rf"run settings differ.*draw_rule {collect}, eval_draw_rule claimable: "
+                                         rf"pass {remedy} to continue"):
+        loop.check_run_config(loop.parser().parse_args([*argv, *refused]), run)
+    resume = remedy.split()
+    loop.check_run_config(loop.parser().parse_args([*argv, *resume]), run)   # accepted: the run as it was pinned
+    a = loop.parser().parse_args([*argv, *resume])
+    assert (a.draw_rule, loop.eval_draw_rule(a)) == (collect, "claimable")
+    assert json.loads((run / "run_config.json").read_text())["changes"] == []
     assert loop.parser().parse_args(argv).draw_rule == "threefold"
+
+
+def test_the_arenas_rule_is_pinned_as_played_not_as_the_flag_was_spelt(tmp_path) -> None:
+    import json
+
+    loop, run, argv = _pinned_run(tmp_path, "--syzygy", "/tb", "--draw-rule", "claimable")
+    loop.check_run_config(loop.parser().parse_args(argv), run)
+    assert json.loads((run / "run_config.json").read_text())["settings"]["eval_draw_rule"] == "claimable"
+    loop.check_run_config(loop.parser().parse_args([*argv, "--eval-draw-rule", "claimable"]), run)  # same rule
+    with pytest.raises(SystemExit, match=r"eval_draw_rule claimable: pass --eval-draw-rule claimable to continue"):
+        loop.check_run_config(loop.parser().parse_args([*argv, "--eval-draw-rule", "threefold"]), run)
+    loop.check_run_config(loop.parser().parse_args([*argv, "--eval-draw-rule", "threefold",
+                                                    "--allow-config-change"]), run)
+    stored = json.loads((run / "run_config.json").read_text())
+    assert stored["settings"]["eval_draw_rule"] == "threefold"
+    assert stored["changes"][0]["diff"] == {"eval_draw_rule": {"was": "claimable", "now": "threefold"}}
 
 
 def test_an_arm_must_play_its_source_collects_rule() -> None:
@@ -297,15 +330,21 @@ def test_claimable_is_python_chess_claim_draw_ply_by_ply() -> None:
             assert result_for_rule(b, DRAW_RULE_CLAIMABLE) == b.result(claim_draw=True)
 
 
-@pytest.mark.parametrize("rule", ["claimable", "threefold"])
-def test_the_simple_rl_arena_is_launched_under_the_runs_rule(tmp_path, rule) -> None:
-    # A claimable run must not be evaluated under the threefold default (review M5).
+@pytest.mark.parametrize(("flags", "rule"), [
+    (["--draw-rule", "claimable"], "claimable"),
+    (["--draw-rule", "threefold"], "threefold"),
+    ([], "threefold"),
+    (["--eval-draw-rule", "claimable"], "claimable"),             # a native pre-#1604 run's arena
+    (["--draw-rule", "claimable", "--eval-draw-rule", "threefold"], "threefold"),
+])
+def test_the_simple_rl_arena_is_launched_under_the_runs_rule(tmp_path, flags, rule) -> None:
+    # A claimable run must not be evaluated under the threefold default (review M5);
+    # --eval-draw-rule, when given, decides the arena's rule alone (review 4763926992).
     from scripts import simple_rl_loop as loop
 
     from chess_anti_engine.simple_rl.evaluate import arena_command
     a = loop.parser().parse_args(["run", "--run-dir", str(tmp_path / "r"), "--openings-dir", str(tmp_path),
-                                  "--generations", "1", "--random-init", "--eval-opening-plies", "16",
-                                  "--draw-rule", rule])
+                                  "--generations", "1", "--random-init", "--eval-opening-plies", "16", *flags])
     settings = loop.eval_settings(a)
     assert settings.draw_rule == rule
     cmd = arena_command(candidate=tmp_path / "a.pt", reference=tmp_path / "b.pt", openings_pgn=tmp_path / "o.pgn",
@@ -410,9 +449,11 @@ def test_bench_arena_identity_pins_claimable_across_revisions() -> None:
     assert "**rule_kw" in src
 
 
-def test_the_bt4_joint_experiment_arena_pins_claimable() -> None:
+def test_the_bt4_joint_experiment_arena_passes_no_draw_rule_to_its_frozen_runtime() -> None:
     # #1604: no test drives this owner-run launcher's arena stage, so read its
-    # command literal: the registered screen's banked cells are claimable.
+    # command literal. The arena runs in TRAIN, the manifest-pinned frozen
+    # runtime, which predates --draw-rule (its argparse would refuse the flag)
+    # and plays only claimable, as the registered screen's banked cells were.
     import ast
     from pathlib import Path
 
@@ -422,4 +463,4 @@ def test_the_bt4_joint_experiment_arena_pins_claimable() -> None:
                 and any(isinstance(e, ast.Constant) and e.value == "scripts/arena_standard.py" for e in node.elts)]
     assert len(commands) == 1
     cmd = commands[0]
-    assert cmd[cmd.index("--draw-rule") + 1] == "claimable"
+    assert "--draw-rule" not in cmd

@@ -95,11 +95,13 @@ def test_play_and_pgn_preserve_book_while_budget_counts_additional_plies(monkeyp
     assert observed == [["f2f3", "e7e5"], ["f2f3", "e7e5", "g2g4"]]
     assert len(opening.move_stack) == 2
     text = io.StringIO()
-    match._write_pgn_game(text, record=record, event="test", white_name="A", black_name="B", round_name="1")
+    match._write_pgn_game(text, record=record, event="test", white_name="A", black_name="B", round_name="1",
+                          draw_rule="claimable")
     game = chess.pgn.read_game(io.StringIO(text.getvalue()))
     assert game is not None
     assert not game.errors
     assert game.headers["OpeningPlyCount"] == "2"
+    assert "DrawRule" not in game.headers   # legacy rule: untagged, as every banked PGN
     assert [m.uci() for m in game.mainline_moves()] == ["f2f3", "e7e5", "g2g4", "d8h4"]
     assert game.end().board().is_checkmate()
 

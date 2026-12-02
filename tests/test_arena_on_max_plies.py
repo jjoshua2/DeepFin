@@ -161,6 +161,25 @@ def _run(tmp_path: Path, tag: str, on_max_plies: str, *, syzygy: bool = True, **
 
 
 @pytest.mark.usefixtures("strict_tb_stubbed")
+@pytest.mark.parametrize("rule", ["threefold", "claimable"])
+def test_the_strict_search_probe_is_built_with_the_arenas_draw_rule(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rule: str,
+) -> None:
+    # Codex on #1622: run_arena's in-search probe follows the game rule, so a
+    # threefold arena's search does not prune clock-99 wins as claim draws.
+    seen: list[dict[str, Any]] = []
+
+    def record(*_a: Any, **kw: Any) -> _FakeProbe:
+        seen.append(kw)
+        return _FakeProbe()
+
+    monkeypatch.setattr(tb_mod, "SyzygyProbe", record)
+    rec = _run(tmp_path, f"probe_{rule}", "draw", draw_rule=rule)
+    assert rec["draw_rule"] == rule
+    assert [(kw["rule50_aware"], kw["draw_rule"]) for kw in seen] == [(True, rule)]
+
+
+@pytest.mark.usefixtures("strict_tb_stubbed")
 def test_draw_is_fingerprinted_tagged_and_counted(tmp_path: Path) -> None:
     rec = _run(tmp_path, "draw", "draw")
     assert rec["on_max_plies"] == "draw"

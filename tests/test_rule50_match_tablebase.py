@@ -215,6 +215,50 @@ def test_seven_to_six_leaf_decisive_then_boundary_unknown() -> None:
             assert logits.tolist() == [[0.0, 0.0, 0.0]]
 
 
+@pytest.mark.parametrize(("draw_rule", "marked"), [("claimable", [2]), (None, [2]), ("threefold", None)])
+def test_the_strict_search_probe_follows_the_games_draw_rule_at_clock_99(
+    draw_rule: str | None, marked: list[int] | None,
+) -> None:
+    # Codex on #1622: at clock 99 a fifty-move draw is CLAIMABLE (any
+    # non-zeroing move), so the legacy rule calls this leaf a proven draw. Under
+    # threefold the game goes on and Ra8# wins: the leaf must stay unresolved
+    # (a positive-clock TB win), never be pruned as drawn.
+    leaf = chess.Board("6k1/8/6K1/8/8/8/8/R7 w - - 99 120")
+    assert leaf.can_claim_fifty_moves()
+    assert leaf.outcome(claim_draw=False) is None
+    assert chess.Move.from_uci("a1a8") in leaf.legal_moves
+    fake_tb = FakeProbe(2, 1)
+    fake_tb.wdl = {"KQRvKBN": object()}  # capacity only: rule50_aware demands 6-man tables
+    fake_tb.dtz = {"KQRvKBN": object()}
+    kwargs: dict[str, Any] = {} if draw_rule is None else {"draw_rule": draw_rule}
+    probe = tbmod.SyzygyProbe("fake", max_pieces=6, rule50_aware=True, tablebase=typed_probe(fake_tb), **kwargs)
+    assert probe.draw_rule == (draw_rule or "claimable")  # omitted = the legacy rule
+    tree = FakeTree(FakeCBoard(leaf))
+    logits = np.zeros((1, 3), dtype=np.float32)
+    _tb_override(cast(Any, tree), probe, logits)
+    if marked is None:
+        assert tree.marked is None
+        assert logits.tolist() == [[0.0, 0.0, 0.0]]   # the net's WDL is kept
+        assert fake_tb.calls == ["wdl", "dtz"]       # asked the TB, which cannot certify at clock 99
+    else:
+        assert tree.marked is not None
+        assert tree.marked[1].tolist() == marked
+        assert fake_tb.calls == []                   # the claim decided it, no TB query
+
+
+def test_the_draw_rule_is_read_only_by_the_rule50_aware_probe() -> None:
+    # The legacy probe has no natural-outcome check: a rule passed to it would
+    # be accepted and ignored, so it is refused; an unknown rule is refused too.
+    with pytest.raises(ValueError, match="rule50-aware"):
+        tbmod.SyzygyProbe("fake", max_pieces=6, draw_rule="threefold")
+    fake_tb = FakeProbe(2, 1)
+    fake_tb.wdl = {"KQRvKBN": object()}
+    fake_tb.dtz = {"KQRvKBN": object()}
+    with pytest.raises(ValueError, match="draw_rule"):
+        tbmod.SyzygyProbe("fake", max_pieces=6, rule50_aware=True, tablebase=typed_probe(fake_tb),
+                          draw_rule="twofold")
+
+
 def test_rule50_probe_requires_explicit_tablebase() -> None:
     with pytest.raises(tbmod.MatchTablebaseError, match="explicitly opened"):
         tbmod.SyzygyProbe("fake", max_pieces=6, rule50_aware=True)

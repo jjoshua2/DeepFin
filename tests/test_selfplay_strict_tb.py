@@ -454,6 +454,23 @@ def test_owned_handle_closes_if_state_construction_after_open_fails(monkeypatch)
     assert owner.tablebase.closed == 1
 
 
+@pytest.mark.parametrize("rule", ["threefold", "claimable"])
+def test_the_strict_search_probe_is_built_with_the_games_draw_rule(monkeypatch, rule):
+    # Codex on #1622: the in-search probe's natural check must follow the
+    # game's rule, or a threefold game's search prunes clock-99 wins as drawn.
+    seen: dict[str, Any] = {}
+
+    def record(*_args, **kwargs):
+        seen.update(kwargs)
+        raise RuntimeError("probe recorded")
+
+    monkeypatch.setattr(state_module, "SyzygyProbe", record)
+    with pytest.raises(RuntimeError, match="probe recorded"):
+        _finite(monkeypatch, game=GameConfig(**STRICT, max_plies=0, selfplay_fraction=1, draw_rule=rule))
+    assert seen["rule50_aware"] is True
+    assert seen["draw_rule"] == rule
+
+
 @pytest.mark.parametrize("kwargs", [
     {"target_games": 0, "stop_fn": lambda: False}, {"on_suspend": lambda _state: None},
     # A volatility arm (Python Gumbel, no TB consumer); `mcts_type="puct"` is now

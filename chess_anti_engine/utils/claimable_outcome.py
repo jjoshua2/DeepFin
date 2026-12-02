@@ -170,6 +170,22 @@ def recorded_collect_draw_rule(settings: Mapping[str, object]) -> str:
     return DRAW_RULE_CLAIMABLE if settings.get("syzygy") else DRAW_RULE_THREEFOLD
 
 
+def recorded_eval_draw_rule(settings: Mapping[str, object]) -> str:
+    """The draw rule a simple_rl run's evaluation arenas were played under.
+
+    Not always the collect's rule: before #1604 the arena ended every game on a
+    claim (``claimable``) on either route, while a native-route collect already
+    played the genuine threefold. A run pinned before ``draw_rule`` therefore
+    reads as ``claimable`` here; one pinned with ``draw_rule`` but without
+    ``eval_draw_rule`` evaluated under its ``draw_rule``."""
+    rule = settings.get("eval_draw_rule")
+    if rule is not None:
+        return validate_draw_rule(rule)
+    if "draw_rule" in settings:
+        return validate_draw_rule(settings["draw_rule"])
+    return DRAW_RULE_CLAIMABLE
+
+
 def is_genuine_threefold(board: chess.Board) -> bool:
     """Whether the current position has occurred three times (no claim-by-move).
 

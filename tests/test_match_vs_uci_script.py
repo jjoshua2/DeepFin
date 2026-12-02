@@ -881,6 +881,31 @@ def test_match_draw_rule_is_in_the_resume_identity_only_when_new() -> None:
     assert module._game_rule_kwargs(argparse.Namespace(draw_rule="claimable")) == {"draw_rule": "claimable"}
 
 
+@pytest.mark.parametrize(("draw_rule", "tag"), [("threefold", "threefold"), ("claimable", None)])
+def test_the_pgn_carries_the_draw_rule_its_game_was_played_under(draw_rule: str, tag: str | None) -> None:
+    # Codex on #1622: an untagged PGN reads as claimable in ordo_pooled_fit, so
+    # a threefold match must be tagged (as arena_standard's PGNs are) and a
+    # claimable one left as every banked PGN is.
+    import io
+
+    import chess.pgn
+
+    from chess_anti_engine.utils.claimable_outcome import pgn_draw_rule
+
+    module = _load_match_vs_uci_module()
+    record = module.GameRecord("1/2-1/2", 0, chess.Board(), (), ())
+    text = io.StringIO()
+    module._write_pgn_game(text, record=record, event="e", white_name="A", black_name="B", round_name="1",
+                           draw_rule=draw_rule)
+    game = chess.pgn.read_game(io.StringIO(text.getvalue()))
+    assert game is not None
+    assert game.headers.get("DrawRule") == tag
+    assert pgn_draw_rule(game.headers) == draw_rule
+    with pytest.raises(ValueError, match="draw_rule must be one of"):
+        module._write_pgn_game(io.StringIO(), record=record, event="e", white_name="A", black_name="B",
+                               round_name="1", draw_rule="twofold")
+
+
 _KING_SHUFFLE = ("a1a2", "g8h8", "a2a1", "h8g8")
 
 

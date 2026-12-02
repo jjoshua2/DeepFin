@@ -4322,6 +4322,7 @@ def run_arena(
                 tb_probe = SyzygyProbe(
                     syzygy_path, max_pieces=tb_max_pieces,
                     rule50_aware=True, tablebase=syzygy_tb,
+                    draw_rule=draw_rule,  # the search's leaf check follows the game's rule (#1604)
                 )
             except BaseException:
                 syzygy_tb.close()

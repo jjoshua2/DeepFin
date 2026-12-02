@@ -228,7 +228,9 @@ def command(m):
             '--reference', m['reference']['path'], '--games', str(m.get('games', 1000)), '--mode', 'matched_sims',
             '--search-shape', 'training', '--cand-gumbel', 'policy_temp=1.0', '--ref-gumbel', 'policy_temp=1.0',
             '--sims', str(m['sims']), '--seed', '42', '--openings', str(BOOK), '--opening-plies', '16',
-            '--max-plies', '300', '--draw-rule', 'claimable',  # #1604: frozen protocol, legacy rule
+            # No --draw-rule (#1604): RUNTIME is pinned at HEAD, which predates the
+            # flag (its argparse would refuse it) and plays only claimable.
+            '--max-plies', '300',
             '--temperature', '0.1', '--max-concurrent-games', '128',
             '--eval-max-batch', '4096', '--compile', 'on', '--no-rolling', '--label',
             f"{m['candidate']['role']}_vs_{m['reference']['role']}",
