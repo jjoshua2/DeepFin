@@ -286,3 +286,67 @@ def test_the_train_manifest_records_the_rule_and_the_rows_it_kept(tmp_path: Path
     assert m["expected_mirrored_share"] == pytest.approx(0.5 * len(WITHOUT_RIGHTS) / len(FENS))
     if not with_replacement:
         assert summary["presentation_histograms"]["1"]["histogram"] == {"1": n}   # every row presented exactly once
+
+
+@pytest.mark.parametrize("rule", MIRROR_RULES)
+def test_train_generation_never_feeds_the_model_a_mirrored_castling_row(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rule: str) -> None:
+    """The outermost observation: the inputs the model is actually called with during a
+    whole ``train_generation`` phase (mirror_prob 1). Under the new rule no input is the
+    flip of a row with castling rights while rows without rights are flipped; under the
+    legacy rule the castling rows are flipped too."""
+    import torch
+
+    from chess_anti_engine.replay.shard import save_local_shard_arrays
+    from chess_anti_engine.simple_rl.learn import train_generation
+    from tests.simple_rl_helpers import save_tiny_checkpoint
+
+    run = tmp_path / "run"
+    (run / "gen_0000").mkdir(parents=True)
+    save_tiny_checkpoint(run / "gen_0000" / "model.pt", seed=0)
+    shard_dir = run / "gen_0001" / "collect" / "shards"
+    shard_dir.mkdir(parents=True)
+    fens = FENS * 2
+    n = len(fens)
+    stored = _fen_samples(fens, seed=9)
+    save_local_shard_arrays(shard_dir / "shard_00000.zarr", arrs=samples_to_arrays(stored))
+    np.savez(shard_dir / "shard_00000.meta.npz", game_id=np.arange(n, dtype=np.int64) + 1000,
+             ply_index=np.arange(n, dtype=np.int32), opening_id=np.asarray(["o"] * n),
+             tb_policy_override=np.zeros(n, dtype=bool), x_hash=np.arange(n, dtype=np.uint64))
+    (shard_dir.parent / "manifest.json").write_text("{}")
+    seen: list[np.ndarray] = []
+    real_build = learn.build_trainer
+
+    def build(*a: Any, **kw: Any) -> Any:
+        trainer = real_build(*a, **kw)
+
+        def grab(_module: Any, args: Any) -> None:
+            if torch.is_grad_enabled():   # training forwards only (held-out / probe run under no_grad)
+                seen.append(args[0].detach().float().cpu().numpy().copy())
+
+        trainer.model.register_forward_pre_hook(grab)
+        return trainer
+
+    monkeypatch.setattr(learn, "build_trainer", build)
+    settings = TrainSettings(device="cpu", batch_size=8, holdout_frac=0.0, seed=3, lr=1e-4, mirror_prob=1.0,
+                             mirror_rule=rule)
+    train_generation(run_dir=run, generation=1, init_checkpoint=run / "gen_0000" / "model.pt",
+                     prev_trainer_checkpoint=None, settings=settings)
+    assert seen, "the model was never called in training"
+    inputs = np.concatenate(seen)
+    assert inputs.shape[0] == n   # exact-once: every stored row fed once
+
+    def fed(target: np.ndarray) -> bool:   # rows are stored float16: compare at that precision
+        t = np.asarray(target).astype(np.float16).astype(np.float32)
+        return any(np.array_equal(row, t) for row in inputs)
+
+    flipped_castling = [fed(mirror_x(s.x).astype(np.float32)) for s, f in zip(stored, fens, strict=True)
+                        if f in WITH_RIGHTS]
+    flipped_plain = [fed(mirror_x(s.x).astype(np.float32)) for s, f in zip(stored, fens, strict=True)
+                     if f in WITHOUT_RIGHTS]
+    assert all(flipped_plain)
+    if rule == "all":
+        assert all(flipped_castling)
+    else:
+        assert not any(flipped_castling)
+        assert all(fed(s.x.astype(np.float32)) for s, f in zip(stored, fens, strict=True) if f in WITH_RIGHTS)
