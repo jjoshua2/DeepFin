@@ -55,11 +55,11 @@ deployment.
 
 ## 2. Model, Stockfish, worker wheel and opening books download without auth
 
-**Threat:** anyone who can reach the port downloads the current and best
-weights (`GET /v1/model`, `/v1/best_model`, plus the `/v1/trials/{id}/...`
-twins). It is the same for the Stockfish binary, the worker wheel and the
-opening books. Under the "weights private" licence direction, that is the
-product leaking.
+**Threat:** the asset download routes in `chess_anti_engine/server/app.py`
+(`_get_model_impl`, `_get_best_model_impl` and their siblings for Stockfish,
+the worker wheel and the opening books) carry no auth dependency. Anyone who
+can reach the port can fetch the published weights. Under the "weights private"
+licence direction, that is the product leaking.
 
 | option | effort | what it breaks / costs |
 |---|---|---|
@@ -74,13 +74,13 @@ volunteers, and no auth scheme changes that.
 
 ## 3. Worker-authored `priority` is unbounded
 
-**Threat:** one malicious upload with `priority = 3e38` (finite float32) is
-accepted. It then captures the whole priority-weighted half of replay sampling.
-Measured: 4 such rows took 100 % of priority draws against 1,000,000 honest
-rows.
-
-`priority_probabilities` drops only non-finite and negative values, and
-`DiskReplayBuffer._append_shuffle_arrays` replaces only non-finite ones.
+**Threat:** `priority` is a worker-authored shard field with no upper bound,
+and it weights replay sampling. One uploader can therefore claim an outsized
+share of the priority-weighted half of training draws. The upload path
+validates finiteness of other fields but not the range of this one, and the
+sampler (`chess_anti_engine/replay/sampling.py::priority_probabilities`,
+`replay/disk_buffer.py::_append_shuffle_arrays`) drops only non-finite and
+negative values.
 
 | option | effort | what it breaks / costs |
 |---|---|---|
@@ -90,8 +90,9 @@ rows.
 
 **Recommendation: B, with C as a cheap backstop now.** A cap without
 recomputation still lets an attacker sit just under it on every row; B removes
-the free parameter. C protects a run immediately and is close to a no-op on
-honest data.
+the free parameter. C protects a run immediately, and it is *expected*
+(not measured) to change little on honest data. Measure that on banked shards
+before relying on it.
 
 ## 4. Bans and provenance never reach the trainer; no purge, no quota, no lease
 
@@ -152,10 +153,10 @@ both ends.
 
 ## Smaller items (should-fix, not blockers)
 
-- **Upload replay window.** A byte-identical upload is deduped for 6 h
-  (in memory). After that, or after a restart without its receipt, the same
-  bytes are new rows again. Under quota (4B) this is bounded. Consider
-  persisting receipts per account.
+- **Upload replay window.** The duplicate-upload check is time-bounded and
+  partly in memory (`recent_upload_shas` in `chess_anti_engine/server/app.py`),
+  so it does not stop a resubmission indefinitely. Under quota (4B) this is
+  bounded. Consider persisting receipts per account.
 - **Security events an operator cannot see.** Version-gate-open, throttle
   trips, banned-identity refusals and invalid-shard quarantines are either at
   INFO (discarded under uvicorn) or not logged. A rate-limited WARNING follow-up
