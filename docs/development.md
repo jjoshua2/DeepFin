@@ -266,11 +266,14 @@ code does not do this for you: several scripts default to no tablebases (below).
   `chess_anti_engine/utils/syzygy.py`; `$CAE_SYZYGY_PATH` overrides). The names
   lie: `syzygy_3-4-5` holds 3–6-man WDL and 3–5-man DTZ, `syzygy_6` holds only the
   6-man DTZ, and `syzygy_3-4-5-6` is an alias of `syzygy_3-4-5` with no 6-man DTZ. Count `.rtbw`/`.rtbz` files, not names.
-- **Two keys**: `syzygy_path` and `stockfish_syzygy_path` can intentionally differ. In
-  `configs/pbt2_small.yaml` on `main`, Stockfish's ordinary curriculum search uses
-  the first directory only; non-adjudicated play-through roots with at most six
-  pieces and no castling rights switch to the full pair
-  (`selfplay/stockfish_turn.py`). Read the resolved YAML for what a run uses.
+- **Two keys**: `syzygy_path` and `stockfish_syzygy_path` can intentionally differ.
+  `configs/pbt2_small.yaml` on `main` leaves `stockfish_syzygy_path` empty, so
+  Stockfish gets `syzygy_path`, the full pair (every consumer reads
+  `stockfish_syzygy_path or syzygy_path`). When a config does give Stockfish a
+  separate path, its ordinary curriculum search uses that, and non-adjudicated
+  play-through roots with at most six pieces and no castling rights switch to
+  `syzygy_path` (`selfplay/stockfish_turn.py`). Read the resolved YAML for what a
+  run uses.
 - **A path is not evidence**: Stockfish accepts a directory with no tables and prints
   only `Found 0 WDL and 0 DTZ`. Check with `require_tablebases()` or the engine's
   loaded-table line and keep that line with the run settings. Zero hits in one
@@ -278,9 +281,16 @@ code does not do this for you: several scripts default to no tablebases (below).
 - **Opt-in flags**: `scripts/arena_standard.py --syzygy` and
   `scripts/simple_rl_loop.py --syzygy` default to none, so pass the pair. Strict
   arena adjudication needs WDL and DTZ; see the [evaluation protocol](eval_protocol.md).
-- **Cursed wins**: training-label helpers count cursed wins and blessed losses as
-  decisive; in-search `SyzygyProbe` counts them as draws under the 50-move rule
-  (`chess_anti_engine/tablebase.py`).
+- **Cursed wins and the halfmove clock** (`syzygy_outcome_mode`, default
+  `rule50_v1` since 2026-12-01, owner decision for TCEC-style rules): in-play
+  adjudication, label rescoring and the in-search `SyzygyProbe` all apply one
+  rule, `tablebase.rule50_status_from_wdl` inside `rule50_match_status`. A cursed
+  win / blessed loss is a draw. A win or loss is decisive only at a reset halfmove
+  clock; at a positive clock it is unresolved, so adjudication plays on, rescoring
+  skips that position and the search keeps the net's value. The legacy
+  `theoretical_wdl` mode (cursed wins decisive, clock ignored) stays available.
+  Shards record the rule in `ShardMeta.syzygy_outcome_mode`; `None` means a shard
+  from before the field, which used `theoretical_wdl` when tablebases were on.
 
 ## Grok wrapper artifact directories
 

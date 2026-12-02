@@ -747,11 +747,12 @@ def test_go_mate_on_a_longer_proven_mate_stops_instead_of_idling() -> None:
 
 def test_a_solved_root_that_still_grows_does_not_stop_on_mate_solved_root(monkeypatch) -> None:
     """The `mate_solved_root` stop needs BOTH a solved root and a chunk that
-    grew nothing. Here the root reads as solved (no mate in <= N) while every
-    chunk still completes visits: the search must run to its node bound."""
+    grew nothing. Here the root reads as solved (drawn: no mate can exist)
+    while every chunk still completes visits: the search must run to its node
+    bound. (A root read as won hunts its unproven moves instead, #1595.)"""
     worker = _tiny_worker()
     try:
-        monkeypatch.setattr(worker, "_root_solved_status", lambda: 1)
+        monkeypatch.setattr(worker, "_root_solved_status", lambda: 2)
         monkeypatch.setattr(worker, "_proven_mate_within", lambda *_a, **_k: None)
         result = worker.run(
             chess.Board(), stop_event=threading.Event(), deadline=Deadline(30_000),

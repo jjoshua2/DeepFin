@@ -4,9 +4,17 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 
+#: Default ``syzygy_outcome_mode`` (``chess_anti_engine.tablebase.OUTCOME_RULE50``;
+#: not imported, this module stays free of native code).
+DEFAULT_SYZYGY_OUTCOME_MODE = "rule50_v1"
+SYZYGY_OUTCOME_MODES = ("rule50_v1", "theoretical_wdl", "rule50_match_v1")
+
+
 def syzygy_outcome_mode(value: object) -> str:
-    if not isinstance(value, str) or value not in ("theoretical_wdl", "rule50_match_v1"):
-        raise ValueError("syzygy_outcome_mode must be theoretical_wdl or rule50_match_v1")
+    if not isinstance(value, str) or value not in SYZYGY_OUTCOME_MODES:
+        raise ValueError(
+            "syzygy_outcome_mode must be one of " + ", ".join(SYZYGY_OUTCOME_MODES)
+        )
     return value
 
 
@@ -23,7 +31,7 @@ def syzygy_rescore_mode_value(value: object) -> str:
 
 def validate_selfplay_syzygy(config: Mapping[str, object]) -> None:
     """Validate effective strict options; legacy settings retain their behavior."""
-    mode = syzygy_outcome_mode(config.get("syzygy_outcome_mode", "theoretical_wdl"))
+    mode = syzygy_outcome_mode(config.get("syzygy_outcome_mode", DEFAULT_SYZYGY_OUTCOME_MODE))
     rescore_mode = syzygy_rescore_mode_value(config.get("syzygy_rescore_mode", "last_wdl"))
     if mode != "rule50_match_v1":
         return
@@ -52,7 +60,7 @@ def validate_selfplay_syzygy(config: Mapping[str, object]) -> None:
 def refuse_strict_worker_session(config: Mapping[str, object]) -> None:
     """The initial strict producer is finite play_batch, without disk resume."""
     validate_selfplay_syzygy(config)
-    if config.get("syzygy_outcome_mode", "theoretical_wdl") == "rule50_match_v1":
+    if config.get("syzygy_outcome_mode", DEFAULT_SYZYGY_OUTCOME_MODE) == "rule50_match_v1":
         raise ValueError(
             "rule50_match_v1 supports finite play_batch only; continuous/resumed "
             "Tune/Worker sessions cannot preserve the strict outcome witness"

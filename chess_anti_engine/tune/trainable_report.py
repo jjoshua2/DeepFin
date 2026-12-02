@@ -26,6 +26,7 @@ from chess_anti_engine.tune._utils import (
 )
 from chess_anti_engine.tune.holdout_state import invalidate_holdout_restore, save_holdout_rows
 from chess_anti_engine.tune.promotion_gate import gate_metrics
+from chess_anti_engine.tune.replay_identity import replay_identity, write_replay_identity
 from chess_anti_engine.tune.trial_config import (
     DriftMetrics,
     PidResult,
@@ -303,6 +304,11 @@ def _save_trial_checkpoint(
     trainer.save(ckpt_dir / "trainer.pt")
     _write_rng_state_sidecar(ckpt_dir=ckpt_dir, rng=rng)
     holdout_rows_saved = save_holdout_rows(ckpt_dir=ckpt_dir, holdout_buf=holdout_buf)
+    # The replay window's identity (after the flush above, so every row the
+    # buffer holds is in a shard); checked by a strict resume (#1627).
+    replay_record = replay_identity(buf)
+    if replay_record is not None:
+        write_replay_identity(ckpt_dir, replay_record)
     atomic_write_text(
         ckpt_dir / SIDECAR_TRIAL_META,
         json.dumps({
@@ -324,6 +330,30 @@ def _save_trial_checkpoint(
             "holdout_ruler": str(holdout_ruler),
             "opp_strength_ema": float(opp_strength_ema),
             "yaml_keys": sorted(yaml_keys),
+            **(
+                {"resume_reset_nonfinite_zclip": True}
+                if getattr(trainer, "resume_reset_nonfinite_zclip", False) else {}
+            ),
+            **(
+                {"resume_accepted_migration": trainer.resume_accepted_migration}
+                if getattr(trainer, "resume_accepted_migration", None) else {}
+            ),
+            **(
+                {"resume_accepted_replay": restore.replay_accepted}
+                if getattr(restore, "replay_accepted", None) else {}
+            ),
+            **(
+                {"resume_accepted_rng_reset": True}
+                if getattr(trainer, "resume_accepted_rng_reset", False) else {}
+            ),
+            **(
+                {
+                    "replay_shards": len(replay_record["shards"]),
+                    "replay_rows": int(replay_record["rows"]),
+                    "replay_fingerprint": str(replay_record["fingerprint"]),
+                }
+                if replay_record is not None else {}
+            ),
         }, sort_keys=True, indent=2),
     )
     return Checkpoint.from_directory(str(ckpt_dir))
@@ -1476,6 +1506,51 @@ def _test_and_drift_dict(
     return test_dict
 
 
+def _accepted_migration_columns(accepted: Any) -> dict[str, str]:
+    keys = accepted.get("keys", {}) if isinstance(accepted, dict) else {}
+    tensors = accepted.get("tensors", []) if isinstance(accepted, dict) else []
+    return {
+        "resume_accepted_migration_keys": "|".join(str(k) for k in keys),
+        "resume_accepted_migration_tensors": "|".join(str(t) for t in tensors),
+    }
+
+
+def _resume_state_columns(restore: Any, trainer: Any) -> dict[str, Any]:
+    """Replay-window and torch-RNG outcome of this process's resume (#1627).
+
+    Stable columns on every row: "not_checked" unless this process resumed its
+    own trial from a checkpoint; "unrecorded" for a checkpoint written before
+    the field existed (a WARNING at resume, not a refusal).
+    """
+    same_trial_resume = (
+        getattr(restore, "startup_source", "") == "checkpoint"
+        and not getattr(restore, "cross_trial_restore", False)
+    )
+    report = getattr(trainer, "last_load_report", None)
+    if not same_trial_resume or report is None:
+        torch_rng = "not_checked"
+    elif getattr(report, "torch_rng_restored", False):
+        torch_rng = (
+            "cpu_only_cuda_skipped" if getattr(report, "torch_rng_cuda_skipped", False)
+            else "restored"
+        )
+    elif getattr(trainer, "resume_accepted_rng_reset", False):
+        torch_rng = "accepted_reset"
+    elif getattr(report, "torch_rng_recorded", False):
+        torch_rng = "not_restored"
+    else:
+        torch_rng = "unrecorded"
+    return {
+        "resume_replay_check": str(getattr(restore, "replay_check", "not_checked")),
+        "resume_replay_shards_trimmed": int(getattr(restore, "replay_shards_trimmed", 0)),
+        "resume_replay_shards_newer": int(getattr(restore, "replay_shards_newer", 0)),
+        "resume_replay_accepted_fingerprint": str(
+            (getattr(restore, "replay_accepted", None) or {}).get("fingerprint", "")
+        ),
+        "resume_torch_rng": torch_rng,
+    }
+
+
 def _build_report_dict(
     *,
     tc: TrialConfig,
@@ -1738,6 +1813,11 @@ def _build_report_dict(
         # in from train_metrics_dict below (docs/rl_loop_audit.md I19).
         "opt_lr_final": float(trainer.opt.param_groups[0]["lr"]),
         "peak_lr": float(getattr(trainer, "_peak_lr", 0.0)),
+        # Stable, comma-free columns (Ray's CSV logger fixes the header at row 1;
+        # monitor_pbt.sh splits on commas): the config-owned keys and tensors of
+        # an ACKNOWLEDGED resume migration, "" on every other run.
+        **_accepted_migration_columns(getattr(trainer, "resume_accepted_migration", None)),
+        **_resume_state_columns(restore, trainer),
         "w_wdl": float(trainer.w_wdl),
         "w_soft": float(trainer.w_soft),
         "w_categorical": float(trainer.w_categorical),

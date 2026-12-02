@@ -29,6 +29,7 @@ from chess_anti_engine.utils.architecture import (
 )
 from chess_anti_engine.utils.sequential_selfplay import validate_sequential_selfplay_config
 from chess_anti_engine.utils.syzygy_config import (
+    DEFAULT_SYZYGY_OUTCOME_MODE,
     syzygy_outcome_mode,
     syzygy_rescore_mode_value,
     validate_selfplay_syzygy,
@@ -396,7 +397,7 @@ class TrialConfig:
     soft_policy_temp: float = 2.0
     timeout_adjudication_threshold: float = 0.90
     volatility_source: str = "raw"
-    syzygy_outcome_mode: str = "theoretical_wdl"
+    syzygy_outcome_mode: str = DEFAULT_SYZYGY_OUTCOME_MODE
     syzygy_path: str | None = None
     stockfish_syzygy_path: str | None = None
     syzygy_rescore_policy: bool = False
@@ -932,7 +933,8 @@ class TrialConfig:
             soft_policy_temp=float(config.get("soft_policy_temp", 2.0)),
             timeout_adjudication_threshold=float(config.get("timeout_adjudication_threshold", 0.90)),
             volatility_source=str(config.get("volatility_source", "raw")),
-            syzygy_outcome_mode=syzygy_outcome_mode(config.get("syzygy_outcome_mode", "theoretical_wdl")),
+            syzygy_outcome_mode=syzygy_outcome_mode(
+                config.get("syzygy_outcome_mode", DEFAULT_SYZYGY_OUTCOME_MODE)),
             syzygy_path=_get("syzygy_path", None),
             stockfish_syzygy_path=_get("stockfish_syzygy_path", None),
             syzygy_rescore_policy=bool(config.get("syzygy_rescore_policy", False)),
@@ -1427,3 +1429,16 @@ class RestoreResult:
   # advancing that generator. False on a fresh start, a cross-trial fork,
   # and any restore whose rng sidecar was missing or rejected.
     sampling_rng_restored: bool = False
+  # The replay window identity banked with the checkpoint (replay_identity.json),
+  # read at restore and checked against the replay directory before the buffer
+  # opens. None: nothing recorded (older checkpoint, or no checkpoint).
+    replay_identity: dict | None = None
+  # Outcome of that check for the result row: "verified", "unrecorded" (an older
+  # checkpoint: WARNING, not a refusal) or "not_checked" (no same-trial resume).
+    replay_check: str = "not_checked"
+    replay_shards_trimmed: int = 0
+    replay_shards_newer: int = 0
+  # Set when CAE_RESUME_ACCEPT_REPLAY accepted a refused check:
+  # {"fingerprint": <directory fingerprint>, "problems": [...]}; written to
+  # trial_meta.json and the result row.
+    replay_accepted: dict | None = None

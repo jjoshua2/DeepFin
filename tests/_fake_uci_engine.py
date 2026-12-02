@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""A scripted UCI "engine" for driving ``scripts/match_vs_uci.py`` on CPU.
+
+It plays the lexicographically first (or last) legal move, so every game is a
+pure function of the opening and the two engines' modes. Faults are injected
+by the ``go`` count (1-based, counted across the whole process, warmups
+included):
+
+    --mode first|last|hash|greedy  move choice (see ``choose``)
+    --seed S                   salt for the hash choice
+    --illegal-at N             answer the Nth go with an illegal bestmove
+    --null-at N                answer the Nth go with ``bestmove 0000``
+    --crash-at N               exit(3) on the Nth go without answering
+    --hang-at N                never answer the Nth go (until ``stop``/quit)
+    --sleep-at N:SECONDS       sleep before answering the Nth go
+    --score-cp CP              report this side-to-move score on every move
+    --device cpu               accepted and ignored (keeps the GPU gate quiet)
+
+``go infinite`` (python-chess analysis, i.e. ``--enforce-nodes``) reports
+``info nodes`` in steps of ``--nodes-step`` every 2 ms until ``stop``, then
+keeps searching ``--stop-lag-nodes`` more nodes before ``bestmove`` -- the
+"one chunk after stop" a chunked neural search takes -- and reports them.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import sys
+import threading
+import time
+from pathlib import Path
+
+import chess
+
+
+def main() -> None:
+    p = argparse.ArgumentParser()
+    p.add_argument("--mode", choices=("first", "last", "hash", "greedy"), default="first")
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--name", default="fake")
+    p.add_argument("--illegal-at", type=int, default=0)
+    p.add_argument("--null-at", type=int, default=0)
+    p.add_argument("--crash-at", type=int, default=0)
+    p.add_argument("--hang-at", type=int, default=0)
+    p.add_argument("--sleep-at", default="")
+    p.add_argument("--slow-ready", type=float, default=0.0,
+                   help="sleep this long before the process's FIRST readyok (a model load)")
+    p.add_argument("--newgame-ready-delay", type=float, default=0.0,
+                   help="sleep this long before the readyok that answers the isready "
+                        "after a ucinewgame (a slow per-game reset)")
+    p.add_argument("--hang-once-file", default="",
+                   help="with --hang-at: hang only if this file is absent, creating it "
+                        "(the hang happens once across restarts)")
+    p.add_argument("--score-cp", type=int, default=None)
+    p.add_argument("--nodes-step", type=int, default=100)
+    p.add_argument("--stop-lag-nodes", type=int, default=0)
+    p.add_argument("--device", default="cpu")
+    args = p.parse_args()
+    sleep_at, sleep_s = (0, 0.0)
+    if args.sleep_at:
+        n, s = args.sleep_at.split(":")
+        sleep_at, sleep_s = int(n), float(s)
+
+    out_lock = threading.Lock()
+
+    def send(line: str) -> None:
+        with out_lock:
+            sys.stdout.write(line + "\n")
+            sys.stdout.flush()
+
+    board = chess.Board()
+    go_count = 0
+    ready_once = False
+    after_newgame = False
+    stop_event = threading.Event()
+    worker: threading.Thread | None = None
+
+    def choose() -> str:
+        moves = sorted(m.uci() for m in board.legal_moves)
+        if not moves:
+            return "0000"
+        if args.mode == "first":
+            return moves[0]
+        if args.mode == "last":
+            return moves[-1]
+        # "hash": a fixed pseudo-random choice per (position, seed), so games
+        # vary with the opening but replay identically; "greedy" first takes a
+        # mate in one, then the most valuable capture, else the hash choice.
+        if args.mode == "greedy":
+            for uci in moves:
+                trial = board.copy(stack=False)
+                trial.push_uci(uci)
+                if trial.is_checkmate():
+                    return uci
+            captures = [
+                (board.piece_type_at(chess.Move.from_uci(u).to_square) or 0, u)
+                for u in moves if board.is_capture(chess.Move.from_uci(u))
+            ]
+            if captures:
+                return max(captures)[1]
+        digest = hashlib.sha256(f"{args.seed}|{board.epd()}".encode()).digest()
+        return moves[int.from_bytes(digest[:4], "big") % len(moves)]
+
+    def finish(move: str, nodes: int) -> None:
+        score = "" if args.score_cp is None else f" score cp {args.score_cp}"
+        send(f"info depth 1 nodes {nodes}{score} pv {move}" if move != "0000" else f"info nodes {nodes}")
+        send(f"bestmove {move}")
+
+    def run_infinite(pv_move: str, move: str) -> None:
+        # The PV is always a legal move; only the final bestmove carries a fault.
+        nodes = 0
+        while not stop_event.is_set():
+            nodes += args.nodes_step
+            send(f"info nodes {nodes} pv {pv_move}")
+            time.sleep(0.002)
+        finish(move, nodes + args.stop_lag_nodes)
+
+    for raw in sys.stdin:
+        line = raw.strip()
+        if line == "uci":
+            send(f"id name {args.name}")
+            send("option name Hash type spin default 16 min 1 max 1024")
+            send("option name SyzygyPath type string default <empty>")
+            send("uciok")
+        elif line == "isready":
+            if args.slow_ready and not ready_once:
+                time.sleep(args.slow_ready)
+            if after_newgame and args.newgame_ready_delay:
+                time.sleep(args.newgame_ready_delay)
+            ready_once = True
+            after_newgame = False
+            send("readyok")
+        elif line == "ucinewgame":
+            board = chess.Board()
+            after_newgame = True
+        elif line.startswith("position"):
+            tokens = line.split()
+            if tokens[1] == "startpos":
+                board = chess.Board()
+                rest = tokens[2:]
+            else:
+                fen_end = tokens.index("moves") if "moves" in tokens else len(tokens)
+                board = chess.Board(" ".join(tokens[2:fen_end]))
+                rest = tokens[fen_end:]
+            if rest and rest[0] == "moves":
+                for tok in rest[1:]:
+                    board.push_uci(tok)
+        elif line.startswith("go"):
+            go_count += 1
+            if go_count == args.crash_at:
+                sys.exit(3)
+            if go_count == args.hang_at:
+                if not args.hang_once_file:
+                    continue
+                marker = Path(args.hang_once_file)
+                if not marker.exists():
+                    marker.write_text("hung\n")
+                    continue
+            if go_count == sleep_at:
+                time.sleep(sleep_s)
+            if go_count == args.illegal_at:
+                move = "a1a8" if not board.is_legal(chess.Move.from_uci("a1a8")) else "h1h8"
+            elif go_count == args.null_at:
+                move = "0000"
+            else:
+                move = choose()
+            if "infinite" in line.split() or line.split() == ["go"]:
+                stop_event.clear()
+                worker = threading.Thread(target=run_infinite, args=(choose(), move), daemon=True)
+                worker.start()
+            else:
+                finish(move, args.nodes_step)
+        elif line == "stop":
+            stop_event.set()
+            if worker is not None:
+                worker.join()
+                worker = None
+        elif line == "quit":
+            break
+
+
+if __name__ == "__main__":
+    main()

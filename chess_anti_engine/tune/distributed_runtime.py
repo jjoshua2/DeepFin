@@ -21,6 +21,7 @@ from chess_anti_engine.ext_check import C_CORE_REFUSAL_EXIT_CODE, CCoreIncomplet
 from chess_anti_engine.inference import trial_slot_prefix
 from chess_anti_engine.mcts.gumbel import SELFPLAY_GUMBEL_C_SCALE
 from chess_anti_engine.utils.search_type import require_gumbel_search
+from chess_anti_engine.utils.syzygy_config import DEFAULT_SYZYGY_OUTCOME_MODE
 from chess_anti_engine.model import ModelConfig, model_config_to_manifest_dict
 from chess_anti_engine.moves import policy_size_for_encoding
 from chess_anti_engine.replay import ArrayReplayBuffer, DiskReplayBuffer
@@ -477,7 +478,7 @@ def build_recommended_worker(
   # (same layout on all nodes in a multi-node deployment). Server
   # operators can edit these directly in publish/manifest.json to
   # change endgame adjudication behavior without restarting anyone.
-        "syzygy_outcome_mode": config.get("syzygy_outcome_mode", "theoretical_wdl"),
+        "syzygy_outcome_mode": config.get("syzygy_outcome_mode", DEFAULT_SYZYGY_OUTCOME_MODE),
         "syzygy_path": config.get("syzygy_path") or None,
         "stockfish_syzygy_path": config.get("stockfish_syzygy_path") or None,
         "syzygy_rescore_policy": bool(config.get("syzygy_rescore_policy", False)),

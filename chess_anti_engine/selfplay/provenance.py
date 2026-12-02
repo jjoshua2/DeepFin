@@ -76,6 +76,9 @@ class GameProvenance:
     tablebase_rescore_reason: str | None = None
     tablebase_rescore_ply: int | None = None
     tablebase_rescore_fen: str | None = None
+    # The tablebase outcome rule in force (``GameConfig.syzygy_outcome_mode``,
+    # "none" without a tablebase path); None only from a producer predating it.
+    syzygy_outcome_mode: str | None = None
 
 
 def capture_game_start(

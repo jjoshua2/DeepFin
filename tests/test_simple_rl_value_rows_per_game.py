@@ -43,7 +43,7 @@ def test_the_choice_is_r_rows_per_game_and_independent_of_row_order() -> None:
 
 
 def _sampler(rows: dict[str, np.ndarray], idx: np.ndarray) -> ScheduledSampler:
-    return ScheduledSampler(rows, [(idx, np.zeros(0, dtype=np.int64))], rng=np.random.default_rng(0))
+    return ScheduledSampler(rows, [(idx, np.zeros(0, dtype=np.int64))], rng=np.random.default_rng(0), mirror_rule="all")
 
 
 def _settings(**kw: Any) -> TrainSettings:

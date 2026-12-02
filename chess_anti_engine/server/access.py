@@ -50,6 +50,13 @@ DEFAULT_REGISTER_MAX_PER_WINDOW = 5
 DEFAULT_REGISTER_WINDOW_S = 3600.0
 DEFAULT_FAILED_AUTH_MAX_PER_WINDOW = 20
 DEFAULT_FAILED_AUTH_WINDOW_S = 300.0
+# The per-ADDRESS ceiling over all usernames, so spraying many names from one
+# address is still bounded. It sits above the per-(address, username) limit so
+# that one worker with a stale secret exhausts its OWN budget, not the budget of
+# every worker behind the same address (the LAN fleet all dials 127.0.0.1).
+DEFAULT_FAILED_AUTH_IP_MAX_PER_WINDOW = 5 * DEFAULT_FAILED_AUTH_MAX_PER_WINDOW
+# Distinct addresses tracked before stale ones are swept on the next write.
+_FAILED_AUTH_SWEEP_KEYS = 4096
 
 
 class BannedIdentity(RuntimeError):
@@ -195,6 +202,67 @@ class _Window:
         return len(self._prune(key, now))
 
 
+class _FailedSignins:
+    """Failed sign-ins per address, each remembering the username it named.
+
+    ⚑ WHY THE USERNAME IS KEPT. The first version counted failures per address
+    only and CLEARED the whole address on any success. Anyone holding one valid
+    credential -- a volunteer, or anyone at all once self-registration is on --
+    could then guess another account's password indefinitely: `limit - 1`
+    wrong guesses, one good sign-in with their own account, repeat. A success
+    now clears only the failures that named the SAME username, which is all the
+    "a worker that fixed its stale secret is not held out" case needs.
+
+    Two limits, both over one sliding window:
+    * per (address, username): a guessing budget against one account;
+    * per address over all usernames: a spraying budget. It is set above the
+      first so one misconfigured worker cannot lock out its neighbours.
+
+    Not thread-safe alone; `AccessGuard` holds its lock around every call.
+    """
+
+    def __init__(self, *, limit: int, ip_limit: int, window_s: float) -> None:
+        self.limit = int(limit)
+        self.ip_limit = int(ip_limit)
+        self.window_s = float(window_s)
+        self._hits: dict[str, list[tuple[float, str]]] = {}
+
+    def _prune(self, ip: str, now: float) -> list[tuple[float, str]]:
+        kept = [hit for hit in self._hits.get(ip, ()) if now - hit[0] < self.window_s]
+        if kept:
+            self._hits[ip] = kept
+        else:
+            self._hits.pop(ip, None)
+        return kept
+
+    def blocked_reason(self, ip: str, username: str | None, now: float) -> str | None:
+        hits = self._prune(ip, now)
+        if len(hits) >= self.ip_limit:
+            return "address"
+        if username is not None and sum(1 for _, u in hits if u == username) >= self.limit:
+            return "account"
+        return None
+
+    def record(self, ip: str, username: str, now: float) -> None:
+        if ip not in self._hits and len(self._hits) >= _FAILED_AUTH_SWEEP_KEYS:
+            for key in list(self._hits):
+                self._prune(key, now)
+        self._hits.setdefault(ip, []).append((now, str(username)))
+
+    def clear(self, ip: str, username: str) -> None:
+        kept = [hit for hit in self._hits.get(ip, ()) if hit[1] != str(username)]
+        if kept:
+            self._hits[ip] = kept
+        else:
+            self._hits.pop(ip, None)
+
+    def count(self, ip: str, now: float, username: str | None = None) -> int:
+        hits = self._prune(ip, now)
+        if username is None:
+            return len(hits)
+        return sum(1 for _, u in hits if u == username)
+
+
 class AccessGuard:
     """Ban enforcement plus per-IP throttling, reloaded when the file changes.
 
@@ -211,13 +279,21 @@ class AccessGuard:
         register_window_s: float = DEFAULT_REGISTER_WINDOW_S,
         failed_auth_limit: int = DEFAULT_FAILED_AUTH_MAX_PER_WINDOW,
         failed_auth_window_s: float = DEFAULT_FAILED_AUTH_WINDOW_S,
+        failed_auth_ip_limit: int | None = None,
     ) -> None:
         self.path = Path(bans_path)
         self._lock = threading.Lock()
         self._bans = BanList.load(self.path)
         self._stamp = self._file_stamp()
         self._registrations = _Window(limit=register_limit, window_s=register_window_s)
-        self._failed_auth = _Window(limit=failed_auth_limit, window_s=failed_auth_window_s)
+        self._failed_auth = _FailedSignins(
+            limit=failed_auth_limit,
+            ip_limit=(
+                5 * int(failed_auth_limit) if failed_auth_ip_limit is None
+                else int(failed_auth_ip_limit)
+            ),
+            window_s=failed_auth_window_s,
+        )
 
     def _file_stamp(self) -> tuple[int, int, int]:
         try:
@@ -272,31 +348,54 @@ class AccessGuard:
         with self._lock:
             self._registrations.record(ip, time.time())
 
-    def check_auth_attempt_allowed(self, ip: str | None) -> None:
+    def check_auth_attempt_allowed(self, ip: str | None, username: str | None = None) -> None:
+        """Refuse before any password work once a failed-sign-in budget is spent.
+
+        `username` selects the per-account budget; omitted, only the address
+        ceiling applies.
+        """
         if not ip:
             return
         now = time.time()
         with self._lock:
-            if self._failed_auth.would_exceed(ip, now):
-                raise RateLimited(
-                    f"too many failed sign-ins from this address; wait "
-                    f"{int(self._failed_auth.window_s / 60) or 1} minutes"
-                )
+            blocked = self._failed_auth.blocked_reason(ip, username, now)
+        if blocked is not None:
+            raise RateLimited(
+                f"too many failed sign-ins from this address"
+                f"{' for this account' if blocked == 'account' else ''}; wait "
+                f"{int(self._failed_auth.window_s / 60) or 1} minutes"
+            )
 
-    def note_auth_failure(self, ip: str | None) -> None:
+    def note_auth_failure(self, ip: str | None, username: str = "") -> None:
         if not ip:
             return
         with self._lock:
-            self._failed_auth.record(ip, time.time())
+            self._failed_auth.record(ip, username, time.time())
 
-    def note_auth_success(self, ip: str | None) -> None:
-        """Clear the failure counter, so a worker that fixed its credential is
-        not held out for the rest of the window by its own earlier retries."""
+    def note_auth_success(self, ip: str | None, username: str = "") -> None:
+        """Clear this ACCOUNT's failures from this address, and nothing else.
+
+        A worker that restarts with a stale secret and then gets the right one
+        is not held out by its own earlier retries. Clearing every username's
+        failures here is what let one valid credential reset the guessing
+        budget for all the others -- see `_FailedSignins`.
+        """
         if not ip:
             return
         with self._lock:
-            self._failed_auth.clear(ip)
+            self._failed_auth.clear(ip, username)
 
-    def failed_auth_count(self, ip: str) -> int:
+    def failed_auth_count(self, ip: str, username: str | None = None) -> int:
         with self._lock:
-            return self._failed_auth.count(ip, time.time())
+            return self._failed_auth.count(ip, time.time(), username)
+
+    def failed_auth_blocked(self, ip: str | None, username: str | None = None) -> str | None:
+        """Which budget is spent for this caller now: "account", "address" or None.
+
+        The same predicate `check_auth_attempt_allowed` raises on, as a value,
+        so a caller can log the failure that spent a budget.
+        """
+        if not ip:
+            return None
+        with self._lock:
+            return self._failed_auth.blocked_reason(ip, username, time.time())

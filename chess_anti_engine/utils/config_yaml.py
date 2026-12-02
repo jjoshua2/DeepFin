@@ -510,6 +510,21 @@ _RUN_BOOLEAN_KEYS = frozenset({
     "record_sf_p0_regret", "record_fast_ply_value",
     "use_qk_rmsnorm", "use_deepnorm", "use_dynamic_relations",
     "policy_dynamic_relations", "categorical_head_coupled", "enable_policy_sf_head",
+    # Read with a bare ``bool(config.get(...))`` somewhere in the package or the
+    # scripts (trial, trainer, distributed runtime), where a quoted ``"false"``
+    # is truthy and would silently turn a data- or topology-affecting feature
+    # ON. ``tests/test_yaml_boolean_keys.py`` scans every module for such reads
+    # of a flattened trial-config key so a new one cannot skip this list.
+    "bootstrap_reinit_volatility_heads", "distributed_async_test_eval",
+    "distributed_inference_use_compile", "distributed_pause_selfplay_during_training",
+    "distributed_prefetch_shards", "gumbel_root_full_width",
+    "gumbel_target_untempered_prior", "rebuild_sf_targets", "replay_upgrade_v1_planes",
+    "require_worker_lease", "selfplay_resume_inflight_games",
+    "sf_refute_full_node_moves", "sf_refute_record_opp_rows", "sf_wdl_use_cp_logistic",
+    "syzygy_adjudicate", "syzygy_in_search", "syzygy_rescore_policy",
+    "use_adjusted_wdl_target", "worker_self_register",
+    # train/trainer.py (TrainerConfig assembly from the trial config).
+    "rebuild_categorical_target", "sf_policy_sparse_ce",
 })
 
 
@@ -522,8 +537,8 @@ def _check_boolean_run_values(cfg: dict[str, Any]) -> None:
         value = cfg.get(key)
         if value is not None and not isinstance(value, bool):
             raise ValueError(
-                f"YAML {key!r} must be a boolean (true/false), got "
-                f"{type(value).__name__}"
+                f"YAML {key!r} must be a boolean: use true/false, not 0/1 "
+                f"(got {type(value).__name__} {value!r})"
             )
 
 
