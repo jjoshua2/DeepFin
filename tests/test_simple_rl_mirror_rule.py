@@ -91,8 +91,8 @@ def test_no_castling_rights_rule_never_mirrors_a_castling_row_and_keeps_the_coin
     for prob in (1.0, 0.5):
         rng_all, rng_new = np.random.default_rng(9), np.random.default_rng(9)
         legacy = maybe_mirror_batch_arrays(arrs, rng=rng_all, prob=prob, rule="all")
-        new = maybe_mirror_batch_arrays({**arrs, MIRROR_RULE_ARRAY_KEY: "no_castling_rights"}, rng=rng_new,
-                                        prob=prob, rule="no_castling_rights")
+        tagged: dict[str, Any] = {**arrs, MIRROR_RULE_ARRAY_KEY: "no_castling_rights"}
+        new = maybe_mirror_batch_arrays(tagged, rng=rng_new, prob=prob, rule="no_castling_rights")
         assert rng_all.bit_generator.state == rng_new.bit_generator.state  # one coin per row either way
         for k in ("x", "policy_target", "legal_mask"):
             np.testing.assert_array_equal(new[k][has], arrs[k][has], err_msg=k)       # castling rows untouched
