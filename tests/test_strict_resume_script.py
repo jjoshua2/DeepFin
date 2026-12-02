@@ -33,27 +33,42 @@ def _folders(tmp_path: Path) -> tuple[Path, Path]:
 
 # --- --resave-dir --------------------------------------------------------------
 
-def test_resave_dir_cannot_be_the_checkpoint_folder_or_hold_a_trainer(
+def test_resave_dir_must_be_a_new_or_empty_folder(
     tmp_path: Path, capsys: pytest.CaptureFixture[str],
 ) -> None:
+    # #1664 review round 2, NIT 3: any non-empty folder refuses, not only one
+    # already holding trainer.pt.
     ckpt, yaml_copy = _folders(tmp_path)
     used = tmp_path / "used"
     used.mkdir()
     (used / "trainer.pt").write_bytes(b"")
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "notes.txt").write_text("keep me\n", encoding="utf-8")
+    a_file = tmp_path / "a_file"
+    a_file.write_bytes(b"")
     alias = tmp_path / "alias"
     alias.symlink_to(ckpt, target_is_directory=True)
+    nowhere = tmp_path / "nowhere"
+    nowhere.symlink_to(tmp_path / "missing", target_is_directory=True)
     for resave, needle in (
         (ckpt, "is the checkpoint folder"),
         (alias, "is the checkpoint folder"),
-        (used, "already holds trainer.pt"),
+        (used, "is not empty"),
+        (other, "is not empty"),
+        (a_file, "is not a folder"),
+        (nowhere, "is a link to nothing"),
     ):
         with pytest.raises(SystemExit) as info:
             strict_resume._parse_args([str(ckpt), str(yaml_copy), "--resave-dir", str(resave)])
         assert info.value.code == 2
         assert needle in capsys.readouterr().err
-    fresh = tmp_path / "fresh"
-    args = strict_resume._parse_args([str(ckpt), str(yaml_copy), "--resave-dir", str(fresh)])
-    assert args.resave_dir == fresh
+    assert (other / "notes.txt").read_text(encoding="utf-8") == "keep me\n"
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    for resave in (tmp_path / "fresh", empty):
+        args = strict_resume._parse_args([str(ckpt), str(yaml_copy), "--resave-dir", str(resave)])
+        assert args.resave_dir == resave
 
 
 # --- exit statuses (MINOR 4) ---------------------------------------------------
@@ -144,13 +159,20 @@ def test_the_replay_check_warns_before_a_shard_the_resume_would_delete(
     assert victim.exists()  # the script itself removes nothing
 
 
-def test_the_replay_check_warns_before_links_the_resume_would_unlink(
+def test_a_dangling_recorded_link_exits_4_naming_its_target(
     tmp_path: Path, capsys: pytest.CaptureFixture[str],
 ) -> None:
+    # #1664 review round 2, MAJOR: a dangling recorded link refuses (the pool
+    # may be unmounted or moved); the resume never unlinks it.
     shard_dir, record, pool_shard, link = _linked_window(tmp_path, 0)
     delete_shard_path(pool_shard)
-    assert strict_resume._replay_check(shard_dir, record) == 0
-    assert "WARNING: the resume will UNLINK 1 recorded link(s)" in capsys.readouterr().out
+    assert strict_resume._replay_check(shard_dir, record) == strict_resume.EXIT_REPLAY_PROBLEMS
+    out = capsys.readouterr().out
+    assert (
+        "replay problem: 1 recorded replay shard(s) are links whose targets do not "
+        f"exist ({link.name} -> {pool_shard})"
+    ) in out
+    assert "UNLINK" not in out
     assert link.is_symlink()
 
 

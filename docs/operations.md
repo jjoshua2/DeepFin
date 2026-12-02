@@ -558,29 +558,37 @@ Replay window, torch RNG and scheduler (since #1627):
   when it is a real directory, a stat finds some of its files gone (`.zgroup`,
   `x/.zarray`, the seal file, or a sealed array's metadata or chunk; `priority/`
   does not count, since it may be stripped legitimately), and some other recorded
-  or newer shard still holds rows. A directory reading 0 with all its files
-  present (an I/O or permission error, damage) refuses and is kept, and so does a
-  kill that landed inside `priority/` with every other file intact (accept that
-  one by fingerprint).
+  or newer shard still holds rows. A directory reading 0 with no file provably
+  missing (every file present, or a stat that failed with anything but ENOENT;
+  an I/O or permission error, damage) refuses and is kept, and so does a kill
+  that landed inside `priority/` with every other file intact (accept that one by
+  fingerprint).
   - A recorded **link** is never left half-deleted by the trial's own trim (it
-    unlinks), but its target belongs to its owner, a salvage pool or a PBT exploit
-    donor's live window, and the owner can delete it. A link whose target is gone
-    counts as an absent shard: trimmed at the old end, a hole after a survivor. A
-    link whose target exists but reads a changed count, 0 included, refuses.
-  - The resume removes something only when nothing is refused and a recorded
-    shard survives intact: it then finishes deleting the half-deleted shard and
-    unlinks the dangling links (never touching a target) before the buffer opens.
-    Under an accepted `CAE_RESUME_ACCEPT_REPLAY`, or with no overlap (below), it
-    leaves them for the buffer's own window rule, with a WARNING. A refused resume
-    deletes nothing.
+    unlinks), but its target lives elsewhere: a salvage pool (salvage seeding
+    fills the old end of a new window with links) or a PBT exploit donor's live
+    window. A recorded link whose target does not exist **refuses**, and the
+    refusal names the link and its target: the owner may have deleted it, but an
+    unmounted, moved, archived or repointed pool (an external mount such as
+    `/mnt/e`, or the `data/salvage` symlink pointed elsewhere) gives the same
+    ENOENT. Restore what the links point into, or accept the directory by
+    fingerprint; the links then stay and the buffer tracks them at 0 rows. A link
+    whose target exists but reads a changed count, 0 included, refuses too. The
+    resume never removes a link.
+  - The resume deletes something only when nothing is refused and a recorded
+    shard survives intact: it then finishes deleting the half-deleted shard before
+    the buffer opens. Under an accepted `CAE_RESUME_ACCEPT_REPLAY`, or with no
+    overlap (below), it leaves the shard for the buffer's own window rule, with a
+    WARNING. A refused resume deletes nothing.
 
   The resume refuses on a hole, any other changed row count (including, at the
   oldest position, a smaller nonzero count, a link whose target exists, or 0 with
-  no file missing), an unrecorded shard at or below the newest recorded index,
-  every recorded shard gone with no newer shard holding rows, a short oldest
-  survivor holding the only rows left, or a damaged record.
+  no file provably missing), a recorded link whose target does not exist, an
+  unrecorded shard at or below the newest recorded index, every recorded shard
+  gone with no newer shard holding rows, a short oldest survivor holding the only
+  rows left, or a damaged record.
   When no recorded shard survives intact, the newer shards pass on index order
-  alone: the resume reports `resume_replay_check=verified_no_overlap` with a
+  alone (unless something above refuses, such as recorded links whose targets do
+  not exist): the resume reports `resume_replay_check=verified_no_overlap` with a
   WARNING and removes nothing. A full rollover since the checkpoint (resuming a
   checkpoint older than one window, such as a banked revert point) looks like
   this; so does a different directory whose shard indices are all higher. Check
@@ -639,19 +647,18 @@ checkpoint folder nor the replay directory:
    replay check below finds problems; any other nonzero status (1 for an uncaught
    error, 2 for rejected arguments) is a failure of the script, not a verdict.
    Its `--resave-dir <new folder>` writes the restored trainer with this checkout's
-   `Trainer.save` and refuses the checkpoint folder or a folder already holding
-   `trainer.pt`.
+   `Trainer.save` into a folder that does not exist yet or is empty; it refuses
+   anything else, the checkpoint folder included.
 4. To check the replay record, pass `--replay-dir <the trial's replay directory>`
    to that script, or call `verify_replay_identity(<replay dir>, <the parsed
    replay_identity.json>)` yourself. It is read-only (shard names, sealed row
    counts and stats), so it is safe against the live directory; against a running
    trial a concurrent trim can make it report a shard that the trial is deleting.
-   The script prints a `WARNING:` line for no overlap and for each shard or link
-   the resume would remove. Do not call `_check_replay_identity` for a check: it
-   is the resume step, and when nothing is refused and a recorded shard survives
-   intact it deletes the shard reported as `half_deleted` and unlinks the
-   `dangling` links. Never point the real buffer at a live directory: opening it
-   trims.
+   The script prints a `WARNING:` line for no overlap and for the shard the
+   resume would delete. Do not call `_check_replay_identity` for a check: it is
+   the resume step, and when nothing is refused and a recorded shard survives
+   intact it deletes the shard reported as `half_deleted`. Never point the real
+   buffer at a live directory: opening it trims.
 
 Still unguarded:
 - replay shard *contents* (a shard replaced by one with the same name and row count
@@ -665,6 +672,11 @@ Still unguarded:
   declared count, passes as intact, and the buffer tracks it (as before #1653).
   One that removed only `priority/` also reads the full count, harmlessly: its
   rows stay readable
+- the half-deleted evidence trusts ENOENT, so it assumes the replay directory is
+  on local disk: a filesystem that reports a failed lookup as ENOENT (some network
+  FUSE mounts) could get an intact oldest shard finished off. A shard that real
+  damage left without one required file is finished off like a trim (the oldest
+  survivor only, and only while other shards hold rows)
 - `holdout.npz` contents (presence is checked when `holdout_rows_saved > 0`)
 - PID values clamped into the live bounds on load
 - `best/` and `gate_state.json`

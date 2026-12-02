@@ -35,42 +35,50 @@ mid-run through ``enforce_window`` and at the next open):
   directory with some of its files provably gone (``_files_gone``: a stat
   finds a file a complete shard holds absent), every newer one is intact AND
   some other shard -- a later recorded survivor or a newer shard -- still
-  holds rows, so finishing it off can never empty the window. A shard whose
-  files are all present reads 0 for another reason (an I/O or permission
-  error, damage) and refuses: it is kept. (So does a kill that landed inside
-  ``priority/`` with every other file intact: ``priority`` files prove
-  nothing. Accept it by fingerprint.) When nothing else is refused AND a
-  recorded shard survives intact (not ``no_overlap``), the resume path
-  finishes its deletion before the buffer opens (``half_deleted``);
-  otherwise -- under an accepted ``CAE_RESUME_ACCEPT_REPLAY``, or with no
-  overlap -- it deletes nothing and the buffer's own window rule trims it.
+  holds rows, so finishing it off can never empty the window. A shard with
+  no file provably missing -- every file present, or a stat that failed with
+  anything but ENOENT, which proves nothing -- reads 0 for another reason (an
+  I/O or permission error, damage) and refuses: it is kept. (So does a kill
+  that landed inside ``priority/`` with every other file intact: ``priority``
+  files prove nothing. Accept it by fingerprint.) Two assumptions: ENOENT is
+  trusted (production replay is on local disk; a filesystem that reports a
+  failed lookup as ENOENT, such as some network FUSE mounts, could lose its
+  oldest shard this way), and real damage that removes a required file is
+  finished off like a trim (bounded to the oldest survivor, which would read
+  0 for good). When nothing else is refused AND a recorded shard survives
+  intact (not ``no_overlap``), the resume path finishes its deletion before
+  the buffer opens (``half_deleted``); otherwise -- under an accepted
+  ``CAE_RESUME_ACCEPT_REPLAY``, or with no overlap -- it deletes nothing and
+  the buffer's own window rule trims it.
 * **Links.** This trial's own trim unlinks a link atomically, so its trim
-  never leaves one partly deleted. A link's TARGET belongs to someone else
-  (a salvage pool, or a PBT exploit donor's live window, see
-  ``replay_exchange``), and its owner can delete it, whole or partly. A
-  recorded link whose target is gone (``_dangling_link``) holds nothing and
-  counts as an absent shard: at the old end it is trimmed, and the resume
-  unlinks it, never touching the target, under the same condition as
-  ``half_deleted`` (``dangling``); after a survivor it is a hole. A real
-  directory reading 0 behind such links refuses (this trial's trim unlinks
-  older links before it reaches a directory). A link whose target exists but
-  reads a changed count, 0 included, refuses: its owner may be deleting it,
-  or it is damaged, and finishing it off is not this trial's call.
+  never leaves one partly deleted. A link's TARGET lives elsewhere (a salvage
+  pool, or a PBT exploit donor's live window, see ``replay_exchange``). A
+  recorded link whose target does not exist (``_dangling_link``) refuses,
+  naming the target: its owner may have deleted it, but an unmounted, moved,
+  archived or repointed pool gives the same ENOENT, and dropping those links
+  would train on a different window under a ``verified`` label. Restore what
+  they point into, or accept the directory by fingerprint (the links stay and
+  the buffer tracks them at 0 rows). A link whose target exists but reads a
+  changed count, 0 included, refuses too: its owner may be deleting it, or it
+  is damaged. The resume never removes a link.
 * **No recorded shard left intact** while newer shards exist passes on index
   order alone (``no_overlap``): a full rollover since the checkpoint (a
   checkpoint older than one window) looks the same as a different directory
   whose indices are all higher. The resume reports ``verified_no_overlap``
   with a WARNING rather than ``verified``, and removes nothing. A record of
-  an empty window followed by any shards is reported the same way.
+  an empty window followed by any shards is reported the same way. Anything
+  else refused still refuses: recorded links whose targets do not exist are
+  survivors, not trimmed shards, so an all-links window never passes this way.
 * Refused: a recorded shard missing while a newer recorded shard survives (a
   hole); any other surviving recorded shard whose row count changed (at the
   oldest position too, when it reads a smaller nonzero count, is a link
-  whose target exists, or reads 0 with none of its files missing); a shard
-  that is not in the record at or below the newest recorded index (foreign
-  or replaced data); every recorded shard gone with no newer shard holding
-  rows (an emptied or wrong directory); a short oldest survivor that holds
-  the only rows left (the same, with a damaged last shard); a record that
-  does not hash to its own fingerprint.
+  whose target exists, or reads 0 with no file provably missing); a recorded
+  link whose target does not exist; a shard that is not in the record at or
+  below the newest recorded index (foreign or replaced data); every recorded
+  shard gone with no newer shard holding rows (an emptied or wrong
+  directory); a short oldest survivor that holds the only rows left (the
+  same, with a damaged last shard); a record that does not hash to its own
+  fingerprint.
 
 An understood refusal is accepted with ``CAE_RESUME_ACCEPT_REPLAY=<fingerprint
 of the directory as it is now>`` (``directory_fingerprint``, printed in the
@@ -128,8 +136,6 @@ class ReplayCheck:
     rows_now: int = 0
     half_deleted: str | None = None  # the oldest survivor a crashed trim left short
     half_deleted_recorded_rows: int = 0  # its recorded row count (it now reads 0)
-    # Recorded links at the old end whose targets are gone (counted in trimmed).
-    dangling: tuple[str, ...] = ()
     # True when newer shards exist but no recorded shard survives with its
     # recorded row count: nothing ties the directory to the record.
     no_overlap: bool = False
@@ -155,8 +161,11 @@ def _absent(path: Path) -> bool:
 
 
 def _dangling_link(path: Path) -> bool:
-    """A symlink whose target provably does not exist. A target that cannot be
-    stat'ed for any other reason (permissions, a loop) is not proof."""
+    """A symlink whose target does not exist (``FileNotFoundError``). That is
+    not proof the target was deleted: an unmounted, moved or repointed pool
+    gives the same error, so the check refuses rather than treat it as a trim.
+    A target that cannot be stat'ed for another reason (permissions, a loop)
+    is not dangling; the link then reads 0 and refuses as a changed count."""
     if not path.is_symlink():
         return False
     try:
@@ -166,6 +175,13 @@ def _dangling_link(path: Path) -> bool:
     except OSError:
         return False
     return False
+
+
+def _link_target(link: Path) -> str:
+    try:
+        return os.path.normpath(os.path.join(link.parent, os.readlink(link)))
+    except OSError:
+        return "(link unreadable)"
 
 
 def _binds_the_seal(zattrs: Path) -> bool:
@@ -184,7 +200,13 @@ def _files_gone(shard: Path) -> bool:
     sealed chunk keys, except window-optional ``priority`` (which may be
     stripped legitimately, see ``directory_seal``); with it absent, an array
     ``.zattrs`` that still binds the seal (the writer binds every array, so
-    the file was removed). An unreadable seal file proves nothing."""
+    the file was removed). An unreadable seal file proves nothing.
+
+    ENOENT is trusted: on a filesystem that reports a failed lookup as ENOENT
+    (some network FUSE mounts) an intact oldest shard could be finished off.
+    Production replay is on local disk. A shard that real damage left without
+    a required file is finished off like a trim; both are bounded to the
+    oldest survivor, with other shards still holding rows."""
     if _absent(shard / ".zgroup") or _absent(shard / "x" / ".zarray"):
         return True
     try:
@@ -222,9 +244,8 @@ def _files_gone(shard: Path) -> bool:
 def _left_by_a_crashed_trim(path: Path, rows: int, recorded: int) -> bool:
     """Whether a recorded shard reads the way a kill during its trim leaves it:
     a real directory reading 0 of its recorded rows with some of its files
-    provably gone (see the module docstring). A smaller nonzero count, a link
-    whose target exists, or a 0 read with every file present is a changed
-    shard."""
+    provably gone (see the module docstring). A smaller nonzero count, a
+    link, or a 0 read with no file provably missing is a changed shard."""
     return rows == 0 < recorded and not path.is_symlink() and _files_gone(path)
 
 
@@ -235,7 +256,7 @@ def verify_replay_identity(shard_dir: Path, record: Any) -> tuple[ReplayCheck, l
     (``shard_positions``, the same read ``DiskReplayBuffer`` does when it
     opens) plus stats, and changes nothing, so it is the call for checking a
     live directory. The resume step ``trainable_init._check_replay_identity``
-    may delete the ``half_deleted`` shard and unlink the ``dangling`` links.
+    may delete the ``half_deleted`` shard.
     """
     try:
         shards = [(str(n), int(r)) for n, r in record["shards"]]
@@ -250,19 +271,13 @@ def verify_replay_identity(shard_dir: Path, record: Any) -> tuple[ReplayCheck, l
     problems: list[str] = []
     names = [n for n, _ in shards]
     recorded = dict(shards)
-    listed = iter_shard_paths(shard_dir)
-    # A recorded link whose target is gone holds nothing: an absent shard.
-    gone_links = {p.name for p in listed if p.name in recorded and _dangling_link(p)}
-    present = {p.name: p for p in listed if p.name not in gone_links}
+    present = {p.name: p for p in iter_shard_paths(shard_dir)}
     first_alive = next((i for i, n in enumerate(names) if n in present), len(names))
-    dangling = tuple(n for n in names[:first_alive] if n in gone_links)
     holes = [n for n in names[first_alive:] if n not in present]
     if holes:
-        linked = sum(1 for n in holes if n in gone_links)
-        note = f" ({linked} of them links whose targets are gone)" if linked else ""
         problems.append(
             f"{len(holes)} recorded replay shard(s) are missing while newer recorded "
-            f"shards remain -- not window trimming{note}: {holes[:5]}"
+            f"shards remain -- not window trimming: {holes[:5]}"
         )
     newest = shard_index(names[-1]) if names else -1
     unrecorded = [n for n in present if n not in recorded]
@@ -276,10 +291,20 @@ def verify_replay_identity(shard_dir: Path, record: Any) -> tuple[ReplayCheck, l
     survivors = [n for n in names[first_alive:] if n in present]
     rows = {n: shard_positions(present[n]) for n in survivors}
     newer_rows = sum(shard_positions(present[n]) for n in newer)
+    # Never a trim: ENOENT through a link does not say whether its owner
+    # deleted the target or the pool is unmounted, moved or repointed.
+    gone_links = [n for n in survivors if _dangling_link(present[n])]
+    if gone_links:
+        targets = ", ".join(f"{n} -> {_link_target(present[n])}" for n in gone_links[:5])
+        problems.append(
+            f"{len(gone_links)} recorded replay shard(s) are links whose targets do not "
+            f"exist ({targets}) -- an unmounted, moved, archived or repointed pool "
+            "looks the same as targets their owner deleted; restore what they point into"
+        )
     half_deleted: str | None = None
     lone_short: str | None = None
     oldest = survivors[0] if survivors else None
-    if oldest is not None and not dangling and _left_by_a_crashed_trim(
+    if oldest is not None and _left_by_a_crashed_trim(
         present[oldest], rows[oldest], recorded[oldest],
     ):
         # The oldest survivor alone may be short: the shard a crashed trim was
@@ -297,14 +322,15 @@ def verify_replay_identity(shard_dir: Path, record: Any) -> tuple[ReplayCheck, l
         note = ""
         if n == oldest and rows[n] == 0 and not present[n].is_symlink():
             note = (
-                " behind links whose targets are gone" if dangling
-                else ", none of its files missing: not an unfinished trim"
+                ", no file provably missing (a read or stat error proves nothing): "
+                "not shown to be an unfinished trim"
             )
         return f"{n} ({recorded[n]} -> {rows[n]} rows{note})"
 
     changed = [
         _changed(n)
-        for n in survivors if n not in (half_deleted, lone_short) and rows[n] != recorded[n]
+        for n in survivors
+        if n not in (half_deleted, lone_short) and n not in gone_links and rows[n] != recorded[n]
     ]
     if changed:
         problems.append(f"recorded replay shard(s) changed row count: {changed[:5]}")
@@ -331,7 +357,7 @@ def verify_replay_identity(shard_dir: Path, record: Any) -> tuple[ReplayCheck, l
     return ReplayCheck(
         trimmed=trimmed, newer=len(newer), rows_now=rows_now, half_deleted=half_deleted,
         half_deleted_recorded_rows=recorded[half_deleted] if half_deleted else 0,
-        dangling=dangling, no_overlap=bool(newer) and not intact,
+        no_overlap=bool(newer) and not intact,
         recorded_shards=len(names),
     ), problems
 

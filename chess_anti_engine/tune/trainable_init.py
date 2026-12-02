@@ -1234,16 +1234,17 @@ def _check_replay_identity(*, restore: RestoreResult, replay_shard_dir: Path) ->
                 "shard(s) pass on index order alone. A full window rollover since the "
                 "checkpoint (resuming a checkpoint older than one window) looks like "
                 "this, and so does a different directory whose shard indices are all "
-                "higher. Nothing in it is deleted or unlinked. Result row: "
+                "higher. Nothing in it is deleted. Result row: "
                 "resume_replay_check=verified_no_overlap."
             )
             print(msg, flush=True)
             log.warning(msg)
     trimmed = check.trimmed
-    # The resume removes something only when nothing was refused AND a recorded
-    # shard survives intact to tie the directory to the record. An accepted
-    # refusal ("exactly as it is now") or no overlap leaves the directory as it
-    # is; the buffer tracks those entries and trims them by its own window rule.
+    # The resume deletes the half-deleted shard only when nothing was refused
+    # AND a recorded shard survives intact to tie the directory to the record.
+    # An accepted refusal ("exactly as it is now") or no overlap leaves the
+    # directory as it is; the buffer tracks the shard and trims it by its own
+    # window rule. Nothing else is ever removed here (links included).
     tidy = not problems and not check.no_overlap
     kept_why = (
         f"under {RESUME_ACCEPT_REPLAY_ENV}" if problems
@@ -1269,32 +1270,6 @@ def _check_replay_identity(*, restore: RestoreResult, replay_shard_dir: Path) ->
             f"[trial] WARNING: resume: {check.half_deleted} reads 0 of its "
             f"{check.half_deleted_recorded_rows} recorded rows (a window trim that did "
             f"not finish); {kept_why} it is left as it is"
-        )
-        print(msg, flush=True)
-        log.warning(msg)
-    if check.dangling and tidy:
-        # Links whose targets are gone hold nothing. Unlink only what is still
-        # a link: never follow one, never remove a directory found in its place.
-        unlinked: list[str] = []
-        for name in check.dangling:
-            link = replay_shard_dir / name
-            if link.is_symlink():
-                link.unlink(missing_ok=True)
-                unlinked.append(name)
-        trimmed -= len(check.dangling) - len(unlinked)
-        msg = (
-            f"[trial] WARNING: resume: unlinked {len(unlinked)} recorded replay "
-            f"link(s) whose targets are gone (their owner deleted them; the links held "
-            f"nothing): {unlinked[:5]}"
-        )
-        print(msg, flush=True)
-        log.warning(msg)
-    elif check.dangling:
-        trimmed -= len(check.dangling)
-        msg = (
-            f"[trial] WARNING: resume: {len(check.dangling)} recorded replay link(s) "
-            f"whose targets are gone are left as they are {kept_why}: "
-            f"{list(check.dangling[:5])}"
         )
         print(msg, flush=True)
         log.warning(msg)

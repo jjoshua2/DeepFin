@@ -12,12 +12,12 @@ then prints the step, how many model tensors equal the saved ones and the
 It changes neither the checkpoint folder nor the replay directory. Build the
 folder from copied sidecars plus symlinked ``trainer.pt`` and ``holdout.npz``.
 ``--replay-dir`` runs the read-only replay check (``verify_replay_identity``),
-never the resume step ``_check_replay_identity``, which can delete a shard and
-unlink links; it prints a ``WARNING:`` line for each thing that resume step
-would remove or that needs checking. ``--resave-dir`` is the one write: the
+never the resume step ``_check_replay_identity``, which can delete a shard; it
+prints a ``WARNING:`` line when that resume step would delete one and when the
+result needs checking (no overlap). ``--resave-dir`` is the one write: the
 restored trainer, saved with this checkout's ``Trainer.save`` into a folder
-that is not the checkpoint folder and holds no ``trainer.pt`` yet (refused
-otherwise).
+that does not exist yet or is empty (anything else is refused, the checkpoint
+folder included).
 
 Old code / new checkpoint: resave with this checkout, then run this script
 under ``PYTHONPATH=<old checkout>`` against a folder holding the resaved
@@ -99,12 +99,21 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 
 def _resave_refusal(ckpt_dir: Path, resave_dir: Path) -> str:
-    """Why ``--resave-dir`` could overwrite a checkpoint, or "" when it cannot."""
+    """Why ``--resave-dir`` could overwrite anything, or "" when it cannot:
+    only a folder that does not exist yet, or an empty one, is accepted."""
     if resave_dir.resolve() == ckpt_dir.resolve():
         return f"--resave-dir {resave_dir} is the checkpoint folder"
-    target = resave_dir / "trainer.pt"
-    if target.exists() or target.is_symlink():
-        return f"--resave-dir {resave_dir} already holds trainer.pt; use a new folder"
+    if resave_dir.is_symlink() and not resave_dir.exists():
+        return f"--resave-dir {resave_dir} is a link to nothing; use a new folder"
+    if not resave_dir.exists():
+        return ""
+    if not resave_dir.is_dir():
+        return f"--resave-dir {resave_dir} is not a folder; use a new folder"
+    try:
+        if next(resave_dir.iterdir(), None) is not None:
+            return f"--resave-dir {resave_dir} is not empty; use a new or empty folder"
+    except OSError as exc:
+        return f"--resave-dir {resave_dir} cannot be listed ({exc}); use a new folder"
     return ""
 
 
@@ -132,8 +141,7 @@ def _replay_check(replay_dir: Path, record: dict | None) -> int:
     print(
         f"replay: trimmed_oldest={check.trimmed} newer={check.newer} "
         f"rows_now={check.rows_now} half_deleted={check.half_deleted} "
-        f"dangling={len(check.dangling)} no_overlap={check.no_overlap} "
-        f"problems={len(problems)}"
+        f"no_overlap={check.no_overlap} problems={len(problems)}"
     )
     for problem in problems:
         print(f"replay problem: {problem}")
@@ -146,18 +154,12 @@ def _replay_check(replay_dir: Path, record: dict | None) -> int:
             "which before restarting). The resume reports verified_no_overlap and "
             "removes nothing."
         )
-    else:
-        if check.half_deleted is not None:
-            print(
-                f"WARNING: the resume will DELETE {check.half_deleted} (reads 0 of its "
-                f"{check.half_deleted_recorded_rows} recorded rows, files missing: an "
-                "unfinished trim)."
-            )
-        if check.dangling:
-            print(
-                f"WARNING: the resume will UNLINK {len(check.dangling)} recorded "
-                f"link(s) whose targets are gone: {list(check.dangling[:5])}"
-            )
+    elif check.half_deleted is not None:
+        print(
+            f"WARNING: the resume will DELETE {check.half_deleted} (reads 0 of its "
+            f"{check.half_deleted_recorded_rows} recorded rows, files missing: an "
+            "unfinished trim)."
+        )
     return 0
 
 
