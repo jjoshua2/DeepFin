@@ -2770,6 +2770,196 @@ def _flush_buffered_upload_to_inbox(
     return final
 
 
+_UPLOAD_ROUTE_RE = re.compile(r"^/v1/(?:trials/[^/]+/)?upload_shard$")
+_ARENA_ROUTE_RE = re.compile(r"^/v1/(?:trials/[^/]+/)?upload_arena_result$")
+# Multipart framing around the shard: boundaries and part headers. Generous,
+# because a legitimate upload refused here is lost selfplay.
+_UPLOAD_MULTIPART_SLACK_BYTES = 1024 * 1024
+# The floor for every other POST body (lease, bad-shard report, seed dole).
+_DEFAULT_POST_BODY_CAP_BYTES = 1024 * 1024
+# The arena route compares its OWN re-serialisation (`json.dumps(sort_keys=
+# True)`) against `arena_max_body_bytes`, which is the same length as what a
+# worker sends (`requests` json= uses the same separators) but can be shorter
+# for a client that pads with whitespace. Refusing at 2x the route cap leaves
+# that margin to the route, which answers anything in between itself.
+_ARENA_RAW_BODY_FACTOR = 2
+
+
+class _RequestBodyCap:
+    """Refuse an over-cap request body BEFORE the route reads it.
+
+    ⚑ WHY THIS HAS TO BE MIDDLEWARE. FastAPI reads the whole request body --
+    `request.form()` for `File(...)`, `request.body()` for `Body(...)` --
+    BEFORE it resolves any dependency, authentication included. So every
+    in-route bound here (`max_upload_mb`, `arena_max_body_bytes`,
+    `seed_dole_max_body_bytes`) ran after the bytes were already spooled to a
+    temp file (multipart) or held in memory (JSON), and so did the 401.
+    Measured before this existed: an 8 MiB multipart POST to `/v1/upload_shard`
+    with NO credential was spooled in full before the 401, and nothing bounded
+    its size. On a LAN that is a nuisance; on a port open to volunteers it is
+    anonymous disk and memory exhaustion.
+
+    A declared `Content-Length` over the cap is answered without reading a
+    byte -- 413, except on a route whose protocol needs a different terminal
+    answer (`cap_for` returns it). A body sent without one (chunked) is counted
+    as it streams and cut off at the cap with 413. The caps are derived from
+    the existing per-route limits, so no request that the route itself would
+    accept is refused here.
+
+    ⚑ THE ARENA ROUTE ANSWERS AN OVERSIZED RESULT WITH 200 `terminal: true`,
+    NOT 413, and so must this. The worker drains arena results in timestamp
+    order and keeps (and `break`s on) anything not accepted; only `terminal`
+    moves a permanently refused file out of the queue. A 413 here would wedge
+    the head of that queue forever (Codex review of #1606). Workers send
+    arena results with a Content-Length, so the declared-length path is the
+    one that carries this answer.
+    """
+
+    def __init__(self, app: Any, *, cap_for: Any) -> None:
+        self.app = app
+        self.cap_for = cap_for
+
+    @staticmethod
+    async def _answer(send: Any, status: int, content: dict[str, Any]) -> None:
+        body = json.dumps(content).encode("utf-8")
+        await send({
+            "type": "http.response.start",
+            "status": status,
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(body)).encode("ascii")),
+                (b"connection", b"close"),
+            ],
+        })
+        await send({"type": "http.response.body", "body": body})
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        rule = self.cap_for(str(scope.get("method", "")), str(scope.get("path", "")))
+        if rule is None:
+            await self.app(scope, receive, send)
+            return
+        cap, terminal_body = rule
+        declared: int | None = None
+        for key, value in scope.get("headers") or ():
+            if key.lower() == b"content-length":
+                try:
+                    declared = int(value)
+                except ValueError:
+                    await self._answer(send, 400, {"detail": "invalid Content-Length"})
+                    return
+        if declared is not None and declared > cap:
+            if terminal_body is not None:
+                await self._answer(send, 200, terminal_body(declared))
+            else:
+                await self._answer(
+                    send, 413, {"detail": f"request body too large: {declared} > {cap} bytes"},
+                )
+            return
+
+        # FastAPI's body reader re-raises an HTTPException raised from inside
+        # `receive` unchanged (anything else becomes a 400), so a chunked body
+        # cut off here still answers 413 through the normal error path.
+        from fastapi import HTTPException
+
+        received = 0
+
+        async def capped_receive() -> Any:
+            nonlocal received
+            message = await receive()
+            if message.get("type") == "http.request":
+                received += len(message.get("body", b""))
+                if received > cap:
+                    raise HTTPException(
+                        status_code=413, detail=f"request body too large: over {cap} bytes",
+                    )
+            return message
+
+        await self.app(scope, capped_receive, send)
+
+
+SECURITY_EVENT_WINDOW_S = 60.0
+# Lines per event kind per window, across all keys, so rotating the key
+# (usernames, trial ids) cannot flood the log either.
+SECURITY_EVENT_KIND_BUDGET = 20
+_SECURITY_EVENT_MAX_KEYS = 4096
+_SECURITY_EVENT_FIELD_CHARS = 300
+
+
+def _event_field(value: Any) -> str:
+    """One caller-controlled value, safe for a single log line: truncated and
+    `repr`-escaped, so a CR/LF or terminal escape cannot forge a second line."""
+    text = str(value)
+    if len(text) > _SECURITY_EVENT_FIELD_CHARS:
+        text = text[:_SECURITY_EVENT_FIELD_CHARS] + "...<truncated>"
+    return repr(text)
+
+
+class _SecurityEventLog:
+    """Security-relevant events at WARNING, without letting a client flood the log.
+
+    ⚑ WARNING, because uvicorn's stock logging config discards INFO from this
+    package: an event an operator of an open server must see cannot be INFO.
+
+    ⚑ RATE-LIMITED, because these are events a hostile client can trigger at
+    request rate. Two limits per window: one line per (kind, key) -- the first
+    occurrence is logged and repeats are counted -- and at most
+    `SECURITY_EVENT_KIND_BUDGET` lines per kind across all keys, so rotating
+    the key does not buy more lines. The next line after a quiet spell says how
+    many were suppressed, so nothing is silently lost from the count.
+
+    Callers pass caller-controlled values through `_event_field`.
+    """
+
+    def __init__(
+        self,
+        logger: logging.Logger,
+        *,
+        window_s: float = SECURITY_EVENT_WINDOW_S,
+        kind_budget: int = SECURITY_EVENT_KIND_BUDGET,
+        clock: Any = time.monotonic,
+    ) -> None:
+        self._log = logger
+        self._window_s = float(window_s)
+        self._kind_budget = int(kind_budget)
+        self._clock = clock
+        self._lock = threading.Lock()
+        # (kind, key) -> [last emitted at, suppressed since]
+        self._keys: dict[tuple[str, str], list[float]] = {}
+        # kind -> [window start, lines in window, suppressed by the budget]
+        self._kinds: dict[str, list[float]] = {}
+
+    def emit(self, kind: str, key: str, fmt: str, *args: Any) -> bool:
+        now = float(self._clock())
+        with self._lock:
+            slot = self._keys.get((kind, key))
+            budget = self._kinds.setdefault(kind, [now, 0.0, 0.0])
+            if now - budget[0] >= self._window_s:
+                budget[0], budget[1] = now, 0.0
+            if slot is not None and now - slot[0] < self._window_s:
+                slot[1] += 1
+                return False
+            if budget[1] >= self._kind_budget:
+                budget[2] += 1
+                return False
+            suppressed = int(slot[1]) if slot is not None else 0
+            suppressed += int(budget[2])
+            budget[1] += 1
+            budget[2] = 0.0
+            if slot is None and len(self._keys) >= _SECURITY_EVENT_MAX_KEYS:
+                stale = [k for k, v in self._keys.items() if now - v[0] >= self._window_s]
+                for k in stale:
+                    del self._keys[k]
+                if len(self._keys) >= _SECURITY_EVENT_MAX_KEYS:
+                    self._keys.clear()
+            self._keys[(kind, key)] = [now, 0.0]
+        suffix = f" [{suppressed} similar suppressed]" if suppressed else ""
+        self._log.warning("security event %s: " + fmt + "%s", kind, *args, suffix)
+        return True
+
+
 def create_app(
     *,
     server_root: str | Path = "server",
@@ -2844,9 +3034,11 @@ def create_app(
     from .access import BANS_FILENAME, AccessGuard, BannedIdentity, RateLimited
     from .auth import UserRecord as _UserRecord
     from .auth import (
+        InvalidUsername,
         VerifiedCredentialCache,
         WeakPassword,
         check_new_password,
+        check_new_username,
         hash_password,
         verify_password,
         load_user_stats,
@@ -2886,6 +3078,7 @@ def create_app(
   # `manage_users.py ban` in another process takes effect on the next request
   # rather than at the next restart.
     access_guard = AccessGuard(root / BANS_FILENAME)
+    security_events = _SecurityEventLog(_log)
   # ⚑ FLAG-GATED, DEFAULT OFF. Today's deployment is a closed LAN fleet with one
   # shared credential and must keep behaving exactly as it does; the flag flips
   # when the server is opened to volunteers. Captured at construction, so it is
@@ -2904,7 +3097,11 @@ def create_app(
         source="create_app",
     )
   # `_log`, not `log`: the create_app-local logger is bound further down.
-    _log.info(
+  # ⚑ WARNING when ENABLED: under uvicorn's logging config INFO records from
+  # this package never reach server.log, and an operator must be able to see
+  # that the server is creating accounts for strangers. The disabled (LAN
+  # default) line stays at INFO so a normal start logs nothing new.
+    (_log.warning if self_register_enabled else _log.info)(
         "worker self-registration is %s",
         f"ENABLED (unknown usernames will create accounts, up to "
         f"{self_register_cap} accounts in total)" if self_register_enabled
@@ -2984,6 +3181,43 @@ def create_app(
             _flush_ready_upload_accumulators(force_age=False, force_all=True)
 
     app = FastAPI(title="chess-anti-engine server", version="0.1", lifespan=_lifespan)
+
+    upload_body_cap = max(0, int(max_upload_mb)) * 1024 * 1024 + _UPLOAD_MULTIPART_SLACK_BYTES
+    # A route cap <= 0 means "disabled" for the arena and seed-dole bounds, so
+    # the middleware then steps aside rather than re-imposing one.
+    post_body_cap: int | None = (
+        None if int(seed_dole_max_body_bytes) <= 0
+        else max(_DEFAULT_POST_BODY_CAP_BYTES, int(seed_dole_max_body_bytes))
+    )
+    arena_body_cap: int | None = (
+        None if int(arena_max_body_bytes) <= 0
+        else _ARENA_RAW_BODY_FACTOR * int(arena_max_body_bytes)
+    )
+
+    def _arena_terminal_body(declared: int) -> dict[str, Any]:
+        # Same shape as `_upload_arena_result_impl`'s own size refusal; the
+        # worker switches on `terminal`.
+        return {
+            "stored": False,
+            "rejected": True,
+            "terminal": True,
+            "reason_code": "arena_body_too_large",
+            "reason": (
+                f"arena result body is {declared} bytes, over the "
+                f"{int(arena_max_body_bytes)} byte limit"
+            ),
+        }
+
+    def _body_cap_for(method: str, path: str) -> tuple[int, Any] | None:
+        if method != "POST":
+            return None
+        if _UPLOAD_ROUTE_RE.fullmatch(path):
+            return upload_body_cap, None
+        if _ARENA_ROUTE_RE.fullmatch(path):
+            return None if arena_body_cap is None else (arena_body_cap, _arena_terminal_body)
+        return None if post_body_cap is None else (post_body_cap, None)
+
+    app.add_middleware(_RequestBodyCap, cap_for=_body_cap_for)
 
     _trial_id_re = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 
@@ -3491,10 +3725,15 @@ def create_app(
             if first:
                 # Once per trial: legitimate before the first publish, but it
                 # opens the compat gate, so the transition must be visible.
-                log.info(
-                    "manifest not published yet for trial=%s (%s) — worker "
+                # WARNING (via the limiter): the gate opening is a security
+                # transition, and INFO never reaches server.log. Keyed on
+                # nothing, because the trial id is caller-chosen: rotating it
+                # must not buy more lines.
+                security_events.emit(
+                    "compat_gate_open", "",
+                    "manifest not published yet for trial=%s (%s) -- worker "
                     "version/protocol enforcement is OPEN until it appears",
-                    key or "<default>", mf,
+                    _event_field(key or "<default>"), mf,
                 )
             return None, MANIFEST_ABSENT
         try:
@@ -3902,6 +4141,9 @@ def create_app(
         write plaintext.
         """
         access_guard.check_registration_allowed(ip)
+  # The name becomes a path component, a users.json key and a log argument;
+  # refuse one that cannot safely be all three before anything else is spent.
+        check_new_username(username)
   # Cheap early refusal from the cached view, so a full server spends no KDF
   # work. NOT the enforcement -- that is the recheck under the locks below.
         _check_account_cap(len(auth_cache.users()))
@@ -3955,7 +4197,7 @@ def create_app(
   # `note_registration`. The loser is an ordinary sign-in from here on.
             auth_cache.invalidate()
             if not verify_password(password, record):
-                _log.info(
+                _log.warning(
                     "first-connect for %r from %s lost the registration race and "
                     "its password does not match the stored credential",
                     username, ip or "?",
@@ -3964,11 +4206,30 @@ def create_app(
             return record
 
         auth_cache.invalidate()
-        _log.info(
+  # WARNING, not INFO: account creation by an unknown client is THE event an
+  # operator of an open server needs to see, and INFO from this package is
+  # discarded under uvicorn (see the seed-dole GRANTED line for the measurement).
+        _log.warning(
             "registered new worker account %r from %s (trust-on-first-use)",
             username, ip or "?",
         )
         return record
+
+    def _charge_failed_signin(ip: str, username: str) -> None:
+        """Charge a failed sign-in, and log the one that spends a budget.
+
+        Every 401 is in uvicorn's access log already; what an operator needs
+        from the app is the moment a guessing or spraying budget runs out.
+        """
+        access_guard.note_auth_failure(ip, username)
+        spent = access_guard.failed_auth_blocked(ip, username)
+        if spent is not None:
+            security_events.emit(
+                "auth_budget_spent", ip,
+                "failed sign-ins spent the %s budget: user=%s ip=%s; further "
+                "attempts get 429 until the window passes",
+                spent, _event_field(username), ip or "?",
+            )
 
     def _authenticate(
         request: Request, creds: HTTPBasicCredentials, *, allow_register: bool,
@@ -4025,8 +4286,16 @@ def create_app(
         except BannedIdentity as exc:
   # 403, not 401: a 401 reads as "your password is wrong" and invites a
   # retry loop; 403 tells the client to stop.
+            security_events.emit(
+                "auth_banned", ip, "refused banned identity user=%s ip=%s",
+                _event_field(username), ip or "?",
+            )
             raise HTTPException(status_code=403, detail=f"banned: {exc}") from exc
         except RateLimited as exc:
+            security_events.emit(
+                "auth_throttled", ip, "sign-in refused (429) user=%s ip=%s: %s",
+                _event_field(username), ip or "?", exc,
+            )
             raise HTTPException(
                 status_code=429, detail=str(exc), headers={"Retry-After": "60"},
             ) from exc
@@ -4039,13 +4308,17 @@ def create_app(
   # right or wrong, so the reply is identical, only cheaper.
         known = auth_cache.users().get(username)
         if known is not None and known.disabled:
+            security_events.emit(
+                "auth_disabled", username, "refused disabled account user=%s ip=%s",
+                _event_field(username), ip or "?",
+            )
             raise HTTPException(status_code=403, detail="user disabled")
 
         rec = auth_cache.verify(username, str(creds.password))
         if rec is None:
             if known is None:
                 if not allow_register:
-                    access_guard.note_auth_failure(ip, username)
+                    _charge_failed_signin(ip, username)
                     raise HTTPException(status_code=401, detail="unknown user")
                 try:
                     rec = _register_new_user(username, str(creds.password), ip)
@@ -4068,7 +4341,7 @@ def create_app(
   # 403, not 401: the password is not wrong and retrying will not help. Charged
   # as a failed sign-in so a full server is not a free enumeration oracle --
   # exactly what an unknown name costs with the flag off.
-                    access_guard.note_auth_failure(ip, username)
+                    _charge_failed_signin(ip, username)
                     raise HTTPException(status_code=403, detail=str(exc)) from exc
                 except _RegistrationRaceLost as exc:
   # Indistinguishable from any other wrong password, on purpose: 401 and
@@ -4076,9 +4349,15 @@ def create_app(
   # would tell an attacker that the name was claimed in the last
   # millisecond, and leaving the charge off would make racing a name a
   # free way to guess at it.
-                    access_guard.note_auth_failure(ip, username)
+                    _charge_failed_signin(ip, username)
                     raise HTTPException(
                         status_code=401, detail="bad password",
+                    ) from exc
+                except InvalidUsername as exc:
+  # 400 and uncharged, for the same reason as a weak password below: the name
+  # is unacceptable, not wrong, and retrying it will never succeed.
+                    raise HTTPException(
+                        status_code=400, detail=f"cannot register: {exc}",
                     ) from exc
                 except WeakPassword as exc:
   # 400, not 401: the credential is not wrong, it is unacceptable, and a
@@ -4090,7 +4369,7 @@ def create_app(
                         status_code=400, detail=f"cannot register: {exc}",
                     ) from exc
             else:
-                access_guard.note_auth_failure(ip, username)
+                _charge_failed_signin(ip, username)
                 raise HTTPException(status_code=401, detail="bad password")
         if rec.disabled:
             raise HTTPException(status_code=403, detail="user disabled")
@@ -4254,8 +4533,11 @@ def create_app(
                 log=log,
                 legacy_roots=report_sinks,
             )
+        # `%r` on every worker-supplied field: `reason` and `shard_name` are
+        # free text from the request body, and a CR/LF in them under `%s`
+        # forged a second server.log line (review of #1607).
         log.warning(
-            "worker reported bad shard trial=%s user=%s machine=%s shard=%s reason=%s",
+            "worker reported bad shard trial=%s user=%r machine=%r shard=%r reason=%r",
             _normalize_trial_id(trial_id),
             username,
             x_cae_machine_id,
@@ -5036,6 +5318,12 @@ def create_app(
         lease_id_hdr = str(x_cae_worker_lease_id or "").strip()
         if lease_id_hdr or require_worker_lease:
             if not lease_id_hdr:
+                security_events.emit(
+                    "lease_refused", username,
+                    "upload_shard refused for user=%s trial=%s: no lease id and "
+                    "require_worker_lease is on",
+                    _event_field(username), _event_field(trial_id),
+                )
                 raise HTTPException(
                     status_code=403,
                     detail="an active worker lease is required to upload",
@@ -5047,9 +5335,11 @@ def create_app(
                 now_unix=int(time.time()),
             )
             if reason is not None:
-                log.warning(
+                security_events.emit(
+                    "lease_refused", username,
                     "upload_shard refused for user=%s trial=%s lease=%s: %s",
-                    username, trial_id, lease_id_hdr, reason,
+                    _event_field(username), _event_field(trial_id),
+                    _event_field(lease_id_hdr), reason,
                 )
                 raise HTTPException(status_code=403, detail=f"lease not authorized: {reason}")
 
@@ -5191,6 +5481,13 @@ def create_app(
                     )
                 except Exception:
                     tmp.unlink(missing_ok=True)
+                # Before this the decision lived only in the sidecar file.
+                security_events.emit(
+                    "shard_quarantined", username,
+                    "invalid upload from user=%s trial=%s quarantined as %s: %s",
+                    _event_field(username), _event_field(trial_id), qpath.name,
+                    _event_field(f"{type(e).__name__}: {e}"),
+                )
           # ⚑ Swept HERE, on the write, not on a timer: this directory only
           # grows when something is already going wrong, so the sweep runs
           # exactly as often as it needs to and never when it does not, and
