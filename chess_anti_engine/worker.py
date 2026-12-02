@@ -144,19 +144,12 @@ from chess_anti_engine.worker_buffer import (
     _BufferedUpload,
     _flush_upload_buffer_to_pending,
     _pending_elapsed_path,
-    _trials_conflict,
 )
 from chess_anti_engine.worker_config import load_worker_config, save_worker_config
 from chess_anti_engine.worker_inference import (
     maybe_compile_inference_model as _maybe_compile_inference_model,
     sync_evaluator_to_model as _sync_evaluator_to_model,
 )
-
-# A pending shard stamped for a trial this worker no longer leases waits this
-# long for a re-lease to that trial, then is deleted with a WARNING naming its
-# rows and games. Bounded on purpose: a multi-trial tune/PBT run reassigns
-# workers, and an unbounded wait grows pending/ forever.
-STRANDED_PENDING_MAX_AGE_S = 24 * 3600.0
 
 _ResolveT = TypeVar("_ResolveT")
 
@@ -1068,9 +1061,6 @@ class WorkerSession:
   # (sibling GPBT trials differ on LR and loss weights, not on the 11
   # record-shaping keys).
     _resume_trial_id_active: str = ""
-  # Pending shards of another trial already reported (once each) by
-  # _note_stranded_pending_shard.
-    _stranded_pending_logged: set[str] | None = None
 
   # Shutdown latch. NOT the same reasoning as the three above: those are
   # class-only (nothing in __init__ touches them; _begin_resume_session assigns
@@ -1716,8 +1706,6 @@ class WorkerSession:
                 if not pending:
                     break
                 queued, queued_at_s, trial_id, positions = pending[0]
-            if queued.positions <= 0 or not queued.samples:
-                raise RuntimeError("queued upload buffer unexpectedly empty")
             shard_path, elapsed_s = _flush_upload_buffer_to_pending(
                 pending_dir=self.pending_dir,
                 username=str(self.args.username),
@@ -1725,8 +1713,8 @@ class WorkerSession:
                 now_s=queued_at_s,
                 trial_id=trial_id,
             )
-            # shard_path None here = dropped as another trial's games (counted
-            # and logged by the flush); the queue entry is done either way.
+            if shard_path is None:
+                raise RuntimeError("queued upload buffer unexpectedly empty")
             with buf_lock if buf_lock is not None else nullcontext():
                 head = pending.popleft()
                 if head[0] is not queued:
@@ -1734,8 +1722,7 @@ class WorkerSession:
                 self._pending_buffer_positions = max(
                     0, int(self._pending_buffer_positions) - int(positions),
                 )
-            if shard_path is not None:
-                latest_elapsed_s = float(elapsed_s)
+            latest_elapsed_s = float(elapsed_s)
         return latest_elapsed_s
 
     def _upload_pending_shards(self, *, default_elapsed_s: float | None = None) -> float | None:
@@ -1785,41 +1772,6 @@ class WorkerSession:
         except Exception as exc:
             self.log.warning("failed to report bad local shard to server: %s", exc)
 
-    def _note_stranded_pending_shard(
-        self, sp: Path, shard_trial_id: str, current_trial_id: str, meta: dict,
-    ) -> None:
-        """A pending shard of a trial this worker no longer leases: wait for a
-        re-lease, bounded by ``STRANDED_PENDING_MAX_AGE_S``. Logged once per
-        shard while it waits; deleted with a WARNING naming its rows after."""
-        try:
-            age_s = time.time() - sp.stat().st_mtime
-        except OSError:
-            return
-        rows = int(meta.get("positions", 0) or 0)
-        games = int(meta.get("games", 0) or 0)
-        logged = getattr(self, "_stranded_pending_logged", None)
-        if logged is None:
-            logged = set()
-            self._stranded_pending_logged = logged
-        if age_s >= STRANDED_PENDING_MAX_AGE_S:
-            delete_shard_path(sp)
-            _pending_elapsed_path(sp).unlink(missing_ok=True)
-            logged.discard(sp.name)
-            self.log.warning(
-                "deleted pending shard %s for trial %s after %.1f h without a re-lease "
-                "(leased to %s): %d row(s) / %d game(s) lost",
-                sp.name, shard_trial_id, age_s / 3600.0, current_trial_id, rows, games,
-            )
-            return
-        if sp.name not in logged:
-            logged.add(sp.name)
-            self.log.warning(
-                "pending shard %s (%d row(s) / %d game(s)) belongs to trial %s, not the "
-                "current lease %s; holding it for a re-lease for at most %.1f h",
-                sp.name, rows, games, shard_trial_id, current_trial_id,
-                STRANDED_PENDING_MAX_AGE_S / 3600.0,
-            )
-
     def _upload_pending_shards_locked(self, *, default_elapsed_s: float | None = None) -> float | None:
         last_uploaded_at: float | None = None
         current_trial_id = self.leased_trial_id or self.fixed_trial_id or ""
@@ -1830,7 +1782,6 @@ class WorkerSession:
             and p.suffix == LOCAL_SHARD_SUFFIX
         ]
         for sp in sorted(pending):
-            meta: dict = {}
             try:
                 _arrs, meta = load_shard_arrays(sp, lazy=True)
                 shard_trial_id = str(meta.get("run_id") or "").strip()
@@ -1841,8 +1792,6 @@ class WorkerSession:
                 )
                 shard_trial_id = ""
             if shard_trial_id and shard_trial_id != current_trial_id:
-                if _trials_conflict(shard_trial_id, current_trial_id):
-                    self._note_stranded_pending_shard(sp, shard_trial_id, current_trial_id, meta)
                 continue
             elapsed_s = default_elapsed_s
             elapsed_path = _pending_elapsed_path(sp)
@@ -3523,11 +3472,8 @@ class WorkerSession:
                     sf_nodes=cur_sf_nodes,
                     max_positions=int(self.args.upload_max_buffered_positions),
                     buffered_positions_offset=int(getattr(self, "_pending_buffer_positions", 0)),
-                    # The SESSION's trial (snapshot), not the live lease: a
-                    # reassignment rewrites leased_trial_id before the session
-                    # stops, and games finishing in that window are the old
-                    # trial's (see _resume_trial_id).
-                    trial_id=self._resume_trial_id() or None,
+                    # The live lease: the same trial the flush stamps on the shard.
+                    trial_id=self.leased_trial_id or self.fixed_trial_id or None,
                 )
             except ValueError as exc:
                 if str(exc) != "buffered upload model metadata mismatch":
@@ -3561,11 +3507,8 @@ class WorkerSession:
                     sf_nodes=cur_sf_nodes,
                     max_positions=int(self.args.upload_max_buffered_positions),
                     buffered_positions_offset=int(getattr(self, "_pending_buffer_positions", 0)),
-                    # The SESSION's trial (snapshot), not the live lease: a
-                    # reassignment rewrites leased_trial_id before the session
-                    # stops, and games finishing in that window are the old
-                    # trial's (see _resume_trial_id).
-                    trial_id=self._resume_trial_id() or None,
+                    # The live lease: the same trial the flush stamps on the shard.
+                    trial_id=self.leased_trial_id or self.fixed_trial_id or None,
                 )
             if _buffer_should_flush(
                 buf=self.upload_buf,
@@ -3601,27 +3544,6 @@ class WorkerSession:
 
   # -- Lifecycle methods ----------------------------------------------------
 
-    def _retire_trial_buffer(self, old_trial_id: str) -> None:
-        """Before a trial reassignment takes effect: write the active buffer to
-        pending/ under the trial it was played for, and try to upload it while
-        ``leased_trial_id``/``trial_api_prefix``/``lease_id`` still name that
-        trial. What cannot be sent now (server refusal, network) follows the
-        stranded-shard rule (``_note_stranded_pending_shard``). Games that
-        finish AFTER the switch were still played for the old trial and are
-        dropped, counted and logged at flush (``_flush_upload_buffer_to_pending``)."""
-        buf_lock = getattr(self, "_upload_buf_lock", None)
-        with buf_lock if buf_lock is not None else nullcontext():
-            queued = self._queue_upload_buffer_locked(now_s=time.time())
-        if not queued and not getattr(self, "_pending_buffer_flushes", None):
-            return
-        try:
-            self._upload_pending_shards(default_elapsed_s=0.0)
-        except Exception as exc:  # the lease switch must still happen
-            self.log.warning(
-                "could not upload trial %s's buffered games before the reassignment: %s",
-                old_trial_id, exc,
-            )
-
     def _negotiate_lease(self) -> bool:
         """POST /v1/lease_trial; update self.lease_id/api_prefix/leased_trial_id.
 
@@ -3644,10 +3566,6 @@ class WorkerSession:
             return False
         lease = r_lease.json()
         new_trial_id = str(lease.get("trial_id") or "").strip()
-        if _trials_conflict(self.leased_trial_id, new_trial_id):
-            # Flush-then-switch: the buffer holds the OLD trial's games, and
-            # this is the last moment they can go out under its lease.
-            self._retire_trial_buffer(self.leased_trial_id)
         if new_trial_id != self.leased_trial_id:
             self.log.info("leased trial assignment changed: %s -> %s", self.leased_trial_id or "<root>", new_trial_id or "<root>")
         self.leased_trial_id = new_trial_id
