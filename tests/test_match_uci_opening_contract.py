@@ -235,3 +235,53 @@ def test_actual_match_log_requires_the_history_returned_by_play(
         for row in saved.games:
             assert row["opening_root_fen"] == chess.STARTING_FEN
             assert row["opening_uci"] == moves.split()
+
+
+def _rule_log(path: Path, settings: dict[str, Any], opening: chess.Board) -> None:
+    with GameLogWriter(path, driver="match_vs_uci", settings=settings) as writer:
+        writer.write_game({"game_index": 0, "a_is_white": True, "opening_index": 0,
+                           "opening_fen": opening.fen(), "result": "1/2-1/2", "score_a": 0.5})
+
+
+def test_resume_refuses_a_log_adjudicated_under_another_rule(tmp_path: Path) -> None:
+    """The Syzygy adjudication rule is part of the match identity. A log written
+    before the key existed reads as the legacy theoretical-WDL rule when it had
+    an adjudication path (refused), and as no rule when it had none (resumable)."""
+    opening = chess.Board()
+    base = {"games": 2, "opening_history_version": 1,
+            "opening_panel_sha256": match._opening_panel_digest([opening])}
+    tb = {**base, "syzygy_adjudicate_path": "/tb", "syzygy_adjudicate_max_pieces": 6}
+    current = {**tb, "syzygy_adjudication_rule": match.syzygy_adjudication_rule("/tb")}
+    assert current["syzygy_adjudication_rule"] == match.SYZYGY_ADJUDICATION_RULE
+    legacy = tmp_path / "legacy.jsonl"
+    _rule_log(legacy, tb, opening)  # pre-key log, adjudicated
+    with pytest.raises(SystemExit) as exc:
+        match.load_match_resume(legacy, settings=current, openings=[opening])
+    assert f"{match.LEGACY_SYZYGY_ADJUDICATION_RULE!r} -> {match.SYZYGY_ADJUDICATION_RULE!r}" in str(exc.value)
+    same = tmp_path / "same.jsonl"
+    _rule_log(same, current, opening)
+    assert match.load_match_resume(same, settings=current, openings=[opening]).rows
+    no_tb = {**base, "syzygy_adjudicate_path": "", "syzygy_adjudicate_max_pieces": 6}
+    pre_key = tmp_path / "pre_key_no_tb.jsonl"
+    _rule_log(pre_key, no_tb, opening)
+    now = {**no_tb, "syzygy_adjudication_rule": match.syzygy_adjudication_rule("")}
+    assert now["syzygy_adjudication_rule"] == "none"
+    assert match.load_match_resume(pre_key, settings=now, openings=[opening]).rows
+
+
+@pytest.mark.parametrize(("path", "rule"), [("/tb", match.SYZYGY_ADJUDICATION_RULE), ("", "none")])
+def test_game_log_settings_record_the_adjudication_rule(path: str, rule: str) -> None:
+    import argparse
+
+    args = argparse.Namespace(
+        engine_a="a", engine_b="b", label_a="A", label_b="B", games=2, clock_grace_ms=0,
+        max_plies=100, openings=None, openings_limit=None, openings_offset=0,
+        syzygy_adjudicate_path=path, syzygy_adjudicate_max_pieces=6,
+    )
+    settings = match.match_game_log_settings(
+        args, time_ms_a=1, time_ms_b=1, nodes_a=None, nodes_b=None, clock_base_a=None,
+        clock_base_b=None, clock_inc_a=0, clock_inc_b=0, enforce_nodes_a=False,
+        enforce_nodes_b=False, warmup_nodes_a=None, warmup_nodes_b=None, opts_a={}, opts_b={},
+        openings=[chess.Board()],
+    )
+    assert settings["syzygy_adjudication_rule"] == rule

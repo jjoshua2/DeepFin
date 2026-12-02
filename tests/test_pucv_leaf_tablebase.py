@@ -158,6 +158,23 @@ def test_positive_clock_and_missing_legacy_tables_keep_nn(
     assert all(tree.get_virtual_loss(i) == 0 for i in range(tree.node_count()))
 
 
+def test_a_tree_without_the_native_tb_descend_is_refused_not_skipped(monkeypatch):
+    """With a live probe the TB descend is required. An extension built without
+    ``batch_descend_puct_tb`` must fail loudly; falling back to the plain
+    descend would silently skip every tablebase leaf."""
+    probe, _ = probe_for(monkeypatch, 2)
+    assert probe.max_pieces > 0
+    plain_calls: list[tuple] = []
+    tree = SimpleNamespace(batch_descend_puct=lambda *args: plain_calls.append(args))
+    with pytest.raises(RuntimeError, match="lacks batch_descend_puct_tb"):
+        descend_batch(
+            tree, 0, CBoard.from_board(chess.Board()), 1, 1.4, 0, 0.2, 0,
+            np.empty((1, 146, 8, 8), np.float32), puct_vl._alloc_buffers(1),
+            0, None, None, (), probe,
+        )
+    assert plain_calls == []
+
+
 def test_native_sparse_snapshots_are_owned_and_off_abi_unchanged(monkeypatch):
     board = chess.Board("7k/8/8/8/8/8/P7/K7 w - - 0 1")
     tree, root, _ = branch(board, ["a2a3", "a1b1"])

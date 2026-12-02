@@ -2343,7 +2343,8 @@ def play_paired_games_matched_sims(
                     rule50_match_result(boards[i], syzygy_tablebase, max_pieces=tb_max_pieces,
                                         draw_rule=draw_rule)
                     if tb_probe is not None else
-                    _tb_adjudicate_result(boards[i], syzygy_tablebase, max_pieces=tb_max_pieces)
+                    _tb_adjudicate_result(boards[i], syzygy_tablebase, max_pieces=tb_max_pieces,
+                                          draw_rule=draw_rule)
                 )
                 if _tb is not None:
                     adjudicated[i] = _tb
@@ -2676,7 +2677,7 @@ def play_paired_games_matched_sims_rolling(
                 res = (
                     rule50_match_result(b, syzygy_tablebase, max_pieces=tb_max_pieces, draw_rule=draw_rule)
                     if tb_probe is not None else
-                    _tb_adjudicate_result(b, syzygy_tablebase, max_pieces=tb_max_pieces)
+                    _tb_adjudicate_result(b, syzygy_tablebase, max_pieces=tb_max_pieces, draw_rule=draw_rule)
                 )
                 if res is not None:
                     termination = "syzygy"

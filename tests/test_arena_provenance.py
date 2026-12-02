@@ -81,6 +81,20 @@ def test_a_spec_member_with_a_recorded_sha_that_does_not_resolve_is_refused(tmp_
         seat_files(str(spec))
 
 
+@pytest.mark.parametrize(("body", "message"), [
+    ("[1, 2]", "a .json seat must be a JSON object"),
+    ('"policy.pt"', "a .json seat must be a JSON object"),
+    ("{not json", "a .json seat that is not a readable JSON spec"),
+])
+def test_a_json_seat_that_is_not_a_spec_object_is_refused(tmp_path: Path, body: str, message: str) -> None:
+    """A ``.json`` seat is a spec naming its nets. One that is not a JSON object
+    names none, so it must be refused, never recorded as a spec with no members."""
+    spec = tmp_path / "odd.hybrid.json"
+    spec.write_text(body)
+    with pytest.raises(ProvenanceError, match=message):
+        seat_files(str(spec))
+
+
 # ---------------------------------------------------------------------------
 # arena_standard: rows, header, resume
 # ---------------------------------------------------------------------------

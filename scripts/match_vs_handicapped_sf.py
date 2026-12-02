@@ -176,11 +176,15 @@ DEFAULT_SF_WORKERS = 8
 #      shared play-order stream, so scores depended on --max-concurrent-games);
 #      no-PV now plays production's bestmove substitution (was a uniform random
 #      legal move); no-PV moves excluded from the played-regret statistics.
-HARNESS_VERSION = 2
+#   3  Syzygy adjudication follows the strict 50-move rule
+#      (match_vs_uci._tb_adjudicate_result -> tablebase.rule50_match_status):
+#      cursed wins / blessed losses are draws, wins/losses only at a reset
+#      clock (was theoretical WDL).
+HARNESS_VERSION = 3
 # The game-end draw rule (#1604). This harness keeps the LEGACY claimable rule:
 # the arena/collect/match default moved to "threefold", but this instrument's
 # fingerprints and banked ladders were all played under "claimable", and
-# changing it would need a HARNESS_VERSION bump. It is written into every result
+# changing it would need another HARNESS_VERSION bump. It is written into every result
 # record ("draw_rule"), so a reading is never mistaken for a threefold one.
 HARNESS_DRAW_RULE = LEGACY_DRAW_RULE
 
@@ -736,7 +740,7 @@ def play_chunk(
                 done[i] = True
             elif tablebase is not None:
                 tb = _tb_adjudicate_result(
-                    boards[i], tablebase, max_pieces=tb_max_pieces,
+                    boards[i], tablebase, max_pieces=tb_max_pieces, draw_rule=HARNESS_DRAW_RULE,
                 )
                 if tb is not None:
                     adjudicated[i] = tb

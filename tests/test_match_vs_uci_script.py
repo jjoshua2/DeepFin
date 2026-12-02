@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast
 
 import chess
 import chess.engine
+import chess.syzygy
 import pytest
 
 from tests.script_loading import load_script_module
@@ -166,11 +167,78 @@ def test_tb_adjudicate_result_maps_wdl_from_side_to_move() -> None:
             del board
             return 2
 
+        def probe_dtz(self, board: chess.Board) -> int:
+            del board
+            return 9
+
     white_to_move = chess.Board("6k1/8/8/8/8/8/8/KQ6 w - - 0 1")
     black_to_move = chess.Board("6k1/8/8/8/8/8/8/KQ6 b - - 0 1")
 
-    assert module._tb_adjudicate_result(white_to_move, FakeTablebase(), max_pieces=4) == "1-0"
-    assert module._tb_adjudicate_result(black_to_move, FakeTablebase(), max_pieces=4) == "0-1"
+    assert module._tb_adjudicate_result(white_to_move, FakeTablebase(), max_pieces=4, draw_rule="threefold") == "1-0"
+    assert module._tb_adjudicate_result(black_to_move, FakeTablebase(), max_pieces=4, draw_rule="threefold") == "0-1"
+
+
+class _FixedTablebase:
+    def __init__(self, wdl: int, dtz: int | None = None) -> None:
+        self.wdl, self.dtz = wdl, dtz
+
+    def probe_wdl(self, board: chess.Board) -> int:
+        del board
+        return self.wdl
+
+    def probe_dtz(self, board: chess.Board) -> int:
+        del board
+        if self.dtz is None:
+            raise chess.syzygy.MissingTableError("no dtz")
+        return self.dtz
+
+
+@pytest.mark.parametrize(("wdl", "dtz", "clock", "want"), [
+    (1, 105, 0, "1/2-1/2"),     # cursed win: a 50-move draw, never "1-0"
+    (-1, -105, 0, "1/2-1/2"),   # blessed loss
+    (1, 105, 40, "1/2-1/2"),    # ... at any clock
+    (0, 0, 70, "1/2-1/2"),
+    (2, 9, 0, "1-0"),           # reset clock: decisive
+    (-2, -9, 0, "0-1"),
+    (2, 40, 59, None),          # positive clock: the strict rule plays on
+    (-2, -3, 1, None),
+    (2, -9, 0, None),           # WDL/DTZ sign mismatch: strict refuses -> play on
+    (2, 150, 0, None),          # WDL/DTZ magnitude mismatch
+    (2, None, 0, None),         # no DTZ table: strict refuses -> play on
+])
+def test_tb_adjudicate_result_is_the_strict_rule50_status(
+    wdl: int, dtz: int | None, clock: int, want: str | None,
+) -> None:
+    module = _load_match_vs_uci_module()
+    board = chess.Board(f"6k1/8/8/8/8/8/8/KQ6 w - - {clock} 80")
+    assert module._tb_adjudicate_result(board, _FixedTablebase(wdl, dtz), max_pieces=4, draw_rule="threefold") == want
+    # The same answer as the strict primitive arena_standard uses (not a copy).
+    from chess_anti_engine.tablebase import MatchTablebaseError, rule50_match_result
+    try:
+        strict = rule50_match_result(board, cast(Any, _FixedTablebase(wdl, dtz)), max_pieces=4)
+    except MatchTablebaseError:
+        strict = None
+    assert strict == want
+
+
+def test_tb_adjudicate_result_maps_black_to_move() -> None:
+    module = _load_match_vs_uci_module()
+    board = chess.Board("6k1/8/8/8/8/8/8/KQ6 b - - 0 80")
+    assert module._tb_adjudicate_result(board, _FixedTablebase(2, 9), max_pieces=4, draw_rule="threefold") == "0-1"
+    assert module._tb_adjudicate_result(board, _FixedTablebase(-2, -9), max_pieces=4, draw_rule="threefold") == "1-0"
+
+
+def test_tb_adjudicate_result_without_tables_loads_no_tablebase_module(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With adjudication off the helper runs every ply; it must not import the
+    tablebase module (native extensions) -- a match without Syzygy runs in a
+    checkout without built extensions."""
+    module = _load_match_vs_uci_module()
+    monkeypatch.setitem(sys.modules, "chess_anti_engine.tablebase", None)  # import raises
+    board = chess.Board("6k1/8/8/8/8/8/8/KQ6 b - - 0 80")
+    assert module._tb_adjudicate_result(board, None, max_pieces=6, draw_rule="threefold") is None
+    assert module._tb_adjudicate_result(chess.Board(), _FixedTablebase(2, 9), max_pieces=6, draw_rule="threefold") is None
 
 
 def test_validate_syzygy_adjudicator_requires_wdl_tables() -> None:
@@ -796,3 +864,41 @@ def test_match_draw_rule_is_in_the_resume_identity_only_when_new() -> None:
     assert "draw_rule" not in settings("claimable")      # a pre-#1604 log keeps its identity
     assert settings("threefold")["draw_rule"] == "threefold"
     assert "draw_rule=args.draw_rule" in inspect.getsource(module.main)
+
+
+_KING_SHUFFLE = ("a1a2", "g8h8", "a2a1", "h8g8")
+
+
+def test_tb_adjudication_follows_the_draw_rule() -> None:
+    # A covered position where a third occurrence is only claimable: under
+    # claimable the adjudicator calls it a draw; under threefold the game's
+    # natural outcome is "play on" and the positive-clock decisive TB root stays
+    # unresolved (#1604).
+    module = _load_match_vs_uci_module()
+    board = chess.Board("6k1/8/8/8/8/8/8/KQ6 w - - 1 80")
+    for u in _KING_SHUFFLE + _KING_SHUFFLE[:3]:
+        board.push_uci(u)
+    assert board.can_claim_threefold_repetition()
+    assert not board.is_repetition(3)
+    assert module._tb_adjudicate_result(board, _FixedTablebase(2, 9), max_pieces=4, draw_rule="claimable") == "1/2-1/2"
+    assert module._tb_adjudicate_result(board, _FixedTablebase(2, 9), max_pieces=4, draw_rule="threefold") is None
+
+
+@pytest.mark.parametrize(("draw_rule", "plies"), [("threefold", 8), ("claimable", 7)])
+def test_play_one_game_adjudicates_under_its_draw_rule(
+    monkeypatch: pytest.MonkeyPatch, draw_rule: str, plies: int,
+) -> None:
+    module = _load_match_vs_uci_module()
+
+    def fake_play_move(_engine: object, board: chess.Board, *args: object, **kwargs: object):
+        del args, kwargs
+        return module.MoveResult(chess.Move.from_uci(_KING_SHUFFLE[len(board.move_stack) % 4]), {"nodes": 1})
+
+    monkeypatch.setattr(module, "_play_move", fake_play_move)
+    record = module.play_one_game(
+        object(), object(), limit_w=chess.engine.Limit(nodes=1), limit_b=chess.engine.Limit(nodes=1),
+        enforce_nodes_w=False, enforce_nodes_b=False, max_plies=50,
+        start_board=chess.Board("6k1/8/8/8/8/8/8/KQ6 w - - 1 80"),
+        syzygy_adjudicator=_FixedTablebase(2, 9), syzygy_adjudicate_max_pieces=4, draw_rule=draw_rule,
+    )
+    assert (record.result, record.plies, record.termination) == ("1/2-1/2", plies, "rules")
