@@ -72,6 +72,8 @@ class _ImmediateWorker:
         fixed_time_margin: bool = False,
         mate_moves: int | None = None,
         final_info: bool = True,
+        chunk_ms_cap: float | None = None,
+        info_lead_move: str | None = None,
     ) -> SearchResult:
         del (
             stop_event,
@@ -88,6 +90,8 @@ class _ImmediateWorker:
             fixed_time_margin,
             mate_moves,
             final_info,
+            chunk_ms_cap,
+            info_lead_move,
         )
         move = next(iter(board.legal_moves)).uci()
         self.turns.append(board.turn)
@@ -130,6 +134,8 @@ class _BlockingWorker(_ImmediateWorker):
         fixed_time_margin: bool = False,
         mate_moves: int | None = None,
         final_info: bool = True,
+        chunk_ms_cap: float | None = None,
+        info_lead_move: str | None = None,
     ) -> SearchResult:
         self._calls += 1
         if self._calls == 1:
@@ -153,6 +159,8 @@ class _BlockingWorker(_ImmediateWorker):
             fixed_time_margin=fixed_time_margin,
             mate_moves=mate_moves,
             final_info=final_info,
+            chunk_ms_cap=chunk_ms_cap,
+            info_lead_move=info_lead_move,
         )
 
 
@@ -182,6 +190,8 @@ class _FaultThenRun(_ImmediateWorker):
         fixed_time_margin: bool = False,
         mate_moves: int | None = None,
         final_info: bool = True,
+        chunk_ms_cap: float | None = None,
+        info_lead_move: str | None = None,
     ) -> SearchResult:
         self._calls += 1
         if self._calls == 1:
@@ -205,6 +215,8 @@ class _FaultThenRun(_ImmediateWorker):
             fixed_time_margin=fixed_time_margin,
             mate_moves=mate_moves,
             final_info=final_info,
+            chunk_ms_cap=chunk_ms_cap,
+            info_lead_move=info_lead_move,
         )
 
 
@@ -235,6 +247,8 @@ class _DeclineThenRun(_ImmediateWorker):
         fixed_time_margin: bool = False,
         mate_moves: int | None = None,
         final_info: bool = True,
+        chunk_ms_cap: float | None = None,
+        info_lead_move: str | None = None,
     ) -> SearchResult:
         self._calls += 1
         result = super().run(
@@ -254,6 +268,8 @@ class _DeclineThenRun(_ImmediateWorker):
             fixed_time_margin=fixed_time_margin,
             mate_moves=mate_moves,
             final_info=final_info,
+            chunk_ms_cap=chunk_ms_cap,
+            info_lead_move=info_lead_move,
         )
 
         if self._calls == 1 or self.decline_main:
