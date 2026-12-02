@@ -1143,8 +1143,9 @@ def run_gumbel_root_many_c(
     visit in the tree is a completed simulation -- and the result is built
     from the tree as it stands. Sequential halving may be mid-round then, so
     the returned action is only the current survivor; the caller should
-    answer with the visit leader. Single-tree path only (one board; the
-    pipelined multi-board path refuses it). None: the drain is unchanged.
+    answer with the visit leader. Sequential single-tree path only: the
+    pipelined multi-board path (64+ boards, async evaluator, no caller tree)
+    raises ``ValueError`` rather than ignore it. None: the drain is unchanged.
 
     When ``tree`` and ``root_node_ids`` reuse an expanded root, its priors,
     visits, evaluations, and solved state are carried into this search. Reuse
@@ -1379,6 +1380,10 @@ def run_gumbel_root_many_c(
             )
             _mark_pipeline_full_width_warned()
         _use_pipeline = False
+  # Refuse before any evaluation: the pipeline's drain has no abandon point.
+    if _use_pipeline and abandon_fn is not None:
+        raise ValueError("run_gumbel_root_many_c: abandon_fn is supported on the single-tree "
+                         "path only, not the pipelined multi-board path")
 
   # Zero-copy path: when the evaluator exposes get_input_buffer + evaluate_inplace_async
   # (DirectGPUEvaluator with n_slots>=needed), we route the C tree walks to write
@@ -1803,9 +1808,6 @@ def run_gumbel_root_many_c(
                 return min(_b, buf_len)
         return min(nl, buf_len)
 
-    if _use_pipeline and abandon_fn is not None:
-        raise ValueError("run_gumbel_root_many_c: abandon_fn is supported on the single-tree "
-                         "path only, not the pipelined multi-board path")
     if _use_pipeline:
         mid = n_boards // 2
         _grp = [list(range(mid)), list(range(mid, n_boards))]

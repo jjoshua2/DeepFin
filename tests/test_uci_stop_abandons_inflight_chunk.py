@@ -13,6 +13,7 @@ node-for-node against a never-firing hook).
 """
 from __future__ import annotations
 
+import hashlib
 import threading
 from typing import Any
 
@@ -22,6 +23,7 @@ import pytest
 
 from chess_anti_engine.mcts._mcts_tree import MCTSTree
 from chess_anti_engine.mcts.gumbel import GumbelConfig
+from chess_anti_engine.mcts.gumbel_c import run_gumbel_root_many_c
 from chess_anti_engine.moves import index_to_move
 from chess_anti_engine.uci.search import SearchWorker
 from chess_anti_engine.uci.time_manager import Deadline
@@ -189,6 +191,151 @@ def test_an_abandon_inside_the_full_width_prelude_leaves_nothing_pending() -> No
             assert w._tree.abandon_gumbel_sims() is False
         finally:
             w.close()
+
+
+class _SaltedEvaluator(_CountingEvaluator):
+    """`_CountingEvaluator` with a per-instance salt: an independent synthetic net."""
+
+    def __init__(self, salt: int) -> None:
+        super().__init__()
+        self.salt = salt.to_bytes(8, "little")
+
+    def evaluate_encoded(self, x: np.ndarray, relations: np.ndarray | None = None) -> Any:
+        del relations
+        b = int(x.shape[0])
+        rows = np.ascontiguousarray(x).reshape(b, -1)
+        pol = np.zeros((b, 4672), dtype=np.float32)
+        wdl = np.zeros((b, 3), dtype=np.float32)
+        for i in range(b):
+            digest = hashlib.blake2b(self.salt + rows[i].tobytes(), digest_size=8).digest()
+            r = np.random.default_rng(int.from_bytes(digest, "little"))
+            pol[i, :] = r.standard_normal(4672, dtype=np.float32)
+            wdl[i, :] = r.standard_normal(3, dtype=np.float32)
+        self.calls += 1
+        if self.after is not None and self.event is not None and self.calls >= self.after:
+            self.event.set()
+        return pol, wdl
+
+
+_BIAS_FENS = (
+    FEN,
+    chess.STARTING_FEN,
+    "r2q1rk1/pp1bbppp/2n1pn2/3p4/3P4/2NBPN2/PP3PPP/R1BQ1RK1 w - - 0 10",
+    "2r2rk1/pp2qppp/2n1pn2/3p4/3P4/P1N1PN2/1PQ2PPP/2R2RK1 b - - 0 15",
+)
+
+
+def _top_share(worker: SearchWorker) -> float:
+    visits = _visits_by_action(worker._tree, worker._root_id)
+    return max(visits.values()) / sum(visits.values())
+
+
+class _SnapshotEvaluator(_SaltedEvaluator):
+    """Records the root's children (visits, Q) when drain batch ``at`` is about to
+    be evaluated: the tree then holds exactly the earlier batches' backups (the
+    pending batch carries only virtual loss, which N and Q do not include)."""
+
+    def __init__(self, salt: int, tree: MCTSTree, at: int) -> None:
+        super().__init__(salt)
+        self.tree = tree
+        self.at = at
+        self.snapshot: Any = None
+
+    def evaluate_encoded(self, x: np.ndarray, relations: np.ndarray | None = None) -> Any:
+        if self.calls + 1 == _ROOT_EVAL_CALLS + self.at:
+            a, n, q = self.tree.get_children_q(0, 0.0)
+            self.snapshot = (a.tolist(), n.tolist(), np.asarray(q).tolist())
+        return super().evaluate_encoded(x, relations)
+
+
+def test_an_abandon_keeps_exactly_the_completed_backups() -> None:
+    """Exact, no tolerance: the tree after an abandon at boundary k has the same
+    root-child visits and Q as an uninterrupted run of the same chunk at the
+    moment batch k+1 is evaluated. The abandon discards the pending batch and
+    changes no completed statistic."""
+    board = chess.Board(FEN)
+    for seed, k in ((0, 1), (1, 3), (2, 6), (3, 9)):
+        tree = MCTSTree()
+        ev = _SnapshotEvaluator(seed, tree, k + 1)
+        ctl = _worker(ev, chunk=256)
+        ctl._tree = tree
+        ab_ev = _SaltedEvaluator(seed)
+        ab = _worker(ab_ev, chunk=256)
+        ab._tree = MCTSTree()
+        try:
+            ctl._run_gumbel_chunk(256, board, None, None)
+            _abandon_after(ab, ab_ev, board, k, 256)
+            assert ab._root_id == 0
+            a, n, q = ab._tree.get_children_q(0, 0.0)
+            assert ev.snapshot == (a.tolist(), n.tolist(), np.asarray(q).tolist()), (seed, k)
+        finally:
+            ctl.close()
+            ab.close()
+
+
+def test_abandon_then_continue_has_no_systematic_value_bias_against_a_clean_control() -> None:
+    """Aggregate check the per-case TV bound cannot make. Over 40 independent
+    synthetic nets and positions: abandon at a random boundary, continue one
+    chunk, and compare with a clean control that completed the same number of
+    simulations first. The mean signed difference of the root value must have
+    a 99% CI that includes 0, so a consistent bias (an abandoned batch leaking
+    into the backups) would show even where each case is within noise.
+
+    The top move's visit share is NOT bias-free against this control, and
+    should not be. An abandoned chunk stopped inside a halving round, so its
+    visits are spread over more candidates than a finished small search's
+    (measured: -16 pp before the continuation chunk). The continuation then
+    dilutes that gap (to about -2.6 pp). It is a property of where the chunk
+    stopped, not of the tree; `test_an_abandon_keeps_exactly_the_completed_backups`
+    pins that the completed statistics themselves are untouched. What is
+    asserted here is only that direction: the gap shrinks."""
+    chunk = 256
+    rng = np.random.default_rng(20261201)
+    d_value: list[float] = []
+    gap_before: list[float] = []
+    gap_after: list[float] = []
+    for seed in range(40):
+        board = chess.Board(_BIAS_FENS[seed % len(_BIAS_FENS)])
+        k = int(rng.integers(1, 9))  # a 256-sim chunk has ~16 drain batches of 16
+        ev = _SaltedEvaluator(seed)
+        w = _worker(ev, chunk=chunk)
+        ctl = _worker(_SaltedEvaluator(seed), chunk=chunk)
+        try:
+            completed, fired = _abandon_after(w, ev, board, k, chunk)
+            assert fired, (seed, k)
+            ctl._run_gumbel_chunk(completed, board, None, None)
+            gap_before.append(_top_share(w) - _top_share(ctl))
+            got = w._run_gumbel_chunk(chunk, board, None, None)
+            want = ctl._run_gumbel_chunk(chunk, board, None, None)
+            gap_after.append(_top_share(w) - _top_share(ctl))
+        finally:
+            w.close()
+            ctl.close()
+        d_value.append(got - want)
+    arr = np.asarray(d_value)
+    mean = float(arr.mean())
+    half = 2.576 * float(arr.std(ddof=1)) / np.sqrt(arr.size)
+    assert mean - half <= 0.0 <= mean + half, ("root value", mean, half, d_value)
+    assert abs(float(np.mean(gap_after))) < abs(float(np.mean(gap_before))), (gap_before, gap_after)
+
+
+class _AsyncEvaluator(_CountingEvaluator):
+    """Has the async protocol, so 64+ boards without a tree take the pipeline."""
+
+    def evaluate_encoded_async(self, *args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("the pipeline must refuse abandon_fn before evaluating")
+
+
+def test_the_pipelined_multi_board_path_refuses_abandon_fn() -> None:
+    """Accepted-then-ignored guard: the pipelined path has no abandon, so it
+    raises instead of running without one."""
+    boards = [chess.Board(FEN)] * 64
+    with pytest.raises(ValueError, match="abandon_fn is supported on the single-tree"):
+        run_gumbel_root_many_c(
+            None, boards, device="cpu", rng=np.random.default_rng(0),
+            cfg=GumbelConfig(simulations=16, topk=4, temperature=0.0, add_noise=False),
+            evaluator=_AsyncEvaluator(), abandon_fn=lambda: False,
+        )
 
 
 def _visits_by_action(tree: MCTSTree | None, root: int | None) -> dict[int, int]:
