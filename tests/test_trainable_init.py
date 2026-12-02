@@ -14,9 +14,11 @@ from chess_anti_engine.replay.shard import (
     local_shard_path,
     save_local_shard_arrays,
 )
-from chess_anti_engine.train.trainer import Trainer
+from chess_anti_engine.train.trainer import CheckpointLoadReport, Trainer
 from chess_anti_engine.tune.trainable_config_ops import _apply_lr_gamma_weights
 from chess_anti_engine.tune.trainable_init import (
+    RESUME_REQUIRED_TRAINER_KEYS,
+    IncompleteResumeCheckpointError,
     _init_replay_buffers,
     _restore_checkpoint_or_salvage,
     _restore_from_ray_checkpoint,
@@ -56,79 +58,53 @@ def test_seed_replay_from_shared_shards_skips_policy_width_mismatch(tmp_path) ->
 
 
 @pytest.mark.parametrize(
-    ("trial_meta", "rng_state"),
+    ("trial_meta", "rng_state", "named"),
     [
-        pytest.param(None, None, id="missing-metadata-and-rng"),
-        pytest.param({"current_window": 0}, {"bit_generator": "not-a-generator"}, id="zero-window-rejected-rng"),
+        pytest.param(None, None, "trial_meta.json", id="missing-metadata-and-rng"),
+        pytest.param(
+            {"owner_trial_id": "trial-a", "global_iter": 3, "current_window": 0},
+            {"bit_generator": "not-a-generator"},
+            "rng_state.json",
+            id="zero-window-rejected-rng",
+        ),
     ],
 )
-def test_missing_or_rejected_rng_sidecars_still_open_durable_replay(
+def test_missing_or_rejected_rng_sidecars_refuse_the_resume(
     tmp_path: Path,
     trial_meta: dict | None,
     rng_state: dict | None,
+    named: str,
 ) -> None:
-    """Legacy checkpoints without metadata and corrupt RNG remain safe to open."""
+    """A same-trial resume without its metadata, or with an RNG state that
+    cannot be installed, is a partial restore and is refused (it used to open
+    the replay buffer on a fresh RNG; see trainable_init "Resume completeness")."""
     checkpoint_dir = tmp_path / "checkpoint"
     checkpoint_dir.mkdir()
     (checkpoint_dir / "trainer.pt").write_bytes(b"synthetic trainer checkpoint")
+    (checkpoint_dir / "pid_state.json").write_text("{}", encoding="utf-8")
     if trial_meta is not None:
         (checkpoint_dir / "trial_meta.json").write_text(json.dumps(trial_meta), encoding="utf-8")
     if rng_state is not None:
         (checkpoint_dir / "rng_state.json").write_text(json.dumps(rng_state), encoding="utf-8")
 
     trial_dir = tmp_path / "trial-a"
-    work_dir = tmp_path / "work"
     trial_dir.mkdir()
-    work_dir.mkdir()
     rng = np.random.default_rng(999)
     original_rng_state = rng.bit_generator.state
-    restore, rng = _restore_checkpoint_or_salvage(
-        config={"optimizer": "aurora"},
-        trainer=_TrainerLoadProbe(),
-        device="cpu",
-        trial_id="trial-a",
-        trial_dir=trial_dir,
-        base_seed=123,
-        active_seed=999,
-        rng=rng,
-        ckpt=_LocalCheckpoint(checkpoint_dir),
-    )
-    assert restore.startup_source == "checkpoint"
-    assert not restore.cross_trial_restore
-    assert restore.restored_window == 0
-    assert not restore.sampling_rng_restored
+    with pytest.raises(IncompleteResumeCheckpointError, match=named) as info:
+        _restore_checkpoint_or_salvage(
+            config={"optimizer": "aurora"},
+            trainer=_TrainerLoadProbe(),
+            device="cpu",
+            trial_id="trial-a",
+            trial_dir=trial_dir,
+            base_seed=123,
+            active_seed=999,
+            rng=rng,
+            ckpt=_LocalCheckpoint(checkpoint_dir),
+        )
+    assert str(checkpoint_dir) in str(info.value)
     assert rng.bit_generator.state == original_rng_state
-
-    tc = TrialConfig(
-        replay_window_start=2,
-        replay_window_max=20,
-        shard_size=2,
-        policy_encoding="lc0_1858",
-    )
-    replay_dir = trial_dir / "replay_shards"
-    arrays = _arrays(
-        policy_size_for_encoding(tc.policy_encoding),
-        x_planes=input_plane_count(tc.input_extra_features),
-    )
-    for index in range(2):
-        save_local_shard_arrays(local_shard_path(replay_dir, index), arrs=arrays, meta={"positions": 2})
-
-    buf, _, current_window, _, _ = _init_replay_buffers(
-        tc=tc,
-        config={"optimizer": "aurora"},
-        restore=restore,
-        trial_dir=trial_dir,
-        work_dir=work_dir,
-        rng=rng,
-        ckpt=_LocalCheckpoint(checkpoint_dir),
-    )
-    try:
-        assert len(iter_shard_paths(replay_dir)) == 2
-        assert len(buf) == 4
-        assert current_window == buf.capacity == 4
-        assert buf.capacity <= tc.replay_window_max
-    finally:
-        buf.close()
 
 
 def test_detected_donor_owner_does_not_install_donor_rng_into_replay(
@@ -143,9 +119,13 @@ def test_detected_donor_owner_does_not_install_donor_rng_into_replay(
         json.dumps(donor_rng.bit_generator.state), encoding="utf-8",
     )
     (checkpoint_dir / "trial_meta.json").write_text(
-        json.dumps({"owner_trial_id": "donor-trial", "optimizer": "aurora"}),
+        json.dumps({
+            "owner_trial_id": "donor-trial", "optimizer": "aurora",
+            "global_iter": 7, "current_window": 0,
+        }),
         encoding="utf-8",
     )
+    (checkpoint_dir / "pid_state.json").write_text("{}", encoding="utf-8")
     trial_dir = tmp_path / "trial-a"
     work_dir = tmp_path / "work"
     trial_dir.mkdir()
@@ -310,11 +290,20 @@ class _LocalCheckpoint:
 
 
 class _TrainerLoadProbe:
+    """Stands in for `Trainer.load`, reporting a complete restore."""
+
     def __init__(self) -> None:
         self.loaded: Path | None = None
+        self.last_load_report: CheckpointLoadReport | None = None
 
     def load(self, checkpoint: Path) -> None:
         self.loaded = checkpoint
+        self.last_load_report = CheckpointLoadReport(
+            payload_keys=frozenset(RESUME_REQUIRED_TRAINER_KEYS),
+            model_missing=(), model_shape_skipped=(), model_unexpected=(),
+            optimizer_restored=True, scheduler_restored=True,
+            swa_expected=False, swa_restored=False,
+        )
 
 
 def test_checkpoint_restore_reaches_replay_buffer_without_advancing_rng_or_pruning(tmp_path) -> None:
@@ -326,9 +315,13 @@ def test_checkpoint_restore_reaches_replay_buffer_without_advancing_rng_or_pruni
     saved_rng_state = saved_rng.bit_generator.state
     (checkpoint_dir / "rng_state.json").write_text(json.dumps(saved_rng_state), encoding="utf-8")
     (checkpoint_dir / "trial_meta.json").write_text(
-        json.dumps({"owner_trial_id": "trial-a", "optimizer": "aurora"}),
+        json.dumps({
+            "owner_trial_id": "trial-a", "optimizer": "aurora",
+            "global_iter": 7, "current_window": 0,
+        }),
         encoding="utf-8",
     )
+    (checkpoint_dir / "pid_state.json").write_text("{}", encoding="utf-8")
 
     trial_dir = tmp_path / "trial-a"
     work_dir = tmp_path / "work"
@@ -478,6 +471,18 @@ def _assert_lr_trainer_equal(left: Trainer, right: Trainer) -> None:
         assert a["weight_decay"] == b["weight_decay"]
 
 
+def _write_resume_sidecars(ckpt_dir: Path, *, trial_id: str) -> None:
+    """The sidecars the trial checkpoint writer puts beside every trainer.pt."""
+    (ckpt_dir / "trial_meta.json").write_text(json.dumps({
+        "owner_trial_id": trial_id, "optimizer": "aurora",
+        "global_iter": 1, "current_window": 0,
+    }), encoding="utf-8")
+    (ckpt_dir / "rng_state.json").write_text(
+        json.dumps(np.random.default_rng(5).bit_generator.state), encoding="utf-8",
+    )
+    (ckpt_dir / "pid_state.json").write_text("{}", encoding="utf-8")
+
+
 class _LocalRayCheckpoint:
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -500,6 +505,7 @@ def test_ray_restore_preserves_active_lr_across_warmup_and_windows(
     ckpt_dir = tmp_path / "ray-checkpoint"
     ckpt_dir.mkdir()
     source.save(ckpt_dir / "trainer.pt")
+    _write_resume_sidecars(ckpt_dir, trial_id="lr-probe")
     ckpt = _LocalRayCheckpoint(ckpt_dir)
     new_peak = _LR_OLD_PEAK * peak_scale
 
