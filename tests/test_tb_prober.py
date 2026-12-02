@@ -782,7 +782,12 @@ _FIXTURE_TABLES = Path(__file__).resolve().parent / "fixtures" / "syzygy_3man"
 def test_uci_root_pick_obeys_the_rule50_oracle_on_the_fixture() -> None:
     """The same oracle on the checked-in 3-man fixture, so it runs in CI (which
     ships no other tables): a C-prober or ``tb_root`` regression fails here,
-    not only on a machine holding the production pair."""
+    not only on a machine holding the production pair.
+
+    Known gap: a uniform +1 on every per-move |DTZ| in ``_tb_fathom.c``
+    survives, because this oracle accepts either answer at the
+    ``dtz + clock == 100`` edge; the root-edge follow-up (no claim at the edge)
+    closes it."""
     tb = open_python_tablebase(str(_FIXTURE_TABLES))
     try:
         _assert_root_picks_obey_the_oracle(str(_FIXTURE_TABLES), tb)
