@@ -524,6 +524,8 @@ new versioned list, and feed it as a replacement — vetting/gating still applie
 
 ## Volunteer workers — registration and bans
 
+⚑ **Before admitting anyone, read [`volunteer_readiness.md`](volunteer_readiness.md).** It lists five open blockers (transport, unauthenticated asset downloads, unbounded `priority`, bans that never reach the trainer, unsigned self-update), each with options and a recommendation awaiting the owner's choice.
+
 The server can accept workers from people who are not you. It is **off by
 default** and stays off until someone flips it:
 
