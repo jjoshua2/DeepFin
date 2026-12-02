@@ -73,7 +73,7 @@ def _assert_tree_consistent(tree: MCTSTree, root: int) -> int:
     Returns the root's visits as the sum of its children's (completed sims)."""
     leaked = [nid for nid in range(tree.node_count()) if int(tree.get_virtual_loss(nid)) != 0]
     assert not leaked, f"virtual loss left on {len(leaked)} nodes"
-    stack = [(root, None)]
+    stack: list[tuple[int, int | None]] = [(root, None)]
     while stack:
         nid, n_self = stack.pop()
         kids = _children(tree, nid)
@@ -322,7 +322,7 @@ def test_abandon_then_continue_has_no_systematic_value_bias_against_a_clean_cont
 class _AsyncEvaluator(_CountingEvaluator):
     """Has the async protocol, so 64+ boards without a tree take the pipeline."""
 
-    def evaluate_encoded_async(self, *args: Any, **kwargs: Any) -> Any:
+    def evaluate_encoded_async(self, *_args: Any, **_kwargs: Any) -> Any:
         raise AssertionError("the pipeline must refuse abandon_fn before evaluating")
 
 
@@ -384,10 +384,11 @@ def test_a_stopped_open_ended_search_answers_with_the_visit_leader(walkers: int)
         assert chess.Move.from_uci(result.bestmove_uci) in board.legal_moves
         # `info` stays consistent with the answer: the final line's PV starts
         # with the bestmove and counts the completed simulations.
-        assert result.pv and result.pv[0] == result.bestmove_uci
+        assert result.pv
+        assert result.pv[0] == result.bestmove_uci
         assert infos, "no info line"
         last = infos[-1]
-        assert list(last["pv"])[0] == result.bestmove_uci
+        assert last["pv"][0] == result.bestmove_uci
         assert last["nodes"] == result.nodes
         tree, root = w._tree, w._root_id
         assert tree is not None
