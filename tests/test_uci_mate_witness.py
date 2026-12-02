@@ -308,6 +308,76 @@ def test_go_mate_with_only_a_longer_mate_answers_it_at_its_bound(
         engine.close()
 
 
+def _hunt_path_worker(path: str) -> SearchWorker:
+    """A `_mate_worker` on the classic path, two walkers, or beside a live
+    two-device multi-GPU PUCV pool."""
+    worker = _mate_worker(2 if path == "walkers" else 1)
+    if path == "pool":
+        worker.install_multi_gpu_pucv(
+            [DirectGPUEvaluator(_SeekerModule(_CheckSeeker()).eval(), device="cpu",
+                                max_batch=64, use_amp=False, n_slots=2) for _ in range(2)],
+            gather=8, as_factories=False,
+        )
+    return worker
+
+
+@pytest.mark.parametrize(("path", "rule", "hunts"), [
+    ("walkers", "any_twofold", True),  # controls: these searches do reach a hunt
+    ("pool", "any_twofold", True),
+    ("walkers", "in_tree_twofold", False),
+    ("pool", "in_tree_twofold", False),
+    ("classic", "in_tree_twofold", True),
+])
+def test_go_mate_hunts_only_on_a_tree_kept_under_the_configured_repetition_rule(
+    out: _Out, monkeypatch, path: str, rule: str, hunts: bool,
+) -> None:
+    """#1593: a hunt chunk is restricted, so classic Gumbel, which resets a
+    carried tree IN PLACE when its repetition rule is not the configured one
+    (same object, every node renumbered from 0): each saved root id would then
+    name another node. The walker and pool trees are built under the default
+    rule whatever `RepetitionDraw` says, so under `in_tree_twofold` there is
+    no hunt and the go answers the proven mate from the whole root at its
+    bound, as before the hunt. Classic Gumbel applies the rule every chunk: it
+    still hunts."""
+    supports: list[set[int] | None] = []
+    hooked = SearchWorker._run_one_chunk
+
+    def logged(self, chunk, board, stop, tb_probe, allowed, **kwargs):
+        supports.append(None if allowed is None else set(allowed))
+        return hooked(self, chunk, board, stop, tb_probe, allowed, **kwargs)
+
+    monkeypatch.setattr(SearchWorker, "_run_one_chunk", logged)
+    worker = _hunt_path_worker(path)
+    engine = Engine(worker)
+    try:
+        assert worker.realized_search_path() == {
+            "classic": "gumbel", "walkers": "walker", "pool": "pucv_pool"}[path]
+        engine.dispatch(parse_command(f"setoption name RepetitionDraw value {rule}"))
+        assert worker._cfg.repetition_draw == rule
+        seg, best = _go(engine, out, ONLY_MATE_IN_3, "go mate 2 nodes 3000")
+        thread = engine._search_thread  # the stop reason is set as the search returns
+        if thread is not None:
+            thread.join(10)
+        assert worker.last_stop_reason == "max_nodes"
+        assert any(sup is not None for sup in supports) is hunts, supports
+        mate = _assert_mate_lines_deliver(seg, best, ONLY_MATE_IN_3, None)
+        if hunts:
+            assert mate == 3
+            return
+        # No mate in 2 exists: any proven mate shown is real and at least 3.
+        assert mate >= 3
+        board = chess.Board(ONLY_MATE_IN_3)
+        tree, root = worker._tree, worker._root_id
+        assert tree is not None
+        assert root is not None
+        assert tree.get_repetition_rule() == 0  # the premise: not the configured 1
+        actions, _ = tree.get_children_visits(root)
+        assert {int(a) for a in actions.tolist()} == {
+            int(move_to_index(m, board)) for m in board.legal_moves}
+    finally:
+        engine.close()
+
+
 def test_plain_go_still_stops_on_a_solved_root(out: _Out) -> None:
     """No mate request: a root solved by the longer mate ends the search as
     before (classic: nothing left to grow), with that mate reported."""
@@ -463,6 +533,58 @@ def test_a_tree_replaced_mid_hunt_ends_the_hunt_cleanly(monkeypatch) -> None:
         # root afresh (a stale hunt would go on with its next group).
         replaced = next(i for i, sup in enumerate(supports) if sup is not None)
         assert supports[replaced + 1] is None, supports[:replaced + 2]
+        assert (result.bestmove_uci, result.score_mate, worker.last_stop_reason) == (
+            SHORT, 2, "mate")
+    finally:
+        worker.close()
+
+
+def test_a_tree_reset_in_place_mid_hunt_ends_the_hunt_cleanly(monkeypatch) -> None:
+    """#1593: classic Gumbel resets a carried tree IN PLACE when its
+    repetition rule is not the configured one -- the same object, so the
+    identity check passes, but every node is renumbered and the solved root's
+    id names the first group's narrowed root. Flipping the tree's rule before
+    the first hunt chunk fires that real reset; the hunt must end as for a
+    replaced tree, and the search still answers the mate in 2."""
+    seen: dict[str, Any] = {}
+
+    def children(tree, node: int) -> set[int] | None:
+        if not tree.is_expanded(node):
+            return None
+        return {int(a) for a in tree.get_children_visits(node)[0].tolist()}
+
+    def flip_rule(worker, _board, *, before: bool) -> None:
+        tree, home = worker._tree, worker._root_id
+        assert tree is not None
+        if before:
+            assert home is not None
+            seen.update(tree=tree, home=home, children=children(tree, home))
+            tree.set_repetition_rule(1)  # the configured rule is any_twofold (0)
+        else:
+            seen.update(same=tree is seen["tree"], after=children(tree, seen["home"]))
+
+    calls = _first_hunt_chunk_then(monkeypatch, flip_rule)
+    supports: list[set[int] | None] = []
+    hooked = SearchWorker._run_one_chunk
+
+    def logged(self, chunk, board, stop, tb_probe, allowed, **kwargs):
+        supports.append(None if allowed is None else set(allowed))
+        return hooked(self, chunk, board, stop, tb_probe, allowed, **kwargs)
+
+    monkeypatch.setattr(SearchWorker, "_run_one_chunk", logged)
+    worker = _mate_worker(1, {LONG: 8.0, SHORT: -4.0})
+    try:
+        result = worker.run(chess.Board(TWO_MATES), stop_event=threading.Event(),
+                            deadline=Deadline(30_000), max_nodes=6000, mate_moves=2)
+        assert calls[0] == 1
+        # Non-vacuous: that chunk reset the SAME tree, and the saved id now
+        # names another node.
+        assert seen["same"]
+        assert seen["after"] != seen["children"], seen
+        reset = next(i for i, sup in enumerate(supports) if sup is not None)
+        # The hunt ended: the next chunk searches the whole root afresh (a
+        # stale hunt goes on with a group, or stops on the stale root).
+        assert supports[reset + 1:reset + 2] == [None], supports[:reset + 2]
         assert (result.bestmove_uci, result.score_mate, worker.last_stop_reason) == (
             SHORT, 2, "mate")
     finally:
