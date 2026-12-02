@@ -1440,6 +1440,8 @@ What the receipts fix:
   - `wait`: the GPU tail.
 - reports each search's `residual`: its wall time minus the sum of all four stages. That covers
   the time before the first call and after the last one, plus UCI overhead.
+- refuses a run in which a search called the evaluator from more than one thread (`--walkers` above
+  the default 1), because overlapping calls cannot be attributed to one wall clock.
 - with `--kernel-profile-calls A:B`, runs `torch.profiler` inside the same engine over calls A..B
   after the engine's own warm-up. It banks per-kernel device time and the HtoD / DtoH / compute
   split at the realized shapes. Searches containing a profiled call are left out of the timing.

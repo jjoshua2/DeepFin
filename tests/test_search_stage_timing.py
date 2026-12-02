@@ -406,3 +406,20 @@ def test_the_search_takes_the_same_path_with_and_without_the_wrapper(tmp_path: P
     assert "evaluate_inplace_async" in bare[3], "the bare run took the in-place path"
     assert timed[:4] == bare[:4], "nodes, best move, every forward's batch size and entry must match"
     assert timed[4] > 0, "the wrapped run went through the wrapper"
+
+
+def test_concurrent_evaluator_callers_are_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    out = tmp_path / "r"
+
+    def two_threads(*_a: Any, **_k: Any) -> dict[str, Any]:
+        recs = [{"i": i, "thread": i % 2 + 1, "method": "evaluate_encoded", "rows": 8, "live_rows": None,
+                 "profiled": False, "t0": 10 + i, "call_ns": 50, "t_end": 60 + i} for i in range(4)]
+        (out / "calls.jsonl").write_text("".join(json.dumps(r) + "\n" for r in recs))
+        return {"ready_s": 1.0, "transcript": [], "returncode": 0,
+                "searches": [{"rep": 0, "fen": "x", "go_ns": 0, "bestmove_ns": 100, "wall_s": 1e-7,
+                              "bestmove": "e2e4", "nodes": 1, "nps": 1}]}
+
+    monkeypatch.setattr(sst, "drive", two_threads)
+    with pytest.raises(SystemExit, match="more than one thread"):
+        sst.main(["run", "--checkpoint", "c", "--device", "cpu", "--out", str(out)])
+    assert json.loads((out / "summary.json").read_text())["searches"][0]["calling_threads"] == 2

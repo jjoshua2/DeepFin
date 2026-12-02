@@ -579,7 +579,7 @@ def derive_stages(records: list[dict[str, Any]], searches: list[dict[str, Any]])
                 continue
             prev = last_end.get(r["thread"])
             out.append({
-                "search": k, "i": r["i"], "t0": r["t0"], "rows": r.get("rows"),
+                "search": k, "i": r["i"], "thread": r["thread"], "t0": r["t0"], "rows": r.get("rows"),
                 "live_rows": r.get("live_rows"), "method": r["method"], "profiled": bool(r.get("profiled")),
                 "between": None if prev is None else max(0, r["t0"] - prev) / 1e3,
                 "call": r["call_ns"] / 1e3,
@@ -605,6 +605,7 @@ def summarize(records: list[dict[str, Any]], searches: list[dict[str, Any]],
         profiled = any(c["profiled"] for c in inside)
         entry = {k: s.get(k) for k in ("rep", "fen", "nodes", "nps", "wall_s", "bestmove")}
         entry.update({"calls": len(inside), "profiled": profiled,
+                      "calling_threads": len({c["thread"] for c in inside}),
                       "rows": sum(c["rows"] or 0 for c in inside),
                       "live_rows": sum(c["live_rows"] or 0 for c in inside)})
         for st in STAGES:
@@ -711,6 +712,12 @@ def run_main(a: argparse.Namespace) -> int:
     if a.kernel_profile_calls and not kern.exists():
         raise SystemExit("--kernel-profile-calls was given but no profile was written: the window "
                          "was never reached after the engine's warm-up (see summary.json)")
+    concurrent = [k for k, e in enumerate(result["searches"]) if e["calling_threads"] > 1]
+    if concurrent:
+        raise SystemExit(
+            f"searches {concurrent} called the evaluator from more than one thread (walkers > 1): "
+            "overlapping calls cannot be attributed to one search's wall time. Run with one walker "
+            "(the UCI default, --walkers 1); the raw calls.jsonl is kept")
     t: dict[str, Any] = result["timed"]
     print(json.dumps({"label": a.label, "ready_s": round(result["ready_s"], 2), "nps_wall": t["nps_wall"],
                       "calls": t["calls"], "methods": t["methods"],
