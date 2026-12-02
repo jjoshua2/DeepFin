@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from chess_anti_engine.eval.device_identity import identity_digest
 from chess_anti_engine.eval.model_provenance import seat_files
 from scripts import arena_seat_balanced_pool as pool_mod
 
@@ -69,8 +70,13 @@ def _row(label: str, *, pairs: int, scores: list[float], over: dict[str, Any]) -
 def _write_run(tmp: Path, label: str, *, candidate: str, reference: str, openings: list[str],
                game_scores: list[tuple[float, float]], row_over: dict[str, Any] | None = None,
                settings_over: dict[str, Any] | None = None, created: str = CREATED,
-               drop_game: tuple[int, int] | None = None) -> tuple[Path, Path]:
-    """One arena run: game_scores[p] = the candidate's two game scores of pair p. Returns (games, results)."""
+               drop_game: tuple[int, int] | None = None,
+               game_over: dict[tuple[int, int], dict[str, Any]] | None = None) -> tuple[Path, Path]:
+    """One arena run: game_scores[p] = the candidate's two game scores of pair p. Returns (games, results).
+    A row with a ``device_identity`` tags every game with its digest, as the arena does; ``game_over``
+    overrides fields of single games."""
+    ident = (row_over or {}).get("device_identity")
+    tag = {"device_identity_sha256": identity_digest(ident)} if isinstance(ident, dict) else {}
     log = tmp / f"{label}.games.jsonl"
     header = {"kind": "header", "fingerprint": f"fp_{label}", "created": created,
               "settings": _settings(candidate, reference, len(openings), settings_over or {})}
@@ -80,7 +86,8 @@ def _write_run(tmp: Path, label: str, *, candidate: str, reference: str, opening
             if (p, half) == drop_game:
                 continue
             lines.append(json.dumps({"kind": "game", "pair_id": p, "half": half, "opening_fen": fen,
-                                     "opening_uci": ["e2e4"], "score_candidate": s, "a_is_white": half == 0}))
+                                     "opening_uci": ["e2e4"], "score_candidate": s, "a_is_white": half == 0,
+                                     **tag, **(game_over or {}).get((p, half), {})}))
     log.write_text("\n".join(lines) + "\n")
     # What the current arena banks in every result row (arena_standard.arena_provenance).
     cand_files, ref_files = seat_files(candidate), seat_files(reference)
@@ -653,6 +660,11 @@ def test_looks_that_are_not_one_match_are_refused(tmp_path: Path) -> None:
                                        row={"git_sha": "cafef00d"})], arm=arm)
     with pytest.raises(pool_mod.PoolError, match=r"game log is also look 1's"):
         pool_mod.run_looks([one, one], arm=arm)
+    # #1604: a threefold look after a pre-field (claimable) one is refused by rule, naming both
+    with pytest.raises(pool_mod.PoolError, match=r"different draw rules \(claimable: look 1; threefold: look 2\)"):
+        pool_mod.run_looks([one, _look(tmp_path, 6, [0.0, 0.0], [0.0, 0.0], ["r", "s"],
+                                       settings={"draw_rule": "threefold"}, row={"draw_rule": "threefold"})],
+                           arm=arm)
     # a different game count per look is allowed (the S extension pools an 800-game first read)
     ok = _look(tmp_path, 5, [0.0, 0.25, 0.0], [0.0, 0.0, 0.25], ["r", "s", "t"])
     assert pool_mod.run_looks([one, ok], arm=arm)["result"]["pairs_per_run"] == 5
@@ -737,3 +749,154 @@ def test_recurrence_fields_and_every_looks_inputs_are_reported(tmp_path: Path) -
     assert [li["look"] for li in rep["look_inputs"]] == [1, 2]
     assert rep["look_inputs"][1]["input_sha256"]["a_games"] == pool_mod.sha256_file(l2[0])
     assert rep["look_inputs"][1]["seed"] == 102
+
+
+# --------------------------------------------------------------------------
+# legs on different devices (one seat process per card)
+# --------------------------------------------------------------------------
+
+def _gpu(index: int, **over: Any) -> dict[str, Any]:
+    """A device_identity as arena_standard records it for one card of a model."""
+    ident: dict[str, Any] = {
+        "type": "cuda", "torch": "2.10.0+cu128", "torch_cuda": "12.8", "index": index,
+        "name": "NVIDIA GeForce RTX 5090", "capability": [12, 0], "total_memory_mib": 32607,
+        "multi_processor_count": 170, "uuid": f"GPU-{index}", "cudnn": 91002, "driver_version": "581.57"}
+    ident.update(over)
+    return ident
+
+
+def _on(index: int, **ident_over: Any) -> dict[str, Any]:
+    return {"device": f"cuda:{index}", "device_identity": _gpu(index, **ident_over)}
+
+
+EX_A, EX_B = [0.25, 0.0, -0.25, 0.5, 0.0], [0.0, -0.25, 0.0, 0.25, 0.25]
+
+
+def test_one_device_string_pools_as_before_with_no_device_record(tmp_path: Path) -> None:
+    rep = _pair(tmp_path, EX_A, EX_B, a_over=_on(0), b_over=_on(0))
+    assert "device_check" not in rep    # one string, one identity: the single-device output, unchanged
+    assert not any("device" in n for n in rep["notes"])
+    assert "device" in rep["compared_row_fields"]
+    (tmp_path / "old").mkdir()           # rows from before device_identity: equal strings pool as before
+    old = _pair(tmp_path / "old", EX_A, EX_B, a_over={"device": "cuda:0"}, b_over={"device": "cuda:0"})
+    assert "device_check" not in old
+    assert old["result"] == rep["result"]
+
+
+def test_cpu_runs_on_a_cpu_only_torch_pool_as_before(tmp_path: Path) -> None:
+    """Codex on b068a1023: a CPU-only torch records torch_cuda=None for a CPU seat; that is a
+    value, not an unknown, so one-string CPU reads still pool with no device record."""
+    ident: dict[str, Any] = {"type": "cpu", "torch": "2.10.0+cpu", "torch_cuda": None, "cpu": "x"}
+    cpu = {"device": "cpu", "device_identity": ident}
+    rep = _pair(tmp_path, EX_A, EX_B, a_over=cpu, b_over=cpu)
+    assert "device_check" not in rep
+    with pytest.raises(pool_mod.PoolError, match="in torch_cuda"):        # still compared
+        pool_mod.check_devices([("A", cpu), ("B", {"device": "cpu", "device_identity": {**ident, "torch_cuda": "12.8"}})])
+    with pytest.raises(pool_mod.PoolError, match="unknown cpu"):          # other fields stay strict
+        pool_mod.check_devices([("A", cpu), ("B", {"device": "cpu", "device_identity": {**ident, "cpu": None}})])
+
+
+def test_one_device_string_on_two_card_models_is_refused(tmp_path: Path) -> None:
+    """Review of #1590 at 1f85afd4e: cuda:0 as a 5090 and cuda:0 as a 4090 (two machines, or a
+    card swap) must not pool on the string alone."""
+    b_over = {**_on(0), "device_identity": _gpu(0, name="NVIDIA GeForce RTX 4090")}
+    with pytest.raises(pool_mod.PoolError, match=r"look 1 run B \(cuda:0\) differs from look 1 run A .* in name"):
+        _pair(tmp_path, EX_A, EX_B, a_over=_on(0), b_over=b_over)
+    check = pool_mod.check_devices([("A", _on(0)), ("B", b_over)], "owner ok")
+    assert check is not None
+    assert check["mode"] == "override"
+    assert check["devices"] == {"A": "cuda:0", "B": "cuda:0"}
+
+
+def test_one_device_string_whose_games_played_on_another_identity_is_refused(tmp_path: Path) -> None:
+    """Review of #1590 at 1f85afd4e: both rows a 5090, but a game carries a 4090's digest (a resume
+    onto another machine's cuda:0)."""
+    arm, base = _nets(tmp_path)
+    fens = ["f0", "f1", "f2"]
+    other = identity_digest(_gpu(0, name="NVIDIA GeForce RTX 4090"))
+    a_log, a_res = _write_run(tmp_path, "A", candidate=arm, reference=base, openings=fens,
+                              game_scores=[_split(x) for x in EX_A[:3]], row_over=_on(0))
+    b_log, b_res = _write_run(tmp_path, "B", candidate=base, reference=arm, openings=fens,
+                              game_scores=[_split(x) for x in EX_B[:3]], row_over=_on(0),
+                              game_over={(1, 0): {"device_identity_sha256": other}})
+    with pytest.raises(pool_mod.PoolError, match=r"look 1 run B: 1 game\(s\) were played on another device identity"):
+        pool_mod.run(a_log, b_log, a_res, b_res, arm=arm)
+
+
+def test_two_cards_of_one_model_pool_to_the_one_device_result(tmp_path: Path) -> None:
+    (tmp_path / "one").mkdir()
+    one = _pair(tmp_path / "one", EX_A, EX_B, a_over=_on(0), b_over=_on(0))
+    two = _pair(tmp_path, EX_A, EX_B, a_over=_on(0), b_over=_on(1))
+    assert two["result"] == one["result"]
+    check = two["device_check"]
+    assert check["mode"] == "same_identity"
+    assert check["devices"] == {"look 1 run A": "cuda:0", "look 1 run B": "cuda:1"}
+    assert check["identities"]["look 1 run B"]["index"] == 1     # both identities are recorded whole
+    assert not {"index", "uuid"} & set(check["compared_identity_keys"])
+    assert "name" in check["compared_identity_keys"]
+    assert any("different devices" in n for n in two["notes"])
+
+
+@pytest.mark.parametrize(("b_over", "match"), [
+    (_on(1, name="NVIDIA GeForce RTX 4090"), "differs from look 1 run A .* in name"),
+    (_on(1, driver_version="575.10"), "in driver_version"),
+    (_on(1, torch="2.9.0"), "in torch"),
+    (_on(1, driver_version=None), r"look 1 run B \(cuda:1\): unknown driver_version"),
+    ({"device": "cuda:1"}, "no device_identity recorded for look 1 run B"),
+    ({"device": "cpu", "device_identity": {"type": "cpu", "torch": "2.10.0+cu128", "torch_cuda": "12.8",
+                                           "cpu": "x"}}, "differs from"),
+])
+def test_legs_on_devices_that_cannot_be_shown_comparable_are_refused(
+        tmp_path: Path, b_over: dict[str, Any], match: str) -> None:
+    with pytest.raises(pool_mod.PoolError, match=f"played on devices.*{match}"):
+        _pair(tmp_path, EX_A, EX_B, a_over=_on(0), b_over=b_over)
+
+
+def test_a_device_mismatch_pools_only_with_a_reason_which_is_recorded(tmp_path: Path) -> None:
+    a_log, a_res = _write_run(tmp_path, "A", candidate=_nets(tmp_path)[0], reference=_nets(tmp_path)[1],
+                              openings=["f0", "f1", "f2"], game_scores=[_split(x) for x in EX_A[:3]], row_over=_on(0))
+    b_log, b_res = _write_run(tmp_path, "B", candidate=_nets(tmp_path)[1], reference=_nets(tmp_path)[0],
+                              openings=["f0", "f1", "f2"], game_scores=[_split(x) for x in EX_B[:3]],
+                              row_over=_on(1, name="NVIDIA GeForce RTX 4090"))
+    arm = _nets(tmp_path)[0]
+    with pytest.raises(pool_mod.PoolError, match="non-empty REASON"):
+        pool_mod.run(a_log, b_log, a_res, b_res, arm=arm, allow_device_mismatch="  ")
+    rep = pool_mod.run(a_log, b_log, a_res, b_res, arm=arm, allow_device_mismatch="4090 leg, owner ok")
+    assert rep["device_check"]["mode"] == "override"
+    assert rep["device_check"]["override_reason"] == "4090 leg, owner ok"
+    assert any(n.startswith("DEVICE MISMATCH OVERRIDE") and "4090 leg, owner ok" in n for n in rep["notes"])
+    out = tmp_path / "p.json"
+    argv = ["--arm", arm, "--a-games", str(a_log), "--b-games", str(b_log), "--a-result", str(a_res),
+            "--b-result", str(b_res), "--out", str(out)]
+    with pytest.raises(pool_mod.PoolError):
+        pool_mod.main(argv)
+    assert pool_mod.main([*argv, "--allow-device-mismatch", "cli reason"]) == 0
+    assert json.loads(out.read_text())["device_check"]["override_reason"] == "cli reason"
+
+
+def test_a_look_played_on_another_card_of_the_model_pools_and_another_model_is_refused(tmp_path: Path) -> None:
+    arm = str(tmp_path / "arm.pt")
+    one = _look(tmp_path, 1, [0.25, 0.0], [0.0, 0.25], ["p", "q"], row=_on(0))
+    two = _look(tmp_path, 2, [0.0, 0.5], [0.25, 0.0], ["r", "s"], row=_on(1))
+    rep = pool_mod.run_looks([one, two], arm=arm)
+    assert set(rep["device_check"]["devices"].values()) == {"cuda:0", "cuda:1"}
+    bad = _look(tmp_path, 3, [0.0, 0.5], [0.25, 0.0], ["r", "s"], row=_on(1, capability=[8, 9]))
+    with pytest.raises(pool_mod.PoolError, match=r"look 2 run A \(cuda:1\) differs .* in capability"):
+        pool_mod.run_looks([one, bad], arm=arm)
+
+
+@pytest.mark.parametrize(("game_over", "match"), [
+    ({(1, 0): {"device_identity_sha256": "f" * 64}}, r"look 1 run B: 1 game\(s\) were played on another device identity"),
+    ({(2, 1): {"device_identity_sha256": None}}, r"look 1 run B: 1 game\(s\) carry no device_identity_sha256"),
+])
+def test_a_run_whose_games_did_not_all_play_on_its_identity_is_refused(
+        tmp_path: Path, game_over: dict[tuple[int, int], dict[str, Any]], match: str) -> None:
+    """Codex on #1590: a seat resumed on another card must not be certified by its last invocation."""
+    arm, base = _nets(tmp_path)
+    fens = ["f0", "f1", "f2"]
+    a_log, a_res = _write_run(tmp_path, "A", candidate=arm, reference=base, openings=fens,
+                              game_scores=[_split(x) for x in EX_A[:3]], row_over=_on(0))
+    b_log, b_res = _write_run(tmp_path, "B", candidate=base, reference=arm, openings=fens,
+                              game_scores=[_split(x) for x in EX_B[:3]], row_over=_on(1), game_over=game_over)
+    with pytest.raises(pool_mod.PoolError, match=f"played on devices.*{match}"):
+        pool_mod.run(a_log, b_log, a_res, b_res, arm=arm)

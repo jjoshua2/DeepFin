@@ -74,7 +74,7 @@ from .protocol import uci_debug_enabled
 from .score import q_to_cp
 from .tb_leaf import CLeafProbe
 from .tb_root import RootTablebase, RootTablebaseError
-from .time_manager import MIN_SEARCH_CHUNK_SIMS, Deadline
+from .time_manager import MIN_SEARCH_CHUNK_SIMS, Deadline, unmeasured_min_chunk_ms
 from .walker_pool import WalkerPool, WalkerPoolConfig
 from . import wedge
 import contextlib
@@ -294,6 +294,9 @@ _CHUNK_OVERRUN_ALPHA = 0.2
 # Lower than `_MIN_FIRST_CHUNK`: on a slow device (the production net on CPU
 # measured ~15 sims/s) even 64 sims outlast a 2 s move.
 _MIN_TIME_CAPPED_CHUNK = MIN_SEARCH_CHUNK_SIMS
+# The minimal-chunk price `minimal_search_cost_ms` assumes before any chunk is
+# timed; `measured_min_chunk_ms` never goes below it until a fit exists.
+_UNMEASURED_MIN_CHUNK_MS = unmeasured_min_chunk_ms()
 # The previous tree's choice (`reply_book_bestmove`): for the most-visited root
 # moves, and the most-visited replies to each, the reply's most-visited answer --
 # read between chunks, never during one, and kept for the busy-worker fallback
@@ -761,6 +764,10 @@ class SearchWorker:
         # Fixed cost (ms) of the last separable fit on `_cm_key` (None: none
         # yet): prices a small chunk once only one chunk size is being timed.
         self._cm_last_fixed: float | None = None
+        # The last separable fixed cost on ANY earlier topology: a prior for a
+        # new topology (rebuilt evaluator, pool installed or degraded) until it
+        # has its own fit.
+        self._cm_prior_fixed: float | None = None
   # Running (EWMA) mean/variance of actual / predicted chunk time.
         self._overrun_n: int = 0
         self._overrun_mean: float = 1.0
@@ -1900,6 +1907,8 @@ class SearchWorker:
         key = self._chunk_rate_topology()
         if getattr(self, "_cm_key", None) != key:
             self._cm_key, self._cm, self._cm_n = key, [0.0] * 5, 0
+            if getattr(self, "_cm_last_fixed", None) is not None:
+                self._cm_prior_fixed = self._cm_last_fixed
             self._cm_last_fixed = None
             self._overrun_n, self._overrun_mean, self._overrun_var = 0, 1.0, 0.0
         d = _CHUNK_MODEL_DECAY
@@ -1985,8 +1994,15 @@ class SearchWorker:
         every later sudden-death move was answered unsearched, and with no
         chunk ever timed again the model could not recover for the rest of the
         game. Instead keep the last separable fit's fixed cost and take the
-        per-sim cost from the current mean chunk (no fit yet on this topology:
-        the mean chunk's rate alone)."""
+        per-sim cost from the current mean chunk.
+
+        No fit yet on this topology: the fixed cost of the last fit on an
+        earlier one (the per-search costs a topology change does not remove),
+        else -- never fitted at all -- never cheaper than the price used before
+        any chunk is timed (`_UNMEASURED_MIN_CHUNK_MS`). The mean chunk's rate
+        alone priced a 16-sim chunk at 16/2048 of a whole chunk (~4 ms of
+        ~15 ms on CPU) after a mid-game topology change, lowering the at-once
+        threshold ~25 % below what the clock can fund."""
         m = self._chunk_model()
         if m is None:
             return None
@@ -1997,7 +2013,11 @@ class SearchWorker:
         if mean_s <= sims * (1.0 + _CHUNK_MODEL_MIN_SPREAD):
             return mean_t  # the chunks timed ARE minimal chunks
         last_fixed = getattr(self, "_cm_last_fixed", None)
-        fixed = 0.0 if last_fixed is None else min(float(last_fixed), mean_t)
+        if last_fixed is None:
+            last_fixed = getattr(self, "_cm_prior_fixed", None)
+        if last_fixed is None:
+            return max(_UNMEASURED_MIN_CHUNK_MS, mean_t * sims / mean_s)
+        fixed = min(float(last_fixed), mean_t)
         return fixed + (mean_t - fixed) * sims / mean_s
 
     def _note_chunk_overrun(self, completed: int, dt_ms: float) -> None:
