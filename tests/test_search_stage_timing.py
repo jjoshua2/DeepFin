@@ -300,3 +300,109 @@ def test_the_shape_histogram_is_bucketed_only_for_a_padding_evaluator() -> None:
                  "nps": 1, "bestmove": "e2e4"}]
     assert sst.summarize([rec], searches, None)["timed"]["bucket_rows_histogram"] == {"3": 1}
     assert sst.summarize([rec], searches, 1024)["timed"]["bucket_rows_histogram"] != {"3": 1}
+
+
+# Every evaluator attribute the search, its dispatchers and the engine read to choose a path
+# (grep of getattr/hasattr on the evaluator in mcts/gumbel_c.py, uci/search.py, uci/engine.py,
+# inference*.py, plus the class-level reads in inference.accepts_live_rows and async_safety).
+_CAPABILITIES = (
+    "n_slots", "_max_batch", "max_batch", "search_leaf_row_cap", "supports_compact_root_policy",
+    "wants_unpadded_leaf_rows", "supports_inplace_api", "supports_legal_bf16", "supports_input_bf16_bits",
+    "pads_to_compiled_buckets", "cuda_graphs", "_forward_chunk_rows", "forward_chunk_rows",
+    "evaluate_encoded", "evaluate_encoded_async", "evaluate_inplace_async", "evaluate_legal_bf16",
+    "evaluate_inplace_legal_bf16_async", "get_input_buffer", "get_input_buffer_bf16_bits", "close",
+)
+
+
+def _uci_chain(model: Any, entries: list[str] | None = None) -> Any:
+    """The UCI single-device chain (`_make_evaluator_factory`), on CPU. ``entries`` records which
+    entry of the innermost evaluator each call reached (the path the search took)."""
+    from chess_anti_engine.inference import DirectGPUEvaluator
+    from chess_anti_engine.inference_dispatcher import CUDAOwnerDispatcher, ThreadSafeGPUDispatcher
+
+    # UCI default: CAE_UCI_COMPACT_BF16 unset -> input_bf16 = legal_bf16 = False.
+    inner = DirectGPUEvaluator(model, device="cpu", max_batch=256, n_slots=2, input_bf16=False, legal_bf16=False)
+    if entries is not None:
+        for name in [n for n in dir(inner) if n.startswith("evaluate")]:
+            real = getattr(inner, name)
+
+            def spy(*a: Any, _n: str = name, _r: Any = real, **k: Any) -> Any:
+                entries.append(_n)
+                return _r(*a, **k)
+            setattr(inner, name, spy)
+    return CUDAOwnerDispatcher(ThreadSafeGPUDispatcher(inner))
+
+
+def _tiny_model() -> Any:
+    from chess_anti_engine.model import ModelConfig, build_model
+
+    model = build_model(ModelConfig(kind="tiny", input_extra_features="v2_threats"))
+    return model.eval()
+
+
+def test_every_capability_the_engine_reads_is_the_same_through_the_wrapper(tmp_path: Path) -> None:
+    from chess_anti_engine import async_safety
+    from chess_anti_engine.inference import accepts_live_rows
+    from chess_anti_engine.inference_dispatcher import supports_inplace_api
+
+    chain = _uci_chain(_tiny_model())
+    try:
+        wrapped = sst.TimedEvaluator(chain, sst.Trace(tmp_path / "c", None, None))
+        missing = object()
+        for name in _CAPABILITIES:
+            bare, through = getattr(chain, name, missing), getattr(wrapped, name, missing)
+            if callable(bare):
+                assert callable(through), name
+            else:
+                assert through == bare, name
+            assert hasattr(wrapped, name) == hasattr(chain, name), name
+        assert accepts_live_rows(wrapped) == accepts_live_rows(chain)
+        assert supports_inplace_api(wrapped) == supports_inplace_api(chain)
+        assert async_safety._backend(wrapped) is async_safety._backend(chain)
+    finally:
+        chain.close()
+
+
+def test_the_search_takes_the_same_path_with_and_without_the_wrapper(tmp_path: Path) -> None:
+    import threading
+
+    import chess
+    import torch
+
+    from chess_anti_engine.mcts.gumbel import GumbelConfig
+    from chess_anti_engine.uci.search import SearchWorker
+    from chess_anti_engine.uci.time_manager import Deadline
+
+    torch.manual_seed(0)
+    model = _tiny_model()
+    batches: list[int] = []
+    real = model.forward
+
+    def forward(x: Any, *a: Any, **k: Any) -> Any:
+        batches.append(int(x.shape[0]))
+        return real(x, *a, **k)
+
+    model.forward = forward
+
+    def search(wrap: bool) -> tuple[int, str, list[int], list[str], int]:
+        batches.clear()
+        entries: list[str] = []
+        chain = _uci_chain(model, entries)
+        trace = sst.Trace(tmp_path / f"c{wrap}", None, None)
+        ev: Any = sst.TimedEvaluator(chain, trace) if wrap else chain
+        try:
+            cfg = GumbelConfig(simulations=64, topk=16, add_noise=False, input_extra_features="v2_threats")
+            worker = SearchWorker(ev, device="cpu", gumbel_cfg=cfg, chunk_sims=64)
+            res = worker.run(chess.Board(), stop_event=threading.Event(), deadline=Deadline(60_000),
+                             max_nodes=400)
+            return res.nodes, res.bestmove_uci, list(batches), entries, len(trace.records)
+        finally:
+            chain.close()
+
+    bare = search(False)
+    timed = search(True)
+    assert bare[0] > 0
+    assert bare[2], "the bare run forwarded batches"
+    assert "evaluate_inplace_async" in bare[3], "the bare run took the in-place path"
+    assert timed[:4] == bare[:4], "nodes, best move, every forward's batch size and entry must match"
+    assert timed[4] > 0, "the wrapped run went through the wrapper"

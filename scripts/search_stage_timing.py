@@ -343,6 +343,12 @@ class TimedEvaluator:
         self._trace = trace
 
     @property
+    def async_backend(self) -> Any:
+        """Class-level too: ``async_safety`` walks ``async_backend`` properties to the evaluator that
+        owns the buffers (poisoning / ``ensure_usable``); the wrapper must not end that walk."""
+        return self._inner
+
+    @property
     def accepts_live_rows(self) -> bool:
         """Forwarded explicitly: ``inference.accepts_live_rows`` reads the property from the CLASS,
         so ``__getattr__`` alone would hide it and the search would drop ``live_rows=``."""
