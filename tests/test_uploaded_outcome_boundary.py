@@ -13,8 +13,8 @@ colour), independently of what the upload path reports.
 Each known defect has its own ``xfail(strict=True, raises=AssertionError)``
 marker, so the fix flips its own marker and nothing else:
 
-* #1597: a finished game that keeps no replay row emits no batch, so its W/D/L
-  never reaches the upload.
+* #1597 (FIXED, marker removed): a finished game that kept no replay row
+  emitted no batch, so its W/D/L never reached the upload.
 * #1596: finalize's Syzygy rescore relabels a game that ENDED by the fifty-move
   rule (a draw) with the tablebase value of its last board (a win).
 
@@ -150,8 +150,6 @@ def test_precondition_fixture_has_decisive_and_drawn_zero_row_games() -> None:
     assert min(zero_row.values()) > 0, zero_row
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="#1597: a finished game that keeps no row uploads no W/D/L")
 @pytest.mark.parametrize("sf_wdl", [DRAWN, DECISIVE], ids=["drawn", "decisive"])
 def test_zero_row_games_reach_the_uploaded_wdl(sf_wdl) -> None:
     _stats, completed, audits = _curriculum(playout_cap_fraction=0.25, sf_wdl=sf_wdl)
