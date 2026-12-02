@@ -187,9 +187,17 @@ def rule50_leaf_status(
 
     With ``dtz`` (a thunk returning the leaf's DTZ, or None when no DTZ table
     covers it) a positive-clock win/loss is decided by the DTZ with the
-    conservative bound: decisive when ``|dtz| + clock <= 99`` (a stored DTZ can
-    be one ply short of the real distance), a draw when ``>= 101``, unresolved
-    at exactly 100. Without it (the python-chess selfplay probe, where a DTZ
+    conservative bound: decisive when ``|dtz| + clock <= 99``, a draw when
+    ``>= 101``, unresolved at exactly 100. Why: a stored DTZ can be one ply
+    SHORT of the real distance, never long (Fathom ``tbprobe.c``,
+    ``probe_dtz``: "a return value -n can mean a loss in n+1 ply and a return
+    value +n can mean a win in n+1 ply"; certain only "if dtz +
+    50-move-counter <= 99"). Reproduced on the production tables (reviewer D,
+    #1619: 6 of 375 decisive positions one ply short, all losses, e.g.
+    ``8/8/8/5K2/1nR4k/8/8/8 b - - 99``), and the ``<= 100`` root rule claimed a
+    win at ``8/8/8/5K2/1n5k/8/8/2R5 w - - 98`` that a play-out shows is a draw.
+    No caller in this module passes ``dtz`` yet; the UCI root/leaf follow-ups
+    bring the callers and their play-out tests. Without it (the python-chess selfplay probe, where a DTZ
     probe per leaf is too slow) it stays unresolved: lc0's clock-0 rule. A DTZ
     that contradicts the WDL is unresolved.
 

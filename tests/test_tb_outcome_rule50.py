@@ -223,6 +223,51 @@ def test_finalize_rescore_uses_the_game_mode(
     assert (result, overrides) == (label, {})
 
 
+def _adjudication_state(fen: str, path: str, mode: str) -> Any:
+    from chess_anti_engine.selfplay.state import SelfplayState
+
+    board = chess.Board(fen)
+    st = cast(Any, object.__new__(SelfplayState))
+    st.batch_size = 1
+    st.done_arr = np.zeros(1, dtype=np.int8)
+    st.finalized_arr = np.zeros(1, dtype=np.int8)
+    st.tb_result_arr = [None]
+    st.tb_adj_roll_arr = np.ones(1, dtype=np.int8)
+    st.pending_sf_moves = {}
+    st.cboards = [_cb(fen)]
+    st.opening_source_arr = ["book1"]
+    st.starting_boards = [board.copy()]
+    st.starting_ply_arr = np.full(1, board.ply(), dtype=np.int32)
+    st.tb_probe = SimpleNamespace(max_pieces=6)
+    st.game = SimpleNamespace(syzygy_path=path, syzygy_outcome_mode=mode)
+    return st
+
+
+@pytest.mark.parametrize(("mode", "result"), [("rule50_v1", "1/2-1/2"), ("theoretical_wdl", "1-0")])
+def test_in_play_adjudication_follows_the_mode(
+    monkeypatch: pytest.MonkeyPatch, mode: str, result: str,
+) -> None:
+    """The in-play adjudication site passes the game's mode: a cursed win ends
+    the game as a draw under rule50_v1 and as a win under the legacy rule."""
+    from chess_anti_engine.selfplay import manager
+
+    monkeypatch.setattr(tbmod, "get_tablebase", lambda _path: FakeTB(1, 101))
+    st = _adjudication_state(KQK.format(stm="w", clock=0), "fake", mode)
+    assert manager._tb_adjudicate_active_games(st) == 1
+    assert st.tb_result_arr == [result]
+    assert st.done_arr[0] == 1
+
+
+@pytest.mark.skipif(not HAVE_PRODUCTION, reason="the production 6-man pair is absent")
+@pytest.mark.parametrize(("mode", "result"), [("rule50_v1", "1/2-1/2"), ("theoretical_wdl", "1-0")])
+def test_in_play_adjudication_of_a_real_cursed_win(mode: str, result: str) -> None:
+    from chess_anti_engine.selfplay import manager
+
+    st = _adjudication_state(CURSED_5, PRODUCTION, mode)
+    assert manager._tb_adjudicate_active_games(st) == 1
+    assert st.tb_result_arr == [result]
+
+
 def test_completed_game_records_the_rule_and_buffers_flush_on_change() -> None:
     from chess_anti_engine.selfplay.finalize import _outcome_rule
     from chess_anti_engine.worker_buffer import _buffer_add_completed_game, _BufferedUpload

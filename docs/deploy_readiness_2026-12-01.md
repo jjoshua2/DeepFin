@@ -101,14 +101,20 @@ All checks ran on a copy of the live yaml.
 - **Keys main adds that the live yaml lacks, and the value each realizes:**
   `bootstrap_handoff_mode` `legacy`; `bootstrap_checkpoint_sha256`,
   `bootstrap_model_contract`, `rl_startup_intent`, `rl_startup_contract` `None`;
-  `syzygy_outcome_mode` `theoretical_wdl` (the pre-existing rule; `rule50_match_v1` is
-  the opt-in); `gumbel_root_full_width` `False`; `grad_clip_mode` `zclip` (the live
+  `syzygy_outcome_mode` `rule50_v1` since #1631 (it was `theoretical_wdl` when this
+  audit was written; see the correction below); `gumbel_root_full_width` `False`; `grad_clip_mode` `zclip` (the live
   trainer's only mode); `distributed_stop_selfplay_before_training` `False` (live
   behaviour is concurrent selfplay); `distributed_upload_compact_buffer_bytes/_uploads`
   0 (off); `worker_self_register_max_accounts` not needed (`worker_self_register` is
   absent, so `False`); `sf_pid_nodes_ease_step_frac` 0.0 (same default, already read on
-  live). **None of these defaults changes the live recipe.** Pinning them explicitly in
-  the deploy copy is still cheap insurance. Main drops `syzygy_policy` from argparse
+  live). **None of these defaults changes the live recipe, except
+  `syzygy_outcome_mode`.** ⚑ Correction (#1631, owner decision 2026-12-01): an absent
+  key now realizes `rule50_v1` -- cursed wins / blessed losses are draws, tablebase wins
+  count only at a reset clock, in adjudication, label rescoring and the in-search probe.
+  That IS a data-affecting change. Keeping the old labels needs an explicit
+  `syzygy_outcome_mode: theoretical_wdl` (step 3). Switching the live run to `rule50_v1`
+  needs its own experiment record (step 4 and `docs/operations.md`). Pinning the other
+  keys explicitly in the deploy copy is still cheap insurance. Main drops `syzygy_policy` from argparse
   (live realized `False`) and `fpu_*` from `TrialConfig` (they were inert).
 
 ## 3. State compatibility
@@ -222,14 +228,18 @@ Do not run it until owner decisions A–C are made. Every step is gated on the o
 3. **Config:** copy the live yaml to `<deploy>/configs/pbt2_small_live.yaml` and set
    `TRAIN_CONFIG` to it. Per decision B, point `work_dir`, `tune_replay_root_override`
    and `distributed_worker_shared_cache_dir` at copies under `chess-artifacts/`, not at
-   `<live>`. Add explicit `syzygy_outcome_mode: theoretical_wdl`,
+   `<live>`. Add explicit `syzygy_outcome_mode: theoretical_wdl` (mandatory since #1631
+   unless the deploy is ALSO the recorded switch to `rule50_v1`; without it the labels
+   change at launch),
    `gumbel_root_full_width: false`, `grad_clip_mode: zclip` and
    `distributed_stop_selfplay_before_training: false`. Re-run the §2 dry-run and the
    realized-config capture on the final file, and diff the result against this audit (0
    value changes expected apart from paths).
 4. **Experiment record** (CLAUDE.md rule 1): a main-branch record naming the hypothesis,
    control (iteration 1719 net), one yardstick and the kill rule, plus a Confounds line
-   for §5 items 1–4.
+   for §5 items 1–4. Switching the labels to `rule50_v1` is a separate data-affecting
+   change with its own record (fields in `docs/operations.md`, "Tablebase labels
+   change on restart"), in its own readout window, not folded into the deploy.
 5. **Launch:** only with the GPU free, no other `train.sh` live, and the owner's go.
    Run `TRAIN_CONFIG=... ./scripts/train.sh start --resume` from `<deploy>`. Then
    verify: the first result row has `startup_source: checkpoint`, trainer step 187763
