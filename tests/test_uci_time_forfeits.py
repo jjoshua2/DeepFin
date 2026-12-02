@@ -1047,6 +1047,11 @@ def _native_tasks() -> set[int]:
     return {int(t) for t in os.listdir("/proc/self/task")}
 
 
+# How long a finished thread's OpenMP workers may take to leave. Reached only
+# on failure (a team that persists); a healthy run returns once they are gone.
+LINGERING_TEAM_EXIT_BOUND_S = 10.0
+
+
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc/self/task")
 def test_offloaded_torch_work_leaves_no_thread_behind() -> None:
     import torch
@@ -1072,8 +1077,22 @@ def test_offloaded_torch_work_leaves_no_thread_behind() -> None:
         _on_short_lived_thread(torch_work)
         # New OS threads that are not Python threads (another test's daemon
         # thread may come and go meanwhile): a torch worker team, if any.
-        python = {t.native_id for t in threading.enumerate()}
-        counts["new_native"] = len(_native_tasks() - before - python)
+        #
+        # ⚑ The offload thread's team exits AFTER it, not with it: OpenMP
+        # releases a pool's workers from the owning thread's TLS destructor
+        # and does not join them, so a worker can still be in /proc/self/task
+        # for a moment after `_on_short_lived_thread` returns (CI on PR #1610:
+        # {'new_native': 1} with a 2-thread pool, i.e. exactly one worker).
+        # A team kept by THIS thread never exits, so wait for the new set to
+        # drain: a leak still fails (after the bound), a lingering exit passes
+        # the moment it is gone.
+        drain_deadline = time.monotonic() + LINGERING_TEAM_EXIT_BOUND_S
+        while True:
+            python = {t.native_id for t in threading.enumerate()}
+            counts["new_native"] = len(_native_tasks() - before - python)
+            if counts["new_native"] == 0 or time.monotonic() >= drain_deadline:
+                break
+            time.sleep(0.01)
         done.set()
         hold.wait(10)
 
