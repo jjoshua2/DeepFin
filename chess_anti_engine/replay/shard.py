@@ -756,6 +756,15 @@ class ShardMeta:
   # raises the same metadata-mismatch that a model change does, and flushes.
     opponent_wdl_regret_limit: float | None = None
     sf_nodes: int | None = None
+  # The tablebase outcome rule these rows' value labels (in-play adjudication
+  # and finalize rescoring) and in-search TB values were produced under:
+  # ``GameConfig.syzygy_outcome_mode`` ("rule50_v1" -- cursed wins draw, wins
+  # decisive only at a reset clock -- or the legacy "theoretical_wdl"), or the
+  # string "none" when the worker had no tablebase path. None on shards written
+  # before this field existed: those were produced under "theoretical_wdl"
+  # whenever tablebases were on. Part of the buffer and compaction identity,
+  # so one shard never mixes two rules.
+    syzygy_outcome_mode: str | None = None
     games: int | None = None
     positions: int | None = None
     wins: int | None = None

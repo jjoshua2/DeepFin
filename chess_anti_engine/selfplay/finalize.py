@@ -222,7 +222,9 @@ def _rescore_with_syzygy(
         replay_board.push(mv)
         replay_boards.append(replay_board.copy())
 
-    tb_result = rescore_game_samples(replay_boards, state.game.syzygy_path)
+    tb_result = rescore_game_samples(
+        replay_boards, state.game.syzygy_path, state.game.syzygy_outcome_mode,
+    )
     if tb_result is not None:
         result = tb_result
         if on_result is not None:
@@ -1381,6 +1383,13 @@ def _log_terminal_anomalies(
         )
 
 
+def _outcome_rule(state: SelfplayState) -> str:
+    """The tablebase outcome rule these labels were produced under: the game's
+    ``syzygy_outcome_mode``, or "none" without a tablebase path (recorded in
+    ShardMeta / GameProvenance)."""
+    return str(state.game.syzygy_outcome_mode) if state.game.syzygy_path else "none"
+
+
 def _emit_completed_game_batch(
     *, samples: list[ReplaySample], counters,
     game_plies: int, is_cm: bool, is_sm: bool,
@@ -1390,6 +1399,7 @@ def _emit_completed_game_batch(
     gumbel_policy: _GumbelPolicyGameStats,
     input_history_encoding: str,
     history_rep_fix: bool,
+    syzygy_outcome_mode: str,
     on_game_complete: Callable[[CompletedGameBatch], None],
 ) -> None:
     """Build + dispatch CompletedGameBatch for one finalized game."""
@@ -1398,6 +1408,7 @@ def _emit_completed_game_batch(
             samples=samples,
             input_history_encoding=input_history_encoding,
             history_rep_fix=bool(history_rep_fix),
+            syzygy_outcome_mode=str(syzygy_outcome_mode),
             positions=len(samples),
             w=counters.w,
             d=counters.d,
@@ -1635,6 +1646,7 @@ def finalize_game(
                 cap_reached=game_plies-game_start.start_ply >= int(state.game.max_plies),
                 total_plies=game_plies, retained_samples=0, native_result=str(cb.result()),
                 tablebase_witness=state.strict_tb_witnesses[i],
+                syzygy_outcome_mode=_outcome_rule(state),
             ))
         return
     _log_terminal_anomalies(
@@ -1738,6 +1750,7 @@ def finalize_game(
                 if getattr(state, "strict_tb", None) is not None else ()
             ),
             tablebase_policy_abstained_plies=tuple(getattr(state, "strict_tb_policy_abstained", {}).get(i, ())),
+            syzygy_outcome_mode=_outcome_rule(state),
         )
 
     if on_game_complete is not None:
@@ -1759,6 +1772,7 @@ def finalize_game(
             gumbel_policy=gumbel_policy_stats,
             input_history_encoding=state.game.input_history_encoding,
             history_rep_fix=bool(state.game.history_rep_fix),
+            syzygy_outcome_mode=_outcome_rule(state),
             on_game_complete=on_game_complete,
         )
     else:

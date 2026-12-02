@@ -252,7 +252,7 @@ def test_seven_piece_fixture_passes_six_man_adjudication_prefilter(monkeypatch):
         del args
         pytest.fail("Seven-piece fixture must not access six-man tables")
 
-    monkeypatch.setattr(manager, "tb_adjudicate_result", unexpected_probe)
+    monkeypatch.setattr(manager, "outcome_result", unexpected_probe)
     assert manager._tb_adjudicate_active_games(state) == 0
     _choose(monkeypatch, "c1a1", chess.WHITE)
     _step(state)

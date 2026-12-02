@@ -281,9 +281,16 @@ code does not do this for you: several scripts default to no tablebases (below).
 - **Opt-in flags**: `scripts/arena_standard.py --syzygy` and
   `scripts/simple_rl_loop.py --syzygy` default to none, so pass the pair. Strict
   arena adjudication needs WDL and DTZ; see the [evaluation protocol](eval_protocol.md).
-- **Cursed wins**: training-label helpers count cursed wins and blessed losses as
-  decisive; in-search `SyzygyProbe` counts them as draws under the 50-move rule
-  (`chess_anti_engine/tablebase.py`).
+- **Cursed wins and the halfmove clock** (`syzygy_outcome_mode`, default
+  `rule50_v1` since 2026-12-01, owner decision for TCEC-style rules): in-play
+  adjudication, label rescoring and the in-search `SyzygyProbe` all apply one
+  rule, `tablebase.rule50_status_from_wdl` inside `rule50_match_status`. A cursed
+  win / blessed loss is a draw. A win or loss is decisive only at a reset halfmove
+  clock; at a positive clock it is unresolved, so adjudication plays on, rescoring
+  skips that position and the search keeps the net's value. The legacy
+  `theoretical_wdl` mode (cursed wins decisive, clock ignored) stays available.
+  Shards record the rule in `ShardMeta.syzygy_outcome_mode`; `None` means a shard
+  from before the field, which used `theoretical_wdl` when tablebases were on.
 
 ## Grok wrapper artifact directories
 
