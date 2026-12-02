@@ -24,11 +24,12 @@ import tempfile
 from dataclasses import dataclass
 
 _PROVENANCE = ".bank-provenance.json"
-# A stage's provenance before its copy is verified. Written (complete) before
-# the copy starts; atomically renamed to _PROVENANCE once the copy is verified.
-# So _PROVENANCE in a stage means the copy completed, and only PENDING means
-# it may not have.
+# A stage's provenance while its copy is unverified: the full metadata plus the
+# source's payload digests, written before the copy starts. Renamed atomically
+# to _PROVENANCE once the copy is verified (the stage's last write), and renamed
+# back before any removal, so a damaged stage never looks complete.
 _PENDING = ".bank-provenance.pending.json"
+_MARKERS = frozenset({_PROVENANCE, _PENDING})
 # mkdtemp prefix of a pass's private copy. A stage dir exists only inside one
 # pass, which holds the exclusive bank lock from discovery to cleanup.
 _STAGE_PREFIX = ".bank-stage-"
@@ -87,10 +88,35 @@ def _complete_copy(path: Path) -> Entry | None:
     if (path.is_symlink() or not path.is_dir()
             or (path / "trainer.pt").is_symlink() or not (path / "trainer.pt").is_file()):
         return None
-    return _provenance_entry(path / _PROVENANCE)
+    read = _read_provenance(path / _PROVENANCE)
+    return None if read is None else read[0]
 
 
-def _provenance_entry(provenance: Path) -> Entry | None:
+def _payload(root: Path) -> dict[str, list]:
+    """Every file, link and directory under ``root`` except top-level markers, with content digests."""
+    records: dict[str, list] = {}
+    for path in sorted(root.rglob("*")):
+        rel = path.relative_to(root).as_posix()
+        if rel in _MARKERS:
+            continue
+        s = path.lstat()
+        if stat.S_ISLNK(s.st_mode):
+            records[rel] = ["l", os.readlink(path)]
+        elif stat.S_ISDIR(s.st_mode):
+            records[rel] = ["d"]
+        elif stat.S_ISREG(s.st_mode):
+            digest = hashlib.sha256()
+            with path.open("rb") as handle:
+                for block in iter(lambda: handle.read(1 << 20), b""):
+                    digest.update(block)
+            records[rel] = ["f", s.st_size, digest.hexdigest()]
+        else:
+            raise ValueError(f"unsupported file type in checkpoint payload: {path}")
+    return records
+
+
+def _read_provenance(provenance: Path) -> tuple[Entry, dict | None] | None:
+    """(Entry, payload digests or None for a provenance written before digests were recorded)."""
     if provenance.is_symlink() or not provenance.is_file():
         return None
     try:
@@ -106,7 +132,13 @@ def _provenance_entry(provenance: Path) -> Entry | None:
         source_name = _CHECKPOINT.fullmatch(source.name)
         if source_name is None or int(source_name[1]) != index:
             return None
-        return Entry(_identity(source), index, source, clock, signature)
+        payload = m.get("payload")
+        # A recorded payload must hold trainer.pt as a regular file, so a digest
+        # match proves trainer.pt is present and intact.
+        if payload is not None and (not isinstance(payload, dict) or not isinstance(payload.get("trainer.pt"), list)
+                                    or payload["trainer.pt"][:1] != ["f"]):
+            return None
+        return Entry(_identity(source), index, source, clock, signature), payload
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
@@ -190,64 +222,103 @@ def _pin(path: Path, why: str) -> None:
           f"resolve it by hand): {why}", file=sys.stderr, flush=True)
 
 
+def _payload_matches(stage: Path, expected: dict | None) -> bool:
+    if expected is None:
+        return False  # nothing recorded to verify against
+    try:
+        return _payload(stage) == expected
+    except (OSError, ValueError):
+        return False
+
+
+PUBLISH, REMOVE, PIN = "publish", "remove", "pin"
+
+
+def stage_fate(stage: Path) -> tuple[str, Entry | None, str]:
+    """What happens to an unpublished stage: (PUBLISH, entry, why) | (REMOVE, None, why) | (PIN, None, why).
+
+    The ONE decision for a stage, used by a pass's own cleanup and by the next
+    pass's recovery, always under the bank lock. Write order of a stage:
+    _PENDING (metadata + the source's payload digests), the copy, the source
+    check, os.replace(_PENDING -> _PROVENANCE), the rename to its entry name.
+    Removal renames _PROVENANCE back to _PENDING first and deletes _PENDING last.
+    """
+    names = {child.name for child in stage.iterdir()}
+    if not names - _MARKERS:
+        return REMOVE, None, "it holds no checkpoint payload, only metadata"
+    if _PROVENANCE in names:
+        read = _read_provenance(stage / _PROVENANCE)
+        if read is None:
+            return PIN, None, "its completion marker does not validate"
+        if not _payload_matches(stage, read[1]):
+            return PIN, None, "it is marked complete but its payload does not match the recorded digests"
+        return PUBLISH, read[0], "a verified complete copy"
+    read = _read_provenance(stage / _PENDING) if _PENDING in names else None
+    if read is None:
+        return PIN, None, "it holds payload but no readable pending marker, so it cannot be verified"
+    entry, expected = read
+    if _source_holds_checkpoint(entry):
+        return REMOVE, None, f"an unverified copy; {entry.source} still holds the checkpoint"
+    if _payload_matches(stage, expected):
+        return PUBLISH, entry, f"an unverified copy of pruned {entry.source} that matches its recorded digests"
+    return PIN, None, f"an unverified copy of pruned {entry.source} that does not match its recorded digests"
+
+
+def _remove_stage(stage: Path) -> None:
+    """Delete a stage so that an interruption can never leave one that looks complete."""
+    if (stage / _PROVENANCE).exists():
+        os.replace(stage / _PROVENANCE, stage / _PENDING)  # invalidate the completion marker first
+    for child in sorted(stage.iterdir()):
+        if child.name != _PENDING:
+            _delete(child)
+    if (stage / _PENDING).exists():
+        (stage / _PENDING).unlink()  # the marker goes last
+    stage.rmdir()
+
+
+def _delete(path: Path) -> None:
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink()
+
+
+def _publish_stage(stage: Path, entry: Entry, destination: Path) -> bool:
+    target = destination / entry.name
+    if target.exists() or target.is_symlink():
+        return False
+    if not (stage / _PROVENANCE).exists():
+        os.replace(stage / _PENDING, stage / _PROVENANCE)  # verified against the recorded digests
+    stage.rename(target)
+    return True
+
+
 def _recover_stages(destination: Path) -> None:
     """Resolve stage dirs a dead pass left behind. Call ONLY while holding the bank lock.
 
-    A pass creates its stages, publishes them and cleans up the rest while it
-    holds the exclusive bank lock, so a stage seen under the lock has no live
-    owner: the pass was killed (SIGKILL, OOM) or crashed before its cleanup.
-    Left alone it counted as a legacy entry, lowering KEEP capacity for good.
-
-    A stage is ``.bank-stage-`` + mkdtemp's 8 chars, never a committed entry's
-    name (``bank_<sha256>__checkpoint_<n>``). Its write order is: _PENDING
-    (complete metadata), then the copy, then the source check, then _PENDING
-    is atomically renamed to _PROVENANCE, then the stage is renamed to its
-    entry name. So:
-
-    - _PROVENANCE present: the copy completed and was verified. It is never
-      deleted: it is published exactly as the dead pass would have (same name
-      from the same provenance, only if that name is free), else pinned.
-    - only _PENDING, naming a source that still holds trainer.pt: an
-      unverified, possibly partial copy of a checkpoint that still exists at
-      its source. Removed; a later pass recopies it if it ranks.
-    - only _PENDING, source gone: possibly the only bytes left. Pinned.
-    - nothing but a (possibly partial) _PENDING: the copy never started, so
-      it holds no checkpoint bytes. Removed.
-    - anything else (e.g. a stage from the previous version, which wrote no
-      _PENDING): cannot be proven incomplete. Pinned.
+    A pass creates, publishes and cleans up its stages while it holds the
+    exclusive bank lock, so a stage seen under the lock has no live owner: the
+    pass was killed (SIGKILL, OOM) or crashed before its cleanup. Left alone
+    it counted as a legacy entry, lowering KEEP capacity for good.
     """
     for path in sorted(destination.iterdir()):
         if _STAGE_NAME.fullmatch(path.name) is None:
             continue
         if path.is_symlink() or not path.is_dir():
             raise ValueError(f"reserved stage name is not a plain directory: {path}")
-        if (path / _PROVENANCE).exists() or (path / _PROVENANCE).is_symlink():
-            entry = _complete_copy(path)
-            if entry is None:
-                _pin(path, "a stage holding provenance that does not validate")
-                continue
-            target = destination / entry.name
-            if target.exists() or target.is_symlink():
-                _pin(path, f"a complete copy whose entry name {entry.name} is already taken")
-                continue
-            path.rename(target)
-            print(f"[bank] finished publishing a dead pass's complete copy {path.name} -> {target.name}",
-                  flush=True)
-            continue
-        pending = _provenance_entry(path / _PENDING)
-        if pending is not None:
-            if not _source_holds_checkpoint(pending):
-                _pin(path, f"an unverified copy of {pending.source}, which no longer holds trainer.pt")
-                continue
-            print(f"[bank] removing orphaned stage {path.name}: an unverified copy of {pending.source}, "
-                  "which still holds the checkpoint", flush=True)
-            shutil.rmtree(path)
-            continue
-        if {child.name for child in path.iterdir()} <= {_PENDING}:
-            print(f"[bank] removing orphaned stage {path.name}: its copy never started", flush=True)
-            shutil.rmtree(path)
-            continue
-        _pin(path, "a stage without the pending marker, so it cannot be proven incomplete")
+        fate, entry, why = stage_fate(path)
+        if fate == PUBLISH:
+            assert entry is not None
+            if _publish_stage(path, entry, destination):
+                print(f"[bank] finished publishing a dead pass's stage {path.name} -> {entry.name}: {why}",
+                      flush=True)
+            else:
+                _pin(path, f"{why}, but its entry name {entry.name} is already taken")
+        elif fate == REMOVE:
+            print(f"[bank] removing orphaned stage {path.name}: {why}", flush=True)
+            _remove_stage(path)
+        else:
+            _pin(path, why)
 
 
 def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
@@ -311,9 +382,14 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
             for entry in selected:
                 if entry.identity in managed:
                     continue
+                try:
+                    payload = _payload(entry.source)
+                except FileNotFoundError as exc:
+                    raise TransientSourceError(f"new source disappeared before checkpoint copy: {entry.source}") from exc
                 temp = Path(tempfile.mkdtemp(prefix=_STAGE_PREFIX, dir=destination))
                 staged.append((temp, entry))
-                (temp / _PENDING).write_text(json.dumps(entry.metadata(), sort_keys=True) + "\n", encoding="utf-8")
+                (temp / _PENDING).write_text(json.dumps({**entry.metadata(), "payload": payload}, sort_keys=True)
+                                             + "\n", encoding="utf-8")
                 try:
                     shutil.copytree(entry.source, temp, dirs_exist_ok=True, symlinks=True)
                 except OSError:
@@ -343,14 +419,16 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
                       "copies retained, global KEEP not confirmed; no rollback", file=sys.stderr)
             raise
         finally:
-            for temp, entry in staged:
+            for temp, _entry in staged:
                 if not temp.exists():
                     continue
-                if (temp / _PROVENANCE).exists() and not _source_holds_checkpoint(entry):
-                    _pin(temp, f"a complete copy of {entry.source}, which no longer holds trainer.pt; "
-                               "the next pass publishes it")
-                    continue
-                shutil.rmtree(temp)
+                fate, _fate_entry, why = stage_fate(temp)
+                if fate == REMOVE:
+                    _remove_stage(temp)
+                elif fate == PUBLISH:
+                    print(f"[bank] left {temp.name} for the next pass to publish: {why}", file=sys.stderr, flush=True)
+                else:
+                    _pin(temp, why)
     finally:
         os.close(fd)
 
