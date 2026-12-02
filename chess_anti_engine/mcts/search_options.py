@@ -67,6 +67,11 @@ PATH_DESCRIPTIONS: Mapping[str, str] = {
 _GUMBEL_PATHS = frozenset({"gumbel", "rpg"})
 _PUCT_PATHS = frozenset({"walker", "pucv", "pucv_pool", "rpg"})
 _ALL_PATHS = frozenset(SEARCH_PATHS)
+# Paths where RepetitionDraw reaches the search only in part (`scope_note`).
+# rpg is not one: it runs no `go mate` hunt, and the classic-Gumbel chunks it
+# runs for `searchmoves` are per-go routing, which this registry does not count
+# (`SearchWorker.realized_search_path`).
+_REPETITION_DRAW_PARTIAL_PATHS = ("walker", "pucv", "pucv_pool")
 
 
 @dataclass(frozen=True)
@@ -229,15 +234,17 @@ SEARCH_OPTIONS: tuple[SearchOption, ...] = (
     ),
     SearchOption(
         "RepetitionDraw", "combo", "repetition_draw", REPETITION_DRAW_ANY_TWOFOLD,
-        frozenset({"gumbel"}), None, None,
+        frozenset({"gumbel", *_REPETITION_DRAW_PARTIAL_PATHS}), None, None,
         "Search-time twofold rule (#1581). any_twofold (default, the legacy "
         "rule): a position seen anywhere earlier in the game, the history "
         "before the root included, is scored as an exact draw the first time "
         "the search reaches it. in_tree_twofold (lc0's rule): only an earlier "
         "occurrence at or after the root counts; repeating pre-root history "
-        "alone needs a genuine threefold. Classic Gumbel only: the PUCT "
-        "descents (walker, pucv, rpg's intra-candidate search) keep the "
-        "legacy rule.",
+        "alone needs a genuine threefold. The PUCT descents (walker, pucv, "
+        "the multi-GPU pool, rpg's intra-candidate search) keep the legacy "
+        "rule; on walker / pucv / pool it still reaches the classic-Gumbel "
+        "chunks `go ... searchmoves` runs, and in_tree_twofold turns off "
+        "`go mate N`'s shorter-mate hunt there (see scope_note).",
         choices=tuple(REPETITION_DRAW_RULES),
     ),
     SearchOption(
@@ -307,6 +314,26 @@ SEARCH_OPTIONS: tuple[SearchOption, ...] = (
 )
 
 OPTIONS_BY_NAME: Mapping[str, SearchOption] = {o.lower: o for o in SEARCH_OPTIONS}
+
+
+def scope_note(option: SearchOption, path: str) -> str | None:
+    """Which part of the ``path`` search ``option`` reaches, when it is not all
+    of it; None otherwise.
+
+    For an option that is live on ``path`` (`inert_reason` is None: some value
+    changes some search, so `NO EFFECT` would be false) but that the path's
+    main descent does not read. A bare "set to X" would claim the whole search
+    reads it, so the engine and `realized_rows` print this instead.
+    """
+    if option.field == "repetition_draw" and path in _REPETITION_DRAW_PARTIAL_PATHS:
+        return (
+            f"the {path} PUCT descent keeps any_twofold whatever this says; the "
+            "rule reaches only the classic-Gumbel chunks this path runs for "
+            "`go ... searchmoves` (under in_tree_twofold the first one rebuilds "
+            "the carried tree), and under in_tree_twofold `go mate N` here does "
+            "not hunt for a mate shorter than one already proven"
+        )
+    return None
 
 
 def branch_note(
@@ -423,7 +450,8 @@ def realized_rows(
                 equivalent. Filing this under ``INERT`` told an operator that a
                 load-bearing parameter was doing nothing — ``QVisitExpRoot =
                 -1.0`` is what selects the shipped log root transform.
-    ``LIVE``    varying it can change the search.
+    ``LIVE``    varying it can change the search. The reason is empty, or
+                `scope_note` when the path reads it in only part of the search.
     """
     rows: list[tuple[str, str, str, str]] = []
     for opt in SEARCH_OPTIONS:
@@ -434,5 +462,8 @@ def realized_rows(
             rows.append((opt.name, shown, "INERT", why))
             continue
         note = branch_note(opt, path, values)
-        rows.append((opt.name, shown, "BRANCH" if note else "LIVE", note or ""))
+        if note:
+            rows.append((opt.name, shown, "BRANCH", note))
+        else:
+            rows.append((opt.name, shown, "LIVE", scope_note(opt, path) or ""))
     return rows

@@ -1302,7 +1302,8 @@ def _build_engine(
         for _opt in SEARCH_OPTIONS:
             opts.set_search_value(_opt.field, worker.realized_search_values()[_opt.field])
       # Startup flags with no path-specific warning of their own: say NO EFFECT
-      # when the realized path (pool installed above) cannot read them.
+      # when the realized path (pool installed above) cannot read them, or which
+      # part of the search it does read them in.
         engine.announce_inert_startup_options(("repetition_draw",))
         return engine
     except BaseException:
@@ -1474,8 +1475,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Search-time twofold rule (#1581): any_twofold (default, legacy: "
              "an earlier occurrence anywhere in the game, pre-root history "
              "included, is a draw) or in_tree_twofold (lc0: only an occurrence "
-             "at or after the root). Classic Gumbel path only. Also UCI "
-             "`RepetitionDraw`.",
+             "at or after the root). The PUCT descents (walkers, UseVL, "
+             "multi-GPU PUCT, root-parallel's intra-candidate search) keep "
+             "any_twofold: off classic Gumbel it reaches only the "
+             "`go ... searchmoves` chunks, and on walkers / UseVL / multi-GPU "
+             "PUCT in_tree_twofold turns off `go mate`'s shorter-mate hunt. "
+             "Also UCI `RepetitionDraw`.",
     )
     p.add_argument(
         "--q-spread-floor", type=float, default=1e-8,

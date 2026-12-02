@@ -403,14 +403,56 @@ def test_mate_hunt_groups_never_hold_a_lone_move() -> None:
     is queued."""
     from chess_anti_engine.uci.search import _MateHunt
 
-    paired = _MateHunt(tree=None, home_root=0, home_support=None, pad=[9])
+    paired = _MateHunt(tree=None, home_root=0, home_support=None, pad=[9],
+                       home_actions=frozenset(), home_visits=0)
     paired.add_group([1])
     assert paired.groups == [frozenset({1, 9})]
-    waiting = _MateHunt(tree=None, home_root=0, home_support=None, pad=[])
+    waiting = _MateHunt(tree=None, home_root=0, home_support=None, pad=[],
+                        home_actions=frozenset(), home_visits=0)
     waiting.add_group([1])
     assert (waiting.groups, waiting.stray) == ([], [1])
     waiting.add_group([2, 3])
     assert (waiting.groups, waiting.stray) == ([frozenset({1, 2, 3})], [])
+
+
+def test_mate_hunt_home_fingerprint_is_its_actions_and_visits() -> None:
+    """`_mate_hunt_home_intact` decides whether the hunt's saved home id still
+    names the solved root after a chunk. An in-place `tree.reset()` renumbers
+    every node, and a rebuilt node at that id can hold the same position (a
+    transposition) -- the same child actions -- with other visits. Actions
+    alone called it intact; the visit total tells it apart. Both fingerprint
+    fields are required, so a construction site cannot leave one out."""
+    from chess_anti_engine.mcts._mcts_tree import MCTSTree
+    from chess_anti_engine.uci.search import _MateHunt, _mate_hunt_home_intact
+
+    actions = np.array([3, 5, 8], dtype=np.int32)
+    priors = np.full(3, 1.0 / 3.0, dtype=np.float64)
+
+    def build(tree: MCTSTree, child_visits: list[int]) -> int:
+        root = tree.add_root(0, 0.0)
+        tree.expand(root, actions, priors)
+        for a, n in zip(actions.tolist(), child_visits):
+            for _ in range(n):
+                tree.backprop(np.array([root, tree.find_child(root, int(a))], dtype=np.int32), 0.0)
+        return root
+
+    tree = MCTSTree()
+    home = build(tree, [4, 2, 1])
+    acts, visits = tree.get_children_visits(home)
+    hunt = _MateHunt(tree=tree, home_root=home, home_support=None, pad=[],
+                     home_actions=frozenset(int(a) for a in acts.tolist()),
+                     home_visits=int(visits.sum()))
+    assert hunt.home_visits == 7
+    assert _mate_hunt_home_intact(tree, hunt)
+    # Rebuilt in place (same object, ids from 0): the same actions at the home
+    # id, other visits.
+    tree.reset()
+    assert build(tree, [1, 1, 0]) == home
+    assert {int(a) for a in tree.get_children_visits(home)[0].tolist()} == set(hunt.home_actions)
+    assert not _mate_hunt_home_intact(tree, hunt)
+    required = {f.name for f in dataclasses.fields(_MateHunt)
+                if f.default is dataclasses.MISSING and f.default_factory is dataclasses.MISSING}
+    assert {"home_actions", "home_visits"} <= required
 
 
 def test_go_mate_hunt_round_robin_does_not_starve_a_later_group(out: _Out) -> None:

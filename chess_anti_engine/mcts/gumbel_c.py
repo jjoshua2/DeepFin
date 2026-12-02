@@ -66,6 +66,8 @@ except ImportError:  # pragma: no cover - older local extension fallback
     batch_encode_146_lc0_root_bf16 = None
     batch_encode_146_lc0_root_legacy_meta_bf16 = None
 from chess_anti_engine.mcts.gumbel import (
+    REPETITION_DRAW_IN_TREE_TWOFOLD,
+    REPETITION_DRAW_RULES,
     GumbelConfig,
     _completed_q_transform,
     _gumbel,
@@ -1531,6 +1533,7 @@ def run_gumbel_root_many_c(
     if _own_tree:
         tree = MCTSTree()
     _rep_code = repetition_rule_code(cfg.repetition_draw)
+    _in_tree_rule = _rep_code == REPETITION_DRAW_RULES[REPETITION_DRAW_IN_TREE_TWOFOLD]
     if not _own_tree and root_node_ids is not None and tree.get_repetition_rule() != _rep_code:
         # The carried tree was searched under the OTHER repetition rule (#1581):
         # its expanded nodes were terminal-tested under that rule and are never
@@ -1731,7 +1734,7 @@ def run_gumbel_root_many_c(
                     tree.is_expanded(rid)
                     # Under the in-tree rule the absolute ply must match too:
                     # the subtree's cached boards carry the OLD numbering.
-                    and tree.root_context_matches(rid, root_cboards[i], _rep_code == 1)
+                    and tree.root_context_matches(rid, root_cboards[i], _in_tree_rule)
                 ):
                     _support = _classify_expanded_root_support(tree, rid, legal_idx)
                     if _support == _ROOT_SUPPORT_EQUAL:
@@ -1741,7 +1744,7 @@ def run_gumbel_root_many_c(
                         # twofold DRAW marks were computed against the OLD
                         # root. Revert the ones whose earlier occurrence is now
                         # pre-root, before anything below reads solved state.
-                        if _rep_code == 1:
+                        if _in_tree_rule:
                             tree.invalidate_repetition_draws(rid, root_cboards[i])
                     elif _support == _ROOT_SUPPORT_MISSING_ACTION:
                         _warn_root_coverage_miss()
