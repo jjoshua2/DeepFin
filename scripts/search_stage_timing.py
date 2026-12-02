@@ -548,7 +548,16 @@ def summarize(records: list[dict[str, Any]], searches: list[dict[str, Any]],
     }
 
 
+def _refuse_device_override(engine_args: list[str]) -> None:
+    """The gate checks ``--device``; an engine flag choosing another device would bypass it."""
+    for arg in engine_args:
+        flag = arg.split("=", 1)[0]
+        if flag in ("--device", "--devices"):
+            raise SystemExit(f"{arg!r} in --engine-arg: pass the device as --device, which the GPU gate checks")
+
+
 def run_main(a: argparse.Namespace) -> int:
+    _refuse_device_override(a.engine_arg)
     require_gpu_idle("search_stage_timing", allow_reason=a.allow_busy_gpu, device=a.device)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)

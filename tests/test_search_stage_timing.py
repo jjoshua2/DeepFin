@@ -179,3 +179,12 @@ def test_compare_kernels_normalises_per_call_and_ranks_the_largest_difference_fi
     assert first["kernel"] == "fmha"
     assert first["delta_us"] == pytest.approx(3.0)  # (80 - 50) / 10 calls
     assert res["kernel_launches_per_call"]["old"] == [3.0, 3.0], "memcpy is not a kernel launch"
+
+
+@pytest.mark.parametrize("override", [["--engine-arg=--device", "--engine-arg=cuda"],
+                                      ["--engine-arg=--devices=cuda:0,cuda:1"]])
+def test_a_forwarded_device_flag_is_refused_before_the_gate(tmp_path: Path, override: list[str]) -> None:
+    # The gate passes "cpu" unprobed; a later engine --device/--devices would put the engine on the GPU.
+    with pytest.raises(SystemExit, match="GPU gate checks"):
+        sst.main(["run", "--checkpoint", "c", "--device", "cpu", "--out", str(tmp_path / "r"), *override])
+    assert not (tmp_path / "r").exists()
