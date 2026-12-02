@@ -101,14 +101,38 @@ class _TrialUntracked:
 _TRIAL_UNTRACKED = _TrialUntracked()
 
 
-# Process-lifetime count of zero-row games dropped because the lease moved to
-# another trial before a row-bearing game could carry them (see
-# _buffer_add_completed_game). Reported, cumulatively, in that warning.
-_DROPPED_CROSS_TRIAL_ZERO_ROW: dict[str, int] = {"games": 0, "w": 0, "d": 0, "l": 0}
+def _trials_conflict(a: str | None, b: str | None) -> bool:
+    """Two NAMED trials that differ. ``None``/"" is the root (unleased) route:
+    a leased worker between model swaps has no trial yet (``_sync_model``
+    clears it) and the next lease names the trial its games go to, so the root
+    never conflicts. That keeps the single-trial production path -- which only
+    ever moves between its one trial and the root -- exactly as before."""
+    return bool(a) and bool(b) and a != b
 
 
-def dropped_cross_trial_zero_row_games() -> dict[str, int]:
-    return dict(_DROPPED_CROSS_TRIAL_ZERO_ROW)
+# Process-lifetime count of games (and their rows) dropped because they were
+# played for a trial the worker no longer leases and cannot be delivered to it:
+# a counters-only remainder at a trial change (_buffer_add_completed_game) or a
+# buffer flushed under another trial's lease (_flush_upload_buffer_to_pending).
+# Every drop logs a WARNING carrying this running total.
+_DROPPED_CROSS_TRIAL: dict[str, int] = {"games": 0, "rows": 0, "w": 0, "d": 0, "l": 0}
+
+
+def dropped_cross_trial_games() -> dict[str, int]:
+    return dict(_DROPPED_CROSS_TRIAL)
+
+
+def _drop_cross_trial_buffer(buf: _BufferedUpload, *, other_trial: str | None, why: str) -> None:
+    for key, val in (("games", buf.games), ("rows", buf.positions), ("w", buf.w),
+                     ("d", buf.d), ("l", buf.l)):
+        _DROPPED_CROSS_TRIAL[key] += int(val)
+    log.warning(
+        "dropping %d game(s) / %d row(s) (w=%d d=%d l=%d) played for trial %s: %s "
+        "trial %s (process total dropped: %s)",
+        int(buf.games), int(buf.positions), int(buf.w), int(buf.d), int(buf.l),
+        buf.trial_id or "<root>", why, other_trial or "<root>", dict(_DROPPED_CROSS_TRIAL),
+    )
+    buf.reset()
 
 
 def _buffer_elapsed_s(*, buf: _BufferedUpload, now_s: float) -> float:
@@ -268,31 +292,26 @@ def _buffer_add_completed_game(
 ) -> None:
     scoped = not isinstance(trial_id, _TrialUntracked)
     incoming_trial = str(trial_id) if scoped and trial_id else None
-    if (
-        scoped and buf.trial_scoped and buf.positions <= 0 and buf.games > 0
-        and buf.trial_id != incoming_trial
-    ):
+    trial_conflict = scoped and buf.trial_scoped and _trials_conflict(buf.trial_id, incoming_trial)
+    if trial_conflict and buf.positions <= 0 and buf.games > 0:
         # ⚑ A counters-only remainder (zero-row games) from ANOTHER trial: the
         # lease moved. It cannot be delivered to its own trial -- there is no
         # counters-only upload (`samples_to_arrays` refuses an empty shard and
         # the server's compactor skips `positions <= 0`) -- and joining it to
         # this trial's next shard would book trial A's W/D/L into trial B's PID
-        # sample. So it is dropped, COUNTED and logged: the one place a
-        # zero-row game can still go uncounted, besides a worker exit.
-        for key, val in (("games", buf.games), ("w", buf.w), ("d", buf.d), ("l", buf.l)):
-            _DROPPED_CROSS_TRIAL_ZERO_ROW[key] += int(val)
-        log.warning(
-            "dropping %d zero-row game(s) (w=%d d=%d l=%d) buffered for trial %s: "
-            "lease moved to trial %s before a row-bearing game could carry them "
-            "(process total dropped: %s)",
-            int(buf.games), int(buf.w), int(buf.d), int(buf.l),
-            buf.trial_id or "<root>", incoming_trial or "<root>",
-            dict(_DROPPED_CROSS_TRIAL_ZERO_ROW),
-        )
-        buf.reset()
+        # sample. So it is dropped, COUNTED and logged.
+        _drop_cross_trial_buffer(buf, other_trial=incoming_trial,
+                                 why="no counters-only upload exists and the lease moved to")
+        trial_conflict = False
+    if trial_conflict:
+        # A surviving ROW buffer of another trial must not absorb this game
+        # (rows or not): flush first, exactly like a model/difficulty change.
+        raise ValueError("buffered upload model metadata mismatch")
     if buf.games <= 0 and buf.positions <= 0:
         buf.trial_id = incoming_trial
         buf.trial_scoped = scoped
+    elif scoped and buf.trial_scoped and not buf.trial_id and incoming_trial:
+        buf.trial_id = incoming_trial  # the root adopts the first named trial
     if getattr(game_batch, "positions", 0) <= 0 or not getattr(game_batch, "samples", None):
         if int(getattr(game_batch, "games", 0)) > 0:
             # ⚑ A finished game that kept NO row (#1597, owner-approved). Its
@@ -385,22 +404,18 @@ def _flush_upload_buffer_to_pending(
     if buf.positions <= 0 or not buf.samples:
         return None, 0.0
     shard_trial = str(trial_id).strip() if trial_id is not None else ""
-    if buf.trial_scoped:
-        # ⚑ Every counter in this shard -- above all W/D/L, the PID's sample --
-        # belongs to the trial its games were played under, so the shard is
-        # stamped with THAT trial, whatever the caller's live lease says. The
-        # upload loop (_upload_pending_shards_locked) only sends a shard while
-        # leased to its run_id, so it is uploaded under its own lease or not
-        # at all. The live lease differs only in the reassignment window.
-        own_trial = buf.trial_id or ""
-        if trial_id is not None and shard_trial != own_trial:
-            log.warning(
-                "buffered games belong to trial %s, not the current lease %s; "
-                "stamping the shard with its own trial (it uploads when that "
-                "trial is leased again)",
-                own_trial or "<root>", shard_trial or "<root>",
-            )
-        shard_trial = own_trial
+    if buf.trial_scoped and _trials_conflict(buf.trial_id, shard_trial):
+        # ⚑ Every counter in a shard -- above all W/D/L, the PID's sample --
+        # must belong to the trial (lease) it is written and uploaded under.
+        # These games were played for another trial, and the worker learns of
+        # the move only after it happened (the lease reply), so they cannot be
+        # sent under their own lease any more (the worker flushes and uploads
+        # the buffer it holds at that moment BEFORE switching:
+        # WorkerSession._retire_trial_buffer). Dropped, counted and logged --
+        # never parked in pending/ for a trial that may never come back.
+        _drop_cross_trial_buffer(buf, other_trial=shard_trial,
+                                 why="the lease it would be uploaded under is")
+        return None, 0.0
     model_sha = str(buf.model_sha or "")
     if not model_sha:
         raise ValueError("buffered upload missing model sha")
