@@ -36,13 +36,17 @@ def _collect(**overrides: Any):
     return play_batch(**args)
 
 
-def test_zero_retained_games_emit_provenance_without_changing_sample_callback(monkeypatch):
+def test_zero_retained_games_emit_provenance_and_a_rows_free_batch(monkeypatch):
     monkeypatch.setattr(finalize_module, "_build_replay_samples", lambda *_a, **_kw: [])
     observed, completed = [], []
     samples, stats = _collect(
         on_game_provenance=observed.append, on_game_complete=completed.append,
     )
-    assert samples == completed == []
+    assert samples == []
+    # Every finished game still reaches the sample callback, with no rows, so
+    # its W/D/L reaches the upload (#1597).
+    assert len(completed) == 3
+    assert all(b.samples == [] and b.positions == 0 for b in completed)
     assert stats.games == len(observed) == 3
     assert sorted(x.start.start_ordinal for x in observed) == [0, 1, 2]
     assert all(x.retained_samples == 0 for x in observed)

@@ -92,7 +92,9 @@ def _phase(out: Path, init: Path, run_dir: Path, flags: list[str], *, cpu: bool)
     seed = seed_for(settings.seed, "train", 1)
     batches, _ = plan_batches(int(row_ids.shape[0]), batch_size=int(settings.batch_size), sl_frac=0.0, sl_available=0,
                               rng=np.random.default_rng(seed), accum_steps=int(settings.accum_steps))
-    sampler = ScheduledSampler(train_rows, batches, rng=np.random.default_rng(seed ^ 0x5A5A))
+    # The planned run's rule, from its flags (train_settings), as train_generation passes it.
+    sampler = ScheduledSampler(train_rows, batches, rng=np.random.default_rng(seed ^ 0x5A5A),
+                               mirror_rule=settings.mirror_rule)
     _arch, cfg = load_arch_config(init)
     trainer = build_trainer(cfg, settings, log_dir=None,
                             phase_updates=None if settings.lr_schedule == "flat" else len(batches))
