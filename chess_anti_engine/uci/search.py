@@ -41,7 +41,7 @@ from chess_anti_engine.mcts.gumbel_c import (
     _SOLVED_ROOT_TB_CHECK_LIMIT,
     run_gumbel_root_many_c,
 )
-from chess_anti_engine.mcts.search_options import MAX_CHUNK_SIMS, SEARCH_OPTIONS
+from chess_anti_engine.mcts.search_options import MAX_CHUNK_SIMS, SEARCH_OPTIONS, SearchValue
 from chess_anti_engine.mcts.root_tactics import immediate_mate_move
 from chess_anti_engine.mcts.puct import _value_scalar_from_wdl_logits
 from chess_anti_engine.mcts.puct_vl import PucvChunker
@@ -1665,7 +1665,7 @@ class SearchWorker:
             }
         return {}
 
-    def realized_search_values(self) -> dict[str, float | int | bool]:
+    def realized_search_values(self) -> dict[str, SearchValue]:
         """Every registered search parameter's value as the search will read it.
 
         Keyed by `SearchOption.field`. The four worker-level entries are not
@@ -1694,7 +1694,7 @@ class SearchWorker:
         worker fields returned here.
         """
         cfg = self._cfg
-        out: dict[str, float | int | bool] = {
+        out: dict[str, SearchValue] = {
             "chunk_sims": int(self._chunk_sims),
             "vloss_weight": int(self._vloss_weight),
             "minibatch_size": int(self._minibatch_size),
@@ -1705,6 +1705,7 @@ class SearchWorker:
                 continue
             value = getattr(cfg, opt.field)
             out[opt.field] = (
+                str(value) if isinstance(value, str) else
                 bool(value) if isinstance(value, bool) else
                 int(value) if isinstance(value, int) else float(value)
             )
@@ -1714,7 +1715,7 @@ class SearchWorker:
             )
         return out
 
-    def set_gumbel_field(self, field: str, value: float | int | bool) -> None:
+    def set_gumbel_field(self, field: str, value: SearchValue) -> None:
         """Set one `GumbelConfig` field on the config the search reads.
 
         `self._cfg` is the object every path reads its shape off, and the
@@ -1736,6 +1737,11 @@ class SearchWorker:
         ):
             # Rebuild priors seeded at the preceding temperature. Plain PUCT
             # advertises this option inert and retains its existing tree.
+            self.reset_tree()
+        elif field == "repetition_draw" and previous != value:
+            # The carried tree holds terminal marks (or their absence) made
+            # under the previous rule; reuse invalidation only reverts marks the
+            # in-tree rule rejects, so start clean in either direction.
             self.reset_tree()
 
     def rebuild_puct_helpers(self) -> None:
