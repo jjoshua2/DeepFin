@@ -1170,6 +1170,124 @@ def _real_position_batch(
     return np.ascontiguousarray(x, dtype=np.float32)
 
 
+# Relative per-element noise for the rebind-tracking probe. Multiplicative, so a
+# constant's sign and scale survive (LayerNorm gains stay positive-ish, the
+# policy temperature stays a temperature) and the perturbed net stays in the
+# regime the gate is calibrated for; large enough that every output row moves
+# by far more than one bf16 ULP. The probe REFUSES to read a perturbation the
+# gate cannot see (``REBIND-PROBE-NO-POWER``), so a too-small value fails loud
+# instead of passing a no-op rebind.
+_REBIND_TRACK_REL_NOISE = 0.05
+_REBIND_TRACK_SEED = 420
+
+
+def rebind_tracking_probe(
+    pkg: Any,
+    model: torch.nn.Module,
+    constant_fqns: Sequence[str],
+    xt: torch.Tensor,
+    *,
+    device: str,
+    tv_ratio_max: float,
+    floor_seed: int,
+) -> tuple[bool, str]:
+    """Rebind the package to DIFFERENT weights and require it to follow eager.
+
+    ⚑⚑ WHY THIS EXISTS (issue #420 finding 2). Every other comparison in this
+    gate runs the package on the weights of the checkpoint it was COMPILED
+    from. A ``load_constants`` that does nothing at all -- or one that is
+    accepted but writes the wrong tensors -- leaves the package on its
+    build-time values, which on that checkpoint are the right values, so every
+    arm passes. The gate could not fail for the one thing it exists to catch:
+    a package that does not track the net as it trains.
+
+    The probe perturbs every DECLARED floating constant of the eager model in
+    place (relative noise, once per storage so tied aliases move together, as
+    the package sees them), rebinds the package from that perturbed source
+    exactly as production does, and runs both. Two verdicts:
+
+    * **power** -- eager(perturbed) vs eager(original) must FAIL the gate. If it
+      passes, the perturbation is invisible and the probe cannot tell a
+      working rebind from a no-op, so the bucket FAILS (``NO-POWER``) rather
+      than pass vacuously.
+    * **tracking** -- AOT(perturbed) vs eager(perturbed) must PASS the same gate
+      the main comparison uses, with its own batch-shape control. A no-op
+      rebind leaves AOT at the original weights and fails here.
+
+    Undeclared (folded) constants are deliberately NOT perturbed; that direction
+    is :func:`unrebindable_output_constants`. The model is restored before
+    returning. The package is left on the perturbed constants -- callers must
+    run this LAST for a package object, after its real-weight comparison.
+    """
+    src = model_constant_source(model)
+    targets: list[str] = []
+    seen_storage: set[int] = set()
+    for fqn in constant_fqns:
+        t = src.get(str(fqn))
+        if t is None or not t.is_floating_point() or t.numel() == 0:
+            continue
+        ptr = t.untyped_storage().data_ptr()
+        if ptr in seen_storage:
+            continue
+        seen_storage.add(ptr)
+        targets.append(str(fqn))
+    if not targets:
+        return False, "⚑REBIND-PROBE-NO-POWER (no floating declared constant to perturb)"
+
+    def _outputs(out: dict[str, torch.Tensor]) -> tuple[np.ndarray, np.ndarray]:
+        return (
+            _policy_output_full(out).detach().float().cpu().numpy(),
+            out["wdl"].detach().float().cpu().numpy(),
+        )
+
+    with torch.no_grad():
+        ref_orig = _outputs(model(xt))
+    saved = {n: src[n].detach().clone() for n in targets}
+    gen = torch.Generator().manual_seed(_REBIND_TRACK_SEED)
+    try:
+        with torch.no_grad():
+            for n in targets:
+                t = src[n]
+                noise = torch.randn(tuple(t.shape), generator=gen)
+                t.mul_((1.0 + _REBIND_TRACK_REL_NOISE * noise).to(device=t.device, dtype=t.dtype))
+            pkg.load_constants(
+                build_aot_constants(src, list(constant_fqns), device=device),
+                check_full_update=aot_check_full_update_enabled(),
+            )
+            aot_pert = _outputs(pkg(xt))
+            ref_pert = _outputs(model(xt))
+        ctl_pol, ctl_wdl = eager_batch_shape_control(model, xt)
+    finally:
+        with torch.no_grad():
+            for n in targets:
+                src[n].copy_(saved[n])
+
+    moved, _, _, _ = _compare_bucket(
+        aot_pol=ref_pert[0], aot_wdl=ref_pert[1],
+        ref_pol=ref_orig[0], ref_wdl=ref_orig[1],
+        ctl_pol=None, ctl_wdl=None,
+        tv_ratio_max=float(tv_ratio_max), floor_seed=int(floor_seed),
+    )
+    if moved:
+        return False, (
+            f"⚑REBIND-PROBE-NO-POWER (perturbing {len(targets)} declared constants "
+            f"by {_REBIND_TRACK_REL_NOISE:g} relative did not move eager past the gate)"
+        )
+    tracked, detail, _, _ = _compare_bucket(
+        aot_pol=aot_pert[0], aot_wdl=aot_pert[1],
+        ref_pol=ref_pert[0], ref_wdl=ref_pert[1],
+        ctl_pol=ctl_pol, ctl_wdl=ctl_wdl,
+        tv_ratio_max=float(tv_ratio_max), floor_seed=int(floor_seed),
+    )
+    if not tracked:
+        return False, (
+            f"⚑REBIND-NOT-TRACKED (rebound {len(targets)} perturbed constants; the "
+            f"package did not follow eager -- load_constants is a no-op or writes "
+            f"the wrong tensors): {detail}"
+        )
+    return True, f"rebind_probe=tracked({len(targets)} constants)"
+
+
 def verify_packages(
     *,
     out_dir: Path | str,
@@ -1248,6 +1366,7 @@ def verify_packages(
             )
             all_ok = True
             details: list[str] = []
+            probe_xt: torch.Tensor | None = None
             argmax_matches = 0
             argmax_rows = 0
             for trial in range(int(verify_n)):
@@ -1258,6 +1377,8 @@ def verify_packages(
                     seed=int(seed) + trial,
                 )
                 xt = torch.from_numpy(x).to(device=device, dtype=torch.bfloat16)
+                if trial == 0:
+                    probe_xt = xt
                 # ⚑ The rebind above covers exactly the FQNs the package
                 # DECLARES. Anything the graph folded is not in that list and is
                 # not written by it — see `unrebindable_output_constants`. This
@@ -1322,6 +1443,19 @@ def verify_packages(
                 f"pooled_argmax={argmax_matches}/{argmax_rows}"
                 f"={argmax_rate:.4f} (argmax_min={float(argmax_min):g})"
             )
+            # LAST, because it leaves the package on perturbed constants: the
+            # comparisons above all ran on the checkpoint the package was built
+            # from, where a no-op rebind is indistinguishable from a working one
+            # (issue #420 finding 2). This is the arm that can tell them apart.
+            if probe_xt is None:
+                raise ValueError(f"verify_n must be >= 1, got {verify_n}")
+            rebind_ok, rebind_detail = rebind_tracking_probe(
+                pkg, model, fqns, probe_xt, device=device,
+                tv_ratio_max=float(tv_ratio_max), floor_seed=int(seed),
+            )
+            if not rebind_ok:
+                all_ok = False
+            details.append(rebind_detail)
             status = "PASS" if all_ok else "FAIL"
             if all_ok:
                 n_pass += 1

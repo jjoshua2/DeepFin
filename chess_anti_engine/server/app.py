@@ -46,6 +46,11 @@ from chess_anti_engine.utils.atomic import (
     atomic_write_text,
     is_atomic_tmp_name,
 )
+from chess_anti_engine.utils.self_register_cap import (
+    DEFAULT_ARENA_MAX_ENTRIES,
+    DEFAULT_QUARANTINE_MAX_ENTRIES,
+    validate_self_register_cap,
+)
 from chess_anti_engine.utils.versioning import version_lt
 from chess_anti_engine.version import UPLOAD_CONTENT_SHA256_HEADER
 import contextlib
@@ -345,6 +350,10 @@ class _LeaseAssignBusy(RuntimeError):
     same trial slot is not recoverable at all. Failing CLOSED is the whole
     point of audit A17.
     """
+
+
+class _RegistrationClosed(RuntimeError):
+    """Self-registration refused: the global account cap is reached (#410)."""
 
 
 class _RegistrationRaceLost(RuntimeError):
@@ -2768,7 +2777,7 @@ def create_app(
     inbox_dir: str = "inbox",
     quarantine_dir: str = "quarantine",
     quarantine_max_bytes: int = 4 * 1024 * 1024 * 1024,
-    quarantine_max_entries: int = 200,
+    quarantine_max_entries: int = DEFAULT_QUARANTINE_MAX_ENTRIES,
     arena_max_body_bytes: int = 1024 * 1024,
     # The seed-dole claim body. A real claim is ~100 bytes
     # (`{"claim_id": <32 hex>, "manifest_revision": <digest>}`), so 64 KiB is
@@ -2776,7 +2785,7 @@ def create_app(
     # accept. <= 0 disables the cap, matching `arena_max_body_bytes`.
     seed_dole_max_body_bytes: int = 64 * 1024,
     arena_max_bytes: int = 256 * 1024 * 1024,
-    arena_max_entries: int = 5000,
+    arena_max_entries: int = DEFAULT_ARENA_MAX_ENTRIES,
     users_db: str = "users.json",
     opening_book_path: str | None = None,
     opening_book_path_2: str | None = None,
@@ -2790,6 +2799,7 @@ def create_app(
     max_upload_positions: int = DEFAULT_MAX_SHARD_POSITIONS,
     max_upload_uncompressed_bytes: int = DEFAULT_MAX_SHARD_UNCOMPRESSED_BYTES,
     worker_self_register: bool = False,
+    worker_self_register_max_accounts: int | None = None,
     require_worker_lease: bool = False,
 ):
     """Create the HTTP server.
@@ -2881,10 +2891,23 @@ def create_app(
   # when the server is opened to volunteers. Captured at construction, so it is
   # server-restart-gated -- see the note on the yaml key.
     self_register_enabled = bool(worker_self_register)
+  # #410: no uncapped registration, and the cap must sit below BOTH sinks'
+  # entry ceilings AS CONSTRUCTED (a test that shrinks a ceiling is checked
+  # against the shrunk value). Raises at construction, i.e. at server start.
+    self_register_cap = validate_self_register_cap(
+        enabled=self_register_enabled,
+        cap=worker_self_register_max_accounts,
+        entry_ceilings={
+            "quarantine_max_entries": int(quarantine_max_entries),
+            "arena_max_entries": int(arena_max_entries),
+        },
+        source="create_app",
+    )
   # `_log`, not `log`: the create_app-local logger is bound further down.
     _log.info(
         "worker self-registration is %s",
-        "ENABLED (unknown usernames will create accounts)" if self_register_enabled
+        f"ENABLED (unknown usernames will create accounts, up to "
+        f"{self_register_cap} accounts in total)" if self_register_enabled
         else "disabled (unknown usernames are refused)",
     )
   # Per-user upload counters, split out of `users.json` so an accepted shard
@@ -3856,6 +3879,13 @@ def create_app(
         client = getattr(request, "client", None) if request is not None else None
         return str(getattr(client, "host", "") or "")
 
+    def _check_account_cap(n_accounts: int) -> None:
+        """Refuse a NEW account once the users db holds the cap (#410)."""
+        if self_register_cap is not None and n_accounts >= self_register_cap:
+            raise _RegistrationClosed(
+                f"self-registration closed: account cap of {self_register_cap} reached"
+            )
+
     def _register_new_user(username: str, password: str, ip: str):
         """Trust-on-first-use: the first client to claim a name gets it.
 
@@ -3872,6 +3902,9 @@ def create_app(
         write plaintext.
         """
         access_guard.check_registration_allowed(ip)
+  # Cheap early refusal from the cached view, so a full server spends no KDF
+  # work. NOT the enforcement -- that is the recheck under the locks below.
+        _check_account_cap(len(auth_cache.users()))
   # ⚑ THE POLICY IS SHARED WITH THE ADMIN CLI, not re-implemented here. A
   # volunteer choosing their own password is exactly the route where a
   # minimum length has to hold, and a second copy of the rule is a second
@@ -3897,6 +3930,9 @@ def create_app(
                 # other requests can consume the quota while this one hashes.
                 # Check, commit and charge share this app's registration lock.
                 access_guard.check_registration_allowed(ip)
+  # #410, ATOMIC: counted on the copy loaded under both locks, so two
+  # registrations racing at cap-1 serialise here and the second sees cap.
+                _check_account_cap(len(users))
                 users[username] = _UserRecord(
                     username=username, salt_b64=salt_b64, hash_b64=hash_b64,
                     iterations=iterations,
@@ -3985,7 +4021,7 @@ def create_app(
         ip = _client_ip(request)
         try:
             access_guard.check_not_banned(username=username, ip=ip)
-            access_guard.check_auth_attempt_allowed(ip)
+            access_guard.check_auth_attempt_allowed(ip, username)
         except BannedIdentity as exc:
   # 403, not 401: a 401 reads as "your password is wrong" and invites a
   # retry loop; 403 tells the client to stop.
@@ -4009,7 +4045,7 @@ def create_app(
         if rec is None:
             if known is None:
                 if not allow_register:
-                    access_guard.note_auth_failure(ip)
+                    access_guard.note_auth_failure(ip, username)
                     raise HTTPException(status_code=401, detail="unknown user")
                 try:
                     rec = _register_new_user(username, str(creds.password), ip)
@@ -4028,13 +4064,19 @@ def create_app(
                         status_code=503, detail="users db busy, retry",
                         headers={"Retry-After": "5"},
                     ) from exc
+                except _RegistrationClosed as exc:
+  # 403, not 401: the password is not wrong and retrying will not help. Charged
+  # as a failed sign-in so a full server is not a free enumeration oracle --
+  # exactly what an unknown name costs with the flag off.
+                    access_guard.note_auth_failure(ip, username)
+                    raise HTTPException(status_code=403, detail=str(exc)) from exc
                 except _RegistrationRaceLost as exc:
   # Indistinguishable from any other wrong password, on purpose: 401 and
   # a charge against the failed-sign-in quota. A distinct status here
   # would tell an attacker that the name was claimed in the last
   # millisecond, and leaving the charge off would make racing a name a
   # free way to guess at it.
-                    access_guard.note_auth_failure(ip)
+                    access_guard.note_auth_failure(ip, username)
                     raise HTTPException(
                         status_code=401, detail="bad password",
                     ) from exc
@@ -4048,11 +4090,11 @@ def create_app(
                         status_code=400, detail=f"cannot register: {exc}",
                     ) from exc
             else:
-                access_guard.note_auth_failure(ip)
+                access_guard.note_auth_failure(ip, username)
                 raise HTTPException(status_code=401, detail="bad password")
         if rec.disabled:
             raise HTTPException(status_code=403, detail="user disabled")
-        access_guard.note_auth_success(ip)
+        access_guard.note_auth_success(ip, username)
         return username
 
     def _auth_user(

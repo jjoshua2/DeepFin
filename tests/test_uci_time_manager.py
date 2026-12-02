@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from chess_anti_engine.uci.protocol import GoArgs
-from chess_anti_engine.uci.time_manager import Deadline, limits_from_go
+from chess_anti_engine.uci.time_manager import Deadline, fill_missing_own_clock, limits_from_go
 
 
 def test_infinite() -> None:
@@ -354,3 +354,35 @@ def test_move_is_decided_requires_stability() -> None:
     assert w._move_is_decided(5, None) is True   # stable=2 -> decided
     # A flip resets the counter -> not decided until it restabilises.
     assert w._move_is_decided(7, None) is False
+
+
+def test_a_go_naming_only_the_opponents_clock_reads_ours_as_zero() -> None:
+    # Black to move, only White's clock: no bound at all before (never answered).
+    args = GoArgs(wtime_ms=5000, winc_ms=100)
+    assert limits_from_go(args, side_to_move_is_white=False).is_open_ended()
+    filled, note = fill_missing_own_clock(args, side_to_move_is_white=False)
+    assert filled.btime_ms == 0
+    assert filled.wtime_ms == 5000
+    assert note is not None
+    assert "no btime" in note
+    limits = limits_from_go(filled, side_to_move_is_white=False, move_overhead_ms=30)
+    assert limits.clock_exhausted
+    assert not limits.is_open_ended()
+    # White to move with only btime: the same, mirrored.
+    filled, note = fill_missing_own_clock(GoArgs(btime_ms=5000), side_to_move_is_white=True)
+    assert filled.wtime_ms == 0
+    assert note is not None
+
+
+def test_a_go_with_its_own_clock_or_another_bound_is_left_alone() -> None:
+    for args, white in (
+        (GoArgs(wtime_ms=5000, btime_ms=5000), False),
+        (GoArgs(btime_ms=5000), False),
+        (GoArgs(winc_ms=100, binc_ms=100), False),  # neither clock: untimed, like `go`
+        (GoArgs(wtime_ms=5000, movetime_ms=200), False),
+        (GoArgs(wtime_ms=5000, nodes=100), False),
+        (GoArgs(wtime_ms=5000, depth=3), False),
+        (GoArgs(wtime_ms=5000, mate=2), False),
+        (GoArgs(wtime_ms=5000, infinite=True), False),
+    ):
+        assert fill_missing_own_clock(args, side_to_move_is_white=white) == (args, None)

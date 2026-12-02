@@ -46,6 +46,7 @@ GATED_PY = {
     "scripts/validate_time_mgmt.py": True,
     "scripts/simple_rl_loop.py": True,  # `run` only: it trains in-process, then starts the gated arena
     "scripts/sibling_store_probe.py": True,  # `steps` on the run's device; `share` refuses a visible GPU (cpu-only pass)
+    "scripts/input_encoding_screen.py": True,  # `run` on --device; an exact "cpu" passes without probing
 }
 # Package modules run with `python -m` (tool name = the module path).
 GATED_MODULES = {"chess_anti_engine/arena.py": "chess_anti_engine.arena"}

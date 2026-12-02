@@ -185,7 +185,9 @@ def test_telemetry_get_never_registers_an_account(tmp_path) -> None:
     users = server_root / "users.json"
     before = set(json.loads(users.read_text()))
 
-    client = _build_client(server_root, worker_self_register=True)
+    client = _build_client(
+        server_root, worker_self_register=True, worker_self_register_max_accounts=100,
+    )
     r = client.get("/v1/worker_throughput", auth=("attacker_invented", "pw12345678"))
 
     assert r.status_code == 200, r.text
@@ -208,7 +210,9 @@ def test_positive_control_self_registration_really_is_enabled(tmp_path) -> None:
     users = server_root / "users.json"
     before = set(json.loads(users.read_text()))
 
-    client = _build_client(server_root, worker_self_register=True)
+    client = _build_client(
+        server_root, worker_self_register=True, worker_self_register_max_accounts=100,
+    )
     r = client.post(
         "/v1/report_bad_shard",
         auth=("attacker_invented", "pw12345678"),
@@ -249,11 +253,17 @@ def test_an_unknown_name_on_a_public_route_is_charged_to_the_throttle(tmp_path) 
     users = server_root / "users.json"
     before = set(json.loads(users.read_text()))
 
-    client = _build_client(server_root, worker_self_register=True)
+    client = _build_client(
+        server_root, worker_self_register=True, worker_self_register_max_accounts=100,
+    )
 
-    # Sweep invented names against the credential-free telemetry route.
+    # Sweep invented names against the credential-free telemetry route. Each
+    # name is distinct, so it is the per-ADDRESS ceiling (over all usernames)
+    # that has to engage, not the per-account budget.
+    from chess_anti_engine.server.access import DEFAULT_FAILED_AUTH_IP_MAX_PER_WINDOW
+
     statuses = set()
-    for i in range(40):
+    for i in range(DEFAULT_FAILED_AUTH_IP_MAX_PER_WINDOW + 5):
         r = client.get("/v1/worker_throughput", auth=(f"invented_{i}", "a-long-password"))
         statuses.add(r.status_code)
 
@@ -267,6 +277,6 @@ def test_an_unknown_name_on_a_public_route_is_charged_to_the_throttle(tmp_path) 
     # same IP is now refused, which it would not be if misses were free.
     probe = client.post("/v1/report_bad_shard", json={"shard": "x"}, auth=("u", "wrong"))
     assert probe.status_code == 429, (
-        "40 unknown-name probes did not charge the per-IP failed-sign-in throttle, "
+        "the unknown-name probes did not charge the per-IP failed-sign-in throttle, "
         "so username enumeration on this route is unthrottled"
     )

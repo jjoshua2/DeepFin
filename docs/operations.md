@@ -28,6 +28,10 @@ verify the realized setting after adoption. Parsing alone proves none of those e
 Before restart, compare the live keys with the target revision's schema, not just with
 that revision's sample YAML.
 
+The 2026-12-01 audit of deploying main over the live `ops/live-20260725` run (config,
+checkpoint/replay state, extensions, behaviour changes, plan and rollback) is
+[deploy_readiness_2026-12-01.md](deploy_readiness_2026-12-01.md).
+
 Before a change whose effects survive a config revert, export current recovery state:
 
 ```bash
@@ -525,8 +529,25 @@ default** and stays off until someone flips it:
 
 ```yaml
 tune:
-  worker_self_register: true   # DEFAULT false
+  worker_self_register: true                # DEFAULT false
+  worker_self_register_max_accounts: 150    # REQUIRED with the flag (#410)
 ```
+
+**The flag is refused without a global account cap** — at yaml load (fatal at
+launch; a live reload carrying it is rejected whole), by the driver before it
+spawns the server, and by `create_app`. The cap counts **every** account in
+`users.json` (admin-created and disabled ones included, because each is a
+retention bucket); once that count reaches the cap, an unknown username gets
+**403 `self-registration closed`** and is charged a failed sign-in. The check is
+made under the same locks as the write, so two registrations racing at cap−1
+cannot both succeed. The cap must be **below every retention entry ceiling**
+(`quarantine_max_entries` 200, `arena_max_entries` 5000) — see the storage-budget
+residual below for why the inequality, not the cap, is the fix. The admin CLI is
+not capped. **Disable an abusive account, never hand-delete it from `users.json`:**
+deleting frees a cap slot but leaves that user's retention buckets
+(`quarantine/*/<username>/` and `arena_inbox/<username>/` under the server root and
+every `trials/<id>/`) on disk, so buckets can exceed cap + 1; if you must delete,
+remove those bucket directories in the same step.
 
 **Restart-gated, and not a live reload.** `create_app` captures the flag once,
 and the driver bakes `--worker-self-register` into the server's command line at
@@ -537,7 +558,7 @@ the next restart. The first server log line tells you which world you are in:
 
 ```
 worker self-registration is disabled (unknown usernames are refused)
-worker self-registration is ENABLED (unknown usernames will create accounts)
+worker self-registration is ENABLED (unknown usernames will create accounts, up to 150 accounts in total)
 ```
 
 **Trust on first use.** With the flag on, the first client to present an unknown
@@ -651,13 +672,18 @@ diagnoses a defect happening *now*. Entry counts are bounded as well as bytes
 because the growth mode is many small unique files — a byte budget alone lets an
 account burn inodes.
 
-⚑ **Known residual, live only if `worker_self_register` is on** (it is off by
-default and absent from production's yaml): because the ceiling is a fixed entry
-count, an attacker minting more buckets than that count forces someone to hold
-zero, and largest-first zeroes the legitimate heavy user first. Measured at 5
-accounts — the per-IP hourly registration limit — a victim goes to **0 retained**.
-The fix belongs at the identity layer, and a global account cap only closes it if
-`account_cap < entry_ceiling`.
+⚑ **Closed by the account cap (#410), and only because of the inequality.**
+Because the ceiling is a fixed entry count, more buckets than that count force
+someone to hold zero, and largest-first zeroes the legitimate heavy user first
+(measured in #407: 5 minted accounts took a victim to **0 retained**). Self-
+registration now requires `worker_self_register_max_accounts`, and the server
+refuses to start unless it is `< quarantine_max_entries` and `< arena_max_entries`.
+Buckets are then at most cap + 1 (the unattributed legacy bucket) ≤ ceiling, so
+every bucket keeps at least one entry. `tests/test_shard_meta_invariants.py` pins
+both halves: the victim-zero reproduction (accounts provisioned by an admin, which
+the cap does not limit) and the capped self-registration case where it no longer
+holds. An operator who admin-creates more accounts than the ceiling re-opens it
+deliberately.
 
 ### Requiring a lease for uploads
 
@@ -1279,6 +1305,97 @@ parents that start gated children:
   that it exports `CAE_GPU_GATE_PASSED=$$:run_host_overlap_pair` first.
 
 `tests/test_gpu_gate_coverage.py` keeps this list, and the entry-point list, true to the code.
+
+## Moving RL work to a new Torch/CUDA stack
+
+The live and RL runtimes use the shared `.venv`: CPython 3.10 with torch 2.10.0+cu128. That venv
+is not built from `uv.lock`. It lacks `zstandard` and `msgspec`, so it cannot be recreated from
+the repository. Never change it in place.
+
+No CI job runs torch 2.10. CI's test, lint and records jobs run CPython 3.13 with torch
+2.14.0+cpu from the lock. `join-race-py310` runs CPython 3.10 from
+`.github/join-race-py310-requirements.txt`, also with torch 2.14.0+cpu, and only for the join
+tests (`scripts/validate.py join-race`).
+
+The candidate stack is the lock's `cu130` profile (torch 2.14.0+cu130), synced into a new
+directory. Avoid the CUDA 13.2 and 13.4 wheels. The 2026-11-24 Codex probes on this WSL driver
+(621.01, UMD 13.5) recorded aborts in `cudaGetDeviceCount` with `free(): invalid pointer`:
+- CUDA 13.2 aborted in a C probe that loads only `libcudart`, with no Python involved. CUDA 13.0
+  passed the same probe. Receipt: `task-13/deepfin-nov24-next/torch-new-search-preflight/native-cudart-trace/run-readback.json`,
+  sha256 `9b66e020…4bca4d26`.
+- CUDA 13.4 aborted in the Python ctypes probes. Receipt: `cu134-runtime-probe-readback.json`
+  in the same directory, sha256 `b9f04613…ec65e77`.
+
+The directory is the Codex handoff folder `Documents/Codex/2026-10-02/` in the Windows user
+profile.
+
+Run these steps on a free GPU, cheapest first, and stop at the first failure.
+
+**No tolerance is fixed in advance.** Each step's pass limit is derived in the same session from
+an old-vs-old repeat on the same inputs. `scripts/stack_equivalence.py judge --repeat
+<old-vs-old.json> --candidate <new-vs-old.json> --multiple 3` passes only when every
+disagreement figure is at most 3× the repeat's. The 3× is a proposed default for the owner, not
+yet decided, like the cut-over rule below. A repeat figure of exactly 0 cannot be scaled: the
+judge returns `DEGENERATE_REPEAT` (exit 3). Deterministic kernels give this on a repeat run with
+identical shapes. When that happens, rerun the repeat with a kernel-shape perturbation (each step
+names it) and judge against that run. A figure that fails outranks a degenerate one (exit 1).
+The judge refuses (exit 2) inputs it cannot compare: the same readout passed as both files, no
+figures, unequal figure sets, different rows or row selections, or unknown `--figures` names.
+
+1. **Setup (CPU).**
+   - Sync the candidate: `UV_PROJECT_ENVIRONMENT=<new venv> uv sync --locked --extra dev
+     --extra cu130 --no-install-project`.
+   - In one detached worktree at the pin, run `build_production_extensions.py` once with each
+     interpreter. The `cpython-310` and `cpython-313` builds sit side by side.
+   - Check that `PYTHONPATH=. <py> -c "import chess_anti_engine;
+     print(chess_anti_engine.__file__)"` prints the worktree for both interpreters. An editable
+     install in an older venv can point at another checkout.
+2. **fp32 forward.**
+   - Run `scripts/rl_audit_score.py forward --device cuda` with the SL base on the rl-audit rows,
+     each time into a new `--out`: old at `--batch 64`, old at `--batch 64` again, and new at
+     `--batch 64`.
+   - Read each pair with `stack_equivalence.py forward A B --rows <rows> --mask
+     <leak_mask.npz>:leak --mask-invert`, then judge new-vs-old against old-vs-old.
+   - Perturbation if degenerate: old at `--batch 48`.
+3. **Production precision (bf16 CUDA-graph collect evaluator) and search.**
+   - Run the same short `simple_rl_loop.py collect` three times: old, old again, new. Use the
+     same openings, seed and flags, 64 sims and `--full-prob 1.0`.
+   - Read each pair with `stack_equivalence.py search <collect A> <collect B>`. It joins the
+     first fresh root of every game on `(opening_id, ply_index, x_hash)`. Then judge.
+   - Perturbation if degenerate: repeat the old run with a different `--concurrency`. This changes
+     the batch shapes, and may also change which game gets which noise. In that case judge only
+     the net-output figures against it: `judge ... --figures log_prior_max_abs,wdl_max_abs`.
+4. **Throughput, in old/new/new/old order.**
+   - Collect games/h at the fast-volume B8 bench settings
+     ([record](experiments/2026-11-29-rl-fast-volume-proof.md), Stage 0), changing only the
+     interpreter.
+   - The trainer's `window_timing` s/update on one banked pool.
+5. **Three-update memory smoke.**
+   - Use the banked
+     `~/chess-artifacts/operations/rl-run1-volume/prelaunch/train_mem_smoke.py`, sha256
+     `2ce38774…2d5c54`. It produced the banked 16.96 GiB reading, and its kC flags (the `argv` in
+     that run's `smoke_mem.json`) still parse on main under both interpreters.
+   - Run the same file under each interpreter. The repository has no copy, and the banks hold
+     several divergent ones; name the file by sha256.
+   - Pass: peak reserved ≤ 0.85 × the device's memory, ≤ 1.1 × the old stack's peak in the same
+     session, and flat from update 2 to 3.
+6. **Self-match screen.** Play 400 games with `scripts/match_vs_uci.py`: the same net and nodes,
+   one engine per interpreter, separate compile caches. Pass: score within 0.45–0.55. This is a
+   screen, not evidence of strength.
+
+**Proposed cut-over rule (for the owner; not yet decided).** His standing instruction is "faster
+and 5090-safe". As a reading of that, cut over only if all of these hold:
+- games/h is up at least 5 %, with each new arm faster than each old arm;
+- trainer s/update is no more than 2 % worse;
+- steps 2, 3, 5 and 6 pass.
+
+Faster UCI startup does not count, because the collect path does not use `torch.compile`.
+
+Every arm and control of one experiment trains and plays on one stack, and the record names that
+stack. To compare data across stacks, use the decoded `content_digest` from
+`scripts/simple_rl_collect_gates.py`, not `sha256_tree` lineage digests. Between the shared venv
+(zarr 2.18.3, numcodecs 0.13.1) and the lock (zarr 2.18.7, numcodecs 0.15.1), about 10 % of
+compressed chunk files differ in bytes, while the decoded arrays are bit-identical.
 
 ## Static analysis
 
