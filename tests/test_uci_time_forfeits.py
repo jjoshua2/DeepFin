@@ -299,6 +299,30 @@ def test_a_topology_change_keeps_the_last_fixed_cost_as_a_prior() -> None:
     assert priced > 12.0  # not 690 x 16 / 2048 = 5.4
 
 
+def test_a_fit_on_this_topology_outranks_the_prior_from_the_last_one() -> None:
+    """The cross-topology prior only stands in until this topology has a fit of
+    its own: fit on A, change topology, fit on B with a different fixed cost,
+    collapse B's spread -- B's own fixed cost prices the minimal chunk."""
+    w = _bare_worker()
+    _feed(w, [(128, 52.0), (32, 20.0), (64, 30.7)])  # topology A
+    fixed_a = w._chunk_model()[1]
+    w._evaluator = object()  # topology B
+    _feed(w, [(128, 80.0), (32, 44.0), (64, 56.0)])  # B's own fit: a larger fixed cost
+    fixed_b = w._chunk_model()[1]
+    assert fixed_b > fixed_a + 10.0
+    _feed(w, [(2048, 900.0)] * 40)  # one chunk size from here on: B is no longer separable
+    model = w._chunk_model()
+    assert not model[0]
+    mean_s, mean_t = model[3], model[4]
+    own, prior = w._cm_last_fixed, w._cm_prior_fixed
+    assert prior == pytest.approx(fixed_a)
+    assert own is not None
+    assert own > fixed_a + 10.0  # B's last separable fit, not A's
+    priced = w.measured_min_chunk_ms()
+    assert priced == pytest.approx(own + (mean_t - own) * 16 / mean_s, rel=1e-6)
+    assert priced > fixed_a + (mean_t - fixed_a) * 16 / mean_s + 5.0
+
+
 # -- F4: the previous tree's choice --------------------------------------------
 
 
