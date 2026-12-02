@@ -3883,6 +3883,7 @@ class Engine:
                 # The search's last info lines lead with the move it returns.
                 final_info=not is_ponder,
                 chunk_ms_cap=chunk_ms_cap,
+                info_lead_move=gui_ponder_move,
             )
             if threading.current_thread() not in _SILENCED_THREADS:
                 # The next search's stall scale -- never from a search the
@@ -4596,18 +4597,21 @@ def _ponder_chunk_cap_ms(real: SearchLimits | None, budget_ms: int | None) -> fl
 
     A ``ponderhit`` / ``stop`` landing mid-chunk waits for the chunk on a
     running clock; uncapped, one 2048-sim chunk (~550 ms on CPU) could outlast
-    the whole clock. The cap is `_PONDER_CHUNK_BUDGET_FRACTION` of the move's
-    budget (its clock less MoveOverheadMs, else its movetime), so the wait
-    costs at most a quarter of it. Not the move's own deadline: at an at-once
-    clock that is ~20 ms, and 16-sim chunks leave the predicted reply's
-    subtree too thin for the ponder tree to answer the hit at all (the first
-    legal move was played instead). At ordinary clocks the cap exceeds a
-    ChunkSims chunk and changes nothing."""
+    the whole clock. The cap is the move's own deadline, and never more than
+    `_PONDER_CHUNK_BUDGET_FRACTION` of its budget (its clock less
+    MoveOverheadMs, else its movetime). A quarter of the clock alone let a
+    low-clock move overspend its deadline: at 1000 ms on the clock the move
+    may take ~20 ms, the cap was 250 ms. The deadline alone once left the
+    predicted reply's subtree without an answer -- 16-sim chunks rank only 8
+    root candidates -- which `SearchWorker._latency_capped_chunk`'s full-width
+    floor (2 * topk - 1 sims) now prevents; the wait is then at most one such
+    chunk. At ordinary clocks the cap exceeds a ChunkSims chunk and changes
+    nothing."""
     if real is None or real.deadline_ms is None:
         return None
     if budget_ms is None:
         return float(real.deadline_ms)
-    return _PONDER_CHUNK_BUDGET_FRACTION * max(0, int(budget_ms))
+    return min(float(real.deadline_ms), _PONDER_CHUNK_BUDGET_FRACTION * max(0, int(budget_ms)))
 
 
 def _ponder_line_for_gui(
@@ -4622,9 +4626,12 @@ def _ponder_line_for_gui(
     score is from their side. A line led by ``ponder_move`` becomes its
     continuation, from our side: the reply stripped, cp and W/L negated, and
     ``mate N`` (they mate in N, the reply being the first move) becomes
-    ``mate -(N-1)``, ``mate -N`` becomes ``mate N``. A line led by another
-    reply is about a position the GUI did not send, and a line that is the
-    reply alone has no continuation: None (not printed)."""
+    ``mate -(N-1)``, ``mate -N`` becomes ``mate N``. The ponder phase ranks the
+    reply's line first (`SearchWorker.run`'s ``info_lead_move``), so it is
+    printed while the search prefers another reply. A line led by another
+    reply (the reply unexpanded, or ranks 2..N) is about a position the GUI
+    did not send, and a line that is the reply alone has no continuation:
+    None (not printed)."""
     if len(pv) < 2 or pv[0] != ponder_move:
         return None
     mate: int | None = None

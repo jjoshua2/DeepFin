@@ -178,6 +178,7 @@ GPU_ENTRY_POINT_NAMES: frozenset[str] = frozenset({
     "runtime_smoke.py",
     "score_audit_v2.py",
     "search_gain_probe.py",
+    "search_stage_timing.py",
     "selected_e_label_cost_screen.py",
     "sf_d9_rank_sidecar.py",
     "sf_downside_g10.py",
