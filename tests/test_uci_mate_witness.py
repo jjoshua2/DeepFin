@@ -15,7 +15,9 @@ favours checks, so small searches prove short mates.
 """
 from __future__ import annotations
 
+import dataclasses
 import sys
+import threading
 import time
 from collections.abc import Iterator
 from types import SimpleNamespace
@@ -36,6 +38,7 @@ from chess_anti_engine.uci import protocol
 from chess_anti_engine.uci.engine import Engine, EngineOptions
 from chess_anti_engine.uci.protocol import parse_command
 from chess_anti_engine.uci.search import SearchWorker, _pv_from_root_action, _uci_pv, _uci_to_index
+from chess_anti_engine.uci.time_manager import Deadline
 from tests.test_uci_compliance_p2 import _Out
 from tests.test_uci_final_info_matches_bestmove import _parse_info, _segments
 from tests.test_uci_info_line_protocol import _SpreadEvaluator
@@ -324,14 +327,152 @@ def test_mate_hunt_groups_never_hold_a_lone_move() -> None:
     is queued."""
     from chess_anti_engine.uci.search import _MateHunt
 
-    paired = _MateHunt(home_root=0, home_support=None, pad=[9])
+    paired = _MateHunt(tree=None, home_root=0, home_support=None, pad=[9])
     paired.add_group([1])
     assert paired.groups == [frozenset({1, 9})]
-    waiting = _MateHunt(home_root=0, home_support=None, pad=[])
+    waiting = _MateHunt(tree=None, home_root=0, home_support=None, pad=[])
     waiting.add_group([1])
     assert (waiting.groups, waiting.stray) == ([], [1])
     waiting.add_group([2, 3])
     assert (waiting.groups, waiting.stray) == ([frozenset({1, 2, 3})], [])
+
+
+def test_go_mate_hunt_round_robin_does_not_starve_a_later_group(out: _Out) -> None:
+    """topk 2: the first group (Qh6+ / Qg5+, both hanging the queen) can never
+    be solved, so only round robin reaches the group holding Qg3 (mate in 2,
+    lowest prior). Without it the hunt spends the whole bound on group one."""
+    seeker = _CheckSeeker(chess.Board(TWO_MATES),
+                          {LONG: 10.0, "f4h6": 9.0, "f4g5": 9.0, SHORT: -4.0})
+    worker = SearchWorker(seeker, device="cpu", chunk_sims=64, n_walkers=1,
+                          gumbel_cfg=dataclasses.replace(_gumbel(), topk=2))
+    engine = Engine(worker)
+    try:
+        seg, best = _go(engine, out, TWO_MATES, "go mate 2 nodes 8000")
+        assert (best, worker.last_stop_reason) == (SHORT, "mate"), seg[-3:]
+    finally:
+        engine.close()
+
+
+def _first_hunt_chunk_then(monkeypatch, action, move: str | None = None) -> list[int]:
+    """Run ``action(worker, board, before=...)`` around the first hunt chunk
+    (a restricted chunk of a go without searchmoves) -- the first one whose
+    group holds ``move`` when given; returns a call counter."""
+    calls = [0]
+    original = SearchWorker._run_one_chunk
+
+    def wrapped(self, chunk, board, stop, tb_probe, allowed, **kwargs):
+        if (allowed is not None and calls[0] == 0
+                and (move is None or _uci_to_index(board, move) in allowed)):
+            calls[0] += 1
+            action(self, board, before=True)
+            result = original(self, chunk, board, stop, tb_probe, allowed, **kwargs)
+            action(self, board, before=False)
+            return result
+        return original(self, chunk, board, stop, tb_probe, allowed, **kwargs)
+
+    monkeypatch.setattr(SearchWorker, "_run_one_chunk", wrapped)
+    return calls
+
+
+def test_a_stop_right_after_a_groups_first_chunk_keeps_its_proof(monkeypatch) -> None:
+    """Codex P2: a stop landing right after a group's FIRST chunk (no
+    `_mate_hunt_advance` ran to record its new root) must still answer the
+    group's shorter proven mate, not the solved root's longer one. The stop
+    lands right after the first chunk of Qg3's group."""
+    stop_event = threading.Event()
+
+    def stop_after(_worker, _board, *, before: bool) -> None:
+        if not before:
+            stop_event.set()
+
+    calls = _first_hunt_chunk_then(monkeypatch, stop_after, SHORT)
+    # topk 2: the first search proves Re5+ (mate in 3) beside Qh6+; the first
+    # hunt group is {Qh6+, Qg3}, where one chunk proves Qg3's mate in 2.
+    seeker = _CheckSeeker(chess.Board(TWO_MATES), {LONG: 10.0, "f4h6": 9.0, SHORT: 5.0})
+    worker = SearchWorker(seeker, device="cpu", chunk_sims=64, n_walkers=1,
+                          gumbel_cfg=dataclasses.replace(_gumbel(), topk=2))
+    try:
+        result = worker.run(chess.Board(TWO_MATES), stop_event=stop_event,
+                            deadline=Deadline(30_000), max_nodes=None, mate_moves=2)
+        assert calls[0] == 1
+        assert worker.last_stop_reason == "external"
+        assert (result.bestmove_uci, result.score_mate) == (SHORT, 2)
+    finally:
+        worker.close()
+
+
+def test_a_tree_replaced_mid_hunt_ends_the_hunt_cleanly(monkeypatch) -> None:
+    """Codex P2: device recovery (`_reset_tree_keep_root_eval`, then the same
+    restricted chunk rerun) replaces the tree under a hunt. The saved root ids
+    belong to the dropped tree; reading them on the new one must not happen.
+    The search goes on afresh and still answers the mate in 2."""
+
+    def replace_tree(worker, board, *, before: bool) -> None:
+        if before:
+            worker._reset_tree_keep_root_eval(board)
+
+    calls = _first_hunt_chunk_then(monkeypatch, replace_tree)
+    supports: list[set[int] | None] = []
+    hooked = SearchWorker._run_one_chunk
+
+    def logged(self, chunk, board, stop, tb_probe, allowed, **kwargs):
+        supports.append(None if allowed is None else set(allowed))
+        return hooked(self, chunk, board, stop, tb_probe, allowed, **kwargs)
+
+    monkeypatch.setattr(SearchWorker, "_run_one_chunk", logged)
+    worker = _mate_worker(1, {LONG: 8.0, SHORT: -4.0})
+    try:
+        result = worker.run(chess.Board(TWO_MATES), stop_event=threading.Event(),
+                            deadline=Deadline(30_000), max_nodes=6000, mate_moves=2)
+        assert calls[0] == 1
+        # The hunt ended with its tree: the next chunk searches the whole
+        # root afresh (a stale hunt would go on with its next group).
+        replaced = next(i for i, sup in enumerate(supports) if sup is not None)
+        assert supports[replaced + 1] is None, supports[:replaced + 2]
+        assert (result.bestmove_uci, result.score_mate, worker.last_stop_reason) == (
+            SHORT, 2, "mate")
+    finally:
+        worker.close()
+
+
+@pytest.mark.parametrize("walkers", [1, 2])
+def test_a_watchdog_answer_mid_hunt_is_the_roots_proven_mate(
+    out: _Out, monkeypatch, walkers: int,
+) -> None:
+    """The deadline watchdog answers an overrunning timed go with the last
+    info line's move. During a hunt that line must describe the real root
+    (led by its proven mate), never a group root, whose best move can be any
+    prior-ordered subset's -- a cp-scored non-mate here. The overrun is
+    forced: once an info line has gone out after the hunt started, the next
+    hunt chunk sleeps past the movetime."""
+    budget_s = 4.0
+    slept = [False]
+    original = SearchWorker._run_one_chunk
+
+    def overrun(self, chunk, board, stop, tb_probe, allowed, **kwargs):
+        result = original(self, chunk, board, stop, tb_probe, allowed, **kwargs)
+        lines = list(out.lines)
+        hunt = [i for i, ln in enumerate(lines) if "unproven root moves" in ln]
+        if (allowed is not None and hunt and not slept[0]
+                and any(" pv " in ln for ln in lines[hunt[0] + 1:])):
+            slept[0] = True
+            time.sleep(budget_s + 1.0)
+        return result
+
+    monkeypatch.setattr(SearchWorker, "_run_one_chunk", overrun)
+    worker = _mate_worker(walkers)
+    engine = Engine(worker)
+    try:
+        seg, best = _go(engine, out, ONLY_MATE_IN_3, f"go mate 2 movetime {int(budget_s * 1000)}")
+        assert slept[0], "the hunt never printed an info line to overrun after"
+        assert any("deadline watchdog answers" in ln and "source=last_pv" in ln
+                   for ln in seg), seg[-4:]
+        last = [_parse_info(ln) for ln in seg if " pv " in ln][-1]
+        assert last["pv"][0] == best, (last, best)
+        assert last["score"][0] == "mate", last
+        assert _assert_mate_lines_deliver(seg, best, ONLY_MATE_IN_3, None) == 3
+    finally:
+        engine.close()
 
 
 # -- #1587 x #1299: a ponder phase's mate lines, for the GUI's board -----------
