@@ -54,6 +54,15 @@ _STAGE_PREFIX = ".bank-stage-"
 # other `.bank-stage-*` name was not made by a pass and stays a pinned legacy slot.
 _STAGE_NAME = re.compile(re.escape(_STAGE_PREFIX) + r"[a-z0-9_]{8}\Z")
 _CHECKPOINT = re.compile(r"checkpoint_(\d+)\Z")
+# The last line's floor for a trim: deleting an intact or undeterminable ranked-out entry
+# needs this many OTHER verified-intact entries (fewer only when capacity is smaller).
+# KEEP is a retention target, not a safety floor: requiring KEEP others let one unverifiable
+# kept entry refuse every trim, and hashed the whole bank on every trimming pass.
+_LAST_LINE_FLOOR = 2
+# A pass publishes nothing new while this many entries ALREADY over budget (trims refused
+# on earlier passes) still cannot be trimmed, so refused trims cannot grow the bank without
+# bound. A digest-less (pre-#1640) bank leaves at most one such entry, for one pass.
+_MAX_STUCK = 2
 
 
 class TransientSourceError(RuntimeError):
@@ -203,7 +212,9 @@ def _sources(tune: Path, every: int, managed: dict[str, Entry]) -> dict[str, Ent
             if source_name is None or int(source_name[1]) != index:
                 raise ValueError(f"ambiguous checkpoint-directory alias: {checkpoint}")
             try:
-                if any((source / name).exists() or (source / name).is_symlink() for name in _NOT_PAYLOAD):
+                # The whole metadata namespace, reserved temps included: a payload file with a
+                # metadata name would be left out of the digests and dropped as bank metadata.
+                if any(_metadata(child.name) for child in source.iterdir()):
                     raise ValueError(f"reserved bank metadata in source checkpoint: {source}")
                 weights = source / "trainer.pt"
                 if not weights.exists() and not weights.is_symlink():
@@ -408,43 +419,69 @@ def _recorded_state(path: Path, expected: dict | None) -> tuple[str, str]:
     return INTACT, "every recorded payload item is present and unchanged"
 
 
-def _entry_state(path: Path, memo: dict[Path, str]) -> str:
-    """INTACT / PARTIAL / UNKNOWN for a bank_* dir, by whichever marker it carries."""
+Memo = dict[Path, tuple[str, str]]  # a pass's entry verdicts, (state, why), under the bank lock
+
+
+def _entry_verdict(path: Path, memo: Memo) -> tuple[str, str]:
+    """(INTACT / PARTIAL / UNKNOWN, why) for a bank_* dir, by whichever marker it carries."""
     if path not in memo:
-        state = UNKNOWN
+        verdict = (UNKNOWN, "it is not a plain bank_* directory")
         if path.name.startswith("bank_") and not path.is_symlink() and path.is_dir():
             for marker in (_PROVENANCE, _PENDING):
                 if (path / marker).is_file() and not (path / marker).is_symlink():
                     read = _read_provenance(path / marker)
-                    if read is not None and read[0].name == path.name:
-                        state = _recorded_state(path, read[1])[0]
+                    verdict = ((UNKNOWN, f"its {marker} does not validate or names another entry")
+                               if read is None or read[0].name != path.name else _recorded_state(path, read[1]))
                     break
             else:
-                state = _recorded_state(path, None)[0]
-        memo[path] = state
+                verdict = _recorded_state(path, None)
+        memo[path] = verdict
     return memo[path]
 
 
-def _deletion_allowed(destination: Path, victim: Path, need: int, memo: dict[Path, str]) -> tuple[bool, str]:
+def _entry_state(path: Path, memo: Memo) -> str:
+    return _entry_verdict(path, memo)[0]
+
+
+def _deletion_allowed(destination: Path, victim: Path, need: int, memo: Memo) -> tuple[bool, str]:
     """THE LAST LINE, independent of every rule that chose ``victim``.
 
     Deleting something that is provably not an intact committed copy (a stage, a
     partly deleted entry) cannot lower the number of intact copies, so it is allowed.
     Deleting an INTACT or undeterminable entry is allowed only if at least ``need``
     OTHER entries are verified intact (provenance valid, every recorded digest
-    matching) after it is gone."""
+    matching) after it is gone.
+
+    Cost: other entries are verified newest first (the ranking's order), stopping at
+    ``need``, and the victim is hashed only when that count falls short. The answer is
+    the same as checking everything: allowed iff the victim is PARTIAL or ``need``
+    others are INTACT."""
     if not victim.name.startswith("bank_"):
         return True, "a stage holds no committed copy"
-    if _entry_state(victim, memo) == PARTIAL:
+    if victim in memo and memo[victim][0] == PARTIAL:  # already proven (an interrupted trim)
         return True, "it is provably not an intact copy"
+    others = []
+    for other in destination.iterdir():
+        entry = _managed(other) if other != victim else None
+        if entry is not None:
+            others.append((entry.source_mtime_ns, entry.identity, other))
     intact = 0
-    for other in sorted(destination.iterdir()):
-        if other != victim and _managed(other) is not None and _entry_state(other, memo) == INTACT:
+    unverified: list[str] = []
+    for _clock, _identity, other in sorted(others, reverse=True):
+        state, why = _entry_verdict(other, memo)
+        if state == INTACT:
             intact += 1
             if intact >= need:
                 return True, f"{intact} other verified-intact entries remain"
-    return False, (f"only {intact} other verified-intact entr{'y' if intact == 1 else 'ies'} would remain, "
-                   f"fewer than {need}")
+        else:
+            unverified.append(f"{other.name} ({state}: {why})")
+    if _entry_state(victim, memo) == PARTIAL:
+        return True, "it is provably not an intact copy"
+    because = (f"only {intact} other verified-intact entr{'y' if intact == 1 else 'ies'} would remain, "
+               f"fewer than {need}")
+    if unverified:
+        because += "; entries not verified intact: " + "; ".join(unverified)
+    return False, because
 
 
 PUBLISH, REMOVE, PIN = "publish", "remove", "pin"
@@ -526,7 +563,8 @@ def _trim_entry(path: Path, keep: int) -> None:
     intent last, then the dir."""
     if (path / _TRIM).exists() or (path / _TRIM).is_symlink():
         # Any intent this daemon wrote was resolved before ranking, so this is a file
-        # from before the name was reserved (possibly a link out of the bank).
+        # from before the name was reserved (possibly a link out of the bank). bank_once
+        # pins such an entry before ranking; this refusal is the backstop.
         raise ValueError(f"{path.name} holds {_TRIM} that this daemon did not write; refusing to trim it "
                          "(nothing was changed or deleted)")
     _write_reserved(path, _TRIM, json.dumps({"trim_intent": 1, "entry": path.name, "keep": keep}) + "\n")
@@ -558,7 +596,7 @@ def _trim_intent(path: Path) -> bool:
     return isinstance(data, dict) and data.get("trim_intent") == 1 and data.get("entry") == path.name
 
 
-def _resolve_interrupted_trims(destination: Path, keep: int = 1, memo: dict[Path, str] | None = None) -> None:
+def _resolve_interrupted_trims(destination: Path, keep: int = 1, memo: Memo | None = None) -> None:
     """Restore or finish trims a dead pass started. Call ONLY while holding the bank lock.
 
     Only a ``bank_*`` dir carrying a trim intent that names it is touched:
@@ -595,7 +633,7 @@ def _resolve_interrupted_trims(destination: Path, keep: int = 1, memo: dict[Path
                 continue
             # Re-hashed, never read from the mismatch cache: this verdict can delete.
             state, detail = _recorded_state(path, read[1])
-            memo[path] = state
+            memo[path] = (state, detail)
             if state == INTACT:
                 _drop_metadata_files(path)
                 os.replace(path / _PENDING, path / _PROVENANCE)
@@ -610,6 +648,7 @@ def _resolve_interrupted_trims(destination: Path, keep: int = 1, memo: dict[Path
             why = f"its payload was already partly deleted ({detail})"
         else:
             why = "nothing of its payload is left"
+            _entry_verdict(path, memo)  # nothing to hash; memoised so the last line checks it first
         if delete_under_invariant(destination, path, "finish", need=max(1, keep), memo=memo, why=why):
             print(f"[bank] finishing an interrupted trim of {path.name}: {why} (done)", flush=True)
 
@@ -624,7 +663,7 @@ def _finish_trim(path: Path) -> None:
     path.rmdir()
 
 
-def delete_under_invariant(destination: Path, victim: Path, kind: str, *, need: int, memo: dict[Path, str],
+def delete_under_invariant(destination: Path, victim: Path, kind: str, *, need: int, memo: Memo,
                            why: str, keep: int | None = None) -> bool:
     """EVERY deletion of a stage or entry dir goes through here (kind: stage / trim /
     finish). The last-line invariant is consulted first; a refusal pins the victim with
@@ -646,7 +685,7 @@ def delete_under_invariant(destination: Path, victim: Path, kind: str, *, need: 
     return True
 
 
-def _recover_stages(destination: Path, keep: int = 1, memo: dict[Path, str] | None = None) -> None:
+def _recover_stages(destination: Path, keep: int = 1, memo: Memo | None = None) -> None:
     """Resolve stage dirs a dead pass left behind. Call ONLY while holding the bank lock.
 
     A pass creates, publishes and cleans up its stages while it holds the
@@ -695,10 +734,11 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
         fcntl.flock(fd, fcntl.LOCK_EX)
         if os.fstat(fd).st_size:
             raise ValueError("nonempty reserved .bank.lock; refusing to treat it as bank control state")
-        memo: dict[Path, str] = {}  # entry states for this pass, under the lock
+        memo: Memo = {}  # entry verdicts for this pass, under the lock
         _recover_stages(destination, keep, memo)
         _resolve_interrupted_trims(destination, keep, memo)
         managed: dict[str, Entry] = {}
+        pinned: dict[str, Entry] = {}  # valid entries that are never trimmed (and never recopied)
         legacy: list[Path] = []
         for path in destination.iterdir():
             if path.name == ".bank.lock":
@@ -710,6 +750,13 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
                     print(f"[bank] WARNING: {path.name} has a bank entry's name but is not a valid entry; "
                           f"pinned as legacy (counts against KEEP); {_BY_HAND}", file=sys.stderr, flush=True)
                 legacy.append(path)
+            elif (path / _TRIM).exists() or (path / _TRIM).is_symlink():
+                # Every intent this daemon wrote was resolved above, so this predates the name's
+                # reservation (possibly a link out of the bank). A trim would have to write over
+                # it, so the entry is pinned, never trimmed, and the pass goes on.
+                _pin(path, f"it holds a {_TRIM} that this daemon did not write, so it is never trimmed")
+                legacy.append(path)
+                pinned[entry.identity] = entry
             else:
                 managed[entry.identity] = entry
         capacity = keep - len(legacy)
@@ -720,16 +767,35 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
                 "Legacy entries were not validated, migrated or deleted; choose BANK_DIR "
                 "or explicitly resolve the legacy bank."
             )
-        candidates = dict(managed)  # Retain provenance even after source pruning.
-        for identity, entry in _sources(tune, every, managed).items():
-            previous = managed.get(identity)
+        need = min(_LAST_LINE_FLOOR, capacity)  # the last line's floor for a trim
+        new: dict[str, Entry] = {}
+        for identity, entry in _sources(tune, every, {**managed, **pinned}).items():
+            previous = managed.get(identity, pinned.get(identity))
             if previous is not None and previous != entry:
                 raise ValueError(f"source signature/provenance changed for already banked {entry.source}; "
                                  "immutable checkpoint-location contract violated")
             if previous is None and ((destination / entry.name).exists() or (destination / entry.name).is_symlink()):
                 raise ValueError(f"untrusted existing bank entry blocks {entry.name}")
-            candidates[identity] = entry
-        selected = sorted(candidates.values(), key=lambda e: (e.source_mtime_ns, e.identity), reverse=True)[:capacity]
+            if previous is None:
+                new[identity] = entry
+
+        def ranked(entries: list[Entry]) -> list[Entry]:
+            return sorted(entries, key=lambda e: (e.source_mtime_ns, e.identity), reverse=True)
+
+        # Entries already over budget (trims refused on earlier passes, or a lowered KEEP):
+        # if too many still cannot be trimmed, publish nothing new this pass. This only
+        # evaluates the last line; nothing is deleted here.
+        stuck = [e.name for e in ranked(list(managed.values()))[capacity:]
+                 if not _deletion_allowed(destination, destination / e.name, need, memo)[0]]
+        candidates = dict(managed)  # Retain provenance even after source pruning.
+        if len(stuck) >= _MAX_STUCK:
+            # Ranked among banked entries only: a winner that is not copied evicts nothing.
+            print(f"[bank] WARNING: publishing no new checkpoint this pass: {len(stuck)} entries already over "
+                  f"KEEP cannot be trimmed yet ({', '.join(stuck)}; see the WARNINGs naming them); banking "
+                  "resumes once they can", file=sys.stderr, flush=True)
+        else:
+            candidates.update(new)
+        selected = ranked(list(candidates.values()))[:capacity]
         selected_ids = {entry.identity for entry in selected}
         staged: list[tuple[Path, Entry]] = []
         published = 0
@@ -767,14 +833,17 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
                 if identity not in selected_ids:
                     print(f"[bank] trimming managed {entry.name}", flush=True)
                     if not delete_under_invariant(destination, destination / entry.name, "trim",
-                                                  need=max(1, capacity), memo=memo,
+                                                  need=need, memo=memo,
                                                   why="ranked out by KEEP", keep=keep):
                         refused.append(entry.name)
             if refused:
-                raise ValueError(f"global KEEP was not realized: the last-line invariant refused to trim "
-                                 f"{', '.join(refused)} (see the WARNINGs); nothing was deleted for them")
+                # A refusal slows trimming down; it does not stop banking. The entries stay
+                # (over KEEP) and every pass tries again until the last line allows it.
+                print(f"[bank] WARNING: global KEEP not realized this pass: the last-line invariant kept "
+                      f"{', '.join(refused)} (see the WARNINGs above); nothing was deleted for them, and "
+                      "the next pass tries again", file=sys.stderr, flush=True)
             # No claim that failures/temporary staging also obey this final cap.
-            if len(list(destination.iterdir())) - 1 > keep:
+            if len(list(destination.iterdir())) - 1 > keep + len(refused):
                 raise ValueError("bank contents changed concurrently; global KEEP was not realized")
         except BaseException:
             if published:

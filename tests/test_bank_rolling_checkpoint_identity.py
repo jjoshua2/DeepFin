@@ -1136,10 +1136,12 @@ def test_a_killed_trim_is_restored_while_intact_and_finished_only_when_not(
 
 
 @pytest.mark.parametrize("name", [".bank-provenance.json", ".bank-provenance.pending.json",
-                                  ".bank-verdict.json", ".bank-trim.json"])
+                                  ".bank-verdict.json", ".bank-trim.json",
+                                  ".bank-trim.json.tmp-424242", ".bank-verdict.json.tmp-7"])
 def test_a_source_holding_a_reserved_bank_name_is_refused(tmp_path: Path, name: str) -> None:
     """A reserved name in a source would be excluded from its digests (or read as bank
-    state) and dropped from the copy without a trace: refuse it."""
+    state) and dropped from the copy without a trace: refuse it. That includes the reserved
+    temp names (Codex P2 4765537104): a recovered publication drops them as bank metadata."""
     root, script = _checkout(tmp_path)
     tune = tmp_path / "tune"
     source = _checkpoint(tune, "train_trial_A", 5, "A")
@@ -1943,24 +1945,29 @@ def _bank_with_a_damaged_newer_entry(tmp_path: Path) -> tuple[Path, Path, Path]:
 
 def test_the_last_line_keeps_the_only_intact_copy_when_the_ranked_winner_is_damaged(tmp_path: Path) -> None:
     """KEEP=1, B (newer) wins the ranking but is damaged: trimming A would leave no intact
-    copy. Nothing is deleted; the pass fails loudly."""
+    copy. Nothing is deleted, and the WARNING names the damaged entry; the pass succeeds,
+    so the daemon keeps banking (#1652 round 5 FIX 1)."""
     script, tune, bank = _bank_with_a_damaged_newer_entry(tmp_path)
+    (damaged,) = [p for p in bank.glob("bank_*") if (p / "trainer.pt").read_text() == "X"]
     before = _snapshot(bank)
     result = _run(script, tune, keep=1)
-    assert result.returncode != 0
+    assert result.returncode == 0, result.stderr
     assert "last-line invariant" in result.stderr
+    assert f"{damaged.name} (partial: recorded payload missing or changed: trainer.pt)" in result.stderr
     assert _snapshot(bank) == before
     assert _intact_count(bank) == 1
 
 
 def test_the_last_line_keeps_keep_intact_copies_when_a_ranked_entry_is_damaged(tmp_path: Path) -> None:
     """KEEP=2 with a new C: the ranking keeps C and damaged B and trims A, which would leave
-    one intact copy where KEEP asks for two. A stays; C is still banked."""
+    one intact copy where the floor (min(2, capacity) = 2 here) asks for two. A stays; C is
+    still banked, and the pass succeeds."""
     script, tune, bank = _bank_with_a_damaged_newer_entry(tmp_path)
     _checkpoint(tune, "train_trial_C", 5, "C", 20)
     result = _run(script, tune, keep=2)
-    assert result.returncode != 0
+    assert result.returncode == 0, result.stderr
     assert "last-line invariant" in result.stderr
+    assert "global KEEP not realized this pass" in result.stderr
     assert sorted(_committed(bank)) == ["A", "C", "X"]
     assert _intact_count(bank) == 2
 
@@ -2006,8 +2013,9 @@ def test_every_deletion_site_consults_the_last_line(tmp_path: Path, monkeypatch:
         module.bank_once(tune, bank, every=5, keep=1)
         _checkpoint(tune, "train_trial_B", 5, "B", 20)
         (victim,) = bank.glob("bank_*")
-        with pytest.raises(ValueError, match="last-line invariant refused"):
-            module.bank_once(tune, bank, every=5, keep=1)
+        before = _snapshot(victim)
+        module.bank_once(tune, bank, every=5, keep=1)  # a refusal no longer fails the pass
+        assert _snapshot(victim) == before
         before = None
     else:
         _checkpoint(tune, "train_trial_A", 5, "A", 10)
@@ -2071,3 +2079,199 @@ def test_a_stage_with_a_stale_cache_temp_still_verifies_and_publishes(tmp_path: 
     shutil.rmtree(src)
     (stage / ".bank-verdict.json.tmp-31337").write_text("{")
     assert module.stage_fate(stage)[0] == module.PUBLISH
+
+
+# ---- #1652 review round 5: an unverifiable entry slows trimming down; it never stops banking ----
+
+
+def _strip_digests(entry: Path) -> str:
+    """Rewrite a committed entry's provenance without digests, as an entry banked before
+    #1640 has it. Returns the original text."""
+    provenance = entry / ".bank-provenance.json"
+    original = provenance.read_text()
+    meta = json.loads(original)
+    del meta["payload"]
+    provenance.write_text(json.dumps(meta))
+    return original
+
+
+def _entry_of(bank: Path, marker: str) -> Path:
+    (entry,) = [p for p in bank.glob("bank_*") if (p / "trainer.pt").read_text() == marker]
+    return entry
+
+
+@pytest.mark.parametrize("why", ["no_digests", "unreadable"])
+def test_an_unverifiable_kept_entry_is_not_counted_as_intact_and_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], why: str,
+) -> None:
+    """KEEP=2: U (kept, cannot be verified) and C (new, intact) are ranked in, A is ranked
+    out. Trimming A would leave one verified-intact entry where the floor asks for two, so
+    A stays. The refusal names U and why; the pass completes (no exception)."""
+    module = load_script_module("bank_rolling_checkpoints.py", f"bank_identity_unknown_kept_{why}")
+    tune, bank = tmp_path / "tune", tmp_path / "bank"
+    _checkpoint(tune, "train_trial_A", 5, "A", 10)
+    _checkpoint(tune, "train_trial_U", 5, "U", 15)
+    module.bank_once(tune, bank, every=5, keep=2)
+    victim, unknown = _entry_of(bank, "A"), _entry_of(bank, "U")
+    if why == "no_digests":
+        _strip_digests(unknown)
+    else:
+        real_open = Path.open
+
+        def failing_open(self: Path, *args: Any, **kwargs: Any) -> Any:
+            if self.parent == unknown and self.name == "trainer.pt":
+                raise OSError(errno.EIO, "Input/output error", str(self))
+            return real_open(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", failing_open)
+    before = _snapshot(victim)
+    _checkpoint(tune, "train_trial_C", 5, "C", 20)
+    capsys.readouterr()
+    module.bank_once(tune, bank, every=5, keep=2)
+    monkeypatch.undo()  # the checks below read U's trainer.pt
+    err = capsys.readouterr().err
+    assert _snapshot(victim) == before
+    assert _committed(bank) == ["A", "C", "U"]
+    assert f"keeping {victim.name} as a pinned legacy slot" in err
+    assert f"{unknown.name} (unknown: " in err
+    assert "global KEEP not realized this pass" in err
+
+
+def test_a_digest_less_bank_keeps_banking_and_trims_once_two_entries_verify(tmp_path: Path) -> None:
+    """The reviewer's (3a) probe through the daemon script, at KEEP=3: A, B, C carry no
+    digests (banked before #1640). The pass that banks D refuses to trim A and still exits 0,
+    so the daemon goes on; the pass that banks E has two verified entries (the floor) and
+    trims A and B, though KEEP=3 other entries never verify."""
+    root, script = _checkout(tmp_path)
+    tune, bank = tmp_path / "tune", _bank(root)
+    for trial, clock in (("A", 10), ("B", 11), ("C", 12)):
+        _checkpoint(tune, f"train_trial_{trial}", 5, trial, clock)
+    assert _run(script, tune, keep=3).returncode == 0
+    for marker in ("A", "B", "C"):
+        _strip_digests(_entry_of(bank, marker))
+    _checkpoint(tune, "train_trial_D", 5, "D", 20)
+    result = _run(script, tune, keep=3)
+    assert result.returncode == 0, result.stderr
+    assert "global KEEP not realized this pass" in result.stderr
+    assert _committed(bank) == ["A", "B", "C", "D"]
+    _checkpoint(tune, "train_trial_E", 5, "E", 30)
+    result = _run(script, tune, keep=3)
+    assert result.returncode == 0, result.stderr
+    assert "WARNING" not in result.stderr
+    assert _committed(bank) == ["C", "D", "E"]
+
+
+@pytest.mark.parametrize("stuck", [1, 2])
+def test_publication_pauses_while_too_many_over_budget_entries_cannot_be_trimmed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], stuck: int,
+) -> None:
+    """KEEP=1 over a bank of digest-less entries: every entry but the newest is over budget
+    and cannot be trimmed (no other entry verifies). One such entry (a digest-less bank's
+    first pass) does not stop the new D being banked, and banking D lets the old ones go.
+    Two do: D is not copied, nothing is deleted, and banking resumes once they verify."""
+    module = load_script_module("bank_rolling_checkpoints.py", f"bank_identity_publish_pause_{stuck}")
+    tune, bank = tmp_path / "tune", tmp_path / "bank"
+    markers = ["A", "B", "C"][: stuck + 1]
+    for clock, marker in enumerate(markers, start=10):
+        _checkpoint(tune, f"train_trial_{marker}", 5, marker, clock)
+    module.bank_once(tune, bank, every=5, keep=len(markers))
+    originals = {marker: _strip_digests(_entry_of(bank, marker)) for marker in markers}
+    _checkpoint(tune, "train_trial_D", 5, "D", 20)
+    before = _snapshot(bank)
+    capsys.readouterr()
+    module.bank_once(tune, bank, every=5, keep=1)
+    err = capsys.readouterr().err
+    if stuck == 1:
+        assert "publishing no new checkpoint" not in err
+        assert _committed(bank) == ["D"]
+        return
+    assert "publishing no new checkpoint this pass: 2 entries already over KEEP" in err
+    assert _snapshot(bank) == before
+    assert not list(bank.glob(".bank-stage-*"))
+    for marker, text in originals.items():  # the entries verify again
+        (_entry_of(bank, marker) / ".bank-provenance.json").write_text(text)
+    module.bank_once(tune, bank, every=5, keep=1)
+    assert _committed(bank) == ["D"]
+
+
+@pytest.mark.parametrize("planted", ["symlink", "file"])
+def test_an_entry_with_a_foreign_trim_intent_is_pinned_and_banking_continues(
+    tmp_path: Path, planted: str,
+) -> None:
+    """#1652 round 4 LOW: a `.bank-trim.json` in a committed entry that this daemon did not
+    write (from before the name was reserved) made the trim raise out of the whole pass,
+    stopping the daemon. The entry is now pinned (a legacy slot counting against KEEP),
+    never trimmed or written through, and the pass banks the new C."""
+    probe = load_script_module("bank_rolling_checkpoints.py", f"bank_identity_foreign_intent_{planted}")
+    root, script = _checkout(tmp_path)
+    tune, bank = tmp_path / "tune", _bank(root)
+    _checkpoint(tune, "train_trial_A", 5, "A", 10)
+    _checkpoint(tune, "train_trial_B", 5, "B", 15)
+    assert _run(script, tune, keep=2).returncode == 0
+    foreign = _entry_of(bank, "A")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("not the bank's")
+    if planted == "symlink":
+        (foreign / ".bank-trim.json").symlink_to(outside)
+    else:
+        (foreign / ".bank-trim.json").write_text("{}")
+    before = _snapshot(foreign)
+    _checkpoint(tune, "train_trial_C", 5, "C", 20)
+    for _ in range(2):  # and again: the pin is stable
+        result = _run(script, tune, keep=2)
+        assert result.returncode == 0, result.stderr
+        assert f"keeping {foreign.name} as a pinned legacy slot" in result.stderr
+        assert "did not write, so it is never trimmed" in result.stderr
+        assert _committed(bank) == ["A", "C"]
+        assert _snapshot(foreign) == before
+        assert outside.read_text() == "not the bank's"
+        assert (foreign / ".bank-trim.json").is_symlink() == (planted == "symlink")
+        assert probe._managed(foreign) is not None  # still a valid, intact entry
+
+
+def test_the_last_line_verifies_newest_first_and_stops_at_the_floor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Round 5 cost: a trimming pass hashed the victim and every other entry in name order.
+    Now it verifies the newest entries first and stops at the floor (2): one trim at KEEP=5
+    hashes exactly the new entry and the newest old one, never the victim. Clocks follow
+    name order, so a name-order walk would hash the two OLDEST others instead."""
+    module = load_script_module("bank_rolling_checkpoints.py", "bank_identity_newest_first")
+    tune, bank = tmp_path / "tune", tmp_path / "bank"
+    sources = [_checkpoint(tune, f"train_trial_{marker}", 5, marker) for marker in "PQRST"]
+    by_name = sorted(sources, key=lambda source: module._identity(source.resolve()))
+    for clock, source in enumerate(by_name, start=10):
+        os.utime(source, ns=(clock, clock))
+    module.bank_once(tune, bank, every=5, keep=5)
+    _checkpoint(tune, "train_trial_N", 5, "N", 100)
+    verified: list[str] = []
+    real = module._recorded_state
+
+    def counting(path: Path, expected: Any) -> Any:
+        verified.append((path / "trainer.pt").read_text())
+        return real(path, expected)
+
+    monkeypatch.setattr(module, "_recorded_state", counting)
+    module.bank_once(tune, bank, every=5, keep=5)
+    oldest, newest_old = by_name[0].joinpath("trainer.pt").read_text(), by_name[-1].joinpath("trainer.pt").read_text()
+    assert sorted(verified) == sorted(["N", newest_old])
+    assert oldest not in _committed(bank)
+    assert len(_committed(bank)) == 5
+
+
+def test_a_damaged_ranked_out_entry_is_trimmed_even_below_the_floor(tmp_path: Path) -> None:
+    """KEEP=2: A (ranked out) is bit-rotten, U (kept) has no digests and C is new. Only one
+    other entry verifies, below the floor, but A is provably not an intact copy, so trimming
+    it cannot lower the intact count: it is trimmed, with no WARNING."""
+    root, script = _checkout(tmp_path)
+    tune, bank = tmp_path / "tune", _bank(root)
+    _checkpoint(tune, "train_trial_A", 5, "A", 10)
+    _checkpoint(tune, "train_trial_U", 5, "U", 15)
+    assert _run(script, tune, keep=2).returncode == 0
+    (_entry_of(bank, "A") / "trainer.pt").write_text("Z")  # same size, other bytes
+    _strip_digests(_entry_of(bank, "U"))
+    _checkpoint(tune, "train_trial_C", 5, "C", 20)
+    result = _run(script, tune, keep=2)
+    assert result.returncode == 0, result.stderr
+    assert "WARNING" not in result.stderr
+    assert _committed(bank) == ["C", "U"]
