@@ -634,6 +634,7 @@ class EngineOptions:
     chunk_sims: int = int(_search_default("chunk_sims"))
     vloss_weight: int = int(_search_default("vloss_weight"))
     fpu_reduction: float = _search_default("fpu_reduction")
+    q_spread_floor: float = _search_default("q_spread_floor")
 
     def search_value(self, field: str) -> float | int | bool:
         """The configured value of one registry field."""

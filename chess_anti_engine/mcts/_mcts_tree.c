@@ -1398,6 +1398,13 @@ typedef struct {
      *                      when unset, so legacy callers stay bit-identical. */
     double c_scale_root;
     double q_visit_exp_root;
+    /* Floor on the completed-Q spread (max_q - min_q) that the min-max rescale
+     * divides by, at BOTH sites (root halving and descent). 1e-8 (default) is
+     * the legacy epsilon: any spread, however tiny, is stretched to [0, 1], so
+     * in a decided position (every Q within rounding of +-1) a 1e-6 difference
+     * gets the full value-transform authority (#1582). A larger floor F leaves
+     * spreads below F proportionally compressed instead. */
+    double q_spread_floor;
     int full_tree;
     /* Virtual-loss weight: when >0, in-flight walkers along a node's path
      * are treated as visits with a penalty (N += vl, W += vl per unit). Keeps
@@ -1763,7 +1770,7 @@ static void gss_score_candidates(GumbelSimState *g, TreeData *t, int rank_only) 
             if (q < min_q) min_q = q;
             if (q > max_q) max_q = q;
         }
-        double q_denom = fmax(max_q - min_q, 1e-8);
+        double q_denom = fmax(max_q - min_q, g->sel.q_spread_floor);
         double cvr = (g->sel.c_visit_root >= 0.0) ? g->sel.c_visit_root : g->sel.c_visit;
         double q_scale;
   /* q_visit_exp < 0 = LOG mode with the floor INSIDE the log:
@@ -3468,7 +3475,7 @@ static int32_t tree_gumbel_select_child(const TreeData *t, int32_t node_id,
                                          double c_scale, double c_visit,
                                          double q_visit_exp, int32_t global_max_visit,
                                          double q_visit_floor, int vloss_weight,
-                                         int vloss_mode) {
+                                         int vloss_mode, double q_spread_floor) {
     int32_t n_ch = t->num_children[node_id];
     int32_t off = t->children_offset[node_id];
     if (n_ch <= 0) return 0;
@@ -3591,7 +3598,7 @@ static int32_t tree_gumbel_select_child(const TreeData *t, int32_t node_id,
         if (cq < min_q) min_q = cq;
         if (cq > max_q) max_q = cq;
     }
-    double q_denom = fmax(max_q - min_q, 1e-8);
+    double q_denom = fmax(max_q - min_q, q_spread_floor);
     /* Global-scale mode: use the root's max-visit (passed in) instead of this
      * node's local max_visit, so deep low-visit nodes don't collapse to the
      * c_scale*c_visit floor. global_max_visit<=0 keeps legacy local behavior. */
@@ -3724,7 +3731,7 @@ static int32_t tree_gumbel_collect_leaf(const TreeData *t, int32_t root_id,
                                             sel->q_visit_exp,
                                             sel->q_global_scale ? root_max_visit : 0,
                                             sel->q_visit_floor, sel->vloss_weight,
-                                            sel->vloss_mode);
+                                            sel->vloss_mode, sel->q_spread_floor);
         } else {
             slot = tree_select_child(t, node, sel->c_puct, sel->fpu_reduction,
                                      sel->vloss_weight, VLOSS_MODE_LEGACY);
@@ -4888,16 +4895,24 @@ static PyObject *MCTSTree_start_gumbel_sims(MCTSTreeObject *self, PyObject *args
     /* optional; how an in-flight walker is VALUED. 0 = LEGACY (parallel-PUCT
      * pessimism) keeps every existing caller bit-identical. */
     int vloss_mode = VLOSS_MODE_LEGACY;
+    /* optional; floor on the completed-Q spread the min-max rescale divides by
+     * (#1582). 1e-8 = the legacy epsilon, bit-identical. */
+    double q_spread_floor = 1e-8;
 
-    if (!PyArg_ParseTuple(args, "OOOOOOOddddpO|iiiOdididddi",
+    if (!PyArg_ParseTuple(args, "OOOOOOOddddpO|iiiOdididddid",
                           &root_cbs_list, &root_ids_obj, &remaining_list,
                           &gumbels_list, &priors_list, &budget_obj, &root_qs_obj,
                           &c_scale, &c_visit, &c_puct, &fpu_reduction, &full_tree,
                           &enc_buf_obj, &vloss_weight, &target_batch, &input_history_lc0_root,
                           &rel_buf_obj, &q_visit_exp, &q_global_scale, &q_visit_floor,
                           &halving_div, &c_visit_root, &c_scale_root, &q_visit_exp_root,
-                          &vloss_mode))
+                          &vloss_mode, &q_spread_floor))
         return NULL;
+
+    if (!(q_spread_floor > 0.0) || !isfinite(q_spread_floor)) {
+        PyErr_SetString(PyExc_ValueError, "q_spread_floor must be finite and > 0");
+        return NULL;
+    }
 
     if (vloss_mode != VLOSS_MODE_LEGACY && vloss_mode != VLOSS_MODE_VIRTUAL_MEAN) {
         PyErr_SetString(PyExc_ValueError,
@@ -5058,6 +5073,7 @@ static PyObject *MCTSTree_start_gumbel_sims(MCTSTreeObject *self, PyObject *args
     g->sel.full_tree = full_tree;
     g->sel.vloss_weight = (vloss_weight > 0) ? vloss_weight : 0;
     g->sel.vloss_mode = vloss_mode;
+    g->sel.q_spread_floor = q_spread_floor;
     g->halving_div = (halving_div >= 2) ? halving_div : 2;
     g->allocated = 1;
 
@@ -7441,6 +7457,13 @@ PyMODINIT_FUNC PyInit__mcts_tree(void) {
      * tests/test_gumbel_config_validation.py greps this file for it, to keep the
      * Python MIN_TOPK refusal the single authority on where that knob is
      * clamped. The tripwire is coarse on purpose -- do not weaken it.) */
+    /* 1 = start_gumbel_sims takes the optional trailing q_spread_floor (#1582).
+     * The Python driver passes it only off its default, so a build without it
+     * still runs the default search and refuses a non-default floor. */
+    if (PyModule_AddIntConstant(m, "GSS_Q_SPREAD_FLOOR_ARG", 1) < 0) {
+        Py_DECREF(m);
+        return NULL;
+    }
     if (PyModule_AddIntConstant(m, "GSS_MAX_CANDS", GSS_MAX_CANDS) < 0) {
         Py_DECREF(m);
         return NULL;

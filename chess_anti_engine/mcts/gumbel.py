@@ -50,6 +50,14 @@ from chess_anti_engine.mcts.sampling import sample_action_with_temperature  # no
 from chess_anti_engine.utils.numpy_helpers import softmax_1d as _softmax  # noqa: E402
 
 
+# Floor on the completed-Q spread the min-max rescale divides by (#1582),
+# `GumbelConfig.q_spread_floor`. 1e-8 is the legacy epsilon (bit-identical).
+DEFAULT_Q_SPREAD_FLOOR = 1e-8
+# A spread is at most 2 (Q in [-1, 1]); a floor above it compresses every
+# spread, which is a different transform rather than a floor.
+MAX_Q_SPREAD_FLOOR = 2.0
+
+
 # Dataset-mean default for the volatility anchor; re-derive per experiment
 # (see configs/exp_volatility_search.yaml) — this is the single source the
 # SearchConfig/TrialConfig/worker plumbing defaults mirror.
@@ -446,6 +454,17 @@ class GumbelConfig:
     # `halving_rounds_left` below -- see their note, the Python path having its
     # own hardcoded div-2 copy was a real defect.
     halving_div: int = 2
+    # Floor on the completed-Q spread that the min-max rescale divides by
+    # (`rescale` in `_completed_q_transform`; `fmax(max_q - min_q, F)` at both C
+    # sites, root halving and descent). The default 1e-8 is the legacy epsilon
+    # and bit-identical: ANY spread is stretched to [0, 1], so in a decided
+    # position -- every Q within rounding of +-1 -- a 1e-6 difference gets the
+    # full c_scale*(c_visit+max_visit) authority and decides the move (#1582).
+    # A larger F leaves spreads below F compressed to spread/F, so differences
+    # far below F stop overriding the prior; spreads >= F are unchanged. BOTH
+    # paths read it: the C as the optional trailing `start_gumbel_sims` arg
+    # (passed only off the default), the Python in `_completed_q_transform`.
+    q_spread_floor: float = DEFAULT_Q_SPREAD_FLOOR
     # Root-halving c_visit override (value-transform floor at the root sequential-
     # halving site only; descent keeps c_visit). Root and descent want different
     # floors: a large root floor (~670) makes one c_scale fit every sim count's
@@ -739,6 +758,13 @@ def validate_gumbel_config(cfg: GumbelConfig, *, where: str) -> None:
             runs_instead=f"a {MIN_TOPK}-candidate root",
         )
     )
+    floor = float(cfg.q_spread_floor)
+    if math.isfinite(floor) and not 0.0 < floor <= MAX_Q_SPREAD_FLOOR:
+        problems.append(
+            f"q_spread_floor={floor!r} is outside (0, {MAX_Q_SPREAD_FLOOR}]: the C "
+            "search refuses <= 0, and a floor above the largest possible spread "
+            "compresses every spread rather than flooring the small ones"
+        )
     problems.extend(_c_only_knob_problems(cfg))
     if problems:
         raise ValueError(f"{where}: " + "; ".join(problems))
@@ -1099,7 +1125,7 @@ def _completed_q_transform(
     qvalues: np.ndarray,
     raw_value: float,
     cfg: GumbelConfig,
-    epsilon: float = 1e-8,
+    epsilon: float | None = None,
     sigma_factor: float = 1.0,
     fpu_penalty: float = 0.0,
     root: bool = False,
@@ -1117,6 +1143,9 @@ def _completed_q_transform(
     (only the softmax-invariant min shift is applied), so authority is
     proportional to the real value distinction. Used only by the stored-target
     arm (``GumbelConfig.target_q_rescale``); the play arm always rescales.
+
+    ``epsilon`` is the spread floor the rescale divides by; None (every caller)
+    reads ``cfg.q_spread_floor``, whose default is the legacy 1e-8.
 
     ``sigma_factor`` scales the sigma(q) constant (volatility_q_scale) and
     ``fpu_penalty`` is subtracted from the unvisited-children mix value
@@ -1160,7 +1189,8 @@ def _completed_q_transform(
     max_q = float(completed.max())
     completed = completed - min_q
     if rescale:
-        completed = completed / max(max_q - min_q, float(epsilon))
+        floor = float(cfg.q_spread_floor) if epsilon is None else float(epsilon)
+        completed = completed / max(max_q - min_q, floor)
     max_visit = int(visits_f.max(initial=0.0))
     if max_visit_cap > 0 and max_visit > max_visit_cap:
         max_visit = int(max_visit_cap)
