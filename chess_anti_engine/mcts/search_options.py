@@ -37,6 +37,8 @@ from dataclasses import dataclass
 from collections.abc import Mapping
 
 from chess_anti_engine.mcts.gumbel import (
+    DEFAULT_Q_SPREAD_FLOOR,
+    MAX_Q_SPREAD_FLOOR,
     PLAY_PUCT_DEFAULTS,
     PLAY_SEARCH_DEFAULTS,
     PLAY_SEARCH_VLOSS_WEIGHT,
@@ -209,6 +211,15 @@ SEARCH_OPTIONS: tuple[SearchOption, ...] = (
         "Gumbel root candidates m = min(Topk, n_legal, max(2,(budget+1)//2)). "
         "The budget cap means Topk stops binding once it exceeds half the "
         "chunk budget -- a Topk sweep at a small ChunkSims measures nothing.",
+    ),
+    SearchOption(
+        "QSpreadFloor", "string", "q_spread_floor", DEFAULT_Q_SPREAD_FLOOR,
+        _GUMBEL_PATHS, DEFAULT_Q_SPREAD_FLOOR, MAX_Q_SPREAD_FLOOR,
+        "Floor on the completed-Q spread the min-max rescale divides by, at "
+        "the root halving and in the descent (#1582). 1e-8 (default) is the "
+        "legacy epsilon: any spread, however small, gets the full value-"
+        "transform authority, so in a decided position a 1e-6 Q difference "
+        "decides the move. A larger floor compresses spreads below it.",
     ),
     SearchOption(
         "GumbelScale", "string", "root_noise_scale", 0.0,

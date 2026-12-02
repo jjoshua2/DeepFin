@@ -1181,6 +1181,8 @@ def _build_engine(
   # Root Gumbel-noise strength (UCI `GumbelScale`). 0 = the deterministic
   # search every prior build ran.
     root_noise_scale: float = 0.0,
+  # Completed-Q spread floor (UCI `QSpreadFloor`, #1582); 1e-8 = legacy.
+    q_spread_floor: float = 1e-8,
     n_walkers: int,
     vloss_weight: int,
     walker_gather: int,
@@ -1219,6 +1221,7 @@ def _build_engine(
             q_visit_exp_root=q_visit_exp_root,
             policy_temp=policy_temp,
             halving_div=halving_div,
+            q_spread_floor=float(q_spread_floor),
             add_noise=False,
             input_history_encoding=input_history_encoding,
             input_extra_features=input_extra_features,
@@ -1453,6 +1456,12 @@ def _build_parser() -> argparse.ArgumentParser:
              "policy TARGET and never runs during play.",
     )
     p.add_argument(
+        "--q-spread-floor", type=float, default=1e-8,
+        help="Floor on the completed-Q spread the min-max rescale divides by "
+             "(#1582). 1e-8 (default) is the legacy epsilon. Also UCI "
+             "`QSpreadFloor`.",
+    )
+    p.add_argument(
         "--halving-div", type=int, default=2,
         help="Gumbel sequential-halving divisor: each round keeps "
              "ceil(n_cands/div). 2 = standard halving (default). Also UCI "
@@ -1654,6 +1663,7 @@ _SEARCH_OPTION_ARG: Mapping[str, str | None] = {
     "cpuct_factor": "cpuct_factor",
     "cpuct_base": "cpuct_base",
     "fpu_reduction": "fpu_reduction",
+    "q_spread_floor": "q_spread_floor",
 }
 
 
@@ -1681,6 +1691,7 @@ class _EngineSearchKwargs(TypedDict):
     halving_div: int
     root_noise_scale: float
     vloss_weight: int
+    q_spread_floor: float
 
 
 def _engine_search_kwargs(args: argparse.Namespace) -> _EngineSearchKwargs:
@@ -1715,6 +1726,7 @@ def _engine_search_kwargs(args: argparse.Namespace) -> _EngineSearchKwargs:
         "halving_div": int(args.halving_div),
         "root_noise_scale": float(args.gumbel_scale),
         "vloss_weight": int(args.vloss_weight),
+        "q_spread_floor": float(args.q_spread_floor),
     }
 
 

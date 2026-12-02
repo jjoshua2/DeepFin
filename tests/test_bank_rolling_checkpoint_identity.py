@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +48,23 @@ def _bank(root: Path) -> Path:
 
 def _markers(bank: Path) -> list[str]:
     return sorted(p.read_text() for p in bank.rglob("trainer.pt"))
+
+
+def _committed_markers_while_live(bank: Path) -> list[str] | None:
+    """Committed markers read beside a RUNNING daemon, or None if a pass moved under the scan.
+
+    The daemon stages each copy in ``.bank-stage-*`` and renames it into place,
+    then trims obsolete entries. A scan concurrent with that sees staged
+    copies (not banked yet) and entries that are renamed or trimmed between
+    ``rglob`` and the read. Staged copies are skipped; a vanished entry makes
+    this reading void, and the caller polls again. ``_markers`` stays strict
+    for a bank no daemon is touching.
+    """
+    try:
+        return sorted(p.read_text() for p in bank.rglob("trainer.pt")
+                      if not any(part.startswith(".bank-stage-") for part in p.relative_to(bank).parts))
+    except FileNotFoundError:
+        return None
 
 
 def _snapshot(bank: Path) -> dict[str, bytes]:
@@ -264,21 +282,33 @@ def test_source_change_during_copy_is_not_published(tmp_path: Path, monkeypatch:
     assert (new / "trainer.pt").read_text() == "changed during copy"
 
 
-def test_provenance_write_failure_is_before_publication(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("step", ["pending_write", "final_rename"])
+def test_provenance_write_failure_is_before_publication(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                        step: str) -> None:
     module = load_script_module("bank_rolling_checkpoints.py", "bank_identity_metadata_failure")
     tune, bank = tmp_path / "tune", tmp_path / "bank"
     _checkpoint(tune, "train_trial_A", 5, "old", 10)
     module.bank_once(tune, bank, every=5, keep=1)
     before = _snapshot(bank)
     _checkpoint(tune, "train_trial_B", 10, "new", 20)
-    write = Path.write_text
+    if step == "pending_write":
+        write = Path.write_text
 
-    def fail(path: Path, *args: Any, **kwargs: Any) -> int:
-        if path.name == ".bank-provenance.json":
-            raise OSError("injected provenance failure")
-        return write(path, *args, **kwargs)
+        def fail_write(path: Path, *args: Any, **kwargs: Any) -> int:
+            if path.name == ".bank-provenance.pending.json":
+                raise OSError("injected provenance failure")
+            return write(path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "write_text", fail)
+        monkeypatch.setattr(Path, "write_text", fail_write)
+    else:
+        replace = os.replace
+
+        def fail_replace(src: Any, dst: Any) -> None:
+            if Path(dst).name == ".bank-provenance.json":
+                raise OSError("injected provenance failure")
+            replace(src, dst)
+
+        monkeypatch.setattr(module.os, "replace", fail_replace)
     with pytest.raises(OSError, match="injected"):
         module.bank_once(tune, bank, every=5, keep=1)
     assert _snapshot(bank) == before
@@ -308,9 +338,13 @@ def test_partial_publication_failure_reports_unconfirmed_cap_and_retry_recovers(
     monkeypatch.setattr(Path, "rename", fail_second)
     with pytest.raises(OSError, match="injected"):
         module.bank_once(tune, bank, every=5, keep=2)
-    assert _markers(bank) == ["newD", "oldA", "oldB"]
-    assert "global KEEP not confirmed" in capsys.readouterr().err
-    assert not list(bank.glob(".bank-stage-*"))
+    assert _committed(bank) == ["newD", "oldA", "oldB"]
+    err = capsys.readouterr().err
+    assert "global KEEP not confirmed" in err
+    # C's copy was verified before its rename failed: a complete stage is left for the next pass.
+    (stage,) = bank.glob(".bank-stage-*")
+    assert (stage / "trainer.pt").read_text() == "newC"
+    assert f"left {stage.name} for the next pass to publish" in err
     monkeypatch.setattr(Path, "rename", rename)
     module.bank_once(tune, bank, every=5, keep=2)
     assert _markers(bank) == ["newC", "newD"]
@@ -813,7 +847,7 @@ shutil.copytree = _racing_copy
                 os.utime(new, ns=(20, 20))
             release.touch()
             deadline = time.monotonic() + 10
-            while _markers(_bank(root)) != ["completed B"]:
+            while _committed_markers_while_live(_bank(root)) != ["completed B"]:
                 assert child.poll() is None, errors.read_text()
                 assert time.monotonic() < deadline, "source was not banked on a later poll"
                 time.sleep(.01)
@@ -828,6 +862,496 @@ shutil.copytree = _racing_copy
                 os.killpg(child.pid, signal.SIGKILL)
                 child.wait(timeout=3)
     assert child.returncode is not None
+
+
+def _gone(pid: int) -> bool:
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().split(")")[-1].split()[0] == "Z"
+    except (FileNotFoundError, ProcessLookupError):
+        return True
+
+
+def _committed(bank: Path) -> list[str]:
+    return sorted(p.read_text() for p in bank.glob("bank_*/trainer.pt"))
+
+
+_PARK = """
+def _park():
+    Path({entered!r}).write_text(str(os.getpid()))
+    import time as _time
+    _time.sleep(60)
+"""
+# Where a pass is killed, as code injected into the helper. Each parks the pass in that state.
+_KILL_POINTS = {
+    # pending provenance written, copy not started: metadata only
+    "after_pending": """
+_real_copy = shutil.copytree
+def _parked_copy(src, dst, **kwargs):
+    _park()
+shutil.copytree = _parked_copy
+""",
+    # part of the payload copied (trainer.pt truncated, sidecar missing)
+    "mid_copy": """
+_real_copy = shutil.copytree
+def _parked_copy(src, dst, **kwargs):
+    (Path(dst) / "trainer.pt").write_text("")
+    _park()
+shutil.copytree = _parked_copy
+""",
+    # whole payload copied, source check and final provenance not yet done
+    "copied_unverified": """
+_real_copy = shutil.copytree
+def _parked_copy(src, dst, **kwargs):
+    _real_copy(src, dst, **kwargs)
+    _park()
+shutil.copytree = _parked_copy
+""",
+    # final provenance written, rename to the entry name not yet done
+    "verified_unpublished": """
+_real_rename = Path.rename
+def _parked_rename(self, target):
+    if self.name.startswith(".bank-stage-"):
+        _park()
+    return _real_rename(self, target)
+Path.rename = _parked_rename
+""",
+    # the pass failed after the copy (final marker write fails), and its cleanup is
+    # killed after deleting the first payload file
+    "mid_removal": """
+_real_replace = os.replace
+def _failing_replace(src, dst):
+    if str(dst).endswith(".bank-provenance.json"):
+        raise OSError("injected final-marker failure")
+    return _real_replace(src, dst)
+os.replace = _failing_replace
+_real_delete = _delete
+def _delete(path):
+    _real_delete(path)
+    _park()
+""",
+    # B published, the KEEP=1 trim of A not yet done
+    "before_trim": """
+_real_rmtree = shutil.rmtree
+def _parked_rmtree(path, *args, **kwargs):
+    if Path(path).name.startswith("bank_"):
+        _park()
+    return _real_rmtree(path, *args, **kwargs)
+shutil.rmtree = _parked_rmtree
+""",
+}
+
+
+def _kill_a_parked_pass(tmp_path: Path, script: Path, tune: Path, point: str, how: str, keep: int,
+                        before_signal=None) -> None:
+    """Run one pass until it parks at ``point``, call ``before_signal``, signal its
+    process group, and return once the helper has exited."""
+    import signal
+    import time
+
+    entered = tmp_path / "parked"
+    _inject_helper(script, (_PARK + _KILL_POINTS[point]).format(entered=str(entered)))
+    env = {"PATH": "/usr/bin:/bin", "ONCE": "1", "EVERY": "5", "KEEP": str(keep), "SLEEP": "600",
+           "TUNE_DIR": str(tune)}
+    child = subprocess.Popen(["bash", str(script)], env=env, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        deadline = time.monotonic() + 30
+        while not (entered.exists() and entered.read_text()):
+            assert child.poll() is None, "the pass ended before it parked"
+            assert time.monotonic() < deadline, "the pass never parked"
+            time.sleep(.01)
+        helper_pid = int(entered.read_text())
+        if before_signal is not None:
+            before_signal()
+        os.killpg(child.pid, getattr(signal, how))
+        child.wait(timeout=10)
+        deadline = time.monotonic() + 10
+        while not _gone(helper_pid):
+            assert time.monotonic() < deadline, "the bank pass outlived its signal"
+            time.sleep(.01)
+    finally:
+        if child.poll() is None:
+            os.killpg(child.pid, signal.SIGKILL)
+            child.wait(timeout=10)
+    shutil.copy2(SCRIPTS / "bank_rolling_checkpoints.py", script.with_suffix(".py"))  # uninjected helper
+
+
+def _two_sources_a_banked(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
+    root, script = _checkout(tmp_path)
+    tune = tmp_path / "tune"
+    bank = _bank(root)
+    _checkpoint(tune, "train_trial_A", 5, "A", 10)
+    assert _run(script, tune, keep=2).returncode == 0
+    assert _committed(bank) == ["A"]
+    source_b = _checkpoint(tune, "train_trial_B", 5, "B", 20)
+    (source_b / "pid_state.json").write_text('{"pid": "B"}')  # a sidecar: the payload is not one file
+    os.utime(source_b, ns=(20, 20))
+    return script, tune, bank, source_b
+
+
+# killed at -> (stage left by the kill?, fate at the next pass, committed after it), per source state
+_MATRIX = {
+    ("after_pending", "kept"): (True, "remove", ["A", "B"]),
+    ("after_pending", "pruned"): (True, "remove", ["A"]),
+    ("mid_copy", "kept"): (True, "remove", ["A", "B"]),
+    ("mid_copy", "pruned"): (True, "pin", ["A"]),
+    ("copied_unverified", "kept"): (True, "remove", ["A", "B"]),
+    ("copied_unverified", "pruned"): (True, "publish", ["A", "B"]),
+    ("verified_unpublished", "kept"): (True, "publish", ["A", "B"]),
+    ("verified_unpublished", "pruned"): (True, "publish", ["A", "B"]),
+    ("mid_removal", "kept"): (True, "remove", ["A", "B"]),
+    ("mid_removal", "pruned"): (True, "pin", ["A"]),
+    ("before_trim", "kept"): (False, None, ["B"]),
+    ("before_trim", "pruned"): (False, None, ["B"]),
+}
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc-based exit wait")
+@pytest.mark.parametrize(("point", "source"), sorted(_MATRIX))
+def test_sigkill_at_every_step_loses_no_committed_entry_and_no_only_copy(tmp_path: Path, point: str,
+                                                                         source: str) -> None:
+    """KEEP=2 with A committed and B new (KEEP=1 for the trim step). The source is
+    pruned, if at all, while the pass is parked, as Ray does without the bank lock."""
+    leaves_stage, fate, committed = _MATRIX[point, source]
+    script, tune, bank, source_b = _two_sources_a_banked(tmp_path)
+    keep = 1 if point == "before_trim" else 2
+
+    _kill_a_parked_pass(tmp_path, script, tune, point, "SIGKILL", keep,
+                        before_signal=(lambda: shutil.rmtree(source_b)) if source == "pruned" else None)
+
+    staged = list(bank.glob(".bank-stage-*"))
+    assert len(staged) == (1 if leaves_stage else 0)
+    result = _run(script, tune, keep=keep)
+    assert result.returncode == 0, result.stderr
+    assert _committed(bank) == committed
+    left = list(bank.glob(".bank-stage-*"))
+    if fate == "pin":
+        assert left == staged
+        assert f"WARNING: keeping {staged[0].name} as a pinned legacy slot" in result.stderr
+    else:
+        assert left == []
+    if fate == "publish":
+        assert f"finished publishing a dead pass's stage {staged[0].name}" in result.stdout
+        (published,) = [p for p in bank.glob("bank_*") if (p / "trainer.pt").read_text() == "B"]
+        assert (published / "pid_state.json").read_text() == '{"pid": "B"}'
+    if fate == "remove":
+        assert f"removing orphaned stage {staged[0].name}" in result.stdout
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc-based exit wait")
+@pytest.mark.parametrize("point", ["copied_unverified", "verified_unpublished"])
+@pytest.mark.parametrize("source", ["kept", "pruned"])
+def test_sigterm_cleanup_applies_the_same_stage_fate(tmp_path: Path, point: str, source: str) -> None:
+    """SIGTERM runs the pass's own cleanup, which uses stage_fate: an unverified copy
+    of a source that still holds B is removed; anything that may be the only copy
+    is left for the next pass, which publishes it."""
+    script, tune, bank, source_b = _two_sources_a_banked(tmp_path)
+
+    _kill_a_parked_pass(tmp_path, script, tune, point, "SIGTERM", 2,
+                        before_signal=(lambda: shutil.rmtree(source_b)) if source == "pruned" else None)
+
+    staged = list(bank.glob(".bank-stage-*"))
+    assert len(staged) == (0 if (point, source) == ("copied_unverified", "kept") else 1)
+    assert _committed(bank) == ["A"]
+    result = _run(script, tune, keep=2)
+    assert result.returncode == 0, result.stderr
+    assert list(bank.glob(".bank-stage-*")) == []
+    assert _committed(bank) == ["A", "B"]
+
+
+def test_a_copy_whose_source_is_pruned_mid_copy_is_not_deleted_by_the_failing_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review finding (R3): Ray prunes B while the bank copies it, the copy then errors.
+    The pass's own cleanup used to delete the byte-complete stage, B's only copy."""
+    module = load_script_module("bank_rolling_checkpoints.py", "bank_identity_pruned_mid_copy")
+    tune, bank = tmp_path / "tune", tmp_path / "bank"
+    _checkpoint(tune, "train_trial_A", 5, "A", 10)
+    module.bank_once(tune, bank, every=5, keep=2)
+    source_b = _checkpoint(tune, "train_trial_B", 5, "B", 20)
+    real_copy = shutil.copytree
+
+    def copy_then_prune(src: Any, dst: Any, **kwargs: Any) -> Any:
+        real_copy(src, dst, **kwargs)
+        shutil.rmtree(source_b)
+        raise OSError("injected copy error after the source was pruned")
+
+    monkeypatch.setattr(module.shutil, "copytree", copy_then_prune)
+    with pytest.raises(module.TransientSourceError):
+        module.bank_once(tune, bank, every=5, keep=2)
+    assert len(list(bank.glob(".bank-stage-*"))) == 1
+    monkeypatch.setattr(module.shutil, "copytree", real_copy)
+    module.bank_once(tune, bank, every=5, keep=2)
+    assert list(bank.glob(".bank-stage-*")) == []
+    assert _committed(bank) == ["A", "B"]
+
+
+def _fate_stage(module: Any, tmp_path: Path, *, marker: str | None, digests: bool = True,
+                payload: bool = True) -> tuple[Path, Path]:
+    """A stage of source B with the given marker (pending/final/None), as the pass writes it."""
+    source = _checkpoint(tmp_path / "tune", "train_trial_B", 5, "B", 20)
+    (source / "pid_state.json").write_text("{}")
+    entry = module.Entry(module._identity(source.resolve()), 5, source.resolve(), 20, module._signature(source))
+    stage = tmp_path / "bank" / ".bank-stage-ab12cd34"
+    stage.mkdir(parents=True)
+    meta = entry.metadata()
+    if digests:
+        meta["payload"] = module._payload(source)
+    if marker is not None:
+        name = ".bank-provenance.json" if marker == "final" else ".bank-provenance.pending.json"
+        (stage / name).write_text(json.dumps(meta))
+    if payload:
+        for name in ("trainer.pt", "pid_state.json"):
+            shutil.copy2(source / name, stage / name)
+    return stage, source
+
+
+@pytest.mark.parametrize("marker", ["pending", "final", None])
+@pytest.mark.parametrize("source", ["kept", "pruned"])
+def test_stage_fate_rule_1_metadata_only_is_removed_whatever_the_source(tmp_path: Path, marker: str | None,
+                                                                         source: str) -> None:
+    module = load_script_module("bank_rolling_checkpoints.py", "bank_identity_fate_1")
+    stage, src = _fate_stage(module, tmp_path, marker=marker, payload=False)
+    if source == "pruned":
+        shutil.rmtree(src)
+    assert module.stage_fate(stage)[0] == module.REMOVE
+
+
+@pytest.mark.parametrize(("source", "tamper", "fate"), [
+    ("kept", None, "remove"),               # the source is the copy
+    ("kept", "trainer", "remove"),
+    ("pruned", None, "publish"),            # verified against the recorded digests
+    ("pruned", "trainer", "pin"),           # damaged: never deleted, never published
+    ("pruned", "missing_sidecar", "pin"),
+    ("pruned", "extra_file", "pin"),
+    ("pruned", "no_digests", "pin"),        # nothing recorded to verify against
+])
+def test_stage_fate_rule_2_unverified_payload(tmp_path: Path, source: str, tamper: str | None, fate: str) -> None:
+    module = load_script_module("bank_rolling_checkpoints.py", "bank_identity_fate_2")
+    stage, src = _fate_stage(module, tmp_path, marker="pending", digests=tamper != "no_digests")
+    _tamper(stage, tamper)
+    if source == "pruned":
+        shutil.rmtree(src)
+    assert module.stage_fate(stage)[0] == fate
+
+
+def _tamper(stage: Path, tamper: str | None) -> None:
+    if tamper == "trainer":
+        (stage / "trainer.pt").write_text("b")
+    elif tamper == "missing_trainer":
+        (stage / "trainer.pt").unlink()
+    elif tamper == "missing_sidecar":
+        (stage / "pid_state.json").unlink()
+    elif tamper == "extra_file":
+        (stage / "stray").write_text("x")
+
+
+@pytest.mark.parametrize(("tamper", "fate"), [
+    (None, "publish"),
+    ("trainer", "pin"),            # trainer.pt re-checked against the digest at publish
+    ("missing_trainer", "pin"),
+    ("missing_sidecar", "pin"),
+    ("no_digests", "pin"),         # e.g. an operator-renamed entry from before digests: kept, not guessed
+])
+@pytest.mark.parametrize("source", ["kept", "pruned"])
+def test_stage_fate_rule_3_marked_complete(tmp_path: Path, tamper: str | None, fate: str, source: str) -> None:
+    module = load_script_module("bank_rolling_checkpoints.py", "bank_identity_fate_3")
+    stage, src = _fate_stage(module, tmp_path, marker="final", digests=tamper != "no_digests")
+    _tamper(stage, tamper)
+    if source == "pruned":
+        shutil.rmtree(src)
+    assert module.stage_fate(stage)[0] == fate
+
+
+def test_a_complete_stage_whose_entry_name_is_taken_is_pinned_and_the_entry_untouched(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    module = load_script_module("bank_rolling_checkpoints.py", "bank_identity_fate_taken")
+    stage, _src = _fate_stage(module, tmp_path, marker="final")
+    fate, entry, _why = module.stage_fate(stage)
+    assert fate == module.PUBLISH
+    taken = stage.parent / entry.name
+    taken.mkdir()
+    (taken / "trainer.pt").write_text("someone else's")
+    module._recover_stages(stage.parent)
+    assert (stage / "trainer.pt").read_text() == "B"
+    assert (taken / "trainer.pt").read_text() == "someone else's"
+    assert f"WARNING: keeping {stage.name} as a pinned legacy slot" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("marker", ["pending", "final"])
+def test_a_recorded_payload_whose_trainer_pt_is_not_a_regular_file_is_never_published(tmp_path: Path,
+                                                                                      marker: str) -> None:
+    module = load_script_module("bank_rolling_checkpoints.py", "bank_identity_fate_link")
+    stage, src = _fate_stage(module, tmp_path, marker=marker)
+    name = ".bank-provenance.json" if marker == "final" else ".bank-provenance.pending.json"
+    meta = json.loads((stage / name).read_text())
+    (stage / "trainer.pt").unlink()
+    (stage / "trainer.pt").symlink_to("elsewhere")
+    meta["payload"]["trainer.pt"] = ["l", "elsewhere"]  # digests that would match the link
+    (stage / name).write_text(json.dumps(meta))
+    shutil.rmtree(src)
+    assert module.stage_fate(stage)[0] == module.PIN
+
+
+def test_stage_fate_payload_without_a_readable_marker_is_pinned(tmp_path: Path) -> None:
+    module = load_script_module("bank_rolling_checkpoints.py", "bank_identity_fate_unmarked")
+    stage, _src = _fate_stage(module, tmp_path, marker=None)
+    assert module.stage_fate(stage)[0] == module.PIN
+
+
+@pytest.mark.parametrize("source", ["kept", "pruned"])
+def test_an_interrupted_removal_never_leaves_a_stage_that_looks_complete(tmp_path: Path, source: str,
+                                                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    """Codex P2: deleting a complete stage must invalidate its marker first, so a
+    removal cut short after one sidecar is never published as complete."""
+    module = load_script_module("bank_rolling_checkpoints.py", "bank_identity_interrupted_removal")
+    stage, src = _fate_stage(module, tmp_path, marker="final")
+    assert module.stage_fate(stage)[0] == module.PUBLISH
+    real_delete = module._delete
+
+    def delete_one_then_die(path: Path) -> None:
+        real_delete(path)
+        raise KeyboardInterrupt  # stands in for the kill
+
+    monkeypatch.setattr(module, "_delete", delete_one_then_die)
+    with pytest.raises(KeyboardInterrupt):
+        module._remove_stage(stage)
+    assert not (stage / ".bank-provenance.json").exists()
+    assert (stage / ".bank-provenance.pending.json").is_file()  # the marker goes last
+    if source == "pruned":
+        shutil.rmtree(src)
+    assert module.stage_fate(stage)[0] == (module.REMOVE if source == "kept" else module.PIN)
+
+
+def _stage(bank: Path, files: dict[str, str]) -> Path:
+    stage = bank / ".bank-stage-ab12cd34"
+    stage.mkdir(parents=True)
+    for name, text in files.items():
+        (stage / name).write_text(text)
+    return stage
+
+
+@pytest.mark.parametrize("files", [{}, {".bank-provenance.pending.json": '{"format_ver'}])
+def test_a_stage_whose_copy_never_started_is_removed(tmp_path: Path, files: dict[str, str]) -> None:
+    root, script = _checkout(tmp_path)
+    tune = tmp_path / "tune"
+    _checkpoint(tune, "train_trial_A", 5, "A")
+    bank = _bank(root)
+    _stage(bank, files)
+
+    result = _run(script, tune, keep=1)
+
+    assert result.returncode == 0, result.stderr
+    assert list(bank.glob(".bank-stage-*")) == []
+    assert _committed(bank) == ["A"]
+
+
+@pytest.mark.parametrize("files", [
+    {"trainer.pt": "B"},  # the previous version wrote no pending marker
+    {"trainer.pt": "B", ".bank-provenance.pending.json": '{"format_ver'},  # unreadable marker, copied bytes
+    {"trainer.pt": "B", ".bank-provenance.json": "{}"},  # final provenance that does not validate
+])
+def test_a_stage_that_cannot_be_proven_incomplete_is_pinned(tmp_path: Path, files: dict[str, str]) -> None:
+    root, script = _checkout(tmp_path)
+    tune = tmp_path / "tune"
+    _checkpoint(tune, "train_trial_A", 5, "A")
+    bank = _bank(root)
+    stage = _stage(bank, files)
+    before = _snapshot(bank)
+
+    result = _run(script, tune, keep=1)
+
+    assert result.returncode != 0
+    assert f"WARNING: keeping {stage.name} as a pinned legacy slot" in result.stderr
+    assert "1 unidentified legacy entries consume KEEP=1" in result.stderr
+    assert _snapshot(bank) == before
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc/locks")
+def test_stages_are_resolved_only_under_the_bank_lock(tmp_path: Path) -> None:
+    """A stage seen while another pass holds the lock may be that pass's live
+    copy: the resolution must wait for the lock."""
+    import fcntl
+    import time
+
+    root, script = _checkout(tmp_path)
+    tune = tmp_path / "tune"
+    _checkpoint(tune, "train_trial_A", 5, "A")
+    bank = _bank(root)
+    stage = _stage(bank, {})  # a stage the next pass would remove
+    lock = bank / ".bank.lock"
+    lock.touch()
+    env = {"PATH": "/usr/bin:/bin", "ONCE": "1", "EVERY": "5", "KEEP": "2", "SLEEP": "600", "TUNE_DIR": str(tune)}
+    with open(lock, "rb") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        child = subprocess.Popen(["bash", str(script)], env=env, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, text=True)
+        try:
+            inode = os.stat(lock).st_ino
+            deadline = time.monotonic() + 30
+            while not any("->" in line and f":{inode} " in line
+                          for line in Path("/proc/locks").read_text().splitlines()):
+                assert child.poll() is None, child.communicate()
+                assert time.monotonic() < deadline, "the pass never waited for the bank lock"
+                time.sleep(.01)
+            assert stage.is_dir()  # the waiting pass has not touched it
+        finally:
+            fcntl.flock(held, fcntl.LOCK_UN)
+        _out, err = child.communicate(timeout=30)
+    assert child.returncode == 0, err
+    assert not stage.exists()
+    assert _committed(bank) == ["A"]
+
+
+def test_an_invalid_bank_entry_is_pinned_with_a_warning_not_removed(tmp_path: Path) -> None:
+    """E.g. a trim killed mid-rmtree: nothing proves it incomplete, so it stays."""
+    root, script = _checkout(tmp_path)
+    tune = tmp_path / "tune"
+    _checkpoint(tune, "train_trial_A", 5, "A")
+    bank = _bank(root)
+    husk = bank / ("bank_" + "0" * 64 + "__checkpoint_000005")
+    husk.mkdir(parents=True)
+    (husk / "trainer.pt").write_text("half")
+    before = _snapshot(bank)
+
+    result = _run(script, tune, keep=1)
+
+    assert result.returncode != 0
+    assert f"WARNING: {husk.name} has a bank entry's name but is not a valid entry" in result.stderr
+    assert _snapshot(bank) == before
+
+
+def test_the_sweep_recognises_exactly_the_names_mkdtemp_gives_a_stage(tmp_path: Path) -> None:
+    """The sweep matches mkdtemp's name shape. If CPython changes it, the next
+    pass would count a dead pass's stage as legacy again; fail here instead."""
+    import tempfile
+
+    helper = load_script_module("bank_rolling_checkpoints.py", "bank_identity_stage_names")
+    for _ in range(200):
+        made = Path(tempfile.mkdtemp(prefix=helper._STAGE_PREFIX, dir=tmp_path))
+        assert helper._STAGE_NAME.fullmatch(made.name), made.name
+    for name in (".bank-stage-abandoned", ".bank-stage-", "bank_.bank-stage-abcdefgh", ".bank-stage-ABCDEFGH"):
+        assert helper._STAGE_NAME.fullmatch(name) is None, name
+
+
+def test_a_reserved_stage_name_that_is_not_a_plain_directory_is_refused_not_removed(tmp_path: Path) -> None:
+    root, script = _checkout(tmp_path)
+    tune = tmp_path / "tune"
+    _checkpoint(tune, "train_trial_A", 5, "A", 10)
+    bank = _bank(root)
+    bank.mkdir(parents=True)
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    (target / "keep.txt").write_text("not bank data")
+    (bank / ".bank-stage-l1nk_abc").symlink_to(target)
+
+    result = _run(script, tune)
+
+    assert result.returncode != 0
+    assert "reserved stage name is not a plain directory" in result.stderr
+    assert (bank / ".bank-stage-l1nk_abc").is_symlink()
+    assert (target / "keep.txt").read_text() == "not bank data"
 
 
 @pytest.mark.parametrize("failure", ["unchanged_copy", "cleanup", "partial_trim", "banked_rewrite", "unsafe_destination"])
@@ -852,10 +1376,9 @@ def _changing_copy(src, dst, **kwargs):
     result = _real_copy(src, dst, **kwargs)
     (Path(src) / "trainer.pt").write_text("source changed")
     return result
-def _failed_cleanup(*args, **kwargs):
+def _delete(*args, **kwargs):
     raise PermissionError("stage cleanup uncertain")
 shutil.copytree = _changing_copy
-shutil.rmtree = _failed_cleanup
 ''')
     elif failure == "partial_trim":
         _inject_helper(script, '''

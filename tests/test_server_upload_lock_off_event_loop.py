@@ -43,8 +43,16 @@ passes" was wrong: load adds jitter to the WATCHDOG itself, which is the
 measured quantity. CI run 46745275712 (shard 9, attempt 1) failed at 0.276 s
 on the fixed code and passed on re-run with no change; a 5 ms watchdog with
 no upload at all reads 0.033-0.061 s at nice 19 on a busy host. The gaps are
-still measured and printed, and the real-upload yardstick keeps a coarse
-wall-clock bound as a catch-all for blocking work outside the wrapped helpers.
+still measured and printed.
+
+⚑ THE CATCH-ALL IS AN AUDIT HOOK. The wrapped helpers are named; a blocking
+call nobody wrapped would pass the witness. ``_LoopFsAudit`` records every
+blocking filesystem audit event (PEP 578: open, listdir, mkdir, remove,
+rename, rmtree, ...) raised ON THE LOOP THREAD during the real-upload and
+hot-poll tests, minus import machinery and the drain's temp file, and the test
+asserts there are none. ``os.stat`` raises no audit event, so a stat moved onto
+the loop is the one blind spot. The yardstick and hot poll also keep a coarse
+0.06 s wall-clock bound (best of 3).
 
 The blocking work is injected by wrapping ``arrays_to_samples`` — the first
 call inside the critical section — rather than by relying on a real disk flush
@@ -55,9 +63,14 @@ is only which one.
 from __future__ import annotations
 
 import asyncio
+import fnmatch
 import functools
 import hashlib
+import importlib
 import json
+import os
+import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -67,6 +80,7 @@ import pytest
 
 from chess_anti_engine.replay.buffer import ReplaySample
 from chess_anti_engine.replay.shard import (
+    UPLOAD_TAR_SUFFIX,
     ShardMeta,
     pack_shard_for_upload,
     samples_to_arrays,
@@ -170,6 +184,147 @@ def _headers() -> dict[str, str]:
         "X-CAE-Protocol-Version": "1",
         "Authorization": "Basic dTpw",  # u:p
     }
+
+
+# Filesystem audit events (PEP 578) that reach the disk. ``os.stat`` and
+# friends raise no audit event, so a stat on the loop is NOT seen here; the
+# read/write/create/delete/list operations that are the blocking FS work are.
+_BLOCKING_FS_EVENTS = frozenset({
+    "open", "os.listdir", "os.scandir", "os.mkdir", "os.rmdir", "os.remove",
+    "os.rename", "os.replace", "os.truncate", "os.chmod", "os.chown", "os.utime",
+    "os.link", "os.symlink", "shutil.rmtree", "shutil.move", "shutil.copyfile",
+    "shutil.copytree", "shutil.unpack_archive", "tarfile.extractall",
+})
+# Import machinery: a lazy import on the loop thread opens source/bytecode and
+# lists package directories. That is not request work and depends on import
+# order. Opens are excluded by what they touch (source and bytecode suffixes).
+# Directory listings are excluded by WHO lists: only when the caller is the
+# import system itself (FileFinder in <frozen importlib._bootstrap_external>,
+# or zipimport). Excluding every listing under a sys.path root, as before, also
+# hid a route that lists a directory inside the checkout or site-packages.
+_IMPORT_SUFFIXES = (".py", ".pyc", ".pyi", ".so", ".pth", ".typed")
+_IMPORT_MACHINERY_FILES = ("<frozen importlib.", "<frozen zipimport>")
+_ACTIVE_FS_AUDIT: list[_LoopFsAudit] = []
+_FS_AUDIT_HOOK_INSTALLED = False
+
+
+class _LoopFsAudit:
+    """Records blocking filesystem audit events raised ON THE LOOP THREAD.
+
+    The deterministic catch-all next to ``_ThreadWitness``: the witness names
+    the helpers it wraps; this sees any blocking FS call moved onto the loop,
+    wrapped or not. Audit hooks cannot be removed, so one process-wide hook is
+    installed once and is inert unless a recorder is armed (``with``).
+    ``allow`` holds the loop-side FS work that is there by design (fnmatch
+    patterns on the path).
+    """
+
+    def __init__(self, allow: tuple[str, ...] = ()) -> None:
+        self.allow = allow
+        self.loop_ident: int | None = None
+        self.events: list[tuple[str, str]] = []
+        # Resolved here, never inside the hook: gettempdir() takes a lock and
+        # does FS work of its own, which re-enters the hook and deadlocks.
+        self._tmpdir = os.path.realpath(tempfile.gettempdir())
+
+    def __enter__(self) -> _LoopFsAudit:
+        """Arm around the request only, so the test's own setup is not recorded."""
+        global _FS_AUDIT_HOOK_INSTALLED
+        if not _FS_AUDIT_HOOK_INSTALLED:
+            sys.addaudithook(_dispatch_fs_audit)
+            _FS_AUDIT_HOOK_INSTALLED = True
+        self.loop_ident = threading.get_ident()
+        _ACTIVE_FS_AUDIT.append(self)
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        _ACTIVE_FS_AUDIT.remove(self)
+
+    def record(self, event: str, args: tuple) -> None:
+        if event not in _BLOCKING_FS_EVENTS or threading.get_ident() != self.loop_ident:
+            return
+        target = args[0] if args else None
+        if isinstance(target, int) or target is None:
+            return  # an already-open descriptor or an anonymous object: no path lookup
+        path = os.fsdecode(target) if isinstance(target, (str, bytes, os.PathLike)) else repr(target)
+        real = os.path.realpath(path)
+        if real.endswith(_IMPORT_SUFFIXES) or "__pycache__" in real:
+            return
+        if event in ("os.listdir", "os.scandir") and _listed_by_the_import_system():
+            return
+        # Starlette spools a large multipart body through tempfile, in the
+        # framework, before the route runs: the temp dir itself (O_TMPFILE) or
+        # a tmp* name directly in it.
+        tmpdir = self._tmpdir
+        if real == tmpdir or (os.path.dirname(real) == tmpdir and os.path.basename(real).startswith("tmp")):
+            return
+        if any(fnmatch.fnmatch(path, pattern) for pattern in self.allow):
+            return
+        self.events.append((event, path))
+
+    def assert_none(self) -> None:
+        assert self.events == [], (
+            f"blocking filesystem calls ran on the event-loop thread: {self.events}"
+        )
+
+
+_FS_AUDIT_REENTRY = threading.local()
+
+
+def _listed_by_the_import_system() -> bool:
+    """Whether the Python frame that called the audited listdir/scandir is the import system.
+
+    The audited call is C code, so the first frame above the hook's own frames is its caller."""
+    frame = sys._getframe(1)
+    while frame is not None and frame.f_code in _HOOK_CODES:
+        frame = frame.f_back
+    return frame is not None and frame.f_code.co_filename.startswith(_IMPORT_MACHINERY_FILES)
+
+
+def _dispatch_fs_audit(event: str, args: tuple) -> None:
+    # os.path.realpath and friends inside `record` raise audit events of their
+    # own; never record (or recurse into) those.
+    if not _ACTIVE_FS_AUDIT or getattr(_FS_AUDIT_REENTRY, "active", False):
+        return
+    _FS_AUDIT_REENTRY.active = True
+    try:
+        for audit in tuple(_ACTIVE_FS_AUDIT):
+            audit.record(event, args)
+    finally:
+        _FS_AUDIT_REENTRY.active = False
+
+
+_HOOK_CODES = frozenset({_LoopFsAudit.record.__code__, _dispatch_fs_audit.__code__,
+                         _listed_by_the_import_system.__code__})
+
+
+def test_the_fs_audit_ignores_the_import_system_but_records_a_route_listing_an_import_root(
+    tmp_path, monkeypatch,
+) -> None:
+    """#1623 review (LOW): listings under any sys.path root were ignored, so a route
+    listing a directory in the checkout or site-packages went unseen. Only the import
+    system's own listings are ignored now; a direct listing of the same root is recorded."""
+    # A route listing a real import root (site-packages, on sys.path since startup).
+    root = os.path.realpath(os.path.dirname(os.path.dirname(pytest.__file__)))
+    assert root in {os.path.realpath(p) for p in sys.path if p}
+    with _LoopFsAudit() as audit:
+        os.listdir(root)
+        with os.scandir(root):
+            pass
+    assert audit.events == [("os.listdir", root), ("os.scandir", root)], audit.events
+    # The import system listing a directory and opening a module in it.
+    package = tmp_path / "fs_audit_probe_pkg"
+    package.mkdir()
+    (package / "__init__.py").write_text("VALUE = 7\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    importlib.invalidate_caches()
+    try:
+        with _LoopFsAudit() as audit:
+            module = importlib.import_module("fs_audit_probe_pkg")  # FileFinder lists tmp_path
+        assert module.VALUE == 7
+        assert audit.events == [], audit.events
+    finally:
+        sys.modules.pop("fs_audit_probe_pkg", None)
 
 
 class _CriticalSectionProbe:
@@ -450,7 +605,8 @@ YARDSTICK_POSITIONS = 1500
 # no upload: 0.033-0.061s at nice 19; the yardstick read 0.033/0.024/0.029s on
 # the fixed code at load 36), so it failed on correct code. 0.06s still sits
 # below half the post-#335 reading, so moving most of the residual back onto
-# the loop -- including sites no wrapper covers -- still fails here.
+# the loop still fails here. Sites no wrapper covers are caught
+# deterministically by `_LoopFsAudit`.
 MAX_UNINJECTED_STALL_S = 0.06
 # The blocking helpers of the upload tail that must run off the loop. Every
 # one is reached by a stored, flushed upload, so the gate cannot go vacuous.
@@ -508,6 +664,9 @@ async def test_a_real_upload_does_not_stall_the_loop_beyond_the_a5_bound(tmp_pat
 
     witness = _witness_upload_tail(monkeypatch, app_mod)
     witness.bind_loop()
+    # The drain is the one loop-side FS work by design: it must `await
+    # file.read()`, so it streams into the inbox temp file on the loop.
+    fs_audit = _LoopFsAudit(allow=(f"*{os.sep}inbox{os.sep}tmp_*{UPLOAD_TAR_SUFFIX}",))
 
     async def _one_attempt(attempt: int) -> float:
         """One full measurement. Returns the worst uninjected loop gap.
@@ -544,11 +703,12 @@ async def test_a_real_upload_does_not_stall_the_loop_beyond_the_a5_bound(tmp_pat
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://t", timeout=60.0) as client:
             await asyncio.sleep(5 * TICK_S)
-            r = await client.post(
-                "/v1/upload_shard",
-                files={"file": ("big.zarr.tar", tar, "application/octet-stream")},
-                headers=_headers(),
-            )
+            with fs_audit:
+                r = await client.post(
+                    "/v1/upload_shard",
+                    files={"file": ("big.zarr.tar", tar, "application/octet-stream")},
+                    headers=_headers(),
+                )
         stop.set()
         await wd
 
@@ -573,6 +733,7 @@ async def test_a_real_upload_does_not_stall_the_loop_beyond_the_a5_bound(tmp_pat
             break
 
     witness.assert_off_loop(set(UPLOAD_TAIL_HELPERS))
+    fs_audit.assert_none()
 
     best = min(worsts)
     print(f"A5 YARDSTICK worst uninjected loop gap = {best:.4f}s "
@@ -645,35 +806,51 @@ async def test_the_hot_poll_routes_do_not_read_the_disk_on_the_loop(tmp_path, mo
     )
 
     app = app_mod.create_app(server_root=str(server_root), users_db="users.json")
+    fs_audit = _LoopFsAudit()
 
-    stop = asyncio.Event()
-    gaps: list[float] = []
+    async def _one_attempt() -> float:
+        """Twenty polls under the watchdog; returns the worst loop gap."""
+        stop = asyncio.Event()
+        gaps: list[float] = []
 
-    async def watchdog() -> None:
-        last = time.monotonic()
-        while not stop.is_set():
-            await asyncio.sleep(TICK_S)
-            now = time.monotonic()
-            gaps.append(now - last)
-            last = now
+        async def watchdog() -> None:
+            last = time.monotonic()
+            while not stop.is_set():
+                await asyncio.sleep(TICK_S)
+                now = time.monotonic()
+                gaps.append(now - last)
+                last = now
 
-    wd = asyncio.create_task(watchdog())
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://t", timeout=30.0) as client:
-        await asyncio.sleep(5 * TICK_S)
-        for _ in range(20):
-            resp = await client.get("/v1/manifest", headers=_headers())
-            assert resp.status_code in (200, 404, 503), resp.status_code
-    stop.set()
-    await wd
+        wd = asyncio.create_task(watchdog())
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t", timeout=30.0) as client:
+            await asyncio.sleep(5 * TICK_S)
+            with fs_audit:
+                for _ in range(20):
+                    resp = await client.get("/v1/manifest", headers=_headers())
+                    assert resp.status_code in (200, 404, 503), resp.status_code
+        stop.set()
+        await wd
+        return max(gaps) if gaps else 0.0
 
-    worst = max(gaps) if gaps else 0.0
-    print(f"A16 hot-poll worst loop gap over 20 polls = {worst:.4f}s")
+    # Best of 3, as on the yardstick: the catch-all bound is a max over a
+    # noisy sample (an idle 5 ms watchdog alone has read 0.061s at nice 19).
+    worsts: list[float] = []
+    for _attempt in range(3):
+        worsts.append(await _one_attempt())
+        if worsts[-1] < MAX_UNINJECTED_STALL_S:
+            break
+
+    best = min(worsts)
+    print(f"A16 hot-poll worst loop gap over 20 polls = {best:.4f}s "
+          f"(best of {len(worsts)}: {[f'{w:.4f}' for w in worsts]})")
     witness.assert_off_loop({"manifest.json read"})
-    assert worst < MAX_UNINJECTED_STALL_S, (
-        f"the manifest poll route stalled the loop for {worst:.4f}s over 20 "
-        f"requests (catch-all bound {MAX_UNINJECTED_STALL_S}s); something on "
-        f"the poll path blocks the event-loop thread"
+    fs_audit.assert_none()
+    assert best < MAX_UNINJECTED_STALL_S, (
+        f"the manifest poll route stalled the loop for {best:.4f}s over 20 "
+        f"requests in ALL {len(worsts)} attempts ({worsts}) (catch-all bound "
+        f"{MAX_UNINJECTED_STALL_S}s); something on the poll path blocks the "
+        f"event-loop thread"
     )
 
 

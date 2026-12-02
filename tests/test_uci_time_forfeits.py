@@ -43,6 +43,7 @@ from chess_anti_engine.uci.time_manager import (
     _MIN_DEADLINE_MS,
     Deadline,
     limits_from_go,
+    unmeasured_min_chunk_ms,
 )
 
 # -- F3: the clock caps the deadline ------------------------------------------
@@ -272,8 +273,54 @@ def test_minimal_chunks_alone_are_priced_as_measured() -> None:
     _feed(w, [(16, 9.0)] * 6)  # one size, and it IS the minimal chunk
     assert w.measured_min_chunk_ms() == pytest.approx(9.0)
     w2 = _bare_worker()
-    _feed(w2, [(512, 160.0)] * 6)  # one size, never separable: its rate alone
-    assert w2.measured_min_chunk_ms() == pytest.approx(5.0)
+    _feed(w2, [(512, 160.0)] * 6)  # one size, never separable, no fit ever:
+    # its rate alone (5 ms) would ignore every fixed cost; never under the
+    # price used before any chunk is timed.
+    assert w2.measured_min_chunk_ms() == pytest.approx(unmeasured_min_chunk_ms())
+    assert unmeasured_min_chunk_ms() == pytest.approx(17.0)
+    w3 = _bare_worker()
+    _feed(w3, [(512, 4000.0)] * 6)  # a slow device: its own rate when that is dearer
+    assert w3.measured_min_chunk_ms() == pytest.approx(125.0)
+
+
+def test_a_topology_change_keeps_the_last_fixed_cost_as_a_prior() -> None:
+    """A rebuilt evaluator / pool change starts the model over. Before #1584's
+    follow-up the first equal-chunk think on the new topology priced the
+    16-sim chunk by rate alone (16/2048 of a chunk): ~5 ms where ~15 is real."""
+    w = _bare_worker()
+    _feed(w, [(128, 52.0), (32, 20.0), (64, 30.7)])  # the startup calibration
+    fixed = w._chunk_model()[1]
+    w._evaluator = object()  # a new topology: the model starts over
+    assert w._chunk_model() is None
+    _feed(w, [(2048, 690.0)] * 6)
+    assert not w._chunk_model()[0]
+    priced = w.measured_min_chunk_ms()
+    assert priced == pytest.approx(fixed + (690.0 - fixed) * 16 / 2048, rel=1e-6)
+    assert priced > 12.0  # not 690 x 16 / 2048 = 5.4
+
+
+def test_a_fit_on_this_topology_outranks_the_prior_from_the_last_one() -> None:
+    """The cross-topology prior only stands in until this topology has a fit of
+    its own: fit on A, change topology, fit on B with a different fixed cost,
+    collapse B's spread -- B's own fixed cost prices the minimal chunk."""
+    w = _bare_worker()
+    _feed(w, [(128, 52.0), (32, 20.0), (64, 30.7)])  # topology A
+    fixed_a = w._chunk_model()[1]
+    w._evaluator = object()  # topology B
+    _feed(w, [(128, 80.0), (32, 44.0), (64, 56.0)])  # B's own fit: a larger fixed cost
+    fixed_b = w._chunk_model()[1]
+    assert fixed_b > fixed_a + 10.0
+    _feed(w, [(2048, 900.0)] * 40)  # one chunk size from here on: B is no longer separable
+    model = w._chunk_model()
+    assert not model[0]
+    mean_s, mean_t = model[3], model[4]
+    own, prior = w._cm_last_fixed, w._cm_prior_fixed
+    assert prior == pytest.approx(fixed_a)
+    assert own is not None
+    assert own > fixed_a + 10.0  # B's last separable fit, not A's
+    priced = w.measured_min_chunk_ms()
+    assert priced == pytest.approx(own + (mean_t - own) * 16 / mean_s, rel=1e-6)
+    assert priced > fixed_a + (mean_t - fixed_a) * 16 / mean_s + 5.0
 
 
 # -- F4: the previous tree's choice --------------------------------------------
@@ -798,16 +845,26 @@ def test_a_real_ponder_tree_answers_a_ponderhit_with_no_time_left(out, monkeypat
         return real_run(*a, **kw)
 
     worker.run = counting_run  # type: ignore[method-assign]
+    # Ponderhit once the tree holds an answer below the reply. Checked on the
+    # search thread between chunks (the ponder phase's chunks are latency-
+    # capped, so every chunk passes here), never by reading the C tree while a
+    # chunk runs. `node_count()` is no proxy: it counts allocated slots, and on
+    # a loaded host the first small chunk passes 200 with the reply at 1 visit.
+    answered = threading.Event()
+    real_capped = worker._latency_capped_chunk
+    reply_move = chess.Move.from_uci(reply)
+
+    def watching_capped(*a: Any, **kw: Any) -> int:
+        if worker.child_bestmove(after, reply_move) is not None:
+            answered.set()
+        return real_capped(*a, **kw)
+
+    worker._latency_capped_chunk = watching_capped  # type: ignore[method-assign]
     engine = Engine(worker, options=EngineOptions(ponder=True))
     try:
         engine.dispatch(parse_command(f"position startpos moves e2e4 {reply}"))
         engine.dispatch(parse_command("go ponder wtime 500 btime 500"))  # sudden death: at once
-        end = time.monotonic() + 20
-        while time.monotonic() < end:
-            tree, rid = worker._tree, worker._root_id
-            if tree is not None and rid is not None and int(tree.node_count()) > 200:
-                break
-            time.sleep(0.02)
+        assert answered.wait(timeout=60), "the ponder tree never visited a move below the reply"
         engine.dispatch(parse_command("ponderhit"))
         moves = out.wait_bestmoves(1, timeout=20)
         assert "source=ponder_tree" in out.text(), out.text()
@@ -816,7 +873,12 @@ def test_a_real_ponder_tree_answers_a_ponderhit_with_no_time_left(out, monkeypat
             real.push_uci(mv)
         assert chess.Move.from_uci(moves[0]) in real.legal_moves
         assert len(runs) == 1  # only the ponder phase searched
-        _assert_answer_line(out, moves[0])
+        # The go's last PV line leads with the answer. Ponder lines are printed
+        # for the GUI's position now (led by our reply to the predicted move),
+        # so that line may be the ponder tree's own, not a score-less one.
+        pv_lines = [ln for ln in out.text().splitlines() if ln.startswith("info") and " pv " in ln]
+        assert pv_lines, out.text()
+        assert pv_lines[-1].split(" pv ")[1].split()[0] == moves[0], out.text()
     finally:
         engine.close()
         worker.close()
@@ -1047,6 +1109,11 @@ def _native_tasks() -> set[int]:
     return {int(t) for t in os.listdir("/proc/self/task")}
 
 
+# How long a finished thread's OpenMP workers may take to leave. Reached only
+# on failure (a team that persists); a healthy run returns once they are gone.
+LINGERING_TEAM_EXIT_BOUND_S = 10.0
+
+
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc/self/task")
 def test_offloaded_torch_work_leaves_no_thread_behind() -> None:
     import torch
@@ -1072,8 +1139,22 @@ def test_offloaded_torch_work_leaves_no_thread_behind() -> None:
         _on_short_lived_thread(torch_work)
         # New OS threads that are not Python threads (another test's daemon
         # thread may come and go meanwhile): a torch worker team, if any.
-        python = {t.native_id for t in threading.enumerate()}
-        counts["new_native"] = len(_native_tasks() - before - python)
+        #
+        # ⚑ The offload thread's team exits AFTER it, not with it: OpenMP
+        # releases a pool's workers from the owning thread's TLS destructor
+        # and does not join them, so a worker can still be in /proc/self/task
+        # for a moment after `_on_short_lived_thread` returns (CI on PR #1610:
+        # {'new_native': 1} with a 2-thread pool, i.e. exactly one worker).
+        # A team kept by THIS thread never exits, so wait for the new set to
+        # drain: a leak still fails (after the bound), a lingering exit passes
+        # the moment it is gone.
+        drain_deadline = time.monotonic() + LINGERING_TEAM_EXIT_BOUND_S
+        while True:
+            python = {t.native_id for t in threading.enumerate()}
+            counts["new_native"] = len(_native_tasks() - before - python)
+            if counts["new_native"] == 0 or time.monotonic() >= drain_deadline:
+                break
+            time.sleep(0.01)
         done.set()
         hold.wait(10)
 
