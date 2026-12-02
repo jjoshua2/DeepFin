@@ -175,7 +175,11 @@ DEFAULT_SF_WORKERS = 8
 #      shared play-order stream, so scores depended on --max-concurrent-games);
 #      no-PV now plays production's bestmove substitution (was a uniform random
 #      legal move); no-PV moves excluded from the played-regret statistics.
-HARNESS_VERSION = 2
+#   3  Syzygy adjudication follows the strict 50-move rule
+#      (match_vs_uci._tb_adjudicate_result -> tablebase.rule50_match_status):
+#      cursed wins / blessed losses are draws, wins/losses only at a reset
+#      clock (was theoretical WDL).
+HARNESS_VERSION = 3
 
 SCORE_SATURATION_HI = 0.9
 SCORE_SATURATION_LO = 0.1

@@ -25,16 +25,26 @@ moves that number again must move the bound in that test, in the same commit.
 What stays on the loop by necessity is the `UploadFile` drain, which must be
 awaited -- and it is the one blocking stretch that already yields, per chunk.
 
-⚑ WHAT THESE TESTS MEASURE, AND WHY IT IS NOT A TIMING RACE. The first test
-does not assert "the upload was fast". It asserts that the loop *kept
-scheduling* while the upload ran: a watchdog coroutine wakes every 5 ms and
-records the largest gap between consecutive wakeups. Loop blocking is absolute
-— if the loop thread is inside ``time.sleep(BLOCK_S)`` no coroutine can run,
-regardless of machine load — so the pre-fix gap is >= BLOCK_S and the post-fix
-gap is bounded by scheduler jitter. The bound below sits an order of magnitude
-away from both. Under-loaded CI can only *add* jitter, so the failure direction
-is "flaky pass", never "flaky fail", and the second test would still catch a
-fix that traded away mutual exclusion.
+⚑ WHAT THESE TESTS MEASURE: THREAD IDENTITY AND LIVENESS, NOT THE CLOCK. The
+gates are deterministic. Each blocking helper is wrapped to record the thread
+that called it, and the test asserts none of them ran on the event-loop
+thread. The injected-work test also proves the loop kept SERVING while the
+critical section was held: from inside the section the probe schedules a
+callback on the loop (``call_soon_threadsafe``) and waits for the loop to run
+it. A section on the loop thread, or one the loop thread waits for
+synchronously, can never see that callback run, so the gate fails on either
+shape whatever the machine load; the passing path waits on an event, not on a
+timer.
+
+⚑ WHY THE WATCHDOG IS NO LONGER THE GATE. The first version asserted on the
+largest wakeup gap of a 5 ms watchdog coroutine (< 0.25 s here, < 0.02 s on
+the real-upload yardstick). The claim that load could only cause "flaky
+passes" was wrong: load adds jitter to the WATCHDOG itself, which is the
+measured quantity. CI run 46745275712 (shard 9, attempt 1) failed at 0.276 s
+on the fixed code and passed on re-run with no change; a 5 ms watchdog with
+no upload at all reads 0.033-0.061 s at nice 19 on a busy host. The gaps are
+still measured and printed, and the real-upload yardstick keeps a coarse
+wall-clock bound as a catch-all for blocking work outside the wrapped helpers.
 
 The blocking work is injected by wrapping ``arrays_to_samples`` — the first
 call inside the critical section — rather than by relying on a real disk flush
@@ -45,6 +55,7 @@ is only which one.
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import json
 import threading
@@ -68,10 +79,56 @@ BLOCK_S = 0.75
 # The watchdog's tick. Ten ticks inside one BLOCK_S, so a blocked loop is
 # measured many times over rather than inferred from a single missed wakeup.
 TICK_S = 0.005
-# Pre-fix the largest wakeup gap is >= BLOCK_S (0.75s). Post-fix it is
-# scheduler jitter on a threadpool handoff. 0.25s is 3x below the failure and
-# ~50x above the healthy reading; nothing lives in between.
-MAX_LOOP_STALL_S = 0.25
+# Upper bound on how long the probe waits, from inside the critical section,
+# for the loop to run one callback. The PASSING path returns as soon as the
+# loop runs it (microseconds to milliseconds); only a section that blocks the
+# loop ever reaches this, and then it is a failure, never a pass.
+LOOP_LIVENESS_TIMEOUT_S = 20.0
+
+
+class _ThreadWitness:
+    """Records which thread called each wrapped helper.
+
+    ``bind_loop`` is called from the test coroutine, i.e. on the event-loop
+    thread, so a recorded call with that ident ran on the loop.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.loop_ident: int | None = None
+        self.calls: list[tuple[str, int, str]] = []
+
+    def bind_loop(self) -> None:
+        self.loop_ident = threading.get_ident()
+
+    def wrap(self, name: str, fn):
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            with self._lock:
+                self.calls.append((name, threading.get_ident(), threading.current_thread().name))
+            return fn(*args, **kwargs)
+
+        return wrapper
+
+    def seen(self) -> set[str]:
+        return {name for name, _, _ in self.calls}
+
+    def on_loop(self) -> list[str]:
+        assert self.loop_ident is not None, "bind_loop() was never called"
+        return [name for name, ident, _ in self.calls if ident == self.loop_ident]
+
+    def assert_off_loop(self, required: set[str]) -> None:
+        missing = required - self.seen()
+        # Not vacuous: a helper that is never reached proves nothing about
+        # which thread it would run on, so the gate fails instead.
+        assert not missing, (
+            f"wrapped helpers {sorted(missing)} were never called, so this gate "
+            f"no longer observes the path it guards (calls: {self.calls})"
+        )
+        assert self.on_loop() == [], (
+            f"{self.on_loop()} ran on the event-loop thread; blocking work there "
+            f"stalls every other route (calls: {self.calls})"
+        )
 
 
 def _sample(i: int = 0) -> ReplaySample:
@@ -131,14 +188,42 @@ class _CriticalSectionProbe:
         self.concurrent = 0
         self.max_concurrent = 0
         self.calls = 0
+        # Set by a test that checks liveness (see `bind_loop`).
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self.loop_ident: int | None = None
+        self.ran_on_loop: list[bool] = []
+        self.loop_served: list[bool] = []
+
+    def bind_loop(self) -> None:
+        """Call from the test coroutine: remembers the loop and its thread."""
+        self.loop = asyncio.get_running_loop()
+        self.loop_ident = threading.get_ident()
+
+    def _loop_serves_while_held(self) -> bool:
+        """True once the loop has run a callback scheduled from inside the section.
+
+        Called on the section's own thread, never on the loop thread (that
+        would wait on itself). A loop thread that is blocked -- running the
+        section, or waiting synchronously for it -- never runs the callback.
+        """
+        assert self.loop is not None
+        served = threading.Event()
+        self.loop.call_soon_threadsafe(served.set)
+        return served.wait(LOOP_LIVENESS_TIMEOUT_S)
 
     def __call__(self, *args, **kwargs):
+        on_loop = self.loop_ident is not None and threading.get_ident() == self.loop_ident
         with self._state:
             self.calls += 1
             self.concurrent += 1
             self.max_concurrent = max(self.max_concurrent, self.concurrent)
             self.threads.append(threading.current_thread().name)
+            self.ran_on_loop.append(on_loop)
         try:
+            if self.loop is not None:
+                served = (not on_loop) and self._loop_serves_while_held()
+                with self._state:
+                    self.loop_served.append(served)
             time.sleep(BLOCK_S)
             return self._inner(*args, **kwargs)
         finally:
@@ -187,14 +272,17 @@ def _post(client, tar: bytes, name: str):
 
 @pytest.mark.anyio
 async def test_an_upload_flush_does_not_stall_the_event_loop(upload_env) -> None:
-    """THE REPRO. A watchdog coroutine must keep getting scheduled mid-upload.
+    """THE REPRO. The loop must keep serving while the critical section is held.
 
-    Fails on the pre-fix code with a stall of >= BLOCK_S, because the coroutine
-    holds the loop thread through the whole locked block.
+    Fails on the pre-fix code deterministically: the section runs on the loop
+    thread (``ran_on_loop``), so no callback can run until it returns
+    (``loop_served``). The watchdog gap is reported, not asserted -- see the
+    module docstring for why it cannot be a gate.
     """
     import httpx
 
     app, tars, probe, _ = upload_env
+    probe.bind_loop()
     stop = asyncio.Event()
     gaps: list[float] = []
 
@@ -223,12 +311,17 @@ async def test_an_upload_flush_does_not_stall_the_event_loop(upload_env) -> None
     assert probe.calls == 1, "the critical section must have been entered exactly once"
 
     worst = max(gaps) if gaps else 0.0
-    assert worst < MAX_LOOP_STALL_S, (
-        f"the event loop stalled for {worst:.3f}s during one upload "
-        f"(bound {MAX_LOOP_STALL_S}s, injected work {BLOCK_S}s). The upload "
-        f"critical section is running on the loop thread, so every other route "
-        f"was unserved for that whole window. Critical section ran on thread(s): "
-        f"{probe.threads}"
+    print(f"injected-section worst watchdog gap = {worst:.4f}s (reported only)")
+    assert probe.ran_on_loop == [False], (
+        f"the upload critical section ran on the event-loop thread "
+        f"(thread(s): {probe.threads}); every other route is unserved while it "
+        f"holds the lock. Worst watchdog gap {worst:.3f}s, injected work {BLOCK_S}s."
+    )
+    assert probe.loop_served == [True], (
+        f"the loop did not run a callback scheduled from inside the critical "
+        f"section within {LOOP_LIVENESS_TIMEOUT_S}s: the section runs off the "
+        f"loop thread but the loop is blocked waiting for it (thread(s): "
+        f"{probe.threads}, worst watchdog gap {worst:.3f}s)"
     )
 
 
@@ -349,8 +442,38 @@ def test_the_sync_lock_holders_are_still_plain_defs() -> None:
 # validate, promote and delete, one upload, one client, flush enabled.
 YARDSTICK_POSITIONS = 1500
 # Reviewer's measured baselines on this probe: 0.2870s pre-#335, 0.1097s
-# post-#335. A5's commitment is to get the residual under 0.02s.
-MAX_UNINJECTED_STALL_S = 0.02
+# post-#335; A5 brought the residual to a ~0.011s median.
+# ⚑ THIS IS NO LONGER THE GATE, ONLY A CATCH-ALL. The A5 property -- no blocking
+# FS helper runs on the loop thread -- is asserted by thread identity
+# (`_ThreadWitness`), which does not depend on load. The old 0.02s bound sat
+# inside the 5 ms watchdog's own idle jitter on a busy host (watchdog alone,
+# no upload: 0.033-0.061s at nice 19; the yardstick read 0.033/0.024/0.029s on
+# the fixed code at load 36), so it failed on correct code. 0.06s still sits
+# below half the post-#335 reading, so moving most of the residual back onto
+# the loop -- including sites no wrapper covers -- still fails here.
+MAX_UNINJECTED_STALL_S = 0.06
+# The blocking helpers of the upload tail that must run off the loop. Every
+# one is reached by a stored, flushed upload, so the gate cannot go vacuous.
+UPLOAD_TAIL_HELPERS = frozenset({
+    "extract_uploaded_shard_tar", "load_shard_arrays", "arrays_to_samples", "delete_shard_path",
+})
+
+
+def _witness_upload_tail(monkeypatch, app_mod) -> _ThreadWitness:
+    """Wrap the upload tail's blocking helpers. Call BEFORE ``create_app``.
+
+    ``load_shard_arrays`` is imported inside ``create_app`` from the shard
+    module, so it is patched there; the others are module globals of the app.
+    """
+    from chess_anti_engine.replay import shard as shard_mod
+
+    witness = _ThreadWitness()
+    for name in ("extract_uploaded_shard_tar", "arrays_to_samples", "delete_shard_path"):
+        monkeypatch.setattr(app_mod, name, witness.wrap(name, getattr(app_mod, name)))
+    monkeypatch.setattr(
+        shard_mod, "load_shard_arrays", witness.wrap("load_shard_arrays", shard_mod.load_shard_arrays)
+    )
+    return witness
 
 # Injected read delay for the RMW gate. Wide enough that 8 concurrent uploads
 # are provably all inside `load_users` at once, so the lost update is
@@ -360,7 +483,7 @@ RMW_READ_DELAY_S = 0.05
 
 
 @pytest.mark.anyio
-async def test_a_real_upload_does_not_stall_the_loop_beyond_the_a5_bound(tmp_path) -> None:
+async def test_a_real_upload_does_not_stall_the_loop_beyond_the_a5_bound(tmp_path, monkeypatch) -> None:
     """THE A5 YARDSTICK, pre-registered in the #335 review before this was written.
 
     The tests above inject a sleep into the critical section, so they measure
@@ -374,10 +497,17 @@ async def test_a_real_upload_does_not_stall_the_loop_beyond_the_a5_bound(tmp_pat
     of the stall with it; the ~20 remaining blocking FS sites in
     ``_upload_shard_impl`` are the residual, and this bound is the commitment
     to remove them.
+
+    The gate is thread identity: every blocking helper of the upload tail must
+    run off the loop thread. The worst watchdog gap is the coarse catch-all
+    described at ``MAX_UNINJECTED_STALL_S``.
     """
     import httpx
 
     from chess_anti_engine.server import app as app_mod
+
+    witness = _witness_upload_tail(monkeypatch, app_mod)
+    witness.bind_loop()
 
     async def _one_attempt(attempt: int) -> float:
         """One full measurement. Returns the worst uninjected loop gap.
@@ -432,16 +562,17 @@ async def test_a_real_upload_does_not_stall_the_loop_beyond_the_a5_bound(tmp_pat
     # or a mean would silently invalidate those records, and raising the bound
     # would weaken the thing A5 is measured against.
     #
-    # What changes is only the flake: at a ~0.011s median against a 0.02s bound
-    # there is 1.8x headroom, and a max over a noisy sample is inherently
-    # unstable, so an unrelated process on the box can fail this. Three attempts
-    # and take the smallest: one tail event no longer fails the gate, while a
-    # real regression -- which moves every attempt -- still does.
+    # A max over a noisy sample is inherently unstable, so an unrelated process
+    # on the box can move it. Three attempts and take the smallest: one tail
+    # event no longer fails the catch-all, while a real regression -- which
+    # moves every attempt -- still does.
     worsts: list[float] = []
     for attempt in range(3):
         worsts.append(await _one_attempt(attempt))
         if worsts[-1] < MAX_UNINJECTED_STALL_S:
             break
+
+    witness.assert_off_loop(set(UPLOAD_TAIL_HELPERS))
 
     best = min(worsts)
     print(f"A5 YARDSTICK worst uninjected loop gap = {best:.4f}s "
@@ -456,7 +587,7 @@ async def test_a_real_upload_does_not_stall_the_loop_beyond_the_a5_bound(tmp_pat
 
 
 @pytest.mark.anyio
-async def test_the_hot_poll_routes_do_not_read_the_disk_on_the_loop(tmp_path) -> None:
+async def test_the_hot_poll_routes_do_not_read_the_disk_on_the_loop(tmp_path, monkeypatch) -> None:
     """A16 + A9: the two routes every worker polls must not stall the loop.
 
     ``/v1/manifest`` is the most frequently hit route on the server and
@@ -469,10 +600,27 @@ async def test_the_hot_poll_routes_do_not_read_the_disk_on_the_loop(tmp_path) ->
     if either route regresses to reading on the loop -- and it is indifferent
     to how the fix is spelled (``run_in_threadpool``, a sync ``def``, or a
     thread of its own).
+
+    The gate is thread identity: every read of ``manifest.json`` must happen
+    off the loop thread. The watchdog gap is a coarse catch-all, as on the
+    yardstick above.
     """
+    import pathlib
+
     import httpx
 
     from chess_anti_engine.server import app as app_mod
+
+    witness = _ThreadWitness()
+    witness.bind_loop()
+    real_read_text = pathlib.Path.read_text
+
+    def _read_text(self, *args, **kwargs):
+        if self.name == "manifest.json":
+            return witness.wrap("manifest.json read", real_read_text)(self, *args, **kwargs)
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(pathlib.Path, "read_text", _read_text)
 
     server_root = tmp_path / "server"
     (server_root / "publish").mkdir(parents=True)
@@ -521,10 +669,11 @@ async def test_the_hot_poll_routes_do_not_read_the_disk_on_the_loop(tmp_path) ->
 
     worst = max(gaps) if gaps else 0.0
     print(f"A16 hot-poll worst loop gap over 20 polls = {worst:.4f}s")
+    witness.assert_off_loop({"manifest.json read"})
     assert worst < MAX_UNINJECTED_STALL_S, (
         f"the manifest poll route stalled the loop for {worst:.4f}s over 20 "
-        f"requests (bound {MAX_UNINJECTED_STALL_S}s); it is reading the "
-        f"manifest off disk on the event-loop thread"
+        f"requests (catch-all bound {MAX_UNINJECTED_STALL_S}s); something on "
+        f"the poll path blocks the event-loop thread"
     )
 
 
