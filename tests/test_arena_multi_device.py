@@ -227,3 +227,38 @@ def test_uci_args_that_do_not_move_the_device_pass() -> None:
     assert arena._uci_device_override("") is None
     assert arena._uci_device_override("--threads 2 --device-startup-timeout 30") is None
     assert arena._uci_device_override("--devices cuda:1") == "--devices"
+
+
+def test_the_card_is_bound_and_probed_only_after_the_pause_hold(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Codex on 8a9919ca7: binding or probing a CUDA card opens a context, so an arena launched
+    under a pause marker must not do either before its pre-load hold."""
+    from scripts import arena_standard as arena
+
+    arm, base, openings = _inputs(tmp_path)
+    events: list[str] = []
+    real_bind, real_ident, real_hold = arena.bind_current_device, arena.device_identity, arena._PAUSE.hold
+
+    def bind(device: str) -> None:
+        events.append("bind")
+        real_bind(device)
+
+    def ident(device: str) -> dict[str, Any]:
+        events.append("identify")
+        return real_ident(device)
+
+    def hold() -> None:
+        events.append("hold")
+        real_hold()
+
+    monkeypatch.setattr(arena, "bind_current_device", bind)
+    monkeypatch.setattr(arena, "device_identity", ident)
+    monkeypatch.setattr(arena._PAUSE, "hold", hold)
+    monkeypatch.setenv("CAE_GPU_GATE_PASSED", "1:test")
+    monkeypatch.delenv("CAE_GPU_GATE_TEST", raising=False)
+    monkeypatch.setattr(sys, "argv", ["arena_standard.py", "--candidate", str(arm), "--reference", str(base), "--mode", "matched_sims", "--sims", "2",
+                "--games", "2", "--openings-fen", str(openings), "--device", "cpu", "--search-shape", "training",
+                "--max-plies", "4", "--seed", "3", "--out", str(tmp_path / "r.jsonl")])
+    arena.main()
+    # list.index raises if either call never happened
+    assert events.index("hold") < events.index("bind")
+    assert events.index("hold") < events.index("identify")

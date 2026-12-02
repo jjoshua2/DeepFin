@@ -3419,14 +3419,6 @@ def run_arena(
     # not small (data/ratchet/arena_2026-07-31_vs_boot512.log spent its whole
     # 880s window before the play loop started).
     deadline = None if max_seconds is None else _arena_clock() + float(max_seconds)
-    # The card this run plays on: made current (no stray context on cuda:0 from a
-    # seat meant for cuda:1) and identified, so a seat-balanced pool can tell
-    # legs played on two cards of one model from legs that are not comparable.
-    bind_current_device(device)
-    # Re-read off the card the weights are OBSERVED on once the models are loaded (matched_sims);
-    # matched_time plays in UCI subprocesses, which keep the requested device's identity.
-    played_on = device_identity(device)
-    played_on_sha256 = identity_digest(played_on)   # on every game row: a resume across cards shows per game
 
     if (openings_path is None) == (openings_fen is None):
         raise SystemExit("exactly one of openings_path / openings_fen is required")
@@ -4008,6 +4000,14 @@ def run_arena(
     # Before any model is loaded or engine started: an arena launched under a
     # pause marker puts nothing on the GPU until the marker is gone.
     _PAUSE.hold()
+    # The card this run plays on (after the hold: binding or probing it opens a CUDA context): made current (no stray context on cuda:0 from a
+    # seat meant for cuda:1) and identified, so a seat-balanced pool can tell
+    # legs played on two cards of one model from legs that are not comparable.
+    bind_current_device(device)
+    # Re-read off the card the weights are OBSERVED on once the models are loaded (matched_sims);
+    # matched_time plays in UCI subprocesses, which keep the requested device's identity.
+    played_on = device_identity(device)
+    played_on_sha256 = identity_digest(played_on)   # on every game row: a resume across cards shows per game
     from chess_anti_engine.mcts.gumbel_c import buffer_full_flushes
     buffer_full_before = buffer_full_flushes()
     eval_max_batch_realised: int | None = None  # read off the hoisted evaluators below
