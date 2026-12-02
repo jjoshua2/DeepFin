@@ -127,9 +127,12 @@ class BatchStats:
 class CompletedGameBatch:
     """One completed game's worth of samples + per-game counters.
 
-    Delivered to ``play_batch``'s ``on_game_complete`` callback.  Counters
-    mirror the accumulator fields in ``BatchStats`` so the driver can sum
-    them up to reconstruct the aggregate stats for the whole batch.
+    Delivered to ``play_batch``'s ``on_game_complete`` callback for EVERY
+    finished game.  Counters mirror the accumulator fields in ``BatchStats`` so
+    the driver can sum them up to reconstruct the aggregate stats for the whole
+    batch.  ⚑ ``samples`` may be EMPTY (``positions == 0``): a game that kept no
+    row is still delivered so its W/D/L reaches the upload (#1597).  A consumer
+    must not index ``samples[0]`` without checking.
     """
 
     samples: list[ReplaySample]
@@ -878,13 +881,6 @@ class SelfplayState:
     # count rides the ordinary CompletedGameBatch -> shard meta -> result.json
     # path. A session that finalizes no game at all reports it in the log only.
     pending_outcome_stats: dict[str, int] = field(default_factory=dict)
-    # Counts from finalized games that kept NO row and so emitted no
-    # CompletedGameBatch: their `zero_row_*` keys and the process-level counters
-    # they drained from `pending_outcome_stats` (never their own per-source
-    # keys). Already in `stats` (this worker's BatchStats), but the per-game
-    # batch is the only channel to the upload. Drained into the NEXT emitted
-    # batch only -- never back into `stats`, which would count them twice.
-    unemitted_outcome_stats: dict[str, int] = field(default_factory=dict)
     strict_tb: StrictSelfplayTablebase | None = None
     strict_tb_witnesses: dict[int, TablebaseWitness] = field(default_factory=dict)
     strict_tb_policy_abstained: dict[int, list[int]] = field(default_factory=dict)

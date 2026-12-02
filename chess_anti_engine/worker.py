@@ -3476,6 +3476,8 @@ class WorkerSession:
                     sf_nodes=cur_sf_nodes,
                     max_positions=int(self.args.upload_max_buffered_positions),
                     buffered_positions_offset=int(getattr(self, "_pending_buffer_positions", 0)),
+                    # The live lease: the same trial the flush stamps on the shard.
+                    trial_id=self.leased_trial_id or self.fixed_trial_id or None,
                 )
             except ValueError as exc:
                 if str(exc) != "buffered upload model metadata mismatch":
@@ -3509,6 +3511,8 @@ class WorkerSession:
                     sf_nodes=cur_sf_nodes,
                     max_positions=int(self.args.upload_max_buffered_positions),
                     buffered_positions_offset=int(getattr(self, "_pending_buffer_positions", 0)),
+                    # The live lease: the same trial the flush stamps on the shard.
+                    trial_id=self.leased_trial_id or self.fixed_trial_id or None,
                 )
             if _buffer_should_flush(
                 buf=self.upload_buf,

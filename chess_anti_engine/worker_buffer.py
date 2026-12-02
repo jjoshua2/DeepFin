@@ -81,12 +81,32 @@ class _BufferedUpload:
     gumbel_policy_candidate_count_sum: int = 0
     outcome_stats: dict[str, int] = field(default_factory=dict)
     first_buffered_at_s: float | None = None
+    # Lease the buffered games were played under (None = root / untracked).
+    # Read for ONE purpose: a counters-only remainder (zero-row games, no rows
+    # yet) never joins another trial's games -- see _buffer_add_completed_game.
+    trial_id: str | None = None
 
     def reset(self) -> None:
         import dataclasses as _dc
         fresh = _BufferedUpload()
         for f in _dc.fields(self):
             setattr(self, f.name, getattr(fresh, f.name))
+
+
+def _trials_conflict(a: str | None, b: str | None) -> bool:
+    """Two NAMED trials that differ. The root (``None``/"") never conflicts: a
+    single-trial worker moves between its one trial and the root around every
+    model swap (``_sync_model`` clears the lease), and that must change nothing."""
+    return bool(a) and bool(b) and a != b
+
+
+# Process-lifetime count of zero-row games dropped at a trial change (see
+# _buffer_add_completed_game); every drop logs a WARNING with the running total.
+_DROPPED_CROSS_TRIAL_ZERO_ROW: dict[str, int] = {"games": 0, "w": 0, "d": 0, "l": 0}
+
+
+def dropped_cross_trial_zero_row_games() -> dict[str, int]:
+    return dict(_DROPPED_CROSS_TRIAL_ZERO_ROW)
 
 
 def _buffer_elapsed_s(*, buf: _BufferedUpload, now_s: float) -> float:
@@ -156,83 +176,8 @@ def _difficulty_matches(
     return same_regret and same_nodes
 
 
-def _buffer_add_completed_game(
-    *,
-    buf: _BufferedUpload,
-    game_batch,
-    now_s: float,
-    model_sha: str,
-    model_step: int,
-    opponent_wdl_regret_limit: float | None = None,
-    sf_nodes: int | None = None,
-    max_positions: int = 0,
-    buffered_positions_offset: int = 0,
-) -> None:
-    if getattr(game_batch, "positions", 0) <= 0 or not getattr(game_batch, "samples", None):
-        return
-    new_positions = int(getattr(game_batch, "positions", 0))
-    total_buffered = int(buffered_positions_offset) + int(buf.positions)
-    if max_positions > 0 and total_buffered + new_positions > int(max_positions):
-  # Backstop: if flush-to-disk has been failing, drop rather than OOM.
-  # Normal flow flushes at upload_target_positions; this cap only bites
-  # when something is wrong (disk full, permissions, etc.).
-        log.warning(
-            "upload buffer at %d positions; dropping %d-position game batch (cap=%d)",
-            total_buffered, new_positions, int(max_positions),
-        )
-        return
-    incoming_rep_fix = bool(getattr(game_batch, "history_rep_fix", False))
-    raw_mode = getattr(game_batch, "syzygy_outcome_mode", None)
-    incoming_mode = None if raw_mode is None else str(raw_mode)
-    if buf.positions > 0:
-        game_input_history = getattr(game_batch, "input_history_encoding", None)
-        incoming_history = (
-            normalize_lc0_history_encoding(str(game_input_history))
-            if game_input_history is not None
-            else None
-        )
-        if (
-            str(buf.model_sha or "") != str(model_sha)
-            or int(buf.model_step or 0) != int(model_step)
-  # Difficulty is part of the buffer's identity, for the same reason the
-  # model sha is: the shard records ONE value for it, so two values in
-  # one shard would make the record a lie. The levers are live-applied
-  # (worker._RECO_LIVE_KEYS), so they CAN move without the sha moving --
-  # a flush here is the only thing standing between that and a shard
-  # whose stated difficulty is neither of the two it actually played.
-            or not _difficulty_matches(buf, opponent_wdl_regret_limit, sf_nodes)
-            or (
-                incoming_history is not None
-                and buf.input_history_encoding is not None
-                and str(buf.input_history_encoding) != incoming_history
-            )
-            or (
-                buf.history_rep_fix is not None
-                and bool(buf.history_rep_fix) != incoming_rep_fix
-            )
-            or buf.syzygy_outcome_mode != incoming_mode
-        ):
-            raise ValueError("buffered upload model metadata mismatch")
-        if incoming_history is not None and buf.input_history_encoding is None:
-            buf.input_history_encoding = incoming_history
-        if buf.history_rep_fix is None:
-            buf.history_rep_fix = incoming_rep_fix
-    else:
-        buf.model_sha = str(model_sha)
-        buf.model_step = int(model_step)
-        buf.opponent_wdl_regret_limit = (
-            float(opponent_wdl_regret_limit)
-            if opponent_wdl_regret_limit is not None else None
-        )
-        buf.sf_nodes = int(sf_nodes) if sf_nodes is not None else None
-        game_input_history = getattr(game_batch, "input_history_encoding", None)
-        if game_input_history is not None:
-            buf.input_history_encoding = normalize_lc0_history_encoding(str(game_input_history))
-        buf.history_rep_fix = incoming_rep_fix
-        buf.syzygy_outcome_mode = incoming_mode
-    if buf.first_buffered_at_s is None:
-        buf.first_buffered_at_s = float(now_s)
-    buf.samples.extend(game_batch.samples)
+def _accumulate_game_counters(buf: _BufferedUpload, game_batch) -> None:
+    """Fold one CompletedGameBatch's game-level counters into ``buf`` (no rows)."""
     buf.games += int(getattr(game_batch, "games", 0))
     buf.positions += int(getattr(game_batch, "positions", 0))
     buf.w += int(getattr(game_batch, "w", 0))
@@ -304,6 +249,123 @@ def _buffer_add_completed_game(
         getattr(game_batch, "gumbel_policy_candidate_count_sum", 0),
     )
     _merge_outcome_stats(buf.outcome_stats, getattr(game_batch, "outcome_stats", None))
+
+
+def _buffer_add_completed_game(
+    *,
+    buf: _BufferedUpload,
+    game_batch,
+    now_s: float,
+    model_sha: str,
+    model_step: int,
+    opponent_wdl_regret_limit: float | None = None,
+    sf_nodes: int | None = None,
+    max_positions: int = 0,
+    buffered_positions_offset: int = 0,
+    trial_id: str | None = None,
+) -> None:
+    incoming_trial = str(trial_id) if trial_id else None
+    if buf.positions <= 0 and buf.games > 0 and _trials_conflict(buf.trial_id, incoming_trial):
+        # ⚑ A counters-only remainder (zero-row games, no rows) from ANOTHER
+        # trial: the lease moved before a row-bearing game could carry it. It
+        # would otherwise merge into this trial's first shard -- built from
+        # this trial's games, so judged NON-stale -- and land in its PID
+        # sample. No counters-only upload exists to send it to its own trial
+        # (`samples_to_arrays` refuses an empty shard), so it is dropped,
+        # COUNTED and logged. (Counters riding WITH rows follow those rows,
+        # exactly like the rows themselves: the existing model-sha staleness
+        # rule judges them.)
+        for key, val in (("games", buf.games), ("w", buf.w), ("d", buf.d), ("l", buf.l)):
+            _DROPPED_CROSS_TRIAL_ZERO_ROW[key] += int(val)
+        log.warning(
+            "dropping %d zero-row game(s) (w=%d d=%d l=%d) buffered for trial %s: "
+            "the lease moved to trial %s before a row-bearing game could carry them "
+            "(process total dropped: %s)",
+            int(buf.games), int(buf.w), int(buf.d), int(buf.l), buf.trial_id,
+            incoming_trial, dict(_DROPPED_CROSS_TRIAL_ZERO_ROW),
+        )
+        buf.reset()
+    if incoming_trial and not buf.trial_id:
+        buf.trial_id = incoming_trial
+    if getattr(game_batch, "positions", 0) <= 0 or not getattr(game_batch, "samples", None):
+        if int(getattr(game_batch, "games", 0)) > 0:
+            # ⚑ A finished game that kept NO row (#1597, owner-approved). Its
+            # counters -- above all the W/D/L the PID reads via ingest
+            # `matching_w/d/l` -- must be uploaded like any other game's, or
+            # the controller's sample silently loses the shortest (decisive)
+            # games. There are no rows to write, and an empty shard is
+            # refused, so they ride the NEXT flushed shard: no identity check
+            # (a zero-row game carries no row whose model/difficulty it could
+            # contradict), and every flush path already requires positions > 0,
+            # so a counters-only buffer stays put -- across a model swap and a
+            # session teardown -- until rows arrive. Lost only if the worker
+            # process exits first.
+            _accumulate_game_counters(buf, game_batch)
+        return
+    new_positions = int(getattr(game_batch, "positions", 0))
+    total_buffered = int(buffered_positions_offset) + int(buf.positions)
+    if max_positions > 0 and total_buffered + new_positions > int(max_positions):
+  # Backstop: if flush-to-disk has been failing, drop rather than OOM.
+  # Normal flow flushes at upload_target_positions; this cap only bites
+  # when something is wrong (disk full, permissions, etc.).
+        log.warning(
+            "upload buffer at %d positions; dropping %d-position game batch (cap=%d)",
+            total_buffered, new_positions, int(max_positions),
+        )
+        return
+    incoming_rep_fix = bool(getattr(game_batch, "history_rep_fix", False))
+    raw_mode = getattr(game_batch, "syzygy_outcome_mode", None)
+    incoming_mode = None if raw_mode is None else str(raw_mode)
+    if buf.positions > 0:
+        game_input_history = getattr(game_batch, "input_history_encoding", None)
+        incoming_history = (
+            normalize_lc0_history_encoding(str(game_input_history))
+            if game_input_history is not None
+            else None
+        )
+        if (
+            str(buf.model_sha or "") != str(model_sha)
+            or int(buf.model_step or 0) != int(model_step)
+  # Difficulty is part of the buffer's identity, for the same reason the
+  # model sha is: the shard records ONE value for it, so two values in
+  # one shard would make the record a lie. The levers are live-applied
+  # (worker._RECO_LIVE_KEYS), so they CAN move without the sha moving --
+  # a flush here is the only thing standing between that and a shard
+  # whose stated difficulty is neither of the two it actually played.
+            or not _difficulty_matches(buf, opponent_wdl_regret_limit, sf_nodes)
+            or (
+                incoming_history is not None
+                and buf.input_history_encoding is not None
+                and str(buf.input_history_encoding) != incoming_history
+            )
+            or (
+                buf.history_rep_fix is not None
+                and bool(buf.history_rep_fix) != incoming_rep_fix
+            )
+            or buf.syzygy_outcome_mode != incoming_mode
+        ):
+            raise ValueError("buffered upload model metadata mismatch")
+        if incoming_history is not None and buf.input_history_encoding is None:
+            buf.input_history_encoding = incoming_history
+        if buf.history_rep_fix is None:
+            buf.history_rep_fix = incoming_rep_fix
+    else:
+        buf.model_sha = str(model_sha)
+        buf.model_step = int(model_step)
+        buf.opponent_wdl_regret_limit = (
+            float(opponent_wdl_regret_limit)
+            if opponent_wdl_regret_limit is not None else None
+        )
+        buf.sf_nodes = int(sf_nodes) if sf_nodes is not None else None
+        game_input_history = getattr(game_batch, "input_history_encoding", None)
+        if game_input_history is not None:
+            buf.input_history_encoding = normalize_lc0_history_encoding(str(game_input_history))
+        buf.history_rep_fix = incoming_rep_fix
+        buf.syzygy_outcome_mode = incoming_mode
+    if buf.first_buffered_at_s is None:
+        buf.first_buffered_at_s = float(now_s)
+    buf.samples.extend(game_batch.samples)
+    _accumulate_game_counters(buf, game_batch)
 
 
 def _pending_elapsed_path(shard_path: Path) -> Path:
