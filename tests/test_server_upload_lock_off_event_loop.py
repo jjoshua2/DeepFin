@@ -312,6 +312,20 @@ def test_the_fs_audit_ignores_the_import_system_but_records_a_route_listing_an_i
         with os.scandir(root):
             pass
     assert audit.events == [("os.listdir", root), ("os.scandir", root)], audit.events
+    # #1655 review: the caller test is the import system's own files, not "<frozen":
+    # on 3.11+ `os` is frozen too (os.walk's frame is "<frozen os>"), so a broader
+    # prefix would hide a route's os.walk. A walk is recorded, and so is a listing
+    # from any other frozen-named frame (the same check on a 3.10 stack, where os.py
+    # is a plain file).
+    walked = tmp_path / "walked"
+    (walked / "sub").mkdir(parents=True)
+    with _LoopFsAudit() as audit:
+        list(os.walk(walked))
+    assert audit.events == [("os.scandir", str(walked)), ("os.scandir", str(walked / "sub"))], audit.events
+    frozen_caller = compile("os.listdir(path)", "<frozen fs_audit_probe>", "exec")
+    with _LoopFsAudit() as audit:
+        exec(frozen_caller, {"os": os, "path": str(walked)})  # a fixed literal
+    assert audit.events == [("os.listdir", str(walked))], audit.events
     # The import system listing a directory and opening a module in it.
     package = tmp_path / "fs_audit_probe_pkg"
     package.mkdir()
