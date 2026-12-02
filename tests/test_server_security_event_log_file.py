@@ -120,6 +120,19 @@ def test_rotation_keeps_a_bounded_total_and_every_file_private(
         assert f.stat().st_size <= 2000 + 200
 
 
+def test_an_existing_world_readable_log_is_made_private(tmp_path: Path) -> None:
+    """`os.open(..., 0o600)` only sets the mode of a file it CREATES; a log
+    left 0644 by an earlier server (or an operator's `touch`) keeps 0644
+    unless the handler also fchmods it."""
+    log_file = tmp_path / app_mod.SECURITY_EVENT_LOG_FILENAME
+    log_file.write_text("older line\n", encoding="utf-8")
+    log_file.chmod(0o644)
+    logger = app_mod.configure_security_event_log(tmp_path)
+    assert _mode(log_file) == 0o600
+    logger.warning("security event probe: appended")
+    assert log_file.read_text(encoding="utf-8").startswith("older line\n")
+
+
 def test_reconfiguring_replaces_rather_than_stacks_handlers(tmp_path: Path) -> None:
     app_mod.configure_security_event_log(tmp_path / "a")
     logger = app_mod.configure_security_event_log(tmp_path / "b")
@@ -161,7 +174,10 @@ def test_upload_name_and_declared_digest_cannot_forge_a_log_line(
     root.mkdir()
     _seed_user(root)
     client = TestClient(create_app(server_root=str(root), users_db="users.json"))
-    name = "a\nFORGED \x1b[31m" + "n" * 5000 + ".zarr.tar"
+    # ⚑ 3,000, not more: python-multipart (0.0.32, CI's pin) caps a part's
+    # header at 4,224 bytes and answers 400 before any handler -- and before
+    # any log line -- so a longer name tests the parser, not the escaping.
+    name = "a\nFORGED \x1b[31m" + "n" * 3000 + ".zarr.tar"
     boundary = "forgeboundary"
     body = (
         f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; "
@@ -174,7 +190,7 @@ def test_upload_name_and_declared_digest_cannot_forge_a_log_line(
             headers={
                 **_headers(),
                 "Content-Type": f"multipart/form-data; boundary={boundary}",
-                UPLOAD_CONTENT_SHA256_HEADER: "0" * 64 + "\x1b" + "f" * 5000,
+                UPLOAD_CONTENT_SHA256_HEADER: "0" * 64 + "\x1b" + "f" * 3000,
             },
         )
     assert r.status_code == 422, r.text
@@ -184,4 +200,12 @@ def test_upload_name_and_declared_digest_cannot_forge_a_log_line(
     assert "\n" not in line
     assert "\x1b" not in line
     assert "\\nFORGED \\x1b[31m" in line
-    assert len(line) < 1200
+    # Each caller-controlled field is cut to the event-field limit.
+    cap = app_mod._SECURITY_EVENT_FIELD_CHARS
+    name_field = line.split(" name=", 1)[1].split(": declared=", 1)[0]
+    declared_field = line.split(": declared=", 1)[1].split(" received=", 1)[0]
+    for field in (name_field, declared_field):
+        assert field.endswith("...<truncated>'"), field[-40:]
+        assert len(field) <= 2 * cap, len(field)
+    assert "n" * (cap + 1) not in line
+    assert "f" * (cap + 1) not in line
