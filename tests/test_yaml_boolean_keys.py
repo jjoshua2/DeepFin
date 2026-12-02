@@ -267,7 +267,7 @@ def test_a_bool_default_alone_classifies_an_otherwise_unknown_key(
 ) -> None:
     """With no known value for the key, ``.get(k, <bool>)`` in a truth test is
     the only evidence it is boolean -- and it must be enough."""
-    monkeypatch.setattr(sys.modules[__name__], "_known_values", lambda: {})
+    monkeypatch.setattr(sys.modules[__name__], "_known_values", dict)
     assert set(_truthiness_reads({"scripts/probe.py": 'if cfg.get("resume", False):\n    pass\n'})) == {"resume"}
     assert _truthiness_reads({"scripts/probe.py": 'if cfg.get("resume"):\n    pass\n'}) == {}
 
