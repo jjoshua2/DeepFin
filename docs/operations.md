@@ -28,6 +28,16 @@ verify the realized setting after adoption. Parsing alone proves none of those e
 Before restart, compare the live keys with the target revision's schema, not just with
 that revision's sample YAML.
 
+⚑ **Tablebase labels change on restart (#1631).** Code from #1631 on defaults
+`syzygy_outcome_mode` to `rule50_v1`: cursed wins / blessed losses become draws, and
+tablebase wins count only at a reset halfmove clock. That applies to adjudication,
+label rescoring and the in-search probe. A run whose yaml does not set the key
+switches labels at the restart onto that code, which is a data-affecting change that
+needs its record. To keep the old labels, put `syzygy_outcome_mode: theoretical_wdl`
+in the live yaml **before** the restart. The key is valid on old and new code, so
+adding it is not a category (a) edit. Shards record the rule in
+`ShardMeta.syzygy_outcome_mode`.
+
 The 2026-12-01 audit of deploying main over the live `ops/live-20260725` run (config,
 checkpoint/replay state, extensions, behaviour changes, plan and rollback) is
 [deploy_readiness_2026-12-01.md](deploy_readiness_2026-12-01.md).

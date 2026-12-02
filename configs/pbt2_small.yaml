@@ -511,6 +511,13 @@ selfplay:
   # its own entry, yardstick and kill rule before anyone edits this line.
   soft_policy_temp: 2.0
 
+  # Tablebase outcome rule for adjudication, label rescoring and in-search
+  # probes (docs/development.md#tablebases). rule50_v1 (owner decision
+  # 2026-12-01): cursed wins / blessed losses are draws, wins count only at a
+  # reset halfmove clock. Set explicitly although it is the default: before
+  # 2026-12-01 labels used theoretical_wdl, and a run restarted onto code with
+  # rule50_v1 changes its training targets unless this line says otherwise.
+  syzygy_outcome_mode: rule50_v1
   syzygy_path: /home/josh/projects/chess/data/syzygy_3-4-5:/home/josh/projects/chess/data/syzygy_6
   # Ordinary high-volume Stockfish curriculum searches stay on local SSD TBs.
   # Non-adjudicated <=6-piece play-through roots temporarily switch to
