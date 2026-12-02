@@ -99,7 +99,7 @@ def _run(term_cls: type, *, chunk: int, steps: int = 3, cpu_bf16: bool = False, 
     trainer = build_trainer(tiny_model_config(), settings, log_dir=None)
     if cpu_bf16:   # the Trainer's own AMP context is CUDA-only; stand in with CPU bf16 autocast around the same span
         trainer._amp_context = lambda: torch.autocast("cpu", dtype=torch.bfloat16)
-    sampler = ScheduledSampler(rows, _plan(), rng=np.random.default_rng(0))
+    sampler = ScheduledSampler(rows, _plan(), rng=np.random.default_rng(0), mirror_rule="all")
     pairs = _fake_pairs(N_ROWS, int(rows["x"].shape[1]))
     term = term_cls(trainer.model, sampler, pairs, w=W, rows=ROWS_WITH_PAIRS, chunk_pairs=chunk, batch_size=BATCH,
                     device="cpu", **(form or {}))
@@ -225,7 +225,7 @@ def test_only_one_chunks_graph_is_alive_at_a_time() -> None:
     torch.manual_seed(0)
     trainer = build_trainer(tiny_model_config(), TrainSettings(device="cpu", mirror_prob=0.0, batch_size=BATCH),
                             log_dir=None)
-    sampler = ScheduledSampler(rows, _plan(), rng=np.random.default_rng(0))
+    sampler = ScheduledSampler(rows, _plan(), rng=np.random.default_rng(0), mirror_rule="all")
     term = sib.SiblingTerm(trainer.model, sampler, _fake_pairs(N_ROWS, int(rows["x"].shape[1])), w=W,
                            rows=ROWS_WITH_PAIRS, chunk_pairs=2, batch_size=BATCH, device="cpu")
     attach_anchor(trainer, term)
@@ -253,7 +253,7 @@ def test_a_hook_entered_with_uncleared_gradients_is_refused() -> None:
     rows = _arrays(N_ROWS)
     trainer = build_trainer(tiny_model_config(), TrainSettings(device="cpu", mirror_prob=0.0, batch_size=BATCH),
                             log_dir=None)
-    sampler = ScheduledSampler(rows, _plan(), rng=np.random.default_rng(0))
+    sampler = ScheduledSampler(rows, _plan(), rng=np.random.default_rng(0), mirror_rule="all")
     term = sib.SiblingTerm(trainer.model, sampler, _fake_pairs(N_ROWS, int(rows["x"].shape[1])), w=W,
                            rows=ROWS_WITH_PAIRS, chunk_pairs=2, batch_size=BATCH, device="cpu")
     for p in trainer.model.parameters():

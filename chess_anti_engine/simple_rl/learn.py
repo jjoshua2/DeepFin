@@ -39,7 +39,7 @@ from typing import Any
 import numpy as np
 
 from chess_anti_engine.replay.augment import (
-    MIRROR_RULE_ALL, MIRROR_RULE_ARRAY_KEY, castling_rights_rows, validate_mirror_rule,
+    MIRROR_RULE_ALL, MIRROR_RULE_ARRAY_KEY, batch_mirror_rule, castling_rights_rows, validate_mirror_rule,
 )
 from chess_anti_engine.simple_rl.collect import concat_arrays, gather_rows, generation_shards, shard_row_meta
 from chess_anti_engine.simple_rl.common import (
@@ -719,9 +719,14 @@ class ScheduledSampler:
 
     def __init__(self, rows: dict[str, np.ndarray], batches: list[tuple[np.ndarray, np.ndarray]], *,
                  rng: np.random.Generator, sl_rows: dict[str, np.ndarray] | None = None,
-                 mirror_rule: str = "all") -> None:
+                 mirror_rule: str) -> None:
         self.rows = rows
+        # REQUIRED (no default): a sampler built without the run's rule would serve batches the
+        # Trainer mirrors under the legacy rule while the caller believes its flags apply.
         self.mirror_rule = validate_mirror_rule(mirror_rule)
+        # The rule each served batch actually carried, read back off the batch (batch_mirror_rule):
+        # train_generation refuses to seal a phase in which any differs from the configured rule.
+        self.served_rules: list[str] = []
         self.batches = batches
         self.rng = rng
         self.sl_rows = sl_rows
@@ -755,7 +760,9 @@ class ScheduledSampler:
         self.served_sl.append(np.asarray(sl_idx))
         self.drawn_rows += int(own.size + sl_idx.size)
         self.realised_sl_rows += int(sl_idx.size)
-        return with_mirror_rule(batch, self.mirror_rule)
+        batch = with_mirror_rule(batch, self.mirror_rule)
+        self.served_rules.append(batch_mirror_rule(batch))
+        return batch
 
 
 def step_row_counts(n_own: int, *, batch_size: int, accum_steps: int = 1) -> list[int]:
@@ -967,9 +974,14 @@ class WindowSampler:
 
     def __init__(self, rows: dict[str, np.ndarray], *, rng: np.random.Generator,
                  sl_rows: dict[str, np.ndarray] | None = None, sl_frac: float = 0.0,
-                 mirror_rule: str = "all") -> None:
+                 mirror_rule: str) -> None:
         self.rows = rows
+        # REQUIRED (no default): a sampler built without the run's rule would serve batches the
+        # Trainer mirrors under the legacy rule while the caller believes its flags apply.
         self.mirror_rule = validate_mirror_rule(mirror_rule)
+        # The rule each served batch actually carried, read back off the batch (batch_mirror_rule):
+        # train_generation refuses to seal a phase in which any differs from the configured rule.
+        self.served_rules: list[str] = []
         self.rng = rng
         self.sl_rows = sl_rows
         self.sl_frac = float(sl_frac)
@@ -1004,7 +1016,9 @@ class WindowSampler:
             batch = concat_arrays([batch, sl])
         self.drawn_rows += batch_size
         self.realised_sl_rows += n_sl
-        return with_mirror_rule(batch, self.mirror_rule)
+        batch = with_mirror_rule(batch, self.mirror_rule)
+        self.served_rules.append(batch_mirror_rule(batch))
+        return batch
 
 
 class ReferenceAnchor:
@@ -2141,6 +2155,12 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
     wall = time.perf_counter() - t0
     if int(trainer.step) != start_step + updates:
         raise RuntimeError(f"Trainer applied {int(trainer.step) - start_step} of {updates} updates")
+    # What was SERVED, not what the sampler was told: every batch the trainer consumed in this process must
+    # have carried the configured rule (an untagged batch would be mirrored under the legacy rule).
+    served_rules = sorted(set(sampler.served_rules))
+    if updates > (resumed_from or 0) and served_rules != [settings.mirror_rule]:
+        raise RuntimeError(f"mirror rule: the served batches carried {served_rules}, the phase is configured "
+                           f"{settings.mirror_rule!r}; refusing to seal")
     if isinstance(sampler, ScheduledSampler):
         if sampler.cursor != len(sampler.batches):
             raise RuntimeError(f"Trainer consumed {sampler.cursor} of {len(sampler.batches)} planned batches")
@@ -2270,7 +2290,7 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
                                         "device": str(trainer.device),
                                         "mirror_prob": float(trainer.mirror_prob),
                                         # the rule the sampler tagged every served batch with
-                                        "mirror_rule": str(sampler.mirror_rule),
+                                        "mirror_rule": served_rules[0] if len(served_rules) == 1 else served_rules,
                                         "accum_steps": int(trainer.accum_steps),
                                         "effective_batch": int(settings.batch_size) * int(trainer.accum_steps)}},
                    inputs=inputs, outputs={"model": input_ref(model_path), "presented": input_ref(out_dir / PRESENTED),
@@ -2310,7 +2330,11 @@ def mirror_summary(trainer: Any, sampler: Any, rows: dict[str, np.ndarray], serv
     n, c = n_own + n_sl, c_own + c_sl
     prob, rule = float(trainer.mirror_prob), str(sampler.mirror_rule)
     eligible = n if rule == MIRROR_RULE_ALL else n - c
-    return {"rule": rule, "prob": prob, "counted_over": "presented" if tracked else "window",
+    served_by_rule: dict[str, int] = {}
+    for r in sampler.served_rules:
+        served_by_rule[r] = served_by_rule.get(r, 0) + 1
+    return {"rule": rule, "prob": prob, "served_batches_by_rule": served_by_rule,
+            "counted_over": "presented" if tracked else "window",
             "rows": n, "castling_rights_rows": c, "sl_rows": n_sl, "sl_castling_rights_rows": c_sl,
             "eligible_rows": eligible, "expected_mirrored_share": prob * eligible / max(n, 1)}
 

@@ -91,7 +91,8 @@ def test_no_castling_rights_rule_never_mirrors_a_castling_row_and_keeps_the_coin
     for prob in (1.0, 0.5):
         rng_all, rng_new = np.random.default_rng(9), np.random.default_rng(9)
         legacy = maybe_mirror_batch_arrays(arrs, rng=rng_all, prob=prob, rule="all")
-        new = maybe_mirror_batch_arrays(arrs, rng=rng_new, prob=prob, rule="no_castling_rights")
+        new = maybe_mirror_batch_arrays({**arrs, MIRROR_RULE_ARRAY_KEY: "no_castling_rights"}, rng=rng_new,
+                                        prob=prob, rule="no_castling_rights")
         assert rng_all.bit_generator.state == rng_new.bit_generator.state  # one coin per row either way
         for k in ("x", "policy_target", "legal_mask"):
             np.testing.assert_array_equal(new[k][has], arrs[k][has], err_msg=k)       # castling rows untouched
@@ -202,6 +203,9 @@ def test_an_untagged_batch_keeps_the_legacy_rule_and_a_conflict_is_refused() -> 
         maybe_mirror_batch_arrays(tagged, rng=np.random.default_rng(1), prob=1.0, rule="all")
     with pytest.raises(ValueError, match="mirror_rule"):
         batch_mirror_rule({**arrs, MIRROR_RULE_ARRAY_KEY: "bogus"})
+    # an untagged batch under the new rule is refused, never mirrored under the legacy rule
+    with pytest.raises(ValueError, match="no _mirror_rule tag"):
+        maybe_mirror_batch_arrays(arrs, rng=np.random.default_rng(1), prob=1.0, rule="no_castling_rights")
 
 
 def _key(tmp_path: Path, settings: TrainSettings) -> str:
@@ -288,9 +292,10 @@ def test_the_train_manifest_records_the_rule_and_the_rows_it_kept(tmp_path: Path
         assert summary["presentation_histograms"]["1"]["histogram"] == {"1": n}   # every row presented exactly once
 
 
+@pytest.mark.parametrize("with_replacement", [False, True])
 @pytest.mark.parametrize("rule", MIRROR_RULES)
 def test_train_generation_never_feeds_the_model_a_mirrored_castling_row(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rule: str) -> None:
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rule: str, with_replacement: bool) -> None:
     """The outermost observation: the inputs the model is actually called with during a
     whole ``train_generation`` phase (mirror_prob 1). Under the new rule no input is the
     flip of a row with castling rights while rows without rights are flipped; under the
@@ -328,13 +333,16 @@ def test_train_generation_never_feeds_the_model_a_mirrored_castling_row(
         return trainer
 
     monkeypatch.setattr(learn, "build_trainer", build)
+    # with replacement: the WindowSampler path, 6 draws of 8 from the window
+    extra: dict[str, Any] = {"sample_with_replacement": True, "updates": 6} if with_replacement else {}
     settings = TrainSettings(device="cpu", batch_size=8, holdout_frac=0.0, seed=3, lr=1e-4, mirror_prob=1.0,
-                             mirror_rule=rule)
-    train_generation(run_dir=run, generation=1, init_checkpoint=run / "gen_0000" / "model.pt",
-                     prev_trainer_checkpoint=None, settings=settings)
+                             mirror_rule=rule, **extra)
+    summary = train_generation(run_dir=run, generation=1, init_checkpoint=run / "gen_0000" / "model.pt",
+                               prev_trainer_checkpoint=None, settings=settings)
+    assert summary["mirror"]["served_batches_by_rule"] == {rule: 6 if with_replacement else -(-n // 8)}
     assert seen, "the model was never called in training"
     inputs = np.concatenate(seen)
-    assert inputs.shape[0] == n   # exact-once: every stored row fed once
+    assert inputs.shape[0] == (48 if with_replacement else n)   # exact-once: every stored row fed once
 
     def fed(target: np.ndarray) -> bool:   # rows are stored float16: compare at that precision
         t = np.asarray(target).astype(np.float16).astype(np.float32)
@@ -344,9 +352,43 @@ def test_train_generation_never_feeds_the_model_a_mirrored_castling_row(
                         if f in WITH_RIGHTS]
     flipped_plain = [fed(mirror_x(s.x).astype(np.float32)) for s, f in zip(stored, fens, strict=True)
                      if f in WITHOUT_RIGHTS]
+    if with_replacement:   # random draws: not every row is fed, but at prob 1 every fed eligible row is flipped
+        assert any(flipped_plain)
+        assert not any(fed(s.x) for s, f in zip(stored, fens, strict=True) if f in WITHOUT_RIGHTS)
+        if rule == "all":
+            assert any(flipped_castling)
+        else:
+            assert not any(flipped_castling)
+        return
     assert all(flipped_plain)
     if rule == "all":
         assert all(flipped_castling)
     else:
         assert not any(flipped_castling)
         assert all(fed(s.x.astype(np.float32)) for s, f in zip(stored, fens, strict=True) if f in WITH_RIGHTS)
+
+
+def test_a_phase_whose_batches_lost_the_tag_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """What was served, not what the sampler was told: if the batches reach the Trainer untagged
+    (here: the tagging step disabled), the phase raises instead of sealing a legacy-mirrored phase."""
+    from chess_anti_engine.replay.shard import save_local_shard_arrays
+    from chess_anti_engine.simple_rl.learn import train_generation
+    from tests.simple_rl_helpers import save_tiny_checkpoint
+
+    run = tmp_path / "run"
+    (run / "gen_0000").mkdir(parents=True)
+    save_tiny_checkpoint(run / "gen_0000" / "model.pt", seed=0)
+    shard_dir = run / "gen_0001" / "collect" / "shards"
+    shard_dir.mkdir(parents=True)
+    n = len(FENS)
+    save_local_shard_arrays(shard_dir / "shard_00000.zarr", arrs=samples_to_arrays(_fen_samples(FENS, seed=10)))
+    np.savez(shard_dir / "shard_00000.meta.npz", game_id=np.arange(n, dtype=np.int64) + 1000,
+             ply_index=np.arange(n, dtype=np.int32), opening_id=np.asarray(["o"] * n),
+             tb_policy_override=np.zeros(n, dtype=bool), x_hash=np.arange(n, dtype=np.uint64))
+    (shard_dir.parent / "manifest.json").write_text("{}")
+    monkeypatch.setattr(learn, "with_mirror_rule", lambda batch, rule: batch)
+    with pytest.raises(RuntimeError, match="served batches carried"):
+        train_generation(run_dir=run, generation=1, init_checkpoint=run / "gen_0000" / "model.pt",
+                         prev_trainer_checkpoint=None,
+                         settings=TrainSettings(device="cpu", batch_size=8, holdout_frac=0.0, seed=3, lr=1e-4))
+    assert not (run / "gen_0001" / "train" / "manifest.json").exists()   # never sealed

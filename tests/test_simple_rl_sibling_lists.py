@@ -139,7 +139,7 @@ def _run(term_cls: type, *, chunk: int, w_policy: float = 1.0, w_wdl: float = 1.
     settings = TrainSettings(device="cpu", mirror_prob=0.0, batch_size=BATCH, w_policy=w_policy, w_wdl=w_wdl)
     torch.manual_seed(0)
     trainer = build_trainer(tiny_model_config(), settings, log_dir=None)
-    sampler = ScheduledSampler(rows, _plan(), rng=np.random.default_rng(0))
+    sampler = ScheduledSampler(rows, _plan(), rng=np.random.default_rng(0), mirror_rule="all")
     lists: Any = FakeLists(N_ROWS, int(rows["x"].shape[1]))
     term = term_cls(trainer.model, sampler, lists, w=W, rows=ROOTS, chunk_pairs=chunk, batch_size=BATCH,
                     device="cpu", loss="order", order_margin=M, order_min_dq=T)
@@ -197,7 +197,7 @@ def test_the_list_term_alone_trains_and_the_comparison_is_not_vacuous() -> None:
 def test_the_list_term_records_its_child_positions_per_step() -> None:
     s = _run(sib.SiblingListTerm, chunk=4)["summary"]
     lists = FakeLists(N_ROWS, int(_arrays(N_ROWS)["x"].shape[1]))   # the same draws as _run
-    served = ScheduledSampler(_arrays(N_ROWS), _plan(), rng=np.random.default_rng(0))
+    served = ScheduledSampler(_arrays(N_ROWS), _plan(), rng=np.random.default_rng(0), mirror_rule="all")
     want = 0
     for _ in range(3):
         served.sample_batch_arrays(BATCH)
@@ -377,7 +377,7 @@ def _setup(kind: str, *, w_policy: float, w_wdl: float, empty: bool) -> tuple[An
     settings = TrainSettings(device="cpu", mirror_prob=0.0, batch_size=BATCH, w_policy=w_policy, w_wdl=w_wdl)
     torch.manual_seed(0)
     trainer = build_trainer(tiny_model_config(), settings, log_dir=None)
-    sampler = ScheduledSampler(rows, _plan(), rng=np.random.default_rng(0))
+    sampler = ScheduledSampler(rows, _plan(), rng=np.random.default_rng(0), mirror_rule="all")
     planes = int(rows["x"].shape[1])
     form: dict[str, Any] = {} if kind == "pairs_diff" else {"loss": "order", "order_margin": M, "order_min_dq": T}
     if kind == "roots_order":

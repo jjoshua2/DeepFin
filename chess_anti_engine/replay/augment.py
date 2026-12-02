@@ -69,6 +69,10 @@ def batch_mirror_rule(arrs: Mapping[str, Any], rule: str | None = None) -> str:
     if rule is None:
         return MIRROR_RULE_ALL if stored_rule is None else stored_rule
     validate_mirror_rule(rule)
+    if stored_rule is None and rule != MIRROR_RULE_ALL:
+        # Under a non-legacy rule the batch must say so itself (with_mirror_rule / the simple_rl samplers):
+        # an untagged batch reaching the Trainer is mirrored under the legacy rule, so refuse it here.
+        raise ValueError(f"batch carries no {MIRROR_RULE_ARRAY_KEY} tag but mirror rule {rule!r} was requested")
     if stored_rule is not None and stored_rule != rule:
         raise ValueError(f"batch carries mirror rule {stored_rule!r} but {rule!r} was requested")
     return rule
