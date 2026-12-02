@@ -850,8 +850,7 @@ def test_a_pool_of_one_draw_rule_still_fits(tmp_path: Path, monkeypatch: pytest.
     _main(monkeypatch, tmp_path, pgns)
 
 
-def test_allow_mixed_draw_rules_fits_and_stamps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-                                                capsys: pytest.CaptureFixture) -> None:
+def test_allow_mixed_draw_rules_fits_and_stamps(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
     import scripts.ordo_pooled_fit as fit_mod
 
     games = read_games([_rule_pgn(tmp_path / "a.pgn", 0, None), _rule_pgn(tmp_path / "b.pgn", 1, "threefold")])

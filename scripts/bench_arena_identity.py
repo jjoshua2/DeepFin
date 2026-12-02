@@ -33,7 +33,7 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
-def _draw_rule_kwargs(play: Any, draw_rule: str) -> dict[str, str]:
+def _draw_rule_kwargs(play: Any, draw_rule: str) -> dict[str, Any]:
     """The draw-rule kwarg for the tree under test (PYTHONPATH=<tree>).
 
     A tree from before #1604 has no ``draw_rule`` parameter and plays only the
