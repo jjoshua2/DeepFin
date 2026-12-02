@@ -178,3 +178,68 @@ def test_an_arena_result_between_the_route_cap_and_the_raw_cap_reaches_the_route
         headers={**_NO_AUTH, "Content-Type": "application/json"},
     )
     assert r.status_code == 401, (r.status_code, r.text)
+
+
+def test_a_declared_oversized_body_is_refused_before_any_piece_is_read(
+    tmp_path: Path, spooled: dict[str, int],
+) -> None:
+    """The DECLARED-length check, isolated from the streamed count.
+
+    Driven at the ASGI layer with a `receive` that hands the body over in
+    64 KiB pieces and counts how many it was asked for -- the TestClient
+    delivers a body as ONE message, which the streamed count catches on its
+    own, so it cannot tell the two checks apart. With an honest Content-Length
+    over the cap the request must be refused on the header: zero pieces pulled,
+    zero bytes spooled. With only the streamed count, the parser pulls and
+    spools pieces until the cap trips.
+    """
+    import asyncio
+
+    from chess_anti_engine.server.app import create_app
+
+    root = tmp_path / "s"
+    root.mkdir()
+    _seed_user(root)
+    app = create_app(server_root=str(root), users_db="users.json", max_upload_mb=1)
+
+    boundary = "piecesboundary"
+    head = (
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; "
+        f"filename=\"x.zarr.tar\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+    ).encode()
+    tail = f"\r\n--{boundary}--\r\n".encode()
+    piece = b"\0" * (64 * 1024)
+    pieces = [head] + [piece] * 64 + [tail]  # ~4 MiB, over the 2 MiB cap
+    total = sum(len(p) for p in pieces)
+    pulled = {"n": 0}
+    sent: list[dict] = []
+
+    async def receive():
+        if pulled["n"] < len(pieces):
+            chunk = pieces[pulled["n"]]
+            pulled["n"] += 1
+            return {
+                "type": "http.request", "body": chunk,
+                "more_body": pulled["n"] < len(pieces),
+            }
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {
+        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+        "method": "POST", "scheme": "http", "path": "/v1/upload_shard",
+        "raw_path": b"/v1/upload_shard", "query_string": b"", "root_path": "",
+        "headers": [
+            (b"host", b"t"),
+            (b"content-type", f"multipart/form-data; boundary={boundary}".encode()),
+            (b"content-length", str(total).encode()),
+        ],
+        "client": ("203.0.113.7", 1), "server": ("t", 80),
+    }
+    asyncio.run(app(scope, receive, send))
+    start = next(m for m in sent if m["type"] == "http.response.start")
+    assert start["status"] == 413
+    assert pulled["n"] == 0, f"{pulled['n']} body pieces were read before the refusal"
+    assert spooled["bytes"] == 0
