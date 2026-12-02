@@ -2197,7 +2197,7 @@ def test_a_digest_less_bank_keeps_banking_when_its_capacity_drops(tmp_path: Path
         _checkpoint(tune, f"train_trial_N{n}", 5, f"N{n}", clock)
         result = _run(script, tune, keep=keep)
         assert result.returncode == 0, result.stderr
-        assert "publishing no new checkpoint" not in result.stderr
+        assert "most recently published copies" not in result.stderr
         assert f"N{n}" in _committed(bank)
     assert _committed(bank) == ["D", "N0", "N1"]
 
@@ -2221,7 +2221,7 @@ def test_a_digest_less_bank_of_24_at_keep_23_keeps_banking_through_the_daemon(tm
     _checkpoint(tune, "train_trial_N1", 5, "N1", 101)
     result = _run(script, tune, keep=23)
     assert result.returncode == 0, result.stderr
-    assert "publishing no new checkpoint" not in result.stderr
+    assert "most recently published copies" not in result.stderr
     assert _committed(bank) == sorted([*old[3:], "N0", "N1"])
 
 
@@ -2254,23 +2254,26 @@ def _bank_with_two_failing_newest_copies(module: Any, tmp_path: Path, monkeypatc
 
 
 @pytest.mark.parametrize("damage", ["unreadable", "mixed"])
-def test_publication_pauses_while_the_newest_copies_cannot_be_verified(
+def test_a_pass_fails_loudly_while_the_most_recent_copies_cannot_be_verified(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], damage: str,
 ) -> None:
-    """KEEP=2, so the floor is 2: F1 and F2 (the ranked winners) do not verify, so I1 and I2
-    (over budget, intact) each have one verified other and cannot be trimmed. Neither newest
-    copy verifies and one cannot be read, so new copies would pile up unverified: D is not
-    copied and nothing is deleted. (Pausing only when BOTH are unreadable let copies that
-    alternate unreadable / bit-rotten grow the bank without bound.) Once F2 (and F1) can be
-    read again, the next pass banks D and trims to KEEP."""
+    """KEEP=2, so the floor is 2: F1 and F2 (the ranked winners, and the most recently published
+    copies) do not verify, so I1 and I2 (over budget, intact) each have one verified other and
+    cannot be trimmed. Neither copy verifies and one cannot be read, so new copies would pile up
+    unverified: D is not copied, nothing is deleted, and the pass raises (the daemon exits) instead
+    of banking nothing on every pass with exit 0, which stopped banking for good, unseen, while the
+    fault persisted. (Tripping only when BOTH are unreadable let copies that alternate unreadable /
+    bit-rotten grow the bank without bound.) Once F2 (and F1) can be read again, the next pass
+    banks D and trims to KEEP."""
     module = load_script_module("bank_rolling_checkpoints.py", f"bank_identity_pause_{damage}")
     tune, bank = _bank_with_two_failing_newest_copies(module, tmp_path, monkeypatch, damage)
     names = sorted(p.name for p in bank.iterdir())
     capsys.readouterr()
-    module.bank_once(tune, bank, every=5, keep=2)
-    err = capsys.readouterr().err
+    with pytest.raises(ValueError, match="none of the 2 most recently published copies verifies") as failed:
+        module.bank_once(tune, bank, every=5, keep=2)
+    err = str(failed.value)
     monkeypatch.undo()  # the unreadable copies can be read again
-    assert "publishing no new checkpoint this pass: 2 entries already over KEEP cannot be trimmed" in err
+    assert err.startswith("2 entries already over KEEP cannot be trimmed")
     assert f"{_entry_of(bank, 'F2').name} (its payload could not be read" in err
     f1, f1_why = ((_entry_of(bank, "F1"), "its payload could not be read") if damage == "unreadable"
                   else (_entry_of(bank, "ZZ"), "recorded payload missing or changed"))
@@ -2278,7 +2281,7 @@ def test_publication_pauses_while_the_newest_copies_cannot_be_verified(
     assert sorted(p.name for p in bank.iterdir()) == names  # nothing copied, nothing deleted
     assert _committed(bank) == (["F1", "F2", "I1", "I2"] if damage == "unreadable" else ["F2", "I1", "I2", "ZZ"])
     module.bank_once(tune, bank, every=5, keep=2)
-    assert "publishing no new checkpoint" not in capsys.readouterr().err
+    assert "WARNING" not in capsys.readouterr().err
     assert _committed(bank) == ["D", "F2"]
 
 
@@ -2292,7 +2295,7 @@ def test_damaged_newest_copies_never_pause_publication(
     tune, bank = _bank_with_two_failing_newest_copies(module, tmp_path, monkeypatch, "damaged")
     capsys.readouterr()
     module.bank_once(tune, bank, every=5, keep=2)
-    assert "publishing no new checkpoint" not in capsys.readouterr().err
+    assert "most recently published copies" not in capsys.readouterr().err
     committed = _committed(bank)
     assert "D" in committed
     assert committed.count("Z" * 2) == 1  # F1 (ranked out by D) was trimmed; F2 is still a winner
@@ -2479,7 +2482,7 @@ def test_one_unreadable_newest_copy_does_not_pause_publication(
     capsys.readouterr()
     module.bank_once(tune, bank, every=5, keep=2)
     monkeypatch.undo()
-    assert "publishing no new checkpoint" not in capsys.readouterr().err
+    assert "most recently published copies" not in capsys.readouterr().err
     committed = _committed(bank)
     assert "D" in committed
     assert ("O1" in committed) is not verified_copy
@@ -2827,7 +2830,7 @@ def test_the_stuck_check_uses_the_floor_not_keep(
     capsys.readouterr()
     module.bank_once(tune, bank, every=5, keep=4)
     monkeypatch.undo()  # the checks below read F1's and F2's trainer.pt
-    assert "publishing no new checkpoint" not in capsys.readouterr().err
+    assert "most recently published copies" not in capsys.readouterr().err
     assert _committed(bank) == ["D", "F1", "F2", "I3"]
 
 
@@ -2889,3 +2892,63 @@ def test_a_restored_digest_less_entry_keeps_a_sidecar_with_a_name_now_reserved(t
     assert _committed(bank) == ["A", "B"]
     assert (entry_a / sidecar).read_text() == "A's own sidecar, banked before the name was reserved"
     assert (entry_a / "pid_state.json").read_text() == '{"pid": "A"}'
+
+
+def test_a_copy_whose_source_clock_is_ahead_cannot_defeat_the_growth_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Codex 4772937165, its scenario. KEEP=2 over H (readable, its source clock ahead of every
+    later checkpoint) and L0; every copy but H cannot be read, for good; one new checkpoint per
+    pass. The guard looked at the two newest copies by SOURCE clock, which always included H
+    (INTACT), so publication never paused, while the floor (two verified others) refused every
+    trim: the bank grew by one entry per pass (2 to 7 in five passes) until the disk filled. It
+    now looks at the two most recently PUBLISHED copies: once both are unreadable (the third
+    pass), the pass copies and trims nothing and raises, so the bank stops at KEEP + 2, and H is
+    kept throughout. Once the copies read again, the bank is trimmed back to KEEP."""
+    module = load_script_module("bank_rolling_checkpoints.py", "bank_identity_growth_by_publication")
+    tune, bank = tmp_path / "tune", tmp_path / "bank"
+    _checkpoint(tune, "train_trial_H", 5, "H", 1000)
+    _checkpoint(tune, "train_trial_L0", 5, "L0", 10)
+    module.bank_once(tune, bank, every=5, keep=2)
+    readable = _entry_of(bank, "H")
+    real_open = Path.open
+
+    def failing_open(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if self.name == "trainer.pt" and self.parent.parent == bank and self.parent != readable:
+            raise OSError(errno.EIO, "Input/output error", str(self))
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", failing_open)
+    sizes = []
+    for step in range(1, 6):
+        _checkpoint(tune, f"train_trial_N{step}", 5, f"N{step}", 20 + step)
+        capsys.readouterr()
+        if step < 3:
+            module.bank_once(tune, bank, every=5, keep=2)
+            assert f"train_trial_N{step}" in capsys.readouterr().out
+        else:
+            with pytest.raises(ValueError, match="none of the 2 most recently published copies verifies"):
+                module.bank_once(tune, bank, every=5, keep=2)
+            assert "banked" not in capsys.readouterr().out
+        sizes.append(len(list(bank.glob("bank_*"))))
+        assert readable.is_dir()
+    monkeypatch.undo()
+    assert sizes == [3, 4, 4, 4, 4]
+    assert _committed(bank) == ["H", "L0", "N1", "N2"]
+    module.bank_once(tune, bank, every=5, keep=2)
+    assert _committed(bank) == ["H", "N5"]
+
+
+def test_every_copy_records_the_pass_that_published_it(tmp_path: Path) -> None:
+    """bank_pass: one number per publishing pass, higher than every entry present, and kept by
+    the copy for good (a restore renames the marker back unchanged)."""
+    module = load_script_module("bank_rolling_checkpoints.py", "bank_identity_bank_pass")
+    tune, bank = tmp_path / "tune", tmp_path / "bank"
+    _checkpoint(tune, "train_trial_A", 5, "A", 10)
+    _checkpoint(tune, "train_trial_B", 5, "B", 11)
+    module.bank_once(tune, bank, every=5, keep=4)
+    _checkpoint(tune, "train_trial_C", 5, "C", 5)
+    module.bank_once(tune, bank, every=5, keep=4)
+    passes = {marker: module._bank_pass(_entry_of(bank, marker)) for marker in "ABC"}
+    assert passes == {"A": 1, "B": 1, "C": 2}
+    assert module._bank_pass(tmp_path / "nowhere") == 0

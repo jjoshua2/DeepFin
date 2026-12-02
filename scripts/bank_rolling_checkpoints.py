@@ -65,14 +65,20 @@ _LAST_LINE_FLOOR = 2
 # Growth bound (see bank_once). Only an entry that can be neither verified nor proven
 # damaged (UNKNOWN) can stay over budget for good: a PARTIAL one is always trimmable, an
 # INTACT one is refused only while fewer than the floor verify, and digest-less (pre-#1640)
-# entries are finite, since every new copy records digests. So a pass publishes nothing new
-# only while an entry already over budget cannot be trimmed AND none of this many newest
-# copies this daemon made (digest-bearing entries) verifies AND at least one of them cannot
-# be read (UNKNOWN): new copies are not verifying, so publishing more would only pile up
-# UNKNOWN ones. Healthy data never pauses (every new copy verifies), so a lowered KEEP or a
-# new legacy slot cannot stop banking. Newest copies that are all PARTIAL do not pause
+# entries are finite, since every new copy records digests. So a pass refuses to publish
+# only while an entry already over budget cannot be trimmed AND none of this many most
+# recently PUBLISHED copies this daemon made (digest-bearing entries) verifies AND at least
+# one of them cannot be read (UNKNOWN): new copies are not verifying, so publishing more
+# would only pile up UNKNOWN ones. Recency is the publishing pass recorded in each copy
+# (bank_pass), not the source clock: a readable copy whose source clock is ahead of later
+# checkpoints ranked among the newest for good, so its INTACT verdict kept publication going
+# while every later copy stayed UNKNOWN and every trim was refused, and the bank grew without
+# bound (Codex on #1652, 4772937165). Such a pass FAILS (the daemon exits) rather than
+# banking nothing on every pass with exit 0, which stopped banking for good, unseen, while the
+# fault persisted. Healthy data never trips this (every new copy verifies), so a lowered KEEP
+# or a new legacy slot cannot stop banking. Newest copies that are all PARTIAL do not trip it
 # either: they never become INTACT, so a one-off rot would stop banking for good, and a
-# PARTIAL copy cannot pile up. The pause lifts once one of them verifies or all can be read.
+# PARTIAL copy cannot pile up.
 _UNVERIFIABLE_COPIES = 2
 
 
@@ -509,6 +515,21 @@ def _has_digests(path: Path) -> bool:
     daemon has made since #1640 does; an entry banked before it does not)."""
     read = _read_provenance(path / _PROVENANCE)
     return read is not None and read[1] is not None
+
+
+def _bank_pass(path: Path) -> int:
+    """The publishing pass a committed entry's provenance records (``bank_pass``: 1 + the highest
+    among the entries present when it was copied, so a later publication always numbers higher),
+    or 0 for a copy made before it was recorded, or whose provenance cannot be read."""
+    provenance = path / _PROVENANCE
+    try:
+        mode = _lstat_mode(provenance)
+        if mode is None or not stat.S_ISREG(mode):
+            return 0
+        value = json.loads(provenance.read_text(encoding="utf-8")).get("bank_pass")
+    except (OSError, ValueError, AttributeError):
+        return 0
+    return value if type(value) is int and value > 0 else 0
 
 
 def _deletion_allowed(destination: Path, victim: Path, need: int, memo: Memo) -> tuple[bool, str]:
@@ -983,39 +1004,41 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
         # The growth bound (_UNVERIFIABLE_COPIES). Over KEEP, a bank holds only refused trims:
         # at most `need` INTACT entries (refused only while fewer than that many others
         # verify), the digest-less entries banked before #1640 (a fixed set of D; none is
-        # ever added), and UNKNOWN copies, which stop accumulating because publication pauses
-        # once none of the newest copies verifies and one cannot be read. So a bank holds at
-        # most about KEEP + D + need + the copies of the last one or two publishing passes.
-        # Measured with one new checkpoint per pass: KEEP + 1 when reads stop verifying in a
-        # healthy bank; 2 more than was already over budget for a digest-less bank whose reads
-        # fail (it pauses after two publishing passes); and KEEP + D (2 x KEEP for a full
+        # ever added), and UNKNOWN copies, which stop accumulating because a pass fails once
+        # none of the most recently published copies verifies and one cannot be read. So a bank
+        # holds at most about KEEP + D + need + the copies of the last one or two publishing
+        # passes. Measured with one new checkpoint per pass: KEEP + 1 when reads stop verifying
+        # in a healthy bank; 2 more than was already over budget for a digest-less bank whose
+        # reads fail (it fails after two publishing passes); KEEP + 2 when the only copy that
+        # verifies has a source clock ahead of the later ones; and KEEP + D (2 x KEEP for a full
         # pre-#1640 bank) when every new copy is damaged, since the KEEP newest (damaged)
         # copies are kept and nothing verifies to trim the D. Never more than that, plus one per
         # unreadable dir (see `publish_capacity`).
         # This only evaluates the last line; nothing is deleted here.
         stuck = [e.name for e in ranked(list(managed.values()))[capacity:]
                  if not _deletion_allowed(destination, destination / e.name, need, memo)[0]]
-        unverified: list[str] = []
         if stuck:
-            copies = [e for e in ranked(list(managed.values())) if _has_digests(destination / e.name)]
+            # Most recently published first; within one pass (and among copies made before
+            # bank_pass was recorded), the ranking's order.
+            copies = sorted((e for e in managed.values() if _has_digests(destination / e.name)),
+                            key=lambda e: (_bank_pass(destination / e.name), e.source_mtime_ns, e.identity),
+                            reverse=True)
             verdicts = [(e.name, *_entry_verdict(destination / e.name, memo)) for e in copies[:_UNVERIFIABLE_COPIES]]
             states = {state for _, state, _ in verdicts}
             if len(verdicts) == _UNVERIFIABLE_COPIES and INTACT not in states and UNKNOWN in states:
-                unverified = [f"{name} ({why})" for name, _, why in verdicts]
-        candidates = dict(managed)  # Retain provenance even after source pruning.
-        if unverified:
-            # Ranked among banked entries only: a winner that is not copied evicts nothing.
-            print(f"[bank] WARNING: publishing no new checkpoint this pass: {len(stuck)} entr"
-                  f"{'y' if len(stuck) == 1 else 'ies'} already over KEEP cannot be trimmed "
-                  f"({', '.join(stuck)}), and none of the newest copies this daemon made verifies: "
-                  f"{'; '.join(unverified)}. More copies would only pile up unverified; publication "
-                  "resumes on the first pass at which one of them verifies or all of them can be read",
-                  file=sys.stderr, flush=True)
-        else:
-            candidates.update(new)
+                raise ValueError(
+                    f"{len(stuck)} entr{'y' if len(stuck) == 1 else 'ies'} already over KEEP cannot be trimmed "
+                    f"({', '.join(stuck)}), and none of the {_UNVERIFIABLE_COPIES} most recently published copies "
+                    f"verifies: {'; '.join(f'{name} ({why})' for name, _, why in verdicts)}. More copies would "
+                    "only pile up unverified, so this pass copied no new checkpoint and trimmed no ranked-out "
+                    "entry. Check the bank's storage, then restart"
+                )
+        candidates = {**managed, **new}  # Retain provenance even after source pruning.
         selected = ranked(list(candidates.values()))[:publish_capacity]
         staged: list[tuple[Path, Entry]] = []
         published: list[Entry] = []
+        # This pass's number, recorded in every copy it makes (see _bank_pass): later than all.
+        bank_pass = 1 + max((_bank_pass(destination / e.name) for e in managed.values()), default=0)
         try:
             # Stage only ranked winners. A failed copy cannot trigger eviction.
             for entry in selected:
@@ -1027,7 +1050,8 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
                     raise TransientSourceError(f"new source disappeared before checkpoint copy: {entry.source}") from exc
                 temp = Path(tempfile.mkdtemp(prefix=_STAGE_PREFIX, dir=destination))
                 staged.append((temp, entry))
-                (temp / _PENDING).write_text(json.dumps({**entry.metadata(), "payload": payload}, sort_keys=True)
+                (temp / _PENDING).write_text(json.dumps({**entry.metadata(), "payload": payload,
+                                                         "bank_pass": bank_pass}, sort_keys=True)
                                              + "\n", encoding="utf-8")
                 try:
                     shutil.copytree(entry.source, temp, dirs_exist_ok=True, symlinks=True)
