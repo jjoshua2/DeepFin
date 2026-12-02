@@ -103,6 +103,8 @@ def _trials_conflict(a: str | None, b: str | None) -> bool:
 # Process-lifetime count of zero-row games dropped at a trial change (see
 # _buffer_add_completed_game); every drop logs a WARNING with the running total.
 _DROPPED_CROSS_TRIAL_ZERO_ROW: dict[str, int] = {"games": 0, "w": 0, "d": 0, "l": 0}
+# Incompatible counters-only remainders cannot be represented as a shard.
+_DROPPED_CROSS_MODE_ZERO_ROW = {"games": 0, "w": 0, "d": 0, "l": 0}
 
 
 def dropped_cross_trial_zero_row_games() -> dict[str, int]:
@@ -287,35 +289,37 @@ def _buffer_add_completed_game(
         buf.reset()
     if incoming_trial and not buf.trial_id:
         buf.trial_id = incoming_trial
-    if getattr(game_batch, "positions", 0) <= 0 or not getattr(game_batch, "samples", None):
-        if int(getattr(game_batch, "games", 0)) > 0:
-            # ⚑ A finished game that kept NO row (#1597, owner-approved). Its
-            # counters -- above all the W/D/L the PID reads via ingest
-            # `matching_w/d/l` -- must be uploaded like any other game's, or
-            # the controller's sample silently loses the shortest (decisive)
-            # games. There are no rows to write, and an empty shard is
-            # refused, so they ride the NEXT flushed shard: no identity check
-            # (a zero-row game carries no row whose model/difficulty it could
-            # contradict), and every flush path already requires positions > 0,
-            # so a counters-only buffer stays put -- across a model swap and a
-            # session teardown -- until rows arrive. Lost only if the worker
-            # process exits first.
-            _accumulate_game_counters(buf, game_batch)
-        return
-    new_positions = int(getattr(game_batch, "positions", 0))
-    total_buffered = int(buffered_positions_offset) + int(buf.positions)
-    if max_positions > 0 and total_buffered + new_positions > int(max_positions):
-  # Backstop: if flush-to-disk has been failing, drop rather than OOM.
-  # Normal flow flushes at upload_target_positions; this cap only bites
-  # when something is wrong (disk full, permissions, etc.).
-        log.warning(
-            "upload buffer at %d positions; dropping %d-position game batch (cap=%d)",
-            total_buffered, new_positions, int(max_positions),
-        )
-        return
-    incoming_rep_fix = bool(getattr(game_batch, "history_rep_fix", False))
     raw_mode = getattr(game_batch, "syzygy_outcome_mode", None)
     incoming_mode = None if raw_mode is None else str(raw_mode)
+    has_rows = (getattr(game_batch, "positions", 0) > 0
+                and bool(getattr(game_batch, "samples", None)))
+    has_games = int(getattr(game_batch, "games", 0)) > 0
+    if not has_rows and has_games and buf.positions > 0 and buf.syzygy_outcome_mode != incoming_mode:
+        raise ValueError("buffered upload model metadata mismatch")
+    if has_rows:
+        new_positions = int(getattr(game_batch, "positions", 0))
+        total_buffered = int(buffered_positions_offset) + int(buf.positions)
+        if max_positions > 0 and total_buffered + new_positions > int(max_positions):
+            log.warning("upload buffer at %d positions; dropping %d-position game batch (cap=%d)",
+                        total_buffered, new_positions, int(max_positions))
+            return
+    if (has_rows or has_games) and buf.positions <= 0 and buf.games > 0 and buf.syzygy_outcome_mode != incoming_mode:
+        for key, val in (("games", buf.games), ("w", buf.w), ("d", buf.d), ("l", buf.l)):
+            _DROPPED_CROSS_MODE_ZERO_ROW[key] += int(val)
+        log.warning("dropping %d zero-row games at tablebase mode change %s -> %s (total %s)",
+                    buf.games, buf.syzygy_outcome_mode, incoming_mode, dict(_DROPPED_CROSS_MODE_ZERO_ROW))
+        buf.reset()
+        buf.trial_id = incoming_trial
+    if not has_rows:
+        if has_games:
+            if buf.positions <= 0:
+                buf.syzygy_outcome_mode = incoming_mode
+            # Empty shards are not accepted, so these counters travel with
+            # the next shard under the same trial and outcome rule. Model and
+            # difficulty do not affect the provenance of these absent rows.
+            _accumulate_game_counters(buf, game_batch)
+        return
+    incoming_rep_fix = bool(getattr(game_batch, "history_rep_fix", False))
     if buf.positions > 0:
         game_input_history = getattr(game_batch, "input_history_encoding", None)
         incoming_history = (
