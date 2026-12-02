@@ -553,8 +553,9 @@ def test_owned_inventory_is_metadata_identity_and_close_is_idempotent(monkeypatc
     assert tables.closed == 1
 
 
-def test_legacy_mode_is_default_and_keeps_original_syzygy_rescore(monkeypatch):
-    assert GameConfig().syzygy_outcome_mode == TrialConfig.from_dict({}).syzygy_outcome_mode == "theoretical_wdl"
+def test_legacy_mode_keeps_original_syzygy_rescore(monkeypatch):
+    # rule50_v1 is the default since 2026-12-01; the legacy mode stays selectable.
+    assert GameConfig().syzygy_outcome_mode == TrialConfig.from_dict({}).syzygy_outcome_mode == "rule50_v1"
     state = state_for(chess.Board(ROOT))
     state.strict_tb = None
     state.game = replace(state.game, syzygy_outcome_mode="theoretical_wdl", syzygy_rescore_policy=False)

@@ -69,6 +69,9 @@ class GameProvenance:
     tablebase_witness: TablebaseWitness | None = None
     tablebase_policy_applied_plies: tuple[int, ...] = ()
     tablebase_policy_abstained_plies: tuple[int, ...] = ()
+    # The tablebase outcome rule in force (``GameConfig.syzygy_outcome_mode``,
+    # "none" without a tablebase path); None only from a producer predating it.
+    syzygy_outcome_mode: str | None = None
 
 
 def capture_game_start(

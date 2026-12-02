@@ -655,6 +655,10 @@ def test_restart_required_keys_match_the_reloader(
         # loop skips it); `tests/test_puct_retired.py` pins the decline.
         if key == "mcts":
             return value
+        # An enum the validator checks (`utils/syzygy_config`): `+ "_CHANGED"`
+        # would void the whole document, so move to the other legacy value.
+        if key == "syzygy_outcome_mode":
+            return "theoretical_wdl" if value != "theoretical_wdl" else "rule50_v1"
         if key in loader_unit_fraction_keys and isinstance(value, (int, float)):
             return float(value) / 2 if value > 0 else 0.5
         if isinstance(value, (int, float)):
@@ -787,12 +791,15 @@ def test_target_only_temperature_conflict_rejects_the_whole_reload(
     assert not any(r.getMessage().startswith("YAML reload failed") for r in caplog.records)
 
     # A positive temperature is live-reloadable when the target-only knob is off.
-    doc["selfplay"][target_key] = 0
+    # "Off" in the key's own type: a boolean key takes false, never 0 (an
+    # integer for a boolean key is refused, tests/test_yaml_boolean_keys.py).
+    disarmed = False if isinstance(armed_value, bool) else 0
+    doc["selfplay"][target_key] = disarmed
     doc["selfplay"][temperature_key] = 1
     yaml_path.write_text(yaml.safe_dump(doc), encoding="utf-8")
     _reload_yaml_into_config(config, str(yaml_path), live_reload=True)
     assert config[temperature_key] == 1
-    assert config[target_key] == 0
+    assert config[target_key] == disarmed
 
 
 # --- audit T4: a deletion from the live yaml reverts nothing, silently -----

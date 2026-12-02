@@ -77,6 +77,8 @@ REQUIRED_SYMBOLS: dict[str, tuple[str, ...]] = {
         "set_history_rep_fix",
         # gumbel_c reports the root sequential-halving rule it loaded
         "GSS_HALVING_REV",
+        # start_gumbel_sims takes the trailing q_spread_floor (#1582)
+        "GSS_Q_SPREAD_FLOOR_ARG",
         # imported or read unguarded by network_turn / gumbel_c
         "batch_compute_relations", "SWDL_DRAW_NET_RAW", "SWDL_DRAW_PARAMETRIC_Q",
         "GSS_MAX_CANDS", "tt_stats",
@@ -94,6 +96,8 @@ REQUIRED_CBOARD_METHODS: tuple[str, ...] = (
 REQUIRED_MCTSTREE_METHODS: tuple[str, ...] = (
     "get_pending_legal_indices", "continue_gumbel_sims_legal_bf16",
     "reset_compact", "batch_descend_puct_tb",
+    # GumbelConfig.repetition_draw (#1581).
+    "set_repetition_rule", "get_repetition_rule", "invalidate_repetition_draws",
 )
 
 # Names that the coverage scan finds probed with hasattr/getattr and that also

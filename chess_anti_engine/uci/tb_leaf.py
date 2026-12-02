@@ -85,6 +85,7 @@ class CLeafProbe(SyzygyProbe):
         # The attributes SyzygyProbe's own methods and callers read.
         self._path = tables.configured
         self._cursed_as_draw = bool(cursed_as_draw)
+        self._rule50_clock = self._cursed_as_draw
         self._rule50_aware = False
         self._tablebase = None
         self.tables = tables
@@ -152,7 +153,7 @@ class CLeafProbe(SyzygyProbe):
         # without it cursed wins / blessed losses (+-1) count too.
         win_thresh = 2 if self._cursed_as_draw else 1
         # Without the 50-move rule the clock decides nothing.
-        clock_rule = self._cursed_as_draw
+        clock_rule = self._rule50_clock
         # (j, value) of each answered leaf, written below once the DTZ answers
         # (if any were needed) are known to come from our table set.
         answered: list[tuple[int, int]] = []

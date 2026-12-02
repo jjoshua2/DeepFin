@@ -232,3 +232,30 @@ def test_supervisor_propagates_failed_queue(tmp_path):
     )
     assert result.returncode == 2
     assert 'QUEUE_FAILED bad-harvest' in (loop/'supervisor.log').read_text()
+
+
+def _uci_bank(tmp_path, rows):
+    (tmp_path/'match.games.jsonl').write_text(''.join(json.dumps({'kind': 'game', **r})+'\n' for r in rows))
+
+
+def test_uci_harvest_surfaces_engine_b_realised_nodes(tmp_path):
+    """launch_match always enforces B's nodes externally; the realised count is reported."""
+    item = {'out': str(tmp_path), 'games': 2, 'nodes_b': 1000}
+    _uci_bank(tmp_path, [
+        {'game_index': 0, 'score_a': 1, 'nodes_b': [6100, 6000, None]},
+        {'game_index': 1, 'score_a': 0.5, 'nodes_b': [6400]},
+    ])
+    games = op.validate_match_bank(item, {'wins': 1, 'draws': 1, 'losses': 0})
+    nodes = op.realised_node_summary(item, games)
+    assert nodes == {
+        'declared_nodes_b': 1000, 'enforced_nodes_b': True, 'realised_moves_b': 3,
+        'realised_nodes_b_median': 6100, 'realised_nodes_b_max': 6400,
+        'realised_over_declared_b': 6.1,
+    }
+    assert 'realised median 6100 (x6.1)' in op.match_nodes_flag(nodes)
+    # A bank written before realised-node rows still says B was stopped externally.
+    old = op.realised_node_summary(item, [{'game_index': 0, 'score_a': 1}])
+    assert 'realised nodes not in this bank' in op.match_nodes_flag(old)
+    # No declared B budget: nothing was enforced, nothing to flag.
+    assert op.realised_node_summary({'games': 2}, games) is None
+    assert op.match_nodes_flag(None) == ''

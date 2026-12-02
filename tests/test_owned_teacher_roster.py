@@ -30,6 +30,15 @@ from scripts.ceres_shared_game_service import bind_retained_ceres_history
 from tests.teacher_reference_fixture import reference_sources, cpu_config
 
 
+# Termination budgets for the real roster and its Ceres service child, not assertions: they
+# only have to end a hung run. The owner hands the service min(roster budget, guard deadline),
+# and the 30 s that used to be (60 s service, 120 s guard) expired on a loaded host with
+# nothing wrong. Nested: service <= roster <= guard; the service caps its own budget at 600 s.
+_SERVICE_BUDGET_S = 600
+_ROSTER_BUDGET_S = 600
+_GUARD_BUDGET_S = 900
+
+
 def setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, ...]:
     retained = reference_sources(tmp_path)
     candidate = Path(__file__).resolve().parents[1]
@@ -109,7 +118,7 @@ def setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, ...]:
             "scope_sha256": "a" * 64, "block_seconds": 30}
     seen = []
     guard = SimpleNamespace(output_root=campaign, stop_paths=(campaign / "STOP",), charge=lambda _: None,
-                            limits={"deadline_unix": time.time() + 120})
+                            limits={"deadline_unix": time.time() + _GUARD_BUDGET_S})
     def check() -> None:
         if any(path.exists() for path in guard.stop_paths):
             raise RuntimeError("owner STOP/drain")
@@ -147,7 +156,7 @@ def setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, ...]:
     options = {"entry": entry, "consumer": consumer, "recovery": recovery, "guard": guard, "parent": {}, "leases": {}, "priority_module": priority,
         "out": campaign / "controller-00", "authorize": lambda roster, _out: seen.append(("authorize", tuple(roster))),
         "max_units": 2, "max_live_games": 32, "target_rows": 8, "max_rows": 32, "batch_wait_ms": 1, "max_writes": 2,
-        "deadline_seconds": 30}
+        "deadline_seconds": _ROSTER_BUDGET_S}
     return descriptors, options, seen, evaluator, loaded, closure_path
 
 
@@ -311,7 +320,7 @@ def test_actual_owned_dual_roster_uses_retained_child_and_controller_sqlite_ack(
                   service_output=str(options["out"].parent / "ceres_service"))
     config["shared_service"] = {"units": [{"unit_id": name, "raw_root": str(Path(value["output_root"]) / "raw"),
         "prior_roots": value["prior_roots"]} for name, value in descriptors.items()], "max_games": 4,
-        "target_rows": 4, "max_rows": 400, "batch_wait_ms": 1, "poll_seconds": 0.001, "deadline_seconds": 60, "physical_batch": 512,
+        "target_rows": 4, "max_rows": 400, "batch_wait_ms": 1, "poll_seconds": 0.001, "deadline_seconds": _SERVICE_BUDGET_S, "physical_batch": 512,
         "source_pins": {relative: digest(candidate / relative) for relative in (
             "chess_anti_engine/teacher_dispatch.py", "scripts/ceres_shared_game_service.py",
             "scripts/ceres_raw_backend.py", "scripts/shared_teacher_generation.py")},

@@ -26,7 +26,12 @@ grounds that classic Gumbel is the only strength-validated search path
 `tree_expand` (:776), backprop (:1180), virtual loss (:1198/:1209), the
 transposition table, solved-status propagation (:1025), the value-provider hook,
 and terminal detection `cboard_search_terminal` (`mcts/_search_terminal.h:59`:
-true game over, plus a 2-fold repetition scored as a draw, lc0 style).
+true game over, plus a 2-fold repetition scored as a draw; the earlier
+occurrence may be anywhere in the game, pre-root history included). That is the
+default `repetition_draw = any_twofold`. lc0's rule, where the earlier
+occurrence must be at or after the root and pre-root history needs a genuine
+threefold, is the opt-in `in_tree_twofold` (#1581: `cboard_search_terminal_rule`,
+Gumbel state machine only).
 
 | Primitive | C entry | Inner selection |
 |---|---|---|

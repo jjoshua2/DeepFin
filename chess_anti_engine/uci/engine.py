@@ -32,6 +32,7 @@ from chess_anti_engine.mcts.search_options import (
     PATH_DESCRIPTIONS,
     SEARCH_OPTIONS,
     SearchOption,
+    SearchValue,
     inert_reason,
     realized_rows,
 )
@@ -68,7 +69,13 @@ from .protocol import (
     format_uciok,
     set_uci_debug,
 )
-from .search import _TREE_ANSWER_MIN_VISITS, DEFAULT_LEAF_GATHER, SearchResult, SearchWorker
+from .search import (
+    _TREE_ANSWER_MIN_VISITS,
+    DEFAULT_LEAF_GATHER,
+    GO_DEPTH_ZERO,
+    SearchResult,
+    SearchWorker,
+)
 from .time_manager import (
     GO_IMPLICIT_CAP_MS,
     _DEFAULT_MOVES_REMAINING,
@@ -279,6 +286,9 @@ _WATCHDOG_STALL_CEIL_MS = 2000.0
 _WATCHDOG_STALL_NO_ESTIMATE_MS = 1000.0
 _WATCHDOG_SCALE_DECAY = 0.9
 _WATCHDOG_LAST_MOMENT_MS = 8.0
+# A ponder phase's chunks are capped at this share of the clock (less
+# MoveOverheadMs) of the move ponderhit starts (`_ponder_chunk_cap_ms`).
+_PONDER_CHUNK_BUDGET_FRACTION = 0.25
 # A `movetime` search's deadline sits at least this far before the watchdog's
 # last moment (`_fit_movetime_limits`), the movetime analogue of the clock's
 # `_CLOCK_SEARCH_SLACK_MS`: a search answers up to one small chunk plus its
@@ -480,6 +490,14 @@ def _search_default(field: str) -> float:
     raise KeyError(field)
 
 
+def _search_default_str(field: str) -> str:
+    """``_search_default`` for a ``combo`` option, whose values are strings."""
+    for opt in SEARCH_OPTIONS:
+        if opt.field == field:
+            return str(opt.default)
+    raise KeyError(field)
+
+
 @dataclass
 class EngineOptions:
   # Soft cap on MCTS tree memory in MB. Allocated lazily — the tree only
@@ -625,12 +643,14 @@ class EngineOptions:
     chunk_sims: int = int(_search_default("chunk_sims"))
     vloss_weight: int = int(_search_default("vloss_weight"))
     fpu_reduction: float = _search_default("fpu_reduction")
+    repetition_draw: str = _search_default_str("repetition_draw")
+    q_spread_floor: float = _search_default("q_spread_floor")
 
-    def search_value(self, field: str) -> float | int | bool:
+    def search_value(self, field: str) -> SearchValue:
         """The configured value of one registry field."""
         return getattr(self, _SEARCH_ATTR.get(field, field))
 
-    def set_search_value(self, field: str, value: float | int | bool) -> None:
+    def set_search_value(self, field: str, value: SearchValue) -> None:
         setattr(self, _SEARCH_ATTR.get(field, field), value)
 
 
@@ -2083,7 +2103,7 @@ class Engine:
 
     def _parse_search_value(
         self, opt: SearchOption, raw: str,
-    ) -> float | int | bool | None:
+    ) -> SearchValue | None:
         """Value for ``opt`` from a UCI token, or None (with a reason printed).
 
         Floats ride `type string` because UCI has no float type — lc0's
@@ -2101,6 +2121,13 @@ class Engine:
                 )
                 return None
             return lowered == "true"
+        if opt.kind == "combo":
+            if text not in opt.choices:
+                _println(_combo_refusal(
+                    opt.name, text, opt.choices, str(self._options.search_value(opt.field)),
+                ))
+                return None
+            return text
         try:
             value: float | int = (
                 int(text) if opt.kind == "spin" else float(text)
@@ -2139,7 +2166,7 @@ class Engine:
         {"vloss_weight", "c_puct", "cpuct_factor", "cpuct_base", "fpu_reduction"})
 
     def _apply_search_option(
-        self, opt: SearchOption, value: float | int | bool,
+        self, opt: SearchOption, value: SearchValue,
     ) -> None:
         """Push one option into the object the search actually reads.
 
@@ -3230,6 +3257,23 @@ class Engine:
             )
         self._leaf_tb_noted = mode
 
+    def announce_inert_startup_options(self, fields: tuple[str, ...]) -> None:
+        """Startup twin of the `setoption` NO EFFECT notice, for ``fields``
+        whose startup value is off its registry default: a startup flag the
+        realized search path cannot read is reported, not silently run."""
+        path = self._worker.realized_search_path()
+        values = self._worker.realized_search_values()
+        for opt in SEARCH_OPTIONS:
+            if opt.field not in fields or self._options.search_value(opt.field) == opt.default:
+                continue
+            why = inert_reason(opt, path, values)
+            if why is not None:
+                _println(
+                    f"info string {opt.name} is "
+                    f"{self._options.search_value(opt.field)} at startup — NO EFFECT on the "
+                    f"live search: {why}. Use `searchconfig` to see every realized value."
+                )
+
   # -- search thread body ---------------------------------------------------
 
     def warmup_search(self) -> None:
@@ -3755,6 +3799,17 @@ class Engine:
 
         board_fen = board.fen()
         beat_gen = self._search_gen if gen is None else gen
+        # A ponder phase searches the board BEFORE the predicted reply, but its
+        # info lines are read against the GUI's position (that board plus the
+        # reply): print them from the reply's side (`_ponder_line_for_gui`).
+        popped = self._popped_ponder_move if is_ponder else None
+        gui_ponder_move = popped.uci() if popped is not None else None
+        # ... and a ponderhit / stop must not wait on a chunk much longer than
+        # the move it ends is allowed to take (`_ponder_chunk_cap_ms`).
+        chunk_ms_cap = (
+            _ponder_chunk_cap_ms(self._pending_real_limits, self._pending_real_budget_ms)
+            if is_ponder else None
+        )
         # [last chunk end, chunks completed, slowest inter-chunk ms, phase start
         # to first chunk ms]. The first chunk's time includes root eval / tree
         # setup / compaction, so it is a heartbeat and its own sample, not a
@@ -3795,6 +3850,23 @@ class Engine:
                     # starts with the opponent's move and must not answer after
                     # ponderhit. One tuple, swapped by a single assignment.
                     self._pv_snapshot = (board_fen, pv[0])
+            if gui_ponder_move is not None:
+                gui = _ponder_line_for_gui(
+                    gui_ponder_move, pv=pv, score_cp=score_cp, score_mate=score_mate,
+                    wdl=wdl, seldepth=seldepth,
+                )
+                if gui is None:
+                    # A line for another reply says nothing about this position.
+                    # It still counts as this go's last PV line for the bestmove
+                    # guard (`_publish_bestmove`), as it did when it was printed:
+                    # a ponder miss then ends on a line led by its own move.
+                    if pv and multipv in (None, 1) and threading.current_thread() not in _SILENCED_THREADS:
+                        with _PRINT_LOCK:
+                            self._pv_line_head = (beat_gen, "")
+                    return
+                pv, score_cp, score_mate, wdl, seldepth = gui
+                # Ranked among the opponent's replies; it is the one line left.
+                multipv = None if multipv is None else 1
             self._emit_info(
                 nodes=nodes,
                 elapsed_ms=elapsed_ms,
@@ -3845,6 +3917,8 @@ class Engine:
                 mate_moves=None if is_ponder else limits.mate_moves,
                 # The search's last info lines lead with the move it returns.
                 final_info=not is_ponder,
+                chunk_ms_cap=chunk_ms_cap,
+                info_lead_move=gui_ponder_move,
             )
             if threading.current_thread() not in _SILENCED_THREADS:
                 # The next search's stall scale -- never from a search the
@@ -3955,6 +4029,13 @@ class Engine:
         one thing it is for. Two counters; both emit an `info string`, and both
         return `nodes=0` so the behavioural proxy sees either.
         """
+        if getattr(result, "search_incomplete", None) == GO_DEPTH_ZERO:
+            # Asked for, not refused: its own line, and no prior_only_root count.
+            _println(
+                f"info string search skipped reason={GO_DEPTH_ZERO} move={result.bestmove_uci} "
+                "nodes=0 (go depth 0 asks for no search; move is the raw policy prior)"
+            )
+            return
         reason = getattr(result, "root_declined", None)
         if not isinstance(reason, str):
             return
@@ -4542,6 +4623,58 @@ class _ExitingHelper:
 
 _HAS_PROC_TASKS = os.path.isdir("/proc/self/task")
 _EXIT_POLL_S = 0.0005
+
+
+def _ponder_chunk_cap_ms(real: SearchLimits | None, budget_ms: int | None) -> float | None:
+    """Wall-time cap for a ponder phase's chunks (`SearchWorker.run`'s
+    ``chunk_ms_cap``), or None (no clock to come: ``go ponder nodes`` /
+    ``infinite``, or no real phase).
+
+    A ``ponderhit`` / ``stop`` landing mid-chunk waits for the chunk on a
+    running clock; uncapped, one 2048-sim chunk (~550 ms on CPU) could outlast
+    the whole clock. The cap is the move's own deadline, and never more than
+    `_PONDER_CHUNK_BUDGET_FRACTION` of its budget (its clock less
+    MoveOverheadMs, else its movetime). A quarter of the clock alone let a
+    low-clock move overspend its deadline: at 1000 ms on the clock the move
+    may take ~20 ms, the cap was 250 ms. The deadline alone once left the
+    predicted reply's subtree without an answer -- 16-sim chunks rank only 8
+    root candidates -- which `SearchWorker._latency_capped_chunk`'s full-width
+    floor (2 * topk - 1 sims) now prevents; the wait is then at most one such
+    chunk. At ordinary clocks the cap exceeds a ChunkSims chunk and changes
+    nothing."""
+    if real is None or real.deadline_ms is None:
+        return None
+    if budget_ms is None:
+        return float(real.deadline_ms)
+    return min(float(real.deadline_ms), _PONDER_CHUNK_BUDGET_FRACTION * max(0, int(budget_ms)))
+
+
+def _ponder_line_for_gui(
+    ponder_move: str, *, pv: tuple[str, ...], score_cp: int, score_mate: int | None,
+    wdl: tuple[int, int, int] | None, seldepth: int | None,
+) -> tuple[tuple[str, ...], int, int | None, tuple[int, int, int] | None, int | None] | None:
+    """A ponder-phase info line re-expressed for the GUI's position, or None.
+
+    The ponder search's root is the board before the predicted reply
+    ``ponder_move``, so its lines are the OPPONENT's: the PV starts with their
+    move (illegal in the GUI's position, where it has been played) and the
+    score is from their side. A line led by ``ponder_move`` becomes its
+    continuation, from our side: the reply stripped, cp and W/L negated, and
+    ``mate N`` (they mate in N, the reply being the first move) becomes
+    ``mate -(N-1)``, ``mate -N`` becomes ``mate N``. The ponder phase ranks the
+    reply's line first (`SearchWorker.run`'s ``info_lead_move``), so it is
+    printed while the search prefers another reply. A line led by another
+    reply (the reply unexpanded, or ranks 2..N) is about a position the GUI
+    did not send, and a line that is the reply alone has no continuation:
+    None (not printed)."""
+    if len(pv) < 2 or pv[0] != ponder_move:
+        return None
+    mate: int | None = None
+    if score_mate is not None:
+        mate = -(score_mate - 1) if score_mate > 0 else -score_mate
+    flipped_wdl = None if wdl is None else (wdl[2], wdl[1], wdl[0])
+    depth_sel = None if seldepth is None else max(0, seldepth - 1)
+    return pv[1:], -int(score_cp), mate, flipped_wdl, depth_sel
 
 
 def _at_once_answer_by_ms(clock_left_ms: float, elapsed_ms: float) -> float:

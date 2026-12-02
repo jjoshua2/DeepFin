@@ -75,8 +75,8 @@ def test_accumulated_steps_have_the_native_big_batch_gradient_including_the_shor
     for s, (own, _) in enumerate(native):  # the same rows, in the same order, per step
         assert np.array_equal(np.concatenate([o for o, _ in micro[s * k:(s + 1) * k]]), own)
     big = _step_grads(TrainSettings(device="cpu", mirror_prob=0.0, batch_size=b * k),
-                      ScheduledSampler(rows, native, rng=np.random.default_rng(0)), steps=3)
-    acc_sampler = ScheduledSampler(rows, micro, rng=np.random.default_rng(0))
+                      ScheduledSampler(rows, native, rng=np.random.default_rng(0), mirror_rule="all"), steps=3)
+    acc_sampler = ScheduledSampler(rows, micro, rng=np.random.default_rng(0), mirror_rule="all")
     acc = _step_grads(TrainSettings(device="cpu", mirror_prob=0.0, batch_size=b, accum_steps=k), acc_sampler, steps=3)
     _assert_same_grads(acc, big)
     assert acc_sampler.cursor == len(micro)
@@ -87,9 +87,9 @@ def test_one_micro_batch_is_not_the_big_batch_gradient() -> None:
     rows = _arrays(48)
     order = np.arange(48)
     big = _step_grads(TrainSettings(device="cpu", mirror_prob=0.0, batch_size=48),
-                      ScheduledSampler(rows, [(order, np.zeros(0, np.int64))], rng=np.random.default_rng(0)), 1)
+                      ScheduledSampler(rows, [(order, np.zeros(0, np.int64))], rng=np.random.default_rng(0), mirror_rule="all"), 1)
     one = _step_grads(TrainSettings(device="cpu", mirror_prob=0.0, batch_size=16),
-                      ScheduledSampler(rows, [(order[:16], np.zeros(0, np.int64))], rng=np.random.default_rng(0)), 1)
+                      ScheduledSampler(rows, [(order[:16], np.zeros(0, np.int64))], rng=np.random.default_rng(0), mirror_rule="all"), 1)
     with pytest.raises(AssertionError):
         _assert_same_grads(one, big)
 
@@ -108,9 +108,9 @@ def test_a_tail_smaller_than_accum_steps_joins_the_previous_step_at_the_same_row
     last = np.concatenate([o for o, _ in micro[3:]])
     # Native reference: those 49 rows as one batch at the effective batch's coefficient (1/48 per row).
     ref = _step_grads(TrainSettings(device="cpu", mirror_prob=0.0, batch_size=48),
-                      ScheduledSampler(rows, [(last, np.zeros(0, np.int64))], rng=np.random.default_rng(0)), 1)
+                      ScheduledSampler(rows, [(last, np.zeros(0, np.int64))], rng=np.random.default_rng(0), mirror_rule="all"), 1)
     acc = _step_grads(TrainSettings(device="cpu", mirror_prob=0.0, batch_size=16, accum_steps=3),
-                      ScheduledSampler(rows, micro[3:], rng=np.random.default_rng(0)), 1)
+                      ScheduledSampler(rows, micro[3:], rng=np.random.default_rng(0), mirror_rule="all"), 1)
     _assert_same_grads(acc, ref)
 
 
@@ -227,10 +227,10 @@ def test_value_only_rows_break_equality_so_accumulation_refuses_them() -> None:
     rows["has_policy"][:12] = 0  # the first micro-batch is 3/4 value-only
     order = np.arange(n)
     big = _step_grads(TrainSettings(device="cpu", mirror_prob=0.0, batch_size=b * k),
-                      ScheduledSampler(rows, [(order, np.zeros(0, np.int64))], rng=np.random.default_rng(0)), 1)
+                      ScheduledSampler(rows, [(order, np.zeros(0, np.int64))], rng=np.random.default_rng(0), mirror_rule="all"), 1)
     micro = [(order[i * b:(i + 1) * b], np.zeros(0, np.int64)) for i in range(k)]
     acc = _step_grads(TrainSettings(device="cpu", mirror_prob=0.0, batch_size=b, accum_steps=k),
-                      ScheduledSampler(rows, micro, rng=np.random.default_rng(0)), 1)
+                      ScheduledSampler(rows, micro, rng=np.random.default_rng(0), mirror_rule="all"), 1)
     with pytest.raises(AssertionError):
         _assert_same_grads(acc, big)
     with pytest.raises(ValueError, match="without a trained head's target"):

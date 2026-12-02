@@ -227,6 +227,17 @@ file and skips that file. Tables are opened `O_RDONLY` and mapped `PROT_READ`.
   That run was against the production pair (3-6 man WDL, 3-5 man DTZ in the
   first directory, 6-man DTZ only in the second). Its totals and throughput
   are in the PR that added this file.
+- The 2026-12-01 extension of the same script (`--tables`, `--per-men`,
+  `--edge-checks`) adds clocks 1/50/100, the `rule50_edge` and `ep_decisive`
+  classes, a judge of the UCI root's actual pick
+  (`RootTablebase.root_move`) against an independent python-chess rule-50
+  oracle, and C-only checks of partial table sets. Run against the production
+  pair: 35,223 positions (3-man 5,285, 4-man 6,178, 5-man 8,799, 6-man
+  14,961), 6,945 roots (104,256 moves), 600 partial-set probes, zero
+  mismatches; banked under `review-tb-20261201/equivalence_run/`. The same
+  sweep found no ASan/UBSan report in the existing TB tests or in 574k probes
+  racing 3,890 init/free/switch calls, and no fd or mapping left after 1,000
+  init/free cycles.
 - `tests/test_tb_prober.py`: the table-free tests run in CI. The table tests
   skip in CI with a printed reason, because CI ships no tables. Wherever tables
   are found (`$CAE_SYZYGY_PATH`, the production pair, or
@@ -332,8 +343,8 @@ under `go searchmoves`) is `tb_leaf.CLeafProbe`. It is a subclass of
 `tablebase.SyzygyProbe` so every search path's annotation accepts it, but it
 never calls `SyzygyProbe.__init__` (which opens python-chess) and defines every
 method the search uses. `Engine._install_tablebase` builds it from the table
-set `tb_root.load` returned; `SyzygyProbe` itself is unchanged and is still
-what selfplay, the arena and the worker construct.
+set `tb_root.load` returned; `SyzygyProbe` is still what selfplay, the arena
+and the worker construct.
 
 `CLeafProbe.apply` is `SyzygyProbe.apply` with one `probe_wdl_batch` call in
 place of a `chess.Board(cb.fen())` + `Tablebase.probe_wdl` per leaf:
@@ -366,7 +377,10 @@ place of a `chess.Board(cb.fen())` + `Tablebase.probe_wdl` per leaf:
   replaced, the whole batch is refused (no leaf answered, `stale_batches`
   counts it), exactly as a stale `probe_wdl_batch`. A draw (including
   cursed / blessed) is a draw at any clock. With the rule off the clock is not
-  read. `dtz_probes` counts the leaves a DTZ probe decided.
+  read. `dtz_probes` counts the leaves a DTZ probe decided. `SyzygyProbe` applies
+  `tablebase.rule50_leaf_status` with no DTZ (the clock-0 rule) since 2026-12-01;
+  `SyzygyProbe(rule50_clock=False)` is the legacy clock-blind probe that selfplay
+  builds only under `syzygy_outcome_mode: theoretical_wdl`.
 - **Counting, unchanged.** `probes` counts every leaf handed to the prober,
   `hits` every answered one; `tbhits` in `info` is `hits` (plus the root
   shortcut's 1). The counters take a lock: the GIL is released inside the

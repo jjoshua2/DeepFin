@@ -3,11 +3,13 @@ from __future__ import annotations
 
 from dataclasses import replace
 from concurrent.futures import Future
+from contextlib import suppress
 import hashlib
 import importlib.util
 import json
 from pathlib import Path
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -19,6 +21,7 @@ import chess
 import pytest
 
 from scripts import bt4_root_policy_worker as worker
+from scripts import ceres_pipelined_client
 from scripts.ceres_pipelined_client import PipelinedCompanion
 from scripts.ceres_shared_game_service import bind_ceres_raw_backend, bind_retained_ceres_history, serve_ceres_stream
 from scripts.shared_teacher_owner import bind_owner_checkpoints
@@ -243,6 +246,79 @@ def test_pipeline_backpressure_and_duplicate_fail_closed(tmp_path: Path) -> None
         right.close()
 
 
+def _retained_cleanup(tmp_path: Path) -> Any:
+    """The pinned retained cleanup module, loaded exactly as the owner loads it."""
+    path = reference_sources(tmp_path) / "cleanup/finite_natural_gpu_gap_bridge_v2.py"
+    spec = importlib.util.spec_from_file_location("retained_cleanup_esrch_probe", path)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+def test_a_process_reaped_mid_proc_scan_does_not_abort_the_wire_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, persistent: bool,
+) -> None:
+    """``/proc/<pid>/stat`` of a pid reaped between open() and read() raises ESRCH.
+
+    The retained cleanup scans every pid on the host and catches only
+    FileNotFoundError, so an unrelated process exiting mid-scan raised
+    ProcessLookupError out of ``poll`` (CI run 46747303900). The real retained
+    module is driven here; the reap is injected at the read so the race is
+    deterministic. A one-off ESRCH is retried away; a persistent one still
+    fails the turn and every pending future.
+    """
+    import pathlib
+
+    cleanup = _retained_cleanup(tmp_path)
+    # A real owned child in its own session: the retained ``members`` scan
+    # finds it by process group, so a completed scan is observable.
+    owned = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    real_read_text = pathlib.Path.read_text
+    injected: list[str] = []
+
+    def read_text(self: Path, *args: Any, **kwargs: Any) -> str:
+        parts = self.parts
+        if (len(parts) == 4 and parts[1] == "proc" and parts[2].isdigit() and parts[3] == "stat"
+                and int(parts[2]) != owned.pid and (persistent or not injected)):
+            injected.append(str(self))
+            raise ProcessLookupError(3, "No such process")
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(pathlib.Path, "read_text", read_text)
+    left, right = socket.socketpair()
+    stream_in, stream_out = left.makefile("wb"), left.makefile("rb")
+    child = SimpleNamespace(stdin=stream_in, stdout=stream_out, pid=owned.pid, poll=lambda: None)
+    client = SimpleNamespace(child=child, guard=lambda: None, check_priority=lambda: None, charge=lambda _: None,
+                             seen=[], cleanup=cleanup)
+    try:
+        pipeline = PipelinedCompanion(client, ("u0",), max_pending=1, wire_bytes=8192)
+        raw = {"path": str(tmp_path / "game_00000000.npz"), "sha256": hashlib.sha256(b"fixture").hexdigest(), "rows": 0}
+        future = pipeline.submit("u0", raw, 0)
+        if persistent:
+            with pytest.raises(ProcessLookupError):
+                pipeline.poll()
+            with pytest.raises(ProcessLookupError):
+                future.result(timeout=0)
+            assert len(injected) == ceres_pipelined_client.PROC_SCAN_ATTEMPTS
+        else:
+            pipeline.poll()
+            assert len(injected) == 1, "the injected reap must have hit the retained scan"
+            assert not future.done()
+            # The retried scan ran to completion: the owned child leads its
+            # own process group, so ``members`` records it as seen.
+            assert [identity["pid"] for identity in client.seen] == [owned.pid], client.seen
+    finally:
+        owned.kill()
+        owned.wait()
+        stream_in.close()
+        stream_out.close()
+        left.close()
+        right.close()
+
+
 def test_retained_sqlite_ack_waits_for_ceres_and_preserves_completed_receipt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -324,6 +400,37 @@ def test_retained_sqlite_ack_waits_for_ceres_and_preserves_completed_receipt(
         checkpoint.close()
 
 
+# Termination budgets for the real child below, not assertions: they only have to end a hung run.
+# The service's whole-life budget (setup + inference, capped at 600 s by the service) and the
+# test's own guard were 10 s and 20 s, which a loaded host overran with nothing wrong.
+_SERVICE_BUDGET_S = 600
+_SETUP_BOUND_S = 600.0
+_PIPELINE_BOUND_S = 120.0
+_EXIT_BOUND_S = 120.0
+# The dispatcher flushes as soon as target_rows (2: one row per unit) are pending; the wait only
+# caps how long it holds fewer. At 100 ms, a loaded host delivered the second unit's row late and
+# the accounting asserted below (ONE call, physical - 2 padding rows) became two calls.
+_BATCH_WAIT_MS = 30_000
+
+
+def _stop_and_await_exit(child: subprocess.Popen[str]) -> None:
+    """Ask the service to stop and wait for its own exit, as a handshake.
+
+    The retained client's close() (a sha-pinned fixture) gives the service 1 s after
+    "stop" and then signals its group; on a loaded host the orderly shutdown (dispatcher
+    close, RESULT.json) takes longer and the test saw -15 instead of the clean exit it
+    asserts. close() then only does its owned-process cleanup on an exited child."""
+    if child.poll() is not None or child.stdin is None:
+        return
+    try:
+        child.stdin.write('{"op":"stop"}\n')
+        child.stdin.flush()
+    except (BrokenPipeError, OSError):
+        return
+    with suppress(subprocess.TimeoutExpired):
+        child.wait(timeout=_EXIT_BOUND_S)
+
+
 @pytest.mark.parametrize("physical", [32, 256, 512])
 def test_retained_companion_starts_actual_fake_child_and_pipelines_units(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, physical: int,
@@ -348,8 +455,8 @@ def test_retained_companion_starts_actual_fake_child_and_pipelines_units(
     config.update(service_source={"path": str(service), "sha256": digest(service)},
                   service_output=str(tmp_path / "ceres_service"))
     config["shared_service"] = {"units": [{"unit_id": name, "raw_root": str(path)} for name, path in units.items()],
-        "max_games": 2, "target_rows": 2, "max_rows": 8, "batch_wait_ms": 100, "poll_seconds": 0.001,
-        "deadline_seconds": 10, "physical_batch": physical,
+        "max_games": 2, "target_rows": 2, "max_rows": 8, "batch_wait_ms": _BATCH_WAIT_MS, "poll_seconds": 0.001,
+        "deadline_seconds": _SERVICE_BUDGET_S, "physical_batch": physical,
         "source_pins": {relative: digest(root / relative) for relative in (
             "chess_anti_engine/teacher_dispatch.py", "scripts/ceres_shared_game_service.py",
             "scripts/ceres_raw_backend.py", "scripts/shared_teacher_generation.py")},
@@ -357,10 +464,13 @@ def test_retained_companion_starts_actual_fake_child_and_pipelines_units(
         "publisher_source": {"path": _publisher.__file__, "sha256": digest(Path(_publisher.__file__))}}
     config_path = tmp_path / "config.json"
     config_path.write_text(json.dumps(config))
-    deadline = time.monotonic() + 20
+    # Setup ends at the service's READY_FOR_GAME handshake (the constructor returns only after it),
+    # so its bound only has to guarantee termination; a loaded host can take long to start the child.
+    deadline = time.monotonic() + _SETUP_BOUND_S
     def guard() -> None:
         assert time.monotonic() < deadline
     client = client_module.Companion(config_path, -1, guard, lambda _: None, fake_cpu=True)
+    deadline = time.monotonic() + _PIPELINE_BOUND_S
     child = client.child
     pipeline = PipelinedCompanion(client, tuple(units), max_pending=2, wire_bytes=8192)
     try:
@@ -377,6 +487,7 @@ def test_retained_companion_starts_actual_fake_child_and_pipelines_units(
                 assert arrays["value_logits"].tolist() == [[1, 2, 3]]
                 assert arrays["value2_logits"].tolist() == [[4, 5, 6]]
     finally:
+        _stop_and_await_exit(child)
         client.close()  # exact retained owned-process cleanup, no new reaper
     assert child.poll() == 0
     result = json.loads((tmp_path / "ceres_service/RESULT.json").read_text())

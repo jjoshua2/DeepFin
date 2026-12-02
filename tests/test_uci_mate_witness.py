@@ -1,0 +1,822 @@
+"""`go mate N` / `score mate N`: what the engine prints is the mate it proved.
+
+1. A `mate` stop plays the root move whose proof met the bound. Final selection
+   is outcome-only (Gumbel survivor, then visits among proven wins), and
+   root-parallel Gumbel proves several candidates at once: it answered
+   `go mate 2` with a proven mate in 3 (the high-prior survivor), after stopping
+   because a different move mates in 2.
+2. A `score mate N` line's pv is the line that delivers that mate. The visit PV
+   follows the most visited proven child below a WIN node, which can mate later
+   than the proof the distance was read from (`score mate 2 ... pv` of nine plies).
+
+Both run the real engine (`Engine.dispatch` over parsed UCI lines, as the stdin
+loop does) on deterministic CPU evaluators: a flat value and a policy that
+favours checks, so small searches prove short mates.
+"""
+from __future__ import annotations
+
+import dataclasses
+import sys
+import threading
+import time
+from collections.abc import Iterator
+from types import SimpleNamespace
+from typing import Any
+
+import chess
+import numpy as np
+import pytest
+import torch
+
+import chess_anti_engine.uci.engine as engine_module
+from chess_anti_engine.encoding.encode import encode_position
+from chess_anti_engine.encoding.plane_decode import _board_from_bitboards, decode_step0_bitboards
+from chess_anti_engine.inference import DirectGPUEvaluator
+from chess_anti_engine.mcts.gumbel import GumbelConfig
+from chess_anti_engine.mcts.solved_root import SolvedRootWitnessUnavailable
+from chess_anti_engine.moves import POLICY_SIZE, move_to_index
+from chess_anti_engine.uci import protocol
+from chess_anti_engine.uci.engine import Engine, EngineOptions
+from chess_anti_engine.uci.protocol import parse_command
+from chess_anti_engine.uci.search import SearchWorker, _pv_from_root_action, _uci_pv, _uci_to_index
+from chess_anti_engine.uci.time_manager import Deadline
+from tests.test_uci_compliance_p2 import _Out
+from tests.test_uci_final_info_matches_bestmove import _parse_info, _segments
+from tests.test_uci_info_line_protocol import _SpreadEvaluator
+
+# White mates in 2 with the quiet Qg3 (f4g3) only; Re5+ (e4e5) mates in 3 by checks.
+TWO_MATES = "8/8/8/7k/4RQ2/2K5/8/8 w - - 0 1"
+SHORT, LONG = "f4g3", "e4e5"
+
+# K+Q+R v K roots with a mate in 2 or 3 and no mate in 1 (the immediate-mate
+# shortcut would answer those without a tree).
+MATE_ROOTS = (
+    "K6k/8/4R3/8/5Q2/8/8/8 w - - 0 1",
+    "8/3K1k2/6R1/8/8/6Q1/8/8 w - - 0 1",
+    "5k2/8/6Q1/8/1R6/8/8/7K w - - 0 1",
+    "2R5/8/2Q1K3/8/8/8/8/k7 w - - 0 1",
+    "8/8/8/6K1/3Q4/k7/8/6R1 w - - 0 1",
+    "8/k7/4R3/8/1Q6/8/8/4K3 w - - 0 1",
+    "8/8/QK6/6R1/8/7k/8/8 w - - 0 1",
+    "8/8/8/R7/7Q/4K3/8/6k1 w - - 0 1",
+    "1k6/7Q/8/R7/8/8/K7/8 w - - 0 1",
+    "1R6/1K5k/8/8/8/8/8/Q7 w - - 0 1",
+    "8/1K4R1/8/8/2Q5/k7/8/8 w - - 0 1",
+    "8/8/8/2QK4/7k/8/6R1/8 w - - 0 1",
+    "8/1K3Q2/3k4/8/R7/8/8/8 w - - 0 1",
+    "7K/3R4/1Q6/8/8/8/8/2k5 w - - 0 1",
+    "8/8/7R/8/4K3/8/1Q6/6k1 w - - 0 1",
+    TWO_MATES,
+)
+
+
+@pytest.fixture(autouse=True)
+def _debug_off() -> Iterator[None]:
+    protocol.set_uci_debug(False)
+    yield
+    protocol.set_uci_debug(False)
+
+
+@pytest.fixture
+def out(monkeypatch) -> _Out:
+    capture = _Out()
+    monkeypatch.setattr(engine_module, "sys", SimpleNamespace(stdout=capture, stderr=sys.stderr))
+    return capture
+
+
+class _CheckSeeker:
+    """Flat value; the policy favours checks (mates most). At ``root`` (matched
+    on the side-to-move piece planes) the policy is ``root_logits`` instead."""
+
+    def __init__(self, root: chess.Board | None = None,
+                 root_logits: dict[str, float] | None = None) -> None:
+        self._root_key = None
+        self._root_pol = np.zeros(POLICY_SIZE, np.float32)
+        if root is not None:
+            self._root_key = decode_step0_bitboards(
+                encode_position(root, input_extra_features="v1")[None])[0]
+            for uci, logit in (root_logits or {}).items():
+                self._root_pol[int(move_to_index(chess.Move.from_uci(uci), root))] = logit
+
+    def evaluate_encoded(self, x: Any, relations: Any = None) -> tuple[np.ndarray, np.ndarray]:
+        del relations
+        keys = decode_step0_bitboards(np.asarray(x))
+        pol = np.zeros((len(keys), POLICY_SIZE), np.float32)
+        for i, key in enumerate(keys):
+            if self._root_key is not None and np.array_equal(key, self._root_key):
+                pol[i] = self._root_pol
+                continue
+            # Side-to-move frame: moves index the same as on the real board.
+            b = _board_from_bitboards(key[:6], key[6:], -1)
+            for move in b.legal_moves:
+                if b.gives_check(move):
+                    b.push(move)
+                    mate = b.is_checkmate()
+                    b.pop()
+                    pol[i, int(move_to_index(move, b))] = 8.0 if mate else 4.0
+        return pol, np.zeros((len(keys), 3), np.float32)
+
+
+class _SeekerModule(torch.nn.Module):
+    """`_CheckSeeker` as a model, for the device pools' DirectGPUEvaluator."""
+
+    def __init__(self, seeker: _CheckSeeker) -> None:
+        super().__init__()
+        self.seeker = seeker
+        self.anchor = torch.nn.Parameter(torch.zeros(1))
+
+    def forward(self, x: torch.Tensor, *_args: Any, **_kwargs: Any) -> dict[str, torch.Tensor]:
+        pol, wdl = self.seeker.evaluate_encoded(x.detach().float().cpu().numpy())
+        return {"policy": torch.from_numpy(pol), "wdl": torch.from_numpy(wdl)}
+
+
+def _gumbel() -> GumbelConfig:
+    return GumbelConfig(input_extra_features="v1", simulations=64, topk=16,
+                        temperature=0.0, add_noise=False)
+
+
+def _go(engine: Engine, out: _Out, fen: str, go: str) -> tuple[list[str], str]:
+    start = len(out.lines)
+    answered = len(out.bestmoves())
+    for line in (f"position fen {fen}", go):
+        engine.dispatch(parse_command(line))
+    assert len(out.wait_bestmoves(answered + 1, timeout=120.0)) == answered + 1, out.text()
+    seg, best = _segments(out.lines[start:])[-1]
+    return seg, best
+
+
+def _assert_mate_lines_deliver(seg: list[str], best: str, fen: str, bound: int | None) -> int:
+    """Every `score mate` line's pv is legal and ends in checkmate within the
+    announced distance (``mate N``: the mover mates in exactly 2N-1 plies;
+    ``mate -N``: the mover is mated in exactly 2N -- shorter means the pv shows
+    a weaker defence than the one the distance was read from); the final line leads with
+    `bestmove`. Returns the final line's distance (``0 < N <= bound`` when a
+    bound is given)."""
+    infos = [_parse_info(ln) for ln in seg if ln.startswith("info ") and " pv " in ln]
+    assert infos, seg
+    for info in infos:
+        kind, n = info["score"]
+        if kind != "mate" or n == 0:
+            continue
+        b = chess.Board(fen)
+        for tok in info["pv"]:
+            move = chess.Move.from_uci(tok)
+            assert move in b.legal_moves, (fen, info)
+            b.push(move)
+        assert b.is_checkmate(), f"{fen}: score mate {n} pv {info['pv']} does not mate"
+        assert len(info["pv"]) == (2 * n - 1 if n > 0 else -2 * n), (
+            f"{fen}: score mate {n} pv {info['pv']}")
+    last = infos[-1]
+    assert last["pv"][0] == best, (fen, last, best)
+    kind, n = last["score"]
+    assert kind == "mate", (fen, last)
+    if bound is not None:
+        assert 0 < n <= bound, f"{fen}: go mate {bound} answered {best} with score mate {n}"
+    return n
+
+
+def test_root_parallel_go_mate_plays_the_move_that_met_the_bound(out: _Out) -> None:
+    board = chess.Board(TWO_MATES)
+    logits = {LONG: 8.0, SHORT: 2.0}  # the survivor is the longer mate
+    worker = SearchWorker(_CheckSeeker(board, logits), device="cpu", chunk_sims=64,
+                          gumbel_cfg=_gumbel())
+    worker.install_root_parallel_gumbel(
+        [DirectGPUEvaluator(_SeekerModule(_CheckSeeker(board, logits)).eval(), device="cpu",
+                            max_batch=64, use_amp=False, n_slots=2) for _ in range(2)],
+        gather=8, as_factories=False,
+    )
+    engine = Engine(worker)
+    try:
+        seg, best = _go(engine, out, TWO_MATES, "go mate 2")
+        assert worker.last_stop_reason == "mate"
+        assert _assert_mate_lines_deliver(seg, best, TWO_MATES, 2) == 2
+        assert best == SHORT
+        # Non-vacuous: the longer mate was proven too, and outcome-only final
+        # selection (no witness) would have played it.
+        unrestricted = worker._build_final_search_result(
+            board=board, total_nodes=0, last_value=1.0, tb_probe=None)
+        assert (unrestricted.bestmove_uci, unrestricted.score_mate) == (LONG, 3)
+    finally:
+        engine.close()
+
+
+@pytest.mark.parametrize("walkers", [1, 2])
+def test_score_mate_pv_is_the_line_that_delivers_it(out: _Out, walkers: int) -> None:
+    # Pseudo-random priors and values: the visit PV wanders off the mate line.
+    worker = SearchWorker(_SpreadEvaluator(), device="cpu", chunk_sims=64, n_walkers=walkers,
+                          walker_gather=8, gumbel_cfg=_gumbel())
+    engine = Engine(worker)
+    answered = visit_pv_differs = 0
+    try:
+        for fen in MATE_ROOTS:
+            seg, best = _go(engine, out, fen, "go mate 3 nodes 6000")
+            if worker.last_stop_reason != "mate":
+                continue
+            answered += 1
+            _assert_mate_lines_deliver(seg, best, fen, 3)
+            # Non-vacuous: count roots whose visit PV is not the mate line.
+            board = chess.Board(fen)
+            tree, root = worker._tree, worker._root_id
+            assert tree is not None
+            assert root is not None
+            action = _uci_to_index(board, best)
+            assert action is not None
+            visit_pv = _uci_pv(board, _pv_from_root_action(tree, root, action))
+            mate_pv = [_parse_info(ln) for ln in seg if " pv " in ln][-1]["pv"]
+            visit_pv_differs += list(visit_pv) != mate_pv
+    finally:
+        engine.close()
+    assert answered >= 10, answered
+    assert visit_pv_differs >= 1, visit_pv_differs
+
+
+@pytest.mark.parametrize("walkers", [1, 2])
+@pytest.mark.parametrize("fen", [
+    "8/5k2/8/5P2/8/7r/4q3/2K5 w - - 0 1",  # every white move allows a mate in one
+    "7k/8/6KQ/8/8/8/8/8 b - - 0 1",  # Kg8 only (unsearched on classic), then Qg7#
+    "k7/8/1K6/8/8/8/8/1Q6 b - - 0 1",  # mated in 2
+])
+def test_a_mated_line_shows_the_opponents_mate(out: _Out, walkers: int, fen: str) -> None:
+    """`score mate -N`: the pv runs to the opponent's mate, not the visit line."""
+    worker = SearchWorker(_SpreadEvaluator(), device="cpu", chunk_sims=64, n_walkers=walkers,
+                          walker_gather=8, gumbel_cfg=_gumbel())
+    engine = Engine(worker)
+    mated = 0
+    try:
+        for go in ("go nodes 64", "go nodes 2000"):
+            seg, best = _go(engine, out, fen, go)
+            infos = [_parse_info(ln) for ln in seg if " pv " in ln]
+            mated += any(f["score"][0] == "mate" and f["score"][1] < 0 for f in infos)
+            if infos[-1]["score"][0] == "mate":
+                _assert_mate_lines_deliver(seg, best, fen, None)
+    finally:
+        engine.close()
+    if fen.startswith("k7") and walkers == 1:
+        return  # classic proves no distance here (scored in cp): nothing to check
+    assert mated, fen
+
+
+# --- #1595: `go mate N` past a root solved by a longer mate -------------------
+# Only a mate in 3 here (Qc3 / Rg2 lines), no mate in 2.
+ONLY_MATE_IN_3 = "8/1K4R1/8/8/2Q5/k7/8/8 w - - 0 1"
+
+
+def _mate_worker(walkers: int, root_logits: dict[str, float] | None = None,
+                 fen: str = TWO_MATES) -> SearchWorker:
+    seeker = _CheckSeeker(chess.Board(fen), root_logits) if root_logits else _CheckSeeker()
+    return SearchWorker(seeker, device="cpu", chunk_sims=64, n_walkers=walkers,
+                        walker_gather=8, gumbel_cfg=_gumbel())
+
+
+@pytest.mark.parametrize("walkers", [1, 2])
+def test_go_mate_keeps_hunting_past_a_longer_proven_mate(out: _Out, walkers: int) -> None:
+    """The root prior favours Re5+ (mate in 3), so it is proven first and
+    solves the root. Classic Gumbel then stopped (`mate_solved_root`) and the
+    walker pool spent every visit on the proven move: both answered e4e5 with
+    `score mate 3`, although Qg3 mates in 2. Qg3's prior is the lowest, so
+    it is in the last group the hunt reaches."""
+    worker = _mate_worker(walkers, {LONG: 8.0, SHORT: -4.0})
+    engine = Engine(worker)
+    try:
+        seg, best = _go(engine, out, TWO_MATES, "go mate 2 movetime 20000")
+        assert (best, worker.last_stop_reason) == (SHORT, "mate"), seg[-3:]
+        assert _assert_mate_lines_deliver(seg, best, TWO_MATES, 2) == 2
+    finally:
+        engine.close()
+
+
+@pytest.mark.parametrize("walkers", [1, 2])
+@pytest.mark.parametrize("go", ["go mate 2 nodes 3000", "go mate 2 movetime 3000"])
+def test_go_mate_with_only_a_longer_mate_answers_it_at_its_bound(
+    out: _Out, walkers: int, go: str,
+) -> None:
+    """No mate in 2 exists: the hunt runs until the go's own bound stops it,
+    then answers the proven mate in 3 with its real distance, never 2."""
+    worker = _mate_worker(walkers)
+    engine = Engine(worker)
+    try:
+        seg, best = _go(engine, out, ONLY_MATE_IN_3, go)
+        thread = engine._search_thread  # the stop reason is set as the search returns
+        if thread is not None:
+            thread.join(10)
+        if "nodes" in go:
+            assert worker.last_stop_reason == "max_nodes"
+        else:
+            assert worker.last_stop_reason in ("time_margin", "external")
+        assert _assert_mate_lines_deliver(seg, best, ONLY_MATE_IN_3, None) == 3
+    finally:
+        engine.close()
+
+
+def _hunt_path_worker(path: str) -> SearchWorker:
+    """A `_mate_worker` on the classic path, two walkers, or beside a live
+    two-device multi-GPU PUCV pool."""
+    worker = _mate_worker(2 if path == "walkers" else 1)
+    if path == "pool":
+        worker.install_multi_gpu_pucv(
+            [DirectGPUEvaluator(_SeekerModule(_CheckSeeker()).eval(), device="cpu",
+                                max_batch=64, use_amp=False, n_slots=2) for _ in range(2)],
+            gather=8, as_factories=False,
+        )
+    return worker
+
+
+@pytest.mark.parametrize(("path", "rule", "hunts"), [
+    ("walkers", "any_twofold", True),  # controls: these searches do reach a hunt
+    ("pool", "any_twofold", True),
+    ("walkers", "in_tree_twofold", False),
+    ("pool", "in_tree_twofold", False),
+    ("classic", "in_tree_twofold", True),
+])
+def test_go_mate_hunts_only_on_a_tree_kept_under_the_configured_repetition_rule(
+    out: _Out, monkeypatch, path: str, rule: str, hunts: bool,
+) -> None:
+    """#1593: a hunt chunk is restricted, so classic Gumbel, which resets a
+    carried tree IN PLACE when its repetition rule is not the configured one
+    (same object, every node renumbered from 0): each saved root id would then
+    name another node. The walker and pool trees are built under the default
+    rule whatever `RepetitionDraw` says, so under `in_tree_twofold` there is
+    no hunt and the go answers the proven mate from the whole root at its
+    bound, as before the hunt. Classic Gumbel applies the rule every chunk: it
+    still hunts."""
+    supports: list[set[int] | None] = []
+    hooked = SearchWorker._run_one_chunk
+
+    def logged(self, chunk, board, stop, tb_probe, allowed, **kwargs):
+        supports.append(None if allowed is None else set(allowed))
+        return hooked(self, chunk, board, stop, tb_probe, allowed, **kwargs)
+
+    monkeypatch.setattr(SearchWorker, "_run_one_chunk", logged)
+    worker = _hunt_path_worker(path)
+    engine = Engine(worker)
+    realized = {"classic": "gumbel", "walkers": "walker", "pool": "pucv_pool"}[path]
+    try:
+        # What `setoption name RepetitionDraw` calls. Not the setoption itself:
+        # the engine's default options name classic Gumbel, so any setoption on
+        # these hand-installed walker / pool paths trips its path invariant,
+        # which tears them down to classic.
+        worker.set_gumbel_field("repetition_draw", rule)
+        assert worker.realized_search_path() == realized
+        seg, best = _go(engine, out, ONLY_MATE_IN_3, "go mate 2 nodes 3000")
+        thread = engine._search_thread  # the stop reason is set as the search returns
+        if thread is not None:
+            thread.join(10)
+        assert worker.realized_search_path() == realized  # searched on that path
+        assert worker._cfg.repetition_draw == rule
+        assert worker.last_stop_reason == "max_nodes"
+        assert any(sup is not None for sup in supports) is hunts, supports
+        mate = _assert_mate_lines_deliver(seg, best, ONLY_MATE_IN_3, None)
+        if hunts:
+            assert mate == 3
+            return
+        # No mate in 2 exists: any proven mate shown is real and at least 3.
+        assert mate >= 3
+        board = chess.Board(ONLY_MATE_IN_3)
+        tree, root = worker._tree, worker._root_id
+        assert tree is not None
+        assert root is not None
+        assert tree.get_repetition_rule() == 0  # the premise: not the configured 1
+        actions, _ = tree.get_children_visits(root)
+        assert {int(a) for a in actions.tolist()} == {
+            int(move_to_index(m, board)) for m in board.legal_moves}
+    finally:
+        engine.close()
+
+
+def test_plain_go_still_stops_on_a_solved_root(out: _Out) -> None:
+    """No mate request: a root solved by the longer mate ends the search as
+    before (classic: nothing left to grow), with that mate reported."""
+    worker = _mate_worker(1, {LONG: 8.0})
+    engine = Engine(worker)
+    try:
+        seg, best = _go(engine, out, TWO_MATES, "go nodes 20000")
+        assert worker.last_stop_reason == "no_progress"
+        assert best == LONG
+        assert _assert_mate_lines_deliver(seg, best, TWO_MATES, None) == 3
+    finally:
+        engine.close()
+
+
+def test_mate_hunt_groups_never_hold_a_lone_move() -> None:
+    """A one-move root is never simulated, so a lone move waits for another
+    leftover, or is paired with a proven non-winning move once nothing else
+    is queued."""
+    from chess_anti_engine.uci.search import _MateHunt
+
+    paired = _MateHunt(tree=None, home_root=0, home_support=None, pad=[9])
+    paired.add_group([1])
+    assert paired.groups == [frozenset({1, 9})]
+    waiting = _MateHunt(tree=None, home_root=0, home_support=None, pad=[])
+    waiting.add_group([1])
+    assert (waiting.groups, waiting.stray) == ([], [1])
+    waiting.add_group([2, 3])
+    assert (waiting.groups, waiting.stray) == ([frozenset({1, 2, 3})], [])
+
+
+def test_go_mate_hunt_round_robin_does_not_starve_a_later_group(out: _Out) -> None:
+    """topk 2: the first group (Qh6+ / Qg5+, both hanging the queen) can never
+    be solved, so only round robin reaches the group holding Qg3 (mate in 2,
+    lowest prior). Without it the hunt spends the whole bound on group one."""
+    seeker = _CheckSeeker(chess.Board(TWO_MATES),
+                          {LONG: 10.0, "f4h6": 9.0, "f4g5": 9.0, SHORT: -4.0})
+    worker = SearchWorker(seeker, device="cpu", chunk_sims=64, n_walkers=1,
+                          gumbel_cfg=dataclasses.replace(_gumbel(), topk=2))
+    engine = Engine(worker)
+    try:
+        seg, best = _go(engine, out, TWO_MATES, "go mate 2 nodes 8000")
+        assert (best, worker.last_stop_reason) == (SHORT, "mate"), seg[-3:]
+    finally:
+        engine.close()
+
+
+def test_a_hunts_info_lines_lead_with_the_shortest_proven_mate(out: _Out) -> None:
+    """The watchdog plays the last info line's head, so the hunt ranks the
+    shortest proven mate first. Root-parallel Gumbel leaves a root where Re5+
+    (mate in 3, the visit and outcome leader) and Qg3 (mate in 2) are both
+    proven; a hunt for `go mate 1` on it must print Qg3's line first."""
+    board = chess.Board(TWO_MATES)
+    logits = {LONG: 8.0, SHORT: 2.0}
+    worker = SearchWorker(_CheckSeeker(board, logits), device="cpu", chunk_sims=64,
+                          gumbel_cfg=_gumbel())
+    worker.install_root_parallel_gumbel(
+        [DirectGPUEvaluator(_SeekerModule(_CheckSeeker(board, logits)).eval(), device="cpu",
+                            max_batch=64, use_amp=False, n_slots=2) for _ in range(2)],
+        gather=8, as_factories=False,
+    )
+    engine = Engine(worker)
+    try:
+        _go(engine, out, TWO_MATES, "go mate 2")
+        lines: list[dict[str, Any]] = []
+
+        def emit() -> dict[str, Any]:
+            worker._emit_pv_info(lambda **fields: lines.append(fields), board, 1.0, 0, 0,
+                                 None, allowed_root_indices=None)
+            return lines[-1]
+
+        before = emit()
+        assert (before["pv"][0], before["score_mate"]) == (LONG, 3), before  # non-vacuous
+        worker._start_mate_hunt(board, None, 1)
+        led = emit()
+        assert (led["pv"][0], led["score_mate"]) == (SHORT, 2), led
+    finally:
+        engine.close()
+
+
+def _first_hunt_chunk_then(monkeypatch, action, move: str | None = None) -> list[int]:
+    """Run ``action(worker, board, before=...)`` around the first hunt chunk
+    (a restricted chunk of a go without searchmoves) -- the first one whose
+    group holds ``move`` when given; returns a call counter."""
+    calls = [0]
+    original = SearchWorker._run_one_chunk
+
+    def wrapped(self, chunk, board, stop, tb_probe, allowed, **kwargs):
+        if (allowed is not None and calls[0] == 0
+                and (move is None or _uci_to_index(board, move) in allowed)):
+            calls[0] += 1
+            action(self, board, before=True)
+            result = original(self, chunk, board, stop, tb_probe, allowed, **kwargs)
+            action(self, board, before=False)
+            return result
+        return original(self, chunk, board, stop, tb_probe, allowed, **kwargs)
+
+    monkeypatch.setattr(SearchWorker, "_run_one_chunk", wrapped)
+    return calls
+
+
+def test_a_stop_right_after_a_groups_first_chunk_keeps_its_proof(monkeypatch) -> None:
+    """Codex P2: a stop landing right after a group's FIRST chunk (no
+    `_mate_hunt_advance` ran to record its new root) must still answer the
+    group's shorter proven mate, not the solved root's longer one. The stop
+    lands right after the first chunk of Qg3's group."""
+    stop_event = threading.Event()
+
+    def stop_after(_worker, _board, *, before: bool) -> None:
+        if not before:
+            stop_event.set()
+
+    calls = _first_hunt_chunk_then(monkeypatch, stop_after, SHORT)
+    # topk 2: the first search proves Re5+ (mate in 3) beside Qh6+; the first
+    # hunt group is {Qh6+, Qg3}, where one chunk proves Qg3's mate in 2.
+    seeker = _CheckSeeker(chess.Board(TWO_MATES), {LONG: 10.0, "f4h6": 9.0, SHORT: 5.0})
+    worker = SearchWorker(seeker, device="cpu", chunk_sims=64, n_walkers=1,
+                          gumbel_cfg=dataclasses.replace(_gumbel(), topk=2))
+    try:
+        result = worker.run(chess.Board(TWO_MATES), stop_event=stop_event,
+                            deadline=Deadline(30_000), max_nodes=None, mate_moves=2)
+        assert calls[0] == 1
+        assert worker.last_stop_reason == "external"
+        assert (result.bestmove_uci, result.score_mate) == (SHORT, 2)
+    finally:
+        worker.close()
+
+
+def test_a_tree_replaced_mid_hunt_ends_the_hunt_cleanly(monkeypatch) -> None:
+    """Codex P2: device recovery (`_reset_tree_keep_root_eval`, then the same
+    restricted chunk rerun) replaces the tree under a hunt. The saved root ids
+    belong to the dropped tree; reading them on the new one must not happen.
+    The search goes on afresh and still answers the mate in 2."""
+
+    def replace_tree(worker, board, *, before: bool) -> None:
+        if before:
+            worker._reset_tree_keep_root_eval(board)
+
+    calls = _first_hunt_chunk_then(monkeypatch, replace_tree)
+    supports: list[set[int] | None] = []
+    hooked = SearchWorker._run_one_chunk
+
+    def logged(self, chunk, board, stop, tb_probe, allowed, **kwargs):
+        supports.append(None if allowed is None else set(allowed))
+        return hooked(self, chunk, board, stop, tb_probe, allowed, **kwargs)
+
+    monkeypatch.setattr(SearchWorker, "_run_one_chunk", logged)
+    worker = _mate_worker(1, {LONG: 8.0, SHORT: -4.0})
+    try:
+        result = worker.run(chess.Board(TWO_MATES), stop_event=threading.Event(),
+                            deadline=Deadline(30_000), max_nodes=6000, mate_moves=2)
+        assert calls[0] == 1
+        # The hunt ended with its tree: the next chunk searches the whole
+        # root afresh (a stale hunt would go on with its next group).
+        replaced = next(i for i, sup in enumerate(supports) if sup is not None)
+        assert supports[replaced + 1] is None, supports[:replaced + 2]
+        assert (result.bestmove_uci, result.score_mate, worker.last_stop_reason) == (
+            SHORT, 2, "mate")
+    finally:
+        worker.close()
+
+
+def test_a_tree_reset_in_place_mid_hunt_ends_the_hunt_cleanly(monkeypatch) -> None:
+    """#1593: classic Gumbel resets a carried tree IN PLACE when its
+    repetition rule is not the configured one -- the same object, so the
+    identity check passes, but every node is renumbered and the solved root's
+    id names the first group's narrowed root. Flipping the tree's rule before
+    the first hunt chunk fires that real reset; the hunt must end as for a
+    replaced tree, and the search still answers the mate in 2."""
+    seen: dict[str, Any] = {}
+
+    def children(tree, node: int) -> set[int] | None:
+        if not tree.is_expanded(node):
+            return None
+        return {int(a) for a in tree.get_children_visits(node)[0].tolist()}
+
+    def flip_rule(worker, _board, *, before: bool) -> None:
+        tree, home = worker._tree, worker._root_id
+        assert tree is not None
+        if before:
+            assert home is not None
+            seen.update(tree=tree, home=home, children=children(tree, home))
+            tree.set_repetition_rule(1)  # the configured rule is any_twofold (0)
+        else:
+            seen.update(same=tree is seen["tree"], after=children(tree, seen["home"]))
+
+    calls = _first_hunt_chunk_then(monkeypatch, flip_rule)
+    supports: list[set[int] | None] = []
+    hooked = SearchWorker._run_one_chunk
+
+    def logged(self, chunk, board, stop, tb_probe, allowed, **kwargs):
+        supports.append(None if allowed is None else set(allowed))
+        return hooked(self, chunk, board, stop, tb_probe, allowed, **kwargs)
+
+    monkeypatch.setattr(SearchWorker, "_run_one_chunk", logged)
+    worker = _mate_worker(1, {LONG: 8.0, SHORT: -4.0})
+    try:
+        result = worker.run(chess.Board(TWO_MATES), stop_event=threading.Event(),
+                            deadline=Deadline(30_000), max_nodes=6000, mate_moves=2)
+        assert calls[0] == 1
+        # Non-vacuous: that chunk reset the SAME tree, and the saved id now
+        # names another node.
+        assert seen["same"]
+        assert seen["after"] != seen["children"], seen
+        reset = next(i for i, sup in enumerate(supports) if sup is not None)
+        # The hunt ended: the next chunk searches the whole root afresh (a
+        # stale hunt goes on with a group, or stops on the stale root).
+        assert supports[reset + 1:reset + 2] == [None], supports[:reset + 2]
+        assert (result.bestmove_uci, result.score_mate, worker.last_stop_reason) == (
+            SHORT, 2, "mate")
+    finally:
+        worker.close()
+
+
+class _LosablePrimary(_CheckSeeker):
+    """The primary (root-eval) evaluator on ``devices[0]``: every call raises
+    once ``lost`` is set (the device failed mid-search)."""
+
+    lost = False
+
+    def evaluate_encoded(self, x: Any, relations: Any = None) -> tuple[np.ndarray, np.ndarray]:
+        if self.lost:
+            raise RuntimeError("CUDA error: device lost (injected)")
+        return super().evaluate_encoded(x, relations)
+
+
+class _OneDevicePool:
+    """What the search sees of a live multi-GPU PUCV pool with one device:
+    its rows (`PoolRowsEvaluator`, the restricted rerun after a primary
+    failure) come from ``seeker``; a pool chunk records the root it is
+    handed and stops the go."""
+
+    n_devices = 1
+    gather = 8
+
+    def __init__(self, seeker: _CheckSeeker) -> None:
+        self._seeker = seeker
+        self.rows = 0
+        self.chunks: list[tuple[bool, set[int], bool]] = []
+
+    def worker_row_cap(self) -> int:
+        return self.gather
+
+    def evaluate_rows(self, xs: Any, relations: Any = None, *,
+                      idle_limit: bool = False) -> tuple[np.ndarray, np.ndarray]:
+        del relations, idle_limit
+        self.rows += len(xs)
+        return self._seeker.evaluate_encoded(xs)
+
+    def run(self, *, tree: Any, root_id: int, root_cboard: Any,
+            stop_event: threading.Event, **_kwargs: Any) -> int:
+        actions, _ = tree.get_children_visits(root_id)
+        self.chunks.append((bool(tree.is_expanded(root_id)),
+                            {int(a) for a in actions.tolist()}, root_cboard is not None))
+        stop_event.set()
+        return 0
+
+    def last_stats(self) -> SimpleNamespace:
+        return SimpleNamespace(leaves=0, evaluated_rows=0, terminal_leaves=0, duplicate_leaves=0)
+
+    def close(self) -> None:
+        """No device threads to end (`SearchWorker.close` closes the pool)."""
+
+
+@pytest.mark.parametrize("witness", [False, True], ids=["chunk", "witness"])
+def test_a_tree_lost_beside_a_pool_rebuilds_the_pool_root(monkeypatch, witness: bool) -> None:
+    """A tree is replaced under a hunt only beside a live multi-GPU PUCV
+    pool: the primary fails during a hunt chunk (restricted, so classic
+    Gumbel on the primary), and the chunk is rerun on the pool's rows on a
+    fresh tree. The hunt then ends and the search goes on unrestricted, on
+    the pool, whose chunk needs an expanded root with the board's whole
+    support -- and the go's one root pre-expansion ran before the hunt.
+    Before, `_run_pucv_pool_chunk` raised AssertionError (no tree) and the
+    engine played its unsearched fallback move. ``witness``: the rerun chunk
+    ends in `SolvedRootWitnessUnavailable`, the loop's other caller."""
+    board = chess.Board(TWO_MATES)
+    logits = {LONG: 8.0, SHORT: -4.0}
+    primary = _LosablePrimary(board, logits)
+    pool = _OneDevicePool(_CheckSeeker(board, logits))
+
+    def lose_primary(worker, _board, *, before: bool) -> None:
+        if before:
+            # The pool goes live only now, so the search up to here ran on
+            # the classic path: it proved the root and started the hunt.
+            worker._pucv_pool = pool
+            primary.lost = True
+        elif witness:
+            raise SolvedRootWitnessUnavailable(
+                {0: 1}, (None, None, None, None, worker._tree, [worker._root_id]), {}, {0: 0},
+            )
+
+    calls = _first_hunt_chunk_then(monkeypatch, lose_primary)
+    worker = SearchWorker(primary, device="cpu", chunk_sims=64, n_walkers=1,
+                          walker_gather=8, gumbel_cfg=_gumbel())
+    try:
+        result = worker.run(board, stop_event=threading.Event(),
+                            deadline=Deadline(30_000), max_nodes=6000, mate_moves=2)
+        assert calls[0] == 1
+        # The real recovery ran: primary marked failed, chunk rerun on the pool.
+        assert worker._primary_failed
+        assert pool.rows > 0
+        legal = {int(move_to_index(m, board)) for m in board.legal_moves}
+        # (expanded, children, root board): the whole root, not the hunt group's.
+        assert pool.chunks == [(True, legal, True)], pool.chunks
+        assert worker.last_stop_reason == "external"
+        assert chess.Move.from_uci(result.bestmove_uci) in board.legal_moves
+    finally:
+        worker.close()
+
+
+def test_a_hunt_chunk_that_raises_leaves_the_answers_root(monkeypatch) -> None:
+    """A hunt chunk that raises (anything but the witness exception) must not
+    leave the worker on the group's root: a re-`go` on the position reuses
+    the worker's root. The first group holds no mate in 2 (Qg3, the only
+    one, has the lowest prior), so the answer's root is the solved one."""
+    roots: list[int | None] = []
+
+    def raise_after(worker, _board, *, before: bool) -> None:
+        roots.append(worker._root_id)
+        if not before:
+            raise RuntimeError("injected hunt chunk failure")
+
+    calls = _first_hunt_chunk_then(monkeypatch, raise_after)
+    worker = _mate_worker(1, {LONG: 8.0, SHORT: -4.0})
+    try:
+        with pytest.raises(RuntimeError, match="injected hunt chunk failure"):
+            worker.run(chess.Board(TWO_MATES), stop_event=threading.Event(),
+                       deadline=Deadline(30_000), max_nodes=6000, mate_moves=2)
+        assert calls[0] == 1
+        home, group = roots
+        assert group is not None
+        assert group != home  # the chunk ran on the group's own root
+        assert worker._root_id == home
+    finally:
+        worker.close()
+
+
+@pytest.mark.parametrize("walkers", [1, 2])
+def test_a_watchdog_answer_mid_hunt_is_the_roots_proven_mate(
+    out: _Out, monkeypatch, walkers: int,
+) -> None:
+    """The deadline watchdog answers an overrunning timed go with the last
+    info line's move. During a hunt that line must describe the real root
+    (led by its proven mate), never a group root, whose best move can be any
+    prior-ordered subset's -- a cp-scored non-mate here. The overrun is
+    forced: once an info line has gone out after the hunt started, the next
+    hunt chunk sleeps past the movetime."""
+    budget_s = 4.0
+    slept = [False]
+    original = SearchWorker._run_one_chunk
+
+    def overrun(self, chunk, board, stop, tb_probe, allowed, **kwargs):
+        result = original(self, chunk, board, stop, tb_probe, allowed, **kwargs)
+        lines = list(out.lines)
+        hunt = [i for i, ln in enumerate(lines) if "unproven root moves" in ln]
+        if (allowed is not None and hunt and not slept[0]
+                and any(" pv " in ln for ln in lines[hunt[0] + 1:])):
+            slept[0] = True
+            time.sleep(budget_s + 1.0)
+        return result
+
+    monkeypatch.setattr(SearchWorker, "_run_one_chunk", overrun)
+    worker = _mate_worker(walkers)
+    engine = Engine(worker)
+    try:
+        seg, best = _go(engine, out, ONLY_MATE_IN_3, f"go mate 2 movetime {int(budget_s * 1000)}")
+        assert slept[0], "the hunt never printed an info line to overrun after"
+        assert any("deadline watchdog answers" in ln and "source=last_pv" in ln
+                   for ln in seg), seg[-4:]
+        last = [_parse_info(ln) for ln in seg if " pv " in ln][-1]
+        assert last["pv"][0] == best, (last, best)
+        assert last["score"][0] == "mate", last
+        assert _assert_mate_lines_deliver(seg, best, ONLY_MATE_IN_3, None) == 3
+    finally:
+        engine.close()
+
+
+# -- #1587 x #1299: a ponder phase's mate lines, for the GUI's board -----------
+
+# Ponder roots: Black to move, every reply mated in 2; the predicted reply leads
+# to a position with no mate in 1. A root with ONE legal reply will not do: the
+# classic path returns a forced root's move without simulating it, so the reply
+# has no subtree.
+#
+# The second root is the regression case for ranking the predicted reply's line
+# first: the prior favours the OTHER reply (g4h3), so it leads the visits and,
+# before that fix, no line for the GUI's board was printed at all (the `mates`
+# assert below failed).
+PONDER_MATES = (
+    ("K7/6k1/4R3/8/5Q2/8/8/8 b - - 0 1", "g7h8", {"g7h8": 8.0}),  # -> MATE_ROOTS[0]
+    ("8/8/8/8/4RQk1/2K5/8/8 b - - 0 1", "g4h5",  # -> TWO_MATES
+     {"g4h3": 8.0, "g4h5": 2.0}),
+)
+
+
+@pytest.mark.parametrize(("fen", "reply", "logits"), PONDER_MATES)
+def test_a_ponder_mate_line_is_for_the_guis_board_and_delivers_the_mate(
+    out: _Out, fen: str, reply: str, logits: dict[str, float],
+) -> None:
+    """The ponder search proves Black is mated (`score mate -N`, pv led by the
+    reply). #1587 re-expresses its lines for the GUI's board (reply stripped,
+    `mate N` for us); #1299 makes a mate line's pv the line that delivers the
+    mate. Together: every `score mate` line the GUI sees is ours (N > 0), legal
+    on the GUI's board, and mates in exactly 2N-1 plies."""
+    root = chess.Board(fen)
+    worker = SearchWorker(_CheckSeeker(root, logits), device="cpu", chunk_sims=64,
+                          n_walkers=1, gumbel_cfg=_gumbel())
+    engine = Engine(worker, options=EngineOptions(ponder=True))
+    gui = chess.Board(fen)
+    gui.push_uci(reply)
+    try:
+        start = len(out.lines)
+        engine.dispatch(parse_command(f"position fen {fen} moves {reply}"))
+        engine.dispatch(parse_command("go ponder wtime 10000 btime 10000"))
+        deadline = time.monotonic() + 60.0
+        while time.monotonic() < deadline and not any(
+            " score mate " in ln for ln in out.lines[start:]
+        ):
+            time.sleep(0.05)
+        engine.dispatch(parse_command("stop"))
+        assert out.wait_bestmoves(1, timeout=60.0), out.text()
+        infos = [_parse_info(ln) for ln in out.lines[start:]
+                 if ln.startswith("info ") and " pv " in ln]
+        mates = [info for info in infos if info.get("score", ("cp", 0))[0] == "mate"]
+        assert mates, infos  # non-vacuous: the ponder phase proved and printed a mate
+        for info in mates:
+            n = info["score"][1]
+            assert n > 0, f"the opponent's side of the line reached the GUI: {info}"
+            b = gui.copy()
+            for tok in info["pv"]:
+                move = chess.Move.from_uci(tok)
+                assert move in b.legal_moves, (gui.fen(), info)
+                b.push(move)
+            assert b.is_checkmate(), f"score mate {n} pv {info['pv']} does not mate"
+            assert len(info["pv"]) == 2 * n - 1, info
+            assert n in (2, 3), info  # the GUI's board has no mate in 1
+    finally:
+        engine.close()

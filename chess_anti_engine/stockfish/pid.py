@@ -816,9 +816,23 @@ class DifficultyPID:
         # (i.e., when every active trial has saved at least once on the new
         # code — first checkpoint after restart suffices).
         regret_hist = state.get("regret_history") or state.get("inverse_history") or []
-        _restore_history(self.regret_lever, regret_hist)
         nodes_hist = state.get("nodes_history") or []
-        _restore_history(self.nodes_lever, nodes_hist)
+        for name, lever, saved in (
+            ("regret_history", self.regret_lever, regret_hist),
+            ("nodes_history", self.nodes_lever, nodes_hist),
+        ):
+            dropped = _restore_history(lever, saved)
+            if dropped:
+                # A row that cannot be read is skipped as before, but COUNTED: a
+                # silently shortened history changes the inverse fit and so the
+                # next difficulty steps (a strict resume refuses on this count).
+                self.restore_fallbacks += 1
+                _LOG.error(
+                    "PID restore: %d of %d saved %s rows are malformed (need three "
+                    "finite numbers) and were dropped (see pid_restore_fallbacks "
+                    "in the iteration result).",
+                    dropped, len(saved) if isinstance(saved, list) else -1, name,
+                )
 
         # If saved history was empty (legacy / pre-seed checkpoints), the
         # construction-time seed entry is now stale because we just restored
@@ -1013,16 +1027,30 @@ def _refresh_lever_from_config(lever: _Lever, config: dict, prefix: str) -> None
         setattr(lever, field_name, value)
 
 
-def _restore_history(lever: _Lever, saved: list) -> None:
+def _restore_history(lever: _Lever, saved: object) -> int:
+    """Replace ``lever.history`` with the readable rows of ``saved``.
+
+    Returns the number of rows DROPPED (not three finite numbers); the caller
+    counts any drop as a restore fallback.
+    """
     if not saved:
-        return
+        return 0
+    if not isinstance(saved, (list, tuple)):
+        lever.history.clear()
+        return 1
     lever.history.clear()
+    dropped = 0
     for entry in saved:
         try:
             x, w, s = float(entry[0]), float(entry[1]), float(entry[2])
-        except (TypeError, ValueError, IndexError):
+        except (TypeError, ValueError, IndexError, KeyError):
+            dropped += 1
+            continue
+        if not (math.isfinite(x) and math.isfinite(w) and math.isfinite(s)):
+            dropped += 1
             continue
         lever.history.append((x, w, s))
+    return dropped
 
 
 def _seed_lever_history(lever: _Lever, *, target_wr: float) -> None:

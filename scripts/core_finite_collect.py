@@ -57,6 +57,23 @@ def require(ok: bool, message: str) -> None:
         raise ValueError(message)
 
 
+def pend_completed_game(pending: dict[Any, list[Any]], batch: Any) -> None:
+    """Hold one finished game's rows until its provenance arrives.
+
+    A game that kept no row arrives with ``samples=[]`` (it is still emitted so
+    its W/D/L reaches the upload, #1597) and has nothing to pend; ``on_game``
+    reads ``pending.get(game_id, [])`` and checks it against
+    ``retained_samples == 0``.
+    """
+    require(batch.games == 1 and len(batch.samples) == batch.positions,
+            'sample callback not one complete game')
+    if not batch.samples:
+        return
+    game_id = batch.samples[0].game_id
+    require(game_id not in pending, 'duplicate pending game')
+    pending[game_id] = list(batch.samples)
+
+
 def canonical(value: Any) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
 
@@ -943,11 +960,7 @@ def _execute(protocol: dict[str, Any], protocol_sha256: str, roster: list[dict[s
 
         def on_samples(batch: Any) -> None:
             try:
-                require(batch.games == 1 and batch.samples and len(batch.samples) == batch.positions,
-                        'sample callback not one complete game')
-                game_id = batch.samples[0].game_id
-                require(game_id not in pending, 'duplicate pending game')
-                pending[game_id] = list(batch.samples)
+                pend_completed_game(pending, batch)
             except BaseException as error:
                 write_json(out / ('failed-sample-callback-' + uuid.uuid4().hex + '.json'),
                     {'error': repr(error), 'games': batch.games, 'positions': batch.positions,
