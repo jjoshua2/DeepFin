@@ -77,7 +77,7 @@ def test_window_holds_exactly_the_last_k_generations(tmp_path: Path) -> None:
 def test_sampler_is_uniform_over_window_rows() -> None:
     samples = [samples_to_arrays(_rows(n, marker=float(g), seed=g)[0]) for g, n in ((1, 100), (2, 300))]
     rows = concat_arrays(samples)
-    sampler = WindowSampler(rows, rng=np.random.default_rng(0))
+    sampler = WindowSampler(rows, rng=np.random.default_rng(0), mirror_rule="all")
     counts = {1: 0, 2: 0}
     for _ in range(200):
         batch = sampler.sample_batch_arrays(64)
@@ -91,19 +91,19 @@ def test_sampler_is_uniform_over_window_rows() -> None:
 def test_sl_mix_fraction_is_realised_in_the_batch_content() -> None:
     own = samples_to_arrays(_rows(50, marker=1.0, seed=1)[0])
     sl = samples_to_arrays(_rows(50, marker=9.0, seed=2)[0])
-    sampler = WindowSampler(own, rng=np.random.default_rng(0), sl_rows=sl, sl_frac=0.25)
+    sampler = WindowSampler(own, rng=np.random.default_rng(0), mirror_rule="all", sl_rows=sl, sl_frac=0.25)
     for _ in range(5):
         batch = sampler.sample_batch_arrays(64)
         assert int((batch["x"][:, 0, 0, 0] == 9.0).sum()) == 16
     assert sampler.realised_sl_rows == 5 * 16
     with pytest.raises(ValueError, match="needs an SL corpus"):
-        WindowSampler(own, rng=np.random.default_rng(0), sl_frac=0.25)
+        WindowSampler(own, rng=np.random.default_rng(0), mirror_rule="all", sl_frac=0.25)
 
 
 def _sampler(seed: int = 0) -> WindowSampler:
     rows = samples_to_arrays(_rows(64, marker=0.0, seed=seed)[0])
     rows = {k: v for k, v in rows.items() if k in TRAIN_KEYS or k.startswith("_")}
-    return WindowSampler(rows, rng=np.random.default_rng(seed))
+    return WindowSampler(rows, rng=np.random.default_rng(seed), mirror_rule="all")
 
 
 def _one_step(settings: TrainSettings, *, anchor: ReferenceAnchor | None = None) -> dict[str, torch.Tensor | None]:
@@ -342,7 +342,7 @@ def _scheduled(n: int, batches: list[np.ndarray], seed: int = 0) -> Any:
 
     rows = samples_to_arrays(_rows(n, marker=0.0, seed=seed)[0])
     rows = {k: v for k, v in rows.items() if k in TRAIN_KEYS or k.startswith("_")}
-    return ScheduledSampler(rows, [(b, np.zeros(0, np.int64)) for b in batches], rng=np.random.default_rng(seed))
+    return ScheduledSampler(rows, [(b, np.zeros(0, np.int64)) for b in batches], rng=np.random.default_rng(seed), mirror_rule="all")
 
 
 def test_a_nonfinite_gradient_fails_the_phase_instead_of_consuming_a_presentation() -> None:
