@@ -773,6 +773,29 @@ def test_uci_root_pick_obeys_the_rule50_oracle(tables) -> None:
     draw never loses, and the reported WDL matches the pick. Boards include
     clocks straddling each position's DTZ (``gen_rule50_edge``)."""
     path, tb = tables
+    _assert_root_picks_obey_the_oracle(path, tb)
+
+
+_FIXTURE_TABLES = Path(__file__).resolve().parent / "fixtures" / "syzygy_3man"
+
+
+def test_uci_root_pick_obeys_the_rule50_oracle_on_the_fixture() -> None:
+    """The same oracle on the checked-in 3-man fixture, so it runs in CI (which
+    ships no other tables): a C-prober or ``tb_root`` regression fails here,
+    not only on a machine holding the production pair.
+
+    Known gap: a uniform +1 on every per-move |DTZ| in ``_tb_fathom.c``
+    survives, because this oracle accepts either answer at the
+    ``dtz + clock == 100`` edge; the root-edge follow-up (no claim at the edge)
+    closes it."""
+    tb = open_python_tablebase(str(_FIXTURE_TABLES))
+    try:
+        _assert_root_picks_obey_the_oracle(str(_FIXTURE_TABLES), tb)
+    finally:
+        tb.close()
+
+
+def _assert_root_picks_obey_the_oracle(path: str, tb: chess.syzygy.Tablebase) -> None:
     largest = _tb_ext.init(path)
     tables_handle = loaded_tables_for_harness(path)
     boards = [b for b in _class_sample(path, largest, per_class=2, seed=31)
