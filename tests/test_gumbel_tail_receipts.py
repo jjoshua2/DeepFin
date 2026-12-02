@@ -153,7 +153,7 @@ def test_tail_consumer_error_does_not_retry_completed_receipt(monkeypatch, inpla
 def test_tail_cleanup_preserves_interrupt_and_backing_backend_quarantine(monkeypatch, inplace, cleanup):
     case = run_tail_case(monkeypatch, inplace=inplace, fault="interrupt", cleanup=cleanup)
     assert case["error"] is case["tail_primary"]
-    assert any("pending receipt drain failed" in note for note in getattr(case["error"], "__notes__", ()))
+    assert any("pending receipt drain failed" in note for note in async_safety.cleanup_notes(case["error"]))
     assert sum(stream.drains for stream in case["streams"]) == 1
     fresh = ThreadSafeGPUDispatcher(case["backend"])
     if cleanup == "stream":

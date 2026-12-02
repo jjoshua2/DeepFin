@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 import torch
 
-from chess_anti_engine.async_safety import note_cleanup
+from chess_anti_engine.async_safety import cleanup_notes, note_cleanup
 from chess_anti_engine.inference import DirectGPUEvaluator
 from chess_anti_engine.inference_dispatcher import CUDAOwnerDispatcher
 from chess_anti_engine.uci.__main__ import _make_evaluator_factory
@@ -83,11 +83,6 @@ def assert_no_walkers():
     assert not live, "walker threads still alive:\n" + _thread_origin.describe(live)
 
 
-def _notes(error: BaseException) -> tuple[str, ...]:
-    """Cleanup notes on any Python: `__notes__` (3.11+) or the 3.10 fallback."""
-    return (*getattr(error, "__notes__", ()), *getattr(error, "_async_cleanup_notes", ()))
-
-
 @pytest.mark.parametrize("kind", ["async", "factory"])
 @pytest.mark.parametrize("cleanup", [None, "exception", "interrupt"])
 def test_public_replacement_failure_keeps_old_primary_and_retires_new(monkeypatch, kind, cleanup):
@@ -136,9 +131,9 @@ def test_public_replacement_failure_keeps_old_primary_and_retires_new(monkeypatc
         assert engine._options.max_batch == max_batch_before
         assert new.close_calls == 1
         assert not new.thread.is_alive()
-        assert "existing cleanup note" in _notes(caught.value)
+        assert "existing cleanup note" in cleanup_notes(caught.value)
         if cleanup is not None:
-            assert any("replacement evaluator close failed" in note for note in _notes(caught.value))
+            assert any("replacement evaluator close failed" in note for note in cleanup_notes(caught.value))
         engine.close()
         assert old.close_calls == 1
         assert new.close_calls == 1
