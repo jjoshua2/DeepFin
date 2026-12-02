@@ -47,17 +47,18 @@ unless:
   versa (``candidate`` <-> ``reference``), every other key is equal, and
   ``volatility_candidate`` is null in both (it has no reference-side twin);
 * the result-row fields in ``ROW_MATCH_FIELDS`` are equal, except ``device``:
-  every run (of every look) on the same device string pools as before; runs on
-  DIFFERENT device strings (one seat process per card) pool only when every row
-  records a ``device_identity`` (written by the arena since multi-device reads)
-  and those identities are equal with the per-instance keys (``index``,
+  runs (of every look) on one device string pool as before when some row has no
+  ``device_identity`` (written by the arena since multi-device reads); otherwise,
+  and for runs on DIFFERENT device strings (one seat process per card), they pool
+  only when every row records a ``device_identity`` and those identities are equal with the per-instance keys (``index``,
   ``uuid``) left out -- the same card model, memory, driver, CUDA / cuDNN and
   torch build -- with no field unknown, and every scored game of each run
   carries that run's ``device_identity_sha256`` (a run resumed on another card
   is not certified by its last invocation). Anything else is refused unless
   ``--allow-device-mismatch REASON`` is given, which pools it with the reason in
   the notes. A cross-device pool reports both strings and identities under
-  ``device_check`` (absent when every run used one device string);
+  ``device_check`` (absent when every run used one device string and nothing
+  was refused or overridden);
 * the index -> opening maps are identical: pair id p has the same opening key
   in A and in B, for every p, and both colourings of a pair share it;
 * ``--arm`` (required) resolves to run A's candidate and to run B's reference,
@@ -152,7 +153,7 @@ ROW_MATCH_FIELDS = (
 )
 LEGACY_OPTIONAL = ("buffer_full_flushes", "eval_max_batch_realised")
 # ``device`` is in ROW_MATCH_FIELDS (and so in the report's ``compared_row_fields``) but is
-# compared by ``check_devices``: equal strings, or comparable recorded identities.
+# compared by ``check_devices``: comparable recorded identities, or equal strings on rows without one.
 DEVICE_FIELD = "device"
 STRICT_ROW_FIELDS = tuple(f for f in ROW_MATCH_FIELDS if f != DEVICE_FIELD)
 
@@ -695,19 +696,23 @@ def check_looks_are_one_match(looks: Sequence[dict[str, Any]]) -> None:
 def check_devices(rows: Sequence[tuple[str, dict[str, Any]]],
                   allow_mismatch: str | None = None,
                   games: Sequence[Games] | None = None) -> dict[str, Any] | None:
-    """Every run's device, compared. None when every run used ONE device string (the
-    single-device rule, unchanged); else the record of the cross-device comparison.
+    """Every run's device, compared. None when every run used ONE device string and the
+    identities (when every row records one) show no problem -- the single-device rule and
+    output, unchanged; else the record of the comparison.
 
-    Different strings pool when every row's ``device_identity`` is recorded, has no
+    One string is not one card (``cuda:0`` on two machines, or after a card swap), so when
+    every row records a ``device_identity`` the checks below run whatever the strings are;
+    rows from before the field pool on equal strings as before. Different strings pool when every row's ``device_identity`` is recorded, has no
     unknown (null) field, and all are equal without their per-instance keys, and every
     scored game of each run (``games``, parallel to ``rows``) carries that row's
     ``device_identity_sha256`` -- a run resumed on another card or stack would
     otherwise be certified by its last invocation alone. Otherwise the pool is
     refused, unless ``allow_mismatch`` (a non-empty reason) is given."""
     devices = {name: row.get(DEVICE_FIELD) for name, row in rows}
-    if len(set(devices.values())) <= 1:
-        return None
     identities = {name: row.get("device_identity") for name, row in rows}
+    one_string = len(set(devices.values())) <= 1
+    if one_string and not all(isinstance(ident, dict) for ident in identities.values()):
+        return None
     problems: list[str] = []
     missing = [name for name, ident in identities.items() if not isinstance(ident, dict)]
     if missing:
@@ -742,8 +747,10 @@ def check_devices(rows: Sequence[tuple[str, dict[str, Any]]],
     reason = None if allow_mismatch is None else allow_mismatch.strip()
     if allow_mismatch is not None and not reason:
         raise PoolError("--allow-device-mismatch needs a non-empty REASON")
+    if one_string and not problems:
+        return None
     if problems and reason is None:
-        raise PoolError(f"the runs played on different devices {devices} that cannot be shown comparable: "
+        raise PoolError(f"the runs played on devices {devices} that cannot be shown comparable: "
                         + "; ".join(problems) + "; --allow-device-mismatch REASON pools them anyway, recorded")
     return {"devices": devices, "identities": identities, "compared_identity_keys": keys,
             "mode": "override" if problems else "same_identity", "problems": problems,

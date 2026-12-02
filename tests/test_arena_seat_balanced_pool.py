@@ -749,10 +749,41 @@ EX_A, EX_B = [0.25, 0.0, -0.25, 0.5, 0.0], [0.0, -0.25, 0.0, 0.25, 0.25]
 
 
 def test_one_device_string_pools_as_before_with_no_device_record(tmp_path: Path) -> None:
-    rep = _pair(tmp_path, EX_A, EX_B, a_over=_on(0), b_over={**_on(0), "device_identity": _gpu(0, name="other")})
-    assert "device_check" not in rep    # equal strings: the single-device rule, identities not consulted
+    rep = _pair(tmp_path, EX_A, EX_B, a_over=_on(0), b_over=_on(0))
+    assert "device_check" not in rep    # one string, one identity: the single-device output, unchanged
     assert not any("device" in n for n in rep["notes"])
     assert "device" in rep["compared_row_fields"]
+    (tmp_path / "old").mkdir()           # rows from before device_identity: equal strings pool as before
+    old = _pair(tmp_path / "old", EX_A, EX_B, a_over={"device": "cuda:0"}, b_over={"device": "cuda:0"})
+    assert "device_check" not in old
+    assert old["result"] == rep["result"]
+
+
+def test_one_device_string_on_two_card_models_is_refused(tmp_path: Path) -> None:
+    """Review of #1590 at 1f85afd4e: cuda:0 as a 5090 and cuda:0 as a 4090 (two machines, or a
+    card swap) must not pool on the string alone."""
+    b_over = {**_on(0), "device_identity": _gpu(0, name="NVIDIA GeForce RTX 4090")}
+    with pytest.raises(pool_mod.PoolError, match=r"look 1 run B \(cuda:0\) differs from look 1 run A .* in name"):
+        _pair(tmp_path, EX_A, EX_B, a_over=_on(0), b_over=b_over)
+    check = pool_mod.check_devices([("A", _on(0)), ("B", b_over)], "owner ok")
+    assert check is not None
+    assert check["mode"] == "override"
+    assert check["devices"] == {"A": "cuda:0", "B": "cuda:0"}
+
+
+def test_one_device_string_whose_games_played_on_another_identity_is_refused(tmp_path: Path) -> None:
+    """Review of #1590 at 1f85afd4e: both rows a 5090, but a game carries a 4090's digest (a resume
+    onto another machine's cuda:0)."""
+    arm, base = _nets(tmp_path)
+    fens = ["f0", "f1", "f2"]
+    other = identity_digest(_gpu(0, name="NVIDIA GeForce RTX 4090"))
+    a_log, a_res = _write_run(tmp_path, "A", candidate=arm, reference=base, openings=fens,
+                              game_scores=[_split(x) for x in EX_A[:3]], row_over=_on(0))
+    b_log, b_res = _write_run(tmp_path, "B", candidate=base, reference=arm, openings=fens,
+                              game_scores=[_split(x) for x in EX_B[:3]], row_over=_on(0),
+                              game_over={(1, 0): {"device_identity_sha256": other}})
+    with pytest.raises(pool_mod.PoolError, match=r"look 1 run B: 1 game\(s\) were played on another device identity"):
+        pool_mod.run(a_log, b_log, a_res, b_res, arm=arm)
 
 
 def test_two_cards_of_one_model_pool_to_the_one_device_result(tmp_path: Path) -> None:
@@ -780,7 +811,7 @@ def test_two_cards_of_one_model_pool_to_the_one_device_result(tmp_path: Path) ->
 ])
 def test_legs_on_devices_that_cannot_be_shown_comparable_are_refused(
         tmp_path: Path, b_over: dict[str, Any], match: str) -> None:
-    with pytest.raises(pool_mod.PoolError, match=f"played on different devices.*{match}"):
+    with pytest.raises(pool_mod.PoolError, match=f"played on devices.*{match}"):
         _pair(tmp_path, EX_A, EX_B, a_over=_on(0), b_over=b_over)
 
 
@@ -830,5 +861,5 @@ def test_a_run_whose_games_did_not_all_play_on_its_identity_is_refused(
                               game_scores=[_split(x) for x in EX_A[:3]], row_over=_on(0))
     b_log, b_res = _write_run(tmp_path, "B", candidate=base, reference=arm, openings=fens,
                               game_scores=[_split(x) for x in EX_B[:3]], row_over=_on(1), game_over=game_over)
-    with pytest.raises(pool_mod.PoolError, match=f"played on different devices.*{match}"):
+    with pytest.raises(pool_mod.PoolError, match=f"played on devices.*{match}"):
         pool_mod.run(a_log, b_log, a_res, b_res, arm=arm)
