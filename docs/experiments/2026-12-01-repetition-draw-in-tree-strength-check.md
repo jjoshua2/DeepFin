@@ -7,21 +7,47 @@ arena's own refusals to match, and adds what #1593's final review asked this rec
 refuses cross-root transposition-table (TT) donors, and the run logs `tt_stats()` per arm (reading R2d, a launch-gate
 item). The deciding yardstick and the pre-committed rule are unchanged.
 
+**Amendment (2026-12-02, second, pre-launch, docs only: the independent review of #1624).** Substantive changes are
+tagged "(added 2026-12-02)" or "(amended 2026-12-02)" where they sit.
+- The pin is now the main commit that the **pin amendment** names, no longer "the first main commit containing both"
+  PRs. That amendment restates the exact commands, states that the R2d banking only reads counters, and records a
+  4-game CPU dry run at the pin. The dry run joins the launch gate.
+- R2d's attribution statistic is specified in full: pooling, denominators, what a searched move is, and missing
+  counts. Its threshold and its consequence are unchanged.
+- The same PR makes the arena bank per-seat `tt_stats()` in its result row (`tt_stats_per_seat`), with no new flag.
+- The passages added by the first 12-02 amendment are now tagged inline. The settings state temperature 0.1, and "on
+  that ply" reads "on that step".
+- Two points are stated as unknown: whether an adopt's production change waits for the 11-19 B1 audit, and whether
+  the reach re-search probed the Syzygy tables.
+
+The deciding yardstick, its commands and the pre-committed rule are unchanged.
+
 **Code pin (to be pinned at launch).**
 - #1593 (the search option) merged into main on 2026-12-02 as `685626e01` (PR head `1a29b43d0`).
 - #1622 (the `--draw-rule` game rule) is still open.
-- The pin is the first main commit containing both, with extensions rebuilt from it. In practice that is #1622's merge
-  or a later commit.
+- The arena's per-seat `tt_stats()` banking for R2d is the follow-up to #1624 (added 2026-12-02).
+- **The pin is the main commit that the pin amendment names** (amended 2026-12-02; it read "the first main commit
+  containing both"). That commit contains #1593, #1622 and the arena's R2d banking, and the extensions are rebuilt
+  from it.
 
-Before launch, a pre-launch amendment line here records:
+Before launch, a dated **pin amendment** here records the items below. (Renamed 2026-12-02 from "pre-launch amendment
+line", so that neither 12-02 amendment above reads as it.)
 - that commit's sha;
 - the sha256 and GNU build-id of the rebuilt `chess_anti_engine/mcts/_mcts_tree*.so`;
-- how the per-seat `tt_stats()` counts (R2d) are banked: the main commit whose arena banks them, or a banked wrapper
-  with its sha256.
+- how the per-seat `tt_stats()` counts (R2d) are banked: the arena's `tt_stats_per_seat` result-row field at that
+  commit, or a banked wrapper with its sha256;
+- (added 2026-12-02) the exact commands that both legs and the pool run, restated in full, whether or not they differ
+  from "The ONE deciding yardstick" below. A wrapper or an added flag appears there; the arena's own banking needs
+  no flag;
+- (added 2026-12-02) that the R2d banking only reads `tt_stats()` around each seat's `pick_moves_for_boards` call: no
+  reset, no RNG draw, and the call's arguments and return value unchanged;
+- (added 2026-12-02) the 4-game CPU dry run of those exact commands at that commit ("Dry run at the pin", below) and
+  its outcome.
 
-**Launch gate.** No leg is launched until the pre-launch amendment line (commit sha, `_mcts_tree*.so` sha256, GNU
-build-id and the R2d banking) and the search-level reach amendment are both committed to this record on main. The
-operator runs both legs from that exact sha with that exact `.so`.
+**Launch gate.** No leg is launched until the pin amendment (commit sha, `_mcts_tree*.so` sha256, GNU build-id, the
+R2d banking, the restated commands, the read-only statement and the dry run at the pin; amended 2026-12-02) and the
+search-level reach amendment are both committed to this record on main. The operator runs the restated commands from
+that exact sha with that exact `.so`.
 
 Independently of this rule, the arena itself rejects the commands on a checkout without #1622: `--draw-rule threefold`
 is an unknown flag. The `repetition_draw=…` override in `--cand-gumbel/--ref-gumbel` is on main from `685626e01`; an
@@ -72,6 +98,10 @@ Details are in the #1593 PR body.
   that live collect).
 - **Method:** each root is re-searched with its collect's own gen_0000 net in the collect's search shape, under both
   rules, with the same rng, noise off and a cold tree.
+  - **Tablebases: unknown (added 2026-12-02).** Neither this record nor the #1593 and #1624 notes say whether these
+    re-searches probed the Syzygy tables. The banked `reach_search_1581.py` (see "Bank") would show it; the bank was
+    not readable where this amendment was written. The reach is expectation only and does not change the deciding
+    rule.
 - **Per root:**
   - whether the old rule left a pre-root twofold DRAW leaf in the tree;
   - the target TV between the two rules (share above 0.01);
@@ -112,7 +142,8 @@ Intervals are Wilson 95 % over roots.
 - **Net:** `~/chess-artifacts/operations/rl-run1-pilot/sl_base.pt`, sha256 `a39f900c944477c4…`. It is the same file on
   both seats, so there is no net confound.
 - **Settings:**
-  - 64 sims, `matched_sims`, search shape `training`, no Gumbel noise, compile off;
+  - 64 sims, `matched_sims`, search shape `training`, no Gumbel noise, temperature 0.1 (the arena's default: the
+    commands pass no `--temperature`; stated 2026-12-02), compile off;
   - the pilot's `eval.pgn` (4,000 openings), 16 opening plies, max plies 600 scored as a draw on reaching them
     (`--on-max-plies draw`; the count is reported in reading 2);
   - the production Syzygy pair.
@@ -124,11 +155,11 @@ Intervals are Wilson 95 % over roots.
   neither `tree` nor `root_node_ids` (`arena_standard.py`, the `tree_reuse` field). So #1593's carried-tree machinery
   is not exercised in either arm: the reuse invalidation, the same-ply reuse guard and the rebuild on a rule change.
   The rule itself acts at every root that has game history.
-- **TT reuse: a second difference between the seats.** Under `in_tree_twofold`, `gss_prepare_batch` refuses a TT donor
-  outside the querying board's own root subtree (`tt_donor_in_root_subtree` in `_mcts_tree.c`; counted as
-  `context_reject`, and the leaf is evaluated instead). The default rule has no such check.
+- **TT reuse: a second difference between the seats** (added 2026-12-02). Under `in_tree_twofold`,
+  `gss_prepare_batch` refuses a TT donor outside the querying board's own root subtree (`tt_donor_in_root_subtree` in
+  `_mcts_tree.c`; counted as `context_reject`, and the leaf is evaluated instead). The default rule has no such check.
   - **Where this can act here.** A cold search still builds one tree per `pick_moves_for_boards` call (two when the
-    search pipelines), shared by every board that seat searches on that ply. A donor under another game's root can
+    search pipelines), shared by every board that seat searches on that step. A donor under another game's root can
     therefore reach the default arm, when board, history, repetition stack, halfmove clock and en-passant state all
     match. The in-tree arm refuses it. Donors inside a board's own subtree are accepted under both rules.
   - **Expected size: near zero.** Openings are deduplicated by position, and the two games of a pair start the
@@ -193,7 +224,18 @@ PRs moved afterwards:
 Neither PR's later commits change these flags. Every flag above other than `--draw-rule` is on main (checked against
 `153340f4d`), whose arena has also changed since the dry run, for example the device identity on every game row. So
 the dry run shows the command lines work. It does not stand in for the pinned commit, which is why the launch gate
-names that commit.
+names that commit and repeats the dry run there.
+
+**Dry run at the pin (launch gate, added 2026-12-02).** The arena has changed since the run above, and the R2d banking
+changes it again. So before launch the restated commands are run once more, from the pinned commit with extensions
+rebuilt, with the same substitutions only: `$SL` = a tiny net, `--games 4`, `--device cpu` and a scratch `$OUT`. It
+passes when:
+- both legs exit 0;
+- each leg's result row carries `tt_stats_per_seat`, with nonzero `searched_moves` and non-null `counters` for both
+  seats;
+- the pool produces `elo_ci95`, with only the CPU fill-in of `eval_max_batch_realised` described in the results below.
+
+It takes minutes and catches a broken command before any GPU time is spent. The pin amendment records the outcome.
 
 Results:
 - Both legs played to completion (exit 0), and the PGN headers carry the arm's `repetition_draw` per seat.
@@ -215,6 +257,11 @@ Results:
 "Adopt" licenses a separate production change: flip the default, or set the option in the RL collect. That change gets
 its own record. A one-data-affecting-change window applies to it, because the rule moves the stored targets of the
 3.6 % of rows above.
+
+(Added 2026-12-02.) Whether that production change also waits for the 2026-11-19 record's frozen B1 target audit, or
+the owner's request for this arena supersedes it, is unknown: neither record states it. That record makes the audit
+its decider and an arena only a guard. The decision is the owner's, and the production change's own record states it
+before any change is made. It does not alter the verdict above.
 
 ## Second pre-registered reading: how games end, per arm (reported, not deciding)
 
@@ -252,23 +299,28 @@ pair ids do not each have two games. It reports:
 None of these readings can override the Elo verdict. A draw-rate shift with an unresolved Elo is reported as
 "behaviour changed, strength not resolved".
 
-## R2d: TT reuse per arm (reported, not deciding)
+## R2d: TT reuse per arm (reported, not deciding; added 2026-12-02)
 
 - **What is logged.** `chess_anti_engine.mcts._mcts_tree.tt_stats()` returns four process-cumulative counters:
   `probe_hits`, `reuse`, `reject` and `context_reject`. Each probe hit ends in exactly one of the other three.
-- **Why per seat needs care.** Both seats search in one arena process and share these counters. Main's arena does not
-  read them per seat. Their only production reader, `gumbel_c._report_guard_health`, prints the combined totals to
-  stderr, and only when an alarm moves or a routine counter first leaves zero.
-- **How.** The seats search one after another on each ply, with one `pick_moves_for_boards` call each. A seat's count
+- **Why per seat needs care.** Both seats search in one arena process and share these counters. Their only other
+  production reader, `gumbel_c._report_guard_health`, prints the combined totals to stderr, only when an alarm moves
+  or a routine counter first leaves zero, and never resets them.
+- **How.** The seats search one after another on each step, with one `pick_moves_for_boards` call each. A seat's count
   is the sum, over its calls, of the `tt_stats()` delta across the call.
-  - The counters are never reset: each delta is after minus before, and a negative delta is refused, as
-    `scripts/profile_transposition_reuse.py`'s `counter_delta` does.
+  - The counters are never reset: each delta is after minus before, and a negative delta is refused. This is
+    `counter_delta` in `chess_anti_engine/utils/seat_tt_stats.py`, shared with
+    `scripts/profile_transposition_reuse.py` (amended 2026-12-02).
   - Each leg banks the per-seat sums together with the number of moves that seat searched.
   - A leg relaunched with `--resume` is a new process with new counters, so each process's counts are reported
     separately. Counts lost with a killed process are reported as missing, not imputed.
-  - Main's arena does not do this yet, so the pre-launch amendment names how it is banked (see the launch gate).
+  - (Amended 2026-12-02.) The arena does this itself. Every `matched_sims` process writes `tt_stats_per_seat` into
+    its result row in `results.jsonl`. For each seat (`candidate`, `reference`) it holds `search_calls`,
+    `searched_moves` and the summed `counters`, with `scope` "this process". `counters` is null, not zero, on a build
+    without `tt_stats()`. No flag is needed. The pin amendment names how it is banked (see the launch gate).
 - **Reported:** per arm and per leg, the four counts, `reuse` per 1,000 searched moves, and base `reuse` minus arm
-  `reuse`.
+  `reuse`. Also the base's total `reuse` per 1,000 searched moves (added 2026-12-02): every cross-root donor the base
+  takes is inside that count, so it bounds the base's exposure without the approximation of the difference.
 - **Reading.**
   - `reject` is the audit-W1 alarm and should be 0 in both arms. A nonzero count is reported as an alarm.
   - In the in-tree arm, `context_reject` mixes refused out-of-subtree donors with ordinary history mismatches, and
@@ -277,6 +329,20 @@ None of these readings can override the Elo verdict. A draw-rate shift with an u
   - **Attribution rule for the confound line.** The Elo verdict is credited to the terminal rule alone only if base
     minus arm `reuse` is below 1 per 1,000 searched moves (about one leaf in 64,000 at 64 sims). Otherwise it is
     credited to the option as merged, and the number is quoted. Either way the verdict itself is unchanged.
+  - **The statistic in full (added 2026-12-02; the threshold and its consequence above are unchanged).**
+    - D = 1000 × (base `reuse` / base searched moves − arm `reuse` / arm searched moves). The terminal rule alone is
+      credited when D < 1.
+    - Seats to arms: the arm is leg A's `candidate` and leg B's `reference`; the base is leg A's `reference` and leg
+      B's `candidate`.
+    - Pooled over both legs and every process with counts. Each arm's `reuse` and searched moves are summed over all
+      `results.jsonl` rows labelled `rd1581_A` or `rd1581_B`, and each arm's rate uses its own searched-move total.
+    - A searched move is one board passed to a seat's `pick_moves_for_boards` call (`searched_moves`). It counts
+      whatever the search did with that board, including a board that a root terminal or tablebase shortcut resolves
+      without simulations.
+    - **Missing counts.** A killed process writes no row, and a row whose `tt_stats_per_seat` or `counters` is null
+      has no counts. If any process's counts are missing, the rule is applied to the observed processes and the
+      missing share is quoted. Per leg, that share is 1 − Σ (row `games` − 2 × row `resumed_pairs`) / 6,400 over the
+      rows with counts: the share of the leg's scored games that no observed process played.
 
 ## Next step if the match is not negative (registered here, not launched)
 
@@ -288,10 +354,11 @@ vs the same generation with it off:
   UB95 < 0 worse, else not resolved;
 - with the mechanism readings: the census above on each arm's collect, the draw-ending mix, and the endings reading on
   the match;
-- **with the TT confound named, and `tt_stats()` banked per arm.** The collect carries trees across plies and shares
-  one tree across a worker's games (`selfplay/network_turn.py` passes `tree` and `root_node_ids`). So there the
-  in-tree arm also loses cross-root donors: the old subtree after a narrowed or renumbered fresh root, and other
-  games' roots. That is the large case above (100–1,062 reuses against 0 per configuration in #1593's review).
+- **with the TT confound named, and `tt_stats()` banked per arm** (added 2026-12-02). The collect carries trees
+  across plies and shares one tree across a worker's games (`selfplay/network_turn.py` passes `tree` and
+  `root_node_ids`). So there the in-tree arm also loses cross-root donors: the old subtree after a narrowed or
+  renumbered fresh root, and other games' roots. That is the large case above (100–1,062 reuses against 0 per
+  configuration in #1593's review).
   - Each arm is its own collect, so an arm's count is the sum over its collect processes, read when each process ends.
   - The collect does not record these counters today.
 
