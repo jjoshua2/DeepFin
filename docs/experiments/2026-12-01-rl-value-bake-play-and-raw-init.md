@@ -5,6 +5,78 @@ what one must do. Both steps run at the deep/fast pin `d08b03adb`
 (`~/projects/chess-worktrees/rl-deep-fast-d08b03adb`, read only), where every lineage net was trained, baked and
 played. No `TrainerConfig` / `TrainSettings` field is added, and the live fast-volume proof is not touched.
 
+## Amendment 1 (12-01): the step 1 bank is built and reviewed (not launched)
+
+- **Bank** `~/chess-artifacts/operations/rl-bake-play/` (`BP/`; the step 1 sketch below calls it `rl-value-bake-play`).
+  `SHA256SUMS` `eb41f47b36102ddfd88c74ba48cf51494fe683a71391cccf3a86163557c69ded` (pinned in the launcher; it lists
+  `gpu_guard_bp.sh`, `gpu_scan.sh`, `run_bp_match.sh`, `bp_check.py`, `README.md`, `test/harness_bp.sh`,
+  `test/fake_bp.py`), `launch_bp.sh` `dfd1039432e89cecd7880c7891baf0cadde84b14de2abfa5e9b6e196f6c87d22`.
+- **Pinned worktree** `~/projects/chess-worktrees/rl-bake-play-d08b03adb`: the bank's own detached worktree at
+  `d08b03adb` (not the deep/fast one the live proof uses), extensions built there on one core. `run_bp_match.sh` is
+  `common23/run_v3_match.sh` [`68856fbc`] with only its worktree path and interpreter-override name changed, so the
+  arena command is the one stated below.
+- **Seat order** is interleaved (rawG3 A, rawO A, rawG3 B, rawO B): a stop part-way leaves both pairs partly read.
+- **Verdict** `BP/bp_check.py verdict` applies the rule below (sign-conflict clause first) to banked finals only and
+  writes `BP/run/verdict_step1.json` with the second readings. Per-game results are banked with their opening ids
+  (`pair_id`, `half`, `opening_index`) as `<label>.pergame.jsonl` beside each seat's log.
+- **Cost** about **5.3 GPU-h**, not about 4: banked 64-sim plain-net seats at this pin ran 4,790–5,033 games/h,
+  and 25,600 games ÷ about 4,900/h ≈ 5.2 h plus model loads. Fast-volume's next stage waits for all of it.
+- **Harness** `BP/test/harness_bp.sh` (fake HOME, `CUDA_VISIBLE_DEVICES=` empty): PASS=34 WRONG=0. Mutants killed:
+  arm order swapped (E as baked − raw), the sign-conflict clause dropped, and the per-game raw-side flip dropped.
+- **Review**: LAUNCH-READY, https://github.com/jjoshua2/DeepFin/pull/1614#issuecomment-7329965941 (its three minor
+  items are addressed in the bank: replace-not-append for the release line, the per-game orientation assertion, the
+  `nproc --all` note).
+
+## Launch (step 1)
+
+Every path is absolute. Set the bank once: `BP=$HOME/chess-artifacts/operations/rl-bake-play`.
+
+1. Only after `~/chess-artifacts/operations/rl-fast-volume/run/FV_DONE` exists, or with the proof parked and no fv
+   process alive (`echo "parked <ISO time> <why>" > $BP/FV_PARKED`). The guard locks fv's `.gpu_launch.lock`
+   exclusively, so bp refuses while fv runs and an fv relaunch refuses while bp runs.
+2. `echo go > $BP/BP_GO`
+3. Release line, REPLACING any older `bp` line (the guard reads only the first):
+   `sed -i '/^bp /d' $BP/GPU_RELEASED_BY_OPERATOR; echo "bp idle_mib=<MiB> $(date -Is)" >> $BP/GPU_RELEASED_BY_OPERATOR`.
+   **The arena's own strict gate** (`utils/gpu_gate.py` at the pin) also runs inside every seat: it needs at most
+   **3,894 MiB used** (and utilisation < 10 %) unless the owner creates `~/chess-artifacts/operations/GPU_IDLE_BASELINE`.
+4. Launch with full CPU affinity (the launcher refuses a narrower mask; it compares against `nproc --all`):
+
+   ```bash
+   mkdir -p $BP/run
+   T0=$(date +%s); taskset -c 0-$(($(nproc --all)-1)) setsid nohup $BP/launch_bp.sh > $BP/run/bp.log 2>&1 < /dev/null &
+   ```
+5. Waiter (polls files, never a process name). `run/exit` is written by the launcher's exit trap; a refusal before
+   the trap is armed (90, 79, 82, 81, 9x, the guard) writes only its `REFUSED` / `NOT AUTHORISED` line to the log:
+
+   ```bash
+   until [ "$(stat -c %Y $BP/run/exit 2>/dev/null || echo 0)" -ge "$T0" ] || grep -qE '^(REFUSED|NOT AUTHORISED)' $BP/run/bp.log; do
+     sleep 60; done; tail -3 $BP/run/bp.log; cat $BP/run/exit 2>/dev/null
+   ```
+   Exit 0 with `BP/run/BP_DONE`: read `BP/run/verdict_step1.json` and record the verdict by the rule.
+
+Exit codes:
+
+| code | meaning | action |
+|---|---|---|
+| 0 | done (`BP_DONE`, `verdict_step1.json`) | record the verdict |
+| 1 | a seat failed | relaunch reads it PARTIAL (87) |
+| 3 | `HOLD_MAXPLIES`: a seat's max-plies draws exceed 0.25 % | owner decides |
+| 8 | the launcher guard refused, or the arena's own gate refused a seat before any game (its `.log` / `.exit` moved to `aborted_<UTC>_gate8/`) | relaunch when the GPU is idle |
+| 9 | a lock is held (this bank's or fast-volume's) | wait |
+| 79 | CPU affinity narrower than all CPUs | relaunch with the `taskset` line |
+| 80 | `run/STAGE_STOP` | remove it, relaunch |
+| 81 | a `run/HOLD_*` or `run/STOP` exists | read it; owner decides |
+| 82 | a test-only variable set outside the harness | unset it |
+| 84 | launcher, checkpoints, `eval.pgn`, N or sims differ from `run/inputs.txt` | owner decides |
+| 86 | STALE seat (`HOLD_STALE_<label>`) | owner decides |
+| 87 | PARTIAL seat | move its `.games.jsonl` / `.pgn` / `.log` / `.exit` into `arenas/<match>/aborted_<UTC>/`, relaunch: it replays whole |
+| 88 / 89 | disk (5 GiB) / host RAM (16 GiB, `HOLD_HOST_RAM`) floor | free space / quiet the host |
+| 90 | no `BP_GO` | step 2 |
+| 91 | fast-volume neither done nor parked | step 1 |
+| 92 / 93 | a pinned checkpoint / bank or tool file changed | owner decides |
+| 94 | `CUDA_VISIBLE_DEVICES` set to empty | unset it |
+| 96 / 97 / 98 | worktree dirty / not at the pin / extensions not importing from it | rebuild the worktree |
+
 ## Background
 
 **What the bake is.** `rl-value-followup/common23/bake_recal.py:53-54` replaces the WDL logit layer
@@ -122,8 +194,8 @@ max-plies draws, and wins/losses by colour.
 - A raw-vs-baked effect on a net trained from a raw init (step 2's U) can differ from these two nets, which were
   trained from baked inits.
 
-**Cost.** 25,600 games at 64 sims, about 4 GPU-h (the sibling record's estimate is about 2 h per 12,800 games). No
-CPU training.
+**Cost.** 25,600 games at 64 sims, about 5.3 GPU-h (amendment 1, from banked arena rates; registered as about 4 GPU-h
+from the sibling record's rougher estimate of about 2 h per 12,800 games). No CPU training.
 
 ## Step 2 (one training run; meaningful only if the bake stays for play)
 
@@ -186,7 +258,7 @@ smaller trunk displacement, and policy CE at least as good as the control's.
 
 **Cost.** Train about 1.2 GPU-h (fallback about 1.5), fits and bake about 0.35, match about 2. About 4 GPU-h in total.
 
-## What the launcher needs (not written)
+## What the launcher needs (step 1 written: amendment 1)
 
 Follow `rl-sibling-compact`'s conventions:
 - a bank dir with `GO` (`BP_GO` for step 1, `BU_GO` for step 2), a `README.md` with the operator steps, and
