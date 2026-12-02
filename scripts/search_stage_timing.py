@@ -342,6 +342,14 @@ class TimedEvaluator:
         self._inner = inner
         self._trace = trace
 
+    @property
+    def accepts_live_rows(self) -> bool:
+        """Forwarded explicitly: ``inference.accepts_live_rows`` reads the property from the CLASS,
+        so ``__getattr__`` alone would hide it and the search would drop ``live_rows=``."""
+        from chess_anti_engine.inference import accepts_live_rows
+
+        return accepts_live_rows(self._inner)
+
     def __getattr__(self, name: str) -> Any:
         attr = getattr(self._inner, name)
         if not callable(attr):
@@ -360,6 +368,25 @@ class TimedEvaluator:
                 return (*parts[:-1], _TimedEvent(parts[-1], self._trace, rec))
             return timed
         return attr
+
+
+def pads_to_buckets(evaluator: Any) -> bool | None:
+    """Whether the evaluator chain pads forwards to the compiled bucket ladder (None: unknown)."""
+    ev = evaluator
+    for _ in range(8):
+        if isinstance(getattr(type(ev), "pads_to_compiled_buckets", None), property):
+            return bool(ev.pads_to_compiled_buckets)
+        nxt = next((ev.__dict__[k] for k in ("_inner", "_eval") if k in getattr(ev, "__dict__", {})), None)
+        if nxt is None:
+            return None
+        ev = nxt
+    return None
+
+
+def bucket_cap(max_batch: int | None, pads: bool | None) -> int | None:
+    """The cap to bucket the shape histogram with: only when the evaluator really pads (eager
+    evaluators forward exact counts, so their rows are reported as they are)."""
+    return max_batch if pads else None
 
 
 def _stub_forward(model: Any) -> None:
@@ -428,7 +455,8 @@ def engine_main(argv: list[str]) -> int:
         def build(*ba: Any, **bk: Any) -> Any:
             trace = Trace(out, profile, bk.get("max_batch"), profile_cuda=a.profile_cuda)
             # The cap the engine really built with (any spelling of --max-batch, or its default).
-            Path(str(out) + ".meta.json").write_text(json.dumps({"max_batch": bk.get("max_batch")}))
+            Path(str(out) + ".meta.json").write_text(json.dumps(
+                {"max_batch": bk.get("max_batch"), "pads_to_buckets": pads_to_buckets(bk["evaluator"])}))
             installed.append(trace)
             bk["evaluator"] = TimedEvaluator(bk["evaluator"], trace)
             Path(str(out) + ".env.json").write_text(json.dumps(env_snapshot(), indent=1, sort_keys=True))
@@ -559,6 +587,8 @@ def derive_stages(records: list[dict[str, Any]], searches: list[dict[str, Any]])
 
 def summarize(records: list[dict[str, Any]], searches: list[dict[str, Any]],
               max_batch: int | None = None) -> dict[str, Any]:
+    """``max_batch``: the bucket cap when the evaluator pads to the compiled ladder; None when it
+    forwards exact counts (eager), and then the bucket histogram is the exact rows."""
     from chess_anti_engine.inference import compiled_forward_rows
 
     calls = derive_stages(records, searches)
@@ -650,17 +680,19 @@ def run_main(a: argparse.Namespace) -> int:
         raise SystemExit("the engine's search made no evaluator call through the wrapper: "
                          "the instrumentation did not take effect")
     meta = out / "calls.jsonl.meta.json"
-    max_batch = json.loads(meta.read_text()).get("max_batch") if meta.exists() else None
+    meta_d = json.loads(meta.read_text()) if meta.exists() else {}
+    max_batch = meta_d.get("max_batch")
+    pads = meta_d.get("pads_to_buckets")
     result: dict[str, Any] = {
         "label": a.label, "cmd": cmd, "ready_s": driven["ready_s"], "nodes": a.nodes, "reps": a.reps,
         "warmup": a.warmup, "traced": not a.no_trace, "stub_forward": a.stub_forward,
         "engine_returncode": driven["returncode"],
         "env": json.loads((out / "calls.jsonl.env.json").read_text())
         if (out / "calls.jsonl.env.json").exists() else None,
-        "max_batch": max_batch,
+        "max_batch": max_batch, "pads_to_buckets": pads,
         "engine_cuda_initialized": json.loads((out / "calls.jsonl.cuda.json").read_text())["cuda_initialized"]
         if (out / "calls.jsonl.cuda.json").exists() else None,
-        **summarize(records, driven["searches"], max_batch),
+        **summarize(records, driven["searches"], bucket_cap(max_batch, pads)),
     }
     kern = out / "calls.jsonl.kernels.json"
     kern_data = json.loads(kern.read_text()) if kern.exists() else None

@@ -56,6 +56,9 @@ def test_run_banks_every_evaluator_call_of_the_real_engine_and_excludes_profiled
     assert res["env"]["torch"]
     assert res["stub_forward"] is True
     assert res["max_batch"] == 300, "the cap is read from the engine, whatever the flag's spelling"
+    # --no-compile: the evaluator forwards exact counts, so the shape histogram is not bucketed.
+    assert res["pads_to_buckets"] is False
+    assert res["timed"]["bucket_rows_histogram"] == res["timed"]["rows_histogram"]
     assert "--profile-cuda" not in res["cmd"], "a cpu run never profiles CUDA"
     assert res["engine_cuda_initialized"] is False, "a cpu engine run must not initialise CUDA"
     # Every timed second is a stage or the residual.
@@ -262,3 +265,38 @@ def test_cuda_activity_is_profiled_only_for_a_cuda_engine(tmp_path: Path, monkey
     cuda = torch.profiler.ProfilerActivity.CUDA
     assert cuda not in seen[0], "a cpu engine must not start CUDA profiling (its stop synchronises the device)"
     assert cuda in seen[1]
+
+
+def test_the_wrapper_keeps_the_class_level_live_rows_capability(tmp_path: Path) -> None:
+    from chess_anti_engine.inference import accepts_live_rows
+
+    class _Declares:
+        @property
+        def accepts_live_rows(self) -> bool:
+            return True
+
+        @property
+        def pads_to_compiled_buckets(self) -> bool:
+            return True
+
+    class _Wrap:
+        def __init__(self, inner: Any) -> None:
+            self._inner = inner
+
+    trace = sst.Trace(tmp_path / "c", None, None)
+    assert accepts_live_rows(sst.TimedEvaluator(_Declares(), trace)), "the search would drop live_rows="
+    assert not accepts_live_rows(sst.TimedEvaluator(_Inner(), trace))
+    assert sst.pads_to_buckets(_Wrap(_Wrap(_Declares()))) is True
+    assert sst.pads_to_buckets(_Inner()) is None
+
+
+def test_the_shape_histogram_is_bucketed_only_for_a_padding_evaluator() -> None:
+    assert sst.bucket_cap(1024, True) == 1024
+    assert sst.bucket_cap(1024, False) is None, "an eager evaluator forwards the exact count"
+    assert sst.bucket_cap(1024, None) is None
+    rec = {"i": 0, "thread": 1, "method": "evaluate_inplace_async", "rows": 3, "live_rows": None,
+           "profiled": False, "t0": 10, "call_ns": 5, "wait_ns": 0, "t_end": 15}
+    searches = [{"rep": 0, "fen": "f", "go_ns": 0, "bestmove_ns": 100, "wall_s": 1e-7, "nodes": 1,
+                 "nps": 1, "bestmove": "e2e4"}]
+    assert sst.summarize([rec], searches, None)["timed"]["bucket_rows_histogram"] == {"3": 1}
+    assert sst.summarize([rec], searches, 1024)["timed"]["bucket_rows_histogram"] != {"3": 1}
