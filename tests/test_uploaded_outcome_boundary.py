@@ -161,7 +161,8 @@ def test_zero_row_games_reach_the_uploaded_wdl(sf_wdl) -> None:
 
 # ---- #1596: a rule-ended draw with a TB-decisive last board -------------------
 
-def _fifty_move_game(tmp_path: Path, *, syzygy_path: str | None):
+def _fifty_move_game(tmp_path: Path, *, syzygy_path: str | None,
+                     syzygy_outcome_mode: str = "rule50_v1"):
     fens = tmp_path / "fens.txt"
     fens.write_text(FIFTY_MOVE_KQK + "\n")
     return _run(
@@ -171,7 +172,7 @@ def _fifty_move_game(tmp_path: Path, *, syzygy_path: str | None):
         # Selfplay: the net plays both moves. No in-play adjudication, so this
         # is the play-through slice that the rescore runs on.
         game=GameConfig(max_plies=8, selfplay_fraction=1.0, syzygy_path=syzygy_path,
-                        syzygy_adjudicate=False),
+                        syzygy_adjudicate=False, syzygy_outcome_mode=syzygy_outcome_mode),
         opening=OpeningConfig(random_start_plies=0, opening_fen_list_path=str(fens),
                               opening_fen_prob=1.0),
     )
@@ -205,8 +206,23 @@ def test_control_fifty_move_ending_uploads_a_draw_without_tablebases(tmp_path: P
     assert _uploaded_draws_and_labels(completed) == (2, [1, 1, 1, 1])
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="#1596: Syzygy rescore relabels a fifty-move draw as a TB win")
-def test_fifty_move_draw_keeps_its_draw_under_syzygy_rescore(tmp_path: Path) -> None:
-    _stats, completed, _audits = _fifty_move_game(tmp_path, syzygy_path=TB_3MAN)
+@pytest.mark.parametrize("syzygy_outcome_mode", [
+    # rule50_v1 (default since #1631): the rescore checks the natural claim
+    # first (rule50_match_status), so the fifty-move board is a draw, and the
+    # earlier positive-clock positions are unresolved: the draw stands. Two
+    # independent defences, so a mutant removing only one survives HERE; each
+    # alone is pinned in test_tb_outcome_rule50 (clock) and
+    # test_rule50_match_tablebase (claim), and removing both fails this test.
+    "rule50_v1",
+    # The legacy rule a deploy may pin (and the live run's): still clock-blind,
+    # still relabels the draw as the TB win. #1596 stays open for this mode.
+    pytest.param("theoretical_wdl", marks=pytest.mark.xfail(
+        strict=True, raises=AssertionError,
+        reason="#1596: theoretical_wdl rescore relabels a fifty-move draw as a TB win")),
+])
+def test_fifty_move_draw_keeps_its_draw_under_syzygy_rescore(
+    tmp_path: Path, syzygy_outcome_mode: str,
+) -> None:
+    _stats, completed, _audits = _fifty_move_game(
+        tmp_path, syzygy_path=TB_3MAN, syzygy_outcome_mode=syzygy_outcome_mode)
     assert _uploaded_draws_and_labels(completed) == (2, [1, 1, 1, 1])

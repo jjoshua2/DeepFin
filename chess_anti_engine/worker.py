@@ -4535,12 +4535,24 @@ class WorkerSession:
         "sf_refute_full_node_moves",
     )
 
+  # The tablebase outcome rule (#1631) is record-shaping too: in-search TB
+  # values (and so `search_wdl_est`) are stamped at net-turn time under it, and
+  # the shard is stamped with ONE rule. It is fingerprinted by its EFFECTIVE
+  # value (absent = the current default) but only when it is not the legacy
+  # `theoretical_wdl`, so a game suspended before the key existed (made under
+  # theoretical_wdl) keeps its old fingerprint: it resumes under
+  # theoretical_wdl and is refused ("config_mismatch") under rule50_v1.
+    _RESUME_COMPAT_OUTCOME_KEY = "syzygy_outcome_mode"
+
     def _resume_compat_fingerprint(self, reco: dict) -> str:
         """Stable digest of the reco knobs a resumed game must be matched on."""
-        payload = json.dumps(
-            {k: reco.get(k) for k in sorted(self._RESUME_COMPAT_KEYS)},
-            sort_keys=True, default=str,
-        )
+        fields = {k: reco.get(k) for k in sorted(self._RESUME_COMPAT_KEYS)}
+        mode = reco.get(self._RESUME_COMPAT_OUTCOME_KEY)
+        if mode is None:
+            mode = DEFAULT_SYZYGY_OUTCOME_MODE
+        if mode != "theoretical_wdl":
+            fields[self._RESUME_COMPAT_OUTCOME_KEY] = mode
+        payload = json.dumps(fields, sort_keys=True, default=str)
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
 
     def _begin_resume_session(self, reco: dict) -> None:
