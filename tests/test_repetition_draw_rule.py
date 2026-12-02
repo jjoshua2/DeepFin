@@ -407,6 +407,30 @@ def test_a_startup_rule_on_a_non_gumbel_uci_path_is_announced(
         engine._worker.close()
 
 
+@pytest.mark.parametrize("walkers", [1, 2])
+def test_build_engine_announces_the_startup_rule_only_where_it_is_inert(
+    walkers: int, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The wiring: the real `_build_engine` (what `--repetition-draw` reaches)
+    makes the announcement after the search path is installed."""
+    from chess_anti_engine.encoding.encode import input_plane_count
+    from chess_anti_engine.uci.__main__ import _build_engine
+    from chess_anti_engine.uci.engine import EngineOptions
+    from tests.test_uci_search_options import _DetEval
+
+    engine = _build_engine(
+        evaluator=_DetEval(input_plane_count("v2_threats")), primary_device="cpu", chunk_sims=64, topk=16, vloss_weight=1,
+        repetition_draw=REPETITION_DRAW_IN_TREE_TWOFOLD, n_walkers=walkers, walker_gather=1,
+        pucv_vloss_mode=0, max_batch=64, vl_gather=64, eval_cache_entries=0, use_multi_gpu_pucv=False,
+        input_extra_features="v2_threats", options=EngineOptions(),
+    )
+    try:
+        out = capsys.readouterr().out
+        assert ("RepetitionDraw is in_tree_twofold at startup" in out) == (walkers > 1)
+    finally:
+        engine._worker.close()
+
+
 def test_sibling_exclusion_follows_the_collect_rule() -> None:
     from chess_anti_engine.simple_rl import sibling as sib
 

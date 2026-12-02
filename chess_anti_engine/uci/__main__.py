@@ -1298,6 +1298,9 @@ def _build_engine(
       # advertises it for a search that is about to run on the RPG pool's.
         for _opt in SEARCH_OPTIONS:
             opts.set_search_value(_opt.field, worker.realized_search_values()[_opt.field])
+      # Startup flags with no path-specific warning of their own: say NO EFFECT
+      # when the realized path (pool installed above) cannot read them.
+        engine.announce_inert_startup_options(("repetition_draw",))
         return engine
     except BaseException:
         # The caller retains the primary until a complete Engine is returned.
@@ -2111,8 +2114,6 @@ def main() -> int:
             building_evaluator = None
             if shutdown_requested.is_set():
                 return
-            # Startup flags with no path-specific warning of their own above.
-            building_engine.announce_inert_startup_options(("repetition_draw",))
             building_engine.warmup_search()
             # Only a drained builder can transfer worker ownership to the loop.
             with engine_owner_lock:
