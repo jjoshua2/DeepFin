@@ -242,6 +242,49 @@ def test_the_resume_finishes_a_half_deleted_shard_before_the_buffer_opens(tmp_pa
     assert len(reopened) == 40
 
 
+def _lone_short_survivor(tmp_path: Path):
+    """Every recorded shard but the newest gone, and that one damaged (short)."""
+    from chess_anti_engine.replay.shard import shard_positions
+
+    shard_dir, buf, record = _recorded_window(tmp_path)
+    buf.close()
+    paths = iter_shard_paths(shard_dir)
+    for path in paths[:-1]:
+        delete_shard_path(path)
+    _half_delete(paths[-1])
+    assert shard_positions(paths[-1]) < 10
+    return shard_dir, record, paths[-1]
+
+
+def test_a4_a_short_lone_survivor_with_nothing_newer_refuses_and_deletes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # #1653 review round 2, A4: finishing off the only survivor emptied the
+    # directory and reported the resume `verified`.
+    from chess_anti_engine.tune.trainable_init import RESUME_ACCEPT_REPLAY_ENV
+
+    monkeypatch.delenv(RESUME_ACCEPT_REPLAY_ENV, raising=False)
+    shard_dir, record, last = _lone_short_survivor(tmp_path)
+    _refused(shard_dir, record, "would empty the window")
+    restore = RestoreResult(startup_source="checkpoint", replay_identity=record)
+    with pytest.raises(IncompleteResumeCheckpointError, match="would empty the window"):
+        _check_replay_identity(restore=restore, replay_shard_dir=shard_dir)
+    assert last.exists()
+    assert restore.replay_check == "not_checked"
+
+
+def test_a_short_lone_survivor_beside_only_an_empty_newer_shard_refuses(tmp_path: Path) -> None:
+    # A newer shard with no rows (a crash right after its directory was made)
+    # does not make finishing off the short survivor safe.
+    from chess_anti_engine.replay.shard import shard_index, shard_positions
+
+    shard_dir, record, last = _lone_short_survivor(tmp_path)
+    empty_newer = local_shard_path(shard_dir, shard_index(last) + 1)
+    empty_newer.mkdir()
+    assert shard_positions(empty_newer) == 0
+    _refused(shard_dir, record, "would empty the window")
+
+
 # --- CAE_RESUME_ACCEPT_REPLAY --------------------------------------------------
 
 def _holed(tmp_path: Path):
@@ -306,6 +349,51 @@ def test_a_stale_replay_acknowledgement_refuses(tmp_path: Path, monkeypatch: pyt
         _check_replay_identity(
             restore=RestoreResult(startup_source="checkpoint"), replay_shard_dir=shard_dir,
         )
+
+
+def _holed_with_short_oldest(tmp_path: Path):
+    """A hole (refused) plus a half-deleted oldest survivor."""
+    shard_dir, restore = _holed(tmp_path)
+    victim = iter_shard_paths(shard_dir)[0]
+    _half_delete(victim)
+    return shard_dir, restore, victim
+
+
+def _listing(shard_dir: Path) -> list[Path]:
+    return sorted(p.relative_to(shard_dir) for p in shard_dir.rglob("*"))
+
+
+def test_a_refused_resume_deletes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from chess_anti_engine.tune.trainable_init import RESUME_ACCEPT_REPLAY_ENV
+
+    monkeypatch.delenv(RESUME_ACCEPT_REPLAY_ENV, raising=False)
+    shard_dir, restore, victim = _holed_with_short_oldest(tmp_path)
+    assert verify_replay_identity(shard_dir, restore.replay_identity)[0].half_deleted == victim.name
+    before = _listing(shard_dir)
+    with pytest.raises(IncompleteResumeCheckpointError, match="not window trimming"):
+        _check_replay_identity(restore=restore, replay_shard_dir=shard_dir)
+    assert victim.exists()
+    assert _listing(shard_dir) == before
+
+
+def test_an_accepted_acknowledgement_deletes_nothing_more(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # #1653 review round 2, A6: the acknowledgement accepts the directory
+    # exactly as it is now, so the half-deleted shard is left to the buffer.
+    from chess_anti_engine.tune.replay_identity import directory_fingerprint
+    from chess_anti_engine.tune.trainable_init import RESUME_ACCEPT_REPLAY_ENV
+
+    shard_dir, restore, victim = _holed_with_short_oldest(tmp_path)
+    current = directory_fingerprint(shard_dir)
+    before = _listing(shard_dir)
+    monkeypatch.setenv(RESUME_ACCEPT_REPLAY_ENV, current)
+    _check_replay_identity(restore=restore, replay_shard_dir=shard_dir)
+    assert restore.replay_check == "accepted"
+    assert victim.exists()
+    assert _listing(shard_dir) == before
+    assert directory_fingerprint(shard_dir) == current
+    assert restore.replay_shards_trimmed == 0  # the short shard is still there
 
 
 def test_a_damaged_record_refuses(tmp_path: Path) -> None:

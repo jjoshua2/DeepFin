@@ -25,13 +25,19 @@ mid-run through ``enforce_window`` and at the next open):
   counts. Any number of oldest shards may be gone, with or without newer data.
 * **A crash during a trim** leaves exactly one partly deleted shard -- the
   oldest survivor -- reading fewer rows than recorded (``shutil.rmtree`` is not
-  atomic). That shard alone may be short when every newer one is intact; the
-  resume path finishes its deletion before the buffer opens (``half_deleted``).
+  atomic). That shard alone may be short when every newer one is intact AND
+  some other shard -- a later recorded survivor or a newer shard -- still holds
+  rows, so finishing it off can never empty the window. When nothing else is
+  refused, the resume path finishes its deletion before the buffer opens
+  (``half_deleted``); under an accepted ``CAE_RESUME_ACCEPT_REPLAY`` it deletes
+  nothing and the buffer's own window rule trims the shard.
 * Refused: a recorded shard missing while a newer recorded shard survives (a
   hole); any other surviving recorded shard whose row count changed; a shard
   that is not in the record at or below the newest recorded index (foreign or
   replaced data); every recorded shard gone with nothing newer (an emptied or
-  wrong directory); a record that does not hash to its own fingerprint.
+  wrong directory); a short oldest survivor that holds the only rows left (the
+  same, with a damaged last shard); a record that does not hash to its own
+  fingerprint.
 
 An understood refusal is accepted with ``CAE_RESUME_ACCEPT_REPLAY=<fingerprint
 of the directory as it is now>`` (``directory_fingerprint``, printed in the
@@ -128,14 +134,23 @@ def verify_replay_identity(shard_dir: Path, record: Any) -> tuple[ReplayCheck, l
         )
     survivors = [n for n in names[first_alive:] if n in present]
     rows = {n: shard_positions(present[n]) for n in survivors}
+    newer_rows = sum(shard_positions(present[n]) for n in newer)
     half_deleted: str | None = None
+    lone_short: str | None = None
     if survivors and rows[survivors[0]] < recorded[survivors[0]]:
         # The oldest survivor alone may be short: the shard a crashed trim was
-        # deleting. Everything newer must still be intact (checked below).
-        half_deleted = survivors[0]
+        # deleting. Everything newer must still be intact (checked below), and
+        # some other shard must still hold rows, because the resume path
+        # finishes the deletion: it must never empty the window. A short shard
+        # holding the last rows is far likelier a damaged shard than a trim
+        # (which reaches the last shard only below one shard's rows).
+        if sum(rows[n] for n in survivors[1:]) + newer_rows > 0:
+            half_deleted = survivors[0]
+        else:
+            lone_short = survivors[0]
     changed = [
         f"{n} ({recorded[n]} -> {rows[n]} rows)"
-        for n in survivors if n != half_deleted and rows[n] != recorded[n]
+        for n in survivors if n not in (half_deleted, lone_short) and rows[n] != recorded[n]
     ]
     if changed:
         problems.append(f"recorded replay shard(s) changed row count: {changed[:5]}")
@@ -144,8 +159,14 @@ def verify_replay_identity(shard_dir: Path, record: Any) -> tuple[ReplayCheck, l
             f"none of the {len(names)} recorded replay shards remains and no newer "
             "shard exists (an emptied or different replay directory)"
         )
-    rows_now = sum(r for n, r in rows.items() if n != half_deleted)
-    rows_now += sum(shard_positions(present[n]) for n in newer)
+    if lone_short is not None:
+        problems.append(
+            f"the oldest surviving recorded replay shard {lone_short} reads "
+            f"{rows[lone_short]} of its {recorded[lone_short]} recorded rows and no "
+            "other recorded or newer shard holds rows -- finishing its deletion would "
+            "empty the window (an emptied or damaged replay directory)"
+        )
+    rows_now = sum(r for n, r in rows.items() if n != half_deleted) + newer_rows
     trimmed = first_alive + (1 if half_deleted else 0)
     return ReplayCheck(
         trimmed=trimmed, newer=len(newer), rows_now=rows_now, half_deleted=half_deleted,

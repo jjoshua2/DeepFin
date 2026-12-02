@@ -525,10 +525,13 @@ Replay window, torch RNG and scheduler (since #1627):
   newest-side suffix of the record with unchanged row counts, and any newer shards
   may follow. That covers a lowered `replay_window_max`, which trims with no new
   data. The oldest survivor alone may be short: a kill during a trim's `rmtree`
-  leaves it that way, and the resume finishes deleting it before the buffer opens.
+  leaves it that way. It is accepted only while some other recorded or newer shard
+  still holds rows, and then the resume finishes deleting it before the buffer opens.
+  Under an accepted `CAE_RESUME_ACCEPT_REPLAY` it is left in place for the buffer's
+  own window rule, and a refused resume deletes nothing.
   The resume refuses on a hole, any other changed row count, an unrecorded shard at
-  or below the newest recorded index, every recorded shard gone with nothing newer,
-  or a damaged record.
+  or below the newest recorded index, every recorded shard gone with nothing newer, a
+  short oldest survivor holding the only rows left, or a damaged record.
 - **Escape hatches.** Each refusal prints the exact variable and value that accepts
   it. Each acceptance is logged at WARNING and recorded in `trial_meta.json` and the
   result row. Leaving a variable set when nothing needs it refuses (a stale value).

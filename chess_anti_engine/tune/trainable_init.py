@@ -1209,9 +1209,12 @@ def _check_replay_identity(*, restore: RestoreResult, replay_shard_dir: Path) ->
                 "(a stale acknowledgement); unset it"
             )
         restore.replay_check = "verified"
-    if check.half_deleted is not None:
+    trimmed = check.trimmed
+    if check.half_deleted is not None and not problems:
         # Finish the deletion the crashed trim started, so the buffer does not
-        # track (or try to load) a damaged shard.
+        # track (or try to load) a damaged shard. Only on a clean trim shape:
+        # `verify_replay_identity` reports a half-deleted shard only while other
+        # shards still hold rows, and a refusal (raised above) deletes nothing.
         delete_shard_path(replay_shard_dir / check.half_deleted)
         msg = (
             f"[trial] WARNING: resume: {check.half_deleted} was left partly deleted by "
@@ -1219,11 +1222,21 @@ def _check_replay_identity(*, restore: RestoreResult, replay_shard_dir: Path) ->
         )
         print(msg, flush=True)
         log.warning(msg)
-    restore.replay_shards_trimmed = check.trimmed
+    elif check.half_deleted is not None:
+        # Accepted by fingerprint "exactly as it is now": delete nothing more.
+        # The buffer tracks the short shard and trims it by its own window rule.
+        trimmed -= 1
+        msg = (
+            f"[trial] WARNING: resume: {check.half_deleted} reads fewer rows than "
+            f"recorded; under {RESUME_ACCEPT_REPLAY_ENV} it is left as it is"
+        )
+        print(msg, flush=True)
+        log.warning(msg)
+    restore.replay_shards_trimmed = trimmed
     restore.replay_shards_newer = check.newer
     print(
         f"[trial] resume: replay window {restore.replay_check} against the checkpoint "
-        f"record (trimmed_oldest={check.trimmed} newer={check.newer} "
+        f"record (trimmed_oldest={trimmed} newer={check.newer} "
         f"rows_now={check.rows_now})",
         flush=True,
     )
