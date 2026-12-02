@@ -683,12 +683,18 @@ static int tt_donor_context_match(const TreeData *t, int32_t donor,
 /* Newly built/manual roots are unbound until their first Gumbel search.
  * Bound nodes (including an advanced descendant) retain evaluation and solved
  * state, not just replay caches, so replacing their context is unsafe. */
+/* strict_ply (#1581, in-tree twofold rule): also require the same absolute
+ * ply. cboard_context_match deliberately ignores ply, but the in-tree rule
+ * compares each cached descendant's hash-stack plies with the root's ply, so
+ * a reused subtree whose numbering moved (e.g. only fullmove_number changed)
+ * would suppress real in-tree twofolds or accept pre-root ones. */
 static int tree_root_context_match(const TreeData *t, int32_t root,
-                                   const CBoard *own) {
+                                   const CBoard *own, int strict_ply) {
     if (root < 0 || root >= t->node_count) return 0;
     const CBoard *root_cb = tree_cb_lookup(t, root);
     if (root_cb)
-        return cboard_context_match(root_cb, own, 1);
+        return cboard_context_match(root_cb, own, 1)
+            && (!strict_ply || root_cb->ply == own->ply);
     if (t->parent[root] < 0) return 1;  /* new/manual unbound top-level root */
 
     /* Forced collapse can expand or solve intermediate nodes without caching
@@ -706,7 +712,7 @@ static int tree_root_context_match(const TreeData *t, int32_t root,
     CBoard cb = *tree_cb_lookup(t, ancestor);
     for (int32_t i = n - 1; i >= 0; i--)
         cboard_push_index(&cb, actions[i]);
-    return cboard_context_match(&cb, own, 1);
+    return cboard_context_match(&cb, own, 1) && (!strict_ply || cb.ply == own->ply);
 }
 
 /* Hash table: probe for existing node with given Zobrist hash. Returns node_id or -1.
@@ -3954,11 +3960,12 @@ static PyObject *MCTSTree_get_solved_status(MCTSTreeObject *self, PyObject *args
 }
 
 
-/* root_context_matches(node_id, CBoard) -> bool */
+/* root_context_matches(node_id, CBoard, strict_ply=False) -> bool */
 static PyObject *MCTSTree_root_context_matches(MCTSTreeObject *self, PyObject *args) {
     int node_id;
     PyObject *board_obj;
-    if (!PyArg_ParseTuple(args, "iO", &node_id, &board_obj)) return NULL;
+    int strict_ply = 0;
+    if (!PyArg_ParseTuple(args, "iO|p", &node_id, &board_obj, &strict_ply)) return NULL;
     PyObject *boards = PyList_New(1);
     if (!boards) return NULL;
     Py_INCREF(board_obj);
@@ -3967,7 +3974,7 @@ static PyObject *MCTSTree_root_context_matches(MCTSTreeObject *self, PyObject *a
     int rc = extract_cboards(boards, 1, &cb, NULL);
     Py_DECREF(boards);
     if (rc < 0) return NULL;
-    return PyBool_FromLong(tree_root_context_match(&self->tree, node_id, &cb));
+    return PyBool_FromLong(tree_root_context_match(&self->tree, node_id, &cb, strict_ply));
 }
 
 /* is_expanded(node_id) -> bool */
@@ -5088,7 +5095,8 @@ static PyObject *MCTSTree_start_gumbel_sims(MCTSTreeObject *self, PyObject *args
                          i, rid, self->tree.node_count);
         } else if (rid >= 0 &&
                    !tree_root_context_match(&self->tree, rid,
-                                            &((PyCBoard *)cb_obj)->board)) {
+                                            &((PyCBoard *)cb_obj)->board,
+                                            self->repetition_rule == REPETITION_DRAW_IN_TREE_TWOFOLD)) {
             PyErr_Format(PyExc_ValueError,
                          "root_id[%d]=%d has a different board/history context; "
                          "create a fresh root", i, rid);
@@ -6190,7 +6198,8 @@ static PyMethodDef MCTSTree_methods[] = {
     {"mark_solved_path", (PyCFunction)MCTSTree_mark_solved_path, METH_VARARGS,
      "mark_solved_path(node_path: NDArray[np.int32], status: int) -> None. Mark leaf solved with status (1/-1/2 = WIN/LOSS/DRAW from STM, 0=skip) and propagate upward."},
     {"root_context_matches", (PyCFunction)MCTSTree_root_context_matches, METH_VARARGS,
-     "root_context_matches(node_id, CBoard) -> bool; unbound roots may bind on first search"},
+     "root_context_matches(node_id, CBoard, strict_ply=False) -> bool; unbound roots may bind on "
+     "first search; strict_ply also requires the same absolute ply (in-tree twofold rule)"},
     {"is_expanded", (PyCFunction)MCTSTree_is_expanded, METH_VARARGS,
      "is_expanded(node_id) -> bool"},
     {"memory_bytes", (PyCFunction)MCTSTree_memory_bytes, METH_NOARGS,

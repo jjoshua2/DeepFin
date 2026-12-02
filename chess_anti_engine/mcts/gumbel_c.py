@@ -1526,6 +1526,13 @@ def run_gumbel_root_many_c(
     if _own_tree:
         tree = MCTSTree()
     _rep_code = repetition_rule_code(cfg.repetition_draw)
+    if not _own_tree and root_node_ids is not None and tree.get_repetition_rule() != _rep_code:
+        # The carried tree was searched under the OTHER repetition rule (#1581):
+        # its expanded nodes were terminal-tested under that rule and are never
+        # re-tested on descent, so reusing them would search stale draw scores.
+        # Rebuild instead of reusing.
+        tree.reset()
+        root_node_ids = None
     _apply_repetition_rule(tree, _rep_code)
 
     probs_out: list[np.ndarray | None] = [None] * n_boards
@@ -1717,7 +1724,9 @@ def run_gumbel_root_many_c(
                 # intact and allocate a fresh root when that context changes.
                 if (
                     tree.is_expanded(rid)
-                    and tree.root_context_matches(rid, root_cboards[i])
+                    # Under the in-tree rule the absolute ply must match too:
+                    # the subtree's cached boards carry the OLD numbering.
+                    and tree.root_context_matches(rid, root_cboards[i], _rep_code == 1)
                 ):
                     _support = _classify_expanded_root_support(tree, rid, legal_idx)
                     if _support == _ROOT_SUPPORT_EQUAL:

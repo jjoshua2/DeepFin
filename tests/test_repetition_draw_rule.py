@@ -261,6 +261,107 @@ def test_invalidation_drops_an_ancestor_proof_that_rested_on_a_reverted_draw() -
     assert tree.get_solved_status(after_kh1) == 0
 
 
+def _renumbered(fen: str, fullmove: int, moves: tuple[str, ...]) -> chess.Board:
+    """Same position and history, different absolute numbering."""
+    b = chess.Board(fen)
+    b.fullmove_number = fullmove
+    for u in moves:
+        b.push_uci(u)
+    return b
+
+
+def test_reuse_under_the_in_tree_rule_refuses_a_renumbered_root() -> None:
+    """Codex P2 on #1593: the board/history context match ignores the absolute
+    ply, but the in-tree rule compares the root's ply with the plies cached in the
+    carried subtree. A root whose numbering moved (only fullmove_number differs)
+    must get a fresh root, and the search must leave no pre-root twofold DRAW."""
+    moves = ("e1e2", "e8f8")
+    first = _renumbered(_BLOCKED_FEN, 30, ())
+    out = _c_search(first, _cfg(REPETITION_DRAW_IN_TREE_TWOFOLD, sims=512), evaluator=ZeroEval())
+    tree, rid = out[4], int(out[5][0])
+    for u in moves:
+        rid = tree.find_child(rid, _idx(first, u))
+        first.push_uci(u)
+    board = _renumbered(_BLOCKED_FEN, 1, moves)
+    from chess_anti_engine.encoding.cboard_encode import CBoard
+
+    cb = CBoard.from_board(board)
+    assert tree.root_context_matches(rid, cb), "history context differs (vacuous)"
+    assert not tree.root_context_matches(rid, cb, True)
+
+    again = _c_search(board, _cfg(REPETITION_DRAW_IN_TREE_TWOFOLD, sims=256), evaluator=ZeroEval(),
+                      tree=tree, root_node_ids=[rid])
+    new_rid = int(again[5][0])
+    assert new_rid != rid
+    assert _stale_twofold_marks(tree, new_rid, board) == {}
+
+
+def test_reuse_under_the_default_rule_still_accepts_a_renumbered_root() -> None:
+    """Positive control: the legacy rule never reads the ply, so its reuse is
+    unchanged."""
+    moves = ("e1e2", "e8f8")
+    first = _renumbered(_BLOCKED_FEN, 30, ())
+    out = _c_search(first, _cfg(REPETITION_DRAW_ANY_TWOFOLD, sims=256), evaluator=ZeroEval())
+    tree, rid = out[4], int(out[5][0])
+    for u in moves:
+        rid = tree.find_child(rid, _idx(first, u))
+        first.push_uci(u)
+    board = _renumbered(_BLOCKED_FEN, 1, moves)
+    again = _c_search(board, _cfg(REPETITION_DRAW_ANY_TWOFOLD, sims=8), evaluator=ZeroEval(),
+                      tree=tree, root_node_ids=[rid])
+    assert int(again[5][0]) == rid
+
+
+@pytest.mark.parametrize("rule", RULES)
+def test_the_native_entry_refuses_a_renumbered_root_only_under_the_in_tree_rule(rule: str) -> None:
+    """start_gumbel_sims' own context gate carries the same ply check."""
+    from chess_anti_engine.encoding.cboard_encode import CBoard
+
+    tree = MCTSTree()
+    tree.set_repetition_rule(repetition_rule_code(rule))
+    board = _renumbered(_BLOCKED_FEN, 30, ("e1e2", "e8f8"))
+    cb = CBoard.from_board(board)
+    rid = tree.add_root(1, 0.0, cb)
+    legal = cb.legal_move_indices().astype(np.int32)
+    tree.expand(rid, legal, np.full(legal.size, 1.0 / legal.size))
+    other = CBoard.from_board(_renumbered(_BLOCKED_FEN, 1, ("e1e2", "e8f8")))
+    pri = np.zeros(4672, np.float64)
+    pri[legal] = 1.0 / legal.size
+
+    def start() -> Any:
+        return tree.start_gumbel_sims(
+            [other], np.asarray([rid], np.int32), [[int(legal[0])]], [np.zeros(4672, np.float64)], [pri],
+            np.ones(1, np.int32), np.zeros(1, np.float64), 0.1, 50.0, 2.5, 1.2, True,
+            np.empty((32, 146, 8, 8), np.float32), 0, 1, 0,
+        )
+
+    if rule == REPETITION_DRAW_IN_TREE_TWOFOLD:
+        with pytest.raises(ValueError, match="different board/history context"):
+            start()
+    else:
+        start()
+
+
+def test_a_rule_change_on_a_reused_tree_rebuilds_it() -> None:
+    """Codex P2 on #1593: a tree searched under one rule holds expanded nodes that
+    were terminal-tested under it and are never re-tested on descent. Searching
+    it under the other rule with its root ids must rebuild, giving exactly the
+    fresh search's result, not reuse the stale subtree."""
+    board = _repro_board()
+    out = _c_search(board, _cfg(REPETITION_DRAW_IN_TREE_TWOFOLD, sims=256))
+    tree, rid = out[4], int(out[5][0])
+    nf6 = tree.find_child(rid, _idx(board, "g8f6"))
+    assert nf6 >= 0
+    assert tree.is_expanded(nf6), "Nf6 was not expanded under the in-tree rule (vacuous)"
+
+    reused = _c_search(board, _cfg(REPETITION_DRAW_ANY_TWOFOLD), tree=tree, root_node_ids=[rid])
+    fresh = _c_search(board, _cfg(REPETITION_DRAW_ANY_TWOFOLD))
+    assert reused[0][0].tobytes() == fresh[0][0].tobytes()
+    assert reused[1] == fresh[1]
+    assert reused[2] == fresh[2]
+    assert tree.node_count() == fresh[4].node_count()
+
+
 # --- the tree object and the config ---------------------------------------------
 
 

@@ -95,7 +95,7 @@ REQUIRED_MCTSTREE_METHODS: tuple[str, ...] = (
     "get_pending_legal_indices", "continue_gumbel_sims_legal_bf16",
     "reset_compact", "batch_descend_puct_tb",
     # GumbelConfig.repetition_draw (#1581).
-    "set_repetition_rule", "invalidate_repetition_draws",
+    "set_repetition_rule", "get_repetition_rule", "invalidate_repetition_draws",
 )
 
 # Names that the coverage scan finds probed with hasattr/getattr and that also
