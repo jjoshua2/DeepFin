@@ -176,7 +176,8 @@ def _session(tmp_path, available: list[str]):
     s.pending_dir = tmp_path
     s.leased_trial_id, s.fixed_trial_id, s.lease_id = "", "", ""
     s.trial_api_prefix = "/v1"
-    s.server, s.worker_info, s._auth = "http://srv", {"worker_id": "w1"}, ("w", "p")
+    worker_info: dict[str, object] = {"worker_id": "w1"}
+    s.server, s.worker_info, s._auth = "http://srv", worker_info, ("w", "p")
     s._requests = _lease_server(tmp_path, available)
     s.args = SimpleNamespace(username="w", password="p", poll_seconds=0.0,
                              upload_max_buffered_positions=0,
