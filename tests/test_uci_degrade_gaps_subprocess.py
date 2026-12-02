@@ -12,7 +12,11 @@ build order). Faults:
   (the shape that used to abort interpreter finalization at ``quit``, rc 134),
   ``STALL_KIND=block`` blocks without the GIL (the closer model of a CUDA
   hang);
-- ``startup``: the device's first call (its warm-up) never returns.
+- ``startup``: the device's first call (its warm-up) never returns. The
+  devices NOT under fault are then exempt from the startup clock (see
+  ``_exempt_from_the_startup_clock``): only the hung device can trip the
+  short ``--device-startup-timeout``, so a healthy device whose warm-up is
+  slow on a loaded host is not dropped with it.
 
 A mid-search fault is ARMED by the first ``go`` (so the warm-up is clean).
 Every ``go`` must get exactly one legal ``bestmove`` (inside ``searchmoves``
@@ -52,7 +56,7 @@ import os, sys, threading
 import torch
 from chess_anti_engine.uci import __main__ as uci_main
 from chess_anti_engine.uci import engine as engine_mod
-from chess_anti_engine.uci import startup_progress
+from chess_anti_engine.uci import device_guard, startup_progress
 from chess_anti_engine.uci.protocol import CmdGo
 
 torch.set_num_threads(1)
@@ -97,6 +101,8 @@ class Faulty(Real):
             self._chain_role = ""
         self._bad = _fault_target(MODE, WHERE, role, self._chain_role)
         self._calls = 0
+        if MODE == "startup" and not self._bad:
+            _exempt_from_the_startup_clock(self)
         if self._bad:
             for name in dir(Real):
                 if name.startswith("evaluate"):
@@ -116,6 +122,27 @@ class Faulty(Real):
                         t = torch.mm(t, t).clamp_(-1.0, 1.0)
             return fn(*a, **k)
         return gated
+
+def _exempt_from_the_startup_clock(evaluator):
+    """A startup-fault test is about the HUNG device: its timeout must fire and
+    the engine must go on without it. A healthy device's warm-up on a loaded
+    CI host can also go 3 s without progress, which used to drop it too and
+    fail the test with nothing hung. Healthy devices therefore leave the
+    wall clock: pool / RPG workers build inside a StartupContext whose idle
+    clock now reads 0; routing-chain devices get no per-call startup limit.
+    The hung device keeps the production path untouched."""
+    ctx = startup_progress.current_context()
+    if ctx is not None:
+        ctx.idle_for = lambda now=None: 0.0
+    _EXEMPT.add(id(evaluator))
+
+_EXEMPT = set()
+_orig_limit_s = device_guard.DegradingMultiGPUDispatcher._limit_s
+def _limit_s(self, idx):
+    if not self._armed and id(self._evals[idx]) in _EXEMPT:
+        return None  # no startup wall clock for a healthy chain device
+    return _orig_limit_s(self, idx)
+device_guard.DegradingMultiGPUDispatcher._limit_s = _limit_s
 
 uci_main.DirectGPUEvaluator = Faulty
 sys.argv = ["deepfin", *sys.argv[1:]]
