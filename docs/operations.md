@@ -555,22 +555,37 @@ Replay window, torch RNG and scheduler (since #1627):
   may follow. That covers a lowered `replay_window_max`, which trims with no new
   data. The oldest survivor alone may read 0 rows: a kill during a trim's `rmtree`
   leaves its seal unreadable, never a smaller nonzero count. It is accepted only
-  when it is a real directory (an evicted seed link is unlinked atomically) and
-  some other recorded or newer shard still holds rows, and then the resume
-  finishes deleting it before the buffer opens. Under an accepted
-  `CAE_RESUME_ACCEPT_REPLAY` it is left in place for the buffer's own window rule,
-  and a refused resume deletes nothing.
-  The resume refuses on a hole, any other changed row count (including a smaller
-  nonzero count, or a link reading 0, at the oldest position), an unrecorded shard
-  at or below the newest recorded index, every recorded shard gone with no newer
-  shard holding rows, a short oldest survivor holding the only rows left, or a
-  damaged record.
+  when it is a real directory, a stat finds some of its files gone (`.zgroup`,
+  `x/.zarray`, the seal file, or a sealed array's metadata or chunk; `priority/`
+  does not count, since it may be stripped legitimately), and some other recorded
+  or newer shard still holds rows. A directory reading 0 with all its files
+  present (an I/O or permission error, damage) refuses and is kept, and so does a
+  kill that landed inside `priority/` with every other file intact (accept that
+  one by fingerprint).
+  - A recorded **link** is never left half-deleted by the trial's own trim (it
+    unlinks), but its target belongs to its owner, a salvage pool or a PBT exploit
+    donor's live window, and the owner can delete it. A link whose target is gone
+    counts as an absent shard: trimmed at the old end, a hole after a survivor. A
+    link whose target exists but reads a changed count, 0 included, refuses.
+  - The resume removes something only when nothing is refused and a recorded
+    shard survives intact: it then finishes deleting the half-deleted shard and
+    unlinks the dangling links (never touching a target) before the buffer opens.
+    Under an accepted `CAE_RESUME_ACCEPT_REPLAY`, or with no overlap (below), it
+    leaves them for the buffer's own window rule, with a WARNING. A refused resume
+    deletes nothing.
+
+  The resume refuses on a hole, any other changed row count (including, at the
+  oldest position, a smaller nonzero count, a link whose target exists, or 0 with
+  no file missing), an unrecorded shard at or below the newest recorded index,
+  every recorded shard gone with no newer shard holding rows, a short oldest
+  survivor holding the only rows left, or a damaged record.
   When no recorded shard survives intact, the newer shards pass on index order
   alone: the resume reports `resume_replay_check=verified_no_overlap` with a
-  WARNING. A full rollover since the checkpoint (resuming a checkpoint older than
-  one window, such as a banked revert point) looks like this; so does a different
-  directory whose shard indices are all higher. Check which one it is before
-  letting the run continue.
+  WARNING and removes nothing. A full rollover since the checkpoint (resuming a
+  checkpoint older than one window, such as a banked revert point) looks like
+  this; so does a different directory whose shard indices are all higher. Check
+  which one it is before letting the run continue. A checkpoint that recorded an
+  empty window reports the same label, with its own WARNING.
 - **Escape hatches.** Each refusal prints the exact variable and value that accepts
   it. Each acceptance is logged at WARNING and recorded in `trial_meta.json` and the
   result row. Leaving a variable set when nothing needs it refuses a same-trial
@@ -588,7 +603,10 @@ Replay window, torch RNG and scheduler (since #1627):
   is initialised. Only a same-trial resume installs it; a warm start keeps its own
   seed. A **CPU** resume of a GPU checkpoint installs the CPU state and skips the
   CUDA states with a WARNING (`resume_torch_rng=cpu_only_cuda_skipped`). A **CUDA**
-  resume that cannot install them refuses.
+  resume that cannot install them refuses. A CUDA resume of a checkpoint that
+  recorded no CUDA state (written by a process that never initialised CUDA)
+  installs the CPU state, and the CUDA generators continue from this process's
+  seed, with a WARNING (`resume_torch_rng=cpu_only_cuda_unrecorded`).
 - **Scheduler:** the entry must carry the fields its position depends on (sqrt-release:
   `base_lrs`, `_last_lr`, `last_epoch`; cosine: `last_epoch`, `T_cur`, `T_i`, `T_0`,
   `T_mult`, `eta_min`, `base_lrs`, `_last_lr`), the recorded `scheduler_class` must
@@ -600,8 +618,9 @@ Replay window, torch RNG and scheduler (since #1627):
   `resume_replay_shards_newer`,
   `resume_replay_accepted_fingerprint` and `resume_torch_rng`.
 
-**Clearing a restart with a strict CPU resume (read-only).** Run this before
-restarting a run on new code, as #1653 did for live checkpoint 727:
+**Clearing a restart with a strict CPU resume.** Run this before restarting a run
+on new code, as #1653 did for live checkpoint 727. It changes neither the
+checkpoint folder nor the replay directory:
 1. Build a scratch checkpoint folder. Copy in the sidecars (`trial_meta.json`,
    `pid_state.json`, `rng_state.json`, and `replay_identity.json` when present) from
    `<trial>/checkpoint_NNNNNN/`. Symlink `trainer.pt` and `holdout.npz` from wherever
@@ -615,15 +634,24 @@ restarting a run on new code, as #1653 did for live checkpoint 727:
    `Trainer(model, model_config=..., **trainer_kwargs_from_config(config |
    {"device": "cpu", "use_compile": False}, log_dir=<scratch>))`, and call
    `_restore_checkpoint_or_salvage(..., trial_id=<owner_trial_id>, ckpt=<scratch dir>)`.
-   `scripts/strict_resume.py <scratch ckpt dir> <yaml copy>` does exactly this.
+   `scripts/strict_resume.py <scratch ckpt dir> <yaml copy>` does exactly this. It
+   exits 0 when the restore passes, 3 when the resume refuses and 4 when the
+   replay check below finds problems; any other nonzero status (1 for an uncaught
+   error, 2 for rejected arguments) is a failure of the script, not a verdict.
+   Its `--resave-dir <new folder>` writes the restored trainer with this checkout's
+   `Trainer.save` and refuses the checkpoint folder or a folder already holding
+   `trainer.pt`.
 4. To check the replay record, pass `--replay-dir <the trial's replay directory>`
    to that script, or call `verify_replay_identity(<replay dir>, <the parsed
-   replay_identity.json>)` yourself. It is read-only (shard names and sealed row
-   counts), so it is safe against the live directory; against a running trial a
-   concurrent trim can make it report a shard that the trial is deleting. Do not
-   call `_check_replay_identity` for a check: it is the resume step, and when
-   nothing is refused it deletes the shard reported as `half_deleted`. Never
-   point the real buffer at a live directory: opening it trims.
+   replay_identity.json>)` yourself. It is read-only (shard names, sealed row
+   counts and stats), so it is safe against the live directory; against a running
+   trial a concurrent trim can make it report a shard that the trial is deleting.
+   The script prints a `WARNING:` line for no overlap and for each shard or link
+   the resume would remove. Do not call `_check_replay_identity` for a check: it
+   is the resume step, and when nothing is refused and a recorded shard survives
+   intact it deletes the shard reported as `half_deleted` and unlinks the
+   `dangling` links. Never point the real buffer at a live directory: opening it
+   trims.
 
 Still unguarded:
 - replay shard *contents* (a shard replaced by one with the same name and row count
@@ -634,7 +662,9 @@ Still unguarded:
   it to the record
 - a crashed trim whose `rmtree` removed the seal file and every remaining array's
   seal attribute but left `.zgroup` and `x/.zarray`: the shard reads its full
-  declared count, passes as intact, and the buffer tracks it (as before #1653)
+  declared count, passes as intact, and the buffer tracks it (as before #1653).
+  One that removed only `priority/` also reads the full count, harmlessly: its
+  rows stay readable
 - `holdout.npz` contents (presence is checked when `holdout_rows_saved > 0`)
 - PID values clamped into the live bounds on load
 - `best/` and `gate_state.json`

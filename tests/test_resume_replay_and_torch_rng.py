@@ -368,28 +368,40 @@ def test_an_oldest_survivor_reading_fewer_but_some_rows_refuses_and_is_kept(
     assert oldest.exists()
 
 
-def test_a_linked_oldest_survivor_reading_no_rows_is_not_finished_off(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # MINOR 3: evicting a linked seed shard is an atomic unlink
-    # (`delete_shard_path`), so a link reading 0 rows was not left by a
-    # crashed trim; its pool shard is damaged. It refuses, and the link stays.
-    from chess_anti_engine.replay.shard import copy_or_link_shard, shard_positions
-    from chess_anti_engine.tune.trainable_init import RESUME_ACCEPT_REPLAY_ENV
+def _linked_window(tmp_path: Path, link_at: int):
+    """Five recorded shards of 10 rows; the one at ``link_at`` is a link into a
+    pool (a salvage pool, or an exploit donor's live window)."""
+    from chess_anti_engine.replay.shard import copy_or_link_shard
 
-    monkeypatch.delenv(RESUME_ACCEPT_REPLAY_ENV, raising=False)
     pool_shard = local_shard_path(tmp_path / "pool", 0)
     save_local_shard_arrays(pool_shard, arrs=_arrays(10))
     shard_dir = tmp_path / "replay_shards"
-    link = copy_or_link_shard(pool_shard, local_shard_path(shard_dir, 0))
+    link = copy_or_link_shard(pool_shard, local_shard_path(shard_dir, link_at))
     assert link.is_symlink()
-    for index in range(1, 5):
-        save_local_shard_arrays(local_shard_path(shard_dir, index), arrs=_arrays(10))
+    for index in range(5):
+        if index != link_at:
+            save_local_shard_arrays(local_shard_path(shard_dir, index), arrs=_arrays(10))
     buf = _buffer(shard_dir)
     record = replay_identity(buf)
     buf.close()
     assert record is not None
-    assert record["shards"][0] == [link.name, 10]
+    assert record["shards"][link_at] == [link.name, 10]
+    return shard_dir, record, pool_shard, link
+
+
+def test_a_linked_oldest_survivor_reading_no_rows_is_not_finished_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A link reading 0 rows was not left by this trial's trim, which unlinks
+    # a link atomically (`delete_shard_path`). Its target belongs to its owner
+    # -- a salvage pool, or a PBT exploit donor's live window, whose own trim
+    # deletes it -- which may be deleting it, or it is damaged: finishing it
+    # off is not this trial's call. It refuses, and the link stays.
+    from chess_anti_engine.replay.shard import shard_positions
+    from chess_anti_engine.tune.trainable_init import RESUME_ACCEPT_REPLAY_ENV
+
+    monkeypatch.delenv(RESUME_ACCEPT_REPLAY_ENV, raising=False)
+    shard_dir, record, pool_shard, link = _linked_window(tmp_path, 0)
     _half_delete(pool_shard)
     assert shard_positions(link) == 0
     check, problems = verify_replay_identity(shard_dir, record)
@@ -401,6 +413,192 @@ def test_a_linked_oldest_survivor_reading_no_rows_is_not_finished_off(
             replay_shard_dir=shard_dir,
         )
     assert link.is_symlink()
+
+
+# --- #1664 review: no removal without overlap, file evidence, dangling links ---
+
+def test_a_half_deleted_shard_is_kept_when_no_recorded_shard_survives_intact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    # MINOR 1: with no recorded shard intact, nothing but index order ties the
+    # directory to the record (verified_no_overlap), so the resume must not
+    # delete anything on the record's word.
+    from chess_anti_engine.tune.trainable_init import RESUME_ACCEPT_REPLAY_ENV
+
+    monkeypatch.delenv(RESUME_ACCEPT_REPLAY_ENV, raising=False)
+    shard_dir, buf, record = _recorded_window(tmp_path)
+    _write(buf, 10)
+    _write(buf, 10)
+    buf.close()
+    paths = iter_shard_paths(shard_dir)
+    for path in paths[:4]:
+        delete_shard_path(path)
+    victim = paths[4]  # the newest recorded shard, left half-deleted
+    _half_delete(victim)
+    check = _ok(shard_dir, record)
+    assert (check.half_deleted, check.no_overlap, check.newer) == (victim.name, True, 2)
+    before = _listing(shard_dir)
+    restore = RestoreResult(startup_source="checkpoint", replay_identity=record)
+    _check_replay_identity(restore=restore, replay_shard_dir=shard_dir)
+    assert restore.replay_check == "verified_no_overlap"
+    assert victim.exists()
+    assert _listing(shard_dir) == before
+    assert restore.replay_shards_trimmed == 4  # the half-deleted shard is still there
+    out = capsys.readouterr().out
+    assert "reads 0 of its 10 recorded rows" in out
+    assert "(verified_no_overlap) it is left as it is" in out
+
+
+def test_an_oldest_survivor_reading_no_rows_with_all_its_files_present_refuses_and_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # MINOR 2: `shard_positions` reads 0 on any error (EIO, EACCES, EMFILE). A
+    # real directory reading 0 is finished off only when a stat shows some of
+    # its files gone; with every file present it refuses and is kept.
+    import chess_anti_engine.tune.replay_identity as replay_identity_mod
+    from chess_anti_engine.tune.trainable_init import RESUME_ACCEPT_REPLAY_ENV
+
+    monkeypatch.delenv(RESUME_ACCEPT_REPLAY_ENV, raising=False)
+    shard_dir, buf, record = _recorded_window(tmp_path)
+    buf.close()
+    oldest = iter_shard_paths(shard_dir)[0]
+    real_read = replay_identity_mod.shard_positions
+    monkeypatch.setattr(
+        replay_identity_mod, "shard_positions",
+        lambda path: 0 if Path(path).name == oldest.name else real_read(path),
+    )
+    check, problems = verify_replay_identity(shard_dir, record)
+    assert check.half_deleted is None
+    assert any("none of its files missing" in p for p in problems), problems
+    before = _listing(shard_dir)
+    with pytest.raises(IncompleteResumeCheckpointError, match="none of its files missing"):
+        _check_replay_identity(
+            restore=RestoreResult(startup_source="checkpoint", replay_identity=record),
+            replay_shard_dir=shard_dir,
+        )
+    assert _listing(shard_dir) == before
+
+
+def _a_chunk_of(shard: Path, array: str) -> Path:
+    return next(p for p in sorted((shard / array).rglob("*")) if p.is_file() and not p.name.startswith("."))
+
+
+@pytest.mark.parametrize("lost", [".zgroup", "SEAL", "x/.zarray", "wdl_target chunk"])
+def test_a_trim_killed_after_removing_any_one_required_file_is_finished_off(
+    tmp_path: Path, lost: str,
+) -> None:
+    # MINOR 2: the stat evidence covers each way one lost file zeroes the read:
+    # the group, the seal file (its attributes still bind it), a required
+    # array's metadata, and a sealed chunk.
+    from chess_anti_engine.replay.directory_seal import SEAL_FILENAME
+    from chess_anti_engine.replay.shard import shard_positions
+    from chess_anti_engine.tune.replay_identity import _files_gone
+
+    shard_dir, buf, record = _recorded_window(tmp_path)
+    buf.close()
+    oldest = iter_shard_paths(shard_dir)[0]
+    victim = {
+        "SEAL": oldest / SEAL_FILENAME,
+        "wdl_target chunk": _a_chunk_of(oldest, "wdl_target"),
+    }.get(lost, oldest / lost)
+    victim.unlink()
+    assert shard_positions(oldest) == 0
+    assert _files_gone(oldest)
+    assert _ok(shard_dir, record).half_deleted == oldest.name
+
+
+def test_a_partly_removed_priority_array_is_not_evidence_of_a_trim(tmp_path: Path) -> None:
+    # `priority` may be stripped legitimately, so its files prove nothing: a
+    # shard reading 0 only because `priority/` is partly gone refuses (kept).
+    from chess_anti_engine.replay.shard import shard_positions
+    from chess_anti_engine.tune.replay_identity import _files_gone
+
+    shard_dir, buf, record = _recorded_window(tmp_path)
+    buf.close()
+    oldest = iter_shard_paths(shard_dir)[0]
+    (oldest / "priority" / ".zarray").unlink()
+    assert shard_positions(oldest) == 0
+    assert not _files_gone(oldest)
+    _refused(shard_dir, record, "none of its files missing")
+
+
+def test_a_trim_killed_after_removing_only_priority_reads_the_full_count(tmp_path: Path) -> None:
+    # NIT 2: the second full-count crash ordering. `priority` is
+    # window-optional, so the shard's rows stay readable and it passes intact.
+    import shutil
+
+    from chess_anti_engine.replay.shard import shard_positions
+
+    shard_dir, buf, record = _recorded_window(tmp_path)
+    buf.close()
+    oldest = iter_shard_paths(shard_dir)[0]
+    shutil.rmtree(oldest / "priority")
+    assert shard_positions(oldest) == 10
+    check = _ok(shard_dir, record)
+    assert (check.half_deleted, check.trimmed, check.rows_now) == (None, 0, 50)
+
+
+def test_a_dangling_link_at_the_oldest_position_counts_as_trimmed_and_is_unlinked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    # MINOR 3: an exploit recipient's window links into the donor's live
+    # window, whose own trim deletes the targets. A recorded link whose target
+    # is gone holds nothing: it reads as an absent (trimmed) shard, and the
+    # resume unlinks it without touching anything else.
+    from chess_anti_engine.tune.trainable_init import RESUME_ACCEPT_REPLAY_ENV
+
+    monkeypatch.delenv(RESUME_ACCEPT_REPLAY_ENV, raising=False)
+    shard_dir, record, pool_shard, link = _linked_window(tmp_path, 0)
+    sibling = local_shard_path(pool_shard.parent, 1)
+    save_local_shard_arrays(sibling, arrs=_arrays(10))  # the donor's next shard
+    delete_shard_path(pool_shard)  # the donor's own trim
+    check = _ok(shard_dir, record)
+    assert (check.dangling, check.trimmed, check.rows_now, check.no_overlap) == (
+        (link.name,), 1, 40, False,
+    )
+    restore = RestoreResult(startup_source="checkpoint", replay_identity=record)
+    _check_replay_identity(restore=restore, replay_shard_dir=shard_dir)
+    assert restore.replay_check == "verified"
+    assert restore.replay_shards_trimmed == 1
+    assert not link.is_symlink()
+    assert sibling.exists()
+    assert len(iter_shard_paths(shard_dir)) == 4
+    assert "unlinked 1 recorded replay link(s) whose targets are gone" in capsys.readouterr().out
+
+
+def test_a_dangling_link_between_survivors_is_a_hole(tmp_path: Path) -> None:
+    shard_dir, record, pool_shard, _ = _linked_window(tmp_path, 2)
+    delete_shard_path(pool_shard)
+    _refused(shard_dir, record, "not window trimming (1 of them links whose targets are gone)")
+
+
+def test_a_real_shard_reading_no_rows_behind_a_dangling_link_refuses(tmp_path: Path) -> None:
+    # The trial's own trim unlinks older links before it reaches a directory,
+    # so a crashed trim cannot leave a directory half-deleted behind one.
+    shard_dir, record, pool_shard, _ = _linked_window(tmp_path, 0)
+    delete_shard_path(pool_shard)
+    _half_delete(local_shard_path(shard_dir, 1))
+    _refused(shard_dir, record, "behind links whose targets are gone")
+
+
+def test_an_accepted_acknowledgement_leaves_a_dangling_link_in_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from chess_anti_engine.tune.replay_identity import directory_fingerprint
+    from chess_anti_engine.tune.trainable_init import RESUME_ACCEPT_REPLAY_ENV
+
+    shard_dir, record, pool_shard, link = _linked_window(tmp_path, 0)
+    delete_shard_path(pool_shard)
+    delete_shard_path(local_shard_path(shard_dir, 2))  # a hole: refused
+    before = _listing(shard_dir)
+    monkeypatch.setenv(RESUME_ACCEPT_REPLAY_ENV, directory_fingerprint(shard_dir))
+    restore = RestoreResult(startup_source="checkpoint", replay_identity=record)
+    _check_replay_identity(restore=restore, replay_shard_dir=shard_dir)
+    assert restore.replay_check == "accepted"
+    assert link.is_symlink()
+    assert _listing(shard_dir) == before
+    assert restore.replay_shards_trimmed == 0
+    assert f"left as they are under {RESUME_ACCEPT_REPLAY_ENV}" in capsys.readouterr().out
 
 
 # --- CAE_RESUME_ACCEPT_REPLAY --------------------------------------------------
@@ -495,7 +693,7 @@ def test_a_refused_resume_deletes_nothing(tmp_path: Path, monkeypatch: pytest.Mo
 
 
 def test_an_accepted_acknowledgement_deletes_nothing_more(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
     # #1653 review round 2, A6: the acknowledgement accepts the directory
     # exactly as it is now, so the half-deleted shard is left to the buffer.
@@ -512,6 +710,9 @@ def test_an_accepted_acknowledgement_deletes_nothing_more(
     assert _listing(shard_dir) == before
     assert directory_fingerprint(shard_dir) == current
     assert restore.replay_shards_trimmed == 0  # the short shard is still there
+    out = capsys.readouterr().out
+    assert "reads 0 of its 10 recorded rows" in out
+    assert f"under {RESUME_ACCEPT_REPLAY_ENV} it is left as it is" in out
 
 
 def test_a_damaged_record_refuses(tmp_path: Path) -> None:
@@ -520,14 +721,29 @@ def test_a_damaged_record_refuses(tmp_path: Path) -> None:
     _refused(shard_dir, record, "does not match its own fingerprint")
 
 
-def test_an_empty_window_at_save_time_accepts_any_later_shards(tmp_path: Path) -> None:
+def test_an_empty_window_at_save_time_accepts_any_later_shards(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Nothing in an empty record ties later shards to it: verified_no_overlap,
+    # with a WARNING worded for the empty record, not a rollover.
+    from chess_anti_engine.tune.trainable_init import RESUME_ACCEPT_REPLAY_ENV
+
+    monkeypatch.delenv(RESUME_ACCEPT_REPLAY_ENV, raising=False)
     shard_dir = tmp_path / "replay_shards"
     buf = _buffer(shard_dir)
     record = replay_identity(buf)
     assert record is not None
     assert record["rows"] == 0
     _write(buf, 10)
-    assert _ok(shard_dir, record).newer == 1
+    buf.close()
+    check = _ok(shard_dir, record)
+    assert (check.newer, check.no_overlap, check.recorded_shards) == (1, True, 0)
+    restore = RestoreResult(startup_source="checkpoint", replay_identity=record)
+    _check_replay_identity(restore=restore, replay_shard_dir=shard_dir)
+    assert restore.replay_check == "verified_no_overlap"
+    out = capsys.readouterr().out
+    assert "recorded an empty replay window" in out
+    assert "rollover" not in out
 
 
 # --- the checkpoint writer and the resume path --------------------------------
@@ -682,6 +898,41 @@ def test_a_cpu_resume_of_a_gpu_checkpoint_restores_cpu_rng_and_skips_cuda(
     assert report.torch_rng_cuda_skipped
     assert "recorded CUDA generator states were skipped" in capsys.readouterr().out
     assert _resume_state_columns(restore, target)["resume_torch_rng"] == "cpu_only_cuda_skipped"
+
+
+def test_a_cuda_resume_of_a_checkpoint_without_cuda_states_is_not_reported_restored(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Round-3 NIT 2: only the CPU generator can be installed; the CUDA
+    # generators keep this process's seed, so the row must not say "restored".
+    from chess_anti_engine.tune.trainable_init import _check_resume_load_report
+
+    ckpt_dir, _ = _complete_checkpoint(tmp_path)
+    payload = torch.load(ckpt_dir / "trainer.pt", map_location="cpu", weights_only=False)
+    payload["torch_rng"].pop("torch_cuda", None)  # written without CUDA initialised
+    torch.save(payload, ckpt_dir / "trainer.pt")
+    target = _trainer(tmp_path / "cuda-tb")
+    target.load(ckpt_dir / "trainer.pt")
+    target.device = "cuda"  # what the resume path sees on a GPU host
+    assert target.restore_checkpoint_torch_rng() is None
+    report = target.last_load_report
+    assert report is not None
+    assert report.torch_rng_restored
+    assert report.torch_rng_cuda_unrecorded
+    assert not report.torch_rng_cuda_skipped
+    assert _resume_state_columns(RestoreResult(startup_source="checkpoint"), target)[
+        "resume_torch_rng"] == "cpu_only_cuda_unrecorded"
+    _check_resume_load_report(ckpt_dir, target, torch_rng_why=None)
+    assert "the CUDA generators continue from this process's seed" in capsys.readouterr().out
+
+
+def test_a_cpu_resume_is_never_reported_cuda_unrecorded(tmp_path: Path) -> None:
+    ckpt_dir, _ = _complete_checkpoint(tmp_path)
+    _, _, target = _resume(tmp_path, ckpt_dir)  # the trainer's device is cpu
+    report = target.last_load_report
+    assert report is not None
+    assert report.torch_rng_restored
+    assert not report.torch_rng_cuda_unrecorded
 
 
 def _cuda_device_resume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
