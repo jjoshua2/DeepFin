@@ -177,17 +177,22 @@ def test_a_killed_k2_collect_resumes_keeping_finished_processes(
         assert content_digest(gen)["games_sha256"] == content_digest(straight)["games_sha256"]
 
 
-def test_a_changed_plan_redoes_the_interrupted_collect_whole(
+def test_a_changed_plan_is_refused_and_redone_whole_only_with_redo(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(collect_mod, "_open_stockfish", scripted_stockfish)
     gen = tmp_path / "r" / "gen_0001" / "collect"
-    monkeypatch.setenv("SIMPLE_RL_TEST_SF_SCRIPT", json.dumps(
-        {"1": {"after": str(gen / "procs" / "00" / "done.json"), "do": "die"}}))
+    done0 = gen / "procs" / "00" / "done.json"
+    monkeypatch.setenv("SIMPLE_RL_TEST_SF_SCRIPT", json.dumps({"1": {"after": str(done0), "do": "die"}}))
     with pytest.raises(RuntimeError):
         _collect(tmp_path, "r", 2)
     monkeypatch.delenv("SIMPLE_RL_TEST_SF_SCRIPT")
     monkeypatch.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
-    stats, _ = _collect(tmp_path, "r", 1)  # K changed: nothing of the K = 2 attempt is kept
+    kept = done0.read_bytes()
+    # K changed: refused, naming what differs, and nothing of the K = 2 attempt is deleted.
+    with pytest.raises(RuntimeError, match=r"plan differs in .*collect_procs.*nothing was deleted.*--redo"):
+        _collect(tmp_path, "r", 1)
+    assert done0.read_bytes() == kept
+    stats, _ = _collect(tmp_path, "r", 1, redo=True)  # --redo: removed and collected whole
     assert stats["procs_resumed"] == []
     assert stats["collect_procs"] == 1
 
@@ -420,11 +425,11 @@ def test_an_arm_must_match_the_source_k() -> None:
 
 def test_vram_refusal_uses_free_memory_and_the_usable_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     gib = 2**30
-    monkeypatch.setattr(collect_mod, "_gpu_memory", lambda *_a: (5 * gib, 32 * gib, "nvidia-smi"))
+    monkeypatch.setattr(collect_mod, "_gpu_memory", lambda *_a, **_k: (5 * gib, 32 * gib, "nvidia-smi"))
     settings = replace(_settings(3, games=512), concurrency=128, sims=64, device="cuda")
     with pytest.raises(ValueError, match=r"--collect-procs 3 x --concurrency 128 .* pass --collect-procs 1 explicitly"):
         collect_mod.check_vram(settings)
-    monkeypatch.setattr(collect_mod, "_gpu_memory", lambda *_a: (31 * gib, 32 * gib, "torch"))
+    monkeypatch.setattr(collect_mod, "_gpu_memory", lambda *_a, **_k: (31 * gib, 32 * gib, "torch"))
     record = collect_mod.check_vram(settings)  # Stage 3's driver shape: fits
     assert record is not None
     assert record["usable_gib"] == pytest.approx(0.83 * 32)
@@ -637,7 +642,7 @@ def test_vram_marks_every_unmeasured_shape_extrapolated() -> None:
 
 def test_the_memory_record_carries_every_term_of_the_charge(monkeypatch: pytest.MonkeyPatch) -> None:
     gib = 2**30
-    monkeypatch.setattr(collect_mod, "_gpu_memory", lambda *_a: (31 * gib, 32 * gib, "torch"))
+    monkeypatch.setattr(collect_mod, "_gpu_memory", lambda *_a, **_k: (31 * gib, 32 * gib, "torch"))
     rec = collect_mod.check_vram(_fit_shape(32, 1024, True))
     assert rec is not None
     assert (rec["knot_mib"], rec["line_ratio"], rec["forward_rows"], rec["leaf_rows"], rec["reserved_row_mib"]) == (

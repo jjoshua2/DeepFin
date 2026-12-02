@@ -161,8 +161,14 @@ def collect_settings(a: argparse.Namespace) -> CollectSettings:
         opening_sampling=a.opening_sampling, dup_sketch_budget=a.dup_sketch_budget,
         exact_repeat_vs_previous=a.exact_repeat_vs_previous,
         device=a.device, eval_max_batch=a.eval_max_batch, eval_chunk_rows=a.eval_chunk_rows,
-        collect_procs=resolve_collect_procs(a), seed=a.seed,
+        collect_procs=resolve_collect_procs(a), seed=a.seed, collect_devices=collect_devices(a),
     )
+
+
+def collect_devices(a: argparse.Namespace) -> tuple[str, ...]:
+    """``--collect-devices`` as a tuple (empty: every collect process on ``--device``)."""
+    raw = getattr(a, "collect_devices", None)
+    return tuple(d.strip() for d in raw.split(",")) if raw else ()
 
 
 def train_settings(a: argparse.Namespace, run_dir: Path) -> TrainSettings:
@@ -278,7 +284,8 @@ def do_collect(a: argparse.Namespace, run_dir: Path, g: int) -> None:
     try:
         stats = collect_generation(gen_dir=gen_dir(run_dir, g) / "collect", generation=g, checkpoint=ckpt,
                                    train_jsonl=Path(a.openings_dir) / "train.jsonl", settings=collect_settings(a),
-                                   pause_markers=tuple(Path(m) for m in (a.pause_marker or ())))
+                                   pause_markers=tuple(Path(m) for m in (a.pause_marker or ())),
+                                   redo=bool(getattr(a, "redo", False)))
     except CollectDrained as exc:
         print(f"[simple_rl] {exc}", file=sys.stderr, flush=True)
         raise SystemExit(EXIT_BLOCKED) from exc
@@ -329,8 +336,11 @@ def tripwire_exit(a: argparse.Namespace, run_dir: Path) -> int:
 RUN_CONFIG_EXEMPT = frozenset({
     # `device` is NOT exempt: it switches bf16 autocast in collect and train.
     # `eval_device` only places the arena (whose AMP choice is its own record).
+    # `collect_devices` only places the collect processes (their seeds, openings and
+    # per-game streams come from --collect-procs, which IS pinned); --device keeps
+    # deciding autocast and every collect device must be of its type.
     "command", "run_dir", "generations", "generation", "redo", "redo_downstream", "allow_config_change", "threads",
-    "pause_marker", "eval_device", "tripwire", *TRIPWIRE_FIELDS,
+    "pause_marker", "eval_device", "collect_devices", "tripwire", *TRIPWIRE_FIELDS,
 })
 
 
@@ -388,6 +398,8 @@ def resolve_collect_shape(a: argparse.Namespace) -> tuple[int, int]:
     sims-dependent default table ``collect.CUDA_COLLECT_SHAPES`` (CPU: 1 x 64)."""
     pinned, source = Path(a.run_dir) / RUN_CONFIG, Path(a.collect_from) / RUN_CONFIG if a.collect_from else None
     default = default_collect_shape(a.device, a.sims)
+    # The table is per device: with --collect-devices a defaulted K is that shape on every device.
+    default = (default[0] * max(1, len(collect_devices(a))), default[1])
     # A defaulted K never exceeds --games (a tiny run would otherwise be refused).
     default = (min(default[0], max(1, int(a.games))), default[1])
     out = []
@@ -707,7 +719,16 @@ def _common(p: argparse.ArgumentParser) -> None:
                    help="collect processes sharing the device, each playing a disjoint slice of the openings "
                         "with its own seed (pinned: it sets the RNG streams). Default: the run's pinned value, "
                         "else by --sims from collect.CUDA_COLLECT_SHAPES on CUDA (8 at <= 16 sims, 3 above) and "
-                        "1 on CPU. Refused, never stepped down, when it would not fit in usable GPU memory")
+                        "1 on CPU (with --collect-devices: that many per device). Refused, never stepped down, "
+                        "when it would not fit in usable GPU memory")
+    c.add_argument("--collect-devices", default=None, metavar="DEV[,DEV...]",
+                   help="(collect only; accepted and unused by train / evaluate, like the other collect flags) "
+                        "comma-separated devices of --device's type (e.g. cuda:0,cuda:1) for the collect "
+                        "processes: process k plays on device k mod N, with the seed, openings and per-game "
+                        "streams of --collect-procs unchanged, so it is placement only (not pinned, not part of an "
+                        "interrupted collect's plan: a resume on another list keeps the finished games; recorded per "
+                        "process as stats.procs[].device and .model_device). Every device must get a process (--collect-procs >= N) "
+                        "and is memory-checked for its own processes. Default: every process on --device")
     c.add_argument("--collect-from", default=None, metavar="SOURCE_RUN_DIR",
                    help="training arm: seal each collect as a verified reference to SOURCE_RUN_DIR's sealed "
                         "collect of the same generation instead of playing games (same gen-0 model, actor, "
