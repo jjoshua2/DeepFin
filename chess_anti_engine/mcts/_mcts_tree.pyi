@@ -14,6 +14,8 @@ ABI_VERSION: int
 # GSS_HALVING_REV comment in _mcts_tree.c). NOT an ABI gate: absent on an .so
 # built before the constant existed, which IS revision 1.
 GSS_HALVING_REV: int
+# start_gumbel_sims takes the trailing q_spread_floor (#1582); required by ext_check.
+GSS_Q_SPREAD_FLOOR_ARG: int
 
 # `batch_process_ply`'s swdl_draw_mode encoding (SWDL_DRAW_* in _mcts_tree.c).
 # Exported by the extension so the Python side never keeps a second copy of the
@@ -89,6 +91,7 @@ class MCTSTree:
         c_scale_root: float = ...,
         q_visit_exp_root: float = ...,
         vloss_mode: int = ...,
+        q_spread_floor: float = ...,
     ) -> int | None: ...
     def continue_gumbel_sims(self, pol: NDArray[np.float32], wdl: NDArray[np.float32]) -> int | None: ...
     def continue_gumbel_sims_legal_bf16(self, pol_bf16_bits: NDArray[np.uint16], wdl: NDArray[np.float32]) -> int | None: ...
