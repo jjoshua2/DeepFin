@@ -1,8 +1,16 @@
 # Search: in-tree twofold repetition rule (`repetition_draw = in_tree_twofold`, #1581) vs the current rule, 64-sim strength check (registered, not launched)
 
-Date: 2026-12-01. Status: registered. It launches when the GPU is free and PR #1593 (the option) is merged; the
-launcher runs from a checkout of main at or after that merge, with rebuilt extensions. Nothing trains. The live run and
-its yaml are untouched.
+Date: 2026-12-01. Status: registered. Nothing trains. The live run and its yaml are untouched.
+
+**Code pin (to be pinned at launch).** The pin is the first main commit containing both #1593 (the search option) and
+#1622 (the `--draw-rule` game rule), with extensions rebuilt from it. Before launch, a pre-launch amendment line here
+records:
+- that commit's sha;
+- the sha256 and GNU build-id of the rebuilt `chess_anti_engine/mcts/_mcts_tree*.so`.
+
+**The launch refuses if either PR is missing.** The legs pass `--cand-gumbel/--ref-gumbel repetition_draw=…`, which
+main without #1593 rejects as an unknown override, and `--draw-rule threefold`, which main without #1622 rejects as an
+unknown flag. It also refuses before the search-level reach amendment below is in.
 
 ## Why
 
@@ -72,12 +80,16 @@ Details are in the #1593 PR body.
   - Leg B: arm = reference.
 - **What the arena cannot see:** it searches cold trees, so the #1593 reuse invalidation is not exercised. The rule
   itself acts at every root that has game history.
-- **Game rule (#1604), the same in both arms:** `arena_standard.py` ends a game as soon as the side to move *could*
-  claim (a move that would make a threefold, or clock 99), even when that side is winning. So this match measures the
-  search rule under auto-claim, which is also how the RL collect scores its games.
+- **Game rule: fixed, and the same in both arms.** Both legs pass `--draw-rule threefold`, the owner's choice in
+  #1622: a game is drawn by a genuine threefold or at clock 100. It is not the old auto-claim of a threefold-making
+  move (#1604). Only the **search** rule varies (`any_twofold` vs `in_tree_twofold`), so the readout has one variable.
+  The rule is pinned explicitly rather than taken from #1622's default, so a later default change cannot move it, and
+  the arena's resume fingerprint refuses a log written under a different `--draw-rule`.
 - **Registered expectation: modest.** The rule changes play at about 3.6 % of stored positions, concentrated at ply
-  ≥ 80, and the labels it touches are nearly clean. A point estimate near 0 is the likely outcome; the rule below
-  does not change because of that.
+  ≥ 80, and the labels it touches are nearly clean. Clearly-winning repetition draws are 0.4–0.5 % of repetition
+  draws, and repetition draws are 5,698 of 27,955 games (20 %). So the label damage is about **0.1 % of games**,
+  against 3.6 % of stored rows touched. A point estimate near 0 is the likely outcome; the rule below does not change
+  because of that.
 
 ## The ONE deciding yardstick
 
@@ -87,10 +99,15 @@ OUT=$HOME/chess-artifacts/arena-repetition-draw-1581; mkdir -p "$OUT"
 TB="$HOME/projects/chess/data/syzygy_3-4-5:$HOME/projects/chess/data/syzygy_6"
 COMMON="--candidate $SL --reference $SL --sims 64 --games 6400 --mode matched_sims --search-shape training \
   --no-gumbel-noise --openings $HOME/chess-artifacts/operations/rl-run1-pilot/openings/eval.pgn --opening-plies 16 \
-  --max-plies 600 --on-max-plies draw --syzygy $TB --compile off --seed 2026120181 --out $OUT/results.jsonl"
+  --max-plies 600 --on-max-plies draw --draw-rule threefold --syzygy $TB --compile off --seed 2026120181 \
+  --out $OUT/results.jsonl"
+# Leg A: arm = candidate. Same file on both seats, so the PGN names must be given (else SystemExit).
 PYTHONPATH=. python -u scripts/arena_standard.py $COMMON --cand-gumbel repetition_draw=in_tree_twofold \
+  --pgn-candidate-name sl_base+in_tree_twofold --pgn-reference-name sl_base+any_twofold \
   --label rd1581_A --games-out $OUT/A.games.jsonl --pgn-out $OUT/A.pgn
+# Leg B: arm = reference (same seed => same openings, seats swapped; the names follow the arm).
 PYTHONPATH=. python -u scripts/arena_standard.py $COMMON --ref-gumbel repetition_draw=in_tree_twofold \
+  --pgn-candidate-name sl_base+any_twofold --pgn-reference-name sl_base+in_tree_twofold \
   --label rd1581_B --games-out $OUT/B.games.jsonl --pgn-out $OUT/B.pgn
 PYTHONPATH=. python scripts/arena_seat_balanced_pool.py --arm $SL \
   --a-games $OUT/A.games.jsonl --a-result $OUT/results.jsonl --a-label rd1581_A \
@@ -98,6 +115,22 @@ PYTHONPATH=. python scripts/arena_seat_balanced_pool.py --arm $SL \
 ```
 
 Read `pool.json` → `result.pooled.elo_ci95`; the arm is the `in_tree_twofold` seat.
+
+**Runnable as written (CPU proof, 2026-12-01).** The commands above were run with these substitutions only:
+- `$SL` = a tiny 1-layer net;
+- `--games 4` and `--device cpu`;
+- a scratch `$OUT`.
+
+They ran from a local merge of #1593's head `54465fb9d` with #1622's head `fcfb12a2c`, with extensions rebuilt.
+
+Results:
+- Both legs played to completion (exit 0), and the PGN headers carry the arm's `repetition_draw` per seat.
+- `read_endings_1581.py` ran on the two PGNs.
+- The pool refuses a CPU row only for `eval_max_batch_realised is null`. That field is set only by the CUDA evaluator
+  hoist, so the GPU run has it. With that one field filled in a scratch copy, the pool passed every other check and
+  produced `elo_ci95`.
+- A relaunch without `--resume` refused the existing log. With `--resume` it reported `RESUMED 2 complete pairs …
+  nothing left to play` and re-scored.
 
 **Pre-committed rule** (12,800 games, final, no interim look):
 
@@ -124,8 +157,11 @@ refused if changed. The arena's `syzygy` and `max_plies` terminations map to the
 `unresolved_cap`. The arm's side comes from the `WhiteSearch`/`BlackSearch` header that
 carries `repetition_draw=in_tree_twofold`; the script refuses a game where that is ambiguous, and refuses a leg whose
 pair ids do not each have two games. It reports:
-- **R2a:** draw rate, repetition-ending rate (any `threefold*` class, i.e. genuine or claim-by-move) and max-plies rate over all 12,800 games and per leg, plus the
-  arm's and the base's win rates.
+- **R2a:** draw rate, repetition-ending rate (any `threefold*` class; under `--draw-rule threefold` only
+  `threefold_genuine` occurs, and fifty-move endings are `fifty_genuine` at clock 100) and max-plies rate, over all
+  12,800 games and per leg, plus the arm's and the base's win rates. In a head-to-head match these are properties of
+  **the match**, not of an arm. The per-arm readings are R2b and R2c; per-arm rates would need arm-vs-arm and
+  base-vs-base legs, which are not registered.
 - **R2b:** repetition endings **entered** by the arm vs by the base, where "entered" means the side whose move
   produced the final position. The claimant (the side to move at the end) and the full ending-class table are
   reported too.
@@ -138,7 +174,7 @@ pair ids do not each have two games. It reports:
 - The arm should enter fewer repetitions than the base when it is the side that is worse: it no longer sees a
   pre-root repeat as a free draw.
 - When ahead, the arm should draw less often than the base (R2c).
-- The match draw rate (R2a) has no expected sign. The base escapes into repetitions the arm would allow, and the arm
+- The match draw rate (R2a), a property of the match, has no expected sign. The base escapes into repetitions the arm would allow, and the arm
   may now find real threefold escapes the base misjudges.
 
 None of these readings can override the Elo verdict. A draw-rate shift with an unresolved Elo is reported as
@@ -161,8 +197,10 @@ It needs its own record with the exact commands before any collect compute.
 
 - **Cost:** about 2.5 GPU-h. Basis: phase B's 64-sim seats took 4,534–4,587 s per 6,400 games. The reading script is
   CPU only.
-- **Recovery:** nothing trains, and no live state, banked file or yaml changes. To stop, kill the arena process. A
-  relaunch with the same `--out` / `--games-out` resumes from the game log and never re-rolls a finished pair.
+- **Recovery:** nothing trains, and no live state, banked file or yaml changes. To stop, kill the arena process.
+  Relaunch the same leg's command **with `--resume` appended**. It checks the log's recorded settings (a mismatch,
+  including another `--draw-rule`, is refused), keeps the finished pairs and plays only the rest. Without `--resume`
+  an existing log is refused.
   Production is unaffected whatever the verdict, because the default stays `any_twofold` until a separate change.
 
 ## Bank
@@ -170,7 +208,7 @@ It needs its own record with the exact commands before any collect compute.
 `~/chess-artifacts/repetition-draw-1581/`:
 - `read_endings_1581.py` (sha256 `faa85b830d93dcad…`). Fixture-checked on a constructed pair of legs: entry and claimant
   attribution, material sign, the classifier pin and leg refusal.
-- `reach_search_1581.py` (sha256 `6647a33c3d7cbef1…`) and its outputs: per-row observations keyed by shard, row, game id and
+- `reach_search_1581.py` (sha256 `6647a33c3d7cbef1…`; resumable, one thread) and its outputs: per-row observations keyed by shard, row, game id and
   ply, with FEN.
 
 ## Readout
