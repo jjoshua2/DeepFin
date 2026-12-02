@@ -38,11 +38,14 @@ Usage::
 from __future__ import annotations
 
 import argparse
+import asyncio
+import concurrent.futures
 import csv
 import hashlib
 import json
 import math
 import os
+import re
 import shlex
 import sys
 import time
@@ -122,20 +125,61 @@ def _elo_from_score(score: float) -> float | None:
     return -400.0 * math.log10(1.0 / score - 1.0)
 
 
-def _score_ci(points: list[float], *, z: float = 1.96) -> tuple[float, float] | None:
-    """Normal CI over paired, color-swapped opening scores."""
+def _score_ci(
+    points: list[float],
+    *,
+    z: float = 1.96,
+    clusters: Sequence[object] | None = None,
+) -> tuple[float, float] | None:
+    """Normal CI over paired, color-swapped opening scores.
+
+    ``clusters[k]`` names the opening of pair ``k``. Pairs that share an
+    opening are not independent samples (two engines without an RNG replay the
+    same pair move for move), so the variance is the cluster-robust one over
+    openings. With every opening played once this is exactly the plain
+    per-pair variance, so a match without repeated openings reads the same
+    interval as before. ``None`` (no names) treats every pair as its own
+    opening.
+    """
     if len(points) % 2:
         raise ValueError("paired match score needs an even number of games")
     pair_scores = [(points[i] + points[i + 1]) / 2 for i in range(0, len(points), 2)]
     n = len(pair_scores)
-    if n < 2:
+    keys: list[object] = list(range(n)) if clusters is None else list(clusters)
+    if len(keys) != n:
+        raise ValueError(f"{len(keys)} cluster names for {n} opening pairs")
+    sums: dict[object, float] = {}
+    counts: dict[object, int] = {}
+    for key, score in zip(keys, pair_scores):
+        sums[key] = sums.get(key, 0.0) + score
+        counts[key] = counts.get(key, 0) + 1
+    g = len(sums)
+    if g < 2:
         return None
     mean = sum(pair_scores) / n
-    var = sum((p - mean) ** 2 for p in pair_scores) / (n - 1)
-    if var == 0.0:
+    # Cluster-robust (CR1) variance of the mean; equals s^2 / n when g == n.
+    var_mean = (
+        g / (g - 1)
+        * sum((sums[k] - counts[k] * mean) ** 2 for k in sums)
+        / (n * n)
+    )
+    if var_mean == 0.0:
         return None
-    half = z * math.sqrt(var / n)
+    half = z * math.sqrt(var_mean)
     return max(0.0, mean - half), min(1.0, mean + half)
+
+
+def _pair_cluster_keys(openings: Sequence[chess.Board], games: int) -> list[str]:
+    """The opening each colour-swapped pair starts from, as a position key.
+
+    Keyed on the start POSITION (``epd``: placement, side to move, castling,
+    en passant), so a panel row repeated by wrap-around, a duplicate row and a
+    transposed row all land in one cluster.
+    """
+    return [
+        openings[_game_schedule(2 * k, openings)[1]].epd()
+        for k in range(games // 2)
+    ]
 
 
 def _parse_opening_line(line: str) -> chess.Board | None:
@@ -309,6 +353,11 @@ _WARMUP_TIMEOUT_S = 300.0
 # not extend a compile window (measured 2026-08-11: a 60-game Cheese block died at
 # exactly 300s of warmup under --warmup-timeout-s 1800), so ``main`` lifts BOTH.
 _ENGINE_COMMAND_TIMEOUT_S = 300.0
+
+# How long an externally stopped engine may take between our ``stop`` and its
+# ``bestmove``, on top of whatever is left of the node deadline. A chunked
+# neural search finishes its current chunk first (measured 100-700 ms).
+_BESTMOVE_AFTER_STOP_S = 30.0
 
 
 def _info_int(value: Any) -> int | None:
@@ -543,6 +592,11 @@ def _warmup_engine(
     result = _play_node_limited(eng, chess.Board(), nodes=nodes, timeout_s=timeout_s)
     elapsed = time.monotonic() - started
     info = result.info
+    if "illegal_bestmove" in info:
+        # Off the board: nobody forfeits a warmup, so it stays a startup failure.
+        raise chess.engine.EngineError(
+            f"{label} warmup answered an illegal bestmove {info['illegal_bestmove']!r}"
+        )
     nodes_seen = _info_int(info.get("nodes"))
     print(
         f"[match] warmed {label}: move={result.move} elapsed={elapsed:.1f}s "
@@ -563,6 +617,85 @@ def _play_node_limited(
     # whose first search may pay a long one-time torch.compile that the default
     # _node_timeout_s(nodes) would prematurely cancel (then crash on the late readyok).
     eff_timeout = _node_timeout_s(nodes) if timeout_s is None else float(timeout_s)
+    with _refused_bestmoves(eng) as refused:
+        return _play_node_limited_inner(
+            eng, board, nodes=nodes, game=game, eff_timeout=eff_timeout, refused=refused,
+        )
+
+
+@contextlib.contextmanager
+def _refused_bestmoves(eng: Any):
+    """Collect the bestmoves python-chess refuses during one analysis.
+
+    ⚑ In ANALYSIS mode python-chess parses ``bestmove`` before it finishes the
+    analysis handle, so an illegal one raises inside the protocol, is handed to
+    the event loop's exception handler, and the handle is never finished:
+    ``analysis.wait()`` blocks forever. The refusal is only observable at the
+    loop's exception handler, so it is captured there for the duration of the
+    search. A test double without a python-chess event loop yields a list that
+    stays empty.
+    """
+    refused: list[chess.engine.EngineError] = []
+    loop = getattr(getattr(eng, "protocol", None), "loop", None)
+    if loop is None:
+        yield refused
+        return
+    previous = loop.get_exception_handler()
+
+    def capture(lp: asyncio.AbstractEventLoop, context: dict[str, Any]) -> None:
+        exc = context.get("exception")
+        if isinstance(exc, chess.engine.EngineError) and _illegal_bestmove(exc) is not None:
+            refused.append(exc)
+            return
+        if previous is not None:
+            previous(lp, context)
+        else:
+            lp.default_exception_handler(context)
+
+    loop.set_exception_handler(capture)
+    try:
+        yield refused
+    finally:
+        loop.set_exception_handler(previous)
+
+
+def _await_bestmove(
+    eng: Any,
+    analysis: Any,
+    *,
+    refused: list[chess.engine.EngineError],
+    timeout_s: float,
+) -> Any:
+    """``analysis.wait()`` that returns a refused bestmove instead of hanging."""
+    inner = getattr(analysis, "inner", None)
+    loop = getattr(getattr(eng, "protocol", None), "loop", None)
+    if inner is None or loop is None:
+        return analysis.wait()
+    future = asyncio.run_coroutine_threadsafe(inner.wait(), loop)
+    end = time.monotonic() + timeout_s
+    while True:
+        try:
+            return future.result(timeout=0.02)
+        except concurrent.futures.TimeoutError:
+            if refused:
+                future.cancel()
+                raise refused[0] from None
+            if time.monotonic() >= end:
+                future.cancel()
+                raise TimeoutError(
+                    f"engine sent no bestmove within {timeout_s:.1f}s of stop"
+                ) from None
+
+
+def _play_node_limited_inner(
+    eng: chess.engine.SimpleEngine,
+    board: chess.Board,
+    *,
+    nodes: int,
+    game: object,
+    eff_timeout: float,
+    refused: list[chess.engine.EngineError],
+) -> MoveResult:
     analysis = eng.analysis(board, chess.engine.Limit(), game=game, info=chess.engine.INFO_ALL)
     deadline = time.monotonic() + eff_timeout
     best_from_pv: chess.Move | None = None
@@ -570,6 +703,9 @@ def _play_node_limited(
     nodes_seen = 0
     try:
         while True:
+            if refused:
+                # The engine answered on its own, illegally; nothing more comes.
+                break
             if not analysis.would_block():
                 try:
                     info = analysis.get()
@@ -593,13 +729,46 @@ def _play_node_limited(
                 )
             else:
                 time.sleep(0.005)
-        best: Any = analysis.wait()
+        try:
+            best: Any = _await_bestmove(
+                eng, analysis, refused=refused,
+                timeout_s=max(0.0, deadline - time.monotonic()) + _BESTMOVE_AFTER_STOP_S,
+            )
+        except chess.engine.EngineError as exc:
+            illegal = _illegal_bestmove(exc)
+            if illegal is None:
+                raise
+            return MoveResult(None, {**latest_info, "illegal_bestmove": illegal})
+        # ⚑ The engine keeps searching between our ``stop`` and its
+        # ``bestmove`` (a chunked neural search finishes its chunk; an
+        # alpha-beta engine only reports nodes at iteration boundaries), and
+        # the info lines it sends in that window never pass through the loop
+        # above. ``analysis.info`` aggregates every line up to ``bestmove``,
+        # so the recorded count is what the move actually searched, not the
+        # first report that crossed the budget.
+        with contextlib.suppress(TypeError, ValueError):
+            nodes_seen = max(nodes_seen, int(getattr(analysis, "info", {}).get("nodes", 0)))
     finally:
         with contextlib.suppress(chess.engine.EngineError):
             analysis.stop()
     if nodes_seen:
         latest_info["nodes"] = nodes_seen
     return MoveResult(best.move or best_from_pv, latest_info)
+
+
+def _illegal_bestmove(exc: chess.engine.EngineError) -> str | None:
+    """The offending token when ``exc`` is python-chess refusing a bestmove.
+
+    python-chess parses ``bestmove`` with ``board.push_uci`` and re-raises the
+    resulting ``IllegalMoveError`` / ``InvalidMoveError`` (both ``ValueError``)
+    as ``EngineError(err)``. Every other ``EngineError`` (a dead pipe, a
+    protocol state error) is not the engine choosing a move, and returns None.
+    """
+    cause = exc.args[0] if exc.args else None
+    if not isinstance(cause, ValueError):
+        return None
+    match = re.search(r"'([^']*)'", str(cause))
+    return match.group(1) if match else str(cause)
 
 
 def _play_move(
@@ -612,7 +781,17 @@ def _play_move(
 ) -> MoveResult:
     if enforce_nodes and limit.nodes is not None:
         return _play_node_limited(eng, board, nodes=int(limit.nodes), game=game)
-    result = eng.play(board, limit, game=game, info=chess.engine.INFO_ALL)
+    try:
+        result = eng.play(board, limit, game=game, info=chess.engine.INFO_ALL)
+    except chess.engine.EngineError as exc:
+        # An illegal bestmove is the engine's move, and it loses the game
+        # (``play_one_game``'s illegal_or_null branch). Raising instead aborted
+        # the whole match and left the game to be replayed on --resume, which
+        # erases the forfeit whenever the replay happens not to repeat it.
+        illegal = _illegal_bestmove(exc)
+        if illegal is None:
+            raise
+        return MoveResult(None, {"illegal_bestmove": illegal})
     return MoveResult(result.move, dict(result.info))
 
 
@@ -736,7 +915,7 @@ def play_one_game(
 
         if move is None or move not in board.legal_moves:
             append_move_record(
-                "0000" if move is None else move.uci(),
+                str(info.get("illegal_bestmove", "0000")) if move is None else move.uci(),
                 white_after_s=white_clock_s if clock_mode else None,
                 black_after_s=black_clock_s if clock_mode else None,
             )
@@ -1595,7 +1774,15 @@ def main() -> None:
     print(f"  A score  : {score:.3f}  (incl. half for draws)")
     print(f"  A as W/B : {a_white_count}/{a_black_count}")
     print(f"  draw rule: {args.draw_rule}")
-    ci = _score_ci([points[i] for i in range(args.games)])
+    pair_keys = _pair_cluster_keys(openings, args.games)
+    n_openings = len(set(pair_keys))
+    if n_openings < len(pair_keys):
+        print(
+            f"  ⚑ {len(pair_keys)} opening pairs from only {n_openings} distinct "
+            f"start position(s): repeated openings are not independent, so the "
+            f"interval below is clustered by opening (effective n = {n_openings})"
+        )
+    ci = _score_ci([points[i] for i in range(args.games)], clusters=pair_keys)
     if ci is not None:
         lo, hi = ci
         elo_lo = _elo_from_score(lo)
@@ -1609,8 +1796,10 @@ def main() -> None:
             for i in range(0, args.games, 2)
         ]
         reason = (
-            "zero observed between-opening variance"
-            if len(pair_points) >= 2 and len(set(pair_points)) == 1
+            "fewer than two distinct openings"
+            if n_openings < 2
+            else "zero observed between-opening variance"
+            if len(pair_points) >= 2
             else "fewer than two complete opening pairs"
         )
         print(f"  Score 95% CI: unavailable ({reason})")

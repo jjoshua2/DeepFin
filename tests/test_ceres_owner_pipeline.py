@@ -8,6 +8,7 @@ import importlib.util
 import json
 from pathlib import Path
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -19,6 +20,7 @@ import chess
 import pytest
 
 from scripts import bt4_root_policy_worker as worker
+from scripts import ceres_pipelined_client
 from scripts.ceres_pipelined_client import PipelinedCompanion
 from scripts.ceres_shared_game_service import bind_ceres_raw_backend, bind_retained_ceres_history, serve_ceres_stream
 from scripts.shared_teacher_owner import bind_owner_checkpoints
@@ -237,6 +239,79 @@ def test_pipeline_backpressure_and_duplicate_fail_closed(tmp_path: Path) -> None
         assert 0 in pipeline.pending
         assert 0 in pipeline.submitted
     finally:
+        stream_in.close()
+        stream_out.close()
+        left.close()
+        right.close()
+
+
+def _retained_cleanup(tmp_path: Path) -> Any:
+    """The pinned retained cleanup module, loaded exactly as the owner loads it."""
+    path = reference_sources(tmp_path) / "cleanup/finite_natural_gpu_gap_bridge_v2.py"
+    spec = importlib.util.spec_from_file_location("retained_cleanup_esrch_probe", path)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+def test_a_process_reaped_mid_proc_scan_does_not_abort_the_wire_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, persistent: bool,
+) -> None:
+    """``/proc/<pid>/stat`` of a pid reaped between open() and read() raises ESRCH.
+
+    The retained cleanup scans every pid on the host and catches only
+    FileNotFoundError, so an unrelated process exiting mid-scan raised
+    ProcessLookupError out of ``poll`` (CI run 46747303900). The real retained
+    module is driven here; the reap is injected at the read so the race is
+    deterministic. A one-off ESRCH is retried away; a persistent one still
+    fails the turn and every pending future.
+    """
+    import pathlib
+
+    cleanup = _retained_cleanup(tmp_path)
+    # A real owned child in its own session: the retained ``members`` scan
+    # finds it by process group, so a completed scan is observable.
+    owned = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    real_read_text = pathlib.Path.read_text
+    injected: list[str] = []
+
+    def read_text(self: Path, *args: Any, **kwargs: Any) -> str:
+        parts = self.parts
+        if (len(parts) == 4 and parts[1] == "proc" and parts[2].isdigit() and parts[3] == "stat"
+                and int(parts[2]) != owned.pid and (persistent or not injected)):
+            injected.append(str(self))
+            raise ProcessLookupError(3, "No such process")
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(pathlib.Path, "read_text", read_text)
+    left, right = socket.socketpair()
+    stream_in, stream_out = left.makefile("wb"), left.makefile("rb")
+    child = SimpleNamespace(stdin=stream_in, stdout=stream_out, pid=owned.pid, poll=lambda: None)
+    client = SimpleNamespace(child=child, guard=lambda: None, check_priority=lambda: None, charge=lambda _: None,
+                             seen=[], cleanup=cleanup)
+    try:
+        pipeline = PipelinedCompanion(client, ("u0",), max_pending=1, wire_bytes=8192)
+        raw = {"path": str(tmp_path / "game_00000000.npz"), "sha256": hashlib.sha256(b"fixture").hexdigest(), "rows": 0}
+        future = pipeline.submit("u0", raw, 0)
+        if persistent:
+            with pytest.raises(ProcessLookupError):
+                pipeline.poll()
+            with pytest.raises(ProcessLookupError):
+                future.result(timeout=0)
+            assert len(injected) == ceres_pipelined_client.PROC_SCAN_ATTEMPTS
+        else:
+            pipeline.poll()
+            assert len(injected) == 1, "the injected reap must have hit the retained scan"
+            assert not future.done()
+            # The retried scan ran to completion: the owned child leads its
+            # own process group, so ``members`` records it as seen.
+            assert [identity["pid"] for identity in client.seen] == [owned.pid], client.seen
+    finally:
+        owned.kill()
+        owned.wait()
         stream_in.close()
         stream_out.close()
         left.close()
