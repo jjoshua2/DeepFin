@@ -641,6 +641,9 @@ def test_every_config_driven_knob_reaches_the_arena_or_is_provably_inert() -> No
         # Search-time twofold rule (#1581): changes which children are
         # terminal draws, so it moves the played move and an arena CAN see it.
         "gumbel_repetition_draw",
+        # Completed-Q spread floor (#1582): moves the rescale at the root and in
+        # the descent, so it moves the played move and an arena CAN see it.
+        "gumbel_q_spread_floor",
         # Direct-caller research knobs of the simple RL loop (not yaml keys).
         # c_visit moves the descent and the root halving, so an arena CAN see
         # it; target_q_rescale is store-arm only. Both default to the
@@ -751,6 +754,9 @@ _EXPECTED_CARRIED_FIELDS = {
     # The search-time twofold rule (#1581): a property of the search, owned by
     # neither arm by default; an arm overrides it with --*-gumbel.
     "repetition_draw",
+    # The completed-Q spread floor (#1582): a search property owned by neither
+    # arm by default; an arm overrides it with --*-gumbel q_spread_floor=F.
+    "q_spread_floor",
     "volatility_q_scale",
     "volatility_fpu",
     "volatility_anchor",

@@ -87,6 +87,10 @@ class SearchConfig:
     # "in_tree_twofold" (lc0: only an occurrence at or after the root).
     # Rationale: mcts.gumbel.GumbelConfig.repetition_draw.
     gumbel_repetition_draw: str = "any_twofold"
+    # Floor on the completed-Q spread the min-max rescale divides by (#1582).
+    # 1e-8 = the legacy epsilon, bit-identical.
+    # Rationale: mcts.gumbel.GumbelConfig.q_spread_floor.
+    gumbel_q_spread_floor: float = 1e-8
     # lc0's PolicyTemperature for SELFPLAY search: the policy-head logits are
     # divided by this before they seed the tree, at the root AND at every leaf
     # (mcts.gumbel.apply_policy_temp, shared by the Python and C paths).

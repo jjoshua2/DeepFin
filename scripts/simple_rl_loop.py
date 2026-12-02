@@ -152,6 +152,7 @@ def collect_settings(a: argparse.Namespace) -> CollectSettings:
         c_visit=a.c_visit, target_q_rescale=not a.no_target_q_rescale, policy_temp=a.policy_temp,
         target_untempered_prior=a.target_untempered_prior, root_full_width=a.root_full_width,
         repetition_draw=a.repetition_draw,
+        q_spread_floor=a.q_spread_floor,
         vloss_weight=a.vloss_weight,
         temp_start=a.temp_start, temp_floor=a.temp_floor, temp_decay_plies=a.temp_decay_plies,
         root_noise_scale=a.root_noise, root_noise_after=a.root_noise_after,
@@ -366,6 +367,8 @@ ADDED_SINCE_PINNING = {"init_optimizer_state": "fresh",
                        "root_full_width": False,
                        # Every run before --repetition-draw searched with the legacy twofold rule.
                        "repetition_draw": "any_twofold",
+                       # Every run before --q-spread-floor rescaled with the legacy 1e-8 epsilon.
+                       "q_spread_floor": 1e-8,
                        # Every run before --w-sibling trained no sibling term.
                        "w_sibling": 0.0, "sibling_rows": 128, "sibling_dir": None,
                        # Every run before --sibling-chunk-pairs forwarded the step's pairs in one graph; the chunked
@@ -691,6 +694,9 @@ def _common(p: argparse.ArgumentParser) -> None:
                    help="search-time twofold rule (GumbelConfig.repetition_draw, #1581): any_twofold (default, "
                         "legacy: a repeat of any earlier game position is a draw) or in_tree_twofold (lc0: only "
                         "a repeat of a position at or after the search root; pre-root history needs a threefold)")
+    c.add_argument("--q-spread-floor", type=float, default=1e-8,
+                   help="floor on the completed-Q spread the min-max rescale divides by (GumbelConfig."
+                        "q_spread_floor, #1582); 1e-8 = the legacy epsilon")
     c.add_argument("--vloss-weight", type=int, default=1)
     c.add_argument("--temp-start", type=float, default=0.5, help="move temperature on the first ply after the book")
     c.add_argument("--temp-floor", type=float, default=0.1)

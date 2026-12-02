@@ -349,6 +349,10 @@ _INTENTIONALLY_NOT_CONFIGURABLE: dict[str, str] = {
         "direct-caller research knob (simple RL loop, #1581); not a yaml key, "
         "the worker keeps the GumbelConfig default any_twofold"
     ),
+    "gumbel_q_spread_floor": (
+        "direct-caller research knob (simple RL loop, #1582); not a yaml key, "
+        "the worker keeps the GumbelConfig default 1e-8"
+    ),
 }
 
 # SearchConfig fields with exactly ONE accepted value, so no sentinel distinct
@@ -383,6 +387,10 @@ _GATE_EVAL_NOT_SET: dict[str, str] = {
     "gumbel_repetition_draw": (
         "not a TrialConfig/yaml knob (#1581); gate/eval keeps the same default "
         "any_twofold that production selfplay runs"
+    ),
+    "gumbel_q_spread_floor": (
+        "not a TrialConfig/yaml knob (#1582); gate/eval keeps the same default "
+        "1e-8 that production selfplay runs"
     ),
 }
 

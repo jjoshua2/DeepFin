@@ -453,9 +453,10 @@ _RESEARCH_REASON = _YAML_HAS_NO_SELF_LOCATION
 # `test_no_tracked_file_leaks`, under-budget fails
 # `test_every_allowlist_entry_is_still_needed`, and both are telling the truth.
 _CONFIGS = (
-    # Main retains the #441 template and its 12 functional runtime paths.
-    # The portable live snapshot does not add exceptions to this budget.
-    ("configs/pbt2_small.yaml", 12),
+    # Main retains the #441 template's functional runtime paths: 12 there, 11 since
+    # `stockfish_syzygy_path` went empty (Stockfish inherits `syzygy_path`'s pair;
+    # re-measured, 2026-12-01). The portable live snapshot does not add exceptions.
+    ("configs/pbt2_small.yaml", 11),
     ("configs/scratch_pc.yaml", 11),
     ("configs/bt4_aurora_asha.yaml", 9),
     ("configs/exp_cat_search.yaml", 9),

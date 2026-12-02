@@ -23,8 +23,8 @@ on copies, with `PYTHONPATH=<wt>` (or `<livewt>`) and the import path checked.
    and mtime only, never by checksum (the archive note says so). **On both branches a
    resume would silently train an initialized net**: `_restore_from_ray_checkpoint`
    returns early when `trainer.pt` is missing (`tune/trainable_init.py:192` on main,
-   `:183` on live) after it has already restored PID, RNG and trial meta. Nothing
-   refuses. The bootstrap fallback runs only when `ckpt is None`.
+   `:183` on live) after it has already restored PID, RNG and trial meta. (Since #1618
+   main refuses an incomplete resume; live does not.) Bootstrap runs only when `ckpt is None`.
    *Owner decision A:* restore `trainer.pt` + `holdout.npz` from `<archive>` (and where to).
 2. **`train.sh` defaults to main's `configs/pbt2_small.yaml`, which is a different
    recipe and a different net.** It differs from the live yaml in 64 flat keys
@@ -219,10 +219,13 @@ Do not run it until owner decisions A–C are made. Every step is gated on the o
 2. **Deploy checkout:** `git worktree add <deploy> <pinned main sha>` (not a branch tip).
    Run `build_production_extensions.py` there (≤4 cores), then
    `check_c_extensions_fresh.py` (exit 0).
-3. **Config:** copy the live yaml to `<deploy>/configs/pbt2_small_live.yaml` and set
-   `TRAIN_CONFIG` to it. Per decision B, point `work_dir`, `tune_replay_root_override`
-   and `distributed_worker_shared_cache_dir` at copies under `chess-artifacts/`, not at
-   `<live>`. Add explicit `syzygy_outcome_mode: theoretical_wdl`,
+3. **Config:** resume under a COPY of the live yaml: `<deploy>/configs/pbt2_small_live.yaml`,
+   with `TRAIN_CONFIG` set to it. Main's own yaml refuses (#1618): it changes 3
+   config-owned model keys and would re-initialise or drop 18 tensors, `policy_embedding`
+   among them. A migration needs `CAE_RESUME_ACCEPT_MIGRATION=<exactly the changed keys>`
+   and its own record; leave it unset here. Per decision B, point `work_dir`,
+   `tune_replay_root_override` and `distributed_worker_shared_cache_dir` at copies under
+   `chess-artifacts/`, not at `<live>`. Add explicit `syzygy_outcome_mode: theoretical_wdl`,
    `gumbel_root_full_width: false`, `grad_clip_mode: zclip` and
    `distributed_stop_selfplay_before_training: false`. Re-run the §2 dry-run and the
    realized-config capture on the final file, and diff the result against this audit (0

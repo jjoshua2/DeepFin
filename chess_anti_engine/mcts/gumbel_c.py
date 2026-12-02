@@ -228,11 +228,12 @@ _DELETED_Q_VISIT_FLOOR = -1.0
 # The trailing positional block of `start_gumbel_sims`, after `enc_buf`:
 #   vloss_weight, target_batch, input_history_mode, rel_buf,
 #   q_visit_exp, q_global_scale, q_visit_floor,
-#   halving_div, c_visit_root, c_scale_root, q_visit_exp_root, vloss_mode
+#   halving_div, c_visit_root, c_scale_root, q_visit_exp_root, vloss_mode,
+#   q_spread_floor
 _StartGumbelTrailingArgs = tuple[
     int, int, int, NDArray[np.uint8] | None,
     float, int, float,
-    int, float, float, float, int,
+    int, float, float, float, int, float,
 ]
 
 
@@ -281,6 +282,10 @@ def _start_gumbel_trailing_args(
         float(cfg.c_scale_root),
         float(cfg.q_visit_exp_root),
         int(vloss_mode),
+        # #1582. Always passed: a build that does not take it lacks
+        # GSS_Q_SPREAD_FLOOR_ARG, which ext_check requires, so every entry
+        # point refuses that build rather than running without the floor.
+        float(cfg.q_spread_floor),
     )
 
 

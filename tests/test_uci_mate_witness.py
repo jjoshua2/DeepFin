@@ -16,6 +16,7 @@ favours checks, so small searches prove short mates.
 from __future__ import annotations
 
 import sys
+import time
 from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
@@ -32,7 +33,7 @@ from chess_anti_engine.inference import DirectGPUEvaluator
 from chess_anti_engine.mcts.gumbel import GumbelConfig
 from chess_anti_engine.moves import POLICY_SIZE, move_to_index
 from chess_anti_engine.uci import protocol
-from chess_anti_engine.uci.engine import Engine
+from chess_anti_engine.uci.engine import Engine, EngineOptions
 from chess_anti_engine.uci.protocol import parse_command
 from chess_anti_engine.uci.search import SearchWorker, _pv_from_root_action, _uci_pv, _uci_to_index
 from tests.test_uci_compliance_p2 import _Out
@@ -249,3 +250,66 @@ def test_a_mated_line_shows_the_opponents_mate(out: _Out, walkers: int, fen: str
     if fen.startswith("k7") and walkers == 1:
         return  # classic proves no distance here (scored in cp): nothing to check
     assert mated, fen
+
+
+# -- #1587 x #1299: a ponder phase's mate lines, for the GUI's board -----------
+
+# Ponder roots: Black to move, every reply mated in 2; the predicted reply leads
+# to a position with no mate in 1. A root with ONE legal reply will not do: the
+# classic path returns a forced root's move without simulating it, so the reply
+# has no subtree.
+#
+# The second root is the regression case for ranking the predicted reply's line
+# first: the prior favours the OTHER reply (g4h3), so it leads the visits and,
+# before that fix, no line for the GUI's board was printed at all (the `mates`
+# assert below failed).
+PONDER_MATES = (
+    ("K7/6k1/4R3/8/5Q2/8/8/8 b - - 0 1", "g7h8", {"g7h8": 8.0}),  # -> MATE_ROOTS[0]
+    ("8/8/8/8/4RQk1/2K5/8/8 b - - 0 1", "g4h5",  # -> TWO_MATES
+     {"g4h3": 8.0, "g4h5": 2.0}),
+)
+
+
+@pytest.mark.parametrize(("fen", "reply", "logits"), PONDER_MATES)
+def test_a_ponder_mate_line_is_for_the_guis_board_and_delivers_the_mate(
+    out: _Out, fen: str, reply: str, logits: dict[str, float],
+) -> None:
+    """The ponder search proves Black is mated (`score mate -N`, pv led by the
+    reply). #1587 re-expresses its lines for the GUI's board (reply stripped,
+    `mate N` for us); #1299 makes a mate line's pv the line that delivers the
+    mate. Together: every `score mate` line the GUI sees is ours (N > 0), legal
+    on the GUI's board, and mates in exactly 2N-1 plies."""
+    root = chess.Board(fen)
+    worker = SearchWorker(_CheckSeeker(root, logits), device="cpu", chunk_sims=64,
+                          n_walkers=1, gumbel_cfg=_gumbel())
+    engine = Engine(worker, options=EngineOptions(ponder=True))
+    gui = chess.Board(fen)
+    gui.push_uci(reply)
+    try:
+        start = len(out.lines)
+        engine.dispatch(parse_command(f"position fen {fen} moves {reply}"))
+        engine.dispatch(parse_command("go ponder wtime 10000 btime 10000"))
+        deadline = time.monotonic() + 60.0
+        while time.monotonic() < deadline and not any(
+            " score mate " in ln for ln in out.lines[start:]
+        ):
+            time.sleep(0.05)
+        engine.dispatch(parse_command("stop"))
+        assert out.wait_bestmoves(1, timeout=60.0), out.text()
+        infos = [_parse_info(ln) for ln in out.lines[start:]
+                 if ln.startswith("info ") and " pv " in ln]
+        mates = [info for info in infos if info.get("score", ("cp", 0))[0] == "mate"]
+        assert mates, infos  # non-vacuous: the ponder phase proved and printed a mate
+        for info in mates:
+            n = info["score"][1]
+            assert n > 0, f"the opponent's side of the line reached the GUI: {info}"
+            b = gui.copy()
+            for tok in info["pv"]:
+                move = chess.Move.from_uci(tok)
+                assert move in b.legal_moves, (gui.fen(), info)
+                b.push(move)
+            assert b.is_checkmate(), f"score mate {n} pv {info['pv']} does not mate"
+            assert len(info["pv"]) == 2 * n - 1, info
+            assert n in (2, 3), info  # the GUI's board has no mate in 1
+    finally:
+        engine.close()

@@ -73,6 +73,8 @@ class CollectSettings:
     root_full_width: bool = False
     # Search-time twofold rule (#1581), GumbelConfig.repetition_draw.
     repetition_draw: str = "any_twofold"
+    # Floor on the completed-Q spread (#1582), GumbelConfig.q_spread_floor.
+    q_spread_floor: float = 1e-8
     vloss_weight: int = 1
     temp_start: float = 0.5
     temp_floor: float = 0.1
@@ -196,6 +198,7 @@ def build_configs(settings: CollectSettings, arch: dict[str, Any], starts_path: 
         gumbel_target_untempered_prior=bool(settings.target_untempered_prior),
         gumbel_root_full_width=bool(settings.root_full_width),
         gumbel_repetition_draw=str(settings.repetition_draw),
+        gumbel_q_spread_floor=float(settings.q_spread_floor),
         gumbel_vloss_weight=int(settings.vloss_weight),
         gumbel_scale=float(settings.root_noise_scale),
         gumbel_scale_after=float(settings.root_noise_after),
@@ -451,6 +454,8 @@ def validate_settings(settings: CollectSettings) -> None:
         raise ValueError(f"opening_sampling must be one of {OPENING_SAMPLING}")
     if settings.repetition_draw not in ("any_twofold", "in_tree_twofold"):
         raise ValueError(f"repetition_draw must be any_twofold or in_tree_twofold, got {settings.repetition_draw!r}")
+    if not 0.0 < float(settings.q_spread_floor) <= 2.0:
+        raise ValueError(f"q_spread_floor must be in (0, 2], got {settings.q_spread_floor!r}")
     if not 1 <= int(settings.collect_procs) <= int(settings.games):
         raise ValueError(f"--collect-procs {settings.collect_procs} must be between 1 and --games {settings.games}")
     if str(settings.device).startswith("cuda"):
