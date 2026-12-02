@@ -14,8 +14,10 @@ after ``--max-plies``.
 
 An illegal or null ``bestmove`` loses the game for its sender (native and
 ``--enforce-nodes`` alike; no PV move is substituted). An engine that crashes,
-or sends no ``bestmove`` before the harness deadline (clock + grace + slack;
-the node-derived timeout under ``go nodes``), stops the match UNSCORED: the
+or sends no ``bestmove`` before the harness's per-move bound (``--move-timeout-s``;
+default the move's budget + a margin; each engine's first move of a game gets
+``--engine-start-timeout-s`` on top, as does the isready ping at open, so a slow
+load or first compile never trips it), stops the match UNSCORED: the
 game is not logged, ``--resume`` replays it, and the event (who was to move,
 the position, the clocks, what a forfeit would have scored) is appended to
 ``<games-out>.events.jsonl``. Forfeit-vs-replay for those is the owner's call.
@@ -358,10 +360,44 @@ _ENGINE_COMMAND_TIMEOUT_S = 300.0
 # neural search finishes its current chunk first (measured 100-700 ms).
 _BESTMOVE_AFTER_STOP_S = 30.0
 
-# Clock mode: how far past its own clock + grace an engine may go before the
-# harness stops waiting for its bestmove. Any move returned after clock + grace
-# is already a time forfeit, so this only bounds the never-answers case.
-_NO_BESTMOVE_SLACK_S = 30.0
+# Per-move bound when no --move-timeout-s is given: the move's own budget plus
+# --move-timeout-margin-s. Clock: own clock + grace (any move returned after
+# that is already a time forfeit, so the margin only bounds never-answers).
+# Native ``go nodes``: nodes at this deliberately slow rate (a CPU neural search).
+_MOVE_TIMEOUT_MARGIN_S = 60.0
+_SLOWEST_NODES_PER_S = 1000.0
+# Engine start (handshake + isready ping) and the allowance added to EACH
+# engine's first move of every game. python-chess sends ``ucinewgame`` +
+# ``isready`` inside that first ``play`` and a neural engine may compile on its
+# first search, so the first move is never judged by the steady-state bound.
+_ENGINE_START_TIMEOUT_S = 600.0
+
+
+def _move_deadline_s(
+    *,
+    limit: chess.engine.Limit,
+    clock_mode: bool,
+    own_clock_s: float,
+    clock_grace_s: float,
+    enforce_nodes: bool,
+    move_timeout_s: float | None,
+    margin_s: float,
+    first_move_allowance_s: float,
+) -> float | None:
+    """The harness's wait for one ``bestmove``, or None where another bound applies.
+
+    None for ``movetime`` (python-chess bounds it: command timeout + time) and
+    for enforced nodes (``_play_node_limited`` has its own deadline).
+    """
+    if clock_mode:
+        base = max(0.0, own_clock_s) + clock_grace_s + margin_s
+    elif limit.nodes is not None and not enforce_nodes:
+        base = int(limit.nodes) / _SLOWEST_NODES_PER_S + margin_s
+    else:
+        return None
+    if move_timeout_s is not None:
+        base = float(move_timeout_s)
+    return base + first_move_allowance_s
 
 
 def _info_int(value: Any) -> int | None:
@@ -426,8 +462,14 @@ def _open_warm_engine(
     nodes: int | None,
     label: str,
     warmup_timeout_s: float,
+    start_timeout_s: float = _ENGINE_COMMAND_TIMEOUT_S,
 ) -> chess.engine.SimpleEngine:
     """Open an engine, warm it off-clock, and hand back a engine on the plain backstop.
+
+    ``start_timeout_s`` bounds the START: the ``uci`` handshake, the options and
+    an ``isready`` ping (``eng.ping()``), which returns only once the engine
+    says it is ready -- a neural engine's model load lands here, never on a
+    move's bound. It is deliberately separate from the per-move bound.
 
     ⚑ The relaxed deadline MUST NOT outlive the warmup. ``SimpleEngine.timeout`` is set
     once at popen and re-read by EVERY later command, so leaving it raised would give the
@@ -438,18 +480,23 @@ def _open_warm_engine(
 
     An engine given no warmup never leaves the backstop at all.
     """
-    command_timeout = (
-        max(_ENGINE_COMMAND_TIMEOUT_S, warmup_timeout_s)
-        if nodes is not None
-        else _ENGINE_COMMAND_TIMEOUT_S
+    command_timeout = max(
+        _ENGINE_COMMAND_TIMEOUT_S,
+        float(start_timeout_s),
+        warmup_timeout_s if nodes is not None else 0.0,
     )
-    print(f"[match]   command timeout: {command_timeout:.0f}s during warmup, "
+    print(f"[match]   command timeout: {command_timeout:.0f}s during start/warmup, "
           f"{_ENGINE_COMMAND_TIMEOUT_S:.0f}s thereafter")
     eng = _open_engine(spec, timeout_s=command_timeout)
     try:
         try:
             _set_options(eng, opts)
             print(f"[match]   id={eng.id.get('name', '?')!r}")
+            ping = getattr(eng, "ping", None)
+            if callable(ping):  # a test double may not speak isready
+                started = time.monotonic()
+                ping()
+                print(f"[match]   ready after {time.monotonic() - started:.1f}s", flush=True)
             _warmup_engine(eng, nodes=nodes, label=label, timeout_s=warmup_timeout_s)
         finally:
             eng.timeout = _ENGINE_COMMAND_TIMEOUT_S
@@ -946,6 +993,9 @@ def play_one_game(
     syzygy_adjudicator: Any | None = None,
     syzygy_adjudicate_max_pieces: int = 7,
     game: object = None,
+    move_timeout_s: float | None = None,
+    move_timeout_margin_s: float = _MOVE_TIMEOUT_MARGIN_S,
+    first_move_allowance_s: float = _ENGINE_START_TIMEOUT_S,
 ) -> GameRecord:
     """Play one game. Result string is in {"1-0","0-1","1/2-1/2"}.
 
@@ -973,6 +1023,7 @@ def play_one_game(
     plies = 0
     moves: list[chess.Move] = []
     move_records: list[MoveRecord] = []
+    moved: set[chess.Color] = set()  # colours whose engine has had its first move
     while not board.is_game_over(claim_draw=True) and plies < max_plies:
         tb_result = _tb_adjudicate_result(
             board,
@@ -996,17 +1047,15 @@ def play_one_game(
         else:
             limit = limit_w if white_to_move else limit_b
             enforce_nodes = enforce_nodes_w if white_to_move else enforce_nodes_b
-        if clock_mode:
-            own_clock_s = white_clock_s if white_to_move else black_clock_s
-            deadline_s: float | None = (
-                max(0.0, own_clock_s) + clock_grace_s + _NO_BESTMOVE_SLACK_S
-            )
-        elif limit.nodes is not None and not enforce_nodes:
-            deadline_s = _node_timeout_s(int(limit.nodes))
-        else:
-            # movetime: python-chess already bounds it (command timeout + time);
-            # enforced nodes: _play_node_limited has its own deadline.
-            deadline_s = None
+        first_move = board.turn not in moved
+        deadline_s = _move_deadline_s(
+            limit=limit, clock_mode=clock_mode,
+            own_clock_s=white_clock_s if white_to_move else black_clock_s,
+            clock_grace_s=clock_grace_s, enforce_nodes=enforce_nodes,
+            move_timeout_s=move_timeout_s, margin_s=move_timeout_margin_s,
+            first_move_allowance_s=first_move_allowance_s if first_move else 0.0,
+        )
+        moved.add(board.turn)
         started = time.monotonic()
         try:
             move_result = _play_move(
@@ -1119,6 +1168,9 @@ def _play_one_pairing(
     syzygy_adjudicate_max_pieces: int,
     clock_grace_ms: int = 0,
     game: object = None,
+    move_timeout_s: float | None = None,
+    move_timeout_margin_s: float = _MOVE_TIMEOUT_MARGIN_S,
+    first_move_allowance_s: float = _ENGINE_START_TIMEOUT_S,
 ) -> GameRecord:
     return play_one_game(
         white.engine,
@@ -1139,6 +1191,9 @@ def _play_one_pairing(
         syzygy_adjudicator=syzygy_adjudicator,
         syzygy_adjudicate_max_pieces=syzygy_adjudicate_max_pieces,
         game=game,
+        move_timeout_s=move_timeout_s,
+        move_timeout_margin_s=move_timeout_margin_s,
+        first_move_allowance_s=first_move_allowance_s,
     )
 
 
@@ -1548,6 +1603,18 @@ def main() -> None:
                        f"{_ENGINE_COMMAND_TIMEOUT_S:.0f}s -- the floor keeps the uciok/isready "
                        "handshake from timing out"
                    ))
+    p.add_argument("--engine-start-timeout-s", type=_positive_float, default=_ENGINE_START_TIMEOUT_S,
+                   help="bound on each engine's START (uci handshake + an isready ping at "
+                        "open, where a neural engine loads) and the allowance ADDED to each "
+                        "engine's first move of every game (ucinewgame + isready + a first "
+                        "search that may compile). Separate from the per-move bound.")
+    p.add_argument("--move-timeout-s", type=_positive_float, default=None,
+                   help="per-move bound for a bestmove under a clock or native go nodes "
+                        "(default: the move's budget + --move-timeout-margin-s: own clock + "
+                        f"grace, or nodes / {_SLOWEST_NODES_PER_S:.0f} per s). Past it the match "
+                        "stops UNSCORED and the event is logged.")
+    p.add_argument("--move-timeout-margin-s", type=_positive_float, default=_MOVE_TIMEOUT_MARGIN_S,
+                   help="margin added to the derived per-move bound")
     p.add_argument("--option-a", action="append", default=[], help="Set UCI option on A (Name=Value)")
     p.add_argument("--option-b", action="append", default=[], help="Set UCI option on B (Name=Value)")
     p.add_argument(
@@ -1708,11 +1775,13 @@ def main() -> None:
         eng_a = _open_warm_engine(
             args.engine_a, opts_a, nodes=warmup_nodes_a, label=args.label_a,
             warmup_timeout_s=float(args.warmup_timeout_s),
+            start_timeout_s=float(args.engine_start_timeout_s),
         )
         print(f"[match] opening B: {args.engine_b}")
         eng_b = _open_warm_engine(
             args.engine_b, opts_b, nodes=warmup_nodes_b, label=args.label_b,
             warmup_timeout_s=float(args.warmup_timeout_s),
+            start_timeout_s=float(args.engine_start_timeout_s),
         )
         side_a = EngineSide(
             label=args.label_a,
@@ -1835,9 +1904,17 @@ def main() -> None:
 
             return _write_live
 
+        # Execution bounds: recorded in the header, NOT fingerprinted -- a resume
+        # at a longer bound is the remedy for an engine that started slowly.
+        bounds = {
+            "engine_start_timeout_s": float(args.engine_start_timeout_s),
+            "move_timeout_s": args.move_timeout_s,
+            "move_timeout_margin_s": float(args.move_timeout_margin_s),
+        }
+        print(f"[match] bounds: {bounds}", flush=True)
         game_log = GameLogWriter(
             game_log_path, driver="match_vs_uci", settings=log_settings,
-            resuming=had_log,
+            resuming=had_log, info={"bounds": bounds},
         )
         print(f"[match] game log -> {game_log_path} (fingerprint {fingerprint})",
               flush=True)
@@ -1868,6 +1945,9 @@ def main() -> None:
                         syzygy_adjudicate_max_pieces=args.syzygy_adjudicate_max_pieces,
                         clock_grace_ms=args.clock_grace_ms,
                         game=i + 1,
+                        move_timeout_s=args.move_timeout_s,
+                        move_timeout_margin_s=args.move_timeout_margin_s,
+                        first_move_allowance_s=args.engine_start_timeout_s,
                     )
                 except MatchAborted as aborted:
                     offender = white if aborted.event["mover_color"] == "W" else black

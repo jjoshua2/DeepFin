@@ -61,25 +61,24 @@ def test_a_crash_is_not_scored_it_aborts_with_the_state_a_policy_needs() -> None
     assert event["result_if_mover_forfeits"] == "1-0"   # recorded, NOT applied
 
 
-def test_a_hang_under_native_go_nodes_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_hang_under_native_go_nodes_is_bounded() -> None:
+    """White's SECOND move never comes: judged by the per-move bound alone."""
     module = _module()
-    monkeypatch.setattr(module, "_node_timeout_s", lambda nodes: 1.0)
     started = time.monotonic()
     with pytest.raises(module.MatchAborted) as caught:
-        _game(module, ["--hang-at", "2"], [])
+        _game(module, ["--hang-at", "2"], [], move_timeout_s=1.0)
     assert time.monotonic() - started < 15.0   # was: forever
     event = caught.value.event
     assert event["kind"] == "no_bestmove_before_deadline"
     assert (event["mover_color"], event["ply"], event["deadline_s"]) == ("W", 3, 1.0)
 
 
-def test_a_hang_on_the_clock_is_bounded_and_records_the_clocks(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_hang_on_the_clock_is_bounded_and_records_the_clocks() -> None:
     module = _module()
-    monkeypatch.setattr(module, "_NO_BESTMOVE_SLACK_S", 0.5)
     started = time.monotonic()
     with pytest.raises(module.MatchAborted) as caught:
         _game(module, [], ["--hang-at", "1"], clock_base_w_ms=1000, clock_base_b_ms=1000,
-              clock_grace_ms=100)
+              clock_grace_ms=100, move_timeout_margin_s=0.5, first_move_allowance_s=0.0)
     assert time.monotonic() - started < 15.0
     event = caught.value.event
     assert event["kind"] == "no_bestmove_before_deadline"
@@ -137,7 +136,8 @@ def test_a_resumed_moves_csv_from_the_old_accounting_is_refused(tmp_path: Path) 
 
 def _run_main(tmp_path: Path, *extra: str, engine_b: tuple[str, ...] = ()) -> subprocess.CompletedProcess[str]:
     openings = tmp_path / "openings.epd"
-    openings.write_text(E4 + "\n")
+    if not openings.exists():
+        openings.write_text(E4 + "\n")
     env = {**os.environ, "PYTHONPATH": str(ROOT), "CUDA_VISIBLE_DEVICES": "", "OMP_NUM_THREADS": "1"}
     return subprocess.run(
         [sys.executable, str(ROOT / "scripts" / "match_vs_uci.py"),
@@ -188,3 +188,52 @@ def test_main_records_an_abort_event_and_scores_nothing(tmp_path: Path) -> None:
     event = json.loads(events[0])
     assert (event["kind"], event["offender"], event["offender_seat"]) == ("engine_terminated", "B", "B")
     assert (event["game_index"], event["a_is_white"], event["policy_applied"]) == (0, True, "abort_unscored")
+
+
+def test_a_first_move_that_compiles_is_not_judged_by_the_per_move_bound(tmp_path: Path) -> None:
+    """B's first search takes 3 s against a 1 s per-move bound: the start
+    allowance covers each engine's first move of a game, so it plays on."""
+    proc = _run_main(tmp_path, "--nodes", "10", "--move-timeout-s", "1",
+                     "--engine-start-timeout-s", "10", engine_b=("--sleep-at", "1:3"))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert len(_game_rows(tmp_path / "m.games.jsonl")) == 2
+    header = json.loads((tmp_path / "m.games.jsonl").read_text().splitlines()[0])
+    assert header["info"]["bounds"] == {
+        "engine_start_timeout_s": 10.0, "move_timeout_s": 1.0, "move_timeout_margin_s": 60.0,
+    }
+
+
+def test_an_engine_that_takes_35s_to_become_ready_plays_normally(tmp_path: Path) -> None:
+    """Default bounds; B answers its first isready after 35 s (a cold model load).
+
+    The isready ping at open absorbs it under --engine-start-timeout-s; before,
+    the first isready went out inside the first move's 30 s wait and aborted.
+    """
+    proc = _run_main(tmp_path, "--nodes", "10", engine_b=("--slow-ready", "35"))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "ready after 35." in proc.stdout
+    assert len(_game_rows(tmp_path / "m.games.jsonl")) == 2
+
+
+def test_a_hang_aborts_unscored_and_the_resume_completes_without_looping(tmp_path: Path) -> None:
+    """B (slow to start every time) never answers its 3rd go, once ever.
+
+    First run: abort, no game row, one event. The resume restarts B (slow again,
+    absorbed by the start bound), replays the game and finishes the match.
+    """
+    marker = tmp_path / "hung_once"
+    args = ("--nodes", "10", "--move-timeout-s", "1", "--engine-start-timeout-s", "10")
+    engine_b = ("--slow-ready", "2", "--hang-at", "3", "--hang-once-file", str(marker))
+    first = _run_main(tmp_path, *args, engine_b=engine_b)
+    assert first.returncode != 0
+    assert marker.exists()
+    assert _game_rows(tmp_path / "m.games.jsonl") == []
+    events = tmp_path / "m.games.jsonl.events.jsonl"
+    event = json.loads(events.read_text())
+    assert (event["kind"], event["offender"], event["deadline_s"]) == ("no_bestmove_before_deadline", "B", 1.0)
+
+    resumed = _run_main(tmp_path, *args, "--resume", engine_b=engine_b)
+    assert resumed.returncode == 0, resumed.stdout + resumed.stderr
+    assert [r["game_index"] for r in _game_rows(tmp_path / "m.games.jsonl")] == [0, 1]
+    assert len(events.read_text().splitlines()) == 1
+    assert "A score" in resumed.stdout

@@ -28,6 +28,7 @@ import hashlib
 import sys
 import threading
 import time
+from pathlib import Path
 
 import chess
 
@@ -42,6 +43,11 @@ def main() -> None:
     p.add_argument("--crash-at", type=int, default=0)
     p.add_argument("--hang-at", type=int, default=0)
     p.add_argument("--sleep-at", default="")
+    p.add_argument("--slow-ready", type=float, default=0.0,
+                   help="sleep this long before the process's FIRST readyok (a model load)")
+    p.add_argument("--hang-once-file", default="",
+                   help="with --hang-at: hang only if this file is absent, creating it "
+                        "(the hang happens once across restarts)")
     p.add_argument("--score-cp", type=int, default=None)
     p.add_argument("--nodes-step", type=int, default=100)
     p.add_argument("--stop-lag-nodes", type=int, default=0)
@@ -61,6 +67,7 @@ def main() -> None:
 
     board = chess.Board()
     go_count = 0
+    ready_once = False
     stop_event = threading.Event()
     worker: threading.Thread | None = None
 
@@ -112,6 +119,9 @@ def main() -> None:
             send("option name SyzygyPath type string default <empty>")
             send("uciok")
         elif line == "isready":
+            if args.slow_ready and not ready_once:
+                time.sleep(args.slow_ready)
+            ready_once = True
             send("readyok")
         elif line == "ucinewgame":
             board = chess.Board()
@@ -132,7 +142,12 @@ def main() -> None:
             if go_count == args.crash_at:
                 sys.exit(3)
             if go_count == args.hang_at:
-                continue
+                if not args.hang_once_file:
+                    continue
+                marker = Path(args.hang_once_file)
+                if not marker.exists():
+                    marker.write_text("hung\n")
+                    continue
             if go_count == sleep_at:
                 time.sleep(sleep_s)
             if go_count == args.illegal_at:

@@ -748,6 +748,10 @@ def test_engine_command_timeout_stays_at_the_backstop_without_a_warmup(
         "match_vs_uci.py",
         "--engine-a", "engine-a", "--engine-b", "engine-b",
         "--warmup-timeout-s", "1800",
+        # The START bound (handshake + isready) is separate and defaults to
+        # 600 s; held below the backstop here so only the warmup relaxation is
+        # under test.
+        "--engine-start-timeout-s", "120",
     ])
 
     with pytest.raises(RuntimeError, match="stop before playing"):
@@ -756,3 +760,42 @@ def test_engine_command_timeout_stays_at_the_backstop_without_a_warmup(
     assert timeouts["engine-a"] == 300.0
     assert timeouts["engine-b"] == 300.0
     assert module._ENGINE_COMMAND_TIMEOUT_S == 300.0
+
+
+def test_the_engine_start_bound_reaches_the_handshake_and_is_then_dropped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``--engine-start-timeout-s`` bounds the uci handshake and the isready ping;
+    every later command is back on the 300 s backstop."""
+    module = _load_match_vs_uci_module()
+    seen: dict[str, float] = {}
+    pinged: list[float] = []
+
+    class FakeEngine:
+        id: ClassVar[dict[str, str]] = {"name": "fake"}
+        options: ClassVar[dict[str, object]] = {}
+        timeout = 0.0
+
+        def ping(self) -> None:
+            pinged.append(self.timeout)
+
+        def quit(self) -> None:
+            return None
+
+        def close(self) -> None:
+            return None
+
+    def fake_open_engine(spec: str, cwd: str | None = None, *, timeout_s: float = 0.0):
+        del cwd
+        seen[spec] = timeout_s
+        eng = FakeEngine()
+        eng.timeout = timeout_s
+        return eng
+
+    monkeypatch.setattr(module, "_open_engine", fake_open_engine)
+    eng = module._open_warm_engine(
+        "engine-a", {}, nodes=None, label="A", warmup_timeout_s=1800.0, start_timeout_s=900.0,
+    )
+    assert seen["engine-a"] == 900.0
+    assert pinged == [900.0]          # the ping ran under the start bound
+    assert eng.timeout == 300.0       # and the backstop is restored after it
