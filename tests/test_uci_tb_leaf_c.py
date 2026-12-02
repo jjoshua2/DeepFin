@@ -162,8 +162,8 @@ class _ScriptedC:
         return self._generation
 
     def probe_dtz(self, _cboard) -> int | None:
-        """The scripted set has no DTZ: a positive-clock win/loss falls back
-        to the clock-0 rule (`_with_clock_rule`)."""
+        """The scripted set has no DTZ: a positive-clock win/loss keeps the
+        clock-0 rule (`_with_clock_rule`)."""
         return None
 
     def probe_wdl_batch(self, boards, generation: int) -> bytes | None:
@@ -218,30 +218,47 @@ def _apply_both(
                             cursed_as_draw=c.cursed_as_draw), results[1]
 
 
+def _reference_probe(path, *, cursed_as_draw: bool = True) -> tbmod.SyzygyProbe:
+    """The python-chess reference for :class:`CLeafProbe`: ``SyzygyProbe``
+    WITHOUT its own clock rule (``rule50_clock=False``), so every decisive
+    answer reaches ``_with_clock_rule``, which applies the C probe's rule."""
+    return tbmod.SyzygyProbe(path, cursed_as_draw=cursed_as_draw, rule50_clock=False)
+
+
 def _with_clock_rule(
     reference: tuple[np.ndarray, np.ndarray, int], py: tbmod.SyzygyProbe,
     leaves: list[CBoard], net: np.ndarray, *, with_indices: bool, cursed_as_draw: bool,
 ) -> tuple[np.ndarray, np.ndarray, int]:
-    """``SyzygyProbe``'s answers with ``CLeafProbe``'s one deliberate
-    difference applied: under ``Syzygy50MoveRule`` a decisive answer at a
-    positive halfmove clock is decided by python-chess's DTZ for the leaf
-    (``_wdl_adjusted_for_rule50``: kept, or a DRAW), and with no DTZ answer it
-    is no TB answer (the net's row stays, a probe but not a hit). The
-    reference probe's ``hits`` counter is corrected too."""
+    """The clock-blind reference's answers (`_reference_probe`) with
+    ``CLeafProbe``'s clock rule applied: under ``Syzygy50MoveRule`` a decisive
+    answer at a positive halfmove clock goes through
+    ``tablebase.rule50_leaf_status`` with python-chess's DTZ for the leaf (a
+    DRAW at ``|dtz| + clock >= 101``, no answer at 100, decisive at ``<= 99``
+    only when the leaf's board is repetition-free since its zeroing move), and
+    is no TB answer otherwise (the net's row stays, a probe but not a hit). The
+    reference probe's ``hits`` counter is corrected too. The history condition
+    is the C board's own (``repetition_free_since_zeroing``), checked against
+    python-chess in `test_repetition_free_since_zeroing_matches_python_chess`;
+    this differential compares the two probers, not the rule."""
     wdl, solved, hits = reference
     if not cursed_as_draw:
         return reference
+    assert not py._rule50_clock, "the reference must be clock-blind (_reference_probe)"
     wdl, solved = wdl.copy(), solved.copy()
     rows = (np.arange(len(leaves), dtype=np.int32) + 3)[::-1] if with_indices else None
     for j, cb in enumerate(leaves):
-        if solved[j] in (1, -1) and int(cb.halfmove_clock) != 0:
-            row = j if rows is None else int(rows[j])
-            dtz = _python_chess_dtz(py, cb)
-            if dtz is not None and (dtz > 0) == (solved[j] == 1):
-                if abs(tbmod._wdl_adjusted_for_rule50(dtz, int(cb.halfmove_clock))) == 1:
-                    wdl[row] = tbmod._DRAW_LOGITS
-                    solved[j] = 2
-                continue
+        clock = int(cb.halfmove_clock)
+        if solved[j] not in (1, -1) or clock == 0:
+            continue
+        row = j if rows is None else int(rows[j])
+        status = tbmod.rule50_leaf_status(
+            2 if solved[j] == 1 else -2, clock, dtz=lambda cb=cb: _python_chess_dtz(py, cb))
+        if status in (1, -1) and not cb.repetition_free_since_zeroing():
+            status = None
+        if status == 2:
+            wdl[row] = tbmod._DRAW_LOGITS
+            solved[j] = 2
+        elif status is None:
             wdl[row] = net[row]
             solved[j] = 0
             hits -= 1
@@ -278,7 +295,7 @@ def test_c_leaf_probe_writes_what_syzygy_probe_writes(
     monkeypatch.setattr(tbmod, "get_tablebase", lambda _path: table)
     stub = _ScriptedC()
     monkeypatch.setattr(tb_leaf, "_tb_ext", stub)
-    py = tbmod.SyzygyProbe("stub", cursed_as_draw=cursed_as_draw)
+    py = _reference_probe("stub", cursed_as_draw=cursed_as_draw)
     c = CLeafProbe(_loaded(5), cursed_as_draw=cursed_as_draw)
     # Both derive 5 (python-chess from its "KQRvKR" key, C from the largest
     # WDL table name), so the 6-man leaves exercise the filter.
@@ -552,7 +569,7 @@ def test_startup_gate_requires_the_leaf_batch_symbols(monkeypatch) -> None:
     from chess_anti_engine.uci import selfcheck as sc
 
     real = ext_check.missing_symbols
-    for symbol in ("probe_wdl_batch", "generation"):
+    for symbol in ("probe_wdl_batch", "generation", "probe_dtz"):
         monkeypatch.setattr(
             ext_check, "missing_symbols",
             lambda name, symbols, _s=symbol: (
@@ -663,7 +680,7 @@ def test_c_leaf_differential_against_python_chess(tables: str, capsys) -> None:
     mismatches: list[str] = []
     seven_diffs = 0
     for rule50 in (True, False):
-        py = tbmod.SyzygyProbe(tables, cursed_as_draw=rule50)
+        py = _reference_probe(tables, cursed_as_draw=rule50)
         c = CLeafProbe(loaded, cursed_as_draw=rule50)
         prefiltered = [cb for cb in leaves if cb.castling == 0
                        and (cb.occ_white | cb.occ_black).bit_count() <= c.max_pieces]
@@ -733,7 +750,7 @@ def test_missing_tables_inside_the_piece_limit_agree(tables: str, tmp_path: Path
                 boards.append(CBoard.from_board(b))
                 n += 1
     for rule50 in (True, False):
-        py = tbmod.SyzygyProbe(path, cursed_as_draw=rule50)
+        py = _reference_probe(path, cursed_as_draw=rule50)
         c = CLeafProbe(loaded, cursed_as_draw=rule50)
         assert py.max_pieces == c.max_pieces == 4
         answered = 0
@@ -759,7 +776,7 @@ def test_leaf_probes_under_concurrent_reinit_never_answer_from_another_set(
     kq_only = _subset(tmp_path / "kq", tables, ("KQvK",))
     loaded = tb_root.load(tables)
     probe = CLeafProbe(loaded, cursed_as_draw=True)
-    py = tbmod.SyzygyProbe(tables, cursed_as_draw=True)
+    py = _reference_probe(tables, cursed_as_draw=True)
     rng = random.Random(11)
     leaves = []
     while len(leaves) < 256:
@@ -769,7 +786,7 @@ def test_leaf_probes_under_concurrent_reinit_never_answer_from_another_set(
     want = np.zeros((len(leaves), 3), dtype=np.float32)
     want_solved = np.zeros(len(leaves), dtype=np.int8)
     py.apply(leaves, want, solved_out=want_solved)
-    # CLeafProbe's clock rule (`_with_clock_rule`): DTZ-decided at a positive clock.
+    # CLeafProbe's clock rule (`_with_clock_rule`).
     want, want_solved, _ = _with_clock_rule(
         (want, want_solved, 0), py, leaves, np.zeros_like(want),
         with_indices=False, cursed_as_draw=True,
@@ -863,7 +880,7 @@ from chess_anti_engine.model import ModelConfig, build_model
 import numpy as np
 import chess.syzygy
 from chess_anti_engine.tablebase import (
-    _DRAW_LOGITS, _LOSS_LOGITS, _WIN_LOGITS, SyzygyProbe, _wdl_adjusted_for_rule50, get_tablebase,
+    _DRAW_LOGITS, _LOSS_LOGITS, _WIN_LOGITS, SyzygyProbe, get_tablebase, rule50_leaf_status,
 )
 from chess_anti_engine.uci import tb_root
 from chess_anti_engine.uci.search import SearchWorker
@@ -888,11 +905,12 @@ w = SearchWorker(ev(), device="cpu",
 if mode == "pool1":
     w.install_multi_gpu_pucv([ev()], gather=24, as_factories=False)
 class ClockRuleSyzygyProbe(SyzygyProbe):
-    """python-chess's leaf probe with CLeafProbe's one deliberate difference:
-    under the 50-move rule a decisive answer at a positive halfmove clock is
-    decided by python-chess's DTZ (kept, or a DRAW past the clock's budget),
-    and with no DTZ table it is no TB answer (the row the search wrote stays,
-    a probe but not a hit)."""
+    """python-chess's clock-blind leaf probe (rule50_clock=False) with
+    CLeafProbe's clock rule: under the 50-move rule a decisive answer at a
+    positive halfmove clock goes through rule50_leaf_status with python-chess's
+    DTZ (a DRAW, no answer at the 100 edge, or kept only when the leaf board is
+    repetition-free since its zeroing move), and is no TB answer otherwise (the
+    row the search wrote stays, a probe but not a hit)."""
 
     def apply(self, leaf_cboards, wdl, indices=None, solved_out=None):
         before = wdl.copy()
@@ -900,20 +918,27 @@ class ClockRuleSyzygyProbe(SyzygyProbe):
         if not self.cursed_as_draw:
             return hits
         tb = get_tablebase(self._path)
+
+        def dtz_of(cb):
+            try:
+                return int(tb.probe_dtz(chess.Board(cb.fen())))
+            except (KeyError, IndexError, chess.syzygy.MissingTableError):
+                return None
+
         for j, cb in enumerate(leaf_cboards):
             i = j if indices is None else int(indices[j])
             won = np.array_equal(wdl[i], _WIN_LOGITS)
             decisive = won or np.array_equal(wdl[i], _LOSS_LOGITS)
             if int(cb.halfmove_clock) != 0 and decisive and not np.array_equal(wdl[i], before[i]):
-                try:
-                    dtz = int(tb.probe_dtz(chess.Board(cb.fen())))
-                except (KeyError, IndexError, chess.syzygy.MissingTableError):
-                    dtz = 0
-                if dtz != 0 and (dtz > 0) == won:
-                    if abs(_wdl_adjusted_for_rule50(dtz, int(cb.halfmove_clock))) == 1:
-                        wdl[i] = _DRAW_LOGITS
-                        if solved_out is not None:
-                            solved_out[j] = 2
+                status = rule50_leaf_status(2 if won else -2, int(cb.halfmove_clock),
+                                            dtz=lambda cb=cb: dtz_of(cb))
+                if status in (1, -1) and not cb.repetition_free_since_zeroing():
+                    status = None
+                if status == 2:
+                    wdl[i] = _DRAW_LOGITS
+                    if solved_out is not None:
+                        solved_out[j] = 2
+                if status is not None:
                     continue
                 wdl[i] = before[i]
                 if solved_out is not None:
@@ -922,8 +947,8 @@ class ClockRuleSyzygyProbe(SyzygyProbe):
                 self.hits -= 1
         return hits
 
-probe = (ClockRuleSyzygyProbe(path, cursed_as_draw=rule50) if probe_kind == "py"
-         else CLeafProbe(tables, cursed_as_draw=rule50))
+probe = (ClockRuleSyzygyProbe(path, cursed_as_draw=rule50, rule50_clock=False)
+         if probe_kind == "py" else CLeafProbe(tables, cursed_as_draw=rule50))
 w.set_tb_probe(probe)
 w.set_tb_root(tb_root.RootTablebase(tables, rule50=rule50))
 CASES = json.loads(sys.argv[5])
