@@ -2771,6 +2771,116 @@ def _flush_buffered_upload_to_inbox(
     return final
 
 
+_UPLOAD_ROUTE_RE = re.compile(r"^/v1/(?:trials/[^/]+/)?upload_shard$")
+_ARENA_ROUTE_RE = re.compile(r"^/v1/(?:trials/[^/]+/)?upload_arena_result$")
+# Multipart framing around the shard: boundaries and part headers. Generous,
+# because a legitimate upload refused here is lost selfplay.
+_UPLOAD_MULTIPART_SLACK_BYTES = 1024 * 1024
+# The floor for every other POST body (lease, bad-shard report, seed dole).
+_DEFAULT_POST_BODY_CAP_BYTES = 1024 * 1024
+# The arena route compares its OWN re-serialisation (`json.dumps(sort_keys=
+# True)`) against `arena_max_body_bytes`, which is the same length as what a
+# worker sends (`requests` json= uses the same separators) but can be shorter
+# for a client that pads with whitespace. Refusing at 2x the route cap leaves
+# that margin to the route, which answers anything in between itself.
+_ARENA_RAW_BODY_FACTOR = 2
+
+
+class _RequestBodyCap:
+    """Refuse an over-cap request body BEFORE the route reads it.
+
+    ⚑ WHY THIS HAS TO BE MIDDLEWARE. FastAPI reads the whole request body --
+    `request.form()` for `File(...)`, `request.body()` for `Body(...)` --
+    BEFORE it resolves any dependency, authentication included. So every
+    in-route bound here (`max_upload_mb`, `arena_max_body_bytes`,
+    `seed_dole_max_body_bytes`) ran after the bytes were already spooled to a
+    temp file (multipart) or held in memory (JSON), and so did the 401.
+    Measured before this existed: an 8 MiB multipart POST to `/v1/upload_shard`
+    with NO credential was spooled in full before the 401, and nothing bounded
+    its size. On a LAN that is a nuisance; on a port open to volunteers it is
+    anonymous disk and memory exhaustion.
+
+    A declared `Content-Length` over the cap is answered without reading a
+    byte -- 413, except on a route whose protocol needs a different terminal
+    answer (`cap_for` returns it). A body sent without one (chunked) is counted
+    as it streams and cut off at the cap with 413. The caps are derived from
+    the existing per-route limits, so no request that the route itself would
+    accept is refused here.
+
+    ⚑ THE ARENA ROUTE ANSWERS AN OVERSIZED RESULT WITH 200 `terminal: true`,
+    NOT 413, and so must this. The worker drains arena results in timestamp
+    order and keeps (and `break`s on) anything not accepted; only `terminal`
+    moves a permanently refused file out of the queue. A 413 here would wedge
+    the head of that queue forever (Codex review of #1606). Workers send
+    arena results with a Content-Length, so the declared-length path is the
+    one that carries this answer.
+    """
+
+    def __init__(self, app: Any, *, cap_for: Any) -> None:
+        self.app = app
+        self.cap_for = cap_for
+
+    @staticmethod
+    async def _answer(send: Any, status: int, content: dict[str, Any]) -> None:
+        body = json.dumps(content).encode("utf-8")
+        await send({
+            "type": "http.response.start",
+            "status": status,
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(body)).encode("ascii")),
+                (b"connection", b"close"),
+            ],
+        })
+        await send({"type": "http.response.body", "body": body})
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        rule = self.cap_for(str(scope.get("method", "")), str(scope.get("path", "")))
+        if rule is None:
+            await self.app(scope, receive, send)
+            return
+        cap, terminal_body = rule
+        declared: int | None = None
+        for key, value in scope.get("headers") or ():
+            if key.lower() == b"content-length":
+                try:
+                    declared = int(value)
+                except ValueError:
+                    await self._answer(send, 400, {"detail": "invalid Content-Length"})
+                    return
+        if declared is not None and declared > cap:
+            if terminal_body is not None:
+                await self._answer(send, 200, terminal_body(declared))
+            else:
+                await self._answer(
+                    send, 413, {"detail": f"request body too large: {declared} > {cap} bytes"},
+                )
+            return
+
+        # FastAPI's body reader re-raises an HTTPException raised from inside
+        # `receive` unchanged (anything else becomes a 400), so a chunked body
+        # cut off here still answers 413 through the normal error path.
+        from fastapi import HTTPException
+
+        received = 0
+
+        async def capped_receive() -> Any:
+            nonlocal received
+            message = await receive()
+            if message.get("type") == "http.request":
+                received += len(message.get("body", b""))
+                if received > cap:
+                    raise HTTPException(
+                        status_code=413, detail=f"request body too large: over {cap} bytes",
+                    )
+            return message
+
+        await self.app(scope, capped_receive, send)
+
+
 def create_app(
     *,
     server_root: str | Path = "server",
@@ -2845,9 +2955,11 @@ def create_app(
     from .access import BANS_FILENAME, AccessGuard, BannedIdentity, RateLimited
     from .auth import UserRecord as _UserRecord
     from .auth import (
+        InvalidUsername,
         VerifiedCredentialCache,
         WeakPassword,
         check_new_password,
+        check_new_username,
         hash_password,
         verify_password,
         load_user_stats,
@@ -2905,7 +3017,11 @@ def create_app(
         source="create_app",
     )
   # `_log`, not `log`: the create_app-local logger is bound further down.
-    _log.info(
+  # ⚑ WARNING when ENABLED: under uvicorn's logging config INFO records from
+  # this package never reach server.log, and an operator must be able to see
+  # that the server is creating accounts for strangers. The disabled (LAN
+  # default) line stays at INFO so a normal start logs nothing new.
+    (_log.warning if self_register_enabled else _log.info)(
         "worker self-registration is %s",
         f"ENABLED (unknown usernames will create accounts, up to "
         f"{self_register_cap} accounts in total)" if self_register_enabled
@@ -2985,6 +3101,43 @@ def create_app(
             _flush_ready_upload_accumulators(force_age=False, force_all=True)
 
     app = FastAPI(title="chess-anti-engine server", version="0.1", lifespan=_lifespan)
+
+    upload_body_cap = max(0, int(max_upload_mb)) * 1024 * 1024 + _UPLOAD_MULTIPART_SLACK_BYTES
+    # A route cap <= 0 means "disabled" for the arena and seed-dole bounds, so
+    # the middleware then steps aside rather than re-imposing one.
+    post_body_cap: int | None = (
+        None if int(seed_dole_max_body_bytes) <= 0
+        else max(_DEFAULT_POST_BODY_CAP_BYTES, int(seed_dole_max_body_bytes))
+    )
+    arena_body_cap: int | None = (
+        None if int(arena_max_body_bytes) <= 0
+        else _ARENA_RAW_BODY_FACTOR * int(arena_max_body_bytes)
+    )
+
+    def _arena_terminal_body(declared: int) -> dict[str, Any]:
+        # Same shape as `_upload_arena_result_impl`'s own size refusal; the
+        # worker switches on `terminal`.
+        return {
+            "stored": False,
+            "rejected": True,
+            "terminal": True,
+            "reason_code": "arena_body_too_large",
+            "reason": (
+                f"arena result body is {declared} bytes, over the "
+                f"{int(arena_max_body_bytes)} byte limit"
+            ),
+        }
+
+    def _body_cap_for(method: str, path: str) -> tuple[int, Any] | None:
+        if method != "POST":
+            return None
+        if _UPLOAD_ROUTE_RE.fullmatch(path):
+            return upload_body_cap, None
+        if _ARENA_ROUTE_RE.fullmatch(path):
+            return None if arena_body_cap is None else (arena_body_cap, _arena_terminal_body)
+        return None if post_body_cap is None else (post_body_cap, None)
+
+    app.add_middleware(_RequestBodyCap, cap_for=_body_cap_for)
 
     _trial_id_re = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 
@@ -3903,6 +4056,9 @@ def create_app(
         write plaintext.
         """
         access_guard.check_registration_allowed(ip)
+  # The name becomes a path component, a users.json key and a log argument;
+  # refuse one that cannot safely be all three before anything else is spent.
+        check_new_username(username)
   # Cheap early refusal from the cached view, so a full server spends no KDF
   # work. NOT the enforcement -- that is the recheck under the locks below.
         _check_account_cap(len(auth_cache.users()))
@@ -3956,7 +4112,7 @@ def create_app(
   # `note_registration`. The loser is an ordinary sign-in from here on.
             auth_cache.invalidate()
             if not verify_password(password, record):
-                _log.info(
+                _log.warning(
                     "first-connect for %r from %s lost the registration race and "
                     "its password does not match the stored credential",
                     username, ip or "?",
@@ -3965,7 +4121,10 @@ def create_app(
             return record
 
         auth_cache.invalidate()
-        _log.info(
+  # WARNING, not INFO: account creation by an unknown client is THE event an
+  # operator of an open server needs to see, and INFO from this package is
+  # discarded under uvicorn (see the seed-dole GRANTED line for the measurement).
+        _log.warning(
             "registered new worker account %r from %s (trust-on-first-use)",
             username, ip or "?",
         )
@@ -4080,6 +4239,12 @@ def create_app(
                     access_guard.note_auth_failure(ip, username)
                     raise HTTPException(
                         status_code=401, detail="bad password",
+                    ) from exc
+                except InvalidUsername as exc:
+  # 400 and uncharged, for the same reason as a weak password below: the name
+  # is unacceptable, not wrong, and retrying it will never succeed.
+                    raise HTTPException(
+                        status_code=400, detail=f"cannot register: {exc}",
                     ) from exc
                 except WeakPassword as exc:
   # 400, not 401: the credential is not wrong, it is unacceptable, and a

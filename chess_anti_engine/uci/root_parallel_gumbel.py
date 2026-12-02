@@ -1337,7 +1337,8 @@ class RootParallelGumbelPool:
         q_hat = np.where(visited, qs, mixed_value)
         min_q = float(q_hat.min())
         max_q = float(q_hat.max())
-        q_denom = max(max_q - min_q, 1e-8)
+        # Same spread floor as gss_score_and_halve (#1582; 1e-8 = legacy).
+        q_denom = max(max_q - min_q, float(self._gcfg.q_spread_floor))
         max_visit = int(visits.max(initial=0))
         q_scale = _root_sigma_scale(max_visit=max_visit, cfg=self._gcfg)
 
