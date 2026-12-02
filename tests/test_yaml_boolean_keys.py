@@ -234,6 +234,27 @@ def test_a_real_boolean_is_accepted(key: str, value: bool) -> None:
     assert flatten_run_config_defaults({key: value, **companions})[key] is value
 
 
+def test_an_integer_for_a_boolean_key_names_the_fix() -> None:
+    with pytest.raises(ValueError, match="use true/false, not 0/1"):
+        flatten_run_config_defaults({"syzygy_adjudicate": 0})
+
+
+def test_a_rejected_mid_run_reload_reaches_the_trainer_log(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The trainer log is train.sh's stdout capture; the reload failure is printed
+    there, not only sent to the logging module."""
+    path = tmp_path / "live.yaml"
+    path.write_text(yaml.safe_dump({"selfplay": {"syzygy_adjudicate": 1}}), encoding="utf-8")
+    config: dict = {"syzygy_adjudicate": True}
+    _reload_yaml_into_config(config, str(path), live_reload=True)
+    out = capsys.readouterr().out
+    assert "[trial] WARNING: YAML reload failed" in out
+    assert "use true/false, not 0/1" in out
+    assert "the previous config stays in force" in out
+    assert config["syzygy_adjudicate"] is True
+
+
 def test_a_mid_run_reload_with_a_quoted_false_keeps_the_old_config(tmp_path: Path) -> None:
     path = tmp_path / "live.yaml"
     path.write_text(yaml.safe_dump({"selfplay": {"syzygy_adjudicate": True}}), encoding="utf-8")

@@ -536,8 +536,8 @@ def _check_boolean_run_values(cfg: dict[str, Any]) -> None:
         value = cfg.get(key)
         if value is not None and not isinstance(value, bool):
             raise ValueError(
-                f"YAML {key!r} must be a boolean (true/false), got "
-                f"{type(value).__name__}"
+                f"YAML {key!r} must be a boolean: use true/false, not 0/1 "
+                f"(got {type(value).__name__} {value!r})"
             )
 
 
