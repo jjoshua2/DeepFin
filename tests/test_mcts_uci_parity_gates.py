@@ -507,6 +507,82 @@ def test_uci_searchmoves_uses_filtered_gumbel_path_with_walkers(
         worker.close()
 
 
+def _abandon_route_worker(monkeypatch: pytest.MonkeyPatch) -> tuple[SearchWorker, list[dict[str, Any]]]:
+    """A worker whose classic Gumbel chunk is a spy recording its kwargs."""
+    calls: list[dict[str, Any]] = []
+    worker = SearchWorker(
+        _ZeroEvaluator(), device="cpu", chunk_sims=4, n_walkers=1,
+        gumbel_cfg=GumbelConfig(simulations=4, topk=4, temperature=0.0, add_noise=False),
+    )
+
+    def fake_gumbel(*args: Any, **kwargs: Any) -> float:
+        calls.append(kwargs)
+        return 0.25
+
+    monkeypatch.setattr(worker, "_run_gumbel_chunk", fake_gumbel)
+    return worker, calls
+
+
+@pytest.mark.parametrize("open_ended", [False, True])
+def test_a_restricted_chunk_beside_a_pool_passes_the_same_abandon_handle(
+    monkeypatch: pytest.MonkeyPatch, open_ended: bool,
+) -> None:
+    """`searchmoves` beside a live multi-GPU pool (`_run_restricted_chunk_beside_pool`):
+    the primary's run and the rerun on the pool's devices after a primary
+    failure both get `_chunk_abandon_event`'s handle -- None for a clocked /
+    node-bounded chunk, the phase's stop event for an open-ended one."""
+    board = chess.Board()
+    allowed = {int(move_to_index(chess.Move.from_uci("e2e4"), board))}
+    worker, calls = _abandon_route_worker(monkeypatch)
+    stop = threading.Event()
+    want = stop if open_ended else None
+    try:
+        monkeypatch.setattr(worker, "_rows_source", lambda: object())
+        worker._run_one_chunk(4, board, stop, None, allowed, True, abandon_on_stop=open_ended)
+        assert [c.get("abandon_event", "missing") for c in calls] == [want]
+        assert type(calls[0]["evaluator"]).__name__ == "GuardedPrimaryEvaluator"
+        # The primary has failed: the same chunk on the pool's devices.
+        calls.clear()
+        worker._primary_failed = True
+        monkeypatch.setattr(uci_search, "PoolRowsEvaluator", lambda _source: "pool-rows")
+        worker._run_one_chunk(4, board, stop, None, allowed, True, abandon_on_stop=open_ended)
+        assert [c.get("abandon_event", "missing") for c in calls] == [want]
+        assert calls[0]["evaluator"] == "pool-rows"
+    finally:
+        worker.close()
+
+
+@pytest.mark.parametrize("open_ended", [False, True])
+def test_the_rpg_device_failure_fallback_passes_the_same_abandon_handle(
+    monkeypatch: pytest.MonkeyPatch, open_ended: bool,
+) -> None:
+    """A root-parallel Gumbel device fails: the pool is retired and the SAME go
+    continues on the classic path, whose chunk gets `_chunk_abandon_event`'s
+    handle like any other."""
+    from chess_anti_engine.uci.root_parallel_gumbel import RPGDeviceFailure
+
+    board = chess.Board()
+    worker, calls = _abandon_route_worker(monkeypatch)
+    stop = threading.Event()
+    try:
+        worker._rpg_pool = object()
+
+        def failing_rpg(*_args: Any, **_kwargs: Any) -> tuple[float, int]:
+            raise RPGDeviceFailure("cuda:1", "raised", "test")
+
+        def retire(_exc: Any, _board: Any) -> None:
+            worker._rpg_pool = None
+
+        monkeypatch.setattr(worker, "_run_rpg_chunk", failing_rpg)
+        monkeypatch.setattr(worker, "_retire_rpg_after_failure", retire)
+        monkeypatch.setattr(worker, "_pre_expand_root_for_pool", lambda *_a, **_k: None)
+        worker._run_one_chunk(4, board, stop, None, None, True, abandon_on_stop=open_ended)
+        assert [c.get("abandon_event", "missing") for c in calls] == [stop if open_ended else None]
+    finally:
+        worker._rpg_pool = None
+        worker.close()
+
+
 def test_uci_build_engine_threads_policy_encoding_into_gumbel_config() -> None:
     from chess_anti_engine.uci.__main__ import _build_engine
 

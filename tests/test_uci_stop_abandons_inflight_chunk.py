@@ -191,10 +191,13 @@ def test_root_full_width_refuses_an_abandon_hook_and_uci_does_not_pass_one() -> 
                                 add_noise=False, root_full_width=True),
     )
     w._minibatch_size = 16
+    stop = threading.Event()
     try:
-        completed, fired = _abandon_after(w, ev, board, 1, 256)
-        assert not fired  # ran to the end of the chunk
-        assert completed >= 256
+        assert w._chunk_abandon_event(stop, True) is None
+        ev.after, ev.event = _ROOT_EVAL_CALLS + 1, stop
+        result = w.run(board, stop_event=stop, deadline=Deadline(None), max_nodes=None,
+                       stop_sensitive=True)
+        assert result.nodes >= 256  # the chunk in flight ran to its end
     finally:
         w.close()
 
