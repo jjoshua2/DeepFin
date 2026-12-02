@@ -450,7 +450,7 @@ def _valid_result(**search: Any) -> dict[str, Any]:
 
 
 def test_validate_marks_overlapping_or_unexplained_time_and_lost_calls_invalid() -> None:
-    ok_checks = {"unwrapped_searches": 0, "ledgers": 1, "wrapper_calls_after_ready": 5,
+    ok_checks = {"unwrapped_searches": 0, "health_rechecks": 0, "ledgers": 1, "wrapper_calls_after_ready": 5,
                  "evaluator_forwards_after_ready": 5}
     assert sst.validate(_valid_result(), ok_checks, 0.10) == []
     # A fake overlapping stage: the stages claim more time than the search had.
@@ -473,6 +473,15 @@ def test_compare_refuses_an_invalid_run(tmp_path: Path) -> None:
         sst.main(["compare", *(str(tmp_path / f"r{i}") for i in range(4))])
 
 
+def test_compare_refuses_a_summary_that_was_never_validated(tmp_path: Path) -> None:
+    for i in range(4):
+        (tmp_path / f"r{i}").mkdir()
+        summary = {"timed": {}} if i == 1 else {"valid": True, "timed": {}}
+        (tmp_path / f"r{i}" / "summary.json").write_text(json.dumps(summary))
+    with pytest.raises(SystemExit, match=r"invalid runs(.|\n)*r1"):
+        sst.main(["compare", *(str(tmp_path / f"r{i}") for i in range(4))])
+
+
 def test_a_search_that_ends_on_a_replaced_evaluator_is_counted(tmp_path: Path) -> None:
     class _Worker:
         def __init__(self, ev: Any) -> None:
@@ -484,3 +493,97 @@ def test_a_search_that_ends_on_a_replaced_evaluator_is_counted(tmp_path: Path) -
     assert trace.unwrapped_searches == 0
     trace.search_returned(_Worker(_Inner()))  # a rebuild / health re-check installed a bare evaluator
     assert trace.unwrapped_searches == 1
+
+
+def test_a_missing_unreadable_or_incomplete_check_file_makes_the_run_invalid(tmp_path: Path) -> None:
+    for checks, why in ((None, "missing or unreadable"), ({"ledgers": 1}, "incomplete")):
+        reasons = sst.validate(_valid_result(), checks, 0.10)
+        assert any(why in r for r in reasons), (checks, reasons)
+    bad = tmp_path / "check.json"
+    bad.write_text("{not json")
+    assert sst.read_checks(bad) is None
+    assert sst.read_checks(tmp_path / "absent.json") is None
+    bad.write_text("[1, 2]")
+    assert sst.read_checks(bad) is None
+
+
+def test_a_traced_run_without_the_engine_check_file_is_refused_and_compare_rejects_it(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    out = tmp_path / "r"
+
+    def no_check_file(*_a: Any, **_k: Any) -> dict[str, Any]:
+        rec = {"i": 0, "thread": 1, "method": "evaluate_inplace_async", "rows": 8, "live_rows": None,
+               "profiled": False, "t0": 10, "call_ns": 50, "t_end": 60}
+        (out / "calls.jsonl").write_text(json.dumps(rec) + "\n")
+        return {"ready_s": 1.0, "transcript": [], "returncode": 0,
+                "searches": [{"rep": 0, "fen": "x", "go_ns": 0, "bestmove_ns": 100, "wall_s": 1e-7,
+                              "bestmove": "e2e4", "nodes": 1, "nps": 1}]}
+
+    monkeypatch.setattr(sst, "drive", no_check_file)
+    with pytest.raises(SystemExit, match=r"check\.json is missing"):
+        sst.main(["run", "--checkpoint", "c", "--device", "cpu", "--out", str(out), "--max-residual-share", "1"])
+    assert json.loads((out / "summary.json").read_text())["valid"] is False
+
+
+def test_a_health_recheck_is_reported_as_itself_not_as_a_count_mismatch(tmp_path: Path) -> None:
+    trace = sst.Trace(tmp_path / "c", None, None)
+    trace.wrapper = sst.TimedEvaluator(_Inner(), trace)
+    trace.mark_ready()
+    anchor = trace.ready_at
+    trace.mark_ready()  # the engine's game-boundary health re-check warms the search again
+    assert trace.ready_at == anchor, "the anchor does not move"
+    assert trace.rechecks == 1
+    checks = {"unwrapped_searches": 0, "health_rechecks": 1, "ledgers": 1, "wrapper_calls_after_ready": 5,
+              "evaluator_forwards_after_ready": 2}
+    reasons = sst.validate(_valid_result(), checks, 0.10)
+    assert any("health re-check" in r for r in reasons)
+    assert not any("forwards after warm-up" in r for r in reasons), "the reset counter is not a lost call"
+
+
+_GOOD_CHECKS = {"unwrapped_searches": 0, "health_rechecks": 0, "ledgers": 1, "wrapper_calls_after_ready": 5,
+                "evaluator_forwards_after_ready": 5}
+
+
+@pytest.mark.parametrize("field", ["unwrapped_searches", "health_rechecks", "ledgers", "wrapper_calls_after_ready",
+                                   "evaluator_forwards_after_ready"])
+@pytest.mark.parametrize("value", [None, "0", "5", True, False, 5.0, -1, 0])
+def test_check_values_must_be_plain_integers_in_range(field: str, value: Any) -> None:
+    plain_int = type(value) is int
+    if plain_int and value == 0 and field in ("unwrapped_searches", "health_rechecks"):
+        pytest.skip("0 is in range for a counter")
+    checks = {**_GOOD_CHECKS, field: value}
+    if field.endswith("_after_ready"):  # equal values must not hide a bad type
+        checks = {**checks, "wrapper_calls_after_ready": value, "evaluator_forwards_after_ready": value}
+    reasons = sst.validate(_valid_result(), checks, 0.10)
+    zero_ledgers = plain_int and (field, value) == ("ledgers", 0)
+    expected = "no evaluator forward counter" if zero_ledgers else "invalid values"
+    assert any(expected in r for r in reasons), (field, value, reasons)
+
+
+def test_both_counts_null_is_invalid() -> None:
+    checks = {**_GOOD_CHECKS, "wrapper_calls_after_ready": None, "evaluator_forwards_after_ready": None}
+    assert sst.validate(_valid_result(), checks, 0.10)
+    assert sst.validate(_valid_result(), _GOOD_CHECKS, 0.10) == []
+
+
+def test_every_refused_run_writes_valid_false(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The kernel-profile error path used to write summary.json before validation, without ``valid``."""
+    out = tmp_path / "r"
+
+    def kernel_error(*_a: Any, **_k: Any) -> dict[str, Any]:
+        rec = {"i": 0, "thread": 1, "method": "evaluate_inplace_async", "rows": 8, "live_rows": None,
+               "profiled": False, "t0": 10, "call_ns": 50, "t_end": 60}
+        (out / "calls.jsonl").write_text(json.dumps(rec) + "\n")
+        (out / "calls.jsonl.kernels.json").write_text(json.dumps({"error": "profiler failed"}))
+        (out / "calls.jsonl.check.json").write_text(json.dumps(_GOOD_CHECKS))
+        return {"ready_s": 1.0, "transcript": [], "returncode": 0,
+                "searches": [{"rep": 0, "fen": "x", "go_ns": 0, "bestmove_ns": 100, "wall_s": 1e-7,
+                              "bestmove": "e2e4", "nodes": 1, "nps": 1}]}
+
+    monkeypatch.setattr(sst, "drive", kernel_error)
+    with pytest.raises(SystemExit, match="profiler failed"):
+        sst.main(["run", "--checkpoint", "c", "--device", "cpu", "--out", str(out), "--max-residual-share", "1",
+                  "--kernel-profile-calls", "0:1"])
+    summary = json.loads((out / "summary.json").read_text())
+    assert summary["valid"] is False
+    assert any("profiler failed" in r for r in summary["invalid_reasons"])
