@@ -35,7 +35,13 @@ from chess_anti_engine.encoding._lc0_ext import CBoard
 from chess_anti_engine.tb import _tb_ext
 from chess_anti_engine.utils.syzygy import default_syzygy_path, missing_tablebase_dirs, syzygy_roots
 from scripts.tb_prober_equivalence import (
+    WIN_EDGE,
+    check_root_pick,
     compare_root,
+    edge_checks,
+    gen_rule50_edge,
+    judge_root_pick,
+    loaded_tables_for_harness,
     ep_must_be_refused,
     expected_answers,
     gen_bogus_ep,
@@ -738,3 +744,97 @@ def test_lifecycle_metadata_is_written_with_the_tables(tables, tmp_path: Path) -
     _interleave(lambda: _tb_ext.init(kqk), _tb_ext.free)
     assert loaded() == (None, [])
     assert _tb_ext.largest() == 0
+
+
+# ------------------------------------------- UCI root pick vs the rule-50 oracle
+
+
+def test_rule50_oracle_judge_rejects_the_wrong_tier() -> None:
+    """Table-free: the judge's hard tiers (a draw when a win exists, a loss when
+    a draw exists, a cursed draw over an edge win) and the reported-WDL check."""
+    classes = {"a1a2": 4, "b1b2": 0, "c1c2": -4, "d1d2": 3, "e1e2": 1}
+    assert judge_root_pick(classes, "a1a2", 2, rule50=True) == ""
+    assert "best available is win" in judge_root_pick(classes, "d1d2", 2, rule50=True)
+    assert "reported wdl 1" in judge_root_pick(classes, "a1a2", 1, rule50=True)
+    no_win = {k: v for k, v in classes.items() if k != "a1a2"}
+    assert judge_root_pick(no_win, "d1d2", 2, rule50=True) == ""
+    assert "win_edge" in judge_root_pick(no_win, "e1e2", 1, rule50=True)
+    drawn = {"b1b2": 0, "c1c2": -4, "f1f2": -1}
+    assert judge_root_pick(drawn, "f1f2", -1, rule50=True) == ""
+    assert "best available is draw" in judge_root_pick(drawn, "c1c2", -2, rule50=True)
+    assert judge_root_pick({"a1a2": 4, "b1b2": 0}, "b1b2", 0, rule50=False) != ""
+
+
+@needs_tables
+def test_uci_root_pick_obeys_the_rule50_oracle(tables) -> None:
+    """``tb_root.RootTablebase.root_move`` (C tables, the UCI root) against an
+    independent python-chess oracle, with ``Syzygy50MoveRule`` on and off:
+    a certain win is kept within the clock, an edge win beats every draw, a
+    draw never loses, and the reported WDL matches the pick. Boards include
+    clocks straddling each position's DTZ (``gen_rule50_edge``)."""
+    path, tb = tables
+    largest = _tb_ext.init(path)
+    tables_handle = loaded_tables_for_harness(path)
+    boards = [b for b in _class_sample(path, largest, per_class=2, seed=31)
+              if not b.castling_rights and not b.is_game_over()]
+    for cls in _covered_classes(path, largest):
+        rng = random.Random(f"edge:{cls}")
+        got = 0
+        for _ in range(200):
+            b = gen_rule50_edge(rng, cls, tb)
+            if b is not None and not b.is_game_over():
+                boards.append(b)
+                got += 1
+                if got == 8:
+                    break
+    seen = {"win_edge": 0, "rule50_win": 0, "clock_hi": 0}
+    for board in boards:
+        res = check_root_pick(board, tb, tables_handle)
+        assert res["pick_ok"], (board.fen(), res["pick_why"])
+        pick = res["picks"].get("rule50")
+        if pick is not None and len(pick) == 3:
+            seen["win_edge"] += pick[2] == WIN_EDGE
+            seen["rule50_win"] += pick[2] == 4 and board.halfmove_clock > 0
+        seen["clock_hi"] += board.halfmove_clock >= 90
+    assert all(seen.values()), seen
+
+
+@needs_tables
+def test_partial_table_sets_fail_closed(tables, tmp_path: Path) -> None:
+    """More men than the tables, a material without the tables its captures
+    resolve into, and WDL files without DTZ: every C answer is None or the
+    full set's answer, never a different value -- and both happen."""
+    path, _ = tables
+    res = edge_checks(path, tmp_path, n=80)
+    assert res["failures"] == 0, res["failed_rows"][:5]
+    t = res["tally"]
+    assert t["above_tables_n"]
+    assert t["above_tables_wdl_none"] == t["above_tables_n"]
+    assert 0 < t["missing_subtables_wdl_none"] < t["missing_subtables_n"]
+    assert t["wdl_only_n"]
+    assert t["wdl_only_wdl_none"] == 0
+    assert t["wdl_only_dtz_none"] > 0
+
+
+@needs_tables
+@pytest.mark.parametrize(("fen", "ep_move", "wdl"), [
+    # The en-passant capture is the only winning move (the tables do not store
+    # ep rights; the prober resolves the capture by search).
+    ("8/7K/8/8/5Pp1/8/8/7k b - f3 0 1", "g4f3", 2),
+    ("8/8/8/2K5/4pP2/8/4k3/8 b - f3 0 1", "e4f3", 2),
+    # ... and the only non-losing move.
+    ("k7/5K2/8/pP6/8/8/8/8 w - a6 0 1", "b5a6", 0),
+])
+def test_root_finds_the_only_good_en_passant_capture(tables, fen: str, ep_move: str, wdl: int) -> None:
+    path, tb = tables
+    _tb_ext.init(path)
+    board = chess.Board(fen)
+    plain = board.copy(stack=False)
+    plain.ep_square = None
+    assert _tb_ext.probe_wdl_fen(fen) == tb.probe_wdl(board) == wdl
+    assert _tb_ext.probe_dtz_fen(fen) == tb.probe_dtz(board)
+    assert tb.probe_wdl(plain) < wdl  # the ep right is what saves / wins it
+    got = check_root_pick(board, tb, loaded_tables_for_harness(path))
+    assert got["pick_ok"], got["pick_why"]
+    for key in ("rule50", "no_rule50"):
+        assert got["picks"][key][:2] == [ep_move, wdl]

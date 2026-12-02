@@ -49,6 +49,23 @@ def _markers(bank: Path) -> list[str]:
     return sorted(p.read_text() for p in bank.rglob("trainer.pt"))
 
 
+def _committed_markers_while_live(bank: Path) -> list[str] | None:
+    """Committed markers read beside a RUNNING daemon, or None if a pass moved under the scan.
+
+    The daemon stages each copy in ``.bank-stage-*`` and renames it into place,
+    then trims obsolete entries. A scan concurrent with that sees staged
+    copies (not banked yet) and entries that are renamed or trimmed between
+    ``rglob`` and the read. Staged copies are skipped; a vanished entry makes
+    this reading void, and the caller polls again. ``_markers`` stays strict
+    for a bank no daemon is touching.
+    """
+    try:
+        return sorted(p.read_text() for p in bank.rglob("trainer.pt")
+                      if not any(part.startswith(".bank-stage-") for part in p.relative_to(bank).parts))
+    except FileNotFoundError:
+        return None
+
+
 def _snapshot(bank: Path) -> dict[str, bytes]:
     return {str(p.relative_to(bank)): p.read_bytes() for p in bank.rglob("*")
             if p.is_file() and not p.is_symlink() and p.name != ".bank.lock"}
@@ -813,7 +830,7 @@ shutil.copytree = _racing_copy
                 os.utime(new, ns=(20, 20))
             release.touch()
             deadline = time.monotonic() + 10
-            while _markers(_bank(root)) != ["completed B"]:
+            while _committed_markers_while_live(_bank(root)) != ["completed B"]:
                 assert child.poll() is None, errors.read_text()
                 assert time.monotonic() < deadline, "source was not banked on a later poll"
                 time.sleep(.01)

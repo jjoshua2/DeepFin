@@ -11,6 +11,7 @@ import pytest
 import torch
 
 import chess_anti_engine.inference as inference
+from chess_anti_engine.async_safety import cleanup_notes
 from chess_anti_engine.encoding._lc0_ext import CBoard
 from chess_anti_engine.mcts._mcts_tree import MCTSTree
 from chess_anti_engine.mcts.puct_vl import PucvChunker
@@ -234,7 +235,7 @@ def test_public_backend_pre_receipt_failure(monkeypatch, kind, method, stage, fa
     assert default is launch or default.synchronizations == 0
     if fail_drain:
         assert len(launch.held) == 1
-        assert any('backend poisoned' in n for n in getattr(exc.value, '__notes__', ()))
+        assert any('backend poisoned' in n for n in cleanup_notes(exc.value))
         with pytest.raises(RuntimeError, match='poisoned'):
             ev.get_input_buffer(2, slot=0)
         with pytest.raises(RuntimeError, match='poisoned'):
@@ -304,7 +305,7 @@ def test_vloss_cleanup_cannot_replace_primary(monkeypatch, multi):
         with pytest.raises(TimeoutError, match='primary next submission') as exc:
             call()
         assert all(e.synced for e in ev.events)
-        assert any('vloss cleanup' in n for n in getattr(exc.value, '__notes__', ()))
+        assert any('vloss cleanup' in n for n in cleanup_notes(exc.value))
     finally:
         if multi:
             runner.close()
@@ -415,3 +416,26 @@ def test_actual_engine_fallback_then_fresh_go(mode, capsys):
             assert all(e.synced for e in ev.events)
     finally:
         engine.close()
+
+
+class _NoAddNote(Exception):
+    """CPython 3.10's exception shape: no ``add_note`` (3.11+ adds it)."""
+
+    add_note = None
+
+
+def test_cleanup_notes_reads_both_note_stores():
+    """``note_cleanup`` writes ``__notes__`` on 3.11+ and ``_async_cleanup_notes``
+    on 3.10 (the production venv); ``cleanup_notes`` must return the note from
+    either, or every cleanup-note assertion is vacuously red on 3.10."""
+    from chess_anti_engine.async_safety import cleanup_notes, note_cleanup
+
+    legacy = _NoAddNote("primary")
+    note_cleanup(legacy, "drain failed: legacy")
+    assert not hasattr(legacy, "__notes__")
+    assert cleanup_notes(legacy) == ("drain failed: legacy",)
+
+    current = RuntimeError("primary")
+    note_cleanup(current, "drain failed: current")
+    assert cleanup_notes(current) == ("drain failed: current",)
+    assert cleanup_notes(RuntimeError("no notes")) == ()

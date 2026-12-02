@@ -798,16 +798,26 @@ def test_a_real_ponder_tree_answers_a_ponderhit_with_no_time_left(out, monkeypat
         return real_run(*a, **kw)
 
     worker.run = counting_run  # type: ignore[method-assign]
+    # Ponderhit once the tree holds an answer below the reply. Checked on the
+    # search thread between chunks (the ponder phase's chunks are latency-
+    # capped, so every chunk passes here), never by reading the C tree while a
+    # chunk runs. `node_count()` is no proxy: it counts allocated slots, and on
+    # a loaded host the first small chunk passes 200 with the reply at 1 visit.
+    answered = threading.Event()
+    real_capped = worker._latency_capped_chunk
+    reply_move = chess.Move.from_uci(reply)
+
+    def watching_capped(*a: Any, **kw: Any) -> int:
+        if worker.child_bestmove(after, reply_move) is not None:
+            answered.set()
+        return real_capped(*a, **kw)
+
+    worker._latency_capped_chunk = watching_capped  # type: ignore[method-assign]
     engine = Engine(worker, options=EngineOptions(ponder=True))
     try:
         engine.dispatch(parse_command(f"position startpos moves e2e4 {reply}"))
         engine.dispatch(parse_command("go ponder wtime 500 btime 500"))  # sudden death: at once
-        end = time.monotonic() + 20
-        while time.monotonic() < end:
-            tree, rid = worker._tree, worker._root_id
-            if tree is not None and rid is not None and int(tree.node_count()) > 200:
-                break
-            time.sleep(0.02)
+        assert answered.wait(timeout=60), "the ponder tree never visited a move below the reply"
         engine.dispatch(parse_command("ponderhit"))
         moves = out.wait_bestmoves(1, timeout=20)
         assert "source=ponder_tree" in out.text(), out.text()
@@ -816,7 +826,12 @@ def test_a_real_ponder_tree_answers_a_ponderhit_with_no_time_left(out, monkeypat
             real.push_uci(mv)
         assert chess.Move.from_uci(moves[0]) in real.legal_moves
         assert len(runs) == 1  # only the ponder phase searched
-        _assert_answer_line(out, moves[0])
+        # The go's last PV line leads with the answer. Ponder lines are printed
+        # for the GUI's position now (led by our reply to the predicted move),
+        # so that line may be the ponder tree's own, not a score-less one.
+        pv_lines = [ln for ln in out.text().splitlines() if ln.startswith("info") and " pv " in ln]
+        assert pv_lines, out.text()
+        assert pv_lines[-1].split(" pv ")[1].split()[0] == moves[0], out.text()
     finally:
         engine.close()
         worker.close()
@@ -1047,6 +1062,11 @@ def _native_tasks() -> set[int]:
     return {int(t) for t in os.listdir("/proc/self/task")}
 
 
+# How long a finished thread's OpenMP workers may take to leave. Reached only
+# on failure (a team that persists); a healthy run returns once they are gone.
+LINGERING_TEAM_EXIT_BOUND_S = 10.0
+
+
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc/self/task")
 def test_offloaded_torch_work_leaves_no_thread_behind() -> None:
     import torch
@@ -1072,8 +1092,22 @@ def test_offloaded_torch_work_leaves_no_thread_behind() -> None:
         _on_short_lived_thread(torch_work)
         # New OS threads that are not Python threads (another test's daemon
         # thread may come and go meanwhile): a torch worker team, if any.
-        python = {t.native_id for t in threading.enumerate()}
-        counts["new_native"] = len(_native_tasks() - before - python)
+        #
+        # ⚑ The offload thread's team exits AFTER it, not with it: OpenMP
+        # releases a pool's workers from the owning thread's TLS destructor
+        # and does not join them, so a worker can still be in /proc/self/task
+        # for a moment after `_on_short_lived_thread` returns (CI on PR #1610:
+        # {'new_native': 1} with a 2-thread pool, i.e. exactly one worker).
+        # A team kept by THIS thread never exits, so wait for the new set to
+        # drain: a leak still fails (after the bound), a lingering exit passes
+        # the moment it is gone.
+        drain_deadline = time.monotonic() + LINGERING_TEAM_EXIT_BOUND_S
+        while True:
+            python = {t.native_id for t in threading.enumerate()}
+            counts["new_native"] = len(_native_tasks() - before - python)
+            if counts["new_native"] == 0 or time.monotonic() >= drain_deadline:
+                break
+            time.sleep(0.01)
         done.set()
         hold.wait(10)
 
