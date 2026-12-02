@@ -325,6 +325,7 @@ def _alive(pid: int) -> bool:
         return False
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc/<pid>/stat is Linux-only")
 def test_alive_reads_a_process_reaped_mid_check_as_gone(monkeypatch: pytest.MonkeyPatch) -> None:
     """The observer above must not raise when its target exits under it."""
     real_read_text = Path.read_text
