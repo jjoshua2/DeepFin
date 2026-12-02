@@ -146,17 +146,17 @@ from chess_anti_engine.worker_buffer import (
     _pending_elapsed_path,
     _trials_conflict,
 )
+from chess_anti_engine.worker_config import load_worker_config, save_worker_config
+from chess_anti_engine.worker_inference import (
+    maybe_compile_inference_model as _maybe_compile_inference_model,
+    sync_evaluator_to_model as _sync_evaluator_to_model,
+)
 
 # A pending shard stamped for a trial this worker no longer leases waits this
 # long for a re-lease to that trial, then is deleted with a WARNING naming its
 # rows and games. Bounded on purpose: a multi-trial tune/PBT run reassigns
 # workers, and an unbounded wait grows pending/ forever.
 STRANDED_PENDING_MAX_AGE_S = 24 * 3600.0
-from chess_anti_engine.worker_config import load_worker_config, save_worker_config
-from chess_anti_engine.worker_inference import (
-    maybe_compile_inference_model as _maybe_compile_inference_model,
-    sync_evaluator_to_model as _sync_evaluator_to_model,
-)
 
 _ResolveT = TypeVar("_ResolveT")
 
@@ -1830,6 +1830,7 @@ class WorkerSession:
             and p.suffix == LOCAL_SHARD_SUFFIX
         ]
         for sp in sorted(pending):
+            meta: dict = {}
             try:
                 _arrs, meta = load_shard_arrays(sp, lazy=True)
                 shard_trial_id = str(meta.get("run_id") or "").strip()

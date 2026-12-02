@@ -335,7 +335,8 @@ def test_ii_a_stranded_pending_shard_is_logged_once_then_deleted_after_the_bound
         ws._upload_pending_shards_locked(session)
         ws._upload_pending_shards_locked(session)
     holds = [r for r in caplog.records if "belongs to trial trial_A" in r.getMessage()]
-    assert len(holds) == 1 and path.exists()
+    assert len(holds) == 1
+    assert path.exists()
     old = os.path.getmtime(path) - worker_mod.STRANDED_PENDING_MAX_AGE_S - 1
     os.utime(path, (old, old))
     caplog.clear()
@@ -365,7 +366,8 @@ def test_v_single_trial_uploads_exactly_what_an_unscoped_buffer_uploads(tmp_path
                                             buf=session.upload_buf, now_s=5.0, trial_id="trial_00000")
     p2, _ = _flush_upload_buffer_to_pending(pending_dir=tmp_path / "ref", username="w",
                                             buf=ref, now_s=5.0, trial_id="trial_00000")
-    assert p1 is not None and p2 is not None
+    assert p1 is not None
+    assert p2 is not None
     a1, m1 = load_shard_arrays(p1)
     a2, m2 = load_shard_arrays(p2)
     assert m1 == m2
