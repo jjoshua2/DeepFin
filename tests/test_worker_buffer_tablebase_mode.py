@@ -77,7 +77,7 @@ def test_old_rows_flush_before_new_rule_zero_row_game(tmp_path, old, new) -> Non
     assert _disk_meta(buf, tmp_path) == (new, 1, 2, 1, 1)
 
 
-@pytest.mark.parametrize("rule", ("theoretical_wdl", "rule50_v1"))
+@pytest.mark.parametrize("rule", ["theoretical_wdl", "rule50_v1"])
 def test_same_rule_zero_row_counts_are_preserved(tmp_path, rule) -> None:
     buf = _BufferedUpload()
     _record(buf, rule, row=False, win=True)
