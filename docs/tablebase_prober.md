@@ -227,6 +227,17 @@ file and skips that file. Tables are opened `O_RDONLY` and mapped `PROT_READ`.
   That run was against the production pair (3-6 man WDL, 3-5 man DTZ in the
   first directory, 6-man DTZ only in the second). Its totals and throughput
   are in the PR that added this file.
+- The 2026-12-01 extension of the same script (`--tables`, `--per-men`,
+  `--edge-checks`) adds clocks 1/50/100, the `rule50_edge` and `ep_decisive`
+  classes, a judge of the UCI root's actual pick
+  (`RootTablebase.root_move`) against an independent python-chess rule-50
+  oracle, and C-only checks of partial table sets. Run against the production
+  pair: 35,223 positions (3-man 5,285, 4-man 6,178, 5-man 8,799, 6-man
+  14,961), 6,945 roots (104,256 moves), 600 partial-set probes, zero
+  mismatches; banked under `review-tb-20261201/equivalence_run/`. The same
+  sweep found no ASan/UBSan report in the existing TB tests or in 574k probes
+  racing 3,890 init/free/switch calls, and no fd or mapping left after 1,000
+  init/free cycles.
 - `tests/test_tb_prober.py`: the table-free tests run in CI. The table tests
   skip in CI with a printed reason, because CI ships no tables. Wherever tables
   are found (`$CAE_SYZYGY_PATH`, the production pair, or

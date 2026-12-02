@@ -519,6 +519,39 @@ A pool is a one-shot seed; once trials are past startup it plays no further role
 `./scripts/train.sh best-save | best-list` manages named good-checkpoint pools under
 `data/best_pools/`.
 
+### A resume restores everything or refuses
+
+`--resume` from a Ray checkpoint raises `IncompleteResumeCheckpointError`, naming the
+folder and each missing component, unless every component can be restored.
+`tune/trainable_init.py` "Resume completeness" lists what is required and what is
+optional. The exceptions:
+- **A config-owned migration refuses unless acknowledged.** If the run yaml's
+  `_RESUME_CONFIG_OWNED_ENCODING_KEYS` values (e.g. `aux_policy_head_dim`,
+  `policy_embedding_mode`) differ from the checkpoint's, the error names each changed key
+  and the tensors it would re-initialise or drop. To continue a run as it was, resume
+  under a COPY of that run's own yaml. To migrate deliberately, set
+  `CAE_RESUME_ACCEPT_MIGRATION=<key>,<key>` naming exactly the changed keys; a subset, a
+  superset, or the variable set when nothing changed (stale) refuses. Unset it after
+  the first migrated checkpoint. An accepted migration is logged at WARNING and recorded
+  in `trial_meta.json` (`resume_accepted_migration`) and the result row
+  (`resume_accepted_migration_keys` / `_tensors`).
+- A poisoned ZClip EMA (non-finite, or a negative variance) refuses unless
+  `CAE_RESUME_RESET_NONFINITE_ZCLIP=1`. That is the only override, and it is recorded in
+  `trial_meta.json`.
+
+Recovery depends on the cause:
+- **A file was archived away:** copy it back into the folder.
+- **An `rng_state.json` write failed:** import into a new trial from a salvage pool,
+  with full trainer state. Note that `salvage-export` skips folders that hold only
+  sidecars (`salvage.py:134`).
+
+Still unguarded:
+- replay shard contents (no row count is banked)
+- `holdout.npz` contents (presence is checked when `holdout_rows_saved > 0`)
+- torch's own RNG (never saved)
+- PID values clamped into the live bounds on load
+- `best/` and `gate_state.json`
+
 ## Blind-spot FEN seeding — the active data lever
 
 Seeds selfplay openings from positions the net misplays. The active list is
@@ -552,6 +585,8 @@ holes. To upgrade known bare holes, re-mine from PGN without them in `--existing
 new versioned list, and feed it as a replacement — vetting/gating still applies.
 
 ## Volunteer workers — registration and bans
+
+⚑ **Before admitting anyone, read [`volunteer_readiness.md`](volunteer_readiness.md).** It lists five open blockers (transport, unauthenticated asset downloads, unbounded `priority`, bans that never reach the trainer, unsigned self-update), each with options and a recommendation awaiting the owner's choice.
 
 The server can accept workers from people who are not you. It is **off by
 default** and stays off until someone flips it:

@@ -266,11 +266,14 @@ code does not do this for you: several scripts default to no tablebases (below).
   `chess_anti_engine/utils/syzygy.py`; `$CAE_SYZYGY_PATH` overrides). The names
   lie: `syzygy_3-4-5` holds 3–6-man WDL and 3–5-man DTZ, `syzygy_6` holds only the
   6-man DTZ, and `syzygy_3-4-5-6` is an alias of `syzygy_3-4-5` with no 6-man DTZ. Count `.rtbw`/`.rtbz` files, not names.
-- **Two keys**: `syzygy_path` and `stockfish_syzygy_path` can intentionally differ. In
-  `configs/pbt2_small.yaml` on `main`, Stockfish's ordinary curriculum search uses
-  the first directory only; non-adjudicated play-through roots with at most six
-  pieces and no castling rights switch to the full pair
-  (`selfplay/stockfish_turn.py`). Read the resolved YAML for what a run uses.
+- **Two keys**: `syzygy_path` and `stockfish_syzygy_path` can intentionally differ.
+  `configs/pbt2_small.yaml` on `main` leaves `stockfish_syzygy_path` empty, so
+  Stockfish gets `syzygy_path`, the full pair (every consumer reads
+  `stockfish_syzygy_path or syzygy_path`). When a config does give Stockfish a
+  separate path, its ordinary curriculum search uses that, and non-adjudicated
+  play-through roots with at most six pieces and no castling rights switch to
+  `syzygy_path` (`selfplay/stockfish_turn.py`). Read the resolved YAML for what a
+  run uses.
 - **A path is not evidence**: Stockfish accepts a directory with no tables and prints
   only `Found 0 WDL and 0 DTZ`. Check with `require_tablebases()` or the engine's
   loaded-table line and keep that line with the run settings. Zero hits in one
