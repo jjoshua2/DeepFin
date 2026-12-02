@@ -255,21 +255,24 @@ def test_a_mated_line_shows_the_opponents_mate(out: _Out, walkers: int, fen: str
 # -- #1587 x #1299: a ponder phase's mate lines, for the GUI's board -----------
 
 # Ponder roots: Black to move, every reply mated in 2; the predicted reply leads
-# to a MATE_ROOTS position (no mate in 1). The root prior favours it, so the
-# ponder search's visit leader -- the line printed for the GUI; a line led by
-# another reply is not -- is the predicted reply. (Not `8/8/8/8/4RQk1/2K5/8/8 b`
-# -> TWO_MATES: there the visit leader is the other reply g4h3 and no line
-# reaches the GUI at all, the #1587 follow-up that ranks the reply's line first
-# adds it.) A root with ONE legal reply will not do: the classic path returns
-# a forced root's move without simulating it, so the reply has no subtree.
+# to a position with no mate in 1. A root with ONE legal reply will not do: the
+# classic path returns a forced root's move without simulating it, so the reply
+# has no subtree.
+#
+# The second root is the regression case for ranking the predicted reply's line
+# first: the prior favours the OTHER reply (g4h3), so it leads the visits and,
+# before that fix, no line for the GUI's board was printed at all (the `mates`
+# assert below failed).
 PONDER_MATES = (
-    ("K7/6k1/4R3/8/5Q2/8/8/8 b - - 0 1", "g7h8"),  # -> MATE_ROOTS[0]
+    ("K7/6k1/4R3/8/5Q2/8/8/8 b - - 0 1", "g7h8", {"g7h8": 8.0}),  # -> MATE_ROOTS[0]
+    ("8/8/8/8/4RQk1/2K5/8/8 b - - 0 1", "g4h5",  # -> TWO_MATES
+     {"g4h3": 8.0, "g4h5": 2.0}),
 )
 
 
-@pytest.mark.parametrize(("fen", "reply"), PONDER_MATES)
+@pytest.mark.parametrize(("fen", "reply", "logits"), PONDER_MATES)
 def test_a_ponder_mate_line_is_for_the_guis_board_and_delivers_the_mate(
-    out: _Out, fen: str, reply: str,
+    out: _Out, fen: str, reply: str, logits: dict[str, float],
 ) -> None:
     """The ponder search proves Black is mated (`score mate -N`, pv led by the
     reply). #1587 re-expresses its lines for the GUI's board (reply stripped,
@@ -277,7 +280,7 @@ def test_a_ponder_mate_line_is_for_the_guis_board_and_delivers_the_mate(
     mate. Together: every `score mate` line the GUI sees is ours (N > 0), legal
     on the GUI's board, and mates in exactly 2N-1 plies."""
     root = chess.Board(fen)
-    worker = SearchWorker(_CheckSeeker(root, {reply: 8.0}), device="cpu", chunk_sims=64,
+    worker = SearchWorker(_CheckSeeker(root, logits), device="cpu", chunk_sims=64,
                           n_walkers=1, gumbel_cfg=_gumbel())
     engine = Engine(worker, options=EngineOptions(ponder=True))
     gui = chess.Board(fen)
