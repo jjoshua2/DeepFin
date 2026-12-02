@@ -317,6 +317,7 @@ def build_selfplay_gumbel_config(
         target_untempered_prior=bool(search.gumbel_target_untempered_prior),
         target_q_rescale=bool(search.gumbel_target_q_rescale),
         root_full_width=bool(search.gumbel_root_full_width),
+        q_spread_floor=float(search.gumbel_q_spread_floor),
         add_noise=True,
         gumbel_scale=1.0,
         input_history_encoding=game.input_history_encoding,

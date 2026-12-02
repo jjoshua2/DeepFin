@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from concurrent.futures import Future
+from contextlib import suppress
 import hashlib
 import importlib.util
 import json
@@ -399,6 +400,37 @@ def test_retained_sqlite_ack_waits_for_ceres_and_preserves_completed_receipt(
         checkpoint.close()
 
 
+# Termination budgets for the real child below, not assertions: they only have to end a hung run.
+# The service's whole-life budget (setup + inference, capped at 600 s by the service) and the
+# test's own guard were 10 s and 20 s, which a loaded host overran with nothing wrong.
+_SERVICE_BUDGET_S = 600
+_SETUP_BOUND_S = 600.0
+_PIPELINE_BOUND_S = 120.0
+_EXIT_BOUND_S = 120.0
+# The dispatcher flushes as soon as target_rows (2: one row per unit) are pending; the wait only
+# caps how long it holds fewer. At 100 ms, a loaded host delivered the second unit's row late and
+# the accounting asserted below (ONE call, physical - 2 padding rows) became two calls.
+_BATCH_WAIT_MS = 30_000
+
+
+def _stop_and_await_exit(child: subprocess.Popen[str]) -> None:
+    """Ask the service to stop and wait for its own exit, as a handshake.
+
+    The retained client's close() (a sha-pinned fixture) gives the service 1 s after
+    "stop" and then signals its group; on a loaded host the orderly shutdown (dispatcher
+    close, RESULT.json) takes longer and the test saw -15 instead of the clean exit it
+    asserts. close() then only does its owned-process cleanup on an exited child."""
+    if child.poll() is not None or child.stdin is None:
+        return
+    try:
+        child.stdin.write('{"op":"stop"}\n')
+        child.stdin.flush()
+    except (BrokenPipeError, OSError):
+        return
+    with suppress(subprocess.TimeoutExpired):
+        child.wait(timeout=_EXIT_BOUND_S)
+
+
 @pytest.mark.parametrize("physical", [32, 256, 512])
 def test_retained_companion_starts_actual_fake_child_and_pipelines_units(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, physical: int,
@@ -423,8 +455,8 @@ def test_retained_companion_starts_actual_fake_child_and_pipelines_units(
     config.update(service_source={"path": str(service), "sha256": digest(service)},
                   service_output=str(tmp_path / "ceres_service"))
     config["shared_service"] = {"units": [{"unit_id": name, "raw_root": str(path)} for name, path in units.items()],
-        "max_games": 2, "target_rows": 2, "max_rows": 8, "batch_wait_ms": 100, "poll_seconds": 0.001,
-        "deadline_seconds": 10, "physical_batch": physical,
+        "max_games": 2, "target_rows": 2, "max_rows": 8, "batch_wait_ms": _BATCH_WAIT_MS, "poll_seconds": 0.001,
+        "deadline_seconds": _SERVICE_BUDGET_S, "physical_batch": physical,
         "source_pins": {relative: digest(root / relative) for relative in (
             "chess_anti_engine/teacher_dispatch.py", "scripts/ceres_shared_game_service.py",
             "scripts/ceres_raw_backend.py", "scripts/shared_teacher_generation.py")},
@@ -432,10 +464,13 @@ def test_retained_companion_starts_actual_fake_child_and_pipelines_units(
         "publisher_source": {"path": _publisher.__file__, "sha256": digest(Path(_publisher.__file__))}}
     config_path = tmp_path / "config.json"
     config_path.write_text(json.dumps(config))
-    deadline = time.monotonic() + 20
+    # Setup ends at the service's READY_FOR_GAME handshake (the constructor returns only after it),
+    # so its bound only has to guarantee termination; a loaded host can take long to start the child.
+    deadline = time.monotonic() + _SETUP_BOUND_S
     def guard() -> None:
         assert time.monotonic() < deadline
     client = client_module.Companion(config_path, -1, guard, lambda _: None, fake_cpu=True)
+    deadline = time.monotonic() + _PIPELINE_BOUND_S
     child = client.child
     pipeline = PipelinedCompanion(client, tuple(units), max_pending=2, wire_bytes=8192)
     try:
@@ -452,6 +487,7 @@ def test_retained_companion_starts_actual_fake_child_and_pipelines_units(
                 assert arrays["value_logits"].tolist() == [[1, 2, 3]]
                 assert arrays["value2_logits"].tolist() == [[4, 5, 6]]
     finally:
+        _stop_and_await_exit(child)
         client.close()  # exact retained owned-process cleanup, no new reaper
     assert child.poll() == 0
     result = json.loads((tmp_path / "ceres_service/RESULT.json").read_text())

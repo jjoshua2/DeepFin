@@ -2880,6 +2880,86 @@ class _RequestBodyCap:
         await self.app(scope, capped_receive, send)
 
 
+SECURITY_EVENT_WINDOW_S = 60.0
+# Lines per event kind per window, across all keys, so rotating the key
+# (usernames, trial ids) cannot flood the log either.
+SECURITY_EVENT_KIND_BUDGET = 20
+_SECURITY_EVENT_MAX_KEYS = 4096
+_SECURITY_EVENT_FIELD_CHARS = 300
+
+
+def _event_field(value: Any) -> str:
+    """One caller-controlled value, safe for a single log line: truncated and
+    `repr`-escaped, so a CR/LF or terminal escape cannot forge a second line."""
+    text = str(value)
+    if len(text) > _SECURITY_EVENT_FIELD_CHARS:
+        text = text[:_SECURITY_EVENT_FIELD_CHARS] + "...<truncated>"
+    return repr(text)
+
+
+class _SecurityEventLog:
+    """Security-relevant events at WARNING, without letting a client flood the log.
+
+    ⚑ WARNING, because uvicorn's stock logging config discards INFO from this
+    package: an event an operator of an open server must see cannot be INFO.
+
+    ⚑ RATE-LIMITED, because these are events a hostile client can trigger at
+    request rate. Two limits per window: one line per (kind, key) -- the first
+    occurrence is logged and repeats are counted -- and at most
+    `SECURITY_EVENT_KIND_BUDGET` lines per kind across all keys, so rotating
+    the key does not buy more lines. The next line after a quiet spell says how
+    many were suppressed, so nothing is silently lost from the count.
+
+    Callers pass caller-controlled values through `_event_field`.
+    """
+
+    def __init__(
+        self,
+        logger: logging.Logger,
+        *,
+        window_s: float = SECURITY_EVENT_WINDOW_S,
+        kind_budget: int = SECURITY_EVENT_KIND_BUDGET,
+        clock: Any = time.monotonic,
+    ) -> None:
+        self._log = logger
+        self._window_s = float(window_s)
+        self._kind_budget = int(kind_budget)
+        self._clock = clock
+        self._lock = threading.Lock()
+        # (kind, key) -> [last emitted at, suppressed since]
+        self._keys: dict[tuple[str, str], list[float]] = {}
+        # kind -> [window start, lines in window, suppressed by the budget]
+        self._kinds: dict[str, list[float]] = {}
+
+    def emit(self, kind: str, key: str, fmt: str, *args: Any) -> bool:
+        now = float(self._clock())
+        with self._lock:
+            slot = self._keys.get((kind, key))
+            budget = self._kinds.setdefault(kind, [now, 0.0, 0.0])
+            if now - budget[0] >= self._window_s:
+                budget[0], budget[1] = now, 0.0
+            if slot is not None and now - slot[0] < self._window_s:
+                slot[1] += 1
+                return False
+            if budget[1] >= self._kind_budget:
+                budget[2] += 1
+                return False
+            suppressed = int(slot[1]) if slot is not None else 0
+            suppressed += int(budget[2])
+            budget[1] += 1
+            budget[2] = 0.0
+            if slot is None and len(self._keys) >= _SECURITY_EVENT_MAX_KEYS:
+                stale = [k for k, v in self._keys.items() if now - v[0] >= self._window_s]
+                for k in stale:
+                    del self._keys[k]
+                if len(self._keys) >= _SECURITY_EVENT_MAX_KEYS:
+                    self._keys.clear()
+            self._keys[(kind, key)] = [now, 0.0]
+        suffix = f" [{suppressed} similar suppressed]" if suppressed else ""
+        self._log.warning("security event %s: " + fmt + "%s", kind, *args, suffix)
+        return True
+
+
 def create_app(
     *,
     server_root: str | Path = "server",
@@ -2998,6 +3078,7 @@ def create_app(
   # `manage_users.py ban` in another process takes effect on the next request
   # rather than at the next restart.
     access_guard = AccessGuard(root / BANS_FILENAME)
+    security_events = _SecurityEventLog(_log)
   # ⚑ FLAG-GATED, DEFAULT OFF. Today's deployment is a closed LAN fleet with one
   # shared credential and must keep behaving exactly as it does; the flag flips
   # when the server is opened to volunteers. Captured at construction, so it is
@@ -3644,10 +3725,15 @@ def create_app(
             if first:
                 # Once per trial: legitimate before the first publish, but it
                 # opens the compat gate, so the transition must be visible.
-                log.info(
-                    "manifest not published yet for trial=%s (%s) — worker "
+                # WARNING (via the limiter): the gate opening is a security
+                # transition, and INFO never reaches server.log. Keyed on
+                # nothing, because the trial id is caller-chosen: rotating it
+                # must not buy more lines.
+                security_events.emit(
+                    "compat_gate_open", "",
+                    "manifest not published yet for trial=%s (%s) -- worker "
                     "version/protocol enforcement is OPEN until it appears",
-                    key or "<default>", mf,
+                    _event_field(key or "<default>"), mf,
                 )
             return None, MANIFEST_ABSENT
         try:
@@ -4129,6 +4215,22 @@ def create_app(
         )
         return record
 
+    def _charge_failed_signin(ip: str, username: str) -> None:
+        """Charge a failed sign-in, and log the one that spends a budget.
+
+        Every 401 is in uvicorn's access log already; what an operator needs
+        from the app is the moment a guessing or spraying budget runs out.
+        """
+        access_guard.note_auth_failure(ip, username)
+        spent = access_guard.failed_auth_blocked(ip, username)
+        if spent is not None:
+            security_events.emit(
+                "auth_budget_spent", ip,
+                "failed sign-ins spent the %s budget: user=%s ip=%s; further "
+                "attempts get 429 until the window passes",
+                spent, _event_field(username), ip or "?",
+            )
+
     def _authenticate(
         request: Request, creds: HTTPBasicCredentials, *, allow_register: bool,
     ) -> str:
@@ -4184,8 +4286,16 @@ def create_app(
         except BannedIdentity as exc:
   # 403, not 401: a 401 reads as "your password is wrong" and invites a
   # retry loop; 403 tells the client to stop.
+            security_events.emit(
+                "auth_banned", ip, "refused banned identity user=%s ip=%s",
+                _event_field(username), ip or "?",
+            )
             raise HTTPException(status_code=403, detail=f"banned: {exc}") from exc
         except RateLimited as exc:
+            security_events.emit(
+                "auth_throttled", ip, "sign-in refused (429) user=%s ip=%s: %s",
+                _event_field(username), ip or "?", exc,
+            )
             raise HTTPException(
                 status_code=429, detail=str(exc), headers={"Retry-After": "60"},
             ) from exc
@@ -4198,13 +4308,17 @@ def create_app(
   # right or wrong, so the reply is identical, only cheaper.
         known = auth_cache.users().get(username)
         if known is not None and known.disabled:
+            security_events.emit(
+                "auth_disabled", username, "refused disabled account user=%s ip=%s",
+                _event_field(username), ip or "?",
+            )
             raise HTTPException(status_code=403, detail="user disabled")
 
         rec = auth_cache.verify(username, str(creds.password))
         if rec is None:
             if known is None:
                 if not allow_register:
-                    access_guard.note_auth_failure(ip, username)
+                    _charge_failed_signin(ip, username)
                     raise HTTPException(status_code=401, detail="unknown user")
                 try:
                     rec = _register_new_user(username, str(creds.password), ip)
@@ -4227,7 +4341,7 @@ def create_app(
   # 403, not 401: the password is not wrong and retrying will not help. Charged
   # as a failed sign-in so a full server is not a free enumeration oracle --
   # exactly what an unknown name costs with the flag off.
-                    access_guard.note_auth_failure(ip, username)
+                    _charge_failed_signin(ip, username)
                     raise HTTPException(status_code=403, detail=str(exc)) from exc
                 except _RegistrationRaceLost as exc:
   # Indistinguishable from any other wrong password, on purpose: 401 and
@@ -4235,7 +4349,7 @@ def create_app(
   # would tell an attacker that the name was claimed in the last
   # millisecond, and leaving the charge off would make racing a name a
   # free way to guess at it.
-                    access_guard.note_auth_failure(ip, username)
+                    _charge_failed_signin(ip, username)
                     raise HTTPException(
                         status_code=401, detail="bad password",
                     ) from exc
@@ -4255,7 +4369,7 @@ def create_app(
                         status_code=400, detail=f"cannot register: {exc}",
                     ) from exc
             else:
-                access_guard.note_auth_failure(ip, username)
+                _charge_failed_signin(ip, username)
                 raise HTTPException(status_code=401, detail="bad password")
         if rec.disabled:
             raise HTTPException(status_code=403, detail="user disabled")
@@ -4419,8 +4533,11 @@ def create_app(
                 log=log,
                 legacy_roots=report_sinks,
             )
+        # `%r` on every worker-supplied field: `reason` and `shard_name` are
+        # free text from the request body, and a CR/LF in them under `%s`
+        # forged a second server.log line (review of #1607).
         log.warning(
-            "worker reported bad shard trial=%s user=%s machine=%s shard=%s reason=%s",
+            "worker reported bad shard trial=%s user=%r machine=%r shard=%r reason=%r",
             _normalize_trial_id(trial_id),
             username,
             x_cae_machine_id,
@@ -5201,6 +5318,12 @@ def create_app(
         lease_id_hdr = str(x_cae_worker_lease_id or "").strip()
         if lease_id_hdr or require_worker_lease:
             if not lease_id_hdr:
+                security_events.emit(
+                    "lease_refused", username,
+                    "upload_shard refused for user=%s trial=%s: no lease id and "
+                    "require_worker_lease is on",
+                    _event_field(username), _event_field(trial_id),
+                )
                 raise HTTPException(
                     status_code=403,
                     detail="an active worker lease is required to upload",
@@ -5212,9 +5335,11 @@ def create_app(
                 now_unix=int(time.time()),
             )
             if reason is not None:
-                log.warning(
+                security_events.emit(
+                    "lease_refused", username,
                     "upload_shard refused for user=%s trial=%s lease=%s: %s",
-                    username, trial_id, lease_id_hdr, reason,
+                    _event_field(username), _event_field(trial_id),
+                    _event_field(lease_id_hdr), reason,
                 )
                 raise HTTPException(status_code=403, detail=f"lease not authorized: {reason}")
 
@@ -5356,6 +5481,13 @@ def create_app(
                     )
                 except Exception:
                     tmp.unlink(missing_ok=True)
+                # Before this the decision lived only in the sidecar file.
+                security_events.emit(
+                    "shard_quarantined", username,
+                    "invalid upload from user=%s trial=%s quarantined as %s: %s",
+                    _event_field(username), _event_field(trial_id), qpath.name,
+                    _event_field(f"{type(e).__name__}: {e}"),
+                )
           # ⚑ Swept HERE, on the write, not on a timer: this directory only
           # grows when something is already going wrong, so the sweep runs
           # exactly as often as it needs to and never when it does not, and
