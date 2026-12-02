@@ -24,6 +24,11 @@ import tempfile
 from dataclasses import dataclass
 
 _PROVENANCE = ".bank-provenance.json"
+# A stage's provenance before its copy is verified. Written (complete) before
+# the copy starts; atomically renamed to _PROVENANCE once the copy is verified.
+# So _PROVENANCE in a stage means the copy completed, and only PENDING means
+# it may not have.
+_PENDING = ".bank-provenance.pending.json"
 # mkdtemp prefix of a pass's private copy. A stage dir exists only inside one
 # pass, which holds the exclusive bank lock from discovery to cleanup.
 _STAGE_PREFIX = ".bank-stage-"
@@ -71,12 +76,25 @@ def _signature(source: Path) -> str:
 
 
 def _managed(path: Path) -> Entry | None:
-    if (path.is_symlink() or not path.is_dir() or not path.name.startswith("bank_")
-            or (path / "trainer.pt").is_symlink() or not (path / "trainer.pt").is_file()
-            or (path / _PROVENANCE).is_symlink() or not (path / _PROVENANCE).is_file()):
+    if not path.name.startswith("bank_"):
+        return None
+    entry = _complete_copy(path)
+    return entry if entry is not None and entry.name == path.name else None
+
+
+def _complete_copy(path: Path) -> Entry | None:
+    """The Entry a directory is a complete, provenance-validated copy of, whatever its name."""
+    if (path.is_symlink() or not path.is_dir()
+            or (path / "trainer.pt").is_symlink() or not (path / "trainer.pt").is_file()):
+        return None
+    return _provenance_entry(path / _PROVENANCE)
+
+
+def _provenance_entry(provenance: Path) -> Entry | None:
+    if provenance.is_symlink() or not provenance.is_file():
         return None
     try:
-        m = json.loads((path / _PROVENANCE).read_text(encoding="utf-8"))
+        m = json.loads(provenance.read_text(encoding="utf-8"))
         if not isinstance(m, dict) or type(m.get("format_version")) is not int or m["format_version"] != 1:
             return None
         source = Path(m["source_path"])
@@ -88,8 +106,7 @@ def _managed(path: Path) -> Entry | None:
         source_name = _CHECKPOINT.fullmatch(source.name)
         if source_name is None or int(source_name[1]) != index:
             return None
-        entry = Entry(_identity(source), index, source, clock, signature)
-        return entry if entry.name == path.name else None
+        return Entry(_identity(source), index, source, clock, signature)
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
@@ -114,7 +131,7 @@ def _sources(tune: Path, every: int, managed: dict[str, Entry]) -> dict[str, Ent
             if source_name is None or int(source_name[1]) != index:
                 raise ValueError(f"ambiguous checkpoint-directory alias: {checkpoint}")
             try:
-                if (source / _PROVENANCE).exists() or (source / _PROVENANCE).is_symlink():
+                if any((source / name).exists() or (source / name).is_symlink() for name in (_PROVENANCE, _PENDING)):
                     raise ValueError(f"reserved bank metadata in source checkpoint: {source}")
                 weights = source / "trainer.pt"
                 if not weights.exists() and not weights.is_symlink():
@@ -163,31 +180,74 @@ def _require_unchanged_new_source(entry: Entry) -> None:
         raise TransientSourceError(f"new source changed during checkpoint copy: {entry.source}")
 
 
-def _sweep_orphaned_stages(destination: Path) -> None:
-    """Remove stage dirs a dead pass left behind. Call ONLY while holding the bank lock.
+def _source_holds_checkpoint(entry: Entry) -> bool:
+    weights = entry.source / "trainer.pt"
+    return not weights.is_symlink() and weights.is_file()
 
-    Every pass creates its stage dirs, renames them into place and removes the
-    rest while holding the exclusive bank lock, so a stage dir seen by a pass
-    that holds the lock belongs to no live cooperating pass: its owner was
-    killed (SIGKILL, OOM) or crashed before its cleanup ran. Left in place it
-    was counted as an unidentified legacy entry, which lowered KEEP capacity
-    for good and could make the next pass trim a committed bank entry.
 
-    ⚑ What this can remove: a plain directory directly in the bank whose whole
-    name is a mkdtemp stage name (``.bank-stage-`` + 8 chars). A committed entry
-    can never match. Committed entries are only ever created by renaming a
-    stage to ``Entry.name`` (``bank_<sha256>__checkpoint_<index>``), which never
-    starts with a dot. Only this lock-holding version has ever made stage dirs.
-    A symlink or non-directory with a stage name is refused, not removed.
+def _pin(path: Path, why: str) -> None:
+    print(f"[bank] WARNING: keeping {path.name} as a pinned legacy slot (counts against KEEP; "
+          f"resolve it by hand): {why}", file=sys.stderr, flush=True)
+
+
+def _recover_stages(destination: Path) -> None:
+    """Resolve stage dirs a dead pass left behind. Call ONLY while holding the bank lock.
+
+    A pass creates its stages, publishes them and cleans up the rest while it
+    holds the exclusive bank lock, so a stage seen under the lock has no live
+    owner: the pass was killed (SIGKILL, OOM) or crashed before its cleanup.
+    Left alone it counted as a legacy entry, lowering KEEP capacity for good.
+
+    A stage is ``.bank-stage-`` + mkdtemp's 8 chars, never a committed entry's
+    name (``bank_<sha256>__checkpoint_<n>``). Its write order is: _PENDING
+    (complete metadata), then the copy, then the source check, then _PENDING
+    is atomically renamed to _PROVENANCE, then the stage is renamed to its
+    entry name. So:
+
+    - _PROVENANCE present: the copy completed and was verified. It is never
+      deleted: it is published exactly as the dead pass would have (same name
+      from the same provenance, only if that name is free), else pinned.
+    - only _PENDING, naming a source that still holds trainer.pt: an
+      unverified, possibly partial copy of a checkpoint that still exists at
+      its source. Removed; a later pass recopies it if it ranks.
+    - only _PENDING, source gone: possibly the only bytes left. Pinned.
+    - nothing but a (possibly partial) _PENDING: the copy never started, so
+      it holds no checkpoint bytes. Removed.
+    - anything else (e.g. a stage from the previous version, which wrote no
+      _PENDING): cannot be proven incomplete. Pinned.
     """
     for path in sorted(destination.iterdir()):
         if _STAGE_NAME.fullmatch(path.name) is None:
             continue
         if path.is_symlink() or not path.is_dir():
             raise ValueError(f"reserved stage name is not a plain directory: {path}")
-        print(f"[bank] removing orphaned stage {path.name}: a pass died mid-copy, nothing was published",
-              flush=True)
-        shutil.rmtree(path)
+        if (path / _PROVENANCE).exists() or (path / _PROVENANCE).is_symlink():
+            entry = _complete_copy(path)
+            if entry is None:
+                _pin(path, "a stage holding provenance that does not validate")
+                continue
+            target = destination / entry.name
+            if target.exists() or target.is_symlink():
+                _pin(path, f"a complete copy whose entry name {entry.name} is already taken")
+                continue
+            path.rename(target)
+            print(f"[bank] finished publishing a dead pass's complete copy {path.name} -> {target.name}",
+                  flush=True)
+            continue
+        pending = _provenance_entry(path / _PENDING)
+        if pending is not None:
+            if not _source_holds_checkpoint(pending):
+                _pin(path, f"an unverified copy of {pending.source}, which no longer holds trainer.pt")
+                continue
+            print(f"[bank] removing orphaned stage {path.name}: an unverified copy of {pending.source}, "
+                  "which still holds the checkpoint", flush=True)
+            shutil.rmtree(path)
+            continue
+        if {child.name for child in path.iterdir()} <= {_PENDING}:
+            print(f"[bank] removing orphaned stage {path.name}: its copy never started", flush=True)
+            shutil.rmtree(path)
+            continue
+        _pin(path, "a stage without the pending marker, so it cannot be proven incomplete")
 
 
 def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
@@ -210,7 +270,7 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
         fcntl.flock(fd, fcntl.LOCK_EX)
         if os.fstat(fd).st_size:
             raise ValueError("nonempty reserved .bank.lock; refusing to treat it as bank control state")
-        _sweep_orphaned_stages(destination)
+        _recover_stages(destination)
         managed: dict[str, Entry] = {}
         legacy: list[Path] = []
         for path in destination.iterdir():
@@ -218,6 +278,10 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
                 continue
             entry = _managed(path)
             if entry is None:
+                if path.name.startswith("bank_"):
+                    # E.g. a trim killed mid-rmtree. Not removed: nothing proves it incomplete.
+                    print(f"[bank] WARNING: {path.name} has a bank entry's name but is not a valid entry; "
+                          "pinned as legacy (counts against KEEP; resolve it by hand)", file=sys.stderr, flush=True)
                 legacy.append(path)
             else:
                 managed[entry.identity] = entry
@@ -249,6 +313,7 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
                     continue
                 temp = Path(tempfile.mkdtemp(prefix=_STAGE_PREFIX, dir=destination))
                 staged.append((temp, entry))
+                (temp / _PENDING).write_text(json.dumps(entry.metadata(), sort_keys=True) + "\n", encoding="utf-8")
                 try:
                     shutil.copytree(entry.source, temp, dirs_exist_ok=True, symlinks=True)
                 except OSError:
@@ -257,7 +322,7 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
                     _require_unchanged_new_source(entry)
                     raise
                 _require_unchanged_new_source(entry)
-                (temp / _PROVENANCE).write_text(json.dumps(entry.metadata(), sort_keys=True) + "\n", encoding="utf-8")
+                os.replace(temp / _PENDING, temp / _PROVENANCE)  # last write: the copy is complete
             for temp, entry in staged:
                 target = destination / entry.name
                 if target.exists() or target.is_symlink():
@@ -278,9 +343,14 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
                       "copies retained, global KEEP not confirmed; no rollback", file=sys.stderr)
             raise
         finally:
-            for temp, _entry in staged:
-                if temp.exists():
-                    shutil.rmtree(temp)
+            for temp, entry in staged:
+                if not temp.exists():
+                    continue
+                if (temp / _PROVENANCE).exists() and not _source_holds_checkpoint(entry):
+                    _pin(temp, f"a complete copy of {entry.source}, which no longer holds trainer.pt; "
+                               "the next pass publishes it")
+                    continue
+                shutil.rmtree(temp)
     finally:
         os.close(fd)
 
