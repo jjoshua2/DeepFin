@@ -30,6 +30,11 @@ _PROVENANCE = ".bank-provenance.json"
 # back before any removal, so a damaged stage never looks complete.
 _PENDING = ".bank-provenance.pending.json"
 _MARKERS = frozenset({_PROVENANCE, _PENDING})
+# A pinned stage's cached digest MISMATCH, keyed by the (size, mtime_ns) of every payload
+# file, so a stage pinned for a mismatch is not re-hashed on every pass. Only a mismatch is
+# cached: a cached verdict can only keep a stage pinned, never publish or remove it.
+_VERDICT = ".bank-verdict.json"
+_NOT_PAYLOAD = _MARKERS | {_VERDICT}
 # mkdtemp prefix of a pass's private copy. A stage dir exists only inside one
 # pass, which holds the exclusive bank lock from discovery to cleanup.
 _STAGE_PREFIX = ".bank-stage-"
@@ -97,7 +102,7 @@ def _payload(root: Path) -> dict[str, list]:
     records: dict[str, list] = {}
     for path in sorted(root.rglob("*")):
         rel = path.relative_to(root).as_posix()
-        if rel in _MARKERS:
+        if rel in _NOT_PAYLOAD:
             continue
         s = path.lstat()
         if stat.S_ISLNK(s.st_mode):
@@ -222,11 +227,27 @@ def _pin(path: Path, why: str) -> None:
           f"resolve it by hand): {why}", file=sys.stderr, flush=True)
 
 
+def _payload_key(stage: Path) -> list:
+    return [[path.relative_to(stage).as_posix(), path.lstat().st_size, path.lstat().st_mtime_ns]
+            for path in sorted(stage.rglob("*")) if path.relative_to(stage).as_posix() not in _NOT_PAYLOAD]
+
+
 def _payload_matches(stage: Path, expected: dict | None) -> bool:
     if expected is None:
         return False  # nothing recorded to verify against
     try:
-        return _payload(stage) == expected
+        key = _payload_key(stage)
+        verdict = stage / _VERDICT
+        try:
+            cached = json.loads(verdict.read_text(encoding="utf-8"))
+            if cached == {"key": key, "expected": expected, "match": False}:
+                return False  # the same files already failed verification
+        except (OSError, ValueError):
+            pass
+        if _payload(stage) == expected:
+            return True
+        verdict.write_text(json.dumps({"key": key, "expected": expected, "match": False}), encoding="utf-8")
+        return False
     except (OSError, ValueError):
         return False
 
@@ -244,7 +265,7 @@ def stage_fate(stage: Path) -> tuple[str, Entry | None, str]:
     Removal renames _PROVENANCE back to _PENDING first and deletes _PENDING last.
     """
     names = {child.name for child in stage.iterdir()}
-    if not names - _MARKERS:
+    if not names - _NOT_PAYLOAD:
         return REMOVE, None, "it holds no checkpoint payload, only metadata"
     if _PROVENANCE in names:
         read = _read_provenance(stage / _PROVENANCE)
@@ -265,7 +286,10 @@ def stage_fate(stage: Path) -> tuple[str, Entry | None, str]:
 
 
 def _remove_stage(stage: Path) -> None:
-    """Delete a stage so that an interruption can never leave one that looks complete."""
+    """Delete a stage, or trim a committed entry, so that an interruption never leaves one that looks complete.
+
+    The completion marker is renamed to _PENDING first and deleted last, so a
+    dir cut short anywhere in between is recognisably mid-removal."""
     if (stage / _PROVENANCE).exists():
         os.replace(stage / _PROVENANCE, stage / _PENDING)  # invalidate the completion marker first
     for child in sorted(stage.iterdir()):
@@ -287,10 +311,33 @@ def _publish_stage(stage: Path, entry: Entry, destination: Path) -> bool:
     target = destination / entry.name
     if target.exists() or target.is_symlink():
         return False
+    if (stage / _VERDICT).exists():
+        (stage / _VERDICT).unlink()  # a stale mismatch cache from before a repair
     if not (stage / _PROVENANCE).exists():
         os.replace(stage / _PENDING, stage / _PROVENANCE)  # verified against the recorded digests
     stage.rename(target)
     return True
+
+
+def _finish_interrupted_trims(destination: Path) -> None:
+    """Finish trims a dead pass started. Call ONLY while holding the bank lock.
+
+    A trim renames the entry's _PROVENANCE to _PENDING before deleting anything,
+    and nothing else ever leaves _PENDING in a ``bank_*`` dir: a stage is renamed
+    into place only with its final _PROVENANCE. So a ``bank_*`` dir with no
+    _PROVENANCE and a valid _PENDING naming exactly this entry is a committed
+    entry that a pass, holding the lock, had already chosen to trim under the
+    KEEP rule. Finishing it is that same decided operation. Before, a trim cut
+    short after a sidecar could leave a damaged entry that still validated."""
+    for path in sorted(destination.iterdir()):
+        if (not path.name.startswith("bank_") or path.is_symlink() or not path.is_dir()
+                or (path / _PROVENANCE).exists() or (path / _PROVENANCE).is_symlink()):
+            continue
+        read = _read_provenance(path / _PENDING)
+        if read is None or read[0].name != path.name:
+            continue  # not provably mid-trim: classified (and warned about) as legacy
+        print(f"[bank] finishing an interrupted trim of {path.name}", flush=True)
+        _remove_stage(path)
 
 
 def _recover_stages(destination: Path) -> None:
@@ -342,6 +389,7 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
         if os.fstat(fd).st_size:
             raise ValueError("nonempty reserved .bank.lock; refusing to treat it as bank control state")
         _recover_stages(destination)
+        _finish_interrupted_trims(destination)
         managed: dict[str, Entry] = {}
         legacy: list[Path] = []
         for path in destination.iterdir():
@@ -350,7 +398,7 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
             entry = _managed(path)
             if entry is None:
                 if path.name.startswith("bank_"):
-                    # E.g. a trim killed mid-rmtree. Not removed: nothing proves it incomplete.
+                    # Not provably mid-trim (that was finished above), so not removed.
                     print(f"[bank] WARNING: {path.name} has a bank entry's name but is not a valid entry; "
                           "pinned as legacy (counts against KEEP; resolve it by hand)", file=sys.stderr, flush=True)
                 legacy.append(path)
@@ -409,7 +457,7 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
             for identity, entry in managed.items():
                 if identity not in selected_ids:
                     print(f"[bank] trimming managed {entry.name}", flush=True)
-                    shutil.rmtree(destination / entry.name)
+                    _remove_stage(destination / entry.name)  # marker renamed first, deleted last
             # No claim that failures/temporary staging also obey this final cap.
             if len(list(destination.iterdir())) - 1 > keep:
                 raise ValueError("bank contents changed concurrently; global KEEP was not realized")
