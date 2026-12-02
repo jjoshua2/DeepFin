@@ -31,6 +31,7 @@ from chess_anti_engine.mcts.gumbel import (
     PLAY_SEARCH_VLOSS_WEIGHT,
     GumbelConfig,
     _policy_logits_to_full,
+    repetition_rule_code,
 )
 from chess_anti_engine.mcts.gumbel_c import (
     _REQUIRED_MCTS_ABI,
@@ -3839,22 +3840,160 @@ class SearchWorker:
         self._mate_check_key = key
         if status != 1:
             return None
-        actions, _ = tree.get_children_visits(root_id)
-        walk = _MateWalk()
-        best: int | None = None
-        witness: int | None = None
-        for action in actions.tolist():
-            if allowed_root_indices is not None and int(action) not in allowed_root_indices:
-                continue
-            mate = _proven_line_mate(tree, root_id, board, int(action), walk)
-            if mate is not None and mate > 0 and (best is None or mate < best):
-                best = mate
-                witness = int(action)
-        self.last_mate_walk_visits = walk.visits
+        best, witness, self.last_mate_walk_visits = _shortest_proven_mate(
+            tree, int(root_id), board, allowed_root_indices,
+        )
         if best is not None and best <= mate_moves:
             self._mate_witness_action = witness
             return best
         return None
+
+    def _mate_hunt_keeps_tree(self) -> bool:
+        """Whether a hunt's chunks (restricted, so classic Gumbel) can search
+        the current tree without rebuilding it. `run_gumbel_root_many_c`
+        resets a carried tree IN PLACE when its repetition rule is not the
+        configured one (#1593): same object, every node renumbered from 0. The
+        walker / PUCV / pool paths build their trees under the default rule
+        whatever `RepetitionDraw` says, so with `in_tree_twofold` a hunt there
+        would rebuild on its first chunk -- and, after the lost hunt's re-proof,
+        again on the next one. It is not started: the go answers the proven
+        (longer) mate at its bound, as before the hunt existed. Classic Gumbel
+        applies the configured rule every chunk, so its tree always matches."""
+        tree = self._tree
+        return tree is not None and (
+            int(tree.get_repetition_rule()) == repetition_rule_code(self._cfg.repetition_draw))
+
+    def _start_mate_hunt(
+        self, board: chess.Board, allowed_root_indices: set[int] | None, mate_moves: int,
+    ) -> _MateHunt:
+        """`go mate N` on a root proven won with no mate in <= N: the search
+        stops growing a solved root (classic Gumbel returns at once, the
+        walker / pool paths spend every visit on the proven child), so a
+        shorter mate behind an unproven move is never found when the prior
+        prefers the longer one (#1595). Hunt the moves not yet proven, in
+        prior order, in groups of at most `topk` (all of a group are halving
+        candidates) with at least two each (a one-move root is never
+        simulated), each group a narrowed root of its own, round robin; the
+        solved root is kept as it is for the honest answer. A lone leftover
+        move is paired with a proven non-winning one when there is one, else
+        not hunted. `go mate 1` hunts only the moves that mate on the board: a
+        mate in one is a board fact, so nothing else could meet the bound.
+
+        A group root lives only in the hunt: `_park_mate_hunt` puts the real
+        answer (`best_root`) back after every chunk, so no info line, reply
+        book snapshot or deadline-watchdog fallback ever reads a group root."""
+        tree, home = self._tree, self._root_id
+        assert tree is not None
+        assert home is not None
+        actions, _ = tree.get_children_visits(home)
+        status = {
+            int(a): int(tree.get_solved_status(tree.find_child(home, int(a))))
+            for a in actions.tolist()
+            if allowed_root_indices is None or int(a) in allowed_root_indices
+        }
+        # The cached logits are the raw head output (possibly compact): convert
+        # before indexing by action id, as `_root_policy_move` does.
+        prior = None if self._root_pol_logits is None else np.asarray(
+            _policy_logits_to_full(
+                np.asarray(self._root_pol_logits, dtype=np.float32), cfg=self._cfg),
+            dtype=np.float32,
+        ).reshape(-1)
+        unproven = sorted(
+            (a for a, st in status.items() if st == 0
+             and (mate_moves > 1 or _mates_in_one(board, a))),
+            key=lambda a: -float(prior[a]) if prior is not None else 0.0,
+        )
+        # Draws / losses for the mover, or (`go mate 1`) moves that cannot mate.
+        pads = [a for a, st in status.items() if st in (1, 2) or (st == 0 and a not in unproven)]
+        best, witness, _ = _shortest_proven_mate(tree, int(home), board, allowed_root_indices)
+        hunt = _MateHunt(
+            tree=tree, home_root=int(home), home_support=allowed_root_indices,
+            pad=pads[:1], home_actions=frozenset(int(a) for a in actions.tolist()),
+            best_mate=best, best_root=int(home), best_support=allowed_root_indices,
+            owns_lead=self._info_lead_move is None,
+        )
+        self._lead_mate_witness(board, hunt, witness)
+        topk = max(2, int(getattr(self._cfg, "topk", 16) or 16))
+        n_groups = max(1, -(-len(unproven) // topk))
+        size, extra = divmod(len(unproven), n_groups)
+        start = 0
+        for g in range(n_groups):
+            end = start + size + (1 if g < extra else 0)
+            hunt.add_group(unproven[start:end])
+            start = end
+        return hunt
+
+    def _lead_mate_witness(self, board: chess.Board, hunt: _MateHunt, witness: int | None) -> None:
+        """Rank the shortest proven mate's move first on every info line of
+        the hunt: the deadline watchdog answers with the last line's head."""
+        if hunt.owns_lead and witness is not None:
+            self._info_lead_move = index_to_move(witness, board).uci()
+
+    def _park_mate_hunt(self, board: chess.Board, hunt: _MateHunt) -> set[int] | None:
+        """After a hunt chunk: record the group's root (the runner allocates a
+        new one for a new group), take a shorter proven mate there as the
+        answer, and point the worker back at the answer's root. Returns the
+        answer's root support. A tree replaced under the hunt (device
+        recovery drops it) or reset in place (gumbel_c on a repetition-rule
+        mismatch: same object, nodes renumbered, so the solved root's id names
+        another node) invalidates every saved id: the tree is dropped and
+        ``hunt.lost`` set, and the caller ends the hunt (rebuilding a pool's
+        root for the unrestricted search that follows)."""
+        tree = self._tree
+        if tree is None or tree is not hunt.tree or not _mate_hunt_home_intact(tree, hunt):
+            hunt.lost, hunt.tree = True, None
+            if hunt.owns_lead:
+                self._info_lead_move = None
+            self._reset_tree_keep_root_eval(board)
+            return hunt.home_support
+        if hunt.current is not None and self._root_id is not None:
+            rid = int(self._root_id)
+            hunt.roots[hunt.current] = rid
+            if int(tree.get_solved_status(rid)) == 1:
+                mate, witness, _ = _shortest_proven_mate(tree, rid, board, set(hunt.current))
+                if mate is not None and (hunt.best_mate is None or mate < hunt.best_mate):
+                    hunt.best_mate, hunt.best_root = mate, rid
+                    hunt.best_support = set(hunt.current)
+                    self._lead_mate_witness(board, hunt, witness)
+        self._root_id = hunt.best_root
+        return hunt.best_support
+
+    def _mate_hunt_advance(self, hunt: _MateHunt, completed: int) -> set[int] | None:
+        """Retire the group just searched once its root is solved (its
+        unproven moves are regrouped) and pick the next group (round robin,
+        each on its own root so progress carries). Returns its support, or
+        None when nothing is left to hunt or a whole round made no progress.
+        The worker's root stays the answer's; the chunk loop switches to the
+        group's root only for the chunk itself."""
+        tree = self._tree
+        assert tree is not None
+        if hunt.current is not None:
+            hunt.idle = 0 if completed > 0 else hunt.idle + 1
+            rid = hunt.roots.get(hunt.current)
+            if rid is not None and int(tree.get_solved_status(rid)) != 0:
+                hunt.groups.remove(hunt.current)
+                actions, _ = tree.get_children_visits(rid)
+                hunt.add_group([
+                    int(a) for a in actions.tolist()
+                    if int(tree.get_solved_status(tree.find_child(rid, int(a)))) == 0
+                ])
+        if not hunt.groups or hunt.idle > len(hunt.groups):
+            hunt.current = None
+            return None
+        hunt.current = hunt.groups[hunt.turn % len(hunt.groups)]
+        hunt.turn += 1
+        return set(hunt.current)
+
+    def _settle_mate_hunt(self, board: chess.Board, hunt: _MateHunt) -> set[int] | None:
+        """After a hunt that met no bound: answer from the root holding the
+        shortest proven mate (the solved root, or a group's) -- with its real
+        distance -- and return that root's support."""
+        tree = self._tree
+        assert tree is not None
+        _, witness, _ = _shortest_proven_mate(tree, hunt.best_root, board, hunt.best_support)
+        self._root_id = hunt.best_root
+        self._mate_witness_action = witness
+        return hunt.best_support
 
     def _should_stop_search(
         self,
@@ -4468,6 +4607,7 @@ class SearchWorker:
         mate_forced_root = mate_moves is not None and _root_move_count(
             board, allowed_root_indices,
         ) == 1
+        mate_hunt: _MateHunt | None = None
 
         def witness_stop() -> bool:
             nonlocal witness_checks_remaining
@@ -4539,7 +4679,6 @@ class SearchWorker:
 
             _chunk_t0 = time.monotonic()
             _footprint_before = self._tree_footprint_bytes()
-            _visits_before = self._root_visit_snapshot()
   # The reserve this chunk's early stop is computed with. `batch_ms_hi` decays
   # with every batch, so the reserve re-read after the chunk can be smaller: a
   # chunk that stopped inside the launch reserve (possibly before any sim) would
@@ -4552,7 +4691,15 @@ class SearchWorker:
                 stop_event, deadline, start_remaining_ms, allowed_root_indices,
                 reserve_ms=chunk_reserve_ms,
             )
+            _visits_before = self._root_visit_snapshot()
             try:
+                if mate_hunt is not None and mate_hunt.current is not None:
+                    # Only the chunk itself runs on the group's root (a new
+                    # group narrows the solved root, which the runner
+                    # rebuilds); switched inside the `try`, so a raise at any
+                    # point is parked back on the answer's root.
+                    self._root_id = mate_hunt.roots.get(mate_hunt.current, mate_hunt.home_root)
+                    _visits_before = self._root_visit_snapshot()
                 last_value, completed = self._run_one_chunk(
                     chunk, board, chunk_stop,
                     tb_probe, allowed_root_indices,
@@ -4568,6 +4715,16 @@ class SearchWorker:
                 # (root visit growth), not the requested chunk.
                 # An incomplete chunk is not yet an exhausted whole go.
                 _witness_grown = self._root_visits_added(_visits_before)
+                if mate_hunt is not None:
+                    allowed_root_indices = self._park_mate_hunt(board, mate_hunt)
+                    if mate_hunt.lost:  # as after a normal chunk (below)
+                        mate_hunt = None
+                        self._pre_expand_root_for_pool(
+                            board, allowed_root_indices,
+                            allow_terminal_shortcuts=allow_terminal_shortcuts,
+                        )
+                        total_nodes += _witness_grown
+                        continue
                 total_nodes += _witness_grown
                 witness_checks_total += exc.child_checks.get(0, 0)
                 exc.child_checks[0] = witness_checks_total
@@ -4602,6 +4759,28 @@ class SearchWorker:
                 # No preserving move exists yet to justify a visit-margin
                 # abort or a proven-value PV. Continue within the original cap.
                 continue
+            except BaseException:
+                if mate_hunt is not None:
+                    self._park_mate_hunt(board, mate_hunt)  # never leave a group root behind
+                raise
+            if mate_hunt is not None:
+                allowed_root_indices = self._park_mate_hunt(board, mate_hunt)
+                if mate_hunt.lost:
+                    # Device recovery replaced the tree: the saved roots are
+                    # gone, so search the whole support afresh. That happens
+                    # only beside a live multi-GPU pool, whose next
+                    # (unrestricted) chunk needs an expanded root, and the
+                    # go's one pre-expansion ran before the hunt: rebuild it,
+                    # as the RPG retirement does. A no-op for a `searchmoves`
+                    # support and on the classic path (its runner builds the
+                    # tree).
+                    mate_hunt = None
+                    self._pre_expand_root_for_pool(
+                        board, allowed_root_indices,
+                        allow_terminal_shortcuts=allow_terminal_shortcuts,
+                    )
+                    total_nodes += int(completed)
+                    continue
   # Time the (un-interruptible) chunk so the batch-time clock margin below can
   # reserve one worst-case batch before the hard deadline. A chunk that did no
   # work (declined/forced root) took ~0 ms and would drag the batch-time
@@ -4678,6 +4857,27 @@ class SearchWorker:
             if stop_reason is None and mate_moves is not None:
                 if self._proven_mate_within(board, mate_moves, allowed_root_indices) is not None:
                     stop_reason = "mate"
+                elif not mate_forced_root and self._rpg_pool is None and (
+                        mate_hunt is not None
+                        or (self._root_solved_status() == 1 and self._mate_hunt_keeps_tree())):
+                    # Won, but no mate in <= N proven: hunt the unproven moves
+                    # instead of stopping on (or idling over) the solved root.
+                    started = mate_hunt is None
+                    if mate_hunt is None:
+                        mate_hunt = self._start_mate_hunt(board, allowed_root_indices, int(mate_moves))
+                    support = self._mate_hunt_advance(mate_hunt, int(completed))
+                    if info_cb is not None and (started or support is None):
+                        self._emit_pv_info(
+                            info_cb, board, float(last_value), total_nodes,
+                            deadline.elapsed_ms(), tb_probe,
+                            allowed_root_indices=allowed_root_indices,
+                            note=_mate_hunt_note(mate_hunt, int(mate_moves), started=started),
+                        )
+                    if support is None:
+                        stop_reason = "mate_solved_root"
+                    else:
+                        allowed_root_indices = support
+                        continue
                 elif int(completed) == 0 and self._root_solved_status() != 0:
                     # `go mate N` on a root already proven (won with no mate in
                     # <= N found, drawn, or lost) that the search cannot grow:
@@ -4748,8 +4948,11 @@ class SearchWorker:
   # or no distance at all (root-parallel Gumbel proves several candidates at
   # once). The final info lines keep their full support: `lead_move` ranks the
   # witness first.
+        if mate_hunt is not None and self.last_stop_reason != "mate":
+            allowed_root_indices = self._settle_mate_hunt(board, mate_hunt)
         result_allowed = allowed_root_indices
-        if self.last_stop_reason == "mate" and self._mate_witness_action is not None:
+        if ((self.last_stop_reason == "mate" or mate_hunt is not None)
+                and self._mate_witness_action is not None):
             result_allowed = {self._mate_witness_action}
         result = self._build_final_search_result(
             board=board, total_nodes=total_nodes,
@@ -5186,6 +5389,106 @@ def _proof_preserving_mask(
 # simply has no distance.
 _MATE_WALK_NODE_LIMIT = 4_000
 _MATE_WALK_MAX_PLIES = 128
+
+
+def _shortest_proven_mate(
+    tree: MCTSTree, root_id: int, board: chess.Board, support: set[int] | None,
+) -> tuple[int | None, int | None, int]:
+    """``(moves, root action, walk visits)`` of the shortest proven mate for
+    the mover at ``root_id`` among the actions in ``support`` (all when None);
+    ``(None, None, visits)`` when there is none. One shared `_MateWalk` budget."""
+    actions, _ = tree.get_children_visits(root_id)
+    walk = _MateWalk()
+    best: int | None = None
+    witness: int | None = None
+    for action in actions.tolist():
+        if support is not None and int(action) not in support:
+            continue
+        mate = _proven_line_mate(tree, root_id, board, int(action), walk)
+        if mate is not None and mate > 0 and (best is None or mate < best):
+            best = mate
+            witness = int(action)
+    return best, witness, walk.visits
+
+
+def _mate_hunt_note(hunt: _MateHunt, mate_moves: int, *, started: bool) -> str:
+    """The `info string` for a `go mate N` hunt starting or giving up."""
+    held = (f"a proven mate in {hunt.best_mate}" if hunt.best_mate is not None
+            else "a proven win with no mate distance")
+    if started and hunt.groups:
+        moves = sum(len(g) for g in hunt.groups)
+        return (f"go mate {mate_moves}: holding {held}, none in <= {mate_moves} yet; "
+                f"searching the {moves} unproven root moves in {len(hunt.groups)} groups")
+    return (f"go mate {mate_moves}: no mate in <= {mate_moves} found -- every root move is "
+            f"proven or the hunt stalled; answering {held}")
+
+
+def _mate_hunt_home_intact(tree: MCTSTree, hunt: _MateHunt) -> bool:
+    """Whether ``hunt.home_root`` still names the solved root the hunt started
+    from. Only group roots are searched during a hunt, so nothing grows or
+    rewires that node and its child actions are a fingerprint. After an
+    in-place reset the id is past ``node_count`` (unexpanded) or names a
+    rebuilt node -- with a fresh tree the first group's narrowed root, whose
+    support is a strict subset (a group never holds the proven win)."""
+    home = hunt.home_root
+    if not tree.is_expanded(home):
+        return False
+    actions, _ = tree.get_children_visits(home)
+    return frozenset(int(a) for a in actions.tolist()) == hunt.home_actions
+
+
+def _mates_in_one(board: chess.Board, action: int) -> bool:
+    """Whether root ``action`` checkmates on ``board``."""
+    move = index_to_move(action, board)
+    if move not in board.legal_moves:
+        return False
+    board.push(move)
+    try:
+        return board.is_checkmate()
+    finally:
+        board.pop()
+
+
+@dataclass
+class _MateHunt:
+    """`SearchWorker._start_mate_hunt` state for one `go mate N` search. Group
+    roots and progress live here; the worker's ``_root_id`` is ``best_root``
+    except while a hunt chunk runs."""
+
+    # The tree object itself, not `id()`: a replacement tree can be allocated
+    # at the dropped one's address.
+    tree: MCTSTree | None
+    home_root: int
+    home_support: set[int] | None
+    pad: list[int]
+    # The solved root's child actions at the start: an in-place `tree.reset()`
+    # keeps the object but renumbers every node, so `home_root` then names
+    # another node (see `_park_mate_hunt`).
+    home_actions: frozenset[int] = frozenset()
+    best_mate: int | None = None
+    best_root: int = -1
+    best_support: set[int] | None = None
+    owns_lead: bool = True
+    lost: bool = False
+    groups: list[frozenset[int]] = dataclasses.field(default_factory=list)
+    roots: dict[frozenset[int], int] = dataclasses.field(default_factory=dict)
+    stray: list[int] = dataclasses.field(default_factory=list)
+    current: frozenset[int] | None = None
+    turn: int = 0
+    idle: int = 0
+
+    def add_group(self, actions: list[int]) -> None:
+        """Queue ``actions`` as a group; a single move waits for another
+        leftover, or for the pad move once nothing else is queued."""
+        moves = self.stray + list(actions)
+        self.stray = []
+        if len(moves) >= 2:
+            self.groups.append(frozenset(moves))
+        elif moves and not self.groups and self.pad:
+            self.groups.append(frozenset(moves + self.pad))
+            self.pad = []
+        else:
+            self.stray = moves
 
 
 class _MateWalk:
