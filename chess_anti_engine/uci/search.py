@@ -3906,7 +3906,8 @@ class SearchWorker:
         answer, and point the worker back at the answer's root. Returns the
         answer's root support. A tree replaced under the hunt (device
         recovery drops it) invalidates every saved id: the tree is dropped and
-        ``hunt.lost`` set, and the caller ends the hunt."""
+        ``hunt.lost`` set, and the caller ends the hunt (rebuilding a pool's
+        root for the unrestricted search that follows)."""
         tree = self._tree
         if tree is None or tree is not hunt.tree:
             hunt.lost, hunt.tree = True, None
@@ -4682,8 +4683,12 @@ class SearchWorker:
                 _witness_grown = self._root_visits_added(_visits_before)
                 if mate_hunt is not None:
                     allowed_root_indices = self._park_mate_hunt(board, mate_hunt)
-                    if mate_hunt.lost:
+                    if mate_hunt.lost:  # as after a normal chunk (below)
                         mate_hunt = None
+                        self._pre_expand_root_for_pool(
+                            board, allowed_root_indices,
+                            allow_terminal_shortcuts=allow_terminal_shortcuts,
+                        )
                         total_nodes += _witness_grown
                         continue
                 total_nodes += _witness_grown
@@ -4728,8 +4733,18 @@ class SearchWorker:
                 allowed_root_indices = self._park_mate_hunt(board, mate_hunt)
                 if mate_hunt.lost:
                     # Device recovery replaced the tree: the saved roots are
-                    # gone, so search the whole support afresh.
+                    # gone, so search the whole support afresh. That happens
+                    # only beside a live multi-GPU pool, whose next
+                    # (unrestricted) chunk needs an expanded root, and the
+                    # go's one pre-expansion ran before the hunt: rebuild it,
+                    # as the RPG retirement does. A no-op for a `searchmoves`
+                    # support and on the classic path (its runner builds the
+                    # tree).
                     mate_hunt = None
+                    self._pre_expand_root_for_pool(
+                        board, allowed_root_indices,
+                        allow_terminal_shortcuts=allow_terminal_shortcuts,
+                    )
                     total_nodes += int(completed)
                     continue
   # Time the (un-interruptible) chunk so the batch-time clock margin below can

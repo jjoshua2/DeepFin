@@ -33,6 +33,7 @@ from chess_anti_engine.encoding.encode import encode_position
 from chess_anti_engine.encoding.plane_decode import _board_from_bitboards, decode_step0_bitboards
 from chess_anti_engine.inference import DirectGPUEvaluator
 from chess_anti_engine.mcts.gumbel import GumbelConfig
+from chess_anti_engine.mcts.solved_root import SolvedRootWitnessUnavailable
 from chess_anti_engine.moves import POLICY_SIZE, move_to_index
 from chess_anti_engine.uci import protocol
 from chess_anti_engine.uci.engine import Engine, EngineOptions
@@ -464,6 +465,129 @@ def test_a_tree_replaced_mid_hunt_ends_the_hunt_cleanly(monkeypatch) -> None:
         assert supports[replaced + 1] is None, supports[:replaced + 2]
         assert (result.bestmove_uci, result.score_mate, worker.last_stop_reason) == (
             SHORT, 2, "mate")
+    finally:
+        worker.close()
+
+
+class _LosablePrimary(_CheckSeeker):
+    """The primary (root-eval) evaluator on ``devices[0]``: every call raises
+    once ``lost`` is set (the device failed mid-search)."""
+
+    lost = False
+
+    def evaluate_encoded(self, x: Any, relations: Any = None) -> tuple[np.ndarray, np.ndarray]:
+        if self.lost:
+            raise RuntimeError("CUDA error: device lost (injected)")
+        return super().evaluate_encoded(x, relations)
+
+
+class _OneDevicePool:
+    """What the search sees of a live multi-GPU PUCV pool with one device:
+    its rows (`PoolRowsEvaluator`, the restricted rerun after a primary
+    failure) come from ``seeker``; a pool chunk records the root it is
+    handed and stops the go."""
+
+    n_devices = 1
+    gather = 8
+
+    def __init__(self, seeker: _CheckSeeker) -> None:
+        self._seeker = seeker
+        self.rows = 0
+        self.chunks: list[tuple[bool, set[int], bool]] = []
+
+    def worker_row_cap(self) -> int:
+        return self.gather
+
+    def evaluate_rows(self, xs: Any, relations: Any = None, *,
+                      idle_limit: bool = False) -> tuple[np.ndarray, np.ndarray]:
+        del relations, idle_limit
+        self.rows += len(xs)
+        return self._seeker.evaluate_encoded(xs)
+
+    def run(self, *, tree: Any, root_id: int, root_cboard: Any,
+            stop_event: threading.Event, **_kwargs: Any) -> int:
+        actions, _ = tree.get_children_visits(root_id)
+        self.chunks.append((bool(tree.is_expanded(root_id)),
+                            {int(a) for a in actions.tolist()}, root_cboard is not None))
+        stop_event.set()
+        return 0
+
+    def last_stats(self) -> SimpleNamespace:
+        return SimpleNamespace(leaves=0, evaluated_rows=0, terminal_leaves=0, duplicate_leaves=0)
+
+    def close(self) -> None:
+        """No device threads to end (`SearchWorker.close` closes the pool)."""
+
+
+@pytest.mark.parametrize("witness", [False, True], ids=["chunk", "witness"])
+def test_a_tree_lost_beside_a_pool_rebuilds_the_pool_root(monkeypatch, witness: bool) -> None:
+    """A tree is replaced under a hunt only beside a live multi-GPU PUCV
+    pool: the primary fails during a hunt chunk (restricted, so classic
+    Gumbel on the primary), and the chunk is rerun on the pool's rows on a
+    fresh tree. The hunt then ends and the search goes on unrestricted, on
+    the pool, whose chunk needs an expanded root with the board's whole
+    support -- and the go's one root pre-expansion ran before the hunt.
+    Before, `_run_pucv_pool_chunk` raised AssertionError (no tree) and the
+    engine played its unsearched fallback move. ``witness``: the rerun chunk
+    ends in `SolvedRootWitnessUnavailable`, the loop's other caller."""
+    board = chess.Board(TWO_MATES)
+    logits = {LONG: 8.0, SHORT: -4.0}
+    primary = _LosablePrimary(board, logits)
+    pool = _OneDevicePool(_CheckSeeker(board, logits))
+
+    def lose_primary(worker, _board, *, before: bool) -> None:
+        if before:
+            # The pool goes live only now, so the search up to here ran on
+            # the classic path: it proved the root and started the hunt.
+            worker._pucv_pool = pool
+            primary.lost = True
+        elif witness:
+            raise SolvedRootWitnessUnavailable(
+                {0: 1}, (None, None, None, None, worker._tree, [worker._root_id]), {}, {0: 0},
+            )
+
+    calls = _first_hunt_chunk_then(monkeypatch, lose_primary)
+    worker = SearchWorker(primary, device="cpu", chunk_sims=64, n_walkers=1,
+                          walker_gather=8, gumbel_cfg=_gumbel())
+    try:
+        result = worker.run(board, stop_event=threading.Event(),
+                            deadline=Deadline(30_000), max_nodes=6000, mate_moves=2)
+        assert calls[0] == 1
+        # The real recovery ran: primary marked failed, chunk rerun on the pool.
+        assert worker._primary_failed
+        assert pool.rows > 0
+        legal = {int(move_to_index(m, board)) for m in board.legal_moves}
+        # (expanded, children, root board): the whole root, not the hunt group's.
+        assert pool.chunks == [(True, legal, True)], pool.chunks
+        assert worker.last_stop_reason == "external"
+        assert chess.Move.from_uci(result.bestmove_uci) in board.legal_moves
+    finally:
+        worker.close()
+
+
+def test_a_hunt_chunk_that_raises_leaves_the_answers_root(monkeypatch) -> None:
+    """A hunt chunk that raises (anything but the witness exception) must not
+    leave the worker on the group's root: a re-`go` on the position reuses
+    the worker's root. The first group holds no mate in 2 (Qg3, the only
+    one, has the lowest prior), so the answer's root is the solved one."""
+    roots: list[int | None] = []
+
+    def raise_after(worker, _board, *, before: bool) -> None:
+        roots.append(worker._root_id)
+        if not before:
+            raise RuntimeError("injected hunt chunk failure")
+
+    calls = _first_hunt_chunk_then(monkeypatch, raise_after)
+    worker = _mate_worker(1, {LONG: 8.0, SHORT: -4.0})
+    try:
+        with pytest.raises(RuntimeError, match="injected hunt chunk failure"):
+            worker.run(chess.Board(TWO_MATES), stop_event=threading.Event(),
+                       deadline=Deadline(30_000), max_nodes=6000, mate_moves=2)
+        assert calls[0] == 1
+        home, group = roots
+        assert group is not None
+        assert group != home  # the chunk ran on the group's own root
+        assert worker._root_id == home
     finally:
         worker.close()
 
