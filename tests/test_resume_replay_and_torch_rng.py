@@ -124,6 +124,7 @@ def test_ordinary_window_trimming_after_the_checkpoint_is_normal(tmp_path: Path)
     assert len(iter_shard_paths(shard_dir)) == 5  # three trimmed, three newer
     check = _ok(shard_dir, record)
     assert (check.trimmed, check.newer, check.rows_now) == (3, 3, 50)
+    assert not check.no_overlap  # two recorded shards survive intact
 
 
 def test_a_missing_recorded_shard_between_survivors_refuses(tmp_path: Path) -> None:
@@ -203,7 +204,8 @@ def test_s8b_same_but_resume_one_ingested_before_dying(tmp_path: Path) -> None:
 
 
 def _half_delete(shard: Path) -> None:
-    """What a kill during shutil.rmtree leaves: some of the shard's files gone."""
+    """What a kill during shutil.rmtree leaves: some of the shard's files gone,
+    so its seal (here its ``.zgroup``) no longer reads and it counts 0 rows."""
     files = sorted(p for p in shard.rglob("*") if p.is_file())
     for victim in files[: max(1, len(files) // 2)]:
         victim.unlink()
@@ -216,7 +218,7 @@ def test_s4_a_crash_mid_trim_leaves_a_short_oldest_survivor_that_is_accepted(tmp
     _write(buf, 10)  # the trim that follows deletes shard 0 ...
     oldest_alive = iter_shard_paths(shard_dir)[0]
     _half_delete(oldest_alive)  # ... and the kill lands inside the next rmtree
-    assert shard_positions(oldest_alive) < 10
+    assert shard_positions(oldest_alive) == 0
     check = _ok(shard_dir, record)
     assert check.half_deleted == oldest_alive.name
     assert check.rows_now == 40  # the short shard does not count
@@ -252,7 +254,7 @@ def _lone_short_survivor(tmp_path: Path):
     for path in paths[:-1]:
         delete_shard_path(path)
     _half_delete(paths[-1])
-    assert shard_positions(paths[-1]) < 10
+    assert shard_positions(paths[-1]) == 0
     return shard_dir, record, paths[-1]
 
 
@@ -283,6 +285,122 @@ def test_a_short_lone_survivor_beside_only_an_empty_newer_shard_refuses(tmp_path
     empty_newer.mkdir()
     assert shard_positions(empty_newer) == 0
     _refused(shard_dir, record, "would empty the window")
+
+
+# --- #1653 review round 3: rows not shards, no overlap, finish-off evidence ----
+
+def test_every_recorded_shard_gone_beside_only_an_empty_newer_shard_refuses(tmp_path: Path) -> None:
+    # MINOR 1: the emptied-directory refusal counted newer shards, not their
+    # rows, so a stray 0-row newer shard passed with nothing left to train on.
+    from chess_anti_engine.replay.shard import shard_index, shard_positions
+
+    shard_dir, buf, record = _recorded_window(tmp_path)
+    buf.close()
+    paths = iter_shard_paths(shard_dir)
+    for path in paths:
+        delete_shard_path(path)
+    empty_newer = local_shard_path(shard_dir, shard_index(paths[-1]) + 1)
+    empty_newer.mkdir()
+    assert shard_positions(empty_newer) == 0
+    _refused(shard_dir, record, "no newer shard holds rows (1 newer shard(s) read 0 rows)")
+
+
+def test_a_full_rollover_since_the_checkpoint_passes_as_no_overlap_with_a_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    # MINOR 2: with no recorded shard left, only index order ties the newer
+    # shards to the record, so that pass is reported apart from `verified`.
+    from chess_anti_engine.tune.trainable_init import RESUME_ACCEPT_REPLAY_ENV
+
+    monkeypatch.delenv(RESUME_ACCEPT_REPLAY_ENV, raising=False)
+    shard_dir, buf, record = _recorded_window(tmp_path, capacity=50)
+    for _ in range(5):
+        _write(buf, 10)  # the real window trims every recorded shard
+    buf.close()
+    recorded = {n for n, _ in record["shards"]}
+    assert not recorded & {p.name for p in iter_shard_paths(shard_dir)}
+    check = _ok(shard_dir, record)
+    assert (check.trimmed, check.newer, check.rows_now, check.no_overlap) == (5, 5, 50, True)
+    restore = RestoreResult(startup_source="checkpoint", replay_identity=record)
+    _check_replay_identity(restore=restore, replay_shard_dir=shard_dir)
+    assert restore.replay_check == "verified_no_overlap"
+    assert "pass on index order alone" in capsys.readouterr().out
+    assert _resume_state_columns(restore, SimpleNamespace(last_load_report=None))[
+        "resume_replay_check"] == "verified_no_overlap"
+
+
+def test_a_directory_whose_shards_all_sit_above_the_record_is_not_reported_verified(
+    tmp_path: Path,
+) -> None:
+    # The reviewer's probe: another trial's directory with higher indices.
+    shard_dir, buf, record = _recorded_window(tmp_path)
+    buf.close()
+    for path in iter_shard_paths(shard_dir):
+        delete_shard_path(path)
+    for index in range(100, 105):
+        save_local_shard_arrays(local_shard_path(shard_dir, index), arrs=_arrays(10))
+    assert _ok(shard_dir, record).no_overlap
+
+
+def test_an_oldest_survivor_reading_fewer_but_some_rows_refuses_and_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # MINOR 3: a killed rmtree leaves the shard reading 0 rows (its seal no
+    # longer reads), never a smaller nonzero count. A smaller valid shard at
+    # the oldest position is a replacement: refused as anywhere else, and the
+    # resume deletes nothing.
+    from chess_anti_engine.tune.trainable_init import RESUME_ACCEPT_REPLAY_ENV
+
+    monkeypatch.delenv(RESUME_ACCEPT_REPLAY_ENV, raising=False)
+    shard_dir, buf, record = _recorded_window(tmp_path)
+    buf.close()
+    oldest = iter_shard_paths(shard_dir)[0]
+    delete_shard_path(oldest)
+    save_local_shard_arrays(oldest, arrs=_arrays(7))
+    check, problems = verify_replay_identity(shard_dir, record)
+    assert check.half_deleted is None
+    assert any("changed row count" in p for p in problems), problems
+    with pytest.raises(IncompleteResumeCheckpointError, match="changed row count"):
+        _check_replay_identity(
+            restore=RestoreResult(startup_source="checkpoint", replay_identity=record),
+            replay_shard_dir=shard_dir,
+        )
+    assert oldest.exists()
+
+
+def test_a_linked_oldest_survivor_reading_no_rows_is_not_finished_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # MINOR 3: evicting a linked seed shard is an atomic unlink
+    # (`delete_shard_path`), so a link reading 0 rows was not left by a
+    # crashed trim; its pool shard is damaged. It refuses, and the link stays.
+    from chess_anti_engine.replay.shard import copy_or_link_shard, shard_positions
+    from chess_anti_engine.tune.trainable_init import RESUME_ACCEPT_REPLAY_ENV
+
+    monkeypatch.delenv(RESUME_ACCEPT_REPLAY_ENV, raising=False)
+    pool_shard = local_shard_path(tmp_path / "pool", 0)
+    save_local_shard_arrays(pool_shard, arrs=_arrays(10))
+    shard_dir = tmp_path / "replay_shards"
+    link = copy_or_link_shard(pool_shard, local_shard_path(shard_dir, 0))
+    assert link.is_symlink()
+    for index in range(1, 5):
+        save_local_shard_arrays(local_shard_path(shard_dir, index), arrs=_arrays(10))
+    buf = _buffer(shard_dir)
+    record = replay_identity(buf)
+    buf.close()
+    assert record is not None
+    assert record["shards"][0] == [link.name, 10]
+    _half_delete(pool_shard)
+    assert shard_positions(link) == 0
+    check, problems = verify_replay_identity(shard_dir, record)
+    assert check.half_deleted is None
+    assert any("changed row count" in p for p in problems), problems
+    with pytest.raises(IncompleteResumeCheckpointError, match="changed row count"):
+        _check_replay_identity(
+            restore=RestoreResult(startup_source="checkpoint", replay_identity=record),
+            replay_shard_dir=shard_dir,
+        )
+    assert link.is_symlink()
 
 
 # --- CAE_RESUME_ACCEPT_REPLAY --------------------------------------------------
@@ -649,6 +767,9 @@ def test_the_result_row_columns_are_stable() -> None:
     cols = _resume_state_columns(verified, SimpleNamespace(last_load_report=None))
     assert (cols["resume_replay_check"], cols["resume_replay_shards_trimmed"],
             cols["resume_replay_shards_newer"]) == ("verified", 3, 4)
+    no_overlap = RestoreResult(startup_source="checkpoint", replay_check="verified_no_overlap")
+    assert _resume_state_columns(no_overlap, SimpleNamespace(last_load_report=None))[
+        "resume_replay_check"] == "verified_no_overlap"
 
 
 def test_the_report_dict_splices_the_resume_columns() -> None:

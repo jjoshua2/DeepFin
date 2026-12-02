@@ -553,17 +553,31 @@ Replay window, torch RNG and scheduler (since #1627):
   how much was trimmed: the surviving recorded shards must be a contiguous
   newest-side suffix of the record with unchanged row counts, and any newer shards
   may follow. That covers a lowered `replay_window_max`, which trims with no new
-  data. The oldest survivor alone may be short: a kill during a trim's `rmtree`
-  leaves it that way. It is accepted only while some other recorded or newer shard
-  still holds rows, and then the resume finishes deleting it before the buffer opens.
-  Under an accepted `CAE_RESUME_ACCEPT_REPLAY` it is left in place for the buffer's
-  own window rule, and a refused resume deletes nothing.
-  The resume refuses on a hole, any other changed row count, an unrecorded shard at
-  or below the newest recorded index, every recorded shard gone with nothing newer, a
-  short oldest survivor holding the only rows left, or a damaged record.
+  data. The oldest survivor alone may read 0 rows: a kill during a trim's `rmtree`
+  leaves its seal unreadable, never a smaller nonzero count. It is accepted only
+  when it is a real directory (an evicted seed link is unlinked atomically) and
+  some other recorded or newer shard still holds rows, and then the resume
+  finishes deleting it before the buffer opens. Under an accepted
+  `CAE_RESUME_ACCEPT_REPLAY` it is left in place for the buffer's own window rule,
+  and a refused resume deletes nothing.
+  The resume refuses on a hole, any other changed row count (including a smaller
+  nonzero count, or a link reading 0, at the oldest position), an unrecorded shard
+  at or below the newest recorded index, every recorded shard gone with no newer
+  shard holding rows, a short oldest survivor holding the only rows left, or a
+  damaged record.
+  When no recorded shard survives intact, the newer shards pass on index order
+  alone: the resume reports `resume_replay_check=verified_no_overlap` with a
+  WARNING. A full rollover since the checkpoint (resuming a checkpoint older than
+  one window, such as a banked revert point) looks like this; so does a different
+  directory whose shard indices are all higher. Check which one it is before
+  letting the run continue.
 - **Escape hatches.** Each refusal prints the exact variable and value that accepts
   it. Each acceptance is logged at WARNING and recorded in `trial_meta.json` and the
-  result row. Leaving a variable set when nothing needs it refuses (a stale value).
+  result row. Leaving a variable set when nothing needs it refuses a same-trial
+  resume (a stale value); fresh, salvage and cross-trial starts do not read these
+  two. Unset either one after the first checkpoint the accepted resume writes: a
+  later restart under the same value refuses as stale, or, for the replay
+  fingerprint once the directory has changed, as not matching.
   - `CAE_RESUME_ACCEPT_REPLAY=<fingerprint>` accepts the replay directory exactly as
     it is now (`replay_identity.directory_fingerprint`). Recorded as
     `resume_accepted_replay` and `resume_replay_accepted_fingerprint`.
@@ -581,8 +595,9 @@ Replay window, torch RNG and scheduler (since #1627):
   match, and those fields must load back equal. Other keys that differ (torch's
   private bookkeeping, which changes between versions) produce a WARNING.
 - Checkpoints written before #1627 resume as before, with a WARNING. The result row
-  reports `resume_replay_check` (`verified` / `accepted` / `unrecorded` /
-  `not_checked`), `resume_replay_shards_trimmed`, `resume_replay_shards_newer`,
+  reports `resume_replay_check` (`verified` / `verified_no_overlap` / `accepted` /
+  `unrecorded` / `not_checked`), `resume_replay_shards_trimmed`,
+  `resume_replay_shards_newer`,
   `resume_replay_accepted_fingerprint` and `resume_torch_rng`.
 
 **Clearing a restart with a strict CPU resume (read-only).** Run this before
@@ -600,14 +615,26 @@ restarting a run on new code, as #1653 did for live checkpoint 727:
    `Trainer(model, model_config=..., **trainer_kwargs_from_config(config |
    {"device": "cpu", "use_compile": False}, log_dir=<scratch>))`, and call
    `_restore_checkpoint_or_salvage(..., trial_id=<owner_trial_id>, ckpt=<scratch dir>)`.
-   The script #1653 used is in its PR body.
-4. To check the replay record against a *copy* of the replay directory, call
-   `_check_replay_identity`. Never point the real buffer at a live directory: opening
-   it trims.
+   `scripts/strict_resume.py <scratch ckpt dir> <yaml copy>` does exactly this.
+4. To check the replay record, pass `--replay-dir <the trial's replay directory>`
+   to that script, or call `verify_replay_identity(<replay dir>, <the parsed
+   replay_identity.json>)` yourself. It is read-only (shard names and sealed row
+   counts), so it is safe against the live directory; against a running trial a
+   concurrent trim can make it report a shard that the trial is deleting. Do not
+   call `_check_replay_identity` for a check: it is the resume step, and when
+   nothing is refused it deletes the shard reported as `half_deleted`. Never
+   point the real buffer at a live directory: opening it trims.
 
 Still unguarded:
 - replay shard *contents* (a shard replaced by one with the same name and row count
   passes; only names and row counts are banked)
+- a replay directory with no recorded shard left whose shards all sit above the
+  checkpoint's newest recorded index: it passes as a full rollover
+  (`verified_no_overlap`, with a WARNING), because index order is all that ties
+  it to the record
+- a crashed trim whose `rmtree` removed the seal file and every remaining array's
+  seal attribute but left `.zgroup` and `x/.zarray`: the shard reads its full
+  declared count, passes as intact, and the buffer tracks it (as before #1653)
 - `holdout.npz` contents (presence is checked when `holdout_rows_saved > 0`)
 - PID values clamped into the live bounds on load
 - `best/` and `gate_state.json`

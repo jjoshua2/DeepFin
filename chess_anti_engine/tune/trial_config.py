@@ -1428,8 +1428,11 @@ class RestoreResult:
   # read at restore and checked against the replay directory before the buffer
   # opens. None: nothing recorded (older checkpoint, or no checkpoint).
     replay_identity: dict | None = None
-  # Outcome of that check for the result row: "verified", "unrecorded" (an older
-  # checkpoint: WARNING, not a refusal) or "not_checked" (no same-trial resume).
+  # Outcome of that check for the result row: "verified", "verified_no_overlap"
+  # (passed, but no recorded shard survives intact, so only index order ties
+  # the newer shards to the record: WARNING), "accepted" (a refusal accepted by
+  # CAE_RESUME_ACCEPT_REPLAY), "unrecorded" (an older checkpoint: WARNING, not a
+  # refusal) or "not_checked" (no same-trial resume).
     replay_check: str = "not_checked"
     replay_shards_trimmed: int = 0
     replay_shards_newer: int = 0

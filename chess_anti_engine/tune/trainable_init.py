@@ -1208,13 +1208,26 @@ def _check_replay_identity(*, restore: RestoreResult, replay_shard_dir: Path) ->
                 f"replay directory {replay_shard_dir} matches the checkpoint's record "
                 "(a stale acknowledgement); unset it"
             )
-        restore.replay_check = "verified"
+        restore.replay_check = "verified_no_overlap" if check.no_overlap else "verified"
+        if check.no_overlap:
+            msg = (
+                f"[trial] WARNING: resume: no shard of the checkpoint's recorded replay "
+                f"window survives intact in {replay_shard_dir}; its {check.newer} newer "
+                "shard(s) pass on index order alone. A full window rollover since the "
+                "checkpoint (resuming a checkpoint older than one window) looks like "
+                "this, and so does a different directory whose shard indices are all "
+                "higher. Result row: resume_replay_check=verified_no_overlap."
+            )
+            print(msg, flush=True)
+            log.warning(msg)
     trimmed = check.trimmed
     if check.half_deleted is not None and not problems:
         # Finish the deletion the crashed trim started, so the buffer does not
         # track (or try to load) a damaged shard. Only on a clean trim shape:
-        # `verify_replay_identity` reports a half-deleted shard only while other
-        # shards still hold rows, and a refusal (raised above) deletes nothing.
+        # `verify_replay_identity` reports a half-deleted shard only for the
+        # oldest survivor, a real directory reading 0 of its recorded rows (what
+        # a killed rmtree leaves), while other shards still hold rows; a refusal
+        # (raised above) deletes nothing.
         delete_shard_path(replay_shard_dir / check.half_deleted)
         msg = (
             f"[trial] WARNING: resume: {check.half_deleted} was left partly deleted by "

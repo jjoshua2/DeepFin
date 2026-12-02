@@ -24,20 +24,33 @@ mid-run through ``enforce_window`` and at the next open):
   shards are a contiguous NEWEST-side suffix of the record, with unchanged row
   counts. Any number of oldest shards may be gone, with or without newer data.
 * **A crash during a trim** leaves exactly one partly deleted shard -- the
-  oldest survivor -- reading fewer rows than recorded (``shutil.rmtree`` is not
-  atomic). That shard alone may be short when every newer one is intact AND
-  some other shard -- a later recorded survivor or a newer shard -- still holds
-  rows, so finishing it off can never empty the window. When nothing else is
-  refused, the resume path finishes its deletion before the buffer opens
-  (``half_deleted``); under an accepted ``CAE_RESUME_ACCEPT_REPLAY`` it deletes
-  nothing and the buffer's own window rule trims the shard.
+  oldest survivor (``shutil.rmtree`` is not atomic). Losing some of its files
+  makes the producer seal or the group unreadable, so it reads 0 rows; it
+  never reads a smaller nonzero count, because the count is the sealed (or
+  declared) shape, not the chunks still present. A linked seed shard is
+  evicted by an atomic unlink and is never left partly deleted. So the oldest
+  survivor alone may read 0 rows when it is a real directory, every newer one
+  is intact AND some other shard -- a later recorded survivor or a newer
+  shard -- still holds rows, so finishing it off can never empty the window.
+  When nothing else is refused, the resume path finishes its deletion before
+  the buffer opens (``half_deleted``); under an accepted
+  ``CAE_RESUME_ACCEPT_REPLAY`` it deletes nothing and the buffer's own window
+  rule trims the shard. (One narrow crash ordering -- the seal file and every
+  remaining array's seal attribute gone, ``.zgroup`` and ``x/.zarray`` left --
+  reads the full declared count; that shard passes as intact.)
+* **No recorded shard left intact** while newer shards exist passes on index
+  order alone (``no_overlap``): a full rollover since the checkpoint (a
+  checkpoint older than one window) looks the same as a different directory
+  whose indices are all higher. The resume reports ``verified_no_overlap``
+  with a WARNING rather than ``verified``.
 * Refused: a recorded shard missing while a newer recorded shard survives (a
-  hole); any other surviving recorded shard whose row count changed; a shard
-  that is not in the record at or below the newest recorded index (foreign or
-  replaced data); every recorded shard gone with nothing newer (an emptied or
-  wrong directory); a short oldest survivor that holds the only rows left (the
-  same, with a damaged last shard); a record that does not hash to its own
-  fingerprint.
+  hole); any other surviving recorded shard whose row count changed (at the
+  oldest position too, when it reads a smaller nonzero count or is a link);
+  a shard that is not in the record at or below the newest recorded index
+  (foreign or replaced data); every recorded shard gone with no newer shard
+  holding rows (an emptied or wrong directory); a short oldest survivor that
+  holds the only rows left (the same, with a damaged last shard); a record
+  that does not hash to its own fingerprint.
 
 An understood refusal is accepted with ``CAE_RESUME_ACCEPT_REPLAY=<fingerprint
 of the directory as it is now>`` (``directory_fingerprint``, printed in the
@@ -88,6 +101,9 @@ class ReplayCheck:
     newer: int = 0  # shards written after the checkpoint
     rows_now: int = 0
     half_deleted: str | None = None  # the oldest survivor a crashed trim left short
+    # True when newer shards exist but no recorded shard survives with its
+    # recorded row count: nothing ties the directory to the record.
+    no_overlap: bool = False
 
 
 def directory_fingerprint(shard_dir: Path) -> str:
@@ -96,11 +112,21 @@ def directory_fingerprint(shard_dir: Path) -> str:
     return _fingerprint([(p.name, shard_positions(p)) for p in iter_shard_paths(shard_dir)])
 
 
+def _left_by_a_crashed_trim(path: Path, rows: int, recorded: int) -> bool:
+    """Whether a recorded shard reads the way a kill during its trim leaves it:
+    a real directory reading 0 of its recorded rows (see the module docstring).
+    A smaller nonzero count, or a link reading 0, is a changed shard."""
+    return rows == 0 < recorded and not path.is_symlink()
+
+
 def verify_replay_identity(shard_dir: Path, record: Any) -> tuple[ReplayCheck, list[str]]:
     """Check ``shard_dir`` against a banked record; returns ``(check, problems)``.
 
-    Reads only shard names and their sealed row counts (``shard_positions``,
-    the same read ``DiskReplayBuffer`` does when it opens).
+    Read-only: reads shard names and their sealed row counts
+    (``shard_positions``, the same read ``DiskReplayBuffer`` does when it
+    opens) and changes nothing, so it is the call for checking a live
+    directory. The resume step ``trainable_init._check_replay_identity`` may
+    delete the ``half_deleted`` shard.
     """
     try:
         shards = [(str(n), int(r)) for n, r in record["shards"]]
@@ -137,7 +163,10 @@ def verify_replay_identity(shard_dir: Path, record: Any) -> tuple[ReplayCheck, l
     newer_rows = sum(shard_positions(present[n]) for n in newer)
     half_deleted: str | None = None
     lone_short: str | None = None
-    if survivors and rows[survivors[0]] < recorded[survivors[0]]:
+    oldest = survivors[0] if survivors else None
+    if oldest is not None and _left_by_a_crashed_trim(
+        present[oldest], rows[oldest], recorded[oldest],
+    ):
         # The oldest survivor alone may be short: the shard a crashed trim was
         # deleting. Everything newer must still be intact (checked below), and
         # some other shard must still hold rows, because the resume path
@@ -145,19 +174,22 @@ def verify_replay_identity(shard_dir: Path, record: Any) -> tuple[ReplayCheck, l
         # holding the last rows is far likelier a damaged shard than a trim
         # (which reaches the last shard only below one shard's rows).
         if sum(rows[n] for n in survivors[1:]) + newer_rows > 0:
-            half_deleted = survivors[0]
+            half_deleted = oldest
         else:
-            lone_short = survivors[0]
+            lone_short = oldest
     changed = [
         f"{n} ({recorded[n]} -> {rows[n]} rows)"
         for n in survivors if n not in (half_deleted, lone_short) and rows[n] != recorded[n]
     ]
     if changed:
         problems.append(f"recorded replay shard(s) changed row count: {changed[:5]}")
-    if names and not survivors and not newer:
+    if names and not survivors and newer_rows == 0:
+        # Rows, not shards: a stray or damaged newer shard reading 0 rows does
+        # not stand in for the window the record names.
+        empty_newer = f" ({len(newer)} newer shard(s) read 0 rows)" if newer else ""
         problems.append(
             f"none of the {len(names)} recorded replay shards remains and no newer "
-            "shard exists (an emptied or different replay directory)"
+            f"shard holds rows{empty_newer} (an emptied or different replay directory)"
         )
     if lone_short is not None:
         problems.append(
@@ -168,8 +200,12 @@ def verify_replay_identity(shard_dir: Path, record: Any) -> tuple[ReplayCheck, l
         )
     rows_now = sum(r for n, r in rows.items() if n != half_deleted) + newer_rows
     trimmed = first_alive + (1 if half_deleted else 0)
+    intact = [
+        n for n in survivors if n not in (half_deleted, lone_short) and rows[n] == recorded[n]
+    ]
     return ReplayCheck(
         trimmed=trimmed, newer=len(newer), rows_now=rows_now, half_deleted=half_deleted,
+        no_overlap=bool(newer) and not intact,
     ), problems
 
 
