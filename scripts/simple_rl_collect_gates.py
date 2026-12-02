@@ -61,6 +61,7 @@ if __package__ in (None, ""):
 
 from chess_anti_engine.simple_rl.collect import GAMES, capped_collect_record
 from chess_anti_engine.simple_rl.common import read_manifest, resolve_collect_dir
+from chess_anti_engine.utils.claimable_outcome import recorded_collect_draw_rule
 
 EXIT_GATE = 3
 ROW_KEYS = ("policy_target", "has_policy", "root_child_q", "root_child_visits", "root_log_prior",
@@ -308,6 +309,9 @@ def collect_gates(collect_dir: Path, *, sample: int, seed: int, temps: list[floa
     return {
         "collect_dir": str(collect_dir), "rows_dir": str(rows_dir), "sample_seed": seed,
         "sample_rows_requested": sample,
+        # #1604: draw_rate (and every game metric) depends on the game-end rule;
+        # a plan from before the field reads as recorded_collect_draw_rule says.
+        "draw_rule": recorded_collect_draw_rule(manifest.get("config", {}).get("settings", {})),
         **game_metrics(games, total),
         **row_metrics(arrays, meta, start_ply, temps),
         "buffer_full_flushes": stats.get("buffer_full_flushes"),
