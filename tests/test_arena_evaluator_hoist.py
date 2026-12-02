@@ -1667,6 +1667,15 @@ def test_the_ladder_forwards_its_cap_to_every_rung(
     assert [kw["eval_max_batch"] for kw in seen] == [777, 777]
 
 
+@pytest.mark.parametrize(("extra", "rule"), [([], "threefold"), (["--draw-rule", "claimable"], "claimable")])
+def test_the_ladder_forwards_its_draw_rule_to_every_rung(
+    monkeypatch: pytest.MonkeyPatch, extra: list[str], rule: str,
+) -> None:
+    """#1604: --draw-rule is declared by add_common_args, so the ladder must pass it on."""
+    seen = _ladder_run_arena_kwargs(monkeypatch, extra)
+    assert [kw["draw_rule"] for kw in seen] == [rule, rule]
+
+
 def test_the_ladder_default_is_the_arena_default(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

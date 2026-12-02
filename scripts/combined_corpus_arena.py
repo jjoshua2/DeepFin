@@ -51,6 +51,10 @@ def command(contract: dict[str, Any], executable: str) -> list[str]:
         "16",
         "--max-plies",
         "300",
+        # #1604: the registered contract's expected settings carry no draw_rule
+        # (= claimable); pin it rather than inherit the arena's threefold default.
+        "--draw-rule",
+        "claimable",
         "--temperature",
         "0.1",
         "--search-shape",

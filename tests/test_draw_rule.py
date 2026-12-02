@@ -387,3 +387,39 @@ def test_the_verifier_re_resolves_under_the_recorded_rule(monkeypatch, cfg_rule,
 def test_the_verifier_refuses_a_game_played_under_another_rule(monkeypatch, cfg_rule, played_rule) -> None:
     with pytest.raises(ValueError, match="differ from witness"):
         _verify_shuffle(monkeypatch, cfg_rule, played_rule)
+
+
+def test_bench_arena_identity_pins_claimable_across_revisions() -> None:
+    # The cross-revision digest bench must not inherit the new default (#1604).
+    from scripts import bench_arena_identity as bench
+
+    def new_tree(*, draw_rule: str = "threefold") -> None:
+        del draw_rule
+
+    def pre_1604(a: int = 0) -> None:
+        del a
+
+    assert bench._draw_rule_kwargs(new_tree, "claimable") == {"draw_rule": "claimable"}
+    assert bench._draw_rule_kwargs(new_tree, "threefold") == {"draw_rule": "threefold"}
+    assert bench._draw_rule_kwargs(pre_1604, "claimable") == {}
+    with pytest.raises(SystemExit, match="predates #1604"):
+        bench._draw_rule_kwargs(pre_1604, "threefold")
+    import inspect
+    src = inspect.getsource(bench.main)
+    assert 'default="claimable"' in src
+    assert "**rule_kw" in src
+
+
+def test_the_bt4_joint_experiment_arena_pins_claimable() -> None:
+    # #1604: no test drives this owner-run launcher's arena stage, so read its
+    # command literal: the registered screen's banked cells are claimable.
+    import ast
+    from pathlib import Path
+
+    tree = ast.parse((Path(__file__).resolve().parents[1] / "scripts" / "bt4_joint_experiment.py").read_text())
+    commands = [[e.value for e in node.elts if isinstance(e, ast.Constant)]
+                for node in ast.walk(tree) if isinstance(node, ast.List)
+                and any(isinstance(e, ast.Constant) and e.value == "scripts/arena_standard.py" for e in node.elts)]
+    assert len(commands) == 1
+    cmd = commands[0]
+    assert cmd[cmd.index("--draw-rule") + 1] == "claimable"

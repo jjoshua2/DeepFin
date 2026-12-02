@@ -251,11 +251,13 @@ def launch_arena(item: dict) -> None:
         "--eval-max-batch", "4096",
         "--max-seconds", max_s,
         "--syzygy-max-pieces", "0",
+        "--draw-rule", item_draw_rule(item),
         "--games-out", str(games_out),
         "--out", str(results_out),
     ]
     argv_path = out / "command.json"
-    dump(argv_path, {"cwd": str(RUNTIME), "timeout_s": int(timeout_s), "command": cmd})
+    dump(argv_path, {"cwd": str(RUNTIME), "timeout_s": int(timeout_s), "draw_rule": item_draw_rule(item),
+                     "command": cmd})
     wrapper = out / "launch_parent.sh"
     wrapper.write_text(
         f"""#!/bin/bash
@@ -516,6 +518,21 @@ def harvest_match(item: dict, state: dict) -> None:
     )
 
 
+def item_draw_rule(item: dict) -> str:
+    """The game-end draw rule a registered item is launched under (#1604).
+
+    Passed EXPLICITLY on every command, never left to the launched script's
+    default: an item registered before the field has banked siblings played
+    under ``claimable`` and reads as that. A runtime older than #1604 refuses
+    the flag loudly instead of silently playing its only (claimable) rule.
+    (Spelled out here rather than imported: this operator runs on the system
+    python without the package; the values are claimable_outcome.DRAW_RULES.)"""
+    rule = item.get("draw_rule", "claimable")
+    if rule not in ("claimable", "threefold"):
+        raise SystemExit(f"{item.get('id')}: draw_rule must be claimable or threefold, got {rule!r}")
+    return str(rule)
+
+
 def launch_match(item: dict) -> None:
     """Net-vs-UCI-engine match (scripts/match_vs_uci.py). Same wrapper/terminal protocol."""
     if not item.get("qualified_uci_profile"):
@@ -541,6 +558,7 @@ def launch_match(item: dict) -> None:
         "--openings", item["openings"],
         "--games-out", str(games_out),
         "--move-log-out", str(out / "match.moves.csv"),
+        "--draw-rule", item_draw_rule(item),
     ]
     for opt in item.get("option_a", []):
         cmd += ["--option-a", opt]
@@ -556,7 +574,8 @@ def launch_match(item: dict) -> None:
         cmd += ["--nodes-b", str(item["nodes_b"])]
         cmd += ["--enforce-nodes-b"]
     argv_path = out / "command.json"
-    dump(argv_path, {"cwd": str(RUNTIME), "timeout_s": int(timeout_s), "command": cmd})
+    dump(argv_path, {"cwd": str(RUNTIME), "timeout_s": int(timeout_s), "draw_rule": item_draw_rule(item),
+                     "command": cmd})
     wrapper = out / "launch_parent.sh"
     wrapper.write_text(
         f"""#!/bin/bash

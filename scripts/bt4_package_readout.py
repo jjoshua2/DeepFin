@@ -172,7 +172,7 @@ def command_check(command: Any, contract: dict[str, Any]) -> None:
     parser = Parser(allow_abbrev=False, add_help=False)
     for flag in [*expected, '--cand-gumbel', '--ref-gumbel', '--max-seconds']:
         parser.add_argument(flag, action='append', required=True)
-    for flag in ('--device', '--label', '--report-every', '--compile-cache-dir', '--pgn-out'):
+    for flag in ('--device', '--label', '--report-every', '--compile-cache-dir', '--pgn-out', '--draw-rule'):
         parser.add_argument(flag, action='append')
     parser.add_argument('--no-rolling', action='count', default=0)
     args = vars(parser.parse_args(command[2:]))
@@ -190,6 +190,9 @@ def command_check(command: Any, contract: dict[str, Any]) -> None:
     same(float(args['max_seconds'][0]), float(execution['max_seconds']), 'command deadline')
     same(args['no_rolling'], int(execution['loop'] == 'chunked'), 'command loop')
     require(args['device'] in (None, ['cuda']), 'command device')
+    # #1604: the contract's settings carry no draw_rule, i.e. claimable; a
+    # command from before the flag (absent) played it too.
+    require(args['draw_rule'] in (None, ['claimable']), 'command draw rule')
 
 
 def command_observation(process: dict[str, Any], contract: dict[str, Any], *, allow_timeout_preexec: bool,

@@ -228,7 +228,8 @@ def command(m):
             '--reference', m['reference']['path'], '--games', str(m.get('games', 1000)), '--mode', 'matched_sims',
             '--search-shape', 'training', '--cand-gumbel', 'policy_temp=1.0', '--ref-gumbel', 'policy_temp=1.0',
             '--sims', str(m['sims']), '--seed', '42', '--openings', str(BOOK), '--opening-plies', '16',
-            '--max-plies', '300', '--temperature', '0.1', '--max-concurrent-games', '128',
+            '--max-plies', '300', '--draw-rule', 'claimable',  # #1604: frozen protocol, legacy rule
+            '--temperature', '0.1', '--max-concurrent-games', '128',
             '--eval-max-batch', '4096', '--compile', 'on', '--no-rolling', '--label',
             f"{m['candidate']['role']}_vs_{m['reference']['role']}",
             '--max-seconds', str(m['hard_seconds'] - 30), '--games-out', str(out / 'arena.games.jsonl'),

@@ -33,6 +33,21 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
+def _draw_rule_kwargs(play: Any, draw_rule: str) -> dict[str, str]:
+    """The draw-rule kwarg for the tree under test (PYTHONPATH=<tree>).
+
+    A tree from before #1604 has no ``draw_rule`` parameter and plays only the
+    claimable rule: nothing is passed then, and asking it for threefold is
+    refused rather than silently ignored."""
+    import inspect
+
+    if "draw_rule" in inspect.signature(play).parameters:
+        return {"draw_rule": draw_rule}
+    if draw_rule != "claimable":
+        raise SystemExit(f"--draw-rule {draw_rule}: this tree predates #1604 and plays only claimable")
+    return {}
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--model", required=True)
@@ -48,6 +63,10 @@ def main() -> None:
     p.add_argument("--inference-only", action="store_true")
     p.add_argument("--device", default="cuda:0")
     p.add_argument("--out", required=True)
+    p.add_argument("--draw-rule", choices=("claimable", "threefold"), default="claimable",
+                   help="game-end draw rule (#1604). Default claimable, NOT the arena's new threefold default: "
+                        "this bench compares a digest ACROSS revisions, and every revision before #1604 plays "
+                        "claimable, so a different default would make the digests differ by rule, not code")
     from chess_anti_engine.utils.gpu_gate import add_allow_busy_gpu_argument, require_gpu_idle
     add_allow_busy_gpu_argument(p)
     args = p.parse_args()
@@ -105,6 +124,7 @@ def main() -> None:
         ["nvidia-smi", "--query-gpu=timestamp,utilization.gpu,memory.used",
          "--format=csv,noheader,nounits", "-lms", "200"], stdout=gpu_log.open("w"))
     t0 = time.perf_counter()
+    rule_kw = _draw_rule_kwargs(play_paired_games_matched_sims_rolling, args.draw_rule)
     try:
         scores = play_paired_games_matched_sims_rolling(
             model, model, openings, device=args.device, rng=np.random.default_rng(args.seed),
@@ -112,7 +132,7 @@ def main() -> None:
             temperature=0.0, gumbel_add_noise=False, search_candidate=side, search_reference=side,
             syzygy_tablebase=tb, tb_probe=probe, tb_max_pieces=6, pool_size=args.pool,
             report_every=10**9, pgn_sink=sink, evaluator_candidate=ev, evaluator_reference=ev,
-            free_cached_vram=True,
+            free_cached_vram=True, **rule_kw,
         )
     finally:
         wall = time.perf_counter() - t0
@@ -134,6 +154,7 @@ def main() -> None:
         "batch_p10_50_90": [float(x) for x in np.percentile(rows, [10, 50, 90])],
         "gpu_util_mean": float(np.mean(util)) if util else None,
         "score": float(np.mean(scores)) if scores else None, "digest": d.hexdigest(),
+        "draw_rule": args.draw_rule,
         "cuda_graph_shapes": list(getattr(ev, "cuda_graph_shapes", ())),
         "cuda_graph_stats": getattr(ev, "cuda_graph_stats", None),
         "torch_max_reserved_mb": torch.cuda.max_memory_reserved() / 2**20,

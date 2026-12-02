@@ -521,6 +521,9 @@ class Driver:
             "16",
             "--max-plies",
             "300",
+            # #1604: the screen's banked cells were played under claimable.
+            "--draw-rule",
+            "claimable",
             "--temperature",
             "0.1",
             "--max-concurrent-games",

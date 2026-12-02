@@ -41,7 +41,8 @@ def test_protocol_and_new_output(tmp_path):
     cmd = launcher.command(m)
     for flag, expected in (('--candidate', m['candidate']['path']), ('--reference', m['reference']['path']),
                            ('--sims', '100'), ('--seed', '42'), ('--openings', str(launcher.BOOK)),
-                           ('--compile', 'on'), ('--eval-max-batch', '4096')):
+                           ('--compile', 'on'), ('--eval-max-batch', '4096'),
+                           ('--draw-rule', 'claimable')):  # #1604: frozen protocol, legacy rule
         assert cmd[cmd.index(flag) + 1] == expected
     Path(m['output']).mkdir()
     with pytest.raises(ValueError, match='must be new'):

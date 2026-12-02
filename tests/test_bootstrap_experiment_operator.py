@@ -117,6 +117,20 @@ def test_arena_launch_caps_threads_and_persists_intent(tmp_path, monkeypatch):
     assert 'OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2' in wrapper
     assert '--kill-after=30s 100s' in wrapper
     assert item['status'] == 'running'
+    # #1604: the rule is passed explicitly and written into the item's plan; an
+    # item registered without it reads as the legacy claimable rule.
+    command = op.load(Path(str(item['out'])) / 'command.json')
+    assert command['draw_rule'] == 'claimable'
+    argv = command['command']
+    assert argv[argv.index('--draw-rule') + 1] == 'claimable'
+
+
+@pytest.mark.parametrize('rule', ['claimable', 'threefold'])
+def test_item_draw_rule_is_explicit_and_validated(rule):
+    assert op.item_draw_rule({'id': 'x', 'draw_rule': rule}) == rule
+    assert op.item_draw_rule({'id': 'x'}) == 'claimable'
+    with pytest.raises(SystemExit, match='draw_rule'):
+        op.item_draw_rule({'id': 'x', 'draw_rule': 'twofold'})
 
 
 def test_registered_runner_and_qualification(tmp_path, monkeypatch):

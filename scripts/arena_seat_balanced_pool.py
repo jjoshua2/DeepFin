@@ -128,7 +128,7 @@ from pathlib import Path
 from typing import Any
 
 from chess_anti_engine.eval.model_provenance import ProvenanceError, seat_files
-from chess_anti_engine.utils.claimable_outcome import recorded_draw_rule
+from chess_anti_engine.utils.claimable_outcome import MixedDrawRulesError, recorded_draw_rule, require_single_draw_rule
 
 Z95 = 1.96
 PAIR_SCORE_BINS = (2.0, 1.5, 1.0, 0.5, 0.0)          # arena_standard.PAIR_SCORES order
@@ -501,15 +501,13 @@ def check_draw_rule(a_header: dict[str, Any], b_header: dict[str, Any],
     settings are already compared key by key; the result rows are checked too,
     so a row that disagrees with its own log is refused rather than pooled."""
     try:
-        rules = {name: recorded_draw_rule(rec) for name, rec in (
+        return require_single_draw_rule((name, recorded_draw_rule(rec)) for name, rec in (
             ("A log", a_header.get("settings") or {}), ("B log", b_header.get("settings") or {}),
-            ("A row", a_row), ("B row", b_row))}
+            ("A row", a_row), ("B row", b_row)))
+    except MixedDrawRulesError as exc:
+        raise PoolError(f"runs played under different draw rules cannot be pooled: {exc}") from exc
     except ValueError as exc:
         raise PoolError(f"unknown draw rule: {exc}") from exc
-    if len(set(rules.values())) != 1:
-        raise PoolError("runs played under different draw rules cannot be pooled: "
-                        + ", ".join(f"{k} {v}" for k, v in rules.items()))
-    return next(iter(rules.values()))
 
 
 def check_opening_maps(a_games: Games, b_games: Games, pairs: int) -> None:

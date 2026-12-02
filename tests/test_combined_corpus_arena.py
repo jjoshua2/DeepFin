@@ -80,7 +80,14 @@ def test_exact_arena_command_and_combined_reader(pair):
     assert cmd[cmd.index("--games") + 1] == "512"
     assert cmd[cmd.index("--seed") + 1] == "20260913"
     assert cmd[cmd.index("--max-seconds") + 1] == "7140.0"
+    # #1604: the contract's settings carry no draw_rule (= claimable), so the
+    # command pins it; the reader refuses any other rule.
+    assert cmd[cmd.index("--draw-rule") + 1] == "claimable"
     assert "--no-rolling" not in cmd
+    threefold = [*cmd]
+    threefold[threefold.index("--draw-rule") + 1] = "threefold"
+    with pytest.raises(ValueError, match="command draw rule"):
+        tool.package.command_check(threefold, contract)
     assert tool.owned.timeout_command(cmd, 7200)[:5] == [
         "/usr/bin/timeout",
         "--signal=TERM",

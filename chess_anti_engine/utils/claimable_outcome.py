@@ -29,7 +29,7 @@ claim check does; callers must not share it with another thread meanwhile.
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 
 import chess
 
@@ -123,6 +123,40 @@ def recorded_draw_rule(record: Mapping[str, object] | None) -> str:
     claimable rule; an unknown value is refused rather than guessed."""
     rule = LEGACY_DRAW_RULE if record is None else record.get("draw_rule", LEGACY_DRAW_RULE)
     return validate_draw_rule(rule)
+
+
+def pgn_draw_rule(headers: Mapping[str, str]) -> str:
+    """The draw rule a PGN game was played under: its ``DrawRule`` tag.
+
+    arena_standard writes the tag only when the rule is not the legacy one, so
+    an absent (or blank) tag reads as ``claimable``; an unknown value is refused."""
+    return validate_draw_rule((headers.get("DrawRule") or "").strip() or LEGACY_DRAW_RULE)
+
+
+class MixedDrawRulesError(ValueError):
+    """Inputs played under different game-end draw rules were pooled or compared."""
+
+
+def require_single_draw_rule(inputs: Iterable[tuple[str, str]]) -> str:
+    """The one draw rule every input was played under, or MixedDrawRulesError.
+
+    ``inputs`` are ``(input name, rule)`` pairs -- a file, a run, a cell -- with
+    the rule already read by ``recorded_draw_rule`` / ``pgn_draw_rule`` (so a
+    record without the field counts as ``claimable``). Every reader that pools
+    or compares games across inputs calls this before it fits anything: one
+    rating across two rules measures two different games (#1604). The error
+    names each rule and the inputs played under it."""
+    by_rule: dict[str, set[str]] = {}
+    for name, rule in inputs:
+        by_rule.setdefault(validate_draw_rule(rule), set()).add(str(name))
+    if not by_rule:
+        raise ValueError("require_single_draw_rule: no inputs")
+    if len(by_rule) > 1:
+        detail = "; ".join(f"{rule}: {', '.join(sorted(names))}" for rule, names in sorted(by_rule.items()))
+        raise MixedDrawRulesError(
+            f"inputs were played under different draw rules ({detail}). A record without a draw rule "
+            "predates #1604 and was played under claimable. Pool or compare only inputs of one rule.")
+    return next(iter(by_rule))
 
 
 def recorded_collect_draw_rule(settings: Mapping[str, object]) -> str:
