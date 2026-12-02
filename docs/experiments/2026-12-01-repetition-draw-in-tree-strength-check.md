@@ -2,19 +2,30 @@
 
 Date: 2026-12-01. Status: registered. Nothing trains. The live run and its yaml are untouched.
 
-**Code pin (to be pinned at launch).** The pin is the first main commit containing both #1593 (the search option) and
-#1622 (the `--draw-rule` game rule), with extensions rebuilt from it. Before launch, a pre-launch amendment line here
-records:
+**Amendment (2026-12-02, pre-launch, docs only).** #1593 is merged. This amendment updates the code pin and the
+arena's own refusals to match, and adds what #1593's final review asked this record to cover: the in-tree arm also
+refuses cross-root transposition-table (TT) donors, and the run logs `tt_stats()` per arm (reading R2d, a launch-gate
+item). The deciding yardstick and the pre-committed rule are unchanged.
+
+**Code pin (to be pinned at launch).**
+- #1593 (the search option) merged into main on 2026-12-02 as `685626e01` (PR head `1a29b43d0`).
+- #1622 (the `--draw-rule` game rule) is still open.
+- The pin is the first main commit containing both, with extensions rebuilt from it. In practice that is #1622's merge
+  or a later commit.
+
+Before launch, a pre-launch amendment line here records:
 - that commit's sha;
-- the sha256 and GNU build-id of the rebuilt `chess_anti_engine/mcts/_mcts_tree*.so`.
+- the sha256 and GNU build-id of the rebuilt `chess_anti_engine/mcts/_mcts_tree*.so`;
+- how the per-seat `tt_stats()` counts (R2d) are banked: the main commit whose arena banks them, or a banked wrapper
+  with its sha256.
 
-**Launch gate.** No leg is launched until the pre-launch amendment line (commit sha, `_mcts_tree*.so` sha256 and GNU
-build-id) and the search-level reach amendment are both committed to this record on main. The operator runs both legs
-from that exact sha with that exact `.so`.
+**Launch gate.** No leg is launched until the pre-launch amendment line (commit sha, `_mcts_tree*.so` sha256, GNU
+build-id and the R2d banking) and the search-level reach amendment are both committed to this record on main. The
+operator runs both legs from that exact sha with that exact `.so`.
 
-Independently of this rule, the arena itself rejects the commands on a checkout missing #1593 or #1622:
-- without #1593, `--cand-gumbel/--ref-gumbel repetition_draw=…` is an unknown override;
-- without #1622, `--draw-rule threefold` is an unknown flag.
+Independently of this rule, the arena itself rejects the commands on a checkout without #1622: `--draw-rule threefold`
+is an unknown flag. The `repetition_draw=…` override in `--cand-gumbel/--ref-gumbel` is on main from `685626e01`; an
+older checkout rejects it as an unknown override.
 
 ## Why
 
@@ -96,7 +107,8 @@ Intervals are Wilson 95 % over roots.
 
 - **Arm:** `sl_base.pt` searching with `repetition_draw=in_tree_twofold`.
 - **Control:** the same file searching with the default `any_twofold`. The two seats differ only in that one search
-  option (`--cand-gumbel` / `--ref-gumbel`).
+  option (`--cand-gumbel` / `--ref-gumbel`). As merged, the option changes TT donor eligibility as well as the
+  terminal rule (see "TT reuse" below).
 - **Net:** `~/chess-artifacts/operations/rl-run1-pilot/sl_base.pt`, sha256 `a39f900c944477c4…`. It is the same file on
   both seats, so there is no net confound.
 - **Settings:**
@@ -108,11 +120,32 @@ Intervals are Wilson 95 % over roots.
   the same seed, so pair id p is the same opening in both legs.
   - Leg A: arm = candidate.
   - Leg B: arm = reference.
-- **What the arena cannot see:** it searches cold trees, so the #1593 reuse invalidation is not exercised. The rule
-  itself acts at every root that has game history.
+- **What the arena cannot see:** every arena move is a cold search. `selfplay/match.pick_moves_for_boards` passes
+  neither `tree` nor `root_node_ids` (`arena_standard.py`, the `tree_reuse` field). So #1593's carried-tree machinery
+  is not exercised in either arm: the reuse invalidation, the same-ply reuse guard and the rebuild on a rule change.
+  The rule itself acts at every root that has game history.
+- **TT reuse: a second difference between the seats.** Under `in_tree_twofold`, `gss_prepare_batch` refuses a TT donor
+  outside the querying board's own root subtree (`tt_donor_in_root_subtree` in `_mcts_tree.c`; counted as
+  `context_reject`, and the leaf is evaluated instead). The default rule has no such check.
+  - **Where this can act here.** A cold search still builds one tree per `pick_moves_for_boards` call (two when the
+    search pipelines), shared by every board that seat searches on that ply. A donor under another game's root can
+    therefore reach the default arm, when board, history, repetition stack, halfmove clock and en-passant state all
+    match. The in-tree arm refuses it. Donors inside a board's own subtree are accepted under both rules.
+  - **Expected size: near zero.** Openings are deduplicated by position, and the two games of a pair start the
+    opening with opposite seats to move. #1593's final review (PR comment 7351002944) found no exact-context
+    cross-board donor in its cold 8-board native batches: 0 TT reuses under the in-tree rule on the pre-fix build,
+    which still accepted such donors. That harness used a hashed policy, a material value and 40 constructed or
+    random-game positions, so R2d measures the real rate.
+  - **Where it is large: carried trees.** In the same review's narrowed-fresh-root harness, the default rule made
+    100–1,062 TT reuses per 40-position configuration and the in-tree rule 0. That matters for the next step's collect
+    comparison (below), not for this arena.
+  - **Confound line.** The arm is the option as merged: the in-tree terminal rule plus its TT refusal. The Elo verdict
+    is for that package, which is also what an adoption would ship. It is credited to the terminal rule alone only
+    under R2d's attribution rule (below). The difference is recorded with the readout, not corrected for.
 - **Game rule: fixed, and the same in both arms.** Both legs pass `--draw-rule threefold`, the owner's choice in
   #1622: a game is drawn by a genuine threefold or at clock 100. It is not the old auto-claim of a threefold-making
-  move (#1604). Only the **search** rule varies (`any_twofold` vs `in_tree_twofold`), so the readout has one variable.
+  move (#1604). Only the **search** option varies (`any_twofold` vs `in_tree_twofold`, including the TT refusal
+  above), so the game rule adds no second variable.
   The rule is pinned explicitly rather than taken from #1622's default, so a later default change cannot move it, and
   the arena's resume fingerprint refuses a log written under a different `--draw-rule`.
 - **Registered expectation: modest.** The rule changes play at about 3.6 % of stored positions, concentrated at ply
@@ -146,12 +179,21 @@ PYTHONPATH=. python scripts/arena_seat_balanced_pool.py --arm $SL \
 
 Read `pool.json` → `result.pooled.elo_ci95`; the arm is the `in_tree_twofold` seat.
 
-**Runnable as written (CPU proof, 2026-12-01).** The commands above were run with these substitutions only:
+**Runnable as written (CPU proof, 2026-12-01): a dry run of the command lines, not the experiment.** The commands above
+were run with these substitutions only:
 - `$SL` = a tiny 1-layer net;
 - `--games 4` and `--device cpu`;
 - a scratch `$OUT`.
 
-They ran from a local merge of #1593's head `54465fb9d` with #1622's head `fcfb12a2c`, with extensions rebuilt.
+They ran from a local merge of #1593's head `54465fb9d` with #1622's head `fcfb12a2c`, with extensions rebuilt. Both
+PRs moved afterwards:
+- #1593 gained the carried-tree reuse guards (`e045501d8`) and the TT donor refusal (`1a29b43d0`) before it merged.
+- #1622's head is now `c3c7d51be`, which also makes the pool refuse legs recorded under different draw rules.
+
+Neither PR's later commits change these flags. Every flag above other than `--draw-rule` is on main (checked against
+`153340f4d`), whose arena has also changed since the dry run, for example the device identity on every game row. So
+the dry run shows the command lines work. It does not stand in for the pinned commit, which is why the launch gate
+names that commit.
 
 Results:
 - Both legs played to completion (exit 0), and the PGN headers carry the arm's `repetition_draw` per seat.
@@ -210,6 +252,32 @@ pair ids do not each have two games. It reports:
 None of these readings can override the Elo verdict. A draw-rate shift with an unresolved Elo is reported as
 "behaviour changed, strength not resolved".
 
+## R2d: TT reuse per arm (reported, not deciding)
+
+- **What is logged.** `chess_anti_engine.mcts._mcts_tree.tt_stats()` returns four process-cumulative counters:
+  `probe_hits`, `reuse`, `reject` and `context_reject`. Each probe hit ends in exactly one of the other three.
+- **Why per seat needs care.** Both seats search in one arena process and share these counters. Main's arena does not
+  read them per seat. Their only production reader, `gumbel_c._report_guard_health`, prints the combined totals to
+  stderr, and only when an alarm moves or a routine counter first leaves zero.
+- **How.** The seats search one after another on each ply, with one `pick_moves_for_boards` call each. A seat's count
+  is the sum, over its calls, of the `tt_stats()` delta across the call.
+  - The counters are never reset: each delta is after minus before, and a negative delta is refused, as
+    `scripts/profile_transposition_reuse.py`'s `counter_delta` does.
+  - Each leg banks the per-seat sums together with the number of moves that seat searched.
+  - A leg relaunched with `--resume` is a new process with new counters, so each process's counts are reported
+    separately. Counts lost with a killed process are reported as missing, not imputed.
+  - Main's arena does not do this yet, so the pre-launch amendment names how it is banked (see the launch gate).
+- **Reported:** per arm and per leg, the four counts, `reuse` per 1,000 searched moves, and base `reuse` minus arm
+  `reuse`.
+- **Reading.**
+  - `reject` is the audit-W1 alarm and should be 0 in both arms. A nonzero count is reported as an alarm.
+  - In the in-tree arm, `context_reject` mixes refused out-of-subtree donors with ordinary history mismatches, and
+    the counter cannot separate them. So the reading is base `reuse` minus arm `reuse`. It is approximate, because the
+    two seats build different trees.
+  - **Attribution rule for the confound line.** The Elo verdict is credited to the terminal rule alone only if base
+    minus arm `reuse` is below 1 per 1,000 searched moves (about one leaf in 64,000 at 64 sims). Otherwise it is
+    credited to the option as merged, and the number is quoted. Either way the verdict itself is unchanged.
+
 ## Next step if the match is not negative (registered here, not launched)
 
 If the verdict is not "reject" (that is, UB95 ≥ 0), the next experiment is one generation collected with the option on
@@ -219,7 +287,13 @@ vs the same generation with it off:
 - each baked net is judged at 64 sims, 12,800 games, against the other. The same rule applies: LB95 > 0 better,
   UB95 < 0 worse, else not resolved;
 - with the mechanism readings: the census above on each arm's collect, the draw-ending mix, and the endings reading on
-  the match.
+  the match;
+- **with the TT confound named, and `tt_stats()` banked per arm.** The collect carries trees across plies and shares
+  one tree across a worker's games (`selfplay/network_turn.py` passes `tree` and `root_node_ids`). So there the
+  in-tree arm also loses cross-root donors: the old subtree after a narrowed or renumbered fresh root, and other
+  games' roots. That is the large case above (100–1,062 reuses against 0 per configuration in #1593's review).
+  - Each arm is its own collect, so an arm's count is the sum over its collect processes, read when each process ends.
+  - The collect does not record these counters today.
 
 It needs its own record with the exact commands before any collect compute.
 
