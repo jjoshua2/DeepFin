@@ -17,12 +17,25 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import stat
 import sys
 import tempfile
 from dataclasses import dataclass
 
 _PROVENANCE = ".bank-provenance.json"
+# A stage's provenance while its copy is unverified: the full metadata plus the
+# source's payload digests, written before the copy starts. Renamed atomically
+# to _PROVENANCE once the copy is verified (the stage's last write), and renamed
+# back before any removal, so a damaged stage never looks complete.
+_PENDING = ".bank-provenance.pending.json"
+_MARKERS = frozenset({_PROVENANCE, _PENDING})
+# mkdtemp prefix of a pass's private copy. A stage dir exists only inside one
+# pass, which holds the exclusive bank lock from discovery to cleanup.
+_STAGE_PREFIX = ".bank-stage-"
+# The exact names mkdtemp gives it (8 chars of tempfile's name alphabet). Any
+# other `.bank-stage-*` name was not made by a pass and stays a pinned legacy slot.
+_STAGE_NAME = re.compile(re.escape(_STAGE_PREFIX) + r"[a-z0-9_]{8}\Z")
 _CHECKPOINT = re.compile(r"checkpoint_(\d+)\Z")
 
 
@@ -64,12 +77,50 @@ def _signature(source: Path) -> str:
 
 
 def _managed(path: Path) -> Entry | None:
-    if (path.is_symlink() or not path.is_dir() or not path.name.startswith("bank_")
-            or (path / "trainer.pt").is_symlink() or not (path / "trainer.pt").is_file()
-            or (path / _PROVENANCE).is_symlink() or not (path / _PROVENANCE).is_file()):
+    if not path.name.startswith("bank_"):
+        return None
+    entry = _complete_copy(path)
+    return entry if entry is not None and entry.name == path.name else None
+
+
+def _complete_copy(path: Path) -> Entry | None:
+    """The Entry a directory is a complete, provenance-validated copy of, whatever its name."""
+    if (path.is_symlink() or not path.is_dir()
+            or (path / "trainer.pt").is_symlink() or not (path / "trainer.pt").is_file()):
+        return None
+    read = _read_provenance(path / _PROVENANCE)
+    return None if read is None else read[0]
+
+
+def _payload(root: Path) -> dict[str, list]:
+    """Every file, link and directory under ``root`` except top-level markers, with content digests."""
+    records: dict[str, list] = {}
+    for path in sorted(root.rglob("*")):
+        rel = path.relative_to(root).as_posix()
+        if rel in _MARKERS:
+            continue
+        s = path.lstat()
+        if stat.S_ISLNK(s.st_mode):
+            records[rel] = ["l", os.readlink(path)]
+        elif stat.S_ISDIR(s.st_mode):
+            records[rel] = ["d"]
+        elif stat.S_ISREG(s.st_mode):
+            digest = hashlib.sha256()
+            with path.open("rb") as handle:
+                for block in iter(lambda: handle.read(1 << 20), b""):
+                    digest.update(block)
+            records[rel] = ["f", s.st_size, digest.hexdigest()]
+        else:
+            raise ValueError(f"unsupported file type in checkpoint payload: {path}")
+    return records
+
+
+def _read_provenance(provenance: Path) -> tuple[Entry, dict | None] | None:
+    """(Entry, payload digests or None for a provenance written before digests were recorded)."""
+    if provenance.is_symlink() or not provenance.is_file():
         return None
     try:
-        m = json.loads((path / _PROVENANCE).read_text(encoding="utf-8"))
+        m = json.loads(provenance.read_text(encoding="utf-8"))
         if not isinstance(m, dict) or type(m.get("format_version")) is not int or m["format_version"] != 1:
             return None
         source = Path(m["source_path"])
@@ -81,8 +132,13 @@ def _managed(path: Path) -> Entry | None:
         source_name = _CHECKPOINT.fullmatch(source.name)
         if source_name is None or int(source_name[1]) != index:
             return None
-        entry = Entry(_identity(source), index, source, clock, signature)
-        return entry if entry.name == path.name else None
+        payload = m.get("payload")
+        # A recorded payload must hold trainer.pt as a regular file, so a digest
+        # match proves trainer.pt is present and intact.
+        if payload is not None and (not isinstance(payload, dict) or not isinstance(payload.get("trainer.pt"), list)
+                                    or payload["trainer.pt"][:1] != ["f"]):
+            return None
+        return Entry(_identity(source), index, source, clock, signature), payload
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
@@ -107,7 +163,7 @@ def _sources(tune: Path, every: int, managed: dict[str, Entry]) -> dict[str, Ent
             if source_name is None or int(source_name[1]) != index:
                 raise ValueError(f"ambiguous checkpoint-directory alias: {checkpoint}")
             try:
-                if (source / _PROVENANCE).exists() or (source / _PROVENANCE).is_symlink():
+                if any((source / name).exists() or (source / name).is_symlink() for name in (_PROVENANCE, _PENDING)):
                     raise ValueError(f"reserved bank metadata in source checkpoint: {source}")
                 weights = source / "trainer.pt"
                 if not weights.exists() and not weights.is_symlink():
@@ -156,6 +212,115 @@ def _require_unchanged_new_source(entry: Entry) -> None:
         raise TransientSourceError(f"new source changed during checkpoint copy: {entry.source}")
 
 
+def _source_holds_checkpoint(entry: Entry) -> bool:
+    weights = entry.source / "trainer.pt"
+    return not weights.is_symlink() and weights.is_file()
+
+
+def _pin(path: Path, why: str) -> None:
+    print(f"[bank] WARNING: keeping {path.name} as a pinned legacy slot (counts against KEEP; "
+          f"resolve it by hand): {why}", file=sys.stderr, flush=True)
+
+
+def _payload_matches(stage: Path, expected: dict | None) -> bool:
+    if expected is None:
+        return False  # nothing recorded to verify against
+    try:
+        return _payload(stage) == expected
+    except (OSError, ValueError):
+        return False
+
+
+PUBLISH, REMOVE, PIN = "publish", "remove", "pin"
+
+
+def stage_fate(stage: Path) -> tuple[str, Entry | None, str]:
+    """What happens to an unpublished stage: (PUBLISH, entry, why) | (REMOVE, None, why) | (PIN, None, why).
+
+    The ONE decision for a stage, used by a pass's own cleanup and by the next
+    pass's recovery, always under the bank lock. Write order of a stage:
+    _PENDING (metadata + the source's payload digests), the copy, the source
+    check, os.replace(_PENDING -> _PROVENANCE), the rename to its entry name.
+    Removal renames _PROVENANCE back to _PENDING first and deletes _PENDING last.
+    """
+    names = {child.name for child in stage.iterdir()}
+    if not names - _MARKERS:
+        return REMOVE, None, "it holds no checkpoint payload, only metadata"
+    if _PROVENANCE in names:
+        read = _read_provenance(stage / _PROVENANCE)
+        if read is None:
+            return PIN, None, "its completion marker does not validate"
+        if not _payload_matches(stage, read[1]):
+            return PIN, None, "it is marked complete but its payload does not match the recorded digests"
+        return PUBLISH, read[0], "a verified complete copy"
+    read = _read_provenance(stage / _PENDING) if _PENDING in names else None
+    if read is None:
+        return PIN, None, "it holds payload but no readable pending marker, so it cannot be verified"
+    entry, expected = read
+    if _source_holds_checkpoint(entry):
+        return REMOVE, None, f"an unverified copy; {entry.source} still holds the checkpoint"
+    if _payload_matches(stage, expected):
+        return PUBLISH, entry, f"an unverified copy of pruned {entry.source} that matches its recorded digests"
+    return PIN, None, f"an unverified copy of pruned {entry.source} that does not match its recorded digests"
+
+
+def _remove_stage(stage: Path) -> None:
+    """Delete a stage so that an interruption can never leave one that looks complete."""
+    if (stage / _PROVENANCE).exists():
+        os.replace(stage / _PROVENANCE, stage / _PENDING)  # invalidate the completion marker first
+    for child in sorted(stage.iterdir()):
+        if child.name != _PENDING:
+            _delete(child)
+    if (stage / _PENDING).exists():
+        (stage / _PENDING).unlink()  # the marker goes last
+    stage.rmdir()
+
+
+def _delete(path: Path) -> None:
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink()
+
+
+def _publish_stage(stage: Path, entry: Entry, destination: Path) -> bool:
+    target = destination / entry.name
+    if target.exists() or target.is_symlink():
+        return False
+    if not (stage / _PROVENANCE).exists():
+        os.replace(stage / _PENDING, stage / _PROVENANCE)  # verified against the recorded digests
+    stage.rename(target)
+    return True
+
+
+def _recover_stages(destination: Path) -> None:
+    """Resolve stage dirs a dead pass left behind. Call ONLY while holding the bank lock.
+
+    A pass creates, publishes and cleans up its stages while it holds the
+    exclusive bank lock, so a stage seen under the lock has no live owner: the
+    pass was killed (SIGKILL, OOM) or crashed before its cleanup. Left alone
+    it counted as a legacy entry, lowering KEEP capacity for good.
+    """
+    for path in sorted(destination.iterdir()):
+        if _STAGE_NAME.fullmatch(path.name) is None:
+            continue
+        if path.is_symlink() or not path.is_dir():
+            raise ValueError(f"reserved stage name is not a plain directory: {path}")
+        fate, entry, why = stage_fate(path)
+        if fate == PUBLISH:
+            assert entry is not None
+            if _publish_stage(path, entry, destination):
+                print(f"[bank] finished publishing a dead pass's stage {path.name} -> {entry.name}: {why}",
+                      flush=True)
+            else:
+                _pin(path, f"{why}, but its entry name {entry.name} is already taken")
+        elif fate == REMOVE:
+            print(f"[bank] removing orphaned stage {path.name}: {why}", flush=True)
+            _remove_stage(path)
+        else:
+            _pin(path, why)
+
+
 def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
     """Rank before copying; trim only format/provenance-validated bank entries."""
     if every <= 0 or keep <= 0:
@@ -176,6 +341,7 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
         fcntl.flock(fd, fcntl.LOCK_EX)
         if os.fstat(fd).st_size:
             raise ValueError("nonempty reserved .bank.lock; refusing to treat it as bank control state")
+        _recover_stages(destination)
         managed: dict[str, Entry] = {}
         legacy: list[Path] = []
         for path in destination.iterdir():
@@ -183,6 +349,10 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
                 continue
             entry = _managed(path)
             if entry is None:
+                if path.name.startswith("bank_"):
+                    # E.g. a trim killed mid-rmtree. Not removed: nothing proves it incomplete.
+                    print(f"[bank] WARNING: {path.name} has a bank entry's name but is not a valid entry; "
+                          "pinned as legacy (counts against KEEP; resolve it by hand)", file=sys.stderr, flush=True)
                 legacy.append(path)
             else:
                 managed[entry.identity] = entry
@@ -212,8 +382,14 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
             for entry in selected:
                 if entry.identity in managed:
                     continue
-                temp = Path(tempfile.mkdtemp(prefix=".bank-stage-", dir=destination))
+                try:
+                    payload = _payload(entry.source)
+                except FileNotFoundError as exc:
+                    raise TransientSourceError(f"new source disappeared before checkpoint copy: {entry.source}") from exc
+                temp = Path(tempfile.mkdtemp(prefix=_STAGE_PREFIX, dir=destination))
                 staged.append((temp, entry))
+                (temp / _PENDING).write_text(json.dumps({**entry.metadata(), "payload": payload}, sort_keys=True)
+                                             + "\n", encoding="utf-8")
                 try:
                     shutil.copytree(entry.source, temp, dirs_exist_ok=True, symlinks=True)
                 except OSError:
@@ -222,7 +398,7 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
                     _require_unchanged_new_source(entry)
                     raise
                 _require_unchanged_new_source(entry)
-                (temp / _PROVENANCE).write_text(json.dumps(entry.metadata(), sort_keys=True) + "\n", encoding="utf-8")
+                os.replace(temp / _PENDING, temp / _PROVENANCE)  # last write: the copy is complete
             for temp, entry in staged:
                 target = destination / entry.name
                 if target.exists() or target.is_symlink():
@@ -244,10 +420,21 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
             raise
         finally:
             for temp, _entry in staged:
-                if temp.exists():
-                    shutil.rmtree(temp)
+                if not temp.exists():
+                    continue
+                fate, _fate_entry, why = stage_fate(temp)
+                if fate == REMOVE:
+                    _remove_stage(temp)
+                elif fate == PUBLISH:
+                    print(f"[bank] left {temp.name} for the next pass to publish: {why}", file=sys.stderr, flush=True)
+                else:
+                    _pin(temp, why)
     finally:
         os.close(fd)
+
+
+def _terminate(signum: int, _frame: object) -> None:
+    raise SystemExit(128 + signum)
 
 
 def main() -> None:
@@ -257,6 +444,10 @@ def main() -> None:
     parser.add_argument("--every", type=int, required=True)
     parser.add_argument("--keep", type=int, required=True)
     args = parser.parse_args()
+    # SIGTERM's default action ends the process without running `finally`, so
+    # a stopped daemon left its stage dir behind. As an exception it unwinds
+    # through bank_once's cleanup instead; SIGKILL is covered by the sweep.
+    signal.signal(signal.SIGTERM, _terminate)
     try:
         bank_once(args.tune_dir, args.destination, every=args.every, keep=args.keep)
     except TransientSourceError as exc:
