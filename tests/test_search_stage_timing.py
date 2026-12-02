@@ -18,6 +18,13 @@ def tiny(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return _make_tiny_checkpoint(tmp_path_factory.mktemp("tiny"))
 
 
+@pytest.fixture(autouse=True)
+def _no_gpu(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The engine child inherits this environment: it must never see a GPU, whoever runs the suite.
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
+    monkeypatch.setenv("PYTORCH_NVML_BASED_CUDA_CHECK", "1")
+
+
 def _run(tiny: Path, out: Path, *extra: str) -> dict[str, Any]:
     argv = ["run", "--checkpoint", str(tiny), "--device", "cpu", "--out", str(out), "--nodes", "300",
             "--reps", "2", "--engine-arg=--no-compile", "--search-timeout", "120", "--ready-timeout", "120",
@@ -28,7 +35,8 @@ def _run(tiny: Path, out: Path, *extra: str) -> dict[str, Any]:
 
 def test_run_banks_every_evaluator_call_of_the_real_engine_and_excludes_profiled_searches(
         tiny: Path, tmp_path: Path) -> None:
-    res = _run(tiny, tmp_path / "run", "--warmup", "0", "--stub-forward", "--kernel-profile-calls", "0:1")
+    res = _run(tiny, tmp_path / "run", "--warmup", "0", "--stub-forward", "--kernel-profile-calls", "0:1",
+               "--engine-arg=--max-batch=300")
     raw = [json.loads(ln) for ln in (tmp_path / "run" / "calls.jsonl").read_text().splitlines()]
     assert raw, "no raw per-call records banked"
     assert {"t0", "t_end", "call_ns", "rows", "method"} <= set(raw[0])
@@ -47,6 +55,9 @@ def test_run_banks_every_evaluator_call_of_the_real_engine_and_excludes_profiled
     assert per_call["between"]["n"] == res["timed"]["calls"] - res["timed"]["searches"]
     assert res["env"]["torch"]
     assert res["stub_forward"] is True
+    assert res["max_batch"] == 300, "the cap is read from the engine, whatever the flag's spelling"
+    assert "--profile-cuda" not in res["cmd"], "a cpu run never profiles CUDA"
+    assert res["engine_cuda_initialized"] is False, "a cpu engine run must not initialise CUDA"
     # Every timed second is a stage or the residual.
     timed = res["timed"]
     assert sum(timed["stage_s"].values()) + timed["residual_s"] == pytest.approx(timed["wall_s"])
@@ -214,3 +225,40 @@ def test_a_pipelined_call_credits_its_overlap_and_the_rest_of_the_wall_is_the_re
     cmp = sst.compare([res, res], [res, res])
     assert cmp["overlap"]["old"] == [pytest.approx(0.07), pytest.approx(0.07)]  # 140 ns over 2 calls, in us
     assert "residual_per_call" in cmp
+
+
+def test_a_profile_window_longer_than_its_search_ends_cleanly_at_the_search_boundary(
+        tiny: Path, tmp_path: Path) -> None:
+    # Each `go` runs on a new thread and the profiler can only stop where it started: a window
+    # spanning two searches closes at the end of the first, and the run still succeeds.
+    res = _run(tiny, tmp_path / "run", "--warmup", "0", "--stub-forward", "--kernel-profile-calls", "0:500")
+    kern = json.loads((tmp_path / "run" / "calls.jsonl.kernels.json").read_text())
+    assert kern["ended"] == "search_boundary"
+    assert kern["requested"] == [0, 500]
+    first = res["searches"][0]
+    assert first["profiled"]
+    assert kern["calls"] == [0, first["calls"] - 1], "the realized window is the first search's calls"
+    assert not any(s["profiled"] for s in res["searches"][1:]), "the second search ran unprofiled"
+    assert res["timed"]["searches"] == len(res["searches"]) - 1
+
+
+def test_cuda_activity_is_profiled_only_for_a_cuda_engine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import torch
+    import torch.profiler
+
+    seen: list[list[Any]] = []
+
+    class _Prof:
+        def __init__(self, activities: list[Any]) -> None:
+            seen.append(list(activities))
+
+        def start(self) -> None:
+            pass
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.profiler, "profile", _Prof)
+    sst.Trace(tmp_path / "a", (0, 1), None)._start_profile()
+    sst.Trace(tmp_path / "b", (0, 1), None, profile_cuda=True)._start_profile()
+    cuda = torch.profiler.ProfilerActivity.CUDA
+    assert cuda not in seen[0], "a cpu engine must not start CUDA profiling (its stop synchronises the device)"
+    assert cuda in seen[1]

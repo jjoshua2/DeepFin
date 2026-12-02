@@ -1443,7 +1443,11 @@ What the receipts fix:
   split at the realized shapes. Searches containing a profiled call are left out of the timing.
 
 Calls 40:60 normally fall inside the untimed `--warmup` search. A timed search that contains
-them is left out.
+them is left out. A window longer than its search closes at the end of that search, because each
+`go` runs on a new thread and the profiler can only stop on its own; `kernels.json` then records
+`ended: search_boundary` and the calls actually profiled. CUDA activity is profiled only when the
+engine runs on CUDA; a `--device cpu` run never initialises CUDA (`engine_cuda_initialized` in
+`summary.json`).
 
 `compare` takes four run directories (old/new/new/old). For each stage it reports the gap between
 stacks against the spread within each stack, and with kernel profiles, the per-kernel differences

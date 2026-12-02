@@ -28,7 +28,9 @@ Each search's ``residual`` is its wall time minus the sum of its stages: the tim
 call and after its last, plus UCI overhead. A stage verdict needs the residual near zero.
 
 ``--kernel-profile-calls A:B`` runs ``torch.profiler`` from call A to call B, counted from the
-first call after the engine's own search warm-up (before ``readyok``), inside the same engine. It banks per-kernel device time and the memcpy split (``kernels.json``: HtoD, DtoH and
+first call after the engine's own search warm-up (before ``readyok``), inside the same engine. A
+window longer than its search closes at that search's end (the profiler is thread-local and each
+``go`` has its own thread). CUDA activity is profiled only for a CUDA engine. It banks per-kernel device time and the memcpy split (``kernels.json``: HtoD, DtoH and
 compute) at the realized production shapes. Searches that contain a profiled call are excluded
 from the timing summary.
 
@@ -187,14 +189,18 @@ def env_snapshot() -> dict[str, Any]:
 class Trace:
     """Raw per-call records, kept in memory and written at engine exit."""
 
-    def __init__(self, out: Path, profile_calls: tuple[int, int] | None, max_batch: int | None) -> None:
+    def __init__(self, out: Path, profile_calls: tuple[int, int] | None, max_batch: int | None,
+                 *, profile_cuda: bool = False) -> None:
         self.out = out
+        self.profile_cuda = profile_cuda  # only for a CUDA engine: stopping it synchronises the device
         self.records: list[dict[str, Any]] = []
         self.lock = threading.Lock()
         self.profile_calls = profile_calls
         self.max_batch = max_batch
         self.ready_at: int | None = None  # calls made before the engine finished its warm-up
         self._prof: Any = None
+        self._prof_thread: int | None = None
+        self._prof_calls = 0
         self._flushed = False
 
     def begin(self, method: str, rows: int | None, live_rows: int | None) -> dict[str, Any]:
@@ -207,7 +213,14 @@ class Trace:
             rec["pre_ready"] = True
         elif self.profile_calls is not None and i == self.ready_at + self.profile_calls[0]:
             self._start_profile()
+        elif self._prof is not None and threading.get_ident() != self._prof_thread:
+            # The search-end hook normally closes the window on its own thread first (each `go` runs
+            # on a new thread, and the profiler's state is thread-local). Reaching here means it did
+            # not: abandon the profile and say why, instead of a stop that fails.
+            self._abandon_profile("the profiler could not be stopped on the thread that started it")
         rec["profiled"] = self._prof is not None
+        if self._prof is not None:
+            self._prof_calls += 1
         rec["t0"] = time.monotonic_ns()
         return rec
 
@@ -215,19 +228,30 @@ class Trace:
         rec["t_end"] = t_end
         if (self.profile_calls is not None and self.ready_at is not None and self._prof is not None
                 and rec["i"] == self.ready_at + self.profile_calls[1]):
-            self._stop_profile()
+            self._stop_profile("window")
+
+    def search_ended(self) -> None:
+        """Called on the search's own thread as it returns: a window still open ends here, cleanly."""
+        if self._prof is not None and threading.get_ident() == self._prof_thread:
+            self._stop_profile("search_boundary")
 
     def _start_profile(self) -> None:
         import torch
         from torch.profiler import ProfilerActivity, profile
 
         acts = [ProfilerActivity.CPU]
-        if torch.cuda.is_available():
+        if self.profile_cuda and torch.cuda.is_available():
             acts.append(ProfilerActivity.CUDA)
         self._prof = profile(activities=acts)
+        self._prof_thread = threading.get_ident()
+        self._prof_calls = 0
         self._prof.start()
 
-    def _stop_profile(self) -> None:
+    def _abandon_profile(self, reason: str) -> None:
+        self._prof = None
+        Path(str(self.out) + ".kernels.json").write_text(json.dumps({"error": reason}))
+
+    def _stop_profile(self, ended: str) -> None:
         prof, self._prof = self._prof, None
         prof.stop()
         rows = []
@@ -241,14 +265,21 @@ class Trace:
             rows.append({"key": e.key, "count": int(e.count), "device_type": str(e.device_type),
                          "device_us": float(dev), "self_device_us": float(self_dev),
                          "cpu_us": float(e.cpu_time_total)})
-        lo, hi = self.profile_calls or (0, 0)
+        lo = (self.profile_calls or (0, 0))[0]
+        # The calls actually profiled: the requested window, or up to the end of its search.
         Path(str(self.out) + ".kernels.json").write_text(json.dumps(
-            {"calls": [lo, hi], "events": rows, "split_us": kernel_split(rows)}, indent=1))
+            {"calls": [lo, lo + self._prof_calls - 1], "requested": list(self.profile_calls or ()),
+             "ended": ended, "events": rows, "split_us": kernel_split(rows)}, indent=1))
 
     def flush(self) -> None:
         if self._flushed:
             return
         self._flushed = True
+        import torch
+
+        # Evidence for a cpu run: the engine never initialised CUDA (this query does not either).
+        Path(str(self.out) + ".cuda.json").write_text(json.dumps(
+            {"cuda_initialized": bool(torch.cuda.is_initialized())}))
         with self.lock, self.out.open("w") as fh:
             for rec in self.records:
                 fh.write(json.dumps(rec, separators=(",", ":")) + "\n")
@@ -356,6 +387,7 @@ def engine_main(argv: list[str]) -> int:
     p.add_argument("--no-trace", action="store_true")
     p.add_argument("--stub-forward", action="store_true")
     p.add_argument("--kernel-profile-calls", default=None)
+    p.add_argument("--profile-cuda", action="store_true")
     p.add_argument("uci_args", nargs=argparse.REMAINDER)
     a = p.parse_args(argv)
     uci_args = a.uci_args[1:] if a.uci_args[:1] == ["--"] else a.uci_args
@@ -380,8 +412,23 @@ def engine_main(argv: list[str]) -> int:
             lo, hi = (int(v) for v in a.kernel_profile_calls.split(":"))
             profile = (lo, hi)
 
+        if profile is not None:
+            import chess_anti_engine.uci.search as search_mod
+
+            real_run = search_mod.SearchWorker.run
+
+            def run(self: Any, *ra: Any, **rk: Any) -> Any:
+                try:
+                    return real_run(self, *ra, **rk)
+                finally:
+                    for tr in installed:
+                        tr.search_ended()
+            search_mod.SearchWorker.run = run
+
         def build(*ba: Any, **bk: Any) -> Any:
-            trace = Trace(out, profile, bk.get("max_batch"))
+            trace = Trace(out, profile, bk.get("max_batch"), profile_cuda=a.profile_cuda)
+            # The cap the engine really built with (any spelling of --max-batch, or its default).
+            Path(str(out) + ".meta.json").write_text(json.dumps({"max_batch": bk.get("max_batch")}))
             installed.append(trace)
             bk["evaluator"] = TimedEvaluator(bk["evaluator"], trace)
             Path(str(out) + ".env.json").write_text(json.dumps(env_snapshot(), indent=1, sort_keys=True))
@@ -532,8 +579,10 @@ def summarize(records: list[dict[str, Any]], searches: list[dict[str, Any]],
             timed.extend(inside)
     timed_searches = [e for e in per_search if e["rep"] >= 0 and not e["profiled"]]
     hist: dict[str, int] = {}
+    raw_hist: dict[str, int] = {}  # rows exactly as the search passed them
     for c in timed:
         if c["rows"] is not None:
+            raw_hist[str(c["rows"])] = raw_hist.get(str(c["rows"]), 0) + 1
             key = str(compiled_forward_rows(c["rows"], max_batch) if max_batch else c["rows"])
             hist[key] = hist.get(key, 0) + 1
     nodes = sum(e["nodes"] or 0 for e in timed_searches)
@@ -557,6 +606,7 @@ def summarize(records: list[dict[str, Any]], searches: list[dict[str, Any]],
             "rows_per_call": _stats([float(c["rows"]) for c in timed if c["rows"] is not None]),
             "live_rows_per_call": _stats([float(c["live_rows"]) for c in timed if c["live_rows"] is not None]),
             "bucket_rows_histogram": dict(sorted(hist.items(), key=lambda kv: int(kv[0]))),
+            "rows_histogram": dict(sorted(raw_hist.items(), key=lambda kv: int(kv[0]))),
         },
     }
 
@@ -585,6 +635,8 @@ def run_main(a: argparse.Namespace) -> int:
         cmd.append("--stub-forward")
     if a.kernel_profile_calls:
         cmd += ["--kernel-profile-calls", a.kernel_profile_calls]
+        if a.device != "cpu":
+            cmd.append("--profile-cuda")
     cmd += ["--", *engine_args]
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(REPO), env.get("PYTHONPATH", "")]))
@@ -597,20 +649,26 @@ def run_main(a: argparse.Namespace) -> int:
     if not a.no_trace and not records:
         raise SystemExit("the engine's search made no evaluator call through the wrapper: "
                          "the instrumentation did not take effect")
-    max_batch = None
-    if "--max-batch" in a.engine_arg:
-        max_batch = int(a.engine_arg[a.engine_arg.index("--max-batch") + 1])
+    meta = out / "calls.jsonl.meta.json"
+    max_batch = json.loads(meta.read_text()).get("max_batch") if meta.exists() else None
     result: dict[str, Any] = {
         "label": a.label, "cmd": cmd, "ready_s": driven["ready_s"], "nodes": a.nodes, "reps": a.reps,
         "warmup": a.warmup, "traced": not a.no_trace, "stub_forward": a.stub_forward,
         "engine_returncode": driven["returncode"],
         "env": json.loads((out / "calls.jsonl.env.json").read_text())
         if (out / "calls.jsonl.env.json").exists() else None,
-        **summarize(records, driven["searches"], max_batch or 1024),
+        "max_batch": max_batch,
+        "engine_cuda_initialized": json.loads((out / "calls.jsonl.cuda.json").read_text())["cuda_initialized"]
+        if (out / "calls.jsonl.cuda.json").exists() else None,
+        **summarize(records, driven["searches"], max_batch),
     }
     kern = out / "calls.jsonl.kernels.json"
-    if kern.exists():
-        result["kernel_split_us"] = json.loads(kern.read_text())["split_us"]
+    kern_data = json.loads(kern.read_text()) if kern.exists() else None
+    if kern_data is not None and "error" in kern_data:
+        (out / "summary.json").write_text(json.dumps(result, indent=1, sort_keys=True) + "\n")
+        raise SystemExit(f"--kernel-profile-calls: {kern_data['error']}")
+    if kern_data is not None:
+        result["kernel_split_us"] = kern_data["split_us"]
     (out / "summary.json").write_text(json.dumps(result, indent=1, sort_keys=True) + "\n")
     if a.kernel_profile_calls and not kern.exists():
         raise SystemExit("--kernel-profile-calls was given but no profile was written: the window "
