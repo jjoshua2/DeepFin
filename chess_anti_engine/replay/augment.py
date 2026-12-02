@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
+from typing import Any
+
 import numpy as np
 
 from chess_anti_engine.encoding.lc0 import uses_lc0_root_history
@@ -42,9 +45,32 @@ MIRROR_RULE_NO_CASTLING_RIGHTS = "no_castling_rights"
 MIRROR_RULES: tuple[str, ...] = (MIRROR_RULE_ALL, MIRROR_RULE_NO_CASTLING_RIGHTS)
 
 
+# Batch metadata key ("_" keys ride through the samplers and are never collated)
+# that carries the rule to the Trainer's batch path. simple_rl's samplers set it
+# on every batch they serve, so the rule reaches `maybe_mirror_batch_arrays`
+# without a Trainer field: the Trainer's host-batch frames are hashed into the
+# holdout ruler id (`Trainer.eval_ruler_id_for`), and a production ruler
+# handover for a simple_rl-only setting would be a production side effect. A
+# batch without the key is mirrored under the legacy rule.
+MIRROR_RULE_ARRAY_KEY = "_mirror_rule"
+
+
 def validate_mirror_rule(rule: str) -> str:
     if rule not in MIRROR_RULES:
         raise ValueError(f"mirror_rule must be one of {MIRROR_RULES}, got {rule!r}")
+    return rule
+
+
+def batch_mirror_rule(arrs: Mapping[str, Any], rule: str | None = None) -> str:
+    """The rule for one batch: ``rule`` if given, else the batch's own key, else ``all``.
+    Refuses a batch whose key contradicts an explicitly passed rule."""
+    stored = arrs.get(MIRROR_RULE_ARRAY_KEY)
+    stored_rule = None if stored is None else validate_mirror_rule(str(np.asarray(stored).item()))
+    if rule is None:
+        return MIRROR_RULE_ALL if stored_rule is None else stored_rule
+    validate_mirror_rule(rule)
+    if stored_rule is not None and stored_rule != rule:
+        raise ValueError(f"batch carries mirror rule {stored_rule!r} but {rule!r} was requested")
     return rule
 
 
@@ -307,15 +333,16 @@ def maybe_mirror_batch_arrays(
     rng: np.random.Generator,
     prob: float,
     input_history_encoding: str | None = None,
-    rule: str = MIRROR_RULE_ALL,
+    rule: str | None = None,
 ) -> dict[str, np.ndarray]:
     """Apply mirroring augmentation to array-backed replay batches.
 
-    The per-row coins are drawn exactly as under the legacy rule (``all``), then
-    restricted to the rows ``rule`` allows: a row the rule makes ineligible is
-    presented once, unmirrored, never dropped or redrawn.
+    The rule is ``rule``, else the batch's ``MIRROR_RULE_ARRAY_KEY``, else
+    ``all`` (``batch_mirror_rule``). The per-row coins are drawn exactly as under
+    the legacy rule, then restricted to the rows the rule allows: a row the rule
+    makes ineligible is presented once, unmirrored, never dropped or redrawn.
     """
-    validate_mirror_rule(rule)
+    rule = batch_mirror_rule(arrs, rule)
     p = float(prob)
     if p <= 0.0:
         return arrs

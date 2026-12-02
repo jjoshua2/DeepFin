@@ -38,6 +38,9 @@ from typing import Any
 
 import numpy as np
 
+from chess_anti_engine.replay.augment import (
+    MIRROR_RULE_ALL, MIRROR_RULE_ARRAY_KEY, castling_rights_rows, validate_mirror_rule,
+)
 from chess_anti_engine.simple_rl.collect import concat_arrays, gather_rows, generation_shards, shard_row_meta
 from chess_anti_engine.simple_rl.common import (
     input_ref, is_holdout_game, resolve_collect_dir, seed_for, sha256_file, write_json_atomic, write_manifest,
@@ -259,8 +262,6 @@ class TrainSettings:
                              "schedule presents each row exactly `presentations` times")
         if self.value_search_source not in VALUE_SOURCES:
             raise ValueError(f"value_search_source must be one of {VALUE_SOURCES}")
-        from chess_anti_engine.replay.augment import validate_mirror_rule
-
         validate_mirror_rule(self.mirror_rule)
         if self.value_draw_source not in DRAW_SOURCES:
             raise ValueError(f"value_draw_source must be one of {DRAW_SOURCES}")
@@ -687,6 +688,15 @@ def presentation_histograms(run_dir: Path, counts: dict[int, np.ndarray], *, hol
     return out
 
 
+def with_mirror_rule(batch: dict[str, Any], rule: str) -> dict[str, Any]:
+    """Tag a served batch with the mirror rule the Trainer's batch path applies
+    (``replay/augment.py`` ``MIRROR_RULE_ARRAY_KEY``). The legacy rule is the
+    untagged batch, so ``all`` serves exactly the batches it always did."""
+    if rule != MIRROR_RULE_ALL:
+        batch[MIRROR_RULE_ARRAY_KEY] = rule
+    return batch
+
+
 class ScheduledSampler:
     """Serves a precomputed list of batches -- each row of a phase exactly
     once, in a shuffled order, WITHOUT replacement.
@@ -708,8 +718,10 @@ class ScheduledSampler:
     stored_row_quota = True
 
     def __init__(self, rows: dict[str, np.ndarray], batches: list[tuple[np.ndarray, np.ndarray]], *,
-                 rng: np.random.Generator, sl_rows: dict[str, np.ndarray] | None = None) -> None:
+                 rng: np.random.Generator, sl_rows: dict[str, np.ndarray] | None = None,
+                 mirror_rule: str = "all") -> None:
         self.rows = rows
+        self.mirror_rule = validate_mirror_rule(mirror_rule)
         self.batches = batches
         self.rng = rng
         self.sl_rows = sl_rows
@@ -743,7 +755,7 @@ class ScheduledSampler:
         self.served_sl.append(np.asarray(sl_idx))
         self.drawn_rows += int(own.size + sl_idx.size)
         self.realised_sl_rows += int(sl_idx.size)
-        return batch
+        return with_mirror_rule(batch, self.mirror_rule)
 
 
 def step_row_counts(n_own: int, *, batch_size: int, accum_steps: int = 1) -> list[int]:
@@ -954,8 +966,10 @@ class WindowSampler:
     """
 
     def __init__(self, rows: dict[str, np.ndarray], *, rng: np.random.Generator,
-                 sl_rows: dict[str, np.ndarray] | None = None, sl_frac: float = 0.0) -> None:
+                 sl_rows: dict[str, np.ndarray] | None = None, sl_frac: float = 0.0,
+                 mirror_rule: str = "all") -> None:
         self.rows = rows
+        self.mirror_rule = validate_mirror_rule(mirror_rule)
         self.rng = rng
         self.sl_rows = sl_rows
         self.sl_frac = float(sl_frac)
@@ -990,7 +1004,7 @@ class WindowSampler:
             batch = concat_arrays([batch, sl])
         self.drawn_rows += batch_size
         self.realised_sl_rows += n_sl
-        return batch
+        return with_mirror_rule(batch, self.mirror_rule)
 
 
 class ReferenceAnchor:
@@ -1098,7 +1112,7 @@ def trainer_kwargs(settings: TrainSettings, *, phase_updates: int | None = None)
         "warmup_lr_start": settings.warmup_start, "lr_schedule": "cosine",
         "lr_T0": (schedule_period(settings, phase_updates)
                   if settings.lr_schedule == "flat" or phase_updates is not None else 10**9),
-        "lr_T_mult": 1, "mirror_prob": settings.mirror_prob, "mirror_rule": settings.mirror_rule,
+        "lr_T_mult": 1, "mirror_prob": settings.mirror_prob,
     }
 
 
@@ -1977,7 +1991,7 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
     sampler: ScheduledSampler | WindowSampler
     if settings.sample_with_replacement:
         sampler = WindowSampler(train_rows, rng=np.random.default_rng(seed), sl_rows=sl_rows,
-                                sl_frac=settings.sl_mix_frac)
+                                sl_frac=settings.sl_mix_frac, mirror_rule=settings.mirror_rule)
         passes = 1.0 if settings.passes is None else float(settings.passes)
         updates = int(settings.updates) if settings.updates > 0 else max(
             1, math.ceil(passes * sampler.n / settings.effective_batch()))
@@ -1997,7 +2011,8 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
             int(row_ids.shape[0]), batch_size=int(settings.batch_size), sl_frac=settings.sl_mix_frac,
             sl_available=0 if sl_rows is None else int(sl_rows["x"].shape[0]),
             rng=np.random.default_rng(seed), sl_start=sl_cursor, accum_steps=int(settings.accum_steps))
-        sampler = ScheduledSampler(train_rows, batches, rng=np.random.default_rng(seed ^ 0x5A5A), sl_rows=sl_rows)
+        sampler = ScheduledSampler(train_rows, batches, rng=np.random.default_rng(seed ^ 0x5A5A), sl_rows=sl_rows,
+                                   mirror_rule=settings.mirror_rule)
         if len(batches) % int(settings.accum_steps):
             raise RuntimeError(f"{len(batches)} micro-batches do not fill whole steps of {settings.accum_steps}")
         updates = len(batches) // int(settings.accum_steps)
@@ -2186,7 +2201,7 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
         "sampling": "with_replacement" if settings.sample_with_replacement else "scheduled_exact_once",
         "presentations": int(settings.presentations),
         "presentation_histograms": histograms,
-        "mirror": mirror_summary(trainer, train_rows, served, sl_rows, sl_served,
+        "mirror": mirror_summary(trainer, sampler, train_rows, served, sl_rows, sl_served,
                                  tracked=isinstance(sampler, ScheduledSampler)),
         "sl_cursor": [sl_cursor, sl_end],
         "window_generations": gens, "window_rows": sampler.n, "holdout_rows": int(holdout["x"].shape[0]),
@@ -2254,7 +2269,8 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
                            "realised": {"optimizer": realised_opt, "amp": bool(trainer.use_amp),
                                         "device": str(trainer.device),
                                         "mirror_prob": float(trainer.mirror_prob),
-                                        "mirror_rule": str(trainer.mirror_rule),
+                                        # the rule the sampler tagged every served batch with
+                                        "mirror_rule": str(sampler.mirror_rule),
                                         "accum_steps": int(trainer.accum_steps),
                                         "effective_batch": int(settings.batch_size) * int(trainer.accum_steps)}},
                    inputs=inputs, outputs={"model": input_ref(model_path), "presented": input_ref(out_dir / PRESENTED),
@@ -2268,14 +2284,12 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
     return summary
 
 
-def mirror_summary(trainer: Any, rows: dict[str, np.ndarray], served: np.ndarray,
+def mirror_summary(trainer: Any, sampler: Any, rows: dict[str, np.ndarray], served: np.ndarray,
                    sl_rows: dict[str, np.ndarray] | None, sl_served: np.ndarray, *, tracked: bool) -> dict[str, Any]:
-    """The mirror rule the Trainer ran (read off it) and how many presented rows it
+    """The mirror rule the sampler tagged the batches with, the Trainer's mirror_prob, and how many presented rows it
     kept unmirrored: castling-rights rows among the rows this phase presented
     (exact-once), or among the window (with replacement, where presentations are
     not tracked). ``expected_mirrored_share`` is prob x eligible share."""
-    from chess_anti_engine.replay.augment import MIRROR_RULE_ALL, castling_rights_rows
-
     enc = getattr(trainer, "_input_history_encoding", None)
 
     def rights(arrs: dict[str, np.ndarray] | None, idx: np.ndarray | None) -> tuple[int, int]:
@@ -2294,7 +2308,7 @@ def mirror_summary(trainer: Any, rows: dict[str, np.ndarray], served: np.ndarray
     n_own, c_own = rights(rows, served if tracked else None)
     n_sl, c_sl = rights(sl_rows, sl_served) if tracked and sl_served.size else (0, 0)
     n, c = n_own + n_sl, c_own + c_sl
-    prob, rule = float(trainer.mirror_prob), str(trainer.mirror_rule)
+    prob, rule = float(trainer.mirror_prob), str(sampler.mirror_rule)
     eligible = n if rule == MIRROR_RULE_ALL else n - c
     return {"rule": rule, "prob": prob, "counted_over": "presented" if tracked else "window",
             "rows": n, "castling_rights_rows": c, "sl_rows": n_sl, "sl_castling_rights_rows": c_sl,

@@ -24,7 +24,9 @@ import pytest
 from chess_anti_engine.encoding.encode import encode_position
 from chess_anti_engine.moves.encode import COMPACT_POLICY_SIZE
 from chess_anti_engine.replay.augment import (
+    MIRROR_RULE_ARRAY_KEY,
     MIRROR_RULES,
+    batch_mirror_rule,
     castling_rights_rows,
     maybe_mirror_batch_arrays,
     maybe_mirror_samples,
@@ -123,7 +125,7 @@ def _served_batches(settings: TrainSettings, rows: dict[str, np.ndarray], *, bat
     trainer = build_trainer(tiny_model_config(), settings, log_dir=None)
     n = int(rows["x"].shape[0])
     batches, _ = plan_batches(n, batch_size=batch, sl_frac=0.0, sl_available=0, rng=np.random.default_rng(11))
-    sampler = ScheduledSampler(rows, batches, rng=np.random.default_rng(11 ^ 0x5A5A))
+    sampler = ScheduledSampler(rows, batches, rng=np.random.default_rng(11 ^ 0x5A5A), mirror_rule=settings.mirror_rule)
     out = [trainer._sample_batch_host(sampler, batch_size=batch, mirror_prob=trainer.mirror_prob)
            for _ in batches]
     assert sampler.cursor == len(batches)
@@ -168,10 +170,10 @@ def test_the_trainer_built_from_settings_applies_the_rule() -> None:
     assert TrainSettings().mirror_rule == "no_castling_rights"
     for rule in MIRROR_RULES:
         settings = TrainSettings(device="cpu", mirror_prob=1.0, mirror_rule=rule)
-        trainer = build_trainer(tiny_model_config(), settings, log_dir=None)
-        assert trainer.mirror_rule == rule
         got = _served_batches(settings, rows, batch=len(FENS) * 2)
         assert len(got) == 1
+        # the legacy rule is the untagged batch; the new rule tags it for the Trainer's batch path
+        assert got[0].get(MIRROR_RULE_ARRAY_KEY) == (None if rule == "all" else rule)
         x = np.asarray(got[0]["x"])
         # the batch order is shuffled: find each stored row in it, flipped or not
         flipped = np.array([any(np.array_equal(xb, mirror_x(xr)) and not np.array_equal(xb, xr) for xb in x)
@@ -184,6 +186,22 @@ def test_the_trainer_built_from_settings_applies_the_rule() -> None:
             np.testing.assert_array_equal(flipped, ~has)
     with pytest.raises(ValueError, match="mirror_rule"):
         TrainSettings(mirror_rule="castling").validate()
+
+
+def test_an_untagged_batch_keeps_the_legacy_rule_and_a_conflict_is_refused() -> None:
+    """The production distributed trainer serves untagged batches: unchanged. A tag that
+    contradicts an explicitly requested rule is refused, never silently resolved."""
+    arrs = _fen_arrays(FENS, seed=3)
+    assert batch_mirror_rule(arrs) == "all"
+    tagged: dict[str, Any] = {**arrs, MIRROR_RULE_ARRAY_KEY: "no_castling_rights"}
+    assert batch_mirror_rule(tagged) == "no_castling_rights"
+    has = castling_rights_rows(arrs["x"])
+    out = maybe_mirror_batch_arrays(tagged, rng=np.random.default_rng(1), prob=1.0)
+    np.testing.assert_array_equal(out["x"][has], arrs["x"][has])
+    with pytest.raises(ValueError, match="carries mirror rule"):
+        maybe_mirror_batch_arrays(tagged, rng=np.random.default_rng(1), prob=1.0, rule="all")
+    with pytest.raises(ValueError, match="mirror_rule"):
+        batch_mirror_rule({**arrs, MIRROR_RULE_ARRAY_KEY: "bogus"})
 
 
 def _key(tmp_path: Path, settings: TrainSettings) -> str:
@@ -234,7 +252,8 @@ def test_run_config_pin_refuses_a_resume_under_the_other_rule(tmp_path: Path) ->
     assert loop.train_settings(loop.parser().parse_args([*argv, "--mirror-rule", "all"]), run).mirror_rule == "all"
 
 
-def test_the_train_manifest_records_the_rule_and_the_rows_it_kept(tmp_path: Path) -> None:
+@pytest.mark.parametrize("with_replacement", [False, True])
+def test_the_train_manifest_records_the_rule_and_the_rows_it_kept(tmp_path: Path, with_replacement: bool) -> None:
     from chess_anti_engine.replay.shard import save_local_shard_arrays
     from chess_anti_engine.simple_rl.learn import train_generation
     from tests.simple_rl_helpers import save_tiny_checkpoint
@@ -251,17 +270,19 @@ def test_the_train_manifest_records_the_rule_and_the_rows_it_kept(tmp_path: Path
              ply_index=np.arange(n, dtype=np.int32), opening_id=np.asarray(["o"] * n),
              tb_policy_override=np.zeros(n, dtype=bool), x_hash=np.arange(n, dtype=np.uint64))
     (shard_dir.parent / "manifest.json").write_text("{}")
-    settings = TrainSettings(device="cpu", batch_size=8, holdout_frac=0.0, seed=3, lr=1e-4)
+    extra: dict[str, Any] = {"sample_with_replacement": True, "updates": 2} if with_replacement else {}
+    settings = TrainSettings(device="cpu", batch_size=8, holdout_frac=0.0, seed=3, lr=1e-4, **extra)
     summary = train_generation(run_dir=run, generation=1, init_checkpoint=run / "gen_0000" / "model.pt",
                                prev_trainer_checkpoint=None, settings=settings)
     manifest = json.loads((run / "gen_0001" / "train" / "manifest.json").read_text())
     assert manifest["config"]["settings"]["mirror_rule"] == "no_castling_rights"
-    assert manifest["config"]["realised"]["mirror_rule"] == "no_castling_rights"   # read off the Trainer
+    assert manifest["config"]["realised"]["mirror_rule"] == "no_castling_rights"   # read off the sampler
     m = summary["mirror"]
     assert m["rule"] == "no_castling_rights"
-    assert m["counted_over"] == "presented"
+    assert m["counted_over"] == ("window" if with_replacement else "presented")
     assert m["rows"] == n
     assert m["castling_rights_rows"] == 4 * len(WITH_RIGHTS)
     assert m["eligible_rows"] == 4 * len(WITHOUT_RIGHTS)
     assert m["expected_mirrored_share"] == pytest.approx(0.5 * len(WITHOUT_RIGHTS) / len(FENS))
-    assert summary["presentation_histograms"]["1"]["histogram"] == {"1": n}   # every row presented exactly once
+    if not with_replacement:
+        assert summary["presentation_histograms"]["1"]["histogram"] == {"1": n}   # every row presented exactly once
