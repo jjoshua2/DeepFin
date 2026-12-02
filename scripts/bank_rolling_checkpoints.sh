@@ -16,6 +16,8 @@
 # Never writes to the trial dir or constructs a DiskReplayBuffer. Completed
 # copies have source-qualified names/provenance; only managed bank entries may
 # be trimmed. Legacy entries are unvalidated, pinned and count against KEEP.
+# A `.bank-stage-*` dir is a dead pass's unpublished copy, never an entry: the
+# next pass removes it under the bank lock instead of counting it as legacy.
 # BANK_DIR explicitly selects a different bank; the default path is unchanged.
 # New and old versions must not share a bank concurrently: old writers ignore
 # identity, provenance, the lock and the global mixed-layout retention budget.

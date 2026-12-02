@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -828,6 +829,109 @@ shutil.copytree = _racing_copy
                 os.killpg(child.pid, signal.SIGKILL)
                 child.wait(timeout=3)
     assert child.returncode is not None
+
+
+def _gone(pid: int) -> bool:
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().split(")")[-1].split()[0] == "Z"
+    except (FileNotFoundError, ProcessLookupError):
+        return True
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc-based exit wait")
+@pytest.mark.parametrize("how", ["SIGTERM", "SIGKILL"])
+def test_a_pass_killed_mid_copy_costs_no_keep_capacity_and_no_committed_entry(tmp_path: Path, how: str) -> None:
+    """A pass stopped mid-copy left its `.bank-stage-*` dir. The next pass
+    counted it as a legacy entry, so KEEP=2 held one managed copy and the newer
+    source evicted committed A. SIGTERM now cleans its own stage; a SIGKILL
+    leftover is swept under the bank lock by the next pass."""
+    import signal
+    import time
+
+    root, script = _checkout(tmp_path)
+    tune = tmp_path / "tune"
+    bank = _bank(root)
+    _checkpoint(tune, "train_trial_A", 5, "A", 10)
+    assert _run(script, tune, keep=2).returncode == 0
+    assert _markers(bank) == ["A"]
+    _checkpoint(tune, "train_trial_B", 5, "B", 20)
+    entered = tmp_path / "copy-entered"
+    _inject_helper(script, f'''
+_real_copy = shutil.copytree
+def _hanging_copy(src, dst, **kwargs):
+    _real_copy(src, dst, **kwargs)  # the stage now holds an unpublished copy
+    Path({str(entered)!r}).write_text(str(os.getpid()))
+    import time as _time
+    _time.sleep(60)
+shutil.copytree = _hanging_copy
+''')
+    env = {"PATH": "/usr/bin:/bin", "ONCE": "1", "EVERY": "5", "KEEP": "2", "SLEEP": "600", "TUNE_DIR": str(tune)}
+    child = subprocess.Popen(["bash", str(script)], env=env, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        deadline = time.monotonic() + 30
+        while not (entered.exists() and entered.read_text()):
+            assert child.poll() is None, "the pass ended before its copy"
+            assert time.monotonic() < deadline, "the pass never reached its copy"
+            time.sleep(.01)
+        helper_pid = int(entered.read_text())
+        staged = list(bank.glob(".bank-stage-*"))
+        assert len(staged) == 1
+        assert (staged[0] / "trainer.pt").read_text() == "B"
+        os.killpg(child.pid, getattr(signal, how))
+        child.wait(timeout=10)
+        deadline = time.monotonic() + 10
+        while not _gone(helper_pid):
+            assert time.monotonic() < deadline, "the bank pass outlived its signal"
+            time.sleep(.01)
+    finally:
+        if child.poll() is None:
+            os.killpg(child.pid, signal.SIGKILL)
+            child.wait(timeout=10)
+    if how == "SIGTERM":
+        assert list(bank.glob(".bank-stage-*")) == []  # the pass cleaned its own stage
+    else:
+        assert list(bank.glob(".bank-stage-*")) == staged  # only the next pass's sweep can
+    assert sorted(p.read_text() for p in bank.glob("bank_*/trainer.pt")) == ["A"]  # nothing published
+    shutil.copy2(SCRIPTS / "bank_rolling_checkpoints.py", script.with_suffix(".py"))  # uninjected helper
+
+    result = _run(script, tune, keep=2)
+
+    assert result.returncode == 0, result.stderr
+    assert list(bank.glob(".bank-stage-*")) == []
+    assert _markers(bank) == ["A", "B"]  # full KEEP, committed A retained
+
+
+def test_the_sweep_recognises_exactly_the_names_mkdtemp_gives_a_stage(tmp_path: Path) -> None:
+    """The sweep matches mkdtemp's name shape. If CPython changes it, the next
+    pass would count a dead pass's stage as legacy again; fail here instead."""
+    import tempfile
+
+    helper = load_script_module("bank_rolling_checkpoints.py", "bank_identity_stage_names")
+    for _ in range(200):
+        made = Path(tempfile.mkdtemp(prefix=helper._STAGE_PREFIX, dir=tmp_path))
+        assert helper._STAGE_NAME.fullmatch(made.name), made.name
+    for name in (".bank-stage-abandoned", ".bank-stage-", "bank_.bank-stage-abcdefgh", ".bank-stage-ABCDEFGH"):
+        assert helper._STAGE_NAME.fullmatch(name) is None, name
+
+
+def test_a_reserved_stage_name_that_is_not_a_plain_directory_is_refused_not_removed(tmp_path: Path) -> None:
+    root, script = _checkout(tmp_path)
+    tune = tmp_path / "tune"
+    _checkpoint(tune, "train_trial_A", 5, "A", 10)
+    bank = _bank(root)
+    bank.mkdir(parents=True)
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    (target / "keep.txt").write_text("not bank data")
+    (bank / ".bank-stage-l1nk_abc").symlink_to(target)
+
+    result = _run(script, tune)
+
+    assert result.returncode != 0
+    assert "reserved stage name is not a plain directory" in result.stderr
+    assert (bank / ".bank-stage-l1nk_abc").is_symlink()
+    assert (target / "keep.txt").read_text() == "not bank data"
 
 
 @pytest.mark.parametrize("failure", ["unchanged_copy", "cleanup", "partial_trim", "banked_rewrite", "unsafe_destination"])

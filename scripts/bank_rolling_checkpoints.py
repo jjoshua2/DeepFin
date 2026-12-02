@@ -17,12 +17,19 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import stat
 import sys
 import tempfile
 from dataclasses import dataclass
 
 _PROVENANCE = ".bank-provenance.json"
+# mkdtemp prefix of a pass's private copy. A stage dir exists only inside one
+# pass, which holds the exclusive bank lock from discovery to cleanup.
+_STAGE_PREFIX = ".bank-stage-"
+# The exact names mkdtemp gives it (8 chars of tempfile's name alphabet). Any
+# other `.bank-stage-*` name was not made by a pass and stays a pinned legacy slot.
+_STAGE_NAME = re.compile(re.escape(_STAGE_PREFIX) + r"[a-z0-9_]{8}\Z")
 _CHECKPOINT = re.compile(r"checkpoint_(\d+)\Z")
 
 
@@ -156,6 +163,33 @@ def _require_unchanged_new_source(entry: Entry) -> None:
         raise TransientSourceError(f"new source changed during checkpoint copy: {entry.source}")
 
 
+def _sweep_orphaned_stages(destination: Path) -> None:
+    """Remove stage dirs a dead pass left behind. Call ONLY while holding the bank lock.
+
+    Every pass creates its stage dirs, renames them into place and removes the
+    rest while holding the exclusive bank lock, so a stage dir seen by a pass
+    that holds the lock belongs to no live cooperating pass: its owner was
+    killed (SIGKILL, OOM) or crashed before its cleanup ran. Left in place it
+    was counted as an unidentified legacy entry, which lowered KEEP capacity
+    for good and could make the next pass trim a committed bank entry.
+
+    ⚑ What this can remove: a plain directory directly in the bank whose whole
+    name is a mkdtemp stage name (``.bank-stage-`` + 8 chars). A committed entry
+    can never match. Committed entries are only ever created by renaming a
+    stage to ``Entry.name`` (``bank_<sha256>__checkpoint_<index>``), which never
+    starts with a dot. Only this lock-holding version has ever made stage dirs.
+    A symlink or non-directory with a stage name is refused, not removed.
+    """
+    for path in sorted(destination.iterdir()):
+        if _STAGE_NAME.fullmatch(path.name) is None:
+            continue
+        if path.is_symlink() or not path.is_dir():
+            raise ValueError(f"reserved stage name is not a plain directory: {path}")
+        print(f"[bank] removing orphaned stage {path.name}: a pass died mid-copy, nothing was published",
+              flush=True)
+        shutil.rmtree(path)
+
+
 def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
     """Rank before copying; trim only format/provenance-validated bank entries."""
     if every <= 0 or keep <= 0:
@@ -176,6 +210,7 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
         fcntl.flock(fd, fcntl.LOCK_EX)
         if os.fstat(fd).st_size:
             raise ValueError("nonempty reserved .bank.lock; refusing to treat it as bank control state")
+        _sweep_orphaned_stages(destination)
         managed: dict[str, Entry] = {}
         legacy: list[Path] = []
         for path in destination.iterdir():
@@ -212,7 +247,7 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
             for entry in selected:
                 if entry.identity in managed:
                     continue
-                temp = Path(tempfile.mkdtemp(prefix=".bank-stage-", dir=destination))
+                temp = Path(tempfile.mkdtemp(prefix=_STAGE_PREFIX, dir=destination))
                 staged.append((temp, entry))
                 try:
                     shutil.copytree(entry.source, temp, dirs_exist_ok=True, symlinks=True)
@@ -250,6 +285,10 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
         os.close(fd)
 
 
+def _terminate(signum: int, _frame: object) -> None:
+    raise SystemExit(128 + signum)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tune-dir", type=Path, required=True)
@@ -257,6 +296,10 @@ def main() -> None:
     parser.add_argument("--every", type=int, required=True)
     parser.add_argument("--keep", type=int, required=True)
     args = parser.parse_args()
+    # SIGTERM's default action ends the process without running `finally`, so
+    # a stopped daemon left its stage dir behind. As an exception it unwinds
+    # through bank_once's cleanup instead; SIGKILL is covered by the sweep.
+    signal.signal(signal.SIGTERM, _terminate)
     try:
         bank_once(args.tune_dir, args.destination, every=args.every, keep=args.keep)
     except TransientSourceError as exc:
