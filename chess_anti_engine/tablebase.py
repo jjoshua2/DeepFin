@@ -192,6 +192,13 @@ def rule50_leaf_status(
     at exactly 100. Without it (the python-chess selfplay probe, where a DTZ
     probe per leaf is too slow) it stays unresolved: lc0's clock-0 rule. A DTZ
     that contradicts the WDL is unresolved.
+
+    ⚑ The DTZ only bounds the 50-move rule. At a positive clock the game
+    since the last zeroing move can still be repeated into a threefold claim
+    (reviewer D on #1619: `8/8/8/4k3/8/8/3K4/3R4 w - - 0 1` then
+    d2e2 e5f6 e2d2 f6e5 d2c2 e5f5 c2d2 reads LOSS by DTZ, yet f5e5 claims a
+    draw). Pass ``dtz`` only where no position of that window can recur;
+    otherwise keep the clock-0 rule.
     """
     status = rule50_status_from_wdl(wdl, halfmove_clock)
     if status is not None or dtz is None:
