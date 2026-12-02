@@ -7,11 +7,13 @@ import hashlib
 import json
 import math
 import logging
+import logging.handlers
 import shutil
 import os
 import re
 import secrets
 import socket
+import sys
 import threading
 import time
 from collections.abc import Iterator, Sequence
@@ -1569,6 +1571,7 @@ _COMPACTION_IDENTITY_FIELDS: tuple[str, ...] = (
     "policy_size",
     "opponent_wdl_regret_limit",
     "sf_nodes",
+    "syzygy_outcome_mode",
 )
 
 _MAX_OUTCOME_STAT_KEYS = 128
@@ -2880,6 +2883,105 @@ class _RequestBodyCap:
         await self.app(scope, capped_receive, send)
 
 
+SECURITY_EVENT_LOGGER = "chess_anti_engine.server.security"
+SECURITY_EVENT_LOG_FILENAME = "security_events.log"
+# Size-based rotation with a bounded total: (1 + backups) x max bytes = 60 MiB.
+SECURITY_EVENT_LOG_MAX_BYTES = 10 * 1024 * 1024
+SECURITY_EVENT_LOG_BACKUPS = 5
+_SECURITY_HANDLER_TAG = "_cae_security_event_handler"
+
+
+class _UtcIsoFormatter(logging.Formatter):
+    """`2026-12-02T03:29:24.123Z WARNING ...`: UTC, ISO 8601, millisecond."""
+
+    def formatTime(self, record: logging.LogRecord, datefmt: str | None = None) -> str:
+        del datefmt
+        return (
+            time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(record.created))
+            + f".{int(record.msecs):03d}Z"
+        )
+
+
+def _security_event_formatter() -> logging.Formatter:
+    return _UtcIsoFormatter("%(asctime)s %(levelname)s %(name)s %(message)s")
+
+
+class _PrivateRotatingFileHandler(logging.handlers.RotatingFileHandler):
+    """A rotating file handler whose every file (current and each rollover) is
+    created 0600: the lines carry usernames and client addresses."""
+
+    def _open(self):  # type: ignore[override]
+        fd = os.open(self.baseFilename, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        os.fchmod(fd, 0o600)
+        return os.fdopen(fd, "a", encoding=self.encoding, errors=self.errors)
+
+
+class _CurrentStderrHandler(logging.StreamHandler):
+    """Writes to whatever `sys.stderr` is at EMIT time, like logging's own
+    last-resort handler, so a replaced or closed stream object (test capture,
+    a reopened log) is never written after it is gone."""
+
+    @property  # type: ignore[override]
+    def stream(self):
+        return sys.stderr
+
+    @stream.setter
+    def stream(self, value) -> None:
+        del value
+
+
+def configure_security_event_log(log_dir: str | Path) -> logging.Logger:
+    """Give security events a destination of their own, next to `server.log`.
+
+    ⚑ WHY. These events are WARNING records on a logger with no handler of its
+    own, and uvicorn's stock config installs none on this package or on the
+    root, so they fell through to Python's last-resort handler: bare stderr, no
+    timestamp, no rotation. This installs a 0600, size-rotated (bounded
+    total), UTC-timestamped file at `<log_dir>/security_events.log`, plus the
+    same lines on stderr so `server.log` (the server's redirected stderr) still
+    shows them.
+
+    Called from `create_app`, i.e. BEFORE `uvicorn.run` applies its logging
+    config; that config uses `disable_existing_loggers: False` and names only
+    the `uvicorn*` loggers, so these handlers survive it (proved by a test that
+    runs the app under uvicorn's real config in a subprocess and reads the
+    file). Idempotent: a later call replaces the handlers a previous one
+    installed. If the file cannot be opened the server still starts, with
+    stderr only and one WARNING saying why.
+    """
+    logger = logging.getLogger(SECURITY_EVENT_LOGGER)
+    logger.setLevel(logging.INFO)
+    for handler in list(logger.handlers):
+        if getattr(handler, _SECURITY_HANDLER_TAG, False):
+            logger.removeHandler(handler)
+            with contextlib.suppress(Exception):
+                handler.close()
+    formatter = _security_event_formatter()
+    stream = _CurrentStderrHandler()
+    stream.setFormatter(formatter)
+    setattr(stream, _SECURITY_HANDLER_TAG, True)
+    logger.addHandler(stream)
+    path = Path(log_dir) / SECURITY_EVENT_LOG_FILENAME
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handler = _PrivateRotatingFileHandler(
+            str(path),
+            maxBytes=SECURITY_EVENT_LOG_MAX_BYTES,
+            backupCount=SECURITY_EVENT_LOG_BACKUPS,
+            encoding="utf-8",
+        )
+    except OSError as exc:
+        logger.warning(
+            "security event log unavailable at %r (%s: %s); security events go to stderr only",
+            str(path), type(exc).__name__, exc,
+        )
+        return logger
+    handler.setFormatter(formatter)
+    setattr(handler, _SECURITY_HANDLER_TAG, True)
+    logger.addHandler(handler)
+    return logger
+
+
 SECURITY_EVENT_WINDOW_S = 60.0
 # Lines per event kind per window, across all keys, so rotating the key
 # (usernames, trial ids) cannot flood the log either.
@@ -3078,7 +3180,7 @@ def create_app(
   # `manage_users.py ban` in another process takes effect on the next request
   # rather than at the next restart.
     access_guard = AccessGuard(root / BANS_FILENAME)
-    security_events = _SecurityEventLog(_log)
+    security_events = _SecurityEventLog(configure_security_event_log(root))
   # ⚑ FLAG-GATED, DEFAULT OFF. Today's deployment is a closed LAN fleet with one
   # shared credential and must keep behaving exactly as it does; the flag flips
   # when the server is opened to volunteers. Captured at construction, so it is
@@ -4090,8 +4192,8 @@ def create_app(
             raise HTTPException(status_code=503, detail=reason)
         counters = _bump_compat("rejected")
         log.warning(
-            "worker compat REJECT on %s: trial=%s code=%s reason=%s "
-            "(worker_version=%s protocol=%s) — the shard is terminally "
+            "worker compat REJECT on %r: trial=%s code=%s reason=%r "
+            "(worker_version=%r protocol=%r) — the shard is terminally "
             "rejected; totals: rejected=%d admitted_without_manifest=%d "
             "unreadable=%d",
             route, _normalize_trial_id(trial_id) or "<default>", code, reason,
@@ -4577,8 +4679,8 @@ def create_app(
                 raise HTTPException(status_code=503, detail=reason)
   # 426 (Upgrade Required) communicates "update your client".
             log.warning(
-                "worker compat REJECT on manifest poll: trial=%s code=%s reason=%s "
-                "(worker_version=%s protocol=%s)",
+                "worker compat REJECT on manifest poll: trial=%s code=%s reason=%r "
+                "(worker_version=%r protocol=%r)",
                 _normalize_trial_id(trial_id) or "<default>", code, reason,
                 x_cae_worker_version, x_cae_protocol_version,
             )
@@ -4882,7 +4984,7 @@ def create_app(
         # answers on a 200 instead of a status code.
         if len(claim_id) > _MAX_SEED_DOLE_CLAIM_ID_CHARS:
             log.warning(
-                "seed dole: refusing claim from %s with a %d-char claim_id (cap %d)",
+                "seed dole: refusing claim from %r with a %d-char claim_id (cap %d)",
                 username, len(claim_id), _MAX_SEED_DOLE_CLAIM_ID_CHARS,
             )
             return JSONResponse(
@@ -4980,7 +5082,7 @@ def create_app(
             # the old code too, so it could not separate broken from fixed. An
             # instrument that reads the same on both is measuring nothing.
             _log.warning(
-                "seed dole GRANTED: trial=%s iteration=%d seeds=%d user=%s (%s)",
+                "seed dole GRANTED: trial=%s iteration=%d seeds=%d user=%r (%s)",
                 trial_key or "<default>",
                 iteration,
                 seeds,
@@ -5408,9 +5510,9 @@ def create_app(
         if declared_sha and declared_sha != sha:
             tmp.unlink(missing_ok=True)
             log.warning(
-                "upload_shard digest mismatch from user=%s name=%s: declared=%s received=%s (%d bytes) "
+                "upload_shard digest mismatch from user=%r name=%s: declared=%s received=%s (%d bytes) "
                 "-- corrupted transfer, worker will retry",
-                username, upload_name, declared_sha, sha, n,
+                username, _event_field(upload_name), _event_field(declared_sha), sha, n,
             )
             raise HTTPException(
                 status_code=422,
@@ -5564,8 +5666,8 @@ def create_app(
                 tmp.unlink(missing_ok=True)
                 delete_shard_path(tmp_zarr)
                 log.warning(
-                    "rejecting shard from %s: inconsistent metadata: %s",
-                    username, "; ".join(meta_violations),
+                    "rejecting shard from %r: inconsistent metadata: %s",
+                    username, _event_field("; ".join(meta_violations)),
                 )
                 return {
                     "stored": False,
@@ -5942,7 +6044,7 @@ def create_app(
       # protocol's TERMINAL channel, which is `rejected` on a 200. The worker
       # half of this is in `_upload_pending_arena_results`.
             log.warning(
-                "rejecting oversized arena result from %s: %d bytes > %d limit",
+                "rejecting oversized arena result from %r: %d bytes > %d limit",
                 username, len(body), int(arena_max_body_bytes),
             )
             return {
@@ -6408,7 +6510,7 @@ def create_app(
                 # Same rule as the upload path: an untypable identity value is
                 # a bad shard, not something to key around. Quarantine rather
                 # than skip so it cannot be rescanned every restart.
-                log.warning("pending shard %s has bad identity meta; quarantining: %s",
+                log.warning("pending shard %s has bad identity meta; quarantining: %r",
                             entry, identity_reason)
                 _quarantine_unloadable_pending(
                     entry=entry, trial_key=trial_key, exc=ValueError(identity_reason),
@@ -6445,7 +6547,7 @@ def create_app(
             if meta_violations:
                 log.warning(
                     "pending shard %s has inconsistent counter metadata; "
-                    "quarantining: %s", entry, "; ".join(meta_violations),
+                    "quarantining: %s", entry, _event_field("; ".join(meta_violations)),
                 )
                 _quarantine_unloadable_pending(
                     entry=entry, trial_key=trial_key,

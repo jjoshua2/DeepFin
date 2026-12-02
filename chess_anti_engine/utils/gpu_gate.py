@@ -23,7 +23,8 @@ clauses run, and every probe fails closed:
   (derivation at the constant). ``--query-compute-apps`` is NOT used: under WSL2 it does not
   list another process tree, so a launcher that checked only it was blind to the live run.
 * **Utilisation.** ``nvidia-smi --query-gpu=utilization.gpu``: 5 samples one second apart,
-  every line an integer, maximum < 10 %.
+  every line an integer, maximum < 10 %. A pass takes all 5; the first sample at or above
+  10 % refuses at once (later samples cannot lower a maximum).
 * **Process scan** (same uid; the caller's ancestors and descendants are excluded, so a sibling
   copy of the same launcher still refuses):
   - its argv is a GPU entry point (:mod:`chess_anti_engine.utils.gpu_entry_points`; the
@@ -201,18 +202,21 @@ def probe_memory(smi: Callable[[Sequence[str]], str], home: Path) -> tuple[str |
 
 
 def probe_utilisation(smi: Callable[[Sequence[str]], str], sleep: Callable[[float], None]) -> tuple[str | None, str]:
+    # The clause is "max over UTIL_SAMPLES samples < UTIL_LIMIT_PCT", so the first sample at or
+    # above the limit decides a refusal and later samples cannot change it. A pass still takes
+    # every sample at the same spacing.
     peak = 0
     try:
         for i in range(UTIL_SAMPLES):
             peak = max(peak, *_int_lines(smi(["--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"]), "utilisation"))
+            if peak >= UTIL_LIMIT_PCT:
+                return (f"GPU utilisation reached {peak} % at sample {i + 1}/{UTIL_SAMPLES} "
+                        f"(needs < {UTIL_LIMIT_PCT} %)", f"utilisation {peak} % at sample {i + 1}/{UTIL_SAMPLES}")
             if i < UTIL_SAMPLES - 1:
                 sleep(1.0)
     except Exception as exc:
         return f"utilisation probe failed: {exc}", "utilisation: unreadable"
-    seen = f"utilisation max {peak} % over {UTIL_SAMPLES} samples"
-    if peak >= UTIL_LIMIT_PCT:
-        return f"GPU utilisation reached {peak} % ({UTIL_SAMPLES} samples; needs < {UTIL_LIMIT_PCT} %)", seen
-    return None, seen
+    return None, f"utilisation max {peak} % over {UTIL_SAMPLES} samples"
 
 
 def argv_entry_point(argv: Sequence[str]) -> str | None:

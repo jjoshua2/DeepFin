@@ -37,7 +37,11 @@ from chess_anti_engine.heap_census import maybe_start_heap_census
 from chess_anti_engine.compile_cache import (
     configure_shared_compile_cache as _configure_shared_compile_cache,
 )
-from chess_anti_engine.utils.syzygy_config import refuse_strict_worker_session
+from chess_anti_engine.utils.syzygy_config import (
+    DEFAULT_SYZYGY_OUTCOME_MODE,
+    refuse_strict_worker_session,
+    syzygy_outcome_mode,
+)
 from chess_anti_engine.broker_hang import (
     WORKER_HANG_ABORT_EXIT_CODE,
     BrokerHangWatchdog,
@@ -3472,6 +3476,8 @@ class WorkerSession:
                     sf_nodes=cur_sf_nodes,
                     max_positions=int(self.args.upload_max_buffered_positions),
                     buffered_positions_offset=int(getattr(self, "_pending_buffer_positions", 0)),
+                    # The live lease: the same trial the flush stamps on the shard.
+                    trial_id=self.leased_trial_id or self.fixed_trial_id or None,
                 )
             except ValueError as exc:
                 if str(exc) != "buffered upload model metadata mismatch":
@@ -3505,6 +3511,8 @@ class WorkerSession:
                     sf_nodes=cur_sf_nodes,
                     max_positions=int(self.args.upload_max_buffered_positions),
                     buffered_positions_offset=int(getattr(self, "_pending_buffer_positions", 0)),
+                    # The live lease: the same trial the flush stamps on the shard.
+                    trial_id=self.leased_trial_id or self.fixed_trial_id or None,
                 )
             if _buffer_should_flush(
                 buf=self.upload_buf,
@@ -4531,12 +4539,24 @@ class WorkerSession:
         "sf_refute_full_node_moves",
     )
 
+  # The tablebase outcome rule (#1631) is record-shaping too: in-search TB
+  # values (and so `search_wdl_est`) are stamped at net-turn time under it, and
+  # the shard is stamped with ONE rule. It is fingerprinted by its EFFECTIVE
+  # value (absent = the current default) but only when it is not the legacy
+  # `theoretical_wdl`, so a game suspended before the key existed (made under
+  # theoretical_wdl) keeps its old fingerprint: it resumes under
+  # theoretical_wdl and is refused ("config_mismatch") under rule50_v1.
+    _RESUME_COMPAT_OUTCOME_KEY = "syzygy_outcome_mode"
+
     def _resume_compat_fingerprint(self, reco: dict) -> str:
         """Stable digest of the reco knobs a resumed game must be matched on."""
-        payload = json.dumps(
-            {k: reco.get(k) for k in sorted(self._RESUME_COMPAT_KEYS)},
-            sort_keys=True, default=str,
-        )
+        fields = {k: reco.get(k) for k in sorted(self._RESUME_COMPAT_KEYS)}
+        mode = reco.get(self._RESUME_COMPAT_OUTCOME_KEY)
+        if mode is None:
+            mode = DEFAULT_SYZYGY_OUTCOME_MODE
+        if mode != "theoretical_wdl":
+            fields[self._RESUME_COMPAT_OUTCOME_KEY] = mode
+        payload = json.dumps(fields, sort_keys=True, default=str)
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
 
     def _begin_resume_session(self, reco: dict) -> None:
@@ -4969,7 +4989,10 @@ class WorkerSession:
   # mix two target sharpnesses inside one replay window.
                 soft_policy_temp=float(reco.get("soft_policy_temp", 2.0)),
                 timeout_adjudication_threshold=float(reco.get("timeout_adjudication_threshold", 0.90)),
-                syzygy_outcome_mode=str(reco.get("syzygy_outcome_mode", "theoretical_wdl")),
+                # Validated here, not at first use: an unknown mode would
+                # otherwise surface mid-game in tablebase.outcome_result.
+                syzygy_outcome_mode=syzygy_outcome_mode(
+                    reco.get("syzygy_outcome_mode", DEFAULT_SYZYGY_OUTCOME_MODE)),
                 syzygy_path=syzygy_path,
                 stockfish_syzygy_path=stockfish_syzygy_path,
                 syzygy_rescore_policy=bool(reco.get("syzygy_rescore_policy", False)),

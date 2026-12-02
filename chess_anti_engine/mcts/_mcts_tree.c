@@ -680,15 +680,56 @@ static int tt_donor_context_match(const TreeData *t, int32_t donor,
     return cboard_context_match(d, own, 0);
 }
 
+/* Repetition-root eligibility of a TT donor, read only under
+ * REPETITION_DRAW_IN_TREE_TWOFOLD (#1581).
+ *
+ * Under the in-tree rule a node's W/N are relative to the ROOT it was searched
+ * under: a twofold in its subtree is a draw only when the earlier occurrence
+ * is at or after that root's ply. cboard_context_match compares board and
+ * history, not that boundary. A donor outside this query's root subtree (an
+ * old subtree that a fresh root left in place after narrowed support, a
+ * renumbered root or a context mismatch, or another board's root) can carry Q
+ * counting twofold draws that are pre-root here, which the reuse invalidation
+ * never visits. So it may not supply a value.
+ *
+ * Inside the subtree the boundary already agrees: a carried root only moves
+ * down the game, so every search that put visits through the donor had its
+ * root at or above `root`, and the reuse invalidation reverted the twofold
+ * marks that became pre-root when it moved. (A value a recipient COPIED from a
+ * donor before such a move is not reverted; that residual predates this
+ * check.) Below one root, equal hash stacks and halfmove clocks also put the
+ * root at the same stack offset: a path that crossed an irreversible move
+ * cleared the stack, and one that did not keeps the root's material and pawns.
+ *
+ * Walk the donor's ancestors to `root`. A donor in the subtree lies fewer than
+ * MCTS_MAX_PATH plies below it (every path a search builds fits path_buf), so
+ * the cap rejects only outsiders. */
+static int tt_donor_in_root_subtree(const TreeData *t, int32_t donor,
+                                    int32_t root) {
+    int32_t nid = donor;
+    for (int32_t steps = 0; steps <= MCTS_MAX_PATH; steps++) {
+        if (nid == root) return 1;
+        if (nid < 0 || nid >= t->node_count) return 0;
+        nid = t->parent[nid];
+    }
+    return 0;
+}
+
 /* Newly built/manual roots are unbound until their first Gumbel search.
  * Bound nodes (including an advanced descendant) retain evaluation and solved
  * state, not just replay caches, so replacing their context is unsafe. */
+/* strict_ply (#1581, in-tree twofold rule): also require the same absolute
+ * ply. cboard_context_match deliberately ignores ply, but the in-tree rule
+ * compares each cached descendant's hash-stack plies with the root's ply, so
+ * a reused subtree whose numbering moved (e.g. only fullmove_number changed)
+ * would suppress real in-tree twofolds or accept pre-root ones. */
 static int tree_root_context_match(const TreeData *t, int32_t root,
-                                   const CBoard *own) {
+                                   const CBoard *own, int strict_ply) {
     if (root < 0 || root >= t->node_count) return 0;
     const CBoard *root_cb = tree_cb_lookup(t, root);
     if (root_cb)
-        return cboard_context_match(root_cb, own, 1);
+        return cboard_context_match(root_cb, own, 1)
+            && (!strict_ply || root_cb->ply == own->ply);
     if (t->parent[root] < 0) return 1;  /* new/manual unbound top-level root */
 
     /* Forced collapse can expand or solve intermediate nodes without caching
@@ -706,7 +747,7 @@ static int tree_root_context_match(const TreeData *t, int32_t root,
     CBoard cb = *tree_cb_lookup(t, ancestor);
     for (int32_t i = n - 1; i >= 0; i--)
         cboard_push_index(&cb, actions[i]);
-    return cboard_context_match(&cb, own, 1);
+    return cboard_context_match(&cb, own, 1) && (!strict_ply || cb.ply == own->ply);
 }
 
 /* Hash table: probe for existing node with given Zobrist hash. Returns node_id or -1.
@@ -1137,7 +1178,7 @@ static int32_t tree_find_child_action(const TreeData *t, int32_t node_id, int32_
 static int try_forced_collapse(TreeData *t,
                                 int32_t *leaf_id, CBoard *cb,
                                 int32_t *path_buf, int32_t *path_len,
-                                int depth_cap) {
+                                int depth_cap, int rep_rule, int root_ply) {
     int legal_buf[256];
     for (int d = 0; d < depth_cap; d++) {
         int n = cboard_legal_move_indices(cb, legal_buf, /*sorted=*/0);
@@ -1159,7 +1200,7 @@ static int try_forced_collapse(TreeData *t,
 
         double tq;
         int8_t ts;
-        if (cboard_search_terminal(cb, &tq, &ts)) {
+        if (cboard_search_terminal_rule(cb, rep_rule, root_ply, &tq, &ts)) {
             tree_mark_solved_and_propagate(t, path_buf, *path_len, ts);
             return 1;
         }
@@ -1595,6 +1636,10 @@ typedef struct {
      * refuse on > 0. Read via gumbel_buffer_full_flushes(). */
     int64_t buffer_full_flushes;
 
+    /* Search-time twofold rule (REPETITION_DRAW_*), copied from the tree
+     * object's setting at start_gumbel_sims (#1581). */
+    int repetition_rule;
+
     /* State machine phase */
     int phase;    /* 0=not started, 1=needs_eval, 2=done */
     int allocated;
@@ -1959,7 +2004,9 @@ static int32_t gss_prepare_batch(
 
         double term_q;
         int8_t term_solved;
-        if (cboard_search_terminal(&cb, &term_q, &term_solved)) {
+        const int root_ply = (int)g->root_cboards[bi].ply;
+        if (cboard_search_terminal_rule(&cb, g->repetition_rule, root_ply,
+                                        &term_q, &term_solved)) {
             if (stored_append_terminal(s, path_buf, path_len,
                                        term_q, term_solved) < 0) return -1;
             continue;
@@ -1970,7 +2017,8 @@ static int32_t gss_prepare_batch(
          * tree at prior=1.0 per ply and advance to the first branching position
          * before NN eval. Saves an NN eval per collapsed ply on every future
          * sim through this subtree. */
-        if (try_forced_collapse(t, &leaf_id, &cb, path_buf, &path_len, 16)) {
+        if (try_forced_collapse(t, &leaf_id, &cb, path_buf, &path_len, 16,
+                                g->repetition_rule, root_ply)) {
             /* Chain ended at a terminal; collapse already marked solved.
              * Backprop the terminal value the same way regular terminals do. */
             if (stored_append_terminal(s, path_buf, path_len,
@@ -2010,6 +2058,14 @@ static int32_t gss_prepare_batch(
                 } else if (!tt_donor_context_match(t, existing, &cb)) {
                     /* Expected for true structural transpositions reached with
                      * a different history/search context. Evaluate this leaf. */
+                    tt_stat_bump(&g_tt_context_reject);
+                } else if (g->repetition_rule == REPETITION_DRAW_IN_TREE_TWOFOLD &&
+                           !tt_donor_in_root_subtree(t, existing, rid)) {
+                    /* In-tree twofold rule only: the donor's Q was computed
+                     * under another repetition root (see
+                     * tt_donor_in_root_subtree). Evaluate this leaf. The
+                     * legacy rule never reads the root, so its donors are
+                     * unchanged. */
                     tt_stat_bump(&g_tt_context_reject);
                 } else {
                     tt_stat_bump(&g_tt_reuse);
@@ -2294,6 +2350,9 @@ typedef struct {
     /* The capsule the provider came from, kept for the typed exception it
      * carries. Module-lifetime storage in the publishing extension. */
     const CaeValueProviderExport *value_provider_export;
+    /* REPETITION_DRAW_* for the Gumbel search (set_repetition_rule). Object
+     * configuration, not tree state: survives reset()/reset_compact(). */
+    int repetition_rule;
 } MCTSTreeObject;
 
 
@@ -2399,6 +2458,90 @@ static inline int32_t stored_append_leaf(StoredPrepState *s, TreeData *t,
     return li;
 }
 
+/* In-tree twofold rule under tree reuse (#1581).
+ *
+ * A twofold DRAW mark is only valid relative to the root it was computed
+ * under: when the game advances and a carried subtree becomes the new root, a
+ * leaf whose earlier occurrence now lies BEFORE the new root is no longer a
+ * draw under REPETITION_DRAW_IN_TREE_TWOFOLD. LC0 reverts such terminals; so
+ * does this. Walks every visited node of root's subtree with its board and,
+ * for each unexpanded SOLVED_DRAW leaf that is a twofold by the legacy rule but
+ * not by the in-tree rule under this root (tablebase and other draws are left
+ * alone):
+ *   - subtracts its visits (and its W, alternating sign) from every ancestor up
+ *     to and including root, then zeroes its N/W and clears its solved mark,
+ *     so the next visit evaluates it like any other new leaf;
+ *   - re-resolves each ancestor that carried a solved mark from its children
+ *     (post-order, so the propagation is recomputed bottom-up). This can only
+ *     drop a proof, never invent one; a tablebase proof on such an ancestor is
+ *     dropped with it (safe direction).
+ * Twofold leaves are never network-evaluated (terminal on first visit), so
+ * their W is exactly 0 and the visit revert leaves every ancestor's W intact.
+ * Caller holds the GIL with no walker running. Returns leaves cleared, or -1
+ * on allocation failure (tree untouched). */
+typedef struct { int32_t node; int32_t next_child; int8_t changed; } RepInvFrame;
+
+static int64_t tree_invalidate_pre_root_twofold(TreeData *t, int32_t root,
+                                                const CBoard *root_cb) {
+    if (root < 0 || root >= t->node_count) return 0;
+    const int root_ply = (int)root_cb->ply;
+    CBoard *boards = (CBoard *)malloc((size_t)(MCTS_MAX_PATH + 1) * sizeof(CBoard));
+    RepInvFrame *st = (RepInvFrame *)malloc((size_t)(MCTS_MAX_PATH + 1) * sizeof(RepInvFrame));
+    if (!boards || !st) { free(boards); free(st); return -1; }
+    int64_t cleared = 0;
+    int depth = 0;
+    boards[0] = *root_cb;
+    st[0].node = root; st[0].next_child = 0; st[0].changed = 0;
+    while (depth >= 0) {
+        RepInvFrame *f = &st[depth];
+        int32_t node = f->node;
+        if (t->expanded[node] && f->next_child < t->num_children[node] &&
+            depth < MCTS_MAX_PATH) {
+            int32_t j = f->next_child++;
+            int32_t off = t->children_offset[node];
+            int32_t cid = t->child_node[off + j];
+            int32_t n = t->N[cid];
+            if (n <= 0) continue;
+            boards[depth + 1] = boards[depth];
+            cboard_push_index(&boards[depth + 1], t->child_action[off + j]);
+            if (!t->expanded[cid]) {
+                double q;
+                int8_t ts;
+                if (t->solved[cid] == SOLVED_DRAW &&
+                    cboard_is_repetition(&boards[depth + 1]) &&
+                    !cboard_search_terminal_rule(&boards[depth + 1],
+                                                 REPETITION_DRAW_IN_TREE_TWOFOLD,
+                                                 root_ply, &q, &ts)) {
+                    double w = t->W[cid];
+                    double sign = -1.0;
+                    for (int d = depth; d >= 0; d--) {
+                        int32_t a = st[d].node;
+                        t->N[a] -= n;
+                        if (t->N[a] < 0) t->N[a] = 0;
+                        t->W[a] -= sign * w;
+                        sign = -sign;
+                        st[d].changed = 1;
+                    }
+                    t->N[cid] = 0;
+                    t->W[cid] = 0.0;
+                    t->solved[cid] = SOLVED_UNKNOWN;
+                    cleared++;
+                }
+                continue;
+            }
+            depth++;
+            st[depth].node = cid; st[depth].next_child = 0; st[depth].changed = 0;
+        } else {
+            if (f->changed && t->solved[node] != SOLVED_UNKNOWN)
+                t->solved[node] = tree_resolve_from_children(t, node);
+            depth--;
+        }
+    }
+    free(boards);
+    free(st);
+    return cleared;
+}
+
 static void MCTSTree_drop_value_provider(MCTSTreeObject *self) {
     cae_value_destroy(self->value_provider, self->value_provider_ctx);
     self->value_provider = NULL;
@@ -2424,6 +2567,7 @@ static int MCTSTree_init(MCTSTreeObject *self, PyObject *args, PyObject *kwds) {
      * over a live ctx drops the last reference to a 62 MB mapping without
      * unmapping it. */
     MCTSTree_drop_value_provider(self);
+    self->repetition_rule = REPETITION_DRAW_ANY_TWOFOLD;
     if (tree_init(&self->tree) < 0) {
         PyErr_SetString(PyExc_MemoryError, "Failed to allocate MCTS tree");
         return -1;
@@ -2769,7 +2913,8 @@ static PyObject *walker_descend_puct(MCTSTreeObject *self, PyObject *args, int w
      * walk forced replies before paying for an NN eval. May rebuild path_buf
      * + advance leaf_id/cb in place. The path output array was already built
      * above; if we collapse, rebuild it. */
-    if (try_forced_collapse(t, &leaf_id, &cb, path_buf, &path_len, 16)) {
+    if (try_forced_collapse(t, &leaf_id, &cb, path_buf, &path_len, 16,
+                            REPETITION_DRAW_ANY_TWOFOLD, 0)) {
         /* Chain hit terminal: same shape as the cboard_is_game_over branch. */
         Py_XDECREF(rel_arr);
         Py_DECREF(enc_arr);
@@ -3865,11 +4010,12 @@ static PyObject *MCTSTree_get_solved_status(MCTSTreeObject *self, PyObject *args
 }
 
 
-/* root_context_matches(node_id, CBoard) -> bool */
+/* root_context_matches(node_id, CBoard, strict_ply=False) -> bool */
 static PyObject *MCTSTree_root_context_matches(MCTSTreeObject *self, PyObject *args) {
     int node_id;
     PyObject *board_obj;
-    if (!PyArg_ParseTuple(args, "iO", &node_id, &board_obj)) return NULL;
+    int strict_ply = 0;
+    if (!PyArg_ParseTuple(args, "iO|p", &node_id, &board_obj, &strict_ply)) return NULL;
     PyObject *boards = PyList_New(1);
     if (!boards) return NULL;
     Py_INCREF(board_obj);
@@ -3878,7 +4024,7 @@ static PyObject *MCTSTree_root_context_matches(MCTSTreeObject *self, PyObject *a
     int rc = extract_cboards(boards, 1, &cb, NULL);
     Py_DECREF(boards);
     if (rc < 0) return NULL;
-    return PyBool_FromLong(tree_root_context_match(&self->tree, node_id, &cb));
+    return PyBool_FromLong(tree_root_context_match(&self->tree, node_id, &cb, strict_ply));
 }
 
 /* is_expanded(node_id) -> bool */
@@ -4454,6 +4600,47 @@ static PyObject *MCTSTree_gumbel_buffer_full_flushes(MCTSTreeObject *self, PyObj
     return PyLong_FromLongLong((long long)self->gsim.buffer_full_flushes);
 }
 
+/* set_repetition_rule(rule) -> None. 0 = any earlier occurrence is a twofold
+ * draw (legacy), 1 = only an occurrence at or after the root (LC0). Read by the
+ * next start_gumbel_sims; survives reset(). */
+static PyObject *MCTSTree_set_repetition_rule(MCTSTreeObject *self, PyObject *args) {
+    int rule;
+    if (!PyArg_ParseTuple(args, "i", &rule)) return NULL;
+    if (rule != REPETITION_DRAW_ANY_TWOFOLD && rule != REPETITION_DRAW_IN_TREE_TWOFOLD) {
+        PyErr_Format(PyExc_ValueError,
+                     "repetition rule must be %d (any_twofold) or %d (in_tree_twofold), got %d",
+                     REPETITION_DRAW_ANY_TWOFOLD, REPETITION_DRAW_IN_TREE_TWOFOLD, rule);
+        return NULL;
+    }
+    self->repetition_rule = rule;
+    Py_RETURN_NONE;
+}
+
+static PyObject *MCTSTree_get_repetition_rule(MCTSTreeObject *self, PyObject *Py_UNUSED(args)) {
+    return PyLong_FromLong(self->repetition_rule);
+}
+
+/* invalidate_repetition_draws(node_id, CBoard) -> int. Under the in-tree
+ * twofold rule, revert the twofold DRAW leaves of node_id's subtree that the
+ * root (CBoard, node_id's position with its game history) no longer supports;
+ * see tree_invalidate_pre_root_twofold. Returns the number reverted. */
+static PyObject *MCTSTree_invalidate_repetition_draws(MCTSTreeObject *self, PyObject *args) {
+    int node_id;
+    PyObject *board_obj;
+    if (!PyArg_ParseTuple(args, "iO", &node_id, &board_obj)) return NULL;
+    PyObject *boards = PyList_New(1);
+    if (!boards) return NULL;
+    Py_INCREF(board_obj);
+    PyList_SET_ITEM(boards, 0, board_obj);
+    CBoard cb;
+    int rc = extract_cboards(boards, 1, &cb, NULL);
+    Py_DECREF(boards);
+    if (rc < 0) return NULL;
+    int64_t n = tree_invalidate_pre_root_twofold(&self->tree, node_id, &cb);
+    if (n < 0) return PyErr_NoMemory();
+    return PyLong_FromLongLong((long long)n);
+}
+
 /* reset() -> None  (clear tree for reuse) */
 static PyObject *MCTSTree_reset(MCTSTreeObject *self, PyObject *Py_UNUSED(args)) {
     /* Pending batches contain node ids from the discarded tree. Reject
@@ -4966,7 +5153,8 @@ static PyObject *MCTSTree_start_gumbel_sims(MCTSTreeObject *self, PyObject *args
                          i, rid, self->tree.node_count);
         } else if (rid >= 0 &&
                    !tree_root_context_match(&self->tree, rid,
-                                            &((PyCBoard *)cb_obj)->board)) {
+                                            &((PyCBoard *)cb_obj)->board,
+                                            self->repetition_rule == REPETITION_DRAW_IN_TREE_TWOFOLD)) {
             PyErr_Format(PyExc_ValueError,
                          "root_id[%d]=%d has a different board/history context; "
                          "create a fresh root", i, rid);
@@ -5280,6 +5468,11 @@ static PyObject *MCTSTree_start_gumbel_sims(MCTSTreeObject *self, PyObject *args
     s->legal_flat_used = 0;
     s->path_flat_used = 0;
     s->term_path_flat_used = 0;
+
+    /* Search-time twofold rule (#1581). A carried root's stale twofold marks
+     * are reverted by invalidate_repetition_draws, which the Python driver
+     * calls at reuse time -- before it reads the root's solved status. */
+    g->repetition_rule = self->repetition_rule;
 
     /* Begin first halving round */
     g->phase = 1;
@@ -6064,7 +6257,8 @@ static PyMethodDef MCTSTree_methods[] = {
     {"mark_solved_path", (PyCFunction)MCTSTree_mark_solved_path, METH_VARARGS,
      "mark_solved_path(node_path: NDArray[np.int32], status: int) -> None. Mark leaf solved with status (1/-1/2 = WIN/LOSS/DRAW from STM, 0=skip) and propagate upward."},
     {"root_context_matches", (PyCFunction)MCTSTree_root_context_matches, METH_VARARGS,
-     "root_context_matches(node_id, CBoard) -> bool; unbound roots may bind on first search"},
+     "root_context_matches(node_id, CBoard, strict_ply=False) -> bool; unbound roots may bind on "
+     "first search; strict_ply also requires the same absolute ply (in-tree twofold rule)"},
     {"is_expanded", (PyCFunction)MCTSTree_is_expanded, METH_VARARGS,
      "is_expanded(node_id) -> bool"},
     {"memory_bytes", (PyCFunction)MCTSTree_memory_bytes, METH_NOARGS,
@@ -6094,6 +6288,14 @@ static PyMethodDef MCTSTree_methods[] = {
      "(new root id 0); -1 = refused because the compacted footprint exceeds the limit."},
     {"gumbel_buffer_full_flushes", (PyCFunction)MCTSTree_gumbel_buffer_full_flushes, METH_NOARGS,
      "Buffer-full flushes of the last Gumbel search (the evaluator cap re-batched it)."},
+    {"set_repetition_rule", (PyCFunction)MCTSTree_set_repetition_rule, METH_VARARGS,
+     "set_repetition_rule(rule) -> None. Gumbel search twofold rule: 0 = any earlier occurrence "
+     "(legacy), 1 = only at or after the root (LC0). Survives reset()."},
+    {"get_repetition_rule", (PyCFunction)MCTSTree_get_repetition_rule, METH_NOARGS,
+     "get_repetition_rule() -> int"},
+    {"invalidate_repetition_draws", (PyCFunction)MCTSTree_invalidate_repetition_draws, METH_VARARGS,
+     "invalidate_repetition_draws(node_id, CBoard) -> int. In-tree twofold rule: revert the "
+     "subtree's twofold DRAW leaves this root no longer supports (pre-root occurrence only)."},
     {"node_count", (PyCFunction)MCTSTree_node_count, METH_NOARGS,
      "node_count() -> int"},
     {"node_capacity", (PyCFunction)MCTSTree_node_capacity, METH_NOARGS,
@@ -7220,7 +7422,9 @@ static PyObject *py_set_history_rep_fix(PyObject *Py_UNUSED(self), PyObject *arg
  *   reuse          — donor legal set AND eval/search context matched; reused
  *   reject         — donor legal set mismatch (audit W1 ALARM; must stay 0)
  *   context_reject — structural hit whose cached network/search context
- *                    differed; routine miss, recipient is really evaluated
+ *                    differed (under the in-tree twofold rule, also a donor
+ *                    outside the query's root subtree); routine miss,
+ *                    recipient is really evaluated
  * `reset` clears them; without an argument the call is read-only. */
 static PyObject *py_tt_stats(PyObject *Py_UNUSED(self), PyObject *args, PyObject *kwargs) {
     static char *kwlist[] = {"reset", NULL};
@@ -7406,8 +7610,8 @@ PyMODINIT_FUNC PyInit__mcts_tree(void) {
      * Python MIN_TOPK refusal the single authority on where that knob is
      * clamped. The tripwire is coarse on purpose -- do not weaken it.) */
     /* 1 = start_gumbel_sims takes the optional trailing q_spread_floor (#1582).
-     * The Python driver passes it only off its default, so a build without it
-     * still runs the default search and refuses a non-default floor. */
+     * The Python driver ALWAYS passes it (1e-8 by default), and
+     * ext_check.REQUIRED_SYMBOLS refuses a build without this constant. */
     if (PyModule_AddIntConstant(m, "GSS_Q_SPREAD_FLOOR_ARG", 1) < 0) {
         Py_DECREF(m);
         return NULL;

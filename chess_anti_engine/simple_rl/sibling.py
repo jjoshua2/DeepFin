@@ -167,6 +167,9 @@ class CollectView:
     lines: dict[str, str]
     lines_source: str
     shards: list[Path] = field(default_factory=list)
+    # The collect's search-time twofold rule (CollectSettings.repetition_draw,
+    # #1581); a collect sealed before the option searched with the legacy rule.
+    repetition_draw: str = "any_twofold"
 
 
 def open_collect(collect_dir: Path) -> CollectView:
@@ -211,9 +214,13 @@ def open_collect(collect_dir: Path) -> CollectView:
         raise CollectNotRebuildable(f"{len(unresolved)} opening id(s) resolve to no line (first {unresolved[:3]}); "
                                     "the starts.txt line ids do not match and the train-openings file is missing "
                                     "or changed")
+    settings = dict(manifest.get("config", {}).get("settings") or {})
+    repetition_draw = str(settings.get("repetition_draw", "any_twofold"))
+    if repetition_draw not in ("any_twofold", "in_tree_twofold"):
+        raise ValueError(f"{root}/manifest.json settings.repetition_draw {repetition_draw!r} is not a known rule")
     return CollectView(collect_dir=root, manifest_sha256=sha256_file(root / "manifest.json"), arch=arch, enc=enc,
                        history_rep_fix=bool(arch["history_rep_fix"]), games=games, lines=lines,
-                       lines_source=source, shards=generation_shards(root))
+                       lines_source=source, shards=generation_shards(root), repetition_draw=repetition_draw)
 
 
 def apply_collect_regime(view: CollectView) -> dict[str, Any]:
@@ -247,20 +254,33 @@ def apply_collect_regime(view: CollectView) -> dict[str, Any]:
             "process_realised": bool(rep_fix.current())}
 
 
-def search_terminal(board: chess.Board) -> str | None:
+def search_terminal(board: chess.Board, *, repetition_draw: str = "any_twofold",
+                    root_stack_len: int | None = None) -> str | None:
     """Whether the SEARCH treats this position as terminal, by its own rule
-    (``mcts/_search_terminal.h::cboard_search_terminal``, through the same C
-    board): ``"game_over"`` (checkmate, stalemate, 3-fold, 50-move, insufficient
-    material), ``"repetition"`` (LC0-style 2-fold, scored as an exact draw, q 0,
-    the net never evaluated), else None. Such a child's q is a rule, not a
+    (``mcts/_search_terminal.h::cboard_search_terminal_rule``, through the same
+    C board): ``"game_over"`` (checkmate, stalemate, 3-fold, 50-move,
+    insufficient material), ``"repetition"`` (2-fold, scored as an exact draw,
+    q 0, the net never evaluated), else None. Such a child's q is a rule, not a
     search value, so it is never paired. python-chess's
     ``is_game_over(claim_draw=False)`` misses the 2-fold and the 3-fold / 50-move
-    claims the C rule counts."""
-    from chess_anti_engine.encoding.cboard_encode import CBoard
+    claims the C rule counts.
 
+    The 2-fold follows the collect's ``repetition_draw`` (#1581): under
+    ``"any_twofold"`` any earlier occurrence counts; under ``"in_tree_twofold"``
+    only one at a move-stack length of at least ``root_stack_len`` (the root's;
+    default: one ply up, i.e. ``board`` is a root child). A root child repeats
+    no in-tree position (a cycle is at least 4 plies), so under the in-tree rule
+    a root child is excluded only for a genuine game over."""
+    from chess_anti_engine.encoding.cboard_encode import CBoard
+    from chess_anti_engine.mcts.gumbel import REPETITION_DRAW_IN_TREE_TWOFOLD, is_repetition_since, repetition_rule_code
+
+    repetition_rule_code(repetition_draw)
     cb = CBoard.from_board(board)
     if cb.is_game_over():
         return "game_over"
+    if repetition_draw == REPETITION_DRAW_IN_TREE_TWOFOLD:
+        floor = len(board.move_stack) - 1 if root_stack_len is None else int(root_stack_len)
+        return "repetition" if is_repetition_since(board, floor) else None
     if cb.is_repetition():
         return "repetition"
     return None
@@ -474,7 +494,7 @@ def _plan_shard(view: CollectView, shard_index: int, meta: dict[str, np.ndarray]
             for c in np.flatnonzero(visits >= float(min_visits)):
                 m = index_to_move_for_encoding(int(c), board)
                 board.push(m)
-                kind = search_terminal(board)
+                kind = search_terminal(board, repetition_draw=view.repetition_draw)
                 board.pop()
                 if kind == "game_over":
                     counts["terminal_children_excluded"] += 1

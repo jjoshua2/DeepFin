@@ -28,6 +28,35 @@ verify the realized setting after adoption. Parsing alone proves none of those e
 Before restart, compare the live keys with the target revision's schema, not just with
 that revision's sample YAML.
 
+⚑ **Tablebase labels change on restart (#1631).** Code from #1631 on defaults
+`syzygy_outcome_mode` to `rule50_v1`: cursed wins / blessed losses become draws, and
+tablebase wins count only at a reset halfmove clock. That applies to adjudication,
+label rescoring and the in-search probe. A run whose yaml does not set the key
+switches labels at the restart onto that code, which is a data-affecting change that
+needs its record. To keep the old labels, put `syzygy_outcome_mode: theoretical_wdl`
+in the live yaml **before** the restart. The key is valid on old and new code, so
+adding it is not a category (a) edit. Shards record the rule in
+`ShardMeta.syzygy_outcome_mode`.
+
+Switching a live run to `rule50_v1` needs an experiment record on main before the
+restart (CLAUDE.md "Experiments" rule 1), one data-affecting change per readout window.
+Its required fields, to be filled in (this is a stub, not a launch):
+
+- **Hypothesis:** labelling cursed wins / blessed losses as draws and wins only at a
+  reset clock (the TCEC rules the engine plays under) does not cost strength, and
+  stops the value head learning results the 50-move rule does not award.
+- **Control:** the same run's net at the restart iteration, with labels under
+  `theoretical_wdl` (or the pre-switch window), pinned by path and step.
+- **Yardstick (one, exact command):** to be chosen per `docs/eval_protocol.md`, e.g. a
+  banked `scripts/arena_standard.py` final of the post-switch net against the control.
+- **Threshold:** the pre-committed kill and success rule on that yardstick.
+- **Recovery:** pin `syzygy_outcome_mode: theoretical_wdl` again (yaml key, category
+  (b)), plus a salvage export taken before the switch; the replay window keeps
+  `rule50_v1` rows until they age out (`ShardMeta.syzygy_outcome_mode` identifies them).
+- **Confounds:** expected effect is small (23 of 35,223 sampled TB positions are
+  cursed/blessed), plus games that play on from positive-clock wins and search leaves
+  that lose their TB value at positive clocks.
+
 The 2026-12-01 audit of deploying main over the live `ops/live-20260725` run (config,
 checkpoint/replay state, extensions, behaviour changes, plan and rollback) is
 [deploy_readiness_2026-12-01.md](deploy_readiness_2026-12-01.md).
@@ -516,10 +545,70 @@ Recovery depends on the cause:
   with full trainer state. Note that `salvage-export` skips folders that hold only
   sidecars (`salvage.py:134`).
 
+Replay window, torch RNG and scheduler (since #1627):
+- **Replay:** each checkpoint banks the window's identity in `replay_identity.json`:
+  every shard's name and row count, oldest first, plus a SHA-256 over that list. It
+  does not hash row content. Before the buffer opens, a same-trial resume checks the
+  replay directory against the record. The rule is the *shape* of what survives, not
+  how much was trimmed: the surviving recorded shards must be a contiguous
+  newest-side suffix of the record with unchanged row counts, and any newer shards
+  may follow. That covers a lowered `replay_window_max`, which trims with no new
+  data. The oldest survivor alone may be short: a kill during a trim's `rmtree`
+  leaves it that way. It is accepted only while some other recorded or newer shard
+  still holds rows, and then the resume finishes deleting it before the buffer opens.
+  Under an accepted `CAE_RESUME_ACCEPT_REPLAY` it is left in place for the buffer's
+  own window rule, and a refused resume deletes nothing.
+  The resume refuses on a hole, any other changed row count, an unrecorded shard at
+  or below the newest recorded index, every recorded shard gone with nothing newer, a
+  short oldest survivor holding the only rows left, or a damaged record.
+- **Escape hatches.** Each refusal prints the exact variable and value that accepts
+  it. Each acceptance is logged at WARNING and recorded in `trial_meta.json` and the
+  result row. Leaving a variable set when nothing needs it refuses (a stale value).
+  - `CAE_RESUME_ACCEPT_REPLAY=<fingerprint>` accepts the replay directory exactly as
+    it is now (`replay_identity.directory_fingerprint`). Recorded as
+    `resume_accepted_replay` and `resume_replay_accepted_fingerprint`.
+  - `CAE_RESUME_ACCEPT_RNG_RESET=1` accepts a CUDA resume that cannot install the
+    recorded torch generator state. Recorded as `resume_accepted_rng_reset` and
+    `resume_torch_rng=accepted_reset`.
+- **torch RNG:** `trainer.pt` saves torch's CPU generator state, plus CUDA when CUDA
+  is initialised. Only a same-trial resume installs it; a warm start keeps its own
+  seed. A **CPU** resume of a GPU checkpoint installs the CPU state and skips the
+  CUDA states with a WARNING (`resume_torch_rng=cpu_only_cuda_skipped`). A **CUDA**
+  resume that cannot install them refuses.
+- **Scheduler:** the entry must carry the fields its position depends on (sqrt-release:
+  `base_lrs`, `_last_lr`, `last_epoch`; cosine: `last_epoch`, `T_cur`, `T_i`, `T_0`,
+  `T_mult`, `eta_min`, `base_lrs`, `_last_lr`), the recorded `scheduler_class` must
+  match, and those fields must load back equal. Other keys that differ (torch's
+  private bookkeeping, which changes between versions) produce a WARNING.
+- Checkpoints written before #1627 resume as before, with a WARNING. The result row
+  reports `resume_replay_check` (`verified` / `accepted` / `unrecorded` /
+  `not_checked`), `resume_replay_shards_trimmed`, `resume_replay_shards_newer`,
+  `resume_replay_accepted_fingerprint` and `resume_torch_rng`.
+
+**Clearing a restart with a strict CPU resume (read-only).** Run this before
+restarting a run on new code, as #1653 did for live checkpoint 727:
+1. Build a scratch checkpoint folder. Copy in the sidecars (`trial_meta.json`,
+   `pid_state.json`, `rng_state.json`, and `replay_identity.json` when present) from
+   `<trial>/checkpoint_NNNNNN/`. Symlink `trainer.pt` and `holdout.npz` from wherever
+   they live (for 727, the external archive named in the live tree's
+   `docs/nvme_archive_20260917.md`). Symlinks keep the source read-only.
+2. Copy the run's yaml.
+3. Under `CUDA_VISIBLE_DEVICES=`, run a script that does what `train_trial` does, then
+   prints the step, the equal-tensor count and every `CheckpointLoadReport` field:
+   build `TrialConfig` from the copied yaml, rebuild the model with
+   `resume_model_config_from_arch(peek_checkpoint_arch(ckpt), ...)`, construct
+   `Trainer(model, model_config=..., **trainer_kwargs_from_config(config |
+   {"device": "cpu", "use_compile": False}, log_dir=<scratch>))`, and call
+   `_restore_checkpoint_or_salvage(..., trial_id=<owner_trial_id>, ckpt=<scratch dir>)`.
+   The script #1653 used is in its PR body.
+4. To check the replay record against a *copy* of the replay directory, call
+   `_check_replay_identity`. Never point the real buffer at a live directory: opening
+   it trims.
+
 Still unguarded:
-- replay shard contents (no row count is banked)
+- replay shard *contents* (a shard replaced by one with the same name and row count
+  passes; only names and row counts are banked)
 - `holdout.npz` contents (presence is checked when `holdout_rows_saved > 0`)
-- torch's own RNG (never saved)
 - PID values clamped into the live bounds on load
 - `best/` and `gate_state.json`
 
@@ -902,7 +991,7 @@ info string searchconfig PolicyTemperature = 1.0 [LIVE]
 info string searchconfig CScale = 0.025 [LIVE]
 info string searchconfig CPuct = 1.75 [INERT] — CPuct does not reach the gumbel path (...)
 info string searchconfig QVisitExpRoot = -1.0 [BRANCH] — every value < 0 is the same search: ...
-info string searchconfig 12 live, 1 branch-pinned, 4 inert on path=gumbel
+info string searchconfig 13 live, 1 branch-pinned, 4 inert on path=gumbel
 ```
 
 The path is read off the **live worker**, not off the options: `UseVL true`
@@ -1482,7 +1571,11 @@ What the receipts fix:
   - the unexplained residual is above `--max-residual-share` (default 10 % of the timed wall);
   - a search ended on an evaluator other than the wrapper (a rebuild or health re-check);
   - the wrapper's call count after warm-up differs from the evaluator's own forward count
-    (its `shape_ledger`).
+    (its `shape_ledger`);
+  - the engine's check file (`calls.jsonl.check.json`) is missing, unreadable or incomplete.
+
+  The forward-count equality has so far been verified on CPU only. The first CUDA run prints both
+  counts (`forward_count_check`) and must show them equal.
 
   `compare` refuses invalid runs.
 - with `--kernel-profile-calls A:B`, runs `torch.profiler` inside the same engine over calls A..B

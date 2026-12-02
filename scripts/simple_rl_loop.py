@@ -24,6 +24,7 @@ from typing import Any
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from chess_anti_engine.replay.augment import MIRROR_RULES
 from chess_anti_engine.simple_rl.collect import (
     CollectDrained,
     CollectSettings,
@@ -151,6 +152,7 @@ def collect_settings(a: argparse.Namespace) -> CollectSettings:
         fast_value_rows=a.fast_value_rows, tree_reuse=not a.no_tree_reuse, topk=a.topk, c_scale=a.c_scale,
         c_visit=a.c_visit, target_q_rescale=not a.no_target_q_rescale, policy_temp=a.policy_temp,
         target_untempered_prior=a.target_untempered_prior, root_full_width=a.root_full_width,
+        repetition_draw=a.repetition_draw,
         q_spread_floor=a.q_spread_floor,
         vloss_weight=a.vloss_weight,
         temp_start=a.temp_start, temp_floor=a.temp_floor, temp_decay_plies=a.temp_decay_plies,
@@ -183,7 +185,7 @@ def train_settings(a: argparse.Namespace, run_dir: Path) -> TrainSettings:
         optimizer=a.optimizer, optimizer_state=a.optimizer_state,
         reapply_optimizer_hparams=a.reapply_optimizer_hparams, init_optimizer_state=a.init_optimizer_state,
         adopt_checkpoint_optimizer_hparams=a.adopt_checkpoint_optimizer_hparams,
-        matrix_optimizer_scope=a.matrix_optimizer_scope, mirror_prob=a.mirror_prob,
+        matrix_optimizer_scope=a.matrix_optimizer_scope, mirror_prob=a.mirror_prob, mirror_rule=a.mirror_rule,
         w_policy=a.w_policy, w_wdl=a.w_wdl, value_outcome_weight=a.value_outcome_weight,
         value_search_weight=a.value_search_weight, value_search_source=a.value_search_source,
         value_draw_source=a.value_draw_source, policy_prior_mix=a.policy_prior_mix,
@@ -364,6 +366,8 @@ ADDED_SINCE_PINNING = {"init_optimizer_state": "fresh",
                        "value_rows_per_game": 0,
                        # Every run before --root-full-width searched the plain topk root.
                        "root_full_width": False,
+                       # Every run before --repetition-draw searched with the legacy twofold rule.
+                       "repetition_draw": "any_twofold",
                        # Every run before --q-spread-floor rescaled with the legacy 1e-8 epsilon.
                        "q_spread_floor": 1e-8,
                        # Every run before --w-sibling trained no sibling term.
@@ -373,7 +377,10 @@ ADDED_SINCE_PINNING = {"init_optimizer_state": "fresh",
                        "sibling_chunk_pairs": 64,
                        # Every run before --sibling-loss trained the diff form.
                        "sibling_loss": "diff", "sibling_order_margin": None, "sibling_order_min_dq": None,
-                       "sibling_unit": "pairs"}
+                       "sibling_unit": "pairs",
+                       # Every run before --mirror-rule mirrored every row, castling rights or not: a run pinned
+                       # earlier resumes only under --mirror-rule all (the new default is refused on resume).
+                       "mirror_rule": "all"}
 
 
 def _pinned_value(path: Path, key: str, legacy: Any) -> Any:
@@ -687,6 +694,10 @@ def _common(p: argparse.ArgumentParser) -> None:
                    help="evaluate every unvisited legal root child once before sequential halving and choose the "
                         "--topk candidates with sigma(q) (GumbelConfig.root_full_width); the round-0 simulations "
                         "are spent on top of --sims and counted in search_budget")
+    c.add_argument("--repetition-draw", choices=("any_twofold", "in_tree_twofold"), default="any_twofold",
+                   help="search-time twofold rule (GumbelConfig.repetition_draw, #1581): any_twofold (default, "
+                        "legacy: a repeat of any earlier game position is a draw) or in_tree_twofold (lc0: only "
+                        "a repeat of a position at or after the search root; pre-root history needs a threefold)")
     c.add_argument("--q-spread-floor", type=float, default=1e-8,
                    help="floor on the completed-Q spread the min-max rescale divides by (GumbelConfig."
                         "q_spread_floor, #1582); 1e-8 = the legacy epsilon")
@@ -855,6 +866,10 @@ def _common(p: argparse.ArgumentParser) -> None:
                    help="with --w-sibling: directory holding gen_<g>/ sidecars written by "
                         "scripts/simple_rl_sibling_pairs.py for every generation the phase trains on")
     t.add_argument("--mirror-prob", type=float, default=0.5)
+    t.add_argument("--mirror-rule", choices=MIRROR_RULES, default="no_castling_rights",
+                   help="which rows the left-right mirror may flip: no_castling_rights (default) keeps every row "
+                        "with a castling right for either side unmirrored (its flip is an impossible position); "
+                        "all = the legacy rule, every run before this flag (use it to reproduce or resume them)")
     t.add_argument("--w-policy", type=float, default=1.0)
     t.add_argument("--w-wdl", type=float, default=1.0, help="0 = policy only")
     t.add_argument("--value-outcome-weight", type=float, default=1.0)

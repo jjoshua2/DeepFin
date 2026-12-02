@@ -229,6 +229,107 @@ class CheckpointLoadReport:
     # lack slots -- unused ones -- so only an all-empty part is decided.
     optimizer_state_empty: bool = False
     optimizer_empty_parts: tuple[str, ...] = ()
+    # torch's global CPU/CUDA generator states (``torch_rng`` in trainer.pt,
+    # written since #1627). ``Trainer.load`` never installs them -- a warm start
+    # must keep its own seed -- the same-trial resume path does, through
+    # ``restore_checkpoint_torch_rng``, which sets ``torch_rng_restored``.
+    torch_rng_recorded: bool = False
+    torch_rng_restored: bool = False
+    # Restored on a CPU resume with the recorded CUDA generator states skipped
+    # (they cannot be installed without CUDA and drive nothing on CPU).
+    torch_rng_cuda_skipped: bool = False
+    # Why an ACCEPTED scheduler payload still did not restore the saved state
+    # (``scheduler_payload_problem`` or a post-load mismatch); "" otherwise.
+    scheduler_problem: str = ""
+
+
+def torch_rng_state() -> dict[str, Any]:
+    """torch's global generator states: CPU always, CUDA when CUDA is already
+    initialised in this process (never initialised just to read it)."""
+    out: dict[str, Any] = {"torch_cpu": torch.get_rng_state()}
+    if torch.cuda.is_available() and torch.cuda.is_initialized():
+        out["torch_cuda"] = torch.cuda.get_rng_state_all()
+    return out
+
+
+def cuda_rng_installable(state: Any) -> bool:
+    """True when ``state``'s CUDA generator states (if any) fit this process."""
+    cuda = state.get("torch_cuda") if isinstance(state, dict) else None
+    return cuda is None or (
+        torch.cuda.is_available() and len(cuda) == torch.cuda.device_count()
+    )
+
+
+def set_torch_rng_state(state: Any, *, skip_cuda: bool = False) -> str | None:
+    """Install a ``torch_rng_state()`` payload; returns None, or why it could not.
+
+    ``skip_cuda`` installs only the CPU generator (a CPU resume, where the CUDA
+    generators drive nothing).
+    """
+    if not isinstance(state, dict) or "torch_cpu" not in state:
+        return "the torch_rng payload is malformed"
+    cuda = None if skip_cuda else state.get("torch_cuda")
+    if cuda is not None:
+        if not torch.cuda.is_available():
+            return "it recorded CUDA generator states but CUDA is not available"
+        if len(cuda) != torch.cuda.device_count():
+            return (
+                f"it recorded {len(cuda)} CUDA generator state(s) but this process "
+                f"sees {torch.cuda.device_count()} device(s)"
+            )
+    try:
+        # `Trainer.load` maps the payload onto the training device; generator
+        # states must be CPU ByteTensors.
+        torch.set_rng_state(state["torch_cpu"].detach().cpu())
+        if cuda is not None:
+            torch.cuda.set_rng_state_all([t.detach().cpu() for t in cuda])
+    except (RuntimeError, TypeError, ValueError, AttributeError) as exc:
+        return f"installing it failed: {exc}"
+    return None
+
+
+# The fields each scheduler's POSITION depends on. Only these must be present
+# and must load back equal; other keys (torch's private bookkeeping such as
+# `_step_count`, `_is_initial`, `_get_lr_called_within_step`, which come and go
+# between torch versions) differing is a WARNING, not a refusal. A class not
+# listed falls back to every key of a freshly built scheduler.
+SCHEDULER_POSITION_FIELDS: dict[str, tuple[str, ...]] = {
+    "_SqrtReleaseLRScheduler": ("base_lrs", "_last_lr", "last_epoch"),
+    "CosineAnnealingWarmRestarts": (
+        "last_epoch", "T_cur", "T_i", "T_0", "T_mult", "eta_min", "base_lrs", "_last_lr",
+    ),
+}
+
+
+def scheduler_position_fields(live_class: str, fresh: dict[str, Any]) -> tuple[str, ...]:
+    return SCHEDULER_POSITION_FIELDS.get(live_class, tuple(sorted(fresh)))
+
+
+def scheduler_payload_problem(
+    saved: Any, fresh: dict[str, Any], *, saved_class: Any, live_class: str,
+) -> tuple[str, str]:
+    """``(problem, warning)`` for a saved scheduler entry against the live one.
+
+    ``problem`` (refuses a same-trial resume): not a mapping; a recorded class
+    (``scheduler_class``, written since #1627) that differs from the live one;
+    or a missing position field (``SCHEDULER_POSITION_FIELDS``). ``warning``:
+    other keys present on one side only. Older checkpoints carry no class and
+    their complete entries are accepted as before.
+    """
+    if not isinstance(saved, dict):
+        return f"the scheduler entry is a {type(saved).__name__}, not a state mapping", ""
+    if saved_class is not None and str(saved_class) != live_class:
+        return f"the checkpoint's scheduler is a {saved_class}, this run builds a {live_class}", ""
+    required = scheduler_position_fields(live_class, fresh)
+    missing = sorted(set(required) - set(saved))
+    if missing:
+        return f"the scheduler entry lacks {missing}", ""
+    other = sorted((set(fresh) ^ set(saved)) - set(required))
+    warning = (
+        f"scheduler keys outside the position fields differ from this torch's "
+        f"(ignored): {other}" if other else ""
+    )
+    return "", warning
 
 
 def _int_or_zero(value: Any) -> int:
@@ -3112,6 +3213,11 @@ class Trainer:
         # applied ({"keys": {key: [checkpoint, run]}, "tensors": [...]}); written
         # into trial_meta.json and the result row.
         self.resume_accepted_migration: dict[str, Any] | None = None
+        # The last loaded checkpoint's ``torch_rng`` payload (None: absent).
+        self._checkpoint_torch_rng: Any = None
+        # Set by the resume check when CAE_RESUME_ACCEPT_RNG_RESET=1 accepted an
+        # uninstallable torch generator state; written into trial_meta.json.
+        self.resume_accepted_rng_reset: bool = False
         self._input_history_encoding = normalize_lc0_history_encoding(
             model_config.input_history_encoding if model_config is not None else None
         )
@@ -6601,6 +6707,12 @@ class Trainer:
   # regime and then re-converges the EMA from wherever warmup put it.
             "zclip": self.zclip_state_dict(),
             "grad_clip_mode": self.grad_clip_mode,
+  # torch's global generators (dropout, sampling, any torch.rand in training):
+  # restored only by a same-trial resume (`restore_checkpoint_torch_rng`).
+            "torch_rng": torch_rng_state(),
+  # Which scheduler class wrote `scheduler`: a cosine entry carries a superset
+  # of the sqrt-release fields, so key sets alone cannot tell them apart.
+            "scheduler_class": type(self._scheduler).__name__,
         }
   # ⚑ The NAMES behind `opt`'s integer indices. `Optimizer.state_dict()` keys
   # its `state` by position in the flattened `param_groups` order and records
@@ -7226,6 +7338,7 @@ class Trainer:
         # Trainer checkpoints include optimizer/scheduler/RNG pickles, so resume needs the
         # full trusted checkpoint payload rather than PyTorch's weights-only loader.
         self.last_load_report = None
+        self._checkpoint_torch_rng = None
         ckpt = torch.load(str(path), map_location=self.device, weights_only=False)
         if exact_resume and ckpt.get("grad_clip_mode", "zclip") != self.grad_clip_mode:
             raise ValueError("exact resume requires identical grad_clip_mode")
@@ -7261,7 +7374,9 @@ class Trainer:
                 optimizer_restored=True, scheduler_restored=True,
                 swa_expected=self._swa_model is not None,
                 swa_restored=self._swa_model is not None,
+                torch_rng_recorded="torch_rng" in ckpt,
             )
+            self._checkpoint_torch_rng = ckpt.get("torch_rng")
             return
         model_report = load_state_dict_tolerant(self.model, ckpt["model"], label="resume")
         fresh_opt_state = self.opt.state_dict()
@@ -7490,10 +7605,32 @@ class Trainer:
   # configured values back (rl_loop_audit I13).
         self._reapply_configured_param_group_hparams()
         scheduler_state_loaded = False
+        scheduler_problem = ""
         if "scheduler" in ckpt and optimizer_state_loaded:
+            live_class = type(self._scheduler).__name__
+            scheduler_problem, scheduler_warning = scheduler_payload_problem(
+                ckpt["scheduler"], fresh_scheduler_state,
+                saved_class=ckpt.get("scheduler_class"), live_class=live_class,
+            )
+            if scheduler_warning:
+                logging.getLogger(__name__).warning("%s", scheduler_warning)
+                print(f"[trainer] WARNING: {scheduler_warning}", flush=True)
             try:
                 self._scheduler.load_state_dict(ckpt["scheduler"])
                 scheduler_state_loaded = True
+                if not scheduler_problem:
+                    # Both scheduler classes accept a partial mapping silently
+                    # (constructor defaults / a no-op update), so the proof of a
+                    # restore is the loaded state equalling the saved one.
+                    loaded = self._scheduler.state_dict()
+                    differs = sorted(
+                        k for k in scheduler_position_fields(live_class, fresh_scheduler_state)
+                        if loaded.get(k) != ckpt["scheduler"].get(k)
+                    )
+                    if differs:
+                        scheduler_problem = (
+                            f"the loaded scheduler state differs from the saved one in {differs}"
+                        )
             except (ValueError, KeyError, RuntimeError) as exc:
                 logging.getLogger(__name__).warning(
                     "Scheduler state incompatible with current optimizer layout, "
@@ -7567,7 +7704,7 @@ class Trainer:
             model_shape_skipped=tuple(model_report.shape_skipped),
             model_unexpected=tuple(model_report.unexpected),
             optimizer_restored=optimizer_state_loaded,
-            scheduler_restored=scheduler_state_loaded,
+            scheduler_restored=scheduler_state_loaded and not scheduler_problem,
             swa_expected=self._swa_model is not None,
             swa_restored=swa_restored,
             optimizer_slots_reset=optimizer_slots_reset,
@@ -7575,7 +7712,34 @@ class Trainer:
             zclip_payload_poisoned=zclip_payload_is_poisoned(ckpt.get("zclip")),
             optimizer_state_empty=bool(empty_parts),
             optimizer_empty_parts=empty_parts,
+            torch_rng_recorded="torch_rng" in ckpt,
+            scheduler_problem=scheduler_problem if scheduler_state_loaded else "",
         )
+        self._checkpoint_torch_rng = ckpt.get("torch_rng")
+
+    def restore_checkpoint_torch_rng(self) -> str | None:
+        """Install the last loaded checkpoint's torch generator states.
+
+        Called by the same-trial resume path only. Returns None when restored,
+        else why not ("not recorded" for a checkpoint written before #1627),
+        and records the outcome in ``last_load_report.torch_rng_restored``.
+        """
+        if self._checkpoint_torch_rng is None:
+            return "not recorded"
+        # A CPU resume of a GPU checkpoint: the CUDA generators drive nothing in
+        # this process, so the CPU generator is installed and CUDA skipped (and
+        # reported) rather than the resume refused.
+        skip_cuda = (
+            str(self.device).startswith("cpu")
+            and not cuda_rng_installable(self._checkpoint_torch_rng)
+        )
+        why = set_torch_rng_state(self._checkpoint_torch_rng, skip_cuda=skip_cuda)
+        if why is None and self.last_load_report is not None:
+            self.last_load_report = dataclasses.replace(
+                self.last_load_report, torch_rng_restored=True,
+                torch_rng_cuda_skipped=skip_cuda,
+            )
+        return why
 
     def export_swa(self, path: Path, dataloader: Any = None) -> None:
         """Export the SWA-averaged model weights.
