@@ -13,6 +13,7 @@ non-boolean value for a key in ``_RUN_BOOLEAN_KEYS``:
 """
 from __future__ import annotations
 
+import ast
 import dataclasses
 import functools
 import re
@@ -148,6 +149,144 @@ def test_every_bare_bool_read_of_a_yaml_key_is_type_checked() -> None:
         "that site is not the trial config, read it without bool() or add the site "
         "('file:key') to _SCAN_EXEMPT in this test."
     )
+
+
+# --- truthiness reads that do not go through bool() ----------------------------
+# `if cfg.get("k"):`, `not cfg.get("k")`, `cfg.get("k") or ...`, `x if cfg["k"]
+# else y`: the same bug class as bare bool() -- a quoted "false" is truthy.
+
+
+def _read_key(node: ast.AST) -> tuple[str, bool] | None:
+    """``(key, has_bool_default)`` for ``<expr>.get("k"[, default])`` or
+    ``<expr>["k"]``; None for anything else."""
+    if (
+        isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "get" and node.args
+        and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)
+    ):
+        default = node.args[1] if len(node.args) > 1 else None
+        has_bool_default = isinstance(default, ast.Constant) and isinstance(default.value, bool)
+        return node.args[0].value, has_bool_default
+    if (
+        isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Constant)
+        and isinstance(node.slice.value, str)
+    ):
+        return node.slice.value, False
+    return None
+
+
+def _boolean_contexts(tree: ast.AST) -> list[ast.AST]:
+    """Every expression Python evaluates for its truth value."""
+    out: list[ast.AST] = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.If, ast.While, ast.IfExp, ast.Assert)):
+            out.append(node.test)
+        elif isinstance(node, ast.BoolOp):
+            out.extend(node.values)
+        elif isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            out.append(node.operand)
+        elif isinstance(node, ast.comprehension):
+            out.extend(node.ifs)
+    return out
+
+
+def _truthiness_reads(sources: dict[str, str] | None = None) -> dict[str, set[str]]:
+    """``key -> {"file:line"}`` for keys read in a boolean context. A key counts
+    only when it is POSITIVELY boolean (some shipped yaml or schema default sets
+    it to a bool and none to anything else) or the read itself defaults to a
+    bool (``cfg.get("k", False)``): a key with no known value and no bool default
+    (paths, devices, dicts read as "is it set?") cannot be classified, and its
+    truthiness test is usually the intended "present and non-empty".
+
+    Known misses (the read is not syntactically in the truth test): a value
+    assigned first and tested later (``x = cfg.get("k"); if x:``), a value
+    passed to a helper that tests it (``_enabled(cfg.get("k"))``), and
+    ``any(...)`` / ``all(...)`` over reads."""
+    if sources is None:
+        sources = {
+            str(path.relative_to(_REPO)): path.read_text(encoding="utf-8")
+            for path in _scanned_files()
+        }
+    found: dict[str, set[str]] = {}
+    for name, src in sources.items():
+        try:
+            tree = ast.parse(src)
+        except SyntaxError:
+            continue
+        for expr in _boolean_contexts(tree):
+            read = _read_key(expr)
+            if read is None:
+                continue
+            key, has_bool_default = read
+            values = [v for v in _known_values().get(key, ()) if v is not None]
+            positively_boolean = bool(values) and all(isinstance(v, bool) for v in values)
+            if positively_boolean or (has_bool_default and _boolean_everywhere(key)):
+                found.setdefault(key, set()).add(f"{name}:{getattr(expr, 'lineno', 0)}")
+    return found
+
+
+def test_every_truthiness_read_of_a_boolean_key_is_type_checked() -> None:
+    unchecked = _unchecked({
+        key: {site.rsplit(":", 1)[0] for site in sites}
+        for key, sites in _truthiness_reads().items()
+    })
+    assert not unchecked, (
+        f"truthiness reads (if/not/and/or) of boolean trial-config keys: {unchecked}. "
+        "If the key is a trial-config boolean, add it to _RUN_BOOLEAN_KEYS; if the "
+        "dict is not the trial config, add the site ('file:key') to _SCAN_EXEMPT."
+    )
+
+
+@pytest.mark.parametrize("snippet", [
+    'if cfg.get("syzygy_adjudicate"):\n    pass\n',
+    'x = not cfg.get("syzygy_adjudicate")\n',
+    'x = cfg.get("syzygy_adjudicate") or other\n',
+    'x = a if cfg["syzygy_adjudicate"] else b\n',
+    'x = [r for r in rows if cfg.get("syzygy_adjudicate", False)]\n',
+    'assert cfg["syzygy_adjudicate"]\n',
+])
+def test_each_truthiness_form_is_found(snippet: str) -> None:
+    reads = _truthiness_reads({"scripts/probe.py": snippet})
+    assert set(reads) == {"syzygy_adjudicate"}
+
+
+def test_a_truthiness_read_of_an_unchecked_boolean_key_fails_the_scan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import chess_anti_engine.utils.config_yaml as cy
+
+    monkeypatch.setattr(sys.modules[__name__], "_RUN_BOOLEAN_KEYS", cy._RUN_BOOLEAN_KEYS - {"syzygy_adjudicate"})
+    reads = _truthiness_reads({"scripts/probe.py": 'if cfg.get("syzygy_adjudicate"):\n    pass\n'})
+    assert _unchecked({k: {s.rsplit(":", 1)[0] for s in v} for k, v in reads.items()}) == {
+        "syzygy_adjudicate": ["scripts/probe.py"],
+    }
+
+
+def test_a_bool_default_alone_classifies_an_otherwise_unknown_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With no known value for the key, ``.get(k, <bool>)`` in a truth test is
+    the only evidence it is boolean -- and it must be enough."""
+    monkeypatch.setattr(sys.modules[__name__], "_known_values", dict)
+    assert set(_truthiness_reads({"scripts/probe.py": 'if cfg.get("resume", False):\n    pass\n'})) == {"resume"}
+    assert _truthiness_reads({"scripts/probe.py": 'if cfg.get("resume"):\n    pass\n'}) == {}
+
+
+@pytest.mark.parametrize("key", ["resume", "distributed_worker_auto_tune", "search_volatility_source"])
+def test_keys_pinned_only_by_their_bool_default_reads_are_found(key: str) -> None:
+    """These keys are read in the repo as ``.get(k, <bool>)`` in a truth test;
+    the bool-default rule is what keeps them under the guard."""
+    assert key in _truthiness_reads()
+    assert key in _RUN_BOOLEAN_KEYS
+
+
+@pytest.mark.parametrize("snippet", [
+    'if cfg.get("device"):\n    pass\n',  # a string key: "is it set?"
+    'if cfg.get("distributed_worker_device"):\n    pass\n',  # no known value, no bool default
+    'x = cfg.get("syzygy_adjudicate") == "x"\n',  # a comparison, not a truth test
+])
+def test_non_boolean_or_non_truthiness_reads_are_not_found(snippet: str) -> None:
+    assert _truthiness_reads({"scripts/probe.py": snippet}) == {}
 
 
 @pytest.mark.parametrize(("site", "key"), [
