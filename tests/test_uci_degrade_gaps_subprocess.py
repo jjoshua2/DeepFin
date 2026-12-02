@@ -12,7 +12,11 @@ build order). Faults:
   (the shape that used to abort interpreter finalization at ``quit``, rc 134),
   ``STALL_KIND=block`` blocks without the GIL (the closer model of a CUDA
   hang);
-- ``startup``: the device's first call (its warm-up) never returns.
+- ``startup``: the device's first call (its warm-up) never returns. The
+  devices NOT under fault are then exempt from the startup clock (see
+  ``_ExemptableStartupContext``): only the hung device can trip the
+  short ``--device-startup-timeout``, so a healthy device whose warm-up is
+  slow on a loaded host is not dropped with it.
 
 A mid-search fault is ARMED by the first ``go`` (so the warm-up is clean).
 Every ``go`` must get exactly one legal ``bestmove`` (inside ``searchmoves``
@@ -52,7 +56,7 @@ import os, sys, threading
 import torch
 from chess_anti_engine.uci import __main__ as uci_main
 from chess_anti_engine.uci import engine as engine_mod
-from chess_anti_engine.uci import startup_progress
+from chess_anti_engine.uci import device_guard, multi_gpu_pucv_pool, root_parallel_gumbel, startup_progress
 from chess_anti_engine.uci.protocol import CmdGo
 
 torch.set_num_threads(1)
@@ -85,17 +89,21 @@ def _role():
 
 class Faulty(Real):
     def __init__(self, *a, **k):
-        super().__init__(*a, **k)
         role = _role()
         if role == "build":
             with _lock:
                 idx = _chain_count[0]
                 _chain_count[0] += 1
             role = "primary" if idx == 0 else "build"
-            self._chain_role = f"chain:{idx}"
+            chain_role = f"chain:{idx}"
         else:
-            self._chain_role = ""
-        self._bad = _fault_target(MODE, WHERE, role, self._chain_role)
+            chain_role = ""
+        bad = _fault_target(MODE, WHERE, role, chain_role)
+        if MODE == "startup" and not bad:
+            _exempt_from_the_startup_clock(self)
+        super().__init__(*a, **k)
+        self._chain_role = chain_role
+        self._bad = bad
         self._calls = 0
         if self._bad:
             for name in dir(Real):
@@ -116,6 +124,67 @@ class Faulty(Real):
                         t = torch.mm(t, t).clamp_(-1.0, 1.0)
             return fn(*a, **k)
         return gated
+
+# Regression hook (#1649 review): a healthy pool/RPG worker that spends longer than
+# the startup timeout after its clock started and BEFORE its evaluator exists (the
+# factory's own work on a loaded host). An exemption installed at construction, or
+# after it, is too late for this; one attached when the context is created is not.
+_SLOW_HEALTHY_INIT_S = float(os.environ.get("SLOW_HEALTHY_INIT", "0"))
+if _SLOW_HEALTHY_INIT_S:
+    import contextlib
+    def _slow_before_construction(module):
+        real = module.startup_context
+        @contextlib.contextmanager
+        def slow(ctx):
+            with real(ctx) as entered:
+                role = _role()
+                if role != "build" and not _fault_target(MODE, WHERE, role, ""):
+                    import time as _time
+                    _time.sleep(_SLOW_HEALTHY_INIT_S)
+                yield entered
+        module.startup_context = slow
+    _slow_before_construction(multi_gpu_pucv_pool)
+    _slow_before_construction(root_parallel_gumbel)
+
+# A startup-fault test is about the HUNG device: its timeout must fire and the
+# engine must go on without it. A healthy device on a loaded CI host can also go
+# 3 s without progress, which dropped it too and failed the test with nothing
+# hung. Healthy devices therefore leave the wall clock; the hung device keeps the
+# production path untouched.
+#
+# Pool / RPG: each worker's StartupContext starts its clock when the pool CREATES
+# it, before the worker thread runs or its factory builds the evaluator (#1649
+# review: exempting at construction was seconds too late). So the exemption is
+# attached at creation, keyed by the context's label `name#k`, k = the worker index.
+class _ExemptableStartupContext(startup_progress.StartupContext):
+    _kind = ""
+    def __init__(self, label):
+        super().__init__(label)
+        index = str(label).rpartition("#")[2]
+        if MODE == "startup" and index.isdigit() and not _fault_target(MODE, WHERE, f"{self._kind}:{index}", ""):
+            self.idle_for = lambda now=None: 0.0
+
+class _PoolStartupContext(_ExemptableStartupContext):
+    _kind = "pool"
+
+class _RpgStartupContext(_ExemptableStartupContext):
+    _kind = "rpg"
+
+multi_gpu_pucv_pool.StartupContext = _PoolStartupContext
+root_parallel_gumbel.StartupContext = _RpgStartupContext
+
+def _exempt_from_the_startup_clock(evaluator):
+    """Routing chain: no per-call startup limit for a healthy device (its calls
+    come after construction, so registering it here is in time)."""
+    _EXEMPT.add(id(evaluator))
+
+_EXEMPT = set()
+_orig_limit_s = device_guard.DegradingMultiGPUDispatcher._limit_s
+def _limit_s(self, idx):
+    if not self._armed and id(self._evals[idx]) in _EXEMPT:
+        return None  # no startup wall clock for a healthy chain device
+    return _orig_limit_s(self, idx)
+device_guard.DegradingMultiGPUDispatcher._limit_s = _limit_s
 
 uci_main.DirectGPUEvaluator = Faulty
 sys.argv = ["deepfin", *sys.argv[1:]]
@@ -385,8 +454,22 @@ def test_rpg_device_hung_at_startup_exits_1(ckpt, tmp_path, stall_kind) -> None:
 @pytest.mark.parametrize("path", ["pool", "chain"])
 def test_a_device_hung_at_startup_is_dropped_and_the_engine_plays(ckpt, tmp_path, path,
                                                                   stall_kind) -> None:
+    _hung_device_is_dropped_and_the_engine_plays(ckpt, tmp_path, path, stall_kind, {})
+
+
+@pytest.mark.parametrize("stall_kind", ["spin", "block"])
+def test_a_healthy_device_slow_to_construct_is_not_dropped_with_the_hung_one(ckpt, tmp_path,
+                                                                            stall_kind) -> None:
+    """#1649 review: the healthy device's exemption from the startup clock was
+    installed at its construction, but the clock starts when the pool creates the
+    worker's context, so a slow start before construction (a loaded host) still
+    dropped it. Here the worker spends 5 s there, deterministically."""
+    _hung_device_is_dropped_and_the_engine_plays(ckpt, tmp_path, "pool", stall_kind, {"SLOW_HEALTHY_INIT": "5"})
+
+
+def _hung_device_is_dropped_and_the_engine_plays(ckpt, tmp_path, path, stall_kind, extra_env) -> None:
     sess = _Session(ckpt, tmp_path, [*_PATHS[path], "--device-startup-timeout", "3"],
-                    {"FAULT_MODE": "startup", "FAULT_WHERE": _WHERE[path], "STALL_KIND": stall_kind})
+                    {"FAULT_MODE": "startup", "FAULT_WHERE": _WHERE[path], "STALL_KIND": stall_kind, **extra_env})
     try:
         started = time.monotonic()
         before = sess.ready(timeout=90)
@@ -527,4 +610,4 @@ def test_driver_fault_targeting(mode, where, role, chain_role, bad) -> None:
     assert _fault_target(mode, where, role, chain_role) is bad
     # The driver runs this very function (pasted source), not a copy.
     compile(_DRIVER, "driver.py", "exec")
-    assert "self._bad = _fault_target(MODE, WHERE, role, self._chain_role)" in _DRIVER
+    assert "bad = _fault_target(MODE, WHERE, role, chain_role)" in _DRIVER

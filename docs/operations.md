@@ -1482,7 +1482,11 @@ What the receipts fix:
   - the unexplained residual is above `--max-residual-share` (default 10 % of the timed wall);
   - a search ended on an evaluator other than the wrapper (a rebuild or health re-check);
   - the wrapper's call count after warm-up differs from the evaluator's own forward count
-    (its `shape_ledger`).
+    (its `shape_ledger`);
+  - the engine's check file (`calls.jsonl.check.json`) is missing, unreadable or incomplete.
+
+  The forward-count equality has so far been verified on CPU only. The first CUDA run prints both
+  counts (`forward_count_check`) and must show them equal.
 
   `compare` refuses invalid runs.
 - with `--kernel-profile-calls A:B`, runs `torch.profiler` inside the same engine over calls A..B

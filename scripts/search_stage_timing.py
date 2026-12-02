@@ -204,12 +204,16 @@ class Trace:
         self._flushed = False
         self.wrapper: Any = None          # the TimedEvaluator handed to the engine
         self.unwrapped_searches = 0       # searches that ended with another evaluator installed
+        self.rechecks = 0                 # warm-ups after the first (the engine's health re-check)
         self._ledgers: list[Any] = []     # the innermost evaluators' own forward counters
 
     def mark_ready(self) -> None:
         """After the engine's first search warm-up: start counting, here and in the evaluator itself."""
         if self.ready_at is not None:
-            return  # a later warm-up (health re-check) does not move the anchor
+            # A later warm-up is the health re-check: it re-runs every shape and restarts the
+            # evaluator's forward counter. It does not move the anchor; it is reported as itself.
+            self.rechecks += 1
+            return
         self.ready_at = len(self.records)
         self._ledgers = shape_ledgers(self.wrapper)
         for ledger in self._ledgers:
@@ -301,7 +305,8 @@ class Trace:
         forwards = sum(sum(ledger.stop_counting().values()) for ledger in self._ledgers) if self._ledgers else None
         after = len(self.records) - self.ready_at if self.ready_at is not None else None
         Path(str(self.out) + ".check.json").write_text(json.dumps(
-            {"unwrapped_searches": self.unwrapped_searches, "wrapper_calls_after_ready": after,
+            {"unwrapped_searches": self.unwrapped_searches, "health_rechecks": self.rechecks,
+             "wrapper_calls_after_ready": after,
              "evaluator_forwards_after_ready": forwards, "ledgers": len(self._ledgers)}))
         with self.lock, self.out.open("w") as fh:
             for rec in self.records:
@@ -724,6 +729,31 @@ DEFAULT_MAX_RESIDUAL_SHARE = 0.10
 _OVERLAP_TOLERANCE = (0.005, 1e-4)  # (relative, absolute seconds)
 
 
+_CHECK_KEYS = ("unwrapped_searches", "health_rechecks", "wrapper_calls_after_ready",
+               "evaluator_forwards_after_ready", "ledgers")
+
+
+def read_checks(path: Path) -> dict[str, Any] | None:
+    """The engine child's check file, or None when it is missing or unreadable (never an exception)."""
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _is_count(v: Any, minimum: int) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and v >= minimum
+
+
+def _bad_check_values(checks: dict[str, Any]) -> dict[str, Any]:
+    """Check fields whose value is not a plain integer in range (null, str, bool, float, negative...)."""
+    # ledgers == 0 is a plain integer with its own reason ("no evaluator forward counter").
+    minimum = {"unwrapped_searches": 0, "health_rechecks": 0, "ledgers": 0,
+               "wrapper_calls_after_ready": 1, "evaluator_forwards_after_ready": 1}
+    return {k: checks[k] for k, lo in minimum.items() if not _is_count(checks[k], lo)}
+
+
 def validate(result: dict[str, Any], checks: dict[str, Any] | None, max_residual_share: float) -> list[str]:
     """Why this run's stage attribution cannot be trusted (empty: valid)."""
     reasons = []
@@ -740,13 +770,29 @@ def validate(result: dict[str, Any], checks: dict[str, Any] | None, max_residual
     share = result["timed"].get("residual_share_of_wall")
     if share is not None and share > max_residual_share:
         reasons.append(f"unexplained residual is {share:.1%} of the timed wall (limit {max_residual_share:.0%})")
-    if checks is not None:
+    # Fail closed: without the engine's own checks nothing proves every call was timed.
+    missing = None if checks is None else [k for k in _CHECK_KEYS if k not in checks]
+    if checks is None:
+        reasons.append("calls.jsonl.check.json is missing or unreadable: the engine's wrapper-identity and "
+                       "forward-count checks cannot be confirmed")
+    elif missing:
+        reasons.append(f"calls.jsonl.check.json is incomplete (missing {missing}): the engine's checks "
+                       "cannot be confirmed")
+    elif bad := _bad_check_values(checks):
+        reasons.append(f"calls.jsonl.check.json has invalid values {bad}: the engine's checks cannot be "
+                       "confirmed")
+    else:
+        if checks.get("health_rechecks"):
+            reasons.append(f"the engine ran {checks['health_rechecks']} health re-check(s) during the run (after "
+                           "fallback moves): it re-warms every shape and restarts the evaluator's forward "
+                           "counter, so the forward-count check cannot be read")
         if checks.get("unwrapped_searches"):
             reasons.append(f"{checks['unwrapped_searches']} search(es) ran on an evaluator other than the "
                            "wrapper (a rebuild or health re-check replaced it): their calls were not timed")
         if not checks.get("ledgers"):
             reasons.append("no evaluator forward counter was found under the wrapper")
-        elif checks.get("wrapper_calls_after_ready") != checks.get("evaluator_forwards_after_ready"):
+        elif (not checks.get("health_rechecks")
+              and checks.get("wrapper_calls_after_ready") != checks.get("evaluator_forwards_after_ready")):
             reasons.append(f"the wrapper timed {checks.get('wrapper_calls_after_ready')} calls but the evaluator "
                            f"ran {checks.get('evaluator_forwards_after_ready')} forwards after warm-up")
     return reasons
@@ -799,18 +845,18 @@ def run_main(a: argparse.Namespace) -> int:
     }
     kern = out / "calls.jsonl.kernels.json"
     kern_data = json.loads(kern.read_text()) if kern.exists() else None
+    # Every reason is collected before the one summary.json write, so it always carries ``valid``.
+    reasons: list[str] = []
     if kern_data is not None and "error" in kern_data:
-        (out / "summary.json").write_text(json.dumps(result, indent=1, sort_keys=True) + "\n")
-        raise SystemExit(f"--kernel-profile-calls: {kern_data['error']}")
-    if kern_data is not None:
+        reasons.append(f"--kernel-profile-calls: {kern_data['error']}")
+    elif kern_data is not None:
         result["kernel_split_us"] = kern_data["split_us"]
-    (out / "summary.json").write_text(json.dumps(result, indent=1, sort_keys=True) + "\n")
     if a.kernel_profile_calls and not kern.exists():
-        raise SystemExit("--kernel-profile-calls was given but no profile was written: the window "
-                         "was never reached after the engine's warm-up (see summary.json)")
-    check_file = out / "calls.jsonl.check.json"
-    checks = json.loads(check_file.read_text()) if check_file.exists() else None
-    reasons = [] if a.no_trace else validate(result, checks, a.max_residual_share)
+        reasons.append("--kernel-profile-calls was given but no profile was written: the window "
+                       "was never reached after the engine's warm-up")
+    checks = read_checks(out / "calls.jsonl.check.json")
+    if not a.no_trace:
+        reasons += validate(result, checks, a.max_residual_share)
     result.update({"checks": checks, "valid": not reasons, "invalid_reasons": reasons})
     (out / "summary.json").write_text(json.dumps(result, indent=1, sort_keys=True) + "\n")
     if reasons:
@@ -820,6 +866,11 @@ def run_main(a: argparse.Namespace) -> int:
                       "calls": t["calls"], "methods": t["methods"],
                       "us_per_call_mean": {k: v.get("mean") for k, v in t["stage_us_per_call"].items()},
                       "residual_share_of_wall": t["residual_share_of_wall"],
+                      # Verified equal on CPU only so far: the first GPU run must show these two equal.
+                      "forward_count_check": {
+                          "wrapper_calls_after_ready": (checks or {}).get("wrapper_calls_after_ready"),
+                          "evaluator_forwards_after_ready": (checks or {}).get("evaluator_forwards_after_ready"),
+                          "note": "equality verified on CPU only; confirm it on the first CUDA run"},
                       "kernel_split_us": result.get("kernel_split_us")}, indent=1))
     return 0
 
@@ -919,7 +970,8 @@ def compare_kernels(old: list[dict[str, Any]], new: list[dict[str, Any]], top: i
 def compare_main(a: argparse.Namespace) -> int:
     dirs = [Path(p) for p in a.runs]
     runs = [json.loads((d / "summary.json").read_text()) for d in dirs]
-    invalid = [str(d) for d, r in zip(dirs, runs) if r.get("valid") is False]
+    # Only an explicit pass counts: a summary without ``valid`` was never validated.
+    invalid = [str(d) for d, r in zip(dirs, runs) if r.get("valid") is not True]
     if invalid:
         raise SystemExit(f"invalid runs cannot be compared: {invalid} (see invalid_reasons in each summary)")
     res = compare([runs[0], runs[3]], [runs[1], runs[2]])
