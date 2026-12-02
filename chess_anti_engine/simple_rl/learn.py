@@ -2281,8 +2281,15 @@ def mirror_summary(trainer: Any, rows: dict[str, np.ndarray], served: np.ndarray
     def rights(arrs: dict[str, np.ndarray] | None, idx: np.ndarray | None) -> tuple[int, int]:
         if arrs is None:
             return 0, 0
-        x = np.asarray(arrs["x"]) if idx is None else np.asarray(arrs["x"])[idx]
-        return int(x.shape[0]), int(castling_rights_rows(x, input_history_encoding=enc).sum()) if x.shape[0] else 0
+        x = np.asarray(arrs["x"])
+        if not x.shape[0]:
+            return 0, 0
+        # Reduce to the per-row bool over the WHOLE store first (it copies only the four castling planes),
+        # then index that vector: indexing x by the presented rows would copy the full input tensor.
+        has = castling_rights_rows(x, input_history_encoding=enc)
+        if idx is not None:
+            has = has[idx]
+        return int(has.shape[0]), int(has.sum())
 
     n_own, c_own = rights(rows, served if tracked else None)
     n_sl, c_sl = rights(sl_rows, sl_served) if tracked and sl_served.size else (0, 0)
