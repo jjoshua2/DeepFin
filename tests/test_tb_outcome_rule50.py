@@ -8,6 +8,7 @@ pair pin it on real files.
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar, cast
@@ -21,12 +22,17 @@ from chess_anti_engine import tablebase as tbmod
 from chess_anti_engine.encoding._lc0_ext import CBoard
 from chess_anti_engine.selfplay.config import GameConfig
 from chess_anti_engine.tune.trial_config import TrialConfig
+from chess_anti_engine.utils.syzygy import default_syzygy_path, missing_tablebase_dirs
 from chess_anti_engine.utils.syzygy_config import syzygy_outcome_mode
 
-_LIVE_DATA = Path("/home/josh/projects/chess/data")
-SMOKE = _LIVE_DATA / "syzygy_3-4man"
-PRODUCTION = f"{_LIVE_DATA / 'syzygy_3-4-5'}:{_LIVE_DATA / 'syzygy_6'}"
-HAVE_PRODUCTION = all(Path(p).is_dir() for p in PRODUCTION.split(":"))
+# The checked-in 3-man fixture (runs in CI) and the production pair (local only).
+SMOKE = Path(__file__).resolve().parent / "fixtures" / "syzygy_3man"
+PRODUCTION = default_syzygy_path()
+# The cursed-win test needs the KBBvKN WDL and DTZ tables.
+HAVE_PRODUCTION = not missing_tablebase_dirs(PRODUCTION) and all(
+    any((Path(d) / f"KBBvKN.{ext}").is_file() for d in PRODUCTION.split(os.pathsep))
+    for ext in ("rtbw", "rtbz")
+)
 
 KQK = "7k/8/8/8/8/8/8/KQ6 {stm} - - {clock} 1"
 # KBBvKN, white to move: a cursed win (WDL +1, DTZ 105) in the production pair.
@@ -295,7 +301,6 @@ def test_completed_game_records_the_rule_and_buffers_flush_on_change() -> None:
 # ── Real tables ─────────────────────────────────────────────────────────────
 
 
-@pytest.mark.skipif(not SMOKE.is_dir(), reason="smoke tables absent")
 @pytest.mark.parametrize(
     ("clock", "stm", "rule50", "theoretical"),
     [(0, "w", "1-0", "1-0"), (12, "w", None, "1-0"), (0, "b", "1-0", "1-0")],

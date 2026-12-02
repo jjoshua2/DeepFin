@@ -655,6 +655,10 @@ def test_restart_required_keys_match_the_reloader(
         # loop skips it); `tests/test_puct_retired.py` pins the decline.
         if key == "mcts":
             return value
+        # An enum the validator checks (`utils/syzygy_config`): `+ "_CHANGED"`
+        # would void the whole document, so move to the other legacy value.
+        if key == "syzygy_outcome_mode":
+            return "theoretical_wdl" if value != "theoretical_wdl" else "rule50_v1"
         if key in loader_unit_fraction_keys and isinstance(value, (int, float)):
             return float(value) / 2 if value > 0 else 0.5
         if isinstance(value, (int, float)):
