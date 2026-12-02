@@ -386,12 +386,17 @@ def _move_deadline_s(
 ) -> float | None:
     """The harness's wait for one ``bestmove``, or None where another bound applies.
 
-    None for ``movetime`` (python-chess bounds it: command timeout + time) and
-    for enforced nodes (``_play_node_limited`` has its own deadline).
+    The same budget + margin rule for native and externally enforced nodes
+    (enforced: the time to reach the budget, counted from the search start;
+    the post-``stop`` bestmove wait adds ``_BESTMOVE_AFTER_STOP_S``). None only
+    for ``movetime``, which python-chess bounds itself (command timeout + time).
+    ``enforce_nodes`` is kept for the call site's symmetry; it no longer
+    changes the bound (the enforced path's fixed 30 s floor is gone).
     """
+    del enforce_nodes
     if clock_mode:
         base = max(0.0, own_clock_s) + clock_grace_s + margin_s
-    elif limit.nodes is not None and not enforce_nodes:
+    elif limit.nodes is not None:
         base = int(limit.nodes) / _SLOWEST_NODES_PER_S + margin_s
     else:
         return None
@@ -543,6 +548,23 @@ def _append_event(path: Path, event: Mapping[str, Any]) -> None:
         fh.write(json.dumps(dict(event), sort_keys=True) + "\n")
         fh.flush()
         os.fsync(fh.fileno())
+
+
+def _recorded_bounds(game_log_path: Path) -> dict[str, Any] | None:
+    """The execution bounds an existing log last ran under, or None if it never said.
+
+    The header holds the first run's bounds and is not rewritten on resume, so a
+    later ``bounds_changed`` event in the sidecar supersedes it.
+    """
+    bounds = read_game_log(game_log_path).info.get("bounds")
+    events = match_events_path(game_log_path)
+    if events.exists():
+        for line in events.read_text(encoding="utf-8").splitlines():
+            with contextlib.suppress(json.JSONDecodeError):
+                row = json.loads(line)
+                if isinstance(row, dict) and row.get("kind") == "bounds_changed":
+                    bounds = row.get("new")
+    return dict(bounds) if isinstance(bounds, dict) else None
 
 
 def _set_options(eng: chess.engine.SimpleEngine, opts: dict[str, str]) -> None:
@@ -914,7 +936,9 @@ def _play_move(
     deadline_s: float | None = None,
 ) -> MoveResult:
     if enforce_nodes and limit.nodes is not None:
-        return _play_node_limited(eng, board, nodes=int(limit.nodes), game=game)
+        return _play_node_limited(
+            eng, board, nodes=int(limit.nodes), game=game, timeout_s=deadline_s,
+        )
     try:
         if deadline_s is None:
             result = eng.play(board, limit, game=game, info=chess.engine.INFO_ALL)
@@ -1492,6 +1516,17 @@ def load_match_resume(
             + "\n".join(diffs)
             + "\n  This log cannot be continued; restart the match in a new log."
         )
+    if diffs and settings.get("node_accounting") and "node_accounting" not in log.settings:
+        # "Re-run without the changes" is impossible: the change is this code.
+        raise SystemExit(
+            f"--resume: {path} was written before per-move node accounting changed "
+            f"(enforced nodes are now counted to bestmove, {settings['node_accounting']}), "
+            "so its enforced-node games measured a different budget:\n"
+            + "\n".join(diffs)
+            + "\n  This version cannot continue that log. Start a new log (a new "
+            "--games-out, or drop --resume after moving the old one aside); the old "
+            "log stays readable as it is."
+        )
     if diffs:
         raise SystemExit(refuse_settings_mismatch_message(
             path, differences=diffs, resume_flag="--resume",
@@ -1648,7 +1683,7 @@ def main() -> None:
                         "engine's first move of every game (ucinewgame + isready + a first "
                         "search that may compile). Separate from the per-move bound.")
     p.add_argument("--move-timeout-s", type=_positive_float, default=None,
-                   help="per-move bound for a bestmove under a clock or native go nodes "
+                   help="per-move bound for a bestmove under a clock or go nodes (native or enforced) "
                         "(default: the move's budget + --move-timeout-margin-s: own clock + "
                         f"grace, or nodes / {_SLOWEST_NODES_PER_S:.0f} per s). Past it the match "
                         "stops UNSCORED and the event is logged.")
@@ -1953,6 +1988,24 @@ def main() -> None:
             "move_timeout_margin_s": float(args.move_timeout_margin_s),
         }
         print(f"[match] bounds: {bounds}", flush=True)
+        if had_log:
+            # Not fingerprinted, so a resume may change them; the header is not
+            # rewritten, so the change goes to the sidecar with the game it
+            # takes effect from (every game row also carries its own bounds).
+            previous = _recorded_bounds(game_log_path)
+            if previous != bounds:
+                pending = [g for g in range(args.games) if g not in done_games]
+                _append_event(match_events_path(game_log_path), {
+                    "kind": "bounds_changed",
+                    "old": previous,
+                    "new": bounds,
+                    "games_finished": len(done_games),
+                    "first_game_index": pending[0] if pending else None,
+                    "fingerprint": fingerprint,
+                    "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                })
+                print(f"[match] bounds changed on resume: {previous} -> {bounds} "
+                      f"(recorded in {match_events_path(game_log_path)})", flush=True)
         game_log = GameLogWriter(
             game_log_path, driver="match_vs_uci", settings=log_settings,
             resuming=had_log, info={"bounds": bounds},
@@ -2066,6 +2119,7 @@ def main() -> None:
                     "plies": int(plies),
                     "termination": record.termination,
                     "duration_s": round(time.time() - _g_t0, 2),
+                    "bounds": bounds,
                     "nodes_a": game_nodes_a,
                     "nodes_b": game_nodes_b,
                     "node_accounting_a": _node_accounting(enforce_nodes_a),

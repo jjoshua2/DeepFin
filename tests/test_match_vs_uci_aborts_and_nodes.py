@@ -232,8 +232,63 @@ def test_a_hang_aborts_unscored_and_the_resume_completes_without_looping(tmp_pat
     event = json.loads(events.read_text())
     assert (event["kind"], event["offender"], event["deadline_s"]) == ("no_bestmove_before_deadline", "B", 1.0)
 
-    resumed = _run_main(tmp_path, *args, "--resume", engine_b=engine_b)
+    # The resume also raises the per-move bound: allowed (not fingerprinted),
+    # and recorded, since the header is not rewritten on resume.
+    longer = ("--nodes", "10", "--move-timeout-s", "2", "--engine-start-timeout-s", "10")
+    resumed = _run_main(tmp_path, *longer, "--resume", engine_b=engine_b)
     assert resumed.returncode == 0, resumed.stdout + resumed.stderr
-    assert [r["game_index"] for r in _game_rows(tmp_path / "m.games.jsonl")] == [0, 1]
-    assert len(events.read_text().splitlines()) == 1
+    rows = _game_rows(tmp_path / "m.games.jsonl")
+    assert [r["game_index"] for r in rows] == [0, 1]
+    assert {r["bounds"]["move_timeout_s"] for r in rows} == {2.0}
     assert "A score" in resumed.stdout
+    lines = [json.loads(x) for x in events.read_text().splitlines()]
+    assert [e["kind"] for e in lines] == ["no_bestmove_before_deadline", "bounds_changed"]
+    changed = lines[1]
+    assert (changed["old"]["move_timeout_s"], changed["new"]["move_timeout_s"]) == (1.0, 2.0)
+    assert (changed["games_finished"], changed["first_game_index"]) == (0, 0)
+
+    # Resuming again at the same bounds records nothing new.
+    again = _run_main(tmp_path, *longer, "--resume", engine_b=engine_b)
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert len(events.read_text().splitlines()) == 2
+
+
+def test_a_hang_under_enforced_nodes_uses_the_budget_rule_not_a_30s_floor() -> None:
+    """The enforced path used a fixed max(30 s, nodes/10k) floor; now the same
+    budget + margin rule (or --move-timeout-s) as native nodes."""
+    module = _module()
+    started = time.monotonic()
+    with pytest.raises(module.MatchAborted) as caught:
+        _game(module, ["--hang-at", "2"], [], limit_w=chess.engine.Limit(nodes=300),
+              enforce_nodes_w=True, move_timeout_s=1.0)
+    assert time.monotonic() - started < 15.0   # was: 30 s
+    event = caught.value.event
+    assert (event["kind"], event["mover_color"], event["deadline_s"]) == ("timeout", "W", 1.0)
+    derived = module._move_deadline_s(
+        limit=chess.engine.Limit(nodes=5000), clock_mode=False, own_clock_s=0.0,
+        clock_grace_s=0.0, enforce_nodes=True, move_timeout_s=None, margin_s=60.0,
+        first_move_allowance_s=0.0,
+    )
+    assert derived == pytest.approx(5000 / module._SLOWEST_NODES_PER_S + 60.0)
+
+
+def test_an_enforced_log_from_before_the_node_accounting_change_says_start_a_new_log(
+    tmp_path: Path,
+) -> None:
+    from chess_anti_engine.utils.game_log import settings_fingerprint
+
+    args = ("--nodes", "10", "--enforce-nodes-b")
+    first = _run_main(tmp_path, *args)
+    assert first.returncode == 0, first.stdout + first.stderr
+    log = tmp_path / "m.games.jsonl"
+    lines = log.read_text().splitlines()
+    header = json.loads(lines[0])
+    del header["settings"]["node_accounting"]   # as a pre-#1611 enforced log was written
+    header["fingerprint"] = settings_fingerprint(header["settings"])
+    log.write_text("\n".join([json.dumps(header), *lines[1:]]) + "\n")
+    (tmp_path / "m.moves.csv").unlink()
+
+    resumed = _run_main(tmp_path, *args, "--resume")
+    assert resumed.returncode != 0
+    assert "This version cannot continue that log. Start a new log" in resumed.stderr
+    assert "Re-run without the changes" not in resumed.stderr
