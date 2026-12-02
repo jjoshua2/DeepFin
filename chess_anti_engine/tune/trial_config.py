@@ -1419,3 +1419,12 @@ class RestoreResult:
   # advancing that generator. False on a fresh start, a cross-trial fork,
   # and any restore whose rng sidecar was missing or rejected.
     sampling_rng_restored: bool = False
+  # The replay window identity banked with the checkpoint (replay_identity.json),
+  # read at restore and checked against the replay directory before the buffer
+  # opens. None: nothing recorded (older checkpoint, or no checkpoint).
+    replay_identity: dict | None = None
+  # Outcome of that check for the result row: "verified", "unrecorded" (an older
+  # checkpoint: WARNING, not a refusal) or "not_checked" (no same-trial resume).
+    replay_check: str = "not_checked"
+    replay_shards_trimmed: int = 0
+    replay_shards_newer: int = 0

@@ -298,7 +298,14 @@ def test_sampling_rng_restored_defaults_false_at_the_end_of_restore_result() -> 
         for node in cls.body
         if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name)
     ]
-    assert fields[-1] == "sampling_rng_restored"
+    # Fields appended AFTER it (each with a default) keep every existing
+    # positional constructor's meaning too; they are listed so that anything
+    # inserted BEFORE it still fails here.
+    appended_after = [
+        "replay_identity", "replay_check", "replay_shards_trimmed", "replay_shards_newer",
+    ]
+    assert fields[-1 - len(appended_after)] == "sampling_rng_restored"
+    assert fields[len(fields) - len(appended_after):] == appended_after
     assign = next(
         node for node in cls.body
         if isinstance(node, ast.AnnAssign)

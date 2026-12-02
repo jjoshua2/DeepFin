@@ -516,10 +516,28 @@ Recovery depends on the cause:
   with full trainer state. Note that `salvage-export` skips folders that hold only
   sidecars (`salvage.py:134`).
 
+Replay window and torch RNG (since #1627):
+- **Replay:** each checkpoint banks the window's identity in `replay_identity.json`:
+  every shard's name and row count, oldest first, plus a SHA-256 over that list. It
+  does not hash row content. Before the buffer opens, a same-trial resume checks the
+  replay directory against the record. Two cases are normal: newer shards (the trial
+  kept ingesting after the save) and window trimming (a prefix of the oldest recorded
+  shards gone, newer shards present, no more rows lost than one trimmed shard). The
+  resume refuses on: a hole, a changed row count, an unrecorded shard at or below the
+  newest recorded index, trimming with no newer data, or more rows lost than trimming
+  explains. Recovery is to restore the replay directory the run used.
+- **torch RNG:** `trainer.pt` saves torch's CPU generator state, plus CUDA when CUDA
+  is initialised. Only a same-trial resume installs it; a warm start keeps its own
+  seed. A recorded state that cannot be installed (e.g. CUDA states and no CUDA)
+  refuses.
+- Checkpoints written before #1627 resume as before, with a WARNING. The result row
+  reports `resume_replay_check` (`verified` / `unrecorded` / `not_checked`),
+  `resume_replay_shards_trimmed`, `resume_replay_shards_newer` and `resume_torch_rng`.
+
 Still unguarded:
-- replay shard contents (no row count is banked)
+- replay shard *contents* (a shard replaced by one with the same name and row count
+  passes; only names and row counts are banked)
 - `holdout.npz` contents (presence is checked when `holdout_rows_saved > 0`)
-- torch's own RNG (never saved)
 - PID values clamped into the live bounds on load
 - `best/` and `gate_state.json`
 

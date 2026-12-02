@@ -67,6 +67,10 @@ from chess_anti_engine.tune.trainable_config_ops import (
     reject_sf_budget_topology,
 )
 from chess_anti_engine.tune.trainable_metrics import _count_jsonl_rows
+from chess_anti_engine.tune.replay_identity import (
+    SIDECAR_REPLAY_IDENTITY,
+    verify_replay_identity,
+)
 from chess_anti_engine.tune.trial_config import RestoreResult, TrialConfig
 
 log = logging.getLogger(__name__)
@@ -202,6 +206,13 @@ def peek_checkpoint_arch(ckpt) -> dict | None:
 # Optional, with the reason:
 #   holdout.npz       required when trial_meta.json says holdout_rows_saved > 0;
 #                     otherwise optional (a zero-row holdout writes no file)
+#   replay_identity.json  required when trial_meta.json records replay_fingerprint;
+#                     the replay directory is checked against it before the
+#                     buffer opens (``_check_replay_identity``; rules in
+#                     tune/replay_identity.py). Absent on older checkpoints: WARNING.
+#   trainer.pt torch_rng  torch's generator states; installed on a same-trial
+#                     resume, refused if recorded but not installable. Absent on
+#                     older checkpoints: WARNING.
 #   swa_model         present only when SWA is enabled (then required)
 #   arch, opt_param_names, grad_clip_mode, fresh_rl_donor_provenance
 #                     older writers omitted them; each has a defined fallback
@@ -380,6 +391,7 @@ def _required_sidecar(ckpt_dir: Path, name: str, what: str, problems: list[str])
 
 def _check_resume_load_report(
     ckpt_dir: Path, trainer, *, migration: ResumeMigration | None = None,
+    torch_rng_why: str | None = None,
 ) -> None:
     """Refuse a same-trial resume that `Trainer.load` restored only in part.
 
@@ -450,6 +462,19 @@ def _check_resume_load_report(
         )
     if not report.scheduler_restored:
         problems.append("the LR scheduler state in trainer.pt was not restored")
+    if report.torch_rng_recorded and not report.torch_rng_restored:
+        problems.append(
+            "torch's generator states in trainer.pt could not be restored"
+            + (f" ({torch_rng_why})" if torch_rng_why else "")
+        )
+    elif not report.torch_rng_recorded:
+        msg = (
+            f"[trial] WARNING: resume from {ckpt_dir}: trainer.pt records no torch "
+            "generator state (written before #1627); torch's RNG continues from "
+            "this process's seed"
+        )
+        print(msg, flush=True)
+        log.warning(msg)
     if report.swa_expected and not report.swa_restored and not migrated:
         # Under a declared migration the SWA average holds the OLD shapes and
         # cannot load as a whole; it restarts, and the log below says so.
@@ -531,6 +556,20 @@ def _restore_from_ray_checkpoint(
                 f"holdout.npz (the {saved_rows} frozen holdout rows trial_meta.json "
                 "says were saved) is missing"
             )
+    if (
+        same_trial and restored_trial_meta is not None
+        and "replay_fingerprint" in restored_trial_meta
+    ):
+        record = _required_sidecar(
+            ckpt_dir, SIDECAR_REPLAY_IDENTITY, "replay window identity", problems,
+        )
+        if record is not None:
+            if record.get("fingerprint") != restored_trial_meta["replay_fingerprint"]:
+                problems.append(
+                    f"{SIDECAR_REPLAY_IDENTITY} does not match the replay fingerprint "
+                    f"{SIDECAR_TRIAL_META} recorded"
+                )
+            rr.replay_identity = record
     if bool(config.get("sf_pid_enabled", True)):
         rr.restored_pid_state = _required_sidecar(
             ckpt_dir, SIDECAR_PID_STATE, "PID difficulty state", problems,
@@ -567,8 +606,13 @@ def _restore_from_ray_checkpoint(
         trainer.load(maybe)
         rr.startup_source = "checkpoint"
         if same_trial:
+            restore_torch_rng = getattr(trainer, "restore_checkpoint_torch_rng", None)
             _check_resume_load_report(
                 ckpt_dir, trainer,
+                torch_rng_why=(
+                    str(restore_torch_rng() or "") or None
+                    if callable(restore_torch_rng) else "not recorded"
+                ),
                 migration=derive_resume_migration(
                     peek_checkpoint_arch(ckpt),
                     getattr(trainer, "_model_config", None),
@@ -1069,6 +1113,38 @@ def _refresh_replay_after_exploit(
     return current_window
 
 
+def _check_replay_identity(*, restore: RestoreResult, replay_shard_dir: Path) -> None:
+    """Refuse a same-trial resume whose replay directory is not the window the
+    checkpoint recorded (beyond newer shards and ordinary window trimming)."""
+    if restore.startup_source != "checkpoint" or restore.cross_trial_restore:
+        return
+    if restore.replay_identity is None:
+        restore.replay_check = "unrecorded"
+        msg = (
+            f"[trial] WARNING: resume: the checkpoint records no replay window "
+            f"identity (written before #1627); {replay_shard_dir} is used unchecked"
+        )
+        print(msg, flush=True)
+        log.warning(msg)
+        return
+    check, problems = verify_replay_identity(replay_shard_dir, restore.replay_identity)
+    if problems:
+        raise IncompleteResumeCheckpointError(
+            f"REFUSING to resume: the replay directory {replay_shard_dir} is not the "
+            "window the checkpoint recorded -- " + "; ".join(problems) + ". Restore "
+            "the replay directory the run was using (e.g. from the frozen copy), or "
+            "start a NEW trial deliberately instead of resuming."
+        )
+    restore.replay_check = "verified"
+    restore.replay_shards_trimmed = check.trimmed
+    restore.replay_shards_newer = check.newer
+    print(
+        f"[trial] resume: replay window verified against the checkpoint record "
+        f"(trimmed_oldest={check.trimmed} newer={check.newer} rows_now={check.rows_now})",
+        flush=True,
+    )
+
+
 def _init_replay_buffers(
     *,
     tc: TrialConfig,
@@ -1095,6 +1171,9 @@ def _init_replay_buffers(
 
     current_window = tc.replay_window_start
     replay_shard_dir = _trial_replay_shard_dir(config=config, trial_dir=trial_dir)
+    # BEFORE anything seeds or opens the directory: opening enforces the window,
+    # which deletes shards (see tune.replay_identity for the rules).
+    _check_replay_identity(restore=restore, replay_shard_dir=replay_shard_dir)
     selfplay_shards_dir = work_dir / "selfplay_shards"
     selfplay_shards_dir.mkdir(parents=True, exist_ok=True)
 
