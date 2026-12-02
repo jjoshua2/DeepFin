@@ -13,7 +13,10 @@ non-boolean value for a key in ``_RUN_BOOLEAN_KEYS``:
 """
 from __future__ import annotations
 
+import dataclasses
+import functools
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -57,7 +60,9 @@ def _scanned_files() -> list[Path]:
     The trial config dict travels through tune/, train/, selfplay/, replay/,
     the distributed runtime and run.py, and scripts re-read it; rather than
     guess which modules hold it, scan ALL of them and scope by KEY: a bare
-    ``bool()`` read of any flattened trial-config key (``_FLAT_ALLOWLIST``).
+    ``bool()`` read of a flattened trial-config key (``_FLAT_ALLOWLIST``) whose
+    value is boolean (or unset) in the schema defaults and every shipped yaml
+    (``_unchecked``). A key that is non-boolean anywhere is never a candidate.
     """
     return [
         *sorted((_REPO / "chess_anti_engine").rglob("*.py")),
@@ -90,16 +95,124 @@ def test_the_scan_covers_every_trial_config_reader() -> None:
     assert "chess_anti_engine/train/trainer.py" in reads["sf_policy_sparse_ce"]
 
 
+_SHIPPED_YAMLS = tuple(sorted((_REPO / "configs").rglob("*.yaml")))
+
+# Sites that read a trial-config key NAME with bare bool() from a dict that is
+# NOT the trial config, as ``"<repo-relative file>:<key>"``. Reviewed in the
+# diff: each entry is a claim that the dict at that site never holds yaml.
+_SCAN_EXEMPT: frozenset[str] = frozenset()
+
+
+@functools.cache
+def _known_values() -> dict[str, tuple[object, ...]]:
+    """Every value a trial-config key takes in the schema defaults
+    (``TrialConfig``) and in every shipped yaml (``configs/**``, which includes
+    the live-yaml snapshot ``configs/snapshots/live_*.yaml``)."""
+    from chess_anti_engine.tune.trial_config import TrialConfig
+
+    seen: dict[str, list[object]] = {}
+    for f in dataclasses.fields(TrialConfig):
+        if f.default is not dataclasses.MISSING:
+            seen.setdefault(f.name, []).append(f.default)
+    for path in _SHIPPED_YAMLS:
+        for key, value in flatten_run_config_defaults(load_yaml_file(str(path))).items():
+            seen.setdefault(key, []).append(value)
+    return {k: tuple(v) for k, v in seen.items()}
+
+
+def _boolean_everywhere(key: str) -> bool:
+    """True when every known value of ``key`` is a bool or unset. A key that is
+    non-boolean ANYWHERE (``device``, ``seed``) is never a candidate: adding it
+    to ``_RUN_BOOLEAN_KEYS`` would make that config refuse to load."""
+    return all(v is None or isinstance(v, bool) for v in _known_values().get(key, ()))
+
+
+def _unchecked(reads: dict[str, set[str]]) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    for key, files in reads.items():
+        if key not in _FLAT_ALLOWLIST or key in _RUN_BOOLEAN_KEYS or not _boolean_everywhere(key):
+            continue
+        sites = sorted(f for f in files if f"{f}:{key}" not in _SCAN_EXEMPT)
+        if sites:
+            out[key] = sites
+    return out
+
+
 def test_every_bare_bool_read_of_a_yaml_key_is_type_checked() -> None:
     reads = _bare_bool_reads()
     assert "syzygy_adjudicate" in reads, "the scan itself found nothing"
-    unchecked = {
-        key: sorted(files) for key, files in reads.items()
-        if key in _FLAT_ALLOWLIST and key not in _RUN_BOOLEAN_KEYS
-    }
+    unchecked = _unchecked(reads)
     assert not unchecked, (
-        f"yaml keys read with bare bool() but not in _RUN_BOOLEAN_KEYS: {unchecked}"
+        f"bare bool() reads of boolean trial-config key names: {unchecked}. If the "
+        "key is a trial-config boolean, add it to _RUN_BOOLEAN_KEYS; if the dict at "
+        "that site is not the trial config, read it without bool() or add the site "
+        "('file:key') to _SCAN_EXEMPT in this test."
     )
+
+
+@pytest.mark.parametrize(("site", "key"), [
+    ("scripts/some_probe.py", "device"),  # bool(row.get("device")) on a result row
+    ("scripts/some_probe.py", "seed"),  # bool(meta.get("seed")) on run metadata
+])
+def test_a_non_boolean_key_name_read_elsewhere_is_not_flagged(site: str, key: str) -> None:
+    assert key in _FLAT_ALLOWLIST  # the name collides with a trial-config key...
+    assert not _boolean_everywhere(key)  # ...whose shipped values are not booleans
+    assert _unchecked({key: {site}}) == {}
+
+
+def test_shipped_yaml_values_count_not_only_schema_defaults() -> None:
+    """``sf_pid_min_nodes`` has no TrialConfig field; only the shipped yamls
+    (the live snapshot among them) show it is an integer, so only they keep a
+    ``bool(cfg.get("sf_pid_min_nodes"))`` site from being flagged."""
+    import dataclasses as dc
+
+    from chess_anti_engine.tune.trial_config import TrialConfig
+
+    assert "sf_pid_min_nodes" not in {f.name for f in dc.fields(TrialConfig)}
+    assert not _boolean_everywhere("sf_pid_min_nodes")
+    assert _unchecked({"sf_pid_min_nodes": {"scripts/x.py"}}) == {}
+
+
+def test_a_boolean_key_read_is_flagged_unless_its_site_is_exempt(monkeypatch: pytest.MonkeyPatch) -> None:
+    import chess_anti_engine.utils.config_yaml as cy
+
+    key = "syzygy_adjudicate"
+    monkeypatch.setattr(sys.modules[__name__], "_RUN_BOOLEAN_KEYS", cy._RUN_BOOLEAN_KEYS - {key})
+    assert _unchecked({key: {"scripts/x.py"}}) == {key: ["scripts/x.py"]}
+    monkeypatch.setattr(sys.modules[__name__], "_SCAN_EXEMPT", frozenset({f"scripts/x.py:{key}"}))
+    assert _unchecked({key: {"scripts/x.py"}}) == {}
+
+
+def test_every_boolean_key_is_boolean_in_every_shipped_config() -> None:
+    """A key added to _RUN_BOOLEAN_KEYS that some shipped yaml (or the schema
+    default) sets to a non-boolean fails HERE, before it can refuse a
+    production config at launch."""
+    import chess_anti_engine.utils.config_yaml as cy
+
+    bad = {
+        key: sorted({repr(v) for v in _known_values().get(key, ()) if v is not None and not isinstance(v, bool)})
+        for key in cy._RUN_BOOLEAN_KEYS  # the live set, not this module's import
+        if not _boolean_everywhere(key)
+    }
+    assert not bad, f"_RUN_BOOLEAN_KEYS entries with non-boolean shipped values: {bad}"
+
+
+@pytest.mark.parametrize("bogus", ["device", "seed"])
+def test_adding_a_non_boolean_key_to_the_set_fails_the_guard(
+    monkeypatch: pytest.MonkeyPatch, bogus: str,
+) -> None:
+    import chess_anti_engine.utils.config_yaml as cy
+
+    assert not _boolean_everywhere(bogus)
+    monkeypatch.setattr(cy, "_RUN_BOOLEAN_KEYS", cy._RUN_BOOLEAN_KEYS | {bogus})
+    with pytest.raises(AssertionError, match=bogus):
+        test_every_boolean_key_is_boolean_in_every_shipped_config()
+
+
+@pytest.mark.parametrize("path", _SHIPPED_YAMLS, ids=lambda p: str(p.relative_to(_REPO)))
+def test_every_shipped_yaml_loads(path: Path) -> None:
+    """Every shipped yaml, the live-yaml snapshot included, passes the loader."""
+    flatten_run_config_defaults(load_yaml_file(str(path)))
 
 
 @pytest.mark.parametrize("key", _ADDED)
@@ -119,11 +232,6 @@ def test_a_real_boolean_is_accepted(key: str, value: bool) -> None:
         "worker_self_register": {"worker_self_register_max_accounts": 10},
     }.get(key, {}) if value else {}
     assert flatten_run_config_defaults({key: value, **companions})[key] is value
-
-
-@pytest.mark.parametrize("name", ["pbt2_small.yaml", "default.yaml"])
-def test_the_checked_in_configs_are_not_newly_refused(name: str) -> None:
-    flatten_run_config_defaults(load_yaml_file(str(_REPO / "configs" / name)))
 
 
 def test_a_mid_run_reload_with_a_quoted_false_keeps_the_old_config(tmp_path: Path) -> None:
