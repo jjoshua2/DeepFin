@@ -734,6 +734,7 @@ def test_warmup_timeout_raises_the_deadline_that_actually_binds(
     module = _load_match_vs_uci_module()
     timeouts: dict[str, float] = {}
     warmups: dict[str, float] = {}
+    binding: dict[str, float] = {}
 
     class FakeEngine:
         id: ClassVar[dict[str, str]] = {"name": "fake"}
@@ -751,8 +752,9 @@ def test_warmup_timeout_raises_the_deadline_that_actually_binds(
         return FakeEngine()
 
     def fake_warmup(eng: object, *, nodes: int | None, label: str, timeout_s: float = -1.0):
-        del eng, nodes
+        del nodes
         warmups[label] = timeout_s
+        binding[label] = eng.timeout  # pyright: ignore[reportAttributeAccessIssue]
         if label == "B":  # both engines opened and both warmups reached by now
             raise RuntimeError("stop after warmup")
 
@@ -767,9 +769,12 @@ def test_warmup_timeout_raises_the_deadline_that_actually_binds(
     with pytest.raises(RuntimeError, match="stop after warmup"):
         module.main()
 
-    # The deadline that aborts the compile is raised, not left at the 300s default.
-    assert timeouts["engine-a"] == 1800.0
-    assert timeouts["engine-b"] == 1800.0
+    # The deadline that aborts the compile (SimpleEngine.timeout, re-read by
+    # every command, so by the warmup's analysis()) is raised for the warmup,
+    # not left at the 300s default.
+    assert binding == {"A": 1800.0, "B": 1800.0}
+    # The handshake + isready ping run under the START bound, not the warmup's.
+    assert timeouts == {"engine-a": 600.0, "engine-b": 600.0}
     # And the flag reaches BOTH warmups; B's call site used to omit it entirely.
     assert warmups["A"] == 1800.0
     assert warmups["B"] == 1800.0
@@ -778,18 +783,15 @@ def test_warmup_timeout_raises_the_deadline_that_actually_binds(
 def test_engine_command_timeout_stays_at_the_backstop_without_a_warmup(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Negative control: no warmup means no reason to relax the hung-engine backstop.
+    """Negative control: without warmup nodes the open runs under the start bound only.
 
-    ⚑ This catches ONE mutation specifically: dropping the ``if nodes is not None``
-    conditional so the timeout is relaxed unconditionally, which would silently disarm
-    the guard that catches a genuinely wedged engine. Verified: that mutation fails this
-    test and ONLY this test.
+    Catches the open taking the 1800 s warmup bound (or the 300 s backstop) instead
+    of ``--engine-start-timeout-s``. The warmup relaxation itself cannot outlive
+    the warmup: it is restored in a ``finally`` (tested above), so a no-op warmup
+    that relaxes it is harmless.
 
-    It does NOT catch a bumped ``_ENGINE_COMMAND_TIMEOUT_S`` -- an earlier version of
-    this docstring claimed it did, and the claim was false because the assertion compared
-    against the constant itself, so raising the constant moved the expectation with it.
-    Asserting the LITERAL 300.0 is what makes the backstop's VALUE pinned rather than
-    self-referential.
+    The final assertion pins the backstop's VALUE as a literal 300.0, not the
+    constant compared with itself.
     """
     module = _load_match_vs_uci_module()
     timeouts: dict[str, float] = {}
@@ -816,17 +818,17 @@ def test_engine_command_timeout_stays_at_the_backstop_without_a_warmup(
         "match_vs_uci.py",
         "--engine-a", "engine-a", "--engine-b", "engine-b",
         "--warmup-timeout-s", "1800",
-        # The START bound (handshake + isready) is separate and defaults to
-        # 600 s; held below the backstop here so only the warmup relaxation is
-        # under test.
+        # The START bound (handshake + isready) is separate: without warmup
+        # nodes the open runs under exactly it -- never the 1800 s warmup bound,
+        # and not floored at the backstop either (Codex on #1637).
         "--engine-start-timeout-s", "120",
     ])
 
     with pytest.raises(RuntimeError, match="stop before playing"):
         module.main()
 
-    assert timeouts["engine-a"] == 300.0
-    assert timeouts["engine-b"] == 300.0
+    assert timeouts["engine-a"] == 120.0
+    assert timeouts["engine-b"] == 120.0
     assert module._ENGINE_COMMAND_TIMEOUT_S == 300.0
 
 
@@ -838,6 +840,7 @@ def test_the_engine_start_bound_reaches_the_handshake_and_is_then_dropped(
     module = _load_match_vs_uci_module()
     seen: dict[str, float] = {}
     pinged: list[float] = []
+    warmed: list[float] = []
 
     class FakeEngine:
         id: ClassVar[dict[str, str]] = {"name": "fake"}
@@ -860,10 +863,16 @@ def test_the_engine_start_bound_reaches_the_handshake_and_is_then_dropped(
         eng.timeout = timeout_s
         return eng
 
+    def fake_warmup(eng: object, *, nodes: int | None, label: str, timeout_s: float = -1.0):
+        del nodes, label, timeout_s
+        warmed.append(eng.timeout)  # pyright: ignore[reportAttributeAccessIssue]
+
     monkeypatch.setattr(module, "_open_engine", fake_open_engine)
+    monkeypatch.setattr(module, "_warmup_engine", fake_warmup)
     eng = module._open_warm_engine(
-        "engine-a", {}, nodes=None, label="A", warmup_timeout_s=1800.0, start_timeout_s=900.0,
+        "engine-a", {}, nodes=3000, label="A", warmup_timeout_s=1800.0, start_timeout_s=60.0,
     )
-    assert seen["engine-a"] == 900.0
-    assert pinged == [900.0]          # the ping ran under the start bound
-    assert eng.timeout == 300.0       # and the backstop is restored after it
+    assert seen["engine-a"] == 60.0   # a start bound BELOW the backstop is honoured
+    assert pinged == [60.0]           # the ping ran under the start bound, not the warmup's
+    assert warmed == [1800.0]         # the warmup under its own
+    assert eng.timeout == 300.0       # and the backstop is restored after both

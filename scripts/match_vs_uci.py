@@ -480,14 +480,15 @@ def _open_warm_engine(
 
     An engine given no warmup never leaves the backstop at all.
     """
-    command_timeout = max(
-        _ENGINE_COMMAND_TIMEOUT_S,
-        float(start_timeout_s),
-        warmup_timeout_s if nodes is not None else 0.0,
-    )
-    print(f"[match]   command timeout: {command_timeout:.0f}s during start/warmup, "
-          f"{_ENGINE_COMMAND_TIMEOUT_S:.0f}s thereafter")
-    eng = _open_engine(spec, timeout_s=command_timeout)
+    # Each phase gets exactly its own bound (Codex on #1637): the start bound
+    # covers the handshake, options and isready ping; the warmup bound only the
+    # warmup; the backstop everything after.
+    start_s = float(start_timeout_s)
+    warm_s = max(_ENGINE_COMMAND_TIMEOUT_S, warmup_timeout_s) if nodes is not None else None
+    print(f"[match]   command timeout: {start_s:.0f}s start"
+          + (f", {warm_s:.0f}s warmup" if warm_s is not None else "")
+          + f", {_ENGINE_COMMAND_TIMEOUT_S:.0f}s thereafter")
+    eng = _open_engine(spec, timeout_s=start_s)
     try:
         try:
             _set_options(eng, opts)
@@ -497,6 +498,8 @@ def _open_warm_engine(
                 started = time.monotonic()
                 ping()
                 print(f"[match]   ready after {time.monotonic() - started:.1f}s", flush=True)
+            if warm_s is not None:
+                eng.timeout = warm_s
             _warmup_engine(eng, nodes=nodes, label=label, timeout_s=warmup_timeout_s)
         finally:
             eng.timeout = _ENGINE_COMMAND_TIMEOUT_S
