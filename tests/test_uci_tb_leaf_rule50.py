@@ -15,7 +15,9 @@ These tests pin both review findings on #1619:
 
 The leaves carry real move histories (``_with_history``), as the search's do:
 the game moves the engine was given plus the tree path. This module imports
-neither torch nor the engine, so it runs wherever the C extensions are built.
+neither torch nor the engine, so it runs wherever the C extensions are built;
+`test_the_reviewed_clock_99_leaves_are_not_proven` also needs real tables
+(``CAE_SYZYGY_PATH``) and skips in CI.
 """
 from __future__ import annotations
 
@@ -32,6 +34,7 @@ from chess_anti_engine.moves.encode import move_to_index
 from chess_anti_engine.tb import _tb_ext
 from chess_anti_engine.uci import tb_root
 from chess_anti_engine.uci.tb_leaf import CLeafProbe
+from tests.test_tb_prober import _TABLES, needs_tables
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = REPO_ROOT / "tests" / "fixtures" / "syzygy_3man"
@@ -291,6 +294,37 @@ def test_a_leaf_whose_run_since_the_zeroing_move_is_unknown_gets_no_dtz_win(
     assert not late.repetition_free_since_zeroing()
     assert _status(rule50, late, with_indices=with_indices) == 2
     assert (rule50.hits, rule50.probes, rule50.dtz_probes) == (2, 4, 4)
+
+
+# Reviewer D on #1619, on the production tables: stored WDL -2 / DTZ -1, one
+# ply short. At clock 99 every king move reaches clock 100 (a 50-move draw);
+# the `<= 100` rule answered LOSS.
+_REVIEWED_CLOCK_99 = (
+    "8/8/8/5K2/1nR4k/8/8/8 b - - 0 1",  # KRvKN
+    "8/7K/8/P6P/1k6/p7/8/8 w - - 0 1",  # KPPvKP
+)
+
+
+@needs_tables
+@pytest.mark.parametrize("fen", _REVIEWED_CLOCK_99)
+def test_the_reviewed_clock_99_leaves_are_not_proven(fen: str) -> None:
+    """The reviewer's two leaves with a known, repetition-free run (so only
+    the edge decides): no TB answer at clock 99 (1 + 99 = 100), the loss at
+    clock 98. Needs real tables (CI ships only the 3-man fixture)."""
+    assert _TABLES is not None
+    tables = tb_root.load(_TABLES)
+    if _tb_ext.probe_dtz_fen(fen) is None:
+        pytest.skip(f"no DTZ table for {fen} in {_TABLES}")
+    assert _tb_ext.probe_wdl_fen(fen) == -2
+    assert _tb_ext.probe_dtz_fen(fen) == -1
+    probe = CLeafProbe(tables, cursed_as_draw=True)
+    at_99 = CBoard.from_board(_with_history(fen, 99, seed=1))
+    assert int(at_99.halfmove_clock) == 99
+    assert at_99.repetition_free_since_zeroing()
+    assert _status(probe, at_99, with_indices=False) == 0
+    at_98 = CBoard.from_board(_with_history(fen, 98, seed=2))
+    assert _status(probe, at_98, with_indices=False) == -1
+    assert (probe.hits, probe.probes, probe.dtz_probes) == (1, 2, 2)
 
 
 def test_repetition_free_since_zeroing_matches_python_chess() -> None:
