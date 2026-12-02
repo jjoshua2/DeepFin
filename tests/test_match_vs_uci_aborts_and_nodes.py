@@ -5,6 +5,7 @@ Driven against the scripted UCI subprocess ``tests/_fake_uci_engine.py``.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import csv
 import json
 import os
@@ -12,6 +13,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import chess
@@ -88,6 +90,144 @@ def test_a_hang_on_the_clock_is_bounded_and_records_the_clocks() -> None:
     assert event["deadline_s"] == pytest.approx(1.0 + 0.1 + 0.5, abs=1e-3)
     # A time forfeit by the clock rule, if a policy ever applies it.
     assert event["result_if_mover_forfeits"] == "1-0"
+
+
+class _Py310AsyncioTimeout(Exception):
+    """``asyncio.TimeoutError`` as 3.10 defines it: not a builtin ``TimeoutError``."""
+
+
+class _Py310FuturesTimeout(Exception):
+    """``concurrent.futures.TimeoutError`` as 3.10 defines it."""
+
+
+def _module_with_310_timeouts(monkeypatch: pytest.MonkeyPatch):
+    """The script loaded under 3.10's timeout classes, on any interpreter.
+
+    On 3.10 (production, and the repo's py310 CI job) asyncio's and
+    concurrent.futures' ``TimeoutError`` are distinct classes; from 3.11 both
+    are the builtin, so a test on the running interpreter cannot tell
+    ``(TimeoutError,)`` from the full tuple. The stand-ins are in place only
+    while the module loads, which is when ``_TIMEOUT_ERRORS`` is built.
+    """
+    name = "match_vs_uci_py310_timeouts_test"
+    monkeypatch.setitem(sys.modules, name, ModuleType(name))   # removed at teardown
+    with monkeypatch.context() as patched:
+        patched.setattr(asyncio, "TimeoutError", _Py310AsyncioTimeout)
+        patched.setattr(concurrent.futures, "TimeoutError", _Py310FuturesTimeout)
+        return load_script_module("match_vs_uci.py", name)
+
+
+def test_the_timeout_classes_include_asyncio_and_futures_by_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every class a timed-out python-chess command can raise, by identity."""
+    under_310 = _module_with_310_timeouts(monkeypatch)._TIMEOUT_ERRORS
+    for cls in (TimeoutError, _Py310AsyncioTimeout, _Py310FuturesTimeout):
+        assert any(c is cls for c in under_310), cls
+    running = _module()._TIMEOUT_ERRORS
+    for cls in (TimeoutError, asyncio.TimeoutError, concurrent.futures.TimeoutError):
+        assert any(c is cls for c in running), cls
+
+
+@pytest.mark.parametrize("raised", [_Py310AsyncioTimeout, _Py310FuturesTimeout],
+                         ids=["asyncio", "futures"])
+def test_a_python_chess_movetime_timeout_aborts_unscored_under_310_classes(
+    monkeypatch: pytest.MonkeyPatch, raised: type[Exception],
+) -> None:
+    """``go movetime`` is bounded by python-chess itself (command timeout +
+    movetime), which raises ``asyncio.TimeoutError``. ``play_one_game`` caught
+    only the builtin, so on 3.10 the hang escaped: no event row, the engine
+    never marked wedged, and ``quit()`` then waited out the 300 s backstop."""
+    module = _module_with_310_timeouts(monkeypatch)
+
+    class Plays:
+        def play(self, board: chess.Board, _limit: chess.engine.Limit, **_kw: Any):
+            return chess.engine.PlayResult(next(iter(board.legal_moves)), None)
+
+    class TimesOut:   # what SimpleEngine.play raises once its own deadline passes
+        def play(self, _board: chess.Board, limit: chess.engine.Limit, **_kw: Any):
+            assert (limit.time, limit.nodes) == (0.05, None)   # a go movetime move
+            raise raised()
+
+    with pytest.raises(module.MatchAborted) as caught:
+        module.play_one_game(
+            Plays(), TimesOut(), game=1, limit_w=chess.engine.Limit(time=0.05),
+            limit_b=chess.engine.Limit(time=0.05), enforce_nodes_w=False,
+            enforce_nodes_b=False, max_plies=10,
+        )
+    event = caught.value.event
+    assert isinstance(caught.value.__cause__, raised)
+    assert (event["kind"], event["mover_color"], event["ply"], event["deadline_s"]) == (
+        "timeout", "B", 2, None,
+    )
+
+
+def test_a_movetime_hang_is_bounded_by_python_chess_and_aborts_unscored() -> None:
+    """The real path on this interpreter: White's second ``go movetime`` never
+    answers; python-chess's own deadline (command timeout + movetime) fires."""
+    module = _module()
+    white, black = _engine(module, "--hang-at", "2"), _engine(module)
+    white.timeout = 2.0
+    try:
+        started = time.monotonic()
+        with pytest.raises(module.MatchAborted) as caught:
+            module.play_one_game(
+                white, black, game=1, limit_w=chess.engine.Limit(time=0.05),
+                limit_b=chess.engine.Limit(time=0.05), enforce_nodes_w=False,
+                enforce_nodes_b=False, max_plies=20,
+            )
+        assert time.monotonic() - started < 15.0
+    finally:
+        for eng in (white, black):
+            module._release_engine(eng, wedged=True)
+    event = caught.value.event
+    assert (event["kind"], event["mover_color"], event["ply"], event["deadline_s"]) == (
+        "timeout", "W", 3, None,
+    )
+
+
+class _EngineStarted(Exception):
+    """Raised by a stand-in ``_open_engine``: ``main`` got past argument checks."""
+
+
+@pytest.mark.parametrize(("flags", "refused"), [
+    (("--move-timeout-s", "0.2"), "--move-timeout-s"),
+    (("--move-timeout-margin-s", "60"), "--move-timeout-margin-s"),
+    (("--move-timeout-s", "0.2", "--move-timeout-margin-s", "5"),
+     "--move-timeout-s and --move-timeout-margin-s"),
+    ((), None),                                                     # movetime, defaults
+    (("--nodes-a", "10", "--move-timeout-s", "0.2"), None),        # applies to A
+    (("--clock-base-ms", "1000", "--move-timeout-margin-s", "5"), None),
+], ids=["timeout", "margin", "both", "movetime-defaults", "one-seat-nodes", "clock"])
+def test_move_timeout_flags_are_refused_when_both_seats_play_movetime(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, flags: tuple[str, ...], refused: str | None,
+) -> None:
+    """On go movetime the flags were accepted and written into the log's bounds
+    (header and every game row) but never applied: python-chess bounds that
+    move itself. Refused before any engine starts; where a seat has a clock or
+    go nodes they apply, and are accepted."""
+    module = _module()
+
+    def open_engine(*_a: Any, **_kw: Any):
+        raise _EngineStarted
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(module, "_open_engine", open_engine)
+    monkeypatch.setattr(sys, "argv", [
+        "match_vs_uci.py",
+        "--engine-a", "engine-a --device cpu", "--engine-b", "engine-b --device cpu",
+        "--time-ms", "50", "--games-out", str(tmp_path / "m.games.jsonl"), *flags,
+    ])
+    if refused is None:
+        with pytest.raises(_EngineStarted):
+            module.main()
+        return
+    with pytest.raises(SystemExit) as caught:
+        module.main()
+    message = str(caught.value.code)
+    assert message.startswith(f"{refused} bound a move under a clock or go nodes")
+    assert "neither engine has one" in message
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_a_null_bestmove_after_a_legal_pv_forfeits_under_enforced_nodes_too() -> None:
@@ -217,7 +357,7 @@ def test_an_engine_that_takes_35s_to_become_ready_plays_normally(tmp_path: Path)
 
 
 def test_an_engine_that_never_becomes_ready_fails_at_the_start_bound(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
     """B answers its first isready only after 30 s; the start bound is 2 s.
 
@@ -251,6 +391,8 @@ def test_an_engine_that_never_becomes_ready_fails_at_the_start_bound(
         assert failed_at - opened_at < 10.0   # was: 30 s here, 300 s for a wedged engine
         # Closed, not quit: killed by the transport, not exited on ``quit`` (code 0).
         assert eng.returncode.result(timeout=10.0) != 0
+        # The timeout itself carries no message; the flag that bounds it is named.
+        assert "no answer within --engine-start-timeout-s (2s)" in capsys.readouterr().err
     finally:
         for eng, _ in opened:
             eng.close()

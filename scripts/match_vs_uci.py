@@ -342,17 +342,24 @@ def _node_timeout_s(nodes: int) -> float:
     return max(30.0, min(600.0, nodes / 10_000.0))
 
 
-# Off-clock warmup deadline: must comfortably exceed the one-time torch.compile
-# (max-autotune) of a neural engine, which can take well over a minute cold.
+# Off-clock warmup deadline (--warmup-timeout-s): bounds the warmup SEARCH, i.e.
+# the time to reach the warmup's node budget. An engine that compiles on its
+# first search pays that compile here. One that loads and compiles before it
+# answers ``readyok`` (DeepFin does) pays it at open, under
+# ``_ENGINE_START_TIMEOUT_S`` (--engine-start-timeout-s), never under this.
 _WARMUP_TIMEOUT_S = 300.0
 
-# ⚑ python-chess's PER-COMMAND deadline, passed to ``SimpleEngine.popen_uci(timeout=)``.
-# This is the deadline that actually kills a cold compile, NOT ``_WARMUP_TIMEOUT_S``:
-# ``_WARMUP_TIMEOUT_S`` bounds the node-counting loop that runs AFTER ``eng.analysis()``
-# has already returned, whereas the compile stalls INSIDE ``eng.analysis()``, which
-# python-chess bounds with this value. Raising --warmup-timeout-s alone therefore could
-# not extend a compile window (measured 2026-08-11: a 60-game Cheese block died at
-# exactly 300s of warmup under --warmup-timeout-s 1800), so ``main`` lifts BOTH.
+# ⚑ python-chess's PER-COMMAND deadline (``SimpleEngine.timeout``): the backstop for
+# every command once an engine has started, and the floor of the warmup's per-command
+# deadline, max(this, --warmup-timeout-s). That max bounds the warmup's
+# ``eng.analysis()``; --warmup-timeout-s itself bounds the node-counting loop that
+# runs after ``analysis()`` returns.
+# It no longer bounds a compile that happens before ``readyok``: the handshake, the
+# options and an ``isready`` ping at open run under --engine-start-timeout-s, and
+# that ping is where such an engine compiles. (Before #1637 the first ``isready`` went
+# out inside the warmup's ``analysis()``, under max(this, --warmup-timeout-s); the
+# flag alone could not extend the compile window then -- measured 2026-08-11: a
+# 60-game Cheese block died at exactly 300s of warmup under --warmup-timeout-s 1800.)
 _ENGINE_COMMAND_TIMEOUT_S = 300.0
 
 # How long an externally stopped engine may take between our ``stop`` and its
@@ -366,10 +373,14 @@ _BESTMOVE_AFTER_STOP_S = 30.0
 # Native ``go nodes``: nodes at this deliberately slow rate (a CPU neural search).
 _MOVE_TIMEOUT_MARGIN_S = 60.0
 _SLOWEST_NODES_PER_S = 1000.0
-# Engine start (handshake + isready ping) and the allowance added to EACH
-# engine's first move of every game. python-chess sends ``ucinewgame`` +
-# ``isready`` inside that first ``play`` and a neural engine may compile on its
-# first search, so the first move is never judged by the steady-state bound.
+# Three bounds share this value (--engine-start-timeout-s):
+# - engine start: the handshake, the options and an ``isready`` ping at open,
+#   where a neural engine that compiles before ``readyok`` does so;
+# - the per-game reset: ``ucinewgame`` + ``isready``, which the harness sends
+#   itself, off the clock, before each engine's first move (``_reset_for_game``);
+# - the allowance added to EACH engine's first move of every game: a neural
+#   engine may still compile on its first search, so that move is never judged
+#   by the steady-state bound.
 _ENGINE_START_TIMEOUT_S = 600.0
 
 # What a timed-out ``SimpleEngine`` command raises: ``asyncio.TimeoutError`` is
@@ -393,9 +404,11 @@ def _move_deadline_s(
     The same budget + margin rule for native and externally enforced nodes
     (enforced: the time to reach the budget, counted from the search start;
     the post-``stop`` bestmove wait adds ``_BESTMOVE_AFTER_STOP_S``). None only
-    for ``movetime``, which python-chess bounds itself (command timeout + time).
-    ``enforce_nodes`` is kept for the call site's symmetry; it no longer
-    changes the bound (the enforced path's fixed 30 s floor is gone).
+    for ``movetime``, which python-chess bounds itself (command timeout + time),
+    so ``move_timeout_s`` / ``margin_s`` never reach a movetime seat; ``main``
+    refuses them when both seats are on movetime. ``enforce_nodes`` is kept
+    for the call site's symmetry; it no longer changes the bound (the enforced
+    path's fixed 30 s floor is gone).
     """
     del enforce_nodes
     if clock_mode:
@@ -445,17 +458,18 @@ def _open_engine(
     binary's directory — many engines (rofChade, Stockfish with NNUE
     sidecar) look for net/data files relative to cwd.
 
-    ``timeout_s`` is python-chess's PER-COMMAND deadline, and it is the one that
-    actually aborts a cold ``torch.compile``. See ``_warmup_engine``.
+    ``timeout_s`` is python-chess's PER-COMMAND deadline. It bounds the ``uci``
+    handshake here and every later command until the caller changes it;
+    ``_open_warm_engine`` passes the START bound (--engine-start-timeout-s).
     """
     parts = shlex.split(spec)
     if not parts:
         raise ValueError(f"empty engine spec: {spec!r}")
-    # Generous per-command timeout: a neural engine's first command may pay a cold
-    # torch.compile (max-autotune, up to a few minutes). python-chess defaults to
-    # 10s, which aborts mid-compile (asyncio TimeoutError in analysis/play setup),
-    # so the off-clock warmup is meant to absorb it. The default is a finite backstop
-    # that still catches a genuinely hung engine; --warmup-timeout-s raises it.
+    # Generous per-command timeout: a neural engine may load and compile (cold
+    # torch.compile, max-autotune, minutes) before it answers its first isready.
+    # python-chess defaults to 10s, which aborts mid-compile. The default is a
+    # finite backstop that still catches a genuinely hung engine; main passes
+    # --engine-start-timeout-s.
     if len(parts) == 1 and Path(parts[0]).is_file():
         binary = Path(parts[0]).resolve()
         return chess.engine.SimpleEngine.popen_uci(
@@ -477,8 +491,10 @@ def _open_warm_engine(
 
     ``start_timeout_s`` bounds the START: the ``uci`` handshake, the options and
     an ``isready`` ping (``eng.ping()``), which returns only once the engine
-    says it is ready -- a neural engine's model load lands here, never on a
-    move's bound. It is deliberately separate from the per-move bound.
+    says it is ready -- a neural engine's model load, and any compile it does
+    before ``readyok``, lands here, never on a move's bound. It is deliberately
+    separate from the per-move bound. A startup timeout prints which bound fired
+    and its flag, then re-raises the original exception.
 
     ⚑ The relaxed deadline MUST NOT outlive the warmup. ``SimpleEngine.timeout`` is set
     once at popen and re-read by EVERY later command, so leaving it raised would give the
@@ -497,28 +513,46 @@ def _open_warm_engine(
     print(f"[match]   command timeout: {start_s:.0f}s start"
           + (f", {warm_s:.0f}s warmup" if warm_s is not None else "")
           + f", {_ENGINE_COMMAND_TIMEOUT_S:.0f}s thereafter")
-    eng = _open_engine(spec, timeout_s=start_s)
+    phase = "start"
     try:
+        eng = _open_engine(spec, timeout_s=start_s)
         try:
-            _set_options(eng, opts)
-            print(f"[match]   id={eng.id.get('name', '?')!r}")
-            ping = getattr(eng, "ping", None)
-            if callable(ping):  # a test double may not speak isready
-                started = time.monotonic()
-                ping()
-                print(f"[match]   ready after {time.monotonic() - started:.1f}s", flush=True)
-            if warm_s is not None:
-                eng.timeout = warm_s
-            _warmup_engine(eng, nodes=nodes, label=label, timeout_s=warmup_timeout_s)
-        finally:
-            eng.timeout = _ENGINE_COMMAND_TIMEOUT_S
-    except BaseException as exc:
-        # Ownership transfers only on return; failed startup is ours to close.
-        # A timed-out engine (the ping, the options or the warmup) is closed,
-        # not quit: quit() would first wait out the 300 s backstop restored
-        # above, so even a 1 s start bound took ~300 s to fail (Codex on #1637).
-        with contextlib.suppress(Exception):
-            _release_engine(eng, wedged=isinstance(exc, _TIMEOUT_ERRORS))
+            try:
+                _set_options(eng, opts)
+                print(f"[match]   id={eng.id.get('name', '?')!r}")
+                ping = getattr(eng, "ping", None)
+                if callable(ping):  # a test double may not speak isready
+                    started = time.monotonic()
+                    ping()
+                    print(f"[match]   ready after {time.monotonic() - started:.1f}s", flush=True)
+                if warm_s is not None:
+                    eng.timeout = warm_s
+                    phase = "warmup"
+                _warmup_engine(eng, nodes=nodes, label=label, timeout_s=warmup_timeout_s)
+            finally:
+                eng.timeout = _ENGINE_COMMAND_TIMEOUT_S
+        except BaseException as exc:
+            # Ownership transfers only on return; failed startup is ours to close.
+            # A timed-out engine (the ping, the options or the warmup) is closed,
+            # not quit: quit() would first wait out the 300 s backstop restored
+            # above, so even a 1 s start bound took ~300 s to fail (Codex on #1637).
+            with contextlib.suppress(Exception):
+                _release_engine(eng, wedged=isinstance(exc, _TIMEOUT_ERRORS))
+            raise
+    except _TIMEOUT_ERRORS:
+        # A python-chess timeout carries no message: name the bound and its flag.
+        # The exception itself is re-raised unchanged.
+        if phase == "start":
+            hint = (f"no answer within --engine-start-timeout-s ({start_s:.0f}s) while "
+                    "starting (uci handshake, options, isready ping; a neural engine "
+                    "loads and compiles here before readyok). Raise "
+                    "--engine-start-timeout-s for a slow cold start.")
+        else:
+            hint = (f"the off-clock warmup timed out (--warmup-timeout-s "
+                    f"{float(warmup_timeout_s):.0f}s for the search, {warm_s:.0f}s per "
+                    "command). Raise --warmup-timeout-s for an engine that compiles "
+                    "on its first search.")
+        print(f"[match] {label}: {hint}", file=sys.stderr, flush=True)
         raise
     return eng
 
@@ -716,9 +750,10 @@ def _warmup_engine(
         return
     print(f"[match] warming {label}: {nodes} nodes (off-clock)", flush=True)
     started = time.monotonic()
-    # Generous timeout: the warmup's first search pays the one-time torch.compile
-    # (max-autotune); the 512x16 net compiles in >300s cold, so the deadline is a
-    # flag — the node-derived deadline would cancel the compile and crash.
+    # Generous timeout: an engine that compiles on its first search (max-autotune;
+    # the 512x16 net compiles in >300s cold) pays it here, so the deadline is a
+    # flag — the node-derived deadline would cancel the compile and crash. An
+    # engine that compiles before readyok (DeepFin) already did so at open.
     result = _play_node_limited(eng, chess.Board(), nodes=nodes, timeout_s=timeout_s)
     elapsed = time.monotonic() - started
     info = result.info
@@ -1169,7 +1204,7 @@ def play_one_game(
             # No clock read unless a reset is actually sent (off the clock).
             try:
                 _reset_for_game(eng, game, timeout_s=reset_timeout_s)
-            except (TimeoutError, chess.engine.EngineTerminatedError) as exc:
+            except (*_TIMEOUT_ERRORS, chess.engine.EngineTerminatedError) as exc:
                 raise MatchAborted(_abort_event(
                     exc, board=board, initial=initial, moves=moves,
                     elapsed_s=float(getattr(exc, "elapsed_s", 0.0)), deadline_s=reset_timeout_s,
@@ -1183,7 +1218,10 @@ def play_one_game(
                 eng, board, limit, enforce_nodes=enforce_nodes, game=game,
                 deadline_s=deadline_s,
             )
-        except (TimeoutError, chess.engine.EngineTerminatedError) as exc:
+        # _TIMEOUT_ERRORS, not the builtin alone: a movetime move is bounded by
+        # python-chess itself, whose timeout is asyncio.TimeoutError -- its own
+        # class on 3.10, so it escaped the abort handling there.
+        except (*_TIMEOUT_ERRORS, chess.engine.EngineTerminatedError) as exc:
             raise MatchAborted(_abort_event(
                 exc, board=board, initial=initial, moves=moves,
                 elapsed_s=time.monotonic() - started, deadline_s=deadline_s,
@@ -1779,27 +1817,35 @@ def main() -> None:
     p.add_argument("--warmup-nodes-b", type=_positive_int, default=None, help="run an unrated warmup search for engine B")
     p.add_argument("--warmup-timeout-s", type=_positive_float, default=_WARMUP_TIMEOUT_S,
                    help=(
-                       "off-clock warmup deadline; must exceed the one-time torch.compile of a "
-                       f"neural engine. RAISES ONLY: the engine's per-command deadline is "
-                       f"max(this, {_ENGINE_COMMAND_TIMEOUT_S:.0f}s), so a value below "
-                       f"{_ENGINE_COMMAND_TIMEOUT_S:.0f} does NOT make the warmup fail faster than "
-                       f"{_ENGINE_COMMAND_TIMEOUT_S:.0f}s -- the floor keeps the uciok/isready "
-                       "handshake from timing out"
+                       "off-clock warmup deadline (only with --warmup-nodes): bounds the warmup "
+                       "SEARCH, so it must exceed a compile that an engine pays on its first "
+                       "search. The per-command deadline during the warmup is "
+                       f"max(this, {_ENGINE_COMMAND_TIMEOUT_S:.0f}s). It does NOT bound a load "
+                       "or compile that happens before the engine answers isready (DeepFin "
+                       "compiles before readyok): that is the isready ping at open, under "
+                       "--engine-start-timeout-s"
                    ))
     p.add_argument("--engine-start-timeout-s", type=_positive_float, default=_ENGINE_START_TIMEOUT_S,
-                   help="bound on each engine's START (uci handshake + an isready ping at "
-                        "open, where a neural engine loads), on each per-game reset "
+                   help="bound on each engine's START (uci handshake, options and an isready "
+                        "ping at open; a neural engine loads and compiles here before "
+                        "readyok, so this must exceed a cold compile), on each per-game reset "
                         "(ucinewgame + isready, sent off the clock; a timeout there is a start "
                         "failure, never a time loss), and the allowance ADDED to each "
-                        "engine's first move of every game (ucinewgame + isready + a first "
-                        "search that may compile). Separate from the per-move bound.")
+                        "engine's first move of every game (a first search that may "
+                        "compile). Separate from the per-move bound.")
+    # Default None (resolved after parsing) so an explicit value can be told from
+    # the default: both flags are refused when no seat has a clock or go nodes.
     p.add_argument("--move-timeout-s", type=_positive_float, default=None,
                    help="per-move bound for a bestmove under a clock or go nodes (native or enforced) "
                         "(default: the move's budget + --move-timeout-margin-s: own clock + "
                         f"grace, or nodes / {_SLOWEST_NODES_PER_S:.0f} per s). Past it the match "
-                        "stops UNSCORED and the event is logged.")
-    p.add_argument("--move-timeout-margin-s", type=_positive_float, default=_MOVE_TIMEOUT_MARGIN_S,
-                   help="margin added to the derived per-move bound")
+                        "stops UNSCORED and the event is logged. A go movetime seat is bounded "
+                        "by python-chess instead (its command backstop + the movetime), so "
+                        "this is REFUSED when neither seat has a clock or go nodes.")
+    p.add_argument("--move-timeout-margin-s", type=_positive_float, default=None,
+                   help="margin added to the derived per-move bound (default "
+                        f"{_MOVE_TIMEOUT_MARGIN_S:.0f}); refused, like --move-timeout-s, when "
+                        "neither seat has a clock or go nodes")
     p.add_argument("--option-a", action="append", default=[], help="Set UCI option on A (Name=Value)")
     p.add_argument("--option-b", action="append", default=[], help="Set UCI option on B (Name=Value)")
     p.add_argument(
@@ -1854,6 +1900,27 @@ def main() -> None:
         raise SystemExit("engine B cannot combine clock and fixed nodes")
     if (clock_base_a is None) != (clock_base_b is None):
         raise SystemExit("clock mode requires a base time for both engines")
+    explicit_bounds = [
+        flag for flag, value in (
+            ("--move-timeout-s", args.move_timeout_s),
+            ("--move-timeout-margin-s", args.move_timeout_margin_s),
+        ) if value is not None
+    ]
+    if explicit_bounds and clock_base_a is None and nodes_a is None and nodes_b is None:
+        # Both seats play go movetime, which python-chess bounds itself (command
+        # backstop + movetime); the flags would be written into the log's bounds
+        # without ever applying.
+        raise SystemExit(
+            f"{' and '.join(explicit_bounds)} bound a move under a clock or go nodes, but "
+            "neither engine has one: both play go movetime, which python-chess bounds "
+            f"itself ({_ENGINE_COMMAND_TIMEOUT_S:.0f}s command backstop + the movetime). "
+            "The value would be recorded in the game log without taking effect. Drop "
+            "it, or give a seat --nodes or a clock."
+        )
+    move_timeout_margin_s = (
+        _MOVE_TIMEOUT_MARGIN_S if args.move_timeout_margin_s is None
+        else float(args.move_timeout_margin_s)
+    )
     if args.openings_offset < 0:
         raise SystemExit("--openings-offset must be >= 0")
     tb_adjudicator = _open_syzygy_tablebase(args.syzygy_adjudicate_path)
@@ -2096,7 +2163,7 @@ def main() -> None:
         bounds = {
             "engine_start_timeout_s": float(args.engine_start_timeout_s),
             "move_timeout_s": args.move_timeout_s,
-            "move_timeout_margin_s": float(args.move_timeout_margin_s),
+            "move_timeout_margin_s": move_timeout_margin_s,
         }
         print(f"[match] bounds: {bounds}", flush=True)
         if had_log:
@@ -2151,7 +2218,7 @@ def main() -> None:
                         clock_grace_ms=args.clock_grace_ms,
                         game=i + 1,
                         move_timeout_s=args.move_timeout_s,
-                        move_timeout_margin_s=args.move_timeout_margin_s,
+                        move_timeout_margin_s=move_timeout_margin_s,
                         first_move_allowance_s=args.engine_start_timeout_s,
                         reset_timeout_s=args.engine_start_timeout_s,
                         **_game_rule_kwargs(args),

@@ -24,7 +24,9 @@ from chess_anti_engine.stockfish import uci as stockfish
     ("warmup", TimeoutError("warmup")),
 ], ids=["configure", "warmup", "interrupt", "configure-timeout", "ping-timeout",
         "ping-asyncio-timeout", "warmup-timeout"])
-def test_warm_helper_closes_failed_owner_and_preserves_startup_error(monkeypatch, stage, error):
+def test_warm_helper_closes_failed_owner_and_preserves_startup_error(
+    monkeypatch, capsys, stage, error,
+):
     engine = MagicMock()
     engine.id = {"name": "fake"}
     engine.options = {"Hash": SimpleNamespace(type="spin")}
@@ -45,12 +47,21 @@ def test_warm_helper_closes_failed_owner_and_preserves_startup_error(monkeypatch
                                 label="fake", warmup_timeout_s=120)
     assert caught.value is error
     assert engine.timeout == match._ENGINE_COMMAND_TIMEOUT_S
+    err = capsys.readouterr().err
     if isinstance(error, (TimeoutError, asyncio.TimeoutError)):
         # Timed out: closed at once. quit() would first wait out the 300 s
         # backstop restored above, on an engine that already stopped answering.
         engine.quit.assert_not_called()
+        # And the message names the bound that fired: a python-chess timeout has none.
+        fired, other = (
+            ("--warmup-timeout-s", "--engine-start-timeout-s") if stage == "warmup"
+            else ("--engine-start-timeout-s", "--warmup-timeout-s")
+        )
+        assert f"Raise {fired}" in err
+        assert other not in err
     else:
         engine.quit.assert_called_once()
+        assert "Raise --" not in err
     engine.close.assert_called_once()
 
 
