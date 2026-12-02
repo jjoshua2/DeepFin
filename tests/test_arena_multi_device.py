@@ -125,6 +125,7 @@ def test_the_identity_names_the_card_and_its_stack(monkeypatch: pytest.MonkeyPat
 
     seen: list[int] = []
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.version, "cuda", "12.8")     # a CUDA build, also on CI's CPU-only torch
     monkeypatch.setattr(torch.cuda, "get_device_properties", lambda i: seen.append(i) or Props())
     monkeypatch.setattr(torch.backends.cudnn, "version", lambda: 91002)
     monkeypatch.setattr(ident_mod, "_nvidia_driver_version", lambda: "581.57")
@@ -142,6 +143,10 @@ def test_the_identity_names_the_card_and_its_stack(monkeypatch: pytest.MonkeyPat
     check = pool_mod.check_devices(rows)
     assert check is not None
     assert check["mode"] == "same_identity"
+    # A usable card on a build that cannot name its CUDA version is refused, never recorded as None.
+    monkeypatch.setattr(torch.version, "cuda", None)
+    with pytest.raises(RuntimeError, match=r"no torch\.version\.cuda"):
+        ident_mod.device_identity("cuda:1")
     cpu = ident_mod.device_identity("cpu")
     assert cpu["type"] == "cpu"
     assert "index" not in cpu
@@ -156,3 +161,43 @@ def test_a_seat_makes_its_card_current(monkeypatch: pytest.MonkeyPatch) -> None:
     for device in ("cuda:1", "cuda", "cpu"):
         ident_mod.bind_current_device(device)
     assert calls == [1]
+
+
+def test_a_seat_is_identified_by_the_card_its_weights_are_on() -> None:
+    """Review of #1590: the identity is the OBSERVED card, never only the requested one."""
+    import torch
+
+    from scripts import arena_standard as arena
+
+    net = torch.nn.Linear(2, 2)
+    assert arena._observed_device("cpu", net) == "cpu"
+    with pytest.raises(RuntimeError, match="assigned 'cuda:1' loaded its model on 'cpu'"):
+        arena._observed_device("cuda:1", net)        # asked for cuda:1, weights elsewhere: refused
+    # Weightless test doubles (a stubbed loader) have nothing to observe; the request stands.
+    assert arena._observed_device("cuda:1", torch.nn.Sequential()) == "cuda:1"
+    assert arena._observed_device("cuda:1", object()) == "cuda:1"
+
+
+def test_the_arena_checks_both_loaded_seats(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scripts import arena_standard as arena
+
+    arm, base, openings = _inputs(tmp_path)
+    seen: list[tuple[str, str]] = []
+    real = arena._observed_device
+
+    def spy(requested: str, model: Any) -> str:
+        out = real(requested, model)
+        seen.append((requested, out))
+        return out
+
+    monkeypatch.setattr(arena, "_observed_device", spy)
+    monkeypatch.setenv("CAE_GPU_GATE_PASSED", "1:test")   # restored at teardown; the gate rewrites it
+    monkeypatch.delenv("CAE_GPU_GATE_TEST", raising=False)
+    out = tmp_path / "r.jsonl"
+    monkeypatch.setattr(sys, "argv", ["arena_standard.py", "--candidate", str(arm), "--reference", str(base), "--mode", "matched_sims", "--sims", "2",
+                "--games", "4", "--openings-fen", str(openings), "--device", "cpu", "--search-shape", "training",
+                "--max-plies", "12", "--seed", "3", "--games-out", str(tmp_path / "g.jsonl"), "--out", str(out)])
+    arena.main()
+    assert seen == [("cpu", "cpu"), ("cpu", "cpu")]
+    row = json.loads(out.read_text().splitlines()[-1])
+    assert row["device_identity"] == ident_mod.device_identity("cpu")

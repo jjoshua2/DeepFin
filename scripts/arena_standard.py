@@ -1994,6 +1994,21 @@ def _warn_leaf_cap_binds(
     )
 
 
+def _observed_device(requested: str, model: Any) -> str:
+    """The device a loaded seat model's weights are on, refused unless it is ``requested``
+    (``simple_rl.collect.check_model_device``). Every real checkpoint load returns a
+    ``torch.nn.Module``; only a test double without weights has nothing to observe, and
+    then the requested device stands."""
+    import torch
+
+    from chess_anti_engine.simple_rl.collect import check_model_device
+
+    weights = next(iter(model.parameters()), None) if isinstance(model, torch.nn.Module) else None
+    if weights is None:
+        return str(requested)
+    return check_model_device(requested, weights.device)
+
+
 def _free_cached_vram(device: str) -> None:
     """Return the caching allocator's idle segments to the driver. No-op off CUDA.
 
@@ -3391,6 +3406,8 @@ def run_arena(
     # seat meant for cuda:1) and identified, so a seat-balanced pool can tell
     # legs played on two cards of one model from legs that are not comparable.
     bind_current_device(device)
+    # Re-read off the card the weights are OBSERVED on once the models are loaded (matched_sims);
+    # matched_time plays in UCI subprocesses, which keep the requested device's identity.
     played_on = device_identity(device)
     played_on_sha256 = identity_digest(played_on)   # on every game row: a resume across cards shows per game
 
@@ -4050,6 +4067,15 @@ def run_arena(
                     f"recal_bias={[float(v) for v in getattr(built, 'recal_bias').tolist()]}",
                     flush=True,
                 )
+        # The card the weights are ON (review of #1590): refused unless it is the requested device
+        # (collect's check_model_device), and the identity the result row and every game row carry
+        # is read off that observed card -- a seat that asked for cuda:1 but loaded on cuda:0 must
+        # not be certified as cuda:1.
+        observed = {_observed_device(device, m) for m in (model_candidate, model_reference)}
+        if len(observed) != 1:
+            raise SystemExit(f"[arena] the two seats loaded on different devices {sorted(observed)}")
+        played_on = device_identity(observed.pop())
+        played_on_sha256 = identity_digest(played_on)
   # RE-DERIVE the uncapped leaf size now that the checkpoints exist. The launch
   # check had to run before this point so a refusal beats a multi-minute
   # compile, and there it could only assume relations OFF -- a FLOOR. A model

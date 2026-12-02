@@ -65,7 +65,11 @@ def device_identity(device: str) -> dict[str, Any]:
     out.update(index=index, name=None, capability=None, total_memory_mib=None, multi_processor_count=None,
                uuid=None, cudnn=None, driver_version=_nvidia_driver_version())
     if not torch.cuda.is_available():
-        return out
+        return out   # nothing can run on this device; the nulls refuse any cross-device pool
+    if not out["torch_cuda"]:
+        # A usable CUDA device on a build that cannot name its CUDA version: the stack is unknown,
+        # and recording None would leave the identity unable to tell two stacks apart.
+        raise RuntimeError(f"{device}: torch {torch.__version__} reports CUDA available but no torch.version.cuda")
     idx = int(torch.cuda.current_device()) if index is None else int(index)
     props = torch.cuda.get_device_properties(idx)
     out.update(index=idx, name=str(props.name), capability=[int(props.major), int(props.minor)],
