@@ -1219,7 +1219,10 @@ def _play_one_pairing(
     move_timeout_s: float | None = None,
     move_timeout_margin_s: float = _MOVE_TIMEOUT_MARGIN_S,
     first_move_allowance_s: float = _ENGINE_START_TIMEOUT_S,
+    **rule_kwargs: Any,
 ) -> GameRecord:
+    """``rule_kwargs`` reach ``play_one_game`` unchanged (e.g. a game-end
+    ``draw_rule`` where this version's ``play_one_game`` takes one)."""
     return play_one_game(
         white.engine,
         black.engine,
@@ -1242,7 +1245,13 @@ def _play_one_pairing(
         move_timeout_s=move_timeout_s,
         move_timeout_margin_s=move_timeout_margin_s,
         first_move_allowance_s=first_move_allowance_s,
+        **rule_kwargs,
     )
+
+
+def _game_rule_kwargs(args: argparse.Namespace) -> dict[str, Any]:
+    """Game-rule options the CLI defines, passed through only when present."""
+    return {k: getattr(args, k) for k in ("draw_rule",) if hasattr(args, k)}
 
 
 def _write_pgn_game(
@@ -2042,6 +2051,7 @@ def main() -> None:
                         move_timeout_s=args.move_timeout_s,
                         move_timeout_margin_s=args.move_timeout_margin_s,
                         first_move_allowance_s=args.engine_start_timeout_s,
+                        **_game_rule_kwargs(args),
                     )
                 except MatchAborted as aborted:
                     offender = white if aborted.event["mover_color"] == "W" else black

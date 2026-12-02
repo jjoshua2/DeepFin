@@ -292,3 +292,32 @@ def test_an_enforced_log_from_before_the_node_accounting_change_says_start_a_new
     assert resumed.returncode != 0
     assert "This version cannot continue that log. Start a new log" in resumed.stderr
     assert "Re-run without the changes" not in resumed.stderr
+
+
+@pytest.mark.parametrize("draw_rule", [None, "threefold"])
+def test_game_rule_options_pass_through_only_when_the_cli_defines_them(
+    monkeypatch: pytest.MonkeyPatch, draw_rule: str | None,
+) -> None:
+    """Both shapes of the CLI: without ``--draw-rule`` nothing extra reaches
+    ``play_one_game``; with it, the value arrives unchanged."""
+    import argparse
+
+    module = _module()
+    ns = argparse.Namespace() if draw_rule is None else argparse.Namespace(draw_rule=draw_rule)
+    kwargs = module._game_rule_kwargs(ns)
+    assert kwargs == ({} if draw_rule is None else {"draw_rule": draw_rule})
+
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(module, "play_one_game", lambda *a, **kw: seen.update(kw))
+    side = module.EngineSide(
+        label="X", engine=object(), time_ms=0, nodes=10, clock_base_ms=None,
+        clock_inc_ms=0, enforce_nodes=False,
+    )
+    module._play_one_pairing(
+        white=side, black=side, max_plies=4, start_board=chess.Board(),
+        move_callback=None, syzygy_adjudicator=None, syzygy_adjudicate_max_pieces=6,
+        **kwargs,
+    )
+    assert ("draw_rule" in seen) == (draw_rule is not None)
+    if draw_rule is not None:
+        assert seen["draw_rule"] == draw_rule
