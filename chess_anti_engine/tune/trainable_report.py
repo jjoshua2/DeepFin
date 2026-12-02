@@ -339,6 +339,14 @@ def _save_trial_checkpoint(
                 if getattr(trainer, "resume_accepted_migration", None) else {}
             ),
             **(
+                {"resume_accepted_replay": restore.replay_accepted}
+                if getattr(restore, "replay_accepted", None) else {}
+            ),
+            **(
+                {"resume_accepted_rng_reset": True}
+                if getattr(trainer, "resume_accepted_rng_reset", False) else {}
+            ),
+            **(
                 {
                     "replay_shards": len(replay_record["shards"]),
                     "replay_rows": int(replay_record["rows"]),
@@ -1522,7 +1530,12 @@ def _resume_state_columns(restore: Any, trainer: Any) -> dict[str, Any]:
     if not same_trial_resume or report is None:
         torch_rng = "not_checked"
     elif getattr(report, "torch_rng_restored", False):
-        torch_rng = "restored"
+        torch_rng = (
+            "cpu_only_cuda_skipped" if getattr(report, "torch_rng_cuda_skipped", False)
+            else "restored"
+        )
+    elif getattr(trainer, "resume_accepted_rng_reset", False):
+        torch_rng = "accepted_reset"
     elif getattr(report, "torch_rng_recorded", False):
         torch_rng = "not_restored"
     else:
@@ -1531,6 +1544,9 @@ def _resume_state_columns(restore: Any, trainer: Any) -> dict[str, Any]:
         "resume_replay_check": str(getattr(restore, "replay_check", "not_checked")),
         "resume_replay_shards_trimmed": int(getattr(restore, "replay_shards_trimmed", 0)),
         "resume_replay_shards_newer": int(getattr(restore, "replay_shards_newer", 0)),
+        "resume_replay_accepted_fingerprint": str(
+            (getattr(restore, "replay_accepted", None) or {}).get("fingerprint", "")
+        ),
         "resume_torch_rng": torch_rng,
     }
 

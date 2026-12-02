@@ -13,21 +13,29 @@ that never reads row content. A strict same-trial resume checks the directory
 against it (``verify_replay_identity``) BEFORE the buffer opens (opening
 enforces the window, which deletes shards).
 
-What an ordinary resume legitimately sees, and what refuses:
+What an ordinary resume legitimately sees, and what refuses. The invariant is
+the SHAPE of what survives, not how much was trimmed, because the window can
+shrink without new data arriving (a lowered ``replay_window_max`` takes effect
+mid-run through ``enforce_window`` and at the next open):
 
 * **Newer shards** (index above the newest recorded one) are normal: the trial
   kept ingesting after the checkpoint and died before the next one.
-* **Trimmed oldest shards** are normal only as window trimming produces them:
-  a PREFIX of the recorded list (oldest first), only when newer shards exist
-  (``DiskReplayBuffer._enforce_window`` deletes only after an add), and never
-  more rows lost than trimming can explain -- the trim stops as soon as the
-  total fits, so the total afterwards is above ``recorded rows - largest
-  trimmed shard``.
+* **Trimming oldest-first to any window** is normal: the surviving recorded
+  shards are a contiguous NEWEST-side suffix of the record, with unchanged row
+  counts. Any number of oldest shards may be gone, with or without newer data.
+* **A crash during a trim** leaves exactly one partly deleted shard -- the
+  oldest survivor -- reading fewer rows than recorded (``shutil.rmtree`` is not
+  atomic). That shard alone may be short when every newer one is intact; the
+  resume path finishes its deletion before the buffer opens (``half_deleted``).
 * Refused: a recorded shard missing while a newer recorded shard survives (a
-  hole, not a trim); a surviving recorded shard whose row count changed; a shard
+  hole); any other surviving recorded shard whose row count changed; a shard
   that is not in the record at or below the newest recorded index (foreign or
-  replaced data); trimmed shards with no newer data; fewer rows than trimming
-  can explain; a sidecar whose list does not hash to its own fingerprint.
+  replaced data); every recorded shard gone with nothing newer (an emptied or
+  wrong directory); a record that does not hash to its own fingerprint.
+
+An understood refusal is accepted with ``CAE_RESUME_ACCEPT_REPLAY=<fingerprint
+of the directory as it is now>`` (``directory_fingerprint``, printed in the
+refusal): an exact match only, so a stale value cannot pass a later state.
 """
 from __future__ import annotations
 
@@ -70,9 +78,16 @@ def replay_identity(buf: Any) -> dict[str, Any] | None:
 class ReplayCheck:
     """What a resume found in the replay directory against the record."""
 
-    trimmed: int = 0  # recorded oldest shards gone through window trimming
+    trimmed: int = 0  # recorded oldest shards gone (window trimming)
     newer: int = 0  # shards written after the checkpoint
     rows_now: int = 0
+    half_deleted: str | None = None  # the oldest survivor a crashed trim left short
+
+
+def directory_fingerprint(shard_dir: Path) -> str:
+    """The fingerprint of the replay directory as it is NOW (names and sealed
+    row counts) -- the value ``CAE_RESUME_ACCEPT_REPLAY`` must name."""
+    return _fingerprint([(p.name, shard_positions(p)) for p in iter_shard_paths(shard_dir)])
 
 
 def verify_replay_identity(shard_dir: Path, record: Any) -> tuple[ReplayCheck, list[str]]:
@@ -81,7 +96,6 @@ def verify_replay_identity(shard_dir: Path, record: Any) -> tuple[ReplayCheck, l
     Reads only shard names and their sealed row counts (``shard_positions``,
     the same read ``DiskReplayBuffer`` does when it opens).
     """
-    problems: list[str] = []
     try:
         shards = [(str(n), int(r)) for n, r in record["shards"]]
         recorded_rows = int(record["rows"])
@@ -92,11 +106,11 @@ def verify_replay_identity(shard_dir: Path, record: Any) -> tuple[ReplayCheck, l
         return ReplayCheck(), [
             f"{SIDECAR_REPLAY_IDENTITY} does not match its own fingerprint (damaged record)"
         ]
+    problems: list[str] = []
     present = {p.name: p for p in iter_shard_paths(shard_dir)}
     names = [n for n, _ in shards]
     recorded = dict(shards)
     first_alive = next((i for i, n in enumerate(names) if n in present), len(names))
-    trimmed = names[:first_alive]
     holes = [n for n in names[first_alive:] if n not in present]
     if holes:
         problems.append(
@@ -112,30 +126,30 @@ def verify_replay_identity(shard_dir: Path, record: Any) -> tuple[ReplayCheck, l
             f"{len(foreign)} replay shard(s) not in the checkpoint's window sit at or "
             f"below its newest index (replaced or foreign data): {foreign[:5]}"
         )
-    rows_now = 0
-    changed: list[str] = []
-    for n in names[first_alive:]:
-        if n in present:
-            got = shard_positions(present[n])
-            rows_now += got
-            if got != recorded[n]:
-                changed.append(f"{n} ({recorded[n]} -> {got} rows)")
+    survivors = [n for n in names[first_alive:] if n in present]
+    rows = {n: shard_positions(present[n]) for n in survivors}
+    half_deleted: str | None = None
+    if survivors and rows[survivors[0]] < recorded[survivors[0]]:
+        # The oldest survivor alone may be short: the shard a crashed trim was
+        # deleting. Everything newer must still be intact (checked below).
+        half_deleted = survivors[0]
+    changed = [
+        f"{n} ({recorded[n]} -> {rows[n]} rows)"
+        for n in survivors if n != half_deleted and rows[n] != recorded[n]
+    ]
     if changed:
         problems.append(f"recorded replay shard(s) changed row count: {changed[:5]}")
-    rows_now += sum(shard_positions(present[n]) for n in newer)
-    if trimmed and not newer:
+    if names and not survivors and not newer:
         problems.append(
-            f"the oldest {len(trimmed)} recorded replay shard(s) are gone but no newer "
-            "shard exists; window trimming only deletes after newer rows arrive"
+            f"none of the {len(names)} recorded replay shards remains and no newer "
+            "shard exists (an emptied or different replay directory)"
         )
-    elif trimmed:
-        slack = max(recorded[n] for n in trimmed)
-        if rows_now < recorded_rows - slack:
-            problems.append(
-                f"the replay directory holds {rows_now} rows against {recorded_rows} "
-                f"recorded; window trimming can explain at most {slack} fewer"
-            )
-    return ReplayCheck(trimmed=len(trimmed), newer=len(newer), rows_now=rows_now), problems
+    rows_now = sum(r for n, r in rows.items() if n != half_deleted)
+    rows_now += sum(shard_positions(present[n]) for n in newer)
+    trimmed = first_alive + (1 if half_deleted else 0)
+    return ReplayCheck(
+        trimmed=trimmed, newer=len(newer), rows_now=rows_now, half_deleted=half_deleted,
+    ), problems
 
 
 def write_replay_identity(ckpt_dir: Path, record: dict[str, Any]) -> None:

@@ -1428,3 +1428,7 @@ class RestoreResult:
     replay_check: str = "not_checked"
     replay_shards_trimmed: int = 0
     replay_shards_newer: int = 0
+  # Set when CAE_RESUME_ACCEPT_REPLAY accepted a refused check:
+  # {"fingerprint": <directory fingerprint>, "problems": [...]}; written to
+  # trial_meta.json and the result row.
+    replay_accepted: dict | None = None
