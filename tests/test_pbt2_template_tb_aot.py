@@ -66,7 +66,9 @@ def test_the_broker_is_launched_without_aot_packages(tmp_path: Path, monkeypatch
         return SimpleNamespace(pid=0)
 
     monkeypatch.setattr(dr, "_spawn_with_reap", fake_spawn)
-    config = {**flat, "distributed_server_root": str(tmp_path / "srv")}
+    # Machine paths in the template are redirected: the launch creates its cache directory.
+    config = {**flat, "distributed_server_root": str(tmp_path / "srv"),
+              "distributed_worker_shared_cache_dir": str(tmp_path / "cache")}
     dr._launch_inference_broker(config=config, trial_id="t", publish_dir=tmp_path / "pub",
                                 trial_dir=tmp_path / "trial")
     assert len(seen) == 1
