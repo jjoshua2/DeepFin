@@ -19,7 +19,13 @@ on the search thread's timeline:
 - ``call``: the ``evaluate*`` call. This is the Python glue of the dispatcher chain, the
   owner-thread hop, and the H2D/graph launch. A synchronous entry (and the CPU path) also
   includes the forward.
+- ``overlap``: from the call's return to the start of its wait. A pipelined search (two slots,
+  ``n_boards >= 64`` with no persistent tree) walks the C tree for one group here while the GPU
+  runs the other. The UCI single-game search does not pipeline, so this stays near zero there.
 - ``wait``: the returned event's ``synchronize()``. This is the GPU tail the search waits for.
+
+Each search's ``residual`` is its wall time minus the sum of its stages: the time before its first
+call and after its last, plus UCI overhead. A stage verdict needs the residual near zero.
 
 ``--kernel-profile-calls A:B`` runs ``torch.profiler`` from call A to call B, counted from the
 first call after the engine's own search warm-up (before ``readyok``), inside the same engine. It banks per-kernel device time and the memcpy split (``kernels.json``: HtoD, DtoH and
@@ -65,7 +71,7 @@ DEFAULT_FENS = (
     "r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/3P1N2/PPP2PPP/RNBQK2R w KQkq - 0 1",
     "8/5pk1/6p1/3R4/5P2/6P1/r5K1/8 w - - 0 1",
 )
-STAGES = ("between", "call", "wait")
+STAGES = ("between", "call", "overlap", "wait")
 
 
 # ---------------------------------------------------------------------------------------------
@@ -497,6 +503,8 @@ def derive_stages(records: list[dict[str, Any]], searches: list[dict[str, Any]])
                 "between": None if prev is None else max(0, r["t0"] - prev) / 1e3,
                 "call": r["call_ns"] / 1e3,
                 "wait": r.get("wait_ns", 0) / 1e3,
+                # Return of the call to the start of its wait; zero for a synchronous entry.
+                "overlap": max(0, (r["t_end"] - r.get("wait_ns", 0)) - (r["t0"] + r["call_ns"])) / 1e3,
             })
             last_end[r["thread"]] = r["t_end"]
     return out
@@ -518,6 +526,7 @@ def summarize(records: list[dict[str, Any]], searches: list[dict[str, Any]],
                       "live_rows": sum(c["live_rows"] or 0 for c in inside)})
         for st in STAGES:
             entry[f"{st}_s"] = sum((c[st] or 0.0) for c in inside) / 1e6
+        entry["residual_s"] = float(s.get("wall_s") or 0.0) - sum(float(entry[f"{st}_s"] or 0.0) for st in STAGES)
         per_search.append(entry)
         if s["rep"] >= 0 and not profiled:
             timed.extend(inside)
@@ -529,6 +538,8 @@ def summarize(records: list[dict[str, Any]], searches: list[dict[str, Any]],
             hist[key] = hist.get(key, 0) + 1
     nodes = sum(e["nodes"] or 0 for e in timed_searches)
     wall = sum(e["wall_s"] or 0.0 for e in timed_searches)
+    stage_s = {st: sum((c[st] or 0.0) for c in timed) / 1e6 for st in STAGES}
+    residual = sum(e["residual_s"] for e in timed_searches)
     return {
         "searches": per_search,
         "timed": {
@@ -539,8 +550,10 @@ def summarize(records: list[dict[str, Any]], searches: list[dict[str, Any]],
             "calls": len(timed),
             "methods": sorted({c["method"] for c in timed}),
             "stage_us_per_call": {st: _stats([c[st] for c in timed if c[st] is not None]) for st in STAGES},
-            "stage_share_of_wall": {st: (sum((c[st] or 0.0) for c in timed) / 1e6) / wall if wall else None
-                                    for st in STAGES},
+            "stage_s": stage_s,
+            "stage_share_of_wall": {st: stage_s[st] / wall if wall else None for st in STAGES},
+            "residual_s": residual,
+            "residual_share_of_wall": residual / wall if wall else None,
             "rows_per_call": _stats([float(c["rows"]) for c in timed if c["rows"] is not None]),
             "live_rows_per_call": _stats([float(c["live_rows"]) for c in timed if c["live_rows"] is not None]),
             "bucket_rows_histogram": dict(sorted(hist.items(), key=lambda kv: int(kv[0]))),
@@ -644,10 +657,16 @@ def hop_main(a: argparse.Namespace) -> int:
 
 
 def _per_call_means(summary: dict[str, Any]) -> dict[str, float]:
+    """Each stage's total and the residual, per call, so the parts add up to ``wall_per_call``."""
     t = summary["timed"]
-    means = {st: float(t["stage_us_per_call"][st].get("mean") or 0.0) for st in STAGES}
     calls = t["calls"] or 0
-    means["wall_per_call"] = (t["wall_s"] * 1e6 / calls) if calls else 0.0
+
+    def per_call(seconds: float) -> float:
+        return seconds * 1e6 / calls if calls else 0.0
+
+    means = {st: per_call(float(t["stage_s"][st])) for st in STAGES}
+    means["residual_per_call"] = per_call(float(t["residual_s"]))
+    means["wall_per_call"] = per_call(float(t["wall_s"]))
     means["nps_wall"] = float(t["nps_wall"] or 0.0)
     return means
 
@@ -659,7 +678,7 @@ def compare(old: list[dict[str, Any]], new: list[dict[str, Any]]) -> dict[str, A
     o = [_per_call_means(s) for s in old]
     n = [_per_call_means(s) for s in new]
     out: dict[str, Any] = {}
-    for key in (*STAGES, "wall_per_call", "nps_wall"):
+    for key in (*STAGES, "residual_per_call", "wall_per_call", "nps_wall"):
         ov, nv = [x[key] for x in o], [x[key] for x in n]
         gap = statistics.fmean(nv) - statistics.fmean(ov)
         spread = max(max(ov) - min(ov), max(nv) - min(nv))

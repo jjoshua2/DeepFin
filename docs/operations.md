@@ -1427,11 +1427,17 @@ What the receipts fix:
 - starts the real engine with the interpreter that runs the script, passing every engine flag
   through `--engine-arg`;
 - wraps the one evaluator object the search calls, and changes nothing else;
-- banks every evaluator call raw (`calls.jsonl`), in three stages:
+- banks every evaluator call raw (`calls.jsonl`), in four stages:
   - `between`: C backup, the C tree walk that writes encoded leaves into the pinned buffer, and
     the search loop's Python;
   - `call`: the dispatcher chain's Python, the owner-thread hop, and the H2D/graph launch;
+  - `overlap`: from the call's return to the start of its wait. A pipelined search (two slots,
+    `gumbel_c.py`, only with `n_boards >= 64` and no persistent tree) walks the C tree for the
+    other group here while the GPU works, so a slower walk shows up in this stage. The UCI
+    single-game search does not pipeline, so this stage should stay near zero there;
   - `wait`: the GPU tail.
+- reports each search's `residual`: its wall time minus the sum of all four stages. That covers
+  the time before the first call and after the last one, plus UCI overhead.
 - with `--kernel-profile-calls A:B`, runs `torch.profiler` inside the same engine over calls A..B
   after the engine's own warm-up. It banks per-kernel device time and the HtoD / DtoH / compute
   split at the realized shapes. Searches containing a profiled call are left out of the timing.
@@ -1482,9 +1488,14 @@ checked on CPU or in the receipts.
    - `call` per call: gap −81 µs, spread 299 µs.
    - The owner-thread hop (`hop`, 20,000 calls) is faster on 3.13: about 98 µs against 115 µs
      mean.
+   - A rerun with the overlap/residual accounting, pinned to one shared core at load 28
+     (everything about 2× slower and noisier), was also unresolved: `between` gap +1.1 ms
+     inside a 2.2 ms spread, `call` gap 0.0 ms inside 1.5 ms. `overlap` was 0 (no pipeline) and
+     the residual was 3 % of the wall.
 
    A 1.6 ms per-call loss on the CPU side would be a 25 % slowdown of that side, so this is
-   excluded at CPU. On the GPU, the `between` gap in step 2 rechecks it on the production tree.
+   excluded at CPU. On the GPU, the `between` and `overlap` gaps in step 2 recheck it on the
+   production tree.
 6. **More or smaller calls.** Excluded by the receipt's call and row counts. Each run's
    `rows_per_call` and `bucket_rows_histogram` recheck it.
 7. **Changed backend-flag defaults.** Excluded: `search_stage_timing.py env` on both venvs
@@ -1533,10 +1544,17 @@ for i in 1 2 3 4; do PY=$OLD; [ $i = 2 ] || [ $i = 3 ] && PY=$NEW
 PYTHONPATH=. $OLD scripts/search_stage_timing.py compare $R/stage1 $R/stage2 $R/stage3 $R/stage4
 ```
 
-Read step 1 first. Stop if `nps_wall` is not resolved. In step 2, the stage whose gap is resolved
-and about 1.6 ms per call is the blocker. The wrapper's own cost is the step-1 vs step-2 `nps_wall`
-difference on the same cache. A fix lands as its own change, and the throughput step of the
-protocol above is rerun on it.
+Read step 1 first. Stop if `nps_wall` is not resolved.
+
+In step 2, read every row of `compare`: the four stages, `residual_per_call` and
+`wall_per_call`. A verdict needs `residual_per_call` near zero and its gap unresolved. Otherwise
+time is going somewhere the stages do not see, and no stage can be named. Given that, the blocker
+is the resolved stage gaps that add up to about the `wall_per_call` gap (about 1.6 ms per call).
+A smaller `wait` together with a larger `overlap` or `between` means the CPU side got slower,
+not the GPU faster.
+
+The wrapper's own cost is the step-1 vs step-2 `nps_wall` difference on the same cache. A fix
+lands as its own change, and the throughput step of the protocol above is rerun on it.
 
 ## Static analysis
 

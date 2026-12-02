@@ -47,6 +47,9 @@ def test_run_banks_every_evaluator_call_of_the_real_engine_and_excludes_profiled
     assert per_call["between"]["n"] == res["timed"]["calls"] - res["timed"]["searches"]
     assert res["env"]["torch"]
     assert res["stub_forward"] is True
+    # Every timed second is a stage or the residual.
+    timed = res["timed"]
+    assert sum(timed["stage_s"].values()) + timed["residual_s"] == pytest.approx(timed["wall_s"])
 
 
 def test_no_trace_installs_no_wrapper_and_refuses_a_used_directory(tiny: Path, tmp_path: Path) -> None:
@@ -134,8 +137,9 @@ def test_kernel_split_and_compare() -> None:
     assert sst.kernel_split(rows) == {"htod": 3.0, "dtoh": 2.0, "dtod": 0.0, "compute": 10.0}
 
     def summary(call: float, nps: float) -> dict[str, Any]:
-        stats = {st: {"mean": call if st == "call" else 1.0} for st in sst.STAGES}
-        return {"timed": {"stage_us_per_call": stats, "calls": 10, "wall_s": 1.0, "nps_wall": nps}}
+        # 10 calls: ``call`` us per call -> call * 10 us in total.
+        stage_s = {st: (call if st == "call" else 1.0) * 10 / 1e6 for st in sst.STAGES}
+        return {"timed": {"stage_s": stage_s, "residual_s": 0.0, "calls": 10, "wall_s": 1.0, "nps_wall": nps}}
 
     res = sst.compare([summary(100, 10.0), summary(101, 10.2)], [summary(120, 9.0), summary(119, 9.1)])
     assert res["call"]["resolved"]
@@ -188,3 +192,25 @@ def test_a_forwarded_device_flag_is_refused_before_the_gate(tmp_path: Path, over
     with pytest.raises(SystemExit, match="GPU gate checks"):
         sst.main(["run", "--checkpoint", "c", "--device", "cpu", "--out", str(tmp_path / "r"), *override])
     assert not (tmp_path / "r").exists()
+
+
+def test_a_pipelined_call_credits_its_overlap_and_the_rest_of_the_wall_is_the_residual() -> None:
+    # A two-slot search: call returns at 110, the C walk for the other group runs, the wait starts at
+    # 250 and ends at 300. 140 ns are overlap, not credited to any other stage.
+    pipelined = {"i": 0, "thread": 1, "method": "evaluate_inplace_async", "rows": 8, "live_rows": None,
+                 "profiled": False, "t0": 100, "call_ns": 10, "wait_ns": 50, "t_end": 300}
+    synchronous = {**pipelined, "i": 1, "t0": 400, "call_ns": 30, "wait_ns": 0, "t_end": 430}
+    searches = [{"rep": 0, "fen": "f", "go_ns": 0, "bestmove_ns": 1000, "wall_s": 1000 / 1e9,
+                 "nodes": 1, "nps": 1, "bestmove": "e2e4"}]
+    stages = sst.derive_stages([pipelined, synchronous], searches)
+    assert stages[0]["overlap"] == pytest.approx(0.14)
+    assert stages[1]["overlap"] == 0.0, "a synchronous entry has no overlap"
+    res = sst.summarize([pipelined, synchronous], searches, None)
+    timed = res["timed"]
+    # Stages: call 10 + 30, overlap 140, wait 50, between 400 - 300 = 100 -> 330 ns of 1000.
+    assert timed["stage_s"]["overlap"] == pytest.approx(140e-9)
+    assert timed["residual_s"] == pytest.approx(670e-9)
+    assert res["searches"][0]["residual_s"] == pytest.approx(670e-9)
+    cmp = sst.compare([res, res], [res, res])
+    assert cmp["overlap"]["old"] == [pytest.approx(0.07), pytest.approx(0.07)]  # 140 ns over 2 calls, in us
+    assert "residual_per_call" in cmp
