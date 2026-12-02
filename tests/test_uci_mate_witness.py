@@ -349,15 +349,20 @@ def test_go_mate_hunts_only_on_a_tree_kept_under_the_configured_repetition_rule(
     monkeypatch.setattr(SearchWorker, "_run_one_chunk", logged)
     worker = _hunt_path_worker(path)
     engine = Engine(worker)
+    realized = {"classic": "gumbel", "walkers": "walker", "pool": "pucv_pool"}[path]
     try:
-        assert worker.realized_search_path() == {
-            "classic": "gumbel", "walkers": "walker", "pool": "pucv_pool"}[path]
-        engine.dispatch(parse_command(f"setoption name RepetitionDraw value {rule}"))
-        assert worker._cfg.repetition_draw == rule
+        # What `setoption name RepetitionDraw` calls. Not the setoption itself:
+        # the engine's default options name classic Gumbel, so any setoption on
+        # these hand-installed walker / pool paths trips its path invariant,
+        # which tears them down to classic.
+        worker.set_gumbel_field("repetition_draw", rule)
+        assert worker.realized_search_path() == realized
         seg, best = _go(engine, out, ONLY_MATE_IN_3, "go mate 2 nodes 3000")
         thread = engine._search_thread  # the stop reason is set as the search returns
         if thread is not None:
             thread.join(10)
+        assert worker.realized_search_path() == realized  # searched on that path
+        assert worker._cfg.repetition_draw == rule
         assert worker.last_stop_reason == "max_nodes"
         assert any(sup is not None for sup in supports) is hunts, supports
         mate = _assert_mate_lines_deliver(seg, best, ONLY_MATE_IN_3, None)
