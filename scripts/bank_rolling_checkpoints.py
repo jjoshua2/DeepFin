@@ -59,10 +59,18 @@ _CHECKPOINT = re.compile(r"checkpoint_(\d+)\Z")
 # KEEP is a retention target, not a safety floor: requiring KEEP others let one unverifiable
 # kept entry refuse every trim, and hashed the whole bank on every trimming pass.
 _LAST_LINE_FLOOR = 2
-# A pass publishes nothing new while this many entries ALREADY over budget (trims refused
-# on earlier passes) still cannot be trimmed, so refused trims cannot grow the bank without
-# bound. A digest-less (pre-#1640) bank leaves at most one such entry, for one pass.
-_MAX_STUCK = 2
+# Growth bound (see bank_once). Only an entry that can be neither verified nor proven
+# damaged (UNKNOWN) can stay over budget for good: a PARTIAL one is always trimmable, an
+# INTACT one is refused only while fewer than the floor verify, and digest-less (pre-#1640)
+# entries are finite, since every new copy records digests. So a pass publishes nothing new
+# only while an entry already over budget cannot be trimmed AND none of this many newest
+# copies this daemon made (digest-bearing entries) verifies AND at least one of them cannot
+# be read (UNKNOWN): new copies are not verifying, so publishing more would only pile up
+# UNKNOWN ones. Healthy data never pauses (every new copy verifies), so a lowered KEEP or a
+# new legacy slot cannot stop banking. Newest copies that are all PARTIAL do not pause
+# either: they never become INTACT, so a one-off rot would stop banking for good, and a
+# PARTIAL copy cannot pile up. The pause lifts once one of them verifies or all can be read.
+_UNVERIFIABLE_COPIES = 2
 
 
 class TransientSourceError(RuntimeError):
@@ -443,6 +451,13 @@ def _entry_state(path: Path, memo: Memo) -> str:
     return _entry_verdict(path, memo)[0]
 
 
+def _has_digests(path: Path) -> bool:
+    """Whether a committed entry's provenance records payload digests (every copy this
+    daemon has made since #1640 does; an entry banked before it does not)."""
+    read = _read_provenance(path / _PROVENANCE)
+    return read is not None and read[1] is not None
+
+
 def _deletion_allowed(destination: Path, victim: Path, need: int, memo: Memo) -> tuple[bool, str]:
     """THE LAST LINE, independent of every rule that chose ``victim``.
 
@@ -558,17 +573,24 @@ def _publish_stage(stage: Path, entry: Entry, destination: Path) -> bool:
 def _trim_entry(path: Path, keep: int) -> None:
     """Trim a committed entry so that a kill at any point is recognisable and recoverable.
 
-    Order: the trim intent (naming this entry and the KEEP it acted under), then the
-    completion marker renamed to _PENDING, then the payload, then _PENDING, then the
-    intent last, then the dir."""
+    Order: the trim intent (version 2, naming this entry and the KEEP it acted under),
+    then the completion marker renamed to _PENDING, then trainer.pt, then the rest of the
+    payload, then _PENDING, then the intent last, then the dir.
+
+    trainer.pt goes first so that, under a version-2 intent, trainer.pt still being there
+    proves the trim deleted nothing. That is the only evidence an entry without digests
+    (banked before #1640) can give, so its interrupted trim is restored or finished
+    instead of left as a pinned husk (_resolve_interrupted_trims)."""
     if (path / _TRIM).exists() or (path / _TRIM).is_symlink():
         # Any intent this daemon wrote was resolved before ranking, so this is a file
         # from before the name was reserved (possibly a link out of the bank). bank_once
         # pins such an entry before ranking; this refusal is the backstop.
         raise ValueError(f"{path.name} holds {_TRIM} that this daemon did not write; refusing to trim it "
                          "(nothing was changed or deleted)")
-    _write_reserved(path, _TRIM, json.dumps({"trim_intent": 1, "entry": path.name, "keep": keep}) + "\n")
+    _write_reserved(path, _TRIM, json.dumps({"trim_intent": 2, "entry": path.name, "keep": keep}) + "\n")
     os.replace(path / _PROVENANCE, path / _PENDING)
+    if (path / "trainer.pt").exists() or (path / "trainer.pt").is_symlink():
+        _delete(path / "trainer.pt")
     for child in sorted(path.iterdir()):
         if child.name not in (_PENDING, _TRIM):
             _delete(child)
@@ -585,15 +607,36 @@ def _drop_metadata_files(path: Path) -> None:
             child.unlink()
 
 
-def _trim_intent(path: Path) -> bool:
+def _trim_intent(path: Path) -> int:
+    """The version of a valid trim intent naming ``path`` (1, or 2 for a trim that deletes
+    trainer.pt first), or 0 if there is none."""
     intent = path / _TRIM
     if intent.is_symlink() or not intent.is_file():
-        return False
+        return 0
     try:
         data = json.loads(intent.read_text(encoding="utf-8"))
     except (OSError, ValueError):
+        return 0
+    if not isinstance(data, dict) or data.get("entry") != path.name:
+        return 0
+    version = data.get("trim_intent")
+    return version if type(version) is int and version in (1, 2) else 0
+
+
+def _is_regular_file(path: Path) -> bool:
+    try:
+        return stat.S_ISREG(path.lstat().st_mode)
+    except OSError:
         return False
-    return isinstance(data, dict) and data.get("trim_intent") == 1 and data.get("entry") == path.name
+
+
+def _restore(path: Path, memo: Memo, why: str) -> None:
+    """Undo an interrupted trim that deleted nothing: the marker renamed back, the intent last."""
+    _drop_metadata_files(path)
+    os.replace(path / _PENDING, path / _PROVENANCE)
+    (path / _TRIM).unlink()
+    memo.pop(path, None)
+    print(f"[bank] restoring {path.name}: its trim was interrupted and {why}", flush=True)
 
 
 def _resolve_interrupted_trims(destination: Path, keep: int = 1, memo: Memo | None = None) -> None:
@@ -605,6 +648,9 @@ def _resolve_interrupted_trims(destination: Path, keep: int = 1, memo: Memo | No
     - its payload still matches the digests in its pending marker: restored (marker
       renamed back), then ranked by this pass, which trims it again only if the
       CURRENT policy does;
+    - it has no digests (banked before #1640), its intent is version 2 and its trainer.pt
+      is still there: a version-2 trim deletes trainer.pt first, so nothing was deleted,
+      and it is restored the same way (with trainer.pt gone it is PARTIAL, below);
     - nothing of its payload is left, or it PROVABLY differs from its digests (the
       trim already deleted some of it): the trim is finished, as the dead pass would have;
     - anything that cannot be determined (an unreadable or foreign pending marker, no
@@ -613,8 +659,10 @@ def _resolve_interrupted_trims(destination: Path, keep: int = 1, memo: Memo | No
     """
     memo = {} if memo is None else memo
     for path in sorted(destination.iterdir()):
-        if (not path.name.startswith("bank_") or path.is_symlink() or not path.is_dir()
-                or not _trim_intent(path)):
+        if not path.name.startswith("bank_") or path.is_symlink() or not path.is_dir():
+            continue
+        version = _trim_intent(path)
+        if not version:
             continue
         if (path / _PROVENANCE).is_file() and not (path / _PROVENANCE).is_symlink():
             (path / _TRIM).unlink()
@@ -631,16 +679,15 @@ def _resolve_interrupted_trims(destination: Path, keep: int = 1, memo: Memo | No
                 _pin(path, "its trim was interrupted and its pending marker is missing, unreadable or names "
                      "another entry, so whether its payload is intact cannot be determined")
                 continue
+            if read[1] is None and version >= 2 and _is_regular_file(path / "trainer.pt"):
+                _restore(path, memo, "its trainer.pt, which a trim deletes first, is still there, so nothing "
+                         "was deleted")
+                continue
             # Re-hashed, never read from the mismatch cache: this verdict can delete.
             state, detail = _recorded_state(path, read[1])
             memo[path] = (state, detail)
             if state == INTACT:
-                _drop_metadata_files(path)
-                os.replace(path / _PENDING, path / _PROVENANCE)
-                (path / _TRIM).unlink()
-                memo.pop(path, None)
-                print(f"[bank] restoring {path.name}: its trim was interrupted and its payload is intact",
-                      flush=True)
+                _restore(path, memo, "its payload is intact")
                 continue
             if state != PARTIAL:
                 _pin(path, f"its trim was interrupted and {detail}; retried on the next pass")
@@ -782,17 +829,36 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
         def ranked(entries: list[Entry]) -> list[Entry]:
             return sorted(entries, key=lambda e: (e.source_mtime_ns, e.identity), reverse=True)
 
-        # Entries already over budget (trims refused on earlier passes, or a lowered KEEP):
-        # if too many still cannot be trimmed, publish nothing new this pass. This only
-        # evaluates the last line; nothing is deleted here.
+        # The growth bound (_UNVERIFIABLE_COPIES). Over KEEP, a bank holds only refused trims:
+        # at most `need` INTACT entries (refused only while fewer than that many others
+        # verify), the digest-less entries banked before #1640 (a fixed set of D; none is
+        # ever added), and UNKNOWN copies, which stop accumulating because publication pauses
+        # once none of the newest copies verifies and one cannot be read. So a bank holds at
+        # most about KEEP + D + need + the copies of the last one or two publishing passes.
+        # Measured with one new checkpoint per pass: KEEP + 1 when reads stop verifying in a
+        # healthy bank; 2 more than was already over budget for a digest-less bank whose reads
+        # fail (it pauses after two publishing passes); and KEEP + D (2 x KEEP for a full
+        # pre-#1640 bank) when every new copy is damaged, since the KEEP newest (damaged)
+        # copies are kept and nothing verifies to trim the D. Never more than that.
+        # This only evaluates the last line; nothing is deleted here.
         stuck = [e.name for e in ranked(list(managed.values()))[capacity:]
                  if not _deletion_allowed(destination, destination / e.name, need, memo)[0]]
+        unverified: list[str] = []
+        if stuck:
+            copies = [e for e in ranked(list(managed.values())) if _has_digests(destination / e.name)]
+            verdicts = [(e.name, *_entry_verdict(destination / e.name, memo)) for e in copies[:_UNVERIFIABLE_COPIES]]
+            states = {state for _, state, _ in verdicts}
+            if len(verdicts) == _UNVERIFIABLE_COPIES and INTACT not in states and UNKNOWN in states:
+                unverified = [f"{name} ({why})" for name, _, why in verdicts]
         candidates = dict(managed)  # Retain provenance even after source pruning.
-        if len(stuck) >= _MAX_STUCK:
+        if unverified:
             # Ranked among banked entries only: a winner that is not copied evicts nothing.
-            print(f"[bank] WARNING: publishing no new checkpoint this pass: {len(stuck)} entries already over "
-                  f"KEEP cannot be trimmed yet ({', '.join(stuck)}; see the WARNINGs naming them); banking "
-                  "resumes once they can", file=sys.stderr, flush=True)
+            print(f"[bank] WARNING: publishing no new checkpoint this pass: {len(stuck)} entr"
+                  f"{'y' if len(stuck) == 1 else 'ies'} already over KEEP cannot be trimmed "
+                  f"({', '.join(stuck)}), and none of the newest copies this daemon made verifies: "
+                  f"{'; '.join(unverified)}. More copies would only pile up unverified; publication "
+                  "resumes on the first pass at which one of them verifies or all of them can be read",
+                  file=sys.stderr, flush=True)
         else:
             candidates.update(new)
         selected = ranked(list(candidates.values()))[:capacity]
