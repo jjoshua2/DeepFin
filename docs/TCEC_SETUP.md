@@ -247,7 +247,7 @@ between moves, and on failure the previous settings and evaluator stay).
 | `Topk` | spin 2..256 | 32 | Gumbel root candidates. | no |
 | `QSpreadFloor` | string 1e-08..2.0 | 1e-08 | Floor on the completed-Q spread the value rescale divides by; 1e-08 = legacy. | no |
 | `GumbelScale` | string 0.0..5.0 | 0.0 | Root noise; 0 = deterministic. | no |
-| `RepetitionDraw` | combo `any_twofold` / `in_tree_twofold` | any_twofold | Search-time twofold rule: `in_tree_twofold` counts only repeats of positions at or after the root (lc0). The PUCT descents (walkers, `UseVL`, multi-GPU PUCT, `SearchParallel gumbel`'s intra-candidate search) keep `any_twofold`; off classic Gumbel it reaches only `go ... searchmoves`, and on walkers / `UseVL` / multi-GPU PUCT `in_tree_twofold` turns off the `go mate` shorter-mate hunt. | no |
+| `RepetitionDraw` | combo `any_twofold` / `in_tree_twofold` | any_twofold | Search-time twofold rule: `in_tree_twofold` counts only repeats of positions at or after the root (lc0). The PUCT descents (walkers, `UseVL`, multi-GPU PUCT, `SearchParallel gumbel`'s intra-candidate search) keep `any_twofold`; off classic Gumbel it reaches only `go ... searchmoves` (classic Gumbel on every path), and on walkers / `UseVL` / multi-GPU PUCT under `in_tree_twofold` `go mate` hunts for a shorter mate only on a carried tree such a search rebuilt. | no |
 | `ChunkSims` | spin 32..131072 | 2048 | Simulations per chunk. | no |
 | `VLossWeight` | spin 0..64 | 3 | Virtual loss on in-flight leaves. | no |
 | `MinibatchSize` | spin 0..8192 | 0 | Leaves batched by the C Gumbel search; 0 = its default. Classic Gumbel only. | no |
@@ -259,8 +259,12 @@ between moves, and on failure the previous settings and evaluator stay).
 Leave every search option at its default unless told otherwise; the defaults are
 the tuned values. A search option that cannot affect the live search path says so
 (`info string ... NO EFFECT on the live search ...`); one that reaches only part of it
-(`RepetitionDraw` off classic Gumbel) says which part
-(`info string ... reaches only part of the live search ...`). The non-standard command `searchconfig` prints
+(`RepetitionDraw` on walkers, `UseVL` or multi-GPU PUCT) says which part
+(`info string ... reaches only part of the live search ...`). Both judge the
+path's own search: `go ... searchmoves` runs classic Gumbel on every path and
+reads the classic-Gumbel options there, which neither notice counts, so `Topk`
+says `NO EFFECT` on a PUCT path and `RepetitionDraw` under `SearchParallel gumbel`,
+although each applies to `go ... searchmoves`. The non-standard command `searchconfig` prints
 every realized search parameter as `info string searchconfig ...` lines, each
 marked `LIVE`, `INERT` or `BRANCH`, read off the running worker: use it to confirm
 the engine runs what the GUI configured (`info string searchconfig path=...` first).
@@ -416,7 +420,7 @@ nothing.
   does not stop `go mate` on a drawn root for that reason; the score it reports
   can still read 0.00 there. `go depth` stops on it only once every root move
   is proven (above).
-- The two items above describe the default `RepetitionDraw any_twofold`; `RepetitionDraw in_tree_twofold` counts a repeat as a draw only when the earlier occurrence is at or after the root, in the classic Gumbel search and in `go ... searchmoves` on every path; the pool and walker descents keep the default rule.
+- The two items above describe the default `RepetitionDraw any_twofold`; `RepetitionDraw in_tree_twofold` counts a repeat as a draw only when the earlier occurrence is at or after the root, in the classic Gumbel search and in `go ... searchmoves` on every path; the pool, walker and `UseVL` descents and `SearchParallel gumbel`'s intra-candidate search keep the default rule.
 - When the network thinks the root is winning, the search leaves out moves that
   draw at once. If every move it did search is then proven lost, the engine plays
   a move that ends the game drawn on the board (stalemate, insufficient material,

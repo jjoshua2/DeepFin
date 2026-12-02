@@ -894,8 +894,9 @@ def test_a_startup_rule_on_a_non_gumbel_uci_path_is_announced(
     """`--repetition-draw in_tree_twofold` with `--walkers 2` must be announced at
     startup, as reaching only part of the search -- not NO EFFECT: the walker
     path's `go ... searchmoves` chunks and its `go mate` hunt gate read it. On
-    rpg (no hunt) it is still NO EFFECT. The default, or a Gumbel path, says
-    nothing."""
+    rpg (no hunt) it is still NO EFFECT: the per-path notices do not count the
+    classic-Gumbel `go ... searchmoves` search (as for Topk on the PUCT paths).
+    The default, or a Gumbel path, says nothing."""
     from tests.test_uci_search_options import _make_engine
 
     engine = _make_engine()
@@ -915,6 +916,7 @@ def test_a_startup_rule_on_a_non_gumbel_uci_path_is_announced(
             assert f"the {path} PUCT descent keeps any_twofold" in out, path
             assert "go mate N" in out, path
             assert "searchmoves" in out, path
+            assert "only on a tree so rebuilt" in out, path
         monkeypatch.setattr(engine._worker, "realized_search_path", lambda: "rpg")
         engine.announce_inert_startup_options(("repetition_draw",))
         out = capsys.readouterr().out
@@ -958,8 +960,9 @@ def test_setoption_and_searchconfig_say_which_part_of_a_puct_search_the_rule_rea
     """On walker / pucv the rule was reported `NO EFFECT` / `[INERT]`, but the
     classic-Gumbel chunks `go ... searchmoves` runs there read it, and under
     in_tree_twofold the `go mate` hunt gate (`_mate_hunt_keeps_tree`) declines
-    the hunt. Both surfaces must say it reaches part of the search, and which
-    part, without claiming the PUCT descent reads it."""
+    the hunt on a tree the PUCT descent built. Both surfaces must say it
+    reaches part of the search, and which part, without claiming the PUCT
+    descent reads it."""
     from chess_anti_engine.uci.protocol import parse_command
     from tests.test_uci_search_options import _make_engine, _make_pucv_engine, _setoption
 

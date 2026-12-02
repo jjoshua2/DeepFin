@@ -3865,11 +3865,13 @@ class SearchWorker:
         the current tree without rebuilding it. `run_gumbel_root_many_c`
         resets a carried tree IN PLACE when its repetition rule is not the
         configured one (#1593): same object, every node renumbered from 0. The
-        walker / PUCV / pool paths build their trees under the default rule
-        whatever `RepetitionDraw` says, so with `in_tree_twofold` a hunt there
-        would rebuild on its first chunk -- and, after the lost hunt's re-proof,
-        again on the next one. It is not started: the go answers the proven
-        (longer) mate at its bound, as before the hunt existed. Classic Gumbel
+        walker / PUCV / pool descents build their trees under the default rule
+        whatever `RepetitionDraw` says, so with `in_tree_twofold` a hunt on such
+        a tree would rebuild on its first chunk -- and, after the lost hunt's
+        re-proof, again on the next one. It is not started: the go answers the
+        proven (longer) mate at its bound, as before the hunt existed. A tree a
+        `go ... searchmoves` chunk rebuilt under `in_tree_twofold` keeps that
+        rule while it is carried, so the hunt does run on it. Classic Gumbel
         applies the configured rule every chunk, so its tree always matches."""
         tree = self._tree
         return tree is not None and (

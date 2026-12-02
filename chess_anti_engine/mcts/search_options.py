@@ -242,9 +242,12 @@ SEARCH_OPTIONS: tuple[SearchOption, ...] = (
         "occurrence at or after the root counts; repeating pre-root history "
         "alone needs a genuine threefold. The PUCT descents (walker, pucv, "
         "the multi-GPU pool, rpg's intra-candidate search) keep the legacy "
-        "rule; on walker / pucv / pool it still reaches the classic-Gumbel "
-        "chunks `go ... searchmoves` runs, and in_tree_twofold turns off "
-        "`go mate N`'s shorter-mate hunt there (see scope_note).",
+        "rule. It still reaches the classic-Gumbel search every path runs "
+        "for `go ... searchmoves`, which the per-path notices do not count "
+        "(as for Topk on the PUCT paths), so rpg reports NO EFFECT. Under "
+        "in_tree_twofold, `go mate N` on walker / pucv / pool hunts for a "
+        "shorter mate only on a carried tree such a search rebuilt (see "
+        "scope_note).",
         choices=tuple(REPETITION_DRAW_RULES),
     ),
     SearchOption(
@@ -330,8 +333,9 @@ def scope_note(option: SearchOption, path: str) -> str | None:
             f"the {path} PUCT descent keeps any_twofold whatever this says; the "
             "rule reaches only the classic-Gumbel chunks this path runs for "
             "`go ... searchmoves` (under in_tree_twofold the first one rebuilds "
-            "the carried tree), and under in_tree_twofold `go mate N` here does "
-            "not hunt for a mate shorter than one already proven"
+            "the carried tree under that rule, which the tree keeps while it is "
+            "carried), and under in_tree_twofold `go mate N` here hunts for a "
+            "mate shorter than one already proven only on a tree so rebuilt"
         )
     return None
 
