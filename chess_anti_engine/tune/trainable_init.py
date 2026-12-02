@@ -439,8 +439,9 @@ def _check_resume_load_report(
         problems.append("the optimizer state in trainer.pt was rejected (it would cold-start)")
     elif report.optimizer_state_empty:
         problems.append(
-            "the optimizer state in trainer.pt holds no per-parameter moments although "
-            "the checkpoint trained (step > 0); every moment would cold-start"
+            "the optimizer state in trainer.pt holds no per-parameter moments for "
+            f"{list(report.optimizer_empty_parts) or ['the optimizer']} although the "
+            "checkpoint trained (step > 0); those moments would cold-start"
         )
     undeclared_moments = sorted(k for k in slots_reset if k not in migrated)
     if undeclared_moments:

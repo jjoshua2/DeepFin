@@ -736,3 +736,127 @@ def test_a_malformed_pid_history_row_refuses_a_strict_resume(bad_row: list) -> N
         _init_pid(_pid_tc(), {}, state, None, require_complete=True)
     state["regret_history"] = state["regret_history"][:-1]
     _init_pid(_pid_tc(), {}, state, None, require_complete=True)
+
+
+# --- optimizer layouts: "has state" asked of each layout the factory builds ---
+# (train/trainer.py: nadamw, adamw, muon, aurora, soap plain, soap with a matrix
+# scope -> _ChainedOptimizer, and SODAWeightDecayWrapper around any of them)
+
+_LAYOUTS = {
+    "nadamw": {"optimizer": "nadamw"},
+    "adamw": {"optimizer": "adamw"},
+    "muon": {"optimizer": "muon"},
+    "aurora": {"optimizer": "aurora"},
+    "soap": {"optimizer": "soap", "matrix_optimizer_scope": "default"},
+    "soap_scoped_chained": {"optimizer": "soap"},
+    "aurora_soda": {"optimizer": "aurora", "weight_decay_mode": "soda"},
+    "soap_scoped_chained_soda": {"optimizer": "soap", "weight_decay_mode": "soda"},
+}
+
+
+def _layout_trainer(log_dir: Path, layout: str, *, seed: int = 0) -> Trainer:
+    torch.manual_seed(seed)
+    spec = {
+        "optimizer": "aurora", "matrix_optimizer_scope": "mlp_out",
+        "weight_decay_mode": "weight_decay", **_LAYOUTS[layout],
+    }
+    return Trainer(
+        _Model(), device="cpu", lr=3e-5, optimizer=spec["optimizer"],
+        matrix_optimizer_scope=spec["matrix_optimizer_scope"],
+        weight_decay_mode=spec["weight_decay_mode"], matrix_lr_multiplier=20.0,
+        matrix_weight_decay=1e-3, aux_weight_decay=1e-4,
+        warmup_steps=10, warmup_lr_start=1e-5, lr_eta_min=1e-5,
+        use_amp=False, use_compile=False, aurora_cuda_graphs=False,
+        aurora_polar_steps=1, aurora_polar_dtype="fp32", swa_start=-1,
+        log_dir=log_dir, tb_log_interval=10**9, prefetch_batches=False,
+    )
+
+
+def _layout_checkpoint(tmp_path: Path, layout: str) -> Path:
+    source = _layout_trainer(tmp_path / "source-tb", layout)
+    _train_a_little(source)
+    ckpt_dir = tmp_path / "checkpoint_000007"
+    ckpt_dir.mkdir()
+    source.save(ckpt_dir / "trainer.pt")
+    (ckpt_dir / "trial_meta.json").write_text(json.dumps({
+        "owner_trial_id": _TRIAL, "optimizer": _LAYOUTS[layout]["optimizer"],
+        "global_iter": 7, "current_window": 4,
+    }), encoding="utf-8")
+    (ckpt_dir / "rng_state.json").write_text(json.dumps(_SAVED_RNG), encoding="utf-8")
+    (ckpt_dir / "pid_state.json").write_text(json.dumps(_PID_STATE), encoding="utf-8")
+    return ckpt_dir
+
+
+def _resume_layout(tmp_path: Path, ckpt_dir: Path, layout: str):
+    target = _layout_trainer(tmp_path / "target-tb", layout, seed=1)
+    restore, _ = _restore_checkpoint_or_salvage(
+        config={"optimizer": _LAYOUTS[layout]["optimizer"]},
+        trainer=target, device="cpu", trial_id=_TRIAL,
+        trial_dir=tmp_path / _TRIAL, base_seed=123, active_seed=999,
+        rng=np.random.default_rng(999), ckpt=_Ckpt(ckpt_dir),
+    )
+    return restore, target
+
+
+def _opt_parts(opt_payload: dict) -> list[dict]:
+    """The state-holding dicts of an optimizer payload, per layout."""
+    if "optimizers" in opt_payload:
+        return list(opt_payload["optimizers"])
+    return [opt_payload]
+
+
+def test_the_layout_table_covers_every_optimizer_shape(tmp_path: Path) -> None:
+    from chess_anti_engine.train.soda import SODAWeightDecayWrapper
+    from chess_anti_engine.train.trainer import _ChainedOptimizer
+
+    kinds = {
+        layout: (
+            type(t.opt).__name__,
+            type(getattr(t.opt, "base", t.opt)).__name__,
+        )
+        for layout in _LAYOUTS
+        for t in [_layout_trainer(tmp_path / layout, layout)]
+    }
+    assert kinds["soap_scoped_chained"][0] == _ChainedOptimizer.__name__
+    assert kinds["soap_scoped_chained_soda"] == (
+        SODAWeightDecayWrapper.__name__, _ChainedOptimizer.__name__,
+    )
+    assert kinds["aurora_soda"][0] == SODAWeightDecayWrapper.__name__
+    assert kinds["soap"][0] == "SOAP"
+
+
+@pytest.mark.parametrize("layout", sorted(_LAYOUTS))
+def test_a_trained_checkpoint_of_each_optimizer_layout_resumes(tmp_path: Path, layout: str) -> None:
+    ckpt_dir = _layout_checkpoint(tmp_path, layout)
+    restore, target = _resume_layout(tmp_path, ckpt_dir, layout)
+    assert restore.startup_source == "checkpoint"
+    report = target.last_load_report
+    assert report is not None
+    assert report.optimizer_restored
+    assert not report.optimizer_state_empty
+
+
+@pytest.mark.parametrize("layout", sorted(_LAYOUTS))
+def test_an_emptied_optimizer_of_each_layout_refuses(tmp_path: Path, layout: str) -> None:
+    ckpt_dir = _layout_checkpoint(tmp_path, layout)
+    payload = torch.load(ckpt_dir / "trainer.pt", map_location="cpu", weights_only=False)
+    parts = _opt_parts(payload["opt"])
+    assert all(part["state"] for part in parts)  # trained: every part has moments
+    for part in parts:
+        part["state"] = {}
+    torch.save(payload, ckpt_dir / "trainer.pt")
+    with pytest.raises(IncompleteResumeCheckpointError, match="no per-parameter moments"):
+        _resume_layout(tmp_path, ckpt_dir, layout)
+
+
+@pytest.mark.parametrize("layout", ["soap_scoped_chained", "soap_scoped_chained_soda"])
+@pytest.mark.parametrize("child", [0, 1])
+def test_one_emptied_child_of_a_chained_optimizer_refuses(
+    tmp_path: Path, layout: str, child: int,
+) -> None:
+    ckpt_dir = _layout_checkpoint(tmp_path, layout)
+    payload = torch.load(ckpt_dir / "trainer.pt", map_location="cpu", weights_only=False)
+    payload["opt"]["optimizers"][child]["state"] = {}
+    torch.save(payload, ckpt_dir / "trainer.pt")
+    with pytest.raises(IncompleteResumeCheckpointError, match=rf"optimizers\[{child}\]"):
+        _resume_layout(tmp_path, ckpt_dir, layout)

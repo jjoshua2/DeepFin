@@ -221,12 +221,14 @@ class CheckpointLoadReport:
     # recovery from a poisoned clipper); False without it is a lost EMA.
     zclip_restored: bool = True
     zclip_payload_poisoned: bool = False
-    # The optimizer payload was ACCEPTED but carried no per-parameter state at
-    # all although the checkpoint had trained (``step > 0``): every moment would
-    # cold-start while ``optimizer_restored`` reads True. (Individual parameters
-    # may legitimately lack slots -- unused ones -- so only the all-empty case is
-    # decidable here.)
+    # The optimizer payload was ACCEPTED, the checkpoint had trained
+    # (``step > 0``), yet some optimizer PART holds no per-parameter state at
+    # all (``optimizer_parts_without_state``: the whole optimizer, or one child
+    # of a chained one): its moments would cold-start while
+    # ``optimizer_restored`` reads True. Individual parameters may legitimately
+    # lack slots -- unused ones -- so only an all-empty part is decided.
     optimizer_state_empty: bool = False
+    optimizer_empty_parts: tuple[str, ...] = ()
 
 
 def _int_or_zero(value: Any) -> int:
@@ -1180,6 +1182,27 @@ def _unwrap_optimizer(opt: torch.optim.Optimizer) -> torch.optim.Optimizer:
             break
         opt = base
     return opt
+
+
+def optimizer_parts_without_state(opt: torch.optim.Optimizer) -> list[str]:
+    """The parts of ``opt`` that hold NO per-parameter state, as labels.
+
+    Asks each layout the trainer builds where its state lives instead of
+    probing one payload key: a ``.base`` wrapper (``SODAWeightDecayWrapper``)
+    is unwrapped to what it wraps; a ``_ChainedOptimizer`` (scoped SOAP) keeps
+    its state in its children, each checked on its own; every other optimizer
+    (NAdam, AdamW, SOAP, Muon/Aurora with aux Adam) keeps it in ``.state``.
+    After a trained checkpoint is loaded, every part should hold some; one that
+    holds none would cold-start all of its moments.
+    """
+    inner = _unwrap_optimizer(opt)
+    if isinstance(inner, _ChainedOptimizer):
+        return [
+            f"optimizers[{i}] ({type(child).__name__})"
+            for i, child in enumerate(inner.optimizers)
+            if optimizer_parts_without_state(child)
+        ]
+    return [] if any(bool(v) for v in inner.state.values()) else [type(inner).__name__]
 
 
 @dataclass(frozen=True)
@@ -7534,6 +7557,10 @@ class Trainer:
         if zclip_restored and self.zclip.initialized:
             self.writer.add_scalar("zclip/ema_mean", float(self.zclip.mean or 0.0), self.step)
             self.writer.add_scalar("zclip/ema_var", float(self.zclip.var or 0.0), self.step)
+        empty_parts = (
+            tuple(optimizer_parts_without_state(self.opt))
+            if optimizer_state_loaded and _int_or_zero(ckpt.get("step")) > 0 else ()
+        )
         self.last_load_report = CheckpointLoadReport(
             payload_keys=frozenset(str(k) for k in ckpt),
             model_missing=tuple(model_report.missing),
@@ -7546,12 +7573,8 @@ class Trainer:
             optimizer_slots_reset=optimizer_slots_reset,
             zclip_restored=zclip_restored,
             zclip_payload_poisoned=zclip_payload_is_poisoned(ckpt.get("zclip")),
-            optimizer_state_empty=bool(
-                optimizer_state_loaded
-                and _int_or_zero(ckpt.get("step")) > 0
-                and isinstance(ckpt.get("opt"), dict)
-                and not ckpt["opt"].get("state")
-            ),
+            optimizer_state_empty=bool(empty_parts),
+            optimizer_empty_parts=empty_parts,
         )
 
     def export_swa(self, path: Path, dataloader: Any = None) -> None:
