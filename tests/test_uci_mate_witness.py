@@ -249,3 +249,85 @@ def test_a_mated_line_shows_the_opponents_mate(out: _Out, walkers: int, fen: str
     if fen.startswith("k7") and walkers == 1:
         return  # classic proves no distance here (scored in cp): nothing to check
     assert mated, fen
+
+
+# --- #1595: `go mate N` past a root solved by a longer mate -------------------
+# Only a mate in 3 here (Qc3 / Rg2 lines), no mate in 2.
+ONLY_MATE_IN_3 = "8/1K4R1/8/8/2Q5/k7/8/8 w - - 0 1"
+
+
+def _mate_worker(walkers: int, root_logits: dict[str, float] | None = None,
+                 fen: str = TWO_MATES) -> SearchWorker:
+    seeker = _CheckSeeker(chess.Board(fen), root_logits) if root_logits else _CheckSeeker()
+    return SearchWorker(seeker, device="cpu", chunk_sims=64, n_walkers=walkers,
+                        walker_gather=8, gumbel_cfg=_gumbel())
+
+
+@pytest.mark.parametrize("walkers", [1, 2])
+def test_go_mate_keeps_hunting_past_a_longer_proven_mate(out: _Out, walkers: int) -> None:
+    """The root prior favours Re5+ (mate in 3), so it is proven first and
+    solves the root. Classic Gumbel then stopped (`mate_solved_root`) and the
+    walker pool spent every visit on the proven move: both answered e4e5 with
+    `score mate 3`, although Qg3 mates in 2. Qg3's prior is the lowest, so
+    it is in the last group the hunt reaches."""
+    worker = _mate_worker(walkers, {LONG: 8.0, SHORT: -4.0})
+    engine = Engine(worker)
+    try:
+        seg, best = _go(engine, out, TWO_MATES, "go mate 2 movetime 20000")
+        assert (best, worker.last_stop_reason) == (SHORT, "mate"), seg[-3:]
+        assert _assert_mate_lines_deliver(seg, best, TWO_MATES, 2) == 2
+    finally:
+        engine.close()
+
+
+@pytest.mark.parametrize("walkers", [1, 2])
+@pytest.mark.parametrize("go", ["go mate 2 nodes 3000", "go mate 2 movetime 3000"])
+def test_go_mate_with_only_a_longer_mate_answers_it_at_its_bound(
+    out: _Out, walkers: int, go: str,
+) -> None:
+    """No mate in 2 exists: the hunt runs until the go's own bound stops it,
+    then answers the proven mate in 3 with its real distance, never 2."""
+    worker = _mate_worker(walkers)
+    engine = Engine(worker)
+    try:
+        seg, best = _go(engine, out, ONLY_MATE_IN_3, go)
+        thread = engine._search_thread  # the stop reason is set as the search returns
+        if thread is not None:
+            thread.join(10)
+        if "nodes" in go:
+            assert worker.last_stop_reason == "max_nodes"
+        else:
+            assert worker.last_stop_reason in ("time_margin", "external")
+        assert _assert_mate_lines_deliver(seg, best, ONLY_MATE_IN_3, None) == 3
+    finally:
+        engine.close()
+
+
+def test_plain_go_still_stops_on_a_solved_root(out: _Out) -> None:
+    """No mate request: a root solved by the longer mate ends the search as
+    before (classic: nothing left to grow), with that mate reported."""
+    worker = _mate_worker(1, {LONG: 8.0})
+    engine = Engine(worker)
+    try:
+        seg, best = _go(engine, out, TWO_MATES, "go nodes 20000")
+        assert worker.last_stop_reason == "no_progress"
+        assert best == LONG
+        assert _assert_mate_lines_deliver(seg, best, TWO_MATES, None) == 3
+    finally:
+        engine.close()
+
+
+def test_mate_hunt_groups_never_hold_a_lone_move() -> None:
+    """A one-move root is never simulated, so a lone move waits for another
+    leftover, or is paired with a proven non-winning move once nothing else
+    is queued."""
+    from chess_anti_engine.uci.search import _MateHunt
+
+    paired = _MateHunt(home_root=0, home_support=None, pad=[9])
+    paired.add_group([1])
+    assert paired.groups == [frozenset({1, 9})]
+    waiting = _MateHunt(home_root=0, home_support=None, pad=[])
+    waiting.add_group([1])
+    assert (waiting.groups, waiting.stray) == ([], [1])
+    waiting.add_group([2, 3])
+    assert (waiting.groups, waiting.stray) == ([frozenset({1, 2, 3})], [])
