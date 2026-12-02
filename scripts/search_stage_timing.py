@@ -742,6 +742,18 @@ def read_checks(path: Path) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
+def _is_count(v: Any, minimum: int) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and v >= minimum
+
+
+def _bad_check_values(checks: dict[str, Any]) -> dict[str, Any]:
+    """Check fields whose value is not a plain integer in range (null, str, bool, float, negative...)."""
+    # ledgers == 0 is a plain integer with its own reason ("no evaluator forward counter").
+    minimum = {"unwrapped_searches": 0, "health_rechecks": 0, "ledgers": 0,
+               "wrapper_calls_after_ready": 1, "evaluator_forwards_after_ready": 1}
+    return {k: checks[k] for k, lo in minimum.items() if not _is_count(checks[k], lo)}
+
+
 def validate(result: dict[str, Any], checks: dict[str, Any] | None, max_residual_share: float) -> list[str]:
     """Why this run's stage attribution cannot be trusted (empty: valid)."""
     reasons = []
@@ -766,6 +778,9 @@ def validate(result: dict[str, Any], checks: dict[str, Any] | None, max_residual
     elif missing:
         reasons.append(f"calls.jsonl.check.json is incomplete (missing {missing}): the engine's checks "
                        "cannot be confirmed")
+    elif bad := _bad_check_values(checks):
+        reasons.append(f"calls.jsonl.check.json has invalid values {bad}: the engine's checks cannot be "
+                       "confirmed")
     else:
         if checks.get("health_rechecks"):
             reasons.append(f"the engine ran {checks['health_rechecks']} health re-check(s) during the run (after "
@@ -830,18 +845,18 @@ def run_main(a: argparse.Namespace) -> int:
     }
     kern = out / "calls.jsonl.kernels.json"
     kern_data = json.loads(kern.read_text()) if kern.exists() else None
+    # Every reason is collected before the one summary.json write, so it always carries ``valid``.
+    reasons: list[str] = []
     if kern_data is not None and "error" in kern_data:
-        (out / "summary.json").write_text(json.dumps(result, indent=1, sort_keys=True) + "\n")
-        raise SystemExit(f"--kernel-profile-calls: {kern_data['error']}")
-    if kern_data is not None:
+        reasons.append(f"--kernel-profile-calls: {kern_data['error']}")
+    elif kern_data is not None:
         result["kernel_split_us"] = kern_data["split_us"]
-    (out / "summary.json").write_text(json.dumps(result, indent=1, sort_keys=True) + "\n")
     if a.kernel_profile_calls and not kern.exists():
-        raise SystemExit("--kernel-profile-calls was given but no profile was written: the window "
-                         "was never reached after the engine's warm-up (see summary.json)")
-    check_file = out / "calls.jsonl.check.json"
-    checks = read_checks(check_file)
-    reasons = [] if a.no_trace else validate(result, checks, a.max_residual_share)
+        reasons.append("--kernel-profile-calls was given but no profile was written: the window "
+                       "was never reached after the engine's warm-up")
+    checks = read_checks(out / "calls.jsonl.check.json")
+    if not a.no_trace:
+        reasons += validate(result, checks, a.max_residual_share)
     result.update({"checks": checks, "valid": not reasons, "invalid_reasons": reasons})
     (out / "summary.json").write_text(json.dumps(result, indent=1, sort_keys=True) + "\n")
     if reasons:
@@ -955,7 +970,8 @@ def compare_kernels(old: list[dict[str, Any]], new: list[dict[str, Any]], top: i
 def compare_main(a: argparse.Namespace) -> int:
     dirs = [Path(p) for p in a.runs]
     runs = [json.loads((d / "summary.json").read_text()) for d in dirs]
-    invalid = [str(d) for d, r in zip(dirs, runs) if r.get("valid") is False]
+    # Only an explicit pass counts: a summary without ``valid`` was never validated.
+    invalid = [str(d) for d, r in zip(dirs, runs) if r.get("valid") is not True]
     if invalid:
         raise SystemExit(f"invalid runs cannot be compared: {invalid} (see invalid_reasons in each summary)")
     res = compare([runs[0], runs[3]], [runs[1], runs[2]])
