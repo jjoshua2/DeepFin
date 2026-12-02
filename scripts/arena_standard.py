@@ -97,6 +97,7 @@ from chess_anti_engine.utils.game_log import (
     settings_fingerprint,
     take_over_header_only_log,
 )
+from chess_anti_engine.utils.seat_tt_stats import SeatTTStats
 
 # Called once per FINISHED game. Keyword-only so the three play loops (rolling /
 # chunked / matched_time) cannot silently pass these positionally in different
@@ -2035,6 +2036,26 @@ def _observed_device(requested: str, model: Any) -> str:
     return check_model_device(requested, weights.device)
 
 
+def _seat_search(tt_tally: SeatTTStats | None, seat: str,
+                 pick: Callable[..., list[int]]) -> Callable[..., list[int]]:
+    """``pick`` itself, or ``pick`` with its transposition-table counter delta banked for ``seat``.
+
+    Both play loops search the seats one after the other, one call per seat per
+    step, so the ``tt_stats()`` delta across a call is that seat's. Banking only
+    READS the counters around the call (no reset, no RNG draw, the arguments and
+    the return value passed through untouched), so it cannot change a move. See
+    ``chess_anti_engine.utils.seat_tt_stats``.
+    """
+    if tt_tally is None:
+        return pick
+    tally: SeatTTStats = tt_tally
+
+    def banked(model: Any, sub_boards: list[chess.Board], /, **kwargs: Any) -> list[int]:
+        return tally.call(seat, pick, model, sub_boards, **kwargs)
+
+    return banked
+
+
 def _free_cached_vram(device: str) -> None:
     """Return the caching allocator's idle segments to the driver. No-op off CUDA.
 
@@ -2265,6 +2286,7 @@ def play_paired_games_matched_sims(
     evaluator_reference: Any = None,
     on_max_plies: str = ON_MAX_PLIES_ABORT,
     unresolved_sink: PgnSink | None = None,
+    tt_tally: SeatTTStats | None = None,
 ) -> list[float]:
     """Play each opening twice (colors swapped) and return per-pair scores.
 
@@ -2293,6 +2315,11 @@ def play_paired_games_matched_sims(
     shared -- an evaluator is bound to one model, and handing the candidate's
     evaluator to the reference would silently play the candidate's weights for
     both sides.
+
+    ``tt_tally`` (default None: nothing is read) banks each seat's
+    ``tt_stats()`` delta across its own ``pick_moves_for_boards`` calls, with the
+    boards it searched (``_seat_search``). It only reads the counters, so the
+    games are the same with or without it. The rolling loop takes it too.
 
     Reuses the selfplay match helpers so search behavior (gumbel MCTS, the
     model's own input_history_encoding / policy_encoding, including the
@@ -2394,15 +2421,15 @@ def play_paired_games_matched_sims(
             active, boards, a_plays_white,
         )
         vol_kwargs = dict(volatility_candidate or {})
-        for model, idxs, sims, extra, side, ev in (
-            (model_candidate, a_to_move, sims_candidate, vol_kwargs, search_candidate,
+        for seat, model, idxs, sims, extra, side, ev in (
+            ("candidate", model_candidate, a_to_move, sims_candidate, vol_kwargs, search_candidate,
              evaluator_candidate),
-            (model_reference, b_to_move, sims_reference, {}, search_reference,
+            ("reference", model_reference, b_to_move, sims_reference, {}, search_reference,
              evaluator_reference),
         ):
             if not idxs:
                 continue
-            actions = pick_moves_for_boards(
+            actions = _seat_search(tt_tally, seat, pick_moves_for_boards)(
                 model, [boards[i] for i in idxs],
                 device=device, rng=rng,
                 mcts_type="gumbel", mcts_simulations=int(sims),
@@ -2534,6 +2561,7 @@ def play_paired_games_matched_sims_rolling(
     free_cached_vram: bool = True,
     on_max_plies: str = ON_MAX_PLIES_ABORT,
     unresolved_sink: PgnSink | None = None,
+    tt_tally: SeatTTStats | None = None,
 ) -> list[float]:
     """Rolling-pool variant: keep ``pool_size`` games active at all times, starting
     a fresh game the instant one finishes (like production selfplay), instead of
@@ -2806,15 +2834,15 @@ def play_paired_games_matched_sims_rolling(
             last_report = done
         active = list(range(len(boards)))
         a_to_move, b_to_move = split_active_by_side_to_move(active, boards, awhite)
-        for model, idxs, sims, extra, side, ev in (
-            (model_candidate, a_to_move, sims_candidate,
+        for seat, model, idxs, sims, extra, side, ev in (
+            ("candidate", model_candidate, a_to_move, sims_candidate,
              dict(volatility_candidate or {}), search_candidate, evaluator_candidate),
-            (model_reference, b_to_move, sims_reference, {}, search_reference,
+            ("reference", model_reference, b_to_move, sims_reference, {}, search_reference,
              evaluator_reference),
         ):
             if not idxs:
                 continue
-            actions = pick_moves_for_boards(
+            actions = _seat_search(tt_tally, seat, pick_moves_for_boards)(
                 model, [boards[i] for i in idxs],
                 device=device, rng=rng,
                 mcts_type="gumbel", mcts_simulations=int(sims),
@@ -4026,6 +4054,10 @@ def run_arena(
     played_on_sha256 = identity_digest(played_on)   # on every game row: a resume across cards shows per game
     from chess_anti_engine.mcts.gumbel_c import buffer_full_flushes
     buffer_full_before = buffer_full_flushes()
+    # Per-seat transposition-table counters (record R2d, #1581): read around each
+    # seat's search call, never reset. matched_time searches in UCI subprocesses,
+    # whose counters this process cannot see, so it banks none.
+    tt_tally = SeatTTStats.from_native() if mode == "matched_sims" else None
     eval_max_batch_realised: int | None = None  # read off the hoisted evaluators below
     if not openings_to_play:
         print(
@@ -4362,6 +4394,7 @@ def run_arena(
                     free_cached_vram=bool(eval_max_batch),
                     on_max_plies=on_max_plies,
                     unresolved_sink=unresolved_sink,
+                    tt_tally=tt_tally,
                 )
             else:
                 # Chunked: plays each chunk of `max_concurrent_games` to completion
@@ -4411,6 +4444,7 @@ def run_arena(
                         evaluator_reference=evaluator_reference,
                         on_max_plies=on_max_plies,
                         unresolved_sink=unresolved_sink,
+                        tt_tally=tt_tally,
                     ))
                     # The chunk has drained; its widest batch shapes are gone for
                     # good until the next chunk rebuilds them. Skipped under
@@ -4643,6 +4677,10 @@ def run_arena(
     # comparing arenas compare this field.
     record.update(_pause_record())
     record["buffer_full_flushes"] = int(buffer_full_flushes() - buffer_full_before)
+    # Per seat (candidate / reference): search calls, searched moves (boards passed
+    # to pick_moves_for_boards) and the summed tt_stats() deltas of THIS process's
+    # play. A resumed process banks only its own share; null under matched_time.
+    record["tt_stats_per_seat"] = None if tt_tally is None else tt_tally.as_record()
     record["eval_max_batch_realised"] = eval_max_batch_realised
     # Which BYTES were played (paths alone cannot say): sha256 computed once at
     # the start of this invocation; a resume refuses a log whose header records
