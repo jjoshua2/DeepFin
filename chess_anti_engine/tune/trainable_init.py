@@ -9,9 +9,12 @@ Four phases that run once at trial startup (before the main loop):
 """
 from __future__ import annotations
 
+import dataclasses
 import logging
 import math
 import os
+from dataclasses import dataclass, field
+from typing import Any
 from pathlib import Path
 
 import numpy as np
@@ -202,10 +205,12 @@ def peek_checkpoint_arch(ckpt) -> dict | None:
 #   swa_model         present only when SWA is enabled (then required)
 #   arch, opt_param_names, grad_clip_mode, fresh_rl_donor_provenance
 #                     older writers omitted them; each has a defined fallback
-#   Declared migrations: tensors that a config-owned key change
-#                     (``_RESUME_CONFIG_OWNED_ENCODING_KEYS``) adds, drops or
-#                     reshapes may start fresh; they are named in the log
-#                     (``declared_migration_tensors``). Any other loss refuses.
+#   Acknowledged migrations: a run config whose config-owned model keys
+#                     (``_RESUME_CONFIG_OWNED_ENCODING_KEYS``) differ from the
+#                     checkpoint's REFUSES, naming each changed key and the
+#                     tensors it re-initialises or drops (``derive_resume_migration``),
+#                     unless RESUME_ACCEPT_MIGRATION_ENV names EXACTLY those keys.
+#                     Accepted, it is logged and recorded. Any other loss refuses.
 #   A POISONED ZClip EMA (non-finite / negative variance) refuses unless
 #                     RESUME_RESET_NONFINITE_ZCLIP_ENV=1 (the only override).
 #   holdout/EMA/yaml_keys/salvage fields in trial_meta.json  (same)
@@ -234,37 +239,118 @@ class IncompleteResumeCheckpointError(RuntimeError):
 # checkpoint's trial_meta.json (``resume_reset_nonfinite_zclip``).
 RESUME_RESET_NONFINITE_ZCLIP_ENV = "CAE_RESUME_RESET_NONFINITE_ZCLIP"
 
+# A resume under a run config whose config-owned model keys differ from the
+# checkpoint's is a MIGRATION (tensors re-initialised or dropped, or the same
+# tensors fed a different encoding). It refuses unless this variable names the
+# changed keys, comma-separated, and the set matches the derived set EXACTLY: a
+# subset, a superset, or a value set when nothing changed (stale) all refuse.
+RESUME_ACCEPT_MIGRATION_ENV = "CAE_RESUME_ACCEPT_MIGRATION"
+
 
 def _plain_name(name: str) -> str:
     """A state-dict / parameter name without torch.compile's wrapper segment."""
     return name.removeprefix("_orig_mod.").replace("._orig_mod.", ".")
 
 
-def declared_migration_tensors(arch: dict | None, model) -> frozenset[str]:
-    """State-dict keys a deliberate resume migration is DECLARED to change.
+@dataclass(frozen=True)
+class ResumeMigration:
+    """How the running model departs from the checkpoint's own ``arch``.
+
+    ``changed`` maps each config-owned key whose run-config value differs from
+    the checkpoint's to ``(checkpoint value, run value)``; ``tensors_by_key``
+    names the state-dict keys that change alone would add, drop or reshape
+    (``None``: the key cannot be built on its own, only together with the other
+    changed keys); ``tensors`` is every state-dict key that differs between the
+    checkpoint-arch model and the running one.
+    """
+
+    changed: dict[str, tuple[Any, Any]] = field(default_factory=dict)
+    tensors_by_key: dict[str, tuple[str, ...] | None] = field(default_factory=dict)
+    tensors: frozenset[str] = frozenset()
+
+    def describe(self) -> str:
+        parts = []
+        for key in sorted(self.changed):
+            old, new = self.changed[key]
+            own = self.tensors_by_key.get(key)
+            if own is None:
+                what = "tensors: only buildable together with the other changed keys"
+            elif own:
+                what = f"tensors re-initialised or dropped: {list(own)}"
+            else:
+                what = "no tensor changes shape -- the SAME weights see a different encoding"
+            parts.append(f"{key}: {old!r} -> {new!r} ({what})")
+        attributed = {t for own in self.tensors_by_key.values() if own for t in own}
+        joint = sorted(self.tensors - attributed)
+        if joint:
+            parts.append(f"changed only by the combination: {joint}")
+        return "; ".join(parts)
+
+
+def _shape_map(model) -> dict[str, tuple[int, ...]]:
+    return {_plain_name(k): tuple(v.shape) for k, v in model.state_dict().items()}
+
+
+def _shape_diff(a: dict, b: dict) -> frozenset[str]:
+    return frozenset(k for k in a.keys() | b.keys() if a.get(k) != b.get(k))
+
+
+def derive_resume_migration(arch: dict | None, live_cfg: Any, model) -> ResumeMigration:
+    """The migration a resume of a checkpoint with ``arch`` into ``model`` is.
 
     On resume the model is built with topology from the checkpoint ``arch`` and
     the ``_RESUME_CONFIG_OWNED_ENCODING_KEYS`` from the run config
-    (``model.resume_model_config_from_arch``). Where those config-owned keys
-    differ from the checkpoint's, the migration adds, removes or reshapes
-    tensors -- exactly the keys/shapes that differ between the model the
-    checkpoint's own arch builds and the model actually running. Those, and
-    only those, may come up fresh (or be dropped) without refusing the resume.
-    Derived by building the checkpoint-arch model on the ``meta`` device (no
-    memory) and diffing the two state dicts; no arch (older checkpoints) means
-    nothing is declared.
+    (``model.resume_model_config_from_arch``), so the only way the running model
+    departs from the checkpoint is through those keys. ``live_cfg`` is the
+    running model's ``ModelConfig`` (``Trainer._model_config``); ``model`` is the
+    running model (``None``: built from ``live_cfg``). The models are
+    built on the ``meta`` device (no memory). No arch (older checkpoints) or no
+    live config means nothing is derivable, and any tensor loss then refuses.
     """
-    if not isinstance(arch, dict):
-        return frozenset()
-    from chess_anti_engine.model import build_model, model_config_from_manifest_dict
+    if not isinstance(arch, dict) or live_cfg is None:
+        return ResumeMigration()
+    from chess_anti_engine.model import (
+        _RESUME_CONFIG_OWNED_ENCODING_KEYS,
+        build_model,
+        model_config_from_manifest_dict,
+    )
 
-    with torch.device("meta"):
-        saved_model = build_model(model_config_from_manifest_dict(arch))
-    saved = {k: tuple(v.shape) for k, v in saved_model.state_dict().items()}
-    live = {
-        _plain_name(k): tuple(v.shape) for k, v in model.state_dict().items()
+    saved_cfg = model_config_from_manifest_dict(arch)
+    changed = {
+        k: (getattr(saved_cfg, k), getattr(live_cfg, k))
+        for k in _RESUME_CONFIG_OWNED_ENCODING_KEYS
+        if getattr(saved_cfg, k) != getattr(live_cfg, k)
     }
-    return frozenset(k for k in saved.keys() | live.keys() if saved.get(k) != live.get(k))
+    if not changed:
+        return ResumeMigration()
+    with torch.device("meta"):
+        saved = _shape_map(build_model(saved_cfg))
+    by_key: dict[str, tuple[str, ...] | None] = {}
+    for key, (_old, new) in changed.items():
+        try:
+            with torch.device("meta"):
+                alone = _shape_map(build_model(dataclasses.replace(saved_cfg, **{key: new})))
+        except (ValueError, TypeError, KeyError, RuntimeError):
+            by_key[key] = None
+            continue
+        by_key[key] = tuple(sorted(_shape_diff(saved, alone)))
+    if model is None:
+        with torch.device("meta"):
+            model = build_model(live_cfg)
+    return ResumeMigration(
+        changed=changed, tensors_by_key=by_key, tensors=_shape_diff(saved, _shape_map(model)),
+    )
+
+
+def _acknowledged_migration_keys() -> frozenset[str] | None:
+    raw = os.environ.get(RESUME_ACCEPT_MIGRATION_ENV)
+    if raw is None or not raw.strip():
+        return None
+    return frozenset(k.strip() for k in raw.split(",") if k.strip())
+
+
+def _json_safe(value: Any) -> Any:
+    return value if isinstance(value, (str, int, float, bool, type(None))) else repr(value)
 
 
 def _refuse_incomplete_resume(ckpt_dir: Path, problems: list[str]) -> None:
@@ -293,15 +379,19 @@ def _required_sidecar(ckpt_dir: Path, name: str, what: str, problems: list[str])
 
 
 def _check_resume_load_report(
-    ckpt_dir: Path, trainer, *, migrated: frozenset[str] = frozenset(),
+    ckpt_dir: Path, trainer, *, migration: ResumeMigration | None = None,
 ) -> None:
     """Refuse a same-trial resume that `Trainer.load` restored only in part.
 
-    ``migrated`` is ``declared_migration_tensors``: model tensors a declared
-    config-owned migration adds, drops or reshapes. They are allowed to come up
-    fresh and are NAMED in the log; any other missing, shape-skipped or
-    unexpected tensor -- or dropped optimizer moment -- still refuses.
+    ``migration`` is ``derive_resume_migration``. A non-empty one refuses unless
+    ``RESUME_ACCEPT_MIGRATION_ENV`` names exactly its changed keys; accepted,
+    its tensors may come up fresh, and the keys and tensors are logged at
+    WARNING and recorded (``trainer.resume_accepted_migration`` -> trial_meta
+    and the result row). Any other missing, shape-skipped or unexpected tensor
+    -- or dropped optimizer moment -- refuses regardless.
     """
+    migration = migration if migration is not None else ResumeMigration()
+    migrated = migration.tensors
     report = getattr(trainer, "last_load_report", None)
     if report is None:
         _refuse_incomplete_resume(ckpt_dir, [
@@ -310,6 +400,27 @@ def _check_resume_load_report(
         ])
         return
     problems: list[str] = []
+    ack = _acknowledged_migration_keys()
+    if migration.changed:
+        wanted = ",".join(sorted(migration.changed))
+        if ack != frozenset(migration.changed):
+            given = (
+                f"{RESUME_ACCEPT_MIGRATION_ENV}={','.join(sorted(ack))} does not match"
+                if ack is not None else "it is not acknowledged"
+            )
+            problems.append(
+                "the run config changes config-owned model keys from the "
+                f"checkpoint's -- {migration.describe()} -- and {given}. To "
+                "continue the run as it was, resume under a copy of ITS OWN yaml; "
+                f"to migrate deliberately, set {RESUME_ACCEPT_MIGRATION_ENV}={wanted} "
+                "(exactly these keys)"
+            )
+    elif ack is not None:
+        problems.append(
+            f"{RESUME_ACCEPT_MIGRATION_ENV}={','.join(sorted(ack))} is set but the "
+            "run config changes no config-owned model key from the checkpoint's "
+            "(a stale acknowledgement); unset it"
+        )
     absent = [k for k in RESUME_REQUIRED_TRAINER_KEYS if k not in report.payload_keys]
     if absent:
         problems.append(f"trainer.pt lacks {absent}")
@@ -326,6 +437,11 @@ def _check_resume_load_report(
         )
     if not report.optimizer_restored:
         problems.append("the optimizer state in trainer.pt was rejected (it would cold-start)")
+    elif report.optimizer_state_empty:
+        problems.append(
+            "the optimizer state in trainer.pt holds no per-parameter moments although "
+            "the checkpoint trained (step > 0); every moment would cold-start"
+        )
     undeclared_moments = sorted(k for k in slots_reset if k not in migrated)
     if undeclared_moments:
         problems.append(
@@ -357,17 +473,24 @@ def _check_resume_load_report(
                 f"the clip statistics reset, set {RESUME_RESET_NONFINITE_ZCLIP_ENV}=1"
             )
     _refuse_incomplete_resume(ckpt_dir, problems)
-    migrated_fresh = sorted({k for k in (*fresh, *slots_reset) if k in migrated})
-    if migrated_fresh:
+    if migration.changed:
         swa_note = (
             "; the SWA average restarts" if report.swa_expected and not report.swa_restored else ""
         )
         msg = (
-            f"[trial] resume from {ckpt_dir}: declared config-owned migration -- "
-            f"these tensors start fresh or are dropped: {migrated_fresh}{swa_note}"
+            f"[trial] WARNING: resume from {ckpt_dir}: ACKNOWLEDGED config-owned "
+            f"migration ({RESUME_ACCEPT_MIGRATION_ENV}) -- {migration.describe()}"
+            f"{swa_note}. Recorded in trial_meta.json and the result row."
         )
         print(msg, flush=True)
         log.warning(msg)
+        trainer.resume_accepted_migration = {
+            "keys": {
+                k: [_json_safe(old), _json_safe(new)]
+                for k, (old, new) in sorted(migration.changed.items())
+            },
+            "tensors": sorted(migration.tensors),
+        }
 
 
 def _restore_from_ray_checkpoint(
@@ -443,12 +566,12 @@ def _restore_from_ray_checkpoint(
         trainer.load(maybe)
         rr.startup_source = "checkpoint"
         if same_trial:
-            arch = peek_checkpoint_arch(ckpt)
             _check_resume_load_report(
                 ckpt_dir, trainer,
-                migrated=(
-                    declared_migration_tensors(arch, trainer.model)
-                    if arch is not None else frozenset()
+                migration=derive_resume_migration(
+                    peek_checkpoint_arch(ckpt),
+                    getattr(trainer, "_model_config", None),
+                    getattr(trainer, "model", None),
                 ),
             )
     if "lr" in config:

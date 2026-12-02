@@ -496,9 +496,16 @@ A pool is a one-shot seed; once trials are past startup it plays no further role
 folder and each missing component, unless every component can be restored.
 `tune/trainable_init.py` "Resume completeness" lists what is required and what is
 optional. The exceptions:
-- Tensors that a declared config-owned migration changes may start fresh, and they are
-  named in the log. A config-owned migration is a change to a
-  `_RESUME_CONFIG_OWNED_ENCODING_KEYS` value, e.g. `aux_policy_head_dim`.
+- **A config-owned migration refuses unless acknowledged.** If the run yaml's
+  `_RESUME_CONFIG_OWNED_ENCODING_KEYS` values (e.g. `aux_policy_head_dim`,
+  `policy_embedding_mode`) differ from the checkpoint's, the error names each changed key
+  and the tensors it would re-initialise or drop. To continue a run as it was, resume
+  under a COPY of that run's own yaml. To migrate deliberately, set
+  `CAE_RESUME_ACCEPT_MIGRATION=<key>,<key>` naming exactly the changed keys; a subset, a
+  superset, or the variable set when nothing changed (stale) refuses. Unset it after
+  the first migrated checkpoint. An accepted migration is logged at WARNING and recorded
+  in `trial_meta.json` (`resume_accepted_migration`) and the result row
+  (`resume_accepted_migration_keys` / `_tensors`).
 - A poisoned ZClip EMA (non-finite, or a negative variance) refuses unless
   `CAE_RESUME_RESET_NONFINITE_ZCLIP=1`. That is the only override, and it is recorded in
   `trial_meta.json`.

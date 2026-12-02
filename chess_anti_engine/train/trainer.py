@@ -221,6 +221,19 @@ class CheckpointLoadReport:
     # recovery from a poisoned clipper); False without it is a lost EMA.
     zclip_restored: bool = True
     zclip_payload_poisoned: bool = False
+    # The optimizer payload was ACCEPTED but carried no per-parameter state at
+    # all although the checkpoint had trained (``step > 0``): every moment would
+    # cold-start while ``optimizer_restored`` reads True. (Individual parameters
+    # may legitimately lack slots -- unused ones -- so only the all-empty case is
+    # decidable here.)
+    optimizer_state_empty: bool = False
+
+
+def _int_or_zero(value: Any) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return 0
 
 
 def zclip_payload_is_poisoned(state: Any) -> bool:
@@ -3072,6 +3085,10 @@ class Trainer:
         self.last_load_report: CheckpointLoadReport | None = None
         # Set by the resume check when the ONE opt-in override was used.
         self.resume_reset_nonfinite_zclip: bool = False
+        # Set by the resume path when an ACKNOWLEDGED config-owned migration was
+        # applied ({"keys": {key: [checkpoint, run]}, "tensors": [...]}); written
+        # into trial_meta.json and the result row.
+        self.resume_accepted_migration: dict[str, Any] | None = None
         self._input_history_encoding = normalize_lc0_history_encoding(
             model_config.input_history_encoding if model_config is not None else None
         )
@@ -7529,6 +7546,12 @@ class Trainer:
             optimizer_slots_reset=optimizer_slots_reset,
             zclip_restored=zclip_restored,
             zclip_payload_poisoned=zclip_payload_is_poisoned(ckpt.get("zclip")),
+            optimizer_state_empty=bool(
+                optimizer_state_loaded
+                and _int_or_zero(ckpt.get("step")) > 0
+                and isinstance(ckpt.get("opt"), dict)
+                and not ckpt["opt"].get("state")
+            ),
         )
 
     def export_swa(self, path: Path, dataloader: Any = None) -> None:

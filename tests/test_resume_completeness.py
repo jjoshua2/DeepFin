@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -25,8 +26,9 @@ from chess_anti_engine.tune.trainable_init import (
     RESUME_RESET_NONFINITE_ZCLIP_ENV,
     RESUME_REQUIRED_TRAINER_KEYS,
     IncompleteResumeCheckpointError,
+    RESUME_ACCEPT_MIGRATION_ENV,
     _check_resume_load_report,
-    declared_migration_tensors,
+    derive_resume_migration,
     _restore_checkpoint_or_salvage,
 )
 from chess_anti_engine.tune.trial_config import TrialConfig
@@ -455,12 +457,12 @@ def test_dropped_optimizer_moments_refuse(tmp_path: Path) -> None:
 # --- declared config-owned migrations (model/__init__.py
 #     `_RESUME_CONFIG_OWNED_ENCODING_KEYS`) -------------------------------------
 
-def _net_cfg(aux: int | None):
+def _net_cfg(aux: int | None, *, embedding: str = "off"):
     from chess_anti_engine.model import ModelConfig
 
     return dataclasses.replace(
         ModelConfig(kind="transformer", embed_dim=32, num_layers=2, num_heads=4, use_smolgen=False),
-        aux_policy_head_dim=aux,
+        aux_policy_head_dim=aux, policy_embedding_mode=embedding,
     )
 
 
@@ -483,10 +485,13 @@ def _stepped(trainer: Trainer) -> Trainer:
     return trainer
 
 
-def _migration_checkpoint(tmp_path: Path, *, donor_aux: int | None) -> Path:
+def _migration_checkpoint(
+    tmp_path: Path, *, donor_aux: int | None, embedding: str = "off",
+) -> Path:
     ckpt_dir = tmp_path / "checkpoint_000003"
     ckpt_dir.mkdir()
-    _stepped(_net_trainer(_net_cfg(donor_aux), tmp_path / "donor-tb")).save(ckpt_dir / "trainer.pt")
+    donor = _net_trainer(_net_cfg(donor_aux, embedding=embedding), tmp_path / "donor-tb")
+    _stepped(donor).save(ckpt_dir / "trainer.pt")
     (ckpt_dir / "trial_meta.json").write_text(json.dumps({
         "owner_trial_id": _TRIAL, "optimizer": "aurora", "global_iter": 3, "current_window": 0,
     }), encoding="utf-8")
@@ -495,13 +500,14 @@ def _migration_checkpoint(tmp_path: Path, *, donor_aux: int | None) -> Path:
     return ckpt_dir
 
 
-def _resume_net(tmp_path: Path, ckpt_dir: Path, *, aux: int | None):
+def _resume_net(tmp_path: Path, ckpt_dir: Path, *, aux: int | None, embedding: str = "off"):
     from chess_anti_engine.model import resume_model_config_from_arch
     from chess_anti_engine.tune.trainable_init import peek_checkpoint_arch
 
     arch = peek_checkpoint_arch(_Ckpt(ckpt_dir))
     assert arch is not None
-    cfg = resume_model_config_from_arch(arch, _net_cfg(aux))  # what train_trial does
+    # What train_trial does: topology from the checkpoint, config-owned keys from the run.
+    cfg = resume_model_config_from_arch(arch, _net_cfg(aux, embedding=embedding))
     target = _net_trainer(cfg, tmp_path / "target-tb")
     restore, _ = _restore_checkpoint_or_salvage(
         config={"optimizer": "aurora"}, trainer=target, device="cpu", trial_id=_TRIAL,
@@ -511,46 +517,222 @@ def _resume_net(tmp_path: Path, ckpt_dir: Path, *, aux: int | None):
     return restore, target
 
 
-def test_a_declared_width_migration_resumes_and_names_the_fresh_tensors(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+_AUX_TENSORS = {
+    f"{head}.{proj}.{kind}"
+    for head in ("policy_soft", "policy_sf") for proj in ("q", "k") for kind in ("weight", "bias")
+}
+
+
+def test_an_unacknowledged_migration_refuses_naming_keys_and_tensors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(RESUME_ACCEPT_MIGRATION_ENV, raising=False)
+    ckpt_dir = _migration_checkpoint(tmp_path, donor_aux=None)
+    with pytest.raises(IncompleteResumeCheckpointError, match="aux_policy_head_dim") as info:
+        _resume_net(tmp_path, ckpt_dir, aux=16)
+    msg = str(info.value)
+    assert f"{RESUME_ACCEPT_MIGRATION_ENV}=aux_policy_head_dim" in msg
+    assert "copy of ITS OWN yaml" in msg
+    for name in _AUX_TENSORS:
+        assert name in msg
+
+
+def test_the_documented_width_migration_passes_only_with_the_exact_acknowledgement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
     ckpt_dir = _migration_checkpoint(tmp_path, donor_aux=None)
+    monkeypatch.setenv(RESUME_ACCEPT_MIGRATION_ENV, " aux_policy_head_dim ")
     restore, target = _resume_net(tmp_path, ckpt_dir, aux=16)
     assert restore.startup_source == "checkpoint"
     report = target.last_load_report
     assert report is not None
-    assert set(report.model_shape_skipped) == {
-        "policy_soft.q.weight", "policy_soft.q.bias", "policy_soft.k.weight", "policy_soft.k.bias",
-        "policy_sf.q.weight", "policy_sf.q.bias", "policy_sf.k.weight", "policy_sf.k.bias",
-    }
+    assert set(report.model_shape_skipped) == _AUX_TENSORS
     line = next(
         ln for ln in capsys.readouterr().out.splitlines()
-        if "declared config-owned migration" in ln
+        if "ACKNOWLEDGED config-owned migration" in ln
     )
-    for name in report.model_shape_skipped:
+    assert "aux_policy_head_dim: None -> 16" in line
+    for name in _AUX_TENSORS:
         assert name in line
+    assert target.resume_accepted_migration == {
+        "keys": {"aux_policy_head_dim": [None, 16]}, "tensors": sorted(_AUX_TENSORS),
+    }
+    # ... and the record reaches the next checkpoint's trial_meta.json.
+    out = tmp_path / "next_checkpoint"
+    out.mkdir()
+    _save_trial_checkpoint(
+        trainer=target, buf=SimpleNamespace(flush=lambda: None), ckpt_dir=out,
+        rng=np.random.default_rng(0), trial_id=_TRIAL, trial_dir=tmp_path,
+        config={"optimizer": "aurora"}, base_seed=7, restore=restore, iteration_idx=8,
+        current_window=4, holdout_buf=None, holdout_frozen=False, holdout_generation=0,
+        holdout_ruler="", opp_strength_ema=0.0, yaml_keys=[],
+        Checkpoint=SimpleNamespace(from_directory=lambda d: d),
+    )
+    meta = json.loads((out / "trial_meta.json").read_text(encoding="utf-8"))
+    assert meta["resume_accepted_migration"] == target.resume_accepted_migration
 
 
-def test_the_declared_set_is_exactly_the_tensors_the_migration_changes() -> None:
+def test_the_result_row_carries_the_accepted_migration_in_stable_columns() -> None:
+    from chess_anti_engine.tune.trainable_report import _accepted_migration_columns
+
+    assert _accepted_migration_columns(None) == {
+        "resume_accepted_migration_keys": "", "resume_accepted_migration_tensors": "",
+    }
+    cols = _accepted_migration_columns(
+        {"keys": {"a": [1, 2], "b": [0, 1]}, "tensors": ["x.weight", "x.bias"]},
+    )
+    assert cols == {
+        "resume_accepted_migration_keys": "a|b",
+        "resume_accepted_migration_tensors": "x.weight|x.bias",
+    }
+
+
+def test_the_report_dict_splices_the_migration_columns() -> None:
+    import inspect
+
+    from chess_anti_engine.tune import trainable_report
+
+    src = inspect.getsource(trainable_report._build_report_dict)
+    assert '_accepted_migration_columns(getattr(trainer, "resume_accepted_migration", None))' in src
+
+
+@pytest.mark.parametrize("ack", [
+    "aux_policy_head_dim",  # subset
+    "aux_policy_head_dim,policy_embedding_mode,history_rep_fix",  # superset
+    "policy_embedding_mode,aux_policy_head_dimm",  # misspelt
+])
+def test_a_subset_or_superset_acknowledgement_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ack: str,
+) -> None:
+    ckpt_dir = _migration_checkpoint(tmp_path, donor_aux=None, embedding="linear")
+    monkeypatch.setenv(RESUME_ACCEPT_MIGRATION_ENV, ack)
+    with pytest.raises(IncompleteResumeCheckpointError, match="does not match") as info:
+        _resume_net(tmp_path, ckpt_dir, aux=16, embedding="off")
+    msg = str(info.value)
+    assert "policy_embedding.weight" in msg
+    assert f"{RESUME_ACCEPT_MIGRATION_ENV}=aux_policy_head_dim,policy_embedding_mode" in msg
+    # The exact pair passes, in either order.
+    monkeypatch.setenv(RESUME_ACCEPT_MIGRATION_ENV, "policy_embedding_mode,aux_policy_head_dim")
+    shutil.rmtree(tmp_path / "target-tb", ignore_errors=True)
+    assert _resume_net(tmp_path, ckpt_dir, aux=16, embedding="off")[0].startup_source == "checkpoint"
+
+
+def test_a_stale_acknowledgement_refuses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ckpt_dir = _migration_checkpoint(tmp_path, donor_aux=16)
+    monkeypatch.setenv(RESUME_ACCEPT_MIGRATION_ENV, "aux_policy_head_dim")
+    with pytest.raises(IncompleteResumeCheckpointError, match="stale acknowledgement"):
+        _resume_net(tmp_path, ckpt_dir, aux=16)
+    monkeypatch.delenv(RESUME_ACCEPT_MIGRATION_ENV)
+    shutil.rmtree(tmp_path / "target-tb", ignore_errors=True)
+    assert _resume_net(tmp_path, ckpt_dir, aux=16)[0].startup_source == "checkpoint"
+
+
+def test_main_yaml_over_a_live_checkpoint_refuses_naming_all_18_tensors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The reviewer's case at production scale (models built on ``meta``).
+
+    The run config is this branch's ``configs/pbt2_small.yaml``; the checkpoint
+    arch is the same model with the three config-owned values the live run's
+    yaml sets (categorical_head_coupled true, policy_embedding_mode linear,
+    aux_policy_head_dim 128), as live checkpoint 727's arch carries them.
+    """
+    import yaml
+
+    from chess_anti_engine.model import build_model, resume_model_config_from_arch
+    from chess_anti_engine.tune.trainable import _build_trial_model_config
+    from chess_anti_engine.utils.config_yaml import flatten_run_config_defaults
+
+    monkeypatch.delenv(RESUME_ACCEPT_MIGRATION_ENV, raising=False)
+    repo = Path(__file__).resolve().parents[1]
+    raw = yaml.safe_load((repo / "configs" / "pbt2_small.yaml").read_text(encoding="utf-8"))
+    main_cfg = _build_trial_model_config(TrialConfig.from_dict(flatten_run_config_defaults(raw)))
+    live_arch = dataclasses.asdict(dataclasses.replace(
+        main_cfg, categorical_head_coupled=True, policy_embedding_mode="linear",
+        aux_policy_head_dim=128,
+    ))
+    run_cfg = resume_model_config_from_arch(live_arch, main_cfg)
+    with torch.device("meta"):
+        model = build_model(run_cfg)
+    migration = derive_resume_migration(live_arch, run_cfg, model)
+    assert set(migration.changed) == {
+        "categorical_head_coupled", "policy_embedding_mode", "aux_policy_head_dim",
+    }
+    assert len(migration.tensors) == 18
+    assert {"policy_embedding.weight", "policy_embedding.bias"} <= migration.tensors
+    lost = tuple(sorted(migration.tensors))
+    with pytest.raises(IncompleteResumeCheckpointError) as info:
+        _check_resume_load_report(
+            tmp_path, _Reported(_report(model_missing=lost)), migration=migration,
+        )
+    msg = str(info.value)
+    for name in lost:
+        assert name in msg
+    for key in migration.changed:
+        assert key in msg
+    # The same arch under a copy of its OWN config is no migration.
+    own = resume_model_config_from_arch(live_arch, dataclasses.replace(
+        main_cfg, categorical_head_coupled=True, policy_embedding_mode="linear",
+        aux_policy_head_dim=128,
+    ))
+    with torch.device("meta"):
+        assert derive_resume_migration(live_arch, own, build_model(own)).changed == {}
+
+
+def test_the_derived_set_is_exactly_the_tensors_the_migration_changes() -> None:
     from chess_anti_engine.model import build_model
 
     arch = dataclasses.asdict(_net_cfg(None))
-    declared = declared_migration_tensors(arch, build_model(_net_cfg(16)))
-    assert declared == {
-        f"{head}.{proj}.{kind}"
-        for head in ("policy_soft", "policy_sf") for proj in ("q", "k") for kind in ("weight", "bias")
-    }
-    assert declared_migration_tensors(arch, build_model(_net_cfg(None))) == frozenset()
-    assert declared_migration_tensors(None, build_model(_net_cfg(16))) == frozenset()
+    migration = derive_resume_migration(arch, _net_cfg(16), build_model(_net_cfg(16)))
+    assert migration.changed == {"aux_policy_head_dim": (None, 16)}
+    assert migration.tensors == _AUX_TENSORS
+    assert migration.tensors_by_key == {"aux_policy_head_dim": tuple(sorted(_AUX_TENSORS))}
+    assert derive_resume_migration(arch, _net_cfg(None), build_model(_net_cfg(None))).changed == {}
+    assert derive_resume_migration(None, _net_cfg(16), build_model(_net_cfg(16))).tensors == frozenset()
+    # No live config (a trainer built without one): nothing is derivable, so
+    # any tensor loss refuses as undeclared.
+    assert derive_resume_migration(arch, None, build_model(_net_cfg(16))).tensors == frozenset()
 
 
-def test_a_loss_outside_the_declared_migration_still_refuses(tmp_path: Path) -> None:
+def test_a_loss_outside_an_acknowledged_migration_still_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     ckpt_dir = _migration_checkpoint(tmp_path, donor_aux=None)
     payload = torch.load(ckpt_dir / "trainer.pt", map_location="cpu", weights_only=False)
     victim = next(k for k in payload["model"] if k.startswith("value"))
     del payload["model"][victim]
     torch.save(payload, ckpt_dir / "trainer.pt")
+    monkeypatch.setenv(RESUME_ACCEPT_MIGRATION_ENV, "aux_policy_head_dim")
     with pytest.raises(IncompleteResumeCheckpointError, match="declared migration") as info:
         _resume_net(tmp_path, ckpt_dir, aux=16)
     assert victim in str(info.value)
     assert "policy_soft.q.weight" not in str(info.value)
+
+
+def test_an_emptied_optimizer_state_in_a_trained_checkpoint_refuses(tmp_path: Path) -> None:
+    ckpt_dir, _ = _complete_checkpoint(tmp_path)
+    payload = torch.load(ckpt_dir / "trainer.pt", map_location="cpu", weights_only=False)
+    assert payload["opt"]["state"]
+    assert int(payload["step"]) > 0
+    payload["opt"]["state"] = {}
+    torch.save(payload, ckpt_dir / "trainer.pt")
+    _assert_refused(tmp_path, ckpt_dir, "no per-parameter moments")
+
+
+def test_an_untrained_checkpoint_may_have_no_optimizer_state(tmp_path: Path) -> None:
+    ckpt_dir, _ = _complete_checkpoint(tmp_path)
+    payload = torch.load(ckpt_dir / "trainer.pt", map_location="cpu", weights_only=False)
+    payload["opt"]["state"] = {}
+    payload["step"] = 0
+    torch.save(payload, ckpt_dir / "trainer.pt")
+    assert _resume(tmp_path, ckpt_dir)[0].startup_source == "checkpoint"
+
+
+@pytest.mark.parametrize("bad_row", [["broken"], [1.0, "x", 0.1], [float("nan"), 0.5, 0.1], [1.0, 0.5]])
+def test_a_malformed_pid_history_row_refuses_a_strict_resume(bad_row: list) -> None:
+    state = _pid_state()
+    state["regret_history"] = [*state["regret_history"], bad_row]
+    with pytest.raises(IncompleteResumeCheckpointError, match="pid_restore_fallbacks"):
+        _init_pid(_pid_tc(), {}, state, None, require_complete=True)
+    state["regret_history"] = state["regret_history"][:-1]
+    _init_pid(_pid_tc(), {}, state, None, require_complete=True)

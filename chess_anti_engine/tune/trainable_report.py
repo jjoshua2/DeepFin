@@ -328,6 +328,10 @@ def _save_trial_checkpoint(
                 {"resume_reset_nonfinite_zclip": True}
                 if getattr(trainer, "resume_reset_nonfinite_zclip", False) else {}
             ),
+            **(
+                {"resume_accepted_migration": trainer.resume_accepted_migration}
+                if getattr(trainer, "resume_accepted_migration", None) else {}
+            ),
         }, sort_keys=True, indent=2),
     )
     return Checkpoint.from_directory(str(ckpt_dir))
@@ -1480,6 +1484,15 @@ def _test_and_drift_dict(
     return test_dict
 
 
+def _accepted_migration_columns(accepted: Any) -> dict[str, str]:
+    keys = accepted.get("keys", {}) if isinstance(accepted, dict) else {}
+    tensors = accepted.get("tensors", []) if isinstance(accepted, dict) else []
+    return {
+        "resume_accepted_migration_keys": "|".join(str(k) for k in keys),
+        "resume_accepted_migration_tensors": "|".join(str(t) for t in tensors),
+    }
+
+
 def _build_report_dict(
     *,
     tc: TrialConfig,
@@ -1742,6 +1755,10 @@ def _build_report_dict(
         # in from train_metrics_dict below (docs/rl_loop_audit.md I19).
         "opt_lr_final": float(trainer.opt.param_groups[0]["lr"]),
         "peak_lr": float(getattr(trainer, "_peak_lr", 0.0)),
+        # Stable, comma-free columns (Ray's CSV logger fixes the header at row 1;
+        # monitor_pbt.sh splits on commas): the config-owned keys and tensors of
+        # an ACKNOWLEDGED resume migration, "" on every other run.
+        **_accepted_migration_columns(getattr(trainer, "resume_accepted_migration", None)),
         "w_wdl": float(trainer.w_wdl),
         "w_soft": float(trainer.w_soft),
         "w_categorical": float(trainer.w_categorical),
