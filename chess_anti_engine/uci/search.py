@@ -4861,15 +4861,12 @@ class SearchWorker:
     ) -> float:
         # Opt-in abandon (ponder / `go infinite` only, `_run_one_chunk`'s
         # ``abandon_on_stop``): polled between NN batches; True discards the
-        # in-flight remainder of this chunk.
-        abandoned = [False]
-
+        # in-flight remainder of this chunk. The action returned for an
+        # abandoned chunk is the visit leader of its completed simulations,
+        # ties broken by the halving score (`gumbel_c._abandoned_answer`).
         def _abandon() -> bool:
             assert abandon_event is not None
-            if abandon_event.is_set():
-                abandoned[0] = True
-                return True
-            return False
+            return abandon_event.is_set()
 
         gumbel_result = run_gumbel_root_many_c(
             model=None,
@@ -4907,7 +4904,10 @@ class SearchWorker:
   # `self._vloss_weight`; this one silently did not, so the knob (and its UCI
   # `--vloss-weight` flag) was dead on the only path that uses Gumbel.
             vloss_weight=self._vloss_weight,
-            abandon_fn=_abandon if abandon_event is not None else None,
+  # `root_full_width` (never set by UCI) has no abandon point: gumbel_c refuses
+  # the pair, so such a configuration keeps the uninterruptible chunk.
+            abandon_fn=(_abandon if abandon_event is not None and not self._cfg.root_full_width
+                        else None),
         )
         _, actions, values, _, tree, root_ids = gumbel_result[:6]
         self._tree = tree
@@ -4923,12 +4923,6 @@ class SearchWorker:
         rid = int(root_ids[0])
         if rid < 0:
             self._root_id = None
-            self._last_gumbel_action_idx = None
-        elif abandoned[0]:
-            # Sequential halving stopped mid-round: its survivor is not a
-            # finished choice. The answer is the visit leader among completed
-            # simulations (`_build_final_search_result` without a survivor).
-            self._root_id = rid
             self._last_gumbel_action_idx = None
         else:
             self._root_id = rid

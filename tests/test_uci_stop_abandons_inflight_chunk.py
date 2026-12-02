@@ -24,7 +24,8 @@ import pytest
 from chess_anti_engine.mcts._mcts_tree import MCTSTree
 from chess_anti_engine.mcts.gumbel import GumbelConfig
 from chess_anti_engine.mcts.gumbel_c import run_gumbel_root_many_c
-from chess_anti_engine.moves import index_to_move
+from chess_anti_engine.mcts.gumbel import _completed_q_transform
+from chess_anti_engine.moves import index_to_move, move_to_index
 from chess_anti_engine.uci.search import SearchWorker
 from chess_anti_engine.uci.time_manager import Deadline
 from tests.test_uci_info_line_protocol import _SpreadEvaluator
@@ -170,27 +171,32 @@ def test_abandoning_at_every_batch_boundary_leaves_a_consistent_reusable_tree() 
     assert fired_somewhere == n_batches - 1  # every boundary really abandoned
 
 
-def test_an_abandon_inside_the_full_width_prelude_leaves_nothing_pending() -> None:
-    """`root_full_width` runs the chunk as several start/drain phases; a stop in
-    an early phase must also discard what the later phases start, not leave
-    their batches pending with virtual loss on the tree."""
+def test_root_full_width_refuses_an_abandon_hook_and_uci_does_not_pass_one() -> None:
+    """The full-width prelude runs as several one-batch native searches with no
+    abandon point, so `run_gumbel_root_many_c` refuses ``abandon_fn`` with it
+    (UCI never sets `root_full_width`); a UCI worker so configured keeps the
+    uninterruptible chunk instead of raising on `stop`."""
     board = chess.Board(FEN)
-    for k in (1, 2, 3):
-        ev = _CountingEvaluator()
-        w = SearchWorker(
-            ev, device="cpu", chunk_sims=256, n_walkers=1,
-            gumbel_cfg=GumbelConfig(simulations=256, topk=16, temperature=0.0,
-                                    add_noise=False, root_full_width=True),
+    with pytest.raises(ValueError, match="not supported with root_full_width"):
+        run_gumbel_root_many_c(
+            None, [board], device="cpu", rng=np.random.default_rng(0),
+            cfg=GumbelConfig(simulations=64, topk=8, temperature=0.0, add_noise=False,
+                             root_full_width=True),
+            evaluator=_CountingEvaluator(), abandon_fn=lambda: False,
         )
-        w._minibatch_size = 16
-        try:
-            completed, _ = _abandon_after(w, ev, board, k, 256)
-            assert w._tree is not None
-            assert w._root_id is not None
-            assert _assert_tree_consistent(w._tree, w._root_id) == completed
-            assert w._tree.abandon_gumbel_sims() is False
-        finally:
-            w.close()
+    ev = _CountingEvaluator()
+    w = SearchWorker(
+        ev, device="cpu", chunk_sims=256, n_walkers=1,
+        gumbel_cfg=GumbelConfig(simulations=256, topk=16, temperature=0.0,
+                                add_noise=False, root_full_width=True),
+    )
+    w._minibatch_size = 16
+    try:
+        completed, fired = _abandon_after(w, ev, board, 1, 256)
+        assert not fired  # ran to the end of the chunk
+        assert completed >= 256
+    finally:
+        w.close()
 
 
 class _SaltedEvaluator(_CountingEvaluator):
@@ -370,8 +376,9 @@ def test_a_hook_that_never_fires_changes_nothing_node_for_node() -> None:
 def test_a_stopped_open_ended_search_answers_with_the_visit_leader(walkers: int) -> None:
     """`stop` in a ponder / `go infinite` phase: the classic chunk abandons at
     the next batch (walkers 2 already stop between walker batches), and the
-    answer is the legal visit leader of the completed simulations -- not a
-    mid-round halving survivor."""
+    answer is a legal visit leader of the completed simulations
+    (`test_an_early_abandon_breaks_visit_ties_by_the_halving_score` pins
+    which one)."""
     board = chess.Board(FEN)
     ev = _CountingEvaluator()
     w = _worker(ev, chunk=2048, walkers=walkers)
@@ -397,13 +404,114 @@ def test_a_stopped_open_ended_search_answers_with_the_visit_leader(walkers: int)
         assert 0 < completed < 2048, completed  # stopped inside the first chunk
         assert result.nodes == completed
         visits = _visits_by_action(tree, root)
-        leader = max(visits, key=lambda a: visits[a])
+        top = max(visits.values())
+        played = move_to_index(chess.Move.from_uci(result.bestmove_uci), board)
+        assert visits[int(played)] == top  # a visit leader
         if walkers == 1:
-            assert w._last_gumbel_action_idx is None  # no survivor of an unfinished round
-            assert result.bestmove_uci == index_to_move(leader, board).uci()
+            assert w._last_gumbel_action_idx == int(played)
             assert ev.calls <= 6 + 1  # the batch in flight at the stop, at most one more
     finally:
         w.close()
+
+
+def _abandoned_root(seed: int, batches: int) -> tuple[int, Any]:
+    """`run_gumbel_root_many_c` on a fresh tree, told to stop after ``batches``
+    drain batches: (returned action, the root's statistics)."""
+    from chess_anti_engine.mcts.gumbel_c import RootSearchStats
+
+    ev = _SaltedEvaluator(seed)
+    stop = threading.Event()
+    ev.after, ev.event = _ROOT_EVAL_CALLS + batches, stop
+    stats: list[RootSearchStats | None] = [None]
+    cfg = GumbelConfig(simulations=2048, topk=16, temperature=0.0, add_noise=False)
+    res = run_gumbel_root_many_c(
+        None, [chess.Board(_BIAS_FENS[seed % len(_BIAS_FENS)])], device="cpu",
+        rng=np.random.default_rng(0), cfg=cfg, evaluator=ev, tree=MCTSTree(),
+        target_batch=16, abandon_fn=stop.is_set, root_stats_out=stats,
+    )
+    assert ev.calls == _ROOT_EVAL_CALLS + batches  # it really stopped there
+    return int(res[1][0]), (stats[0], cfg)
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2, 3])
+def test_an_early_abandon_breaks_visit_ties_by_the_halving_score(seed: int) -> None:
+    """A stop inside the first round leaves its candidates tied on visits. The
+    answer is the tied child with the best halving score (no noise here: log
+    prior + sigma(completed Q)), recomputed here independently of the C ranking
+    with the Python reference transform -- never the first child in array
+    order."""
+    for batches in (1, 2, 3, 5, 8):
+        action, (st, cfg) = _abandoned_root(seed, batches)
+        assert st is not None
+        visits = np.asarray(st.visits)
+        top = visits.max()
+        tied = np.flatnonzero(visits == top)
+        sigma = _completed_q_transform(
+            actions=st.legal, priors=np.exp(st.log_prior), visits=visits,
+            qvalues=np.asarray(st.completed_q), raw_value=st.net_value, cfg=cfg, root=True,
+        )
+        score = np.asarray(st.log_prior) + np.asarray(sigma)
+        want = int(st.legal[tied[int(np.argmax(score[tied]))]])
+        assert action == want, (seed, batches, action, want, len(tied))
+
+
+def test_a_ponderhit_after_an_early_abandon_continues_the_tree() -> None:
+    """`ponderhit` ends the ponder phase like `stop`; the real phase then
+    searches the same tree. After an abandon at the second batch, a node-bounded
+    search on the same worker completes its chunks, keeps the tree consistent,
+    and plays its finished halving survivor."""
+    board = chess.Board(FEN)
+    ev = _CountingEvaluator()
+    w = _worker(ev, chunk=256)
+    stop = threading.Event()
+    ev.after, ev.event = _ROOT_EVAL_CALLS + 2, stop
+    try:
+        first = w.run(board, stop_event=stop, deadline=Deadline(None), max_nodes=None,
+                      stop_sensitive=True)
+        assert 0 < first.nodes < 256
+        ev.after = ev.event = None
+        second = w.run(board, stop_event=threading.Event(), deadline=Deadline(None),
+                       max_nodes=first.nodes + 512)
+        assert w._tree is not None
+        assert w._root_id is not None
+        total = _assert_tree_consistent(w._tree, w._root_id)
+        assert second.nodes >= 256  # completed chunks
+        assert total >= first.nodes + second.nodes - 1  # the abandoned visits were kept
+        assert w._last_gumbel_action_idx is not None
+        assert second.bestmove_uci == index_to_move(w._last_gumbel_action_idx, board).uci()
+    finally:
+        w.close()
+
+
+@pytest.mark.parametrize(("kwargs", "expect_handle"), [
+    ({"deadline_ms": 400, "max_nodes": None}, False),  # a clocked `go`
+    ({"deadline_ms": None, "max_nodes": 600}, False),  # `go nodes`
+    ({"deadline_ms": None, "max_nodes": 600, "stop_sensitive": True}, True),  # ponder / infinite
+])
+def test_only_an_open_ended_run_hands_the_search_an_abandon_handle(
+    monkeypatch: pytest.MonkeyPatch, kwargs: dict[str, Any], expect_handle: bool,
+) -> None:
+    """The handle `SearchWorker.run` passes into `_run_gumbel_chunk`: None for a
+    clocked `go` and for `go nodes`, the phase's stop event for ponder /
+    `go infinite`."""
+    board = chess.Board(FEN)
+    w = _worker(_CountingEvaluator(), chunk=256)
+    seen: list[Any] = []
+    real = w._run_gumbel_chunk
+
+    def spy(*args: Any, **kw: Any) -> float:
+        seen.append(kw.get("abandon_event"))
+        return real(*args, **kw)
+
+    monkeypatch.setattr(w, "_run_gumbel_chunk", spy)
+    stop = threading.Event()
+    try:
+        deadline_ms = kwargs.pop("deadline_ms")
+        w.run(board, stop_event=stop, deadline=Deadline(deadline_ms), **kwargs)
+    finally:
+        w.close()
+    assert seen
+    assert all((h is stop) if expect_handle else (h is None) for h in seen), seen
 
 
 def test_timed_and_node_bounded_searches_never_abandon() -> None:

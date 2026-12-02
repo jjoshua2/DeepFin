@@ -479,11 +479,28 @@ def test_uci_searchmoves_uses_filtered_gumbel_path_with_walkers(
         # The fake chunk touched no tree, so the real count (root visit growth)
         # is 0 — the requested chunk is no longer reported as completed.
         assert completed == 0
+        # The exact call the UCI path makes into the classic Gumbel search. A
+        # chunk outside an open-ended phase (a clocked `go`, `go nodes`) passes
+        # no abandon handle: the chunk in flight is never cut short.
         assert calls == [
             (
                 "gumbel",
                 (4, board, None, allowed),
-                {"allow_terminal_shortcuts": True, "witness_stop_fn": None},
+                {"allow_terminal_shortcuts": True, "witness_stop_fn": None,
+                 "abandon_event": None},
+            ),
+        ]
+        # Mirrored: a ponder / `go infinite` chunk (`abandon_on_stop`) hands the
+        # very stop event it polls to the search as its abandon handle.
+        calls.clear()
+        stop = threading.Event()
+        worker._run_one_chunk(4, board, stop, None, allowed, True, abandon_on_stop=True)
+        assert calls == [
+            (
+                "gumbel",
+                (4, board, None, allowed),
+                {"allow_terminal_shortcuts": True, "witness_stop_fn": None,
+                 "abandon_event": stop},
             ),
         ]
     finally:

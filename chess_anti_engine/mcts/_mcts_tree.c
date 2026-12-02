@@ -1684,7 +1684,13 @@ static int32_t gss_begin_round(GumbelSimState *g, const TreeData *t) {
 
 /* Score candidates and halve: keep top half for each active board.
  * Pure C, no Python. */
-static void gss_score_and_halve(GumbelSimState *g, TreeData *t) {
+/* Score each active board's candidates (gumbel + log prior + sigma(Q), the
+ * sequential-halving score) and sort them best first. rank_only = 0: one
+ * halving round -- the budget is charged and the top 1/halving_div kept.
+ * rank_only = 1 (`abandon_gumbel_sims`): the candidates are only re-ranked by
+ * the current tree, nothing is charged or eliminated, so cands_flat[0] is the
+ * best-scored candidate of an unfinished round. */
+static void gss_score_candidates(GumbelSimState *g, TreeData *t, int rank_only) {
     /* Reusable action->child-slot map (sentinel -1). Allocated once, dirty
      * entries are cleared after each board so subsequent boards start clean. */
     int16_t action_to_slot[GSS_POLICY_SIZE];
@@ -1695,8 +1701,10 @@ static void gss_score_and_halve(GumbelSimState *g, TreeData *t) {
         int32_t n_cands = g->cands_count[bi];
 
         /* Always deduct budget, even for 1 candidate */
-        g->budget_remaining[bi] -= g->visits_per_action[bi] * n_cands;
-        if (g->budget_remaining[bi] < 0) g->budget_remaining[bi] = 0;
+        if (!rank_only) {
+            g->budget_remaining[bi] -= g->visits_per_action[bi] * n_cands;
+            if (g->budget_remaining[bi] < 0) g->budget_remaining[bi] = 0;
+        }
 
         if (n_cands <= 1) continue;
         /* Clamp here rather than assert — an upstream bug producing >64 cands
@@ -1801,6 +1809,7 @@ static void gss_score_and_halve(GumbelSimState *g, TreeData *t) {
         int32_t keep = (n_cands + div - 1) / div;
         if (keep < 1) keep = 1;
         if (keep >= n_cands) keep = n_cands - 1;  /* guarantee progress */
+        if (rank_only) keep = n_cands - 1;  /* sort them all, eliminate none */
         for (int32_t k = 0; k < keep; k++) {
             int32_t best = k;
             for (int32_t j = k + 1; j < n_cands; j++) {
@@ -1819,13 +1828,17 @@ static void gss_score_and_halve(GumbelSimState *g, TreeData *t) {
                 g->gumbels[coff + best] = tmp_g;
             }
         }
-        g->cands_count[bi] = keep;
+        if (!rank_only) g->cands_count[bi] = keep;
 
         /* Clear the dirty slots we wrote so the map stays -1 for next board. */
         for (int32_t j = 0; j < n_ch; j++) {
             action_to_slot[t->child_action[off + j]] = -1;
         }
     }
+}
+
+static void gss_score_and_halve(GumbelSimState *g, TreeData *t) {
+    gss_score_candidates(g, t, 0);
 }
 
 /* Build query arrays for one batch of reps. Returns number of queries built.
@@ -4455,7 +4468,9 @@ static PyObject *MCTSTree_gumbel_buffer_full_flushes(MCTSTreeObject *self, PyObj
  * then a completed backup: leaves are only visited by `gss_finish_batch`, and
  * terminals were backed up when they were collected. Nodes allocated for the
  * discarded leaves stay unexpanded with N = 0 (a later search evaluates them
- * as new leaves). Returns False (nothing changed) when no batch is pending.
+ * as new leaves). The candidates are re-ranked by the halving score on the
+ * completed simulations (`gss_score_candidates`, rank only), best first.
+ * Returns False (nothing changed) when no batch is pending.
  * Opt-in: only a caller that asks for it (the UCI engine on `stop`) calls it. */
 static PyObject *MCTSTree_abandon_gumbel_sims(MCTSTreeObject *self, PyObject *Py_UNUSED(args)) {
     GumbelSimState *g = &self->gsim;
@@ -4473,6 +4488,10 @@ static PyObject *MCTSTree_abandon_gumbel_sims(MCTSTreeObject *self, PyObject *Py
     s->term_path_flat_used = 0;
     g->q_resume = -1;
     g->q_pending_n = 0;
+    /* Rank the unfinished round's candidates by the halving score on the
+     * completed simulations, so get_gumbel_remaining()[0] is the round's
+     * current best rather than whatever order the last halving left. */
+    gss_score_candidates(g, &self->tree, 1);
     g->phase = 2;
     Py_RETURN_TRUE;
 }
