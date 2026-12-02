@@ -269,14 +269,17 @@ def test_resume_refuses_a_log_adjudicated_under_another_rule(tmp_path: Path) -> 
     assert match.load_match_resume(pre_key, settings=now, openings=[opening]).rows
 
 
+@pytest.mark.parametrize("draw_rule", ["claimable", "threefold"])
 @pytest.mark.parametrize(("path", "rule"), [("/tb", match.SYZYGY_ADJUDICATION_RULE), ("", "none")])
-def test_game_log_settings_record_the_adjudication_rule(path: str, rule: str) -> None:
+def test_game_log_settings_record_the_adjudication_rule(path: str, rule: str, draw_rule: str) -> None:
     import argparse
 
+    # draw_rule is required on the namespace (#1604): a caller without the
+    # option must fail loudly rather than default to a rule.
     args = argparse.Namespace(
         engine_a="a", engine_b="b", label_a="A", label_b="B", games=2, clock_grace_ms=0,
         max_plies=100, openings=None, openings_limit=None, openings_offset=0,
-        syzygy_adjudicate_path=path, syzygy_adjudicate_max_pieces=6,
+        syzygy_adjudicate_path=path, syzygy_adjudicate_max_pieces=6, draw_rule=draw_rule,
     )
     settings = match.match_game_log_settings(
         args, time_ms_a=1, time_ms_b=1, nodes_a=None, nodes_b=None, clock_base_a=None,
@@ -285,3 +288,6 @@ def test_game_log_settings_record_the_adjudication_rule(path: str, rule: str) ->
         openings=[chess.Board()],
     )
     assert settings["syzygy_adjudication_rule"] == rule
+    # The legacy rule keeps a pre-#1604 log's identity; any other rule is in it.
+    assert settings.get("draw_rule", "claimable") == draw_rule
+    assert ("draw_rule" in settings) == (draw_rule != "claimable")

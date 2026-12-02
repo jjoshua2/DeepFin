@@ -347,6 +347,11 @@ def command(m: dict[str, Any], rt: dict[str, Any], stage: str, out: Path) -> lis
         "16",
         "--max-plies",
         "300",
+        # #1604: this screen's protocol (and the expected settings cpu_probe
+        # derives) were frozen under the legacy claimable rule; pin it rather
+        # than inherit the arena's new threefold default.
+        "--draw-rule",
+        "claimable",
         "--temperature",
         "0.1",
         "--search-shape",
