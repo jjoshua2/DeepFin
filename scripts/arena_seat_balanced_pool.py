@@ -156,6 +156,9 @@ LEGACY_OPTIONAL = ("buffer_full_flushes", "eval_max_batch_realised")
 # compared by ``check_devices``: comparable recorded identities, or equal strings on rows without one.
 DEVICE_FIELD = "device"
 STRICT_ROW_FIELDS = tuple(f for f in ROW_MATCH_FIELDS if f != DEVICE_FIELD)
+# A CPU seat on a CPU-only torch records torch_cuda=None: a real value (no CUDA build), not
+# an unread one. Still compared, so CPU-only and CUDA builds do not pool.
+CPU_NULLABLE_IDENTITY_KEYS = frozenset({"torch_cuda"})
 
 Games = dict[tuple[int, int], dict[str, Any]]
 
@@ -721,7 +724,8 @@ def check_devices(rows: Sequence[tuple[str, dict[str, Any]]],
     present = {name: comparable_identity(ident) for name, ident in identities.items() if isinstance(ident, dict)}
     keys = sorted({k for ident in present.values() for k in ident})
     for name, ident in present.items():
-        unknown = [k for k in keys if ident.get(k) is None]
+        unknown = [k for k in keys if ident.get(k) is None
+                   and not (ident.get("type") == "cpu" and k in CPU_NULLABLE_IDENTITY_KEYS)]
         if unknown:
             problems.append(f"{name} ({devices[name]}): unknown {', '.join(unknown)}")
     for (name, _row), run_games in zip(rows, games or [None] * len(rows), strict=True):

@@ -759,6 +759,19 @@ def test_one_device_string_pools_as_before_with_no_device_record(tmp_path: Path)
     assert old["result"] == rep["result"]
 
 
+def test_cpu_runs_on_a_cpu_only_torch_pool_as_before(tmp_path: Path) -> None:
+    """Codex on b068a1023: a CPU-only torch records torch_cuda=None for a CPU seat; that is a
+    value, not an unknown, so one-string CPU reads still pool with no device record."""
+    ident: dict[str, Any] = {"type": "cpu", "torch": "2.10.0+cpu", "torch_cuda": None, "cpu": "x"}
+    cpu = {"device": "cpu", "device_identity": ident}
+    rep = _pair(tmp_path, EX_A, EX_B, a_over=cpu, b_over=cpu)
+    assert "device_check" not in rep
+    with pytest.raises(pool_mod.PoolError, match="in torch_cuda"):        # still compared
+        pool_mod.check_devices([("A", cpu), ("B", {"device": "cpu", "device_identity": {**ident, "torch_cuda": "12.8"}})])
+    with pytest.raises(pool_mod.PoolError, match="unknown cpu"):          # other fields stay strict
+        pool_mod.check_devices([("A", cpu), ("B", {"device": "cpu", "device_identity": {**ident, "cpu": None}})])
+
+
 def test_one_device_string_on_two_card_models_is_refused(tmp_path: Path) -> None:
     """Review of #1590 at 1f85afd4e: cuda:0 as a 5090 and cuda:0 as a 4090 (two machines, or a
     card swap) must not pool on the string alone."""
