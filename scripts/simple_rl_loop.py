@@ -537,6 +537,13 @@ def check_run_config(a: argparse.Namespace, run_dir: Path) -> None:
     if not diff:
         return
     if not a.allow_config_change:
+        if "draw_rule" in diff:
+            # #1604: the new default must not silently switch a pinned run's game rule.
+            was = diff["draw_rule"]["was"]
+            raise SystemExit(f"run settings differ from {path}: {json.dumps(diff, default=str)}; this run was pinned "
+                             f"under the {was} draw rule: pass --draw-rule {was} to continue it as it was pinned. "
+                             "(--allow-config-change switches the rule deliberately from the next stage on, so the "
+                             "run's generations would then be played under different rules)")
         raise SystemExit(f"run settings differ from {path}: {json.dumps(diff, default=str)}; "
                          "pass --allow-config-change to adopt them from the next stage on")
     stored["changes"].append({"diff": diff, "argv": sys.argv})

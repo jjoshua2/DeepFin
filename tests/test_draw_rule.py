@@ -269,7 +269,7 @@ def test_a_run_pinned_before_the_flag_resumes_only_under_its_own_rule(tmp_path, 
     (run / "run_config.json").write_text(json.dumps(stored))
     loop.check_run_config(loop.parser().parse_args([*argv, "--draw-rule", legacy]), run)
     other = "threefold" if legacy == "claimable" else "claimable"
-    with pytest.raises(SystemExit, match=r"run settings differ.*draw_rule"):
+    with pytest.raises(SystemExit, match=rf"run settings differ.*draw_rule.*pass --draw-rule {legacy} to continue"):
         loop.check_run_config(loop.parser().parse_args([*argv, "--draw-rule", other]), run)
     assert loop.parser().parse_args(argv).draw_rule == "threefold"
 
@@ -295,3 +295,95 @@ def test_claimable_is_python_chess_claim_draw_ply_by_ply() -> None:
             b.push_uci(u)
             assert outcome_for_rule(b, DRAW_RULE_CLAIMABLE) == b.outcome(claim_draw=True)
             assert result_for_rule(b, DRAW_RULE_CLAIMABLE) == b.result(claim_draw=True)
+
+
+@pytest.mark.parametrize("rule", ["claimable", "threefold"])
+def test_the_simple_rl_arena_is_launched_under_the_runs_rule(tmp_path, rule) -> None:
+    # A claimable run must not be evaluated under the threefold default (review M5).
+    from scripts import simple_rl_loop as loop
+
+    from chess_anti_engine.simple_rl.evaluate import arena_command
+    a = loop.parser().parse_args(["run", "--run-dir", str(tmp_path / "r"), "--openings-dir", str(tmp_path),
+                                  "--generations", "1", "--random-init", "--eval-opening-plies", "16",
+                                  "--draw-rule", rule])
+    settings = loop.eval_settings(a)
+    assert settings.draw_rule == rule
+    cmd = arena_command(candidate=tmp_path / "a.pt", reference=tmp_path / "b.pt", openings_pgn=tmp_path / "o.pgn",
+                        out=tmp_path / "out.jsonl", label="x", settings=settings)
+    assert cmd[cmd.index("--draw-rule") + 1] == rule
+
+
+# ---------------------------------------------------------------------------
+# The strict verifier re-resolves under the RECORDED rule (review M9)
+# ---------------------------------------------------------------------------
+
+def _verify_shuffle(monkeypatch, cfg_rule: str | None, played_rule: str):
+    """Seven knight-shuffle plies from the start: claimable, not a threefold.
+    The game was played (and its witness resolved) under ``played_rule``; the
+    producer config records ``cfg_rule`` (None = written before the field)."""
+    from types import SimpleNamespace
+    from typing import Any, cast
+
+    from chess_anti_engine import verified_outcome
+    from chess_anti_engine.encoding import rep_fix
+    from chess_anti_engine.moves.encode import move_to_index
+    from chess_anti_engine.selfplay.finalize import _stable_game_id
+    from chess_anti_engine.selfplay.strict_tb import StrictSelfplayTablebase
+    from chess_anti_engine.utils import syzygy_config
+
+    monkeypatch.setattr(syzygy_config, "validate_selfplay_syzygy", lambda _cfg: None)
+    monkeypatch.setattr(rep_fix, "current", lambda: True)
+    owner = object.__new__(StrictSelfplayTablebase)
+    owner.tablebase = cast(Any, SimpleNamespace(wdl={}, dtz={}, probe_wdl=None, probe_dtz=None))
+    owner._closed = False
+    owner.asset_inventory_sha256 = "a" * 64
+    path = "/nonexistent/syzygy"
+    verifier = object.__new__(verified_outcome.VerifiedOutcomeVerifier)
+    verifier.closed, verifier.path, verifier.collection_uuid, verifier.concurrent_slots = False, path, "u", 1
+    verifier.owner = owner
+    for k in ("source_revision", "actor_sha256", "served_state_sha256", "run_uuid", "generation"):
+        setattr(verifier, k, "x")
+    board = chess.Board()
+    played = []
+    for u in KNIGHTS + KNIGHTS[:3]:
+        move = chess.Move.from_uci(u)
+        played.append(move_to_index(move, board))
+        board.push(move)
+    witness = owner.resolve(board.copy(stack=True), move_offset=len(played), draw_rule=played_rule)
+    result = witness.result
+    natural = result_for_rule(board, played_rule)
+    cfg = {"syzygy_outcome_mode": "rule50_match_v1", "syzygy_rescore_policy": True, "syzygy_path": path,
+           "stockfish_syzygy_path": path, "history_rep_fix": True, "max_plies": len(played)}
+    if cfg_rule is not None:
+        cfg["draw_rule"] = cfg_rule
+    start = {"start_ordinal": 0, "slot": 0, "is_selfplay": True, "root_fen": START, "opening_moves": [],
+             "start_fen": START, "start_ply": 0, "opening_source": "book"}
+    audit = {"start": start, "played_move_indices": played, "final_fen": board.fen(), "total_plies": len(played),
+             "native_result": str(CBoard.from_board(board).result()), "cap_reached": True,
+             "game_id": _stable_game_id(start_fen=START, opening_source="book",
+                                        move_trace=",".join(str(x) for x in played), result=result,
+                                        total_plies_played=len(played)),
+             "tablebase_witness": verified_outcome.plain(witness), "tablebase_rescore_result": None, "result": result,
+             "resolved_result": result, "natural_result": natural,
+             "resolution": "natural" if witness.origin == "NATURAL" else "unresolved",
+             "retained_samples": 0, "tablebase_policy_applied_plies": [], "tablebase_policy_abstained_plies": [],
+             "records": []}
+    planned = {"start_ordinal": 0, "physical_game_id": "u:0", "root_fen": START, "opening_moves": []}
+    return witness, verifier.verify(audit, planned, cfg)
+
+
+@pytest.mark.parametrize(("cfg_rule", "played_rule", "origin"), [
+    ("threefold", "threefold", "UNRESOLVED"),   # a claimable position plays on under threefold
+    ("claimable", "claimable", "NATURAL"),
+    (None, "claimable", "NATURAL"),             # a config before the field: claimable
+])
+def test_the_verifier_re_resolves_under_the_recorded_rule(monkeypatch, cfg_rule, played_rule, origin) -> None:
+    witness, proof = _verify_shuffle(monkeypatch, cfg_rule, played_rule)
+    assert witness.origin == origin
+    assert proof.payload["scientific_class"] == origin
+
+
+@pytest.mark.parametrize(("cfg_rule", "played_rule"), [("threefold", "claimable"), ("claimable", "threefold")])
+def test_the_verifier_refuses_a_game_played_under_another_rule(monkeypatch, cfg_rule, played_rule) -> None:
+    with pytest.raises(ValueError, match="differ from witness"):
+        _verify_shuffle(monkeypatch, cfg_rule, played_rule)
