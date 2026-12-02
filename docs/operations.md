@@ -545,10 +545,70 @@ Recovery depends on the cause:
   with full trainer state. Note that `salvage-export` skips folders that hold only
   sidecars (`salvage.py:134`).
 
+Replay window, torch RNG and scheduler (since #1627):
+- **Replay:** each checkpoint banks the window's identity in `replay_identity.json`:
+  every shard's name and row count, oldest first, plus a SHA-256 over that list. It
+  does not hash row content. Before the buffer opens, a same-trial resume checks the
+  replay directory against the record. The rule is the *shape* of what survives, not
+  how much was trimmed: the surviving recorded shards must be a contiguous
+  newest-side suffix of the record with unchanged row counts, and any newer shards
+  may follow. That covers a lowered `replay_window_max`, which trims with no new
+  data. The oldest survivor alone may be short: a kill during a trim's `rmtree`
+  leaves it that way. It is accepted only while some other recorded or newer shard
+  still holds rows, and then the resume finishes deleting it before the buffer opens.
+  Under an accepted `CAE_RESUME_ACCEPT_REPLAY` it is left in place for the buffer's
+  own window rule, and a refused resume deletes nothing.
+  The resume refuses on a hole, any other changed row count, an unrecorded shard at
+  or below the newest recorded index, every recorded shard gone with nothing newer, a
+  short oldest survivor holding the only rows left, or a damaged record.
+- **Escape hatches.** Each refusal prints the exact variable and value that accepts
+  it. Each acceptance is logged at WARNING and recorded in `trial_meta.json` and the
+  result row. Leaving a variable set when nothing needs it refuses (a stale value).
+  - `CAE_RESUME_ACCEPT_REPLAY=<fingerprint>` accepts the replay directory exactly as
+    it is now (`replay_identity.directory_fingerprint`). Recorded as
+    `resume_accepted_replay` and `resume_replay_accepted_fingerprint`.
+  - `CAE_RESUME_ACCEPT_RNG_RESET=1` accepts a CUDA resume that cannot install the
+    recorded torch generator state. Recorded as `resume_accepted_rng_reset` and
+    `resume_torch_rng=accepted_reset`.
+- **torch RNG:** `trainer.pt` saves torch's CPU generator state, plus CUDA when CUDA
+  is initialised. Only a same-trial resume installs it; a warm start keeps its own
+  seed. A **CPU** resume of a GPU checkpoint installs the CPU state and skips the
+  CUDA states with a WARNING (`resume_torch_rng=cpu_only_cuda_skipped`). A **CUDA**
+  resume that cannot install them refuses.
+- **Scheduler:** the entry must carry the fields its position depends on (sqrt-release:
+  `base_lrs`, `_last_lr`, `last_epoch`; cosine: `last_epoch`, `T_cur`, `T_i`, `T_0`,
+  `T_mult`, `eta_min`, `base_lrs`, `_last_lr`), the recorded `scheduler_class` must
+  match, and those fields must load back equal. Other keys that differ (torch's
+  private bookkeeping, which changes between versions) produce a WARNING.
+- Checkpoints written before #1627 resume as before, with a WARNING. The result row
+  reports `resume_replay_check` (`verified` / `accepted` / `unrecorded` /
+  `not_checked`), `resume_replay_shards_trimmed`, `resume_replay_shards_newer`,
+  `resume_replay_accepted_fingerprint` and `resume_torch_rng`.
+
+**Clearing a restart with a strict CPU resume (read-only).** Run this before
+restarting a run on new code, as #1653 did for live checkpoint 727:
+1. Build a scratch checkpoint folder. Copy in the sidecars (`trial_meta.json`,
+   `pid_state.json`, `rng_state.json`, and `replay_identity.json` when present) from
+   `<trial>/checkpoint_NNNNNN/`. Symlink `trainer.pt` and `holdout.npz` from wherever
+   they live (for 727, the external archive named in the live tree's
+   `docs/nvme_archive_20260917.md`). Symlinks keep the source read-only.
+2. Copy the run's yaml.
+3. Under `CUDA_VISIBLE_DEVICES=`, run a script that does what `train_trial` does, then
+   prints the step, the equal-tensor count and every `CheckpointLoadReport` field:
+   build `TrialConfig` from the copied yaml, rebuild the model with
+   `resume_model_config_from_arch(peek_checkpoint_arch(ckpt), ...)`, construct
+   `Trainer(model, model_config=..., **trainer_kwargs_from_config(config |
+   {"device": "cpu", "use_compile": False}, log_dir=<scratch>))`, and call
+   `_restore_checkpoint_or_salvage(..., trial_id=<owner_trial_id>, ckpt=<scratch dir>)`.
+   The script #1653 used is in its PR body.
+4. To check the replay record against a *copy* of the replay directory, call
+   `_check_replay_identity`. Never point the real buffer at a live directory: opening
+   it trims.
+
 Still unguarded:
-- replay shard contents (no row count is banked)
+- replay shard *contents* (a shard replaced by one with the same name and row count
+  passes; only names and row counts are banked)
 - `holdout.npz` contents (presence is checked when `holdout_rows_saved > 0`)
-- torch's own RNG (never saved)
 - PID values clamped into the live bounds on load
 - `best/` and `gate_state.json`
 

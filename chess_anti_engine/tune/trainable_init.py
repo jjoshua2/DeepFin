@@ -36,7 +36,12 @@ from chess_anti_engine.model import (
 from chess_anti_engine.moves import policy_size_for_encoding
 from chess_anti_engine.replay import ArrayReplayBuffer, DiskReplayBuffer
 from chess_anti_engine.replay.disk_buffer import resume_open_capacity
-from chess_anti_engine.replay.shard import copy_or_link_shard, iter_shard_paths, load_shard_arrays
+from chess_anti_engine.replay.shard import (
+    copy_or_link_shard,
+    delete_shard_path,
+    iter_shard_paths,
+    load_shard_arrays,
+)
 from chess_anti_engine.tune._utils import (
     DURABLE_GATE_STATE,
     SIDECAR_PID_STATE,
@@ -67,6 +72,11 @@ from chess_anti_engine.tune.trainable_config_ops import (
     reject_sf_budget_topology,
 )
 from chess_anti_engine.tune.trainable_metrics import _count_jsonl_rows
+from chess_anti_engine.tune.replay_identity import (
+    SIDECAR_REPLAY_IDENTITY,
+    directory_fingerprint,
+    verify_replay_identity,
+)
 from chess_anti_engine.tune.trial_config import RestoreResult, TrialConfig
 
 log = logging.getLogger(__name__)
@@ -202,6 +212,13 @@ def peek_checkpoint_arch(ckpt) -> dict | None:
 # Optional, with the reason:
 #   holdout.npz       required when trial_meta.json says holdout_rows_saved > 0;
 #                     otherwise optional (a zero-row holdout writes no file)
+#   replay_identity.json  required when trial_meta.json records replay_fingerprint;
+#                     the replay directory is checked against it before the
+#                     buffer opens (``_check_replay_identity``; rules in
+#                     tune/replay_identity.py). Absent on older checkpoints: WARNING.
+#   trainer.pt torch_rng  torch's generator states; installed on a same-trial
+#                     resume, refused if recorded but not installable. Absent on
+#                     older checkpoints: WARNING.
 #   swa_model         present only when SWA is enabled (then required)
 #   arch, opt_param_names, grad_clip_mode, fresh_rl_donor_provenance
 #                     older writers omitted them; each has a defined fallback
@@ -245,6 +262,14 @@ RESUME_RESET_NONFINITE_ZCLIP_ENV = "CAE_RESUME_RESET_NONFINITE_ZCLIP"
 # changed keys, comma-separated, and the set matches the derived set EXACTLY: a
 # subset, a superset, or a value set when nothing changed (stale) all refuse.
 RESUME_ACCEPT_MIGRATION_ENV = "CAE_RESUME_ACCEPT_MIGRATION"
+
+# Accepts a refused replay check for the directory EXACTLY as it is now: the
+# value must equal ``replay_identity.directory_fingerprint`` (printed in the
+# refusal). Set when nothing is refused, or with no record, it refuses (stale).
+RESUME_ACCEPT_REPLAY_ENV = "CAE_RESUME_ACCEPT_REPLAY"
+# Accepts a recorded torch generator state that cannot be installed on a CUDA
+# resume (only the value "1"); stale use refuses.
+RESUME_ACCEPT_RNG_RESET_ENV = "CAE_RESUME_ACCEPT_RNG_RESET"
 
 
 def _plain_name(name: str) -> str:
@@ -380,6 +405,7 @@ def _required_sidecar(ckpt_dir: Path, name: str, what: str, problems: list[str])
 
 def _check_resume_load_report(
     ckpt_dir: Path, trainer, *, migration: ResumeMigration | None = None,
+    torch_rng_why: str | None = None,
 ) -> None:
     """Refuse a same-trial resume that `Trainer.load` restored only in part.
 
@@ -449,7 +475,49 @@ def _check_resume_load_report(
             f"the optimizer moments of {undeclared_moments[:5]} did not fit and were dropped"
         )
     if not report.scheduler_restored:
-        problems.append("the LR scheduler state in trainer.pt was not restored")
+        problems.append(
+            "the LR scheduler state in trainer.pt was not restored"
+            + (f" ({report.scheduler_problem})" if report.scheduler_problem else "")
+        )
+    rng_ack = os.environ.get(RESUME_ACCEPT_RNG_RESET_ENV)
+    rng_failed = report.torch_rng_recorded and not report.torch_rng_restored
+    if rng_failed and rng_ack == "1":
+        msg = (
+            f"[trial] WARNING: {RESUME_ACCEPT_RNG_RESET_ENV}=1 -- torch's generator "
+            f"states in {ckpt_dir}/trainer.pt could not be restored ({torch_rng_why}); "
+            "torch's RNG continues from this process's seed. Recorded in "
+            "trial_meta.json and the result row."
+        )
+        print(msg, flush=True)
+        log.warning(msg)
+        trainer.resume_accepted_rng_reset = True
+    elif rng_failed:
+        problems.append(
+            "torch's generator states in trainer.pt could not be restored"
+            + (f" ({torch_rng_why})" if torch_rng_why else "")
+            + f"; to resume with torch's RNG reset, set {RESUME_ACCEPT_RNG_RESET_ENV}=1"
+        )
+    elif rng_ack is not None:
+        problems.append(
+            f"{RESUME_ACCEPT_RNG_RESET_ENV}={rng_ack} is set but nothing needs it "
+            "(a stale acknowledgement); unset it"
+        )
+    if report.torch_rng_cuda_skipped:
+        msg = (
+            f"[trial] WARNING: resume from {ckpt_dir}: CPU resume -- torch's CPU "
+            "generator was restored; the recorded CUDA generator states were skipped "
+            "(no CUDA here; they drive nothing on CPU)"
+        )
+        print(msg, flush=True)
+        log.warning(msg)
+    if not report.torch_rng_recorded:
+        msg = (
+            f"[trial] WARNING: resume from {ckpt_dir}: trainer.pt records no torch "
+            "generator state (written before #1627); torch's RNG continues from "
+            "this process's seed"
+        )
+        print(msg, flush=True)
+        log.warning(msg)
     if report.swa_expected and not report.swa_restored and not migrated:
         # Under a declared migration the SWA average holds the OLD shapes and
         # cannot load as a whole; it restarts, and the log below says so.
@@ -531,6 +599,20 @@ def _restore_from_ray_checkpoint(
                 f"holdout.npz (the {saved_rows} frozen holdout rows trial_meta.json "
                 "says were saved) is missing"
             )
+    if (
+        same_trial and restored_trial_meta is not None
+        and "replay_fingerprint" in restored_trial_meta
+    ):
+        record = _required_sidecar(
+            ckpt_dir, SIDECAR_REPLAY_IDENTITY, "replay window identity", problems,
+        )
+        if record is not None:
+            if record.get("fingerprint") != restored_trial_meta["replay_fingerprint"]:
+                problems.append(
+                    f"{SIDECAR_REPLAY_IDENTITY} does not match the replay fingerprint "
+                    f"{SIDECAR_TRIAL_META} recorded"
+                )
+            rr.replay_identity = record
     if bool(config.get("sf_pid_enabled", True)):
         rr.restored_pid_state = _required_sidecar(
             ckpt_dir, SIDECAR_PID_STATE, "PID difficulty state", problems,
@@ -567,8 +649,13 @@ def _restore_from_ray_checkpoint(
         trainer.load(maybe)
         rr.startup_source = "checkpoint"
         if same_trial:
+            restore_torch_rng = getattr(trainer, "restore_checkpoint_torch_rng", None)
             _check_resume_load_report(
                 ckpt_dir, trainer,
+                torch_rng_why=(
+                    str(restore_torch_rng() or "") or None
+                    if callable(restore_torch_rng) else "not recorded"
+                ),
                 migration=derive_resume_migration(
                     peek_checkpoint_arch(ckpt),
                     getattr(trainer, "_model_config", None),
@@ -1069,6 +1156,92 @@ def _refresh_replay_after_exploit(
     return current_window
 
 
+def _check_replay_identity(*, restore: RestoreResult, replay_shard_dir: Path) -> None:
+    """Refuse a same-trial resume whose replay directory is not the window the
+    checkpoint recorded (beyond newer shards and oldest-first trimming), unless
+    ``RESUME_ACCEPT_REPLAY_ENV`` names the directory's current fingerprint."""
+    ack = os.environ.get(RESUME_ACCEPT_REPLAY_ENV)
+    if restore.startup_source != "checkpoint" or restore.cross_trial_restore:
+        return
+    if restore.replay_identity is None:
+        if ack:
+            raise IncompleteResumeCheckpointError(
+                f"REFUSING to resume: {RESUME_ACCEPT_REPLAY_ENV}={ack} is set but the "
+                "checkpoint records no replay window identity (a stale "
+                "acknowledgement); unset it"
+            )
+        restore.replay_check = "unrecorded"
+        msg = (
+            f"[trial] WARNING: resume: the checkpoint records no replay window "
+            f"identity (written before #1627); {replay_shard_dir} is used unchecked"
+        )
+        print(msg, flush=True)
+        log.warning(msg)
+        return
+    check, problems = verify_replay_identity(replay_shard_dir, restore.replay_identity)
+    if problems:
+        current = directory_fingerprint(replay_shard_dir)
+        if ack != current:
+            given = (
+                f" ({RESUME_ACCEPT_REPLAY_ENV}={ack} does not match)" if ack else ""
+            )
+            raise IncompleteResumeCheckpointError(
+                f"REFUSING to resume: the replay directory {replay_shard_dir} is not the "
+                "window the checkpoint recorded -- " + "; ".join(problems) + f"{given}. "
+                "Restore the replay directory the run was using, or start a NEW trial "
+                "deliberately. To resume against the directory exactly as it is now, "
+                f"set {RESUME_ACCEPT_REPLAY_ENV}={current}"
+            )
+        restore.replay_check = "accepted"
+        restore.replay_accepted = {"fingerprint": current, "problems": problems}
+        msg = (
+            f"[trial] WARNING: resume: {RESUME_ACCEPT_REPLAY_ENV} accepts the replay "
+            f"directory {replay_shard_dir} (fingerprint {current}) despite: "
+            + "; ".join(problems) + ". Recorded in trial_meta.json and the result row."
+        )
+        print(msg, flush=True)
+        log.warning(msg)
+    else:
+        if ack:
+            raise IncompleteResumeCheckpointError(
+                f"REFUSING to resume: {RESUME_ACCEPT_REPLAY_ENV}={ack} is set but the "
+                f"replay directory {replay_shard_dir} matches the checkpoint's record "
+                "(a stale acknowledgement); unset it"
+            )
+        restore.replay_check = "verified"
+    trimmed = check.trimmed
+    if check.half_deleted is not None and not problems:
+        # Finish the deletion the crashed trim started, so the buffer does not
+        # track (or try to load) a damaged shard. Only on a clean trim shape:
+        # `verify_replay_identity` reports a half-deleted shard only while other
+        # shards still hold rows, and a refusal (raised above) deletes nothing.
+        delete_shard_path(replay_shard_dir / check.half_deleted)
+        msg = (
+            f"[trial] WARNING: resume: {check.half_deleted} was left partly deleted by "
+            "a window trim that did not finish; its deletion was completed"
+        )
+        print(msg, flush=True)
+        log.warning(msg)
+    elif check.half_deleted is not None:
+        # Accepted by fingerprint "exactly as it is now": delete nothing more.
+        # The buffer tracks the short shard and trims it by its own window rule.
+        trimmed -= 1
+        msg = (
+            f"[trial] WARNING: resume: {check.half_deleted} reads fewer rows than "
+            f"recorded; under {RESUME_ACCEPT_REPLAY_ENV} it is left as it is"
+        )
+        print(msg, flush=True)
+        log.warning(msg)
+    restore.replay_shards_trimmed = trimmed
+    restore.replay_shards_newer = check.newer
+    print(
+        f"[trial] resume: replay window {restore.replay_check} against the checkpoint "
+        f"record (trimmed_oldest={trimmed} newer={check.newer} "
+        f"rows_now={check.rows_now})",
+        flush=True,
+    )
+
+
 def _init_replay_buffers(
     *,
     tc: TrialConfig,
@@ -1095,6 +1268,9 @@ def _init_replay_buffers(
 
     current_window = tc.replay_window_start
     replay_shard_dir = _trial_replay_shard_dir(config=config, trial_dir=trial_dir)
+    # BEFORE anything seeds or opens the directory: opening enforces the window,
+    # which deletes shards (see tune.replay_identity for the rules).
+    _check_replay_identity(restore=restore, replay_shard_dir=replay_shard_dir)
     selfplay_shards_dir = work_dir / "selfplay_shards"
     selfplay_shards_dir.mkdir(parents=True, exist_ok=True)
 
