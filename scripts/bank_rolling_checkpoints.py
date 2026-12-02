@@ -101,14 +101,37 @@ def _complete_copy(path: Path) -> Entry | None:
     return None if read is None else read[0]
 
 
+def _walk(root: Path) -> list[tuple[str, Path, os.stat_result]]:
+    """(relative path, path, lstat) of everything under ``root``, sorted by relative path.
+
+    ⚑ Not Path.rglob: rglob silently SKIPS a directory it cannot list (chmod 000,
+    or one that vanishes mid-walk), so a short listing of an intact entry read as
+    a proven digest mismatch, which finished a trim and deleted the entry. Here
+    any error anywhere (an unlistable or vanished directory, a failed lstat)
+    raises OSError, which every caller treats as "cannot be determined".
+    """
+    found: list[tuple[str, Path, os.stat_result]] = []
+    directories = [root]
+    while directories:
+        with os.scandir(directories.pop()) as listing:
+            entries = list(listing)
+        for item in entries:
+            path = Path(item.path)
+            st = item.stat(follow_symlinks=False)
+            found.append((path.relative_to(root).as_posix(), path, st))
+            if stat.S_ISDIR(st.st_mode):
+                directories.append(path)
+    return sorted(found, key=lambda row: row[0])
+
+
 def _payload(root: Path) -> dict[str, list]:
-    """Every file, link and directory under ``root`` except top-level markers, with content digests."""
+    """Every file, link and directory under ``root`` except top-level markers, with content digests.
+
+    Raises OSError if any of it cannot be listed or read (see ``_walk``)."""
     records: dict[str, list] = {}
-    for path in sorted(root.rglob("*")):
-        rel = path.relative_to(root).as_posix()
+    for rel, path, s in _walk(root):
         if rel in _NOT_PAYLOAD:
             continue
-        s = path.lstat()
         if stat.S_ISLNK(s.st_mode):
             records[rel] = ["l", os.readlink(path)]
         elif stat.S_ISDIR(s.st_mode):
@@ -238,36 +261,37 @@ def _pin(path: Path, why: str) -> None:
 def _payload_key(stage: Path) -> list:
     """(path, size, mtime_ns, ctime_ns) per payload file. ctime cannot be set by hand, so a
     repair that restores a file's bytes AND its size and mtime still invalidates the cache."""
-    key = []
-    for path in sorted(stage.rglob("*")):
-        rel = path.relative_to(stage).as_posix()
-        if rel not in _NOT_PAYLOAD:
-            st = path.lstat()
-            key.append([rel, st.st_size, st.st_mtime_ns, st.st_ctime_ns])
-    return key
+    return [[rel, st.st_size, st.st_mtime_ns, st.st_ctime_ns]
+            for rel, _path, st in _walk(stage) if rel not in _NOT_PAYLOAD]
 
 
 MATCH, MISMATCH, UNKNOWN = "match", "mismatch", "unknown"
 
 
-def _write_verdict(stage: Path, record: dict) -> None:
-    """Cache a mismatch without following links: write a temp file inside ``stage``
-    (O_EXCL | O_NOFOLLOW) and os.replace it over the cache name. An existing cache
-    name that is not a regular file (a symlink or sidecar an older writer left)
-    is not ours: it is left alone and nothing is cached."""
-    verdict = stage / _VERDICT
-    try:
-        if not stat.S_ISREG(verdict.lstat().st_mode):
-            return
-    except FileNotFoundError:
-        pass
-    temp = stage / (_VERDICT + f".tmp-{os.getpid()}")
+def _write_reserved(directory: Path, name: str, text: str) -> None:
+    """Write bank metadata ``name`` inside ``directory`` without following any link:
+    a temp file created O_EXCL | O_NOFOLLOW (a stale temp, even a symlink, is
+    unlinked first), then os.replace over the name, which replaces a link rather
+    than writing through it. Callers check what is already at ``name``."""
+    temp = directory / f"{name}.tmp-{os.getpid()}"
     if temp.is_symlink() or temp.exists():
         temp.unlink()
     fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644)
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        handle.write(json.dumps(record))
-    os.replace(temp, verdict)
+        handle.write(text)
+    os.replace(temp, directory / name)
+
+
+def _write_verdict(stage: Path, record: dict) -> None:
+    """Cache a mismatch. An existing cache name that is not a regular file (a
+    symlink or sidecar an older writer left) is not ours: it is left alone and
+    nothing is cached."""
+    try:
+        if not stat.S_ISREG((stage / _VERDICT).lstat().st_mode):
+            return
+    except FileNotFoundError:
+        pass
+    _write_reserved(stage, _VERDICT, json.dumps(record))
 
 
 def _verify(stage: Path, expected: dict | None, *, cache: bool = True) -> tuple[str, str]:
@@ -324,7 +348,10 @@ def stage_fate(stage: Path) -> tuple[str, Entry | None, str]:
     check, os.replace(_PENDING -> _PROVENANCE), the rename to its entry name.
     Removal renames _PROVENANCE back to _PENDING first and deletes _PENDING last.
     """
-    names = {child.name for child in stage.iterdir()}
+    try:
+        names = {child.name for child in stage.iterdir()}
+    except OSError as exc:
+        return PIN, None, f"its contents could not be listed ({exc})"
     if not names - _NOT_PAYLOAD:
         return REMOVE, None, "it holds no checkpoint payload, only metadata"
     if _PROVENANCE in names:
@@ -387,8 +414,12 @@ def _trim_entry(path: Path, keep: int) -> None:
     Order: the trim intent (naming this entry and the KEEP it acted under), then the
     completion marker renamed to _PENDING, then the payload, then _PENDING, then the
     intent last, then the dir."""
-    (path / _TRIM).write_text(json.dumps({"trim_intent": 1, "entry": path.name, "keep": keep}) + "\n",
-                              encoding="utf-8")
+    if (path / _TRIM).exists() or (path / _TRIM).is_symlink():
+        # Any intent this daemon wrote was resolved before ranking, so this is a file
+        # from before the name was reserved (possibly a link out of the bank).
+        raise ValueError(f"{path.name} holds {_TRIM} that this daemon did not write; refusing to trim it "
+                         "(nothing was changed or deleted)")
+    _write_reserved(path, _TRIM, json.dumps({"trim_intent": 1, "entry": path.name, "keep": keep}) + "\n")
     os.replace(path / _PROVENANCE, path / _PENDING)
     for child in sorted(path.iterdir()):
         if child.name not in (_PENDING, _TRIM):

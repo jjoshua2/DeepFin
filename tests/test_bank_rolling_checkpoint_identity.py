@@ -1587,18 +1587,22 @@ def _delete(path):
 _THREE_FILES = ("a_meta.json", "pid_state.json", "trainer.pt")  # sorted: first, middle, last
 
 
-def _killed_trim_after_rename(module: Any, tmp_path: Path, *, intent_entry: str | None = None) -> Path:
+def _killed_trim_after_rename(module: Any, tmp_path: Path, *, intent_entry: str | None = None,
+                              nested: bool = False) -> Path:
     """A committed entry whose trim wrote its intent and renamed its marker, then died."""
     source = _checkpoint(tmp_path / "tune", "train_trial_B", 5, "B", 20)
     for name in _THREE_FILES[:2]:
         (source / name).write_text(f"{name} of B")
+    if nested:
+        (source / "sub" / "deep").mkdir(parents=True)
+        (source / "sub" / "inner.bin").write_text("inner of B")
+        (source / "sub" / "deep" / "leaf.bin").write_text("leaf of B")
     entry = module.Entry(module._identity(source.resolve()), 5, source.resolve(), 20, module._signature(source))
     path = tmp_path / "bank" / entry.name
     path.mkdir(parents=True)
     meta = entry.metadata()
     meta["payload"] = module._payload(source)
-    for name in _THREE_FILES:
-        shutil.copy2(source / name, path / name)
+    shutil.copytree(source, path, dirs_exist_ok=True)
     (path / ".bank-provenance.pending.json").write_text(json.dumps(meta))
     (path / ".bank-trim.json").write_text(json.dumps(
         {"trim_intent": 1, "entry": intent_entry or entry.name, "keep": 1}))
@@ -1725,3 +1729,133 @@ def test_a_read_error_while_verifying_a_stage_pins_it_and_says_why(
     assert not (stage / ".bank-verdict.json").exists()
     monkeypatch.setattr(Path, "open", real_open)
     assert module.stage_fate(stage)[0] == module.PUBLISH
+
+
+_AS_ROOT = hasattr(os, "geteuid") and os.geteuid() == 0
+
+
+@pytest.mark.parametrize("how", ["chmod", "injected"])
+@pytest.mark.parametrize("where", ["sub", "sub/deep", "sub/inner.bin", "vanished:sub/deep"])
+def test_an_unreadable_or_vanishing_part_of_a_killed_trim_pins_it_and_deletes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], how: str, where: str,
+) -> None:
+    """#1652 review round 3: Path.rglob silently skipped an unlistable directory, so an
+    INTACT interrupted trim listed short, read as a proven mismatch and was finished
+    (deleted). Any listing or read error anywhere under the entry must pin it."""
+    vanished = where.startswith("vanished:")
+    rel = where.split(":", 1)[-1]
+    if how == "chmod" and vanished:
+        pytest.skip("a vanishing directory is injected only")
+    if how == "chmod" and _AS_ROOT:
+        pytest.skip("root reads chmod-000 paths; the injected variant covers this run")
+    module = load_script_module("bank_rolling_checkpoints.py", f"bank_identity_walk_{how}_{rel.replace('/', '_')}")
+    path = _killed_trim_after_rename(module, tmp_path, nested=True)
+    target = path / rel
+    before = _snapshot(path.parent)
+    if how == "chmod":
+        mode = target.stat().st_mode
+        target.chmod(0)
+        try:
+            module._resolve_interrupted_trims(path.parent)
+        finally:
+            target.chmod(mode)
+    else:
+        real_scandir, real_open = os.scandir, Path.open
+        error = FileNotFoundError(errno.ENOENT, "No such file or directory", str(target)) if vanished \
+            else PermissionError(errno.EACCES, "Permission denied", str(target))
+
+        def failing_scandir(directory: Any = ".") -> Any:
+            if Path(directory) == target:
+                raise error
+            return real_scandir(directory)
+
+        def failing_open(self: Path, *args: Any, **kwargs: Any) -> Any:
+            if self == target:
+                raise error
+            return real_open(self, *args, **kwargs)
+
+        monkeypatch.setattr(os, "scandir", failing_scandir)
+        monkeypatch.setattr(Path, "open", failing_open)
+        module._resolve_interrupted_trims(path.parent)
+        monkeypatch.setattr(os, "scandir", real_scandir)
+        monkeypatch.setattr(Path, "open", real_open)
+    assert _snapshot(path.parent) == before
+    captured = capsys.readouterr()
+    assert "finishing an interrupted trim" not in captured.out
+    assert f"WARNING: keeping {path.name}" in captured.err
+    module._resolve_interrupted_trims(path.parent)  # readable again: restored
+    assert module._managed(path) is not None
+
+
+def _committed_entry(module: Any, tmp_path: Path) -> Path:
+    path = _killed_trim_after_rename(module, tmp_path)
+    os.replace(path / ".bank-provenance.pending.json", path / ".bank-provenance.json")
+    (path / ".bank-trim.json").unlink()
+    assert module._managed(path) is not None
+    return path
+
+
+def test_a_symlink_planted_at_the_trim_intent_is_refused_and_never_written_through(tmp_path: Path) -> None:
+    """Codex P2 on eae1ce417: an older writer's `.bank-trim.json` sidecar symlink in a
+    committed entry; trimming it followed the link and overwrote the outside file."""
+    module = load_script_module("bank_rolling_checkpoints.py", "bank_identity_intent_symlink")
+    path = _committed_entry(module, tmp_path)
+    outside = tmp_path / "outside.txt"
+    outside.write_text("not the bank's")
+    (path / ".bank-trim.json").symlink_to(outside)
+    before = _snapshot(path.parent)
+    with pytest.raises(ValueError, match="did not write; refusing to trim it"):
+        module._trim_entry(path, 1)
+    assert outside.read_text() == "not the bank's"
+    assert (path / ".bank-trim.json").is_symlink()
+    assert _snapshot(path.parent) == before
+
+
+def test_a_stale_temp_link_beside_the_trim_intent_is_replaced_not_followed(tmp_path: Path) -> None:
+    module = load_script_module("bank_rolling_checkpoints.py", "bank_identity_intent_temp_symlink")
+    path = _committed_entry(module, tmp_path)
+    outside = tmp_path / "outside.txt"
+    outside.write_text("not the bank's")
+    (path / f".bank-trim.json.tmp-{os.getpid()}").symlink_to(outside)
+    module._trim_entry(path, 1)
+    assert outside.read_text() == "not the bank's"
+    assert not path.exists()
+
+
+def test_a_stage_whose_contents_cannot_be_listed_is_pinned(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    module = load_script_module("bank_rolling_checkpoints.py", "bank_identity_stage_unlistable")
+    stage, src = _fate_stage(module, tmp_path, marker="pending", payload=False)  # would be REMOVE
+    real_iterdir = Path.iterdir
+
+    def failing_iterdir(self: Path) -> Any:
+        if self == stage:
+            raise PermissionError(errno.EACCES, "Permission denied", str(self))
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", failing_iterdir)
+    fate, _entry, why = module.stage_fate(stage)
+    assert fate == module.PIN
+    assert "could not be listed" in why
+    assert src.exists()
+
+
+@pytest.mark.parametrize("function", ["_payload", "_payload_key"])
+@pytest.mark.parametrize("where", ["sub", "sub/deep"])
+def test_payload_listing_raises_instead_of_skipping_an_unlistable_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, function: str, where: str,
+) -> None:
+    """Each listing raises on its own (``_payload`` also records a SOURCE's digests at
+    stage time, where no ``_payload_key`` runs first): a short listing is never a result."""
+    module = load_script_module("bank_rolling_checkpoints.py", f"bank_identity_walk_unit_{function}")
+    path = _killed_trim_after_rename(module, tmp_path, nested=True)
+    target = path / where
+    real_scandir = os.scandir
+
+    def failing_scandir(directory: Any = ".") -> Any:
+        if Path(directory) == target:
+            raise PermissionError(errno.EACCES, "Permission denied", str(target))
+        return real_scandir(directory)
+
+    monkeypatch.setattr(os, "scandir", failing_scandir)
+    with pytest.raises(PermissionError):
+        getattr(module, function)(path)
