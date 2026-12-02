@@ -247,24 +247,69 @@ def _payload_key(stage: Path) -> list:
     return key
 
 
-def _payload_matches(stage: Path, expected: dict | None) -> bool:
+MATCH, MISMATCH, UNKNOWN = "match", "mismatch", "unknown"
+
+
+def _write_verdict(stage: Path, record: dict) -> None:
+    """Cache a mismatch without following links: write a temp file inside ``stage``
+    (O_EXCL | O_NOFOLLOW) and os.replace it over the cache name. An existing cache
+    name that is not a regular file (a symlink or sidecar an older writer left)
+    is not ours: it is left alone and nothing is cached."""
+    verdict = stage / _VERDICT
+    try:
+        if not stat.S_ISREG(verdict.lstat().st_mode):
+            return
+    except FileNotFoundError:
+        pass
+    temp = stage / (_VERDICT + f".tmp-{os.getpid()}")
+    if temp.is_symlink() or temp.exists():
+        temp.unlink()
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o644)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(json.dumps(record))
+    os.replace(temp, verdict)
+
+
+def _verify(stage: Path, expected: dict | None, *, cache: bool = True) -> tuple[str, str]:
+    """(MATCH | MISMATCH | UNKNOWN, why) for ``stage``'s payload against recorded digests.
+
+    MISMATCH is only ever a PROVEN difference. Any error while reading (EIO, a
+    permission, a file vanishing mid-hash, an unsupported file type) or anything
+    that cannot be checked is UNKNOWN, which must never authorise a deletion.
+    Only proven mismatches are cached, and only when ``cache`` is set.
+    """
     if expected is None:
-        return False  # nothing recorded to verify against
+        try:
+            (stage / "trainer.pt").lstat()
+        except FileNotFoundError:
+            return MISMATCH, "no digests were recorded, but trainer.pt is gone"
+        except OSError as exc:
+            return UNKNOWN, f"could not check for trainer.pt ({exc})"
+        return UNKNOWN, "no digests were recorded to verify its payload against"
+    reserved = sorted(set(expected) & _NOT_PAYLOAD)
+    if reserved:
+        return UNKNOWN, f"its recorded payload holds names now reserved for bank metadata: {reserved}"
     try:
         key = _payload_key(stage)
-        verdict = stage / _VERDICT
+        if cache:
+            verdict = stage / _VERDICT
+            try:
+                if stat.S_ISREG(verdict.lstat().st_mode) and json.loads(verdict.read_text(encoding="utf-8")) == {
+                        "key": key, "expected": expected, "match": False}:
+                    return MISMATCH, "the same files already failed verification"
+            except (OSError, ValueError):
+                pass
+        actual = _payload(stage)
+    except (OSError, ValueError) as exc:
+        return UNKNOWN, f"its payload could not be read to verify it ({exc})"
+    if actual == expected:
+        return MATCH, "its payload matches the recorded digests"
+    if cache:
         try:
-            cached = json.loads(verdict.read_text(encoding="utf-8"))
-            if cached == {"key": key, "expected": expected, "match": False}:
-                return False  # the same files already failed verification
-        except (OSError, ValueError):
-            pass
-        if _payload(stage) == expected:
-            return True
-        verdict.write_text(json.dumps({"key": key, "expected": expected, "match": False}), encoding="utf-8")
-        return False
-    except (OSError, ValueError):
-        return False
+            _write_verdict(stage, {"key": key, "expected": expected, "match": False})
+        except OSError:
+            pass  # only a cache
+    return MISMATCH, "its payload does not match the recorded digests"
 
 
 PUBLISH, REMOVE, PIN = "publish", "remove", "pin"
@@ -286,8 +331,9 @@ def stage_fate(stage: Path) -> tuple[str, Entry | None, str]:
         read = _read_provenance(stage / _PROVENANCE)
         if read is None:
             return PIN, None, "its completion marker does not validate"
-        if not _payload_matches(stage, read[1]):
-            return PIN, None, "it is marked complete but its payload does not match the recorded digests"
+        verdict, detail = _verify(stage, read[1])
+        if verdict != MATCH:
+            return PIN, None, f"it is marked complete but {detail}"
         return PUBLISH, read[0], "a verified complete copy"
     read = _read_provenance(stage / _PENDING) if _PENDING in names else None
     if read is None:
@@ -295,9 +341,10 @@ def stage_fate(stage: Path) -> tuple[str, Entry | None, str]:
     entry, expected = read
     if _source_holds_checkpoint(entry):
         return REMOVE, None, f"an unverified copy; {entry.source} still holds the checkpoint"
-    if _payload_matches(stage, expected):
+    verdict, detail = _verify(stage, expected)
+    if verdict == MATCH:
         return PUBLISH, entry, f"an unverified copy of pruned {entry.source} that matches its recorded digests"
-    return PIN, None, f"an unverified copy of pruned {entry.source} that does not match its recorded digests"
+    return PIN, None, f"an unverified copy of pruned {entry.source}: {detail}"
 
 
 def _remove_stage(stage: Path) -> None:
@@ -371,8 +418,11 @@ def _resolve_interrupted_trims(destination: Path) -> None:
     - its payload still matches the digests in its pending marker: restored (marker
       renamed back), then ranked by this pass, which trims it again only if the
       CURRENT policy does;
-    - otherwise (payload already partly or wholly deleted, or no digests to verify
-      against): the trim is finished, exactly as the dead pass would have.
+    - nothing of its payload is left, or it PROVABLY differs from its digests (the
+      trim already deleted some of it): the trim is finished, as the dead pass would have;
+    - anything that cannot be determined (an unreadable or foreign pending marker, no
+      digests, a read error while hashing): pinned with a WARNING, never deleted, and
+      tried again by the next pass.
     """
     for path in sorted(destination.iterdir()):
         if (not path.name.startswith("bank_") or path.is_symlink() or not path.is_dir()
@@ -382,16 +432,34 @@ def _resolve_interrupted_trims(destination: Path) -> None:
             (path / _TRIM).unlink()
             print(f"[bank] restoring {path.name}: its trim was interrupted before deleting anything", flush=True)
             continue
-        read = _read_provenance(path / _PENDING)
-        if read is not None and read[0].name == path.name and _payload_matches(path, read[1]):
-            if (path / _VERDICT).exists():
-                (path / _VERDICT).unlink()
-            os.replace(path / _PENDING, path / _PROVENANCE)
-            (path / _TRIM).unlink()
-            print(f"[bank] restoring {path.name}: its trim was interrupted and its payload is intact", flush=True)
+        try:
+            left = {child.name for child in path.iterdir()} - {_PENDING, _TRIM, _VERDICT}
+        except OSError as exc:
+            _pin(path, f"its trim was interrupted and its contents could not be listed ({exc})")
             continue
-        print(f"[bank] finishing an interrupted trim of {path.name}: its payload was already partly deleted",
-              flush=True)
+        if left:
+            read = _read_provenance(path / _PENDING)
+            if read is None or read[0].name != path.name:
+                _pin(path, "its trim was interrupted and its pending marker is missing, unreadable or names "
+                     "another entry, so whether its payload is intact cannot be determined")
+                continue
+            # Re-hashed, never read from the mismatch cache: this verdict can delete.
+            verdict, detail = _verify(path, read[1], cache=False)
+            if verdict == MATCH:
+                if (path / _VERDICT).exists() or (path / _VERDICT).is_symlink():
+                    (path / _VERDICT).unlink()
+                os.replace(path / _PENDING, path / _PROVENANCE)
+                (path / _TRIM).unlink()
+                print(f"[bank] restoring {path.name}: its trim was interrupted and its payload is intact",
+                      flush=True)
+                continue
+            if verdict != MISMATCH:
+                _pin(path, f"its trim was interrupted and {detail}; retried on the next pass")
+                continue
+            why = f"its payload was already partly deleted ({detail})"
+        else:
+            why = "nothing of its payload is left"
+        print(f"[bank] finishing an interrupted trim of {path.name}: {why}", flush=True)
         for child in sorted(path.iterdir()):
             if child.name not in (_PENDING, _TRIM):
                 _delete(child)

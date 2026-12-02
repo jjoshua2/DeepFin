@@ -1,6 +1,7 @@
 """One-pass copied-script banking; all checkpoints are inert text markers."""
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shutil
@@ -1581,3 +1582,146 @@ def _delete(path):
     if failure == "partial_trim":
         assert _markers(_bank(root)) == ["B"]
         assert "global KEEP not confirmed" in result.stderr
+
+
+_THREE_FILES = ("a_meta.json", "pid_state.json", "trainer.pt")  # sorted: first, middle, last
+
+
+def _killed_trim_after_rename(module: Any, tmp_path: Path, *, intent_entry: str | None = None) -> Path:
+    """A committed entry whose trim wrote its intent and renamed its marker, then died."""
+    source = _checkpoint(tmp_path / "tune", "train_trial_B", 5, "B", 20)
+    for name in _THREE_FILES[:2]:
+        (source / name).write_text(f"{name} of B")
+    entry = module.Entry(module._identity(source.resolve()), 5, source.resolve(), 20, module._signature(source))
+    path = tmp_path / "bank" / entry.name
+    path.mkdir(parents=True)
+    meta = entry.metadata()
+    meta["payload"] = module._payload(source)
+    for name in _THREE_FILES:
+        shutil.copy2(source / name, path / name)
+    (path / ".bank-provenance.pending.json").write_text(json.dumps(meta))
+    (path / ".bank-trim.json").write_text(json.dumps(
+        {"trim_intent": 1, "entry": intent_entry or entry.name, "keep": 1}))
+    shutil.rmtree(source)  # the entry holds the only copy
+    return path
+
+
+@pytest.mark.parametrize("unreadable", _THREE_FILES)
+def test_a_read_error_while_verifying_a_killed_trim_pins_it_and_deletes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], unreadable: str,
+) -> None:
+    """Codex P2 4764479811: an I/O error while hashing an intact entry read as a
+    mismatch and finished the trim, deleting the only copy. It must pin."""
+    module = load_script_module("bank_rolling_checkpoints.py", f"bank_identity_eio_{unreadable}")
+    path = _killed_trim_after_rename(module, tmp_path)
+    before = _snapshot(path.parent)
+    real_open = Path.open
+
+    def failing_open(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if self.name == unreadable and self.parent == path:
+            raise OSError(errno.EIO, "Input/output error", str(self))
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", failing_open)
+    module._resolve_interrupted_trims(path.parent)
+    monkeypatch.setattr(Path, "open", real_open)
+    assert _snapshot(path.parent) == before
+    captured = capsys.readouterr()
+    assert "finishing an interrupted trim" not in captured.out
+    assert f"WARNING: keeping {path.name}" in captured.err
+    assert "could not be read" in captured.err
+    module._resolve_interrupted_trims(path.parent)  # the error cleared: the next pass restores it
+    assert module._managed(path) is not None
+    assert not (path / ".bank-trim.json").exists()
+
+
+@pytest.mark.parametrize("damage", ["truncated_marker", "no_digests", "marker_names_another_entry",
+                                    "recorded_reserved_name"])
+def test_a_killed_trim_whose_payload_cannot_be_verified_is_pinned(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], damage: str,
+) -> None:
+    module = load_script_module("bank_rolling_checkpoints.py", f"bank_identity_unverifiable_{damage}")
+    path = _killed_trim_after_rename(module, tmp_path)
+    marker = path / ".bank-provenance.pending.json"
+    meta = json.loads(marker.read_text())
+    if damage == "truncated_marker":
+        marker.write_text(marker.read_text()[: len(marker.read_text()) // 2])
+    elif damage == "no_digests":
+        del meta["payload"]
+        marker.write_text(json.dumps(meta))
+    elif damage == "marker_names_another_entry":
+        meta["checkpoint_index"], meta["source_path"] = 10, meta["source_path"].replace("_000005", "_000010")
+        marker.write_text(json.dumps(meta))
+    else:  # banked before the name was reserved: the sidecar is in its digests, but excluded now
+        (path / ".bank-verdict.json").write_text("an old sidecar")
+        meta["payload"][".bank-verdict.json"] = ["f", 14, "0" * 64]
+        marker.write_text(json.dumps(meta))
+    before = _snapshot(path.parent)
+    module._resolve_interrupted_trims(path.parent)
+    assert _snapshot(path.parent) == before
+    captured = capsys.readouterr()
+    assert "finishing an interrupted trim" not in captured.out
+    assert f"WARNING: keeping {path.name}" in captured.err
+
+
+@pytest.mark.parametrize("payload", ["intact", "partly_deleted"])
+def test_an_intent_naming_another_entry_is_never_acted_on(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], payload: str,
+) -> None:
+    """#1652 review mutant Mb: only an intent naming THIS dir authorises restore or finish."""
+    module = load_script_module("bank_rolling_checkpoints.py", f"bank_identity_foreign_intent_{payload}")
+    path = _killed_trim_after_rename(module, tmp_path, intent_entry="bank_" + "0" * 64 + "__checkpoint_000005")
+    if payload == "partly_deleted":
+        (path / _THREE_FILES[0]).unlink()
+    before = _snapshot(path.parent)
+    module._resolve_interrupted_trims(path.parent)
+    assert _snapshot(path.parent) == before
+    out = capsys.readouterr().out
+    assert "finishing an interrupted trim" not in out
+    assert "restoring" not in out
+
+
+def test_the_verdict_cache_never_writes_through_a_symlink(tmp_path: Path) -> None:
+    """Codex P2 4764479817: an older writer's `.bank-verdict.json` symlink in a stage
+    must not redirect the cache write outside BANK_DIR."""
+    module = load_script_module("bank_rolling_checkpoints.py", "bank_identity_verdict_symlink")
+    stage, src = _fate_stage(module, tmp_path, marker="pending")
+    _tamper(stage, "trainer")
+    shutil.rmtree(src)
+    outside = tmp_path / "outside.txt"
+    outside.write_text("not the bank's")
+    (stage / ".bank-verdict.json").symlink_to(outside)
+    assert module.stage_fate(stage)[0] == module.PIN
+    assert outside.read_text() == "not the bank's"
+    assert (stage / ".bank-verdict.json").is_symlink()
+    assert not list(stage.glob(".bank-verdict.json.tmp-*"))
+    (stage / ".bank-verdict.json").unlink()  # with no link there, the cache is a regular file
+    assert module.stage_fate(stage)[0] == module.PIN
+    verdict = stage / ".bank-verdict.json"
+    assert verdict.is_file()
+    assert not verdict.is_symlink()
+    assert json.loads(verdict.read_text())["match"] is False
+
+
+def test_a_read_error_while_verifying_a_stage_pins_it_and_says_why(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """stage_fate already failed closed on a read error (PIN, never REMOVE); it now says why
+    and never caches the error as a mismatch."""
+    module = load_script_module("bank_rolling_checkpoints.py", "bank_identity_stage_eio")
+    stage, src = _fate_stage(module, tmp_path, marker="pending")
+    shutil.rmtree(src)
+    real_open = Path.open
+
+    def failing_open(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if self.name == "trainer.pt" and self.parent == stage:
+            raise OSError(errno.EIO, "Input/output error", str(self))
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", failing_open)
+    fate, _entry, why = module.stage_fate(stage)
+    assert fate == module.PIN
+    assert "could not be read" in why
+    assert not (stage / ".bank-verdict.json").exists()
+    monkeypatch.setattr(Path, "open", real_open)
+    assert module.stage_fate(stage)[0] == module.PUBLISH
