@@ -792,6 +792,8 @@ class SearchWorker:
   # the current search (monotonic max, reset per `run()`). A real, climbing
   # number that GUIs/TCEC spectators expect alongside `depth`.
         self._seldepth: int = 0
+        # `run`'s ``info_lead_move``: the root move info lines rank first (ponder).
+        self._info_lead_move: str | None = None
 
     def _build_walker_pool(self, n: int) -> WalkerPool | None:
         if n <= 1:
@@ -2323,13 +2325,16 @@ class SearchWorker:
         """
         assert self._tree is not None
         assert self._root_id is not None
+        # A ponder phase ranks the predicted reply first (`run`'s
+        # ``info_lead_move``); otherwise the final emission's ``lead_move``.
+        rank_lead = getattr(self, "_info_lead_move", None) or lead_move
         lines = _multipv_lines(
             self._tree,
             self._root_id,
             self._multi_pv,
             root_q,
             allowed_root_indices=allowed_root_indices,
-            lead_action=None if lead_move is None else _uci_to_index(board, lead_move),
+            lead_action=None if rank_lead is None else _uci_to_index(board, rank_lead),
         )
         if not lines:
             return
@@ -4283,6 +4288,7 @@ class SearchWorker:
         mate_moves: int | None = None,
         final_info: bool = True,
         chunk_ms_cap: float | None = None,
+        info_lead_move: str | None = None,
     ) -> SearchResult:
         """Search until any of: stop_event set, deadline expired, max_nodes hit,
         PV length ≥ max_depth, or (``optimum_ms`` set) the visit-margin abort
@@ -4309,7 +4315,14 @@ class SearchWorker:
         (`_latency_capped_chunk`). For an open-ended phase whose end is awaited
         on a running clock -- a ponder phase, ended by ``ponderhit`` or ``stop``
         -- since a chunk in flight cannot be interrupted.
+
+        ``info_lead_move`` (a ponder phase: the predicted reply): every info
+        emission ranks this root move's line first, with its own Q and PV, so
+        the line the engine re-expresses for the GUI's position exists even
+        while the search prefers another reply. Ranking only: the search, the
+        result and ``bestmove`` are unchanged.
         """
+        self._info_lead_move = info_lead_move
         fen = board.fen()
   # Multi-GPU degrade bookkeeping, once per search: re-admit devices whose
   # stalled call came back clean, print pending drop/restore notes (including

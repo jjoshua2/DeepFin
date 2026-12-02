@@ -902,7 +902,7 @@ info string searchconfig PolicyTemperature = 1.0 [LIVE]
 info string searchconfig CScale = 0.025 [LIVE]
 info string searchconfig CPuct = 1.75 [INERT] — CPuct does not reach the gumbel path (...)
 info string searchconfig QVisitExpRoot = -1.0 [BRANCH] — every value < 0 is the same search: ...
-info string searchconfig 11 live, 1 branch-pinned, 4 inert on path=gumbel
+info string searchconfig 12 live, 1 branch-pinned, 4 inert on path=gumbel
 ```
 
 The path is read off the **live worker**, not off the options: `UseVL true`
