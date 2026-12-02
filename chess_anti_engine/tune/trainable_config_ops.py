@@ -1482,12 +1482,15 @@ def _reload_yaml_into_config(config: dict, yaml_path: str | None, *, live_reload
         log.warning("YAML reload failed (%s): %s", yaml_path, exc)
         # Also on stdout, which is what reaches the trainer log
         # (/tmp/chess_training.log via train.sh) whatever logging the Ray worker
-        # has configured: a rejected edit must never be silent.
-        print(
-            f"[trial] WARNING: YAML reload failed ({yaml_path}): {exc} -- the WHOLE "
-            "reload was rejected; the previous config stays in force",
-            flush=True,
-        )
+        # has configured: a rejected edit must never be silent. Suppressed like
+        # the sibling handlers: a broken stdout (closed pipe under nohup/setsid,
+        # an encoding error) must not turn a rejected reload into a dead trial.
+        with contextlib.suppress(Exception):
+            print(
+                f"[trial] WARNING: YAML reload failed ({yaml_path}): {exc} -- the WHOLE "
+                "reload was rejected; the previous config stays in force",
+                flush=True,
+            )
 
 
 def _decline_invalid_mcts_edit(config: dict, before: object, missing: object) -> None:

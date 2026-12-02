@@ -255,6 +255,27 @@ def test_a_rejected_mid_run_reload_reaches_the_trainer_log(
     assert config["syzygy_adjudicate"] is True
 
 
+def test_a_broken_stdout_cannot_turn_a_rejected_reload_into_a_dead_trial(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _BrokenStdout:
+        def write(self, _text: str) -> int:
+            raise BrokenPipeError("stdout pipe closed")
+
+        def flush(self) -> None:
+            raise BrokenPipeError("stdout pipe closed")
+
+    path = tmp_path / "live.yaml"
+    path.write_text(
+        yaml.safe_dump({"stockfish": {"nodes": 9000}, "selfplay": {"syzygy_adjudicate": 1}}),
+        encoding="utf-8",
+    )
+    config: dict = {"syzygy_adjudicate": True, "sf_nodes": 5000}
+    monkeypatch.setattr(sys, "stdout", _BrokenStdout())
+    _reload_yaml_into_config(config, str(path), live_reload=True)  # must not raise
+    assert config == {"syzygy_adjudicate": True, "sf_nodes": 5000}  # whole reload rejected
+
+
 def test_a_mid_run_reload_with_a_quoted_false_keeps_the_old_config(tmp_path: Path) -> None:
     path = tmp_path / "live.yaml"
     path.write_text(yaml.safe_dump({"selfplay": {"syzygy_adjudicate": True}}), encoding="utf-8")
