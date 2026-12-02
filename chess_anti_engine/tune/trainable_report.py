@@ -324,6 +324,10 @@ def _save_trial_checkpoint(
             "holdout_ruler": str(holdout_ruler),
             "opp_strength_ema": float(opp_strength_ema),
             "yaml_keys": sorted(yaml_keys),
+            **(
+                {"resume_reset_nonfinite_zclip": True}
+                if getattr(trainer, "resume_reset_nonfinite_zclip", False) else {}
+            ),
         }, sort_keys=True, indent=2),
     )
     return Checkpoint.from_directory(str(ckpt_dir))

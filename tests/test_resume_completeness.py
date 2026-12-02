@@ -12,6 +12,7 @@ from __future__ import annotations
 import dataclasses
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -19,10 +20,13 @@ import torch
 
 from chess_anti_engine.train.trainer import CheckpointLoadReport, Trainer
 from chess_anti_engine.tune.trainable import _init_pid
+from chess_anti_engine.tune.trainable_report import _save_trial_checkpoint
 from chess_anti_engine.tune.trainable_init import (
+    RESUME_RESET_NONFINITE_ZCLIP_ENV,
     RESUME_REQUIRED_TRAINER_KEYS,
     IncompleteResumeCheckpointError,
     _check_resume_load_report,
+    declared_migration_tensors,
     _restore_checkpoint_or_salvage,
 )
 from chess_anti_engine.tune.trial_config import TrialConfig
@@ -250,7 +254,7 @@ def _pid_tc() -> TrialConfig:
 
 
 def test_a_resume_refuses_a_pid_state_that_restores_only_in_part() -> None:
-    bad = {**_PID_STATE, "nodes": "not-a-number"}
+    bad = {**_PID_STATE, "metric_min_nodes": "not-a-number"}  # optional key, counted fallback
     with pytest.raises(IncompleteResumeCheckpointError, match="pid_restore_fallbacks"):
         _init_pid(_pid_tc(), {}, bad, None, require_complete=True)
     pid = _init_pid(_pid_tc(), {}, bad, None)  # salvage/legacy: tolerated, counted
@@ -337,18 +341,100 @@ def test_a_lost_zclip_ema_refuses(tmp_path: Path) -> None:
     _assert_refused(tmp_path, ckpt_dir, "ZClip")
 
 
-def test_a_poisoned_zclip_ema_is_reset_not_refused(tmp_path: Path) -> None:
-    """The loader refuses a non-finite EMA on purpose; warmup is the recovery."""
-    ckpt_dir, _ = _complete_checkpoint(tmp_path)
+def _poison_zclip(ckpt_dir: Path) -> None:
     payload = torch.load(ckpt_dir / "trainer.pt", map_location="cpu", weights_only=False)
     payload["zclip"] = {"initialized": True, "mean": float("nan"), "var": 1.0, "buffer": []}
     torch.save(payload, ckpt_dir / "trainer.pt")
-    restore, _, target = _resume(tmp_path, ckpt_dir)
+
+
+def test_a_poisoned_zclip_ema_refuses_by_default_and_names_the_opt_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(RESUME_RESET_NONFINITE_ZCLIP_ENV, raising=False)
+    ckpt_dir, _ = _complete_checkpoint(tmp_path)
+    _poison_zclip(ckpt_dir)
+    _assert_refused(tmp_path, ckpt_dir, f"{RESUME_RESET_NONFINITE_ZCLIP_ENV}=1")
+    monkeypatch.setenv(RESUME_RESET_NONFINITE_ZCLIP_ENV, "true")  # only exactly "1"
+    _assert_refused(tmp_path, ckpt_dir, "poisoned")
+
+
+def test_the_opt_in_resets_only_the_clip_statistics_and_is_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(RESUME_RESET_NONFINITE_ZCLIP_ENV, "1")
+    ckpt_dir, source = _complete_checkpoint(tmp_path)
+    _poison_zclip(ckpt_dir)
+    restore, rng, target = _resume(tmp_path, ckpt_dir)
     assert restore.startup_source == "checkpoint"
+    assert target.resume_reset_nonfinite_zclip
+    assert target.step == source.step
+    assert rng.bit_generator.state == _SAVED_RNG
     report = target.last_load_report
     assert report is not None
     assert not report.zclip_restored
     assert report.zclip_payload_poisoned
+    assert target.zclip.initialized is False
+
+    monkeypatch.setattr(
+        "chess_anti_engine.tune.trainable_report.save_holdout_rows", lambda **_kw: 0,
+    )
+    out = tmp_path / "next_checkpoint"
+    out.mkdir()
+    _save_trial_checkpoint(
+        trainer=target, buf=SimpleNamespace(flush=lambda: None), ckpt_dir=out,
+        rng=rng, trial_id=_TRIAL, trial_dir=tmp_path, config={"optimizer": "aurora"},
+        base_seed=7, restore=restore, iteration_idx=8, current_window=4,
+        holdout_buf=None, holdout_frozen=False, holdout_generation=0,
+        holdout_ruler="", opp_strength_ema=0.0, yaml_keys=[],
+        Checkpoint=SimpleNamespace(from_directory=lambda d: d),
+    )
+    meta = json.loads((out / "trial_meta.json").read_text(encoding="utf-8"))
+    assert meta["resume_reset_nonfinite_zclip"] is True
+
+
+def test_holdout_rows_promised_by_trial_meta_must_be_present(tmp_path: Path) -> None:
+    ckpt_dir, _ = _complete_checkpoint(tmp_path)
+    meta = json.loads((ckpt_dir / "trial_meta.json").read_text(encoding="utf-8"))
+    meta["holdout_rows_saved"] = 2000
+    (ckpt_dir / "trial_meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    _assert_refused(tmp_path, ckpt_dir, "holdout.npz")
+    meta["holdout_rows_saved"] = 0  # a zero-row holdout writes no file
+    (ckpt_dir / "trial_meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    assert _resume(tmp_path, ckpt_dir)[0].startup_source == "checkpoint"
+
+
+def test_an_exploit_clone_is_deliberately_exempt_from_the_load_report_check(
+    tmp_path: Path,
+) -> None:
+    """A PB2 clone takes a DONOR's weights into another trial; the warm-start
+    tolerance of `Trainer.load` is its contract, not a recovery's."""
+    ckpt_dir, _ = _complete_checkpoint(tmp_path)
+    payload = torch.load(ckpt_dir / "trainer.pt", map_location="cpu", weights_only=False)
+    del payload["model"]["head.bias"]
+    torch.save(payload, ckpt_dir / "trainer.pt")
+    restore, _, target = _resume(tmp_path, ckpt_dir, trial_id="trial-b")
+    assert restore.startup_source == "exploit_restore"
+    report = target.last_load_report
+    assert report is not None
+    assert "head.bias" in report.model_missing
+
+
+@pytest.mark.parametrize(("key", "value"), [
+    ("nodes", 0), ("nodes", -5), ("nodes", 1.5), ("nodes", True),
+    ("ema_winrate", 1.5), ("ema_winrate", float("nan")),
+    ("wdl_regret", "x"), ("games_since_adjust", -1), ("regret_history", {}),
+])
+def test_a_resume_refuses_pid_values_that_cannot_describe_a_difficulty(
+    key: str, value: object,
+) -> None:
+    state = {**_PID_STATE, key: value}
+    with pytest.raises(IncompleteResumeCheckpointError, match=key):
+        _init_pid(_pid_tc(), {}, state, None, require_complete=True)
+
+
+def test_an_empty_pid_state_refuses_a_resume() -> None:
+    with pytest.raises(IncompleteResumeCheckpointError, match="lacks"):
+        _init_pid(_pid_tc(), {}, {}, None, require_complete=True)
 
 
 def test_dropped_optimizer_moments_refuse(tmp_path: Path) -> None:
@@ -364,3 +450,107 @@ def test_dropped_optimizer_moments_refuse(tmp_path: Path) -> None:
     payload["opt"]["state"][slot] = state
     torch.save(payload, ckpt_dir / "trainer.pt")
     _assert_refused(tmp_path, ckpt_dir, "optimizer moments")
+
+
+# --- declared config-owned migrations (model/__init__.py
+#     `_RESUME_CONFIG_OWNED_ENCODING_KEYS`) -------------------------------------
+
+def _net_cfg(aux: int | None):
+    from chess_anti_engine.model import ModelConfig
+
+    return dataclasses.replace(
+        ModelConfig(kind="transformer", embed_dim=32, num_layers=2, num_heads=4, use_smolgen=False),
+        aux_policy_head_dim=aux,
+    )
+
+
+def _net_trainer(cfg, log_dir: Path) -> Trainer:
+    from chess_anti_engine.model import build_model
+
+    torch.manual_seed(0)
+    return Trainer(
+        build_model(cfg), device="cpu", lr=1e-3, optimizer="aurora",
+        matrix_optimizer_scope="mlp_out", use_amp=False, warmup_steps=0,
+        log_dir=log_dir, tb_log_interval=1000, prefetch_batches=False, model_config=cfg,
+    )
+
+
+def _stepped(trainer: Trainer) -> Trainer:
+    trainer.opt.zero_grad(set_to_none=True)
+    out = trainer.model(torch.zeros(2, 175, 8, 8))
+    torch.stack([v.float().sum() for v in out.values()]).sum().backward()
+    trainer.opt.step()
+    return trainer
+
+
+def _migration_checkpoint(tmp_path: Path, *, donor_aux: int | None) -> Path:
+    ckpt_dir = tmp_path / "checkpoint_000003"
+    ckpt_dir.mkdir()
+    _stepped(_net_trainer(_net_cfg(donor_aux), tmp_path / "donor-tb")).save(ckpt_dir / "trainer.pt")
+    (ckpt_dir / "trial_meta.json").write_text(json.dumps({
+        "owner_trial_id": _TRIAL, "optimizer": "aurora", "global_iter": 3, "current_window": 0,
+    }), encoding="utf-8")
+    (ckpt_dir / "rng_state.json").write_text(json.dumps(_SAVED_RNG), encoding="utf-8")
+    (ckpt_dir / "pid_state.json").write_text(json.dumps(_PID_STATE), encoding="utf-8")
+    return ckpt_dir
+
+
+def _resume_net(tmp_path: Path, ckpt_dir: Path, *, aux: int | None):
+    from chess_anti_engine.model import resume_model_config_from_arch
+    from chess_anti_engine.tune.trainable_init import peek_checkpoint_arch
+
+    arch = peek_checkpoint_arch(_Ckpt(ckpt_dir))
+    assert arch is not None
+    cfg = resume_model_config_from_arch(arch, _net_cfg(aux))  # what train_trial does
+    target = _net_trainer(cfg, tmp_path / "target-tb")
+    restore, _ = _restore_checkpoint_or_salvage(
+        config={"optimizer": "aurora"}, trainer=target, device="cpu", trial_id=_TRIAL,
+        trial_dir=tmp_path / _TRIAL, base_seed=1, active_seed=2,
+        rng=np.random.default_rng(3), ckpt=_Ckpt(ckpt_dir),
+    )
+    return restore, target
+
+
+def test_a_declared_width_migration_resumes_and_names_the_fresh_tensors(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    ckpt_dir = _migration_checkpoint(tmp_path, donor_aux=None)
+    restore, target = _resume_net(tmp_path, ckpt_dir, aux=16)
+    assert restore.startup_source == "checkpoint"
+    report = target.last_load_report
+    assert report is not None
+    assert set(report.model_shape_skipped) == {
+        "policy_soft.q.weight", "policy_soft.q.bias", "policy_soft.k.weight", "policy_soft.k.bias",
+        "policy_sf.q.weight", "policy_sf.q.bias", "policy_sf.k.weight", "policy_sf.k.bias",
+    }
+    line = next(
+        ln for ln in capsys.readouterr().out.splitlines()
+        if "declared config-owned migration" in ln
+    )
+    for name in report.model_shape_skipped:
+        assert name in line
+
+
+def test_the_declared_set_is_exactly_the_tensors_the_migration_changes() -> None:
+    from chess_anti_engine.model import build_model
+
+    arch = dataclasses.asdict(_net_cfg(None))
+    declared = declared_migration_tensors(arch, build_model(_net_cfg(16)))
+    assert declared == {
+        f"{head}.{proj}.{kind}"
+        for head in ("policy_soft", "policy_sf") for proj in ("q", "k") for kind in ("weight", "bias")
+    }
+    assert declared_migration_tensors(arch, build_model(_net_cfg(None))) == frozenset()
+    assert declared_migration_tensors(None, build_model(_net_cfg(16))) == frozenset()
+
+
+def test_a_loss_outside_the_declared_migration_still_refuses(tmp_path: Path) -> None:
+    ckpt_dir = _migration_checkpoint(tmp_path, donor_aux=None)
+    payload = torch.load(ckpt_dir / "trainer.pt", map_location="cpu", weights_only=False)
+    victim = next(k for k in payload["model"] if k.startswith("value"))
+    del payload["model"][victim]
+    torch.save(payload, ckpt_dir / "trainer.pt")
+    with pytest.raises(IncompleteResumeCheckpointError, match="declared migration") as info:
+        _resume_net(tmp_path, ckpt_dir, aux=16)
+    assert victim in str(info.value)
+    assert "policy_soft.q.weight" not in str(info.value)

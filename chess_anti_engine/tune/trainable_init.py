@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 from pathlib import Path
 
 import numpy as np
@@ -196,12 +197,17 @@ def peek_checkpoint_arch(ckpt) -> dict | None:
 #   rng_state.json    replay sampling RNG -- only for a SAME-trial resume; a
 #                     PB2 exploit clone forks a fresh stream by design
 # Optional, with the reason:
-#   holdout.npz       a zero-row holdout writes no file; the holdout refills
+#   holdout.npz       required when trial_meta.json says holdout_rows_saved > 0;
+#                     otherwise optional (a zero-row holdout writes no file)
 #   swa_model         present only when SWA is enabled (then required)
 #   arch, opt_param_names, grad_clip_mode, fresh_rl_donor_provenance
 #                     older writers omitted them; each has a defined fallback
-#   a POISONED ZClip EMA (non-finite / negative variance): the loader refuses it
-#                     on purpose and restarts warmup -- the designed recovery
+#   Declared migrations: tensors that a config-owned key change
+#                     (``_RESUME_CONFIG_OWNED_ENCODING_KEYS``) adds, drops or
+#                     reshapes may start fresh; they are named in the log
+#                     (``declared_migration_tensors``). Any other loss refuses.
+#   A POISONED ZClip EMA (non-finite / negative variance) refuses unless
+#                     RESUME_RESET_NONFINITE_ZCLIP_ENV=1 (the only override).
 #   holdout/EMA/yaml_keys/salvage fields in trial_meta.json  (same)
 # After `Trainer.load`, a same-trial resume must also show every model tensor
 # loaded and the optimizer and scheduler state accepted (``CheckpointLoadReport``);
@@ -218,6 +224,47 @@ RESUME_REQUIRED_META_KEYS: tuple[str, ...] = (
 
 class IncompleteResumeCheckpointError(RuntimeError):
     """A trial resume whose checkpoint cannot restore every component."""
+
+
+# The ONE override of the resume completeness check, and it is narrow: a saved
+# ZClip EMA that is poisoned (non-finite, or a negative variance) must not be
+# loaded, and resetting it silently would be a partial restore. With this
+# environment variable set to exactly "1" the resume proceeds with ONLY the
+# clip statistics reset; it is logged at WARNING and recorded in the next
+# checkpoint's trial_meta.json (``resume_reset_nonfinite_zclip``).
+RESUME_RESET_NONFINITE_ZCLIP_ENV = "CAE_RESUME_RESET_NONFINITE_ZCLIP"
+
+
+def _plain_name(name: str) -> str:
+    """A state-dict / parameter name without torch.compile's wrapper segment."""
+    return name.removeprefix("_orig_mod.").replace("._orig_mod.", ".")
+
+
+def declared_migration_tensors(arch: dict | None, model) -> frozenset[str]:
+    """State-dict keys a deliberate resume migration is DECLARED to change.
+
+    On resume the model is built with topology from the checkpoint ``arch`` and
+    the ``_RESUME_CONFIG_OWNED_ENCODING_KEYS`` from the run config
+    (``model.resume_model_config_from_arch``). Where those config-owned keys
+    differ from the checkpoint's, the migration adds, removes or reshapes
+    tensors -- exactly the keys/shapes that differ between the model the
+    checkpoint's own arch builds and the model actually running. Those, and
+    only those, may come up fresh (or be dropped) without refusing the resume.
+    Derived by building the checkpoint-arch model on the ``meta`` device (no
+    memory) and diffing the two state dicts; no arch (older checkpoints) means
+    nothing is declared.
+    """
+    if not isinstance(arch, dict):
+        return frozenset()
+    from chess_anti_engine.model import build_model, model_config_from_manifest_dict
+
+    with torch.device("meta"):
+        saved_model = build_model(model_config_from_manifest_dict(arch))
+    saved = {k: tuple(v.shape) for k, v in saved_model.state_dict().items()}
+    live = {
+        _plain_name(k): tuple(v.shape) for k, v in model.state_dict().items()
+    }
+    return frozenset(k for k in saved.keys() | live.keys() if saved.get(k) != live.get(k))
 
 
 def _refuse_incomplete_resume(ckpt_dir: Path, problems: list[str]) -> None:
@@ -245,8 +292,16 @@ def _required_sidecar(ckpt_dir: Path, name: str, what: str, problems: list[str])
     return obj
 
 
-def _check_resume_load_report(ckpt_dir: Path, trainer) -> None:
-    """Refuse a same-trial resume that `Trainer.load` restored only in part."""
+def _check_resume_load_report(
+    ckpt_dir: Path, trainer, *, migrated: frozenset[str] = frozenset(),
+) -> None:
+    """Refuse a same-trial resume that `Trainer.load` restored only in part.
+
+    ``migrated`` is ``declared_migration_tensors``: model tensors a declared
+    config-owned migration adds, drops or reshapes. They are allowed to come up
+    fresh and are NAMED in the log; any other missing, shape-skipped or
+    unexpected tensor -- or dropped optimizer moment -- still refuses.
+    """
     report = getattr(trainer, "last_load_report", None)
     if report is None:
         _refuse_incomplete_resume(ckpt_dir, [
@@ -258,29 +313,61 @@ def _check_resume_load_report(ckpt_dir: Path, trainer) -> None:
     absent = [k for k in RESUME_REQUIRED_TRAINER_KEYS if k not in report.payload_keys]
     if absent:
         problems.append(f"trainer.pt lacks {absent}")
-    if report.model_missing or report.model_shape_skipped or report.model_unexpected:
+    fresh = tuple(_plain_name(k) for k in (
+        *report.model_missing, *report.model_shape_skipped, *report.model_unexpected,
+    ))
+    slots_reset = tuple(_plain_name(k) for k in report.optimizer_slots_reset)
+    undeclared = sorted({k for k in fresh if k not in migrated})
+    if undeclared:
         problems.append(
-            "trainer.pt did not load every model tensor "
-            f"(missing={list(report.model_missing)[:5]}, "
-            f"shape_skipped={list(report.model_shape_skipped)[:5]}, "
-            f"unexpected={list(report.model_unexpected)[:5]})"
+            "trainer.pt did not load every model tensor, and these are not part "
+            f"of a declared migration: {undeclared[:8]}"
+            + (f" (+{len(undeclared) - 8} more)" if len(undeclared) > 8 else "")
         )
     if not report.optimizer_restored:
         problems.append("the optimizer state in trainer.pt was rejected (it would cold-start)")
-    if report.optimizer_slots_reset:
+    undeclared_moments = sorted(k for k in slots_reset if k not in migrated)
+    if undeclared_moments:
         problems.append(
-            "the optimizer moments of "
-            f"{list(report.optimizer_slots_reset)[:5]} did not fit and were dropped"
+            f"the optimizer moments of {undeclared_moments[:5]} did not fit and were dropped"
         )
-    if not report.zclip_restored and not report.zclip_payload_poisoned:
-        # A poisoned (non-finite / negative-variance) EMA is refused by the
-        # loader on purpose and restarts warmup; that stays allowed.
-        problems.append("the ZClip adaptive EMA in trainer.pt was not restored")
     if not report.scheduler_restored:
         problems.append("the LR scheduler state in trainer.pt was not restored")
-    if report.swa_expected and not report.swa_restored:
+    if report.swa_expected and not report.swa_restored and not migrated:
+        # Under a declared migration the SWA average holds the OLD shapes and
+        # cannot load as a whole; it restarts, and the log below says so.
         problems.append("SWA is enabled but trainer.pt's swa_model was not restored")
+    if not report.zclip_restored:
+        if not report.zclip_payload_poisoned:
+            problems.append("the ZClip adaptive EMA in trainer.pt could not be restored")
+        elif os.environ.get(RESUME_RESET_NONFINITE_ZCLIP_ENV) == "1":
+            msg = (
+                f"[trial] WARNING: {RESUME_RESET_NONFINITE_ZCLIP_ENV}=1 -- the "
+                f"checkpoint's ZClip EMA in {ckpt_dir} is poisoned (non-finite or "
+                "negative variance); ONLY the clip statistics restart warmup, "
+                "every other component was restored. Recorded in trial_meta.json."
+            )
+            print(msg, flush=True)
+            log.warning(msg)
+            trainer.resume_reset_nonfinite_zclip = True
+        else:
+            problems.append(
+                "the ZClip adaptive EMA in trainer.pt is poisoned (non-finite or "
+                "negative variance) and must not be loaded; to resume with ONLY "
+                f"the clip statistics reset, set {RESUME_RESET_NONFINITE_ZCLIP_ENV}=1"
+            )
     _refuse_incomplete_resume(ckpt_dir, problems)
+    migrated_fresh = sorted({k for k in (*fresh, *slots_reset) if k in migrated})
+    if migrated_fresh:
+        swa_note = (
+            "; the SWA average restarts" if report.swa_expected and not report.swa_restored else ""
+        )
+        msg = (
+            f"[trial] resume from {ckpt_dir}: declared config-owned migration -- "
+            f"these tensors start fresh or are dropped: {migrated_fresh}{swa_note}"
+        )
+        print(msg, flush=True)
+        log.warning(msg)
 
 
 def _restore_from_ray_checkpoint(
@@ -314,6 +401,12 @@ def _restore_from_ray_checkpoint(
             problems.append(f"{SIDECAR_TRIAL_META} lacks {absent}")
         owner = str(restored_trial_meta.get("owner_trial_id", "") or "")
         same_trial = not owner or owner == trial_id
+        saved_rows = restored_trial_meta.get("holdout_rows_saved")
+        if type(saved_rows) is int and saved_rows > 0 and not (ckpt_dir / "holdout.npz").is_file():
+            problems.append(
+                f"holdout.npz (the {saved_rows} frozen holdout rows trial_meta.json "
+                "says were saved) is missing"
+            )
     if bool(config.get("sf_pid_enabled", True)):
         rr.restored_pid_state = _required_sidecar(
             ckpt_dir, SIDECAR_PID_STATE, "PID difficulty state", problems,
@@ -350,7 +443,14 @@ def _restore_from_ray_checkpoint(
         trainer.load(maybe)
         rr.startup_source = "checkpoint"
         if same_trial:
-            _check_resume_load_report(ckpt_dir, trainer)
+            arch = peek_checkpoint_arch(ckpt)
+            _check_resume_load_report(
+                ckpt_dir, trainer,
+                migrated=(
+                    declared_migration_tensors(arch, trainer.model)
+                    if arch is not None else frozenset()
+                ),
+            )
     if "lr" in config:
         # Warmup consumes the restored group LR before the scheduler updates it.
         trainer.set_peak_lr(float(config["lr"]), rescale_current=True)

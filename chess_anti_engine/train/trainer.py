@@ -3070,6 +3070,8 @@ class Trainer:
         self.fresh_rl_donor_provenance: dict[str, Any] | None = None
         # Set by every ``load()``; see ``CheckpointLoadReport``.
         self.last_load_report: CheckpointLoadReport | None = None
+        # Set by the resume check when the ONE opt-in override was used.
+        self.resume_reset_nonfinite_zclip: bool = False
         self._input_history_encoding = normalize_lc0_history_encoding(
             model_config.input_history_encoding if model_config is not None else None
         )
@@ -7389,7 +7391,8 @@ class Trainer:
                 self.opt,
                 param_names={id(p): n for n, p in self.model.named_parameters()},
             )
-            optimizer_slots_reset = tuple(reset)
+            # Entries read 'name (shape) <- stale ...'; the report keeps the name.
+            optimizer_slots_reset = tuple(str(r).split(" ", 1)[0] for r in reset)
             if reset:
                 logging.getLogger(__name__).warning(
                     "Dropped donor optimizer state for %d parameter(s) whose "

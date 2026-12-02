@@ -486,6 +486,32 @@ A pool is a one-shot seed; once trials are past startup it plays no further role
 `./scripts/train.sh best-save | best-list` manages named good-checkpoint pools under
 `data/best_pools/`.
 
+### A resume restores everything or refuses
+
+`--resume` from a Ray checkpoint raises `IncompleteResumeCheckpointError`, naming the
+folder and each missing component, unless every component can be restored.
+`tune/trainable_init.py` "Resume completeness" lists what is required and what is
+optional. The exceptions:
+- Tensors that a declared config-owned migration changes may start fresh, and they are
+  named in the log. A config-owned migration is a change to a
+  `_RESUME_CONFIG_OWNED_ENCODING_KEYS` value, e.g. `aux_policy_head_dim`.
+- A poisoned ZClip EMA (non-finite, or a negative variance) refuses unless
+  `CAE_RESUME_RESET_NONFINITE_ZCLIP=1`. That is the only override, and it is recorded in
+  `trial_meta.json`.
+
+Recovery depends on the cause:
+- **A file was archived away:** copy it back into the folder.
+- **An `rng_state.json` write failed:** import into a new trial from a salvage pool,
+  with full trainer state. Note that `salvage-export` skips folders that hold only
+  sidecars (`salvage.py:134`).
+
+Still unguarded:
+- replay shard contents (no row count is banked)
+- `holdout.npz` contents (presence is checked when `holdout_rows_saved > 0`)
+- torch's own RNG (never saved)
+- PID values clamped into the live bounds on load
+- `best/` and `gate_state.json`
+
 ## Blind-spot FEN seeding — the active data lever
 
 Seeds selfplay openings from positions the net misplays. The active list is

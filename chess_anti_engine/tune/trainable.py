@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 import subprocess
 import time
@@ -348,6 +349,38 @@ PID_RESUME_REQUIRED_KEYS: tuple[str, ...] = (
 )
 
 
+def _insane_pid_values(state: dict) -> list[str]:
+    """Core PID fields whose VALUE could not describe a saved difficulty."""
+    bad: list[str] = []
+
+    def _finite(key: str) -> float | None:
+        value = state.get(key)
+        if isinstance(value, bool):
+            return None
+        try:
+            out = float(value)  # pyright: ignore[reportArgumentType]
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return out if math.isfinite(out) else None
+
+    nodes = _finite("nodes")
+    if nodes is None or nodes <= 0 or nodes != int(nodes):
+        bad.append(f"nodes={state.get('nodes')!r}")
+    ema = _finite("ema_winrate")
+    if ema is None or not 0.0 <= ema <= 1.0:
+        bad.append(f"ema_winrate={state.get('ema_winrate')!r}")
+    if _finite("wdl_regret") is None:
+        bad.append(f"wdl_regret={state.get('wdl_regret')!r}")
+    games = _finite("games_since_adjust")
+    if games is None or games < 0 or games != int(games):
+        bad.append(f"games_since_adjust={state.get('games_since_adjust')!r}")
+    for key in ("regret_history", "nodes_history"):
+        value = state.get(key, state.get("inverse_history") if key == "regret_history" else None)
+        if not isinstance(value, list):
+            bad.append(f"{key} is {type(value).__name__}, not a list")
+    return bad
+
+
 def _init_pid(
     tc: TrialConfig, config: dict, restored_pid_state, sf, *, require_complete: bool = False,
 ):
@@ -379,6 +412,11 @@ def _init_pid(
             # file would otherwise resume at a newly initialised difficulty.
             raise IncompleteResumeCheckpointError(
                 f"REFUSING to resume: pid_state.json lacks {absent}"
+            )
+        insane = _insane_pid_values(restored_pid_state)
+        if insane:
+            raise IncompleteResumeCheckpointError(
+                f"REFUSING to resume: pid_state.json has unusable values: {insane}"
             )
     if restored_pid_state is not None:
         try:
