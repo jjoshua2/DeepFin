@@ -183,3 +183,25 @@ def test_the_compat_gate_opening_is_a_warning(
     (line,) = _events(caplog, "compat_gate_open")
     assert line.levelno == logging.WARNING
     assert "enforcement is OPEN" in line.getMessage()
+
+
+def test_a_bad_shard_report_reason_cannot_forge_a_log_line(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """`reason` and `shard_name` are free text from the request body; under `%s`
+    a CR/LF in them wrote a second, forged server.log line."""
+    _seed(tmp_path, u="u-password")
+    client = _client(tmp_path)
+    forged = "ok\r\nWARNING security event auth_banned: FORGED"
+    with caplog.at_level(logging.DEBUG, logger=_LOGGER):
+        r = client.post(
+            "/v1/report_bad_shard",
+            json={"sha256": "0" * 64, "reason": forged, "shard_name": "a\nb"},
+            auth=("u", "u-password"), headers=_HEADERS,
+        )
+    assert r.status_code == 200, r.text
+    (line,) = [m for m in (rec.getMessage() for rec in caplog.records)
+               if "worker reported bad shard" in m]
+    assert "\n" not in line
+    assert "\r" not in line
+    assert repr(forged) in line

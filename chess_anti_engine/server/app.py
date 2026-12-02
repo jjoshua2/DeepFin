@@ -4533,8 +4533,11 @@ def create_app(
                 log=log,
                 legacy_roots=report_sinks,
             )
+        # `%r` on every worker-supplied field: `reason` and `shard_name` are
+        # free text from the request body, and a CR/LF in them under `%s`
+        # forged a second server.log line (review of #1607).
         log.warning(
-            "worker reported bad shard trial=%s user=%s machine=%s shard=%s reason=%s",
+            "worker reported bad shard trial=%s user=%r machine=%r shard=%r reason=%r",
             _normalize_trial_id(trial_id),
             username,
             x_cae_machine_id,
