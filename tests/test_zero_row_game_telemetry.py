@@ -60,8 +60,19 @@ def test_every_finished_game_reaches_the_uploaded_wdl() -> None:
     assert (sum(b.w for b in completed), sum(b.d for b in completed),
             sum(b.l for b in completed)) == (stats.w, stats.d, stats.l) == (0, 24, 0)
     assert sum(b.games for b in completed) == stats.games
-    assert stats.outcome_stats["zero_row_games"] == len(zero_row)
-    assert sum(int(b.outcome_stats.get("zero_row_games", 0)) for b in completed) == len(zero_row)
+    # Every zero_row_* key the worker counts is uploaded, with the same value,
+    # and the PID-outcome split matches the rows-free batches' own W/D/L.
+    expected = {
+        "zero_row_games": len(zero_row),
+        "zero_row_curriculum_games": sum(b.curriculum_games for b in zero_row),
+        "zero_row_pid_w": sum(b.w for b in zero_row),
+        "zero_row_pid_d": sum(b.d for b in zero_row),
+        "zero_row_pid_l": sum(b.l for b in zero_row),
+    }
+    assert expected["zero_row_pid_d"] == expected["zero_row_curriculum_games"] == len(zero_row) > 0
+    for key, value in expected.items():
+        uploaded = sum(int(b.outcome_stats.get(key, 0)) for b in completed)
+        assert uploaded == int(stats.outcome_stats.get(key, 0)) == value, key
     # Per-source keys count every game exactly once on both sides.
     assert sum(int(b.outcome_stats.get("opening_start_games", 0)) for b in completed) == 24
     assert stats.outcome_stats["opening_start_games"] == 24
@@ -83,7 +94,7 @@ class _GB:
         self.l = l
 
 
-def test_worker_buffer_folds_a_rows_free_game_into_the_next_shard() -> None:
+def test_worker_buffer_folds_a_rows_free_game_into_the_next_shard(tmp_path) -> None:
     buf = _BufferedUpload()
     # A zero-row loss first: counted, no rows, no identity claimed.
     _buffer_add_completed_game(buf=buf, game_batch=_GB(rows=0, l=1), now_s=0.0,
@@ -93,8 +104,9 @@ def test_worker_buffer_folds_a_rows_free_game_into_the_next_shard() -> None:
     assert buf.model_sha is None
     # Nothing to flush yet -- and the counters survive the attempt.
     assert _flush_upload_buffer_to_pending(
-        pending_dir=None, username="u", buf=buf, now_s=0.0,  # type: ignore[arg-type]
+        pending_dir=tmp_path, username="u", buf=buf, now_s=0.0,
     ) == (None, 0.0)
+    assert list(tmp_path.iterdir()) == []
     assert (buf.games, buf.l) == (1, 1)
     # A row-bearing win, even under another model/difficulty, does not raise:
     # the rows-free game contradicts nothing in the shard.
@@ -126,3 +138,5 @@ def test_flushed_shard_meta_counts_the_rows_free_games(tmp_path) -> None:
     assert meta["games"] == stats.games == 24
     assert int(arrs["x"].shape[0]) == meta["positions"] == stats.positions
     assert shard_meta_violations(meta, positions=int(arrs["x"].shape[0])) == []
+    for key in ("zero_row_games", "zero_row_curriculum_games", "zero_row_pid_d"):
+        assert int(meta["outcome_stats"].get(key, 0)) == int(stats.outcome_stats[key]) > 0, key
