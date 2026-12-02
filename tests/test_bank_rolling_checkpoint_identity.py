@@ -2859,3 +2859,33 @@ def test_restore_keeps_metadata_names_that_the_record_holds(tmp_path: Path) -> N
     module._restore(path, {}, "a test", expected)
     assert (path / ".bank-verdict.json").read_text() == "recorded payload"
     assert module._managed(path) is not None
+
+
+# ---- Codex on merged #1652 (d63d7c9e5): 4772937151 and 4772937165 ----
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc-based exit wait")
+@pytest.mark.parametrize("sidecar", [".bank-verdict.json", ".bank-verdict.json.tmp-7", ".bank-trim.json.tmp-7"])
+def test_a_restored_digest_less_entry_keeps_a_sidecar_with_a_name_now_reserved(tmp_path: Path, sidecar: str) -> None:
+    """Codex 4772937151, its scenario with a real SIGKILL. A is an entry banked before #1640 (no
+    digests) and before these names were reserved, so ``sidecar`` is genuine payload of its own.
+    A KEEP=1 pass trims A for B and is killed after the version-2 intent and the marker rename,
+    before deleting trainer.pt; A's source is pruned, and the next pass runs at KEEP=3. Recovery
+    restores A (trainer.pt is still there) and keeps both A and B. Main's _restore then dropped
+    every file with a metadata name unconditionally, so A came back without its sidecar."""
+    script, tune, bank, _source_b = _two_sources_a_banked(tmp_path)
+    entry_a = _entry_of(bank, "A")
+    _strip_digests(entry_a)
+    (entry_a / sidecar).write_text("A's own sidecar, banked before the name was reserved")
+    source_a = tune / "train_trial_A/checkpoint_000005"
+    _kill_a_parked_pass(tmp_path, script, tune, "trim_after_rename", "SIGKILL", 1,
+                        before_signal=lambda: shutil.rmtree(source_a))
+    assert (entry_a / ".bank-trim.json").exists()
+    assert (entry_a / "trainer.pt").read_text() == "A"
+    result = _run(script, tune, keep=3)
+    assert result.returncode == 0, result.stderr
+    assert "WARNING" not in result.stderr
+    assert f"restoring {entry_a.name}: its trim was interrupted and its trainer.pt" in result.stdout
+    assert _committed(bank) == ["A", "B"]
+    assert (entry_a / sidecar).read_text() == "A's own sidecar, banked before the name was reserved"
+    assert (entry_a / "pid_state.json").read_text() == '{"pid": "A"}'
