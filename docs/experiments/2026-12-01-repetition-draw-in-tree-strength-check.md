@@ -56,7 +56,7 @@ owner asked for; it does not replace that audit.
 
 Details are in the #1593 PR body.
 
-**Search-level counterfactual** (`reach_search_1581.py`, below). **Running; it is reported here by amendment before launch.**
+**Search-level counterfactual** (`reach_search_1581.py`, below). **Amendment (2026-12-01): complete, 400 + 400 roots.** This is the pre-registered expectation for the arena. It does not change the deciding rule.
 - **Sample:** 400 uniformly sampled stored roots each from pool_G3 and from fast-volume pool_G1 (a fixed sealed prefix of
   that live collect).
 - **Method:** each root is re-searched with its collect's own gen_0000 net in the collect's search shape, under both
@@ -65,6 +65,32 @@ Details are in the #1593 PR body.
   - whether the old rule left a pre-root twofold DRAW leaf in the tree;
   - the target TV between the two rules (share above 0.01);
   - whether the chosen move changed.
+
+| Sample (400 roots each) | Rule fires (old rule leaves a pre-root twofold DRAW in the tree) | Target TV > 0.01 | Chosen move changed |
+|---|---|---|---|
+| pool_G3 | 37 = 9.2 % [6.8, 12.5] | 10 = 2.5 % [1.4, 4.5] | 0 = 0.0 % [0.0, 1.0] |
+| fast-volume pool_G1 | 45 = 11.2 % [8.5, 14.7] | 27 = 6.8 % [4.7, 9.6] | 8 = 2.0 % [1.0, 3.9] |
+
+Intervals are Wilson 95 % over roots.
+- **Where it acts:**
+  - At ply ≥ 80 the rule fires at 26/150 roots (pool_G3) and 35/143 (fast volume).
+  - Before ply 40 it fires at 2/101 and 2/97.
+  - The move changes at 0/150 and 4/143 of the ply ≥ 80 roots.
+- **Depth.** The pre-root twofold sits directly at the root (a root move) in 10/400 and 11/400 roots. Elsewhere it is deeper in the tree.
+- **Every TV > 0.01 and every move change occurs at a root where the rule fires.** Two roots, one per sample, show a TV of 0.003–0.004 with no recorded fire. That is below the threshold and unexplained here; it changes no count in the table.
+- **Value shift.** Among roots where the rule fires, the mean root value shift (new minus old) is +0.0001 (pool_G3) and −0.031 (fast volume).
+- **Limits of this sample:**
+  - The roots are self-play positions from each collect's own net and search shape, not the arena's `sl_base` at 64 sims from `eval.pgn`.
+  - The chosen move is the target's argmax on a cold tree.
+  - So this bounds how often the rule can change a move. It is not a measured arena rate.
+
+**Expected Elo effect: small.** The rule changes the chosen move at 0 of 400 pool_G3 roots (at most 1.0 %) and at 2.0 % of fast-volume roots. Those changes are concentrated in long endgames. Among the positions it touches, the draw audit finds clearly-won repetition draws in only 0.4–0.5 %. A true effect of 1–2 Elo is the plausible size.
+
+**What 12,800 games can and cannot detect.**
+- The interval half-width is about ±4.6 Elo (about ±5), so SE ≈ 2.35 Elo.
+- **Can:** an effect of roughly ±6.6 Elo or more is detected about 80 % of the time (2.8 SE). An effect of ±4.6 Elo or more is detected about 50 % of the time.
+- **Cannot:** an effect of 1–2 Elo will almost always read **not resolved**. That outcome means "smaller than about ±5 Elo, sign unknown", not "no effect". Distinguishing it would take roughly 10–40× the games.
+- The rule in the next section is unchanged by this amendment.
 
 ## Arms, control, settings
 
@@ -214,6 +240,9 @@ It needs its own record with the exact commands before any collect compute.
   attribution, material sign, the classifier pin and leg refusal.
 - `reach_search_1581.py` (sha256 `6647a33c3d7cbef1…`; resumable, one thread) and its outputs: per-row observations keyed by shard, row, game id and
   ply, with FEN.
+  - `reach_search_pool_G3.rows.jsonl` (sha256 `5cf35442c573bcc9…`) and `reach_search_fast_volume_G1.rows.jsonl` (`ccd2e5ff1f8163d6…`), 400 rows each.
+  - The fixed samples are in `*.sample.json` and the summaries in `*.summary.json`.
+  - pool_G3 was resumed once from its banked rows, at 220 of 400; no row was redone or skipped.
 
 ## Readout
 
