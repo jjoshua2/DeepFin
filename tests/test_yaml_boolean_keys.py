@@ -196,7 +196,12 @@ def _truthiness_reads(sources: dict[str, str] | None = None) -> dict[str, set[st
     it to a bool and none to anything else) or the read itself defaults to a
     bool (``cfg.get("k", False)``): a key with no known value and no bool default
     (paths, devices, dicts read as "is it set?") cannot be classified, and its
-    truthiness test is usually the intended "present and non-empty"."""
+    truthiness test is usually the intended "present and non-empty".
+
+    Known misses (the read is not syntactically in the truth test): a value
+    assigned first and tested later (``x = cfg.get("k"); if x:``), a value
+    passed to a helper that tests it (``_enabled(cfg.get("k"))``), and
+    ``any(...)`` / ``all(...)`` over reads."""
     if sources is None:
         sources = {
             str(path.relative_to(_REPO)): path.read_text(encoding="utf-8")
@@ -255,6 +260,24 @@ def test_a_truthiness_read_of_an_unchecked_boolean_key_fails_the_scan(
     assert _unchecked({k: {s.rsplit(":", 1)[0] for s in v} for k, v in reads.items()}) == {
         "syzygy_adjudicate": ["scripts/probe.py"],
     }
+
+
+def test_a_bool_default_alone_classifies_an_otherwise_unknown_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With no known value for the key, ``.get(k, <bool>)`` in a truth test is
+    the only evidence it is boolean -- and it must be enough."""
+    monkeypatch.setattr(sys.modules[__name__], "_known_values", lambda: {})
+    assert set(_truthiness_reads({"scripts/probe.py": 'if cfg.get("resume", False):\n    pass\n'})) == {"resume"}
+    assert _truthiness_reads({"scripts/probe.py": 'if cfg.get("resume"):\n    pass\n'}) == {}
+
+
+@pytest.mark.parametrize("key", ["resume", "distributed_worker_auto_tune", "search_volatility_source"])
+def test_keys_pinned_only_by_their_bool_default_reads_are_found(key: str) -> None:
+    """These keys are read in the repo as ``.get(k, <bool>)`` in a truth test;
+    the bool-default rule is what keeps them under the guard."""
+    assert key in _truthiness_reads()
+    assert key in _RUN_BOOLEAN_KEYS
 
 
 @pytest.mark.parametrize("snippet", [
