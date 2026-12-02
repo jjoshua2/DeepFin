@@ -204,12 +204,16 @@ class Trace:
         self._flushed = False
         self.wrapper: Any = None          # the TimedEvaluator handed to the engine
         self.unwrapped_searches = 0       # searches that ended with another evaluator installed
+        self.rechecks = 0                 # warm-ups after the first (the engine's health re-check)
         self._ledgers: list[Any] = []     # the innermost evaluators' own forward counters
 
     def mark_ready(self) -> None:
         """After the engine's first search warm-up: start counting, here and in the evaluator itself."""
         if self.ready_at is not None:
-            return  # a later warm-up (health re-check) does not move the anchor
+            # A later warm-up is the health re-check: it re-runs every shape and restarts the
+            # evaluator's forward counter. It does not move the anchor; it is reported as itself.
+            self.rechecks += 1
+            return
         self.ready_at = len(self.records)
         self._ledgers = shape_ledgers(self.wrapper)
         for ledger in self._ledgers:
@@ -301,7 +305,8 @@ class Trace:
         forwards = sum(sum(ledger.stop_counting().values()) for ledger in self._ledgers) if self._ledgers else None
         after = len(self.records) - self.ready_at if self.ready_at is not None else None
         Path(str(self.out) + ".check.json").write_text(json.dumps(
-            {"unwrapped_searches": self.unwrapped_searches, "wrapper_calls_after_ready": after,
+            {"unwrapped_searches": self.unwrapped_searches, "health_rechecks": self.rechecks,
+             "wrapper_calls_after_ready": after,
              "evaluator_forwards_after_ready": forwards, "ledgers": len(self._ledgers)}))
         with self.lock, self.out.open("w") as fh:
             for rec in self.records:
@@ -724,7 +729,8 @@ DEFAULT_MAX_RESIDUAL_SHARE = 0.10
 _OVERLAP_TOLERANCE = (0.005, 1e-4)  # (relative, absolute seconds)
 
 
-_CHECK_KEYS = ("unwrapped_searches", "wrapper_calls_after_ready", "evaluator_forwards_after_ready", "ledgers")
+_CHECK_KEYS = ("unwrapped_searches", "health_rechecks", "wrapper_calls_after_ready",
+               "evaluator_forwards_after_ready", "ledgers")
 
 
 def read_checks(path: Path) -> dict[str, Any] | None:
@@ -761,12 +767,17 @@ def validate(result: dict[str, Any], checks: dict[str, Any] | None, max_residual
         reasons.append(f"calls.jsonl.check.json is incomplete (missing {missing}): the engine's checks "
                        "cannot be confirmed")
     else:
+        if checks.get("health_rechecks"):
+            reasons.append(f"the engine ran {checks['health_rechecks']} health re-check(s) during the run (after "
+                           "fallback moves): it re-warms every shape and restarts the evaluator's forward "
+                           "counter, so the forward-count check cannot be read")
         if checks.get("unwrapped_searches"):
             reasons.append(f"{checks['unwrapped_searches']} search(es) ran on an evaluator other than the "
                            "wrapper (a rebuild or health re-check replaced it): their calls were not timed")
         if not checks.get("ledgers"):
             reasons.append("no evaluator forward counter was found under the wrapper")
-        elif checks.get("wrapper_calls_after_ready") != checks.get("evaluator_forwards_after_ready"):
+        elif (not checks.get("health_rechecks")
+              and checks.get("wrapper_calls_after_ready") != checks.get("evaluator_forwards_after_ready")):
             reasons.append(f"the wrapper timed {checks.get('wrapper_calls_after_ready')} calls but the evaluator "
                            f"ran {checks.get('evaluator_forwards_after_ready')} forwards after warm-up")
     return reasons

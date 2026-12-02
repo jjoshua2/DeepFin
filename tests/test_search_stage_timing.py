@@ -450,7 +450,7 @@ def _valid_result(**search: Any) -> dict[str, Any]:
 
 
 def test_validate_marks_overlapping_or_unexplained_time_and_lost_calls_invalid() -> None:
-    ok_checks = {"unwrapped_searches": 0, "ledgers": 1, "wrapper_calls_after_ready": 5,
+    ok_checks = {"unwrapped_searches": 0, "health_rechecks": 0, "ledgers": 1, "wrapper_calls_after_ready": 5,
                  "evaluator_forwards_after_ready": 5}
     assert sst.validate(_valid_result(), ok_checks, 0.10) == []
     # A fake overlapping stage: the stages claim more time than the search had.
@@ -514,3 +514,18 @@ def test_a_traced_run_without_the_engine_check_file_is_refused_and_compare_rejec
     with pytest.raises(SystemExit, match=r"check\.json is missing"):
         sst.main(["run", "--checkpoint", "c", "--device", "cpu", "--out", str(out), "--max-residual-share", "1"])
     assert json.loads((out / "summary.json").read_text())["valid"] is False
+
+
+def test_a_health_recheck_is_reported_as_itself_not_as_a_count_mismatch(tmp_path: Path) -> None:
+    trace = sst.Trace(tmp_path / "c", None, None)
+    trace.wrapper = sst.TimedEvaluator(_Inner(), trace)
+    trace.mark_ready()
+    anchor = trace.ready_at
+    trace.mark_ready()  # the engine's game-boundary health re-check warms the search again
+    assert trace.ready_at == anchor, "the anchor does not move"
+    assert trace.rechecks == 1
+    checks = {"unwrapped_searches": 0, "health_rechecks": 1, "ledgers": 1, "wrapper_calls_after_ready": 5,
+              "evaluator_forwards_after_ready": 2}
+    reasons = sst.validate(_valid_result(), checks, 0.10)
+    assert any("health re-check" in r for r in reasons)
+    assert not any("forwards after warm-up" in r for r in reasons), "the reset counter is not a lost call"
