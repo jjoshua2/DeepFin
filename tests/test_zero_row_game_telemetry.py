@@ -140,3 +140,102 @@ def test_flushed_shard_meta_counts_the_rows_free_games(tmp_path) -> None:
     assert shard_meta_violations(meta, positions=int(arrs["x"].shape[0])) == []
     for key in ("zero_row_games", "zero_row_curriculum_games", "zero_row_pid_d"):
         assert int(meta["outcome_stats"].get(key, 0)) == int(stats.outcome_stats[key]) > 0, key
+
+
+def test_a_counters_only_remainder_never_joins_another_trials_shard() -> None:
+    """Codex P2 on #1639: a zero-row game buffered for trial A, then a lease move
+    to trial B, must not book A's W/D/L into B's next shard (B's PID sample)."""
+    buf = _BufferedUpload()
+    _buffer_add_completed_game(buf=buf, game_batch=_GB(rows=0, l=1), now_s=0.0,
+                               model_sha="aa", model_step=1, trial_id="trial_A")
+    assert (buf.games, buf.l, buf.trial_id) == (1, 1, "trial_A")
+    # Same trial: folded into the next shard as usual.
+    _buffer_add_completed_game(buf=buf, game_batch=_GB(rows=0, w=1), now_s=1.0,
+                               model_sha="aa", model_step=1, trial_id="trial_A")
+    assert (buf.games, buf.w, buf.l) == (2, 1, 1)
+    # Lease moved: A's remainder is dropped, B's game starts a clean buffer.
+    _buffer_add_completed_game(buf=buf, game_batch=_GB(rows=2, w=1), now_s=2.0,
+                               model_sha="bb", model_step=2, trial_id="trial_B")
+    assert (buf.games, buf.w, buf.l, buf.positions, buf.trial_id) == (1, 1, 0, 2, "trial_B")
+
+
+def test_worker_two_trials_trial_b_first_shard_carries_none_of_trial_a(tmp_path, caplog) -> None:
+    """Two trials on one worker. A zero-row loss ends trial A's work (no rows, so
+    no flush can carry it), the lease moves to B, and B's first shard must hold
+    only B's game. A's game cannot reach A (no counters-only upload exists), so
+    it is dropped, COUNTED, and logged."""
+    import logging
+    import threading
+    from types import SimpleNamespace
+
+    from chess_anti_engine.replay.shard import load_shard_arrays
+    from chess_anti_engine.worker import WorkerSession
+    from chess_anti_engine.worker_buffer import dropped_cross_trial_zero_row_games
+
+    _stats, completed = _run()
+    b_game = next(b for b in completed if b.samples)
+
+    session = object.__new__(WorkerSession)
+    session.log = logging.getLogger("test.zero_row")
+    session.model_sha, session.model_step = "ab" * 32, 1
+    session.pending_dir = tmp_path
+    session.leased_trial_id, session.fixed_trial_id = "trial_A", ""
+    session._resume_trial_id_active = "trial_A"  # the session snapshot
+    session.args = SimpleNamespace(username="w", upload_max_buffered_positions=0,
+                                   upload_target_positions=10**9, upload_flush_seconds=0.0)
+    session.last_successful_send_s = 0.0
+    session.upload_buf = _BufferedUpload()
+    session._upload_buf_lock = threading.Lock()
+    session._pending_upload_lock = threading.Lock()
+    session._completion_telemetry_lock = threading.Lock()
+    session._completion_games = session._completion_positions = 0
+    session._completion_callback_s = session._completion_upload_s = 0.0
+    session._completion_by_thread = {}
+
+    WorkerSession._on_completed_game(session, _GB(rows=0, l=1))
+    assert (session.upload_buf.games, session.upload_buf.trial_id) == (1, "trial_A")
+    # Reassignment window: the live lease already names B, but this game was
+    # played in A's session and stays A's.
+    session.leased_trial_id = "trial_B"
+    WorkerSession._on_completed_game(session, _GB(rows=0, l=1))
+    assert (session.upload_buf.games, session.upload_buf.l, session.upload_buf.trial_id) == (
+        2, 2, "trial_A")
+    before = dropped_cross_trial_zero_row_games()
+    # Reassigned: a new session under trial B.
+    session.leased_trial_id = session._resume_trial_id_active = "trial_B"
+    with caplog.at_level(logging.WARNING, logger="chess_anti_engine.worker_buffer"):
+        WorkerSession._on_completed_game(session, b_game)
+    after = dropped_cross_trial_zero_row_games()
+    assert (after["games"] - before["games"], after["l"] - before["l"]) == (2, 2)
+    assert any("dropping 2 zero-row game" in r.getMessage() for r in caplog.records)
+
+    path, _ = _flush_upload_buffer_to_pending(pending_dir=tmp_path, username="w",
+                                              buf=session.upload_buf, now_s=1.0,
+                                              trial_id="trial_B")
+    assert path is not None
+    _arrs, meta = load_shard_arrays(path)
+    assert meta["run_id"] == "trial_B"
+    assert (meta["games"], meta["wins"], meta["draws"], meta["losses"]) == (
+        b_game.games, b_game.w, b_game.d, b_game.l)
+
+
+def test_a_trial_scoped_shard_is_stamped_with_its_own_trial_not_the_live_lease(
+        tmp_path, caplog) -> None:
+    """Every counter in a shard belongs to the trial it is stamped (and so
+    uploaded) under. In the reassignment window the live lease already names the
+    NEW trial; the shard keeps its own, and the upload loop sends it only while
+    leased to that trial."""
+    import logging
+
+    from chess_anti_engine.replay.shard import load_shard_arrays
+
+    _stats, completed = _run()
+    buf = _BufferedUpload()
+    _buffer_add_completed_game(buf=buf, game_batch=next(b for b in completed if b.samples),
+                               now_s=0.0, model_sha="ab" * 32, model_step=1, trial_id="trial_A")
+    with caplog.at_level(logging.WARNING, logger="chess_anti_engine.worker_buffer"):
+        path, _ = _flush_upload_buffer_to_pending(pending_dir=tmp_path, username="w", buf=buf,
+                                                  now_s=1.0, trial_id="trial_B")
+    assert path is not None
+    assert load_shard_arrays(path)[1]["run_id"] == "trial_A"
+    assert any("belong to trial trial_A" in r.getMessage() for r in caplog.records)

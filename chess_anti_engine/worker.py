@@ -3472,6 +3472,11 @@ class WorkerSession:
                     sf_nodes=cur_sf_nodes,
                     max_positions=int(self.args.upload_max_buffered_positions),
                     buffered_positions_offset=int(getattr(self, "_pending_buffer_positions", 0)),
+                    # The SESSION's trial (snapshot), not the live lease: a
+                    # reassignment rewrites leased_trial_id before the session
+                    # stops, and games finishing in that window are the old
+                    # trial's (see _resume_trial_id).
+                    trial_id=self._resume_trial_id() or None,
                 )
             except ValueError as exc:
                 if str(exc) != "buffered upload model metadata mismatch":
@@ -3505,6 +3510,11 @@ class WorkerSession:
                     sf_nodes=cur_sf_nodes,
                     max_positions=int(self.args.upload_max_buffered_positions),
                     buffered_positions_offset=int(getattr(self, "_pending_buffer_positions", 0)),
+                    # The SESSION's trial (snapshot), not the live lease: a
+                    # reassignment rewrites leased_trial_id before the session
+                    # stops, and games finishing in that window are the old
+                    # trial's (see _resume_trial_id).
+                    trial_id=self._resume_trial_id() or None,
                 )
             if _buffer_should_flush(
                 buf=self.upload_buf,
