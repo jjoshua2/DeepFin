@@ -1569,6 +1569,7 @@ _COMPACTION_IDENTITY_FIELDS: tuple[str, ...] = (
     "policy_size",
     "opponent_wdl_regret_limit",
     "sf_nodes",
+    "syzygy_outcome_mode",
 )
 
 _MAX_OUTCOME_STAT_KEYS = 128

@@ -137,6 +137,10 @@ class CompletedGameBatch:
     # Whether the gated repetition-plane fix was active when these samples
     # were encoded — part of shard identity alongside input_history_encoding.
     history_rep_fix: bool = False
+    # The tablebase outcome rule the labels were produced under (ShardMeta
+    # field of the same name): the game's ``syzygy_outcome_mode``, or "none"
+    # without a tablebase path. None only from producers predating the field.
+    syzygy_outcome_mode: str | None = None
     games: int = 1
     positions: int = 0
     w: int = 0
@@ -604,7 +608,12 @@ def _init_tb_state(
     """
     tb_probe: SyzygyProbe | None = None
     if game.syzygy_path and (game.syzygy_adjudicate or game.syzygy_in_search):
-        tb_probe = SyzygyProbe(game.syzygy_path)
+        # rule50_v1: the clock-0 leaf rule; theoretical_wdl: the legacy
+        # clock-blind probe, so the legacy mode is an exact rollback.
+        tb_probe = SyzygyProbe(
+            game.syzygy_path,
+            rule50_clock=game.syzygy_outcome_mode != "theoretical_wdl",
+        )
     tb_result_arr: list[str | None] = [None] * batch_size
     tb_adj_roll_arr = np.zeros(batch_size, dtype=np.int8)
     if tb_probe is not None and game.syzygy_adjudicate:

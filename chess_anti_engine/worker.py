@@ -37,7 +37,11 @@ from chess_anti_engine.heap_census import maybe_start_heap_census
 from chess_anti_engine.compile_cache import (
     configure_shared_compile_cache as _configure_shared_compile_cache,
 )
-from chess_anti_engine.utils.syzygy_config import refuse_strict_worker_session
+from chess_anti_engine.utils.syzygy_config import (
+    DEFAULT_SYZYGY_OUTCOME_MODE,
+    refuse_strict_worker_session,
+    syzygy_outcome_mode,
+)
 from chess_anti_engine.broker_hang import (
     WORKER_HANG_ABORT_EXIT_CODE,
     BrokerHangWatchdog,
@@ -4959,7 +4963,10 @@ class WorkerSession:
   # mix two target sharpnesses inside one replay window.
                 soft_policy_temp=float(reco.get("soft_policy_temp", 2.0)),
                 timeout_adjudication_threshold=float(reco.get("timeout_adjudication_threshold", 0.90)),
-                syzygy_outcome_mode=str(reco.get("syzygy_outcome_mode", "theoretical_wdl")),
+                # Validated here, not at first use: an unknown mode would
+                # otherwise surface mid-game in tablebase.outcome_result.
+                syzygy_outcome_mode=syzygy_outcome_mode(
+                    reco.get("syzygy_outcome_mode", DEFAULT_SYZYGY_OUTCOME_MODE)),
                 syzygy_path=syzygy_path,
                 stockfish_syzygy_path=stockfish_syzygy_path,
                 syzygy_rescore_policy=bool(reco.get("syzygy_rescore_policy", False)),

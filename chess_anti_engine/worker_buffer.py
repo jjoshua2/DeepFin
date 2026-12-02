@@ -27,6 +27,9 @@ class _BufferedUpload:
     model_step: int | None = None
     input_history_encoding: str | None = None
     history_rep_fix: bool | None = None
+  # Tablebase outcome rule of the buffered labels (ShardMeta field): part of
+  # the buffer's identity, a change flushes rather than mixing.
+    syzygy_outcome_mode: str | None = None
   # Opponent difficulty in force when these games were buffered. Part of the
   # buffer's IDENTITY, alongside the model sha: a change flushes rather than
   # mixing, so a shard's recorded difficulty is exact, not an average of two.
@@ -179,6 +182,8 @@ def _buffer_add_completed_game(
         )
         return
     incoming_rep_fix = bool(getattr(game_batch, "history_rep_fix", False))
+    raw_mode = getattr(game_batch, "syzygy_outcome_mode", None)
+    incoming_mode = None if raw_mode is None else str(raw_mode)
     if buf.positions > 0:
         game_input_history = getattr(game_batch, "input_history_encoding", None)
         incoming_history = (
@@ -205,6 +210,7 @@ def _buffer_add_completed_game(
                 buf.history_rep_fix is not None
                 and bool(buf.history_rep_fix) != incoming_rep_fix
             )
+            or buf.syzygy_outcome_mode != incoming_mode
         ):
             raise ValueError("buffered upload model metadata mismatch")
         if incoming_history is not None and buf.input_history_encoding is None:
@@ -223,6 +229,7 @@ def _buffer_add_completed_game(
         if game_input_history is not None:
             buf.input_history_encoding = normalize_lc0_history_encoding(str(game_input_history))
         buf.history_rep_fix = incoming_rep_fix
+        buf.syzygy_outcome_mode = incoming_mode
     if buf.first_buffered_at_s is None:
         buf.first_buffered_at_s = float(now_s)
     buf.samples.extend(game_batch.samples)
@@ -332,6 +339,7 @@ def _flush_upload_buffer_to_pending(
         model_step=int(buf.model_step),
         input_history_encoding=buf.input_history_encoding,
         history_rep_fix=bool(buf.history_rep_fix or False),
+        syzygy_outcome_mode=buf.syzygy_outcome_mode,
   # Exact, not an average: _difficulty_matches forces a flush before two
   # difficulties can share a buffer.
         opponent_wdl_regret_limit=(

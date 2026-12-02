@@ -85,6 +85,14 @@ regression. Compare a declared target change with a matched control under
 the actual optimizer, data and dose, then require fresh playing evidence
 before claiming strength.
 
+**Game outcome under tablebases.** The outcome in the blend (and the
+`categorical` target) is the game result after Syzygy adjudication and
+rescoring. Under the default `syzygy_outcome_mode: rule50_v1` a cursed win or
+blessed loss is a DRAW, and a tablebase win counts only at a reset halfmove
+clock; before 2026-12-01 production labels used `theoretical_wdl`, which
+counted cursed wins as wins. `ShardMeta.syzygy_outcome_mode` records which
+(see [development](development.md#tablebases)).
+
 The cp-logistic SF label is deliberately soft. The historical calibration
 check (2026-07-01) describes that run's selfplay distribution, not every
 future model or teacher effort. Sharpness or agreement with deep SF alone

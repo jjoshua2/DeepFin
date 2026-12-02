@@ -332,8 +332,8 @@ under `go searchmoves`) is `tb_leaf.CLeafProbe`. It is a subclass of
 `tablebase.SyzygyProbe` so every search path's annotation accepts it, but it
 never calls `SyzygyProbe.__init__` (which opens python-chess) and defines every
 method the search uses. `Engine._install_tablebase` builds it from the table
-set `tb_root.load` returned; `SyzygyProbe` itself is unchanged and is still
-what selfplay, the arena and the worker construct.
+set `tb_root.load` returned; `SyzygyProbe` is still what selfplay, the arena
+and the worker construct.
 
 `CLeafProbe.apply` is `SyzygyProbe.apply` with one `probe_wdl_batch` call in
 place of a `chess.Board(cb.fen())` + `Tablebase.probe_wdl` per leaf:
@@ -348,7 +348,10 @@ place of a `chess.Board(cb.fen())` + `Tablebase.probe_wdl` per leaf:
 - **Value, unchanged.** One-hot WIN/DRAW/LOSS logits; with
   `Syzygy50MoveRule` on (`cursed_as_draw`) a cursed win / blessed loss is a
   draw, with it off it is decisive. `solved_out` gets 1 / -1 / 2.
-- **The halfmove clock (the one deliberate difference from `SyzygyProbe`).**
+- **The halfmove clock (shared with `SyzygyProbe` since 2026-12-01).** Both
+  call `tablebase.rule50_leaf_status`; `SyzygyProbe(rule50_clock=False)` is the
+  legacy clock-blind probe that selfplay builds only under
+  `syzygy_outcome_mode: theoretical_wdl`.
   With `Syzygy50MoveRule` on, a WIN/LOSS is written only at halfmove clock 0:
   a WDL win is a win within 50 moves of a zeroing move, so at a positive clock
   it may be a 50-move draw (KRvK at clock 80 with DTZ 23 searched as a proven
