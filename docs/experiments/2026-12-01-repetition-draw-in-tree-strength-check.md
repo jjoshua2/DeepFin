@@ -8,9 +8,13 @@ records:
 - that commit's sha;
 - the sha256 and GNU build-id of the rebuilt `chess_anti_engine/mcts/_mcts_tree*.so`.
 
-**The launch refuses if either PR is missing.** The legs pass `--cand-gumbel/--ref-gumbel repetition_draw=…`, which
-main without #1593 rejects as an unknown override, and `--draw-rule threefold`, which main without #1622 rejects as an
-unknown flag. It also refuses before the search-level reach amendment below is in.
+**Launch gate.** No leg is launched until the pre-launch amendment line (commit sha, `_mcts_tree*.so` sha256 and GNU
+build-id) and the search-level reach amendment are both committed to this record on main. The operator runs both legs
+from that exact sha with that exact `.so`.
+
+Independently of this rule, the arena itself rejects the commands on a checkout missing #1593 or #1622:
+- without #1593, `--cand-gumbel/--ref-gumbel repetition_draw=…` is an unknown override;
+- without #1622, `--draw-rule threefold` is an unknown flag.
 
 ## Why
 
