@@ -41,24 +41,53 @@ _ADDED = (
     "sf_refute_full_node_moves", "sf_refute_record_opp_rows", "sf_wdl_use_cp_logistic",
     "syzygy_adjudicate", "syzygy_in_search", "syzygy_rescore_policy",
     "use_adjusted_wdl_target", "worker_self_register",
+    # Outside tune/: train/trainer.py builds TrainerConfig from the trial config.
+    "rebuild_categorical_target", "sf_policy_sparse_ce",
 )
 
 _BARE_BOOL_READ = (
-    re.compile(r'bool\(\s*\w+(?:\.get)?\(\s*"([a-z_0-9]+)"'),
-    re.compile(r'bool\(\s*\w+\[\s*"([a-z_0-9]+)"\s*\]'),
+    re.compile(r'bool\(\s*[\w.]+?\.get\(\s*["\']([a-z_0-9]+)["\']'),
+    re.compile(r'bool\(\s*[\w.]+?\[\s*["\']([a-z_0-9]+)["\']\s*\]'),
 )
 
 
+def _scanned_files() -> list[Path]:
+    """Every module that could read the flattened trial config.
+
+    The trial config dict travels through tune/, train/, selfplay/, replay/,
+    the distributed runtime and run.py, and scripts re-read it; rather than
+    guess which modules hold it, scan ALL of them and scope by KEY: a bare
+    ``bool()`` read of any flattened trial-config key (``_FLAT_ALLOWLIST``).
+    """
+    return [
+        *sorted((_REPO / "chess_anti_engine").rglob("*.py")),
+        *sorted((_REPO / "scripts").rglob("*.py")),
+    ]
+
+
 def _bare_bool_reads() -> dict[str, set[str]]:
-    files = [*sorted((_REPO / "chess_anti_engine" / "tune").glob("*.py")),
-             _REPO / "chess_anti_engine" / "run.py"]
     found: dict[str, set[str]] = {}
-    for path in files:
+    for path in _scanned_files():
         src = path.read_text(encoding="utf-8")
         for pattern in _BARE_BOOL_READ:
             for key in pattern.findall(src):
-                found.setdefault(key, set()).add(path.name)
+                found.setdefault(key, set()).add(str(path.relative_to(_REPO)))
     return found
+
+
+def test_the_scan_covers_every_trial_config_reader() -> None:
+    names = {str(p.relative_to(_REPO)) for p in _scanned_files()}
+    for module in (
+        "chess_anti_engine/run.py", "chess_anti_engine/train/trainer.py",
+        "chess_anti_engine/tune/trainable.py",
+    ):
+        assert module in names
+    for package in ("train", "selfplay", "replay", "tune"):
+        assert any(n.startswith(f"chess_anti_engine/{package}/") for n in names), package
+    reads = _bare_bool_reads()
+    # The two reads the first scan (tune/ + run.py only) missed.
+    assert "chess_anti_engine/train/trainer.py" in reads["rebuild_categorical_target"]
+    assert "chess_anti_engine/train/trainer.py" in reads["sf_policy_sparse_ce"]
 
 
 def test_every_bare_bool_read_of_a_yaml_key_is_type_checked() -> None:
