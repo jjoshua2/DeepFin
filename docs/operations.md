@@ -28,6 +28,10 @@ verify the realized setting after adoption. Parsing alone proves none of those e
 Before restart, compare the live keys with the target revision's schema, not just with
 that revision's sample YAML.
 
+The 2026-12-01 audit of deploying main over the live `ops/live-20260725` run (config,
+checkpoint/replay state, extensions, behaviour changes, plan and rollback) is
+[deploy_readiness_2026-12-01.md](deploy_readiness_2026-12-01.md).
+
 Before a change whose effects survive a config revert, export current recovery state:
 
 ```bash
