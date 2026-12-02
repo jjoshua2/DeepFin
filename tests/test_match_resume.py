@@ -927,9 +927,9 @@ def test_resumed_match_ci_uses_global_game_index_order(
     seen: list[list[float]] = []
     original = module._score_ci
 
-    def capture(points: list[float], *, z: float = 1.96):
+    def capture(points: list[float], *, z: float = 1.96, clusters=None):
         seen.append(list(points))
-        return original(points, z=z)
+        return original(points, z=z, clusters=clusters)
 
     monkeypatch.setattr(module, "_score_ci", capture)
     played = _drive_match(
