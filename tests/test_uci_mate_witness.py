@@ -353,6 +353,39 @@ def test_go_mate_hunt_round_robin_does_not_starve_a_later_group(out: _Out) -> No
         engine.close()
 
 
+def test_a_hunts_info_lines_lead_with_the_shortest_proven_mate(out: _Out) -> None:
+    """The watchdog plays the last info line's head, so the hunt ranks the
+    shortest proven mate first. Root-parallel Gumbel leaves a root where Re5+
+    (mate in 3, the visit and outcome leader) and Qg3 (mate in 2) are both
+    proven; a hunt for `go mate 1` on it must print Qg3's line first."""
+    board = chess.Board(TWO_MATES)
+    logits = {LONG: 8.0, SHORT: 2.0}
+    worker = SearchWorker(_CheckSeeker(board, logits), device="cpu", chunk_sims=64,
+                          gumbel_cfg=_gumbel())
+    worker.install_root_parallel_gumbel(
+        [DirectGPUEvaluator(_SeekerModule(_CheckSeeker(board, logits)).eval(), device="cpu",
+                            max_batch=64, use_amp=False, n_slots=2) for _ in range(2)],
+        gather=8, as_factories=False,
+    )
+    engine = Engine(worker)
+    try:
+        _go(engine, out, TWO_MATES, "go mate 2")
+        lines: list[dict[str, Any]] = []
+
+        def emit() -> dict[str, Any]:
+            worker._emit_pv_info(lambda **fields: lines.append(fields), board, 1.0, 0, 0,
+                                 None, allowed_root_indices=None)
+            return lines[-1]
+
+        before = emit()
+        assert (before["pv"][0], before["score_mate"]) == (LONG, 3), before  # non-vacuous
+        worker._start_mate_hunt(board, None, 1)
+        led = emit()
+        assert (led["pv"][0], led["score_mate"]) == (SHORT, 2), led
+    finally:
+        engine.close()
+
+
 def _first_hunt_chunk_then(monkeypatch, action, move: str | None = None) -> list[int]:
     """Run ``action(worker, board, before=...)`` around the first hunt chunk
     (a restricted chunk of a go without searchmoves) -- the first one whose
