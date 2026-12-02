@@ -362,6 +362,76 @@ def test_a_rule_change_on_a_reused_tree_rebuilds_it() -> None:
     assert tree.node_count() == fresh[4].node_count()
 
 
+# White is a light-squared bishop up behind a locked pawn chain. Neither king can
+# cross it, and the bishop (light squares of ranks 1-3) never reaches a black
+# piece, so no line ends in mate or stalemate: under ZeroEval every evaluation and
+# every terminal is exactly 0, while MaterialEval scores each position +-tanh(0.5).
+_BISHOP_UP_FEN = "4k3/8/8/p1p1p1p1/P1P1P1P1/8/8/4KB2 w - - 0 1"
+
+
+def _subtree_max_abs_q(tree: MCTSTree, rid: int) -> float:
+    worst, stack = 0.0, [rid]
+    while stack:
+        nid = stack.pop()
+        worst = max(worst, abs(tree.node_q(nid)))
+        if tree.is_expanded(nid):
+            actions, visits = tree.get_children_visits(nid)
+            stack.extend(tree.find_child(nid, int(a))
+                         for a, v in zip(np.asarray(actions), np.asarray(visits)) if v > 0)
+    return worst
+
+
+@pytest.mark.parametrize("rule", RULES)
+def test_a_fresh_root_takes_no_tt_value_from_the_old_subtree_under_the_in_tree_rule(rule: str) -> None:
+    """Codex P2 on #1593 (4765328119): TT donors evaluated under another root.
+
+    After the game advances, a carried root whose support NARROWED is rebuilt
+    as a fresh root, and the old subtree stays in the tree uninvalidated. Under
+    the in-tree rule an old node's Q counts twofold draws relative to the OLD
+    root, some of them pre-root now, so it must not supply a TT value to the
+    fresh root's leaves. Search 1 uses MaterialEval and search 2 uses ZeroEval,
+    and this position has no mate or stalemate, so any nonzero Q under the fresh
+    root was copied from a search-1 donor.
+
+    The default rule is the positive control: its donor eligibility is unchanged,
+    the old values still arrive, and that shows the scenario reaches the TT.
+
+    MUTANTS: dropping the in-tree donor check fails the in-tree case (the old
+    values leak in). Applying the check under both rules fails the default case.
+    Refusing every donor under the in-tree rule survives. An exact-context donor
+    inside one root's subtree needs a deep transposition (eight equal plies of
+    history past an irreversible move), which no search this size reaches.
+    """
+    from chess_anti_engine.mcts._mcts_tree import tt_stats
+
+    board = chess.Board(_BISHOP_UP_FEN)
+    out = _c_search(board, _cfg(rule, sims=512))
+    tree, node = out[4], int(out[5][0])
+    for _ in range(2):  # play the two most-visited plies
+        actions, visits = tree.get_children_visits(node)
+        a = int(np.asarray(actions)[int(np.argmax(visits))])
+        node = tree.find_child(node, a)
+        board.push(index_to_move(a, board))
+    actions, visits = tree.get_children_visits(node)
+    allowed = {int(a) for a in np.asarray(actions)[np.argsort(-np.asarray(visits))[:3]]}
+    assert 0 < len(allowed) < board.legal_moves.count()
+
+    tt_stats(reset=True)
+    again = _c_search(board, _cfg(rule), evaluator=ZeroEval(), tree=tree, root_node_ids=[node],
+                      allowed_root_indices_batch=[allowed])
+    fresh = int(again[5][0])
+    assert fresh != node, "the narrowed root was reused, not rebuilt (vacuous)"
+    stats = tt_stats()
+    assert stats["probe_hits"] > 0, stats
+    leaked = _subtree_max_abs_q(tree, fresh)
+    if rule == REPETITION_DRAW_IN_TREE_TWOFOLD:
+        assert leaked == 0.0, stats
+        assert again[2][0] == 0.0
+    else:
+        assert leaked > 0.0, stats
+        assert stats["reuse"] > 0, stats
+
+
 # --- the tree object and the config ---------------------------------------------
 
 

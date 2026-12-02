@@ -680,6 +680,41 @@ static int tt_donor_context_match(const TreeData *t, int32_t donor,
     return cboard_context_match(d, own, 0);
 }
 
+/* Repetition-root eligibility of a TT donor, read only under
+ * REPETITION_DRAW_IN_TREE_TWOFOLD (#1581).
+ *
+ * Under the in-tree rule a node's W/N are relative to the ROOT it was searched
+ * under: a twofold in its subtree is a draw only when the earlier occurrence
+ * is at or after that root's ply. cboard_context_match compares board and
+ * history, not that boundary. A donor outside this query's root subtree (an
+ * old subtree that a fresh root left in place after narrowed support, a
+ * renumbered root or a context mismatch, or another board's root) can carry Q
+ * counting twofold draws that are pre-root here, which the reuse invalidation
+ * never visits. So it may not supply a value.
+ *
+ * Inside the subtree the boundary already agrees: a carried root only moves
+ * down the game, so every search that put visits through the donor had its
+ * root at or above `root`, and the reuse invalidation reverted the twofold
+ * marks that became pre-root when it moved. (A value a recipient COPIED from a
+ * donor before such a move is not reverted; that residual predates this
+ * check.) Below one root, equal hash stacks and halfmove clocks also put the
+ * root at the same stack offset: a path that crossed an irreversible move
+ * cleared the stack, and one that did not keeps the root's material and pawns.
+ *
+ * Walk the donor's ancestors to `root`. A donor in the subtree lies fewer than
+ * MCTS_MAX_PATH plies below it (every path a search builds fits path_buf), so
+ * the cap rejects only outsiders. */
+static int tt_donor_in_root_subtree(const TreeData *t, int32_t donor,
+                                    int32_t root) {
+    int32_t nid = donor;
+    for (int32_t steps = 0; steps <= MCTS_MAX_PATH; steps++) {
+        if (nid == root) return 1;
+        if (nid < 0 || nid >= t->node_count) return 0;
+        nid = t->parent[nid];
+    }
+    return 0;
+}
+
 /* Newly built/manual roots are unbound until their first Gumbel search.
  * Bound nodes (including an advanced descendant) retain evaluation and solved
  * state, not just replay caches, so replacing their context is unsafe. */
@@ -2023,6 +2058,14 @@ static int32_t gss_prepare_batch(
                 } else if (!tt_donor_context_match(t, existing, &cb)) {
                     /* Expected for true structural transpositions reached with
                      * a different history/search context. Evaluate this leaf. */
+                    tt_stat_bump(&g_tt_context_reject);
+                } else if (g->repetition_rule == REPETITION_DRAW_IN_TREE_TWOFOLD &&
+                           !tt_donor_in_root_subtree(t, existing, rid)) {
+                    /* In-tree twofold rule only: the donor's Q was computed
+                     * under another repetition root (see
+                     * tt_donor_in_root_subtree). Evaluate this leaf. The
+                     * legacy rule never reads the root, so its donors are
+                     * unchanged. */
                     tt_stat_bump(&g_tt_context_reject);
                 } else {
                     tt_stat_bump(&g_tt_reuse);
@@ -7379,7 +7422,9 @@ static PyObject *py_set_history_rep_fix(PyObject *Py_UNUSED(self), PyObject *arg
  *   reuse          — donor legal set AND eval/search context matched; reused
  *   reject         — donor legal set mismatch (audit W1 ALARM; must stay 0)
  *   context_reject — structural hit whose cached network/search context
- *                    differed; routine miss, recipient is really evaluated
+ *                    differed (under the in-tree twofold rule, also a donor
+ *                    outside the query's root subtree); routine miss,
+ *                    recipient is really evaluated
  * `reset` clears them; without an argument the call is read-only. */
 static PyObject *py_tt_stats(PyObject *Py_UNUSED(self), PyObject *args, PyObject *kwargs) {
     static char *kwlist[] = {"reset", NULL};
