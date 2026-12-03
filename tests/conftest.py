@@ -44,6 +44,7 @@ import importlib.machinery
 import importlib.util
 import os
 import sys
+import tempfile
 import threading
 import time
 import types
@@ -65,6 +66,30 @@ if not _GPU_OPTED_IN:
 import pytest  # noqa: E402 - after the GPU mask, on purpose
 
 from tests.serial_phase import runs_in_serial_phase  # noqa: E402
+from scripts.validate import configure_compile_environment  # noqa: E402
+
+# ⚑⚑ COMPILED TESTS GET A PRIVATE CACHE AND THE SYSTEM C++ COMPILER (2026-12-03).
+# A bare `python -m pytest` used to compile wherever the engine's defaults point:
+# `~/.cache/deepfin/worker_cache`, the PRODUCTION UCI engine's default cache, which
+# held 155 test-built kernels. It also compiled with the first `g++` on PATH. On
+# this host that is GCC 15.3 (`~/.local/bin`), whose kernels need GLIBCXX_3.4.32,
+# while the process loads the system libstdc++ (6.0.30, newest GLIBCXX_3.4.30).
+# Every compiled-engine test then died in warm-up ("evaluator warmup failed at
+# batch=1"). `scripts/validate.py` (CI) already does both; this applies the same
+# rule (`configure_compile_environment`, one copy) to every pytest session: a
+# per-session temporary cache and CXX=/usr/bin/c++. A caller's non-empty value
+# wins for each variable, so a run under validate.py keeps its own.
+_COMPILE_ENV_KEYS = ("DEEPFIN_COMPILE_CACHE", "TORCHINDUCTOR_CACHE_DIR", "TRITON_CACHE_DIR", "CXX")
+_COMPILE_ENV_FROM_CALLER = frozenset(k for k in _COMPILE_ENV_KEYS if os.environ.get(k, "").strip())
+_COMPILE_CACHE_TMP = (None if "DEEPFIN_COMPILE_CACHE" in _COMPILE_ENV_FROM_CALLER
+                      else tempfile.TemporaryDirectory(prefix="deepfin-pytest-compile-"))
+_compile_env: dict[str, str] = {}
+configure_compile_environment(
+    _compile_env,
+    Path(_COMPILE_CACHE_TMP.name if _COMPILE_CACHE_TMP is not None else os.environ["DEEPFIN_COMPILE_CACHE"]))
+for _key in _COMPILE_ENV_KEYS:
+    if _key in _compile_env and _key not in _COMPILE_ENV_FROM_CALLER:
+        os.environ[_key] = _compile_env[_key]
 
 if TYPE_CHECKING:
     # Type-only: the runtime lookup goes through `sys.modules` so that this
@@ -291,6 +316,14 @@ def gpu_device_line() -> str:
             "the GPU hidden; run the suite with a CPU torch build (CI's) beside a GPU job")
 
 
+def compile_env_line() -> str:
+    """Where compiled tests put their kernels, and which C++ compiler builds them."""
+    cache = os.environ.get("DEEPFIN_COMPILE_CACHE", "")
+    where = ("a private per-session cache" if _COMPILE_CACHE_TMP is not None
+             else f"the caller's cache {cache}")
+    return f"compile: {where}; CXX={os.environ.get('CXX', 'PATH default')}"
+
+
 def thread_cap_regime_line() -> str:
     """One line describing the REALIZED regime, not the configured one."""
     import torch
@@ -448,6 +481,7 @@ def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
     terminalreporter.write_line(thread_cap_regime_line())
     terminalreporter.write_line(gpu_regime_line())
     terminalreporter.write_line(gpu_device_line())
+    terminalreporter.write_line(compile_env_line())
     terminalreporter.write_line(extension_freshness_line(_REPO_ROOT, os.environ))
 
 
