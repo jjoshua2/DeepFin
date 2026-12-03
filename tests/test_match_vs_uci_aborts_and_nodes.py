@@ -599,3 +599,32 @@ def test_a_slow_per_game_reset_is_bounded_by_the_start_bound_not_the_move(
     assert event["elapsed_s"] == pytest.approx(_RESET_BOUND_S, abs=1.0)
     # Never scored as a clock flag: a forfeit policy would score a plain loss.
     assert event["result_if_mover_forfeits"] == "1-0"
+
+
+@pytest.mark.parametrize("over", [False, True])
+def test_the_start_bound_is_one_wall_clock_budget_not_one_per_command(over: bool) -> None:
+    """``uciok`` and the first ``readyok`` each take d s against a 2 s bound.
+
+    Under (2 x 0.6 s) the engine starts. Over (2 x 1.3 s = 2.6 s) it is a start
+    failure at the 2 s budget; before, each command got the full bound and the
+    engine started after 2.6 s.
+    """
+    module = _module()
+    delay = "1.3" if over else "0.6"
+    spec = _spec("--slow-uciok", delay, "--slow-ready", delay)
+    started = time.monotonic()
+    if not over:
+        eng = module._open_warm_engine(
+            spec, {}, nodes=None, label="B", warmup_timeout_s=10.0, start_timeout_s=2.0,
+        )
+        module._release_engine(eng, wedged=False)
+        return
+    try:
+        eng = module._open_warm_engine(
+            spec, {}, nodes=None, label="B", warmup_timeout_s=10.0, start_timeout_s=2.0,
+        )
+    except module._TIMEOUT_ERRORS:
+        assert time.monotonic() - started < 2.45
+    else:
+        module._release_engine(eng, wedged=False)   # never leave a live engine behind
+        pytest.fail(f"started after {time.monotonic() - started:.1f}s against a 2 s start budget")

@@ -593,19 +593,20 @@ Replay window, torch RNG and scheduler (since #1627):
     oldest newer shard after a full rollover (no recorded shard left), when it
     is a real directory with a file provably gone and other newer shards hold
     rows: a trim killed there. That passes as `verified_no_overlap` with a
-    WARNING naming it, and nothing is removed.
+    WARNING naming it, and it is left as it is.
   - An entry under the replay directory that cannot be examined (a stat fails
     with anything but ENOENT, as in a directory that can be listed but not
     searched) refuses, naming the error, instead of ending the trial with a
     traceback. A replay directory that cannot be listed refuses as before, and
     the refusal now says so rather than only calling it emptied.
-  - The resume deletes something only when nothing is refused and a recorded
-    shard survives intact: it then finishes deleting the half-deleted shard before
-    the buffer opens, and checks that it is gone (a deletion that left it is
-    logged as FAILED; the buffer then tracks it at 0 rows). Under an accepted
-    `CAE_RESUME_ACCEPT_REPLAY`, or with no overlap (below), it leaves the shard
-    for the buffer's own window rule, with a WARNING. A refused resume deletes
-    nothing.
+  - **The resume check never deletes or changes anything on disk.** An accepted
+    half-deleted shard is left as it is, with a WARNING. The buffer's open tracks
+    it at the 0 rows it reads, and its window rule trims it; its rows are never
+    loaded. This holds whether the resume is verified, accepted by
+    `CAE_RESUME_ACCEPT_REPLAY` or `verified_no_overlap`, and a refused resume also
+    touches nothing. A shard left this way is recorded: `resume_replay_short_shards`
+    in `trial_meta.json` (its names) and in the result row (comma-joined, `""` when
+    none).
 
   The resume refuses on a hole, any other changed row count (including, at the
   oldest position, a smaller nonzero count, a link whose target exists, or 0 with
@@ -689,17 +690,15 @@ checkpoint folder nor the replay directory:
    replay_identity.json>)` yourself. It is read-only (shard names, sealed row
    counts and stats), so it is safe against the live directory; against a running
    trial a concurrent trim can make it report a shard that the trial is deleting.
-   The script prints a `WARNING:` line for no overlap, for the shard the
-   resume would delete, for a half-deleted shard after a full rollover, for
-   dangling links recorded at 0 rows and for zero-row reservations. It reads
-   `CAE_RESUME_ACCEPT_REPLAY` as the resume does: a value naming the directory's
-   current fingerprint accepts its problems (exit 0, with a WARNING), and a
-   wrong or stale value exits 4. Every refusal on replay problems prints the
-   value that would accept the directory as it is (a stale value is refused
-   without one: unset it). Do not call `_check_replay_identity` for a check:
-   it is the resume step, and when nothing is refused and a recorded shard
-   survives intact it deletes the shard reported as `half_deleted`. Never point
-   the real buffer at a live directory: opening it trims.
+   The script prints a `WARNING:` line for no overlap, for a `half_deleted`
+   shard (which the resume leaves in place: the resume check never deletes),
+   for a half-deleted shard after a full rollover, for dangling links recorded
+   at 0 rows and for zero-row reservations. It reads `CAE_RESUME_ACCEPT_REPLAY`
+   as the resume does: a value naming the directory's current fingerprint
+   accepts its problems (exit 0, with a WARNING), and a wrong or stale value
+   exits 4. Every refusal on replay problems prints the value that would accept
+   the directory as it is (a stale value is refused without one: unset it).
+   Never point the real buffer at a live directory: opening it trims.
 
 Still unguarded:
 - replay shard *contents* (a shard replaced by one with the same name and row count
@@ -715,11 +714,10 @@ Still unguarded:
   not cover: the shard then loads without its encoding markers (input history
   encoding, rep-fix), which live only there. One that removed only `priority/`
   also reads the full count, harmlessly: its rows stay readable
-- the half-deleted evidence trusts ENOENT, so it assumes the replay directory is
-  on local disk: a filesystem that reports a failed lookup as ENOENT (some network
-  FUSE mounts) could get an intact oldest shard finished off. A shard that real
-  damage left without one required file is finished off like a trim (the oldest
-  survivor only, and only while other shards hold rows)
+- the half-deleted evidence trusts ENOENT: on a filesystem that reports a failed
+  lookup as ENOENT (some network FUSE mounts) an intact oldest shard could be
+  accepted as an unfinished trim. It would then be tracked at the 0 rows it reads,
+  as the buffer would do anyway. Nothing is deleted either way
 - `holdout.npz` contents (presence is checked when `holdout_rows_saved > 0`)
 - PID values clamped into the live bounds on load
 - `best/` and `gate_state.json`

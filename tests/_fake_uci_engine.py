@@ -45,6 +45,8 @@ def main() -> None:
     p.add_argument("--sleep-at", default="")
     p.add_argument("--slow-ready", type=float, default=0.0,
                    help="sleep this long before the process's FIRST readyok (a model load)")
+    p.add_argument("--slow-uciok", type=float, default=0.0,
+                   help="sleep this long before answering uci (a slow handshake)")
     p.add_argument("--newgame-ready-delay", type=float, default=0.0,
                    help="sleep this long before the readyok that answers the isready "
                         "after a ucinewgame (a slow per-game reset)")
@@ -118,6 +120,8 @@ def main() -> None:
     for raw in sys.stdin:
         line = raw.strip()
         if line == "uci":
+            if args.slow_uciok:
+                time.sleep(args.slow_uciok)
             send(f"id name {args.name}")
             send("option name Hash type spin default 16 min 1 max 1024")
             send("option name SyzygyPath type string default <empty>")

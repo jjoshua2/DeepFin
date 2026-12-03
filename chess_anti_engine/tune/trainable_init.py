@@ -38,7 +38,6 @@ from chess_anti_engine.replay import ArrayReplayBuffer, DiskReplayBuffer
 from chess_anti_engine.replay.disk_buffer import resume_open_capacity
 from chess_anti_engine.replay.shard import (
     copy_or_link_shard,
-    delete_shard_path,
     iter_shard_paths,
     load_shard_arrays,
 )
@@ -1240,53 +1239,17 @@ def _check_replay_identity(*, restore: RestoreResult, replay_shard_dir: Path) ->
             print(msg, flush=True)
             log.warning(msg)
     trimmed = check.trimmed
-    # The resume deletes the half-deleted shard only when nothing was refused
-    # AND a recorded shard survives intact to tie the directory to the record.
-    # An accepted refusal ("exactly as it is now") or no overlap leaves the
-    # directory as it is; the buffer tracks the shard and trims it by its own
-    # window rule. Nothing else is ever removed here (links included).
-    tidy = not problems and not check.no_overlap
-    kept_why = (
-        f"under {RESUME_ACCEPT_REPLAY_ENV}" if problems
-        else "with no recorded shard intact (verified_no_overlap)"
-    )
-    if check.half_deleted is not None and tidy:
-        # Finish the deletion the crashed trim started, so the buffer does not
-        # track (or try to load) a damaged shard. `verify_replay_identity`
-        # reports a half-deleted shard only for the oldest survivor: a real
-        # directory reading 0 of its recorded rows with some of its files
-        # provably gone (what a killed rmtree leaves), while other shards still
-        # hold rows.
-        victim = replay_shard_dir / check.half_deleted
-        delete_shard_path(victim)  # rmtree(ignore_errors=True): check, don't assume
-        try:
-            os.lstat(victim)
-            left = "it is still there"
-        except FileNotFoundError:
-            left = ""
-        except OSError as exc:
-            left = f"whether it is gone cannot be told: {exc.strerror or exc}"
-        if left:
-            trimmed -= 1
-            msg = (
-                f"[trial] WARNING: resume: {check.half_deleted} was left partly deleted "
-                f"by a window trim that did not finish; finishing its deletion FAILED "
-                f"({left}). It reads 0 rows; the buffer tracks it and trims it by its "
-                "own window rule"
-            )
-        else:
-            msg = (
-                f"[trial] WARNING: resume: {check.half_deleted} was left partly deleted "
-                "by a window trim that did not finish; its deletion was completed"
-            )
-        print(msg, flush=True)
-        log.warning(msg)
-    elif check.half_deleted is not None:
-        trimmed -= 1
+    if check.half_deleted is not None:
+        restore.replay_short_shards = (check.half_deleted,)
+        # The resume check never deletes or changes anything on disk. The shard
+        # a killed trim left half-deleted is left for the buffer, whose open
+        # tracks it at the rows it really reads (0) and whose window rule trims
+        # it; its rows are never loaded.
         msg = (
             f"[trial] WARNING: resume: {check.half_deleted} reads 0 of its "
             f"{check.half_deleted_recorded_rows} recorded rows (a window trim that did "
-            f"not finish); {kept_why} it is left as it is"
+            "not finish); the resume check never deletes, so it is left as it is and "
+            "the buffer opens it at 0 rows"
         )
         print(msg, flush=True)
         log.warning(msg)

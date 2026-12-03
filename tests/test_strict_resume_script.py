@@ -19,6 +19,7 @@ from scripts import strict_resume
 from tests.test_resume_replay_and_torch_rng import (
     _accepted_then_recorded,
     _half_delete,
+    _half_deleted_on_path,
     _linked_window,
     _listing,
     _quarantine,
@@ -162,7 +163,7 @@ def test_replay_problems_exit_4(tmp_path: Path, capsys: pytest.CaptureFixture[st
     assert "replay problem:" in capsys.readouterr().out
 
 
-def test_the_replay_check_warns_before_a_shard_the_resume_would_delete(
+def test_the_replay_check_warns_about_a_half_deleted_shard_the_resume_leaves(
     tmp_path: Path, capsys: pytest.CaptureFixture[str],
 ) -> None:
     shard_dir, buf, record = _recorded_window(tmp_path)
@@ -170,8 +171,24 @@ def test_the_replay_check_warns_before_a_shard_the_resume_would_delete(
     victim = iter_shard_paths(shard_dir)[0]
     _half_delete(victim)
     assert strict_resume._replay_check(shard_dir, record) == 0
-    assert f"WARNING: the resume will DELETE {victim.name}" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert f"WARNING: {victim.name} reads 0 of its 10 recorded rows" in out
+    assert "leaves it in place (it never deletes)" in out
     assert victim.exists()  # the script itself removes nothing
+
+
+@pytest.mark.parametrize("path", ["accepted", "verified_no_overlap"])
+def test_the_replay_check_names_a_half_deleted_shard_on_every_accepting_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    path: str,
+) -> None:
+    # The resume records it (resume_replay_short_shards) on every accepting
+    # path, so the script names it there too, not only on plain `verified`.
+    shard_dir, record, victim = _half_deleted_on_path(tmp_path, path, monkeypatch)
+    assert strict_resume._replay_check(shard_dir, record) == 0
+    out = capsys.readouterr().out
+    assert f"WARNING: {victim.name} reads 0 of its 10 recorded rows" in out
+    assert victim.exists()
 
 
 def test_a_dangling_recorded_link_exits_4_naming_its_target(
@@ -201,7 +218,7 @@ def test_the_replay_check_warns_on_no_overlap(
     assert strict_resume._replay_check(shard_dir, record) == 0
     out = capsys.readouterr().out
     assert "WARNING: no recorded replay shard survives intact" in out
-    assert "will DELETE" not in out
+    assert "reads 0 of its" not in out
 
 
 # --- the acknowledgement and the round-3 warnings (#1664 review round 3) -----
