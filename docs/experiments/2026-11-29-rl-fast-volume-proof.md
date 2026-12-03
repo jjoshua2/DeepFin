@@ -1,5 +1,8 @@
 # RL: fast-game volume proof, two generations from the SL base (launched 12-01; G1 trained; `HOLD_RECAL_G1` disposed 12-02 by Amendment 2: proceed, rule unchanged)
 
+**Generation 1 read 2026-12-03: step-1 bar MET.** G1 vs the SL base reads +19.22 [+14.84, +23.59] at 64 sims over
+12,800 games, so the run continues to G2. See the [G1 verdict](2026-12-03-rl-fast-volume-g1-verdict.md). G2 is unread.
+
 Bank: `~/chess-artifacts/operations/rl-fast-volume/` (new, prefix `FV/`). Read only: the LR re-raise bank (its verdict,
 gates, deciding reads and the chosen arm's fit), the wide-window bank (`W_baked.pt`, `fits_W`, W's raw phase-4 model),
 the gen-3 bank (`pool_G3`, G3's train record, `rt_fidelity_a1.py`), the no-rescale bank (`rt_check.py`, `RO_baked.pt`),
