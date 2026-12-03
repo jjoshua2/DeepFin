@@ -901,7 +901,32 @@ def test_join_race_suite_runs_the_join_tests_and_refuses_an_unexposed_interprete
     command = validate.suite_command("join-race")
     assert "tests/test_thread_join.py" in command
     assert "tests/test_thread_join_sites.py" in command
+    # Real only on 3.10, where asyncio's TimeoutError is not the builtin (#1662 review).
+    match_tests = "tests/test_match_vs_uci_aborts_and_nodes.py::"
+    for name in ("test_the_timeout_classes_include_asyncio_and_futures_by_identity",
+                 "test_a_movetime_hang_is_bounded_by_python_chess_and_aborts_unscored"):
+        assert match_tests + name in command
     assert validate.parallel_args("join-race", "auto") == []
     monkeypatch.setattr(validate, "python_version", lambda: (3, 13))
     with pytest.raises(RuntimeError, match=r"CPython < 3\.13"):
         validate.preflight("join-race", "magic", False)
+
+
+def test_every_named_suite_selector_names_an_existing_test() -> None:
+    """A renamed or moved test fails here, in the required suite. Otherwise only the suite
+    that lists it would notice, and join-race runs on a separate, optional 3.10 leg.
+
+    Only a file, or a file and a top-level ``def`` test (``path::test_x``), is understood. A
+    selector naming a class method, an ``async def`` test or a parametrize id fails here, loudly,
+    until this check learns that form."""
+    import ast
+
+    for selector in (*validate.PEXT_TESTS, *validate.CAPPED_TESTS, *validate.JOIN_RACE_TESTS,
+                     *validate.RECORD_TESTS):
+        path, _, name = selector.partition("::")
+        source = validate.ROOT / path
+        assert source.is_file(), selector
+        if name:
+            defined = {node.name for node in ast.parse(source.read_text(encoding="utf-8")).body
+                       if isinstance(node, ast.FunctionDef)}
+            assert name in defined, selector
