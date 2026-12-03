@@ -670,6 +670,16 @@ def test_a_live_save_cannot_take_the_table_set_from_a_rule_aware_trial(
         tc = TrialConfig.from_dict(restarted)
         assert tc.syzygy_rescore_mode == save["syzygy_rescore_mode"], name
 
+    # A save that leaves syzygy_path as it was (a freshly parsed, equal
+    # string) is not an edit: no warning, and the rest of the save applies.
+    live = copy.deepcopy(config)
+    write(syzygy_path=TB, syzygy_rescore_mode="rule_aware", temperature=0.25)
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        _reload_yaml_into_config(live, str(path), live_reload=True)
+    assert (live["syzygy_path"], live["temperature"]) == (TB, 0.25)
+    assert not any("syzygy_path changed" in r.getMessage() for r in caplog.records), caplog.text
+
     # With its own syzygy_rescore_path, rule_aware does not read syzygy_path,
     # which then stays live-reloadable.
     write(syzygy_path=TB, syzygy_rescore_mode="rule_aware", syzygy_rescore_path=TB)
@@ -760,7 +770,7 @@ def test_a_tablebase_blind_rule_aware_session_is_refused(tmp_path: Path) -> None
 
 
 def test_a_rule_aware_decision_reaches_outcome_stats_provenance_and_the_stamp(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
     # #1616 review m1: the outcome keys and provenance fields are the arm's
     # proof of effect. The rescore itself is faked; the plumbing is real.
@@ -795,12 +805,27 @@ def test_a_rule_aware_decision_reaches_outcome_stats_provenance_and_the_stamp(
         assert got.get("tb_rescore_rule_aware_tb_position") == 1
         assert got.get("tb_rescore_rule_aware_changed") == 1
 
+    # With its own syzygy_rescore_path, that set is the one probed and
+    # recorded, not syzygy_path (round-3 n1).
+    larger = str(tmp_path / "larger_tables")
+
+    def enable_larger(state: Any) -> None:
+        state.game = replace(state.game, syzygy_path=TB, syzygy_rescore_mode="rule_aware",
+                             syzygy_rescore_path=larger)
+
+    calls.clear()
+    observed.clear()
+    _play_one(on_state_ready=enable_larger, on_game_provenance=observed.append)
+    assert calls == [(larger, "threefold")]
+    assert observed[0].tablebase_rescore_tables == larger != TB
+    calls.clear()
+
     # The default mode emits none of it.
     observed.clear()
     completed.clear()
     _, stats = _play_one(on_state_ready=lambda state: setattr(state, "game", replace(state.game, syzygy_path=TB)),
                          on_game_provenance=observed.append, on_game_complete=completed.append)
-    assert calls == [(TB, "threefold")]
+    assert calls == []
     assert (observed[0].tablebase_rescore_reason, observed[0].tablebase_rescore_ply) == (None, None)
     assert observed[0].tablebase_rescore_tables is None
     assert observed[0].syzygy_outcome_mode == "rule50_v1"
