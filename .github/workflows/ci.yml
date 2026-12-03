@@ -7,17 +7,23 @@ on:
   # "Run workflow" on any branch runs every suite in full (it is not a pull request).
   workflow_dispatch:
 
-# Cancel superseded runs of the same pull request, push branch or manual ref.
+# One run at a time per pull request, push branch or manual ref.
 # A pull request is keyed by its number, never by github.ref: GitHub can deliver
 # a pull_request event late, after the PR has merged, with github.ref naming the
 # base branch, and that stale run would cancel main's own push run (it did on
 # 2026-12-02). A manual run is its own group, so it never cancels a push run.
+# A new pull request or manual run cancels the one in progress. A push run on
+# main is never cancelled once it started: its full suite is the only run of
+# MAIN_ONLY_TESTS (scripts/validate.py), and on 2026-12-03 four merges in a row
+# each cancelled the run before. A newer push only replaces a push run that is
+# still waiting, so during a burst of merges the run in progress finishes and
+# then the newest merge runs.
 concurrency:
   group: >-
     ci-${{ github.workflow }}-${{ github.event_name == 'pull_request'
     && format('pr-{0}', github.event.pull_request.number)
     || format('{0}{1}', github.event_name == 'workflow_dispatch' && 'manual-' || '', github.ref) }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
   backlog-handoff:

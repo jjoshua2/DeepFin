@@ -164,8 +164,10 @@ file the test imports or names, a package those imports execute, or what its
 file under `docs/` or a top-level `*.md`. For a test that starts the engine as a
 subprocess, only the entry point it names is direct, not the modules the engine
 runs. Otherwise they run only in the full suite on `main`, so a break that only they
-would catch shows up after the merge. A pull request whose change the map refuses
-runs them like everything else, and `--changed-vs` skips them locally the same way.
+would catch shows up after the merge. A push run on `main` is never cancelled once it
+started; a newer merge only replaces one still waiting, so during a burst of merges the
+run in progress finishes and then the newest merge runs. A pull request whose change
+the map refuses runs them like everything else, and `--changed-vs` skips them locally the same way.
 Each entry needs a record of catching almost nothing on pull requests; the comment
 above the list gives the evidence the current entries were picked on.
 

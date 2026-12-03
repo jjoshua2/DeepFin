@@ -335,14 +335,13 @@ def test_record_only_fast_path_keeps_the_full_suites_as_the_default() -> None:
     assert "previous_filename" in classify
 
 
-def _ci_concurrency_group(github: dict[str, Any]) -> str:
-    """ci.yml's concurrency group for a ``github`` context (the operators it uses only)."""
+def _ci_concurrency_group(github: dict[str, Any], key: str = "group") -> str:
+    """ci.yml's concurrency ``key`` for a ``github`` context (the operators it uses only)."""
     import re
 
     import yaml
 
     ci: dict[str, Any] = yaml.safe_load((validate.ROOT / ".github/workflows/ci.yml").read_text())
-    assert ci["concurrency"]["cancel-in-progress"] is True
 
     def value(match: re.Match[str]) -> str:
         found: Any = github
@@ -358,7 +357,7 @@ def _ci_concurrency_group(github: dict[str, Any]) -> str:
         expression = expression.replace("&&", " and ").replace("||", " or ")
         return str(eval(expression, {"format": format_}))
 
-    return re.sub(r"\$\{\{(.*?)\}\}", evaluate, ci["concurrency"]["group"])
+    return re.sub(r"\$\{\{(.*?)\}\}", evaluate, ci["concurrency"][key])
 
 
 def test_ci_concurrency_never_lets_a_pull_request_run_cancel_a_push_run() -> None:
@@ -375,6 +374,17 @@ def test_ci_concurrency_never_lets_a_pull_request_run_cancel_a_push_run() -> Non
     assert manual == "ci-CI-manual-refs/heads/main"
     # A new push to the same PR still supersedes its earlier run.
     assert late == update == "ci-CI-pr-7"
+
+
+def test_ci_never_cancels_a_started_push_run() -> None:
+    # Main's push run holds the only run of the main-only test files, and a burst
+    # of merges cancelled four in a row on 2026-12-03. A newer push still replaces
+    # one that is waiting; a pull request or manual run still cancels its predecessor.
+    main = {"workflow": "CI", "ref": "refs/heads/main"}
+    assert _ci_concurrency_group({**main, "event_name": "push"}, "cancel-in-progress") == "False"
+    assert _ci_concurrency_group({**main, "event_name": "workflow_dispatch"}, "cancel-in-progress") == "True"
+    assert _ci_concurrency_group({"workflow": "CI", "ref": "refs/pull/7/merge", "event_name": "pull_request",
+                                  "event": {"pull_request": {"number": 7}}}, "cancel-in-progress") == "True"
 
 
 def test_ci_shards_the_cpu_suite_and_the_required_check_needs_every_shard() -> None:
