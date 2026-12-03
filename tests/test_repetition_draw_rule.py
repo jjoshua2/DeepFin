@@ -27,6 +27,7 @@ from chess_anti_engine.mcts.gumbel import (
     validate_gumbel_config,
 )
 from chess_anti_engine.mcts.gumbel_c import run_gumbel_root_many_c
+from chess_anti_engine.mcts.vloss import MAX_PATH
 from chess_anti_engine.moves import index_to_move, move_to_index
 
 RULES = (REPETITION_DRAW_ANY_TWOFOLD, REPETITION_DRAW_IN_TREE_TWOFOLD)
@@ -259,6 +260,358 @@ def test_invalidation_drops_an_ancestor_proof_that_rested_on_a_reverted_draw() -
     assert tree.get_solved_status(after_kh1) == 2, "no proof rests on the twofold leaf (vacuous)"
     assert tree.invalidate_repetition_draws(rid, CBoard.from_board(board)) >= 1
     assert tree.get_solved_status(after_kh1) == 0
+
+
+# -- the per-chunk walk skip (#1593 review M1) ---------------------------------
+#
+# The UCI loop runs a 64-2048-sim chunk at a time and gumbel_c calls
+# `invalidate_repetition_draws` on every reused root, so the subtree walk ran
+# once per chunk on a root that had not moved. It now runs only when it could
+# revert something: `repetition_walks()` counts the walks that ran.
+
+
+def _cb(board: chess.Board) -> Any:
+    from chess_anti_engine.encoding.cboard_encode import CBoard
+
+    return CBoard.from_board(board)
+
+
+def _advanced_in_tree_tree() -> tuple[MCTSTree, int, chess.Board]:
+    """An in-tree search, then 1.Ke2 Kf8 played: the carried root's subtree
+    holds twofold marks that are pre-root now (see the reuse test above)."""
+    board = chess.Board(_BLOCKED_FEN)
+    out = _c_search(board, _cfg(REPETITION_DRAW_IN_TREE_TWOFOLD, sims=512), evaluator=ZeroEval())
+    tree, rid = out[4], int(out[5][0])
+    for u in ("e1e2", "e8f8"):
+        rid = tree.find_child(rid, _idx(board, u))
+        board.push_uci(u)
+    assert _stale_twofold_marks(tree, rid, board), "nothing to revert (vacuous)"
+    return tree, rid, board
+
+
+def _chunk(tree: MCTSTree, rid: int, board: chess.Board, sims: int = 32) -> int:
+    """One reused in-tree chunk, as the UCI loop runs it; returns its root."""
+    out = _c_search(board, _cfg(REPETITION_DRAW_IN_TREE_TWOFOLD, sims=sims), evaluator=ZeroEval(),
+                    tree=tree, root_node_ids=[rid])
+    return int(out[5][0])
+
+
+def test_an_unmoved_root_is_walked_once_not_on_every_chunk() -> None:
+    """The first chunk on a moved root walks and reverts; the chunks after it
+    on the same root do not walk, and the Python reference agrees a walk would
+    have found nothing after each. A search that starts from a fresh root (one
+    with history, so pre-root repeats exist) never needs a walk at all."""
+    tree, rid, board = _advanced_in_tree_tree()
+    walks = tree.repetition_walks()
+    assert _chunk(tree, rid, board) == rid
+    assert tree.repetition_walks() == walks + 1
+    assert _stale_twofold_marks(tree, rid, board) == {}
+    for _ in range(3):
+        assert _chunk(tree, rid, board) == rid
+        assert tree.repetition_walks() == walks + 1
+        assert _stale_twofold_marks(tree, rid, board) == {}
+    # A walk forced now (the clean root moved to node 0 and back) reverts
+    # nothing: the skipped walks would have reverted nothing either.
+    tree.invalidate_repetition_draws(0, _cb(chess.Board(_BLOCKED_FEN)))
+    assert tree.invalidate_repetition_draws(rid, _cb(board)) == 0
+    assert tree.repetition_walks() == walks + 3
+
+    fresh_board = chess.Board(_BLOCKED_FEN)
+    for u in ("e1e2", "e8f8", "e2e1", "f8e8"):
+        fresh_board.push_uci(u)
+    out = _c_search(fresh_board, _cfg(REPETITION_DRAW_IN_TREE_TWOFOLD, sims=256), evaluator=ZeroEval())
+    fresh, root = out[4], int(out[5][0])
+    for _ in range(3):
+        assert _chunk(fresh, root, fresh_board) == root
+        assert _stale_twofold_marks(fresh, root, fresh_board) == {}
+    assert fresh.repetition_walks() == 0
+
+
+def test_a_root_that_moved_or_changed_ply_or_history_is_walked() -> None:
+    """The skip holds only for the same node with the same root board. A root
+    advanced to is walked (and reverted); the same node offered at another
+    absolute ply, or with another game history, is walked too, because the
+    in-tree test reads the ply and the walk's repetition test the history."""
+    tree, rid, board = _advanced_in_tree_tree()
+    _chunk(tree, rid, board)
+    walks = tree.repetition_walks()
+    assert tree.invalidate_repetition_draws(rid, _cb(board)) == 0
+    assert tree.repetition_walks() == walks                     # skipped
+
+    for u in ("e2e1", "f8e8"):
+        rid = tree.find_child(rid, _idx(board, u))
+        board.push_uci(u)
+        assert rid >= 0
+    _chunk(tree, rid, board)
+    assert tree.repetition_walks() == walks + 1                 # moved: walked
+    assert _stale_twofold_marks(tree, rid, board) == {}
+    assert tree.invalidate_repetition_draws(rid, _cb(board)) == 0
+    assert tree.repetition_walks() == walks + 1                 # unmoved: skipped
+
+    renumbered = _renumbered(_BLOCKED_FEN, 9, tuple(m.uci() for m in board.move_stack))
+    tree.invalidate_repetition_draws(rid, _cb(renumbered))
+    assert tree.repetition_walks() == walks + 2                 # other ply: walked
+
+    # Ke1/Ke8 again at the same ply, by another route: other history.
+    other = chess.Board(_BLOCKED_FEN)
+    for u in ("e1d1", "e8d8", "d1e1", "d8e8"):
+        other.push_uci(u)
+    assert other.board_fen() == board.board_fen()
+    assert other.ply() == board.ply()
+    tree.invalidate_repetition_draws(rid, _cb(board))           # back to the clean root
+    walks = tree.repetition_walks()
+    tree.invalidate_repetition_draws(rid, _cb(other))
+    assert tree.repetition_walks() == walks + 1                 # other history: walked
+
+
+def _other_root_search(tree: MCTSTree, rid: int, board: chess.Board) -> None:
+    """A search on the first root (node 0), an ancestor of ``rid``: its marks
+    under ``rid`` are relative to node 0's ply."""
+    del rid, board
+    first = chess.Board(_BLOCKED_FEN)
+    _c_search(first, _cfg(REPETITION_DRAW_IN_TREE_TWOFOLD, sims=32), evaluator=ZeroEval(),
+              tree=tree, root_node_ids=[0])
+
+
+def _two_root_search(tree: MCTSTree, rid: int, board: chess.Board) -> None:
+    """One search on node 0 and ``rid`` together. ``rid`` last, so its reuse
+    walk leaves it the clean root; only the search itself can forget it."""
+    run_gumbel_root_many_c(
+        None, [chess.Board(_BLOCKED_FEN), board], device="cpu", rng=np.random.default_rng(0),
+        cfg=_cfg(REPETITION_DRAW_IN_TREE_TWOFOLD, sims=32), evaluator=ZeroEval(), vloss_weight=1,
+        tree=tree, root_node_ids=[0, rid],
+    )
+
+
+def _first_visited_child(tree: MCTSTree, rid: int) -> int:
+    actions, visits = tree.get_children_visits(rid)
+    a = int(np.asarray(actions)[int(np.argmax(np.asarray(visits)))])
+    return int(tree.find_child(rid, a))
+
+
+# The PUCT descents (walkers, UseVL / pool): c_puct, fpu at root, fpu
+# reduction, vloss weight; and a registered input plane count.
+_PUCT_ARGS = (1.4, 0.0, 0.2, 1)
+_PUCT_PLANES = 146
+
+
+def _walker_descend(tree: MCTSTree, rid: int, board: chess.Board) -> tuple[Any, Any, float | None]:
+    """One walker descent (it terminal-tests under the legacy rule, so it can
+    mark a twofold DRAW); returns the leaf's path, legal moves and terminal Q
+    (None unless the leaf is terminal)."""
+    enc = np.zeros((1, _PUCT_PLANES, 8, 8), dtype=np.float32)
+    _leaf, path, legal, term_q = tree.walker_descend_puct(rid, _cb(board), *_PUCT_ARGS, enc)
+    return path, legal, term_q
+
+
+# A tablebase piece limit for the `_tb` descents (what production calls once a
+# tablebase is loaded). These positions have more pieces, so no leaf is probed.
+_TB_MAX_PIECES = 5
+
+
+def _walker_descend_tb(tree: MCTSTree, rid: int, board: chess.Board) -> None:
+    enc = np.zeros((1, _PUCT_PLANES, 8, 8), dtype=np.float32)
+    tree.walker_descend_puct_tb(rid, _cb(board), *_PUCT_ARGS, enc, _TB_MAX_PIECES)
+
+
+def _batch_descend(
+    tree: MCTSTree, rid: int, board: chess.Board, n: int = 8, *, tb: bool = False,
+) -> dict[str, Any]:
+    """One batched descent of ``n`` leaves, as the UseVL / pool chunker runs it
+    (``tb``: its tablebase variant)."""
+    bufs: dict[str, Any] = {
+        "n": n,
+        "enc": np.zeros((n, _PUCT_PLANES, 8, 8), dtype=np.float32),
+        "leaf_ids": np.zeros(n, dtype=np.int32),
+        "path_buf": np.zeros(n * MAX_PATH, dtype=np.int32),
+        "path_lens": np.zeros(n, dtype=np.int32),
+        "legal_buf": np.zeros(n * 256, dtype=np.int32),
+        "legal_lens": np.zeros(n, dtype=np.int32),
+        "term_qs": np.zeros(n, dtype=np.float64),
+        "is_term": np.zeros(n, dtype=np.int8),
+    }
+    out = (bufs["enc"], bufs["leaf_ids"], bufs["path_buf"], bufs["path_lens"],
+           bufs["legal_buf"], bufs["legal_lens"], bufs["term_qs"], bufs["is_term"])
+    if tb:
+        tree.batch_descend_puct_tb(rid, _cb(board), n, _TB_MAX_PIECES, *_PUCT_ARGS, *out)
+    else:
+        assert tree.batch_descend_puct(rid, _cb(board), n, *_PUCT_ARGS, *out) == n
+    return bufs
+
+
+_FORGETTING_OPS = {
+    "mark_solved_path": lambda t, r, b: t.mark_solved_path(
+        np.array([r, _first_visited_child(t, r)], dtype=np.int32), 2),
+    "backprop": lambda t, r, b: t.backprop(np.array([r, _first_visited_child(t, r)], dtype=np.int32), 0.0),
+    "backprop_many": lambda t, r, b: t.backprop_many(
+        [np.array([r, _first_visited_child(t, r)], dtype=np.int32)], [0.0]),
+    "select_leaves": lambda t, r, b: t.select_leaves(np.array([r], dtype=np.int32), 1.0, 0.0, 0.0),
+    "search_on_another_root": _other_root_search,
+    "search_on_two_roots": _two_root_search,
+    "walker_descend_puct": _walker_descend,
+    "batch_descend_puct": _batch_descend,
+    # The `_tb` variants share each body's forget today; a split must keep it.
+    "walker_descend_puct_tb": _walker_descend_tb,
+    "batch_descend_puct_tb": lambda t, r, b: _batch_descend(t, r, b, tb=True),
+}
+
+
+@pytest.mark.parametrize("op", sorted(_FORGETTING_OPS))
+def test_anything_else_that_adds_visits_or_marks_forces_the_next_walk(op: str) -> None:
+    """The skip assumes every visit and mark since the last walk came from an
+    in-tree search on that root alone. Each other writer -- Python-driven
+    backup and marking, the PUCT selection, a Gumbel search on another root
+    or on several -- must make the next call on the unmoved root walk."""
+    tree, rid, board = _advanced_in_tree_tree()
+    _chunk(tree, rid, board)
+    walks = tree.repetition_walks()
+    tree.invalidate_repetition_draws(rid, _cb(board))
+    assert tree.repetition_walks() == walks                     # the skip, before
+    _FORGETTING_OPS[op](tree, rid, board)
+    walks = tree.repetition_walks()   # a search op walks its own reused roots
+    tree.invalidate_repetition_draws(rid, _cb(board))
+    assert tree.repetition_walks() == walks + 1, op
+
+
+def _walker_descend_to_an_eval(tree: MCTSTree, rid: int, board: chess.Board) -> Any:
+    """Walker descents until one stops at a leaf that needs the network (a
+    terminal is backed up, as the walker pool does)."""
+    for _ in range(64):
+        path, legal, term_q = _walker_descend(tree, rid, board)
+        if term_q is None:
+            return path, legal
+        tree.backprop(path, term_q)
+    raise AssertionError("every descent ended at a terminal")
+
+
+def _walker_integrate(tree: MCTSTree, pending: Any) -> None:
+    path, legal = pending
+    tree.walker_integrate_leaf(path, legal, np.zeros(4672, dtype=np.float32),
+                               np.zeros(3, dtype=np.float32), _PUCT_ARGS[3])
+
+
+def _batch_descend_to_an_eval(tree: MCTSTree, rid: int, board: chess.Board) -> dict[str, Any]:
+    bufs = _batch_descend(tree, rid, board)
+    assert not bufs["is_term"].all(), "every leaf terminal: nothing to integrate (vacuous)"
+    return bufs
+
+
+def _batch_integrate(tree: MCTSTree, bufs: dict[str, Any]) -> None:
+    n = bufs["n"]
+    tree.batch_integrate_leaves(
+        n, bufs["path_buf"], bufs["path_lens"], bufs["legal_buf"], bufs["legal_lens"],
+        bufs["is_term"], np.zeros((n, 4672), dtype=np.float32), np.zeros((n, 3), dtype=np.float32),
+        _PUCT_ARGS[3],
+    )
+
+
+_PUCT_INTEGRATIONS = {
+    "walker_integrate_leaf": (_walker_descend_to_an_eval, _walker_integrate),
+    "batch_integrate_leaves": (_batch_descend_to_an_eval, _batch_integrate),
+}
+
+
+@pytest.mark.parametrize("op", sorted(_PUCT_INTEGRATIONS))
+def test_integrating_a_puct_leaf_forces_the_next_walk(op: str) -> None:
+    """A PUCT descent and the integration of its evaluated leaf are separate
+    calls, with the network in between. The descent already forgets the clean
+    root; the integration (which expands the leaf and backs up its value) must
+    too, so a walk that re-made the clean root between the two cannot keep the
+    skip."""
+    tree, rid, board = _advanced_in_tree_tree()
+    _chunk(tree, rid, board)
+    descend, integrate = _PUCT_INTEGRATIONS[op]
+    pending = descend(tree, rid, board)
+    tree.invalidate_repetition_draws(rid, _cb(board))
+    walks = tree.repetition_walks()
+    tree.invalidate_repetition_draws(rid, _cb(board))
+    assert tree.repetition_walks() == walks                     # the skip, re-made
+    integrate(tree, pending)
+    tree.invalidate_repetition_draws(rid, _cb(board))
+    assert tree.repetition_walks() == walks + 1, op
+
+
+def _rebuild_first_root(tree: MCTSTree) -> None:
+    """The first root again, at node 0, on the emptied tree."""
+    assert tree.add_root(0, 0.0, _cb(chess.Board(_BLOCKED_FEN))) == 0
+
+
+def _reset(tree: MCTSTree) -> None:
+    tree.reset()
+    _rebuild_first_root(tree)
+
+
+def _reset_compact(tree: MCTSTree) -> None:
+    tree.reset_compact()
+    _rebuild_first_root(tree)
+
+
+def _compact_at_node_0(tree: MCTSTree) -> None:
+    n = tree.node_count()
+    assert tree.compact_to_subtree(0) == 0
+    assert tree.node_count() == n, "compaction at node 0 dropped nodes (ids moved)"
+
+
+_RENUMBERING_OPS = {
+    "reset": _reset,
+    "reset_compact": _reset_compact,
+    "compact_to_subtree": _compact_at_node_0,
+}
+
+
+@pytest.mark.parametrize("op", sorted(_RENUMBERING_OPS))
+def test_anything_that_renumbers_the_nodes_forces_the_next_walk(op: str) -> None:
+    """reset and reset_compact reuse node ids from 0, and compact_to_subtree
+    renumbers every kept node, so the clean root's id stops meaning the node
+    that was walked. Each must make the next call walk, even where the id and
+    the root board come back unchanged: node 0 with the first root's board
+    after a reset, and every id after a compaction at node 0 (which keeps
+    them all)."""
+    tree, _rid, _board = _advanced_in_tree_tree()
+    first = _cb(chess.Board(_BLOCKED_FEN))
+    tree.invalidate_repetition_draws(0, first)
+    walks = tree.repetition_walks()
+    tree.invalidate_repetition_draws(0, first)
+    assert tree.repetition_walks() == walks                     # the skip, before
+    _RENUMBERING_OPS[op](tree)
+    tree.invalidate_repetition_draws(0, first)
+    assert tree.repetition_walks() == walks + 1, op
+
+
+class _DrawEverywhereProbe:
+    """A tablebase stand-in that proves every eligible leaf a draw."""
+
+    max_pieces = 32
+
+    def __init__(self) -> None:
+        self.marked = 0
+
+    def apply(self, boards: Any, wdl: Any, indices: Any = None, solved_out: Any = None) -> None:
+        del wdl, indices
+        if solved_out is not None:
+            solved_out[:] = 2
+            self.marked += len(boards)
+
+
+def test_a_tablebase_draw_keeps_the_skip_and_a_forced_walk_reverts_nothing() -> None:
+    """The walk reverts only UNEXPANDED draw leaves; a tablebase DRAW lands on
+    a leaf the running search evaluated, which it expands. So an in-tree chunk
+    on the clean root that marks tablebase draws keeps the skip -- and a walk
+    forced afterwards (the clean root moved to node 0 and back) reverts
+    nothing, i.e. skipping it lost nothing."""
+    tree, rid, board = _advanced_in_tree_tree()
+    _chunk(tree, rid, board)
+    walks = tree.repetition_walks()
+    probe = _DrawEverywhereProbe()
+    _c_search(board, _cfg(REPETITION_DRAW_IN_TREE_TWOFOLD, sims=512), evaluator=ZeroEval(),
+              tree=tree, root_node_ids=[rid], tb_probe=probe)
+    assert probe.marked > 0
+    assert tree.repetition_walks() == walks
+    assert _stale_twofold_marks(tree, rid, board) == {}
+    tree.invalidate_repetition_draws(0, _cb(chess.Board(_BLOCKED_FEN)))
+    assert tree.repetition_walks() == walks + 1
+    assert tree.invalidate_repetition_draws(rid, _cb(board)) == 0
+    assert tree.repetition_walks() == walks + 2
 
 
 def _renumbered(fen: str, fullmove: int, moves: tuple[str, ...]) -> chess.Board:
@@ -556,9 +909,12 @@ def test_uci_option_reaches_the_live_search() -> None:
 def test_a_startup_rule_on_a_non_gumbel_uci_path_is_announced(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """`--repetition-draw in_tree_twofold` with `--walkers 2` must say NO EFFECT at
-    startup (the setoption path already does); the default, or a Gumbel path,
-    says nothing."""
+    """`--repetition-draw in_tree_twofold` with `--walkers 2` must be announced at
+    startup, as reaching only part of the search -- not NO EFFECT: the walker
+    path's `go ... searchmoves` chunks and its `go mate` hunt gate read it. On
+    rpg (no hunt) it is still NO EFFECT: the per-path notices do not count the
+    classic-Gumbel `go ... searchmoves` search (as for Topk on the PUCT paths).
+    The default, or a Gumbel path, says nothing."""
     from tests.test_uci_search_options import _make_engine
 
     engine = _make_engine()
@@ -568,18 +924,29 @@ def test_a_startup_rule_on_a_non_gumbel_uci_path_is_announced(
         engine._options.set_search_value("repetition_draw", REPETITION_DRAW_IN_TREE_TWOFOLD)
         engine.announce_inert_startup_options(("repetition_draw",))
         assert "RepetitionDraw" not in capsys.readouterr().out   # gumbel path: live
-        monkeypatch.setattr(engine._worker, "realized_search_path", lambda: "walker")
+        for path in ("walker", "pucv", "pucv_pool"):
+            monkeypatch.setattr(engine._worker, "realized_search_path", lambda p=path: p)
+            engine.announce_inert_startup_options(("repetition_draw",))
+            out = capsys.readouterr().out
+            assert "RepetitionDraw is in_tree_twofold at startup" in out, path
+            assert "NO EFFECT" not in out, path
+            assert "reaches only part of the live search" in out, path
+            assert f"the {path} PUCT descent keeps any_twofold" in out, path
+            assert "go mate N" in out, path
+            assert "searchmoves" in out, path
+            assert "only on a tree so rebuilt" in out, path
+        monkeypatch.setattr(engine._worker, "realized_search_path", lambda: "rpg")
         engine.announce_inert_startup_options(("repetition_draw",))
         out = capsys.readouterr().out
         assert "RepetitionDraw is in_tree_twofold at startup" in out
         assert "NO EFFECT" in out
-        assert "walker" in out
+        assert "rpg" in out
     finally:
         engine._worker.close()
 
 
 @pytest.mark.parametrize("walkers", [1, 2])
-def test_build_engine_announces_the_startup_rule_only_where_it_is_inert(
+def test_build_engine_announces_the_startup_rule_only_off_classic_gumbel(
     walkers: int, capsys: pytest.CaptureFixture[str],
 ) -> None:
     """The wiring: the real `_build_engine` (what `--repetition-draw` reaches)
@@ -598,6 +965,39 @@ def test_build_engine_announces_the_startup_rule_only_where_it_is_inert(
     try:
         out = capsys.readouterr().out
         assert ("RepetitionDraw is in_tree_twofold at startup" in out) == (walkers > 1)
+        assert ("reaches only part of the live search" in out) == (walkers > 1)
+        assert "NO EFFECT" not in out
+    finally:
+        engine._worker.close()
+
+
+@pytest.mark.parametrize("path", ["walker", "pucv"])
+def test_setoption_and_searchconfig_say_which_part_of_a_puct_search_the_rule_reaches(
+    path: str, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """On walker / pucv the rule was reported `NO EFFECT` / `[INERT]`, but the
+    classic-Gumbel chunks `go ... searchmoves` runs there read it, and under
+    in_tree_twofold the `go mate` hunt gate (`_mate_hunt_keeps_tree`) declines
+    the hunt on a tree the PUCT descent built. Both surfaces must say it
+    reaches part of the search, and which part, without claiming the PUCT
+    descent reads it."""
+    from chess_anti_engine.uci.protocol import parse_command
+    from tests.test_uci_search_options import _make_engine, _make_pucv_engine, _setoption
+
+    engine = _make_engine(threads=2) if path == "walker" else _make_pucv_engine()
+    try:
+        assert engine._worker.realized_search_path() == path
+        capsys.readouterr()
+        _setoption(engine, f"setoption name RepetitionDraw value {REPETITION_DRAW_IN_TREE_TWOFOLD}")
+        out = capsys.readouterr().out
+        assert engine._worker.realized_search_values()["repetition_draw"] == REPETITION_DRAW_IN_TREE_TWOFOLD
+        assert "NO EFFECT" not in out
+        assert f"RepetitionDraw set to {REPETITION_DRAW_IN_TREE_TWOFOLD} — reaches only part" in out
+        assert f"the {path} PUCT descent keeps any_twofold" in out
+        engine.dispatch(parse_command("searchconfig"))
+        rows = [ln for ln in capsys.readouterr().out.splitlines() if "searchconfig RepetitionDraw" in ln]
+        assert len(rows) == 1, rows
+        assert f"RepetitionDraw = {REPETITION_DRAW_IN_TREE_TWOFOLD} [LIVE] — the {path} PUCT descent" in rows[0]
     finally:
         engine._worker.close()
 
@@ -616,3 +1016,40 @@ def test_sibling_exclusion_follows_the_collect_rule() -> None:
     assert sib.search_terminal(three, repetition_draw=REPETITION_DRAW_IN_TREE_TWOFOLD) == "game_over"
     with pytest.raises(ValueError, match="repetition_draw"):
         sib.search_terminal(child, repetition_draw="lc0")
+
+
+@pytest.mark.parametrize("rule", RULES)
+def test_a_searchmoves_go_after_a_walker_go_counts_the_rebuilt_trees_visits(
+    rule: str, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Walkers + in_tree_twofold: `go nodes` builds the tree under the default
+    rule; the next `go ... searchmoves` runs classic Gumbel, which rebuilds that
+    tree IN PLACE (same object, root id 0 again) under the in-tree rule. The
+    chunk's sims were read as new root visits minus the old root's, so ~256
+    after 2000 read as 0: the go stopped `no_progress` at `nodes 0`.
+    `_root_visits_added` must count a rule change from 0, like a new root.
+    any_twofold (no rebuild) is the control."""
+    from tests.test_uci_search_options import _make_engine, _setoption
+    from chess_anti_engine.uci.protocol import parse_command
+
+    engine = _make_engine(threads=2)
+    worker = engine._worker
+    try:
+        assert worker.realized_search_path() == "walker"
+        _setoption(engine, f"setoption name RepetitionDraw value {rule}")
+        engine.dispatch(parse_command("position startpos"))
+        for go in ("go nodes 2000", "go nodes 2000 searchmoves e2e4 d2d4"):
+            capsys.readouterr()
+            engine.dispatch(parse_command(go))
+            thread = engine._search_thread
+            assert thread is not None
+            thread.join(120)
+            assert not thread.is_alive(), go
+            out = capsys.readouterr().out
+            assert worker.last_stop_reason == "max_nodes", (go, worker.last_stop_reason)
+            assert " nodes 0 " not in out, go
+        # The rebuild this test is about happened (in_tree) or did not (control).
+        assert worker._tree is not None
+        assert int(worker._tree.get_repetition_rule()) == repetition_rule_code(rule)
+    finally:
+        worker.close()

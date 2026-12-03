@@ -238,6 +238,10 @@ class CheckpointLoadReport:
     # Restored on a CPU resume with the recorded CUDA generator states skipped
     # (they cannot be installed without CUDA and drive nothing on CPU).
     torch_rng_cuda_skipped: bool = False
+    # Restored on a CUDA resume of a checkpoint that recorded no CUDA generator
+    # state (written by a process that never initialised CUDA): only the CPU
+    # generator was installed; the CUDA generators keep this process's seed.
+    torch_rng_cuda_unrecorded: bool = False
     # Why an ACCEPTED scheduler payload still did not restore the saved state
     # (``scheduler_payload_problem`` or a post-load mismatch); "" otherwise.
     scheduler_problem: str = ""
@@ -7733,11 +7737,20 @@ class Trainer:
             str(self.device).startswith("cpu")
             and not cuda_rng_installable(self._checkpoint_torch_rng)
         )
+        # A CUDA resume of a checkpoint with no CUDA states: only the CPU
+        # generator can be installed. Reported apart from "restored", which
+        # would claim the CUDA generators continue the saved run.
+        cuda_unrecorded = (
+            str(self.device).startswith("cuda")
+            and isinstance(self._checkpoint_torch_rng, dict)
+            and self._checkpoint_torch_rng.get("torch_cuda") is None
+        )
         why = set_torch_rng_state(self._checkpoint_torch_rng, skip_cuda=skip_cuda)
         if why is None and self.last_load_report is not None:
             self.last_load_report = dataclasses.replace(
                 self.last_load_report, torch_rng_restored=True,
                 torch_rng_cuda_skipped=skip_cuda,
+                torch_rng_cuda_unrecorded=cuda_unrecorded,
             )
         return why
 

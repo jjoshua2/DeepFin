@@ -196,8 +196,8 @@ def rule50_leaf_status(
     #1619: 6 of 375 decisive positions one ply short, all losses, e.g.
     ``8/8/8/5K2/1nR4k/8/8/8 b - - 99``), and the ``<= 100`` root rule claimed a
     win at ``8/8/8/5K2/1n5k/8/8/2R5 w - - 98`` that a play-out shows is a draw.
-    No caller in this module passes ``dtz`` yet; the UCI root/leaf follow-ups
-    bring the callers and their play-out tests. Without it (the python-chess selfplay probe, where a DTZ
+    The UCI leaf probe (``uci/tb_leaf.CLeafProbe``) passes it; no caller in
+    this module does. Without it (the python-chess selfplay probe, where a DTZ
     probe per leaf is too slow) it stays unresolved: lc0's clock-0 rule. A DTZ
     that contradicts the WDL is unresolved.
 
@@ -205,8 +205,13 @@ def rule50_leaf_status(
     since the last zeroing move can still be repeated into a threefold claim
     (reviewer D on #1619: `8/8/8/4k3/8/8/3K4/3R4 w - - 0 1` then
     d2e2 e5f6 e2d2 f6e5 d2c2 e5f5 c2d2 reads LOSS by DTZ, yet f5e5 claims a
-    draw). Pass ``dtz`` only where no position of that window can recur;
-    otherwise keep the clock-0 rule.
+    draw). A repeat only adds draws, so a DRAW (2) from here stands; a
+    decisive answer at a positive clock stands only where no position of that
+    window can recur, and is unresolved (the clock-0 rule) otherwise.
+    ``CBoard.repetition_free_since_zeroing`` is that test: the whole run since
+    the zeroing move is known and no position in it, the leaf included, occurs
+    twice. Then a DTZ-optimal conversion, whose DTZ falls every ply, meets no
+    position twice, and no position can reach a third occurrence.
     """
     status = rule50_status_from_wdl(wdl, halfmove_clock)
     if status is not None or dtz is None:
@@ -672,13 +677,17 @@ class SyzygyProbe:
     Consumes leaves as CBoard objects, writes directly into the wdl ndarray
     the evaluator returned. See ``gumbel_c.py:_tb_override`` for the hook
     points. Selfplay and the arena use this class; the UCI engine uses
-    ``uci/tb_leaf.CLeafProbe`` (same interface and semantics, C prober).
+    ``uci/tb_leaf.CLeafProbe`` (same interface and semantics, C prober, plus
+    a DTZ for some positive-clock wins/losses, below).
 
     Cursed-win / blessed-loss treated as DRAWS here — matches 50-move-rule
     play — and (``rule50_clock=True``, the default) a win/loss is a result
     only at a reset halfmove clock (:func:`rule50_leaf_status`, the same
-    statuses as the default ``rule50_v1`` labels and the UCI leaf probe); at a
-    positive clock the leaf keeps the net's WDL. ``rule50_clock=False`` is the
+    statuses as the default ``rule50_v1`` labels); at a positive clock the leaf
+    keeps the net's WDL. The UCI leaf probe applies the same rule but hands it
+    the leaf's DTZ when the leaf's history is repetition-free since its zeroing
+    move, so it also decides some positive-clock wins/losses (see "UCI leaf
+    probe" in docs/tablebase_prober.md). ``rule50_clock=False`` is the
     legacy clock-blind probe (selfplay under ``theoretical_wdl``).
 
     Holds only the path string. The actual :class:`chess.syzygy.Tablebase`
