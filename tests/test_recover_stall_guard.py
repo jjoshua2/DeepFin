@@ -866,6 +866,71 @@ def test_a_tagged_process_forked_after_the_scan_is_killed_by_a_rescan(recover, t
         forker.wait()
 
 
+def test_the_server_root_follows_the_recorded_work_dir(recover) -> None:
+    """No RECOVER_SERVER_ROOT pin: the real reader resolves the server root from
+    the recorded `--work-dir`, not the yaml's. The orphan on `<record wd>/server`
+    dies; the one on `<yaml wd>/server` (not this run's root) is spared."""
+    recover.env.pop("RECOVER_SERVER_ROOT")
+    root = recover.root.resolve()
+    (recover.root / "chess_anti_engine").symlink_to(REPO / "chess_anti_engine")
+    shim = Path(recover.env["PATH"].split(":")[0]) / "python3"
+    _stub(shim, f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    (recover.root / "configs").mkdir()
+    (recover.root / "configs" / "pbt2_small.yaml").write_text("work_dir: runs/yaml_wd\n")
+    (recover.root / "scratchpad").mkdir(exist_ok=True)
+    (recover.root / "scratchpad" / "train_launch.env").write_text(
+        "config=configs/pbt2_small.yaml\nwork_dir_arg=runs/rec_wd\n")
+    ours = _worker(root / "runs" / "rec_wd" / "server", cwd=recover.root)
+    yaml_root = _worker(root / "runs" / "yaml_wd" / "server", cwd=recover.root)
+    try:
+        time.sleep(0.3)
+        r = recover.run(CUDA_VISIBLE_DEVICES="", PYTORCH_NVML_BASED_CUDA_CHECK="1")
+        assert r.returncode == 0, (r.returncode, r.stdout, r.stderr, recover.log)
+        assert "could not read the server root" not in recover.log, recover.log
+        time.sleep(0.3)
+        assert ours.poll() is not None, f"the orphan on the recorded work dir's root survived\n{recover.log}"
+        assert yaml_root.poll() is None, f"the orphan on the yaml work dir's root was killed\n{recover.log}"
+    finally:
+        for p in (ours, yaml_root):
+            if p.poll() is None:
+                p.kill()
+            p.wait()
+
+
+def _kill_same_harness(stand_in: int, recorded_start: str) -> subprocess.CompletedProcess[str]:
+    """recover_stall.sh's own kill_same(), run against ONE stand-in this test
+    started, with the start time it was "identified" with."""
+    text = RECOVER_SH.read_text()
+    body = text[text.index("kill_same() {"):]
+    body = body[:body.index("\n}\n") + 3]
+    script = "\n".join([
+        f'. "{SESSION_LIB_SH}"', 'log() { echo "LOG $*"; }',
+        f"declare -A START=([{stand_in}]={recorded_start})", "declare -A CAE_SNAP_START=()",
+        'KILLED=""', body, f"kill_same {stand_in}", 'echo "KILLED=[$KILLED]"',
+    ])
+    return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30, check=False)
+
+
+def test_a_victim_whose_start_time_changed_is_spared_and_logged(tmp_path) -> None:
+    """A PID reused between identification and the kill has another start time:
+    kill_same spares it and says so. The control (matching start time) kills."""
+    stand_in = subprocess.Popen(["sleep", "900"], cwd=str(tmp_path), start_new_session=True)
+    try:
+        real = Path(f"/proc/{stand_in.pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+        r = _kill_same_harness(stand_in.pid, str(int(real) - 1))
+        assert r.returncode == 0, r.stderr
+        assert f"not killed (PID now names another process): pids=[{stand_in.pid}]" in r.stdout, r.stdout
+        assert "KILLED=[]" in r.stdout, r.stdout
+        assert stand_in.poll() is None, "a PID with a changed start time was killed"
+        r = _kill_same_harness(stand_in.pid, real)
+        assert f"KILLED=[ {stand_in.pid}]" in r.stdout, (r.stdout, r.stderr)
+        stand_in.wait(timeout=5)
+    finally:
+        if stand_in.poll() is None:
+            stand_in.kill()
+        stand_in.wait()
+
+
 @pytest.fixture(autouse=True, scope="module")
 def _no_stand_in_outlives_the_module(tmp_path_factory):
     """Every stand-in here runs with a cwd under the pytest basetemp; any process
@@ -1391,6 +1456,22 @@ def test_the_loop_reports_a_failed_restart(tmp_path: Path) -> None:
     assert "recover_stall.sh FAILED (rc=9)" in out, out
     assert "AUTO-RECOVER FAILED" in out, out
     assert (tmp_path / "recover_stamp.last_refusal").read_text().strip() == "9"
+
+
+def test_a_successful_recovery_resets_the_refusal_alert(tmp_path: Path) -> None:
+    """rc=9, then a successful recovery, then rc=9 again with no OK poll between:
+    the second failure is news and must alert, not be deduped by the first's key."""
+    root, _tune, shim_bin = _loop_sandbox(tmp_path)
+    alertf = tmp_path / "watchdog_alerts.log"
+    stamp = tmp_path / "recover_stamp"
+    fail = '#!/bin/bash\necho "$@" >> train_sh_invoked\nexit 1\n'
+    ok = '#!/bin/bash\necho "$@" >> train_sh_invoked\nexit 0\n'
+    for body in (fail, ok, fail):
+        _stub(root / "scripts" / "train.sh", body)
+        if stamp.exists():   # each attempt past the cooldown
+            stamp.write_text(str(int(time.time()) - 99_999))
+        _run_loop(root, tmp_path, shim_bin)
+    assert alertf.read_text().count("AUTO-RECOVER FAILED") == 2, alertf.read_text()
 
 
 def test_an_ok_poll_clears_a_refusal_and_its_stamp(tmp_path: Path) -> None:
