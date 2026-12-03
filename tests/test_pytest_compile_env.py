@@ -49,3 +49,24 @@ def test_the_rule_matches_validate_py(tmp_path: Path) -> None:
     validate.configure_compile_environment(env, tmp_path)
     keys = ("DEEPFIN_COMPILE_CACHE", "TORCHINDUCTOR_CACHE_DIR", "TRITON_CACHE_DIR", "CXX")
     assert {k: env[k] for k in keys if k in env} == conftest.session_compile_environment(tmp_path)
+
+
+def test_a_child_spawned_like_the_engine_tests_inherits_the_redirect() -> None:
+    """The engine subprocesses are what compile: a child started the way
+    `tests/test_uci_smoke.py` starts the engine (``gpu_free_env(os.environ.copy())``)
+    must see the session's cache and compiler, not only this process."""
+    import json
+    import subprocess
+
+    from tests._child_env import gpu_free_env
+
+    keys = ("DEEPFIN_COMPILE_CACHE", "TORCHINDUCTOR_CACHE_DIR", "TRITON_CACHE_DIR", "CXX")
+    out = subprocess.run(
+        [sys.executable, "-c", f"import json, os; print(json.dumps({{k: os.environ.get(k) for k in {keys!r}}}))"],
+        env=gpu_free_env(os.environ.copy()), capture_output=True, text=True, timeout=60, check=True,
+    )
+    seen = json.loads(out.stdout)
+    assert seen == {k: os.environ.get(k) for k in keys}
+    if "DEEPFIN_COMPILE_CACHE" not in conftest._COMPILE_ENV_FROM_CALLER:
+        assert conftest._COMPILE_CACHE_TMP is not None
+        assert seen["DEEPFIN_COMPILE_CACHE"] == conftest._COMPILE_CACHE_TMP.name

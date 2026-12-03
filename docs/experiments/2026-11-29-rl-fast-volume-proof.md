@@ -1,4 +1,4 @@
-# RL: fast-game volume proof, two generations from the SL base (launched 12-01; G1 trained; `HOLD_RECAL_G1` disposed 12-02 by Amendment 2: proceed, rule unchanged)
+# RL: fast-game volume proof, two generations from the SL base (launched 12-01; `HOLD_RECAL_G1` disposed 12-02 by Amendment 2; G1 read 12-03: step-1 bar met; `HOLD_COLLECT_G2` disposed 12-03 by Amendment 3: proceed on the full pool, rule unchanged)
 
 **Generation 1 read 2026-12-03: step-1 bar MET.** G1 vs the SL base reads +19.22 [+14.84, +23.59] at 64 sims over
 12,800 games, so the run continues to G2. See the [G1 verdict](2026-12-03-rl-fast-volume-g1-verdict.md). G2 is unread.
@@ -280,6 +280,219 @@ smoke + train 1.4 h, and panel + fits 0.4 h.
 Without the CPU stages (about 1.7 h with the GPU held idle), the GPU work if G2 runs is about 25.3 h. That is inside
 the registered caps' remaining lines: 2.8 + 16 + 1.0 + 5.5 + 1.0 = 26.3 h. The CPU stages take longer than the
 registered "about 0.4 h per generation" because Stage 0 chose 317,000 games rather than about 230,000.
+
+## Amendment 3 (12-03): `HOLD_COLLECT_G2` is disposed — PROCEED on the full sealed pool, with nothing else changed
+
+**State.** G1 was read on 12-03: step-1 bar met, continue ([G1 verdict](2026-12-03-rl-fast-volume-g1-verdict.md)).
+- `collect_2` ran 00:26:39 → 15:07:03 EST on 12-03 and exited 0 (`run/collect_2.exit`).
+- `ckcollect_2` then exited 1 at 15:07:05 and wrote `run/HOLD_COLLECT_G2` [`87c968ba`]: "the collect is not the
+  registered one (collect_check_G2.json); the owner decides". The launcher exited 1 (`run/exit`).
+
+`run/collect_check_G2.json` [`fa03bf77`]:
+
+| | G2 (actor `G1_baked.pt`) | G1 (actor the SL base) | Registered check |
+|---|---:|---:|---|
+| games | **317,000** | 317,000 | `games_registered`: = N (Stage 0) — **pass** |
+| stored rows | **2,643,181** | 2,515,881 | `rows_le_2.6M_host_ram_bound` — **FAIL** (+43,181 rows, 1.66 % over) |
+| rows / game | 8.338 | 7.937 | — |
+| mean plies after the book | 105.25 | 100.26 | — |
+| tablebase-adjudicated share | 0.534 | 0.480 | — |
+| decisive share | 0.641 | 0.663 | — |
+| unresolved or capped | 1.9e-5 | 2.2e-5 | ≤ 0.25 % — pass |
+| repeated rows within | 0.38 % | 0.39 % | ≤ 5 % — pass |
+| replayed starts | 0.515 | 0.515 | reported |
+| G2 rows whose input also occurs in G1 | 0.86 % | — | reported |
+
+Every other check is true: sealed collect, actor is the parent, settings equal collect_C's but for the registered knobs,
+stock `target_q_rescale`, no buffer-full flush.
+
+**The miss is the row bound alone, and its cause is game length.** The registered knob is the game count, and it is
+met exactly. The rows/game rose by 5.06 % because G1 plays longer games than the SL base did:
+- 105.25 against 100.26 plies after the book;
+- more tablebase finishes (0.534 against 0.480);
+- slightly fewer decisive games (0.641 against 0.663).
+
+A fixed p = 0.08 stores a fixed share of plies, so longer games store more rows. Stage 0 sized N from the SL base's
+benched rows/game: B8 had 7.8655 rows/game, projecting 2,493,363 rows (`run/choice.json` [`7f93c9cd`]). The formula
+N = 1000 · floor(min(16 · G, 2,500,000 / r) / 1000) assumed the actor's game length would not change between
+generations.
+
+**The decision is made with no G2 result in hand.** At 15:11:54 EST on 12-03 `ls run | grep -i g2` listed only these:
+- `HOLD_COLLECT_G2`;
+- `ckcollect_2.exit`, `ckcollect_2.started`;
+- `collect_2.exit`, `collect_2.started`;
+- `collect_G2.log`, `collect_check_G2.json`;
+- `pool_G2`.
+
+`ls run/arenas` listed only `r1SL`. No `rt_G2`, `arm_G2`, `smoke_mem_G2*`, `fits_G2`, `G2_baked.pt` or `contrast_G2_*`
+exists: no G2 net has been trained, baked or played.
+
+**Decision (12-03, the coordinator as the owner's delegate, the same standing as Amendment 2): PROCEED on the full
+sealed pool.**
+- G2 uses all 317,000 games and all 2,643,181 rows, each exactly once.
+- Every strength threshold and every other check is unchanged:
+  - LB(G2 vs G1) > 0;
+  - E(G2 vs SL) ≥ +25;
+  - `r1W` is reported only.
+
+Reasons:
+- The registered knob is the game count, and it is met exactly.
+- Rows per game is an outcome of the parent's play, not a setting.
+- Dropping games to fit 2.6M would add a selection step that was never registered. Its natural form, a seeded uniform
+  drop of whole games, would be a different amendment.
+- The row bound exists to protect host RAM, and the projection below shows the unchanged 86 GiB floor still covers
+  the full pool.
+
+**The condition: G2's host-RAM projection stays inside what the 86 GiB floor already assumes.**
+- **Where 86 GiB comes from.** lib23's `ram_floor 86` is "phase B's floor rule". Its measured basis is the
+  [data-volume record's](2026-11-26-rl-run1-banked-data-volume.md) load of the 2,767,035-row kC pool (2,636,964 train
+  + 130,071 hold-out rows). It used the pin's own `learn.load_window` + `prepare_targets`, CPU only, and recorded:
+  - **72.14 GiB of loaded arrays**, taken as the conservative footprint;
+  - **60.46 GiB peak RSS** (`ru_maxrss` = `VmHWM`).
+
+  Source: `~/chess-artifacts/operations/rl-run1-volume.staging/rss/rss_kC.json` [`7655061d`]. The floor is
+  72.14 + 12 GiB margin + ≈ 2 GiB for the trainer process.
+- **Where 2.6M comes from.** It is a round cap set below that measured basis (kC, 2.77M rows). It was first the wide-window
+  launcher's per-chunk cap (P7) and was reused here as "the 2.6M host-RAM bound of a training phase" (`bench_fv.py`). No
+  separate measurement stands behind 2.6M itself.
+- **The rows are the same size.** In each pool's first shard, the zarr metadata gives 99 arrays with identical shapes
+  and dtypes, 62,166 stored bytes per row, in:
+  - the kC pool (`rl-run1-volume.staging/rss/pool_kC`);
+  - G1's retarget (`run/rt_G1`);
+  - G3's retarget (`rl-gen3-from-ro/run/rt_pool`);
+  - G2's collect (`run/pool_G2`).
+
+  So kC's loaded bytes per row apply: 72.14 GiB / 2,767,035 = 27,992 bytes per row. The wide-window record's
+  independent estimate was "about 28 KB per row".
+- **The projection, linear in rows (the loader preallocates per row):**
+  - G2 loads all 2,643,181 rows (0.955 × kC). Projected loaded arrays are **68.91 GiB**, against the 72.14 GiB the
+    floor assumes, which is **3.23 GiB of headroom**. Projected peak RSS is 57.76 GiB.
+  - The same split as G1's (2,390,870 train of 2,515,881) gives G2 about 2,511,845 train rows and 131,336 hold-out.
+    Scaling by train rows instead gives 68.71 GiB, or 3.42 GiB of headroom.
+  - At exactly 86 GiB available when training starts, about 15.1 GiB would remain after the load and the trainer
+    process, above the floor's 12 GiB margin.
+- **Larger pools already trained at this pin, with this trainer and these flags, on this host:**
+  - G3's 2,846,291-row retarget (2,706,342 train + 139,949 hold-out) exited 0 on 11-29
+    (`rl-gen3-from-ro/run/train_G3.exit`);
+  - G2 is 0.929× that.
+
+**Decision stands: the projection is inside the floor's assumed footprint, with 3.2 GiB to spare.** The floor itself
+is unchanged and still checked before `smoke_G2` and `train_G2`.
+
+**Not changed.**
+- The launcher: still `313a9bdf2a83491a783516769c47404c09ea3e571bf8780f1956dea2cf24e300`, re-hashed 12-03, and relaunched
+  unchanged.
+- `SHA256SUMS` (`01c0e8a8…`), `run/inputs.txt`, every pin, seed and threshold.
+- G2's recal box: T ∈ [0.3498, 1.6908], b ∈ [−0.5100, +1.0200], R2 ≤ 0.1363 (Amendment 2).
+- The recipe: G3's trainer flags, outcome-only value, no-rescale retarget, rows once, the L3 cosine. Only the pool is
+  bigger.
+- `collect_check_G2.json` stays as written (`"ok": false`), as the record of the miss.
+
+**Guards that remain in force:**
+- `ram_floor 86` before `smoke_G2` and again before `train_G2`. A miss writes `HOLD_HOST_RAM` (exit 89, checked before
+  the step's `.started`), which is wait-and-retry.
+- `HOLD_MEM` if the 3-update smoke fails.
+- The GPU re-guard before every GPU step and seat.
+- The retarget, rt_check, rt_fidelity and plan holds.
+- The panel, divergence, LR take-effect and recal gates.
+- The 0.25 % max-plies bound on every seat.
+
+**Confound 7 (new, for the G2 verdict): G2 is a larger and different dose than G1.**
+- G2 has **+5.06 % stored rows** (2,643,181 vs 2,515,881). Its plan therefore has about 5 % more updates: about 4,906
+  against G1's 4,670 at batch 512, each row once. `plan_2` computes the realised U from the pin, and `lrchk_2` checks
+  it.
+- **The LR schedule scales with U exactly.** The flags are `--lr 9e-06 --lr-floor 3e-06 --lr-schedule cosine-phase`,
+  one cosine with T_0 = U (`lr_check_fv.py` checks `GroupFloorCosine` with T_0 = U). It is the same curve from the
+  same peak to the same floor, over about 236 more steps. The decay per step is about 5 % slower, and the summed LR is
+  about 5 % larger. Snapshots stay at (U+1)/2 and U.
+- G2's games are longer (+5.0 plies after the book) and end in tablebase adjudication more often (+5.4 points).
+  Positions and outcomes therefore differ in mix from G1's, beyond the change of actor.
+- 0.86 % of G2's stored rows repeat an input already in G1 (`rows_seen_in_G1_share` 0.0086).
+
+**Operator mechanics: no launcher or bank change** (checked by reading the bank on 12-03).
+- `launch_fv.sh:92` refuses (81) on any top-level `$D/HOLD_*`. A hold moved into `run/aborted_<UTC>/` no longer matches.
+- lib23's `step` (`common23/lib23.sh:147-154`) skips a step iff the first field of `$D/<name>.exit` is `0`.
+  `generation 2` calls `step ckcollect_2 "ckcollect_g 2"` and then `step retarget_2 …` (`launch_fv.sh:375-376`). So a
+  `0` in `ckcollect_2.exit` skips the check and continues at `retarget_2`. Nothing reads `ckcollect_2.exit.rowsmiss`.
+- **Nothing later re-evaluates the row bound.** Grepping for `2_600_000`, `2.6M`, `rows_le_` and `collect_check_G` over:
+  - `launch_fv.sh` and every bank script;
+  - `common23/`;
+  - the pinned `rt_check.py` and `rt_fidelity_a1.py`;
+  - the pin's `simple_rl/*.py` and `simple_rl_loop.py`
+
+  finds only `ckcollect_g` itself (line 193, the check, and line 164, its writer) and comments in `launch_fv.sh:21` and
+  `bench_fv.py:27`. Nothing reads `collect_check_G2.json`.
+- `retarget_2` refuses (85) only if `run/rt_G2` already exists, and it does not. Its disk floor is 20 GiB (697 GiB were
+  free at 15:11).
+- **Host RAM at relaunch.** About 75 GiB was available at 15:10 with agents running. `smoke_G2` comes after about 1.6 h
+  of CPU stages (retarget, rt_check, rt_fidelity, plan). If the host is not quiet by then, the floor holds with exit 89;
+  quiet it, move `HOLD_HOST_RAM` aside and relaunch the same way.
+
+The procedure, run only after this amendment merges, with no fv launcher running. It is modelled on Amendment 2's:
+
+```bash
+FV=$HOME/chess-artifacts/operations/rl-fast-volume
+L=$FV/launch_fv.sh
+U=$(date -u +%Y%m%dT%H%M%SZ)
+# 0. preconditions: the launcher is not running; the only hold is HOLD_COLLECT_G2; ckcollect_2 is the last exit;
+#    no G2 retarget or arm exists; the launcher is the registered file
+P=$(cat $FV/run/fv.pid); kill -0 "$P" 2>/dev/null && echo "pid $P is alive: STOP, do not continue"
+ls $FV/run/HOLD_* $FV/run/STOP $FV/run/STAGE_STOP $FV/run/pool_G*/STOP $FV/run/bench*/STOP 2>/dev/null   # expect only run/HOLD_COLLECT_G2
+cat $FV/run/exit $FV/run/ckcollect_2.exit                   # expect "1 2026-12-03T15:07:05-05:00" twice
+cat $FV/run/collect_2.exit                                  # expect "0 2026-12-03T15:07:03-05:00"
+ls -d $FV/run/rt_G2 $FV/run/arm_G2 2>/dev/null              # expect nothing
+echo "313a9bdf2a83491a783516769c47404c09ea3e571bf8780f1956dea2cf24e300  $L" | sha256sum -c
+# 1 + 2. move the hold aside; keep the failing exit (never overwritten); write the owner's 0.
+# Idempotent: a second run moves nothing, keeps the first .rowsmiss, checks it still reads 1, rewrites the 0 line.
+# Each line runs only if the one before succeeded (an explicit && chain).
+{ if [ -e $FV/run/HOLD_COLLECT_G2 ]; then mkdir $FV/run/aborted_$U && mv $FV/run/HOLD_COLLECT_G2 $FV/run/aborted_$U/; fi; } &&
+  [ ! -e $FV/run/HOLD_COLLECT_G2 ] &&
+  { [ -e $FV/run/ckcollect_2.exit.rowsmiss ] || cp -p $FV/run/ckcollect_2.exit $FV/run/ckcollect_2.exit.rowsmiss; } &&
+  [ "$(cut -d' ' -f1 $FV/run/ckcollect_2.exit.rowsmiss)" = 1 ] &&
+  echo "0 $(date -Is) owner decision: Amendment 3, PR #1718" > $FV/run/ckcollect_2.exit &&
+  echo STEP12_OK || echo "STEP12 FAILED: stop; do not go on to step 3"
+# 3. the GPU: the fv release line is UNCHANGED (still the first fv line); five samples inside its band
+head -1 $FV/GPU_RELEASED_BY_OPERATOR                        # expect "fv idle_mib=3450 2026-12-02T20:16:08-05:00"
+for i in 1 2 3 4 5; do nvidia-smi --query-gpu=memory.used,utilization.gpu --format=csv,noheader,nounits; sleep 1; done   # each <= 3,884 MiB and < 7 %
+# 4. relaunch the registered launcher UNCHANGED, GPU visible, no harness overrides, all 32 CPUs
+unset VF_PY VF_TEST_MEMINFO
+cd /tmp && env -u CUDA_VISIBLE_DEVICES taskset -c 0-31 setsid nohup $L >> $FV/run/fv.log 2>&1 < /dev/null &
+# 5. verify after about a minute
+grep -E 'skip ckcollect_2 \(exit 0\)|run retarget_2' $FV/run/resume.log | tail -2   # expect "skip ckcollect_2 (exit 0)" then "run retarget_2"
+P=$(cat $FV/run/fv.pid); kill -0 $P && taskset -pc $P                              # alive; "current affinity list: 0-31"
+grep -E '^(REFUSED|NOT AUTHORISED)' $FV/run/fv.log | tail -1                         # expect nothing new
+```
+
+**Expected `resume.log` after the relaunch:**
+1. `fv launch pid <P> launcher_sha256 313a9bdf…`;
+2. `skip bench16 … skip panel_ref (exit 0)`;
+3. the `choice:` line;
+4. `skip` for every G1 step through `decide_1` (`collect_1` … `bake_G1`, `msmoke_1`, `r1SL`, `read_1`, `decide_1`);
+5. `skip collect_2 (exit 0)`, `skip ckcollect_2 (exit 0)`;
+6. **`run retarget_2`**.
+
+Then rtcheck_2, rtfid_2 and plan_2 follow, and `smoke_G2` behind the 86 GiB floor.
+
+**Dry run (12-03, on a scratch COPY, nothing in the bank touched).**
+- **Setup:**
+  - the run's small state files were copied into a scratch `fv/run/`: `HOLD_COLLECT_G2`, every `*.exit`, `exit`,
+    `fv.pid`, `resume.log`, `inputs.txt`; also `GPU_RELEASED_BY_OPERATOR` and `launch_fv.sh` (the latter for the sha
+    check only);
+  - the pool was not copied;
+  - a stub launcher held `launch_fv.sh:92`'s hold check and lib23's `step` verbatim, then G2's first steps with fake
+    bodies.
+- **What was substituted:** the block ran with three substitutions: the `FV=` and `L=` lines pointed at the scratch
+  copy and the stub, and the `nvidia-smi` sample line was removed.
+- **First run:**
+  - preconditions printed as expected (only `HOLD_COLLECT_G2`, `1 2026-12-03T15:07:05-05:00` twice, the collect's 0);
+  - sha `OK`, `STEP12_OK`, the release line unchanged;
+  - `resume.log` then gained `skip collect_2 (exit 0)`, `skip ckcollect_2 (exit 0)`, `run retarget_2`;
+  - the stub's affinity was `0-31`.
+- **Second run** (idempotency): no second `aborted_` directory; `.rowsmiss` kept as `1 2026-12-03T15:07:05-05:00`;
+  `STEP12_OK`.
+- **Negative checks:**
+  - with a top-level `HOLD_COLLECT_G2` present, the stub refused with exit 81;
+  - with a non-zero `ckcollect_2.exit`, it re-ran `ckcollect_2`. The real check would fail again and re-hold.
 
 ## Why
 

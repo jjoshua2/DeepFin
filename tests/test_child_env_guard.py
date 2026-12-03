@@ -109,6 +109,7 @@ from typing import Any
 
 import ast
 import io
+import os
 import re
 import tokenize
 from pathlib import Path
@@ -1295,4 +1296,7 @@ def test_every_waiver_in_the_suite_names_its_reason() -> None:
 def test_gpu_free_env_adds_both_variables_and_overrides_a_visible_gpu() -> None:
     assert GPU_FREE == {"CUDA_VISIBLE_DEVICES": "", "PYTORCH_NVML_BASED_CUDA_CHECK": "1"}
     env = gpu_free_env({"PATH": "/bin", "CUDA_VISIBLE_DEVICES": "0"})
-    assert env == {"PATH": "/bin", "CUDA_VISIBLE_DEVICES": "", "PYTORCH_NVML_BASED_CUDA_CHECK": "1"}
+    assert env == {"PATH": "/bin", "CUDA_VISIBLE_DEVICES": "", "PYTORCH_NVML_BASED_CUDA_CHECK": "1",
+                   "OMP_WAIT_POLICY": os.environ.get("OMP_WAIT_POLICY") or "PASSIVE"}
+    # The child's own OpenMP wait policy wins over the suite's (tests/conftest.py).
+    assert gpu_free_env({"OMP_WAIT_POLICY": "ACTIVE"})["OMP_WAIT_POLICY"] == "ACTIVE"

@@ -680,8 +680,14 @@ class Engine:
         options: EngineOptions | None = None,
         gil_profile: bool = False,
         verify_evaluator: Callable[[Any], None] | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._worker = worker
+  # The clock a `go`'s receipt, wait and at-once rule read (#1645). Production
+  # passes nothing; a test passes a fake that advances only when told, ANCHORED
+  # to `time.monotonic()`: the go's origin is handed on to the search thread
+  # and the watchdog, which read the real clock.
+        self._clock = clock
   # The health re-check's evaluator check (``__main__.health_check_evaluator``),
   # given the worker: empties its eval caches and reruns every compiled batch
   # shape on the evaluator it holds NOW.
@@ -1471,7 +1477,7 @@ class Engine:
         # any wait behind earlier commands, the bounded wait for a live search, tree sync (including any
         # reuse work) and thread start-up below are all charged to this move's
         # deadline.
-        go_received_at = _receipt_time(cmd.received_at)
+        go_received_at = _receipt_time(cmd.received_at, self._clock())
         self._go_received_at = go_received_at
         # Only the opponent's clock sent: the side to move's reads as 0 ms
         # rather than leaving a clocked `go` with no bound (it never answered).
@@ -1487,14 +1493,14 @@ class Engine:
         # `dispatch` answers from the busy-worker fallback for the latest board
         # (the parked search is silenced: its bestmove is never this go's).
         self._wait_for_search(
-            timeout_s=self._go_wait_budget_s(cmd, age_s=time.monotonic() - go_received_at),
+            timeout_s=self._go_wait_budget_s(cmd, age_s=self._clock() - go_received_at),
             tolerate_exiting_helpers=True,
         )
         # How long the `go` had waited before this handler's own work: behind
         # earlier commands, then for the previous search. Whole milliseconds,
         # the UCI clock's resolution: with no real wait, the handler's own
         # setup must not tip a deadline sitting exactly at the minimum search.
-        waited_ms = int((time.monotonic() - go_received_at) * 1000.0)
+        waited_ms = int((self._clock() - go_received_at) * 1000.0)
         if self._position_error is not None:
             self._refuse_go_for_rejected_position(cmd.args)
             return
@@ -1532,7 +1538,7 @@ class Engine:
         )
         limits = _fit_movetime_limits(cmd.args, limits)
         # Re-sampled after the join and the tree sync: everything spent so far.
-        queued_ms = int((time.monotonic() - go_received_at) * 1000.0)
+        queued_ms = int((self._clock() - go_received_at) * 1000.0)
         if (not limits.clock_exhausted and not limits.ponder and not limits.infinite
                 and not limits.implicit_cap
                 and limits.deadline_ms is not None
@@ -1707,7 +1713,7 @@ class Engine:
         # The latest the answer may be written (less the watchdog's own margin),
         # and no more than a small share of what is left for the moves after it.
         answer_by_ms = _at_once_answer_by_ms(
-            clock_left_ms, (time.monotonic() - go_received_at) * 1000.0,
+            clock_left_ms, (self._clock() - go_received_at) * 1000.0,
         )
         searchmoves = tuple(args.searchmoves)
         # A movetime binds when no side clock (less MoveOverheadMs) is at or
@@ -1722,7 +1728,7 @@ class Engine:
         min_eval_s = _AT_ONCE_MOVETIME_EVAL_S if movetime_binds else 0.0
         if movetime_binds and clock_ms is not None:
             clock_left_now_ms = (int(clock_ms) - overhead_ms - _WATCHDOG_LAST_MOMENT_MS
-                                 - (time.monotonic() - go_received_at) * 1000.0)
+                                 - (self._clock() - go_received_at) * 1000.0)
             min_eval_s = max(0.0, min(min_eval_s, clock_left_now_ms / 1000.0))
         move, source = self._clock_exhausted_move(
             board, searchmoves, answer_by_ms, go_received_at, min_eval_s=min_eval_s,
@@ -1790,7 +1796,7 @@ class Engine:
             if isinstance(candidate, str) and _is_playable_fallback(board, candidate, searchmoves):
                 return candidate, source
         budget_s = max(
-            min_eval_s, answer_by_ms / 1000.0 - (time.monotonic() - go_received_at),
+            min_eval_s, answer_by_ms / 1000.0 - (self._clock() - go_received_at),
         )
         if budget_s >= _CLOCK_EXHAUSTED_MIN_EVAL_S:
             fresh = self._bounded_fresh_eval(board, searchmoves, budget_s)
@@ -1957,7 +1963,7 @@ class Engine:
             return None
         if limits.deadline_ms is None:
             return None
-        remaining_s = limits.deadline_ms / 1000.0 - (time.monotonic() - received)
+        remaining_s = limits.deadline_ms / 1000.0 - (self._clock() - received)
         return max(0.0, remaining_s) * 0.1
 
     def _handle_stop(self) -> None:
@@ -4707,15 +4713,16 @@ def _at_once_answer_by_ms(clock_left_ms: float, elapsed_ms: float) -> float:
     )
 
 
-def _receipt_time(received_at: float | None) -> float:
+def _receipt_time(received_at: float | None, now: float | None = None) -> float:
     """The clock origin of a `go` / `ponderhit`: the command's ``received_at``,
     never later than now; now when unstamped. ``received_at`` is when the line
     arrived on stdin (`__main__._StdinFeed`'s reader thread), or when the engine
     became ready for a line that arrived before that (`__main__._clock_origin`).
     Time the line spent waiting behind an earlier command IS counted: the GUI's
     clock was running. A `go` whose wait leaves less than the minimum search is
-    answered at once (`_handle_go`)."""
-    now = time.monotonic()
+    answered at once (`_handle_go`). ``now``: the reading of the caller's
+    clock (`Engine._clock` for a `go`); `time.monotonic()` when omitted."""
+    now = time.monotonic() if now is None else now
     return now if received_at is None else min(float(received_at), now)
 
 
