@@ -196,6 +196,19 @@ def test_the_live_checkout_path_counts_whatever_branch_it_is_on(tmp_path: Path) 
     assert fresh_tool.is_live_checkout(tmp_path, live_checkout=tmp_path)
 
 
+def test_a_relative_gitdir_resolves_against_the_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Codex P2 on 4f451e93d: `gitdir: ../gitdir` was resolved against the cwd."""
+    root = tmp_path / "tree"
+    root.mkdir()
+    (tmp_path / "gitdir").mkdir()
+    (tmp_path / "gitdir" / "HEAD").write_text("ref: refs/heads/ops/live-20260725\n")
+    (root / ".git").write_text("gitdir: ../gitdir\n")
+    elsewhere = tmp_path / "a" / "b"  # where ../gitdir does NOT exist
+    elsewhere.mkdir(parents=True)
+    monkeypatch.chdir(elsewhere)
+    assert fresh_tool.is_live_checkout(root)
+
+
 def test_ldflags_are_recorded() -> None:
     """#1678 review: a sanitizer or another runtime can be linked in through LDFLAGS."""
     assert "LDFLAGS" in record_mod._BUILD_ENV_KEYS

@@ -483,7 +483,10 @@ def is_live_checkout(root: Path, live_checkout: Path | None = None) -> bool:
             line = dot_git.read_text(encoding="utf-8").strip()
             if not line.startswith("gitdir:"):
                 return False
-            head = Path(line.split(":", 1)[1].strip()) / "HEAD"
+            gitdir = Path(line.split(":", 1)[1].strip())
+            if not gitdir.is_absolute():  # git allows a path relative to the .git file
+                gitdir = root / gitdir
+            head = gitdir / "HEAD"
         else:
             head = dot_git / "HEAD"
         return head.read_text(encoding="utf-8").strip().startswith("ref: " + _LIVE_BRANCH_PREFIX)
