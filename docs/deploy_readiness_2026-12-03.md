@@ -110,6 +110,38 @@ boundary could then come from either change.
 | Server security-event log (#1654, #1659) | **New file** `<server_root>/security_events.log` (0600, 10 MiB × 6 rotation). Server start is not blocked if the file cannot open. | Expect it in the server dir after restart. |
 | Sign-in throttle (#1599) | Failures are throttled and cleared on success (owner-accepted). | Workers use a valid password: no effect. |
 
+**Extension build for the deploy (literal).** Build with the interpreter `train.sh` runs (`python3` =
+`/usr/bin/python3`, Python 3.10), in the deploy checkout, never in `<live>`, whose `.so` files are pinned by
+sha256 by other runtimes. Never copy `.so` files in from anywhere.
+```bash
+bash <<'EOF'
+set -euo pipefail
+DEPLOY=/home/josh/projects/chess-worktrees/deploy-main
+cd "$DEPLOY"
+case "$(git rev-parse --abbrev-ref HEAD)" in ops/live-*) echo "REFUSE: this is a live branch" >&2; exit 2 ;; esac
+python3 scripts/build_production_extensions.py
+PYTHONPATH=. python3 scripts/check_c_extensions_fresh.py --min-gcc-major 15 --require-production-recipe --check-symbols
+ls chess_anti_engine/*/*.cpython-310-x86_64-linux-gnu.so.build-record.json | wc -l
+EOF
+```
+- **Expected output on main today:** the build log, then `C extensions are present and up to date.` (exit 0),
+  then `6`, one build record per extension. Verified in the audit worktree at `a7146ec4b`.
+- **What depends on #1678** (stale-build guard follow-up, open and in review):
+  - On main today, the launch gate compares mtimes only, plus symbols, ABI and the production recipe. It
+    does not read build records, so a copied `.so` passes it. The record check runs only in pytest's
+    `conftest.py` (#1658) and the UCI selfcheck.
+  - Once #1678 merges, the same gate (`train.sh start`/`restart`, `graceful_restart.py`) also compares each
+    `.so` with its `<ext>.so.build-record.json`. It refuses on a missing record, changed sources, a `.so`
+    replaced after its build, or a sanitizer or `-O0`/`-Og` build (through `CC`, `CFLAGS`, `LDFLAGS` or
+    `CAE_EXT_SANITIZE`). In a live checkout (its path or an `ops/live-*` branch) it says "do NOT rebuild
+    here".
+  - Consequences:
+    - the deploy checkout must carry the records the build above writes;
+    - merging main (with #1678) into an `ops/live-*` checkout, whose `.so` files have no records, would
+      block every launch from it.
+  - The rollback runs live code from `<live>`. Its own gate does not read records, so it is unaffected
+    either way.
+
 ## 5. Workers and server across the deploy
 
 - **Protocol.** `PROTOCOL_VERSION = 2` on both branches. The exact-match gate admits old workers on a new
