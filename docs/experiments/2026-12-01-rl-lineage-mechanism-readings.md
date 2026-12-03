@@ -268,7 +268,7 @@ Only kC raw − SL and G3 − SL are in the pre-committed rule. POST-HOC, for co
 same clustered bootstrap are kC raw +3.43 [+1.17, +5.69], G3 +3.53
 [+0.99, +6.13] and kC baked +3.26 [+0.94, +5.49].
 
-**Per-net history effect** (stored − FEN-only, game-clustered; POST-HOC):
+**Per-net history effect** (stored − FEN-only, game-clustered; pre-registered as reported, not part of the rule):
 
 | Net | Effect, cp |
 |---|---|
@@ -350,6 +350,7 @@ POST-HOC, outside the rule:
 - G1's interval excludes the ≈ +4 cp loss that kC and G3 show (its upper bound is +2.23).
 - G1 is better than G3 and kC raw on this ruler by about 4.3 cp, with intervals excluding 0.
 - So G1 does not show the lineage's value-regret loss. Whether it is better than SL is not resolved.
+- Confounds: G1 differs from kC and G3 in game count (317k fast games), 8-sim fast plies, lineage depth (1 generation from SL, against 2 for kC and 4 for G3) and label shift with recalibration (b +0.51). The gap is NOT attributed to volume.
 - The bake makes no difference here either (raw −0.29 vs baked −0.25), despite b +0.51.
 - The pre-stated confound applies: G1's value is calibrated to fast-game outcomes, and the audit set is stock positions.
 
