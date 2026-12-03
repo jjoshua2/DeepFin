@@ -169,11 +169,14 @@ This PR does not build it.
   - unless fast-volume is done (`FV_DONE`) or parked by the operator (`BU/FV_PARKED`).
 
   Its guard holds EXCLUSIVE flocks for the launcher's whole lifetime, CPU steps included, on these launch locks:
-  fast-volume, fit probe, bake-play step 1, sibling-compact (if present) and every older bank. It exits 9 if any of them
+  fast-volume, fit probe, bake-play step 1, sibling-compact (only if its lock file exists when bu starts) and every
+  older bank. It exits 9 if any of them
   is already held. The fit probe writes no pid file, so its lock is how it is detected.
 
-  No other bank's guard takes bu's own lock. The fast-volume, fit-probe and sibling-compact guards each take
-  `flock -n` on their OWN bank's lock, and that fails (9) while bu holds it. This was tested on the real lock section
+  No other bank's guard takes bu's own lock. The fast-volume and fit-probe guards each take `flock -n` on their OWN
+  bank's lock, and that fails (9) while bu holds it. Sibling-compact's guard does the same if its lock file was present
+  when bu started. Today that file does not exist, and sibling-compact's GPU mode is still blocked through the
+  fast-volume lock. This was tested on the real lock section
   in `BU/test/harness_bu_extra.sh`: each own-lock acquisition is refused while bu holds it, and succeeds after.
   - **Operator rule anyway (owner's delegate, 12-02):** start no fast-volume, fit-probe or sibling-compact launcher
     while `BU/run/bu.pid` is alive.
@@ -195,16 +198,17 @@ This PR does not build it.
   - **Not exercised:** `presame_bu.py` itself (it imports the pin's torch modules; its comparison runs for real), the
     real guard's GPU probes, and the trainer, fits, bake and arena (fakes). The reviewer ran `presame_bu.py` on CPU
     against the real files; its diff vs O's `run_config.json` was exactly `init_checkpoint` and `collect_from`.
-- **Supplementary harness** (`BU/test/harness_bu_extra.sh` `6fec49d4…`; **PASS=21 WRONG=0**,
-  `test/harness_bu_extra.out` `e50916f5…`). It is a separate file, NOT in `SHA256SUMS`, so `SHA256SUMS` (`acd729da…`)
+- **Supplementary harness** (`BU/test/harness_bu_extra.sh` `bcf43d6a…`; **PASS=23 WRONG=0**,
+  `test/harness_bu_extra.out` `caac5755…`). It is a separate file, NOT in `SHA256SUMS`, so `SHA256SUMS` (`acd729da…`)
   and the launcher (`f491404a…`) are **unchanged**. It covers:
   - the 86 GiB host-RAM floor (the review's surviving mutant): 50 GiB available holds before the smoke (89,
-    `HOLD_HOST_RAM` naming `smoke_Op`), and 10 GiB refuses at launch;
+    `HOLD_HOST_RAM` naming `smoke_Op`), 10 GiB refuses at launch, and with the smoke already done 50 GiB holds before
+    training (naming `train_Op`);
   - the custody lock test above;
   - the R1-only disposition block below, run verbatim from `BU/README.md` on a scratch run.
 
-  Mutants, each killed: both 86 GiB floors removed, the block's R2 assertion removed, and its no-clobber copy replaced
-  by a plain `cp`.
+  Mutants, each killed: both 86 GiB floors removed, the train floor alone removed, the block's R2 assertion removed,
+  and its no-clobber copy replaced by a plain `cp`.
 - **Stated limits.**
   - The presented-order equality is checked only after training: a mismatch is `HOLD_VOID` before the fits, at the cost
     of the training time.
