@@ -76,6 +76,7 @@ from .search import (
     GO_DEPTH_ZERO,
     SearchResult,
     SearchWorker,
+    unsearched_mate_in_one,
 )
 from .time_manager import (
     GO_IMPLICIT_CAP_MS,
@@ -4805,7 +4806,15 @@ def _is_playable_fallback(
 
 
 def _legal_fallback_move(board: chess.Board, searchmoves: tuple[str, ...]) -> str:
-    """Return a legal fallback that respects UCI ``searchmoves`` constraints."""
+    """Return a legal fallback that respects UCI ``searchmoves`` constraints:
+    a move that mates at once if there is one (`unsearched_mate_in_one`, the
+    value-free part of the unsearched root answer), else the first legal one."""
+    try:
+        mate = unsearched_mate_in_one(board, searchmoves)
+    except Exception:
+        mate = None
+    if mate is not None:
+        return mate
     if searchmoves:
         for uci in searchmoves:
             try:
