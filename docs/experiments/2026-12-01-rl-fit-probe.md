@@ -91,8 +91,9 @@ from the per-row eval files. It never improves at any eval, and it worsens from 
 - RO is **three** training generations from the SL base (SL → gen1 → kC → RO;
   `2026-11-29-rl-wide-window-from-sl-base.md`, "The chain is four generations"). Within these settings, a net at RO's
   lineage depth gets no first-pass transfer from its own search targets on new positions, while the SL base does.
-- The probe does not locate where the plateau begins. Depths 1 and 2 (gen1, kC) were not probed. That matches the trainer review's vanishing policy-signal share at RO
-  (4 % in one group, undetectable in the others; see "Question").
+  RO's null first pass matches the trainer review's vanishing policy-signal share at RO (4 % in one group, undetectable
+  in the others; see "Question").
+- The probe does not locate where the plateau begins. Depths 1 and 2 (gen1, kC) were not probed.
 - Caveat: RO starts at 0.121 and SL at 0.258, so SL had further to move. Part of the contrast with arm A may be
   starting distance, not lineage depth.
 - Caveat: 195 updates over 100k rows is about 1/27 of one stock generation's rows, so this is a matched-updates reading,
@@ -276,8 +277,9 @@ row, on `has_policy` rows.
 - Everything is computed by `fp_analyze.py` from the frozen per-row observations.
 
 **The window starts at the end of epoch 1, not at update 0.** This is a stated deviation from the brief. From the SL
-base, epoch 1 alone moves both sets by about a generation's worth (reading 4: SL→W −0.13 on this hold-out), so
-whole-run thresholds could not be read. With exact epochs, the end of epoch 1 is the state in which every row has been
+base, epoch 1 alone was expected to move both sets by an amount comparable to reading 4's SL→W −0.13 on this hold-out,
+so whole-run thresholds could not be read. (Correction, 12-03: this text first called that "a generation's worth". W
+is union-trained, 8.71M rows and 17,023 updates, not one generation.) With exact epochs, the end of epoch 1 is the state in which every row has been
 seen exactly once.
 
 | Reading | Rule, on interval bounds |
