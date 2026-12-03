@@ -150,9 +150,10 @@ from tests.serial_phase import runs_in_serial_phase  # noqa: E402
 # so a docs-only change would run the whole suite. `tests/test_pytest_compile_env.py`
 # pins this copy to validate's.
 _COMPILE_ENV_KEYS = ("DEEPFIN_COMPILE_CACHE", "TORCHINDUCTOR_CACHE_DIR", "TRITON_CACHE_DIR", "CXX")
-_COMPILE_ENV_FROM_CALLER = frozenset(k for k in _COMPILE_ENV_KEYS if os.environ.get(k, "").strip())
-_COMPILE_CACHE_TMP = (None if "DEEPFIN_COMPILE_CACHE" in _COMPILE_ENV_FROM_CALLER
-                      else tempfile.TemporaryDirectory(prefix="deepfin-pytest-compile-"))
+# Exported with the cache root when THIS file chose the cache, so an xdist worker
+# or a nested pytest that inherits the suite's own values keeps that private cache
+# and does not take the values for a caller's (the proof tests then run there too).
+_COMPILE_SENTINEL = "CAE_TEST_COMPILE_CACHE_SET_BY_CONFTEST"
 
 
 def session_compile_environment(cache_root: Path) -> dict[str, str]:
@@ -167,11 +168,32 @@ def session_compile_environment(cache_root: Path) -> dict[str, str]:
     return env
 
 
-_compile_env = session_compile_environment(
-    Path(_COMPILE_CACHE_TMP.name if _COMPILE_CACHE_TMP is not None else os.environ["DEEPFIN_COMPILE_CACHE"]))
+def caller_compile_settings(env: Mapping[str, str]) -> frozenset[str]:
+    """The compile variables a CALLER set: non-empty, and not the values an outer
+    pytest session's conftest set for its private cache (named by the sentinel)."""
+    own_root = (env.get(_COMPILE_SENTINEL) or "").strip()
+    own = session_compile_environment(Path(own_root)) if own_root else {}
+    return frozenset(k for k in _COMPILE_ENV_KEYS
+                     if (env.get(k) or "").strip() and env.get(k) != own.get(k))
+
+
+_COMPILE_ENV_FROM_CALLER = caller_compile_settings(os.environ)
+_COMPILE_CACHE_TMP: tempfile.TemporaryDirectory[str] | None
+if "DEEPFIN_COMPILE_CACHE" in _COMPILE_ENV_FROM_CALLER:
+    _COMPILE_CACHE_TMP = None
+    _COMPILE_CACHE_ROOT = os.environ["DEEPFIN_COMPILE_CACHE"]
+elif (os.environ.get(_COMPILE_SENTINEL) or "").strip():
+    _COMPILE_CACHE_TMP = None  # an outer session's private cache: share it, do not make another
+    _COMPILE_CACHE_ROOT = os.environ[_COMPILE_SENTINEL]
+else:
+    _COMPILE_CACHE_TMP = tempfile.TemporaryDirectory(prefix="deepfin-pytest-compile-")
+    _COMPILE_CACHE_ROOT = _COMPILE_CACHE_TMP.name
+_compile_env = session_compile_environment(Path(_COMPILE_CACHE_ROOT))
 for _key in _COMPILE_ENV_KEYS:
     if _key in _compile_env and _key not in _COMPILE_ENV_FROM_CALLER:
         os.environ[_key] = _compile_env[_key]
+if "DEEPFIN_COMPILE_CACHE" not in _COMPILE_ENV_FROM_CALLER:
+    os.environ[_COMPILE_SENTINEL] = _COMPILE_CACHE_ROOT
 
 if TYPE_CHECKING:
     # Type-only: the runtime lookup goes through `sys.modules` so that this
@@ -401,8 +423,8 @@ def gpu_device_line() -> str:
 def compile_env_line() -> str:
     """Where compiled tests put their kernels, and which C++ compiler builds them."""
     cache = os.environ.get("DEEPFIN_COMPILE_CACHE", "")
-    where = ("a private per-session cache" if _COMPILE_CACHE_TMP is not None
-             else f"the caller's cache {cache}")
+    where = (f"the caller's cache {cache}" if "DEEPFIN_COMPILE_CACHE" in _COMPILE_ENV_FROM_CALLER
+             else "a private per-session cache")
     return f"compile: {where}; CXX={os.environ.get('CXX', 'PATH default')}"
 
 
