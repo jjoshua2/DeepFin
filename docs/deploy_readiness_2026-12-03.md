@@ -247,7 +247,7 @@ EOF
          a=$(tr '\0' ' ' 2>/dev/null < "$d/cmdline") || continue
          hit=0
          for r in $ROOTS; do case "$a" in *"$r"*) hit=1 ;; esac; done
-         case "$a" in *scripts/watchdog_loop.sh*|*scripts/monitor_fen.sh*|*scripts/ratchet_loop.sh*) hit=1 ;; esac
+         case "$a" in *scripts/watchdog_loop.sh*|*scripts/monitor_fen.sh*|*scripts/ratchet_loop.sh*|*scripts/recover_stall.sh*|*"scripts/train.sh start"*|*"scripts/train.sh restart"*|*"scripts/train.sh salvage-restart"*) hit=1 ;; esac
          if [ "$hit" = 1 ]; then echo "${d#/proc/}"; fi
        done | sort -u
      }
@@ -482,6 +482,10 @@ the variable lines at the top of a block, and only those, if you use other paths
        is in its cwd, so the block requires that file in the cwd of every running `monitor_fen.sh`.
        - Later observation: `<deploy>/scratchpad/live_read/monitor/monitor.log` gains no `[monitor ...]`
          line after the first checkpoint.
+     - **It requires this run's Ray in the driver's session (hard GO/abort).** Nobody has verified that
+       real Ray daemons stay in the driver's session, and the stop block depends on it. The block prints
+       `ps -o pid,sid,cmd -s $PID` and aborts unless a `raylet` or `gcs_server` is in that session. This
+       is the read-only command that settles the question at the first live start.
      - **It requires the opened replay to equal the freeze (hard GO/abort).** It parses `len(buf)=` and
        `tracked_shards=` from the same `[trial] buffer init:` line (`trainable_init.py:1396-1398`:
        `len(buf)` is the positions in the tracked shards, `tracked_shards` is `len(buf._shard_paths)`).
@@ -525,7 +529,7 @@ the variable lines at the top of a block, and only those, if you use other paths
        a=$(tr '\0' ' ' 2>/dev/null < "$d/cmdline") || continue
        hit=0
        for r in $ROOTS; do case "$a" in *"$r"*) hit=1 ;; esac; done
-       case "$a" in *scripts/watchdog_loop.sh*|*scripts/monitor_fen.sh*|*scripts/ratchet_loop.sh*) hit=1 ;; esac
+       case "$a" in *scripts/watchdog_loop.sh*|*scripts/monitor_fen.sh*|*scripts/ratchet_loop.sh*|*scripts/recover_stall.sh*|*"scripts/train.sh start"*|*"scripts/train.sh restart"*|*"scripts/train.sh salvage-restart"*) hit=1 ;; esac
        if [ "$hit" = 1 ]; then echo "${d#/proc/}"; fi
      done | sort -u
    }
@@ -588,6 +592,9 @@ the variable lines at the top of a block, and only those, if you use other paths
          || { echo "GATE 1 ABORT: monitor_fen $p runs without .monitor_fen_disabled in its cwd" >&2; exit 1; } ;;
      esac
    done
+   echo "driver session $PID (ps -o pid,sid,cmd -s $PID, first lines):"; ps -o pid,sid,cmd -s "$PID" | head -8
+   ps -o cmd= -s "$PID" | grep -qE 'raylet|gcs_server' \
+     || { echo "GATE 1 ABORT: no raylet/gcs_server in the driver's session $PID: the stop block could not reach this run's Ray" >&2; exit 1; }
    case "$LINE" in
      *"startup_source=checkpoint "*) echo "GATE 1 GO (driver PID $PID; replay $GOT as frozen)" ;;
      *) echo "GATE 1 ABORT: startup source is not checkpoint; stop and run the abort block now" >&2; exit 1 ;;
@@ -622,7 +629,8 @@ the variable lines at the top of a block, and only those, if you use other paths
      - a Ray process;
      - a listener on port 45453.
    - **Refusing is broad; signalling is narrow.** The liveness check above matches any command line that
-     merely *mentions* a server root or an observer script, plus Ray host-wide. Refusing too often is
+     merely *mentions* a server root, an observer script, `scripts/recover_stall.sh` or
+     `scripts/train.sh start|restart|salvage-restart`, plus Ray host-wide. Refusing too often is
      safe: close the editor or `tail`, or wait for the other Ray job. **Signals use narrower rules**, so the
      stop block never touches a stray shell, an editor, a `grep`, an agent's waiter or another Ray job.
    - **The stop block** (an owner step) does **not** call `train.sh stop`, whose `pkill -9 -f 'ray::'` and
@@ -654,10 +662,41 @@ the variable lines at the top of a block, and only those, if you use other paths
      - `train.sh`'s observers, by **exact** argv (`bash scripts/watchdog_loop.sh` etc.) and cwd in the
        deploy or live checkout. Including the **live** checkout is intended: the old deployment's own
        observers must stop too. Observers of any other checkout never match.
-   - Workers go first, given up to 90 s for their SIGTERM handler to suspend in-flight games (what
-     `train.sh stop`'s drain does). The block prints `STOPPED` only when that set is empty and port 45453
-     is free. Anything left is listed, to stop by hand by PID. No signal is sent by pattern, and Ray is
-     never stopped host-wide.
+   - **Recovery helpers, before anything else** (Codex P2 4779441890, reproduced by the reviewer).
+     - The watchdog runs `bash scripts/recover_stall.sh` in the foreground (`watchdog_loop.sh:240`, the
+       same line on live and main).
+     - `recover_stall.sh` checks the intentional-stop marker once (main `:165`), waits up to ~5 min for
+       the GPU, then runs `./scripts/train.sh start` (`:217`) without checking again.
+     - So a stop that TERMs only the watchdog leaves the helper alive, and it relaunches training. The
+       reviewer reproduced this: STOPPED rc=0, then a relaunch at 75 s.
+     - These two are the only observer path that can start training. I searched main's
+       `watchdog_loop.sh`, `monitor_fen.sh`, `ratchet_loop.sh`, `train_watchdog.py` and
+       `recover_stall.sh` for `train.sh start|restart`, `chess_anti_engine.run` and spawned scripts.
+       `ratchet_loop.sh` reaches `pause_window.sh`, which pauses and does not start.
+   - **What the block now does, in order:**
+     1. It touches `/tmp/chess_training.intentional_stop` first, as `train.sh stop` does
+        (`train.sh:242`), so a recovery that has not yet passed its guard refuses (exit 7). `train.sh
+        start` removes the marker (`train.sh:197`).
+     2. It stops the observers **and** the recovery helpers, waiting up to 30 s, before any run process
+        is signalled. Helpers are matched by exact argv and cwd in the deploy or live checkout:
+        `bash scripts/recover_stall.sh …` and an in-flight `/bin/bash ./scripts/train.sh
+        start|restart|salvage-restart`.
+     3. Workers go next, given up to 90 s for their SIGTERM handler to suspend in-flight games (what
+        `train.sh stop`'s drain does), then the rest of the target set.
+   - The block prints `STOPPED` only when:
+     - the target set is empty and port 45453 is free;
+     - for `WATCH_S=30` s after that, no `chess_anti_engine.run` driver (of any checkout), observer or
+       helper appeared.
+
+     **Why 30 s:** with every helper of this deployment killed and the marker set, a new driver can
+     only come from a `train.sh start` that was already past its own guard when the stop began, or from
+     something no rule matches. A `start` reaches its backgrounded launch within its synchronous
+     preamble (the extension check, a few seconds), so 30 s covers it with margin. A recovery from
+     another checkout that is still in its GPU wait is not covered by the 30 s; the broad liveness
+     check of the next block refuses on it.
+   - Anything left is listed, to stop by hand by PID. No signal is sent by pattern, and Ray is never
+     stopped host-wide. #1690 makes `recover_stall.sh` itself re-check the marker immediately before
+     its `train.sh start`, and kill by session instead of `pkill -9 -f` host-wide.
    - The fake-tree test (transcript on #1675) has decoys that must survive and do:
      - `tail -f <root>/server/server.log`;
      - a process mentioning `scripts/watchdog_loop.sh`;
@@ -669,6 +708,12 @@ the variable lines at the top of a block, and only those, if you use other paths
        `--config` and cwd). Its child survives.
      - Signalled: a dead driver's session holding this run's worker and a `raylet`.
      - Listed but not signalled: a dead session holding only a `raylet`.
+     - **Recovery:** a stand-in `bash scripts/recover_stall.sh` mid-sleep in the deploy checkout is
+       stopped before the driver, and the stop marker is written. A decoy with
+       `bash scripts/recover_stall.sh` only in its command text survives, and the next block's broad
+       check still refuses on it.
+     - A driver that appears 8 s after the stop, launched by something no rule matched, makes the
+       watch fail.
      ```bash
      bash <<'EOF'
      set -euo pipefail
@@ -680,6 +725,8 @@ the variable lines at the top of a block, and only those, if you use other paths
      PINNED=/home/josh/projects/chess-worktrees/deploy-main/configs/pbt2_small_live_pinned.yaml
      LIVE_YAML=/home/josh/projects/chess/configs/pbt2_small.yaml   # the old deployment's train.sh default, relative to its cwd
      PIDFILE=/tmp/chess_training.pid   # SHARED by every checkout's train.sh
+     STOP_MARKER=/tmp/chess_training.intentional_stop   # train.sh:29; recover_stall.sh refuses while it exists
+     WATCH_S=30   # after STOPPED: no new driver, helper or observer may appear for this long
      SELF=" $$ "; q=$$   # this shell and its ancestors are never signalled
      while [ "$q" -gt 1 ]; do q=$(sed 's/.*) //' "/proc/$q/stat" | cut -d' ' -f2); SELF="$SELF$q "; done
      sid() { sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f4; }
@@ -745,6 +792,28 @@ the variable lines at the top of a block, and only those, if you use other paths
          D=$P0   # driver gone; its session still holds this run's server/broker/workers
        fi
      fi
+     is_helper() {  # $1 pid: a recovery helper or an in-flight start of THIS deployment, by exact argv + cwd.
+       # The only observer path that can launch training is watchdog_loop.sh:240 `bash scripts/recover_stall.sh`,
+       # which ends in `./scripts/train.sh start` (recover_stall.sh:217; argv `/bin/bash ./scripts/train.sh start`).
+       local A=()
+       mapfile -d '' -t A 2>/dev/null < "/proc/$1/cmdline" || return 1
+       [ "${#A[@]}" -ge 2 ] || return 1
+       case "${A[0]}" in bash|/bin/bash|/usr/bin/bash) ;; *) return 1 ;; esac
+       case "${A[1]} ${A[2]:-}" in
+         "scripts/recover_stall.sh "*|"./scripts/train.sh start"|"./scripts/train.sh restart"|"./scripts/train.sh salvage-restart") ;;
+         *) return 1 ;;
+       esac
+       case "$(readlink "/proc/$1/cwd")" in "$DEPLOY"|"$LIVE_CHECKOUT") return 0 ;; esac
+       return 1
+     }
+     is_observer() {  # $1 pid: train.sh's observers, exact argv. The LIVE checkout is included on purpose: the old
+       # deployment's own observers must stop too (another checkout's observers never match).
+       case "$(tr '\0' ' ' 2>/dev/null < "/proc/$1/cmdline")" in
+         "bash scripts/watchdog_loop.sh "|"bash scripts/monitor_fen.sh "|"bash scripts/ratchet_loop.sh ")
+           case "$(readlink "/proc/$1/cwd")" in "$DEPLOY"|"$LIVE_CHECKOUT") return 0 ;; esac ;;
+       esac
+       return 1
+     }
      targets() {  # what this block signals; each rule is narrow, nothing is a pattern over the command line
        local d p m
        for d in /proc/[0-9]*; do
@@ -754,14 +823,25 @@ the variable lines at the top of a block, and only those, if you use other paths
          for m in chess_anti_engine.server.run_server chess_anti_engine.inference chess_anti_engine.worker; do
            if has_module "$p" "$m" && names_root "$p"; then echo "$p"; continue 2; fi  # orphaned server, broker, worker
          done
-         case "$(tr '\0' ' ' 2>/dev/null < "$d/cmdline")" in
-           "bash scripts/watchdog_loop.sh "|"bash scripts/monitor_fen.sh "|"bash scripts/ratchet_loop.sh ")
-             # train.sh's observers, exact argv. The LIVE checkout is included on purpose: the old
-             # deployment's own observers must stop too (another checkout's observers never match).
-             case "$(readlink "$d/cwd")" in "$DEPLOY"|"$LIVE_CHECKOUT") echo "$p" ;; esac ;;
-         esac
+         if is_observer "$p" || is_helper "$p"; then echo "$p"; fi
        done | sort -u
      }
+     watchers() {  # observers and recovery helpers: stopped BEFORE the driver, or a recovery races the stop
+       local d p
+       for d in /proc/[0-9]*; do
+         p=${d#/proc/}
+         case "$SELF" in *" $p "*) continue ;; esac
+         if is_observer "$p" || is_helper "$p"; then echo "$p"; fi
+       done | sort -u
+     }
+     touch "$STOP_MARKER"   # as train.sh stop does: a recovery that has not yet passed its guard now refuses
+     H=$(watchers)
+     if [ -n "$H" ]; then
+       for p in $H; do echo "TERM watcher $p $(argv "$p")"; done
+       kill -TERM $H 2>/dev/null || true
+       for _ in $(seq 30); do [ -z "$(watchers)" ] && break; sleep 1; done
+       [ -z "$(watchers)" ] || { for p in $(watchers); do echo "  still alive: $p $(argv "$p")" >&2; done; echo "FAIL: observers/recovery helpers did not stop; kill them by PID and rerun" >&2; exit 1; }
+     fi
      W=""; for p in $(targets); do if has_module "$p" chess_anti_engine.worker; then W="$W $p"; fi; done
      if [ -n "$W" ]; then   # workers first: their SIGTERM handler suspends in-flight games (train.sh's drain)
        for p in $W; do echo "TERM worker $p $(argv "$p")"; done
@@ -785,7 +865,17 @@ the variable lines at the top of a block, and only those, if you use other paths
        echo "FAIL: not stopped; stop the listed PIDs by hand (kill <PID>), then rerun this block" >&2
        exit 1
      fi
-     echo "STOPPED: nothing in the driver's session, no server/broker/worker naming this run's server root, no observer, port $PORT free"
+     for _ in $(seq $((WATCH_S / 3))); do   # a start already past its guard could still be launching a driver
+       sleep 3
+       for d in /proc/[0-9]*; do
+         p=${d#/proc/}
+         case "$SELF" in *" $p "*) continue ;; esac
+         if has_module "$p" chess_anti_engine.run || is_observer "$p" || is_helper "$p"; then
+           echo "FAIL: $p appeared after the stop: $(argv "$p"); stop it by PID and rerun" >&2; exit 1
+         fi
+       done
+     done
+     echo "STOPPED: nothing in the driver's session, no server/broker/worker naming this run's server root, no observer or recovery helper, port $PORT free, no new driver for ${WATCH_S}s"
      EOF
      ```
    - **What a wrong start leaves behind:** a new `experiment_state-*.json` and a checkpoint in
@@ -814,7 +904,7 @@ the variable lines at the top of a block, and only those, if you use other paths
          a=$(tr '\0' ' ' 2>/dev/null < "$d/cmdline") || continue
          hit=0
          for r in $ROOTS; do case "$a" in *"$r"*) hit=1 ;; esac; done
-         case "$a" in *scripts/watchdog_loop.sh*|*scripts/monitor_fen.sh*|*scripts/ratchet_loop.sh*) hit=1 ;; esac
+         case "$a" in *scripts/watchdog_loop.sh*|*scripts/monitor_fen.sh*|*scripts/ratchet_loop.sh*|*scripts/recover_stall.sh*|*"scripts/train.sh start"*|*"scripts/train.sh restart"*|*"scripts/train.sh salvage-restart"*) hit=1 ;; esac
          if [ "$hit" = 1 ]; then echo "${d#/proc/}"; fi
        done | sort -u
      }
@@ -879,7 +969,7 @@ the variable lines at the top of a block, and only those, if you use other paths
          a=$(tr '\0' ' ' 2>/dev/null < "$d/cmdline") || continue
          hit=0
          for r in $ROOTS; do case "$a" in *"$r"*) hit=1 ;; esac; done
-         case "$a" in *scripts/watchdog_loop.sh*|*scripts/monitor_fen.sh*|*scripts/ratchet_loop.sh*) hit=1 ;; esac
+         case "$a" in *scripts/watchdog_loop.sh*|*scripts/monitor_fen.sh*|*scripts/ratchet_loop.sh*|*scripts/recover_stall.sh*|*"scripts/train.sh start"*|*"scripts/train.sh restart"*|*"scripts/train.sh salvage-restart"*) hit=1 ;; esac
          if [ "$hit" = 1 ]; then echo "${d#/proc/}"; fi
        done | sort -u
      }
@@ -951,8 +1041,9 @@ the variable lines at the top of a block, and only those, if you use other paths
      - the in-place abort's and the launch's live preconditions, as listings only (see the #1675 reply).
    - Fix the cause before relaunching.
 
-   On main without #1685, a missed resume writes a new trial seeded from `bt4heads_iter100` with its PID
-   state, and nothing refuses it. With #1685, a `--resume` that finds nothing to resume raises instead.
+   Before #1685 (merged at `8e0808309`), a missed resume wrote a new trial seeded from `bt4heads_iter100`
+   with its PID state, and nothing refused it. Now a `--resume` that finds nothing to resume raises
+   instead.
 
 **Owner decisions (yes/no):**
 - A. Restore `trainer.pt` and `holdout.npz` from `<archive>` and resume the iteration-1719 net?
@@ -962,6 +1053,12 @@ the variable lines at the top of a block, and only those, if you use other paths
   switching at the deploy?
 - E. Stop the RL proof's GPU work for the restart slot?
 - F. (Optional, arenas only) write `GPU_IDLE_BASELINE`?
+- G. Keep the ratchet, the FEN monitor and auto-feed disabled on the deploy checkout? This is the default:
+  the sentinel block copies the live markers, and re-enabling any of them is this decision.
+- H. Merge #1690 before the deploy? Recommended, not a blocker: the checklist's own blocks do not need it.
+  Without it, the deploy checkout's unattended `recover_stall.sh` kills drivers and Ray daemons host-wide
+  (`pkill -9 -f`) and ignores a stop issued during its GPU wait. `train.sh stop` also stops host-wide Ray
+  and whatever driver the shared pid file names.
 
 **Estimate: ≈ 55 %** that a restart onto main with `<pinned>` comes up and trains 24 h without
 intervention, given the blockers cleared. On CPU, the config, resume, extensions and imports are proven
