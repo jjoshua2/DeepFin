@@ -14,10 +14,12 @@ folder from copied sidecars plus symlinked ``trainer.pt`` and ``holdout.npz``.
 ``--replay-dir`` runs the read-only replay check (``verify_replay_identity``),
 never the resume step ``_check_replay_identity``, which can delete a shard; it
 prints a ``WARNING:`` line when that resume step would delete one and when the
-result needs checking (no overlap). ``--resave-dir`` is the one write: the
-restored trainer, saved with this checkout's ``Trainer.save`` into a folder
-that does not exist yet or is empty (anything else is refused, the checkpoint
-folder included).
+result needs checking. It honours ``CAE_RESUME_ACCEPT_REPLAY`` as the resume
+does (a matching fingerprint accepts, a stale or wrong one refuses) and prints
+the directory's fingerprint whenever it refuses. ``--resave-dir`` is the one
+write: the restored trainer, saved with this checkout's ``Trainer.save`` into
+a folder that does not exist yet or is empty and is not inside the checkpoint
+folder (anything else is refused).
 
 Old code / new checkpoint: resave with this checkout, then run this script
 under ``PYTHONPATH=<old checkout>`` against a folder holding the resaved
@@ -31,9 +33,11 @@ a replay identity, and report fields an older checkout lacks print as
         [--replay-dir <trial replay dir>] [--resave-dir <new dir>]
 
 Exit status:
-  0  the restore succeeded and any replay check found no problems
+  0  the restore succeeded and any replay check passes as the resume's would
+     (no problems, or problems ``CAE_RESUME_ACCEPT_REPLAY`` accepts)
   3  the resume refused: the restore raised (the exception is printed)
-  4  the replay check found problems (the resume would refuse)
+  4  the replay check refuses as the resume would: problems that
+     ``CAE_RESUME_ACCEPT_REPLAY`` does not accept, or a stale value of it
   Any other nonzero status is a failure of the script itself, not a verdict:
   2 is argparse rejecting the arguments (a ``--resave-dir`` that could
   overwrite a checkpoint included), 1 an uncaught error such as an invalid
@@ -43,6 +47,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -62,6 +67,9 @@ from chess_anti_engine.utils.config_yaml import flatten_run_config_defaults, loa
 
 EXIT_REFUSED = 3
 EXIT_REPLAY_PROBLEMS = 4
+# trainable_init.RESUME_ACCEPT_REPLAY_ENV, spelled out so an older checkout
+# without the constant can still run this file (a test pins the two equal).
+ACCEPT_REPLAY_ENV = "CAE_RESUME_ACCEPT_REPLAY"
 # Passed when trial_meta.json cannot name the owner: the restore then refuses
 # on the missing or incomplete sidecar itself.
 _NO_OWNER = "strict-resume-owner-unknown"
@@ -99,10 +107,13 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 
 def _resave_refusal(ckpt_dir: Path, resave_dir: Path) -> str:
-    """Why ``--resave-dir`` could overwrite anything, or "" when it cannot:
-    only a folder that does not exist yet, or an empty one, is accepted."""
+    """Why ``--resave-dir`` could overwrite anything or change the checkpoint
+    folder, or "" when it cannot: only a folder that does not exist yet, or an
+    empty one, outside the checkpoint folder, is accepted."""
     if resave_dir.resolve() == ckpt_dir.resolve():
         return f"--resave-dir {resave_dir} is the checkpoint folder"
+    if resave_dir.resolve().is_relative_to(ckpt_dir.resolve()):
+        return f"--resave-dir {resave_dir} is inside the checkpoint folder"
     if resave_dir.is_symlink() and not resave_dir.exists():
         return f"--resave-dir {resave_dir} is a link to nothing; use a new folder"
     if not resave_dir.exists():
@@ -132,8 +143,17 @@ def _field(obj: Any, name: str) -> Any:
 
 
 def _replay_check(replay_dir: Path, record: dict | None) -> int:
+    """The read-only replay check, with the resume's acknowledgement rule
+    (``_check_replay_identity``): problems refuse unless
+    ``CAE_RESUME_ACCEPT_REPLAY`` names the directory's current fingerprint,
+    and a value set when nothing needs it refuses as stale."""
+    ack = os.environ.get(ACCEPT_REPLAY_ENV)
     if record is None:
         print("replay: the checkpoint records no replay window identity (unrecorded)")
+        if ack:
+            print(f"replay refused: {ACCEPT_REPLAY_ENV} is set but nothing records a "
+                  "window (a stale acknowledgement); unset it")
+            return EXIT_REPLAY_PROBLEMS
         return 0
     from chess_anti_engine.tune.replay_identity import verify_replay_identity
 
@@ -141,13 +161,27 @@ def _replay_check(replay_dir: Path, record: dict | None) -> int:
     print(
         f"replay: trimmed_oldest={check.trimmed} newer={check.newer} "
         f"rows_now={check.rows_now} half_deleted={check.half_deleted} "
-        f"no_overlap={check.no_overlap} problems={len(problems)}"
+        f"no_overlap={check.no_overlap} "
+        f"newer_half_deleted={_field(check, 'newer_half_deleted')} "
+        f"dangling_at_zero={len(getattr(check, 'dangling_at_zero', ()))} "
+        f"problems={len(problems)}"
     )
     for problem in problems:
         print(f"replay problem: {problem}")
     if problems:
+        current = _directory_fingerprint(replay_dir)
+        if ack is None or ack != current:
+            given = f" ({ACCEPT_REPLAY_ENV}={ack} does not match)" if ack else ""
+            print(f"replay refused{given}. To resume against the directory exactly as "
+                  f"it is now: {ACCEPT_REPLAY_ENV}={current}")
+            return EXIT_REPLAY_PROBLEMS
+        print(f"WARNING: {ACCEPT_REPLAY_ENV} accepts the directory as it is now "
+              "(the resume reports accepted and removes nothing).")
+    elif ack:
+        print(f"replay refused: {ACCEPT_REPLAY_ENV}={ack} is set but the directory "
+              "matches the record (a stale acknowledgement); unset it")
         return EXIT_REPLAY_PROBLEMS
-    if check.no_overlap:
+    elif check.no_overlap:
         print(
             "WARNING: no recorded replay shard survives intact; the newer shards pass "
             "on index order alone (a full rollover or a different directory: check "
@@ -160,7 +194,29 @@ def _replay_check(replay_dir: Path, record: dict | None) -> int:
             f"{check.half_deleted_recorded_rows} recorded rows, files missing: an "
             "unfinished trim)."
         )
+    if getattr(check, "newer_half_deleted", None) is not None:
+        print(
+            f"WARNING: {_field(check, 'newer_half_deleted')}, the oldest shard written "
+            "after the checkpoint, reads 0 rows with files missing (a trim killed after "
+            "a full rollover); the resume leaves it for the buffer's window rule."
+        )
+    dangling_at_zero = getattr(check, "dangling_at_zero", ())
+    if dangling_at_zero:
+        print(
+            f"WARNING: {len(dangling_at_zero)} recorded link(s) point to targets that do "
+            "not exist, recorded at 0 rows (as after a loss accepted at an earlier "
+            "resume); the resume leaves them for the buffer's window rule: "
+            f"{list(dangling_at_zero[:5])}"
+        )
     return 0
+
+
+def _directory_fingerprint(replay_dir: Path) -> str:
+    try:
+        from chess_anti_engine.tune.replay_identity import directory_fingerprint
+    except ImportError:  # a checkout from before 344eb54
+        return "n/a (this checkout has no directory_fingerprint)"
+    return directory_fingerprint(replay_dir)
 
 
 def main(argv: list[str] | None = None) -> int:
