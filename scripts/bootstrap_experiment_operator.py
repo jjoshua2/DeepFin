@@ -103,6 +103,9 @@ def harvest_results_jsonl(path: Path) -> dict | None:
         "duration_s": d.get("duration_s"),
         "truncated": d.get("truncated"),
         "seed": d.get("seed"),
+        # The rule the arena actually played (#1604); a row without it predates
+        # the field, when every arena played claimable.
+        "draw_rule": d.get("draw_rule", "claimable"),
     }
 
 
@@ -134,6 +137,7 @@ def validate_arena_bank(item: dict, result: dict) -> None:
     score = sum(g["score_candidate"] for g in games) / expected
     if abs(score - float(result["score"])) > 0.00001:
         raise ValueError("bank score differs from result")
+    require_realised_draw_rule(item, [result], "arena result")
 
 
 def launch_budget(item: dict) -> int:
@@ -509,6 +513,7 @@ def validate_match_bank(item: dict, result: dict) -> list[dict]:
     losses = sum(g["score_a"] == 0 for g in games)
     if (wins, draws, losses) != (result["wins"], result["draws"], result["losses"]):
         raise ValueError("UCI game bank disagrees with summary")
+    require_realised_draw_rule(item, games, "UCI game bank")
     return games
 
 
@@ -567,6 +572,23 @@ def item_draw_rule(item: dict) -> str:
     if rule not in ("claimable", "threefold"):
         raise SystemExit(f"{item.get('id')}: draw_rule must be claimable or threefold, got {rule!r}")
     return str(rule)
+
+
+def require_realised_draw_rule(item: dict, rows: list[dict], what: str) -> None:
+    """Refuse a bank whose rows were not played under the item's rule (#1604).
+
+    The launch decides ``--draw-rule`` from the runtime's source text
+    (:func:`runtime_draw_rule_args`), which a runtime defining the flag some
+    other way would defeat silently: a claimable item launched without the flag
+    would play the runtime's default, threefold. So the realised rule is read
+    back from what the run wrote -- every arena result row and every match game
+    row from #1604 on; a row without the field predates it (claimable) -- and
+    must be the item's (MINOR 2 of the #1622 review)."""
+    expected = item_draw_rule(item)
+    realised = {row.get("draw_rule", "claimable") for row in rows}
+    if realised != {expected}:
+        raise ValueError(f"{what} was played under draw_rule {sorted(map(str, realised))}, "
+                         f"but the item asks for {expected}")
 
 
 def runtime_draw_rule_args(item: dict, script: str) -> list[str]:

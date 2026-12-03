@@ -152,6 +152,113 @@ def test_the_draw_rule_argument_follows_what_the_runtime_defines(tmp_path, monke
         assert op.runtime_draw_rule_args({'id': 'x', 'draw_rule': rule}, script) == ['--draw-rule', rule]
 
 
+@pytest.mark.parametrize(('runtime_has_flag', 'rule', 'expected_args'), [
+    (False, None, []),                                       # the frozen runtime: claimable, no flag
+    (True, None, ['--draw-rule', 'claimable']),              # a #1604 runtime is told the legacy rule
+    (True, 'threefold', ['--draw-rule', 'threefold']),
+    (False, 'threefold', None),                              # refused, nothing launched
+], ids=['pre_1604_claimable', 'post_1604_claimable', 'post_1604_threefold', 'pre_1604_threefold'])
+def test_match_launch_passes_the_draw_rule_its_runtime_defines(tmp_path, monkeypatch, runtime_has_flag, rule,
+                                                              expected_args):
+    # MINOR 3 of the #1622 review: launch_match's wiring was untested. The
+    # runtime's arena_standard.py says the OPPOSITE of its match_vs_uci.py, so a
+    # launch that checked the wrong script would launch the wrong argv.
+    loop = tmp_path/'loop'
+    loop.mkdir()
+    runtime = tmp_path/'runtime'
+    item = {'id': 'm', 'out': str(tmp_path/'out'), 'games': 2, 'max_seconds': 100, 'status': 'queued',
+            'qualified_uci_profile': True, 'engine_a': 'a', 'engine_b': 'b', 'openings': 'o.pgn',
+            **({} if rule is None else {'draw_rule': rule})}
+    monkeypatch.setattr(op, 'LOOP', loop)
+    monkeypatch.setattr(op, 'RUNTIME', runtime)
+    _runtime_script(runtime, 'match_vs_uci.py', draw_rule_flag=runtime_has_flag)
+    _runtime_script(runtime, 'arena_standard.py', draw_rule_flag=not runtime_has_flag)
+    monkeypatch.setattr(op, 'gpu_apps', lambda: '')
+    monkeypatch.setattr(op, 'mem_avail_gib', lambda: 64)
+    monkeypatch.setattr(op, 'disk_free_gib', lambda _path: 200)
+    monkeypatch.setattr(op, 'log', lambda *_a, **_k: None)
+    op.dump(loop/'STATE.json', {'deadline_unix': op.time.time()+1000})
+    op.dump(loop/'queue.json', {'items': [item]})
+    class Child:
+        pid = 12345
+    monkeypatch.setattr(op.subprocess, 'Popen', lambda *_a, **_k: Child())
+    command_path = Path(str(item['out']))/'command.json'
+    if expected_args is None:
+        with pytest.raises(SystemExit, match='predates'):
+            op.launch_match(item)
+        assert not command_path.exists()
+        assert item['status'] == 'queued'
+        return
+    op.launch_match(item)
+    assert item['status'] == 'running'
+    command = op.load(command_path)
+    assert command['draw_rule'] == (rule or 'claimable')
+    argv = command['command']
+    assert argv[:3] == ['/usr/bin/python3', '-m', 'scripts.match_vs_uci']
+    got = argv[argv.index('--draw-rule'):argv.index('--draw-rule') + 2] if '--draw-rule' in argv else []
+    assert got == expected_args
+
+
+@pytest.mark.parametrize('item_rule', [None, 'claimable', 'threefold'])
+def test_an_arena_bank_must_have_been_played_under_the_items_rule(tmp_path, item_rule):
+    # MINOR 2 of the #1622 review: the launch reads the runtime's source to
+    # choose --draw-rule, which can be fooled; the harvest reads back the rule
+    # the arena wrote on its result row (absent = before #1604 = claimable).
+    item, result = bank(tmp_path)
+    if item_rule is not None:
+        item['draw_rule'] = item_rule
+    expected = item_rule or 'claimable'
+    for played in (None, 'claimable', 'threefold'):
+        row = dict(result) if played is None else {**result, 'draw_rule': played}
+        if (played or 'claimable') == expected:
+            op.validate_arena_bank(item, row)
+        else:
+            with pytest.raises(ValueError, match=f"draw_rule.*item asks for {expected}"):
+                op.validate_arena_bank(item, row)
+    # harvest_results_jsonl carries the row's rule, and reads a pre-#1604 row as claimable.
+    results = tmp_path/'arena.results.jsonl'
+    results.write_text(json.dumps({'games': 2, 'draw_rule': 'threefold'})+'\n')
+    assert op.harvest_results_jsonl(results)['draw_rule'] == 'threefold'
+    results.write_text(json.dumps({'games': 2})+'\n')
+    assert op.harvest_results_jsonl(results)['draw_rule'] == 'claimable'
+
+
+def test_a_claimable_arena_item_that_played_threefold_is_failed_at_harvest(tmp_path, monkeypatch):
+    # The silent case end to end: a runtime that defines --draw-rule in a way the
+    # source check misses gets no flag, plays its threefold default, and the
+    # completed run is failed, not logged as a claimable result.
+    item, result = bank(tmp_path)
+    (tmp_path/'parent_outer_terminal.json').write_text(json.dumps({'returncode': 0})+'\n')
+    (tmp_path/'arena.results.jsonl').write_text(json.dumps({**result, 'draw_rule': 'threefold'})+'\n')
+    events = []
+    monkeypatch.setattr(op, 'log', lambda event, **kw: events.append((event, kw)))
+    monkeypatch.setattr(op, 'append_results', lambda _line: pytest.fail('a mis-ruled bank was logged'))
+    state = {'completed': []}
+    op.harvest_arena(item, state)
+    assert item['status'] == 'failed'
+    assert state['completed'] == []
+    assert events[-1][0] == 'arena_invalid_completion'
+    assert 'item asks for claimable' in events[-1][1]['reason']
+
+
+@pytest.mark.parametrize(('item_rule', 'rows', 'ok'), [
+    (None, [{}, {}], True),                                            # pre-#1604 rows: claimable
+    (None, [{'draw_rule': 'claimable'}, {'draw_rule': 'claimable'}], True),
+    (None, [{'draw_rule': 'threefold'}, {'draw_rule': 'threefold'}], False),
+    ('threefold', [{'draw_rule': 'threefold'}, {'draw_rule': 'threefold'}], True),
+    ('threefold', [{}, {}], False),
+    ('threefold', [{'draw_rule': 'threefold'}, {}], False),           # a mixed bank is refused
+])
+def test_a_uci_bank_must_have_been_played_under_the_items_rule(tmp_path, item_rule, rows, ok):
+    item = {'out': str(tmp_path), 'games': 2, **({} if item_rule is None else {'draw_rule': item_rule})}
+    _uci_bank(tmp_path, [{'game_index': i, 'score_a': 1, **r} for i, r in enumerate(rows)])
+    if ok:
+        op.validate_match_bank(item, {'wins': 2, 'draws': 0, 'losses': 0})
+    else:
+        with pytest.raises(ValueError, match='draw_rule'):
+            op.validate_match_bank(item, {'wins': 2, 'draws': 0, 'losses': 0})
+
+
 @pytest.mark.parametrize('rule', ['claimable', 'threefold'])
 def test_item_draw_rule_is_explicit_and_validated(rule):
     assert op.item_draw_rule({'id': 'x', 'draw_rule': rule}) == rule
