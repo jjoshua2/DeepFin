@@ -133,6 +133,15 @@ class PbtStrictCleanup(unittest.TestCase):
         self.spy("python3", 'printf "python\\n" >> "$SPY_LOG"\n'
                  f'exec {shlex.quote(sys.executable)} -c {shlex.quote(poll)} "$SPY_LOG.released"\n')
         self.release_on_kill = True
+        # ⚑ And it must be IN its session before cleanup looks (#1716 again, CI on #1724):
+        # the sleeps are spied, so the fixture reaches cleanup within milliseconds of
+        # `setsid python3 &`, and a runner that had not yet scheduled the child to call
+        # setsid() showed cleanup an empty session -- no TERM, and `wait` then blocked
+        # (TimeoutExpired; `[]` with the old 2 s sleep). The `tail` whose failure starts
+        # cleanup therefore waits until the child has logged, which it does only after
+        # setsid(). Bounded at 5 s, so a child that never starts still fails cleanly.
+        self.spy("tail", 'for _ in $(seq 500); do grep -q "^python" "$SPY_LOG" 2>/dev/null && break; '
+                 '/bin/sleep 0.01; done\nexit "${TAIL_STATUS:-0}"\n')
         self.env["TAIL_STATUS"] = "17"
         result = self.run_fixture("bench_batch_wait.sh")
         assert result.returncode == 17, result.stderr
