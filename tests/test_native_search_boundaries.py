@@ -17,7 +17,6 @@ from chess_anti_engine.mcts.root_tactics import immediate_mate_move, immediate_t
 from chess_anti_engine.moves.encode import move_to_index
 from chess_anti_engine.uci.search import (
     SearchWorker,
-    _best_move_and_pv,
     _multipv_lines,
     _pv_from_root_action,
     _reply_at_child,
@@ -186,14 +185,14 @@ def test_proof_preserving_output_respects_allowed_actions_and_safe_gumbel(status
     actions, visits = tree.get_children_visits(rid)
     try:
         assert worker._emitted_action(actions, visits, None) == 2
-        assert _best_move_and_pv(tree, rid)[0] == 2
+        assert _multipv_lines(tree, rid, 1, 0.0)[0][2][0] == 2
         assert _multipv_lines(tree, rid, 3, 0.0)[0][2][0] == 2
         worker._last_gumbel_action_idx = 1
         assert worker._emitted_action(actions, visits, None) == 2
         worker._last_gumbel_action_idx = 3
         assert worker._emitted_action(actions, visits, None) == 3
-        assert _best_move_and_pv(tree, rid, {1, 3})[0] == 3
-        assert _best_move_and_pv(tree, rid, {1})[0] == 1
+        assert _multipv_lines(tree, rid, 1, 0.0, {1, 3})[0][2][0] == 3
+        assert _multipv_lines(tree, rid, 1, 0.0, {1})[0][2][0] == 1
         assert worker._current_best_root_action({1, 3}) == 3
     finally:
         worker.close()
@@ -207,7 +206,7 @@ def test_unknown_and_lost_output_keep_existing_visit_and_gumbel_order(status):
     actions, visits = tree.get_children_visits(rid)
     try:
         assert worker._emitted_action(actions, visits, None) == 1
-        assert _best_move_and_pv(tree, rid)[0] == 1
+        assert _multipv_lines(tree, rid, 1, 0.0)[0][2][0] == 1
         worker._last_gumbel_action_idx = 3
         assert worker._emitted_action(actions, visits, None) == 3
     finally:

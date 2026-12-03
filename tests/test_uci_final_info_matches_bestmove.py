@@ -355,16 +355,30 @@ def test_forced_root_label_is_printed_once_and_not_overwritten(out: _Out, go: st
         assert "string" not in last
 
 
+@pytest.mark.parametrize("in_search_lead", ["played", "visit_order"])
 def test_final_set_is_not_a_repeat_of_the_last_in_search_set(
-        monkeypatch: pytest.MonkeyPatch) -> None:
+        in_search_lead: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """Info due every chunk: when the last in-search set already led with the
     played move at the final node count, the final set is not printed again;
-    when it led with another move, the final set is printed (and aligned)."""
+    when it led with another move, the final set is printed (and aligned).
+
+    played: in-search sets lead with `_played_root_action` (#1710), so at the
+    final node count the final set is never needed. visit_order: the pre-#1710
+    in-search lead (the visit / proof order, `_played_root_action` -> -1 for the
+    info line only) still exercises the reprint."""
     import chess_anti_engine.uci.search as search_module
     from chess_anti_engine.uci.time_manager import Deadline
 
     monkeypatch.setattr(search_module, "_INFO_EMIT_INTERVAL_MS", -10**9)
     worker = _tiny_worker()
+    if in_search_lead == "visit_order":
+        chooser = worker._played_root_action
+
+        def info_lead_off(board: Any, allowed: Any, actions: Any = None, visits: Any = None) -> int:
+            # The final result passes its root read; the info line does not.
+            return -1 if actions is None else chooser(board, allowed, actions, visits)
+
+        monkeypatch.setattr(worker, "_played_root_action", info_lead_off)
     repeats = reprinted = 0
     try:
         for fen in _random_positions(60, 11):
@@ -389,7 +403,10 @@ def test_final_set_is_not_a_repeat_of_the_last_in_search_set(
     finally:
         worker.close()
     assert repeats >= 10, (repeats, reprinted)
-    assert reprinted >= 10, (repeats, reprinted)
+    if in_search_lead == "played":
+        assert reprinted == 0, (repeats, reprinted)
+    else:
+        assert reprinted >= 10, (repeats, reprinted)
 
 
 class _VariedEvaluator:

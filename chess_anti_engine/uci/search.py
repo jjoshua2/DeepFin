@@ -2335,14 +2335,31 @@ class SearchWorker:
         # A ponder phase ranks the predicted reply first (`run`'s
         # ``info_lead_move``); otherwise the final emission's ``lead_move``.
         rank_lead = getattr(self, "_info_lead_move", None) or lead_move
+        lead_action = None if rank_lead is None else _uci_to_index(board, rank_lead)
+        escape: int | None = None
+        if rank_lead is None:
+            # An in-search line leads with the move the result would play NOW:
+            # `Engine` publishes this line's first move as the deadline
+            # watchdog's answer (`_pv_snapshot`), so a visit leader here was a
+            # second chooser -- a stalled clocked go answered it instead of the
+            # Gumbel survivor, the longest loss or the drawing escape.
+            escape = self._drawing_escape_action(board, allowed_root_indices)
+            if escape is None:
+                played = self._played_root_action(board, allowed_root_indices)
+                lead_action = played if played >= 0 else None
         lines = _multipv_lines(
             self._tree,
             self._root_id,
             self._multi_pv,
             root_q,
             allowed_root_indices=allowed_root_indices,
-            lead_action=None if rank_lead is None else _uci_to_index(board, rank_lead),
+            lead_action=lead_action,
         )
+        if escape is not None:
+            # The escape is not a tree child (a pruned draw): its line is the
+            # move alone, scored as the exact draw it is (below).
+            shifted = [(rank + 1, q, pv) for rank, q, pv in lines]
+            lines = [(1, 0.0, [escape]), *shifted[:max(1, self._multi_pv) - 1]]
         if not lines:
             return
         key = _pv_info_key(self._tree, self._root_id, total_nodes, lines)
@@ -6023,8 +6040,8 @@ def _multipv_lines(
     the final emission puts the move ``bestmove`` plays first, since the Gumbel
     survivor need not be the visit leader. Absent from the children: no change.
 
-    At n=1 this is equivalent to ``_best_move_and_pv`` plus a Q read,
-    so callers can always route through this helper.
+    At n=1, without ``lead_action``, rank 1 is the visit / proof order's
+    leader; the move a result PLAYS is `SearchWorker._played_root_action`.
     """
     actions, visits, qs = tree.get_children_q(root_id, root_q_default)
     if actions.size == 0:
@@ -6188,27 +6205,6 @@ def _try_immediate_checkmate(
         tbhits=0,
         score_mate=1,
     )
-
-
-def _best_move_and_pv(
-    tree: MCTSTree,
-    root_id: int,
-    allowed_root_indices: set[int] | None = None,
-) -> tuple[int, list[int]]:
-    """Proof-preserving root move by visits and its PV. ``q`` is unused at the call sites
-    that take this shape (so the third tuple element from ``_multipv_lines``
-    is dropped here)."""
-    lines = _multipv_lines(
-        tree,
-        root_id,
-        root_q_default=0.0,
-        n=1,
-        allowed_root_indices=allowed_root_indices,
-    )
-    if not lines:
-        return -1, []
-    _, _, pv = lines[0]
-    return pv[0], pv
 
 
 def _pv_from_root_action(

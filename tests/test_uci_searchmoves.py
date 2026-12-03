@@ -14,7 +14,7 @@ from chess_anti_engine.uci import search as uci_search
 from chess_anti_engine.uci.search import (
     _allowed_root_indices,
     _board_after,
-    _best_move_and_pv,
+    _multipv_lines,
     pool_root_support_corruption_count,
     pool_root_support_rebuild_count,
     SearchWorker,
@@ -57,10 +57,17 @@ def test_best_move_is_restricted_to_searchmoves() -> None:
     )
     tree.backprop(np.array([root, tree.find_child(root, d2d4)], dtype=np.int32), 1.0)
 
-    best, pv = _best_move_and_pv(tree, root, allowed_root_indices={e2e4})
-
-    assert best == e2e4
+    _, _, pv = _multipv_lines(tree, root, 1, 0.0, allowed_root_indices={e2e4})[0]
     assert pv == [e2e4]
+    # The production chooser (bestmove, the `go depth` line, the in-search
+    # info lead) honours the same restriction.
+    worker = SearchWorker(MagicMock(), device="cpu", n_walkers=1)
+    worker._tree, worker._root_id = tree, root
+    try:
+        assert worker._played_root_action(board, {e2e4}) == e2e4
+        assert worker._played_root_action(board, None) == d2d4
+    finally:
+        worker.close()
 
 
 @pytest.mark.parametrize("pool_path", ["walker", "pucv", "pucv_pool"])

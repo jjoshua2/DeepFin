@@ -668,6 +668,77 @@ def test_go_depth_and_bestmove_share_the_longest_loss_choice(
         worker.close()
 
 
+
+# --- the in-search info line leads with the move the result would play --------
+# `Engine` publishes an in-search line's first move as the deadline watchdog's
+# answer (`_pv_snapshot`), so that line must not name another chooser's move.
+
+
+def _in_search_lines(worker: SearchWorker, board: chess.Board) -> list[dict[str, Any]]:
+    lines: list[dict[str, Any]] = []
+    worker._emit_pv_info(lambda **f: lines.append(f), board, 0.0, 1_000, 0, None)
+    return lines
+
+
+def _final_bestmove(worker: SearchWorker, board: chess.Board) -> str:
+    return worker._build_final_search_result(
+        board=board, total_nodes=1_000, last_value=0.0, tb_probe=None,
+    ).bestmove_uci
+
+
+def test_in_search_info_leads_with_the_gumbel_survivor() -> None:
+    tree, rid, board = _tied_root_tree(survivor_leads=False)  # c7d6 leads visits
+    worker = _make_worker("classic", seed=0)
+    worker._tree, worker._root_id = tree, rid
+    worker._last_gumbel_action_idx = move_to_index(chess.Move.from_uci("c7c8"), board)
+    try:
+        assert _in_search_lines(worker, board)[0]["pv"] == PLAYED_SHORT_LINE
+        assert _final_bestmove(worker, board) == "c7c8"
+    finally:
+        worker.close()
+
+
+def test_in_search_info_leads_with_the_longest_loss(monkeypatch: pytest.MonkeyPatch) -> None:
+    tree, rid, board = _tied_root_tree(survivor_leads=True)  # c7c8 leads visits
+    worker = _make_worker("walkers", seed=0)
+    worker._tree, worker._root_id = tree, rid
+    longest = move_to_index(chess.Move.from_uci("c7d6"), board)
+    monkeypatch.setattr(worker, "_longest_proven_loss", lambda *_a: longest)
+    try:
+        assert _in_search_lines(worker, board)[0]["pv"] == SIBLING_LONG_LINE
+        assert _final_bestmove(worker, board) == "c7d6"
+    finally:
+        worker.close()
+
+
+def test_in_search_info_leads_with_the_drawing_escape() -> None:
+    """The classic runner's survivor can be a pruned draw that is not a tree
+    child (every searched move scored below 0): the result plays it, so the
+    in-search line names it, alone, scored as the exact draw."""
+    fen, stalemate = TEMPTING_STALEMATE
+    board = chess.Board(fen)
+    tree = MCTSTree()
+    tree.reserve(4096, 32768)
+    rid = tree.add_root(0, 0.0)
+    searched = [m for m in board.legal_moves if m.uci() != stalemate]
+    tree.expand(
+        rid, np.array([move_to_index(m, board) for m in searched], np.int32),
+        np.full(len(searched), 1.0 / len(searched), np.float64),
+    )
+    leader = int(tree.find_child(rid, int(move_to_index(searched[0], board))))
+    for _ in range(5):
+        tree.backprop(np.array([rid, leader], np.int32), 0.0)
+    worker = _make_worker("classic", seed=0)
+    worker._tree, worker._root_id = tree, rid
+    worker._last_gumbel_action_idx = move_to_index(chess.Move.from_uci(stalemate), board)
+    try:
+        first = _in_search_lines(worker, board)[0]
+        assert first["pv"] == (stalemate,)
+        assert first["score_cp"] == 0
+        assert _final_bestmove(worker, board) == stalemate
+    finally:
+        worker.close()
+
 # --- review item 6: a proven-lost search with a pruned drawing move ------------
 
 # Every move but the drawing one lets the opponent mate next move.
