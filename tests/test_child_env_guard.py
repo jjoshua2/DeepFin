@@ -1287,6 +1287,7 @@ def test_every_waiver_in_the_suite_names_its_reason() -> None:
         waivers += [(path.name, lines[line - 1].strip(), reason) for line, reason in _allowed_lines(text).items()]
     assert [(name, line) for name, line, _ in waivers] == [
         ("test_conftest_keeps_cuda_probe_off_the_device.py", "proc = subprocess.run("),
+        ("test_pytest_hides_gpu.py", "return subprocess.run("),
     ]
     assert all(len(reason) > 20 for _, _, reason in waivers)
 

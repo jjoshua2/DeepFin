@@ -279,6 +279,25 @@ forever. It is the rolling half of the **revert points** the experiment protocol
 on, and Ray prunes the originals meanwhile, so a silently-empty bank is only discovered at
 the moment a rollback is needed. `TUNE_DIR=<path>` overrides the location.
 
+⚑ **Once running, it stops for good on any failed pass**, except a new checkpoint still
+being written (exit 75, retried at the next poll). That includes its two deliberate stops:
+bank dirs it cannot read leave no KEEP slot to publish into, or the newest copies stop
+verifying while entries over KEEP cannot be trimmed. Each prints `[bank] ERROR: …` on its
+stderr and exits 1; nothing restarts it, and `result.json` stays green (the frozen ledger's
+2026-08-17 entry records it dead 16 days, unnoticed). To notice, check that it is running
+(`pgrep -f bank_rolling_checkpoints.sh`), or run `scripts/loop_health.py --bank-dir
+<its BANK_DIR> --bank-max-age-min M`, which alerts once the newest copy there is older than M
+minutes. Pass `--bank-dir` explicitly: its default, `data/salvage/rolling`, is resolved against
+the command's own directory, and `--bank-dir` alone is refused. Set M to about twice the usual
+gap between two copies (checkpoints whose index is a multiple of `EVERY`; the bank's own
+entries show it), and at least that gap plus the daemon's `SLEEP` (900 s by default). The
+alert also fires, as it should, for a new bank, after the daemon was down, and while training
+is paused, until the next copy (up to a full copy gap after training resumes); and for a
+daemon that retries every poll (`TEMPORARY SOURCE` in its log: an eligible checkpoint dir that
+never got `trainer.pt` blocks every pass until it is pruned). To recover, read the ERROR, fix
+the storage (or move the dirs it names out of `BANK_DIR`), and relaunch it with the same
+`BANK_DIR`, `EVERY` and `KEEP`. Never delete bank entries to get it going.
+
 Engine-running tools
 (`blindspot_*`) do NOT have this problem — they discover the published Stockfish through
 `chess_anti_engine.utils.engine_discovery`, which falls back from the current checkout to
@@ -1521,7 +1540,7 @@ the repository. Never change it in place.
 No CI job runs torch 2.10. CI's test, lint and records jobs run CPython 3.13 with torch
 2.14.0+cpu from the lock. `join-race-py310` runs CPython 3.10 from
 `.github/join-race-py310-requirements.txt`, also with torch 2.14.0+cpu, and only for the join
-tests (`scripts/validate.py join-race`).
+tests plus two `match_vs_uci` timeout tests (`scripts/validate.py join-race`).
 
 The candidate stack is the lock's `cu130` profile (torch 2.14.0+cu130), synced into a new
 directory. Avoid the CUDA 13.2 and 13.4 wheels. The 2026-11-24 Codex probes on this WSL driver
