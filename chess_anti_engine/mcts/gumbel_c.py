@@ -922,6 +922,27 @@ def _root_child_visit_sum(tree: MCTSTree, rid: int) -> int:
     return int(np.asarray(tree.get_children_visits(rid)[1]).sum())
 
 
+def _abandoned_answer(
+    survivor: int, ranked: Sequence[int], child_actions: np.ndarray,
+    child_visits: np.ndarray, legal: np.ndarray, priors: np.ndarray,
+) -> int:
+    """The move of a search ``abandon_fn`` stopped mid-round: the visit leader
+    among the completed simulations, visit ties broken by the halving score
+    (``ranked``: the round's candidates best first, re-ranked on the completed
+    simulations by `MCTSTree.abandon_gumbel_sims`); a tied child that is no
+    longer a candidate ranks after every candidate, by prior. ``survivor`` (the
+    top candidate) when nothing was visited. Never array order."""
+    legal_set = {int(a) for a in legal}
+    visits = {int(a): int(n) for a, n in zip(child_actions.tolist(), child_visits.tolist(), strict=True)
+              if int(a) in legal_set}
+    top = max(visits.values(), default=0)
+    if top <= 0:
+        return survivor
+    rank = {int(a): r for r, a in enumerate(ranked)}
+    leaders = [a for a, n in visits.items() if n == top]
+    return min(leaders, key=lambda a: (rank.get(a, len(rank)), -float(priors[a]), a))
+
+
 def _full_width_round0(
     *,
     tree: MCTSTree,
@@ -1071,6 +1092,7 @@ def run_gumbel_root_many_c(
     vloss_weight: int = 0,
     vloss_mode: int = 0,
     witness_stop_fn: Callable[[], bool] | None = None,
+    abandon_fn: Callable[[], bool] | None = None,
     root_stats_out: list[RootSearchStats | None] | None = None,
     per_game_rng: Sequence[np.random.Generator] | None = None,
     per_game_root_full_width: Sequence[bool] | None = None,
@@ -1104,6 +1126,7 @@ def run_gumbel_root_many_c(
     vloss_weight: int = 0,
     vloss_mode: int = 0,
     witness_stop_fn: Callable[[], bool] | None = None,
+    abandon_fn: Callable[[], bool] | None = None,
     root_stats_out: list[RootSearchStats | None] | None = None,
     per_game_rng: Sequence[np.random.Generator] | None = None,
     per_game_root_full_width: Sequence[bool] | None = None,
@@ -1136,6 +1159,7 @@ def run_gumbel_root_many_c(
     vloss_weight: int = 0,
     vloss_mode: int = 0,
     witness_stop_fn: Callable[[], bool] | None = None,
+    abandon_fn: Callable[[], bool] | None = None,
     root_stats_out: list[RootSearchStats | None] | None = None,
     per_game_rng: Sequence[np.random.Generator] | None = None,
     per_game_root_full_width: Sequence[bool] | None = None,
@@ -1152,6 +1176,19 @@ def run_gumbel_root_many_c(
     and selfplay supplies its stop callback. Exhaustion raises
     ``SolvedRootWitnessUnavailable`` with completed batch members preserved,
     rather than returning an unproven action as a successful search result.
+
+    ``abandon_fn`` (opt-in; the UCI engine on ``stop`` / ``ponderhit``): polled
+    after each NN batch is backed up, while the next batch is pending. A True
+    answer abandons the search there -- the pending batch is discarded
+    unevaluated and never backed up (`MCTSTree.abandon_gumbel_sims`), so every
+    visit in the tree is a completed simulation -- and the result is built
+    from the tree as it stands. Sequential halving may be mid-round then, so
+    the returned action is the visit leader among the completed simulations,
+    visit ties broken by the halving score (`_abandoned_answer`). Sequential
+    single-tree path without ``root_full_width`` only: the pipelined
+    multi-board path (64+ boards, async evaluator, no caller tree) and the
+    full-width prelude raise ``ValueError`` rather than ignore it. None: the
+    drain is unchanged.
 
     When ``tree`` and ``root_node_ids`` reuse an expanded root, its priors,
     visits, evaluations, and solved state are carried into this search. Reuse
@@ -1386,6 +1423,19 @@ def run_gumbel_root_many_c(
             )
             _mark_pipeline_full_width_warned()
         _use_pipeline = False
+  # Refuse before any evaluation: the pipeline's drain has no abandon point.
+    if _use_pipeline and abandon_fn is not None:
+        raise ValueError("run_gumbel_root_many_c: abandon_fn is supported on the single-tree "
+                         "path only, not the pipelined multi-board path")
+  # The full-width prelude runs as several native searches, each finishing in
+  # one batch, so a stop between its phases would need its own handling (and
+  # an answer rule for a search that never started halving). UCI never sets
+  # root_full_width; refuse the combination rather than half-support it.
+    if abandon_fn is not None and (
+        bool(cfg.root_full_width)
+        or (per_game_root_full_width is not None and any(bool(x) for x in per_game_root_full_width))
+    ):
+        raise ValueError("run_gumbel_root_many_c: abandon_fn is not supported with root_full_width")
 
   # Zero-copy path: when the evaluator exposes get_input_buffer + evaluate_inplace_async
   # (DirectGPUEvaluator with n_slots>=needed), we route the C tree walks to write
@@ -1828,6 +1878,7 @@ def run_gumbel_root_many_c(
                 return min(_b, buf_len)
         return min(nl, buf_len)
 
+    _abandoned = False  # set by the sequential `_drain_single` when ``abandon_fn`` fires
     if _use_pipeline:
         mid = n_boards // 2
         _grp = [list(range(mid)), list(range(mid, n_boards))]
@@ -2220,8 +2271,9 @@ def run_gumbel_root_many_c(
             return n
 
         def _drain_single(n_leaves: int | None) -> None:
-            """Evaluate and back up leaves until the started C search is done."""
-            nonlocal _t_gpu, _t_prepare, _n_gpu_calls, _n_gpu_positions
+            """Evaluate and back up leaves until the started C search is done
+            (or ``abandon_fn`` abandons it between batches)."""
+            nonlocal _t_gpu, _t_prepare, _n_gpu_calls, _n_gpu_positions, _abandoned
             tree = _seq_tree
             while n_leaves is not None:
                 n_leaves = int(n_leaves)
@@ -2291,6 +2343,11 @@ def run_gumbel_root_many_c(
                     pol_all = _policy_logits_to_full(pol_all, cfg=cfg)
                     n_leaves = tree.continue_gumbel_sims(pol_all, wdl_all)
                 _t_prepare += _time.perf_counter() - _tp0
+                if abandon_fn is not None and n_leaves is not None and abandon_fn():
+                    # The batch just encoded is discarded unevaluated.
+                    tree.abandon_gumbel_sims()
+                    _abandoned = True
+                    n_leaves = None
             _bank_buffer_full([tree], buffer_rows=len(_enc_buf), n_boards=n_boards)
 
         if bool(cfg.root_full_width):
@@ -2438,6 +2495,8 @@ def run_gumbel_root_many_c(
         probs[legal] = imp_store.astype(np.float32)
 
         best_a = int(remaining[0])
+        if _abandoned:
+            best_a = _abandoned_answer(best_a, remaining, child_actions, child_visits, legal, pri)
   # Gumbel sequential halving leaves the survivor at remaining[0]; map that
   # back to its position in the full ``legal`` array (= imp_all), as the
   # Python reference does (gumbel.py). This used to be an inlined

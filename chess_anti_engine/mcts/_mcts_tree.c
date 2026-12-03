@@ -1736,7 +1736,13 @@ static int32_t gss_begin_round(GumbelSimState *g, const TreeData *t) {
 
 /* Score candidates and halve: keep top half for each active board.
  * Pure C, no Python. */
-static void gss_score_and_halve(GumbelSimState *g, TreeData *t) {
+/* Score each active board's candidates (gumbel + log prior + sigma(Q), the
+ * sequential-halving score) and sort them best first. rank_only = 0: one
+ * halving round -- the budget is charged and the top 1/halving_div kept.
+ * rank_only = 1 (`abandon_gumbel_sims`): the candidates are only re-ranked by
+ * the current tree, nothing is charged or eliminated, so cands_flat[0] is the
+ * best-scored candidate of an unfinished round. */
+static void gss_score_candidates(GumbelSimState *g, TreeData *t, int rank_only) {
     /* Reusable action->child-slot map (sentinel -1). Allocated once, dirty
      * entries are cleared after each board so subsequent boards start clean. */
     int16_t action_to_slot[GSS_POLICY_SIZE];
@@ -1747,8 +1753,10 @@ static void gss_score_and_halve(GumbelSimState *g, TreeData *t) {
         int32_t n_cands = g->cands_count[bi];
 
         /* Always deduct budget, even for 1 candidate */
-        g->budget_remaining[bi] -= g->visits_per_action[bi] * n_cands;
-        if (g->budget_remaining[bi] < 0) g->budget_remaining[bi] = 0;
+        if (!rank_only) {
+            g->budget_remaining[bi] -= g->visits_per_action[bi] * n_cands;
+            if (g->budget_remaining[bi] < 0) g->budget_remaining[bi] = 0;
+        }
 
         if (n_cands <= 1) continue;
         /* Clamp here rather than assert — an upstream bug producing >64 cands
@@ -1853,6 +1861,7 @@ static void gss_score_and_halve(GumbelSimState *g, TreeData *t) {
         int32_t keep = (n_cands + div - 1) / div;
         if (keep < 1) keep = 1;
         if (keep >= n_cands) keep = n_cands - 1;  /* guarantee progress */
+        if (rank_only) keep = n_cands - 1;  /* sort them all, eliminate none */
         for (int32_t k = 0; k < keep; k++) {
             int32_t best = k;
             for (int32_t j = k + 1; j < n_cands; j++) {
@@ -1871,13 +1880,17 @@ static void gss_score_and_halve(GumbelSimState *g, TreeData *t) {
                 g->gumbels[coff + best] = tmp_g;
             }
         }
-        g->cands_count[bi] = keep;
+        if (!rank_only) g->cands_count[bi] = keep;
 
         /* Clear the dirty slots we wrote so the map stays -1 for next board. */
         for (int32_t j = 0; j < n_ch; j++) {
             action_to_slot[t->child_action[off + j]] = -1;
         }
     }
+}
+
+static void gss_score_and_halve(GumbelSimState *g, TreeData *t) {
+    gss_score_candidates(g, t, 0);
 }
 
 /* Build query arrays for one batch of reps. Returns number of queries built.
@@ -4687,6 +4700,74 @@ static PyObject *MCTSTree_gumbel_buffer_full_flushes(MCTSTreeObject *self, PyObj
     return PyLong_FromLongLong((long long)self->gsim.buffer_full_flushes);
 }
 
+/* abandon_gumbel_sims() -> bool. End a Gumbel search that is waiting for the
+ * evaluation of a pending batch (phase 1) WITHOUT backing that batch up: the
+ * pending leaves' virtual loss is removed from their paths, the batch is
+ * discarded, and the search is marked done, so `continue_gumbel_sims` refuses
+ * it and the next `start_gumbel_sims` starts clean. Every visit in the tree is
+ * then a completed backup: leaves are only visited by `gss_finish_batch`, and
+ * terminals were backed up when they were collected. Nodes allocated for the
+ * discarded leaves stay unexpanded with N = 0 (a later search evaluates them
+ * as new leaves). The candidates are re-ranked by the halving score on the
+ * completed simulations (`gss_score_candidates`, rank only), best first; a
+ * root proven won / drawn is collapsed to its proof-preserving child.
+ * Returns False (nothing changed) when no batch is pending.
+ * Opt-in: only a caller that asks for it (the UCI engine on `stop`) calls it. */
+static PyObject *MCTSTree_abandon_gumbel_sims(MCTSTreeObject *self, PyObject *Py_UNUSED(args)) {
+    GumbelSimState *g = &self->gsim;
+    StoredPrepState *s = &self->stored;
+    if (g->phase != 1) Py_RETURN_FALSE;
+    if (g->sel.vloss_weight > 0 && self->tree.virtual_loss != NULL) {
+        for (int32_t li = 0; li < s->n_leaves; li++)
+            tree_remove_vloss_path(&self->tree, s->path_flat + s->path_offset[li],
+                                   s->path_count[li]);
+    }
+    s->n_leaves = 0;
+    s->n_terminals = 0;
+    s->legal_flat_used = 0;
+    s->path_flat_used = 0;
+    s->term_path_flat_used = 0;
+    g->q_resume = -1;
+    g->q_pending_n = 0;
+    /* Rank the unfinished round's candidates by the halving score on the
+     * completed simulations, so get_gumbel_remaining()[0] is the round's
+     * current best rather than whatever order the last halving left. */
+    gss_score_candidates(g, &self->tree, 1);
+    /* A root proven won / drawn during this round (a terminal collected while
+     * the abandoned batch was prepared) keeps its proof: collapse its
+     * candidates to the proof-preserving child exactly as the next round's
+     * `gss_begin_round` would (highest prior among the children that preserve
+     * the outcome), so the result is that singleton and never the visit
+     * leader of the unfinished round. No such child: the candidates stay, and
+     * get_gumbel_remaining's witness recovery applies as for any search. */
+    {
+        TreeData *t = &self->tree;
+        for (int32_t i = 0; i < g->n_boards; i++) {
+            int32_t rid = g->root_ids[i];
+            if (rid < 0 || rid >= t->node_count || g->cands_count[i] == 0) continue;
+            int8_t proof = t->solved[rid] == SOLVED_WIN ? SOLVED_LOSS
+                         : t->solved[rid] == SOLVED_DRAW ? SOLVED_DRAW : SOLVED_UNKNOWN;
+            if (proof == SOLVED_UNKNOWN) continue;
+            int32_t off = t->children_offset[rid];
+            int32_t best_slot = -1;
+            double best_prior = -1.0;
+            for (int32_t j = 0; j < t->num_children[rid]; j++) {
+                int32_t cid = t->child_node[off + j];
+                if (t->solved[cid] == proof && t->prior[cid] > best_prior) {
+                    best_slot = j;
+                    best_prior = t->prior[cid];
+                }
+            }
+            if (best_slot >= 0) {
+                g->cands_flat[g->cands_offset[i]] = t->child_action[off + best_slot];
+                g->cands_count[i] = 1;
+            }
+        }
+    }
+    g->phase = 2;
+    Py_RETURN_TRUE;
+}
+
 /* set_repetition_rule(rule) -> None. 0 = any earlier occurrence is a twofold
  * draw (legacy), 1 = only an occurrence at or after the root (LC0). Read by the
  * next start_gumbel_sims; survives reset(). */
@@ -6390,6 +6471,9 @@ static PyMethodDef MCTSTree_methods[] = {
     {"compact_to_subtree", (PyCFunction)MCTSTree_compact_to_subtree, METH_VARARGS,
      "compact_to_subtree(root_id, max_footprint_bytes=0) -> int. Keep only root_id's subtree "
      "(new root id 0); -1 = refused because the compacted footprint exceeds the limit."},
+    {"abandon_gumbel_sims", (PyCFunction)MCTSTree_abandon_gumbel_sims, METH_NOARGS,
+     "abandon_gumbel_sims() -> bool. End a search waiting on a pending batch without backing "
+     "it up (virtual loss removed, batch discarded); False when nothing is pending."},
     {"gumbel_buffer_full_flushes", (PyCFunction)MCTSTree_gumbel_buffer_full_flushes, METH_NOARGS,
      "Buffer-full flushes of the last Gumbel search (the evaluator cap re-batched it)."},
     {"set_repetition_rule", (PyCFunction)MCTSTree_set_repetition_rule, METH_VARARGS,

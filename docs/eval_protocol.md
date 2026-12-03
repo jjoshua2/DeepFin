@@ -125,14 +125,18 @@ PYTHONPATH=. python scripts/arena_standard.py \
   `arena_seat_balanced_pool.py`) refuse to mix rules. A record states its rule; launchers
   of frozen runtimes predating the flag play `claimable` and pass no flag.
   **With `--syzygy` the rule also changes the search.** The strict in-search probe
-  follows it: under `threefold` a clock-99 leaf is no longer a claim draw, and (from the
-  #1622 follow-up, 2026-12-03) a positive-clock ±2 leaf whose `|dtz| + clock >= 101` gets
-  the draw value, never a solved status. `claimable` searches as before. Rows written
-  under `threefold` with `--syzygy` from `fd27265ab` until that follow-up were searched
-  without the draw value. Their game logs lack `syzygy_leaf_dtz_draw` in the
-  fingerprint, so they neither resume into nor pool with later runs, and their result
-  rows lack the field (later rows carry it, null under `claimable`). Strict selfplay
-  collects record the change through their code identity.
+  follows it: under `threefold` a clock-99 leaf is no longer a claim draw, and (from
+  #1686, merged into main as `b1005f002`) a positive-clock ±2 leaf whose
+  `|dtz| + clock >= 101` gets the draw value, never a solved status. `claimable`
+  searches as before. Rows written under `threefold` with `--syzygy` from `fd27265ab`
+  until `b1005f002` were searched without the draw value. Their game logs lack
+  `syzygy_leaf_dtz_draw` in the fingerprint, so they do not resume into later runs and
+  `arena_seat_balanced_pool.py` does not pool them with later legs; their result rows
+  lack the field (later rows carry it, null under `claimable`). `ordo_pooled_fit.py`
+  reads PGNs, which record the rule (`[DrawRule]`) but not this change, so it pools
+  them without a refusal: select its PGNs by their `[GitSha]` tag, whether that commit
+  contains `b1005f002`. Strict selfplay collects record the change through their code
+  identity.
 
 ## Historical instruments and measurement notes
 
