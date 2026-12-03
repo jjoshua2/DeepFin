@@ -196,10 +196,13 @@ def rule50_leaf_status(
     #1619: 6 of 375 decisive positions one ply short, all losses, e.g.
     ``8/8/8/5K2/1nR4k/8/8/8 b - - 99``), and the ``<= 100`` root rule claimed a
     win at ``8/8/8/5K2/1n5k/8/8/2R5 w - - 98`` that a play-out shows is a draw.
-    The UCI leaf probe (``uci/tb_leaf.CLeafProbe``) passes it; no caller in
-    this module does. Without it (the python-chess selfplay probe, where a DTZ
-    probe per leaf is too slow) it stays unresolved: lc0's clock-0 rule. A DTZ
-    that contradicts the WDL is unresolved.
+    The UCI leaf probe (``uci/tb_leaf.CLeafProbe``) passes it. In this module
+    only :func:`rule50_match_status_and_dtz_draw` does, the strict probe's
+    DTZ, and it reads only the DRAW answer (2), as a search-leaf value under
+    a non-legacy draw rule, never as an adjudication status or a solved
+    node. Without it (the legacy python-chess selfplay probe, where a DTZ
+    probe per leaf is too slow) it stays unresolved: lc0's clock-0 rule. A
+    DTZ that contradicts the WDL is unresolved.
 
     ⚑ The DTZ only bounds the 50-move rule. At a positive clock the game
     since the last zeroing move can still be repeated into a threefold claim
