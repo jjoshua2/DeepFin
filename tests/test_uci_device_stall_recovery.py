@@ -331,7 +331,7 @@ def test_rpg_flapping_device_is_readmitted_three_times_then_retired_for_good(out
                 assert suspended is not None, stall
                 pool: Any = suspended[0]
                 bad.release.set()  # the step comes back without error
-                assert _wait_for(lambda: pool._busy_since[1] is None and not pool._in_item[1])
+                assert _wait_for(lambda p=pool: p._busy_since[1] is None and not p._in_item[1])
                 with bad._lock:
                     bad.after = 10**9  # healthy for the re-admitted search
                 go("go nodes 400")
