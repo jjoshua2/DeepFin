@@ -17,9 +17,17 @@ quantity the short (stop / idle-survivor) limits now compare (#1706).
 Does a real GPU device ever cross the 1 s short limit on this host? Run, in a
 pause window (nothing else on the GPU), e.g.::
 
-    printf 'uci\\nisready\\nposition startpos\\ngo movetime 60000\\nisready\\nquit\\n' | \\
-      PYTHONPATH=. python scripts/uci_device_call_gaps.py --out gaps.json -- \\
-        --checkpoint <ckpt dir> --devices cuda:0,cuda:0
+    mkfifo uci_in
+    PYTHONPATH=. python scripts/uci_device_call_gaps.py --out gaps.json -- \\
+        --checkpoint <ckpt dir> --devices cuda:0,cuda:0 < uci_in > uci_out.log &
+    exec 3>uci_in
+    printf 'uci\\nisready\\nposition startpos\\ngo movetime 60000\\n' >&3
+    until grep -q '^bestmove' uci_out.log; do sleep 5; done
+    printf 'quit\\n' >&3; exec 3>&-; wait
+
+``quit`` must come after the ``bestmove``: a ``quit`` (or ``stop``) sent while
+the search runs ends it at once, so piping every command up front measures only
+the warm-up (which can take minutes on a cold compile, so no fixed sleep).
 
 Everything after ``--`` is passed to the engine unchanged.
 """
