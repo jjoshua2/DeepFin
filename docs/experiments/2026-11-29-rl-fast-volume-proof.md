@@ -1,4 +1,4 @@
-# RL: fast-game volume proof, two generations from the SL base (registered, start point fixed 12-01 (SL base, L3), not launched)
+# RL: fast-game volume proof, two generations from the SL base (launched 12-01; G1 trained; `HOLD_RECAL_G1` disposed 12-02 by Amendment 2: proceed, rule unchanged)
 
 Bank: `~/chess-artifacts/operations/rl-fast-volume/` (new, prefix `FV/`). Read only: the LR re-raise bank (its verdict,
 gates, deciding reads and the chosen arm's fit), the wide-window bank (`W_baked.pt`, `fits_W`, W's raw phase-4 model),
@@ -80,6 +80,203 @@ retarget, 0.4 GB for the game log and 1.9 GB for the arm dir; scaling the whole 
 
 About 60 GiB (63.4 GB) was free on 12-01. **That covers the registered dose.** Even at the row cap, about 47 GB (44 GiB)
 would remain before G2's collect, above its 40 GiB floor, provided nothing else writes to the disk meanwhile.
+
+## Amendment 2 (12-02): `HOLD_RECAL_G1` is disposed — PROCEED, with nothing changed
+
+**State.** The proof launched on 12-01. Stage 0 chose fast sims 8 and 317,000 games per generation (`run/choice.json`).
+G1's collect finished at 21:58 EST: 317,000 games and 2,515,881 rows, with every `collect_check_G1.json` check passing.
+Retarget, rt_check, rt_fidelity and plan passed. G1 trained 4,670 updates (`train_G1.exit` 0), and the take-effect and
+settings checks passed. The panel gate passed: raw outcome NLL 0.7302 vs the SL base's 0.7780 on the frozen stock panel.
+Then `bounds_1` exited 1 at 11:05:52 EST 12-02 and wrote `run/HOLD_RECAL_G1`:
+
+| fit (vs the SL base, on pool_G3's hold-out, 139,949 rows) | T | b | R1 |
+|---|---:|---:|---|
+| anchor: the LR bank's `fits_L3/recal_final.json` (`9f862be4…`) | 0.6296 | −0.4193 | box T [0.3965, 1.5882], b [−0.8387, +0.4193] |
+| G1 mid snapshot, step 2,335 | 0.5765 | **+0.6097** | T in, **b out** |
+| G1 step 4,670 = final (`fits_G1/recal_final.json`) | 0.5914 | **+0.5100** | T in, **b out** |
+
+R2 (stability, final vs mid) passes: |Δ ln T| 0.0255 and |Δb| 0.0997, both ≤ 0.1363 (= 0.10 × 1.3634, L3). The miss is
+on b alone, at both snapshots.
+
+**What R1 was for.** It is a sanity box around the fit of a net trained by the same recipe at the same rate from the
+same start (Guards, "Recal gate"). Confound 4 names the weakness: G1's anchor is a different run's fit. A miss is
+registered as "the owner decides" (`HOLD_RECAL`: "this generation is not baked or played until the owner decides; no
+threshold changes in flight"). It is not a failure verdict.
+
+**The decision is made with no match result in hand.** On 12-02, after the bake-play run finished, `run/` held none of:
+- `contrast_G1_SL.json`;
+- `decision_1.json`;
+- `G1_baked.pt`;
+- the `arenas/` seat directories;
+- `FV_DONE`.
+
+Codex's completion check at 16:30 EST and its 17:36 check (`~/chess-artifacts/operations/codex-gpu-20261202.md`) record
+the same absences.
+
+**Decision (12-02, the coordinator as the owner's delegate: experiment decisions were delegated on 11-27 and again on
+12-02): PROCEED.**
+- Bake G1 with its own final fit, exactly as the launcher already would: T `0.5914348960047238`, b `0.5100100994110106`.
+  This is `fits_G1/recal_final.json["cli"]`, which `bake_arm` reads.
+- Then play the registered reads.
+- The strength rule (`rule_fv.py`), every threshold, seed, size and the G2 gate stay UNCHANGED. No bound is widened and
+  no fit is replaced.
+
+Reasons:
+- T is inside the box, and both snapshots agree (R2), so the fit is stable rather than broken.
+- The mechanism reading below points to a different value-target distribution, a named and testable cause, not to a
+  launch error.
+- Today's bake-play step 1 verdict ([record](2026-12-01-rl-value-bake-play-and-raw-init.md)) found the bake to the SL
+  scale worth about 20–25 Elo in play on outcome-only nets. The registered recipe (bake with the generation's own fit)
+  is therefore the best-supported way to play G1.
+
+**Mechanism reading for the miss (a HYPOTHESIS, not established).** The bake applies
+`softmax(logits / T + [0, b, 0])`.
+(`scripts/fit_value_recal.py`: b is added to the draw logit after the temperature).
+- After sharpening by T, the same-recipe stock net L3 needs b = −0.42. That correction REMOVES draw mass to match the
+  SL base.
+- G1, at nearly the same T (0.591 vs L3's 0.630), needs b = +0.51. That correction ADDS draw mass.
+- So, **relative to the same-recipe stock net at nearly the same temperature**, G1's tempered value head puts less draw
+  mass on stock positions than the SL reference wants. Because T itself moves the draw mass, the sign of b alone does
+  not show that G1's RAW head predicts fewer draws than the SL base in absolute terms. Neither net's raw draw
+  probabilities on the panel are banked; they were not measured for this amendment.
+
+Candidate cause: G1's outcome-only value target comes from 8-sim fast games, which draw far less often than the 64-sim
+games of the panel and of every earlier pool. All of the numbers below were computed on CPU from banked files only.
+
+| pool | played by, search | games | draw rate (games) | draw share (stored rows) | collect manifest |
+|---|---|---:|---:|---:|---|
+| pool_C (deep/fast phase B) | `kC_baked.pt`, stock 64 sims | 27,955 | 0.501 | 0.517 | `f5ba4cb3…` |
+| pool_G3 (the panel's source) | `RO_baked.pt`, stock 64 sims | 27,955 | 0.505 | 0.514 | `d4b72b87…` |
+| **fast-volume pool_G1** | `sl_base.pt`, 8-sim fast plies, 64-sim full plies at p = 0.08 | 317,000 | **0.337** | **0.355** | `e3f9a3af…` |
+
+- Draw rates come from each collect's `games.jsonl` (`result` field; the row share weights each game by its `rows`).
+  The 0.337 matches `collect_check_G1.json`'s `decisive_rate` of 0.6628.
+- **The SL base's draw prior is wrong for these games.** The 12-01 draw audit scored each pool's collecting net's
+  stored root WDL against the realised outcomes:
+  - fast-volume rows (SL base; 230,435 rows, 29,402 games): predicted draw mass 0.449 vs realised 0.363, **+8.6
+    points**;
+  - pool_G3 (RO): 0.524 vs 0.522;
+  - pool_C (kC): 0.528 vs 0.521.
+
+  Sources: `~/chess-artifacts/draw-audit-20261201/out/calib_FV.json` [`0763e69c`], `calib_G3.json` [`e697d1ff`],
+  `calib_C.json` [`6a346bce`]. An outcome-only head trained on these rows should therefore move its draw mass down
+  relative to a stock-trained one. That is the direction of the G1 − L3 difference in b.
+- **The fits:** mid b +0.610 → final +0.510, with T 0.577 → 0.591. b moved back toward the anchor over the cosine's
+  second half and stays positive. The fitter's own objective is cross-entropy against the SL base's WDL, not outcome
+  NLL. It fell 0.6272 → 0.5742 at the final.
+- **The panel:** G1's RAW outcome NLL on the stock panel is 0.7302, against the SL base's 0.7780 (Δ −0.0478; 139,949
+  rows, 1,367 games; `panel_G1.check.json`). For scale, G3 moved the same panel 0.7487 → 0.7071 from RO. Whatever
+  its draw mass, G1 fits stock outcomes better than its start. The baked G1's outcome NLL on the panel was
+  not computed.
+- **Not excluded:**
+  - the L3 rate acting on a different row distribution;
+  - fewer TB-adjudicated games (0.48 of games vs pool_G3's 0.55);
+  - a different position mix (7.9 stored rows per game, all at full-search plies, vs about 100 per stock game).
+
+  Nothing here is an intervention, so the cause stays a hypothesis.
+
+**Confound 6 (new, for the verdict): G1's value labels come from weaker, 8-sim play.** Its value target has a different
+draw rate (0.355 of rows) from the 64-sim panel and reads (about 0.42–0.51). The bake maps G1 back to the SL base's scale
+on stock rows, by construction. If G1 fails the strength rule, this is a named candidate cause beside "fast games do not
+give enough signal". The two are to be separated by the mechanism rule: read G1's **raw-policy regret** (the lineage
+bank's deep-SF raw-policy reading) and its **value regret** (`scripts/value_regret.py`) beside Elo. A failure with
+raw-policy regret no worse than the SL base's and value regret worse would point at the value target. Neither reading
+is part of `rule_fv.py`, and neither changes any verdict label.
+
+**G2's gate stays as registered: anchored on G1's own final fit** (`launch_fv.sh:352`, `fits_G1/recal_final.json`). With
+a = ln 0.5914349 = −0.52524 and c = +0.51001, the min/max form gives:
+- **T ∈ [0.3498, 1.6908]** (ln T ∈ [2a, −a]);
+- **b ∈ [−0.5100, +1.0200]** ([−c, 2c]; the anchor is on the positive side, so the min/max keep the box non-empty);
+- R2 bound 0.1363.
+
+G2's fit is against `G1_baked.pt` as the reference, so its b measures G2 relative to baked G1. Both anchor components
+are far from the identity (|a| 0.525, |c| 0.510 ≥ 0.01), so the anchor is usable.
+
+**Operator mechanics: no launcher or bank change.** What reads the gate's result, checked by reading the bank on 12-02:
+- `launch_fv.sh:92` refuses (81) on any top-level `$D/HOLD_*`. The glob does not descend, so a hold moved into
+  `run/aborted_<UTC>/` no longer matches.
+- lib23's `step` (`common23/lib23.sh:147-154`) skips a step iff the first field of `$D/<name>.exit` is `0`. It is the
+  only reader of `bounds_1.exit`. Each `step` call names its own exit file exactly, so `bounds_1.exit.r1miss` is never
+  read.
+- `bounds_g` (`launch_fv.sh:351-354`) writes `recal_bounds_G<g>.json` and returns the script's exit code; nothing else
+  in it reads the gate result. **Nothing reads `recal_bounds_G1.json`**:
+  - grep for `recal_bounds_G`, `bounds_1` and `HOLD_RECAL` over `launch_fv.sh`, `rule_fv.py`, `contrast_fv.py`,
+    `recal_bounds_fv.py`, the other bank scripts, `common23/` and `rl-sibling-compact/launch_sc.sh` finds only the
+    writer;
+  - the sibling bank runs `recal_bounds_fv.py` on its own arm S, anchored on L3's fit.
+
+  The file stays as written (`"ok": false`), as the record of the miss.
+- `bake_G1` = lib23's `bake_arm G1` (`lib23.sh:92-96`). It reads `fits_G1/recal_final.json["cli"]`, i.e.
+  `0.5914348960047238,0.5100100994110106`, the decided (T, b). It runs with `CUDA_VISIBLE_DEVICES=` empty, after the
+  `step` re-guard.
+- G2's bounds read `fits_G1/recal_final.json` (`launch_fv.sh:352`), not the gate JSON.
+- `rule_fv.py` reads only the contrast files passed to it, `continue_g2` reads only `decision_1.json`, and `run/exit` /
+  `exit.history` are written by the exit trap and never read.
+- `run/inputs.txt` is unchanged, so the 84 check passes.
+
+The procedure, run only after this amendment merges, with no fv, bake-play or sibling launcher running. The guard
+takes fv's `.gpu_launch.lock`, so a held lock refuses with 9.
+
+```bash
+FV=$HOME/chess-artifacts/operations/rl-fast-volume
+U=$(date -u +%Y%m%dT%H%M%SZ)
+# 0. preconditions: the only hold is HOLD_RECAL_G1; the last exit is bounds_1's; the launcher is the registered file
+ls $FV/run/HOLD_* $FV/run/STOP $FV/run/STAGE_STOP $FV/run/pool_G*/STOP $FV/run/bench*/STOP 2>/dev/null   # expect only run/HOLD_RECAL_G1
+cat $FV/run/exit $FV/run/bounds_1.exit                              # expect "1 2026-12-02T11:05:52-05:00" twice
+echo "313a9bdf2a83491a783516769c47404c09ea3e571bf8780f1956dea2cf24e300  $FV/launch_fv.sh" | sha256sum -c
+# 1 + 2. move the hold aside; keep the original bounds_1 exit (never overwritten); write the owner's 0.
+# Idempotent: a second run moves nothing, keeps the first .r1miss, checks it still reads 1, rewrites the 0 line.
+# Each line runs only if the one before succeeded (an explicit && chain: `set -e` is inert inside a tested subshell).
+{ if [ -e $FV/run/HOLD_RECAL_G1 ]; then mkdir $FV/run/aborted_$U && mv $FV/run/HOLD_RECAL_G1 $FV/run/aborted_$U/; fi; } &&
+  [ ! -e $FV/run/HOLD_RECAL_G1 ] &&
+  { [ -e $FV/run/bounds_1.exit.r1miss ] || cp -p $FV/run/bounds_1.exit $FV/run/bounds_1.exit.r1miss; } &&
+  [ "$(cut -d' ' -f1 $FV/run/bounds_1.exit.r1miss)" = 1 ] &&
+  echo "0 $(date -Is) owner decision: Amendment 2, PR #1669" > $FV/run/bounds_1.exit &&
+  echo STEP12_OK || echo "STEP12 FAILED: stop; do not go on to step 3"
+# 3. the fv release line, FIRST in the file (the guard reads the first fv line); older fv lines removed, a copy kept.
+#    Pre-check: five samples each <= 3,884 MiB and < 7 % (inside the arena gate's 3,894 MiB / 10 % and the band below).
+for i in 1 2 3 4 5; do nvidia-smi --query-gpu=memory.used,utilization.gpu --format=csv,noheader,nounits; sleep 1; done
+cp -p $FV/GPU_RELEASED_BY_OPERATOR $FV/GPU_RELEASED_BY_OPERATOR.$U
+{ echo "fv idle_mib=3450 $(date -Is)"; grep -v '^fv ' $FV/GPU_RELEASED_BY_OPERATOR.$U; } > $FV/GPU_RELEASED_BY_OPERATOR
+# 4. relaunch the registered launcher unchanged (mode 0744 since 12-02 11:09 EST; content unchanged), with the GPU
+#    visible (launch_fv.sh refuses an EMPTY CUDA_VISIBLE_DEVICES, exit 94), no harness overrides, and all 32 CPUs
+#    (the agents' tree is pinned to CPUs 0-15)
+unset VF_PY VF_TEST_MEMINFO
+env -u CUDA_VISIBLE_DEVICES taskset -c 0-31 setsid nohup $FV/launch_fv.sh >> $FV/run/fv.log 2>&1 < /dev/null &
+# 5. verify after about a minute
+grep -E 'skip bounds_1 \(exit 0\)|run bake_G1' $FV/run/resume.log | tail -2   # expect "skip bounds_1 (exit 0)" then "run bake_G1"
+P=$(cat $FV/run/fv.pid); kill -0 $P && taskset -pc $P                            # alive; "current affinity list: 0-31"
+grep -E '^(REFUSED|NOT AUTHORISED)' $FV/run/fv.log | tail -1                       # expect nothing new
+```
+
+- **Why `idle_mib=3450`.** It is the chosen baseline every launch of this bank has used, not a fresh reading. The
+  guard's band is then [2,938, 4,986] MiB, which covers both the quiet and the busy desktop readings.
+
+- **Expected resume.** Every step up to and including `bounds_1` is skipped (exit 0). `bake_G1` runs on CPU, a few
+  minutes. Then `stage_gate read_G1`, the 4-game `msmoke_1`, `r1SL` (12,800 games), `read_1` and `decide_1`.
+- **Launch inside the arena's own gate.** Each seat runs `utils/gpu_gate.py` at the pin: at most 3,894 MiB used and
+  utilisation < 10 % (no `GPU_IDLE_BASELINE`). Otherwise the first seat is refused (exit 8) and left PARTIAL; move its
+  files aside as the launcher says.
+
+**GPU budget of what remains.** Rates measured on 12-01/02: 64-sim seats about 4,810 games/h (bake-play's 25,600 games
+in 5 h 19 min). G1's collect took 14.4 h wall (`collect_1` 07:33 → 21:58 EST). G1's CPU stages took 1.6 h,
+smoke + train 1.4 h, and panel + fits 0.4 h.
+
+| remaining stage | runs | hours |
+|---|---|---:|
+| `bake_G1` (CPU, GPU held idle) | always | 0.1 |
+| `msmoke_1` + `r1SL` G1 vs SL, 12,800 | always | 2.7 |
+| G2 collect, 317,000 games | only if `decide_1` continues (UB(G1 vs SL) ≥ +8.5) | 14.4 |
+| G2 CPU stages (ckcollect, retarget, rt_check, rt_fidelity, plan) | same | 1.6 |
+| G2 smoke, train, panel, fits, bounds, bake | same | 1.9 |
+| `r2G1` + `r2SL`, 2 × 12,800 | same | 5.3 |
+| reported: `r1W` G1 vs W, 4,800 | always | 1.0 |
+| **total if G1 stops the run** | | **≈ 3.8** |
+| **total if G2 runs** | | **≈ 27** |
+
+Without the CPU stages (about 1.7 h with the GPU held idle), the GPU work if G2 runs is about 25.3 h. That is inside
+the registered caps' remaining lines: 2.8 + 16 + 1.0 + 5.5 + 1.0 = 26.3 h. The CPU stages take longer than the
+registered "about 0.4 h per generation" because Stage 0 chose 317,000 games rather than about 230,000.
 
 ## Why
 
@@ -372,6 +569,9 @@ At this size the expected 95 % half-width is about ±4.5 Elo (G3's 9,600-game re
 4. **The recal anchor of G1 is a different run's fit** (the LR-chosen arm or W), on the same rows and reference.
 5. **One seed per generation,** and no stock-collect control arm at equal GPU-hours. G1 vs W is the nearest
    comparison, and it is reported only.
+6. **(Amendment 2) G1's value labels come from 8-sim play** (0.355 draw share of rows vs about 0.51 in the stock
+   pools). The bake maps G1 back to the SL scale on stock rows. If G1 fails, separate this from "fast games carry too
+   little signal" by raw-policy regret and value regret beside Elo; see Amendment 2.
 
 ## Recovery
 
