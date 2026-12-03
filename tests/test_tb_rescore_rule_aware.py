@@ -14,6 +14,7 @@ so the tablebase and offline-script tests also run without torch.
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -30,8 +31,11 @@ from chess_anti_engine.tablebase import (
     rescore_game_rule_aware,
     rescore_game_samples,
 )
+from chess_anti_engine.utils import syzygy_config
 from chess_anti_engine.utils.syzygy_config import (
     SYZYGY_RESCORE_MODES,
+    effective_rescore_path,
+    refuse_unread_rescore_path,
     validate_selfplay_syzygy,
 )
 
@@ -170,8 +174,6 @@ def test_mode_lists_agree_and_bad_settings_are_refused() -> None:
     assert set(RESCORE_DRAW_RULES) == {"threefold", "claimable"}  # #1604's names
     with pytest.raises(ValueError, match="syzygy_rescore_mode must be one of"):
         validate_selfplay_syzygy({"syzygy_rescore_mode": "latest"})
-    with pytest.raises(ValueError, match="read only by syzygy_rescore_mode=rule_aware"):
-        validate_selfplay_syzygy({"syzygy_path": TB, "syzygy_rescore_path": TB})
     with pytest.raises(ValueError, match="needs syzygy_rescore_path or syzygy_path"):
         validate_selfplay_syzygy({"syzygy_rescore_mode": "rule_aware"})
     with pytest.raises(ValueError, match="non-empty string"):
@@ -187,6 +189,35 @@ def test_mode_lists_agree_and_bad_settings_are_refused() -> None:
                                   "syzygy_rescore_path": TB})
     validate_selfplay_syzygy({"syzygy_rescore_mode": "rule_aware", "syzygy_path": TB})
     validate_selfplay_syzygy({})
+
+
+def test_a_stale_rescore_path_is_refused_as_written_but_inert_in_a_trial_config(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    # #1616 review M1. The yaml TEXT that writes a path without rule_aware is
+    # refused (class (a)) with the revert recipe. A trial's accumulated config
+    # holds one legitimately after that recipe (a deleted line keeps its old
+    # value), so there it is inert: validated, dropped, warned once.
+    from chess_anti_engine.utils.config_yaml import flatten_run_config_defaults
+
+    monkeypatch.setattr(syzygy_config, "_WARNED_INERT_RESCORE_PATHS", set())
+    stale = {"syzygy_path": TB, "syzygy_rescore_mode": "last_wdl", "syzygy_rescore_path": "/tables/stale"}
+    with pytest.raises(ValueError, match="delete the syzygy_rescore_path line"):
+        flatten_run_config_defaults({"selfplay": {"syzygy_rescore_path": "/tables/stale"}})
+    with pytest.raises(ValueError, match="read only by syzygy_rescore_mode=rule_aware"):
+        flatten_run_config_defaults({"selfplay": {k: v for k, v in stale.items() if k != "syzygy_path"}})
+    with pytest.raises(ValueError, match="read only by syzygy_rescore_mode=rule_aware"):
+        refuse_unread_rescore_path(stale)
+    validate_selfplay_syzygy(stale)
+    with caplog.at_level(logging.WARNING, logger=syzygy_config.__name__):
+        assert effective_rescore_path(stale) is None
+        assert effective_rescore_path(stale) is None
+    assert sum("is inert" in r.getMessage() for r in caplog.records) == 1  # once per value
+    assert effective_rescore_path({**stale, "syzygy_rescore_mode": "rule_aware"}) == "/tables/stale"
+    assert effective_rescore_path({"syzygy_rescore_mode": "rule_aware", "syzygy_path": TB}) is None
+    assert effective_rescore_path({}) is None
+    with pytest.raises(ValueError, match="non-empty string"):
+        effective_rescore_path({"syzygy_rescore_path": " "})
 
 
 # ── finalize integration + config plumbing (torch) ───────────────────────────
@@ -302,36 +333,12 @@ def test_game_config_refuses_settings_it_would_ignore() -> None:
         GameConfig(syzygy_outcome_mode="rule50_match_v1", syzygy_path=TB, syzygy_rescore_mode="rule_aware")
 
 
-def test_yaml_keys_reach_the_trainer_game_config_and_the_worker() -> None:
-    # yaml -> loader -> TrialConfig -> _play_batch_kwargs GameConfig, and
-    # yaml -> published reco -> the worker's own GameConfig. Each hop fails
-    # this test if it drops a key (the rule_aware value is not the default).
-    import logging
+def _worker_game_config(reco: dict[str, Any]) -> Any:
+    """The GameConfig a worker session builds from a published reco."""
     import threading
 
-    from chess_anti_engine.model import ModelConfig
-    from chess_anti_engine.selfplay.config import GameConfig
-    from chess_anti_engine.tune.distributed_runtime import build_recommended_worker
-    from chess_anti_engine.tune.trainable_config_ops import _play_batch_kwargs
-    from chess_anti_engine.tune.trial_config import TrialConfig
-    from chess_anti_engine.utils.config_yaml import flatten_run_config_defaults
     from chess_anti_engine.worker import WorkerSession
 
-    flat = flatten_run_config_defaults(
-        {"selfplay": {"syzygy_rescore_mode": "rule_aware", "syzygy_rescore_path": "/tables/7"}},
-    )
-    assert (flat["syzygy_rescore_mode"], flat["syzygy_rescore_path"]) == ("rule_aware", "/tables/7")
-    with pytest.raises(ValueError, match="read only by syzygy_rescore_mode=rule_aware"):
-        flatten_run_config_defaults({"selfplay": {"syzygy_rescore_path": "/tables/7"}})  # class (a)
-
-    cfg = {"syzygy_rescore_mode": "rule_aware", "syzygy_rescore_path": "/tables/7"}
-    tc = TrialConfig.from_dict(cfg)
-    assert (tc.syzygy_rescore_mode, tc.syzygy_rescore_path) == ("rule_aware", "/tables/7")
-    game = _play_batch_kwargs(tc)["game"]
-    assert (game.syzygy_rescore_mode, game.syzygy_rescore_path) == ("rule_aware", "/tables/7")
-
-    reco = dict(build_recommended_worker(config=cfg, model_cfg=ModelConfig(), sf_nodes=5000, mcts_simulations=32))
-    assert (reco["syzygy_rescore_mode"], reco["syzygy_rescore_path"]) == ("rule_aware", "/tables/7")
     session = object.__new__(WorkerSession)
     session.log = logging.getLogger("test.tb_rescore_rule_aware")
     session.args = cast(Any, SimpleNamespace())
@@ -340,14 +347,221 @@ def test_yaml_keys_reach_the_trainer_game_config_and_the_worker() -> None:
     session.opening_fen_list_path = None
     session._dole_lock = threading.Lock()
     cfgs, _sf = WorkerSession._build_selfplay_configs(session, reco)
-    worker_game = cast(GameConfig, cfgs["game"])
+    return cfgs["game"]
+
+
+def _reco(config: dict[str, Any]) -> dict[str, Any]:
+    from chess_anti_engine.model import ModelConfig
+    from chess_anti_engine.tune.distributed_runtime import build_recommended_worker
+
+    return dict(build_recommended_worker(config=config, model_cfg=ModelConfig(), sf_nodes=5000, mcts_simulations=32))
+
+
+def test_yaml_keys_reach_the_trainer_game_config_and_the_worker() -> None:
+    # yaml -> loader -> TrialConfig -> _play_batch_kwargs GameConfig, and
+    # yaml -> published reco -> the worker's own GameConfig, all from the
+    # loader's own output. Each hop fails this test if it drops a key (the
+    # rule_aware value is not the default).
+    from chess_anti_engine.tune.trainable_config_ops import _play_batch_kwargs
+    from chess_anti_engine.tune.trial_config import TrialConfig
+    from chess_anti_engine.utils.config_yaml import flatten_run_config_defaults
+
+    flat = flatten_run_config_defaults(
+        {"selfplay": {"syzygy_rescore_mode": "rule_aware", "syzygy_rescore_path": "/tables/7"}},
+    )
+    assert (flat["syzygy_rescore_mode"], flat["syzygy_rescore_path"]) == ("rule_aware", "/tables/7")
+    with pytest.raises(ValueError, match="read only by syzygy_rescore_mode=rule_aware"):
+        flatten_run_config_defaults({"selfplay": {"syzygy_rescore_path": "/tables/7"}})  # class (a)
+
+    tc = TrialConfig.from_dict(flat)
+    assert (tc.syzygy_rescore_mode, tc.syzygy_rescore_path) == ("rule_aware", "/tables/7")
+    game = _play_batch_kwargs(tc)["game"]
+    assert (game.syzygy_rescore_mode, game.syzygy_rescore_path) == ("rule_aware", "/tables/7")
+
+    reco = _reco(flat)
+    assert (reco["syzygy_rescore_mode"], reco["syzygy_rescore_path"]) == ("rule_aware", "/tables/7")
+    worker_game = _worker_game_config(reco)
     assert (worker_game.syzygy_rescore_mode, worker_game.syzygy_rescore_path) == ("rule_aware", "/tables/7")
 
-    default = dict(build_recommended_worker(config={}, model_cfg=ModelConfig(), sf_nodes=5000, mcts_simulations=32))
+    default = _reco(flatten_run_config_defaults({}))
     assert (default["syzygy_rescore_mode"], default["syzygy_rescore_path"]) == ("last_wdl", None)
-    cfgs, _sf = WorkerSession._build_selfplay_configs(session, default)
-    assert cast(GameConfig, cfgs["game"]).syzygy_rescore_mode == "last_wdl"
+    assert _worker_game_config(default).syzygy_rescore_mode == "last_wdl"
     assert TrialConfig.from_dict({}).syzygy_rescore_mode == "last_wdl"
+
+
+def test_turning_rule_aware_off_survives_the_real_reloader_and_a_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    # #1616 review M1, through the real reloader. Launch with rule_aware and a
+    # rescore path, then revert by writing last_wdl and deleting the path line.
+    # The overlay is add/update-only, so the trial config keeps the old path:
+    # every consumer must treat it as inert, not die on it (class (b)).
+    import yaml
+
+    from chess_anti_engine.tune.trainable_config_ops import _play_batch_kwargs, _reload_yaml_into_config
+    from chess_anti_engine.tune.trial_config import TrialConfig
+
+    monkeypatch.setattr(syzygy_config, "_WARNED_INERT_RESCORE_PATHS", set())
+    path = tmp_path / "run.yaml"
+
+    def write(**selfplay: object) -> None:
+        path.write_text(yaml.safe_dump({"selfplay": {"syzygy_path": TB, **selfplay}}))
+
+    write(syzygy_rescore_mode="rule_aware", syzygy_rescore_path="/tables/big")
+    config: dict[str, Any] = {}
+    _reload_yaml_into_config(config, str(path), live_reload=False)  # launch
+    assert (config["syzygy_rescore_mode"], config["syzygy_rescore_path"]) == ("rule_aware", "/tables/big")
+    assert TrialConfig.from_dict(config).syzygy_rescore_path == "/tables/big"
+
+    # Keeping the path line while writing last_wdl: the yaml contradicts
+    # itself, the whole reload is rejected, nothing moves.
+    write(syzygy_rescore_mode="last_wdl", syzygy_rescore_path="/tables/big")
+    with caplog.at_level(logging.WARNING):
+        _reload_yaml_into_config(config, str(path), live_reload=True)
+    assert "YAML reload failed" in caplog.text
+    assert config["syzygy_rescore_mode"] == "rule_aware"
+
+    # The documented revert. Live: restart-only, like syzygy_outcome_mode --
+    # skipped and announced, and the next iteration's TrialConfig still builds.
+    write(syzygy_rescore_mode="last_wdl")
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        _reload_yaml_into_config(config, str(path), live_reload=True)
+    assert config["syzygy_rescore_mode"] == "rule_aware"
+    assert any("syzygy_rescore_mode" in r.getMessage() and "requires restart" in r.getMessage()
+               for r in caplog.records), caplog.text
+    TrialConfig.from_dict(config)
+
+    # Restart / --resume: the startup overlay applies last_wdl; the deleted
+    # path line leaves its value behind, and it is inert everywhere.
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        _reload_yaml_into_config(config, str(path), live_reload=False)
+        assert (config["syzygy_rescore_mode"], config["syzygy_rescore_path"]) == ("last_wdl", "/tables/big")
+        tc = TrialConfig.from_dict(config)
+        assert (tc.syzygy_rescore_mode, tc.syzygy_rescore_path) == ("last_wdl", None)
+        game = _play_batch_kwargs(tc)["game"]
+        assert (game.syzygy_rescore_mode, game.syzygy_rescore_path) == ("last_wdl", None)
+        reco = _reco(config)
+        assert (reco["syzygy_rescore_mode"], reco["syzygy_rescore_path"]) == ("last_wdl", None)
+        assert _worker_game_config(reco).syzygy_rescore_path is None
+        # A manifest that still carries the path (hand edit) is inert at the worker too.
+        assert _worker_game_config({**reco, "syzygy_rescore_path": "/tables/big"}).syzygy_rescore_path is None
+    assert any("is inert" in r.getMessage() for r in caplog.records), caplog.text
+
+
+def test_the_rescore_keys_are_restart_only_like_the_outcome_mode(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    # A label-changing arm does not switch inside a running trial: a live add
+    # is skipped with a "requires restart" warning, and the startup/resume
+    # overlay applies it (#1616 review m3).
+    import yaml
+
+    from chess_anti_engine.tune.trainable_config_ops import _reload_yaml_into_config, restart_required_config_keys
+
+    keys = ("syzygy_rescore_mode", "syzygy_rescore_path")
+    assert set(keys) <= restart_required_config_keys()
+    path = tmp_path / "run.yaml"
+    path.write_text(yaml.safe_dump({"selfplay": {
+        "syzygy_path": TB, "syzygy_rescore_mode": "rule_aware", "syzygy_rescore_path": TB,
+    }}))
+    config: dict[str, Any] = {"syzygy_path": TB}
+    with caplog.at_level(logging.WARNING):
+        _reload_yaml_into_config(config, str(path), live_reload=True)
+    for key in keys:
+        assert key not in config
+        assert any(key in r.getMessage() and "requires restart" in r.getMessage() for r in caplog.records), key
+    _reload_yaml_into_config(config, str(path), live_reload=False)
+    assert (config["syzygy_rescore_mode"], config["syzygy_rescore_path"]) == ("rule_aware", TB)
+
+
+# ── play_batch: session refusal and the proof-of-effect observations (torch) ──
+
+
+def _play_one(**overrides: Any):
+    import numpy as np
+
+    from chess_anti_engine.selfplay import play_batch
+    from chess_anti_engine.selfplay.config import DiffFocusConfig, GameConfig, SearchConfig
+    from chess_anti_engine.selfplay.opening import OpeningConfig
+    from tests.selfplay_helpers import FakeStockfish, UniformPolicyValueModel
+
+    args: dict[str, Any] = {
+        "model": UniformPolicyValueModel().eval(), "device": "cpu",
+        "rng": np.random.default_rng(7), "stockfish": FakeStockfish([0.0, 1.0, 0.0]),
+        "games": 1, "target_games": 1,
+        "search": SearchConfig(simulations=1, playout_cap_fraction=1.0, fast_simulations=1),
+        "opening": OpeningConfig(random_start_plies=0),
+        "diff_focus": DiffFocusConfig(enabled=False),
+        "game": GameConfig(max_plies=2, selfplay_fraction=1.0),
+    }
+    args.update(overrides)
+    return play_batch(**args)
+
+
+def test_a_tablebase_blind_rule_aware_session_is_refused(tmp_path: Path) -> None:
+    # #1616 review m2: an empty directory opens fine (every game would read
+    # no_deciding_position) and a missing one fails only per game, while the
+    # shard would be stamped "+rule_aware". Refused before any game.
+    from chess_anti_engine.selfplay.config import GameConfig
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    for blind in (str(empty), str(tmp_path / "missing"), f"{TB}:{empty}"):
+        game = GameConfig(max_plies=2, selfplay_fraction=1.0, syzygy_rescore_mode="rule_aware",
+                          syzygy_rescore_path=blind)
+        with pytest.raises(ValueError, match="tablebase-BLIND"):
+            _play_one(game=game)
+    with pytest.raises(ValueError, match="tablebase-BLIND"):  # falls back to syzygy_path
+        _play_one(game=GameConfig(max_plies=2, selfplay_fraction=1.0, syzygy_path=str(empty),
+                                  syzygy_rescore_mode="rule_aware"))
+
+
+def test_a_rule_aware_decision_reaches_outcome_stats_provenance_and_the_stamp(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # #1616 review m1: the outcome keys and provenance fields are the arm's
+    # proof of effect. The rescore itself is faked; the plumbing is real.
+    from dataclasses import replace
+
+    from chess_anti_engine.selfplay import finalize as finalize_module
+    from chess_anti_engine.tablebase import RuleAwareRescore
+
+    calls: list[tuple[str, str]] = []
+
+    def fake(_start: chess.Board, _moves: list[chess.Move], recorded: str, path: str, *, draw_rule: str):
+        calls.append((path, draw_rule))
+        return RuleAwareRescore(result="0-1", recorded_result=recorded, reason="tb_position", ply=7, fen=_KQK)
+
+    monkeypatch.setattr(finalize_module, "rescore_game_rule_aware", fake)
+
+    def enable(state: Any) -> None:
+        state.game = replace(state.game, syzygy_path=TB, syzygy_rescore_mode="rule_aware")
+
+    observed: list[Any] = []
+    completed: list[Any] = []
+    _, stats = _play_one(on_state_ready=enable, on_game_provenance=observed.append,
+                         on_game_complete=completed.append)
+    assert calls == [(TB, "threefold")]
+    audit = observed[0]
+    assert (audit.result, audit.tablebase_rescore_result) == ("0-1", "0-1")
+    assert (audit.tablebase_rescore_reason, audit.tablebase_rescore_ply, audit.tablebase_rescore_fen) == (
+        "tb_position", 7, _KQK)
+    assert audit.syzygy_outcome_mode == completed[0].syzygy_outcome_mode == "rule50_v1+rule_aware"
+    for got in (completed[0].outcome_stats, stats.outcome_stats):
+        assert got.get("tb_rescore_rule_aware_tb_position") == 1
+        assert got.get("tb_rescore_rule_aware_changed") == 1
+
+    # The default mode emits none of it.
+    observed.clear()
+    completed.clear()
+    _, stats = _play_one(on_state_ready=lambda state: setattr(state, "game", replace(state.game, syzygy_path=TB)),
+                         on_game_provenance=observed.append, on_game_complete=completed.append)
+    assert calls == [(TB, "threefold")]
+    assert (observed[0].tablebase_rescore_reason, observed[0].tablebase_rescore_ply) == (None, None)
+    assert observed[0].syzygy_outcome_mode == "rule50_v1"
+    assert not any(k.startswith("tb_rescore_rule_aware") for k in stats.outcome_stats)
 
 
 # ── offline twin over banked game logs (torch-free) ──────────────────────────
@@ -414,3 +628,23 @@ def test_offline_script_refuses_rows_it_cannot_read_faithfully(tmp_path: Path) -
         rescore_game_record({**row, "uci": ["a1a3"]}, TB, draw_rule="threefold")
     with pytest.raises(SystemExit):  # --draw-rule is required
         main(["--games", "g", "--tables", TB, "--out", str(tmp_path / "o")])
+
+
+def test_offline_script_refuses_a_tablebase_blind_table_set(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    # #1616 review m2: an empty directory opens fine and would report
+    # no_deciding_position for a game the real tables rescore.
+    from scripts.tb_rescore_games import main
+
+    games = tmp_path / "games.jsonl"
+    games.write_text(json.dumps({"start_fen": _KQK, "uci": _SHUFFLE[:3], "result": "1/2-1/2"}) + "\n")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    out = tmp_path / "decisions.jsonl"
+    for blind in (str(empty), str(tmp_path / "missing"), f"{TB}:{empty}"):
+        assert main(["--games", str(games), "--tables", blind, "--draw-rule", "threefold", "--out", str(out)]) == 2
+        assert "tablebase-BLIND" in capsys.readouterr().err
+    assert not out.exists()
+    assert main(["--games", str(games), "--tables", TB, "--draw-rule", "threefold", "--out", str(out)]) == 0
+    assert json.loads(out.read_text())["result"] == "1-0"
