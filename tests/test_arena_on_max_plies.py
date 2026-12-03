@@ -278,9 +278,15 @@ def test_the_draw_rule_is_recorded_and_only_a_new_rule_enters_the_fingerprint(tm
     if rule == "claimable":
         assert "draw_rule" not in settings
         assert "DrawRule" not in g.headers
+        # The strict search's leaf DTZ draw value (#1622 follow-up) is not used
+        # under claimable: the fingerprint stays byte for byte, the row says so.
+        assert "syzygy_leaf_dtz_draw" not in settings
+        assert rec["syzygy_leaf_dtz_draw"] is None
     else:
         assert settings["draw_rule"] == rule
         assert g.headers["DrawRule"] == rule
+        assert settings["syzygy_leaf_dtz_draw"] == arena.SYZYGY_LEAF_DTZ_DRAW
+        assert rec["syzygy_leaf_dtz_draw"] == arena.SYZYGY_LEAF_DTZ_DRAW
 
 
 def test_arena_default_draw_rule_is_threefold() -> None:
