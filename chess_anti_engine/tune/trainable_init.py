@@ -510,6 +510,15 @@ def _check_resume_load_report(
         )
         print(msg, flush=True)
         log.warning(msg)
+    if report.torch_rng_cuda_unrecorded:
+        msg = (
+            f"[trial] WARNING: resume from {ckpt_dir}: CUDA resume of a checkpoint "
+            "that recorded no CUDA generator state (written without CUDA "
+            "initialised) -- torch's CPU generator was restored; the CUDA "
+            "generators continue from this process's seed"
+        )
+        print(msg, flush=True)
+        log.warning(msg)
     if not report.torch_rng_recorded:
         msg = (
             f"[trial] WARNING: resume from {ckpt_dir}: trainer.pt records no torch "
@@ -1208,13 +1217,46 @@ def _check_replay_identity(*, restore: RestoreResult, replay_shard_dir: Path) ->
                 f"replay directory {replay_shard_dir} matches the checkpoint's record "
                 "(a stale acknowledgement); unset it"
             )
-        restore.replay_check = "verified"
+        restore.replay_check = "verified_no_overlap" if check.no_overlap else "verified"
+        if check.no_overlap and check.recorded_shards == 0:
+            msg = (
+                f"[trial] WARNING: resume: the checkpoint recorded an empty replay "
+                f"window, so nothing ties the {check.newer} shard(s) now in "
+                f"{replay_shard_dir} to it; they pass on index order alone. Result "
+                "row: resume_replay_check=verified_no_overlap."
+            )
+            print(msg, flush=True)
+            log.warning(msg)
+        elif check.no_overlap:
+            msg = (
+                f"[trial] WARNING: resume: no shard of the checkpoint's recorded replay "
+                f"window survives intact in {replay_shard_dir}; its {check.newer} newer "
+                "shard(s) pass on index order alone. A full window rollover since the "
+                "checkpoint (resuming a checkpoint older than one window) looks like "
+                "this, and so does a different directory whose shard indices are all "
+                "higher. Nothing in it is deleted. Result row: "
+                "resume_replay_check=verified_no_overlap."
+            )
+            print(msg, flush=True)
+            log.warning(msg)
     trimmed = check.trimmed
-    if check.half_deleted is not None and not problems:
+    # The resume deletes the half-deleted shard only when nothing was refused
+    # AND a recorded shard survives intact to tie the directory to the record.
+    # An accepted refusal ("exactly as it is now") or no overlap leaves the
+    # directory as it is; the buffer tracks the shard and trims it by its own
+    # window rule. Nothing else is ever removed here (links included).
+    tidy = not problems and not check.no_overlap
+    kept_why = (
+        f"under {RESUME_ACCEPT_REPLAY_ENV}" if problems
+        else "with no recorded shard intact (verified_no_overlap)"
+    )
+    if check.half_deleted is not None and tidy:
         # Finish the deletion the crashed trim started, so the buffer does not
-        # track (or try to load) a damaged shard. Only on a clean trim shape:
-        # `verify_replay_identity` reports a half-deleted shard only while other
-        # shards still hold rows, and a refusal (raised above) deletes nothing.
+        # track (or try to load) a damaged shard. `verify_replay_identity`
+        # reports a half-deleted shard only for the oldest survivor: a real
+        # directory reading 0 of its recorded rows with some of its files
+        # provably gone (what a killed rmtree leaves), while other shards still
+        # hold rows.
         delete_shard_path(replay_shard_dir / check.half_deleted)
         msg = (
             f"[trial] WARNING: resume: {check.half_deleted} was left partly deleted by "
@@ -1223,12 +1265,11 @@ def _check_replay_identity(*, restore: RestoreResult, replay_shard_dir: Path) ->
         print(msg, flush=True)
         log.warning(msg)
     elif check.half_deleted is not None:
-        # Accepted by fingerprint "exactly as it is now": delete nothing more.
-        # The buffer tracks the short shard and trims it by its own window rule.
         trimmed -= 1
         msg = (
-            f"[trial] WARNING: resume: {check.half_deleted} reads fewer rows than "
-            f"recorded; under {RESUME_ACCEPT_REPLAY_ENV} it is left as it is"
+            f"[trial] WARNING: resume: {check.half_deleted} reads 0 of its "
+            f"{check.half_deleted_recorded_rows} recorded rows (a window trim that did "
+            f"not finish); {kept_why} it is left as it is"
         )
         print(msg, flush=True)
         log.warning(msg)
