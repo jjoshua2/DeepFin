@@ -54,7 +54,8 @@ def test_the_follow_set_is_exactly_what_the_server_launch_writes() -> None:
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "update" and node.args
                 and isinstance(node.args[0], ast.Dict)):
-            written |= {k.value for k in node.args[0].keys if isinstance(k, ast.Constant)}
+            written |= {k.value for k in node.args[0].keys
+                        if isinstance(k, ast.Constant) and isinstance(k.value, str)}
     assert written == set(harness.RESUME_FOLLOW_LAUNCH_KEYS)
 
 
