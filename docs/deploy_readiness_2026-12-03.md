@@ -25,7 +25,7 @@ probe ran on CPU (`CUDA_VISIBLE_DEVICES=`), on copies.
 
 ## Verdict first
 
-**NO-GO today, on five blockers (§7).** Four are cheap to clear; one is a code fix before resuming from a copy. With them cleared and the pins below, I put
+**NO-GO today, on five blockers (§7).** All are cheap to clear now that #1685 is merged (`8e0808309`); blocker 2 is the deploy checkout being at main ≥ `8e0808309`. With them cleared and the pins below, I put
 the chance that a restart onto main comes up and trains 24 h without intervention at **≈ 55 %**.
 
 The config, the checkpoint and the extensions all pass on CPU. **What nobody has run is main's distributed
@@ -87,7 +87,7 @@ boundary could then come from either change.
 
 | Restart | What happens on main | Observation |
 |---|---|---|
-| **First:** from live `checkpoint_000727` (pre-#1627) | Strict resume restores model, optimizer, scheduler, ZClip, PID and RNG. Replay check: `unrecorded` (WARNING, no check, nothing deleted). torch RNG: `unrecorded` (WARNING). | `scripts/strict_resume.py` from main `d8701c0ff`, re-run at `a7146ec4b` with freshly built extensions (same result; the §1 dry-run also re-passes at 330 keys), under `/usr/bin/python3` (the interpreter `train.sh` uses: torch 2.11.0+cu128, Ray 2.53.0). Inputs: copied sidecars, archive `trainer.pt`/`holdout.npz` by symlink, `<pinned>`. Result: `startup_source=checkpoint step=187763 tensors=494 equal=494 missing=0 skipped=0 unexpected=0 opt=True sched=True zclip=True`, `_SqrtReleaseLRScheduler` with every position field, `replay_identity=unrecorded`, `pid_nodes=75000`, rc 0. |
+| **First:** from live `checkpoint_000727` (pre-#1627) | Strict resume restores model, optimizer, scheduler, ZClip, PID and RNG. Replay check: `unrecorded` (WARNING, no check, nothing deleted), so a wrong replay root would open a short buffer without refusing. **Gate 1 covers this:** it compares the opened buffer's `len(buf)` and `tracked_shards` with the counts the freeze recorded (§7, launch). torch RNG: `unrecorded` (WARNING). | `scripts/strict_resume.py` from main `d8701c0ff`, re-run at `a7146ec4b` with freshly built extensions (same result; the §1 dry-run also re-passes at 330 keys), under `/usr/bin/python3` (the interpreter `train.sh` uses: torch 2.11.0+cu128, Ray 2.53.0). Inputs: copied sidecars, archive `trainer.pt`/`holdout.npz` by symlink, `<pinned>`. Result: `startup_source=checkpoint step=187763 tensors=494 equal=494 missing=0 skipped=0 unexpected=0 opt=True sched=True zclip=True`, `_SqrtReleaseLRScheduler` with every position field, `replay_identity=unrecorded`, `pid_nodes=75000`, rc 0. |
 | **Second:** from a checkpoint main wrote | `trainer.pt` carries `torch_rng` (restored, or CPU-only on a CPU resume). `replay_identity.json` is checked against the replay dir before the buffer opens. Newer shards and oldest-first trimming pass; a hole, a changed count or a foreign shard refuses. The refusal prints `CAE_RESUME_ACCEPT_REPLAY=<fingerprint>` to accept the directory as it is. | Unit-tested on main (`tests/test_resume_replay_and_torch_rng.py`). Not run at production scale. |
 | **Dependency (cleared)** | #1671 merged at `a7146ec4b`. Before it, main (with #1664) deleted the oldest replay shard at resume when a stat reported a file missing (ENOENT), which on a FUSE mount or a damaged shard could delete an intact one. The check now deletes nothing and still refuses the unreadable cases. A half-deleted oldest shard it accepts is left in place and recorded as `resume_replay_short_shards` in `trial_meta.json` and the result row. | #1671: CI green, Codex clean, reviewer E MERGE. |
 
@@ -190,6 +190,11 @@ EOF
    - Then **freeze the rollback**, with training stopped. This covers the checkpoint and the whole tune
      dir (`ckpt/`, `best/`, `experiment_state-*.json`, `tuner.pkl`), the 807-shard replay dir, the server
      state, and the **listing** of the per-PID harvest files.
+   - The freeze also writes `MANIFEST.replay_counts`: the shard count and the row count of the trial's
+     shard dir (`replay/<trial>/replay_shards`, `_trial_replay_shard_dir`). It uses the same functions
+     the buffer uses to open it (`iter_shard_paths`, `shard_positions`), imported read-only from the
+     live checkout with `PYTHONDONTWRITEBYTECODE=1`. Gate 1 compares against this file, never against
+     a literal.
    - The harvest files: workers write `blindspot_live.p<PID>.txt`, `blindspot_live.severe.p<PID>.txt`
      and `blindspot_live.games.p<PID>.jsonl` (`selfplay/blindspot_harvest.py:278-289`). The live dir
      held 1,417 of them (about 385 MB) on 2026-12-03, and no `blindspot_live.txt`.
@@ -224,6 +229,7 @@ EOF
      LIVE_RUN=/home/josh/projects/chess/runs/pbt2_small
      HDIR=/home/josh/projects/chess/data/harvest
      FROZEN=/home/josh/chess-artifacts/rollback/live_727
+     LIVE_CHECKOUT=/home/josh/projects/chess
      refuse() { echo "REFUSE: $*" >&2; exit 2; }
      ROOTS="/home/josh/projects/chess/runs/pbt2_small/server /home/josh/chess-artifacts/runs/pbt2_small_resume/server"
      PORT=45453
@@ -282,15 +288,25 @@ EOF
      hlisting > "$FROZEN/MANIFEST.harvest"
      (cd "$LIVE_RUN/tune" && sha256sum "${CK#"$LIVE_RUN/tune/"}"/*) > "$FROZEN/MANIFEST.ckpt727"
      (cd "$FROZEN/tune" && sha256sum -c --quiet "$FROZEN/MANIFEST.ckpt727") || { echo "FAIL: frozen checkpoint_000727 bytes differ" >&2; exit 1; }
+     T=$(basename "$(dirname "$CK")")   # the trial's shard dir: replay/<trial>/replay_shards (_trial_replay_shard_dir)
+     (cd / && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$LIVE_CHECKOUT" python3 - "$FROZEN/replay/$T/replay_shards" "$T") > "$FROZEN/MANIFEST.replay_counts" <<'PY'
+     import sys
+     from chess_anti_engine.replay.shard import iter_shard_paths, shard_positions
+     paths = iter_shard_paths(sys.argv[1])  # what DiskReplayBuffer._scan_existing_shards opens
+     print(f"trial={sys.argv[2]} len(buf)={sum(shard_positions(p) for p in paths)} tracked_shards={len(paths)}")
+     PY
+     grep -q ' tracked_shards=[1-9]' "$FROZEN/MANIFEST.replay_counts" || { echo "FAIL: no replay shards for $T in the freeze" >&2; exit 1; }
+     cat "$FROZEN/MANIFEST.replay_counts"
      sha256sum "$FROZEN"/MANIFEST.tune "$FROZEN"/MANIFEST.replay "$FROZEN"/MANIFEST.server \
-       "$FROZEN"/MANIFEST.harvest "$FROZEN"/MANIFEST.ckpt727 > "$FROZEN/MANIFEST.sha256"
+       "$FROZEN"/MANIFEST.harvest "$FROZEN"/MANIFEST.ckpt727 "$FROZEN"/MANIFEST.replay_counts > "$FROZEN/MANIFEST.sha256"
      cat "$FROZEN/MANIFEST.sha256"
      echo "FREEZE OK: $FROZEN"
      EOF
      ```
    - A rollback relaunches live code from this **frozen original**, never from a tree main has resumed.
      Main's saved trial config carries `syzygy_outcome_mode`, which live code does not know.
-2. **#1685 merged and in the deploy checkout, for BOTH decisions (copy and in place).** Ray's saved trial
+2. **The deploy checkout at main ≥ `8e0808309` (#1685 merged there), for BOTH decisions (copy and in
+   place).** Check: `git -C <deploy> merge-base --is-ancestor 8e0808309 HEAD`. Ray's saved trial
    config freezes four values of the launch that created the trial, and the yaml cannot reach them:
    - `_yaml_config_path` = `<live>/configs/pbt2_small.yaml`. **The trial re-reads the yaml at that path at
      startup and every iteration (`trainable.py:913`). `TRAIN_CONFIG` reaches only the driver.**
@@ -392,7 +408,7 @@ the variable lines at the top of a block, and only those, if you use other paths
    - **Why gate 1 is the log line, not the result row.** The first result row is written only with the
      first checkpoint, at the end of iteration 1 (`trainable.py:1373`), so a gate that waits for the row
      fires after a wrong start has written state. The trial prints its startup source while it opens
-     the buffer, before iteration 1's selfplay (`trainable_init.py:1368`; Ray prefixes the line with
+     the buffer, before iteration 1's selfplay (`trainable_init.py:1396`; Ray prefixes the line with
      `(train_trial pid=…)`).
    - **What the block does.**
      - It refuses unless the run dir holds `experiment_state-*.json` and the pinned yaml contains exactly
@@ -412,6 +428,20 @@ the variable lines at the top of a block, and only those, if you use other paths
          `train.sh start` backgrounds the launch, so `train.sh` itself still exits 0 (#1690 moves that check
          into `train.sh`).
      - It requires `[trial] yaml: re-read every iteration from $PINNED`.
+     - **It requires the opened replay to equal the freeze (hard GO/abort).** It parses `len(buf)=` and
+       `tracked_shards=` from the same `[trial] buffer init:` line (`trainable_init.py:1396-1398`:
+       `len(buf)` is the positions in the tracked shards, `tracked_shards` is `len(buf._shard_paths)`).
+       It compares them with `MANIFEST.replay_counts` and aborts on any difference.
+       - Main's replay-identity guard is `unrecorded` for checkpoint 727, so without this check a wrong
+         `tune_replay_root_override` would open a short or empty buffer silently.
+       - Worked example: the last live start logged `len(buf)=1498462 ... tracked_shards=809`. The same
+         read on the live shard dir today, read-only with main's code, gives 807 shards and 1,499,386
+         rows, because the run kept trimming and appending after that start. The gate compares only
+         against the counts written at freeze time.
+       - Equality is the right test: the buffer opens a durable resume at `replay_window_max` (1.5M), so
+         it trims nothing at open while the frozen dir holds less than that (1,499,386 today). If a
+         legitimate trim ever makes the counts differ, the gate aborts, which is safe; read the
+         `[disk_buf]` lines before deciding.
      - It requires every observer `train.sh` started to have its cwd in the deploy checkout and
        `TRAIN_WORK_DIR=$RUN` in its environment. `train_watchdog.py` reads that variable
        (`scripts/train_watchdog.py:72`).
@@ -424,6 +454,7 @@ the variable lines at the top of a block, and only those, if you use other paths
    DEPLOY=/home/josh/projects/chess-worktrees/deploy-main
    RUN=/home/josh/chess-artifacts/runs/pbt2_small_resume   # in place: /home/josh/projects/chess/runs/pbt2_small
    PINNED=/home/josh/projects/chess-worktrees/deploy-main/configs/pbt2_small_live_pinned.yaml
+   FROZEN=/home/josh/chess-artifacts/rollback/live_727
    LOG=/tmp/chess_training.log
    WAIT_S=3600
    refuse() { echo "REFUSE: $*" >&2; exit 2; }
@@ -460,6 +491,8 @@ the variable lines at the top of a block, and only those, if you use other paths
    }
    ls "$RUN"/tune/experiment_state-*.json > /dev/null 2>&1 || refuse "no experiment_state-*.json under $RUN/tune"
    grep -qx "work_dir: $RUN" "$PINNED" || refuse "$PINNED must contain the line: work_dir: $RUN"
+   (cd / && sha256sum -c --quiet "$FROZEN/MANIFEST.sha256") || refuse "the freeze manifests changed"
+   EXPECT=$(grep -o 'len(buf)=[0-9]* tracked_shards=[0-9]*' "$FROZEN/MANIFEST.replay_counts") || refuse "no replay counts in the freeze"
    require_stopped   # also refuses a surviving observer: train.sh start would keep it bound to the old run
    if [ -e "$LOG" ]; then mv "$LOG" "$LOG.pre_$(date +%Y%m%dT%H%M%S)"; fi   # never match an old launch's line
    STAMP=$(mktemp); sleep 1
@@ -487,8 +520,10 @@ the variable lines at the top of a block, and only those, if you use other paths
          || { echo "GATE 1 ABORT: observer $p is not bound to $DEPLOY and TRAIN_WORK_DIR=$RUN" >&2; exit 1; } ;;
      esac
    done
+   GOT="$(echo "$LINE" | grep -o 'len(buf)=[0-9]*') $(echo "$LINE" | grep -o 'tracked_shards=[0-9]*')"
+   [ "$GOT" = "$EXPECT" ] || { echo "GATE 1 ABORT: opened replay [$GOT] != frozen [$EXPECT] (wrong replay root?); stop and run the abort block now" >&2; exit 1; }
    case "$LINE" in
-     *"startup_source=checkpoint "*) echo "GATE 1 GO (driver PID $PID)" ;;
+     *"startup_source=checkpoint "*) echo "GATE 1 GO (driver PID $PID; replay $GOT as frozen)" ;;
      *) echo "GATE 1 ABORT: startup source is not checkpoint; stop and run the abort block now" >&2; exit 1 ;;
    esac
    EOF
@@ -529,14 +564,26 @@ the variable lines at the top of a block, and only those, if you use other paths
      block sends TERM to exactly:
      - every process in the **driver's session**: `train.sh` starts the driver with `setsid`, and the
        server, broker, workers and the Ray processes it spawns inherit that session. The session id is the
-       PID in `/tmp/chess_training.pid`. If that PID is alive but is not a `-m chess_anti_engine.run`
-       driver, the block refuses.
+       PID in `/tmp/chess_training.pid`.
+       - **Identity first.** That pid file is shared by every checkout's `train.sh` (`PIDFILE`,
+         `train.sh:28`), so it can name another checkout's driver. While the PID is alive, nothing is
+         signalled unless it is a `-m chess_anti_engine.run` driver whose parsed `--config` (resolved
+         against its own cwd) and cwd are either `PINNED` with the deploy checkout, or
+         `<live>/configs/pbt2_small.yaml` with `<live>` (the old deployment). Otherwise the block
+         refuses and prints the PID, its cwd, its config and its argv.
+       - If the PID is dead, its session is signalled only when a member is a server, broker or worker
+         naming this run's server root (parsed argv). A dead session holding only, say, a `raylet` is
+         listed as "not provably this run's", never signalled, and the block fails.
+       - `train.sh stop` itself has the same defect: it signals whatever PID the shared file names,
+         with no identity check, so `train.sh stop` in checkout A can stop checkout B's run. #1690
+         fixes that.
      - any process whose **parsed argv** has `-m chess_anti_engine.server.run_server`,
        `.inference` or `.worker` **and** an argument **value** (`--server-root`, `--password-file`,
        `--shared-cache-dir`) equal to, or under, this run's server root. This catches orphans that left
        the session.
      - `train.sh`'s observers, by **exact** argv (`bash scripts/watchdog_loop.sh` etc.) and cwd in the
-       deploy or live checkout.
+       deploy or live checkout. Including the **live** checkout is intended: the old deployment's own
+       observers must stop too. Observers of any other checkout never match.
    - Workers go first, given up to 90 s for their SIGTERM handler to suspend in-flight games (what
      `train.sh stop`'s drain does). The block prints `STOPPED` only when that set is empty and port 45453
      is free. Anything left is listed, to stop by hand by PID. No signal is sent by pattern, and Ray is
@@ -548,6 +595,10 @@ the variable lines at the top of a block, and only those, if you use other paths
 
      Killed: a stand-in driver's child in the driver's session, an orphaned server matched by parsed
      argv, and an exact-argv observer.
+     - Refused, with nothing signalled: the pid file naming another checkout's live driver (its own
+       `--config` and cwd). Its child survives.
+     - Signalled: a dead driver's session holding this run's worker and a `raylet`.
+     - Listed but not signalled: a dead session holding only a `raylet`.
      ```bash
      bash <<'EOF'
      set -euo pipefail
@@ -555,7 +606,9 @@ the variable lines at the top of a block, and only those, if you use other paths
      LIVE_CHECKOUT=/home/josh/projects/chess
      ROOTS="/home/josh/projects/chess/runs/pbt2_small/server /home/josh/chess-artifacts/runs/pbt2_small_resume/server"
      PORT=45453
-     PIDFILE=/tmp/chess_training.pid
+     PINNED=/home/josh/projects/chess-worktrees/deploy-main/configs/pbt2_small_live_pinned.yaml
+     LIVE_YAML=/home/josh/projects/chess/configs/pbt2_small.yaml   # the old deployment's train.sh default, relative to its cwd
+     PIDFILE=/tmp/chess_training.pid   # SHARED by every checkout's train.sh
      SELF=" $$ "; q=$$   # this shell and its ancestors are never signalled
      while [ "$q" -gt 1 ]; do q=$(sed 's/.*) //' "/proc/$q/stat" | cut -d' ' -f2); SELF="$SELF$q "; done
      sid() { sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f4; }
@@ -576,9 +629,43 @@ the variable lines at the top of a block, and only those, if you use other paths
        done
        return 1
      }
+     config_of() {  # $1 pid: its parsed --config value, resolved against its own cwd
+       local A=() i c=""
+       mapfile -d '' -t A 2>/dev/null < "/proc/$1/cmdline" || return 1
+       for ((i = 0; i + 1 < ${#A[@]}; i++)); do [ "${A[i]}" = --config ] && c=${A[i+1]}; done
+       case "$c" in "") return 1 ;; /*) ;; *) c="$(readlink "/proc/$1/cwd")/$c" ;; esac
+       realpath -m "$c"
+     }
+     is_our_driver() {  # $1 pid: a chess_anti_engine.run driver of THIS deployment (pinned yaml from the deploy checkout) or of the old one
+       has_module "$1" chess_anti_engine.run || return 1
+       case "$(readlink "/proc/$1/cwd") $(config_of "$1")" in
+         "$DEPLOY $PINNED"|"$LIVE_CHECKOUT $LIVE_YAML") return 0 ;;
+       esac
+       return 1
+     }
+     session_is_ours() {  # $1 sid of a DEAD driver: only if a member is a server/broker/worker naming this run's root
+       local d p m
+       for d in /proc/[0-9]*; do
+         p=${d#/proc/}
+         [ "$(sid "$p")" = "$1" ] || continue
+         for m in chess_anti_engine.server.run_server chess_anti_engine.inference chess_anti_engine.worker; do
+           if has_module "$p" "$m" && names_root "$p"; then return 0; fi
+         done
+       done
+       return 1
+     }
+     D=""   # the driver session to signal: set below only after the identity checks
+     if [ -s "$PIDFILE" ]; then
+       P0=$(cat "$PIDFILE")
+       if kill -0 "$P0" 2>/dev/null; then
+         is_our_driver "$P0" || { echo "REFUSE: PID $P0 in $PIDFILE is alive but is not this deployment's driver: cwd=$(readlink "/proc/$P0/cwd") config=$(config_of "$P0" || echo none) argv=$(argv "$P0")" >&2; exit 2; }
+         D=$P0
+       elif session_is_ours "$P0"; then
+         D=$P0   # driver gone; its session still holds this run's server/broker/workers
+       fi
+     fi
      targets() {  # what this block signals; each rule is narrow, nothing is a pattern over the command line
-       local D="" d p m
-       if [ -s "$PIDFILE" ]; then D=$(cat "$PIDFILE"); fi
+       local d p m
        for d in /proc/[0-9]*; do
          p=${d#/proc/}
          case "$SELF" in *" $p "*) continue ;; esac
@@ -588,13 +675,12 @@ the variable lines at the top of a block, and only those, if you use other paths
          done
          case "$(tr '\0' ' ' 2>/dev/null < "$d/cmdline")" in
            "bash scripts/watchdog_loop.sh "|"bash scripts/monitor_fen.sh "|"bash scripts/ratchet_loop.sh ")
-             case "$(readlink "$d/cwd")" in "$DEPLOY"|"$LIVE_CHECKOUT") echo "$p" ;; esac ;;  # train.sh's observers, exact argv
+             # train.sh's observers, exact argv. The LIVE checkout is included on purpose: the old
+             # deployment's own observers must stop too (another checkout's observers never match).
+             case "$(readlink "$d/cwd")" in "$DEPLOY"|"$LIVE_CHECKOUT") echo "$p" ;; esac ;;
          esac
        done | sort -u
      }
-     if [ -s "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null && ! has_module "$(cat "$PIDFILE")" chess_anti_engine.run; then
-       echo "REFUSE: PID $(cat "$PIDFILE") in $PIDFILE is alive but is not a chess_anti_engine.run driver: $(argv "$(cat "$PIDFILE")")" >&2; exit 2
-     fi
      W=""; for p in $(targets); do if has_module "$p" chess_anti_engine.worker; then W="$W $p"; fi; done
      if [ -n "$W" ]; then   # workers first: their SIGTERM handler suspends in-flight games (train.sh's drain)
        for p in $W; do echo "TERM worker $p $(argv "$p")"; done
@@ -607,9 +693,13 @@ the variable lines at the top of a block, and only those, if you use other paths
        kill -TERM $P 2>/dev/null || true
        for _ in $(seq 60); do [ -z "$(targets)" ] && break; sleep 1; done
      fi
-     P=$(targets)
-     if [ -n "$P" ] || [ -n "$(ss -Hltn "( sport = :$PORT )")" ]; then
+     P=$(targets); U=""
+     if [ -z "$D" ] && [ -n "${P0:-}" ]; then   # a dead driver's session that could not be proven ours: listed, never signalled
+       for d in /proc/[0-9]*; do if [ "$(sid "${d#/proc/}")" = "$P0" ]; then U="$U ${d#/proc/}"; fi; done
+     fi
+     if [ -n "$P" ] || [ -n "$U" ] || [ -n "$(ss -Hltn "( sport = :$PORT )")" ]; then
        for p in $P; do echo "  still alive: $p $(argv "$p")" >&2; done
+       for p in $U; do echo "  not signalled (session $P0, not provably this run's): $p $(argv "$p")" >&2; done
        [ -z "$(ss -Hltn "( sport = :$PORT )")" ] || echo "  port $PORT is still bound: $(ss -Hltnp "( sport = :$PORT )")" >&2
        echo "FAIL: not stopped; stop the listed PIDs by hand (kill <PID>), then rerun this block" >&2
        exit 1
@@ -785,7 +875,7 @@ the variable lines at the top of a block, and only those, if you use other paths
 
 **Owner decisions (yes/no):**
 - A. Restore `trainer.pt` and `holdout.npz` from `<archive>` and resume the iteration-1719 net?
-- B. Resume from a copy under `chess-artifacts/` (recommended once blocker 2's code fix is merged and in the deploy checkout) rather than in place?
+- B. Resume from a copy under `chess-artifacts/` (recommended; blocker 2's fix is merged at `8e0808309` and must be in the deploy checkout) rather than in place?
 - C. Accept main's search and label fixes as window 1's Confounds, with no prior GPU identity measurement?
 - D. Keep `theoretical_wdl` for window 1 and switch to `rule50_v1` in window 2 (recommended), rather than
   switching at the deploy?
