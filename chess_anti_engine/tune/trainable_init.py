@@ -1257,11 +1257,28 @@ def _check_replay_identity(*, restore: RestoreResult, replay_shard_dir: Path) ->
         # directory reading 0 of its recorded rows with some of its files
         # provably gone (what a killed rmtree leaves), while other shards still
         # hold rows.
-        delete_shard_path(replay_shard_dir / check.half_deleted)
-        msg = (
-            f"[trial] WARNING: resume: {check.half_deleted} was left partly deleted by "
-            "a window trim that did not finish; its deletion was completed"
-        )
+        victim = replay_shard_dir / check.half_deleted
+        delete_shard_path(victim)  # rmtree(ignore_errors=True): check, don't assume
+        try:
+            os.lstat(victim)
+            left = "it is still there"
+        except FileNotFoundError:
+            left = ""
+        except OSError as exc:
+            left = f"whether it is gone cannot be told: {exc.strerror or exc}"
+        if left:
+            trimmed -= 1
+            msg = (
+                f"[trial] WARNING: resume: {check.half_deleted} was left partly deleted "
+                f"by a window trim that did not finish; finishing its deletion FAILED "
+                f"({left}). It reads 0 rows; the buffer tracks it and trims it by its "
+                "own window rule"
+            )
+        else:
+            msg = (
+                f"[trial] WARNING: resume: {check.half_deleted} was left partly deleted "
+                "by a window trim that did not finish; its deletion was completed"
+            )
         print(msg, flush=True)
         log.warning(msg)
     elif check.half_deleted is not None:
@@ -1270,6 +1287,25 @@ def _check_replay_identity(*, restore: RestoreResult, replay_shard_dir: Path) ->
             f"[trial] WARNING: resume: {check.half_deleted} reads 0 of its "
             f"{check.half_deleted_recorded_rows} recorded rows (a window trim that did "
             f"not finish); {kept_why} it is left as it is"
+        )
+        print(msg, flush=True)
+        log.warning(msg)
+    if check.newer_half_deleted is not None:
+        msg = (
+            f"[trial] WARNING: resume: {check.newer_half_deleted}, the oldest replay "
+            "shard written after the checkpoint, reads 0 rows with files missing (a "
+            "window trim killed after a full rollover); it is left as it is for the "
+            "buffer's window rule"
+        )
+        print(msg, flush=True)
+        log.warning(msg)
+    if check.dangling_at_zero:
+        msg = (
+            f"[trial] WARNING: resume: {len(check.dangling_at_zero)} recorded replay "
+            "link(s) still point to targets that do not exist; the checkpoint recorded "
+            "them at 0 rows (as after a loss accepted at an earlier resume), so the "
+            "window lost nothing since; they are left for the buffer's window rule: "
+            f"{list(check.dangling_at_zero[:5])}"
         )
         print(msg, flush=True)
         log.warning(msg)

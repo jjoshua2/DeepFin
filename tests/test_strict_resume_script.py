@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -170,7 +171,7 @@ def test_a_dangling_recorded_link_exits_4_naming_its_target(
     out = capsys.readouterr().out
     assert (
         "replay problem: 1 recorded replay shard(s) are links whose targets do not "
-        f"exist ({link.name} -> {pool_shard})"
+        f"exist ({link.name} -> {os.readlink(link)} (resolves to {os.path.realpath(pool_shard)})"
     ) in out
     assert "UNLINK" not in out
     assert link.is_symlink()
