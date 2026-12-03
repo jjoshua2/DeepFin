@@ -66,7 +66,10 @@ def test_a_nested_session_still_runs_the_proof(tmp_path: Path) -> None:
          "--basetemp", str(tmp_path / "nested"), target],
         cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=300, check=False,
     )
-    assert out.returncode == 0 and "1 passed" in out.stdout and "SKIPPED" not in out.stdout, out.stdout[-2000:]
+    tail = out.stdout[-2000:]
+    assert out.returncode == 0, tail
+    assert "1 passed" in out.stdout, tail
+    assert "SKIPPED" not in out.stdout, tail
 
 
 def test_a_callers_spincount_counts_as_the_callers_choice() -> None:
