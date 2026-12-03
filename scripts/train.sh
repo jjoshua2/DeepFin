@@ -34,6 +34,8 @@ BEST_POOLS_DIR="${TRAIN_BEST_POOLS_DIR:-data/best_pools}"
 AUTO_BEST_REGRET_DIR="${TRAIN_AUTO_BEST_REGRET_DIR:-data/best_regret_checkpoints}"
 
 cd "$(dirname "$0")/.."
+# shellcheck source=scripts/run_session_lib.sh
+. scripts/run_session_lib.sh
 
 # ⚑ LOAD-BEARING (audit R3). torch's `cuda.is_available()` takes one of two
 # paths: with this set it asks NVML, without it it calls `cudaGetDeviceCount`,
@@ -126,31 +128,34 @@ restart_training() {
     start "$@"
 }
 
-# WORK_DIR := the yaml's work_dir (what run.py uses), resolved like run.py does
-# (relative to the repo root, the cwd here). $TRAIN_WORK_DIR, when set, must
-# name the same directory or start refuses.
+# WORK_DIR := the directory run.py will use, resolved ONCE the way run.py
+# resolves it: a forwarded `--work-dir` wins, else the yaml's `work_dir`
+# (argparse defaults come from the yaml, `ap.set_defaults(**cfg_defaults)`),
+# else run.py's default `runs`; relative to the repo root (the cwd here).
+# $TRAIN_WORK_DIR, when set, must name the same directory or start refuses.
+# Every later use (state probe, resume decision, observers) reads this value.
 resolve_work_dir() {
-    local yaml_wd
-    if ! yaml_wd=$(PYTHONPATH=. python3 - "$CONFIG" <<'PY'
+    local cli_wd="$1" wd
+    if ! wd=$(PYTHONPATH=. python3 - "$CONFIG" "$cli_wd" <<'PY'
 import os
 import sys
 
-import yaml
+from chess_anti_engine.utils import flatten_run_config_defaults, load_yaml_file
 
-with open(sys.argv[1], encoding="utf-8") as fh:
-    cfg = yaml.safe_load(fh) or {}
-print(os.path.realpath(str(cfg.get("work_dir") or "runs")))  # run.py's --work-dir default
+cfg = flatten_run_config_defaults(load_yaml_file(sys.argv[1]) or {})
+print(os.path.realpath(sys.argv[2] or str(cfg.get("work_dir") or "runs")))
 PY
     ); then
         echo "Refusing to start: cannot read work_dir from $CONFIG." >&2
         return 1
     fi
-    if [ -n "${TRAIN_WORK_DIR:-}" ] && [ "$(realpath -m "$TRAIN_WORK_DIR")" != "$yaml_wd" ]; then
-        echo "Refusing to start: TRAIN_WORK_DIR=$TRAIN_WORK_DIR but $CONFIG has work_dir $yaml_wd." >&2
-        echo "  run.py uses the yaml's work_dir; make the two name the same directory." >&2
+    if [ -n "${TRAIN_WORK_DIR:-}" ] && [ "$(realpath -m "$TRAIN_WORK_DIR")" != "$wd" ]; then
+        echo "Refusing to start: TRAIN_WORK_DIR=$TRAIN_WORK_DIR but run.py would use $wd" >&2
+        echo "  (${cli_wd:+--work-dir $cli_wd}${cli_wd:-work_dir in $CONFIG}); make the two name the same directory." >&2
         return 1
     fi
-    WORK_DIR="$yaml_wd"
+    WORK_DIR="$wd"
+    export TRAIN_WORK_DIR="$WORK_DIR"   # observers (train_watchdog.py:72) follow the same directory
 }
 
 start() {
@@ -162,26 +167,29 @@ start() {
     # --salvage-seed-pool-dir so auto-resume only kicks in when the caller
     # didn't specify intent. This prevents silently starting a fresh trial and
     # dropping a live one when restarting after a stop.
-    local extra_args=() has_resume=0 has_salvage=0 fresh=0
+    local extra_args=() has_resume=0 has_salvage=0 fresh=0 cli_wd="" next_wd=0
     for a in "$@"; do
+        if [ "$next_wd" = 1 ]; then cli_wd="$a"; next_wd=0; extra_args+=("$a"); continue; fi
         case "$a" in
+            --work-dir)              next_wd=1; extra_args+=("$a") ;;
+            --work-dir=*)            cli_wd="${a#--work-dir=}"; extra_args+=("$a") ;;
             --fresh)                 fresh=1 ;;
             --resume)                has_resume=1; extra_args+=("$a") ;;
             --salvage-seed-pool-dir) has_salvage=1; extra_args+=("$a") ;;
             *)                       extra_args+=("$a") ;;
         esac
     done
-    # run.py takes its work_dir from the yaml (`work_dir:`), not from
-    # $TRAIN_WORK_DIR, so the two must name the same directory: otherwise the
-    # auto-resume test below looks in one place while the run starts in
-    # another -- a fresh start over (and pruning of) whatever the yaml names.
-    resolve_work_dir || return 1
+    # run.py takes its work_dir from --work-dir or the yaml, never from
+    # $TRAIN_WORK_DIR: resolve it once, so the auto-resume test below looks
+    # where the run will start (else: a fresh start over, and pruning of,
+    # whatever run.py names, or a --resume of a dir with nothing in it).
+    resolve_work_dir "$cli_wd" || return 1
     if [ "$fresh" = "0" ] && [ "$has_resume" = "0" ] && [ "$has_salvage" = "0" ]; then
         if ls "$WORK_DIR"/tune/experiment_state-*.json >/dev/null 2>&1; then
             echo "Detected prior tune state under $WORK_DIR/tune — auto-resuming."
             echo "  To start fresh instead, pass --fresh (needs tune_keep_last_experiments >= 2;"
             echo "  with 1, a fresh start over existing artifacts is refused) or use a new"
-            echo "  TRAIN_WORK_DIR. --resume of a trial with a Ray checkpoint ignores"
+            echo "  work_dir. --resume of a trial with a Ray checkpoint ignores"
             echo "  --salvage-seed-pool-dir."
             extra_args+=("--resume")
         fi
@@ -273,27 +281,6 @@ start_observers() {
     fi
 }
 
-# PIDs in session $1, never this shell or its ancestors. `start` launches the
-# driver with `setsid`, so its PID is the session id of everything it spawns
-# that does not call setsid itself: the Ray head ray.init() starts (gcs_server,
-# raylet, dashboard, agents), every `ray::` worker, the trial's server, broker
-# and selfplay workers. The session id survives the leader's death.
-_session_pids() {
-    local sid="$1" self=" $$ " q d st
-    q=$$
-    while [ "$q" -gt 1 ]; do
-        q=$(sed 's/.*) //' "/proc/$q/stat" 2>/dev/null | cut -d' ' -f2) || break
-        [ -n "$q" ] || break
-        self="$self$q "
-    done
-    for d in /proc/[0-9]*; do
-        case "$self" in *" ${d#/proc/} "*) continue ;; esac
-        st=$(sed 's/.*) //' "$d/stat" 2>/dev/null) || continue
-        # After the comm field: state ppid pgrp session ...
-        if [ "$(echo "$st" | cut -d' ' -f4)" = "$sid" ]; then echo "${d#/proc/}"; fi
-    done
-}
-
 # Stop THIS run's Ray and whatever else of the run outlived the driver: every
 # process in the driver's session (`$1`, the driver PID) except the selfplay
 # workers. Replaces a bare `ray stop` plus `pkill -9 -f 'ray::'` and
@@ -302,7 +289,7 @@ _session_pids() {
 # SIGTERM grace; the old pkill patterns never matched them either.
 stop_run_ray() {
     local sid="$1" p a ray="" left w
-    for p in $(_session_pids "$sid"); do
+    for p in $(cae_session_pids "$sid"); do
         a=$(tr '\0' ' ' 2>/dev/null < "/proc/$p/cmdline") || continue
         case "$a" in *"-m chess_anti_engine.worker "*|*"-m chess_anti_engine.worker") continue ;; esac
         ray="$ray $p"
@@ -321,32 +308,26 @@ stop_run_ray() {
     kill -9 $left 2>/dev/null || true
 }
 
-# True when PID $1 is a `-m chess_anti_engine.run` driver (parsed argv, not a
-# substring) whose cwd is THIS checkout. `start` launches it from the repo root
-# (this script cd's there), and $PIDFILE is one fixed path shared by every
-# checkout, so without this check `train.sh stop` in checkout A signals
-# checkout B's run (#1675 review).
-_is_this_checkouts_driver() {
-    local pid="$1" a=() i
-    [ "$(readlink "/proc/$pid/cwd" 2>/dev/null)" = "$(pwd -P)" ] || return 1
-    mapfile -d '' -t a 2>/dev/null < "/proc/$pid/cmdline" || return 1
-    for ((i = 0; i + 1 < ${#a[@]}; i++)); do
-        if [ "${a[i]}" = -m ] && [ "${a[i+1]}" = chess_anti_engine.run ]; then return 0; fi
-    done
-    return 1
-}
-
 stop() {
     if ! running; then
         echo "Not running"
         return 0
     fi
     local pid=$(cat "$PIDFILE")
-    if ! _is_this_checkouts_driver "$pid"; then
+    if ! cae_is_checkout_driver "$pid" "$(pwd -P)"; then
         echo "Refusing to stop PID $pid from $PIDFILE: not a chess_anti_engine.run driver started from $(pwd -P)." >&2
         echo "  cwd=$(readlink "/proc/$pid/cwd" 2>/dev/null) argv=$(tr '\0' ' ' 2>/dev/null < "/proc/$pid/cmdline" | cut -c1-200)" >&2
         echo "  $PIDFILE is shared by every checkout; stop that run from its own checkout." >&2
         return 1
+    fi
+    # `start` makes the driver a session leader (setsid), which is what lets
+    # stop_run_ray find its Ray processes by session. A driver started any other
+    # way has sid != pid: say so, and report Ray as not stopped at the end.
+    local dsid
+    dsid=$(sed 's/.*) //' "/proc/$pid/stat" 2>/dev/null | cut -d' ' -f4)
+    if [ "$dsid" != "$pid" ]; then
+        echo "WARNING: driver $pid is not a session leader (sid=$dsid): it was not started by train.sh start," >&2
+        echo "  so its Ray processes cannot be found by session and will NOT be stopped here." >&2
     fi
     # Mark the stop as intentional BEFORE killing so the watchdog never alerts
     # on a stop the operator asked for (it keeps watching; a later crash or a
@@ -750,6 +731,12 @@ stop() {
         if [ -z "$lost" ] && [ -z "$unknown" ]; then
             echo "Selfplay drained cleanly: ${total} in-flight game(s) suspended."
         fi
+    fi
+    if [ "$dsid" != "$pid" ]; then
+        echo "NOT fully stopped: the driver was not a session leader, so this run's Ray processes were" >&2
+        echo "  not signalled. Find them read-only (ps -eo pid,sid,cmd | grep -E 'ray::|raylet|gcs_server')" >&2
+        echo "  and stop the ones of this run by PID." >&2
+        return 1
     fi
     echo "Stopped"
 }

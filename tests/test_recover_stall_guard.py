@@ -51,6 +51,7 @@ REPO = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO / "scripts"
 GUARD_SH = SCRIPTS / "intentional_stop_guard.sh"
 RECOVER_SH = SCRIPTS / "recover_stall.sh"
+SESSION_LIB_SH = SCRIPTS / "run_session_lib.sh"
 WATCHDOG_PBT_SH = SCRIPTS / "watchdog_pbt.sh"
 WATCHDOG_LOOP_SH = SCRIPTS / "watchdog_loop.sh"
 WATCHDOG_PY = SCRIPTS / "train_watchdog.py"
@@ -74,7 +75,7 @@ class _RecoverSandbox:
     def __init__(self, tmp_path: Path) -> None:
         self.root = tmp_path / "repo"
         (self.root / "scripts").mkdir(parents=True)
-        for src in (RECOVER_SH, GUARD_SH):
+        for src in (RECOVER_SH, GUARD_SH, SESSION_LIB_SH):
             (self.root / "scripts" / src.name).write_text(src.read_text())
 
         _stub(
@@ -100,7 +101,16 @@ class _RecoverSandbox:
         self.stop_marker = tmp_path / "intentional_stop"
         self.pause_file = tmp_path / "configured_pause"
         self.pidfile = tmp_path / "trainer.pid"
-        self.sacrifice = subprocess.Popen(["sleep", "600"])
+        # A stand-in DRIVER of this checkout: `-m chess_anti_engine.run`, cwd = the
+        # sandbox root, a session leader (as train.sh's setsid makes it) with a
+        # child in its session. recover_stall.sh kills only a driver it can
+        # identify, and then its whole session.
+        self.sacrifice = subprocess.Popen(
+            [sys.executable, "-c",
+             "import subprocess, time; subprocess.Popen(['sleep', '600']); time.sleep(600)",
+             "-m", "chess_anti_engine.run", "--config", "x.yaml"],
+            cwd=str(self.root), start_new_session=True,
+        )
         self.pidfile.write_text(f"{self.sacrifice.pid}\n")
         self.env = {
             "PATH": f"{shim_bin}:{os.environ.get('PATH', '')}",
@@ -126,7 +136,17 @@ class _RecoverSandbox:
         time.sleep(0.2)
         return self.sacrifice.poll() is None
 
+    def session_members(self) -> list[int]:
+        out = subprocess.run(["ps", "-o", "pid=", "-s", str(self.sacrifice.pid)],
+                             capture_output=True, text=True, check=False).stdout
+        return [int(x) for x in out.split()]
+
     def cleanup(self) -> None:
+        for pid in self.session_members():
+            try:
+                os.kill(pid, 9)
+            except OSError:
+                pass
         if self.sacrifice.poll() is None:
             self.sacrifice.terminate()
         self.sacrifice.wait()
@@ -139,7 +159,7 @@ class _RecoverSandbox:
     def teardown_ran(self) -> bool:
         return (self.root / "pkill_invoked").exists() or (
             self.root / "train_sh_invoked"
-        ).exists()
+        ).exists() or "killed" in self.log
 
 
 @pytest.fixture
@@ -328,15 +348,88 @@ def test_the_override_proceeds_and_clears_the_WHOLE_pause_set(recover) -> None:
 def test_no_marker_is_unchanged_and_the_harness_really_tears_down(recover) -> None:
     """The sanctioned wedge path (STALLED: no markers) must be untouched — and
     this is the proof the refusal tests' negatives CAN fail: the same sandbox
-    kills the pidfile pid, pkills the patterns, and restarts via train.sh."""
+    kills the pidfile's driver and its session, and restarts via train.sh."""
     r = recover.run()
     assert r.returncode == 0, (r.returncode, r.stdout, r.stderr, recover.log)
     assert "REFUSING" not in recover.log, recover.log
     assert "OVERRIDE" not in recover.log, recover.log
-    assert (recover.root / "pkill_invoked").exists(), "pkill never ran"
+    assert not (recover.root / "pkill_invoked").exists(), "a host-wide pkill ran"
+    assert "killed the driver's session" in recover.log, recover.log
     assert (recover.root / "train_sh_invoked").read_text().strip() == "start"
     assert not recover.sacrifice_alive(), "the pidfile pid survived the teardown"
     assert not recover.pidfile.exists(), "the pidfile survived"
+
+
+def _stop_during_the_gpu_wait(recover) -> None:
+    """nvidia-smi shim that touches the stop marker: a stop issued mid-recovery."""
+    shim = Path(recover.env["PATH"].split(":")[0]) / "nvidia-smi"
+    _stub(shim, f'#!/bin/bash\nsleep 0.05; touch "{recover.stop_marker}"\nexit 0\n')
+
+
+def test_a_stop_issued_during_the_gpu_wait_is_honoured_before_the_restart(recover) -> None:
+    """The guard runs once, before a GPU wait of up to ~5 min. A stop that lands
+    in that wait (train.sh stop / the deploy stop block touch the marker) must
+    stop the restart -- it used to be ignored and the run relaunched."""
+    _stop_during_the_gpu_wait(recover)
+    r = recover.run()
+    assert r.returncode == REFUSE_EXIT, (r.returncode, r.stdout, r.stderr, recover.log)
+    assert "appeared or changed during recovery" in recover.log, recover.log
+    assert not (recover.root / "train_sh_invoked").exists(), "train.sh start ran after the stop"
+
+
+def test_the_override_does_not_cover_a_stop_issued_during_the_wait(recover) -> None:
+    recover.stop_marker.write_text("")
+    time.sleep(0.05)
+    _stop_during_the_gpu_wait(recover)  # re-touches the existing marker mid-wait
+    r = recover.run("--ignore-intentional-stop")
+    assert r.returncode == REFUSE_EXIT, (r.returncode, r.stdout, r.stderr, recover.log)
+    assert not (recover.root / "train_sh_invoked").exists()
+
+
+def test_the_teardown_spares_other_runs_and_other_ray_jobs(recover, tmp_path) -> None:
+    """Decoys the old `pkill -9 -f chess_anti_engine.run|raylet|gcs_server` killed:
+    another checkout's driver and another Ray job's daemons. They must survive;
+    this run's driver and its session child must not."""
+    other = tmp_path / "other_checkout"
+    other.mkdir()
+    decoys = [
+        subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)",
+                          "-m", "chess_anti_engine.run"], cwd=str(other), start_new_session=True),
+        subprocess.Popen(["bash", "-c", "exec -a '/other/ray/raylet --node' sleep 600"], start_new_session=True),
+        subprocess.Popen(["bash", "-c", "exec -a '/other/ray/core/src/ray/gcs/gcs_server' sleep 600"],
+                         start_new_session=True),
+    ]
+    try:
+        time.sleep(0.3)
+        child = [p for p in recover.session_members() if p != recover.sacrifice.pid]
+        assert child, "the stand-in driver has no session child"
+        r = recover.run()
+        assert r.returncode == 0, (r.returncode, r.stdout, r.stderr, recover.log)
+        time.sleep(0.3)
+        assert not recover.sacrifice_alive()
+        assert recover.session_members() == [], "this run's session survived"
+        assert all(d.poll() is None for d in decoys), "a decoy of another run / Ray job was killed"
+    finally:
+        for d in decoys:
+            d.kill()
+            d.wait()
+
+
+def test_the_pid_file_naming_another_checkouts_driver_is_refused(recover, tmp_path) -> None:
+    other = tmp_path / "other_checkout"
+    other.mkdir()
+    foreign = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)",
+                                "-m", "chess_anti_engine.run"], cwd=str(other), start_new_session=True)
+    try:
+        recover.pidfile.write_text(f"{foreign.pid}\n")
+        r = recover.run()
+        assert r.returncode == 1, (r.returncode, r.stdout, r.stderr, recover.log)
+        assert "not a chess_anti_engine.run driver started from" in recover.log, recover.log
+        assert foreign.poll() is None, "another checkout's driver was killed"
+        assert not (recover.root / "train_sh_invoked").exists()
+    finally:
+        foreign.kill()
+        foreign.wait()
 
 
 def test_the_override_flag_with_no_marker_does_not_claim_an_override(recover) -> None:
@@ -587,7 +680,7 @@ def _loop_sandbox(tmp_path: Path):
     """
     root = tmp_path / "repo"
     (root / "scripts").mkdir(parents=True)
-    for src in (WATCHDOG_LOOP_SH, WATCHDOG_PY, RECOVER_SH, GUARD_SH):
+    for src in (WATCHDOG_LOOP_SH, WATCHDOG_PY, RECOVER_SH, GUARD_SH, SESSION_LIB_SH):
         (root / "scripts" / src.name).write_text(src.read_text())
     _stub(root / "scripts" / "train.sh",
           '#!/bin/bash\necho "$@" >> train_sh_invoked\nexit 0\n')
@@ -614,7 +707,10 @@ def _run_loop(root: Path, tmp_path: Path, shim_bin: Path, **env_extra: str) -> s
     """
     import json
 
-    alive = subprocess.Popen(["sleep", "600"])
+    # A stand-in driver of this checkout (recover_stall.sh kills only one it can
+    # identify: `-m chess_anti_engine.run` with cwd = the checkout root).
+    alive = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)",
+                              "-m", "chess_anti_engine.run"], cwd=str(root), start_new_session=True)
     pidfile = root / "trainer.pid"
     pidfile.write_text(f"{alive.pid}\n")
     logf = tmp_path / "watchdog.log"

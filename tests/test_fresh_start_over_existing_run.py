@@ -16,13 +16,18 @@ from __future__ import annotations
 
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from chess_anti_engine.tune import harness
 
-TRAIN_SH = Path(__file__).resolve().parents[1] / "scripts" / "train.sh"
+REPO = Path(__file__).resolve().parents[1]
+TRAIN_SH = REPO / "scripts" / "train.sh"
+SESSION_LIB = REPO / "scripts" / "run_session_lib.sh"
+# The interpreter running the tests first, so train.sh's `python3` can import the package.
+_PATH = f"{Path(sys.executable).parent}:/usr/bin:/bin"
 
 
 def _tree(root: Path) -> dict[str, bytes | None]:
@@ -127,11 +132,12 @@ def _start(tmp_path: Path, args: list[str], *, yaml_work_dir: Path,
         _STUBS, _function("resolve_work_dir"), _function("start"),
         "start " + " ".join(f"'{a}'" for a in args) + " || exit $?", "wait",
     ])
-    env = {"PATH": "/usr/bin:/bin", "CALL_LOG": str(log), "HOME": str(tmp_path)}
+    env = {"PATH": _PATH, "CALL_LOG": str(log), "HOME": str(tmp_path)}
     if train_work_dir is not None:
         env["TRAIN_WORK_DIR"] = train_work_dir
+    # cwd = the repo root, as train.sh `cd`s there (its python reads `PYTHONPATH=.`).
     proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
-                          timeout=60, check=False, env=env, cwd=tmp_path)
+                          timeout=60, check=False, env=env, cwd=REPO)
     return proc.returncode, proc.stdout + proc.stderr, log.read_text().splitlines()
 
 
@@ -181,6 +187,42 @@ def test_an_explicit_fresh_start_passes_the_opt_in(tmp_path: Path, args: list[st
     assert "--resume" not in launches[0]
 
 
+def test_a_forwarded_work_dir_with_state_resumes_although_the_yaml_dir_is_empty(tmp_path: Path) -> None:
+    """run.py lets --work-dir override the yaml; train.sh must probe that same dir."""
+    run = tmp_path / "run"
+    _with_state(run)
+    for args in (["--resume", "--work-dir", str(run)], ["--work-dir", str(run)], [f"--work-dir={run}"]):
+        rc, out, launches = _start(tmp_path, args, yaml_work_dir=tmp_path / "empty", train_work_dir=None)
+        assert rc == 0, (args, out)
+        assert "--resume" in launches[0], (args, launches)
+
+
+def test_a_forwarded_new_work_dir_starts_fresh_although_the_yaml_dir_has_state(tmp_path: Path) -> None:
+    """Before: the yaml dir's state added --resume, and run.py then failed with
+    NothingToResumeError in the background while train.sh exited 0."""
+    yaml_run = tmp_path / "run"
+    _with_state(yaml_run)
+    rc, out, launches = _start(tmp_path, ["--work-dir", str(tmp_path / "new")],
+                               yaml_work_dir=yaml_run, train_work_dir=None)
+    assert rc == 0, out
+    assert "--resume" not in launches[0]
+    assert "--fresh-over-existing" not in launches[0]
+
+
+def test_train_work_dir_must_match_a_forwarded_work_dir(tmp_path: Path) -> None:
+    run = tmp_path / "run"
+    _with_state(run)
+    rc, _out, launches = _start(tmp_path, ["--work-dir", str(run)], yaml_work_dir=tmp_path / "empty",
+                                train_work_dir=str(run))
+    assert rc == 0
+    assert len(launches) == 1
+    rc, out, launches = _start(tmp_path, ["--work-dir", str(run)], yaml_work_dir=run,
+                               train_work_dir=str(tmp_path / "empty"))
+    assert rc != 0
+    assert launches == []
+    assert "Refusing to start: TRAIN_WORK_DIR=" in out
+
+
 def test_a_new_dir_starts_fresh_without_the_opt_in(tmp_path: Path) -> None:
     rc, _out, launches = _start(tmp_path, [], yaml_work_dir=tmp_path / "new", train_work_dir=None)
     assert rc == 0
@@ -222,7 +264,7 @@ exit 0
 
 def test_stop_kills_only_this_runs_session_and_leaves_other_ray_jobs(tmp_path: Path) -> None:
     script = _SESSION_SCRIPT.replace(
-        "{funcs}", _function("_session_pids") + "\n" + _function("stop_run_ray"))
+        "{funcs}", f'. "{SESSION_LIB}"\n' + _function("stop_run_ray"))
     proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60,
                           check=False, env={"PATH": "/usr/bin:/bin", "OUT": str(tmp_path / "pids")})
     states = dict(ln.split() for ln in proc.stdout.splitlines() if ln.endswith(("alive", "dead")))
@@ -244,7 +286,8 @@ def test_stop_no_longer_calls_a_host_wide_ray_kill() -> None:
 # --------------------------------------------------------------------------- stop: only this checkout's driver
 
 
-def _stop_with_pid_of(tmp_path: Path, driver_cwd: Path, argv: list[str]) -> tuple[int, str, bool]:
+def _stop_with_pid_of(tmp_path: Path, driver_cwd: Path, argv: list[str],
+                      *, leader: bool = True) -> tuple[int, str, bool]:
     """Run the real stop() against a stand-in driver; report rc, output, and whether it survived.
 
     Everything after the identity check is stubbed out by making the stand-in
@@ -253,13 +296,13 @@ def _stop_with_pid_of(tmp_path: Path, driver_cwd: Path, argv: list[str]) -> tupl
     """
     checkout = tmp_path / "checkout"
     checkout.mkdir(exist_ok=True)
-    driver = subprocess.Popen(argv, cwd=driver_cwd, start_new_session=True)
+    driver = subprocess.Popen(argv, cwd=driver_cwd, start_new_session=leader)
     try:
         script = "\n".join([
             f'cd "{checkout}"', f'PIDFILE="{tmp_path / "pid"}"', f'STOP_MARKER="{tmp_path / "stop"}"',
             f'echo {driver.pid} > "$PIDFILE"',
             "running() { kill -0 \"$(cat \"$PIDFILE\")\" 2>/dev/null; }",
-            _function("_is_this_checkouts_driver"),
+            f'. "{SESSION_LIB}"',
             # Past the identity check, record and kill only the stand-in, then stop.
             'stop_after_identity() { echo PAST_IDENTITY; kill -9 "$(cat "$PIDFILE")"; }',
             _function("stop").replace('    touch "$STOP_MARKER"\n', '    stop_after_identity; return 0\n', 1),
@@ -305,3 +348,14 @@ def test_stop_proceeds_for_this_checkouts_driver(tmp_path: Path) -> None:
     assert rc == 0, out
     assert "PAST_IDENTITY" in out
     assert not alive
+
+
+def test_stop_warns_when_the_driver_is_not_a_session_leader(tmp_path: Path) -> None:
+    """Started without train.sh's setsid, the driver's sid != pid, so stop_run_ray
+    would silently reach none of its Ray processes: say so."""
+    (tmp_path / "checkout").mkdir()
+    rc, out, _alive = _stop_with_pid_of(tmp_path, tmp_path / "checkout", _DRIVER, leader=False)
+    assert rc == 0, out
+    assert "is not a session leader" in out
+    rc, out, _alive = _stop_with_pid_of(tmp_path, tmp_path / "checkout", _DRIVER, leader=True)
+    assert "is not a session leader" not in out

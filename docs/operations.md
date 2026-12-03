@@ -123,17 +123,18 @@ experiment readout.
 `start` auto-passes `--resume` when `$WORK_DIR/tune/experiment_state-*.json` exists.
 Without that, restarting after a stop silently drops the running trial and spawns a
 random-init one. A `--resume` that finds no usable experiment state under the
-run's `work_dir` (the yaml key, or `--work-dir`; `TRAIN_WORK_DIR` only drives
-`train.sh`'s own test) **refuses** (`NothingToResumeError`) instead of starting a fresh
+run's `work_dir` (`--work-dir`, else the yaml key) **refuses** (`NothingToResumeError`) instead of starting a fresh
 trial. It refuses before anything is created or launched, so the target dir is left as it
 was. `train.sh start --resume` also checks this synchronously and exits 1 (#1690); a
 direct `run.py --resume` refusal is in its log. Before #1685 it started fresh, which with
 `salvage_seed_pool_dir` set seeds a new trial from the pool.
 
-`train.sh start` takes `WORK_DIR` from the yaml's `work_dir` (what `run.py` uses) and
-**refuses** when `TRAIN_WORK_DIR` is set to another directory (#1690). Before, the
-auto-resume test looked under `TRAIN_WORK_DIR` while the run started in the yaml's
-`work_dir`.
+`train.sh start` resolves `WORK_DIR` once, the way `run.py` does: a forwarded
+`--work-dir` wins, else the yaml's `work_dir`, else `runs`. It **refuses** when
+`TRAIN_WORK_DIR` is set and names another directory, so setting `TRAIN_WORK_DIR` alone no
+longer selects a run dir: point the yaml (or `--work-dir`) at it. The resolved value drives
+the state probe, the resume decision and the observers (#1690). Before, the auto-resume
+test looked under `TRAIN_WORK_DIR` while the run started in the yaml's `work_dir`.
 
 A **fresh** start (no `--resume`) **refuses** (`FreshStartOverExistingRunError`) when the
 target `<work_dir>/tune` holds any `experiment_state-*.json`, before anything is created
@@ -153,7 +154,18 @@ drains with their SIGTERM grace. It no longer runs a bare `ray stop` or
 `/tmp/chess_training.pid` is one path shared by every checkout, so `stop` first requires
 the PID to be a `-m chess_anti_engine.run` driver whose cwd is this checkout, and refuses
 otherwise (printing its cwd and argv): before, `train.sh stop` in one checkout stopped
-another checkout's run.
+another checkout's run. A driver that is not a session leader (not started by
+`train.sh start`'s `setsid`) gets a warning, and `stop` exits 1 saying its Ray was not
+stopped. The helpers live in `scripts/run_session_lib.sh`.
+
+`scripts/recover_stall.sh` (the watchdog's unattended recovery) uses the same rules: it
+refuses when the pid file names another checkout's driver, kills this driver's session
+only (it used `pkill -9 -f` over `chess_anti_engine.run`, `raylet`, `gcs_server` and
+more, host-wide), and re-checks the intentional-stop marker right before its
+`train.sh start`: a stop issued during its GPU wait of up to ~5 min now prevents the
+restart (exit 7). `scripts/bench_batch_wait.sh` runs in a scratch work dir with its own
+server and replay roots and stops only its own driver's session (it ran
+`ray stop --force`).
 
 On resume, the keys the driver writes for the server it just started
 (`distributed_server_root`, `distributed_server_url`, `distributed_server_public_url`,
@@ -181,7 +193,7 @@ oldest retained checkpointed one. What this does not cover: a launch that surviv
 enough to write one checkpoint (about one iteration) does use a slot, so around salvage
 restarts use `3` or more (the salvaged weights are also in the salvage pool). `0` or less
 disables pruning; `1` refuses a fresh start over any existing artifacts — raise it or
-use a new work dir (`--work-dir`, or `TRAIN_WORK_DIR` for `train.sh`). `--resume` is not
+use a new work dir (`--work-dir`, or the yaml's `work_dir`). `--resume` is not
 a way out for a salvage restart: when the resumed trial has a Ray checkpoint it
 restores that and ignores `--salvage-seed-pool-dir`. Pruning also removes trial dirs
 that no retained state file references, with one exception: a trial dir holding a

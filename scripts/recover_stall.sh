@@ -36,7 +36,7 @@
 # RECOVER_ROOT / RECOVER_STOP_MARKER / RECOVER_TUNE_DIR / RECOVER_PAUSE_FILE /
 # RECOVER_PIDFILE are TEST SEAMS (watchdog_loop.sh convention), not operator
 # knobs: without them the guard could only be pinned by reading it, and
-# exercising the teardown path in a test would pkill the LIVE stack.
+# exercising the teardown path in a test would kill the LIVE stack.
 set -u
 
 # Sourced BEFORE the cd, off $0, so the path does not depend on the CWD we are
@@ -45,6 +45,8 @@ set -u
 # load must stop the script, not leave it running with the guard undefined.
 # shellcheck source=scripts/intentional_stop_guard.sh
 . "$(cd "$(dirname "$0")" && pwd)/intentional_stop_guard.sh" || exit 2
+# shellcheck source=scripts/run_session_lib.sh
+. "$(cd "$(dirname "$0")" && pwd)/run_session_lib.sh" || exit 2
 
 cd "${RECOVER_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}" || exit 2
 LOG=scratchpad/recover_stall.log
@@ -165,14 +167,40 @@ done < <(cae_pause_markers "$TUNE_DIR" "$PAUSE_FILE")
 intentional_stop_guard "$OVERRIDE" 1 log "$STOP_MARKER" ${PAUSE_MARKERS+"${PAUSE_MARKERS[@]}"} || exit $?
 
 log "BEGIN force teardown (GPU-independent)"
+# The guard above runs ONCE; the GPU wait below can last ~5 min. Remember the
+# stop marker's state now, so a stop that arrives during the wait (train.sh
+# stop, or the deploy checklist's stop block, touches it) is honoured before
+# the restart instead of being raced (#1675 review).
+stop_marker_state() { stat -c '%y' -- "$STOP_MARKER" 2>/dev/null || echo absent; }
+STOP_AT_BEGIN=$(stop_marker_state)
+# THIS run only, never by pattern: the old `pkill -9 -f` over
+# chess_anti_engine.run / raylet / gcs_server / ... killed every checkout's run
+# and every Ray job on the host, unattended (#1675 review). The driver is
+# identified by the shared pid file plus its cwd (this checkout); everything
+# it spawned shares its session (train.sh starts it with setsid), and the
+# session id survives the driver's death.
 PID=$(cat "$PIDFILE" 2>/dev/null || true)
-[ -n "$PID" ] && kill -9 "$PID" 2>/dev/null && log "killed trainer pid=$PID"
-# Module names as they actually appear in ps (NOT 'distributed_worker').
-for pat in "chess_anti_engine.worker" "chess_anti_engine.inference" \
-           "chess_anti_engine.run" "Trainable" "gcs_server" "raylet" \
-           "ray/dashboard/agent"; do
-    pkill -9 -f "$pat" 2>/dev/null && log "pkilled $pat"
-done
+KILL_SESSION=0
+if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
+    if ! cae_is_checkout_driver "$PID" "$(pwd -P)"; then
+        log "REFUSING: pidfile pid=$PID is not a chess_anti_engine.run driver started from $(pwd -P) (cwd=$(readlink "/proc/$PID/cwd" 2>/dev/null)); the pid file is shared by every checkout — not killing another run"
+        exit 1
+    fi
+    kill -9 "$PID" 2>/dev/null && log "killed trainer pid=$PID"
+    KILL_SESSION=1
+elif [ -n "$PID" ] && cae_session_holds_run "$PID"; then
+    KILL_SESSION=1   # driver gone; its session still holds this run's processes
+fi
+if [ "$KILL_SESSION" = 1 ]; then
+    left=$(cae_session_pids "$PID")
+    if [ -n "$left" ]; then
+        # shellcheck disable=SC2086
+        kill -9 $left 2>/dev/null
+        log "killed the driver's session ($PID): $(echo $left)"
+    fi
+elif [ -n "$PID" ]; then
+    log "WARN: session $PID holds no chess_anti_engine process; nothing of it killed"
+fi
 rm -f "$PIDFILE"
 # ⚑ ONLY AN OVERRIDDEN RUN DELETES A PAUSE MARKER, AND IT DELETES THE WHOLE SET.
 # On the ordinary path the guard above already proved no pause marker existed, so
@@ -213,6 +241,13 @@ for i in $(seq 1 30); do
 done
 [ "$BACK" = 1 ] || log "WARN: GPU bridge still unresponsive after ~5min — starting anyway (start will surface it)"
 
+# A marker that is new or re-touched since BEGIN is a stop issued during this
+# recovery: refuse, even under the override (which only covered the marker
+# that existed when it was given).
+if [ "$(stop_marker_state)" != "$STOP_AT_BEGIN" ] || { [ "$OVERRIDE" = 0 ] && [ "$STOP_AT_BEGIN" != absent ]; }; then
+    log "REFUSING (exit $INTENTIONAL_STOP_EXIT): intentional stop marker $STOP_MARKER appeared or changed during recovery — not restarting"
+    exit "$INTENTIONAL_STOP_EXIT"
+fi
 log "restarting via train.sh start (auto-resume)"
 ./scripts/train.sh start >>"$LOG" 2>&1
 log "END (train.sh start returned $?)"
