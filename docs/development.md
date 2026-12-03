@@ -157,6 +157,15 @@ run skips the gate's check that the serial phase ran tests somewhere, since a
 selection may hold no serial file. Every push to `main`, and "Run workflow" on any
 branch, runs the whole suite: a dependency the map misses shows up there.
 
+A few slow test files run on a pull request only when it touches them directly
+(`MAIN_ONLY_TESTS` in `scripts/validate.py`): when it changes the file itself, a file
+the test imports or names, a package those imports execute, or what its `conftest.py`
+imports. A directory the test reads does not count. Otherwise they run only in the
+full suite on `main`, so a break that only they would catch shows up after the merge.
+A pull request whose change the map refuses runs them like everything else. Each
+entry needs a record of catching almost nothing on pull requests; the comment above
+the list gives the evidence the current entries were picked on.
+
 Locally, nothing is skipped unless you pass `--changed-vs REF`, which compares
 against the merge base with REF and also counts uncommitted and untracked files.
 `python scripts/validate.py cpu --plan --changed-vs REF` prints whether CI would scope

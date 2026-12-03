@@ -611,14 +611,21 @@ def test_change_scope_hands_the_shard_the_same_deselection_it_hands_pytest(
     monkeypatch.setattr(validate, "changed_files", lambda *_args: (["docs/x.md"], "ok"))
     monkeypatch.setattr(validate, "script_test_deselection",
                         lambda *_args: (frozenset({"tests/test_b.py"}), "one"))
-    monkeypatch.setattr(validate.test_impact, "impact_deselection",
-                        lambda *_args: (frozenset({"tests/test_c.py"}), "two"))
+    main_only: list[object] = []
+
+    def impact(*_args: object, **kwargs: object) -> tuple[frozenset[str], str]:
+        main_only.append(kwargs.get("main_only"))
+        return frozenset({"tests/test_c.py"}), "two"
+
+    monkeypatch.setattr(validate.test_impact, "impact_deselection", impact)
     env: dict[str, str] = {}
     # A file either rule skips is skipped.
     assert validate.apply_change_scope(env, None, tmp_path) == frozenset({"tests/test_b.py", "tests/test_c.py"})
     assert Path(env[validate.DESELECT_LIST_ENV]).read_text().split() == ["tests/test_b.py", "tests/test_c.py"]
+    assert main_only == [validate.MAIN_ONLY_TESTS]  # the map also leaves the main-only files to main
     # The impact map refusing the change set runs everything, whatever the script-only rule says.
-    monkeypatch.setattr(validate.test_impact, "impact_deselection", lambda *_args: (None, "a C source changed"))
+    monkeypatch.setattr(validate.test_impact, "impact_deselection",
+                        lambda *_args, **_kwargs: (None, "a C source changed"))
     assert validate.apply_change_scope({}, None, tmp_path) == frozenset()
     monkeypatch.setattr(validate, "changed_files", lambda *_args: (None, "not a pull request"))
     assert validate.apply_change_scope({}, None, tmp_path) == frozenset()
@@ -733,6 +740,14 @@ def test_every_test_that_reads_the_records_is_in_the_records_suite() -> None:
                if "docs/experiments" in path.read_text()}
     assert readers <= set(validate.RECORD_TESTS), sorted(readers - set(validate.RECORD_TESTS))
     assert validate.suite_command("records")[-len(validate.RECORD_TESTS):] == list(validate.RECORD_TESTS)
+
+
+def test_main_only_test_files_exist_and_are_test_files() -> None:
+    # A renamed or deleted entry would silently stop being main-only; keep the list exact.
+    universe = set(validate.shard_universe(validate.ROOT))
+    assert list(validate.MAIN_ONLY_TESTS) == sorted(set(validate.MAIN_ONLY_TESTS))
+    assert set(validate.MAIN_ONLY_TESTS) <= universe, sorted(set(validate.MAIN_ONLY_TESTS) - universe)
+    assert not set(validate.MAIN_ONLY_TESTS) & set(validate.RECORD_TESTS)
 
 
 def test_only_the_cpu_suite_is_spread_across_processes() -> None:

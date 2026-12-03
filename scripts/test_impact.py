@@ -438,10 +438,15 @@ def classify_changes(changed: Iterable[str]) -> tuple[set[str], set[str], str | 
 
 def impact_deselection(
     changed: Iterable[str], root: Path, read: Callable[[Path], str] = _read_text,
+    main_only: Iterable[str] = (),
 ) -> tuple[frozenset[str] | None, str]:
     """Test files (``tests/**/test_*.py``, ``*_test.py``) that ``changed`` cannot affect.
 
-    ``(None, reason)`` when the change set needs every test.
+    A test file in ``main_only`` is deselected too unless the change set touches
+    it directly: the file itself, or a file it depends on with nothing in
+    between (what it imports or names, the packages those imports execute, and
+    what its ``conftest.py`` imports). A directory it reads is not a direct
+    dependency. ``(None, reason)`` when the change set needs every test.
     """
     seeds, dirs, reason = classify_changes(changed)
     if reason is not None:
@@ -457,6 +462,10 @@ def impact_deselection(
                    or impact.reads[rel] >= set(READABLE_DIRS)}  # walks the whole checkout
         affected |= impact.affected(readers)
     tests = [rel for rel in impact.files if TEST_FILE.match(rel)]
-    deselected = frozenset(rel for rel in tests if rel not in affected)
-    return deselected, (f"{len(seeds)} changed source files; {len(tests) - len(deselected)} of "
-                        f"{len(tests)} test files affected")
+    held = {rel for rel in main_only if rel in affected and TEST_FILE.match(rel)
+            and rel not in seeds and not (impact.full.get(rel, set()) | impact.touch.get(rel, set())) & seeds}
+    deselected = frozenset(rel for rel in tests if rel not in affected or rel in held)
+    reason = f"{len(seeds)} changed source files; {len(tests) - len(deselected)} of {len(tests)} test files affected"
+    if held:
+        reason += f", {len(held)} more left to main as main-only"
+    return deselected, reason
