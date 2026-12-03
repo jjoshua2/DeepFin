@@ -34,6 +34,7 @@ from chess_anti_engine.mcts.gumbel_c import run_gumbel_root_many_c
 from chess_anti_engine.selfplay.network_turn import SelfplaySearchShape, build_selfplay_search_shape
 from chess_anti_engine.simple_rl.collect import CollectSettings, build_configs
 from chess_anti_engine.uci.model_loader import load_model_from_checkpoint
+from chess_anti_engine.utils.seat_tt_stats import counter_delta  # shared with the arena's per-seat banking
 
 
 # Production's literal at the selfplay call site (chess_anti_engine/selfplay/network_turn.py,
@@ -97,16 +98,6 @@ def load_roots(path: Path, max_roots: int) -> list[tuple[str, chess.Board]]:
     if not roots:
         raise ValueError("root corpus is empty")
     return roots
-
-
-def counter_delta(before: dict[str, int], after: dict[str, int]) -> dict[str, int]:
-    """Do not reset shared counters or turn a reset into plausible evidence."""
-    if before.keys() != after.keys():
-        raise RuntimeError("TT counter schema changed during search")
-    delta = {key: after[key] - value for key, value in before.items()}
-    if any(value < 0 for value in delta.values()):
-        raise RuntimeError("TT counters decreased; another caller reset them")
-    return delta
 
 
 def profile_root(
