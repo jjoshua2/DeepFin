@@ -985,6 +985,8 @@ def test_the_engine_start_bound_reaches_the_handshake_and_is_then_dropped(
         "engine-a", {}, nodes=3000, label="A", warmup_timeout_s=1800.0, start_timeout_s=60.0,
     )
     assert seen["engine-a"] == 60.0   # a start bound BELOW the backstop is honoured
-    assert pinged == [60.0]           # the ping ran under the start bound, not the warmup's
+    # The ping ran under what is LEFT of the 60 s start budget, not the warmup's.
+    assert len(pinged) == 1
+    assert 59.0 < pinged[0] <= 60.0
     assert warmed == [1800.0]         # the warmup under its own
     assert eng.timeout == 300.0       # and the backstop is restored after both

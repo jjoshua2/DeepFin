@@ -147,7 +147,7 @@ def test_replay_problems_exit_4(tmp_path: Path, capsys: pytest.CaptureFixture[st
     assert "replay problem:" in capsys.readouterr().out
 
 
-def test_the_replay_check_warns_before_a_shard_the_resume_would_delete(
+def test_the_replay_check_warns_about_a_half_deleted_shard_the_resume_leaves(
     tmp_path: Path, capsys: pytest.CaptureFixture[str],
 ) -> None:
     shard_dir, buf, record = _recorded_window(tmp_path)
@@ -155,7 +155,9 @@ def test_the_replay_check_warns_before_a_shard_the_resume_would_delete(
     victim = iter_shard_paths(shard_dir)[0]
     _half_delete(victim)
     assert strict_resume._replay_check(shard_dir, record) == 0
-    assert f"WARNING: the resume will DELETE {victim.name}" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert f"WARNING: {victim.name} reads 0 of its 10 recorded rows" in out
+    assert "leaves it in place (it never deletes)" in out
     assert victim.exists()  # the script itself removes nothing
 
 
@@ -186,7 +188,7 @@ def test_the_replay_check_warns_on_no_overlap(
     assert strict_resume._replay_check(shard_dir, record) == 0
     out = capsys.readouterr().out
     assert "WARNING: no recorded replay shard survives intact" in out
-    assert "will DELETE" not in out
+    assert "reads 0 of its" not in out
 
 
 # --- older checkouts (MINOR 5) ---------------------------------------------------
