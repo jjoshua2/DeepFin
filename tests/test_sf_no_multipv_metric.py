@@ -33,6 +33,7 @@ import torch
 
 from chess_anti_engine.replay.dataset import collate_arrays
 from chess_anti_engine.train.losses import sf_multipv_presence_counts
+from tests._loss_reproducibility import assert_reproducible, differing_keys, hex_values, host_line
 from chess_anti_engine.train.trainer import (
     _RATIO_METRIC_FIELDS,
     _RAW_SUM_LOSS_KEYS,
@@ -262,50 +263,38 @@ def test_adding_the_presence_flag_does_not_move_the_loss():
     direct = collate_arrays({k: v for k, v in arrs.items() if k != "has_sf_multipv_raw"}, device="cpu")
     assert direct.keys() == stripped.keys()
     assert all(direct[k].dtype == stripped[k].dtype and torch.equal(direct[k], stripped[k]) for k in direct)
-    snapshot = {k: v.clone() for k, v in batch.items()}
+    # Every tensor of BOTH inputs: the batch and the model outputs, all shared.
+    def _inputs() -> dict[str, torch.Tensor]:
+        return {**batch, **{f"outputs.{k}": v for k, v in outputs.items()}}
+
+    snapshot = {k: v.clone() for k, v in _inputs().items()}
 
     def _inputs_untouched(call: str) -> None:
-        written = sorted(k for k in snapshot if not torch.equal(snapshot[k], batch[k]))
+        live = _inputs()
+        written = sorted(k for k in snapshot if not torch.equal(snapshot[k], live[k]))
         assert not written, f"compute_loss ({call}) wrote into its input tensors in place: {written}"
 
     with_flag = losses_mod.compute_loss(outputs, batch)
     _inputs_untouched("with the flag")
     without = losses_mod.compute_loss(outputs, stripped)
     _inputs_untouched("without the flag")
-    # Control: the SAME call again. If it differs from the first, this host does
-    # not reproduce compute_loss bitwise and a difference below says nothing about
-    # the flag. CI saw `policy_support_h_ours_sum`/`_gap_sum` move once (4f451e93d,
-    # 2 threads, serial phase) and it never reproduced locally; this control is
-    # what tells the two causes apart next time.
+    # Control (tests/_loss_reproducibility.py): the SAME call again. CI saw
+    # `policy_support_h_ours_sum`/`_gap_sum` move once (4f451e93d, unexplained,
+    # never reproduced locally); this is what tells host from flag next time.
     again = losses_mod.compute_loss(outputs, batch)
     _inputs_untouched("with the flag, again")
-
-    def _differ(a: dict, b: dict) -> list[str]:
-        skip = ("sf_no_multipv_rows", "sf_multipv_checked_rows")
-        return sorted(k for k in a if k not in skip and float(a[k]) != float(b[k]))
-
-    def _show(keys: list[str]) -> str:
-        return "; ".join(
-            f"{k}: with={float(with_flag[k]).hex()} without={float(without[k]).hex()} "
-            f"again={float(again[k]).hex()}" for k in keys
-        )
-
-    host = (f"cpu_capability={torch.backends.cpu.get_cpu_capability()} "
-            f"threads={torch.get_num_threads()} torch={torch.__version__}")
-    unreproducible = _differ(with_flag, again)
-    assert not unreproducible, (
-        f"compute_loss is not bitwise reproducible on this host ({host}): the same call twice "
-        f"differs in {_show(unreproducible)} -- a host/kernel nondeterminism, not the presence flag"
-    )
-    moved = _differ(with_flag, without)
+    # Counters that read the flag BY DESIGN. `sf_wdl_orphaned_rows` reads 0 here only
+    # because this fixture's `sf_wdl` rows do not sum to 1 (not well-formed).
+    skip = ("sf_no_multipv_rows", "sf_multipv_checked_rows", "sf_wdl_orphaned_rows")
+    assert_reproducible(with_flag, again, call="the same call", skip=skip)
+    moved = differing_keys(with_flag, without, skip)
     if moved:  # before blaming the flag: does `without` reproduce itself?
         without_again = losses_mod.compute_loss(outputs, stripped)
-        flaky = _differ(without, without_again)
-        assert not flaky, (
-            f"compute_loss is not bitwise reproducible on this host ({host}): the call without the "
-            f"flag twice differs in {flaky} -- a host/kernel nondeterminism, not the presence flag"
-        )
-    assert not moved, f"the presence flag moved these loss scalars ({host}): {_show(moved)}"
+        assert_reproducible(without, without_again, call="the call without the flag", skip=skip)
+    assert not moved, (
+        f"the presence flag moved these loss scalars ({host_line()}): "
+        f"{hex_values(moved, with_flag=with_flag, without=without, again=again)}"
+    )
     # ...and the detector itself is the only thing that changed.
     assert float(with_flag["sf_no_multipv_rows"]) == 2.0
     assert float(without["sf_no_multipv_rows"]) == 0.0
