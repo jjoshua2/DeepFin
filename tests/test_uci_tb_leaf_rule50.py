@@ -280,11 +280,17 @@ def test_a_leaf_whose_run_since_the_zeroing_move_is_unknown_gets_no_dtz_win(
     """A FEN with a positive clock and no (or too few) moves: the positions
     before it are unknown, so a repeat cannot be ruled out. Its win/loss is
     unanswered until a zeroing move (with the run known it is decided); its
-    50-move draw is answered."""
+    50-move draw is answered. The boundary is exact: a window one position
+    short (the position before a clock-1 FEN) is unknown too."""
     rule50 = CLeafProbe(tb_root.load(str(FIXTURE)), cursed_as_draw=True)
     bare = CBoard.from_board(chess.Board(_KRK.format(stm="b", clock=7)))
     assert not bare.repetition_free_since_zeroing()
     assert _status(rule50, bare, with_indices=with_indices) == 0
+    one_short = CBoard.from_board(chess.Board(_KRK.format(stm="w", clock=1)))  # 23 + 1 fits
+    assert not one_short.repetition_free_since_zeroing()
+    assert _status(rule50, one_short, with_indices=with_indices) == 0
+    assert not _pushed(_KRK.format(stm="w", clock=1), ("d1a1",)).repetition_free_since_zeroing()
+    assert _pushed(_KRK.format(stm="w", clock=0), ("d1a1",)).repetition_free_since_zeroing()
     partial = chess.Board(_KRK.format(stm="w", clock=5))
     partial.push_uci("d1a1")  # 1 known ply of a 6-ply run
     assert not CBoard.from_board(partial).repetition_free_since_zeroing()
@@ -293,7 +299,7 @@ def test_a_leaf_whose_run_since_the_zeroing_move_is_unknown_gets_no_dtz_win(
     late = CBoard.from_board(chess.Board(_KRK.format(stm="b", clock=73)))  # 28 + 73 = 101
     assert not late.repetition_free_since_zeroing()
     assert _status(rule50, late, with_indices=with_indices) == 2
-    assert (rule50.hits, rule50.probes, rule50.dtz_probes) == (2, 4, 4)
+    assert (rule50.hits, rule50.probes, rule50.dtz_probes) == (2, 5, 5)
 
 
 # Reviewer D on #1619, on the production tables: stored WDL -2 / DTZ -1, one
@@ -329,18 +335,20 @@ def test_the_reviewed_clock_99_leaves_are_not_proven(fen: str) -> None:
 
 def test_repetition_free_since_zeroing_matches_python_chess() -> None:
     """``CBoard.repetition_free_since_zeroing`` against an independent
-    python-chess oracle, on random games with pawn moves, captures, repeats
-    and FENs with positive clocks, for boards built by ``from_board`` and by
-    the C push. Oracle: the run since the zeroing move is known (a zeroing
+    python-chess oracle, on random games with pawn moves, captures, castling,
+    repeats and FENs with positive clocks (one of them a window exactly one
+    position short), for boards built by ``from_board`` and by the C push. Oracle: the run since the zeroing move is known (a zeroing
     move was played, or the start FEN's clock was 0) and no position in it,
     the current one included, occurs twice."""
     rng = random.Random(20261202)
     starts = (
         "8/8/8/4k3/8/8/3K4/3R4 w - - 0 1",
         "8/8/8/4k3/8/8/3K4/3R4 b - - 9 1",
+        "8/8/8/4k3/8/8/3K4/3R4 w - - 1 1",  # the window one position short
         "8/3k4/8/1p1P4/1P1K4/8/7r/7R w - - 0 1",
         "8/3k4/8/1p1P4/1P1K4/8/7r/7R w - - 3 1",
         "4k3/8/8/3pP3/8/8/8/4K2R w - d6 0 1",
+        "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1",  # rights that castling and rook moves drop
     )
     seen_classes = {True: 0, False: 0}
     for game in range(240):
