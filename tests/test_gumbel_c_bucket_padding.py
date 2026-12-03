@@ -31,8 +31,8 @@ from tests.test_gumbel_c_leaf_duplication import _FENS, POLICY_SIZE
 
 class _DirtyEmptyNumpy:
     """``numpy`` as `gumbel_c` sees it, except that a 4-D ``empty`` (a leaf
-    encode buffer) comes back filled with NaN, or all ones for an integer
-    dtype, instead of whatever memory the allocator hands out."""
+    encode buffer) comes back filled with NaN, or with every bit set for an
+    integer dtype, instead of whatever memory the allocator hands out."""
 
     def __getattr__(self, name: str) -> Any:
         return getattr(np, name)
@@ -41,7 +41,10 @@ class _DirtyEmptyNumpy:
     def empty(shape: Any, dtype: Any = float, *args: Any, **kwargs: Any) -> np.ndarray:
         a = np.empty(shape, dtype, *args, **kwargs)
         if a.ndim == 4:
-            a.fill(np.nan if np.issubdtype(a.dtype, np.floating) else np.iinfo(a.dtype).max)
+            if np.issubdtype(a.dtype, np.floating):
+                a.fill(np.nan)
+            else:
+                a.view(np.uint8).fill(0xFF)
         return a
 
 
