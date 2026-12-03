@@ -44,6 +44,7 @@ from chess_anti_engine.mcts.gumbel_c import (
 )
 from chess_anti_engine.mcts.search_options import MAX_CHUNK_SIMS, SEARCH_OPTIONS, SearchValue
 from chess_anti_engine.mcts.root_tactics import (
+    forced_draw_actions_cboard,
     immediate_mate_move,
     immediate_terminal_cboard_policy_or_draws,
 )
@@ -3028,12 +3029,14 @@ class SearchWorker:
         the legal moves plus the cached root value (no evaluator call):
 
         - a move that mates at once (`_try_immediate_checkmate`);
-        - the cached root value below 0 (lost-looking) and a move that ends the
-          game drawn on the board: the draw with the highest prior (the
+        - the cached root value below 0 (lost-looking) and a move that forces a
+          draw on the board (`forced_draw_actions_cboard`, not a reply-claim
+          the opponent may decline): the one with the highest prior (the
           pruned-draw fallback / drawing escape of a finished search);
         - the cached root value above 0 (winning-looking) and the prior's top
-          move a forced draw: the best other move by the prior, if there is one
-          (every search path prunes those draws at such a root).
+          move one the classic path prunes there (an immediate draw, or one the
+          opponent may claim): the best other move by the prior, while at
+          least two others remain (the prune's own condition).
 
         ``None`` exactly when `_root_policy_move` is ``None`` (no cached eval for
         ``board``, or nothing allowed)."""
@@ -3058,8 +3061,16 @@ class SearchWorker:
             return prior
         root_q = float(_value_scalar_from_wdl_logits(np.asarray(wdl).reshape(-1, 3)[0]))
         if root_q < 0.0 and draws:
-            return self._root_policy_move(board, draws) or prior
-        if root_q > 0.0 and int(move_to_index(prior, board)) in draws and legal - draws:
+            # Only a move that ENDS the game drawn (or leaves every reply
+            # drawn): the scan's set also holds moves after which the opponent
+            # merely may claim, and can decline with a mate (Codex P2).
+            forced = set(forced_draw_actions_cboard(root_cb, sorted(draws)))
+            if forced:
+                return self._root_policy_move(board, forced) or prior
+        if (root_q > 0.0 and int(move_to_index(prior, board)) in draws
+                and len(legal - draws) > 1):
+            # The classic path's prune: those draws are left out while at least
+            # two other moves remain.
             return self._root_policy_move(board, legal - draws) or prior
         return prior
 

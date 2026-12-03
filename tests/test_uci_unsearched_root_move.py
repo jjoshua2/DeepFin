@@ -36,6 +36,9 @@ WON = [8.0, 0.0, -8.0]
 ESCAPE = ("8/q7/1P6/8/8/3Q4/8/K1k5 w - - 0 1", 1, "d3a3", "b6a7")
 # Qg6 stalemates. Seed 5's prior: c2g6.
 WON_STALEMATE = ("7k/2K5/8/8/8/8/2Q5/8 w - - 0 1", 5, "c2g6")
+# 50-move clock at 98: Kd8 forces the draw; after Kb8 Black may claim, or
+# decline with Qe8#. Seed 2's prior: c8b8 (Codex P2 on #1711).
+REPLY_CLAIM = ("2K5/8/1k6/1q6/8/8/P7/8 w - - 98 1", 2, "c8b8", "c8d8")
 # Qf8 / Qg7 mate. Seed 0's prior: f7g8.
 MATE_IN_ONE = ("7k/5Q2/6K1/8/8/8/8/8 w - - 0 1", 0, "f7g8")
 
@@ -83,6 +86,18 @@ def test_a_lost_looking_root_answers_its_on_board_draw() -> None:
         worker.close()
 
 
+def test_a_draw_the_opponent_may_decline_is_not_the_lost_roots_draw() -> None:
+    fen, seed, prior, forced = REPLY_CLAIM
+    worker, board = _cached(fen, seed, LOST)
+    try:
+        raw = worker._root_policy_move(board, None)
+        assert raw is not None
+        assert raw.uci() == prior  # fixture: the prior's top move allows Qe8#
+        assert worker.root_policy_bestmove(board) == forced
+    finally:
+        worker.close()
+
+
 def test_the_fresh_root_eval_answers_the_same_draw() -> None:
     fen, seed, _prior, draw = ESCAPE
     board = chess.Board(fen)
@@ -105,8 +120,11 @@ def test_a_winning_looking_root_does_not_answer_a_forced_draw() -> None:
         assert answer != prior
         move = chess.Move.from_uci(answer)
         assert not forced_draw_actions(board.copy(), [move_to_index(move, board)])
-        # The only allowed move is the draw: it is still the answer.
+        # The only allowed move is the draw: it is still the answer. With one
+        # other move the classic path keeps the draw in (it prunes only while
+        # two others remain), and so does this answer.
         assert worker.root_policy_bestmove(board, searchmoves=(prior,)) == prior
+        assert worker.root_policy_bestmove(board, searchmoves=(prior, "c2c3")) == prior
     finally:
         worker.close()
 

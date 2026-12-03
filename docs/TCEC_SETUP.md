@@ -692,10 +692,12 @@ first legal move, and says so on an `info string` with
 fresh, is the network's top legal move after the board checks a search makes
 at the root without a tree, all on the legal moves (about 0.2 ms): a move that
 mates at once is played; when the network's root value says the side to move is
-losing, the move that ends the game drawn on the board (stalemate, insufficient
-material, 50-move clock at 100, a third repetition) with the highest policy is
-played; when it says the side to move is winning, such a drawing move is not
-played while another move remains.
+losing, the move that forces a draw on the board (the moves listed in section 5:
+stalemate, insufficient material, 50-move clock at 100, a third repetition, or
+the clock left at 99 with every reply drawn; not one after which the opponent
+may merely claim) with the highest policy is played; when it says the side to
+move is winning, a move that draws at once or lets the opponent claim is not
+played while at least two other moves remain (the search's own rule).
 These lines mean something went wrong and are worth a report:
 
 - `info string search error: ...`, followed by
