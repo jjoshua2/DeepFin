@@ -152,7 +152,17 @@ boundary could then come from either change.
 `a7146ec4b`.
 1. **Weights restored** from `<archive>` (decision A), with sha256 recorded.
    - Then freeze the rollback, as 12-01 §6 step 1: checkpoint, `ckpt/`, `best/`, tuner state
-     (`tune/experiment_state-*.json`, `tuner.pkl`), the 807-shard replay dir and server state.
+     (`tune/experiment_state-*.json`, `tuner.pkl`), the 807-shard replay dir and server state. Literal
+     steps, with training stopped. `L` is the live run dir, `F` the frozen original, and `manifest` the
+     proof used by every copy below:
+     ```bash
+     L=/home/josh/projects/chess/runs/pbt2_small
+     F=/home/josh/chess-artifacts/rollback/live_727
+     manifest() { (cd "$1" && find . -printf '%P %y %s %T@ %l\n' | LC_ALL=C sort | sha256sum); }
+     mkdir -p "$F" && rsync -a "$L/tune" "$L/replay" "$L/server" "$F/"
+     for d in tune replay server; do [ "$(manifest "$L/$d")" = "$(manifest "$F/$d")" ] && echo "$d OK" || echo "$d DIFFERS"; done
+     ```
+     All three must print `OK`. `rsync -a` keeps mtimes and symlinks, so the manifests match exactly.
    - A rollback relaunches live code from this **frozen original**, never from a tree main has resumed.
      Main's saved trial config carries `syzygy_outcome_mode`, which live code does not know.
 2. **Resuming from a copy (decision B) is BLOCKED until the driver-derived keys follow the launch.**
@@ -185,7 +195,7 @@ reverts nothing.
 
 | Key | Value in the live yaml | Who uses it | Under "resume from a copy" |
 |---|---|---|---|
-| `work_dir` | `runs/pbt2_small` (relative to the cwd) | `run.py`: Ray experiment path `<work_dir>/tune`. `train.sh`'s `TRAIN_WORK_DIR` only drives its auto-resume test; `run.py` does not read it. | **Must be the copy's absolute path.** If it is not, `--resume` looks under the deploy checkout's `runs/pbt2_small`, finds no state and starts a FRESH trial (see the launch gate below). |
+| `work_dir` | `runs/pbt2_small` (relative to the cwd) | `run.py`: Ray experiment path `<work_dir>/tune`. `train.sh`'s `TRAIN_WORK_DIR` only drives its auto-resume test; `run.py` does not read it. | **Must be the copy's absolute path.** **In place it must also be made absolute** (`/home/josh/projects/chess/runs/pbt2_small`): relative, it resolves under the deploy checkout. This is the one path that cannot stay as it is in either case. If it is wrong, `--resume` finds no state and starts a FRESH trial (see the launch gate below; #1685 turns that into a refusal). |
 | `distributed_server_root_override` | `<live>/runs/pbt2_small/server` | driver (launch-fixed): the server root, the password file and `server.log`. Its derived key is frozen in the trial (blocker 2). | Repoint to the copy's server dir. With the code fix, the trial follows; without it, it does not. |
 | `tune_replay_root_override` | `<live>/runs/pbt2_small/replay` | trial (`replay_exchange.py`): replay shards are written and trimmed here. | Repoint to the copy's replay dir. The trial re-reads it at startup. The #1653/#1664/#1671 replay check then compares against the recorded identity (`unrecorded` for 727). |
 | `distributed_worker_shared_cache_dir` | `<live>/runs/pbt2_small/server/worker_cache` | workers and server: cache files written. | Repoint to the copy. Left as it is, workers write into `<live>`. |
@@ -196,28 +206,64 @@ reverts nothing.
 Read-only inputs (`stockfish_path`, opening books, the FEN list, Syzygy, era probes) may stay pointing at
 `<live>`.
 
-**Launch, then a hard GO/abort gate** (owner's go, GPU free, no other `train.sh` live):
-1. Pre-launch:
-   - `ls <copy>/tune/experiment_state-*.json` must list files (in place: `<live>/runs/pbt2_small/tune/`);
-   - the pinned yaml's `work_dir` resolves to that same directory.
-2. Launch from `<deploy>`: `TRAIN_WORK_DIR=<copy> TRAIN_CONFIG=<pinned> ./scripts/train.sh start --resume`.
-3. **GO only if** the first iteration's log and result row show **all** of:
-   - `startup_source=checkpoint`;
-   - trainer step **187763** (resume restores step 187763; the first row may show a few steps more, never
-     fewer and never a fresh count);
+**Launch, then a hard GO/abort gate** (owner's go, GPU free, no other `train.sh` live). `<run>` is the
+directory being resumed: `<copy>` under decision B (after #1685), or `$L` in place.
+1. **Pre-launch.**
+   - `ls <run>/tune/experiment_state-*.json` must list files.
+   - The pinned yaml's `work_dir` must be exactly `<run>`, an absolute path.
+   - Under decision B, make the copy and prove it:
+     `rsync -a "$F/" <copy>/`, then `manifest` on `<copy>/tune` and `$F/tune` must be equal, and the same for
+     `replay` and `server`.
+2. **Launch** from `<deploy>`: `TRAIN_WORK_DIR=<run> TRAIN_CONFIG=<pinned> ./scripts/train.sh start --resume`.
+3. **Gate 1: the startup line, before iteration 1.**
+   - Why it comes first: the first result row is written only with the first checkpoint, at the end of
+     iteration 1 (`trainable.py:1373`). A gate that waits for that row fires after a wrong start has
+     already written state.
+   - The trial prints its startup source while it opens the buffer, before iteration 1's selfplay
+     (`trainable_init.py:1368`). Watch for it:
+     ```bash
+     until grep -m1 '\[trial\] buffer init: startup_source=' /tmp/chess_training.log; do sleep 10; done
+     ```
+   - Expected: `[trial] buffer init: startup_source=checkpoint seeded=… len(buf)=…` with `len(buf)` > 0.
+   - `startup_source` can be `fresh`, `checkpoint`, `checkpoint_model_only`, `salvage`,
+     `exploit_restore` or `exploit_restore_model_only` (`trial_config.py`, `StartupSource`). **Only
+     `checkpoint` is GO. Every other value aborts at once (step 5).**
+   - If the line has not appeared and an iteration-1 line has, abort as well.
+4. **Gate 2: the first result row** (end of iteration 1). It must show **all** of:
+   - `startup_source: checkpoint`;
+   - trainer step **187763** plus that iteration's steps; never fewer and never a fresh count;
    - PID nodes 75000.
 
    Also check:
    - `/proc/<pid>/maps` shows `.so` files from `<deploy>`;
    - the first iteration ingests rows (`pos_added > 0` in the trial's status CSV);
-   - under decision B, nothing under `<live>/runs/pbt2_small/server` or `<live>/data/harvest` changed mtime.
-4. **Abort** (any GO item false, or `startup_source` is `salvage`, `bootstrap` or `fresh`):
-   - `./scripts/train.sh stop` from `<deploy>`, at once and before the first checkpoint;
-   - do not resume from that tree again;
-   - re-copy from the frozen original (blocker 1), fix the cause, and relaunch.
+   - under decision B, nothing under `$L/server` or `/home/josh/projects/chess/data/harvest` changed mtime.
+5. **Abort.** Stop first, from `<deploy>`: `./scripts/train.sh stop`. Then put `<run>` back to the frozen
+   original. A wrong start leaves state the next `--resume` would pick up: a new `experiment_state-*.json`
+   and a checkpoint in `<run>/tune`, plus replay and server writes. Nothing below deletes anything; the
+   wrong start's output is kept in `Q`.
+   - **Decision B (copy):**
+     ```bash
+     Q=/home/josh/chess-artifacts/rollback/aborted_$(date +%Y%m%dT%H%M%S)
+     mkdir -p "$Q" && mv <copy> "$Q/"
+     rsync -a "$F/" <copy>/
+     for d in tune replay server; do [ "$(manifest "<copy>/$d")" = "$(manifest "$F/$d")" ] && echo "$d OK" || echo "$d DIFFERS"; done
+     ```
+   - **In place: OWNER-APPROVED DESTRUCTIVE STEP.** It replaces the live run dirs. Ask before running it.
+     ```bash
+     Q=/home/josh/chess-artifacts/rollback/aborted_$(date +%Y%m%dT%H%M%S)
+     mkdir -p "$Q" && mv "$L/tune" "$L/replay" "$L/server" "$Q/"
+     rsync -a "$F/tune" "$F/replay" "$F/server" "$L/"
+     for d in tune replay server; do [ "$(manifest "$L/$d")" = "$(manifest "$F/$d")" ] && echo "$d OK" || echo "$d DIFFERS"; done
+     diff <(ls "$F/tune") <(ls "$L/tune") && echo "tune listing identical"
+     ```
+     `mv` stays on one filesystem (`/home`), so it is a rename.
+   - **Proof that the abort worked:** every line prints `OK`, and the `diff` prints `tune listing
+     identical`, so no wrong-start `experiment_state-*.json` or checkpoint is left. Fix the cause before
+     relaunching.
 
-   A missed resume writes a new trial seeded from `bt4heads_iter100` with its PID state. Nothing refuses it
-   today. A `--resume` that finds nothing to resume should fail; #1685 adds that refusal.
+   On main without #1685, a missed resume writes a new trial seeded from `bt4heads_iter100` with its PID
+   state, and nothing refuses it. With #1685, `--resume` that finds nothing to resume raises instead.
 
 **Owner decisions (yes/no):**
 - A. Restore `trainer.pt` and `holdout.npz` from `<archive>` and resume the iteration-1719 net?
