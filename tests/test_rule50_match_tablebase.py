@@ -246,6 +246,64 @@ def test_the_strict_search_probe_follows_the_games_draw_rule_at_clock_99(
         assert fake_tb.calls == []                   # the claim decided it, no TB query
 
 
+_BARE_KING = "8/8/8/8/8/2k5/8/K6q w - - {clock} 120"   # white to move, a bare king: never zeroes
+_RA8_MATE = "6k1/8/6K1/8/8/8/8/R7 w - - {clock} 120"     # Ra8# on the move
+
+
+@pytest.mark.parametrize(("fen", "clock", "wdl", "dtz", "draw_rule", "marked", "probed"), [
+    # MINOR 1 of the #1622 review: under threefold the clock-99 claim no longer
+    # draws the leaf, but the draw is certain anyway (a1a2 reaches clock 100):
+    # the DTZ bound keeps it. Under claimable the claim decides, with no query.
+    (_BARE_KING, 99, -2, -20, "threefold", [2], True),
+    (_BARE_KING, 99, -2, -20, "claimable", [2], False),
+    # Below clock 99 the bound decides under threefold only; claimable keeps its
+    # legacy answer (unresolved), byte-identical.
+    (_BARE_KING, 90, -2, -20, "threefold", [2], True),
+    (_BARE_KING, 90, -2, -20, "claimable", None, True),
+    # Its exact edge: |dtz| + clock = 100 stays unresolved (a stored DTZ can be
+    # one ply short), 101 is a draw.
+    (_BARE_KING, 80, -2, -20, "threefold", None, True),
+    (_BARE_KING, 81, -2, -20, "threefold", [2], True),
+    # The winning side: a win whose DTZ cannot fit is a draw; Codex's mate in
+    # one at clock 99 (|dtz| = 1) stays with the net -- never proved drawn, and
+    # never proved won either (the decisive direction is not used).
+    (_RA8_MATE, 90, 2, 15, "threefold", [2], True),
+    (_RA8_MATE, 99, 2, 1, "threefold", None, True),
+    (_RA8_MATE, 98, 2, 1, "threefold", None, True),
+])
+def test_the_threefold_search_probe_keeps_the_draws_its_dtz_proves(
+    fen: str, clock: int, wdl: int, dtz: int, draw_rule: str, marked: list[int] | None, probed: bool,
+) -> None:
+    leaf = chess.Board(fen.format(clock=clock))
+    assert leaf.outcome(claim_draw=False) is None
+    fake_tb = FakeProbe(wdl, dtz)
+    fake_tb.wdl = {"KQRvKBN": object()}  # capacity only: rule50_aware demands 6-man tables
+    fake_tb.dtz = {"KQRvKBN": object()}
+    probe = tbmod.SyzygyProbe("fake", max_pieces=6, rule50_aware=True, tablebase=typed_probe(fake_tb),
+                              draw_rule=draw_rule)
+    tree = FakeTree(FakeCBoard(leaf))
+    logits = np.zeros((1, 3), dtype=np.float32)
+    _tb_override(cast(Any, tree), probe, logits)
+    if marked is None:
+        assert tree.marked is None
+        assert logits.tolist() == [[0.0, 0.0, 0.0]]   # the net's WDL is kept
+    else:
+        assert tree.marked is not None
+        assert tree.marked[1].tolist() == marked
+    assert fake_tb.calls == (["wdl", "dtz"] if probed else [])
+
+
+def test_adjudication_does_not_use_the_search_probes_dtz_bound() -> None:
+    # The bound is a search-leaf device: a game adjudicated at clock 90 with a
+    # TB win still plays on (the strict collect, arena and match keep their rule).
+    leaf = chess.Board(_BARE_KING.format(clock=90))
+    for rule in ("threefold", "claimable"):
+        assert tbmod.rule50_match_status(leaf, typed_probe(FakeProbe(-2, -20)), draw_rule=rule) is None
+        assert tbmod.rule50_match_result(leaf, typed_probe(FakeProbe(-2, -20)), draw_rule=rule) is None
+    assert tbmod.rule50_match_status(leaf, typed_probe(FakeProbe(-2, -20)), draw_rule="threefold",
+                                     dtz_draw_bound=True) == 2
+
+
 def test_the_draw_rule_is_read_only_by_the_rule50_aware_probe() -> None:
     # The legacy probe has no natural-outcome check: a rule passed to it would
     # be accepted and ignored, so it is refused; an unknown rule is refused too.
