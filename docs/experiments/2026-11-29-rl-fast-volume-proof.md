@@ -520,6 +520,15 @@ every 10th shard, 4,200 rows. Its counts:
 
 G1's file passed with 21 of 3,900 class rows and 3,879 of 3,879 outside.
 
+**The sample miss and the flat-Q group (§3) are separate findings.**
+- The registered 4,200-row sample contains **0 group rows**.
+- All 5 of its failures are spread-edge rows: they meet the class's side and |root_q| clauses, with spread just above
+  3.3e-5 and deviation ≤ 0.003.
+- No class amendment could make the registered file pass. Even a class of side and spread ≤ 3.3e-5, without the
+  root_q clause, leaves 4,046 of 4,051 (0.99877) on the sample.
+- On the full pool, that amended class would be 3.9275 % of rows, with an outside-class pass rate of 0.999664 and a
+  worst deviation of 0.0030. That is context only, from a post-hoc class change, and not a pass.
+
 ### 2. Two coordinator decision rules failed
 
 **Rule 1** (12-03, quoted): "PROCEED with nothing else changed IFF all hold —
@@ -592,14 +601,34 @@ R1 and R3–R5 were met (§3). **R2 failed:**
     0.999014).
   - The SL base's root value reaches |nv| ≥ 1 − 3.3e-5 on 0.008 % of rows, against 6.41 % for G1_baked.
 - **The trained (no-rescale) target equals the prior on flat child Q.**
-  - With `target_q_rescale` off, the target is softmax(log prior + s · (completed − min completed)), where s is a
-    per-row constant independent of Q (the root sigma scale).
+  - With `target_q_rescale` off, the target is softmax(log prior + s · (completed − min completed)).
+  - s is the root sigma scale (`mcts/gumbel.py:1008`). At this collect `c_scale_root` and `c_visit_root` are −1 and fall
+    back to `c_scale` 0.1 and `c_visit` 50, and `q_visit_exp_root` 99 resolves to exponent 1. So
+    **s = 0.1 · (50 + max child visits)**. It depends on visits, not on Q, and is ≤ 11.6 on the group.
   - If every completed Q lies within δ of the others, each logit shifts by a value in [0, s·δ]. So the target is
     softmax(log prior + const) = prior up to a factor in [e^(−sδ), e^(sδ)], and |p_i − prior_i| ≤ e^(sδ) − 1.
-  - Measured: within 6.06e-5 of the prior on all 1,385 group rows, and within 1.21e-4 on all 1,436 failing rows.
+    At δ = 3.3e-5 and s ≤ 11.6 that is **≤ 3.8e-4**.
+  - Measured on the float64 rebuild: within 6.06e-5 of the prior on all 1,385 group rows, and within 1.21e-4 on all
+    1,436 failing rows.
+  - Measured on the **stored float16 `policy_target` the trainer reads**: within 2.65e-4 of the prior on the group. The
+    difference is float16 quantization (`out/stored_vs_prior_g2_group.json`).
   - Under ±3.3e-4 uniform noise (10 × the spread cut) on every child Q and the net value, 50 draws per row on all
     1,385 group rows, the worst distance is 8.0e-4 (p99 6.7e-4) (`out/r5_sweep_g2_group.json`).
 - **Class ∪ group** = 102,381 / 2,606,768 = **3.9275 %**.
+- **root_q enters neither the trained target nor the value label.**
+  - `_completed_q_transform` (`mcts/gumbel.py:1094-1172`) takes the prior, visits, child Q and net value only.
+  - The value label is outcome-only.
+  - The one quantity that cannot be reproduced (root_q) enters only the class definition of check (a).
+- **Lost signal, not wrong signal.**
+  - The group has **0 rows with a proven-win child**; all 1,383 proven children are proven losses.
+  - 1,384 of the 1,385 rows are on the losing side, so the prior-shaped target there spreads mass over moves that are
+    all lost.
+  - In the registered class (25,737 won-side and 75,259 lost-side rows), the reviewer's random 3,000-row sample of
+    won-side rows found 169 (5.6 %) with a proven-win child beside unproven siblings ≥ 0.999. That is about 0.06 % of
+    the pool.
+  - On those rows the trained (no-rescale) target keeps the prior's mass on the proven win (median 0.285), where the
+    stock target put 0.621. This is the registered recipe's behaviour on the registered class; G1 trained the same
+    way, so it is not new here.
 
 ### 4. What is NOT established, or not checkable
 
@@ -616,13 +645,23 @@ R1 and R3–R5 were met (§3). **R2 failed:**
 ### 5. Options for the owner
 
 - **(A) PROCEED on the full retarget, nothing else changed.**
-  - Worst-case exposure: the 1,436 rows (0.055 %) that fail (a) have a trained target within 1.21e-4 of the prior.
+  - Worst-case exposure: the 1,436 rows (0.055 %) that fail (a) have a trained target within 1.21e-4 of the prior on
+    the float64 rebuild (about 2.7e-4 as stored in float16).
   - Across class ∪ group, 3.9275 % of rows carry a target ≈ the prior (§6, Confound 8).
 - **(B) Hold until root-level proof bookkeeping is stored** (per-child pre-proof W, or a root-q decomposition), then
   make a new collect. Cost: a code change and a new collect of about 14.7 h (G2's took 00:26:39 → 15:07:03).
+  Storing the missing bookkeeping would change **no trained target and no value label** in this run. It only makes
+  root_q, and so check (a)'s class, reproducible from the stored arrays.
 - **(C) Stop the fast-volume proof at G1.** G1's verdict (step-1 bar met) stands, and G2's reads are never made.
 
-**Coordinator's recommendation (labelled, not a fact): (A).** Reasons:
+Options considered and dismissed:
+- **Mask the policy loss on class ∪ group, or on the 1,436 failing rows.** This is an unregistered recipe change, and
+  it removes only targets ≈ the prior, which carry nothing measurable.
+- **Drop the 1,436 rows.** This is a selection change: it breaks rt_check's identity and the registered row count, and
+  it buys nothing measurable for the same reason.
+
+**Coordinator's recommendation (labelled, not a fact): (A), as the owner OVERRIDING two failed coordinator rules.**
+It is not a rule being met, and it must never be cited later as "the check passed". Reasons:
 - The trained target is reproduced exactly on every row.
 - On the flat rows the trained target is the prior, analytically and in measurement.
 - The failing quantity is a reconstruction this run never trains on.
@@ -643,11 +682,14 @@ R1 and R3–R5 were met (§3). **R2 failed:**
 - the panel, divergence, LR take-effect and recal gates.
 
 **Confound 8 (new, for the G2 verdict):**
-- **About 3.9 % of G2's rows carry a policy target ≈ the prior** (class ∪ group 3.9275 %), against 0.62 % in G1. The
-  policy dose per row is smaller, roughly offsetting the +5.06 % rows of Confound 7.
+- **About 3.9 % of G2's rows carry a policy target ≈ the prior** (class ∪ group 3.9275 %), against 0.62 % in G1.
+  That is 3.31 percentage points more prior-shaped rows, which partly offsets the +5.06 % rows of Confound 7.
 - **G1_baked saturates its value at |v| = 1.** 5.07 % of G2 rows have |root net value| ≥ 0.99999 (6.41 % ≥ 1 − 3.3e-5),
   against 0 % for the SL base. This is a finding about the bake's sharpening (T 0.5914). Flat-Q rows are 6.6× as many in G2 as in G1 (102,381
   against 15,427). That the saturation causes this is consistent with the data but not established by an intervention.
+- **The prior-shaped rows include about 0.06 % of the pool where the stock target preferred a proven win** and the
+  trained target does not. That comes from the reviewer's sample of won-side class rows, and it is the registered
+  recipe's behaviour, also in G1.
 - **The stock rescale-ON target is numerically arbitrary on flat rows.** That matters to any consumer of the stored
   rescaled target, not to this run.
 
@@ -655,7 +697,8 @@ R1 and R3–R5 were met (§3). **R2 failed:**
 - `run/STAGE_STOP` is present: the coordinator placed it because the card idled above the block's 3,884 MiB bound.
   `stage_gate collect_G2` would exit 80 at launch, so the block moves it aside before the relaunch.
 - The five GPU samples decide what happens next:
-  - **bound not met:** STAGE_STOP is restored as soon as `run plan_2` appears. `plan_2` (CPU, about 30 s at G1) then
+  - **bound not met:** STAGE_STOP is restored as soon as `run plan_2` appears. A fresh one is created if none
+    existed at the start. `plan_2` (CPU, about 30 s at G1) then
     finishes with exit 0, and the launcher stops with exit 80 at `stage_gate train_G2`. Later, once five samples are
     ≤ 3,884 MiB and < 7 %, move STAGE_STOP aside and relaunch the same way: it skips through `plan_2` and runs
     `smoke_G2`;
@@ -696,9 +739,12 @@ cd /tmp && env -u CUDA_VISIBLE_DEVICES taskset -c 0-31 setsid nohup $L >> $FV/ru
 #    launcher stops with exit 80 at stage_gate train_G2 once plan_2 is done (plan_2.exit 0 kept)
 if [ "$GPU_OK" != yes ]; then
   for i in $(seq 120); do grep -q 'run plan_2' $FV/run/resume.log && break; sleep 1; done
-  grep -q 'run plan_2' $FV/run/resume.log && cp -p $FV/run/STAGE_STOP.am4_$U $FV/run/STAGE_STOP && echo STAGE_STOP_RESTORED ||
-    echo "NO 'run plan_2' within 120 s: read resume.log and fv.log before doing anything else"
+  if grep -q 'run plan_2' $FV/run/resume.log; then
+    { cp -p $FV/run/STAGE_STOP.am4_$U $FV/run/STAGE_STOP 2>/dev/null ||
+      echo "fv STAGE_STOP am4 $(date -Is): GPU bound not met at relaunch" > $FV/run/STAGE_STOP; } && echo STAGE_STOP_RESTORED
+  else echo "NO 'run plan_2' within 120 s: read resume.log and fv.log before doing anything else"; fi
 fi
+# STAGE_STOP_RESTORED does not prove the restore came in time: step 7's expected lines are the check.
 # 7. verify after about a minute
 grep -E 'skip rtfid_2 \(exit 0\)|run plan_2|STAGE_STOP present|run smoke_G2' $FV/run/resume.log | tail -3
 #    GPU_OK=no : expect "skip rtfid_2 (exit 0)", "run plan_2", then "STAGE_STOP present: stopped before stage train_G2";
@@ -714,13 +760,19 @@ grep -E '^(REFUSED|NOT AUTHORISED|STOPPED)' $FV/run/fv.log | tail -1
   - a stub launcher held `launch_fv.sh:92`'s hold check, its `stage_gate` (l. 130–133) and lib23's `step`
     (l. 147–154) verbatim, then G2's steps with fake bodies (`plan_2` = 6 s);
   - the `FV=` and `L=` lines pointed at the scratch copy, and the `nvidia-smi` line was removed.
-- **Branch "bound not met":** `STEP12_OK`, `STAGE_STOP_RESTORED`; `resume.log` gained `skip rtfid_2 (exit 0)`,
+- **Branch "bound not met"** (STAGE_STOP present at the start): `STEP12_OK`, `STAGE_STOP_RESTORED`; `resume.log` gained `skip rtfid_2 (exit 0)`,
   `run plan_2` and `STAGE_STOP present: stopped before stage train_G2`; `exit` read 80 and `plan_2.exit` 0.
   - Continuation (STAGE_STOP moved aside, stub relaunched): `skip plan_2 (exit 0)`, `run smoke_G2`.
 - **Second run of steps 0–2:** idempotent. No second `aborted_` directory; `.amiss` kept as
   `1 2026-12-03T15:57:53-05:00`.
 - **Branch "bound met"** (fresh copy, `GPU_OK=yes`): `run plan_2` then `run smoke_G2`. STAGE_STOP stayed aside (a copy
   was kept).
+- **Branch "bound not met", STAGE_STOP ABSENT at the start** (added after review): step 6 creates a fresh STAGE_STOP
+  (`fv STAGE_STOP am4 <time>: GPU bound not met at relaunch`), and the launcher stops with exit 80 before `train_G2`.
+- **Re-run on 12-03 at 16:51** with the block extracted verbatim from this record (identical to the reviewed text plus the
+  step-6 fallback): all three branches, the idempotent rerun and the continuation path read as above.
+- **Reviewer's mutant:** a wrong wait pattern still printed `STAGE_STOP_RESTORED`, after `smoke_G2` had run. Step 7's
+  expected lines are the real check, as the block now says.
 
 ## Why
 
