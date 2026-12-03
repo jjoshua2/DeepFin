@@ -947,6 +947,43 @@ def test_a_carried_mate_with_no_searched_fresh_moves_adds_no_lines(monkeypatch) 
     assert [(f["multipv"], f["pv"]) for f in block] == [(1, result.pv)]
 
 
+def test_a_carried_mates_other_lines_stay_inside_searchmoves() -> None:
+    """Reviewer R2 on #1713: lines 2..k after a carried line are drawn from
+    the go's `searchmoves` only -- visited moves inside the subset, minus the
+    carried move. A subset holding only the carried move adds no line."""
+    board = chess.Board()
+    worker = _mate_worker(1, fen=chess.STARTING_FEN)
+    worker.set_multi_pv(8)
+    try:
+        worker.run(board.copy(), stop_event=threading.Event(), deadline=Deadline(30_000),
+                   max_nodes=512)
+        tree, root = worker._tree, worker._root_id
+        assert tree is not None
+        assert root is not None
+        actions, visits = tree.get_children_visits(root)
+        by_visits = [int(a) for a, v in sorted(zip(actions.tolist(), visits.tolist(), strict=True),
+                                               key=lambda av: -av[1]) if v > 0]
+        unvisited = [int(a) for a, v in zip(actions.tolist(), visits.tolist(), strict=True) if v == 0]
+        assert len(by_visits) >= 6  # visited moves outside the subset exist
+        assert unvisited
+        carried = by_visits[0]
+        carried_uci = next(m.uci() for m in board.legal_moves if _uci_to_index(board, m.uci()) == carried)
+        inside = {by_visits[2], by_visits[4]}
+
+        def other_lines(allowed: set[int]) -> list[dict[str, Any]]:
+            lines, info_cb = _info_collector()
+            worker._emit_pv_info(info_cb, board, 0.0, 512, 0, None,
+                                 allowed_root_indices=allowed, after_line=carried_uci)
+            return lines
+
+        lines = other_lines({carried, *inside, unvisited[0]})
+        assert [f["multipv"] for f in lines] == [2, 3]
+        assert {_uci_to_index(board, f["pv"][0]) for f in lines} == inside
+        assert other_lines({carried}) == []
+    finally:
+        worker.close()
+
+
 def _delivers(board: chess.Board, pv: tuple[str, ...], mate: int) -> bool:
     b = board.copy()
     for uci in pv:
