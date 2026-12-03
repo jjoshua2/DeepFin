@@ -1477,6 +1477,12 @@ class _CursedCExt:
             return None
         return bytes(4 if cb.fen().split()[1] == "w" else 0 for cb in boards)
 
+    def probe_dtz(self, _cboard) -> int | None:
+        """``table_counts`` advertises a DTZ table, so a positive-clock leaf
+        win may reach ``tb_leaf._dtz_for_rule50``: no DTZ answer (the leaf
+        keeps the clock-0 rule) rather than an AttributeError."""
+        return None
+
     def path(self) -> str | None:
         return self._path
 
