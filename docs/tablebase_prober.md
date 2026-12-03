@@ -371,7 +371,11 @@ place of a `chess.Board(cb.fen())` + `Tablebase.probe_wdl` per leaf:
   - `SyzygyProbe` (selfplay, arena, worker) passes no DTZ: a positive-clock
     WIN/LOSS is "no TB answer" (the leaf keeps the net's WDL; a probe, not a
     hit), lc0's clock-0 rule and the statuses of the selfplay strict probe
-    (`rule50_match_status`).
+    (`rule50_match_status`). The strict probe (`rule50_aware=True`) under a
+    non-legacy draw rule also reads the DTZ it already probes, for the draw
+    side only: at `|dtz| + clock >= 101` it writes the draw logits (a hit)
+    but no `solved_out`, since strict adjudication plays that position on
+    ([strict TB](selfplay_strict_tb.md)).
   - `CLeafProbe` (UCI) passes the leaf's DTZ (`_tb_ext.probe_dtz`, one scalar
     call per such leaf) when a DTZ table covers the material (`n_dtz` > 0, at
     most `largest_dtz` men; `probe_dtz` returning None, raising, or a DTZ that

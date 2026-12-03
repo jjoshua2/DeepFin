@@ -605,12 +605,14 @@ Replay window, torch RNG and scheduler (since #1627):
     loaded. This holds whether the resume is verified, accepted by
     `CAE_RESUME_ACCEPT_REPLAY` or `verified_no_overlap`, and a refused resume also
     touches nothing. A half-deleted oldest *recorded* shard left this way is
-    recorded: `resume_replay_short_shards` in `trial_meta.json` (its names) and in
-    the result row (comma-joined, `""` when none). The rollover case above (the
-    oldest shard written after the checkpoint, half-deleted) is not recorded
-    there: it appears only in its WARNING log line, while the result row's
-    `resume_replay_check` says `verified_no_overlap` (or `accepted`, when
-    `CAE_RESUME_ACCEPT_REPLAY` accepted other problems).
+    recorded: `resume_replay_short_shards` in `trial_meta.json` (a list of names)
+    and in the result row (`|`-joined, with any `,` `|` `%` in a name
+    percent-escaped so the column stays comma-free for `monitor_pbt.sh`; `""` when
+    none). The rollover case above (the oldest shard written after the
+    checkpoint, half-deleted) is not recorded there: it appears only in its
+    WARNING log line, while the result row's `resume_replay_check` says
+    `verified_no_overlap` (or `accepted`, when `CAE_RESUME_ACCEPT_REPLAY`
+    accepted other problems).
 
   The resume refuses on a hole, any other changed row count (including, at the
   oldest position, a smaller nonzero count, a link whose target exists, or 0 with

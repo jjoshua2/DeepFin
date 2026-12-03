@@ -1891,6 +1891,20 @@ def test_the_result_row_columns_are_stable() -> None:
         "resume_replay_check"] == "verified_no_overlap"
 
 
+def test_the_short_shards_column_is_comma_free_by_construction() -> None:
+    # Result columns stay comma-free (monitor_pbt.sh splits on ","), even with
+    # several names or a hostile name; trial_meta keeps the raw list.
+    names = ("shard_000001.zarr", "shard_000002.zarr", "shard_9,|%x.zarr")
+    restore = RestoreResult(startup_source="checkpoint", replay_check="verified",
+                            replay_short_shards=names)
+    col = _resume_state_columns(restore, SimpleNamespace(last_load_report=None))[
+        "resume_replay_short_shards"]
+    assert "," not in col
+    assert col.split("|") == ["shard_000001.zarr", "shard_000002.zarr", "shard_9%2C%7C%25x.zarr"]
+    from urllib.parse import unquote
+    assert tuple(unquote(part) for part in col.split("|")) == names
+
+
 def test_the_report_dict_splices_the_resume_columns() -> None:
     import inspect
 

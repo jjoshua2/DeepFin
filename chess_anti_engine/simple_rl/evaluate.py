@@ -34,7 +34,8 @@ class EvalSettings:
     max_concurrent_games: int = 64
     root_noise: bool = False
     # Game-end draw rule handed to the arena (--draw-rule; #1604). The loop
-    # passes the run's collect rule, so games and arena share one rule.
+    # passes --eval-draw-rule, else the run's collect rule (--draw-rule); both
+    # are pinned in run_config.json, as the rule the arena plays.
     draw_rule: str = DEFAULT_DRAW_RULE
     extra_args: tuple[str, ...] = field(default_factory=tuple)
 
