@@ -11,7 +11,7 @@ from chess_anti_engine.tune.fresh_rl_donor import validate_config as validate_fr
 from chess_anti_engine.utils.sequential_selfplay import validate_sequential_selfplay_config
 from chess_anti_engine.utils.self_register_cap import CAP_KEY as SELF_REGISTER_CAP_KEY
 from chess_anti_engine.utils.self_register_cap import validate_self_register_cap
-from chess_anti_engine.utils.syzygy_config import validate_selfplay_syzygy
+from chess_anti_engine.utils.syzygy_config import refuse_unread_rescore_path, validate_selfplay_syzygy
 
 
 def strict_config_bool(value: Any, *, key: str, source: str) -> bool:
@@ -202,6 +202,7 @@ _SELFPLAY_KEYS = (
     "search_wdl_draw_mode",
     "syzygy_outcome_mode", "syzygy_path", "stockfish_syzygy_path", "syzygy_rescore_policy", "syzygy_adjudicate",
     "syzygy_adjudicate_fraction", "syzygy_in_search",
+    "syzygy_rescore_mode", "syzygy_rescore_path",
     "timeout_adjudication_threshold",
     "diff_focus_enabled", "diff_focus_q_weight", "diff_focus_pol_scale",
     "diff_focus_slope", "diff_focus_min",
@@ -702,6 +703,9 @@ def flatten_run_config_defaults(cfg: dict[str, Any]) -> dict[str, Any]:
     validate_fresh_rl_config(flat)
     validate_sequential_selfplay_config(flat)
     validate_selfplay_syzygy(flat)
+    # The yaml text only: a trial's own config may carry a stale path after a
+    # deleted line, which consumers treat as inert (effective_rescore_path).
+    refuse_unread_rescore_path(flat)
     return flat
 
 

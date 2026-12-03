@@ -38,9 +38,14 @@ line for line, docs/tablebase_prober.md "UCI leaf probe"):
   threefold draw (`8/8/8/4k3/8/8/3K4/3R4 w - - 0 1` d2e2 e5f6 e2d2 f6e5 d2c2
   e5f5 c2d2 reads LOSS by DTZ, yet f5e5 repeats the start a third time), and
   a board built from a FEN with a positive clock cannot rule one out. With no
-  repeat, a DTZ-optimal conversion never meets a position twice (DTZ falls
-  every ply), so no position reaches a third occurrence. A draw stays a draw
-  at any clock, and without the rule the clock decides nothing;
+  repeat in the window, the exact |DTZ| falls every ply along exact-DTZ-optimal
+  play (the stored DTZ need not: see `tablebase.rule50_leaf_status`), so each
+  future position can match at most one window position and none reaches a
+  third occurrence. A draw stays a draw at any clock. Without the rule the
+  clock bounds nothing, but the history guard still applies: a positive-clock
+  win/loss (cursed / blessed included) stands only on a known,
+  repetition-free window (the same argument, over the exact distance to
+  mate);
 * "no TB answer" (the leaf keeps the net's WDL and counts as a probe, not a
   hit): every case where python-chess raised (castling rights, a missing
   table, an illegal position) is a C ``None`` / refusal here. The cases where
@@ -122,9 +127,12 @@ class CLeafProbe(SyzygyProbe):
         return int(_tb_ext.generation()) == self.tables.c_generation
 
     def reset_counts(self) -> None:
+        """Zero the per-search counters (``stale_batches`` stays: it keys the
+        warn-once on a replaced table set)."""
         with self._count_lock:
             self.hits = 0
             self.probes = 0
+            self.dtz_probes = 0
 
     def apply(
         self,
@@ -173,24 +181,24 @@ class CLeafProbe(SyzygyProbe):
             if code > _CODE_MAX_WDL:
                 continue  # None / refused: no TB answer, the net's WDL stays
             value = code - 2
+            cb = boards[k]
+            clock = int(cb.halfmove_clock)
             if clock_rule:
                 # The shared 50-move rule (tablebase.rule50_leaf_status). A
                 # positive-clock win/loss is decided by the leaf's DTZ when a
                 # DTZ table covers it; otherwise unproven.
-                cb = boards[k]
-                clock = int(cb.halfmove_clock)
                 dtz = self._dtz_for_rule50(cb) if clock and abs(value) == 2 else None
                 if dtz is not None:
                     dtz_used += 1
                 status = rule50_leaf_status(value, clock, dtz=dtz)
-                if status in (1, -1) and clock and not cb.repetition_free_since_zeroing():
-                    # A repeat since the zeroing move (or a run this board
-                    # does not know) can draw a DTZ win by threefold; only a
-                    # 50-move draw is proven here.
-                    status = None
                 if status is None:
                     continue
                 value = 2 if status == 1 else -2 if status == -1 else 0
+            if clock and abs(value) >= win_thresh and not cb.repetition_free_since_zeroing():
+                # With or without the 50-move rule: a repeat since the zeroing
+                # move (or a run this board does not know) can draw a
+                # positive-clock win/loss by threefold. A draw stands.
+                continue
             answered.append((j, value))
         if dtz_used and not self.is_current():
             # A DTZ probe takes no generation: one answered after init()/free()
@@ -245,7 +253,9 @@ class CLeafProbe(SyzygyProbe):
         ``CBoard.repetition_free_since_zeroing`` (checked in `apply`): the
         board knows every position since the last zeroing move -- the game
         history the engine was given plus the tree path -- and none of them,
-        the leaf included, occurs twice. A 50-move DRAW (``|dtz| + clock >=
+        the leaf included, occurs twice, which rules out a third occurrence
+        (the argument, over the exact DTZ, is in
+        `tablebase.rule50_leaf_status`). A 50-move DRAW (``|dtz| + clock >=
         101``) needs neither: a repeat only adds draws."""
         if self.n_dtz <= 0 or (int(cb.occ_white) | int(cb.occ_black)).bit_count() > self.largest_dtz:
             return None

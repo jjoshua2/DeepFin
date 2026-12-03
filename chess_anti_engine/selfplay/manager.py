@@ -50,7 +50,12 @@ from chess_anti_engine.selfplay.stockfish_turn import (
 )
 from chess_anti_engine.stockfish.pool import StockfishPool
 from chess_anti_engine.stockfish.uci import StockfishUCI
-from chess_anti_engine.tablebase import outcome_result
+from chess_anti_engine.tablebase import (
+    RESCORE_MODE_RULE_AWARE,
+    outcome_result,
+    require_rule_aware_tables,
+    rule_aware_rescore_path,
+)
 from chess_anti_engine.selfplay.strict_tb import (
     replayed_history_board,
     validate_stockfish_contract,
@@ -479,6 +484,15 @@ def play_batch(
         pooled=isinstance(stockfish, StockfishPool),
     )
     validate_selfplay_syzygy(asdict(game))
+    # Before any game: a rule_aware table set that cannot decide (a blind
+    # directory, or a table without its DTZ half) would read
+    # no_deciding_position under a "+rule_aware" stamp (#1616 review).
+    require_rule_aware_tables(game)
+    if game.syzygy_rescore_mode == RESCORE_MODE_RULE_AWARE:
+        logging.getLogger(__name__).info(
+            "syzygy_rescore_mode=rule_aware: result labels rescored from table set %r",
+            rule_aware_rescore_path(game),
+        )
     _require_compiled_search()
     if game.syzygy_outcome_mode == "rule50_match_v1":
         if on_game_provenance is None:

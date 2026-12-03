@@ -63,7 +63,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 def count_tablebases(directory: str | Path, *, limit: int = 1) -> int:
     """How many tablebase files ``directory`` holds, counting at most ``limit``.
 
-    Early-exits: the production directories hold 875 files between them and the
+    Early-exits: the production directories hold over a thousand files between
+    them (see ``docs/development.md#tablebases`` for what each holds) and the
     only question any caller asks is "any at all", so a full listing would be
     pure I/O for nothing.
     """
@@ -117,6 +118,140 @@ def require_tablebases(syzygy_path: str | None, *, what: str = "SyzygyPath") -> 
         "explicitly) to a checkout that has them, or run from the checkout that "
         "does."
     )
+
+
+def _loadable_stems(directory: str) -> tuple[set[str], set[str]]:
+    """Table names in ``directory`` with a ``.rtbw`` file, and with a ``.rtbz`` file.
+
+    Only names python-chess's ``Tablebase.add_directory`` would load count
+    (``chess.syzygy.is_tablename`` with its defaults: normalized, one king per
+    side, at most 7 men); a file it never opens can neither decide a position
+    nor be reached by one. An unreadable directory gives two empty sets.
+    """
+    # Local import: `python3 -m chess_anti_engine.utils.syzygy` runs from
+    # `scripts/monitor_fen.sh` with its errors discarded, so this module's own
+    # import must not need python-chess.
+    import chess.syzygy
+
+    wdl: set[str] = set()
+    dtz: set[str] = set()
+    try:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                stem, ext = os.path.splitext(entry.name)
+                if ext in TABLEBASE_SUFFIXES and entry.is_file() and chess.syzygy.is_tablename(stem):
+                    (wdl if ext == ".rtbw" else dtz).add(stem)
+    except OSError:
+        pass
+    return wdl, dtz
+
+
+def _table_stems(syzygy_path: str | None) -> tuple[set[str], set[str]]:
+    """:func:`_loadable_stems` over every component, taken together."""
+    wdl: set[str] = set()
+    dtz: set[str] = set()
+    for part in (syzygy_path or "").split(SEPARATOR):
+        if part.strip():
+            part_wdl, part_dtz = _loadable_stems(part.strip())
+            wdl |= part_wdl
+            dtz |= part_dtz
+    return wdl, dtz
+
+
+def tables_missing_a_half(syzygy_path: str | None) -> list[str]:
+    """Tables of ``syzygy_path`` that have only one of their two files.
+
+    The components are taken TOGETHER (production keeps the 6-man DTZ in a
+    directory of its own, next to the 6-man WDL), and a table counts when one
+    component holds its ``.rtbw`` and none holds its ``.rtbz``, or the reverse.
+    Sorted table names (``"KRPvKR"``).
+
+    ⚑ ``[]`` also for a component that does not exist or holds no table: an
+    unreadable directory contributes nothing here. Check a table set with
+    :func:`require_complete_table_set`, which refuses those too.
+    """
+    wdl, dtz = _table_stems(syzygy_path)
+    return sorted(wdl ^ dtz)
+
+
+def tables_missing_dependencies(syzygy_path: str | None) -> list[str]:
+    """Tables that a table of ``syzygy_path`` reaches by a capture or a promotion, and no component holds.
+
+    python-chess resolves every capture when it probes a position (``probe_wdl``
+    probes each capture's successor table), and a DTZ probe follows promotions,
+    so a position whose table is present still raises when a table it reaches
+    is not. A capture leads to a table with one man fewer; a promotion keeps
+    the count (KPvK reaches KQvK). ``chess.syzygy.all_dependencies`` gives that
+    closure, ``KvK`` excluded. Sorted table names; ``[]`` for a closed set such
+    as the complete 3-6-man production pair, or a full 7-man set listed with it.
+
+    ⚑ ``[]`` also for a component that does not exist or holds no table, as
+    for :func:`tables_missing_a_half`. Check a table set with
+    :func:`require_complete_table_set`.
+    """
+    import chess.syzygy  # local, as in _loadable_stems
+
+    wdl, dtz = _table_stems(syzygy_path)
+    present = wdl | dtz
+    return sorted(set(chess.syzygy.all_dependencies(present)) - present)
+
+
+def require_complete_table_set(syzygy_path: str | None, *, what: str) -> None:
+    """Refuse a table set that cannot decide every position its tables cover.
+
+    In order, with the reason in the ValueError:
+
+    * :func:`require_tablebases`: every component exists and holds tablebase
+      files (an empty path, a missing or mistyped directory);
+    * every component holds at least one table python-chess loads, since
+      files with other names are never opened;
+    * every table has BOTH its WDL and DTZ file (:func:`tables_missing_a_half`);
+    * every table its tables reach by a capture or a promotion is present
+      (:func:`tables_missing_dependencies`).
+
+    For a consumer that decides a position only from both probes, such as the
+    shared 50-move rule (``tablebase.rule50_match_status_given``): a table
+    with one half raises on every one of its positions, which that consumer
+    skips, so the table would be accepted and then never used. Many larger
+    (7-man) installs ship WDL alone, and an alias directory can hold more WDL
+    than DTZ, so this is the common way such a path goes quietly wrong. The
+    same consumer skips a position whose probe reaches a table the set lacks.
+    A table set is read on its own and never added to another, so 7-man
+    directories listed without the 3-6-man ones are refused here.
+
+    It reads file names only, so it is also the pre-flight for a host:
+    ``python3 -c 'from chess_anti_engine.utils.syzygy import
+    require_complete_table_set as r; r("<pair>", what="syzygy_path")'``
+    prints nothing when the set is complete.
+    """
+    require_tablebases(syzygy_path, what=what)
+    parts = [part.strip() for part in (syzygy_path or "").split(SEPARATOR) if part.strip()]
+    unloadable = [part for part in parts if not any(_loadable_stems(part))]
+    if unloadable:
+        raise ValueError(
+            f"{what}={syzygy_path!r}: {', '.join(repr(p) for p in unloadable)} hold .rtbw/.rtbz files but "
+            "no table python-chess loads (it opens only normalized table names such as KRPvKR.rtbw), so "
+            "nothing there would ever be probed. Point the path at the directories that hold the tables."
+        )
+    half = tables_missing_a_half(syzygy_path)
+    if half:
+        shown = ", ".join(half[:6]) + (", ..." if len(half) > 6 else "")
+        raise ValueError(
+            f"{what}={syzygy_path!r} has {len(half)} table(s) with a WDL file but no DTZ file, or the "
+            f"reverse ({shown}). The 50-move rule needs both, so every position of those tables would be "
+            "skipped without a word. Use a table set whose directories, taken together, hold both files "
+            "for every table."
+        )
+    unreached = tables_missing_dependencies(syzygy_path)
+    if unreached:
+        shown = ", ".join(unreached[:6]) + (", ..." if len(unreached) > 6 else "")
+        raise ValueError(
+            f"{what}={syzygy_path!r} lacks {len(unreached)} other table(s) that its tables reach by a "
+            f"capture or a promotion ({shown}). A probe resolves captures and the 50-move rule's DTZ probe "
+            "follows promotions (a promotion keeps the number of men), so every position that reaches a "
+            "missing table would be skipped without a word. This table set is read on its own, not added "
+            "to another: list the directories that hold those tables too."
+        )
 
 
 def syzygy_roots(repo_root: Path | None = None) -> list[Path]:
