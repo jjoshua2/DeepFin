@@ -131,6 +131,42 @@ def test_mating_material_against_a_bare_king_never_takes_the_draw() -> None:
         worker.close()
 
 
+def test_no_cached_value_fires_no_value_rule() -> None:
+    """The cached policy is for this board but no value is (or the value is
+    another board's): the answer is the raw prior -- no draw rule, no prune --
+    and only a mate in one can change it."""
+    fen, seed, prior, draw = ESCAPE
+    worker, board = _cached(fen, seed, LOST)
+    try:
+        assert worker.root_policy_bestmove(board) == draw  # fixture: the value fires
+        worker._root_wdl_logits = None
+        assert worker.root_policy_bestmove(board) == prior
+    finally:
+        worker.close()
+    fen, seed, prior = WON_STALEMATE
+    worker, board = _cached(fen, seed, WON)
+    try:
+        assert worker.root_policy_bestmove(board) != prior  # fixture: the prune fires
+        worker._root_wdl_logits = None
+        assert worker.root_policy_bestmove(board) == prior
+    finally:
+        worker.close()
+    fen, seed, prior = MATE_IN_ONE
+    worker, board = _cached(fen, seed, LOST)
+    try:
+        worker._root_wdl_logits = None
+        answer = worker.root_policy_bestmove(board)
+        assert answer is not None
+        after = board.copy()
+        after.push_uci(answer)
+        assert after.is_checkmate()
+        # A policy cached for another board is no cached evaluation at all.
+        worker._root_pol_key = chess.Board().fen()
+        assert worker.root_policy_bestmove(board) is None
+    finally:
+        worker.close()
+
+
 def test_a_draw_the_opponent_may_decline_is_not_the_lost_roots_draw() -> None:
     fen, seed, prior, forced = REPLY_CLAIM
     worker, board = _cached(fen, seed, LOST)
