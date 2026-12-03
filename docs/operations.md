@@ -122,7 +122,20 @@ experiment readout.
 
 `start` auto-passes `--resume` when `$WORK_DIR/tune/experiment_state-*.json` exists.
 Without that, restarting after a stop silently drops the running trial and spawns a
-random-init one. To abandon the current trial's state, pass `--fresh` or use
+random-init one. A `--resume` that finds no usable experiment state under the
+run's `work_dir` (the yaml key, or `--work-dir`; `TRAIN_WORK_DIR` only drives
+`train.sh`'s own test) **refuses** (`NothingToResumeError`) instead of starting a fresh
+trial. Before #1685 it started fresh, which with `salvage_seed_pool_dir` set seeds a new
+trial from the pool.
+
+On resume, the keys the driver writes for the server it just started
+(`distributed_server_root`, `distributed_server_url`, `distributed_server_public_url`,
+`distributed_worker_username`, `distributed_worker_password_file`;
+`harness.RESUME_FOLLOW_LAUNCH_KEYS`) follow **this launch**, not Ray's saved trial
+config. Each one that changes logs `[run_tune] WARNING: resume: <key> follows this
+launch: <old> -> <new>`. Before #1685, a resume from a copied run dir kept the old server
+root, so the trial ingested and published in the old tree while workers uploaded to the
+new server. To abandon the current trial's state, pass `--fresh` or use
 `salvage-restart` from a good pool; never `rm` the tune dir while a run is live.
 
 **Fresh-start pruning (`tune_keep_last_experiments`).** A fresh start (`--fresh`,

@@ -683,6 +683,52 @@ def _launch_distributed_server(
     return server_proc
 
 
+# The keys `_launch_distributed_server` writes into base_config (the update
+# just above; `tests/test_resume_launch_keys.py` pins the two sets equal). They
+# describe the server THIS launch started, so a resumed trial must take them
+# from this launch, not from Ray's saved trial config: the saved
+# `distributed_server_root` is where the PREVIOUS launch's server lived, and
+# the trial builds its inbox/publish dirs from it (trainable.py). Kept, a
+# resume from a copied run dir ingested and published in the old tree while
+# the workers uploaded to the new server (#1675 review, MAJOR 2).
+#
+# Every one of them follows ("new wins"). None of them names stored training
+# state: replay shards live under `tune_replay_root_override` (a yaml key the
+# startup reload applies) or the restored trial dir, and are guarded by the
+# replay identity check (#1653/#1664/#1671); checkpoints, `ckpt/`, `tb/` and
+# selfplay shard dirs derive from the trial dir Ray restores.
+RESUME_FOLLOW_LAUNCH_KEYS: tuple[str, ...] = (
+    "distributed_server_root",
+    "distributed_server_url",
+    "distributed_server_public_url",
+    "distributed_worker_username",
+    "distributed_worker_password_file",
+)
+
+
+class NothingToResumeError(RuntimeError):
+    """``--resume`` found no usable experiment state; refuse rather than start fresh."""
+
+
+def _saved_launch_key_values(state_file: Path) -> dict[str, set[str]]:
+    """The values of RESUME_FOLLOW_LAUNCH_KEYS across the saved trial configs."""
+    with state_file.open("r", encoding="utf-8") as fh:
+        experiment_state = json.load(fh)
+    trial_data = experiment_state.get("trial_data", [])
+    out: dict[str, set[str]] = {}
+    if not isinstance(trial_data, list):
+        return out
+    for entry in trial_data:
+        trial, _ = _load_trial_config_from_state_entry(entry)
+        cfg = trial.get("config") if isinstance(trial, dict) else None
+        if not isinstance(cfg, dict):
+            continue
+        for key in RESUME_FOLLOW_LAUNCH_KEYS:
+            if key in cfg:
+                out.setdefault(key, set()).add(str(cfg[key]))
+    return out
+
+
 def _maybe_launch_shared_broker(
     *, base_config: dict, work_dir: Path
 ) -> subprocess.Popen[bytes] | None:
@@ -785,11 +831,21 @@ def _resolve_resume_param_space(
     """Patch param_space so Ray's restore validation accepts our current keys."""
     from chess_anti_engine.tune.trainable_config_ops import _TOPOLOGY_KEYS
 
+    saved_launch = _saved_launch_key_values(valid_state_file)
     added_keys, skipped_keys, saved_keys = _patch_experiment_state_for_resume(
         state_file=valid_state_file,
         param_space=param_space,
-        overlay_keys=set(_TOPOLOGY_KEYS),
+        overlay_keys=set(_TOPOLOGY_KEYS) | set(RESUME_FOLLOW_LAUNCH_KEYS),
     )
+    for key in RESUME_FOLLOW_LAUNCH_KEYS:
+        if key not in param_space or key not in added_keys:
+            continue
+        for old in sorted(saved_launch.get(key, set()) - {str(param_space[key])}):
+            print(
+                f"[run_tune] WARNING: resume: {key} follows this launch: "
+                f"{old!r} -> {str(param_space[key])!r}",
+                flush=True,
+            )
     if added_keys:
         print(f"[run_tune] Patched {len(added_keys)} config keys in restored trial state: {sorted(added_keys)}")
     out = _filter_param_space_against_tuner_pkl(param_space, experiment_path=experiment_path)
@@ -1270,8 +1326,22 @@ def run_tune(
             )
             _hotpatch_scheduler_bounds(tuner=tuner, scheduler=scheduler)
         else:
-            if resume and experiment_path.exists():
-                print("[run_tune] All experiment state files corrupt; starting fresh run.")
+            if resume:
+                # A --resume that finds nothing must not start a FRESH trial: with
+                # a salvage pool in the yaml that silently seeds a new trial from
+                # it (#1675 review, MEDIUM 3). Usually the work dir is wrong
+                # (`work_dir` in the yaml, or --work-dir) or the state was not
+                # copied.
+                corrupt = sorted(experiment_path.glob("experiment_state-*.json.corrupt"))
+                reason = (
+                    f"{len(corrupt)} corrupt experiment_state file(s), renamed *.corrupt"
+                    if corrupt else "no experiment_state-*.json"
+                )
+                raise NothingToResumeError(
+                    f"--resume found nothing to resume under {experiment_path} ({reason}). "
+                    "Refusing to start a fresh trial. Point work_dir (yaml) or --work-dir at "
+                    "the run to resume, or start fresh deliberately without --resume."
+                )
             ckpt_keep = int(base_config.get("tune_num_to_keep", 2))
             tuner = tune.Tuner(
                 trainable,
