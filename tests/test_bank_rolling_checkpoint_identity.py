@@ -3879,3 +3879,56 @@ def test_an_interrupted_trim_that_cannot_be_read_still_counts_its_source_as_bank
     monkeypatch.undo()
     assert fired == ["open"]
     assert _snapshot(bank) == before
+
+
+# ---- follow-up review r2 of #1692: a dir at a reserved metadata name ----
+
+
+@pytest.mark.parametrize("name", [".bank-remove.json", ".bank-verdict.json", ".bank-verdict.json.tmp-7"])
+def test_a_verified_stage_holding_an_empty_dir_at_a_reserved_name_is_published_without_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], name: str,
+) -> None:
+    """Follow-up review r2 of #1692, n2. An empty dir made by hand at a bank metadata name inside a
+    dead pass's verified stage is metadata, never payload, so the stage still verifies. Publishing
+    unlinked it, which raised, so every pass exited 1. It is removed and the stage published."""
+    module = load_script_module("bank_rolling_checkpoints.py", f"bank_identity_reserved_dir_{abs(hash(name))}")
+    stage, _src = _fate_stage(module, tmp_path, marker="final")
+    (stage / name).mkdir()
+    assert module.stage_fate(stage)[0] == module.PUBLISH
+    assert module._recover_stages(stage.parent, 3, {}) == {}
+    assert f"finished publishing a dead pass's stage {stage.name}" in capsys.readouterr().out
+    [published] = stage.parent.glob("bank_*")
+    assert sorted(child.name for child in published.iterdir()) == [".bank-provenance.json", "pid_state.json",
+                                                                   "trainer.pt"]
+    assert module._managed(published) is not None
+
+
+@pytest.mark.parametrize("name", [".bank-remove.json", ".bank-verdict.json", ".bank-trim.json.tmp-7"])
+def test_an_intact_killed_trim_holding_an_empty_dir_at_a_reserved_name_is_restored_without_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], name: str,
+) -> None:
+    """Follow-up review r2 of #1692, n2: the same for an interrupted trim of an intact entry, whose
+    restore drops the bank metadata in it."""
+    module = load_script_module("bank_rolling_checkpoints.py", f"bank_identity_reserved_dir_trim_{abs(hash(name))}")
+    path = _killed_trim_after_rename(module, tmp_path)
+    (path / name).mkdir()
+    module._resolve_interrupted_trims(path.parent, 3)
+    assert f"restoring {path.name}" in capsys.readouterr().out
+    assert module._managed(path) is not None
+    assert not (path / name).exists()
+
+
+def test_a_dir_at_a_reserved_name_that_holds_anything_is_never_deleted_with_it(tmp_path: Path) -> None:
+    """Follow-up review r2 of #1692, n2. A dir at a metadata name that holds files is never deleted:
+    those files are in no record, so nothing shows that they are not someone's. The restore stops
+    before it changes anything (the pass fails, as it did), and the entry stays an interrupted
+    trim."""
+    module = load_script_module("bank_rolling_checkpoints.py", "bank_identity_reserved_dir_not_empty")
+    path = _killed_trim_after_rename(module, tmp_path)
+    (path / ".bank-verdict.json").mkdir()
+    (path / ".bank-verdict.json" / "notes.txt").write_text("someone's notes")
+    before = _snapshot(path.parent)
+    with pytest.raises(OSError, match="Directory not empty"):
+        module._resolve_interrupted_trims(path.parent, 3)
+    assert _snapshot(path.parent) == before
+    assert (path / ".bank-trim.json").is_file()

@@ -809,11 +809,20 @@ def _trim_entry(path: Path, keep: int) -> None:
 
 
 def _drop_metadata_files(path: Path) -> None:
-    """Unlink the mismatch cache, a stage removal's intent and any stale _write_reserved temps
-    in ``path`` (owned by this code; unlink removes a link itself, never its target)."""
+    """Remove the mismatch cache, a stage removal's intent and any stale _write_reserved temps
+    in ``path`` (owned by this code). A file or a link is unlinked (a link itself, never its
+    target). A dir at one of these names, which this code never makes, is removed while empty:
+    unlinked, it raised, so every pass that published the stage or restored the entry holding it
+    exited 1 (follow-up review r2 of #1692, n2). A dir that holds anything is left with what it
+    holds (rmdir refuses it, and the pass fails as before): those files are in no record, so
+    nothing shows that they are not someone's, and every name in such a dir counts as payload,
+    so a stage holding one never verifies and is never published."""
     for child in path.iterdir():
         if child.name in (_VERDICT, _REMOVAL) or _RESERVED_TEMP.fullmatch(child.name):
-            child.unlink()
+            if stat.S_ISDIR(child.lstat().st_mode):
+                child.rmdir()  # the OS refuses a dir that is not empty
+            else:
+                child.unlink()
 
 
 def _trim_intent(path: Path) -> int:
