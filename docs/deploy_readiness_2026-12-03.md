@@ -150,19 +150,53 @@ boundary could then come from either change.
 
 **Blockers (must clear before restart).** #1671, blocker 1 in the first draft of this report, merged at
 `a7146ec4b`.
-1. **Weights restored** from `<archive>` (decision A), with sha256 recorded.
-   - Then freeze the rollback, as 12-01 §6 step 1: checkpoint, `ckpt/`, `best/`, tuner state
-     (`tune/experiment_state-*.json`, `tuner.pkl`), the 807-shard replay dir and server state. Literal
-     steps, with training stopped. `L` is the live run dir, `F` the frozen original, and `manifest` the
-     proof used by every copy below:
+1. **Weights restored** from `<archive>` (decision A) **by copy, not symlink**. Copy `trainer.pt` and
+   `holdout.npz` into `checkpoint_000727/` and record their sha256 against the archive files (`sha256sum`
+   on both sides). A symlink into `/mnt/e` would make the freeze copy a link, not the bytes, so the freeze
+   below refuses one.
+   - Then **freeze the rollback**, with training stopped. This covers the checkpoint and the whole tune
+     dir (`ckpt/`, `best/`, `experiment_state-*.json`, `tuner.pkl`), the 807-shard replay dir, the server
+     state and the harvest file workers append to.
+   - The freeze writes one manifest **file** per dir (path, type, size, mtime and link target per entry;
+     directories by path only, since `rsync` here does not keep directory mtimes) and a
+     `MANIFEST.sha256` over them. Record the printed hashes in the experiment record.
+   - Every later block checks against these files, never against a shell variable.
+   - Every block below is self-contained. Each runs in its own `bash`, sets its paths from literals at the
+     top, runs under `set -euo pipefail`, refuses on a missing or empty dir, and prints its `OK` line only
+     after the comparison it names has run and passed. Paste a block whole.
      ```bash
-     L=/home/josh/projects/chess/runs/pbt2_small
-     F=/home/josh/chess-artifacts/rollback/live_727
-     manifest() { (cd "$1" && find . -printf '%P %y %s %T@ %l\n' | LC_ALL=C sort | sha256sum); }
-     mkdir -p "$F" && rsync -a "$L/tune" "$L/replay" "$L/server" "$F/"
-     for d in tune replay server; do [ "$(manifest "$L/$d")" = "$(manifest "$F/$d")" ] && echo "$d OK" || echo "$d DIFFERS"; done
+     bash <<'EOF'
+     set -euo pipefail
+     LIVE_RUN=/home/josh/projects/chess/runs/pbt2_small
+     HARVEST=/home/josh/projects/chess/data/harvest/blindspot_live.txt
+     FROZEN=/home/josh/chess-artifacts/rollback/live_727
+     refuse() { echo "REFUSE: $*" >&2; exit 2; }
+     listing() {  # sorted path, type, size, mtime, link target (dirs: path only)
+       [ -d "$1" ] && [ -n "$(ls -A "$1")" ] || refuse "missing or empty dir: $1"
+       (cd "$1" && find . \( -type d -printf '%P d\n' \) -o -printf '%P %y %s %T@ %l\n' | LC_ALL=C sort)
+     }
+     [ ! -e "$FROZEN" ] || refuse "$FROZEN already exists; a freeze is never overwritten"
+     for d in tune replay server; do listing "$LIVE_RUN/$d" > /dev/null; done
+     [ -s "$HARVEST" ] || refuse "missing or empty file: $HARVEST"
+     CK=$(find "$LIVE_RUN/tune" -maxdepth 2 -type d -name checkpoint_000727 | head -1)
+     [ -n "$CK" ] || refuse "no checkpoint_000727 under $LIVE_RUN/tune"
+     for f in trainer.pt holdout.npz; do
+       [ -f "$CK/$f" ] && [ ! -L "$CK/$f" ] || refuse "$CK/$f must be a regular file (restore by copy, not symlink)"
+     done
+     mkdir -p "$FROZEN/harvest"
+     rsync -a "$LIVE_RUN/tune" "$LIVE_RUN/replay" "$LIVE_RUN/server" "$FROZEN/"
+     cp -p "$HARVEST" "$FROZEN/harvest/"
+     for d in tune replay server; do
+       listing "$LIVE_RUN/$d" > "$FROZEN/MANIFEST.$d"
+       listing "$FROZEN/$d" | cmp -s - "$FROZEN/MANIFEST.$d" || { echo "FAIL: the copy of $d differs" >&2; exit 1; }
+     done
+     (cd "$FROZEN/harvest" && sha256sum blindspot_live.txt) > "$FROZEN/MANIFEST.harvest"
+     sha256sum "$FROZEN"/MANIFEST.tune "$FROZEN"/MANIFEST.replay "$FROZEN"/MANIFEST.server \
+       "$FROZEN"/MANIFEST.harvest > "$FROZEN/MANIFEST.sha256"
+     cat "$FROZEN/MANIFEST.sha256"
+     echo "FREEZE OK: $FROZEN"
+     EOF
      ```
-     All three must print `OK`. `rsync -a` keeps mtimes and symlinks, so the manifests match exactly.
    - A rollback relaunches live code from this **frozen original**, never from a tree main has resumed.
      Main's saved trial config carries `syzygy_outcome_mode`, which live code does not know.
 2. **Resuming from a copy (decision B) is BLOCKED until the driver-derived keys follow the launch.**
@@ -206,64 +240,198 @@ reverts nothing.
 Read-only inputs (`stockfish_path`, opening books, the FEN list, Syzygy, era probes) may stay pointing at
 `<live>`.
 
-**Launch, then a hard GO/abort gate** (owner's go, GPU free, no other `train.sh` live). `<run>` is the
-directory being resumed: `<copy>` under decision B (after #1685), or `$L` in place.
-1. **Pre-launch.**
-   - `ls <run>/tune/experiment_state-*.json` must list files.
-   - The pinned yaml's `work_dir` must be exactly `<run>`, an absolute path.
-   - Under decision B, make the copy and prove it:
-     `rsync -a "$F/" <copy>/`, then `manifest` on `<copy>/tune` and `$F/tune` must be equal, and the same for
-     `replay` and `server`.
-2. **Launch** from `<deploy>`: `TRAIN_WORK_DIR=<run> TRAIN_CONFIG=<pinned> ./scripts/train.sh start --resume`.
-3. **Gate 1: the startup line, before iteration 1.**
-   - Why it comes first: the first result row is written only with the first checkpoint, at the end of
-     iteration 1 (`trainable.py:1373`). A gate that waits for that row fires after a wrong start has
-     already written state.
-   - The trial prints its startup source while it opens the buffer, before iteration 1's selfplay
-     (`trainable_init.py:1368`). Watch for it:
-     ```bash
-     until grep -m1 '\[trial\] buffer init: startup_source=' /tmp/chess_training.log; do sleep 10; done
-     ```
-   - Expected: `[trial] buffer init: startup_source=checkpoint seeded=… len(buf)=…` with `len(buf)` > 0.
+**Launch, then a hard GO/abort gate** (owner's go, GPU free, no other `train.sh` live).
+
+The run directory being resumed is `/home/josh/chess-artifacts/runs/pbt2_small_resume` under decision B
+(after #1685), or `/home/josh/projects/chess/runs/pbt2_small` in place. The deploy checkout is
+`/home/josh/projects/chess-worktrees/deploy-main`, with the pinned yaml at
+`configs/pbt2_small_live_pinned.yaml` in it. Edit
+the variable lines at the top of a block, and only those, if you use other paths.
+
+1. **Copy (decision B only, after #1685).** It refuses if the freeze no longer matches its manifests or
+   the copy already exists.
+   ```bash
+   bash <<'EOF'
+   set -euo pipefail
+   FROZEN=/home/josh/chess-artifacts/rollback/live_727
+   COPY=/home/josh/chess-artifacts/runs/pbt2_small_resume
+   refuse() { echo "REFUSE: $*" >&2; exit 2; }
+   listing() {
+     [ -d "$1" ] && [ -n "$(ls -A "$1")" ] || refuse "missing or empty dir: $1"
+     (cd "$1" && find . \( -type d -printf '%P d\n' \) -o -printf '%P %y %s %T@ %l\n' | LC_ALL=C sort)
+   }
+   [ -s "$FROZEN/MANIFEST.sha256" ] || refuse "no freeze at $FROZEN"
+   sha256sum -c --quiet "$FROZEN/MANIFEST.sha256" || refuse "the freeze manifests changed"
+   for d in tune replay server; do
+     listing "$FROZEN/$d" | cmp -s - "$FROZEN/MANIFEST.$d" || refuse "the frozen $d no longer matches its manifest"
+   done
+   [ ! -e "$COPY" ] || refuse "$COPY already exists; move it aside first"
+   mkdir -p "$COPY"
+   rsync -a "$FROZEN/tune" "$FROZEN/replay" "$FROZEN/server" "$COPY/"
+   for d in tune replay server; do
+     listing "$COPY/$d" | cmp -s - "$FROZEN/MANIFEST.$d" || { echo "FAIL: $COPY/$d differs" >&2; exit 1; }
+   done
+   echo "COPY OK: $COPY matches the freeze"
+   EOF
+   ```
+2. **Launch and gate 1.**
+   - **Why gate 1 is the log line, not the result row.** The first result row is written only with the
+     first checkpoint, at the end of iteration 1 (`trainable.py:1373`), so a gate that waits for the row
+     fires after a wrong start has written state. The trial prints its startup source while it opens
+     the buffer, before iteration 1's selfplay (`trainable_init.py:1368`; Ray prefixes the line with
+     `(train_trial pid=…)`).
+   - **What the block does.**
+     - It refuses unless the run dir holds `experiment_state-*.json` and the pinned yaml contains exactly
+       `work_dir: <that dir>`.
+     - It moves the old `/tmp/chess_training.log` aside to a dated name. `train.sh` truncates the log only
+       when it launches (`train.sh:194`, `> "$LOG"`; the path is set at `train.sh:27`). If `start()`
+       refuses first (already running, `train.sh:130-132`; the extension check, `train.sh:157`), the old
+       log stays, and last August's `startup_source=checkpoint` line would match.
+     - It launches. It proves the launch by a `/tmp/chess_training.pid` newer than a stamp taken just
+       before.
+     - It then waits for the line. If the driver PID exits first, or after `WAIT_S`, it aborts with a
+       non-zero exit.
    - `startup_source` can be `fresh`, `checkpoint`, `checkpoint_model_only`, `salvage`,
      `exploit_restore` or `exploit_restore_model_only` (`trial_config.py`, `StartupSource`). **Only
-     `checkpoint` is GO. Every other value aborts at once (step 5).**
-   - If the line has not appeared and an iteration-1 line has, abort as well.
-4. **Gate 2: the first result row** (end of iteration 1). It must show **all** of:
+     `checkpoint` is GO. Every other value aborts at once (step 4).**
+   ```bash
+   bash <<'EOF'
+   set -euo pipefail
+   DEPLOY=/home/josh/projects/chess-worktrees/deploy-main
+   RUN=/home/josh/chess-artifacts/runs/pbt2_small_resume   # in place: /home/josh/projects/chess/runs/pbt2_small
+   PINNED=/home/josh/projects/chess-worktrees/deploy-main/configs/pbt2_small_live_pinned.yaml
+   LOG=/tmp/chess_training.log
+   PIDFILE=/tmp/chess_training.pid
+   WAIT_S=3600
+   refuse() { echo "REFUSE: $*" >&2; exit 2; }
+   ls "$RUN"/tune/experiment_state-*.json > /dev/null 2>&1 || refuse "no experiment_state-*.json under $RUN/tune"
+   grep -qx "work_dir: $RUN" "$PINNED" || refuse "$PINNED must contain the line: work_dir: $RUN"
+   if [ -s "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then refuse "training already running"; fi
+   if [ -e "$LOG" ]; then mv "$LOG" "$LOG.pre_$(date +%Y%m%dT%H%M%S)"; fi   # never match an old launch's line
+   STAMP=$(mktemp); sleep 1
+   cd "$DEPLOY"
+   TRAIN_WORK_DIR="$RUN" TRAIN_CONFIG="$PINNED" ./scripts/train.sh start --resume || refuse "train.sh start refused"
+   [ -s "$PIDFILE" ] && [ "$PIDFILE" -nt "$STAMP" ] || refuse "train.sh wrote no new $PIDFILE: nothing launched"
+   PID=$(cat "$PIDFILE"); END=$(( $(date +%s) + WAIT_S ))
+   while :; do
+     LINE=$(grep -m1 '\[trial\] buffer init: startup_source=' "$LOG" 2> /dev/null || true)
+     [ -n "$LINE" ] && break
+     kill -0 "$PID" 2> /dev/null || { echo "GATE 1 ABORT: driver $PID exited before the startup line" >&2; exit 1; }
+     [ "$(date +%s)" -lt "$END" ] || { echo "GATE 1 ABORT: no startup line after ${WAIT_S}s" >&2; exit 1; }
+     sleep 10
+   done
+   echo "$LINE"
+   case "$LINE" in
+     *"startup_source=checkpoint "*) echo "GATE 1 GO (driver PID $PID)" ;;
+     *) echo "GATE 1 ABORT: startup source is not checkpoint; stop and run the abort block now" >&2; exit 1 ;;
+   esac
+   EOF
+   ```
+3. **Gate 2: the first result row** (end of iteration 1). It must show **all** of:
    - `startup_source: checkpoint`;
    - trainer step **187763** plus that iteration's steps; never fewer and never a fresh count;
    - PID nodes 75000.
 
    Also check:
-   - `/proc/<pid>/maps` shows `.so` files from `<deploy>`;
+   - `/proc/<pid>/maps` of the driver and trial shows `.so` files from the deploy checkout;
    - the first iteration ingests rows (`pos_added > 0` in the trial's status CSV);
-   - under decision B, nothing under `$L/server` or `/home/josh/projects/chess/data/harvest` changed mtime.
-5. **Abort.** Stop first, from `<deploy>`: `./scripts/train.sh stop`. Then put `<run>` back to the frozen
-   original. A wrong start leaves state the next `--resume` would pick up: a new `experiment_state-*.json`
-   and a checkpoint in `<run>/tune`, plus replay and server writes. Nothing below deletes anything; the
-   wrong start's output is kept in `Q`.
+   - under decision B, nothing under `/home/josh/projects/chess/runs/pbt2_small/server` or
+     `/home/josh/projects/chess/data/harvest` changed mtime.
+4. **Abort.** First stop, from the deploy checkout: `cd /home/josh/projects/chess-worktrees/deploy-main &&
+   ./scripts/train.sh stop`. The blocks below refuse while the PID in `/tmp/chess_training.pid` is alive.
+   - **What a wrong start leaves behind:** a new `experiment_state-*.json` and a checkpoint in
+     `<run>/tune` that the next `--resume` would pick up, plus replay and server writes and harvest
+     appends.
+   - The blocks move the affected dirs into a quarantine dir
+     `/home/josh/chess-artifacts/rollback/aborted_<time>_<pid>`, restore from the freeze and compare
+     against the freeze's manifest files. Nothing is deleted.
    - **Decision B (copy):**
      ```bash
-     Q=/home/josh/chess-artifacts/rollback/aborted_$(date +%Y%m%dT%H%M%S)
-     mkdir -p "$Q" && mv <copy> "$Q/"
-     rsync -a "$F/" <copy>/
-     for d in tune replay server; do [ "$(manifest "<copy>/$d")" = "$(manifest "$F/$d")" ] && echo "$d OK" || echo "$d DIFFERS"; done
+     bash <<'EOF'
+     set -euo pipefail
+     FROZEN=/home/josh/chess-artifacts/rollback/live_727
+     COPY=/home/josh/chess-artifacts/runs/pbt2_small_resume
+     PIDFILE=/tmp/chess_training.pid
+     Q=/home/josh/chess-artifacts/rollback/aborted_$(date +%Y%m%dT%H%M%S)_$$
+     refuse() { echo "REFUSE: $*" >&2; exit 2; }
+     listing() {
+       [ -d "$1" ] && [ -n "$(ls -A "$1")" ] || refuse "missing or empty dir: $1"
+       (cd "$1" && find . \( -type d -printf '%P d\n' \) -o -printf '%P %y %s %T@ %l\n' | LC_ALL=C sort)
+     }
+     if [ -s "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+       refuse "training is running (PID $(cat "$PIDFILE")); run ./scripts/train.sh stop from the deploy checkout first"
+     fi
+     [ -s "$FROZEN/MANIFEST.sha256" ] || refuse "no freeze at $FROZEN"
+     sha256sum -c --quiet "$FROZEN/MANIFEST.sha256" || refuse "the freeze manifests changed"
+     for d in tune replay server; do
+       listing "$FROZEN/$d" | cmp -s - "$FROZEN/MANIFEST.$d" || refuse "the frozen $d no longer matches its manifest"
+     done
+     [ -d "$COPY" ] || refuse "no copy at $COPY"
+     [ ! -e "$Q" ] || refuse "$Q exists"
+     mkdir -p "$Q"
+     mv "$COPY" "$Q/"
+     mkdir -p "$COPY"
+     rsync -a "$FROZEN/tune" "$FROZEN/replay" "$FROZEN/server" "$COPY/"
+     for d in tune replay server; do
+       listing "$COPY/$d" | cmp -s - "$FROZEN/MANIFEST.$d" || { echo "FAIL: $COPY/$d differs" >&2; exit 1; }
+     done
+     echo "ABORT OK: $COPY is the freeze again; the aborted copy is kept in $Q"
+     EOF
      ```
-   - **In place: OWNER-APPROVED DESTRUCTIVE STEP.** It replaces the live run dirs. Ask before running it.
+   - **In place: OWNER-APPROVED DESTRUCTIVE STEP.** It replaces the live run dirs and the harvest file
+     (`mv` within `/home`, so a rename). Ask before running it.
      ```bash
-     Q=/home/josh/chess-artifacts/rollback/aborted_$(date +%Y%m%dT%H%M%S)
-     mkdir -p "$Q" && mv "$L/tune" "$L/replay" "$L/server" "$Q/"
-     rsync -a "$F/tune" "$F/replay" "$F/server" "$L/"
-     for d in tune replay server; do [ "$(manifest "$L/$d")" = "$(manifest "$F/$d")" ] && echo "$d OK" || echo "$d DIFFERS"; done
-     diff <(ls "$F/tune") <(ls "$L/tune") && echo "tune listing identical"
+     bash <<'EOF'
+     set -euo pipefail
+     LIVE_RUN=/home/josh/projects/chess/runs/pbt2_small
+     HARVEST=/home/josh/projects/chess/data/harvest/blindspot_live.txt
+     FROZEN=/home/josh/chess-artifacts/rollback/live_727
+     PIDFILE=/tmp/chess_training.pid
+     Q=/home/josh/chess-artifacts/rollback/aborted_$(date +%Y%m%dT%H%M%S)_$$
+     refuse() { echo "REFUSE: $*" >&2; exit 2; }
+     listing() {
+       [ -d "$1" ] && [ -n "$(ls -A "$1")" ] || refuse "missing or empty dir: $1"
+       (cd "$1" && find . \( -type d -printf '%P d\n' \) -o -printf '%P %y %s %T@ %l\n' | LC_ALL=C sort)
+     }
+     if [ -s "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+       refuse "training is running (PID $(cat "$PIDFILE")); run ./scripts/train.sh stop from the deploy checkout first"
+     fi
+     [ -s "$FROZEN/MANIFEST.sha256" ] || refuse "no freeze at $FROZEN"
+     sha256sum -c --quiet "$FROZEN/MANIFEST.sha256" || refuse "the freeze manifests changed"
+     for d in tune replay server; do
+       listing "$FROZEN/$d" | cmp -s - "$FROZEN/MANIFEST.$d" || refuse "the frozen $d no longer matches its manifest"
+       [ -d "$LIVE_RUN/$d" ] || refuse "no $LIVE_RUN/$d to move aside"
+     done
+     [ -f "$HARVEST" ] || refuse "no $HARVEST to move aside"
+     [ ! -e "$Q" ] || refuse "$Q exists"
+     mkdir -p "$Q/harvest"
+     mv "$LIVE_RUN/tune" "$LIVE_RUN/replay" "$LIVE_RUN/server" "$Q/"
+     mv "$HARVEST" "$Q/harvest/"
+     rsync -a "$FROZEN/tune" "$FROZEN/replay" "$FROZEN/server" "$LIVE_RUN/"
+     cp -p "$FROZEN/harvest/blindspot_live.txt" "$HARVEST"
+     for d in tune replay server; do
+       listing "$LIVE_RUN/$d" | cmp -s - "$FROZEN/MANIFEST.$d" || { echo "FAIL: $LIVE_RUN/$d differs" >&2; exit 1; }
+     done
+     (cd "$(dirname "$HARVEST")" && sha256sum -c --quiet "$FROZEN/MANIFEST.harvest") || { echo "FAIL: $HARVEST differs" >&2; exit 1; }
+     echo "ABORT OK: $LIVE_RUN/{tune,replay,server} and $HARVEST are the freeze again; the aborted state is kept in $Q"
+     EOF
      ```
-     `mv` stays on one filesystem (`/home`), so it is a rename.
-   - **Proof that the abort worked:** every line prints `OK`, and the `diff` prints `tune listing
-     identical`, so no wrong-start `experiment_state-*.json` or checkpoint is left. Fix the cause before
-     relaunching.
+   - **Proof that the abort worked:** the block ends with `ABORT OK`. It prints that only after every dir
+     listing has compared equal to its freeze manifest file (`cmp`) and the harvest file has passed
+     `sha256sum -c`. So no wrong-start `experiment_state-*.json` or checkpoint is left.
+   - **Testing.** These blocks were run on a fake tree, with only their path lines rewritten:
+     - in a fresh `env -i bash` and in a shell holding stale `L`/`F`/`COPY`/`manifest` definitions;
+     - first run and rerun;
+     - with a wrong start present and absent;
+     - with a damaged or missing freeze, a symlinked `holdout.npz`, and live training;
+     - and, for the launch gate, a `train.sh` that refuses, a driver that dies, a `salvage` start and a
+       `checkpoint` start.
+
+     The transcript is on #1675.
+   - Fix the cause before relaunching.
 
    On main without #1685, a missed resume writes a new trial seeded from `bt4heads_iter100` with its PID
-   state, and nothing refuses it. With #1685, `--resume` that finds nothing to resume raises instead.
+   state, and nothing refuses it. With #1685, a `--resume` that finds nothing to resume raises instead.
 
 **Owner decisions (yes/no):**
 - A. Restore `trainer.pt` and `holdout.npz` from `<archive>` and resume the iteration-1719 net?
