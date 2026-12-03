@@ -3879,6 +3879,7 @@ class SearchWorker:
 
     def _start_mate_hunt(
         self, board: chess.Board, allowed_root_indices: set[int] | None, mate_moves: int,
+        carried: _ProvenMate | None = None,
     ) -> _MateHunt:
         """`go mate N` on a root proven won with no mate in <= N: the search
         stops growing a solved root (classic Gumbel returns at once, the
@@ -3927,6 +3928,8 @@ class SearchWorker:
             best_mate=best, best_root=int(home), best_support=allowed_root_indices,
             owns_lead=self._info_lead_move is None,
         )
+        hunt.best_proof = _proven_mate_record(tree, int(home), board, witness, best)
+        hunt.carried_lead = carried
         self._lead_mate_witness(board, hunt, witness)
         topk = max(2, int(getattr(self._cfg, "topk", 16) or 16))
         n_groups = max(1, -(-len(unproven) // topk))
@@ -3940,8 +3943,15 @@ class SearchWorker:
 
     def _lead_mate_witness(self, board: chess.Board, hunt: _MateHunt, witness: int | None) -> None:
         """Rank the shortest proven mate's move first on every info line of
-        the hunt: the deadline watchdog answers with the last line's head."""
-        if hunt.owns_lead and witness is not None:
+        the hunt: the deadline watchdog answers with the last line's head. A
+        mate carried from a lost tree (`_MateHunt.carried_lead`) that is at
+        least as short keeps the lead."""
+        if not hunt.owns_lead:
+            return
+        carried = hunt.carried_lead
+        if carried is not None and (hunt.best_mate is None or carried.mate <= hunt.best_mate):
+            self._info_lead_move = carried.uci
+        elif witness is not None:
             self._info_lead_move = index_to_move(witness, board).uci()
 
     def _park_mate_hunt(self, board: chess.Board, hunt: _MateHunt) -> set[int] | None:
@@ -3957,8 +3967,12 @@ class SearchWorker:
         tree = self._tree
         if tree is None or tree is not hunt.tree or not _mate_hunt_home_intact(tree, hunt):
             hunt.lost, hunt.tree = True, None
+            # The proof dies with the tree: carry the best proven mate, read
+            # when it was recorded (after a completed chunk), not from the
+            # dropped or renumbered tree (#1687).
+            hunt.carried = _shorter_proof(hunt.carried_lead, hunt.best_proof)
             if hunt.owns_lead:
-                self._info_lead_move = None
+                self._info_lead_move = None if hunt.carried is None else hunt.carried.uci
             self._reset_tree_keep_root_eval(board)
             return hunt.home_support
         if hunt.current is not None and self._root_id is not None:
@@ -3969,6 +3983,7 @@ class SearchWorker:
                 if mate is not None and (hunt.best_mate is None or mate < hunt.best_mate):
                     hunt.best_mate, hunt.best_root = mate, rid
                     hunt.best_support = set(hunt.current)
+                    hunt.best_proof = _proven_mate_record(tree, rid, board, witness, mate)
                     self._lead_mate_witness(board, hunt, witness)
         self._root_id = hunt.best_root
         return hunt.best_support
@@ -4623,6 +4638,8 @@ class SearchWorker:
             board, allowed_root_indices,
         ) == 1
         mate_hunt: _MateHunt | None = None
+        # A proven mate of a hunt whose tree was replaced (#1687).
+        carried_mate: _ProvenMate | None = None
 
         def witness_stop() -> bool:
             nonlocal witness_checks_remaining
@@ -4733,7 +4750,7 @@ class SearchWorker:
                 if mate_hunt is not None:
                     allowed_root_indices = self._park_mate_hunt(board, mate_hunt)
                     if mate_hunt.lost:  # as after a normal chunk (below)
-                        mate_hunt = None
+                        carried_mate, mate_hunt = mate_hunt.carried, None
                         self._pre_expand_root_for_pool(
                             board, allowed_root_indices,
                             allow_terminal_shortcuts=allow_terminal_shortcuts,
@@ -4788,8 +4805,8 @@ class SearchWorker:
                     # go's one pre-expansion ran before the hunt: rebuild it,
                     # as the RPG retirement does. A no-op for a `searchmoves`
                     # support and on the classic path (its runner builds the
-                    # tree).
-                    mate_hunt = None
+                    # tree). The proven mate it held is carried (#1687).
+                    carried_mate, mate_hunt = mate_hunt.carried, None
                     self._pre_expand_root_for_pool(
                         board, allowed_root_indices,
                         allow_terminal_shortcuts=allow_terminal_shortcuts,
@@ -4879,7 +4896,9 @@ class SearchWorker:
                     # instead of stopping on (or idling over) the solved root.
                     started = mate_hunt is None
                     if mate_hunt is None:
-                        mate_hunt = self._start_mate_hunt(board, allowed_root_indices, int(mate_moves))
+                        mate_hunt = self._start_mate_hunt(
+                            board, allowed_root_indices, int(mate_moves), carried_mate,
+                        )
                     support = self._mate_hunt_advance(mate_hunt, int(completed))
                     if info_cb is not None and (started or support is None):
                         self._emit_pv_info(
@@ -4976,12 +4995,41 @@ class SearchWorker:
             include_ponder=include_ponder,
             unsearched_reason=GO_DEPTH_ZERO if max_depth is not None and max_depth <= 0 else None,
         )
+  # A mate proven before the tree was replaced outlives it (#1687): answer it
+  # unless the search since proved one at least as short.
+        carried_answer = carried_mate is not None and (
+            result.score_mate is None or result.score_mate <= 0
+            or carried_mate.mate < result.score_mate)
+        if carried_answer:
+            assert carried_mate is not None
+            result = dataclasses.replace(
+                result, bestmove_uci=carried_mate.uci, pv=carried_mate.pv,
+                score_mate=carried_mate.mate,
+                ponder_uci=(carried_mate.pv[1] if include_ponder and len(carried_mate.pv) > 1
+                            else None),
+            )
   # Every search that reached the tree reports at least one info line (score +
   # pv) before bestmove: a forced root banks after one chunk, long before the
   # first 1 s info tick, and GUIs / broadcasts expect a line per move. With
   # `final_info` the last line set leads with the move `bestmove` plays: GUIs
   # and match logs show the last PV and score as the engine's choice.
-        if info_cb is not None and self._drawing_escape_uci is not None:
+        if info_cb is not None and carried_answer:
+            # The proof's tree is gone, so its line cannot come from the tree.
+            assert carried_mate is not None
+            info_cb(
+                nodes=total_nodes,
+                elapsed_ms=deadline.elapsed_ms(),
+                score_cp=result.score_cp,
+                pv=carried_mate.pv,
+                tbhits=tb_probe.hits if tb_probe is not None else 0,
+                score_mate=carried_mate.mate,
+                multipv=1 if self._multi_pv > 1 else None,
+                wdl=(1000, 0, 0) if self._show_wdl else None,
+                string="mate proven before the search tree was replaced",
+                hashfull=self._hashfull_permille(),
+                seldepth=max(self._seldepth, len(carried_mate.pv)),
+            )
+        elif info_cb is not None and self._drawing_escape_uci is not None:
             # The drawing escape is not a tree child, so the PV lines cannot
             # lead with it: report it on its own line, matching bestmove.
             info_cb(
@@ -5426,6 +5474,56 @@ def _shortest_proven_mate(
     return best, witness, walk.visits
 
 
+@dataclass(frozen=True)
+class _ProvenMate:
+    """A proven mate for the root's mover: its move, distance (moves) and the
+    line that delivers it, as UCI strings, so it outlives its tree."""
+
+    uci: str
+    mate: int
+    pv: tuple[str, ...]
+
+
+def _proven_mate_record(
+    tree: MCTSTree, root_id: int, board: chess.Board, action: int | None, mate: int | None,
+) -> _ProvenMate | None:
+    """``action``'s proven mate at ``root_id`` as a `_ProvenMate`, or None.
+    Kept only when its line replays on ``board`` as legal moves ending in
+    checkmate after exactly ``2 * mate - 1`` plies."""
+    if action is None or mate is None or mate <= 0:
+        return None
+    walk = _MateWalk()
+    if _proven_line_mate(tree, root_id, board, action, walk) != mate:
+        return None
+    pv = _uci_pv(board, _mate_line_pv(tree, root_id, board, action, mate, walk) or [])
+    return _ProvenMate(pv[0], mate, pv) if _delivers_mate(board, pv, mate) else None
+
+
+def _delivers_mate(board: chess.Board, pv: tuple[str, ...], mate: int) -> bool:
+    """Whether ``pv`` is legal on ``board`` and checkmates in ``2 * mate - 1`` plies."""
+    if len(pv) != 2 * mate - 1:
+        return False
+    b = board.copy(stack=False)
+    for uci in pv:
+        try:
+            move = chess.Move.from_uci(uci)
+        except ValueError:
+            return False
+        if move not in b.legal_moves:
+            return False
+        b.push(move)
+    return b.is_checkmate()
+
+
+def _shorter_proof(a: _ProvenMate | None, b: _ProvenMate | None) -> _ProvenMate | None:
+    """The shorter of two proven mates (``a`` on a tie)."""
+    if a is None:
+        return b
+    if b is None or a.mate <= b.mate:
+        return a
+    return b
+
+
 def _mate_hunt_note(hunt: _MateHunt, mate_moves: int, *, started: bool) -> str:
     """The `info string` for a `go mate N` hunt starting or giving up."""
     held = (f"a proven mate in {hunt.best_mate}" if hunt.best_mate is not None
@@ -5492,6 +5590,11 @@ class _MateHunt:
     best_support: set[int] | None = None
     owns_lead: bool = True
     lost: bool = False
+    # ``best_mate``'s line, recorded with it; ``carried`` is what a lost hunt
+    # hands on, ``carried_lead`` what an earlier lost hunt of the go handed in.
+    best_proof: _ProvenMate | None = None
+    carried: _ProvenMate | None = None
+    carried_lead: _ProvenMate | None = None
     groups: list[frozenset[int]] = dataclasses.field(default_factory=list)
     roots: dict[frozenset[int], int] = dataclasses.field(default_factory=dict)
     stray: list[int] = dataclasses.field(default_factory=list)

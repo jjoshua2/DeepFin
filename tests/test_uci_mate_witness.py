@@ -784,6 +784,156 @@ def test_a_tree_lost_beside_a_pool_rebuilds_the_pool_root(monkeypatch, witness: 
         worker.close()
 
 
+# --- #1687: a proven mate outlives a tree replaced mid-hunt ---------------
+
+
+def _info_collector() -> tuple[list[dict[str, Any]], Any]:
+    lines: list[dict[str, Any]] = []
+    return lines, lambda **fields: lines.append(fields)
+
+
+@pytest.mark.parametrize("witness", [False, True], ids=["chunk", "witness"])
+def test_a_proven_mate_survives_a_tree_lost_beside_a_pool(monkeypatch, witness: bool) -> None:
+    """The hunt holds a proven mate (Re5+, mate in 3: the solved root) when the
+    primary fails in a hunt chunk and the beside-pool recovery reruns it on a
+    fresh tree; the pool's first chunk then stops the go. The proof lived in
+    the dropped tree: main answered the fresh tree's ordinary move with no
+    mate score (`c3c4`). The answer must stay the proven mate, with the line
+    that delivers it on the final info line."""
+    board = chess.Board(TWO_MATES)
+    logits = {LONG: 8.0, SHORT: -4.0}
+    primary = _LosablePrimary(board, logits)
+    pool = _OneDevicePool(_CheckSeeker(board, logits))
+
+    def lose_primary(worker, _board, *, before: bool) -> None:
+        if before:
+            worker._pucv_pool = pool
+            primary.lost = True
+        elif witness:
+            raise SolvedRootWitnessUnavailable(
+                {0: 1}, (None, None, None, None, worker._tree, [worker._root_id]), {}, {0: 0},
+            )
+
+    calls = _first_hunt_chunk_then(monkeypatch, lose_primary)
+    lines, info_cb = _info_collector()
+    worker = SearchWorker(primary, device="cpu", chunk_sims=64, n_walkers=1,
+                          walker_gather=8, gumbel_cfg=_gumbel())
+    try:
+        result = worker.run(board, stop_event=threading.Event(), deadline=Deadline(30_000),
+                            max_nodes=6000, mate_moves=2, info_cb=info_cb)
+        assert calls[0] == 1
+        assert worker._primary_failed and pool.chunks  # the real recovery ran
+        assert (result.bestmove_uci, result.score_mate) == (LONG, 3)
+        assert _delivers(board, result.pv, 3), result.pv
+        assert (lines[-1]["pv"], lines[-1]["score_mate"]) == (result.pv, 3), lines[-1]
+        # In-search lines after the loss lead with it too (the watchdog's seed).
+        assert worker._info_lead_move == LONG
+    finally:
+        worker.close()
+
+
+def _delivers(board: chess.Board, pv: tuple[str, ...], mate: int) -> bool:
+    b = board.copy()
+    for uci in pv:
+        move = chess.Move.from_uci(uci)
+        if move not in b.legal_moves:
+            return False
+        b.push(move)
+    return b.is_checkmate() and len(pv) == 2 * mate - 1
+
+
+@pytest.mark.parametrize("walkers", [1, 2])
+def test_a_proven_mate_survives_a_tree_replaced_before_a_stop(monkeypatch, walkers: int) -> None:
+    """Walker path: the tree is replaced under the hunt (dropped before its
+    first group chunk) and the go is stopped right after that chunk, before
+    the fresh search can prove anything. The proven Re5+ mate in 3 is still
+    the answer."""
+    stop_event = threading.Event()
+
+    def replace_then_stop(worker, board, *, before: bool) -> None:
+        if before:
+            worker._reset_tree_keep_root_eval(board)
+        else:
+            stop_event.set()
+
+    calls = _first_hunt_chunk_then(monkeypatch, replace_then_stop)
+    worker = _mate_worker(walkers, {LONG: 8.0, SHORT: -4.0})
+    try:
+        result = worker.run(chess.Board(TWO_MATES), stop_event=stop_event,
+                            deadline=Deadline(30_000), max_nodes=None, mate_moves=2)
+        assert calls[0] == 1
+        assert worker.last_stop_reason == "external"
+        assert (result.bestmove_uci, result.score_mate) == (LONG, 3)
+        assert _delivers(chess.Board(TWO_MATES), result.pv, 3), result.pv
+    finally:
+        worker.close()
+
+
+def test_a_carried_mate_is_replaced_by_a_shorter_fresh_proof(monkeypatch) -> None:
+    """The carry is a floor, not a pin: after the tree is lost the fresh
+    search goes on and proves Qg3's mate in 2, which is the answer."""
+
+    def replace_tree(worker, board, *, before: bool) -> None:
+        if before:
+            worker._reset_tree_keep_root_eval(board)
+
+    calls = _first_hunt_chunk_then(monkeypatch, replace_tree)
+    worker = _mate_worker(1, {LONG: 8.0, SHORT: -4.0})
+    try:
+        result = worker.run(chess.Board(TWO_MATES), stop_event=threading.Event(),
+                            deadline=Deadline(30_000), max_nodes=6000, mate_moves=2)
+        assert calls[0] == 1
+        assert (result.bestmove_uci, result.score_mate, worker.last_stop_reason) == (
+            SHORT, 2, "mate")
+    finally:
+        worker.close()
+
+
+@pytest.mark.parametrize("fen", [
+    "7k/p4Q2/6K1/8/8/8/8/8 b - - 0 1",  # proven LOST: mated next move
+    "8/q7/1P6/8/8/3Q4/8/K1k5 w - - 0 1",  # lost but for a stalemating DRAW (bxa7)
+])
+def test_a_lost_or_drawn_root_carries_no_mate_across_a_tree_loss(monkeypatch, fen: str) -> None:
+    """Only a won root hunts, so only a won root has a proof to carry: a
+    proven loss (or a lost root with a drawing escape) whose tree is lost
+    beside a pool in a `searchmoves` chunk answers a legal move and never a
+    mate for the mover."""
+    board = chess.Board(fen)
+    primary = _LosablePrimary(board, {})
+    pool = _OneDevicePool(_CheckSeeker())
+
+    def lose_primary(worker, _board, *, before: bool) -> None:
+        if before:
+            worker._pucv_pool = pool
+            primary.lost = True
+
+    calls = _first_hunt_chunk_then(monkeypatch, lose_primary)
+    worker = SearchWorker(primary, device="cpu", chunk_sims=64, n_walkers=1,
+                          walker_gather=8, gumbel_cfg=_gumbel())
+    try:
+        result = worker.run(board, stop_event=threading.Event(), deadline=Deadline(30_000),
+                            max_nodes=2000, mate_moves=2,
+                            root_moves=tuple(m.uci() for m in board.legal_moves))
+        assert calls[0] == 1
+        assert chess.Move.from_uci(result.bestmove_uci) in board.legal_moves
+        assert result.score_mate is None or result.score_mate <= 0, result
+    finally:
+        worker.close()
+
+
+def test_a_carried_mate_line_must_replay_on_the_root() -> None:
+    """A carried line is kept only if it is legal on this root and mates in
+    exactly 2N-1 plies: a line from another position, a non-mating line or a
+    wrong distance is dropped, never played."""
+    from chess_anti_engine.uci.search import _delivers_mate
+
+    board = chess.Board(TWO_MATES)
+    assert _delivers_mate(board, ("f4g3", "h5h6", "e4h4"), 2)
+    assert not _delivers_mate(board, ("f4g3", "h5h6", "e4h4"), 3)  # wrong distance
+    assert not _delivers_mate(board, ("f4g3", "h5h6", "e4e5"), 2)  # legal, no mate
+    assert not _delivers_mate(board, ("c4c3", "a3a2", "g7g2", "a2b1", "c3b2"), 3)  # other root
+
+
 def test_a_hunt_chunk_that_raises_leaves_the_answers_root(monkeypatch) -> None:
     """A hunt chunk that raises (anything but the witness exception) must not
     leave the worker on the group's root: a re-`go` on the position reuses
