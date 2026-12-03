@@ -8,6 +8,7 @@ setup.py writes beside each extension can.
 from __future__ import annotations
 
 import importlib.machinery
+import json
 import os
 import shutil
 import subprocess
@@ -45,7 +46,7 @@ def _tree(root: Path) -> Path:
 
 
 def _env(**extra: str) -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if k not in (_OPT_OUT, "GITHUB_ACTIONS")}
+    env = {k: v for k, v in os.environ.items() if k != _OPT_OUT}
     env.update(extra)
     return env
 
@@ -87,15 +88,94 @@ def test_an_extension_that_is_not_built_is_not_this_guards_business(tmp_path: Pa
     assert conftest.stale_extension_problems(tmp_path, _env()) == []
 
 
-@pytest.mark.parametrize(("extra", "said"), [
-    ({_OPT_OUT: "1"}, f"OFF — {_OPT_OUT}='1'"),
-    ({"GITHUB_ACTIONS": "true"}, "not run in CI"),
-])
-def test_the_opt_out_and_ci_skip_the_check_and_say_so(tmp_path: Path, extra: dict[str, str], said: str) -> None:
+def test_the_opt_out_skips_the_check_and_says_so(tmp_path: Path) -> None:
     built = _tree(tmp_path)
     record_path(built).unlink()  # would be refused
-    assert conftest.stale_extension_problems(tmp_path, _env(**extra)) == []
-    assert said in conftest.extension_freshness_line(tmp_path, _env(**extra))
+    assert conftest.stale_extension_problems(tmp_path, _env(**{_OPT_OUT: "1"})) == []
+    assert f"OFF — {_OPT_OUT}='1'" in conftest.extension_freshness_line(tmp_path, _env(**{_OPT_OUT: "1"}))
+
+
+def test_ci_is_checked_too(tmp_path: Path) -> None:
+    """CI builds from source and writes records; a refusal there is a real bug, not noise."""
+    built = _tree(tmp_path)
+    record_path(built).unlink()
+    assert conftest.stale_extension_problems(tmp_path, _env(GITHUB_ACTIONS="true"))
+
+
+def _same_size_edit(path: Path) -> None:
+    before = path.stat()
+    data = bytearray(path.read_bytes())
+    data[-2] = ord("Z") if data[-2] != ord("Z") else ord("Y")
+    path.write_bytes(bytes(data))
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))  # and the same mtime
+    assert path.stat().st_size == before.st_size
+
+
+def test_a_same_size_source_edit_with_the_same_mtime_is_refused(tmp_path: Path) -> None:
+    """#1658 review: a sizes-only comparison survived; content is what is compared."""
+    _tree(tmp_path)
+    changed = next(rel for rel in _SPEC.dependencies if rel.endswith(".c"))
+    _same_size_edit(tmp_path / changed)
+    (problem,) = conftest.stale_extension_problems(tmp_path, _env())
+    assert changed in problem
+
+
+def test_a_same_size_replacement_of_the_built_file_is_refused(tmp_path: Path) -> None:
+    built = _tree(tmp_path)
+    _same_size_edit(built)
+    (problem,) = conftest.stale_extension_problems(tmp_path, _env())
+    assert "not the file its build record describes" in problem
+
+
+def _set_build_env(built: Path, build_env: dict[str, str]) -> None:
+    record = json.loads(record_path(built).read_text())
+    record["build_env"] = build_env
+    record_path(built).write_text(json.dumps(record))
+
+
+@pytest.mark.parametrize(("build_env", "refused", "flavour"), [
+    ({}, None, "portable"),
+    ({"CAE_EXT_NATIVE": "1", "CAE_EXT_LTO": "1"}, None, "native+LTO"),
+    ({"CAE_EXT_NATIVE": "1"}, None, "native"),
+    ({"CAE_EXT_SANITIZE": "address,undefined"}, "CAE_EXT_SANITIZE='address,undefined'", None),
+    ({"CFLAGS": "-O0 -g"}, "CFLAGS -O0", None),
+    ({"CFLAGS": "-fsanitize=address"}, "CFLAGS -fsanitize=address", None),
+])
+def test_recorded_build_flags_are_compared(tmp_path: Path, build_env: dict[str, str], refused: str | None,
+                                           flavour: str | None) -> None:
+    """#1658 review: flags were recorded but never compared, so an ASan build passed as fresh."""
+    built = _tree(tmp_path)
+    _set_build_env(built, build_env)
+    problems = conftest.stale_extension_problems(tmp_path, _env())
+    if refused:
+        (problem,) = problems
+        assert refused in problem
+    else:
+        assert problems == []
+        assert f"(built: {flavour})" in conftest.extension_freshness_line(tmp_path, _env())
+
+
+@pytest.mark.parametrize("layout", ["checkout", "worktree"])
+def test_the_live_checkout_is_told_not_to_rebuild(tmp_path: Path, layout: str) -> None:
+    root = tmp_path / "tree"
+    root.mkdir()
+    if layout == "checkout":
+        (root / ".git").mkdir()
+        (root / ".git" / "HEAD").write_text("ref: refs/heads/ops/live-20260725\n")
+    else:
+        gitdir = tmp_path / "gitdir"
+        gitdir.mkdir()
+        (gitdir / "HEAD").write_text("ref: refs/heads/ops/live-20260725\n")
+        (root / ".git").write_text(f"gitdir: {gitdir}\n")
+    assert conftest.is_live_checkout(root)
+    message = conftest.stale_extension_message(["x: stale"], live=True)
+    assert "do NOT rebuild here" in message
+    assert "Rebuild them here" not in message
+    assert conftest.is_live_checkout(Path("/home/josh/projects/chess"))
+    (root / ".git" / "HEAD" if layout == "checkout" else tmp_path / "gitdir" / "HEAD").write_text(
+        "ref: refs/heads/main\n")
+    assert not conftest.is_live_checkout(root)
+    assert "Rebuild them here" in conftest.stale_extension_message(["x: stale"])
 
 
 def test_opt_out_zero_or_empty_still_checks(tmp_path: Path) -> None:
@@ -155,6 +235,9 @@ def test_a_fresh_tree_runs_and_reports_the_check(tmp_path: Path) -> None:
     assert out.returncode == 0, out.stdout + out.stderr
     assert (root / "tests" / "ran").exists()
     assert "C extension freshness check: 1 of 1 built extension(s) match their build records" in out.stdout
+    first = next(line for line in out.stdout.splitlines() if line.strip())
+    assert first.startswith("C extension freshness check:"), out.stdout  # the header, not only the end
+    assert _OPT_OUT in first
 
 
 class _Config:
@@ -174,9 +257,70 @@ def test_session_start_refuses_on_the_controller_and_leaves_xdist_workers_alone(
     built = _tree(tmp_path)
     record_path(built).unlink()
     monkeypatch.setattr(conftest, "_REPO_ROOT", tmp_path)
-    for var in (_OPT_OUT, "GITHUB_ACTIONS"):
+    for var in (_OPT_OUT,):
         monkeypatch.delenv(var, raising=False)
     with pytest.raises(pytest.exit.Exception) as refused:
         conftest.pytest_sessionstart(_Session(worker=False))  # pyright: ignore[reportArgumentType]
     assert refused.value.returncode == pytest.ExitCode.USAGE_ERROR
     conftest.pytest_sessionstart(_Session(worker=True))  # pyright: ignore[reportArgumentType]
+
+
+def _full_tree(root: Path) -> None:
+    """Every required extension built (fake bytes) with its sources and build record."""
+    for rel in ("scripts/check_c_extensions_fresh.py", "chess_anti_engine/ext_build_record.py"):
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(_REPO / rel, root / rel)
+    for spec in EXTENSION_SPECS:
+        for rel in spec.dependencies:
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            if not (root / rel).exists():
+                (root / rel).write_text(f"/* {rel} */\n")
+    for spec in EXTENSION_SPECS:
+        built = root.joinpath(*spec.module.split("."))
+        built = built.with_name(built.name + importlib.machinery.EXTENSION_SUFFIXES[0])
+        built.write_bytes(b"\x7fELF " + spec.module.encode())
+        hashes = hash_inputs(root, spec.dependencies)
+        assert hashes is not None
+        write_record(built, module=spec.module, input_hashes=hashes)
+
+
+@pytest.mark.parametrize("case", ["fresh", "copied_without_record", "same_size_source_edit", "replaced_object",
+                                  "sanitizer_build", "source_edit"])
+def test_the_launch_gate_and_the_test_suite_agree(tmp_path: Path, case: str) -> None:
+    """ONE implementation (record_rows): the train.sh gate refuses exactly when the session does,
+    plus the gate's own mtime / missing checks, which only ever refuse more."""
+    from scripts import check_c_extensions_fresh as gate
+
+    _full_tree(tmp_path)
+    spec = next(s for s in EXTENSION_SPECS if s.module.endswith("._mcts_tree"))
+    built = gate._first_existing(gate._extension_outputs(tmp_path, spec.module))
+    assert built is not None
+    source = tmp_path / next(rel for rel in spec.dependencies if rel.endswith(".c"))
+    if case == "copied_without_record":
+        record_path(built).unlink()
+    elif case == "same_size_source_edit":
+        _same_size_edit(source)
+    elif case == "replaced_object":
+        _same_size_edit(built)
+    elif case == "sanitizer_build":
+        _set_build_env(built, {"CAE_EXT_SANITIZE": "address"})
+    elif case == "source_edit":
+        source.write_text("/* the next C commit, longer */\n")
+    suite = conftest.stale_extension_problems(tmp_path, _env())
+    launch = gate.check_extensions(tmp_path, require_build_records=True)
+    assert bool(suite) == bool(launch) == (case != "fresh"), (suite, launch)
+    assert set(suite) <= set(launch)
+    if case in ("copied_without_record", "same_size_source_edit", "replaced_object", "sanitizer_build"):
+        assert gate.check_extensions(tmp_path) == [], "the mtime-only gate passes it: the incident"
+
+
+def test_the_launch_gate_cli_refuses_a_copy_without_its_record(tmp_path: Path) -> None:
+    _full_tree(tmp_path)
+    for record in tmp_path.rglob("*.build-record.json"):
+        record.unlink()
+    out = subprocess.run([sys.executable, str(_REPO / "scripts" / "check_c_extensions_fresh.py"), "--root",
+                          str(tmp_path)], capture_output=True, text=True, timeout=120, check=False)
+    assert out.returncode == 1, out.stdout + out.stderr
+    assert "no build record" in out.stdout
+    assert "build_production_extensions.py" in out.stdout
+    assert "has no record and is refused" in out.stdout
