@@ -911,15 +911,23 @@ def shard_positions(path: str | Path) -> int:
     ``has_policy``. A leftover ``.zattrs`` refuses the count. An unsealed
     shard still returns the shape on disk.
     """
-    p = Path(path)
     try:
-        g = zarr.open_group(str(p), mode="r")
-        rows = sealed_row_count(g, "x")
-        if rows is not None:
-            return rows
-        return _shape_of(g["x"])[0]
+        return shard_positions_strict(path)
     except Exception:
         return 0
+
+
+def shard_positions_strict(path: str | Path) -> int:
+    """``shard_positions``' read without its fallback: it raises where that
+    returns 0 for a failure, so a 0 here is a shard that opened and declares 0
+    rows -- the zero-row index reservation ``scripts/quarantine_desync_shards.py
+    --apply`` installs -- never a read that failed."""
+    p = Path(path)
+    g = zarr.open_group(str(p), mode="r")
+    rows = sealed_row_count(g, "x")
+    if rows is not None:
+        return rows
+    return _shape_of(g["x"])[0]
 
 
 def copy_or_link_shard(src: str | Path, dst: str | Path) -> Path:
