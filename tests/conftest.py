@@ -239,28 +239,10 @@ def stale_extension_problems(root: Path, env: Mapping[str, str]) -> list[str]:
     return [problem for _module, problem, _flavour in _freshness_rows(root) if problem]
 
 
-# The pinned live deployment (CLAUDE.md): running runtimes pin its .so files by hash.
-_LIVE_CHECKOUT = Path.home() / "projects" / "chess"  # the pinned live deployment
-_LIVE_BRANCH_PREFIX = "refs/heads/ops/live-"
-
-
 def is_live_checkout(root: Path) -> bool:
-    """The live checkout's path, or any checkout on an ``ops/live-*`` branch, read from
-    its HEAD file only (no git command, no lock file touched)."""
-    try:
-        if root.resolve() == _LIVE_CHECKOUT.resolve():
-            return True
-        dot_git = root / ".git"
-        if dot_git.is_file():  # a worktree: "gitdir: <path>"
-            line = dot_git.read_text(encoding="utf-8").strip()
-            if not line.startswith("gitdir:"):
-                return False
-            head = Path(line.split(":", 1)[1].strip()) / "HEAD"
-        else:
-            head = dot_git / "HEAD"
-        return head.read_text(encoding="utf-8").strip().startswith("ref: " + _LIVE_BRANCH_PREFIX)
-    except OSError:
-        return False
+    """The launch gate's own clause (``check_c_extensions_fresh.is_live_checkout``)."""
+    tool_path = _REPO_ROOT / "scripts" / "check_c_extensions_fresh.py"
+    return bool(_load_by_path("_cae_conftest_ext_fresh", tool_path).is_live_checkout(root))
 
 
 def stale_extension_message(problems: Sequence[str], *, live: bool = False) -> str:

@@ -18,6 +18,8 @@ from pathlib import Path
 import pytest
 
 from chess_anti_engine.ext_build_record import hash_inputs, record_path, write_record
+from chess_anti_engine import ext_build_record as record_mod
+from scripts import check_c_extensions_fresh as fresh_tool
 from scripts.check_c_extensions_fresh import EXTENSION_SPECS
 from tests import conftest
 from tests._child_env import gpu_free_env
@@ -140,6 +142,13 @@ def _set_build_env(built: Path, build_env: dict[str, str]) -> None:
     ({"CAE_EXT_SANITIZE": "address,undefined"}, "CAE_EXT_SANITIZE='address,undefined'", None),
     ({"CFLAGS": "-O0 -g"}, "CFLAGS -O0", None),
     ({"CFLAGS": "-fsanitize=address"}, "CFLAGS -fsanitize=address", None),
+    ({"CC": "gcc -fsanitize=address"}, "CC -fsanitize=address", None),          # #1678 review: CC was not read
+    ({"CC": "gcc -O0"}, "CC -O0", None),
+    ({"CC": "/opt/gcc-15/bin/gcc"}, None, "portable"),
+    ({"LDFLAGS": "-fsanitize=address"}, "LDFLAGS -fsanitize=address", None),  # #1678 review: not even recorded
+    ({"LDFLAGS": "-lasan"}, "LDFLAGS -lasan", None),
+    ({"LDFLAGS": "-static-libubsan"}, "LDFLAGS -static-libubsan", None),
+    ({"LDFLAGS": "-Wl,-O1 -Wl,--as-needed"}, None, "portable"),
 ])
 def test_recorded_build_flags_are_compared(tmp_path: Path, build_env: dict[str, str], refused: str | None,
                                            flavour: str | None) -> None:
@@ -171,23 +180,43 @@ def test_the_live_checkout_is_told_not_to_rebuild(tmp_path: Path, layout: str) -
     message = conftest.stale_extension_message(["x: stale"], live=True)
     assert "do NOT rebuild here" in message
     assert "Rebuild them here" not in message
-    assert conftest.is_live_checkout(conftest._LIVE_CHECKOUT)
+    assert conftest.is_live_checkout(fresh_tool.LIVE_CHECKOUT)
     (root / ".git" / "HEAD" if layout == "checkout" else tmp_path / "gitdir" / "HEAD").write_text(
         "ref: refs/heads/main\n")
     assert not conftest.is_live_checkout(root)
     assert "Rebuild them here" in conftest.stale_extension_message(["x: stale"])
 
 
-def test_the_live_checkout_path_counts_whatever_branch_it_is_on(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_the_live_checkout_path_counts_whatever_branch_it_is_on(tmp_path: Path) -> None:
     """The live path is live even after someone switched its branch (the branch
     clause alone would then say it is not)."""
     (tmp_path / ".git").mkdir()
     (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
-    assert not conftest.is_live_checkout(tmp_path)
-    monkeypatch.setattr(conftest, "_LIVE_CHECKOUT", tmp_path)
-    assert conftest.is_live_checkout(tmp_path)
+    assert not fresh_tool.is_live_checkout(tmp_path)
+    assert fresh_tool.is_live_checkout(tmp_path, live_checkout=tmp_path)
+
+
+def test_ldflags_are_recorded() -> None:
+    """#1678 review: a sanitizer or another runtime can be linked in through LDFLAGS."""
+    assert "LDFLAGS" in record_mod._BUILD_ENV_KEYS
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_the_launch_gate_tells_the_live_checkout_not_to_rebuild(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], live: bool,
+) -> None:
+    """#1678 review: only pytest had the live message; the train.sh gate told LIVE to rebuild."""
+    _full_tree(tmp_path)
+    for record in tmp_path.rglob("*.build-record.json"):
+        record.unlink()
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/ops/live-20260725\n" if live else "ref: refs/heads/main\n")
+    monkeypatch.setattr(sys, "argv", ["check", "--root", str(tmp_path)])
+    assert fresh_tool.main() == 1
+    out = capsys.readouterr().out
+    assert "no build record" in out
+    assert ("do NOT rebuild here" in out) is live
+    assert ("Run: python3 scripts/build_production_extensions.py" in out) is not live
 
 
 def test_opt_out_zero_or_empty_still_checks(tmp_path: Path) -> None:

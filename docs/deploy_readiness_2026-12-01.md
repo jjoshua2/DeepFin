@@ -225,19 +225,6 @@ Do not run it until owner decisions A–C are made. Every step is gated on the o
 2. **Deploy checkout:** `git worktree add <deploy> <pinned main sha>` (not a branch tip).
    Run `build_production_extensions.py` there (≤4 cores), then
    `check_c_extensions_fresh.py` (exit 0).
-   ⚑ Since the stale-build follow-up to #1658, that gate (and so `train.sh start` /
-   `restart` and `graceful_restart.py`) also compares each `.so` with the build record
-   beside it (`<ext>.so.build-record.json`: sha256 of the `.so` and of every source).
-   It refuses a `.so` whose record is missing, whose sources changed, that was replaced
-   after its build, or that was built with a sanitizer. **The live `.so` files have no
-   records**, so never copy them into `<deploy>`. If a launch prints `no build record
-   beside …`, the one-time procedure is: in `<deploy>` (never in `<live>`, whose `.so`
-   files are pinned by hash), run `python3 scripts/build_production_extensions.py`,
-   which compiles every extension and writes its record, and then re-run
-   `PYTHONPATH=. python3 scripts/check_c_extensions_fresh.py --min-gcc-major 15
-   --require-production-recipe --check-symbols` (exit 0). The gate never rebuilds
-   anything itself. The rollback in step 6 runs live code from `<live>`, whose own gate
-   does not read records, so it is unaffected.
 3. **Config:** resume under a COPY of the live yaml: `<deploy>/configs/pbt2_small_live.yaml`,
    with `TRAIN_CONFIG` set to it. Main's own yaml refuses (#1618): it changes 3
    config-owned model keys and would re-initialise or drop 18 tensors, `policy_embedding`

@@ -327,11 +327,20 @@ def build_flag_problem(build_env: dict) -> str | None:
     sanitizer = str(build_env.get("CAE_EXT_SANITIZE", "")).strip()
     if sanitizer:
         return f"built with CAE_EXT_SANITIZE={sanitizer!r} (a sanitizer build, not the production recipe)"
-    odd = [flag for flag in str(build_env.get("CFLAGS", "")).split()
-           if flag.startswith("-fsanitize") or flag in ("-O0", "-Og")]
-    if odd:
-        return f"built with CFLAGS {' '.join(odd)} (not the production recipe)"
+    # The compiler command carries flags too (CC="gcc -fsanitize=address"), and a
+    # sanitizer runtime can come in at link time alone. A record lists only the
+    # variables that were SET, so a record older than the LDFLAGS field reads as
+    # "LDFLAGS unset" and is accepted (its .so and sources are still verified).
+    for name in ("CC", "CFLAGS", "LDFLAGS"):
+        odd = [flag for flag in str(build_env.get(name, "")).split() if _odd_build_flag(flag)]
+        if odd:
+            return f"built with {name} {' '.join(odd)} (not the production recipe)"
     return None
+
+
+def _odd_build_flag(flag: str) -> bool:
+    return (flag.startswith("-fsanitize") or flag in ("-O0", "-Og")
+            or re.fullmatch(r"-l(?:a|t|ub|l|m|hwa)san|-static-lib(?:a|t|ub|l|hwa)san", flag) is not None)
 
 
 def build_flavour(build_env: dict) -> str:
@@ -457,6 +466,39 @@ def symbol_problems(root: Path, *, python: str | None = None, timeout_s: float =
     return [str(p) for p in problems]
 
 
+# The pinned live deployment (CLAUDE.md): running runtimes pin its .so files by
+# hash, so nothing may be rebuilt there; the gate and pytest both say so.
+LIVE_CHECKOUT = Path.home() / "projects" / "chess"
+_LIVE_BRANCH_PREFIX = "refs/heads/ops/live-"
+
+
+def is_live_checkout(root: Path, live_checkout: Path | None = None) -> bool:
+    """The live checkout's path, or any checkout on an ``ops/live-*`` branch, read from
+    its HEAD file only (no git command, no lock file touched)."""
+    try:
+        if root.resolve() == (live_checkout or LIVE_CHECKOUT).resolve():
+            return True
+        dot_git = root / ".git"
+        if dot_git.is_file():  # a worktree: "gitdir: <path>"
+            line = dot_git.read_text(encoding="utf-8").strip()
+            if not line.startswith("gitdir:"):
+                return False
+            head = Path(line.split(":", 1)[1].strip()) / "HEAD"
+        else:
+            head = dot_git / "HEAD"
+        return head.read_text(encoding="utf-8").strip().startswith("ref: " + _LIVE_BRANCH_PREFIX)
+    except OSError:
+        return False
+
+
+LIVE_REMEDY = (
+    "This is the pinned LIVE checkout (its path or an ops/live-* branch): do NOT rebuild here; "
+    "running runtimes pin these .so files by hash. Instead, launch from a deploy worktree where "
+    "build_production_extensions.py compiled the extensions and wrote their build records, or "
+    "verify the pinned .so sha256s against the deploy record before launching anything from here."
+)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path.cwd(), help="Repository root to inspect.")
@@ -494,6 +536,9 @@ def main() -> int:
         print("C extension freshness check failed:")
         for issue in issues:
             print(f"  - {issue}")
+        if is_live_checkout(root):
+            print(LIVE_REMEDY)
+            return 1
         print("Run: python3 scripts/build_production_extensions.py")
         if any("build record" in issue for issue in issues):
             print("  It compiles every extension here and writes the build record beside each one; a .so "
