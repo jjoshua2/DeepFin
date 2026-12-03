@@ -158,14 +158,26 @@ another checkout's run. A driver that is not a session leader (not started by
 `train.sh start`'s `setsid`) gets a warning, and `stop` exits 1 saying its Ray was not
 stopped. The helpers live in `scripts/run_session_lib.sh`.
 
-`scripts/recover_stall.sh` (the watchdog's unattended recovery) uses the same rules: it
-refuses when the pid file names another checkout's driver, kills this driver's session
-only (it used `pkill -9 -f` over `chess_anti_engine.run`, `raylet`, `gcs_server` and
-more, host-wide), and re-checks the intentional-stop marker right before its
-`train.sh start`: a stop issued during its GPU wait of up to ~5 min now prevents the
-restart (exit 7). `scripts/bench_batch_wait.sh` runs in a scratch work dir with its own
-server and replay roots and stops only its own driver's session (it ran
-`ray stop --force`).
+`scripts/recover_stall.sh` (the watchdog's unattended recovery) uses the same rules
+instead of `pkill -9 -f` over `chess_anti_engine.run`, `raylet`, `gcs_server` and more,
+host-wide. It kills:
+- this checkout's drivers (the pid file's, and any other alive with cwd = this checkout);
+- the run's server, broker and workers by parsed argv naming the run's server root (from
+  the yaml), which finds orphans even with no pid file;
+- the members of a session whose leader is such a driver or is gone (a dead driver's
+  Ray daemons). A session led by anything else alive (a terminal) is never swept.
+
+A pid file naming another checkout's live driver refuses (exit 1); one naming a live
+process that is no driver (a reused PID) is logged as stale and ignored. It re-checks
+the intentional-stop marker right before its `train.sh start`: a stop issued during its
+GPU wait of up to ~5 min now prevents the restart (exit 7).
+
+`scripts/bench_batch_wait.sh` repoints every key its run writes to (`work_dir`, the
+server and replay roots, the worker cache, the harvest file) into a scratch dir, passes
+`--work-dir` there, and refuses (exit 3) if any other path-valued key outside a reviewed
+read-only list points outside the scratch dir. It stops only its own driver's session
+(it ran `ray stop --force`). `train.sh start` refuses an abbreviated `--work-dir`
+(`--work`, `--work-d`, ...), which `run.py`'s argparse would accept.
 
 On resume, the keys the driver writes for the server it just started
 (`distributed_server_root`, `distributed_server_url`, `distributed_server_public_url`,

@@ -30,12 +30,14 @@ cleanup_child() {
   if [ -n "$PID" ]; then
     local members
     members=$(cae_session_pids "$PID")   # the driver was started with setsid: its session is this run
-    # shellcheck disable=SC2086
-    kill -TERM $members 2>/dev/null || true
-    sleep 5
-    members=$(cae_session_pids "$PID")
-    # shellcheck disable=SC2086
-    [ -z "$members" ] || kill -9 $members 2>/dev/null || true
+    if [ -n "$members" ]; then
+      # shellcheck disable=SC2086
+      kill -TERM $members 2>/dev/null || true
+      sleep 5
+      members=$(cae_session_pids "$PID")
+      # shellcheck disable=SC2086
+      [ -z "$members" ] || kill -9 $members 2>/dev/null || true
+    fi
     wait "$PID" 2>/dev/null || true
     PID=""
   fi
@@ -50,9 +52,40 @@ trap cleanup EXIT
 cp "$SOURCE_CONFIG" "$TMP_CONFIG"
 sed -i "s/distributed_inference_use_compile:.*/distributed_inference_use_compile: false/" "$TMP_CONFIG"
 sed -i "s/distributed_worker_use_compile:.*/distributed_worker_use_compile: false/" "$TMP_CONFIG"
-# Absent keys default under --work-dir (scratch); present ones are repointed, indentation kept.
-sed -i -e "s#^\([[:space:]]*\)distributed_server_root_override:.*#\1distributed_server_root_override: $WORK/server#" \
-       -e "s#^\([[:space:]]*\)tune_replay_root_override:.*#\1tune_replay_root_override: $WORK/replay#" "$TMP_CONFIG"
+# Every key this run WRITES to is repointed into the scratch dir (indentation kept;
+# an absent key defaults under --work-dir, which is scratch too). The yaml keys
+# with a path value, from the #1685 audit of the production config: the four
+# below are outputs; READ_ONLY_PATH_KEYS are inputs the run only reads.
+WRITE_KEYS="work_dir distributed_server_root_override tune_replay_root_override distributed_worker_shared_cache_dir blindspot_harvest_out_path"
+READ_ONLY_PATH_KEYS="bootstrap_checkpoint era_probe_path era_probe_inwindow_path opening_book_path opening_book_path_2 opening_fen_list_path salvage_seed_pool_dir stockfish_path stockfish_syzygy_path syzygy_path"
+scratch_value() {
+  case "$1" in
+    work_dir) echo "$WORK/run" ;;
+    distributed_server_root_override) echo "$WORK/server" ;;
+    tune_replay_root_override) echo "$WORK/replay" ;;
+    distributed_worker_shared_cache_dir) echo "$WORK/server/worker_cache" ;;
+    blindspot_harvest_out_path) echo "$WORK/harvest/blindspot_live.txt" ;;
+  esac
+}
+for k in $WRITE_KEYS; do
+  sed -i "s#^\([[:space:]]*\)$k:.*#\1$k: $(scratch_value "$k")#" "$TMP_CONFIG"
+done
+# Refuse any OTHER key whose value looks like a filesystem path and is not under the
+# scratch dir: a new output key added to the yaml must not write into production.
+bad=$(awk -v work="$WORK/" -v ro=" $READ_ONLY_PATH_KEYS " '
+  /^[[:space:]]*[A-Za-z0-9_]+:[[:space:]]*/ {
+    line = $0; sub(/^[[:space:]]*/, "", line); key = line; sub(/:.*/, "", key)
+    val = line; sub(/^[^:]*:[[:space:]]*/, "", val); sub(/[[:space:]]+#.*$/, "", val); gsub(/^"|"$/, "", val); gsub(/^'"'"'|'"'"'$/, "", val)
+    if (val !~ /\// || val ~ /:\/\//) next            # not a path, or a URL
+    if (index(ro, " " key " ")) next                     # a reviewed read-only input
+    if (index(val, work) == 1) next                      # inside the scratch dir
+    print key ": " val
+  }' "$TMP_CONFIG")
+if [ -n "$bad" ]; then
+  echo "Refusing: these path keys would point outside the scratch dir $WORK:" >&2
+  echo "$bad" >&2
+  exit 3
+fi
 
 cd "$ROOT"
 echo "wait_ms | avg_batch | pos/s"

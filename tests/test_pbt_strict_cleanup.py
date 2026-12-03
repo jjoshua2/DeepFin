@@ -43,7 +43,9 @@ class PbtStrictCleanup(unittest.TestCase):
             "TRAIN_WORK_DIR": str(self.root / "run"),
             "WATCHDOG_PBT_MAX_ITERS": "2", "WATCHDOG_INTERVAL_SECONDS": "0",
         }
-        self.spy("python3", 'printf "python\\n" >> "$SPY_LOG"\n')
+        # Logs its argv and keeps the config it was given (the bench's temp yaml).
+        self.spy("python3", 'printf "python %s\\n" "$*" >> "$SPY_LOG"\n'
+                 'while [ $# -gt 0 ]; do [ "$1" = --config ] && cp "$2" "$SPY_LOG.cfg"; shift; done\n')
         self.spy("ray", 'printf "ray %s\\n" "$*" >> "$SPY_LOG"\n')
         self.spy("sleep", ":\n")
         self.spy("pgrep", "exit 0\n")  # Always take the monitoring branch.
@@ -60,6 +62,8 @@ class PbtStrictCleanup(unittest.TestCase):
         if name == "watchdog_pbt.sh" and os.environ.get("PBT_WATCHDOG_SOURCE"):
             source = Path(os.environ["PBT_WATCHDOG_SOURCE"])
         shutil.copyfile(source, path)
+        # bench_batch_wait.sh sources the shared session helpers next to it.
+        shutil.copyfile(SOURCE / "scripts" / "run_session_lib.sh", self.root / "scripts" / "run_session_lib.sh")
         # The GPU launch gate is stubbed: it logs and passes (prints no marker), so the benchmark's
         # own children stay the only python3 calls. The real gate is tested in tests/test_gpu_gate*.py.
         gate = self.root / "scripts" / "gpu_gate.sh"
@@ -81,13 +85,19 @@ class PbtStrictCleanup(unittest.TestCase):
     def calls(self, prefix: str) -> list[str]:
         return [line for line in self.log.read_text().splitlines() if line.startswith(prefix)]
 
-    def assert_cleanup(self, count: int) -> None:
-        killed = [line.removeprefix("kill ") for line in self.calls("kill ")]
+    def assert_cleanup(self, count: int, *, lingering: bool = False) -> None:
         waited = [line.removeprefix("wait ") for line in self.calls("wait ")]
-        assert len(killed) == count
-        assert waited == killed
-        assert all(pid.isdecimal() and int(pid) > 0 for pid in killed)
-        assert self.calls("ray ") == ["ray stop --force"] * count
+        assert len(waited) == count
+        assert all(pid.isdecimal() and int(pid) > 0 for pid in waited)
+        # Only the child's own session is signalled (the spy is its session's only
+        # member); never a host-wide `ray stop --force`.
+        killed = [line.removeprefix("kill ") for line in self.calls("kill ")]
+        if lingering:
+            # TERM by PID; a KILL follows only if the child is still there at the re-check.
+            assert killed in ([f"-TERM {waited[0]}"], [f"-TERM {waited[0]}", f"-9 {waited[0]}"]), killed
+        else:
+            assert killed == [], killed  # the spy already exited: nothing left in its session
+        assert self.calls("ray ") == []
         assert len(self.calls("python")) == count
         # gated once, before the first child
         assert self.log.read_text().splitlines()[0].startswith("gate --tool bench_batch_wait --for-pid ")
@@ -100,6 +110,16 @@ class PbtStrictCleanup(unittest.TestCase):
         result = self.run_fixture("bench_batch_wait.sh")
         assert result.returncode == 17, result.stderr
         self.assert_cleanup(1)
+
+    def test_cleanup_signals_only_the_childs_session(self) -> None:
+        # The child lingers (a real 2 s sleep after logging), so its session is
+        # non-empty at cleanup: it gets TERM by PID (then KILL if still there; the kill
+        # spy does not actually signal), and nothing else is signalled.
+        self.spy("python3", 'printf "python\\n" >> "$SPY_LOG"\nexec /bin/sleep 2\n')
+        self.env["TAIL_STATUS"] = "17"
+        result = self.run_fixture("bench_batch_wait.sh")
+        assert result.returncode == 17, result.stderr
+        self.assert_cleanup(1, lingering=True)
 
     def test_normal_benchmark_cleans_each_child_once(self) -> None:
         result = self.run_fixture("bench_batch_wait.sh")
@@ -150,3 +170,69 @@ class PbtStrictCleanup(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BenchStaysInItsScratchDir(PbtStrictCleanup):
+    """bench_batch_wait.sh must write nothing outside its scratch dir (#1690 review)."""
+
+    def __init__(self, methodName: str = "runTest") -> None:
+        super().__init__(methodName)
+        self.prod = Path()
+
+    def prod_tree(self) -> dict[str, bytes]:
+        return {str(p.relative_to(self.prod)): p.read_bytes() for p in sorted(self.prod.rglob("*")) if p.is_file()}
+
+    def setUp(self) -> None:
+        super().setUp()
+        # A fake production tree, and a config that points every write key into it,
+        # in a section and at top level, as the production yaml does.
+        self.prod = self.root / "prod"
+        for f in ("runs/pbt2_small/server/inbox/u", "runs/pbt2_small/replay/r", "data/harvest/blindspot_live.txt",
+                  "runs/pbt2_small/server/worker_cache/c", "data/books/book.pgn"):
+            (self.prod / f).parent.mkdir(parents=True, exist_ok=True)
+            (self.prod / f).write_text("frozen\n", encoding="utf-8")
+        self.config.write_text(
+            "distributed_inference_use_compile: true\n"
+            "distributed_worker_use_compile: true\n"
+            "distributed_inference_batch_wait_ms: 0.0\n"
+            f"work_dir: {self.prod}/runs/pbt2_small\n"
+            "selfplay:\n"
+            f"  blindspot_harvest_out_path: {self.prod}/data/harvest/blindspot_live.txt\n"
+            f"  opening_book_path: {self.prod}/data/books/book.pgn\n"
+            "distributed:\n"
+            f"  distributed_server_root_override: {self.prod}/runs/pbt2_small/server\n"
+            f"  tune_replay_root_override: {self.prod}/runs/pbt2_small/replay\n"
+            f"  distributed_worker_shared_cache_dir: {self.prod}/runs/pbt2_small/server/worker_cache\n",
+            encoding="utf-8",
+        )
+
+    def scratch(self) -> Path:
+        dirs = [p for p in self.root.glob("bench_batch_wait.*") if p.is_dir()]
+        assert len(dirs) == 1, dirs
+        return dirs[0]
+
+    def test_every_write_path_and_the_work_dir_are_in_scratch_and_production_is_untouched(self) -> None:
+        before = self.prod_tree()
+        result = self.run_fixture("bench_batch_wait.sh")
+        assert result.returncode == 0, result.stderr
+        scratch = str(self.scratch())
+        runs = self.calls("python")
+        assert len(runs) == 6
+        for line in runs:
+            work = line.split("--work-dir ", 1)[1].split()[0]
+            assert work.startswith(scratch + "/run_"), line
+        cfg = (self.log.parent / (self.log.name + ".cfg")).read_text(encoding="utf-8")
+        for key in ("work_dir", "blindspot_harvest_out_path", "distributed_server_root_override",
+                    "tune_replay_root_override", "distributed_worker_shared_cache_dir"):
+            value = next(ln.split(":", 1)[1].strip() for ln in cfg.splitlines() if ln.strip().startswith(key + ":"))
+            assert value.startswith(scratch + "/"), (key, value)
+        assert f"opening_book_path: {self.prod}/data/books/book.pgn" in cfg   # a read-only input stays
+        assert self.prod_tree() == before
+
+    def test_an_unreviewed_path_key_outside_scratch_refuses_before_any_run(self) -> None:
+        with self.config.open("a", encoding="utf-8") as fh:
+            fh.write(f"  some_new_output_path: {self.prod}/runs/pbt2_small/new.log\n")
+        result = self.run_fixture("bench_batch_wait.sh")
+        assert result.returncode == 3, result.stderr
+        assert "some_new_output_path" in result.stderr
+        assert self.calls("python") == []

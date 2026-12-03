@@ -359,3 +359,14 @@ def test_stop_warns_when_the_driver_is_not_a_session_leader(tmp_path: Path) -> N
     assert "is not a session leader" in out
     rc, out, _alive = _stop_with_pid_of(tmp_path, tmp_path / "checkout", _DRIVER, leader=True)
     assert "is not a session leader" not in out
+
+
+@pytest.mark.parametrize("spelling", ["--work", "--work-d", "--wor=/x"])
+def test_an_abbreviated_work_dir_option_is_refused(tmp_path: Path, spelling: str) -> None:
+    """run.py's argparse accepts the abbreviation as --work-dir; train.sh's own parser
+    must not silently probe a different directory."""
+    args = [spelling, str(tmp_path / "run")] if "=" not in spelling else [spelling]
+    rc, out, launches = _start(tmp_path, args, yaml_work_dir=tmp_path / "yaml_run", train_work_dir=None)
+    assert rc != 0
+    assert launches == []
+    assert "spell the work dir option out as --work-dir" in out

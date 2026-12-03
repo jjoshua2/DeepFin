@@ -54,3 +54,43 @@ cae_session_holds_run() {
     done
     return 1
 }
+
+# Session id of PID $1 (empty when it is gone).
+cae_sid_of() { sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f4; }
+
+# Alive chess_anti_engine.run drivers whose cwd is checkout root $1, never the caller.
+cae_checkout_drivers() {
+    local d p self=" $$ "
+    for d in /proc/[0-9]*; do
+        p=${d#/proc/}
+        case "$self" in *" $p "*) continue ;; esac
+        if cae_is_checkout_driver "$p" "$1"; then echo "$p"; fi
+    done
+}
+
+# PIDs of a run's server, broker or selfplay workers by PARSED argv: the module
+# (`-m chess_anti_engine.server.run_server|inference|worker`) AND an argument
+# VALUE of --server-root/--password-file/--shared-cache-dir equal to, or under,
+# one of the server roots given. A mention elsewhere in a command line never
+# matches.
+cae_server_root_pids() {
+    local d p a=() i r m hit
+    for d in /proc/[0-9]*; do
+        p=${d#/proc/}
+        mapfile -d '' -t a 2>/dev/null < "$d/cmdline" || continue
+        hit=0
+        for m in chess_anti_engine.server.run_server chess_anti_engine.inference chess_anti_engine.worker; do
+            for ((i = 0; i + 1 < ${#a[@]}; i++)); do
+                if [ "${a[i]}" = -m ] && [ "${a[i+1]}" = "$m" ]; then hit=1; fi
+            done
+        done
+        [ "$hit" = 1 ] || continue
+        for ((i = 0; i + 1 < ${#a[@]}; i++)); do
+            case "${a[i]}" in --server-root|--password-file|--shared-cache-dir)
+                for r in "$@"; do
+                    case "${a[i+1]}" in "$r"|"$r"/*) echo "$p"; continue 3 ;; esac
+                done ;;
+            esac
+        done
+    done
+}

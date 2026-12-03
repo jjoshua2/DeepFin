@@ -98,6 +98,7 @@ class _RecoverSandbox:
         self.root_pause = self.tune_dir / "pause.txt"
         self.trial_pause = self.trial_dir / "pause.txt"
 
+        self.server_root = (self.root / "runs" / "pbt2_small" / "server").resolve()
         self.stop_marker = tmp_path / "intentional_stop"
         self.pause_file = tmp_path / "configured_pause"
         self.pidfile = tmp_path / "trainer.pid"
@@ -122,6 +123,9 @@ class _RecoverSandbox:
             # pause_file wiring gets its own test, which sets it non-empty.
             "RECOVER_PAUSE_FILE": "",
             "RECOVER_PIDFILE": str(self.pidfile),
+            # The server root whose server/broker/workers count as this run's
+            # (parsed argv); set so the tests never read a yaml.
+            "RECOVER_SERVER_ROOT": str(self.server_root),
         }
 
     def run(self, *args: str, **env_extra: str) -> subprocess.CompletedProcess[str]:
@@ -354,7 +358,7 @@ def test_no_marker_is_unchanged_and_the_harness_really_tears_down(recover) -> No
     assert "REFUSING" not in recover.log, recover.log
     assert "OVERRIDE" not in recover.log, recover.log
     assert not (recover.root / "pkill_invoked").exists(), "a host-wide pkill ran"
-    assert "killed the driver's session" in recover.log, recover.log
+    assert "killed this run's processes" in recover.log, recover.log
     assert (recover.root / "train_sh_invoked").read_text().strip() == "start"
     assert not recover.sacrifice_alive(), "the pidfile pid survived the teardown"
     assert not recover.pidfile.exists(), "the pidfile survived"
@@ -424,12 +428,106 @@ def test_the_pid_file_naming_another_checkouts_driver_is_refused(recover, tmp_pa
         recover.pidfile.write_text(f"{foreign.pid}\n")
         r = recover.run()
         assert r.returncode == 1, (r.returncode, r.stdout, r.stderr, recover.log)
-        assert "not a chess_anti_engine.run driver started from" in recover.log, recover.log
+        assert "is a chess_anti_engine.run driver of another checkout" in recover.log, recover.log
         assert foreign.poll() is None, "another checkout's driver was killed"
         assert not (recover.root / "train_sh_invoked").exists()
     finally:
         foreign.kill()
         foreign.wait()
+
+
+def _session(sid: int) -> list[str]:
+    return subprocess.run(["ps", "-o", "pid=", "-s", str(sid)], capture_output=True, text=True,
+                          check=False).stdout.split()
+
+
+def _worker(root: Path, *, cwd: Path) -> subprocess.Popen:
+    """A stand-in selfplay worker of the run whose server root is `root` (parsed argv)."""
+    return subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(600)", "-m", "chess_anti_engine.worker",
+         "--password-file", str(root / "worker.password")],
+        cwd=str(cwd), start_new_session=True,
+    )
+
+
+def test_a_dead_drivers_orphans_are_killed(recover) -> None:
+    """The driver was SIGKILLed and left its session behind: a selfplay worker and a
+    Ray daemon. The old pkill swept them; the session rule must too."""
+    driver = subprocess.Popen(
+        ["bash", "-c",
+         f"{sys.executable} -c 'import time; time.sleep(600)' -m chess_anti_engine.worker & "
+         "(exec -a '/x/ray/raylet --node' sleep 600) & "
+         f"exec {sys.executable} -c 'import time; time.sleep(600)' -m chess_anti_engine.run"],
+        cwd=str(recover.root), start_new_session=True,
+    )
+    try:
+        time.sleep(0.5)
+        assert len(_session(driver.pid)) == 3, _session(driver.pid)
+        recover.pidfile.write_text(f"{driver.pid}\n")
+        driver.kill()
+        driver.wait()
+        r = recover.run()
+        assert r.returncode == 0, (r.returncode, r.stdout, r.stderr, recover.log)
+        time.sleep(0.3)
+        assert _session(driver.pid) == [], f"orphans of the dead driver survived\n{recover.log}"
+    finally:
+        for p in _session(driver.pid):
+            subprocess.run(["kill", "-9", p], check=False)
+
+
+def test_with_no_pid_file_this_runs_orphans_are_still_found(recover, tmp_path) -> None:
+    """No pid file (a crash after train.sh removed it, or a manual launch): the old
+    pkill still cleaned up. Now this run's worker (parsed argv naming its server
+    root) dies; another run's worker and a mention-only decoy survive."""
+    recover.pidfile.unlink()
+    ours = _worker(recover.server_root, cwd=recover.root)
+    theirs = _worker(tmp_path / "other_run" / "server", cwd=tmp_path)
+    mention = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)",
+                                "tail", "-f", str(recover.server_root / "server.log")], start_new_session=True)
+    try:
+        time.sleep(0.3)
+        r = recover.run()
+        assert r.returncode == 0, (r.returncode, r.stdout, r.stderr, recover.log)
+        time.sleep(0.3)
+        assert ours.poll() is not None, f"this run's orphaned worker survived\n{recover.log}"
+        assert theirs.poll() is None, "another run's worker was killed"
+        assert mention.poll() is None, "a process that only mentions the server root was killed"
+    finally:
+        for p in (ours, theirs, mention):
+            if p.poll() is None:
+                p.kill()
+            p.wait()
+
+
+def test_a_stale_pid_file_with_a_reused_pid_does_not_block_recovery(recover) -> None:
+    """The pid file names a live process that is no driver (the PID was reused):
+    recovery logs it as stale, leaves that process alone, and still recovers."""
+    recover.cleanup()   # no driver of this checkout is alive
+    reused = subprocess.Popen(["sleep", "600"])
+    try:
+        recover.pidfile.write_text(f"{reused.pid}\n")
+        r = recover.run()
+        assert r.returncode == 0, (r.returncode, r.stdout, r.stderr, recover.log)
+        assert "stale pid file" in recover.log, recover.log
+        assert reused.poll() is None, "the unrelated process behind a reused PID was killed"
+        assert (recover.root / "train_sh_invoked").read_text().strip() == "start"
+    finally:
+        reused.kill()
+        reused.wait()
+
+
+def test_a_driver_the_pid_file_does_not_name_is_still_killed(recover) -> None:
+    """A stale pid file must not hide this checkout's live driver."""
+    reused = subprocess.Popen(["sleep", "600"])
+    try:
+        recover.pidfile.write_text(f"{reused.pid}\n")
+        r = recover.run()
+        assert r.returncode == 0, (r.returncode, r.stdout, r.stderr, recover.log)
+        assert not recover.sacrifice_alive(), "this checkout's driver survived behind a stale pid file"
+        assert reused.poll() is None
+    finally:
+        reused.kill()
+        reused.wait()
 
 
 def test_the_override_flag_with_no_marker_does_not_claim_an_override(recover) -> None:
@@ -735,6 +833,7 @@ def _run_loop(root: Path, tmp_path: Path, shim_bin: Path, **env_extra: str) -> s
         "RECOVER_TUNE_DIR": str(root / "runs" / "pbt2_small" / "tune"),
         "RECOVER_PAUSE_FILE": "",
         "RECOVER_PIDFILE": str(pidfile),
+        "RECOVER_SERVER_ROOT": str(root / "runs" / "pbt2_small" / "server"),
         "PYTHONDONTWRITEBYTECODE": "1",
         **env_extra,
     }

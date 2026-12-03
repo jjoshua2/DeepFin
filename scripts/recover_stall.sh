@@ -175,31 +175,74 @@ stop_marker_state() { stat -c '%y' -- "$STOP_MARKER" 2>/dev/null || echo absent;
 STOP_AT_BEGIN=$(stop_marker_state)
 # THIS run only, never by pattern: the old `pkill -9 -f` over
 # chess_anti_engine.run / raylet / gcs_server / ... killed every checkout's run
-# and every Ray job on the host, unattended (#1675 review). The driver is
-# identified by the shared pid file plus its cwd (this checkout); everything
-# it spawned shares its session (train.sh starts it with setsid), and the
-# session id survives the driver's death.
-PID=$(cat "$PIDFILE" 2>/dev/null || true)
-KILL_SESSION=0
-if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
-    if ! cae_is_checkout_driver "$PID" "$(pwd -P)"; then
-        log "REFUSING: pidfile pid=$PID is not a chess_anti_engine.run driver started from $(pwd -P) (cwd=$(readlink "/proc/$PID/cwd" 2>/dev/null)); the pid file is shared by every checkout — not killing another run"
-        exit 1
-    fi
-    kill -9 "$PID" 2>/dev/null && log "killed trainer pid=$PID"
-    KILL_SESSION=1
-elif [ -n "$PID" ] && cae_session_holds_run "$PID"; then
-    KILL_SESSION=1   # driver gone; its session still holds this run's processes
+# and every Ray job on the host, unattended (#1675 review). What counts as this
+# run's:
+#   * a driver of THIS checkout (`-m chess_anti_engine.run`, cwd = the checkout
+#     root): the pid file's, and any other one alive (a stale pid file must not
+#     hide it);
+#   * the run's server, broker and workers, by parsed argv naming this run's
+#     server root (orphans survive a driver crash, and with no pid file nothing
+#     else finds them);
+#   * the members of a session such a process belongs to, when that session's
+#     leader is a verified driver of this checkout or is gone (train.sh starts
+#     the driver with setsid, so its session holds the Ray head and workers).
+#     A session whose leader is alive and is anything else (a terminal, say) is
+#     never swept; only the matched processes in it die.
+# A pid file naming ANOTHER checkout's live driver refuses: the file is shared
+# by every checkout. One naming a live process that is no driver at all is a
+# stale file (a reused PID): logged and ignored.
+_read_server_root='
+import os, sys
+from pathlib import Path
+from chess_anti_engine.utils import flatten_run_config_defaults, load_yaml_file
+cfg = flatten_run_config_defaults(load_yaml_file(Path(sys.argv[1])))
+root = str(cfg.get("distributed_server_root_override") or "").strip()
+print(os.path.realpath(os.path.expanduser(root) if root else os.path.join(str(cfg.get("work_dir") or "runs"), "server")))
+'
+SERVER_ROOT="${RECOVER_SERVER_ROOT-}"
+if [ -z "${RECOVER_SERVER_ROOT+set}" ]; then
+    SERVER_ROOT=$(PYTHONPATH=. python3 -c "$_read_server_root" "$CONFIG" 2>/dev/null) || SERVER_ROOT=""
+    [ -n "$SERVER_ROOT" ] || log "WARN: could not read the server root from $CONFIG — orphans are found through the driver's session only"
 fi
-if [ "$KILL_SESSION" = 1 ]; then
-    left=$(cae_session_pids "$PID")
-    if [ -n "$left" ]; then
-        # shellcheck disable=SC2086
-        kill -9 $left 2>/dev/null
-        log "killed the driver's session ($PID): $(echo $left)"
+CHECKOUT=$(pwd -P)
+PID=$(cat "$PIDFILE" 2>/dev/null || true)
+DRIVERS=""     # verified drivers of this checkout
+SWEEP=""       # session ids whose every member is this run's
+if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
+    if cae_is_checkout_driver "$PID" "$CHECKOUT"; then
+        DRIVERS="$PID"
+    elif cae_has_module "$PID" chess_anti_engine.run; then
+        log "REFUSING: pidfile pid=$PID is a chess_anti_engine.run driver of another checkout (cwd=$(readlink "/proc/$PID/cwd" 2>/dev/null)); the pid file is shared by every checkout — not touching another run"
+        exit 1
+    else
+        log "stale pid file: pid=$PID is not a driver ($(tr '\0' ' ' 2>/dev/null < "/proc/$PID/cmdline" | cut -c1-120)); ignoring it"
     fi
-elif [ -n "$PID" ]; then
-    log "WARN: session $PID holds no chess_anti_engine process; nothing of it killed"
+elif [ -n "$PID" ] && [ ! -e "/proc/$PID" ] && cae_session_holds_run "$PID"; then
+    SWEEP="$PID"   # the driver is gone; its session still holds this run's processes
+fi
+for d in $(cae_checkout_drivers "$CHECKOUT"); do
+    case " $DRIVERS " in *" $d "*) ;; *) DRIVERS="$DRIVERS $d"; log "driver pid=$d of this checkout is not the pid file's" ;; esac
+done
+for d in $DRIVERS; do
+    [ "$(cae_sid_of "$d")" = "$d" ] && SWEEP="$SWEEP $d"
+done
+ORPHANS=""
+if [ -n "$SERVER_ROOT" ]; then ORPHANS=$(cae_server_root_pids "$SERVER_ROOT"); fi
+for o in $ORPHANS; do
+    s=$(cae_sid_of "$o")
+    if [ -n "$s" ] && { [ ! -e "/proc/$s" ] || case " $SWEEP " in *" $s "*) true ;; *) false ;; esac; }; then
+        SWEEP="$SWEEP $s"
+    fi
+done
+VICTIMS="$DRIVERS $ORPHANS"
+for s in $SWEEP; do VICTIMS="$VICTIMS $(cae_session_pids "$s")"; done
+VICTIMS=$(echo $VICTIMS | tr ' ' '\n' | sort -un | tr '\n' ' ')
+if [ -n "${VICTIMS// /}" ]; then
+    # shellcheck disable=SC2086
+    kill -9 $VICTIMS 2>/dev/null
+    log "killed this run's processes: drivers=[$(echo $DRIVERS)] sessions=[$(echo $SWEEP)] pids=[$(echo $VICTIMS)]"
+else
+    log "no process of this run found to kill"
 fi
 rm -f "$PIDFILE"
 # ⚑ ONLY AN OVERRIDDEN RUN DELETES A PAUSE MARKER, AND IT DELETES THE WHOLE SET.

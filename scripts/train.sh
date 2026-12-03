@@ -173,6 +173,11 @@ start() {
         case "$a" in
             --work-dir)              next_wd=1; extra_args+=("$a") ;;
             --work-dir=*)            cli_wd="${a#--work-dir=}"; extra_args+=("$a") ;;
+            --w|--wo|--wor|--work|--work-|--work-d|--work-di|--w=*|--wo=*|--wor=*|--work=*|--work-=*|--work-d=*|--work-di=*)
+                # run.py's argparse would take this abbreviation as --work-dir;
+                # this parser would not, and would probe the wrong directory.
+                echo "Refusing: spell the work dir option out as --work-dir (got '$a')." >&2
+                return 1 ;;
             --fresh)                 fresh=1 ;;
             --resume)                has_resume=1; extra_args+=("$a") ;;
             --salvage-seed-pool-dir) has_salvage=1; extra_args+=("$a") ;;
