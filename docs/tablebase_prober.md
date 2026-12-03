@@ -390,10 +390,18 @@ place of a `chess.Board(cb.fen())` + `Tablebase.probe_wdl` per leaf:
        DRAW does not need it: a repeat only adds draws. A repeat can turn a DTZ
        win into a threefold draw: from `8/8/8/4k3/8/8/3K4/3R4 w - - 0 1`,
        d2e2 e5f6 e2d2 f6e5 d2c2 e5f5 c2d2 leaves Black at clock 7 with DTZ -28,
-       and f5e5 repeats the start a third time. With no repeat, a DTZ-optimal
-       conversion meets no position twice (DTZ falls every ply), so nothing
-       reaches a third occurrence, under either a genuine or a claimed
-       threefold. A root set up from a FEN with a positive clock (`position
+       and f5e5 repeats the start a third time. With no repeat in the window,
+       the exact |DTZ| strictly decreases every ply along play that is
+       optimal by the exact DTZ, whatever the defender plays. So the future
+       positions differ from one another and from the leaf, and each can
+       match at most one window position: a window position may recur once,
+       but nothing reaches a third occurrence, under either a genuine or a
+       claimed threefold. This needs the exact DTZ: a stored DTZ can stay the
+       same across a ply (`8/8/8/5K2/1nR4k/8/8/8 b` stores -1 and every reply
+       leaves +1). The test is sufficient, not necessary; it compares
+       positions with the board's raw castling bits, so it relies on the
+       rights being clean, which the UCI `position` handler ensures. A root
+       set up from a FEN with a positive clock (`position
        fen ... 40 100`, no moves) does not know its run, so its positive-clock
        leaves get no WIN/LOSS until a zeroing move (their 50-move draws are
        still answered); Stockfish's `root_probe` instead treats unknown

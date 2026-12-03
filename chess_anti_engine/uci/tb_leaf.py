@@ -38,9 +38,11 @@ line for line, docs/tablebase_prober.md "UCI leaf probe"):
   threefold draw (`8/8/8/4k3/8/8/3K4/3R4 w - - 0 1` d2e2 e5f6 e2d2 f6e5 d2c2
   e5f5 c2d2 reads LOSS by DTZ, yet f5e5 repeats the start a third time), and
   a board built from a FEN with a positive clock cannot rule one out. With no
-  repeat, a DTZ-optimal conversion never meets a position twice (DTZ falls
-  every ply), so no position reaches a third occurrence. A draw stays a draw
-  at any clock, and without the rule the clock decides nothing;
+  repeat in the window, the exact |DTZ| falls every ply along exact-DTZ-optimal
+  play (the stored DTZ need not: see `tablebase.rule50_leaf_status`), so each
+  future position can match at most one window position and none reaches a
+  third occurrence. A draw stays a draw at any clock, and without the rule the
+  clock decides nothing;
 * "no TB answer" (the leaf keeps the net's WDL and counts as a probe, not a
   hit): every case where python-chess raised (castling rights, a missing
   table, an illegal position) is a C ``None`` / refusal here. The cases where
@@ -245,7 +247,9 @@ class CLeafProbe(SyzygyProbe):
         ``CBoard.repetition_free_since_zeroing`` (checked in `apply`): the
         board knows every position since the last zeroing move -- the game
         history the engine was given plus the tree path -- and none of them,
-        the leaf included, occurs twice. A 50-move DRAW (``|dtz| + clock >=
+        the leaf included, occurs twice, which rules out a third occurrence
+        (the argument, over the exact DTZ, is in
+        `tablebase.rule50_leaf_status`). A 50-move DRAW (``|dtz| + clock >=
         101``) needs neither: a repeat only adds draws."""
         if self.n_dtz <= 0 or (int(cb.occ_white) | int(cb.occ_black)).bit_count() > self.largest_dtz:
             return None

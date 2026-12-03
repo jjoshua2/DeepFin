@@ -206,12 +206,19 @@ def rule50_leaf_status(
     (reviewer D on #1619: `8/8/8/4k3/8/8/3K4/3R4 w - - 0 1` then
     d2e2 e5f6 e2d2 f6e5 d2c2 e5f5 c2d2 reads LOSS by DTZ, yet f5e5 claims a
     draw). A repeat only adds draws, so a DRAW (2) from here stands; a
-    decisive answer at a positive clock stands only where no position of that
-    window can recur, and is unresolved (the clock-0 rule) otherwise.
-    ``CBoard.repetition_free_since_zeroing`` is that test: the whole run since
-    the zeroing move is known and no position in it, the leaf included, occurs
-    twice. Then a DTZ-optimal conversion, whose DTZ falls every ply, meets no
-    position twice, and no position can reach a third occurrence.
+    decisive answer at a positive clock stands only where no position can
+    reach a third occurrence, and is unresolved (the clock-0 rule) otherwise.
+    ``CBoard.repetition_free_since_zeroing`` is a sufficient test: the whole
+    run since the zeroing move (the window) is known and no position in it,
+    the leaf included, occurs twice. Then, along play that is optimal by the
+    EXACT DTZ, the exact |DTZ| strictly decreases every ply whatever the
+    defender plays, so the future positions differ from one another and from
+    the leaf; each can match at most one window position, so a window
+    position may recur once but no position reaches a third occurrence. A
+    defender's zeroing move restarts the argument at clock 0. The argument
+    does not hold for the STORED DTZ, which can stay the same across a ply:
+    ``8/8/8/5K2/1nR4k/8/8/8 b`` stores -1 and every reply leaves +1 (exact -2
+    and +1).
     """
     status = rule50_status_from_wdl(wdl, halfmove_clock)
     if status is not None or dtz is None:
