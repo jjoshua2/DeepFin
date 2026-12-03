@@ -71,12 +71,15 @@ class GameProvenance:
     tablebase_policy_abstained_plies: tuple[int, ...] = ()
     # syzygy_rescore_mode='rule_aware' only (None otherwise): why the result
     # was kept or replaced (tablebase.RuleAwareRescore.reason) and, for
-    # 'tb_position', the absolute ply and FEN of the position that decided.
-    # natural vs rescored is resolved_result vs result; the stamp below
-    # then ends in '+rule_aware'.
+    # 'tb_position', the absolute ply and FEN of the position that decided;
+    # ``tablebase_rescore_tables`` is the table set it probed
+    # (tablebase.rule_aware_rescore_path), so a 7-man rescore is told from a
+    # 5-man one. natural vs rescored is resolved_result vs result; the stamp
+    # below then ends in '+rule_aware'.
     tablebase_rescore_reason: str | None = None
     tablebase_rescore_ply: int | None = None
     tablebase_rescore_fen: str | None = None
+    tablebase_rescore_tables: str | None = None
     # The tablebase outcome rule in force (``GameConfig.syzygy_outcome_mode``,
     # "none" without a tablebase path); None only from a producer predating it.
     syzygy_outcome_mode: str | None = None

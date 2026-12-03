@@ -1804,6 +1804,7 @@ def finalize_game(
             tablebase_rescore_reason=None if rescore_decision is None else rescore_decision.reason,
             tablebase_rescore_ply=None if rescore_decision is None else rescore_decision.ply,
             tablebase_rescore_fen=None if rescore_decision is None else rescore_decision.fen,
+            tablebase_rescore_tables=None if rescore_decision is None else rule_aware_rescore_path(state.game),
             syzygy_outcome_mode=_outcome_rule(state),
         )
 

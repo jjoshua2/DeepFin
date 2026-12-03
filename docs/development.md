@@ -338,12 +338,17 @@ code does not do this for you: several scripts default to no tablebases (below).
     `.rtbw`/`.rtbz` files (directories taken together;
     `tablebase.require_rule_aware_tables`). The rule needs both probes, so a
     WDL-only table (common in 7-man installs, and in an alias directory with more
-    WDL than DTZ) would otherwise be skipped silently.
+    WDL than DTZ) would otherwise be skipped silently. The worker log names the
+    table set; simple_rl/finite provenance records it per game
+    (`tablebase_rescore_tables`).
   - Both keys are restart-only, like `syzygy_outcome_mode`: a live edit is
     skipped with a warning and applies at the next trial restart or resume.
     While `rule_aware` reads `syzygy_path` as its table set (no
     `syzygy_rescore_path`), a live `syzygy_path` edit is skipped the same way,
     and the rest of that save applies.
+  - Workers on code older than these keys ignore them and keep producing plain
+    `<syzygy_outcome_mode>` shards. Upgrade every worker before enabling, and
+    check the `tb_rescore_rule_aware_*` outcome keys per worker.
   - To turn it off: write `syzygy_rescore_mode: last_wdl`, DELETE the
     `syzygy_rescore_path` line, and restart. The deleted line's old value stays in
     the trial config (the overlay never removes a key); under `last_wdl` it is

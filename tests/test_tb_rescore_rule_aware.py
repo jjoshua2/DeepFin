@@ -22,6 +22,7 @@ from typing import Any, cast
 import chess
 import pytest
 
+from chess_anti_engine import tablebase as tablebase_module
 from chess_anti_engine.tablebase import (
     OUTCOME_THEORETICAL,
     RESCORE_MODES,
@@ -165,6 +166,26 @@ def test_an_uncovered_material_is_skipped(tmp_path: Path) -> None:
     start, moves, _ = _play(_KPK_DRAW, _KPK_BLUNDER)
     got = rescore_game_rule_aware(start, moves, "1-0", str(tmp_path))
     assert (got.reason, got.result, got.probed_positions) == ("no_deciding_position", "1-0", 0)
+
+
+def test_seven_man_positions_are_consulted(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The rescore walk must reach a 7-man table set (its documented use): a
+    # max_pieces below 7, or the primitive's default of 6, skips a 7-man
+    # position as unresolved. A stand-in table set calls every position a draw.
+    class _AllDraws:
+        def probe_wdl(self, _board: chess.Board) -> int:
+            return 0
+
+        def probe_dtz(self, _board: chess.Board) -> int:
+            return 0
+
+    start = chess.Board("4k3/8/8/8/8/8/1PPP4/R3K2N w - - 0 1")  # 7 men, no castling rights
+    assert chess.popcount(start.occupied) == 7
+    assert not start.castling_rights
+    tables = _AllDraws()
+    monkeypatch.setattr(tablebase_module, "get_tablebase", lambda _path: tables)
+    got = rescore_game_rule_aware(start, [], "1-0", "/stand-in")
+    assert (got.reason, got.result, got.ply, got.unresolved_positions) == ("tb_position", "1/2-1/2", 0, 0)
 
 
 def test_a_rule_aware_table_set_must_hold_wdl_and_dtz_for_every_table(tmp_path: Path) -> None:
@@ -673,6 +694,7 @@ def test_a_rule_aware_decision_reaches_outcome_stats_provenance_and_the_stamp(
     assert (audit.result, audit.tablebase_rescore_result) == ("0-1", "0-1")
     assert (audit.tablebase_rescore_reason, audit.tablebase_rescore_ply, audit.tablebase_rescore_fen) == (
         "tb_position", 7, _KQK)
+    assert audit.tablebase_rescore_tables == TB  # which table set rescored
     assert audit.syzygy_outcome_mode == completed[0].syzygy_outcome_mode == "rule50_v1+rule_aware"
     for got in (completed[0].outcome_stats, stats.outcome_stats):
         assert got.get("tb_rescore_rule_aware_tb_position") == 1
@@ -685,6 +707,7 @@ def test_a_rule_aware_decision_reaches_outcome_stats_provenance_and_the_stamp(
                          on_game_provenance=observed.append, on_game_complete=completed.append)
     assert calls == [(TB, "threefold")]
     assert (observed[0].tablebase_rescore_reason, observed[0].tablebase_rescore_ply) == (None, None)
+    assert observed[0].tablebase_rescore_tables is None
     assert observed[0].syzygy_outcome_mode == "rule50_v1"
     assert not any(k.startswith("tb_rescore_rule_aware") for k in stats.outcome_stats)
 
@@ -751,6 +774,12 @@ def test_offline_script_refuses_rows_it_cannot_read_faithfully(tmp_path: Path) -
         rescore_game_record({"opening_id": "x", "uci": [], "result": "*"}, TB, draw_rule="threefold", openings={})
     with pytest.raises(ValueError, match="illegal move"):
         rescore_game_record({**row, "uci": ["a1a3"]}, TB, draw_rule="threefold")
+    # A start_fen next to an opening replay must be where the replay arrives.
+    replayed = {"root_fen": _KQK, "opening_moves": _SHUFFLE[:1], "uci": _SHUFFLE[1:3], "result": "1/2-1/2"}
+    after_opening = _play(_KQK, _SHUFFLE[:1])[2][-1].fen()
+    rescore_game_record({**replayed, "start_fen": after_opening}, TB, draw_rule="threefold")
+    with pytest.raises(ValueError, match="does not reach start_fen"):
+        rescore_game_record({**replayed, "start_fen": _KQK}, TB, draw_rule="threefold")
     with pytest.raises(SystemExit):  # --draw-rule is required
         main(["--games", "g", "--tables", TB, "--out", str(tmp_path / "o")])
 
