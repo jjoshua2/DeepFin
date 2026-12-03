@@ -1079,6 +1079,47 @@ def test_a_newer_shard_whose_read_fails_still_refuses_beside_a_reservation(
         assert not any(reservation.name in p for p in problems), problems
 
 
+@pytest.mark.parametrize("damage", ["a sealed chunk removed", "a seal attribute altered"])
+def test_a_newer_shard_whose_group_opens_but_whose_seal_fails_is_no_reservation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str,
+) -> None:
+    # Review of 198181e, MINOR 1: the reservation rule rests on the strict
+    # read raising for damage, and `_unreadable` and `_half_delete` both break
+    # the group itself. Here the group still opens and the seal check fails,
+    # once with a file gone and once with every file present: the strict read
+    # raises, so the shard is not taken for a reservation and both refuse.
+    import zarr
+
+    from chess_anti_engine.replay.directory_seal import SEAL_ATTR
+    from chess_anti_engine.replay.shard import shard_positions, shard_positions_strict
+
+    _no_acknowledgement(monkeypatch)
+    shard_dir, buf, record = _recorded_window(tmp_path)
+    _write(buf, 10)
+    _write(buf, 10)
+    _write(buf, 10)
+    buf.close()
+    newer = iter_shard_paths(shard_dir)[5:]
+    _quarantine(shard_dir, tmp_path / "quarantine", {newer[-1].name})
+    reservation, bad = newer[-1], newer[1]
+    if damage == "a sealed chunk removed":
+        _a_chunk_of(bad, "wdl_target").unlink()
+    else:
+        attrs_file = bad / "wdl_target" / ".zattrs"
+        attrs = json.loads(attrs_file.read_text(encoding="utf-8"))
+        attrs[SEAL_ATTR] = "0" * 64
+        attrs_file.write_text(json.dumps(attrs), encoding="utf-8")
+    zarr.open_group(str(bad), mode="r")  # the group itself still opens
+    assert shard_positions(bad) == 0
+    with pytest.raises(ValueError, match="directory producer seal"):
+        shard_positions_strict(bad)
+    problems = _refused_by_both(
+        shard_dir, record, f"written after the checkpoint read 0 rows ({bad.name})",
+    )
+    assert verify_replay_identity(shard_dir, record)[0].newer_reservations == (reservation.name,)
+    assert not any(reservation.name in p for p in problems), problems
+
+
 def test_a_half_deleted_oldest_newer_shard_refuses_while_a_recorded_shard_survives(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1284,8 +1325,9 @@ def test_a_dangling_link_recorded_at_zero_rows_does_not_tie_the_directory_to_the
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # A shard recorded at 0 rows that still reads 0 proves nothing (any
-    # unreadable entry reads 0), so it is not an intact survivor: the resume
-    # must not finish off the half-deleted shard on its word.
+    # unreadable entry reads 0), so it is not an intact survivor and does not
+    # tie the directory to the record: the label is `verified_no_overlap`, not
+    # `verified`. (Since #1671 nothing is deleted either way.)
     _no_acknowledgement(monkeypatch)
     shard_dir, record = _a_link_recorded_at_zero_after(tmp_path, real=(0,), linked=(1,))
     save_local_shard_arrays(local_shard_path(shard_dir, 2), arrs=_arrays(10))  # newer

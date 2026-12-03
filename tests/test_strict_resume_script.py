@@ -291,7 +291,7 @@ def test_the_replay_check_warns_on_links_recorded_at_zero_rows(
     before = _listing(shard_dir)
     assert strict_resume._replay_check(shard_dir, later) == 0
     out = capsys.readouterr().out
-    assert "dangling_at_zero=2 problems=0" in out
+    assert "dangling_at_zero=2 newer_reservations=0 problems=0" in out
     assert "WARNING: 2 recorded link(s) point to targets that do not exist" in out
     assert _listing(shard_dir) == before
     assert all(link.is_symlink() for link in links)
