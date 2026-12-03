@@ -500,7 +500,9 @@ Then rtcheck_2, rtfid_2 and plan_2 follow, and `smoke_G2` behind the 86 GiB floo
 
 Evidence bank (read-only on `run/`, CPU only): `~/chess-artifacts/operations/rl-fast-volume-g2-retarget-fidelity-20261203/`.
 `README.md` holds every reading, `COMMANDS.txt` the commands, `out/*.npz` the per-row observations, and `SHA256SUMS`
-[`13899e64`] the hashes.
+[`28159292`] the hashes. That manifest is v2: it adds the review's `scripts/stored_vs_prior.py`,
+`out/stored_vs_prior_g2_group.json` and `COMMANDS_addendum_20261203.txt`. The earlier manifest is kept unchanged
+beside it as `SHA256SUMS.v1` [`13899e64`], and it still verifies.
 
 **Still blind.** At 16:29:05 EST on 12-03 `run/` held `HOLD_RETARGET_G2` and `STAGE_STOP`, and no `arm_G2`,
 `G2_baked.pt`, `smoke_mem_G2*`, `plan_2*`, `fits_G2` or `contrast_G2_*`. `run/arenas/` held only `r1SL`.
