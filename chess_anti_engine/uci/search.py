@@ -3957,7 +3957,9 @@ class SearchWorker:
             pad=pads[:1], home_actions=frozenset(int(a) for a in actions.tolist()),
             home_visits=int(home_visits.sum()),
             best_mate=best, best_root=int(home), best_support=allowed_root_indices,
-            owns_lead=self._info_lead_move is None,
+            # A carried mate's lead was set by the lost hunt, not by the caller.
+            owns_lead=self._info_lead_move is None or (
+                carried is not None and self._info_lead_move == carried.uci),
         )
         hunt.best_proof = _proven_mate_record(tree, int(home), board, witness, best)
         hunt.carried_lead = carried
@@ -5032,6 +5034,9 @@ class SearchWorker:
         carried_answer = carried_mate is not None and (
             result.score_mate is None or result.score_mate <= 0
             or carried_mate.mate < result.score_mate)
+        if (carried_mate is not None and not carried_answer
+                and self._info_lead_move == carried_mate.uci):
+            self._info_lead_move = None  # superseded: the final line leads with bestmove
         if carried_answer:
             assert carried_mate is not None
             result = dataclasses.replace(

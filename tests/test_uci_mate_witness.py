@@ -872,20 +872,77 @@ def test_a_proven_mate_survives_a_tree_replaced_before_a_stop(monkeypatch, walke
 
 def test_a_carried_mate_is_replaced_by_a_shorter_fresh_proof(monkeypatch) -> None:
     """The carry is a floor, not a pin: after the tree is lost the fresh
-    search goes on and proves Qg3's mate in 2, which is the answer."""
+    search goes on and proves Qg3's mate in 2, which is the answer -- and the
+    final info line's (Codex P2: the carried move kept the info-line lead)."""
 
     def replace_tree(worker, board, *, before: bool) -> None:
         if before:
             worker._reset_tree_keep_root_eval(board)
 
     calls = _first_hunt_chunk_then(monkeypatch, replace_tree)
+    leads: list[str | None] = []
+    park = SearchWorker._park_mate_hunt
+
+    def parked(self, *args, **kwargs):
+        support = park(self, *args, **kwargs)
+        leads.append(self._info_lead_move)
+        return support
+
+    monkeypatch.setattr(SearchWorker, "_park_mate_hunt", parked)
+    lines, info_cb = _info_collector()
     worker = _mate_worker(1, {LONG: 8.0, SHORT: -4.0})
     try:
         result = worker.run(chess.Board(TWO_MATES), stop_event=threading.Event(),
-                            deadline=Deadline(30_000), max_nodes=6000, mate_moves=2)
+                            deadline=Deadline(30_000), max_nodes=6000, mate_moves=2,
+                            info_cb=info_cb)
         assert calls[0] == 1
         assert (result.bestmove_uci, result.score_mate, worker.last_stop_reason) == (
             SHORT, 2, "mate")
+        # The carried move's lead is released: the final line is the answer's,
+        # and no stale lead is left to rank a later line (here the final line
+        # comes from Qg3's group root, which does not hold Re5+, so only the
+        # lead field itself shows the stale ranking).
+        assert (lines[-1]["pv"][0], lines[-1]["score_mate"]) == (SHORT, 2), lines[-1]
+        assert worker._info_lead_move in (None, SHORT), worker._info_lead_move
+        # The fresh hunt took the lead over from the carried move in-search
+        # (the watchdog's seed), not only at the end.
+        assert leads[0] == LONG
+        assert SHORT in leads, leads
+    finally:
+        worker.close()
+
+
+def test_a_carried_lead_is_released_when_the_fresh_root_proves_a_shorter_mate(
+    monkeypatch,
+) -> None:
+    """Codex P2: when the fresh tree's own root proves a shorter mate (no
+    hunt in between to take the lead over), the carried move must not keep
+    ranking the final info line: it would print Re5+ while bestmove plays
+    Qg3. The tree is lost at the first hunt chunk and, from then on, the
+    root prior favours Qg3, so the fresh search proves its mate in 2
+    directly at the root."""
+    board = chess.Board(TWO_MATES)
+    seeker = _CheckSeeker(board, {LONG: 8.0, SHORT: -4.0})
+    short = int(move_to_index(chess.Move.from_uci(SHORT), board))
+    long_ = int(move_to_index(chess.Move.from_uci(LONG), board))
+
+    def lose_tree_and_flip_prior(worker, b, *, before: bool) -> None:
+        if before:
+            worker._reset_tree_keep_root_eval(b)
+            for pol in (seeker._root_pol, worker._root_pol_logits[0]):
+                pol[short], pol[long_] = 8.0, -4.0
+
+    calls = _first_hunt_chunk_then(monkeypatch, lose_tree_and_flip_prior)
+    lines, info_cb = _info_collector()
+    worker = SearchWorker(seeker, device="cpu", chunk_sims=64, n_walkers=1,
+                          walker_gather=8, gumbel_cfg=_gumbel())
+    try:
+        result = worker.run(board, stop_event=threading.Event(), deadline=Deadline(30_000),
+                            max_nodes=6000, mate_moves=2, info_cb=info_cb)
+        assert calls[0] == 1
+        assert (result.bestmove_uci, result.score_mate, worker.last_stop_reason) == (
+            SHORT, 2, "mate")
+        assert (lines[-1]["pv"][0], lines[-1]["score_mate"]) == (SHORT, 2), lines[-1]
     finally:
         worker.close()
 
