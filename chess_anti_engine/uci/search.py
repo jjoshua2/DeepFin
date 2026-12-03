@@ -3523,6 +3523,8 @@ class SearchWorker:
         evals = list(self._rpg_pool_evals)
         self._rpg_pool_evals = []
         usable = pool.usable_groups() if hasattr(pool, "usable_groups") else []
+        readmits = int(getattr(self, "_rpg_readmits", 0))
+        readmit_cap_reached = readmits >= _RPG_STALL_READMIT_LIMIT
         use_rows = (primary_shares_device or getattr(self, "_primary_failed", False)) and bool(usable)
         if use_rows:
             carrier = f"device {labels[usable[0]] if labels else usable[0]}"
@@ -3532,7 +3534,7 @@ class SearchWorker:
                 self._primary_failure_reason = (
                     f"set aside: it shares device {exc.label}, which {exc.what}"
                 )
-        elif exc.what == "stopped answering" and getattr(self, "_rpg_readmits", 0) < _RPG_STALL_READMIT_LIMIT:
+        elif exc.what == "stopped answering" and not readmit_cap_reached:
             carrier = "the primary evaluator"
             # A stall, not a raise: keep the pool open (its groups idle, the
             # stuck one still inside its step) so it is re-admitted at a later
@@ -3546,8 +3548,10 @@ class SearchWorker:
             # closing them (or letting the threads end) crashed the process.
             pool.close(abandoned_join_s=0.0)
             self._rpg_retired_keepalive = [*getattr(self, "_rpg_retired_keepalive", []), (pool, evals)]
+        cap_note = (f" (it already came back after {readmits} stalls this session, the most re-admitted)"
+                    if readmit_cap_reached and exc.what == "stopped answering" and not use_rows else "")
         reason = (f"root-parallel Gumbel retired after device {exc.label} {exc.what} "
-                  f"({exc.reason}); searching classic Gumbel on {carrier}")
+                  f"({exc.reason}); searching classic Gumbel on {carrier}{cap_note}")
         _log.error("%s", reason)
         self._device_notes = getattr(self, "_device_notes", None) or []
         suspended = getattr(self, "_rpg_suspended", None) is not None
@@ -3555,6 +3559,7 @@ class SearchWorker:
             f"WARNING multi-GPU DEGRADED: root-parallel Gumbel device {exc.label} {exc.what} "
             f"({exc.reason}); this and later moves search classic Gumbel on {carrier} "
             + ("until the device answers again" if suspended else "until the pool is rebuilt")
+            + cap_note
         )
         self._rpg_retired_reason = reason
         if not suspended:

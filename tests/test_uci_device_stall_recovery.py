@@ -307,6 +307,60 @@ def test_rpg_retired_for_a_raise_stays_retired(out) -> None:
         worker.close()
 
 
+def test_rpg_flapping_device_is_readmitted_three_times_then_retired_for_good(out) -> None:
+    from chess_anti_engine.uci.search import _RPG_STALL_READMIT_LIMIT
+
+    assert _RPG_STALL_READMIT_LIMIT == 3
+    bad = _Faulty(_evaluator(), mode="hang", after=3)
+    engine, worker = _rpg_engine([_evaluator(), bad])
+    moves = ["e2e4", "e7e5", "g1f3", "b8c6", "f1b5", "a7a6", "b5a4", "g8f6", "e1g1"]
+    played: list[str] = []
+
+    def go(spec: str, timeout: float = 20) -> None:
+        played.append(moves[len(played)])
+        move, _ = _go(engine, out, " ".join(played), spec, len(played), timeout=timeout)
+        assert _legal_after(" ".join(played), move)
+
+    try:
+        for stall in range(1, 5):
+            go("go nodes 2000")  # the group stalls during this search
+            assert bad.entered.is_set()
+            assert worker.realized_search_path() != "rpg", stall
+            if stall <= 3:
+                suspended = worker._rpg_suspended
+                assert suspended is not None, stall
+                pool: Any = suspended[0]
+                bad.release.set()  # the step comes back without error
+                assert _wait_for(lambda: pool._busy_since[1] is None and not pool._in_item[1])
+                with bad._lock:
+                    bad.after = 10**9  # healthy for the re-admitted search
+                go("go nodes 400")
+                assert worker.realized_search_path() == "rpg", stall
+                assert len(_lines(out, "multi-GPU RESTORED: root-parallel Gumbel device #1")) == stall
+                # Re-arm: the device stalls again a few batches into the next search.
+                with bad._lock:
+                    bad.after = bad.calls + 3
+                    bad.entered = threading.Event()
+                    bad.release = threading.Event()
+        # The 4th stall: retired for good, and the note says why.
+        assert worker._rpg_suspended is None
+        assert worker._rpg_readmits == 3
+        capped = _lines(out, "came back after 3 stalls this session, the most re-admitted")
+        assert len(capped) == 1, out.text()
+        assert "until the pool is rebuilt" in capped[0]
+        bad.release.set()
+        time.sleep(0.3)
+        go("go nodes 200")
+        assert worker.realized_search_path() != "rpg"
+        assert len(_lines(out, "multi-GPU RESTORED: root-parallel Gumbel device #1")) == 3
+        assert "root-parallel Gumbel" in worker.failed_pool_devices()
+        assert not any(m in out.text() for m in _UNSEARCHED), out.text()
+    finally:
+        bad.release.set()
+        engine.close()
+        worker.close()
+
+
 # --------------------------------------------------------------------------
 # quit
 # --------------------------------------------------------------------------

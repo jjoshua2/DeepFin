@@ -401,6 +401,12 @@ class MultiGpuPucvPool:
     ``n_slots >= 2``, ``get_input_buffer(bsz, slot)``, and
     ``evaluate_inplace_async(bsz, slot)``. Each worker uses slots 0/1 of
     its own evaluator; slots are not shared across evaluators.
+
+    With two or more devices the search is NOT run-to-run deterministic, even
+    with one seeded model on every device: the workers descend the one shared
+    tree concurrently under virtual loss, so which leaves each batch takes
+    depends on thread timing, and visit counts (occasionally the best move)
+    differ between identical runs. A one-device pool is deterministic.
     """
 
     def __init__(

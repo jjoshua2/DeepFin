@@ -13,15 +13,23 @@ timed wait reports through :func:`timed_wait`; the lateness beyond
 ``_WAKE_SLACK_S`` is kept as a FROZEN interval (overlapping intervals from two
 watchers are merged, so one freeze counts once). A short-window stall verdict
 then subtracts the frozen time inside the call (:func:`verdict_elapsed`), at
-most ``_MAX_FORGIVEN_S``, so a call is abandoned at the latest after its limit
-plus ``_MAX_FORGIVEN_S`` of wall time however frozen the host is (the short
-limits are <= 1 s: <= 3 s).
+most ``_MAX_FORGIVEN_S``.
+
+A late wake is read as frozen whatever delayed it -- including GIL contention
+from the engine's own Python threads, which delays the watcher without freezing
+the device. The cap is then the only bound: a call is abandoned at the latest
+after its limit + ``_MAX_FORGIVEN_S`` + one watcher wake-up (itself late under
+contention). Measured on a CPU host, limit 1 s, a GIL-free call that never
+returns: 1.003 s in a quiet interpreter, 1.55-1.64 s beside 4 GIL-busy threads,
+3.09-3.34 s beside 16 (before this module: 1.00, 1.00-1.04, 1.09-1.82 s). A call
+that holds the GIL X s and then wedges: about min(X + 1, max(X, 3)) s.
 
 What it does not change: a call that is slow while the watcher runs on time
-(a device that really stopped answering, or one transiently slow) is timed
-exactly as before, and the mid-search threshold (>= 5 s) is not discounted.
-A watcher that cannot run at all (a call holding the GIL forever) could never
-detect anything, before or after.
+(a device that really stopped answering, one transiently slow, or a device
+RUNNER thread starved of CPU while the watcher is not -- the common shape under
+heavy host load) is timed exactly as before, and the mid-search threshold
+(>= 5 s) is not discounted. A watcher that cannot run at all (a call holding the
+GIL forever) could never detect anything, before or after.
 """
 from __future__ import annotations
 
@@ -34,8 +42,8 @@ from collections.abc import Callable
 # latency (one GIL switch interval), not a freeze: not counted.
 _WAKE_SLACK_S = 0.005
 # At most this much frozen time is forgiven to one call: a device wedged while
-# the host is also frozen is still abandoned after limit + this of wall time
-# (<= 3 s under the short thresholds, which are <= 1 s). An absolute cap, not a
+# the watchers are delayed (a frozen host, or GIL contention) is still abandoned
+# after limit + this + one watcher wake-up of wall time. An absolute cap, not a
 # multiple of the limit: the stop threshold can be 0.25 s, and a 1.5 s freeze
 # must not drop a device there either.
 _MAX_FORGIVEN_S = 2.0

@@ -869,13 +869,26 @@ While a device is out the `multi-GPU degraded: k of n devices` line on every `go
 engine between games** to get it back.
 
 The short stall limits (1 s once the search is stopped or a surviving device sits
-idle; 0.25-1 s under `stop`) do not count time the whole engine was frozen
-(a GC pause, another thread holding the GIL, the VM or a CPU-quota cgroup
-descheduled): every watcher notes how late its own 50 ms poll woke, and that
-frozen time is subtracted from the stuck call's time, at most 2 s per call. So a
-genuinely stuck device is still dropped after 1 s of time the engine was running
-(as before), and never later than its limit + 2 s of wall time on a frozen host
-(before: exactly its limit, frozen or not).
+idle; 0.25-1 s under `stop`) do not count time the stall watchers themselves could
+not run: every watcher notes how late its own 50 ms poll woke, and that "frozen"
+time is subtracted from the stuck call's time, at most 2 s per call. A late wake
+is read as frozen whatever delayed it: a GC pause, the VM or a CPU-quota cgroup
+descheduled, **and also plain GIL contention from the engine's own Python
+threads**. Measured time to drop a device call that never returns (limit 1 s,
+CPU host):
+
+- quiet interpreter: 1.003 s (before: 1.000 s);
+- beside 4 Python threads competing for the GIL: 1.55-1.64 s (before: 1.00-1.04 s);
+- beside 16 such threads: 3.09-3.34 s (before: 1.09-1.82 s);
+- a call that holds the GIL X s and then wedges: about min(X + 1, max(X, 3)) s
+  (X = 0.5: 1.45 s; 1.5: 2.45 s; 3 and 6: X).
+
+So the bound is the limit + 2 s + one watcher wake-up (the wake-up itself is late
+under GIL contention, before as after). It does **not** cover the failure seen
+under heavy CPU load: there the device-runner threads are starved while the
+watchers wake on time, nothing is discounted, and a healthy device can still be
+dropped at the short limit (#1706 stays open for that, and for the deadline
+watchdog's own fixed 1 s no-progress threshold).
 
 **The primary evaluator beside the pool.** The first device also evaluates every
 root and runs `go searchmoves` (classic Gumbel, which honours the restriction).
