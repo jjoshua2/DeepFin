@@ -3625,6 +3625,7 @@ def test_a_cut_short_removal_of_an_orphaned_stage_is_finished_once_its_source_is
     ("names_it", "trainer", "remove"),
     ("names_it", None, "publish"),  # cut short before any payload went: it still verifies
     ("names_another_stage", "trainer", "pin"),
+    ("another_version", "trainer", "pin"),
     ("not_an_intent", "trainer", "pin"),
     ("a_dir", "trainer", "pin"),
     ("unreadable", "trainer", "unread"),
@@ -3634,8 +3635,9 @@ def test_stage_fate_a_removal_intent_finishes_only_a_stage_that_would_be_pinned(
 ) -> None:
     """Follow-up review of #1692, m1. A removal intent naming the stage turns PIN into REMOVE, and
     nothing else: a stage cut short before it lost any payload still verifies and is published
-    (it may be the only copy). A file that is not an intent, or names another stage, changes
-    nothing; one that cannot be read is UNREAD, never PIN."""
+    (it may be the only copy). A file that is not an intent, names another stage or is of a
+    version this daemon does not write changes nothing; one that cannot be read is UNREAD, never
+    PIN."""
     module = load_script_module("bank_rolling_checkpoints.py", f"bank_identity_fate_removal_{intent}_{tamper}")
     stage, src = _fate_stage(module, tmp_path, marker="pending")
     _tamper(stage, tamper)
@@ -3647,7 +3649,7 @@ def test_stage_fate_a_removal_intent_finishes_only_a_stage_that_would_be_pinned(
         path.write_text("not json")
     else:
         named = ".bank-stage-zz99zz99" if intent == "names_another_stage" else stage.name
-        path.write_text(json.dumps({"stage_removal": 1, "stage": named}))
+        path.write_text(json.dumps({"stage_removal": 2 if intent == "another_version" else 1, "stage": named}))
     if intent == "unreadable":
         _eio_on(monkeypatch, path)
     got, _entry, why = module.stage_fate(stage)
