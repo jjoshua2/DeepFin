@@ -3616,22 +3616,24 @@ class SearchWorker:
     ) -> tuple[list[int], int, int]:
         """Extract PV (only when needed) and rate-limited emit-info side effect.
 
-        Returns (pv_indices, last_info_ms, elapsed). PV extraction is skipped
-        unless info emission is due or max_depth termination needs it — saves
-        a handful of tree walks per second at chunk=512.
+        Returns (pv_indices, last_info_ms, elapsed). ``pv_indices`` feeds only
+        the ``go depth`` bound, so it is extracted only under ``max_depth`` (the
+        info line walks its own PV) -- saves a handful of tree walks per second
+        at chunk=512. It is the line of the move the engine would PLAY now
+        (`_played_root_action`), not the visit-order leader: the two differ on a
+        Gumbel survivor and differed on visit ties, so `go depth 10` completed
+        on an 11-ply line of one move and answered another whose line was 4
+        plies, ending with the defender taking the queen into K vs K.
         """
         elapsed = deadline.elapsed_ms() if info_cb is not None else 0
         info_due = info_cb is not None and elapsed - last_info_ms >= _INFO_EMIT_INTERVAL_MS
-        need_pv = info_due or max_depth is not None
-        if not need_pv:
-            return [], last_info_ms, elapsed
-        assert self._tree is not None
-        assert self._root_id is not None
-        _, pv_indices = _best_move_and_pv(
-            self._tree,
-            self._root_id,
-            allowed_root_indices=allowed_root_indices,
-        )
+        pv_indices: list[int] = []
+        if max_depth is not None:
+            assert self._tree is not None
+            assert self._root_id is not None
+            played = self._played_root_action(board, allowed_root_indices)
+            if played >= 0:
+                pv_indices = _pv_from_root_action(self._tree, self._root_id, played)
         if info_due:
             assert info_cb is not None
             self._emit_pv_info(
@@ -3692,8 +3694,7 @@ class SearchWorker:
                 tbhits=tb_probe.hits if tb_probe is not None else 0,
                 score_mate=None,
             )
-        bestmove_idx = self._emitted_action(actions, visits, allowed_root_indices)
-        bestmove_idx = self._longest_proven_loss(board, actions, visits, bestmove_idx)
+        bestmove_idx = self._played_root_action(board, allowed_root_indices, actions, visits)
         walk = _MateWalk()
         score_mate = (
             _proven_line_mate(self._tree, self._root_id, board, bestmove_idx, walk)
@@ -4378,6 +4379,20 @@ class SearchWorker:
         if proof_mask is not None:
             actions, visits = actions[proof_mask], visits[proof_mask]
         return int(actions[int(np.argmax(visits))])
+
+    def _played_root_action(
+        self, board: chess.Board, allowed_root_indices: set[int] | None,
+        actions: np.ndarray | None = None, visits: np.ndarray | None = None,
+    ) -> int:
+        """The root move the final result plays (before a drawing escape or a
+        `go mate` witness override), or -1: `_emitted_action`, then on a proven
+        lost root the longest loss. The ``go depth`` bound measures THIS move's
+        line, so the two can never disagree. ``actions``/``visits`` are the
+        caller's `_filtered_root_visits` read, when it already has one."""
+        if actions is None or visits is None:
+            actions, visits = self._filtered_root_visits(allowed_root_indices)
+        chosen = self._emitted_action(actions, visits, allowed_root_indices)
+        return self._longest_proven_loss(board, actions, visits, chosen)
 
     def _current_best_root_action(
         self, allowed_root_indices: set[int] | None,
@@ -5969,8 +5984,13 @@ def _board_move_is_draw(board: chess.Board, move: chess.Move) -> bool:
 def _child_visit_order(
     tree: MCTSTree, node_id: int, actions: np.ndarray, visits: np.ndarray,
 ) -> np.ndarray:
-    """Rank proof-preserving children first, retaining visit order within each group."""
-    order = np.argsort(-visits)
+    """Rank proof-preserving children first, retaining visit order within each group.
+
+    Ties keep child order -- the first-maximum rule of `_best_child_action` and
+    `_emitted_action` -- so rank 1 is the move bestmove plays. The default
+    (unstable) argsort broke visit ties arbitrarily: rank 1 named another tied
+    child, and `go depth` measured that child's line."""
+    order = np.argsort(-visits, kind="stable")
     proof_mask = _proof_preserving_mask(tree, node_id, actions)
     if proof_mask is not None:
         order = np.concatenate((order[proof_mask[order]], order[~proof_mask[order]]))
