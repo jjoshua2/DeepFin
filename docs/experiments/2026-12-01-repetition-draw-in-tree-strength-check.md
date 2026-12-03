@@ -26,14 +26,29 @@ The deciding yardstick, its commands and the pre-committed rule are unchanged.
 **Amendment (2026-12-03, third, pre-launch, docs only: the independent review of the second).** Its changes are
 tagged "(added 2026-12-03)" or "(amended 2026-12-03)" where they sit.
 - **Live counters.** All-zero counters would give D = 0 and credit the verdict to the terminal rule alone, silently.
-  So R2d now reads "not assessed", and credits the option as merged, when `probe_hits` is 0 for both arms over the
-  whole run. The dry run at the pin must show `probe_hits` above 0. The arena's tests show a real C search moving the
-  banked seat's `probe_hits`.
+  So R2d now reads "not assessed", and credits the option as merged, when `probe_hits` is 0 for both arms over every
+  observed process (amended 2026-12-03, fourth amendment; it read "over the whole run"). The dry run at the pin must
+  show `probe_hits` above 0. A test banks a real C search through `SeatTTStats` and sees that seat's `probe_hits`
+  move; the arena loop's banking is tested with fake counters (amended 2026-12-03, fourth amendment).
 - **R2d's rows and code.** A leg's rows are selected by label, `game_log_fingerprint` and the pinned `git_sha`, as
   the pool selects its row plus the pin. D is computed by `scripts/arena_tt_attribution.py` at the pin, whose
   command is added to R2d and restated by the pin amendment.
 - **Null, not zero.** A seat on the Python search (`--volatility-*`; none here) banks null counters.
 - **#1622** merged into main as `fd27265ab`, and the code pin now names it. Its PR head is no longer tracked here.
+
+The deciding yardstick, its commands, the pre-committed rule and R2d's threshold are unchanged.
+
+**Amendment (2026-12-03, fourth, pre-launch: the independent review of #1667).** Its changes are tagged "(…, fourth
+amendment)" where they sit.
+- **R2d's report.** The reading command now writes all that R2d reports: per leg, both rates and base minus arm, and
+  each process's own counts. Its description under R2d says so.
+- **R2d's refusals.** The overcount check sums every row of a leg at the pin, with counts or without, so a wrong row
+  set is refused whatever the counters banked. The missing share still counts only the rows with counts. A game-log
+  header without a positive `settings.games` is refused too.
+- **When `git_sha` is read.** R2d's rows bullet states that a row's `git_sha` is read when its process ends, and what
+  that means if the checkout moves during a leg.
+- The third amendment's summary uses the rule's words ("over every observed process") and states exactly what the
+  real-search test covers.
 
 The deciding yardstick, its commands, the pre-committed rule and R2d's threshold are unchanged.
 
@@ -355,7 +370,9 @@ None of these readings can override the Elo verdict. A draw-rate shift with an u
   ```
 
   It implements the statistic below and writes the pooled counts, both rates, D, each leg's missing share, the rows
-  it used, the `reject` alarm and the attribution.
+  it used, the `reject` alarm and the attribution. Per leg it also writes each arm's counts, both rates and base minus
+  arm per 1,000 searched moves (reported only; the rule reads the pooled D), and each row it used carries that
+  process's own `tt_stats_per_seat` (amended 2026-12-03, fourth amendment).
 - **Reading.**
   - `reject` is the audit-W1 alarm and should be 0 in both arms. A nonzero count is reported as an alarm.
   - In the in-tree arm, `context_reject` mixes refused out-of-subtree donors with ordinary history mismatches, and
@@ -376,14 +393,20 @@ None of these readings can override the Elo verdict. A draw-rate shift with an u
       `rd1581_B`), whose `game_log_fingerprint` is the fingerprint in that leg's game-log header, and whose `git_sha`
       is the pinned commit. That is the pool's selection plus the pin. Rows at another commit are listed and not
       used; their play counts as missing.
+      (Added 2026-12-03, fourth amendment.) A row's `git_sha` is `git rev-parse HEAD` read when its process ends, as
+      the row is written, so the checkout stays at the pin for the whole leg. If it moves off the pin during a leg,
+      a process that ran the pinned code reads as another commit and its play counts as missing, which is
+      conservative. If it moves onto the pin during a leg, a process that loaded other code reads as pinned; the
+      `GitSha` tag on that process's PGN games, read when the process starts, then differs from the row's `git_sha`.
     - A searched move is one board passed to a seat's `pick_moves_for_boards` call (`searched_moves`). It counts
       whatever the search did with that board, including a board that a root terminal or tablebase shortcut resolves
       without simulations.
     - **Missing counts.** A killed process writes no row, and a row whose `tt_stats_per_seat` or `counters` is null
       has no counts. If any process's counts are missing, the rule is applied to the observed processes and the
       missing share is quoted. Per leg, that share is 1 − Σ (row `games` − 2 × row `resumed_pairs`) / 6,400 over the
-      rows with counts: the share of the leg's scored games that no observed process played. A sum above 6,400 means
-      the row set is wrong; the command refuses it (added 2026-12-03).
+      rows with counts: the share of the leg's scored games that no observed process played. The same sum over every
+      row of the leg at the pin, with counts or without, above 6,400 means the row set is wrong; the command refuses
+      it (added 2026-12-03; amended 2026-12-03, fourth amendment: it summed only the rows with counts).
     - **Live counters (added 2026-12-03).** If `probe_hits` is 0 for both arms over every observed process, the
       counters are not shown live. R2d then reads "not assessed", and the verdict is credited to the option as merged.
       At 64 sims over the order of a million searched moves per arm, a healthy run takes within-tree transpositions,
