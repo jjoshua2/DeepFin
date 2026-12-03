@@ -246,16 +246,38 @@ def test_adding_the_presence_flag_does_not_move_the_loss():
         "wdl": torch.randn(n, 3),
         "sf_eval": torch.randn(n, 3),
     }
-    with_flag = losses_mod.compute_loss(outputs, collate_arrays(arrs, device="cpu"))
-    stripped = {k: v for k, v in arrs.items() if k != "has_sf_multipv_raw"}
-    without = losses_mod.compute_loss(outputs, collate_arrays(stripped, device="cpu"))
+    # ONE collated batch, and the same batch minus the flag: every other input is
+    # the very same tensor, so nothing but the flag differs between the calls.
+    batch = collate_arrays(arrs, device="cpu")
+    stripped = {k: v for k, v in batch.items() if k != "has_sf_multipv_raw"}
+    with_flag = losses_mod.compute_loss(outputs, batch)
+    without = losses_mod.compute_loss(outputs, stripped)
+    # Control: the SAME call again. If it differs from the first, this host does
+    # not reproduce compute_loss bitwise and a difference below says nothing about
+    # the flag. CI saw `policy_support_h_ours_sum`/`_gap_sum` move once (4f451e93d,
+    # 2 threads, serial phase) and it never reproduced locally; this control is
+    # what tells the two causes apart next time.
+    again = losses_mod.compute_loss(outputs, batch)
 
-    moved = {
-        k for k in with_flag
-        if k not in ("sf_no_multipv_rows", "sf_multipv_checked_rows")
-        and float(with_flag[k]) != float(without[k])
-    }
-    assert not moved, f"the presence flag moved these loss scalars: {sorted(moved)}"
+    def _differ(a: dict, b: dict) -> list[str]:
+        skip = ("sf_no_multipv_rows", "sf_multipv_checked_rows")
+        return sorted(k for k in a if k not in skip and float(a[k]) != float(b[k]))
+
+    def _show(keys: list[str]) -> str:
+        return "; ".join(
+            f"{k}: with={float(with_flag[k]).hex()} without={float(without[k]).hex()} "
+            f"again={float(again[k]).hex()}" for k in keys
+        )
+
+    host = (f"cpu_capability={torch.backends.cpu.get_cpu_capability()} "
+            f"threads={torch.get_num_threads()} torch={torch.__version__}")
+    unreproducible = _differ(with_flag, again)
+    assert not unreproducible, (
+        f"compute_loss is not bitwise reproducible on this host ({host}): the same call twice "
+        f"differs in {_show(unreproducible)} -- a host/kernel nondeterminism, not the presence flag"
+    )
+    moved = _differ(with_flag, without)
+    assert not moved, f"the presence flag moved these loss scalars ({host}): {_show(moved)}"
     # ...and the detector itself is the only thing that changed.
     assert float(with_flag["sf_no_multipv_rows"]) == 2.0
     assert float(without["sf_no_multipv_rows"]) == 0.0
