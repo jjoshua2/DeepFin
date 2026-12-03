@@ -27,6 +27,7 @@ CONFIG="${TRAIN_CONFIG:-configs/pbt2_small.yaml}"
 LOG="/tmp/chess_training.log"
 PIDFILE="/tmp/chess_training.pid"
 STOP_MARKER="/tmp/chess_training.intentional_stop"
+LAUNCH_RECORD="${TRAIN_LAUNCH_RECORD:-scratchpad/train_launch.env}"
 WORK_DIR="${TRAIN_WORK_DIR:-runs/pbt2_small}"
 BEST_POOLS_DIR="${TRAIN_BEST_POOLS_DIR:-data/best_pools}"
 # Rolling top-N auto-save written by _update_best_regret_checkpoints. Matches
@@ -34,6 +35,11 @@ BEST_POOLS_DIR="${TRAIN_BEST_POOLS_DIR:-data/best_pools}"
 AUTO_BEST_REGRET_DIR="${TRAIN_AUTO_BEST_REGRET_DIR:-data/best_regret_checkpoints}"
 
 cd "$(dirname "$0")/.."
+# shellcheck source=scripts/run_session_lib.sh
+. scripts/run_session_lib.sh
+# The run tag goes on the driver alone (see start()); inherited from a caller it
+# would tag this script's observers too, and recovery would kill them as the run.
+unset CAE_RUN_CHECKOUT
 
 # ⚑ LOAD-BEARING (audit R3). torch's `cuda.is_available()` takes one of two
 # paths: with this set it asks NVML, without it it calls `cudaGetDeviceCount`,
@@ -80,6 +86,8 @@ case "$CONFIG" in
     /*) _live_config_path="$CONFIG" ;;
     *)  _live_config_path="$PWD/$CONFIG" ;;
 esac
+_LIVE_CONFIG_DERIVED=0
+[ -n "${CHESS_ANTI_ENGINE_LIVE_CONFIG:-}" ] || _LIVE_CONFIG_DERIVED=1
 export CHESS_ANTI_ENGINE_LIVE_CONFIG="${CHESS_ANTI_ENGINE_LIVE_CONFIG:-$_live_config_path}"
 unset _live_config_path
 
@@ -126,6 +134,38 @@ restart_training() {
     start "$@"
 }
 
+# WORK_DIR := the directory run.py will use, resolved ONCE the way run.py
+# resolves it: a forwarded `--work-dir` wins, else the `work_dir` of the yaml
+# run.py loads ($CONFIG, which start() has already set to a forwarded
+# `--config`; argparse defaults come from that yaml,
+# `ap.set_defaults(**cfg_defaults)`), else run.py's default `runs`; relative
+# to the repo root (the cwd here).
+# $TRAIN_WORK_DIR, when set, must name the same directory or start refuses.
+# Every later use (state probe, resume decision, observers) reads this value.
+resolve_work_dir() {
+    local cli_wd="$1" wd
+    if ! wd=$(PYTHONPATH=. python3 - "$CONFIG" "$cli_wd" <<'PY'
+import os
+import sys
+
+from chess_anti_engine.utils import flatten_run_config_defaults, load_yaml_file
+
+cfg = flatten_run_config_defaults(load_yaml_file(sys.argv[1]) or {})
+print(os.path.realpath(sys.argv[2] or str(cfg.get("work_dir") or "runs")))
+PY
+    ); then
+        echo "Refusing to start: cannot read work_dir from $CONFIG." >&2
+        return 1
+    fi
+    if [ -n "${TRAIN_WORK_DIR:-}" ] && [ "$(realpath -m "$TRAIN_WORK_DIR")" != "$wd" ]; then
+        echo "Refusing to start: TRAIN_WORK_DIR=$TRAIN_WORK_DIR but run.py would use $wd" >&2
+        echo "  (${cli_wd:+--work-dir $cli_wd}${cli_wd:-work_dir in $CONFIG}); make the two name the same directory." >&2
+        return 1
+    fi
+    WORK_DIR="$wd"
+    export TRAIN_WORK_DIR="$WORK_DIR"   # observers (train_watchdog.py:72) follow the same directory
+}
+
 start() {
     if running; then
         echo "Already running (PID $(cat "$PIDFILE"))"
@@ -135,24 +175,70 @@ start() {
     # --salvage-seed-pool-dir so auto-resume only kicks in when the caller
     # didn't specify intent. This prevents silently starting a fresh trial and
     # dropping a live one when restarting after a stop.
-    local extra_args=() has_resume=0 has_salvage=0 fresh=0
+    local extra_args=() has_resume=0 has_salvage=0 fresh=0 cli_wd="" next_wd=0 next_cfg=0
     for a in "$@"; do
+        if [ "$next_wd" = 1 ]; then cli_wd="$a"; next_wd=0; extra_args+=("$a"); continue; fi
+        # A forwarded --config is the yaml run.py loads (its pre-parse keeps the
+        # LAST --config, and ours comes first): it becomes $CONFIG, passed once.
+        if [ "$next_cfg" = 1 ]; then CONFIG="$a"; next_cfg=0; continue; fi
         case "$a" in
+            --work-dir)              next_wd=1; extra_args+=("$a") ;;
+            --work-dir=*)            cli_wd="${a#--work-dir=}"; extra_args+=("$a") ;;
+            --w|--wo|--wor|--work|--work-|--work-d|--work-di|--w=*|--wo=*|--wor=*|--work=*|--work-=*|--work-d=*|--work-di=*)
+                # run.py's argparse would take this abbreviation as --work-dir;
+                # this parser would not, and would probe the wrong directory.
+                echo "Refusing: spell the work dir option out as --work-dir (got '$a')." >&2
+                return 1 ;;
+            --config)                next_cfg=1 ;;
+            --config=*)              CONFIG="${a#--config=}" ;;
+            --c|--co|--con|--conf|--confi|--c=*|--co=*|--con=*|--conf=*|--confi=*)
+                # Same for --config (`--c` is ambiguous to run.py and fails in
+                # the background; the rest it takes as --config).
+                echo "Refusing: spell the config option out as --config (got '$a')." >&2
+                return 1 ;;
             --fresh)                 fresh=1 ;;
             --resume)                has_resume=1; extra_args+=("$a") ;;
             --salvage-seed-pool-dir) has_salvage=1; extra_args+=("$a") ;;
             *)                       extra_args+=("$a") ;;
         esac
     done
+    if [ "$next_cfg" = 1 ] || [ "$next_wd" = 1 ]; then
+        echo "Refusing: --config / --work-dir needs a value." >&2
+        return 1
+    fi
+    # Offline instruments follow the yaml the run actually loads, unless the
+    # operator pointed them elsewhere.
+    if [ "$_LIVE_CONFIG_DERIVED" = 1 ]; then
+        case "$CONFIG" in
+            /*) export CHESS_ANTI_ENGINE_LIVE_CONFIG="$CONFIG" ;;
+            *)  export CHESS_ANTI_ENGINE_LIVE_CONFIG="$PWD/$CONFIG" ;;
+        esac
+    fi
+    # run.py takes its work_dir from --work-dir or the yaml, never from
+    # $TRAIN_WORK_DIR: resolve it once, so the auto-resume test below looks
+    # where the run will start (else: a fresh start over, and pruning of,
+    # whatever run.py names, or a --resume of a dir with nothing in it).
+    resolve_work_dir "$cli_wd" || return 1
     if [ "$fresh" = "0" ] && [ "$has_resume" = "0" ] && [ "$has_salvage" = "0" ]; then
         if ls "$WORK_DIR"/tune/experiment_state-*.json >/dev/null 2>&1; then
             echo "Detected prior tune state under $WORK_DIR/tune — auto-resuming."
             echo "  To start fresh instead, pass --fresh (needs tune_keep_last_experiments >= 2;"
             echo "  with 1, a fresh start over existing artifacts is refused) or use a new"
-            echo "  TRAIN_WORK_DIR. --resume of a trial with a Ray checkpoint ignores"
+            echo "  work_dir. --resume of a trial with a Ray checkpoint ignores"
             echo "  --salvage-seed-pool-dir."
             extra_args+=("--resume")
         fi
+    fi
+    # Synchronous, because the launch below is backgrounded and this script
+    # would otherwise exit 0 on run.py's own NothingToResumeError.
+    if [ "$has_resume" = "1" ] && ! ls "$WORK_DIR"/tune/experiment_state-*.json >/dev/null 2>&1; then
+        echo "Refusing: --resume, but there is nothing to resume under $WORK_DIR/tune." >&2
+        return 1
+    fi
+    # An explicit fresh start (--fresh, or a salvage seed pool) is the opt-in
+    # to prune an existing run's tune dir; run.py refuses it otherwise.
+    if [ "$has_resume" = "0" ] && { [ "$fresh" = "1" ] || [ "$has_salvage" = "1" ]; }; then
+        extra_args+=("--fresh-over-existing")
     fi
     check_c_extensions
     clear_pause_markers
@@ -184,6 +270,9 @@ start() {
     # process instead of polluting the parent's CUDA context, and lets
     # candidates benchmark concurrently. FX_GRAPH_CACHE persists traced
     # graphs across runs alongside the kernel cache.
+    # CAE_RUN_CHECKOUT tags the driver and, by inheritance, every process it
+    # spawns: recover_stall.sh identifies a dead driver's orphans by it.
+    CAE_RUN_CHECKOUT="$(pwd -P)" \
     PYTHONPATH=. \
     TORCHINDUCTOR_COMPILE_THREADS="${TORCHINDUCTOR_COMPILE_THREADS:-16}" \
     TORCHINDUCTOR_AUTOTUNE_IN_SUBPROC="${TORCHINDUCTOR_AUTOTUNE_IN_SUBPROC:-1}" \
@@ -194,6 +283,12 @@ start() {
         > "$LOG" 2>&1 &
     echo $! > "$PIDFILE"
     echo "Started PID $! — log: $LOG"
+    # What this run was launched with, for recover_stall.sh's restart (a bare
+    # `start` would resolve the default yaml and refuse on TRAIN_WORK_DIR).
+    # This checkout's file, not beside the pid file, which every checkout shares.
+    mkdir -p "$(dirname "$LAUNCH_RECORD")"
+    printf 'config=%s\nwork_dir_arg=%s\n' "$CONFIG" "$cli_wd" > "$LAUNCH_RECORD"
+    export TRAIN_CONFIG="$CONFIG"   # and the observers (watchdog -> recovery) inherit it
     rm -f "$STOP_MARKER"
     start_observers
 }
@@ -230,12 +325,54 @@ start_observers() {
     fi
 }
 
+# Stop THIS run's Ray and whatever else of the run outlived the driver: every
+# process in the driver's session (`$1`, the driver PID) except the selfplay
+# workers. Replaces a bare `ray stop` plus `pkill -9 -f 'ray::'` and
+# `pkill -9 -f raylet`, which hit every Ray job on the host (#1675 review).
+# Selfplay workers are left to the orphan pass below, which gives them their
+# SIGTERM grace; the old pkill patterns never matched them either.
+stop_run_ray() {
+    local sid="$1" p a ray="" left w
+    for p in $(cae_session_pids "$sid"); do
+        a=$(tr '\0' ' ' 2>/dev/null < "/proc/$p/cmdline") || continue
+        case "$a" in *"-m chess_anti_engine.worker "*|*"-m chess_anti_engine.worker") continue ;; esac
+        ray="$ray $p"
+    done
+    [ -n "$ray" ] || return 0
+    # shellcheck disable=SC2086
+    kill -TERM $ray 2>/dev/null || true
+    for w in 1 2 3 4 5; do
+        left=""
+        for p in $ray; do if kill -0 "$p" 2>/dev/null; then left="$left $p"; fi; done
+        [ -n "$left" ] || return 0
+        sleep 1
+    done
+    echo "Force killing this run's remaining session processes:$left"
+    # shellcheck disable=SC2086
+    kill -9 $left 2>/dev/null || true
+}
+
 stop() {
     if ! running; then
         echo "Not running"
         return 0
     fi
     local pid=$(cat "$PIDFILE")
+    if ! cae_is_checkout_driver "$pid" "$(pwd -P)"; then
+        echo "Refusing to stop PID $pid from $PIDFILE: not a chess_anti_engine.run driver started from $(pwd -P)." >&2
+        echo "  cwd=$(readlink "/proc/$pid/cwd" 2>/dev/null) argv=$(tr '\0' ' ' 2>/dev/null < "/proc/$pid/cmdline" | cut -c1-200)" >&2
+        echo "  $PIDFILE is shared by every checkout; stop that run from its own checkout." >&2
+        return 1
+    fi
+    # `start` makes the driver a session leader (setsid), which is what lets
+    # stop_run_ray find its Ray processes by session. A driver started any other
+    # way has sid != pid: say so, and report Ray as not stopped at the end.
+    local dsid
+    dsid=$(sed 's/.*) //' "/proc/$pid/stat" 2>/dev/null | cut -d' ' -f4)
+    if [ "$dsid" != "$pid" ]; then
+        echo "WARNING: driver $pid is not a session leader (sid=$dsid): it was not started by train.sh start," >&2
+        echo "  so its Ray processes cannot be found by session and will NOT be stopped here." >&2
+    fi
     # Mark the stop as intentional BEFORE killing so the watchdog never alerts
     # on a stop the operator asked for (it keeps watching; a later crash or a
     # forgotten restart still shows in its log, just not as an alert).
@@ -252,7 +389,8 @@ stop() {
     # have finished), spiking winrate and driving the PID to tighten regret
     # ~-0.008 against a phantom.
     #
-    # NOT the mechanism: the `pkill -9 ray::` / `raylet` lines below. Measured
+    # NOT the mechanism: the `pkill -9 ray::` / `raylet` lines that used to
+    # follow (now `stop_run_ray`, scoped to the driver's session). Measured
     # 2026-07-31 against /proc/<pid>/cmdline, ZERO of the four workers match
     # either pattern, and the intersection of `pgrep -f 'ray::'` with the worker
     # pids is empty. Killing the trial actor ORPHANS the workers rather than
@@ -433,10 +571,7 @@ stop() {
         kill -9 "$pid" 2>/dev/null || true
     fi
     rm -f "$PIDFILE"
-    ray stop 2>/dev/null || true
-    sleep 1
-    pkill -9 -f 'ray::' 2>/dev/null || true
-    pkill -9 -f 'raylet' 2>/dev/null || true
+    stop_run_ray "$pid"
 
     # ── Second drain pass: ORPHANS ───────────────────────────────────────────
     # Nothing above kills a worker. Verified 2026-07-31 against
@@ -640,6 +775,12 @@ stop() {
         if [ -z "$lost" ] && [ -z "$unknown" ]; then
             echo "Selfplay drained cleanly: ${total} in-flight game(s) suspended."
         fi
+    fi
+    if [ "$dsid" != "$pid" ]; then
+        echo "NOT fully stopped: the driver was not a session leader, so this run's Ray processes were" >&2
+        echo "  not signalled. Find them read-only (ps -eo pid,sid,cmd | grep -E 'ray::|raylet|gcs_server')" >&2
+        echo "  and stop the ones of this run by PID." >&2
+        return 1
     fi
     echo "Stopped"
 }

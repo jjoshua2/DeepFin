@@ -127,7 +127,7 @@ experiment readout.
 ```bash
 ./scripts/train.sh start                   # auto-resumes if $WORK_DIR/tune state exists; else fresh
 ./scripts/train.sh start --fresh           # force a fresh run (ignore prior tune state)
-./scripts/train.sh stop                    # SIGTERM + ray stop + orphan worker sweep
+./scripts/train.sh stop                    # SIGTERM + this run's Ray (driver session) + orphan worker sweep
 ./scripts/train.sh restart                 # stop + start (auto-resume same as start)
 ./scripts/train.sh status | log            # status / tail -f log
 ```
@@ -135,12 +135,118 @@ experiment readout.
 `start` auto-passes `--resume` when `$WORK_DIR/tune/experiment_state-*.json` exists.
 Without that, restarting after a stop silently drops the running trial and spawns a
 random-init one. A `--resume` that finds no usable experiment state under the
-run's `work_dir` (the yaml key, or `--work-dir`; `TRAIN_WORK_DIR` only drives
-`train.sh`'s own test) **refuses** (`NothingToResumeError`) instead of starting a fresh
+run's `work_dir` (`--work-dir`, else the yaml key) **refuses** (`NothingToResumeError`) instead of starting a fresh
 trial. It refuses before anything is created or launched, so the target dir is left as it
-was. `train.sh start` backgrounds the launch, so `train.sh` itself still exits 0; the
-refusal is in `/tmp/chess_training.log`. Before #1685 it started fresh, which with `salvage_seed_pool_dir` set seeds a new
-trial from the pool.
+was. `train.sh start --resume` also checks this synchronously and exits 1 (#1690); a
+direct `run.py --resume` refusal is in its log. Before #1685 it started fresh, which with
+`salvage_seed_pool_dir` set seeds a new trial from the pool.
+
+`train.sh start` resolves `WORK_DIR` once, the way `run.py` does: a forwarded
+`--work-dir` wins, else the `work_dir` of the yaml `run.py` loads (a forwarded `--config`
+wins over `TRAIN_CONFIG`/the default, as `run.py` keeps the last `--config`; it is passed
+once and `CHESS_ANTI_ENGINE_LIVE_CONFIG` follows it unless set by the operator), else
+`runs`. Abbreviated `--work-dir`/`--config` spellings are refused. It **refuses** when
+`TRAIN_WORK_DIR` is set and names another directory, so setting `TRAIN_WORK_DIR` alone no
+longer selects a run dir: point the yaml (or `--work-dir`) at it. The resolved value drives
+the state probe, the resume decision and the observers (#1690). Before, the auto-resume
+test looked under `TRAIN_WORK_DIR` while the run started in the yaml's `work_dir`.
+
+A **fresh** start (no `--resume`) **refuses** (`FreshStartOverExistingRunError`) when the
+target `<work_dir>/tune` holds any `experiment_state-*.json`, before anything is created
+or launched. A fresh start runs `_cleanup_old_tune_experiments` there, which deletes the
+state files beyond `tune_keep_last_experiments` (counting the new one), then every trial
+dir that only a pruned state file names (its checkpoints included) or that holds no
+checkpoint, then policy logs whose trial dir is gone. The explicit opt-in is `run.py
+--fresh-over-existing`, which `train.sh start --fresh` and `salvage-restart` pass. A
+direct `run.py --mode tune` over the production yaml (e.g. `scripts/bench_batch_wait.sh`
+on a copy of it) used to start fresh over, and prune, the production run; it now refuses.
+
+`train.sh stop` stops only **this run's** Ray: every process left in the driver's
+session (`train.sh` starts the driver with `setsid`, so the Ray head, `ray::` workers,
+server and broker inherit its session id), except selfplay workers, which the orphan pass
+drains with their SIGTERM grace. It no longer runs a bare `ray stop` or
+`pkill -9 -f 'ray::'`/`'raylet'`, which killed every Ray job on the host (#1675 review).
+`/tmp/chess_training.pid` is one path shared by every checkout, so `stop` first requires
+the PID to be a `-m chess_anti_engine.run` driver whose cwd is this checkout, and refuses
+otherwise (printing its cwd and argv): before, `train.sh stop` in one checkout stopped
+another checkout's run. A driver that is not a session leader (not started by
+`train.sh start`'s `setsid`) gets a warning, and `stop` exits 1 saying its Ray was not
+stopped. The helpers live in `scripts/run_session_lib.sh`.
+
+`scripts/recover_stall.sh` (the watchdog's unattended recovery) uses the same rules
+instead of `pkill -9 -f` over `chess_anti_engine.run`, `raylet`, `gcs_server` and more,
+host-wide. It kills only processes **individually** identified as this run's:
+- this checkout's drivers (the pid file's, and any other alive with cwd = this checkout);
+- the members of the session such a driver leads while it is alive (its Ray head and
+  workers; a live PID is not reused, so every member descends from it);
+- processes tagged `CAE_RUN_CHECKOUT=<this checkout>`: `train.sh start` puts the tag in the
+  driver's environment only, every descendant inherits it, so a dead driver's Ray daemons
+  and workers are found wherever they were re-parented;
+- the run's server, broker and workers by parsed argv naming the run's server root
+  (resolved from the yaml as the launch resolves it, including the `/mnt/c/chess_active/`
+  mapping), when they are tagged with this checkout, or untagged with cwd = this checkout
+  and not in a session led by another checkout's live driver.
+
+**By design, anything that inherited the tag is the run's**: a process launched from
+inside the driver's process tree (a shell or tool started by the trainer, an arena a trial
+spawns) carries `CAE_RUN_CHECKOUT` and is killed with the run. Start such work from outside
+the run's tree (another terminal) to keep it out of recovery.
+
+Observed (2026-12-03, CPU-only Ray 2.53 smoke, `ray.init` from a `setsid` driver with the
+tag): all 41 Ray processes (`gcs_server`, `raylet`, dashboard, dashboard agent, log monitor,
+runtime-env agent, every `ray::` worker and an actor) sat in the driver's session and carried
+the tag. Re-check at a live start: `ps -o pid,sid,cmd -s "$(cat /tmp/chess_training.pid)"`,
+and for each of those PIDs `tr '\0' '\n' < /proc/<pid>/environ | grep -c '^CAE_RUN_CHECKOUT='`
+(1 each).
+
+The scans are fork-free bash over one snapshot of `/proc` (a `grep` prefilter for command
+lines and for the tag), ~0.2 s, instead of ~0.8 s per scan.
+
+A session is never swept by its id alone: a dead driver's or a dead terminal's session
+holds whatever was started from it, and an untagged process there survives (the log lists
+what was left). Runs started before the tag existed: a dead driver's untagged Ray daemons
+are left (logged); restart them by hand if they hold the GPU.
+
+**Refusals** (nothing killed, nothing restarted; lines in `scratchpad/recover_stall.log`,
+also in `scratchpad/watchdog.log` when the watchdog ran it):
+
+| exit | log line starts | meaning / action |
+|---|---|---|
+| 7 | `REFUSING (exit 7): intentional stop marker ... appeared or changed during recovery` (or the guard's marker refusal) | an operator stop/pause marker; the watchdog rolls its cooldown back and alerts `AUTO-RECOVER REFUSED ... marker` |
+| 8 | `REFUSING (exit 8): pidfile pid=N is a chess_anti_engine.run driver of another checkout (cwd=...)` | the shared `/tmp/chess_training.pid` names another checkout's live run: stop it from its own checkout |
+| 8 | `REFUSING (exit 8): processes on this run's server root R belong to another checkout: pid=N(tag=...)/(session leader S is a driver in ...)/(cwd=...)` | two checkouts share one server root (an absolute `distributed_server_root_override` in both yamls): give each its own root, or stop the other run |
+| 9 | `FAILED (exit 9): train.sh start --config ... exited N after the teardown — training is DOWN` | the run was torn down but the restart refused or failed (its own message is just above in the log): fix it and start by hand |
+| 2 | usage / guard library errors | fix the invocation |
+
+On exit 8 the watchdog logs `recover_stall.sh REFUSED (rc=8): another checkout's run is in
+the way`, alerts `AUTO-RECOVER REFUSED ... NEEDS HUMAN` once per incident, and keeps its
+cooldown armed. Polls inside that cooldown share the refusal's alert key and word it as a
+refusal (`AUTO-RECOVER REFUSED (last attempt rc=8 ...)`), not as "SUPPRESSED (re-stall within
+cooldown of last recovery)". Each retry after the cooldown still writes its one
+`AUTO-RECOVER FIRING` line (bounded by the cooldown); a repeat refusal does not alert again.
+On exit 9 it logs `recover_stall.sh FAILED (rc=9)` and alerts `AUTO-RECOVER FAILED ... training
+is DOWN` once. After a refusal (8 or 9) a retry is logged, not alerted, and an OK poll clears
+the refusal and the cooldown stamp (no recovery happened to cool down from).
+
+It re-checks the intentional-stop marker right before its `train.sh start`: a stop issued
+during its GPU wait of up to ~5 min prevents the restart (exit 7). The restart repeats what
+the run was launched with: `train.sh start` writes the config and a forwarded `--work-dir`
+to this checkout's `scratchpad/train_launch.env` (gitignored on main; on the live branch
+`scratchpad/` is not ignored, so the file shows as untracked there — do not commit it) (and
+exports `TRAIN_CONFIG` to its observers), and recovery runs `train.sh start --config <it> [--work-dir <it>]`; with no
+record, `--config` is `TRAIN_CONFIG` or the default. The server root is read from the same
+yaml and work dir. Before, a run started with `--work-dir`/`--config` was torn down and the
+bare restart refused on `TRAIN_WORK_DIR`, while recovery exited 0. Each victim is killed only
+if its PID still has the start time it was identified with (a reused PID is skipped and
+logged), and up to 3 rescans kill tagged processes forked after the first scan; any left are
+logged.
+
+`scripts/bench_batch_wait.sh` repoints every key its run writes to (`work_dir`, the
+server and replay roots, the worker cache, the harvest file) into a scratch dir, passes
+`--work-dir` there, and refuses (exit 3) if any other path-valued key outside a reviewed
+read-only list points outside the scratch dir. It stops only its own driver's session
+(it ran `ray stop --force`). `train.sh start` refuses an abbreviated `--work-dir`
+(`--work`, `--work-d`, ...), which `run.py`'s argparse would accept.
 
 On resume, the keys the driver writes for the server it just started
 (`distributed_server_root`, `distributed_server_url`, `distributed_server_public_url`,
@@ -168,7 +274,7 @@ oldest retained checkpointed one. What this does not cover: a launch that surviv
 enough to write one checkpoint (about one iteration) does use a slot, so around salvage
 restarts use `3` or more (the salvaged weights are also in the salvage pool). `0` or less
 disables pruning; `1` refuses a fresh start over any existing artifacts — raise it or
-use a new work dir (`--work-dir`, or `TRAIN_WORK_DIR` for `train.sh`). `--resume` is not
+use a new work dir (`--work-dir`, or the yaml's `work_dir`). `--resume` is not
 a way out for a salvage restart: when the resumed trial has a Ray checkpoint it
 restores that and ignores `--salvage-seed-pool-dir`. Pruning also removes trial dirs
 that no retained state file references, with one exception: a trial dir holding a

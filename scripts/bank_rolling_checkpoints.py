@@ -312,6 +312,25 @@ def _destination_outside_sources(tune: Path, destination: Path) -> Path:
     return resolved
 
 
+def _copy_checkpoint(source: Path, stage: Path) -> None:
+    """Copy ``source`` into the stage ``stage``, its top-level trainer.pt LAST.
+
+    Each file is read through an open handle, and on Linux an unlinked file stays readable while
+    open, so when Ray prunes the source mid-copy, the file being copied is finished whole and
+    every file after it fails to open. In listing order (hash order on ext4, where trainer.pt can
+    come before most sidecars), that left a whole trainer.pt with sidecars missing: a copy that
+    may hold the only copy of those weights, so it was pinned, a legacy slot for good, and the
+    ranking trimmed an entry the policy keeps (follow-up review r3 of #1692, MINOR 1). With
+    trainer.pt last, a copy cut by a prune, a kill or an error holds no trainer.pt or a shorter
+    one, which _cut_copy shows, or it holds everything and verifies against the digests recorded
+    before the copy started. copy2 is what copytree uses for each file; follow_symlinks=False
+    never follows a link there, as symlinks=True never does for the rest."""
+    top = os.fspath(source)
+    shutil.copytree(source, stage, dirs_exist_ok=True, symlinks=True,
+                    ignore=lambda directory, _names: ("trainer.pt",) if os.fspath(directory) == top else ())
+    shutil.copy2(source / "trainer.pt", stage / "trainer.pt", follow_symlinks=False)
+
+
 def _require_unchanged_new_source(entry: Entry) -> None:
     try:
         signature = _signature(entry.source)
@@ -627,6 +646,13 @@ def stage_fate(stage: Path) -> tuple[str, Entry | None, str]:
     gone. Pinned, it was a legacy slot for good once its source was pruned (follow-up review of
     #1692, m1). Only PIN is overridden: a stage cut short before it lost any payload still
     verifies, and is classified as if no removal had started.
+
+    An unverified (pending) copy of a pruned source is REMOVE when its trainer.pt shows that the
+    copy was cut short, gone or shorter than recorded (_cut_copy): it holds no checkpoint, and
+    pinned, it was a legacy slot for good (follow-up review r2 of #1692, pre-existing). One that
+    does not match otherwise is PIN: with its trainer.pt whole, it may hold the only copy of those
+    weights. A complete stage that does not verify is PIN whatever it holds: this daemon never
+    damages one, short of a removal, which writes its intent first.
     """
     fate, record, why = _stage_fate(stage)
     return fate, None if record is None else record[0], why
@@ -704,13 +730,53 @@ def _classify_stage(stage: Path, names: set[str]) -> tuple[str, Record | None, s
         return UNREAD, read, (f"an unverified copy; whether {entry.source} still holds the checkpoint "
                               f"could not be read ({exc})")
     try:
+        cut, weights = _cut_copy(stage, expected)
+    except OSError as exc:
+        return UNREAD, read, (f"an unverified copy of pruned {entry.source}, whose trainer.pt could not be "
+                              f"read to check it ({exc})")
+    if cut:
+        return REMOVE, None, (f"an unverified copy of pruned {entry.source} that was cut short: {weights}, "
+                              "so it holds no checkpoint")
+    try:
         verdict, detail = _verify(stage, expected, strict=True)
     except OSError as exc:
         return UNREAD, read, (f"an unverified copy of pruned {entry.source}, whose payload could not be "
                               f"read to verify it ({exc})")
     if verdict == MATCH:
         return PUBLISH, read, f"an unverified copy of pruned {entry.source} that matches its recorded digests"
-    return PIN, read, f"an unverified copy of pruned {entry.source}: {detail}"
+    return PIN, read, f"an unverified copy of pruned {entry.source}: {detail}" + (f", but {weights}" if weights else "")
+
+
+def _cut_copy(stage: Path, expected: dict | None) -> tuple[bool, str]:
+    """(whether ``stage``'s trainer.pt shows, by ONE lstat, that its copy was cut short, what it
+    shows, or "" for nothing worth saying).
+
+    A pass copies trainer.pt last and front to back (_copy_checkpoint), so a copy cut before it
+    finished trainer.pt holds none, or a regular file shorter than recorded, and a copy cut after
+    is complete. A prune leaves no short trainer.pt: the copy reads it through an open handle,
+    which keeps an unlinked file readable on Linux, so a prune while it is copied leaves it whole
+    with every other file already there, and a prune before leaves none. Such a cut copy holds no checkpoint, and once its
+    source is pruned it can never be published, so stage_fate removes it: pinned, it was a legacy
+    slot for good (follow-up review r2 of #1692, pre-existing). Nothing else counts, since a cut
+    never leaves it: not a trainer.pt of the recorded size with other bytes, or a longer one
+    (damage after the copy, or a source that changed), nor a link or a dir there. A whole
+    trainer.pt beside a missing sidecar is what a version that copied in listing order left when
+    its source was pruned mid-copy (follow-up review r3 of #1692, MINOR 1), or damage. Each of
+    these stays pinned: it may hold the only copy of those weights. With no digests recorded,
+    only a missing trainer.pt counts. An OSError other than nothing being there is raised: what is
+    there cannot be determined, which is never "it is gone"."""
+    try:
+        st = (stage / "trainer.pt").lstat()
+    except FileNotFoundError:
+        return True, "its trainer.pt is gone"
+    want = None if expected is None else expected["trainer.pt"]  # _read_provenance: ["f", size, digest]
+    if want is None or not stat.S_ISREG(st.st_mode) or len(want) < 2 or type(want[1]) is not int:
+        return False, ""
+    if st.st_size < want[1]:
+        return True, f"its trainer.pt holds only {st.st_size} of the {want[1]} bytes recorded"
+    if st.st_size == want[1]:
+        return False, "its trainer.pt has its recorded size, so it may be the only copy of those weights"
+    return False, ""
 
 
 def _holds_verified_copy(target: Path, record: Record, memo: Memo) -> tuple[bool, str]:
@@ -809,11 +875,29 @@ def _trim_entry(path: Path, keep: int) -> None:
 
 
 def _drop_metadata_files(path: Path) -> None:
-    """Unlink the mismatch cache, a stage removal's intent and any stale _write_reserved temps
-    in ``path`` (owned by this code; unlink removes a link itself, never its target)."""
+    """Remove the mismatch cache, a stage removal's intent and any stale _write_reserved temps
+    in ``path`` (owned by this code). A file or a link is unlinked (a link itself, never its
+    target). A dir at one of these names, which this code never makes, is removed while empty:
+    unlinked, it raised, so every pass that published the stage or restored the entry holding it
+    exited 1 (follow-up review r2 of #1692, n2).
+
+    A dir that holds anything is left as it is, with a WARNING: those files are in no record, so
+    nothing shows that they are not someone's. Only a restored trim gets here with one (every name
+    in such a dir counts as payload, so a stage holding one never verifies and is never
+    published), and an entry's extra files are evidence of nothing, so the entry is restored with
+    it. Raising stopped the daemon for good, though the same dir goes with the entry when a trim
+    finishes or ranks it out, as every file in an entry does (follow-up review r3 of #1692, n2)."""
     for child in path.iterdir():
-        if child.name in (_VERDICT, _REMOVAL) or _RESERVED_TEMP.fullmatch(child.name):
+        if not (child.name in (_VERDICT, _REMOVAL) or _RESERVED_TEMP.fullmatch(child.name)):
+            continue
+        if not stat.S_ISDIR(child.lstat().st_mode):
             child.unlink()
+        elif _is_empty_dir(child):
+            child.rmdir()
+        else:
+            print(f"[bank] WARNING: left {child.name} in {path.name} as it is: a dir at a name reserved for "
+                  "bank metadata, which this code never makes, holding files that are in no record; it "
+                  f"is deleted only with {path.name}", file=sys.stderr, flush=True)
 
 
 def _trim_intent(path: Path) -> int:
@@ -1258,7 +1342,7 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
                                                          "bank_pass": bank_pass}, sort_keys=True)
                                              + "\n", encoding="utf-8")
                 try:
-                    shutil.copytree(entry.source, temp, dirs_exist_ok=True, symlinks=True)
+                    _copy_checkpoint(entry.source, temp)
                 except OSError:
                     # Do not turn arbitrary destination/permission errors into
                     # retries. Only a proven source change is transient here.
