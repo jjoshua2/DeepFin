@@ -67,10 +67,11 @@ PATH_DESCRIPTIONS: Mapping[str, str] = {
 _GUMBEL_PATHS = frozenset({"gumbel", "rpg"})
 _PUCT_PATHS = frozenset({"walker", "pucv", "pucv_pool", "rpg"})
 _ALL_PATHS = frozenset(SEARCH_PATHS)
-# Paths where RepetitionDraw reaches the search only in part (`scope_note`).
-# rpg is not one: it runs no `go mate` hunt, and the classic-Gumbel chunks it
-# runs for `searchmoves` are per-go routing, which this registry does not count
-# (`SearchWorker.realized_search_path`).
+# Paths where RepetitionDraw reaches the search only in part (`scope_note`):
+# there it decides whether `go mate N` hunts (`_mate_hunt_keeps_tree`). rpg is
+# not one: it runs no `go mate` hunt, and the classic-Gumbel chunks a go is
+# routed to (`searchmoves`, the hunt) are per-go routing, which this registry
+# does not count (`SearchWorker.realized_search_path`).
 _REPETITION_DRAW_PARTIAL_PATHS = ("walker", "pucv", "pucv_pool")
 
 
@@ -242,12 +243,15 @@ SEARCH_OPTIONS: tuple[SearchOption, ...] = (
         "occurrence at or after the root counts; repeating pre-root history "
         "alone needs a genuine threefold. The PUCT descents (walker, pucv, "
         "the multi-GPU pool, rpg's intra-candidate search) keep the legacy "
-        "rule. It still reaches the classic-Gumbel search every path runs "
-        "for `go ... searchmoves`, which the per-path notices do not count "
-        "(as for Topk on the PUCT paths), so rpg reports NO EFFECT. Under "
-        "in_tree_twofold, `go mate N` on walker / pucv / pool hunts for a "
-        "shorter mate only on a carried tree such a search rebuilt (see "
-        "scope_note).",
+        "rule. It still reaches the classic-Gumbel searches a go can be "
+        "routed to (`go ... searchmoves` on every path, the `go mate N` hunt "
+        "on walker / pucv / pool) and the later gos that search a carried "
+        "tree such a search rebuilt. Which notice an option gets is judged "
+        "from the path's own search, not from that routing: rpg reports NO "
+        "EFFECT, as Topk does on the PUCT paths although both routed searches "
+        "read it. Under in_tree_twofold, `go mate N` on "
+        "walker / pucv / pool hunts for a shorter mate only on a carried tree "
+        "such a search rebuilt (see scope_note).",
         choices=tuple(REPETITION_DRAW_RULES),
     ),
     SearchOption(
@@ -324,18 +328,25 @@ def scope_note(option: SearchOption, path: str) -> str | None:
     of it; None otherwise.
 
     For an option that is live on ``path`` (`inert_reason` is None: some value
-    changes some search, so `NO EFFECT` would be false) but that the path's
-    main descent does not read. A bare "set to X" would claim the whole search
-    reads it, so the engine and `realized_rows` print this instead.
+    changes the path's own search -- per-go classic-Gumbel routing, such as
+    `go ... searchmoves`, is not counted -- so `NO EFFECT` would be false) but
+    that the path's main descent does not read. A bare "set to X" would claim
+    the whole search reads it, so the engine and `realized_rows` print this
+    instead.
     """
     if option.field == "repetition_draw" and path in _REPETITION_DRAW_PARTIAL_PATHS:
         return (
             f"the {path} PUCT descent keeps any_twofold whatever this says; the "
             "rule reaches only the classic-Gumbel chunks this path runs for "
-            "`go ... searchmoves` (under in_tree_twofold the first one rebuilds "
-            "the carried tree under that rule, which the tree keeps while it is "
-            "carried), and under in_tree_twofold `go mate N` here hunts for a "
-            "mate shorter than one already proven only on a tree so rebuilt"
+            "`go ... searchmoves` and the `go mate N` hunt, and the later gos "
+            "that search a carried tree those chunks rebuilt (under "
+            "in_tree_twofold the first `go ... searchmoves` chunk rebuilds the "
+            "carried tree under that rule, which the tree keeps while it is "
+            "carried; a later go's descent here runs through the positions "
+            "those chunks expanded, so its result can depend on the rule); "
+            "under in_tree_twofold `go mate N` "
+            "here hunts for a mate shorter than one already proven only on a "
+            "tree so rebuilt"
         )
     return None
 

@@ -1477,11 +1477,14 @@ def _build_parser() -> argparse.ArgumentParser:
              "included, is a draw) or in_tree_twofold (lc0: only an occurrence "
              "at or after the root). The PUCT descents (walkers, UseVL, "
              "multi-GPU PUCT, root-parallel's intra-candidate search) keep "
-             "any_twofold: off classic Gumbel it reaches only the classic-"
-             "Gumbel `go ... searchmoves` searches (root-parallel's NO EFFECT "
-             "notice does not count them), and on walkers / UseVL / multi-GPU "
-             "PUCT under in_tree_twofold `go mate` hunts for a shorter mate "
-             "only on a carried tree such a search rebuilt. "
+             "any_twofold. Off classic Gumbel it reaches only the classic-"
+             "Gumbel searches a go is routed to (`go ... searchmoves`, and on "
+             "walkers / UseVL / multi-GPU PUCT the `go mate` hunt) and, on "
+             "those three, the later gos that search a carried tree such a "
+             "search rebuilt; which notice an option gets ignores that routing, "
+             "so root-parallel's says NO EFFECT. On those three, under "
+             "in_tree_twofold `go mate` hunts for a shorter mate only on a "
+             "carried tree such a search rebuilt. "
              "Also UCI `RepetitionDraw`.",
     )
     p.add_argument(

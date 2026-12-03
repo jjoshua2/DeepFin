@@ -247,7 +247,7 @@ between moves, and on failure the previous settings and evaluator stay).
 | `Topk` | spin 2..256 | 32 | Gumbel root candidates. | no |
 | `QSpreadFloor` | string 1e-08..2.0 | 1e-08 | Floor on the completed-Q spread the value rescale divides by; 1e-08 = legacy. | no |
 | `GumbelScale` | string 0.0..5.0 | 0.0 | Root noise; 0 = deterministic. | no |
-| `RepetitionDraw` | combo `any_twofold` / `in_tree_twofold` | any_twofold | Search-time twofold rule: `in_tree_twofold` counts only repeats of positions at or after the root (lc0). The PUCT descents (walkers, `UseVL`, multi-GPU PUCT, `SearchParallel gumbel`'s intra-candidate search) keep `any_twofold`; off classic Gumbel it reaches only `go ... searchmoves` (classic Gumbel on every path), and on walkers / `UseVL` / multi-GPU PUCT under `in_tree_twofold` `go mate` hunts for a shorter mate only on a carried tree such a search rebuilt. | no |
+| `RepetitionDraw` | combo `any_twofold` / `in_tree_twofold` | any_twofold | Search-time twofold rule: `in_tree_twofold` counts only repeats of positions at or after the root (lc0). The PUCT descents (walkers, `UseVL`, multi-GPU PUCT, `SearchParallel gumbel`'s intra-candidate search) keep `any_twofold`; off classic Gumbel it reaches only the classic-Gumbel searches a go is routed to (`go ... searchmoves`, and on walkers / `UseVL` / multi-GPU PUCT the `go mate` hunt) and, on those three, the later gos that search a carried tree such a search rebuilt. On those three, under `in_tree_twofold` `go mate` hunts for a shorter mate only on a carried tree such a search rebuilt. | no |
 | `ChunkSims` | spin 32..131072 | 2048 | Simulations per chunk. | no |
 | `VLossWeight` | spin 0..64 | 3 | Virtual loss on in-flight leaves. | no |
 | `MinibatchSize` | spin 0..8192 | 0 | Leaves batched by the C Gumbel search; 0 = its default. Classic Gumbel only. | no |
@@ -259,12 +259,14 @@ between moves, and on failure the previous settings and evaluator stay).
 Leave every search option at its default unless told otherwise; the defaults are
 the tuned values. A search option that cannot affect the live search path says so
 (`info string ... NO EFFECT on the live search ...`); one that reaches only part of it
-(`RepetitionDraw` on walkers, `UseVL` or multi-GPU PUCT) says which part
-(`info string ... reaches only part of the live search ...`). Both judge the
-path's own search: `go ... searchmoves` runs classic Gumbel on every path and
-reads the classic-Gumbel options there, which neither notice counts, so `Topk`
-says `NO EFFECT` on a PUCT path and `RepetitionDraw` under `SearchParallel gumbel`,
-although each applies to `go ... searchmoves`. The non-standard command `searchconfig` prints
+(`RepetitionDraw` on walkers, `UseVL` or multi-GPU PUCT, where it decides whether
+`go mate` hunts) says which part
+(`info string ... reaches only part of the live search ...`). Which notice an
+option gets is judged from the path's own search, not from the classic-Gumbel
+searches a go can be routed to: `go ... searchmoves` on every path, and the
+`go mate` hunt on walkers / `UseVL` / multi-GPU PUCT. So `Topk` says `NO EFFECT`
+on a PUCT path, and `RepetitionDraw` says `NO EFFECT` under `SearchParallel gumbel`,
+although each applies to those searches. The non-standard command `searchconfig` prints
 every realized search parameter as `info string searchconfig ...` lines, each
 marked `LIVE`, `INERT` or `BRANCH`, read off the running worker: use it to confirm
 the engine runs what the GUI configured (`info string searchconfig path=...` first).
