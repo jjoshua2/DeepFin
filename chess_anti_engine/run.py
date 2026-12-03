@@ -17,6 +17,7 @@ from chess_anti_engine.utils.search_type import gumbel_search_cli_arg
 _TUNE_CONFIG_DENYLIST = frozenset({
     "config",  # YAML path, not a tunable
     "resume",  # harness control
+    "fresh_over_existing",  # harness control
     "mode",  # harness control
     "num_samples",  # tune.run parameter, not per-trial config
     "tune_metric",  # harness-level metric selection
@@ -127,6 +128,13 @@ def main() -> None:
         "--resume",
         action="store_true",
         help="Resume a previous Ray Tune run (restore errored and unfinished trials)",
+    )
+    ap.add_argument(
+        "--fresh-over-existing",
+        action="store_true",
+        help="Allow a fresh (non --resume) start over a work_dir whose tune/ holds "
+             "experiment state; it prunes old experiments there. Without this flag "
+             "such a start refuses.",
     )
     ap.add_argument("--salvage-source-run-id", type=str, default=None,
                     help="Salvage mode: source Tune run id (e.g. 7773d). Default: auto-detect latest.")
@@ -765,6 +773,7 @@ def main() -> None:
         metric=metric,
         mode=mode,
         resume=bool(args.resume),
+        fresh_over_existing=bool(args.fresh_over_existing),
     )
 
 

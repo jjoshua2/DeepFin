@@ -22,6 +22,7 @@ def _driver_stubs(
     cleanup_error: str | None = None,
     fit_result: object | None = None,
     real_resume_check: bool = False,
+    real_fresh_check: bool = False,
 ) -> tuple[list[str], object]:
     """Replace all resource acquisition, training and process termination."""
     import ray
@@ -52,6 +53,8 @@ def _driver_stubs(
         # These tests stub the experiment state; the pre-launch nothing-to-resume
         # refusal has its own tests (tests/test_resume_launch_keys.py).
         monkeypatch.setattr(harness, "_refuse_nothing_to_resume", lambda _path: None)
+    if not real_fresh_check:
+        monkeypatch.setattr(harness, "_refuse_fresh_over_existing_run", lambda _path: None)
     monkeypatch.setattr(harness, "_resolve_resume_param_space", operation("resume_space", {}))
     monkeypatch.setattr(harness, "_hotpatch_scheduler_bounds", operation("scheduler_patch"))
     monkeypatch.setattr(harness, "_make_checkpoint_eviction_idempotent", operation("checkpoint_patch"))

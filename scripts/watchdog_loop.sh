@@ -75,6 +75,13 @@ LOGF="${WATCHDOG_LOGF:-scratchpad/watchdog.log}"
 ALERTF="${WATCHDOG_ALERTF:-scratchpad/watchdog_alerts.log}"
 STATEF="${WATCHDOG_STATEF:-/tmp/chess_watchdog_state.json}"
 RECOVER_STAMP="${WATCHDOG_RECOVER_STAMP:-/tmp/chess_watchdog_last_recover}"
+# Holds the rc while the last recovery attempt ended in rc=8 (another
+# checkout's run in the way) or rc=9 (its restart refused or failed): the
+# cooldown that follows is not a "re-stall after a recovery", its alert shares
+# the outcome's dedupe key (one per incident), and a retry does not alert FIRING
+# again. Cleared by an attempt with any other outcome, and by an OK poll (which
+# also drops the stamp: no recovery happened to cool down from).
+RECOVER_LAST_REFUSAL_F="$RECOVER_STAMP.last_refusal"
 MAX_ITERS="${WATCHDOG_MAX_ITERS:-0}"   # 0 = run forever (production)
 WATCHDOG_EVERY="${WATCHDOG_EVERY:-600}"
 AUTO_RECOVER="${WATCHDOG_AUTO_RECOVER:-1}"
@@ -90,6 +97,16 @@ EXIT_PAUSE_ABANDONED=6
 # does NOT source that library, because a long-running loop must not gain a new
 # way to die at startup for a file it never needed before.
 EXIT_RECOVER_REFUSED=7
+# recover_stall.sh's other refusal: a process in its way belongs to ANOTHER
+# checkout's run (the shared pid file names that checkout's driver, or two
+# checkouts share one server root). Nothing was killed or restarted; retrying
+# cannot help, so the cooldown stays armed. Kept in step with
+# CAE_NOT_THIS_RUN_EXIT in scripts/run_session_lib.sh (pinned by
+# tests/test_recover_stall_guard.py), for the same reason as above.
+EXIT_RECOVER_NOT_THIS_RUN=8
+# recover_stall.sh tore the run down but its `train.sh start` refused or failed:
+# training is DOWN. Kept in step with EXIT_RESTART_FAILED in recover_stall.sh.
+EXIT_RECOVER_RESTART_FAILED=9
 # Last state we ALERTED on, so a persisting condition alerts ONCE per episode
 # rather than once per poll. The 2026-08-08 outage wrote 27 identical STOPPED
 # lines over 4h32m; a file that repeats itself every 10 minutes is a log, not
@@ -208,6 +225,9 @@ while true; do
         # primary path is ever restructured, the invariant "the escalate key never
         # outlives its primary episode" still holds at the OK boundary.
         rm -f "$LAST_ALERT_F" "$LAST_ESCALATE_F"
+        if [ -f "$RECOVER_LAST_REFUSAL_F" ]; then
+            rm -f "$RECOVER_LAST_REFUSAL_F" "$RECOVER_STAMP"
+        fi
     fi
 
     # ── auto-recovery on confirmed STALLED (wedged-but-alive) ────────────
@@ -223,8 +243,14 @@ while true; do
             # cooldown is ONE piece of news, not one per poll. Un-gated, this
             # branch alone reproduced the 27-identical-lines pattern the rest of
             # this file exists to kill.
-            alert_once "$LAST_ESCALATE_F" "SUPPRESSED-$STATE" \
-                "AUTO-RECOVER SUPPRESSED (re-stall within cooldown ${RECOVER_COOLDOWN_S}s of last recovery) — NEEDS HUMAN: $MSG" || true
+            if [ -f "$RECOVER_LAST_REFUSAL_F" ]; then
+                lrc=$(cat "$RECOVER_LAST_REFUSAL_F" 2>/dev/null)
+                alert_once "$LAST_ESCALATE_F" "REFUSED-rc$lrc-$STATE" \
+                    "AUTO-RECOVER STILL REFUSED (last attempt rc=$lrc; next attempt after the ${RECOVER_COOLDOWN_S}s cooldown) — NEEDS HUMAN: $MSG" || true
+            else
+                alert_once "$LAST_ESCALATE_F" "SUPPRESSED-$STATE" \
+                    "AUTO-RECOVER SUPPRESSED (re-stall within cooldown ${RECOVER_COOLDOWN_S}s of last recovery) — NEEDS HUMAN: $MSG" || true
+            fi
         else
             # NOT deduped: the cooldown stamp below already bounds this to once
             # per $RECOVER_COOLDOWN_S, so every FIRING line is by construction a
@@ -233,12 +259,21 @@ while true; do
             # silently while the stamp below still armed, which is the same
             # accept-then-drop shape as the two blocking bugs above.
             echo "$(stamp) AUTO-RECOVER FIRING (STALLED, no marker): $LINE" >> "$LOGF"
-            alert_write "AUTO-RECOVER FIRING (STALLED, no marker): $MSG" \
-                || echo "$(stamp) WARN: FIRING alert could not be appended to $ALERTF" >> "$LOGF"
+            # A retry after a refusal is logged, not alerted: its outcome alert
+            # below is the one piece of news, and it is deduped.
+            if [ ! -f "$RECOVER_LAST_REFUSAL_F" ]; then
+                alert_write "AUTO-RECOVER FIRING (STALLED, no marker): $MSG" \
+                    || echo "$(stamp) WARN: FIRING alert could not be appended to $ALERTF" >> "$LOGF"
+            fi
             echo "$now" > "$RECOVER_STAMP"
             # Run recovery to completion before the next poll (it restarts the stack).
             bash scripts/recover_stall.sh >> "$LOGF" 2>&1
             recover_rc=$?
+            case "$recover_rc" in
+                "$EXIT_RECOVER_NOT_THIS_RUN"|"$EXIT_RECOVER_RESTART_FAILED")
+                    echo "$recover_rc" > "$RECOVER_LAST_REFUSAL_F" ;;
+                *)  rm -f "$RECOVER_LAST_REFUSAL_F" ;;
+            esac
             # ⚑ A REFUSAL MUST NOT BURN THE COOLDOWN. The stamp is written
             # BEFORE the call on purpose — if this loop dies mid-recovery the
             # anti-flap bound must already be armed — but that made a refusal
@@ -263,6 +298,14 @@ while true; do
                 # fix it, and only a human removing the marker will.
                 alert_once "$LAST_ESCALATE_F" "REFUSED-$STATE" \
                     "AUTO-RECOVER REFUSED by recover_stall.sh (rc=$recover_rc, an operator stop/pause marker is present) — production stays DOWN until a human clears it: $MSG" || true
+            elif [ "$recover_rc" = "$EXIT_RECOVER_NOT_THIS_RUN" ]; then
+                echo "$(stamp) recover_stall.sh REFUSED (rc=$recover_rc): another checkout's run is in the way (see its REFUSING line above); nothing killed or restarted" >> "$LOGF"
+                alert_once "$LAST_ESCALATE_F" "REFUSED-rc$recover_rc-$STATE" \
+                    "AUTO-RECOVER REFUSED by recover_stall.sh (rc=$recover_rc, another checkout's run shares this run's pid file or server root) — NEEDS HUMAN: $MSG" || true
+            elif [ "$recover_rc" = "$EXIT_RECOVER_RESTART_FAILED" ]; then
+                echo "$(stamp) recover_stall.sh FAILED (rc=$recover_rc): the run was torn down but train.sh start refused or failed — training is DOWN (see recover_stall's FAILED line above)" >> "$LOGF"
+                alert_once "$LAST_ESCALATE_F" "REFUSED-rc$recover_rc-$STATE" \
+                    "AUTO-RECOVER FAILED by recover_stall.sh (rc=$recover_rc, train.sh start refused or failed after the teardown) — training is DOWN, NEEDS HUMAN: $MSG" || true
             fi
         fi
     fi

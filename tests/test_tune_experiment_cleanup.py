@@ -101,6 +101,7 @@ def test_fresh_start_reserves_room_for_the_new_experiment(
             harness.run_tune(
                 base_config={"tune_keep_last_experiments": keep_last},
                 work_dir=tmp_path, num_samples=1, resume=resume,
+                fresh_over_existing=not resume,  # the explicit opt-in (#1690)
             )
         after = {p.relative_to(tune_dir): p.read_bytes() for p in tune_dir.rglob("*") if p.is_file()}
         assert after == before
@@ -113,6 +114,7 @@ def test_fresh_start_reserves_room_for_the_new_experiment(
     result = harness.run_tune(
         base_config={} if keep_last is None else {"tune_keep_last_experiments": keep_last},
         work_dir=tmp_path, num_samples=1, resume=resume,
+        fresh_over_existing=not resume,  # the explicit opt-in (#1690)
     )
 
     assert result is answer
