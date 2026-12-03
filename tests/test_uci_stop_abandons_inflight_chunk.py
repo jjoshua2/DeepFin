@@ -13,6 +13,7 @@ node-for-node against a never-firing hook).
 """
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import threading
 from typing import Any
@@ -49,10 +50,12 @@ class _CountingEvaluator(_SpreadEvaluator):
         return out
 
 
-def _worker(ev: _CountingEvaluator, *, chunk: int = 256, walkers: int = 1) -> SearchWorker:
+def _worker(ev: _CountingEvaluator, *, chunk: int = 256, walkers: int = 1,
+            repetition_draw: str = "any_twofold") -> SearchWorker:
     w = SearchWorker(
         ev, device="cpu", chunk_sims=chunk, n_walkers=walkers,
-        gumbel_cfg=GumbelConfig(simulations=chunk, topk=16, temperature=0.0, add_noise=False),
+        gumbel_cfg=GumbelConfig(simulations=chunk, topk=16, temperature=0.0, add_noise=False,
+                                repetition_draw=repetition_draw),
     )
     w._minibatch_size = 16  # several NN batches per chunk: boundaries to abandon at
     return w
@@ -354,14 +357,16 @@ def _visits_by_action(tree: MCTSTree | None, root: int | None) -> dict[int, int]
     return {int(a): int(n) for a, n in zip(actions.tolist(), visits.tolist(), strict=True)}
 
 
-def test_a_hook_that_never_fires_changes_nothing_node_for_node() -> None:
+@pytest.mark.parametrize("repetition_draw", ["any_twofold", "in_tree_twofold"])
+def test_a_hook_that_never_fires_changes_nothing_node_for_node(repetition_draw: str) -> None:
     """With a stop handle that is never set, the search is the no-handle search:
-    the same visits per root action, the same Q, the same survivor."""
-    board = chess.Board(FEN)
+    the same visits per root action, the same Q, the same survivor -- under
+    either `RepetitionDraw` rule, on a root whose history makes them differ."""
+    board = _repeated_start()
     results = []
     for handle in (None, threading.Event()):
         ev = _CountingEvaluator()
-        w = _worker(ev, chunk=512)
+        w = _worker(ev, chunk=512, repetition_draw=repetition_draw)
         try:
             for _ in range(3):
                 w._run_gumbel_chunk(512, board, None, None, abandon_event=handle)
@@ -417,7 +422,8 @@ def test_a_stopped_open_ended_search_answers_with_the_visit_leader(walkers: int)
         w.close()
 
 
-def _abandoned_root(seed: int, batches: int) -> tuple[int, Any]:
+def _abandoned_root(seed: int, batches: int, *, board: chess.Board | None = None,
+                    repetition_draw: str = "any_twofold") -> tuple[int, Any]:
     """`run_gumbel_root_many_c` on a fresh tree, told to stop after ``batches``
     drain batches: (returned action, the root's statistics)."""
     from chess_anti_engine.mcts.gumbel_c import RootSearchStats
@@ -426,9 +432,11 @@ def _abandoned_root(seed: int, batches: int) -> tuple[int, Any]:
     stop = threading.Event()
     ev.after, ev.event = _ROOT_EVAL_CALLS + batches, stop
     stats: list[RootSearchStats | None] = [None]
-    cfg = GumbelConfig(simulations=2048, topk=16, temperature=0.0, add_noise=False)
+    cfg = GumbelConfig(simulations=2048, topk=16, temperature=0.0, add_noise=False,
+                       repetition_draw=repetition_draw)
     res = run_gumbel_root_many_c(
-        None, [chess.Board(_BIAS_FENS[seed % len(_BIAS_FENS)])], device="cpu",
+        None, [board if board is not None else chess.Board(_BIAS_FENS[seed % len(_BIAS_FENS)])],
+        device="cpu",
         rng=np.random.default_rng(0), cfg=cfg, evaluator=ev, tree=MCTSTree(),
         target_batch=16, abandon_fn=stop.is_set, root_stats_out=stats,
     )
@@ -445,17 +453,56 @@ def test_an_early_abandon_breaks_visit_ties_by_the_halving_score(seed: int) -> N
     order."""
     for batches in (1, 2, 3, 5, 8):
         action, (st, cfg) = _abandoned_root(seed, batches)
-        assert st is not None
-        visits = np.asarray(st.visits)
-        top = visits.max()
-        tied = np.flatnonzero(visits == top)
-        sigma = _completed_q_transform(
-            actions=st.legal, priors=np.exp(st.log_prior), visits=visits,
-            qvalues=np.asarray(st.completed_q), raw_value=st.net_value, cfg=cfg, root=True,
-        )
-        score = np.asarray(st.log_prior) + np.asarray(sigma)
-        want = int(st.legal[tied[int(np.argmax(score[tied]))]])
-        assert action == want, (seed, batches, action, want, len(tied))
+        _assert_halving_tie_break(action, st, cfg, (seed, batches))
+
+
+def _assert_halving_tie_break(action: int, st: Any, cfg: GumbelConfig, where: Any) -> None:
+    """``action`` is the visit leader with the best halving score (log prior +
+    sigma(completed Q), the Python reference transform)."""
+    assert st is not None
+    visits = np.asarray(st.visits)
+    top = visits.max()
+    tied = np.flatnonzero(visits == top)
+    sigma = _completed_q_transform(
+        actions=st.legal, priors=np.exp(st.log_prior), visits=visits,
+        qvalues=np.asarray(st.completed_q), raw_value=st.net_value, cfg=cfg, root=True,
+    )
+    score = np.asarray(st.log_prior) + np.asarray(sigma)
+    want = int(st.legal[tied[int(np.argmax(score[tied]))]])
+    assert action == want, (where, action, want, len(tied))
+
+
+def _repeated_start() -> chess.Board:
+    """The start position after Nf3 Nf6 Ng1 Ng8: Nf3 now repeats a position of
+    the game BEFORE the root, a draw under `any_twofold` only."""
+    board = chess.Board()
+    for uci in ("g1f3", "g8f6", "f3g1", "f6g8"):
+        board.push_uci(uci)
+    return board
+
+
+def test_the_abandon_ranks_by_the_halving_score_under_either_repetition_rule() -> None:
+    """#1593's `RepetitionDraw`: the abandon's rank-only re-score is the halving
+    path's own scoring under either rule (`gss_score_candidates`; the rule only
+    decides which leaves are terminal). On a root whose history makes the rules
+    disagree, the abandoned answer is the reference tie-break under each, and
+    the rule really changed the search (a control for the option)."""
+    nf3 = int(move_to_index(chess.Move.from_uci("g1f3"), _repeated_start()))
+    q_nf3: dict[str, list[float]] = {}
+    for rule in ("any_twofold", "in_tree_twofold"):
+        q_nf3[rule] = []
+        for seed in (0, 1):
+            for batches in (1, 2, 3, 5, 8):
+                action, (st, cfg) = _abandoned_root(
+                    seed, batches, board=_repeated_start(), repetition_draw=rule)
+                _assert_halving_tie_break(action, st, cfg, (rule, seed, batches))
+                i = int(np.flatnonzero(np.asarray(st.legal) == nf3)[0])
+                if int(np.asarray(st.visits)[i]) > 0:
+                    q_nf3[rule].append(float(np.asarray(st.completed_q)[i]))
+    # Nf3 is a twofold draw (Q exactly 0) under `any_twofold` only.
+    assert q_nf3["any_twofold"], "Nf3 was never visited"
+    assert all(q == 0.0 for q in q_nf3["any_twofold"]), q_nf3
+    assert any(q != 0.0 for q in q_nf3["in_tree_twofold"]), q_nf3
 
 
 def test_a_ponderhit_after_an_early_abandon_continues_the_tree() -> None:
@@ -532,3 +579,90 @@ def test_timed_and_node_bounded_searches_never_abandon() -> None:
         assert w._last_gumbel_action_idx is not None
     finally:
         w.close()
+
+
+@pytest.mark.parametrize("after", [0, 1])
+def test_a_stop_inside_a_mate_hunt_chunk_abandons_it_and_answers_the_proven_mate(
+    monkeypatch: pytest.MonkeyPatch, after: int,
+) -> None:
+    """#1643's `go mate N` hunt runs its group chunks on narrowed roots. The
+    engine never hunts in an open-ended phase (`go mate N infinite` drops the
+    mate stop, ponder passes no `mate_moves`), so a hunt chunk gets no abandon
+    handle there; `SearchWorker.run` takes the pair, though, and then a hunt
+    chunk follows the one rule (`_chunk_abandon_event`). A stop inside a hunt
+    group's FIRST chunk abandons it between batches; `_park_mate_hunt` must
+    still put the worker back on the real root with every proof kept: the
+    answer is legal at the real root and is the shortest mate proven -- the
+    group's mate in 2 (Qg3, the only one) when the abandoned chunk proved
+    it, else the solved root's mate in 3."""
+    from chess_anti_engine.uci import search as uci_search
+    from tests.test_uci_mate_witness import (
+        SHORT, TWO_MATES, _CheckSeeker, _first_hunt_chunk_then, _gumbel,
+    )
+
+    board = chess.Board(TWO_MATES)
+    stop = threading.Event()
+    seeker = _CheckSeeker()
+    served = {"armed": False, "n": 0, "after_stop": 0, "fired": 0}
+    plain_eval = seeker.evaluate_encoded
+
+    def counting_eval(x: Any, relations: Any = None) -> Any:
+        out = plain_eval(x, relations)
+        if served["armed"]:
+            if stop.is_set():
+                served["after_stop"] += 1
+            served["n"] += 1
+            if served["n"] >= after:
+                stop.set()
+        return out
+
+    monkeypatch.setattr(seeker, "evaluate_encoded", counting_eval)
+    plain_runner = uci_search.run_gumbel_root_many_c
+
+    def spying_runner(*args: Any, **kwargs: Any) -> Any:
+        hook = kwargs.get("abandon_fn")
+        if hook is not None and served["armed"]:
+            def spied() -> bool:
+                fired = bool(hook())
+                served["fired"] += int(fired)
+                return fired
+            kwargs["abandon_fn"] = spied
+        return plain_runner(*args, **kwargs)
+
+    monkeypatch.setattr(uci_search, "run_gumbel_root_many_c", spying_runner)
+
+    def arm(_worker: SearchWorker, _board: chess.Board, *, before: bool) -> None:
+        # after 0: the stop lands as the chunk starts; 1: during its first
+        # NN batch (this chunk has two, so either leaves a boundary).
+        served["armed"] = before
+        if before and after == 0:
+            stop.set()
+
+    calls = _first_hunt_chunk_then(monkeypatch, arm)
+    # topk 2: two whole-root chunks prove a mate in 3; the first hunt group's
+    # chunk takes several NN batches (a stop has a boundary to abandon at).
+    worker = SearchWorker(seeker, device="cpu", chunk_sims=64, n_walkers=1,
+                          gumbel_cfg=dataclasses.replace(_gumbel(), topk=2))
+    try:
+        result = worker.run(board, stop_event=stop, deadline=Deadline(None), max_nodes=None,
+                            mate_moves=2, stop_sensitive=True)
+        assert calls[0] == 1
+        assert served["fired"] == 1, served  # the hunt chunk was abandoned ...
+        # ... at the first boundary: a stop at the chunk's start still lets
+        # its first (already started) batch be evaluated, then nothing more.
+        assert served["after_stop"] == (1 if after == 0 else 0), served
+        assert worker.last_stop_reason == "external"
+        assert chess.Move.from_uci(result.bestmove_uci) in board.legal_moves
+        assert result.score_mate in (2, 3), result
+        assert (result.score_mate == 2) == (result.bestmove_uci == SHORT), result
+        # The worker is parked on the answer's root, whose board is the real one
+        # and whose tree carries no half-backed-up simulation.
+        tree, root = worker._tree, worker._root_id
+        assert tree is not None
+        assert root is not None
+        _assert_tree_consistent(tree, root)
+        assert int(tree.get_solved_status(root)) == 1  # its proof is kept
+        played = int(move_to_index(chess.Move.from_uci(result.bestmove_uci), board))
+        assert int(tree.get_solved_status(tree.find_child(root, played))) != 0
+    finally:
+        worker.close()
