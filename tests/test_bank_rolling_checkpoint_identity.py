@@ -4246,6 +4246,29 @@ def test_a_copy_takes_the_top_level_trainer_pt_last_and_nothing_else_out_of_orde
     assert module._payload(stage) == module._payload(source)
 
 
+def test_a_copy_keeps_a_link_at_trainer_pt_as_a_link_never_its_target(tmp_path: Path) -> None:
+    """Follow-up review r4 of #1692. _copy_checkpoint copies trainer.pt without following a link
+    there, as copytree (symlinks=True) copies every other file: the stage holds the link, never
+    the bytes of what it points to. A source whose trainer.pt is a link is refused before a copy
+    starts; one swapped in during the copy changes the source's signature, and the copy, holding a
+    link, cannot verify as the regular file recorded, so it is pinned. Followed, the link left the
+    target's bytes in the stage, which was published if they matched the digests: a different
+    outcome that no test told apart."""
+    module = load_script_module("bank_rolling_checkpoints.py", "bank_identity_copy_link_weights")
+    source = _checkpoint(tmp_path / "tune", "train_trial_D", 5, "D")
+    (source / "trainer.pt").unlink()
+    (tmp_path / "outside.pt").write_text("D")
+    (source / "trainer.pt").symlink_to(tmp_path / "outside.pt")
+    (source / "pid_state.json").write_text("{}")
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    module._copy_checkpoint(source, stage)
+    assert (stage / "trainer.pt").is_symlink()
+    assert os.readlink(stage / "trainer.pt") == os.readlink(source / "trainer.pt")
+    assert (stage / "pid_state.json").read_text() == "{}"
+    assert (tmp_path / "outside.pt").read_text() == "D"
+
+
 def test_stage_fate_a_cut_copy_with_no_digests_is_removed_only_without_its_trainer_pt(tmp_path: Path) -> None:
     """Follow-up review r2 of #1692. A pending stage that records no digests (written before #1640)
     of a pruned source: with no size to compare, only a missing trainer.pt shows a cut copy."""
