@@ -367,3 +367,52 @@ def test_finished_fivefold_draw_has_no_root_shortcut(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(tbmod, "get_tablebase", lambda _path: pytest.fail("finished root probed"))
     assert tbmod.probe_best_move(board, "generated") is None
     assert tbmod.try_tb_root_move(board, "generated") is None
+
+
+@pytest.mark.parametrize(("clock", "wdl"), [(96, 2), (97, 2), (98, 1)])
+def test_a_win_exactly_on_the_edge_is_not_reported_as_certain(
+    monkeypatch: pytest.MonkeyPatch, clock: int, wdl: int,
+) -> None:
+    """h1h5's child stores DTZ -1, so the move wins in 2 by the stored value:
+    certain while 2 + clock <= 99, NOT at exactly 100 (a stored DTZ can be one
+    ply short, and exact 3 + 98 is a 50-move draw). The move choice does not
+    change: h1h5 is the shortest win at every clock."""
+    board = chess.Board(f"8/8/k7/8/8/8/8/4K2R w - - {clock} 40")
+    _install(monkeypatch, MoveTable(root_turn=chess.WHITE, by_uci={"h1h5": -1}, default=-30))
+    picked = tbmod.try_tb_root_move(board, "generated")
+    assert picked == (chess.Move.from_uci("h1h5"), wdl)
+    assert tbmod.probe_best_move(board, "generated") == chess.Move.from_uci("h1h5")
+
+
+@pytest.mark.parametrize(("clock", "wdl"), [(93, -2), (94, -1), (95, -1)])
+def test_a_loss_exactly_on_the_edge_is_not_reported_as_certain(
+    monkeypatch: pytest.MonkeyPatch, clock: int, wdl: int,
+) -> None:
+    """Every move loses in 6 by the stored value: certain while 6 + clock <=
+    99, not at exactly 100, a 50-move draw beyond."""
+    board = chess.Board(f"8/8/k7/8/8/8/8/4K2R w - - {clock} 40")
+    _install(monkeypatch, MoveTable(
+        root_turn=chess.WHITE, by_uci={}, default=5, root_wdl=-2, child_wdl=2,
+    ))
+    picked = tbmod.try_tb_root_move(board, "generated")
+    assert picked is not None
+    assert picked[0] == next(iter(board.legal_moves))
+    assert picked[1] == wdl
+
+
+def test_the_root_wdl_shares_the_leaf_rule_edge() -> None:
+    """``_wdl_adjusted_for_rule50`` (root score) and ``rule50_leaf_status``
+    (leaves) apply one edge to a stored DTZ: certain through 99, a draw from
+    101, undecided at 100 (reported as the draw class at the root)."""
+    for dtz in (1, 2, 23, 99, 100, -1, -28, -100):
+        for clock in range(101):
+            total = abs(dtz) + clock
+            sign = 1 if dtz > 0 else -1
+            want = 2 * sign if total <= 99 else sign
+            assert tbmod._wdl_adjusted_for_rule50(dtz, clock) == want, (dtz, clock)
+            if clock:
+                leaf = tbmod.rule50_leaf_status(2 * sign, clock, dtz=lambda d=dtz: d)
+                assert leaf == (sign if total <= 99 else None if total == 100 else 2)
+    assert tbmod._wdl_adjusted_for_rule50(0, 50) == 0
+    assert tbmod._wdl_adjusted_for_rule50(101, 0) == 1  # a zeroing move into a cursed win
+    assert tbmod._wdl_adjusted_for_rule50(-101, 0) == -1

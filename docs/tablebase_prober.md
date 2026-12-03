@@ -265,7 +265,12 @@ instead of answered", are listed after this list):
   over python-chess's legal-move order, first best wins. Fathom's rank and
   score are not used at all, so the tie-break inside a bucket is the repo's
   (shortest win / longest loss, then move order), not Fathom's;
-- the reported WDL is `try_tb_root_move`'s (`_wdl_adjusted_for_rule50`).
+- the reported WDL is `try_tb_root_move`'s (`_wdl_adjusted_for_rule50`):
+  a win or loss only when `|dtz| + clock <= 99`, the leaf rule's edge. At
+  exactly 100 a stored DTZ one ply short is a 50-move draw, so the score is
+  0 there; `8/8/8/5K2/1n5k/8/8/2R5 w - - 98` (c1c4: DTZ 2 from the root,
+  child stores -1, exact -2) was reported as a win under the former `<= 100`.
+  The move choice (`_rule50_dtz_key`) is unchanged.
 
 Two differences from `try_tb_root_move`, both "python-chess answered, the
 engine now searches"; neither changes a move that is answered:

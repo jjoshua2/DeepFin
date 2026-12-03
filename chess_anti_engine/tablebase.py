@@ -194,8 +194,10 @@ def rule50_leaf_status(
     value +n can mean a win in n+1 ply"; certain only "if dtz +
     50-move-counter <= 99"). Reproduced on the production tables (reviewer D,
     #1619: 6 of 375 decisive positions one ply short, all losses, e.g.
-    ``8/8/8/5K2/1nR4k/8/8/8 b - - 99``), and the ``<= 100`` root rule claimed a
-    win at ``8/8/8/5K2/1n5k/8/8/2R5 w - - 98`` that a play-out shows is a draw.
+    ``8/8/8/5K2/1nR4k/8/8/8 b - - 99``), and the root shortcut's former
+    ``<= 100`` rule claimed a win at ``8/8/8/5K2/1n5k/8/8/2R5 w - - 98`` that a
+    play-out shows is a draw (the root now shares this edge:
+    :func:`_wdl_adjusted_for_rule50`).
     The UCI leaf probe (``uci/tb_leaf.CLeafProbe``) passes it; no caller in
     this module does. Without it (the python-chess selfplay probe, where a DTZ
     probe per leaf is too slow) it stays unresolved: lc0's clock-0 rule. A DTZ
@@ -226,9 +228,19 @@ def rule50_leaf_status(
     d = dtz()
     if d is None or d == 0 or (d > 0) != (wdl > 0):
         return None
-    total = abs(int(d)) + int(halfmove_clock)
+    return _rule50_dtz_edge(int(d), int(halfmove_clock))
+
+
+def _rule50_dtz_edge(dtz: int, halfmove_clock: int) -> int | None:
+    """The 50-move edge on a STORED, nonzero DTZ whose sign is the result:
+    +1 / -1 (that result) when ``|dtz| + clock <= 99``, 2 (a 50-move draw)
+    when ``>= 101``, None at exactly 100, where a stored DTZ one ply short
+    (exact ``|dtz| + 1``) is a draw and an exact one is not. Shared by the
+    leaf rule (:func:`rule50_leaf_status`) and the root shortcut's reported
+    WDL (:func:`_wdl_adjusted_for_rule50`)."""
+    total = abs(dtz) + halfmove_clock
     if total <= 99:
-        return 1 if wdl > 0 else -1
+        return 1 if dtz > 0 else -1
     if total >= 101:
         return 2
     return None
@@ -426,7 +438,8 @@ def _rule50_dtz_key(dtz: int, halfmove_clock: int) -> tuple[int, int]:
 
     These classes are Stockfish ``root_probe``'s rank buckets, not the
     score. A win with ``dtz + counter <= 99`` outranks every later win,
-    including one that still wins at ``== 100``. A loss in the
+    including one at ``== 100`` (a win only if the stored DTZ is exact). A
+    loss in the
     ``-dtz * 2 + counter < 100`` bucket outranks no softer loss; inside a
     losing bucket the longer distance is better. The score of the chosen
     move is :func:`_wdl_adjusted_for_rule50`.
@@ -441,19 +454,28 @@ def _rule50_dtz_key(dtz: int, halfmove_clock: int) -> tuple[int, int]:
 
 
 def _wdl_adjusted_for_rule50(dtz: int, halfmove_clock: int) -> int:
-    """±2 when that result still holds at this counter.
+    """The root shortcut's reported WDL for the chosen move: ±2 only when that
+    result is certain at this counter, ±1 otherwise (the UCI score is then 0,
+    no tablebase win or loss), 0 for a draw.
 
-    A win survives through ``dtz + counter == 100`` (the move that lands
-    on the boundary still zeroed in time, or the opponent is not yet able
-    to claim). A loss is certain through ``|dtz| + counter == 100``. The
-    stricter ``<= 99`` and ``* 2`` tests are rank buckets only; using them
-    here reports a real win or loss as a draw.
+    ``dtz`` is the move's DTZ counted from the root (the child's stored DTZ
+    plus the move) and ``halfmove_clock`` the counter before it (0 after a
+    zeroing or mating move). The edge is :func:`_rule50_dtz_edge`'s, the leaf
+    rule's: certain at ``|dtz| + counter <= 99``, a 50-move draw at
+    ``>= 101``, and NOT certain at exactly 100, because a stored DTZ can be
+    one ply short (Fathom ``probe_dtz``). Example
+    ``8/8/8/5K2/1n5k/8/8/2R5 w - - 98``: c1c4 has DTZ 2 from the root (the
+    child ``8/8/8/5K2/1nR4k/8/8/8 b - - 99`` stores -1, exact -2), 2 + 98 =
+    100, and every Black reply reaches clock 100 with White still to zero:
+    a 50-move draw, formerly reported as a win. The move choice
+    (:func:`_rule50_dtz_key`) does not read this.
     """
-    if dtz > 0:
-        return 2 if dtz + halfmove_clock <= 100 else 1
-    if dtz < 0:
-        return -2 if -dtz + halfmove_clock <= 100 else -1
-    return 0
+    if dtz == 0:
+        return 0
+    status = _rule50_dtz_edge(dtz, halfmove_clock)
+    if status in (1, -1):
+        return 2 * status
+    return 1 if dtz > 0 else -1
 
 
 def _plain_dtz_key(dtz: int) -> tuple[int, int]:
@@ -640,10 +662,12 @@ def try_tb_root_move(
 ) -> tuple[chess.Move, int] | None:
     """Return the DTZ-optimal move and the rule50-adjusted WDL of that move.
 
-    The WDL is from the side to move. +2 means the chosen line still wins
-    with this counter (``dtz + halfmove_clock <= 100``); -2 means it still
-    loses (``|dtz| + halfmove_clock <= 100``). +1 and -1 are results the
-    50-move rule draws, which UCI's root shortcut already maps to score 0.
+    The WDL is from the side to move. +2 means the chosen line certainly
+    wins with this counter (``dtz + halfmove_clock <= 99``); -2 means it
+    certainly loses (``|dtz| + halfmove_clock <= 99``). +1 and -1 are results
+    the 50-move rule draws, or that sit exactly on the edge (sum 100, where
+    the stored DTZ cannot tell): UCI's root shortcut maps them to score 0
+    (:func:`_wdl_adjusted_for_rule50`).
     Zeroing moves reset the counter; immediate mate takes precedence over
     a draw reached by that move. Already finished roots return ``None``.
     Raw ``probe_wdl`` assumes the counter is zero and is not what this returns.
