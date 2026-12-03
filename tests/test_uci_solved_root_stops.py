@@ -34,7 +34,7 @@ from chess_anti_engine.uci.root_parallel_gumbel import (
     root_forced_draw_actions,
 )
 import chess_anti_engine.uci.search as search_module
-from chess_anti_engine.uci.search import _FORCED_ROOT_MATE_SIMS_PER_MOVE, SearchWorker
+from chess_anti_engine.uci.search import SearchWorker, _multipv_lines
 from chess_anti_engine.uci.time_manager import Deadline
 
 # Black to move, mated in one whatever it plays (a6/a5, then Qg7# / Qf8#).
@@ -93,11 +93,23 @@ def _make_worker(
     return worker
 
 
-def _timed_run(worker: SearchWorker, fen: str, **limits: Any) -> tuple[Any, float]:
+# A proof the search must reach is given a NODE budget, not a deadline: under
+# CPU load the same proof took 4.5 s -> 19.4 s and a deadline then flipped the
+# stop reason (`time_margin`, `external`) although the search was unchanged.
+# Nodes to proof varied 16..19,200 over three runs per fixture (thread
+# interleaving); the cap is 5x the largest.
+PROOF_NODE_CAP = 100_000
+
+
+def _timed_run(
+    worker: SearchWorker, fen: str, *, proof: bool = False, **limits: Any,
+) -> tuple[Any, float]:
+    """``proof=True``: no deadline, ``PROOF_NODE_CAP`` nodes (see above)."""
     t0 = time.monotonic()
     result = worker.run(
         chess.Board(fen), stop_event=threading.Event(),
-        deadline=Deadline(DEADLINE_MS), max_nodes=None, **limits,
+        deadline=Deadline(None if proof else DEADLINE_MS),
+        max_nodes=PROOF_NODE_CAP if proof else None, **limits,
     )
     return result, time.monotonic() - t0
 
@@ -203,9 +215,8 @@ def test_resolve_root_solved_rule(children: list[int], pruned: bool, expected: i
 def test_rpg_go_mate_stops_on_proven_lost_root() -> None:
     worker = _make_worker("rpg")
     try:
-        result, took = _timed_run(worker, MATED_IN_ONE, mate_moves=2)
+        result, _took = _timed_run(worker, MATED_IN_ONE, proof=True, mate_moves=2)
         assert worker.last_stop_reason == "mate_unreachable", worker.last_stop_reason
-        assert took < FAST_S, f"go mate on a lost root took {took:.1f}s"
         assert result.score_mate == -1
     finally:
         worker.close()
@@ -218,9 +229,8 @@ def test_rpg_go_mate_stops_on_proven_lost_root() -> None:
 def test_go_depth_answers_on_proven_root(path: str) -> None:
     worker = _make_worker(path)
     try:
-        result, took = _timed_run(worker, MATED_IN_ONE, max_depth=4)
+        result, _took = _timed_run(worker, MATED_IN_ONE, proof=True, max_depth=4)
         assert worker.last_stop_reason == "max_depth", worker.last_stop_reason
-        assert took < FAST_S, f"{path} go depth 4 on a proven root took {took:.1f}s"
         assert result.score_mate == -1
     finally:
         worker.close()
@@ -253,20 +263,33 @@ FORCED_NO_MATE = "7k/8/8/8/8/8/5P1P/r5K1 w - - 0 1"
 
 
 @pytest.mark.parametrize("path", ["pool", "walkers", "rpg"])
-def test_go_mate_on_forced_root_answers_within_its_budget(path: str) -> None:
+def test_go_mate_on_forced_root_answers_within_its_budget(
+    path: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The pool / walker paths simulate a forced root (completed > 0), so the
     old completed == 0 forced-root stop never fired and `go mate N` ran to its
-    60 s cap. The move is decided; the mate search behind it is bounded."""
+    60 s cap. The move is decided; the mate search behind it is bounded.
+
+    ⚑ The bound is in NODES, which is what the product promises
+    (`_FORCED_ROOT_MATE_SIMS_PER_MOVE` per mate move), not seconds. At the real
+    4096 the walker path spent exactly 8192 nodes every time, in 9.5 s on a busy
+    host and 21.8 s p50 (25.9 s max) under CPU load, so a 15 s wall-clock bound
+    failed under load and the run neared its 30 s deadline, where the stop
+    reason would flip. The budget is shrunk (as the forced-roots-only test does)
+    and the assertion is the stop reason plus the node count."""
+    budget = 256
+    monkeypatch.setattr(search_module, "_FORCED_ROOT_MATE_SIMS_PER_MOVE", budget)
     worker = _make_worker(path)
     try:
-        result, took = _timed_run(worker, FORCED_NO_MATE, mate_moves=2)
+        result, _took = _timed_run(worker, FORCED_NO_MATE, mate_moves=2)
         assert result.bestmove_uci == "g1g2"
         # Root-parallel Gumbel finishes a single-legal root without a phase
         # (`root_finished`), before any stop reason is consulted.
         expected = None if path == "rpg" else "mate_forced_root"
         assert worker.last_stop_reason == expected, worker.last_stop_reason
-        assert took < FAST_S, f"{path} go mate 2 on a forced root took {took:.1f}s"
-        assert result.nodes <= 2 * _FORCED_ROOT_MATE_SIMS_PER_MOVE + 4096, result.nodes
+        # The budget is checked between chunks: at most one chunk (chunk_sims=64)
+        # past it. Measured: pool 576, walkers 512, rpg 0.
+        assert result.nodes <= 2 * budget + 64, result.nodes
     finally:
         worker.close()
 
@@ -278,7 +301,7 @@ def test_go_mate_on_forced_root_still_finds_the_mate_behind_it(path: str) -> Non
     worker = _make_worker(path)
     try:
         result, _took = _timed_run(
-            worker, "3k4/1pR5/p7/2p1Q3/8/8/6PP/5rK1 w - - 2 13", mate_moves=2,
+            worker, "3k4/1pR5/p7/2p1Q3/8/8/6PP/5rK1 w - - 2 13", proof=True, mate_moves=2,
         )
         assert worker.last_stop_reason == "mate", worker.last_stop_reason
         assert result.bestmove_uci == "g1f1"
@@ -498,6 +521,224 @@ def test_go_depth_never_settles_for_the_stalemate_in_a_won_position(path: str) -
         worker.close()
 
 
+# --- `go depth` measures the line of the move it plays --------------------------
+# The depth bound walked the VISIT-ORDER leader's line while bestmove came from
+# `_emitted_action` (first maximum, or the Gumbel survivor). On the pool and
+# walker paths the visit order came from an unstable argsort, so on tied visits
+# it named another child: `go depth 10` completed on an 11-ply line of c7d6 and
+# answered c7c8, whose own line was 9 plies -- or 4, ending with the black king
+# taking the queen into K vs K (the TEMPTING_STALEMATE test's 1-in-20 failure).
+
+# The root visits at that stop (walkers, seed 35), in the tree's child order.
+TIED_ROOT_VISITS = (
+    ("c2c3", 53), ("c2c4", 53), ("c2c5", 53), ("c2c6", 50), ("c2d3", 53), ("c2e4", 53),
+    ("c2f5", 53), ("c2g6", 59), ("c2h7", 59), ("c2d2", 53), ("c2e2", 53), ("c2f2", 53),
+    ("c2g2", 53), ("c2h2", 53), ("c2d1", 53), ("c2c1", 53), ("c2b1", 53), ("c2b2", 53),
+    ("c2a2", 53), ("c2b3", 53), ("c2a4", 53), ("c7c8", 60), ("c7d8", 60), ("c7d7", 60),
+    ("c7d6", 60), ("c7c6", 60), ("c7b6", 59), ("c7b7", 59), ("c7b8", 60),
+)
+# The played move's line: Qg6 hangs the queen, Kxg6 is K vs K (drawn, proven).
+PLAYED_SHORT_LINE = ("c7c8", "h8g7", "c2g6", "g7g6")
+# A tied sibling's line, longer than the depth asked for (all unproven).
+SIBLING_LONG_LINE = (
+    "c7d6", "h8g8", "c2h7", "g8f8", "d6e6", "f8e8", "h7d3", "e8f8", "e6f6", "f8e8", "d3b1",
+)
+
+
+def _expand_all(tree: MCTSTree, node: int, board: chess.Board) -> None:
+    if tree.get_children_visits(node)[0].size == 0:
+        legal = np.array([move_to_index(m, board) for m in board.legal_moves], np.int32)
+        tree.expand(node, legal, np.full(legal.size, 1.0 / legal.size, np.float64))
+
+
+def _grow_line(tree: MCTSTree, rid: int, board: chess.Board, line: tuple[str, ...]) -> None:
+    """Expand every node on ``line`` with all its legal moves and visit the
+    line once; mark its end drawn when the game is over there."""
+    b, path = board.copy(), [rid]
+    for uci in line:
+        _expand_all(tree, path[-1], b)
+        mv = chess.Move.from_uci(uci)
+        path.append(int(tree.find_child(path[-1], int(move_to_index(mv, b)))))
+        assert path[-1] >= 0, uci
+        b.push(mv)
+    tree.backprop(np.array(path, np.int32), 0.0)
+    if b.is_game_over():
+        tree.mark_solved_path(np.array(path, np.int32), 2)
+
+
+def _tied_root_tree(survivor_leads: bool) -> tuple[MCTSTree, int, chess.Board]:
+    """The TEMPTING_STALEMATE root with TIED_ROOT_VISITS (c7d6 one visit ahead
+    when ``survivor_leads`` is False, so a Gumbel survivor c7c8 is not the
+    visit leader), PLAYED_SHORT_LINE and SIBLING_LONG_LINE grown."""
+    board = chess.Board(TEMPTING_STALEMATE[0])
+    tree = MCTSTree()
+    tree.reserve(4096, 32768)
+    rid = tree.add_root(0, 0.0)
+    order = [move_to_index(chess.Move.from_uci(u), board) for u, _ in TIED_ROOT_VISITS]
+    assert sorted(order) == sorted(move_to_index(m, board) for m in board.legal_moves)
+    tree.expand(rid, np.array(order, np.int32), np.full(len(order), 1.0 / len(order), np.float64))
+    _grow_line(tree, rid, board, PLAYED_SHORT_LINE)
+    _grow_line(tree, rid, board, SIBLING_LONG_LINE)
+    for uci, visits in TIED_ROOT_VISITS:
+        target = visits + (0 if survivor_leads or uci != "c7d6" else 1)
+        child = int(tree.find_child(rid, int(move_to_index(chess.Move.from_uci(uci), board))))
+        for _ in range(target - _visits_of(tree, rid, child)):
+            tree.backprop(np.array([rid, child], np.int32), 0.0)
+    return tree, rid, board
+
+
+def _visits_of(tree: MCTSTree, rid: int, child: int) -> int:
+    actions, visits = tree.get_children_visits(rid)
+    for a, v in zip(actions.tolist(), visits.tolist(), strict=True):
+        if int(tree.find_child(rid, int(a))) == child:
+            return int(v)
+    raise AssertionError(child)
+
+
+def test_visit_ties_rank_first_the_move_bestmove_plays() -> None:
+    """Rank 1 of the PV / info lines is the child `_emitted_action` plays:
+    ties keep child order (first maximum), as `_best_child_action` does."""
+    tree, rid, board = _tied_root_tree(survivor_leads=True)
+    worker = SearchWorker(_make_evaluator(seed=0), device="cpu")
+    worker._tree, worker._root_id = tree, rid
+    try:
+        actions, visits = tree.get_children_visits(rid)
+        played = worker._emitted_action(actions, visits, None)
+        assert played == move_to_index(chess.Move.from_uci("c7c8"), board)
+        assert _multipv_lines(tree, rid, 1, 0.0)[0][2][0] == played
+    finally:
+        worker.close()
+
+
+@pytest.mark.parametrize("path", ["classic", "walkers", "pool"])
+@pytest.mark.parametrize("case", ["visit_tie", "gumbel_survivor"])
+def test_go_depth_measures_the_line_of_the_move_it_plays(path: str, case: str) -> None:
+    """The played move c7c8's line is 4 plies and ends drawn (K vs K) on an
+    unproven root, so `go depth 10` is not complete -- however long a sibling's
+    line is. visit_tie: c7d6 ties c7c8 (pool / walker selection by visits);
+    gumbel_survivor: c7d6 leads by a visit, the classic survivor is c7c8."""
+    tree, rid, board = _tied_root_tree(survivor_leads=case == "visit_tie")
+    worker = _make_worker(path, seed=0)
+    worker._tree, worker._root_id = tree, rid
+    if case == "gumbel_survivor":
+        worker._last_gumbel_action_idx = move_to_index(chess.Move.from_uci("c7c8"), board)
+    try:
+        assert tree.get_solved_status(rid) == 0
+        pv, _, _ = worker._maybe_emit_pv_info(
+            board=board, deadline=Deadline(5_000), last_value=0.0, total_nodes=1_000,
+            info_cb=None, max_depth=10, last_info_ms=0, tb_probe=None,
+            allowed_root_indices=None,
+        )
+        assert search_module._uci_pv(board, pv) == PLAYED_SHORT_LINE
+        assert worker._depth_pv_len(pv, 10) == len(PLAYED_SHORT_LINE)
+        assert worker._should_stop_search(
+            stop_event=threading.Event(), deadline=Deadline(5_000), max_nodes=None,
+            max_depth=10, total_nodes=1_000, pv_len=worker._depth_pv_len(pv, 10),
+        ) is None
+        result = worker._build_final_search_result(
+            board=board, total_nodes=1_000, last_value=0.0, tb_probe=None,
+        )
+        assert result.pv == PLAYED_SHORT_LINE
+    finally:
+        worker.close()
+
+
+def test_go_depth_and_bestmove_share_the_longest_loss_choice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On a proven-lost root bestmove is `_longest_proven_loss`'s pick, not
+    the visit leader; the depth line must follow the same pick."""
+    tree, rid, board = _tied_root_tree(survivor_leads=True)
+    worker = _make_worker("walkers", seed=0)
+    worker._tree, worker._root_id = tree, rid
+    longest = move_to_index(chess.Move.from_uci("c7d6"), board)
+    monkeypatch.setattr(worker, "_longest_proven_loss", lambda *_a: longest)
+    try:
+        pv, _, _ = worker._maybe_emit_pv_info(
+            board=board, deadline=Deadline(5_000), last_value=0.0, total_nodes=1_000,
+            info_cb=None, max_depth=10, last_info_ms=0, tb_probe=None,
+            allowed_root_indices=None,
+        )
+        assert search_module._uci_pv(board, pv) == SIBLING_LONG_LINE
+        result = worker._build_final_search_result(
+            board=board, total_nodes=1_000, last_value=0.0, tb_probe=None,
+        )
+        assert result.bestmove_uci == "c7d6"
+    finally:
+        worker.close()
+
+
+
+# --- the in-search info line leads with the move the result would play --------
+# `Engine` publishes an in-search line's first move as the deadline watchdog's
+# answer (`_pv_snapshot`), so that line must not name another chooser's move.
+
+
+def _in_search_lines(worker: SearchWorker, board: chess.Board) -> list[dict[str, Any]]:
+    lines: list[dict[str, Any]] = []
+    worker._emit_pv_info(lambda **f: lines.append(f), board, 0.0, 1_000, 0, None)
+    return lines
+
+
+def _final_bestmove(worker: SearchWorker, board: chess.Board) -> str:
+    return worker._build_final_search_result(
+        board=board, total_nodes=1_000, last_value=0.0, tb_probe=None,
+    ).bestmove_uci
+
+
+def test_in_search_info_leads_with_the_gumbel_survivor() -> None:
+    tree, rid, board = _tied_root_tree(survivor_leads=False)  # c7d6 leads visits
+    worker = _make_worker("classic", seed=0)
+    worker._tree, worker._root_id = tree, rid
+    worker._last_gumbel_action_idx = move_to_index(chess.Move.from_uci("c7c8"), board)
+    try:
+        assert _in_search_lines(worker, board)[0]["pv"] == PLAYED_SHORT_LINE
+        assert _final_bestmove(worker, board) == "c7c8"
+    finally:
+        worker.close()
+
+
+def test_in_search_info_leads_with_the_longest_loss(monkeypatch: pytest.MonkeyPatch) -> None:
+    tree, rid, board = _tied_root_tree(survivor_leads=True)  # c7c8 leads visits
+    worker = _make_worker("walkers", seed=0)
+    worker._tree, worker._root_id = tree, rid
+    longest = move_to_index(chess.Move.from_uci("c7d6"), board)
+    monkeypatch.setattr(worker, "_longest_proven_loss", lambda *_a: longest)
+    try:
+        assert _in_search_lines(worker, board)[0]["pv"] == SIBLING_LONG_LINE
+        assert _final_bestmove(worker, board) == "c7d6"
+    finally:
+        worker.close()
+
+
+def test_in_search_info_leads_with_the_drawing_escape() -> None:
+    """The classic runner's survivor can be a pruned draw that is not a tree
+    child (every searched move scored below 0): the result plays it, so the
+    in-search line names it, alone, scored as the exact draw."""
+    fen, stalemate = TEMPTING_STALEMATE
+    board = chess.Board(fen)
+    tree = MCTSTree()
+    tree.reserve(4096, 32768)
+    rid = tree.add_root(0, 0.0)
+    searched = [m for m in board.legal_moves if m.uci() != stalemate]
+    tree.expand(
+        rid, np.array([move_to_index(m, board) for m in searched], np.int32),
+        np.full(len(searched), 1.0 / len(searched), np.float64),
+    )
+    leader = int(tree.find_child(rid, int(move_to_index(searched[0], board))))
+    for _ in range(5):
+        tree.backprop(np.array([rid, leader], np.int32), 0.0)
+    worker = _make_worker("classic", seed=0)
+    worker._tree, worker._root_id = tree, rid
+    worker._last_gumbel_action_idx = move_to_index(chess.Move.from_uci(stalemate), board)
+    try:
+        first = _in_search_lines(worker, board)[0]
+        assert first["pv"] == (stalemate,)
+        assert first["score_cp"] == 0
+        assert _final_bestmove(worker, board) == stalemate
+    finally:
+        worker.close()
+
 # --- review item 6: a proven-lost search with a pruned drawing move ------------
 
 # Every move but the drawing one lets the opponent mate next move.
@@ -553,12 +794,12 @@ LONGEST_LOSS = [
 def test_a_proven_lost_root_plays_the_longest_loss(path: str, fen: str, longest: str) -> None:
     if path == "classic" and fen == LONGEST_LOSS[1][0]:
         pytest.skip("classic Gumbel does not prove this root lost inside the deadline")
-    # Seeded: whether a random net's search proves the root lost in time
-    # depends on its weights.
+    # Seeded: whether a random net's search proves the root lost within the
+    # node budget depends on its weights.
     worker = _make_worker(path, seed=LONGEST_LOSS_SEED)
     try:
         # `go mate` stops once the root is proven lost (`mate_unreachable`).
-        result, _took = _timed_run(worker, fen, mate_moves=3)
+        result, _took = _timed_run(worker, fen, proof=True, mate_moves=3)
         assert worker._root_solved_status() == -1, "fixture: the root is proven lost"
         assert result.bestmove_uci == longest, (path, result.bestmove_uci, result.score_mate)
     finally:
