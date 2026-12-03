@@ -1,10 +1,10 @@
 # 2026-12-01: RL lineage mechanism readings (diagnostic, no rule)
 
 **Status: diagnostic.** These are report-only CPU readings. No rule was pre-committed and nothing is decided by them.
-Bank: `~/chess-artifacts/operations/rl-lineage-mechanism-20261201/`. `SHA256SUMS` [`b3abda6d`] covers `nets.tsv`, `inputs/`, `scripts/`, `out/`
-and `logs/` after reading 2, its kC-raw settling test, the child-encoding probe and reading 2b. Earlier manifests are
+Bank: `~/chess-artifacts/operations/rl-lineage-mechanism-20261201/`. `SHA256SUMS` [`5ab6bb7b`] covers `nets.tsv`, `inputs/`, `scripts/`, `out/`
+and `logs/` after reading 2, its kC-raw settling test, the child-encoding probe, reading 2b and reading 2c. Earlier manifests are
 kept unchanged: `SHA256SUMS.20261201` [`3b8aff76`], `.20261203` [`50acec05`], `.20261203b` [`62e08801`] and
-`.20261203c` [`abc43612`]. No per-row or output file listed in an earlier manifest has changed. Only the append-only
+`.20261203c` [`abc43612`] and `.20261203d` [`b3abda6d`]. No per-row or output file listed in an earlier manifest has changed. Only the append-only
 `logs/run_all.log` gained lines.
 
 ## Question
@@ -268,7 +268,7 @@ Only kC raw − SL and G3 − SL are in the pre-committed rule. POST-HOC, for co
 same clustered bootstrap are kC raw +3.43 [+1.17, +5.69], G3 +3.53
 [+0.99, +6.13] and kC baked +3.26 [+0.94, +5.49].
 
-**Per-net history effect** (stored − FEN-only, game-clustered; POST-HOC):
+**Per-net history effect** (stored − FEN-only, game-clustered; pre-registered as reported, not part of the rule):
 
 | Net | Effect, cp |
 |---|---|
@@ -293,12 +293,71 @@ for SL and 33.25–33.43 cp for the trained nets.
 
 **What it does not establish.**
 - Strength (see the context line above).
-- **Not measured on stored inputs:** S, fast-volume G1 (+19.2 over SL at 64 sims), gen1, O, RO, L3, W, L10, M, C1, C2,
+- **Not measured on stored inputs:** S (G1 is reading 2c), gen1, O, RO, L3, W, L10, M, C1, C2,
   D1 and D2.
 - Whether the loss is in value ranking or in calibration that the 1-ply argmax reads. The bake changes almost nothing,
   but a 1-ply argmax over expected scores is not a ranking-only measure.
 - Reading 3 (sibling ordering, a ranking measure) sees no loss for kC or G3. The two rulers differ: reading 3 uses
   clear+ pairs among scored children, while this ruler weights the chosen move's cp regret.
+
+### Reading 2c: the same stored-input reading on fast-volume G1 — PRE-COMMITTED 2026-12-03, before any G1 forward
+
+**Question.** G1 is the one net that cleared +15: +19.2 [+14.8, +23.6] over SL at 64 sims, trained on 317k fast games.
+Does it show the same ≈ +4 cp value-regret loss against SL as kC and G3?
+
+**The contrast.** G1 − SL only. Everything else is 2b's:
+- stored inputs, the same matched index, the same 3,723 positions and the same deep-SF labels;
+- paired by position, with a `game_cluster_id` bootstrap (2,000 draws, seed 20261203);
+- SL's banked `out/vr_stored_SL.jsonl` is REUSED, not re-run.
+
+**The G1 file.** The pre-committed contrast uses **G1 baked**: `rl-fast-volume/run/G1_baked.pt`, sha256
+`f14039d1f23cc9e716356d494e5214323b80341fc8de40dae635b6566fa19c4a`, read-only.
+- Why baked: play uses the baked net (bake-play Step 1), and G3 in 2b was baked.
+- Its source is the raw `arm_G1/gen_0001/train/model.pt`, sha256 `1139fc1d…`, per the bake manifest. The bake (T
+  0.5914, b +0.5100) changes only `value_wdl.net.2`.
+- G1 raw is run second, if time allows. G1 raw − SL is then **POST-HOC**: G1's b +0.51 is a large draw-mass shift, so
+  the bake may matter more here than kC's did.
+
+**Rule:**
+- **The interval is above 0.** The value-regret loss is general: it comes with RL training of this kind even when
+  strength rises.
+- **The interval is below 0.** G1 differs: game volume repaired or avoided it.
+- **The interval includes 0.** Not resolved at this n; the half-width is stated.
+
+**Known confound, stated in advance.** G1's value is calibrated to fast-game outcomes (fewer draws, a label shift),
+and the audit set is stock positions. A G1 difference may be label-distribution shift, not value quality.
+
+**Deadline.** Finished or stopped by 14:30 EST 2026-12-03, because of the fast-volume trainer smoke's RAM.
+
+**Result (read 2026-12-03, after the rule above was committed in 17977e161).**
+- Run: `scripts/run_r2c_g1.sh`, CPU only, no `/dev/dxg` holder. G1 baked ran 06:53–08:10 and G1 raw 08:10–09:57, well
+  inside the deadline.
+- Output: `out/vr_stored_G1b.jsonl` and `out/vr_stored_G1raw.jsonl` (per-position), `out/reading2c.json`
+  (`scripts/r2c_analyze.py`) and `out/reading2c_posthoc.json` (`scripts/r2c_posthoc.py`).
+
+| Contrast (stored inputs, game-clustered, 3,723 positions, 774 clusters) | Δ regret cp | Share worse / better |
+|---|---|---|
+| **G1 baked − SL (pre-committed)** | **−0.25 [−2.63, +2.23]** | 8.8 % / 8.9 % |
+| G1 raw − SL (POST-HOC) | −0.29 [−2.71, +2.22] | 8.8 % / 8.8 % |
+| G1 baked − G3 (POST-HOC) | −4.30 [−6.38, −2.38] | 7.4 % / 10.0 % |
+| G1 baked − kC raw (POST-HOC) | −4.43 [−6.35, −2.62] | 6.8 % / 9.1 % |
+
+Mean stored regret: SL 29.26, G1 baked 29.01, G1 raw 28.98 cp.
+
+**Verdict by the pre-committed rule: the interval includes 0. Not resolved at this n; the half-width is about 2.4 cp.**
+
+POST-HOC, outside the rule:
+- G1's interval excludes the ≈ +4 cp loss that kC and G3 show (its upper bound is +2.23).
+- G1 is better than G3 and kC raw on this ruler by about 4.3 cp, with intervals excluding 0.
+- So G1 does not show the lineage's value-regret loss. Whether it is better than SL is not resolved.
+- Confounds: G1 differs from kC and G3 in game count (317k fast games), 8-sim fast plies, lineage depth (1 generation from SL, against 2 for kC and 4 for G3) and label shift with recalibration (b +0.51). The gap is NOT attributed to volume.
+- The bake makes no difference here either (raw −0.29 vs baked −0.25), despite b +0.51.
+- The pre-stated confound applies: G1's value is calibrated to fast-game outcomes, and the audit set is stock positions.
+
+**Strength context:** G1 plays +19.2 [+14.8, +23.6] over SL at 64 sims and the kC/G3 lineage about +8. 1-ply value
+regret on the audit set is not strength, and ranking vs calibration is not established.
+
+**Not measured on stored inputs:** S, gen1, O, RO, L3, W, L10, M, C1, C2, D1 and D2.
 
 ### Reading 4
 
