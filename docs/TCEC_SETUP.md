@@ -596,7 +596,10 @@ GUIs truncate long lines; the self-check prints the same refusal in full, so
 
 `Syzygy50MoveRule` (default `true`): with it on, a win that the 50-move rule turns
 into a draw counts as a draw. With it off, cursed wins and blessed losses count as
-wins and losses, at the leaves and at the root. Setting it answers
+wins and losses, at the leaves and at the root. Either way, a search leaf after a
+reversible move is a tablebase win or loss only when the engine knows every position
+since the last capture or pawn move and none repeats (send the game's moves, not a
+bare FEN with a positive halfmove clock). Setting it answers
 `info string Syzygy50MoveRule set to ...`.
 
 ## 8. Positions, failures and what you will see

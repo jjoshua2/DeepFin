@@ -41,8 +41,11 @@ line for line, docs/tablebase_prober.md "UCI leaf probe"):
   repeat in the window, the exact |DTZ| falls every ply along exact-DTZ-optimal
   play (the stored DTZ need not: see `tablebase.rule50_leaf_status`), so each
   future position can match at most one window position and none reaches a
-  third occurrence. A draw stays a draw at any clock, and without the rule the
-  clock decides nothing;
+  third occurrence. A draw stays a draw at any clock. Without the rule the
+  clock bounds nothing, but the history guard still applies: a positive-clock
+  win/loss (cursed / blessed included) stands only on a known,
+  repetition-free window (the same argument, over the exact distance to
+  mate);
 * "no TB answer" (the leaf keeps the net's WDL and counts as a probe, not a
   hit): every case where python-chess raised (castling rights, a missing
   table, an illegal position) is a C ``None`` / refusal here. The cases where
@@ -178,24 +181,24 @@ class CLeafProbe(SyzygyProbe):
             if code > _CODE_MAX_WDL:
                 continue  # None / refused: no TB answer, the net's WDL stays
             value = code - 2
+            cb = boards[k]
+            clock = int(cb.halfmove_clock)
             if clock_rule:
                 # The shared 50-move rule (tablebase.rule50_leaf_status). A
                 # positive-clock win/loss is decided by the leaf's DTZ when a
                 # DTZ table covers it; otherwise unproven.
-                cb = boards[k]
-                clock = int(cb.halfmove_clock)
                 dtz = self._dtz_for_rule50(cb) if clock and abs(value) == 2 else None
                 if dtz is not None:
                     dtz_used += 1
                 status = rule50_leaf_status(value, clock, dtz=dtz)
-                if status in (1, -1) and clock and not cb.repetition_free_since_zeroing():
-                    # A repeat since the zeroing move (or a run this board
-                    # does not know) can draw a DTZ win by threefold; only a
-                    # 50-move draw is proven here.
-                    status = None
                 if status is None:
                     continue
                 value = 2 if status == 1 else -2 if status == -1 else 0
+            if clock and abs(value) >= win_thresh and not cb.repetition_free_since_zeroing():
+                # With or without the 50-move rule: a repeat since the zeroing
+                # move (or a run this board does not know) can draw a
+                # positive-clock win/loss by threefold. A draw stands.
+                continue
             answered.append((j, value))
         if dtz_used and not self.is_current():
             # A DTZ probe takes no generation: one answered after init()/free()

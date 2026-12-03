@@ -304,6 +304,35 @@ def test_a_leaf_whose_run_since_the_zeroing_move_is_unknown_gets_no_dtz_win(
     assert (rule50.hits, rule50.probes, rule50.dtz_probes) == (2, 5, 5)
 
 
+@pytest.mark.parametrize("with_indices", [False, True])
+def test_without_the_50_move_rule_a_repeat_still_withholds_a_positive_clock_win(
+    with_indices: bool,
+) -> None:
+    """``Syzygy50MoveRule`` off: the clock bounds nothing, but a threefold is
+    still a draw. Reviewer D's line read SOLVED_LOSS in this mode; it now
+    keeps the net's WDL, and so does a FEN with a positive clock and no moves.
+    A known, repetition-free run is a proven loss at any clock (no DTZ needed),
+    clock 0 needs no history, and a draw stays a draw."""
+    no_rule = CLeafProbe(tb_root.load(str(FIXTURE)), cursed_as_draw=False)
+    start = _KRK.format(stm="w", clock=0)
+    board = chess.Board(start)
+    for uci in _REPEAT_LINE:
+        board.push_uci(uci)
+    for leaf in (CBoard.from_board(board), _pushed(start, _REPEAT_LINE)):
+        assert not leaf.repetition_free_since_zeroing()
+        assert _status(no_rule, leaf, with_indices=with_indices) == 0
+    control = CBoard.from_board(_with_history(board.fen(), 7, seed=3))
+    assert _status(no_rule, control, with_indices=with_indices) == -1
+    assert _status(no_rule, _leaf("b", 80), with_indices=with_indices) == -1  # 28 + 80 > 100
+    bare = CBoard.from_board(chess.Board(_KRK.format(stm="b", clock=7)))
+    assert _status(no_rule, bare, with_indices=with_indices) == 0
+    clock_0 = CBoard.from_board(chess.Board(_KRK.format(stm="b", clock=0)))
+    assert _status(no_rule, clock_0, with_indices=with_indices) == -1
+    drawn = CBoard.from_board(chess.Board(_KPK_DRAW))  # clock 60, no moves
+    assert _status(no_rule, drawn, with_indices=with_indices) == 2
+    assert (no_rule.hits, no_rule.probes, no_rule.dtz_probes) == (4, 7, 0)
+
+
 # Reviewer D on #1619, on the production tables: stored WDL -2 / DTZ -1, one
 # ply short. At clock 99 every king move reaches clock 100 (a 50-move draw);
 # the `<= 100` rule answered LOSS.

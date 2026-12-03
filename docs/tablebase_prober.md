@@ -372,7 +372,11 @@ place of a `chess.Board(cb.fen())` + `Tablebase.probe_wdl` per leaf:
   be a 50-move draw (KRvK at clock 80 with DTZ 23 searched as a proven win
   while the root shortcut, which is clock-aware, scored it 0). At clock 0 a
   WIN/LOSS is written. A draw (including cursed / blessed) is a draw at any
-  clock. With the rule off the clock is not read.
+  clock. With the rule off the clock bounds nothing (`SyzygyProbe` does not
+  read it); `CLeafProbe` still applies the history condition below to a
+  positive-clock WIN/LOSS (cursed / blessed included), because a threefold
+  is no less a draw without the 50-move rule: reviewer D's line read SOLVED
+  LOSS in that mode before the fix.
   - `SyzygyProbe` (selfplay, arena, worker) passes no DTZ: a positive-clock
     WIN/LOSS is "no TB answer" (the leaf keeps the net's WDL; a probe, not a
     hit), lc0's clock-0 rule and the statuses of the selfplay strict probe
@@ -410,7 +414,10 @@ place of a `chess.Board(cb.fen())` + `Tablebase.probe_wdl` per leaf:
        fen ... 40 100`, no moves) does not know its run, so its positive-clock
        leaves get no WIN/LOSS until a zeroing move (their 50-move draws are
        still answered); Stockfish's `root_probe` instead treats unknown
-       history as repetition-free.
+       history as repetition-free. The condition applies with
+       `Syzygy50MoveRule` off too (every positive-clock WIN/LOSS, cursed /
+       blessed included): the argument then runs over the exact distance to
+       mate, which also falls every ply under optimal play.
   - `probe_dtz` takes no generation, so after a batch that used one,
     `is_current()` is checked and, if the set was replaced, the whole batch is
     refused (no leaf answered, `stale_batches` counts it), exactly as a stale
