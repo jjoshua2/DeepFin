@@ -102,6 +102,24 @@ def _apply_repetition_rule(tree: MCTSTree, code: int) -> None:
     tree.set_repetition_rule(int(code))
 
 
+def _zero_pad_rows(buf: np.ndarray, live: int, rows: int) -> None:
+    """Zero the bucket padding ``buf[live:rows]`` before ``rows`` go to the evaluator.
+
+    The C walk writes only a batch's ``live`` leaf rows; `_pad_for_bucket`
+    rounds the forward up to a compiled bucket, and the rest of that slice was
+    whatever the buffer last held: an earlier batch's leaves or, in a copying
+    evaluator's ``np.empty`` buffer (and an unbucketed in-place evaluator's
+    ``torch.empty`` slot), never-written memory, which reached evaluators as
+    rows with NaN in them. The relation rows sent beside them with
+    ``compute_relations`` on held an earlier batch's relations the same way.
+    Every arm slices the outputs back to ``live`` rows, so no search result
+    reads a padding row; this keeps garbage out of the forward, the reason
+    `DirectGPUEvaluator` allocates its padded inputs zeroed.
+    """
+    if rows > live:
+        buf[live:rows] = 0
+
+
 # --- opt-in duplicate telemetry (audit C17) -------------------------------
 # A GPU batch under `target_batch=0` accumulates the visits of one
 # sequential-halving round, and within a round the tree cannot update -- so
@@ -125,7 +143,8 @@ def _apply_repetition_rule(tree: MCTSTree, code: int) -> None:
 # 0.7783 here against 0.7684 there, and 0.0000 against 0.0139 on target_batch=1
 # -- that 0.0139 is pure padding, not surviving search duplication. Bucket
 # padding was UNDER-stating duplication, the reverse of the guess that prompted
-# the split.
+# the split. (Measured before `_zero_pad_rows`: pad rows are zeros now, so such an
+# evaluator would count them as duplicates of each other instead.)
 _DUP_STATS = os.environ.get("CAE_DUP_STATS", "") not in ("", "0")
 _DUP_STRIDE = max(1, int(os.environ.get("CAE_DUP_STRIDE", "1")))
 # Hash every Nth batch. Exact hashing costs ~49% on a CPU-only benchmark where
@@ -144,8 +163,8 @@ def _record_batch_dup(x: np.ndarray, n_real: int, padded: int) -> None:
 
     Hashes only the ``n_real`` rows the search actually produced. The GPU is
     handed ``padded`` rows because `_pad_for_bucket` rounds the batch up to a
-    bucket size, and the pad rows are STALE BUFFER CONTENT -- they hash as
-    duplicates of each other. Counting them would fold bucket padding into a
+    bucket size, and the pad rows are zeroed filler (`_zero_pad_rows`) -- they
+    hash as duplicates of each other. Counting them would fold bucket padding into a
     number named "duplicate rate", which is this project's signature defect: a
     quantity that does not mean what its name says. They are real GPU work, so
     they are counted, but separately, as `pad_rows`.
@@ -922,6 +941,27 @@ def _root_child_visit_sum(tree: MCTSTree, rid: int) -> int:
     return int(np.asarray(tree.get_children_visits(rid)[1]).sum())
 
 
+def _abandoned_answer(
+    survivor: int, ranked: Sequence[int], child_actions: np.ndarray,
+    child_visits: np.ndarray, legal: np.ndarray, priors: np.ndarray,
+) -> int:
+    """The move of a search ``abandon_fn`` stopped mid-round: the visit leader
+    among the completed simulations, visit ties broken by the halving score
+    (``ranked``: the round's candidates best first, re-ranked on the completed
+    simulations by `MCTSTree.abandon_gumbel_sims`); a tied child that is no
+    longer a candidate ranks after every candidate, by prior. ``survivor`` (the
+    top candidate) when nothing was visited. Never array order."""
+    legal_set = {int(a) for a in legal}
+    visits = {int(a): int(n) for a, n in zip(child_actions.tolist(), child_visits.tolist(), strict=True)
+              if int(a) in legal_set}
+    top = max(visits.values(), default=0)
+    if top <= 0:
+        return survivor
+    rank = {int(a): r for r, a in enumerate(ranked)}
+    leaders = [a for a, n in visits.items() if n == top]
+    return min(leaders, key=lambda a: (rank.get(a, len(rank)), -float(priors[a]), a))
+
+
 def _full_width_round0(
     *,
     tree: MCTSTree,
@@ -1071,6 +1111,7 @@ def run_gumbel_root_many_c(
     vloss_weight: int = 0,
     vloss_mode: int = 0,
     witness_stop_fn: Callable[[], bool] | None = None,
+    abandon_fn: Callable[[], bool] | None = None,
     root_stats_out: list[RootSearchStats | None] | None = None,
     per_game_rng: Sequence[np.random.Generator] | None = None,
     per_game_root_full_width: Sequence[bool] | None = None,
@@ -1104,6 +1145,7 @@ def run_gumbel_root_many_c(
     vloss_weight: int = 0,
     vloss_mode: int = 0,
     witness_stop_fn: Callable[[], bool] | None = None,
+    abandon_fn: Callable[[], bool] | None = None,
     root_stats_out: list[RootSearchStats | None] | None = None,
     per_game_rng: Sequence[np.random.Generator] | None = None,
     per_game_root_full_width: Sequence[bool] | None = None,
@@ -1136,6 +1178,7 @@ def run_gumbel_root_many_c(
     vloss_weight: int = 0,
     vloss_mode: int = 0,
     witness_stop_fn: Callable[[], bool] | None = None,
+    abandon_fn: Callable[[], bool] | None = None,
     root_stats_out: list[RootSearchStats | None] | None = None,
     per_game_rng: Sequence[np.random.Generator] | None = None,
     per_game_root_full_width: Sequence[bool] | None = None,
@@ -1152,6 +1195,19 @@ def run_gumbel_root_many_c(
     and selfplay supplies its stop callback. Exhaustion raises
     ``SolvedRootWitnessUnavailable`` with completed batch members preserved,
     rather than returning an unproven action as a successful search result.
+
+    ``abandon_fn`` (opt-in; the UCI engine on ``stop`` / ``ponderhit``): polled
+    after each NN batch is backed up, while the next batch is pending. A True
+    answer abandons the search there -- the pending batch is discarded
+    unevaluated and never backed up (`MCTSTree.abandon_gumbel_sims`), so every
+    visit in the tree is a completed simulation -- and the result is built
+    from the tree as it stands. Sequential halving may be mid-round then, so
+    the returned action is the visit leader among the completed simulations,
+    visit ties broken by the halving score (`_abandoned_answer`). Sequential
+    single-tree path without ``root_full_width`` only: the pipelined
+    multi-board path (64+ boards, async evaluator, no caller tree) and the
+    full-width prelude raise ``ValueError`` rather than ignore it. None: the
+    drain is unchanged.
 
     When ``tree`` and ``root_node_ids`` reuse an expanded root, its priors,
     visits, evaluations, and solved state are carried into this search. Reuse
@@ -1386,6 +1442,19 @@ def run_gumbel_root_many_c(
             )
             _mark_pipeline_full_width_warned()
         _use_pipeline = False
+  # Refuse before any evaluation: the pipeline's drain has no abandon point.
+    if _use_pipeline and abandon_fn is not None:
+        raise ValueError("run_gumbel_root_many_c: abandon_fn is supported on the single-tree "
+                         "path only, not the pipelined multi-board path")
+  # The full-width prelude runs as several native searches, each finishing in
+  # one batch, so a stop between its phases would need its own handling (and
+  # an answer rule for a search that never started halving). UCI never sets
+  # root_full_width; refuse the combination rather than half-support it.
+    if abandon_fn is not None and (
+        bool(cfg.root_full_width)
+        or (per_game_root_full_width is not None and any(bool(x) for x in per_game_root_full_width))
+    ):
+        raise ValueError("run_gumbel_root_many_c: abandon_fn is not supported with root_full_width")
 
   # Zero-copy path: when the evaluator exposes get_input_buffer + evaluate_inplace_async
   # (DirectGPUEvaluator with n_slots>=needed), we route the C tree walks to write
@@ -1828,6 +1897,7 @@ def run_gumbel_root_many_c(
                 return min(_b, buf_len)
         return min(nl, buf_len)
 
+    _abandoned = False  # set by the sequential `_drain_single` when ``abandon_fn`` fires
     if _use_pipeline:
         mid = n_boards // 2
         _grp = [list(range(mid)), list(range(mid, n_boards))]
@@ -1920,6 +1990,7 @@ def run_gumbel_root_many_c(
             while _n_leaves[g] is not None:
                 nl = int(_n_leaves[g])
                 padded = _pad_for_bucket(nl, len(_enc_bufs[g]))
+                _zero_pad_rows(_enc_bufs[g], nl, padded)
                 _record_batch_dup(_enc_bufs[g], nl, padded)
                 _live = forward_live_rows_kwargs(eval_impl, nl)
                 _tg0 = _time.perf_counter()
@@ -1983,6 +2054,7 @@ def run_gumbel_root_many_c(
       # 1) Submit GPU for group 0 (async — GPU starts working)
                 nl0 = int(_n_leaves[0])
                 padded0 = _pad_for_bucket(nl0, len(_enc_bufs[0]))
+                _zero_pad_rows(_enc_bufs[0], nl0, padded0)
                 _record_batch_dup(_enc_bufs[0], nl0, padded0)
                 _live0 = forward_live_rows_kwargs(eval_impl, nl0)
                 _tg0 = _time.perf_counter()
@@ -2042,6 +2114,7 @@ def run_gumbel_root_many_c(
                 if _n_leaves[1] is not None:
                     nl1 = int(_n_leaves[1])
                     padded1 = _pad_for_bucket(nl1, len(_enc_bufs[1]))
+                    _zero_pad_rows(_enc_bufs[1], nl1, padded1)
                     _record_batch_dup(_enc_bufs[1], nl1, padded1)
                     _live1 = forward_live_rows_kwargs(eval_impl, nl1)
                     _tg1 = _time.perf_counter()
@@ -2179,19 +2252,24 @@ def run_gumbel_root_many_c(
                  input_plane_count(cfg.input_extra_features), 8, 8),
                 dtype=_enc_dtype,
             )
-  # EncodedEvalCache opts in: rows past n_leaves are stale/uninitialised
-  # padding it would hash, evaluate and store. Every other evaluator keeps
-  # receiving the bucket-padded slice it always has.
+  # EncodedEvalCache opts in: rows past n_leaves are bucket padding it would
+  # hash, evaluate and store. Every other evaluator keeps receiving the
+  # bucket-padded slice it always has (padding zeroed by `_zero_pad_rows`).
+  # Only the final sync arm sends live rows alone; the in-place and async arms
+  # ahead of it always send `padded` rows, so an evaluator that takes either
+  # of those arms keeps its padding zeroed and counted.
         _submit_live_rows_only = (
-            not _inplace and getattr(eval_impl, "wants_unpadded_leaf_rows", False) is True
+            not _inplace
+            and not _has_async
+            and getattr(eval_impl, "wants_unpadded_leaf_rows", False) is True
         )
         _root_ids_arr = np.array(root_ids, dtype=np.int32)
         _budget_arr = np.array(budget_remaining, dtype=np.int32)
         _root_qs_arr = np.array(root_qs, dtype=np.float64)
 
         _rel_buf = (
-  # zeros (not empty): padding rows go through the forward like the
-  # zeroed enc-buffer rows; uninitialized bytes would be UB-ish noise.
+  # zeros (not empty), so no row is ever uninitialised; `_drain_single`
+  # zeroes each batch's padding rows here as it does in `_enc_buf`.
             np.zeros((len(_enc_buf), 5, 64, 64), dtype=np.uint8)
             if cfg.compute_relations else None
         )
@@ -2220,8 +2298,9 @@ def run_gumbel_root_many_c(
             return n
 
         def _drain_single(n_leaves: int | None) -> None:
-            """Evaluate and back up leaves until the started C search is done."""
-            nonlocal _t_gpu, _t_prepare, _n_gpu_calls, _n_gpu_positions
+            """Evaluate and back up leaves until the started C search is done
+            (or ``abandon_fn`` abandons it between batches)."""
+            nonlocal _t_gpu, _t_prepare, _n_gpu_calls, _n_gpu_positions, _abandoned
             tree = _seq_tree
             while n_leaves is not None:
                 n_leaves = int(n_leaves)
@@ -2234,6 +2313,11 @@ def run_gumbel_root_many_c(
                     _enc_buf, n_leaves,
                     n_leaves if (_use_legal_bf16 or _submit_live_rows_only) else padded,
                 )
+                # The compact-legal and live-rows-only arms send only live rows.
+                if not (_use_legal_bf16 or _submit_live_rows_only):
+                    _zero_pad_rows(_enc_buf, n_leaves, padded)
+                    if _rel_buf is not None:
+                        _zero_pad_rows(_rel_buf, n_leaves, padded)
                 # Every arm below that forwards `padded` rows reports the live
                 # count (forward-size diagnostics only; empty when they are off).
                 _live = forward_live_rows_kwargs(eval_impl, n_leaves)
@@ -2291,6 +2375,11 @@ def run_gumbel_root_many_c(
                     pol_all = _policy_logits_to_full(pol_all, cfg=cfg)
                     n_leaves = tree.continue_gumbel_sims(pol_all, wdl_all)
                 _t_prepare += _time.perf_counter() - _tp0
+                if abandon_fn is not None and n_leaves is not None and abandon_fn():
+                    # The batch just encoded is discarded unevaluated.
+                    tree.abandon_gumbel_sims()
+                    _abandoned = True
+                    n_leaves = None
             _bank_buffer_full([tree], buffer_rows=len(_enc_buf), n_boards=n_boards)
 
         if bool(cfg.root_full_width):
@@ -2438,6 +2527,8 @@ def run_gumbel_root_many_c(
         probs[legal] = imp_store.astype(np.float32)
 
         best_a = int(remaining[0])
+        if _abandoned:
+            best_a = _abandoned_answer(best_a, remaining, child_actions, child_visits, legal, pri)
   # Gumbel sequential halving leaves the survivor at remaining[0]; map that
   # back to its position in the full ``legal`` array (= imp_all), as the
   # Python reference does (gumbel.py). This used to be an inlined

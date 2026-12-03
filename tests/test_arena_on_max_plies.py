@@ -351,6 +351,11 @@ def test_each_loop_plays_the_rule_it_records(tmp_path: Path, rolling: bool, syzy
     assert {(g["plies"], g["termination"], g["result"]) for g in games} == {(plies, "rules", "1/2-1/2")}
     assert rec["draw_rule"] == rule                                   # recorded == played
     assert log.header["settings"].get("draw_rule", "claimable") == rule
+    # The leaf DTZ draw value enters the fingerprint only for a strict, non-legacy run:
+    # non-strict and claimable fingerprints are unchanged (review NIT 1, mutant A7).
+    dtz_draw = syzygy and rule != "claimable"
+    assert ("syzygy_leaf_dtz_draw" in log.header["settings"]) == dtz_draw
+    assert rec.get("syzygy_leaf_dtz_draw") == (arena.SYZYGY_LEAF_DTZ_DRAW if dtz_draw else None)
 
 
 @pytest.mark.usefixtures("knight_shuffle")

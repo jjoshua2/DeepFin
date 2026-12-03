@@ -248,10 +248,10 @@ SEARCH_OPTIONS: tuple[SearchOption, ...] = (
         "on walker / pucv / pool) and the later gos that search a carried "
         "tree such a search rebuilt. Which notice an option gets is judged "
         "from the path's own search, not from that routing: rpg reports NO "
-        "EFFECT, as Topk does on the PUCT paths although both routed searches "
-        "read it. Under in_tree_twofold, `go mate N` on "
-        "walker / pucv / pool hunts for a shorter mate only on a carried tree "
-        "such a search rebuilt (see scope_note).",
+        "EFFECT, as Topk does on walker / pucv / pool, although the "
+        "`searchmoves` and hunt chunks there read it. Under in_tree_twofold, "
+        "`go mate N` on walker / pucv / pool hunts for a shorter mate only on "
+        "a carried tree such a search rebuilt (see scope_note).",
         choices=tuple(REPETITION_DRAW_RULES),
     ),
     SearchOption(

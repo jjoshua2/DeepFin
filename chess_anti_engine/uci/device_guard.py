@@ -517,6 +517,9 @@ class GuardedPrimaryEvaluator:
         except BaseException as exc:
             if self.failure is None:
                 self.failure = exc
+            # A bare re-raise of the same object: its traceback keeps the failed
+            # search's tree alive, which `SearchWorker._root_visit_snapshot`'s
+            # id() comparison relies on.
             raise
 
     @property

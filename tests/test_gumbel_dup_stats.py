@@ -132,7 +132,7 @@ def test_bucket_padding_is_not_counted_as_duplication(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """`_pad_for_bucket` rounds a batch up to a bucket size, and the pad rows are
-    stale buffer content that hashes as duplicates of each other.
+    zeroed filler that hashes as duplicates of each other.
 
     Folding them into a number called "duplicate rate" would restate bucket
     padding as search redundancy -- this project's signature defect, a quantity
