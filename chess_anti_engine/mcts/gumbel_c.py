@@ -102,6 +102,24 @@ def _apply_repetition_rule(tree: MCTSTree, code: int) -> None:
     tree.set_repetition_rule(int(code))
 
 
+def _zero_pad_rows(buf: np.ndarray, live: int, rows: int) -> None:
+    """Zero the bucket padding ``buf[live:rows]`` before ``rows`` go to the evaluator.
+
+    The C walk writes only a batch's ``live`` leaf rows; `_pad_for_bucket`
+    rounds the forward up to a compiled bucket, and the rest of that slice was
+    whatever the buffer last held: an earlier batch's leaves or, in a copying
+    evaluator's ``np.empty`` buffer (and an unbucketed in-place evaluator's
+    ``torch.empty`` slot), never-written memory, which reached evaluators as
+    rows with NaN in them. The relation rows sent beside them with
+    ``compute_relations`` on held an earlier batch's relations the same way.
+    Every arm slices the outputs back to ``live`` rows, so no search result
+    reads a padding row; this keeps garbage out of the forward, the reason
+    `DirectGPUEvaluator` allocates its padded inputs zeroed.
+    """
+    if rows > live:
+        buf[live:rows] = 0
+
+
 # --- opt-in duplicate telemetry (audit C17) -------------------------------
 # A GPU batch under `target_batch=0` accumulates the visits of one
 # sequential-halving round, and within a round the tree cannot update -- so
@@ -125,7 +143,8 @@ def _apply_repetition_rule(tree: MCTSTree, code: int) -> None:
 # 0.7783 here against 0.7684 there, and 0.0000 against 0.0139 on target_batch=1
 # -- that 0.0139 is pure padding, not surviving search duplication. Bucket
 # padding was UNDER-stating duplication, the reverse of the guess that prompted
-# the split.
+# the split. (Measured before `_zero_pad_rows`: pad rows are zeros now, so such an
+# evaluator would count them as duplicates of each other instead.)
 _DUP_STATS = os.environ.get("CAE_DUP_STATS", "") not in ("", "0")
 _DUP_STRIDE = max(1, int(os.environ.get("CAE_DUP_STRIDE", "1")))
 # Hash every Nth batch. Exact hashing costs ~49% on a CPU-only benchmark where
@@ -144,8 +163,8 @@ def _record_batch_dup(x: np.ndarray, n_real: int, padded: int) -> None:
 
     Hashes only the ``n_real`` rows the search actually produced. The GPU is
     handed ``padded`` rows because `_pad_for_bucket` rounds the batch up to a
-    bucket size, and the pad rows are STALE BUFFER CONTENT -- they hash as
-    duplicates of each other. Counting them would fold bucket padding into a
+    bucket size, and the pad rows are zeroed filler (`_zero_pad_rows`) -- they
+    hash as duplicates of each other. Counting them would fold bucket padding into a
     number named "duplicate rate", which is this project's signature defect: a
     quantity that does not mean what its name says. They are real GPU work, so
     they are counted, but separately, as `pad_rows`.
@@ -1971,6 +1990,7 @@ def run_gumbel_root_many_c(
             while _n_leaves[g] is not None:
                 nl = int(_n_leaves[g])
                 padded = _pad_for_bucket(nl, len(_enc_bufs[g]))
+                _zero_pad_rows(_enc_bufs[g], nl, padded)
                 _record_batch_dup(_enc_bufs[g], nl, padded)
                 _live = forward_live_rows_kwargs(eval_impl, nl)
                 _tg0 = _time.perf_counter()
@@ -2034,6 +2054,7 @@ def run_gumbel_root_many_c(
       # 1) Submit GPU for group 0 (async — GPU starts working)
                 nl0 = int(_n_leaves[0])
                 padded0 = _pad_for_bucket(nl0, len(_enc_bufs[0]))
+                _zero_pad_rows(_enc_bufs[0], nl0, padded0)
                 _record_batch_dup(_enc_bufs[0], nl0, padded0)
                 _live0 = forward_live_rows_kwargs(eval_impl, nl0)
                 _tg0 = _time.perf_counter()
@@ -2093,6 +2114,7 @@ def run_gumbel_root_many_c(
                 if _n_leaves[1] is not None:
                     nl1 = int(_n_leaves[1])
                     padded1 = _pad_for_bucket(nl1, len(_enc_bufs[1]))
+                    _zero_pad_rows(_enc_bufs[1], nl1, padded1)
                     _record_batch_dup(_enc_bufs[1], nl1, padded1)
                     _live1 = forward_live_rows_kwargs(eval_impl, nl1)
                     _tg1 = _time.perf_counter()
@@ -2230,19 +2252,24 @@ def run_gumbel_root_many_c(
                  input_plane_count(cfg.input_extra_features), 8, 8),
                 dtype=_enc_dtype,
             )
-  # EncodedEvalCache opts in: rows past n_leaves are stale/uninitialised
-  # padding it would hash, evaluate and store. Every other evaluator keeps
-  # receiving the bucket-padded slice it always has.
+  # EncodedEvalCache opts in: rows past n_leaves are bucket padding it would
+  # hash, evaluate and store. Every other evaluator keeps receiving the
+  # bucket-padded slice it always has (padding zeroed by `_zero_pad_rows`).
+  # Only the final sync arm sends live rows alone; the in-place and async arms
+  # ahead of it always send `padded` rows, so an evaluator that takes either
+  # of those arms keeps its padding zeroed and counted.
         _submit_live_rows_only = (
-            not _inplace and getattr(eval_impl, "wants_unpadded_leaf_rows", False) is True
+            not _inplace
+            and not _has_async
+            and getattr(eval_impl, "wants_unpadded_leaf_rows", False) is True
         )
         _root_ids_arr = np.array(root_ids, dtype=np.int32)
         _budget_arr = np.array(budget_remaining, dtype=np.int32)
         _root_qs_arr = np.array(root_qs, dtype=np.float64)
 
         _rel_buf = (
-  # zeros (not empty): padding rows go through the forward like the
-  # zeroed enc-buffer rows; uninitialized bytes would be UB-ish noise.
+  # zeros (not empty), so no row is ever uninitialised; `_drain_single`
+  # zeroes each batch's padding rows here as it does in `_enc_buf`.
             np.zeros((len(_enc_buf), 5, 64, 64), dtype=np.uint8)
             if cfg.compute_relations else None
         )
@@ -2286,6 +2313,11 @@ def run_gumbel_root_many_c(
                     _enc_buf, n_leaves,
                     n_leaves if (_use_legal_bf16 or _submit_live_rows_only) else padded,
                 )
+                # The compact-legal and live-rows-only arms send only live rows.
+                if not (_use_legal_bf16 or _submit_live_rows_only):
+                    _zero_pad_rows(_enc_buf, n_leaves, padded)
+                    if _rel_buf is not None:
+                        _zero_pad_rows(_rel_buf, n_leaves, padded)
                 # Every arm below that forwards `padded` rows reports the live
                 # count (forward-size diagnostics only; empty when they are off).
                 _live = forward_live_rows_kwargs(eval_impl, n_leaves)
