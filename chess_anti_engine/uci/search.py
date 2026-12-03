@@ -43,7 +43,10 @@ from chess_anti_engine.mcts.gumbel_c import (
     run_gumbel_root_many_c,
 )
 from chess_anti_engine.mcts.search_options import MAX_CHUNK_SIMS, SEARCH_OPTIONS, SearchValue
-from chess_anti_engine.mcts.root_tactics import immediate_mate_move
+from chess_anti_engine.mcts.root_tactics import (
+    immediate_mate_move,
+    immediate_terminal_cboard_policy_or_draws,
+)
 from chess_anti_engine.mcts.puct import _value_scalar_from_wdl_logits
 from chess_anti_engine.mcts.puct_vl import PucvChunker
 from .multi_gpu_pucv_pool import ALL_DEVICES_FAILED as MULTI_GPU_ALL_DEVICES_FAILED
@@ -3000,20 +3003,65 @@ class SearchWorker:
     def root_policy_bestmove(
         self, board: chess.Board, *, searchmoves: tuple[str, ...] = (),
     ) -> str | None:
-        """The net's own top root move from the cached prior, or ``None``.
+        """The net's own top root move from the cached prior, or ``None``,
+        corrected by the root rules a search would apply (`_unsearched_root_move`).
 
-        ``Engine`` calls this when a search raises: the root NN eval is cached
-        once per search before the first chunk runs, so on essentially every
-        in-search failure the prior that would name a decent move is already in
-        memory. Returning it instead of ``next(iter(board.legal_moves))``
-        (python-chess square order — effectively a random move) is the whole
-        point; see the U2 entry in the wave-4 UCI audit.
+        ``Engine`` calls this when a search raises, and the deadline watchdog
+        before the first info line: the root NN eval is cached once per search
+        before the first chunk runs, so on essentially every in-search failure
+        the prior that would name a decent move is already in memory. Returning
+        it instead of ``next(iter(board.legal_moves))`` (python-chess square
+        order — effectively a random move) is the whole point; see the U2 entry
+        in the wave-4 UCI audit.
         """
         allowed = _allowed_root_indices(board, searchmoves)
         if allowed is not None and not allowed:
             return None
-        move = self._root_policy_move(board, allowed)
+        move = self._unsearched_root_move(board, allowed)
         return move.uci() if move is not None else None
+
+    def _unsearched_root_move(
+        self, board: chess.Board, allowed_root_indices: set[int] | None,
+    ) -> chess.Move | None:
+        """The cached prior's argmax (`_root_policy_move`), after the root rules
+        every search applies before or instead of its tree, all board checks on
+        the legal moves plus the cached root value (no evaluator call):
+
+        - a move that mates at once (`_try_immediate_checkmate`);
+        - the cached root value below 0 (lost-looking) and a move that ends the
+          game drawn on the board: the draw with the highest prior (the
+          pruned-draw fallback / drawing escape of a finished search);
+        - the cached root value above 0 (winning-looking) and the prior's top
+          move a forced draw: the best other move by the prior, if there is one
+          (every search path prunes those draws at such a root).
+
+        ``None`` exactly when `_root_policy_move` is ``None`` (no cached eval for
+        ``board``, or nothing allowed)."""
+        prior = self._root_policy_move(board, allowed_root_indices)
+        if prior is None:
+            return None
+        # One C pass over the legal moves (`CBoard.root_terminal_actions`, as
+        # the search's own root shortcuts): the watchdog answers 8 ms before
+        # the budget, and the python scan took ~1-2.4 ms of that.
+        root_cb = CBoard.from_board(board)
+        legal = {
+            int(a) for a in root_cb.legal_move_indices().tolist()
+            if allowed_root_indices is None or int(a) in allowed_root_indices
+        }
+        if not legal:
+            return prior
+        mate, draws = immediate_terminal_cboard_policy_or_draws(root_cb, sorted(legal))
+        if mate is not None:
+            return index_to_move(int(mate[1]), board)
+        wdl = self._root_wdl_logits
+        if wdl is None or self._root_pol_key != board.fen():
+            return prior
+        root_q = float(_value_scalar_from_wdl_logits(np.asarray(wdl).reshape(-1, 3)[0]))
+        if root_q < 0.0 and draws:
+            return self._root_policy_move(board, draws) or prior
+        if root_q > 0.0 and int(move_to_index(prior, board)) in draws and legal - draws:
+            return self._root_policy_move(board, legal - draws) or prior
+        return prior
 
     def child_bestmove(
         self, board: chess.Board, move: chess.Move, *, searchmoves: tuple[str, ...] = (),
@@ -3195,7 +3243,8 @@ class SearchWorker:
     def fresh_root_policy_bestmove(
         self, board: chess.Board, *, searchmoves: tuple[str, ...] = (),
     ) -> str | None:
-        """One root NN eval of ``board`` (no search), then its top legal move.
+        """One root NN eval of ``board`` (no search), then its top legal move
+        under the same root rules (`_unsearched_root_move`).
 
         The bestmove fallback's second resort, for when the cached prior is
         missing or belongs to another position. Bounded: one forward call, no
@@ -3207,7 +3256,7 @@ class SearchWorker:
         self._root_pol_logits = self._root_wdl_logits = None
         self._root_pol_key = None
         self._ensure_root_eval_cached(board, None)
-        move = self._root_policy_move(board, allowed)
+        move = self._unsearched_root_move(board, allowed)
         return move.uci() if move is not None else None
 
     def _drop_pool_root_if_support_differs(self, board: chess.Board) -> None:

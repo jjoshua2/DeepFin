@@ -445,9 +445,11 @@ nothing.
 - The drawing move and the longest loss are chosen for the answer of a finished
   search and for an answer given at once from the reused tree (a clock or
   `movetime` too short to search): there the drawing move, else the most-visited
-  move that does not allow mate in one. A move answered by the deadline watchdog
-  (the last PV's first move, or a fallback after it; section 8) does not get
-  them.
+  move that does not allow mate in one. The deadline watchdog's answer from the
+  last in-search line (section 8) gets them too: that line's first move is the
+  move the search would play at that moment. Before the first in-search line
+  the watchdog answers a fallback (section 8); the network's root policy there
+  is corrected only by the board checks described with it, not the longest loss.
 - In every search mode, and from the tablebase root shortcut, a move that mates is
   reported as `score mate 1`, and a move after which the opponent mates next move
   as `score mate -1` (not when the move makes a draw claimable), whether or not
@@ -645,14 +647,29 @@ rejected as a whole:
 **The last PV is the move played.** In every `go` that printed an `info` line
 with a `pv`, the last such line before `bestmove X` (with `MultiPV` above 1, the
 last `multipv 1` line) starts with X; for a searched move it carries X's own
-score, since in-search lines rank moves by visits and the played move need not
-lead them. A move the search did not produce (a fallback, the deadline watchdog,
+score. A move the search did not produce (a fallback, the deadline watchdog,
 a parked search, a `stop` during ponder, the previous search's choice, a
 `ponderhit` answered from the ponder tree with no time left) gets a line with only
 `depth`, `multipv 1` under `MultiPV`, and `pv` -- no score, no `nodes`. A `go`
 that printed no `pv` line at all (the watchdog answering before the first line,
 the reply when a search could not start, a clock too short to search, a refused
 `go`) is outside this guarantee.
+
+**What `multipv 1` is, and the order of the other lines.** Search info lines
+are printed at most once a second, the first about 1 s into the search, and a
+final set when the search ends. In both, the first line (`multipv 1`) is the
+move the engine would play at that moment, not the best-scoring line: the
+left-out drawing move when every searched move is lost or scores below a draw
+(a one-move line with `score cp 0`; in the final set it is the only line), else
+the move the finished search would choose: among the moves that keep a proven
+win or draw (all moves when there is none), the classic Gumbel search's
+surviving candidate, else the most-visited, the first-listed taking ties; on a
+root proven lost, the longest loss. (A ponder phase leads with the predicted
+reply instead, and `go mate` with the move of the mate it proved.) Each line
+carries its own move's score, so `multipv 1` can score BELOW `multipv 2`. The
+other lines are the remaining moves in the order the search keeps them,
+proven-win or proven-draw moves first, then by visits; neither the search lines
+nor the final set are sorted by score.
 
 **Strict startup and exit codes.**
 
@@ -665,13 +682,20 @@ the reply when a search could not start, a clock too short to search, a refused
 **A failed search never loses on time.** The move then comes from, in this
 order: the previous search's choice for this position (`source=prev_tree`, the
 tree's most-visited move at its own root, recorded between chunks), the
-network's cached root policy for this position, the previous search's choice
-recorded for the positions two plies on (`source=prev_tree`; the most-visited
+network's cached root policy for this position (with the board checks
+below), the previous search's choice recorded for the positions two plies on (`source=prev_tree`; the most-visited
 move there, except the proven win at a position the tree proved won, and a move
 that does not allow mate in one at a position it proved lost), one bounded
 fresh evaluation (its wait never runs past its own small time budget), or the
 first legal move, and says so on an `info string` with
-`bestmove_fallback_used=N source=... move=...`.
+`bestmove_fallback_used=N source=... move=...`. The root policy, cached or
+fresh, is the network's top legal move after the board checks a search makes
+at the root without a tree, all on the legal moves (about 0.2 ms): a move that
+mates at once is played; when the network's root value says the side to move is
+losing, the move that ends the game drawn on the board (stalemate, insufficient
+material, 50-move clock at 100, a third repetition) with the highest policy is
+played; when it says the side to move is winning, such a drawing move is not
+played while another move remains.
 These lines mean something went wrong and are worth a report:
 
 - `info string search error: ...`, followed by
@@ -694,9 +718,16 @@ search is past its deadline and has completed no chunk for 4 chunk times (at lea
 300 ms, at most 2 s), or unconditionally 8 ms before the real budget: the `movetime`,
 or in a clock game the remaining clock less `MoveOverheadMs` (the GUI charges its
 own pipe latency to the engine's clock). The move is a fallback, in this order:
-the last PV's first move, the previous search's choice for this position (its
-root), the cached root policy, the previous search's choice for the positions
-two plies on, or the first legal move (no fresh evaluation).
+the last in-search line's first move (the move the search would play at that
+line; see "What `multipv 1` is" above), the previous search's choice for this
+position (its root, recorded between chunks at most every 0.2 s once its
+most-visited move has 8 visits, so it can be the running search's own choice),
+the cached root policy with its board checks
+(above), the previous search's choice for the positions two plies on, or the
+first legal move (no fresh evaluation). No in-search line is printed in the
+first second of a search, so a clocked move with a shorter budget that stalls
+is answered by one of the later sources: before the first chunk completes, on a
+fresh root, that is normally the cached root policy.
 `go infinite`, `go ponder` before `ponderhit`, and pure `go nodes` / `go depth` have
 no watchdog. On a heavily loaded CPU a very short `movetime` can trip it on a
 healthy search (section 9). The 8 ms is the watchdog's wake-up latency (measured
