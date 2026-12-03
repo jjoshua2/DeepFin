@@ -449,7 +449,7 @@ echo "313a9bdf2a83491a783516769c47404c09ea3e571bf8780f1956dea2cf24e300  $L" | sh
   [ ! -e $FV/run/HOLD_COLLECT_G2 ] &&
   { [ -e $FV/run/ckcollect_2.exit.rowsmiss ] || cp -p $FV/run/ckcollect_2.exit $FV/run/ckcollect_2.exit.rowsmiss; } &&
   [ "$(cut -d' ' -f1 $FV/run/ckcollect_2.exit.rowsmiss)" = 1 ] &&
-  echo "0 $(date -Is) owner decision: Amendment 3, PR #PRNUM" > $FV/run/ckcollect_2.exit &&
+  echo "0 $(date -Is) owner decision: Amendment 3, PR #1718" > $FV/run/ckcollect_2.exit &&
   echo STEP12_OK || echo "STEP12 FAILED: stop; do not go on to step 3"
 # 3. the GPU: the fv release line is UNCHANGED (still the first fv line); five samples inside its band
 head -1 $FV/GPU_RELEASED_BY_OPERATOR                        # expect "fv idle_mib=3450 2026-12-02T20:16:08-05:00"
