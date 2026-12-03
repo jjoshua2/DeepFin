@@ -695,6 +695,35 @@ static int cboard_can_claim_threefold_repetition(const CBoard *b) {
     return 0;
 }
 
+/* Does this board know every position since the last zeroing move (pawn move
+ * or capture), and does none of them -- the current one included -- occur
+ * twice?
+ *
+ * "Know": hash_stack holds the repetition keys of the positions since the
+ * zeroing move (cboard_push clears it on a zeroing move; from_board fills it
+ * from python-chess's move stack), so it covers the whole reversible run only
+ * when it holds at least halfmove_clock entries. A board built from a FEN with
+ * a positive clock and a shorter move stack does not, so the answer is 0; so
+ * it is for a saturated stack, which stopped recording.
+ *
+ * Why (tb_leaf.CLeafProbe, #1619): a tablebase win/loss at a positive clock is
+ * decided by its DTZ only when no threefold can interfere. With no repeat in
+ * the run, every position since the zeroing move has occurred once; along a
+ * DTZ-optimal conversion the DTZ falls every ply, so its positions are all
+ * different from each other and from the current one, and each can match at
+ * most one earlier position: no position reaches a third occurrence. */
+static int cboard_repetition_free_since_zeroing(const CBoard *b) {
+    if (b->hash_stack_len >= CBOARD_HASH_STACK_MAX) return 0;
+    if ((int)b->hash_stack_len < (int)b->halfmove_clock) return 0;
+    if (cboard_is_repetition(b)) return 0;
+    return !cboard_has_repeated_history_hash(b);
+}
+
+/* repetition_free_since_zeroing() -> bool */
+static PyObject* PyCBoard_repetition_free_since_zeroing(PyCBoard *self, PyObject *Py_UNUSED(args)) {
+    return PyBool_FromLong(cboard_repetition_free_since_zeroing(&self->board));
+}
+
 /* root_terminal_actions(legal_indices, detect_draws=True)
  *   -> (mate_action, draw_actions)
  * Scans root children in one C pass. mate_action is -1 when absent.
@@ -972,6 +1001,9 @@ static PyMethodDef PyCBoard_methods[] = {
      "2-fold repetition of the current position (python-chess is_repetition(2))"},
     {"is_threefold_repetition", (PyCFunction)PyCBoard_is_threefold_repetition, METH_NOARGS,
      "3-fold repetition of the current position (python-chess is_repetition(3))"},
+    {"repetition_free_since_zeroing", (PyCFunction)PyCBoard_repetition_free_since_zeroing, METH_NOARGS,
+     "Every position since the last zeroing move is known (the hash stack covers the "
+     "halfmove clock) and none of them, the current one included, occurs twice"},
     {"has_legal_en_passant", (PyCFunction)PyCBoard_has_legal_en_passant, METH_NOARGS,
      "Is an en-passant capture available AND legal (python-chess has_legal_en_passant)"},
     {"root_terminal_actions", (PyCFunction)PyCBoard_root_terminal_actions, METH_VARARGS,
