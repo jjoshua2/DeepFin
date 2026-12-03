@@ -103,7 +103,8 @@ torch build** (exit 4) unless `CAE_TEST_ALLOW_CUDA_BUILD=1` (or `CAE_TEST_GPU=1`
 set. Use either override only when no GPU job is running. Beside a GPU job, run the
 suite with the CPU build, the locked lint/CI environment
 (`"$LINT_VENV_DIR/bin/python" -m pytest`). The torch build and the GPU regime are the
-session's first lines; the summary also says whether the process opened `/dev/dxg`.
+session's first lines; the summary also says whether the process opened `/dev/dxg`
+(the controller process only: under xdist the workers are not checked).
 
 `validate.py cpu` spreads the suite across `pytest-xdist` processes when the thread
 setting is `auto`, as in CI, and stays in one process under the default cap. Override

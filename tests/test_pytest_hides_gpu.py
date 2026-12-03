@@ -165,6 +165,18 @@ def test_session_start_refuses_a_faked_cuda_build_on_a_faked_gpu_host(monkeypatc
     conftest.pytest_sessionstart(_Session(worker=True))  # pyright: ignore[reportArgumentType]
 
 
-def test_the_real_probes_read_without_touching_the_device() -> None:
-    assert conftest.torch_cuda_build() == torch.version.cuda
-    assert conftest.host_has_gpu_device("/nonexistent/dxg") is False
+@pytest.mark.parametrize("cuda", ["12.8", None])
+def test_the_build_probe_reads_torch_version_cuda(monkeypatch: pytest.MonkeyPatch, cuda: str | None) -> None:
+    """A probe that always said None would turn the refusal off with the suite green
+    and print "CPU — safe" under the CUDA venv."""
+    monkeypatch.setattr(torch.version, "cuda", cuda)
+    assert conftest.torch_cuda_build() == cuda
+
+
+@pytest.mark.parametrize("exists", [True, False])
+def test_the_device_probe_reads_the_given_path(tmp_path: Path, exists: bool) -> None:
+    """Not the real /dev/dxg: a stand-in path that does or does not exist."""
+    device = tmp_path / "dxg"
+    if exists:
+        device.touch()
+    assert conftest.host_has_gpu_device(str(device)) is exists
