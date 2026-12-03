@@ -22,6 +22,7 @@ neither torch nor the engine, so it runs wherever the C extensions are built;
 from __future__ import annotations
 
 import random
+import types
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -32,7 +33,7 @@ import pytest
 from chess_anti_engine.encoding._lc0_ext import CBoard
 from chess_anti_engine.moves.encode import move_to_index
 from chess_anti_engine.tb import _tb_ext
-from chess_anti_engine.uci import tb_root
+from chess_anti_engine.uci import tb_leaf, tb_root
 from chess_anti_engine.uci.tb_leaf import CLeafProbe
 from tests.test_tb_prober import _TABLES, needs_tables
 
@@ -333,6 +334,45 @@ def test_without_the_50_move_rule_a_repeat_still_withholds_a_positive_clock_win(
     assert (no_rule.hits, no_rule.probes, no_rule.dtz_probes) == (4, 7, 0)
 
 
+@pytest.mark.parametrize(("code", "solved"), [(3, 1), (1, -1)])
+def test_without_the_50_move_rule_a_repeat_withholds_a_cursed_win_or_blessed_loss(
+    monkeypatch: pytest.MonkeyPatch, code: int, solved: int,
+) -> None:
+    """Rule off, a cursed win / blessed loss (WDL +-1) is a result too, and
+    the repetition guard covers it as it covers +-2. The 3-man fixture has
+    no cursed material, so a stand-in for the C WDL batch answers ``code``
+    (WDL ``code - 2``) for every board and passes the real table generation
+    through. With the rule on the same answer is a draw at any clock, even
+    on the repeat line."""
+    tables = tb_root.load(str(FIXTURE))
+    real = tb_leaf._tb_ext
+
+    def probe_wdl_batch(boards: list[CBoard], generation: int) -> bytes | None:
+        return bytes([code] * len(boards)) if generation == real.generation() else None
+
+    monkeypatch.setattr(tb_leaf, "_tb_ext", types.SimpleNamespace(
+        probe_wdl_batch=probe_wdl_batch, generation=real.generation,
+        probe_dtz=real.probe_dtz,
+    ))
+    start = _KRK.format(stm="w", clock=0)
+    board = chess.Board(start)
+    for uci in _REPEAT_LINE:
+        board.push_uci(uci)
+    repeat = CBoard.from_board(board)
+    assert not repeat.repetition_free_since_zeroing()
+    control = CBoard.from_board(_with_history(board.fen(), 7, seed=3))
+    bare = CBoard.from_board(chess.Board(_KRK.format(stm="b", clock=7)))
+    clock_0 = CBoard.from_board(chess.Board(_KRK.format(stm="b", clock=0)))
+    no_rule = CLeafProbe(tables, cursed_as_draw=False)
+    got = [_status(no_rule, cb, with_indices=False)
+           for cb in (repeat, _pushed(start, _REPEAT_LINE), control, bare, clock_0)]
+    assert got == [0, 0, solved, 0, solved]
+    assert (no_rule.hits, no_rule.probes, no_rule.dtz_probes) == (2, 5, 0)
+    rule50 = CLeafProbe(tables, cursed_as_draw=True)
+    assert [_status(rule50, cb, with_indices=True) for cb in (repeat, bare, control)] == [2, 2, 2]
+    assert rule50.dtz_probes == 0
+
+
 # Reviewer D on #1619, on the production tables: stored WDL -2 / DTZ -1, one
 # ply short. At clock 99 every king move reaches clock 100 (a 50-move draw);
 # the `<= 100` rule answered LOSS.
@@ -368,9 +408,10 @@ def test_repetition_free_since_zeroing_matches_python_chess() -> None:
     """``CBoard.repetition_free_since_zeroing`` against an independent
     python-chess oracle, on random games with pawn moves, captures, castling,
     repeats and FENs with positive clocks (one of them a window exactly one
-    position short), for boards built by ``from_board`` and by the C push. Oracle: the run since the zeroing move is known (a zeroing
-    move was played, or the start FEN's clock was 0) and no position in it,
-    the current one included, occurs twice."""
+    position short), for boards built by ``from_board`` and by the C push.
+    Oracle: the run since the zeroing move is known (a zeroing move was
+    played, or the start FEN's clock was 0) and no position in it, the
+    current one included, occurs twice."""
     rng = random.Random(20261202)
     starts = (
         "8/8/8/4k3/8/8/3K4/3R4 w - - 0 1",
