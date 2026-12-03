@@ -646,3 +646,39 @@ def test_offline_script_refuses_a_tablebase_blind_table_set(
     assert not out.exists()
     assert main(["--games", str(games), "--tables", TB, "--draw-rule", "threefold", "--out", str(out)]) == 0
     assert json.loads(out.read_text())["result"] == "1-0"
+
+
+def test_offline_script_checks_the_draw_rule_against_the_collect_manifest(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    # #1616 review n4: simple_rl games.jsonl rows carry no draw_rule, so the
+    # per-row check never fires on them; the collect's manifest says the rule.
+    from scripts.tb_rescore_games import main
+
+    games = tmp_path / "games.jsonl"
+    games.write_text(json.dumps({"start_fen": _KQK, "uci": _SHUFFLE[:3], "result": "1/2-1/2"}) + "\n")
+    out = tmp_path / "decisions.jsonl"
+
+    def run(settings: dict[str, Any] | None, rule: str) -> int:
+        manifest = tmp_path / "manifest.json"
+        manifest.write_text(json.dumps({"stage": "collect", "config": {} if settings is None else {"settings": settings}}))
+        return main(["--games", str(games), "--tables", TB, "--draw-rule", rule,
+                     "--collect-manifest", str(manifest), "--out", str(out)])
+
+    # A collect sealed before #1604 played claimable on the strict route and
+    # the genuine threefold on the native one; a newer one records its rule.
+    assert run({"syzygy": TB}, "threefold") == 2
+    assert "played under draw_rule='claimable'" in capsys.readouterr().err
+    assert not out.exists()
+    assert run({"syzygy": None}, "claimable") == 2
+    assert "played under draw_rule='threefold'" in capsys.readouterr().err
+    assert run({"syzygy": TB, "draw_rule": "threefold"}, "claimable") == 2
+    assert run(None, "threefold") == 2
+    assert "no config.settings" in capsys.readouterr().err
+    assert main(["--games", str(games), "--tables", TB, "--draw-rule", "threefold",
+                 "--collect-manifest", str(tmp_path / "absent.json"), "--out", str(out)]) == 2
+    assert not out.exists()
+    assert run({"syzygy": TB}, "claimable") == 0
+    assert run({"syzygy": None}, "threefold") == 0
+    assert run({"syzygy": TB, "draw_rule": "threefold"}, "threefold") == 0
+    assert json.loads(out.read_text())["result"] == "1-0"

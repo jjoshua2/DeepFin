@@ -33,6 +33,11 @@ native selfplay rule and #1604's default) or ``claimable`` (drawn as soon as a
 claim exists: the strict collect's rule before #1604). It is required, because
 reading claim-ended games as ``threefold`` would let an earlier tablebase
 position overwrite their natural draw. A row's own ``draw_rule`` must agree.
+simple_rl's games.jsonl rows carry no ``draw_rule``, so pass the collect's
+``manifest.json`` as ``--collect-manifest``: ``--draw-rule`` must then equal the
+rule that collect played (``claimable_outcome.recorded_collect_draw_rule``,
+which reads a collect sealed before #1604 as ``claimable`` on the strict route
+and ``threefold`` on the native one), or the script exits 2.
 
 Output: one JSON line per game with ``game_id``, ``recorded_result``,
 ``result``, ``rescored``, ``reason``, ``probed_positions``,
@@ -46,6 +51,7 @@ it, ``row_wdl_target(result, ply_index)`` below gives the row's new
 Usage:
   PYTHONPATH=. python scripts/tb_rescore_games.py --games games.jsonl \
       --openings openings/train.jsonl --draw-rule claimable \
+      --collect-manifest gen_0003/collect/manifest.json \
       --tables /path/syzygy_3-4-5:/path/syzygy_6 --out decisions.jsonl
 """
 from __future__ import annotations
@@ -61,7 +67,7 @@ from typing import Any
 import chess
 
 from chess_anti_engine.tablebase import RuleAwareRescore, rescore_game_rule_aware
-from chess_anti_engine.utils.claimable_outcome import DRAW_RULES
+from chess_anti_engine.utils.claimable_outcome import DRAW_RULES, recorded_collect_draw_rule
 from chess_anti_engine.utils.syzygy import require_tablebases
 
 _RESULTS = ("1-0", "0-1", "1/2-1/2", "*")
@@ -153,6 +159,19 @@ def rescore_games(
         yield decision_row(game, rescore_game_record(game, tables, draw_rule=draw_rule, openings=openings))
 
 
+def check_collect_draw_rule(manifest_path: Path, draw_rule: str) -> None:
+    """Raise ValueError unless ``draw_rule`` is the rule the collect behind
+    ``manifest_path`` (a simple_rl collect ``manifest.json``) was played under."""
+    manifest = json.loads(Path(manifest_path).read_text())
+    settings = (manifest.get("config") or {}).get("settings")
+    if not isinstance(settings, dict):
+        raise ValueError(f"{manifest_path} has no config.settings: not a simple_rl collect manifest")
+    played = recorded_collect_draw_rule(settings)
+    if played != draw_rule:
+        raise ValueError(f"{manifest_path}: the collect was played under draw_rule={played!r}, "
+                         f"not --draw-rule {draw_rule!r}")
+
+
 def _read_jsonl(path: Path) -> Iterator[dict[str, Any]]:
     with path.open() as fh:
         for line in fh:
@@ -177,6 +196,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--tables", required=True, help="Syzygy dirs, os.pathsep-separated")
     ap.add_argument("--draw-rule", required=True, choices=DRAW_RULES,
                     help="the game-end draw rule the games were played under")
+    ap.add_argument("--collect-manifest", type=Path, default=None,
+                    help="the simple_rl collect manifest.json the games came from; --draw-rule must match it")
     ap.add_argument("--openings", type=Path, default=None,
                     help="simple_rl openings JSONL to resolve rows' opening_id")
     ap.add_argument("--out", type=Path, required=True)
@@ -185,7 +206,9 @@ def main(argv: list[str] | None = None) -> int:
         # Every component must hold .rtbw/.rtbz files: an empty directory
         # opens fine and would report no_deciding_position for every game.
         require_tablebases(args.tables, what="--tables")
-    except ValueError as exc:
+        if args.collect_manifest is not None:
+            check_collect_draw_rule(args.collect_manifest, args.draw_rule)
+    except (ValueError, OSError) as exc:  # OSError: an unreadable --collect-manifest
         print(str(exc), file=sys.stderr)
         return 2
     openings = load_openings(args.openings) if args.openings is not None else None

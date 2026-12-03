@@ -345,8 +345,10 @@ code does not do this for you: several scripts default to no tablebases (below).
     without writing a new path. Keeping the path line while writing `last_wdl`
     is rejected as a whole reload.
   - `scripts/tb_rescore_games.py` runs the same function offline over banked game
-    logs. It needs `--draw-rule`, the rule the games were played under, and
-    refuses a `--tables` directory without tablebase files.
+    logs. It needs `--draw-rule`, the rule the games were played under; simple_rl
+    rows do not record it, so pass the collect's `manifest.json` as
+    `--collect-manifest` and the script refuses a mismatch. It also refuses a
+    `--tables` directory without tablebase files.
 
 ## Grok wrapper artifact directories
 
