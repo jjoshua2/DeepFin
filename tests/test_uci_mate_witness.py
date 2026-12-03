@@ -510,11 +510,15 @@ def test_a_stop_right_after_a_groups_first_chunk_keeps_its_proof(monkeypatch) ->
         worker.close()
 
 
-def test_a_tree_replaced_mid_hunt_ends_the_hunt_cleanly(monkeypatch) -> None:
+@pytest.mark.parametrize("walkers", [1, 2])
+def test_a_tree_replaced_mid_hunt_ends_the_hunt_cleanly(monkeypatch, walkers: int) -> None:
     """Codex P2: device recovery (`_reset_tree_keep_root_eval`, then the same
     restricted chunk rerun) replaces the tree under a hunt. The saved root ids
     belong to the dropped tree; reading them on the new one must not happen.
-    The search goes on afresh and still answers the mate in 2."""
+    The search goes on afresh and still answers the mate in 2. At walkers 2
+    the next (unrestricted) chunk is a walker chunk, which needs the fresh
+    tree's root expanded (#1670: without the rebuild it asserted and the
+    engine played an unsearched fallback move)."""
 
     def replace_tree(worker, board, *, before: bool) -> None:
         if before:
@@ -529,11 +533,12 @@ def test_a_tree_replaced_mid_hunt_ends_the_hunt_cleanly(monkeypatch) -> None:
         return hooked(self, chunk, board, stop, tb_probe, allowed, **kwargs)
 
     monkeypatch.setattr(SearchWorker, "_run_one_chunk", logged)
-    worker = _mate_worker(1, {LONG: 8.0, SHORT: -4.0})
+    worker = _mate_worker(walkers, {LONG: 8.0, SHORT: -4.0})
     try:
         result = worker.run(chess.Board(TWO_MATES), stop_event=threading.Event(),
                             deadline=Deadline(30_000), max_nodes=6000, mate_moves=2)
         assert calls[0] == 1
+        assert result.nodes > 0
         # The hunt ended with its tree: the next chunk searches the whole
         # root afresh (a stale hunt would go on with its next group).
         replaced = next(i for i, sup in enumerate(supports) if sup is not None)
