@@ -66,7 +66,10 @@ def validate_rescore_options(config: Mapping[str, object], *, outcome_mode: str)
         raise ValueError("rule50_match_v1 does not rescore results; syzygy_rescore_mode must stay last_wdl")
     syzygy_path = config.get("syzygy_path")
     if rescore_path is None and not (isinstance(syzygy_path, str) and syzygy_path.strip()):
-        raise ValueError("syzygy_rescore_mode=rule_aware needs syzygy_rescore_path or syzygy_path")
+        raise ValueError(
+            "syzygy_rescore_mode=rule_aware needs syzygy_rescore_path or syzygy_path. To turn rule_aware "
+            "off, write syzygy_rescore_mode: last_wdl: a deleted line keeps its old value in a running "
+            "or resumed trial's config")
 
 
 def refuse_unread_rescore_path(config: Mapping[str, object]) -> None:

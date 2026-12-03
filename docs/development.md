@@ -341,12 +341,17 @@ code does not do this for you: several scripts default to no tablebases (below).
     WDL than DTZ) would otherwise be skipped silently.
   - Both keys are restart-only, like `syzygy_outcome_mode`: a live edit is
     skipped with a warning and applies at the next trial restart or resume.
+    While `rule_aware` reads `syzygy_path` as its table set (no
+    `syzygy_rescore_path`), a live `syzygy_path` edit is skipped the same way,
+    and the rest of that save applies.
   - To turn it off: write `syzygy_rescore_mode: last_wdl`, DELETE the
     `syzygy_rescore_path` line, and restart. The deleted line's old value stays in
     the trial config (the overlay never removes a key); under `last_wdl` it is
     inert and logged once, and it applies again if `rule_aware` is re-enabled
     without writing a new path. Keeping the path line while writing `last_wdl`
-    is rejected as a whole reload.
+    is rejected as a whole reload. Write `last_wdl`, do not delete the mode line:
+    the deleted line keeps `rule_aware`, and if `syzygy_path` was blanked in the
+    same save the restart then refuses to start until `last_wdl` is written.
   - `scripts/tb_rescore_games.py` runs the same function offline over banked game
     logs. It needs `--draw-rule`, the rule the games were played under; simple_rl
     rows do not record it, so pass the collect's `manifest.json` as

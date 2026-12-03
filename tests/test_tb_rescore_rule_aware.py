@@ -498,6 +498,73 @@ def test_turning_rule_aware_off_survives_the_real_reloader_and_a_restart(
     assert any("is inert" in r.getMessage() for r in caplog.records), caplog.text
 
 
+def test_a_live_save_cannot_take_the_table_set_from_a_rule_aware_trial(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    # #1616 round-2 review m2, through the real reloader. With rule_aware and
+    # no syzygy_rescore_path, syzygy_path IS the rescore table set. The rescore
+    # keys are restart-only and syzygy_path is not, so a coherent save of
+    # last_wdl + `syzygy_path: ""` used to leave rule_aware with no table path
+    # and kill the trial at its next TrialConfig (class (b)); any other path
+    # change would swap the table set under an unchanged stamp. syzygy_path
+    # now waits for the restart too, while the rest of the save applies.
+    import copy
+
+    import yaml
+
+    from chess_anti_engine.tune.trainable_config_ops import _play_batch_kwargs, _reload_yaml_into_config
+    from chess_anti_engine.tune.trial_config import TrialConfig
+
+    path = tmp_path / "run.yaml"
+
+    def write(**selfplay: object) -> None:
+        path.write_text(yaml.safe_dump({"selfplay": selfplay}))
+
+    write(syzygy_path=TB, syzygy_rescore_mode="rule_aware", temperature=1.0)
+    config: dict[str, Any] = {}
+    _reload_yaml_into_config(config, str(path), live_reload=False)  # launch
+    other = str(tmp_path / "other_tables")
+    saves = {
+        "revert": {"syzygy_rescore_mode": "last_wdl", "syzygy_path": ""},
+        "mode_line_deleted": {"syzygy_path": ""},
+        "table_set_swapped": {"syzygy_rescore_mode": "rule_aware", "syzygy_path": other},
+    }
+    for name, save in saves.items():
+        live = copy.deepcopy(config)
+        write(**save, temperature=0.5)
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            _reload_yaml_into_config(live, str(path), live_reload=True)
+        assert (live["syzygy_rescore_mode"], live["syzygy_path"]) == ("rule_aware", TB), name
+        assert live["temperature"] == 0.5, name  # the rest of the save applied
+        assert any("syzygy_path changed" in r.getMessage() and "requires restart" in r.getMessage()
+                   for r in caplog.records), (name, caplog.text)
+        game = _play_batch_kwargs(TrialConfig.from_dict(live))["game"]
+        assert rule_aware_rescore_path(game) == TB, name
+
+        # Restart / --resume: the startup overlay applies the save whole.
+        restarted = copy.deepcopy(live)
+        if name == "mode_line_deleted":  # rule_aware stays; refused at start, with the recipe
+            _reload_yaml_into_config(restarted, str(path), live_reload=False)
+            with pytest.raises(ValueError, match="write syzygy_rescore_mode: last_wdl"):
+                TrialConfig.from_dict(restarted)
+            continue
+        _reload_yaml_into_config(restarted, str(path), live_reload=False)
+        assert restarted["syzygy_path"] == save["syzygy_path"], name
+        tc = TrialConfig.from_dict(restarted)
+        assert tc.syzygy_rescore_mode == save["syzygy_rescore_mode"], name
+
+    # With its own syzygy_rescore_path, rule_aware does not read syzygy_path,
+    # which then stays live-reloadable.
+    write(syzygy_path=TB, syzygy_rescore_mode="rule_aware", syzygy_rescore_path=TB)
+    pinned: dict[str, Any] = {}
+    _reload_yaml_into_config(pinned, str(path), live_reload=False)
+    write(syzygy_path="", syzygy_rescore_mode="rule_aware", syzygy_rescore_path=TB)
+    _reload_yaml_into_config(pinned, str(path), live_reload=True)
+    assert pinned["syzygy_path"] == ""
+    assert rule_aware_rescore_path(_play_batch_kwargs(TrialConfig.from_dict(pinned))["game"]) == TB
+
+
 def test_the_rescore_keys_are_restart_only_like_the_outcome_mode(
     tmp_path: Path, caplog: pytest.LogCaptureFixture,
 ) -> None:

@@ -364,14 +364,17 @@ class GameConfig:
   # "rule_aware" (opt-in, OWNER DECISION: changes labels when enabled): a game
   # the board ended by rule keeps its result; otherwise the EARLIEST position
   # the shared 50-move rule decides (`tablebase.rescore_game_rule_aware`; no
-  # rule of its own; the natural outcome is read under the native threefold
-  # rule). `syzygy_rescore_path` is the table set that mode probes (None =
-  # syzygy_path); it may be LARGER than the set the game was generated with.
+  # rule of its own; the natural outcome is read under the game's draw_rule,
+  # "threefold" off the strict route). `syzygy_rescore_path` is the table set
+  # that mode probes (None = syzygy_path); it may be LARGER than the set the
+  # game was generated with.
   # A GameConfig with a rescore path but no rule_aware is refused (builders
   # drop a stale one first: utils.syzygy_config.effective_rescore_path), and
-  # play_batch refuses a rule_aware table path that holds no tables. The shard
-  # stamp then reads "<syzygy_outcome_mode>+rule_aware". Refused on the strict
-  # route. Restart-only on the trainer, like syzygy_outcome_mode.
+  # play_batch refuses a rule_aware table set without WDL and DTZ for every
+  # table (tablebase.require_rule_aware_tables). The shard stamp then reads
+  # "<syzygy_outcome_mode>+rule_aware". Refused on the strict route.
+  # Restart-only on the trainer, like syzygy_outcome_mode (and syzygy_path
+  # too while rule_aware reads it as its table set).
     syzygy_rescore_mode: str = "last_wdl"
     syzygy_rescore_path: str | None = None
   # If true, end the game as soon as the position becomes TB-eligible and
