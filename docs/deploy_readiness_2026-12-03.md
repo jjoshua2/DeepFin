@@ -116,9 +116,9 @@ sha256 by other runtimes. Never copy `.so` files in from anywhere.
 ```bash
 bash <<'EOF'
 set -euo pipefail
-DEPLOY=/home/josh/projects/chess-worktrees/deploy-main
+DEPLOY=$HOME/projects/chess-worktrees/deploy-main
 cd "$DEPLOY"
-[ "$(pwd -P)" != /home/josh/projects/chess ] || { echo "REFUSE: this is the live checkout" >&2; exit 2; }
+[ "$(pwd -P)" != $HOME/projects/chess ] || { echo "REFUSE: this is the live checkout" >&2; exit 2; }
 case "$(git rev-parse --abbrev-ref HEAD)" in ops/live-*) echo "REFUSE: this is a live branch" >&2; exit 2 ;; esac
 python3 scripts/build_production_extensions.py
 PYTHONPATH=. python3 scripts/check_c_extensions_fresh.py --min-gcc-major 15 --require-production-recipe --check-symbols
@@ -230,12 +230,12 @@ EOF
      ```bash
      bash <<'EOF'
      set -euo pipefail
-     LIVE_RUN=/home/josh/projects/chess/runs/pbt2_small
-     HDIR=/home/josh/projects/chess/data/harvest
-     FROZEN=/home/josh/chess-artifacts/rollback/live_727
-     LIVE_CHECKOUT=/home/josh/projects/chess
+     LIVE_RUN=$HOME/projects/chess/runs/pbt2_small
+     HDIR=$HOME/projects/chess/data/harvest
+     FROZEN=$HOME/chess-artifacts/rollback/live_727
+     LIVE_CHECKOUT=$HOME/projects/chess
      refuse() { echo "REFUSE: $*" >&2; exit 2; }
-     ROOTS="/home/josh/projects/chess/runs/pbt2_small/server /home/josh/chess-artifacts/runs/pbt2_small_resume/server"
+     ROOTS="$HOME/projects/chess/runs/pbt2_small/server $HOME/chess-artifacts/runs/pbt2_small_resume/server"
      PORT=45453
      PIDFILE=/tmp/chess_training.pid
      SELF=" $$ "; q=$$   # this shell and its ancestors are never "of this run"
@@ -338,7 +338,7 @@ EOF
      `_yaml_config_path`. With #1685 the table holds as written. Without it, every yaml-key row follows
      the **live** yaml, not the deploy copy.
    - **Which file the operator edits:**
-     - always the deploy copy `PINNED` (`/home/josh/projects/chess-worktrees/deploy-main/configs/pbt2_small_live_pinned.yaml`);
+     - always the deploy copy `PINNED` (`~/projects/chess-worktrees/deploy-main/configs/pbt2_small_live_pinned.yaml`);
      - for decision A and B alike;
      - for window 1 (the pin) and window 2 (`rule50_v1`, then a restart);
      - never `<live>/configs/pbt2_small.yaml`.
@@ -363,7 +363,7 @@ reverts nothing.
 | Key | Value in the live yaml | Who uses it | Under "resume from a copy" |
 |---|---|---|---|
 | `_yaml_config_path` (not a yaml key: `run.py` records `--config`) | `<live>/configs/pbt2_small.yaml` | trial: re-reads this yaml at startup and every iteration (`trainable.py:913`); every yaml-key row below comes from it. | Follows `TRAIN_CONFIG` **only with #1685** (blocker 2), in place too. Proof: the `[trial] yaml:` line in gate 1. |
-| `work_dir` | `runs/pbt2_small` (relative to the cwd) | `run.py`: Ray experiment path `<work_dir>/tune`. `train.sh`'s `TRAIN_WORK_DIR` only drives its auto-resume test; `run.py` does not read it. | **Must be the copy's absolute path.** **In place it must also be made absolute** (`/home/josh/projects/chess/runs/pbt2_small`): relative, it resolves under the deploy checkout. This is the one path that cannot stay as it is in either case. If it is wrong, `--resume` finds no state and starts a FRESH trial (see the launch gate below; #1685 turns that into a refusal). |
+| `work_dir` | `runs/pbt2_small` (relative to the cwd) | `run.py`: Ray experiment path `<work_dir>/tune`. `train.sh`'s `TRAIN_WORK_DIR` only drives its auto-resume test; `run.py` does not read it. | **Must be the copy's absolute path.** **In place it must also be made absolute** (`~/projects/chess/runs/pbt2_small`): relative, it resolves under the deploy checkout. This is the one path that cannot stay as it is in either case. If it is wrong, `--resume` finds no state and starts a FRESH trial (see the launch gate below; #1685 turns that into a refusal). |
 | `distributed_server_root_override` | `<live>/runs/pbt2_small/server` | driver (launch-fixed): the server root, the password file and `server.log`. Its derived key is frozen in the trial (blocker 2). | Repoint to the copy's server dir. With the code fix, the trial follows; without it, it does not. |
 | `tune_replay_root_override` | `<live>/runs/pbt2_small/replay` | trial (`replay_exchange.py`): replay shards are written and trimmed here. | Repoint to the copy's replay dir. The trial re-reads it at startup. The #1653/#1664/#1671 replay check then compares against the recorded identity (`unrecorded` for 727). |
 | `distributed_worker_shared_cache_dir` | `<live>/runs/pbt2_small/server/worker_cache` | workers and server: cache files written. | Repoint to the copy. Left as it is, workers write into `<live>`. |
@@ -376,9 +376,9 @@ Read-only inputs (`stockfish_path`, opening books, the FEN list, Syzygy, era pro
 
 **Launch, then a hard GO/abort gate** (owner's go, GPU free, no other `train.sh` live).
 
-The run directory being resumed is `/home/josh/chess-artifacts/runs/pbt2_small_resume` under decision B
-(after #1685), or `/home/josh/projects/chess/runs/pbt2_small` in place. The deploy checkout is
-`/home/josh/projects/chess-worktrees/deploy-main`, with the pinned yaml at
+The run directory being resumed is `~/chess-artifacts/runs/pbt2_small_resume` under decision B
+(after #1685), or `~/projects/chess/runs/pbt2_small` in place. The deploy checkout is
+`~/projects/chess-worktrees/deploy-main`, with the pinned yaml at
 `configs/pbt2_small_live_pinned.yaml` in it. Edit
 the variable lines at the top of a block, and only those, if you use other paths.
 
@@ -387,8 +387,8 @@ the variable lines at the top of a block, and only those, if you use other paths
    ```bash
    bash <<'EOF'
    set -euo pipefail
-   FROZEN=/home/josh/chess-artifacts/rollback/live_727
-   COPY=/home/josh/chess-artifacts/runs/pbt2_small_resume
+   FROZEN=$HOME/chess-artifacts/rollback/live_727
+   COPY=$HOME/chess-artifacts/runs/pbt2_small_resume
    refuse() { echo "REFUSE: $*" >&2; exit 2; }
    listing() {
      [ -d "$1" ] && [ -n "$(ls -A "$1")" ] || refuse "missing or empty dir: $1"
@@ -415,7 +415,7 @@ the variable lines at the top of a block, and only those, if you use other paths
      marker files. They are gitignored, so a fresh deploy checkout does not have them. Without them, on
      main `train.sh start` would start `ratchet_loop.sh` (`train.sh:224-231`). Past `MIN_ITER=5`
      (`ratchet_loop.sh:70`) it pauses training for arenas through `pause_window.sh`. The owner made the
-     ratchet manual-only (the marker's own text: "Disabled 2026-08-10 by Josh's decision"), and arenas
+     ratchet manual-only (the marker records the owner's decision of 2026-08-10), and arenas
      beside training have OOMed the run before.
    - **Every marker that disables or pauses an observer or loop.** I searched `train.sh`, the three
      observer scripts and all of `scripts/` on main for `-f`/`-e` tests of dotfiles and of
@@ -437,8 +437,8 @@ the variable lines at the top of a block, and only those, if you use other paths
      ```bash
    bash <<'EOF'
    set -euo pipefail
-   LIVE_CHECKOUT=/home/josh/projects/chess
-   DEPLOY=/home/josh/projects/chess-worktrees/deploy-main
+   LIVE_CHECKOUT=$HOME/projects/chess
+   DEPLOY=$HOME/projects/chess-worktrees/deploy-main
    SENTINELS=".ratchet_disabled .monitor_fen_disabled scratchpad/live_read/monitor/auto_feed_disabled"
    refuse() { echo "REFUSE: $*" >&2; exit 2; }
    [ "$(cd "$DEPLOY" && pwd -P)" != "$(cd "$LIVE_CHECKOUT" && pwd -P)" ] || refuse "DEPLOY is the live checkout"
@@ -509,15 +509,15 @@ the variable lines at the top of a block, and only those, if you use other paths
    ```bash
    bash <<'EOF'
    set -euo pipefail
-   DEPLOY=/home/josh/projects/chess-worktrees/deploy-main
-   RUN=/home/josh/chess-artifacts/runs/pbt2_small_resume   # in place: /home/josh/projects/chess/runs/pbt2_small
-   PINNED=/home/josh/projects/chess-worktrees/deploy-main/configs/pbt2_small_live_pinned.yaml
-   FROZEN=/home/josh/chess-artifacts/rollback/live_727
+   DEPLOY=$HOME/projects/chess-worktrees/deploy-main
+   RUN=$HOME/chess-artifacts/runs/pbt2_small_resume   # in place: $HOME/projects/chess/runs/pbt2_small
+   PINNED=$HOME/projects/chess-worktrees/deploy-main/configs/pbt2_small_live_pinned.yaml
+   FROZEN=$HOME/chess-artifacts/rollback/live_727
    LOG=/tmp/chess_training.log
    SENTINELS=".ratchet_disabled .monitor_fen_disabled scratchpad/live_read/monitor/auto_feed_disabled"
    WAIT_S=3600
    refuse() { echo "REFUSE: $*" >&2; exit 2; }
-   ROOTS="/home/josh/projects/chess/runs/pbt2_small/server /home/josh/chess-artifacts/runs/pbt2_small_resume/server"
+   ROOTS="$HOME/projects/chess/runs/pbt2_small/server $HOME/chess-artifacts/runs/pbt2_small_resume/server"
    PORT=45453
    PIDFILE=/tmp/chess_training.pid
    SELF=" $$ "; q=$$   # this shell and its ancestors are never "of this run"
@@ -609,8 +609,8 @@ the variable lines at the top of a block, and only those, if you use other paths
    Also check:
    - `/proc/<pid>/maps` of the driver and trial shows `.so` files from the deploy checkout;
    - the first iteration ingests rows (`pos_added > 0` in the trial's status CSV);
-   - under decision B, nothing under `/home/josh/projects/chess/runs/pbt2_small/server` or
-     `/home/josh/projects/chess/data/harvest` changed mtime.
+   - under decision B, nothing under `~/projects/chess/runs/pbt2_small/server` or
+     `~/projects/chess/data/harvest` changed mtime.
 4. **Abort.** First stop everything of this run with the stop block below (an owner step). Then restore.
    - **Why `train.sh stop` alone is not enough.** It returns `Not running` as soon as the driver PID is
      gone (`train.sh:234-237`), and skips the worker drain, `ray stop` and the orphan pass
@@ -717,13 +717,13 @@ the variable lines at the top of a block, and only those, if you use other paths
      ```bash
      bash <<'EOF'
      set -euo pipefail
-     DEPLOY=/home/josh/projects/chess-worktrees/deploy-main
-     LIVE_CHECKOUT=/home/josh/projects/chess
-     ROOTS="/home/josh/projects/chess/runs/pbt2_small/server /home/josh/chess-artifacts/runs/pbt2_small_resume/server"
+     DEPLOY=$HOME/projects/chess-worktrees/deploy-main
+     LIVE_CHECKOUT=$HOME/projects/chess
+     ROOTS="$HOME/projects/chess/runs/pbt2_small/server $HOME/chess-artifacts/runs/pbt2_small_resume/server"
      PORT=45453
      EXPECT=live   # which driver this stop is for: live (the old deployment, before the deploy) or deploy (after it)
-     PINNED=/home/josh/projects/chess-worktrees/deploy-main/configs/pbt2_small_live_pinned.yaml
-     LIVE_YAML=/home/josh/projects/chess/configs/pbt2_small.yaml   # the old deployment's train.sh default, relative to its cwd
+     PINNED=$HOME/projects/chess-worktrees/deploy-main/configs/pbt2_small_live_pinned.yaml
+     LIVE_YAML=$HOME/projects/chess/configs/pbt2_small.yaml   # the old deployment's train.sh default, relative to its cwd
      PIDFILE=/tmp/chess_training.pid   # SHARED by every checkout's train.sh
      STOP_MARKER=/tmp/chess_training.intentional_stop   # train.sh:29; recover_stall.sh refuses while it exists
      WATCH_S=30   # after STOPPED: no new driver, helper or observer may appear for this long
@@ -800,7 +800,9 @@ the variable lines at the top of a block, and only those, if you use other paths
        [ "${#A[@]}" -ge 2 ] || return 1
        case "${A[0]}" in bash|/bin/bash|/usr/bin/bash) ;; *) return 1 ;; esac
        case "${A[1]} ${A[2]:-}" in
-         "scripts/recover_stall.sh "*|"./scripts/train.sh start"|"./scripts/train.sh restart"|"./scripts/train.sh salvage-restart") ;;
+         "scripts/recover_stall.sh "*) ;;
+         "./scripts/train.sh start"|"./scripts/train.sh restart"|"./scripts/train.sh salvage-restart") ;;
+         "scripts/train.sh start"|"scripts/train.sh restart"|"scripts/train.sh salvage-restart") ;;   # `bash scripts/train.sh start`
          *) return 1 ;;
        esac
        case "$(readlink "/proc/$1/cwd")" in "$DEPLOY"|"$LIVE_CHECKOUT") return 0 ;; esac
@@ -882,17 +884,17 @@ the variable lines at the top of a block, and only those, if you use other paths
      `<run>/tune` that the next `--resume` would pick up, plus replay and server writes and new per-PID
      harvest files.
    - The blocks move the affected dirs into a quarantine dir
-     `/home/josh/chess-artifacts/rollback/aborted_<time>_<pid>`, restore from the freeze and compare
+     `~/chess-artifacts/rollback/aborted_<time>_<pid>`, restore from the freeze and compare
      against the freeze's manifest files. Nothing is deleted.
    - **Decision B (copy):**
      ```bash
      bash <<'EOF'
      set -euo pipefail
-     FROZEN=/home/josh/chess-artifacts/rollback/live_727
-     COPY=/home/josh/chess-artifacts/runs/pbt2_small_resume
-     Q=/home/josh/chess-artifacts/rollback/aborted_$(date +%Y%m%dT%H%M%S)_$$
+     FROZEN=$HOME/chess-artifacts/rollback/live_727
+     COPY=$HOME/chess-artifacts/runs/pbt2_small_resume
+     Q=$HOME/chess-artifacts/rollback/aborted_$(date +%Y%m%dT%H%M%S)_$$
      refuse() { echo "REFUSE: $*" >&2; exit 2; }
-     ROOTS="/home/josh/projects/chess/runs/pbt2_small/server /home/josh/chess-artifacts/runs/pbt2_small_resume/server"
+     ROOTS="$HOME/projects/chess/runs/pbt2_small/server $HOME/chess-artifacts/runs/pbt2_small_resume/server"
      PORT=45453
      PIDFILE=/tmp/chess_training.pid
      SELF=" $$ "; q=$$   # this shell and its ancestors are never "of this run"
@@ -952,12 +954,12 @@ the variable lines at the top of a block, and only those, if you use other paths
      ```bash
      bash <<'EOF'
      set -euo pipefail
-     LIVE_RUN=/home/josh/projects/chess/runs/pbt2_small
-     HDIR=/home/josh/projects/chess/data/harvest
-     FROZEN=/home/josh/chess-artifacts/rollback/live_727
-     Q=/home/josh/chess-artifacts/rollback/aborted_$(date +%Y%m%dT%H%M%S)_$$
+     LIVE_RUN=$HOME/projects/chess/runs/pbt2_small
+     HDIR=$HOME/projects/chess/data/harvest
+     FROZEN=$HOME/chess-artifacts/rollback/live_727
+     Q=$HOME/chess-artifacts/rollback/aborted_$(date +%Y%m%dT%H%M%S)_$$
      refuse() { echo "REFUSE: $*" >&2; exit 2; }
-     ROOTS="/home/josh/projects/chess/runs/pbt2_small/server /home/josh/chess-artifacts/runs/pbt2_small_resume/server"
+     ROOTS="$HOME/projects/chess/runs/pbt2_small/server $HOME/chess-artifacts/runs/pbt2_small_resume/server"
      PORT=45453
      PIDFILE=/tmp/chess_training.pid
      SELF=" $$ "; q=$$   # this shell and its ancestors are never "of this run"
