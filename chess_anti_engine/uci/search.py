@@ -3532,7 +3532,17 @@ class SearchWorker:
 
     def _root_visit_snapshot(self) -> tuple[int, int | None, int | None, int]:
         """``(tree identity, root id, tree repetition rule, root visits)``
-        before a chunk."""
+        before a chunk.
+
+        ``id(tree)`` is a sound identity only because the measured tree stays
+        alive until every comparison with it, so no tree built in between can
+        take its address. Inside `_run_one_chunk`, `self._tree` holds it until
+        the runner returns it (or a tree built while it was still held). The
+        go loop's witness snapshot also spans the in-chunk resets: a failed
+        primary's (`_run_restricted_chunk_beside_pool`; `guarded.failure`'s
+        traceback still holds the runner frame and its tree) and a retired
+        root-parallel pool's (the kept pool's `_state` holds it). Keeping the
+        tree itself here would hold a dropped tree's memory past the chunk."""
         tree = self._tree
         rule = None if tree is None else int(tree.get_repetition_rule())
         return id(tree), self._root_id, rule, self._root_visit_total()
