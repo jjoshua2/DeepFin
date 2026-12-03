@@ -404,8 +404,21 @@ def _walker_descend(tree: MCTSTree, rid: int, board: chess.Board) -> tuple[Any, 
     return path, legal, term_q
 
 
-def _batch_descend(tree: MCTSTree, rid: int, board: chess.Board, n: int = 8) -> dict[str, Any]:
-    """One batched descent of ``n`` leaves, as the UseVL / pool chunker runs it."""
+# A tablebase piece limit for the `_tb` descents (what production calls once a
+# tablebase is loaded). These positions have more pieces, so no leaf is probed.
+_TB_MAX_PIECES = 5
+
+
+def _walker_descend_tb(tree: MCTSTree, rid: int, board: chess.Board) -> None:
+    enc = np.zeros((1, _PUCT_PLANES, 8, 8), dtype=np.float32)
+    tree.walker_descend_puct_tb(rid, _cb(board), *_PUCT_ARGS, enc, _TB_MAX_PIECES)
+
+
+def _batch_descend(
+    tree: MCTSTree, rid: int, board: chess.Board, n: int = 8, *, tb: bool = False,
+) -> dict[str, Any]:
+    """One batched descent of ``n`` leaves, as the UseVL / pool chunker runs it
+    (``tb``: its tablebase variant)."""
     bufs: dict[str, Any] = {
         "n": n,
         "enc": np.zeros((n, _PUCT_PLANES, 8, 8), dtype=np.float32),
@@ -417,10 +430,12 @@ def _batch_descend(tree: MCTSTree, rid: int, board: chess.Board, n: int = 8) -> 
         "term_qs": np.zeros(n, dtype=np.float64),
         "is_term": np.zeros(n, dtype=np.int8),
     }
-    assert tree.batch_descend_puct(
-        rid, _cb(board), n, *_PUCT_ARGS, bufs["enc"], bufs["leaf_ids"], bufs["path_buf"],
-        bufs["path_lens"], bufs["legal_buf"], bufs["legal_lens"], bufs["term_qs"], bufs["is_term"],
-    ) == n
+    out = (bufs["enc"], bufs["leaf_ids"], bufs["path_buf"], bufs["path_lens"],
+           bufs["legal_buf"], bufs["legal_lens"], bufs["term_qs"], bufs["is_term"])
+    if tb:
+        tree.batch_descend_puct_tb(rid, _cb(board), n, _TB_MAX_PIECES, *_PUCT_ARGS, *out)
+    else:
+        assert tree.batch_descend_puct(rid, _cb(board), n, *_PUCT_ARGS, *out) == n
     return bufs
 
 
@@ -435,6 +450,9 @@ _FORGETTING_OPS = {
     "search_on_two_roots": _two_root_search,
     "walker_descend_puct": _walker_descend,
     "batch_descend_puct": _batch_descend,
+    # The `_tb` variants share each body's forget today; a split must keep it.
+    "walker_descend_puct_tb": _walker_descend_tb,
+    "batch_descend_puct_tb": lambda t, r, b: _batch_descend(t, r, b, tb=True),
 }
 
 
