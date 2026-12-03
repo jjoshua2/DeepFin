@@ -1530,10 +1530,12 @@ def _resume_state_columns(restore: Any, trainer: Any) -> dict[str, Any]:
     if not same_trial_resume or report is None:
         torch_rng = "not_checked"
     elif getattr(report, "torch_rng_restored", False):
-        torch_rng = (
-            "cpu_only_cuda_skipped" if getattr(report, "torch_rng_cuda_skipped", False)
-            else "restored"
-        )
+        if getattr(report, "torch_rng_cuda_skipped", False):
+            torch_rng = "cpu_only_cuda_skipped"
+        elif getattr(report, "torch_rng_cuda_unrecorded", False):
+            torch_rng = "cpu_only_cuda_unrecorded"
+        else:
+            torch_rng = "restored"
     elif getattr(trainer, "resume_accepted_rng_reset", False):
         torch_rng = "accepted_reset"
     elif getattr(report, "torch_rng_recorded", False):

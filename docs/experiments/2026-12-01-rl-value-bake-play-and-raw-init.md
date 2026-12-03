@@ -1,9 +1,127 @@
-# RL: does the value bake still help play, and does training from the raw parent help? (registered, not launched)
+# RL: does the value bake still help play, and does training from the raw parent help? (step 1 read 12-02: keep the bake for play; step 2 not launched)
 
-Record only. Nothing has been launched and no launcher has been written yet; the section "What the launcher needs" says
-what one must do. Both steps run at the deep/fast pin `d08b03adb`
+Registered as a record only (12-01). Step 1 was launched on 12-02 and read the same day (verdict below). Step 2 has no
+launcher and is not launched; the section "What the launcher needs" says what one must do. Both steps run at the deep/fast pin `d08b03adb`
 (`~/projects/chess-worktrees/rl-deep-fast-d08b03adb`, read only), where every lineage net was trained, baked and
 played. No `TrainerConfig` / `TrainSettings` field is added, and the live fast-volume proof is not touched.
+
+## Step 1 verdict (read 2026-12-02): baked better, keep the bake for play
+
+**Verdict by the pre-committed rule: "baked better", so the bake stays for play.** The rule is applied to the banked
+finals only, by `BP/bp_check.py verdict`. Both pairs resolve with the same sign, so the sign-conflict clause (checked
+first) does not fire. The pooled UB95 is −19.52 < 0, so the pooled rule reads "baked better".
+
+E = Elo(raw − baked), at 64 sims, seat-balanced, 6,400 games per seat, paired by opening:
+
+| pair | look seed | games | E [95 % CI] | SE |
+|---|---|---:|---|---:|
+| G3 (raw `7ba1e971…` vs `G3_baked.pt` `f2b8022f…`) | 2026120201 | 12,800 | **−20.22 [−24.51, −15.93]** | 2.19 |
+| O (raw `94ce9216…` vs `O_baked.pt` `b17c290e…`) | 2026120202 | 12,800 | **−24.89 [−29.19, −20.59]** | 2.19 |
+| **pooled** (mean of the two E; SE = ½√(SE₁² + SE₂²)) | | 25,600 | **−22.56 [−25.59, −19.52]** | 1.55 |
+
+The pooled interval treats the two pairs as independent, as registered. A robustness check that is not part of the rule
+uses the largest possible positive covariance between the pairs, SE = ½(SE₁ + SE₂) = 2.19. Even then the UB is −18.26,
+still below 0. No seat had a max-plies draw (0 of 25,600 games), so `HOLD_MAXPLIES` did not fire.
+
+**Answer to the owner's question of 12-01** ("not convinced we need to rescale to be like SL … might be outdated"): **for
+PLAY at 64 sims, the recalibration is worth about 20–25 Elo on these two outcome-only nets.** Playing them raw costs that
+much.
+
+**Banked finals** (sha256 read from disk on 12-02; paths relative to `BP/run/`):
+
+| file | sha256 |
+|---|---|
+| `arenas/rawG3/rawG3_1_A.games.jsonl` (seat A: raw is the candidate) | `d00b47f03c8aadcbeca42ed04ab74afe2028c5744006096a6c126c8fee81c8c5` |
+| `arenas/rawG3/rawG3_1_B.games.jsonl` (seat B: baked is the candidate) | `1fcba248381cc963dd10e29cac8f1ae2186abd65b781bb1049d54ffd91ef60ee` |
+| `arenas/rawO/rawO_1_A.games.jsonl` | `2fb6f2953af40fff4f7621afe7e0148a1b957437ffb2e61f261bdd8860f9c336` |
+| `arenas/rawO/rawO_1_B.games.jsonl` | `9c5ea14de03fcb0f498d78f09fb02d4d61d8874e7b546184d3559177bf22cf90` |
+| `arenas/rawG3/rawG3_1_A.pergame.jsonl` | `4f70b659f1b6cf8685c4b786a970a35ace104f6429203c9b01348bb3e88aa55a` |
+| `arenas/rawG3/rawG3_1_B.pergame.jsonl` | `fd5de692da8c643861191252d5ecceb666cce623da0c669b7d38d1309929efa1` |
+| `arenas/rawO/rawO_1_A.pergame.jsonl` | `69e643a3211dca4e9951ba10acc3ea8f93b2237add05632e62a0631f0e3d6d19` |
+| `arenas/rawO/rawO_1_B.pergame.jsonl` | `a269bc649581469854ef208c8000deb66d3f322e041c68be0d088962216c7f74` |
+| `contrast_rawG3.json` | `f1ed300f069acfed405a010a214db0851aabce5cf8b77bf5a0aa9ce0fe84d72b` |
+| `contrast_rawO.json` | `3fdd2c5d9f89bfc7ea38b34bba5440848bb7cc89a10091ed92c0c880009aa456` |
+| `verdict_step1.json` | `060996f06eed07a0100e9dda153726b507762c8421cc75d49a421c9fb0294e02` |
+
+Every seat's `.exit` reads 0. `verdict_step1.json` records the four seat-file sha256s above as its inputs. `run/inputs.txt`
+pins launcher `dfd10394…`, `SHA256SUMS` `eb41f47b…`, pin `d08b03adb`, the four checkpoints, `eval.pgn` `067675c2…`,
+n = 6400 and sims = 64. The bank's `SHA256SUMS` still verifies.
+
+**`SHA256SUMS.outputs`**: `BP/SHA256SUMS.outputs` (sha256
+`99e783e23a46a871360fbcbbe30c026b9eb8c4885645596f18aec2fbadb590f0`) lists all 48 files under `BP/run/` (game logs, PGNs,
+per-game files, step markers, contrasts, verdict, logs). It was written on 12-02 after `BP_DONE`, beside `run/` and
+outside it, so the launcher's own files are untouched.
+
+**Second readings: reported, not deciding.** These come from `verdict_step1.json`, with W/D/L from the raw net's point
+of view.
+
+| pair | draw rate | mean plies | max-plies draws | raw as White W / D / L (score) | raw as Black W / D / L (score) |
+|---|---:|---:|---:|---|---|
+| G3 | 0.414 | 101.7 | 0 | 2,188 / 2,691 / 1,521 (0.552) | 1,187 / 2,614 / 2,599 (0.390) |
+| O | 0.427 | 101.3 | 0 | 2,047 / 2,830 / 1,523 (0.541) | 1,160 / 2,639 / 2,601 (0.387) |
+| pooled | 0.421 | 101.5 | 0 | 4,235 / 5,521 / 3,044 (0.547) | 2,347 / 5,253 / 5,200 (0.389) |
+
+- The seat halves agree. G3's raw score is 0.465 in seat A and 0.476 in seat B; O's is 0.464 and 0.465. Draw rates range
+  0.407–0.429 across the four seats, and mean length 100.5–102.1 plies.
+- Both nets score more as White: raw scores above 0.5 as White and below as Black. The deficit shows when each colour
+  is compared like for like. With the same colour, raw scores below the baked net:
+  - G3: as White 0.552 vs baked's 0.610; as Black 0.390 vs baked's 0.448;
+  - O: as White 0.541 vs 0.613; as Black 0.387 vs 0.459.
+
+  The baked net's score with a colour is 1 − raw's score with the other colour. The shared White advantage is
+  consistent with the opening book's White bias that the 12-01 draw audit found. This breakdown does not test that
+  cause, and the seat-balanced verdict does not depend on it.
+
+**What step 1 establishes, and what it does not.**
+- **It establishes:** for PLAY at 64 sims, under this pin's search constants and game-end rule, the two outcome-only nets
+  G3 and O are about 20–25 Elo stronger baked than raw. The effect has the same sign and a similar size on two nets
+  from different lineages.
+- **It does not establish:**
+  - **anything about training initialisation.** Whether the next generation should train from the raw or the baked
+    parent is step 2, which is not launched.
+  - **anything about a retuned search.** `gumbel_c_scale`, `c_visit` and the completed-Q transform were tuned at the SL
+    value scale. A raw net with retuned constants is untested (see "What step 1 does not test").
+  - **other sim counts or other nets.** Only 64 sims was read. A net trained from a raw init (step 2's U) was not
+    covered.
+  - **the TCEC-style game-end rule** decided on 12-01. Step 1 ran under the pin's repetition handling, on purpose, for
+    comparability with the lineage.
+
+**Who operated.** Codex operated the GPU on 12-02 under the owner's approval. Its receipts are in
+`~/chess-artifacts/operations/codex-gpu-20261202.md` (sha256 at 105 lines, read 12-02:
+`58cbf385a5be8015551ed322f45df95357da3ffced886ff2600ad25672789ff5`; sections "11:11 park and bake-play launch",
+"Bake-play Step 1 complete (16:30:17 ET)"). That receipt records the verdict sha256 `060996f0…`, which matches the
+file. The steps:
+- Codex parked fast-volume, which was stopped on `HOLD_RECAL_G1` with no fv process alive (`BP/FV_PARKED`).
+- It wrote `BP/BP_GO` and the release line `bp idle_mib=3741 2026-12-02T11:11:00-05:00`.
+- It verified every registered hash.
+- It launched the pinned `launch_bp.sh` with full CPU affinity at 11:11 ET. The run reached `BP_DONE`, exit 0, at
+  16:30:17 ET.
+
+The 25,600 games took 5 h 19 min, about 4,810 games/h, which matches amendment 1's estimate of about 5.3 GPU-h.
+
+**Step 2 (raw-init) is NOT launched. It needs its own reviewed bank.** The bake stays for play, so the rule keeps step 2
+registered and meaningful. Its two branches stand:
+- **Primary branch:** needs fast-volume's `FV_DONE` and a trained G2. Neither exists; fast-volume is on `HOLD_RECAL_G1`.
+- **Fallback branch:** arm O′ on banked pool_C.
+
+On 12-02 Codex audited the fallback's inputs read-only on one CPU core (receipts, 17:36 and 17:51 ET). The audit found:
+- the kC raw (`6d679b16…`), kC baked (`c48a7b2c…`) and `O_baked.pt` checksums match this record;
+- pool_C's collect manifest is `f5ba4cb33d4851c87372125003bbb47f80b579e0b28b97feafa6d197e3edc3e6`, the original launch
+  pin;
+- O's presentation receipt is present (`bece818d86879e9d032e26c533b97795faca1cd69dfcee41ce89a154befac71e`). It records
+  seed 2026112703, one presentation, a 100 % game-outcome value target, and snapshots at 2,587 and 5,174 updates;
+- among the 494 model tensors of kC raw and kC baked, only `value_wdl.net.2.weight` and `.bias` differ, and nothing
+  outside the model differs, the optimizer block included.
+
+A launch of the fallback before 19:00 ET was approved at 17:51 and did not happen: no step 2 bank or `BU_GO` route
+existed. Neither `launch_bp.sh` nor the historical value follow-up launcher may stand in for one. A step 2 bank must:
+- reuse the control's flags (sourced);
+- check the presented row order against O's;
+- pin both evaluation checkpoints;
+- carry the take-effect checks below;
+- be reviewed before launch.
+
+This PR does not build it.
 
 ## Amendment 1 (12-01): the step 1 bank is built and reviewed (not launched)
 
