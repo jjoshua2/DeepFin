@@ -2,9 +2,13 @@
 
 ``RootTablebase.root_move`` and its python-chess reference
 ``tablebase.try_tb_root_move`` report +-2 only when the chosen move's result
-is certain at the counter (``|dtz| + counter <= 99``), the leaf rule's edge
-(``tablebase._rule50_dtz_edge``). At exactly 100 a stored DTZ one ply short
-is a 50-move draw, so the score claims no win or loss there. The move choice
+is certain at the counter, the leaf rule's edge
+(``tablebase._rule50_dtz_edge``): ``|dtz| <= 100`` at counter 0 (lc0's
+clock-0 rule), ``|dtz| + counter <= 99`` at a positive counter. A positive
+counter's sum of exactly 100 cannot be decided from the stored DTZ (one ply
+short it is a 50-move draw, exact it is the result), so the score claims no
+win or loss there: a policy, which under-reports a real win on a table
+whose stored value is exact. The move choice
 (``tablebase._rule50_dtz_key``) is not affected. Torch-free: the committed
 3-man fixture runs in CI; the review's real-table position needs
 ``CAE_SYZYGY_PATH``.
@@ -48,8 +52,11 @@ def _both(path: str, fen: str) -> tuple[tuple[chess.Move, int], int]:
 @pytest.mark.parametrize(("stm", "edge"), [("w", 77), ("b", 72)])
 def test_the_root_reports_a_result_only_inside_the_edge(stm: str, edge: int) -> None:
     """KRvK on the fixture: the shortest win (DTZ 23) and the longest loss
-    (DTZ -28) are certain one clock before the edge, reported as the draw
-    class (score 0) at the edge and beyond; the same move every time."""
+    (DTZ -28) are certain one clock before the edge and 50-move draws one
+    clock after it. At the edge the stored DTZ cannot decide, and the root
+    reports the draw class (score 0) by policy: these KRvK values are exact,
+    so both edge positions are in fact forced mates delivered at clock 100.
+    The same move every time."""
     path = str(FIXTURE)
     sign = 1 if stm == "w" else -1
     seen: dict[int, tuple[chess.Move, int]] = {}
@@ -58,9 +65,31 @@ def test_the_root_reports_a_result_only_inside_the_edge(stm: str, edge: int) -> 
         assert abs(dtz) + clock == 100 + clock - edge
         seen[clock] = (move, wdl)
     assert seen[edge - 1][1] == 2 * sign
-    assert seen[edge][1] == sign  # was +-2 under the former `<= 100`
+    assert seen[edge][1] == sign  # policy, not a draw (was +-2 under the former `<= 100`)
     assert seen[edge + 1][1] == sign
     assert len({move for move, _ in seen.values()}) == 1
+
+
+@pytest.mark.parametrize("dtz", [100, -100])
+def test_a_clock_0_root_at_dtz_100_is_reported_as_certain(
+    monkeypatch: pytest.MonkeyPatch, dtz: int,
+) -> None:
+    """The C root on a scripted per-move DTZ of +-100 (the fixture has no DTZ
+    as long as that): certain at clock 0, the draw class at clock 1 (sum
+    101), the same move. The counter the C root passes for a non-zeroing
+    move is the root's clock."""
+    handle = tb_root.RootTablebase(tb_root.load(str(FIXTURE)), rule50=True)
+    monkeypatch.setattr(
+        handle, "_dtz_by_move", lambda board: {m.uci(): dtz for m in board.legal_moves})
+    sign = 1 if dtz > 0 else -1
+    stm = "w" if dtz > 0 else "b"
+    at_0 = handle.root_move(chess.Board(f"8/8/k7/8/8/8/8/4K2R {stm} - - 0 40"))
+    at_1 = handle.root_move(chess.Board(f"8/8/k7/8/8/8/8/4K2R {stm} - - 1 40"))
+    assert at_0 is not None
+    assert at_1 is not None
+    assert at_0[1] == 2 * sign
+    assert at_1[1] == sign
+    assert at_0[0] == at_1[0]
 
 
 @needs_tables

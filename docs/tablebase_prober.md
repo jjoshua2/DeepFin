@@ -265,12 +265,19 @@ instead of answered", are listed after this list):
   over python-chess's legal-move order, first best wins. Fathom's rank and
   score are not used at all, so the tie-break inside a bucket is the repo's
   (shortest win / longest loss, then move order), not Fathom's;
-- the reported WDL is `try_tb_root_move`'s (`_wdl_adjusted_for_rule50`):
-  a win or loss only when `|dtz| + clock <= 99`, the leaf rule's edge. At
-  exactly 100 a stored DTZ one ply short is a 50-move draw, so the score is
-  0 there; `8/8/8/5K2/1n5k/8/8/2R5 w - - 98` (c1c4: DTZ 2 from the root,
-  child stores -1, exact -2) was reported as a win under the former `<= 100`.
-  The move choice (`_rule50_dtz_key`) is unchanged.
+- the reported WDL is `try_tb_root_move`'s (`_wdl_adjusted_for_rule50`), on
+  the leaf rule's edge (`_rule50_dtz_edge`). At a counter of 0 (a root at
+  clock 0, or the counter after a zeroing move) a win or loss is certain
+  for `|dtz| <= 100`: lc0's clock-0 rule, and Fathom's own guarantee ("n =
+  100 immediately after a capture or pawn move" is "certainly a win"). At a
+  positive clock it is certain when `|dtz| + clock <= 99` and a 50-move draw
+  from 101. A sum of exactly 100 cannot be decided from the stored DTZ (one
+  ply short it is a 50-move draw, exact it is the result), and the score is
+  0 there. That is right for `8/8/8/5K2/1n5k/8/8/2R5 w - - 98` (c1c4: DTZ 2
+  from the root, child stores -1, exact -2), reported as a win under the
+  former `<= 100`, and under-reports a real win for KRvK
+  `8/8/8/4k3/8/8/3K4/3R4 w - - 77` (stored and exact 23: White mates on the
+  move from clock 99). The move choice (`_rule50_dtz_key`) is unchanged.
 
 Two differences from `try_tb_root_move`, both "python-chess answered, the
 engine now searches"; neither changes a move that is answered:

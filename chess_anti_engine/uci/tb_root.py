@@ -451,9 +451,9 @@ class RootTablebase:
 
         WDL is from the side to move: with the 50-move rule, +2/-2 only while
         the chosen line certainly wins/loses at this counter and +1/-1 for a
-        result the rule draws or one exactly on the edge
-        (``tablebase._wdl_adjusted_for_rule50``); without it, +2/-2 for any
-        win/loss and 0 for a draw.
+        result the rule draws or one exactly on the edge at a positive
+        counter (``tablebase._wdl_adjusted_for_rule50``); without it, +2/-2
+        for any win/loss and 0 for a draw.
         """
         picked = self.select(board)
         if picked is None:

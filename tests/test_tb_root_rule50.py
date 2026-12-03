@@ -400,19 +400,56 @@ def test_a_loss_exactly_on_the_edge_is_not_reported_as_certain(
     assert picked[1] == wdl
 
 
+@pytest.mark.parametrize(("root_wdl", "child_dtz"), [(2, -99), (-2, 99)])
+def test_a_clock_0_root_at_dtz_100_reports_a_certain_result(
+    monkeypatch: pytest.MonkeyPatch, root_wdl: int, child_dtz: int,
+) -> None:
+    """Every child stores DTZ -99 (or +99), so every move's DTZ is 100 (or
+    -100) from the root. At clock 0 that is certain -- lc0's clock-0 rule,
+    and Fathom's "n = 100 immediately after a capture or pawn move" is
+    "certainly a win" -- so the root reports +-2, as a clock-0 leaf does. One
+    clock later the sum is 101: the draw class. The move is the same."""
+    sign = 1 if root_wdl > 0 else -1
+    _install(monkeypatch, MoveTable(
+        root_turn=chess.WHITE, by_uci={}, default=child_dtz,
+        root_wdl=root_wdl, child_wdl=-root_wdl,
+    ))
+    picks: dict[int, tuple[chess.Move, int]] = {}
+    for clock in (0, 1):
+        board = chess.Board(f"8/8/k7/8/8/8/8/4K2R w - - {clock} 40")
+        picked = tbmod.try_tb_root_move(board, "generated")
+        assert picked is not None
+        assert picked[0] == tbmod.probe_best_move(board, "generated")
+        picks[clock] = picked
+    assert picks[0][1] == 2 * sign  # main had 2; the first follow-up reported 1
+    assert picks[1][1] == sign
+    assert picks[0][0] == picks[1][0]
+
+
 def test_the_root_wdl_shares_the_leaf_rule_edge() -> None:
     """``_wdl_adjusted_for_rule50`` (root score) and ``rule50_leaf_status``
-    (leaves) apply one edge to a stored DTZ: certain through 99, a draw from
-    101, undecided at 100 (reported as the draw class at the root)."""
-    for dtz in (1, 2, 23, 99, 100, -1, -28, -100):
+    (leaves) apply one edge to a stored DTZ. At a positive counter: certain
+    through 99, a draw from 101, undecided at 100 (reported as the draw class
+    at the root). At counter 0, lc0's clock-0 rule: certain through 100 (a
+    clock-0 leaf is decided by its WDL alone)."""
+    for dtz in (1, 2, 23, 99, 100, 101, -1, -28, -100, -101):
         for clock in range(101):
             total = abs(dtz) + clock
             sign = 1 if dtz > 0 else -1
-            want = 2 * sign if total <= 99 else sign
+            certain = total <= (100 if clock == 0 else 99)
+            want = 2 * sign if certain else sign
             assert tbmod._wdl_adjusted_for_rule50(dtz, clock) == want, (dtz, clock)
+            edge = tbmod._rule50_dtz_edge(dtz, clock)
+            assert edge == (sign if certain else None if total == 100 else 2), (dtz, clock)
             if clock:
                 leaf = tbmod.rule50_leaf_status(2 * sign, clock, dtz=lambda d=dtz: d)
-                assert leaf == (sign if total <= 99 else None if total == 100 else 2)
+                assert leaf == edge
+            elif abs(dtz) <= 100:
+                leaf = tbmod.rule50_leaf_status(2 * sign, 0, dtz=lambda: pytest.fail("read"))
+                assert leaf == edge
+    assert tbmod._wdl_adjusted_for_rule50(100, 0) == 2  # the review of the follow-up, MJ1
+    assert tbmod._wdl_adjusted_for_rule50(-100, 0) == -2
+    assert tbmod._wdl_adjusted_for_rule50(100, 1) == 1
     assert tbmod._wdl_adjusted_for_rule50(0, 50) == 0
     assert tbmod._wdl_adjusted_for_rule50(101, 0) == 1  # a zeroing move into a cursed win
     assert tbmod._wdl_adjusted_for_rule50(-101, 0) == -1
