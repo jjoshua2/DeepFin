@@ -4026,7 +4026,12 @@ class SearchWorker:
             hunt.roots[hunt.current] = rid
             if int(tree.get_solved_status(rid)) == 1:
                 mate, witness, _ = _shortest_proven_mate(tree, rid, board, set(hunt.current))
-                if mate is not None and (hunt.best_mate is None or mate < hunt.best_mate):
+                # A group proof no shorter than a carried one stays in the hunt:
+                # the group's support may not hold the carried move, so its
+                # lines would lead the watchdog's seed with the longer mate.
+                carried = hunt.carried_lead
+                if mate is not None and (hunt.best_mate is None or mate < hunt.best_mate) and (
+                        carried is None or mate < carried.mate):
                     hunt.best_mate, hunt.best_root = mate, rid
                     hunt.best_support = set(hunt.current)
                     hunt.best_proof = _proven_mate_record(tree, rid, board, witness, mate)

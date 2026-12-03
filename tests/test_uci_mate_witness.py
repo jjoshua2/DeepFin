@@ -979,6 +979,44 @@ def test_a_lost_or_drawn_root_carries_no_mate_across_a_tree_loss(monkeypatch, fe
         worker.close()
 
 
+def test_a_group_proof_no_shorter_than_the_carry_does_not_take_the_answer() -> None:
+    """Codex P2: a fresh hunt whose group proves a mate no shorter than the
+    carried one must not move the worker onto that group's root. The group's
+    support need not hold the carried move, so its info lines (the watchdog's
+    seed) would lead with the group's mate instead of the shorter carried
+    one. Driven by hand: the solved root holds Re5+ (mate in 3), the carry is
+    Qg3's mate in 2, and Qg3's own group then proves that same mate in 2."""
+    from chess_anti_engine.uci.search import _ProvenMate
+
+    board = chess.Board(TWO_MATES)
+    worker = _mate_worker(1, {LONG: 8.0, SHORT: -4.0})
+    try:
+        worker.run(board, stop_event=threading.Event(), deadline=Deadline(30_000),
+                   max_nodes=64, mate_moves=2)  # one chunk: Re5+ proves the root
+        home = worker._root_id
+        assert home is not None
+        assert worker._root_solved_status() == 1
+        carried = _ProvenMate(SHORT, 2, ("f4g3", "h5h6", "e4h4"))
+        hunt = worker._start_mate_hunt(board, None, 2, carried)
+        short = _uci_to_index(board, SHORT)
+        group = next(g for g in hunt.groups if short in g)
+        hunt.current = group
+        for _ in range(40):  # search Qg3's group until its root proves the mate
+            worker._root_id = hunt.roots.get(group, hunt.home_root)
+            worker._run_gumbel_chunk(64, board, None, set(group))
+            tree = worker._tree
+            assert tree is not None
+            hunt.roots[group] = int(worker._root_id)
+            if int(tree.get_solved_status(int(worker._root_id))) == 1:
+                break
+        worker._park_mate_hunt(board, hunt)
+        assert hunt.best_root == home
+        assert worker._root_id == home
+        assert worker._info_lead_move == SHORT
+    finally:
+        worker.close()
+
+
 def test_a_carried_mate_line_must_replay_on_the_root() -> None:
     """A carried line is kept only if it is legal on this root and mates in
     exactly 2N-1 plies: a line from another position, a non-mating line or a
