@@ -3388,6 +3388,12 @@ _HELD_BY = {
     # Follow-up review of #1692, m3: the holder's own reads, failing, never pin the stage.
     "unreadable_provenance": "unread",
     "unreadable_lstat": "unread",
+    # Follow-up review r2 of #1692, NIT A: the second, strict read of its provenance, after the
+    # read that found it a valid copy succeeded.
+    "unreadable_provenance_reread": "unread",
+    # Follow-up review r2 of #1692, NIT A: a pending (unverified) stage of a pruned source that no
+    # longer verifies (PIN), so the holder check runs for it as for a complete one.
+    "pending_stage_damaged": "removed",
     # Follow-up review of #1692, NIT 2.
     "other_entry": "pinned",     # the same name and digests, another provenance
     "unknown": "pinned",         # a holder that is neither intact nor proven damaged
@@ -3408,11 +3414,16 @@ def test_a_stage_whose_name_a_copy_of_the_same_checkpoint_holds(
     whatever is read. One held by a copy that cannot be read (its payload, its provenance or its
     own lstat) is unread, a slot of unknown rank, and nothing is deleted."""
     module = load_script_module("bank_rolling_checkpoints.py", f"bank_identity_stage_held_{held_by}")
-    stage, _src = _fate_stage(module, tmp_path, marker="final")
+    pending = held_by == "pending_stage_damaged"
+    stage, src = _fate_stage(module, tmp_path, marker="pending" if pending else "final")
+    if pending:
+        shutil.rmtree(src)  # while its source holds the checkpoint, a pending stage is removed
     fate, entry, _why = module.stage_fate(stage)
     assert fate == module.PUBLISH
     target = stage.parent / entry.name
     shutil.copytree(stage, target)
+    if pending:
+        (target / ".bank-provenance.pending.json").rename(target / ".bank-provenance.json")
     weights = "B"
     if held_by == "damaged":
         weights = "b"
@@ -3425,7 +3436,7 @@ def test_a_stage_whose_name_a_copy_of_the_same_checkpoint_holds(
         (target / ".bank-provenance.json").write_text(json.dumps(record))
         assert module._managed(target) == entry
         assert module._recorded_state(target, record["payload"])[0] == module.INTACT
-    elif held_by == "stage_damaged":
+    elif held_by in ("stage_damaged", "pending_stage_damaged"):
         (stage / "pid_state.json").unlink()
         assert module.stage_fate(stage)[0] == module.PIN
     elif held_by == "other_entry":
@@ -3447,12 +3458,17 @@ def test_a_stage_whose_name_a_copy_of_the_same_checkpoint_holds(
     elif held_by.startswith("unreadable"):
         method, failing_path = {"unreadable": ("open", target / "trainer.pt"),
                                 "unreadable_provenance": ("open", target / ".bank-provenance.json"),
+                                "unreadable_provenance_reread": ("open", target / ".bank-provenance.json"),
                                 "unreadable_lstat": ("lstat", target)}[held_by]
         real = getattr(Path, method)
+        spared = [failing_path] if held_by == "unreadable_provenance_reread" else []  # the first read
 
         def failing(self: Path, *args: Any, **kwargs: Any) -> Any:
             if self == failing_path:
-                raise OSError(errno.EIO, "Input/output error", str(self))
+                if spared:
+                    spared.pop()
+                else:
+                    raise OSError(errno.EIO, "Input/output error", str(self))
             return real(self, *args, **kwargs)
 
         monkeypatch.setattr(Path, method, failing)
@@ -3628,6 +3644,8 @@ def test_a_cut_short_removal_of_an_orphaned_stage_is_finished_once_its_source_is
     ("another_version", "trainer", "pin"),
     ("not_an_intent", "trainer", "pin"),
     ("a_dir", "trainer", "pin"),
+    # Follow-up review r2 of #1692, NIT A: a link is never followed, even to a valid intent.
+    ("a_symlink", "trainer", "pin"),
     ("unreadable", "trainer", "unread"),
 ])
 def test_stage_fate_a_removal_intent_finishes_only_a_stage_that_would_be_pinned(
@@ -3636,8 +3654,8 @@ def test_stage_fate_a_removal_intent_finishes_only_a_stage_that_would_be_pinned(
     """Follow-up review of #1692, m1. A removal intent naming the stage turns PIN into REMOVE, and
     nothing else: a stage cut short before it lost any payload still verifies and is published
     (it may be the only copy). A file that is not an intent, names another stage or is of a
-    version this daemon does not write changes nothing; one that cannot be read is UNREAD, never
-    PIN."""
+    version this daemon does not write changes nothing, and so does a dir or a link (even one to a
+    valid intent naming the stage) at its name; one that cannot be read is UNREAD, never PIN."""
     module = load_script_module("bank_rolling_checkpoints.py", f"bank_identity_fate_removal_{intent}_{tamper}")
     stage, src = _fate_stage(module, tmp_path, marker="pending")
     _tamper(stage, tamper)
@@ -3645,6 +3663,10 @@ def test_stage_fate_a_removal_intent_finishes_only_a_stage_that_would_be_pinned(
     path = stage / ".bank-remove.json"
     if intent == "a_dir":
         path.mkdir()
+    elif intent == "a_symlink":
+        outside = tmp_path / "intent.json"
+        outside.write_text(json.dumps({"stage_removal": 1, "stage": stage.name}))
+        path.symlink_to(outside)
     elif intent == "not_an_intent":
         path.write_text("not json")
     else:
