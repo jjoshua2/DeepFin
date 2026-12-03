@@ -149,6 +149,32 @@ def test_strict_protocol_changes_resume_fingerprint() -> None:
     assert settings_fingerprint(settings) != settings_fingerprint(old_settings)
 
 
+def test_the_leaf_dtz_draw_value_enters_only_a_strict_non_legacy_fingerprint() -> None:
+    # Review of #1622's follow-up, MINOR 3: under --syzygy and threefold the
+    # search now values a |dtz| + clock >= 101 leaf as a draw. A log written at
+    # #1622's merge (fd27265ab), without it, must not resume into or pool as one
+    # written after it; claimable and non-strict fingerprints stay byte for byte.
+    assert arena.draw_rule_log_settings('claimable', strict=True) == {}
+    assert arena.draw_rule_log_settings('claimable', strict=False) == {}
+    assert arena.draw_rule_log_settings('threefold', strict=False) == {'draw_rule': 'threefold'}
+    added = arena.draw_rule_log_settings('threefold', strict=True)
+    assert added == {'draw_rule': 'threefold', 'syzygy_leaf_dtz_draw': arena.SYZYGY_LEAF_DTZ_DRAW}
+    side = arena.resolve_search_shape('play')
+    settings = arena.arena_game_log_settings(
+        mode='matched_sims', candidate='a', reference='b', games=2, seed=1,
+        openings_path='openings.pgn', openings_kind='book', opening_plies=4,
+        sims_candidate=2, sims_reference=2, ms_per_move=None, max_plies=200,
+        temperature=0, gumbel_add_noise=False, search_candidate=side,
+        search_reference=side, volatility_candidate=None, uci_args='',
+        syzygy_path='/fake/syzygy', tb_max_pieces=6,
+    )
+    written_at_the_merge = {**settings, 'draw_rule': 'threefold'}
+    now = {**settings, **added}
+    assert arena.fingerprint_differences(written_at_the_merge, now) == [
+        f"  syzygy_leaf_dtz_draw: '<absent>' -> {arena.SYZYGY_LEAF_DTZ_DRAW!r}"]
+    assert settings_fingerprint(written_at_the_merge) != settings_fingerprint(now)
+
+
 @pytest.mark.parametrize(
     ('override', 'message'),
     [
