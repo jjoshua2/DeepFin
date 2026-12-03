@@ -63,7 +63,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 def count_tablebases(directory: str | Path, *, limit: int = 1) -> int:
     """How many tablebase files ``directory`` holds, counting at most ``limit``.
 
-    Early-exits: the production directories hold 875 files between them and the
+    Early-exits: the production directories hold over a thousand files between
+    them (see ``docs/development.md#tablebases`` for what each holds) and the
     only question any caller asks is "any at all", so a full listing would be
     pure I/O for nothing.
     """
