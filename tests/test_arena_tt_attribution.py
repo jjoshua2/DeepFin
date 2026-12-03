@@ -230,6 +230,16 @@ def test_a_pin_that_matches_no_row_of_either_leg_is_refused(tmp_path: Path,
     assert rep["legs"]["A"]["rows_at_another_commit"] == [{"ts": "t", "git_sha": other}]
     assert rep["legs"]["B"]["missing_share"] == 0.0
     assert rep["pooled"]["arm"]["searched_moves"] == 100
+    # Rows at the pin whose counters are all null (a build without tt_stats(), or both seats
+    # on the Python search) match the pin: they read "not assessed", not the refusal.
+    null = [_row("rd_A", "fpA", cand=_seat(100, counters=False), ref=_seat(100, counters=False)),
+            _row("rd_B", "fpB", cand=_seat(100, counters=False), ref=_seat(100, counters=False))]
+    rep = run(git_sha=PIN, legs=_legs(tmp_path, null))
+    assert rep["assessed"] is False
+    assert rep["why"] == "no observed searched move for an arm"
+    assert rep["credited_to"] == AS_MERGED
+    assert len(rep["legs"]["A"]["rows_used"]) == len(rep["legs"]["B"]["rows_used"]) == 1
+    assert rep["legs"]["A"]["rows_with_counts"] == rep["legs"]["B"]["rows_with_counts"] == 0
 
 
 def test_counters_with_other_keys_are_refused_and_a_seat_with_no_call_reads_zero(tmp_path: Path) -> None:

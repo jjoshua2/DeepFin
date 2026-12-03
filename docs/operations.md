@@ -299,10 +299,11 @@ the moment a rollback is needed. `TUNE_DIR=<path>` overrides the location.
 
 ⚑ **Once running, it stops for good on any failed pass**, except a new checkpoint still
 being written (exit 75, retried at the next poll). That includes its two deliberate stops:
-bank dirs it cannot read or remove leave no KEEP slot to publish into, or the newest copies
-stop verifying while entries over KEEP cannot be trimmed. Each prints `[bank] ERROR: …` on its
-stderr and exits 1; nothing restarts it, and `result.json` stays green (the frozen ledger's
-2026-08-17 entry records it dead 16 days, unnoticed). To notice, check that it is running
+bank dirs it cannot read or remove (a dead pass's stage dirs included) leave no KEEP slot to
+publish into, or the newest copies stop verifying while entries over KEEP cannot be trimmed.
+Each prints `[bank] ERROR: …` on its stderr and exits 1; nothing restarts it, and
+`result.json` stays green (the frozen ledger's 2026-08-17 entry records it dead 16 days,
+unnoticed). To notice, check that it is running
 (`pgrep -f bank_rolling_checkpoints.sh`), or run `scripts/loop_health.py --bank-dir
 <its BANK_DIR> --bank-max-age-min M`, which alerts once the newest copy there is older than M
 minutes. Pass `--bank-dir` explicitly: its default, `data/salvage/rolling`, is resolved against
