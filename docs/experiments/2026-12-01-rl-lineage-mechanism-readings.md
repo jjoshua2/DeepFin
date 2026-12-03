@@ -221,6 +221,34 @@ Output: `out/vr_kCraw.jsonl` and `out/reading2_kcraw.json` (`scripts/r2_kcraw.py
 The bake changes almost nothing on this ruler, so the "− SL" gap is not the bake. What remains is a value change or a
 per-net FEN-only penalty difference, which this ruler cannot separate. Reading 3 (sibling ordering on history-bearing boards) sees no loss for kC (−0.0009 [−0.0037, +0.0020]) or G3 (−0.0002 [−0.0030, +0.0028]) against SL.
 
+### Reading 2b: 1-ply value regret on stored (history-bearing) inputs — PRE-COMMITTED 2026-12-03, before any stored forward
+
+**Purpose.** To settle the input caveat on reading 2. Reading 2 scored a child with only a parent frame, with six
+history frames missing.
+
+**Instrument.**
+- `scripts/value_regret.py --input-encoding stored --matched-rows inputs/audit_set_v1.matched_rows.npz`, with
+  `--device cpu --min-pieces 8 --dump-per-position` and the default batch 256 (as in reading 2).
+- Same pin worktree (`d08b03adb`), same audit set and deep-SF labels, same 3,723 positions.
+- The index is a read-only copy of the 2026-09-04 archive file, sha256 `f6041720…`. It covers 3,723 / 3,723 of these
+  rows (checked by FEN), declares `lc0_root_legacy_meta` + `v2_threats`, passes the loader's compatibility check, and
+  has `game_cluster_id` on every row.
+- Nets: SL, kC raw and G3 baked (the reading-2 file), plus kC baked if time allows.
+
+**Contrasts.** kC raw − SL and G3 − SL on stored inputs.
+- Paired by position.
+- Game-clustered bootstrap: resample `game_cluster_id` clusters, 2,000 draws, seed 20261203.
+- Also reported: each net's stored − FEN-only difference, which is the history effect per net.
+
+**Rule (each contrast separately):**
+- **The interval excludes 0 and the point is positive**, the same sign as reading 2. That net's 1-ply value regret IS
+  worse than SL's on this set, with history-bearing inputs. Reading 2's "sign not established" is resolved as
+  "worse".
+- **The interval includes 0.** The FEN-only gap is not reproduced with history. It is read as an input artifact at this
+  resolution, and no value-regret difference from SL is shown.
+- **The interval excludes 0 and the point is negative.** The FEN-only gap reverses with history: an input artifact, and
+  the net is better than SL on this ruler.
+
 ### Reading 4
 
 Pools, with hold-out rows / games:
