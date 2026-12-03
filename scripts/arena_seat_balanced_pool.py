@@ -59,6 +59,8 @@ unless:
   the notes. A cross-device pool reports both strings and identities under
   ``device_check`` (absent when every run used one device string and nothing
   was refused or overridden);
+* both logs and both rows record the same game-end ``draw_rule`` (#1604; a
+  record without it predates the field and reads as ``claimable``);
 * the index -> opening maps are identical: pair id p has the same opening key
   in A and in B, for every p, and both colourings of a pair share it;
 * ``--arm`` (required) resolves to run A's candidate and to run B's reference,
@@ -140,6 +142,7 @@ from typing import Any
 from chess_anti_engine.eval.device_identity import comparable as comparable_identity
 from chess_anti_engine.eval.device_identity import identity_digest
 from chess_anti_engine.eval.model_provenance import ProvenanceError, seat_files
+from chess_anti_engine.utils.claimable_outcome import MixedDrawRulesError, recorded_draw_rule, require_single_draw_rule
 
 Z95 = 1.96
 PAIR_SCORE_BINS = (2.0, 1.5, 1.0, 0.5, 0.0)          # arena_standard.PAIR_SCORES order
@@ -511,6 +514,23 @@ def check_pairing(a_header: dict[str, Any], b_header: dict[str, Any],
     return keys
 
 
+def check_draw_rule(a_header: dict[str, Any], b_header: dict[str, Any],
+                    a_row: dict[str, Any], b_row: dict[str, Any]) -> str:
+    """The one game-end draw rule (#1604) both runs were played under.
+
+    A header or row without the field predates it (= claimable). The header
+    settings are already compared key by key; the result rows are checked too,
+    so a row that disagrees with its own log is refused rather than pooled."""
+    try:
+        return require_single_draw_rule((name, recorded_draw_rule(rec)) for name, rec in (
+            ("A log", a_header.get("settings") or {}), ("B log", b_header.get("settings") or {}),
+            ("A row", a_row), ("B row", b_row)))
+    except MixedDrawRulesError as exc:
+        raise PoolError(f"runs played under different draw rules cannot be pooled: {exc}") from exc
+    except ValueError as exc:
+        raise PoolError(f"unknown draw rule: {exc}") from exc
+
+
 def check_opening_maps(a_games: Games, b_games: Games, pairs: int) -> None:
     diff = [p for p in range(pairs) if opening_key(a_games[(p, 0)]) != opening_key(b_games[(p, 0)])]
     if diff:
@@ -596,6 +616,7 @@ def summary_text(report: dict[str, Any]) -> str:
         f"  arm  {report['arm']}  (--arm; run A candidate, run B reference)",
         f"  base {report['base']}",
         f"  nets checked by: {report['net_check']}",
+        f"  draw rule: {report.get('draw_rule', 'claimable')}",
         f"  {r['n_clusters']} opening clusters, {r['pairs_per_run']} pairs per run, "
         f"{r['openings_repeated_within_run']} opening(s) repeated within a run; "
         f"A/B correlation {'n/a' if corr is None else f'{corr:+.3f}'}",
@@ -634,6 +655,7 @@ def check_look(a_games_path: Path, b_games_path: Path, a_result: Path, b_result:
     notes = check_complete("A", a_row, a_header, a_g, allow_legacy=allow_legacy)
     notes += check_complete("B", b_row, b_header, b_g, allow_legacy=allow_legacy)
     compared = check_pairing(a_header, b_header, a_row, b_row)
+    draw_rule = check_draw_rule(a_header, b_header, a_row, b_row)
     pairs = int(a_row["pairs"])
     check_opening_maps(a_g, b_g, pairs)
     sa, sb = a_header["settings"], b_header["settings"]
@@ -647,7 +669,7 @@ def check_look(a_games_path: Path, b_games_path: Path, a_result: Path, b_result:
     return {
         "a_header": a_header, "b_header": b_header, "a_row": a_row, "b_row": b_row,
         "a_games": a_g, "b_games": b_g, "pairs": pairs, "compared": compared,
-        "nets": nets, "net_check": net_check, "notes": notes,
+        "nets": nets, "net_check": net_check, "notes": notes, "draw_rule": draw_rule,
         "input_sha256": {"a_games": sha256_file(a_games_path), "b_games": sha256_file(b_games_path),
                          "a_result": sha256_file(a_result), "b_result": sha256_file(b_result)},
         "a": {"label": a_row.get("label"), "games": str(a_games_path), "result": str(a_result),
@@ -692,6 +714,10 @@ def check_looks_are_one_match(looks: Sequence[dict[str, Any]]) -> None:
             problems.append(f"look {i + 1}: the nets (pool-time sha256s / seat values) differ from look 1's")
         if look["net_check"] != first["net_check"]:
             problems.append(f"look {i + 1}: net check {look['net_check']!r} != look 1's {first['net_check']!r}")
+    try:  # #1604: one game-end rule across every look (each look's own runs are checked in check_look)
+        require_single_draw_rule((f"look {i + 1}", look["draw_rule"]) for i, look in enumerate(looks))
+    except MixedDrawRulesError as e:
+        problems.append(str(e))
     if problems:
         raise PoolError("the looks are not one match: " + "; ".join(problems))
 
@@ -816,6 +842,7 @@ def run_looks(paths: Sequence[tuple[Path, Path, Path, Path]], *, arm: str,
         "arm": sa.get("candidate"), "base": sa.get("reference"),
         "input_sha256": first["input_sha256"],          # look 1's; every look's is in look_inputs
         "nets": first["nets"], "net_check": first["net_check"],
+        "draw_rule": first["draw_rule"],
         "relocated": dict(relocate or {}),
         "z": z, "coverage": two_sided_coverage(z),
         "a": first["a"], "b": first["b"],

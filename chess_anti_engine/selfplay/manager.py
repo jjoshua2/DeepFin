@@ -84,6 +84,7 @@ def _tb_adjudicate_active_games(state: SelfplayState) -> int:
             board = replayed_history_board(state, i)
             witness = strict_tb.resolve_if_decided(
                 board, move_offset=len(state.move_idx_history[i]),
+                draw_rule=state.game.draw_rule,
             )
             if witness is None:
                 continue  # positive-clock decisive TB remains play-on

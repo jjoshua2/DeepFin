@@ -93,8 +93,9 @@ def test_last_ply_capture_enters_tablebase_before_cap(
     events: list[dict[str, Any]] = []
     probed_counts: list[int] = []
 
-    def rule50(board: chess.Board, _handle: Any, *, max_pieces: int) -> str | None:
+    def rule50(board: chess.Board, _handle: Any, *, max_pieces: int, draw_rule: str) -> str | None:
         assert max_pieces == 6
+        assert draw_rule == 'threefold'  # the arena's game-end rule reaches the TB adjudicator (#1604)
         count = len(board.piece_map())
         probed_counts.append(count)
         return '1-0' if count == 6 else None

@@ -66,6 +66,17 @@ The standalone `collect` / `train` / `evaluate` subcommands are held to the same
 unless `--redo` is given (which unseals it first), and every stage loads a model
 only when its manifest is present and records that file's sha256.
 
+**Draw rules (#1604).** `--draw-rule` is the game-end draw rule of the collect and,
+unless `--eval-draw-rule` is given, of the arena: `threefold` (default) draws only a
+position that has occurred three times, or clock 100; `claimable` is the legacy
+rule and needs `--syzygy` (the strict route). Both are pinned, the arena's as the
+rule it plays. A run pinned before the flags reads as having collected under
+`claimable` with `--syzygy` and `threefold` without (a native collect already ended
+games on the C board), and as having evaluated under `claimable` on either route.
+So at the new defaults a native pre-#1604 run's resume is refused until
+`--eval-draw-rule claimable` is passed, and a strict one's until `--draw-rule
+claimable`; the refusal names the flags.
+
 **Lineage.** A sealed stage is reused (by `run`, or skipped by a standalone
 subcommand) only if every input it recorded from the run's own lineage -- files in
 the run dir, plus the TRAIN / EVAL openings -- still has the sha256 it was sealed

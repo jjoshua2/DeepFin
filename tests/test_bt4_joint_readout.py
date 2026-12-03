@@ -13,7 +13,7 @@ from scripts import bt4_joint_readout as tool
 def bank(
     root: Path, arm: str, sims: int, *, candidate: str | None = None,
     opening_suffix: str = "", hoist: str = "4096", reference_name: str = "S0.pt",
-    prior_temperature: float = 1.0,
+    prior_temperature: float = 1.0, draw_rule: str | None = None,
 ) -> dict:
     reference = root / reference_name
     settings = {
@@ -25,6 +25,8 @@ def bank(
         "search_candidate": {"shape": "training", "gumbel": {"policy_temp": prior_temperature}},
         "search_reference": {"shape": "training", "gumbel": {"policy_temp": prior_temperature}},
     }
+    if draw_rule is not None:
+        settings["draw_rule"] = draw_rule
     records: list[dict[str, Any]] = [{"kind": "header", "driver": "arena_standard", "version": 1,
                 "settings": settings, "fingerprint": tool.settings_fingerprint(settings)}]
     for pair in range(tool.PAIRS):
@@ -76,6 +78,20 @@ def test_cross_cell_identity_mismatches_are_refused(tmp_path: Path, mismatch: st
               "execution": "execution differs", "shared_candidate": "same candidate"}[mismatch]
     with pytest.raises(ValueError, match=reason):
         tool.build_report({("G20T1", 25): left, (arm, 400): right})
+
+
+def test_cells_under_different_draw_rules_are_refused(tmp_path: Path) -> None:
+    # #1604: a cell without draw_rule predates it (claimable); a threefold cell
+    # beside it is refused, not read as one screen. The reader is review-pinned
+    # by sha256 (bt4_confirmation.READER_SHA), so the refusal is its existing
+    # whole-protocol comparison, which includes the draw_rule key.
+    left = bank(tmp_path, "G20T1", 25)
+    right = bank(tmp_path, "G20T1", 400, draw_rule="threefold")
+    with pytest.raises(ValueError, match="protocol or execution differs across cells"):
+        tool.build_report({("G20T1", 25): left, ("G20T1", 400): right})
+    (tmp_path / "t").mkdir()
+    both = {("G20T1", b): bank(tmp_path / "t", "G20T1", b, draw_rule="threefold") for b in (25, 400)}
+    assert tool.build_report(both)["cells"]["G20T1:25"]["status"] == "READ"
 
 
 def test_missing_cells_remain_unread(tmp_path: Path) -> None:

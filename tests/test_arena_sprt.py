@@ -596,8 +596,9 @@ def staggered_decisive_games(
             boards[i].push(next(iter(boards[i].legal_moves)))
 
     def fake_adjudicate(board: chess.Board, _tablebase: object, *,
-                        max_pieces: int) -> str | None:
+                        max_pieces: int, draw_rule: str) -> str | None:
         assert max_pieces > 0
+        assert draw_rule == "threefold"  # the arena default reaches the adjudicator (#1604)
         tag: tuple[str, bool] | None = getattr(board, _HALF_TAG, None)
         if tag is None or not board.move_stack:
             return None                      # nothing played yet

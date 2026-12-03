@@ -16,6 +16,7 @@ import numpy as np
 from chess_anti_engine.selfplay.match import play_match_batch
 from chess_anti_engine.selfplay.opening import OpeningConfig
 from chess_anti_engine.uci.model_loader import load_model_from_checkpoint
+from chess_anti_engine.utils.claimable_outcome import DEFAULT_DRAW_RULE, DRAW_RULES
 from chess_anti_engine.utils.search_type import gumbel_search_cli_arg
 
 _LOG_DIR = Path("runs/matches")
@@ -38,6 +39,9 @@ def main() -> None:
                    help="MCTS sims/move for model B; defaults to --sims")
     p.add_argument("--temperature", type=float, default=0.1)
     p.add_argument("--max-plies", type=int, default=300)
+    p.add_argument("--draw-rule", choices=DRAW_RULES, default=DEFAULT_DRAW_RULE,
+                   help="game-end draw rule (#1604): threefold (default) or claimable (legacy, every match "
+                        "before the flag). Printed and written into the result log")
     p.add_argument("--mcts", type=gumbel_search_cli_arg, default="gumbel")
     p.add_argument("--no-gumbel-noise", action="store_true",
                    help="Disable root Gumbel noise for deterministic strength matches")
@@ -110,6 +114,7 @@ def main() -> None:
         temperature=args.temperature,
         gumbel_add_noise=not bool(args.no_gumbel_noise),
         opening_cfg=opening_cfg,
+        draw_rule=args.draw_rule,
     )
     dt = time.time() - t0
 
@@ -123,6 +128,7 @@ def main() -> None:
         f"  A wins: {stats.a_win}  draws: {stats.a_draw}  A losses: {stats.a_loss}",
         f"  A winrate (incl half for draws): {wr_a:.3f}",
         f"  A plays white: {stats.a_as_white}  black: {stats.a_as_black}",
+        f"  draw rule: {stats.draw_rule}",
     ]
     if elo is not None:
         lines.append(f"  Elo (A - B) ≈ {elo:+.0f} (from winrate only)")
@@ -154,6 +160,7 @@ def main() -> None:
             "mcts": args.mcts,
             "gumbel_add_noise": not bool(args.no_gumbel_noise),
             "seed": args.seed,
+            "draw_rule": stats.draw_rule,  # absent in a log from before #1604 = claimable
             "a_wins": stats.a_win,
             "draws": stats.a_draw,
             "b_wins": stats.a_loss,

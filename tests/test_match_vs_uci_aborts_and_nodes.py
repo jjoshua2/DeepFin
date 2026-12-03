@@ -493,6 +493,7 @@ def test_a_clock_log_from_before_the_off_clock_reset_says_start_a_new_log(
         engine_a="a", engine_b="b", label_a="A", label_b="B", games=2, clock_grace_ms=0,
         max_plies=100, openings=None, openings_limit=None, openings_offset=0,
         syzygy_adjudicate_path="", syzygy_adjudicate_max_pieces=6,
+        draw_rule="claimable",   # the legacy rule: no draw_rule key, as in a log before #1604
     )
 
     def settings(clock_base_ms: int | None, nodes: int | None) -> dict[str, Any]:

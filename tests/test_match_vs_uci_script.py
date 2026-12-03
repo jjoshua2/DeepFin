@@ -174,8 +174,8 @@ def test_tb_adjudicate_result_maps_wdl_from_side_to_move() -> None:
     white_to_move = chess.Board("6k1/8/8/8/8/8/8/KQ6 w - - 0 1")
     black_to_move = chess.Board("6k1/8/8/8/8/8/8/KQ6 b - - 0 1")
 
-    assert module._tb_adjudicate_result(white_to_move, FakeTablebase(), max_pieces=4) == "1-0"
-    assert module._tb_adjudicate_result(black_to_move, FakeTablebase(), max_pieces=4) == "0-1"
+    assert module._tb_adjudicate_result(white_to_move, FakeTablebase(), max_pieces=4, draw_rule="threefold") == "1-0"
+    assert module._tb_adjudicate_result(black_to_move, FakeTablebase(), max_pieces=4, draw_rule="threefold") == "0-1"
 
 
 class _FixedTablebase:
@@ -211,7 +211,7 @@ def test_tb_adjudicate_result_is_the_strict_rule50_status(
 ) -> None:
     module = _load_match_vs_uci_module()
     board = chess.Board(f"6k1/8/8/8/8/8/8/KQ6 w - - {clock} 80")
-    assert module._tb_adjudicate_result(board, _FixedTablebase(wdl, dtz), max_pieces=4) == want
+    assert module._tb_adjudicate_result(board, _FixedTablebase(wdl, dtz), max_pieces=4, draw_rule="threefold") == want
     # The same answer as the strict primitive arena_standard uses (not a copy).
     from chess_anti_engine.tablebase import MatchTablebaseError, rule50_match_result
     try:
@@ -224,8 +224,8 @@ def test_tb_adjudicate_result_is_the_strict_rule50_status(
 def test_tb_adjudicate_result_maps_black_to_move() -> None:
     module = _load_match_vs_uci_module()
     board = chess.Board("6k1/8/8/8/8/8/8/KQ6 b - - 0 80")
-    assert module._tb_adjudicate_result(board, _FixedTablebase(2, 9), max_pieces=4) == "0-1"
-    assert module._tb_adjudicate_result(board, _FixedTablebase(-2, -9), max_pieces=4) == "1-0"
+    assert module._tb_adjudicate_result(board, _FixedTablebase(2, 9), max_pieces=4, draw_rule="threefold") == "0-1"
+    assert module._tb_adjudicate_result(board, _FixedTablebase(-2, -9), max_pieces=4, draw_rule="threefold") == "1-0"
 
 
 def test_tb_adjudicate_result_without_tables_loads_no_tablebase_module(
@@ -237,8 +237,8 @@ def test_tb_adjudicate_result_without_tables_loads_no_tablebase_module(
     module = _load_match_vs_uci_module()
     monkeypatch.setitem(sys.modules, "chess_anti_engine.tablebase", None)  # import raises
     board = chess.Board("6k1/8/8/8/8/8/8/KQ6 b - - 0 80")
-    assert module._tb_adjudicate_result(board, None, max_pieces=6) is None
-    assert module._tb_adjudicate_result(chess.Board(), _FixedTablebase(2, 9), max_pieces=6) is None
+    assert module._tb_adjudicate_result(board, None, max_pieces=6, draw_rule="threefold") is None
+    assert module._tb_adjudicate_result(chess.Board(), _FixedTablebase(2, 9), max_pieces=6, draw_rule="threefold") is None
 
 
 def test_validate_syzygy_adjudicator_requires_wdl_tables() -> None:
@@ -830,6 +830,118 @@ def test_engine_command_timeout_stays_at_the_backstop_without_a_warmup(
     assert timeouts["engine-a"] == 120.0
     assert timeouts["engine-b"] == 120.0
     assert module._ENGINE_COMMAND_TIMEOUT_S == 300.0
+
+
+@pytest.mark.parametrize(("draw_rule", "plies"), [("threefold", 8), ("claimable", 7)])
+def test_play_one_game_ends_a_knight_shuffle_by_the_draw_rule(
+    monkeypatch: pytest.MonkeyPatch, draw_rule: str, plies: int,
+) -> None:
+    # #1604: the claimable rule ends the shuffle when the third occurrence
+    # becomes reachable (ply 7); the genuine-threefold rule at the third
+    # occurrence itself (ply 8).
+    module = _load_match_vs_uci_module()
+    cycle = ["g1f3", "g8f6", "f3g1", "f6g8"] * 3
+
+    def fake_play_move(_engine: object, board: chess.Board, *args: object, **kwargs: object):
+        del args, kwargs
+        return module.MoveResult(chess.Move.from_uci(cycle[len(board.move_stack)]), {"nodes": 1, "time": 0.0})
+
+    monkeypatch.setattr(module, "_play_move", fake_play_move)
+    record = module.play_one_game(
+        object(), object(), limit_w=chess.engine.Limit(nodes=1), limit_b=chess.engine.Limit(nodes=1),
+        enforce_nodes_w=False, enforce_nodes_b=False, max_plies=50, draw_rule=draw_rule,
+    )
+    assert (record.result, record.plies, record.termination) == ("1/2-1/2", plies, "rules")
+
+
+def test_match_draw_rule_is_in_the_resume_identity_only_when_new() -> None:
+    import argparse
+    import inspect
+    module = _load_match_vs_uci_module()
+
+    def settings(rule: str) -> dict[str, object]:
+        a = argparse.Namespace(engine_a="a", engine_b="b", label_a="A", label_b="B", games=2,
+                               clock_grace_ms=0, max_plies=300, openings=None, openings_limit=None,
+                               openings_offset=0, syzygy_adjudicate_path=None, syzygy_adjudicate_max_pieces=7,
+                               draw_rule=rule)
+        return module.match_game_log_settings(
+            a, time_ms_a=1, time_ms_b=1, nodes_a=None, nodes_b=None, clock_base_a=None, clock_base_b=None,
+            clock_inc_a=0, clock_inc_b=0, enforce_nodes_a=False, enforce_nodes_b=False, warmup_nodes_a=None,
+            warmup_nodes_b=None, opts_a={}, opts_b={}, openings=[chess.Board()])
+
+    assert "draw_rule" not in settings("claimable")      # a pre-#1604 log keeps its identity
+    assert settings("threefold")["draw_rule"] == "threefold"
+    # The CLI defines --draw-rule, and main() hands the pairing every game-rule
+    # option the CLI defines (#1637's pass-through), so the parsed rule is the
+    # one played; test_game_rule_options_pass_through_only_when_the_cli_defines_them
+    # pins the forwarding itself.
+    source = inspect.getsource(module.main)
+    assert 'p.add_argument("--draw-rule"' in source
+    assert "**_game_rule_kwargs(args)" in source
+    assert module._game_rule_kwargs(argparse.Namespace(draw_rule="claimable")) == {"draw_rule": "claimable"}
+
+
+@pytest.mark.parametrize(("draw_rule", "tag"), [("threefold", "threefold"), ("claimable", None)])
+def test_the_pgn_carries_the_draw_rule_its_game_was_played_under(draw_rule: str, tag: str | None) -> None:
+    # Codex on #1622: an untagged PGN reads as claimable in ordo_pooled_fit, so
+    # a threefold match must be tagged (as arena_standard's PGNs are) and a
+    # claimable one left as every banked PGN is.
+    import io
+
+    import chess.pgn
+
+    from chess_anti_engine.utils.claimable_outcome import pgn_draw_rule
+
+    module = _load_match_vs_uci_module()
+    record = module.GameRecord("1/2-1/2", 0, chess.Board(), (), ())
+    text = io.StringIO()
+    module._write_pgn_game(text, record=record, event="e", white_name="A", black_name="B", round_name="1",
+                           draw_rule=draw_rule)
+    game = chess.pgn.read_game(io.StringIO(text.getvalue()))
+    assert game is not None
+    assert game.headers.get("DrawRule") == tag
+    assert pgn_draw_rule(game.headers) == draw_rule
+    with pytest.raises(ValueError, match="draw_rule must be one of"):
+        module._write_pgn_game(io.StringIO(), record=record, event="e", white_name="A", black_name="B",
+                               round_name="1", draw_rule="twofold")
+
+
+_KING_SHUFFLE = ("a1a2", "g8h8", "a2a1", "h8g8")
+
+
+def test_tb_adjudication_follows_the_draw_rule() -> None:
+    # A covered position where a third occurrence is only claimable: under
+    # claimable the adjudicator calls it a draw; under threefold the game's
+    # natural outcome is "play on" and the positive-clock decisive TB root stays
+    # unresolved (#1604).
+    module = _load_match_vs_uci_module()
+    board = chess.Board("6k1/8/8/8/8/8/8/KQ6 w - - 1 80")
+    for u in _KING_SHUFFLE + _KING_SHUFFLE[:3]:
+        board.push_uci(u)
+    assert board.can_claim_threefold_repetition()
+    assert not board.is_repetition(3)
+    assert module._tb_adjudicate_result(board, _FixedTablebase(2, 9), max_pieces=4, draw_rule="claimable") == "1/2-1/2"
+    assert module._tb_adjudicate_result(board, _FixedTablebase(2, 9), max_pieces=4, draw_rule="threefold") is None
+
+
+@pytest.mark.parametrize(("draw_rule", "plies"), [("threefold", 8), ("claimable", 7)])
+def test_play_one_game_adjudicates_under_its_draw_rule(
+    monkeypatch: pytest.MonkeyPatch, draw_rule: str, plies: int,
+) -> None:
+    module = _load_match_vs_uci_module()
+
+    def fake_play_move(_engine: object, board: chess.Board, *args: object, **kwargs: object):
+        del args, kwargs
+        return module.MoveResult(chess.Move.from_uci(_KING_SHUFFLE[len(board.move_stack) % 4]), {"nodes": 1})
+
+    monkeypatch.setattr(module, "_play_move", fake_play_move)
+    record = module.play_one_game(
+        object(), object(), limit_w=chess.engine.Limit(nodes=1), limit_b=chess.engine.Limit(nodes=1),
+        enforce_nodes_w=False, enforce_nodes_b=False, max_plies=50,
+        start_board=chess.Board("6k1/8/8/8/8/8/8/KQ6 w - - 1 80"),
+        syzygy_adjudicator=_FixedTablebase(2, 9), syzygy_adjudicate_max_pieces=4, draw_rule=draw_rule,
+    )
+    assert (record.result, record.plies, record.termination) == ("1/2-1/2", plies, "rules")
 
 
 def test_the_engine_start_bound_reaches_the_handshake_and_is_then_dropped(

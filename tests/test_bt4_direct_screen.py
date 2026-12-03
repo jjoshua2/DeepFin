@@ -43,6 +43,9 @@ def test_protocol_and_new_output(tmp_path):
                            ('--sims', '100'), ('--seed', '42'), ('--openings', str(launcher.BOOK)),
                            ('--compile', 'on'), ('--eval-max-batch', '4096')):
         assert cmd[cmd.index(flag) + 1] == expected
+    # #1604: no --draw-rule; the HEAD-pinned runtime predates the flag (its
+    # argparse would refuse it) and plays only claimable.
+    assert '--draw-rule' not in cmd
     Path(m['output']).mkdir()
     with pytest.raises(ValueError, match='must be new'):
         launcher.validate(m)
