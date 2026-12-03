@@ -134,6 +134,10 @@ DEFAULT_LEAF_GATHER = 1
 _FORCED_ROOT_MATE_SIMS_PER_MOVE = 4096
 # Back-off after a chunk that completed no simulation (see `run`).
 _IDLE_CHUNK_WAIT_S = 0.01
+# A root-parallel Gumbel pool retired for a STALL is re-admitted at a later
+# ``go`` once its stuck step came back (``_readmit_rpg_if_recovered``), at most
+# this many times a session: a device that keeps stalling then stays out.
+_RPG_STALL_READMIT_LIMIT = 3
 
 # --- shared-tree concurrency: pre-grow to avoid mid-chunk realloc ------------
 # The walker / multi-GPU pucv pools mutate one MCTSTree from N threads. The C
@@ -667,6 +671,11 @@ class SearchWorker:
         # Retired root-parallel pools (and their evaluators) whose group threads
         # are parked after a device fault: kept referenced, never closed.
         self._rpg_retired_keepalive: list[tuple[Any, list[Any]]] = []
+        # A root-parallel pool retired for a STALL, kept open (groups alive) so
+        # it can be re-admitted once the stuck step comes back, and how many
+        # times that happened this session.
+        self._rpg_suspended: tuple[Any, list[Any]] | None = None
+        self._rpg_readmits = 0
   # (evaluator id, its DegradingMultiGPUDispatcher or None): the routing
   # chain's degrade source, looked up once per evaluator.
         self._chain_source_cache: tuple[int, Any] | None = None
@@ -1153,10 +1162,11 @@ class SearchWorker:
                            if lab in failed_now or rpg is not None]
         if parts and out_for_session:
             # A device that stopped answering is left out of every later
-            # rebuild (``wedge.wedged_earlier``) -- also a false-positive stall
-            # drop -- so only a restart brings it back. Say so at every go.
+            # rebuild (``wedge.wedged_earlier``) until its stuck call comes back
+            # and it is re-admitted; one that never answers again needs a
+            # restart. Say so at every go.
             names = ", ".join(out_for_session)
-            parts.append(f"device {names} out until the engine restarts (stopped answering this session; restart between games to get it back)")  # one literal: quoted in docs/TCEC_SETUP.md
+            parts.append(f"device {names} out until it answers again (stopped answering this session; if it never does, restart between games to get it back)")  # one literal: quoted in docs/TCEC_SETUP.md
         return " | ".join(parts) if parts else None
 
     def _rpg_rows_carrier(self) -> str | None:
@@ -1189,6 +1199,7 @@ class SearchWorker:
             except Exception:
                 _log.exception("multi-GPU device restore failed")
         self._restore_primary_if_recovered()
+        self._readmit_rpg_if_recovered()
         self._flush_device_notes()
         summary = self.pool_degraded_summary()
         cb = getattr(self, "_device_note_cb", None)
@@ -1374,6 +1385,7 @@ class SearchWorker:
         it takes the fresh ``root_qs``.
         """
         self._close_rpg_rows_pool()
+        self._drop_suspended_rpg()
         had_pool = self._rpg_pool is not None
         in_use: set[int] = set()
         if self._rpg_pool is not None:
@@ -2871,7 +2883,7 @@ class SearchWorker:
         if self._rows_source() is None:
             return fn()
         runner = self._ensure_primary_runner()
-        return runner.call(fn, limit_s=idle_survivor_threshold_s(runner.slowest_call_s))
+        return runner.call(fn, limit_s=idle_survivor_threshold_s(runner.slowest_call_s), short=True)
 
     def _ensure_primary_runner(self) -> DeviceCallRunner:
         """The primary's call thread; built at pool install, never on a move's clock."""
@@ -2951,7 +2963,7 @@ class SearchWorker:
         and ``searchmoves`` to the pool from now on; announce once."""
         if getattr(self, "_primary_failed", False):
             return
-        wedge.note_device_fault("the primary evaluator failed")
+        wedge.note_device_fault("the primary evaluator failed", stall=isinstance(exc, DeviceStalled))
         self._primary_failed = True
         what = "stopped answering" if isinstance(exc, DeviceStalled) else "failed"
         reason = " ".join(f"{type(exc).__name__}: {exc}".split())[:160]
@@ -3511,6 +3523,8 @@ class SearchWorker:
         evals = list(self._rpg_pool_evals)
         self._rpg_pool_evals = []
         usable = pool.usable_groups() if hasattr(pool, "usable_groups") else []
+        readmits = int(getattr(self, "_rpg_readmits", 0))
+        readmit_cap_reached = readmits >= _RPG_STALL_READMIT_LIMIT
         use_rows = (primary_shares_device or getattr(self, "_primary_failed", False)) and bool(usable)
         if use_rows:
             carrier = f"device {labels[usable[0]] if labels else usable[0]}"
@@ -3520,6 +3534,12 @@ class SearchWorker:
                 self._primary_failure_reason = (
                     f"set aside: it shares device {exc.label}, which {exc.what}"
                 )
+        elif exc.what == "stopped answering" and not readmit_cap_reached:
+            carrier = "the primary evaluator"
+            # A stall, not a raise: keep the pool open (its groups idle, the
+            # stuck one still inside its step) so it is re-admitted at a later
+            # go once that step comes back (``_readmit_rpg_if_recovered``).
+            self._rpg_suspended = (pool, evals)
         else:
             carrier = "the primary evaluator"
             # Stop without waiting for a stuck group (it is on this move's
@@ -3528,19 +3548,26 @@ class SearchWorker:
             # closing them (or letting the threads end) crashed the process.
             pool.close(abandoned_join_s=0.0)
             self._rpg_retired_keepalive = [*getattr(self, "_rpg_retired_keepalive", []), (pool, evals)]
+        cap_note = (f" (it already came back after {readmits} stalls this session, the most re-admitted)"
+                    if readmit_cap_reached and exc.what == "stopped answering" and not use_rows else "")
         reason = (f"root-parallel Gumbel retired after device {exc.label} {exc.what} "
-                  f"({exc.reason}); searching classic Gumbel on {carrier}")
+                  f"({exc.reason}); searching classic Gumbel on {carrier}{cap_note}")
         _log.error("%s", reason)
         self._device_notes = getattr(self, "_device_notes", None) or []
+        suspended = getattr(self, "_rpg_suspended", None) is not None
         self._device_notes.append(
             f"WARNING multi-GPU DEGRADED: root-parallel Gumbel device {exc.label} {exc.what} "
             f"({exc.reason}); this and later moves search classic Gumbel on {carrier} "
-            "until the pool is rebuilt"
+            + ("until the device answers again" if suspended else "until the pool is rebuilt")
+            + cap_note
         )
         self._rpg_retired_reason = reason
-        threads = list(getattr(pool, "_threads", ()))
-        self._wedged_device_threads = list(getattr(self, "_wedged_device_threads", ()))
-        self._wedged_device_threads.extend(threads[k] for k in sorted(abandoned) if k < len(threads))
+        if not suspended:
+            # A suspended pool's stuck group is still marked wedged (``wedge``)
+            # until its step returns; then it is back in its loop, not stuck.
+            threads = list(getattr(pool, "_threads", ()))
+            self._wedged_device_threads = list(getattr(self, "_wedged_device_threads", ()))
+            self._wedged_device_threads.extend(threads[k] for k in sorted(abandoned) if k < len(threads))
         if use_rows:
             # Walker pool / single-thread PUCV would run on the primary.
             if self._walker_pool is not None:
@@ -3570,6 +3597,53 @@ class SearchWorker:
         self._rpg_rows_pool = None
         if rows is not None:
             rows.close(abandoned_join_s=0.0)
+
+    def _drop_suspended_rpg(self) -> None:
+        """A rebuild replaces the path: a pool suspended after a stall is
+        retired for good (closed without waiting; kept referenced, as any
+        retired pool whose threads may still be alive)."""
+        suspended = getattr(self, "_rpg_suspended", None)
+        self._rpg_suspended = None
+        if suspended is None:
+            return
+        pool, evals = suspended
+        pool.close(abandoned_join_s=0.0)
+        self._rpg_retired_keepalive = [*getattr(self, "_rpg_retired_keepalive", []), (pool, evals)]
+
+    def _readmit_rpg_if_recovered(self) -> None:
+        """Between searches: a root-parallel pool retired for a STALL comes back
+        once its stuck group's step has returned and nothing in it raised
+        (``RootParallelGumbelPool.restore_recovered_groups``). The classic path
+        built for the retirement is torn down, as an install does; announced
+        once. Until then (or after ``_RPG_STALL_READMIT_LIMIT`` re-admissions)
+        the classic path carries on."""
+        suspended = getattr(self, "_rpg_suspended", None)
+        if suspended is None or self._rpg_pool is not None:
+            return
+        pool, evals = suspended
+        labels: tuple[str, ...] = tuple(str(x) for x in pool.restore_recovered_groups())
+        if not labels:
+            return
+        # An option applied while it was suspended reached only the active
+        # pool (none): carry the pending-accounting mode over before it searches.
+        pool.set_vloss_mode(self._pucv_vloss_mode)
+        self._rpg_suspended = None
+        self._rpg_readmits = getattr(self, "_rpg_readmits", 0) + 1
+        if self._walker_pool is not None:
+            self._walker_pool.close()
+            self._walker_pool = None
+        self._pucv = None
+        self._rpg_pool = pool
+        self._rpg_pool_evals = list(evals)
+        self._rpg_retired_reason = None
+        self.reset_tree()
+        names = ", ".join(labels)
+        _log.warning("root-parallel Gumbel re-admitted: device %s answered again", names)
+        self._device_notes = getattr(self, "_device_notes", None) or []
+        self._device_notes.append(
+            f"multi-GPU RESTORED: root-parallel Gumbel device {names} answered again after its "
+            "stall; root-parallel Gumbel resumes"
+        )
 
     def _root_visit_total(self) -> int:
         """Visits summed over every root child (unfiltered); 0 without a root."""

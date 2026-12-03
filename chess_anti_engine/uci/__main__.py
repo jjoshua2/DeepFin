@@ -2487,6 +2487,15 @@ def _announce_wedged_exit(rc: int) -> None:
 
 
 def _announce_fault_exit(fault: str, rc: int) -> None:
+    # A stall whose device came back is not a failure (#1706): the exit stays
+    # the fault path's (no interpreter teardown under threads that ran a
+    # faulted call) and its status stays rc, but the line says what happened.
+    if wedge.fault_recovered():
+        _println_bounded(f"info string quit: a device stalled this session and answered again ({fault}); "
+                         f"exiting with status {rc} without closing the evaluators")
+        _stderr_note(f"deepfin: a device stalled this session and answered again ({fault}); "
+                     f"exiting with status {rc} without closing the evaluators")
+        return
     _println_bounded(f"info string quit: a device failed this session ({fault}); "
                      f"exiting with status {rc} without closing the evaluators")
     _stderr_note(f"deepfin: a device failed this session ({fault}); "

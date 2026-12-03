@@ -23,7 +23,8 @@ startup timeout (``startup_progress``) instead: warm-up calls compile.
 A device that RAISED stays dropped. A device dropped for a STALL whose call
 later comes back without error is re-admitted before the next call, unless it
 stalled ``DEVICE_FLAP_LIMIT`` times in the current search (then at the next
-``go``). Every drop / restore / hold is announced once through
+``go``); re-admission clears its session wedge mark. The idle-survivor limit
+does not count host time the whole engine was frozen (``stall_clock``). Every drop / restore / hold is announced once through
 ``drain_notes``; ``degraded_summary`` is the per-``go`` line.
 """
 from __future__ import annotations
@@ -40,6 +41,7 @@ import torch
 from chess_anti_engine.inference import accepts_live_rows
 from chess_anti_engine.inference_dispatcher import MultiGPUDispatcher, bootstrap_cudagraph_tls, live_rows_kw
 from chess_anti_engine.uci import multi_gpu_pucv_pool as _pool
+from chess_anti_engine.uci import stall_clock
 from chess_anti_engine.uci import startup_progress
 from chess_anti_engine.uci import wedge
 
@@ -49,6 +51,10 @@ _log = __import__("logging").getLogger(__name__)
 # How long a new call thread may take to set itself up before its first call
 # is accepted anyway (its setup then counts against that call).
 _RUNNER_SETUP_WAIT_S = 30.0
+# How often a caller waiting on a SHORT-limit call re-checks it (and so how
+# finely a host freeze is seen: ``stall_clock``). A call that answers first
+# wakes the caller at once.
+_CALL_POLL_S = 0.05
 
 
 class DeviceStalled(RuntimeError):
@@ -155,7 +161,10 @@ class DeviceCallRunner:
             if late and not ok:
                 return  # an abandoned call that then raised: not restorable
 
-    def call(self, fn: Callable[[], Any], *, limit_s: float | None) -> Any:
+    def call(self, fn: Callable[[], Any], *, limit_s: float | None, short: bool = False) -> Any:
+        """``short``: ``limit_s`` is a short (idle-survivor) limit, so host time
+        the process was frozen during the call is not counted against it
+        (``stall_clock``); a long limit counts wall time, as before."""
         with self._lock:
             if self._abandoned:
                 raise DeviceStalled(f"device {self.label} is dropped after a stall")
@@ -167,7 +176,7 @@ class DeviceCallRunner:
         self._q.put((fn, box, done))
         if limit_s is None:
             done.wait()
-        elif not done.wait(limit_s):
+        elif not self._wait(done, started, limit_s, short=short):
             with self._lock:
                 if not done.is_set():
                     self._abandoned = True
@@ -186,6 +195,16 @@ class DeviceCallRunner:
                 self.slowest_call_s = took
         return box[0]
 
+    @staticmethod
+    def _wait(done: threading.Event, started: float, limit_s: float, *, short: bool) -> bool:
+        """Wait for ``done``; False once the call is over its limit."""
+        if not short:
+            return done.wait(limit_s)
+        while not stall_clock.timed_wait(done.wait, _CALL_POLL_S):
+            if stall_clock.verdict_elapsed(started, time.monotonic()) > limit_s:
+                return done.is_set()
+        return True
+
     @property
     def abandoned(self) -> bool:
         return self._abandoned
@@ -198,6 +217,7 @@ class DeviceCallRunner:
         with self._lock:
             self._abandoned = False
             self._late_ok = False
+        wedge.device_recovered(self.label)
 
     def thread_alive(self) -> bool:
         return self._thread.is_alive()
@@ -275,8 +295,12 @@ class DegradingMultiGPUDispatcher(MultiGPUDispatcher):
         if not self._armed:
             return self._startup_timeout_s
         slowest = self._runners[idx].slowest_call_s
-        others = any(alive for k, alive in enumerate(self._live) if k != idx)
-        return idle_survivor_threshold_s(slowest) if others else mid_search_threshold_s(slowest)
+        return idle_survivor_threshold_s(slowest) if self._short_limit(idx) else mid_search_threshold_s(slowest)
+
+    def _short_limit(self, idx: int) -> bool:
+        """Device ``idx``'s armed limit is the short (idle-survivor) one: another
+        device could take the batch."""
+        return self._armed and any(alive for k, alive in enumerate(self._live) if k != idx)
 
     # -- degrade bookkeeping -------------------------------------------------
 
@@ -287,7 +311,7 @@ class DegradingMultiGPUDispatcher(MultiGPUDispatcher):
             what = "failed at startup" if not stalled else "stopped answering at startup"
         # After the startup rewrite: the latch's text is what the quit line
         # prints ("a device failed this session (device ... failed at startup)").
-        wedge.note_device_fault(f"device {self._labels[idx]} {what}")
+        wedge.note_device_fault(f"device {self._labels[idx]} {what}", stall=stalled)
         self._live[idx] = False
         self._raised[idx] = self._raised[idx] or not stalled
         if stalled:
@@ -400,7 +424,9 @@ class DegradingMultiGPUDispatcher(MultiGPUDispatcher):
             tried.add(idx)
             ev = self._evals[idx]
             try:
-                result = self._runners[idx].call(lambda ev=ev: op(ev), limit_s=self._limit_s(idx))
+                result = self._runners[idx].call(
+                    lambda ev=ev: op(ev), limit_s=self._limit_s(idx), short=self._short_limit(idx),
+                )
             except DeviceStalled as exc:
                 last = exc
                 with self._state_lock:
