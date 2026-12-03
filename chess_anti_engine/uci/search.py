@@ -3599,8 +3599,7 @@ class SearchWorker:
         if suspended is None or self._rpg_pool is not None:
             return
         pool, evals = suspended
-        restore = getattr(pool, "restore_recovered_groups", None)
-        labels = restore() if callable(restore) else ()
+        labels: tuple[str, ...] = tuple(str(x) for x in pool.restore_recovered_groups())
         if not labels:
             return
         self._rpg_suspended = None

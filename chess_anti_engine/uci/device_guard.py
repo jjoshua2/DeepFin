@@ -23,7 +23,8 @@ startup timeout (``startup_progress``) instead: warm-up calls compile.
 A device that RAISED stays dropped. A device dropped for a STALL whose call
 later comes back without error is re-admitted before the next call, unless it
 stalled ``DEVICE_FLAP_LIMIT`` times in the current search (then at the next
-``go``). Every drop / restore / hold is announced once through
+``go``); re-admission clears its session wedge mark. The idle-survivor limit
+does not count host time the whole engine was frozen (``stall_clock``). Every drop / restore / hold is announced once through
 ``drain_notes``; ``degraded_summary`` is the per-``go`` line.
 """
 from __future__ import annotations

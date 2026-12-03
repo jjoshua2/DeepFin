@@ -29,9 +29,12 @@ Degrade path (one device failing must not cost the move or the game):
   - RESTORE: a device abandoned for a STALL whose call later returns without
     error (and whose other in-flight receipts then drain cleanly) is healthy;
     it parks, and ``restore_recovered_devices()`` -- called at the start of
-    every UCI search -- re-admits it with a fresh quarantine. A device that
-    RAISED stays dropped for the pool's life: a raise is evidence of a fault,
-    a stall alone is not.
+    every UCI search -- re-admits it with a fresh quarantine and clears its
+    session wedge mark (``wedge.device_recovered``: a later rebuild builds on
+    it again). A device that RAISED stays dropped for the pool's life: a raise
+    is evidence of a fault, a stall alone is not.
+  - The short thresholds (job stopped, idle survivor) do not count host time
+    the whole engine was frozen (``stall_clock``), at most 2 s per call.
   - With ``degrade_on_startup_failure`` (set by the UCI engine) a worker that
     fails at startup leaves the pool running on the others (DEGRADED); only
     when every worker fails does construction raise. The class default stays

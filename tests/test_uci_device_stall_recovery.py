@@ -38,7 +38,7 @@ from tests.test_uci_multi_gpu_degrade import (
     _seed_tree,
     _wait_for,
 )
-from tests.test_uci_multi_gpu_degrade import out as out  # noqa: F401 - the stdout-capture fixture
+from tests.test_uci_multi_gpu_degrade import out as out  # the stdout-capture fixture
 
 _LIBC = ctypes.PyDLL(None)  # PyDLL: the call keeps the GIL, so the whole interpreter freezes
 
@@ -268,7 +268,9 @@ def test_rpg_retired_for_a_stall_comes_back_once_the_step_returns(out) -> None:
         assert _legal_after("e2e4 e7e5", move2)
         assert worker.realized_search_path() != "rpg"
         bad.release.set()  # the step comes back without error
-        pool: Any = worker._rpg_suspended[0]
+        suspended = worker._rpg_suspended
+        assert suspended is not None
+        pool: Any = suspended[0]
         assert _wait_for(lambda: pool._busy_since[1] is None and not pool._in_item[1])
         move3, _ = _go(engine, out, "e2e4 e7e5 g1f3", "go nodes 400", 3)
         assert _legal_after("e2e4 e7e5 g1f3", move3)

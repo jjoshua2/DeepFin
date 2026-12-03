@@ -25,7 +25,8 @@ def test_the_gap_probe_reports_pool_and_primary_calls(tmp_path: Path) -> None:
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1,
         env=gpu_free_env(env), cwd=str(tmp_path),
     )
-    assert proc.stdin is not None and proc.stdout is not None
+    assert proc.stdin is not None
+    assert proc.stdout is not None
     try:
         proc.stdin.write("uci\nisready\nposition startpos\ngo nodes 300\n")
         proc.stdin.flush()
@@ -36,7 +37,7 @@ def test_the_gap_probe_reports_pool_and_primary_calls(tmp_path: Path) -> None:
                 break
         proc.stdin.write("quit\n")
         proc.stdin.flush()
-        rest, err = proc.communicate(timeout=120)
+        _rest, err = proc.communicate(timeout=120)
     finally:
         if proc.poll() is None:
             proc.kill()
