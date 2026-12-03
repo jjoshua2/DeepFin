@@ -33,14 +33,14 @@ tagged "(added 2026-12-03)" or "(amended 2026-12-03)" where they sit.
   the pool selects its row plus the pin. D is computed by `scripts/arena_tt_attribution.py` at the pin, whose
   command is added to R2d and restated by the pin amendment.
 - **Null, not zero.** A seat on the Python search (`--volatility-*`; none here) banks null counters.
-- **#1622.** Its head is not tracked here; the pin amendment records the commit at which #1622 merged.
+- **#1622** merged into main as `fd27265ab`, and the code pin now names it. Its PR head is no longer tracked here.
 
 The deciding yardstick, its commands, the pre-committed rule and R2d's threshold are unchanged.
 
 **Code pin (to be pinned at launch).**
 - #1593 (the search option) merged into main on 2026-12-02 as `685626e01` (PR head `1a29b43d0`).
-- #1622 (the `--draw-rule` game rule) is still open. The pin amendment records the commit at which it merged
-  (added 2026-12-03).
+- #1622 (the `--draw-rule` game rule) merged into main on 2026-12-03 UTC as `fd27265ab` (PR head `313615232`)
+  (amended 2026-12-03; it read "is still open").
 - The arena's per-seat `tt_stats()` banking for R2d is the follow-up to #1624 (added 2026-12-02, second amendment).
 - **The pin is the main commit that the pin amendment names** (amended 2026-12-02, second amendment; it read "the
   first main commit containing both"). That commit contains #1593, #1622 and the arena's R2d banking, and the
@@ -237,13 +237,13 @@ They ran from a local merge of #1593's head `54465fb9d` with #1622's head `fcfb1
 PRs moved afterwards:
 - #1593 gained the carried-tree reuse guards (`e045501d8`) and the TT donor refusal (`1a29b43d0`) before it merged.
 - #1622 was at `c3c7d51be` on 2026-12-02, which also makes the pool refuse legs recorded under different draw
-  rules. It is still open and still moving; the pin amendment records the commit at which it merged (amended
-  2026-12-03).
+  rules. It merged as `fd27265ab` (PR head `313615232`) (amended 2026-12-03).
 
 Neither PR's later commits change these flags. Every flag above other than `--draw-rule` is on main (checked against
 `153340f4d`), whose arena has also changed since the dry run, for example the device identity on every game row. So
 the dry run shows the command lines work. It does not stand in for the pinned commit, which is why the launch gate
-names that commit and repeats the dry run there.
+names that commit and repeats the dry run there. (Added 2026-12-03.) On main `4790dd1bb`, which contains both PRs,
+every arena and pool flag in the commands above exists, `--draw-rule` included.
 
 **Dry run at the pin (launch gate, added 2026-12-02, second amendment).** The arena has changed since the run above,
 and the R2d banking changes it again. So before launch the restated commands are run once more, from the pinned
