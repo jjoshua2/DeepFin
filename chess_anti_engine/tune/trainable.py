@@ -916,6 +916,10 @@ def train_trial(config: dict):
     tc = TrialConfig.from_dict(config)
     _set_log_level(config)
     _yaml_path = tc._yaml_config_path
+  # The yaml this trial re-reads every iteration. On a resume it must be THIS
+  # launch's --config (harness.RESUME_FOLLOW_LAUNCH_KEYS); the deploy GO gate
+  # greps this line to prove which file the trial reads.
+    print(f"[trial] yaml: re-read every iteration from {_yaml_path}", flush=True)
 
     _ctx = _tune_get_context()
     base_seed = tc.seed

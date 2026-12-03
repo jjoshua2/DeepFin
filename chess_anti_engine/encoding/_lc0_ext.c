@@ -708,10 +708,23 @@ static int cboard_can_claim_threefold_repetition(const CBoard *b) {
  *
  * Why (tb_leaf.CLeafProbe, #1619): a tablebase win/loss at a positive clock is
  * decided by its DTZ only when no threefold can interfere. With no repeat in
- * the run, every position since the zeroing move has occurred once; along a
- * DTZ-optimal conversion the DTZ falls every ply, so its positions are all
- * different from each other and from the current one, and each can match at
- * most one earlier position: no position reaches a third occurrence. */
+ * the run, every position since the zeroing move has occurred once. Along
+ * play that is optimal by the EXACT DTZ, the exact |DTZ| strictly decreases
+ * every ply whatever the defender plays, so the future positions differ from
+ * each other and from the current one, and each can match at most one earlier
+ * position: a position may recur once, none reaches a third occurrence. (The
+ * STORED DTZ can stay the same across a ply -- 8/8/8/5K2/1nR4k/8/8/8 b stores
+ * -1 and every reply leaves +1 -- so the argument is over the exact value.)
+ * The test is sufficient, not necessary: a failing board only loses the
+ * decisive answer.
+ *
+ * Precondition: positions are compared by cboard_repetition_key, which uses
+ * the board's raw castling bits. python-chess and FIDE compare the rights
+ * that can still be exercised (clean_castling_rights), so the two agree only
+ * on boards whose rights are clean. The UCI position handler normalises
+ * bogus rights before building the board (uci/engine.py); a board built from
+ * uncleaned rights (e.g. "4k3/8/8/8/8/8/8/R3K3 w K -") can read
+ * repetition-free where python-chess sees a repeat. */
 static int cboard_repetition_free_since_zeroing(const CBoard *b) {
     if (b->hash_stack_len >= CBOARD_HASH_STACK_MAX) return 0;
     if ((int)b->hash_stack_len < (int)b->halfmove_clock) return 0;
