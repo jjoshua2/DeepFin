@@ -312,6 +312,25 @@ def _destination_outside_sources(tune: Path, destination: Path) -> Path:
     return resolved
 
 
+def _copy_checkpoint(source: Path, stage: Path) -> None:
+    """Copy ``source`` into the stage ``stage``, its top-level trainer.pt LAST.
+
+    Each file is read through an open handle, and on Linux an unlinked file stays readable while
+    open, so when Ray prunes the source mid-copy, the file being copied is finished whole and
+    every file after it fails to open. In listing order (hash order on ext4, where trainer.pt can
+    come before most sidecars), that left a whole trainer.pt with sidecars missing: a copy that
+    may hold the only copy of those weights, so it was pinned, a legacy slot for good, and the
+    ranking trimmed an entry the policy keeps (follow-up review r3 of #1692, MINOR 1). With
+    trainer.pt last, a copy cut by a prune, a kill or an error holds no trainer.pt or a shorter
+    one, which _cut_copy shows, or it holds everything and verifies against the digests recorded
+    before the copy started. copy2 is what copytree uses for each file; follow_symlinks=False
+    never follows a link there, as symlinks=True never does for the rest."""
+    top = os.fspath(source)
+    shutil.copytree(source, stage, dirs_exist_ok=True, symlinks=True,
+                    ignore=lambda directory, _names: ("trainer.pt",) if os.fspath(directory) == top else ())
+    shutil.copy2(source / "trainer.pt", stage / "trainer.pt", follow_symlinks=False)
+
+
 def _require_unchanged_new_source(entry: Entry) -> None:
     try:
         signature = _signature(entry.source)
@@ -732,16 +751,20 @@ def _cut_copy(stage: Path, expected: dict | None) -> tuple[bool, str]:
     """(whether ``stage``'s trainer.pt shows, by ONE lstat, that its copy was cut short, what it
     shows, or "" for nothing worth saying).
 
-    A pass copies trainer.pt front to back, so a copy cut before or while it copied trainer.pt
-    holds none, or a regular file shorter than recorded. Such a copy holds no checkpoint, and once
-    its source is pruned it can never be published, so stage_fate removes it: pinned, it was a
-    legacy slot for good (follow-up review r2 of #1692, pre-existing). Nothing else counts, since
-    a cut never leaves it: not a trainer.pt of the recorded size with other bytes, or a longer
-    one (damage after the copy, or a source that changed), nor a link or a dir there. Telling the
-    first apart would also take a hash of the largest file on every pass, which the mismatch cache
-    exists to avoid. Each of these stays pinned. With no digests recorded, only a missing
-    trainer.pt counts. An OSError other than nothing being there is raised: what is there cannot
-    be determined, which is never "it is gone"."""
+    A pass copies trainer.pt last and front to back (_copy_checkpoint), so a copy cut before it
+    finished trainer.pt holds none, or a regular file shorter than recorded, and a copy cut after
+    is complete. A prune leaves no short trainer.pt: the copy reads it through an open handle,
+    which keeps an unlinked file readable on Linux, so a prune while it is copied leaves it whole
+    with every other file already there, and a prune before leaves none. Such a cut copy holds no checkpoint, and once its
+    source is pruned it can never be published, so stage_fate removes it: pinned, it was a legacy
+    slot for good (follow-up review r2 of #1692, pre-existing). Nothing else counts, since a cut
+    never leaves it: not a trainer.pt of the recorded size with other bytes, or a longer one
+    (damage after the copy, or a source that changed), nor a link or a dir there. A whole
+    trainer.pt beside a missing sidecar is what a version that copied in listing order left when
+    its source was pruned mid-copy (follow-up review r3 of #1692, MINOR 1), or damage. Each of
+    these stays pinned: it may hold the only copy of those weights. With no digests recorded,
+    only a missing trainer.pt counts. An OSError other than nothing being there is raised: what is
+    there cannot be determined, which is never "it is gone"."""
     try:
         st = (stage / "trainer.pt").lstat()
     except FileNotFoundError:
@@ -1310,7 +1333,7 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
                                                          "bank_pass": bank_pass}, sort_keys=True)
                                              + "\n", encoding="utf-8")
                 try:
-                    shutil.copytree(entry.source, temp, dirs_exist_ok=True, symlinks=True)
+                    _copy_checkpoint(entry.source, temp)
                 except OSError:
                     # Do not turn arbitrary destination/permission errors into
                     # retries. Only a proven source change is transient here.

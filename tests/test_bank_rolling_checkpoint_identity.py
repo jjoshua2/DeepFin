@@ -893,15 +893,15 @@ def _parked_copy(src, dst, **kwargs):
     _park()
 shutil.copytree = _parked_copy
 """,
-    # part of the payload copied (trainer.pt truncated, sidecar missing)
+    # every sidecar copied, trainer.pt (copied last, by copy2) cut short
     "mid_copy": """
-_real_copy = shutil.copytree
-def _parked_copy(src, dst, **kwargs):
-    (Path(dst) / "trainer.pt").write_text("")
+def _parked_copy2(src, dst, **kwargs):
+    Path(dst).write_text("")
     _park()
-shutil.copytree = _parked_copy
+shutil.copy2 = _parked_copy2
 """,
-    # trainer.pt copied whole, sidecar not yet copied
+    # trainer.pt copied whole, sidecar not yet copied. A copy never leaves this now, since
+    # trainer.pt goes last; a version that copied in listing order did, and so does damage.
     "mid_copy_after_weights": """
 _real_copy = shutil.copytree
 def _parked_copy(src, dst, **kwargs):
@@ -911,11 +911,10 @@ shutil.copytree = _parked_copy
 """,
     # whole payload copied, source check and final provenance not yet done
     "copied_unverified": """
-_real_copy = shutil.copytree
-def _parked_copy(src, dst, **kwargs):
-    _real_copy(src, dst, **kwargs)
+_real_copy = _copy_checkpoint
+def _copy_checkpoint(src, dst):
+    _real_copy(src, dst)
     _park()
-shutil.copytree = _parked_copy
 """,
     # final provenance written, rename to the entry name not yet done
     "verified_unpublished": """
@@ -1228,18 +1227,18 @@ def test_a_copy_whose_source_is_pruned_mid_copy_is_not_deleted_by_the_failing_pa
     _checkpoint(tune, "train_trial_A", 5, "A", 10)
     module.bank_once(tune, bank, every=5, keep=2)
     source_b = _checkpoint(tune, "train_trial_B", 5, "B", 20)
-    real_copy = shutil.copytree
+    real_copy = module._copy_checkpoint
 
-    def copy_then_prune(src: Any, dst: Any, **kwargs: Any) -> Any:
-        real_copy(src, dst, **kwargs)
+    def copy_then_prune(src: Path, dst: Path) -> None:
+        real_copy(src, dst)
         shutil.rmtree(source_b)
         raise OSError("injected copy error after the source was pruned")
 
-    monkeypatch.setattr(module.shutil, "copytree", copy_then_prune)
+    monkeypatch.setattr(module, "_copy_checkpoint", copy_then_prune)
     with pytest.raises(module.TransientSourceError):
         module.bank_once(tune, bank, every=5, keep=2)
     assert len(list(bank.glob(".bank-stage-*"))) == 1
-    monkeypatch.setattr(module.shutil, "copytree", real_copy)
+    monkeypatch.setattr(module, "_copy_checkpoint", real_copy)
     module.bank_once(tune, bank, every=5, keep=2)
     assert list(bank.glob(".bank-stage-*")) == []
     assert _committed(bank) == ["A", "B"]
@@ -3979,8 +3978,9 @@ def test_a_cut_copy_whose_source_was_pruned_first_is_removed_unless_its_weights_
     unverified (pending) copy of D cut short, and Ray pruned D's source before any pass handled it.
     The stage was PIN, a legacy slot for good, so A, which KEEP=3 keeps, was trimmed. A copy whose
     trainer.pt is gone or shorter than recorded holds no checkpoint: it is removed and nothing is
-    trimmed. One cut after its trainer.pt was copied whole may hold the only copy of D's weights:
-    it stays pinned, with a WARNING that says so."""
+    trimmed. One whose trainer.pt is whole beside a missing sidecar may hold the only copy of D's
+    weights: it stays pinned, with a WARNING that says so. A copy never leaves that now (trainer.pt
+    goes last); a version that copied in listing order did, and so does damage."""
     module = load_script_module("bank_rolling_checkpoints.py", f"bank_identity_cut_copy_{cut}")
     tune, bank = tmp_path / "tune", tmp_path / "bank"
     for marker, clock in (("A", 11), ("B", 12), ("C", 13)):
@@ -4020,33 +4020,134 @@ def test_a_cut_copy_whose_source_was_pruned_first_is_removed_unless_its_weights_
     assert list(bank.glob(".bank-stage-*")) == []
 
 
-def test_a_copy_cut_by_its_source_being_pruned_mid_copy_is_removed_by_the_failing_pass(
+# The order one ext4 host lists a production checkpoint's files in (hash order, the same for every
+# checkpoint on one filesystem): trainer.pt second, before most sidecars.
+_HOST_ORDER = ("rng_state.json", "trainer.pt", "holdout.npz", "trial_meta.json", "pid_state.json")
+
+
+class _Listing:
+    """What os.scandir returns, over a fixed list of entries."""
+
+    def __init__(self, entries: list[os.DirEntry[str]]) -> None:
+        self._entries = iter(entries)
+
+    def __enter__(self) -> _Listing:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        return None
+
+    def __iter__(self) -> _Listing:
+        return self
+
+    def __next__(self) -> os.DirEntry[str]:
+        return next(self._entries)
+
+    def close(self) -> None:
+        return None
+
+
+@pytest.mark.parametrize("listing", [_HOST_ORDER, ("trainer.pt", *sorted(set(_HOST_ORDER) - {"trainer.pt"}))],
+                         ids=["host_order", "trainer_pt_first"])
+@pytest.mark.parametrize("pruned_during", ["trainer.pt", "rng_state.json", "holdout.npz"])
+def test_a_source_pruned_mid_copy_is_published_whole_or_its_copy_removed_never_pinned(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    listing: tuple[str, ...], pruned_during: str,
 ) -> None:
-    """Follow-up review r2 of #1692. Ray prunes B while the bank copies it, and the copy errors with
-    B's trainer.pt only partly copied. The failing pass (exit 75) pinned its own stage, a legacy
-    slot for good. It holds no checkpoint, so the pass removes it."""
-    module = load_script_module("bank_rolling_checkpoints.py", "bank_identity_cut_mid_copy")
+    """Follow-up review r3 of #1692, MINOR 1. KEEP=3 over A, B and C, whose sources are pruned; D
+    is new, with the production sidecars, listed in the given order. Ray prunes D while the bank
+    copies one of its files. The copy reads through an open handle, and an unlinked file stays
+    readable while open, so that file is copied whole and every later one fails to open. Copied in
+    listing order, a prune during trainer.pt left it whole with sidecars missing: pinned for good
+    (it may be the only copy of those weights), so the next pass trimmed A, which KEEP keeps.
+    trainer.pt is now copied last: a prune during it leaves a complete copy, which the next pass
+    publishes; a prune during a sidecar leaves no trainer.pt, and the failing pass removes it."""
+    module = load_script_module("bank_rolling_checkpoints.py", f"bank_identity_prune_mid_copy_{pruned_during}")
     tune, bank = tmp_path / "tune", tmp_path / "bank"
-    _checkpoint(tune, "train_trial_A", 5, "A", 10)
-    module.bank_once(tune, bank, every=5, keep=2)
-    source_b = _checkpoint(tune, "train_trial_B", 5, "B", 20)
+    for marker, clock in (("A", 11), ("B", 12), ("C", 13)):
+        _checkpoint(tune, f"train_trial_{marker}", 5, marker, clock)
+    module.bank_once(tune, bank, every=5, keep=3)
+    shutil.rmtree(tune)
+    tune.mkdir()
+    d = _checkpoint(tune, "train_trial_D", 5, "D", 20)
+    for name in _HOST_ORDER:
+        if name != "trainer.pt":
+            (d / name).write_text(f"D {name}")
+    os.utime(d, ns=(20, 20))
+    real_scandir, real_copyfile = os.scandir, shutil.copyfile
 
-    def cut_then_prune(src: Any, dst: Any, **_kwargs: Any) -> Any:
-        (Path(dst) / "trainer.pt").write_text("")
-        shutil.rmtree(source_b)
-        raise OSError(errno.ENOENT, "injected: the source vanished mid-copy", str(src))
+    def listed(path: Any = ".") -> Any:
+        if isinstance(path, int) or os.fspath(path) != os.fspath(d):  # rmtree lists by fd
+            return real_scandir(path)
+        with real_scandir(path) as entries:
+            return _Listing(sorted(entries, key=lambda entry: listing.index(entry.name)))
 
-    monkeypatch.setattr(module.shutil, "copytree", cut_then_prune)
+    def pruning_copyfile(src: Any, dst: Any, *, follow_symlinks: bool = True) -> Any:
+        if Path(src) != d / pruned_during:
+            return real_copyfile(src, dst, follow_symlinks=follow_symlinks)
+        with Path(src).open("rb") as reading:  # the copy's open handle
+            shutil.rmtree(d)  # Ray prunes the checkpoint: every file unlinked, this one still readable
+            with Path(dst).open("wb") as writing:
+                shutil.copyfileobj(reading, writing)
+        return dst
+
+    monkeypatch.setattr(os, "scandir", listed)
+    monkeypatch.setattr(shutil, "copyfile", pruning_copyfile)
     capsys.readouterr()
     with pytest.raises(module.TransientSourceError):
-        module.bank_once(tune, bank, every=5, keep=2)
+        module.bank_once(tune, bank, every=5, keep=3)
     monkeypatch.undo()
+    assert not d.exists()
     captured = capsys.readouterr()
     assert "pinned legacy slot" not in captured.err
+    stages = list(bank.glob(".bank-stage-*"))
+    if pruned_during == "trainer.pt":
+        [stage] = stages
+        assert f"left {stage.name} for the next pass to publish" in captured.err
+    else:
+        assert stages == []  # no trainer.pt, so no checkpoint: the failing pass removed its copy
+    module.bank_once(tune, bank, every=5, keep=3)
     assert list(bank.glob(".bank-stage-*")) == []
-    module.bank_once(tune, bank, every=5, keep=2)
-    assert _committed(bank) == ["A"]
+    if pruned_during == "trainer.pt":
+        assert _committed(bank) == ["B", "C", "D"]
+        [copy] = [path for path in bank.glob("bank_*") if (path / "trainer.pt").read_text() == "D"]
+        assert sorted(child.name for child in copy.iterdir()) == sorted([*_HOST_ORDER, ".bank-provenance.json"])
+        assert module._managed(copy) is not None
+    else:
+        assert _committed(bank) == ["A", "B", "C"]
+
+
+def test_a_copy_takes_the_top_level_trainer_pt_last_and_nothing_else_out_of_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Follow-up review r3 of #1692, MINOR 1: trainer.pt is copied after everything else, so a copy
+    cut anywhere before its end holds no trainer.pt or a short one. Only the top-level one waits:
+    a file of that name in a subdir is payload like any other, copied in its turn."""
+    module = load_script_module("bank_rolling_checkpoints.py", "bank_identity_copy_order")
+    source = _checkpoint(tmp_path / "tune", "train_trial_D", 5, "D")
+    for name in _HOST_ORDER:
+        if name != "trainer.pt":
+            (source / name).write_text(name)
+    (source / "sub").mkdir()
+    (source / "sub" / "trainer.pt").write_text("nested")
+    (source / "link").symlink_to("rng_state.json")
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    copied: list[str] = []
+    real_copyfile = shutil.copyfile
+
+    def recording(src: Any, dst: Any, *, follow_symlinks: bool = True) -> Any:
+        copied.append(Path(src).relative_to(source).as_posix())
+        return real_copyfile(src, dst, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(shutil, "copyfile", recording)
+    module._copy_checkpoint(source, stage)
+    monkeypatch.undo()
+    assert copied[-1] == "trainer.pt"
+    assert copied.count("trainer.pt") == 1
+    assert sorted(copied) == sorted([*_HOST_ORDER, "sub/trainer.pt"])
+    assert (stage / "link").is_symlink()
+    assert module._payload(stage) == module._payload(source)
 
 
 def test_stage_fate_a_cut_copy_with_no_digests_is_removed_only_without_its_trainer_pt(tmp_path: Path) -> None:
