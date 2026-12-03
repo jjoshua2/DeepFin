@@ -893,21 +893,28 @@ def _parked_copy(src, dst, **kwargs):
     _park()
 shutil.copytree = _parked_copy
 """,
-    # part of the payload copied (trainer.pt truncated, sidecar missing)
+    # every sidecar copied, trainer.pt (copied last, by copy2) cut short
     "mid_copy": """
+def _parked_copy2(src, dst, **kwargs):
+    Path(dst).write_text("")
+    _park()
+shutil.copy2 = _parked_copy2
+""",
+    # trainer.pt copied whole, sidecar not yet copied. A copy never leaves this now, since
+    # trainer.pt goes last; a version that copied in listing order did, and so does damage.
+    "mid_copy_after_weights": """
 _real_copy = shutil.copytree
 def _parked_copy(src, dst, **kwargs):
-    (Path(dst) / "trainer.pt").write_text("")
+    shutil.copy2(Path(src) / "trainer.pt", Path(dst) / "trainer.pt")
     _park()
 shutil.copytree = _parked_copy
 """,
     # whole payload copied, source check and final provenance not yet done
     "copied_unverified": """
-_real_copy = shutil.copytree
-def _parked_copy(src, dst, **kwargs):
-    _real_copy(src, dst, **kwargs)
+_real_copy = _copy_checkpoint
+def _copy_checkpoint(src, dst):
+    _real_copy(src, dst)
     _park()
-shutil.copytree = _parked_copy
 """,
     # final provenance written, rename to the entry name not yet done
     "verified_unpublished": """
@@ -1045,7 +1052,11 @@ _MATRIX = {
     ("after_pending", "kept"): (True, "remove", ["A", "B"]),
     ("after_pending", "pruned"): (True, "remove", ["A"]),
     ("mid_copy", "kept"): (True, "remove", ["A", "B"]),
-    ("mid_copy", "pruned"): (True, "pin", ["A"]),
+    # Its trainer.pt shows the copy was cut. It was pinned for good: a legacy slot (follow-up review
+    # r2 of #1692, pre-existing).
+    ("mid_copy", "pruned"): (True, "remove", ["A"]),
+    ("mid_copy_after_weights", "kept"): (True, "remove", ["A", "B"]),
+    ("mid_copy_after_weights", "pruned"): (True, "pin", ["A"]),  # it may hold the only copy of B's weights
     ("copied_unverified", "kept"): (True, "remove", ["A", "B"]),
     ("copied_unverified", "pruned"): (True, "publish", ["A", "B"]),
     ("verified_unpublished", "kept"): (True, "publish", ["A", "B"]),
@@ -1216,18 +1227,18 @@ def test_a_copy_whose_source_is_pruned_mid_copy_is_not_deleted_by_the_failing_pa
     _checkpoint(tune, "train_trial_A", 5, "A", 10)
     module.bank_once(tune, bank, every=5, keep=2)
     source_b = _checkpoint(tune, "train_trial_B", 5, "B", 20)
-    real_copy = shutil.copytree
+    real_copy = module._copy_checkpoint
 
-    def copy_then_prune(src: Any, dst: Any, **kwargs: Any) -> Any:
-        real_copy(src, dst, **kwargs)
+    def copy_then_prune(src: Path, dst: Path) -> None:
+        real_copy(src, dst)
         shutil.rmtree(source_b)
         raise OSError("injected copy error after the source was pruned")
 
-    monkeypatch.setattr(module.shutil, "copytree", copy_then_prune)
+    monkeypatch.setattr(module, "_copy_checkpoint", copy_then_prune)
     with pytest.raises(module.TransientSourceError):
         module.bank_once(tune, bank, every=5, keep=2)
     assert len(list(bank.glob(".bank-stage-*"))) == 1
-    monkeypatch.setattr(module.shutil, "copytree", real_copy)
+    monkeypatch.setattr(module, "_copy_checkpoint", real_copy)
     module.bank_once(tune, bank, every=5, keep=2)
     assert list(bank.glob(".bank-stage-*")) == []
     assert _committed(bank) == ["A", "B"]
@@ -1268,8 +1279,12 @@ def test_stage_fate_rule_1_metadata_only_is_removed_whatever_the_source(tmp_path
     ("kept", None, "remove"),               # the source is the copy
     ("kept", "trainer", "remove"),
     ("pruned", None, "publish"),            # verified against the recorded digests
-    ("pruned", "trainer", "pin"),           # damaged: never deleted, never published
-    ("pruned", "missing_sidecar", "pin"),
+    ("pruned", "trainer", "pin"),           # damaged (the recorded size): never deleted, never published
+    ("pruned", "missing_trainer", "remove"),  # a cut copy (follow-up review r2 of #1692, pre-existing)
+    ("pruned", "truncated_trainer", "remove"),
+    ("pruned", "longer_trainer", "pin"),    # not what a cut leaves
+    ("pruned", "trainer_dir", "pin"),
+    ("pruned", "missing_sidecar", "pin"),   # its trainer.pt may be the only copy of those weights
     ("pruned", "extra_file", "pin"),
     ("pruned", "no_digests", "pin"),        # nothing recorded to verify against
 ])
@@ -1287,6 +1302,13 @@ def _tamper(stage: Path, tamper: str | None) -> None:
         (stage / "trainer.pt").write_text("b")
     elif tamper == "missing_trainer":
         (stage / "trainer.pt").unlink()
+    elif tamper == "truncated_trainer":
+        (stage / "trainer.pt").write_text("")
+    elif tamper == "longer_trainer":
+        (stage / "trainer.pt").write_text("BB")
+    elif tamper == "trainer_dir":
+        (stage / "trainer.pt").unlink()
+        (stage / "trainer.pt").mkdir()
     elif tamper == "missing_sidecar":
         (stage / "pid_state.json").unlink()
     elif tamper == "extra_file":
@@ -1374,8 +1396,11 @@ def test_a_pinned_mismatch_is_hashed_once_until_its_files_change(tmp_path: Path,
     assert (stage / ".bank-verdict.json").is_file()
     assert module.stage_fate(stage)[0] == module.PIN
     assert hashed == [stage]  # cached: the same files are not re-hashed
-    (stage / "trainer.pt").write_text("bb")  # the files changed: verified again
+    (stage / "trainer.pt").write_text("bb")  # the files changed (longer, so not a cut): verified again
     assert module.stage_fate(stage)[0] == module.PIN
+    assert hashed == [stage, stage]
+    (stage / "trainer.pt").write_text("")  # shorter: a cut copy, told by its lstat alone
+    assert module.stage_fate(stage)[0] == module.REMOVE
     assert hashed == [stage, stage]
 
 
@@ -3350,14 +3375,15 @@ def _eio_on(monkeypatch: pytest.MonkeyPatch, target: Path) -> None:
         monkeypatch.setattr(owner, name, failing)
 
 
-@pytest.mark.parametrize("where", ["pending_marker", "source_check", "no_digests_trainer_pt"])
+@pytest.mark.parametrize("where", ["pending_marker", "source_check", "no_digests_trainer_pt", "cut_check"])
 def test_stage_fate_a_read_error_that_decides_a_stage_is_unread_never_pin(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str,
 ) -> None:
     """Review of #1692. Each read that decides a stage's fate, failing, makes it UNREAD (a slot of
     unknown rank), never PIN (a legacy slot): the pending marker's read; the check whether the
-    source still holds trainer.pt (it raised out of the pass); and, for a stage with no digests,
-    the lstat of its trainer.pt."""
+    source still holds trainer.pt (it raised out of the pass); for a stage with no digests, the
+    lstat of its trainer.pt; and the lstat of a pending stage's trainer.pt that would show its copy
+    was cut, once its source is pruned (follow-up review r2 of #1692): never REMOVE either."""
     module = load_script_module("bank_rolling_checkpoints.py", f"bank_identity_fate_unread_{where}")
     stage, src = _fate_stage(module, tmp_path, marker="final" if where == "no_digests_trainer_pt" else "pending",
                              digests=where != "no_digests_trainer_pt")
@@ -3367,6 +3393,10 @@ def test_stage_fate_a_read_error_that_decides_a_stage_is_unread_never_pin(
     elif where == "source_check":
         _tamper(stage, "trainer")  # cut short: it fails verification if the source reads as pruned
         clean, target, known = module.REMOVE, src.resolve() / "trainer.pt", True
+    elif where == "cut_check":
+        shutil.rmtree(src)
+        _tamper(stage, "truncated_trainer")
+        clean, target, known = module.REMOVE, stage / "trainer.pt", True
     else:
         clean, target, known = module.PIN, stage / "trainer.pt", True  # nothing to verify against
     _eio_on(monkeypatch, target)
@@ -3388,6 +3418,12 @@ _HELD_BY = {
     # Follow-up review of #1692, m3: the holder's own reads, failing, never pin the stage.
     "unreadable_provenance": "unread",
     "unreadable_lstat": "unread",
+    # Follow-up review r2 of #1692, NIT A: the second, strict read of its provenance, after the
+    # read that found it a valid copy succeeded.
+    "unreadable_provenance_reread": "unread",
+    # Follow-up review r2 of #1692, NIT A: a pending (unverified) stage of a pruned source that no
+    # longer verifies (PIN), so the holder check runs for it as for a complete one.
+    "pending_stage_damaged": "removed",
     # Follow-up review of #1692, NIT 2.
     "other_entry": "pinned",     # the same name and digests, another provenance
     "unknown": "pinned",         # a holder that is neither intact nor proven damaged
@@ -3408,11 +3444,16 @@ def test_a_stage_whose_name_a_copy_of_the_same_checkpoint_holds(
     whatever is read. One held by a copy that cannot be read (its payload, its provenance or its
     own lstat) is unread, a slot of unknown rank, and nothing is deleted."""
     module = load_script_module("bank_rolling_checkpoints.py", f"bank_identity_stage_held_{held_by}")
-    stage, _src = _fate_stage(module, tmp_path, marker="final")
+    pending = held_by == "pending_stage_damaged"
+    stage, src = _fate_stage(module, tmp_path, marker="pending" if pending else "final")
+    if pending:
+        shutil.rmtree(src)  # while its source holds the checkpoint, a pending stage is removed
     fate, entry, _why = module.stage_fate(stage)
     assert fate == module.PUBLISH
     target = stage.parent / entry.name
     shutil.copytree(stage, target)
+    if pending:
+        (target / ".bank-provenance.pending.json").rename(target / ".bank-provenance.json")
     weights = "B"
     if held_by == "damaged":
         weights = "b"
@@ -3425,7 +3466,7 @@ def test_a_stage_whose_name_a_copy_of_the_same_checkpoint_holds(
         (target / ".bank-provenance.json").write_text(json.dumps(record))
         assert module._managed(target) == entry
         assert module._recorded_state(target, record["payload"])[0] == module.INTACT
-    elif held_by == "stage_damaged":
+    elif held_by in ("stage_damaged", "pending_stage_damaged"):
         (stage / "pid_state.json").unlink()
         assert module.stage_fate(stage)[0] == module.PIN
     elif held_by == "other_entry":
@@ -3447,12 +3488,17 @@ def test_a_stage_whose_name_a_copy_of_the_same_checkpoint_holds(
     elif held_by.startswith("unreadable"):
         method, failing_path = {"unreadable": ("open", target / "trainer.pt"),
                                 "unreadable_provenance": ("open", target / ".bank-provenance.json"),
+                                "unreadable_provenance_reread": ("open", target / ".bank-provenance.json"),
                                 "unreadable_lstat": ("lstat", target)}[held_by]
         real = getattr(Path, method)
+        spared = [failing_path] if held_by == "unreadable_provenance_reread" else []  # the first read
 
         def failing(self: Path, *args: Any, **kwargs: Any) -> Any:
             if self == failing_path:
-                raise OSError(errno.EIO, "Input/output error", str(self))
+                if spared:
+                    spared.pop()
+                else:
+                    raise OSError(errno.EIO, "Input/output error", str(self))
             return real(self, *args, **kwargs)
 
         monkeypatch.setattr(Path, method, failing)
@@ -3628,6 +3674,8 @@ def test_a_cut_short_removal_of_an_orphaned_stage_is_finished_once_its_source_is
     ("another_version", "trainer", "pin"),
     ("not_an_intent", "trainer", "pin"),
     ("a_dir", "trainer", "pin"),
+    # Follow-up review r2 of #1692, NIT A: a link is never followed, even to a valid intent.
+    ("a_symlink", "trainer", "pin"),
     ("unreadable", "trainer", "unread"),
 ])
 def test_stage_fate_a_removal_intent_finishes_only_a_stage_that_would_be_pinned(
@@ -3636,8 +3684,8 @@ def test_stage_fate_a_removal_intent_finishes_only_a_stage_that_would_be_pinned(
     """Follow-up review of #1692, m1. A removal intent naming the stage turns PIN into REMOVE, and
     nothing else: a stage cut short before it lost any payload still verifies and is published
     (it may be the only copy). A file that is not an intent, names another stage or is of a
-    version this daemon does not write changes nothing; one that cannot be read is UNREAD, never
-    PIN."""
+    version this daemon does not write changes nothing, and so does a dir or a link (even one to a
+    valid intent naming the stage) at its name; one that cannot be read is UNREAD, never PIN."""
     module = load_script_module("bank_rolling_checkpoints.py", f"bank_identity_fate_removal_{intent}_{tamper}")
     stage, src = _fate_stage(module, tmp_path, marker="pending")
     _tamper(stage, tamper)
@@ -3645,6 +3693,10 @@ def test_stage_fate_a_removal_intent_finishes_only_a_stage_that_would_be_pinned(
     path = stage / ".bank-remove.json"
     if intent == "a_dir":
         path.mkdir()
+    elif intent == "a_symlink":
+        outside = tmp_path / "intent.json"
+        outside.write_text(json.dumps({"stage_removal": 1, "stage": stage.name}))
+        path.symlink_to(outside)
     elif intent == "not_an_intent":
         path.write_text("not json")
     else:
@@ -3857,3 +3909,310 @@ def test_an_interrupted_trim_that_cannot_be_read_still_counts_its_source_as_bank
     monkeypatch.undo()
     assert fired == ["open"]
     assert _snapshot(bank) == before
+
+
+# ---- follow-up review r2 of #1692: a dir at a reserved metadata name ----
+
+
+@pytest.mark.parametrize("kind", ["empty_dir", "link_to_dir", "dangling_link"])
+@pytest.mark.parametrize("name", [".bank-remove.json", ".bank-verdict.json", ".bank-verdict.json.tmp-7"])
+def test_a_verified_stage_holding_an_empty_dir_or_a_link_at_a_reserved_name_is_published_without_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], name: str, kind: str,
+) -> None:
+    """Follow-up review r2 of #1692, n2. An empty dir made by hand at a bank metadata name inside a
+    dead pass's verified stage is metadata, never payload, so the stage still verifies. Publishing
+    unlinked it, which raised, so every pass exited 1. It is removed and the stage published. A
+    link there is unlinked itself, never followed: read through it, a link to a dir that holds
+    files was left in the entry, and a dangling one raised (follow-up review r3 of #1692, n1)."""
+    module = load_script_module("bank_rolling_checkpoints.py",
+                                f"bank_identity_reserved_dir_{abs(hash(name))}_{kind}")
+    stage, _src = _fate_stage(module, tmp_path, marker="final")
+    outside = tmp_path / "outside"
+    if kind == "empty_dir":
+        (stage / name).mkdir()
+    elif kind == "link_to_dir":
+        outside.mkdir()
+        (outside / "keep.txt").write_text("not bank data")
+        (stage / name).symlink_to(outside, target_is_directory=True)
+    else:
+        (stage / name).symlink_to(tmp_path / "nowhere")
+    assert module.stage_fate(stage)[0] == module.PUBLISH
+    assert module._recover_stages(stage.parent, 3, {}) == {}
+    assert f"finished publishing a dead pass's stage {stage.name}" in capsys.readouterr().out
+    [published] = stage.parent.glob("bank_*")
+    assert sorted(child.name for child in published.iterdir()) == [".bank-provenance.json", "pid_state.json",
+                                                                   "trainer.pt"]
+    assert module._managed(published) is not None
+    if kind == "link_to_dir":
+        assert (outside / "keep.txt").read_text() == "not bank data"
+
+
+@pytest.mark.parametrize("name", [".bank-remove.json", ".bank-verdict.json", ".bank-trim.json.tmp-7"])
+def test_an_intact_killed_trim_holding_an_empty_dir_at_a_reserved_name_is_restored_without_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], name: str,
+) -> None:
+    """Follow-up review r2 of #1692, n2: the same for an interrupted trim of an intact entry, whose
+    restore drops the bank metadata in it."""
+    module = load_script_module("bank_rolling_checkpoints.py", f"bank_identity_reserved_dir_trim_{abs(hash(name))}")
+    path = _killed_trim_after_rename(module, tmp_path)
+    (path / name).mkdir()
+    module._resolve_interrupted_trims(path.parent, 3)
+    assert f"restoring {path.name}" in capsys.readouterr().out
+    assert module._managed(path) is not None
+    assert not (path / name).exists()
+
+
+def test_a_dir_at_a_reserved_name_that_holds_anything_is_never_deleted_with_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Follow-up review r2 of #1692, n2. A dir at a metadata name that holds files is never deleted
+    by itself: those files are in no record, so nothing shows that they are not someone's. Its
+    restore raised, which stopped the daemon for good, though the same dir goes with the entry when
+    a trim finishes or ranks it out. An entry's extra files are evidence of nothing, so the trim is
+    restored with the dir left in place and a WARNING; it goes only with the entry (follow-up
+    review r3 of #1692, n2)."""
+    module = load_script_module("bank_rolling_checkpoints.py", "bank_identity_reserved_dir_not_empty")
+    path = _killed_trim_after_rename(module, tmp_path)
+    (path / ".bank-verdict.json").mkdir()
+    (path / ".bank-verdict.json" / "notes.txt").write_text("someone's notes")
+    capsys.readouterr()
+    assert module._resolve_interrupted_trims(path.parent, 3) == {}
+    captured = capsys.readouterr()
+    assert f"restoring {path.name}" in captured.out
+    assert f"WARNING: left .bank-verdict.json in {path.name} as it is" in captured.err
+    assert module._managed(path) is not None
+    assert not (path / ".bank-trim.json").exists()
+    assert (path / ".bank-verdict.json" / "notes.txt").read_text() == "someone's notes"
+    assert module._entry_state(path, {}) == module.INTACT
+    module._trim_entry(path, 1)  # ranked out later: it goes with the entry, as every file in one does
+    assert not path.exists()
+
+
+# ---- follow-up review r2 of #1692: a dead pass's cut copy of a source pruned first (pre-existing) ----
+
+
+@pytest.mark.parametrize("cut", ["truncated", "missing", "sidecar_only"])
+def test_a_cut_copy_whose_source_was_pruned_first_is_removed_unless_its_weights_are_whole(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], cut: str,
+) -> None:
+    """Follow-up review r2 of #1692 (pre-existing). KEEP=3 over A, B and C. A dead pass left an
+    unverified (pending) copy of D cut short, and Ray pruned D's source before any pass handled it.
+    The stage was PIN, a legacy slot for good, so A, which KEEP=3 keeps, was trimmed. A copy whose
+    trainer.pt is gone or shorter than recorded holds no checkpoint: it is removed and nothing is
+    trimmed. One whose trainer.pt is whole beside a missing sidecar may hold the only copy of D's
+    weights: it stays pinned, with a WARNING that says so. A copy never leaves that now (trainer.pt
+    goes last); a version that copied in listing order did, and so does damage."""
+    module = load_script_module("bank_rolling_checkpoints.py", f"bank_identity_cut_copy_{cut}")
+    tune, bank = tmp_path / "tune", tmp_path / "bank"
+    for marker, clock in (("A", 11), ("B", 12), ("C", 13)):
+        _checkpoint(tune, f"train_trial_{marker}", 5, marker, clock)
+    module.bank_once(tune, bank, every=5, keep=3)
+    shutil.rmtree(tune)
+    tune.mkdir()
+    d = _checkpoint(tune, "train_trial_D", 5, "D", 20)
+    (d / "pid_state.json").write_text("{}")
+    os.utime(d, ns=(20, 20))
+    entry = module._sources(tune, 5, set())[module._identity(d.resolve())]
+    stage = bank / ".bank-stage-ab12cd34"
+    stage.mkdir()
+    (stage / ".bank-provenance.pending.json").write_text(json.dumps({**entry.metadata(),
+                                                                     "payload": module._payload(d)}))
+    if cut == "truncated":
+        (stage / "trainer.pt").write_text("")
+    elif cut == "sidecar_only":
+        shutil.copy2(d / "trainer.pt", stage / "trainer.pt")
+    else:
+        (stage / "pid_state.json").write_text("{}")
+    shutil.rmtree(tune / "train_trial_D")
+    capsys.readouterr()
+    module.bank_once(tune, bank, every=5, keep=3)
+    captured = capsys.readouterr()
+    if cut == "sidecar_only":
+        assert f"WARNING: keeping {stage.name} as a pinned legacy slot" in captured.err
+        assert "its trainer.pt has its recorded size, so it may be the only copy of those weights" in captured.err
+        assert (stage / "trainer.pt").read_text() == "D"
+        assert _committed(bank) == ["B", "C"]
+        return
+    assert f"removing orphaned stage {stage.name}: an unverified copy of pruned" in captured.out
+    assert "that was cut short: its trainer.pt" in captured.out
+    assert "so it holds no checkpoint" in captured.out
+    assert "WARNING" not in captured.err
+    assert _committed(bank) == ["A", "B", "C"]
+    assert list(bank.glob(".bank-stage-*")) == []
+
+
+# The order one ext4 host lists a production checkpoint's files in (hash order, the same for every
+# checkpoint on one filesystem): trainer.pt second, before most sidecars.
+_HOST_ORDER = ("rng_state.json", "trainer.pt", "holdout.npz", "trial_meta.json", "pid_state.json")
+
+
+class _Listing:
+    """What os.scandir returns, over a fixed list of entries."""
+
+    def __init__(self, entries: list[os.DirEntry[str]]) -> None:
+        self._entries = iter(entries)
+
+    def __enter__(self) -> _Listing:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        return None
+
+    def __iter__(self) -> _Listing:
+        return self
+
+    def __next__(self) -> os.DirEntry[str]:
+        return next(self._entries)
+
+    def close(self) -> None:
+        return None
+
+
+@pytest.mark.parametrize("listing", [_HOST_ORDER, ("trainer.pt", *sorted(set(_HOST_ORDER) - {"trainer.pt"}))],
+                         ids=["host_order", "trainer_pt_first"])
+@pytest.mark.parametrize("pruned_during", ["trainer.pt", "rng_state.json", "holdout.npz"])
+def test_a_source_pruned_mid_copy_is_published_whole_or_its_copy_removed_never_pinned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    listing: tuple[str, ...], pruned_during: str,
+) -> None:
+    """Follow-up review r3 of #1692, MINOR 1. KEEP=3 over A, B and C, whose sources are pruned; D
+    is new, with the production sidecars, listed in the given order. Ray prunes D while the bank
+    copies one of its files. The copy reads through an open handle, and an unlinked file stays
+    readable while open, so that file is copied whole and every later one fails to open. Copied in
+    listing order, a prune during trainer.pt left it whole with sidecars missing: pinned for good
+    (it may be the only copy of those weights), so the next pass trimmed A, which KEEP keeps.
+    trainer.pt is now copied last: a prune during it leaves a complete copy, which the next pass
+    publishes; a prune during a sidecar leaves no trainer.pt, and the failing pass removes it."""
+    module = load_script_module("bank_rolling_checkpoints.py", f"bank_identity_prune_mid_copy_{pruned_during}")
+    tune, bank = tmp_path / "tune", tmp_path / "bank"
+    for marker, clock in (("A", 11), ("B", 12), ("C", 13)):
+        _checkpoint(tune, f"train_trial_{marker}", 5, marker, clock)
+    module.bank_once(tune, bank, every=5, keep=3)
+    shutil.rmtree(tune)
+    tune.mkdir()
+    d = _checkpoint(tune, "train_trial_D", 5, "D", 20)
+    for name in _HOST_ORDER:
+        if name != "trainer.pt":
+            (d / name).write_text(f"D {name}")
+    os.utime(d, ns=(20, 20))
+    real_scandir, real_copyfile = os.scandir, shutil.copyfile
+
+    def listed(path: Any = ".") -> Any:
+        if isinstance(path, int) or os.fspath(path) != os.fspath(d):  # rmtree lists by fd
+            return real_scandir(path)
+        with real_scandir(path) as entries:
+            return _Listing(sorted(entries, key=lambda entry: listing.index(entry.name)))
+
+    def pruning_copyfile(src: Any, dst: Any, *, follow_symlinks: bool = True) -> Any:
+        if Path(src) != d / pruned_during:
+            return real_copyfile(src, dst, follow_symlinks=follow_symlinks)
+        with Path(src).open("rb") as reading:  # the copy's open handle
+            shutil.rmtree(d)  # Ray prunes the checkpoint: every file unlinked, this one still readable
+            with Path(dst).open("wb") as writing:
+                shutil.copyfileobj(reading, writing)
+        return dst
+
+    monkeypatch.setattr(os, "scandir", listed)
+    monkeypatch.setattr(shutil, "copyfile", pruning_copyfile)
+    capsys.readouterr()
+    with pytest.raises(module.TransientSourceError):
+        module.bank_once(tune, bank, every=5, keep=3)
+    monkeypatch.undo()
+    assert not d.exists()
+    captured = capsys.readouterr()
+    assert "pinned legacy slot" not in captured.err
+    stages = list(bank.glob(".bank-stage-*"))
+    if pruned_during == "trainer.pt":
+        [stage] = stages
+        assert f"left {stage.name} for the next pass to publish" in captured.err
+    else:
+        assert stages == []  # no trainer.pt, so no checkpoint: the failing pass removed its copy
+    module.bank_once(tune, bank, every=5, keep=3)
+    assert list(bank.glob(".bank-stage-*")) == []
+    if pruned_during == "trainer.pt":
+        assert _committed(bank) == ["B", "C", "D"]
+        [copy] = [path for path in bank.glob("bank_*") if (path / "trainer.pt").read_text() == "D"]
+        assert sorted(child.name for child in copy.iterdir()) == sorted([*_HOST_ORDER, ".bank-provenance.json"])
+        assert module._managed(copy) is not None
+    else:
+        assert _committed(bank) == ["A", "B", "C"]
+
+
+def test_a_copy_takes_the_top_level_trainer_pt_last_and_nothing_else_out_of_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Follow-up review r3 of #1692, MINOR 1: trainer.pt is copied after everything else, so a copy
+    cut anywhere before its end holds no trainer.pt or a short one. Only the top-level one waits:
+    a file of that name in a subdir is payload like any other, copied in its turn."""
+    module = load_script_module("bank_rolling_checkpoints.py", "bank_identity_copy_order")
+    source = _checkpoint(tmp_path / "tune", "train_trial_D", 5, "D")
+    for name in _HOST_ORDER:
+        if name != "trainer.pt":
+            (source / name).write_text(name)
+    (source / "sub").mkdir()
+    (source / "sub" / "trainer.pt").write_text("nested")
+    (source / "link").symlink_to("rng_state.json")
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    copied: list[str] = []
+    real_copyfile = shutil.copyfile
+
+    def recording(src: Any, dst: Any, *, follow_symlinks: bool = True) -> Any:
+        copied.append(Path(src).relative_to(source).as_posix())
+        return real_copyfile(src, dst, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(shutil, "copyfile", recording)
+    module._copy_checkpoint(source, stage)
+    monkeypatch.undo()
+    assert copied[-1] == "trainer.pt"
+    assert copied.count("trainer.pt") == 1
+    assert sorted(copied) == sorted([*_HOST_ORDER, "sub/trainer.pt"])
+    assert (stage / "link").is_symlink()
+    assert module._payload(stage) == module._payload(source)
+
+
+def test_stage_fate_a_cut_copy_with_no_digests_is_removed_only_without_its_trainer_pt(tmp_path: Path) -> None:
+    """Follow-up review r2 of #1692. A pending stage that records no digests (written before #1640)
+    of a pruned source: with no size to compare, only a missing trainer.pt shows a cut copy."""
+    module = load_script_module("bank_rolling_checkpoints.py", "bank_identity_fate_cut_no_digests")
+    stage, src = _fate_stage(module, tmp_path, marker="pending", digests=False)
+    shutil.rmtree(src)
+    (stage / "trainer.pt").write_text("")
+    assert module.stage_fate(stage)[0] == module.PIN
+    (stage / "trainer.pt").unlink()
+    fate, _entry, why = module.stage_fate(stage)
+    assert fate == module.REMOVE, why
+    assert why.endswith("its trainer.pt is gone, so it holds no checkpoint")
+
+
+@pytest.mark.parametrize(("weights", "recorded", "cut"), [
+    (None, 4, True),         # gone
+    (b"BB", 4, True),        # shorter: a copy cut while it copied trainer.pt
+    (b"", 4, True),
+    (b"BBBB", 4, False),     # the recorded size: it may be whole
+    (b"BBBBB", 4, False),    # longer: not what a cut leaves
+    ("link", 4, False),      # a link, whose lstat size (1) is shorter: not what a cut leaves
+    ("dir", 10**9, False),   # a dir, whatever its lstat size
+    (b"", None, False),      # no digests: only a missing trainer.pt counts
+    (None, None, True),
+    (b"", ["f"], False),     # a record whose size cannot be read: nothing to compare with
+    (b"", ["f", "4", "0" * 64], False),
+])
+def test_only_a_missing_or_shorter_trainer_pt_shows_a_cut_copy(
+    tmp_path: Path, weights: bytes | str | None, recorded: int | list | None, cut: bool,
+) -> None:
+    """Follow-up review r2 of #1692 (pre-existing): _cut_copy, by one lstat."""
+    module = load_script_module("bank_rolling_checkpoints.py", "bank_identity_cut_copy_unit")
+    stage = tmp_path / ".bank-stage-ab12cd34"
+    stage.mkdir()
+    if weights == "link":
+        (stage / "trainer.pt").symlink_to("B")
+    elif weights == "dir":
+        (stage / "trainer.pt").mkdir()
+    elif isinstance(weights, bytes):
+        (stage / "trainer.pt").write_bytes(weights)
+    record = recorded if isinstance(recorded, list) else ["f", recorded, "0" * 64]
+    expected = None if recorded is None else {"trainer.pt": record}
+    got, why = module._cut_copy(stage, expected)
+    assert got == cut, why
+    assert bool(why) == (cut or weights == b"BBBB")
