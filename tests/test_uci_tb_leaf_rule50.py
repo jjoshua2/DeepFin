@@ -169,6 +169,8 @@ def test_a_positive_clock_leaf_win_is_decided_by_its_dtz_with_the_conservative_e
     no_rule = CLeafProbe(tables, cursed_as_draw=False)
     assert _status(no_rule, _leaf("w", 80), with_indices=with_indices) == 1
     assert no_rule.dtz_probes == 0
+    rule50.reset_counts()  # every per-search counter, DTZ probes included
+    assert (rule50.hits, rule50.probes, rule50.dtz_probes) == (0, 0, 0)
 
 
 def _wdl_only(tmp_path: Path, stems: tuple[str, ...]) -> str:

@@ -124,9 +124,12 @@ class CLeafProbe(SyzygyProbe):
         return int(_tb_ext.generation()) == self.tables.c_generation
 
     def reset_counts(self) -> None:
+        """Zero the per-search counters (``stale_batches`` stays: it keys the
+        warn-once on a replaced table set)."""
         with self._count_lock:
             self.hits = 0
             self.probes = 0
+            self.dtz_probes = 0
 
     def apply(
         self,
