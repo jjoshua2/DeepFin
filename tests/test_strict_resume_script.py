@@ -21,6 +21,7 @@ from tests.test_resume_replay_and_torch_rng import (
     _half_delete,
     _linked_window,
     _listing,
+    _quarantine,
     _recorded_window,
     _rolled_over,
     _write,
@@ -291,6 +292,22 @@ def test_the_replay_check_warns_on_a_half_deleted_shard_after_a_full_rollover(
     assert f"WARNING: {oldest.name}, the oldest shard written after the checkpoint" in out
     assert "will DELETE" not in out
     assert oldest.exists()
+
+
+def test_the_replay_check_passes_a_quarantine_reservation_and_names_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    shard_dir, buf, record = _recorded_window(tmp_path)
+    _write(buf, 10)
+    buf.close()
+    [newer] = iter_shard_paths(shard_dir)[5:]
+    _quarantine(shard_dir, tmp_path / "quarantine", {newer.name})
+    capsys.readouterr()
+    assert strict_resume._replay_check(shard_dir, record) == 0
+    out = capsys.readouterr().out
+    assert "newer_reservations=1 problems=0" in out
+    assert "zero-row index reservations, as scripts/quarantine_desync_shards.py" in out
+    assert newer.name in out
 
 
 # --- older checkouts (MINOR 5) ---------------------------------------------------

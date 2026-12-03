@@ -1309,6 +1309,15 @@ def _check_replay_identity(*, restore: RestoreResult, replay_shard_dir: Path) ->
         )
         print(msg, flush=True)
         log.warning(msg)
+    if check.newer_reservations:
+        msg = (
+            f"[trial] WARNING: resume: {len(check.newer_reservations)} replay shard(s) written "
+            "after the checkpoint hold 0 rows and read without an error: zero-row index "
+            "reservations, as scripts/quarantine_desync_shards.py --apply installs. "
+            f"They hold nothing and are left as they are: {list(check.newer_reservations[:5])}"
+        )
+        print(msg, flush=True)
+        log.warning(msg)
     restore.replay_shards_trimmed = trimmed
     restore.replay_shards_newer = check.newer
     print(

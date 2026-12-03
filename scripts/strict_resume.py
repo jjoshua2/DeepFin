@@ -16,7 +16,8 @@ never the resume step ``_check_replay_identity``, which can delete a shard; it
 prints a ``WARNING:`` line when that resume step would delete one and when the
 result needs checking. It honours ``CAE_RESUME_ACCEPT_REPLAY`` as the resume
 does (a matching fingerprint accepts, a stale or wrong one refuses) and prints
-the directory's fingerprint whenever it refuses. ``--resave-dir`` is the one
+the directory's fingerprint whenever it refuses on replay problems (a stale
+value is refused without one: unset it). ``--resave-dir`` is the one
 write: the restored trainer, saved with this checkout's ``Trainer.save`` into
 a folder that does not exist yet or is empty and is not inside the checkpoint
 folder (anything else is refused).
@@ -164,6 +165,7 @@ def _replay_check(replay_dir: Path, record: dict | None) -> int:
         f"no_overlap={check.no_overlap} "
         f"newer_half_deleted={_field(check, 'newer_half_deleted')} "
         f"dangling_at_zero={len(getattr(check, 'dangling_at_zero', ()))} "
+        f"newer_reservations={len(getattr(check, 'newer_reservations', ()))} "
         f"problems={len(problems)}"
     )
     for problem in problems:
@@ -207,6 +209,14 @@ def _replay_check(replay_dir: Path, record: dict | None) -> int:
             "not exist, recorded at 0 rows (as after a loss accepted at an earlier "
             "resume); the resume leaves them for the buffer's window rule: "
             f"{list(dangling_at_zero[:5])}"
+        )
+    newer_reservations = getattr(check, "newer_reservations", ())
+    if newer_reservations:
+        print(
+            f"WARNING: {len(newer_reservations)} shard(s) written after the checkpoint "
+            "hold 0 rows and read without an error: zero-row index reservations, as "
+            "scripts/quarantine_desync_shards.py --apply installs; the resume leaves "
+            f"them as they are: {list(newer_reservations[:5])}"
         )
     return 0
 

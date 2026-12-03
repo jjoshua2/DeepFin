@@ -69,14 +69,21 @@ mid-run through ``enforce_window`` and at the next open):
   link reads its rows again and refuses as a changed count. A link whose
   target exists but reads a changed count, 0 included, refuses too: its owner
   may be deleting it, or it is damaged. The resume never removes a link.
-* **Newer shards reading 0 rows** refuse: the buffer writes a shard whole
-  under a temporary name, with at least one row, and renames it into place,
-  so a newer shard reading 0 is unreadable or damaged (or a link whose target
-  is gone). The one exception is the oldest newer shard after a full
-  rollover (no recorded shard left), when it is a real directory, a stat
-  shows files gone and other newer shards hold rows: a trim killed there
-  (``newer_half_deleted``, a WARNING; nothing is removed, since there is no
-  overlap, and the buffer's window rule trims it first).
+* **Newer shards reading 0 rows.** The buffer writes a shard whole under a
+  temporary name, with at least one row, and renames it into place. The one
+  shard written at 0 rows on purpose is a **zero-row index reservation**:
+  ``scripts/quarantine_desync_shards.py --apply`` installs one at the top
+  quarantined index so the buffer's next shard id stays above the moved
+  shards. It opens and declares 0 rows without an error
+  (``shard_positions_strict``), holds nothing and leaves nothing unread, so
+  it passes (``newer_reservations``, a WARNING naming it). A newer shard that
+  reads 0 because its read fails or files are gone (or a link whose target
+  is gone) refuses: it is unreadable or damaged. The one exception is the
+  oldest newer shard after a full rollover (no recorded shard left), when it
+  is a real directory, a stat shows files gone and other newer shards hold
+  rows: a trim killed there (``newer_half_deleted``, a WARNING; nothing is
+  removed, since there is no overlap, and the buffer's window rule trims it
+  first).
 * **An entry that cannot be examined** (``lstat`` fails with anything but
   ENOENT, as in a replay directory that can be listed but not searched)
   refuses, and so does a replay directory that cannot be listed (named as
@@ -95,7 +102,8 @@ mid-run through ``enforce_window`` and at the next open):
   oldest position too, when it reads a smaller nonzero count, is a link
   whose target exists, or reads 0 with no file provably missing); a recorded
   link whose target does not exist, recorded with rows; a newer shard reading
-  0 rows (but the rollover exception); an entry that cannot be examined; a
+  0 rows that is not a zero-row reservation (but the rollover exception); an
+  entry that cannot be examined; a
   shard that is not in the record at or below the newest recorded index
   (foreign or replaced data); every recorded shard gone, or holding no rows,
   with no newer shard holding rows (an emptied or wrong directory); a short
@@ -121,7 +129,12 @@ from chess_anti_engine.replay.directory_seal import (
     SEAL_ATTR,
     SEAL_FILENAME,
 )
-from chess_anti_engine.replay.shard import iter_shard_paths, shard_index, shard_positions
+from chess_anti_engine.replay.shard import (
+    iter_shard_paths,
+    shard_index,
+    shard_positions,
+    shard_positions_strict,
+)
 
 SIDECAR_REPLAY_IDENTITY = "replay_identity.json"
 REPLAY_IDENTITY_VERSION = 1
@@ -170,6 +183,10 @@ class ReplayCheck:
     # Recorded links whose targets do not exist, recorded at 0 rows (as after
     # a loss accepted at an earlier resume): not refused, they held nothing.
     dangling_at_zero: tuple[str, ...] = ()
+    # Shards written after the checkpoint that open and declare 0 rows without
+    # an error: zero-row index reservations (scripts/quarantine_desync_shards.py
+    # --apply). Not refused: they hold nothing and nothing in them went unread.
+    newer_reservations: tuple[str, ...] = ()
 
 
 def directory_fingerprint(shard_dir: Path) -> str:
@@ -202,6 +219,17 @@ def _link_status(path: Path) -> tuple[bool | None, str]:
         return False, ""
     except OSError as exc:
         return None, f"{type(exc).__name__}: {exc.strerror or exc}"
+
+
+def _reservation(path: Path) -> bool:
+    """True when ``path`` opens and declares 0 rows without an error: a shard
+    written at 0 rows on purpose (the index reservation
+    ``scripts/quarantine_desync_shards.py --apply`` installs), not one that
+    reads 0 because its read failed (``shard_positions`` says 0 for both)."""
+    try:
+        return shard_positions_strict(path) == 0
+    except Exception:
+        return False
 
 
 def _dangling_link(path: Path) -> bool:
@@ -397,26 +425,33 @@ def verify_replay_identity(shard_dir: Path, record: Any) -> tuple[ReplayCheck, l
             "unmounted, moved, archived or repointed pool looks the same as targets "
             "their owner deleted; restore what they point into"
         )
-    # A shard written after the checkpoint never legitimately reads 0: the
-    # buffer writes it whole under a temporary name, with at least one row,
-    # and renames it into place. One exception: after a full rollover (no
-    # recorded shard left) the buffer's trim reaches newer shards, so a kill
-    # there leaves the oldest newer shard half-deleted -- a real directory
-    # with files provably gone, while other newer shards still hold rows.
+    # The buffer writes a shard whole under a temporary name, with at least
+    # one row, and renames it into place, so a shard written after the
+    # checkpoint reads 0 legitimately only as a zero-row index reservation
+    # (the quarantine tool's), which declares 0 rows and reads without an
+    # error. A 0 from a failed read or missing files is damage. One exception:
+    # after a full rollover (no recorded shard left) the buffer's trim reaches
+    # newer shards, so a kill there leaves the oldest newer shard half-deleted
+    # -- a real directory with files provably gone, while other newer shards
+    # still hold rows.
     newer_empty = [n for n in newer if newer_read[n] == 0]
+    reservations = [n for n in newer_empty if _reservation(present[n])]
     newer_half_deleted: str | None = None
     if (
         newer_empty and not survivors and newer_empty[0] == newer[0] and newer_rows > 0
         and is_link[newer[0]] is False and _files_gone(present[newer[0]])
     ):
         newer_half_deleted = newer[0]
-    unreadable_newer = [n for n in newer_empty if n != newer_half_deleted]
+    unreadable_newer = [
+        n for n in newer_empty if n != newer_half_deleted and n not in reservations
+    ]
     if unreadable_newer:
         problems.append(
             f"{len(unreadable_newer)} replay shard(s) written after the checkpoint read "
             f"0 rows ({_named([present[n] for n in unreadable_newer], is_link)}) -- the "
-            "buffer renames a shard into place whole, with its rows, so these are "
-            "unreadable or damaged"
+            "buffer renames a shard into place whole, with its rows, and a zero-row "
+            "index reservation reads 0 without an error, so these are unreadable or "
+            "damaged"
         )
     half_deleted: str | None = None
     lone_short: str | None = None
@@ -488,6 +523,7 @@ def verify_replay_identity(shard_dir: Path, record: Any) -> tuple[ReplayCheck, l
         recorded_shards=len(names),
         newer_half_deleted=newer_half_deleted,
         dangling_at_zero=tuple(n for n in gone_links if recorded[n] == 0),
+        newer_reservations=tuple(reservations),
     ), problems
 
 

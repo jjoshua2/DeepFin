@@ -575,17 +575,25 @@ Replay window, torch RNG and scheduler (since #1627):
     fingerprint; the links then stay and the buffer tracks them at 0 rows, so
     the next checkpoint records them at 0. A dangling link *recorded at 0 rows*
     does not refuse again: it held nothing at that checkpoint, and the resume
-    logs a WARNING naming it (`resume_replay_check` stays `verified`). If its
+    logs a WARNING naming it (the result is otherwise unchanged; it is
+    `verified_no_overlap` when those links are the only recorded entries left,
+    since an entry recorded at 0 rows does not count as intact). If its
     pool comes back, it reads rows again and refuses as a changed count. A link
     whose target exists but reads a changed count, 0 included, refuses too. The
     resume never removes a link.
-  - A shard written **after** the checkpoint never legitimately reads 0 rows:
-    the buffer renames a shard into place whole, with at least one row. One
-    that reads 0 refuses, naming it. The exception is the oldest newer shard
-    after a full rollover (no recorded shard left), when it is a real directory
-    with a file provably gone and other newer shards hold rows: a trim killed
-    there. That passes as `verified_no_overlap` with a WARNING naming it, and
-    nothing is removed.
+  - A shard written **after** the checkpoint reads 0 rows legitimately only as
+    a **zero-row index reservation**: `scripts/quarantine_desync_shards.py
+    --apply` installs one at the top quarantined index so the buffer's next
+    shard id stays above the moved shards (the buffer itself renames a shard
+    into place whole, with at least one row). A reservation opens and declares
+    0 rows without an error; it passes, with a WARNING naming it, so a restart
+    after quarantining only shards newer than the checkpoint needs no
+    acknowledgement. A newer shard that reads 0 because its read fails or files
+    are gone refuses, naming it as unreadable or damaged. The exception is the
+    oldest newer shard after a full rollover (no recorded shard left), when it
+    is a real directory with a file provably gone and other newer shards hold
+    rows: a trim killed there. That passes as `verified_no_overlap` with a
+    WARNING naming it, and nothing is removed.
   - An entry under the replay directory that cannot be examined (a stat fails
     with anything but ENOENT, as in a directory that can be listed but not
     searched) refuses, naming the error, instead of ending the trial with a
@@ -602,11 +610,12 @@ Replay window, torch RNG and scheduler (since #1627):
   The resume refuses on a hole, any other changed row count (including, at the
   oldest position, a smaller nonzero count, a link whose target exists, or 0 with
   no file provably missing), a recorded link whose target does not exist that
-  was recorded with rows, a newer shard reading 0 rows (but the rollover
-  exception above), an entry that cannot be examined, an unrecorded shard at or
-  below the newest recorded index, every recorded shard gone (or only entries
-  recorded at 0 rows left) with no newer shard holding rows, a short oldest
-  survivor holding the only rows left, or a damaged record.
+  was recorded with rows, a newer shard reading 0 rows that is not a zero-row
+  reservation (but the rollover exception above), an entry that cannot be
+  examined, an unrecorded shard at or below the newest recorded index, every
+  recorded shard gone (or only entries recorded at 0 rows left) with no newer
+  shard holding rows, a short oldest survivor holding the only rows left, or a
+  damaged record.
   When no recorded shard survives intact (only a shard recorded with rows that
   still reads them counts), the newer shards pass on index order
   alone (unless something above refuses, such as recorded links whose targets do
@@ -616,10 +625,11 @@ Replay window, torch RNG and scheduler (since #1627):
   this; so does a different directory whose shard indices are all higher. Check
   which one it is before letting the run continue. A checkpoint that recorded an
   empty window reports the same label, with its own WARNING.
-- **Escape hatches.** Each refusal prints the exact variable and value that accepts
-  it. Each acceptance is logged at WARNING and recorded in `trial_meta.json` and the
-  result row. Leaving a variable set when nothing needs it refuses a same-trial
-  resume (a stale value); fresh, salvage and cross-trial starts do not read these
+- **Escape hatches.** Each refusal on a mismatch prints the exact variable and value
+  that accepts it (a refusal of a stale value says to unset it). Each acceptance is
+  logged at WARNING and recorded in `trial_meta.json` and the result row. Leaving
+  a variable set when nothing needs it refuses a same-trial resume (a stale
+  value); fresh, salvage and cross-trial starts do not read these
   two. Unset either one after the first checkpoint the accepted resume writes: a
   later restart under the same value refuses as stale, or, for the replay
   fingerprint once the directory has changed, as not matching. A restart before
@@ -680,15 +690,16 @@ checkpoint folder nor the replay directory:
    counts and stats), so it is safe against the live directory; against a running
    trial a concurrent trim can make it report a shard that the trial is deleting.
    The script prints a `WARNING:` line for no overlap, for the shard the
-   resume would delete, for a half-deleted shard after a full rollover and for
-   dangling links recorded at 0 rows. It reads `CAE_RESUME_ACCEPT_REPLAY` as the
-   resume does: a value naming the directory's current fingerprint accepts its
-   problems (exit 0, with a WARNING), and a wrong or stale value exits 4. Every
-   refusal prints the value that would accept the directory as it is. Do not
-   call `_check_replay_identity` for a check: it is the resume step, and when
-   nothing is refused and a recorded shard survives intact it deletes the shard
-   reported as `half_deleted`. Never point the real buffer at a live directory:
-   opening it trims.
+   resume would delete, for a half-deleted shard after a full rollover, for
+   dangling links recorded at 0 rows and for zero-row reservations. It reads
+   `CAE_RESUME_ACCEPT_REPLAY` as the resume does: a value naming the directory's
+   current fingerprint accepts its problems (exit 0, with a WARNING), and a
+   wrong or stale value exits 4. Every refusal on replay problems prints the
+   value that would accept the directory as it is (a stale value is refused
+   without one: unset it). Do not call `_check_replay_identity` for a check:
+   it is the resume step, and when nothing is refused and a recorded shard
+   survives intact it deletes the shard reported as `half_deleted`. Never point
+   the real buffer at a live directory: opening it trims.
 
 Still unguarded:
 - replay shard *contents* (a shard replaced by one with the same name and row count

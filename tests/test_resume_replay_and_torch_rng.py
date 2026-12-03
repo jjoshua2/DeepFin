@@ -747,6 +747,38 @@ def _no_acknowledgement(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(RESUME_ACCEPT_REPLAY_ENV, raising=False)
 
 
+def _unreadable(shard: Path) -> None:
+    """Every file present, but the group cannot be opened: its read fails."""
+    from chess_anti_engine.replay.shard import shard_positions, shard_positions_strict
+
+    (shard / ".zgroup").write_text("NOT JSON", encoding="utf-8")
+    assert shard_positions(shard) == 0
+    try:
+        shard_positions_strict(shard)
+    except Exception:  # whatever zarr raises: the read did not complete
+        return
+    raise AssertionError(f"{shard.name} still reads without an error")
+
+
+def _quarantine(shard_dir: Path, quar: Path, names: set[str]) -> None:
+    """Quarantine ``names`` with ``scripts/quarantine_desync_shards.py``'s own
+    ``do_apply`` (the gate's verdict given): it moves them out and, when the
+    top shard goes, installs a zero-row reservation at the top index."""
+    from chess_anti_engine.replay.shard import shard_positions
+    from scripts import quarantine_desync_shards as qds
+
+    paths = qds.iter_shard_paths(shard_dir)
+    verdicts = [
+        qds.ShardVerdict(
+            name=p.name, index=qds.shard_index(p), rows=shard_positions(p), labelled=0,
+            multipv_miss=0.0, multipv_status="ok", attachment=1.0, attachment_status="ok",
+            reject=p.name in names, reason="banned in a test" if p.name in names else "",
+        )
+        for p in paths
+    ]
+    assert qds.do_apply(shard_dir, quar, verdicts, paths) == 0
+
+
 def _refused_by_both(shard_dir: Path, record: dict, needle: str) -> list[str]:
     """The check and the resume refuse on ``needle``, and nothing is removed."""
     _, problems = verify_replay_identity(shard_dir, record)
@@ -765,10 +797,9 @@ def test_a_newer_shard_that_reads_no_rows_refuses_naming_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str,
 ) -> None:
     # MINOR 1: the buffer renames a shard into place whole, with its rows, so
-    # a shard written after the checkpoint that reads 0 is unreadable or
-    # damaged. It was summed as 0 rows and the resume still said `verified`.
-    import chess_anti_engine.tune.replay_identity as replay_identity_mod
-
+    # a shard written after the checkpoint that reads 0 because its read fails
+    # (or files are gone) is unreadable or damaged. It was summed as 0 rows and
+    # the resume still said `verified`.
     _no_acknowledgement(monkeypatch)
     shard_dir, buf, record = _recorded_window(tmp_path)
     _write(buf, 10)
@@ -777,14 +808,68 @@ def test_a_newer_shard_that_reads_no_rows_refuses_naming_it(
     buf.close()
     bad = iter_shard_paths(shard_dir)[6]  # the second of three newer shards
     if how == "read fails":
-        real_read = replay_identity_mod.shard_positions
-        monkeypatch.setattr(
-            replay_identity_mod, "shard_positions",
-            lambda path: 0 if Path(path).name == bad.name else real_read(path),
-        )
+        _unreadable(bad)
     else:
         _half_delete(bad)
     _refused_by_both(shard_dir, record, f"written after the checkpoint read 0 rows ({bad.name})")
+
+
+def test_a_quarantine_reservation_newer_than_the_checkpoint_passes_and_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Review of the round-3 follow-up, MINOR 1: quarantining only shards
+    # written after the checkpoint leaves the tool's zero-row reservation at
+    # the top index. It declares 0 rows and reads without an error, so it is
+    # not damage: the restart passes, as on main, and names it.
+    from chess_anti_engine.replay.shard import shard_positions, shard_positions_strict
+
+    _no_acknowledgement(monkeypatch)
+    shard_dir, buf, record = _recorded_window(tmp_path)
+    _write(buf, 10)
+    _write(buf, 10)
+    buf.close()
+    newer = iter_shard_paths(shard_dir)[5:]
+    _quarantine(shard_dir, tmp_path / "quarantine", {p.name for p in newer})
+    reservation = newer[-1]
+    assert not newer[0].exists()
+    assert shard_positions(reservation) == shard_positions_strict(reservation) == 0
+    check = _ok(shard_dir, record)
+    assert check.newer_reservations == (reservation.name,)
+    assert (check.newer, check.no_overlap, check.half_deleted, check.rows_now) == (1, False, None, 50)
+    before = _listing(shard_dir)
+    capsys.readouterr()
+    restore = RestoreResult(startup_source="checkpoint", replay_identity=record)
+    _check_replay_identity(restore=restore, replay_shard_dir=shard_dir)
+    assert restore.replay_check == "verified"
+    out = capsys.readouterr().out
+    assert "zero-row index reservations" in out
+    assert reservation.name in out
+    assert _listing(shard_dir) == before
+
+
+@pytest.mark.parametrize("damaged", ["the reservation", "another newer shard"])
+def test_a_newer_shard_whose_read_fails_still_refuses_beside_a_reservation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damaged: str,
+) -> None:
+    # Only a clean read of 0 rows is a reservation: a reservation whose read
+    # fails, or another newer shard reading 0 by failure, still refuses.
+    _no_acknowledgement(monkeypatch)
+    shard_dir, buf, record = _recorded_window(tmp_path)
+    _write(buf, 10)
+    _write(buf, 10)
+    _write(buf, 10)
+    buf.close()
+    newer = iter_shard_paths(shard_dir)[5:]
+    _quarantine(shard_dir, tmp_path / "quarantine", {newer[-1].name})
+    reservation, other = newer[-1], newer[1]
+    bad = reservation if damaged == "the reservation" else other
+    _unreadable(bad)
+    problems = _refused_by_both(
+        shard_dir, record, f"written after the checkpoint read 0 rows ({bad.name})",
+    )
+    if bad is other:
+        assert verify_replay_identity(shard_dir, record)[0].newer_reservations == (reservation.name,)
+        assert not any(reservation.name in p for p in problems), problems
 
 
 def test_a_half_deleted_oldest_newer_shard_refuses_while_a_recorded_shard_survives(
@@ -851,17 +936,11 @@ def test_after_a_full_rollover_an_oldest_newer_shard_with_every_file_present_ref
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Reading 0 with no file provably missing is not a trim, here as at the
-    # oldest recorded position.
-    import chess_anti_engine.tune.replay_identity as replay_identity_mod
-
+    # oldest recorded position (and a failed read is not a reservation).
     _no_acknowledgement(monkeypatch)
     shard_dir, record = _rolled_over(tmp_path)
     oldest = iter_shard_paths(shard_dir)[0]
-    real_read = replay_identity_mod.shard_positions
-    monkeypatch.setattr(
-        replay_identity_mod, "shard_positions",
-        lambda path: 0 if Path(path).name == oldest.name else real_read(path),
-    )
+    _unreadable(oldest)
     _refused_by_both(shard_dir, record, f"written after the checkpoint read 0 rows ({oldest.name})")
 
 
@@ -1022,6 +1101,31 @@ def test_only_entries_recorded_at_zero_rows_left_and_nothing_newer_refuses(
     shard_dir, record = _a_link_recorded_at_zero_after(tmp_path, real=(0,), linked=(1, 2))
     delete_shard_path(local_shard_path(shard_dir, 0))
     _refused_by_both(shard_dir, record, "that remain hold no rows")
+
+
+def test_a_dangling_link_is_named_by_where_the_kernel_resolves_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Round-3 NIT 2's case: the replay directory is reached through a symlink,
+    # so a relative link resolves from the directory's real location, and a
+    # lexical join through the alias names a pool that exists while the link
+    # dangles. The refusal must name the place that is really missing.
+    _no_acknowledgement(monkeypatch)
+    store = tmp_path / "store"
+    store.mkdir()
+    real_dir, record, pool, links = _links_into_a_pool(store, (0,))
+    work = tmp_path / "work"
+    work.mkdir()
+    alias = work / "replay_shards"
+    alias.symlink_to(real_dir, target_is_directory=True)
+    pool.rename(work / "pool")  # beside the alias, not beside the real directory
+    [(real_link, target)] = links.items()
+    link = alias / real_link.name
+    lexical = Path(os.path.normpath(os.path.join(alias, os.readlink(link))))
+    assert lexical.exists()  # what a lexical join would call the target
+    assert not target.exists()  # where the kernel looks
+    _, problems = _refuses_naming_the_targets(alias, record, {link: target})
+    assert not any(f"resolves to {lexical}" in p for p in problems), problems
 
 
 @pytest.mark.skipif(
