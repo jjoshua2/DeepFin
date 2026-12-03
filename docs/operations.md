@@ -574,11 +574,12 @@ Replay window, torch RNG and scheduler (since #1627):
     fingerprint; the links then stay and the buffer tracks them at 0 rows. A link
     whose target exists but reads a changed count, 0 included, refuses too. The
     resume never removes a link.
-  - The resume deletes something only when nothing is refused and a recorded
-    shard survives intact: it then finishes deleting the half-deleted shard before
-    the buffer opens. Under an accepted `CAE_RESUME_ACCEPT_REPLAY`, or with no
-    overlap (below), it leaves the shard for the buffer's own window rule, with a
-    WARNING. A refused resume deletes nothing.
+  - **The resume check never deletes or changes anything on disk.** An accepted
+    half-deleted shard is left as it is, with a WARNING. The buffer's open tracks
+    it at the 0 rows it reads, and its window rule trims it; its rows are never
+    loaded. This holds whether the resume is verified, accepted by
+    `CAE_RESUME_ACCEPT_REPLAY` or `verified_no_overlap`, and a refused resume also
+    touches nothing.
 
   The resume refuses on a hole, any other changed row count (including, at the
   oldest position, a smaller nonzero count, a link whose target exists, or 0 with
@@ -654,11 +655,9 @@ checkpoint folder nor the replay directory:
    replay_identity.json>)` yourself. It is read-only (shard names, sealed row
    counts and stats), so it is safe against the live directory; against a running
    trial a concurrent trim can make it report a shard that the trial is deleting.
-   The script prints a `WARNING:` line for no overlap and for the shard the
-   resume would delete. Do not call `_check_replay_identity` for a check: it is
-   the resume step, and when nothing is refused and a recorded shard survives
-   intact it deletes the shard reported as `half_deleted`. Never point the real
-   buffer at a live directory: opening it trims.
+   The script prints a `WARNING:` line for no overlap and for a `half_deleted`
+   shard (which the resume leaves in place: the resume check never deletes).
+   Never point the real buffer at a live directory: opening it trims.
 
 Still unguarded:
 - replay shard *contents* (a shard replaced by one with the same name and row count
@@ -672,11 +671,10 @@ Still unguarded:
   declared count, passes as intact, and the buffer tracks it (as before #1653).
   One that removed only `priority/` also reads the full count, harmlessly: its
   rows stay readable
-- the half-deleted evidence trusts ENOENT, so it assumes the replay directory is
-  on local disk: a filesystem that reports a failed lookup as ENOENT (some network
-  FUSE mounts) could get an intact oldest shard finished off. A shard that real
-  damage left without one required file is finished off like a trim (the oldest
-  survivor only, and only while other shards hold rows)
+- the half-deleted evidence trusts ENOENT: on a filesystem that reports a failed
+  lookup as ENOENT (some network FUSE mounts) an intact oldest shard could be
+  accepted as an unfinished trim. It would then be tracked at the 0 rows it reads,
+  as the buffer would do anyway. Nothing is deleted either way
 - `holdout.npz` contents (presence is checked when `holdout_rows_saved > 0`)
 - PID values clamped into the live bounds on load
 - `best/` and `gate_state.json`
