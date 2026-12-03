@@ -131,9 +131,14 @@ Reasons:
 
 **Mechanism reading for the miss (a HYPOTHESIS, not established).** The bake applies
 `softmax(logits / T + [0, b, 0])`.
-- The same-recipe stock net L3 needed b = −0.42, i.e. more draw mass to match the SL base.
-- G1 needs b = +0.51. On stock positions, G1's value head predicts FEWER draws than the SL reference, and the bake
-  adds draw mass back.
+(`scripts/fit_value_recal.py`: b is added to the draw logit after the temperature).
+- After sharpening by T, the same-recipe stock net L3 needs b = −0.42. That correction REMOVES draw mass to match the
+  SL base.
+- G1, at nearly the same T (0.591 vs L3's 0.630), needs b = +0.51. That correction ADDS draw mass.
+- So, **relative to the same-recipe stock net at nearly the same temperature**, G1's tempered value head puts less draw
+  mass on stock positions than the SL reference wants. Because T itself moves the draw mass, the sign of b alone does
+  not show that G1's RAW head predicts fewer draws than the SL base in absolute terms. Neither net's raw draw
+  probabilities on the panel are banked; they were not measured for this amendment.
 
 Candidate cause: G1's outcome-only value target comes from 8-sim fast games, which draw far less often than the 64-sim
 games of the panel and of every earlier pool. All of the numbers below were computed on CPU from banked files only.
@@ -154,14 +159,14 @@ games of the panel and of every earlier pool. All of the numbers below were comp
   - pool_C (kC): 0.528 vs 0.521.
 
   Sources: `~/chess-artifacts/draw-audit-20261201/out/calib_FV.json` [`0763e69c`], `calib_G3.json` [`e697d1ff`],
-  `calib_C.json` [`6a346bce`]. An outcome-only head trained on these rows should therefore move its draw mass down. That
-  is the direction of G1's b.
+  `calib_C.json` [`6a346bce`]. An outcome-only head trained on these rows should therefore move its draw mass down
+  relative to a stock-trained one. That is the direction of the G1 − L3 difference in b.
 - **The fits:** mid b +0.610 → final +0.510, with T 0.577 → 0.591. b moved back toward the anchor over the cosine's
   second half and stays positive. The fitter's own objective is cross-entropy against the SL base's WDL, not outcome
   NLL. It fell 0.6272 → 0.5742 at the final.
 - **The panel:** G1's RAW outcome NLL on the stock panel is 0.7302, against the SL base's 0.7780 (Δ −0.0478; 139,949
-  rows, 1,367 games; `panel_G1.check.json`). For scale, G3 moved the same panel 0.7487 → 0.7071 from RO. So the lower
-  draw mass does not stop G1 fitting stock outcomes better than its start. The baked G1's outcome NLL on the panel was
+  rows, 1,367 games; `panel_G1.check.json`). For scale, G3 moved the same panel 0.7487 → 0.7071 from RO. Whatever
+  its draw mass, G1 fits stock outcomes better than its start. The baked G1's outcome NLL on the panel was
   not computed.
 - **Not excluded:**
   - the L3 rate acting on a different row distribution;
