@@ -672,6 +672,108 @@ def test_an_unstamped_gos_receipt_is_the_engines_clock(timed_out) -> None:
         engine.close()
 
 
+_GO_1726 = "go wtime 1864 btime 1843 winc 20 binc 20"  # #1726's go, MoveOverheadMs 30
+
+
+def _engine_behind_an_answered_search(
+    timed_out, monkeypatch, *, exits_on_stop: bool,
+) -> tuple[Engine, Any, _FakeClock, threading.Event]:
+    """#1726: an engine whose first go (white, startpos) has printed its
+    bestmove while its search thread is still alive -- held open after the
+    print, as a loaded host can hold it. ``exits_on_stop``: the thread ends
+    1 ms after the next go starts waiting for it (an exit, not a stop: well
+    under any wait the go can afford, never a zero-time join); otherwise it
+    stays until the returned event is set."""
+    worker = _mock_worker()
+    worker.run.return_value = SearchResult("e2e4", None, 16, ("e2e4",), 0)
+    clock = _FakeClock()
+    engine = Engine(worker, options=EngineOptions(move_overhead_ms=30), clock=clock)
+    real_emit = engine._emit_bestmove
+    real_wait = engine._wait_for_search
+    held_until = threading.Event()
+    waiting = threading.Event()
+
+    def emit_then_linger(result, **kw):
+        real_emit(result, **kw)
+        if exits_on_stop:
+            waiting.wait(10.0)
+            time.sleep(0.001)
+        else:
+            held_until.wait(10.0)
+
+    def wait_for_search(**kw):
+        waiting.set()
+        return real_wait(**kw)
+
+    monkeypatch.setattr(engine, "_emit_bestmove", emit_then_linger)
+    monkeypatch.setattr(engine, "_wait_for_search", wait_for_search)
+    engine.dispatch(parse_command("position startpos"))
+    engine.dispatch(stamp_received(parse_command(_GO_1726), clock()))
+    assert timed_out.wait_bestmove_after(0) is not None
+    thread = engine._search_thread
+    assert thread is not None
+    assert thread.is_alive()  # answered, not yet exited
+    return engine, worker, clock, held_until
+
+
+def _aged_go_1726(engine: Engine, clock: _FakeClock, age_s: float = 0.008) -> None:
+    engine.dispatch(parse_command("position startpos moves e2e4 e7e5"))
+    go = stamp_received(parse_command(_GO_1726), clock())
+    clock.advance(age_s)  # dispatched late under load, as in #1726 (5.3 ms there)
+    engine.dispatch(go)
+
+
+def test_an_aged_go_waits_for_a_search_that_already_answered(timed_out, monkeypatch) -> None:
+    """#1726: the next go arrived as the previous search printed its bestmove,
+    and was dispatched 8 ms late: too late for a minimum search after a
+    stop-floor join, so main parked the exiting thread at once and played the
+    busy-worker fallback's first legal move, unsearched, with 1.86 s on the
+    clock. A search that already answered has nothing to stop: the go waits
+    for it to exit, then answers at once with the worker free -- here the
+    net's move from a fresh root eval."""
+    engine, worker, clock, held = _engine_behind_an_answered_search(
+        timed_out, monkeypatch, exits_on_stop=True)
+    board = chess.Board()
+    board.push_uci("e2e4")
+    board.push_uci("e7e5")
+    assert next(iter(board.legal_moves)).uci() != "d2d4"
+    worker.fresh_root_policy_bestmove.side_effect = lambda b, **_kw: "d2d4"
+    try:
+        n0 = len(timed_out.stamps)
+        _aged_go_1726(engine, clock)
+        best = timed_out.wait_bestmove_after(n0)
+        assert best is not None
+        text = "\n".join(ln for _, ln in timed_out.stamps[n0:])
+        assert "command rejected" not in text
+        assert "first_legal" not in text
+        assert best[1] == "bestmove d2d4", text
+    finally:
+        held.set()
+        engine.close()
+
+
+def test_the_wait_for_an_answered_search_never_outlasts_the_gos_deadline(
+    timed_out, monkeypatch,
+) -> None:
+    """The same go behind an answered search that does NOT exit: the wait is
+    bounded by what is left of the go's own deadline (34 ms here, 8 ms of it
+    gone), then the thread is parked and the busy-worker fallback answers --
+    well inside the clock, never a 1 s no-clock wait or a 30 s join."""
+    engine, _worker, clock, held = _engine_behind_an_answered_search(
+        timed_out, monkeypatch, exits_on_stop=False)
+    try:
+        n0 = len(timed_out.stamps)
+        start = time.monotonic()
+        _aged_go_1726(engine, clock)
+        best = timed_out.wait_bestmove_after(n0)
+        assert best is not None
+        assert best[0] - start < 0.5
+        assert "command rejected" in timed_out.text()
+    finally:
+        held.set()
+        engine.close()
+
+
 _MATE_IN_ONE = "7k/6pp/8/8/8/8/8/R5K1 w - - 0 1"  # first legal g1h2; Ra8# on the board
 _QUEEN_ATTACKED = "r5k1/8/8/8/8/8/8/Q6K w - - 0 1"  # first legal h1h2 leaves the queen en prise
 _NET_EVAL_S = 0.015  # a net slower than the clock share, inside the movetime floor
