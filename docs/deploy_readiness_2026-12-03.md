@@ -164,8 +164,7 @@ boundary could then come from either change.
      builds its inbox and publish dirs from it (`trainable.py:1082-1088`). So workers upload to the new server
      while the trial ingests and publishes in `<live>`. Expect a stall, or selfplay on a net that never
      updates, plus writes into the pinned tree.
-   - Reviewer E modelled this with the harness patch step. The code fix is on main as a separate PR (overlay
-     the driver-derived keys on resume), proved with a real `Tuner.restore`; this report will name it.
+   - Reviewer E modelled this with the harness patch step. The code fix is #1685 (overlay the driver-derived keys on resume; refuse a `--resume` with nothing to resume), to be proved with a real `Tuner.restore`.
    - Until that fix is in the deploy checkout:
      - either resume **in place** (decision B = no; writes `<live>/runs` as in August);
      - or wait.
@@ -218,7 +217,7 @@ Read-only inputs (`stockfish_path`, opening books, the FEN list, Syzygy, era pro
    - re-copy from the frozen original (blocker 1), fix the cause, and relaunch.
 
    A missed resume writes a new trial seeded from `bt4heads_iter100` with its PID state. Nothing refuses it
-   today. A `--resume` that finds nothing to resume should fail; that refusal goes in the same code PR.
+   today. A `--resume` that finds nothing to resume should fail; #1685 adds that refusal.
 
 **Owner decisions (yes/no):**
 - A. Restore `trainer.pt` and `holdout.npz` from `<archive>` and resume the iteration-1719 net?
