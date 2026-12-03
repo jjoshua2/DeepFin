@@ -38,6 +38,10 @@ or deliberately parked by the operator.
 | C (policy only; reported) | .1134 [.1041, .1236] | +.0006 [−.0085, +.0102] | .1128 [.0997, .1266] | .0191 [.0176, .0207] | ✓ · ✓ · UB ΔH .0102 ✗ → not A | no |
 | D (from RO_baked; own reading) | .0650 [.0580, .0726] | −.0333 [−.0400, −.0271] | .0983 [.0887, .1087] | .0384 [.0357, .0412] | ✓ · ✓ · ✓ → **A-like** | no |
 
+**Sensitivity (reviewer).** Arm C's UB95(ΔH) = 0.010191 sits just outside the 0.01 cutoff, and a cutoff of 0.0103
+would make arm C's A condition true. Arm C is reported only and does not enter the A/B reading, so the verdict is
+unaffected.
+
 **Reading: (A) data-limited.** Both deciding arms meet (A). Neither meets (B): the training rows move a lot. Arm D, by
 its own reading, is A-like.
 
@@ -72,14 +76,17 @@ its own reading, is A-like.
   (the pre-registration's own caveat). "Memorising search noise" is not established.
 - Strength. There is no arena and no candidate net.
 
-**Arm D: the plateau seen directly.** RO_baked starts at hold-out KL 0.1207 to RO's own search on unseen positions of
-its own games. After the first full pass over 100k new rows (195 updates), it is at 0.1211. It never improves at any
-eval, and it worsens from epoch 2.
+**Arm D: the plateau seen directly.** RO generated pool_G3 and never trained on it. RO_baked starts at hold-out KL
+0.1207 to RO's own search on unseen positions of its own games. After the first full pass over 100k new rows (195
+updates) it is at 0.1211, a first-pass change of −0.0004 [−0.0016, +0.0007]. The reviewer bootstrapped that interval
+from the per-row eval files. It never improves at any eval, and it worsens from epoch 2.
 - In the same 195 updates, the SL base moved 0.096 toward the same targets (arm A).
 - Yet RO fits the training rows (0.1185 → 0.038), so capacity is not what stops it.
 - Within these settings: a net one generation into the lineage gets no transferable signal from its own search targets
   on new positions, while the SL base does. That matches the trainer review's vanishing policy-signal share at RO
   (4 % in one group, undetectable in the others; see "Question").
+- Caveat: RO starts at 0.121 and SL at 0.258, so SL had further to move. Part of the contrast with arm A may be
+  starting distance, not lineage depth.
 - Caveat: 195 updates on 100k rows is about 1/27 of a generation's distinct rows, so this is a matched-updates reading,
   not a full generation.
 
@@ -105,14 +112,22 @@ repeats.
 - **Would contradict:** G1 no better than L3 on both the match and the hold-out policy reading. In that case the number
   of distinct, decorrelated positions at this scale is not the binding limit.
 - The G1 mechanism reading (bank `rl-fast-volume-g1-mechanism-20261203`) reports these numbers separately.
-- **Mechanism result (read after this verdict was written; the criterion above is unchanged):**
+- **Mechanism result. Timing:** the mechanism outputs were on disk at 20:17 EST. The first commit to carry the criterion
+  above is 1ff0a576, at 20:19, so it cannot be shown to precede the result. The pre-statement of which way each reading
+  would move is the bank's `PREDICTIONS.md`, written at 19:40 EST before any G1 forward (sha256 `7b55f98e…`, in
+  `PREDICTIONS.sha256`). The criterion above is left unchanged. The reading was taken before G1's match and does not
+  prejudge it.
   - On the pool_G3 hold-out, G1 − SL policy KL is −.077 against L3 − SL −.132, so G1 − L3 = +.055 [+.047, +.063]. On
     this instrument the move is *smaller*, which is the contradicting direction.
-  - Caveat: this hold-out's target is a lineage net's rescaled search, and G1 trained on the SL base's no-rescale
-    retarget, so it is not a neutral ruler for G1.
+  - Caveat, raised AFTER seeing the result: this hold-out's target is a lineage net's rescaled search, and G1 trained
+    on the SL base's no-rescale retarget, so it is not a neutral ruler for G1.
   - On the neutral rulers G1 is not resolved from L3:
     - deep-SF argmax regret: G1 − SL −1.7 [−4.8, +1.1] cp, L3 − SL −5.9 [−10.4, −2.0];
     - KL to the SL base's own 64-sim search: −.040 vs −.036.
+  - In G1's favour: sibling ordering against deep SF moves +.0059 [+.0027, +.0095] for G1 − SL, against +.0021
+    [−.0008, +.0053] for L3 − SL.
+  - Value: a base-rate shift. G1's raw P(draw) is .419 predicted against .499 realised on stock rows, and .351 against
+    .354 on fast rows. Its decided recal (b +.51) restores the stock rate.
   - G1 has more distinct games, but it does not have more stored rows (about 2.5M vs 2.85M).
   - The match stays the deciding read.
   - Bank: `~/chess-artifacts/operations/rl-fast-volume-g1-mechanism-20261203/g1_mechanism.md`, with `SHA256SUMS`
