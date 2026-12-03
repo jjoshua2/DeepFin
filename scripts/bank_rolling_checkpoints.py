@@ -55,7 +55,7 @@ _STAGE_PREFIX = ".bank-stage-"
 _STAGE_NAME = re.compile(re.escape(_STAGE_PREFIX) + r"[a-z0-9_]{8}\Z")
 # The exact names Entry.name gives a committed entry. Only an EMPTY dir with such a name
 # is removed as a trim's leftover (_resolve_interrupted_trims); any other bank_* name stays pinned.
-_ENTRY_NAME = re.compile(r"bank_[0-9a-f]{64}__checkpoint_[0-9]{6,}\Z")
+_ENTRY_NAME = re.compile(r"bank_([0-9a-f]{64})__checkpoint_[0-9]{6,}\Z")  # group 1: the identity
 _CHECKPOINT = re.compile(r"checkpoint_(\d+)\Z")
 # The last line's floor for a trim: deleting an intact or undeterminable ranked-out entry
 # needs this many OTHER verified-intact entries (fewer only when capacity is smaller).
@@ -242,7 +242,10 @@ def _read_provenance(provenance: Path, *, strict: bool = False) -> tuple[Entry, 
         return None
 
 
-def _sources(tune: Path, every: int, managed: dict[str, Entry]) -> dict[str, Entry]:
+def _sources(tune: Path, every: int, known: set[str]) -> dict[str, Entry]:
+    """The source checkpoints to bank, by identity. ``known``: the identities a bank dir
+    already exists for, so a source of theirs that lost trainer.pt is an error (or, once
+    pruned, skipped), never a new source still being written."""
     entries: dict[str, Entry] = {}
     for trial in sorted(tune.glob("train_trial_*")):
         if not trial.is_dir():
@@ -268,7 +271,7 @@ def _sources(tune: Path, every: int, managed: dict[str, Entry]) -> dict[str, Ent
                     raise ValueError(f"reserved bank metadata in source checkpoint: {source}")
                 weights = source / "trainer.pt"
                 if not weights.exists() and not weights.is_symlink():
-                    if identity not in managed:
+                    if identity not in known:
                         raise TransientSourceError(f"new source checkpoint is incomplete or disappeared: {source}")
                     if not source.exists():
                         continue  # Already-banked, now pruned: retain its bank.
@@ -278,7 +281,7 @@ def _sources(tune: Path, every: int, managed: dict[str, Entry]) -> dict[str, Ent
                 signature = _signature(source)
                 entry = Entry(identity, index, source, source.stat().st_mtime_ns, signature)
             except FileNotFoundError as exc:
-                if identity not in managed:
+                if identity not in known:
                     raise TransientSourceError(f"new source disappeared during discovery: {source}") from exc
                 if not source.exists():
                     continue
@@ -519,8 +522,10 @@ def _has_digests(path: Path) -> bool:
 
 def _bank_pass(path: Path) -> int:
     """The publishing pass a committed entry's provenance records (``bank_pass``: 1 + the highest
-    among the entries present when it was copied, so a later publication always numbers higher),
-    or 0 for a copy made before it was recorded, or whose provenance cannot be read."""
+    among the MANAGED entries read when it was copied), or 0 for a copy made before it was
+    recorded, or whose provenance cannot be read. Pinned, legacy and unreadable dirs are not
+    counted, so a copy that was unreadable at a publication can number as high as that
+    publication's copies; the next publication numbers higher than both."""
     provenance = path / _PROVENANCE
     try:
         mode = _lstat_mode(provenance)
@@ -701,13 +706,6 @@ def _trim_intent(path: Path) -> int:
     return version if type(version) is int and version in (1, 2) else 0
 
 
-def _is_regular_file(path: Path) -> bool:
-    try:
-        return stat.S_ISREG(path.lstat().st_mode)
-    except OSError:
-        return False
-
-
 def _is_empty_dir(path: Path) -> bool:
     """Whether the directory ``path`` lists nothing at all. An OSError is raised: emptiness
     that cannot be determined is never assumed, and neither is the opposite."""
@@ -760,7 +758,8 @@ def _resolve_interrupted_trims(destination: Path, keep: int = 1, memo: Memo | No
 
     Returns the bank_* dirs an I/O error kept from being determined (name -> why): the dir's
     lstat, its intent's lstat or read, the listing that decides whether it is an empty husk,
-    an interrupted trim's listing, its markers' lstat or read, or the hashing of its payload.
+    an interrupted trim's listing, its markers' or its trainer.pt's lstat, the pending marker's
+    read, or the hashing of its payload.
     Nothing is done to them, and bank_once counts them as unreadable, never as legacy slots.
     Read as "no intent", an unreadable intent made a partly trimmed entry look like an invalid
     one, a legacy slot that lowered capacity, so the ranking trimmed an intact entry the policy
@@ -783,7 +782,9 @@ def _resolve_interrupted_trims(destination: Path, keep: int = 1, memo: Memo | No
             continue
         if empty:
             why = "it is empty, as a trim killed between deleting its intent and the dir leaves it"
-            _entry_verdict(path, memo)  # nothing to hash; memoised so the last line checks it first
+            # The listing just made is the evidence (no trainer.pt, which every complete copy has),
+            # memoised so the last line reads nothing more (follow-up review r2 of #1652, n1).
+            memo[path] = (PARTIAL, "it is empty, so it holds no trainer.pt, which every complete copy has")
             try:
                 if delete_under_invariant(destination, path, "empty", need=max(1, keep), memo=memo, why=why):
                     print(f"[bank] removing {path.name}: {why} (done)", flush=True)
@@ -797,6 +798,10 @@ def _resolve_interrupted_trims(destination: Path, keep: int = 1, memo: Memo | No
             committed = marker is not None and stat.S_ISREG(marker)
             left = set() if committed else {child.name for child in path.iterdir() if not _metadata(child.name)}
             read = _read_provenance(path / _PENDING, strict=True) if left else None
+            # Strict, like every read here: read as "not a regular file", a one-off read error
+            # left a restorable entry pinned, a legacy slot, so the ranking trimmed an entry the
+            # policy keeps (follow-up review r2 of #1652, m1).
+            weights = _lstat_mode(path / "trainer.pt") if left else None
         except OSError as exc:
             _keep_unreadable(path, f"its trim was interrupted, and its contents or pending marker could not "
                              f"be read ({exc})", unreadable)
@@ -810,7 +815,7 @@ def _resolve_interrupted_trims(destination: Path, keep: int = 1, memo: Memo | No
                 _pin(path, "its trim was interrupted and its pending marker is missing, unreadable or names "
                      "another entry, so whether its payload is intact cannot be determined")
                 continue
-            if read[1] is None and version >= 2 and _is_regular_file(path / "trainer.pt"):
+            if read[1] is None and version >= 2 and weights is not None and stat.S_ISREG(weights):
                 _restore(path, memo, "its trainer.pt, which a trim deletes first, is still there, so nothing "
                          "was deleted", read[1])
                 continue
@@ -831,7 +836,9 @@ def _resolve_interrupted_trims(destination: Path, keep: int = 1, memo: Memo | No
             why = f"its payload was already partly deleted ({detail})"
         else:
             why = "nothing of its payload is left"
-            _entry_verdict(path, memo)  # nothing to hash; memoised so the last line checks it first
+            # As for an empty dir: the complete listing above found no trainer.pt, positive evidence
+            # whatever its markers say, so nothing more is read outside the try above.
+            memo[path] = (PARTIAL, "it holds no trainer.pt, which every complete copy has")
         if delete_under_invariant(destination, path, "finish", need=max(1, keep), memo=memo, why=why):
             print(f"[bank] finishing an interrupted trim of {path.name}: {why} (done)", flush=True)
     return unreadable
@@ -981,12 +988,18 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
         if publish_capacity <= 0:
             raise ValueError(
                 f"{len(unreadable)} unreadable bank dirs and {len(legacy)} legacy entries leave no slot to publish "
-                f"into under KEEP={keep}; nothing was copied or trimmed. Fix the read errors above (or move those "
-                "dirs OUT of BANK_DIR) and restart"
+                f"into under KEEP={keep}, so this pass stops here: it copies no new checkpoint and trims no "
+                "ranked-out entry (recovery of a dead pass's stages and trims, logged above, may already have "
+                "run). Fix the read errors above (or move those dirs OUT of BANK_DIR) and restart"
             )
         need = min(_LAST_LINE_FLOOR, capacity)  # the last line's floor for a trim
         new: dict[str, Entry] = {}
-        for identity, entry in _sources(tune, every, {**managed, **pinned}).items():
+        # An unreadable dir with an entry's exact name was published for that source, so the
+        # source is not new: read as new, a source of it that lost trainer.pt made every pass
+        # exit 75, retried without a word (follow-up review r2 of #1652, n2).
+        named = (_ENTRY_NAME.fullmatch(name) for name in unreadable)
+        known = {*managed, *pinned, *(match[1] for match in named if match is not None)}
+        for identity, entry in _sources(tune, every, known).items():
             previous = managed.get(identity, pinned.get(identity))
             if previous is not None and previous != entry:
                 raise ValueError(f"source signature/provenance changed for already banked {entry.source}; "
@@ -1030,8 +1043,9 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
                     f"{len(stuck)} entr{'y' if len(stuck) == 1 else 'ies'} already over KEEP cannot be trimmed "
                     f"({', '.join(stuck)}), and none of the {_UNVERIFIABLE_COPIES} most recently published copies "
                     f"verifies: {'; '.join(f'{name} ({why})' for name, _, why in verdicts)}. More copies would "
-                    "only pile up unverified, so this pass copied no new checkpoint and trimmed no ranked-out "
-                    "entry. Check the bank's storage, then restart"
+                    "only pile up unverified, so this pass stops here: it copies no new checkpoint and trims no "
+                    "ranked-out entry (recovery of a dead pass's stages and trims, logged above, may already have "
+                    "run). Check the bank's storage, then restart"
                 )
         candidates = {**managed, **new}  # Retain provenance even after source pruning.
         selected = ranked(list(candidates.values()))[:publish_capacity]
