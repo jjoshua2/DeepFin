@@ -3127,9 +3127,11 @@ def test_a_husk_whose_removal_fails_once_never_trims_a_kept_entry(
 # ---- #1652 follow-up review r4 (n1) ----
 
 
+@pytest.mark.parametrize("fault", ["rmdir", "listing"])
 @pytest.mark.parametrize("x_source", ["complete", "without_trainer_pt"])
 def test_a_husk_whose_removal_fails_does_not_count_its_source_as_banked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], x_source: str,
+    fault: str,
 ) -> None:
     """Follow-up review r4 n1. A, B and C banked at KEEP=3, sources pruned; X, an older source still
     in the tune dir, beside X's husk (an empty dir with X's entry name: a trim killed before its
@@ -3138,8 +3140,14 @@ def test_a_husk_whose_removal_fails_does_not_count_its_source_as_banked(
     holds its name): D is published and only A is trimmed. Without trainer.pt, X is a new source
     still being written (TransientSourceError, exit 75, retried); counted as banked through the
     husk's name it was an already-banked source that lost trainer.pt (exit 1), which stopped the
-    daemon. Either way nothing the policy keeps is trimmed, and the next pass removes the husk."""
-    module = load_script_module("bank_rolling_checkpoints.py", f"bank_identity_husk_rmdir_source_{x_source}")
+    daemon. Either way nothing the policy keeps is trimmed, and the next pass removes the husk.
+
+    Review N4 of #1692: if instead the listing that decides whether the husk is empty fails, once,
+    the dir was never listed empty and may hold a copy of X. So X still counts as banked: without
+    trainer.pt it is an already-banked source that lost it (exit 1), as before r4 n1, and never a
+    new source left to retry without a word."""
+    module = load_script_module("bank_rolling_checkpoints.py",
+                                f"bank_identity_husk_{fault}_source_{x_source}")
     tune, bank = tmp_path / "tune", tmp_path / "bank"
     for marker, clock in (("A", 11), ("B", 12), ("C", 13)):
         _checkpoint(tune, f"train_trial_{marker}", 5, marker, clock)
@@ -3154,28 +3162,44 @@ def test_a_husk_whose_removal_fails_does_not_count_its_source_as_banked(
     _checkpoint(tune, "train_trial_D", 5, "D", 20)
     fired: list[str] = []
     eio = OSError(errno.EIO, "Input/output error", str(husk))
-    # Path.rmdir ends in os.rmdir, except on 3.10, where it calls an os.rmdir bound at import.
-    for owner in (os, Path):
-        def failing(path: Any, *args: Any, _real: Any = owner.rmdir, **kwargs: Any) -> Any:
-            if not fired and os.fspath(path) == str(husk):
-                fired.append("rmdir")
-                raise eio
-            return _real(path, *args, **kwargs)
+    if fault == "rmdir":
+        # Path.rmdir ends in os.rmdir, except on 3.10, where it calls an os.rmdir bound at import.
+        for owner in (os, Path):
+            def failing(path: Any, *args: Any, _real: Any = owner.rmdir, **kwargs: Any) -> Any:
+                if not fired and os.fspath(path) == str(husk):
+                    fired.append("rmdir")
+                    raise eio
+                return _real(path, *args, **kwargs)
 
-        monkeypatch.setattr(owner, "rmdir", failing)
+            monkeypatch.setattr(owner, "rmdir", failing)
+    else:
+        real_scandir = os.scandir
+
+        def failing_scandir(directory: Any = ".") -> Any:
+            if not fired and os.fspath(directory) == str(husk):
+                fired.append("listing")
+                raise eio
+            return real_scandir(directory)
+
+        monkeypatch.setattr(os, "scandir", failing_scandir)
     before = _snapshot(bank)
     capsys.readouterr()
     if x_source == "complete":
         module.bank_once(tune, bank, every=5, keep=3)
         assert _committed(bank) == ["B", "C", "D"]  # B, which the policy keeps, is not trimmed
-    else:
+    elif fault == "rmdir":
         with pytest.raises(module.TransientSourceError, match="new source checkpoint is incomplete"):
             module.bank_once(tune, bank, every=5, keep=3)
         assert _snapshot(bank) == before  # nothing copied or trimmed
+    else:
+        with pytest.raises(ValueError, match=r"already-banked source lost trainer\.pt"):
+            module.bank_once(tune, bank, every=5, keep=3)
+        assert _snapshot(bank) == before  # nothing copied or trimmed
     monkeypatch.undo()
-    assert fired == ["rmdir"]
+    assert fired == [fault]
     assert husk.is_dir()
-    assert f"WARNING: keeping {husk.name}, which could not be removed: it is empty" in capsys.readouterr().err
+    warning = "which could not be removed: it is empty" if fault == "rmdir" else "which could not be read"
+    assert f"WARNING: keeping {husk.name}, {warning}" in capsys.readouterr().err
     # The next pass removes the husk; X then reads the same way.
     if x_source == "complete":
         module.bank_once(tune, bank, every=5, keep=3)
