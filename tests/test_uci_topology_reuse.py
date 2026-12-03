@@ -224,7 +224,7 @@ def search_fixture(rpg=True):
         # Not a native call: deterministic tree/root sentinels only.
         tree = kw['tree']
         if tree is None:
-            tree = SimpleNamespace(visits=0)
+            tree = SimpleNamespace(visits=0, get_repetition_rule=lambda: 0)
         calls.append({'input_tree': kw['tree'], 'tree': tree, 'allowed': kw['allowed_root_indices_batch'][0],
                       'policy': kw['pre_pol_logits'], 'roots': kw['root_node_ids']})
         tree.visits += kw['cfg'].simulations
@@ -480,7 +480,8 @@ class SearchReuseTests(unittest.TestCase):
         worker._rpg_pool.last_stats = lambda: SimpleNamespace(root_finished=False)
         worker._drop_pool_root_if_support_differs = lambda _board: None
         def prepare(*_args, **_kwargs):
-            worker._tree, worker._root_id = SimpleNamespace(visits=0, set_cpuct_scaling=lambda *_args: None), 7
+            worker._tree, worker._root_id = SimpleNamespace(
+                visits=0, set_cpuct_scaling=lambda *_args: None, get_repetition_rule=lambda: 0), 7
         worker._ensure_rpg_root_prepared = prepare
         def run_rpg(chunk, _stop):
             rpg_calls.append(chunk)

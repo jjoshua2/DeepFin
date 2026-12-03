@@ -334,11 +334,12 @@ def test_go_mate_hunts_only_on_a_tree_kept_under_the_configured_repetition_rule(
     """#1593: a hunt chunk is restricted, so classic Gumbel, which resets a
     carried tree IN PLACE when its repetition rule is not the configured one
     (same object, every node renumbered from 0): each saved root id would then
-    name another node. The walker and pool trees are built under the default
-    rule whatever `RepetitionDraw` says, so under `in_tree_twofold` there is
-    no hunt and the go answers the proven mate from the whole root at its
-    bound, as before the hunt. Classic Gumbel applies the rule every chunk: it
-    still hunts."""
+    name another node. The walker and pool descents build their trees under
+    the default rule whatever `RepetitionDraw` says, so under `in_tree_twofold`
+    there is no hunt on such a tree and the go answers the proven mate from the
+    whole root at its bound, as before the hunt (a tree a `go ... searchmoves`
+    rebuilt is another matter: see the next test). Classic Gumbel applies the
+    rule every chunk: it still hunts."""
     supports: list[set[int] | None] = []
     hooked = SearchWorker._run_one_chunk
 
@@ -383,6 +384,50 @@ def test_go_mate_hunts_only_on_a_tree_kept_under_the_configured_repetition_rule(
         engine.close()
 
 
+# 1.Qc4+ Ka3 from here reaches ONLY_MATE_IN_3.
+BEFORE_ONLY_MATE_IN_3 = "8/1K4R1/8/8/8/2Q5/k7/8 w - - 0 1"
+
+
+def test_go_mate_on_walkers_hunts_on_a_tree_a_searchmoves_go_rebuilt(out: _Out, monkeypatch) -> None:
+    """The no-hunt above is about the tree the walker descent built. A
+    `go ... searchmoves` runs classic Gumbel, whose first chunk rebuilds the
+    carried tree under `in_tree_twofold`, and the tree keeps that rule while
+    it is carried: after 1.Qc4+ Ka3 the walker go searches it, the hunt can
+    run on it without a rebuild, and it does (finding no mate in 2)."""
+    supports: list[set[int] | None] = []
+    hooked = SearchWorker._run_one_chunk
+
+    def logged(self, chunk, board, stop, tb_probe, allowed, **kwargs):
+        supports.append(None if allowed is None else set(allowed))
+        return hooked(self, chunk, board, stop, tb_probe, allowed, **kwargs)
+
+    monkeypatch.setattr(SearchWorker, "_run_one_chunk", logged)
+    worker = _hunt_path_worker("walkers")
+    engine = Engine(worker)
+    try:
+        worker.set_gumbel_field("repetition_draw", "in_tree_twofold")  # as in the test above
+        _go(engine, out, BEFORE_ONLY_MATE_IN_3, "go nodes 400 searchmoves c3c4 g7g3")
+        thread = engine._search_thread
+        if thread is not None:
+            thread.join(10)
+        assert worker._tree is not None
+        assert worker._tree.get_repetition_rule() == 1  # rebuilt by the searchmoves chunk
+        supports.clear()
+        seg, best = _go(engine, out, f"{BEFORE_ONLY_MATE_IN_3} moves c3c4 a2a3", "go mate 2 nodes 3000")
+        thread = engine._search_thread
+        if thread is not None:
+            thread.join(10)
+        assert worker.realized_search_path() == "walker"
+        assert worker._tree is not None
+        assert worker._tree.get_repetition_rule() == 1  # carried, not a fresh descent tree
+        assert worker.last_stop_reason == "max_nodes"
+        assert supports[0] is None, supports            # the walker go itself
+        assert any(sup is not None for sup in supports), supports  # then the hunt
+        assert _assert_mate_lines_deliver(seg, best, ONLY_MATE_IN_3, None) == 3
+    finally:
+        engine.close()
+
+
 def test_plain_go_still_stops_on_a_solved_root(out: _Out) -> None:
     """No mate request: a root solved by the longer mate ends the search as
     before (classic: nothing left to grow), with that mate reported."""
@@ -403,14 +448,56 @@ def test_mate_hunt_groups_never_hold_a_lone_move() -> None:
     is queued."""
     from chess_anti_engine.uci.search import _MateHunt
 
-    paired = _MateHunt(tree=None, home_root=0, home_support=None, pad=[9])
+    paired = _MateHunt(tree=None, home_root=0, home_support=None, pad=[9],
+                       home_actions=frozenset(), home_visits=0)
     paired.add_group([1])
     assert paired.groups == [frozenset({1, 9})]
-    waiting = _MateHunt(tree=None, home_root=0, home_support=None, pad=[])
+    waiting = _MateHunt(tree=None, home_root=0, home_support=None, pad=[],
+                        home_actions=frozenset(), home_visits=0)
     waiting.add_group([1])
     assert (waiting.groups, waiting.stray) == ([], [1])
     waiting.add_group([2, 3])
     assert (waiting.groups, waiting.stray) == ([frozenset({1, 2, 3})], [])
+
+
+def test_mate_hunt_home_fingerprint_is_its_actions_and_visits() -> None:
+    """`_mate_hunt_home_intact` decides whether the hunt's saved home id still
+    names the solved root after a chunk. An in-place `tree.reset()` renumbers
+    every node, and a rebuilt node at that id can hold the same position (a
+    transposition) -- the same child actions -- with other visits. Actions
+    alone called it intact; the visit total tells it apart. Both fingerprint
+    fields are required, so a construction site cannot leave one out."""
+    from chess_anti_engine.mcts._mcts_tree import MCTSTree
+    from chess_anti_engine.uci.search import _MateHunt, _mate_hunt_home_intact
+
+    actions = np.array([3, 5, 8], dtype=np.int32)
+    priors = np.full(3, 1.0 / 3.0, dtype=np.float64)
+
+    def build(tree: MCTSTree, child_visits: list[int]) -> int:
+        root = tree.add_root(0, 0.0)
+        tree.expand(root, actions, priors)
+        for a, n in zip(actions.tolist(), child_visits):
+            for _ in range(n):
+                tree.backprop(np.array([root, tree.find_child(root, int(a))], dtype=np.int32), 0.0)
+        return root
+
+    tree = MCTSTree()
+    home = build(tree, [4, 2, 1])
+    acts, visits = tree.get_children_visits(home)
+    hunt = _MateHunt(tree=tree, home_root=home, home_support=None, pad=[],
+                     home_actions=frozenset(int(a) for a in acts.tolist()),
+                     home_visits=int(visits.sum()))
+    assert hunt.home_visits == 7
+    assert _mate_hunt_home_intact(tree, hunt)
+    # Rebuilt in place (same object, ids from 0): the same actions at the home
+    # id, other visits.
+    tree.reset()
+    assert build(tree, [1, 1, 0]) == home
+    assert {int(a) for a in tree.get_children_visits(home)[0].tolist()} == set(hunt.home_actions)
+    assert not _mate_hunt_home_intact(tree, hunt)
+    required = {f.name for f in dataclasses.fields(_MateHunt)
+                if f.default is dataclasses.MISSING and f.default_factory is dataclasses.MISSING}
+    assert {"home_actions", "home_visits"} <= required
 
 
 def test_go_mate_hunt_round_robin_does_not_starve_a_later_group(out: _Out) -> None:
