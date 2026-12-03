@@ -3988,6 +3988,81 @@ def test_a_dir_at_a_reserved_name_that_holds_anything_is_never_deleted_with_it(
     assert not path.exists()
 
 
+@pytest.mark.parametrize("site", ["entry_listing", "lstat", "dir_listing", "rmdir"])
+def test_a_read_error_at_a_reserved_name_during_a_restore_raises_and_changes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, site: str,
+) -> None:
+    """Follow-up review r4 of #1692. An I/O error while a restore drops the bank metadata in an
+    interrupted trim (listing the entry, the lstat of a reserved name, the listing that tells an
+    empty dir there, or its rmdir) is raised, so the pass fails, and nothing changes: the trim
+    intent stays, the entry is still an interrupted trim, and the dir is as it was. Swallowed, the
+    restore went on past what could not be read. Once the error is gone, the next pass restores."""
+    module = load_script_module("bank_rolling_checkpoints.py", f"bank_identity_reserved_dir_eio_{site}")
+    path = _killed_trim_after_rename(module, tmp_path)
+    reserved = path / ".bank-verdict.json"
+    reserved.mkdir()
+    bank = path.parent
+
+    def state() -> tuple[dict[str, bytes], list[tuple[str, bool]]]:
+        return _snapshot(bank), sorted((str(item.relative_to(bank)), item.is_dir()) for item in bank.rglob("*"))
+
+    before = state()
+    dropping: list[Path] = []
+    fired: list[str] = []
+    real_drop = module._drop_metadata_files
+    real_scandir, real_lstat, real_rmdir, real_iterdir = os.scandir, Path.lstat, Path.rmdir, Path.iterdir
+
+    def fail(where: str, target: Any) -> None:
+        if dropping and site == where:
+            fired.append(where)
+            raise OSError(errno.EIO, "injected I/O error", str(target))
+
+    def tracked(entry: Path) -> None:  # faults fire only inside _drop_metadata_files
+        dropping.append(entry)
+        try:
+            real_drop(entry)
+        finally:
+            dropping.pop()
+
+    def scandir(target: Any = ".") -> Any:
+        if not isinstance(target, int) and os.fspath(target) == str(reserved):
+            fail("dir_listing", target)
+        return real_scandir(target)
+
+    def lstat(self: Path) -> os.stat_result:
+        if self == reserved:
+            fail("lstat", self)
+        return real_lstat(self)
+
+    def rmdir(self: Path) -> None:
+        if self == reserved:
+            fail("rmdir", self)
+        real_rmdir(self)
+
+    def iterdir(self: Path) -> Any:
+        if self == path:
+            fail("entry_listing", self)
+        return real_iterdir(self)
+
+    monkeypatch.setattr(module, "_drop_metadata_files", tracked)
+    monkeypatch.setattr(os, "scandir", scandir)
+    monkeypatch.setattr(Path, "lstat", lstat)
+    monkeypatch.setattr(Path, "rmdir", rmdir)
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    with pytest.raises(OSError, match="injected I/O error"):
+        module._resolve_interrupted_trims(bank, 3)
+    monkeypatch.undo()
+    assert fired == [site]
+    assert state() == before
+    assert (path / ".bank-trim.json").is_file()
+    assert (path / ".bank-provenance.pending.json").is_file()
+    assert not (path / ".bank-provenance.json").exists()
+    assert reserved.is_dir()
+    module._resolve_interrupted_trims(bank, 3)
+    assert module._managed(path) is not None
+    assert not reserved.exists()
+
+
 # ---- follow-up review r2 of #1692: a dead pass's cut copy of a source pruned first (pre-existing) ----
 
 
