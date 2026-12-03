@@ -209,11 +209,17 @@ def test_a_scripted_match_summary_recomputes_from_its_game_log_and_pgn(tmp_path:
 
     # From the PGN, by the engine names in the White/Black tags.
     pgn_points = []
+    pgn_rules = []
     with pgn_path.open() as fh:
         while (game := chess.pgn.read_game(fh)) is not None:
             result = game.headers["Result"]
             pgn_points.append(a_points(result, game.headers["White"] == "A"))
+            pgn_rules.append(game.headers.get("DrawRule"))
     assert pgn_points == points
+    # The rule the match played (the default, #1604) is in every game-log row and
+    # every PGN game, so a pooled reader cannot take these games for claimable ones.
+    assert {g["draw_rule"] for g in games} == {"threefold"}
+    assert pgn_rules == ["threefold"] * 12
 
     # The interval, clustered by the opening each pair started from.
     pair_scores = [(points[i] + points[i + 1]) / 2 for i in range(0, 12, 2)]

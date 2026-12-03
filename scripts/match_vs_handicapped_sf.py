@@ -116,6 +116,7 @@ from typing import Any
 import chess
 import numpy as np
 
+from chess_anti_engine.utils.claimable_outcome import LEGACY_DRAW_RULE, is_game_over_for_rule, result_for_rule
 from chess_anti_engine.eval.arena_pgn import (
     ArenaGame,
     ArenaPgnWriter,
@@ -180,6 +181,12 @@ DEFAULT_SF_WORKERS = 8
 #      cursed wins / blessed losses are draws, wins/losses only at a reset
 #      clock (was theoretical WDL).
 HARNESS_VERSION = 3
+# The game-end draw rule (#1604). This harness keeps the LEGACY claimable rule:
+# the arena/collect/match default moved to "threefold", but this instrument's
+# fingerprints and banked ladders were all played under "claimable", and
+# changing it would need another HARNESS_VERSION bump. It is written into every result
+# record ("draw_rule"), so a reading is never mistaken for a threefold one.
+HARNESS_DRAW_RULE = LEGACY_DRAW_RULE
 
 SCORE_SATURATION_HI = 0.9
 SCORE_SATURATION_LO = 0.1
@@ -729,11 +736,11 @@ def play_chunk(
         for i in range(g):
             if done[i]:
                 continue
-            if boards[i].is_game_over(claim_draw=True):
+            if is_game_over_for_rule(boards[i], HARNESS_DRAW_RULE):
                 done[i] = True
             elif tablebase is not None:
                 tb = _tb_adjudicate_result(
-                    boards[i], tablebase, max_pieces=tb_max_pieces,
+                    boards[i], tablebase, max_pieces=tb_max_pieces, draw_rule=HARNESS_DRAW_RULE,
                 )
                 if tb is not None:
                     adjudicated[i] = tb
@@ -827,7 +834,7 @@ def play_chunk(
 
     outcomes: list[GameOutcome] = []
     for i in range(g):
-        res_str = adjudicated[i] or boards[i].result(claim_draw=True)
+        res_str = adjudicated[i] or result_for_rule(boards[i], HARNESS_DRAW_RULE)
         term = termination[i]
         if res_str == "*":
             # Unfinished at --max-plies. SCORED as a draw and WRITTEN as a draw:
@@ -1588,6 +1595,7 @@ def main() -> None:
 
     record: dict[str, Any] = {
         "instrument": "identity_harness_vs_handicapped_sf",
+        "draw_rule": HARNESS_DRAW_RULE,
         "ts": datetime.datetime.now().isoformat(timespec="seconds"),
         "label": args.label,
         "checkpoint": str(args.checkpoint),
@@ -1624,6 +1632,7 @@ def main() -> None:
     def _fmt_ci(value: float | None) -> str:
         return "n/a" if value is None else f"{value:.4f}"
     print(
+        f"[idharness] draw rule {record['draw_rule']} (legacy; #1604)\n"
         f"[idharness] score {record['score']:.4f} "
         f"[{_fmt_ci(record['score_ci95'][0])}, {_fmt_ci(record['score_ci95'][1])}] "
         f"({record['ci_unit']}), elo {record['elo']} {record['elo_ci95']}\n"

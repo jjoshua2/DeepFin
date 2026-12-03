@@ -574,7 +574,12 @@ def build_configs(protocol: dict[str, Any], roster: list[dict[str, Any]]) -> tup
 
     values = protocol['configs']
     require(set(values) == {'game', 'search', 'temp', 'opening', 'opponent', 'diff_focus'}, 'unknown config group')
-    cfg: CollectionConfigs = {'game': GameConfig(**values['game']), 'search': SearchConfig(**values['search']),
+    # draw_rule (#1604): a protocol written before the field was played under the
+    # legacy claimable rule; GameConfig's own default (threefold) must not
+    # silently change what an existing protocol plays.
+    from chess_anti_engine.utils.claimable_outcome import LEGACY_DRAW_RULE
+    game_values: dict[str, Any] = {'draw_rule': LEGACY_DRAW_RULE, **values['game']}
+    cfg: CollectionConfigs = {'game': GameConfig(**game_values), 'search': SearchConfig(**values['search']),
            'temp': TemperatureConfig(**values['temp']), 'opening': OpeningConfig(**values['opening']),
            'opponent': OpponentConfig(**values['opponent']), 'diff_focus': DiffFocusConfig(**values['diff_focus'])}
     game, search, opening = cfg['game'], cfg['search'], cfg['opening']

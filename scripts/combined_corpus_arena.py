@@ -51,6 +51,9 @@ def command(contract: dict[str, Any], executable: str) -> list[str]:
         "16",
         "--max-plies",
         "300",
+        # No --draw-rule (#1604): the arena runs in the recipe screen's qualified
+        # overlay runtime (pinned by hash), which predates the flag (its argparse
+        # would refuse it) and plays only claimable, as the contract expects.
         "--temperature",
         "0.1",
         "--search-shape",

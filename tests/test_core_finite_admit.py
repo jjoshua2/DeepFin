@@ -10,6 +10,7 @@ import pytest
 
 from scripts import core_finite_admit as admit
 from scripts import core_generation_data_admit as data_admit
+from chess_anti_engine.utils.claimable_outcome import outcome_for_rule
 
 
 def frozen(path: Path, value: Any) -> dict[str, str]:
@@ -86,8 +87,8 @@ def synthetic_game(tmp_path: Path, monkeypatch, corruption=None, diagnostics="in
             self.closed = False
             owners.append(self)
 
-        def resolve(self, board, *, move_offset):
-            natural = board.outcome(claim_draw=True)
+        def resolve(self, board, *, move_offset, draw_rule):
+            natural = outcome_for_rule(board, draw_rule)
             assert natural is not None
             return strict_tb.TablebaseWitness(mode="rule50_match_v1", origin="NATURAL",
                 root_fen=board.root().fen(), moves=tuple(move.uci() for move in board.move_stack),
@@ -131,7 +132,7 @@ def synthetic_game(tmp_path: Path, monkeypatch, corruption=None, diagnostics="in
         records=(NetRecordProvenance(0, 0, True, True, False),), result="1-0", resolved_result="1-0",
         natural_result="1-0", resolution="natural", tablebase_rescore_result=None, cap_reached=False,
         total_plies=1, retained_samples=1, native_result=str(CBoard.from_board(final).result()),
-        tablebase_witness=verifier.owner.resolve(final, move_offset=1), tablebase_policy_applied_plies=(0,))
+        tablebase_witness=verifier.owner.resolve(final, move_offset=1, draw_rule="threefold"), tablebase_policy_applied_plies=(0,))
     proof = verifier.verify(asdict(audit), planned, game)
     adapter = SimpleNamespace(input_history_encoding=game.input_history_encoding, input_extra_features=game.input_extra_features)
     x = encode_cboard_for_model(adapter, CBoard.from_board(root))

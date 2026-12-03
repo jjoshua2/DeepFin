@@ -72,6 +72,7 @@ import tempfile
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
+from chess_anti_engine.utils.claimable_outcome import MixedDrawRulesError, pgn_draw_rule, require_single_draw_rule
 
 DEFAULT_ORDO = Path.home() / "local_engines" / "ordo" / "ordo"
 
@@ -108,6 +109,8 @@ class Game:
     source: str = "?"
     run_id: str | None = None  # Explicit PGN RunId, never inferred from date/order.
     pair_half: str | None = None
+    # The game-end draw rule (#1604): the PGN DrawRule tag, absent = claimable.
+    draw_rule: str = "claimable"
 
 
 @dataclass
@@ -169,6 +172,7 @@ def read_games(paths: list[Path]) -> list[Game]:
                     source=str(path),
                     run_id=h.get("RunId", "").strip() or None,
                     pair_half=h.get("PairHalf", "").strip() or None,
+                    draw_rule=pgn_draw_rule(h),
                 ))
                 order += 1
     return games
@@ -192,6 +196,28 @@ def hoist_by_player(
 
 def _fmt_hoist_files(files: dict[str, int]) -> str:
     return ", ".join(f"{name} x{n}" for name, n in sorted(files.items()))
+
+
+def check_draw_rule_consistency(games: list[Game], *, allow_mixed: bool = False) -> tuple[str | None, bool]:
+    """Refuse to pool games played under different game-end draw rules (#1604).
+
+    A game's rule is its PGN ``DrawRule`` tag; a game without the tag predates
+    it and was played under ``claimable``. Unlike a missing EvaluatorHoist tag a
+    missing DrawRule tag is therefore KNOWN, so banked untagged PGNs beside new
+    ``threefold`` ones are a conflict, not a warning. Returns ``(rule, mixed)``:
+    the single rule (None when mixed) and whether ``allow_mixed`` permitted a mix.
+    """
+    try:
+        return require_single_draw_rule((g.source, g.draw_rule) for g in games), False
+    except MixedDrawRulesError as exc:
+        if not allow_mixed:
+            raise SystemExit(
+                f"refusing to pool: {exc}\n  One rating across two draw rules describes neither: the "
+                "claimable rule ends games the threefold rule plays on. Fit each rule separately, or pass "
+                "--allow-mixed-draw-rules to pool anyway and have the output stamped MIXED."
+            ) from exc
+        print(f"\n⚑⚑ MIXED DRAW RULES, permitted by --allow-mixed-draw-rules: {exc}", file=sys.stderr, flush=True)
+        return None, True
 
 
 def check_hoist_consistency(
@@ -628,6 +654,10 @@ def main() -> int:
     ap.add_argument("--ordo-sims", type=int, default=1000,
                     help="Ordo's own -s replications, for comparison (default 1000)")
     ap.add_argument("--seed", type=int, default=20260813)
+    ap.add_argument("--allow-mixed-draw-rules", action="store_true",
+                    help="pool games played under DIFFERENT game-end draw rules (PGN DrawRule tag; absent = "
+                         "claimable, #1604). Default OFF and refused; with this flag every output section is "
+                         "stamped MIXED.")
     ap.add_argument("--allow-mixed-hoist", action="store_true",
                     help="pool games whose EvaluatorHoist settings DIFFER under "
                          "one player name. Default OFF and refused, because "
@@ -652,7 +682,10 @@ def main() -> int:
     # "your ordo path is wrong" is cheaper to act on than either.)
     hoist_mixed = check_hoist_consistency(
         games, allow_mixed=bool(args.allow_mixed_hoist))
-    mixed_tag = " [MIXED HOIST]" if hoist_mixed else ""
+    draw_rule, rules_mixed = check_draw_rule_consistency(
+        games, allow_mixed=bool(args.allow_mixed_draw_rules))
+    mixed_tag = (" [MIXED HOIST]" if hoist_mixed else "") + (" [MIXED DRAW RULES]" if rules_mixed else "")
+    print(f"draw rule: {draw_rule if draw_rule is not None else 'MIXED'}")
     by_matchup, n_unpaired = group_pairs(games)
     players = sorted({g.white for g in games} | {g.black for g in games})
     n_complete = sum(1 for ps in by_matchup.values() for p in ps if p.complete)
@@ -755,6 +788,9 @@ def main() -> int:
               "evaluator caps, i.e. under different searches. Every rating and "
               "contrast on this run is an average over those, and none of them "
               "is that player's strength at either setting.")
+    if rules_mixed:
+        print("\n⚑⚑ MIXED DRAW RULES: --allow-mixed-draw-rules was passed, so the fit pools games played "
+              "under different game-end draw rules. No rating above is a strength under either rule.")
     return 2 if flagged else 0
 
 

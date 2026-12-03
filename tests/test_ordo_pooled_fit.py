@@ -786,3 +786,73 @@ def test_main_does_not_stamp_a_clean_pool(
     ])
     assert main() == 0
     assert "MIXED HOIST" not in capsys.readouterr().out
+
+
+# --------------------------------------------------------------------------
+# Draw rule (#1604): banked untagged PGNs (claimable) never pool with threefold
+# --------------------------------------------------------------------------
+
+def _rule_pgn(path: Path, pid0: int, draw_rule: str | None) -> Path:
+    out = []
+    for i, (w, b, r) in enumerate([("A", "B", "1-0"), ("B", "A", "1/2-1/2")]):
+        tags = _HDR.format(w=w, b=b, r=r, p=str(pid0)) + f'[PairHalf "{i}"]\n'
+        if draw_rule is not None:
+            tags += f'[DrawRule "{draw_rule}"]\n'
+        out.append(f"{tags}\n{r}\n\n")
+    path.write_text("".join(out))
+    return path
+
+
+def _main(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, pgns: list[Path]) -> None:
+    import sys
+
+    import scripts.ordo_pooled_fit as fit_mod
+
+    class Fitted(Exception):
+        pass
+
+    def no_fit(*_a: object, **_k: object) -> None:
+        raise Fitted
+
+    fake_ordo = tmp_path / "ordo"
+    fake_ordo.write_text("")
+    monkeypatch.setattr(fit_mod, "run_ordo", no_fit)
+    monkeypatch.setattr(sys, "argv", ["ordo_pooled_fit.py", *map(str, pgns), "--ordo", str(fake_ordo)])
+    with pytest.raises(Fitted):      # got past every refusal, to the point fit
+        fit_mod.main()
+
+
+def test_a_pool_mixing_draw_rules_is_refused_naming_both_rules_and_files(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+
+    import scripts.ordo_pooled_fit as fit_mod
+
+    old = _rule_pgn(tmp_path / "banked_claimable.pgn", 0, None)      # untagged = claimable
+    new = _rule_pgn(tmp_path / "new_threefold.pgn", 1, "threefold")
+    games = read_games([old, new])
+    assert {g.draw_rule for g in games} == {"claimable", "threefold"}
+    fake_ordo = tmp_path / "ordo"
+    fake_ordo.write_text("")
+    monkeypatch.setattr(sys, "argv", ["ordo_pooled_fit.py", str(old), str(new), "--ordo", str(fake_ordo)])
+    with pytest.raises(SystemExit) as exc:
+        fit_mod.main()
+    msg = str(exc.value)
+    assert exc.value.code != 0
+    for needle in ("claimable", "threefold", "banked_claimable.pgn", "new_threefold.pgn"):
+        assert needle in msg
+
+
+@pytest.mark.parametrize("tags", [(None, None), (None, "claimable"), ("threefold", "threefold")])
+def test_a_pool_of_one_draw_rule_still_fits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                            tags: tuple[str | None, str | None]) -> None:
+    pgns = [_rule_pgn(tmp_path / f"r{i}.pgn", i, t) for i, t in enumerate(tags)]
+    _main(monkeypatch, tmp_path, pgns)
+
+
+def test_allow_mixed_draw_rules_fits_and_stamps(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    import scripts.ordo_pooled_fit as fit_mod
+
+    games = read_games([_rule_pgn(tmp_path / "a.pgn", 0, None), _rule_pgn(tmp_path / "b.pgn", 1, "threefold")])
+    assert fit_mod.check_draw_rule_consistency(games, allow_mixed=True) == (None, True)
+    assert "MIXED DRAW RULES" in capsys.readouterr().err

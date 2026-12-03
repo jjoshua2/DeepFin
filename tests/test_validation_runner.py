@@ -335,6 +335,48 @@ def test_record_only_fast_path_keeps_the_full_suites_as_the_default() -> None:
     assert "previous_filename" in classify
 
 
+def _ci_concurrency_group(github: dict[str, Any]) -> str:
+    """ci.yml's concurrency group for a ``github`` context (the operators it uses only)."""
+    import re
+
+    import yaml
+
+    ci: dict[str, Any] = yaml.safe_load((validate.ROOT / ".github/workflows/ci.yml").read_text())
+    assert ci["concurrency"]["cancel-in-progress"] is True
+
+    def value(match: re.Match[str]) -> str:
+        found: Any = github
+        for key in match.group(1).split("."):
+            found = found.get(key) if isinstance(found, dict) else None  # a missing property is null
+        return repr(found)
+
+    def format_(text: str, *args: object) -> str:
+        return text.format(*args)
+
+    def evaluate(match: re.Match[str]) -> str:
+        expression = re.sub(r"\bgithub\.([\w.]+)", value, match.group(1))
+        expression = expression.replace("&&", " and ").replace("||", " or ")
+        return str(eval(expression, {"format": format_}))
+
+    return re.sub(r"\$\{\{(.*?)\}\}", evaluate, ci["concurrency"]["group"])
+
+
+def test_ci_concurrency_never_lets_a_pull_request_run_cancel_a_push_run() -> None:
+    # GitHub can deliver a pull_request event late, after the PR merged, with
+    # github.ref naming the base branch. Keyed by ref, that stale run cancelled
+    # main's push run on 2026-12-02; a PR is keyed by its number instead.
+    main = {"workflow": "CI", "ref": "refs/heads/main"}
+    push = _ci_concurrency_group({**main, "event_name": "push"})
+    late = _ci_concurrency_group({**main, "event_name": "pull_request", "event": {"pull_request": {"number": 7}}})
+    manual = _ci_concurrency_group({**main, "event_name": "workflow_dispatch"})
+    update = _ci_concurrency_group({"workflow": "CI", "ref": "refs/pull/7/merge", "event_name": "pull_request",
+                                    "event": {"pull_request": {"number": 7}}})
+    assert push == "ci-CI-refs/heads/main"
+    assert manual == "ci-CI-manual-refs/heads/main"
+    # A new push to the same PR still supersedes its earlier run.
+    assert late == update == "ci-CI-pr-7"
+
+
 def test_ci_shards_the_cpu_suite_and_the_required_check_needs_every_shard() -> None:
     import yaml
 

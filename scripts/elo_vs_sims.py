@@ -142,13 +142,17 @@ def main() -> None:
             # in the default path), so --resume replays only the rung that was
             # interrupted: a completed rung reloads its pairs and plays nothing.
             resume=bool(args.resume),
+            # The game-end draw rule (#1604; --draw-rule from add_common_args,
+            # default threefold). Forwarded to every rung, so one ladder is one
+            # rule; each rung's result row records it.
+            draw_rule=args.draw_rule,
         )
         rows.append((hi, record))
 
     def fmt(v: float | None) -> str:
         return "n/a" if v is None else f"{v:+.1f}"
 
-    print("\n[elo_vs_sims] search exchange rate")
+    print(f"\n[elo_vs_sims] search exchange rate (draw rule: {args.draw_rule})")
     print(f"{'sims':>6}  {'Elo vs prev rung':>18}  {'95% CI':>20}  {'pairs':>6}")
     print(f"{sims[0]:>6}  {'(baseline)':>18}  {'':>20}  {'':>6}")
     for hi, record in rows:

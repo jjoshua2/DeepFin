@@ -88,8 +88,9 @@ def test_build_match_argv_wires_clock_and_labels() -> None:
         label_baseline="base", label_candidate="cand",
         clock_base_ms=10000, clock_inc_ms=100,
         games=20, max_plies=300, pgn_out="/tmp/x.pgn",
-        openings="/tmp/o.epd",
+        openings="/tmp/o.epd", draw_rule="claimable",
     )
+    assert argv[argv.index("--draw-rule") + 1] == "claimable"
     # Baseline must be engine A so PGN White/Black carry the labels we attribute on.
     assert argv[argv.index("--engine-a") + 1] == "ENG_A"
     assert argv[argv.index("--label-a") + 1] == "base"

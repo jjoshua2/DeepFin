@@ -93,7 +93,25 @@ def test_arena_cli_without_flags_plays_the_compiled_gumbel_search(
 
     assert calls, "the arena played no search"
     assert set(calls) == {"gumbel_c"}, calls
-    assert "arena latest vs best" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "arena latest vs best" in out
+    assert "draw_rule=threefold" in out          # #1604 default, reported
+
+
+def test_arena_cli_forwards_its_draw_rule(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    from chess_anti_engine import arena as arena_mod
+
+    _record_match_routes(monkeypatch)
+    monkeypatch.setattr(arena_mod, "build_model", lambda _cfg: _DummyModel())
+    monkeypatch.setattr(arena_mod, "load_state_dict_tolerant", lambda *_a, **_k: None)
+    monkeypatch.setattr(arena_mod, "_load_state_dict", lambda _p: {})
+    monkeypatch.setattr(sys, "argv", [
+        "arena", "--latest-model", "unused-a.pt", "--best-model", "unused-b.pt",
+        "--device", "cpu", "--games", "2", "--max-plies", "4", "--mcts-simulations", "1",
+        "--draw-rule", "claimable",
+    ])
+    arena_mod.main()
+    assert "draw_rule=claimable" in capsys.readouterr().out
 
 
 def test_play_match_batch_without_mcts_type_plays_the_compiled_gumbel_search(
