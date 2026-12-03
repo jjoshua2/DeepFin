@@ -8,8 +8,11 @@ probe ran on CPU (`CUDA_VISIBLE_DEVICES=`), on copies.
 
 **Revisions:**
 - live `a38988814` (unchanged since the last report; the live yaml md5 is still `2f045bec…`);
-- main `d8701c0ff`, audited. `06247310d` is the tip at the time of writing; the commits after `d8701c0ff`
-  touch arena and test tooling only.
+- main `d8701c0ff`, audited; refreshed to `a7146ec4b` (#1671 merged). Between the two, the only
+  production-path code changes are #1671 (the resume check deletes nothing) and #1676 (the opt-in
+  `in_tree_twofold` repetition rule: C and search code, inert under the default `any_twofold`, but the
+  `_mcts_tree` extension must be rebuilt in the deploy checkout, which §4 requires anyway). The rest is arena,
+  UCI, match tooling, tests and docs.
 
 64 PRs have merged since the 12-01 report (base `095880d06`).
 
@@ -22,7 +25,7 @@ probe ran on CPU (`CUDA_VISIBLE_DEVICES=`), on copies.
 
 ## Verdict first
 
-**NO-GO today, on five blockers that are cheap to clear (§7).** With them cleared and the pins below, I put
+**NO-GO today, on four blockers that are cheap to clear (§7).** With them cleared and the pins below, I put
 the chance that a restart onto main comes up and trains 24 h without intervention at **≈ 55 %**.
 
 The config, the checkpoint and the extensions all pass on CPU. **What nobody has run is main's distributed
@@ -72,9 +75,9 @@ boundary could then come from either change.
 
 | Restart | What happens on main | Observation |
 |---|---|---|
-| **First:** from live `checkpoint_000727` (pre-#1627) | Strict resume restores model, optimizer, scheduler, ZClip, PID and RNG. Replay check: `unrecorded` (WARNING, no check, nothing deleted). torch RNG: `unrecorded` (WARNING). | `scripts/strict_resume.py` from main `d8701c0ff` under `/usr/bin/python3` (the interpreter `train.sh` uses: torch 2.11.0+cu128, Ray 2.53.0). Inputs: copied sidecars, archive `trainer.pt`/`holdout.npz` by symlink, `<pinned>`. Result: `startup_source=checkpoint step=187763 tensors=494 equal=494 missing=0 skipped=0 unexpected=0 opt=True sched=True zclip=True`, `_SqrtReleaseLRScheduler` with every position field, `replay_identity=unrecorded`, `pid_nodes=75000`, rc 0. |
+| **First:** from live `checkpoint_000727` (pre-#1627) | Strict resume restores model, optimizer, scheduler, ZClip, PID and RNG. Replay check: `unrecorded` (WARNING, no check, nothing deleted). torch RNG: `unrecorded` (WARNING). | `scripts/strict_resume.py` from main `d8701c0ff`, re-run at `a7146ec4b` with freshly built extensions (same result; the §1 dry-run also re-passes at 330 keys), under `/usr/bin/python3` (the interpreter `train.sh` uses: torch 2.11.0+cu128, Ray 2.53.0). Inputs: copied sidecars, archive `trainer.pt`/`holdout.npz` by symlink, `<pinned>`. Result: `startup_source=checkpoint step=187763 tensors=494 equal=494 missing=0 skipped=0 unexpected=0 opt=True sched=True zclip=True`, `_SqrtReleaseLRScheduler` with every position field, `replay_identity=unrecorded`, `pid_nodes=75000`, rc 0. |
 | **Second:** from a checkpoint main wrote | `trainer.pt` carries `torch_rng` (restored, or CPU-only on a CPU resume). `replay_identity.json` is checked against the replay dir before the buffer opens. Newer shards and oldest-first trimming pass; a hole, a changed count or a foreign shard refuses. The refusal prints `CAE_RESUME_ACCEPT_REPLAY=<fingerprint>` to accept the directory as it is. | Unit-tested on main (`tests/test_resume_replay_and_torch_rng.py`). Not run at production scale. |
-| **Dependency** | **#1671 must merge first.** Main (with #1664) still deletes the oldest replay shard at resume when a stat reports a file missing (ENOENT). On a FUSE mount or a damaged shard that can delete an intact one. #1671 makes the check delete nothing and keeps refusing the unreadable cases. | #1671: CI 16/16 green, Codex clean, reviewer E delta pending. |
+| **Dependency (cleared)** | #1671 merged at `a7146ec4b`. Before it, main (with #1664) deleted the oldest replay shard at resume when a stat reported a file missing (ENOENT), which on a FUSE mount or a damaged shard could delete an intact one. The check now deletes nothing and still refuses the unreadable cases. A half-deleted oldest shard it accepts is left in place and recorded as `resume_replay_short_shards` in `trial_meta.json` and the result row. | #1671: CI green, Codex clean, reviewer E MERGE. |
 
 **Still true from 12-01** (re-checked):
 - `<trial>/checkpoint_000727/` holds only `pid_state.json`, `rng_state.json` and `trial_meta.json` locally.
@@ -132,20 +135,19 @@ boundary could then come from either change.
 
 ## 7. Blockers, owner decisions, estimate
 
-**Blockers (must clear before restart):**
-1. **#1671 merged.** Until then the resume check can delete a shard.
-2. **Weights restored** from `<archive>` (decision A), with sha256 recorded.
+**Blockers (must clear before restart).** #1671, blocker 1 in the first draft of this report, merged at `a7146ec4b`.
+1. **Weights restored** from `<archive>` (decision A), with sha256 recorded.
    - Then freeze the rollback, as 12-01 §6 step 1: checkpoint, `ckpt/`, `best/`, tuner state, the
      807-shard replay dir and server state.
-3. **Deploy yaml.** Use `<pinned>` copied to the deploy checkout and passed via `TRAIN_CONFIG`
+2. **Deploy yaml.** Use `<pinned>` copied to the deploy checkout and passed via `TRAIN_CONFIG`
    (`train.sh` defaults to main's yaml, which is a different net and refuses under #1618).
    - Paths repointed per decision B.
    - Re-run the §1 dry-run and the realized-config diff on the final file; expect 0 value changes apart from
      paths.
    - The live yaml in `<live>` is not touched.
-4. **Experiment record** for window 1 on main: hypothesis, control (the iteration-1719 net), one yardstick
+3. **Experiment record** for window 1 on main: hypothesis, control (the iteration-1719 net), one yardstick
    as an exact command, a kill rule, a recovery plan and the Confounds line in §2.
-5. **A GPU slot.** The RL proof's GPU experiment must be stopped or finished.
+4. **A GPU slot.** The RL proof's GPU experiment must be stopped or finished.
 
 **Owner decisions (yes/no):**
 - A. Restore `trainer.pt` and `holdout.npz` from `<archive>` and resume the iteration-1719 net?
