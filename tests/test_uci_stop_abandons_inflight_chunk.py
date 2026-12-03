@@ -720,3 +720,116 @@ def test_an_abandon_on_a_proven_root_returns_the_proof_preserving_move() -> None
                 seed, batches, witness, action)
     assert constructed >= 6, constructed
     assert lagging == constructed  # every witness trailed the visit leader
+
+
+def _two_proof_children_case(seed: int, batches: int, kind: str, rule: str) -> Any:
+    """Abandon a search after ``batches`` batches (leaf buffer capped at 6 rows,
+    a 128-simulation budget, so later batches are past the first halving) on
+    the history root (the plain FEN for "loss": under `any_twofold` the history
+    root's Nf3 is already a twofold draw, which no reply-side win can
+    override), having proven the root at the abandon point. Two root
+    children are made proof children: the most-visited child and a child of
+    HIGHER prior with fewer visits (none: returns None). ``kind`` "win" proves
+    both lost for the reply side; "draw" proves both drawn and every other
+    child won for the reply side; "loss" proves every child won for the reply
+    side. Returns (root status, {action: (log prior, visits, status)},
+    candidates before the abandon, candidates after it, returned action)."""
+    from chess_anti_engine.mcts.gumbel_c import RootSearchStats
+
+    board = chess.Board(FEN) if kind == "loss" else _repeated_start()
+    cfg = GumbelConfig(simulations=128, topk=16, temperature=0.0, add_noise=False,
+                       repetition_draw=rule)
+    # The root's priors (one root evaluation, deterministic per seed).
+    stats: list[RootSearchStats | None] = [None]
+    run_gumbel_root_many_c(
+        None, [board.copy()], device="cpu", rng=np.random.default_rng(0),
+        cfg=dataclasses.replace(cfg, simulations=16), evaluator=_SaltedEvaluator(seed),
+        tree=MCTSTree(), root_stats_out=stats,
+    )
+    st = stats[0]
+    assert st is not None
+    prior = {int(a): float(p) for a, p in zip(st.legal, st.log_prior, strict=True)}
+
+    ev = _SaltedEvaluator(seed)
+    ev.search_leaf_row_cap = 6  # pyright: ignore[reportAttributeAccessIssue]  # mid-rep flushes
+    stop = threading.Event()
+    ev.after, ev.event = _ROOT_EVAL_CALLS + batches, stop
+    tree = MCTSTree()
+    seen: dict[str, Any] = {}
+
+    def hook() -> bool:
+        if not stop.is_set():
+            return False
+        visits = _visits_by_action(tree, 0)
+        children = {a: int(tree.find_child(0, a)) for a in visits}
+        if min(children.values()) < 0:
+            return True
+        # Proof children among the still-unsolved (a twofold draw stays one).
+        open_ = [a for a in visits if int(tree.get_solved_status(children[a])) == 0]
+        lo = max(open_, key=lambda a: (visits[a], -prior[a]))
+        his = [a for a in open_ if visits[a] < visits[lo] and prior[a] > prior[lo]]
+        if not his:
+            return True
+        hi = max(his, key=lambda a: prior[a])
+        for a, cid in children.items():
+            if kind == "win":
+                status = -1 if a in (hi, lo) else 0
+            elif kind == "draw":
+                status = 2 if a in (hi, lo) else 1
+            else:
+                status = 1
+            if status:
+                tree.mark_solved_path(np.array([0, cid], np.int32), status)
+        before = list(tree.get_gumbel_remaining(True)[0])
+        assert tree.abandon_gumbel_sims()
+        seen.update(
+            before=before, after=list(tree.get_gumbel_remaining(True)[0]),
+            root=int(tree.get_solved_status(0)),
+            kids={a: (prior[a], visits[a], int(tree.get_solved_status(cid)))
+                  for a, cid in children.items()},
+        )
+        return True
+
+    res = run_gumbel_root_many_c(
+        None, [board.copy()], device="cpu", rng=np.random.default_rng(0), cfg=cfg,
+        evaluator=ev, tree=tree, target_batch=16, abandon_fn=hook,
+    )
+    if not seen:
+        return None
+    return seen["root"], seen["kids"], seen["before"], seen["after"], int(res[1][0])
+
+
+@pytest.mark.parametrize("rule", ["any_twofold", "in_tree_twofold"])
+def test_an_abandoned_proven_root_picks_the_proof_child_by_prior_like_the_halving_path(
+    rule: str,
+) -> None:
+    """With two or more proof-preserving children, the abandon answers the one
+    the next round's `gss_begin_round` would keep -- the highest prior among
+    them -- never the most visited (the construction makes those differ). A
+    proven-win root and a proven-draw root; a proven-LOSS root has no outcome
+    to preserve and keeps its candidates."""
+    checked = {1: 0, 2: 0, -1: 0}
+    for seed in (0, 1, 2):
+        for batches in (2, 4, 7, 9, 11):
+            for kind in ("win", "draw", "loss"):
+                case = _two_proof_children_case(seed, batches, kind, rule)
+                if case is None:
+                    continue
+                root, kids, before, after, action = case
+                where = (kind, seed, batches, root)
+                assert root in (1, 2, -1), where
+                if root == -1:
+                    assert sorted(after) == sorted(before), where
+                    assert len(after) > 1, where
+                    checked[-1] += 1
+                    continue
+                proof = -1 if root == 1 else 2
+                proofs = [a for a, (_p, _n, s) in kids.items() if s == proof]
+                assert len(proofs) >= 2, where
+                by_prior = max(proofs, key=lambda a: kids[a][0])
+                by_visits = max(proofs, key=lambda a: (kids[a][1], -kids[a][0]))
+                assert after == [by_prior], (where, after, by_prior, by_visits)
+                assert action == by_prior, (where, action, by_prior, by_visits)
+                # Count only the states where a most-visited rule would differ.
+                checked[root] += by_prior != by_visits
+    assert min(checked.values()) >= 3, checked
