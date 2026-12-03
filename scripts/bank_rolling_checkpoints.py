@@ -627,6 +627,13 @@ def stage_fate(stage: Path) -> tuple[str, Entry | None, str]:
     gone. Pinned, it was a legacy slot for good once its source was pruned (follow-up review of
     #1692, m1). Only PIN is overridden: a stage cut short before it lost any payload still
     verifies, and is classified as if no removal had started.
+
+    An unverified (pending) copy of a pruned source is REMOVE when its trainer.pt shows that the
+    copy was cut short, gone or shorter than recorded (_cut_copy): it holds no checkpoint, and
+    pinned, it was a legacy slot for good (follow-up review r2 of #1692, pre-existing). One that
+    does not match otherwise is PIN: with its trainer.pt whole, it may hold the only copy of those
+    weights. A complete stage that does not verify is PIN whatever it holds: this daemon never
+    damages one, short of a removal, which writes its intent first.
     """
     fate, record, why = _stage_fate(stage)
     return fate, None if record is None else record[0], why
@@ -704,13 +711,49 @@ def _classify_stage(stage: Path, names: set[str]) -> tuple[str, Record | None, s
         return UNREAD, read, (f"an unverified copy; whether {entry.source} still holds the checkpoint "
                               f"could not be read ({exc})")
     try:
+        cut, weights = _cut_copy(stage, expected)
+    except OSError as exc:
+        return UNREAD, read, (f"an unverified copy of pruned {entry.source}, whose trainer.pt could not be "
+                              f"read to check it ({exc})")
+    if cut:
+        return REMOVE, None, (f"an unverified copy of pruned {entry.source} that was cut short: {weights}, "
+                              "so it holds no checkpoint")
+    try:
         verdict, detail = _verify(stage, expected, strict=True)
     except OSError as exc:
         return UNREAD, read, (f"an unverified copy of pruned {entry.source}, whose payload could not be "
                               f"read to verify it ({exc})")
     if verdict == MATCH:
         return PUBLISH, read, f"an unverified copy of pruned {entry.source} that matches its recorded digests"
-    return PIN, read, f"an unverified copy of pruned {entry.source}: {detail}"
+    return PIN, read, f"an unverified copy of pruned {entry.source}: {detail}" + (f", but {weights}" if weights else "")
+
+
+def _cut_copy(stage: Path, expected: dict | None) -> tuple[bool, str]:
+    """(whether ``stage``'s trainer.pt shows, by ONE lstat, that its copy was cut short, what it
+    shows, or "" for nothing worth saying).
+
+    A pass copies trainer.pt front to back, so a copy cut before or while it copied trainer.pt
+    holds none, or a regular file shorter than recorded. Such a copy holds no checkpoint, and once
+    its source is pruned it can never be published, so stage_fate removes it: pinned, it was a
+    legacy slot for good (follow-up review r2 of #1692, pre-existing). Nothing else counts, since
+    a cut never leaves it: not a trainer.pt of the recorded size with other bytes, or a longer
+    one (damage after the copy, or a source that changed), nor a link or a dir there. Telling the
+    first apart would also take a hash of the largest file on every pass, which the mismatch cache
+    exists to avoid. Each of these stays pinned. With no digests recorded, only a missing
+    trainer.pt counts. An OSError other than nothing being there is raised: what is there cannot
+    be determined, which is never "it is gone"."""
+    try:
+        st = (stage / "trainer.pt").lstat()
+    except FileNotFoundError:
+        return True, "its trainer.pt is gone"
+    want = None if expected is None else expected["trainer.pt"]  # _read_provenance: ["f", size, digest]
+    if want is None or not stat.S_ISREG(st.st_mode) or len(want) < 2 or type(want[1]) is not int:
+        return False, ""
+    if st.st_size < want[1]:
+        return True, f"its trainer.pt holds only {st.st_size} of the {want[1]} bytes recorded"
+    if st.st_size == want[1]:
+        return False, "its trainer.pt has its recorded size, so it may be the only copy of those weights"
+    return False, ""
 
 
 def _holds_verified_copy(target: Path, record: Record, memo: Memo) -> tuple[bool, str]:
