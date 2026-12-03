@@ -52,6 +52,22 @@ def _write_all_extensions(root: Path, *, mtime_ns: int = 20) -> None:
         _write(_extension_output(root, module), mtime_ns=mtime_ns)
 
 
+def _record_all_extensions(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Build records for the fake tree, as build_production_extensions.py writes
+    them: the CLI gate refuses an unrecorded extension. The record module is the
+    repo's own, copied in, because the gate loads it from the tree it inspects."""
+    from chess_anti_engine import ext_build_record as record
+
+    for name in ("CFLAGS", "CAE_EXT_SANITIZE", "CAE_EXT_NATIVE", "CAE_EXT_LTO", "CAE_EXT_PORTABLE"):
+        monkeypatch.delenv(name, raising=False)
+    shutil.copy2(REPO_ROOT / "chess_anti_engine" / "ext_build_record.py",
+                 root / "chess_anti_engine" / "ext_build_record.py")
+    for spec in EXTENSION_SPECS:
+        hashes = record.hash_inputs(root, spec.dependencies)
+        assert hashes is not None
+        record.write_record(_extension_output(root, spec.module), module=spec.module, input_hashes=hashes)
+
+
 def _module_source(module: str) -> Path:
     """The .c a module is built from, e.g. .../mcts/_mcts_tree.c."""
     return REPO_ROOT.joinpath(*module.split(".")).with_suffix(".c")
@@ -590,6 +606,7 @@ def test_an_absent_optional_extension_is_not_reported_present(
 
     _write_all_sources(tmp_path, mtime_ns=10)
     _write_all_extensions(tmp_path, mtime_ns=20)
+    _record_all_extensions(tmp_path, monkeypatch)
     monkeypatch.setattr(sys, "argv", ["check", "--root", str(tmp_path)])
     assert mod.main() == 0
     assert capsys.readouterr().out.strip() == "C extensions are present and up to date."
