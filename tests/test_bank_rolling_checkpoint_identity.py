@@ -3965,20 +3965,30 @@ def test_an_intact_killed_trim_holding_an_empty_dir_at_a_reserved_name_is_restor
     assert not (path / name).exists()
 
 
-def test_a_dir_at_a_reserved_name_that_holds_anything_is_never_deleted_with_it(tmp_path: Path) -> None:
-    """Follow-up review r2 of #1692, n2. A dir at a metadata name that holds files is never deleted:
-    those files are in no record, so nothing shows that they are not someone's. The restore stops
-    before it changes anything (the pass fails, as it did), and the entry stays an interrupted
-    trim."""
+def test_a_dir_at_a_reserved_name_that_holds_anything_is_never_deleted_with_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Follow-up review r2 of #1692, n2. A dir at a metadata name that holds files is never deleted
+    by itself: those files are in no record, so nothing shows that they are not someone's. Its
+    restore raised, which stopped the daemon for good, though the same dir goes with the entry when
+    a trim finishes or ranks it out. An entry's extra files are evidence of nothing, so the trim is
+    restored with the dir left in place and a WARNING; it goes only with the entry (follow-up
+    review r3 of #1692, n2)."""
     module = load_script_module("bank_rolling_checkpoints.py", "bank_identity_reserved_dir_not_empty")
     path = _killed_trim_after_rename(module, tmp_path)
     (path / ".bank-verdict.json").mkdir()
     (path / ".bank-verdict.json" / "notes.txt").write_text("someone's notes")
-    before = _snapshot(path.parent)
-    with pytest.raises(OSError, match="Directory not empty"):
-        module._resolve_interrupted_trims(path.parent, 3)
-    assert _snapshot(path.parent) == before
-    assert (path / ".bank-trim.json").is_file()
+    capsys.readouterr()
+    assert module._resolve_interrupted_trims(path.parent, 3) == {}
+    captured = capsys.readouterr()
+    assert f"restoring {path.name}" in captured.out
+    assert f"WARNING: left .bank-verdict.json in {path.name} as it is" in captured.err
+    assert module._managed(path) is not None
+    assert not (path / ".bank-trim.json").exists()
+    assert (path / ".bank-verdict.json" / "notes.txt").read_text() == "someone's notes"
+    assert module._entry_state(path, {}) == module.INTACT
+    module._trim_entry(path, 1)  # ranked out later: it goes with the entry, as every file in one does
+    assert not path.exists()
 
 
 # ---- follow-up review r2 of #1692: a dead pass's cut copy of a source pruned first (pre-existing) ----

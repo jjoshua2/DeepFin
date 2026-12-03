@@ -879,16 +879,25 @@ def _drop_metadata_files(path: Path) -> None:
     in ``path`` (owned by this code). A file or a link is unlinked (a link itself, never its
     target). A dir at one of these names, which this code never makes, is removed while empty:
     unlinked, it raised, so every pass that published the stage or restored the entry holding it
-    exited 1 (follow-up review r2 of #1692, n2). A dir that holds anything is left with what it
-    holds (rmdir refuses it, and the pass fails as before): those files are in no record, so
-    nothing shows that they are not someone's, and every name in such a dir counts as payload,
-    so a stage holding one never verifies and is never published."""
+    exited 1 (follow-up review r2 of #1692, n2).
+
+    A dir that holds anything is left as it is, with a WARNING: those files are in no record, so
+    nothing shows that they are not someone's. Only a restored trim gets here with one (every name
+    in such a dir counts as payload, so a stage holding one never verifies and is never
+    published), and an entry's extra files are evidence of nothing, so the entry is restored with
+    it. Raising stopped the daemon for good, though the same dir goes with the entry when a trim
+    finishes or ranks it out, as every file in an entry does (follow-up review r3 of #1692, n2)."""
     for child in path.iterdir():
-        if child.name in (_VERDICT, _REMOVAL) or _RESERVED_TEMP.fullmatch(child.name):
-            if stat.S_ISDIR(child.lstat().st_mode):
-                child.rmdir()  # the OS refuses a dir that is not empty
-            else:
-                child.unlink()
+        if not (child.name in (_VERDICT, _REMOVAL) or _RESERVED_TEMP.fullmatch(child.name)):
+            continue
+        if not stat.S_ISDIR(child.lstat().st_mode):
+            child.unlink()
+        elif _is_empty_dir(child):
+            child.rmdir()
+        else:
+            print(f"[bank] WARNING: left {child.name} in {path.name} as it is: a dir at a name reserved for "
+                  "bank metadata, which this code never makes, holding files that are in no record; it "
+                  f"is deleted only with {path.name}", file=sys.stderr, flush=True)
 
 
 def _trim_intent(path: Path) -> int:
