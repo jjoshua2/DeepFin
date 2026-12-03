@@ -62,6 +62,41 @@ _CUDA_MASK_BEFORE = os.environ.get("CUDA_VISIBLE_DEVICES")
 if not _GPU_OPTED_IN:
     os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
+
+def openmp_runtimes_loaded() -> list[str]:
+    """Basenames of the OpenMP runtimes mapped into this process (Linux; [] elsewhere)."""
+    try:
+        with open("/proc/self/maps", encoding="utf-8") as fh:
+            paths = {line.split()[-1] for line in fh if line.rstrip().endswith((".so", ".so.1", ".so.5"))}
+    except OSError:
+        return []
+    return sorted({os.path.basename(p) for p in paths
+                   if os.path.basename(p).startswith(("libgomp", "libiomp", "libomp"))})
+
+
+# ⚑⚑ OPENMP WORKERS SLEEP, NOT SPIN, IN THE SUITE (2026-12-03). torch's CPU wheel
+# (here and in CI) runs its intra-op pool on the bundled GNU OpenMP runtime
+# (`torch/lib/libgomp.so.1`; no libiomp5, so `KMP_BLOCKTIME` does not apply).
+# libgomp's default wait policy spins a worker at the barrier for a while after
+# every parallel region: a test model that runs a forward, then waits a few ms
+# (a stub's sleep, a lock, the next batch), keeps its partner thread on a full
+# core the whole time -- measured 1.04 CPU-s per 1.05 s at 5 ms gaps, against
+# 0.01 s with PASSIVE. On an oversubscribed host the spinner also takes the CPU
+# its own team needs: at +16 busy loops the degrade tests failed 9/13/7 of 112
+# with the default and 1 of 112 with PASSIVE (#1706). And a spinning idle
+# worker is exactly how a pytest run steals cores from a live training run.
+# libgomp reads the variable ONCE, when the library loads, so this must run
+# before anything imports torch; `_OMP_WAIT_LATE` records whether it did.
+# A caller's non-empty value wins (and a caller's GOMP_SPINCOUNT overrides the
+# policy inside libgomp); an empty one is replaced, since libgomp rejects it as
+# invalid. Children inherit it; a scratch env gets it from
+# `tests._child_env.gpu_free_env`. Proof: `tests/test_pytest_openmp_wait.py`.
+_OMP_WAIT_ENV = "OMP_WAIT_POLICY"
+_OMP_WAIT_FROM_CALLER = bool(os.environ.get(_OMP_WAIT_ENV, "").strip())
+_OMP_WAIT_LATE = openmp_runtimes_loaded()
+if not _OMP_WAIT_FROM_CALLER:
+    os.environ[_OMP_WAIT_ENV] = "PASSIVE"
+
 import pytest  # noqa: E402 - after the GPU mask, on purpose
 
 from tests.serial_phase import runs_in_serial_phase  # noqa: E402
@@ -291,6 +326,19 @@ def gpu_device_line() -> str:
             "the GPU hidden; run the suite with a CPU torch build (CI's) beside a GPU job")
 
 
+def openmp_wait_regime_line() -> str:
+    """The OpenMP wait policy this process runs with, and whether it took effect."""
+    runtimes = ", ".join(openmp_runtimes_loaded()) or "no OpenMP runtime loaded yet"
+    policy = os.environ.get(_OMP_WAIT_ENV, "")
+    if _OMP_WAIT_LATE:
+        return (f"OpenMP ({runtimes}): ⚑ {_OMP_WAIT_ENV}={policy} is LATE here -- "
+                f"{', '.join(_OMP_WAIT_LATE)} was loaded before conftest (a plugin imported torch); "
+                "children get it, this process does not")
+    origin = "from the caller" if _OMP_WAIT_FROM_CALLER else "set by conftest before the library loaded"
+    return (f"OpenMP ({runtimes}): {_OMP_WAIT_ENV}={policy} ({origin}) -- "
+            f"idle workers sleep instead of spinning; export {_OMP_WAIT_ENV} to override")
+
+
 def thread_cap_regime_line() -> str:
     """One line describing the REALIZED regime, not the configured one."""
     import torch
@@ -448,6 +496,7 @@ def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
     terminalreporter.write_line(thread_cap_regime_line())
     terminalreporter.write_line(gpu_regime_line())
     terminalreporter.write_line(gpu_device_line())
+    terminalreporter.write_line(openmp_wait_regime_line())
     terminalreporter.write_line(extension_freshness_line(_REPO_ROOT, os.environ))
 
 
