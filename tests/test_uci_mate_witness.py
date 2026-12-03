@@ -822,7 +822,8 @@ def test_a_proven_mate_survives_a_tree_lost_beside_a_pool(monkeypatch, witness: 
         result = worker.run(board, stop_event=threading.Event(), deadline=Deadline(30_000),
                             max_nodes=6000, mate_moves=2, info_cb=info_cb)
         assert calls[0] == 1
-        assert worker._primary_failed and pool.chunks  # the real recovery ran
+        assert worker._primary_failed  # the real recovery ran
+        assert pool.chunks
         assert (result.bestmove_uci, result.score_mate) == (LONG, 3)
         assert _delivers(board, result.pv, 3), result.pv
         assert (lines[-1]["pv"], lines[-1]["score_mate"]) == (result.pv, 3), lines[-1]
