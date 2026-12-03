@@ -227,9 +227,16 @@ def test_adding_the_presence_flag_does_not_move_the_loss():
     Proved here rather than argued: `compute_loss` is run on the same batch
     with and without `has_sf_multipv_raw`, and every scalar it returns — every
     loss term, not just `total` — must be bitwise equal. `has_sf_multipv_raw`
-    reaches exactly one loss term, `sparse_sf_policy_ce`, which needs
-    `sf_multipv_raw` as well (still pruned) and is reached only when
-    `sf_policy_sparse_ce` is on (a config where nothing was pruned anyway).
+    reaches exactly one loss term, `sparse_sf_policy_ce` (`sparse_sf_ce.py`),
+    which needs `sf_multipv_raw` as well (still pruned) and is reached only when
+    `sf_policy_sparse_ce` is on (a config where nothing was pruned anyway). That
+    term changes the loss BY DESIGN and this test does NOT reach it (no
+    `sf_sparse_params`, no `sf_multipv_raw`). Nor does it cover the host-side
+    readers of the flag (shard / target builder / trainer); it pins `compute_loss`.
+
+    ⚑ The two calls share one collated batch, which would hide a flag-gated
+    IN-PLACE write into the inputs (the later calls would read the written
+    tensor), so every call must hand the inputs back untouched.
     """
     from chess_anti_engine.train import losses as losses_mod
 
@@ -250,14 +257,28 @@ def test_adding_the_presence_flag_does_not_move_the_loss():
     # the very same tensor, so nothing but the flag differs between the calls.
     batch = collate_arrays(arrs, device="cpu")
     stripped = {k: v for k, v in batch.items() if k != "has_sf_multipv_raw"}
+    # Stripping after collate equals collating without the field (collate is per
+    # key today); pinned so a collate change keyed on the flag cannot hide here.
+    direct = collate_arrays({k: v for k, v in arrs.items() if k != "has_sf_multipv_raw"}, device="cpu")
+    assert direct.keys() == stripped.keys()
+    assert all(direct[k].dtype == stripped[k].dtype and torch.equal(direct[k], stripped[k]) for k in direct)
+    snapshot = {k: v.clone() for k, v in batch.items()}
+
+    def _inputs_untouched(call: str) -> None:
+        written = sorted(k for k in snapshot if not torch.equal(snapshot[k], batch[k]))
+        assert not written, f"compute_loss ({call}) wrote into its input tensors in place: {written}"
+
     with_flag = losses_mod.compute_loss(outputs, batch)
+    _inputs_untouched("with the flag")
     without = losses_mod.compute_loss(outputs, stripped)
+    _inputs_untouched("without the flag")
     # Control: the SAME call again. If it differs from the first, this host does
     # not reproduce compute_loss bitwise and a difference below says nothing about
     # the flag. CI saw `policy_support_h_ours_sum`/`_gap_sum` move once (4f451e93d,
     # 2 threads, serial phase) and it never reproduced locally; this control is
     # what tells the two causes apart next time.
     again = losses_mod.compute_loss(outputs, batch)
+    _inputs_untouched("with the flag, again")
 
     def _differ(a: dict, b: dict) -> list[str]:
         skip = ("sf_no_multipv_rows", "sf_multipv_checked_rows")
@@ -277,6 +298,13 @@ def test_adding_the_presence_flag_does_not_move_the_loss():
         f"differs in {_show(unreproducible)} -- a host/kernel nondeterminism, not the presence flag"
     )
     moved = _differ(with_flag, without)
+    if moved:  # before blaming the flag: does `without` reproduce itself?
+        without_again = losses_mod.compute_loss(outputs, stripped)
+        flaky = _differ(without, without_again)
+        assert not flaky, (
+            f"compute_loss is not bitwise reproducible on this host ({host}): the call without the "
+            f"flag twice differs in {flaky} -- a host/kernel nondeterminism, not the presence flag"
+        )
     assert not moved, f"the presence flag moved these loss scalars ({host}): {_show(moved)}"
     # ...and the detector itself is the only thing that changed.
     assert float(with_flag["sf_no_multipv_rows"]) == 2.0
