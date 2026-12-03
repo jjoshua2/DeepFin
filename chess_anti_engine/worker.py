@@ -41,8 +41,8 @@ from chess_anti_engine.utils.syzygy_config import (
     DEFAULT_SYZYGY_OUTCOME_MODE,
     refuse_strict_worker_session,
     syzygy_outcome_mode,
+    effective_rescore_path,
     syzygy_rescore_mode_value,
-    syzygy_rescore_path_value,
 )
 from chess_anti_engine.broker_hang import (
     WORKER_HANG_ABORT_EXIT_CODE,
@@ -5001,7 +5001,12 @@ class WorkerSession:
                 stockfish_syzygy_path=stockfish_syzygy_path,
                 syzygy_rescore_policy=bool(reco.get("syzygy_rescore_policy", False)),
                 syzygy_rescore_mode=syzygy_rescore_mode_value(reco.get("syzygy_rescore_mode", "last_wdl")),
-                syzygy_rescore_path=syzygy_rescore_path_value(reco.get("syzygy_rescore_path") or None),
+                # A path under last_wdl (a manifest edited by hand, or an older
+                # trainer) is inert here too, not a session-start crash.
+                syzygy_rescore_path=effective_rescore_path({
+                    "syzygy_rescore_mode": reco.get("syzygy_rescore_mode", "last_wdl"),
+                    "syzygy_rescore_path": reco.get("syzygy_rescore_path") or None,
+                }),
                 syzygy_adjudicate=bool(reco.get("syzygy_adjudicate", False)),
                 syzygy_adjudicate_fraction=float(reco.get("syzygy_adjudicate_fraction", 1.0)),
                 syzygy_in_search=bool(reco.get("syzygy_in_search", False)),

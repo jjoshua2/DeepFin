@@ -686,6 +686,13 @@ _LIVE_RELOAD_SKIPPED_KEYS = frozenset({
     # Unsafe to change the outcome contract of a session in flight. This is a
     # restart contract, not a claim that no per-collection consumer exists.
     "syzygy_outcome_mode",
+    # The opt-in rule-aware result rescore (#1596) changes result LABELS, so it
+    # has the same contract: a live edit is skipped with a warning and applies
+    # at the next trial restart/resume (the shard stamp then changes, and
+    # worker buffers flush on it). To turn it off: write
+    # `syzygy_rescore_mode: last_wdl`, delete the path line, restart; the
+    # path left in the trial config is inert (effective_rescore_path).
+    "syzygy_rescore_mode", "syzygy_rescore_path",
     "lr_schedule",
     "gate_games",
     "gate_mode", "gate_window_iters", "gate_min_iters",

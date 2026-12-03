@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from chess_anti_engine.encoding.features import EXTRA_FEATURES_V2_THREATS
 from chess_anti_engine.mcts.gumbel import DEFAULT_VOLATILITY_ANCHOR, SELFPLAY_GUMBEL_C_SCALE
 from chess_anti_engine.utils.search_type import require_gumbel_search
-from chess_anti_engine.utils.syzygy_config import validate_rescore_options
+from chess_anti_engine.utils.syzygy_config import refuse_unread_rescore_path, validate_rescore_options
 from chess_anti_engine.encoding.lc0 import LC0_HISTORY_LEGACY
 from chess_anti_engine.moves import MODEL_POLICY_ENCODING
 from chess_anti_engine.stockfish.wdl import (
@@ -363,10 +363,14 @@ class GameConfig:
   # "rule_aware" (opt-in, OWNER DECISION: changes labels when enabled): a game
   # the board ended by rule keeps its result; otherwise the EARLIEST position
   # the shared 50-move rule decides (`tablebase.rescore_game_rule_aware`; no
-  # rule of its own). `syzygy_rescore_path` is the table set that mode probes
-  # (None = syzygy_path); it may be LARGER than the set the game was generated
-  # with, and is refused without rule_aware. The shard stamp then reads
-  # "<syzygy_outcome_mode>+rule_aware". Refused on the strict route.
+  # rule of its own; the natural outcome is read under the native threefold
+  # rule). `syzygy_rescore_path` is the table set that mode probes (None =
+  # syzygy_path); it may be LARGER than the set the game was generated with.
+  # A GameConfig with a rescore path but no rule_aware is refused (builders
+  # drop a stale one first: utils.syzygy_config.effective_rescore_path), and
+  # play_batch refuses a rule_aware table path that holds no tables. The shard
+  # stamp then reads "<syzygy_outcome_mode>+rule_aware". Refused on the strict
+  # route. Restart-only on the trainer, like syzygy_outcome_mode.
     syzygy_rescore_mode: str = "last_wdl"
     syzygy_rescore_path: str | None = None
   # If true, end the game as soon as the position becomes TB-eligible and
@@ -498,13 +502,18 @@ class GameConfig:
             )
         # Literal-compared like the modes below: a typo must not silently keep
         # the historical rescore while the config claims the arm is live. Also
-        # refuses a rescore path without rule_aware, rule_aware with no table
-        # path, and rule_aware on the strict route (each accepted-then-ignored).
-        validate_rescore_options({
+        # refuses rule_aware with no table path and rule_aware on the strict
+        # route (each accepted-then-ignored), and -- a GameConfig is built
+        # whole -- a rescore path without rule_aware. The production builders
+        # (TrialConfig, the worker reco) pass a stale path through
+        # effective_rescore_path first, so a reverted trial never trips this.
+        rescore_options = {
             "syzygy_rescore_mode": self.syzygy_rescore_mode,
             "syzygy_rescore_path": self.syzygy_rescore_path,
             "syzygy_path": self.syzygy_path,
-        }, outcome_mode=self.syzygy_outcome_mode)
+        }
+        validate_rescore_options(rescore_options, outcome_mode=self.syzygy_outcome_mode)
+        refuse_unread_rescore_path(rescore_options)
         # Same reason as sf_policy_score_mode: every consumer compares against a
         # literal, so a typo'd mode would silently keep producing the OLD target
         # while the config claims the arm is live.

@@ -295,13 +295,26 @@ code does not do this for you: several scripts default to no tablebases (below).
   `rule_aware`, #1596; enabling it is an owner decision because it changes labels):
   finalize keeps a result the board ended by rule (genuine threefold, clock 100,
   mate, stalemate, insufficient material) and otherwise takes the EARLIEST position
-  the same `rule50_match_status` rule decides, on `syzygy_rescore_path` (default
-  `syzygy_path`), which may be a larger table set than the worker played with. It
-  adds no rule. The shard stamp becomes `<syzygy_outcome_mode>+rule_aware`. The
-  loader refuses `syzygy_rescore_path` without `rule_aware`, `rule_aware` without
-  any table path, and `rule_aware` on the strict route. `scripts/tb_rescore_games.py`
-  runs the same function offline over banked game logs; it needs `--draw-rule`,
-  the rule the games were played under.
+  the `rule50_match_status` rule decides, with the natural outcome read under the
+  native threefold rule rather than the claimable one, on `syzygy_rescore_path`
+  (default `syzygy_path`), which may be a larger table set than the worker played
+  with. It adds no rule. The shard stamp becomes `<syzygy_outcome_mode>+rule_aware`.
+  - The loader refuses a yaml that writes `syzygy_rescore_path` without
+    `rule_aware`, `rule_aware` without any table path, and `rule_aware` on the
+    strict route. `play_batch` refuses a `rule_aware` table path that holds no
+    `.rtbw`/`.rtbz` files (`require_tablebases`), so no shard is stamped
+    `+rule_aware` without tables.
+  - Both keys are restart-only, like `syzygy_outcome_mode`: a live edit is
+    skipped with a warning and applies at the next trial restart or resume.
+  - To turn it off: write `syzygy_rescore_mode: last_wdl`, DELETE the
+    `syzygy_rescore_path` line, and restart. The deleted line's old value stays in
+    the trial config (the overlay never removes a key); under `last_wdl` it is
+    inert and logged once, and it applies again if `rule_aware` is re-enabled
+    without writing a new path. Keeping the path line while writing `last_wdl`
+    is rejected as a whole reload.
+  - `scripts/tb_rescore_games.py` runs the same function offline over banked game
+    logs. It needs `--draw-rule`, the rule the games were played under, and
+    refuses a `--tables` directory without tablebase files.
 
 ## Grok wrapper artifact directories
 

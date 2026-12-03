@@ -31,8 +31,8 @@ from chess_anti_engine.utils.sequential_selfplay import validate_sequential_self
 from chess_anti_engine.utils.syzygy_config import (
     DEFAULT_SYZYGY_OUTCOME_MODE,
     syzygy_outcome_mode,
+    effective_rescore_path,
     syzygy_rescore_mode_value,
-    syzygy_rescore_path_value,
     validate_selfplay_syzygy,
 )
 
@@ -940,7 +940,9 @@ class TrialConfig:
             stockfish_syzygy_path=_get("stockfish_syzygy_path", None),
             syzygy_rescore_policy=bool(config.get("syzygy_rescore_policy", False)),
             syzygy_rescore_mode=syzygy_rescore_mode_value(config.get("syzygy_rescore_mode", "last_wdl")),
-            syzygy_rescore_path=syzygy_rescore_path_value(config.get("syzygy_rescore_path")),
+            # Inert (None, warned) under last_wdl: a reverted trial keeps the
+            # deleted path line's old value in its config (#1616 review M1).
+            syzygy_rescore_path=effective_rescore_path(config),
             syzygy_adjudicate=bool(config.get("syzygy_adjudicate", False)),
             syzygy_adjudicate_fraction=float(config.get("syzygy_adjudicate_fraction", 1.0)),
             syzygy_in_search=bool(config.get("syzygy_in_search", False)),
