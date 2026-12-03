@@ -22,7 +22,9 @@ first match wins:
     FEN, so they need this join.
 
 A ``final_fen`` on the row is checked against the replay. ``game_id`` is copied
-through.
+through. ``--tables`` is refused (exit 2) unless every directory in it holds
+tablebase files: an empty or missing directory would otherwise read as "no
+position decided" for every game.
 
 ``--draw-rule`` is the game-end draw rule the games were PLAYED under, which
 decides whether a game's final position ended it (and so keeps its result):
@@ -61,9 +63,9 @@ import chess
 from chess_anti_engine.tablebase import (
     RESCORE_DRAW_RULES,
     RuleAwareRescore,
-    get_tablebase,
     rescore_game_rule_aware,
 )
+from chess_anti_engine.utils.syzygy import require_tablebases
 
 _RESULTS = ("1-0", "0-1", "1/2-1/2", "*")
 
@@ -182,8 +184,12 @@ def main(argv: list[str] | None = None) -> int:
                     help="simple_rl openings JSONL to resolve rows' opening_id")
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args(argv)
-    if get_tablebase(args.tables) is None:
-        print(f"no tablebase could be opened from {args.tables!r}", file=sys.stderr)
+    try:
+        # Every component must hold .rtbw/.rtbz files: an empty directory
+        # opens fine and would report no_deciding_position for every game.
+        require_tablebases(args.tables, what="--tables")
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
         return 2
     openings = load_openings(args.openings) if args.openings is not None else None
     counts: Counter[str] = Counter()
