@@ -343,6 +343,10 @@ def _save_trial_checkpoint(
                 if getattr(restore, "replay_accepted", None) else {}
             ),
             **(
+                {"resume_replay_short_shards": list(restore.replay_short_shards)}
+                if getattr(restore, "replay_short_shards", ()) else {}
+            ),
+            **(
                 {"resume_accepted_rng_reset": True}
                 if getattr(trainer, "resume_accepted_rng_reset", False) else {}
             ),
@@ -1549,6 +1553,8 @@ def _resume_state_columns(restore: Any, trainer: Any) -> dict[str, Any]:
         "resume_replay_accepted_fingerprint": str(
             (getattr(restore, "replay_accepted", None) or {}).get("fingerprint", "")
         ),
+        # Half-deleted oldest shards accepted and left in place ("" when none).
+        "resume_replay_short_shards": ",".join(getattr(restore, "replay_short_shards", ())),
         "resume_torch_rng": torch_rng,
     }
 

@@ -303,7 +303,7 @@ def test_sampling_rng_restored_defaults_false_at_the_end_of_restore_result() -> 
     # inserted BEFORE it still fails here.
     appended_after = [
         "replay_identity", "replay_check", "replay_shards_trimmed", "replay_shards_newer",
-        "replay_accepted",
+        "replay_accepted", "replay_short_shards",
     ]
     assert fields[-1 - len(appended_after)] == "sampling_rng_restored"
     assert fields[len(fields) - len(appended_after):] == appended_after
