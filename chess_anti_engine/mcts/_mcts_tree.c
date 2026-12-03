@@ -2353,7 +2353,83 @@ typedef struct {
     /* REPETITION_DRAW_* for the Gumbel search (set_repetition_rule). Object
      * configuration, not tree state: survives reset()/reset_compact(). */
     int repetition_rule;
+    /* The root (node id, and the root board: absolute ply and game history)
+     * whose subtree holds no twofold DRAW mark that
+     * tree_invalidate_pre_root_twofold would revert; rep_clean_root -1 for
+     * none. See rep_clean_forget. Lets invalidate_repetition_draws skip the
+     * walk for a root that has not moved (the UCI loop calls it on every
+     * chunk). */
+    int32_t rep_clean_root;
+    CBoard rep_clean_cb;
+    /* Subtree walks invalidate_repetition_draws has run (skips not counted).
+     * Diagnostic only: the tests read it to see which calls walked. */
+    int64_t rep_walks;
 } MCTSTreeObject;
+
+/* In-tree twofold rule (#1581): when may a reused root skip the walk?
+ *
+ * After tree_invalidate_pre_root_twofold(R) the subtree of R holds no visited
+ * twofold DRAW leaf that is pre-root relative to R. An in-tree-rule Gumbel
+ * search whose only root is R keeps it that way: it terminal-tests every leaf
+ * against R's ply, so each mark it adds is an in-tree twofold under R, and a
+ * leaf that carried an older mark but is no twofold under R is evaluated and
+ * expanded rather than backed up as a draw (the walk never touches an expanded
+ * node). So while every visit and mark added since came from such searches, a
+ * second walk on R would revert nothing. rep_clean_root records that R.
+ *
+ * Everything else that can add a visit or a solved mark forgets it: a Gumbel
+ * search on another root, on several roots or under the legacy rule; the PUCT
+ * descents, which terminal-test under the legacy rule; backprop and leaf
+ * integration called from Python; mark_solved_path. So does anything that
+ * renumbers nodes (reset, reset_compact, compact_to_subtree). (mark_tb_solved
+ * does not need to: it marks leaves of the running search, which
+ * gss_finish_batch expands, and the walk reverts only unexpanded leaves.) A
+ * root that moved, or the same id at another ply or with another game
+ * history, never matches, so it is walked. */
+static inline void rep_clean_forget(MCTSTreeObject *self) {
+    self->rep_clean_root = -1;
+}
+
+static inline void rep_clean_set(MCTSTreeObject *self, int32_t rid, const CBoard *cb) {
+    self->rep_clean_root = rid;
+    self->rep_clean_cb = *cb;
+}
+
+/* Whether rid searched from root board cb is the clean root: same node, same
+ * absolute ply (the in-tree test reads it) and same history (the walk's
+ * repetition test reads it). */
+static inline int rep_clean_matches(const MCTSTreeObject *self, int32_t rid,
+                                    const CBoard *cb) {
+    return rid >= 0 && rid == self->rep_clean_root &&
+           self->rep_clean_cb.ply == cb->ply &&
+           cboard_context_match(&self->rep_clean_cb, cb, 1);
+}
+
+/* start_gumbel_sims: keep or set the clean root for the search starting now. A
+ * single in-tree root that is the clean root keeps it. A single in-tree root
+ * with no visited child becomes it: the walk visits only children with N > 0,
+ * so it would revert nothing there (a fresh root, e.g. after add_root). */
+static void rep_clean_note_gumbel_search(MCTSTreeObject *self,
+                                         const GumbelSimState *g) {
+    const TreeData *t = &self->tree;
+    int32_t rid = (g->n_boards == 1) ? g->root_ids[0] : -1;
+    if (self->repetition_rule != REPETITION_DRAW_IN_TREE_TWOFOLD ||
+        rid < 0 || rid >= t->node_count) {
+        rep_clean_forget(self);
+        return;
+    }
+    if (rep_clean_matches(self, rid, &g->root_cboards[0])) return;
+    if (t->expanded[rid]) {
+        const int32_t off = t->children_offset[rid];
+        for (int32_t j = 0; j < t->num_children[rid]; j++) {
+            if (t->N[t->child_node[off + j]] > 0) {
+                rep_clean_forget(self);
+                return;
+            }
+        }
+    }
+    rep_clean_set(self, rid, &g->root_cboards[0]);
+}
 
 
 static void stored_free(StoredPrepState *s) {
@@ -2568,6 +2644,8 @@ static int MCTSTree_init(MCTSTreeObject *self, PyObject *args, PyObject *kwds) {
      * unmapping it. */
     MCTSTree_drop_value_provider(self);
     self->repetition_rule = REPETITION_DRAW_ANY_TWOFOLD;
+    rep_clean_forget(self);
+    self->rep_walks = 0;
     if (tree_init(&self->tree) < 0) {
         PyErr_SetString(PyExc_MemoryError, "Failed to allocate MCTS tree");
         return -1;
@@ -2670,6 +2748,7 @@ static PyObject *MCTSTree_select_leaves(MCTSTreeObject *self, PyObject *args) {
     double c_puct, fpu_at_root, fpu_reduction;
     if (!PyArg_ParseTuple(args, "Oddd", &root_ids_obj, &c_puct, &fpu_at_root, &fpu_reduction))
         return NULL;
+    rep_clean_forget(self);  /* can add visits or marks: see rep_clean_forget */
 
     PyArrayObject *root_ids_arr = FROMANY_1D(root_ids_obj, NPY_INT32);
     if (!root_ids_arr) return NULL;
@@ -2748,6 +2827,7 @@ static PyObject *MCTSTree_backprop(MCTSTreeObject *self, PyObject *args) {
     double value;
     if (!PyArg_ParseTuple(args, "Od", &path_obj, &value))
         return NULL;
+    rep_clean_forget(self);  /* can add visits or marks: see rep_clean_forget */
 
     PyArrayObject *path_arr = FROMANY_1D(path_obj, NPY_INT32);
     if (!path_arr) return NULL;
@@ -2798,6 +2878,7 @@ static PyObject *MCTSTree_backprop(MCTSTreeObject *self, PyObject *args) {
  * enc_out must be writable float32 (>=1, registered_planes, 8, 8). Only
  * enc_out[0] is written. */
 static PyObject *walker_descend_puct(MCTSTreeObject *self, PyObject *args, int with_tb) {
+    rep_clean_forget(self);  /* can add visits or marks: see rep_clean_forget */
     int root_id;
     PyObject *root_cb_obj, *enc_obj;
     PyObject *rel_obj = Py_None;
@@ -3020,6 +3101,7 @@ static PyObject *MCTSTree_walker_integrate_leaf(MCTSTreeObject *self, PyObject *
     if (!PyArg_ParseTuple(args, "OOOOi",
                           &path_obj, &legal_obj, &pol_obj, &wdl_obj, &vloss_weight))
         return NULL;
+    rep_clean_forget(self);  /* can add visits or marks: see rep_clean_forget */
 
     PyArrayObject *path_arr = FROMANY_1D(path_obj, NPY_INT32);
     PyArrayObject *legal_arr = FROMANY_1D(legal_obj, NPY_INT32);
@@ -3121,6 +3203,7 @@ static PyObject *MCTSTree_walker_integrate_leaf(MCTSTreeObject *self, PyObject *
  * confirms the basic primitive is fast.
  */
 static PyObject *batch_descend_puct(MCTSTreeObject *self, PyObject *args, int with_tb) {
+    rep_clean_forget(self);  /* can add visits or marks: see rep_clean_forget */
     int root_id, n_leaves, vloss_weight;
     int vloss_mode = VLOSS_MODE_LEGACY;
     PyObject *root_cb_obj;
@@ -3419,6 +3502,7 @@ static PyObject *MCTSTree_batch_integrate_leaves(MCTSTreeObject *self, PyObject 
                           &legal_obj, &legal_lens_obj, &is_term_obj,
                           &pol_obj, &wdl_obj, &vloss_weight))
         return NULL;
+    rep_clean_forget(self);  /* can add visits or marks: see rep_clean_forget */
     if (n <= 0) Py_RETURN_NONE;
 
     PyArrayObject *path_arr = FROMANY_1D(path_obj, NPY_INT32);
@@ -3535,6 +3619,7 @@ static PyObject *MCTSTree_backprop_many(MCTSTreeObject *self, PyObject *args) {
     PyObject *paths_list, *values_list;
     if (!PyArg_ParseTuple(args, "OO", &paths_list, &values_list))
         return NULL;
+    rep_clean_forget(self);  /* can add visits or marks: see rep_clean_forget */
 
     Py_ssize_t n = PyList_Size(paths_list);
     if (n != PyList_Size(values_list)) {
@@ -3982,6 +4067,7 @@ static PyObject *MCTSTree_mark_solved_path(MCTSTreeObject *self, PyObject *args)
     PyObject *path_obj;
     int status;
     if (!PyArg_ParseTuple(args, "Oi", &path_obj, &status)) return NULL;
+    rep_clean_forget(self);  /* can add visits or marks: see rep_clean_forget */
     PyArrayObject *p = FROMANY_1D(path_obj, NPY_INT32);
     if (!p) return NULL;
     npy_intp n = PyArray_DIM(p, 0);
@@ -4399,6 +4485,7 @@ static PyObject *MCTSTree_compact_to_subtree(MCTSTreeObject *self, PyObject *arg
     if (!PyArg_ParseTuple(args, "i|L", &rid, &max_bytes)) return NULL;
     TreeData *t = &self->tree;
     if (!validate_node_id(t, rid, "root_id")) return NULL;
+    rep_clean_forget(self);  /* every kept node is renumbered */
     const int32_t n = t->node_count;
     int32_t *map = t->virtual_loss;
 
@@ -4623,7 +4710,9 @@ static PyObject *MCTSTree_get_repetition_rule(MCTSTreeObject *self, PyObject *Py
 /* invalidate_repetition_draws(node_id, CBoard) -> int. Under the in-tree
  * twofold rule, revert the twofold DRAW leaves of node_id's subtree that the
  * root (CBoard, node_id's position with its game history) no longer supports;
- * see tree_invalidate_pre_root_twofold. Returns the number reverted. */
+ * see tree_invalidate_pre_root_twofold. Returns the number reverted. Returns 0
+ * without walking when node_id with this root board is the clean root (see
+ * rep_clean_forget): a walk there would revert nothing. */
 static PyObject *MCTSTree_invalidate_repetition_draws(MCTSTreeObject *self, PyObject *args) {
     int node_id;
     PyObject *board_obj;
@@ -4636,9 +4725,21 @@ static PyObject *MCTSTree_invalidate_repetition_draws(MCTSTreeObject *self, PyOb
     int rc = extract_cboards(boards, 1, &cb, NULL);
     Py_DECREF(boards);
     if (rc < 0) return NULL;
+    if (rep_clean_matches(self, node_id, &cb))
+        return PyLong_FromLong(0);
     int64_t n = tree_invalidate_pre_root_twofold(&self->tree, node_id, &cb);
     if (n < 0) return PyErr_NoMemory();
+    self->rep_walks++;
+    if (node_id >= 0 && node_id < self->tree.node_count) {
+        rep_clean_set(self, node_id, &cb);
+    }
     return PyLong_FromLongLong((long long)n);
+}
+
+/* repetition_walks() -> int: subtree walks invalidate_repetition_draws has run
+ * on this object (skipped calls are not counted). Diagnostic. */
+static PyObject *MCTSTree_repetition_walks(MCTSTreeObject *self, PyObject *Py_UNUSED(args)) {
+    return PyLong_FromLongLong((long long)self->rep_walks);
 }
 
 /* reset() -> None  (clear tree for reuse) */
@@ -4647,6 +4748,7 @@ static PyObject *MCTSTree_reset(MCTSTreeObject *self, PyObject *Py_UNUSED(args))
      * their continuation before those ids can be allocated again. */
     gss_free(&self->gsim);
     stored_free(&self->stored);
+    rep_clean_forget(self);  /* node ids are reused from 0 */
     self->tree.node_count = 0;
     self->tree.child_count = 0;
     /* Invalidate CBoard cache */
@@ -4684,6 +4786,7 @@ static PyObject *MCTSTree_reset_compact(MCTSTreeObject *self, PyObject *Py_UNUSE
     stored_free(&self->stored);
     tree_free(&self->tree);
     self->tree = fresh;
+    rep_clean_forget(self);  /* node ids are reused from 0 */
     Py_RETURN_NONE;
 }
 
@@ -5473,6 +5576,7 @@ static PyObject *MCTSTree_start_gumbel_sims(MCTSTreeObject *self, PyObject *args
      * are reverted by invalidate_repetition_draws, which the Python driver
      * calls at reuse time -- before it reads the root's solved status. */
     g->repetition_rule = self->repetition_rule;
+    rep_clean_note_gumbel_search(self, g);
 
     /* Begin first halving round */
     g->phase = 1;
@@ -6295,7 +6399,12 @@ static PyMethodDef MCTSTree_methods[] = {
      "get_repetition_rule() -> int"},
     {"invalidate_repetition_draws", (PyCFunction)MCTSTree_invalidate_repetition_draws, METH_VARARGS,
      "invalidate_repetition_draws(node_id, CBoard) -> int. In-tree twofold rule: revert the "
-     "subtree's twofold DRAW leaves this root no longer supports (pre-root occurrence only)."},
+     "subtree's twofold DRAW leaves this root no longer supports (pre-root occurrence only). "
+     "Skips the walk (returns 0) for a root that has not moved (same node, ply and game "
+     "history) since its last walk or in-tree search, with nothing else added to the tree since."},
+    {"repetition_walks", (PyCFunction)MCTSTree_repetition_walks, METH_NOARGS,
+     "repetition_walks() -> int. Subtree walks invalidate_repetition_draws has run on this "
+     "object; skipped calls are not counted. Diagnostic."},
     {"node_count", (PyCFunction)MCTSTree_node_count, METH_NOARGS,
      "node_count() -> int"},
     {"node_capacity", (PyCFunction)MCTSTree_node_capacity, METH_NOARGS,

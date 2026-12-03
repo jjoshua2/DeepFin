@@ -35,6 +35,7 @@ from chess_anti_engine.mcts.search_options import (
     SearchValue,
     inert_reason,
     realized_rows,
+    scope_note,
 )
 from chess_anti_engine.uci import tb_leaf, tb_root, wedge
 from chess_anti_engine.utils.bitboards import unsearchable_king_reason
@@ -2085,14 +2086,21 @@ class Engine:
   # have just CROSSED a branch boundary and changed the played move. Claiming
   # otherwise is the same defect as a silently-ignored knob, sign-flipped.
             note = branch_note(opt, path, values)
-            if note is None:
-                _println(f"info string {opt.name} set to {parsed}")
-            else:
+            scope = scope_note(opt, path)
+            if note is not None:
                 _println(
                     f"info string {opt.name} set to {parsed} — reaches the live "
                     f"search; {note}. Use `searchconfig` to see every realized "
                     "value."
                 )
+            elif scope is not None:
+                _println(
+                    f"info string {opt.name} set to {parsed} — reaches only part "
+                    f"of the live search: {scope}. Use `searchconfig` to see "
+                    "every realized value."
+                )
+            else:
+                _println(f"info string {opt.name} set to {parsed}")
             return
   # Accepted (a GUI must not see an error for a legal option) but never
   # silent: this is the exact shape of the c_puct-under-Gumbel defect.
@@ -3258,20 +3266,28 @@ class Engine:
         self._leaf_tb_noted = mode
 
     def announce_inert_startup_options(self, fields: tuple[str, ...]) -> None:
-        """Startup twin of the `setoption` NO EFFECT notice, for ``fields``
-        whose startup value is off its registry default: a startup flag the
-        realized search path cannot read is reported, not silently run."""
+        """Startup twin of the `setoption` NO EFFECT / part-of-the-search
+        notices, for ``fields`` whose startup value is off its registry
+        default: a startup flag the realized search path cannot read, or reads
+        in only part of the search, is reported, not silently run."""
         path = self._worker.realized_search_path()
         values = self._worker.realized_search_values()
         for opt in SEARCH_OPTIONS:
             if opt.field not in fields or self._options.search_value(opt.field) == opt.default:
                 continue
+            value = self._options.search_value(opt.field)
             why = inert_reason(opt, path, values)
+            scope = scope_note(opt, path)
             if why is not None:
                 _println(
-                    f"info string {opt.name} is "
-                    f"{self._options.search_value(opt.field)} at startup — NO EFFECT on the "
+                    f"info string {opt.name} is {value} at startup — NO EFFECT on the "
                     f"live search: {why}. Use `searchconfig` to see every realized value."
+                )
+            elif scope is not None:
+                _println(
+                    f"info string {opt.name} is {value} at startup — reaches only part "
+                    f"of the live search: {scope}. Use `searchconfig` to see every "
+                    "realized value."
                 )
 
   # -- search thread body ---------------------------------------------------
