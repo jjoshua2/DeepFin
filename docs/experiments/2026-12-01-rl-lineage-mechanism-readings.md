@@ -145,13 +145,15 @@ a position bootstrap (2,000 draws, seed 20261201).
 1. **FEN-only input.** Every child is rebuilt from a FEN with an empty move stack, so 93 of the 175 planes are zero and
    the colour flag is wrong on about 51 % of rows (see `value_regret.py`). Every net is scored off its training input
    distribution.
-   - The #1682 review notes that the size of this penalty has differed between nets here by more than the +3 cp effect.
-   - Reading 3, which keeps game history, shows no ordering loss for kC or G3 against SL.
+   - The penalty is large and has not been measured per net for these nets. On one net (`pre_offline_pause_20260728`,
+     `docs/rl_loop_audit.md` M35), FEN-only input changed |ΔQ| by 0.141 mean, about 50 cp, and the top-1 move on 21.4 %
+     of positions. A per-net difference of 3 cp is therefore plausible, but it is unmeasured.
+   - Reading 3 (sibling ordering on history-bearing boards) sees no loss for kC (−0.0009 [−0.0037, +0.0020]) or G3 (−0.0002 [−0.0030, +0.0028]) against SL.
    - **The sign of kC − SL and G3 − SL is therefore not established by this ruler.** The audit rows carry no history,
      and no matched-rows index (`--input-encoding stored`) exists for this set, so a history-input run was not possible.
 2. **Baked vs raw: settled, the bake is not the explanation.** kC, S and G3 are baked, meaning a (T, b) value recal is
    folded into the head; SL is raw. The settling test below scores kC RAW. Baked − raw kC is −0.17 [−0.51, +0.17] cp,
-   and the 1-ply pick differs on only 2.1 % of positions.
+   and the regret changes on only 2.1 % of positions.
 
 **Which contrasts are like-for-like.**
 - S − kC (+6.29) and G3 − kC (+0.27) compare baked nets with baked nets in the same input class. These are the
@@ -166,14 +168,14 @@ a position bootstrap (2,000 draws, seed 20261201).
 | S (baked) | 39.69 | **+9.55 [+7.10, +12.30]** | − kC (parent) **+6.29 [+4.12, +8.64]** |
 | G3 (baked) | 33.67 | **+3.53 [+1.17, +5.79]** | − kC (grandparent) +0.27 [−1.65, +2.19] |
 
-The 1-ply pick is unchanged on 78–83 % of positions. kC is worse than SL on 8.6 % and better on 8.0 %; G3 is worse on
+The per-position regret is unchanged on 78–83 % of positions. kC is worse than SL on 8.6 % and better on 8.0 %; G3 is worse on
 11.7 % and better on 10.4 %. The G3 − kC line was computed outside `analyze.py` with the same estimator, because G3's
 parent RO was not run.
 
 **kC raw (settling test, 12-03).** `train/model.pt` (sha256 `6d679b16…`, the bake's input), same flags, CPU.
 Output: `out/vr_kCraw.jsonl` and `out/reading2_kcraw.json` (`scripts/r2_kcraw.py`, same estimator).
 
-| Contrast | Δ regret cp | picks worse / better |
+| Contrast | Δ regret cp | share of positions with regret worse / better |
 |---|---|---|
 | kC baked − kC raw (the bake alone) | −0.17 [−0.51, +0.17] | 0.9 % / 1.2 % |
 | kC raw − SL (raw vs raw) | +3.43 [+1.20, +5.74] | 9.0 % / 8.1 % |
@@ -181,7 +183,7 @@ Output: `out/vr_kCraw.jsonl` and `out/reading2_kcraw.json` (`scripts/r2_kcraw.py
 | G3 − kC raw | +0.10 [−1.82, +1.99] | 8.1 % / 7.8 % |
 
 The bake changes almost nothing on this ruler, so the "− SL" gap is not the bake. What remains is a value change or a
-per-net FEN-only penalty difference, which this ruler cannot separate. Reading 3, with history, sees no loss for kC.
+per-net FEN-only penalty difference, which this ruler cannot separate. Reading 3 (sibling ordering on history-bearing boards) sees no loss for kC (−0.0009 [−0.0037, +0.0020]) or G3 (−0.0002 [−0.0030, +0.0028]) against SL.
 
 ### Reading 4
 
@@ -374,7 +376,7 @@ known search-value damage. Reading 1 does not.
     - G3 − kC is +0.3 [−1.7, +2.2], no change.
   - The "− SL" deltas (kC +3.3, G3 +3.5, S +9.6) are not the bake: kC raw − SL is +3.4, and baked − raw is −0.2
     [−0.5, +0.2]. They still mix the per-net FEN-only penalty with any value change, so their sign is not established
-    by this ruler. Reading 3, which keeps history, sees no loss for kC or G3.
+    by this ruler. Reading 3 (sibling ordering on history-bearing boards) sees no loss for kC (−0.0009 [−0.0037, +0.0020]) or G3 (−0.0002 [−0.0030, +0.0028]) against SL.
   - This is a position bootstrap with no game clustering.
 - S's damage is visible on sibling ordering and refit NLL but not on outcome concordance (−0.0004 [−0.0022, +0.0012]).
   Outcome concordance is a coarse ordering measure on about 2,500 rows.
