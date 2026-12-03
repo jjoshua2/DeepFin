@@ -3917,16 +3917,28 @@ def test_an_interrupted_trim_that_cannot_be_read_still_counts_its_source_as_bank
 # ---- follow-up review r2 of #1692: a dir at a reserved metadata name ----
 
 
+@pytest.mark.parametrize("kind", ["empty_dir", "link_to_dir", "dangling_link"])
 @pytest.mark.parametrize("name", [".bank-remove.json", ".bank-verdict.json", ".bank-verdict.json.tmp-7"])
-def test_a_verified_stage_holding_an_empty_dir_at_a_reserved_name_is_published_without_it(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], name: str,
+def test_a_verified_stage_holding_an_empty_dir_or_a_link_at_a_reserved_name_is_published_without_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], name: str, kind: str,
 ) -> None:
     """Follow-up review r2 of #1692, n2. An empty dir made by hand at a bank metadata name inside a
     dead pass's verified stage is metadata, never payload, so the stage still verifies. Publishing
-    unlinked it, which raised, so every pass exited 1. It is removed and the stage published."""
-    module = load_script_module("bank_rolling_checkpoints.py", f"bank_identity_reserved_dir_{abs(hash(name))}")
+    unlinked it, which raised, so every pass exited 1. It is removed and the stage published. A
+    link there is unlinked itself, never followed: read through it, a link to a dir that holds
+    files was left in the entry, and a dangling one raised (follow-up review r3 of #1692, n1)."""
+    module = load_script_module("bank_rolling_checkpoints.py",
+                                f"bank_identity_reserved_dir_{abs(hash(name))}_{kind}")
     stage, _src = _fate_stage(module, tmp_path, marker="final")
-    (stage / name).mkdir()
+    outside = tmp_path / "outside"
+    if kind == "empty_dir":
+        (stage / name).mkdir()
+    elif kind == "link_to_dir":
+        outside.mkdir()
+        (outside / "keep.txt").write_text("not bank data")
+        (stage / name).symlink_to(outside, target_is_directory=True)
+    else:
+        (stage / name).symlink_to(tmp_path / "nowhere")
     assert module.stage_fate(stage)[0] == module.PUBLISH
     assert module._recover_stages(stage.parent, 3, {}) == {}
     assert f"finished publishing a dead pass's stage {stage.name}" in capsys.readouterr().out
@@ -3934,6 +3946,8 @@ def test_a_verified_stage_holding_an_empty_dir_at_a_reserved_name_is_published_w
     assert sorted(child.name for child in published.iterdir()) == [".bank-provenance.json", "pid_state.json",
                                                                    "trainer.pt"]
     assert module._managed(published) is not None
+    if kind == "link_to_dir":
+        assert (outside / "keep.txt").read_text() == "not bank data"
 
 
 @pytest.mark.parametrize("name", [".bank-remove.json", ".bank-verdict.json", ".bank-trim.json.tmp-7"])
