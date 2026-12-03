@@ -2204,8 +2204,13 @@ def run_gumbel_root_many_c(
   # EncodedEvalCache opts in: rows past n_leaves are bucket padding it would
   # hash, evaluate and store. Every other evaluator keeps receiving the
   # bucket-padded slice it always has (padding zeroed by `_zero_pad_rows`).
+  # Only the final sync arm sends live rows alone; the in-place and async arms
+  # ahead of it always send `padded` rows, so an evaluator that takes either
+  # of those arms keeps its padding zeroed and counted.
         _submit_live_rows_only = (
-            not _inplace and getattr(eval_impl, "wants_unpadded_leaf_rows", False) is True
+            not _inplace
+            and not _has_async
+            and getattr(eval_impl, "wants_unpadded_leaf_rows", False) is True
         )
         _root_ids_arr = np.array(root_ids, dtype=np.int32)
         _budget_arr = np.array(budget_remaining, dtype=np.int32)

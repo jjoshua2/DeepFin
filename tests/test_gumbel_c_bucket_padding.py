@@ -124,6 +124,13 @@ class _AsyncPadSpy(_PadSpy):
         return _Rows(pol), _Rows(wdl), None
 
 
+class _UnpaddedAsyncPadSpy(_AsyncPadSpy):
+    """Asks for unpadded leaf rows but has an async entry, which always sends
+    padded rows, so its padding must be zeroed like any other."""
+
+    wants_unpadded_leaf_rows = True
+
+
 class _InplacePadSpy(_AsyncPadSpy):
     """The pinned-slot API without torch: the C walk encodes straight into
     two slots that start full of NaN (the zero-copy single arm, and the
@@ -177,6 +184,7 @@ _LONG, _SHORT = [128] * 32, [32] * 32
     [
         (_PadSpy, 8, None, False),
         (_AsyncPadSpy, 8, None, False),
+        (_UnpaddedAsyncPadSpy, 8, None, False),
         (_AsyncPadSpy, 64, None, False),
         # One group of the pipeline runs out first and the other drains alone.
         (_AsyncPadSpy, 64, _LONG + _SHORT, False),
@@ -189,7 +197,8 @@ _LONG, _SHORT = [128] * 32, [32] * 32
         (_InplacePadSpy, 8, None, True),
     ],
     ids=[
-        "dense", "async", "pipelined", "drain-group-0", "drain-group-1",
+        "dense", "async", "async-wants-unpadded", "pipelined", "drain-group-0",
+        "drain-group-1",
         "inplace", "inplace-pipelined", "inplace-drain",
         "dense-relations", "inplace-relations",
     ],
