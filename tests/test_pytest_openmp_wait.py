@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -44,6 +45,28 @@ def test_openmp_runtimes_are_found_whatever_their_suffix() -> None:
     ]
     assert conftest.openmp_runtimes_in(maps) == [
         "libgomp-a34b3233.so.1", "libgomp.so.1", "libgomp.so.1.0.0", "libiomp5.so"]
+
+
+def test_the_suites_own_policy_is_not_taken_for_a_callers() -> None:
+    """An xdist worker or a nested pytest inherits the outer conftest's value."""
+    own = {"OMP_WAIT_POLICY": "PASSIVE", conftest._OMP_WAIT_SENTINEL: "PASSIVE"}
+    assert conftest.caller_omp_wait_settings(own) == []
+    assert conftest.caller_omp_wait_settings({**own, "OMP_WAIT_POLICY": "ACTIVE"}) == ["OMP_WAIT_POLICY"]
+    if not _CALLER_POLICY:
+        assert os.environ.get(conftest._OMP_WAIT_SENTINEL) == "PASSIVE"
+
+
+@pytest.mark.skipif(_CALLER_POLICY, reason="the caller exported its own OMP_WAIT_POLICY/GOMP_SPINCOUNT")
+def test_a_nested_session_still_runs_the_proof(tmp_path: Path) -> None:
+    """A pytest started from this session inherits PASSIVE from this conftest; it
+    must still run the proof tests, not skip them as "the caller's setting"."""
+    target = f"{Path(__file__).resolve()}::test_an_inheriting_torch_child_runs_libgomp_without_spinning"
+    out = subprocess.run(
+        [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-rs",  # -q comes from addopts
+         "--basetemp", str(tmp_path / "nested"), target],
+        cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=300, check=False,
+    )
+    assert out.returncode == 0 and "1 passed" in out.stdout and "SKIPPED" not in out.stdout, out.stdout[-2000:]
 
 
 def test_a_callers_spincount_counts_as_the_callers_choice() -> None:

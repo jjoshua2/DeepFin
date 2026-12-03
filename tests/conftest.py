@@ -87,11 +87,23 @@ def openmp_runtimes_loaded() -> list[str]:
         return []
 
 
+# Exported next to the policy when THIS file set it, so an xdist worker or a nested
+# pytest that inherits the suite's own value does not take it for an operator's.
+_OMP_WAIT_SENTINEL = "CAE_TEST_OMP_WAIT_SET_BY_CONFTEST"
+
+
 def caller_omp_wait_settings(env: Mapping[str, str]) -> list[str]:
     """The libgomp wait settings the caller exported (non-empty). A caller's
     ``GOMP_SPINCOUNT`` overrides the policy inside libgomp, so either one means
-    the caller, not this file, decides how idle workers wait."""
-    return [name for name in ("OMP_WAIT_POLICY", "GOMP_SPINCOUNT") if (env.get(name) or "").strip()]
+    the caller, not this file, decides how idle workers wait. An
+    ``OMP_WAIT_POLICY`` equal to the sentinel's value was set by an outer pytest
+    session's conftest (an xdist controller, a test that runs pytest), not by a
+    caller."""
+    policy = (env.get("OMP_WAIT_POLICY") or "").strip()
+    out = ["OMP_WAIT_POLICY"] if policy and policy != env.get(_OMP_WAIT_SENTINEL) else []
+    if (env.get("GOMP_SPINCOUNT") or "").strip():
+        out.append("GOMP_SPINCOUNT")
+    return out
 
 
 # ⚑⚑ OPENMP WORKERS SLEEP, NOT SPIN, IN THE SUITE (2026-12-03). torch's CPU wheel
@@ -115,7 +127,7 @@ _OMP_WAIT_ENV = "OMP_WAIT_POLICY"
 _OMP_WAIT_FROM_CALLER = caller_omp_wait_settings(os.environ)
 _OMP_WAIT_LATE = openmp_runtimes_loaded()
 if _OMP_WAIT_ENV not in _OMP_WAIT_FROM_CALLER:
-    os.environ[_OMP_WAIT_ENV] = "PASSIVE"
+    os.environ[_OMP_WAIT_ENV] = os.environ[_OMP_WAIT_SENTINEL] = "PASSIVE"
 
 import pytest  # noqa: E402 - after the GPU mask, on purpose
 
