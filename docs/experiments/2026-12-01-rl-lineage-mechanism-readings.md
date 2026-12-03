@@ -1,7 +1,9 @@
 # 2026-12-01: RL lineage mechanism readings (diagnostic, no rule)
 
 **Status: diagnostic.** These are report-only CPU readings. No rule was pre-committed and nothing is decided by them.
-Bank: `~/chess-artifacts/operations/rl-lineage-mechanism-20261201/` (`SHA256SUMS` [`3b8aff76`] covers `nets.tsv`, `scripts/`, `out/`).
+Bank: `~/chess-artifacts/operations/rl-lineage-mechanism-20261201/` (`SHA256SUMS` [`abc43612`] covers `nets.tsv`, `scripts/`, `out/` and `logs/` after reading 2, its kC-raw settling
+test and the child-encoding probe. Earlier manifests are kept unchanged: `SHA256SUMS.20261201` [`3b8aff76`],
+`SHA256SUMS.20261203` [`50acec05`] and `SHA256SUMS.20261203b` [`62e08801`]. No file listed in an earlier manifest has changed.)
 
 ## Question
 
@@ -60,7 +62,10 @@ All runs are CPU fp32 with `CUDA_VISIBLE_DEVICES=` empty, at most 4 threads, nic
 **Reading 2: 1-ply value regret.**
 - Method: `scripts/value_regret.py --device cpu --input-encoding fen_only --min-pieces 8 --dump-per-position` on the
   frozen audit set (3,723 positions).
-- Status: running, reduced set (SL, S, kC, G3). No numbers in this record.
+- Nets: reduced set (SL, S, kC, G3), read 12-03. Intervals resample POSITIONS (the audit set has no game ids), so
+  they are narrower than a game bootstrap would give.
+- Script: `scripts/analyze.py`; output `out/readings_r123.json` (a new file; `readings_r13.json` is untouched, and
+  its R1/R3 values are identical in the new file). Commands: `logs/COMMANDS_r2.txt`.
 
 **Reading 4: outcome-refit value NLL and policy CE / KL / entropy, per pair, on the child's own pool hold-out.**
 - Rows: the game-level hold-out (`is_holdout_game(game_id, 0.05)`), with a global stride to about 2,500 rows.
@@ -129,6 +134,92 @@ Eight priority nets. RO, W, L10, M, D1 and D2 were **not run** (CPU budget).
 
 Reading 1's top-1 means the argmax equals SF's best move under `ruler_consensus.py`. Reading 5's `top1_best` below
 means the argmax is any zero-regret move. They are different measures.
+
+### Reading 2: 1-ply value regret (read 12-03)
+
+The net picks the move whose child it values best (1 ply, FEN-only input, ≥ 8 pieces), and regret is scored in cp
+against the frozen audit set's deep-SF labels. Higher means worse. There are 3,723 positions, paired by position, with
+a position bootstrap (2,000 draws, seed 20261201).
+
+**Two caveats decide what this table can say. Read them before the numbers.**
+1. **Partial history: child and parent frame only.** `value_regret.py` builds the parent from the audit FEN, pushes
+   the candidate move and encodes the child with `CBoard.from_board`. The child's own move stack is therefore one move
+   long.
+   - Observed on 100 audit positions (2,934 children; `scripts/enc_probe.py`, `out/enc_probe_100.json`):
+     - history frame 0 (the child) and frame 1 (the parent) carry pieces on every child;
+     - frames 2–7 are empty on every child;
+     - the colour flag (plane 108) matches the child's side to move on 2,934 / 2,934. Every child is black to move,
+       because the audit FENs are white-to-move canonical.
+   - A truly empty stack (the child rebuilt from its own FEN) fills frame 0 only.
+   - An earlier version of this caveat said "empty move stack, colour flag wrong on about 51 %". That describes a
+     ROOT encoded from a bare FEN, not these 1-ply children.
+     - It came from the 2026-08-02 audit-v2 pre-registration (`docs/experiment_ledger.md` line 28285): at the root the
+       FEN-only flag is 0, while the stored rows carry 1 on 50.8 %.
+     - The same ledger records that 1-ply children of this set already carry flag 1.0 (line 32789).
+     - It also records that the flag was worth about 1 cp (`v1_stm` arm, line 28425).
+   - Six of the eight history frames are still missing, so every net is still scored off its training input
+     distribution, but less so than with a bare FEN.
+   - The per-net size of this penalty has not been measured for SL, kC or G3. The evidence that exists:
+     - **Most direct: a value-ruler history ablation on these same 3,723 rows**, for two older nets
+       (`docs/experiment_ledger.md`, 2026-08-02 audit-v2 readout, lines 28384 and 28406–28420). It compares 1-ply value
+       top-1 regret with real stored history (v2) against this FEN path (v1); the figures are v2 − v1, game-clustered:
+       - boot512 +1.07 [−3.57, +5.82] cp;
+       - iter477 −1.77 [−6.04, +2.40] cp;
+       - the ledger's reading: "value is history-insensitive for both nets".
+
+       History moved each net's value regret by less than about 2 cp, not significantly. The two nets differ by
+       about 2.8 cp, with ±4–5 cp intervals.
+     - Policy rulers on other nets, with the root built from a bare FEN (no history at all):
+       - the 2026-09-01 history-mismatch probe (line 72095; table row 72106) and Arm B (line 72894), on d9 policy
+         **top-1 (argmax)** regret on the T80 bank. Between two nets trained on real history, the penalty differs by
+         about 8 cp: `prod_g1586` −2.5 [−5.1, +0.1], Arm B −10.9 [−15.4, −6.4] (hist − FEN).
+       - the 2026-08-02 sweep (line 29428), on **expected** policy regret: −3.0 to −5.2 cp at every checkpoint of one
+         older lineage. That statistic moves on 98 % of positions; the same entry's top-1 statistic ranged −5.23 to
+         +1.84 cp, with 13 of 14 intervals including 0. A uniform shift in an expected metric does not show a uniform
+         shift in an argmax statistic like this ruler's.
+   - Reading 3 (sibling ordering on history-bearing boards) sees no loss for kC (−0.0009 [−0.0037, +0.0020]) or G3 (−0.0002 [−0.0030, +0.0028]) against SL.
+   - **The sign of kC − SL and G3 − SL is therefore not established by this ruler.** The confound it rests on, a
+     per-net history penalty of about 3 cp, is small and plausible, not demonstrated. The one value-ruler measurement
+     suggests penalties of about 2 cp per net, but its intervals leave room for a 3 cp difference between nets.
+   - **A history-input run is possible.** A matched-rows index for this audit set is archived
+     (`audit_set_v1.matched_rows.npz`, 2026-09-04, `x_stored` for 4,000 / 4,000 rows, with `game_cluster_id`; ledger
+     line 73040 has the build command). Its source snapshot survives for a rebuild.
+     - The settling step is `value_regret.py --input-encoding stored --matched-rows <npz>` on SL, kC raw and G3, on the
+       same rows, with game-clustered intervals.
+     - It is reported as reading 2b, a follow-up.
+2. **Baked vs raw: settled, the bake is not the explanation.** kC, S and G3 are baked, meaning a (T, b) value recal is
+   folded into the head; SL is raw. The settling test below scores kC RAW. Baked − raw kC is −0.17 [−0.51, +0.17] cp,
+   and the regret changes on only 2.1 % of positions.
+
+**Which contrasts are like-for-like.**
+- S − kC (+6.29) and G3 − kC (+0.27) compare baked nets with baked nets in the same input class. These are the
+  contrasts the ruler supports, although the FEN-only penalty may still differ between nets.
+- kC raw − SL compares raw with raw. It removes the bake but not the per-net FEN-only penalty, so its sign is still
+  not established.
+
+| Net | Mean regret cp | − SL | − parent / grandparent |
+|---|---|---|---|
+| SL | 30.14 | — | — |
+| kC (baked) | 33.40 | **+3.26 [+1.03, +5.55]** | — |
+| S (baked) | 39.69 | **+9.55 [+7.10, +12.30]** | − kC (parent) **+6.29 [+4.12, +8.64]** |
+| G3 (baked) | 33.67 | **+3.53 [+1.17, +5.79]** | − kC (grandparent) +0.27 [−1.65, +2.19] |
+
+The per-position regret is unchanged on 78–83 % of positions. kC is worse than SL on 8.6 % and better on 8.0 %; G3 is worse on
+11.7 % and better on 10.4 %. The G3 − kC line was computed outside `analyze.py` with the same estimator, because G3's
+parent RO was not run.
+
+**kC raw (settling test, 12-03).** `train/model.pt` (sha256 `6d679b16…`, the bake's input), same flags, CPU.
+Output: `out/vr_kCraw.jsonl` and `out/reading2_kcraw.json` (`scripts/r2_kcraw.py`, same estimator).
+
+| Contrast | Δ regret cp | share of positions with regret worse / better |
+|---|---|---|
+| kC baked − kC raw (the bake alone) | −0.17 [−0.51, +0.17] | 0.9 % / 1.2 % |
+| kC raw − SL (raw vs raw) | +3.43 [+1.20, +5.74] | 9.0 % / 8.1 % |
+| S − kC raw | +6.12 [+3.95, +8.50] | 7.4 % / 4.7 % |
+| G3 − kC raw | +0.10 [−1.82, +1.99] | 8.1 % / 7.8 % |
+
+The bake changes almost nothing on this ruler, so the "− SL" gap is not the bake. What remains is a value change or a
+per-net FEN-only penalty difference, which this ruler cannot separate. Reading 3 (sibling ordering on history-bearing boards) sees no loss for kC (−0.0009 [−0.0037, +0.0020]) or G3 (−0.0002 [−0.0030, +0.0028]) against SL.
 
 ### Reading 4
 
@@ -315,6 +406,14 @@ known search-value damage. Reading 1 does not.
 - **H3** ("the value ranking never moves"): no reading shows an ordering gain. Reading 3 shows ordering losses for S
   (−0.0077 against kC) and for C1 and C2 (about −0.004 against SL), with intervals excluding 0.
 - **H2** ("the policy absorbs in generation 1 only") is supported by the policy KL.
+- **Reading 2 (1-ply value regret; among kC, S and G3 on a FEN-only 1-ply ruler, baked nets against the raw SL base).**
+  - The like-for-like contrasts:
+    - S − kC is +6.3 [+4.1, +8.6]. The ruler sees S's known damage against its parent.
+    - G3 − kC is +0.3 [−1.7, +2.2], no change.
+  - The "− SL" deltas (kC +3.3, G3 +3.5, S +9.6) are not the bake: kC raw − SL is +3.4, and baked − raw is −0.2
+    [−0.5, +0.2]. A per-net FEN-only penalty difference may be included in them and cannot be excluded, so their sign is not established
+    by this ruler. Reading 3 (sibling ordering on history-bearing boards) sees no loss for kC (−0.0009 [−0.0037, +0.0020]) or G3 (−0.0002 [−0.0030, +0.0028]) against SL.
+  - This is a position bootstrap with no game clustering.
 - S's damage is visible on sibling ordering and refit NLL but not on outcome concordance (−0.0004 [−0.0022, +0.0012]).
   Outcome concordance is a coarse ordering measure on about 2,500 rows.
 
@@ -337,10 +436,22 @@ known search-value damage. Reading 1 does not.
 - Whether the above-floor KL is learnable at this net size and these settings. This is the question the next probe
   record asks.
 
+## Corrections (2026-12-03)
+
+- **W, L3 and L10 are not first generations.** Each was trained once from the SL base over the four-pool union: 8,714,744
+  presented rows and 17,023 updates (`2026-11-29-rl-wide-window-from-sl-base.md`, "What W is, exactly"). That is about
+  3.2× one stock generation. Wherever this record groups "SL→W, L3 and L10" with first generations, read "trained from
+  the SL base, at a larger dose".
+- **kC is two training generations from the SL base, and RO three** (SL → gen1 → kC → RO → G3; same record, "The chain
+  is four generations"). "SL→kC" is therefore two generations, not one. The direct first generation (gen1) was not
+  read here.
+
 ## Limitations
 
 - Readings 1 and 3: RO, W, L10, M, D1 and D2 not run.
-- Reading 2: SL, S, kC and G3 still running; O, L3, C1, C2 and the six above not run.
+- Reading 2: read on SL, S, kC and G3 only; O, L3, C1, C2 and the six above not run. Position bootstrap, FEN-only
+  inputs: the sign against SL is not established (see the caveats beside the table). The bake was tested on kC and is
+  not the cause.
 - Reading 4 holds the fold fits fixed inside the bootstrap.
 - Reading 5's targets come from the SL base's search, so for every later net they measure distance to the SL base's
   search, not to the net's own; g is a second-order estimate from two seeds.
