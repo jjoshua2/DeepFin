@@ -223,7 +223,7 @@ echo "313a9bdf2a83491a783516769c47404c09ea3e571bf8780f1956dea2cf24e300  $FV/laun
 mkdir $FV/run/aborted_$U && mv $FV/run/HOLD_RECAL_G1 $FV/run/aborted_$U/
 # 2. bounds_1: keep the original exit, write the owner's 0
 cp -p $FV/run/bounds_1.exit $FV/run/bounds_1.exit.r1miss
-echo "0 $(date -Is) owner decision: Amendment 2, PR #PRNUM" > $FV/run/bounds_1.exit
+echo "0 $(date -Is) owner decision: Amendment 2, PR #1669" > $FV/run/bounds_1.exit
 # 3. a fresh fv release line, FIRST in the file (the guard reads the first fv line); older fv lines removed, a copy kept
 for i in 1 2 3 4 5; do nvidia-smi --query-gpu=memory.used,utilization.gpu --format=csv,noheader,nounits; sleep 1; done
 cp -p $FV/GPU_RELEASED_BY_OPERATOR $FV/GPU_RELEASED_BY_OPERATOR.$U
