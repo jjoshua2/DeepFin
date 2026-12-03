@@ -681,7 +681,8 @@ def _classify_stage(stage: Path, names: set[str]) -> tuple[str, Record | None, s
         try:
             verdict, detail = _verify(stage, read[1], strict=True)
         except OSError as exc:
-            return UNREAD, read, f"it is marked complete, but its payload could not be read to verify it ({exc})"
+            return UNREAD, read, (f"it is marked as a complete copy of {read[0].source}, but its payload could "
+                                  f"not be read to verify it ({exc})")
         if verdict != MATCH:
             return PIN, read, f"it is marked complete but {detail}"
         return PUBLISH, read, "a verified complete copy"
@@ -1008,8 +1009,7 @@ def delete_under_invariant(destination: Path, victim: Path, kind: str, *, need: 
     return True
 
 
-def _recover_stages(destination: Path, keep: int = 1, memo: Memo | None = None, *,
-                    held: set[str] | None = None) -> dict[str, str]:
+def _recover_stages(destination: Path, keep: int = 1, memo: Memo | None = None) -> dict[str, str]:
     """Resolve stage dirs a dead pass left behind. Call ONLY while holding the bank lock.
 
     A pass creates, publishes and cleans up its stages while it holds the
@@ -1027,9 +1027,7 @@ def _recover_stages(destination: Path, keep: int = 1, memo: Memo | None = None, 
     Returns the stages an I/O error kept from being classified (name -> why): stage_fate's
     UNREAD, a failed lstat of the stage, or a failed read of the copy that holds its entry
     name. Nothing is done to them, and bank_once counts them as unreadable, never as legacy
-    slots (review of #1692). The entry names of those whose marker was read are added to
-    ``held`` when that set is given: the stage may be that source's copy, so the source is
-    not copied again while it is unread.
+    slots (review of #1692). Their sources are copied as usual (see bank_once).
     """
     memo = {} if memo is None else memo
     unreadable: dict[str, str] = {}
@@ -1046,8 +1044,6 @@ def _recover_stages(destination: Path, keep: int = 1, memo: Memo | None = None, 
         fate, record, why = _stage_fate(path)
         if fate == UNREAD:
             _keep_unreadable(path, why, unreadable)
-            if record is not None and held is not None:
-                held.add(record[0].name)
             continue
         if fate == REMOVE:
             if delete_under_invariant(destination, path, "stage", need=max(1, keep), memo=memo, why=why):
@@ -1100,12 +1096,10 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
             raise ValueError("nonempty reserved .bank.lock; refusing to treat it as bank control state")
         memo: Memo = {}  # entry verdicts for this pass, under the lock
         # Dirs an I/O error kept from being classified, read or removed: name -> why (see
-        # `publish_capacity` below): dead passes' stages, then bank_* dirs. `held`: the entry
-        # names of those stages whose marker was read. `unremoved`: the empty husks among the
-        # bank_* dirs whose rmdir failed.
-        held: set[str] = set()
+        # `publish_capacity` below): dead passes' stages, then bank_* dirs. `unremoved`: the
+        # empty husks among the bank_* dirs whose rmdir failed.
         unremoved: set[str] = set()
-        unreadable = _recover_stages(destination, keep, memo, held=held)
+        unreadable = _recover_stages(destination, keep, memo)
         unreadable.update(_resolve_interrupted_trims(destination, keep, memo, unremoved=unremoved))
         managed: dict[str, Entry] = {}
         pinned: dict[str, Entry] = {}  # valid entries that are never trimmed (and never recopied)
@@ -1183,8 +1177,12 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
         # the husk holds its name; new, so exit 75, while it has no trainer.pt). Read as banked,
         # that source made the pass exit 1 and stopped the daemon (follow-up review r4 of
         # #1652, n1). Either way nothing is published or trimmed for it.
-        # An unread stage has no entry name, so it adds nothing here; a source whose copy it may
-        # be (`held`) is skipped below while it stays unread.
+        # An unread stage has no entry name, so it adds nothing here, and a source it may be a
+        # copy of is copied as if it were not there. The stage holds a slot of unknown rank, so
+        # that is at most one extra copy, and once the stage reads, the copy holding its entry
+        # name removes it (_recover_stages). Skipped while the stage stayed unread, that source
+        # was never copied under a lasting read error, and once Ray pruned it the checkpoint
+        # existed only in a stage that could not be read (follow-up review of #1692, m2).
         named = (_ENTRY_NAME.fullmatch(name) for name in unreadable if name not in unremoved)
         known = {*managed, *pinned, *(match[1] for match in named if match is not None)}
         for identity, entry in _sources(tune, every, known).items():
@@ -1192,8 +1190,8 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
             if previous is not None and previous != entry:
                 raise ValueError(f"source signature/provenance changed for already banked {entry.source}; "
                                  "immutable checkpoint-location contract violated")
-            if previous is None and (entry.name in unreadable or entry.name in held):
-                continue  # it, or a stage, may already be this source's copy; the next pass that reads it decides
+            if previous is None and entry.name in unreadable:
+                continue  # it may already be this source's copy; the next pass that can read it decides
             if previous is None and ((destination / entry.name).exists() or (destination / entry.name).is_symlink()):
                 raise ValueError(f"untrusted existing bank entry blocks {entry.name}")
             if previous is None:

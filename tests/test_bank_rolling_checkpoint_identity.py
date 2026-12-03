@@ -3304,10 +3304,10 @@ def test_a_stage_that_one_read_error_cannot_classify_never_trims_a_kept_entry(
     stage_fate PIN it: a legacy slot that lowered capacity to 2, so D was copied again from its
     source and B, which KEEP=3 keeps, was trimmed. Every later pass found the stage verified but
     its entry name taken, and pinned it for good. Now the stage is a slot of unknown rank, like an
-    unreadable bank dir: nothing the policy keeps is trimmed. Where its marker was read (a payload
-    hash failed), D is not copied again that pass; where not even that is known, D is copied, at
-    most one extra copy. The next pass publishes the stage, or removes it once a verified copy of
-    the same checkpoint holds its name, and the bank ends where it does without the fault."""
+    unreadable bank dir: nothing the policy keeps is trimmed, and D is copied from its source, at
+    most one extra copy (follow-up review of #1692, m2: where the stage's marker was read, D was
+    held back while the stage stayed unread). The next pass removes the stage, since a verified
+    copy of the same checkpoint holds its name, and the bank ends where it does without the fault."""
     module = load_script_module("bank_rolling_checkpoints.py", f"bank_identity_stage_unread_{site}")
     tune, bank = tmp_path / "tune", tmp_path / "bank"
     stage = _bank_abc_and_leave_a_stage_of_d(module, tune, bank, monkeypatch)
@@ -3316,8 +3316,7 @@ def test_a_stage_that_one_read_error_cannot_classify_never_trims_a_kept_entry(
     module.bank_once(tune, bank, every=5, keep=3)
     monkeypatch.undo()
     assert fired == [site]
-    # B, which KEEP=3 keeps, is never trimmed.
-    assert _committed(bank) == (["A", "B", "C"] if site == "payload" else ["B", "C", "D"])
+    assert _committed(bank) == ["B", "C", "D"]  # B, which KEEP=3 keeps, is never trimmed
     captured = capsys.readouterr()
     assert "pinned legacy slot" not in captured.err
     assert f"WARNING: keeping {stage.name}, which could not be read" in captured.err
@@ -3325,10 +3324,7 @@ def test_a_stage_that_one_read_error_cannot_classify_never_trims_a_kept_entry(
     module.bank_once(tune, bank, every=5, keep=3)
     captured = capsys.readouterr()
     assert "WARNING" not in captured.err
-    if site == "payload":
-        assert f"finished publishing a dead pass's stage {stage.name}" in captured.out
-    else:  # D was copied from its source meanwhile: the stage holds nothing more
-        assert f"removing stage {stage.name}" in captured.out
+    assert f"removing stage {stage.name}" in captured.out  # D was copied meanwhile: it holds nothing more
     assert _committed(bank) == ["B", "C", "D"]
     assert list(bank.glob(".bank-stage-*")) == []
 
@@ -3432,12 +3428,10 @@ def test_a_stage_whose_name_a_copy_of_the_same_checkpoint_holds(
             return real_open(self, *args, **kwargs)
 
         monkeypatch.setattr(Path, "open", failing_open)
-    held: set[str] = set()
-    unreadable = module._recover_stages(stage.parent, 3, {}, held=held)
+    unreadable = module._recover_stages(stage.parent, 3, {})
     monkeypatch.undo()
     captured = capsys.readouterr()
     assert (target / "trainer.pt").read_text() == weights
-    assert held == set()  # its entry name is taken: there is nothing to skip
     outcome = _HELD_BY[held_by]
     if outcome == "removed":
         assert not stage.exists()
@@ -3454,14 +3448,14 @@ def test_a_stage_whose_name_a_copy_of_the_same_checkpoint_holds(
         assert f"WARNING: keeping {stage.name}, which could not be read" in captured.err
 
 
-def test_a_pending_stage_whose_source_cannot_be_checked_is_unread_and_its_source_waits(
+def test_a_pending_stage_whose_source_cannot_be_checked_is_unread_and_its_source_is_copied(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Review of #1692. A dead pass's unverified (pending) copy of D, whose source still holds
     D: one read error on the source's trainer.pt, checking whether the source still holds it,
-    raised out of the pass. The stage is unread: its marker was read, so D is not copied again
-    that pass, and nothing is trimmed. The next pass removes the stage (the source holds the
-    checkpoint) and copies D."""
+    raised out of the pass. The stage is unread, a slot of unknown rank: D is copied from its
+    source and nothing the policy keeps is trimmed. The next pass removes the stage (the source
+    holds the checkpoint)."""
     module = load_script_module("bank_rolling_checkpoints.py", "bank_identity_stage_source_unread")
     tune, bank = tmp_path / "tune", tmp_path / "bank"
     for marker, clock in (("A", 11), ("B", 12), ("C", 13)):
@@ -3492,7 +3486,7 @@ def test_a_pending_stage_whose_source_cannot_be_checked_is_unread_and_its_source
     monkeypatch.undo()
     assert fired == ["lstat"]
     captured = capsys.readouterr()
-    assert _committed(bank) == ["A", "B", "C"]
+    assert _committed(bank) == ["B", "C", "D"]
     assert f"WARNING: keeping {stage.name}, which could not be read" in captured.err
     assert "pinned legacy slot" not in captured.err
     assert stage.is_dir()
@@ -3669,3 +3663,36 @@ def test_a_stage_removal_writes_its_intent_over_whatever_holds_the_name(tmp_path
     assert not stage.exists()
     assert outside.read_text() == "not the bank's"
     assert src.is_dir()
+
+
+def test_a_lasting_read_error_on_a_complete_stage_never_holds_its_source_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Follow-up review of #1692, m2, its scenario. KEEP=3 over A, B and C; D's source is present,
+    and a dead pass's complete stage of D fails to read its trainer.pt on every pass. Its marker
+    was read, so D's source was skipped while the stage stayed unread: D was never copied from its
+    healthy source, A, which the policy ranks out, was kept, and once Ray pruned D's source, D
+    existed only in a stage that could not be read. Now D is copied (the stage holds a slot of
+    unknown rank, so that is at most one extra copy), the WARNING names D's source, and once the
+    stage reads it is removed, since the copy of D holds its name."""
+    module = load_script_module("bank_rolling_checkpoints.py", "bank_identity_stage_lasting_read_error")
+    tune, bank = tmp_path / "tune", tmp_path / "bank"
+    stage = _bank_abc_and_leave_a_stage_of_d(module, tune, bank, monkeypatch)
+    source = (tune / "train_trial_D" / "checkpoint_000005").resolve()
+    _eio_on(monkeypatch, stage / "trainer.pt")
+    for _ in range(2):
+        capsys.readouterr()
+        module.bank_once(tune, bank, every=5, keep=3)
+        captured = capsys.readouterr()
+        assert _committed(bank) == ["B", "C", "D"]
+        warning = f"WARNING: keeping {stage.name}, which could not be read: it is marked as a complete copy of {source},"
+        assert warning in captured.err
+        assert "pinned legacy slot" not in captured.err
+        assert stage.is_dir()
+    monkeypatch.undo()
+    module.bank_once(tune, bank, every=5, keep=3)
+    captured = capsys.readouterr()
+    assert f"removing stage {stage.name}" in captured.out
+    assert "WARNING" not in captured.err
+    assert _committed(bank) == ["B", "C", "D"]
+    assert list(bank.glob(".bank-stage-*")) == []
