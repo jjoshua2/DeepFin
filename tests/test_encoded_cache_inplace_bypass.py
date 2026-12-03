@@ -176,7 +176,7 @@ def test_cache_keeps_the_max_batch_leaf_cap(
 def test_cache_receives_only_live_leaf_rows(
     tiny_model: torch.nn.Module, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Rows past n_leaves are stale/uninitialised padding: never hashed or stored."""
+    """Rows past n_leaves are bucket padding: never hashed or stored."""
     cached = _single_walker_evaluator(tiny_model, 100_000, max_batch=1024)
     seen: list[np.ndarray] = []
     real_eval = EncodedEvalCache.evaluate_encoded
