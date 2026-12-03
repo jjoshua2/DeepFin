@@ -1,9 +1,11 @@
 # 2026-12-01: RL lineage mechanism readings (diagnostic, no rule)
 
 **Status: diagnostic.** These are report-only CPU readings. No rule was pre-committed and nothing is decided by them.
-Bank: `~/chess-artifacts/operations/rl-lineage-mechanism-20261201/` (`SHA256SUMS` [`abc43612`] covers `nets.tsv`, `scripts/`, `out/` and `logs/` after reading 2, its kC-raw settling
-test and the child-encoding probe. Earlier manifests are kept unchanged: `SHA256SUMS.20261201` [`3b8aff76`],
-`SHA256SUMS.20261203` [`50acec05`] and `SHA256SUMS.20261203b` [`62e08801`]. No file listed in an earlier manifest has changed.)
+Bank: `~/chess-artifacts/operations/rl-lineage-mechanism-20261201/`. `SHA256SUMS` [`b3abda6d`] covers `nets.tsv`, `inputs/`, `scripts/`, `out/`
+and `logs/` after reading 2, its kC-raw settling test, the child-encoding probe and reading 2b. Earlier manifests are
+kept unchanged: `SHA256SUMS.20261201` [`3b8aff76`], `.20261203` [`50acec05`], `.20261203b` [`62e08801`] and
+`.20261203c` [`abc43612`]. No per-row or output file listed in an earlier manifest has changed. Only the append-only
+`logs/run_all.log` gained lines.
 
 ## Question
 
@@ -186,7 +188,8 @@ a position bootstrap (2,000 draws, seed 20261201).
      line 73040 has the build command). Its source snapshot survives for a rebuild.
      - The settling step is `value_regret.py --input-encoding stored --matched-rows <npz>` on SL, kC raw and G3, on the
        same rows, with game-clustered intervals.
-     - It is reported as reading 2b, a follow-up.
+     - It is reported as reading 2b, a follow-up. **Read 12-03: the gap holds with history.** kC raw − SL is +4.17
+       [+1.88, +6.68] and G3 − SL is +4.05 [+1.62, +6.57], game-clustered. See "Reading 2b".
 2. **Baked vs raw: settled, the bake is not the explanation.** kC, S and G3 are baked, meaning a (T, b) value recal is
    folded into the head; SL is raw. The settling test below scores kC RAW. Baked − raw kC is −0.17 [−0.51, +0.17] cp,
    and the regret changes on only 2.1 % of positions.
@@ -248,6 +251,47 @@ history frames missing.
   resolution, and no value-regret difference from SL is shown.
 - **The interval excludes 0 and the point is negative.** The FEN-only gap reverses with history: an input artifact, and
   the net is better than SL on this ruler.
+
+**Result (read 2026-12-03, after the rule above was committed in 6d7e4a49a).**
+- Run: `scripts/run_r2b_stored.sh`, CPU only. No process held `/dev/dxg` (checked in the first minute).
+- Output: `out/vr_stored_{SL,kCraw,G3,kC}.jsonl` (per-position observations) and `out/reading2b.json`
+  (`scripts/r2b_analyze.py`).
+- All 3,723 positions were matched in the index, in 774 game clusters.
+
+| Contrast (stored inputs) | Δ regret cp, game-clustered | Share of positions worse / better |
+|---|---|---|
+| **kC raw − SL** | **+4.17 [+1.88, +6.68]** | 9.6 % / 7.8 % |
+| **G3 − SL** | **+4.05 [+1.62, +6.57]** | 12.2 % / 9.9 % |
+| kC baked − SL (also run) | +3.99 [+1.60, +6.44] | 9.6 % / 7.9 % |
+
+For comparison, the FEN-only contrasts with the same clustered bootstrap are kC raw +3.43 [+1.17, +5.69], G3 +3.53
+[+0.99, +6.13] and kC baked +3.26 [+0.94, +5.49].
+
+**Per-net history effect** (stored − FEN-only, game-clustered):
+
+| Net | Effect, cp |
+|---|---|
+| SL | −0.88 [−1.83, +0.07] |
+| kC raw | −0.13 [−1.69, +1.63] |
+| G3 | −0.36 [−1.80, +1.19] |
+| kC baked | −0.15 [−1.63, +1.59] |
+
+The regret changes on 13–14 % of positions, which shows the stored inputs did reach the net. Mean regret is 29.26 cp
+for SL and 33.25–33.43 cp for the trained nets.
+
+**Verdict by the pre-committed rule: both intervals exclude 0 with a positive point.**
+- kC's and G3's 1-ply value regret IS worse than the SL base's on this set with history-bearing inputs, by about 4 cp.
+  Reading 2's "sign not established" resolves as "worse".
+- The FEN-only gap was not an input artifact. With history it is slightly larger, because SL gains a little more from
+  history (−0.9) than the trained nets do (−0.1 to −0.4).
+- This is consistent with the 08-02 finding that value is history-insensitive (each history effect here is under 1 cp).
+
+**What it does not establish.**
+- Strength: the lineage reads about +8 Elo over the SL base at 64 sims despite this.
+- Whether the loss is in value ranking or in calibration that the 1-ply argmax reads. The bake changes almost nothing,
+  but a 1-ply argmax over expected scores is not a ranking-only measure.
+- Reading 3 (sibling ordering, a ranking measure) sees no loss for kC or G3. The two rulers differ: reading 3 uses
+  clear+ pairs among scored children, while this ruler weights the chosen move's cp regret.
 
 ### Reading 4
 
@@ -439,8 +483,8 @@ known search-value damage. Reading 1 does not.
     - S − kC is +6.3 [+4.1, +8.6]. The ruler sees S's known damage against its parent.
     - G3 − kC is +0.3 [−1.7, +2.2], no change.
   - The "− SL" deltas (kC +3.3, G3 +3.5, S +9.6) are not the bake: kC raw − SL is +3.4, and baked − raw is −0.2
-    [−0.5, +0.2]. A per-net FEN-only penalty difference may be included in them and cannot be excluded, so their sign is not established
-    by this ruler. Reading 3 (sibling ordering on history-bearing boards) sees no loss for kC (−0.0009 [−0.0037, +0.0020]) or G3 (−0.0002 [−0.0030, +0.0028]) against SL.
+    [−0.5, +0.2]. **Reading 2b (stored, history-bearing inputs, game-clustered) settles the sign:** kC raw − SL +4.17
+    [+1.88, +6.68] and G3 − SL +4.05 [+1.62, +6.57] are worse, so the FEN-only gap was not an input artifact. Reading 3 (sibling ordering on history-bearing boards) sees no loss for kC (−0.0009 [−0.0037, +0.0020]) or G3 (−0.0002 [−0.0030, +0.0028]) against SL.
   - This is a position bootstrap with no game clustering.
 - S's damage is visible on sibling ordering and refit NLL but not on outcome concordance (−0.0004 [−0.0022, +0.0012]).
   Outcome concordance is a coarse ordering measure on about 2,500 rows.
@@ -477,9 +521,9 @@ known search-value damage. Reading 1 does not.
 ## Limitations
 
 - Readings 1 and 3: RO, W, L10, M, D1 and D2 not run.
-- Reading 2: read on SL, S, kC and G3 only; O, L3, C1, C2 and the six above not run. Position bootstrap, FEN-only
-  inputs: the sign against SL is not established (see the caveats beside the table). The bake was tested on kC and is
-  not the cause.
+- Reading 2: read on SL, S, kC and G3 only; O, L3, C1, C2 and the six above not run. The sign against SL is settled
+  by reading 2b (stored inputs, game-clustered): kC and G3 are about 4 cp worse. The bake was tested on kC and is not
+  the cause.
 - Reading 4 holds the fold fits fixed inside the bootstrap.
 - Reading 5's targets come from the SL base's search, so for every later net they measure distance to the SL base's
   search, not to the net's own; g is a second-order estimate from two seeds.
