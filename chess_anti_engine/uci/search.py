@@ -3296,8 +3296,17 @@ class SearchWorker:
         allowed_root_indices: set[int] | None,
         allow_terminal_shortcuts: bool,
         witness_stop_fn: Callable[[], bool] | None = None,
+        abandon_on_stop: bool = False,
     ) -> tuple[float, int]:
         """Returns ``(root_value, completed_sims)``.
+
+        ``abandon_on_stop`` (a ponder / ``go infinite`` phase): the classic
+        Gumbel chunk abandons its in-flight remainder between NN batches once
+        ``stop_event`` is set (`_run_gumbel_chunk`'s ``abandon_event``), so
+        ``stop`` / ``ponderhit`` waits for one batch, not the whole chunk. Every
+        classic-chunk route takes its handle from `_chunk_abandon_event`: the
+        direct chunk, `searchmoves` beside a multi-GPU pool (both runs) and the
+        classic chunk after an RPG device failure.
 
         Multi-GPU pool and walker pool report real completed counts (either
         can stop mid-chunk on ``stop_event``). Single-thread PUCV and the
@@ -3323,12 +3332,14 @@ class SearchWorker:
                     chunk, board, tb_probe, allowed_root_indices,
                     allow_terminal_shortcuts=allow_terminal_shortcuts,
                     witness_stop_fn=witness_stop_fn,
+                    abandon_event=self._chunk_abandon_event(stop_event, abandon_on_stop),
                 )
             visits_before = self._root_visit_snapshot()
             value = self._run_gumbel_chunk(
                 chunk, board, tb_probe, allowed_root_indices,
                 allow_terminal_shortcuts=allow_terminal_shortcuts,
                 witness_stop_fn=witness_stop_fn,
+                abandon_event=self._chunk_abandon_event(stop_event, abandon_on_stop),
             )
             return value, self._root_visits_added(visits_before)
         tb_args = () if tb_probe is None else (tb_probe,)
@@ -3358,6 +3369,7 @@ class SearchWorker:
                     board, stop_event, tb_probe, allowed_root_indices,
                     allow_terminal_shortcuts=allow_terminal_shortcuts,
                     witness_stop_fn=witness_stop_fn,
+                    abandon_on_stop=abandon_on_stop,
                 )
         if self._pucv_pool is not None:
             return self._run_pucv_pool_chunk(chunk, stop_event, *tb_args)
@@ -3371,6 +3383,7 @@ class SearchWorker:
             chunk, board, tb_probe, allowed_root_indices,
             allow_terminal_shortcuts=allow_terminal_shortcuts,
             witness_stop_fn=witness_stop_fn,
+            abandon_event=self._chunk_abandon_event(stop_event, abandon_on_stop),
         )
         return value, self._root_visits_added(visits_before)
 
@@ -3384,6 +3397,19 @@ class SearchWorker:
             self._root_pol_logits, self._root_wdl_logits = pol, wdl
             self._root_pol_key = key
 
+    def _chunk_abandon_event(
+        self, stop_event: threading.Event, abandon_on_stop: bool,
+    ) -> threading.Event | None:
+        """The abandon handle EVERY classic Gumbel chunk call passes (one rule,
+        so a new route cannot forget it): the phase's stop event for an
+        open-ended phase (``abandon_on_stop``: ponder / `go infinite`), None for
+        a clocked or node-bounded chunk -- and None under `root_full_width`
+        (never set by UCI), whose prelude has no abandon point and which
+        `run_gumbel_root_many_c` refuses to combine with a hook."""
+        if not abandon_on_stop or bool(self._cfg.root_full_width):
+            return None
+        return stop_event
+
     def _run_restricted_chunk_beside_pool(
         self,
         chunk: int,
@@ -3393,9 +3419,12 @@ class SearchWorker:
         *,
         allow_terminal_shortcuts: bool,
         witness_stop_fn: Callable[[], bool] | None,
+        abandon_event: threading.Event | None = None,
     ) -> tuple[float, int]:
         """A ``searchmoves`` chunk (classic Gumbel, restriction honoured by the
-        C path) while a multi-GPU pool is live.
+        C path) while a multi-GPU pool is live. ``abandon_event``
+        (`_chunk_abandon_event`) reaches both runs, so an open-ended phase's
+        ``stop`` abandons this chunk between batches like any classic chunk.
 
         The primary runs it through ``_primary_call`` (stall-watched). If the
         primary raises or stalls, it is marked failed (announced once), the
@@ -3412,6 +3441,7 @@ class SearchWorker:
                     allow_terminal_shortcuts=allow_terminal_shortcuts,
                     witness_stop_fn=witness_stop_fn,
                     evaluator=guarded,
+                    abandon_event=abandon_event,
                 )
                 return value, self._root_visits_added(visits_before)
             except Exception:
@@ -3430,6 +3460,7 @@ class SearchWorker:
                 allow_terminal_shortcuts=allow_terminal_shortcuts,
                 witness_stop_fn=witness_stop_fn,
                 evaluator=PoolRowsEvaluator(source),
+                abandon_event=abandon_event,
             )
         finally:
             self._flush_device_notes()
@@ -4720,6 +4751,7 @@ class SearchWorker:
                     tb_probe, allowed_root_indices,
                     allow_terminal_shortcuts=allow_terminal_shortcuts,
                     witness_stop_fn=witness_stop,
+                    abandon_on_stop=stop_sensitive,
                 )
             except SolvedRootWitnessUnavailable as exc:
                 self._tree = exc.partial_result[4]
@@ -5077,6 +5109,7 @@ class SearchWorker:
         allow_terminal_shortcuts: bool = True,
         witness_stop_fn: Callable[[], bool] | None = None,
         evaluator: Any = None,
+        abandon_event: threading.Event | None = None,
     ) -> float:
         try:
             return self._run_gumbel_chunk_inner(
@@ -5084,6 +5117,7 @@ class SearchWorker:
                 allow_terminal_shortcuts=allow_terminal_shortcuts,
                 witness_stop_fn=witness_stop_fn,
                 evaluator=evaluator if evaluator is not None else self._classic_evaluator(),
+                abandon_event=abandon_event,
             )
         finally:
             # A routing-chain device, or a root-parallel group carrying classic
@@ -5103,7 +5137,17 @@ class SearchWorker:
         allow_terminal_shortcuts: bool,
         witness_stop_fn: Callable[[], bool] | None,
         evaluator: Any,
+        abandon_event: threading.Event | None = None,
     ) -> float:
+        # Opt-in abandon (ponder / `go infinite` only, `_run_one_chunk`'s
+        # ``abandon_on_stop``): polled between NN batches; True discards the
+        # in-flight remainder of this chunk. The action returned for an
+        # abandoned chunk is the visit leader of its completed simulations,
+        # ties broken by the halving score (`gumbel_c._abandoned_answer`).
+        def _abandon() -> bool:
+            assert abandon_event is not None
+            return abandon_event.is_set()
+
         gumbel_result = run_gumbel_root_many_c(
             model=None,
             boards=[board],
@@ -5140,6 +5184,7 @@ class SearchWorker:
   # `self._vloss_weight`; this one silently did not, so the knob (and its UCI
   # `--vloss-weight` flag) was dead on the only path that uses Gumbel.
             vloss_weight=self._vloss_weight,
+            abandon_fn=_abandon if abandon_event is not None else None,
         )
         _, actions, values, _, tree, root_ids = gumbel_result[:6]
         self._tree = tree
