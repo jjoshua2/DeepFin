@@ -644,7 +644,32 @@ def test_the_go_path_reads_only_the_engines_clock() -> None:
         source = inspect.getsource(fn)
         assert "time.monotonic(" not in source, fn.__name__
         assert "self._clock()" in source, fn.__name__
+    # The wait budget takes the go's age as an argument; it reads no clock.
+    assert "time.monotonic(" not in inspect.getsource(Engine._go_wait_budget_s)
+    # The receipt passes the engine's reading: without it `_receipt_time`
+    # falls back to `time.monotonic()` (#1715 review, G1).
+    assert "_receipt_time(cmd.received_at, self._clock())" in inspect.getsource(Engine._handle_go)
     assert inspect.signature(Engine).parameters["clock"].default is time.monotonic
+
+
+def test_an_unstamped_gos_receipt_is_the_engines_clock(timed_out) -> None:
+    """#1715 review (G1): a `go` with no receipt stamp starts its clock at the
+    engine's reading, not at `time.monotonic()`. The fake here is deliberately
+    NOT anchored (1000 s behind the real clock), so the two cannot agree; the
+    go has no clock limit, so nothing else reads the origin."""
+    worker = _mock_worker()
+    worker.run.return_value = SearchResult("e2e4", None, 16, ("e2e4",), 0)
+    clock = _FakeClock()
+    clock.advance(-1000.0)
+    engine = Engine(worker, options=EngineOptions(), clock=clock)
+    try:
+        engine.dispatch(parse_command("position startpos"))
+        n0 = len(timed_out.stamps)
+        engine.dispatch(parse_command("go nodes 100"))
+        assert timed_out.wait_bestmove_after(n0) is not None
+        assert engine._go_received_at == clock.now
+    finally:
+        engine.close()
 
 
 _MATE_IN_ONE = "7k/6pp/8/8/8/8/8/R5K1 w - - 0 1"  # first legal g1h2; Ra8# on the board
