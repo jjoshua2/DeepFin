@@ -65,7 +65,7 @@ def _install_startup_exemption(module, pool_class_name, kind, base_context, mode
 
     state = threading.local()
 
-    class ExemptingStartupContext(base_context):
+    class ExemptingStartupContext(base_context):  # pyright: ignore[reportUntypedBaseClass] - the module's own class, passed in
         def __init__(self, label):
             super().__init__(label)
             index = getattr(state, "next", None)
