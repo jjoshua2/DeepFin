@@ -320,6 +320,10 @@ code does not do this for you: several scripts default to no tablebases (below).
   clock; at a positive clock it is unresolved, so adjudication plays on, rescoring
   skips that position and the search keeps the net's value. The legacy
   `theoretical_wdl` mode (cursed wins decisive, clock ignored) stays available.
+  The UCI engine's leaf probe (not selfplay) also decides a positive-clock win
+  or loss by its DTZ: a 50-move draw at any history, the win or loss itself
+  only when the leaf's history since the zeroing move is known and
+  repetition-free ([prober](tablebase_prober.md), "UCI leaf probe").
   Shards record the rule in `ShardMeta.syzygy_outcome_mode`; `None` means a shard
   from before the field, which used `theoretical_wdl` when tablebases were on.
 

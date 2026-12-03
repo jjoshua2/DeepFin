@@ -67,8 +67,12 @@ REQUIRED_EXTENSIONS: tuple[str, ...] = _ext_check.REQUIRED_EXTENSIONS
 TB_EXT = "chess_anti_engine.tb._tb_ext"
 UCI_EXTRA_SYMBOLS: dict[str, tuple[str, ...]] = {
     TB_EXT: ("init", "free", "path", "table_counts", "probe_root_fen", "probe_wdl_fen",
-             "generation", "probe_wdl_batch", "FATHOM_COMMIT"),
+             "generation", "probe_wdl_batch", "probe_dtz", "FATHOM_COMMIT"),
 }
+# CBoard methods only the engine calls: the leaf probe's positive-clock DTZ
+# rule (`uci/tb_leaf.py`). Kept out of the shared REQUIRED_CBOARD_METHODS for
+# the reason TB_EXT is: selfplay and training never call it.
+UCI_EXTRA_CBOARD_METHODS: tuple[str, ...] = ("repetition_free_since_zeroing",)
 UCI_EXTENSIONS: tuple[str, ...] = REQUIRED_EXTENSIONS + tuple(UCI_EXTRA_SYMBOLS)
 REQUIRED_SYMBOLS: dict[str, tuple[str, ...]] = _ext_check.REQUIRED_SYMBOLS
 REQUIRED_CBOARD_METHODS: tuple[str, ...] = _ext_check.REQUIRED_CBOARD_METHODS
@@ -302,6 +306,17 @@ def uci_extension_problems() -> list[str]:
             problems.append(
                 f"{name} lacks {', '.join(missing)} (not built, or built from older source)"
             )
+    try:
+        cboard = importlib.import_module(_ext_check.LC0_EXT).CBoard
+    except (ImportError, AttributeError):
+        return problems  # the shared check already reports the module / CBoard
+    missing_methods = [
+        f"CBoard.{meth}" for meth in UCI_EXTRA_CBOARD_METHODS if not hasattr(cboard, meth)
+    ]
+    if missing_methods:
+        problems.append(
+            f"{_ext_check.LC0_EXT} lacks {', '.join(missing_methods)} (built from older source)"
+        )
     return problems
 
 
