@@ -52,16 +52,17 @@ amendment)" where they sit.
 
 The deciding yardstick, its commands, the pre-committed rule and R2d's threshold are unchanged.
 
-**Amendment (2026-12-03, fifth, pre-launch: the independent review of the fourth).** Its changes are tagged "(…, fifth
-amendment)" where they sit.
+**Amendment (2026-12-03, fifth, pre-launch: the independent review of the fourth, and #1593's final review, M3).** Its
+changes are tagged "(…, fifth amendment)" where they sit.
 - **R2d's denominator.** The missing-counts bullet now says that 6,400 is the leg's game-log header `settings.games`,
   which the command reads, and that a header without a positive count is refused. The fourth amendment listed that
   refusal in its summary but placed no passage for it.
-- **A pin that matches no row.** The command refuses when no row of either leg is at `--git-sha`: a mistyped pin, or
-  a run that did not meet the launch gate. Before, it read "not assessed" with missing share 1 on both legs, which
-  credits the verdict to the option as merged and names the wrong cause. With no R2d reading the verdict is credited
-  to the option as merged as well, so the attribution's consequence does not change. One leg with no row at the pin
-  still reads, with that leg's missing share 1.
+- **A pin that matches no row.** The command refuses when no row of either leg is at `--git-sha`. Before, it read
+  "not assessed" with missing share 1 on both legs, which credited the verdict to the option as merged and named the
+  wrong cause, even for a mistyped pin. A mistyped pin is corrected and the command run again. Only when no row of
+  either leg is at the commit the pin amendment names is there no R2d reading; the verdict is then credited to the
+  option as merged, as before. Such a run did not meet the launch gate, which is a matter for the whole run, not only
+  for R2d. One leg with no row at the pin still reads, with that leg's missing share 1.
 - **When `git_sha` is read.** The checkout *must* stay at the pin for the whole leg; the passage read as though it
   does. "Conservative" is spelled out.
 - **Carried trees (#1593's final review, M3).** "What the arena cannot see" now states that in a carried-tree run the
@@ -205,11 +206,11 @@ Intervals are Wilson 95 % over roots.
   neither `tree` nor `root_node_ids` (`arena_standard.py`, the `tree_reuse` field). So #1593's carried-tree machinery
   is not exercised in either arm: the reuse invalidation, the same-ply reuse guard and the rebuild on a rule change.
   The rule itself acts at every root that has game history.
-  (Added 2026-12-03, fifth amendment.) Nor is the larger TT difference that carried trees bring. In a carried-tree
-  run the two arms also differ in TT reuse: the in-tree arm refuses donors in the old subtree that a narrowed or
-  renumbered fresh root leaves, and under other games' roots in a tree shared across games, which the default arm
-  takes ("Where it is large: carried trees", below). So any carried-tree comparison of the two rules confounds the
-  rule with less TT reuse in the in-tree arm, and must bank `tt_stats()` per arm.
+  (Added 2026-12-03, fifth amendment.) Nor does the arena exercise the larger TT difference that carried trees bring. In
+  a carried-tree run the two arms also differ in TT reuse: the in-tree arm refuses donors in the old subtree that a
+  narrowed or renumbered fresh root leaves, and under other games' roots in a tree shared across games, which the
+  default arm takes ("Where it is large: carried trees", below). So any carried-tree comparison of the two rules
+  confounds the rule with less TT reuse in the in-tree arm, and must bank `tt_stats()` per arm.
 - **TT reuse: a second difference between the seats** (added 2026-12-02, first amendment). Under `in_tree_twofold`,
   `gss_prepare_batch` refuses a TT donor outside the querying board's own root subtree (`tt_donor_in_root_subtree` in
   `_mcts_tree.c`; counted as `context_reject`, and the leaf is evaluated instead). The default rule has no such check.
@@ -426,9 +427,10 @@ None of these readings can override the Elo verdict. A draw-rate shift with an u
       pinned; the `GitSha` tag on that process's PGN games, read when the process starts, then differs from the row's
       `git_sha`.
       (Added 2026-12-03, fifth amendment.) If no row of either leg is at the pin, the command refuses and names the
-      commits the rows carry: the pin is mistyped, or the run did not meet the launch gate. With no R2d reading the
-      verdict is credited to the option as merged, as under "not assessed". One leg with no row at the pin still
-      reads, with that leg's missing share 1.
+      commits the rows carry. A mistyped pin is corrected and the command run again. Only when no row of either leg
+      is at the commit the pin amendment names is there no R2d reading; the verdict is then credited to the option as
+      merged, as under "not assessed". Such a run did not meet the launch gate, which is a matter for the whole run,
+      not only for R2d. One leg with no row at the pin still reads, with that leg's missing share 1.
     - A searched move is one board passed to a seat's `pick_moves_for_boards` call (`searched_moves`). It counts
       whatever the search did with that board, including a board that a root terminal or tablebase shortcut resolves
       without simulations.
