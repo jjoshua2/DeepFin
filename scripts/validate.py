@@ -73,6 +73,29 @@ RECORD_TESTS = (
     "tests/test_validation_runner.py",
     "tests/test_verify_evidence_stamps.py",
 )
+# Slow test files that a pull request runs only when it touches them directly:
+# when it changes the file itself, or a source file the test imports or names, a package
+# those imports execute, or what its conftest.py imports
+# (scripts/test_impact.py impact_deselection). Otherwise they run on main only,
+# in the full suite of every push, and a break they alone would catch shows up
+# there after the merge. A pull request whose change the impact map cannot follow
+# runs everything, these included. Picked on 2026-12-03 from
+# tests/ci_file_durations.json and CI history: together about 1,400 test seconds,
+# none of them failed in any of the 72 pull request runs with a failing test file
+# between 2026-11-13 and 2026-12-02, and a pull request touched one directly in 92
+# of 240 merges since 2026-11-18. Add a file only with that kind of record.
+MAIN_ONLY_TESTS = (
+    "tests/test_gpu_gate_take_effect.py",
+    "tests/test_pucv_pool_compact_forward.py",
+    "tests/test_simple_rl_collect_game_resume.py",
+    "tests/test_simple_rl_resume.py",
+    "tests/test_simple_rl_sibling.py",
+    "tests/test_simple_rl_snapshots_arms.py",
+    "tests/test_uci_degrade_gaps_subprocess.py",
+    "tests/test_uci_final_info_matches_bestmove.py",
+    "tests/test_uci_quit_blocked_stdout.py",
+    "tests/test_uci_selfcheck.py",
+)
 # Per-file test seconds measured in CI, by phase; scripts/ci_file_durations.py
 # regenerates it from the junit reports. It only balances the shards: a file it
 # does not list is still assigned (at the median), so a stale file cannot drop a test.
@@ -507,7 +530,8 @@ def change_scope(changed_vs: str | None, environ: Mapping[str, str],
 
     ``scripts/test_impact.py`` follows imports and file references across the
     tree and refuses any change set it cannot follow; the script-only rule above
-    is older and narrower. A file either rule skips is skipped. No pull request,
+    is older and narrower. A file either rule skips is skipped, and so is a
+    ``MAIN_ONLY_TESTS`` file that the change does not touch directly. No pull request,
     a git failure or a change the impact map refuses runs everything. With
     ``impact`` false only the script-only rule applies: a CI shard that has no
     plan to check against keeps the selection it had before planning existed.
@@ -517,7 +541,7 @@ def change_scope(changed_vs: str | None, environ: Mapping[str, str],
         return None, reason
     if not impact:
         return script_test_deselection(files, ROOT)
-    impact_deselected, impact_reason = test_impact.impact_deselection(files, ROOT)
+    impact_deselected, impact_reason = test_impact.impact_deselection(files, ROOT, main_only=MAIN_ONLY_TESTS)
     if impact_deselected is None:
         return None, impact_reason
     script_only, _ = script_test_deselection(files, ROOT)
@@ -538,7 +562,8 @@ def apply_change_scope(env: dict[str, str], changed_vs: str | None, workdir: Pat
     if deselected is None:
         print(f"change scoping: off ({reason}); running every test file", flush=True)
         return frozenset()
-    print(f"change scoping: on ({reason}); deselecting {len(deselected)} unaffected test files", flush=True)
+    print(f"change scoping: on ({reason}); deselecting {len(deselected)} test files (unaffected, or main-only "
+          "and not touched directly)", flush=True)
     if deselected:
         listing = workdir / "deselected-test-files.txt"
         listing.write_text("".join(f"{path}\n" for path in sorted(deselected)), encoding="utf-8")
@@ -587,8 +612,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="JUnit XML directory, relative to the checkout unless absolute; one file per suite.")
     parser.add_argument("--changed-vs", metavar="REF",
                         help="cpu suite: skip the test files that the changes since the merge base with REF "
-                             "(plus uncommitted and untracked files) cannot affect, as CI does on a pull "
-                             "request. See docs/development.md.")
+                             "(plus uncommitted and untracked files) cannot affect, and MAIN_ONLY_TESTS they "
+                             "do not touch directly, as CI does on a pull request. See docs/development.md.")
     parser.add_argument("--shard", metavar="K/N",
                         help="cpu suite: run only the test files of shard K of N (both phases). The N shards "
                              "partition every test file; CI runs them as parallel jobs.")
