@@ -43,10 +43,11 @@ matching score. UCI success also checks the actual unique game indices and W/D/L
 counts. Arena and UCI items also carry the game-end draw rule (#1604): an item's
 `draw_rule` (`claimable` or `threefold`; `claimable` when absent) is passed as
 `--draw-rule` to a runtime whose script has the flag, and a `threefold` item on a
-runtime without it is refused at launch. Their success also requires every arena
-result row, or every UCI game row, to record the item's rule; a row without the
-field reads as `claimable`. A bank that records another rule, or a mix of rules,
-fails the item (`arena_invalid_completion` / `match_invalid_completion`), and a
+runtime without it is refused at launch. Their success also requires the arena's
+result row (the last line of its results file, the row harvest reads), or every
+UCI game row, to record the item's rule; a row without the field reads as
+`claimable`. A row that records another rule, or UCI game rows that mix rules,
+fail the item (`arena_invalid_completion` / `match_invalid_completion`), and a
 failed item stops the queue with `QUEUE_FAILED`. Registered collectors require
 exit zero and exact qualification status.
 Partial work and failed artifacts are retained for inspection.

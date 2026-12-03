@@ -584,9 +584,13 @@ def require_realised_draw_rule(item: dict, rows: list[dict], what: str) -> None:
     (:func:`runtime_draw_rule_args`), which a runtime defining the flag some
     other way would defeat silently: a claimable item launched without the flag
     would play the runtime's default, threefold. So the realised rule is read
-    back from what the run wrote -- every arena result row and every match game
-    row from #1604 on; a row without the field predates it (claimable) -- and
-    must be the item's (MINOR 2 of the #1622 review).
+    back from what the run wrote -- the arena's result row (the last line of its
+    results file, the row :func:`harvest_results_jsonl` reads) and every match
+    game row, from #1604 on; a row without the field predates it (claimable) --
+    and must be the item's (MINOR 2 of the #1622 review). One arena row is
+    enough: the rule is in the game log's settings fingerprint, so the arena
+    refuses to resume a log under another rule, and the last row is the run
+    that finished the banked games.
 
     An invalid item rule (only a hand-edited queue can hold one: the launch
     validates it) fails that item as a ValueError rather than aborting the
