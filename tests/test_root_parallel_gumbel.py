@@ -525,12 +525,14 @@ def test_stop_mid_phase_returns_promptly_and_pool_survives() -> None:
     trials under CPU load, 2 of 100 on an ordinarily busy host, ended with zero
     visits -- while stop->return itself stayed at ~40 ms p99 either way. So the
     stop is raised from inside the evaluator after a fixed number of batches,
-    and the assertion is how many batches ran after it."""
+    and the assertions are how many batches ran after it plus one generous
+    stop->return bound (5 s), which catches a join that waits after the stop
+    without evaluating anything."""
     stop_after = 40  # > the 16 expansions: simulations have completed by then
     n_groups = 2
     stop = threading.Event()
     lock = threading.Lock()
-    seen = {"batches": 0, "at_stop": -1}
+    seen: dict[str, float] = {"batches": 0, "at_stop": -1, "stop_t": 0.0}
 
     class StopsMidPhase(_DeterministicStubEvaluator):
         def evaluate_inplace_async(self, bsz: int, *, slot: int = 0):
@@ -539,6 +541,7 @@ def test_stop_mid_phase_returns_promptly_and_pool_survives() -> None:
                 seen["batches"] += 1
                 if seen["batches"] == stop_after:
                     seen["at_stop"] = seen["batches"]
+                    seen["stop_t"] = time.monotonic()
                     stop.set()
             return out
 
@@ -563,7 +566,14 @@ def test_stop_mid_phase_returns_promptly_and_pool_survives() -> None:
         assert pool._state is not None
         legal = set(np.nonzero(pool._state.pri > 0)[0].astype(int).tolist())
         value, action = pool.run(target_sims=10_000, stop_event=stop)
+        stop_to_return = time.monotonic() - seen["stop_t"]
         assert seen["at_stop"] == stop_after, "the run ended before the stop was raised"
+  # The one wall-clock bound kept, as a MECHANISM bound: the join after a stop
+  # must not wait out a chunk or a 10k-sim phase (which the batch count cannot
+  # see: a wait with no evaluation adds no batch). Measured stop->return max
+  # 46 ms idle and under 2x CPU oversubscription, so 5 s is ~100x headroom and
+  # is not a host-speed bound.
+        assert stop_to_return < 5.0, f"run returned {stop_to_return:.1f}s after the stop"
   # Each group polls the stop between chunker steps (2 x gather sims, so about
   # two batches); at most the batch each group already has in flight may still
   # be evaluated after the stop. Measured: at most 2 in total over 100 trials,
