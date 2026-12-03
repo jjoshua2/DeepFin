@@ -1379,8 +1379,6 @@ def test_a_bank_dir_whose_pending_marker_names_another_entry_is_not_trimmed(
 
 def test_a_pinned_mismatch_is_hashed_once_until_its_files_change(tmp_path: Path,
                                                                  monkeypatch: pytest.MonkeyPatch) -> None:
-    import time
-
     module = load_script_module("bank_rolling_checkpoints.py", "bank_identity_verdict_cache")
     stage, src = _fate_stage(module, tmp_path, marker="pending")
     _tamper(stage, "trainer")
@@ -1398,8 +1396,7 @@ def test_a_pinned_mismatch_is_hashed_once_until_its_files_change(tmp_path: Path,
     assert (stage / ".bank-verdict.json").is_file()
     assert module.stage_fate(stage)[0] == module.PIN
     assert hashed == [stage]  # cached: the same files are not re-hashed
-    time.sleep(0.02)  # past the coarse clock that stamps a file's ctime
-    (stage / "trainer.pt").write_text("c")  # the files changed: verified again
+    (stage / "trainer.pt").write_text("bb")  # the files changed (longer, so not a cut): verified again
     assert module.stage_fate(stage)[0] == module.PIN
     assert hashed == [stage, stage]
     (stage / "trainer.pt").write_text("")  # shorter: a cut copy, told by its lstat alone
