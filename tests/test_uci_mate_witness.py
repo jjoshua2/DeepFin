@@ -836,6 +836,154 @@ def test_a_proven_mate_survives_a_tree_lost_beside_a_pool(monkeypatch, witness: 
         worker.close()
 
 
+class _VisitingPool(_OneDevicePool):
+    """A pool chunk that searches: backs up 1..5 visits (and a value) into
+    each of the fresh root's first ``moves`` children, then stops the go."""
+
+    def __init__(self, seeker: _CheckSeeker, moves: int) -> None:
+        super().__init__(seeker)
+        self._moves = moves
+
+    def run(self, *, tree: Any, root_id: int, root_cboard: Any,
+            stop_event: threading.Event, **kwargs: Any) -> int:
+        actions, _ = tree.get_children_visits(root_id)
+        for i, action in enumerate(actions.tolist()[:self._moves]):
+            path = np.array([root_id, tree.find_child(root_id, action)], dtype=np.int32)
+            for _ in range(i % 5 + 1):
+                tree.backprop(path, (i % 7 - 3) / 10.0)
+        return super().run(tree=tree, root_id=root_id, root_cboard=root_cboard,
+                           stop_event=stop_event, **kwargs)
+
+
+def _carried_mate_block(monkeypatch, multi_pv: int, moves: int, witness: bool):
+    """The #1687 beside-pool loss at MultiPV ``multi_pv``: returns the result,
+    the final info block (from the carried line on) and the worker's fresh
+    tree's searched root moves (index -> visits)."""
+    board = chess.Board(TWO_MATES)
+    logits = {LONG: 8.0, SHORT: -4.0}
+    primary = _LosablePrimary(board, logits)
+    pool = _VisitingPool(_CheckSeeker(board, logits), moves)
+
+    def lose_primary(worker, _board, *, before: bool) -> None:
+        if before:
+            worker._pucv_pool = pool
+            primary.lost = True
+        elif witness:
+            raise SolvedRootWitnessUnavailable(
+                {0: 1}, (None, None, None, None, worker._tree, [worker._root_id]), {}, {0: 0},
+            )
+
+    _first_hunt_chunk_then(monkeypatch, lose_primary)
+    lines, info_cb = _info_collector()
+    worker = SearchWorker(primary, device="cpu", chunk_sims=64, n_walkers=1,
+                          walker_gather=8, gumbel_cfg=_gumbel())
+    worker.set_multi_pv(multi_pv)
+    try:
+        result = worker.run(board.copy(), stop_event=threading.Event(), deadline=Deadline(30_000),
+                            max_nodes=6000, mate_moves=2, info_cb=info_cb)
+        assert worker._primary_failed  # the real recovery ran
+        assert pool.chunks
+        tree, root = worker._tree, worker._root_id
+        assert tree is not None
+        assert root is not None
+        actions, visits = tree.get_children_visits(root)
+        searched = {int(a): int(v) for a, v in zip(actions.tolist(), visits.tolist(), strict=True)
+                    if v > 0}
+    finally:
+        worker.close()
+    carried = max(i for i, f in enumerate(lines)
+                  if f.get("string") == "mate proven before the search tree was replaced")
+    return result, lines[carried:], searched
+
+
+@pytest.mark.parametrize("witness", [False, True], ids=["chunk", "witness"])
+@pytest.mark.parametrize("multi_pv", [3, 60])
+def test_a_carried_mates_final_block_has_every_multipv_line(
+    monkeypatch, multi_pv: int, witness: bool,
+) -> None:
+    """#1700: under MultiPV a carried answer's final block was its one line.
+    It is the carried line as `multipv 1` (the move bestmove plays), then the
+    fresh tree's searched lines minus the carried move, most visited first,
+    as `multipv 2..k` -- at MultiPV 60 as many as the fresh tree searched."""
+    board = chess.Board(TWO_MATES)
+    result, block, searched = _carried_mate_block(monkeypatch, multi_pv, 12, witness)
+    assert (result.bestmove_uci, result.score_mate) == (LONG, 3)
+    assert (block[0]["multipv"], block[0]["pv"], block[0]["score_mate"]) == (1, result.pv, 3)
+    def board_index(uci: str) -> int:
+        index = _uci_to_index(board, uci)
+        assert index is not None, uci
+        return index
+
+    long_idx = board_index(LONG)
+    others = {a: v for a, v in searched.items() if a != long_idx}
+    assert 3 <= len(others) < multi_pv or multi_pv == 3  # fills MultiPV 3, not 60
+    rest = block[1:]
+    assert len(rest) == min(multi_pv - 1, len(others)), (len(rest), others)
+    assert [f["multipv"] for f in rest] == list(range(2, 2 + len(rest)))
+    heads = [board_index(f["pv"][0]) for f in rest]
+    assert len(set(heads)) == len(heads)
+    assert long_idx not in heads
+    assert all(h in others for h in heads)
+    visits = [others[h] for h in heads]
+    assert visits == sorted(visits, reverse=True), visits
+    assert min(visits) >= max((v for a, v in others.items() if a not in heads), default=0)
+    for f in rest:
+        assert f["score_mate"] is None
+        assert f["score_cp"] is not None
+        b = board.copy()
+        for uci in f["pv"]:
+            move = chess.Move.from_uci(uci)
+            assert move in b.legal_moves, f["pv"]
+            b.push(move)
+
+
+def test_a_carried_mate_with_no_searched_fresh_moves_adds_no_lines(monkeypatch) -> None:
+    """The fresh tree searched nothing before the stop: no other line has a
+    searched score, so the block is the carried line alone -- not the fresh
+    root's unvisited children at its default value."""
+    result, block, searched = _carried_mate_block(monkeypatch, 3, 0, False)
+    assert searched == {}
+    assert (result.bestmove_uci, result.score_mate) == (LONG, 3)
+    assert [(f["multipv"], f["pv"]) for f in block] == [(1, result.pv)]
+
+
+def test_a_carried_mates_other_lines_stay_inside_searchmoves() -> None:
+    """Reviewer R2 on #1713: lines 2..k after a carried line are drawn from
+    the go's `searchmoves` only -- visited moves inside the subset, minus the
+    carried move. A subset holding only the carried move adds no line."""
+    board = chess.Board()
+    worker = _mate_worker(1, fen=chess.STARTING_FEN)
+    worker.set_multi_pv(8)
+    try:
+        worker.run(board.copy(), stop_event=threading.Event(), deadline=Deadline(30_000),
+                   max_nodes=512)
+        tree, root = worker._tree, worker._root_id
+        assert tree is not None
+        assert root is not None
+        actions, visits = tree.get_children_visits(root)
+        by_visits = [int(a) for a, v in sorted(zip(actions.tolist(), visits.tolist(), strict=True),
+                                               key=lambda av: -av[1]) if v > 0]
+        unvisited = [int(a) for a, v in zip(actions.tolist(), visits.tolist(), strict=True) if v == 0]
+        assert len(by_visits) >= 6  # visited moves outside the subset exist
+        assert unvisited
+        carried = by_visits[0]
+        carried_uci = next(m.uci() for m in board.legal_moves if _uci_to_index(board, m.uci()) == carried)
+        inside = {by_visits[2], by_visits[4]}
+
+        def other_lines(allowed: set[int]) -> list[dict[str, Any]]:
+            lines, info_cb = _info_collector()
+            worker._emit_pv_info(info_cb, board, 0.0, 512, 0, None,
+                                 allowed_root_indices=allowed, after_line=carried_uci)
+            return lines
+
+        lines = other_lines({carried, *inside, unvisited[0]})
+        assert [f["multipv"] for f in lines] == [2, 3]
+        assert {_uci_to_index(board, f["pv"][0]) for f in lines} == inside
+        assert other_lines({carried}) == []
+    finally:
+        worker.close()
+
+
 def _delivers(board: chess.Board, pv: tuple[str, ...], mate: int) -> bool:
     b = board.copy()
     for uci in pv:
