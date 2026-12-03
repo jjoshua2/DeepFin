@@ -171,7 +171,7 @@ def test_the_live_checkout_is_told_not_to_rebuild(tmp_path: Path, layout: str) -
     message = conftest.stale_extension_message(["x: stale"], live=True)
     assert "do NOT rebuild here" in message
     assert "Rebuild them here" not in message
-    assert conftest.is_live_checkout(Path("/home/josh/projects/chess"))
+    assert conftest.is_live_checkout(conftest._LIVE_CHECKOUT)
     (root / ".git" / "HEAD" if layout == "checkout" else tmp_path / "gitdir" / "HEAD").write_text(
         "ref: refs/heads/main\n")
     assert not conftest.is_live_checkout(root)

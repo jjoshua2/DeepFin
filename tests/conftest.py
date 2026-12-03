@@ -240,7 +240,7 @@ def stale_extension_problems(root: Path, env: Mapping[str, str]) -> list[str]:
 
 
 # The pinned live deployment (CLAUDE.md): running runtimes pin its .so files by hash.
-_LIVE_CHECKOUT = Path("/home/josh/projects/chess")
+_LIVE_CHECKOUT = Path.home() / "projects" / "chess"  # the pinned live deployment
 _LIVE_BRANCH_PREFIX = "refs/heads/ops/live-"
 
 
@@ -267,7 +267,7 @@ def stale_extension_message(problems: Sequence[str], *, live: bool = False) -> s
     if live:
         remedy = [
             "This is the pinned LIVE checkout: do NOT rebuild here (running runtimes pin these .so files "
-            "by hash). Run the tests from a worktree under /home/josh/projects/chess-worktrees/ instead.",
+            "by hash). Run the tests from a worktree under ~/projects/chess-worktrees/ instead.",
         ]
     else:
         remedy = [
