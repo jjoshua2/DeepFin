@@ -58,6 +58,7 @@ GPU_ENTRY_POINT_NAMES: frozenset[str] = frozenset({
     "bt4_history_sensitivity.py",
     "bt4_joint_experiment.py",
     "bt4_joint_readout.py",
+    "bt4_node_odds_match.py",
     "bt4_npz_exec_guard.py",
     "bt4_one_epoch_screen.py",
     "bt4_own_game_teacher_source.py",
