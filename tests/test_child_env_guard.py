@@ -114,7 +114,7 @@ import re
 import tokenize
 from pathlib import Path
 
-from tests._child_env import GPU_FREE, gpu_free_env
+from tests._child_env import GPU_FREE, SUITE_ENV_KEYS, gpu_free_env
 
 TESTS = Path(__file__).resolve().parent
 _SUBPROCESS_CALLS = {"run", "Popen", "check_output", "check_call", "call"}
@@ -1296,7 +1296,8 @@ def test_every_waiver_in_the_suite_names_its_reason() -> None:
 def test_gpu_free_env_adds_both_variables_and_overrides_a_visible_gpu() -> None:
     assert GPU_FREE == {"CUDA_VISIBLE_DEVICES": "", "PYTORCH_NVML_BASED_CUDA_CHECK": "1"}
     env = gpu_free_env({"PATH": "/bin", "CUDA_VISIBLE_DEVICES": "0"})
-    assert env == {"PATH": "/bin", "CUDA_VISIBLE_DEVICES": "", "PYTORCH_NVML_BASED_CUDA_CHECK": "1",
-                   "OMP_WAIT_POLICY": os.environ.get("OMP_WAIT_POLICY") or "PASSIVE"}
+    suite = {k: os.environ[k] for k in SUITE_ENV_KEYS if os.environ.get(k)}
+    suite.setdefault("OMP_WAIT_POLICY", "PASSIVE")
+    assert env == {**suite, "PATH": "/bin", "CUDA_VISIBLE_DEVICES": "", "PYTORCH_NVML_BASED_CUDA_CHECK": "1"}
     # The child's own OpenMP wait policy wins over the suite's (tests/conftest.py).
     assert gpu_free_env({"OMP_WAIT_POLICY": "ACTIVE"})["OMP_WAIT_POLICY"] == "ACTIVE"
