@@ -228,6 +228,21 @@ def test_positive_clock_decisive_root_plays_on_in_actual_adjudicator():
     assert state.strict_tb_witnesses[0].origin == "TB_ADJUDICATED"
 
 
+@pytest.mark.parametrize("rule", ["threefold", "claimable"])
+def test_strict_collect_adjudication_ignores_the_search_probes_dtz_bound(rule):
+    # Review of #1622's follow-up, MINOR 2: the strict collect adjudicates
+    # through rule50_match_status_given, so the search probe's DTZ draw bound
+    # (|dtz| + clock = 110 >= 101 here) must not reach it. The game plays on.
+    board = chess.Board("4k1n1/8/8/8/8/8/8/3QK1N1 w - - 90 1")
+    tb = session(SyntheticTables(wdl=2, dtz=20))
+    assert tb.resolve_if_decided(board, move_offset=0, draw_rule=rule) is None
+    assert tb.resolve(board, move_offset=0, draw_rule=rule).origin == "UNRESOLVED"
+    state = state_for(board, owner=session(SyntheticTables(wdl=2, dtz=20)))
+    state.game = GameConfig(**STRICT, draw_rule=rule)
+    assert manager._tb_adjudicate_active_games(state) == 0
+    assert state.done_arr == [0]
+
+
 def test_a_merely_claimable_position_is_not_natural_under_threefold():
     # CYCLE + 3 plies: the current position is a 2-fold and the next move would
     # make a third occurrence -- claimable, not a threefold (#1604).

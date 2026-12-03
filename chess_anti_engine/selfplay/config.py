@@ -452,7 +452,8 @@ class GameConfig:
   # Game-end draw rule (utils/claimable_outcome.DRAW_RULES, issue #1604).
   # "threefold": drawn only once the position HAS occurred three times, or at
   # clock 100 -- the rule the native C board ends every game on, so it is what
-  # the default (theoretical_wdl) route has always played. "claimable" (the
+  # the native route (rule50_v1 or theoretical_wdl) has always played. Its TB
+  # adjudication does not read this field. "claimable" (the
   # strict rule50_match_v1 route's legacy rule): drawn as soon as the side to
   # move COULD claim. Only the strict route reads it; the native route refuses
   # "claimable" rather than accept and ignore it.

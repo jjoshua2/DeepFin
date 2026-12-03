@@ -198,10 +198,15 @@ def rule50_leaf_status(
     ``<= 100`` rule claimed a win at ``8/8/8/5K2/1n5k/8/8/2R5 w - - 98`` that a
     play-out shows is a draw (the root now shares this edge:
     :func:`_wdl_adjusted_for_rule50`).
-    The UCI leaf probe (``uci/tb_leaf.CLeafProbe``) passes it; no caller in
-    this module does. Without it (the python-chess selfplay probe, where a DTZ
-    probe per leaf is too slow) it stays unresolved: lc0's clock-0 rule. A DTZ
-    that contradicts the WDL is unresolved.
+    The UCI leaf probe (``uci/tb_leaf.CLeafProbe``) passes it. In this module
+    only :func:`rule50_match_status_and_dtz_draw` does, the strict probe's
+    DTZ, and it reads only the DRAW answer (2), as a search-leaf value under
+    a non-legacy draw rule, never as an adjudication status or a solved
+    node; it reaches the DTZ only at a positive clock, so the clock-0 clause
+    of :func:`_rule50_dtz_edge` never applies to it. Without it (the legacy
+    python-chess selfplay probe, where a DTZ probe per leaf is too slow) it
+    stays unresolved: lc0's clock-0 rule. A DTZ that contradicts the WDL is
+    unresolved.
 
     ⚑ The DTZ only bounds the 50-move rule. At a positive clock the game
     since the last zeroing move can still be repeated into a threefold claim
@@ -295,12 +300,40 @@ def rule50_match_status_given(
     ``natural``, the position's outcome under the game's draw rule
     (``claimable_outcome.outcome_for_rule``), so it is not computed twice for
     one position."""
+    return rule50_match_status_and_dtz_draw(board, tablebase, natural, max_pieces=max_pieces)[0]
+
+
+def rule50_match_status_and_dtz_draw(
+    board: chess.Board,
+    tablebase: chess.syzygy.Tablebase,
+    natural: chess.Outcome | None,
+    *,
+    max_pieces: int = 6,
+) -> tuple[int | None, bool]:
+    """``rule50_match_status_given``'s status, plus whether an unresolved
+    status (None) is nonetheless a certain draw by the DTZ already read.
+
+    The second value is the draw direction of :func:`rule50_leaf_status`: a
+    positive-clock ±2 whose ``|dtz| + clock >= 101`` cannot be won in the moves
+    left (a stored DTZ is never long, so the real distance cannot be shorter).
+    Only that direction: a repetition can only add draws, so it stays a draw
+    under any game history, while the decisive direction (``<= 99``) does not
+    (see there). At clock 99 it leaves only ``|dtz| == 1`` unresolved -- a mate
+    or zeroing win on the next ply -- so it never calls a mate drawn that the
+    fifty-move claim would deny, nor anything won.
+
+    It is a search-leaf VALUE, never a status: adjudication does not use it
+    (the game plays on, "positive-clock decisive results stay unresolved"), so
+    a search that proved such a leaf solved could reach a root that strict
+    adjudication leaves open with no proven move to play (review of the
+    #1622 follow-up, MINOR 1: ``8/8/8/8/8/8/4PK1p/1k6 w - - 98``). Only
+    :class:`SyzygyProbe` under a non-legacy rule reads it."""
     if natural is not None:
         if natural.winner is None:
-            return 2
-        return 1 if natural.winner == board.turn else -1
+            return 2, False
+        return (1 if natural.winner == board.turn else -1), False
     if chess.popcount(board.occupied) > max_pieces or board.castling_rights:
-        return None
+        return None, False
     try:
         wdl = int(tablebase.probe_wdl(board))
         dtz = int(tablebase.probe_dtz(board))
@@ -311,12 +344,14 @@ def rule50_match_status_given(
     if wdl == 0:
         if dtz != 0:
             raise MatchTablebaseError(f"WDL/DTZ mismatch: {board.fen()}")
-        return 2
+        return 2, False
     if (wdl > 0) != (dtz > 0) or dtz == 0:
         raise MatchTablebaseError(f"WDL/DTZ sign mismatch: {board.fen()}")
     if (abs(wdl) == 2 and abs(dtz) > 100) or (abs(wdl) == 1 and abs(dtz) <= 100):
         raise MatchTablebaseError(f"WDL/DTZ magnitude mismatch: {board.fen()}")
-    return rule50_status_from_wdl(wdl, board.halfmove_clock)
+    status = rule50_status_from_wdl(wdl, board.halfmove_clock)
+    dtz_draw = status is None and rule50_leaf_status(wdl, board.halfmove_clock, dtz=lambda: dtz) == 2
+    return status, dtz_draw
 
 
 def rule50_match_result(
@@ -790,7 +825,15 @@ class SyzygyProbe:
     Under ``claimable`` such a leaf is a proven draw, as the game would be;
     under ``threefold`` it is not (``6k1/8/6K1/8/8/8/8/R7 w - - 99`` still has
     Ra8#), so a strict selfplay or arena game under ``threefold`` must pass its
-    rule or the search prunes wins its own game would allow.
+    rule or the search prunes wins its own game would allow. Under a non-legacy
+    rule the probe also writes the DTZ draw bound's value
+    (:func:`rule50_match_status_and_dtz_draw`): a positive-clock ±2 leaf whose
+    ``|dtz| + clock >= 101`` gets the draw logits, so at clock 99 only
+    ``|dtz| == 1`` keeps the net's WDL (``8/8/8/8/8/2k5/8/K6q w - - 99`` is
+    valued a draw under both rules). It is not marked solved, as strict
+    adjudication would not end the game there; under ``claimable`` the
+    clock-99 leaf is still a solved claim draw, and every other leaf the
+    bound covers keeps the net's WDL, as before.
     """
 
     def __init__(
@@ -915,8 +958,20 @@ class SyzygyProbe:
             self.probes += 1
             if self._rule50_aware:
                 board = chess.Board(cb.fen())
-                status = rule50_match_status(board, tb, max_pieces=max_pieces, draw_rule=self.draw_rule)
+                status, dtz_draw = rule50_match_status_and_dtz_draw(
+                    board, tb, outcome_for_rule(board, self.draw_rule), max_pieces=max_pieces,
+                )
                 if status is None:
+                    # Under a non-legacy rule the clock-99 claim no longer
+                    # draws the leaf; the DTZ bound keeps the draws that are
+                    # certain anyway (MINOR 1 of the #1622 review) -- as a
+                    # value only, never solved_out: strict adjudication plays
+                    # such a position on, so a solved one could become a
+                    # reused root with no proven move (MINOR 1 of its
+                    # follow-up's review). The legacy probe stays byte-identical.
+                    if dtz_draw and self.draw_rule != DRAW_RULE_CLAIMABLE:
+                        wdl[i] = _DRAW_LOGITS
+                        hits += 1
                     continue
                 if status == 1:
                     wdl[i] = _WIN_LOGITS

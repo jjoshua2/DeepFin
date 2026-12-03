@@ -3530,11 +3530,14 @@ class SearchWorker:
         _actions, visits = self._tree.get_children_visits(self._root_id)
         return int(visits.sum())
 
-    def _root_visit_snapshot(self) -> tuple[int, int | None, int]:
-        """``(tree identity, root id, root visits)`` before a chunk."""
-        return id(self._tree), self._root_id, self._root_visit_total()
+    def _root_visit_snapshot(self) -> tuple[int, int | None, int | None, int]:
+        """``(tree identity, root id, tree repetition rule, root visits)``
+        before a chunk."""
+        tree = self._tree
+        rule = None if tree is None else int(tree.get_repetition_rule())
+        return id(tree), self._root_id, rule, self._root_visit_total()
 
-    def _root_visits_added(self, before: tuple[int, int | None, int]) -> int:
+    def _root_visits_added(self, before: tuple[int, int | None, int | None, int]) -> int:
         """Simulations a chunk really completed: the root's visit growth.
 
         Every completed simulation backs up through exactly one root child, so
@@ -3543,9 +3546,18 @@ class SearchWorker:
         fresh root the C runner allocated because the carried one was narrowed
         (`searchmoves`, winning-root draw prune), lost a legal action, or no
         longer matched the root history context — the new root's visits all
-        came from this chunk, so count them from 0."""
-        tree_id, root_id, visits = before
-        if id(self._tree) != tree_id or self._root_id != root_id:
+        came from this chunk, so count them from 0.
+
+        A changed repetition rule is such a root even at the same tree object
+        and root id: `run_gumbel_root_many_c` rebuilds a carried tree searched
+        under the other rule IN PLACE (`tree.reset()`, ids renumbered from 0),
+        so a `searchmoves` chunk under `in_tree_twofold` after a walker / PUCV
+        search re-roots at id 0 with fewer visits than the old root had, and
+        the difference read as 0 sims -- a `no_progress` stop at 0 nodes."""
+        tree_id, root_id, rule, visits = before
+        tree = self._tree
+        if (id(tree) != tree_id or self._root_id != root_id
+                or (tree is not None and int(tree.get_repetition_rule()) != rule)):
             return self._root_visit_total()
         return max(0, self._root_visit_total() - int(visits))
 
@@ -3853,11 +3865,13 @@ class SearchWorker:
         the current tree without rebuilding it. `run_gumbel_root_many_c`
         resets a carried tree IN PLACE when its repetition rule is not the
         configured one (#1593): same object, every node renumbered from 0. The
-        walker / PUCV / pool paths build their trees under the default rule
-        whatever `RepetitionDraw` says, so with `in_tree_twofold` a hunt there
-        would rebuild on its first chunk -- and, after the lost hunt's re-proof,
-        again on the next one. It is not started: the go answers the proven
-        (longer) mate at its bound, as before the hunt existed. Classic Gumbel
+        walker / PUCV / pool descents build their trees under the default rule
+        whatever `RepetitionDraw` says, so with `in_tree_twofold` a hunt on such
+        a tree would rebuild on its first chunk -- and, after the lost hunt's
+        re-proof, again on the next one. It is not started: the go answers the
+        proven (longer) mate at its bound, as before the hunt existed. A tree a
+        `go ... searchmoves` chunk rebuilt under `in_tree_twofold` keeps that
+        rule while it is carried, so the hunt does run on it. Classic Gumbel
         applies the configured rule every chunk, so its tree always matches."""
         tree = self._tree
         return tree is not None and (
@@ -3885,7 +3899,7 @@ class SearchWorker:
         tree, home = self._tree, self._root_id
         assert tree is not None
         assert home is not None
-        actions, _ = tree.get_children_visits(home)
+        actions, home_visits = tree.get_children_visits(home)
         status = {
             int(a): int(tree.get_solved_status(tree.find_child(home, int(a))))
             for a in actions.tolist()
@@ -3909,6 +3923,7 @@ class SearchWorker:
         hunt = _MateHunt(
             tree=tree, home_root=int(home), home_support=allowed_root_indices,
             pad=pads[:1], home_actions=frozenset(int(a) for a in actions.tolist()),
+            home_visits=int(home_visits.sum()),
             best_mate=best, best_root=int(home), best_support=allowed_root_indices,
             owns_lead=self._info_lead_move is None,
         )
@@ -5425,16 +5440,20 @@ def _mate_hunt_note(hunt: _MateHunt, mate_moves: int, *, started: bool) -> str:
 
 def _mate_hunt_home_intact(tree: MCTSTree, hunt: _MateHunt) -> bool:
     """Whether ``hunt.home_root`` still names the solved root the hunt started
-    from. Only group roots are searched during a hunt, so nothing grows or
-    rewires that node and its child actions are a fingerprint. After an
-    in-place reset the id is past ``node_count`` (unexpanded) or names a
-    rebuilt node -- with a fresh tree the first group's narrowed root, whose
-    support is a strict subset (a group never holds the proven win)."""
+    from. Only group roots are searched during a hunt (each a node of its own,
+    `add_root`), so nothing grows or rewires that node and its child actions
+    and visit total are a fingerprint. After an in-place reset the id is past
+    ``node_count`` (unexpanded) or names a rebuilt node -- with a fresh tree the
+    first group's narrowed root, whose support is a strict subset (a group
+    never holds the proven win); a deeper rebuilt node can be the same
+    position by transposition, with the same actions, and is told apart by its
+    visits."""
     home = hunt.home_root
     if not tree.is_expanded(home):
         return False
-    actions, _ = tree.get_children_visits(home)
-    return frozenset(int(a) for a in actions.tolist()) == hunt.home_actions
+    actions, visits = tree.get_children_visits(home)
+    return (frozenset(int(a) for a in actions.tolist()) == hunt.home_actions
+            and int(visits.sum()) == hunt.home_visits)
 
 
 def _mates_in_one(board: chess.Board, action: int) -> bool:
@@ -5461,10 +5480,13 @@ class _MateHunt:
     home_root: int
     home_support: set[int] | None
     pad: list[int]
-    # The solved root's child actions at the start: an in-place `tree.reset()`
-    # keeps the object but renumbers every node, so `home_root` then names
-    # another node (see `_park_mate_hunt`).
-    home_actions: frozenset[int] = frozenset()
+    # The solved root's child actions and their visit total at the start: an
+    # in-place `tree.reset()` keeps the object but renumbers every node, so
+    # `home_root` then names another node (`_mate_hunt_home_intact`). Required:
+    # an empty default fingerprint would match no real root, and a forgotten
+    # argument would read as a lost hunt rather than fail.
+    home_actions: frozenset[int]
+    home_visits: int
     best_mate: int | None = None
     best_root: int = -1
     best_support: set[int] | None = None

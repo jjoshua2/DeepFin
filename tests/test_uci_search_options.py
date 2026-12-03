@@ -1457,8 +1457,11 @@ def test_every_live_row_on_a_puct_path_is_read_off_the_descent_object() -> None:
                 if inert_reason(o, path, values) is None
             }
   # `chunk_sims` / `minibatch_size` / `root_noise_scale` are worker fields the
-  # search reads directly, so the worker IS their live object.
-            worker_owned = {"chunk_sims", "minibatch_size", "root_noise_scale"}
+  # search reads directly, so the worker IS their live object. So is
+  # `repetition_draw`: the PUCT descent never reads it (`scope_note`); what does
+  # -- the `searchmoves` Gumbel chunks and the `go mate` hunt gate -- reads the
+  # worker's config.
+            worker_owned = {"chunk_sims", "minibatch_size", "root_noise_scale", "repetition_draw"}
             unwitnessed = live - set(_PUCT_DESCENT_FIELDS) - worker_owned
             assert not unwitnessed, (
                 f"on path={path} these are certified [LIVE] but the readback "

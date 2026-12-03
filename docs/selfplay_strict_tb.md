@@ -35,6 +35,18 @@ claim policy (`claim_draw=True`: drawn as soon as the side to move could claim)
 and is accepted only on this strict route. The in-search rule50-aware probe
 (`SyzygyProbe(rule50_aware=True, draw_rule=...)`) follows the same rule: under
 `claimable` a clock-99 leaf is a claim draw, under `threefold` it is probed.
+Under `threefold` the probe also gives the draw VALUE to any positive-clock ±2
+leaf whose `|dtz| + clock >= 101`, a win that cannot fit the moves left (the
+draw direction of `rule50_leaf_status`; `rule50_match_status_and_dtz_draw`).
+So the two rules' searches differ at every positive clock, not only at the game
+end; the `claimable` search is unchanged. It is never a solved status: the
+game's adjudication plays such a position on, and a solved draw could become a
+reused root with no proven move to play. Strict `threefold` collects (and
+`arena_standard.py --syzygy` runs) from #1622's merge (`fd27265ab`) until the
+follow-up that added it (2026-12-03) searched those leaves with the net's WDL.
+A `simple_rl` collect's plan carries the code identity, so a resume across the
+change is refused (`--redo` collects the generation anew); the arena binds it
+into its fingerprint (`syzygy_leaf_dtz_draw`).
 The shared conservative rule50 primitive treats cursed/blessed WDL ±1 as draw;
 decisive ±2 is qualified at a reset clock. Positive-clock decisive results stay
 unresolved and play on. At a fixed cap, unresolved attempts emit **no replay

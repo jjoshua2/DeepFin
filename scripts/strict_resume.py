@@ -11,10 +11,10 @@ then prints the step, how many model tensors equal the saved ones and the
 
 It changes neither the checkpoint folder nor the replay directory. Build the
 folder from copied sidecars plus symlinked ``trainer.pt`` and ``holdout.npz``.
-``--replay-dir`` runs the read-only replay check (``verify_replay_identity``),
-never the resume step ``_check_replay_identity``, which can delete a shard; it
-prints a ``WARNING:`` line when that resume step would delete one and when the
-result needs checking (no overlap). ``--resave-dir`` is the one write: the
+``--replay-dir`` runs the read-only replay check (``verify_replay_identity``;
+the resume step never deletes either); it prints a ``WARNING:`` line for a
+half-deleted oldest shard the resume will accept and leave in place, and when
+the result needs checking (no overlap). ``--resave-dir`` is the one write: the
 restored trainer, saved with this checkout's ``Trainer.save`` into a folder
 that does not exist yet or is empty (anything else is refused, the checkpoint
 folder included).
@@ -156,9 +156,10 @@ def _replay_check(replay_dir: Path, record: dict | None) -> int:
         )
     elif check.half_deleted is not None:
         print(
-            f"WARNING: the resume will DELETE {check.half_deleted} (reads 0 of its "
+            f"WARNING: {check.half_deleted} reads 0 of its "
             f"{check.half_deleted_recorded_rows} recorded rows, files missing: an "
-            "unfinished trim)."
+            "unfinished trim. The resume accepts it and leaves it in place (it never "
+            "deletes); the buffer opens it at 0 rows."
         )
     return 0
 
