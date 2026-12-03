@@ -32,6 +32,17 @@ from chess_anti_engine.uci.search import SearchWorker
 
 LOST = [-8.0, 0.0, 8.0]  # every position looks lost for the side to move
 WON = [8.0, 0.0, -8.0]
+# Cached root values on the W-L scale (`_UNSEARCHED_LOST_DRAW_Q` is -0.5).
+NEAR_ZERO_LOSS = [0.0, 0.0, 0.03]  # v = -0.010
+MILD_LOSS = [0.0, 0.0, 0.85]  # v = -0.309
+CLEAR_LOSS = [0.0, 0.0, 4.0]  # v = -0.947
+# Black's queen can stalemate the bare white king (Qc7). Seed 0's prior: Qd6.
+QUEEN_STALEMATES = ("K7/4q3/8/2k5/8/8/8/8 b - - 0 1", 0, "e7d6", "e7c7")
+# 50-move clock at 98: Nd8+ forces the 50-move draw; c5 is +678 for Stockfish
+# (#1711 review). Seed 0's prior: c5.
+RULE50_DRAW = (
+    "8/rkp5/pp2Np2/3n3p/2PPK1nP/P6Q/2P1PB2/2R2BrR w - - 98 40", 0, "c4c5", "e6d8",
+)
 # White is in check; only bxa7 (stalemate) does not lose. Seed 1's prior: d3a3.
 ESCAPE = ("8/q7/1P6/8/8/3Q4/8/K1k5 w - - 0 1", 1, "d3a3", "b6a7")
 # Qg6 stalemates. Seed 5's prior: c2g6.
@@ -82,6 +93,40 @@ def test_a_lost_looking_root_answers_its_on_board_draw() -> None:
         assert raw.uci() == prior  # fixture: the prior's top move loses
         assert worker.root_policy_bestmove(board) == draw
         assert worker.root_policy_bestmove(board, searchmoves=(prior,)) == prior
+    finally:
+        worker.close()
+
+
+@pytest.mark.parametrize("value", [NEAR_ZERO_LOSS, MILD_LOSS], ids=["near_zero", "mild"])
+def test_a_value_that_is_not_clearly_lost_takes_no_draw(value: list[float]) -> None:
+    """The draw rule reads the cached value against `_UNSEARCHED_LOST_DRAW_Q`,
+    not its sign: near 0 the sign is noise (the #1711 review's Qc7 / Nd8+)."""
+    for fen, seed, prior, draw in (QUEEN_STALEMATES, RULE50_DRAW):
+        worker, board = _cached(fen, seed, value)
+        try:
+            raw = worker._root_policy_move(board, None)
+            assert raw is not None
+            assert raw.uci() == prior
+            assert worker.root_policy_bestmove(board) == prior, (fen, draw)
+        finally:
+            worker.close()
+
+
+def test_a_clearly_lost_value_takes_the_forced_50_move_draw() -> None:
+    fen, seed, _prior, draw = RULE50_DRAW
+    worker, board = _cached(fen, seed, CLEAR_LOSS)
+    try:
+        assert worker.root_policy_bestmove(board) == draw
+    finally:
+        worker.close()
+
+
+def test_mating_material_against_a_bare_king_never_takes_the_draw() -> None:
+    """Whatever the value says: a queen against a bare king does not stalemate."""
+    fen, seed, prior, _draw = QUEEN_STALEMATES
+    worker, board = _cached(fen, seed, CLEAR_LOSS)
+    try:
+        assert worker.root_policy_bestmove(board) == prior
     finally:
         worker.close()
 
@@ -212,5 +257,54 @@ def test_the_watchdog_before_the_first_chunk_answers_the_drawing_move(
         assert prior != draw
     finally:
         evaluator.release.set()
+        engine.close()
+        worker.close()
+
+
+# --- no cached evaluation: `first_legal` still takes a mate in one -------------
+
+
+def test_the_legal_fallback_takes_a_mate_in_one() -> None:
+    fen, _seed, first = MATE_IN_ONE
+    board = chess.Board(fen)
+    assert next(iter(board.legal_moves)).uci() == first  # fixture: not the mate
+    answer = engine_module._legal_fallback_move(board, ())
+    after = board.copy()
+    after.push_uci(answer)
+    assert after.is_checkmate()
+    assert engine_module._legal_fallback_move(board, (first,)) == first
+
+
+def test_the_watchdog_with_no_cached_eval_answers_the_mate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The search is stuck before its root evaluation (and before its own
+    mate-in-one shortcut): no PV, no tree, no cached prior, so the watchdog's
+    last source answers -- `first_legal`, which now takes the mate."""
+    fen, seed, first = MATE_IN_ONE
+    out = _Out()
+    monkeypatch.setattr(engine_module, "sys", SimpleNamespace(stdout=out, stderr=sys.stderr))
+    worker = _worker(_evaluator(seed, None))
+    release = threading.Event()
+
+    def stuck_run(*_a: Any, **_k: Any) -> Any:
+        assert release.wait(30)
+        raise RuntimeError("released")
+
+    monkeypatch.setattr(worker, "run", stuck_run)
+    engine = Engine(worker, options=EngineOptions())
+    try:
+        engine.dispatch(parse_command(f"position fen {fen}"))
+        engine.dispatch(parse_command("go movetime 300"))
+        answer = out.wait_bestmove()
+        board = chess.Board(fen)
+        board.push_uci(answer)
+        assert board.is_checkmate(), answer
+        assert answer != first
+        fired = [ln for ln in out.lines if "deadline watchdog" in ln]
+        assert len(fired) == 1, out.lines
+        assert f"source=first_legal move={answer}" in fired[0], fired
+    finally:
+        release.set()
         engine.close()
         worker.close()

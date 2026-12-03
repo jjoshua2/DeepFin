@@ -344,7 +344,7 @@ nothing.
   (`info string clock too short to search: ... source=... move=...`) from the
   reused tree, the previous search's choice for this position, the cached root
   policy, one fresh root evaluation if the clock allows it, or the first legal
-  move, in that order. That is not a fault: it is not counted in
+  move (a mate in one first; section 8), in that order. That is not a fault: it is not counted in
   `bestmove_fallback_used`. Without an explicit `nodes`, `depth` or `mate`
   bound the same at-once answer starts earlier: once the clock less
   `MoveOverheadMs` cannot pay for one minimal search, or for the minimal
@@ -692,12 +692,20 @@ first legal move, and says so on an `info string` with
 fresh, is the network's top legal move after the board checks a search makes
 at the root without a tree, all on the legal moves (about 0.2 ms): a move that
 mates at once is played; when the network's root value says the side to move is
-losing, the move that forces a draw on the board (the moves listed in section 5:
-stalemate, insufficient material, 50-move clock at 100, a third repetition, or
-the clock left at 99 with every reply drawn; not one after which the opponent
-may merely claim) with the highest policy is played; when it says the side to
-move is winning, a move that draws at once or lets the opponent claim is not
-played while at least two other moves remain (the search's own rule).
+clearly losing (p(win) - p(loss) at or below -0.5, a judgment threshold for an
+answer no search checked: near 0 the value's sign is noise), the move that
+forces a draw on the board (the moves listed in section 5: stalemate,
+insufficient material, 50-move clock at 100, a third repetition, or the clock
+left at 99 with every reply drawn; not one after which the opponent may merely
+claim) with the highest policy is played, but never when the side to move has
+mating material and the opponent only its king; when the value is above 0, a
+move that draws at once or lets the opponent claim is not played while at least
+two other moves remain (the search's own rule). The value is the network's
+evaluation of the root, tablebase-corrected only when the search cached it with
+the tablebases loaded (the fresh evaluation never is). The first legal move
+(`source=first_legal`, used when there is no evaluation at all) is a move that
+mates at once if there is one, else the first legal move; no value rule applies
+to it.
 These lines mean something went wrong and are worth a report:
 
 - `info string search error: ...`, followed by
@@ -726,7 +734,7 @@ position (its root, recorded between chunks at most every 0.2 s once its
 most-visited move has 8 visits, so it can be the running search's own choice),
 the cached root policy with its board checks
 (above), the previous search's choice for the positions two plies on, or the
-first legal move (no fresh evaluation). No in-search line is printed in the
+first legal move (a mate in one first; no fresh evaluation). No in-search line is printed in the
 first second of a search, so a clocked move with a shorter budget that stalls
 is answered by one of the later sources: before the first chunk completes, on a
 fresh root, that is normally the cached root policy.
