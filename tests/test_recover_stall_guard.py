@@ -62,6 +62,10 @@ WATCHDOG_PY = SCRIPTS / "train_watchdog.py"
 REFUSE_EXIT = 7
 # recover_stall.sh's refusal when another checkout's run is in its way.
 NOT_THIS_RUN_EXIT = 8
+# recover_stall.sh's status when its `train.sh start` refuses or fails.
+RESTART_FAILED_EXIT = 9
+# The restart with no launch record: the config train.sh would use anyway.
+DEFAULT_START = "start --config configs/pbt2_small.yaml"
 
 
 def _stub(path: Path, body: str) -> None:
@@ -149,13 +153,18 @@ class _RecoverSandbox:
         return [int(x) for x in out.split()]
 
     def cleanup(self) -> None:
+        # The stand-in leads its own session AND process group (start_new_session):
+        # one killpg reaches a child it forked a moment ago, which a listing of
+        # the session taken first could miss (5 leaked `sleep 600`s, #1690 review).
+        try:
+            os.killpg(self.sacrifice.pid, 9)
+        except OSError:
+            pass
         for pid in self.session_members():
             try:
                 os.kill(pid, 9)
             except OSError:
                 pass
-        if self.sacrifice.poll() is None:
-            self.sacrifice.terminate()
         self.sacrifice.wait()
 
     @property
@@ -343,7 +352,7 @@ def test_the_override_proceeds_and_clears_the_WHOLE_pause_set(recover) -> None:
         f"the override did not report what the marker HELD:\n{recover.log}"
     )
     assert "REFUSING" not in recover.log, recover.log
-    assert (recover.root / "train_sh_invoked").read_text().strip() == "start"
+    assert (recover.root / "train_sh_invoked").read_text().strip() == DEFAULT_START
     assert not recover.sacrifice_alive(), "the override did not tear the stack down"
     assert not recover.root_pause.exists(), "the root pause marker survived"
     assert not recover.trial_pause.exists(), (
@@ -362,7 +371,7 @@ def test_no_marker_is_unchanged_and_the_harness_really_tears_down(recover) -> No
     assert "OVERRIDE" not in recover.log, recover.log
     assert not (recover.root / "pkill_invoked").exists(), "a host-wide pkill ran"
     assert "killed this run's processes" in recover.log, recover.log
-    assert (recover.root / "train_sh_invoked").read_text().strip() == "start"
+    assert (recover.root / "train_sh_invoked").read_text().strip() == DEFAULT_START
     assert not recover.sacrifice_alive(), "the pidfile pid survived the teardown"
     assert not recover.pidfile.exists(), "the pidfile survived"
 
@@ -579,6 +588,10 @@ def test_the_run_tag_claims_only_this_checkout(recover, tmp_path) -> None:
                               start_new_session=True, env=gpu_free_env(_env(CAE_RUN_CHECKOUT=str(tmp_path / "other"))))
     plain = subprocess.Popen(["bash", "-c", "exec -a '/x/ray/raylet --node' sleep 900"],
                              start_new_session=True, env=gpu_free_env(_env()))
+    # A tag that merely starts with this checkout's path is another checkout's.
+    prefix = subprocess.Popen(["bash", "-c", "exec -a '/x/ray/raylet --node' sleep 900"],
+                              start_new_session=True,
+                              env=gpu_free_env(_env(CAE_RUN_CHECKOUT=f"{recover.root.resolve()}-2")))
     # On the server root, the tag decides even when the cwd is elsewhere.
     tagged_worker = subprocess.Popen(
         [sys.executable, "-c", "import time; time.sleep(900)", "-m", "chess_anti_engine.worker",
@@ -594,8 +607,9 @@ def test_the_run_tag_claims_only_this_checkout(recover, tmp_path) -> None:
         assert tagged_worker.poll() is not None, f"this run's tagged worker survived\n{recover.log}"
         assert theirs.poll() is None, "another checkout's tagged daemon was killed"
         assert plain.poll() is None, "an untagged daemon was killed"
+        assert prefix.poll() is None, "a daemon tagged <checkout>-2 was killed"
     finally:
-        for p in (ours, theirs, plain, tagged_worker):
+        for p in (ours, theirs, plain, tagged_worker, prefix):
             if p.poll() is None:
                 p.kill()
             p.wait()
@@ -755,7 +769,7 @@ def test_a_stale_pid_file_with_a_reused_pid_does_not_block_recovery(recover) -> 
         assert r.returncode == 0, (r.returncode, r.stdout, r.stderr, recover.log)
         assert "stale pid file" in recover.log, recover.log
         assert reused.poll() is None, "the unrelated process behind a reused PID was killed"
-        assert (recover.root / "train_sh_invoked").read_text().strip() == "start"
+        assert (recover.root / "train_sh_invoked").read_text().strip() == DEFAULT_START
     finally:
         reused.kill()
         reused.wait()
@@ -806,6 +820,76 @@ def test_the_force_alias_is_accepted(recover) -> None:
     assert r.returncode == 0, (r.returncode, r.stdout, r.stderr, recover.log)
     assert "OVERRIDE" in recover.log, recover.log
     assert str(recover.stop_marker) in recover.log, recover.log
+
+
+def test_the_restart_repeats_the_launch_record(recover) -> None:
+    """REVIEW REPRO (#1690, Codex 4781065645): after `start --config X --work-dir Y`
+    a bare `train.sh start` resolved the default yaml and refused on the
+    TRAIN_WORK_DIR the watchdog inherited. Recovery now restarts with exactly what
+    the launch recorded."""
+    (recover.root / "scratchpad").mkdir(exist_ok=True)
+    (recover.root / "scratchpad" / "train_launch.env").write_text(
+        "config=configs/override.yaml\nwork_dir_arg=/runs/other\n")
+    r = recover.run()
+    assert r.returncode == 0, (r.returncode, r.stdout, r.stderr, recover.log)
+    assert (recover.root / "train_sh_invoked").read_text().strip() == (
+        "start --config configs/override.yaml --work-dir /runs/other")
+
+
+def test_a_restart_that_fails_is_not_reported_as_success(recover) -> None:
+    """REVIEW REPRO: `train.sh start` refused after the teardown and recovery
+    still exited 0, so the watchdog armed its cooldown as if it had recovered."""
+    _stub(recover.root / "scripts" / "train.sh",
+          '#!/bin/bash\necho "$@" >> train_sh_invoked\necho "Refusing to start: TRAIN_WORK_DIR=x" >&2\nexit 1\n')
+    r = recover.run()
+    assert r.returncode == RESTART_FAILED_EXIT, (r.returncode, r.stdout, r.stderr, recover.log)
+    assert "FAILED (exit 9): train.sh start" in recover.log, recover.log
+    assert "training is DOWN" in recover.log
+
+
+def test_a_tagged_process_forked_after_the_scan_is_killed_by_a_rescan(recover, tmp_path) -> None:
+    """A tagged parent that keeps forking tagged children: children born after
+    the tag scan are caught by the bounded rescans, so none is left alive."""
+    script = tmp_path / "forker.sh"
+    script.write_text("while :; do sleep 900 & sleep 0.005; done\n")
+    forker = subprocess.Popen(["bash", str(script)], start_new_session=True,
+                              env=gpu_free_env(_env(CAE_RUN_CHECKOUT=str(recover.root.resolve()))))
+    try:
+        time.sleep(0.5)
+        r = recover.run()
+        assert r.returncode == 0, (r.returncode, r.stdout, r.stderr, recover.log)
+        time.sleep(0.3)
+        left = [p for p in _session(forker.pid) if _alive(p)]
+        assert left == [], f"tagged processes survived the rescans: {left}\n{recover.log}"
+    finally:
+        _kill_all(_session(forker.pid))
+        forker.wait()
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _no_stand_in_outlives_the_module(tmp_path_factory):
+    """Every stand-in here runs with a cwd under the pytest basetemp; any process
+    still there after the module is a leak onto a shared host (what #1690 is
+    about). Fail, after killing it."""
+    yield
+    base = str(tmp_path_factory.getbasetemp().resolve())
+    deadline = time.monotonic() + 3
+    while True:
+        leaked = []
+        for d in Path("/proc").iterdir():
+            if not d.name.isdigit() or not _alive(d.name):
+                continue
+            try:
+                cwd = os.readlink(d / "cwd")
+            except OSError:
+                continue
+            if cwd == base or cwd.startswith(base + "/"):
+                leaked.append(d.name)
+        if not leaked or time.monotonic() > deadline:
+            break
+        time.sleep(0.1)
+    _kill_all(leaked)
+    assert not leaked, f"stand-in processes outlived their tests (cwd under {base}): {leaked}"
 
 
 # ── the enumeration shares the pause machinery's own instrument ─────────────
@@ -907,13 +991,14 @@ class _PbtSandbox:
     def launches(self, *, expect: int = 0) -> int:
         """Recorded launches. watchdog_pbt.sh starts the run in the BACKGROUND
         (`... &`) and can exit before the shim has written, so a caller that
-        expects `expect` launches waits (up to 10 s) for that many to land."""
-        deadline = time.monotonic() + 10
+        expects `expect` launches waits (up to 10 s) for that many to land, and
+        one that expects none waits 1 s for a late launch to show up."""
+        deadline = time.monotonic() + (10 if expect else 1)
         while True:
             n = 0
             if self.launched.exists():
                 n = len([ln for ln in self.launched.read_text().splitlines() if ln.strip()])
-            if n >= expect or time.monotonic() > deadline:
+            if (expect and n >= expect) or time.monotonic() > deadline:
                 return n
             time.sleep(0.05)
 
@@ -1234,6 +1319,14 @@ def test_the_not_this_run_status_agrees_between_the_lib_and_the_loop() -> None:
     assert a.group(1) != c.group(1)
 
 
+def test_the_restart_failed_status_agrees_between_recover_and_the_loop() -> None:
+    a = re.search(r"^EXIT_RESTART_FAILED=(\d+)$", RECOVER_SH.read_text(), re.M)
+    b = re.search(r"^EXIT_RECOVER_RESTART_FAILED=(\d+)$", WATCHDOG_LOOP_SH.read_text(), re.M)
+    assert a is not None
+    assert b is not None
+    assert a.group(1) == b.group(1) == str(RESTART_FAILED_EXIT)
+
+
 def test_the_loop_names_a_not_this_run_refusal(tmp_path: Path) -> None:
     """The watchdog log and alert say WHY recovery did nothing when another
     checkout's driver holds the shared pid file (and keep the cooldown armed)."""
@@ -1276,7 +1369,7 @@ def test_a_not_this_run_refusal_alerts_once_per_incident(tmp_path: Path) -> None
         out = _run_loop(root, tmp_path, shim_bin, RECOVER_PIDFILE=str(pidfile))
         assert "re-stall within cooldown" not in out, out
         assert alertf.read_text().count("AUTO-RECOVER REFUSED") == 1, alertf.read_text()
-        assert (tmp_path / "recover_stamp.not_this_run").exists()
+        assert (tmp_path / "recover_stamp.last_refusal").exists()
     finally:
         foreign.kill()
         foreign.wait()
@@ -1284,7 +1377,59 @@ def test_a_not_this_run_refusal_alerts_once_per_incident(tmp_path: Path) -> None
     (tmp_path / "recover_stamp").write_text(str(int(time.time()) - 99_999))
     out = _run_loop(root, tmp_path, shim_bin, RECOVER_PIDFILE=str(pidfile))
     assert (root / "train_sh_invoked").exists(), out
-    assert not (tmp_path / "recover_stamp.not_this_run").exists()
+    assert not (tmp_path / "recover_stamp.last_refusal").exists()
+    # The retry after the refusal is logged, not alerted: one FIRING alert in all.
+    assert alertf.read_text().count("AUTO-RECOVER FIRING") == 1, alertf.read_text()
+
+
+def test_the_loop_reports_a_failed_restart(tmp_path: Path) -> None:
+    """recover_stall's rc=9 (restart refused after the teardown) is reported as
+    a failure, alerted once, and never as a successful recovery."""
+    root, _tune, shim_bin = _loop_sandbox(tmp_path)
+    _stub(root / "scripts" / "train.sh", '#!/bin/bash\necho "$@" >> train_sh_invoked\nexit 1\n')
+    out = _run_loop(root, tmp_path, shim_bin)
+    assert "recover_stall.sh FAILED (rc=9)" in out, out
+    assert "AUTO-RECOVER FAILED" in out, out
+    assert (tmp_path / "recover_stamp.last_refusal").read_text().strip() == "9"
+
+
+def test_an_ok_poll_clears_a_refusal_and_its_stamp(tmp_path: Path) -> None:
+    """After a refusal, an OK poll means it was fixed by other means: the marker
+    and the stamp go, so a later stall is not "SUPPRESSED ... of last recovery"
+    (no recovery happened) and recovers at once."""
+    import json
+
+    root, _tune, shim_bin = _loop_sandbox(tmp_path)
+    (tmp_path / "recover_stamp").write_text(str(int(time.time())))
+    (tmp_path / "recover_stamp.last_refusal").write_text("8\n")
+    alive = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(900)",
+                              "-m", "chess_anti_engine.run"], cwd=str(root), start_new_session=True)
+    pidfile = root / "trainer.pid"
+    pidfile.write_text(f"{alive.pid}\n")
+    # Rows grew since the last observation: an OK verdict.
+    (tmp_path / "wd_state.json").write_text(json.dumps({"rows": 1, "wall_time": time.time()}))
+    env = {
+        "PATH": f"{shim_bin}:{os.environ.get('PATH', '')}",
+        "WATCHDOG_ROOT": str(root), "WATCHDOG_MAX_ITERS": "1", "WATCHDOG_EVERY": "1",
+        "WATCHDOG_STATEF": str(tmp_path / "wd_state.json"),
+        "WATCHDOG_MARKER": str(tmp_path / "no_such_stop_marker"),
+        "WATCHDOG_LOGF": str(tmp_path / "watchdog.log"),
+        "WATCHDOG_ALERTF": str(tmp_path / "watchdog_alerts.log"),
+        "WATCHDOG_LAST_ALERT_F": str(tmp_path / "last_alert"),
+        "WATCHDOG_LAST_ESCALATE_F": str(tmp_path / "last_escalate"),
+        "WATCHDOG_RECOVER_STAMP": str(tmp_path / "recover_stamp"),
+        "TRAIN_PIDFILE": str(pidfile), "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    try:
+        r = subprocess.run(["bash", "scripts/watchdog_loop.sh"], cwd=str(root), capture_output=True,
+                           text=True, check=False, timeout=180, env=env)
+    finally:
+        alive.kill()
+        alive.wait()
+    log = (tmp_path / "watchdog.log").read_text() if (tmp_path / "watchdog.log").exists() else ""
+    assert "OK" in r.stdout + r.stderr + log, (r.stdout, r.stderr, log)
+    assert not (tmp_path / "recover_stamp.last_refusal").exists(), log
+    assert not (tmp_path / "recover_stamp").exists(), log
 
 
 def test_recover_yaml_reader_expands_tilde(tmp_path) -> None:

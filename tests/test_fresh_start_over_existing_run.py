@@ -114,7 +114,7 @@ _STUBS = """
 running() { return 1; }
 check_c_extensions() { :; }
 clear_pause_markers() { :; }
-start_observers() { echo "OBSERVERS TAG=${CAE_RUN_CHECKOUT-}" >> "$CALL_LOG"; }
+start_observers() { echo "OBSERVERS TAG=${CAE_RUN_CHECKOUT-} CFG=${TRAIN_CONFIG-}" >> "$CALL_LOG"; }
 rm() { :; }
 setsid() { echo "LAUNCH $* TAG=${CAE_RUN_CHECKOUT-} LIVE=$CHESS_ANTI_ENGINE_LIVE_CONFIG" >> "$CALL_LOG"; }
 """
@@ -136,6 +136,7 @@ def _start_calls(tmp_path: Path, args: list[str], *, yaml_work_dir: Path,
         f'CONFIG="{cfg}"', f'LOG="{tmp_path / "train.log"}"', f'PIDFILE="{tmp_path / "pid"}"',
         f'STOP_MARKER="{tmp_path / "stop"}"', f'WORK_DIR="{tmp_path / "unused_default"}"',
         "_LIVE_CONFIG_DERIVED=1", f'export CHESS_ANTI_ENGINE_LIVE_CONFIG="{cfg}"',
+        f'LAUNCH_RECORD="{tmp_path / "rec" / "train_launch.env"}"',
         _STUBS, _function("resolve_work_dir"), _function("start"),
         "start " + " ".join(f"'{a}'" for a in args) + " || exit $?", "wait",
     ])
@@ -438,7 +439,7 @@ def test_only_the_driver_carries_the_run_tag(tmp_path: Path) -> None:
     assert rc == 0, out
     launch = next(c for c in calls if c.startswith("LAUNCH "))
     assert f"TAG={REPO.resolve()} " in launch, launch
-    assert "OBSERVERS TAG=" in calls, calls
+    assert any(c.startswith("OBSERVERS TAG= CFG=") for c in calls), calls
     assert "OBSERVERS TAG=/" not in "\n".join(calls), calls
     assert re.search(r"^unset CAE_RUN_CHECKOUT$", TRAIN_SH.read_text(), re.M)
 
@@ -451,3 +452,20 @@ def test_a_trailing_option_with_no_value_is_refused(tmp_path: Path, args: list[s
     assert rc != 0, out
     assert launches == []
     assert "needs a value" in out
+
+
+def test_the_launch_is_recorded_for_recovery(tmp_path: Path) -> None:
+    """recover_stall.sh restarts with exactly what the run was launched with
+    (Codex 4781065645): the config and a forwarded --work-dir are written to this
+    checkout's launch record, and TRAIN_CONFIG is exported to the observers."""
+    run = tmp_path / "run"
+    ov = _override_yaml(tmp_path, tmp_path / "unused")
+    rc, out, calls = _start_calls(tmp_path, ["--config", str(ov), "--work-dir", str(run)],
+                                  yaml_work_dir=tmp_path / "yaml_run", train_work_dir=None)
+    assert rc == 0, out
+    rec = (tmp_path / "rec" / "train_launch.env").read_text()
+    assert rec == f"config={ov}\nwork_dir_arg={run}\n", rec
+    assert any(c.endswith(f"CFG={ov}") for c in calls if c.startswith("OBSERVERS")), calls
+    rc, out, _calls = _start_calls(tmp_path, [], yaml_work_dir=tmp_path / "yaml_run", train_work_dir=None)
+    assert rc == 0, out
+    assert (tmp_path / "rec" / "train_launch.env").read_text() == f"config={tmp_path / 'cfg.yaml'}\nwork_dir_arg=\n"

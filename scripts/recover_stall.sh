@@ -56,6 +56,26 @@ PIDFILE="${RECOVER_PIDFILE:-/tmp/chess_training.pid}"
 CONFIG="${TRAIN_CONFIG:-configs/pbt2_small.yaml}"
 mkdir -p scratchpad
 log(){ echo "$(date '+%m-%d %H:%M:%S') recover_stall: $*" | tee -a "$LOG"; }
+# Recovery fails after the kill: `train.sh start` refused or failed, training
+# is DOWN. Non-zero so the watchdog reports it rather than recording a
+# recovery. Kept in step with watchdog_loop.sh (pinned by a test).
+EXIT_RESTART_FAILED=9
+# What the run was LAUNCHED with, as `train.sh start` recorded it (this
+# checkout's file): the config it loaded and a forwarded --work-dir. The
+# restart repeats exactly that; a bare start would resolve the default yaml's
+# work dir, refuse on the TRAIN_WORK_DIR the observers inherited, and leave
+# training down. Absent (a run started before the record existed): a bare
+# start, as before.
+LAUNCH_RECORD="${TRAIN_LAUNCH_RECORD:-scratchpad/train_launch.env}"
+WD_ARG=""
+if [ -f "$LAUNCH_RECORD" ]; then
+    while IFS='=' read -r _k _v; do
+        case "$_k" in
+            config) [ -z "$_v" ] || CONFIG="$_v" ;;
+            work_dir_arg) WD_ARG="$_v" ;;
+        esac
+    done < "$LAUNCH_RECORD"
+fi
 
 # ⚑ `tc.pause_file` IS A LIVE-YAML KEY, AND A FILESYSTEM SCAN CANNOT SEE IT.
 # `_resolve_pause_marker_paths` honours it as a pause marker wherever it points,
@@ -204,14 +224,16 @@ STOP_AT_BEGIN=$(stop_marker_state)
 #
 # The server root is resolved exactly as the launch resolves it
 # (harness._launch_distributed_server): the override through
-# resolve_local_override_root against <work_dir>/tune, else <work_dir>/server.
+# resolve_local_override_root against <work_dir>/tune, else <work_dir>/server
+# (the work dir: the launch's forwarded --work-dir, else the yaml's).
 _read_server_root='
 import os, sys
 from pathlib import Path
 from chess_anti_engine.tune._utils import resolve_local_override_root
 from chess_anti_engine.utils import flatten_run_config_defaults, load_yaml_file
 cfg = flatten_run_config_defaults(load_yaml_file(Path(sys.argv[1])))
-work_dir = Path(os.path.realpath(str(cfg.get("work_dir") or "runs")))
+cli_wd = sys.argv[2] if len(sys.argv) > 2 else ""
+work_dir = Path(os.path.realpath(cli_wd or str(cfg.get("work_dir") or "runs")))
 root = str(cfg.get("distributed_server_root_override") or "").strip()
 if root:
     print(os.path.realpath(resolve_local_override_root(raw_root=root, tune_work_dir=work_dir / "tune", suffix="server")))
@@ -220,7 +242,7 @@ else:
 '
 SERVER_ROOT="${RECOVER_SERVER_ROOT-}"
 if [ -z "${RECOVER_SERVER_ROOT+set}" ]; then
-    SERVER_ROOT=$(PYTHONPATH=. python3 -c "$_read_server_root" "$CONFIG" 2>/dev/null) || SERVER_ROOT=""
+    SERVER_ROOT=$(PYTHONPATH=. python3 -c "$_read_server_root" "$CONFIG" "$WD_ARG" 2>/dev/null) || SERVER_ROOT=""
     [ -n "$SERVER_ROOT" ] || log "WARN: could not read the server root from $CONFIG — untagged orphans on it cannot be found"
 fi
 CHECKOUT=$(pwd -P)
@@ -248,6 +270,11 @@ for d in $DRIVERS; do
     [ "$(cae_sid_of "$d")" = "$d" ] && SWEEP="$SWEEP $d"
 done
 TAGGED=$(cae_tagged_pids "$CHECKOUT")
+# PID + start time identify a process; a PID reused between the decision and
+# the kill has another start time. Snapshot PIDs carry theirs; the tag grep
+# ran after the snapshot, so its new PIDs are stamped now.
+declare -A START=()
+for t in $TAGGED; do START[$t]="${CAE_SNAP_START[$t]:-$(cae_start_of "$t")}"; done
 ORPHANS=""
 FOREIGN=""
 if [ -n "$SERVER_ROOT" ]; then
@@ -274,15 +301,50 @@ VICTIMS="$DRIVERS $ORPHANS $TAGGED"
 for s in $SWEEP; do VICTIMS="$VICTIMS $(cae_session_pids "$s")"; done
 # shellcheck disable=SC2086
 VICTIMS=$(echo $VICTIMS | tr ' ' '\n' | sort -un | tr '\n' ' ')
+# SIGKILL each victim only if it is still the process that was identified.
+kill_same() {
+    local v want now killed="" moved=""
+    for v in "$@"; do
+        want="${START[$v]:-${CAE_SNAP_START[$v]:-}}"
+        now=$(cae_start_of "$v")
+        if [ -n "$want" ] && [ "$now" = "$want" ]; then
+            kill -9 "$v" 2>/dev/null && killed="$killed $v"
+        elif [ -n "$now" ]; then
+            moved="$moved $v"
+        fi
+    done
+    [ -z "$moved" ] || log "not killed (PID now names another process): pids=[${moved# }]"
+    KILLED="$KILLED$killed"
+}
+KILLED=""
 if [ -n "${VICTIMS// /}" ]; then
     # shellcheck disable=SC2086
-    kill -9 $VICTIMS 2>/dev/null
+    kill_same $VICTIMS
     # shellcheck disable=SC2086
-    log "killed this run's processes: drivers=[$(echo $DRIVERS)] sessions=[$(echo $SWEEP)] pids=[$(echo $VICTIMS)]"
+    log "killed this run's processes: drivers=[$(echo $DRIVERS)] sessions=[$(echo $SWEEP)] pids=[$(echo $KILLED)]"
 else
     log "no process of this run found to kill"
 fi
 CAE_SNAP_HELD=0
+# A tagged process forked after the tag scan escaped it: rescan until none is
+# left, at most 3 more passes, then say what remains.
+for _pass in 1 2 3; do
+    LATE=$(cae_tagged_pids "$CHECKOUT")
+    [ -n "$LATE" ] || break
+    START=()
+    for t in $LATE; do START[$t]=$(cae_start_of "$t"); done
+    before="$KILLED"; KILLED=""
+    # shellcheck disable=SC2086
+    kill_same $LATE
+    # shellcheck disable=SC2086
+    log "pass $_pass: killed tagged processes that appeared after the scan: pids=[$(echo $KILLED)]"
+    KILLED="$before$KILLED"
+    sleep 0.2
+done
+LATE=$(cae_tagged_pids "$CHECKOUT")
+# shellcheck disable=SC2086
+[ -z "$LATE" ] || log "WARN: tagged processes of this run still alive after 3 rescans: pids=[$(echo $LATE)]"
+VICTIMS="$VICTIMS $KILLED"
 # A dead pid-file driver's session is NOT swept (its id is no proof of what is
 # in it now); say what is left in it, so an untagged leftover is visible.
 if [ -n "$PID" ] && [ ! -e "/proc/$PID" ]; then
@@ -337,6 +399,13 @@ if [ "$(stop_marker_state)" != "$STOP_AT_BEGIN" ] || { [ "$OVERRIDE" = 0 ] && [ 
     log "REFUSING (exit $INTENTIONAL_STOP_EXIT): intentional stop marker $STOP_MARKER appeared or changed during recovery — not restarting"
     exit "$INTENTIONAL_STOP_EXIT"
 fi
-log "restarting via train.sh start (auto-resume)"
-./scripts/train.sh start >>"$LOG" 2>&1
-log "END (train.sh start returned $?)"
+START_ARGS=(--config "$CONFIG")
+[ -z "$WD_ARG" ] || START_ARGS+=(--work-dir "$WD_ARG")
+log "restarting via train.sh start ${START_ARGS[*]} (auto-resume)"
+./scripts/train.sh start "${START_ARGS[@]}" >>"$LOG" 2>&1
+rc=$?
+if [ "$rc" != 0 ]; then
+    log "FAILED (exit $EXIT_RESTART_FAILED): train.sh start ${START_ARGS[*]} exited $rc after the teardown — training is DOWN; see its output above in $LOG"
+    exit "$EXIT_RESTART_FAILED"
+fi
+log "END (train.sh start returned 0)"

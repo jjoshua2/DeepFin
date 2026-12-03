@@ -27,6 +27,7 @@ CONFIG="${TRAIN_CONFIG:-configs/pbt2_small.yaml}"
 LOG="/tmp/chess_training.log"
 PIDFILE="/tmp/chess_training.pid"
 STOP_MARKER="/tmp/chess_training.intentional_stop"
+LAUNCH_RECORD="${TRAIN_LAUNCH_RECORD:-scratchpad/train_launch.env}"
 WORK_DIR="${TRAIN_WORK_DIR:-runs/pbt2_small}"
 BEST_POOLS_DIR="${TRAIN_BEST_POOLS_DIR:-data/best_pools}"
 # Rolling top-N auto-save written by _update_best_regret_checkpoints. Matches
@@ -282,6 +283,12 @@ start() {
         > "$LOG" 2>&1 &
     echo $! > "$PIDFILE"
     echo "Started PID $! — log: $LOG"
+    # What this run was launched with, for recover_stall.sh's restart (a bare
+    # `start` would resolve the default yaml and refuse on TRAIN_WORK_DIR).
+    # This checkout's file, not beside the pid file, which every checkout shares.
+    mkdir -p "$(dirname "$LAUNCH_RECORD")"
+    printf 'config=%s\nwork_dir_arg=%s\n' "$CONFIG" "$cli_wd" > "$LAUNCH_RECORD"
+    export TRAIN_CONFIG="$CONFIG"   # and the observers (watchdog -> recovery) inherit it
     rm -f "$STOP_MARKER"
     start_observers
 }

@@ -42,8 +42,8 @@ cae_self_and_ancestors() {
     echo "$self"
 }
 
-# One pass over /proc: CAE_SNAP_PIDS, and per PID its session (CAE_SNAP_SID)
-# and, for a process whose command line mentions chess_anti_engine at all, its
+# One pass over /proc: CAE_SNAP_PIDS, and per PID its session (CAE_SNAP_SID),
+# its start time (CAE_SNAP_START, stat field 22: a reused PID has another) and, for a process whose command line mentions chess_anti_engine at all, its
 # argv joined as US-arg-US-arg-US (CAE_SNAP_ARGV, so `-m MOD` is the literal
 # "<US>-m<US>MOD<US>"; empty for every other process). The prefilter is one
 # `grep` over every cmdline: `mapfile` reads /proc byte by byte, ~10 ms a file.
@@ -51,7 +51,7 @@ cae_snapshot() {
     local d p a=() IFS="$_CAE_US"
     declare -A cand=()
     CAE_SNAP_PIDS=()
-    declare -gA CAE_SNAP_SID=() CAE_SNAP_ARGV=()
+    declare -gA CAE_SNAP_SID=() CAE_SNAP_ARGV=() CAE_SNAP_START=()
     while IFS= read -r d; do
         d=${d#/proc/}; cand[${d%/cmdline}]=1
     done < <(grep -lsaF -e chess_anti_engine. /proc/[0-9]*/cmdline)
@@ -59,6 +59,7 @@ cae_snapshot() {
         p=${d#/proc/}
         _cae_stat "$p" || continue
         CAE_SNAP_SID[$p]="${_CAE_STAT[3]}"
+        CAE_SNAP_START[$p]="${_CAE_STAT[19]}"
         CAE_SNAP_ARGV[$p]=""
         if [ -n "${cand[$p]:-}" ]; then
             a=()
@@ -104,6 +105,10 @@ cae_is_checkout_driver() {
     [ "/proc/$1/cwd" -ef "$2" ] || return 1
     cae_has_module "$1" chess_anti_engine.run
 }
+
+# Start time of PID $1 (stat field 22, clock ticks since boot; empty when gone).
+# PID + start time names one process: a reused PID has a later start time.
+cae_start_of() { _cae_stat "$1" && echo "${_CAE_STAT[19]}"; return 0; }
 
 # Session id of PID $1 (empty when it is gone).
 cae_sid_of() { _cae_stat "$1" && echo "${_CAE_STAT[3]}"; return 0; }

@@ -215,6 +215,7 @@ also in `scratchpad/watchdog.log` when the watchdog ran it):
 | 7 | `REFUSING (exit 7): intentional stop marker ... appeared or changed during recovery` (or the guard's marker refusal) | an operator stop/pause marker; the watchdog rolls its cooldown back and alerts `AUTO-RECOVER REFUSED ... marker` |
 | 8 | `REFUSING (exit 8): pidfile pid=N is a chess_anti_engine.run driver of another checkout (cwd=...)` | the shared `/tmp/chess_training.pid` names another checkout's live run: stop it from its own checkout |
 | 8 | `REFUSING (exit 8): processes on this run's server root R belong to another checkout: pid=N(tag=...)/(session leader S is a driver in ...)/(cwd=...)` | two checkouts share one server root (an absolute `distributed_server_root_override` in both yamls): give each its own root, or stop the other run |
+| 9 | `FAILED (exit 9): train.sh start --config ... exited N after the teardown — training is DOWN` | the run was torn down but the restart refused or failed (its own message is just above in the log): fix it and start by hand |
 | 2 | usage / guard library errors | fix the invocation |
 
 On exit 8 the watchdog logs `recover_stall.sh REFUSED (rc=8): another checkout's run is in
@@ -223,8 +224,21 @@ cooldown armed. Polls inside that cooldown share the refusal's alert key and wor
 refusal (`AUTO-RECOVER REFUSED (last attempt rc=8 ...)`), not as "SUPPRESSED (re-stall within
 cooldown of last recovery)". Each retry after the cooldown still writes its one
 `AUTO-RECOVER FIRING` line (bounded by the cooldown); a repeat refusal does not alert again.
+On exit 9 it logs `recover_stall.sh FAILED (rc=9)` and alerts `AUTO-RECOVER FAILED ... training
+is DOWN` once. After a refusal (8 or 9) a retry is logged, not alerted, and an OK poll clears
+the refusal and the cooldown stamp (no recovery happened to cool down from).
+
 It re-checks the intentional-stop marker right before its `train.sh start`: a stop issued
-during its GPU wait of up to ~5 min prevents the restart (exit 7).
+during its GPU wait of up to ~5 min prevents the restart (exit 7). The restart repeats what
+the run was launched with: `train.sh start` writes the config and a forwarded `--work-dir`
+to this checkout's `scratchpad/train_launch.env` (and exports `TRAIN_CONFIG` to its
+observers), and recovery runs `train.sh start --config <it> [--work-dir <it>]`; with no
+record, `--config` is `TRAIN_CONFIG` or the default. The server root is read from the same
+yaml and work dir. Before, a run started with `--work-dir`/`--config` was torn down and the
+bare restart refused on `TRAIN_WORK_DIR`, while recovery exited 0. Each victim is killed only
+if its PID still has the start time it was identified with (a reused PID is skipped and
+logged), and up to 3 rescans kill tagged processes forked after the first scan; any left are
+logged.
 
 `scripts/bench_batch_wait.sh` repoints every key its run writes to (`work_dir`, the
 server and replay roots, the worker cache, the harvest file) into a scratch dir, passes
