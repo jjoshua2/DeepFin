@@ -267,6 +267,18 @@ forever. It is the rolling half of the **revert points** the experiment protocol
 on, and Ray prunes the originals meanwhile, so a silently-empty bank is only discovered at
 the moment a rollback is needed. `TUNE_DIR=<path>` overrides the location.
 
+⚑ **Once running, it stops for good on any failed pass**, except a new checkpoint still
+being written (exit 75, retried at the next poll). That includes its two deliberate stops:
+bank dirs it cannot read leave no KEEP slot to publish into, or the newest copies stop
+verifying while entries over KEEP cannot be trimmed. Each prints `[bank] ERROR: …` on its
+stderr and exits 1; nothing restarts it, and `result.json` stays green (the frozen ledger's
+2026-08-17 entry records it dead 16 days, unnoticed). To notice, check that it is running
+(`pgrep -f bank_rolling_checkpoints.sh`), or run `scripts/loop_health.py
+--bank-max-age-min M`, which alerts once the newest copy in `data/salvage/rolling` (or
+`--bank-dir`) is older than M minutes; set M to EVERY × the iteration time × ~2. To recover,
+read the ERROR, fix the storage (or move the dirs it names out of `BANK_DIR`), and relaunch
+it with the same `BANK_DIR`, `EVERY` and `KEEP`. Never delete bank entries to get it going.
+
 Engine-running tools
 (`blindspot_*`) do NOT have this problem — they discover the published Stockfish through
 `chess_anti_engine.utils.engine_discovery`, which falls back from the current checkout to

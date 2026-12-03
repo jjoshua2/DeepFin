@@ -490,3 +490,108 @@ def test_the_ratchet_check_is_wired_into_the_exit_status(tmp_path: Path) -> None
     rc, out = run("2026-08-01,478,1,0,2,vs_prev:row|vs_boot512:row\n")
     assert rc == 0, f"a working ratchet must stay green:\n{out}"
     assert "all invariants green" in out, out
+
+
+# ---------------------------------------------------------------------------
+# The checkpoint banker's own outage. bank_rolling_checkpoints.sh runs outside
+# the training process and exits for good on a failed pass; the frozen ledger's
+# 2026-08-17 entry records it dead 16 days, unnoticed, with result.json green.
+# ---------------------------------------------------------------------------
+
+_NOW = 2_000_000_000.0
+
+
+def _bank(tmp_path: Path, ages_min: dict[str, float]) -> Path:
+    """A bank of committed copies, each provenance stamped ``ages_min`` minutes before _NOW. The
+    dirs themselves read as new (a trim or a restore touches them), so only the provenance tells."""
+    bank = tmp_path / "rolling"
+    for name, age in ages_min.items():
+        provenance = bank / name / ".bank-provenance.json"
+        provenance.parent.mkdir(parents=True)
+        provenance.write_text("{}")
+        os.utime(provenance, (_NOW - 60 * age, _NOW - 60 * age))
+        os.utime(provenance.parent, (_NOW, _NOW))
+    return bank
+
+
+def _fresh(*paths: Path) -> None:
+    for path in paths:
+        os.utime(path, (_NOW, _NOW))
+
+
+def test_a_bank_whose_newest_copy_is_stale_is_an_alert(tmp_path: Path) -> None:
+    bank = _bank(tmp_path, {"bank_old": 2000, "bank_newest": 500})
+    alerts = loop_health.bank_staleness_alerts(bank, 400, now=_NOW)
+    assert len(alerts) == 1, alerts
+    assert "newest copy (bank_newest) is 500 min old (> 400)" in alerts[0]
+    assert "has probably stopped" in alerts[0]
+    assert loop_health.bank_staleness_alerts(bank, 600, now=_NOW) == []
+
+
+def test_only_committed_copies_count_as_banking(tmp_path: Path) -> None:
+    """A fresh dir that is not a committed copy (a dead pass's stage, a bank_* dir mid-trim
+    whose provenance was renamed away, a stray file) is no evidence that the banker runs."""
+    bank = _bank(tmp_path, {"bank_old": 500})
+    stage, mid_trim = bank / ".bank-stage-abcdefgh", bank / "bank_mid_trim"
+    stage.mkdir()
+    (stage / ".bank-provenance.json").write_text("{}")
+    mid_trim.mkdir()
+    (mid_trim / ".bank-provenance.pending.json").write_text("{}")
+    (bank / ".bank.lock").write_text("")
+    _fresh(stage / ".bank-provenance.json", stage, mid_trim / ".bank-provenance.pending.json", mid_trim,
+           bank / ".bank.lock")
+    alerts = loop_health.bank_staleness_alerts(bank, 400, now=_NOW)
+    assert len(alerts) == 1, alerts
+    assert "(bank_old)" in alerts[0]
+
+
+@pytest.mark.parametrize("state", ["missing", "empty", "no_committed_copy", "not_a_dir"])
+def test_a_bank_with_nothing_to_show_is_an_alert_when_asked_for(tmp_path: Path, state: str) -> None:
+    """The check is opt-in, so a bank that shows no banking at all is an alert, never silence."""
+    bank = tmp_path / "rolling"
+    if state == "empty":
+        bank.mkdir()
+    elif state == "no_committed_copy":
+        (bank / "bank_legacy").mkdir(parents=True)
+    elif state == "not_a_dir":
+        bank.write_text("")
+    alerts = loop_health.bank_staleness_alerts(bank, 400, now=_NOW)
+    assert len(alerts) == 1, alerts
+    assert str(bank) in alerts[0]
+    assert "nothing shows that bank_rolling_checkpoints.sh is banking" in alerts[0]
+
+
+def test_a_copy_the_real_banker_just_made_is_fresh(tmp_path: Path) -> None:
+    """Pins the layout this check reads to what bank_rolling_checkpoints.py writes."""
+    from tests.script_loading import load_script_module
+
+    bank_module = load_script_module("bank_rolling_checkpoints.py", "loop_health_real_bank")
+    checkpoint = tmp_path / "tune" / "train_trial_A" / "checkpoint_000005"
+    checkpoint.mkdir(parents=True)
+    (checkpoint / "trainer.pt").write_text("A")
+    bank = tmp_path / "rolling"
+    bank_module.bank_once(tmp_path / "tune", bank, every=5, keep=2)
+    assert loop_health._BANK_PROVENANCE == bank_module._PROVENANCE
+    assert loop_health.bank_staleness_alerts(bank, 5) == []
+
+
+@pytest.mark.parametrize(("flag", "age", "code"), [(None, 500, 0), ("400", 500, 1), ("600", 500, 0)],
+                         ids=["not_asked", "stale", "fresh"])
+def test_the_bank_check_is_wired_into_the_exit_status(
+    tmp_path: Path, monkeypatch, capsys, flag: str | None, age: float, code: int,
+) -> None:
+    """Pinned rule, pinned wiring: main() reads the bank only when asked, and a stale bank
+    makes an otherwise green run exit 1."""
+    bank = _bank(tmp_path, {"bank_newest": age})
+    monkeypatch.setattr(loop_health.time, "time", lambda: _NOW)
+    result = tmp_path / "result.json"
+    result.write_text(json.dumps(HEALTHY) + "\n")
+    argv = ["loop_health", "--result-json", str(result), "--ratchet-attempts", str(tmp_path / "absent.csv"),
+            "--bank-dir", str(bank)]
+    monkeypatch.setattr(loop_health.sys, "argv", argv + ([] if flag is None else ["--bank-max-age-min", flag]))
+    with pytest.raises(SystemExit) as exit_info:
+        loop_health.main()
+    assert exit_info.value.code == code
+    output = capsys.readouterr().out
+    assert ("ALERT: the rolling checkpoint bank's newest copy (bank_newest) is 500 min old" in output) == bool(code)
+    assert ("ALERTS PRESENT" in output) == bool(code)
