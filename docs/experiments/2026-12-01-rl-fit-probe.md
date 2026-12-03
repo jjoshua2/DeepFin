@@ -1,6 +1,7 @@
-# RL fit probe: can the net fit a fixed set of 64-sim targets? (registered, not launched)
+# RL fit probe: can the net fit a fixed set of 64-sim targets? (read 12-02: reading A, data-limited; diagnostic)
 
-**Status: pre-registration. Nothing has been launched.**
+**Status: READ 2026-12-02. Verdict by the pre-committed rule: (A) data-limited. Arm D: A-like.** See "Verdict" below;
+the pre-registration follows it unchanged.
 
 **This is a DIAGNOSTIC, never a candidate net.**
 - It deliberately breaks the one-use-per-row rule: the same rows are seen about 12 times.
@@ -9,6 +10,101 @@
 
 **Run order:** only after the fast-volume proof and the sibling test (`2026-12-01-rl-sibling-compact-on-g1.md`) are done
 or deliberately parked by the operator.
+
+## Verdict (2026-12-02, same session as the readout)
+
+**Run.** Launched 2026-12-02 19:09 EST by the coordinating session. Arms smoke, A, B, C and D all exited 0, and
+`FP_DONE` was written at 20:15:57.
+- Smoke peaks per eval: 1.38 / 15.67 / 17.67 / 17.80 GiB, under the 24 GiB cap (`~/chess-artifacts/operations/rl-fit-probe/run/smoke_mem.json` [`252c120f`]).
+- The take-effect check passed in every arm, e.g. arm D group lr {3e-6, 6e-5} (`~/chess-artifacts/operations/rl-fit-probe/run/lrchk_D.json` [`5491a5fb`]).
+- **Operational event.** From about 19:22 an agent's pytest held `/dev/dxg`. The re-guard before arm C waited 803 s of
+  wall (405 s of counted waits, under the 900 s limit) until the coordinator killed that process at 19:48:56. Arm C
+  started at 19:48:59 (`~/chess-artifacts/operations/rl-fit-probe/guard.log`). No arm was running during the wait.
+- **The C and D eligibility rules were evaluated as registered**, on the arms' own `DONE` seconds rather than on the wall
+  clock. A + B = 660.7 + 677.4 = 1,338.1 s < 1,680 s, so C ran. A + B + C = 2,026.2 s < 2,400 s, so D ran. On the wall
+  clock C would have started 38 minutes after A; the registered rule does not read it.
+- Readout: `fp_analyze.py run run/readout.json`, `~/chess-artifacts/operations/rl-fit-probe/run/readout.json` [`8575f9ff`].
+- Curves: `~/chess-artifacts/operations/rl-fit-probe/run/A/curve.jsonl` [`eeaed698`], `~/chess-artifacts/operations/rl-fit-probe/run/B/curve.jsonl` [`cc0106ce`], `~/chess-artifacts/operations/rl-fit-probe/run/C/curve.jsonl` [`2baa3e4f`],
+  `~/chess-artifacts/operations/rl-fit-probe/run/D/curve.jsonl` [`3f5ab8ed`].
+- Per-row observations: `run/<arm>/evals/` (17 evals per arm).
+
+**The rule, each bound printed.** Policy KL(target‖net) against the no-rescale training target. Δ = (end of epoch 1)
+− (end); positive means the KL fell.
+
+| Arm | ΔT | ΔH | ΔT − ΔH | KL_train end | A conditions (LB ΔT ≥ .02; LB(ΔT−ΔH) > .03; UB ΔH < .01) | B |
+|---|---|---|---|---|---|---|
+| A (floor) | .0967 [.0879, .1061] | −.0030 [−.0128, +.0073] | .0997 [.0859, .1133] | .0433 [.0403, .0464] | .0879 ✓ · .0859 ✓ · .0073 ✓ → **A** | no (UB ΔT .1061) |
+| B (3× floor) | .0671 [.0600, .0750] | −.0579 [−.0691, −.0480] | .1250 [.1122, .1388] | .0372 [.0350, .0394] | ✓ · ✓ · ✓ → **A** | no |
+| C (policy only; reported) | .1134 [.1041, .1236] | +.0006 [−.0085, +.0102] | .1128 [.0997, .1266] | .0191 [.0176, .0207] | ✓ · ✓ · UB ΔH .0102 ✗ → not A | no |
+| D (from RO_baked; own reading) | .0650 [.0580, .0726] | −.0333 [−.0400, −.0271] | .0983 [.0887, .1087] | .0384 [.0357, .0412] | ✓ · ✓ · ✓ → **A-like** | no |
+
+**Reading: (A) data-limited.** Both deciding arms meet (A). Neither meets (B): the training rows move a lot. Arm D, by
+its own reading, is A-like.
+
+**The curves** (policy KL, train_eval / hold-out):
+
+| Arm | update 0 | end of epoch 1 | best hold-out | end (epoch 12) |
+|---|---|---|---|---|
+| A | .2564 / .2578 | .1400 / .1615 | .1446 at epoch 4 | .0433 / .1645 |
+| B | .2564 / .2578 | .1043 / .1474 | .1453 at epoch 2 | .0372 / .2053 |
+| C | .2564 / .2578 | .1324 / .1564 | .1410 at epoch 4 | .0191 / .1558 |
+| D | .1185 / .1207 | .1034 / .1211 | .1207 at update 0 (never improves) | .0384 / .1544 |
+
+**What the reading establishes.**
+- The net can fit these targets. At the floor LR, training-row KL falls from 0.256 to 0.043 over 12 views, so the
+  learner is not the limit at these settings.
+- Repeated views stop transferring. The hold-out improves while new rows are still being seen (epoch 1: 0.258 → 0.162),
+  gains only about 0.017 more over epochs 2–4, then worsens. At 3× the LR, overfitting starts after 2 epochs and the
+  hold-out ends at 0.205, worse than at epoch 1.
+- The rule's window (end of epoch 1 → end) reads A. The finer statement from the curves is that repeats help a little
+  for about 3 views at the floor LR and hurt after that.
+
+**What it does NOT establish.**
+- **No comparison with the lineage's "≤ 0.04 of a 0.28 gap".** That figure (lineage reading 5) is KL to the SL base's
+  own 64-sim search (rescaled R64n) on the 2,433 audit rows. These are RO's no-rescale search targets on pool_G3's rows:
+  a different target, different rows and a different reference search.
+- The comparable lineage number is reading 4's first-generation drop on this same pool_G3 hold-out: SL→L3 −0.1315 and
+  SL→W −0.1322, scored against the stored, rescaled target over a full generation of 2.7M rows. Arm A's first epoch
+  (−0.096 in 195 updates over 100k rows, no-rescale target) is the same kind of move: an SL-trained net adapting to a
+  trained net's search distribution. It is not "closing the above-floor gap".
+- **Nothing is inferred from arm C's train KL (0.019) falling below g ≈ 0.040.** g was measured between seeds of a
+  different, rescaled search on other rows, and a predictor can score below between-seed KL without fitting seed noise
+  (the pre-registration's own caveat). "Memorising search noise" is not established.
+- Strength. There is no arena and no candidate net.
+
+**Arm D: the plateau seen directly.** RO_baked starts at hold-out KL 0.1207 to RO's own search on unseen positions of
+its own games. After the first full pass over 100k new rows (195 updates), it is at 0.1211. It never improves at any
+eval, and it worsens from epoch 2.
+- In the same 195 updates, the SL base moved 0.096 toward the same targets (arm A).
+- Yet RO fits the training rows (0.1185 → 0.038), so capacity is not what stops it.
+- Within these settings: a net one generation into the lineage gets no transferable signal from its own search targets
+  on new positions, while the SL base does. That matches the trainer review's vanishing policy-signal share at RO
+  (4 % in one group, undetectable in the others; see "Question").
+- Caveat: 195 updates on 100k rows is about 1/27 of a generation's distinct rows, so this is a matched-updates reading,
+  not a full generation.
+
+**Value side.** Refit outcome NLL on the training rows improves from epoch 1 to the end (A +0.129, B +0.580, D
++0.142), while on the hold-out it worsens (A −0.031, B −0.198, D −0.040). Raw hold-out NLL in arm B reaches 2.15.
+Repeated views of outcome labels memorise them. This is consistent with the one-use-per-row rule.
+
+**Weight movement** (‖Δw‖/‖w0‖ of the largest group, and the cosine between successive segments):
+- Arm A moves 2.0 % in 12 epochs. The segment cosine is 0.34–0.44 inside epoch 1, 0.57 at epoch 2, and 0.73–0.78 from epoch 3, while
+  the same rows repeat.
+- Arm B moves 4.3 %, and its cosine falls to 0.25 at the end.
+- The trainer review's random-walk figure (0.15–0.18 between half-run displacements in one generation) is a different
+  measure, taken over different segments, so the two are not compared numerically. Here, movement on repeated rows is
+  more coherent than within the first pass.
+
+**What it implies (pre-registered for A):** the lever is **more distinct stored positions per generation**, not more
+repeats.
+- The running fast-volume proof tests the nearest version of this. Its generation 1 trains on 2.5M stored rows from
+  317k games, against about 2.8M rows from 28k games for a stock generation. That is about 11× more games for about the
+  same number of rows, so positions are far less correlated within a game.
+- **Would confirm:** fast-volume G1 beats its stock contrast (L3, the same recipe on stock games) at 64 sims, with a
+  larger first-generation policy move on the stock hold-out.
+- **Would contradict:** G1 no better than L3 on both the match and the hold-out policy reading. In that case the number
+  of distinct, decorrelated positions at this scale is not the binding limit.
+- The G1 mechanism reading (bank `rl-fast-volume-g1-mechanism-20261203`) reports these numbers separately.
 
 ## Bank
 
