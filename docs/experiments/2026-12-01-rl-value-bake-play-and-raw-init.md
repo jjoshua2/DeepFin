@@ -63,8 +63,14 @@ of view.
 
 - The seat halves agree. G3's raw score is 0.465 in seat A and 0.476 in seat B; O's is 0.464 and 0.465. Draw rates range
   0.407–0.429 across the four seats, and mean length 100.5–102.1 plies.
-- Raw loses with both colours, so the deficit is not a colour artefact. The White/Black gap comes from the opening book
-  (12-01 draw audit), not from the bake.
+- Both nets score more as White: raw scores above 0.5 as White and below as Black. The deficit shows when each colour
+  is compared like for like. With the same colour, raw scores below the baked net:
+  - G3: as White 0.552 vs baked's 0.610; as Black 0.390 vs baked's 0.448;
+  - O: as White 0.541 vs 0.613; as Black 0.387 vs 0.459.
+
+  The baked net's score with a colour is 1 − raw's score with the other colour. The shared White advantage is
+  consistent with the opening book's White bias that the 12-01 draw audit found. This breakdown does not test that
+  cause, and the seat-balanced verdict does not depend on it.
 
 **What step 1 establishes, and what it does not.**
 - **It establishes:** for PLAY at 64 sims, under this pin's search constants and game-end rule, the two outcome-only nets
