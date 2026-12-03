@@ -193,6 +193,64 @@ if _CAP is not None:
         pass
 
 
+# ⚑⚑ A CUDA TORCH BUILD ON A WSL2 GPU HOST IS REFUSED (2026-12-03). Hiding the GPU
+# is not enough there: the first CPU `backward()` makes the autograd engine count
+# CUDA devices (`cudaGetDeviceCount` -> `cuInit`), and on WSL2 the driver opens
+# /dev/dxg before it applies the mask and holds it for the process's life. A GPU
+# job's guard treats any process holding /dev/dxg as holding the GPU: on
+# 2026-12-02/03 two pytest runs from the shared CUDA venv stopped (and nearly
+# stopped) a running GPU experiment. The CPU torch build loads no CUDA at all.
+_ALLOW_CUDA_BUILD_ENV = "CAE_TEST_ALLOW_CUDA_BUILD"
+_CPU_PYTEST = "~/chess-artifacts/venvs/lint-ci-pin/bin/python -m pytest"
+
+
+def _enabled(value: str | None) -> bool:
+    return (value or "").strip().lower() in {"1", "true", "yes"}
+
+
+def torch_cuda_build() -> str | None:
+    """The CUDA version torch was BUILT with, or None for a CPU build. Reads
+    ``torch.version.cuda`` (a constant): CUDA is not initialised."""
+    import torch
+
+    return torch.version.cuda
+
+
+def host_has_gpu_device(device: str = "/dev/dxg") -> bool:
+    """WSL2's GPU device node exists (a stat; nothing is opened)."""
+    return os.path.exists(device)
+
+
+def cuda_build_allowed(env: Mapping[str, str]) -> str | None:
+    """The override that allows a CUDA build here, or None."""
+    for name in (_ALLOW_CUDA_BUILD_ENV, _GPU_ENV):  # CAE_TEST_GPU=1 implies the override
+        if _enabled(env.get(name)):
+            return name
+    return None
+
+
+def cuda_build_refusal(env: Mapping[str, str], cuda: str | None, gpu_host: bool) -> str | None:
+    """Why this session must not start, or None."""
+    if cuda is None or not gpu_host or cuda_build_allowed(env) is not None:
+        return None
+    return "\n".join([
+        f"Refusing to run: this torch is a CUDA build (CUDA {cuda}) on a host with /dev/dxg (WSL2).",
+        "Under a CUDA build the first CPU backward() opens the GPU device even with the GPU hidden, and a",
+        "running GPU job's guard treats that as holding the GPU and stops the job (2026-12-02: 9 hours lost).",
+        f"Safe recipe: the CPU build, what CI runs (torch 2.14.0+cpu): `{_CPU_PYTEST} ...`",
+        f"Override only when no GPU job is running: {_ALLOW_CUDA_BUILD_ENV}=1 (or {_GPU_ENV}=1).",
+    ])
+
+
+def torch_build_line(env: Mapping[str, str], cuda: str | None, gpu_host: bool) -> str:
+    if cuda is None:
+        return "torch build: CPU — safe beside a GPU job"
+    if not gpu_host:
+        return f"torch build: CUDA {cuda}, no /dev/dxg on this host"
+    return (f"torch build: CUDA {cuda} on a /dev/dxg host — ALLOWED by {cuda_build_allowed(env)}=1 "
+            "(only when no GPU job is running)")
+
+
 def gpu_regime_line(opted_in: bool = _GPU_OPTED_IN, before: str | None = _CUDA_MASK_BEFORE) -> str:
     """The GPU regime of this session, as decided at the top of this file."""
     if opted_in:
@@ -796,6 +854,10 @@ def pytest_sessionstart(session: pytest.Session) -> None:
     # Before "started": a refusal here ends the session through pytest with its
     # own status (4), not as a session that ended from inside (3).
     if not hasattr(session.config, "workerinput"):  # an xdist worker: the controller checked
+        cuda, gpu_host = torch_cuda_build(), host_has_gpu_device()
+        refusal = cuda_build_refusal(os.environ, cuda, gpu_host)
+        if refusal:
+            pytest.exit(refusal, returncode=pytest.ExitCode.USAGE_ERROR)
         problems = stale_extension_problems(_REPO_ROOT, os.environ)
         if problems:
             pytest.exit(stale_extension_message(problems), returncode=pytest.ExitCode.USAGE_ERROR)
@@ -803,6 +865,7 @@ def pytest_sessionstart(session: pytest.Session) -> None:
         # terminal reporter exists by now (it is None in pytest_configure).
         reporter = session.config.pluginmanager.get_plugin("terminalreporter")
         if reporter is not None:
+            reporter.write_line(torch_build_line(os.environ, cuda, gpu_host))
             reporter.write_line(gpu_regime_line())
     _SESSION_STATE["started"] = True
 

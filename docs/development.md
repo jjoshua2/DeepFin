@@ -96,12 +96,14 @@ is also supported. Invalid values retain the cap. In CI YAML, quote string value
 
 `tests/conftest.py` also hides the GPU by default: it sets `CUDA_VISIBLE_DEVICES=""`
 before anything can initialise CUDA, overriding a non-empty value, unless
-`CAE_TEST_GPU=1` is set. The regime is printed on the session's first line and in the
-summary, with whether the process opened `/dev/dxg`. Use `CAE_TEST_GPU=1` only when
-no GPU job is running. On WSL2 a CUDA torch build still opens `/dev/dxg` at the first
-CPU `backward()` with the GPU hidden, and a GPU job's guard treats that as holding the
-GPU. Beside a GPU job, run the suite with a CPU torch build (the locked lint/CI
-environment).
+`CAE_TEST_GPU=1` is set. Hiding is not enough under a CUDA torch build on WSL2: the
+first CPU `backward()` still opens `/dev/dxg`, and a GPU job's guard treats that as
+holding the GPU. So on a host with `/dev/dxg`, pytest **refuses to start under a CUDA
+torch build** (exit 4) unless `CAE_TEST_ALLOW_CUDA_BUILD=1` (or `CAE_TEST_GPU=1`) is
+set. Use either override only when no GPU job is running. Beside a GPU job, run the
+suite with the CPU build, the locked lint/CI environment
+(`"$LINT_VENV_DIR/bin/python" -m pytest`). The torch build and the GPU regime are the
+session's first lines; the summary also says whether the process opened `/dev/dxg`.
 
 `validate.py cpu` spreads the suite across `pytest-xdist` processes when the thread
 setting is `auto`, as in CI, and stays in one process under the default cap. Override

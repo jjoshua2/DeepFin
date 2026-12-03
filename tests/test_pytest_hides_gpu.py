@@ -62,7 +62,8 @@ def test_a_session_hides_the_gpu_unless_opted_in_and_says_so_first(
     out = _child(env, "tests/test_pytest_hides_gpu.py", "-k", "child_probe")
     assert out.returncode == 0, out.stdout + out.stderr
     lines = [line for line in out.stdout.splitlines() if line.strip()]
-    assert lines[0] == said, out.stdout  # the session's first line
+    assert lines[0].startswith("torch build:"), out.stdout  # the session's first lines
+    assert lines[1] == said, out.stdout
     cap = next(i for i, line in enumerate(lines) if line.startswith("torch threads:"))
     assert lines[cap + 1] == said, out.stdout  # and beside the thread-cap line at the end
     assert "PASSED tests/test_pytest_hides_gpu.py::test_child_probe" in out.stdout, out.stdout
@@ -95,3 +96,54 @@ def test_the_incident_test_file_never_opens_the_gpu_device() -> None:
     assert "GPU: hidden (default)" in out.stdout
     assert ("GPU device: /dev/dxg not opened by this process" in out.stdout
             or "GPU device: no /dev/dxg on this host" in out.stdout), out.stdout[-2000:]
+
+
+@pytest.mark.parametrize(("env", "cuda", "gpu_host", "refused"), [
+    ({}, "12.8", True, True),                                    # the trap: the shared CUDA venv on WSL2
+    ({"CAE_TEST_ALLOW_CUDA_BUILD": "0"}, "12.8", True, True),
+    ({"CAE_TEST_ALLOW_CUDA_BUILD": ""}, "12.8", True, True),
+    ({}, None, True, False),                                     # the CPU build: what CI and the lint venv run
+    ({"CAE_TEST_ALLOW_CUDA_BUILD": "1"}, "12.8", True, False),   # the override
+    ({"CAE_TEST_GPU": "1"}, "12.8", True, False),                # the GPU opt-in implies it
+    ({}, "12.8", False, False),                                  # no /dev/dxg: not a WSL2 GPU host (CI)
+])
+def test_a_cuda_build_on_a_wsl2_gpu_host_is_refused_unless_overridden(
+    env: dict[str, str], cuda: str | None, gpu_host: bool, refused: bool,
+) -> None:
+    why = conftest.cuda_build_refusal(env, cuda, gpu_host)
+    assert (why is not None) == refused, why
+    if why is not None:
+        assert "CPU backward() opens the GPU device" in why
+        assert "lint-ci-pin/bin/python -m pytest" in why
+        assert "only when no GPU job is running: CAE_TEST_ALLOW_CUDA_BUILD=1" in why
+    else:
+        assert conftest.torch_build_line(env, cuda, gpu_host).startswith("torch build:")
+
+
+class _Config:
+    def __init__(self, worker: bool) -> None:
+        if worker:
+            self.workerinput = {"workerid": "gw0"}
+
+
+class _Session:
+    def __init__(self, worker: bool) -> None:
+        self.config = _Config(worker)
+
+
+def test_session_start_refuses_a_faked_cuda_build_on_a_faked_gpu_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both probes faked: the real GPU is never touched."""
+    monkeypatch.setattr(conftest, "torch_cuda_build", lambda: "12.8")
+    monkeypatch.setattr(conftest, "host_has_gpu_device", lambda device="/dev/dxg": True)
+    for name in ("CAE_TEST_ALLOW_CUDA_BUILD", "CAE_TEST_GPU"):
+        monkeypatch.delenv(name, raising=False)
+    with pytest.raises(pytest.exit.Exception) as refused:
+        conftest.pytest_sessionstart(_Session(worker=False))  # pyright: ignore[reportArgumentType]
+    assert refused.value.returncode == pytest.ExitCode.USAGE_ERROR
+    assert "CUDA build (CUDA 12.8)" in str(refused.value)
+    conftest.pytest_sessionstart(_Session(worker=True))  # pyright: ignore[reportArgumentType]
+
+
+def test_the_real_probes_read_without_touching_the_device() -> None:
+    assert conftest.torch_cuda_build() == torch.version.cuda
+    assert conftest.host_has_gpu_device("/nonexistent/dxg") is False
