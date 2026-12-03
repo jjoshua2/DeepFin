@@ -684,13 +684,20 @@ def _launch_distributed_server(
 
 
 # The keys `_launch_distributed_server` writes into base_config (the update
-# just above; `tests/test_resume_launch_keys.py` pins the two sets equal). They
+# just above; `tests/test_resume_launch_keys.py` pins them), plus the yaml path
+# run.py records. They
 # describe the server THIS launch started, so a resumed trial must take them
 # from this launch, not from Ray's saved trial config: the saved
 # `distributed_server_root` is where the PREVIOUS launch's server lived, and
 # the trial builds its inbox/publish dirs from it (trainable.py). Kept, a
 # resume from a copied run dir ingested and published in the old tree while
 # the workers uploaded to the new server (#1675 review, MAJOR 2).
+#
+# `_yaml_config_path` (run.py) follows too: the trial re-reads the yaml at
+# that path every iteration (trainable.py `_reload_yaml_into_config`), so a
+# saved value kept the trial on the PREVIOUS launch's yaml -- a deploy copy
+# passed via TRAIN_CONFIG reached the driver only, and every pin or repointed
+# path in it was silently ignored by the trial (#1675 review, Codex P1).
 #
 # Every one of them follows ("new wins"). None of them names stored training
 # state: replay shards live under `tune_replay_root_override` (a yaml key the
@@ -703,11 +710,34 @@ RESUME_FOLLOW_LAUNCH_KEYS: tuple[str, ...] = (
     "distributed_server_public_url",
     "distributed_worker_username",
     "distributed_worker_password_file",
+    "_yaml_config_path",
 )
 
 
 class NothingToResumeError(RuntimeError):
     """``--resume`` found no usable experiment state; refuse rather than start fresh."""
+
+
+def _refuse_nothing_to_resume(experiment_path: Path) -> None:
+    """Raise NothingToResumeError unless a parseable experiment_state exists.
+
+    Runs BEFORE run_tune creates or launches anything (no work_dir mkdir, no
+    server, no password file), and reads only: a corrupt state file is NOT
+    renamed here, so a refused resume leaves the target exactly as it was.
+    """
+    states = sorted(experiment_path.glob("experiment_state-*.json")) if experiment_path.is_dir() else []
+    for sf in states:
+        try:
+            json.loads(sf.read_text(encoding="utf-8"))
+            return
+        except (OSError, ValueError):
+            continue
+    reason = f"{len(states)} unreadable experiment_state file(s)" if states else "no experiment_state-*.json"
+    raise NothingToResumeError(
+        f"--resume found nothing to resume under {experiment_path} ({reason}). "
+        "Refusing to start a fresh trial. Point work_dir (yaml) or --work-dir at "
+        "the run to resume, or start fresh deliberately without --resume."
+    )
 
 
 def _saved_launch_key_values(state_file: Path) -> dict[str, set[str]]:
@@ -1232,6 +1262,10 @@ def run_tune(
     refuse_strict_worker_session(base_config)
     validate_declared(base_config | {"resume": resume})
     validate_sequential_selfplay_config(base_config)
+    if resume:
+        # Before anything is created or launched (#1685 review): a wrong work
+        # dir must not be left holding a server/ dir and a password file.
+        _refuse_nothing_to_resume(work_dir.resolve() / "tune")
     try:
         import ray
         from ray import tune
@@ -1327,21 +1361,10 @@ def run_tune(
             _hotpatch_scheduler_bounds(tuner=tuner, scheduler=scheduler)
         else:
             if resume:
-                # A --resume that finds nothing must not start a FRESH trial: with
-                # a salvage pool in the yaml that silently seeds a new trial from
-                # it (#1675 review, MEDIUM 3). Usually the work dir is wrong
-                # (`work_dir` in the yaml, or --work-dir) or the state was not
-                # copied.
-                corrupt = sorted(experiment_path.glob("experiment_state-*.json.corrupt"))
-                reason = (
-                    f"{len(corrupt)} corrupt experiment_state file(s), renamed *.corrupt"
-                    if corrupt else "no experiment_state-*.json"
-                )
-                raise NothingToResumeError(
-                    f"--resume found nothing to resume under {experiment_path} ({reason}). "
-                    "Refusing to start a fresh trial. Point work_dir (yaml) or --work-dir at "
-                    "the run to resume, or start fresh deliberately without --resume."
-                )
+                # Unreachable after `_refuse_nothing_to_resume` above unless the
+                # state vanished in between; never fall through to a fresh trial.
+                _refuse_nothing_to_resume(experiment_path)
+                raise NothingToResumeError(f"--resume: experiment state under {experiment_path} vanished")
             ckpt_keep = int(base_config.get("tune_num_to_keep", 2))
             tuner = tune.Tuner(
                 trainable,

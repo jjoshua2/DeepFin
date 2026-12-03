@@ -24,11 +24,12 @@ from chess_anti_engine.tune import harness
 
 def _launch(root: Path) -> dict[str, str]:
     return {
+        "_yaml_config_path": str(root / "configs" / "pbt2_small.yaml"),
         "distributed_server_root": str(root / "server"),
         "distributed_server_url": "http://127.0.0.1:8000",
         "distributed_server_public_url": "http://127.0.0.1:8000",
-        "distributed_worker_username": "w",
-        "distributed_worker_password_file": str(root / "server" / "w.password"),
+        "distributed_worker_username": "<name>",
+        "distributed_worker_password_file": str(root / "server" / "worker.password"),
     }
 
 
@@ -46,8 +47,8 @@ def _saved_cfg(state: Path) -> dict:
     return json.loads(entry[0])["config"]
 
 
-def test_the_follow_set_is_exactly_what_the_server_launch_writes() -> None:
-    """A key added to the launch's base_config.update must be classified here."""
+def test_the_follow_set_is_exactly_what_the_launch_writes() -> None:
+    """A key added to the server launch's base_config.update must be classified here."""
     src = textwrap.dedent(inspect.getsource(harness._launch_distributed_server))
     written: set[str] = set()
     for node in ast.walk(ast.parse(src)):
@@ -56,7 +57,9 @@ def test_the_follow_set_is_exactly_what_the_server_launch_writes() -> None:
                 and isinstance(node.args[0], ast.Dict)):
             written |= {k.value for k in node.args[0].keys
                         if isinstance(k, ast.Constant) and isinstance(k.value, str)}
-    assert written == set(harness.RESUME_FOLLOW_LAUNCH_KEYS)
+    assert written | {"_yaml_config_path"} == set(harness.RESUME_FOLLOW_LAUNCH_KEYS)
+    import chess_anti_engine.run as run_mod
+    assert 'base["_yaml_config_path"] = ' in inspect.getsource(run_mod)
 
 
 def test_a_resume_under_a_new_root_follows_this_launch(
@@ -75,7 +78,7 @@ def test_a_resume_under_a_new_root_follows_this_launch(
         assert out[key] == space[key], key
     printed = capsys.readouterr().out
     for key in ("distributed_server_root", "distributed_worker_password_file",
-                "distributed_server_url"):
+                "distributed_server_url", "_yaml_config_path"):
         assert sum(f"WARNING: resume: {key} follows this launch" in line
                    for line in printed.splitlines()) == 1, key
     assert "distributed_worker_username follows" not in printed  # unchanged: no line
@@ -107,26 +110,33 @@ def test_other_saved_keys_still_win_over_the_yaml(tmp_path: Path) -> None:
     assert _saved_cfg(state)["lr"] == 1e-4
 
 
-@pytest.mark.parametrize("layout", ["no_tune_dir", "empty_tune_dir", "all_corrupt"])
-def test_resume_with_nothing_to_resume_refuses(
+def _tree(root: Path) -> dict[str, bytes | None]:
+    if not root.exists():
+        return {}
+    return {str(p.relative_to(root)): (p.read_bytes() if p.is_file() else None)
+            for p in sorted(root.rglob("*"))}
+
+
+@pytest.mark.parametrize("layout", ["no_work_dir", "no_tune_dir", "empty_tune_dir", "all_corrupt"])
+def test_resume_with_nothing_to_resume_refuses_before_anything_is_created(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: str,
 ) -> None:
     from tests.test_tune_startup_cleanup import _driver_stubs
 
-    calls, _ = _driver_stubs(monkeypatch)
-    monkeypatch.setattr(harness, "_find_valid_experiment_state",
-                        lambda _p: None)
-    tune_dir = tmp_path / "tune"
-    if layout != "no_tune_dir":
-        tune_dir.mkdir()
+    calls, _ = _driver_stubs(monkeypatch, real_resume_check=True)
+    work = tmp_path / "run"
+    if layout != "no_work_dir":
+        work.mkdir()
+    if layout in ("empty_tune_dir", "all_corrupt"):
+        (work / "tune").mkdir()
     if layout == "all_corrupt":
-        (tune_dir / "experiment_state-x.json.corrupt").write_text("{", encoding="utf-8")
+        (work / "tune" / "experiment_state-x.json").write_text("{", encoding="utf-8")
+    before = _tree(work)
     with pytest.raises(harness.NothingToResumeError, match="Refusing to start a fresh trial"):
-        harness.run_tune(base_config={}, work_dir=tmp_path, resume=True, num_samples=1)
-    assert "tuner" not in calls
-    assert "fit" not in calls
-    assert "cleanup:server" in calls
-    assert "cleanup:broker" in calls
+        harness.run_tune(base_config={}, work_dir=work, resume=True, num_samples=1)
+    assert calls == []  # no server, broker, Ray, Tuner: nothing launched
+    assert work.exists() is (layout != "no_work_dir")
+    assert _tree(work) == before  # byte-identical; a corrupt state is not even renamed
 
 
 def test_a_fresh_start_is_unaffected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -136,3 +146,12 @@ def test_a_fresh_start_is_unaffected(tmp_path: Path, monkeypatch: pytest.MonkeyP
     harness.run_tune(base_config={}, work_dir=tmp_path, resume=False, num_samples=1)
     assert "tuner" in calls
     assert "fit" in calls
+
+
+def test_the_trial_prints_which_yaml_it_rereads() -> None:
+    """The deploy GO gate greps this line; it must stay and name the path."""
+    from chess_anti_engine.tune import trainable
+
+    src = inspect.getsource(trainable.train_trial)
+    assert 'print(f"[trial] yaml: re-read every iteration from {_yaml_path}"' in src
+    assert src.index("_yaml_path = tc._yaml_config_path") < src.index("[trial] yaml: re-read")
