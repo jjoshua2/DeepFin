@@ -38,9 +38,30 @@ def test_child_probe() -> None:
         assert torch.cuda.device_count() == 0
 
 
-def _child(env_extra: dict[str, str | None], *args: str) -> subprocess.CompletedProcess[str]:
+def _child_env(env_extra: dict[str, str | None]) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if k not in ("CUDA_VISIBLE_DEVICES", "CAE_TEST_GPU", _PROBE)}
+    # This session already passed the CUDA-build refusal, possibly through
+    # CAE_TEST_GPU=1, which is removed above to vary the GPU opt-in. Carry that
+    # authorization separately, or every child exits 4 before its probe.
+    if conftest.cuda_build_allowed(os.environ) is not None:
+        env["CAE_TEST_ALLOW_CUDA_BUILD"] = "1"
     env.update({key: value for key, value in env_extra.items() if value is not None})
+    return env
+
+
+def test_a_child_keeps_this_sessions_cuda_build_authorization(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("CAE_TEST_ALLOW_CUDA_BUILD", "CAE_TEST_GPU"):
+        monkeypatch.delenv(name, raising=False)
+    assert "CAE_TEST_ALLOW_CUDA_BUILD" not in _child_env({})
+    monkeypatch.setenv("CAE_TEST_GPU", "1")
+    env = _child_env({})
+    assert "CAE_TEST_GPU" not in env
+    assert env["CAE_TEST_ALLOW_CUDA_BUILD"] == "1"
+    assert conftest.cuda_build_refusal(env, "12.8", gpu_host=True) is None
+
+
+def _child(env_extra: dict[str, str | None], *args: str) -> subprocess.CompletedProcess[str]:
+    env = _child_env(env_extra)
     # gpu-guard: allow: the child is pytest and its conftest's GPU mask is the subject; without the opt-in the child's conftest masks any value (the probe checks the env before any torch.cuda call), and the opt-in case passes a mask that names no device
     return subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-rA", "-p", "no:cacheprovider", "-p", "no:randomly", *args],
