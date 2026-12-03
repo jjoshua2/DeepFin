@@ -110,9 +110,11 @@ def _zero_pad_rows(buf: np.ndarray, live: int, rows: int) -> None:
     whatever the buffer last held: an earlier batch's leaves or, in a copying
     evaluator's ``np.empty`` buffer (and an unbucketed in-place evaluator's
     ``torch.empty`` slot), never-written memory, which reached evaluators as
-    rows with NaN in them. Every arm slices the outputs back to ``live`` rows,
-    so no search result reads a padding row; this keeps garbage out of the
-    forward, the reason `DirectGPUEvaluator` allocates its padded inputs zeroed.
+    rows with NaN in them. The relation rows sent beside them with
+    ``compute_relations`` on held an earlier batch's relations the same way.
+    Every arm slices the outputs back to ``live`` rows, so no search result
+    reads a padding row; this keeps garbage out of the forward, the reason
+    `DirectGPUEvaluator` allocates its padded inputs zeroed.
     """
     if rows > live:
         buf[live:rows] = 0
@@ -2210,8 +2212,8 @@ def run_gumbel_root_many_c(
         _root_qs_arr = np.array(root_qs, dtype=np.float64)
 
         _rel_buf = (
-  # zeros (not empty): padding rows go through the forward like the
-  # zeroed enc-buffer rows; uninitialized bytes would be UB-ish noise.
+  # zeros (not empty), so no row is ever uninitialised; `_drain_single`
+  # zeroes each batch's padding rows here as it does in `_enc_buf`.
             np.zeros((len(_enc_buf), 5, 64, 64), dtype=np.uint8)
             if cfg.compute_relations else None
         )
@@ -2254,8 +2256,11 @@ def run_gumbel_root_many_c(
                     _enc_buf, n_leaves,
                     n_leaves if (_use_legal_bf16 or _submit_live_rows_only) else padded,
                 )
-                if not _use_legal_bf16:  # the compact-legal arm sends only live rows
+                # The compact-legal and live-rows-only arms send only live rows.
+                if not (_use_legal_bf16 or _submit_live_rows_only):
                     _zero_pad_rows(_enc_buf, n_leaves, padded)
+                    if _rel_buf is not None:
+                        _zero_pad_rows(_rel_buf, n_leaves, padded)
                 # Every arm below that forwards `padded` rows reports the live
                 # count (forward-size diagnostics only; empty when they are off).
                 _live = forward_live_rows_kwargs(eval_impl, n_leaves)

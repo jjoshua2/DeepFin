@@ -3,9 +3,10 @@
 The C walk writes only a batch's live leaf rows, and `_pad_for_bucket` rounds
 the forward up to a compiled bucket. The rows in between used to be whatever
 the leaf buffer last held: an earlier batch's leaves, or never-written memory,
-which reached evaluators as rows with NaN in them. The search slices every
-output back to the live rows, so search results did not depend on them; this
-pins what the forward is given.
+which reached evaluators as rows with NaN in them. With ``compute_relations``
+on, the relation rows beside them held an earlier batch's relations. The search
+slices every output back to the live rows, so search results did not depend on
+them; this pins what the forward is given.
 
 Every buffer starts dirty here (NaN-filled in-place slots, a NaN-filled
 ``np.empty``), so a padding row the search does not zero fails the test
@@ -74,6 +75,8 @@ class _PadSpy:
         self.padded_calls = 0
         self.pad_rows = 0
         self.dirty_pad_rows = 0
+        self.relation_pad_calls = 0
+        self.dirty_relation_pad_rows = 0
 
     @property
     def accepts_live_rows(self) -> bool:
@@ -82,13 +85,16 @@ class _PadSpy:
     def _score(
         self, x: np.ndarray, relations: np.ndarray | None, live_rows: int | None,
     ) -> tuple[np.ndarray, np.ndarray]:
-        del relations  # BatchEvaluator conformance
         x = np.asarray(x, dtype=np.float32)
         n = int(x.shape[0])
         if live_rows is not None and n > live_rows:
             self.padded_calls += 1
             self.pad_rows += n - live_rows
             self.dirty_pad_rows += _dirty_rows(x[live_rows:])
+            if relations is not None:
+                assert len(relations) == n
+                self.relation_pad_calls += 1
+                self.dirty_relation_pad_rows += _dirty_rows(np.asarray(relations)[live_rows:])
         with np.errstate(all="ignore"):
             s = np.nan_to_num(x.reshape(n, -1)[:, :768].sum(axis=1))
         pol = np.zeros((n, POLICY_SIZE), dtype=np.float32)
@@ -164,33 +170,37 @@ _LONG, _SHORT = [128] * 32, [32] * 32
 
 @pytest.mark.parametrize("rule", ["any_twofold", "in_tree_twofold"])
 @pytest.mark.parametrize(
-    ("spy_cls", "n_boards", "per_game_simulations"),
+    ("spy_cls", "n_boards", "per_game_simulations", "relations"),
     [
-        (_PadSpy, 8, None),
-        (_AsyncPadSpy, 8, None),
-        (_AsyncPadSpy, 64, None),
+        (_PadSpy, 8, None, False),
+        (_AsyncPadSpy, 8, None, False),
+        (_AsyncPadSpy, 64, None, False),
         # One group of the pipeline runs out first and the other drains alone.
-        (_AsyncPadSpy, 64, _LONG + _SHORT),
-        (_AsyncPadSpy, 64, _SHORT + _LONG),
-        (_InplacePadSpy, 8, None),
-        (_InplacePadSpy, 64, None),
-        (_InplacePadSpy, 64, _LONG + _SHORT),
+        (_AsyncPadSpy, 64, _LONG + _SHORT, False),
+        (_AsyncPadSpy, 64, _SHORT + _LONG, False),
+        (_InplacePadSpy, 8, None, False),
+        (_InplacePadSpy, 64, None, False),
+        (_InplacePadSpy, 64, _LONG + _SHORT, False),
+        # Relations keep the search on the single loop (no pipeline).
+        (_PadSpy, 8, None, True),
+        (_InplacePadSpy, 8, None, True),
     ],
     ids=[
         "dense", "async", "pipelined", "drain-group-0", "drain-group-1",
         "inplace", "inplace-pipelined", "inplace-drain",
+        "dense-relations", "inplace-relations",
     ],
 )
 def test_bucket_padding_rows_reach_the_evaluator_as_zeros(
     monkeypatch: pytest.MonkeyPatch, spy_cls: type[_PadSpy], n_boards: int,
-    per_game_simulations: list[int] | None, rule: str,
+    per_game_simulations: list[int] | None, relations: bool, rule: str,
 ) -> None:
     monkeypatch.setattr(inference, "_FORWARD_SIZE_TRACE", True)
     monkeypatch.setattr(gumbel_c_mod, "np", _DirtyEmptyNumpy())
     ev = spy_cls()
     cfg = GumbelConfig(
         simulations=128, topk=8, temperature=0.0, add_noise=False,
-        repetition_draw=rule,
+        repetition_draw=rule, compute_relations=relations,
     )
     run_gumbel_root_many_c(
         None, _boards(n_boards), device="cpu", rng=np.random.default_rng(0),
@@ -200,4 +210,8 @@ def test_bucket_padding_rows_reach_the_evaluator_as_zeros(
     assert ev.padded_calls > 0, "no padded forward; the test checks nothing"
     assert ev.dirty_pad_rows == 0, (
         f"{ev.dirty_pad_rows} of {ev.pad_rows} padding rows were not zero"
+    )
+    assert ev.relation_pad_calls == (ev.padded_calls if relations else 0)
+    assert ev.dirty_relation_pad_rows == 0, (
+        f"{ev.dirty_relation_pad_rows} of {ev.pad_rows} relation padding rows were not zero"
     )
