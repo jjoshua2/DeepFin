@@ -16,7 +16,7 @@ Reading 2c (in the [lineage record](2026-12-01-rl-lineage-mechanism-readings.md)
 - **"The fast-volume recipe avoids it."** On this explanation, G2 stays about equal to SL.
 
 2c's post-hoc G1 − kC/G3 gap (about −4.3 cp) has confounds: game count, 8-sim fast plies, lineage depth, and label
-shift with recalibration. G2 holds the recipe fixed and adds one generation of depth, which separates part of that.
+shift (the raw value is trained on fast-game outcomes) with a different bake reference. G2 holds the recipe fixed and adds one generation of depth, which separates part of that.
 
 ## Instrument (identical to 2b and 2c)
 
@@ -65,7 +65,8 @@ shift with recalibration. G2 holds the recipe fixed and adds one generation of d
 **(a) G2 baked − G1 baked**
 - If the interval excludes 0, it is **resolved**:
   - above 0: G2's value regret is worse than G1's, which is **consistent with** depth costing value regret within the
-    fast recipe. It does not show it, because G2 − G1 also changes generation size and dose and refits the label shift;
+    fast recipe. It does not show it, because G2 − G1 also changes generation size, dose, the fast-game outcome labels the raw value
+    is trained on, and the bake's reference net (SL for G1, G1 baked for G2);
   - below 0: G2 is better than G1.
 - If the interval includes 0, the result is **NOT RESOLVED**; the half-width is stated.
 
@@ -76,8 +77,9 @@ shift with recalibration. G2 holds the recipe fixed and adds one generation of d
 - If the interval includes 0, the result is **NOT RESOLVED**; the half-width is stated.
 
 **Joint reading for the 2c question.** It is stated only for the combinations below.
-- **(a) resolved above 0 and (b) resolved above 0:** "lineage depth costs 1-ply value regret" holds within the fast
-  recipe too.
+- **(a) resolved above 0 and (b) resolved above 0:** G2's value regret is worse than both G1's and SL's. That is
+  **consistent with** "lineage depth costs 1-ply value regret" within the fast recipe. It is not shown, because dose,
+  labels and the bake reference also change between G1 and G2, and the SL comparison does not control them.
 - **(a) not resolved or below 0, and (b) not resolved or below 0:** consistent with "the fast-volume recipe avoids it"
   for one more generation. This does not prove it.
   - The depth explanation predicts about +4 cp for (b). An unresolved (b) contradicts it only if (b)'s **upper bound
@@ -88,8 +90,17 @@ Post-hoc and labelled as such: G2 raw − SL and G2 raw − G1 raw.
 
 ## Confounds (stated in advance)
 
-- **Label shift.** G2's value is fitted to fast-game outcomes (fewer draws), and its recalibration is fitted on its
-  own; the audit set is stock positions.
+- **Label shift in the raw net.** G2's raw value head is trained on fast-game outcomes (outcome-only value, with
+  fewer draws than stock games). The audit set is stock positions.
+- **The bake is fitted differently.** As registered in `2026-11-29-rl-fast-volume-proof.md`, "Recal rows", and as
+  G1's fit file `fits_G1/recal_final.json` shows, the bake is a temperature-and-draw-bias (T, b) fit by cross-entropy
+  to the **reference net's WDL** (the parent: SL for G1, `G1_baked.pt` for G2). It is fitted on **`pool_G3`'s stock
+  hold-out rows** (for G1: 139,949 rows, 1,367 games), not on the generation's own fast games or their outcomes.
+  - The baked value is therefore the fast-trained raw head, rescaled by one global (T, b) to agree with the parent's
+    WDL on stock positions.
+  - Contrast (a) compares two nets whose bakes use different references, so a difference can come from the
+    reference, not only from the raw head.
+  - G1's bake changed this ruler by only 0.04 cp (2c: raw −0.29 vs baked −0.25).
 - **Generation size.** G2's dose (games, rows, updates) is whatever the fast-volume run produces. It is not matched
   to G1's or to the stock lineage's.
 - **Parent.** G2's parent is G1. G2 − G1 measures one fast generation on top of G1, not depth in the stock lineage.
