@@ -153,6 +153,8 @@ _COMPILE_ENV_KEYS = ("DEEPFIN_COMPILE_CACHE", "TORCHINDUCTOR_CACHE_DIR", "TRITON
 # Exported with the cache root when THIS file chose the cache, so an xdist worker
 # or a nested pytest that inherits the suite's own values keeps that private cache
 # and does not take the values for a caller's (the proof tests then run there too).
+# A sentinel that leaks into an operator's shell (e.g. copied from a child's env)
+# only makes a later bare session reuse that root instead of a fresh one: harmless.
 _COMPILE_SENTINEL = "CAE_TEST_COMPILE_CACHE_SET_BY_CONFTEST"
 
 
