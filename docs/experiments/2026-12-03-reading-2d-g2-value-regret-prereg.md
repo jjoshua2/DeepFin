@@ -102,4 +102,9 @@ All commands run with cwd = the pin worktree, `PYTHONPATH=.`, `CUDA_VISIBLE_DEVI
 and then `r2d_analyze.py` was run. With G2 := G1, contrast (a) must read exactly 0. Contrast (b) must reproduce 2c's
 G1 baked − SL of −0.25 [−2.63, +2.23].
 
-Result: DRY_CHECK_RESULT.
+Result (11:31–14:07 EST, CPU only, no `/dev/dxg` holder):
+- The dry-run per-position files are byte-identical to 2c's `vr_stored_G1b.jsonl` and `vr_stored_G1raw.jsonl`.
+- (a) reads **+0.0000 [+0.0000, +0.0000]**.
+- (b) reads **−0.25 [−2.63, +2.23]** (−0.2525 [−2.6270, +2.2297]), the same as 2c.
+- Post-hoc G2 raw − SL reads −0.29 [−2.71, +2.22], also the same as 2c.
+- The refusal path was checked: a missing checkpoint exits 3 before anything runs.
