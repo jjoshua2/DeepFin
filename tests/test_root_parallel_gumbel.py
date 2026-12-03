@@ -516,10 +516,42 @@ def test_late_phase_split_fills_idle_groups() -> None:
 
 
 def test_stop_mid_phase_returns_promptly_and_pool_survives() -> None:
-    # 10k sims at ~400 sims/s (2 groups x 2 x 4-row batches per 20 ms) would run
-    # ~25 s unstopped; `run` reserves the arena for its whole budget up front,
-    # so a 200k-sim budget would reserve ~3 GB here.
-    pool = _make_pool(2, topk=16, gather=4, sleep_s=0.02)
+    """A stop raised MID-PHASE is honoured within a bounded number of batches,
+    the move comes from completed work, and the pool survives for the next chunk.
+
+    ⚑ Asserted on the mechanism, not on wall clock. The stop used to come from
+    a 0.3 s timer and the test then required real visits; on a loaded host the
+    16 candidate expansions (20 ms each) had not finished by then -- 65 of 100
+    trials under CPU load, 2 of 100 on an ordinarily busy host, ended with zero
+    visits -- while stop->return itself stayed at ~40 ms p99 either way. So the
+    stop is raised from inside the evaluator after a fixed number of batches,
+    and the assertion is how many batches ran after it."""
+    stop_after = 40  # > the 16 expansions: simulations have completed by then
+    n_groups = 2
+    stop = threading.Event()
+    lock = threading.Lock()
+    seen = {"batches": 0, "at_stop": -1}
+
+    class StopsMidPhase(_DeterministicStubEvaluator):
+        def evaluate_inplace_async(self, bsz: int, *, slot: int = 0):
+            out = super().evaluate_inplace_async(bsz, slot=slot)
+            with lock:
+                seen["batches"] += 1
+                if seen["batches"] == stop_after:
+                    seen["at_stop"] = seen["batches"]
+                    stop.set()
+            return out
+
+    cfg = RootParallelGumbelConfig(n_groups=n_groups, gather=4, split_idle_groups=False)
+    gcfg = GumbelConfig(input_extra_features="v1", simulations=64, topk=16, add_noise=True,
+                        gumbel_scale=1.0, temperature=0.0)
+    # 10k sims at ~400 sims/s would run ~25 s unstopped; `run` reserves the
+    # arena for its whole budget up front, so a 200k-sim budget would reserve
+    # ~3 GB here.
+    pool = RootParallelGumbelPool(
+        cfg, gcfg, evaluators=[StopsMidPhase(sleep_s=0.02) for _ in range(n_groups)],
+        rng=np.random.default_rng(7),
+    )
     try:
         board = chess.Board()
         pol, wdl = _root_eval()
@@ -530,18 +562,18 @@ def test_stop_mid_phase_returns_promptly_and_pool_survives() -> None:
         )
         assert pool._state is not None
         legal = set(np.nonzero(pool._state.pri > 0)[0].astype(int).tolist())
-        stop = threading.Event()
-        timer = threading.Timer(0.3, stop.set)
-        timer.start()
-        t0 = time.monotonic()
         value, action = pool.run(target_sims=10_000, stop_event=stop)
-        elapsed = time.monotonic() - t0
-        timer.cancel()
-        assert elapsed < 10.0, "stop_event did not interrupt the phase"
+        assert seen["at_stop"] == stop_after, "the run ended before the stop was raised"
+  # Each group polls the stop between chunker steps (2 x gather sims, so about
+  # two batches); at most the batch each group already has in flight may still
+  # be evaluated after the stop. Measured: at most 2 in total over 100 trials,
+  # idle or under 2x CPU oversubscription. A group that ignored the stop would
+  # keep going toward the 10k budget: hundreds of batches.
+        after_stop = seen["batches"] - seen["at_stop"]
+        assert after_stop <= 2 * n_groups, f"{after_stop} batches ran after the stop"
         assert action in legal
         assert np.isfinite(value)
-  # Selection came from completed work: the survivor has real visits
-  # (at least the phase-1 budget that finished before the stop).
+  # Selection came from completed work: the survivor has real visits.
         _actions, visits = tree.get_children_visits(rid)
         assert int(visits.sum()) > 0
   # Pool remains usable for the next chunk.
