@@ -4709,7 +4709,8 @@ static PyObject *MCTSTree_gumbel_buffer_full_flushes(MCTSTreeObject *self, PyObj
  * terminals were backed up when they were collected. Nodes allocated for the
  * discarded leaves stay unexpanded with N = 0 (a later search evaluates them
  * as new leaves). The candidates are re-ranked by the halving score on the
- * completed simulations (`gss_score_candidates`, rank only), best first.
+ * completed simulations (`gss_score_candidates`, rank only), best first; a
+ * root proven won / drawn is collapsed to its proof-preserving child.
  * Returns False (nothing changed) when no batch is pending.
  * Opt-in: only a caller that asks for it (the UCI engine on `stop`) calls it. */
 static PyObject *MCTSTree_abandon_gumbel_sims(MCTSTreeObject *self, PyObject *Py_UNUSED(args)) {
@@ -4732,6 +4733,37 @@ static PyObject *MCTSTree_abandon_gumbel_sims(MCTSTreeObject *self, PyObject *Py
      * completed simulations, so get_gumbel_remaining()[0] is the round's
      * current best rather than whatever order the last halving left. */
     gss_score_candidates(g, &self->tree, 1);
+    /* A root proven won / drawn during this round (a terminal collected while
+     * the abandoned batch was prepared) keeps its proof: collapse its
+     * candidates to the proof-preserving child exactly as the next round's
+     * `gss_begin_round` would (highest prior among the children that preserve
+     * the outcome), so the result is that singleton and never the visit
+     * leader of the unfinished round. No such child: the candidates stay, and
+     * get_gumbel_remaining's witness recovery applies as for any search. */
+    {
+        TreeData *t = &self->tree;
+        for (int32_t i = 0; i < g->n_boards; i++) {
+            int32_t rid = g->root_ids[i];
+            if (rid < 0 || rid >= t->node_count || g->cands_count[i] == 0) continue;
+            int8_t proof = t->solved[rid] == SOLVED_WIN ? SOLVED_LOSS
+                         : t->solved[rid] == SOLVED_DRAW ? SOLVED_DRAW : SOLVED_UNKNOWN;
+            if (proof == SOLVED_UNKNOWN) continue;
+            int32_t off = t->children_offset[rid];
+            int32_t best_slot = -1;
+            double best_prior = -1.0;
+            for (int32_t j = 0; j < t->num_children[rid]; j++) {
+                int32_t cid = t->child_node[off + j];
+                if (t->solved[cid] == proof && t->prior[cid] > best_prior) {
+                    best_slot = j;
+                    best_prior = t->prior[cid];
+                }
+            }
+            if (best_slot >= 0) {
+                g->cands_flat[g->cands_offset[i]] = t->child_action[off + best_slot];
+                g->cands_count[i] = 1;
+            }
+        }
+    }
     g->phase = 2;
     Py_RETURN_TRUE;
 }

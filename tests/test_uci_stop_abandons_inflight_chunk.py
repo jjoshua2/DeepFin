@@ -666,3 +666,57 @@ def test_a_stop_inside_a_mate_hunt_chunk_abandons_it_and_answers_the_proven_mate
         assert int(tree.get_solved_status(tree.find_child(root, played))) != 0
     finally:
         worker.close()
+
+
+def test_an_abandon_on_a_proven_root_returns_the_proof_preserving_move() -> None:
+    """Codex P2 (#1648): a root proven won while a round is unfinished keeps its
+    proof through an abandon. The state is constructed: the evaluator caps the
+    leaf buffer below a rep (mid-rep batches, so the round's candidates differ
+    by a visit), and at the abandon point a candidate that LAGS the leaders is
+    proven (its reply side lost), which proves the root. Before the fix the
+    abandoned round kept all its candidates, the witness ranked first so
+    `get_gumbel_remaining` did not collapse them, and `_abandoned_answer`
+    returned the more-visited unproven leader (8 of 24 such cases).
+    `abandon_gumbel_sims` now collapses a proven root's candidates to the
+    proof-preserving child, as the next round's `gss_begin_round` would."""
+    board = chess.Board(FEN)
+    constructed = lagging = 0
+    for seed in (0, 1):
+        for batches in range(1, 7):
+            ev = _SaltedEvaluator(seed)
+            ev.search_leaf_row_cap = 6  # pyright: ignore[reportAttributeAccessIssue]  # mid-rep flushes
+            stop = threading.Event()
+            ev.after, ev.event = _ROOT_EVAL_CALLS + batches, stop
+            tree = MCTSTree()
+            witness: dict[str, int] = {}
+
+            def hook(tree: MCTSTree = tree, stop: threading.Event = stop,
+                     witness: dict[str, int] = witness) -> bool:
+                if not stop.is_set():
+                    return False
+                cands = tree.get_gumbel_remaining(True)[0]
+                visits = _visits_by_action(tree, 0)
+                top = max(visits[a] for a in cands)
+                lag = [a for a in cands if visits[a] < top
+                       and int(tree.get_virtual_loss(tree.find_child(0, a))) == 0]
+                if lag:
+                    child = int(tree.find_child(0, lag[-1]))
+                    tree.mark_solved_path(np.array([0, child], np.int32), -1)
+                    witness.update(action=lag[-1], visits=visits[lag[-1]], top=top)
+                return True
+
+            res = run_gumbel_root_many_c(
+                None, [board.copy()], device="cpu", rng=np.random.default_rng(0),
+                cfg=GumbelConfig(simulations=2048, topk=16, temperature=0.0, add_noise=False),
+                evaluator=ev, tree=tree, target_batch=16, abandon_fn=hook,
+            )
+            if not witness:
+                continue
+            constructed += 1
+            lagging += witness["visits"] < witness["top"]
+            assert int(tree.get_solved_status(0)) == 1
+            action = int(res[1][0])
+            assert int(tree.get_solved_status(tree.find_child(0, action))) == -1, (
+                seed, batches, witness, action)
+    assert constructed >= 6, constructed
+    assert lagging == constructed  # every witness trailed the visit leader
