@@ -327,7 +327,8 @@ code does not do this for you: several scripts default to no tablebases (below).
   finalize keeps a result the board ended by rule (genuine threefold, clock 100,
   mate, stalemate, insufficient material) and otherwise takes the EARLIEST position
   the `rule50_match_status` rule decides, with the natural outcome read under the
-  native threefold rule rather than the claimable one, on `syzygy_rescore_path`
+  game's `draw_rule` (`claimable_outcome.outcome_for_rule`; off the strict route
+  that is always `threefold`, never the claimable rule), on `syzygy_rescore_path`
   (default `syzygy_path`), which may be a larger table set than the worker played
   with. It adds no rule. The shard stamp becomes `<syzygy_outcome_mode>+rule_aware`.
   - The loader refuses a yaml that writes `syzygy_rescore_path` without

@@ -49,7 +49,12 @@ import chess.syzygy
 import numpy as np
 
 from chess_anti_engine.encoding._lc0_ext import CBoard
-from chess_anti_engine.utils.claimable_outcome import DRAW_RULE_CLAIMABLE, outcome_for_rule, validate_draw_rule
+from chess_anti_engine.utils.claimable_outcome import (
+    DRAW_RULE_CLAIMABLE,
+    DRAW_RULE_THREEFOLD,
+    outcome_for_rule,
+    validate_draw_rule,
+)
 import contextlib
 
 _log = logging.getLogger(__name__)
@@ -635,17 +640,6 @@ RESCORE_MODE_LAST_WDL = "last_wdl"
 RESCORE_MODE_RULE_AWARE = "rule_aware"
 RESCORE_MODES = (RESCORE_MODE_LAST_WDL, RESCORE_MODE_RULE_AWARE)
 
-#: The game-end draw rule a rescored game was PLAYED under, which decides
-#: whether its final position ended it. Same names as the ``draw_rule`` of
-#: #1604 (PR #1622): "threefold" -- drawn once the position HAS occurred
-#: three times or the clock reached 100 (the rule the native C board ends
-#: every selfplay game on); "claimable" -- drawn as soon as the side to move
-#: could claim (``outcome(claim_draw=True)``, the strict route's legacy rule).
-RESCORE_DRAW_RULE_THREEFOLD = "threefold"
-RESCORE_DRAW_RULE_CLAIMABLE = "claimable"
-RESCORE_DRAW_RULES = (RESCORE_DRAW_RULE_THREEFOLD, RESCORE_DRAW_RULE_CLAIMABLE)
-
-
 @dataclass(frozen=True)
 class RuleAwareRescore:
     """What :func:`rescore_game_rule_aware` decided, and from where.
@@ -680,28 +674,6 @@ class RuleAwareRescore:
         return self.result != self.recorded_result
 
 
-def game_rule_outcome(board: chess.Board, draw_rule: str) -> chess.Outcome | None:
-    """``board``'s natural outcome under the game-end ``draw_rule``, or None.
-
-    ``threefold``: checkmate, stalemate and insufficient material first (a mate
-    on the 100th ply is a mate), then a position that HAS occurred three times
-    over ``board``'s whole move stack, then a clock of 100 or more.
-    ``claimable``: :func:`outcome_claim_draw`.
-    """
-    if draw_rule == RESCORE_DRAW_RULE_CLAIMABLE:
-        return outcome_claim_draw(board)
-    if draw_rule != RESCORE_DRAW_RULE_THREEFOLD:
-        raise ValueError(f"draw_rule must be one of {list(RESCORE_DRAW_RULES)}, got {draw_rule!r}")
-    outcome = board.outcome(claim_draw=False)
-    if outcome is not None:
-        return outcome
-    if board.is_repetition(3):
-        return chess.Outcome(chess.Termination.THREEFOLD_REPETITION, None)
-    if board.is_fifty_moves():
-        return chess.Outcome(chess.Termination.FIFTY_MOVES, None)
-    return None
-
-
 def _probe_or_none(probe: Callable[[chess.Board], int], board: chess.Board) -> int | None:
     try:
         return int(probe(board))
@@ -715,7 +687,7 @@ def rescore_game_rule_aware(
     recorded_result: str,
     syzygy_path: str,
     *,
-    draw_rule: str = RESCORE_DRAW_RULE_THREEFOLD,
+    draw_rule: str = DRAW_RULE_THREEFOLD,
 ) -> RuleAwareRescore:
     """Relabel a finished game from the tablebase WITHOUT overriding its rules.
 
@@ -724,8 +696,9 @@ def rescore_game_rule_aware(
     or fifty-move draw in a won ending into a win, #1596). It adds no rule of
     its own:
 
-    * A game whose final position ended it under ``draw_rule``
-      (:func:`game_rule_outcome`) keeps that result.
+    * A game whose final position ended it under ``draw_rule``, the game-end
+      draw rule it was PLAYED under (``claimable_outcome.DRAW_RULES``, read by
+      ``claimable_outcome.outcome_for_rule``), keeps that result.
     * Otherwise the EARLIEST position (``start`` included) that the shared
       50-move rule decides sets the result: :func:`rule50_match_status_given`,
       the rule behind :func:`rule50_result`, called with the natural outcome
@@ -742,11 +715,12 @@ def rescore_game_rule_aware(
     a game with larger tables than its generating worker had (6- or 7-man
     over a 5-man worker) is the intended use, at finalize or offline.
     """
+    draw_rule = validate_draw_rule(draw_rule)
     board = start.copy(stack=True)
     played = list(moves)
     for mv in played:
         board.push(mv)
-    natural = game_rule_outcome(board, draw_rule)
+    natural = outcome_for_rule(board, draw_rule)
     if natural is not None:
         return RuleAwareRescore(result=natural.result(), recorded_result=recorded_result, reason="rule_ended")
     tablebase = get_tablebase(syzygy_path)
@@ -764,7 +738,7 @@ def rescore_game_rule_aware(
             continue
         try:
             status = rule50_match_status_given(
-                replay, tablebase, game_rule_outcome(replay, draw_rule), max_pieces=7,
+                replay, tablebase, outcome_for_rule(replay, draw_rule), max_pieces=7,
             )
         except MatchTablebaseError:
             continue  # not covered by this table set, or WDL/DTZ disagree

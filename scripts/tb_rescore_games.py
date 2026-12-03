@@ -60,11 +60,8 @@ from typing import Any
 
 import chess
 
-from chess_anti_engine.tablebase import (
-    RESCORE_DRAW_RULES,
-    RuleAwareRescore,
-    rescore_game_rule_aware,
-)
+from chess_anti_engine.tablebase import RuleAwareRescore, rescore_game_rule_aware
+from chess_anti_engine.utils.claimable_outcome import DRAW_RULES
 from chess_anti_engine.utils.syzygy import require_tablebases
 
 _RESULTS = ("1-0", "0-1", "1/2-1/2", "*")
@@ -178,7 +175,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--games", type=Path, required=True)
     ap.add_argument("--tables", required=True, help="Syzygy dirs, os.pathsep-separated")
-    ap.add_argument("--draw-rule", required=True, choices=RESCORE_DRAW_RULES,
+    ap.add_argument("--draw-rule", required=True, choices=DRAW_RULES,
                     help="the game-end draw rule the games were played under")
     ap.add_argument("--openings", type=Path, default=None,
                     help="simple_rl openings JSONL to resolve rows' opening_id")

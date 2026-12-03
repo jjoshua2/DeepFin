@@ -62,7 +62,6 @@ from chess_anti_engine.stockfish.wdl import mate_to_effective_cp
 from chess_anti_engine.stockfish.pool import StockfishPool
 from chess_anti_engine.stockfish.uci import StockfishResult
 from chess_anti_engine.tablebase import (
-    RESCORE_DRAW_RULE_THREEFOLD,
     RESCORE_MODE_LAST_WDL,
     RESCORE_MODE_RULE_AWARE,
     RuleAwareRescore,
@@ -239,10 +238,12 @@ def _rescore_with_syzygy(
         # Opt-in (#1596): keep a result the board ended by rule; otherwise the
         # EARLIEST position the shared 50-move rule decides sets it. Probes
         # `syzygy_rescore_path`, which may hold more men than the play tables.
-        # Selfplay games end on the native genuine-threefold rule.
+        # Read under the game's own draw rule (#1604), as the terminal result
+        # was; GameConfig keeps it "threefold" off the strict route, and
+        # rule_aware is refused on that route.
         decision = rescore_game_rule_aware(
             starting, move_stack[opening_len:], result, rescore_path,
-            draw_rule=RESCORE_DRAW_RULE_THREEFOLD,
+            draw_rule=state.game.draw_rule,
         )
         if on_decision is not None:
             on_decision(decision)

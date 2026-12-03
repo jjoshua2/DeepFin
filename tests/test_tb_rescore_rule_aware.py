@@ -24,7 +24,6 @@ import pytest
 
 from chess_anti_engine.tablebase import (
     OUTCOME_THEORETICAL,
-    RESCORE_DRAW_RULES,
     RESCORE_MODES,
     earliest_rule50_decision,
     get_tablebase,
@@ -171,7 +170,6 @@ def test_an_uncovered_material_is_skipped(tmp_path: Path) -> None:
 
 def test_mode_lists_agree_and_bad_settings_are_refused() -> None:
     assert tuple(SYZYGY_RESCORE_MODES) == tuple(RESCORE_MODES)
-    assert set(RESCORE_DRAW_RULES) == {"threefold", "claimable"}  # #1604's names
     with pytest.raises(ValueError, match="syzygy_rescore_mode must be one of"):
         validate_selfplay_syzygy({"syzygy_rescore_mode": "latest"})
     with pytest.raises(ValueError, match="needs syzygy_rescore_path or syzygy_path"):
