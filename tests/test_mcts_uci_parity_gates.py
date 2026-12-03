@@ -515,7 +515,7 @@ def _abandon_route_worker(monkeypatch: pytest.MonkeyPatch) -> tuple[SearchWorker
         gumbel_cfg=GumbelConfig(simulations=4, topk=4, temperature=0.0, add_noise=False),
     )
 
-    def fake_gumbel(*args: Any, **kwargs: Any) -> float:
+    def fake_gumbel(*_args: Any, **kwargs: Any) -> float:
         calls.append(kwargs)
         return 0.25
 
@@ -537,7 +537,7 @@ def test_a_restricted_chunk_beside_a_pool_passes_the_same_abandon_handle(
     stop = threading.Event()
     want = stop if open_ended else None
     try:
-        monkeypatch.setattr(worker, "_rows_source", lambda: object())
+        monkeypatch.setattr(worker, "_rows_source", object)
         worker._run_one_chunk(4, board, stop, None, allowed, True, abandon_on_stop=open_ended)
         assert [c.get("abandon_event", "missing") for c in calls] == [want]
         assert type(calls[0]["evaluator"]).__name__ == "GuardedPrimaryEvaluator"
@@ -565,7 +565,7 @@ def test_the_rpg_device_failure_fallback_passes_the_same_abandon_handle(
     worker, calls = _abandon_route_worker(monkeypatch)
     stop = threading.Event()
     try:
-        worker._rpg_pool = object()
+        monkeypatch.setattr(worker, "_rpg_pool", object())
 
         def failing_rpg(*_args: Any, **_kwargs: Any) -> tuple[float, int]:
             raise RPGDeviceFailure("cuda:1", "raised", "test")
@@ -579,7 +579,7 @@ def test_the_rpg_device_failure_fallback_passes_the_same_abandon_handle(
         worker._run_one_chunk(4, board, stop, None, None, True, abandon_on_stop=open_ended)
         assert [c.get("abandon_event", "missing") for c in calls] == [stop if open_ended else None]
     finally:
-        worker._rpg_pool = None
+        monkeypatch.setattr(worker, "_rpg_pool", None)
         worker.close()
 
 
