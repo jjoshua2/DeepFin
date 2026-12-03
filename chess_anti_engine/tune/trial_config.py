@@ -1440,3 +1440,8 @@ class RestoreResult:
   # {"fingerprint": <directory fingerprint>, "problems": [...]}; written to
   # trial_meta.json and the result row.
     replay_accepted: dict | None = None
+  # Recorded oldest shards a killed trim left half-deleted that the check
+  # accepted and LEFT IN PLACE (it never deletes; the buffer opens them at 0
+  # rows). Set on every accepting path (verified, accepted, verified_no_overlap)
+  # and written to trial_meta.json and the result row.
+    replay_short_shards: tuple[str, ...] = ()

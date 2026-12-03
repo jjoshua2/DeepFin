@@ -274,11 +274,22 @@ def test_an_accepted_half_deleted_oldest_shard_is_left_and_the_buffer_opens_it_a
 
 
 def test_the_resume_check_path_calls_no_deletion() -> None:
-    """The check and the resume step around it delete nothing, by construction."""
+    """The check and what it calls delete nothing, by construction.
+
+    Covered by this AST scan: the whole of ``replay_identity.py``, the body of
+    ``_check_replay_identity``, and the shard readers they call
+    (``shard_positions``, ``iter_shard_paths``, ``shard_index``,
+    ``sealed_row_count``). A deleting call hidden deeper (a library the readers
+    use) would pass this scan; the behavioural pins for that are the
+    tree-equality tests (``_tree`` before == after) on every accepting and
+    refusing path.
+    """
     import ast
     import inspect
     import textwrap
 
+    import chess_anti_engine.replay.directory_seal as seal
+    import chess_anti_engine.replay.shard as shard
     import chess_anti_engine.tune.replay_identity as ri
     import chess_anti_engine.tune.trainable_init as ti
 
@@ -286,13 +297,76 @@ def test_the_resume_check_path_calls_no_deletion() -> None:
         "unlink", "rmtree", "remove", "rmdir", "removedirs", "delete_shard_path",
         "rename", "replace", "truncate", "chmod",
     }
-    for src in (inspect.getsource(ri), textwrap.dedent(inspect.getsource(ti._check_replay_identity))):
+    sources = [inspect.getsource(ri)] + [
+        textwrap.dedent(inspect.getsource(fn)) for fn in (
+            ti._check_replay_identity, shard.shard_positions, shard.iter_shard_paths,
+            shard.shard_index, seal.sealed_row_count,
+        )
+    ]
+    for src in sources:
         called = {
             node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
             for node in ast.walk(ast.parse(src)) if isinstance(node, ast.Call)
         }
         assert not called & deleting, called & deleting
     assert "delete_shard_path" not in vars(ti)
+
+
+def _half_deleted_on_path(tmp_path: Path, path: str, monkeypatch: pytest.MonkeyPatch):
+    """A directory whose oldest recorded shard is half-deleted, set up so the
+    check accepts it on ``path``: plain verified, acknowledged, or no overlap."""
+    from chess_anti_engine.tune.replay_identity import directory_fingerprint
+    from chess_anti_engine.tune.trainable_init import RESUME_ACCEPT_REPLAY_ENV
+
+    monkeypatch.delenv(RESUME_ACCEPT_REPLAY_ENV, raising=False)
+    shard_dir, buf, record = _recorded_window(tmp_path)
+    if path == "verified_no_overlap":
+        _write(buf, 10)
+        _write(buf, 10)
+    buf.close()
+    paths = iter_shard_paths(shard_dir)
+    if path == "verified_no_overlap":
+        for p in paths[:4]:
+            delete_shard_path(p)
+        victim = paths[4]
+    else:
+        victim = paths[0]
+    _half_delete(victim)
+    if path == "accepted":
+        delete_shard_path(paths[2])  # a hole, refused, then acknowledged
+        monkeypatch.setenv(RESUME_ACCEPT_REPLAY_ENV, directory_fingerprint(shard_dir))
+    return shard_dir, record, victim
+
+
+@pytest.mark.parametrize("path", ["verified", "accepted", "verified_no_overlap"])
+def test_a_half_deleted_shard_left_in_place_is_recorded_on_every_accepting_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str,
+) -> None:
+    # #1671 review: an accepted half-deleted shard was only a log line; the
+    # stored result said plain `verified` with trimmed=0.
+    shard_dir, record, victim = _half_deleted_on_path(tmp_path, path, monkeypatch)
+    before = _tree(shard_dir)
+    restore = RestoreResult(startup_source="checkpoint", replay_identity=record)
+    _check_replay_identity(restore=restore, replay_shard_dir=shard_dir)
+    assert restore.replay_check == path
+    assert _tree(shard_dir) == before
+    assert restore.replay_short_shards == (victim.name,)
+    cols = _resume_state_columns(restore, SimpleNamespace(last_load_report=None))
+    assert cols["resume_replay_short_shards"] == victim.name
+    meta = _save(tmp_path, _trainer(tmp_path / "tb"), SimpleNamespace(flush=lambda: None),
+                 tmp_path / "ck", restore=restore)
+    assert meta["resume_replay_short_shards"] == [victim.name]
+
+
+def test_an_intact_directory_records_no_short_shard(tmp_path: Path) -> None:
+    shard_dir, buf, record = _recorded_window(tmp_path)
+    buf.close()
+    restore = RestoreResult(startup_source="checkpoint", replay_identity=record)
+    _check_replay_identity(restore=restore, replay_shard_dir=shard_dir)
+    assert restore.replay_short_shards == ()
+    meta = _save(tmp_path, _trainer(tmp_path / "tb"), SimpleNamespace(flush=lambda: None),
+                 tmp_path / "ck", restore=restore)
+    assert "resume_replay_short_shards" not in meta
 
 
 def _refused_untouched(shard_dir: Path, record: dict, needle: str) -> None:
@@ -1268,7 +1342,7 @@ def test_the_result_row_columns_are_stable() -> None:
     assert cols == {
         "resume_replay_check": "not_checked", "resume_replay_shards_trimmed": 0,
         "resume_replay_shards_newer": 0, "resume_replay_accepted_fingerprint": "",
-        "resume_torch_rng": "not_checked",
+        "resume_replay_short_shards": "", "resume_torch_rng": "not_checked",
     }
     verified = RestoreResult(
         startup_source="checkpoint", replay_check="verified",

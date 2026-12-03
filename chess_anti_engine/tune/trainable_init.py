@@ -1240,6 +1240,7 @@ def _check_replay_identity(*, restore: RestoreResult, replay_shard_dir: Path) ->
             log.warning(msg)
     trimmed = check.trimmed
     if check.half_deleted is not None:
+        restore.replay_short_shards = (check.half_deleted,)
         # The resume check never deletes or changes anything on disk. The shard
         # a killed trim left half-deleted is left for the buffer, whose open
         # tracks it at the rows it really reads (0) and whose window rule trims
