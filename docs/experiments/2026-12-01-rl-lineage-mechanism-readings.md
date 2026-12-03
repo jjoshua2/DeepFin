@@ -145,9 +145,14 @@ a position bootstrap (2,000 draws, seed 20261201).
 1. **FEN-only input.** Every child is rebuilt from a FEN with an empty move stack, so 93 of the 175 planes are zero and
    the colour flag is wrong on about 51 % of rows (see `value_regret.py`). Every net is scored off its training input
    distribution.
-   - The penalty is large and has not been measured per net for these nets. On one net (`pre_offline_pause_20260728`,
-     `docs/rl_loop_audit.md` M35), FEN-only input changed |ΔQ| by 0.141 mean, about 50 cp, and the top-1 move on 21.4 %
-     of positions. A per-net difference of 3 cp is therefore plausible, but it is unmeasured.
+   - The per-net size of the penalty has not been measured for these nets. Two earlier measurements, both on a different
+     ruler (policy-argmax regret, history vs FEN-only) and on different nets, make a per-net difference of this size
+     plausible without measuring it here:
+     - `docs/experiment_ledger.md`, 2026-09-01 history-mismatch probe (line 72095; table row line 72106) and Arm B (line
+       72894). Between two nets trained on real history, the penalty differs by about 8 cp: production `prod_g1586`
+       −2.5 [−5.1, +0.1] and Arm B −10.9 [−15.4, −6.4] cp (hist − FEN, d9 top-1 regret, T80 bank).
+     - `docs/experiment_ledger.md`, 2026-08-02 sweep (line 29428). Along one older lineage the history benefit was −3.0
+       to −5.2 cp at every checkpoint, so it largely cancels in paired deltas within that lineage.
    - Reading 3 (sibling ordering on history-bearing boards) sees no loss for kC (−0.0009 [−0.0037, +0.0020]) or G3 (−0.0002 [−0.0030, +0.0028]) against SL.
    - **The sign of kC − SL and G3 − SL is therefore not established by this ruler.** The audit rows carry no history,
      and no matched-rows index (`--input-encoding stored`) exists for this set, so a history-input run was not possible.
@@ -375,7 +380,7 @@ known search-value damage. Reading 1 does not.
     - S − kC is +6.3 [+4.1, +8.6]. The ruler sees S's known damage against its parent.
     - G3 − kC is +0.3 [−1.7, +2.2], no change.
   - The "− SL" deltas (kC +3.3, G3 +3.5, S +9.6) are not the bake: kC raw − SL is +3.4, and baked − raw is −0.2
-    [−0.5, +0.2]. They still mix the per-net FEN-only penalty with any value change, so their sign is not established
+    [−0.5, +0.2]. A per-net FEN-only penalty difference may be included in them and cannot be excluded, so their sign is not established
     by this ruler. Reading 3 (sibling ordering on history-bearing boards) sees no loss for kC (−0.0009 [−0.0037, +0.0020]) or G3 (−0.0002 [−0.0030, +0.0028]) against SL.
   - This is a position bootstrap with no game clustering.
 - S's damage is visible on sibling ordering and refit NLL but not on outcome concordance (−0.0004 [−0.0022, +0.0012]).
