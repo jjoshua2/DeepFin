@@ -11,6 +11,7 @@ assertions hold for any elapsed time.
 """
 from __future__ import annotations
 
+import inspect
 import sys
 import threading
 import time
@@ -582,17 +583,40 @@ def test_a_go_with_no_clock_searches_however_long_it_queued(timed_out, go, age_s
         engine.close()
 
 
-def test_a_go_that_never_waited_is_not_tipped_by_its_own_setup(timed_out, monkeypatch) -> None:
+class _FakeClock:
+    """`Engine(clock=...)` for the at-once rule (#1645): reads a fixed time
+    that moves only on `advance`, anchored to the real monotonic clock (the
+    go's origin also reaches the search thread, which reads the real one)."""
+
+    def __init__(self) -> None:
+        self.now = time.monotonic()
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+
+@pytest.mark.parametrize(("waited_ms", "at_once"), [(0.0, False), (1.5, True)])
+def test_a_go_that_never_waited_is_not_tipped_by_its_own_setup(
+    timed_out, monkeypatch, waited_ms: float, at_once: bool,
+) -> None:
     """The at-once rule is for a `go` that WAITED. `go movetime 52` with no
     overhead fits a 24 ms deadline; a fresh `go` whose tree sync takes 10 ms
-    (its own setup, not a queue) still searches."""
+    (its own setup, not a queue) still searches. Waiting 1.5 ms before the
+    handler (whole ms: 1) then the same 10 ms sync leaves 13 ms, under the
+    20 ms minimum search: answered at once. On the engine's own clock, so the
+    host's load cannot add a millisecond of wait (#1645: it did, 2 in 400 runs
+    under 16 busy loops)."""
     worker = _mock_worker()
     worker.run.return_value = SearchResult("e2e4", None, 16, ("e2e4",), 0)
-    engine = Engine(worker, options=EngineOptions(move_overhead_ms=0))
+    clock = _FakeClock()
+    engine = Engine(worker, options=EngineOptions(move_overhead_ms=0), clock=clock)
     real_sync = engine._sync_tree_root
 
     def slow_sync(moves):
-        time.sleep(0.01)
+        clock.advance(0.010)
         return real_sync(moves)
 
     monkeypatch.setattr(engine, "_sync_tree_root", slow_sync)
@@ -600,12 +624,27 @@ def test_a_go_that_never_waited_is_not_tipped_by_its_own_setup(timed_out, monkey
         assert _mt_limits(52, 0).deadline_ms == 24
         engine.dispatch(parse_command("position startpos"))
         n0 = len(timed_out.stamps)
-        engine.dispatch(stamp_received(parse_command("go movetime 52"), time.monotonic()))
+        go = stamp_received(parse_command("go movetime 52"), clock())
+        clock.advance(waited_ms / 1000.0)
+        engine.dispatch(go)
         assert timed_out.wait_bestmove_after(n0) is not None
-        assert "behind earlier commands" not in timed_out.text()
-        assert worker.run.call_count >= 1
+        assert ("behind earlier commands" in timed_out.text()) is at_once
+        assert (worker.run.call_count == 0) is at_once
     finally:
         engine.close()
+
+
+def test_the_go_path_reads_only_the_engines_clock() -> None:
+    """#1645: every clock read the at-once rule and its budgets compare with
+    the go's receipt goes through `Engine._clock` -- a raw `time.monotonic()`
+    added there would mix two clocks under a fake one. Production's clock is
+    `time.monotonic` itself."""
+    for fn in (Engine._handle_go, Engine._answer_clock_exhausted,
+               Engine._clock_exhausted_move, Engine._failed_go_fresh_eval_budget_s):
+        source = inspect.getsource(fn)
+        assert "time.monotonic(" not in source, fn.__name__
+        assert "self._clock()" in source, fn.__name__
+    assert inspect.signature(Engine).parameters["clock"].default is time.monotonic
 
 
 _MATE_IN_ONE = "7k/6pp/8/8/8/8/8/R5K1 w - - 0 1"  # first legal g1h2; Ra8# on the board
