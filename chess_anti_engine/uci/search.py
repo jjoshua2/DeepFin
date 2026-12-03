@@ -3219,10 +3219,10 @@ class SearchWorker:
   # single source of truth for that dispatch (it mirrors `_run_one_chunk`'s
   # branch order); enumerating the pools by hand here is how this guard and the
   # dispatch would come to disagree about which one runs. "rpg" is excluded
-  # because the RPG path never reuses a carried root — `_run_one_chunk` calls
-  # `reset_tree()` before an RPG searchmoves chunk, and `advance_root` refuses
-  # cross-move reuse outright — and "gumbel" because that path runs the
-  # classifier itself.
+  # because the RPG path never reuses a carried root — `run`'s go setup calls
+  # `reset_tree()` before a searchmoves search while an RPG pool is installed,
+  # and `advance_root` refuses cross-move reuse outright — and "gumbel" because
+  # that path runs the classifier itself.
         if self.realized_search_path() not in ("pucv_pool", "walker", "pucv"):
             return
         if self._tree is None or self._root_id is None or self._root_id < 0:
