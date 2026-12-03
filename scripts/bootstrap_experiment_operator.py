@@ -93,7 +93,7 @@ def harvest_results_jsonl(path: Path) -> dict | None:
         return None
     last = path.read_text().splitlines()[-1]
     d = json.loads(last)
-    return {
+    result = {
         "elo": d.get("elo"),
         "elo_ci95": d.get("elo_ci95"),
         "score": d.get("score"),
@@ -103,10 +103,13 @@ def harvest_results_jsonl(path: Path) -> dict | None:
         "duration_s": d.get("duration_s"),
         "truncated": d.get("truncated"),
         "seed": d.get("seed"),
-        # The rule the arena actually played (#1604); a row without it predates
-        # the field, when every arena played claimable.
-        "draw_rule": d.get("draw_rule", "claimable"),
     }
+    # The rule the arena actually played (#1604), as recorded. A row without it
+    # predates the field (claimable); it stays absent here rather than stored
+    # as if recorded, and require_realised_draw_rule reads it as claimable.
+    if "draw_rule" in d:
+        result["draw_rule"] = d["draw_rule"]
+    return result
 
 
 def validate_arena_bank(item: dict, result: dict) -> None:
@@ -583,8 +586,15 @@ def require_realised_draw_rule(item: dict, rows: list[dict], what: str) -> None:
     would play the runtime's default, threefold. So the realised rule is read
     back from what the run wrote -- every arena result row and every match game
     row from #1604 on; a row without the field predates it (claimable) -- and
-    must be the item's (MINOR 2 of the #1622 review)."""
-    expected = item_draw_rule(item)
+    must be the item's (MINOR 2 of the #1622 review).
+
+    An invalid item rule (only a hand-edited queue can hold one: the launch
+    validates it) fails that item as a ValueError rather than aborting the
+    whole harvest pass with item_draw_rule's SystemExit."""
+    try:
+        expected = item_draw_rule(item)
+    except SystemExit as exc:
+        raise ValueError(str(exc)) from None
     realised = {row.get("draw_rule", "claimable") for row in rows}
     if realised != {expected}:
         raise ValueError(f"{what} was played under draw_rule {sorted(map(str, realised))}, "

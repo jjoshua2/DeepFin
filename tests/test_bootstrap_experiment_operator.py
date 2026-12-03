@@ -215,12 +215,65 @@ def test_an_arena_bank_must_have_been_played_under_the_items_rule(tmp_path, item
         else:
             with pytest.raises(ValueError, match=f"draw_rule.*item asks for {expected}"):
                 op.validate_arena_bank(item, row)
-    # harvest_results_jsonl carries the row's rule, and reads a pre-#1604 row as claimable.
+    # harvest_results_jsonl carries the row's rule as recorded; a pre-#1604 row
+    # has none and stays without one (the check reads it as claimable), so the
+    # logged result never shows an inferred rule as if recorded.
     results = tmp_path/'arena.results.jsonl'
-    results.write_text(json.dumps({'games': 2, 'draw_rule': 'threefold'})+'\n')
-    assert op.harvest_results_jsonl(results)['draw_rule'] == 'threefold'
+    for recorded in ('threefold', 'claimable'):
+        results.write_text(json.dumps({'games': 2, 'draw_rule': recorded})+'\n')
+        assert op.harvest_results_jsonl(results)['draw_rule'] == recorded
     results.write_text(json.dumps({'games': 2})+'\n')
-    assert op.harvest_results_jsonl(results)['draw_rule'] == 'claimable'
+    harvested = op.harvest_results_jsonl(results)
+    assert harvested is not None
+    assert 'draw_rule' not in harvested
+
+
+def test_a_pre_1604_arena_row_is_logged_without_an_inferred_rule(tmp_path, monkeypatch):
+    # NIT 3 of the follow-up's review: absent != default. A claimable item whose
+    # row predates the field passes the check and is logged without draw_rule.
+    item, result = bank(tmp_path)
+    (tmp_path/'parent_outer_terminal.json').write_text(json.dumps({'returncode': 0})+'\n')
+    (tmp_path/'arena.results.jsonl').write_text(json.dumps({**result, 'elo': 0.0})+'\n')
+    assert 'draw_rule' not in result
+    events, lines = [], []
+    monkeypatch.setattr(op, 'log', lambda event, **kw: events.append((event, kw)))
+    monkeypatch.setattr(op, 'append_results', lines.append)
+    state = {'completed': []}
+    op.harvest_arena(item, state)
+    assert item['status'] == 'logged'
+    assert 'draw_rule' not in item['result']
+    assert events[-1][0] == 'arena_logged'
+    assert 'draw_rule' not in events[-1][1]
+    assert len(lines) == 1
+
+
+@pytest.mark.parametrize('kind', ['arena', 'match'])
+def test_a_hand_edited_item_rule_fails_that_item_not_the_harvest_pass(tmp_path, monkeypatch, kind):
+    # NIT 2 of the follow-up's review: item_draw_rule raises SystemExit (right
+    # at launch), but inside a harvest it must fail the one item, not escape
+    # the harvest's except and abort every later pass.
+    events = []
+    monkeypatch.setattr(op, 'log', lambda event, **kw: events.append((event, kw)))
+    (tmp_path/'parent_outer_terminal.json').write_text(json.dumps({'returncode': 0})+'\n')
+    if kind == 'arena':
+        item, result = bank(tmp_path)
+        (tmp_path/'arena.results.jsonl').write_text(json.dumps(result)+'\n')
+        harvest = op.harvest_arena
+    else:
+        item = {'out': str(tmp_path), 'games': 2, 'status': 'running', 'id': 'm'}
+        _uci_bank(tmp_path, [{'game_index': i, 'score_a': 1} for i in range(2)])
+        monkeypatch.setattr(op, 'parse_match_log',
+                            lambda _text: {'games': 2, 'wins': 2, 'draws': 0, 'losses': 0})
+        harvest = op.harvest_match
+    item['draw_rule'] = 'twofold'
+    with pytest.raises(ValueError, match="draw_rule must be claimable or threefold, got 'twofold'"):
+        op.require_realised_draw_rule(item, [{}], 'bank')
+    state = {'completed': []}
+    harvest(item, state)
+    assert item['status'] == 'failed'
+    assert state['completed'] == []
+    assert events[-1][0] == f'{kind}_invalid_completion'
+    assert "got 'twofold'" in events[-1][1]['reason']
 
 
 def test_a_claimable_arena_item_that_played_threefold_is_failed_at_harvest(tmp_path, monkeypatch):
