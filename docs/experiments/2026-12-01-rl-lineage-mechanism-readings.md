@@ -1,7 +1,8 @@
 # 2026-12-01: RL lineage mechanism readings (diagnostic, no rule)
 
 **Status: diagnostic.** These are report-only CPU readings. No rule was pre-committed and nothing is decided by them.
-Bank: `~/chess-artifacts/operations/rl-lineage-mechanism-20261201/` (`SHA256SUMS` [`3b8aff76`] covers `nets.tsv`, `scripts/`, `out/`).
+Bank: `~/chess-artifacts/operations/rl-lineage-mechanism-20261201/` (`SHA256SUMS` [`50acec05`] covers `nets.tsv`, `scripts/`, `out/`, `logs/` after reading 2; the 12-01 manifest
+[`3b8aff76`] is kept unchanged as `SHA256SUMS.20261201`, and no per-row file it lists has changed).
 
 ## Question
 
@@ -60,7 +61,10 @@ All runs are CPU fp32 with `CUDA_VISIBLE_DEVICES=` empty, at most 4 threads, nic
 **Reading 2: 1-ply value regret.**
 - Method: `scripts/value_regret.py --device cpu --input-encoding fen_only --min-pieces 8 --dump-per-position` on the
   frozen audit set (3,723 positions).
-- Status: running, reduced set (SL, S, kC, G3). No numbers in this record.
+- Nets: reduced set (SL, S, kC, G3), read 12-03. Intervals resample POSITIONS (the audit set has no game ids), so
+  they are narrower than a game bootstrap would give.
+- Script: `scripts/analyze.py`; output `out/readings_r123.json` (a new file; `readings_r13.json` is untouched, and
+  its R1/R3 values are identical in the new file). Commands: `logs/COMMANDS_r2.txt`.
 
 **Reading 4: outcome-refit value NLL and policy CE / KL / entropy, per pair, on the child's own pool hold-out.**
 - Rows: the game-level hold-out (`is_holdout_game(game_id, 0.05)`), with a global stride to about 2,500 rows.
@@ -129,6 +133,23 @@ Eight priority nets. RO, W, L10, M, D1 and D2 were **not run** (CPU budget).
 
 Reading 1's top-1 means the argmax equals SF's best move under `ruler_consensus.py`. Reading 5's `top1_best` below
 means the argmax is any zero-regret move. They are different measures.
+
+### Reading 2: 1-ply value regret (read 12-03)
+
+The net picks the move whose child it values best (1 ply, FEN-only input, ≥ 8 pieces), and regret is scored in cp
+against the frozen audit set's deep-SF labels. Higher means worse. There are 3,723 positions, paired by position, with
+a position bootstrap (2,000 draws, seed 20261201).
+
+| Net | Mean regret cp | − SL | − parent / grandparent |
+|---|---|---|---|
+| SL | 30.14 | — | — |
+| kC (baked) | 33.40 | **+3.26 [+1.03, +5.55]** | — |
+| S (baked) | 39.69 | **+9.55 [+7.10, +12.30]** | − kC (parent) **+6.29 [+4.12, +8.64]** |
+| G3 (baked) | 33.67 | **+3.53 [+1.17, +5.79]** | − kC (grandparent) +0.27 [−1.65, +2.19] |
+
+The 1-ply pick is unchanged on 78–83 % of positions. kC is worse than SL on 8.6 % and better on 8.0 %; G3 is worse on
+11.7 % and better on 10.4 %. The G3 − kC line was computed outside `analyze.py` with the same estimator, because G3's
+parent RO was not run.
 
 ### Reading 4
 
@@ -315,6 +336,16 @@ known search-value damage. Reading 1 does not.
 - **H3** ("the value ranking never moves"): no reading shows an ordering gain. Reading 3 shows ordering losses for S
   (−0.0077 against kC) and for C1 and C2 (about −0.004 against SL), with intervals excluding 0.
 - **H2** ("the policy absorbs in generation 1 only") is supported by the policy KL.
+- **Reading 2 (1-ply value regret, FEN-only).** Every trained net measured picks slightly worse 1-ply moves than the SL
+  base: kC +3.3, G3 +3.5 cp, intervals excluding 0. S, the known search-value damage, is worst at +9.6, and +6.3 against
+  its parent kC. G3 is no different from kC (+0.3 [−1.7, +2.2]).
+  - This instrument therefore also sees S's damage, and it shows no value gain anywhere in the lineage. It is a
+    position bootstrap with no game clustering, and it uses FEN-only inputs (no history planes), so it scores the nets
+    off their training input distribution.
+  - It cannot separate a ranking loss from the bake. kC, S and G3 are baked nets and SL is raw, and a 1-ply argmax over
+    expected scores is not invariant to a (T, b) recal.
+  - With those limits, it does not support reading the refit-NLL gain as a ranking gain. On this ruler the 1-ply
+    pick gets slightly worse rather than staying flat.
 - S's damage is visible on sibling ordering and refit NLL but not on outcome concordance (−0.0004 [−0.0022, +0.0012]).
   Outcome concordance is a coarse ordering measure on about 2,500 rows.
 
@@ -337,10 +368,21 @@ known search-value damage. Reading 1 does not.
 - Whether the above-floor KL is learnable at this net size and these settings. This is the question the next probe
   record asks.
 
+## Corrections (2026-12-03)
+
+- **W, L3 and L10 are not first generations.** Each was trained once from the SL base over the four-pool union: 8,714,744
+  presented rows and 17,023 updates (`2026-11-29-rl-wide-window-from-sl-base.md`, "What W is, exactly"). That is about
+  3.2× one stock generation. Wherever this record groups "SL→W, L3 and L10" with first generations, read "trained from
+  the SL base, at a larger dose".
+- **kC is two training generations from the SL base, and RO three** (SL → gen1 → kC → RO → G3; same record, "The chain
+  is four generations"). "SL→kC" is therefore two generations, not one. The direct first generation (gen1) was not
+  read here.
+
 ## Limitations
 
 - Readings 1 and 3: RO, W, L10, M, D1 and D2 not run.
-- Reading 2: SL, S, kC and G3 still running; O, L3, C1, C2 and the six above not run.
+- Reading 2: read on SL, S, kC and G3 only; O, L3, C1, C2 and the six above not run. Position bootstrap, FEN-only
+  inputs, baked vs raw (see Reading).
 - Reading 4 holds the fold fits fixed inside the bootstrap.
 - Reading 5's targets come from the SL base's search, so for every later net they measure distance to the SL base's
   search, not to the net's own; g is a second-order estimate from two seeds.
