@@ -156,10 +156,31 @@ boundary could then come from either change.
    below refuses one.
    - Then **freeze the rollback**, with training stopped. This covers the checkpoint and the whole tune
      dir (`ckpt/`, `best/`, `experiment_state-*.json`, `tuner.pkl`), the 807-shard replay dir, the server
-     state and the harvest file workers append to.
+     state, and the **listing** of the per-PID harvest files.
+   - The harvest files: workers write `blindspot_live.p<PID>.txt`, `blindspot_live.severe.p<PID>.txt`
+     and `blindspot_live.games.p<PID>.jsonl` (`selfplay/blindspot_harvest.py:278-289`). The live dir
+     held 1,417 of them (about 385 MB) on 2026-12-03, and no `blindspot_live.txt`.
+     - Each file is appended only by the PID in its name, and every one of those processes is dead, so a
+       file's name plus size plus mtime detects any change. The bytes are not copied.
+     - The abort moves aside every `blindspot_live*` file whose `name size mtime` line is not in the
+       frozen listing.
+     - A frozen file appended by a reused PID cannot be restored without its bytes. The abort then prints
+       `FAIL` and names the moved copy, which holds the frozen bytes as its prefix.
    - The freeze writes one manifest **file** per dir (path, type, size, mtime and link target per entry;
-     directories by path only, since `rsync` here does not keep directory mtimes) and a
-     `MANIFEST.sha256` over them. Record the printed hashes in the experiment record.
+     directories by path only, since `rsync` here does not keep directory mtimes). It also writes the
+     harvest listing, a **sha256 of every `checkpoint_000727` file**, and a `MANIFEST.sha256` over all of
+     them. Record the printed hashes in the experiment record.
+   - **File checks are size plus mtime (nanoseconds), not content hashes, except for the checkpoint.**
+     - That is enough for the tune, replay and server dirs, because every writer in this loop creates,
+       appends or rewrites files through ordinary writes, which move the mtime, and `rsync -a` copies
+       mtimes exactly.
+     - A same-size, same-mtime byte change (bit rot, or a deliberate `touch -d`) is the case it cannot
+       see. That matters only for the rollback source itself, so the checkpoint the rollback restores is
+       hashed and verified by every block that copies from the freeze.
+     - Hashing the 3+ GB replay on every abort would cost minutes for a case no writer here produces.
+   - **Expect minutes, not seconds.** On 2026-12-03 the live replay dir held 5,321,765 entries and the
+     server dir 4,960,341 (mostly zarr chunks). A read-only listing of all three dirs took several
+     minutes, so the freeze, copy and aborts each take that long or more, and the `rsync` copies longer.
    - Every later block checks against these files, never against a shell variable.
    - Every block below is self-contained. Each runs in its own `bash`, sets its paths from literals at the
      top, runs under `set -euo pipefail`, refuses on a missing or empty dir, and prints its `OK` line only
@@ -168,31 +189,36 @@ boundary could then come from either change.
      bash <<'EOF'
      set -euo pipefail
      LIVE_RUN=/home/josh/projects/chess/runs/pbt2_small
-     HARVEST=/home/josh/projects/chess/data/harvest/blindspot_live.txt
+     HDIR=/home/josh/projects/chess/data/harvest
      FROZEN=/home/josh/chess-artifacts/rollback/live_727
      refuse() { echo "REFUSE: $*" >&2; exit 2; }
      listing() {  # sorted path, type, size, mtime, link target (dirs: path only)
        [ -d "$1" ] && [ -n "$(ls -A "$1")" ] || refuse "missing or empty dir: $1"
        (cd "$1" && find . \( -type d -printf '%P d\n' \) -o -printf '%P %y %s %T@ %l\n' | LC_ALL=C sort)
      }
+     hlisting() {  # per-PID harvest files (name size mtime); an empty listing is allowed
+       [ -d "$HDIR" ] || refuse "missing dir: $HDIR"
+       find "$HDIR" -maxdepth 1 -type f -name 'blindspot_live*' -printf '%f %s %T@\n' | LC_ALL=C sort
+     }
      [ ! -e "$FROZEN" ] || refuse "$FROZEN already exists; a freeze is never overwritten"
      for d in tune replay server; do listing "$LIVE_RUN/$d" > /dev/null; done
-     [ -s "$HARVEST" ] || refuse "missing or empty file: $HARVEST"
+     hlisting > /dev/null
      CK=$(find "$LIVE_RUN/tune" -maxdepth 2 -type d -name checkpoint_000727 | head -1)
      [ -n "$CK" ] || refuse "no checkpoint_000727 under $LIVE_RUN/tune"
      for f in trainer.pt holdout.npz; do
        [ -f "$CK/$f" ] && [ ! -L "$CK/$f" ] || refuse "$CK/$f must be a regular file (restore by copy, not symlink)"
      done
-     mkdir -p "$FROZEN/harvest"
+     mkdir -p "$FROZEN"
      rsync -a "$LIVE_RUN/tune" "$LIVE_RUN/replay" "$LIVE_RUN/server" "$FROZEN/"
-     cp -p "$HARVEST" "$FROZEN/harvest/"
      for d in tune replay server; do
        listing "$LIVE_RUN/$d" > "$FROZEN/MANIFEST.$d"
        listing "$FROZEN/$d" | cmp -s - "$FROZEN/MANIFEST.$d" || { echo "FAIL: the copy of $d differs" >&2; exit 1; }
      done
-     (cd "$FROZEN/harvest" && sha256sum blindspot_live.txt) > "$FROZEN/MANIFEST.harvest"
+     hlisting > "$FROZEN/MANIFEST.harvest"
+     (cd "$LIVE_RUN/tune" && sha256sum "${CK#"$LIVE_RUN/tune/"}"/*) > "$FROZEN/MANIFEST.ckpt727"
+     (cd "$FROZEN/tune" && sha256sum -c --quiet "$FROZEN/MANIFEST.ckpt727") || { echo "FAIL: frozen checkpoint_000727 bytes differ" >&2; exit 1; }
      sha256sum "$FROZEN"/MANIFEST.tune "$FROZEN"/MANIFEST.replay "$FROZEN"/MANIFEST.server \
-       "$FROZEN"/MANIFEST.harvest > "$FROZEN/MANIFEST.sha256"
+       "$FROZEN"/MANIFEST.harvest "$FROZEN"/MANIFEST.ckpt727 > "$FROZEN/MANIFEST.sha256"
      cat "$FROZEN/MANIFEST.sha256"
      echo "FREEZE OK: $FROZEN"
      EOF
@@ -233,7 +259,7 @@ reverts nothing.
 | `distributed_server_root_override` | `<live>/runs/pbt2_small/server` | driver (launch-fixed): the server root, the password file and `server.log`. Its derived key is frozen in the trial (blocker 2). | Repoint to the copy's server dir. With the code fix, the trial follows; without it, it does not. |
 | `tune_replay_root_override` | `<live>/runs/pbt2_small/replay` | trial (`replay_exchange.py`): replay shards are written and trimmed here. | Repoint to the copy's replay dir. The trial re-reads it at startup. The #1653/#1664/#1671 replay check then compares against the recorded identity (`unrecorded` for 727). |
 | `distributed_worker_shared_cache_dir` | `<live>/runs/pbt2_small/server/worker_cache` | workers and server: cache files written. | Repoint to the copy. Left as it is, workers write into `<live>`. |
-| `blindspot_harvest_out_path` | `<live>/data/harvest/blindspot_live.txt` | workers (published in the manifest): appended to. | Repoint to a file under `chess-artifacts/`. Left as it is, workers append into `<live>/data`. |
+| `blindspot_harvest_out_path` | `<live>/data/harvest/blindspot_live.txt` | workers (published in the manifest). Each worker process writes per-PID files next to it (`.p<PID>.txt`, `.severe.p<PID>.txt`, `.games.p<PID>.jsonl`; `selfplay/blindspot_harvest.py:278-289`). The configured name itself is never written. | Repoint to a file under `chess-artifacts/`. Left as it is, workers add per-PID files to `<live>/data/harvest`. |
 | `bootstrap_checkpoint` | `<live>/scratchpad/scaleup/…/boot_snap_recheck_0711_0404.pt` | trial, **fresh start only** (startup-only key). It is read, and missing is only a WARNING. | Inert on a checkpoint resume. It matters only when the resume is missed. |
 | `salvage_seed_pool_dir` | `<live>/data/salvage/bt4heads_iter100_20260815` | trial, **fresh start only**: full trainer state and PID. | Inert on a checkpoint resume. **This is what a missed resume silently starts from.** |
 
@@ -265,12 +291,14 @@ the variable lines at the top of a block, and only those, if you use other paths
    for d in tune replay server; do
      listing "$FROZEN/$d" | cmp -s - "$FROZEN/MANIFEST.$d" || refuse "the frozen $d no longer matches its manifest"
    done
+   (cd "$FROZEN/tune" && sha256sum -c --quiet "$FROZEN/MANIFEST.ckpt727") || refuse "the frozen checkpoint_000727 bytes changed"
    [ ! -e "$COPY" ] || refuse "$COPY already exists; move it aside first"
    mkdir -p "$COPY"
    rsync -a "$FROZEN/tune" "$FROZEN/replay" "$FROZEN/server" "$COPY/"
    for d in tune replay server; do
      listing "$COPY/$d" | cmp -s - "$FROZEN/MANIFEST.$d" || { echo "FAIL: $COPY/$d differs" >&2; exit 1; }
    done
+   (cd "$COPY/tune" && sha256sum -c --quiet "$FROZEN/MANIFEST.ckpt727") || { echo "FAIL: copied checkpoint_000727 bytes differ" >&2; exit 1; }
    echo "COPY OK: $COPY matches the freeze"
    EOF
    ```
@@ -340,8 +368,8 @@ the variable lines at the top of a block, and only those, if you use other paths
 4. **Abort.** First stop, from the deploy checkout: `cd /home/josh/projects/chess-worktrees/deploy-main &&
    ./scripts/train.sh stop`. The blocks below refuse while the PID in `/tmp/chess_training.pid` is alive.
    - **What a wrong start leaves behind:** a new `experiment_state-*.json` and a checkpoint in
-     `<run>/tune` that the next `--resume` would pick up, plus replay and server writes and harvest
-     appends.
+     `<run>/tune` that the next `--resume` would pick up, plus replay and server writes and new per-PID
+     harvest files.
    - The blocks move the affected dirs into a quarantine dir
      `/home/josh/chess-artifacts/rollback/aborted_<time>_<pid>`, restore from the freeze and compare
      against the freeze's manifest files. Nothing is deleted.
@@ -366,6 +394,7 @@ the variable lines at the top of a block, and only those, if you use other paths
      for d in tune replay server; do
        listing "$FROZEN/$d" | cmp -s - "$FROZEN/MANIFEST.$d" || refuse "the frozen $d no longer matches its manifest"
      done
+     (cd "$FROZEN/tune" && sha256sum -c --quiet "$FROZEN/MANIFEST.ckpt727") || refuse "the frozen checkpoint_000727 bytes changed"
      [ -d "$COPY" ] || refuse "no copy at $COPY"
      [ ! -e "$Q" ] || refuse "$Q exists"
      mkdir -p "$Q"
@@ -375,16 +404,17 @@ the variable lines at the top of a block, and only those, if you use other paths
      for d in tune replay server; do
        listing "$COPY/$d" | cmp -s - "$FROZEN/MANIFEST.$d" || { echo "FAIL: $COPY/$d differs" >&2; exit 1; }
      done
+     (cd "$COPY/tune" && sha256sum -c --quiet "$FROZEN/MANIFEST.ckpt727") || { echo "FAIL: restored checkpoint_000727 bytes differ" >&2; exit 1; }
      echo "ABORT OK: $COPY is the freeze again; the aborted copy is kept in $Q"
      EOF
      ```
-   - **In place: OWNER-APPROVED DESTRUCTIVE STEP.** It replaces the live run dirs and the harvest file
-     (`mv` within `/home`, so a rename). Ask before running it.
+   - **In place: OWNER-APPROVED DESTRUCTIVE STEP.** It replaces the live run dirs and moves new or changed
+     harvest files aside (`mv` within `/home`, so a rename). Ask before running it.
      ```bash
      bash <<'EOF'
      set -euo pipefail
      LIVE_RUN=/home/josh/projects/chess/runs/pbt2_small
-     HARVEST=/home/josh/projects/chess/data/harvest/blindspot_live.txt
+     HDIR=/home/josh/projects/chess/data/harvest
      FROZEN=/home/josh/chess-artifacts/rollback/live_727
      PIDFILE=/tmp/chess_training.pid
      Q=/home/josh/chess-artifacts/rollback/aborted_$(date +%Y%m%dT%H%M%S)_$$
@@ -392,6 +422,10 @@ the variable lines at the top of a block, and only those, if you use other paths
      listing() {
        [ -d "$1" ] && [ -n "$(ls -A "$1")" ] || refuse "missing or empty dir: $1"
        (cd "$1" && find . \( -type d -printf '%P d\n' \) -o -printf '%P %y %s %T@ %l\n' | LC_ALL=C sort)
+     }
+     hlisting() {  # per-PID harvest files (name size mtime); an empty listing is allowed
+       [ -d "$HDIR" ] || refuse "missing dir: $HDIR"
+       find "$HDIR" -maxdepth 1 -type f -name 'blindspot_live*' -printf '%f %s %T@\n' | LC_ALL=C sort
      }
      if [ -s "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
        refuse "training is running (PID $(cat "$PIDFILE")); run ./scripts/train.sh stop from the deploy checkout first"
@@ -402,32 +436,42 @@ the variable lines at the top of a block, and only those, if you use other paths
        listing "$FROZEN/$d" | cmp -s - "$FROZEN/MANIFEST.$d" || refuse "the frozen $d no longer matches its manifest"
        [ -d "$LIVE_RUN/$d" ] || refuse "no $LIVE_RUN/$d to move aside"
      done
-     [ -f "$HARVEST" ] || refuse "no $HARVEST to move aside"
+     (cd "$FROZEN/tune" && sha256sum -c --quiet "$FROZEN/MANIFEST.ckpt727") || refuse "the frozen checkpoint_000727 bytes changed"
+     hlisting > /dev/null
      [ ! -e "$Q" ] || refuse "$Q exists"
      mkdir -p "$Q/harvest"
      mv "$LIVE_RUN/tune" "$LIVE_RUN/replay" "$LIVE_RUN/server" "$Q/"
-     mv "$HARVEST" "$Q/harvest/"
+     hlisting | LC_ALL=C comm -23 - "$FROZEN/MANIFEST.harvest" | while read -r name _size _mtime; do
+       mv "$HDIR/$name" "$Q/harvest/"   # new, or changed since the freeze
+     done
      rsync -a "$FROZEN/tune" "$FROZEN/replay" "$FROZEN/server" "$LIVE_RUN/"
-     cp -p "$FROZEN/harvest/blindspot_live.txt" "$HARVEST"
      for d in tune replay server; do
        listing "$LIVE_RUN/$d" | cmp -s - "$FROZEN/MANIFEST.$d" || { echo "FAIL: $LIVE_RUN/$d differs" >&2; exit 1; }
      done
-     (cd "$(dirname "$HARVEST")" && sha256sum -c --quiet "$FROZEN/MANIFEST.harvest") || { echo "FAIL: $HARVEST differs" >&2; exit 1; }
-     echo "ABORT OK: $LIVE_RUN/{tune,replay,server} and $HARVEST are the freeze again; the aborted state is kept in $Q"
+     (cd "$LIVE_RUN/tune" && sha256sum -c --quiet "$FROZEN/MANIFEST.ckpt727") || { echo "FAIL: restored checkpoint_000727 bytes differ" >&2; exit 1; }
+     hlisting | cmp -s - "$FROZEN/MANIFEST.harvest" || {
+       echo "FAIL: $HDIR differs from the frozen listing: a frozen file was appended to (its moved copy is in $Q/harvest)" >&2; exit 1; }
+     echo "ABORT OK: $LIVE_RUN/{tune,replay,server} and the $HDIR listing are the freeze again; the aborted state is kept in $Q"
      EOF
      ```
    - **Proof that the abort worked:** the block ends with `ABORT OK`. It prints that only after every dir
-     listing has compared equal to its freeze manifest file (`cmp`) and the harvest file has passed
-     `sha256sum -c`. So no wrong-start `experiment_state-*.json` or checkpoint is left.
+     listing has compared equal to its freeze manifest file (`cmp`), the restored `checkpoint_000727` has
+     passed `sha256sum -c`, and (in place) the harvest listing equals the frozen one. So no wrong-start
+     `experiment_state-*.json`, checkpoint or harvest file is left.
    - **Testing.** These blocks were run on a fake tree, with only their path lines rewritten:
      - in a fresh `env -i bash` and in a shell holding stale `L`/`F`/`COPY`/`manifest` definitions;
      - first run and rerun;
      - with a wrong start present and absent;
-     - with a damaged or missing freeze, a symlinked `holdout.npz`, and live training;
+     - with a damaged or missing freeze, a same-size same-mtime change to the frozen `trainer.pt`, a
+       symlinked `holdout.npz`, a frozen harvest file appended by a reused PID, and live training;
      - and, for the launch gate, a `train.sh` that refuses, a driver that dies, a `salvage` start and a
        `checkpoint` start.
 
      The transcript is on #1675.
+   - **Run read-only against the real live tree (2026-12-03):**
+     - the freeze block, up to its first write: it refuses only at `trainer.pt must be a regular file`,
+       which is expected until decision A's copy is done;
+     - the in-place abort's and the launch's live preconditions, as listings only (see the #1675 reply).
    - Fix the cause before relaunching.
 
    On main without #1685, a missed resume writes a new trial seeded from `bt4heads_iter100` with its PID
