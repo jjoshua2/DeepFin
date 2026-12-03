@@ -350,10 +350,12 @@ def test_scoped_run_hands_both_phases_one_list_and_still_fails_an_empty_phase(
     # real fault even when scoping is on.
     assert validate.main(["cpu", "--threads", "auto", "--report-dir", str(tmp_path)]) == 5
     by_script, _ = validate.script_test_deselection(["docs/x.md"], validate.ROOT)
-    by_impact, _ = validate.test_impact.impact_deselection(["docs/x.md"], validate.ROOT)
+    by_impact, _ = validate.test_impact.impact_deselection(["docs/x.md"], validate.ROOT,
+                                                            main_only=validate.MAIN_ONLY_TESTS)
     assert by_script
     assert by_impact is not None
-    expected = by_script | by_impact  # a file either rule finds unaffected is left out
+    # A file either rule finds unaffected is left out, and so is a main-only file the change does not touch directly.
+    expected = by_script | by_impact
     assert seen == ["".join(f"{path}\n" for path in sorted(expected))] * 2
     out = capsys.readouterr().out
     assert "change scoping: on" in out
