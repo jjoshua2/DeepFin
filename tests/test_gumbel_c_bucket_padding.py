@@ -2,22 +2,46 @@
 
 The C walk writes only a batch's live leaf rows, and `_pad_for_bucket` rounds
 the forward up to a compiled bucket. The rows in between used to be whatever
-the leaf buffer last held: an earlier batch's leaves, or never-written
-``np.empty`` memory, which reached evaluators as rows with NaN in them. The
-search slices every output back to the live rows, so search results did not
-depend on them; this pins what the forward is given.
+the leaf buffer last held: an earlier batch's leaves, or never-written memory,
+which reached evaluators as rows with NaN in them. The search slices every
+output back to the live rows, so search results did not depend on them; this
+pins what the forward is given.
+
+Every buffer starts dirty here (NaN-filled in-place slots, a NaN-filled
+``np.empty``), so a padding row the search does not zero fails the test
+whatever the allocator happened to return.
 """
 from __future__ import annotations
+
+from typing import Any
 
 import chess
 import numpy as np
 import pytest
 
 from chess_anti_engine import inference
+from chess_anti_engine.encoding import input_plane_count
+from chess_anti_engine.mcts import gumbel_c as gumbel_c_mod
 from chess_anti_engine.mcts.gumbel import GumbelConfig
 from chess_anti_engine.mcts.gumbel_c import run_gumbel_root_many_c
 
 from tests.test_gumbel_c_leaf_duplication import _FENS, POLICY_SIZE
+
+
+class _DirtyEmptyNumpy:
+    """``numpy`` as `gumbel_c` sees it, except that a 4-D ``empty`` (a leaf
+    encode buffer) comes back filled with NaN, or all ones for an integer
+    dtype, instead of whatever memory the allocator hands out."""
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(np, name)
+
+    @staticmethod
+    def empty(shape: Any, dtype: Any = float, *args: Any, **kwargs: Any) -> np.ndarray:
+        a = np.empty(shape, dtype, *args, **kwargs)
+        if a.ndim == 4:
+            a.fill(np.nan if np.issubdtype(a.dtype, np.floating) else np.iinfo(a.dtype).max)
+        return a
 
 
 class _Rows:
@@ -31,6 +55,11 @@ class _Rows:
 
     def numpy(self) -> np.ndarray:
         return self.a
+
+
+def _dirty_rows(rows: np.ndarray) -> int:
+    """Rows that are not all zero (a NaN row counts)."""
+    return int((rows.reshape(rows.shape[0], -1) != 0).any(axis=1).sum())
 
 
 class _PadSpy:
@@ -50,24 +79,28 @@ class _PadSpy:
     def accepts_live_rows(self) -> bool:
         return True
 
-    def evaluate_encoded(
-        self, x: np.ndarray, relations: np.ndarray | None = None, *,
-        live_rows: int | None = None,
+    def _score(
+        self, x: np.ndarray, relations: np.ndarray | None, live_rows: int | None,
     ) -> tuple[np.ndarray, np.ndarray]:
         del relations  # BatchEvaluator conformance
         x = np.asarray(x, dtype=np.float32)
         n = int(x.shape[0])
         if live_rows is not None and n > live_rows:
-            pad = x[live_rows:].reshape(n - live_rows, -1)
             self.padded_calls += 1
             self.pad_rows += n - live_rows
-            self.dirty_pad_rows += int((pad != 0).any(axis=1).sum())  # NaN counts
+            self.dirty_pad_rows += _dirty_rows(x[live_rows:])
         with np.errstate(all="ignore"):
             s = np.nan_to_num(x.reshape(n, -1)[:, :768].sum(axis=1))
         pol = np.zeros((n, POLICY_SIZE), dtype=np.float32)
         pol[:, :64] = (s % 7.0)[:, None]
         wdl = np.stack([np.tanh(s / 50.0), np.zeros(n), -np.tanh(s / 50.0)], axis=1)
         return pol, wdl.astype(np.float32)
+
+    def evaluate_encoded(
+        self, x: np.ndarray, relations: np.ndarray | None = None, *,
+        live_rows: int | None = None,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        return self._score(x, relations, live_rows)
 
 
 class _AsyncPadSpy(_PadSpy):
@@ -78,7 +111,35 @@ class _AsyncPadSpy(_PadSpy):
         self, x: np.ndarray, relations: np.ndarray | None = None, *,
         live_rows: int | None = None,
     ) -> tuple[_Rows, _Rows, None]:
-        pol, wdl = self.evaluate_encoded(x, relations, live_rows=live_rows)
+        pol, wdl = self._score(x, relations, live_rows)
+        return _Rows(pol), _Rows(wdl), None
+
+
+class _InplacePadSpy(_AsyncPadSpy):
+    """The pinned-slot API without torch: the C walk encodes straight into
+    two slots that start full of NaN (the zero-copy single arm, and the
+    in-place pipeline at 64 boards)."""
+
+    supports_inplace_api = True
+    n_slots = 2
+    _max_batch = 1024
+
+    def __init__(self) -> None:
+        super().__init__()
+        planes = input_plane_count(GumbelConfig().input_extra_features)
+        self._slots = [
+            np.full((self._max_batch, planes, 8, 8), np.nan, dtype=np.float32)
+            for _ in range(self.n_slots)
+        ]
+
+    def get_input_buffer(self, bsz: int, slot: int = 0) -> np.ndarray:
+        return self._slots[slot][:bsz]
+
+    def evaluate_inplace_async(
+        self, bsz: int, slot: int = 0, relations: np.ndarray | None = None, *,
+        live_rows: int | None = None,
+    ) -> tuple[_Rows, _Rows, None]:
+        pol, wdl = self._score(self._slots[slot][:bsz], relations, live_rows)
         return _Rows(pol), _Rows(wdl), None
 
 
@@ -111,14 +172,21 @@ _LONG, _SHORT = [128] * 32, [32] * 32
         # One group of the pipeline runs out first and the other drains alone.
         (_AsyncPadSpy, 64, _LONG + _SHORT),
         (_AsyncPadSpy, 64, _SHORT + _LONG),
+        (_InplacePadSpy, 8, None),
+        (_InplacePadSpy, 64, None),
+        (_InplacePadSpy, 64, _LONG + _SHORT),
     ],
-    ids=["dense", "async", "pipelined", "drain-group-0", "drain-group-1"],
+    ids=[
+        "dense", "async", "pipelined", "drain-group-0", "drain-group-1",
+        "inplace", "inplace-pipelined", "inplace-drain",
+    ],
 )
 def test_bucket_padding_rows_reach_the_evaluator_as_zeros(
     monkeypatch: pytest.MonkeyPatch, spy_cls: type[_PadSpy], n_boards: int,
     per_game_simulations: list[int] | None, rule: str,
 ) -> None:
     monkeypatch.setattr(inference, "_FORWARD_SIZE_TRACE", True)
+    monkeypatch.setattr(gumbel_c_mod, "np", _DirtyEmptyNumpy())
     ev = spy_cls()
     cfg = GumbelConfig(
         simulations=128, topk=8, temperature=0.0, add_noise=False,
