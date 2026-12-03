@@ -1253,6 +1253,34 @@ def _check_replay_identity(*, restore: RestoreResult, replay_shard_dir: Path) ->
         )
         print(msg, flush=True)
         log.warning(msg)
+    if check.newer_half_deleted is not None:
+        msg = (
+            f"[trial] WARNING: resume: {check.newer_half_deleted}, the oldest replay "
+            "shard written after the checkpoint, reads 0 rows with files missing (a "
+            "window trim killed after a full rollover); it is left as it is for the "
+            "buffer's window rule"
+        )
+        print(msg, flush=True)
+        log.warning(msg)
+    if check.dangling_at_zero:
+        msg = (
+            f"[trial] WARNING: resume: {len(check.dangling_at_zero)} recorded replay "
+            "link(s) still point to targets that do not exist; the checkpoint recorded "
+            "them at 0 rows (as after a loss accepted at an earlier resume), so the "
+            "window lost nothing since; they are left for the buffer's window rule: "
+            f"{list(check.dangling_at_zero[:5])}"
+        )
+        print(msg, flush=True)
+        log.warning(msg)
+    if check.newer_reservations:
+        msg = (
+            f"[trial] WARNING: resume: {len(check.newer_reservations)} replay shard(s) written "
+            "after the checkpoint hold 0 rows and read without an error: zero-row index "
+            "reservations, as scripts/quarantine_desync_shards.py --apply installs. "
+            f"They hold nothing and are left as they are: {list(check.newer_reservations[:5])}"
+        )
+        print(msg, flush=True)
+        log.warning(msg)
     restore.replay_shards_trimmed = trimmed
     restore.replay_shards_newer = check.newer
     print(
