@@ -42,6 +42,11 @@ in `<live>/configs/pbt2_small.yaml` while live code runs it (see
 `docs/deploy_readiness_2026-12-03.md` §1). Shards record the rule in
 `ShardMeta.syzygy_outcome_mode`.
 
+Switching to `rule50_v1` likewise means writing `syzygy_outcome_mode: rule50_v1`
+explicitly and restarting. Deleting a `theoretical_wdl` pin does not switch a resumed
+trial, and a mid-run edit is skipped. Adoption is `ShardMeta.syzygy_outcome_mode ==
+"rule50_v1"` on new shards.
+
 Switching a live run to `rule50_v1` needs an experiment record on main before the
 restart (CLAUDE.md "Experiments" rule 1), one data-affecting change per readout window.
 Its required fields, to be filled in (this is a stub, not a launch):
@@ -54,8 +59,11 @@ Its required fields, to be filled in (this is a stub, not a launch):
 - **Yardstick (one, exact command):** to be chosen per `docs/eval_protocol.md`, e.g. a
   banked `scripts/arena_standard.py` final of the post-switch net against the control.
 - **Threshold:** the pre-committed kill and success rule on that yardstick.
-- **Recovery:** pin `syzygy_outcome_mode: theoretical_wdl` again (yaml key, category
-  (b)), plus a salvage export taken before the switch; the replay window keeps
+- **Recovery:** write `syzygy_outcome_mode: theoretical_wdl` explicitly and **restart**
+  (restart-required: the key is in `_LIVE_RELOAD_SKIPPED_KEYS`, so a mid-run edit is
+  skipped; deleting the line reverts nothing, because Ray's saved trial config keeps the old
+  value). Verify on the first new shard's `ShardMeta.syzygy_outcome_mode`. Take a salvage
+  export before the switch; the replay window keeps
   `rule50_v1` rows until they age out (`ShardMeta.syzygy_outcome_mode` identifies them).
 - **Confounds:** expected effect is small (23 of 35,223 sampled TB positions are
   cursed/blessed), plus games that play on from positive-clock wins and search leaves

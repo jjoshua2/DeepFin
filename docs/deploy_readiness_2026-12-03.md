@@ -25,7 +25,7 @@ probe ran on CPU (`CUDA_VISIBLE_DEVICES=`), on copies.
 
 ## Verdict first
 
-**NO-GO today, on four blockers that are cheap to clear (§7).** With them cleared and the pins below, I put
+**NO-GO today, on five blockers (§7).** Four are cheap to clear; one is a code fix before resuming from a copy. With them cleared and the pins below, I put
 the chance that a restart onto main comes up and trains 24 h without intervention at **≈ 55 %**.
 
 The config, the checkpoint and the extensions all pass on CPU. **What nobody has run is main's distributed
@@ -52,7 +52,7 @@ position.
 |---|---|---|---|---|---|
 | **TB labels, adjudication and in-search probe** (#1631) | `theoretical_wdl`: cursed wins count as wins, clock ignored | `rule50_v1`: cursed wins are draws; ±2 decisive only at clock 0 | `selfplay:` → `syzygy_outcome_mode: theoretical_wdl` | **Adopt** (2026-12-01: "4 i defintely want") | **Data-affecting.** Needs its own record and window. |
 | Game-end draw rule (#1622) | the native C board ends on a **genuine** threefold, or the clock at 100 | `draw_rule=threefold` | none needed (there is no yaml key; adding `draw_rule` is category (a)) | Adopt (TCEC rules) | **None for this loop.** #1622 moves the strict collect, arena and match onto the pair production already plays. `GameConfig` refuses `claimable` off the strict route. Live realizes `any_twofold` search plus genuine-threefold game end on both branches. |
-| In-tree repetition rule (#1593) | `any_twofold` | `gumbel_repetition_draw="any_twofold"` (opt-in, off) | none (not a yaml key) | Pending its GPU check (#1624) | None by default. The C extension changed, so rebuild (§4). |
+| In-tree repetition rule (#1593) | `any_twofold` | `any_twofold`, unchanged (`gumbel_repetition_draw`). The new rule `in_tree_twofold` is opt-in and off. | none (not a yaml key) | Pending its GPU check (#1624) | None by default. The C extension changed, so rebuild (§4). |
 | Q-spread floor (#1650) | `1e-8` | `gumbel_q_spread_floor=1e-8` (opt-in) | none | none | None by default. |
 | Zero-row games in the PID's W/D/L (#1639, #1661) | not counted | counted (unconditional) | **no pin exists** | **Adopt** (2026-12-01) | Measured on this trial at 0.05 % of curriculum games, winrate +0.00003, so negligible at live game lengths. It still changes the PID's sample: put it on the window-1 Confounds line. |
 | Mirror rule (#1625) | mirror every row (`all`) | simple_rl `no_castling_rights` | none | Adopt ("fine to do") | **Production trainer unchanged.** Its replay batches are untagged, so they keep `all`. Adopting it in production needs a new production key (not on main). |
@@ -64,9 +64,21 @@ launch):
 - **Window 1: the deploy itself.** Main's code under `<pinned>`. The Confounds line lists:
   - the 12-01 report's §5 items 1–4 (search V6, SF-label fixes, label coverage, root pruning);
   - zero-row counting.
-- **Window 2: `rule50_v1`.** Remove the pin; use the record stub in `docs/operations.md`.
+- **Window 2: `rule50_v1`.** **Write** `syzygy_outcome_mode: rule50_v1` in the deploy yaml, then **restart**
+  the trial. Use the record stub in `docs/operations.md`. Two things that do *not* switch it:
+  - **Deleting the pin line.** Ray's saved trial config keeps `theoretical_wdl`. The resume patch never
+    overwrites a saved key outside `_TOPOLOGY_KEYS`, and the startup reload only adds or updates keys, with
+    one WARNING ("delete does not revert"). Reviewer E reproduced this by probe on #1675.
+  - **A mid-run edit.** The key is in `_LIVE_RELOAD_SKIPPED_KEYS`, so a live reload skips it.
+
+  **Adoption proof:** the first shard written after the restart has `ShardMeta.syzygy_outcome_mode ==
+  "rule50_v1"`. Until that holds, the window has not started.
 - **Window 3, if wanted:** the production mirror rule (needs code first) or `in_tree_twofold` (after #1624
   reads).
+
+The same trap applies to every value this checklist changes: give the new value explicitly, never by
+deleting a line, and prove adoption by an observation. Every change here has one: the pin (shard meta), paths
+(§7 table) and the rollback (the frozen original, never the copy main touched).
 
 Folding `rule50_v1` into window 1 is possible but costs attribution: a step in regret or winrate at the
 boundary could then come from either change.
@@ -115,7 +127,8 @@ boundary could then come from either change.
   - Refused files are kept, counted and age out; nothing is replayed under the wrong rule.
 - **Replay dir.** Main adds `.writer.lock` and sealed-zarr validation. Live code reading shards written by
   main (a rollback after main has written) is still untested. Resume from a copy (decision B) so the
-  original stays the rollback.
+  original stays the rollback. That is safe only once the driver-derived-key fix is in the deploy checkout
+  (§7 blocker 2).
 
 ## 6. What a resumed live run would and would not tell us
 
@@ -135,23 +148,81 @@ boundary could then come from either change.
 
 ## 7. Blockers, owner decisions, estimate
 
-**Blockers (must clear before restart).** #1671, blocker 1 in the first draft of this report, merged at `a7146ec4b`.
+**Blockers (must clear before restart).** #1671, blocker 1 in the first draft of this report, merged at
+`a7146ec4b`.
 1. **Weights restored** from `<archive>` (decision A), with sha256 recorded.
-   - Then freeze the rollback, as 12-01 §6 step 1: checkpoint, `ckpt/`, `best/`, tuner state, the
-     807-shard replay dir and server state.
-2. **Deploy yaml.** Use `<pinned>` copied to the deploy checkout and passed via `TRAIN_CONFIG`
+   - Then freeze the rollback, as 12-01 §6 step 1: checkpoint, `ckpt/`, `best/`, tuner state
+     (`tune/experiment_state-*.json`, `tuner.pkl`), the 807-shard replay dir and server state.
+   - A rollback relaunches live code from this **frozen original**, never from a tree main has resumed.
+     Main's saved trial config carries `syzygy_outcome_mode`, which live code does not know.
+2. **Resuming from a copy (decision B) is BLOCKED until the driver-derived keys follow the launch.**
+   - Ray's saved trial config freezes three keys that the driver writes and the yaml cannot reach:
+     - `distributed_server_root` (`<live>/runs/pbt2_small/server`);
+     - `distributed_worker_password_file` (`…/server/josh.password`);
+     - `distributed_server_url`.
+   - On a resume, the driver starts the server at the new root, but the trial keeps the old one. The trial
+     builds its inbox and publish dirs from it (`trainable.py:1082-1088`). So workers upload to the new server
+     while the trial ingests and publishes in `<live>`. Expect a stall, or selfplay on a net that never
+     updates, plus writes into the pinned tree.
+   - Reviewer E modelled this with the harness patch step. The code fix is on main as a separate PR (overlay
+     the driver-derived keys on resume), proved with a real `Tuner.restore`; this report will name it.
+   - Until that fix is in the deploy checkout:
+     - either resume **in place** (decision B = no; writes `<live>/runs` as in August);
+     - or wait.
+   - Editing the copied `experiment_state-*.json` by hand is not offered as a workaround: it has not been
+     verified against a real restore.
+3. **Deploy yaml.** Use `<pinned>` copied to the deploy checkout and passed via `TRAIN_CONFIG`
    (`train.sh` defaults to main's yaml, which is a different net and refuses under #1618).
-   - Paths repointed per decision B.
+   - Every path below is repointed explicitly (decision B) or deliberately left as it is (in place).
    - Re-run the §1 dry-run and the realized-config diff on the final file; expect 0 value changes apart from
      paths.
    - The live yaml in `<live>` is not touched.
-3. **Experiment record** for window 1 on main: hypothesis, control (the iteration-1719 net), one yardstick
+4. **Experiment record** for window 1 on main: hypothesis, control (the iteration-1719 net), one yardstick
    as an exact command, a kill rule, a recovery plan and the Confounds line in §2.
-4. **A GPU slot.** The RL proof's GPU experiment must be stopped or finished.
+5. **A GPU slot.** The RL proof's GPU experiment must be stopped or finished.
+
+**Paths in the live yaml.** Under decision B each must be given its new value explicitly; deleting a line
+reverts nothing.
+
+| Key | Value in the live yaml | Who uses it | Under "resume from a copy" |
+|---|---|---|---|
+| `work_dir` | `runs/pbt2_small` (relative to the cwd) | `run.py`: Ray experiment path `<work_dir>/tune`. `train.sh`'s `TRAIN_WORK_DIR` only drives its auto-resume test; `run.py` does not read it. | **Must be the copy's absolute path.** If it is not, `--resume` looks under the deploy checkout's `runs/pbt2_small`, finds no state and starts a FRESH trial (see the launch gate below). |
+| `distributed_server_root_override` | `<live>/runs/pbt2_small/server` | driver (launch-fixed): the server root, the password file and `server.log`. Its derived key is frozen in the trial (blocker 2). | Repoint to the copy's server dir. With the code fix, the trial follows; without it, it does not. |
+| `tune_replay_root_override` | `<live>/runs/pbt2_small/replay` | trial (`replay_exchange.py`): replay shards are written and trimmed here. | Repoint to the copy's replay dir. The trial re-reads it at startup. The #1653/#1664/#1671 replay check then compares against the recorded identity (`unrecorded` for 727). |
+| `distributed_worker_shared_cache_dir` | `<live>/runs/pbt2_small/server/worker_cache` | workers and server: cache files written. | Repoint to the copy. Left as it is, workers write into `<live>`. |
+| `blindspot_harvest_out_path` | `<live>/data/harvest/blindspot_live.txt` | workers (published in the manifest): appended to. | Repoint to a file under `chess-artifacts/`. Left as it is, workers append into `<live>/data`. |
+| `bootstrap_checkpoint` | `<live>/scratchpad/scaleup/…/boot_snap_recheck_0711_0404.pt` | trial, **fresh start only** (startup-only key). It is read, and missing is only a WARNING. | Inert on a checkpoint resume. It matters only when the resume is missed. |
+| `salvage_seed_pool_dir` | `<live>/data/salvage/bt4heads_iter100_20260815` | trial, **fresh start only**: full trainer state and PID. | Inert on a checkpoint resume. **This is what a missed resume silently starts from.** |
+
+Read-only inputs (`stockfish_path`, opening books, the FEN list, Syzygy, era probes) may stay pointing at
+`<live>`.
+
+**Launch, then a hard GO/abort gate** (owner's go, GPU free, no other `train.sh` live):
+1. Pre-launch:
+   - `ls <copy>/tune/experiment_state-*.json` must list files (in place: `<live>/runs/pbt2_small/tune/`);
+   - the pinned yaml's `work_dir` resolves to that same directory.
+2. Launch from `<deploy>`: `TRAIN_WORK_DIR=<copy> TRAIN_CONFIG=<pinned> ./scripts/train.sh start --resume`.
+3. **GO only if** the first iteration's log and result row show **all** of:
+   - `startup_source=checkpoint`;
+   - trainer step **187763** (resume restores step 187763; the first row may show a few steps more, never
+     fewer and never a fresh count);
+   - PID nodes 75000.
+
+   Also check:
+   - `/proc/<pid>/maps` shows `.so` files from `<deploy>`;
+   - the first iteration ingests rows (`pos_added > 0` in the trial's status CSV);
+   - under decision B, nothing under `<live>/runs/pbt2_small/server` or `<live>/data/harvest` changed mtime.
+4. **Abort** (any GO item false, or `startup_source` is `salvage`, `bootstrap` or `fresh`):
+   - `./scripts/train.sh stop` from `<deploy>`, at once and before the first checkpoint;
+   - do not resume from that tree again;
+   - re-copy from the frozen original (blocker 1), fix the cause, and relaunch.
+
+   A missed resume writes a new trial seeded from `bt4heads_iter100` with its PID state. Nothing refuses it
+   today. A `--resume` that finds nothing to resume should fail; that refusal goes in the same code PR.
 
 **Owner decisions (yes/no):**
 - A. Restore `trainer.pt` and `holdout.npz` from `<archive>` and resume the iteration-1719 net?
-- B. Resume from a copy under `chess-artifacts/` (recommended) rather than in place?
+- B. Resume from a copy under `chess-artifacts/` (recommended once blocker 2's code fix is merged and in the deploy checkout) rather than in place?
 - C. Accept main's search and label fixes as window 1's Confounds, with no prior GPU identity measurement?
 - D. Keep `theoretical_wdl` for window 1 and switch to `rule50_v1` in window 2 (recommended), rather than
   switching at the deploy?
