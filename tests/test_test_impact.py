@@ -240,3 +240,55 @@ def test_the_package_running_a_script_by_a_path_built_from_parts_depends_on_it(t
         "tests/test_names.py": "import chess_anti_engine.names\n",
     })
     assert _kept(root, ["scripts/arena.py"]) == {"tests/test_launch.py"}
+
+
+def _kept_main_only(root: Path, changed: list[str], main_only: set[str]) -> set[str]:
+    deselected, reason = test_impact.impact_deselection(changed, root, main_only=main_only)
+    assert deselected is not None, reason
+    tests = {path.relative_to(root).as_posix() for path in (root / "tests").rglob("*.py")
+             if test_impact.TEST_FILE.match(path.relative_to(root).as_posix())}
+    return tests - deselected
+
+
+def test_a_main_only_test_runs_on_a_pull_request_only_when_touched_directly(tmp_path: Path) -> None:
+    root = _tree(tmp_path, {
+        **_PACKAGE,
+        "chess_anti_engine/guard.py": "VALUE = 2\n",
+        "scripts/__init__.py": "",
+        "scripts/launch.py": "",
+        "tests/conftest.py": "import pytest\n\n\n@pytest.fixture(autouse=True)\n"
+                             "def _guard():\n    from chess_anti_engine import guard\n    yield guard\n",
+        "tests/test_slow.py": "from chess_anti_engine.core.board import Board\n\n"
+                              'LAUNCHER = "scripts/launch.py"\n',
+    })
+    slow = {"tests/test_slow.py"}
+    # rules reaches test_slow only through board: an indirect dependency leaves it to main.
+    assert _kept(root, ["chess_anti_engine/core/rules.py"]) >= slow
+    assert _kept_main_only(root, ["chess_anti_engine/core/rules.py"], slow) == {
+        "tests/test_board.py", "tests/test_lazy.py"}
+    # The file itself, a module it imports, a file it names, the package its import
+    # executes and what its conftest imports are direct.
+    for changed in ("tests/test_slow.py", "chess_anti_engine/core/board.py", "scripts/launch.py",
+                    "chess_anti_engine/core/__init__.py", "chess_anti_engine/guard.py"):
+        assert "tests/test_slow.py" in _kept_main_only(root, [changed], slow), changed
+    # A file the change does not reach at all stays deselected, main-only or not.
+    assert "tests/test_slow.py" not in _kept_main_only(root, ["chess_anti_engine/other.py"], slow)
+    # A change set the map refuses still runs everything, main-only files included.
+    assert test_impact.impact_deselection(["setup.py"], root, main_only=slow)[0] is None
+
+
+def test_a_directory_a_main_only_test_reads_is_not_a_direct_dependency(tmp_path: Path) -> None:
+    root = _tree(tmp_path, {
+        **_PACKAGE,
+        "scripts/__init__.py": "",
+        "scripts/tool.py": "",
+        "tests/test_walks_scripts.py": 'from pathlib import Path\n\nTOOLS = sorted(Path("scripts").glob("*.py"))\n',
+    })
+    slow = {"tests/test_walks_scripts.py"}
+    assert "tests/test_walks_scripts.py" in _kept(root, ["scripts/tool.py"])
+    assert "tests/test_walks_scripts.py" not in _kept_main_only(root, ["scripts/tool.py"], slow)
+
+
+def test_a_main_only_test_whose_direct_dependency_was_deleted_still_runs(tmp_path: Path) -> None:
+    root = _tree(tmp_path, {**_PACKAGE, "tests/test_slow.py": "import chess_anti_engine.gone\n"})
+    assert "tests/test_slow.py" in _kept_main_only(root, ["chess_anti_engine/gone.py"], {"tests/test_slow.py"})
