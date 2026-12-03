@@ -521,6 +521,9 @@ class Driver:
             "16",
             "--max-plies",
             "300",
+            # No --draw-rule (#1604): the arena runs in TRAIN, the frozen runtime
+            # whose head the manifest pins; it predates the flag (its argparse
+            # would refuse it) and plays only claimable, as the banked cells were.
             "--temperature",
             "0.1",
             "--max-concurrent-games",

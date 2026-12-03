@@ -20,6 +20,7 @@ import chess.pgn
 import chess.syzygy
 
 from chess_anti_engine.utils.game_log import settings_fingerprint
+from chess_anti_engine.utils.claimable_outcome import DRAW_RULE_CLAIMABLE, outcome_for_rule, recorded_draw_rule
 
 SYZYGY_PROTOCOL = "rule50-aware-root-leaf-and-adjudication-v1"
 PLAYED_UCI_DOMAIN = b"arena-played-uci-v1\0"
@@ -292,11 +293,12 @@ def _resolve_attempts(
     return selected_rows, selected_games, tuple(sorted(replayed))
 
 
-def _rule50_result(board: chess.Board, tablebase: WdlDtzProbe, max_pieces: int) -> str | None:
+def _rule50_result(board: chess.Board, tablebase: WdlDtzProbe, max_pieces: int,
+                   draw_rule: str) -> str | None:
     """Pinned rule50_match_result semantics, including WDL+DTZ consistency checks."""
-    natural = board.outcome(claim_draw=True)
+    natural = outcome_for_rule(board, draw_rule)
     if natural is not None:
-        return board.result(claim_draw=True)
+        return natural.result()
     if chess.popcount(board.occupied) > max_pieces or board.castling_rights:
         return None
     try:
@@ -388,6 +390,14 @@ def verify_strict_arena_history(
             or expected_pgn_tags["SyzygyProtocol"] != SYZYGY_PROTOCOL
             or expected_pgn_tags["SyzygyMaxPieces"] != "6"):
         _refuse("expected PGN protocol tags are inconsistent")
+    # The arena's game-end rule (#1604); a settings record without the field
+    # predates it and was played under the legacy claimable rule.
+    try:
+        draw_rule = recorded_draw_rule(expected_settings)
+    except ValueError as exc:
+        raise HistoryRefusal(f"unknown draw rule in the recorded arena settings: {exc}") from exc
+    if draw_rule != DRAW_RULE_CLAIMABLE and expected_pgn_tags.get("DrawRule") != draw_rule:
+        _refuse("expected PGN DrawRule tag differs from the recorded draw rule")
     rows = _log_rows(jsonl_bytes, expected_settings)
     wanted = {(pair, half) for pair in expected_openings for half in (0, 1)}
     games = _pgn_games(pgn_bytes, maximum=2 * len(wanted))
@@ -457,18 +467,19 @@ def verify_strict_arena_history(
         if len(moves) != plies:
             _refuse(f"pair-half {(pair, half)} PGN move count differs")
         for move in moves:
-            if replay.outcome(claim_draw=True) is not None or _rule50_result(replay, tablebase, 6) is not None:
+            if (outcome_for_rule(replay, draw_rule) is not None
+                    or _rule50_result(replay, tablebase, 6, draw_rule) is not None):
                 _refuse(f"pair-half {(pair, half)} played after an adjudicable state")
             if move not in replay.legal_moves:
                 _refuse(f"pair-half {(pair, half)} has illegal PGN move")
             replay.push(move)
-        natural = replay.outcome(claim_draw=True)
+        natural = outcome_for_rule(replay, draw_rule)
         if termination == "rules":
-            if natural is None or replay.result(claim_draw=True) != result:
+            if natural is None or natural.result() != result:
                 _refuse(f"pair-half {(pair, half)} natural result differs")
             rules += 1
         else:
-            if natural is not None or _rule50_result(replay, tablebase, 6) != result:
+            if natural is not None or _rule50_result(replay, tablebase, 6, draw_rule) != result:
                 _refuse(f"pair-half {(pair, half)} Syzygy WDL+DTZ result differs")
             syzygy += 1
     return HistoryReceipt(
