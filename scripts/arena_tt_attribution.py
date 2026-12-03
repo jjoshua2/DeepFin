@@ -25,11 +25,17 @@ and its searched moves are summed (both legs, every process), and
 
     D = 1000 x (base reuse / base searched moves - arm reuse / arm searched moves).
 
+REPORTED. The pooled sums, both rates and D; per leg, the same sums, both rates
+and the leg's base minus arm (reported only: the rule reads the pooled D); and
+each row used, one per process, with its own ``tt_stats_per_seat``.
+
 MISSING. A killed process writes no row; a row without counts has none. The
 games a row's own process played are ``games - 2 x resumed_pairs``. Per leg the
 missing share is 1 - (sum of that over the rows with counts) / the games the leg's
-log header requested. A sum above the requested games means the row set is
-wrong, and the script refuses.
+log header requested (``settings.games``; a header without a positive count is
+refused). The same sum over every row of the leg at the pin, with counts or
+without, above the requested games means the row set is wrong, and the script
+refuses.
 
 ATTRIBUTION (the record's rule; reported, never deciding):
 
@@ -80,6 +86,15 @@ def read_header(games_path: Path) -> dict[str, Any]:
     raise AttributionError(f"{games_path}: no header line")
 
 
+def requested_games(header: dict[str, Any], games_path: Path) -> int:
+    """The header's ``settings.games``: the denominator of the missing share."""
+    settings = header.get("settings")
+    games = settings.get("games") if isinstance(settings, dict) else None
+    if isinstance(games, bool) or not isinstance(games, int) or games < 1:
+        raise AttributionError(f"{games_path}: the header has no positive integer settings.games ({games!r})")
+    return games
+
+
 def select_rows(rows: Sequence[dict[str, Any]], *, label: str, fingerprint: str,
                 git_sha: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """(rows of this leg at the pinned commit, rows of this leg at another commit)."""
@@ -107,34 +122,40 @@ def _seat_counts(row: dict[str, Any], seat: str) -> dict[str, int] | None:
             **{k: int(counters.get(k, 0)) for k in COUNTER_KEYS}}
 
 
+def _per_1000(count: int, moves: int) -> float | None:
+    return None if moves == 0 else 1000.0 * count / moves
+
+
 def leg_counts(leg: str, rows: Sequence[dict[str, Any]], games_requested: int) -> dict[str, Any]:
-    """One leg's arm and base sums over its rows with counts, and its missing share."""
+    """One leg's arm and base sums and rates over its rows with counts, and its missing share."""
     arm_seat = ARM_SEAT[leg]
     sums = {"arm": _zero(), "base": _zero()}
-    observed_games = 0
+    observed_games = played_games = 0
     rows_with_counts = rows_without_counts = 0
     for row in rows:
+        own_games = int(row["games"]) - 2 * int(row["resumed_pairs"])
+        played_games += own_games
         arm = _seat_counts(row, arm_seat)
         base = _seat_counts(row, OTHER_SEAT[arm_seat])
         if arm is None or base is None:
             rows_without_counts += 1
             continue
         rows_with_counts += 1
-        observed_games += int(row["games"]) - 2 * int(row["resumed_pairs"])
+        observed_games += own_games
         for role, counts in (("arm", arm), ("base", base)):
             for key, value in counts.items():
                 sums[role][key] += value
-    if observed_games > games_requested:
-        raise AttributionError(f"leg {leg}: the rows with counts played {observed_games} games, more than the "
+    if played_games > games_requested:
+        raise AttributionError(f"leg {leg}: its rows at the pin played {played_games} games, more than the "
                                f"{games_requested} requested; the row set is wrong")
+    rates = {role: _per_1000(sums[role]["reuse"], sums[role]["searched_moves"]) for role in sums}
+    base_rate, arm_rate = rates["base"], rates["arm"]
     return {"arm_seat": arm_seat, "arm": sums["arm"], "base": sums["base"],
+            "reuse_per_1000": rates,
+            "base_minus_arm_reuse_per_1000": None if base_rate is None or arm_rate is None else base_rate - arm_rate,
             "rows_with_counts": rows_with_counts, "rows_without_counts": rows_without_counts,
-            "observed_games": observed_games, "games_requested": games_requested,
+            "observed_games": observed_games, "played_games": played_games, "games_requested": games_requested,
             "missing_share": 1.0 - observed_games / games_requested}
-
-
-def _per_1000(count: int, moves: int) -> float | None:
-    return None if moves == 0 else 1000.0 * count / moves
 
 
 def reading(legs: dict[str, dict[str, Any]]) -> dict[str, Any]:
@@ -181,11 +202,11 @@ def run(*, git_sha: str, legs: dict[str, tuple[Path, Path, str]]) -> dict[str, A
         fingerprint = str(header.get("fingerprint"))
         rows, other_commit = select_rows(_jsonl(result_path), label=label, fingerprint=fingerprint,
                                          git_sha=git_sha)
-        counts[leg] = leg_counts(leg, rows, int(header["settings"]["games"]))
+        counts[leg] = leg_counts(leg, rows, requested_games(header, games_path))
         report_legs[leg] = {
             **counts[leg], "label": label, "game_log_fingerprint": fingerprint,
-            "rows_used": [{"ts": r.get("ts"), "games": r.get("games"), "resumed_pairs": r.get("resumed_pairs")}
-                          for r in rows],
+            "rows_used": [{"ts": r.get("ts"), "games": r.get("games"), "resumed_pairs": r.get("resumed_pairs"),
+                           "tt_stats_per_seat": r.get("tt_stats_per_seat")} for r in rows],
             "rows_at_another_commit": [{"ts": r.get("ts"), "git_sha": r.get("git_sha")} for r in other_commit],
             "input_sha256": {"games": _sha256(games_path), "result": _sha256(result_path)},
         }
