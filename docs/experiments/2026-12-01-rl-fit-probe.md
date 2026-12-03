@@ -67,10 +67,16 @@ its own reading, is A-like.
 - **No comparison with the lineage's "≤ 0.04 of a 0.28 gap".** That figure (lineage reading 5) is KL to the SL base's
   own 64-sim search (rescaled R64n) on the 2,433 audit rows. These are RO's no-rescale search targets on pool_G3's rows:
   a different target, different rows and a different reference search.
-- The comparable lineage number is reading 4's first-generation drop on this same pool_G3 hold-out: SL→L3 −0.1315 and
-  SL→W −0.1322, scored against the stored, rescaled target over a full generation of 2.7M rows. Arm A's first epoch
-  (−0.096 in 195 updates over 100k rows, no-rescale target) is the same kind of move: an SL-trained net adapting to a
-  trained net's search distribution. It is not "closing the above-floor gap".
+- The comparable lineage number is reading 4's drop on this same pool_G3 hold-out: SL→L3 −0.1315 and SL→W −0.1322,
+  scored against the stored, rescaled target.
+  - W and L3 are not one generation. Each was trained once from the SL base over the four-pool union: 8,714,744
+    presented rows and 17,023 updates (`2026-11-29-rl-wide-window-from-sl-base.md`, "What W is, exactly";
+    `2026-11-29-rl-lr-reraise-banked-union.md`). That is about 3.2× one stock generation's 2.7M rows.
+  - Arm A's first epoch moved −0.096 in 195 updates over 100k rows, against a no-rescale target. It is the same kind of
+    move: an SL-trained net adapting to a trained net's search distribution.
+  - **Dose confound:** the two moves come from about 87× fewer updates and very different row counts, so their sizes
+    are not comparable.
+  - Neither is "closing the above-floor gap".
 - **Nothing is inferred from arm C's train KL (0.019) falling below g ≈ 0.040.** g was measured between seeds of a
   different, rescaled search on other rows, and a predictor can score below between-seed KL without fitting seed noise
   (the pre-registration's own caveat). "Memorising search noise" is not established.
@@ -82,12 +88,14 @@ updates) it is at 0.1211, a first-pass change of −0.0004 [−0.0016, +0.0007].
 from the per-row eval files. It never improves at any eval, and it worsens from epoch 2.
 - In the same 195 updates, the SL base moved 0.096 toward the same targets (arm A).
 - Yet RO fits the training rows (0.1185 → 0.038), so capacity is not what stops it.
-- Within these settings: a net one generation into the lineage gets no transferable signal from its own search targets
-  on new positions, while the SL base does. That matches the trainer review's vanishing policy-signal share at RO
+- RO is **three** training generations from the SL base (SL → gen1 → kC → RO;
+  `2026-11-29-rl-wide-window-from-sl-base.md`, "The chain is four generations"). Within these settings, a net at RO's
+  lineage depth gets no first-pass transfer from its own search targets on new positions, while the SL base does.
+- The probe does not locate where the plateau begins. Depths 1 and 2 (gen1, kC) were not probed. That matches the trainer review's vanishing policy-signal share at RO
   (4 % in one group, undetectable in the others; see "Question").
 - Caveat: RO starts at 0.121 and SL at 0.258, so SL had further to move. Part of the contrast with arm A may be
   starting distance, not lineage depth.
-- Caveat: 195 updates on 100k rows is about 1/27 of a generation's distinct rows, so this is a matched-updates reading,
+- Caveat: 195 updates over 100k rows is about 1/27 of one stock generation's rows, so this is a matched-updates reading,
   not a full generation.
 
 **Value side.** Refit outcome NLL on the training rows improves from epoch 1 to the end (A +0.129, B +0.580, D
@@ -111,6 +119,9 @@ repeats.
   larger first-generation policy move on the stock hold-out.
 - **Would contradict:** G1 no better than L3 on both the match and the hold-out policy reading. In that case the number
   of distinct, decorrelated positions at this scale is not the binding limit.
+- **Dose confound in the L3 contrast (correction, 12-03; the criteria above are left as written):** L3 is not one stock
+  generation. It trained on the four-pool union, 8,714,744 presented rows and 17,023 updates, while G1 ran 4,670 updates
+  on about 2.5M rows. A G1 − L3 difference therefore mixes fast-game rows with about 3.6× fewer updates.
 - The G1 mechanism reading (bank `rl-fast-volume-g1-mechanism-20261203`) reports these numbers separately.
 - **Mechanism result. Timing:** the mechanism outputs were on disk at 20:17 EST. The first commit to carry the criterion
   above is 1ff0a576, at 20:19, so it cannot be shown to precede the result. The pre-statement of which way each reading
@@ -128,10 +139,11 @@ repeats.
     [−.0008, +.0053] for L3 − SL.
   - Value: a base-rate shift. G1's raw P(draw) is .419 predicted against .499 realised on stock rows, and .351 against
     .354 on fast rows. Its decided recal (b +.51) restores the stock rate.
-  - G1 has more distinct games, but it does not have more stored rows (about 2.5M vs 2.85M).
+  - G1 has more distinct games than one stock generation (317k vs about 28k), but not more stored rows (about 2.5M vs
+    2.7–2.85M). It has far fewer rows and updates than L3 (8.71M rows, 17,023 updates).
   - The match stays the deciding read.
   - Bank: `~/chess-artifacts/operations/rl-fast-volume-g1-mechanism-20261203/g1_mechanism.md`, with `SHA256SUMS`
-    [`9bbca8c0`].
+    [`36affcc2`].
 
 ## Bank
 
@@ -161,7 +173,8 @@ The trainer is not modified.
 [Lineage readings 4 and 5](2026-12-01-rl-lineage-mechanism-readings.md) found:
 - A trained net's KL to the SL base's 64-sim target is about 0.28–0.32.
 - The search-seed noise floor is g ≈ 0.040 [0.034, 0.047], leaving about 0.24–0.28 above it.
-- One generation closes about 0.04 of that, and later generations close nothing.
+- One generation closes about 0.04 of that, and later generations close nothing. (Correction, 12-03: the 0.04 is L3's,
+  and L3 trained on the four-pool union, 8.71M rows and 17,023 updates, not one generation.)
 
 The trainer review (`~/chess-artifacts/review-trainer-20261201/README.md` [`631225cc`]) adds two findings:
 - **The policy gradient's signal share falls with lineage depth.** At batch 512 it is about 10 / 25 / 47 % by param
