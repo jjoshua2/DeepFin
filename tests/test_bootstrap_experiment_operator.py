@@ -240,8 +240,9 @@ def test_a_pre_1604_arena_row_is_logged_without_an_inferred_rule(tmp_path, monke
     monkeypatch.setattr(op, 'append_results', lines.append)
     state = {'completed': []}
     op.harvest_arena(item, state)
-    assert item['status'] == 'logged'
-    assert 'draw_rule' not in item['result']
+    logged: dict = {**item}  # the fixture's literal types do not cover the harvest's result
+    assert logged['status'] == 'logged'
+    assert 'draw_rule' not in logged['result']
     assert events[-1][0] == 'arena_logged'
     assert 'draw_rule' not in events[-1][1]
     assert len(lines) == 1
