@@ -42,7 +42,13 @@ from chess_anti_engine.mcts.gumbel import (
     PLAY_PUCT_DEFAULTS,
     PLAY_SEARCH_DEFAULTS,
     PLAY_SEARCH_VLOSS_WEIGHT,
+    REPETITION_DRAW_ANY_TWOFOLD,
+    REPETITION_DRAW_RULES,
 )
+
+# Every value a registry option can hold: spin -> int, check -> bool,
+# string -> float, combo -> str.
+SearchValue = float | int | bool | str
 
 # Every search path the UCI engine can dispatch to. Ordered most-to-least
 # Gumbel-shaped so a table printed in this order reads sensibly.
@@ -88,17 +94,19 @@ class SearchOption:
     name: str
     kind: str
     field: str
-    default: float | int | bool
+    default: SearchValue
     live_in: frozenset[str]
     lo: float | None = None
     hi: float | None = None
     doc: str = ""
+    # `combo` only: the accepted values, in handshake order.
+    choices: tuple[str, ...] = ()
 
     @property
     def lower(self) -> str:
         return self.name.lower()
 
-    def declaration(self, current: float | int | bool) -> str:
+    def declaration(self, current: SearchValue) -> str:
         """The ``option name ...`` handshake line, defaulted to ``current``.
 
         Taking the CURRENT value rather than ``self.default`` is deliberate:
@@ -118,6 +126,11 @@ class SearchOption:
         """
         if self.kind == "check":
             return f"option name {self.name} type check default {'true' if current else 'false'}"
+        if self.kind == "combo":
+            return (
+                f"option name {self.name} type combo default {current} "
+                + " ".join(f"var {c}" for c in self.choices)
+            )
         if self.kind == "spin":
             return (
                 f"option name {self.name} type spin default {int(current)} "
@@ -128,7 +141,9 @@ class SearchOption:
         return f"option name {self.name} type string default {_fmt(current)}"
 
 
-def _fmt(v: float | int | bool) -> str:
+def _fmt(v: SearchValue) -> str:
+    if isinstance(v, str):
+        return v
     if isinstance(v, bool):
         return "true" if v else "false"
     if isinstance(v, int):
@@ -211,6 +226,19 @@ SEARCH_OPTIONS: tuple[SearchOption, ...] = (
         "Gumbel root candidates m = min(Topk, n_legal, max(2,(budget+1)//2)). "
         "The budget cap means Topk stops binding once it exceeds half the "
         "chunk budget -- a Topk sweep at a small ChunkSims measures nothing.",
+    ),
+    SearchOption(
+        "RepetitionDraw", "combo", "repetition_draw", REPETITION_DRAW_ANY_TWOFOLD,
+        frozenset({"gumbel"}), None, None,
+        "Search-time twofold rule (#1581). any_twofold (default, the legacy "
+        "rule): a position seen anywhere earlier in the game, the history "
+        "before the root included, is scored as an exact draw the first time "
+        "the search reaches it. in_tree_twofold (lc0's rule): only an earlier "
+        "occurrence at or after the root counts; repeating pre-root history "
+        "alone needs a genuine threefold. Classic Gumbel only: the PUCT "
+        "descents (walker, pucv, rpg's intra-candidate search) keep the "
+        "legacy rule.",
+        choices=tuple(REPETITION_DRAW_RULES),
     ),
     SearchOption(
         "QSpreadFloor", "string", "q_spread_floor", DEFAULT_Q_SPREAD_FLOOR,

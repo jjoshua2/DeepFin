@@ -25,13 +25,16 @@ STATUS = "UNION_POLICY_ANCHOR_OWN_LIVE_SAVED_PAYLOAD_OBSERVED_PENDING_ROOT_CLOSU
 
 def state_snapshot(trainer: Any) -> dict[str, Any]:
     from chess_anti_engine.model import ARCH_SCHEMA_VERSION
+    from chess_anti_engine.train.trainer import torch_rng_state
 
     core.require(trainer._swa_model is None and not hasattr(trainer.model, "_orig_mod"),
                  "union proof requires eager nonswa model")
+    # Every key `Trainer.save` writes; `torch_rng` as in the plain union proof.
     result = {"model": trainer.model.state_dict(), "opt": trainer.opt.state_dict(),
               "scheduler": trainer._scheduler.state_dict(), "step": trainer.step, "peak_lr": float(trainer._peak_lr),
               "fresh_rl_donor_provenance": trainer.fresh_rl_donor_provenance,
               "zclip": trainer.zclip_state_dict(), "grad_clip_mode": trainer.grad_clip_mode,
+              "torch_rng": torch_rng_state(), "scheduler_class": type(trainer._scheduler).__name__,
               "arch": {"_schema_version": ARCH_SCHEMA_VERSION, **asdict(trainer._model_config)},
               "frozen_reference_policy_anchor_v1": trainer.frozen_policy_anchor_state()}
     names = trainer._optimizer_param_names()

@@ -1,0 +1,822 @@
+"""#1627: a strict resume also checks the replay window and restores torch's RNG.
+
+Replay: each trial checkpoint banks the window's identity (every shard's name
+and row count, oldest first, plus a SHA-256 over that list) in
+``replay_identity.json``; a same-trial resume checks the replay directory
+against it before the buffer opens. Newer shards and ordinary window trimming
+pass; anything else refuses (rules in ``tune/replay_identity.py``).
+
+torch RNG: ``Trainer.save`` writes torch's CPU (and, when initialised, CUDA)
+generator states; only the same-trial resume path installs them.
+
+Checkpoints written before either field existed resume as before, with a
+WARNING and an "unrecorded" result-row value.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import torch
+
+from chess_anti_engine.replay.disk_buffer import DiskReplayBuffer
+from chess_anti_engine.replay.shard import (
+    delete_shard_path,
+    iter_shard_paths,
+    local_shard_path,
+    save_local_shard_arrays,
+)
+from chess_anti_engine.tune.replay_identity import (
+    SIDECAR_REPLAY_IDENTITY,
+    replay_identity,
+    verify_replay_identity,
+)
+from chess_anti_engine.tune.trainable_init import (
+    IncompleteResumeCheckpointError,
+    _check_replay_identity,
+)
+from chess_anti_engine.tune.trainable_report import _resume_state_columns, _save_trial_checkpoint
+from chess_anti_engine.tune.trial_config import RestoreResult
+from tests.test_resume_completeness import (
+    _TRIAL,
+    _assert_refused,
+    _complete_checkpoint,
+    _resume,
+    _trainer,
+)
+
+_POLICY = 1858
+
+
+def _arrays(n: int) -> dict[str, np.ndarray]:
+    policy = np.zeros((n, _POLICY), dtype=np.float32)
+    policy[:, 0] = 1.0
+    return {
+        "x": np.zeros((n, 146, 8, 8), dtype=np.float32),
+        "policy_target": policy,
+        "wdl_target": np.zeros((n,), dtype=np.int8),
+        "priority": np.ones((n,), dtype=np.float32),
+        "has_policy": np.ones((n,), dtype=np.uint8),
+    }
+
+
+def _buffer(shard_dir: Path, capacity: int = 1000) -> DiskReplayBuffer:
+    return DiskReplayBuffer(
+        capacity, shard_dir=shard_dir, rng=np.random.default_rng(0), read_only=False,
+        shuffle_cap=50, shard_size=10, refresh_interval=10**9,
+    )
+
+
+def _write(buf: DiskReplayBuffer, rows: int) -> None:
+    buf.add_many_arrays(_arrays(rows))
+    buf.flush()
+
+
+def _recorded_window(tmp_path: Path, *, shards: int = 5, capacity: int = 1000):
+    """A real buffer that wrote ``shards`` shards of 10 rows, and its record."""
+    shard_dir = tmp_path / "replay_shards"
+    buf = _buffer(shard_dir, capacity)
+    for _ in range(shards):
+        _write(buf, 10)
+    record = replay_identity(buf)
+    assert record is not None
+    return shard_dir, buf, record
+
+
+def _ok(shard_dir: Path, record: dict):
+    check, problems = verify_replay_identity(shard_dir, record)
+    assert problems == []
+    return check
+
+
+def _refused(shard_dir: Path, record: dict, needle: str) -> None:
+    _, problems = verify_replay_identity(shard_dir, record)
+    assert any(needle in p for p in problems), problems
+
+
+# --- the record and the rules ------------------------------------------------
+
+def test_the_record_is_the_buffers_window_and_an_unchanged_dir_verifies(tmp_path: Path) -> None:
+    shard_dir, buf, record = _recorded_window(tmp_path)
+    assert [n for n, _ in record["shards"]] == [p.name for p in iter_shard_paths(shard_dir)]
+    assert record["rows"] == len(buf) == 50
+    check = _ok(shard_dir, record)
+    assert (check.trimmed, check.newer, check.rows_now) == (0, 0, 50)
+
+
+def test_newer_shards_written_after_the_checkpoint_are_normal(tmp_path: Path) -> None:
+    shard_dir, buf, record = _recorded_window(tmp_path)
+    _write(buf, 10)
+    _write(buf, 10)  # the trial kept ingesting, then died before the next save
+    check = _ok(shard_dir, record)
+    assert (check.trimmed, check.newer) == (0, 2)
+
+
+def test_ordinary_window_trimming_after_the_checkpoint_is_normal(tmp_path: Path) -> None:
+    # Window full at save time; the real buffer's _enforce_window then deletes
+    # the oldest shards as newer ones arrive.
+    shard_dir, buf, record = _recorded_window(tmp_path, capacity=50)
+    for _ in range(3):
+        _write(buf, 10)
+    assert len(iter_shard_paths(shard_dir)) == 5  # three trimmed, three newer
+    check = _ok(shard_dir, record)
+    assert (check.trimmed, check.newer, check.rows_now) == (3, 3, 50)
+
+
+def test_a_missing_recorded_shard_between_survivors_refuses(tmp_path: Path) -> None:
+    shard_dir, _, record = _recorded_window(tmp_path)
+    delete_shard_path(iter_shard_paths(shard_dir)[2])
+    _refused(shard_dir, record, "not window trimming")
+
+
+def test_a_recorded_shard_with_changed_rows_refuses(tmp_path: Path) -> None:
+    shard_dir, _, record = _recorded_window(tmp_path)
+    victim = iter_shard_paths(shard_dir)[1]
+    delete_shard_path(victim)
+    save_local_shard_arrays(victim, arrs=_arrays(7))
+    _refused(shard_dir, record, "changed row count")
+
+
+def test_an_unrecorded_shard_below_the_newest_index_refuses(tmp_path: Path) -> None:
+    shard_dir = tmp_path / "replay_shards"
+    for index in (0, 2, 4):  # a window with gaps, as index-collision skips leave
+        save_local_shard_arrays(local_shard_path(shard_dir, index), arrs=_arrays(10))
+    record = replay_identity(_buffer(shard_dir))
+    assert record is not None
+    assert [n for n, _ in record["shards"]] == [
+        local_shard_path(shard_dir, i).name for i in (0, 2, 4)
+    ]
+    save_local_shard_arrays(local_shard_path(shard_dir, 1), arrs=_arrays(10))
+    _refused(shard_dir, record, "replaced or foreign")
+
+
+def test_oldest_shards_trimmed_without_newer_data_are_normal(tmp_path: Path) -> None:
+    """A lowered window trims oldest-first with no new data arriving."""
+    shard_dir, _, record = _recorded_window(tmp_path)
+    for path in iter_shard_paths(shard_dir)[:3]:
+        delete_shard_path(path)
+    check = _ok(shard_dir, record)
+    assert (check.trimmed, check.newer, check.rows_now) == (3, 0, 20)
+
+
+def test_an_emptied_replay_directory_refuses(tmp_path: Path) -> None:
+    shard_dir, _, record = _recorded_window(tmp_path)
+    for path in iter_shard_paths(shard_dir):
+        delete_shard_path(path)
+    _refused(shard_dir, record, "none of the 5 recorded replay shards remains")
+
+
+# --- the reviewer's scenarios (#1653 review): window reduction, crashed trim ---
+
+def test_s3_window_lowered_mid_run_then_death_before_the_next_checkpoint(tmp_path: Path) -> None:
+    shard_dir, buf, record = _recorded_window(tmp_path, shards=10, capacity=100)
+    buf.capacity = 50  # replay_window_max lowered in the live yaml
+    buf.enforce_window()  # trainable_phases calls this after a capacity change
+    assert len(iter_shard_paths(shard_dir)) == 5
+    check = _ok(shard_dir, record)
+    assert (check.trimmed, check.newer, check.rows_now) == (5, 0, 50)
+
+
+def test_s8_restart_opens_at_the_lower_window_and_dies_before_its_first_checkpoint(
+    tmp_path: Path,
+) -> None:
+    shard_dir, buf, record = _recorded_window(tmp_path, shards=10, capacity=100)
+    buf.close()
+    resumed = _buffer(shard_dir, capacity=60)  # resume #1: the open trims to 60
+    resumed.close()  # ...and dies
+    check = _ok(shard_dir, record)  # resume #2
+    assert (check.trimmed, check.newer) == (4, 0)
+
+
+def test_s8b_same_but_resume_one_ingested_before_dying(tmp_path: Path) -> None:
+    shard_dir, buf, record = _recorded_window(tmp_path, shards=10, capacity=100)
+    buf.close()
+    resumed = _buffer(shard_dir, capacity=60)
+    _write(resumed, 10)
+    _write(resumed, 10)
+    resumed.close()
+    check = _ok(shard_dir, record)
+    assert (check.trimmed, check.newer, check.rows_now) == (6, 2, 60)
+
+
+def _half_delete(shard: Path) -> None:
+    """What a kill during shutil.rmtree leaves: some of the shard's files gone."""
+    files = sorted(p for p in shard.rglob("*") if p.is_file())
+    for victim in files[: max(1, len(files) // 2)]:
+        victim.unlink()
+
+
+def test_s4_a_crash_mid_trim_leaves_a_short_oldest_survivor_that_is_accepted(tmp_path: Path) -> None:
+    from chess_anti_engine.replay.shard import shard_positions
+
+    shard_dir, buf, record = _recorded_window(tmp_path, capacity=50)
+    _write(buf, 10)  # the trim that follows deletes shard 0 ...
+    oldest_alive = iter_shard_paths(shard_dir)[0]
+    _half_delete(oldest_alive)  # ... and the kill lands inside the next rmtree
+    assert shard_positions(oldest_alive) < 10
+    check = _ok(shard_dir, record)
+    assert check.half_deleted == oldest_alive.name
+    assert check.rows_now == 40  # the short shard does not count
+
+
+def test_a_short_shard_that_is_not_the_oldest_survivor_still_refuses(tmp_path: Path) -> None:
+    shard_dir, _, record = _recorded_window(tmp_path)
+    _half_delete(iter_shard_paths(shard_dir)[2])
+    _refused(shard_dir, record, "changed row count")
+
+
+def test_the_resume_finishes_a_half_deleted_shard_before_the_buffer_opens(tmp_path: Path) -> None:
+    shard_dir, buf, record = _recorded_window(tmp_path)
+    buf.close()
+    victim = iter_shard_paths(shard_dir)[0]
+    _half_delete(victim)
+    restore = RestoreResult(startup_source="checkpoint", replay_identity=record)
+    _check_replay_identity(restore=restore, replay_shard_dir=shard_dir)
+    assert restore.replay_check == "verified"
+    assert not victim.exists()  # deletion completed, not ingested
+    reopened = _buffer(shard_dir)
+    assert victim.name not in [n for n, _ in reopened.shard_inventory()]
+    assert len(reopened) == 40
+
+
+def _lone_short_survivor(tmp_path: Path):
+    """Every recorded shard but the newest gone, and that one damaged (short)."""
+    from chess_anti_engine.replay.shard import shard_positions
+
+    shard_dir, buf, record = _recorded_window(tmp_path)
+    buf.close()
+    paths = iter_shard_paths(shard_dir)
+    for path in paths[:-1]:
+        delete_shard_path(path)
+    _half_delete(paths[-1])
+    assert shard_positions(paths[-1]) < 10
+    return shard_dir, record, paths[-1]
+
+
+def test_a4_a_short_lone_survivor_with_nothing_newer_refuses_and_deletes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # #1653 review round 2, A4: finishing off the only survivor emptied the
+    # directory and reported the resume `verified`.
+    from chess_anti_engine.tune.trainable_init import RESUME_ACCEPT_REPLAY_ENV
+
+    monkeypatch.delenv(RESUME_ACCEPT_REPLAY_ENV, raising=False)
+    shard_dir, record, last = _lone_short_survivor(tmp_path)
+    _refused(shard_dir, record, "would empty the window")
+    restore = RestoreResult(startup_source="checkpoint", replay_identity=record)
+    with pytest.raises(IncompleteResumeCheckpointError, match="would empty the window"):
+        _check_replay_identity(restore=restore, replay_shard_dir=shard_dir)
+    assert last.exists()
+    assert restore.replay_check == "not_checked"
+
+
+def test_a_short_lone_survivor_beside_only_an_empty_newer_shard_refuses(tmp_path: Path) -> None:
+    # A newer shard with no rows (a crash right after its directory was made)
+    # does not make finishing off the short survivor safe.
+    from chess_anti_engine.replay.shard import shard_index, shard_positions
+
+    shard_dir, record, last = _lone_short_survivor(tmp_path)
+    empty_newer = local_shard_path(shard_dir, shard_index(last) + 1)
+    empty_newer.mkdir()
+    assert shard_positions(empty_newer) == 0
+    _refused(shard_dir, record, "would empty the window")
+
+
+# --- CAE_RESUME_ACCEPT_REPLAY --------------------------------------------------
+
+def _holed(tmp_path: Path):
+    shard_dir, buf, record = _recorded_window(tmp_path)
+    buf.close()
+    delete_shard_path(iter_shard_paths(shard_dir)[2])
+    return shard_dir, RestoreResult(startup_source="checkpoint", replay_identity=record)
+
+
+def test_a_replay_refusal_prints_the_exact_acknowledgement_and_it_accepts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from chess_anti_engine.tune.replay_identity import directory_fingerprint
+    from chess_anti_engine.tune.trainable_init import RESUME_ACCEPT_REPLAY_ENV
+
+    shard_dir, restore = _holed(tmp_path)
+    monkeypatch.delenv(RESUME_ACCEPT_REPLAY_ENV, raising=False)
+    with pytest.raises(IncompleteResumeCheckpointError) as info:
+        _check_replay_identity(restore=restore, replay_shard_dir=shard_dir)
+    current = directory_fingerprint(shard_dir)
+    assert f"set {RESUME_ACCEPT_REPLAY_ENV}={current}" in str(info.value)
+    monkeypatch.setenv(RESUME_ACCEPT_REPLAY_ENV, current)
+    _check_replay_identity(restore=restore, replay_shard_dir=shard_dir)
+    assert restore.replay_check == "accepted"
+    assert restore.replay_accepted is not None
+    assert restore.replay_accepted["fingerprint"] == current
+    assert any("not window trimming" in p for p in restore.replay_accepted["problems"])
+    assert f"{RESUME_ACCEPT_REPLAY_ENV} accepts" in capsys.readouterr().out
+    assert _resume_state_columns(restore, SimpleNamespace(last_load_report=None))[
+        "resume_replay_accepted_fingerprint"] == current
+    meta = _save(tmp_path, _trainer(tmp_path / "tb"), SimpleNamespace(flush=lambda: None),
+                 tmp_path / "ck", restore=restore)
+    assert meta["resume_accepted_replay"] == restore.replay_accepted
+
+
+@pytest.mark.parametrize("bad", ["*", "0" * 64, "PREFIX"])
+def test_a_wrong_or_partial_replay_acknowledgement_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad: str,
+) -> None:
+    from chess_anti_engine.tune.replay_identity import directory_fingerprint
+    from chess_anti_engine.tune.trainable_init import RESUME_ACCEPT_REPLAY_ENV
+
+    shard_dir, restore = _holed(tmp_path)
+    value = directory_fingerprint(shard_dir)[:16] if bad == "PREFIX" else bad
+    monkeypatch.setenv(RESUME_ACCEPT_REPLAY_ENV, value)
+    with pytest.raises(IncompleteResumeCheckpointError, match="does not match"):
+        _check_replay_identity(restore=restore, replay_shard_dir=shard_dir)
+
+
+def test_a_stale_replay_acknowledgement_refuses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from chess_anti_engine.tune.replay_identity import directory_fingerprint
+    from chess_anti_engine.tune.trainable_init import RESUME_ACCEPT_REPLAY_ENV
+
+    shard_dir, _, record = _recorded_window(tmp_path)
+    monkeypatch.setenv(RESUME_ACCEPT_REPLAY_ENV, directory_fingerprint(shard_dir))
+    with pytest.raises(IncompleteResumeCheckpointError, match="stale acknowledgement"):
+        _check_replay_identity(
+            restore=RestoreResult(startup_source="checkpoint", replay_identity=record),
+            replay_shard_dir=shard_dir,
+        )
+    with pytest.raises(IncompleteResumeCheckpointError, match="stale acknowledgement"):
+        _check_replay_identity(
+            restore=RestoreResult(startup_source="checkpoint"), replay_shard_dir=shard_dir,
+        )
+
+
+def _holed_with_short_oldest(tmp_path: Path):
+    """A hole (refused) plus a half-deleted oldest survivor."""
+    shard_dir, restore = _holed(tmp_path)
+    victim = iter_shard_paths(shard_dir)[0]
+    _half_delete(victim)
+    return shard_dir, restore, victim
+
+
+def _listing(shard_dir: Path) -> list[Path]:
+    return sorted(p.relative_to(shard_dir) for p in shard_dir.rglob("*"))
+
+
+def test_a_refused_resume_deletes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from chess_anti_engine.tune.trainable_init import RESUME_ACCEPT_REPLAY_ENV
+
+    monkeypatch.delenv(RESUME_ACCEPT_REPLAY_ENV, raising=False)
+    shard_dir, restore, victim = _holed_with_short_oldest(tmp_path)
+    assert verify_replay_identity(shard_dir, restore.replay_identity)[0].half_deleted == victim.name
+    before = _listing(shard_dir)
+    with pytest.raises(IncompleteResumeCheckpointError, match="not window trimming"):
+        _check_replay_identity(restore=restore, replay_shard_dir=shard_dir)
+    assert victim.exists()
+    assert _listing(shard_dir) == before
+
+
+def test_an_accepted_acknowledgement_deletes_nothing_more(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # #1653 review round 2, A6: the acknowledgement accepts the directory
+    # exactly as it is now, so the half-deleted shard is left to the buffer.
+    from chess_anti_engine.tune.replay_identity import directory_fingerprint
+    from chess_anti_engine.tune.trainable_init import RESUME_ACCEPT_REPLAY_ENV
+
+    shard_dir, restore, victim = _holed_with_short_oldest(tmp_path)
+    current = directory_fingerprint(shard_dir)
+    before = _listing(shard_dir)
+    monkeypatch.setenv(RESUME_ACCEPT_REPLAY_ENV, current)
+    _check_replay_identity(restore=restore, replay_shard_dir=shard_dir)
+    assert restore.replay_check == "accepted"
+    assert victim.exists()
+    assert _listing(shard_dir) == before
+    assert directory_fingerprint(shard_dir) == current
+    assert restore.replay_shards_trimmed == 0  # the short shard is still there
+
+
+def test_a_damaged_record_refuses(tmp_path: Path) -> None:
+    shard_dir, _, record = _recorded_window(tmp_path)
+    record = {**record, "shards": record["shards"][1:]}
+    _refused(shard_dir, record, "does not match its own fingerprint")
+
+
+def test_an_empty_window_at_save_time_accepts_any_later_shards(tmp_path: Path) -> None:
+    shard_dir = tmp_path / "replay_shards"
+    buf = _buffer(shard_dir)
+    record = replay_identity(buf)
+    assert record is not None
+    assert record["rows"] == 0
+    _write(buf, 10)
+    assert _ok(shard_dir, record).newer == 1
+
+
+# --- the checkpoint writer and the resume path --------------------------------
+
+def _save(tmp_path: Path, trainer, buf, ckpt_dir: Path, *, restore: RestoreResult | None = None) -> dict:
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+    _save_trial_checkpoint(
+        trainer=trainer, buf=buf, ckpt_dir=ckpt_dir, rng=np.random.default_rng(0),
+        trial_id=_TRIAL, trial_dir=tmp_path, config={"optimizer": "aurora"}, base_seed=7,
+        restore=restore or RestoreResult(startup_source="checkpoint"), iteration_idx=8,
+        current_window=4,
+        holdout_buf=None, holdout_frozen=False, holdout_generation=0, holdout_ruler="",
+        opp_strength_ema=0.0, yaml_keys=[],
+        Checkpoint=SimpleNamespace(from_directory=lambda d: d),
+    )
+    return json.loads((ckpt_dir / "trial_meta.json").read_text(encoding="utf-8"))
+
+
+def test_the_checkpoint_writer_banks_the_record_in_a_sidecar_and_trial_meta(tmp_path: Path) -> None:
+    shard_dir, buf, _ = _recorded_window(tmp_path)
+    meta = _save(tmp_path, _trainer(tmp_path / "tb"), buf, tmp_path / "ck")
+    record = json.loads((tmp_path / "ck" / SIDECAR_REPLAY_IDENTITY).read_text(encoding="utf-8"))
+    assert record == replay_identity(buf)
+    assert meta["replay_shards"] == 5
+    assert meta["replay_rows"] == 50
+    assert meta["replay_fingerprint"] == record["fingerprint"]
+    _ok(shard_dir, record)
+
+
+def _with_replay_record(ckpt_dir: Path, buf) -> None:
+    record = replay_identity(buf)
+    assert record is not None
+    (ckpt_dir / SIDECAR_REPLAY_IDENTITY).write_text(json.dumps(record), encoding="utf-8")
+    meta = json.loads((ckpt_dir / "trial_meta.json").read_text(encoding="utf-8"))
+    meta["replay_fingerprint"] = record["fingerprint"]
+    (ckpt_dir / "trial_meta.json").write_text(json.dumps(meta), encoding="utf-8")
+
+
+def test_a_recorded_identity_reaches_the_restore_and_its_check(tmp_path: Path) -> None:
+    ckpt_dir, _ = _complete_checkpoint(tmp_path)
+    shard_dir, buf, _ = _recorded_window(tmp_path)
+    _with_replay_record(ckpt_dir, buf)
+    restore, _, _ = _resume(tmp_path, ckpt_dir)
+    assert restore.replay_identity == replay_identity(buf)
+    _write(buf, 10)
+    _check_replay_identity(restore=restore, replay_shard_dir=shard_dir)
+    assert (restore.replay_check, restore.replay_shards_newer) == ("verified", 1)
+    delete_shard_path(iter_shard_paths(shard_dir)[2])
+    with pytest.raises(IncompleteResumeCheckpointError, match="not window trimming"):
+        _check_replay_identity(restore=restore, replay_shard_dir=shard_dir)
+
+
+def test_a_recorded_identity_whose_sidecar_is_gone_refuses(tmp_path: Path) -> None:
+    ckpt_dir, _ = _complete_checkpoint(tmp_path)
+    _, buf, _ = _recorded_window(tmp_path)
+    _with_replay_record(ckpt_dir, buf)
+    (ckpt_dir / SIDECAR_REPLAY_IDENTITY).unlink()
+    _assert_refused(tmp_path, ckpt_dir, f"{SIDECAR_REPLAY_IDENTITY} (replay window identity) is missing")
+
+
+def test_a_sidecar_that_disagrees_with_trial_meta_refuses(tmp_path: Path) -> None:
+    ckpt_dir, _ = _complete_checkpoint(tmp_path)
+    _, buf, _ = _recorded_window(tmp_path)
+    _with_replay_record(ckpt_dir, buf)
+    meta = json.loads((ckpt_dir / "trial_meta.json").read_text(encoding="utf-8"))
+    meta["replay_fingerprint"] = "0" * 64
+    (ckpt_dir / "trial_meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    _assert_refused(tmp_path, ckpt_dir, "does not match the replay fingerprint")
+
+
+def test_an_older_checkpoint_without_a_record_resumes_with_a_warning(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    ckpt_dir, _ = _complete_checkpoint(tmp_path)
+    restore, _, _ = _resume(tmp_path, ckpt_dir)
+    assert restore.replay_identity is None
+    _check_replay_identity(restore=restore, replay_shard_dir=tmp_path / "anything")
+    assert restore.replay_check == "unrecorded"
+    assert "records no replay window identity" in capsys.readouterr().out
+
+
+def test_cross_trial_and_fresh_starts_are_not_checked(tmp_path: Path) -> None:
+    for restore in (
+        RestoreResult(startup_source="fresh"),
+        RestoreResult(startup_source="checkpoint", cross_trial_restore=True),
+    ):
+        _check_replay_identity(restore=restore, replay_shard_dir=tmp_path / "x")
+        assert restore.replay_check == "not_checked"
+
+
+# --- torch RNG ----------------------------------------------------------------
+
+def test_a_same_trial_resume_restores_torchs_generator(tmp_path: Path) -> None:
+    ckpt_dir, _ = _complete_checkpoint(tmp_path)
+    payload = torch.load(ckpt_dir / "trainer.pt", map_location="cpu", weights_only=False)
+    torch.set_rng_state(payload["torch_rng"]["torch_cpu"])
+    expected = torch.rand(8)  # what the saved run would have drawn next
+    torch.manual_seed(12345)  # this process's own seed
+    _, _, target = _resume(tmp_path, ckpt_dir)
+    assert torch.equal(torch.rand(8), expected)
+    report = target.last_load_report
+    assert report is not None
+    assert report.torch_rng_recorded
+    assert report.torch_rng_restored
+    assert _resume_state_columns(RestoreResult(startup_source="checkpoint"), target)[
+        "resume_torch_rng"] == "restored"
+
+
+def test_trainer_load_alone_never_installs_the_saved_generator(tmp_path: Path) -> None:
+    """A warm start (or a cross-trial clone) keeps its own seed."""
+    ckpt_dir, _ = _complete_checkpoint(tmp_path)
+    target = _trainer(tmp_path / "t2", seed=5)
+    torch.manual_seed(777)
+    expected = torch.rand(8)
+    torch.manual_seed(777)
+    target.load(ckpt_dir / "trainer.pt")
+    assert torch.equal(torch.rand(8), expected)
+    report = target.last_load_report
+    assert report is not None
+    assert report.torch_rng_recorded
+    assert not report.torch_rng_restored
+
+
+def test_a_recorded_generator_that_cannot_be_installed_refuses(tmp_path: Path) -> None:
+    ckpt_dir, _ = _complete_checkpoint(tmp_path)
+    payload = torch.load(ckpt_dir / "trainer.pt", map_location="cpu", weights_only=False)
+    payload["torch_rng"] = {"torch_cpu": torch.zeros(3, dtype=torch.uint8)}  # wrong size
+    torch.save(payload, ckpt_dir / "trainer.pt")
+    _assert_refused(tmp_path, ckpt_dir, "torch's generator states in trainer.pt could not be restored")
+
+
+def _with_cuda_states(ckpt_dir: Path) -> None:
+    payload = torch.load(ckpt_dir / "trainer.pt", map_location="cpu", weights_only=False)
+    payload["torch_rng"]["torch_cuda"] = [torch.zeros(16, dtype=torch.uint8)]
+    torch.save(payload, ckpt_dir / "trainer.pt")
+
+
+def test_a_cpu_resume_of_a_gpu_checkpoint_restores_cpu_rng_and_skips_cuda(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    ckpt_dir, _ = _complete_checkpoint(tmp_path)
+    _with_cuda_states(ckpt_dir)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    payload = torch.load(ckpt_dir / "trainer.pt", map_location="cpu", weights_only=False)
+    torch.set_rng_state(payload["torch_rng"]["torch_cpu"])
+    expected = torch.rand(4)
+    restore, _, target = _resume(tmp_path, ckpt_dir)  # the trainer's device is cpu
+    assert torch.equal(torch.rand(4), expected)
+    report = target.last_load_report
+    assert report is not None
+    assert report.torch_rng_restored
+    assert report.torch_rng_cuda_skipped
+    assert "recorded CUDA generator states were skipped" in capsys.readouterr().out
+    assert _resume_state_columns(restore, target)["resume_torch_rng"] == "cpu_only_cuda_skipped"
+
+
+def _cuda_device_resume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A resume whose device IS cuda but whose recorded CUDA states cannot be
+    installed (device count differs): load, restore, then the strict check."""
+    from chess_anti_engine.tune.trainable_init import _check_resume_load_report
+
+    ckpt_dir, _ = _complete_checkpoint(tmp_path)
+    _with_cuda_states(ckpt_dir)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    target = _trainer(tmp_path / "cuda-tb")
+    target.load(ckpt_dir / "trainer.pt")
+    target.device = "cuda"  # what the resume path sees on a GPU host
+    why = target.restore_checkpoint_torch_rng()
+    assert why is not None
+    assert "2 device(s)" in why
+    return ckpt_dir, target, (lambda: _check_resume_load_report(ckpt_dir, target, torch_rng_why=why))
+
+
+def test_a_cuda_resume_that_cannot_install_the_cuda_rng_refuses_naming_the_acknowledgement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from chess_anti_engine.tune.trainable_init import RESUME_ACCEPT_RNG_RESET_ENV
+
+    monkeypatch.delenv(RESUME_ACCEPT_RNG_RESET_ENV, raising=False)
+    _, _, check = _cuda_device_resume(tmp_path, monkeypatch)
+    with pytest.raises(IncompleteResumeCheckpointError, match=f"set {RESUME_ACCEPT_RNG_RESET_ENV}=1"):
+        check()
+
+
+def test_the_rng_reset_acknowledgement_accepts_and_is_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from chess_anti_engine.tune.trainable_init import RESUME_ACCEPT_RNG_RESET_ENV
+
+    monkeypatch.setenv(RESUME_ACCEPT_RNG_RESET_ENV, "1")
+    _, target, check = _cuda_device_resume(tmp_path, monkeypatch)
+    check()
+    assert target.resume_accepted_rng_reset
+    assert _resume_state_columns(RestoreResult(startup_source="checkpoint"), target)[
+        "resume_torch_rng"] == "accepted_reset"
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    meta = _save(tmp_path, target, SimpleNamespace(flush=lambda: None), tmp_path / "ck2")
+    assert meta["resume_accepted_rng_reset"] is True
+
+
+@pytest.mark.parametrize("value", ["1", "yes"])
+def test_a_stale_rng_reset_acknowledgement_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str,
+) -> None:
+    from chess_anti_engine.tune.trainable_init import RESUME_ACCEPT_RNG_RESET_ENV
+
+    ckpt_dir, _ = _complete_checkpoint(tmp_path)
+    monkeypatch.setenv(RESUME_ACCEPT_RNG_RESET_ENV, value)
+    _assert_refused(tmp_path, ckpt_dir, "stale acknowledgement")
+
+
+def test_an_older_checkpoint_without_torch_rng_resumes_with_a_warning(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    ckpt_dir, _ = _complete_checkpoint(tmp_path)
+    payload = torch.load(ckpt_dir / "trainer.pt", map_location="cpu", weights_only=False)
+    del payload["torch_rng"]
+    torch.save(payload, ckpt_dir / "trainer.pt")
+    restore, _, target = _resume(tmp_path, ckpt_dir)
+    assert restore.startup_source == "checkpoint"
+    assert "records no torch generator state" in capsys.readouterr().out
+    assert _resume_state_columns(restore, target)["resume_torch_rng"] == "unrecorded"
+
+
+def test_the_result_row_columns_are_stable() -> None:
+    cols = _resume_state_columns(RestoreResult(), SimpleNamespace(last_load_report=None))
+    assert cols == {
+        "resume_replay_check": "not_checked", "resume_replay_shards_trimmed": 0,
+        "resume_replay_shards_newer": 0, "resume_replay_accepted_fingerprint": "",
+        "resume_torch_rng": "not_checked",
+    }
+    verified = RestoreResult(
+        startup_source="checkpoint", replay_check="verified",
+        replay_shards_trimmed=3, replay_shards_newer=4,
+    )
+    cols = _resume_state_columns(verified, SimpleNamespace(last_load_report=None))
+    assert (cols["resume_replay_check"], cols["resume_replay_shards_trimmed"],
+            cols["resume_replay_shards_newer"]) == ("verified", 3, 4)
+
+
+def test_the_report_dict_splices_the_resume_columns() -> None:
+    import inspect
+
+    from chess_anti_engine.tune import trainable_report
+
+    assert "**_resume_state_columns(restore, trainer)" in inspect.getsource(
+        trainable_report._build_report_dict,
+    )
+
+
+def test_the_replay_check_runs_before_the_buffer_opens() -> None:
+    import inspect
+
+    from chess_anti_engine.tune import trainable_init
+
+    src = inspect.getsource(trainable_init._init_replay_buffers)
+    assert src.index("_check_replay_identity(") < src.index("DiskReplayBuffer(")
+
+
+# --- scheduler contents (Codex P2 on #1618, 4763571183) -----------------------
+# Both schedulers the trainer builds accept a partial mapping silently:
+# _SqrtReleaseLRScheduler falls back to constructor defaults and torch's
+# CosineAnnealingWarmRestarts treats {} as a no-op update.
+
+_SCHEDULERS = {"sqrt_release": "_SqrtReleaseLRScheduler", "cosine": "CosineAnnealingWarmRestarts"}
+
+
+def _sched_trainer(log_dir: Path, schedule: str, *, seed: int = 0):
+    from chess_anti_engine.train.trainer import Trainer
+    from tests.test_resume_completeness import _Model
+
+    torch.manual_seed(seed)
+    return Trainer(
+        _Model(), device="cpu", lr=3e-5, optimizer="aurora", matrix_optimizer_scope="mlp_out",
+        use_amp=False, use_compile=False, aurora_cuda_graphs=False, aurora_polar_steps=1,
+        aurora_polar_dtype="fp32", swa_start=-1, warmup_steps=0, lr_schedule=schedule,
+        lr_T0=4, log_dir=log_dir, tb_log_interval=10**9, prefetch_batches=False,
+    )
+
+
+def _sched_checkpoint(tmp_path: Path, schedule: str) -> Path:
+    from tests.test_resume_completeness import _PID_STATE, _SAVED_RNG, _train_a_little
+
+    source = _sched_trainer(tmp_path / "source-tb", schedule)
+    _train_a_little(source)
+    for _ in range(6):  # move the schedule off its constructor state
+        source._scheduler.step()
+    ckpt_dir = tmp_path / "checkpoint_000007"
+    ckpt_dir.mkdir()
+    source.save(ckpt_dir / "trainer.pt")
+    (ckpt_dir / "trial_meta.json").write_text(json.dumps({
+        "owner_trial_id": _TRIAL, "optimizer": "aurora", "global_iter": 7, "current_window": 4,
+    }), encoding="utf-8")
+    (ckpt_dir / "rng_state.json").write_text(json.dumps(_SAVED_RNG), encoding="utf-8")
+    (ckpt_dir / "pid_state.json").write_text(json.dumps(_PID_STATE), encoding="utf-8")
+    return ckpt_dir
+
+
+def _resume_sched(tmp_path: Path, ckpt_dir: Path, schedule: str):
+    from chess_anti_engine.tune.trainable_init import _restore_checkpoint_or_salvage
+    from tests.test_resume_completeness import _Ckpt
+
+    target = _sched_trainer(tmp_path / "target-tb", schedule, seed=1)
+    restore, _ = _restore_checkpoint_or_salvage(
+        config={"optimizer": "aurora"}, trainer=target, device="cpu", trial_id=_TRIAL,
+        trial_dir=tmp_path / _TRIAL, base_seed=1, active_seed=2,
+        rng=np.random.default_rng(3), ckpt=_Ckpt(ckpt_dir),
+    )
+    return restore, target
+
+
+def _edit_payload(ckpt_dir: Path, edit) -> dict:
+    payload = torch.load(ckpt_dir / "trainer.pt", map_location="cpu", weights_only=False)
+    edit(payload)
+    torch.save(payload, ckpt_dir / "trainer.pt")
+    return payload
+
+
+@pytest.mark.parametrize("schedule", sorted(_SCHEDULERS))
+def test_each_scheduler_restores_its_saved_state(tmp_path: Path, schedule: str) -> None:
+    ckpt_dir = _sched_checkpoint(tmp_path, schedule)
+    payload = torch.load(ckpt_dir / "trainer.pt", map_location="cpu", weights_only=False)
+    assert payload["scheduler_class"] == _SCHEDULERS[schedule]
+    restore, target = _resume_sched(tmp_path, ckpt_dir, schedule)
+    assert restore.startup_source == "checkpoint"
+    assert target.last_load_report is not None
+    assert target.last_load_report.scheduler_restored
+
+
+@pytest.mark.parametrize("schedule", sorted(_SCHEDULERS))
+def test_an_empty_scheduler_entry_refuses(tmp_path: Path, schedule: str) -> None:
+    ckpt_dir = _sched_checkpoint(tmp_path, schedule)
+    saved = _edit_payload(ckpt_dir, lambda p: p.update(scheduler_saved=p["scheduler"], scheduler={}))
+    with pytest.raises(IncompleteResumeCheckpointError, match="the scheduler entry lacks") as info:
+        _resume_sched(tmp_path, ckpt_dir, schedule)
+    from chess_anti_engine.train.trainer import SCHEDULER_POSITION_FIELDS
+
+    assert saved["scheduler_saved"]
+    for key in SCHEDULER_POSITION_FIELDS[_SCHEDULERS[schedule]]:
+        assert key in str(info.value)
+
+
+@pytest.mark.parametrize(("schedule", "dropped"), [
+    ("sqrt_release", "last_epoch"), ("cosine", "T_cur"), ("cosine", "T_i"),
+])
+def test_a_partial_scheduler_entry_refuses_naming_the_field(
+    tmp_path: Path, schedule: str, dropped: str,
+) -> None:
+    ckpt_dir = _sched_checkpoint(tmp_path, schedule)
+    _edit_payload(ckpt_dir, lambda p: p["scheduler"].pop(dropped))
+    with pytest.raises(IncompleteResumeCheckpointError, match=rf"lacks \['{dropped}'\]"):
+        _resume_sched(tmp_path, ckpt_dir, schedule)
+
+
+def test_a_wrong_class_scheduler_entry_refuses(tmp_path: Path) -> None:
+    # A cosine entry carries a superset of the sqrt-release fields; only the
+    # recorded class tells them apart.
+    ckpt_dir = _sched_checkpoint(tmp_path, "cosine")
+    with pytest.raises(IncompleteResumeCheckpointError, match="scheduler is a CosineAnnealingWarmRestarts"):
+        _resume_sched(tmp_path, ckpt_dir, "sqrt_release")
+
+
+@pytest.mark.parametrize("schedule", sorted(_SCHEDULERS))
+def test_an_older_checkpoint_with_a_complete_entry_is_unaffected(tmp_path: Path, schedule: str) -> None:
+    ckpt_dir = _sched_checkpoint(tmp_path, schedule)
+    _edit_payload(ckpt_dir, lambda p: p.pop("scheduler_class"))
+    restore, target = _resume_sched(tmp_path, ckpt_dir, schedule)
+    assert restore.startup_source == "checkpoint"
+    assert target.last_load_report is not None
+    assert target.last_load_report.scheduler_restored
+
+
+def test_a_complete_entry_that_loads_to_different_state_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from chess_anti_engine.train.trainer import _SqrtReleaseLRScheduler
+
+    ckpt_dir = _sched_checkpoint(tmp_path, "sqrt_release")
+    original = _SqrtReleaseLRScheduler.load_state_dict
+
+    def lossy(self, state):  # a loader that drops the saved position
+        original(self, {**state, "last_epoch": 0})
+
+    monkeypatch.setattr(_SqrtReleaseLRScheduler, "load_state_dict", lossy)
+    with pytest.raises(IncompleteResumeCheckpointError, match=r"differs from the saved one in \['last_epoch'\]"):
+        _resume_sched(tmp_path, ckpt_dir, "sqrt_release")
+
+
+@pytest.mark.parametrize("edit", ["extra", "missing_private"])
+def test_cosine_private_key_drift_is_a_warning_not_a_refusal(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], edit: str,
+) -> None:
+    """A torch upgrade adds or drops private scheduler bookkeeping keys."""
+    ckpt_dir = _sched_checkpoint(tmp_path, "cosine")
+
+    def drift(p: dict) -> None:
+        if edit == "extra":
+            p["scheduler"]["_a_future_torch_field"] = 7
+        else:
+            p["scheduler"].pop("_step_count")
+
+    _edit_payload(ckpt_dir, drift)
+    restore, target = _resume_sched(tmp_path, ckpt_dir, "cosine")
+    assert restore.startup_source == "checkpoint"
+    assert target.last_load_report is not None
+    assert target.last_load_report.scheduler_restored
+    out = capsys.readouterr().out
+    assert "outside the position fields differ" in out
+    assert ("_a_future_torch_field" if edit == "extra" else "_step_count") in out

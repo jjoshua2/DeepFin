@@ -90,7 +90,9 @@ def _upload(client, **kwargs):
 def _msgs(caplog: pytest.LogCaptureFixture, level: int) -> list[str]:
     return [
         r.getMessage() for r in caplog.records
-        if r.name == _LOGGER and r.levelno >= level
+        # Security events (the compat-gate-open line) log on the
+        # `.security` child logger, which has its own file.
+        if (r.name == _LOGGER or r.name.startswith(_LOGGER + ".")) and r.levelno >= level
     ]
 
 

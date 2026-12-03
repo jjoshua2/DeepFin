@@ -39,6 +39,7 @@ from chess_anti_engine.selfplay.blindspot_harvest import (
 )
 from chess_anti_engine.selfplay.game import _result_to_wdl
 from chess_anti_engine.selfplay.strict_tb import full_history_board
+from chess_anti_engine.utils.claimable_outcome import result_for_rule
 from chess_anti_engine.selfplay.provenance import (
     GameProvenance,
     GameStartProvenance,
@@ -222,7 +223,9 @@ def _rescore_with_syzygy(
         replay_board.push(mv)
         replay_boards.append(replay_board.copy())
 
-    tb_result = rescore_game_samples(replay_boards, state.game.syzygy_path)
+    tb_result = rescore_game_samples(
+        replay_boards, state.game.syzygy_path, state.game.syzygy_outcome_mode,
+    )
     if tb_result is not None:
         result = tb_result
         if on_result is not None:
@@ -290,10 +293,6 @@ class _PerGameCounters:
     curriculum_adjudicated_games: int = 0
     curriculum_draw_games: int = 0
     outcome_stats: dict[str, int] | None = None
-    # The PROCESS-level counts this game drained into its outcome_stats
-    # (``pending_outcome_stats`` + ``action_decode_fallbacks``). Not about this
-    # game; kept apart so a game that emits no batch can hand them on.
-    carried_outcome_stats: dict[str, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -388,40 +387,27 @@ def _merge_outcome_stats(dst: dict[str, int], src: dict[str, int]) -> None:
         _inc_outcome(dst, str(key), int(val))
 
 
-def _note_zero_row_game(
-    state: SelfplayState, counters: _PerGameCounters, *, emits_batches: bool,
-) -> None:
-    """Count a finalized game that kept no row, and keep lost counters uploadable.
+def _note_zero_row_game(state: SelfplayState, counters: _PerGameCounters) -> None:
+    """Mark a finalized game that kept no row with ``zero_row_*`` outcome keys.
 
-    ⚑ A game whose every record was dropped (fast plies, diff-focus keep_prob,
-    soft-resign sample_weight) emits no ``CompletedGameBatch``, and that batch is
-    the ONLY channel by which its W/D/L reaches the shard meta -> ingest
-    ``matching_w/d/l`` -> PID sample. The drop is length-correlated (a short
-    game has few records), hence outcome-correlated, and it was invisible.
-
-    Carried to the next emitted batch: the new ``zero_row_*`` keys, and the
-    PROCESS-level counts this game drained (``pending_outcome_stats``: the
-    resume discard / left-on-disk / preserved counts; ``action_decode_fallbacks``)
-    which were otherwise lost with it. NOT carried: the game's own per-source
-    keys (``opening_*``, ``curriculum_*``, ...), which must keep counting
-    exactly the games ``matching_games``/``matching_w/d/l`` count, and its W/D/L
-    (moving that would move the PID -- an owner decision, #1597).
+    ⚑ Such a game still emits its ``CompletedGameBatch`` -- with no samples --
+    because that batch is the ONLY channel by which its W/D/L reaches the
+    shard meta -> ingest ``matching_w/d/l`` -> PID sample (#1597,
+    owner-approved: the dropped games were the shortest, decisive ones, so the
+    controller read a rosier win rate). The worker buffer folds a rows-free
+    batch's counters into the next flushed shard. The keys say how many of a
+    shard's games are such games; ``zero_row_pid_*`` are exactly the ones
+    ``state.stats.w/d/l`` counted.
     """
     keys: dict[str, int] = {"zero_row_games": 1}
     if counters.curriculum_games:
         keys["zero_row_curriculum_games"] = 1
     for flag, outcome in ((counters.w, "w"), (counters.d, "d"), (counters.l, "l")):
         if flag:
-            # Exactly the games state.stats.w/d/l (the PID sample) counted.
             keys[f"zero_row_pid_{outcome}"] = 1
     _merge_outcome_stats(state.stats.outcome_stats, keys)
-    if not emits_batches:
-        return
-    unemitted = getattr(state, "unemitted_outcome_stats", None)
-    if unemitted is None:
-        return
-    _merge_outcome_stats(unemitted, dict(counters.carried_outcome_stats or {}))
-    _merge_outcome_stats(unemitted, keys)
+    if counters.outcome_stats is not None:
+        _merge_outcome_stats(counters.outcome_stats, keys)
 
 
 def _compute_diff_focus_game_stats(
@@ -589,10 +575,7 @@ def _update_aggregate_stats(
     # and the first finalized game carries it out on the same path the success
     # takes. Drained, not copied: it must be counted exactly once.
     pending = getattr(state, "pending_outcome_stats", None)
-    carried: dict[str, int] = {}
-    c.carried_outcome_stats = carried
     if pending:
-        _merge_outcome_stats(carried, dict(pending))
         _merge_outcome_stats(outcome_stats, dict(pending))
         pending.clear()
     # Action ids that named no legal move and were silently replaced with the
@@ -604,7 +587,6 @@ def _update_aggregate_stats(
     # production path reads would be the same defect it exists to expose.
     decode_fallbacks = drain_decode_fallback_count()
     if decode_fallbacks:
-        _inc_outcome(carried, "action_decode_fallbacks", decode_fallbacks)
         _inc_outcome(outcome_stats, "action_decode_fallbacks", decode_fallbacks)
     if source.startswith("fenlist"):
         # Blind-spot FEN seeds are otherwise invisible in result.json (the
@@ -1346,6 +1328,7 @@ def _resolve_terminal_result(
     if strict_tb is not None:
         witness = strict_tb.resolve(
             full_history_board(state, i), move_offset=len(state.move_idx_history[i]),
+            draw_rule=state.game.draw_rule,
         )
         state.strict_tb_witnesses[i] = witness
         is_tb = witness.origin == "TB_ADJUDICATED"
@@ -1402,6 +1385,13 @@ def _log_terminal_anomalies(
         )
 
 
+def _outcome_rule(state: SelfplayState) -> str:
+    """The tablebase outcome rule these labels were produced under: the game's
+    ``syzygy_outcome_mode``, or "none" without a tablebase path (recorded in
+    ShardMeta / GameProvenance)."""
+    return str(state.game.syzygy_outcome_mode) if state.game.syzygy_path else "none"
+
+
 def _emit_completed_game_batch(
     *, samples: list[ReplaySample], counters,
     game_plies: int, is_cm: bool, is_sm: bool,
@@ -1411,6 +1401,7 @@ def _emit_completed_game_batch(
     gumbel_policy: _GumbelPolicyGameStats,
     input_history_encoding: str,
     history_rep_fix: bool,
+    syzygy_outcome_mode: str,
     on_game_complete: Callable[[CompletedGameBatch], None],
 ) -> None:
     """Build + dispatch CompletedGameBatch for one finalized game."""
@@ -1419,6 +1410,7 @@ def _emit_completed_game_batch(
             samples=samples,
             input_history_encoding=input_history_encoding,
             history_rep_fix=bool(history_rep_fix),
+            syzygy_outcome_mode=str(syzygy_outcome_mode),
             positions=len(samples),
             w=counters.w,
             d=counters.d,
@@ -1607,8 +1599,9 @@ def finalize_game(
     Side effects:
     * Updates ``state.stats`` (aggregate counters for the whole batch).
     * Appends new ``ReplaySample`` instances to ``all_samples``.
-    * Invokes ``on_game_complete`` with a ``CompletedGameBatch`` when it
-      is provided and the game produced samples.
+    * Invokes ``on_game_complete`` with a ``CompletedGameBatch`` whenever it
+      is provided -- with ``samples=[]`` when the game kept no row, so its
+      W/D/L still reaches the upload (#1597).
     * Emits immutable ``on_game_provenance`` metadata even without retained
       samples, when supplied with the identity captured at slot creation.
     * Clears ``all_samples`` in continuous mode (samples are delivered
@@ -1655,6 +1648,7 @@ def finalize_game(
                 cap_reached=game_plies-game_start.start_ply >= int(state.game.max_plies),
                 total_plies=game_plies, retained_samples=0, native_result=str(cb.result()),
                 tablebase_witness=state.strict_tb_witnesses[i],
+                syzygy_outcome_mode=_outcome_rule(state),
             ))
         return
     _log_terminal_anomalies(
@@ -1745,7 +1739,7 @@ def finalize_game(
             ) for rec in records),
             result=result, resolved_result=resolved_result,
             natural_result=(
-                full_history_board(state, i).result(claim_draw=True)
+                result_for_rule(full_history_board(state, i), state.game.draw_rule)
                 if getattr(state, "strict_tb", None) is not None else str(cb.result())
             ), resolution=resolution,
             tablebase_rescore_result=rescore_results[0] if rescore_results else None,
@@ -1758,6 +1752,7 @@ def finalize_game(
                 if getattr(state, "strict_tb", None) is not None else ()
             ),
             tablebase_policy_abstained_plies=tuple(getattr(state, "strict_tb_policy_abstained", {}).get(i, ())),
+            syzygy_outcome_mode=_outcome_rule(state),
         )
 
     if on_game_complete is not None:
@@ -1766,28 +1761,22 @@ def finalize_game(
         gumbel_policy_stats = _compute_gumbel_policy_game_stats(records)
         _update_diff_focus_stats(state, diff_focus_stats)
         _update_gumbel_policy_stats(state, gumbel_policy_stats)
-        if game_samples:
-            unemitted = getattr(state, "unemitted_outcome_stats", None)
-            if unemitted:
-                # Batch-only: these are already in state.stats (see
-                # _note_zero_row_game), so they must not pass through it again.
-                assert counters.outcome_stats is not None
-                _merge_outcome_stats(counters.outcome_stats, dict(unemitted))
-                unemitted.clear()
-            _emit_completed_game_batch(
-                samples=game_samples, counters=counters,
-                game_plies=game_plies, is_cm=is_cm, is_sm=is_sm,
-                was_adjudicated=was_adjudicated,
-                was_tb_adjudicated=was_tb_adjudicated,
-                sf_d6_sum=game_sf_d6_sum, sf_d6_n=game_sf_d6_n,
-                diff_focus=diff_focus_stats,
-                gumbel_policy=gumbel_policy_stats,
-                input_history_encoding=state.game.input_history_encoding,
-                history_rep_fix=bool(state.game.history_rep_fix),
-                on_game_complete=on_game_complete,
-            )
-        else:
-            _note_zero_row_game(state, counters, emits_batches=True)
+        if not game_samples:
+            _note_zero_row_game(state, counters)
+        # Emitted with or without rows: see _note_zero_row_game.
+        _emit_completed_game_batch(
+            samples=game_samples, counters=counters,
+            game_plies=game_plies, is_cm=is_cm, is_sm=is_sm,
+            was_adjudicated=was_adjudicated,
+            was_tb_adjudicated=was_tb_adjudicated,
+            sf_d6_sum=game_sf_d6_sum, sf_d6_n=game_sf_d6_n,
+            diff_focus=diff_focus_stats,
+            gumbel_policy=gumbel_policy_stats,
+            input_history_encoding=state.game.input_history_encoding,
+            history_rep_fix=bool(state.game.history_rep_fix),
+            syzygy_outcome_mode=_outcome_rule(state),
+            on_game_complete=on_game_complete,
+        )
     else:
         game_samples = list(all_samples[sample_start:])
         _update_diff_focus_stats(
@@ -1797,7 +1786,7 @@ def finalize_game(
             state, _compute_gumbel_policy_game_stats(records),
         )
         if not game_samples:
-            _note_zero_row_game(state, counters, emits_batches=False)
+            _note_zero_row_game(state, counters)
 
     if on_game_provenance is not None:
         assert provenance is not None

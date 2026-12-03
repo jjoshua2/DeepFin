@@ -58,6 +58,12 @@ from chess_anti_engine.simple_rl.learn import (
 from chess_anti_engine.simple_rl.lineage import later_sealed, unseal_after, verify_before, verify_stage
 from chess_anti_engine.simple_rl.openings import split_openings
 from chess_anti_engine.simple_rl.reference import precheck_source, reference_collect
+from chess_anti_engine.utils.claimable_outcome import (
+    DEFAULT_DRAW_RULE,
+    DRAW_RULES,
+    recorded_collect_draw_rule,
+    recorded_eval_draw_rule,
+)
 
 EXIT_TRIPWIRE = 3
 EXIT_BLOCKED = 4
@@ -152,12 +158,13 @@ def collect_settings(a: argparse.Namespace) -> CollectSettings:
         fast_value_rows=a.fast_value_rows, tree_reuse=not a.no_tree_reuse, topk=a.topk, c_scale=a.c_scale,
         c_visit=a.c_visit, target_q_rescale=not a.no_target_q_rescale, policy_temp=a.policy_temp,
         target_untempered_prior=a.target_untempered_prior, root_full_width=a.root_full_width,
+        repetition_draw=a.repetition_draw,
         q_spread_floor=a.q_spread_floor,
         vloss_weight=a.vloss_weight,
         temp_start=a.temp_start, temp_floor=a.temp_floor, temp_decay_plies=a.temp_decay_plies,
         root_noise_scale=a.root_noise, root_noise_after=a.root_noise_after,
         root_noise_decay_start_move=a.root_noise_decay_start_move,
-        root_noise_decay_moves=a.root_noise_decay_moves, max_plies=a.max_plies,
+        root_noise_decay_moves=a.root_noise_decay_moves, max_plies=a.max_plies, draw_rule=a.draw_rule,
         syzygy=a.syzygy, sf_path=a.sf_path or "", sf_nodes=a.sf_nodes,
         book_mix=tuple(float(x) for x in a.book_mix.split(",")), rows_per_shard=a.rows_per_shard,
         opening_sampling=a.opening_sampling, dup_sketch_budget=a.dup_sketch_budget,
@@ -252,12 +259,17 @@ def eval_opening_plies(a: argparse.Namespace) -> int:
     return int(a.eval_opening_plies)
 
 
+def eval_draw_rule(a: argparse.Namespace) -> str:
+    """The arena's game-end draw rule: --eval-draw-rule, else the run's --draw-rule (#1604)."""
+    return a.eval_draw_rule or a.draw_rule
+
+
 def eval_settings(a: argparse.Namespace) -> EvalSettings:
     return EvalSettings(games=a.eval_games, sims=a.eval_sims, seed=a.eval_seed,
                         device=a.eval_device or a.device,
                         syzygy=None if a.eval_no_syzygy else a.syzygy, max_plies=a.eval_max_plies,
                         opening_plies=eval_opening_plies(a), max_concurrent_games=a.eval_concurrency,
-                        root_noise=a.eval_root_noise,
+                        root_noise=a.eval_root_noise, draw_rule=eval_draw_rule(a),
                         extra_args=tuple(a.arena_arg or ()))
 
 
@@ -365,6 +377,8 @@ ADDED_SINCE_PINNING = {"init_optimizer_state": "fresh",
                        "value_rows_per_game": 0,
                        # Every run before --root-full-width searched the plain topk root.
                        "root_full_width": False,
+                       # Every run before --repetition-draw searched with the legacy twofold rule.
+                       "repetition_draw": "any_twofold",
                        # Every run before --q-spread-floor rescaled with the legacy 1e-8 epsilon.
                        "q_spread_floor": 1e-8,
                        # Every run before --w-sibling trained no sibling term.
@@ -378,6 +392,10 @@ ADDED_SINCE_PINNING = {"init_optimizer_state": "fresh",
                        # Every run before --mirror-rule mirrored every row, castling rights or not: a run pinned
                        # earlier resumes only under --mirror-rule all (the new default is refused on resume).
                        "mirror_rule": "all"}
+# draw_rule and eval_draw_rule (#1604) are added since pinning too, but their legacy
+# values differ: a native-route collect already played the genuine threefold while
+# every arena played claimable. check_run_config fills them from
+# recorded_collect_draw_rule / recorded_eval_draw_rule.
 
 
 def _pinned_value(path: Path, key: str, legacy: Any) -> Any:
@@ -527,6 +545,8 @@ def run_stages_left(a: argparse.Namespace, run_dir: Path) -> set[str]:
 def check_run_config(a: argparse.Namespace, run_dir: Path) -> None:
     """Pin the loop's settings at the first ``run``; refuse a silent change on resume."""
     current = {k: v for k, v in sorted(vars(a).items()) if k not in RUN_CONFIG_EXEMPT}
+    # The rule the arena plays, not the flag's raw value (None = follow --draw-rule).
+    current["eval_draw_rule"] = eval_draw_rule(a)
     path = run_dir / RUN_CONFIG
     if not path.exists():
         write_json_atomic(path, {"settings": current, "changes": []})
@@ -536,10 +556,25 @@ def check_run_config(a: argparse.Namespace, run_dir: Path) -> None:
     # collect_cuda_graphs, retired 2026-11-21: CUDA graphs are the only collect
     # path on CUDA) still loads from an older run_config.json, whatever its value.
     pinned = {**ADDED_SINCE_PINNING, **stored["settings"]}
+    pinned["draw_rule"] = recorded_collect_draw_rule(pinned)
+    pinned["eval_draw_rule"] = recorded_eval_draw_rule(stored["settings"])
     diff = {k: {"was": pinned.get(k), "now": v} for k, v in current.items() if pinned.get(k) != v}
     if not diff:
         return
     if not a.allow_config_change:
+        if "draw_rule" in diff or "eval_draw_rule" in diff:
+            # #1604: the new default must not silently switch a pinned run's game
+            # rule, in its collect or in its evaluations (a run pinned before the
+            # flag evaluated under claimable even where its collect was threefold).
+            collect_rule, eval_rule = pinned["draw_rule"], pinned["eval_draw_rule"]
+            fix = [] if a.draw_rule == collect_rule else [f"--draw-rule {collect_rule}"]
+            if (a.eval_draw_rule or collect_rule) != eval_rule:  # what the arena would play after the fix
+                fix.append(f"--eval-draw-rule {eval_rule}")
+            raise SystemExit(f"run settings differ from {path}: {json.dumps(diff, default=str)}; this run was pinned "
+                             f"under draw_rule {collect_rule}, eval_draw_rule {eval_rule}: pass {' '.join(fix)} to "
+                             "continue it as it was pinned. (--allow-config-change switches the rule deliberately "
+                             "from the next stage on, so the run's generations would then be played or evaluated "
+                             "under different rules)")
         raise SystemExit(f"run settings differ from {path}: {json.dumps(diff, default=str)}; "
                          "pass --allow-config-change to adopt them from the next stage on")
     stored["changes"].append({"diff": diff, "argv": sys.argv})
@@ -691,6 +726,10 @@ def _common(p: argparse.ArgumentParser) -> None:
                    help="evaluate every unvisited legal root child once before sequential halving and choose the "
                         "--topk candidates with sigma(q) (GumbelConfig.root_full_width); the round-0 simulations "
                         "are spent on top of --sims and counted in search_budget")
+    c.add_argument("--repetition-draw", choices=("any_twofold", "in_tree_twofold"), default="any_twofold",
+                   help="search-time twofold rule (GumbelConfig.repetition_draw, #1581): any_twofold (default, "
+                        "legacy: a repeat of any earlier game position is a draw) or in_tree_twofold (lc0: only "
+                        "a repeat of a position at or after the search root; pre-root history needs a threefold)")
     c.add_argument("--q-spread-floor", type=float, default=1e-8,
                    help="floor on the completed-Q spread the min-max rescale divides by (GumbelConfig."
                         "q_spread_floor, #1582); 1e-8 = the legacy epsilon")
@@ -703,6 +742,12 @@ def _common(p: argparse.ArgumentParser) -> None:
     c.add_argument("--root-noise-decay-start-move", type=int, default=12)
     c.add_argument("--root-noise-decay-moves", type=int, default=3)
     c.add_argument("--max-plies", type=int, default=450)
+    c.add_argument("--draw-rule", choices=DRAW_RULES, default=DEFAULT_DRAW_RULE,
+                   help="game-end draw rule for the collect and (unless --eval-draw-rule) the arena (#1604): "
+                        "threefold (default) draws only a position that has occurred three times, or clock 100; "
+                        "claimable is the legacy rule (drawn as soon as the side to move could claim; strict route, "
+                        "--syzygy, only). Pinned in run_config.json: a run pinned before the flag reads as claimable "
+                        "with --syzygy and threefold without (what its collect played)")
     c.add_argument("--syzygy", default=None, help="Syzygy path(s); enables the strict rule50 TB route")
     c.add_argument("--sf-path", default=None, help="Stockfish binary (required by play_batch; labels unused)")
     c.add_argument("--sf-nodes", type=int, default=1)
@@ -903,6 +948,10 @@ def _common(p: argparse.ArgumentParser) -> None:
     e.add_argument("--eval-concurrency", type=int, default=64)
     e.add_argument("--eval-root-noise", action="store_true",
                    help="arena with root Gumbel noise (default off, as the RL-takeover yardstick)")
+    e.add_argument("--eval-draw-rule", choices=DRAW_RULES, default=None,
+                   help="the arena's game-end draw rule (#1604); default: the run's --draw-rule. Pinned in "
+                        "run_config.json. A run pinned before #1604 evaluated under claimable on either route, so "
+                        "its resume needs --eval-draw-rule claimable (or --draw-rule claimable on the strict route)")
     e.add_argument("--reference-checkpoint", default=None, help="new-vs-reference opponent (default: generation 0)")
     e.add_argument("--arena-arg", action="append", help="extra argument passed to arena_standard (repeatable)")
     e.add_argument("--tripwire", action="store_true", help="exit 3 when an armed threshold is crossed")

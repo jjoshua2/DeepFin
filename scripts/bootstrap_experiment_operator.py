@@ -10,6 +10,7 @@ import os
 import re
 import shlex
 import shutil
+import statistics
 import subprocess
 import time
 import tempfile
@@ -218,6 +219,7 @@ def launch_arena(item: dict) -> None:
         raise SystemExit(f"{item['id']} games already exist")
     if not RUNTIME.is_dir():
         raise SystemExit(f"arena runtime missing: {RUNTIME}")
+    draw_rule_args = runtime_draw_rule_args(item, "arena_standard.py")
     games = str(item["games"])
     sims = str(item["sims"])
     seed = str(item["seed"])
@@ -251,11 +253,13 @@ def launch_arena(item: dict) -> None:
         "--eval-max-batch", "4096",
         "--max-seconds", max_s,
         "--syzygy-max-pieces", "0",
+        *draw_rule_args,
         "--games-out", str(games_out),
         "--out", str(results_out),
     ]
     argv_path = out / "command.json"
-    dump(argv_path, {"cwd": str(RUNTIME), "timeout_s": int(timeout_s), "command": cmd})
+    dump(argv_path, {"cwd": str(RUNTIME), "timeout_s": int(timeout_s), "draw_rule": item_draw_rule(item),
+                     "command": cmd})
     wrapper = out / "launch_parent.sh"
     wrapper.write_text(
         f"""#!/bin/bash
@@ -463,7 +467,38 @@ def parse_match_log(text: str) -> dict | None:
     }
 
 
-def validate_match_bank(item: dict, result: dict) -> None:
+def realised_node_summary(item: dict, games: list[dict]) -> dict | None:
+    """Engine B's realised nodes per move against its declared budget.
+
+    ``launch_match`` always passes ``--enforce-nodes-b``: B searches ``go
+    infinite`` and is stopped once it REPORTS the budget, so it searches past
+    it (an alpha-beta engine reports at iteration ends; measured with Stockfish
+    at 20k: 22-46k realised). ``match_vs_uci`` records the realised count per
+    move in the game log (``nodes_b``); this surfaces it beside the result.
+    """
+    declared = item.get("nodes_b")
+    if declared is None:
+        return None
+    nodes = sorted(int(n) for g in games for n in (g.get("nodes_b") or []) if n is not None)
+    summary: dict = {
+        "declared_nodes_b": int(declared),
+        "enforced_nodes_b": True,
+        "realised_moves_b": len(nodes),
+        "realised_nodes_b_median": None,
+        "realised_nodes_b_max": None,
+        "realised_over_declared_b": None,
+    }
+    if nodes:
+        median = statistics.median(nodes)
+        summary.update(
+            realised_nodes_b_median=median,
+            realised_nodes_b_max=nodes[-1],
+            realised_over_declared_b=round(median / int(declared), 3),
+        )
+    return summary
+
+
+def validate_match_bank(item: dict, result: dict) -> list[dict]:
     with (Path(item["out"]) / "match.games.jsonl").open() as handle:
         games = [row for line in handle if (row := json.loads(line)).get("kind") == "game"]
     expected = int(item["games"])
@@ -474,6 +509,7 @@ def validate_match_bank(item: dict, result: dict) -> None:
     losses = sum(g["score_a"] == 0 for g in games)
     if (wins, draws, losses) != (result["wins"], result["draws"], result["losses"]):
         raise ValueError("UCI game bank disagrees with summary")
+    return games
 
 
 def harvest_match(item: dict, state: dict) -> None:
@@ -498,11 +534,14 @@ def harvest_match(item: dict, state: dict) -> None:
         log("match_failed", id=item["id"], terminal=term, result=result)
         return
     try:
-        validate_match_bank(item, result)
+        games = validate_match_bank(item, result)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         item["status"] = "failed"
         log("match_invalid_completion", id=item["id"], reason=str(exc))
         return
+    nodes = realised_node_summary(item, games)
+    if nodes is not None:
+        result.update(nodes)
     item["status"] = "logged"
     item["result"] = result
     state["completed"].append(item["id"])
@@ -513,7 +552,56 @@ def harvest_match(item: dict, state: dict) -> None:
         f"{result.get('games')} games **W{result.get('wins')}/D{result.get('draws')}/L{result.get('losses')}** "
         f"score {result.get('score')} [{ci[0]}, {ci[1]}] crude Elo ~{result.get('elo_crude')} "
         f"(trinomial; common-opponent delta is the signal)"
+        + match_nodes_flag(nodes)
     )
+
+
+def item_draw_rule(item: dict) -> str:
+    """The game-end draw rule a registered item is launched under (#1604).
+
+    An item registered before the field has banked siblings played under
+    ``claimable`` and reads as that. (Spelled out here rather than imported:
+    this operator runs on the system python without the package; the values
+    are claimable_outcome.DRAW_RULES.)"""
+    rule = item.get("draw_rule", "claimable")
+    if rule not in ("claimable", "threefold"):
+        raise SystemExit(f"{item.get('id')}: draw_rule must be claimable or threefold, got {rule!r}")
+    return str(rule)
+
+
+def runtime_draw_rule_args(item: dict, script: str) -> list[str]:
+    """The ``--draw-rule`` argument for ``scripts/<script>`` in RUNTIME (#1604).
+
+    A runtime from #1604 on defines the flag, and is always told the item's
+    rule, never left to its own default (threefold). A runtime from before it
+    -- the frozen ordered-arena runtime this queue runs on -- has no such flag
+    (its argparse would refuse it) and plays only the claimable rule: a
+    claimable item is launched without the flag, and a threefold item is
+    refused rather than silently played under claimable (Codex on #1622)."""
+    rule = item_draw_rule(item)
+    source = RUNTIME / "scripts" / script
+    try:
+        supported = '"--draw-rule"' in source.read_text()
+    except OSError as exc:
+        raise SystemExit(f"{item.get('id')}: cannot read {source} to check its draw rule: {exc}") from exc
+    if supported:
+        return ["--draw-rule", rule]
+    if rule != "claimable":
+        raise SystemExit(f"{item.get('id')}: draw_rule {rule} needs a runtime from #1604 on; {source} predates "
+                         "--draw-rule and plays only claimable")
+    return []
+
+
+def match_nodes_flag(nodes: dict | None) -> str:
+    """The RESULTS.md suffix that says B was stopped externally, and how far past."""
+    if nodes is None:
+        return ""
+    if nodes["realised_nodes_b_median"] is None:
+        return (f" ⚑ B stopped externally at {nodes['declared_nodes_b']} nodes; "
+                "realised nodes not in this bank")
+    return (f" ⚑ B stopped externally at {nodes['declared_nodes_b']} nodes: realised median "
+            f"{nodes['realised_nodes_b_median']:.0f} (x{nodes['realised_over_declared_b']}), "
+            f"max {nodes['realised_nodes_b_max']}")
 
 
 def launch_match(item: dict) -> None:
@@ -528,6 +616,7 @@ def launch_match(item: dict) -> None:
         raise SystemExit(f"{item['id']} games already exist")
     if not RUNTIME.is_dir():
         raise SystemExit(f"arena runtime missing: {RUNTIME}")
+    draw_rule_args = runtime_draw_rule_args(item, "match_vs_uci.py")
     timeout_s = str(launch_budget(item))
     cmd = [
         "/usr/bin/python3",
@@ -541,6 +630,7 @@ def launch_match(item: dict) -> None:
         "--openings", item["openings"],
         "--games-out", str(games_out),
         "--move-log-out", str(out / "match.moves.csv"),
+        *draw_rule_args,
     ]
     for opt in item.get("option_a", []):
         cmd += ["--option-a", opt]
@@ -556,7 +646,8 @@ def launch_match(item: dict) -> None:
         cmd += ["--nodes-b", str(item["nodes_b"])]
         cmd += ["--enforce-nodes-b"]
     argv_path = out / "command.json"
-    dump(argv_path, {"cwd": str(RUNTIME), "timeout_s": int(timeout_s), "command": cmd})
+    dump(argv_path, {"cwd": str(RUNTIME), "timeout_s": int(timeout_s), "draw_rule": item_draw_rule(item),
+                     "command": cmd})
     wrapper = out / "launch_parent.sh"
     wrapper.write_text(
         f"""#!/bin/bash

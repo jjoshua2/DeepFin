@@ -24,6 +24,11 @@ def _generate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *,
     monkeypatch.chdir(tmp_path)
     runtime = tmp_path / runtime_name
     runtime.mkdir()
+    # The operator reads the runtime's arena to choose its --draw-rule argument
+    # (#1604). This stand-in is the pre-#1604 runtime (no such flag); it is
+    # never executed, since every run below substitutes an inert argv.
+    (runtime / 'scripts').mkdir()
+    (runtime / 'scripts' / 'arena_standard.py').write_text('# inert stand-in, never executed\n')
     out = tmp_path / out_name
     calls: list[str] = []
 

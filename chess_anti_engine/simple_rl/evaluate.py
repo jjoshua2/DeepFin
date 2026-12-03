@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from chess_anti_engine.simple_rl.common import REPO_ROOT, append_jsonl, input_ref, read_manifest, write_manifest
+from chess_anti_engine.utils.claimable_outcome import DEFAULT_DRAW_RULE
 
 LEDGER = "ledger.jsonl"
 
@@ -32,6 +33,9 @@ class EvalSettings:
     opening_plies: int = 16
     max_concurrent_games: int = 64
     root_noise: bool = False
+    # Game-end draw rule handed to the arena (--draw-rule; #1604). The loop
+    # passes the run's collect rule, so games and arena share one rule.
+    draw_rule: str = DEFAULT_DRAW_RULE
     extra_args: tuple[str, ...] = field(default_factory=tuple)
 
 
@@ -54,6 +58,7 @@ def arena_command(*, candidate: Path, reference: Path, openings_pgn: Path, out: 
            "--sims", str(settings.sims), "--games", str(settings.games),
            "--openings", str(openings_pgn), "--opening-plies", str(settings.opening_plies),
            "--max-plies", str(settings.max_plies), "--seed", str(settings.seed),
+           "--draw-rule", str(settings.draw_rule),
            "--device", settings.device, "--compile", "off",
            "--max-concurrent-games", str(settings.max_concurrent_games),
            "--label", label, "--out", str(out), "--pgn-out", str(out.with_suffix(".pgn")),

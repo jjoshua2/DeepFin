@@ -92,7 +92,14 @@ def test_uci_incomplete_bank_rejected(tmp_path):
         op.validate_match_bank(item, {'wins': 2, 'draws': 0, 'losses': 0})
 
 
-def test_arena_launch_caps_threads_and_persists_intent(tmp_path, monkeypatch):
+def _runtime_script(runtime, script, *, draw_rule_flag):
+    path = runtime/'scripts'/script
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('p.add_argument("--draw-rule", choices=DRAW_RULES)\n' if draw_rule_flag else 'p.parse_args()\n')
+
+
+@pytest.mark.parametrize('draw_rule_flag', [False, True], ids=['pre_1604_runtime', 'post_1604_runtime'])
+def test_arena_launch_caps_threads_and_persists_intent(tmp_path, monkeypatch, draw_rule_flag):
     loop = tmp_path/'loop'
     loop.mkdir()
     item = {'id': 'new', 'out': str(tmp_path/'out'), 'games': 2, 'sims': 1,
@@ -100,6 +107,7 @@ def test_arena_launch_caps_threads_and_persists_intent(tmp_path, monkeypatch):
             'candidate': 'candidate.pt', 'reference': 'reference.pt'}
     monkeypatch.setattr(op, 'LOOP', loop)
     monkeypatch.setattr(op, 'RUNTIME', tmp_path)
+    _runtime_script(tmp_path, 'arena_standard.py', draw_rule_flag=draw_rule_flag)
     monkeypatch.setattr(op, 'gpu_apps', lambda: '')
     monkeypatch.setattr(op, 'mem_avail_gib', lambda: 64)
     monkeypatch.setattr(op, 'disk_free_gib', lambda _path: 200)
@@ -117,6 +125,39 @@ def test_arena_launch_caps_threads_and_persists_intent(tmp_path, monkeypatch):
     assert 'OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2' in wrapper
     assert '--kill-after=30s 100s' in wrapper
     assert item['status'] == 'running'
+    # #1604: an item registered without a rule reads as the legacy claimable
+    # rule, written into the item's plan. A runtime that defines --draw-rule is
+    # told it explicitly; the frozen pre-#1604 runtime has no such flag (its
+    # argparse would refuse the launch) and plays only claimable.
+    command = op.load(Path(str(item['out'])) / 'command.json')
+    assert command['draw_rule'] == 'claimable'
+    argv = command['command']
+    if draw_rule_flag:
+        assert argv[argv.index('--draw-rule') + 1] == 'claimable'
+    else:
+        assert '--draw-rule' not in argv
+
+
+@pytest.mark.parametrize('script', ['arena_standard.py', 'match_vs_uci.py'])
+def test_the_draw_rule_argument_follows_what_the_runtime_defines(tmp_path, monkeypatch, script):
+    monkeypatch.setattr(op, 'RUNTIME', tmp_path)
+    with pytest.raises(SystemExit, match='cannot read'):
+        op.runtime_draw_rule_args({'id': 'x'}, script)          # no script: refused, not guessed
+    _runtime_script(tmp_path, script, draw_rule_flag=False)
+    assert op.runtime_draw_rule_args({'id': 'x'}, script) == []
+    with pytest.raises(SystemExit, match='predates'):
+        op.runtime_draw_rule_args({'id': 'x', 'draw_rule': 'threefold'}, script)
+    _runtime_script(tmp_path, script, draw_rule_flag=True)
+    for rule in ('claimable', 'threefold'):
+        assert op.runtime_draw_rule_args({'id': 'x', 'draw_rule': rule}, script) == ['--draw-rule', rule]
+
+
+@pytest.mark.parametrize('rule', ['claimable', 'threefold'])
+def test_item_draw_rule_is_explicit_and_validated(rule):
+    assert op.item_draw_rule({'id': 'x', 'draw_rule': rule}) == rule
+    assert op.item_draw_rule({'id': 'x'}) == 'claimable'
+    with pytest.raises(SystemExit, match='draw_rule'):
+        op.item_draw_rule({'id': 'x', 'draw_rule': 'twofold'})
 
 
 def test_registered_runner_and_qualification(tmp_path, monkeypatch):
@@ -232,3 +273,30 @@ def test_supervisor_propagates_failed_queue(tmp_path):
     )
     assert result.returncode == 2
     assert 'QUEUE_FAILED bad-harvest' in (loop/'supervisor.log').read_text()
+
+
+def _uci_bank(tmp_path, rows):
+    (tmp_path/'match.games.jsonl').write_text(''.join(json.dumps({'kind': 'game', **r})+'\n' for r in rows))
+
+
+def test_uci_harvest_surfaces_engine_b_realised_nodes(tmp_path):
+    """launch_match always enforces B's nodes externally; the realised count is reported."""
+    item = {'out': str(tmp_path), 'games': 2, 'nodes_b': 1000}
+    _uci_bank(tmp_path, [
+        {'game_index': 0, 'score_a': 1, 'nodes_b': [6100, 6000, None]},
+        {'game_index': 1, 'score_a': 0.5, 'nodes_b': [6400]},
+    ])
+    games = op.validate_match_bank(item, {'wins': 1, 'draws': 1, 'losses': 0})
+    nodes = op.realised_node_summary(item, games)
+    assert nodes == {
+        'declared_nodes_b': 1000, 'enforced_nodes_b': True, 'realised_moves_b': 3,
+        'realised_nodes_b_median': 6100, 'realised_nodes_b_max': 6400,
+        'realised_over_declared_b': 6.1,
+    }
+    assert 'realised median 6100 (x6.1)' in op.match_nodes_flag(nodes)
+    # A bank written before realised-node rows still says B was stopped externally.
+    old = op.realised_node_summary(item, [{'game_index': 0, 'score_a': 1}])
+    assert 'realised nodes not in this bank' in op.match_nodes_flag(old)
+    # No declared B budget: nothing was enforced, nothing to flag.
+    assert op.realised_node_summary({'games': 2}, games) is None
+    assert op.match_nodes_flag(None) == ''

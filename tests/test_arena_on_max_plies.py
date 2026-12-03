@@ -144,7 +144,7 @@ def strict_tb_stubbed(monkeypatch: pytest.MonkeyPatch, never_resolved: None) -> 
     monkeypatch.setattr(tb_mod, "SyzygyProbe", lambda *_a, **_k: _FakeProbe())
 
 
-def _run(tmp_path: Path, tag: str, on_max_plies: str, *, syzygy: bool = True) -> dict:
+def _run(tmp_path: Path, tag: str, on_max_plies: str, *, syzygy: bool = True, **extra: Any) -> dict:
     fen = tmp_path / "openings.fen"
     fen.write_text(_FEN + "\n")
     side = arena.resolve_search_shape("training")
@@ -156,8 +156,27 @@ def _run(tmp_path: Path, tag: str, on_max_plies: str, *, syzygy: bool = True) ->
         out_path=tmp_path / f"{tag}.jsonl", game_log_path=tmp_path / f"{tag}.games.jsonl",
         pgn_out=tmp_path / f"{tag}.pgn", max_concurrent_games=4, compile_models=False,
         search_candidate=side, search_reference=side, syzygy_path=str(tmp_path / "tb") if syzygy else None,
-        on_max_plies=on_max_plies,
+        on_max_plies=on_max_plies, **extra,
     )
+
+
+@pytest.mark.usefixtures("strict_tb_stubbed")
+@pytest.mark.parametrize("rule", ["threefold", "claimable"])
+def test_the_strict_search_probe_is_built_with_the_arenas_draw_rule(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rule: str,
+) -> None:
+    # Codex on #1622: run_arena's in-search probe follows the game rule, so a
+    # threefold arena's search does not prune clock-99 wins as claim draws.
+    seen: list[dict[str, Any]] = []
+
+    def record(*_a: Any, **kw: Any) -> _FakeProbe:
+        seen.append(kw)
+        return _FakeProbe()
+
+    monkeypatch.setattr(tb_mod, "SyzygyProbe", record)
+    rec = _run(tmp_path, f"probe_{rule}", "draw", draw_rule=rule)
+    assert rec["draw_rule"] == rule
+    assert [(kw["rule50_aware"], kw["draw_rule"]) for kw in seen] == [(True, rule)]
 
 
 @pytest.mark.usefixtures("strict_tb_stubbed")
@@ -242,3 +261,131 @@ def test_draw_without_syzygy_is_refused_and_a_non_strict_row_says_what_it_applie
     assert rec["on_max_plies"] == "draw_non_strict"
     assert rec["max_plies_unresolved"] == 2
     assert rec["max_plies_aborts_banked"] == 0
+
+
+@pytest.mark.usefixtures("strict_tb_stubbed")
+@pytest.mark.parametrize("rule", ["threefold", "claimable"])
+def test_the_draw_rule_is_recorded_and_only_a_new_rule_enters_the_fingerprint(tmp_path: Path, rule: str) -> None:
+    # #1604: every result row records the game-end rule; the fingerprint and PGN
+    # carry it only when it is not the legacy claimable rule, so every log
+    # written before the field (= claimable) keeps its fingerprint.
+    rec = _run(tmp_path, rule, "draw", draw_rule=rule)
+    assert rec["draw_rule"] == rule
+    settings = read_game_log(tmp_path / f"{rule}.games.jsonl").header["settings"]
+    with (tmp_path / f"{rule}.pgn").open() as fh:
+        g = chess.pgn.read_game(fh)
+    assert g is not None
+    if rule == "claimable":
+        assert "draw_rule" not in settings
+        assert "DrawRule" not in g.headers
+    else:
+        assert settings["draw_rule"] == rule
+        assert g.headers["DrawRule"] == rule
+
+
+def test_arena_default_draw_rule_is_threefold() -> None:
+    import inspect
+    assert inspect.signature(arena.run_arena).parameters["draw_rule"].default == "threefold"
+    import argparse
+    p = argparse.ArgumentParser()
+    arena.add_common_args(p)
+    assert p.get_default("draw_rule") == "threefold"
+    assert "draw_rule=args.draw_rule" in inspect.getsource(arena.main)
+
+
+# ---------------------------------------------------------------------------
+# The draw rule takes effect in each game loop, and the record says what was played
+# ---------------------------------------------------------------------------
+
+_SHUFFLE = ("g1f3", "g8f6", "f3g1", "f6g8")
+
+
+@pytest.fixture
+def knight_shuffle(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both sides shuffle knights from the start position: after ply 7 a third
+    occurrence is CLAIMABLE, at ply 8 it is GENUINE. No game is TB-resolved."""
+    def fake_pick(_model: object, sub_boards: list[chess.Board], **_kw: object) -> list[int]:
+        return [0] * len(sub_boards)
+
+    def fake_apply(boards: list[chess.Board], idxs: list[int], _actions: list[int], *, strict: bool) -> None:
+        assert strict
+        for i in idxs:
+            boards[i].push_uci(_SHUFFLE[len(boards[i].move_stack) % 4])
+
+    monkeypatch.setattr(match_mod, "pick_moves_for_boards", fake_pick)
+    monkeypatch.setattr(match_mod, "apply_actions_to_boards", fake_apply)
+    monkeypatch.setattr(tb_mod, "rule50_match_result", lambda *_a, **_k: None)
+    monkeypatch.setattr(tb_mod, "open_strict_match_tablebase", lambda *_a, **_k: _FakeTablebase())
+    monkeypatch.setattr(tb_mod, "SyzygyProbe", lambda *_a, **_k: _FakeProbe())
+
+
+@pytest.mark.usefixtures("knight_shuffle")
+@pytest.mark.parametrize("rolling", [True, False], ids=["rolling", "chunked"])
+@pytest.mark.parametrize("syzygy", [True, False], ids=["strict", "plain"])
+@pytest.mark.parametrize(("rule", "plies"), [("threefold", 8), ("claimable", 7)])
+def test_each_loop_plays_the_rule_it_records(tmp_path: Path, rolling: bool, syzygy: bool, rule: str,
+                                             plies: int) -> None:
+    # Review M7/M8: a loop that recorded one rule and played another passed every test.
+    fen = tmp_path / "openings.fen"
+    fen.write_text(chess.STARTING_FEN + "\n")
+    side = arena.resolve_search_shape("training")
+    rec = arena.run_arena(
+        candidate=str(_save(tmp_path / "a.pt", 0)), reference=str(_save(tmp_path / "b.pt", 1)),
+        games=2, openings_path=None, openings_fen=fen, opening_plies=16, mode="matched_sims",
+        sims_candidate=2, sims_reference=2, ms_per_move=0, max_plies=30, temperature=0.0,
+        gumbel_add_noise=False, device="cpu", seed=3, out_path=tmp_path / "r.jsonl",
+        game_log_path=tmp_path / "g.games.jsonl", pgn_out=tmp_path / "g.pgn", max_concurrent_games=4,
+        compile_models=False, search_candidate=side, search_reference=side,
+        syzygy_path=str(tmp_path / "tb") if syzygy else None, rolling=rolling, draw_rule=rule,
+    )
+    log = read_game_log(tmp_path / "g.games.jsonl")
+    games = list(log.games)
+    assert len(games) == 2
+    assert {g["loop"] for g in games} == {"rolling" if rolling else "chunked"}
+    assert {(g["plies"], g["termination"], g["result"]) for g in games} == {(plies, "rules", "1/2-1/2")}
+    assert rec["draw_rule"] == rule                                   # recorded == played
+    assert log.header["settings"].get("draw_rule", "claimable") == rule
+
+
+@pytest.mark.usefixtures("knight_shuffle")
+@pytest.mark.parametrize("rolling", [True, False], ids=["rolling", "chunked"])
+@pytest.mark.parametrize(("rule", "termination"), [("threefold", "max_plies"), ("claimable", "rules")])
+def test_a_claimable_position_on_the_cap_ply_is_classified_by_the_rule(tmp_path: Path, rolling: bool, rule: str,
+                                                                       termination: str) -> None:
+    # The cap falls on ply 7, where a third occurrence is only claimable: the
+    # strict post-cap reap must score it by the rule (a capped draw under
+    # threefold, a rules draw under claimable).
+    fen = tmp_path / "openings.fen"
+    fen.write_text(chess.STARTING_FEN + "\n")
+    side = arena.resolve_search_shape("training")
+    arena.run_arena(
+        candidate=str(_save(tmp_path / "a.pt", 0)), reference=str(_save(tmp_path / "b.pt", 1)),
+        games=2, openings_path=None, openings_fen=fen, opening_plies=16, mode="matched_sims",
+        sims_candidate=2, sims_reference=2, ms_per_move=0, max_plies=7, temperature=0.0,
+        gumbel_add_noise=False, device="cpu", seed=3, out_path=tmp_path / "r.jsonl",
+        game_log_path=tmp_path / "g.games.jsonl", pgn_out=tmp_path / "g.pgn", max_concurrent_games=4,
+        compile_models=False, search_candidate=side, search_reference=side,
+        syzygy_path=str(tmp_path / "tb"), rolling=rolling, draw_rule=rule, on_max_plies="draw",
+    )
+    games = list(read_game_log(tmp_path / "g.games.jsonl").games)
+    assert {(g["plies"], g["termination"], g["result"]) for g in games} == {(7, termination, "1/2-1/2")}
+
+
+def test_matched_time_plays_the_rule_it_is_given(monkeypatch: pytest.MonkeyPatch) -> None:
+    import scripts.match_vs_uci as muci
+
+    class _Engine:
+        def quit(self) -> None:
+            pass
+
+    def fake_play_move(_engine: object, board: chess.Board, *_a: object, **_k: object):
+        return muci.MoveResult(chess.Move.from_uci(_SHUFFLE[len(board.move_stack) % 4]), {"nodes": 1, "time": 0.0})
+
+    monkeypatch.setattr(muci, "_open_engine", lambda *_a, **_k: _Engine())
+    monkeypatch.setattr(muci, "_play_move", fake_play_move)
+    for rule, plies in (("threefold", 8), ("claimable", 7)):
+        games: list[dict[str, Any]] = []
+        arena.play_paired_games_matched_time(
+            "a.pt", "b.pt", [chess.Board()], device="cpu", ms_per_move=1, max_plies=30, uci_args="",
+            pgn_sink=lambda _games=games, **g: _games.append(g), draw_rule=rule)
+        assert [(g["plies"], g["termination"], g["result"]) for g in games] == [(plies, "rules", "1/2-1/2")] * 2

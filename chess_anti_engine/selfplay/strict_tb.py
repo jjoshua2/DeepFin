@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Protocol, TypedDict
 import chess
 import chess.syzygy
 
-from chess_anti_engine.utils.claimable_outcome import outcome_claim_draw
+from chess_anti_engine.utils.claimable_outcome import outcome_claim_draw, outcome_for_rule, validate_draw_rule
 from chess_anti_engine.tablebase import (
     MatchTablebaseError,
     _dtz_of_played_move,
@@ -225,11 +225,14 @@ class StrictSelfplayTablebase:
             self._closed = True
             self.tablebase.close()
 
-    def _natural_and_status(self, board: chess.Board) -> tuple[chess.Outcome | None, int | None]:
-        natural = outcome_claim_draw(board)
+    def _natural_and_status(self, board: chess.Board, draw_rule: str) -> tuple[chess.Outcome | None, int | None]:
+        # The game-end rule decides "natural"; the TB status is computed only
+        # when the game is not over under that rule (#1604).
+        natural = outcome_for_rule(board, validate_draw_rule(draw_rule))
         return natural, rule50_match_status_given(board, self.tablebase, natural, max_pieces=6)
 
-    def resolve_if_decided(self, board: chess.Board, *, move_offset: int) -> TablebaseWitness | None:
+    def resolve_if_decided(self, board: chess.Board, *, move_offset: int,
+                           draw_rule: str) -> TablebaseWitness | None:
         """``resolve`` when its result would not be ``"*"``, else None.
 
         The per-step adjudication scan asks this of every live game and keeps
@@ -239,13 +242,15 @@ class StrictSelfplayTablebase:
         status, which is all this computes first. ``board`` is only read (the
         claim checks pop and restore it); the witness is built from a copy.
         """
-        natural, status = self._natural_and_status(board)
+        natural, status = self._natural_and_status(board, draw_rule)
         if natural is None and status is None:
             return None
-        return self.resolve(board.copy(stack=True), move_offset=move_offset)
+        return self.resolve(board.copy(stack=True), move_offset=move_offset, draw_rule=draw_rule)
 
-    def resolve(self, board: chess.Board, *, move_offset: int) -> TablebaseWitness:
-        natural, status = self._natural_and_status(board)
+    def resolve(self, board: chess.Board, *, move_offset: int, draw_rule: str) -> TablebaseWitness:
+        """The game's state under ``draw_rule`` (``claimable`` / ``threefold``;
+        required, so no caller decides the game-end rule by omission)."""
+        natural, status = self._natural_and_status(board, draw_rule)
         wdl = dtz = None
         if natural is not None:
             origin, result = "NATURAL", natural.result()
@@ -277,6 +282,11 @@ class StrictSelfplayTablebase:
 
         Probe every legal child before abstaining, so missing covered material
         cannot masquerade as an ordinary conservative abstention.
+
+        Independent of the game-end ``draw_rule``: a position where a threefold
+        is one move away is history-ambiguous for a DTZ ranking under either
+        rule (under ``threefold`` the side that wants the draw simply plays the
+        repeating move), so the policy target abstains there in both.
         """
         if outcome_claim_draw(board) is not None:
             return None

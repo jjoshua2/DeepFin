@@ -1,7 +1,10 @@
 # Strict finite selfplay tablebases
 
-`selfplay.syzygy_outcome_mode` defaults to `theoretical_wdl`, preserving the
-legacy collector and its historical whole-game rescoring. The opt-in
+`selfplay.syzygy_outcome_mode` defaults to `rule50_v1` (since 2026-12-01): the
+continuous collector's adjudication, whole-game rescoring and in-search probe
+use the same `rule50_match_status` decision as this strict route, without its
+witnesses, censoring or Stockfish contract (see `docs/development.md`,
+Tablebases). `theoretical_wdl` keeps the legacy theoretical labels. The opt-in
 `rule50_match_v1` contract is supported by **finite `play_batch` calls only**.
 Ray Tune, continuous Worker sessions, suspension and persisted-game resume are refused;
 the Worker checks before asset/model synchronization. This feature does not
@@ -25,7 +28,13 @@ mode is restart-required in YAML reload and in the Worker manifest fingerprint.
 Rules decisions replay the original opening stack plus played actions and
 verify the exact native final FEN, including clocks. This separate rules board
 does not alter `SelfplayState.replay_board` or the model's encoding history.
-Natural endings and automatic claim policy (`claim_draw=True`) take precedence.
+Natural endings under the game's draw rule (`GameConfig.draw_rule`, #1604) take
+precedence. The default `threefold` ends a game only on a position that has
+occurred three times, or at halfmove clock 100; `claimable` is the pre-#1604
+claim policy (`claim_draw=True`: drawn as soon as the side to move could claim)
+and is accepted only on this strict route. The in-search rule50-aware probe
+(`SyzygyProbe(rule50_aware=True, draw_rule=...)`) follows the same rule: under
+`claimable` a clock-99 leaf is a claim draw, under `threefold` it is probed.
 The shared conservative rule50 primitive treats cursed/blessed WDL ±1 as draw;
 decisive ±2 is qualified at a reset clock. Positive-clock decisive results stay
 unresolved and play on. At a fixed cap, unresolved attempts emit **no replay
@@ -40,7 +49,7 @@ raw WDL/DTZ where probed, conservative status/result and max pieces. Asset
 identity is explicitly a digest of resolved file paths, sizes and modification
 times, **not a content hash**. An experiment must separately bind its actual
 asset inventory and content authority. `native_result` retains the native
-board string; strict `natural_result` uses the full-history claim policy.
+board string; strict `natural_result` uses the full-history board under the game's draw rule.
 
 Strict finalization never replaces an actual result with the last theoretical
 TB result found earlier in the game. If policy rescoring is enabled, it uses

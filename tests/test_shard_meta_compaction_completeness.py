@@ -83,6 +83,7 @@ _IDENTITY_VALUES: dict[str, Any] = {
     "policy_size": 4672,
     "opponent_wdl_regret_limit": LIVE_REGRET_LIMIT,
     "sf_nodes": LIVE_SF_NODES,
+    "syzygy_outcome_mode": "rule50_v1",
 }
 
 

@@ -383,11 +383,11 @@ def _quiet_continuations(board: chess.Board) -> list[chess.Move]:
             out.append(m)
     assert out
     return out
-_MOVE_LOG_FIELDS = [
-    "game", "opening", "ply", "color", "engine", "move", "elapsed_s", "nodes",
-    "engine_time_s", "score_cp_white", "white_clock_before_s",
-    "black_clock_before_s", "white_clock_after_s", "black_clock_after_s",
-]
+# The producer's own column list, never a copy: a hard-coded list went stale
+# the day match_vs_uci added `node_accounting`.
+from scripts.match_vs_uci import MOVE_LOG_FIELDS as _PRODUCER_FIELDS  # noqa: E402
+
+_MOVE_LOG_FIELDS = list(_PRODUCER_FIELDS)
 
 
 def _history_game(
@@ -439,7 +439,7 @@ def _history_game(
     names = ("deepfin_v1", "Cheese") if deepfin == chess.WHITE else ("Cheese", "deepfin_v1")
     text = io.StringIO()
     match._write_pgn_game(text, record=record, event="t", white_name=names[0],
-                          black_name=names[1], round_name="7")
+                          black_name=names[1], round_name="7", draw_rule="threefold")
     game = chess.pgn.read_game(io.StringIO(text.getvalue()))
     assert game is not None
     assert not game.errors

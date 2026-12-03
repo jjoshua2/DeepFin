@@ -54,9 +54,16 @@ from chess_anti_engine.mcts.gumbel import (
     PLAY_PUCT_DEFAULTS,
     PLAY_SEARCH_DEFAULTS,
     PLAY_SEARCH_VLOSS_WEIGHT,
+    REPETITION_DRAW_ANY_TWOFOLD,
+    REPETITION_DRAW_RULES,
     GumbelConfig,
 )
-from chess_anti_engine.mcts.search_options import MAX_CHUNK_SIMS, SEARCH_OPTIONS, SearchOption
+from chess_anti_engine.mcts.search_options import (
+    MAX_CHUNK_SIMS,
+    SEARCH_OPTIONS,
+    SearchOption,
+    SearchValue,
+)
 from chess_anti_engine.utils.thread_join import join_thread, os_joined
 
 from .engine import (
@@ -1181,6 +1188,8 @@ def _build_engine(
   # Root Gumbel-noise strength (UCI `GumbelScale`). 0 = the deterministic
   # search every prior build ran.
     root_noise_scale: float = 0.0,
+  # Search-time twofold rule (UCI `RepetitionDraw`, #1581).
+    repetition_draw: str = REPETITION_DRAW_ANY_TWOFOLD,
   # Completed-Q spread floor (UCI `QSpreadFloor`, #1582); 1e-8 = legacy.
     q_spread_floor: float = 1e-8,
     n_walkers: int,
@@ -1221,6 +1230,7 @@ def _build_engine(
             q_visit_exp_root=q_visit_exp_root,
             policy_temp=policy_temp,
             halving_div=halving_div,
+            repetition_draw=str(repetition_draw),
             q_spread_floor=float(q_spread_floor),
             add_noise=False,
             input_history_encoding=input_history_encoding,
@@ -1291,6 +1301,9 @@ def _build_engine(
       # advertises it for a search that is about to run on the RPG pool's.
         for _opt in SEARCH_OPTIONS:
             opts.set_search_value(_opt.field, worker.realized_search_values()[_opt.field])
+      # Startup flags with no path-specific warning of their own: say NO EFFECT
+      # when the realized path (pool installed above) cannot read them.
+        engine.announce_inert_startup_options(("repetition_draw",))
         return engine
     except BaseException:
         # The caller retains the primary until a complete Engine is returned.
@@ -1454,6 +1467,15 @@ def _build_parser() -> argparse.ArgumentParser:
              "(0.87-1.01x) — measure on your own transport, do not budget 1.9x. "
              "NOT policy_target_temp, which is a training-time knob on the "
              "policy TARGET and never runs during play.",
+    )
+    p.add_argument(
+        "--repetition-draw", choices=tuple(REPETITION_DRAW_RULES),
+        default=REPETITION_DRAW_ANY_TWOFOLD,
+        help="Search-time twofold rule (#1581): any_twofold (default, legacy: "
+             "an earlier occurrence anywhere in the game, pre-root history "
+             "included, is a draw) or in_tree_twofold (lc0: only an occurrence "
+             "at or after the root). Classic Gumbel path only. Also UCI "
+             "`RepetitionDraw`.",
     )
     p.add_argument(
         "--q-spread-floor", type=float, default=1e-8,
@@ -1663,6 +1685,7 @@ _SEARCH_OPTION_ARG: Mapping[str, str | None] = {
     "cpuct_factor": "cpuct_factor",
     "cpuct_base": "cpuct_base",
     "fpu_reduction": "fpu_reduction",
+    "repetition_draw": "repetition_draw",
     "q_spread_floor": "q_spread_floor",
 }
 
@@ -1691,6 +1714,7 @@ class _EngineSearchKwargs(TypedDict):
     halving_div: int
     root_noise_scale: float
     vloss_weight: int
+    repetition_draw: str
     q_spread_floor: float
 
 
@@ -1726,6 +1750,7 @@ def _engine_search_kwargs(args: argparse.Namespace) -> _EngineSearchKwargs:
         "halving_div": int(args.halving_div),
         "root_noise_scale": float(args.gumbel_scale),
         "vloss_weight": int(args.vloss_weight),
+        "repetition_draw": str(args.repetition_draw),
         "q_spread_floor": float(args.q_spread_floor),
     }
 
@@ -1774,9 +1799,11 @@ def _seed_search_options_from_args(
         if dest is None:
             continue
         raw = getattr(args, dest)
-        value: float | int | bool
+        value: SearchValue
         if opt.kind == "check":
             value = bool(raw)
+        elif opt.kind == "combo":
+            value = str(raw)
         elif opt.kind == "spin":
             value = int(raw)
         else:
@@ -1786,7 +1813,7 @@ def _seed_search_options_from_args(
 
 
 def _refuse_out_of_range_startup_value(
-    opt: SearchOption, dest: str, value: float | int | bool,
+    opt: SearchOption, dest: str, value: SearchValue,
 ) -> None:
     """The startup half of the ``setoption`` range check, same bounds object.
 
@@ -1799,6 +1826,13 @@ def _refuse_out_of_range_startup_value(
     so startup does too.
     """
     if isinstance(value, bool):
+        return
+    if isinstance(value, str):
+        if value not in opt.choices:
+            raise SystemExit(
+                f"--{dest.replace('_', '-')} {value!r}: {opt.name} must be one of "
+                f"{', '.join(opt.choices)}"
+            )
         return
   # ⚑ Finiteness FIRST, before the "no bounds" early return. Every registered
   # float option has bounds today, so the chained comparison below already
