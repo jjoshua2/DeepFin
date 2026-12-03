@@ -195,6 +195,10 @@ EOF
      the buffer uses to open it (`iter_shard_paths`, `shard_positions`), imported read-only from the
      live checkout with `PYTHONDONTWRITEBYTECODE=1`. Gate 1 compares against this file, never against
      a literal.
+   - The freeze refuses if those rows exceed `replay_window_max` (1,500,000 in the live and pinned yaml).
+     More than one window means the resumed buffer would **delete** the oldest shards when it opens
+     (`_enforce_window` in `_scan_existing_shards`), and gate 1's counts could not match. That is an
+     owner decision, not something to run through. Today: 1,499,386 rows.
    - The harvest files: workers write `blindspot_live.p<PID>.txt`, `blindspot_live.severe.p<PID>.txt`
      and `blindspot_live.games.p<PID>.jsonl` (`selfplay/blindspot_harvest.py:278-289`). The live dir
      held 1,417 of them (about 385 MB) on 2026-12-03, and no `blindspot_live.txt`.
@@ -296,6 +300,8 @@ EOF
      print(f"trial={sys.argv[2]} len(buf)={sum(shard_positions(p) for p in paths)} tracked_shards={len(paths)}")
      PY
      grep -q ' tracked_shards=[1-9]' "$FROZEN/MANIFEST.replay_counts" || { echo "FAIL: no replay shards for $T in the freeze" >&2; exit 1; }
+     ROWS=$(grep -o 'len(buf)=[0-9]*' "$FROZEN/MANIFEST.replay_counts" | cut -d= -f2)
+     [ "$ROWS" -le 1500000 ] || { echo "FAIL: the frozen replay holds $ROWS rows, more than replay_window_max 1500000: the resumed buffer would delete the oldest shards at open and gate 1 would abort; ask the owner" >&2; exit 1; }
      cat "$FROZEN/MANIFEST.replay_counts"
      sha256sum "$FROZEN"/MANIFEST.tune "$FROZEN"/MANIFEST.replay "$FROZEN"/MANIFEST.server \
        "$FROZEN"/MANIFEST.harvest "$FROZEN"/MANIFEST.ckpt727 "$FROZEN"/MANIFEST.replay_counts > "$FROZEN/MANIFEST.sha256"
@@ -405,6 +411,47 @@ the variable lines at the top of a block, and only those, if you use other paths
    EOF
    ```
 2. **Launch and gate 1.**
+   - **Sentinels first (both decisions).** The live checkout disables two observer behaviours with
+     marker files. They are gitignored, so a fresh deploy checkout does not have them. Without them, on
+     main `train.sh start` would start `ratchet_loop.sh` (`train.sh:224-231`). Past `MIN_ITER=5`
+     (`ratchet_loop.sh:70`) it pauses training for arenas through `pause_window.sh`. The owner made the
+     ratchet manual-only (the marker's own text: "Disabled 2026-08-10 by Josh's decision"), and arenas
+     beside training have OOMed the run before.
+   - **Every marker that disables or pauses an observer or loop.** I searched `train.sh`, the three
+     observer scripts and all of `scripts/` on main for `-f`/`-e` tests of dotfiles and of
+     `*_disabled`, `PAUSE`, `STOP` and intentional-stop markers:
+
+     | Marker (relative to the checkout unless absolute) | Read by, on main | Effect | In the live checkout today (`ls -a`, read only) |
+     |---|---|---|---|
+     | `.ratchet_disabled` | `train.sh:224` `start_observers` | `ratchet_loop.sh` is not started | present (Aug 10) |
+     | `.monitor_fen_disabled` | `monitor_fen.sh:90` (it `cd`s to its checkout, `:21`) | the loop sleeps; no flywheel GPU work, no yaml repointing | present (Aug 12) |
+     | `scratchpad/live_read/monitor/auto_feed_disabled` | `monitor_fen.sh:70,201,206` | no auto-feed of staged seeds | present (Jul 24) |
+     | `/tmp/chess_training.intentional_stop` | `train.sh:29` (written by `stop`, removed by `start`), `watchdog_loop.sh:73`, `intentional_stop_guard.sh:54` | holds the watchdog's auto-restart | absent; host-wide, not per checkout |
+     | `<work_dir>/tune/pause.txt`, `<work_dir>/tune/train_trial_*/pause.txt` | `train.sh` `clear_pause_markers`, `pause_window.sh` | pause window | cleared by `start`; lives in the run dir, so it follows `RUN` |
+
+     - Main reads all of them under the **same names and locations** as the live code, so a copied
+       marker takes effect and is not silently ignored.
+     - The first three are per checkout and must be copied. The block below copies them by default.
+     - **Re-enabling the ratchet or the FEN monitor is an owner decision.** The ratchet is manual-only
+       by the owner's standing instruction; run it by hand with `bash scripts/daily_gate_ratchet.sh`.
+     ```bash
+   bash <<'EOF'
+   set -euo pipefail
+   LIVE_CHECKOUT=/home/josh/projects/chess
+   DEPLOY=/home/josh/projects/chess-worktrees/deploy-main
+   SENTINELS=".ratchet_disabled .monitor_fen_disabled scratchpad/live_read/monitor/auto_feed_disabled"
+   refuse() { echo "REFUSE: $*" >&2; exit 2; }
+   [ "$(cd "$DEPLOY" && pwd -P)" != "$(cd "$LIVE_CHECKOUT" && pwd -P)" ] || refuse "DEPLOY is the live checkout"
+   for f in $SENTINELS; do
+     [ -f "$LIVE_CHECKOUT/$f" ] || refuse "$LIVE_CHECKOUT/$f is missing: the live state changed; ask the owner before deploying"
+     if [ -f "$DEPLOY/$f" ]; then echo "present: $DEPLOY/$f"; continue; fi
+     mkdir -p "$(dirname "$DEPLOY/$f")"
+     cp -p "$LIVE_CHECKOUT/$f" "$DEPLOY/$f"
+     echo "copied:  $DEPLOY/$f"
+   done
+   echo "SENTINELS OK: the ratchet stays off, monitor_fen idles, auto-feed stays off in $DEPLOY"
+   EOF
+     ```
    - **Why gate 1 is the log line, not the result row.** The first result row is written only with the
      first checkpoint, at the end of iteration 1 (`trainable.py:1373`), so a gate that waits for the row
      fires after a wrong start has written state. The trial prints its startup source while it opens
@@ -427,7 +474,14 @@ the variable lines at the top of a block, and only those, if you use other paths
        - A `NothingToResumeError` (#1685) ends up here as "driver exited before the startup line":
          `train.sh start` backgrounds the launch, so `train.sh` itself still exits 0 (#1690 moves that check
          into `train.sh`).
+     - It refuses before launching unless all three sentinels exist in the deploy checkout.
      - It requires `[trial] yaml: re-read every iteration from $PINNED`.
+     - **It requires the ratchet off and the FEN monitor idle.** `train.sh`'s own output must say
+       `ratchet_loop DISABLED by .ratchet_disabled`, and no `scripts/ratchet_loop.sh` process may exist.
+       `monitor_fen.sh` is always started (`train.sh:211-215`) but idles while `.monitor_fen_disabled`
+       is in its cwd, so the block requires that file in the cwd of every running `monitor_fen.sh`.
+       - Later observation: `<deploy>/scratchpad/live_read/monitor/monitor.log` gains no `[monitor ...]`
+         line after the first checkpoint.
      - **It requires the opened replay to equal the freeze (hard GO/abort).** It parses `len(buf)=` and
        `tracked_shards=` from the same `[trial] buffer init:` line (`trainable_init.py:1396-1398`:
        `len(buf)` is the positions in the tracked shards, `tracked_shards` is `len(buf._shard_paths)`).
@@ -456,6 +510,7 @@ the variable lines at the top of a block, and only those, if you use other paths
    PINNED=/home/josh/projects/chess-worktrees/deploy-main/configs/pbt2_small_live_pinned.yaml
    FROZEN=/home/josh/chess-artifacts/rollback/live_727
    LOG=/tmp/chess_training.log
+   SENTINELS=".ratchet_disabled .monitor_fen_disabled scratchpad/live_read/monitor/auto_feed_disabled"
    WAIT_S=3600
    refuse() { echo "REFUSE: $*" >&2; exit 2; }
    ROOTS="/home/josh/projects/chess/runs/pbt2_small/server /home/josh/chess-artifacts/runs/pbt2_small_resume/server"
@@ -492,12 +547,15 @@ the variable lines at the top of a block, and only those, if you use other paths
    ls "$RUN"/tune/experiment_state-*.json > /dev/null 2>&1 || refuse "no experiment_state-*.json under $RUN/tune"
    grep -qx "work_dir: $RUN" "$PINNED" || refuse "$PINNED must contain the line: work_dir: $RUN"
    (cd / && sha256sum -c --quiet "$FROZEN/MANIFEST.sha256") || refuse "the freeze manifests changed"
-   EXPECT=$(grep -o 'len(buf)=[0-9]* tracked_shards=[0-9]*' "$FROZEN/MANIFEST.replay_counts") || refuse "no replay counts in the freeze"
+   FROZEN_COUNTS=$(grep -o 'len(buf)=[0-9]* tracked_shards=[0-9]*' "$FROZEN/MANIFEST.replay_counts") || refuse "no replay counts in the freeze"
+   for f in $SENTINELS; do [ -f "$DEPLOY/$f" ] || refuse "$DEPLOY/$f is missing: run the sentinel block first"; done
    require_stopped   # also refuses a surviving observer: train.sh start would keep it bound to the old run
    if [ -e "$LOG" ]; then mv "$LOG" "$LOG.pre_$(date +%Y%m%dT%H%M%S)"; fi   # never match an old launch's line
    STAMP=$(mktemp); sleep 1
    cd "$DEPLOY"
-   TRAIN_WORK_DIR="$RUN" TRAIN_CONFIG="$PINNED" ./scripts/train.sh start --resume || refuse "train.sh start refused"
+   OUT=$(mktemp)
+   TRAIN_WORK_DIR="$RUN" TRAIN_CONFIG="$PINNED" ./scripts/train.sh start --resume > "$OUT" 2>&1 || { cat "$OUT"; refuse "train.sh start refused"; }
+   cat "$OUT"
    [ -s "$PIDFILE" ] && [ "$PIDFILE" -nt "$STAMP" ] || refuse "train.sh wrote no new $PIDFILE: nothing launched"
    PID=$(cat "$PIDFILE"); END=$(( $(date +%s) + WAIT_S ))
    while :; do
@@ -521,7 +579,15 @@ the variable lines at the top of a block, and only those, if you use other paths
      esac
    done
    GOT="$(echo "$LINE" | grep -o 'len(buf)=[0-9]*') $(echo "$LINE" | grep -o 'tracked_shards=[0-9]*')"
-   [ "$GOT" = "$EXPECT" ] || { echo "GATE 1 ABORT: opened replay [$GOT] != frozen [$EXPECT] (wrong replay root?); stop and run the abort block now" >&2; exit 1; }
+   [ "$GOT" = "$FROZEN_COUNTS" ] || { echo "GATE 1 ABORT: opened replay [$GOT] != frozen [$FROZEN_COUNTS] (wrong replay root?); stop and run the abort block now" >&2; exit 1; }
+   grep -q '^ratchet_loop DISABLED by .ratchet_disabled' "$OUT" || { echo "GATE 1 ABORT: train.sh did not report the ratchet disabled" >&2; exit 1; }
+   for p in $(own_pids); do
+     case "$(tr '\0' ' ' 2>/dev/null < "/proc/$p/cmdline")" in
+       *scripts/ratchet_loop.sh*) echo "GATE 1 ABORT: ratchet_loop is running (PID $p)" >&2; exit 1 ;;
+       *scripts/monitor_fen.sh*) [ -f "$(readlink "/proc/$p/cwd")/.monitor_fen_disabled" ] \
+         || { echo "GATE 1 ABORT: monitor_fen $p runs without .monitor_fen_disabled in its cwd" >&2; exit 1; } ;;
+     esac
+   done
    case "$LINE" in
      *"startup_source=checkpoint "*) echo "GATE 1 GO (driver PID $PID; replay $GOT as frozen)" ;;
      *) echo "GATE 1 ABORT: startup source is not checkpoint; stop and run the abort block now" >&2; exit 1 ;;
@@ -565,12 +631,16 @@ the variable lines at the top of a block, and only those, if you use other paths
      - every process in the **driver's session**: `train.sh` starts the driver with `setsid`, and the
        server, broker, workers and the Ray processes it spawns inherit that session. The session id is the
        PID in `/tmp/chess_training.pid`.
+       - **The operator chooses which driver this stop is for:** `EXPECT=live` (before the deploy, the
+         old deployment) or `EXPECT=deploy` (after it, including an abort), set at the top of the block.
+         Before any signal, the block refuses if **any** driver of either identity is alive that the
+         pid file does not name. So it cannot print `STOPPED` while a driver it did not name runs.
        - **Identity first.** That pid file is shared by every checkout's `train.sh` (`PIDFILE`,
          `train.sh:28`), so it can name another checkout's driver. While the PID is alive, nothing is
          signalled unless it is a `-m chess_anti_engine.run` driver whose parsed `--config` (resolved
-         against its own cwd) and cwd are either `PINNED` with the deploy checkout, or
-         `<live>/configs/pbt2_small.yaml` with `<live>` (the old deployment). Otherwise the block
-         refuses and prints the PID, its cwd, its config and its argv.
+         against its own cwd) and cwd match the `EXPECT` identity: `PINNED` with the deploy checkout
+         (`deploy`), or `<live>/configs/pbt2_small.yaml` with `<live>` (`live`). Otherwise the block
+         refuses and prints the PID, its identity, cwd, config and argv.
        - If the PID is dead, its session is signalled only when a member is a server, broker or worker
          naming this run's server root (parsed argv). A dead session holding only, say, a `raylet` is
          listed as "not provably this run's", never signalled, and the block fails.
@@ -606,6 +676,7 @@ the variable lines at the top of a block, and only those, if you use other paths
      LIVE_CHECKOUT=/home/josh/projects/chess
      ROOTS="/home/josh/projects/chess/runs/pbt2_small/server /home/josh/chess-artifacts/runs/pbt2_small_resume/server"
      PORT=45453
+     EXPECT=live   # which driver this stop is for: live (the old deployment, before the deploy) or deploy (after it)
      PINNED=/home/josh/projects/chess-worktrees/deploy-main/configs/pbt2_small_live_pinned.yaml
      LIVE_YAML=/home/josh/projects/chess/configs/pbt2_small.yaml   # the old deployment's train.sh default, relative to its cwd
      PIDFILE=/tmp/chess_training.pid   # SHARED by every checkout's train.sh
@@ -636,13 +707,23 @@ the variable lines at the top of a block, and only those, if you use other paths
        case "$c" in "") return 1 ;; /*) ;; *) c="$(readlink "/proc/$1/cwd")/$c" ;; esac
        realpath -m "$c"
      }
-     is_our_driver() {  # $1 pid: a chess_anti_engine.run driver of THIS deployment (pinned yaml from the deploy checkout) or of the old one
-       has_module "$1" chess_anti_engine.run || return 1
-       case "$(readlink "/proc/$1/cwd") $(config_of "$1")" in
-         "$DEPLOY $PINNED"|"$LIVE_CHECKOUT $LIVE_YAML") return 0 ;;
-       esac
-       return 1
+     identity_of() {  # $1 pid: "deploy", "live" or "other"
+       if has_module "$1" chess_anti_engine.run; then
+         case "$(readlink "/proc/$1/cwd") $(config_of "$1")" in
+           "$DEPLOY $PINNED") echo deploy; return ;;
+           "$LIVE_CHECKOUT $LIVE_YAML") echo live; return ;;
+         esac
+       fi
+       echo other
      }
+     case "$EXPECT" in deploy|live) ;; *) echo "REFUSE: EXPECT must be deploy or live" >&2; exit 2 ;; esac
+     for d in /proc/[0-9]*; do   # any driver of either identity that the pid file does not name: refuse before any signal
+       p=${d#/proc/}
+       case "$SELF" in *" $p "*) continue ;; esac
+       [ "$p" != "$(cat "$PIDFILE" 2>/dev/null)" ] || continue
+       i=$(identity_of "$p")
+       [ "$i" = other ] || { echo "REFUSE: a $i driver PID $p is alive and $PIDFILE does not name it: $(argv "$p")" >&2; exit 2; }
+     done
      session_is_ours() {  # $1 sid of a DEAD driver: only if a member is a server/broker/worker naming this run's root
        local d p m
        for d in /proc/[0-9]*; do
@@ -658,7 +739,7 @@ the variable lines at the top of a block, and only those, if you use other paths
      if [ -s "$PIDFILE" ]; then
        P0=$(cat "$PIDFILE")
        if kill -0 "$P0" 2>/dev/null; then
-         is_our_driver "$P0" || { echo "REFUSE: PID $P0 in $PIDFILE is alive but is not this deployment's driver: cwd=$(readlink "/proc/$P0/cwd") config=$(config_of "$P0" || echo none) argv=$(argv "$P0")" >&2; exit 2; }
+         [ "$(identity_of "$P0")" = "$EXPECT" ] || { echo "REFUSE: PID $P0 in $PIDFILE is alive but is not the $EXPECT driver ($(identity_of "$P0")): cwd=$(readlink "/proc/$P0/cwd") config=$(config_of "$P0" || echo none) argv=$(argv "$P0")" >&2; exit 2; }
          D=$P0
        elif session_is_ours "$P0"; then
          D=$P0   # driver gone; its session still holds this run's server/broker/workers
