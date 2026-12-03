@@ -27,8 +27,10 @@ from chess_anti_engine.tablebase import (
     RESCORE_MODES,
     earliest_rule50_decision,
     get_tablebase,
+    require_rule_aware_tables,
     rescore_game_rule_aware,
     rescore_game_samples,
+    rule_aware_rescore_path,
 )
 from chess_anti_engine.utils import syzygy_config
 from chess_anti_engine.utils.syzygy_config import (
@@ -163,6 +165,54 @@ def test_an_uncovered_material_is_skipped(tmp_path: Path) -> None:
     start, moves, _ = _play(_KPK_DRAW, _KPK_BLUNDER)
     got = rescore_game_rule_aware(start, moves, "1-0", str(tmp_path))
     assert (got.reason, got.result, got.probed_positions) == ("no_deciding_position", "1-0", 0)
+
+
+def test_a_rule_aware_table_set_must_hold_wdl_and_dtz_for_every_table(tmp_path: Path) -> None:
+    # #1616 round-2 review m1: the shared 50-move rule probes DTZ, so a table
+    # with WDL alone is skipped on every position -- the game reads
+    # no_deciding_position, as if the set had been consulted.
+    def table_dir(name: str, files: list[str]) -> str:
+        d = tmp_path / name
+        d.mkdir()
+        for f in files:
+            (d / f).write_bytes((Path(TB) / f).read_bytes())
+        return str(d)
+
+    wdl_only = table_dir("wdl", [f.name for f in Path(TB).glob("*.rtbw")])
+    mixed = table_dir("mixed", [f.name for f in Path(TB).glob("*.rtbw")] + ["KPvK.rtbz"])
+    dtz_half = table_dir("dtz", [f.name for f in Path(TB).glob("*.rtbz")])
+    empty = table_dir("empty", [])
+    start, moves, _ = _play(_KQK, _SHUFFLE[:3])
+    assert rescore_game_rule_aware(start, moves, "1/2-1/2", TB).reason == "tb_position"
+    silent = rescore_game_rule_aware(start, moves, "1/2-1/2", wdl_only)
+    assert (silent.reason, silent.probed_positions) == ("no_deciding_position", 0)
+
+    def game(**paths: str) -> SimpleNamespace:
+        return SimpleNamespace(syzygy_rescore_mode="rule_aware", **{
+            "syzygy_rescore_path": None, "syzygy_path": None, **paths})
+
+    for path in (wdl_only, mixed, dtz_half):  # the last one: DTZ without WDL
+        with pytest.raises(ValueError, match="WDL file but no DTZ file"):
+            require_rule_aware_tables(game(syzygy_rescore_path=path))
+    with pytest.raises(ValueError, match="tablebase-BLIND"):
+        require_rule_aware_tables(game(syzygy_rescore_path=f"{mixed}:{empty}"))
+    with pytest.raises(ValueError, match="4 table"):  # every table but KPvK, named
+        require_rule_aware_tables(game(syzygy_rescore_path=mixed))
+    # The rescore path is the set checked, even when the play tables are fine
+    # (a worker missing the larger set); and syzygy_path when it is the set.
+    for blind in (wdl_only, empty):
+        assert rule_aware_rescore_path(game(syzygy_path=TB, syzygy_rescore_path=blind)) == blind
+        with pytest.raises(ValueError, match="syzygy_rescore_path"):
+            require_rule_aware_tables(game(syzygy_path=TB, syzygy_rescore_path=blind))
+    with pytest.raises(ValueError, match="WDL file but no DTZ file"):
+        require_rule_aware_tables(game(syzygy_path=wdl_only))
+    # Halves in separate directories (production keeps the 6-man DTZ apart)
+    # are one complete set; the check is off outside rule_aware.
+    require_rule_aware_tables(game(syzygy_rescore_path=f"{wdl_only}:{dtz_half}"))
+    require_rule_aware_tables(game(syzygy_path=TB))
+    require_rule_aware_tables(SimpleNamespace(syzygy_rescore_mode="last_wdl", syzygy_rescore_path=None,
+                                              syzygy_path=wdl_only))
+    assert rule_aware_rescore_path(SimpleNamespace(syzygy_rescore_mode="last_wdl", syzygy_path=TB)) is None
 
 
 # ── config validation (torch-free) ───────────────────────────────────────────
@@ -514,6 +564,16 @@ def test_a_tablebase_blind_rule_aware_session_is_refused(tmp_path: Path) -> None
     with pytest.raises(ValueError, match="tablebase-BLIND"):  # falls back to syzygy_path
         _play_one(game=GameConfig(max_plies=2, selfplay_fraction=1.0, syzygy_path=str(empty),
                                   syzygy_rescore_mode="rule_aware"))
+    # Real play tables, the larger rescore set missing or WDL-only on this
+    # worker: the rescore set is the one checked (round-2 m1, n2).
+    wdl_only = tmp_path / "wdl"
+    wdl_only.mkdir()
+    for f in Path(TB).glob("*.rtbw"):
+        (wdl_only / f.name).write_bytes(f.read_bytes())
+    for blind, why in ((str(empty), "tablebase-BLIND"), (str(wdl_only), "WDL file but no DTZ file")):
+        with pytest.raises(ValueError, match=why):
+            _play_one(game=GameConfig(max_plies=2, selfplay_fraction=1.0, syzygy_path=TB,
+                                      syzygy_rescore_mode="rule_aware", syzygy_rescore_path=blind))
 
 
 def test_a_rule_aware_decision_reaches_outcome_stats_provenance_and_the_stamp(
@@ -643,6 +703,13 @@ def test_offline_script_refuses_a_tablebase_blind_table_set(
     for blind in (str(empty), str(tmp_path / "missing"), f"{TB}:{empty}"):
         assert main(["--games", str(games), "--tables", blind, "--draw-rule", "threefold", "--out", str(out)]) == 2
         assert "tablebase-BLIND" in capsys.readouterr().err
+    # Round-2 m1: WDL without DTZ would decide nothing on those tables.
+    wdl_only = tmp_path / "wdl"
+    wdl_only.mkdir()
+    for f in Path(TB).glob("*.rtbw"):
+        (wdl_only / f.name).write_bytes(f.read_bytes())
+    assert main(["--games", str(games), "--tables", str(wdl_only), "--draw-rule", "threefold", "--out", str(out)]) == 2
+    assert "WDL file but no DTZ file" in capsys.readouterr().err
     assert not out.exists()
     assert main(["--games", str(games), "--tables", TB, "--draw-rule", "threefold", "--out", str(out)]) == 0
     assert json.loads(out.read_text())["result"] == "1-0"

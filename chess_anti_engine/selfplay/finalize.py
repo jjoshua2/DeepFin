@@ -62,13 +62,13 @@ from chess_anti_engine.stockfish.wdl import mate_to_effective_cp
 from chess_anti_engine.stockfish.pool import StockfishPool
 from chess_anti_engine.stockfish.uci import StockfishResult
 from chess_anti_engine.tablebase import (
-    RESCORE_MODE_LAST_WDL,
     RESCORE_MODE_RULE_AWARE,
     RuleAwareRescore,
     is_tb_eligible,
     probe_best_move,
     rescore_game_rule_aware,
     rescore_game_samples,
+    rule_aware_rescore_path,
 )
 from chess_anti_engine.train.constants import SF_OWN_REGRET_CAP_CP
 from chess_anti_engine.train.targets import categorical_target_value, hlgauss_target
@@ -161,15 +161,6 @@ def _compute_terminal_result(
     return result, True, sf_res
 
 
-def _rule_aware_rescore_path(game: object) -> str | None:
-    """The table set ``syzygy_rescore_mode: rule_aware`` probes, or None when
-    that mode is off (``last_wdl``, the default). ``syzygy_rescore_path``, else
-    ``syzygy_path``; GameConfig refuses rule_aware with neither."""
-    if getattr(game, "syzygy_rescore_mode", RESCORE_MODE_LAST_WDL) != RESCORE_MODE_RULE_AWARE:
-        return None
-    return getattr(game, "syzygy_rescore_path", None) or getattr(game, "syzygy_path", None) or None
-
-
 def _rescore_with_syzygy(
     state: SelfplayState,
     i: int,
@@ -222,7 +213,7 @@ def _rescore_with_syzygy(
             replay.push(move)
         return result, overrides
     tb_policy_overrides: dict[int, np.ndarray] = {}
-    rescore_path = _rule_aware_rescore_path(state.game)
+    rescore_path = rule_aware_rescore_path(state.game)
     if (rescore_path is None and not state.game.syzygy_path) or state.starting_boards is None:
         return result, tb_policy_overrides
 
@@ -1432,7 +1423,7 @@ def _outcome_rule(state: SelfplayState) -> str:
     identity, and a shard must not mix the two labels under one name. The
     default (``last_wdl``) stamp is unchanged."""
     rule = str(state.game.syzygy_outcome_mode) if state.game.syzygy_path else "none"
-    if _rule_aware_rescore_path(state.game) is not None:
+    if rule_aware_rescore_path(state.game) is not None:
         rule = f"{rule}+{RESCORE_MODE_RULE_AWARE}"
     return rule
 

@@ -50,12 +50,16 @@ from chess_anti_engine.selfplay.stockfish_turn import (
 )
 from chess_anti_engine.stockfish.pool import StockfishPool
 from chess_anti_engine.stockfish.uci import StockfishUCI
-from chess_anti_engine.tablebase import RESCORE_MODE_RULE_AWARE, outcome_result
+from chess_anti_engine.tablebase import (
+    RESCORE_MODE_RULE_AWARE,
+    outcome_result,
+    require_rule_aware_tables,
+    rule_aware_rescore_path,
+)
 from chess_anti_engine.selfplay.strict_tb import (
     replayed_history_board,
     validate_stockfish_contract,
 )
-from chess_anti_engine.utils.syzygy import require_tablebases
 from chess_anti_engine.utils.syzygy_config import validate_selfplay_syzygy
 
 
@@ -480,15 +484,14 @@ def play_batch(
         pooled=isinstance(stockfish, StockfishPool),
     )
     validate_selfplay_syzygy(asdict(game))
+    # Before any game: a rule_aware table set that cannot decide (a blind
+    # directory, or a table without its DTZ half) would read
+    # no_deciding_position under a "+rule_aware" stamp (#1616 review).
+    require_rule_aware_tables(game)
     if game.syzygy_rescore_mode == RESCORE_MODE_RULE_AWARE:
-        # Refuse a tablebase-blind rule_aware session before any game: the
-        # tablebase opener accepts an EMPTY directory (every game would then
-        # read no_deciding_position) and a missing one fails only per game
-        # (no_tablebase), while every shard would still be stamped
-        # "+rule_aware" as if the tables had been consulted (#1616 review m2).
-        require_tablebases(
-            game.syzygy_rescore_path or game.syzygy_path,
-            what="syzygy_rescore_path (syzygy_rescore_mode: rule_aware)",
+        logging.getLogger(__name__).info(
+            "syzygy_rescore_mode=rule_aware: result labels rescored from table set %r",
+            rule_aware_rescore_path(game),
         )
     _require_compiled_search()
     if game.syzygy_outcome_mode == "rule50_match_v1":

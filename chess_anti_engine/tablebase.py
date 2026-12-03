@@ -55,6 +55,7 @@ from chess_anti_engine.utils.claimable_outcome import (
     outcome_for_rule,
     validate_draw_rule,
 )
+from chess_anti_engine.utils.syzygy import require_wdl_and_dtz
 import contextlib
 
 _log = logging.getLogger(__name__)
@@ -639,6 +640,34 @@ def tb_adjudicate_result(
 RESCORE_MODE_LAST_WDL = "last_wdl"
 RESCORE_MODE_RULE_AWARE = "rule_aware"
 RESCORE_MODES = (RESCORE_MODE_LAST_WDL, RESCORE_MODE_RULE_AWARE)
+
+
+def rule_aware_rescore_path(game: object) -> str | None:
+    """The table set ``syzygy_rescore_mode: rule_aware`` probes, or None when
+    that mode is off (``last_wdl``, the default): ``syzygy_rescore_path``, else
+    ``syzygy_path``. GameConfig refuses rule_aware with neither. The ONE
+    selection, shared by finalize's rescore and stamp and by the session check
+    below, so the check is always on the set that is probed."""
+    if getattr(game, "syzygy_rescore_mode", RESCORE_MODE_LAST_WDL) != RESCORE_MODE_RULE_AWARE:
+        return None
+    return getattr(game, "syzygy_rescore_path", None) or getattr(game, "syzygy_path", None) or None
+
+
+def require_rule_aware_tables(game: object) -> None:
+    """Refuse a ``rule_aware`` session whose table set cannot decide (no-op off it).
+
+    Every directory must hold tablebase files, and every table both its WDL
+    and its DTZ file (:func:`utils.syzygy.require_wdl_and_dtz`). Otherwise
+    the tablebase opener accepts an EMPTY directory, a missing one fails only
+    per game, and a WDL-only table raises inside
+    :func:`rule50_match_status_given` and is skipped, each reading
+    ``no_deciding_position`` while every shard is still stamped
+    ``+rule_aware`` (#1616 review m2, round-2 m1)."""
+    if getattr(game, "syzygy_rescore_mode", RESCORE_MODE_LAST_WDL) != RESCORE_MODE_RULE_AWARE:
+        return
+    require_wdl_and_dtz(
+        rule_aware_rescore_path(game), what="syzygy_rescore_path (syzygy_rescore_mode: rule_aware)",
+    )
 
 @dataclass(frozen=True)
 class RuleAwareRescore:

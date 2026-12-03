@@ -23,8 +23,9 @@ first match wins:
 
 A ``final_fen`` on the row is checked against the replay. ``game_id`` is copied
 through. ``--tables`` is refused (exit 2) unless every directory in it holds
-tablebase files: an empty or missing directory would otherwise read as "no
-position decided" for every game.
+tablebase files and every table has both its WDL and its DTZ file (the
+directories taken together): an empty or missing directory, or a WDL-only
+table, would otherwise read as "no position decided" for its games.
 
 ``--draw-rule`` is the game-end draw rule the games were PLAYED under, which
 decides whether a game's final position ended it (and so keeps its result):
@@ -68,7 +69,7 @@ import chess
 
 from chess_anti_engine.tablebase import RuleAwareRescore, rescore_game_rule_aware
 from chess_anti_engine.utils.claimable_outcome import DRAW_RULES, recorded_collect_draw_rule
-from chess_anti_engine.utils.syzygy import require_tablebases
+from chess_anti_engine.utils.syzygy import require_wdl_and_dtz
 
 _RESULTS = ("1-0", "0-1", "1/2-1/2", "*")
 
@@ -203,9 +204,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args(argv)
     try:
-        # Every component must hold .rtbw/.rtbz files: an empty directory
-        # opens fine and would report no_deciding_position for every game.
-        require_tablebases(args.tables, what="--tables")
+        # Every component must hold tablebase files and every table both
+        # halves: an empty directory opens fine, and a WDL-only table is
+        # skipped by the 50-move rule, each reporting no_deciding_position.
+        require_wdl_and_dtz(args.tables, what="--tables")
         if args.collect_manifest is not None:
             check_collect_draw_rule(args.collect_manifest, args.draw_rule)
     except (ValueError, OSError) as exc:  # OSError: an unreadable --collect-manifest

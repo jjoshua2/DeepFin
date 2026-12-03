@@ -119,6 +119,53 @@ def require_tablebases(syzygy_path: str | None, *, what: str = "SyzygyPath") -> 
     )
 
 
+def tables_missing_a_half(syzygy_path: str | None) -> list[str]:
+    """Tables of ``syzygy_path`` that have only one of their two files.
+
+    The components are taken TOGETHER (production keeps the 6-man DTZ in a
+    directory of its own, next to the 6-man WDL), and a table counts when one
+    component holds its ``.rtbw`` and none holds its ``.rtbz``, or the reverse.
+    Sorted table names (``"KRPvKR"``); an unreadable component adds nothing,
+    which :func:`require_tablebases` reports on its own.
+    """
+    wdl: set[str] = set()
+    dtz: set[str] = set()
+    for part in (syzygy_path or "").split(SEPARATOR):
+        if not part.strip():
+            continue
+        try:
+            with os.scandir(part.strip()) as entries:
+                for entry in entries:
+                    stem, ext = os.path.splitext(entry.name)
+                    if ext in TABLEBASE_SUFFIXES and entry.is_file():
+                        (wdl if ext == ".rtbw" else dtz).add(stem)
+        except OSError:
+            continue
+    return sorted(wdl ^ dtz)
+
+
+def require_wdl_and_dtz(syzygy_path: str | None, *, what: str) -> None:
+    """:func:`require_tablebases`, and every table with BOTH its WDL and DTZ file.
+
+    For a consumer that decides a position only from both probes, such as the
+    shared 50-move rule (``tablebase.rule50_match_status_given``): a table
+    with one half raises on every one of its positions, which that consumer
+    skips, so the table would be accepted and then never used. Many larger
+    (7-man) installs ship WDL alone, and an alias directory can hold more WDL
+    than DTZ, so this is the common way such a path goes quietly wrong.
+    """
+    require_tablebases(syzygy_path, what=what)
+    half = tables_missing_a_half(syzygy_path)
+    if half:
+        shown = ", ".join(half[:6]) + (", ..." if len(half) > 6 else "")
+        raise ValueError(
+            f"{what}={syzygy_path!r} has {len(half)} table(s) with a WDL file but no DTZ file, or the "
+            f"reverse ({shown}). The 50-move rule needs both, so every position of those tables would be "
+            "skipped without a word. Use a table set whose directories, taken together, hold both files "
+            "for every table."
+        )
+
+
 def syzygy_roots(repo_root: Path | None = None) -> list[Path]:
     """Checkout roots to look in, most specific first."""
     root = REPO_ROOT if repo_root is None else repo_root

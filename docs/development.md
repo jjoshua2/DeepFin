@@ -333,9 +333,12 @@ code does not do this for you: several scripts default to no tablebases (below).
   with. It adds no rule. The shard stamp becomes `<syzygy_outcome_mode>+rule_aware`.
   - The loader refuses a yaml that writes `syzygy_rescore_path` without
     `rule_aware`, `rule_aware` without any table path, and `rule_aware` on the
-    strict route. `play_batch` refuses a `rule_aware` table path that holds no
-    `.rtbw`/`.rtbz` files (`require_tablebases`), so no shard is stamped
-    `+rule_aware` without tables.
+    strict route. Before any game, `play_batch` refuses a `rule_aware` table set
+    with a directory holding no tablebase files, or a table with only one of its
+    `.rtbw`/`.rtbz` files (directories taken together;
+    `tablebase.require_rule_aware_tables`). The rule needs both probes, so a
+    WDL-only table (common in 7-man installs, and in an alias directory with more
+    WDL than DTZ) would otherwise be skipped silently.
   - Both keys are restart-only, like `syzygy_outcome_mode`: a live edit is
     skipped with a warning and applies at the next trial restart or resume.
   - To turn it off: write `syzygy_rescore_mode: last_wdl`, DELETE the
@@ -347,8 +350,9 @@ code does not do this for you: several scripts default to no tablebases (below).
   - `scripts/tb_rescore_games.py` runs the same function offline over banked game
     logs. It needs `--draw-rule`, the rule the games were played under; simple_rl
     rows do not record it, so pass the collect's `manifest.json` as
-    `--collect-manifest` and the script refuses a mismatch. It also refuses a
-    `--tables` directory without tablebase files.
+    `--collect-manifest` and the script refuses a mismatch. It also refuses
+    `--tables` with a directory without tablebase files, or a table without both
+    its WDL and DTZ files.
 
 ## Grok wrapper artifact directories
 
