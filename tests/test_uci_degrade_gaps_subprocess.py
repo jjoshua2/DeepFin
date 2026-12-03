@@ -14,7 +14,7 @@ build order). Faults:
   hang);
 - ``startup``: the device's first call (its warm-up) never returns. The
   devices NOT under fault are then exempt from the startup clock (see
-  ``_ExemptableStartupContext``): only the hung device can trip the
+  ``_install_startup_exemption``): only the hung device can trip the
   short ``--device-startup-timeout``, so a healthy device whose warm-up is
   slow on a loaded host is not dropped with it.
 
@@ -51,7 +51,45 @@ def _fault_target(mode: str, where: str, role: str, chain_role: str) -> bool:
             or ("all-pool" in targets and role.startswith(("pool:", "rpg:"))))
 
 
-_DRIVER = inspect.getsource(_fault_target) + r'''
+def _install_startup_exemption(module, pool_class_name, kind, base_context, mode, where, fault_target):
+    """Exempt every HEALTHY worker's StartupContext from the startup clock, identified
+    by the worker's INDEX, never by its label (its source is pasted into ``_DRIVER``).
+
+    A pool creates one context per worker, in index order, inside its __init__ and
+    before any worker runs, and the clock starts at creation. So the index is the
+    creation order within one pool construction: a counter reset by each
+    ``pool_class.__init__``. (#1649 review LOW: parsing ``name#k`` out of the label
+    worked only while device names repeat, e.g. cpu,cpu; unique labels like
+    cuda:0,cuda:1 carry no ``#k`` and exempted nothing.)"""
+    import threading
+
+    state = threading.local()
+
+    class ExemptingStartupContext(base_context):  # pyright: ignore[reportUntypedBaseClass] - the module's own class, passed in
+        def __init__(self, label):
+            super().__init__(label)
+            index = getattr(state, "next", None)
+            if index is None:
+                return  # not created by a pool construction
+            state.next = index + 1
+            if mode == "startup" and not fault_target(mode, where, f"{kind}:{index}", ""):
+                self.idle_for = lambda now=None: 0.0
+
+    pool_class = getattr(module, pool_class_name)
+    real_init = pool_class.__init__
+
+    def counting_init(self, *args, **kwargs):
+        state.next = 0
+        try:
+            real_init(self, *args, **kwargs)
+        finally:
+            state.next = None
+
+    pool_class.__init__ = counting_init
+    module.StartupContext = ExemptingStartupContext
+
+
+_DRIVER = inspect.getsource(_fault_target) + inspect.getsource(_install_startup_exemption) + r'''
 import os, sys, threading
 import torch
 from chess_anti_engine.uci import __main__ as uci_main
@@ -155,23 +193,11 @@ if _SLOW_HEALTHY_INIT_S:
 # Pool / RPG: each worker's StartupContext starts its clock when the pool CREATES
 # it, before the worker thread runs or its factory builds the evaluator (#1649
 # review: exempting at construction was seconds too late). So the exemption is
-# attached at creation, keyed by the context's label `name#k`, k = the worker index.
-class _ExemptableStartupContext(startup_progress.StartupContext):
-    _kind = ""
-    def __init__(self, label):
-        super().__init__(label)
-        index = str(label).rpartition("#")[2]
-        if MODE == "startup" and index.isdigit() and not _fault_target(MODE, WHERE, f"{self._kind}:{index}", ""):
-            self.idle_for = lambda now=None: 0.0
-
-class _PoolStartupContext(_ExemptableStartupContext):
-    _kind = "pool"
-
-class _RpgStartupContext(_ExemptableStartupContext):
-    _kind = "rpg"
-
-multi_gpu_pucv_pool.StartupContext = _PoolStartupContext
-root_parallel_gumbel.StartupContext = _RpgStartupContext
+# attached at creation, by worker index (see _install_startup_exemption).
+_install_startup_exemption(multi_gpu_pucv_pool, "MultiGpuPucvPool", "pool", startup_progress.StartupContext,
+                           MODE, WHERE, _fault_target)
+_install_startup_exemption(root_parallel_gumbel, "RootParallelGumbelPool", "rpg", startup_progress.StartupContext,
+                           MODE, WHERE, _fault_target)
 
 def _exempt_from_the_startup_clock(evaluator):
     """Routing chain: no per-call startup limit for a healthy device (its calls
@@ -611,3 +637,28 @@ def test_driver_fault_targeting(mode, where, role, chain_role, bad) -> None:
     # The driver runs this very function (pasted source), not a copy.
     compile(_DRIVER, "driver.py", "exec")
     assert "bad = _fault_target(MODE, WHERE, role, chain_role)" in _DRIVER
+
+
+@pytest.mark.parametrize("labels", [("cuda:0", "cuda:1", "cuda:2"), ("cpu#0", "cpu#1", "cpu#2"), ("a", "a", "b")])
+@pytest.mark.parametrize("hung", [0, 1, 2])
+def test_the_startup_exemption_follows_the_worker_index_not_its_label(labels, hung) -> None:
+    """#1649 review LOW: with unique labels (no ``name#k``) the hung worker must still be
+    the only one left on the clock, and every healthy one exempt."""
+    import types
+
+    from chess_anti_engine.uci import startup_progress
+
+    module = types.SimpleNamespace(StartupContext=startup_progress.StartupContext)
+
+    class FakePool:
+        def __init__(self, names):
+            self.contexts = [module.StartupContext(name) for name in names]
+
+    module.FakePool = FakePool
+    _install_startup_exemption(module, "FakePool", "pool", startup_progress.StartupContext,
+                               "startup", f"pool:{hung}", _fault_target)
+    for _ in range(2):  # a second pool construction restarts the count
+        pool = FakePool(labels)
+        exempt = ["idle_for" in vars(ctx) for ctx in pool.contexts]
+        assert exempt == [k != hung for k in range(len(labels))], (labels, hung, exempt)
+    assert "idle_for" not in vars(module.StartupContext("outside a pool"))
