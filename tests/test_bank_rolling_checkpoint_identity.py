@@ -3320,6 +3320,8 @@ def test_a_stage_that_one_read_error_cannot_classify_never_trims_a_kept_entry(
     captured = capsys.readouterr()
     assert "pinned legacy slot" not in captured.err
     assert f"WARNING: keeping {stage.name}, which could not be read" in captured.err
+    assert "so this pass neither publishes nor removes it, and counts it as a KEEP slot" in captured.err
+    assert "never trims it" not in captured.err  # a stage is never trimmed
     assert stage.is_dir()
     module.bank_once(tune, bank, every=5, keep=3)
     captured = capsys.readouterr()

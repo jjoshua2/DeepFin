@@ -338,11 +338,15 @@ def _pin(path: Path, why: str) -> None:
 
 
 def _keep_unreadable(path: Path, why: str, unreadable: dict[str, str], *, failed: str = "read") -> None:
-    """Record a bank dir that an I/O error kept this pass from reading, or (``failed="removed"``)
-    an empty husk whose removal failed (see bank_once)."""
+    """Record a bank dir that an I/O error kept this pass from reading (a dead pass's stage
+    included), or (``failed="removed"``) an empty husk whose removal failed (see bank_once)."""
     unreadable[path.name] = why
-    print(f"[bank] WARNING: keeping {path.name}, which could not be {failed}: {why}. Whether it is a valid "
-          "entry, and where it ranks, is unknown, so this pass never trims it and counts it as a KEEP "
+    if path.name.startswith(_STAGE_PREFIX):  # a stage is published or removed, never trimmed
+        unknown = "What it holds is unknown, so this pass neither publishes nor removes it, and counts"
+    else:
+        unknown = ("Whether it is a valid entry, and where it ranks, is unknown, so this pass never trims it "
+                   "and counts")
+    print(f"[bank] WARNING: keeping {path.name}, which could not be {failed}: {why}. {unknown} it as a KEEP "
           f"slot of unknown rank; the next pass tries to {'remove' if failed == 'removed' else 'read'} it again",
           file=sys.stderr, flush=True)
 
@@ -1066,7 +1070,7 @@ def _recover_stages(destination: Path, keep: int = 1, memo: Memo | None = None) 
                              f"could not be read ({exc})", unreadable)
             continue
         if not same:
-            _pin(path, f"{why}, but its entry name {name} is already taken ({detail})" if fate == PUBLISH else why)
+            _pin(path, why if fate == PIN else f"{why}, but its entry name {name} is already taken ({detail})")
         elif delete_under_invariant(destination, path, "stage", need=max(1, keep), memo=memo,
                                     why=f"{why}, and {name} already holds a verified copy of it"):
             print(f"[bank] removing stage {path.name}: {why}, and {name} already holds a verified copy of it "
