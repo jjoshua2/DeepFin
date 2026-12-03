@@ -1,9 +1,273 @@
-# RL: does the value bake still help play, and does training from the raw parent help? (registered, not launched)
+# RL: does the value bake still help play, and does training from the raw parent help? (step 1 read 12-02: keep the bake for play; step 2 not launched)
 
-Record only. Nothing has been launched and no launcher has been written yet; the section "What the launcher needs" says
-what one must do. Both steps run at the deep/fast pin `d08b03adb`
+Registered as a record only (12-01). Step 1 was launched on 12-02 and read the same day (verdict below). Step 2 has no
+launcher and is not launched; the section "What the launcher needs" says what one must do. Both steps run at the deep/fast pin `d08b03adb`
 (`~/projects/chess-worktrees/rl-deep-fast-d08b03adb`, read only), where every lineage net was trained, baked and
 played. No `TrainerConfig` / `TrainSettings` field is added, and the live fast-volume proof is not touched.
+
+## Step 1 verdict (read 2026-12-02): baked better, keep the bake for play
+
+**Verdict by the pre-committed rule: "baked better", so the bake stays for play.** The rule is applied to the banked
+finals only, by `BP/bp_check.py verdict`. Both pairs resolve with the same sign, so the sign-conflict clause (checked
+first) does not fire. The pooled UB95 is −19.52 < 0, so the pooled rule reads "baked better".
+
+E = Elo(raw − baked), at 64 sims, seat-balanced, 6,400 games per seat, paired by opening:
+
+| pair | look seed | games | E [95 % CI] | SE |
+|---|---|---:|---|---:|
+| G3 (raw `7ba1e971…` vs `G3_baked.pt` `f2b8022f…`) | 2026120201 | 12,800 | **−20.22 [−24.51, −15.93]** | 2.19 |
+| O (raw `94ce9216…` vs `O_baked.pt` `b17c290e…`) | 2026120202 | 12,800 | **−24.89 [−29.19, −20.59]** | 2.19 |
+| **pooled** (mean of the two E; SE = ½√(SE₁² + SE₂²)) | | 25,600 | **−22.56 [−25.59, −19.52]** | 1.55 |
+
+The pooled interval treats the two pairs as independent, as registered. A robustness check that is not part of the rule
+uses the largest possible positive covariance between the pairs, SE = ½(SE₁ + SE₂) = 2.19. Even then the UB is −18.26,
+still below 0. No seat had a max-plies draw (0 of 25,600 games), so `HOLD_MAXPLIES` did not fire.
+
+**Answer to the owner's question of 12-01** ("not convinced we need to rescale to be like SL … might be outdated"): **for
+PLAY at 64 sims, the recalibration is worth about 20–25 Elo on these two outcome-only nets.** Playing them raw costs that
+much.
+
+**Banked finals** (sha256 read from disk on 12-02; paths relative to `BP/run/`):
+
+| file | sha256 |
+|---|---|
+| `arenas/rawG3/rawG3_1_A.games.jsonl` (seat A: raw is the candidate) | `d00b47f03c8aadcbeca42ed04ab74afe2028c5744006096a6c126c8fee81c8c5` |
+| `arenas/rawG3/rawG3_1_B.games.jsonl` (seat B: baked is the candidate) | `1fcba248381cc963dd10e29cac8f1ae2186abd65b781bb1049d54ffd91ef60ee` |
+| `arenas/rawO/rawO_1_A.games.jsonl` | `2fb6f2953af40fff4f7621afe7e0148a1b957437ffb2e61f261bdd8860f9c336` |
+| `arenas/rawO/rawO_1_B.games.jsonl` | `9c5ea14de03fcb0f498d78f09fb02d4d61d8874e7b546184d3559177bf22cf90` |
+| `arenas/rawG3/rawG3_1_A.pergame.jsonl` | `4f70b659f1b6cf8685c4b786a970a35ace104f6429203c9b01348bb3e88aa55a` |
+| `arenas/rawG3/rawG3_1_B.pergame.jsonl` | `fd5de692da8c643861191252d5ecceb666cce623da0c669b7d38d1309929efa1` |
+| `arenas/rawO/rawO_1_A.pergame.jsonl` | `69e643a3211dca4e9951ba10acc3ea8f93b2237add05632e62a0631f0e3d6d19` |
+| `arenas/rawO/rawO_1_B.pergame.jsonl` | `a269bc649581469854ef208c8000deb66d3f322e041c68be0d088962216c7f74` |
+| `contrast_rawG3.json` | `f1ed300f069acfed405a010a214db0851aabce5cf8b77bf5a0aa9ce0fe84d72b` |
+| `contrast_rawO.json` | `3fdd2c5d9f89bfc7ea38b34bba5440848bb7cc89a10091ed92c0c880009aa456` |
+| `verdict_step1.json` | `060996f06eed07a0100e9dda153726b507762c8421cc75d49a421c9fb0294e02` |
+
+Every seat's `.exit` reads 0. `verdict_step1.json` records the four seat-file sha256s above as its inputs. `run/inputs.txt`
+pins launcher `dfd10394…`, `SHA256SUMS` `eb41f47b…`, pin `d08b03adb`, the four checkpoints, `eval.pgn` `067675c2…`,
+n = 6400 and sims = 64. The bank's `SHA256SUMS` still verifies.
+
+**`SHA256SUMS.outputs`**: `BP/SHA256SUMS.outputs` (sha256
+`99e783e23a46a871360fbcbbe30c026b9eb8c4885645596f18aec2fbadb590f0`) lists all 48 files under `BP/run/` (game logs, PGNs,
+per-game files, step markers, contrasts, verdict, logs). It was written on 12-02 after `BP_DONE`, beside `run/` and
+outside it, so the launcher's own files are untouched.
+
+**Second readings: reported, not deciding.** These come from `verdict_step1.json`, with W/D/L from the raw net's point
+of view.
+
+| pair | draw rate | mean plies | max-plies draws | raw as White W / D / L (score) | raw as Black W / D / L (score) |
+|---|---:|---:|---:|---|---|
+| G3 | 0.414 | 101.7 | 0 | 2,188 / 2,691 / 1,521 (0.552) | 1,187 / 2,614 / 2,599 (0.390) |
+| O | 0.427 | 101.3 | 0 | 2,047 / 2,830 / 1,523 (0.541) | 1,160 / 2,639 / 2,601 (0.387) |
+| pooled | 0.421 | 101.5 | 0 | 4,235 / 5,521 / 3,044 (0.547) | 2,347 / 5,253 / 5,200 (0.389) |
+
+- The seat halves agree. G3's raw score is 0.465 in seat A and 0.476 in seat B; O's is 0.464 and 0.465. Draw rates range
+  0.407–0.429 across the four seats, and mean length 100.5–102.1 plies.
+- Both nets score more as White: raw scores above 0.5 as White and below as Black. The deficit shows when each colour
+  is compared like for like. With the same colour, raw scores below the baked net:
+  - G3: as White 0.552 vs baked's 0.610; as Black 0.390 vs baked's 0.448;
+  - O: as White 0.541 vs 0.613; as Black 0.387 vs 0.459.
+
+  The baked net's score with a colour is 1 − raw's score with the other colour. The shared White advantage is
+  consistent with the opening book's White bias that the 12-01 draw audit found. This breakdown does not test that
+  cause, and the seat-balanced verdict does not depend on it.
+
+**What step 1 establishes, and what it does not.**
+- **It establishes:** for PLAY at 64 sims, under this pin's search constants and game-end rule, the two outcome-only nets
+  G3 and O are about 20–25 Elo stronger baked than raw. The effect has the same sign and a similar size on two nets
+  from different lineages.
+- **It does not establish:**
+  - **anything about training initialisation.** Whether the next generation should train from the raw or the baked
+    parent is step 2, which is not launched.
+  - **anything about a retuned search.** `gumbel_c_scale`, `c_visit` and the completed-Q transform were tuned at the SL
+    value scale. A raw net with retuned constants is untested (see "What step 1 does not test").
+  - **other sim counts or other nets.** Only 64 sims was read. A net trained from a raw init (step 2's U) was not
+    covered.
+  - **the TCEC-style game-end rule** decided on 12-01. Step 1 ran under the pin's repetition handling, on purpose, for
+    comparability with the lineage.
+
+**Who operated.** Codex operated the GPU on 12-02 under the owner's approval. Its receipts are in
+`~/chess-artifacts/operations/codex-gpu-20261202.md` (sha256 at 105 lines, read 12-02:
+`58cbf385a5be8015551ed322f45df95357da3ffced886ff2600ad25672789ff5`; sections "11:11 park and bake-play launch",
+"Bake-play Step 1 complete (16:30:17 ET)"). That receipt records the verdict sha256 `060996f0…`, which matches the
+file. The steps:
+- Codex parked fast-volume, which was stopped on `HOLD_RECAL_G1` with no fv process alive (`BP/FV_PARKED`).
+- It wrote `BP/BP_GO` and the release line `bp idle_mib=3741 2026-12-02T11:11:00-05:00`.
+- It verified every registered hash.
+- It launched the pinned `launch_bp.sh` with full CPU affinity at 11:11 ET. The run reached `BP_DONE`, exit 0, at
+  16:30:17 ET.
+
+The 25,600 games took 5 h 19 min, about 4,810 games/h, which matches amendment 1's estimate of about 5.3 GPU-h.
+
+**Step 2 (raw-init) is NOT launched. It needs its own reviewed bank.** The bake stays for play, so the rule keeps step 2
+registered and meaningful. Its two branches stand:
+- **Primary branch:** needs fast-volume's `FV_DONE` and a trained G2. Neither exists; fast-volume is on `HOLD_RECAL_G1`.
+- **Fallback branch:** arm O′ on banked pool_C.
+
+On 12-02 Codex audited the fallback's inputs read-only on one CPU core (receipts, 17:36 and 17:51 ET). The audit found:
+- the kC raw (`6d679b16…`), kC baked (`c48a7b2c…`) and `O_baked.pt` checksums match this record;
+- pool_C's collect manifest is `f5ba4cb33d4851c87372125003bbb47f80b579e0b28b97feafa6d197e3edc3e6`, the original launch
+  pin;
+- O's presentation receipt is present (`bece818d86879e9d032e26c533b97795faca1cd69dfcee41ce89a154befac71e`). It records
+  seed 2026112703, one presentation, a 100 % game-outcome value target, and snapshots at 2,587 and 5,174 updates;
+- among the 494 model tensors of kC raw and kC baked, only `value_wdl.net.2.weight` and `.bias` differ, and nothing
+  outside the model differs, the optimizer block included.
+
+A launch of the fallback before 19:00 ET was approved at 17:51 and did not happen: no step 2 bank or `BU_GO` route
+existed. Neither `launch_bp.sh` nor the historical value follow-up launcher may stand in for one. A step 2 bank must:
+- reuse the control's flags (sourced);
+- check the presented row order against O's;
+- pin both evaluation checkpoints;
+- carry the take-effect checks below;
+- be reviewed before launch.
+
+This PR does not build it.
+
+## Amendment 2 (12-02): the step 2 bank (pool_C fallback) is built, not launched
+
+- **Bank** `~/chess-artifacts/operations/rl-bake-play-step2/` (`BU/`), separate from step 1's.
+  - Launcher `launch_bu.sh` `f491404a20f2f103cf67520d36d261e232e9323cf579e734a623eedcbec4200b`.
+  - `SHA256SUMS` `acd729da40abc198ed44124e3122a9c76aa25f302d09c089d6e785e74c0c3347`, pinned in the launcher.
+  - Guard `gpu_guard_bu.sh` `8b1b15194bb56b22ff6ada2b39b90f36dc09cfcdaa9a116afcf72544a7611edc`.
+  - Checker `bu_check.py` `e58dd27b2beb4eff97562e0e7219bce8cb996bda784c2aed6b839a1dc6f521bf`.
+  - `presame_bu.py` `e0b9a7d0f60b3d4413dc2b2cb4080593452a03d05337d27e28b21157f94b6621`.
+  - Seat runner `run_bu_match.sh` `0d4ad579acb0fdb8e6c116770af05571894a3e85d58131f78ca7514afcd49fe6`. It is step 1's
+    runner with the interpreter override renamed.
+  - Verbatim copies, each sha256 equal to its source: `ref_banked_pc.py` `4c79fb3c…` (pre-cooldown), and from the
+    value follow-up's `SHA256SUMS.step23`: `planned_updates.py` `208995af…`, `train_smoke_v.py` `212e0a4a…`,
+    `opt_check_v.py` `1c75c174…`, `recal_bounds.py` `1a50be12…`, `bake_recal.py` `786bb537…`.
+  - Nothing was launched. No `BU_GO`, release line or `run/` exists.
+- **Pin.** `d08b03adbd34ffc42b679ec5f3fa7e878da3eab6`, in step 1's own clean worktree
+  `~/projects/chess-worktrees/rl-bake-play-d08b03adb`. It is checked to be at the pin, clean, importing its own
+  extensions, with `fit_value_recal.py` `37e27420…`. It is used read only.
+- **What it runs: the fallback above, as registered.**
+  - The arm `Op` (O′) is arm O's recipe from kC raw (`6d679b16…`).
+    - Phase B's `stage2_flags.sh` (`043b4810…`) is sourced with `KC` set to kC raw, so `--init-checkpoint` is the one
+      flag that changes.
+    - O's `arm_flags` and lib23's `collect_flags` are extracted and evaluated from the pinned `launch_step2.sh`
+      (`2ba394c6…`) and `lib23.sh`, never retyped.
+    - Seed 2026112703, 27,955 games, 5,174 updates, snapshots 2587 and 5174 (`plan_C.json` `4530e556…`).
+  - The fits are against `kC_baked.pt`, on pool_C's hold-out. Then the control bank's `recal_bounds.py` gate and the
+    bake.
+  - The read is `Op_baked` vs `O_baked.pt` (`b17c290e…`) at 64 sims, 6,400 games per seat, look seed 2026120204, the
+    pilot's `eval.pgn`, with `contrast_fv.py`.
+  - Rule: better iff LB95 > 0, worse iff UB95 < 0. At SE ≈ 2.19 Elo, a true +6 Elo is detected about 80 % of the time
+    (Φ(6 / 2.19 − 1.96) ≈ 0.78).
+- **The take-effect checks are the record's, read from the consumer's own records** (`HOLD_VOID` on a miss):
+  - the train manifest's `inputs.init_checkpoint.sha256` = kC raw;
+  - its `config.settings` = O's, except the `optimizer_hparams_resolved.source` path;
+  - `presented.npz` = O's receipt `bece818d…`;
+  - `heldout_before.policy_ce` identical to O's, and `value_nll` different. Phase B's arm_C and the value follow-up's
+    O and S reproduce `heldout_before` bit for bit from kC_baked, so "identical" is exact.
+
+  Before any GPU step, a **presame** check (`HOLD_PRESAME`) compares the settings the pin's own `parser` /
+  `check_run_config` expression would pin with O's `run_config.json` (`68729608…`). They must differ in exactly
+  `init_checkpoint` and `collect_from`. O's optimizer / value-mix take-effect check also runs: `opt_check_v.py` vs phase
+  B's arm_C, fraction 0.0.
+- **Custody (one GPU job at a time).** The launcher refuses (91) in two cases:
+  - while `rl-fast-volume/run/fv.pid` names a live `launch_fv.sh`;
+  - unless fast-volume is done (`FV_DONE`) or parked by the operator (`BU/FV_PARKED`).
+
+  Its guard holds EXCLUSIVE flocks for the launcher's whole lifetime, CPU steps included, on these launch locks:
+  fast-volume, fit probe, bake-play step 1, sibling-compact (only if its lock file exists when bu starts) and every
+  older bank. It exits 9 if any of them
+  is already held. The fit probe writes no pid file, so its lock is how it is detected.
+
+  No other bank's guard takes bu's own lock. The fast-volume and fit-probe guards each take `flock -n` on their OWN
+  bank's lock, and that fails (9) while bu holds it. Sibling-compact's guard does the same if its lock file was present
+  when bu started. Today that file does not exist, and sibling-compact's GPU mode is still blocked through the
+  fast-volume lock. This was tested on the real lock section
+  in `BU/test/harness_bu_extra.sh`: each own-lock acquisition is refused while bu holds it, and succeeds after.
+  - **Operator rule anyway (owner's delegate, 12-02):** start no fast-volume, fit-probe or sibling-compact launcher
+    while `BU/run/bu.pid` is alive.
+  - **When Step 2 runs: after fast-volume ENDS (`FV_DONE`).** `BU/FV_PARKED` is only for a fast-volume the coordinator
+    has decided to stop and has stopped cleanly (`STAGE_STOP`, exit 80 at a stage boundary, or a HOLD), with no
+    fast-volume process alive. `BU/README.md` has the steps.
+
+  Launch: `env -u CUDA_VISIBLE_DEVICES taskset -c 0-31 setsid nohup …` (the launcher refuses a narrower CPU mask, 79).
+  The operator steps and exit codes are in `BU/README.md`.
+- **Harness** (`BU/test/harness_bu.sh`, fake HOME, CUDA hidden, no torch): **PASS=52 WRONG=0** (`test/harness_bu.out`
+  `14290f69…`).
+  - Key mutant: dropping the init swap is refused (93), and with that check also removed, presame holds before any GPU
+    step.
+  - One input mutant per HOLD.
+  - The clean pass runs presame, take-effect and the opt check on O's real records.
+  - The real guard's lock section is exercised against fake lock files.
+  - Code mutants, each killed: the rule at `>=`, the presented check dropped, seats swapped, the seat-B flip dropped.
+  - A read-only excerpt of the launcher's pin section passes against every real file.
+  - **Not exercised:** `presame_bu.py` itself (it imports the pin's torch modules; its comparison runs for real), the
+    real guard's GPU probes, and the trainer, fits, bake and arena (fakes). The reviewer ran `presame_bu.py` on CPU
+    against the real files; its diff vs O's `run_config.json` was exactly `init_checkpoint` and `collect_from`.
+- **Supplementary harness** (`BU/test/harness_bu_extra.sh` `bcf43d6a…`; **PASS=23 WRONG=0**,
+  `test/harness_bu_extra.out` `caac5755…`). It is a separate file, NOT in `SHA256SUMS`, so `SHA256SUMS` (`acd729da…`)
+  and the launcher (`f491404a…`) are **unchanged**. It covers:
+  - the 86 GiB host-RAM floor (the review's surviving mutant): 50 GiB available holds before the smoke (89,
+    `HOLD_HOST_RAM` naming `smoke_Op`), 10 GiB refuses at launch, and with the smoke already done 50 GiB holds before
+    training (naming `train_Op`);
+  - the custody lock test above;
+  - the R1-only disposition block below, run verbatim from `BU/README.md` on a scratch run.
+
+  Mutants, each killed: both 86 GiB floors removed, the train floor alone removed, the block's R2 assertion removed,
+  and its no-clobber copy replaced by a plain `cp`.
+- **Stated limits.**
+  - The presented-order equality is checked only after training: a mismatch is `HOLD_VOID` before the fits, at the cost
+    of the training time.
+  - Mirror draws (`--mirror-prob 0.5`) stay unproven until the real run.
+
+**Decisions pre-committed BLIND (owner's delegate, 12-02; no Op result exists).**
+- **(a) The pool_C read is THE deciding read of Step 2.**
+  - The path deviation does not force this choice. The primary branch would need the same ref-sealing path, since G1
+    raw is not the actor of `rt_G2`.
+  - A later raw-init G2 in the volume chain would be a separately registered replication, never a second look at this
+    verdict.
+- **(b) The recal gate and its disposition.** The box is `recal_bounds.py`'s, the volume bank's fixed generation-2 box
+  from the banked gen-1 Zq fit (T1 0.7036, b1 −0.2271). It is not derived from anything about kC raw.
+  - R1, at snapshot 2587, snapshot 5174 and the final: T ∈ [0.4951, 1.4212] and b ∈ [−0.4542, +0.2271].
+  - R2, final vs 2587: |Δ ln T| ≤ 0.10 and |Δb| ≤ 0.10.
+  - O passed it at T 0.6221, b −0.3559 (R2 0.025 / 0.062).
+
+  Disposition:
+  - **An R1-only miss with R2 passing PROCEEDS on Op's own fit**, using the fast-volume Amendment 2 mechanics, and is
+    recorded as a confound of the read.
+  - **Any R2 miss: the arm is "unread, insufficient evidence"**, with no bake and no games.
+
+  The operator block, run only after `HOLD_RECAL_Op` with exit 1:
+
+  ```bash
+  BU=$HOME/chess-artifacts/operations/rl-bake-play-step2
+  U=$(date -u +%Y%m%dT%H%M%SZ)
+  python3 -c "import json, sys; r = json.load(open(sys.argv[1])); sys.exit(0 if r['R2']['ok'] is True and r['ok'] is False else 1)" $BU/run/recal_bounds_Op.json &&
+    { if [ -e $BU/run/HOLD_RECAL_Op ]; then mkdir $BU/run/aborted_$U && mv $BU/run/HOLD_RECAL_Op $BU/run/aborted_$U/; fi; } &&
+    [ ! -e $BU/run/HOLD_RECAL_Op ] &&
+    { [ -e $BU/run/bounds.exit.r1miss ] || cp -p $BU/run/bounds.exit $BU/run/bounds.exit.r1miss; } &&
+    [ "$(cut -d' ' -f1 $BU/run/bounds.exit.r1miss)" = 1 ] &&
+    echo "0 $(date -Is) owner decision: bake-play Amendment 2 (b), an R1-only miss proceeds on Op's own fit, PR #1677" > $BU/run/bounds.exit &&
+    echo R1_DISPOSITION_OK || echo "R1 DISPOSITION FAILED: stop; do not relaunch (an R2 miss is 'unread, insufficient evidence')"
+  ```
+
+  Then relaunch unchanged. Nothing downstream reads the gate's result: `bake_Op` reads
+  `fits_Op/recal_final.json["cli"]`, and `step` reads only `bounds.exit`'s first field. The block is the README's text
+  verbatim, which `test/harness_bu_extra.sh` extracts and runs. The scratch-run results:
+  - R2 miss: refused, nothing changed;
+  - R1-only: the hold is moved, `.r1miss` = the original "1 …", the owner's 0 is written;
+  - a second run is idempotent;
+  - the relaunch skips bounds, bakes with Op's own b and plays to `BU_DONE`.
+- **(c) Mechanism readings** are the registered Step 2 list above: the trainer's hold-out (policy CE, entropy, raw
+  value NLL at mid and end), outcome NLL after each net's own refit, `probe_vs_previous`, and readings 1–4 of the
+  lineage bank. They run on CPU AFTER the verdict, Op vs O on pool_C's hold-out (value NLL raw and refit, policy CE /
+  KL). They are not launcher steps. Their inputs are banked: train metrics, fits, Op raw and both baked nets.
+- **(d) Cost:** about 4.6 GPU-h (train about 1.5, fits and bake about 0.35, the match 12,800 ÷ 4,810/h ≈ 2.7), against
+  "about 4" registered.
+
+**Forced by the code (stated for the review): not lib23's `train_arm`.** `simple_rl_loop.py run --collect-from pool_C`
+is refused by the pin's `reference_collect` for any init that is not the pool's own generation-0 model
+(`chess_anti_engine/simple_rl/reference.py:103-109` at the pin). The bank uses the pre-cooldown banked Stage 1's path
+for M on the same pool instead:
+- `ref_banked_pc.py` seals a reference with the pool's real actor;
+- `run` runs without `--collect-from`.
+
+Presame and the presented-receipt check make the change visible and bound it. Pre-cooldown's arms C and D, trained from
+M on this path, banked `presented.npz` = `bece818d…`.
 
 ## Amendment 1 (12-01): the step 1 bank is built and reviewed (not launched)
 
