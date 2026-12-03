@@ -1,5 +1,7 @@
 # Deploy readiness: live `ops/live-20260725` → `main` (2026-12-01)
 
+> Superseded by `docs/deploy_readiness_2026-12-03.md`.
+
 Read-only audit. Nothing was deployed, restarted or edited in the live checkout.
 Revisions: live `a38988814` (2026-09-02, plus uncommitted edits), main `095880d06`
 (2026-12-01 16:57 -0500). `<live>` = the pinned live checkout, `<wt>` = a main worktree,

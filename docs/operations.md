@@ -34,8 +34,12 @@ tablebase wins count only at a reset halfmove clock. That applies to adjudicatio
 label rescoring and the in-search probe. A run whose yaml does not set the key
 switches labels at the restart onto that code, which is a data-affecting change that
 needs its record. To keep the old labels, put `syzygy_outcome_mode: theoretical_wdl`
-in the live yaml **before** the restart. The key is valid on old and new code, so
-adding it is not a category (a) edit. Shards record the rule in
+in the yaml the restart reads **before** the restart. ⚑ The key is valid on main
+before and after #1631, **but not on the live checkout's code (`a38988814`)**, which
+refuses it as an unknown `selfplay:` key (category (a): fatal at launch, and a
+mid-run reload is rejected). Put the pin only in the deploy copy of the yaml; never
+in `<live>/configs/pbt2_small.yaml` while live code runs it (see
+`docs/deploy_readiness_2026-12-03.md` §1). Shards record the rule in
 `ShardMeta.syzygy_outcome_mode`.
 
 Switching a live run to `rule50_v1` needs an experiment record on main before the
