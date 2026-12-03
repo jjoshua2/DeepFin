@@ -1,9 +1,9 @@
 # 2026-12-01: RL lineage mechanism readings (diagnostic, no rule)
 
 **Status: diagnostic.** These are report-only CPU readings. No rule was pre-committed and nothing is decided by them.
-Bank: `~/chess-artifacts/operations/rl-lineage-mechanism-20261201/` (`SHA256SUMS` [`62e08801`] covers `nets.tsv`, `scripts/`, `out/` and `logs/` after reading 2 and its kC-raw settling
-test. Earlier manifests are kept unchanged: the 12-01 one [`3b8aff76`] as `SHA256SUMS.20261201` and the first reading-2
-one [`50acec05`] as `SHA256SUMS.20261203`. No file listed in an earlier manifest has changed.)
+Bank: `~/chess-artifacts/operations/rl-lineage-mechanism-20261201/` (`SHA256SUMS` [`abc43612`] covers `nets.tsv`, `scripts/`, `out/` and `logs/` after reading 2, its kC-raw settling
+test and the child-encoding probe. Earlier manifests are kept unchanged: `SHA256SUMS.20261201` [`3b8aff76`],
+`SHA256SUMS.20261203` [`50acec05`] and `SHA256SUMS.20261203b` [`62e08801`]. No file listed in an earlier manifest has changed.)
 
 ## Question
 
@@ -142,19 +142,36 @@ against the frozen audit set's deep-SF labels. Higher means worse. There are 3,7
 a position bootstrap (2,000 draws, seed 20261201).
 
 **Two caveats decide what this table can say. Read them before the numbers.**
-1. **FEN-only input.** Every child is rebuilt from a FEN with an empty move stack, so 93 of the 175 planes are zero and
-   the colour flag is wrong on about 51 % of rows (see `value_regret.py`). Every net is scored off its training input
-   distribution.
-   - The per-net size of the penalty has not been measured for these nets. Two earlier measurements, both on a different
-     ruler (policy-argmax regret, history vs FEN-only) and on different nets, make a per-net difference of this size
-     plausible without measuring it here:
+1. **Partial history: child and parent frame only.** `value_regret.py` builds the parent from the audit FEN, pushes
+   the candidate move and encodes the child with `CBoard.from_board`. The child's own move stack is therefore one move
+   long.
+   - Observed on 100 audit positions (2,934 children; `scripts/enc_probe.py`, `out/enc_probe_100.json`):
+     - history frame 0 (the child) and frame 1 (the parent) carry pieces on every child;
+     - frames 2–7 are empty on every child;
+     - the colour flag (plane 108) matches the child's side to move on 2,934 / 2,934. Every child is black to move,
+       because the audit FENs are white-to-move canonical.
+   - A truly empty stack (the child rebuilt from its own FEN) fills frame 0 only.
+   - An earlier version of this caveat said "empty move stack, colour flag wrong on about 51 %". That describes a
+     ROOT encoded from a bare FEN, not these 1-ply children.
+     - It came from the 2026-08-02 audit-v2 pre-registration (`docs/experiment_ledger.md` line 28285): at the root the
+       FEN-only flag is 0, while the stored rows carry 1 on 50.8 %.
+     - The same ledger records that 1-ply children of this set already carry flag 1.0 (line 32789).
+     - It also records that the flag was worth about 1 cp (`v1_stm` arm, line 28425).
+   - Six of the eight history frames are still missing, so every net is still scored off its training input
+     distribution, but less so than with a bare FEN.
+   - The per-net size of this penalty has not been measured for these nets. Two earlier measurements make a per-net
+     difference of this size plausible without measuring it here. Both are on a different ruler (policy-argmax regret,
+     history vs FEN-only) and different nets, and both used a root built from a bare FEN with no history at all, one
+     frame less than this ruler. They therefore likely overstate the penalty for this ruler, by an amount not measured:
      - `docs/experiment_ledger.md`, 2026-09-01 history-mismatch probe (line 72095; table row line 72106) and Arm B (line
        72894). Between two nets trained on real history, the penalty differs by about 8 cp: production `prod_g1586`
        −2.5 [−5.1, +0.1] and Arm B −10.9 [−15.4, −6.4] cp (hist − FEN, d9 top-1 regret, T80 bank).
      - `docs/experiment_ledger.md`, 2026-08-02 sweep (line 29428). Along one older lineage the history benefit was −3.0
        to −5.2 cp at every checkpoint, so it largely cancels in paired deltas within that lineage.
    - Reading 3 (sibling ordering on history-bearing boards) sees no loss for kC (−0.0009 [−0.0037, +0.0020]) or G3 (−0.0002 [−0.0030, +0.0028]) against SL.
-   - **The sign of kC − SL and G3 − SL is therefore not established by this ruler.** The audit rows carry no history,
+   - **The sign of kC − SL and G3 − SL is therefore not established by this ruler.** The caveat is weaker than first
+     stated (one real parent frame, a correct colour flag), but it is not removed, and the +3 cp effect is small. The
+     audit rows carry no history beyond the FEN,
      and no matched-rows index (`--input-encoding stored`) exists for this set, so a history-input run was not possible.
 2. **Baked vs raw: settled, the bake is not the explanation.** kC, S and G3 are baked, meaning a (T, b) value recal is
    folded into the head; SL is raw. The settling test below scores kC RAW. Baked − raw kC is −0.17 [−0.51, +0.17] cp,
