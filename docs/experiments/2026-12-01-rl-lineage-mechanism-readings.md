@@ -262,12 +262,13 @@ history frames missing.
 |---|---|---|
 | **kC raw − SL** | **+4.17 [+1.88, +6.68]** | 9.6 % / 7.8 % |
 | **G3 − SL** | **+4.05 [+1.62, +6.57]** | 12.2 % / 9.9 % |
-| kC baked − SL (also run) | +3.99 [+1.60, +6.44] | 9.6 % / 7.9 % |
+| kC baked − SL (POST-HOC, not in the rule) | +3.99 [+1.60, +6.44] | 9.6 % / 7.9 % |
 
-For comparison, the FEN-only contrasts with the same clustered bootstrap are kC raw +3.43 [+1.17, +5.69], G3 +3.53
+Only kC raw − SL and G3 − SL are in the pre-committed rule. POST-HOC, for comparison, the FEN-only contrasts with the
+same clustered bootstrap are kC raw +3.43 [+1.17, +5.69], G3 +3.53
 [+0.99, +6.13] and kC baked +3.26 [+0.94, +5.49].
 
-**Per-net history effect** (stored − FEN-only, game-clustered):
+**Per-net history effect** (stored − FEN-only, game-clustered; POST-HOC):
 
 | Net | Effect, cp |
 |---|---|
@@ -282,12 +283,18 @@ for SL and 33.25–33.43 cp for the trained nets.
 **Verdict by the pre-committed rule: both intervals exclude 0 with a positive point.**
 - kC's and G3's 1-ply value regret IS worse than the SL base's on this set with history-bearing inputs, by about 4 cp.
   Reading 2's "sign not established" resolves as "worse".
-- The FEN-only gap was not an input artifact. With history it is slightly larger, because SL gains a little more from
-  history (−0.9) than the trained nets do (−0.1 to −0.4).
-- This is consistent with the 08-02 finding that value is history-insensitive (each history effect here is under 1 cp).
+- The FEN-only gap was not an input artifact. The per-net history effects (table above) all have intervals that include
+  0: SL −0.88 [−1.83, +0.07], kC raw −0.13 [−1.69, +1.63], G3 −0.36 [−1.80, +1.19].
+- This is consistent with the 08-02 finding that value is history-insensitive.
+- **Strength context:** this lineage plays about +8 Elo over the SL base at 64 sims. "Worse 1-ply value regret on the
+  audit set" does not mean "weaker", and whether the loss is in ranking or calibration is not established.
+- Encoder drift (from the #1697 review): the 06-02 snapshot's stored parent planes differ slightly from the pin encoder
+  in the rule-50, mobility and pawn-storm planes. That is drift, not a splice defect, and it is the same for every net.
 
 **What it does not establish.**
-- Strength: the lineage reads about +8 Elo over the SL base at 64 sims despite this.
+- Strength (see the context line above).
+- **Not measured on stored inputs:** S, fast-volume G1 (+19.2 over SL at 64 sims), gen1, O, RO, L3, W, L10, M, C1, C2,
+  D1 and D2.
 - Whether the loss is in value ranking or in calibration that the 1-ply argmax reads. The bake changes almost nothing,
   but a 1-ply argmax over expected scores is not a ranking-only measure.
 - Reading 3 (sibling ordering, a ranking measure) sees no loss for kC or G3. The two rulers differ: reading 3 uses
