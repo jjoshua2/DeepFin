@@ -250,29 +250,35 @@ _BARE_KING = "8/8/8/8/8/2k5/8/K6q w - - {clock} 120"   # white to move, a bare k
 _RA8_MATE = "6k1/8/6K1/8/8/8/8/R7 w - - {clock} 120"     # Ra8# on the move
 
 
-@pytest.mark.parametrize(("fen", "clock", "wdl", "dtz", "draw_rule", "marked", "probed"), [
+_DRAW = tbmod._DRAW_LOGITS.tolist()
+
+
+@pytest.mark.parametrize(("fen", "clock", "wdl", "dtz", "draw_rule", "value", "solved", "probed"), [
     # MINOR 1 of the #1622 review: under threefold the clock-99 claim no longer
     # draws the leaf, but the draw is certain anyway (a1a2 reaches clock 100):
-    # the DTZ bound keeps it. Under claimable the claim decides, with no query.
-    (_BARE_KING, 99, -2, -20, "threefold", [2], True),
-    (_BARE_KING, 99, -2, -20, "claimable", [2], False),
+    # the DTZ bound keeps it -- as the draw VALUE, not a solved status (MINOR 1
+    # of the follow-up's review: strict adjudication plays it on). Under
+    # claimable the claim decides, solved, with no query.
+    (_BARE_KING, 99, -2, -20, "threefold", _DRAW, None, True),
+    (_BARE_KING, 99, -2, -20, "claimable", _DRAW, [2], False),
     # Below clock 99 the bound decides under threefold only; claimable keeps its
     # legacy answer (unresolved), byte-identical.
-    (_BARE_KING, 90, -2, -20, "threefold", [2], True),
-    (_BARE_KING, 90, -2, -20, "claimable", None, True),
+    (_BARE_KING, 90, -2, -20, "threefold", _DRAW, None, True),
+    (_BARE_KING, 90, -2, -20, "claimable", None, None, True),
     # Its exact edge: |dtz| + clock = 100 stays unresolved (a stored DTZ can be
     # one ply short), 101 is a draw.
-    (_BARE_KING, 80, -2, -20, "threefold", None, True),
-    (_BARE_KING, 81, -2, -20, "threefold", [2], True),
+    (_BARE_KING, 80, -2, -20, "threefold", None, None, True),
+    (_BARE_KING, 81, -2, -20, "threefold", _DRAW, None, True),
     # The winning side: a win whose DTZ cannot fit is a draw; Codex's mate in
-    # one at clock 99 (|dtz| = 1) stays with the net -- never proved drawn, and
+    # one at clock 99 (|dtz| = 1) stays with the net -- never valued a draw, and
     # never proved won either (the decisive direction is not used).
-    (_RA8_MATE, 90, 2, 15, "threefold", [2], True),
-    (_RA8_MATE, 99, 2, 1, "threefold", None, True),
-    (_RA8_MATE, 98, 2, 1, "threefold", None, True),
+    (_RA8_MATE, 90, 2, 15, "threefold", _DRAW, None, True),
+    (_RA8_MATE, 99, 2, 1, "threefold", None, None, True),
+    (_RA8_MATE, 98, 2, 1, "threefold", None, None, True),
 ])
 def test_the_threefold_search_probe_keeps_the_draws_its_dtz_proves(
-    fen: str, clock: int, wdl: int, dtz: int, draw_rule: str, marked: list[int] | None, probed: bool,
+    fen: str, clock: int, wdl: int, dtz: int, draw_rule: str,
+    value: list[float] | None, solved: list[int] | None, probed: bool,
 ) -> None:
     leaf = chess.Board(fen.format(clock=clock))
     assert leaf.outcome(claim_draw=False) is None
@@ -284,24 +290,66 @@ def test_the_threefold_search_probe_keeps_the_draws_its_dtz_proves(
     tree = FakeTree(FakeCBoard(leaf))
     logits = np.zeros((1, 3), dtype=np.float32)
     _tb_override(cast(Any, tree), probe, logits)
-    if marked is None:
-        assert tree.marked is None
-        assert logits.tolist() == [[0.0, 0.0, 0.0]]   # the net's WDL is kept
-    else:
-        assert tree.marked is not None
-        assert tree.marked[1].tolist() == marked
+    assert logits.tolist() == ([[0.0, 0.0, 0.0]] if value is None else [value])  # None: the net's WDL is kept
+    assert (None if tree.marked is None else tree.marked[1].tolist()) == solved
+    assert probe.hits == (value is not None)
     assert fake_tb.calls == (["wdl", "dtz"] if probed else [])
 
 
+_GRID_BOARDS = [_BARE_KING, _RA8_MATE]
+_GRID_TABLES = [(2, 1), (2, 3), (2, 15), (2, 20), (-2, -1), (-2, -20), (1, 101), (0, 0), (-1, -101)]
+_GRID_CLOCKS = [0, 1, 50, 80, 81, 85, 90, 97, 98, 99, 100]
+
+
+@pytest.mark.parametrize("draw_rule", ["claimable", "threefold"])
+def test_every_solved_search_leaf_is_what_adjudication_would_say(draw_rule: str) -> None:
+    # MINOR 1 of the follow-up's review: strict adjudication runs on every live
+    # game at every step, so the strict collect relies on a solved leaf being
+    # exactly what adjudication returns for that position -- a solved status
+    # adjudication leaves open can become a reused root with no proven move
+    # (the emergency solved-root path). The DTZ bound's draws are therefore a
+    # value only, and only where adjudication plays on.
+    for fen in _GRID_BOARDS:
+        for wdl, dtz in _GRID_TABLES:
+            if (wdl > 0) != (fen == _RA8_MATE) and wdl not in (-1, 0, 1):
+                continue  # keep the TB answer consistent with whose move it is
+            for clock in _GRID_CLOCKS:
+                leaf = chess.Board(fen.format(clock=clock))
+                fake_tb = FakeProbe(wdl, dtz)
+                fake_tb.wdl = {"KQRvKBN": object()}
+                fake_tb.dtz = {"KQRvKBN": object()}
+                probe = tbmod.SyzygyProbe("fake", max_pieces=6, rule50_aware=True,
+                                          tablebase=typed_probe(fake_tb), draw_rule=draw_rule)
+                tree = FakeTree(FakeCBoard(leaf))
+                logits = np.zeros((1, 3), dtype=np.float32)
+                _tb_override(cast(Any, tree), probe, logits)
+                adjudicated = tbmod.rule50_match_status(leaf, typed_probe(FakeProbe(wdl, dtz)), draw_rule=draw_rule)
+                solved = None if tree.marked is None else int(tree.marked[1][0])
+                where = (fen, wdl, dtz, clock, draw_rule)
+                assert solved == adjudicated, where
+                if solved is None and logits.any():
+                    # A value-only leaf: the bound's draw, under a non-legacy rule only.
+                    assert draw_rule == "threefold", where
+                    assert logits.tolist() == [_DRAW], where
+                    assert abs(wdl) == 2, where
+                    assert clock > 0, where
+                    assert abs(dtz) + clock >= 101, where
+
+
 def test_adjudication_does_not_use_the_search_probes_dtz_bound() -> None:
-    # The bound is a search-leaf device: a game adjudicated at clock 90 with a
+    # The bound is a search-leaf value: a game adjudicated at clock 90 with a
     # TB win still plays on (the strict collect, arena and match keep their rule).
     leaf = chess.Board(_BARE_KING.format(clock=90))
     for rule in ("threefold", "claimable"):
         assert tbmod.rule50_match_status(leaf, typed_probe(FakeProbe(-2, -20)), draw_rule=rule) is None
         assert tbmod.rule50_match_result(leaf, typed_probe(FakeProbe(-2, -20)), draw_rule=rule) is None
-    assert tbmod.rule50_match_status(leaf, typed_probe(FakeProbe(-2, -20)), draw_rule="threefold",
-                                     dtz_draw_bound=True) == 2
+        assert tbmod.rule50_match_status_given(leaf, typed_probe(FakeProbe(-2, -20)), None) is None
+    assert tbmod.rule50_match_status_and_dtz_draw(leaf, typed_probe(FakeProbe(-2, -20)), None) == (None, True)
+    # The second value never qualifies a resolved status, nor the edge.
+    assert tbmod.rule50_match_status_and_dtz_draw(
+        chess.Board(_BARE_KING.format(clock=80)), typed_probe(FakeProbe(-2, -20)), None) == (None, False)
+    assert tbmod.rule50_match_status_and_dtz_draw(
+        chess.Board(_BARE_KING.format(clock=0)), typed_probe(FakeProbe(-2, -20)), None) == (-1, False)
 
 
 def test_the_draw_rule_is_read_only_by_the_rule50_aware_probe() -> None:
