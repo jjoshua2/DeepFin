@@ -333,56 +333,65 @@ def _load_by_path(name: str, path: Path) -> types.ModuleType:
 
 
 def _ext_freshness_skipped(env: Mapping[str, str]) -> str | None:
-    """Why the check does not run, or None when it does."""
+    """Why the check does not run, or None when it does. It runs in CI too: CI builds
+    from source and writes build records, so a refusal there would be a real bug."""
     if env.get(_EXT_FRESHNESS_OPT_OUT, "") not in ("", "0"):
         return f"OFF — {_EXT_FRESHNESS_OPT_OUT}={env[_EXT_FRESHNESS_OPT_OUT]!r} (results may come from a stale or mutated build)"
-    if env.get("GITHUB_ACTIONS") == "true":
-        return "not run in CI (GITHUB_ACTIONS: CI builds the extensions from source)"
     return None
 
 
-def _built_extension_verdicts(root: Path) -> list[tuple[str, str, str]]:
-    """(module, verdict, detail) for each extension built under ``root``."""
+def _freshness_rows(root: Path) -> list[tuple[str, str | None, str]]:
+    """The launch gate's own content check (``record_rows``), for this tree."""
     if not (root / "scripts" / "check_c_extensions_fresh.py").is_file():
         return []  # not this repo's tree (a subprocess pytest in a tmp dir)
     tool = _load_by_path("_cae_conftest_ext_fresh", root / "scripts" / "check_c_extensions_fresh.py")
-    record = _load_by_path("_cae_conftest_ext_record", root / "chess_anti_engine" / "ext_build_record.py")
-    verdicts = []
-    for spec in tool.EXTENSION_SPECS:
-        built = tool._first_existing(tool._extension_outputs(root, spec.module))
-        if built is not None:
-            res = record.check_record(built, root=root, inputs=spec.dependencies)
-            verdicts.append((spec.module, res.verdict, res.detail))
-    return verdicts
+    return tool.record_rows(root)
 
 
 def stale_extension_problems(root: Path, env: Mapping[str, str]) -> list[str]:
-    """Built extensions under ``root`` that do not provably match its sources."""
+    """Built extensions under ``root`` that do not provably match its sources and flags."""
     if _ext_freshness_skipped(env) is not None:
         return []
-    return [f"{module}: {detail}" for module, verdict, detail in _built_extension_verdicts(root) if verdict != "ok"]
+    return [problem for _module, problem, _flavour in _freshness_rows(root) if problem]
 
 
-def stale_extension_message(problems: Sequence[str]) -> str:
+def is_live_checkout(root: Path) -> bool:
+    """The launch gate's own clause (``check_c_extensions_fresh.is_live_checkout``)."""
+    tool_path = _REPO_ROOT / "scripts" / "check_c_extensions_fresh.py"
+    return bool(_load_by_path("_cae_conftest_ext_fresh", tool_path).is_live_checkout(root))
+
+
+def stale_extension_message(problems: Sequence[str], *, live: bool = False) -> str:
+    if live:
+        remedy = [
+            "This is the pinned LIVE checkout: do NOT rebuild here (running runtimes pin these .so files "
+            "by hash). Run the tests from a worktree under ~/projects/chess-worktrees/ instead.",
+        ]
+    else:
+        remedy = [
+            "Rebuild them here: `pip install --no-deps -e .` (or `python setup.py build_ext --inplace --force`; "
+            "after .c/.h changes on the production host, `python3 scripts/build_production_extensions.py`).",
+            "A .so copied from another worktree must be copied WITH its .build-record.json, which then proves "
+            "whether it matches these sources.",
+        ]
     return "\n".join([
         "C extensions under test do not match the sources in this tree:",
         *(f"  - {problem}" for problem in problems),
-        "Rebuild them here: `pip install --no-deps -e .` (or `python setup.py build_ext --inplace --force`; "
-        "after .c/.h changes on the production host, `python3 scripts/build_production_extensions.py`).",
-        "A .so copied from another worktree must be copied WITH its .build-record.json, which then proves "
-        "whether it matches these sources.",
-        f"Deliberately testing a mutated build (a mutant harness): set {_EXT_FRESHNESS_OPT_OUT}=1.",
+        *remedy,
+        f"Deliberately testing a mutated or sanitizer build (a mutant harness, ASan): set {_EXT_FRESHNESS_OPT_OUT}=1.",
     ])
 
 
 def extension_freshness_line(root: Path, env: Mapping[str, str]) -> str:
-    """The session's freshness regime, printed beside the thread-cap line."""
+    """The session's freshness regime: in the header and beside the thread-cap line."""
     skipped = _ext_freshness_skipped(env)
     if skipped is not None:
         return f"C extension freshness check: {skipped}"
-    verdicts = _built_extension_verdicts(root)
-    matching = sum(verdict == "ok" for _, verdict, _ in verdicts)
-    return f"C extension freshness check: {matching} of {len(verdicts)} built extension(s) match their build records"
+    rows = _freshness_rows(root)
+    matching = sum(problem is None for _, problem, _ in rows)
+    flavours = ", ".join(sorted({flavour for _, problem, flavour in rows if problem is None})) or "none"
+    return (f"C extension freshness check: {matching} of {len(rows)} built extension(s) match their build "
+            f"records (built: {flavours}); opt out with {_EXT_FRESHNESS_OPT_OUT}=1")
 
 
 def change_scoped_deselection(items: list[pytest.Item]) -> list[pytest.Item]:
@@ -860,13 +869,17 @@ def pytest_sessionstart(session: pytest.Session) -> None:
             pytest.exit(refusal, returncode=pytest.ExitCode.USAGE_ERROR)
         problems = stale_extension_problems(_REPO_ROOT, os.environ)
         if problems:
-            pytest.exit(stale_extension_message(problems), returncode=pytest.ExitCode.USAGE_ERROR)
-        # The GPU regime on the session's FIRST lines too, not only at the end. The
-        # terminal reporter exists by now (it is None in pytest_configure).
+            pytest.exit(stale_extension_message(problems, live=is_live_checkout(_REPO_ROOT)),
+                        returncode=pytest.ExitCode.USAGE_ERROR)
+        # The header: each regime (and its escape hatch) where a reader starts, not only
+        # at the end. The torch build and GPU regime first (test_pytest_hides_gpu pins
+        # that order), then the extension freshness. The terminal reporter exists by now
+        # (it is None in pytest_configure).
         reporter = session.config.pluginmanager.get_plugin("terminalreporter")
         if reporter is not None:
             reporter.write_line(torch_build_line(os.environ, cuda, gpu_host))
             reporter.write_line(gpu_regime_line())
+            reporter.write_line(extension_freshness_line(_REPO_ROOT, os.environ))
     _SESSION_STATE["started"] = True
 
 
