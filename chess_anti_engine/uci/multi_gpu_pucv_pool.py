@@ -79,6 +79,7 @@ from chess_anti_engine.async_safety import (
     submit_async,
 )
 from chess_anti_engine.mcts.puct_vl import _PLANES, _alloc_buffers, _release_outstanding
+from chess_anti_engine.uci import stall_clock
 from chess_anti_engine.uci import wedge
 from chess_anti_engine.uci.startup_progress import StartupContext, startup_context
 
@@ -682,6 +683,7 @@ class MultiGpuPucvPool:
                 self._live[k] = True
                 restored.append(k)
             for k in restored:
+                wedge.device_recovered(self._labels[k])
                 msg = DEVICE_RESTORED_NOTE.format(
                     label=self._labels[k], live=sum(self._live), total=self._cfg.n_gpus,
                 )
@@ -771,8 +773,8 @@ class MultiGpuPucvPool:
 
     # -- failure bookkeeping (callers hold no lock unless named *_locked) --
 
-    def _note_drop(self, idx: int, what: str, reason: str) -> None:
-        wedge.note_device_fault(f"device {self._labels[idx]} {what}")
+    def _note_drop(self, idx: int, what: str, reason: str, *, stall: bool = False) -> None:
+        wedge.note_device_fault(f"device {self._labels[idx]} {what}", stall=stall)
         msg = DEVICE_DROPPED_NOTE.format(
             label=self._labels[idx], what=what, reason=reason,
             live=sum(self._live), total=self._cfg.n_gpus,
@@ -908,20 +910,27 @@ class MultiGpuPucvPool:
         idle_survivor = any(
             alive and j not in self._running for j, alive in enumerate(self._live)
         )
+        # The short windows do not count host time the process was frozen
+        # (``stall_clock``): a GC pause or a descheduled VM is not a dead device.
         nobody_progressing = idle_survivor and bool(self._running) and all(
             self._busy_since[k] is not None
-            and now - cast(float, self._busy_since[k]) > self.idle_stall_threshold_s(k)
+            and stall_clock.verdict_elapsed(cast(float, self._busy_since[k]), now)
+            > self.idle_stall_threshold_s(k)
             for k in self._running
         )
         for k in sorted(self._running):
             since = self._busy_since[k]
+            if since is None:
+                continue
             if stopped:
                 limit = self.stop_stall_threshold_s(k)
             elif nobody_progressing:
                 limit = self.idle_stall_threshold_s(k)
             else:
                 limit = self.stall_threshold_s(k)
-            if since is None or now - since <= limit:
+            short = stopped or nobody_progressing
+            took = stall_clock.verdict_elapsed(since, now) if short else now - since
+            if took <= limit:
                 continue
             self._abandoned[k] = True
             self._late_ok[k] = False
@@ -947,6 +956,8 @@ class MultiGpuPucvPool:
             poison(self._quarantine[k], evaluator, self._worker_bufs[k])
             self._worker_stats[k] = replace(self._worker_stats[k], leaves=self._integrated[k])
             reason = f"one device call blocked for {now - since:.1f}s > {limit:.1f}s"
+            if now - since - took >= 0.05:
+                reason += f" ({now - since - took:.1f}s of it with the engine frozen, not counted)"
             self._drop_reason[k] = f"stopped answering ({reason})"
             msg = DEVICE_DROPPED_NOTE.format(
                 label=self._labels[k], what="stopped answering", reason=reason,
@@ -1049,7 +1060,7 @@ class MultiGpuPucvPool:
                 self._wake_idle_for_budget_locked(job)
                 if not self._running:
                     break
-                self._cv.wait(timeout=_RUN_POLL_S)
+                stall_clock.timed_wait(lambda t: self._cv.wait(timeout=t), _RUN_POLL_S)
                 self._abandon_stuck_locked(job)
 
         if self._retained_error is not None:
@@ -1132,17 +1143,20 @@ class MultiGpuPucvPool:
                     self.idle_stall_threshold_s(k) if idle_limit and others
                     else self.stall_threshold_s(k)
                 )
-                while not job.done.wait(_RUN_POLL_S):
+                short = idle_limit and others
+                while not stall_clock.timed_wait(job.done.wait, _RUN_POLL_S):
                     if not self._threads[k].is_alive():
                         self._live[k] = False
                         last = RuntimeError(f"device {self._labels[k]} worker exited")
                         break
                     with self._cv:
                         since = self._busy_since[k]
+                        now = time.monotonic()
                         # Same rule as a search: only a worker still INSIDE its
                         # device call is abandoned, under the lock it re-checks.
                         if (since is not None and not job.done.is_set()
-                                and time.monotonic() - since > limit):
+                                and (stall_clock.verdict_elapsed(since, now) if short
+                                     else now - since) > limit):
                             self._abandoned[k] = True
                             self._late_ok[k] = False
                             self._live[k] = False
@@ -1156,7 +1170,7 @@ class MultiGpuPucvPool:
                 poison(self._quarantine[k], self._evals[k])
                 self._note_drop(
                     k, "stopped answering",
-                    f"evaluation blocked for more than {limit:.1f}s",
+                    f"evaluation blocked for more than {limit:.1f}s", stall=True,
                 )
                 last = TimeoutError(f"device {self._labels[k]} root evaluation stuck")
                 continue

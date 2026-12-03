@@ -1412,8 +1412,8 @@ def test_rebuilding_option_changes_are_refused_once_the_parked_cap_is_reached(
 
 def test_the_per_go_degraded_line_says_a_stalled_device_is_out_until_restart() -> None:
     """Round 3 item 6: a device that stopped answering (also a false-positive
-    stall drop) is left out of every later rebuild, so the per-go line says
-    only a restart brings it back -- and only while it is out."""
+    stall drop) is left out of every later rebuild until it answers again
+    (#1706), so the per-go line says so -- and only while it is out."""
     engine, worker = _engine_with_pool([_evaluator(), _evaluator()])
     pool = worker._pucv_pool
     assert pool is not None
@@ -1421,11 +1421,11 @@ def test_the_per_go_degraded_line_says_a_stalled_device_is_out_until_restart() -
         with pool._cv:
             pool._live[1] = False
             pool._drop_reason[1] = "stopped answering (injected)"
-        assert "out until the engine restarts" not in (worker.pool_degraded_summary() or "")
+        assert "out until it answers again" not in (worker.pool_degraded_summary() or "")
         wedge.mark_wedged(None, "a stall", device="cpu:1")
         wedge.mark_wedged(None, "an earlier stall, re-admitted", device="cpu:0")  # serving
         summary = worker.pool_degraded_summary() or ""
-        assert "device cpu:1 out until the engine restarts" in summary, summary
+        assert "device cpu:1 out until it answers again" in summary, summary
         assert "cpu:0" not in summary, summary  # only devices out NOW are named
         assert "restart between games" in summary, summary
         with pool._cv:

@@ -851,21 +851,31 @@ call is not waited for, but closing the CUDA-owner / batch-submitter thread of a
 device that is stuck can wait up to 30 s. That happens only inside an option
 change (between moves, before its `readyok`) or `quit`, never inside a `go`: a
 move's `bestmove` never waits on it.
-An option that rebuilds the evaluators after a device got stuck (or was dropped
-for a stall) this session leaves that device out at once
+An option that rebuilds the evaluators while a device is stuck (or dropped for
+a stall and not yet answering again) leaves that device out at once
 (`... left out: it wedged earlier this session (...)`) instead of building on it
 and waiting out `--device-startup-timeout` before `readyok`; root-parallel Gumbel
 then stays retired (`root-parallel Gumbel stays retired: device ... wedged earlier this session ...`).
-This holds for the rest of the session even when the device later answered
-again: a stall caused by load, not a fault, still keeps that device out of every
-rebuild until a restart. The operator sees it as that `left out` line at each
-rebuild and as the device missing from the `multi-GPU degraded: k of n devices`
-line on every `go`, `isready` and `searchconfig`, which ends
-`device ... out until the engine restarts (stopped answering this session; restart between games to get it back)`.
-**During an event, a `left out` / `wedged earlier this session` / `out until the
-engine restarts` line means: restart the engine between games** to get the
-device back (the stall may have been a false positive caused by load, see the
-GPU checklist below); nothing else re-admits it.
+A stall is not a fault (#1706): once the stuck call comes back without error the
+device is re-admitted (`multi-GPU RESTORED: ...`) and no longer counts as wedged,
+so a later rebuild builds on it again, and a root-parallel Gumbel pool retired
+for a stall resumes at a later `go` (`multi-GPU RESTORED: root-parallel Gumbel
+device ... answered again after its stall; root-parallel Gumbel resumes`; at most
+3 times a session, then it stays on classic Gumbel). A device that RAISED stays out.
+While a device is out the `multi-GPU degraded: k of n devices` line on every `go`,
+`isready` and `searchconfig` ends
+`device ... out until it answers again (stopped answering this session; if it never does, restart between games to get it back)`.
+**During an event, that line on a device that never comes back means: restart the
+engine between games** to get it back.
+
+The short stall limits (1 s once the search is stopped or a surviving device sits
+idle; 0.25-1 s under `stop`) do not count time the whole engine was frozen
+(a GC pause, another thread holding the GIL, the VM or a CPU-quota cgroup
+descheduled): every watcher notes how late its own 50 ms poll woke, and that
+frozen time is subtracted from the stuck call's time, at most 2 s per call. So a
+genuinely stuck device is still dropped after 1 s of time the engine was running
+(as before), and never later than its limit + 2 s of wall time on a frozen host
+(before: exactly its limit, frozen or not).
 
 **The primary evaluator beside the pool.** The first device also evaluates every
 root and runs `go searchmoves` (classic Gumbel, which honours the restriction).
@@ -1114,9 +1124,9 @@ tournament machine with the real network `<C>`, a free GPU and no other load.
     installed wheel's arch list, but the arch lists of the cu124 and cu130 wheels
     were never read, so this page makes no claim about which cards either covers.
 20. **False device drops over a long game** (degrade-gaps change): a device dropped
-    for a stall is left out until the engine restarts, so a false positive costs
-    that GPU for the rest of the game. On all four GPUs play at least three full
+    for a stall is re-admitted once its call comes back (#1706), so a false
+    positive costs that GPU for a chunk or a move, not the game. On all four GPUs play at least three full
     long-time-control games (and one with the machine otherwise loaded) and count
-    `stopped answering` / `out until the engine restarts` lines on healthy GPUs:
+    `stopped answering` / `out until it answers again` lines on healthy GPUs:
     the false-drop rate per game. It was never measured; the 1 s / 5 s /
     10x-slowest-call thresholds were sized on CPU. Do not retune them without it.

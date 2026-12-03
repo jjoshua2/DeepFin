@@ -1,0 +1,143 @@
+"""Measure what the UCI stuck-device watches see on THIS host, on the real engine.
+
+Runs the real ``deepfin`` entry point (``chess_anti_engine.uci.__main__.main``)
+with every device-call bracket the stall watches time instrumented:
+
+- multi-GPU PUCV pool calls (``MultiGpuPucvPool._device_call_end``),
+- root-parallel Gumbel device steps (``RootParallelGumbelPool._device_step_end``),
+- guarded-primary / routing-chain calls (``DeviceCallRunner.call``),
+
+recording each call's wall time and the host-frozen time inside it
+(``uci.stall_clock``). UCI commands come from stdin as usual. At ``quit`` (and
+every ``--every`` seconds) it writes the distribution as JSON: per kind, count,
+p50 / p99 / p99.9 / max wall time, how many calls exceeded 0.25 / 1 s of wall
+time, and how many still exceed them once host-frozen time is subtracted -- the
+quantity the short (stop / idle-survivor) limits now compare (#1706).
+
+Does a real GPU device ever cross the 1 s short limit on this host? Run, in a
+pause window (nothing else on the GPU), e.g.::
+
+    printf 'uci\\nisready\\nposition startpos\\ngo movetime 60000\\nisready\\nquit\\n' | \\
+      PYTHONPATH=. python scripts/uci_device_call_gaps.py --out gaps.json -- \\
+        --checkpoint <ckpt dir> --devices cuda:0,cuda:0
+
+Everything after ``--`` is passed to the engine unchanged.
+"""
+from __future__ import annotations
+
+import argparse
+import atexit
+import json
+import sys
+import threading
+import time
+from typing import Any
+
+import numpy as np
+
+_lock = threading.Lock()
+_calls: dict[str, list[tuple[float, float]]] = {"pool": [], "rpg": [], "runner": []}
+
+
+def _record(kind: str, since: float | None) -> None:
+    if since is None:
+        return
+    from chess_anti_engine.uci import stall_clock
+
+    now = time.monotonic()
+    with _lock:
+        _calls[kind].append((now - since, stall_clock.frozen_between(since, now)))
+
+
+def instrument() -> None:
+    """Wrap the three call brackets (results unchanged; timing only)."""
+    from chess_anti_engine.uci import device_guard, multi_gpu_pucv_pool, root_parallel_gumbel
+
+    pool_end = multi_gpu_pucv_pool.MultiGpuPucvPool._device_call_end
+
+    def device_call_end(self: Any, idx: int, *, failed: bool) -> None:
+        _record("pool", self._busy_since[idx])
+        return pool_end(self, idx, failed=failed)
+
+    multi_gpu_pucv_pool.MultiGpuPucvPool._device_call_end = device_call_end
+
+    rpg_end = root_parallel_gumbel.RootParallelGumbelPool._device_step_end
+
+    def device_step_end(self: Any, k: int) -> None:
+        _record("rpg", self._busy_since[k])
+        return rpg_end(self, k)
+
+    root_parallel_gumbel.RootParallelGumbelPool._device_step_end = device_step_end
+
+    runner_call = device_guard.DeviceCallRunner.call
+
+    def call(self: Any, fn: Any, *, limit_s: float | None, short: bool = False) -> Any:
+        started = time.monotonic()
+        try:
+            return runner_call(self, fn, limit_s=limit_s, short=short)
+        finally:
+            _record("runner", started)
+
+    device_guard.DeviceCallRunner.call = call
+
+
+def summary() -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    with _lock:
+        snap = {k: list(v) for k, v in _calls.items()}
+    for kind, rows in snap.items():
+        if not rows:
+            out[kind] = {"n": 0}
+            continue
+        wall = np.asarray([r[0] for r in rows]) * 1000.0
+        device = np.asarray([r[0] - min(r[1], 2.0) for r in rows]) * 1000.0
+        frozen = np.asarray([r[1] for r in rows]) * 1000.0
+        out[kind] = {
+            "n": int(wall.size),
+            "wall_ms": {q: round(float(np.percentile(wall, p)), 2)
+                        for q, p in (("p50", 50), ("p99", 99), ("p999", 99.9))} | {"max": round(float(wall.max()), 2)},
+            "wall_over_250ms": int((wall > 250).sum()), "wall_over_1s": int((wall > 1000).sum()),
+            "unfrozen_over_250ms": int((device > 250).sum()), "unfrozen_over_1s": int((device > 1000).sum()),
+            "frozen_ms_max": round(float(frozen.max()), 2),
+        }
+    return out
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    engine_args = argv[argv.index("--") + 1:] if "--" in argv else []
+    own = argv[:argv.index("--")] if "--" in argv else argv
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--out", required=True, help="JSON summary path (rewritten at quit and every --every s)")
+    ap.add_argument("--every", type=float, default=10.0)
+    args = ap.parse_args(own)
+
+    def write() -> None:
+        with open(args.out, "w", encoding="utf-8") as f:
+            json.dump(summary(), f, indent=1)
+
+    def periodic() -> None:
+        while True:
+            time.sleep(args.every)
+            write()
+
+    instrument()
+    atexit.register(write)
+    threading.Thread(target=periodic, daemon=True, name="gap-probe-writer").start()
+    from chess_anti_engine.uci import __main__ as uci_main
+
+    real_hard_exit = uci_main._hard_exit
+
+    def hard_exit(rc: int) -> None:  # a quit after a device fault skips atexit
+        write()
+        real_hard_exit(rc)
+
+    uci_main._hard_exit = hard_exit
+    sys.argv = ["deepfin", *engine_args]
+    rc = uci_main.main()
+    write()
+    return int(rc or 0)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

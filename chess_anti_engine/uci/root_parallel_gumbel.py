@@ -121,6 +121,7 @@ from chess_anti_engine.mcts.root_tactics import (
     immediate_terminal_cboard_policy_or_draws,
 )
 from chess_anti_engine.moves import POLICY_SIZE
+from chess_anti_engine.uci import stall_clock
 from chess_anti_engine.uci import wedge
 from chess_anti_engine.uci.protocol import uci_debug_enabled
 from chess_anti_engine.uci.startup_progress import StartupContext, startup_context
@@ -1079,7 +1080,7 @@ class RootParallelGumbelPool:
         self._phase_done.clear()
         for it in work:
             self._work_q.put(it)
-        while not self._phase_done.wait(_PHASE_POLL_S):
+        while not stall_clock.timed_wait(self._phase_done.wait, _PHASE_POLL_S):
             if self._shutdown.is_set():
                 break
             stuck = self._find_stuck_group()
@@ -1104,7 +1105,8 @@ class RootParallelGumbelPool:
 
         The pool's rule: while another group still works the patient
         mid-search threshold (>= 5 s); once the job is stopped or another
-        group sits idle, the 1 s idle-survivor threshold."""
+        group sits idle, the 1 s idle-survivor threshold, which does not
+        count host time the engine was frozen (``stall_clock``)."""
         job = self._job_stop
         stopped = job is not None and job.is_set()
         now = time.monotonic()
@@ -1116,7 +1118,9 @@ class RootParallelGumbelPool:
             if since is None or k in self._abandoned:
                 continue
             limit = self._stall_limit_s(k, stopped=stopped, idle_other=idle_other)
-            if now - since > limit:
+            took = (stall_clock.verdict_elapsed(since, now) if stopped or idle_other
+                    else now - since)
+            if took > limit:
                 return k, now - since, limit
         return None
 
@@ -1185,6 +1189,42 @@ class RootParallelGumbelPool:
             self._device_step_end(idx)
             job.done.set()
 
+    def restore_recovered_groups(self) -> tuple[str, ...]:
+        """Re-admit the groups abandoned for a STALL once their step came back.
+
+        Call only between runs (the pool is idle). Restores, and returns the
+        labels, only when EVERY abandoned group's late step has returned and
+        finished its item, nothing in the pool raised (every error is the
+        stall's ``RPGDeviceFailure``, no rows job failed) and no item is still
+        pending; otherwise restores nothing and returns ``()``. The late step
+        only ever touched the retired run's per-move tree (dropped by the
+        caller, no cross-move reuse), so nothing it computed is merged."""
+        with self._watch_lock:
+            abandoned = sorted(self._abandoned)
+            if not abandoned or self._shutdown.is_set() or self._rows_failed or self._init_errors:
+                return ()
+            if any(self._busy_since[k] is not None or self._in_item[k]
+                   or not self._threads[k].is_alive() for k in abandoned):
+                return ()
+            if not set(self._error_groups) <= set(abandoned) or not all(
+                    isinstance(e, RPGDeviceFailure) and e.what == "stopped answering"
+                    for e in self._errors):
+                return ()
+            parked = wedge.parked_threads()
+            if any(self._threads[k] in parked for k in abandoned):
+                return ()
+            with self._pending_lock:
+                if self._pending != 0:
+                    return ()
+            self._abandoned.clear()
+            self._errors = []
+            self._error_groups = []
+            self._last_failure = None
+        labels = tuple(self._labels[k] for k in abandoned)
+        for label in labels:
+            wedge.device_recovered(label)
+        return labels
+
     def usable_groups(self) -> list[int]:
         """Groups that neither raised nor were abandoned (rows can run there)."""
         bad = set(self._abandoned) | set(self._error_groups) | set(self._rows_failed)
@@ -1228,7 +1268,8 @@ class RootParallelGumbelPool:
             job = _RowsJob(xs=xs, relations=relations, exclude=excluded)
             self._work_q.put(job)
             stuck_k = -1
-            while not job.done.wait(_PHASE_POLL_S):
+            short = idle_limit and len(usable) > 1
+            while not stall_clock.timed_wait(job.done.wait, _PHASE_POLL_S):
                 with self._watch_lock:
                     k = job.taken_by
                     since = job.since
@@ -1237,9 +1278,9 @@ class RootParallelGumbelPool:
                         break
                     continue
                 slowest = self._slowest_step_s[k]
-                limit = (idle_survivor_threshold_s(slowest) if idle_limit and len(usable) > 1
-                         else mid_search_threshold_s(slowest))
-                if time.monotonic() - since > limit:
+                limit = idle_survivor_threshold_s(slowest) if short else mid_search_threshold_s(slowest)
+                now = time.monotonic()
+                if (stall_clock.verdict_elapsed(since, now) if short else now - since) > limit:
                     stuck_k = k
                     break
             if stuck_k >= 0:
@@ -1270,7 +1311,7 @@ class RootParallelGumbelPool:
         ) from last
 
     def _note_rows_failure(self, k: int, what: str, reason: str) -> None:
-        wedge.note_device_fault(f"RPG device {self._labels[k]} {what}")
+        wedge.note_device_fault(f"RPG device {self._labels[k]} {what}", stall=what == "stopped answering")
         msg = (f"WARNING multi-GPU DEGRADED: root-parallel Gumbel device {self._labels[k]} "
                f"{what} ({reason}); {self.n_devices} usable device(s) left")
         _log.error("%s", msg)
