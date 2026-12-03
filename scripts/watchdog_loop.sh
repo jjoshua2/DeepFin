@@ -272,6 +272,12 @@ while true; do
             case "$recover_rc" in
                 "$EXIT_RECOVER_NOT_THIS_RUN"|"$EXIT_RECOVER_RESTART_FAILED")
                     echo "$recover_rc" > "$RECOVER_LAST_REFUSAL_F" ;;
+                # A successful recovery ends the episode: its escalation key
+                # goes too, or a later refusal with the same key (rc=9, recover,
+                # rc=9 with no poll in between) would be deduped as old news.
+                # At the production cadence (2 h cooldown, 10 min polls) a poll
+                # always intervenes; the state machine is right regardless.
+                0)  rm -f "$RECOVER_LAST_REFUSAL_F" "$LAST_ESCALATE_F" ;;
                 *)  rm -f "$RECOVER_LAST_REFUSAL_F" ;;
             esac
             # ⚑ A REFUSAL MUST NOT BURN THE COOLDOWN. The stamp is written

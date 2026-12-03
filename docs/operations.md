@@ -231,8 +231,9 @@ the refusal and the cooldown stamp (no recovery happened to cool down from).
 It re-checks the intentional-stop marker right before its `train.sh start`: a stop issued
 during its GPU wait of up to ~5 min prevents the restart (exit 7). The restart repeats what
 the run was launched with: `train.sh start` writes the config and a forwarded `--work-dir`
-to this checkout's `scratchpad/train_launch.env` (and exports `TRAIN_CONFIG` to its
-observers), and recovery runs `train.sh start --config <it> [--work-dir <it>]`; with no
+to this checkout's `scratchpad/train_launch.env` (gitignored on main; on the live branch
+`scratchpad/` is not ignored, so the file shows as untracked there — do not commit it) (and
+exports `TRAIN_CONFIG` to its observers), and recovery runs `train.sh start --config <it> [--work-dir <it>]`; with no
 record, `--config` is `TRAIN_CONFIG` or the default. The server root is read from the same
 yaml and work dir. Before, a run started with `--work-dir`/`--config` was torn down and the
 bare restart refused on `TRAIN_WORK_DIR`, while recovery exited 0. Each victim is killed only
