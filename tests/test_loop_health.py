@@ -501,10 +501,10 @@ def test_the_ratchet_check_is_wired_into_the_exit_status(tmp_path: Path) -> None
 _NOW = 2_000_000_000.0
 
 
-def _bank(tmp_path: Path, ages_min: dict[str, float]) -> Path:
+def _bank(tmp_path: Path, ages_min: dict[str, float], bank: Path | None = None) -> Path:
     """A bank of committed copies, each provenance stamped ``ages_min`` minutes before _NOW. The
     dirs themselves read as new (a trim or a restore touches them), so only the provenance tells."""
-    bank = tmp_path / "rolling"
+    bank = tmp_path / "rolling" if bank is None else bank
     for name, age in ages_min.items():
         provenance = bank / name / ".bank-provenance.json"
         provenance.parent.mkdir(parents=True)
@@ -575,23 +575,50 @@ def test_a_copy_the_real_banker_just_made_is_fresh(tmp_path: Path) -> None:
     assert loop_health.bank_staleness_alerts(bank, 5) == []
 
 
-@pytest.mark.parametrize(("flag", "age", "code"), [(None, 500, 0), ("400", 500, 1), ("600", 500, 0)],
-                         ids=["not_asked", "stale", "fresh"])
-def test_the_bank_check_is_wired_into_the_exit_status(
-    tmp_path: Path, monkeypatch, capsys, flag: str | None, age: float, code: int,
-) -> None:
-    """Pinned rule, pinned wiring: main() reads the bank only when asked, and a stale bank
-    makes an otherwise green run exit 1."""
-    bank = _bank(tmp_path, {"bank_newest": age})
+def _main(monkeypatch, tmp_path: Path, *args: str) -> int:
+    """Run main() over a green result.json from ``tmp_path`` as the cwd; returns the exit status."""
+    monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(loop_health.time, "time", lambda: _NOW)
     result = tmp_path / "result.json"
     result.write_text(json.dumps(HEALTHY) + "\n")
-    argv = ["loop_health", "--result-json", str(result), "--ratchet-attempts", str(tmp_path / "absent.csv"),
-            "--bank-dir", str(bank)]
-    monkeypatch.setattr(loop_health.sys, "argv", argv + ([] if flag is None else ["--bank-max-age-min", flag]))
+    monkeypatch.setattr(loop_health.sys, "argv", ["loop_health", "--result-json", str(result),
+                                                  "--ratchet-attempts", str(tmp_path / "absent.csv"), *args])
     with pytest.raises(SystemExit) as exit_info:
         loop_health.main()
-    assert exit_info.value.code == code
+    code = exit_info.value.code
+    assert isinstance(code, int)
+    return code
+
+
+@pytest.mark.parametrize(("args", "alert"), [
+    ((), None),
+    (("--bank-dir", "rolling", "--bank-max-age-min", "400"), "(bank_given) is 500 min old"),
+    (("--bank-dir", "rolling", "--bank-max-age-min", "600"), None),
+    (("--bank-max-age-min", "600"), "(bank_default) is 700 min old"),
+], ids=["not_asked", "stale", "fresh", "default_dir"])
+def test_the_bank_check_is_wired_into_the_exit_status(
+    tmp_path: Path, monkeypatch, capsys, args: tuple[str, ...], alert: str | None,
+) -> None:
+    """Pinned rule, pinned wiring: main() reads the bank only when asked, reads the --bank-dir it
+    is given (its newest copy 500 minutes old) and otherwise the default path under the cwd (700
+    minutes old), and a stale bank makes an otherwise green run exit 1."""
+    _bank(tmp_path, {"bank_given": 500})
+    _bank(tmp_path, {"bank_default": 700}, tmp_path / "data" / "salvage" / "rolling")
+    assert _main(monkeypatch, tmp_path, *args) == (0 if alert is None else 1)
     output = capsys.readouterr().out
-    assert ("ALERT: the rolling checkpoint bank's newest copy (bank_newest) is 500 min old" in output) == bool(code)
-    assert ("ALERTS PRESENT" in output) == bool(code)
+    if alert is None:
+        assert "ALERT" not in output
+        assert "all invariants green" in output
+    else:
+        assert f"ALERT: the rolling checkpoint bank's newest copy {alert}" in output
+        assert "ALERTS PRESENT" in output
+
+
+def test_a_bank_dir_without_the_age_flag_is_refused(tmp_path: Path, monkeypatch, capsys) -> None:
+    """Follow-up review r3 m2: accepted and ignored, --bank-dir alone read as a watched bank, and a
+    600-minute-stale bank printed green with exit 0. It is now a usage error (exit 2)."""
+    _bank(tmp_path, {"bank_newest": 600})
+    assert _main(monkeypatch, tmp_path, "--bank-dir", "rolling") == 2
+    captured = capsys.readouterr()
+    assert "--bank-dir does nothing without --bank-max-age-min" in captured.err
+    assert "all invariants green" not in captured.out
