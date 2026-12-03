@@ -90,6 +90,13 @@ EXIT_PAUSE_ABANDONED=6
 # does NOT source that library, because a long-running loop must not gain a new
 # way to die at startup for a file it never needed before.
 EXIT_RECOVER_REFUSED=7
+# recover_stall.sh's other refusal: a process in its way belongs to ANOTHER
+# checkout's run (the shared pid file names that checkout's driver, or two
+# checkouts share one server root). Nothing was killed or restarted; retrying
+# cannot help, so the cooldown stays armed. Kept in step with
+# CAE_NOT_THIS_RUN_EXIT in scripts/run_session_lib.sh (pinned by
+# tests/test_recover_stall_guard.py), for the same reason as above.
+EXIT_RECOVER_NOT_THIS_RUN=8
 # Last state we ALERTED on, so a persisting condition alerts ONCE per episode
 # rather than once per poll. The 2026-08-08 outage wrote 27 identical STOPPED
 # lines over 4h32m; a file that repeats itself every 10 minutes is a log, not
@@ -263,6 +270,10 @@ while true; do
                 # fix it, and only a human removing the marker will.
                 alert_once "$LAST_ESCALATE_F" "REFUSED-$STATE" \
                     "AUTO-RECOVER REFUSED by recover_stall.sh (rc=$recover_rc, an operator stop/pause marker is present) — production stays DOWN until a human clears it: $MSG" || true
+            elif [ "$recover_rc" = "$EXIT_RECOVER_NOT_THIS_RUN" ]; then
+                echo "$(stamp) recover_stall.sh REFUSED (rc=$recover_rc): another checkout's run is in the way (see its REFUSING line above); nothing killed or restarted" >> "$LOGF"
+                alert_once "$LAST_ESCALATE_F" "NOT-THIS-RUN-$STATE" \
+                    "AUTO-RECOVER REFUSED by recover_stall.sh (rc=$recover_rc, another checkout's run shares this run's pid file or server root) — NEEDS HUMAN: $MSG" || true
             fi
         fi
     fi

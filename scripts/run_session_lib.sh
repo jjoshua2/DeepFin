@@ -4,19 +4,31 @@
 # command lines (a bare `ray stop` / `pkill -f raylet` hits every Ray job on
 # the host; #1675 review). Sourced, never executed.
 
+# Exit status of a recovery that refuses because a process in its way belongs
+# to ANOTHER checkout's run (the shared pid file names that checkout's driver,
+# or two checkouts share one server root). Distinct from the guard's 7 (an
+# operator marker), so the watchdog can say which one it was.
+CAE_NOT_THIS_RUN_EXIT=8
+
+# " PID PPID ... 1 " for the calling shell and every ancestor: never signalled.
+cae_self_and_ancestors() {
+    local self=" $$ " q=$$
+    while [ "$q" -gt 1 ]; do
+        q=$(sed 's/.*) //' "/proc/$q/stat" 2>/dev/null | cut -d' ' -f2) || break
+        [ -n "$q" ] || break
+        self="$self$q "
+    done
+    echo "$self"
+}
+
 # PIDs in session $1, never the calling shell or its ancestors. `train.sh
 # start` launches the driver with `setsid`, so its PID is the session id of
 # everything it spawns that does not call setsid itself: the Ray head
 # ray.init() starts, every `ray::` worker, the trial's server, broker and
 # selfplay workers. The session id survives the leader's death.
 cae_session_pids() {
-    local sid="$1" self=" $$ " q d st
-    q=$$
-    while [ "$q" -gt 1 ]; do
-        q=$(sed 's/.*) //' "/proc/$q/stat" 2>/dev/null | cut -d' ' -f2) || break
-        [ -n "$q" ] || break
-        self="$self$q "
-    done
+    local sid="$1" self d st
+    self=$(cae_self_and_ancestors)
     for d in /proc/[0-9]*; do
         case "$self" in *" ${d#/proc/} "*) continue ;; esac
         st=$(sed 's/.*) //' "$d/stat" 2>/dev/null) || continue
@@ -42,17 +54,6 @@ cae_has_module() {
 cae_is_checkout_driver() {
     [ "$(readlink "/proc/$1/cwd" 2>/dev/null)" = "$2" ] || return 1
     cae_has_module "$1" chess_anti_engine.run
-}
-
-# True when session $1 still holds a chess_anti_engine process (server, broker,
-# worker or driver): the proof that a dead driver's session is a run's.
-cae_session_holds_run() {
-    local p a
-    for p in $(cae_session_pids "$1"); do
-        a=$(tr '\0' ' ' 2>/dev/null < "/proc/$p/cmdline") || continue
-        case "$a" in *"-m chess_anti_engine."*) return 0 ;; esac
-    done
-    return 1
 }
 
 # Session id of PID $1 (empty when it is gone).
@@ -92,5 +93,31 @@ cae_server_root_pids() {
                 done ;;
             esac
         done
+    done
+}
+
+# The checkout whose run PID $1 belongs to, from the CAE_RUN_CHECKOUT entry that
+# `train.sh start` puts in the DRIVER's environment only (never its own or the
+# observers'). Every descendant inherits it: the Ray head and its workers, the
+# trial's server, broker and selfplay workers, compile subprocesses, and it
+# survives the driver's death and a re-parent to init. Empty when absent or
+# unreadable (another uid's environ is not readable: such a process is never
+# claimed by this tag).
+cae_run_tag() {
+    local e=() v
+    mapfile -d '' -t e 2>/dev/null < "/proc/$1/environ" || return 0
+    for v in "${e[@]}"; do
+        case "$v" in CAE_RUN_CHECKOUT=*) echo "${v#CAE_RUN_CHECKOUT=}"; return 0 ;; esac
+    done
+}
+
+# PIDs tagged as checkout $1's run (cae_run_tag), never the caller or its ancestors.
+cae_tagged_pids() {
+    local d p self
+    self=$(cae_self_and_ancestors)
+    for d in /proc/[0-9]*; do
+        p=${d#/proc/}
+        case "$self" in *" $p "*) continue ;; esac
+        if [ "$(cae_run_tag "$p")" = "$1" ]; then echo "$p"; fi
     done
 }

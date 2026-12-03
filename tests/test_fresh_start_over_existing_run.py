@@ -114,14 +114,20 @@ _STUBS = """
 running() { return 1; }
 check_c_extensions() { :; }
 clear_pause_markers() { :; }
-start_observers() { :; }
+start_observers() { echo "OBSERVERS TAG=${CAE_RUN_CHECKOUT-}" >> "$CALL_LOG"; }
 rm() { :; }
-setsid() { echo "LAUNCH $*" >> "$CALL_LOG"; }
+setsid() { echo "LAUNCH $* TAG=${CAE_RUN_CHECKOUT-} LIVE=$CHESS_ANTI_ENGINE_LIVE_CONFIG" >> "$CALL_LOG"; }
 """
 
 
 def _start(tmp_path: Path, args: list[str], *, yaml_work_dir: Path,
            train_work_dir: str | None) -> tuple[int, str, list[str]]:
+    rc, out, calls = _start_calls(tmp_path, args, yaml_work_dir=yaml_work_dir, train_work_dir=train_work_dir)
+    return rc, out, [c for c in calls if c.startswith("LAUNCH ")]
+
+
+def _start_calls(tmp_path: Path, args: list[str], *, yaml_work_dir: Path,
+                 train_work_dir: str | None) -> tuple[int, str, list[str]]:
     cfg = tmp_path / "cfg.yaml"
     cfg.write_text(f"work_dir: {yaml_work_dir}\n", encoding="utf-8")
     log = tmp_path / "calls.log"
@@ -129,6 +135,7 @@ def _start(tmp_path: Path, args: list[str], *, yaml_work_dir: Path,
     script = "\n".join([
         f'CONFIG="{cfg}"', f'LOG="{tmp_path / "train.log"}"', f'PIDFILE="{tmp_path / "pid"}"',
         f'STOP_MARKER="{tmp_path / "stop"}"', f'WORK_DIR="{tmp_path / "unused_default"}"',
+        "_LIVE_CONFIG_DERIVED=1", f'export CHESS_ANTI_ENGINE_LIVE_CONFIG="{cfg}"',
         _STUBS, _function("resolve_work_dir"), _function("start"),
         "start " + " ".join(f"'{a}'" for a in args) + " || exit $?", "wait",
     ])
@@ -370,3 +377,67 @@ def test_an_abbreviated_work_dir_option_is_refused(tmp_path: Path, spelling: str
     assert rc != 0
     assert launches == []
     assert "spell the work dir option out as --work-dir" in out
+
+
+def _override_yaml(tmp_path: Path, work_dir: Path) -> Path:
+    cfg = tmp_path / "override.yaml"
+    cfg.write_text(f"work_dir: {work_dir}\n", encoding="utf-8")
+    return cfg
+
+
+@pytest.mark.parametrize("form", ["split", "equals"])
+def test_a_forwarded_config_with_state_resumes(tmp_path: Path, form: str) -> None:
+    """REVIEW REPRO (#1690, Codex 4780126866): run.py loads the LAST --config, so a
+    forwarded one decides the work dir. `start --resume --config <override with
+    state>` was refused because train.sh probed its own yaml's (empty) dir."""
+    run = tmp_path / "run"
+    _with_state(run)
+    ov = _override_yaml(tmp_path, run)
+    cfg_args = ["--config", str(ov)] if form == "split" else [f"--config={ov}"]
+    for args in (["--resume", *cfg_args], cfg_args):
+        rc, out, launches = _start(tmp_path, args, yaml_work_dir=tmp_path / "empty", train_work_dir=None)
+        assert rc == 0, (args, out)
+        assert "--resume" in launches[0], (args, launches)
+        # run.py gets that yaml, once, and the instruments follow it.
+        assert launches[0].count("--config") == 1, launches
+        assert f"--config {ov} " in launches[0], launches
+        assert f"LIVE={ov}" in launches[0], launches
+
+
+def test_a_forwarded_config_naming_a_new_dir_starts_fresh(tmp_path: Path) -> None:
+    """REVIEW REPRO: `start --config <override, new dir>` with state in the default
+    yaml's dir added --resume, and run.py then failed in the background while
+    train.sh exited 0."""
+    yaml_run = tmp_path / "run"
+    _with_state(yaml_run)
+    ov = _override_yaml(tmp_path, tmp_path / "new")
+    rc, out, launches = _start(tmp_path, ["--config", str(ov)], yaml_work_dir=yaml_run, train_work_dir=None)
+    assert rc == 0, out
+    assert "--resume" not in launches[0], launches
+    rc, out, launches = _start(tmp_path, ["--resume", "--config", str(ov)], yaml_work_dir=yaml_run,
+                               train_work_dir=None)
+    assert rc != 0, (rc, out)
+    assert launches == []
+    assert "nothing to resume" in out, out
+
+
+@pytest.mark.parametrize("spelling", ["--conf", "--c", "--confi=/x.yaml"])
+def test_an_abbreviated_config_option_is_refused(tmp_path: Path, spelling: str) -> None:
+    args = [spelling, str(tmp_path / "x.yaml")] if "=" not in spelling else [spelling]
+    rc, out, launches = _start(tmp_path, args, yaml_work_dir=tmp_path / "yaml_run", train_work_dir=None)
+    assert rc != 0
+    assert launches == []
+    assert "spell the config option out as --config" in out
+
+
+def test_only_the_driver_carries_the_run_tag(tmp_path: Path) -> None:
+    """recover_stall.sh finds a dead driver's orphans by CAE_RUN_CHECKOUT: the
+    driver gets this checkout's root; the observers (whose watchdog runs
+    recovery) must not, and train.sh drops one inherited from its caller."""
+    rc, out, calls = _start_calls(tmp_path, [], yaml_work_dir=tmp_path / "new", train_work_dir=None)
+    assert rc == 0, out
+    launch = next(c for c in calls if c.startswith("LAUNCH "))
+    assert f"TAG={REPO.resolve()} " in launch, launch
+    assert "OBSERVERS TAG=" in calls, calls
+    assert "OBSERVERS TAG=/" not in "\n".join(calls), calls
+    assert re.search(r"^unset CAE_RUN_CHECKOUT$", TRAIN_SH.read_text(), re.M)

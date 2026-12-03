@@ -36,6 +36,9 @@ AUTO_BEST_REGRET_DIR="${TRAIN_AUTO_BEST_REGRET_DIR:-data/best_regret_checkpoints
 cd "$(dirname "$0")/.."
 # shellcheck source=scripts/run_session_lib.sh
 . scripts/run_session_lib.sh
+# The run tag goes on the driver alone (see start()); inherited from a caller it
+# would tag this script's observers too, and recovery would kill them as the run.
+unset CAE_RUN_CHECKOUT
 
 # ⚑ LOAD-BEARING (audit R3). torch's `cuda.is_available()` takes one of two
 # paths: with this set it asks NVML, without it it calls `cudaGetDeviceCount`,
@@ -82,6 +85,8 @@ case "$CONFIG" in
     /*) _live_config_path="$CONFIG" ;;
     *)  _live_config_path="$PWD/$CONFIG" ;;
 esac
+_LIVE_CONFIG_DERIVED=0
+[ -n "${CHESS_ANTI_ENGINE_LIVE_CONFIG:-}" ] || _LIVE_CONFIG_DERIVED=1
 export CHESS_ANTI_ENGINE_LIVE_CONFIG="${CHESS_ANTI_ENGINE_LIVE_CONFIG:-$_live_config_path}"
 unset _live_config_path
 
@@ -129,9 +134,11 @@ restart_training() {
 }
 
 # WORK_DIR := the directory run.py will use, resolved ONCE the way run.py
-# resolves it: a forwarded `--work-dir` wins, else the yaml's `work_dir`
-# (argparse defaults come from the yaml, `ap.set_defaults(**cfg_defaults)`),
-# else run.py's default `runs`; relative to the repo root (the cwd here).
+# resolves it: a forwarded `--work-dir` wins, else the `work_dir` of the yaml
+# run.py loads ($CONFIG, which start() has already set to a forwarded
+# `--config`; argparse defaults come from that yaml,
+# `ap.set_defaults(**cfg_defaults)`), else run.py's default `runs`; relative
+# to the repo root (the cwd here).
 # $TRAIN_WORK_DIR, when set, must name the same directory or start refuses.
 # Every later use (state probe, resume decision, observers) reads this value.
 resolve_work_dir() {
@@ -167,9 +174,12 @@ start() {
     # --salvage-seed-pool-dir so auto-resume only kicks in when the caller
     # didn't specify intent. This prevents silently starting a fresh trial and
     # dropping a live one when restarting after a stop.
-    local extra_args=() has_resume=0 has_salvage=0 fresh=0 cli_wd="" next_wd=0
+    local extra_args=() has_resume=0 has_salvage=0 fresh=0 cli_wd="" next_wd=0 next_cfg=0
     for a in "$@"; do
         if [ "$next_wd" = 1 ]; then cli_wd="$a"; next_wd=0; extra_args+=("$a"); continue; fi
+        # A forwarded --config is the yaml run.py loads (its pre-parse keeps the
+        # LAST --config, and ours comes first): it becomes $CONFIG, passed once.
+        if [ "$next_cfg" = 1 ]; then CONFIG="$a"; next_cfg=0; continue; fi
         case "$a" in
             --work-dir)              next_wd=1; extra_args+=("$a") ;;
             --work-dir=*)            cli_wd="${a#--work-dir=}"; extra_args+=("$a") ;;
@@ -178,12 +188,31 @@ start() {
                 # this parser would not, and would probe the wrong directory.
                 echo "Refusing: spell the work dir option out as --work-dir (got '$a')." >&2
                 return 1 ;;
+            --config)                next_cfg=1 ;;
+            --config=*)              CONFIG="${a#--config=}" ;;
+            --c|--co|--con|--conf|--confi|--c=*|--co=*|--con=*|--conf=*|--confi=*)
+                # Same for --config (`--c` is ambiguous to run.py and fails in
+                # the background; the rest it takes as --config).
+                echo "Refusing: spell the config option out as --config (got '$a')." >&2
+                return 1 ;;
             --fresh)                 fresh=1 ;;
             --resume)                has_resume=1; extra_args+=("$a") ;;
             --salvage-seed-pool-dir) has_salvage=1; extra_args+=("$a") ;;
             *)                       extra_args+=("$a") ;;
         esac
     done
+    if [ "$next_cfg" = 1 ] || [ "$next_wd" = 1 ]; then
+        echo "Refusing: --config / --work-dir needs a value." >&2
+        return 1
+    fi
+    # Offline instruments follow the yaml the run actually loads, unless the
+    # operator pointed them elsewhere.
+    if [ "$_LIVE_CONFIG_DERIVED" = 1 ]; then
+        case "$CONFIG" in
+            /*) export CHESS_ANTI_ENGINE_LIVE_CONFIG="$CONFIG" ;;
+            *)  export CHESS_ANTI_ENGINE_LIVE_CONFIG="$PWD/$CONFIG" ;;
+        esac
+    fi
     # run.py takes its work_dir from --work-dir or the yaml, never from
     # $TRAIN_WORK_DIR: resolve it once, so the auto-resume test below looks
     # where the run will start (else: a fresh start over, and pruning of,
@@ -240,6 +269,9 @@ start() {
     # process instead of polluting the parent's CUDA context, and lets
     # candidates benchmark concurrently. FX_GRAPH_CACHE persists traced
     # graphs across runs alongside the kernel cache.
+    # CAE_RUN_CHECKOUT tags the driver and, by inheritance, every process it
+    # spawns: recover_stall.sh identifies a dead driver's orphans by it.
+    CAE_RUN_CHECKOUT="$(pwd -P)" \
     PYTHONPATH=. \
     TORCHINDUCTOR_COMPILE_THREADS="${TORCHINDUCTOR_COMPILE_THREADS:-16}" \
     TORCHINDUCTOR_AUTOTUNE_IN_SUBPROC="${TORCHINDUCTOR_AUTOTUNE_IN_SUBPROC:-1}" \

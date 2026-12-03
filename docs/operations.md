@@ -142,7 +142,10 @@ direct `run.py --resume` refusal is in its log. Before #1685 it started fresh, w
 `salvage_seed_pool_dir` set seeds a new trial from the pool.
 
 `train.sh start` resolves `WORK_DIR` once, the way `run.py` does: a forwarded
-`--work-dir` wins, else the yaml's `work_dir`, else `runs`. It **refuses** when
+`--work-dir` wins, else the `work_dir` of the yaml `run.py` loads (a forwarded `--config`
+wins over `TRAIN_CONFIG`/the default, as `run.py` keeps the last `--config`; it is passed
+once and `CHESS_ANTI_ENGINE_LIVE_CONFIG` follows it unless set by the operator), else
+`runs`. Abbreviated `--work-dir`/`--config` spellings are refused. It **refuses** when
 `TRAIN_WORK_DIR` is set and names another directory, so setting `TRAIN_WORK_DIR` alone no
 longer selects a run dir: point the yaml (or `--work-dir`) at it. The resolved value drives
 the state probe, the resume decision and the observers (#1690). Before, the auto-resume
@@ -172,17 +175,37 @@ stopped. The helpers live in `scripts/run_session_lib.sh`.
 
 `scripts/recover_stall.sh` (the watchdog's unattended recovery) uses the same rules
 instead of `pkill -9 -f` over `chess_anti_engine.run`, `raylet`, `gcs_server` and more,
-host-wide. It kills:
+host-wide. It kills only processes **individually** identified as this run's:
 - this checkout's drivers (the pid file's, and any other alive with cwd = this checkout);
-- the run's server, broker and workers by parsed argv naming the run's server root (from
-  the yaml), which finds orphans even with no pid file;
-- the members of a session whose leader is such a driver or is gone (a dead driver's
-  Ray daemons). A session led by anything else alive (a terminal) is never swept.
+- the members of the session such a driver leads while it is alive (its Ray head and
+  workers; a live PID is not reused, so every member descends from it);
+- processes tagged `CAE_RUN_CHECKOUT=<this checkout>`: `train.sh start` puts the tag in the
+  driver's environment only, every descendant inherits it, so a dead driver's Ray daemons
+  and workers are found wherever they were re-parented;
+- the run's server, broker and workers by parsed argv naming the run's server root
+  (resolved from the yaml as the launch resolves it, including the `/mnt/c/chess_active/`
+  mapping), when they are tagged with this checkout, or untagged with cwd = this checkout
+  and not in a session led by another checkout's live driver.
 
-A pid file naming another checkout's live driver refuses (exit 1); one naming a live
-process that is no driver (a reused PID) is logged as stale and ignored. It re-checks
-the intentional-stop marker right before its `train.sh start`: a stop issued during its
-GPU wait of up to ~5 min now prevents the restart (exit 7).
+A session is never swept by its id alone: a dead driver's or a dead terminal's session
+holds whatever was started from it, and an untagged process there survives (the log lists
+what was left). Runs started before the tag existed: a dead driver's untagged Ray daemons
+are left (logged); restart them by hand if they hold the GPU.
+
+**Refusals** (nothing killed, nothing restarted; lines in `scratchpad/recover_stall.log`,
+also in `scratchpad/watchdog.log` when the watchdog ran it):
+
+| exit | log line starts | meaning / action |
+|---|---|---|
+| 7 | `REFUSING (exit 7): intentional stop marker ... appeared or changed during recovery` (or the guard's marker refusal) | an operator stop/pause marker; the watchdog rolls its cooldown back and alerts `AUTO-RECOVER REFUSED ... marker` |
+| 8 | `REFUSING (exit 8): pidfile pid=N is a chess_anti_engine.run driver of another checkout (cwd=...)` | the shared `/tmp/chess_training.pid` names another checkout's live run: stop it from its own checkout |
+| 8 | `REFUSING (exit 8): processes on this run's server root R belong to another checkout: pid=N(tag=...)/(session leader S is a driver in ...)/(cwd=...)` | two checkouts share one server root (an absolute `distributed_server_root_override` in both yamls): give each its own root, or stop the other run |
+| 2 | usage / guard library errors | fix the invocation |
+
+On exit 8 the watchdog logs `recover_stall.sh REFUSED (rc=8): another checkout's run is in
+the way`, alerts `AUTO-RECOVER REFUSED ... NEEDS HUMAN` once, and keeps its cooldown armed.
+It re-checks the intentional-stop marker right before its `train.sh start`: a stop issued
+during its GPU wait of up to ~5 min prevents the restart (exit 7).
 
 `scripts/bench_batch_wait.sh` repoints every key its run writes to (`work_dir`, the
 server and replay roots, the worker cache, the harvest file) into a scratch dir, passes
