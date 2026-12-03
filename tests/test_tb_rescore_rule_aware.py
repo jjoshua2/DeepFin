@@ -34,6 +34,12 @@ from chess_anti_engine.tablebase import (
     rule_aware_rescore_path,
 )
 from chess_anti_engine.utils import syzygy_config
+from chess_anti_engine.utils.syzygy import (
+    TABLEBASE_SUFFIXES,
+    require_complete_table_set,
+    tables_missing_a_half,
+    tables_missing_dependencies,
+)
 from chess_anti_engine.utils.syzygy_config import (
     SYZYGY_RESCORE_MODES,
     effective_rescore_path,
@@ -234,6 +240,95 @@ def test_a_rule_aware_table_set_must_hold_wdl_and_dtz_for_every_table(tmp_path: 
     require_rule_aware_tables(SimpleNamespace(syzygy_rescore_mode="last_wdl", syzygy_rescore_path=None,
                                               syzygy_path=wdl_only))
     assert rule_aware_rescore_path(SimpleNamespace(syzygy_rescore_mode="last_wdl", syzygy_path=TB)) is None
+
+
+def test_a_rule_aware_table_set_must_hold_every_table_its_tables_reach(tmp_path: Path) -> None:
+    # #1616 round-3 review m1: a probe resolves captures and the rule's DTZ
+    # probe follows promotions, so a set with both files for KPvK but none of
+    # the tables a promotion reaches passes the round-2 check and decides
+    # nothing. syzygy_rescore_path replaces syzygy_path, so 7-man directories
+    # listed alone are the realistic way to get here.
+    def table_dir(name: str, tables: list[str]) -> str:
+        d = tmp_path / name
+        d.mkdir()
+        for table in tables:
+            for suffix in TABLEBASE_SUFFIXES:
+                (d / f"{table}{suffix}").write_bytes((Path(TB) / f"{table}{suffix}").read_bytes())
+        return str(d)
+
+    kpk_only = table_dir("kpk", ["KPvK"])
+    start = chess.Board("8/4P3/8/8/8/2K5/8/k7 w - - 0 1")
+    assert rescore_game_rule_aware(start, [], "1/2-1/2", TB).result == "1-0"
+    silent = rescore_game_rule_aware(start, [], "1/2-1/2", kpk_only)
+    assert (silent.reason, silent.probed_positions) == ("no_deciding_position", 0)
+
+    assert tables_missing_a_half(kpk_only) == []  # both files: the round-2 check alone passes it
+    assert tables_missing_dependencies(kpk_only) == ["KBvK", "KNvK", "KQvK", "KRvK"]
+
+    def game(path: str, mode: str = "rule_aware") -> SimpleNamespace:
+        return SimpleNamespace(syzygy_rescore_mode=mode, syzygy_rescore_path=path, syzygy_path=TB)
+
+    with pytest.raises(ValueError, match=r"lacks 4 smaller table\(s\).*\(KBvK, KNvK, KQvK, KRvK\)"):
+        require_rule_aware_tables(game(kpk_only))  # the full play tables do not help
+    # The full fixture is closed (its tables reach only KvK), and so is KPvK
+    # listed with the tables it reaches from another directory. Files that
+    # are not table names (python-chess does not load them) are ignored.
+    rest = table_dir("rest", ["KBvK", "KNvK", "KQvK", "KRvK"])
+    (Path(rest) / "notes.rtbw").write_text("")
+    (Path(rest) / "notes.rtbz").write_text("")
+    for closed in (TB, f"{kpk_only}:{rest}"):
+        assert tables_missing_dependencies(closed) == []
+        require_rule_aware_tables(game(closed))
+    assert rescore_game_rule_aware(start, [], "1/2-1/2", f"{kpk_only}:{rest}").result == "1-0"
+    require_rule_aware_tables(game(kpk_only, mode="last_wdl"))  # off outside rule_aware
+
+
+def test_the_documented_production_pair_passes_both_table_checks(tmp_path: Path) -> None:
+    # The checks read names only, so empty files named from the standard
+    # 3-4-5-6-man manifest stand in for the production pair (the real tables
+    # are not in CI). docs/development.md#tablebases: syzygy_3-4-5 holds the
+    # 3-6-man WDL and 3-5-man DTZ, syzygy_6 the 6-man DTZ; the 2026-08-07
+    # ledger inventory has both 6-man halves in syzygy_6. Either layout is a
+    # complete, closed set; syzygy_3-4-5 alone is not, nor a 7-man directory
+    # listed without the pair.
+    import re
+
+    manifest = Path(__file__).resolve().parents[1] / "chess_anti_engine" / "tb" / "syzygy_standard_3-4-5-6.md5"
+    names = re.findall(r"^[0-9a-fA-F]{32} [ *]?(\S+\.rtb[wz])$", manifest.read_text(), flags=re.MULTILINE)
+    assert len(names) == 1020
+
+    def men(name: str) -> int:
+        return len(name.split(".")[0]) - 1  # "KQvK" -> 3
+
+    def layout(root: str, six_man_wdl_in_syzygy_6: bool) -> str:
+        small, six = tmp_path / root / "syzygy_3-4-5", tmp_path / root / "syzygy_6"
+        small.mkdir(parents=True)
+        six.mkdir()
+        for name in names:
+            in_six = men(name) == 6 and (name.endswith(".rtbz") or six_man_wdl_in_syzygy_6)
+            (six if in_six else small).joinpath(name).write_bytes(b"")
+            if six_man_wdl_in_syzygy_6 and men(name) == 6 and name.endswith(".rtbw"):
+                small.joinpath(name).write_bytes(b"")  # the ledger layout keeps it in both
+        return f"{small}:{six}"
+
+    for root, ledger in (("docs", False), ("ledger", True)):
+        pair = layout(root, ledger)
+        assert tables_missing_a_half(pair) == [], root
+        assert tables_missing_dependencies(pair) == [], root
+        require_complete_table_set(pair, what="syzygy_path")
+        small = pair.split(":")[0]
+        with pytest.raises(ValueError, match="365 table"):
+            require_complete_table_set(small, what="syzygy_path")
+    files = sum(len(list((tmp_path / root).rglob("*.rtb?"))) for root in ("docs", "ledger"))
+    assert files == 1020 + 1385  # docs layout, ledger layout: over a thousand either way
+
+    seven = tmp_path / "seven"
+    seven.mkdir()
+    for suffix in TABLEBASE_SUFFIXES:  # no pawns: captures reach only 6-man tables
+        (seven / f"KQRBvKQR{suffix}").write_bytes(b"")
+    with pytest.raises(ValueError, match="smaller table"):
+        require_complete_table_set(str(seven), what="syzygy_rescore_path")
+    require_complete_table_set(f"{layout('with7', False)}:{seven}", what="syzygy_rescore_path")
 
 
 # ── config validation (torch-free) ───────────────────────────────────────────
@@ -806,6 +901,14 @@ def test_offline_script_refuses_a_tablebase_blind_table_set(
         (wdl_only / f.name).write_bytes(f.read_bytes())
     assert main(["--games", str(games), "--tables", str(wdl_only), "--draw-rule", "threefold", "--out", str(out)]) == 2
     assert "WDL file but no DTZ file" in capsys.readouterr().err
+    # Round-3 m1: both files for KPvK alone, whose promotions reach tables
+    # the set lacks.
+    kpk_only = tmp_path / "kpk"
+    kpk_only.mkdir()
+    for f in ("KPvK.rtbw", "KPvK.rtbz"):
+        (kpk_only / f).write_bytes((Path(TB) / f).read_bytes())
+    assert main(["--games", str(games), "--tables", str(kpk_only), "--draw-rule", "threefold", "--out", str(out)]) == 2
+    assert "lacks 4 smaller table(s)" in capsys.readouterr().err
     assert not out.exists()
     assert main(["--games", str(games), "--tables", TB, "--draw-rule", "threefold", "--out", str(out)]) == 0
     assert json.loads(out.read_text())["result"] == "1-0"

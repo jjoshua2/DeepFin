@@ -348,15 +348,25 @@ code does not do this for you: several scripts default to no tablebases (below).
   game's `draw_rule` (`claimable_outcome.outcome_for_rule`; off the strict route
   that is always `threefold`, never the claimable rule), on `syzygy_rescore_path`
   (default `syzygy_path`), which may be a larger table set than the worker played
-  with. It adds no rule. The shard stamp becomes `<syzygy_outcome_mode>+rule_aware`.
+  with. `syzygy_rescore_path` REPLACES `syzygy_path` as the rescore's table set
+  rather than adding to it, so a larger set lists the 3–6-man directories too
+  (for example the production pair followed by the 7-man directories). It adds no
+  rule. The shard stamp becomes `<syzygy_outcome_mode>+rule_aware`.
   - The loader refuses a yaml that writes `syzygy_rescore_path` without
     `rule_aware`, `rule_aware` without any table path, and `rule_aware` on the
     strict route. Before any game, `play_batch` refuses a `rule_aware` table set
-    with a directory holding no tablebase files, or a table with only one of its
-    `.rtbw`/`.rtbz` files (directories taken together;
-    `tablebase.require_rule_aware_tables`). The rule needs both probes, so a
-    WDL-only table (common in 7-man installs, and in an alias directory with more
-    WDL than DTZ) would otherwise be skipped silently. The worker log names the
+    with a directory holding no tablebase files, a table with only one of its
+    `.rtbw`/`.rtbz` files, or a table whose captures or promotions reach a smaller
+    table the set lacks (directories taken together;
+    `tablebase.require_rule_aware_tables`). The rule needs both probes, and a
+    probe resolves captures and follows promotions, so a WDL-only table (common in
+    7-man installs, and in an alias directory with more WDL than DTZ), or 7-man
+    directories listed without the smaller tables, would otherwise be skipped
+    silently. The production pair passes both checks if every worker host holds
+    the documented layout; before enabling, run
+    `chess_anti_engine.utils.syzygy.tables_missing_a_half` and
+    `tables_missing_dependencies` on the pair on each worker host and expect `[]`
+    from both. The worker log names the
     table set; simple_rl/finite provenance records it per game
     (`tablebase_rescore_tables`).
   - Both keys are restart-only, like `syzygy_outcome_mode`: a live edit is
@@ -379,8 +389,8 @@ code does not do this for you: several scripts default to no tablebases (below).
     logs. It needs `--draw-rule`, the rule the games were played under; simple_rl
     rows do not record it, so pass the collect's `manifest.json` as
     `--collect-manifest` and the script refuses a mismatch. It also refuses
-    `--tables` with a directory without tablebase files, or a table without both
-    its WDL and DTZ files.
+    `--tables` with a directory without tablebase files, a table without both
+    its WDL and DTZ files, or a set missing a smaller table its tables reach.
 
 ## Grok wrapper artifact directories
 

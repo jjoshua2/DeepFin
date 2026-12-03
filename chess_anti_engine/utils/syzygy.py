@@ -119,14 +119,11 @@ def require_tablebases(syzygy_path: str | None, *, what: str = "SyzygyPath") -> 
     )
 
 
-def tables_missing_a_half(syzygy_path: str | None) -> list[str]:
-    """Tables of ``syzygy_path`` that have only one of their two files.
+def _table_stems(syzygy_path: str | None) -> tuple[set[str], set[str]]:
+    """Table names with a ``.rtbw`` file, and with a ``.rtbz`` file, over every component.
 
-    The components are taken TOGETHER (production keeps the 6-man DTZ in a
-    directory of its own, next to the 6-man WDL), and a table counts when one
-    component holds its ``.rtbw`` and none holds its ``.rtbz``, or the reverse.
-    Sorted table names (``"KRPvKR"``); an unreadable component adds nothing,
-    which :func:`require_tablebases` reports on its own.
+    An unreadable component adds nothing, which :func:`require_tablebases`
+    reports on its own.
     """
     wdl: set[str] = set()
     dtz: set[str] = set()
@@ -141,11 +138,43 @@ def tables_missing_a_half(syzygy_path: str | None) -> list[str]:
                         (wdl if ext == ".rtbw" else dtz).add(stem)
         except OSError:
             continue
+    return wdl, dtz
+
+
+def tables_missing_a_half(syzygy_path: str | None) -> list[str]:
+    """Tables of ``syzygy_path`` that have only one of their two files.
+
+    The components are taken TOGETHER (production keeps the 6-man DTZ in a
+    directory of its own, next to the 6-man WDL), and a table counts when one
+    component holds its ``.rtbw`` and none holds its ``.rtbz``, or the reverse.
+    Sorted table names (``"KRPvKR"``).
+    """
+    wdl, dtz = _table_stems(syzygy_path)
     return sorted(wdl ^ dtz)
 
 
-def require_wdl_and_dtz(syzygy_path: str | None, *, what: str) -> None:
-    """:func:`require_tablebases`, and every table with BOTH its WDL and DTZ file.
+def tables_missing_dependencies(syzygy_path: str | None) -> list[str]:
+    """Tables that a table of ``syzygy_path`` reaches by a capture or a promotion, and no component holds.
+
+    python-chess resolves every capture when it probes a position (``probe_wdl``
+    probes each capture's successor table), and a DTZ probe follows promotions,
+    so a position whose table is present still raises when a table it reaches
+    is not. ``chess.syzygy.all_dependencies`` gives that closure, ``KvK``
+    excluded. Sorted table names; ``[]`` for a closed set such as the complete
+    3-6-man production pair, or a set of 7-man directories listed with it.
+    """
+    # Local import: `python3 -m chess_anti_engine.utils.syzygy` runs from
+    # `scripts/monitor_fen.sh` with its errors discarded, so this module's own
+    # import must not need python-chess.
+    import chess.syzygy
+
+    wdl, dtz = _table_stems(syzygy_path)
+    present = {stem for stem in wdl | dtz if chess.syzygy.is_tablename(stem)}
+    return sorted(set(chess.syzygy.all_dependencies(present)) - present)
+
+
+def require_complete_table_set(syzygy_path: str | None, *, what: str) -> None:
+    """:func:`require_tablebases`, every table with BOTH files, and every table it reaches.
 
     For a consumer that decides a position only from both probes, such as the
     shared 50-move rule (``tablebase.rule50_match_status_given``): a table
@@ -153,6 +182,11 @@ def require_wdl_and_dtz(syzygy_path: str | None, *, what: str) -> None:
     skips, so the table would be accepted and then never used. Many larger
     (7-man) installs ship WDL alone, and an alias directory can hold more WDL
     than DTZ, so this is the common way such a path goes quietly wrong.
+
+    The same consumer skips a position whose probe reaches a table the set
+    lacks (:func:`tables_missing_dependencies`). A table set is read on its
+    own and never added to another, so 7-man directories listed without the
+    3-6-man ones are refused here.
     """
     require_tablebases(syzygy_path, what=what)
     half = tables_missing_a_half(syzygy_path)
@@ -163,6 +197,16 @@ def require_wdl_and_dtz(syzygy_path: str | None, *, what: str) -> None:
             f"reverse ({shown}). The 50-move rule needs both, so every position of those tables would be "
             "skipped without a word. Use a table set whose directories, taken together, hold both files "
             "for every table."
+        )
+    unreached = tables_missing_dependencies(syzygy_path)
+    if unreached:
+        shown = ", ".join(unreached[:6]) + (", ..." if len(unreached) > 6 else "")
+        raise ValueError(
+            f"{what}={syzygy_path!r} lacks {len(unreached)} smaller table(s) that its tables reach by a "
+            f"capture or a promotion ({shown}). A probe resolves captures and the 50-move rule's DTZ probe "
+            "follows promotions, so every position that reaches a missing table would be skipped without "
+            "a word. This table set is read on its own, not added to another: list the directories of the "
+            "smaller tables too."
         )
 
 
