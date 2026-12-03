@@ -628,3 +628,24 @@ def test_the_start_bound_is_one_wall_clock_budget_not_one_per_command(over: bool
     else:
         module._release_engine(eng, wedged=False)   # never leave a live engine behind
         pytest.fail(f"started after {time.monotonic() - started:.1f}s against a 2 s start budget")
+
+
+@pytest.mark.parametrize(("now", "expected"), [
+    (90.0, 10.0),     # budget left: returned as is
+    (99.999, 0.001),  # the last sliver is still budget
+    (100.0, None),    # exactly at the deadline: spent
+    (100.5, None),    # past it: spent
+])
+def test_the_start_budget_helper_returns_what_is_left_or_raises_once_spent(
+    monkeypatch: pytest.MonkeyPatch, now: float, expected: float | None,
+) -> None:
+    """Deadline 100 s on the monotonic clock. A spent budget must RAISE (the
+    start-failure path), never return a non-positive or None timeout that
+    python-chess would treat as "no limit"."""
+    module = _module()
+    monkeypatch.setattr(module.time, "monotonic", lambda: now)
+    if expected is not None:
+        assert module._start_budget_left_s(100.0, 2.0) == pytest.approx(expected)
+        return
+    with pytest.raises(TimeoutError, match=r"whole 2\.0s budget"):
+        module._start_budget_left_s(100.0, 2.0)
