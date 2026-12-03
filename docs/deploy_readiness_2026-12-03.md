@@ -118,6 +118,7 @@ bash <<'EOF'
 set -euo pipefail
 DEPLOY=/home/josh/projects/chess-worktrees/deploy-main
 cd "$DEPLOY"
+[ "$(pwd -P)" != /home/josh/projects/chess ] || { echo "REFUSE: this is the live checkout" >&2; exit 2; }
 case "$(git rev-parse --abbrev-ref HEAD)" in ops/live-*) echo "REFUSE: this is a live branch" >&2; exit 2 ;; esac
 python3 scripts/build_production_extensions.py
 PYTHONPATH=. python3 scripts/check_c_extensions_fresh.py --min-gcc-major 15 --require-production-recipe --check-symbols
@@ -224,6 +225,37 @@ EOF
      HDIR=/home/josh/projects/chess/data/harvest
      FROZEN=/home/josh/chess-artifacts/rollback/live_727
      refuse() { echo "REFUSE: $*" >&2; exit 2; }
+     ROOTS="/home/josh/projects/chess/runs/pbt2_small/server /home/josh/chess-artifacts/runs/pbt2_small_resume/server"
+     PORT=45453
+     PIDFILE=/tmp/chess_training.pid
+     SELF=" $$ "; q=$$   # this shell and its ancestors are never "of this run"
+     while [ "$q" -gt 1 ]; do q=$(sed 's/.*) //' "/proc/$q/stat" | cut -d' ' -f2); SELF="$SELF$q "; done
+     own_pids() {  # this run's processes: the driver (pid file); server, broker and workers (their argv names a server root); train.sh's observers
+       if [ -s "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then cat "$PIDFILE"; fi
+       for d in /proc/[0-9]*; do
+         case "$SELF" in *" ${d#/proc/} "*) continue ;; esac
+         a=$(tr '\0' ' ' 2>/dev/null < "$d/cmdline") || continue
+         hit=0
+         for r in $ROOTS; do case "$a" in *"$r"*) hit=1 ;; esac; done
+         case "$a" in *scripts/watchdog_loop.sh*|*scripts/monitor_fen.sh*|*scripts/ratchet_loop.sh*) hit=1 ;; esac
+         if [ "$hit" = 1 ]; then echo "${d#/proc/}"; fi
+       done | sort -u
+     }
+     ray_pids() {  # Ray (host-wide: train.sh's own stop treats Ray the same way)
+       for d in /proc/[0-9]*; do
+         case "$SELF" in *" ${d#/proc/} "*) continue ;; esac
+         a=$(tr '\0' ' ' 2>/dev/null < "$d/cmdline") || continue
+         case "$a" in "ray::"*|*/raylet*|*" raylet "*) echo "${d#/proc/}" ;; esac
+       done | sort -u
+     }
+     require_stopped() {
+       P="$(own_pids) $(ray_pids)"
+       if [ -n "$(echo $P)" ] || [ -n "$(ss -Hltn "( sport = :$PORT )")" ]; then
+         for p in $P; do echo "  alive: $p $(tr '\0' ' ' 2>/dev/null < "/proc/$p/cmdline" | cut -c1-150)" >&2; done
+         [ -z "$(ss -Hltn "( sport = :$PORT )")" ] || echo "  port $PORT is still bound" >&2
+         refuse "processes of this run are alive; run the stop block first"
+       fi
+     }
      listing() {  # sorted path, type, size, mtime, link target (dirs: path only)
        [ -d "$1" ] && [ -n "$(ls -A "$1")" ] || refuse "missing or empty dir: $1"
        (cd "$1" && find . \( -type d -printf '%P d\n' \) -o -printf '%P %y %s %T@ %l\n' | LC_ALL=C sort)
@@ -232,6 +264,7 @@ EOF
        [ -d "$HDIR" ] || refuse "missing dir: $HDIR"
        find "$HDIR" -maxdepth 1 -type f -name 'blindspot_live*' -printf '%f %s %T@\n' | LC_ALL=C sort
      }
+     require_stopped
      [ ! -e "$FROZEN" ] || refuse "$FROZEN already exists; a freeze is never overwritten"
      for d in tune replay server; do listing "$LIVE_RUN/$d" > /dev/null; done
      hlisting > /dev/null
@@ -257,21 +290,41 @@ EOF
      ```
    - A rollback relaunches live code from this **frozen original**, never from a tree main has resumed.
      Main's saved trial config carries `syzygy_outcome_mode`, which live code does not know.
-2. **Resuming from a copy (decision B) is BLOCKED until the driver-derived keys follow the launch.**
-   - Ray's saved trial config freezes three keys that the driver writes and the yaml cannot reach:
-     - `distributed_server_root` (`<live>/runs/pbt2_small/server`);
-     - `distributed_worker_password_file` (`…/server/josh.password`);
-     - `distributed_server_url`.
-   - On a resume, the driver starts the server at the new root, but the trial keeps the old one. The trial
-     builds its inbox and publish dirs from it (`trainable.py:1082-1088`). So workers upload to the new server
-     while the trial ingests and publishes in `<live>`. Expect a stall, or selfplay on a net that never
-     updates, plus writes into the pinned tree.
-   - Reviewer E modelled this with the harness patch step. The code fix is #1685 (overlay the driver-derived keys on resume; refuse a `--resume` with nothing to resume), to be proved with a real `Tuner.restore`.
-   - Until that fix is in the deploy checkout:
-     - either resume **in place** (decision B = no; writes `<live>/runs` as in August);
-     - or wait.
-   - Editing the copied `experiment_state-*.json` by hand is not offered as a workaround: it has not been
-     verified against a real restore.
+2. **#1685 merged and in the deploy checkout, for BOTH decisions (copy and in place).** Ray's saved trial
+   config freezes four values of the launch that created the trial, and the yaml cannot reach them:
+   - `_yaml_config_path` = `<live>/configs/pbt2_small.yaml`. **The trial re-reads the yaml at that path at
+     startup and every iteration (`trainable.py:913`). `TRAIN_CONFIG` reaches only the driver.**
+     - Without #1685, the deploy copy's repointed paths and any later edit to it (window 2's `rule50_v1`)
+       are ignored by the trial, in place as well as for a copy.
+     - The `theoretical_wdl` pin takes effect at the first restart **only by accident**: the resume patch
+       injects the key because the saved config lacks it.
+     - The only file whose edits would take effect is `<live>/configs/pbt2_small.yaml`, the yaml live code
+       reads. Live code refuses `syzygy_outcome_mode` (§1), and the Codex runtimes pin that tree. So there
+       is no safe way to run the checklist without #1685.
+   - `distributed_server_root` (`<live>/runs/pbt2_small/server`), `distributed_worker_password_file` and
+     `distributed_server_url`. On a resume the driver starts the server at the new root, but the trial keeps
+     the old one and builds its inbox and publish dirs from it (`trainable.py:1082-1088`). Workers upload to
+     the new server while the trial ingests and publishes in `<live>`.
+   - #1685 makes all of them follow this launch, with one WARNING per changed key. Proof: a real
+     `Tuner.restore` from a copied dir on Ray 2.53 and 2.58. The restored trial's per-iteration yaml read
+     moves from the old file's value to the new file's. The audit table of every path, URL and port key in
+     the live run's saved config is in #1685's body.
+   - #1685 also makes the trial print `[trial] yaml: re-read every iteration from <path>`. Gate 1 requires
+     that path to be the deploy copy.
+   - **Correction:** the round-2 confirmation of the path table below was wrong for the yaml path. The
+     probe passed the deploy yaml to the startup reload explicitly, which masked the frozen
+     `_yaml_config_path`. With #1685 the table holds as written. Without it, every yaml-key row follows
+     the **live** yaml, not the deploy copy.
+   - **Which file the operator edits:**
+     - always the deploy copy `PINNED` (`/home/josh/projects/chess-worktrees/deploy-main/configs/pbt2_small_live_pinned.yaml`);
+     - for decision A and B alike;
+     - for window 1 (the pin) and window 2 (`rule50_v1`, then a restart);
+     - never `<live>/configs/pbt2_small.yaml`.
+   - **Proof of which file the trial read, at every restart:**
+     - the `[trial] yaml:` line (gate 1);
+     - the realized value: the first new shard's `ShardMeta.syzygy_outcome_mode`, and
+       `startup_source=checkpoint` in the first result row.
+   - Editing the copied `experiment_state-*.json` by hand is not offered as a workaround.
 3. **Deploy yaml.** Use `<pinned>` copied to the deploy checkout and passed via `TRAIN_CONFIG`
    (`train.sh` defaults to main's yaml, which is a different net and refuses under #1618).
    - Every path below is repointed explicitly (decision B) or deliberately left as it is (in place).
@@ -287,6 +340,7 @@ reverts nothing.
 
 | Key | Value in the live yaml | Who uses it | Under "resume from a copy" |
 |---|---|---|---|
+| `_yaml_config_path` (not a yaml key: `run.py` records `--config`) | `<live>/configs/pbt2_small.yaml` | trial: re-reads this yaml at startup and every iteration (`trainable.py:913`); every yaml-key row below comes from it. | Follows `TRAIN_CONFIG` **only with #1685** (blocker 2), in place too. Proof: the `[trial] yaml:` line in gate 1. |
 | `work_dir` | `runs/pbt2_small` (relative to the cwd) | `run.py`: Ray experiment path `<work_dir>/tune`. `train.sh`'s `TRAIN_WORK_DIR` only drives its auto-resume test; `run.py` does not read it. | **Must be the copy's absolute path.** **In place it must also be made absolute** (`/home/josh/projects/chess/runs/pbt2_small`): relative, it resolves under the deploy checkout. This is the one path that cannot stay as it is in either case. If it is wrong, `--resume` finds no state and starts a FRESH trial (see the launch gate below; #1685 turns that into a refusal). |
 | `distributed_server_root_override` | `<live>/runs/pbt2_small/server` | driver (launch-fixed): the server root, the password file and `server.log`. Its derived key is frozen in the trial (blocker 2). | Repoint to the copy's server dir. With the code fix, the trial follows; without it, it does not. |
 | `tune_replay_root_override` | `<live>/runs/pbt2_small/replay` | trial (`replay_exchange.py`): replay shards are written and trimmed here. | Repoint to the copy's replay dir. The trial re-reads it at startup. The #1653/#1664/#1671 replay check then compares against the recorded identity (`unrecorded` for 727). |
@@ -343,6 +397,9 @@ the variable lines at the top of a block, and only those, if you use other paths
    - **What the block does.**
      - It refuses unless the run dir holds `experiment_state-*.json` and the pinned yaml contains exactly
        `work_dir: <that dir>`.
+     - It refuses while anything of this run, or any observer, is alive. A surviving observer would make
+       `train.sh start` skip starting its own (`start_observers`, `train.sh:207-231`), leaving the old one
+       bound to another checkout's environment.
      - It moves the old `/tmp/chess_training.log` aside to a dated name. `train.sh` truncates the log only
        when it launches (`train.sh:194`, `> "$LOG"`; the path is set at `train.sh:27`). If `start()`
        refuses first (already running, `train.sh:130-132`; the extension check, `train.sh:157`), the old
@@ -351,6 +408,13 @@ the variable lines at the top of a block, and only those, if you use other paths
        before.
      - It then waits for the line. If the driver PID exits first, or after `WAIT_S`, it aborts with a
        non-zero exit.
+       - A `NothingToResumeError` (#1685) ends up here as "driver exited before the startup line":
+         `train.sh start` backgrounds the launch, so `train.sh` itself still exits 0 (#1690 moves that check
+         into `train.sh`).
+     - It requires `[trial] yaml: re-read every iteration from $PINNED`.
+     - It requires every observer `train.sh` started to have its cwd in the deploy checkout and
+       `TRAIN_WORK_DIR=$RUN` in its environment. `train_watchdog.py` reads that variable
+       (`scripts/train_watchdog.py:72`).
    - `startup_source` can be `fresh`, `checkpoint`, `checkpoint_model_only`, `salvage`,
      `exploit_restore` or `exploit_restore_model_only` (`trial_config.py`, `StartupSource`). **Only
      `checkpoint` is GO. Every other value aborts at once (step 4).**
@@ -361,12 +425,42 @@ the variable lines at the top of a block, and only those, if you use other paths
    RUN=/home/josh/chess-artifacts/runs/pbt2_small_resume   # in place: /home/josh/projects/chess/runs/pbt2_small
    PINNED=/home/josh/projects/chess-worktrees/deploy-main/configs/pbt2_small_live_pinned.yaml
    LOG=/tmp/chess_training.log
-   PIDFILE=/tmp/chess_training.pid
    WAIT_S=3600
    refuse() { echo "REFUSE: $*" >&2; exit 2; }
+   ROOTS="/home/josh/projects/chess/runs/pbt2_small/server /home/josh/chess-artifacts/runs/pbt2_small_resume/server"
+   PORT=45453
+   PIDFILE=/tmp/chess_training.pid
+   SELF=" $$ "; q=$$   # this shell and its ancestors are never "of this run"
+   while [ "$q" -gt 1 ]; do q=$(sed 's/.*) //' "/proc/$q/stat" | cut -d' ' -f2); SELF="$SELF$q "; done
+   own_pids() {  # this run's processes: the driver (pid file); server, broker and workers (their argv names a server root); train.sh's observers
+     if [ -s "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then cat "$PIDFILE"; fi
+     for d in /proc/[0-9]*; do
+       case "$SELF" in *" ${d#/proc/} "*) continue ;; esac
+       a=$(tr '\0' ' ' 2>/dev/null < "$d/cmdline") || continue
+       hit=0
+       for r in $ROOTS; do case "$a" in *"$r"*) hit=1 ;; esac; done
+       case "$a" in *scripts/watchdog_loop.sh*|*scripts/monitor_fen.sh*|*scripts/ratchet_loop.sh*) hit=1 ;; esac
+       if [ "$hit" = 1 ]; then echo "${d#/proc/}"; fi
+     done | sort -u
+   }
+   ray_pids() {  # Ray (host-wide: train.sh's own stop treats Ray the same way)
+     for d in /proc/[0-9]*; do
+       case "$SELF" in *" ${d#/proc/} "*) continue ;; esac
+       a=$(tr '\0' ' ' 2>/dev/null < "$d/cmdline") || continue
+       case "$a" in "ray::"*|*/raylet*|*" raylet "*) echo "${d#/proc/}" ;; esac
+     done | sort -u
+   }
+   require_stopped() {
+     P="$(own_pids) $(ray_pids)"
+     if [ -n "$(echo $P)" ] || [ -n "$(ss -Hltn "( sport = :$PORT )")" ]; then
+       for p in $P; do echo "  alive: $p $(tr '\0' ' ' 2>/dev/null < "/proc/$p/cmdline" | cut -c1-150)" >&2; done
+       [ -z "$(ss -Hltn "( sport = :$PORT )")" ] || echo "  port $PORT is still bound" >&2
+       refuse "processes of this run are alive; run the stop block first"
+     fi
+   }
    ls "$RUN"/tune/experiment_state-*.json > /dev/null 2>&1 || refuse "no experiment_state-*.json under $RUN/tune"
    grep -qx "work_dir: $RUN" "$PINNED" || refuse "$PINNED must contain the line: work_dir: $RUN"
-   if [ -s "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then refuse "training already running"; fi
+   require_stopped   # also refuses a surviving observer: train.sh start would keep it bound to the old run
    if [ -e "$LOG" ]; then mv "$LOG" "$LOG.pre_$(date +%Y%m%dT%H%M%S)"; fi   # never match an old launch's line
    STAMP=$(mktemp); sleep 1
    cd "$DEPLOY"
@@ -381,6 +475,18 @@ the variable lines at the top of a block, and only those, if you use other paths
      sleep 10
    done
    echo "$LINE"
+   YLINE=$(grep -m1 '\[trial\] yaml: re-read every iteration from ' "$LOG" || true)
+   echo "${YLINE:-no [trial] yaml line}"
+   case "$YLINE" in
+     *"re-read every iteration from $PINNED") ;;
+     *) echo "GATE 1 ABORT: the trial does not re-read $PINNED (deploy checkout without #1685?)" >&2; exit 1 ;;
+   esac
+   for p in $(own_pids); do   # observers train.sh started: bound to this checkout and this run
+     case "$(tr '\0' ' ' 2>/dev/null < "/proc/$p/cmdline")" in *scripts/*_loop.sh*|*scripts/monitor_fen.sh*)
+       [ "$(readlink "/proc/$p/cwd")" = "$DEPLOY" ] && tr '\0' '\n' < "/proc/$p/environ" | grep -qx "TRAIN_WORK_DIR=$RUN" \
+         || { echo "GATE 1 ABORT: observer $p is not bound to $DEPLOY and TRAIN_WORK_DIR=$RUN" >&2; exit 1; } ;;
+     esac
+   done
    case "$LINE" in
      *"startup_source=checkpoint "*) echo "GATE 1 GO (driver PID $PID)" ;;
      *) echo "GATE 1 ABORT: startup source is not checkpoint; stop and run the abort block now" >&2; exit 1 ;;
@@ -397,8 +503,82 @@ the variable lines at the top of a block, and only those, if you use other paths
    - the first iteration ingests rows (`pos_added > 0` in the trial's status CSV);
    - under decision B, nothing under `/home/josh/projects/chess/runs/pbt2_small/server` or
      `/home/josh/projects/chess/data/harvest` changed mtime.
-4. **Abort.** First stop, from the deploy checkout: `cd /home/josh/projects/chess-worktrees/deploy-main &&
-   ./scripts/train.sh stop`. The blocks below refuse while the PID in `/tmp/chess_training.pid` is alive.
+4. **Abort.** First stop everything of this run with the stop block below (an owner step). Then restore.
+   - **Why `train.sh stop` alone is not enough.** It returns `Not running` as soon as the driver PID is
+     gone (`train.sh:234-237`), and skips the worker drain, `ray stop` and the orphan pass
+     (`train.sh:233-470`).
+   - The server and broker are started with plain `subprocess.Popen` and no parent-death signal, and the
+     workers are grandchildren of the Ray trial actor. All of them can outlive a driver killed by OOM or
+     SIGKILL, keep writing into the tree being restored, and hold port 45453.
+   - The observers (`watchdog_loop.sh`, `monitor_fen.sh`, `ratchet_loop.sh`) are never stopped by `stop()`.
+     The watchdog can auto-recover, which means relaunching.
+   - **What every freeze, restore and launch block checks.** It refuses (`require_stopped`, naming each
+     PID and its command line) while any of these exist:
+     - the PID in `/tmp/chess_training.pid`;
+     - any process whose argv names this run's server root. The server and broker carry
+       `--server-root`; workers carry `--password-file` and `--shared-cache-dir` under it.
+     - a `train.sh` observer;
+     - a Ray process;
+     - a listener on port 45453.
+   - **The stop block** sends TERM only to this run's processes, by PID: the driver, processes naming the
+     server root, and the observers. It leaves Ray to `ray stop`, the same call `train.sh:436` makes. It
+     prints `STOPPED` only after the same check finds nothing. Anything left is listed, to stop by hand by
+     PID; nothing is pattern-killed.
+     ```bash
+     bash <<'EOF'
+     set -euo pipefail
+     DEPLOY=/home/josh/projects/chess-worktrees/deploy-main
+     refuse() { echo "REFUSE: $*" >&2; exit 2; }
+     ROOTS="/home/josh/projects/chess/runs/pbt2_small/server /home/josh/chess-artifacts/runs/pbt2_small_resume/server"
+     PORT=45453
+     PIDFILE=/tmp/chess_training.pid
+     SELF=" $$ "; q=$$   # this shell and its ancestors are never "of this run"
+     while [ "$q" -gt 1 ]; do q=$(sed 's/.*) //' "/proc/$q/stat" | cut -d' ' -f2); SELF="$SELF$q "; done
+     own_pids() {  # this run's processes: the driver (pid file); server, broker and workers (their argv names a server root); train.sh's observers
+       if [ -s "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then cat "$PIDFILE"; fi
+       for d in /proc/[0-9]*; do
+         case "$SELF" in *" ${d#/proc/} "*) continue ;; esac
+         a=$(tr '\0' ' ' 2>/dev/null < "$d/cmdline") || continue
+         hit=0
+         for r in $ROOTS; do case "$a" in *"$r"*) hit=1 ;; esac; done
+         case "$a" in *scripts/watchdog_loop.sh*|*scripts/monitor_fen.sh*|*scripts/ratchet_loop.sh*) hit=1 ;; esac
+         if [ "$hit" = 1 ]; then echo "${d#/proc/}"; fi
+       done | sort -u
+     }
+     ray_pids() {  # Ray (host-wide: train.sh's own stop treats Ray the same way)
+       for d in /proc/[0-9]*; do
+         case "$SELF" in *" ${d#/proc/} "*) continue ;; esac
+         a=$(tr '\0' ' ' 2>/dev/null < "$d/cmdline") || continue
+         case "$a" in "ray::"*|*/raylet*|*" raylet "*) echo "${d#/proc/}" ;; esac
+       done | sort -u
+     }
+     require_stopped() {
+       P="$(own_pids) $(ray_pids)"
+       if [ -n "$(echo $P)" ] || [ -n "$(ss -Hltn "( sport = :$PORT )")" ]; then
+         for p in $P; do echo "  alive: $p $(tr '\0' ' ' 2>/dev/null < "/proc/$p/cmdline" | cut -c1-150)" >&2; done
+         [ -z "$(ss -Hltn "( sport = :$PORT )")" ] || echo "  port $PORT is still bound" >&2
+         refuse "processes of this run are alive; run the stop block first"
+       fi
+     }
+     cd "$DEPLOY"
+     ./scripts/train.sh stop   # drains workers, stops the driver, `ray stop` (train.sh:233-470); returns at once if the driver is already gone (train.sh:234-237)
+     ray stop > /dev/null 2>&1 || true   # the Ray shutdown train.sh:436 runs, here also when the driver was already gone
+     P=$(own_pids)
+     if [ -n "$P" ]; then
+       for p in $P; do echo "TERM $p $(tr '\0' ' ' 2>/dev/null < "/proc/$p/cmdline" | cut -c1-150)"; done
+       kill -TERM $P 2>/dev/null || true   # only processes of this run (see own_pids), never a pattern-kill
+       for _ in $(seq 60); do [ -z "$(own_pids)" ] && break; sleep 1; done
+     fi
+     P="$(own_pids) $(ray_pids)"
+     if [ -n "$(echo $P)" ] || [ -n "$(ss -Hltn "( sport = :$PORT )")" ]; then
+       for p in $P; do echo "  still alive: $p $(tr '\0' ' ' 2>/dev/null < "/proc/$p/cmdline" | cut -c1-150)" >&2; done
+       [ -z "$(ss -Hltn "( sport = :$PORT )")" ] || echo "  port $PORT is still bound: $(ss -Hltnp "( sport = :$PORT )")" >&2
+       echo "FAIL: not stopped; stop the listed PIDs by hand (kill <PID>), then rerun this block" >&2
+       exit 1
+     fi
+     echo "STOPPED: no driver, server, broker, worker, observer or Ray process, and port $PORT is free"
+     EOF
+     ```
    - **What a wrong start leaves behind:** a new `experiment_state-*.json` and a checkpoint in
      `<run>/tune` that the next `--resume` would pick up, plus replay and server writes and new per-PID
      harvest files.
@@ -411,16 +591,44 @@ the variable lines at the top of a block, and only those, if you use other paths
      set -euo pipefail
      FROZEN=/home/josh/chess-artifacts/rollback/live_727
      COPY=/home/josh/chess-artifacts/runs/pbt2_small_resume
-     PIDFILE=/tmp/chess_training.pid
      Q=/home/josh/chess-artifacts/rollback/aborted_$(date +%Y%m%dT%H%M%S)_$$
      refuse() { echo "REFUSE: $*" >&2; exit 2; }
+     ROOTS="/home/josh/projects/chess/runs/pbt2_small/server /home/josh/chess-artifacts/runs/pbt2_small_resume/server"
+     PORT=45453
+     PIDFILE=/tmp/chess_training.pid
+     SELF=" $$ "; q=$$   # this shell and its ancestors are never "of this run"
+     while [ "$q" -gt 1 ]; do q=$(sed 's/.*) //' "/proc/$q/stat" | cut -d' ' -f2); SELF="$SELF$q "; done
+     own_pids() {  # this run's processes: the driver (pid file); server, broker and workers (their argv names a server root); train.sh's observers
+       if [ -s "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then cat "$PIDFILE"; fi
+       for d in /proc/[0-9]*; do
+         case "$SELF" in *" ${d#/proc/} "*) continue ;; esac
+         a=$(tr '\0' ' ' 2>/dev/null < "$d/cmdline") || continue
+         hit=0
+         for r in $ROOTS; do case "$a" in *"$r"*) hit=1 ;; esac; done
+         case "$a" in *scripts/watchdog_loop.sh*|*scripts/monitor_fen.sh*|*scripts/ratchet_loop.sh*) hit=1 ;; esac
+         if [ "$hit" = 1 ]; then echo "${d#/proc/}"; fi
+       done | sort -u
+     }
+     ray_pids() {  # Ray (host-wide: train.sh's own stop treats Ray the same way)
+       for d in /proc/[0-9]*; do
+         case "$SELF" in *" ${d#/proc/} "*) continue ;; esac
+         a=$(tr '\0' ' ' 2>/dev/null < "$d/cmdline") || continue
+         case "$a" in "ray::"*|*/raylet*|*" raylet "*) echo "${d#/proc/}" ;; esac
+       done | sort -u
+     }
+     require_stopped() {
+       P="$(own_pids) $(ray_pids)"
+       if [ -n "$(echo $P)" ] || [ -n "$(ss -Hltn "( sport = :$PORT )")" ]; then
+         for p in $P; do echo "  alive: $p $(tr '\0' ' ' 2>/dev/null < "/proc/$p/cmdline" | cut -c1-150)" >&2; done
+         [ -z "$(ss -Hltn "( sport = :$PORT )")" ] || echo "  port $PORT is still bound" >&2
+         refuse "processes of this run are alive; run the stop block first"
+       fi
+     }
      listing() {
        [ -d "$1" ] && [ -n "$(ls -A "$1")" ] || refuse "missing or empty dir: $1"
        (cd "$1" && find . \( -type d -printf '%P d\n' \) -o -printf '%P %y %s %T@ %l\n' | LC_ALL=C sort)
      }
-     if [ -s "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
-       refuse "training is running (PID $(cat "$PIDFILE")); run ./scripts/train.sh stop from the deploy checkout first"
-     fi
+     require_stopped
      [ -s "$FROZEN/MANIFEST.sha256" ] || refuse "no freeze at $FROZEN"
      sha256sum -c --quiet "$FROZEN/MANIFEST.sha256" || refuse "the freeze manifests changed"
      for d in tune replay server; do
@@ -448,9 +656,39 @@ the variable lines at the top of a block, and only those, if you use other paths
      LIVE_RUN=/home/josh/projects/chess/runs/pbt2_small
      HDIR=/home/josh/projects/chess/data/harvest
      FROZEN=/home/josh/chess-artifacts/rollback/live_727
-     PIDFILE=/tmp/chess_training.pid
      Q=/home/josh/chess-artifacts/rollback/aborted_$(date +%Y%m%dT%H%M%S)_$$
      refuse() { echo "REFUSE: $*" >&2; exit 2; }
+     ROOTS="/home/josh/projects/chess/runs/pbt2_small/server /home/josh/chess-artifacts/runs/pbt2_small_resume/server"
+     PORT=45453
+     PIDFILE=/tmp/chess_training.pid
+     SELF=" $$ "; q=$$   # this shell and its ancestors are never "of this run"
+     while [ "$q" -gt 1 ]; do q=$(sed 's/.*) //' "/proc/$q/stat" | cut -d' ' -f2); SELF="$SELF$q "; done
+     own_pids() {  # this run's processes: the driver (pid file); server, broker and workers (their argv names a server root); train.sh's observers
+       if [ -s "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then cat "$PIDFILE"; fi
+       for d in /proc/[0-9]*; do
+         case "$SELF" in *" ${d#/proc/} "*) continue ;; esac
+         a=$(tr '\0' ' ' 2>/dev/null < "$d/cmdline") || continue
+         hit=0
+         for r in $ROOTS; do case "$a" in *"$r"*) hit=1 ;; esac; done
+         case "$a" in *scripts/watchdog_loop.sh*|*scripts/monitor_fen.sh*|*scripts/ratchet_loop.sh*) hit=1 ;; esac
+         if [ "$hit" = 1 ]; then echo "${d#/proc/}"; fi
+       done | sort -u
+     }
+     ray_pids() {  # Ray (host-wide: train.sh's own stop treats Ray the same way)
+       for d in /proc/[0-9]*; do
+         case "$SELF" in *" ${d#/proc/} "*) continue ;; esac
+         a=$(tr '\0' ' ' 2>/dev/null < "$d/cmdline") || continue
+         case "$a" in "ray::"*|*/raylet*|*" raylet "*) echo "${d#/proc/}" ;; esac
+       done | sort -u
+     }
+     require_stopped() {
+       P="$(own_pids) $(ray_pids)"
+       if [ -n "$(echo $P)" ] || [ -n "$(ss -Hltn "( sport = :$PORT )")" ]; then
+         for p in $P; do echo "  alive: $p $(tr '\0' ' ' 2>/dev/null < "/proc/$p/cmdline" | cut -c1-150)" >&2; done
+         [ -z "$(ss -Hltn "( sport = :$PORT )")" ] || echo "  port $PORT is still bound" >&2
+         refuse "processes of this run are alive; run the stop block first"
+       fi
+     }
      listing() {
        [ -d "$1" ] && [ -n "$(ls -A "$1")" ] || refuse "missing or empty dir: $1"
        (cd "$1" && find . \( -type d -printf '%P d\n' \) -o -printf '%P %y %s %T@ %l\n' | LC_ALL=C sort)
@@ -459,9 +697,7 @@ the variable lines at the top of a block, and only those, if you use other paths
        [ -d "$HDIR" ] || refuse "missing dir: $HDIR"
        find "$HDIR" -maxdepth 1 -type f -name 'blindspot_live*' -printf '%f %s %T@\n' | LC_ALL=C sort
      }
-     if [ -s "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
-       refuse "training is running (PID $(cat "$PIDFILE")); run ./scripts/train.sh stop from the deploy checkout first"
-     fi
+     require_stopped
      [ -s "$FROZEN/MANIFEST.sha256" ] || refuse "no freeze at $FROZEN"
      sha256sum -c --quiet "$FROZEN/MANIFEST.sha256" || refuse "the freeze manifests changed"
      for d in tune replay server; do
