@@ -178,6 +178,18 @@ def test_the_live_checkout_is_told_not_to_rebuild(tmp_path: Path, layout: str) -
     assert "Rebuild them here" in conftest.stale_extension_message(["x: stale"])
 
 
+def test_the_live_checkout_path_counts_whatever_branch_it_is_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The live path is live even after someone switched its branch (the branch
+    clause alone would then say it is not)."""
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+    assert not conftest.is_live_checkout(tmp_path)
+    monkeypatch.setattr(conftest, "_LIVE_CHECKOUT", tmp_path)
+    assert conftest.is_live_checkout(tmp_path)
+
+
 def test_opt_out_zero_or_empty_still_checks(tmp_path: Path) -> None:
     built = _tree(tmp_path)
     record_path(built).unlink()
