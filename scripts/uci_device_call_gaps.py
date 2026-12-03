@@ -36,17 +36,36 @@ from typing import Any
 import numpy as np
 
 _lock = threading.Lock()
-_calls: dict[str, list[tuple[float, float]]] = {"pool": [], "rpg": [], "runner": []}
+# Per kind: [start, end, frozen seconds or None]. The frozen time is read only
+# once the watchers have had time to report a freeze the call sat in (a worker
+# can resume before the watcher that will note the freeze), then kept.
+_calls: dict[str, list[list[Any]]] = {"pool": [], "rpg": [], "runner": []}
+_SETTLE_S = 1.0
 
 
 def _record(kind: str, since: float | None) -> None:
     if since is None:
         return
+    with _lock:
+        _calls[kind].append([since, time.monotonic(), None])
+
+
+def _settled_rows(kind: str) -> list[tuple[float, float]]:
+    """(wall s, frozen s) per call; calls that ended over ``_SETTLE_S`` ago get
+    their frozen time fixed now, newer ones are read provisionally."""
     from chess_anti_engine.uci import stall_clock
 
     now = time.monotonic()
+    rows: list[tuple[float, float]] = []
     with _lock:
-        _calls[kind].append((now - since, stall_clock.frozen_between(since, now)))
+        for row in _calls[kind]:
+            since, end, frozen = row
+            if frozen is None:
+                frozen = stall_clock.frozen_between(since, end)
+                if now - end > _SETTLE_S:
+                    row[2] = frozen
+            rows.append((end - since, frozen))
+    return rows
 
 
 def instrument() -> None:
@@ -82,15 +101,16 @@ def instrument() -> None:
 
 
 def summary() -> dict[str, Any]:
+    from chess_anti_engine.uci import stall_clock
+
     out: dict[str, Any] = {}
-    with _lock:
-        snap = {k: list(v) for k, v in _calls.items()}
-    for kind, rows in snap.items():
+    for kind in list(_calls):
+        rows = _settled_rows(kind)
         if not rows:
             out[kind] = {"n": 0}
             continue
         wall = np.asarray([r[0] for r in rows]) * 1000.0
-        device = np.asarray([r[0] - min(r[1], 2.0) for r in rows]) * 1000.0
+        device = np.asarray([r[0] - min(r[1], stall_clock._MAX_FORGIVEN_S) for r in rows]) * 1000.0
         frozen = np.asarray([r[1] for r in rows]) * 1000.0
         out[kind] = {
             "n": int(wall.size),

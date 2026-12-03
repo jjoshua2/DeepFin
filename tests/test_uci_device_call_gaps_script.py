@@ -6,7 +6,10 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
+
+import pytest
 
 from tests._child_env import gpu_free_env
 from tests.test_uci_degrade_gaps_subprocess import _tiny_checkpoint
@@ -48,3 +51,19 @@ def test_the_gap_probe_reports_pool_and_primary_calls(tmp_path: Path) -> None:
     assert got["pool"]["n"] > 0, got
     assert got["runner"]["n"] > 0, got  # the guarded primary's root evaluation
     assert got["pool"]["wall_over_1s"] >= got["pool"]["unfrozen_over_1s"]
+
+
+def test_a_freeze_noted_after_the_call_ended_is_still_counted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Codex on 7a44f308c: a worker can finish a call before the watcher that
+    will note the freeze it sat in wakes; the probe must not fix the call's
+    frozen time at its end."""
+    from chess_anti_engine.uci import stall_clock
+    from scripts import uci_device_call_gaps as probe
+
+    monkeypatch.setattr(probe, "_calls", {"pool": [], "rpg": [], "runner": []})
+    now = time.monotonic()
+    probe._record("pool", now - 1.5)                      # the call ends first ...
+    stall_clock.note_late_wake(now - 1.5, 0.0, now)       # ... then the watcher reports the freeze
+    got = probe.summary()["pool"]
+    assert got["wall_over_1s"] == 1
+    assert got["unfrozen_over_1s"] == 0

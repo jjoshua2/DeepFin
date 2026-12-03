@@ -3602,6 +3602,9 @@ class SearchWorker:
         labels: tuple[str, ...] = tuple(str(x) for x in pool.restore_recovered_groups())
         if not labels:
             return
+        # An option applied while it was suspended reached only the active
+        # pool (none): carry the pending-accounting mode over before it searches.
+        pool.set_vloss_mode(self._pucv_vloss_mode)
         self._rpg_suspended = None
         self._rpg_readmits = getattr(self, "_rpg_readmits", 0) + 1
         if self._walker_pool is not None:

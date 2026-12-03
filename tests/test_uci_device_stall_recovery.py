@@ -267,6 +267,9 @@ def test_rpg_retired_for_a_stall_comes_back_once_the_step_returns(out) -> None:
         move2, _ = _go(engine, out, "e2e4 e7e5", "go nodes 200", 2)
         assert _legal_after("e2e4 e7e5", move2)
         assert worker.realized_search_path() != "rpg"
+        # An option applied while suspended must reach the pool when it returns.
+        mode = 1 - worker._pucv_vloss_mode
+        worker.set_pucv_vloss_mode(mode)
         bad.release.set()  # the step comes back without error
         suspended = worker._rpg_suspended
         assert suspended is not None
@@ -275,6 +278,7 @@ def test_rpg_retired_for_a_stall_comes_back_once_the_step_returns(out) -> None:
         move3, _ = _go(engine, out, "e2e4 e7e5 g1f3", "go nodes 400", 3)
         assert _legal_after("e2e4 e7e5 g1f3", move3)
         assert worker.realized_search_path() == "rpg"
+        assert worker.realized_rpg_vloss_mode() == (mode, mode)
         assert len(_lines(out, "multi-GPU RESTORED: root-parallel Gumbel device #1")) == 1
         assert "root-parallel Gumbel" not in worker.failed_pool_devices()
         assert wedge.wedged_earlier("#1") is None
