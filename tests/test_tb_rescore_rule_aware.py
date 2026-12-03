@@ -20,6 +20,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import chess
+import chess.syzygy
 import pytest
 
 from chess_anti_engine import tablebase as tablebase_module
@@ -268,7 +269,8 @@ def test_a_rule_aware_table_set_must_hold_every_table_its_tables_reach(tmp_path:
     def game(path: str, mode: str = "rule_aware") -> SimpleNamespace:
         return SimpleNamespace(syzygy_rescore_mode=mode, syzygy_rescore_path=path, syzygy_path=TB)
 
-    with pytest.raises(ValueError, match=r"lacks 4 smaller table\(s\).*\(KBvK, KNvK, KQvK, KRvK\)"):
+    # All four are 3-man like KPvK: a promotion keeps the count (round-4 n1).
+    with pytest.raises(ValueError, match=r"lacks 4 other table\(s\).*\(KBvK, KNvK, KQvK, KRvK\)"):
         require_rule_aware_tables(game(kpk_only))  # the full play tables do not help
     # The full fixture is closed (its tables reach only KvK), and so is KPvK
     # listed with the tables it reaches from another directory. Files that
@@ -281,6 +283,41 @@ def test_a_rule_aware_table_set_must_hold_every_table_its_tables_reach(tmp_path:
         require_rule_aware_tables(game(closed))
     assert rescore_game_rule_aware(start, [], "1/2-1/2", f"{kpk_only}:{rest}").result == "1-0"
     require_rule_aware_tables(game(kpk_only, mode="last_wdl"))  # off outside rule_aware
+
+
+def test_the_table_set_check_refuses_what_the_list_helpers_cannot_see(tmp_path: Path) -> None:
+    # #1616 round-4 review m1: the two list helpers skip a directory they
+    # cannot read, so a host with missing or mistyped table paths gets []
+    # from both. require_complete_table_set is the pre-flight the docs give.
+    missing = f"{tmp_path / 'nope' / 'syzygy_3-4-5'}:{tmp_path / 'nope' / 'syzygy_6'}"
+    assert tables_missing_a_half(missing) == tables_missing_dependencies(missing) == []
+    for bad in (missing, f"{TB}:{TB}_typo", "", None):
+        with pytest.raises(ValueError, match="tablebase-BLIND"):
+            require_complete_table_set(bad, what="syzygy_path")
+    require_complete_table_set(TB, what="syzygy_path")
+
+    # Round-4 n2: every check counts only the names python-chess loads
+    # (normalized table names). A non-normalized name or a stray file is
+    # ignored, not taken for a table with one half or with missing
+    # dependencies; a directory holding nothing loadable is refused.
+    import shutil
+
+    ignored = ("KPvKQ.rtbw", "notes.rtbw", "notes.rtbz")  # KPvKQ: not normalized (KQvKP is)
+    junk = tmp_path / "junk"
+    junk.mkdir()
+    for name in ignored:
+        (junk / name).write_bytes(b"")
+    assert chess.syzygy.Tablebase().add_directory(str(junk)) == 0  # python-chess loads none of them
+    with pytest.raises(ValueError, match="no table python-chess loads"):
+        require_complete_table_set(str(junk), what="syzygy_path")
+    with pytest.raises(ValueError, match="no table python-chess loads"):
+        require_complete_table_set(f"{TB}:{junk}", what="syzygy_path")
+    beside = tmp_path / "beside"
+    shutil.copytree(TB, beside)
+    for name in ignored:
+        (beside / name).write_bytes(b"")
+    assert tables_missing_a_half(str(beside)) == tables_missing_dependencies(str(beside)) == []
+    require_complete_table_set(str(beside), what="syzygy_path")
 
 
 def test_the_documented_production_pair_passes_both_table_checks(tmp_path: Path) -> None:
@@ -326,7 +363,7 @@ def test_the_documented_production_pair_passes_both_table_checks(tmp_path: Path)
     seven.mkdir()
     for suffix in TABLEBASE_SUFFIXES:  # no pawns: captures reach only 6-man tables
         (seven / f"KQRBvKQR{suffix}").write_bytes(b"")
-    with pytest.raises(ValueError, match="smaller table"):
+    with pytest.raises(ValueError, match="other table"):
         require_complete_table_set(str(seven), what="syzygy_rescore_path")
     require_complete_table_set(f"{layout('with7', False)}:{seven}", what="syzygy_rescore_path")
 
@@ -933,7 +970,7 @@ def test_offline_script_refuses_a_tablebase_blind_table_set(
     for f in ("KPvK.rtbw", "KPvK.rtbz"):
         (kpk_only / f).write_bytes((Path(TB) / f).read_bytes())
     assert main(["--games", str(games), "--tables", str(kpk_only), "--draw-rule", "threefold", "--out", str(out)]) == 2
-    assert "lacks 4 smaller table(s)" in capsys.readouterr().err
+    assert "lacks 4 other table(s)" in capsys.readouterr().err
     assert not out.exists()
     assert main(["--games", str(games), "--tables", TB, "--draw-rule", "threefold", "--out", str(out)]) == 0
     assert json.loads(out.read_text())["result"] == "1-0"

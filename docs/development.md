@@ -355,20 +355,25 @@ code does not do this for you: several scripts default to no tablebases (below).
   - The loader refuses a yaml that writes `syzygy_rescore_path` without
     `rule_aware`, `rule_aware` without any table path, and `rule_aware` on the
     strict route. Before any game, `play_batch` refuses a `rule_aware` table set
-    with a directory holding no tablebase files, a table with only one of its
-    `.rtbw`/`.rtbz` files, or a table whose captures or promotions reach a smaller
-    table the set lacks (directories taken together;
+    with a missing directory, a directory holding no table python-chess loads, a
+    table with only one of its `.rtbw`/`.rtbz` files, or a table whose captures
+    or promotions reach another table the set lacks (directories taken together;
+    `utils.syzygy.require_complete_table_set`, via
     `tablebase.require_rule_aware_tables`). The rule needs both probes, and a
-    probe resolves captures and follows promotions, so a WDL-only table (common in
-    7-man installs, and in an alias directory with more WDL than DTZ), or 7-man
-    directories listed without the smaller tables, would otherwise be skipped
-    silently. The production pair passes both checks if every worker host holds
-    the documented layout; before enabling, run
-    `chess_anti_engine.utils.syzygy.tables_missing_a_half` and
-    `tables_missing_dependencies` on the pair on each worker host and expect `[]`
-    from both. The worker log names the
-    table set; simple_rl/finite provenance records it per game
-    (`tablebase_rescore_tables`).
+    probe resolves captures (one man fewer) and follows promotions (the same
+    number of men), so a WDL-only table (common in 7-man installs, and in an
+    alias directory with more WDL than DTZ), 7-man directories listed without
+    the 3–6-man ones, or part of a 7-man set would otherwise be skipped silently.
+    The worker log names the table set; simple_rl/finite provenance records it
+    per game (`tablebase_rescore_tables`).
+  - Before enabling, run the same check on every worker host, on the table set
+    the trial will use (the production pair, or `syzygy_rescore_path`):
+    `python3 -c 'from chess_anti_engine.utils.syzygy import require_complete_table_set as r; r("<path>", what="syzygy_path")'`.
+    It prints nothing when the set is complete and raises with the reason
+    otherwise; both documented layouts of the production pair pass it. Do not use `tables_missing_a_half` and
+    `tables_missing_dependencies` alone for this: they return `[]` for a
+    directory that does not exist. The check reads file names only, so a
+    truncated or corrupt table still passes it.
   - Both keys are restart-only, like `syzygy_outcome_mode`: a live edit is
     skipped with a warning and applies at the next trial restart or resume.
     While `rule_aware` reads `syzygy_path` as its table set (no
@@ -389,8 +394,9 @@ code does not do this for you: several scripts default to no tablebases (below).
     logs. It needs `--draw-rule`, the rule the games were played under; simple_rl
     rows do not record it, so pass the collect's `manifest.json` as
     `--collect-manifest` and the script refuses a mismatch. It also refuses
-    `--tables` with a directory without tablebase files, a table without both
-    its WDL and DTZ files, or a set missing a smaller table its tables reach.
+    `--tables` with a missing directory or one holding no table python-chess
+    loads, a table without both its WDL and DTZ files, or a set missing another
+    table its tables reach.
 
 ## Grok wrapper artifact directories
 

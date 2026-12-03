@@ -661,9 +661,10 @@ def rule_aware_rescore_path(game: object) -> str | None:
 def require_rule_aware_tables(game: object) -> None:
     """Refuse a ``rule_aware`` session whose table set cannot decide (no-op off it).
 
-    Every directory must hold tablebase files, every table both its WDL and
-    its DTZ file, and the set every smaller table its tables reach by a
-    capture or a promotion (:func:`utils.syzygy.require_complete_table_set`).
+    Every directory must hold tables python-chess loads, every table both its
+    WDL and its DTZ file, and the set every other table its tables reach by a
+    capture (one man fewer) or a promotion (the same number of men)
+    (:func:`utils.syzygy.require_complete_table_set`).
     Otherwise the tablebase opener accepts an EMPTY directory, a missing one
     fails only per game, and a WDL-only table, or a probe that reaches a
     table the set lacks, raises inside :func:`rule50_match_status_given` and

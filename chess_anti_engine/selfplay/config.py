@@ -368,11 +368,11 @@ class GameConfig:
   # "threefold" off the strict route). `syzygy_rescore_path` is the table set
   # that mode probes (None = syzygy_path); it may be LARGER than the set the
   # game was generated with, and it replaces syzygy_path rather than adding
-  # to it, so it lists the smaller tables too.
+  # to it, so it lists the 3-6-man directories too.
   # A GameConfig with a rescore path but no rule_aware is refused (builders
   # drop a stale one first: utils.syzygy_config.effective_rescore_path), and
   # play_batch refuses a rule_aware table set without WDL and DTZ for every
-  # table, or without every smaller table its captures and promotions reach
+  # table, or without every other table its captures and promotions reach
   # (tablebase.require_rule_aware_tables). The shard stamp then reads
   # "<syzygy_outcome_mode>+rule_aware". Refused on the strict route.
   # Restart-only on the trainer, like syzygy_outcome_mode (and syzygy_path

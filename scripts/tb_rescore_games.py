@@ -23,11 +23,12 @@ first match wins:
 
 A ``final_fen`` on the row is checked against the replay. ``game_id`` is copied
 through. ``--tables`` is refused (exit 2) unless every directory in it holds
-tablebase files, every table has both its WDL and its DTZ file, and every
-smaller table that a capture or a promotion reaches is there too (the
-directories taken together): an empty or missing directory, a WDL-only table,
-or 7-man directories listed without the 3-6-man ones would otherwise read as
-"no position decided" for many of its games.
+tables python-chess loads, every table has both its WDL and its DTZ file, and
+every other table that a capture (one man fewer) or a promotion (the same
+number of men) reaches is there too (the directories taken together): an empty
+or missing directory, a WDL-only table, 7-man directories listed without the
+3-6-man ones, or part of a 7-man set would otherwise read as "no position
+decided" for many of its games.
 
 ``--draw-rule`` is the game-end draw rule the games were PLAYED under, which
 decides whether a game's final position ended it (and so keeps its result):
