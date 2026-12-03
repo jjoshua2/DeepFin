@@ -140,6 +140,24 @@ The net picks the move whose child it values best (1 ply, FEN-only input, ≥ 8 
 against the frozen audit set's deep-SF labels. Higher means worse. There are 3,723 positions, paired by position, with
 a position bootstrap (2,000 draws, seed 20261201).
 
+**Two caveats decide what this table can say. Read them before the numbers.**
+1. **FEN-only input.** Every child is rebuilt from a FEN with an empty move stack, so 93 of the 175 planes are zero and
+   the colour flag is wrong on about 51 % of rows (see `value_regret.py`). Every net is scored off its training input
+   distribution.
+   - The #1682 review notes that the size of this penalty has differed between nets here by more than the +3 cp effect.
+   - Reading 3, which keeps game history, shows no ordering loss for kC or G3 against SL.
+   - **The sign of kC − SL and G3 − SL is therefore not established by this ruler.** The audit rows carry no history,
+     and no matched-rows index (`--input-encoding stored`) exists for this set, so a history-input run was not possible.
+2. **Baked vs raw.** kC, S and G3 are baked, meaning a (T, b) value recal is folded into the head; SL is raw. A 1-ply
+   argmax over expected scores is not invariant to a (T, b) recal, so the bake alone can reorder picks.
+
+**Which contrasts are like-for-like.**
+- S − kC (+6.29) and G3 − kC (+0.27) compare baked nets with baked nets in the same input class. These are the
+  contrasts the ruler supports, although the FEN-only penalty may still differ between nets.
+- Every "− SL" column mixes the bake and the per-net FEN-only penalty with any value change.
+- The settling test for the bake is kC RAW against kC baked and against SL. It is listed under "kC raw" below once
+  read.
+
 | Net | Mean regret cp | − SL | − parent / grandparent |
 |---|---|---|---|
 | SL | 30.14 | — | — |
@@ -336,16 +354,13 @@ known search-value damage. Reading 1 does not.
 - **H3** ("the value ranking never moves"): no reading shows an ordering gain. Reading 3 shows ordering losses for S
   (−0.0077 against kC) and for C1 and C2 (about −0.004 against SL), with intervals excluding 0.
 - **H2** ("the policy absorbs in generation 1 only") is supported by the policy KL.
-- **Reading 2 (1-ply value regret, FEN-only).** Every trained net measured picks slightly worse 1-ply moves than the SL
-  base: kC +3.3, G3 +3.5 cp, intervals excluding 0. S, the known search-value damage, is worst at +9.6, and +6.3 against
-  its parent kC. G3 is no different from kC (+0.3 [−1.7, +2.2]).
-  - This instrument therefore also sees S's damage, and it shows no value gain anywhere in the lineage. It is a
-    position bootstrap with no game clustering, and it uses FEN-only inputs (no history planes), so it scores the nets
-    off their training input distribution.
-  - It cannot separate a ranking loss from the bake. kC, S and G3 are baked nets and SL is raw, and a 1-ply argmax over
-    expected scores is not invariant to a (T, b) recal.
-  - With those limits, it does not support reading the refit-NLL gain as a ranking gain. On this ruler the 1-ply
-    pick gets slightly worse rather than staying flat.
+- **Reading 2 (1-ply value regret; among kC, S and G3 on a FEN-only 1-ply ruler, baked nets against the raw SL base).**
+  - The like-for-like contrasts:
+    - S − kC is +6.3 [+4.1, +8.6]. The ruler sees S's known damage against its parent.
+    - G3 − kC is +0.3 [−1.7, +2.2], no change.
+  - The "− SL" deltas (kC +3.3, G3 +3.5, S +9.6) mix the bake and the per-net FEN-only penalty with any value change.
+    Their sign is not established by this ruler. Reading 3, which keeps history, sees no loss for kC or G3.
+  - This is a position bootstrap with no game clustering.
 - S's damage is visible on sibling ordering and refit NLL but not on outcome concordance (−0.0004 [−0.0022, +0.0012]).
   Outcome concordance is a coarse ordering measure on about 2,500 rows.
 
@@ -382,7 +397,7 @@ known search-value damage. Reading 1 does not.
 
 - Readings 1 and 3: RO, W, L10, M, D1 and D2 not run.
 - Reading 2: read on SL, S, kC and G3 only; O, L3, C1, C2 and the six above not run. Position bootstrap, FEN-only
-  inputs, baked vs raw (see Reading).
+  inputs, baked vs raw: the sign against SL is not established (see the caveats beside the table).
 - Reading 4 holds the fold fits fixed inside the bootstrap.
 - Reading 5's targets come from the SL base's search, so for every later net they measure distance to the SL base's
   search, not to the net's own; g is a second-order estimate from two seeds.
