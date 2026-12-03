@@ -238,6 +238,9 @@ if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
         log "stale pid file: pid=$PID is not a driver ($(tr '\0' ' ' 2>/dev/null < "/proc/$PID/cmdline" | cut -c1-120)); ignoring it"
     fi
 fi
+# One snapshot of the process table for every decision below (fork-free scans).
+cae_snapshot
+CAE_SNAP_HELD=1
 for d in $(cae_checkout_drivers "$CHECKOUT"); do
     _in "$d" "$DRIVERS" || { DRIVERS="$DRIVERS $d"; log "driver pid=$d of this checkout is not the pid file's"; }
 done
@@ -249,18 +252,17 @@ ORPHANS=""
 FOREIGN=""
 if [ -n "$SERVER_ROOT" ]; then
     for o in $(cae_server_root_pids "$SERVER_ROOT"); do
-        t=$(cae_run_tag "$o"); s=$(cae_sid_of "$o"); c=$(readlink "/proc/$o/cwd" 2>/dev/null)
+        t=$(cae_run_tag "$o"); s="${CAE_SNAP_SID[$o]}"
         if [ -n "$t" ]; then
             if [ "$t" = "$CHECKOUT" ]; then ORPHANS="$ORPHANS $o"; else FOREIGN="$FOREIGN pid=$o(tag=$t)"; fi
         elif _in "$s" "$SWEEP"; then
             ORPHANS="$ORPHANS $o"
-        elif [ -n "$s" ] && cae_has_module "$s" chess_anti_engine.run \
-                && [ "$(readlink "/proc/$s/cwd" 2>/dev/null)" != "$CHECKOUT" ]; then
+        elif [ -n "$s" ] && cae_has_module "$s" chess_anti_engine.run && ! [ "/proc/$s/cwd" -ef "$CHECKOUT" ]; then
             FOREIGN="$FOREIGN pid=$o(session leader $s is a driver in $(readlink "/proc/$s/cwd" 2>/dev/null))"
-        elif [ "$c" = "$CHECKOUT" ]; then
+        elif [ "/proc/$o/cwd" -ef "$CHECKOUT" ]; then
             ORPHANS="$ORPHANS $o"
         else
-            FOREIGN="$FOREIGN pid=$o(cwd=$c)"
+            FOREIGN="$FOREIGN pid=$o(cwd=$(readlink "/proc/$o/cwd" 2>/dev/null))"
         fi
     done
 fi
@@ -280,6 +282,7 @@ if [ -n "${VICTIMS// /}" ]; then
 else
     log "no process of this run found to kill"
 fi
+CAE_SNAP_HELD=0
 # A dead pid-file driver's session is NOT swept (its id is no proof of what is
 # in it now); say what is left in it, so an untagged leftover is visible.
 if [ -n "$PID" ] && [ ! -e "/proc/$PID" ]; then

@@ -441,3 +441,13 @@ def test_only_the_driver_carries_the_run_tag(tmp_path: Path) -> None:
     assert "OBSERVERS TAG=" in calls, calls
     assert "OBSERVERS TAG=/" not in "\n".join(calls), calls
     assert re.search(r"^unset CAE_RUN_CHECKOUT$", TRAIN_SH.read_text(), re.M)
+
+
+@pytest.mark.parametrize("args", [["--config"], ["--work-dir"], ["--resume", "--config"]])
+def test_a_trailing_option_with_no_value_is_refused(tmp_path: Path, args: list[str]) -> None:
+    """A trailing `--config`/`--work-dir` would reach run.py's argparse and fail
+    in the background while train.sh exited 0: refuse it synchronously."""
+    rc, out, launches = _start(tmp_path, args, yaml_work_dir=tmp_path / "yaml_run", train_work_dir=None)
+    assert rc != 0, out
+    assert launches == []
+    assert "needs a value" in out

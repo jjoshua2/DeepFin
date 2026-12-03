@@ -45,6 +45,7 @@ from pathlib import Path
 
 import pytest
 
+from tests._child_env import gpu_free_env
 from tests.script_loading import load_script_module
 
 REPO = Path(__file__).resolve().parents[1]
@@ -495,7 +496,7 @@ def test_a_dead_drivers_orphans_are_killed_by_the_run_tag(recover) -> None:
          "(exec -a '/x/ray/raylet --node' sleep 900) & "
          "(env -u CAE_RUN_CHECKOUT bash -c 'exec -a unrelated-job sleep 900') & "
          f"exec {sys.executable} -c 'import time; time.sleep(900)' -m chess_anti_engine.run"],
-        cwd=str(recover.root), start_new_session=True, env=_env(CAE_RUN_CHECKOUT=tag),
+        cwd=str(recover.root), start_new_session=True, env=gpu_free_env(_env(CAE_RUN_CHECKOUT=tag)),
     )
     try:
         time.sleep(0.5)
@@ -524,7 +525,7 @@ def test_a_dead_terminals_session_is_not_swept(recover) -> None:
               f"--password-file {recover.server_root / 'worker.password'}")
     term = subprocess.Popen(
         ["bash", "-c", f"({worker}) & (exec -a unrelated-job sleep 900) & exec sleep 900"],
-        cwd=str(recover.root), start_new_session=True, env=_env(),
+        cwd=str(recover.root), start_new_session=True, env=gpu_free_env(_env()),
     )
     try:
         time.sleep(0.5)
@@ -550,7 +551,7 @@ def test_a_live_terminals_session_is_not_swept(recover) -> None:
               f"--password-file {recover.server_root / 'worker.password'}")
     term = subprocess.Popen(
         ["bash", "-c", f"({worker}) & (exec -a unrelated-job sleep 900) & exec sleep 900"],
-        cwd=str(recover.root), start_new_session=True, env=_env(),
+        cwd=str(recover.root), start_new_session=True, env=gpu_free_env(_env()),
     )
     try:
         time.sleep(0.5)
@@ -573,16 +574,16 @@ def test_the_run_tag_claims_only_this_checkout(recover, tmp_path) -> None:
     """A re-parented Ray daemon tagged with THIS checkout dies wherever it lives;
     one tagged with another checkout, and an untagged one, survive."""
     ours = subprocess.Popen(["bash", "-c", "exec -a '/x/ray/raylet --node' sleep 900"],
-                            start_new_session=True, env=_env(CAE_RUN_CHECKOUT=str(recover.root.resolve())))
+                            start_new_session=True, env=gpu_free_env(_env(CAE_RUN_CHECKOUT=str(recover.root.resolve()))))
     theirs = subprocess.Popen(["bash", "-c", "exec -a '/x/ray/raylet --node' sleep 900"],
-                              start_new_session=True, env=_env(CAE_RUN_CHECKOUT=str(tmp_path / "other")))
+                              start_new_session=True, env=gpu_free_env(_env(CAE_RUN_CHECKOUT=str(tmp_path / "other"))))
     plain = subprocess.Popen(["bash", "-c", "exec -a '/x/ray/raylet --node' sleep 900"],
-                             start_new_session=True, env=_env())
+                             start_new_session=True, env=gpu_free_env(_env()))
     # On the server root, the tag decides even when the cwd is elsewhere.
     tagged_worker = subprocess.Popen(
         [sys.executable, "-c", "import time; time.sleep(900)", "-m", "chess_anti_engine.worker",
          "--password-file", str(recover.server_root / "worker.password")],
-        cwd=str(tmp_path), start_new_session=True, env=_env(CAE_RUN_CHECKOUT=str(recover.root.resolve())),
+        cwd=str(tmp_path), start_new_session=True, env=gpu_free_env(_env(CAE_RUN_CHECKOUT=str(recover.root.resolve()))),
     )
     try:
         time.sleep(0.3)
@@ -612,7 +613,7 @@ def _foreign_run(other: Path, server_root: Path, *, tag: str | None, driver_aliv
     drv = subprocess.Popen(
         ["bash", "-c", f"({srv}) & ({wrk}) & "
          f"exec {sys.executable} -c 'import time; time.sleep(900)' -m chess_anti_engine.run"],
-        cwd=str(other), start_new_session=True, env=_env(CAE_RUN_CHECKOUT=tag),
+        cwd=str(other), start_new_session=True, env=gpu_free_env(_env(CAE_RUN_CHECKOUT=tag)),
     )
     time.sleep(0.5)
     members = _session(drv.pid)
@@ -682,7 +683,7 @@ def test_a_foreign_live_driver_owns_its_session_whatever_the_cwd(recover, tmp_pa
     drv = subprocess.Popen(
         ["bash", "-c", f"(bash -c \"{wrk}\") & "
          f"exec {sys.executable} -c 'import time; time.sleep(900)' -m chess_anti_engine.run"],
-        cwd=str(other), start_new_session=True, env=_env(),
+        cwd=str(other), start_new_session=True, env=gpu_free_env(_env()),
     )
     try:
         time.sleep(0.5)
@@ -707,7 +708,7 @@ def test_a_tag_beats_cwd_on_a_shared_root(recover, tmp_path) -> None:
     w = subprocess.Popen(
         [sys.executable, "-c", "import time; time.sleep(900)", "-m", "chess_anti_engine.worker",
          "--password-file", str(recover.server_root / "worker.password")],
-        cwd=str(recover.root), start_new_session=True, env=_env(CAE_RUN_CHECKOUT=str(other.resolve())),
+        cwd=str(recover.root), start_new_session=True, env=gpu_free_env(_env(CAE_RUN_CHECKOUT=str(other.resolve()))),
     )
     try:
         time.sleep(0.3)
@@ -903,10 +904,18 @@ class _PbtSandbox:
     def text(self) -> str:
         return self.log.read_text() if self.log.exists() else ""
 
-    def launches(self) -> int:
-        if not self.launched.exists():
-            return 0
-        return len([ln for ln in self.launched.read_text().splitlines() if ln.strip()])
+    def launches(self, *, expect: int = 0) -> int:
+        """Recorded launches. watchdog_pbt.sh starts the run in the BACKGROUND
+        (`... &`) and can exit before the shim has written, so a caller that
+        expects `expect` launches waits (up to 10 s) for that many to land."""
+        deadline = time.monotonic() + 10
+        while True:
+            n = 0
+            if self.launched.exists():
+                n = len([ln for ln in self.launched.read_text().splitlines() if ln.strip()])
+            if n >= expect or time.monotonic() > deadline:
+                return n
+            time.sleep(0.05)
 
 
 def test_watchdog_pbt_refuses_to_resurrect_a_deliberately_stopped_run(
@@ -967,7 +976,7 @@ def test_watchdog_pbt_override_of_a_STOP_marker_proceeds(tmp_path: Path) -> None
     out = r.stdout + sb.text
     assert "OVERRIDE" in out, out
     assert str(sb.stop_marker) in out, out
-    assert sb.launches() == 1, "the override did not restart training"
+    assert sb.launches(expect=1) == 1, "the override did not restart training"
     assert "--mode tune --resume" in sb.launched.read_text()
 
 
@@ -992,7 +1001,7 @@ def test_watchdog_pbt_override_is_consumed_after_one_restart(tmp_path: Path) -> 
         "the SECOND poll honoured the same one-shot authorization — a launch-time "
         f"flag became permanent license:\n{out}"
     )
-    assert sb.launches() == 1, (
+    assert sb.launches(expect=1) == 1, (
         f"expected exactly one authorized restart, got {sb.launches()}:\n{out}"
     )
 
@@ -1006,7 +1015,7 @@ def test_watchdog_pbt_with_no_marker_is_unchanged(tmp_path: Path) -> None:
     out = r.stdout + sb.text
     assert "REFUSING" not in out, out
     assert "OVERRIDE" not in out, out
-    assert sb.launches() == 1, "the unguarded case stopped restarting"
+    assert sb.launches(expect=1) == 1, "the unguarded case stopped restarting"
 
 
 # ── watchdog_loop.sh: a refusal must not burn the anti-flap cooldown ─────────
@@ -1246,6 +1255,36 @@ def test_the_loop_names_a_not_this_run_refusal(tmp_path: Path) -> None:
     finally:
         foreign.kill()
         foreign.wait()
+
+
+def test_a_not_this_run_refusal_alerts_once_per_incident(tmp_path: Path) -> None:
+    """The cooldown after an rc=8 refusal is not "a re-stall after a recovery":
+    the next poll must not say SUPPRESSED, and it must not alert again (it
+    shares the refusal's dedupe key). A successful recovery later clears that."""
+    root, _tune, shim_bin = _loop_sandbox(tmp_path)
+    other = tmp_path / "other_checkout"
+    other.mkdir()
+    foreign = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(900)",
+                                "-m", "chess_anti_engine.run"], cwd=str(other), start_new_session=True)
+    pidfile = tmp_path / "foreign.pid"
+    pidfile.write_text(f"{foreign.pid}\n")
+    alertf = tmp_path / "watchdog_alerts.log"
+    try:
+        _run_loop(root, tmp_path, shim_bin, RECOVER_PIDFILE=str(pidfile))
+        first = alertf.read_text()
+        assert first.count("AUTO-RECOVER REFUSED") == 1, first
+        out = _run_loop(root, tmp_path, shim_bin, RECOVER_PIDFILE=str(pidfile))
+        assert "re-stall within cooldown" not in out, out
+        assert alertf.read_text().count("AUTO-RECOVER REFUSED") == 1, alertf.read_text()
+        assert (tmp_path / "recover_stamp.not_this_run").exists()
+    finally:
+        foreign.kill()
+        foreign.wait()
+    # Cooldown over, nothing in the way: it recovers, and the marker is gone.
+    (tmp_path / "recover_stamp").write_text(str(int(time.time()) - 99_999))
+    out = _run_loop(root, tmp_path, shim_bin, RECOVER_PIDFILE=str(pidfile))
+    assert (root / "train_sh_invoked").exists(), out
+    assert not (tmp_path / "recover_stamp.not_this_run").exists()
 
 
 def test_recover_yaml_reader_expands_tilde(tmp_path) -> None:

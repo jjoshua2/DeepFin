@@ -187,6 +187,21 @@ host-wide. It kills only processes **individually** identified as this run's:
   mapping), when they are tagged with this checkout, or untagged with cwd = this checkout
   and not in a session led by another checkout's live driver.
 
+**By design, anything that inherited the tag is the run's**: a process launched from
+inside the driver's process tree (a shell or tool started by the trainer, an arena a trial
+spawns) carries `CAE_RUN_CHECKOUT` and is killed with the run. Start such work from outside
+the run's tree (another terminal) to keep it out of recovery.
+
+Observed (2026-12-03, CPU-only Ray 2.53 smoke, `ray.init` from a `setsid` driver with the
+tag): all 41 Ray processes (`gcs_server`, `raylet`, dashboard, dashboard agent, log monitor,
+runtime-env agent, every `ray::` worker and an actor) sat in the driver's session and carried
+the tag. Re-check at a live start: `ps -o pid,sid,cmd -s "$(cat /tmp/chess_training.pid)"`,
+and for each of those PIDs `tr '\0' '\n' < /proc/<pid>/environ | grep -c '^CAE_RUN_CHECKOUT='`
+(1 each).
+
+The scans are fork-free bash over one snapshot of `/proc` (a `grep` prefilter for command
+lines and for the tag), ~0.2 s, instead of ~0.8 s per scan.
+
 A session is never swept by its id alone: a dead driver's or a dead terminal's session
 holds whatever was started from it, and an untagged process there survives (the log lists
 what was left). Runs started before the tag existed: a dead driver's untagged Ray daemons
@@ -203,7 +218,11 @@ also in `scratchpad/watchdog.log` when the watchdog ran it):
 | 2 | usage / guard library errors | fix the invocation |
 
 On exit 8 the watchdog logs `recover_stall.sh REFUSED (rc=8): another checkout's run is in
-the way`, alerts `AUTO-RECOVER REFUSED ... NEEDS HUMAN` once, and keeps its cooldown armed.
+the way`, alerts `AUTO-RECOVER REFUSED ... NEEDS HUMAN` once per incident, and keeps its
+cooldown armed. Polls inside that cooldown share the refusal's alert key and word it as a
+refusal (`AUTO-RECOVER REFUSED (last attempt rc=8 ...)`), not as "SUPPRESSED (re-stall within
+cooldown of last recovery)". Each retry after the cooldown still writes its one
+`AUTO-RECOVER FIRING` line (bounded by the cooldown); a repeat refusal does not alert again.
 It re-checks the intentional-stop marker right before its `train.sh start`: a stop issued
 during its GPU wait of up to ~5 min prevents the restart (exit 7).
 

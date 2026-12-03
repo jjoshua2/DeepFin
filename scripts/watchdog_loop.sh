@@ -75,6 +75,10 @@ LOGF="${WATCHDOG_LOGF:-scratchpad/watchdog.log}"
 ALERTF="${WATCHDOG_ALERTF:-scratchpad/watchdog_alerts.log}"
 STATEF="${WATCHDOG_STATEF:-/tmp/chess_watchdog_state.json}"
 RECOVER_STAMP="${WATCHDOG_RECOVER_STAMP:-/tmp/chess_watchdog_last_recover}"
+# Present while the last recovery attempt refused with rc=8 (another checkout's
+# run in the way): the cooldown that follows is not a "re-stall after a
+# recovery", and its alert shares the refusal's dedupe key (one per incident).
+RECOVER_NOT_THIS_RUN_F="$RECOVER_STAMP.not_this_run"
 MAX_ITERS="${WATCHDOG_MAX_ITERS:-0}"   # 0 = run forever (production)
 WATCHDOG_EVERY="${WATCHDOG_EVERY:-600}"
 AUTO_RECOVER="${WATCHDOG_AUTO_RECOVER:-1}"
@@ -214,7 +218,7 @@ while true; do
         # mutation survives, by design). It is the belt to that braces -- if the
         # primary path is ever restructured, the invariant "the escalate key never
         # outlives its primary episode" still holds at the OK boundary.
-        rm -f "$LAST_ALERT_F" "$LAST_ESCALATE_F"
+        rm -f "$LAST_ALERT_F" "$LAST_ESCALATE_F" "$RECOVER_NOT_THIS_RUN_F"
     fi
 
     # ── auto-recovery on confirmed STALLED (wedged-but-alive) ────────────
@@ -230,8 +234,13 @@ while true; do
             # cooldown is ONE piece of news, not one per poll. Un-gated, this
             # branch alone reproduced the 27-identical-lines pattern the rest of
             # this file exists to kill.
-            alert_once "$LAST_ESCALATE_F" "SUPPRESSED-$STATE" \
-                "AUTO-RECOVER SUPPRESSED (re-stall within cooldown ${RECOVER_COOLDOWN_S}s of last recovery) — NEEDS HUMAN: $MSG" || true
+            if [ -f "$RECOVER_NOT_THIS_RUN_F" ]; then
+                alert_once "$LAST_ESCALATE_F" "NOT-THIS-RUN-$STATE" \
+                    "AUTO-RECOVER REFUSED (last attempt rc=$EXIT_RECOVER_NOT_THIS_RUN: another checkout's run shares this run's pid file or server root; next attempt after the ${RECOVER_COOLDOWN_S}s cooldown) — NEEDS HUMAN: $MSG" || true
+            else
+                alert_once "$LAST_ESCALATE_F" "SUPPRESSED-$STATE" \
+                    "AUTO-RECOVER SUPPRESSED (re-stall within cooldown ${RECOVER_COOLDOWN_S}s of last recovery) — NEEDS HUMAN: $MSG" || true
+            fi
         else
             # NOT deduped: the cooldown stamp below already bounds this to once
             # per $RECOVER_COOLDOWN_S, so every FIRING line is by construction a
@@ -246,6 +255,11 @@ while true; do
             # Run recovery to completion before the next poll (it restarts the stack).
             bash scripts/recover_stall.sh >> "$LOGF" 2>&1
             recover_rc=$?
+            if [ "$recover_rc" = "$EXIT_RECOVER_NOT_THIS_RUN" ]; then
+                echo "$now" > "$RECOVER_NOT_THIS_RUN_F"
+            else
+                rm -f "$RECOVER_NOT_THIS_RUN_F"
+            fi
             # ⚑ A REFUSAL MUST NOT BURN THE COOLDOWN. The stamp is written
             # BEFORE the call on purpose — if this loop dies mid-recovery the
             # anti-flap bound must already be armed — but that made a refusal
