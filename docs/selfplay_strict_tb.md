@@ -43,7 +43,8 @@ end; the `claimable` search is unchanged. It is never a solved status: the
 game's adjudication plays such a position on, and a solved draw could become a
 reused root with no proven move to play. Strict `threefold` collects (and
 `arena_standard.py --syzygy` runs) from #1622's merge (`fd27265ab`) until the
-follow-up that added it (2026-12-03) searched those leaves with the net's WDL.
+follow-up that added it (#1686, merged as `b1005f002`) searched those leaves
+with the net's WDL.
 A `simple_rl` collect's plan carries the code identity, so a resume across the
 change is refused (`--redo` collects the generation anew); the arena binds it
 into its fingerprint (`syzygy_leaf_dtz_draw`).

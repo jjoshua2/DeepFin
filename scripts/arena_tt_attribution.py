@@ -14,7 +14,10 @@ hex digits). That is how the seat-balanced pool finds a leg's row, plus the pin.
 Every such row is one process: a leg relaunched with ``--resume`` adds a row per
 process, each holding only that process's counts. Rows that match the label and
 fingerprint at another commit are listed and not used. A leg with no row for
-its label and fingerprint at any commit is refused as a wrong input.
+its label and fingerprint at any commit is refused as a wrong input, and so is a
+pin that matches no row of either leg (a mistyped ``--git-sha``, or a run that
+did not meet the launch gate); one leg with no row at the pin still reads, with
+that leg's missing share 1.
 
 ARMS. In leg A the arm is the ``candidate`` seat, in leg B the ``reference``
 seat; the base is the other seat of each leg.
@@ -210,6 +213,10 @@ def run(*, git_sha: str, legs: dict[str, tuple[Path, Path, str]]) -> dict[str, A
             "rows_at_another_commit": [{"ts": r.get("ts"), "git_sha": r.get("git_sha")} for r in other_commit],
             "input_sha256": {"games": _sha256(games_path), "result": _sha256(result_path)},
         }
+    if not any(entry["rows_used"] for entry in report_legs.values()):
+        seen = sorted({str(r["git_sha"]) for entry in report_legs.values() for r in entry["rows_at_another_commit"]})
+        raise AttributionError(f"--git-sha {git_sha!r} matches no result row of either leg (their rows are at "
+                               f"{', '.join(seen)}); give the commit the legs ran from")
     return {"git_sha": git_sha, "legs": report_legs, **reading(counts)}
 
 

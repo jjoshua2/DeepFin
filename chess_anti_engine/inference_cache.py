@@ -267,7 +267,7 @@ class EncodedEvalCache:
             return None
         return cap
 
-    # Leaf rows past the live count are stale or uninitialised buffer padding.
+    # Leaf rows past the live count are bucket padding, not positions.
     # Hashing, evaluating and storing them would evict real entries, and the
     # dedup below already makes inner batch sizes arbitrary, so bucket padding
     # above this cache buys no shape stability. Gumbel reads this to submit

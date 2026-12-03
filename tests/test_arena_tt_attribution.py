@@ -126,6 +126,15 @@ def test_probe_hits_without_reuse_is_assessed_and_credits_the_terminal_rule(tmp_
     assert rep["assessed"] is True
     assert rep["D"] == 0.0
     assert rep["credited_to"] == TERMINAL_RULE
+    # Liveness is read over both arms: probe hits on the arm's side alone (base 0) are live too.
+    arm_only = [_row("rd_A", "fpA", cand=_seat(1000, context_reject=6), ref=_seat(1000)),
+                _row("rd_B", "fpB", cand=_seat(1000), ref=_seat(1000, context_reject=3))]
+    rep = run(git_sha=PIN, legs=_legs(tmp_path, arm_only))
+    assert rep["pooled"]["base"]["probe_hits"] == 0
+    assert rep["pooled"]["arm"]["probe_hits"] == 9
+    assert rep["assessed"] is True
+    assert rep["D"] == 0.0
+    assert rep["credited_to"] == TERMINAL_RULE
 
 
 def test_an_arm_with_no_searched_move_is_not_assessed(tmp_path: Path) -> None:
@@ -196,10 +205,41 @@ def test_a_row_set_that_overcounts_games_or_finds_no_leg_row_is_refused(tmp_path
 def test_the_pin_is_at_least_7_lowercase_hex_digits(tmp_path: Path) -> None:
     legs = _legs(tmp_path, [_row("rd_A", "fpA", cand=_seat(1), ref=_seat(1)),
                             _row("rd_B", "fpB", cand=_seat(1), ref=_seat(1))])
-    for short_or_upper in (PIN[:6], PIN[:12].upper()):
+    for bad_form in (PIN[:6], PIN[:12].upper(), PIN + "0"):
         with pytest.raises(AttributionError, match="7 to 40 lowercase hex digits"):
-            run(git_sha=short_or_upper, legs=legs)
+            run(git_sha=bad_form, legs=legs)
     assert run(git_sha=PIN[:7], legs=legs)["legs"]["A"]["rows_with_counts"] == 1
+
+
+def test_a_pin_that_matches_no_row_of_either_leg_is_refused(tmp_path: Path,
+                                                            capsys: pytest.CaptureFixture[str]) -> None:
+    other = "f" * 40
+    rows = [_row("rd_A", "fpA", cand=_seat(100, reuse=1), ref=_seat(100, reuse=2), sha=other),
+            _row("rd_B", "fpB", cand=_seat(100, reuse=2), ref=_seat(100, reuse=1), sha=other)]
+    legs = _legs(tmp_path, rows)
+    # A mistyped pin: well formed, but no row of either leg is at it.
+    with pytest.raises(AttributionError, match=f"matches no result row of either leg .*{other}"):
+        run(git_sha=PIN, legs=legs)
+    assert main(_argv(legs, tmp_path / "r2d.json")) == 2
+    assert "REFUSED" in capsys.readouterr().err
+    assert not (tmp_path / "r2d.json").exists()
+    # One leg with no row at the pin still reads: that leg's play is missing.
+    rows[1] = _row("rd_B", "fpB", cand=_seat(100, reuse=2), ref=_seat(100, reuse=1))
+    rep = run(git_sha=PIN, legs=_legs(tmp_path, rows))
+    assert rep["legs"]["A"]["missing_share"] == 1.0
+    assert rep["legs"]["A"]["rows_at_another_commit"] == [{"ts": "t", "git_sha": other}]
+    assert rep["legs"]["B"]["missing_share"] == 0.0
+    assert rep["pooled"]["arm"]["searched_moves"] == 100
+    # Rows at the pin whose counters are all null (a build without tt_stats(), or both seats
+    # on the Python search) match the pin: they read "not assessed", not the refusal.
+    null = [_row("rd_A", "fpA", cand=_seat(100, counters=False), ref=_seat(100, counters=False)),
+            _row("rd_B", "fpB", cand=_seat(100, counters=False), ref=_seat(100, counters=False))]
+    rep = run(git_sha=PIN, legs=_legs(tmp_path, null))
+    assert rep["assessed"] is False
+    assert rep["why"] == "no observed searched move for an arm"
+    assert rep["credited_to"] == AS_MERGED
+    assert len(rep["legs"]["A"]["rows_used"]) == len(rep["legs"]["B"]["rows_used"]) == 1
+    assert rep["legs"]["A"]["rows_with_counts"] == rep["legs"]["B"]["rows_with_counts"] == 0
 
 
 def test_counters_with_other_keys_are_refused_and_a_seat_with_no_call_reads_zero(tmp_path: Path) -> None:

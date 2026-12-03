@@ -34,9 +34,18 @@ tablebase wins count only at a reset halfmove clock. That applies to adjudicatio
 label rescoring and the in-search probe. A run whose yaml does not set the key
 switches labels at the restart onto that code, which is a data-affecting change that
 needs its record. To keep the old labels, put `syzygy_outcome_mode: theoretical_wdl`
-in the live yaml **before** the restart. The key is valid on old and new code, so
-adding it is not a category (a) edit. Shards record the rule in
+in the yaml the restart reads **before** the restart. ⚑ The key is valid on main
+before and after #1631, **but not on the live checkout's code (`a38988814`)**, which
+refuses it as an unknown `selfplay:` key (category (a): fatal at launch, and a
+mid-run reload is rejected). Put the pin only in the deploy copy of the yaml; never
+in `<live>/configs/pbt2_small.yaml` while live code runs it (see
+`docs/deploy_readiness_2026-12-03.md` §1). Shards record the rule in
 `ShardMeta.syzygy_outcome_mode`.
+
+Switching to `rule50_v1` likewise means writing `syzygy_outcome_mode: rule50_v1`
+explicitly and restarting. Deleting a `theoretical_wdl` pin does not switch a resumed
+trial, and a mid-run edit is skipped. Adoption is `ShardMeta.syzygy_outcome_mode ==
+"rule50_v1"` on new shards.
 
 Switching a live run to `rule50_v1` needs an experiment record on main before the
 restart (CLAUDE.md "Experiments" rule 1), one data-affecting change per readout window.
@@ -50,8 +59,11 @@ Its required fields, to be filled in (this is a stub, not a launch):
 - **Yardstick (one, exact command):** to be chosen per `docs/eval_protocol.md`, e.g. a
   banked `scripts/arena_standard.py` final of the post-switch net against the control.
 - **Threshold:** the pre-committed kill and success rule on that yardstick.
-- **Recovery:** pin `syzygy_outcome_mode: theoretical_wdl` again (yaml key, category
-  (b)), plus a salvage export taken before the switch; the replay window keeps
+- **Recovery:** write `syzygy_outcome_mode: theoretical_wdl` explicitly and **restart**
+  (restart-required: the key is in `_LIVE_RELOAD_SKIPPED_KEYS`, so a mid-run edit is
+  skipped; deleting the line reverts nothing, because Ray's saved trial config keeps the old
+  value). Verify on the first new shard's `ShardMeta.syzygy_outcome_mode`. Take a salvage
+  export before the switch; the replay window keeps
   `rule50_v1` rows until they age out (`ShardMeta.syzygy_outcome_mode` identifies them).
 - **Confounds:** expected effect is small (23 of 35,223 sampled TB positions are
   cursed/blessed), plus games that play on from positive-clock wins and search leaves
@@ -287,15 +299,17 @@ the moment a rollback is needed. `TUNE_DIR=<path>` overrides the location.
 
 ⚑ **Once running, it stops for good on any failed pass**, except a new checkpoint still
 being written (exit 75, retried at the next poll). That includes its two deliberate stops:
-bank dirs it cannot read leave no KEEP slot to publish into, or the newest copies stop
-verifying while entries over KEEP cannot be trimmed. Each prints `[bank] ERROR: …` on its
-stderr and exits 1; nothing restarts it, and `result.json` stays green (the frozen ledger's
-2026-08-17 entry records it dead 16 days, unnoticed). To notice, check that it is running
+bank dirs it cannot read or remove (a dead pass's stage dirs included) leave no KEEP slot to
+publish into, or the newest copies stop verifying while entries over KEEP cannot be trimmed.
+Each prints `[bank] ERROR: …` on its stderr and exits 1; nothing restarts it, and
+`result.json` stays green (the frozen ledger's 2026-08-17 entry records it dead 16 days,
+unnoticed). To notice, check that it is running
 (`pgrep -f bank_rolling_checkpoints.sh`), or run `scripts/loop_health.py --bank-dir
 <its BANK_DIR> --bank-max-age-min M`, which alerts once the newest copy there is older than M
 minutes. Pass `--bank-dir` explicitly: its default, `data/salvage/rolling`, is resolved against
-the command's own directory, and `--bank-dir` alone is refused. Set M to about twice the usual
-gap between two copies (checkpoints whose index is a multiple of `EVERY`; the bank's own
+the directory you run the check from (from the daemon's checkout root, that is the daemon's own
+default), and `--bank-dir` alone is refused. Set M to about twice the usual gap between two
+copies (checkpoints whose index is a multiple of `EVERY`; the bank's own
 entries show it), and at least that gap plus the daemon's `SLEEP` (900 s by default). The
 alert also fires, as it should, for a new bank, after the daemon was down, and while training
 is paused, until the next copy (up to a full copy gap after training resumes); and for a

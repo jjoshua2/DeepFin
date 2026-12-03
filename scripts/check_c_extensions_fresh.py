@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.machinery
+import importlib.util
 import json
 import os
 import re
@@ -17,6 +18,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -292,14 +294,103 @@ def production_recipe_problem(path: Path) -> str | None:
     return None
 
 
+# --- build records: what each built file was compiled FROM ---------------------
+# ⚑ The ONE content check, shared by this launch gate (main) and the test suite's
+# session start (tests/conftest.py). An mtime comparison cannot see a .so copied
+# from another tree: the copy is NEWER than the sources (2026-12-01).
+
+
+def _record_module(root: Path) -> Any:
+    """chess_anti_engine/ext_build_record.py of ``root``, loaded by path (stdlib only)."""
+    path = root / "chess_anti_engine" / "ext_build_record.py"
+    spec = importlib.util.spec_from_file_location("_cae_fresh_ext_build_record", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # dataclasses resolves annotations through sys.modules
+    spec.loader.exec_module(module)
+    return module
+
+
+def _enabled(value: str | None) -> bool:
+    return (value or "").strip().lower() in {"1", "true", "yes"}  # setup.py's _env_enabled
+
+
+def build_flag_problem(build_env: dict) -> str | None:
+    """Why a recorded build environment is not one to test or run as production code.
+
+    A sanitizer or unoptimised build changes timing, memory and, for ASan, what may be
+    loaded at all. A PORTABLE build is not refused: it is setup.py's default, what CI
+    and ``pip install -e .`` build, and the C semantics are the same (CI also tests
+    the native PEXT arm). The production launch additionally demands the native+LTO
+    recipe from the binary itself (``--require-production-recipe``)."""
+    sanitizer = str(build_env.get("CAE_EXT_SANITIZE", "")).strip()
+    if sanitizer:
+        return f"built with CAE_EXT_SANITIZE={sanitizer!r} (a sanitizer build, not the production recipe)"
+    # The compiler command carries flags too (CC="gcc -fsanitize=address"), and a
+    # sanitizer runtime can come in at link time alone. A record lists only the
+    # variables that were SET, so a record older than the LDFLAGS field reads as
+    # "LDFLAGS unset" and is accepted (its .so and sources are still verified).
+    for name in ("CC", "CFLAGS", "LDFLAGS"):
+        odd = [flag for flag in str(build_env.get(name, "")).split() if _odd_build_flag(flag)]
+        if odd:
+            return f"built with {name} {' '.join(odd)} (not the production recipe)"
+    return None
+
+
+def _odd_build_flag(flag: str) -> bool:
+    return (flag.startswith("-fsanitize") or flag in ("-O0", "-Og")
+            or re.fullmatch(r"-l(?:a|t|ub|l|m|hwa)san|-static-lib(?:a|t|ub|l|hwa)san", flag) is not None)
+
+
+def build_flavour(build_env: dict) -> str:
+    native, lto = _enabled(build_env.get("CAE_EXT_NATIVE")), _enabled(build_env.get("CAE_EXT_LTO"))
+    return "native+LTO" if native and lto else "native" if native else "portable+LTO" if lto else "portable"
+
+
+def record_rows(root: Path) -> list[tuple[str, str | None, str]]:
+    """(module, problem or None, flavour) for every extension BUILT under ``root``.
+
+    A problem is: the build record is missing or unreadable (a copy made without
+    it cannot be verified), the built file is not the one its record describes, a
+    source's CONTENT differs from what was compiled, or the recorded build flags
+    fail ``build_flag_problem``. A missing extension is not this check's business."""
+    record = _record_module(root)
+    rows: list[tuple[str, str | None, str]] = []
+    for spec in EXTENSION_SPECS:
+        built = _first_existing(_extension_outputs(root, spec.module))
+        if built is None:
+            continue
+        result = record.check_record(built, root=root, inputs=spec.dependencies)
+        if result.verdict != "ok":
+            rows.append((spec.module, f"{spec.module}: {result.detail}", "?"))
+            continue
+        try:
+            build_env = dict(json.loads(record.record_path(built).read_text(encoding="utf-8")).get("build_env") or {})
+        except (OSError, ValueError, TypeError) as exc:
+            rows.append((spec.module, f"{spec.module}: unreadable build record ({exc})", "?"))
+            continue
+        problem = build_flag_problem(build_env)
+        rows.append((spec.module, f"{spec.module}: {problem}" if problem else None, build_flavour(build_env)))
+    return rows
+
+
+def record_issues(root: Path) -> list[str]:
+    return [problem for _module, problem, _flavour in record_rows(root) if problem]
+
+
 def check_extensions(
     root: Path,
     *,
     min_gcc_major: int | None = None,
     require_production_recipe: bool = False,
+    require_build_records: bool = False,
 ) -> list[str]:
-    """Return actionable freshness problems for in-place C extensions."""
-    issues: list[str] = []
+    """Return actionable freshness problems for in-place C extensions.
+
+    ``require_build_records`` adds the content check (``record_issues``) on top of
+    the mtime one; it only ever refuses more. The launch gate (``main``) sets it."""
+    issues: list[str] = record_issues(root) if require_build_records else []
     for spec in EXTENSION_SPECS:
         output = _first_existing(_extension_outputs(root, spec.module))
         if output is None:
@@ -375,6 +466,42 @@ def symbol_problems(root: Path, *, python: str | None = None, timeout_s: float =
     return [str(p) for p in problems]
 
 
+# The pinned live deployment (CLAUDE.md): running runtimes pin its .so files by
+# hash, so nothing may be rebuilt there; the gate and pytest both say so.
+LIVE_CHECKOUT = Path.home() / "projects" / "chess"
+_LIVE_BRANCH_PREFIX = "refs/heads/ops/live-"
+
+
+def is_live_checkout(root: Path, live_checkout: Path | None = None) -> bool:
+    """The live checkout's path, or any checkout on an ``ops/live-*`` branch, read from
+    its HEAD file only (no git command, no lock file touched)."""
+    try:
+        if root.resolve() == (live_checkout or LIVE_CHECKOUT).resolve():
+            return True
+        dot_git = root / ".git"
+        if dot_git.is_file():  # a worktree: "gitdir: <path>"
+            line = dot_git.read_text(encoding="utf-8").strip()
+            if not line.startswith("gitdir:"):
+                return False
+            gitdir = Path(line.split(":", 1)[1].strip())
+            if not gitdir.is_absolute():  # git allows a path relative to the .git file
+                gitdir = root / gitdir
+            head = gitdir / "HEAD"
+        else:
+            head = dot_git / "HEAD"
+        return head.read_text(encoding="utf-8").strip().startswith("ref: " + _LIVE_BRANCH_PREFIX)
+    except OSError:
+        return False
+
+
+LIVE_REMEDY = (
+    "This is the pinned LIVE checkout (its path or an ops/live-* branch): do NOT rebuild here; "
+    "running runtimes pin these .so files by hash. Instead, launch from a deploy worktree where "
+    "build_production_extensions.py compiled the extensions and wrote their build records, or "
+    "verify the pinned .so sha256s against the deploy record before launching anything from here."
+)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path.cwd(), help="Repository root to inspect.")
@@ -404,6 +531,7 @@ def main() -> int:
         root,
         min_gcc_major=args.min_gcc_major,
         require_production_recipe=args.require_production_recipe,
+        require_build_records=True,
     )
     if args.check_symbols and not any(issue.endswith(" is missing") for issue in issues):
         issues += symbol_problems(root)
@@ -411,7 +539,13 @@ def main() -> int:
         print("C extension freshness check failed:")
         for issue in issues:
             print(f"  - {issue}")
+        if is_live_checkout(root):
+            print(LIVE_REMEDY)
+            return 1
         print("Run: python3 scripts/build_production_extensions.py")
+        if any("build record" in issue for issue in issues):
+            print("  It compiles every extension here and writes the build record beside each one; a .so "
+                  "copied from another checkout (including the live one) has no record and is refused.")
         return 1
     if not args.quiet:
         absent = absent_optional_extensions(root)
