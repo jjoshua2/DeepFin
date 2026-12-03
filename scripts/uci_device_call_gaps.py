@@ -36,6 +36,7 @@ from __future__ import annotations
 import argparse
 import atexit
 import json
+import os
 import sys
 import threading
 import time
@@ -131,6 +132,21 @@ def summary() -> dict[str, Any]:
     return out
 
 
+_write_lock = threading.Lock()
+
+
+def write_summary(path: str) -> None:
+    """Publish one complete snapshot: written to a private temp file, then
+    renamed over ``path`` under a lock, so the periodic writer and the quit /
+    hard-exit write never interleave and a reader never sees half a file."""
+    with _write_lock:
+        text = json.dumps(summary(), indent=1)
+        tmp = f"{path}.tmp{os.getpid()}"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, path)
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     engine_args = argv[argv.index("--") + 1:] if "--" in argv else []
@@ -141,8 +157,7 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(own)
 
     def write() -> None:
-        with open(args.out, "w", encoding="utf-8") as f:
-            json.dump(summary(), f, indent=1)
+        write_summary(args.out)
 
     def periodic() -> None:
         while True:

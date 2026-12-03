@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -67,3 +68,30 @@ def test_a_freeze_noted_after_the_call_ended_is_still_counted(monkeypatch: pytes
     got = probe.summary()["pool"]
     assert got["wall_over_1s"] == 1
     assert got["unfrozen_over_1s"] == 0
+
+
+def test_a_slow_snapshot_never_corrupts_a_newer_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Codex on a2bb66f7f: the periodic writer and the quit write raced on one
+    file; a short snapshot finishing after a long one left the long one's tail
+    behind (invalid JSON). The first snapshot here is short and slow, the
+    second long and fast."""
+    from scripts import uci_device_call_gaps as probe
+
+    calls = [0]
+
+    def summary() -> dict[str, object]:
+        calls[0] += 1
+        if calls[0] == 1:
+            time.sleep(0.4)
+            return {"n": 1}
+        return {"n": 2, "pad": "x" * 4096}
+
+    monkeypatch.setattr(probe, "summary", summary)
+    out = tmp_path / "gaps.json"
+    first = threading.Thread(target=probe.write_summary, args=(str(out),))
+    first.start()
+    time.sleep(0.1)
+    probe.write_summary(str(out))
+    first.join(5)
+    json.loads(out.read_text())  # a complete snapshot, whichever won
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["gaps.json"]
