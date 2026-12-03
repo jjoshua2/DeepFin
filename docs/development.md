@@ -94,6 +94,18 @@ the regime, including under `-q`. Use `CAE_TEST_THREADS=auto` only on a dedicate
 runner or during a confirmed pause with no competing work; an explicit thread count
 is also supported. Invalid values retain the cap. In CI YAML, quote string values.
 
+`tests/conftest.py` also hides the GPU by default: it sets `CUDA_VISIBLE_DEVICES=""`
+before anything can initialise CUDA, overriding a non-empty value, unless
+`CAE_TEST_GPU=1` is set. Hiding is not enough under a CUDA torch build on WSL2: the
+first CPU `backward()` still opens `/dev/dxg`, and a GPU job's guard treats that as
+holding the GPU. So on a host with `/dev/dxg`, pytest **refuses to start under a CUDA
+torch build** (exit 4) unless `CAE_TEST_ALLOW_CUDA_BUILD=1` (or `CAE_TEST_GPU=1`) is
+set. Use either override only when no GPU job is running. Beside a GPU job, run the
+suite with the CPU build, the locked lint/CI environment
+(`"$LINT_VENV_DIR/bin/python" -m pytest`). The torch build and the GPU regime are the
+session's first lines; the summary also says whether the process opened `/dev/dxg`
+(the controller process only: under xdist the workers are not checked).
+
 `validate.py cpu` spreads the suite across `pytest-xdist` processes when the thread
 setting is `auto`, as in CI, and stays in one process under the default cap. Override
 with `--workers N` or `CAE_TEST_WORKERS`. Files are the unit of distribution, so a
@@ -337,9 +349,69 @@ code does not do this for you: several scripts default to no tablebases (below).
   The UCI engine's leaf probe (not selfplay) also decides a positive-clock win
   or loss by its DTZ: a 50-move draw at any history, the win or loss itself
   only when the leaf's history since the zeroing move is known and
-  repetition-free ([prober](tablebase_prober.md), "UCI leaf probe").
+  repetition-free ([prober](tablebase_prober.md), "UCI leaf probe"). The strict
+  route's probe under `--draw-rule threefold` reads only the draw side: such a
+  leaf with `|dtz| + clock >= 101` gets the draw value, never a solved status
+  ([strict TB](selfplay_strict_tb.md)).
   Shards record the rule in `ShardMeta.syzygy_outcome_mode`; `None` means a shard
   from before the field, which used `theoretical_wdl` when tablebases were on.
+- **Rule-aware result rescore** (`syzygy_rescore_mode`, default `last_wdl`; opt-in
+  `rule_aware`, #1596; enabling it is an owner decision because it changes labels):
+  finalize keeps a result the board ended by rule (genuine threefold, clock 100,
+  mate, stalemate, insufficient material) and otherwise takes the EARLIEST position
+  the `rule50_match_status` rule decides, with the natural outcome read under the
+  game's `draw_rule` (`claimable_outcome.outcome_for_rule`; off the strict route
+  that is always `threefold`, never the claimable rule), on `syzygy_rescore_path`
+  (default `syzygy_path`), which may be a larger table set than the worker played
+  with. `syzygy_rescore_path` REPLACES `syzygy_path` as the rescore's table set
+  rather than adding to it, so a larger set lists the 3–6-man directories too
+  (for example the production pair followed by the 7-man directories). It adds no
+  rule. The shard stamp becomes `<syzygy_outcome_mode>+rule_aware`.
+  - The loader refuses a yaml that writes `syzygy_rescore_path` without
+    `rule_aware`, `rule_aware` without any table path, and `rule_aware` on the
+    strict route. Before any game, `play_batch` refuses a `rule_aware` table set
+    with a missing directory, a directory holding no table python-chess loads, a
+    table with only one of its `.rtbw`/`.rtbz` files, or a table whose captures
+    or promotions reach another table the set lacks (directories taken together;
+    `utils.syzygy.require_complete_table_set`, via
+    `tablebase.require_rule_aware_tables`). The rule needs both probes, and a
+    probe resolves captures (one man fewer) and follows promotions (the same
+    number of men), so a WDL-only table (common in 7-man installs, and in an
+    alias directory with more WDL than DTZ), 7-man directories listed without
+    the 3–6-man ones, or part of a 7-man set would otherwise be skipped silently.
+    The worker log names the table set; simple_rl/finite provenance records it
+    per game (`tablebase_rescore_tables`).
+  - Before enabling, run the same check on every worker host, on the table set
+    the trial will use (the production pair, or `syzygy_rescore_path`):
+    `python3 -c 'from chess_anti_engine.utils.syzygy import require_complete_table_set as r; r("<path>", what="syzygy_path")'`.
+    It prints nothing when the set is complete and raises with the reason
+    otherwise; both documented layouts of the production pair pass it. Do not use `tables_missing_a_half` and
+    `tables_missing_dependencies` alone for this: they return `[]` for a
+    directory that does not exist. The check reads file names only, so a
+    truncated or corrupt table still passes it.
+  - Both keys are restart-only, like `syzygy_outcome_mode`: a live edit is
+    skipped with a warning and applies at the next trial restart or resume.
+    While `rule_aware` reads `syzygy_path` as its table set (no
+    `syzygy_rescore_path`), a live `syzygy_path` edit is skipped the same way,
+    and the rest of that save applies.
+  - Workers on code older than these keys ignore them and keep producing plain
+    `<syzygy_outcome_mode>` shards. Upgrade every worker before enabling, and
+    check the `tb_rescore_rule_aware_*` outcome keys per worker.
+  - To turn it off: write `syzygy_rescore_mode: last_wdl`, DELETE the
+    `syzygy_rescore_path` line, and restart. The deleted line's old value stays in
+    the trial config (the overlay never removes a key); under `last_wdl` it is
+    inert and logged once, and it applies again if `rule_aware` is re-enabled
+    without writing a new path. Keeping the path line while writing `last_wdl`
+    is rejected as a whole reload. Write `last_wdl`, do not delete the mode line:
+    the deleted line keeps `rule_aware`, and if `syzygy_path` was blanked in the
+    same save the restart then refuses to start until `last_wdl` is written.
+  - `scripts/tb_rescore_games.py` runs the same function offline over banked game
+    logs. It needs `--draw-rule`, the rule the games were played under; simple_rl
+    rows do not record it, so pass the collect's `manifest.json` as
+    `--collect-manifest` and the script refuses a mismatch. It also refuses
+    `--tables` with a missing directory or one holding no table python-chess
+    loads, a table without both its WDL and DTZ files, or a set missing another
+    table its tables reach.
 
 ## Grok wrapper artifact directories
 

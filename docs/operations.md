@@ -122,7 +122,25 @@ experiment readout.
 
 `start` auto-passes `--resume` when `$WORK_DIR/tune/experiment_state-*.json` exists.
 Without that, restarting after a stop silently drops the running trial and spawns a
-random-init one. To abandon the current trial's state, pass `--fresh` or use
+random-init one. A `--resume` that finds no usable experiment state under the
+run's `work_dir` (the yaml key, or `--work-dir`; `TRAIN_WORK_DIR` only drives
+`train.sh`'s own test) **refuses** (`NothingToResumeError`) instead of starting a fresh
+trial. It refuses before anything is created or launched, so the target dir is left as it
+was. `train.sh start` backgrounds the launch, so `train.sh` itself still exits 0; the
+refusal is in `/tmp/chess_training.log`. Before #1685 it started fresh, which with `salvage_seed_pool_dir` set seeds a new
+trial from the pool.
+
+On resume, the keys the driver writes for the server it just started
+(`distributed_server_root`, `distributed_server_url`, `distributed_server_public_url`,
+`distributed_worker_username`, `distributed_worker_password_file`), and the yaml path
+`_yaml_config_path` that `run.py` records from `--config`
+(`harness.RESUME_FOLLOW_LAUNCH_KEYS`), follow **this launch**, not Ray's saved trial
+config. The trial re-reads that yaml at startup and every iteration and prints
+`[trial] yaml: re-read every iteration from <path>`. Before this, a resumed trial kept
+re-reading the yaml of the launch that created it, whatever `TRAIN_CONFIG` said. Each one that changes logs `[run_tune] WARNING: resume: <key> follows this
+launch: <old> -> <new>`. Before #1685, a resume from a copied run dir kept the old server
+root, so the trial ingested and published in the old tree while workers uploaded to the
+new server. To abandon the current trial's state, pass `--fresh` or use
 `salvage-restart` from a good pool; never `rm` the tune dir while a run is live.
 
 **Fresh-start pruning (`tune_keep_last_experiments`).** A fresh start (`--fresh`,
@@ -266,6 +284,25 @@ no tune dir at <path>` and exits **2**, where before it printed nothing, created
 forever. It is the rolling half of the **revert points** the experiment protocol depends
 on, and Ray prunes the originals meanwhile, so a silently-empty bank is only discovered at
 the moment a rollback is needed. `TUNE_DIR=<path>` overrides the location.
+
+⚑ **Once running, it stops for good on any failed pass**, except a new checkpoint still
+being written (exit 75, retried at the next poll). That includes its two deliberate stops:
+bank dirs it cannot read leave no KEEP slot to publish into, or the newest copies stop
+verifying while entries over KEEP cannot be trimmed. Each prints `[bank] ERROR: …` on its
+stderr and exits 1; nothing restarts it, and `result.json` stays green (the frozen ledger's
+2026-08-17 entry records it dead 16 days, unnoticed). To notice, check that it is running
+(`pgrep -f bank_rolling_checkpoints.sh`), or run `scripts/loop_health.py --bank-dir
+<its BANK_DIR> --bank-max-age-min M`, which alerts once the newest copy there is older than M
+minutes. Pass `--bank-dir` explicitly: its default, `data/salvage/rolling`, is resolved against
+the command's own directory, and `--bank-dir` alone is refused. Set M to about twice the usual
+gap between two copies (checkpoints whose index is a multiple of `EVERY`; the bank's own
+entries show it), and at least that gap plus the daemon's `SLEEP` (900 s by default). The
+alert also fires, as it should, for a new bank, after the daemon was down, and while training
+is paused, until the next copy (up to a full copy gap after training resumes); and for a
+daemon that retries every poll (`TEMPORARY SOURCE` in its log: an eligible checkpoint dir that
+never got `trainer.pt` blocks every pass until it is pruned). To recover, read the ERROR, fix
+the storage (or move the dirs it names out of `BANK_DIR`), and relaunch it with the same
+`BANK_DIR`, `EVERY` and `KEEP`. Never delete bank entries to get it going.
 
 Engine-running tools
 (`blindspot_*`) do NOT have this problem — they discover the published Stockfish through
@@ -567,29 +604,64 @@ Replay window, torch RNG and scheduler (since #1627):
     unlinks), but its target lives elsewhere: a salvage pool (salvage seeding
     fills the old end of a new window with links) or a PBT exploit donor's live
     window. A recorded link whose target does not exist **refuses**, and the
-    refusal names the link and its target: the owner may have deleted it, but an
+    refusal names the link (its raw text and the path it resolves to) and the
+    folders its targets are in: the owner may have deleted it, but an
     unmounted, moved, archived or repointed pool (an external mount such as
     `/mnt/e`, or the `data/salvage` symlink pointed elsewhere) gives the same
     ENOENT. Restore what the links point into, or accept the directory by
-    fingerprint; the links then stay and the buffer tracks them at 0 rows. A link
+    fingerprint; the links then stay and the buffer tracks them at 0 rows, so
+    the next checkpoint records them at 0. A dangling link *recorded at 0 rows*
+    does not refuse again: it held nothing at that checkpoint, and the resume
+    logs a WARNING naming it (the result is otherwise unchanged; it is
+    `verified_no_overlap` when those links are the only recorded entries left,
+    since an entry recorded at 0 rows does not count as intact). If its
+    pool comes back, it reads rows again and refuses as a changed count. A link
     whose target exists but reads a changed count, 0 included, refuses too. The
     resume never removes a link.
+  - A shard written **after** the checkpoint reads 0 rows legitimately only as
+    a **zero-row index reservation**: `scripts/quarantine_desync_shards.py
+    --apply` installs one at the top quarantined index so the buffer's next
+    shard id stays above the moved shards (the buffer itself renames a shard
+    into place whole, with at least one row). A reservation opens and declares
+    0 rows without an error; it passes, with a WARNING naming it, so a restart
+    after quarantining only shards newer than the checkpoint needs no
+    acknowledgement. A newer shard that reads 0 because its read fails or files
+    are gone refuses, naming it as unreadable or damaged. The exception is the
+    oldest newer shard after a full rollover (no recorded shard left), when it
+    is a real directory with a file provably gone and other newer shards hold
+    rows: a trim killed there. That passes as `verified_no_overlap` with a
+    WARNING naming it, and it is left as it is.
+  - An entry under the replay directory that cannot be examined (a stat fails
+    with anything but ENOENT, as in a directory that can be listed but not
+    searched) refuses, naming the error, instead of ending the trial with a
+    traceback. A replay directory that cannot be listed refuses as before, and
+    the refusal now says so rather than only calling it emptied.
   - **The resume check never deletes or changes anything on disk.** An accepted
     half-deleted shard is left as it is, with a WARNING. The buffer's open tracks
     it at the 0 rows it reads, and its window rule trims it; its rows are never
     loaded. This holds whether the resume is verified, accepted by
     `CAE_RESUME_ACCEPT_REPLAY` or `verified_no_overlap`, and a refused resume also
-    touches nothing. A shard left this way is recorded: `resume_replay_short_shards`
-    in `trial_meta.json` (its names) and in the result row (comma-joined, `""` when
-    none).
+    touches nothing. A half-deleted oldest *recorded* shard left this way is
+    recorded: `resume_replay_short_shards` in `trial_meta.json` (a list of names)
+    and in the result row (`|`-joined, with any `,` `|` `%` in a name
+    percent-escaped so the column stays comma-free for `monitor_pbt.sh`; `""` when
+    none). The rollover case above (the oldest shard written after the
+    checkpoint, half-deleted) is not recorded there: it appears only in its
+    WARNING log line, while the result row's `resume_replay_check` says
+    `verified_no_overlap` (or `accepted`, when `CAE_RESUME_ACCEPT_REPLAY`
+    accepted other problems).
 
   The resume refuses on a hole, any other changed row count (including, at the
   oldest position, a smaller nonzero count, a link whose target exists, or 0 with
-  no file provably missing), a recorded link whose target does not exist, an
-  unrecorded shard at or below the newest recorded index, every recorded shard
-  gone with no newer shard holding rows, a short oldest survivor holding the only
-  rows left, or a damaged record.
-  When no recorded shard survives intact, the newer shards pass on index order
+  no file provably missing), a recorded link whose target does not exist that
+  was recorded with rows, a newer shard reading 0 rows that is not a zero-row
+  reservation (but the rollover exception above), an entry that cannot be
+  examined, an unrecorded shard at or below the newest recorded index, every
+  recorded shard gone (or only entries recorded at 0 rows left) with no newer
+  shard holding rows, a short oldest survivor holding the only rows left, or a
+  damaged record.
+  When no recorded shard survives intact (only a shard recorded with rows that
+  still reads them counts), the newer shards pass on index order
   alone (unless something above refuses, such as recorded links whose targets do
   not exist): the resume reports `resume_replay_check=verified_no_overlap` with a
   WARNING and removes nothing. A full rollover since the checkpoint (resuming a
@@ -597,13 +669,16 @@ Replay window, torch RNG and scheduler (since #1627):
   this; so does a different directory whose shard indices are all higher. Check
   which one it is before letting the run continue. A checkpoint that recorded an
   empty window reports the same label, with its own WARNING.
-- **Escape hatches.** Each refusal prints the exact variable and value that accepts
-  it. Each acceptance is logged at WARNING and recorded in `trial_meta.json` and the
-  result row. Leaving a variable set when nothing needs it refuses a same-trial
-  resume (a stale value); fresh, salvage and cross-trial starts do not read these
+- **Escape hatches.** Each refusal on a mismatch prints the exact variable and value
+  that accepts it (a refusal of a stale value says to unset it). Each acceptance is
+  logged at WARNING and recorded in `trial_meta.json` and the result row. Leaving
+  a variable set when nothing needs it refuses a same-trial resume (a stale
+  value); fresh, salvage and cross-trial starts do not read these
   two. Unset either one after the first checkpoint the accepted resume writes: a
   later restart under the same value refuses as stale, or, for the replay
-  fingerprint once the directory has changed, as not matching.
+  fingerprint once the directory has changed, as not matching. A restart before
+  that checkpoint is checked against the old record again and needs the
+  directory's new fingerprint, since new shards change it.
   - `CAE_RESUME_ACCEPT_REPLAY=<fingerprint>` accepts the replay directory exactly as
     it is now (`replay_identity.directory_fingerprint`). Recorded as
     `resume_accepted_replay` and `resume_replay_accepted_fingerprint`.
@@ -647,18 +722,25 @@ checkpoint folder nor the replay directory:
    `_restore_checkpoint_or_salvage(..., trial_id=<owner_trial_id>, ckpt=<scratch dir>)`.
    `scripts/strict_resume.py <scratch ckpt dir> <yaml copy>` does exactly this. It
    exits 0 when the restore passes, 3 when the resume refuses and 4 when the
-   replay check below finds problems; any other nonzero status (1 for an uncaught
-   error, 2 for rejected arguments) is a failure of the script, not a verdict.
-   Its `--resave-dir <new folder>` writes the restored trainer with this checkout's
-   `Trainer.save` into a folder that does not exist yet or is empty; it refuses
-   anything else, the checkpoint folder included.
+   replay check below refuses as the resume would; any other nonzero status (1
+   for an uncaught error, 2 for rejected arguments) is a failure of the script,
+   not a verdict. Its `--resave-dir <new folder>` writes the restored trainer with
+   this checkout's `Trainer.save` into a folder that does not exist yet or is
+   empty and is not inside the checkpoint folder; it refuses anything else, the
+   checkpoint folder included.
 4. To check the replay record, pass `--replay-dir <the trial's replay directory>`
    to that script, or call `verify_replay_identity(<replay dir>, <the parsed
    replay_identity.json>)` yourself. It is read-only (shard names, sealed row
    counts and stats), so it is safe against the live directory; against a running
    trial a concurrent trim can make it report a shard that the trial is deleting.
-   The script prints a `WARNING:` line for no overlap and for a `half_deleted`
-   shard (which the resume leaves in place: the resume check never deletes).
+   The script prints a `WARNING:` line for no overlap, for a `half_deleted`
+   shard (which the resume leaves in place: the resume check never deletes),
+   for a half-deleted shard after a full rollover, for dangling links recorded
+   at 0 rows and for zero-row reservations. It reads `CAE_RESUME_ACCEPT_REPLAY`
+   as the resume does: a value naming the directory's current fingerprint
+   accepts its problems (exit 0, with a WARNING), and a wrong or stale value
+   exits 4. Every refusal on replay problems prints the value that would accept
+   the directory as it is (a stale value is refused without one: unset it).
    Never point the real buffer at a live directory: opening it trims.
 
 Still unguarded:
@@ -671,8 +753,10 @@ Still unguarded:
 - a crashed trim whose `rmtree` removed the seal file and every remaining array's
   seal attribute but left `.zgroup` and `x/.zarray`: the shard reads its full
   declared count, passes as intact, and the buffer tracks it (as before #1653).
-  One that removed only `priority/` also reads the full count, harmlessly: its
-  rows stay readable
+  So does one that removed only the shard's root `.zattrs`, which the seal does
+  not cover: the shard then loads without its encoding markers (input history
+  encoding, rep-fix), which live only there. One that removed only `priority/`
+  also reads the full count, harmlessly: its rows stay readable
 - the half-deleted evidence trusts ENOENT: on a filesystem that reports a failed
   lookup as ENOENT (some network FUSE mounts) an intact oldest shard could be
   accepted as an unfinished trim. It would then be tracked at the 0 rows it reads,
@@ -1508,7 +1592,7 @@ the repository. Never change it in place.
 No CI job runs torch 2.10. CI's test, lint and records jobs run CPython 3.13 with torch
 2.14.0+cpu from the lock. `join-race-py310` runs CPython 3.10 from
 `.github/join-race-py310-requirements.txt`, also with torch 2.14.0+cpu, and only for the join
-tests (`scripts/validate.py join-race`).
+tests plus two `match_vs_uci` timeout tests (`scripts/validate.py join-race`).
 
 The candidate stack is the lock's `cu130` profile (torch 2.14.0+cu130), synced into a new
 directory. Avoid the CUDA 13.2 and 13.4 wheels. The 2026-11-24 Codex probes on this WSL driver

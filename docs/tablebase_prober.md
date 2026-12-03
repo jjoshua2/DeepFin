@@ -265,7 +265,25 @@ instead of answered", are listed after this list):
   over python-chess's legal-move order, first best wins. Fathom's rank and
   score are not used at all, so the tie-break inside a bucket is the repo's
   (shortest win / longest loss, then move order), not Fathom's;
-- the reported WDL is `try_tb_root_move`'s (`_wdl_adjusted_for_rule50`).
+- the reported WDL is `try_tb_root_move`'s (`_wdl_adjusted_for_rule50`), on
+  the leaf rule's edge (`_rule50_dtz_edge`). At a counter of 0 (a root at
+  clock 0, or the counter after a zeroing move) a win or loss is certain
+  for `|dtz| <= 100`: lc0's clock-0 rule, and Fathom's own guarantee ("n =
+  100 immediately after a capture or pawn move" is "certainly a win"). At a
+  positive clock it is certain when `|dtz| + clock <= 99` and a 50-move draw
+  from 101. A sum of exactly 100 cannot be decided from the stored DTZ (one
+  ply short it is a 50-move draw, exact it is the result), and the score is
+  0 there. That is right for `8/8/8/5K2/1n5k/8/8/2R5 w - - 98` (c1c4: DTZ 2
+  from the root, child stores -1, exact -2), reported as a win under the
+  former `<= 100`, and under-reports a real win for KRvK
+  `8/8/8/4k3/8/8/3K4/3R4 w - - 77` (stored and exact 23: White mates on the
+  move from clock 99). A LOSS at that sum has a second witness, the root's
+  own stored DTZ (one more probe, C `probe_dtz_fen` / python-chess
+  `probe_dtz`): when the leaf rule decides the loss on it, the score is a TB
+  loss, so the root never scores 0 where the leaf rule proves a loss in the
+  same position (KRvKN `8/8/8/5K2/1nR4k/8/8/8 b - - 98`: the root stores -1,
+  1 + 98 = 99, while every reply has DTZ -2 from the root). A win is decided
+  by the chosen move alone. The move choice (`_rule50_dtz_key`) is unchanged.
 
 Two differences from `try_tb_root_move`, both "python-chess answered, the
 engine now searches"; neither changes a move that is answered:
@@ -367,11 +385,19 @@ place of a `chess.Board(cb.fen())` + `Tablebase.probe_wdl` per leaf:
   be a 50-move draw (KRvK at clock 80 with DTZ 23 searched as a proven win
   while the root shortcut, which is clock-aware, scored it 0). At clock 0 a
   WIN/LOSS is written. A draw (including cursed / blessed) is a draw at any
-  clock. With the rule off the clock is not read.
+  clock. With the rule off the clock bounds nothing (`SyzygyProbe` does not
+  read it); `CLeafProbe` still applies the history condition below to a
+  positive-clock WIN/LOSS (cursed / blessed included), because a threefold
+  is no less a draw without the 50-move rule: reviewer D's line read SOLVED
+  LOSS in that mode before the fix.
   - `SyzygyProbe` (selfplay, arena, worker) passes no DTZ: a positive-clock
     WIN/LOSS is "no TB answer" (the leaf keeps the net's WDL; a probe, not a
     hit), lc0's clock-0 rule and the statuses of the selfplay strict probe
-    (`rule50_match_status`).
+    (`rule50_match_status`). The strict probe (`rule50_aware=True`) under a
+    non-legacy draw rule also reads the DTZ it already probes, for the draw
+    side only: at `|dtz| + clock >= 101` it writes the draw logits (a hit)
+    but no `solved_out`, since strict adjudication plays that position on
+    ([strict TB](selfplay_strict_tb.md)).
   - `CLeafProbe` (UCI) passes the leaf's DTZ (`_tb_ext.probe_dtz`, one scalar
     call per such leaf) when a DTZ table covers the material (`n_dtz` > 0, at
     most `largest_dtz` men; `probe_dtz` returning None, raising, or a DTZ that
@@ -390,14 +416,25 @@ place of a `chess.Board(cb.fen())` + `Tablebase.probe_wdl` per leaf:
        DRAW does not need it: a repeat only adds draws. A repeat can turn a DTZ
        win into a threefold draw: from `8/8/8/4k3/8/8/3K4/3R4 w - - 0 1`,
        d2e2 e5f6 e2d2 f6e5 d2c2 e5f5 c2d2 leaves Black at clock 7 with DTZ -28,
-       and f5e5 repeats the start a third time. With no repeat, a DTZ-optimal
-       conversion meets no position twice (DTZ falls every ply), so nothing
-       reaches a third occurrence, under either a genuine or a claimed
-       threefold. A root set up from a FEN with a positive clock (`position
+       and f5e5 repeats the start a third time. With no repeat in the window,
+       the exact |DTZ| strictly decreases every ply along play that is
+       optimal by the exact DTZ, whatever the defender plays. So the future
+       positions differ from one another and from the leaf, and each can
+       match at most one window position: a window position may recur once,
+       but nothing reaches a third occurrence, under either a genuine or a
+       claimed threefold. This needs the exact DTZ: a stored DTZ can stay the
+       same across a ply (`8/8/8/5K2/1nR4k/8/8/8 b` stores -1 and every reply
+       leaves +1). The test is sufficient, not necessary; it compares
+       positions with the board's raw castling bits, so it relies on the
+       rights being clean, which the UCI `position` handler ensures. A root
+       set up from a FEN with a positive clock (`position
        fen ... 40 100`, no moves) does not know its run, so its positive-clock
        leaves get no WIN/LOSS until a zeroing move (their 50-move draws are
        still answered); Stockfish's `root_probe` instead treats unknown
-       history as repetition-free.
+       history as repetition-free. The condition applies with
+       `Syzygy50MoveRule` off too (every positive-clock WIN/LOSS, cursed /
+       blessed included): the argument then runs over the exact distance to
+       mate, which also falls every ply under optimal play.
   - `probe_dtz` takes no generation, so after a batch that used one,
     `is_current()` is checked and, if the set was replaced, the whole batch is
     refused (no leaf answered, `stale_batches` counts it), exactly as a stale

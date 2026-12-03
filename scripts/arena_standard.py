@@ -304,6 +304,12 @@ AUTO_COMPILE_WORK_THRESHOLD = 12800
 PAIR_SCORES = (2.0, 1.5, 1.0, 0.5, 0.0)
 PAIR_LABELS = ("WW", "WD_DW", "DD_WL", "LD_DL", "LL")
 SYZYGY_MATCH_PROTOCOL = "rule50-aware-root-leaf-and-adjudication-v1"
+# Under --syzygy and a non-legacy --draw-rule, the strict search probe values a
+# positive-clock +-2 leaf whose |dtz| + clock >= 101 as a draw (a value, never a
+# solved status: tablebase.rule50_match_status_and_dtz_draw). #1622's merge
+# (fd27265ab) searched those leaves without it; this names the change in the
+# settings fingerprint and the result row. Not used under claimable.
+SYZYGY_LEAF_DTZ_DRAW = "draw-value-v1"
 
 
 # ---------------------------------------------------------------------------
@@ -1509,6 +1515,26 @@ def arena_game_log_settings(
         **({"syzygy_protocol": SYZYGY_MATCH_PROTOCOL}
            if syzygy_path is not None else {}),
     }
+
+
+def draw_rule_log_settings(draw_rule: str, *, strict: bool) -> dict[str, str]:
+    """What the game-end draw rule adds to the game-log settings (fingerprint).
+
+    The rule changes which games are draws (#1604): bound in so runs under
+    different rules never resume into or pool as each other (the seat-balanced
+    pool compares header settings key by key). Added only when not the legacy
+    rule, so a log written before the field -- played under ``claimable`` --
+    keeps its fingerprint byte for byte. Under ``--syzygy`` the strict search
+    changed with the rule too (``SYZYGY_LEAF_DTZ_DRAW``), so a log written under
+    ``threefold`` at #1622's merge, before the bound's draw value, does not
+    resume into or pool as one written after it; claimable and non-strict
+    fingerprints are unchanged."""
+    if draw_rule == LEGACY_DRAW_RULE:
+        return {}
+    added = {"draw_rule": draw_rule}
+    if strict:
+        added["syzygy_leaf_dtz_draw"] = SYZYGY_LEAF_DTZ_DRAW
+    return added
 
 
 @dataclass(frozen=True)
@@ -3629,13 +3655,7 @@ def run_arena(
         # fingerprint is unchanged byte for byte.
         log_settings["on_max_plies"] = on_max_plies
     draw_rule = validate_draw_rule(draw_rule)
-    if draw_rule != LEGACY_DRAW_RULE:
-        # The game-end draw rule changes which games are draws (#1604): bound in
-        # so runs under different rules never resume into or pool as each other
-        # (the seat-balanced pool compares header settings key by key). Added
-        # only when not the legacy rule, so a log written before the field --
-        # played under "claimable" -- keeps its fingerprint byte for byte.
-        log_settings["draw_rule"] = draw_rule
+    log_settings.update(draw_rule_log_settings(draw_rule, strict=syzygy_path is not None))
     if value_candidate is not None:
         log_settings["value_candidate"] = value_candidate.settings_record()
     if value_reference is not None:
@@ -4704,6 +4724,9 @@ def run_arena(
     record["max_plies_aborts_banked"] = count_banked_aborts(unresolved_path)
     if syzygy_path is not None:
         record["syzygy_protocol"] = SYZYGY_MATCH_PROTOCOL
+        # Null under claimable (the probe never applies it); absent on a row
+        # written before the field.
+        record["syzygy_leaf_dtz_draw"] = SYZYGY_LEAF_DTZ_DRAW if draw_rule != LEGACY_DRAW_RULE else None
         record["syzygy_path"] = syzygy_path
         record["syzygy_max_pieces"] = tb_max_pieces
         record["syzygy_this_invocation"] = (

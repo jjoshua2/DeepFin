@@ -309,6 +309,8 @@ def _play_batch_kwargs(tc: TrialConfig, ds: DifficultyState | None = None) -> di
             syzygy_path=tc.syzygy_path,
             stockfish_syzygy_path=tc.stockfish_syzygy_path,
             syzygy_rescore_policy=tc.syzygy_rescore_policy,
+            syzygy_rescore_mode=tc.syzygy_rescore_mode,
+            syzygy_rescore_path=tc.syzygy_rescore_path,
             syzygy_adjudicate=tc.syzygy_adjudicate,
             syzygy_adjudicate_fraction=tc.syzygy_adjudicate_fraction,
             syzygy_in_search=tc.syzygy_in_search,
@@ -684,6 +686,15 @@ _LIVE_RELOAD_SKIPPED_KEYS = frozenset({
     # Unsafe to change the outcome contract of a session in flight. This is a
     # restart contract, not a claim that no per-collection consumer exists.
     "syzygy_outcome_mode",
+    # The opt-in rule-aware result rescore (#1596) changes result LABELS, so it
+    # has the same contract: a live edit is skipped with a warning and applies
+    # at the next trial restart/resume (the shard stamp then changes, and
+    # worker buffers flush on it). To turn it off: write
+    # `syzygy_rescore_mode: last_wdl`, delete the path line, restart; the
+    # path left in the trial config is inert (effective_rescore_path).
+    # While rule_aware reads `syzygy_path` as its table set, that key waits
+    # for the restart too (_decline_rule_aware_table_edit).
+    "syzygy_rescore_mode", "syzygy_rescore_path",
     "lr_schedule",
     "gate_games",
     "gate_mode", "gate_window_iters", "gate_min_iters",
@@ -1360,6 +1371,7 @@ def _reload_yaml_into_config(config: dict, yaml_path: str | None, *, live_reload
         missing = object()
         sf_budget_before = {k: config.get(k, missing) for k in _SF_BUDGET_TOPOLOGY_KEYS}
         mcts_before = config.get("mcts", missing)
+        syzygy_path_before = config.get("syzygy_path", missing)
         for k, v in fresh.items():
             if k in searched or k.startswith("pb2_bounds_"):
                 continue
@@ -1472,6 +1484,7 @@ def _reload_yaml_into_config(config: dict, yaml_path: str | None, *, live_reload
             config[k] = v
         if live_reload:
             _decline_invalid_mcts_edit(config, mcts_before, missing)
+            _decline_rule_aware_table_edit(config, syzygy_path_before, missing)
             try:
                 _decline_sf_budget_topology_edit(config, sf_budget_before, missing)
             except Exception as exc:  # fail CLOSED: never keep an unchecked combination
@@ -1526,6 +1539,46 @@ def _decline_invalid_mcts_edit(config: dict, before: object, missing: object) ->
         print(f"[trial] ERROR {message}", flush=True)
     with contextlib.suppress(Exception):
         log.error(message)
+
+
+def _decline_rule_aware_table_edit(config: dict, before: object, missing: object) -> None:
+    """Keep ``syzygy_path`` while an in-force ``rule_aware`` rescore reads it.
+
+    With ``syzygy_rescore_mode: rule_aware`` and no ``syzygy_rescore_path``,
+    ``syzygy_path`` IS the rescore table set. Both rescore keys are
+    restart-only (``_LIVE_RELOAD_SKIPPED_KEYS``) and ``syzygy_path`` is not,
+    so without this a live save could change the table set under an unchanged
+    ``+rule_aware`` stamp. Worse, ``syzygy_rescore_mode: last_wdl`` together
+    with ``syzygy_path: ""`` (the yaml is coherent, so the loader accepts it)
+    would leave rule_aware in force with no table path, and the next
+    ``TrialConfig.from_dict`` would kill the trial (CLAUDE.md class (b); #1616
+    round-2 review m2). So that one key waits for the restart like the
+    rescore keys, and every other edit in the save applies. The startup/resume
+    overlay applies it together with the mode. Must not raise.
+    """
+    try:
+        if config.get("syzygy_rescore_mode", "last_wdl") != "rule_aware" or config.get("syzygy_rescore_path"):
+            return
+        attempted = config.get("syzygy_path", missing)
+        if attempted == before:
+            return
+        if before is missing:
+            config.pop("syzygy_path", None)
+        else:
+            config["syzygy_path"] = before
+    except Exception:  # plain dict reads; never let the decline kill the reload
+        return
+    message = (
+        f"YAML reload: syzygy_path changed ({before if before is not missing else '<unset>'!r} -> "
+        f"{attempted if attempted is not missing else '<unset>'!r}) but requires restart while "
+        "syzygy_rescore_mode: rule_aware rescores from it (no syzygy_rescore_path) — skipping. To turn "
+        "rule_aware off, write syzygy_rescore_mode: last_wdl and restart (deleting the line keeps "
+        "rule_aware)."
+    )
+    with contextlib.suppress(Exception):
+        print(f"[trial] WARNING {message}", flush=True)
+    with contextlib.suppress(Exception):
+        log.warning(message)
 
 
 def _revert_sf_budget_topology_edit(
