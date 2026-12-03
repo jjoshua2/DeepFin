@@ -275,7 +275,8 @@ stderr and exits 1; nothing restarts it, and `result.json` stays green (the froz
 2026-08-17 entry records it dead 16 days, unnoticed). To notice, check that it is running
 (`pgrep -f bank_rolling_checkpoints.sh`), or run `scripts/loop_health.py
 --bank-max-age-min M`, which alerts once the newest copy in `data/salvage/rolling` (or
-`--bank-dir`) is older than M minutes; set M to EVERY × the iteration time × ~2. To recover,
+`--bank-dir`) is older than M minutes; set M to about twice the usual gap between two copies
+(checkpoints whose index is a multiple of `EVERY`; the bank's own entries show it). To recover,
 read the ERROR, fix the storage (or move the dirs it names out of `BANK_DIR`), and relaunch
 it with the same `BANK_DIR`, `EVERY` and `KEEP`. Never delete bank entries to get it going.
 

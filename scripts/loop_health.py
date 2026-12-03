@@ -519,7 +519,8 @@ def main() -> None:
     ap.add_argument("--bank-max-age-min", type=float, default=None,
                     help="alert if the rolling checkpoint bank's newest copy is older than this many "
                          "minutes, or it holds none (bank_rolling_checkpoints.sh exits for good on a "
-                         "failed pass). Off by default — set it to EVERY x the iteration cadence x ~2.")
+                         "failed pass). Off by default — set it to about twice the usual gap between "
+                         "two copies (checkpoints whose index is a multiple of the daemon's EVERY).")
     ap.add_argument("--bank-dir", type=Path, default=Path("data/salvage/rolling"),
                     help="the bank --bank-max-age-min reads (the daemon's BANK_DIR; default its "
                          "default). Not read without --bank-max-age-min.")
