@@ -1066,7 +1066,8 @@ def test_a_carried_record_that_does_not_replay_here_is_never_played(monkeypatch)
     """The carried line is re-checked against the board when it is answered,
     not only when recorded: a record that does not replay here (forced in:
     another root's mate in 3) is dropped, and the go answers its own search,
-    a legal move with no mate claimed for it."""
+    a legal move with no mate claimed for it. (A guard against an illegal or
+    non-mating line, not a proof: see the next go's test with a rook added.)"""
     from chess_anti_engine.uci import search as search_module
 
     elsewhere = search_module._ProvenMate(
@@ -1116,6 +1117,44 @@ def test_a_carried_mate_never_reaches_the_next_go(monkeypatch) -> None:
                             max_nodes=256)
         assert chess.Move.from_uci(second.bestmove_uci) in nxt.legal_moves
         assert second.score_mate is None, second
+    finally:
+        worker.close()
+
+
+def test_a_carried_mate_is_not_answered_on_a_position_where_it_only_replays(monkeypatch) -> None:
+    """Replaying one line to mate is not a proof: on another position the
+    defender can have other replies. Go 1 proves Re5+ (mate in 3) on
+    TWO_MATES and loses its tree, so it answers the carried mate. Go 2 is the
+    same position plus a black rook on a5: the old line still replays to
+    mate there, but Re5+ hangs the rook (Rxe5). Only the carry living for one
+    go keeps it out, so go 2 must not answer Re5+ as a mate in 3."""
+    from chess_anti_engine.uci.search import _delivers_mate
+
+    stop_event = threading.Event()
+
+    def replace_then_stop(worker, board, *, before: bool) -> None:
+        if before:
+            worker._reset_tree_keep_root_eval(board)
+        else:
+            stop_event.set()
+
+    _first_hunt_chunk_then(monkeypatch, replace_then_stop)
+    worker = _mate_worker(2, {LONG: 8.0, SHORT: -4.0})
+    try:
+        first = worker.run(chess.Board(TWO_MATES), stop_event=stop_event,
+                           deadline=Deadline(30_000), max_nodes=None, mate_moves=2)
+        assert (first.bestmove_uci, first.score_mate) == (LONG, 3)  # carried
+        with_rook = chess.Board("8/8/8/r6k/4RQ2/2K5/8/8 w - - 0 1")
+        # Non-vacuous: the carried line passes the answer-time replay here ...
+        assert _delivers_mate(with_rook, first.pv, 3)
+        after = with_rook.copy()
+        after.push_uci(LONG)
+        # ... yet it is no forced mate: the rook takes.
+        assert chess.Move.from_uci("a5e5") in after.legal_moves
+        second = worker.run(with_rook, stop_event=threading.Event(), deadline=Deadline(30_000),
+                            max_nodes=64)
+        assert chess.Move.from_uci(second.bestmove_uci) in with_rook.legal_moves
+        assert (second.bestmove_uci, second.score_mate) != (LONG, 3), second
     finally:
         worker.close()
 

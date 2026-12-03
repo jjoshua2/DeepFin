@@ -5050,7 +5050,10 @@ class SearchWorker:
   # A mate proven before the tree was replaced outlives it (#1687): answer it
   # unless the search since proved one at least as short.
         # Re-checked against THIS board when answered, not only when recorded:
-        # a carry that ever reached another position fails closed.
+        # a guard against an illegal or non-mating line, NOT a proof -- on
+        # another position the line may replay to mate while the defender has
+        # other replies. What keeps a stale carry out is that it lives for one
+        # go (`carried_mate` is local to this call).
         carried_answer = carried_mate is not None and (
             result.score_mate is None or result.score_mate <= 0
             or carried_mate.mate < result.score_mate
