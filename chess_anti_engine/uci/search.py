@@ -43,7 +43,11 @@ from chess_anti_engine.mcts.gumbel_c import (
     run_gumbel_root_many_c,
 )
 from chess_anti_engine.mcts.search_options import MAX_CHUNK_SIMS, SEARCH_OPTIONS, SearchValue
-from chess_anti_engine.mcts.root_tactics import immediate_mate_move
+from chess_anti_engine.mcts.root_tactics import (
+    forced_draw_actions_cboard,
+    immediate_mate_move,
+    immediate_terminal_cboard_policy_or_draws,
+)
 from chess_anti_engine.mcts.puct import _value_scalar_from_wdl_logits
 from chess_anti_engine.mcts.puct_vl import PucvChunker
 from .multi_gpu_pucv_pool import ALL_DEVICES_FAILED as MULTI_GPU_ALL_DEVICES_FAILED
@@ -313,6 +317,18 @@ _REPLY_BOOK_INTERVAL_S = 0.2
 # `tree_root_bestmove` trusts the reused tree only when its best move has at
 # least this many visits; fewer is noise next to the previous search's choice.
 _TREE_ANSWER_MIN_VISITS = 8
+# The unsearched root answer (`_unsearched_root_move`: the deadline watchdog
+# before the first info line, a failed search, a clock too short to search)
+# takes a move that forces a draw on the board only when the cached root value
+# is at or below this, on the W-L scale (p(win) - p(loss) for the side to move,
+# `_value_scalar_from_wdl_logits` of the cached root WDL). A JUDGMENT threshold
+# for an answer no search has checked, not a proof: at 0 the rule followed the
+# value's sign, and near 0 that sign is noise -- with random nets it threw away
+# a Stockfish-won move in 436 of 841 substitutions (#1711 review), e.g. Qc7
+# stalemating a bare king. The cached value is tablebase-corrected only when
+# `run` cached it with a probe; `fresh_root_policy_bestmove` evaluates with no
+# probe, so this value is the network's alone.
+_UNSEARCHED_LOST_DRAW_Q = -0.5
 
 # Where each PUCT path keeps the family it will actually descend on. All four
 # snapshot the values at CONSTRUCTION, so these -- not the shared `GumbelConfig`
@@ -3012,20 +3028,77 @@ class SearchWorker:
     def root_policy_bestmove(
         self, board: chess.Board, *, searchmoves: tuple[str, ...] = (),
     ) -> str | None:
-        """The net's own top root move from the cached prior, or ``None``.
+        """The net's own top root move from the cached prior, or ``None``,
+        corrected by the root rules a search would apply (`_unsearched_root_move`).
 
-        ``Engine`` calls this when a search raises: the root NN eval is cached
-        once per search before the first chunk runs, so on essentially every
-        in-search failure the prior that would name a decent move is already in
-        memory. Returning it instead of ``next(iter(board.legal_moves))``
-        (python-chess square order — effectively a random move) is the whole
-        point; see the U2 entry in the wave-4 UCI audit.
+        ``Engine`` calls this when a search raises, and the deadline watchdog
+        before the first info line: the root NN eval is cached once per search
+        before the first chunk runs, so on essentially every in-search failure
+        the prior that would name a decent move is already in memory. Returning
+        it instead of ``next(iter(board.legal_moves))`` (python-chess square
+        order — effectively a random move) is the whole point; see the U2 entry
+        in the wave-4 UCI audit.
         """
         allowed = _allowed_root_indices(board, searchmoves)
         if allowed is not None and not allowed:
             return None
-        move = self._root_policy_move(board, allowed)
+        move = self._unsearched_root_move(board, allowed)
         return move.uci() if move is not None else None
+
+    def _unsearched_root_move(
+        self, board: chess.Board, allowed_root_indices: set[int] | None,
+    ) -> chess.Move | None:
+        """The cached prior's argmax (`_root_policy_move`), after the root rules
+        every search applies before or instead of its tree, all board checks on
+        the legal moves plus the cached root value (no evaluator call):
+
+        - a move that mates at once (`_try_immediate_checkmate`);
+        - the cached root value at or below `_UNSEARCHED_LOST_DRAW_Q` (clearly
+          lost) and a move that forces a draw on the board
+          (`forced_draw_actions_cboard`, not a reply-claim the opponent may
+          decline): the one with the highest prior -- never when the side to
+          move has mating material against a bare king, whatever the value;
+        - the cached root value above 0 (winning-looking) and the prior's top
+          move one the classic path prunes there (an immediate draw, or one the
+          opponent may claim): the best other move by the prior, while at
+          least two others remain (the prune's own condition).
+
+        ``None`` exactly when `_root_policy_move` is ``None`` (no cached eval for
+        ``board``, or nothing allowed)."""
+        prior = self._root_policy_move(board, allowed_root_indices)
+        if prior is None:
+            return None
+        # One C pass over the legal moves (`CBoard.root_terminal_actions`, as
+        # the search's own root shortcuts): the watchdog answers 8 ms before
+        # the budget, and the python scan took ~1-2.4 ms of that.
+        root_cb = CBoard.from_board(board)
+        legal = {
+            int(a) for a in root_cb.legal_move_indices().tolist()
+            if allowed_root_indices is None or int(a) in allowed_root_indices
+        }
+        if not legal:
+            return prior
+        mate, draws = immediate_terminal_cboard_policy_or_draws(root_cb, sorted(legal))
+        if mate is not None:
+            return index_to_move(int(mate[1]), board)
+        wdl = self._root_wdl_logits
+        if wdl is None or self._root_pol_key != board.fen():
+            return prior  # no value for this board: no value rule fires
+        root_q = float(_value_scalar_from_wdl_logits(np.asarray(wdl).reshape(-1, 3)[0]))
+        if (root_q <= _UNSEARCHED_LOST_DRAW_Q and draws
+                and not _mating_material_against_a_bare_king(board)):
+            # Only a move that ENDS the game drawn (or leaves every reply
+            # drawn): the scan's set also holds moves after which the opponent
+            # merely may claim, and can decline with a mate (Codex P2).
+            forced = set(forced_draw_actions_cboard(root_cb, sorted(draws)))
+            if forced:
+                return self._root_policy_move(board, forced) or prior
+        if (root_q > 0.0 and int(move_to_index(prior, board)) in draws
+                and len(legal - draws) > 1):
+            # The classic path's prune: those draws are left out while at least
+            # two other moves remain.
+            return self._root_policy_move(board, legal - draws) or prior
+        return prior
 
     def child_bestmove(
         self, board: chess.Board, move: chess.Move, *, searchmoves: tuple[str, ...] = (),
@@ -3207,7 +3280,8 @@ class SearchWorker:
     def fresh_root_policy_bestmove(
         self, board: chess.Board, *, searchmoves: tuple[str, ...] = (),
     ) -> str | None:
-        """One root NN eval of ``board`` (no search), then its top legal move.
+        """One root NN eval of ``board`` (no search), then its top legal move
+        under the same root rules (`_unsearched_root_move`).
 
         The bestmove fallback's second resort, for when the cached prior is
         missing or belongs to another position. Bounded: one forward call, no
@@ -3219,7 +3293,7 @@ class SearchWorker:
         self._root_pol_logits = self._root_wdl_logits = None
         self._root_pol_key = None
         self._ensure_root_eval_cached(board, None)
-        move = self._root_policy_move(board, allowed)
+        move = self._unsearched_root_move(board, allowed)
         return move.uci() if move is not None else None
 
     def _drop_pool_root_if_support_differs(self, board: chess.Board) -> None:
@@ -6252,6 +6326,33 @@ def _declined_root_reason(board: chess.Board) -> str:
     if board.is_insufficient_material():
         return "insufficient material"
     return "CBoard.is_game_over()"
+
+
+def _mating_material_against_a_bare_king(board: chess.Board) -> bool:
+    """The side to move can still force mate and the opponent has only its king:
+    a drawing move then throws the win away, whatever a net value says (the
+    #1711 review's Qc7, stalemating a bare king with a queen)."""
+    them = not board.turn
+    return (board.occupied_co[them] == board.kings & board.occupied_co[them]
+            and not board.has_insufficient_material(board.turn))
+
+
+def unsearched_mate_in_one(
+    board: chess.Board, searchmoves: tuple[str, ...] = (),
+) -> str | None:
+    """A legal move inside ``searchmoves`` that mates at once, or None: the
+    value-free part of `SearchWorker._unsearched_root_move` (one C pass,
+    `CBoard.root_terminal_actions`), for an answer with no cached evaluation."""
+    allowed = _allowed_root_indices(board, searchmoves)
+    root_cb = CBoard.from_board(board)
+    legal = sorted(
+        int(a) for a in root_cb.legal_move_indices().tolist()
+        if allowed is None or int(a) in allowed
+    )
+    if not legal:
+        return None
+    mate, _ = immediate_terminal_cboard_policy_or_draws(root_cb, legal, detect_draws=False)
+    return None if mate is None else index_to_move(int(mate[1]), board).uci()
 
 
 def _try_immediate_checkmate(
