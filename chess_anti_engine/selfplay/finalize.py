@@ -248,7 +248,7 @@ def _rescore_with_syzygy(
         if decision.reason == "tb_position" and on_result is not None:
             on_result(decision.result)
         result = decision.result
-    else:
+    elif state.game.syzygy_path:  # always true here (guard above); narrows for the type checker
         replay_board = starting.copy()
         replay_boards: list[chess.Board] = []
         for mv in move_stack[opening_len:]:
