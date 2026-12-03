@@ -5049,9 +5049,12 @@ class SearchWorker:
         )
   # A mate proven before the tree was replaced outlives it (#1687): answer it
   # unless the search since proved one at least as short.
+        # Re-checked against THIS board when answered, not only when recorded:
+        # a carry that ever reached another position fails closed.
         carried_answer = carried_mate is not None and (
             result.score_mate is None or result.score_mate <= 0
-            or carried_mate.mate < result.score_mate)
+            or carried_mate.mate < result.score_mate
+        ) and _delivers_mate(board, carried_mate.pv, carried_mate.mate)
         if (carried_mate is not None and not carried_answer
                 and self._info_lead_move == carried_mate.uci):
             self._info_lead_move = None  # superseded: the final line leads with bestmove
@@ -5059,7 +5062,7 @@ class SearchWorker:
             assert carried_mate is not None
             result = dataclasses.replace(
                 result, bestmove_uci=carried_mate.uci, pv=carried_mate.pv,
-                score_mate=carried_mate.mate,
+                score_mate=carried_mate.mate, score_cp=q_to_cp(1.0),  # a won root, not the fresh tree's
                 ponder_uci=(carried_mate.pv[1] if include_ponder and len(carried_mate.pv) > 1
                             else None),
             )
