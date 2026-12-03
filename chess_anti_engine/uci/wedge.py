@@ -57,6 +57,9 @@ _wedged: dict[threading.Thread, str] = {}
 _wedged_devices: dict[str, str] = {}  # device label -> what wedged, this session
 _parked: list[threading.Thread] = []
 _fault: list[str] = []  # the first device fault this session (empty = none)
+# Faults that were not stalls (a raise, a failed startup): a recovered stall
+# cannot make these good again.
+_hard_faults: list[str] = []
 # Parked threads wait on this forever: production never sets it (only the
 # test-session reset does, so one pytest process does not pile up parked
 # threads across tests).
@@ -65,12 +68,15 @@ _release = threading.Event()
 _F = TypeVar("_F", bound=Callable[..., Any])
 
 
-def note_device_fault(what: str) -> None:
+def note_device_fault(what: str, *, stall: bool = False) -> None:
     """A device call ended in an exception, or a device was dropped (``what``
-    says which). From now on ending workers park and ``quit`` hard-exits."""
+    says which; ``stall``: dropped for a stall, already :func:`mark_wedged`).
+    From now on ending workers park and ``quit`` hard-exits."""
     with _lock:
         if not _fault:
             _fault.append(what)
+        if not stall:
+            _hard_faults.append(what)
 
 
 def device_fault() -> str | None:
@@ -82,10 +88,10 @@ def device_fault() -> str | None:
 def mark_wedged(thread: threading.Thread | None, what: str, *, device: str | None = None) -> None:
     """``thread`` is stuck inside a device call (``what`` says which).
 
-    ``device`` (its label) is also remembered for the rest of the session:
-    a later pool rebuild leaves that device out at once (``wedged_earlier``)
-    instead of building on it and waiting out the startup timeout. A wedge
-    is also a device fault (:func:`note_device_fault`)."""
+    ``device`` (its label) is also remembered until it comes back
+    (:func:`device_recovered`): a later pool rebuild leaves that device out at
+    once (``wedged_earlier``) instead of building on it and waiting out the
+    startup timeout. A wedge is also a device fault (:func:`note_device_fault`)."""
     with _lock:
         if not _fault:
             _fault.append(what)
@@ -95,6 +101,23 @@ def mark_wedged(thread: threading.Thread | None, what: str, *, device: str | Non
             _wedged_devices.setdefault(device, what)
 
 
+def device_recovered(device: str) -> None:
+    """``device``'s abandoned call came back without error and the device is
+    serving again (its pool re-admitted it): it no longer counts as wedged this
+    session, so a later rebuild builds on it again (#1706: one host stall
+    used to leave a healthy device out until the process restarted)."""
+    with _lock:
+        _wedged_devices.pop(device, None)
+
+
+def fault_recovered() -> bool:
+    """A device fault happened this session, but every one was a stall whose
+    device has since come back (no raise, no device still out, no thread still
+    inside a device call)."""
+    with _lock:
+        return bool(_fault) and not _hard_faults and not _wedged_devices and not _live_wedged_locked()
+
+
 def wedged_earlier(device: str) -> str | None:
     """What wedged on ``device`` earlier this session, or None."""
     with _lock:
@@ -102,8 +125,9 @@ def wedged_earlier(device: str) -> str | None:
 
 
 def wedged_devices() -> list[str]:
-    """Every device label that wedged this session (left out of every later
-    rebuild until the process restarts), in first-wedge order."""
+    """Every device label that wedged this session and has not come back
+    (:func:`device_recovered`): left out of every later rebuild, in
+    first-wedge order."""
     with _lock:
         return list(_wedged_devices)
 
@@ -253,6 +277,7 @@ def reset_session_for_tests(*, released_join_s: float = 10.0) -> None:
         _wedged_devices.clear()
         _parked.clear()
         _fault.clear()
+        _hard_faults.clear()
         old, _release = _release, threading.Event()
         old.set()
         _changed.notify_all()
