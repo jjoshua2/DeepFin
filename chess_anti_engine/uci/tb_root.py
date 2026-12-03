@@ -371,13 +371,27 @@ class RootTablebase:
     def prober(self) -> str:
         return PROBER_NAME
 
-    def _dtz_by_move(self, board: chess.Board) -> dict[str, int] | None:
+    def _require_current(self) -> None:
         if (self.tables.generation != _current_generation()
                 or _tb_ext.generation() != self.tables.c_generation
                 or _tb_ext.path() != self.tables.resolved):
             raise RootTablebaseError(
                 "the C Syzygy table set was re-initialised after this root handle was built"
             )
+
+    def _root_dtz(self, board: chess.Board) -> int | None:
+        """The root position's own stored DTZ from C, or None (no DTZ table
+        covers it, or Fathom refuses the position). Read only for a losing
+        root exactly on the 50-move edge
+        (``tablebase._wdl_adjusted_for_rule50``)."""
+        self._require_current()
+        try:
+            return _tb_ext.probe_dtz_fen(board.fen())
+        except ValueError:
+            return None
+
+    def _dtz_by_move(self, board: chess.Board) -> dict[str, int] | None:
+        self._require_current()
         self.root_probes += 1
         try:
             rows = _tb_ext.probe_root_fen(board.fen(), has_repeated=False, use_rule50=True)
@@ -452,8 +466,9 @@ class RootTablebase:
         WDL is from the side to move: with the 50-move rule, +2/-2 only while
         the chosen line certainly wins/loses at this counter and +1/-1 for a
         result the rule draws or one exactly on the edge at a positive
-        counter (``tablebase._wdl_adjusted_for_rule50``); without it, +2/-2
-        for any win/loss and 0 for a draw.
+        counter (``tablebase._wdl_adjusted_for_rule50``; a loss there is
+        still -2 when the root's own stored DTZ decides it, one extra DTZ
+        probe); without it, +2/-2 for any win/loss and 0 for a draw.
         """
         picked = self.select(board)
         if picked is None:
@@ -464,7 +479,8 @@ class RootTablebase:
         child = board.copy(stack=False)
         child.push(move)
         counter = 0 if child.halfmove_clock == 0 or child.is_checkmate() else board.halfmove_clock
-        return move, _wdl_adjusted_for_rule50(dtz, counter)
+        return move, _wdl_adjusted_for_rule50(
+            dtz, counter, root_dtz=lambda: self._root_dtz(board))
 
 
 #: Line prefixes of :func:`_validate_main`'s protocol (read by uci/selfcheck.py).

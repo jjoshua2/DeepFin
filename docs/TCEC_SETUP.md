@@ -596,11 +596,13 @@ GUIs truncate long lines; the self-check prints the same refusal in full, so
 
 `Syzygy50MoveRule` (default `true`): with it on, a win that the 50-move rule turns
 into a draw counts as a draw. A root answered from the tables then reports a
-tablebase win or loss only when the stored distance to the next capture, pawn move
-or mate plus the halfmove clock is at most 99 plies (100 when the halfmove clock
-is 0); at exactly 100 at a positive clock it reports `score cp 0`, even for a
-position that is a win, because a stored distance can be one ply short. The move
-it plays is the same either way. With it off, cursed wins and blessed losses count as
+tablebase win or loss only when the 50-move rule cannot turn it: when the stored
+distance of the move it plays to the next capture, pawn move or mate, plus the
+halfmove clock, is at most 99 plies (100 when the halfmove clock is 0), or, for a
+loss, when the position's own stored distance plus the clock is at most 99. Otherwise
+a sum of exactly 100 at a positive clock reports `score cp 0`, even for a position
+that is won or lost, because a stored distance can be one ply short. The move it
+plays is the same either way. With it off, cursed wins and blessed losses count as
 wins and losses, at the leaves and at the root. Either way, a search leaf after a
 reversible move is a tablebase win or loss only when the engine knows every position
 since the last capture or pawn move and none repeats (send the game's moves, not a

@@ -277,7 +277,13 @@ instead of answered", are listed after this list):
   from the root, child stores -1, exact -2), reported as a win under the
   former `<= 100`, and under-reports a real win for KRvK
   `8/8/8/4k3/8/8/3K4/3R4 w - - 77` (stored and exact 23: White mates on the
-  move from clock 99). The move choice (`_rule50_dtz_key`) is unchanged.
+  move from clock 99). A LOSS at that sum has a second witness, the root's
+  own stored DTZ (one more probe, C `probe_dtz_fen` / python-chess
+  `probe_dtz`): when the leaf rule decides the loss on it, the score is a TB
+  loss, so the root never scores 0 where the leaf rule proves a loss in the
+  same position (KRvKN `8/8/8/5K2/1nR4k/8/8/8 b - - 98`: the root stores -1,
+  1 + 98 = 99, while every reply has DTZ -2 from the root). A win is decided
+  by the chosen move alone. The move choice (`_rule50_dtz_key`) is unchanged.
 
 Two differences from `try_tb_root_move`, both "python-chess answered, the
 engine now searches"; neither changes a move that is answered:

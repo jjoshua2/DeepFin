@@ -249,7 +249,10 @@ def _rule50_dtz_edge(dtz: int, halfmove_clock: int) -> int | None:
 
     Shared by the leaf rule (:func:`rule50_leaf_status`, which decides a
     clock-0 leaf by its WDL before reaching this) and the root shortcut's
-    reported WDL (:func:`_wdl_adjusted_for_rule50`)."""
+    reported WDL (:func:`_wdl_adjusted_for_rule50`). A leaf at clock 1 with
+    ``|dtz| = 99`` (the child of a clock-0 root at DTZ 100) stays undecided,
+    conservatively: the same Fathom guarantee would settle it, but an
+    unanswered leaf only keeps the net's value and contradicts no root."""
     total = abs(dtz) + halfmove_clock
     if total <= (100 if halfmove_clock == 0 else 99):
         return 1 if dtz > 0 else -1
@@ -465,7 +468,9 @@ def _rule50_dtz_key(dtz: int, halfmove_clock: int) -> tuple[int, int]:
     return (0, 0)
 
 
-def _wdl_adjusted_for_rule50(dtz: int, halfmove_clock: int) -> int:
+def _wdl_adjusted_for_rule50(
+    dtz: int, halfmove_clock: int, *, root_dtz: Callable[[], int | None] | None = None,
+) -> int:
     """The root shortcut's reported WDL for the chosen move: ±2 only when that
     result is certain at this counter, ±1 otherwise (the UCI score is then 0,
     no tablebase win or loss), 0 for a draw.
@@ -484,13 +489,42 @@ def _wdl_adjusted_for_rule50(dtz: int, halfmove_clock: int) -> int:
     100 is a policy: on a table whose stored value is exact (KRvK
     ``8/8/8/4k3/8/8/3K4/3R4 w - - 77``, DTZ 23) it under-reports a real win.
     The move choice (:func:`_rule50_dtz_key`) does not read this.
+
+    A LOSS exactly on the edge has a second witness: ``root_dtz`` (a thunk
+    returning the root position's own stored DTZ, or None) is read only
+    there, and a loss that the leaf rule decides on it
+    (``_rule50_dtz_edge(root_dtz, counter) == -1``) is reported as -2. The
+    root's exact distance is at most one ply longer than its stored one, so
+    every defence then loses before the counter runs out, whichever move is
+    chosen. Example KRvKN ``8/8/8/5K2/1nR4k/8/8/8 b - - 98``: the root stores
+    -1 (1 + 98 = 99, a LOSS for the leaf rule), while every reply has DTZ -2
+    from the root (2 + 98 = 100). A WIN is never decided this way: there the
+    chosen move itself must convert, and two moves with the same stored DTZ
+    may differ in exactness.
     """
     if dtz == 0:
         return 0
     status = _rule50_dtz_edge(dtz, halfmove_clock)
     if status in (1, -1):
         return 2 * status
+    if status is None and dtz < 0 and root_dtz is not None:
+        own = root_dtz()
+        if own is not None and own < 0 and _rule50_dtz_edge(own, halfmove_clock) == -1:
+            return -2
     return 1 if dtz > 0 else -1
+
+
+def _probe_root_dtz(board: chess.Board, syzygy_path: str) -> int | None:
+    """The root position's own stored DTZ on python-chess's tables, or None
+    (no table covers it). The python-chess reference of
+    ``uci/tb_root.RootTablebase._root_dtz``."""
+    tablebase = get_tablebase(syzygy_path)
+    if tablebase is None:
+        return None
+    try:
+        return int(tablebase.probe_dtz(board))
+    except _TB_PROBE_ERRORS:
+        return None
 
 
 def _plain_dtz_key(dtz: int) -> tuple[int, int]:
@@ -683,7 +717,8 @@ def try_tb_root_move(
     +1 and -1 are results the 50-move rule draws, or that sit exactly on the
     edge at a positive counter (sum 100, where the stored DTZ cannot tell):
     UCI's root shortcut maps them to score 0
-    (:func:`_wdl_adjusted_for_rule50`).
+    (:func:`_wdl_adjusted_for_rule50`). A loss exactly on the edge is still
+    -2 when the root's own stored DTZ decides it by the leaf rule.
     Zeroing moves reset the counter; immediate mate takes precedence over
     a draw reached by that move. Already finished roots return ``None``.
     Raw ``probe_wdl`` assumes the counter is zero and is not what this returns.
@@ -706,7 +741,8 @@ def try_tb_root_move(
     child.push(move)
     # A zeroing move resets the counter; mate ends the game before a claim.
     counter = 0 if child.halfmove_clock == 0 or child.is_checkmate() else board.halfmove_clock
-    return move, _wdl_adjusted_for_rule50(dtz, counter)
+    return move, _wdl_adjusted_for_rule50(
+        dtz, counter, root_dtz=lambda: _probe_root_dtz(board, syzygy_path))
 
 
 # ---- In-search WDL overrides ------------------------------------------------

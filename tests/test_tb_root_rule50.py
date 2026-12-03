@@ -10,6 +10,7 @@ from __future__ import annotations
 import importlib
 import sys
 import types
+from collections.abc import Callable
 
 import chess
 import pytest
@@ -84,12 +85,14 @@ class MoveTable:
         default: int,
         root_wdl: int = 2,
         child_wdl: int = -2,
+        root_dtz: int = 1,
     ) -> None:
         self.root_turn = root_turn
         self.by_uci = by_uci
         self.default = default
         self.root_wdl = root_wdl
         self.child_wdl = child_wdl
+        self.root_dtz = root_dtz
 
     def probe_wdl(self, board: chess.Board) -> int:
         if board.turn == self.root_turn:
@@ -98,7 +101,7 @@ class MoveTable:
 
     def probe_dtz(self, board: chess.Board) -> int:
         if board.turn == self.root_turn:
-            return 1
+            return self.root_dtz
         return self.by_uci.get(board.peek().uci(), self.default)
 
 
@@ -375,10 +378,13 @@ def test_a_win_exactly_on_the_edge_is_not_reported_as_certain(
 ) -> None:
     """h1h5's child stores DTZ -1, so the move wins in 2 by the stored value:
     certain while 2 + clock <= 99, NOT at exactly 100 (a stored DTZ can be one
-    ply short, and exact 3 + 98 is a 50-move draw). The move choice does not
-    change: h1h5 is the shortest win at every clock."""
+    ply short, and exact 3 + 98 is a 50-move draw). The root itself stores 1
+    (1 + 98 = 99), which does not decide a win: only the chosen move's DTZ
+    does (the control for the losing side's second witness). The move choice
+    does not change: h1h5 is the shortest win at every clock."""
     board = chess.Board(f"8/8/k7/8/8/8/8/4K2R w - - {clock} 40")
-    _install(monkeypatch, MoveTable(root_turn=chess.WHITE, by_uci={"h1h5": -1}, default=-30))
+    _install(monkeypatch, MoveTable(
+        root_turn=chess.WHITE, by_uci={"h1h5": -1}, default=-30, root_dtz=1))
     picked = tbmod.try_tb_root_move(board, "generated")
     assert picked == (chess.Move.from_uci("h1h5"), wdl)
     assert tbmod.probe_best_move(board, "generated") == chess.Move.from_uci("h1h5")
@@ -424,6 +430,56 @@ def test_a_clock_0_root_at_dtz_100_reports_a_certain_result(
     assert picks[0][1] == 2 * sign  # main had 2; the first follow-up reported 1
     assert picks[1][1] == sign
     assert picks[0][0] == picks[1][0]
+
+
+@pytest.mark.parametrize(("clock", "root_dtz", "wdl"), [
+    (94, -5, -2),   # the root's own 5 + 94 = 99: every defence loses in time
+    (94, -6, -1),   # 6 + 94 = 100: undecided by either DTZ
+    (94, 0, -1),    # a root DTZ that contradicts the WDL decides nothing
+    (94, 1, -1),
+    (93, -6, -2),   # the chosen move's 6 + 93 = 99 decides it alone
+    (95, -5, -1),   # the chosen move's 6 + 95 = 101: a 50-move draw
+])
+def test_a_losing_root_on_the_edge_is_also_decided_by_its_own_dtz(
+    monkeypatch: pytest.MonkeyPatch, clock: int, root_dtz: int, wdl: int,
+) -> None:
+    """Every move loses in 6 by the stored value; the root stores
+    ``root_dtz``. At the chosen move's sum of exactly 100, the leaf rule on
+    the root's own DTZ decides the loss (follow-up review R2-MN1); the move
+    is the same in every row."""
+    board = chess.Board(f"8/8/k7/8/8/8/8/4K2R w - - {clock} 40")
+    _install(monkeypatch, MoveTable(
+        root_turn=chess.WHITE, by_uci={}, default=5, root_wdl=-2, child_wdl=2,
+        root_dtz=root_dtz,
+    ))
+    picked = tbmod.try_tb_root_move(board, "generated")
+    assert picked == (next(iter(board.legal_moves)), wdl)
+    leaf = tbmod.rule50_leaf_status(-2, clock, dtz=lambda: root_dtz)
+    if leaf == -1:  # the leaf rule's LOSS on this root is never a lesser root score
+        assert wdl == -2
+
+
+def test_the_root_dtz_is_read_only_for_a_loss_exactly_on_the_edge() -> None:
+    """``_wdl_adjusted_for_rule50``'s second witness: read for a loss at a
+    positive counter whose sum is exactly 100, never for a win, a decided
+    sum or a draw."""
+    calls: list[int] = []
+
+    def own(value: int) -> Callable[[], int]:
+        def probe() -> int:
+            calls.append(value)
+            return value
+        return probe
+
+    assert tbmod._wdl_adjusted_for_rule50(-6, 94, root_dtz=own(-5)) == -2
+    assert calls == [-5]
+    for dtz, clock in ((2, 98), (-6, 93), (-6, 95), (-100, 0), (100, 0), (0, 50)):
+        tbmod._wdl_adjusted_for_rule50(dtz, clock, root_dtz=own(-1))
+    assert calls == [-5]
+    assert tbmod._wdl_adjusted_for_rule50(2, 98, root_dtz=own(1)) == 1  # a win: not read
+    assert calls == [-5]
+    assert tbmod._wdl_adjusted_for_rule50(-6, 94, root_dtz=lambda: None) == -1
+    assert tbmod._wdl_adjusted_for_rule50(-6, 94) == -1
 
 
 def test_the_root_wdl_shares_the_leaf_rule_edge() -> None:
