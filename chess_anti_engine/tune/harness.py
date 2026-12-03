@@ -718,6 +718,36 @@ class NothingToResumeError(RuntimeError):
     """``--resume`` found no usable experiment state; refuse rather than start fresh."""
 
 
+class FreshStartOverExistingRunError(RuntimeError):
+    """A fresh start found an existing run's tune state; refuse unless asked explicitly."""
+
+
+def _refuse_fresh_over_existing_run(experiment_path: Path) -> None:
+    """Raise unless ``experiment_path`` holds no ``experiment_state-*.json``.
+
+    A fresh start runs ``_cleanup_old_tune_experiments`` on this tune dir,
+    which DELETES state files beyond the retention count and every trial dir
+    (checkpoints included) that only a pruned state file names. Reaching that
+    over an existing run by accident -- `train.sh start` with TRAIN_WORK_DIR
+    and the yaml's work_dir disagreeing, or a missing --resume -- must refuse,
+    not prune. ``--fresh-over-existing`` (passed by ``train.sh start --fresh``
+    and ``salvage-restart``) is the explicit opt-in. Read-only; runs before
+    anything is created or launched.
+    """
+    if not experiment_path.is_dir():
+        return
+    states = sorted(experiment_path.glob("experiment_state-*.json"))
+    if not states:
+        return
+    raise FreshStartOverExistingRunError(
+        f"a fresh start found {len(states)} experiment_state file(s) under {experiment_path}: "
+        "it would prune that run (old state files, and trial dirs only they name, "
+        "checkpoints included). Refusing. Resume it with --resume, point work_dir "
+        "(yaml) or --work-dir at a new directory, or pass --fresh-over-existing "
+        "(train.sh start --fresh / salvage-restart do) to start fresh over it."
+    )
+
+
 def _refuse_nothing_to_resume(experiment_path: Path) -> None:
     """Raise NothingToResumeError unless a parseable experiment_state exists.
 
@@ -1222,6 +1252,7 @@ def run_tune(
     metric: str = "train_loss",
     mode: str = "min",
     resume: bool = False,
+    fresh_over_existing: bool = False,
 ):
     """Run the Ray Tune harness.
 
@@ -1266,6 +1297,8 @@ def run_tune(
         # Before anything is created or launched (#1685 review): a wrong work
         # dir must not be left holding a server/ dir and a password file.
         _refuse_nothing_to_resume(work_dir.resolve() / "tune")
+    elif not fresh_over_existing:
+        _refuse_fresh_over_existing_run(work_dir.resolve() / "tune")
     try:
         import ray
         from ray import tune

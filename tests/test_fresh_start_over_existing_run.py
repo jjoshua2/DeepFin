@@ -1,0 +1,307 @@
+"""A start never prunes an existing run by accident (#1685 review, follow-up (d)).
+
+Two halves:
+
+* ``run_tune`` refuses a fresh (non --resume) start whose ``<work_dir>/tune``
+  holds ``experiment_state-*.json``: the fresh-start pruning there deletes old
+  state files and the trial dirs (checkpoints included) only they name. The
+  explicit opt-in is ``fresh_over_existing`` (``run.py --fresh-over-existing``,
+  passed by ``train.sh start --fresh`` and ``salvage-restart``).
+* ``train.sh start`` takes WORK_DIR from the yaml's ``work_dir`` (what run.py
+  uses) and refuses when ``$TRAIN_WORK_DIR`` names another directory; a
+  ``--resume`` (explicit or automatic) with nothing to resume refuses
+  synchronously, since the launch itself is backgrounded.
+"""
+from __future__ import annotations
+
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from chess_anti_engine.tune import harness
+
+TRAIN_SH = Path(__file__).resolve().parents[1] / "scripts" / "train.sh"
+
+
+def _tree(root: Path) -> dict[str, bytes | None]:
+    if not root.exists():
+        return {}
+    return {str(p.relative_to(root)): (p.read_bytes() if p.is_file() else None)
+            for p in sorted(root.rglob("*"))}
+
+
+def _with_state(work: Path) -> None:
+    (work / "tune" / "train_trial_x" / "checkpoint_000001").mkdir(parents=True)
+    (work / "tune" / "train_trial_x" / "checkpoint_000001" / "trainer.pt").write_bytes(b"w")
+    (work / "tune" / "experiment_state-2026-12-03_00-00-00.json").write_text("{}", encoding="utf-8")
+
+
+def test_a_fresh_start_over_an_existing_run_refuses_and_touches_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.test_tune_startup_cleanup import _driver_stubs
+
+    calls, _ = _driver_stubs(monkeypatch, real_fresh_check=True)
+    work = tmp_path / "run"
+    _with_state(work)
+    before = _tree(work)
+    with pytest.raises(harness.FreshStartOverExistingRunError, match="Refusing"):
+        harness.run_tune(base_config={}, work_dir=work, num_samples=1)
+    assert calls == []
+    assert _tree(work) == before
+
+
+def test_the_explicit_opt_in_starts_fresh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from tests.test_tune_startup_cleanup import _driver_stubs
+
+    calls, _ = _driver_stubs(monkeypatch, real_fresh_check=True)
+    work = tmp_path / "run"
+    _with_state(work)
+    harness.run_tune(base_config={}, work_dir=work, num_samples=1, fresh_over_existing=True)
+    assert "tuner" in calls
+    assert "fit" in calls
+
+
+@pytest.mark.parametrize("layout", ["no_work_dir", "no_tune_dir", "empty_tune_dir"])
+def test_a_fresh_start_on_a_new_dir_needs_no_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: str,
+) -> None:
+    from tests.test_tune_startup_cleanup import _driver_stubs
+
+    calls, _ = _driver_stubs(monkeypatch, real_fresh_check=True)
+    work = tmp_path / "run"
+    if layout != "no_work_dir":
+        work.mkdir()
+    if layout == "empty_tune_dir":
+        (work / "tune").mkdir()
+    harness.run_tune(base_config={}, work_dir=work, num_samples=1)
+    assert "fit" in calls
+
+
+def test_run_py_passes_the_flag_and_keeps_it_out_of_the_trial_config() -> None:
+    import inspect
+
+    import chess_anti_engine.run as run_mod
+
+    src = inspect.getsource(run_mod)
+    assert '"--fresh-over-existing"' in src
+    assert "fresh_over_existing=bool(args.fresh_over_existing)" in src
+    assert "fresh_over_existing" in run_mod._TUNE_CONFIG_DENYLIST
+
+
+# --------------------------------------------------------------------------- train.sh
+
+
+def _function(name: str) -> str:
+    lines = TRAIN_SH.read_text().splitlines()
+    starts = [i for i, ln in enumerate(lines) if re.match(rf"^{re.escape(name)}\(\) \{{$", ln)]
+    assert len(starts) == 1, f"{name}() definition not unique: {starts}"
+    end = next(i for i in range(starts[0] + 1, len(lines)) if lines[i] == "}")
+    return "\n".join(lines[starts[0]:end + 1])
+
+
+# Everything start() touches outside the decision under test is stubbed:
+# the launch itself (`setsid`) only records its argv, and `rm` never runs
+# (start() clears fixed /tmp watchdog files).
+_STUBS = """
+running() { return 1; }
+check_c_extensions() { :; }
+clear_pause_markers() { :; }
+start_observers() { :; }
+rm() { :; }
+setsid() { echo "LAUNCH $*" >> "$CALL_LOG"; }
+"""
+
+
+def _start(tmp_path: Path, args: list[str], *, yaml_work_dir: Path,
+           train_work_dir: str | None) -> tuple[int, str, list[str]]:
+    cfg = tmp_path / "cfg.yaml"
+    cfg.write_text(f"work_dir: {yaml_work_dir}\n", encoding="utf-8")
+    log = tmp_path / "calls.log"
+    log.write_text("")
+    script = "\n".join([
+        f'CONFIG="{cfg}"', f'LOG="{tmp_path / "train.log"}"', f'PIDFILE="{tmp_path / "pid"}"',
+        f'STOP_MARKER="{tmp_path / "stop"}"', f'WORK_DIR="{tmp_path / "unused_default"}"',
+        _STUBS, _function("resolve_work_dir"), _function("start"),
+        "start " + " ".join(f"'{a}'" for a in args) + " || exit $?", "wait",
+    ])
+    env = {"PATH": "/usr/bin:/bin", "CALL_LOG": str(log), "HOME": str(tmp_path)}
+    if train_work_dir is not None:
+        env["TRAIN_WORK_DIR"] = train_work_dir
+    proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
+                          timeout=60, check=False, env=env, cwd=tmp_path)
+    return proc.returncode, proc.stdout + proc.stderr, log.read_text().splitlines()
+
+
+def test_train_work_dir_that_disagrees_with_the_yaml_refuses(tmp_path: Path) -> None:
+    run = tmp_path / "run"
+    _with_state(run)
+    rc, out, launches = _start(tmp_path, [], yaml_work_dir=run,
+                               train_work_dir=str(tmp_path / "elsewhere"))
+    assert rc != 0
+    assert launches == []
+    assert "Refusing to start: TRAIN_WORK_DIR=" in out
+
+
+def test_train_work_dir_naming_the_same_dir_is_accepted(tmp_path: Path) -> None:
+    run = tmp_path / "run"
+    _with_state(run)
+    (tmp_path / "link").symlink_to(run)
+    rc, _out, launches = _start(tmp_path, [], yaml_work_dir=run, train_work_dir=str(tmp_path / "link") + "/")
+    assert rc == 0
+    assert len(launches) == 1
+    assert "--resume" in launches[0]
+
+
+def test_existing_state_auto_resumes_from_the_yaml_work_dir(tmp_path: Path) -> None:
+    run = tmp_path / "run"
+    _with_state(run)
+    rc, _out, launches = _start(tmp_path, [], yaml_work_dir=run, train_work_dir=None)
+    assert rc == 0
+    assert "--resume" in launches[0]
+    assert "--fresh-over-existing" not in launches[0]
+
+
+def test_resume_with_nothing_to_resume_refuses_synchronously(tmp_path: Path) -> None:
+    rc, out, launches = _start(tmp_path, ["--resume"], yaml_work_dir=tmp_path / "empty", train_work_dir=None)
+    assert rc != 0
+    assert launches == []
+    assert "nothing to resume" in out
+
+
+@pytest.mark.parametrize("args", [["--fresh"], ["--salvage-seed-pool-dir", "/pool"]])
+def test_an_explicit_fresh_start_passes_the_opt_in(tmp_path: Path, args: list[str]) -> None:
+    run = tmp_path / "run"
+    _with_state(run)
+    rc, _out, launches = _start(tmp_path, args, yaml_work_dir=run, train_work_dir=None)
+    assert rc == 0
+    assert "--fresh-over-existing" in launches[0]
+    assert "--resume" not in launches[0]
+
+
+def test_a_new_dir_starts_fresh_without_the_opt_in(tmp_path: Path) -> None:
+    rc, _out, launches = _start(tmp_path, [], yaml_work_dir=tmp_path / "new", train_work_dir=None)
+    assert rc == 0
+    assert "--resume" not in launches[0]
+    assert "--fresh-over-existing" not in launches[0]
+
+
+# --------------------------------------------------------------------------- stop: this run's Ray only
+
+
+_SESSION_SCRIPT = r"""
+set -u
+{funcs}
+# The stand-in driver: a session leader (as train.sh's `setsid` makes it) with
+# a "raylet" and a "ray::" child, and a selfplay worker left to the orphan pass.
+setsid bash -c '
+  exec -a "ray::ImplicitFunc.train" sleep 60 & echo "RAYW $!"
+  (exec -a "/x/ray/core/src/ray/raylet/raylet --node" sleep 60) & echo "RAYLET $!"
+  python3 -c "import time; time.sleep(60)" -m chess_anti_engine.worker --x & echo "WORKER $!"
+  echo "DRIVER $$"; exec sleep 60
+' > "$OUT" &
+for _ in $(seq 50); do grep -q DRIVER "$OUT" 2>/dev/null && break; sleep 0.1; done
+# Decoys OUTSIDE the session that the old `pkill -9 -f ray::` / `raylet` and a
+# bare `ray stop` would have hit: another Ray job's processes.
+bash -c 'exec -a "ray::OtherJob.run" sleep 60' & echo "DECOY_RAYW $!" >> "$OUT"
+bash -c 'exec -a "/other/ray/raylet --node" sleep 60' & echo "DECOY_RAYLET $!" >> "$OUT"
+sleep 0.3
+D=$(sed -n 's/^DRIVER //p' "$OUT")
+kill -9 "$D"; sleep 0.2          # stop() has already killed the driver here
+stop_run_ray "$D"
+sleep 0.3
+while read -r name pid; do
+  if kill -0 "$pid" 2>/dev/null; then echo "$name alive"; else echo "$name dead"; fi
+done < "$OUT"
+kill -9 $(cut -d' ' -f2 "$OUT") 2>/dev/null
+exit 0
+"""
+
+
+def test_stop_kills_only_this_runs_session_and_leaves_other_ray_jobs(tmp_path: Path) -> None:
+    script = _SESSION_SCRIPT.replace(
+        "{funcs}", _function("_session_pids") + "\n" + _function("stop_run_ray"))
+    proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60,
+                          check=False, env={"PATH": "/usr/bin:/bin", "OUT": str(tmp_path / "pids")})
+    states = dict(ln.split() for ln in proc.stdout.splitlines() if ln.endswith(("alive", "dead")))
+    assert states == {
+        "RAYW": "dead", "RAYLET": "dead",            # this run's Ray, in the driver's session
+        "WORKER": "alive",                            # left to the orphan pass's SIGTERM grace
+        "DRIVER": "dead",
+        "DECOY_RAYW": "alive", "DECOY_RAYLET": "alive",  # another Ray job on the host
+    }, proc.stdout + proc.stderr
+
+
+def test_stop_no_longer_calls_a_host_wide_ray_kill() -> None:
+    body = "\n".join(ln for ln in _function("stop").splitlines() if not ln.lstrip().startswith("#"))
+    assert '    stop_run_ray "$pid"' in body.splitlines()
+    for host_wide in ("ray stop", "pkill -9 -f 'ray::'", "pkill -9 -f 'raylet'"):
+        assert host_wide not in body
+
+
+# --------------------------------------------------------------------------- stop: only this checkout's driver
+
+
+def _stop_with_pid_of(tmp_path: Path, driver_cwd: Path, argv: list[str]) -> tuple[int, str, bool]:
+    """Run the real stop() against a stand-in driver; report rc, output, and whether it survived.
+
+    Everything after the identity check is stubbed out by making the stand-in
+    the ONLY thing stop() could reach: `touch` of the stop marker goes to
+    tmp_path, and the drain/ray steps are replaced (see the stubs).
+    """
+    checkout = tmp_path / "checkout"
+    checkout.mkdir(exist_ok=True)
+    driver = subprocess.Popen(argv, cwd=driver_cwd, start_new_session=True)
+    try:
+        script = "\n".join([
+            f'cd "{checkout}"', f'PIDFILE="{tmp_path / "pid"}"', f'STOP_MARKER="{tmp_path / "stop"}"',
+            f'echo {driver.pid} > "$PIDFILE"',
+            "running() { kill -0 \"$(cat \"$PIDFILE\")\" 2>/dev/null; }",
+            _function("_is_this_checkouts_driver"),
+            # Past the identity check, record and kill only the stand-in, then stop.
+            'stop_after_identity() { echo PAST_IDENTITY; kill -9 "$(cat "$PIDFILE")"; }',
+            _function("stop").replace('    touch "$STOP_MARKER"\n', '    stop_after_identity; return 0\n', 1),
+            "stop",
+        ])
+        proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30,
+                              check=False, env={"PATH": "/usr/bin:/bin"})
+        try:  # a SIGKILLed stand-in needs a moment to be reaped; a survivor just times out
+            driver.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            pass
+        return proc.returncode, proc.stdout + proc.stderr, driver.returncode is None
+    finally:
+        if driver.poll() is None:
+            driver.kill()
+        driver.wait()
+
+
+_DRIVER = ["python3", "-c", "import time; time.sleep(60)", "-m", "chess_anti_engine.run", "--config", "c.yaml"]
+
+
+def test_stop_refuses_another_checkouts_driver_named_by_the_shared_pid_file(tmp_path: Path) -> None:
+    other = tmp_path / "other_checkout"
+    other.mkdir()
+    rc, out, alive = _stop_with_pid_of(tmp_path, other, _DRIVER)
+    assert rc != 0
+    assert "Refusing to stop PID" in out
+    assert "PAST_IDENTITY" not in out
+    assert alive
+
+
+def test_stop_refuses_a_non_driver_in_this_checkout(tmp_path: Path) -> None:
+    (tmp_path / "checkout").mkdir()
+    rc, out, alive = _stop_with_pid_of(tmp_path, tmp_path / "checkout", ["sleep", "60"])
+    assert rc != 0
+    assert "PAST_IDENTITY" not in out
+    assert alive
+
+
+def test_stop_proceeds_for_this_checkouts_driver(tmp_path: Path) -> None:
+    (tmp_path / "checkout").mkdir()
+    rc, out, alive = _stop_with_pid_of(tmp_path, tmp_path / "checkout", _DRIVER)
+    assert rc == 0, out
+    assert "PAST_IDENTITY" in out
+    assert not alive

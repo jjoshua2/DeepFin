@@ -115,7 +115,7 @@ experiment readout.
 ```bash
 ./scripts/train.sh start                   # auto-resumes if $WORK_DIR/tune state exists; else fresh
 ./scripts/train.sh start --fresh           # force a fresh run (ignore prior tune state)
-./scripts/train.sh stop                    # SIGTERM + ray stop + orphan worker sweep
+./scripts/train.sh stop                    # SIGTERM + this run's Ray (driver session) + orphan worker sweep
 ./scripts/train.sh restart                 # stop + start (auto-resume same as start)
 ./scripts/train.sh status | log            # status / tail -f log
 ```
@@ -126,9 +126,34 @@ random-init one. A `--resume` that finds no usable experiment state under the
 run's `work_dir` (the yaml key, or `--work-dir`; `TRAIN_WORK_DIR` only drives
 `train.sh`'s own test) **refuses** (`NothingToResumeError`) instead of starting a fresh
 trial. It refuses before anything is created or launched, so the target dir is left as it
-was. `train.sh start` backgrounds the launch, so `train.sh` itself still exits 0; the
-refusal is in `/tmp/chess_training.log`. Before #1685 it started fresh, which with `salvage_seed_pool_dir` set seeds a new
-trial from the pool.
+was. `train.sh start --resume` also checks this synchronously and exits 1 (#1690); a
+direct `run.py --resume` refusal is in its log. Before #1685 it started fresh, which with
+`salvage_seed_pool_dir` set seeds a new trial from the pool.
+
+`train.sh start` takes `WORK_DIR` from the yaml's `work_dir` (what `run.py` uses) and
+**refuses** when `TRAIN_WORK_DIR` is set to another directory (#1690). Before, the
+auto-resume test looked under `TRAIN_WORK_DIR` while the run started in the yaml's
+`work_dir`.
+
+A **fresh** start (no `--resume`) **refuses** (`FreshStartOverExistingRunError`) when the
+target `<work_dir>/tune` holds any `experiment_state-*.json`, before anything is created
+or launched. A fresh start runs `_cleanup_old_tune_experiments` there, which deletes the
+state files beyond `tune_keep_last_experiments` (counting the new one), then every trial
+dir that only a pruned state file names (its checkpoints included) or that holds no
+checkpoint, then policy logs whose trial dir is gone. The explicit opt-in is `run.py
+--fresh-over-existing`, which `train.sh start --fresh` and `salvage-restart` pass. A
+direct `run.py --mode tune` over the production yaml (e.g. `scripts/bench_batch_wait.sh`
+on a copy of it) used to start fresh over, and prune, the production run; it now refuses.
+
+`train.sh stop` stops only **this run's** Ray: every process left in the driver's
+session (`train.sh` starts the driver with `setsid`, so the Ray head, `ray::` workers,
+server and broker inherit its session id), except selfplay workers, which the orphan pass
+drains with their SIGTERM grace. It no longer runs a bare `ray stop` or
+`pkill -9 -f 'ray::'`/`'raylet'`, which killed every Ray job on the host (#1675 review).
+`/tmp/chess_training.pid` is one path shared by every checkout, so `stop` first requires
+the PID to be a `-m chess_anti_engine.run` driver whose cwd is this checkout, and refuses
+otherwise (printing its cwd and argv): before, `train.sh stop` in one checkout stopped
+another checkout's run.
 
 On resume, the keys the driver writes for the server it just started
 (`distributed_server_root`, `distributed_server_url`, `distributed_server_public_url`,

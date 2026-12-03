@@ -126,6 +126,33 @@ restart_training() {
     start "$@"
 }
 
+# WORK_DIR := the yaml's work_dir (what run.py uses), resolved like run.py does
+# (relative to the repo root, the cwd here). $TRAIN_WORK_DIR, when set, must
+# name the same directory or start refuses.
+resolve_work_dir() {
+    local yaml_wd
+    if ! yaml_wd=$(PYTHONPATH=. python3 - "$CONFIG" <<'PY'
+import os
+import sys
+
+import yaml
+
+with open(sys.argv[1], encoding="utf-8") as fh:
+    cfg = yaml.safe_load(fh) or {}
+print(os.path.realpath(str(cfg.get("work_dir") or "runs")))  # run.py's --work-dir default
+PY
+    ); then
+        echo "Refusing to start: cannot read work_dir from $CONFIG." >&2
+        return 1
+    fi
+    if [ -n "${TRAIN_WORK_DIR:-}" ] && [ "$(realpath -m "$TRAIN_WORK_DIR")" != "$yaml_wd" ]; then
+        echo "Refusing to start: TRAIN_WORK_DIR=$TRAIN_WORK_DIR but $CONFIG has work_dir $yaml_wd." >&2
+        echo "  run.py uses the yaml's work_dir; make the two name the same directory." >&2
+        return 1
+    fi
+    WORK_DIR="$yaml_wd"
+}
+
 start() {
     if running; then
         echo "Already running (PID $(cat "$PIDFILE"))"
@@ -144,6 +171,11 @@ start() {
             *)                       extra_args+=("$a") ;;
         esac
     done
+    # run.py takes its work_dir from the yaml (`work_dir:`), not from
+    # $TRAIN_WORK_DIR, so the two must name the same directory: otherwise the
+    # auto-resume test below looks in one place while the run starts in
+    # another -- a fresh start over (and pruning of) whatever the yaml names.
+    resolve_work_dir || return 1
     if [ "$fresh" = "0" ] && [ "$has_resume" = "0" ] && [ "$has_salvage" = "0" ]; then
         if ls "$WORK_DIR"/tune/experiment_state-*.json >/dev/null 2>&1; then
             echo "Detected prior tune state under $WORK_DIR/tune — auto-resuming."
@@ -153,6 +185,17 @@ start() {
             echo "  --salvage-seed-pool-dir."
             extra_args+=("--resume")
         fi
+    fi
+    # Synchronous, because the launch below is backgrounded and this script
+    # would otherwise exit 0 on run.py's own NothingToResumeError.
+    if [ "$has_resume" = "1" ] && ! ls "$WORK_DIR"/tune/experiment_state-*.json >/dev/null 2>&1; then
+        echo "Refusing: --resume, but there is nothing to resume under $WORK_DIR/tune." >&2
+        return 1
+    fi
+    # An explicit fresh start (--fresh, or a salvage seed pool) is the opt-in
+    # to prune an existing run's tune dir; run.py refuses it otherwise.
+    if [ "$has_resume" = "0" ] && { [ "$fresh" = "1" ] || [ "$has_salvage" = "1" ]; }; then
+        extra_args+=("--fresh-over-existing")
     fi
     check_c_extensions
     clear_pause_markers
@@ -230,12 +273,81 @@ start_observers() {
     fi
 }
 
+# PIDs in session $1, never this shell or its ancestors. `start` launches the
+# driver with `setsid`, so its PID is the session id of everything it spawns
+# that does not call setsid itself: the Ray head ray.init() starts (gcs_server,
+# raylet, dashboard, agents), every `ray::` worker, the trial's server, broker
+# and selfplay workers. The session id survives the leader's death.
+_session_pids() {
+    local sid="$1" self=" $$ " q d st
+    q=$$
+    while [ "$q" -gt 1 ]; do
+        q=$(sed 's/.*) //' "/proc/$q/stat" 2>/dev/null | cut -d' ' -f2) || break
+        [ -n "$q" ] || break
+        self="$self$q "
+    done
+    for d in /proc/[0-9]*; do
+        case "$self" in *" ${d#/proc/} "*) continue ;; esac
+        st=$(sed 's/.*) //' "$d/stat" 2>/dev/null) || continue
+        # After the comm field: state ppid pgrp session ...
+        if [ "$(echo "$st" | cut -d' ' -f4)" = "$sid" ]; then echo "${d#/proc/}"; fi
+    done
+}
+
+# Stop THIS run's Ray and whatever else of the run outlived the driver: every
+# process in the driver's session (`$1`, the driver PID) except the selfplay
+# workers. Replaces a bare `ray stop` plus `pkill -9 -f 'ray::'` and
+# `pkill -9 -f raylet`, which hit every Ray job on the host (#1675 review).
+# Selfplay workers are left to the orphan pass below, which gives them their
+# SIGTERM grace; the old pkill patterns never matched them either.
+stop_run_ray() {
+    local sid="$1" p a ray="" left w
+    for p in $(_session_pids "$sid"); do
+        a=$(tr '\0' ' ' 2>/dev/null < "/proc/$p/cmdline") || continue
+        case "$a" in *"-m chess_anti_engine.worker "*|*"-m chess_anti_engine.worker") continue ;; esac
+        ray="$ray $p"
+    done
+    [ -n "$ray" ] || return 0
+    # shellcheck disable=SC2086
+    kill -TERM $ray 2>/dev/null || true
+    for w in 1 2 3 4 5; do
+        left=""
+        for p in $ray; do if kill -0 "$p" 2>/dev/null; then left="$left $p"; fi; done
+        [ -n "$left" ] || return 0
+        sleep 1
+    done
+    echo "Force killing this run's remaining session processes:$left"
+    # shellcheck disable=SC2086
+    kill -9 $left 2>/dev/null || true
+}
+
+# True when PID $1 is a `-m chess_anti_engine.run` driver (parsed argv, not a
+# substring) whose cwd is THIS checkout. `start` launches it from the repo root
+# (this script cd's there), and $PIDFILE is one fixed path shared by every
+# checkout, so without this check `train.sh stop` in checkout A signals
+# checkout B's run (#1675 review).
+_is_this_checkouts_driver() {
+    local pid="$1" a=() i
+    [ "$(readlink "/proc/$pid/cwd" 2>/dev/null)" = "$(pwd -P)" ] || return 1
+    mapfile -d '' -t a 2>/dev/null < "/proc/$pid/cmdline" || return 1
+    for ((i = 0; i + 1 < ${#a[@]}; i++)); do
+        if [ "${a[i]}" = -m ] && [ "${a[i+1]}" = chess_anti_engine.run ]; then return 0; fi
+    done
+    return 1
+}
+
 stop() {
     if ! running; then
         echo "Not running"
         return 0
     fi
     local pid=$(cat "$PIDFILE")
+    if ! _is_this_checkouts_driver "$pid"; then
+        echo "Refusing to stop PID $pid from $PIDFILE: not a chess_anti_engine.run driver started from $(pwd -P)." >&2
+        echo "  cwd=$(readlink "/proc/$pid/cwd" 2>/dev/null) argv=$(tr '\0' ' ' 2>/dev/null < "/proc/$pid/cmdline" | cut -c1-200)" >&2
+        echo "  $PIDFILE is shared by every checkout; stop that run from its own checkout." >&2
+        return 1
+    fi
     # Mark the stop as intentional BEFORE killing so the watchdog never alerts
     # on a stop the operator asked for (it keeps watching; a later crash or a
     # forgotten restart still shows in its log, just not as an alert).
@@ -252,7 +364,8 @@ stop() {
     # have finished), spiking winrate and driving the PID to tighten regret
     # ~-0.008 against a phantom.
     #
-    # NOT the mechanism: the `pkill -9 ray::` / `raylet` lines below. Measured
+    # NOT the mechanism: the `pkill -9 ray::` / `raylet` lines that used to
+    # follow (now `stop_run_ray`, scoped to the driver's session). Measured
     # 2026-07-31 against /proc/<pid>/cmdline, ZERO of the four workers match
     # either pattern, and the intersection of `pgrep -f 'ray::'` with the worker
     # pids is empty. Killing the trial actor ORPHANS the workers rather than
@@ -433,10 +546,7 @@ stop() {
         kill -9 "$pid" 2>/dev/null || true
     fi
     rm -f "$PIDFILE"
-    ray stop 2>/dev/null || true
-    sleep 1
-    pkill -9 -f 'ray::' 2>/dev/null || true
-    pkill -9 -f 'raylet' 2>/dev/null || true
+    stop_run_ray "$pid"
 
     # ── Second drain pass: ORPHANS ───────────────────────────────────────────
     # Nothing above kills a worker. Verified 2026-07-31 against
