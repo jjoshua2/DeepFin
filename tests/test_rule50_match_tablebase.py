@@ -350,6 +350,8 @@ def test_adjudication_does_not_use_the_search_probes_dtz_bound() -> None:
         chess.Board(_BARE_KING.format(clock=80)), typed_probe(FakeProbe(-2, -20)), None) == (None, False)
     assert tbmod.rule50_match_status_and_dtz_draw(
         chess.Board(_BARE_KING.format(clock=0)), typed_probe(FakeProbe(-2, -20)), None) == (-1, False)
+    assert tbmod.rule50_match_status_and_dtz_draw(
+        chess.Board(_BARE_KING.format(clock=50)), typed_probe(FakeProbe(-1, -101)), None) == (2, False)
 
 
 def test_the_draw_rule_is_read_only_by_the_rule50_aware_probe() -> None:
