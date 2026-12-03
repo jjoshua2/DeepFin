@@ -34,11 +34,7 @@ from chess_anti_engine.uci.root_parallel_gumbel import (
     root_forced_draw_actions,
 )
 import chess_anti_engine.uci.search as search_module
-from chess_anti_engine.uci.search import (
-    _FORCED_ROOT_MATE_SIMS_PER_MOVE,
-    SearchWorker,
-    _multipv_lines,
-)
+from chess_anti_engine.uci.search import SearchWorker, _multipv_lines
 from chess_anti_engine.uci.time_manager import Deadline
 
 # Black to move, mated in one whatever it plays (a6/a5, then Qg7# / Qf8#).
@@ -97,11 +93,23 @@ def _make_worker(
     return worker
 
 
-def _timed_run(worker: SearchWorker, fen: str, **limits: Any) -> tuple[Any, float]:
+# A proof the search must reach is given a NODE budget, not a deadline: under
+# CPU load the same proof took 4.5 s -> 19.4 s and a deadline then flipped the
+# stop reason (`time_margin`, `external`) although the search was unchanged.
+# Nodes to proof varied 16..19,200 over three runs per fixture (thread
+# interleaving); the cap is 5x the largest.
+PROOF_NODE_CAP = 100_000
+
+
+def _timed_run(
+    worker: SearchWorker, fen: str, *, proof: bool = False, **limits: Any,
+) -> tuple[Any, float]:
+    """``proof=True``: no deadline, ``PROOF_NODE_CAP`` nodes (see above)."""
     t0 = time.monotonic()
     result = worker.run(
         chess.Board(fen), stop_event=threading.Event(),
-        deadline=Deadline(DEADLINE_MS), max_nodes=None, **limits,
+        deadline=Deadline(None if proof else DEADLINE_MS),
+        max_nodes=PROOF_NODE_CAP if proof else None, **limits,
     )
     return result, time.monotonic() - t0
 
@@ -207,9 +215,8 @@ def test_resolve_root_solved_rule(children: list[int], pruned: bool, expected: i
 def test_rpg_go_mate_stops_on_proven_lost_root() -> None:
     worker = _make_worker("rpg")
     try:
-        result, took = _timed_run(worker, MATED_IN_ONE, mate_moves=2)
+        result, _took = _timed_run(worker, MATED_IN_ONE, proof=True, mate_moves=2)
         assert worker.last_stop_reason == "mate_unreachable", worker.last_stop_reason
-        assert took < FAST_S, f"go mate on a lost root took {took:.1f}s"
         assert result.score_mate == -1
     finally:
         worker.close()
@@ -222,9 +229,8 @@ def test_rpg_go_mate_stops_on_proven_lost_root() -> None:
 def test_go_depth_answers_on_proven_root(path: str) -> None:
     worker = _make_worker(path)
     try:
-        result, took = _timed_run(worker, MATED_IN_ONE, max_depth=4)
+        result, _took = _timed_run(worker, MATED_IN_ONE, proof=True, max_depth=4)
         assert worker.last_stop_reason == "max_depth", worker.last_stop_reason
-        assert took < FAST_S, f"{path} go depth 4 on a proven root took {took:.1f}s"
         assert result.score_mate == -1
     finally:
         worker.close()
@@ -257,20 +263,33 @@ FORCED_NO_MATE = "7k/8/8/8/8/8/5P1P/r5K1 w - - 0 1"
 
 
 @pytest.mark.parametrize("path", ["pool", "walkers", "rpg"])
-def test_go_mate_on_forced_root_answers_within_its_budget(path: str) -> None:
+def test_go_mate_on_forced_root_answers_within_its_budget(
+    path: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The pool / walker paths simulate a forced root (completed > 0), so the
     old completed == 0 forced-root stop never fired and `go mate N` ran to its
-    60 s cap. The move is decided; the mate search behind it is bounded."""
+    60 s cap. The move is decided; the mate search behind it is bounded.
+
+    ⚑ The bound is in NODES, which is what the product promises
+    (`_FORCED_ROOT_MATE_SIMS_PER_MOVE` per mate move), not seconds. At the real
+    4096 the walker path spent exactly 8192 nodes every time, in 9.5 s on a busy
+    host and 21.8 s p50 (25.9 s max) under CPU load, so a 15 s wall-clock bound
+    failed under load and the run neared its 30 s deadline, where the stop
+    reason would flip. The budget is shrunk (as the forced-roots-only test does)
+    and the assertion is the stop reason plus the node count."""
+    budget = 256
+    monkeypatch.setattr(search_module, "_FORCED_ROOT_MATE_SIMS_PER_MOVE", budget)
     worker = _make_worker(path)
     try:
-        result, took = _timed_run(worker, FORCED_NO_MATE, mate_moves=2)
+        result, _took = _timed_run(worker, FORCED_NO_MATE, mate_moves=2)
         assert result.bestmove_uci == "g1g2"
         # Root-parallel Gumbel finishes a single-legal root without a phase
         # (`root_finished`), before any stop reason is consulted.
         expected = None if path == "rpg" else "mate_forced_root"
         assert worker.last_stop_reason == expected, worker.last_stop_reason
-        assert took < FAST_S, f"{path} go mate 2 on a forced root took {took:.1f}s"
-        assert result.nodes <= 2 * _FORCED_ROOT_MATE_SIMS_PER_MOVE + 4096, result.nodes
+        # The budget is checked between chunks: at most one chunk (chunk_sims=64)
+        # past it. Measured: pool 576, walkers 512, rpg 0.
+        assert result.nodes <= 2 * budget + 64, result.nodes
     finally:
         worker.close()
 
@@ -282,7 +301,7 @@ def test_go_mate_on_forced_root_still_finds_the_mate_behind_it(path: str) -> Non
     worker = _make_worker(path)
     try:
         result, _took = _timed_run(
-            worker, "3k4/1pR5/p7/2p1Q3/8/8/6PP/5rK1 w - - 2 13", mate_moves=2,
+            worker, "3k4/1pR5/p7/2p1Q3/8/8/6PP/5rK1 w - - 2 13", proof=True, mate_moves=2,
         )
         assert worker.last_stop_reason == "mate", worker.last_stop_reason
         assert result.bestmove_uci == "g1f1"
@@ -704,12 +723,12 @@ LONGEST_LOSS = [
 def test_a_proven_lost_root_plays_the_longest_loss(path: str, fen: str, longest: str) -> None:
     if path == "classic" and fen == LONGEST_LOSS[1][0]:
         pytest.skip("classic Gumbel does not prove this root lost inside the deadline")
-    # Seeded: whether a random net's search proves the root lost in time
-    # depends on its weights.
+    # Seeded: whether a random net's search proves the root lost within the
+    # node budget depends on its weights.
     worker = _make_worker(path, seed=LONGEST_LOSS_SEED)
     try:
         # `go mate` stops once the root is proven lost (`mate_unreachable`).
-        result, _took = _timed_run(worker, fen, mate_moves=3)
+        result, _took = _timed_run(worker, fen, proof=True, mate_moves=3)
         assert worker._root_solved_status() == -1, "fixture: the root is proven lost"
         assert result.bestmove_uci == longest, (path, result.bestmove_uci, result.score_mate)
     finally:
