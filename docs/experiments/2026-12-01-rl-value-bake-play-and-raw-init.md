@@ -168,11 +168,21 @@ This PR does not build it.
   - while `rl-fast-volume/run/fv.pid` names a live `launch_fv.sh`;
   - unless fast-volume is done (`FV_DONE`) or parked by the operator (`BU/FV_PARKED`).
 
-  Its guard takes several launch locks EXCLUSIVELY: fast-volume, fit probe, bake-play step 1, sibling-compact (if
-  present) and every older bank. It exits 9 while any of those launchers holds its lock, and each of them refuses while
-  `bu` runs. The fit probe writes no pid file, so its lock is how it is detected. Launch: `env -u CUDA_VISIBLE_DEVICES
-  taskset -c 0-31 setsid nohup …` (the launcher refuses a narrower CPU mask, 79). The operator steps and exit codes are
-  in `BU/README.md`.
+  Its guard holds EXCLUSIVE flocks for the launcher's whole lifetime, CPU steps included, on these launch locks:
+  fast-volume, fit probe, bake-play step 1, sibling-compact (if present) and every older bank. It exits 9 if any of them
+  is already held. The fit probe writes no pid file, so its lock is how it is detected.
+
+  No other bank's guard takes bu's own lock. The fast-volume, fit-probe and sibling-compact guards each take
+  `flock -n` on their OWN bank's lock, and that fails (9) while bu holds it. This was tested on the real lock section
+  in `BU/test/harness_bu_extra.sh`: each own-lock acquisition is refused while bu holds it, and succeeds after.
+  - **Operator rule anyway (owner's delegate, 12-02):** start no fast-volume, fit-probe or sibling-compact launcher
+    while `BU/run/bu.pid` is alive.
+  - **When Step 2 runs: after fast-volume ENDS (`FV_DONE`).** `BU/FV_PARKED` is only for a fast-volume the coordinator
+    has decided to stop and has stopped cleanly (`STAGE_STOP`, exit 80 at a stage boundary, or a HOLD), with no
+    fast-volume process alive. `BU/README.md` has the steps.
+
+  Launch: `env -u CUDA_VISIBLE_DEVICES taskset -c 0-31 setsid nohup …` (the launcher refuses a narrower CPU mask, 79).
+  The operator steps and exit codes are in `BU/README.md`.
 - **Harness** (`BU/test/harness_bu.sh`, fake HOME, CUDA hidden, no torch): **PASS=52 WRONG=0** (`test/harness_bu.out`
   `14290f69…`).
   - Key mutant: dropping the init swap is refused (93), and with that check also removed, presame holds before any GPU
@@ -183,22 +193,77 @@ This PR does not build it.
   - Code mutants, each killed: the rule at `>=`, the presented check dropped, seats swapped, the seat-B flip dropped.
   - A read-only excerpt of the launcher's pin section passes against every real file.
   - **Not exercised:** `presame_bu.py` itself (it imports the pin's torch modules; its comparison runs for real), the
-    real guard's GPU probes, and the trainer, fits, bake and arena (fakes).
+    real guard's GPU probes, and the trainer, fits, bake and arena (fakes). The reviewer ran `presame_bu.py` on CPU
+    against the real files; its diff vs O's `run_config.json` was exactly `init_checkpoint` and `collect_from`.
+- **Supplementary harness** (`BU/test/harness_bu_extra.sh` `6fec49d4…`; **PASS=21 WRONG=0**,
+  `test/harness_bu_extra.out` `e50916f5…`). It is a separate file, NOT in `SHA256SUMS`, so `SHA256SUMS` (`acd729da…`)
+  and the launcher (`f491404a…`) are **unchanged**. It covers:
+  - the 86 GiB host-RAM floor (the review's surviving mutant): 50 GiB available holds before the smoke (89,
+    `HOLD_HOST_RAM` naming `smoke_Op`), and 10 GiB refuses at launch;
+  - the custody lock test above;
+  - the R1-only disposition block below, run verbatim from `BU/README.md` on a scratch run.
 
-**For this amendment's review, items the code forced or the record leaves open** (stated here, not decided in the bank):
-1. **Forced: not lib23's `train_arm`.** `simple_rl_loop.py run --collect-from pool_C` is refused by the pin's
-   `reference_collect` for any init that is not the pool's own generation-0 model (`chess_anti_engine/simple_rl/reference.py:103-109` at the pin). The bank
-   uses the pre-cooldown banked Stage 1's path for M on the same pool instead: `ref_banked_pc.py` seals a reference
-   with the pool's real actor, and `run` runs without `--collect-from`. Presame and the presented-receipt check make
-   the change visible and bound it. Pre-cooldown's arms C and D, trained from M on this path, banked
-   `presented.npz` = `bece818d…`.
-2. **Which branch.** The record does not say when the fallback is used instead of waiting for the primary (fast-volume
-   G2). The coordinator chose the fallback.
-3. **The gate box.** "The control's bank's bounds" is applied literally: O's fixed box, T [0.4951, 1.4212] and
-   b [−0.4542, +0.2271]. A raw-init arm's fit may fall outside it. A miss writes `HOLD_RECAL_Op` and the owner decides.
-4. **Mechanism readings** are not launcher steps. Their inputs are banked: train metrics, fits and both baked nets.
-5. **Cost.** About 4.6 GPU-h from banked rates (train about 1.5, fits and bake about 0.35, the match about 2.7), against
-   "about 4" registered.
+  Mutants, each killed: both 86 GiB floors removed, the block's R2 assertion removed, and its no-clobber copy replaced
+  by a plain `cp`.
+- **Stated limits.**
+  - The presented-order equality is checked only after training: a mismatch is `HOLD_VOID` before the fits, at the cost
+    of the training time.
+  - Mirror draws (`--mirror-prob 0.5`) stay unproven until the real run.
+
+**Decisions pre-committed BLIND (owner's delegate, 12-02; no Op result exists).**
+- **(a) The pool_C read is THE deciding read of Step 2.**
+  - The path deviation does not force this choice. The primary branch would need the same ref-sealing path, since G1
+    raw is not the actor of `rt_G2`.
+  - A later raw-init G2 in the volume chain would be a separately registered replication, never a second look at this
+    verdict.
+- **(b) The recal gate and its disposition.** The box is `recal_bounds.py`'s, the volume bank's fixed generation-2 box
+  from the banked gen-1 Zq fit (T1 0.7036, b1 −0.2271). It is not derived from anything about kC raw.
+  - R1, at snapshot 2587, snapshot 5174 and the final: T ∈ [0.4951, 1.4212] and b ∈ [−0.4542, +0.2271].
+  - R2, final vs 2587: |Δ ln T| ≤ 0.10 and |Δb| ≤ 0.10.
+  - O passed it at T 0.6221, b −0.3559 (R2 0.025 / 0.062).
+
+  Disposition:
+  - **An R1-only miss with R2 passing PROCEEDS on Op's own fit**, using the fast-volume Amendment 2 mechanics, and is
+    recorded as a confound of the read.
+  - **Any R2 miss: the arm is "unread, insufficient evidence"**, with no bake and no games.
+
+  The operator block, run only after `HOLD_RECAL_Op` with exit 1:
+
+  ```bash
+  BU=$HOME/chess-artifacts/operations/rl-bake-play-step2
+  U=$(date -u +%Y%m%dT%H%M%SZ)
+  python3 -c "import json, sys; r = json.load(open(sys.argv[1])); sys.exit(0 if r['R2']['ok'] is True and r['ok'] is False else 1)" $BU/run/recal_bounds_Op.json &&
+    { if [ -e $BU/run/HOLD_RECAL_Op ]; then mkdir $BU/run/aborted_$U && mv $BU/run/HOLD_RECAL_Op $BU/run/aborted_$U/; fi; } &&
+    [ ! -e $BU/run/HOLD_RECAL_Op ] &&
+    { [ -e $BU/run/bounds.exit.r1miss ] || cp -p $BU/run/bounds.exit $BU/run/bounds.exit.r1miss; } &&
+    [ "$(cut -d' ' -f1 $BU/run/bounds.exit.r1miss)" = 1 ] &&
+    echo "0 $(date -Is) owner decision: bake-play Amendment 2 (b), an R1-only miss proceeds on Op's own fit, PR #1677" > $BU/run/bounds.exit &&
+    echo R1_DISPOSITION_OK || echo "R1 DISPOSITION FAILED: stop; do not relaunch (an R2 miss is 'unread, insufficient evidence')"
+  ```
+
+  Then relaunch unchanged. Nothing downstream reads the gate's result: `bake_Op` reads
+  `fits_Op/recal_final.json["cli"]`, and `step` reads only `bounds.exit`'s first field. The block is the README's text
+  verbatim, which `test/harness_bu_extra.sh` extracts and runs. The scratch-run results:
+  - R2 miss: refused, nothing changed;
+  - R1-only: the hold is moved, `.r1miss` = the original "1 …", the owner's 0 is written;
+  - a second run is idempotent;
+  - the relaunch skips bounds, bakes with Op's own b and plays to `BU_DONE`.
+- **(c) Mechanism readings** are the registered Step 2 list above: the trainer's hold-out (policy CE, entropy, raw
+  value NLL at mid and end), outcome NLL after each net's own refit, `probe_vs_previous`, and readings 1–4 of the
+  lineage bank. They run on CPU AFTER the verdict, Op vs O on pool_C's hold-out (value NLL raw and refit, policy CE /
+  KL). They are not launcher steps. Their inputs are banked: train metrics, fits, Op raw and both baked nets.
+- **(d) Cost:** about 4.6 GPU-h (train about 1.5, fits and bake about 0.35, the match 12,800 ÷ 4,810/h ≈ 2.7), against
+  "about 4" registered.
+
+**Forced by the code (stated for the review): not lib23's `train_arm`.** `simple_rl_loop.py run --collect-from pool_C`
+is refused by the pin's `reference_collect` for any init that is not the pool's own generation-0 model
+(`chess_anti_engine/simple_rl/reference.py:103-109` at the pin). The bank uses the pre-cooldown banked Stage 1's path
+for M on the same pool instead:
+- `ref_banked_pc.py` seals a reference with the pool's real actor;
+- `run` runs without `--collect-from`.
+
+Presame and the presented-receipt check make the change visible and bound it. Pre-cooldown's arms C and D, trained from
+M on this path, banked `presented.npz` = `bece818d…`.
 
 ## Amendment 1 (12-01): the step 1 bank is built and reviewed (not launched)
 
