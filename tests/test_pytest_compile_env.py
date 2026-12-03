@@ -38,3 +38,14 @@ def test_the_compile_cache_is_private_to_this_session() -> None:
 def test_compiled_kernels_are_built_by_the_system_compiler() -> None:
     assert os.environ.get("CXX") == "/usr/bin/c++"
     assert "CXX=/usr/bin/c++" in conftest.compile_env_line()
+
+
+def test_the_rule_matches_validate_py(tmp_path: Path) -> None:
+    """conftest keeps its own copy (an import would make every test depend on
+    scripts/validate.py in the impact map); it must equal CI's rule."""
+    from scripts import validate
+
+    env: dict[str, str] = {}
+    validate.configure_compile_environment(env, tmp_path)
+    keys = ("DEEPFIN_COMPILE_CACHE", "TORCHINDUCTOR_CACHE_DIR", "TRITON_CACHE_DIR", "CXX")
+    assert {k: env[k] for k in keys if k in env} == conftest.session_compile_environment(tmp_path)

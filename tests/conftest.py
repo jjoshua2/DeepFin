@@ -66,7 +66,6 @@ if not _GPU_OPTED_IN:
 import pytest  # noqa: E402 - after the GPU mask, on purpose
 
 from tests.serial_phase import runs_in_serial_phase  # noqa: E402
-from scripts.validate import configure_compile_environment  # noqa: E402
 
 # ⚑⚑ COMPILED TESTS GET A PRIVATE CACHE AND THE SYSTEM C++ COMPILER (2026-12-03).
 # A bare `python -m pytest` used to compile wherever the engine's defaults point:
@@ -75,17 +74,33 @@ from scripts.validate import configure_compile_environment  # noqa: E402
 # this host that is GCC 15.3 (`~/.local/bin`), whose kernels need GLIBCXX_3.4.32,
 # while the process loads the system libstdc++ (6.0.30, newest GLIBCXX_3.4.30).
 # Every compiled-engine test then died in warm-up ("evaluator warmup failed at
-# batch=1"). `scripts/validate.py` (CI) already does both; this applies the same
-# rule (`configure_compile_environment`, one copy) to every pytest session: a
-# per-session temporary cache and CXX=/usr/bin/c++. A caller's non-empty value
-# wins for each variable, so a run under validate.py keeps its own.
+# batch=1"). `scripts/validate.py` (CI) already does both
+# (`configure_compile_environment`); this applies the same rule to every pytest
+# session: a per-session temporary cache and CXX=/usr/bin/c++. A caller's
+# non-empty value wins for each variable, so a run under validate.py keeps its own.
+# ⚑ Not imported from scripts/validate.py: whatever this file imports becomes a
+# dependency of EVERY test in the change-scoping impact map (scripts/test_impact.py),
+# so a docs-only change would run the whole suite. `tests/test_pytest_compile_env.py`
+# pins this copy to validate's.
 _COMPILE_ENV_KEYS = ("DEEPFIN_COMPILE_CACHE", "TORCHINDUCTOR_CACHE_DIR", "TRITON_CACHE_DIR", "CXX")
 _COMPILE_ENV_FROM_CALLER = frozenset(k for k in _COMPILE_ENV_KEYS if os.environ.get(k, "").strip())
 _COMPILE_CACHE_TMP = (None if "DEEPFIN_COMPILE_CACHE" in _COMPILE_ENV_FROM_CALLER
                       else tempfile.TemporaryDirectory(prefix="deepfin-pytest-compile-"))
-_compile_env: dict[str, str] = {}
-configure_compile_environment(
-    _compile_env,
+
+
+def session_compile_environment(cache_root: Path) -> dict[str, str]:
+    """The compile variables a test session uses for ``cache_root`` (validate.py's rule)."""
+    env = {
+        "DEEPFIN_COMPILE_CACHE": str(cache_root),
+        "TORCHINDUCTOR_CACHE_DIR": str(cache_root / "compile_cache" / "torchinductor"),
+        "TRITON_CACHE_DIR": str(cache_root / "compile_cache" / "triton"),
+    }
+    if sys.platform.startswith("linux") and os.access("/usr/bin/c++", os.X_OK):
+        env["CXX"] = "/usr/bin/c++"
+    return env
+
+
+_compile_env = session_compile_environment(
     Path(_COMPILE_CACHE_TMP.name if _COMPILE_CACHE_TMP is not None else os.environ["DEEPFIN_COMPILE_CACHE"]))
 for _key in _COMPILE_ENV_KEYS:
     if _key in _compile_env and _key not in _COMPILE_ENV_FROM_CALLER:
