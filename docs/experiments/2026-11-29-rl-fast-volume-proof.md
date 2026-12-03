@@ -224,19 +224,33 @@ U=$(date -u +%Y%m%dT%H%M%SZ)
 ls $FV/run/HOLD_* $FV/run/STOP $FV/run/STAGE_STOP $FV/run/pool_G*/STOP $FV/run/bench*/STOP 2>/dev/null   # expect only run/HOLD_RECAL_G1
 cat $FV/run/exit $FV/run/bounds_1.exit                              # expect "1 2026-12-02T11:05:52-05:00" twice
 echo "313a9bdf2a83491a783516769c47404c09ea3e571bf8780f1956dea2cf24e300  $FV/launch_fv.sh" | sha256sum -c
-# 1. move the hold aside
-mkdir $FV/run/aborted_$U && mv $FV/run/HOLD_RECAL_G1 $FV/run/aborted_$U/
-# 2. bounds_1: keep the original exit, write the owner's 0
-cp -p $FV/run/bounds_1.exit $FV/run/bounds_1.exit.r1miss
-echo "0 $(date -Is) owner decision: Amendment 2, PR #1669" > $FV/run/bounds_1.exit
-# 3. a fresh fv release line, FIRST in the file (the guard reads the first fv line); older fv lines removed, a copy kept
+# 1 + 2. move the hold aside; keep the original bounds_1 exit (never overwritten); write the owner's 0.
+# Idempotent: a second run moves nothing, keeps the first .r1miss, checks it still reads 1, rewrites the 0 line.
+# Each line runs only if the one before succeeded (an explicit && chain: `set -e` is inert inside a tested subshell).
+{ if [ -e $FV/run/HOLD_RECAL_G1 ]; then mkdir $FV/run/aborted_$U && mv $FV/run/HOLD_RECAL_G1 $FV/run/aborted_$U/; fi; } &&
+  [ ! -e $FV/run/HOLD_RECAL_G1 ] &&
+  { [ -e $FV/run/bounds_1.exit.r1miss ] || cp -p $FV/run/bounds_1.exit $FV/run/bounds_1.exit.r1miss; } &&
+  [ "$(cut -d' ' -f1 $FV/run/bounds_1.exit.r1miss)" = 1 ] &&
+  echo "0 $(date -Is) owner decision: Amendment 2, PR #1669" > $FV/run/bounds_1.exit &&
+  echo STEP12_OK || echo "STEP12 FAILED: stop; do not go on to step 3"
+# 3. the fv release line, FIRST in the file (the guard reads the first fv line); older fv lines removed, a copy kept.
+#    Pre-check: five samples each <= 3,884 MiB and < 7 % (inside the arena gate's 3,894 MiB / 10 % and the band below).
 for i in 1 2 3 4 5; do nvidia-smi --query-gpu=memory.used,utilization.gpu --format=csv,noheader,nounits; sleep 1; done
 cp -p $FV/GPU_RELEASED_BY_OPERATOR $FV/GPU_RELEASED_BY_OPERATOR.$U
-{ echo "fv idle_mib=<median MiB> $(date -Is)"; grep -v '^fv ' $FV/GPU_RELEASED_BY_OPERATOR.$U; } > $FV/GPU_RELEASED_BY_OPERATOR
-# 4. relaunch the registered launcher unchanged (its mode is now 0744, set 12-02 11:09 EST; content unchanged)
-cp -p $FV/run/fv.log $FV/run/fv.log.$U
-setsid nohup $FV/launch_fv.sh > $FV/run/fv.log 2>&1 < /dev/null &
+{ echo "fv idle_mib=3450 $(date -Is)"; grep -v '^fv ' $FV/GPU_RELEASED_BY_OPERATOR.$U; } > $FV/GPU_RELEASED_BY_OPERATOR
+# 4. relaunch the registered launcher unchanged (mode 0744 since 12-02 11:09 EST; content unchanged), with the GPU
+#    visible (launch_fv.sh refuses an EMPTY CUDA_VISIBLE_DEVICES, exit 94), no harness overrides, and all 32 CPUs
+#    (the agents' tree is pinned to CPUs 0-15)
+unset VF_PY VF_TEST_MEMINFO
+env -u CUDA_VISIBLE_DEVICES taskset -c 0-31 setsid nohup $FV/launch_fv.sh >> $FV/run/fv.log 2>&1 < /dev/null &
+# 5. verify after about a minute
+grep -E 'skip bounds_1 \(exit 0\)|run bake_G1' $FV/run/resume.log | tail -2   # expect "skip bounds_1 (exit 0)" then "run bake_G1"
+P=$(cat $FV/run/fv.pid); kill -0 $P && taskset -pc $P                            # alive; "current affinity list: 0-31"
+grep -E '^(REFUSED|NOT AUTHORISED)' $FV/run/fv.log | tail -1                       # expect nothing new
 ```
+
+- **Why `idle_mib=3450`.** It is the chosen baseline every launch of this bank has used, not a fresh reading. The
+  guard's band is then [2,938, 4,986] MiB, which covers both the quiet and the busy desktop readings.
 
 - **Expected resume.** Every step up to and including `bounds_1` is skipped (exit 0). `bake_G1` runs on CPU, a few
   minutes. Then `stage_gate read_G1`, the 4-game `msmoke_1`, `r1SL` (12,800 games), `read_1` and `decide_1`.
