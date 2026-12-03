@@ -159,11 +159,34 @@ generation and one collect.**
 
    G1's collect ran uninterrupted, 07:32:53 → 21:58:12 on 12-01 (`collect_1.started`, `collect_1.exit`), so no
    collect-resume bias applies (evidence-log I31).
-5. **Registered confounds that still apply:**
-   - 1, the LR arm was chosen on off-policy banked rows;
-   - 2, about 4.9× fewer stored rows per GPU-hour than stock;
-   - 3, 33 % replayed starts;
-   - 4, G1's recal anchor is a different run's fit;
+5. **Registered confounds that still apply.** For 2 and 3 the registration gave projections; the measured values are
+   below.
+   - 1, the LR arm was chosen on off-policy banked rows.
+   - 2, **stored rows per GPU-hour: measured about 3.0× fewer than stock.** The registration's 4.9× was a projection
+     from the 11-21 bench (p = 0.08, F = 16), not a measurement.
+     - G1's collect: 2,515,881 rows in 49,782.9 active s (13.83 h) = 181,933 rows/h. That is `stats.rows_per_second`
+       50.537 in `FV/run/pool_G1/gen_0001/collect/manifest.json` [`e3f9a3af`]. The same file gives 22,924 games/h and
+       7.94 rows/game.
+     - Stock pool_G3 (64 sims, `RO_baked.pt`): 2,846,291 rows in 18,786.2 s (5.22 h) = 545,436 rows/h. That is
+       `rows_per_second` 151.510 in `~/chess-artifacts/operations/rl-gen3-from-ro/run/pool_G3/gen_0001/collect/manifest.json`
+       [`d4b72b87`]. The same file gives 5,357 games/h and 101.8 rows/game.
+     - Ratios: 545,436 / 181,933 = **3.00× fewer rows** and 22,924 / 5,357 = **4.28× more games per GPU-hour**. The
+       registration projected 4.9× and 2.7×.
+     - On #1464's effective-row model, rows / (1 + (m − 1) · 0.03): G1 has 150.6k effective rows/h against stock's
+       135.5k, or 1.11×. The registration projected 0.68×. This is a model, not a measurement of information.
+     - Wall clock differs from active time: G1's `collect_1` step ran 14.4 h (07:33 → 21:58).
+   - 3, **replayed starts: measured 0.515, not the registered 33 %.** The 33 % was the start audit's projection at
+     230,000 games, and the realised generation is 317,000. `collect_check_G1.json` [`93e9f53a`] gives
+     `start_repeat_share` 0.5147, so 163,158 games replay a start already played in G1. Counted on CPU for this record
+     from `pool_G1/gen_0001/collect/games.jsonl` (`opening_id` and `uci` per game):
+     - **153,842 distinct starting positions.** That is every TRAIN line of the two books; 5,114 starts were played
+       once and none more than 3 times.
+     - **316,883 distinct games** (the same start and the same full move list), so 117 games exactly repeat another.
+     - The within-collect repeated-input share of stored rows is 0.39 % (`repeat_rate_within` 0.0039, bound 5 %).
+
+     So the pool holds about 317k distinct trajectories from about 154k distinct starts. Its opening diversity is
+     about half its game count.
+   - 4, G1's recal anchor is a different run's fit.
    - 5, one seed and no compute-matched stock control.
 
 ## Mechanism (banked before the match; diagnostic, no rule)
@@ -265,7 +288,16 @@ for seat, g1_is_cand in (("A", True), ("B", False)):
     c = collections.Counter(r["score_candidate"] if g1_is_cand else 1 - r["score_candidate"] for r in rows)
     print(seat, "G1 W/D/L", c[1.0], c[0.5], c[0.0])
 EOF
-# 3. hashes
+# 3. distinct starts and distinct games in G1's collect (Confound 5)
+python3 - "$FV/run/pool_G1/gen_0001/collect/games.jsonl" <<'EOF'
+import hashlib, json, sys
+starts, games, n = set(), set(), 0
+for line in open(sys.argv[1]):
+    r = json.loads(line); n += 1; starts.add(r["opening_id"])
+    games.add(hashlib.sha1((r["opening_id"] + "|" + ",".join(r["uci"])).encode()).digest())
+print(n, len(starts), len(games))   # 317000 153842 316883
+EOF
+# 4. hashes
 sha256sum $FV/run/decision_1.json $FV/run/contrast_G1_SL.json $FV/run/G1_baked.pt $FV/launch_fv.sh
 ```
 
@@ -293,6 +325,9 @@ rerun from `COMMANDS.txt` and `scripts/run_g1.sh` in their bank.
 | `FV/run/aborted_20261203T010343Z/HOLD_RECAL_G1` | `7ba50dd1` |
 | `FV/run/bounds_1.exit.r1miss` | `5b9f863b` |
 | `FV/run/recal_bounds_G1.json` | `a96c33af` |
+| `FV/run/collect_check_G1.json` | `93e9f53a` |
+| `FV/run/pool_G1/gen_0001/collect/manifest.json` / its `games.jsonl` | `e3f9a3af` / `7e176569` (the manifest's `outputs.games.sha256`) |
+| `rl-gen3-from-ro/run/pool_G3/gen_0001/collect/manifest.json` | `d4b72b87` |
 | `FV/guard.log` (snapshot at this readout) | `c6135ea8` |
 | mechanism `g1_mechanism.md` / `PREDICTIONS.md` / `SHA256SUMS` | `da423ad4` / `7b55f98e8a4ed7520e460ab51a602b368a435377672f1935d75490e7be1028fa` / `36affcc2` |
 | mechanism `out/draw_rates.json` / `out/reading4.json` / `out/readings_r13.json` | `10704b20` / `bd27a911` / `959eaecc` |
