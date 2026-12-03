@@ -3540,9 +3540,12 @@ class SearchWorker:
         the runner returns it (or a tree built while it was still held). The
         go loop's witness snapshot also spans the in-chunk resets: a failed
         primary's (`_run_restricted_chunk_beside_pool`; `guarded.failure`'s
-        traceback still holds the runner frame and its tree) and a retired
-        root-parallel pool's (the kept pool's `_state` holds it). Keeping the
-        tree itself here would hold a dropped tree's memory past the chunk."""
+        traceback still holds the runner frame and its tree, which holds only
+        because `GuardedPrimaryEvaluator.evaluate_encoded` re-raises the same
+        exception with a bare ``raise``) and a retired root-parallel pool's
+        (the kept pool's `_state` holds it). Keeping the tree itself here would
+        hold a dropped tree's memory past the chunk, and `MCTSTree` takes no
+        weak references."""
         tree = self._tree
         rule = None if tree is None else int(tree.get_repetition_rule())
         return id(tree), self._root_id, rule, self._root_visit_total()
