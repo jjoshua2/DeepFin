@@ -312,15 +312,16 @@ the moment a rollback is needed. `TUNE_DIR=<path>` overrides the location.
 
 ⚑ **Once running, it stops for good on any failed pass**, except a new checkpoint still
 being written (exit 75, retried at the next poll). That includes its two deliberate stops:
-bank dirs it cannot read leave no KEEP slot to publish into, or the newest copies stop
-verifying while entries over KEEP cannot be trimmed. Each prints `[bank] ERROR: …` on its
+bank dirs it cannot read or remove leave no KEEP slot to publish into, or the newest copies
+stop verifying while entries over KEEP cannot be trimmed. Each prints `[bank] ERROR: …` on its
 stderr and exits 1; nothing restarts it, and `result.json` stays green (the frozen ledger's
 2026-08-17 entry records it dead 16 days, unnoticed). To notice, check that it is running
 (`pgrep -f bank_rolling_checkpoints.sh`), or run `scripts/loop_health.py --bank-dir
 <its BANK_DIR> --bank-max-age-min M`, which alerts once the newest copy there is older than M
 minutes. Pass `--bank-dir` explicitly: its default, `data/salvage/rolling`, is resolved against
-the command's own directory, and `--bank-dir` alone is refused. Set M to about twice the usual
-gap between two copies (checkpoints whose index is a multiple of `EVERY`; the bank's own
+the directory you run the check from (from the daemon's checkout root, that is the daemon's own
+default), and `--bank-dir` alone is refused. Set M to about twice the usual gap between two
+copies (checkpoints whose index is a multiple of `EVERY`; the bank's own
 entries show it), and at least that gap plus the daemon's `SLEEP` (900 s by default). The
 alert also fires, as it should, for a new bank, after the daemon was down, and while training
 is paused, until the next copy (up to a full copy gap after training resumes); and for a

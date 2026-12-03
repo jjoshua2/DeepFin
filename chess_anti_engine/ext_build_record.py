@@ -30,7 +30,7 @@ RECORD_VERSION = 1
 # Recorded for diagnosis only; the build inputs that decide staleness are the
 # hashed files. setup.py reads these to choose -march/-flto/sanitizers.
 _BUILD_ENV_KEYS = (
-    "CC", "CFLAGS", "CAE_EXT_NATIVE", "CAE_EXT_LTO", "CAE_EXT_SANITIZE", "CAE_EXT_WERROR",
+    "CC", "CFLAGS", "LDFLAGS", "CAE_EXT_NATIVE", "CAE_EXT_LTO", "CAE_EXT_SANITIZE", "CAE_EXT_WERROR",
 )
 
 Verdict = Literal["ok", "stale", "artifact_changed", "no_record"]

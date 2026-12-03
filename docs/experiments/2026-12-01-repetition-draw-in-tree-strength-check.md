@@ -52,6 +52,24 @@ amendment)" where they sit.
 
 The deciding yardstick, its commands, the pre-committed rule and R2d's threshold are unchanged.
 
+**Amendment (2026-12-03, fifth, pre-launch: the independent review of the fourth).** Its changes are tagged "(…, fifth
+amendment)" where they sit.
+- **R2d's denominator.** The missing-counts bullet now says that 6,400 is the leg's game-log header `settings.games`,
+  which the command reads, and that a header without a positive count is refused. The fourth amendment listed that
+  refusal in its summary but placed no passage for it.
+- **A pin that matches no row.** The command refuses when no row of either leg is at `--git-sha`: a mistyped pin, or
+  a run that did not meet the launch gate. Before, it read "not assessed" with missing share 1 on both legs, which
+  credits the verdict to the option as merged and names the wrong cause. With no R2d reading the verdict is credited
+  to the option as merged as well, so the attribution's consequence does not change. One leg with no row at the pin
+  still reads, with that leg's missing share 1.
+- **When `git_sha` is read.** The checkout *must* stay at the pin for the whole leg; the passage read as though it
+  does. "Conservative" is spelled out.
+- **Carried trees (#1593's final review, M3).** "What the arena cannot see" now states that in a carried-tree run the
+  two arms also differ in TT reuse, and that any carried-tree comparison of the two rules must bank `tt_stats()` per
+  arm. The first amendment said so only for the next step's collect. This arena's cold trees are unaffected.
+
+The deciding yardstick, its commands, the pre-committed rule, R2d's statistic D and its threshold are unchanged.
+
 **Code pin (to be pinned at launch).**
 - #1593 (the search option) merged into main on 2026-12-02 as `685626e01` (PR head `1a29b43d0`).
 - #1622 (the `--draw-rule` game rule) merged into main on 2026-12-03 UTC as `fd27265ab` (PR head `313615232`)
@@ -187,6 +205,11 @@ Intervals are Wilson 95 % over roots.
   neither `tree` nor `root_node_ids` (`arena_standard.py`, the `tree_reuse` field). So #1593's carried-tree machinery
   is not exercised in either arm: the reuse invalidation, the same-ply reuse guard and the rebuild on a rule change.
   The rule itself acts at every root that has game history.
+  (Added 2026-12-03, fifth amendment.) Nor is the larger TT difference that carried trees bring. In a carried-tree
+  run the two arms also differ in TT reuse: the in-tree arm refuses donors in the old subtree that a narrowed or
+  renumbered fresh root leaves, and under other games' roots in a tree shared across games, which the default arm
+  takes ("Where it is large: carried trees", below). So any carried-tree comparison of the two rules confounds the
+  rule with less TT reuse in the in-tree arm, and must bank `tt_stats()` per arm.
 - **TT reuse: a second difference between the seats** (added 2026-12-02, first amendment). Under `in_tree_twofold`,
   `gss_prepare_batch` refuses a TT donor outside the querying board's own root subtree (`tt_donor_in_root_subtree` in
   `_mcts_tree.c`; counted as `context_reject`, and the leaf is evaluated instead). The default rule has no such check.
@@ -200,8 +223,9 @@ Intervals are Wilson 95 % over roots.
     which still accepted such donors. That harness used a hashed policy, a material value and 40 constructed or
     random-game positions, so R2d measures the real rate.
   - **Where it is large: carried trees.** In the same review's narrowed-fresh-root harness, the default rule made
-    100–1,062 TT reuses per 40-position configuration and the in-tree rule 0. That matters for the next step's collect
-    comparison (below), not for this arena.
+    100–1,062 TT reuses per 40-position configuration and the in-tree rule 0. That matters for any carried-tree
+    comparison, such as the next step's collect (below), not for this arena (amended 2026-12-03, fifth amendment; it
+    read "for the next step's collect comparison").
   - **Confound line.** The arm is the option as merged: the in-tree terminal rule plus its TT refusal. The Elo verdict
     is for that package, which is also what an adoption would ship. It is credited to the terminal rule alone only
     under R2d's attribution rule (below). The difference is recorded with the readout, not corrected for.
@@ -394,19 +418,28 @@ None of these readings can override the Elo verdict. A draw-rate shift with an u
       is the pinned commit. That is the pool's selection plus the pin. Rows at another commit are listed and not
       used; their play counts as missing.
       (Added 2026-12-03, fourth amendment.) A row's `git_sha` is `git rev-parse HEAD` read when its process ends, as
-      the row is written, so the checkout stays at the pin for the whole leg. If it moves off the pin during a leg,
-      a process that ran the pinned code reads as another commit and its play counts as missing, which is
-      conservative. If it moves onto the pin during a leg, a process that loaded other code reads as pinned; the
-      `GitSha` tag on that process's PGN games, read when the process starts, then differs from the row's `git_sha`.
+      the row is written, so the checkout must stay at the pin for the whole leg (amended 2026-12-03, fifth
+      amendment; it read "stays"). If it moves off the pin during a leg, a process that ran the pinned code reads as
+      another commit and its play counts as missing, which is conservative: that process's counts are quoted as
+      missing and no counts of uncertain code are pooled, though D does not move in a known direction (gloss added
+      2026-12-03, fifth amendment). If it moves onto the pin during a leg, a process that loaded other code reads as
+      pinned; the `GitSha` tag on that process's PGN games, read when the process starts, then differs from the row's
+      `git_sha`.
+      (Added 2026-12-03, fifth amendment.) If no row of either leg is at the pin, the command refuses and names the
+      commits the rows carry: the pin is mistyped, or the run did not meet the launch gate. With no R2d reading the
+      verdict is credited to the option as merged, as under "not assessed". One leg with no row at the pin still
+      reads, with that leg's missing share 1.
     - A searched move is one board passed to a seat's `pick_moves_for_boards` call (`searched_moves`). It counts
       whatever the search did with that board, including a board that a root terminal or tablebase shortcut resolves
       without simulations.
     - **Missing counts.** A killed process writes no row, and a row whose `tt_stats_per_seat` or `counters` is null
       has no counts. If any process's counts are missing, the rule is applied to the observed processes and the
       missing share is quoted. Per leg, that share is 1 − Σ (row `games` − 2 × row `resumed_pairs`) / 6,400 over the
-      rows with counts: the share of the leg's scored games that no observed process played. The same sum over every
-      row of the leg at the pin, with counts or without, above 6,400 means the row set is wrong; the command refuses
-      it (added 2026-12-03; amended 2026-12-03, fourth amendment: it summed only the rows with counts).
+      rows with counts: the share of the leg's scored games that no observed process played. (Added 2026-12-03, fifth
+      amendment.) 6,400 is the leg's game-log header `settings.games`, which the command reads; a header without a
+      positive integer count is refused. The same sum over every row of the leg at the pin, with counts or without,
+      above 6,400 means the row set is wrong; the command refuses it (added 2026-12-03; amended 2026-12-03, fourth
+      amendment: it summed only the rows with counts).
     - **Live counters (added 2026-12-03).** If `probe_hits` is 0 for both arms over every observed process, the
       counters are not shown live. R2d then reads "not assessed", and the verdict is credited to the option as merged.
       At 64 sims over the order of a million searched moves per arm, a healthy run takes within-tree transpositions,

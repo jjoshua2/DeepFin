@@ -336,7 +336,8 @@ def _keep_unreadable(path: Path, why: str, unreadable: dict[str, str], *, failed
     unreadable[path.name] = why
     print(f"[bank] WARNING: keeping {path.name}, which could not be {failed}: {why}. Whether it is a valid "
           "entry, and where it ranks, is unknown, so this pass never trims it and counts it as a KEEP "
-          "slot of unknown rank; the next pass reads it again", file=sys.stderr, flush=True)
+          f"slot of unknown rank; the next pass tries to {'remove' if failed == 'removed' else 'read'} it again",
+          file=sys.stderr, flush=True)
 
 
 def _payload_key(stage: Path) -> list:
@@ -730,7 +731,8 @@ def _restore(path: Path, memo: Memo, why: str, expected: dict | None) -> None:
     print(f"[bank] restoring {path.name}: its trim was interrupted and {why}", flush=True)
 
 
-def _resolve_interrupted_trims(destination: Path, keep: int = 1, memo: Memo | None = None) -> dict[str, str]:
+def _resolve_interrupted_trims(destination: Path, keep: int = 1, memo: Memo | None = None, *,
+                               unremoved: set[str] | None = None) -> dict[str, str]:
     """Restore or finish trims a dead pass started. Call ONLY while holding the bank lock.
 
     Only a ``bank_*`` dir carrying a trim intent that names it is touched:
@@ -760,7 +762,8 @@ def _resolve_interrupted_trims(destination: Path, keep: int = 1, memo: Memo | No
     Returns the bank_* dirs an I/O error kept from being determined (name -> why): the dir's
     lstat, its intent's lstat or read, the listing that decides whether it is an empty husk,
     an interrupted trim's listing, its markers' or its trainer.pt's lstat, the pending marker's
-    read, or the hashing of its payload; and an empty husk whose rmdir failed.
+    read, or the hashing of its payload; and an empty husk whose rmdir failed, whose name is
+    also added to ``unremoved`` when that set is given.
     Nothing is done to them, and bank_once counts them as unreadable, never as legacy slots.
     Read as "no intent", an unreadable intent made a partly trimmed entry look like an invalid
     one, a legacy slot that lowered capacity, so the ranking trimmed an intact entry the policy
@@ -794,6 +797,8 @@ def _resolve_interrupted_trims(destination: Path, keep: int = 1, memo: Memo | No
                 # the policy keeps (follow-up review r3 of #1652, m1). After a failed rmdir what is
                 # there is not known, so it is a slot of unknown rank, like a dir that cannot be read.
                 _keep_unreadable(path, f"{why} ({exc})", unreadable, failed="removed")
+                if unremoved is not None:
+                    unremoved.add(path.name)
             continue
         if not version:
             continue
@@ -933,8 +938,10 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
             raise ValueError("nonempty reserved .bank.lock; refusing to treat it as bank control state")
         memo: Memo = {}  # entry verdicts for this pass, under the lock
         _recover_stages(destination, keep, memo)
-        # Dirs an I/O error kept from being read: name -> why (see `publish_capacity` below).
-        unreadable = _resolve_interrupted_trims(destination, keep, memo)
+        # Dirs an I/O error kept from being read or removed: name -> why (see `publish_capacity`
+        # below). `unremoved`: those of them that are empty husks whose rmdir failed.
+        unremoved: set[str] = set()
+        unreadable = _resolve_interrupted_trims(destination, keep, memo, unremoved=unremoved)
         managed: dict[str, Entry] = {}
         pinned: dict[str, Entry] = {}  # valid entries that are never trimmed (and never recopied)
         legacy: list[Path] = []
@@ -970,10 +977,12 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
                 "Legacy entries were not validated, migrated or deleted; choose BANK_DIR "
                 "or explicitly resolve the legacy bank."
             )
-        # An unreadable dir (#1652 review m4 and its follow-up M1) may be a valid entry of any rank,
-        # or not a valid entry at all (a legacy slot). Counted as a legacy slot, it lowered
-        # capacity, so the ranking trimmed an entry the policy keeps; pausing the pass instead
-        # stopped banking for good while a read error persisted. So it is a slot of unknown rank:
+        # An unreadable dir (#1652 review m4 and its follow-up M1; here that includes an empty husk
+        # whose rmdir failed, after which what is there is not known: follow-up review r3, m1) may
+        # be a valid entry of any rank, or not a valid entry at all (a legacy slot). Counted as a
+        # legacy slot, it lowered capacity, so the ranking trimmed an entry the policy keeps;
+        # pausing the pass instead stopped banking for good while a read or removal error
+        # persisted. So it is a slot of unknown rank:
         # - never trimmed, and never a witness of the last line unless it verifies;
         # - it holds a slot for PUBLICATION: a new copy is published only if it ranks in the top
         #   `publish_capacity` = capacity - (unreadable dirs), so it is selected whatever they are;
@@ -991,17 +1000,23 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
                   "slots", file=sys.stderr, flush=True)
         if publish_capacity <= 0:
             raise ValueError(
-                f"{len(unreadable)} unreadable bank dirs and {len(legacy)} legacy entries leave no slot to publish "
-                f"into under KEEP={keep}, so this pass stops here: it copies no new checkpoint and trims no "
-                "ranked-out entry (recovery of a dead pass's stages and trims, logged above, may already have "
-                "run). Fix the read errors above (or move those dirs OUT of BANK_DIR) and restart"
+                f"{len(unreadable)} bank dir{'' if len(unreadable) == 1 else 's'} that could not be read or removed "
+                f"and {len(legacy)} legacy entries leave no slot to publish into under KEEP={keep}, so this pass "
+                "stops here: it copies no new checkpoint and trims no ranked-out entry (recovery of a dead "
+                "pass's stages and trims, logged above, may already have run). Fix the read or removal errors "
+                "above (or move those dirs OUT of BANK_DIR) and restart"
             )
         need = min(_LAST_LINE_FLOOR, capacity)  # the last line's floor for a trim
         new: dict[str, Entry] = {}
         # An unreadable dir with an entry's exact name was published for that source, so the
         # source is not new: read as new, a source of it that lost trainer.pt made every pass
         # exit 75, retried without a word (follow-up review r2 of #1652, n2).
-        named = (_ENTRY_NAME.fullmatch(name) for name in unreadable)
+        # An empty husk whose rmdir failed is left out: it was listed empty, so it holds no copy,
+        # and its source reads as after a clean removal (skipped below while complete, since
+        # the husk holds its name; new, so exit 75, while it has no trainer.pt). Read as banked,
+        # that source made the pass exit 1 and stopped the daemon (follow-up review r4 of
+        # #1652, n1). Either way nothing is published or trimmed for it.
+        named = (_ENTRY_NAME.fullmatch(name) for name in unreadable if name not in unremoved)
         known = {*managed, *pinned, *(match[1] for match in named if match is not None)}
         for identity, entry in _sources(tune, every, known).items():
             previous = managed.get(identity, pinned.get(identity))
