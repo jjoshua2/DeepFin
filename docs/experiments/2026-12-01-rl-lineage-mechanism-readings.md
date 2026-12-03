@@ -1,8 +1,9 @@
 # 2026-12-01: RL lineage mechanism readings (diagnostic, no rule)
 
 **Status: diagnostic.** These are report-only CPU readings. No rule was pre-committed and nothing is decided by them.
-Bank: `~/chess-artifacts/operations/rl-lineage-mechanism-20261201/` (`SHA256SUMS` [`50acec05`] covers `nets.tsv`, `scripts/`, `out/`, `logs/` after reading 2; the 12-01 manifest
-[`3b8aff76`] is kept unchanged as `SHA256SUMS.20261201`, and no per-row file it lists has changed).
+Bank: `~/chess-artifacts/operations/rl-lineage-mechanism-20261201/` (`SHA256SUMS` [`62e08801`] covers `nets.tsv`, `scripts/`, `out/` and `logs/` after reading 2 and its kC-raw settling
+test. Earlier manifests are kept unchanged: the 12-01 one [`3b8aff76`] as `SHA256SUMS.20261201` and the first reading-2
+one [`50acec05`] as `SHA256SUMS.20261203`. No file listed in an earlier manifest has changed.)
 
 ## Question
 
@@ -148,15 +149,15 @@ a position bootstrap (2,000 draws, seed 20261201).
    - Reading 3, which keeps game history, shows no ordering loss for kC or G3 against SL.
    - **The sign of kC − SL and G3 − SL is therefore not established by this ruler.** The audit rows carry no history,
      and no matched-rows index (`--input-encoding stored`) exists for this set, so a history-input run was not possible.
-2. **Baked vs raw.** kC, S and G3 are baked, meaning a (T, b) value recal is folded into the head; SL is raw. A 1-ply
-   argmax over expected scores is not invariant to a (T, b) recal, so the bake alone can reorder picks.
+2. **Baked vs raw: settled, the bake is not the explanation.** kC, S and G3 are baked, meaning a (T, b) value recal is
+   folded into the head; SL is raw. The settling test below scores kC RAW. Baked − raw kC is −0.17 [−0.51, +0.17] cp,
+   and the 1-ply pick differs on only 2.1 % of positions.
 
 **Which contrasts are like-for-like.**
 - S − kC (+6.29) and G3 − kC (+0.27) compare baked nets with baked nets in the same input class. These are the
   contrasts the ruler supports, although the FEN-only penalty may still differ between nets.
-- Every "− SL" column mixes the bake and the per-net FEN-only penalty with any value change.
-- The settling test for the bake is kC RAW against kC baked and against SL. It is listed under "kC raw" below once
-  read.
+- kC raw − SL compares raw with raw. It removes the bake but not the per-net FEN-only penalty, so its sign is still
+  not established.
 
 | Net | Mean regret cp | − SL | − parent / grandparent |
 |---|---|---|---|
@@ -168,6 +169,19 @@ a position bootstrap (2,000 draws, seed 20261201).
 The 1-ply pick is unchanged on 78–83 % of positions. kC is worse than SL on 8.6 % and better on 8.0 %; G3 is worse on
 11.7 % and better on 10.4 %. The G3 − kC line was computed outside `analyze.py` with the same estimator, because G3's
 parent RO was not run.
+
+**kC raw (settling test, 12-03).** `train/model.pt` (sha256 `6d679b16…`, the bake's input), same flags, CPU.
+Output: `out/vr_kCraw.jsonl` and `out/reading2_kcraw.json` (`scripts/r2_kcraw.py`, same estimator).
+
+| Contrast | Δ regret cp | picks worse / better |
+|---|---|---|
+| kC baked − kC raw (the bake alone) | −0.17 [−0.51, +0.17] | 0.9 % / 1.2 % |
+| kC raw − SL (raw vs raw) | +3.43 [+1.20, +5.74] | 9.0 % / 8.1 % |
+| S − kC raw | +6.12 [+3.95, +8.50] | 7.4 % / 4.7 % |
+| G3 − kC raw | +0.10 [−1.82, +1.99] | 8.1 % / 7.8 % |
+
+The bake changes almost nothing on this ruler, so the "− SL" gap is not the bake. What remains is a value change or a
+per-net FEN-only penalty difference, which this ruler cannot separate. Reading 3, with history, sees no loss for kC.
 
 ### Reading 4
 
@@ -358,8 +372,9 @@ known search-value damage. Reading 1 does not.
   - The like-for-like contrasts:
     - S − kC is +6.3 [+4.1, +8.6]. The ruler sees S's known damage against its parent.
     - G3 − kC is +0.3 [−1.7, +2.2], no change.
-  - The "− SL" deltas (kC +3.3, G3 +3.5, S +9.6) mix the bake and the per-net FEN-only penalty with any value change.
-    Their sign is not established by this ruler. Reading 3, which keeps history, sees no loss for kC or G3.
+  - The "− SL" deltas (kC +3.3, G3 +3.5, S +9.6) are not the bake: kC raw − SL is +3.4, and baked − raw is −0.2
+    [−0.5, +0.2]. They still mix the per-net FEN-only penalty with any value change, so their sign is not established
+    by this ruler. Reading 3, which keeps history, sees no loss for kC or G3.
   - This is a position bootstrap with no game clustering.
 - S's damage is visible on sibling ordering and refit NLL but not on outcome concordance (−0.0004 [−0.0022, +0.0012]).
   Outcome concordance is a coarse ordering measure on about 2,500 rows.
@@ -397,7 +412,8 @@ known search-value damage. Reading 1 does not.
 
 - Readings 1 and 3: RO, W, L10, M, D1 and D2 not run.
 - Reading 2: read on SL, S, kC and G3 only; O, L3, C1, C2 and the six above not run. Position bootstrap, FEN-only
-  inputs, baked vs raw: the sign against SL is not established (see the caveats beside the table).
+  inputs: the sign against SL is not established (see the caveats beside the table). The bake was tested on kC and is
+  not the cause.
 - Reading 4 holds the fold fits fixed inside the bootstrap.
 - Reading 5's targets come from the SL base's search, so for every later net they measure distance to the SL base's
   search, not to the net's own; g is a second-order estimate from two seeds.
