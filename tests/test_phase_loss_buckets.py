@@ -41,6 +41,7 @@ from chess_anti_engine.replay.buffer import ReplaySample
 from chess_anti_engine.train import Trainer
 from chess_anti_engine.train.losses import _phase_split_masks, piece_counts_from_input
 from chess_anti_engine.utils.architecture import DEFAULT_PHASE_PIECE_THRESHOLDS
+from tests._loss_reproducibility import assert_reproducible
 
 _REPO = Path(__file__).resolve().parents[1]
 _PLANES = 146
@@ -319,6 +320,9 @@ def test_the_phase_split_cannot_perturb_the_trained_loss() -> None:
 
     outputs, batch = _loss_batch([30] * 4 + [6] * 4)
     before = compute_loss(outputs, batch)
+    # Control: every key is compared bitwise below, so a host that does not
+    # reproduce compute_loss must not read as "the phase split moved it".
+    assert_reproducible(before, compute_loss(outputs, batch), call="the same call")
 
     flipped = dict(batch)
     x = batch["x"].clone()

@@ -96,9 +96,9 @@ class _DetEval:
 
     def evaluate_encoded(self, x, relations=None):
         del relations
-  # The leaf buffer is `np.empty`-allocated and its PAD rows carry stale
-  # content the search discards; sanitising here keeps a NaN from that
-  # padding out of the logits instead of letting it look like a position.
+  # PAD rows are discarded by the search (the classic Gumbel path zeroes
+  # them); sanitising here keeps a non-finite input row out of the logits
+  # instead of letting it look like a position.
         a = np.nan_to_num(
             np.asarray(x, dtype=np.float32).reshape(np.shape(x)[0], -1),
             nan=0.0, posinf=0.0, neginf=0.0,

@@ -3219,10 +3219,10 @@ class SearchWorker:
   # single source of truth for that dispatch (it mirrors `_run_one_chunk`'s
   # branch order); enumerating the pools by hand here is how this guard and the
   # dispatch would come to disagree about which one runs. "rpg" is excluded
-  # because the RPG path never reuses a carried root — `_run_one_chunk` calls
-  # `reset_tree()` before an RPG searchmoves chunk, and `advance_root` refuses
-  # cross-move reuse outright — and "gumbel" because that path runs the
-  # classifier itself.
+  # because the RPG path never reuses a carried root — `run`'s go setup calls
+  # `reset_tree()` before a searchmoves search while an RPG pool is installed,
+  # and `advance_root` refuses cross-move reuse outright — and "gumbel" because
+  # that path runs the classifier itself.
         if self.realized_search_path() not in ("pucv_pool", "walker", "pucv"):
             return
         if self._tree is None or self._root_id is None or self._root_id < 0:
@@ -3563,7 +3563,20 @@ class SearchWorker:
 
     def _root_visit_snapshot(self) -> tuple[int, int | None, int | None, int]:
         """``(tree identity, root id, tree repetition rule, root visits)``
-        before a chunk."""
+        before a chunk.
+
+        ``id(tree)`` is a sound identity only because the measured tree stays
+        alive until every comparison with it, so no tree built in between can
+        take its address. Inside `_run_one_chunk`, `self._tree` holds it until
+        the runner returns it (or a tree built while it was still held). The
+        go loop's witness snapshot also spans the in-chunk resets: a failed
+        primary's (`_run_restricted_chunk_beside_pool`; `guarded.failure`'s
+        traceback still holds the runner frame and its tree, which holds only
+        because `GuardedPrimaryEvaluator.evaluate_encoded` re-raises the same
+        exception with a bare ``raise``) and a retired root-parallel pool's
+        (the kept pool's `_state` holds it). Keeping the tree itself here would
+        hold a dropped tree's memory past the chunk, and `MCTSTree` takes no
+        weak references."""
         tree = self._tree
         rule = None if tree is None else int(tree.get_repetition_rule())
         return id(tree), self._root_id, rule, self._root_visit_total()

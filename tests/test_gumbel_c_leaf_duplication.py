@@ -70,8 +70,8 @@ class _CountingHashEvaluator:
 def _search(
     monkeypatch: pytest.MonkeyPatch, *, target_batch: int, vloss_weight: int,
 ) -> tuple[_CountingHashEvaluator, int]:
-    # Bucket padding re-sends stale buffer rows the search never asked for;
-    # they would count as duplicates and hide the very thing under test.
+    # Bucket padding sends zero rows the search never asked for; they would
+    # count as duplicates and hide the very thing under test.
     monkeypatch.setattr(gumbel_c_mod, "_COMPILED_BATCH_BUCKETS", ())
     boards = [chess.Board(f) for f in _FENS]
     cfg = GumbelConfig(
