@@ -44,6 +44,7 @@ def test_report_on_a_sealed_collect(collect: Path, tmp_path: Path) -> None:
     assert r["rows"] == stats["rows"] == r["sampled_rows"]
     assert r["rows_per_game"] == pytest.approx(stats["rows"] / stats["games"])
     assert r["draw_rate"] == pytest.approx(stats["draw_rate"])
+    assert r["draw_rule"] == "threefold"  # #1604: the rule the draw rate was played under
     # The stats.json fields under their own names, recomputed over every row.
     for k in ("target_entropy", "kl_target_prior", "mean_survivor_minus_node_q", "repeat_rate_within"):
         assert r[k] == pytest.approx(stats[k], abs=1e-12), k

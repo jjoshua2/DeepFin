@@ -310,7 +310,10 @@ def test_record_only_fast_path_keeps_the_full_suites_as_the_default() -> None:
     ci: dict[str, Any] = yaml.safe_load((validate.ROOT / ".github/workflows/ci.yml").read_text())
     jobs = ci["jobs"]
     flag = "needs.classify.outputs.records_only"
-    assert jobs["classify"]["outputs"] == {"records_only": "${{ steps.scope.outputs.records_only }}"}
+    assert jobs["classify"]["outputs"] == {
+        "records_only": "${{ steps.scope.outputs.records_only }}",
+        **{key: f"${{{{ steps.plan.outputs.{key} }}}}" for key in ("scoped", "shards", "matrix", "digest")},
+    }
     # The shards run unless the flag is exactly 'true' (unset on any classifier failure),
     # and also when the classify job itself failed.
     shards = jobs["test-shard"]
@@ -320,12 +323,58 @@ def test_record_only_fast_path_keeps_the_full_suites_as_the_default() -> None:
     records = steps["Record-reading tests (record-only pull request)"]
     assert records["if"] == f"{flag} == 'true'"
     assert "scripts/validate.py records --require-cpu-wheel" in records["run"]
-    (scope,) = jobs["classify"]["steps"]
+    scope, plan = (step for step in jobs["classify"]["steps"] if "id" in step)
     assert scope["id"] == "scope"
+    # The shard plan may fail open (its outputs stay unset: the full suite runs).
+    assert plan["id"] == "plan"
+    assert plan["continue-on-error"] is True
+    assert plan["run"] == 'python scripts/validate.py cpu --plan >> "$GITHUB_OUTPUT"'
     classify = scope["run"]
     assert "'^docs/experiments/[^/]+\\.md$'" in classify
     assert '[ "$n" -gt 0 ] && [ "$other" -eq 0 ]' in classify
     assert "previous_filename" in classify
+
+
+def _ci_concurrency_group(github: dict[str, Any]) -> str:
+    """ci.yml's concurrency group for a ``github`` context (the operators it uses only)."""
+    import re
+
+    import yaml
+
+    ci: dict[str, Any] = yaml.safe_load((validate.ROOT / ".github/workflows/ci.yml").read_text())
+    assert ci["concurrency"]["cancel-in-progress"] is True
+
+    def value(match: re.Match[str]) -> str:
+        found: Any = github
+        for key in match.group(1).split("."):
+            found = found.get(key) if isinstance(found, dict) else None  # a missing property is null
+        return repr(found)
+
+    def format_(text: str, *args: object) -> str:
+        return text.format(*args)
+
+    def evaluate(match: re.Match[str]) -> str:
+        expression = re.sub(r"\bgithub\.([\w.]+)", value, match.group(1))
+        expression = expression.replace("&&", " and ").replace("||", " or ")
+        return str(eval(expression, {"format": format_}))
+
+    return re.sub(r"\$\{\{(.*?)\}\}", evaluate, ci["concurrency"]["group"])
+
+
+def test_ci_concurrency_never_lets_a_pull_request_run_cancel_a_push_run() -> None:
+    # GitHub can deliver a pull_request event late, after the PR merged, with
+    # github.ref naming the base branch. Keyed by ref, that stale run cancelled
+    # main's push run on 2026-12-02; a PR is keyed by its number instead.
+    main = {"workflow": "CI", "ref": "refs/heads/main"}
+    push = _ci_concurrency_group({**main, "event_name": "push"})
+    late = _ci_concurrency_group({**main, "event_name": "pull_request", "event": {"pull_request": {"number": 7}}})
+    manual = _ci_concurrency_group({**main, "event_name": "workflow_dispatch"})
+    update = _ci_concurrency_group({"workflow": "CI", "ref": "refs/pull/7/merge", "event_name": "pull_request",
+                                    "event": {"pull_request": {"number": 7}}})
+    assert push == "ci-CI-refs/heads/main"
+    assert manual == "ci-CI-manual-refs/heads/main"
+    # A new push to the same PR still supersedes its earlier run.
+    assert late == update == "ci-CI-pr-7"
 
 
 def test_ci_shards_the_cpu_suite_and_the_required_check_needs_every_shard() -> None:
@@ -334,13 +383,18 @@ def test_ci_shards_the_cpu_suite_and_the_required_check_needs_every_shard() -> N
     ci: dict[str, Any] = yaml.safe_load((validate.ROOT / ".github/workflows/ci.yml").read_text())
     shards = ci["jobs"]["test-shard"]
     assert shards["strategy"]["fail-fast"] is False
-    matrix = shards["strategy"]["matrix"]["shard"]
-    count = len(matrix)
-    assert matrix == list(range(1, count + 1))
+    count = _ci_shard_count()
+    assert count == validate.MAX_SHARDS
+    assert shards["strategy"]["matrix"]["shard"] == (
+        f"${{{{ fromJSON(needs.classify.outputs.matrix || '{json.dumps(list(range(1, count + 1)))}') }}}}")
     steps = {step.get("name"): step for step in shards["steps"]}
     cpu = steps["Ordinary CPU suite (one shard)"]
     assert "if" not in cpu
-    assert cpu["run"] == f"python scripts/validate.py cpu --require-cpu-wheel --shard ${{{{ matrix.shard }}}}/{count}"
+    # Without a plan: --shard K/10 and no --expect-scope, as before planning existed.
+    assert cpu["env"]["SHARDS"] == f"${{{{ needs.classify.outputs.shards || '{count}' }}}}"
+    assert cpu["env"]["SCOPE_DIGEST"] == "${{ needs.classify.outputs.digest }}"
+    assert cpu["run"] == ('python scripts/validate.py cpu --require-cpu-wheel --shard "${{ matrix.shard }}/$SHARDS" '
+                          '${SCOPE_DIGEST:+--expect-scope "$SCOPE_DIGEST"}')
     assert steps["Capped local regression"]["if"] == "matrix.shard == 1"
     assert steps["Upload test timings and results"]["with"]["name"] == "cpu-test-results-shard-${{ matrix.shard }}"
     # `test` is the required check: it always runs, and off the record-only path
@@ -355,7 +409,8 @@ def test_ci_shards_the_cpu_suite_and_the_required_check_needs_every_shard() -> N
     assert "continue-on-error" not in gate
     # After the gate, the shards' reports must show the serial phase ran tests.
     download, serial = test["steps"][1:3]
-    assert download["if"] == serial["if"] == gate["if"]
+    # Checked whenever the whole suite ran (not change-scoped, not record-only).
+    assert download["if"] == serial["if"] == f"{gate['if']} && needs.classify.outputs.scoped != 'true'"
     assert download["uses"].startswith("actions/download-artifact@")
     assert download["with"] == {"pattern": "cpu-test-results-shard-*", "path": "shard-reports"}
     assert "shard-reports/*/cpu-serial.xml" in serial["run"]
@@ -369,7 +424,11 @@ def _ci_shard_count() -> int:
     import yaml
 
     ci: dict[str, Any] = yaml.safe_load((validate.ROOT / ".github/workflows/ci.yml").read_text())
-    return len(ci["jobs"]["test-shard"]["strategy"]["matrix"]["shard"])
+    # The matrix is `classify`'s plan, falling back to a literal list when there is none.
+    fallback = ci["jobs"]["test-shard"]["strategy"]["matrix"]["shard"].split("|| '", 1)[1].split("'", 1)[0]
+    matrix = json.loads(fallback)
+    assert matrix == list(range(1, len(matrix) + 1))
+    return len(matrix)
 
 
 def test_shards_partition_every_test_file_in_both_phases(
@@ -552,11 +611,121 @@ def test_change_scope_hands_the_shard_the_same_deselection_it_hands_pytest(
     monkeypatch.setattr(validate, "changed_files", lambda *_args: (["docs/x.md"], "ok"))
     monkeypatch.setattr(validate, "script_test_deselection",
                         lambda *_args: (frozenset({"tests/test_b.py"}), "one"))
+    monkeypatch.setattr(validate.test_impact, "impact_deselection",
+                        lambda *_args: (frozenset({"tests/test_c.py"}), "two"))
     env: dict[str, str] = {}
-    assert validate.apply_change_scope(env, None, tmp_path) == frozenset({"tests/test_b.py"})
-    assert Path(env[validate.DESELECT_LIST_ENV]).read_text().split() == ["tests/test_b.py"]
+    # A file either rule skips is skipped.
+    assert validate.apply_change_scope(env, None, tmp_path) == frozenset({"tests/test_b.py", "tests/test_c.py"})
+    assert Path(env[validate.DESELECT_LIST_ENV]).read_text().split() == ["tests/test_b.py", "tests/test_c.py"]
+    # The impact map refusing the change set runs everything, whatever the script-only rule says.
+    monkeypatch.setattr(validate.test_impact, "impact_deselection", lambda *_args: (None, "a C source changed"))
+    assert validate.apply_change_scope({}, None, tmp_path) == frozenset()
     monkeypatch.setattr(validate, "changed_files", lambda *_args: (None, "not a pull request"))
     assert validate.apply_change_scope({}, None, tmp_path) == frozenset()
+
+
+def _scoped_tree(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, names: list[str],
+                 deselected: frozenset[str] | None) -> None:
+    (tmp_path / "tests").mkdir()
+    for name in names:
+        (tmp_path / name).write_text("def test_x():\n    pass\n")
+    (tmp_path / validate.SHARD_DURATIONS).write_text(json.dumps({"serial": dict.fromkeys(names, 60.0), "xdist": {}}))
+    monkeypatch.setattr(validate, "ROOT", tmp_path)
+    monkeypatch.setattr(validate, "preflight", lambda *_args: None)
+    monkeypatch.setattr(validate, "change_scope", lambda *_args: (deselected, "fake"))
+
+
+def _plan(capsys: pytest.CaptureFixture[str]) -> dict[str, str]:
+    assert validate.main(["cpu", "--plan"]) == 0
+    return dict(line.split("=", 1) for line in capsys.readouterr().out.splitlines())
+
+
+def test_plan_without_scoping_is_the_full_suite_on_every_shard(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    names = [f"tests/test_{index}.py" for index in range(12)]
+    _scoped_tree(monkeypatch, tmp_path, names, None)
+    monkeypatch.setattr(validate.subprocess, "run", lambda *_args, **_kwargs: pytest.fail("planning runs nothing"))
+    plan = _plan(capsys)
+    assert plan == {"scoped": "false", "selected": "12", "shards": str(validate.MAX_SHARDS),
+                    "matrix": json.dumps(list(range(1, validate.MAX_SHARDS + 1))),
+                    "digest": validate.scope_digest(names)}
+
+
+def test_plan_sizes_a_scoped_selection_and_every_shard_splits_exactly_that_selection(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.delenv("CAE_TEST_WORKERS", raising=False)
+    names = [f"tests/test_{index:02d}.py" for index in range(12)]
+    skipped = frozenset(names[::3])
+    _scoped_tree(monkeypatch, tmp_path, names, skipped)
+    plan = _plan(capsys)
+    kept = [name for name in names if name not in skipped]
+    count = int(plan["shards"])
+    assert plan["scoped"] == "true"
+    assert plan["selected"] == str(len(kept))
+    assert count == 3  # 8 files of 60 serial seconds fit 180-second shards three ways, not ten
+    assert plan["digest"] == validate.scope_digest(kept)
+    seen: list[list[str]] = []
+    monkeypatch.setattr(validate.subprocess, "run",
+                        lambda command, **_kwargs: seen.append(command) or subprocess.CompletedProcess(command, 0))
+    ran: list[str] = []
+    for index in range(1, count + 1):
+        seen.clear()
+        assert validate.main(["cpu", "--threads", "auto", "--shard", f"{index}/{count}",
+                              "--expect-scope", plan["digest"], "--report-dir", "results"]) == 0
+        parallel, serial = ([arg for arg in command if arg.startswith("tests/")] for command in seen)
+        assert parallel == serial
+        ran += parallel
+    assert sorted(ran) == kept
+    # Scoped shards name their files explicitly; pytest gets no deselection list to apply.
+    assert validate.DESELECT_LIST_ENV not in os.environ
+
+
+def test_a_shard_whose_selection_differs_from_the_plan_fails_without_running(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    names = ["tests/test_a.py", "tests/test_b.py"]
+    _scoped_tree(monkeypatch, tmp_path, names, frozenset({"tests/test_a.py"}))
+    monkeypatch.setattr(validate.subprocess, "run", lambda *_args, **_kwargs: pytest.fail("must not run pytest"))
+    stale = validate.scope_digest(names)  # planned before scoping, e.g. a fetch failed only here
+    assert validate.main(["cpu", "--threads", "auto", "--shard", "1/1", "--expect-scope", stale,
+                          "--report-dir", "results"]) == 1
+
+
+def test_a_scoped_shard_left_without_files_passes_without_running_pytest(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    names = ["tests/test_a.py", "tests/test_b.py"]
+    _scoped_tree(monkeypatch, tmp_path, names, frozenset(names))
+    monkeypatch.setattr(validate.subprocess, "run", lambda *_args, **_kwargs: pytest.fail("must not run pytest"))
+    assert validate.main(["cpu", "--threads", "auto", "--shard", "1/1", "--expect-scope", validate.scope_digest([]),
+                          "--report-dir", "results"]) == 0
+
+
+def test_plan_and_expect_scope_are_refused_outside_their_mode(tmp_path: Path) -> None:
+    for argv in (["capped", "--plan"], ["cpu", "--plan", "--shard", "1/2"], ["cpu", "--expect-scope", "ab"]):
+        with pytest.raises(SystemExit):
+            validate.main([*argv, "--report-dir", str(tmp_path)])
+
+
+def test_shard_count_fits_the_target_and_the_full_suite_always_gets_every_shard() -> None:
+    timings = {"serial": {f"tests/test_s{index}.py": 100.0 for index in range(6)},
+               "xdist": {f"tests/test_x{index}.py": 40.0 for index in range(8)}}
+    files = sorted({*timings["serial"], *timings["xdist"]})
+    assert validate.plan_shard_count(files, timings, scoped=False) == validate.MAX_SHARDS
+
+    def longest(count: int) -> float:
+        return max(validate.shard_cost(sum(timings["serial"].get(name, 0.0) for name in shard),
+                                       sum(timings["xdist"].get(name, 0.0) for name in shard),
+                                       max((timings["xdist"].get(name, 0.0) for name in shard), default=0.0))
+                   for shard in validate.assign_shards(files, timings, count))
+
+    count = validate.plan_shard_count(files, timings, scoped=True, target=200.0)
+    assert longest(count) <= 200.0 < longest(count - 1)  # the fewest shards that fit
+    assert 1 < count < validate.MAX_SHARDS
+    assert validate.plan_shard_count(files[:2], timings, scoped=True, target=1.0) == 2  # never more than files
+    assert validate.plan_shard_count([], timings, scoped=True) == 1
 
 
 def test_every_test_that_reads_the_records_is_in_the_records_suite() -> None:

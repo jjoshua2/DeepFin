@@ -18,6 +18,7 @@ from chess_anti_engine.model import (
 )
 from chess_anti_engine.utils.search_type import gumbel_search_cli_arg
 from chess_anti_engine.selfplay.match import play_match_batch
+from chess_anti_engine.utils.claimable_outcome import DEFAULT_DRAW_RULE, DRAW_RULES
 
 
 def _load_state_dict(path: Path) -> dict:
@@ -146,6 +147,9 @@ def main() -> None:
 
     ap.add_argument("--games", type=int, default=50)
     ap.add_argument("--max-plies", type=int, default=200)
+    ap.add_argument("--draw-rule", choices=DRAW_RULES, default=DEFAULT_DRAW_RULE,
+                    help="game-end draw rule (#1604): threefold (default) or claimable (legacy); printed with "
+                         "the result")
 
     ap.add_argument("--mcts", type=gumbel_search_cli_arg, default="gumbel")
     ap.add_argument("--mcts-simulations", type=int, default=200)
@@ -213,12 +217,13 @@ def main() -> None:
         mcts_type=str(args.mcts),
         mcts_simulations=int(args.mcts_simulations),
         temperature=0.0,
+        draw_rule=str(args.draw_rule),
     )
 
     winrate = (float(stats.a_win) + 0.5 * float(stats.a_draw)) / float(max(1, stats.games))
     print(
         "arena latest vs best:\n"
-        f"  games={stats.games} max_plies={stats.max_plies} latest_as_white={stats.a_as_white} latest_as_black={stats.a_as_black}\n"
+        f"  games={stats.games} max_plies={stats.max_plies} draw_rule={stats.draw_rule} latest_as_white={stats.a_as_white} latest_as_black={stats.a_as_black}\n"
         f"  latest W/D/L = {stats.a_win}/{stats.a_draw}/{stats.a_loss}  winrate={winrate:.3f}"
     )
 

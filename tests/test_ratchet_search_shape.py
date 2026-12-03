@@ -85,6 +85,12 @@ def test_the_ratchet_passes_a_search_shape_to_the_arena() -> None:
     )
 
 
+def test_the_ratchet_pins_the_legacy_draw_rule() -> None:
+    """#1604: the series is read against every earlier day's (claimable) rows, so
+    the arena's new threefold default must not move it."""
+    assert "--draw-rule claimable" in _arena_invocation()
+
+
 def test_the_shape_is_a_variable_not_a_literal() -> None:
     """It has to be the same value the CSV row records.
 

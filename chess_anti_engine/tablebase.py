@@ -43,7 +43,7 @@ import chess.syzygy
 import numpy as np
 
 from chess_anti_engine.encoding._lc0_ext import CBoard
-from chess_anti_engine.utils.claimable_outcome import outcome_claim_draw
+from chess_anti_engine.utils.claimable_outcome import DRAW_RULE_CLAIMABLE, outcome_for_rule, validate_draw_rule
 import contextlib
 
 _log = logging.getLogger(__name__)
@@ -196,8 +196,8 @@ def rule50_leaf_status(
     #1619: 6 of 375 decisive positions one ply short, all losses, e.g.
     ``8/8/8/5K2/1nR4k/8/8/8 b - - 99``), and the ``<= 100`` root rule claimed a
     win at ``8/8/8/5K2/1n5k/8/8/2R5 w - - 98`` that a play-out shows is a draw.
-    No caller in this module passes ``dtz`` yet; the UCI root/leaf follow-ups
-    bring the callers and their play-out tests. Without it (the python-chess selfplay probe, where a DTZ
+    The UCI leaf probe (``uci/tb_leaf.CLeafProbe``) passes it; no caller in
+    this module does. Without it (the python-chess selfplay probe, where a DTZ
     probe per leaf is too slow) it stays unresolved: lc0's clock-0 rule. A DTZ
     that contradicts the WDL is unresolved.
 
@@ -205,8 +205,13 @@ def rule50_leaf_status(
     since the last zeroing move can still be repeated into a threefold claim
     (reviewer D on #1619: `8/8/8/4k3/8/8/3K4/3R4 w - - 0 1` then
     d2e2 e5f6 e2d2 f6e5 d2c2 e5f5 c2d2 reads LOSS by DTZ, yet f5e5 claims a
-    draw). Pass ``dtz`` only where no position of that window can recur;
-    otherwise keep the clock-0 rule.
+    draw). A repeat only adds draws, so a DRAW (2) from here stands; a
+    decisive answer at a positive clock stands only where no position of that
+    window can recur, and is unresolved (the clock-0 rule) otherwise.
+    ``CBoard.repetition_free_since_zeroing`` is that test: the whole run since
+    the zeroing move is known and no position in it, the leaf included, occurs
+    twice. Then a DTZ-optimal conversion, whose DTZ falls every ply, meets no
+    position twice, and no position can reach a third occurrence.
     """
     status = rule50_status_from_wdl(wdl, halfmove_clock)
     if status is not None or dtz is None:
@@ -227,10 +232,13 @@ def rule50_match_status(
     tablebase: chess.syzygy.Tablebase,
     *,
     max_pieces: int = 6,
+    draw_rule: str = DRAW_RULE_CLAIMABLE,
 ) -> int | None:
     """Return STM +1 win, -1 loss, 2 draw, or unresolved ``None``.
 
-    Natural claimable outcomes take precedence. At a covered nonterminal root,
+    The game's natural outcome under ``draw_rule`` takes precedence (default
+    the legacy claimable rule; a game played under ``threefold`` must pass it,
+    or a merely claimable position would come back as a draw, #1604). At a covered nonterminal root,
     ±1 WDL is a 50-move draw. ±2 WDL is certified decisive only at a reset
     clock. At a positive clock, even a short DTZ does not rule out a future
     threefold claim against earlier game history, so the result stays unknown.
@@ -238,7 +246,7 @@ def rule50_match_status(
     Missing eligible WDL or DTZ is an error, not neural fallback.
     """
     return rule50_match_status_given(
-        board, tablebase, outcome_claim_draw(board), max_pieces=max_pieces,
+        board, tablebase, outcome_for_rule(board, draw_rule), max_pieces=max_pieces,
     )
 
 
@@ -250,8 +258,9 @@ def rule50_match_status_given(
     max_pieces: int = 6,
 ) -> int | None:
     """``rule50_match_status`` for a caller that already holds
-    ``natural == board.outcome(claim_draw=True)``, so the claim check is not
-    computed twice for one position."""
+    ``natural``, the position's outcome under the game's draw rule
+    (``claimable_outcome.outcome_for_rule``), so it is not computed twice for
+    one position."""
     if natural is not None:
         if natural.winner is None:
             return 2
@@ -281,9 +290,10 @@ def rule50_match_result(
     tablebase: chess.syzygy.Tablebase,
     *,
     max_pieces: int = 6,
+    draw_rule: str = DRAW_RULE_CLAIMABLE,
 ) -> str | None:
-    """White-relative game result from :func:`rule50_match_status`."""
-    status = rule50_match_status(board, tablebase, max_pieces=max_pieces)
+    """White-relative game result from :func:`rule50_match_status` (``draw_rule`` as there)."""
+    status = rule50_match_status(board, tablebase, max_pieces=max_pieces, draw_rule=draw_rule)
     if status is None:
         return None
     if status == 2:
@@ -667,13 +677,17 @@ class SyzygyProbe:
     Consumes leaves as CBoard objects, writes directly into the wdl ndarray
     the evaluator returned. See ``gumbel_c.py:_tb_override`` for the hook
     points. Selfplay and the arena use this class; the UCI engine uses
-    ``uci/tb_leaf.CLeafProbe`` (same interface and semantics, C prober).
+    ``uci/tb_leaf.CLeafProbe`` (same interface and semantics, C prober, plus
+    a DTZ for some positive-clock wins/losses, below).
 
     Cursed-win / blessed-loss treated as DRAWS here — matches 50-move-rule
     play — and (``rule50_clock=True``, the default) a win/loss is a result
     only at a reset halfmove clock (:func:`rule50_leaf_status`, the same
-    statuses as the default ``rule50_v1`` labels and the UCI leaf probe); at a
-    positive clock the leaf keeps the net's WDL. ``rule50_clock=False`` is the
+    statuses as the default ``rule50_v1`` labels); at a positive clock the leaf
+    keeps the net's WDL. The UCI leaf probe applies the same rule but hands it
+    the leaf's DTZ when the leaf's history is repetition-free since its zeroing
+    move, so it also decides some positive-clock wins/losses (see "UCI leaf
+    probe" in docs/tablebase_prober.md). ``rule50_clock=False`` is the
     legacy clock-blind probe (selfplay under ``theoretical_wdl``).
 
     Holds only the path string. The actual :class:`chess.syzygy.Tablebase`
@@ -686,6 +700,14 @@ class SyzygyProbe:
     an immediate zeroing capture/pawn move still permits ±2 guidance. Even a
     full-board present claim check plus short DTZ cannot prove a future line
     will avoid repeating positions from earlier game history.
+
+    That mode's natural-outcome check follows ``draw_rule``, the game's
+    game-end rule (#1604): the leaf board is FEN-only, so no threefold can be
+    seen there, but a fifty-move CLAIM can (clock 99, any non-zeroing move).
+    Under ``claimable`` such a leaf is a proven draw, as the game would be;
+    under ``threefold`` it is not (``6k1/8/6K1/8/8/8/8/R7 w - - 99`` still has
+    Ra8#), so a strict selfplay or arena game under ``threefold`` must pass its
+    rule or the search prunes wins its own game would allow.
     """
 
     def __init__(
@@ -697,6 +719,7 @@ class SyzygyProbe:
         rule50_aware: bool = False,
         tablebase: chess.syzygy.Tablebase | None = None,
         rule50_clock: bool = True,
+        draw_rule: str | None = None,
     ) -> None:
         """``max_pieces`` caps the filter piece-count; if None (default) we
         detect it from the opened tables' material keys so a user with only
@@ -710,11 +733,19 @@ class SyzygyProbe:
 
         ``rule50_aware`` requires ``cursed_as_draw=True`` and an explicitly
         opened strict ``tablebase``. Legacy construction remains unchanged.
+
+        ``draw_rule`` (``claimable_outcome.DRAW_RULES``) is read only by the
+        rule50-aware probe; omitted there it is the legacy ``claimable``. The
+        legacy probe has no natural-outcome check, so it refuses the argument
+        rather than accept and ignore it.
         """
         if type(cast(object, rule50_aware)) is not bool:
             raise TypeError("rule50_aware must be a bool")
         if rule50_aware and not cursed_as_draw:
             raise ValueError("rule50-aware search requires cursed_as_draw=True")
+        if draw_rule is not None and not rule50_aware:
+            raise ValueError("draw_rule is read only by the rule50-aware probe (rule50_aware=True)")
+        self.draw_rule = validate_draw_rule(DRAW_RULE_CLAIMABLE if draw_rule is None else draw_rule)
         self._path = syzygy_path
         self._cursed_as_draw = bool(cursed_as_draw)
         self._rule50_aware = bool(rule50_aware)
@@ -801,7 +832,7 @@ class SyzygyProbe:
             self.probes += 1
             if self._rule50_aware:
                 board = chess.Board(cb.fen())
-                status = rule50_match_status(board, tb, max_pieces=max_pieces)
+                status = rule50_match_status(board, tb, max_pieces=max_pieces, draw_rule=self.draw_rule)
                 if status is None:
                     continue
                 if status == 1:

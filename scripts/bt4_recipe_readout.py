@@ -337,6 +337,7 @@ def check_command(
         "--report-every",
         "--compile-cache-dir",
         "--pgn-out",
+        "--draw-rule",
     ):
         parser.add_argument(flag, action="append")
     parser.add_argument("--no-rolling", action="count", default=0)
@@ -351,6 +352,9 @@ def check_command(
         else:
             require(actual == value, f"command {flag} differs")
     require(parsed["device"] in (None, ["cuda"]), "command device differs")
+    # #1604: the screen's expected settings carry no draw_rule, i.e. the legacy
+    # claimable rule; a command from before the flag (absent) played it too.
+    require(parsed["draw_rule"] in (None, ["claimable"]), "command draw rule differs")
     require(
         parsed["no_rolling"] == int(execution["loop"] == "chunked"),
         "command loop differs",

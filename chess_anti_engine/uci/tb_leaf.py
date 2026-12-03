@@ -21,16 +21,26 @@ line for line, docs/tablebase_prober.md "UCI leaf probe"):
 * the value: WIN/DRAW/LOSS one-hot logits, cursed wins / blessed losses
   counted as draws under ``Syzygy50MoveRule`` (``cursed_as_draw``) and as
   decisive without it;
-* ONE deliberate difference, the halfmove clock:
-  under ``Syzygy50MoveRule`` a WIN/LOSS is written only at a reset clock. A
-  WDL win is a win within 50 moves *of a zeroing move*; at a positive clock
-  the remaining moves may not cover the DTZ, so the leaf was "proven" won
-  when it was a 50-move draw (KRvK at clock 80, DTZ 23: searched as mate
-  score while the root shortcut said 0). At a positive clock a decisive
-  answer is no TB answer (the net's WDL stays) and a draw stays a draw --
-  lc0's clock-0 rule for decisive results, and the same statuses as the
-  selfplay strict probe (`tablebase.rule50_match_status`). Without the rule
-  the clock decides nothing and every answer stands;
+* ONE deliberate difference, the halfmove clock. Both probes apply the
+  shared 50-move rule, `tablebase.rule50_leaf_status`: a WDL win is a win
+  within 50 moves *of a zeroing move*, so at a reset clock a WIN/LOSS is
+  written and at a positive clock the remaining moves may not cover the DTZ
+  (KRvK at clock 80, DTZ 23, was searched as a mate score while the root
+  shortcut said 0). ``SyzygyProbe`` (selfplay) leaves every positive-clock
+  WIN/LOSS unanswered: lc0's clock-0 rule. This probe hands the rule the
+  leaf's DTZ (``_tb_ext.probe_dtz``) when a DTZ table covers the leaf. The
+  rule then makes it a DRAW when ``|dtz| + clock >= 101``, leaves it
+  unanswered at exactly 100 (a stored DTZ can be one ply short) and keeps the
+  WIN/LOSS at ``<= 99`` only when the leaf's board knows every position
+  since the last zeroing move and none of them repeats
+  (``CBoard.repetition_free_since_zeroing``); otherwise that leaf stays
+  unanswered. A repeat since the zeroing move can turn a short DTZ into a
+  threefold draw (`8/8/8/4k3/8/8/3K4/3R4 w - - 0 1` d2e2 e5f6 e2d2 f6e5 d2c2
+  e5f5 c2d2 reads LOSS by DTZ, yet f5e5 repeats the start a third time), and
+  a board built from a FEN with a positive clock cannot rule one out. With no
+  repeat, a DTZ-optimal conversion never meets a position twice (DTZ falls
+  every ply), so no position reaches a third occurrence. A draw stays a draw
+  at any clock, and without the rule the clock decides nothing;
 * "no TB answer" (the leaf keeps the net's WDL and counts as a probe, not a
   hit): every case where python-chess raised (castling rights, a missing
   table, an illegal position) is a C ``None`` / refusal here. The cases where
@@ -50,7 +60,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 import numpy as np
 
@@ -92,8 +102,11 @@ class CLeafProbe(SyzygyProbe):
         self.n_wdl = tables.n_wdl
         self.n_dtz = tables.n_dtz
         self.max_pieces = tables.largest_wdl
+        self.largest_dtz = tables.largest_dtz
         self.hits = 0
         self.probes = 0
+        #: Positive-clock win/loss leaves handed a DTZ probe (`_dtz_for_rule50`).
+        self.dtz_probes = 0
         #: Leaf batches refused because the table set was replaced under us.
         self.stale_batches = 0
         # Walker / pool threads share one probe; the GIL is released inside
@@ -145,34 +158,47 @@ class CLeafProbe(SyzygyProbe):
             boards = leaf_cboards
         codes = _tb_ext.probe_wdl_batch(boards, self.tables.c_generation)
         if codes is None:
-            with self._count_lock:
-                self.probes += len(picked)
-                self.stale_batches += 1
-                first = self.stale_batches == 1
-            if first:
-                _log.warning(
-                    "C Syzygy table set was re-initialised after this leaf probe was built "
-                    "(%s); its leaves get no tablebase answer", self.tables.configured,
-                )
-            return 0
+            return self._refuse_stale_batch(len(picked))
         # Decisive threshold: with the 50-move rule only +-2 is a result,
         # without it cursed wins / blessed losses (+-1) count too.
         win_thresh = 2 if self._cursed_as_draw else 1
         # Without the 50-move rule the clock decides nothing.
         clock_rule = self._rule50_clock
-        hits = 0
+        # (j, value) of each answered leaf, written below once the DTZ answers
+        # (if any were needed) are known to come from our table set.
+        answered: list[tuple[int, int]] = []
+        dtz_used = 0
         for k, j in enumerate(picked):
             code = codes[k]
             if code > _CODE_MAX_WDL:
                 continue  # None / refused: no TB answer, the net's WDL stays
             value = code - 2
             if clock_rule:
-                # The shared 50-move rule (tablebase.rule50_leaf_status):
-                # decisive only within 50 moves of a reset, unproven here.
-                status = rule50_leaf_status(value, int(boards[k].halfmove_clock))
+                # The shared 50-move rule (tablebase.rule50_leaf_status). A
+                # positive-clock win/loss is decided by the leaf's DTZ when a
+                # DTZ table covers it; otherwise unproven.
+                cb = boards[k]
+                clock = int(cb.halfmove_clock)
+                dtz = self._dtz_for_rule50(cb) if clock and abs(value) == 2 else None
+                if dtz is not None:
+                    dtz_used += 1
+                status = rule50_leaf_status(value, clock, dtz=dtz)
+                if status in (1, -1) and clock and not cb.repetition_free_since_zeroing():
+                    # A repeat since the zeroing move (or a run this board
+                    # does not know) can draw a DTZ win by threefold; only a
+                    # 50-move draw is proven here.
+                    status = None
                 if status is None:
                     continue
                 value = 2 if status == 1 else -2 if status == -1 else 0
+            answered.append((j, value))
+        if dtz_used and not self.is_current():
+            # A DTZ probe takes no generation: one answered after init()/free()
+            # replaced the set may come from tables this probe was not built
+            # for. The whole batch is refused, as a stale WDL batch is.
+            return self._refuse_stale_batch(len(picked))
+        hits = 0
+        for j, value in answered:
             i = j if indices is None else int(indices[j])
             if value >= win_thresh:
                 wdl[i] = _WIN_LOGITS
@@ -190,4 +216,44 @@ class CLeafProbe(SyzygyProbe):
         with self._count_lock:
             self.probes += len(picked)
             self.hits += hits
+            self.dtz_probes += dtz_used
         return hits
+
+    def _refuse_stale_batch(self, n_leaves: int) -> int:
+        """The table set was replaced under this probe: no leaf gets an
+        answer (all count as probes), warned once."""
+        with self._count_lock:
+            self.probes += n_leaves
+            self.stale_batches += 1
+            first = self.stale_batches == 1
+        if first:
+            _log.warning(
+                "C Syzygy table set was re-initialised after this leaf probe was built "
+                "(%s); its leaves get no tablebase answer", self.tables.configured,
+            )
+        return 0
+
+    def _dtz_for_rule50(self, cb: CBoard) -> Callable[[], int | None] | None:
+        """The ``dtz`` thunk `tablebase.rule50_leaf_status` decides a
+        positive-clock WDL win/loss by, or None (the leaf stays unanswered:
+        the clock-0 rule) when no DTZ table covers the material (``n_dtz`` 0,
+        more men than ``largest_dtz``). The thunk itself answers None for a
+        missing table or a position Fathom refuses, and the rule treats a DTZ
+        that contradicts the WDL as unresolved.
+
+        The DTZ settles the 50-move rule only. A decisive answer also needs
+        ``CBoard.repetition_free_since_zeroing`` (checked in `apply`): the
+        board knows every position since the last zeroing move -- the game
+        history the engine was given plus the tree path -- and none of them,
+        the leaf included, occurs twice. A 50-move DRAW (``|dtz| + clock >=
+        101``) needs neither: a repeat only adds draws."""
+        if self.n_dtz <= 0 or (int(cb.occ_white) | int(cb.occ_black)).bit_count() > self.largest_dtz:
+            return None
+
+        def probe() -> int | None:
+            try:
+                return _tb_ext.probe_dtz(cb)
+            except ValueError:  # a position Fathom refuses: no TB answer, as for WDL
+                return None
+
+        return probe

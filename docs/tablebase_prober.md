@@ -359,19 +359,49 @@ place of a `chess.Board(cb.fen())` + `Tablebase.probe_wdl` per leaf:
 - **Value, unchanged.** One-hot WIN/DRAW/LOSS logits; with
   `Syzygy50MoveRule` on (`cursed_as_draw`) a cursed win / blessed loss is a
   draw, with it off it is decisive. `solved_out` gets 1 / -1 / 2.
-- **The halfmove clock (shared with `SyzygyProbe` since 2026-12-01).** Both
-  call `tablebase.rule50_leaf_status`; `SyzygyProbe(rule50_clock=False)` is the
-  legacy clock-blind probe that selfplay builds only under
-  `syzygy_outcome_mode: theoretical_wdl`.
-  With `Syzygy50MoveRule` on, a WIN/LOSS is written only at halfmove clock 0:
-  a WDL win is a win within 50 moves of a zeroing move, so at a positive clock
-  it may be a 50-move draw (KRvK at clock 80 with DTZ 23 searched as a proven
-  win while the root shortcut, which is clock-aware, scored it 0). At a
-  positive clock a decisive answer is "no TB answer" (the leaf keeps the net's
-  WDL; a probe, not a hit) and a draw (including cursed / blessed) stays a
-  draw: lc0's clock-0 rule for decisive results, and the statuses of the
-  selfplay strict probe (`rule50_match_status`). With the rule off the clock
-  is not read.
+- **The halfmove clock (the one deliberate difference from `SyzygyProbe`).**
+  Both call `tablebase.rule50_leaf_status`; `SyzygyProbe(rule50_clock=False)`
+  is the legacy clock-blind probe that selfplay builds only under
+  `syzygy_outcome_mode: theoretical_wdl`. With `Syzygy50MoveRule` on, a WDL
+  win is a win within 50 moves of a zeroing move, so at a positive clock it may
+  be a 50-move draw (KRvK at clock 80 with DTZ 23 searched as a proven win
+  while the root shortcut, which is clock-aware, scored it 0). At clock 0 a
+  WIN/LOSS is written. A draw (including cursed / blessed) is a draw at any
+  clock. With the rule off the clock is not read.
+  - `SyzygyProbe` (selfplay, arena, worker) passes no DTZ: a positive-clock
+    WIN/LOSS is "no TB answer" (the leaf keeps the net's WDL; a probe, not a
+    hit), lc0's clock-0 rule and the statuses of the selfplay strict probe
+    (`rule50_match_status`).
+  - `CLeafProbe` (UCI) passes the leaf's DTZ (`_tb_ext.probe_dtz`, one scalar
+    call per such leaf) when a DTZ table covers the material (`n_dtz` > 0, at
+    most `largest_dtz` men; `probe_dtz` returning None, raising, or a DTZ that
+    contradicts the WDL is "no TB answer"), and the shared rule decides: a
+    DRAW (`solved_out` 2: cursed / blessed at this clock) when
+    `|dtz| + clock >= 101`, "no TB answer" at exactly 100, and the WIN/LOSS
+    at `<= 99` only under the history condition below (otherwise "no TB
+    answer"). A stored DTZ can be one ply short (Fathom `probe_dtz`); the
+    review of #1619 reproduced two clock-99 leaves with stored DTZ -1,
+    `8/8/8/5K2/1nR4k/8/8/8 b - - 99` and `8/7K/8/P6P/1k6/p7/8/8 w - - 99`, that
+    are 50-move draws and were searched as proven losses under `<= 100`.
+    - History: `CBoard.repetition_free_since_zeroing()`, the leaf's board
+       knows every position since the last zeroing move (its hash stack covers
+       the halfmove clock: the game history the engine was given plus the tree
+       path) and none of them, the leaf included, occurs twice. The 50-move
+       DRAW does not need it: a repeat only adds draws. A repeat can turn a DTZ
+       win into a threefold draw: from `8/8/8/4k3/8/8/3K4/3R4 w - - 0 1`,
+       d2e2 e5f6 e2d2 f6e5 d2c2 e5f5 c2d2 leaves Black at clock 7 with DTZ -28,
+       and f5e5 repeats the start a third time. With no repeat, a DTZ-optimal
+       conversion meets no position twice (DTZ falls every ply), so nothing
+       reaches a third occurrence, under either a genuine or a claimed
+       threefold. A root set up from a FEN with a positive clock (`position
+       fen ... 40 100`, no moves) does not know its run, so its positive-clock
+       leaves get no WIN/LOSS until a zeroing move (their 50-move draws are
+       still answered); Stockfish's `root_probe` instead treats unknown
+       history as repetition-free.
+  - `probe_dtz` takes no generation, so after a batch that used one,
+    `is_current()` is checked and, if the set was replaced, the whole batch is
+    refused (no leaf answered, `stale_batches` counts it), exactly as a stale
+    `probe_wdl_batch`. `dtz_probes` counts the leaves handed a DTZ probe.
 - **Counting, unchanged.** `probes` counts every leaf handed to the prober,
   `hits` every answered one; `tbhits` in `info` is `hits` (plus the root
   shortcut's 1). The counters take a lock: the GIL is released inside the

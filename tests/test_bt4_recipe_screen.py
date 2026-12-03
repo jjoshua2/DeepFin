@@ -375,7 +375,12 @@ def test_cpu_preparation_settings_match_actual_cli_defaults(tmp_path, monkeypatc
     monkeypatch.setattr(arena, "run_arena", run)
     for stage in ("low", "high"):
         cmd = tool.command(m, rt, stage, tmp_path / stage)
-        monkeypatch.setattr(sys, "argv", cmd[1:])
+        # #1604 (Codex on #1622): the command carries no --draw-rule, because the
+        # qualified overlay runtime it runs in predates the flag (its argparse
+        # would refuse it) and plays only claimable. This checkout's arena stands
+        # in for that runtime, so it is run under the one rule the runtime has.
+        assert "--draw-rule" not in cmd
+        monkeypatch.setattr(sys, "argv", [*cmd[1:], "--draw-rule", "claimable"])
         with pytest.raises(HeaderCaptured):
             arena.main()
         assert captured["header"] == proof["settings"][stage]

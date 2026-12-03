@@ -1087,6 +1087,10 @@ class SelfplayState:
                 tb_probe = SyzygyProbe(
                     game.syzygy_path, max_pieces=6, cursed_as_draw=True,
                     rule50_aware=True, tablebase=strict_tb.tablebase,
+                    # The in-search probe's natural check follows the game's
+                    # rule, or a clock-99 leaf is a proven draw the game no
+                    # longer grants (#1604, Codex on #1622).
+                    draw_rule=game.draw_rule,
                 )
                 tb_result_arr = [None] * batch_size
                 tb_adj_roll_arr = np.ones(batch_size, dtype=np.int8)

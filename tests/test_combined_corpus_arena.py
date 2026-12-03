@@ -80,7 +80,15 @@ def test_exact_arena_command_and_combined_reader(pair):
     assert cmd[cmd.index("--games") + 1] == "512"
     assert cmd[cmd.index("--seed") + 1] == "20260913"
     assert cmd[cmd.index("--max-seconds") + 1] == "7140.0"
+    # #1604: no --draw-rule. The qualified overlay runtime predates the flag
+    # (its argparse would refuse it) and plays only claimable, which the
+    # contract's settings (no draw_rule) expect; the reader accepts the flag
+    # absent or claimable and refuses any other rule.
+    assert "--draw-rule" not in cmd
     assert "--no-rolling" not in cmd
+    tool.package.command_check([*cmd, "--draw-rule", "claimable"], contract)
+    with pytest.raises(ValueError, match="command draw rule"):
+        tool.package.command_check([*cmd, "--draw-rule", "threefold"], contract)
     assert tool.owned.timeout_command(cmd, 7200)[:5] == [
         "/usr/bin/timeout",
         "--signal=TERM",

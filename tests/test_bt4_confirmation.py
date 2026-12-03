@@ -83,6 +83,8 @@ def test_plan_both_trainers_fresh_seed_and_history_protocol(manifest, tmp_path, 
     assert "--opening-plies" not in arena
     assert arena[arena.index("--cand-gumbel") + 1] == arena[arena.index("--ref-gumbel") + 1] == "policy_temp=1.0"
     assert arena[arena.index("--seed") + 1] == "37"
+    # #1604: no --draw-rule; the frozen pre-#1604 runtime would refuse the flag and plays only claimable.
+    assert "--draw-rule" not in arena
     readout = plan["commands"]["readout"]
     assert readout[readout.index("--candidate-role") + 1] == candidate_role
     assert readout[readout.index("--reference-role") + 1] == reference_role

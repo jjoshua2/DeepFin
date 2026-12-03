@@ -34,7 +34,7 @@ from chess_anti_engine.encoding._lc0_ext import CBoard
 from chess_anti_engine.tb import _tb_ext
 from chess_anti_engine.uci import tb_root
 from chess_anti_engine.uci.tb_leaf import CLeafProbe
-from tests.test_uci_tb_leaf_c import _LAUNCHER, _apply_both
+from tests.test_uci_tb_leaf_c import _LAUNCHER, _apply_both, _reference_probe
 from tests.test_uci_tb_root_c import _read_until
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -137,7 +137,7 @@ def test_leaf_differential_c_vs_python_chess_on_the_fixture() -> None:
             child.push_index(int(idx))
             leaves.append(child)
     for rule50 in (True, False):
-        py = tbmod.SyzygyProbe(str(FIXTURE), cursed_as_draw=rule50)
+        py = _reference_probe(str(FIXTURE), cursed_as_draw=rule50)
         c = CLeafProbe(tables, cursed_as_draw=rule50)
         assert py.max_pieces == c.max_pieces == 3
         solved_kinds: set[int] = set()
@@ -226,75 +226,68 @@ def test_engine_subprocess_on_the_fixture(tmp_path: Path) -> None:
     assert best[1] == want[0].uci(), best
 
 
-# -- the halfmove clock: decisive leaf answers need a reset clock --------------
+# -- the halfmove clock in a real search (the probe's own cases are in
+# -- tests/test_uci_tb_leaf_rule50.py, which needs no engine) -------------------
 
-_KRK_D23 = "8/8/8/4k3/8/8/3K4/3R4 {stm} - - {clock} 100"  # KRvK, White wins in DTZ 23
-
-
-def _leaf_status(probe: CLeafProbe, fen: str, *, with_indices: bool) -> int:
-    net = np.full((1, 3), 0.25, dtype=np.float32)
-    solved = np.zeros(1, dtype=np.int8)
-    idx = np.zeros(1, dtype=np.int32) if with_indices else None
-    probe.apply([CBoard.from_board(chess.Board(fen))], net, indices=idx, solved_out=solved)
-    if solved[0] == 0:
-        assert np.array_equal(net, np.full((1, 3), 0.25, dtype=np.float32))  # net's WDL kept
-    return int(solved[0])
+_KRK_D23 = "8/8/8/4k3/8/8/3K4/3R4 {stm} - - {clock} 1"  # KRvK: White DTZ 23, Black DTZ -28
 
 
-@pytest.mark.parametrize("with_indices", [False, True])
-def test_a_decisive_leaf_answer_needs_a_reset_clock_under_the_50_move_rule(
-    with_indices: bool,
+def _searched_score(send, reader, position: str, searchmoves: str) -> int:
+    send("ucinewgame")
+    send(position)
+    send(f"go searchmoves {searchmoves} nodes 2000")
+    lines = reader.read_until("bestmove", timeout_s=120.0)
+    last = [line for line in lines if " score cp " in line][-1]
+    return int(last.split(" score cp ")[1].split()[0])
+
+
+def test_a_searched_tb_root_is_a_proven_win_only_while_the_clock_and_history_allow(
+    tmp_path: Path,
 ) -> None:
-    """KRvK with DTZ 23 at clock 80 is a 50-move draw with best defence, yet the
-    leaf probe marked it SOLVED_WIN (the clock-aware root shortcut said 0)."""
-    tables = tb_root.load(str(FIXTURE))
-    rule50 = CLeafProbe(tables, cursed_as_draw=True)
-    assert _leaf_status(rule50, _KRK_D23.format(stm="w", clock=0), with_indices=with_indices) == 1
-    assert _leaf_status(rule50, _KRK_D23.format(stm="w", clock=80), with_indices=with_indices) == 0
-    assert _leaf_status(rule50, _KRK_D23.format(stm="w", clock=1), with_indices=with_indices) == 0
-    # The losing side's LOSS needs the reset clock too (it may be blessed by the clock).
-    lost = "8/8/8/4k3/8/8/3K4/3R4 b - - {clock} 100"
-    assert _leaf_status(rule50, lost.format(clock=0), with_indices=with_indices) == -1
-    assert _leaf_status(rule50, lost.format(clock=80), with_indices=with_indices) == 0
-    # A draw is a draw at any clock.
-    drawn = "8/8/8/8/4k3/8/4P3/4K3 w - - 60 1"
-    assert _leaf_status(rule50, drawn, with_indices=with_indices) == 2
-    assert (rule50.hits, rule50.probes) == (3, 6)
-    # Without the 50-move rule the clock decides nothing.
-    no_rule = CLeafProbe(tables, cursed_as_draw=False)
-    assert _leaf_status(no_rule, _KRK_D23.format(stm="w", clock=80), with_indices=with_indices) == 1
-
-
-def test_a_searched_tb_root_at_a_high_clock_is_not_a_proven_win(tmp_path: Path) -> None:
     """Production path: `searchmoves` bypasses the root shortcut, so the
-    classic Gumbel search's leaf probe decides the score. At clock 80 the
-    DTZ-23 win is a 50-move draw: no TB-proven win score (it was cp 41890).
-    (Every child of this root has a positive clock, so at clock 0 the search
-    gets no decisive leaf answer either; a TB root is the shortcut's to answer.)"""
+    classic Gumbel search's leaf probe decides the score. The roots are
+    reached by moves from a clock-0 FEN, so the engine knows their run.
+
+    * KRvK DTZ 23 at clock 40, with a repetition-free 40-ply run: every child
+      has clock 41 and a DTZ that fits, so the root is the TB-proven win score
+      (the clock-0 rule left the net's guess).
+    * The same position at clock 80: 50-move draws, no proven win (it was
+      cp 41890 before #1589).
+    * Codex's repeat (#1619): after d2e2 e5f6 e2d2 f6e5 d2c2 e5f5, White's
+      c2d2 leaves Black a DTZ -28 loss at clock 7 that is a draw, because f5e5
+      repeats the start a third time. It must not search as a proven win."""
     from chess_anti_engine.uci.subprocess_client import LineReader
-    from chess_anti_engine.uci.subprocess_client import send_line as send
+    from chess_anti_engine.uci.subprocess_client import send_line
     from tests.test_uci_smoke import _make_tiny_checkpoint, _spawn_engine
+    from tests.test_uci_tb_leaf_rule50 import _with_history
 
     proc = _spawn_engine(_make_tiny_checkpoint(tmp_path))
     reader = LineReader(proc)
+
+    def send(line: str) -> None:
+        send_line(proc, line)
+
     try:
-        send(proc, "uci")
+        send("uci")
         reader.read_until("uciok")
-        send(proc, f"setoption name SyzygyPath value {FIXTURE}")
-        send(proc, "isready")
+        send(f"setoption name SyzygyPath value {FIXTURE}")
+        send("isready")
         reader.read_until("readyok", timeout_s=120.0)
         scores = {}
-        for clock in (80,):
-            fen = _KRK_D23.format(stm="w", clock=clock)
-            moves = " ".join(m.uci() for m in chess.Board(fen).legal_moves)
-            send(proc, "ucinewgame")
-            send(proc, f"position fen {fen}")
-            send(proc, f"go searchmoves {moves} nodes 2000")
-            lines = reader.read_until("bestmove", timeout_s=120.0)
-            last = [line for line in lines if " score cp " in line][-1]
-            scores[clock] = int(last.split(" score cp ")[1].split()[0])
+        for clock in (40, 80):
+            board = _with_history(_KRK_D23.format(stm="w", clock=0), clock, seed=clock)
+            start = board.root().fen()
+            played = " ".join(m.uci() for m in board.move_stack)
+            every = " ".join(m.uci() for m in board.legal_moves)
+            scores[clock] = _searched_score(
+                send, reader, f"position fen {start} moves {played}", every)
+        start = _KRK_D23.format(stm="w", clock=0)
+        scores["repeat"] = _searched_score(
+            send, reader, f"position fen {start} moves d2e2 e5f6 e2d2 f6e5 d2c2 e5f5", "c2d2")
+        assert scores[40] > 10_000, scores
         assert scores[80] < 10_000, scores
-        send(proc, "quit")
+        assert scores["repeat"] < 10_000, scores
+        send("quit")
         proc.wait(timeout=10)
     finally:
         if proc.poll() is None:
