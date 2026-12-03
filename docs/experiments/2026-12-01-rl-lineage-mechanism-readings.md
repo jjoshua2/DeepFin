@@ -300,6 +300,35 @@ for SL and 33.25–33.43 cp for the trained nets.
 - Reading 3 (sibling ordering, a ranking measure) sees no loss for kC or G3. The two rulers differ: reading 3 uses
   clear+ pairs among scored children, while this ruler weights the chosen move's cp regret.
 
+### Reading 2c: the same stored-input reading on fast-volume G1 — PRE-COMMITTED 2026-12-03, before any G1 forward
+
+**Question.** G1 is the one net that cleared +15: +19.2 [+14.8, +23.6] over SL at 64 sims, trained on 317k fast games.
+Does it show the same ≈ +4 cp value-regret loss against SL as kC and G3?
+
+**The contrast.** G1 − SL only. Everything else is 2b's:
+- stored inputs, the same matched index, the same 3,723 positions and the same deep-SF labels;
+- paired by position, with a `game_cluster_id` bootstrap (2,000 draws, seed 20261203);
+- SL's banked `out/vr_stored_SL.jsonl` is REUSED, not re-run.
+
+**The G1 file.** The pre-committed contrast uses **G1 baked**: `rl-fast-volume/run/G1_baked.pt`, sha256
+`f14039d1f23cc9e716356d494e5214323b80341fc8de40dae635b6566fa19c4a`, read-only.
+- Why baked: play uses the baked net (bake-play Step 1), and G3 in 2b was baked.
+- Its source is the raw `arm_G1/gen_0001/train/model.pt`, sha256 `1139fc1d…`, per the bake manifest. The bake (T
+  0.5914, b +0.5100) changes only `value_wdl.net.2`.
+- G1 raw is run second, if time allows. G1 raw − SL is then **POST-HOC**: G1's b +0.51 is a large draw-mass shift, so
+  the bake may matter more here than kC's did.
+
+**Rule:**
+- **The interval is above 0.** The value-regret loss is general: it comes with RL training of this kind even when
+  strength rises.
+- **The interval is below 0.** G1 differs: game volume repaired or avoided it.
+- **The interval includes 0.** Not resolved at this n; the half-width is stated.
+
+**Known confound, stated in advance.** G1's value is calibrated to fast-game outcomes (fewer draws, a label shift),
+and the audit set is stock positions. A G1 difference may be label-distribution shift, not value quality.
+
+**Deadline.** Finished or stopped by 14:30 EST 2026-12-03, because of the fast-volume trainer smoke's RAM.
+
 ### Reading 4
 
 Pools, with hold-out rows / games:
