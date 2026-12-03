@@ -751,9 +751,8 @@ def test_a_fresh_root_takes_no_tt_value_from_the_old_subtree_under_the_in_tree_r
 
     MUTANTS: dropping the in-tree donor check fails the in-tree case (the old
     values leak in). Applying the check under both rules fails the default case.
-    Refusing every donor under the in-tree rule survives. An exact-context donor
-    inside one root's subtree needs a deep transposition (eight equal plies of
-    history past an irreversible move), which no search this size reaches.
+    Refusing every donor under the in-tree rule passes here; the scripted deep
+    transposition in the next test fails it.
     """
     from chess_anti_engine.mcts._mcts_tree import tt_stats
 
@@ -783,6 +782,99 @@ def test_a_fresh_root_takes_no_tt_value_from_the_old_subtree_under_the_in_tree_r
     else:
         assert leaked > 0.0, stats
         assert stats["reuse"] > 0, stats
+
+
+# Bare kings and two pawns. 1.a3 Kd8 2.h3 and 1.h3 Ke7 2.Kf1 Kd7 3.Ke1 Kd8 4.a3
+# reach the same position, each line just after a pawn move, so the two carry
+# equal repetition stacks from there on; their encoder histories (the seven
+# previous positions) agree once both are seven plies past it. The second line is
+# four plies longer, so the first reaches every shared position earlier.
+_TT_ROOT_FEN = "4k3/8/8/8/8/8/P6P/4K3 w - - 0 1"
+_TT_LINES = (
+    ("a2a3", "e8d8", "h2h3"),
+    ("h2h3", "e8e7", "e1f1", "e7d7", "f1e1", "d7d8", "a2a3"),
+)
+_TT_TAIL = ("d8c8", "e1f2", "c8b8", "f2g3", "b8b7", "g3g4", "b7c7", "g4f5",
+            "c7c6", "f5e5", "c6b6", "e5d5", "b6b5", "d5d4")
+
+
+def _position_key(fen: str) -> str:
+    return " ".join(fen.split()[:4])
+
+
+class _ScriptedEval:
+    """Level value and flat policy, except that a scripted position puts nearly
+    all its prior on the scripted move, so each simulation walks its line one
+    ply deeper. Counts the evaluations of each position (the pending leaf
+    boards are the encoded rows, in order)."""
+
+    def __init__(self, tree: MCTSTree, script: dict[str, str]) -> None:
+        self.tree, self.script = tree, script
+        self.evaluated: dict[str, int] = {}
+
+    def evaluate_encoded(self, x: Any, relations: Any = None) -> tuple[np.ndarray, np.ndarray]:
+        del relations
+        n = np.asarray(x).shape[0]
+        pol = np.zeros((n, 4672), np.float32)
+        for row, cb in enumerate(self.tree.pending_leaf_cboards()):
+            key = _position_key(cb.fen())
+            self.evaluated[key] = self.evaluated.get(key, 0) + 1
+            uci = self.script.get(key)
+            if uci is not None:
+                pol[row, _idx(chess.Board(cb.fen()), uci)] = 20.0
+        return pol, np.zeros((n, 3), np.float32)
+
+
+def test_an_exact_context_donor_inside_the_root_subtree_still_gives_its_value() -> None:
+    """#1593 review N4: the in-tree rule refuses only donors OUTSIDE the query
+    root's subtree. A donor inside it, with the recipient's exact context, must
+    still supply its value.
+
+    The two root candidates are the two `_TT_LINES`, then the same tail. For
+    the first six tail plies the lines' histories differ (a context reject, so
+    both lines evaluate the position); from the seventh on they match, and the
+    shorter line's node is the donor: the longer line never evaluates it. In
+    one cold search every donor is inside the root's subtree, and a FEN root
+    has no pre-root history, so the in-tree rule takes exactly the default
+    rule's donors.
+
+    MUTANT: refusing every donor under the in-tree rule fails this (each shared
+    position is evaluated twice, with no reuse).
+    """
+    from chess_anti_engine.mcts._mcts_tree import tt_stats
+
+    root = chess.Board(_TT_ROOT_FEN)
+    script: dict[str, str] = {}
+    for line in _TT_LINES:
+        b = root.copy()
+        for ply, uci in enumerate(line + _TT_TAIL):
+            if ply:  # the root's candidates come from its prior below
+                key = _position_key(b.fen())
+                assert script.setdefault(key, uci) == uci
+            b.push_uci(uci)
+    b = root.copy()
+    for uci in _TT_LINES[0]:
+        b.push_uci(uci)
+    tail_keys: list[str] = []
+    for uci in _TT_TAIL:
+        b.push_uci(uci)
+        tail_keys.append(_position_key(b.fen()))
+    pre_pol = np.zeros((1, 4672), np.float32)
+    for line in _TT_LINES:
+        pre_pol[0, _idx(root, line[0])] = 20.0
+
+    seen: dict[str, tuple[dict[str, int], list[int]]] = {}
+    for rule in RULES:
+        tree = MCTSTree()
+        ev = _ScriptedEval(tree, script)
+        tt_stats(reset=True)
+        _c_search(root, dataclasses.replace(_cfg(rule), topk=2), evaluator=ev, tree=tree,
+                  pre_pol_logits=pre_pol, pre_wdl_logits=np.zeros((1, 3), np.float32))
+        seen[rule] = (tt_stats(), [ev.evaluated.get(k, 0) for k in tail_keys])
+    stats, evaluated = seen[REPETITION_DRAW_IN_TREE_TWOFOLD]
+    assert evaluated == [2] * 6 + [1] * 8, (evaluated, stats)
+    assert stats["reuse"] >= 8, stats
+    assert seen[REPETITION_DRAW_ANY_TWOFOLD] == seen[REPETITION_DRAW_IN_TREE_TWOFOLD]
 
 
 # --- the tree object and the config ---------------------------------------------
