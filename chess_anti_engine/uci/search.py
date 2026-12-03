@@ -2631,7 +2631,13 @@ class SearchWorker:
         self._sync_tree_growth_step()
         self._root_id = rid
         self._tree_fen = b.fen()
+        # No move: the same root, board and history (an identical `position`
+        # re-sent). Its root NN eval still holds -- the at-once answer's
+        # `root_policy` tier (#1729); everything else is re-derived as before.
+        kept = (self._root_pol_logits, self._root_wdl_logits, self._root_pol_key)
         self._invalidate_root_caches()
+        if not moves and kept[2] == self._tree_fen:
+            self._root_pol_logits, self._root_wdl_logits, self._root_pol_key = kept
         return True
 
     def _resolve_pending_compaction(
