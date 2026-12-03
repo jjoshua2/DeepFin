@@ -48,7 +48,7 @@ import threading
 import time
 import types
 import weakref
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -63,15 +63,35 @@ if not _GPU_OPTED_IN:
     os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
 
+def openmp_runtimes_in(maps_lines: Iterable[str]) -> list[str]:
+    """Basenames of the OpenMP runtimes in ``/proc/<pid>/maps`` lines: any
+    ``libgomp``/``libiomp``/``libomp`` shared object, whatever its version suffix
+    (``libgomp.so.1``, ``libgomp.so.1.0.0``) or wheel hash (``libgomp-a34b3233.so.1``)."""
+    names = set()
+    for line in maps_lines:
+        fields = line.split()
+        if len(fields) < 6 or not fields[-1].startswith("/"):
+            continue
+        base = os.path.basename(fields[-1])
+        if base.startswith(("libgomp", "libiomp", "libomp")) and ".so" in base:
+            names.add(base)
+    return sorted(names)
+
+
 def openmp_runtimes_loaded() -> list[str]:
-    """Basenames of the OpenMP runtimes mapped into this process (Linux; [] elsewhere)."""
+    """The OpenMP runtimes mapped into this process (Linux; [] elsewhere)."""
     try:
         with open("/proc/self/maps", encoding="utf-8") as fh:
-            paths = {line.split()[-1] for line in fh if line.rstrip().endswith((".so", ".so.1", ".so.5"))}
+            return openmp_runtimes_in(fh)
     except OSError:
         return []
-    return sorted({os.path.basename(p) for p in paths
-                   if os.path.basename(p).startswith(("libgomp", "libiomp", "libomp"))})
+
+
+def caller_omp_wait_settings(env: Mapping[str, str]) -> list[str]:
+    """The libgomp wait settings the caller exported (non-empty). A caller's
+    ``GOMP_SPINCOUNT`` overrides the policy inside libgomp, so either one means
+    the caller, not this file, decides how idle workers wait."""
+    return [name for name in ("OMP_WAIT_POLICY", "GOMP_SPINCOUNT") if (env.get(name) or "").strip()]
 
 
 # ⚑⚑ OPENMP WORKERS SLEEP, NOT SPIN, IN THE SUITE (2026-12-03). torch's CPU wheel
@@ -92,9 +112,9 @@ def openmp_runtimes_loaded() -> list[str]:
 # invalid. Children inherit it; a scratch env gets it from
 # `tests._child_env.gpu_free_env`. Proof: `tests/test_pytest_openmp_wait.py`.
 _OMP_WAIT_ENV = "OMP_WAIT_POLICY"
-_OMP_WAIT_FROM_CALLER = bool(os.environ.get(_OMP_WAIT_ENV, "").strip())
+_OMP_WAIT_FROM_CALLER = caller_omp_wait_settings(os.environ)
 _OMP_WAIT_LATE = openmp_runtimes_loaded()
-if not _OMP_WAIT_FROM_CALLER:
+if _OMP_WAIT_ENV not in _OMP_WAIT_FROM_CALLER:
     os.environ[_OMP_WAIT_ENV] = "PASSIVE"
 
 import pytest  # noqa: E402 - after the GPU mask, on purpose
@@ -334,8 +354,12 @@ def openmp_wait_regime_line() -> str:
         return (f"OpenMP ({runtimes}): ⚑ {_OMP_WAIT_ENV}={policy} is LATE here -- "
                 f"{', '.join(_OMP_WAIT_LATE)} was loaded before conftest (a plugin imported torch); "
                 "children get it, this process does not")
-    origin = "from the caller" if _OMP_WAIT_FROM_CALLER else "set by conftest before the library loaded"
-    return (f"OpenMP ({runtimes}): {_OMP_WAIT_ENV}={policy} ({origin}) -- "
+    if _OMP_WAIT_FROM_CALLER:
+        spin = os.environ.get("GOMP_SPINCOUNT", "")
+        return (f"OpenMP ({runtimes}): {_OMP_WAIT_ENV}={policy}"
+                f"{f', GOMP_SPINCOUNT={spin}' if spin else ''} "
+                f"(caller set {', '.join(_OMP_WAIT_FROM_CALLER)}) -- the caller decides how idle workers wait")
+    return (f"OpenMP ({runtimes}): {_OMP_WAIT_ENV}={policy} (set by conftest before the library loaded) -- "
             f"idle workers sleep instead of spinning; export {_OMP_WAIT_ENV} to override")
 
 
