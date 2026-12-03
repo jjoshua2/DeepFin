@@ -2036,6 +2036,21 @@ def _observed_device(requested: str, model: Any) -> str:
     return check_model_device(requested, weights.device)
 
 
+def _searches_on_python_path(gumbel_overrides: Mapping[str, Any] | None) -> bool:
+    """True when ``pick_moves_for_boards`` will run this call on the Python Gumbel search.
+
+    It does so exactly when ``volatility_search_enabled`` holds: a nonzero
+    ``volatility_q_scale`` or ``volatility_fpu``. ``pick_moves_for_boards`` gets
+    neither as an argument here; both play loops pass every knob, an explicit
+    ``--volatility-*`` included, in ``gumbel_overrides``
+    (``overrides_with_volatility``), and those overrides win. The Python search
+    has no transposition table.
+    """
+    overrides = gumbel_overrides or {}
+    return (float(overrides.get("volatility_q_scale", 0.0)) != 0.0
+            or float(overrides.get("volatility_fpu", 0.0)) != 0.0)
+
+
 def _seat_search(tt_tally: SeatTTStats | None, seat: str,
                  pick: Callable[..., list[int]]) -> Callable[..., list[int]]:
     """``pick`` itself, or ``pick`` with its transposition-table counter delta banked for ``seat``.
@@ -2043,7 +2058,9 @@ def _seat_search(tt_tally: SeatTTStats | None, seat: str,
     Both play loops search the seats one after the other, one call per seat per
     step, so the ``tt_stats()`` delta across a call is that seat's. Banking only
     READS the counters around the call (no reset, no RNG draw, the arguments and
-    the return value passed through untouched), so it cannot change a move. See
+    the return value passed through untouched), so it cannot change a move. A
+    call on the Python search (``_searches_on_python_path``) has no
+    transposition table, so its seat banks null counters rather than zeros. See
     ``chess_anti_engine.utils.seat_tt_stats``.
     """
     if tt_tally is None:
@@ -2051,6 +2068,8 @@ def _seat_search(tt_tally: SeatTTStats | None, seat: str,
     tally: SeatTTStats = tt_tally
 
     def banked(model: Any, sub_boards: list[chess.Board], /, **kwargs: Any) -> list[int]:
+        if _searches_on_python_path(kwargs.get("gumbel_overrides")):
+            tally.without_counters(seat)
         return tally.call(seat, pick, model, sub_boards, **kwargs)
 
     return banked
@@ -4679,7 +4698,8 @@ def run_arena(
     record["buffer_full_flushes"] = int(buffer_full_flushes() - buffer_full_before)
     # Per seat (candidate / reference): search calls, searched moves (boards passed
     # to pick_moves_for_boards) and the summed tt_stats() deltas of THIS process's
-    # play. A resumed process banks only its own share; null under matched_time.
+    # play. A resumed process banks only its own share. The field is null under
+    # matched_time; a seat's counters are null on the Python search (--volatility-*).
     record["tt_stats_per_seat"] = None if tt_tally is None else tt_tally.as_record()
     record["eval_max_batch_realised"] = eval_max_batch_realised
     # Which BYTES were played (paths alone cannot say): sha256 computed once at

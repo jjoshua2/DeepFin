@@ -112,10 +112,35 @@ def test_a_failed_search_banks_nothing_and_an_unknown_seat_is_refused() -> None:
 
     with pytest.raises(RuntimeError, match="search failed"):
         tally.call("candidate", boom, None, ["a"])
-    assert tally.as_record()["candidate"]["search_calls"] == 0
+    # Nothing of the failed call is banked: not the call, not its board, not the
+    # counter movement it caused before raising.
+    assert tally.as_record()["candidate"] == {"search_calls": 0, "searched_moves": 0, "counters": {}}
     with pytest.raises(ValueError, match="seat must be one of"):
         tally.call("arm", boom, None, ["a"])
+    with pytest.raises(ValueError, match="seat must be one of"):
+        tally.without_counters("arm")
     assert SEATS == ("candidate", "reference")
+
+
+def test_a_seat_without_a_counter_source_banks_null_and_is_not_read() -> None:
+    """A seat on the Python search (no TT) gets null counters, not zeros that read as "zero reuse"."""
+    counters = FakeCounters()
+    tally = SeatTTStats(counters.read)
+
+    def search(_model: str, boards: list[str], **_kw: Any) -> list[int]:
+        counters.bump(probe_hits=4, reuse=1, context_reject=3)
+        return [0] * len(boards)
+
+    tally.without_counters("candidate")
+    tally.call("candidate", search, "cand", ["b1", "b2"])
+    assert counters.read_args == []      # its calls are not read around at all
+    tally.call("reference", search, "ref", ["b3"])
+    rec = tally.as_record()
+    assert rec["candidate"] == {"search_calls": 1, "searched_moves": 2, "counters": None}
+    assert rec["reference"] == {
+        "search_calls": 1, "searched_moves": 1,
+        "counters": {"context_reject": 3, "probe_hits": 4, "reject": 0, "reuse": 1},
+    }
 
 
 def _function(tree: ast.Module, name: str) -> ast.FunctionDef:
