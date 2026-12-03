@@ -22,6 +22,14 @@ The regime is printed on EVERY run, so a capped session is never mistaken for a
 slow one. ⚑ See ``pytest_terminal_summary`` below for why it is emitted there
 and not from ``pytest_report_header``.
 
+⚑⚑ PYTEST HIDES THE GPU BY DEFAULT (2026-12-03). Three times an agent's pytest,
+started without ``CUDA_VISIBLE_DEVICES=``, reached the real device while a GPU
+job was running; on 2026-12-02 one stopped the RL proof for nine hours. So the
+very first thing this file does is set ``CUDA_VISIBLE_DEVICES=""`` unless the
+operator opted in with ``CAE_TEST_GPU=1``, overriding a non-empty value and
+saying so. The regime is printed on the session's first lines and again at the
+end, with whether this process opened ``/dev/dxg`` (see ``gpu_regime_line``).
+
 The other resident here is the ``pytest_runtest_protocol`` hookwrapper at the
 bottom of the file — a guard against a different kind of shared state, the
 process-global repetition-fix encoder flag. Same placement argument: a conftest
@@ -44,9 +52,19 @@ from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import pytest
+# ⚑⚑ FIRST, before torch can initialise CUDA anywhere: hide the GPU unless opted
+# in. CUDA reads the mask when it initialises (lazily, on first use), not at
+# `import torch`, so this is in time even if a plugin imported torch already;
+# children inherit it. Values other than the opt-in never reach the device.
+_GPU_ENV = "CAE_TEST_GPU"
+_GPU_OPTED_IN = os.environ.get(_GPU_ENV, "").strip().lower() in {"1", "true", "yes"}
+_CUDA_MASK_BEFORE = os.environ.get("CUDA_VISIBLE_DEVICES")
+if not _GPU_OPTED_IN:
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
-from tests.serial_phase import runs_in_serial_phase
+import pytest  # noqa: E402 - after the GPU mask, on purpose
+
+from tests.serial_phase import runs_in_serial_phase  # noqa: E402
 
 if TYPE_CHECKING:
     # Type-only: the runtime lookup goes through `sys.modules` so that this
@@ -173,6 +191,104 @@ if _CAP is not None:
         # 848% came from, and that call above always lands, so this is a genuine
         # no-op rather than a swallowed failure.
         pass
+
+
+# ⚑⚑ A CUDA TORCH BUILD ON A WSL2 GPU HOST IS REFUSED (2026-12-03). Hiding the GPU
+# is not enough there: the first CPU `backward()` makes the autograd engine count
+# CUDA devices (`cudaGetDeviceCount` -> `cuInit`), and on WSL2 the driver opens
+# /dev/dxg before it applies the mask and holds it for the process's life. A GPU
+# job's guard treats any process holding /dev/dxg as holding the GPU: on
+# 2026-12-02/03 two pytest runs from the shared CUDA venv stopped (and nearly
+# stopped) a running GPU experiment. The CPU torch build loads no CUDA at all.
+_ALLOW_CUDA_BUILD_ENV = "CAE_TEST_ALLOW_CUDA_BUILD"
+_CPU_PYTEST = "~/chess-artifacts/venvs/lint-ci-pin/bin/python -m pytest"
+
+
+def _enabled(value: str | None) -> bool:
+    return (value or "").strip().lower() in {"1", "true", "yes"}
+
+
+def torch_cuda_build() -> str | None:
+    """The CUDA version torch was BUILT with, or None for a CPU build. Reads
+    ``torch.version.cuda`` (a constant): CUDA is not initialised."""
+    import torch
+
+    return torch.version.cuda
+
+
+def host_has_gpu_device(device: str = "/dev/dxg") -> bool:
+    """WSL2's GPU device node exists (a stat; nothing is opened)."""
+    return os.path.exists(device)
+
+
+def cuda_build_allowed(env: Mapping[str, str]) -> str | None:
+    """The override that allows a CUDA build here, or None."""
+    for name in (_ALLOW_CUDA_BUILD_ENV, _GPU_ENV):  # CAE_TEST_GPU=1 implies the override
+        if _enabled(env.get(name)):
+            return name
+    return None
+
+
+def cuda_build_refusal(env: Mapping[str, str], cuda: str | None, gpu_host: bool) -> str | None:
+    """Why this session must not start, or None."""
+    if cuda is None or not gpu_host or cuda_build_allowed(env) is not None:
+        return None
+    return "\n".join([
+        f"Refusing to run: this torch is a CUDA build (CUDA {cuda}) on a host with /dev/dxg (WSL2).",
+        "Under a CUDA build the first CPU backward() opens the GPU device even with the GPU hidden, and a",
+        "running GPU job's guard treats that as holding the GPU and stops the job (2026-12-02: 9 hours lost).",
+        f"Safe recipe: the CPU build, what CI runs (torch 2.14.0+cpu): `{_CPU_PYTEST} ...`",
+        f"Override only when no GPU job is running: {_ALLOW_CUDA_BUILD_ENV}=1 (or {_GPU_ENV}=1).",
+    ])
+
+
+def torch_build_line(env: Mapping[str, str], cuda: str | None, gpu_host: bool) -> str:
+    if cuda is None:
+        return "torch build: CPU — safe beside a GPU job"
+    if not gpu_host:
+        return f"torch build: CUDA {cuda}, no /dev/dxg on this host"
+    return (f"torch build: CUDA {cuda} on a /dev/dxg host — ALLOWED by {cuda_build_allowed(env)}=1 "
+            "(only when no GPU job is running)")
+
+
+def gpu_regime_line(opted_in: bool = _GPU_OPTED_IN, before: str | None = _CUDA_MASK_BEFORE) -> str:
+    """The GPU regime of this session, as decided at the top of this file."""
+    if opted_in:
+        shown = "unset" if before is None else repr(before)
+        return f"GPU: allowed ({_GPU_ENV}=1; CUDA_VISIBLE_DEVICES {shown}, left alone)"
+    if before:
+        return (f"GPU: hidden (default; overrode CUDA_VISIBLE_DEVICES={before!r}) — "
+                f"set {_GPU_ENV}=1 to allow")
+    return f"GPU: hidden (default) — set {_GPU_ENV}=1 to allow"
+
+
+def gpu_device_fds(device: str = "/dev/dxg") -> list[str] | None:
+    """This process's fds that ARE the GPU device (by rdev, as the RL guard checks),
+    or None when the host has no such device. Stats only: nothing is opened."""
+    try:
+        target = os.stat(device).st_rdev
+    except OSError:
+        return None
+    held = []
+    for fd in os.listdir("/proc/self/fd"):
+        try:
+            st = os.stat(f"/proc/self/fd/{fd}")
+        except OSError:
+            continue
+        if st.st_rdev == target and (st.st_mode & 0o170000) == 0o020000:  # a character device
+            held.append(fd)
+    return held
+
+
+def gpu_device_line() -> str:
+    held = gpu_device_fds()
+    if held is None:
+        return "GPU device: no /dev/dxg on this host"
+    if not held:
+        return "GPU device: /dev/dxg not opened by this process"
+    return (f"GPU device: ⚑ /dev/dxg OPENED by this process (fd {', '.join(held)}). The RL guard treats that "
+            "as holding the GPU. On WSL2 a CUDA torch build opens it at the first backward() even with "
+            "the GPU hidden; run the suite with a CPU torch build (CI's) beside a GPU job")
 
 
 def thread_cap_regime_line() -> str:
@@ -330,6 +446,8 @@ def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
     when they wonder why the suite felt slow.
     """
     terminalreporter.write_line(thread_cap_regime_line())
+    terminalreporter.write_line(gpu_regime_line())
+    terminalreporter.write_line(gpu_device_line())
     terminalreporter.write_line(extension_freshness_line(_REPO_ROOT, os.environ))
 
 
@@ -745,14 +863,22 @@ def pytest_sessionstart(session: pytest.Session) -> None:
     # Before "started": a refusal here ends the session through pytest with its
     # own status (4), not as a session that ended from inside (3).
     if not hasattr(session.config, "workerinput"):  # an xdist worker: the controller checked
+        cuda, gpu_host = torch_cuda_build(), host_has_gpu_device()
+        refusal = cuda_build_refusal(os.environ, cuda, gpu_host)
+        if refusal:
+            pytest.exit(refusal, returncode=pytest.ExitCode.USAGE_ERROR)
         problems = stale_extension_problems(_REPO_ROOT, os.environ)
         if problems:
             pytest.exit(stale_extension_message(problems, live=is_live_checkout(_REPO_ROOT)),
                         returncode=pytest.ExitCode.USAGE_ERROR)
-        # The header: the regime (and its escape hatch) where a reader starts, not only at
-        # the end. The terminal reporter exists by now (it is None in pytest_configure).
+        # The header: each regime (and its escape hatch) where a reader starts, not only
+        # at the end. The torch build and GPU regime first (test_pytest_hides_gpu pins
+        # that order), then the extension freshness. The terminal reporter exists by now
+        # (it is None in pytest_configure).
         reporter = session.config.pluginmanager.get_plugin("terminalreporter")
         if reporter is not None:
+            reporter.write_line(torch_build_line(os.environ, cuda, gpu_host))
+            reporter.write_line(gpu_regime_line())
             reporter.write_line(extension_freshness_line(_REPO_ROOT, os.environ))
     _SESSION_STATE["started"] = True
 

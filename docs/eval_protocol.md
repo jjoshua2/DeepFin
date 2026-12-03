@@ -112,6 +112,27 @@ PYTHONPATH=. python scripts/arena_standard.py \
   reading banked before the retirement is **not comparable** with one after it. Puzzle
   accuracies banked before and after this change measure different searches and must not
   be compared.
+- **The game-end draw rule is part of the instrument (#1604, merged 2026-12-02 in #1622).**
+  `arena_standard.py`, `match_vs_uci.py`, `selfplay/match.py` and the strict collect now
+  default to `--draw-rule threefold`: drawn only once a position HAS occurred three
+  times, or at halfmove clock 100. Before that they ended a game as soon as the side to
+  move COULD claim (`claimable`, still available). 13–21 % of games in the banked strict
+  pools ended on such a claim, so a result banked before the change is comparable only
+  with one run under `--draw-rule claimable`. Every arena result row and match game
+  row records `draw_rule`; game logs (fingerprint) and PGNs (`[DrawRule]`) carry it when
+  it is not `claimable`, and an untagged or unrecorded file means `claimable`. A resume
+  under another rule is refused, and the pooling readers (`ordo_pooled_fit.py`,
+  `arena_seat_balanced_pool.py`) refuse to mix rules. A record states its rule; launchers
+  of frozen runtimes predating the flag play `claimable` and pass no flag.
+  **With `--syzygy` the rule also changes the search.** The strict in-search probe
+  follows it: under `threefold` a clock-99 leaf is no longer a claim draw, and (from the
+  #1622 follow-up, 2026-12-03) a positive-clock ±2 leaf whose `|dtz| + clock >= 101` gets
+  the draw value, never a solved status. `claimable` searches as before. Rows written
+  under `threefold` with `--syzygy` from `fd27265ab` until that follow-up were searched
+  without the draw value. Their game logs lack `syzygy_leaf_dtz_draw` in the
+  fingerprint, so they neither resume into nor pool with later runs, and their result
+  rows lack the field (later rows carry it, null under `claimable`). Strict selfplay
+  collects record the change through their code identity.
 
 ## Historical instruments and measurement notes
 

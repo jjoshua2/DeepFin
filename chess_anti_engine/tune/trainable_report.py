@@ -343,6 +343,10 @@ def _save_trial_checkpoint(
                 if getattr(restore, "replay_accepted", None) else {}
             ),
             **(
+                {"resume_replay_short_shards": list(restore.replay_short_shards)}
+                if getattr(restore, "replay_short_shards", ()) else {}
+            ),
+            **(
                 {"resume_accepted_rng_reset": True}
                 if getattr(trainer, "resume_accepted_rng_reset", False) else {}
             ),
@@ -1549,8 +1553,23 @@ def _resume_state_columns(restore: Any, trainer: Any) -> dict[str, Any]:
         "resume_replay_accepted_fingerprint": str(
             (getattr(restore, "replay_accepted", None) or {}).get("fingerprint", "")
         ),
+        # Half-deleted oldest shards accepted and left in place ("" when none).
+        # Pipe-joined, comma-free by construction (see `_short_shards_column`).
+        "resume_replay_short_shards": _short_shards_column(
+            getattr(restore, "replay_short_shards", ())
+        ),
         "resume_torch_rng": torch_rng,
     }
+
+
+def _short_shards_column(names: Iterable[str]) -> str:
+    """The ``resume_replay_short_shards`` result-row value: names joined by ``|``.
+
+    Result columns stay comma-free (``monitor_pbt.sh`` splits rows with
+    ``awk -F','``). A shard name is any ``shard_*.zarr`` the directory holds, so
+    a ``,`` or ``|`` inside a name is percent-escaped rather than trusted absent.
+    """
+    return "|".join(n.replace("%", "%25").replace(",", "%2C").replace("|", "%7C") for n in names)
 
 
 def _build_report_dict(

@@ -35,21 +35,18 @@ mid-run through ``enforce_window`` and at the next open):
   directory with some of its files provably gone (``_files_gone``: a stat
   finds a file a complete shard holds absent), every newer one is intact AND
   some other shard -- a later recorded survivor or a newer shard -- still
-  holds rows, so finishing it off can never empty the window. A shard with
-  no file provably missing -- every file present, or a stat that failed with
-  anything but ENOENT, which proves nothing -- reads 0 for another reason (an
-  I/O or permission error, damage) and refuses: it is kept. (So does a kill
-  that landed inside ``priority/`` with every other file intact: ``priority``
-  files prove nothing. Accept it by fingerprint.) Two assumptions: ENOENT is
-  trusted (production replay is on local disk; a filesystem that reports a
-  failed lookup as ENOENT, such as some network FUSE mounts, could lose its
-  oldest shard this way), and real damage that removes a required file is
-  finished off like a trim (bounded to the oldest survivor, which would read
-  0 for good). When nothing else is refused AND a recorded shard survives
-  intact (not ``no_overlap``), the resume path finishes its deletion before
-  the buffer opens (``half_deleted``); otherwise -- under an accepted
-  ``CAE_RESUME_ACCEPT_REPLAY``, or with no overlap -- it deletes nothing and
-  the buffer's own window rule trims it.
+  holds rows (``half_deleted``). **The resume check never deletes or changes
+  anything:** the shard is left as it is, and the buffer's open tracks it at
+  the 0 rows it reads and trims it by its own window rule, so its rows are
+  never loaded. A shard with no file provably missing -- every file present,
+  or a stat that failed with anything but ENOENT (an unreadable directory,
+  an I/O error), which proves nothing -- reads 0 for another reason and
+  refuses. (So does a kill that landed inside ``priority/`` with every other
+  file intact: ``priority`` files prove nothing. Accept it by fingerprint.)
+  ENOENT is trusted for this label only: a filesystem that reports a failed
+  lookup as ENOENT (some network FUSE mounts) could get an oldest shard
+  accepted at 0 rows, which is what the buffer would do with it anyway;
+  nothing is deleted either way.
 * **Links.** This trial's own trim unlinks a link atomically, so its trim
   never leaves one partly deleted. A link's TARGET lives elsewhere (a salvage
   pool, or a PBT exploit donor's live window, see ``replay_exchange``). A
@@ -77,7 +74,8 @@ mid-run through ``enforce_window`` and at the next open):
   below the newest recorded index (foreign or replaced data); every recorded
   shard gone with no newer shard holding rows (an emptied or wrong
   directory); a short oldest survivor that holds the only rows left (the
-  same, with a damaged last shard); a record that does not hash to its own
+  same, with a damaged last shard); an oldest survivor reading 0 with no file
+  provably missing (unreadable, I/O error, damage); a record that does not hash to its own
   fingerprint.
 
 An understood refusal is accepted with ``CAE_RESUME_ACCEPT_REPLAY=<fingerprint
@@ -202,11 +200,11 @@ def _files_gone(shard: Path) -> bool:
     ``.zattrs`` that still binds the seal (the writer binds every array, so
     the file was removed). An unreadable seal file proves nothing.
 
-    ENOENT is trusted: on a filesystem that reports a failed lookup as ENOENT
-    (some network FUSE mounts) an intact oldest shard could be finished off.
-    Production replay is on local disk. A shard that real damage left without
-    a required file is finished off like a trim; both are bounded to the
-    oldest survivor, with other shards still holding rows."""
+    It only decides a LABEL (accept the oldest survivor as an unfinished trim,
+    or refuse); nothing is ever deleted on its word. ENOENT is trusted: on a
+    filesystem that reports a failed lookup as ENOENT (some network FUSE
+    mounts) an intact oldest shard could be accepted at the 0 rows it reads,
+    which is how the buffer would open it anyway."""
     if _absent(shard / ".zgroup") or _absent(shard / "x" / ".zarray"):
         return True
     try:
@@ -254,9 +252,8 @@ def verify_replay_identity(shard_dir: Path, record: Any) -> tuple[ReplayCheck, l
 
     Read-only: reads shard names and their sealed row counts
     (``shard_positions``, the same read ``DiskReplayBuffer`` does when it
-    opens) plus stats, and changes nothing, so it is the call for checking a
-    live directory. The resume step ``trainable_init._check_replay_identity``
-    may delete the ``half_deleted`` shard.
+    opens) plus stats, and changes nothing. Neither does the resume step
+    ``trainable_init._check_replay_identity``: the resume check never deletes.
     """
     try:
         shards = [(str(n), int(r)) for n, r in record["shards"]]
@@ -309,10 +306,10 @@ def verify_replay_identity(shard_dir: Path, record: Any) -> tuple[ReplayCheck, l
     ):
         # The oldest survivor alone may be short: the shard a crashed trim was
         # deleting. Everything newer must still be intact (checked below), and
-        # some other shard must still hold rows, because the resume path
-        # finishes the deletion: it must never empty the window. A short shard
-        # holding the last rows is far likelier a damaged shard than a trim
-        # (which reaches the last shard only below one shard's rows).
+        # some other shard must still hold rows: a short shard holding the last
+        # rows is far likelier a damaged shard than a trim (which reaches the
+        # last shard only below one shard's rows), and accepting it would
+        # resume on an empty window.
         if sum(rows[n] for n in survivors[1:]) + newer_rows > 0:
             half_deleted = oldest
         else:
@@ -346,11 +343,11 @@ def verify_replay_identity(shard_dir: Path, record: Any) -> tuple[ReplayCheck, l
         problems.append(
             f"the oldest surviving recorded replay shard {lone_short} reads "
             f"{rows[lone_short]} of its {recorded[lone_short]} recorded rows and no "
-            "other recorded or newer shard holds rows -- finishing its deletion would "
-            "empty the window (an emptied or damaged replay directory)"
+            "other recorded or newer shard holds rows -- accepting it would resume on "
+            "an empty window (an emptied or damaged replay directory)"
         )
     rows_now = sum(r for n, r in rows.items() if n != half_deleted) + newer_rows
-    trimmed = first_alive + (1 if half_deleted else 0)
+    trimmed = first_alive  # shards actually gone; a half-deleted one is still there
     intact = [
         n for n in survivors if n not in (half_deleted, lone_short) and rows[n] == recorded[n]
     ]

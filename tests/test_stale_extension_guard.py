@@ -276,9 +276,11 @@ def test_a_fresh_tree_runs_and_reports_the_check(tmp_path: Path) -> None:
     assert out.returncode == 0, out.stdout + out.stderr
     assert (root / "tests" / "ran").exists()
     assert "C extension freshness check: 1 of 1 built extension(s) match their build records" in out.stdout
-    first = next(line for line in out.stdout.splitlines() if line.strip())
-    assert first.startswith("C extension freshness check:"), out.stdout  # the header, not only the end
-    assert _OPT_OUT in first
+    # The header, not only the end: after the torch-build and GPU lines (#1672).
+    header = [line for line in out.stdout.splitlines() if line.strip()][:3]
+    assert header[0].startswith("torch build:"), out.stdout
+    assert header[2].startswith("C extension freshness check:"), out.stdout
+    assert _OPT_OUT in header[2]
 
 
 class _Config:

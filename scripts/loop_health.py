@@ -42,6 +42,12 @@ ALERT (exit 1) — needs action:
     ships into the ruler row but is read by nothing is the P2 asymmetry again.
   - --max-age-min M (opt-in): the newest row's timestamp is older than M
     minutes — result.json has stopped advancing (stall / no-games drought).
+  - --bank-max-age-min M (opt-in): the rolling checkpoint bank's newest copy
+    (--bank-dir, the daemon's BANK_DIR; default data/salvage/rolling under the
+    cwd) is older than M minutes, or the bank holds none.
+    bank_rolling_checkpoints.sh runs OUTSIDE the training process and exits for
+    good on a failed pass, so its output going stale is the only sign; it once
+    lay dead 16 days unnoticed (ledger, 2026-08-17).
   - the daily strength ratchet's newest day wrote no ratchet.csv row at all
     (read from data/ratchet/attempts.csv). The ratchet runs OUTSIDE the
     training process and now stops after a couple of failed attempts rather
@@ -82,6 +88,7 @@ Usage:
   PYTHONPATH=. python3 scripts/loop_health.py                    # newest trial, last 20 iters
   PYTHONPATH=. python3 scripts/loop_health.py --last 50 --no-expect-fenlist
   PYTHONPATH=. python3 scripts/loop_health.py --result-json PATH
+  PYTHONPATH=. python3 scripts/loop_health.py --bank-dir BANK_DIR --bank-max-age-min 400  # + the banker
 """
 from __future__ import annotations
 
@@ -446,6 +453,62 @@ def ratchet_gap_alerts(path: Path) -> list[str]:
     ]
 
 
+# What bank_rolling_checkpoints.py commits last into every copy it makes. Its mtime is when
+# that copy was made: a trim and a restore rename it without touching it.
+_BANK_PROVENANCE = ".bank-provenance.json"
+# The daemon's default BANK_DIR, but resolved against THIS command's cwd (the daemon resolves it
+# under its own checkout), so --bank-dir should name the daemon's BANK_DIR.
+_DEFAULT_BANK_DIR = Path("data/salvage/rolling")
+
+
+def bank_staleness_alerts(bank: Path, max_age_min: float, now: float | None = None) -> list[str]:
+    """ALERT when the rolling checkpoint bank's newest copy is older than ``max_age_min``.
+
+    ``scripts/bank_rolling_checkpoints.sh`` runs outside the training process and exits, for
+    good, on every failed pass except a new checkpoint still being written (exit 75): an I/O
+    error, a source that changed, and its two loud stops (no KEEP slot left to publish into, or
+    new copies that no longer verify while entries over KEEP cannot be trimmed). Nothing
+    restarts it and result.json stays green, so a bank that stops growing is the only sign. The
+    frozen ledger's 2026-08-17 entry records it dead for 16 days, noticed by nobody, and asked
+    for exactly this check.
+
+    A daemon that is alive but retries every poll (exit 75: an eligible checkpoint dir that never
+    got trainer.pt, after a crash mid-save, blocks every pass until it is pruned) shows the same
+    way, with ``TEMPORARY SOURCE`` in its log instead of ``[bank] ERROR:``.
+
+    Opt-in, so a bank that is missing, cannot be listed or holds no copy is an alert too. A copy
+    is a ``bank_*`` dir with a committed provenance; its age is that file's mtime. A new bank,
+    and a training run that stops checkpointing (a deliberate pause included), trip this as well
+    until the next copy, as a stall trips ``--max-age-min``.
+    """
+    now = time.time() if now is None else now
+    try:
+        stamps = []
+        for entry in bank.iterdir():
+            if not entry.name.startswith("bank_"):
+                continue
+            try:
+                stamps.append(((entry / _BANK_PROVENANCE).lstat().st_mtime, entry.name))
+            except OSError:
+                continue  # not a committed copy (mid-trim, legacy), or unreadable: not evidence of banking
+    except OSError as exc:
+        return [(f"the rolling checkpoint bank {bank} cannot be listed ({exc}): nothing shows that "
+                 "bank_rolling_checkpoints.sh is banking")]
+    if not stamps:
+        return [(f"the rolling checkpoint bank {bank} holds no committed copy: nothing shows that "
+                 "bank_rolling_checkpoints.sh is banking")]
+    newest, name = max(stamps)
+    age_min = (now - newest) / 60.0
+    if age_min <= max_age_min:
+        return []
+    return [(f"the rolling checkpoint bank's newest copy ({name}) is {age_min:.0f} min old "
+             f"(> {max_age_min:.0f}) — bank_rolling_checkpoints.sh has probably stopped (it exits on a "
+             "failed pass and nothing restarts it: look for '[bank] ERROR:' in its stderr), or it "
+             "retries every poll (exit 75: 'TEMPORARY SOURCE' in its log, e.g. a checkpoint dir that "
+             "never got trainer.pt), or training stopped checkpointing. Recovery: docs/operations.md. "
+             f"Bank: {bank}")]
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -464,6 +527,17 @@ def main() -> None:
                     help="alert if the newest row's timestamp is older than this many minutes "
                          "(catches the no-games drought / stall, which writes no result row). "
                          "Off by default — set it to the expected iteration cadence x ~2.")
+    ap.add_argument("--bank-max-age-min", type=float, default=None,
+                    help="alert if the rolling checkpoint bank's newest copy is older than this many "
+                         "minutes, or it holds none (bank_rolling_checkpoints.sh exits for good on a "
+                         "failed pass). Off by default — set it to about twice the usual gap between "
+                         "two copies (checkpoints whose index is a multiple of the daemon's EVERY), "
+                         "and at least that gap plus the daemon's SLEEP (900 s by default).")
+    ap.add_argument("--bank-dir", type=Path, default=None,
+                    help="the bank --bank-max-age-min reads: pass the daemon's BANK_DIR. The default, "
+                         f"{_DEFAULT_BANK_DIR}, is resolved against this command's cwd, the daemon's "
+                         "under its own checkout. Refused without --bank-max-age-min, which alone "
+                         "turns the check on.")
     ap.add_argument("--live-config", type=Path, default=Path("configs/pbt2_small.yaml"),
                     help="live yaml, consulted ONLY to downgrade the FEN-delivery alerts when "
                          "seeding is deliberately disabled there (dole 0 and prob 0). Never used "
@@ -474,6 +548,10 @@ def main() -> None:
     args = ap.parse_args()
     if args.last < 1:
         sys.exit("--last must be >= 1")
+    if args.bank_dir is not None and args.bank_max_age_min is None:
+        # Accepted and ignored, it read as a watched bank: a 600-minute-stale bank printed green
+        # (follow-up review r3 of #1652, m2).
+        ap.error("--bank-dir does nothing without --bank-max-age-min, which turns the bank check on")
 
     path = args.result_json or latest_result_path(required=True)
     assert path is not None  # required=True raises rather than returning None
@@ -575,6 +653,12 @@ def main() -> None:
     for a in ratchet_gap_alerts(args.ratchet_attempts):
         any_alert = True
         print(f"  ALERT: {a}")
+
+    # The checkpoint banker's outage, which no result.json row can show either.
+    if args.bank_max_age_min is not None:
+        for a in bank_staleness_alerts(args.bank_dir or _DEFAULT_BANK_DIR, args.bank_max_age_min):
+            any_alert = True
+            print(f"  ALERT: {a}")
 
     # Say WHY a check is off. A silently suppressed check is indistinguishable
     # from one that passed, which is how a real outage hides behind an intended

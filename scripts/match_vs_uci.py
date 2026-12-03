@@ -523,6 +523,11 @@ def _open_warm_engine(
           + (f", {warm_s:.0f}s warmup" if warm_s is not None else "")
           + f", {_ENGINE_COMMAND_TIMEOUT_S:.0f}s thereafter")
     phase = "start"
+    # ONE wall-clock budget for the whole start: python-chess's timeout is per
+    # command, so the handshake and the isready ping could each take the full
+    # bound (a 2 s bound passed an engine that took 3 s). The isready ping gets
+    # only what the handshake left (``configure`` waits for no answer).
+    start_deadline = time.monotonic() + start_s
     try:
         eng = _open_engine(spec, timeout_s=start_s)
         try:
@@ -532,6 +537,7 @@ def _open_warm_engine(
                 ping = getattr(eng, "ping", None)
                 if callable(ping):  # a test double may not speak isready
                     started = time.monotonic()
+                    eng.timeout = _start_budget_left_s(start_deadline, start_s)
                     ping()
                     print(f"[match]   ready after {time.monotonic() - started:.1f}s", flush=True)
                 if warm_s is not None:
@@ -564,6 +570,14 @@ def _open_warm_engine(
         print(f"[match] {label}: {hint}", file=sys.stderr, flush=True)
         raise
     return eng
+
+
+def _start_budget_left_s(deadline: float, start_s: float) -> float:
+    """What remains of the engine-start budget; a TimeoutError once it is spent."""
+    left = deadline - time.monotonic()
+    if left <= 0.0:
+        raise TimeoutError(f"engine start used its whole {start_s:.1f}s budget")
+    return left
 
 
 def _quit_engine(eng: chess.engine.SimpleEngine) -> None:

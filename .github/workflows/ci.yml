@@ -263,11 +263,13 @@ jobs:
   # the UCI engine (PR #1333). The fix waits for the OS thread
   # (chess_anti_engine/utils/thread_join.py). Every other job runs 3.13, whose
   # ``Thread.join`` joins the OS thread itself, so there the fix's removal is
-  # invisible. This leg runs only the join tests on 3.10 (the production
+  # invisible. This leg runs the join tests on 3.10 (the production
   # interpreter), with the engine's minimal install: the tests model the
   # destructor with a pthread TLS key, so the torch version does not matter.
   # The client extras the worker-site tests import (pyyaml, zarr, requests) are
-  # installed too, so the worker sites are guarded here as well.
+  # installed too, so the worker sites are guarded here as well. The suite
+  # (JOIN_RACE_TESTS in scripts/validate.py) also holds two match_vs_uci
+  # timeout tests, real only on 3.10, whose asyncio TimeoutError is not the builtin.
   join-race-py310:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -284,7 +286,7 @@ jobs:
           python -m pip install --no-deps --no-build-isolation -e .
       # validate.py refuses (fails) this suite on CPython >= 3.13, where the
       # tests pass with or without the fix.
-      - name: OS-thread join tests (CPython 3.10)
+      - name: OS-thread join and 3.10-only timeout tests (CPython 3.10)
         run: python scripts/validate.py join-race --require-cpu-wheel
 
   lint:
