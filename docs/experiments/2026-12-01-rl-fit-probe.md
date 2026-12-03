@@ -105,6 +105,18 @@ repeats.
 - **Would contradict:** G1 no better than L3 on both the match and the hold-out policy reading. In that case the number
   of distinct, decorrelated positions at this scale is not the binding limit.
 - The G1 mechanism reading (bank `rl-fast-volume-g1-mechanism-20261203`) reports these numbers separately.
+- **Mechanism result (read after this verdict was written; the criterion above is unchanged):**
+  - On the pool_G3 hold-out, G1 − SL policy KL is −.077 against L3 − SL −.132, so G1 − L3 = +.055 [+.047, +.063]. On
+    this instrument the move is *smaller*, which is the contradicting direction.
+  - Caveat: this hold-out's target is a lineage net's rescaled search, and G1 trained on the SL base's no-rescale
+    retarget, so it is not a neutral ruler for G1.
+  - On the neutral rulers G1 is not resolved from L3:
+    - deep-SF argmax regret: G1 − SL −1.7 [−4.8, +1.1] cp, L3 − SL −5.9 [−10.4, −2.0];
+    - KL to the SL base's own 64-sim search: −.040 vs −.036.
+  - G1 has more distinct games, but it does not have more stored rows (about 2.5M vs 2.85M).
+  - The match stays the deciding read.
+  - Bank: `~/chess-artifacts/operations/rl-fast-volume-g1-mechanism-20261203/g1_mechanism.md`, with `SHA256SUMS`
+    [`9bbca8c0`].
 
 ## Bank
 
