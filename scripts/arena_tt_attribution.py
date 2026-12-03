@@ -153,13 +153,14 @@ def reading(legs: dict[str, dict[str, Any]]) -> dict[str, Any]:
         "reject_alarm": arm["reject"] + base["reject"] > 0,
         "threshold_per_1000": THRESHOLD_PER_1000,
     }
-    if arm["searched_moves"] == 0 or base["searched_moves"] == 0:
+    base_rate, arm_rate = rates["base"], rates["arm"]
+    if base_rate is None or arm_rate is None:   # _per_1000 is None exactly when an arm has 0 searched moves
         return {**out, "D": None, "assessed": False, "credited_to": AS_MERGED,
                 "why": "no observed searched move for an arm"}
     if arm["probe_hits"] + base["probe_hits"] == 0:
         return {**out, "D": None, "assessed": False, "credited_to": AS_MERGED,
                 "why": "probe_hits is 0 for both arms: the counters are not shown live"}
-    d = float(rates["base"]) - float(rates["arm"])
+    d = base_rate - arm_rate
     return {**out, "D": d, "assessed": True,
             "credited_to": TERMINAL_RULE if d < THRESHOLD_PER_1000 else AS_MERGED,
             "why": f"D {'<' if d < THRESHOLD_PER_1000 else '>='} {THRESHOLD_PER_1000:g} per 1,000 searched moves"}
@@ -192,7 +193,7 @@ def run(*, git_sha: str, legs: dict[str, tuple[Path, Path, str]]) -> dict[str, A
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p = argparse.ArgumentParser(description=(__doc__ or "").partition("\n")[0])
     p.add_argument("--git-sha", required=True, help="the pinned commit the legs ran from")
     for leg in ("a", "b"):
         p.add_argument(f"--{leg}-games", type=Path, required=True, help=f"leg {leg.upper()}'s --games-out log")

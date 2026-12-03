@@ -62,8 +62,10 @@ class SeatTTStats:
 
     def __init__(self, read: CounterReader | None) -> None:
         self._read = read
-        self._calls = dict.fromkeys(SEATS, 0)
-        self._boards = dict.fromkeys(SEATS, 0)
+        # Keyed by str like ``_counters``: ``seat`` arrives as a str and
+        # ``_check_seat`` is what holds it to SEATS, at run time.
+        self._calls: dict[str, int] = dict.fromkeys(SEATS, 0)
+        self._boards: dict[str, int] = dict.fromkeys(SEATS, 0)
         self._counters: dict[str, dict[str, int]] = {seat: {} for seat in SEATS}
         self._uncounted: set[str] = set()
 
