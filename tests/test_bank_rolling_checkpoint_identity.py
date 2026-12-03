@@ -3072,3 +3072,52 @@ def test_a_source_that_lost_trainer_pt_beside_its_unreadable_entry_fails_loudly(
         module.bank_once(tune, bank, every=5, keep=3)
     monkeypatch.undo()
     assert _snapshot(bank) == before
+
+
+# ---- #1652 follow-up review r3 (m1) ----
+
+
+def test_a_husk_whose_removal_fails_once_never_trims_a_kept_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Follow-up review r3 m1. A, B and C banked at KEEP=3, sources pruned, beside an empty husk
+    (a trim killed before its rmdir), and a new checkpoint D. The husk's rmdir fails, once. Pinned,
+    the husk was a legacy slot that lowered capacity to 2, so the pass kept only C and D and
+    trimmed B, which the policy keeps. It is now a slot of unknown rank: D is published, only A
+    is trimmed (as without the fault), and the next pass removes the husk."""
+    module = load_script_module("bank_rolling_checkpoints.py", "bank_identity_husk_rmdir_once")
+    tune, bank = tmp_path / "tune", tmp_path / "bank"
+    for marker, clock in (("A", 11), ("B", 12), ("C", 13)):
+        _checkpoint(tune, f"train_trial_{marker}", 5, marker, clock)
+    module.bank_once(tune, bank, every=5, keep=3)
+    shutil.rmtree(tune)
+    tune.mkdir()
+    husk = bank / _AN_ENTRY_NAME
+    husk.mkdir()
+    _checkpoint(tune, "train_trial_D", 5, "D", 20)
+    fired: list[str] = []
+    eio = OSError(errno.EIO, "Input/output error", str(husk))
+    # Path.rmdir ends in os.rmdir, except on 3.10, where it calls an os.rmdir bound at import.
+    for owner in (os, Path):
+        def failing(path: Any, *args: Any, _real: Any = owner.rmdir, **kwargs: Any) -> Any:
+            if not fired and os.fspath(path) == str(husk):
+                fired.append("rmdir")
+                raise eio
+            return _real(path, *args, **kwargs)
+
+        monkeypatch.setattr(owner, "rmdir", failing)
+    capsys.readouterr()
+    module.bank_once(tune, bank, every=5, keep=3)
+    monkeypatch.undo()
+    assert fired == ["rmdir"]
+    assert _committed(bank) == ["B", "C", "D"]  # B is kept
+    assert husk.is_dir()
+    captured = capsys.readouterr()
+    assert f"WARNING: keeping {husk.name}, which could not be removed: it is empty" in captured.err
+    assert "pinned legacy slot" not in captured.err
+    module.bank_once(tune, bank, every=5, keep=3)
+    captured = capsys.readouterr()
+    assert f"removing {husk.name}: it is empty" in captured.out
+    assert "WARNING" not in captured.err
+    assert _committed(bank) == ["B", "C", "D"]
+    assert not husk.exists()

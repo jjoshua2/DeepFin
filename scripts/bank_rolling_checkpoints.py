@@ -330,10 +330,11 @@ def _pin(path: Path, why: str) -> None:
           f"{_BY_HAND}", file=sys.stderr, flush=True)
 
 
-def _keep_unreadable(path: Path, why: str, unreadable: dict[str, str]) -> None:
-    """Record a bank dir that an I/O error kept this pass from reading (see bank_once)."""
+def _keep_unreadable(path: Path, why: str, unreadable: dict[str, str], *, failed: str = "read") -> None:
+    """Record a bank dir that an I/O error kept this pass from reading, or (``failed="removed"``)
+    an empty husk whose removal failed (see bank_once)."""
     unreadable[path.name] = why
-    print(f"[bank] WARNING: keeping {path.name}, which could not be read: {why}. Whether it is a valid "
+    print(f"[bank] WARNING: keeping {path.name}, which could not be {failed}: {why}. Whether it is a valid "
           "entry, and where it ranks, is unknown, so this pass never trims it and counts it as a KEEP "
           "slot of unknown rank; the next pass reads it again", file=sys.stderr, flush=True)
 
@@ -759,7 +760,7 @@ def _resolve_interrupted_trims(destination: Path, keep: int = 1, memo: Memo | No
     Returns the bank_* dirs an I/O error kept from being determined (name -> why): the dir's
     lstat, its intent's lstat or read, the listing that decides whether it is an empty husk,
     an interrupted trim's listing, its markers' or its trainer.pt's lstat, the pending marker's
-    read, or the hashing of its payload.
+    read, or the hashing of its payload; and an empty husk whose rmdir failed.
     Nothing is done to them, and bank_once counts them as unreadable, never as legacy slots.
     Read as "no intent", an unreadable intent made a partly trimmed entry look like an invalid
     one, a legacy slot that lowered capacity, so the ranking trimmed an intact entry the policy
@@ -789,7 +790,10 @@ def _resolve_interrupted_trims(destination: Path, keep: int = 1, memo: Memo | No
                 if delete_under_invariant(destination, path, "empty", need=max(1, keep), memo=memo, why=why):
                     print(f"[bank] removing {path.name}: {why} (done)", flush=True)
             except OSError as exc:
-                _pin(path, f"{why}, but it could not be removed ({exc})")
+                # Pinned, it was a legacy slot that lowered capacity, so this pass trimmed an entry
+                # the policy keeps (follow-up review r3 of #1652, m1). After a failed rmdir what is
+                # there is not known, so it is a slot of unknown rank, like a dir that cannot be read.
+                _keep_unreadable(path, f"{why} ({exc})", unreadable, failed="removed")
             continue
         if not version:
             continue
@@ -982,7 +986,7 @@ def bank_once(tune: Path, destination: Path, *, every: int, keep: int) -> None:
         publish_capacity = capacity - len(unreadable)
         if unreadable:
             print(f"[bank] WARNING: {len(unreadable)} bank dir{'' if len(unreadable) == 1 else 's'} could not be "
-                  f"read ({', '.join(sorted(unreadable))}): kept, never trimmed, and each counted as a KEEP slot "
+                  f"read or removed ({', '.join(sorted(unreadable))}): kept, never trimmed, and each counted as a KEEP slot "
                   f"of unknown rank, so this pass publishes into at most {max(0, publish_capacity)} of {capacity} "
                   "slots", file=sys.stderr, flush=True)
         if publish_capacity <= 0:
