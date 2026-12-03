@@ -176,6 +176,9 @@ UV_PROJECT_ENVIRONMENT="$LINT_VENV_DIR" uv sync --locked --extra dev --extra cpu
 CAE_LINT_VENV="$LINT_VENV_DIR" ./scripts/lint.sh            # bare run; judge by exit code
 ```
 
+pytest hides the GPU by default (`tests/conftest.py`); `CAE_TEST_GPU=1 python -m pytest`
+lets tests see it — only when no GPU job is running.
+
 Delegate bounded independent work when useful, with clear ownership and enough
 context to judge it. Inherit the selected model unless the task warrants another;
 there is no fixed worker count or requirement to predesign every implementation.

@@ -22,6 +22,14 @@ The regime is printed on EVERY run, so a capped session is never mistaken for a
 slow one. ⚑ See ``pytest_terminal_summary`` below for why it is emitted there
 and not from ``pytest_report_header``.
 
+⚑⚑ PYTEST HIDES THE GPU BY DEFAULT (2026-12-03). Three times an agent's pytest,
+started without ``CUDA_VISIBLE_DEVICES=``, reached the real device while a GPU
+job was running; on 2026-12-02 one stopped the RL proof for nine hours. So the
+very first thing this file does is set ``CUDA_VISIBLE_DEVICES=""`` unless the
+operator opted in with ``CAE_TEST_GPU=1``, overriding a non-empty value and
+saying so. The regime is printed on the session's first lines and again at the
+end, with whether this process opened ``/dev/dxg`` (see ``gpu_regime_line``).
+
 The other resident here is the ``pytest_runtest_protocol`` hookwrapper at the
 bottom of the file — a guard against a different kind of shared state, the
 process-global repetition-fix encoder flag. Same placement argument: a conftest
@@ -44,9 +52,19 @@ from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import pytest
+# ⚑⚑ FIRST, before torch can initialise CUDA anywhere: hide the GPU unless opted
+# in. CUDA reads the mask when it initialises (lazily, on first use), not at
+# `import torch`, so this is in time even if a plugin imported torch already;
+# children inherit it. Values other than the opt-in never reach the device.
+_GPU_ENV = "CAE_TEST_GPU"
+_GPU_OPTED_IN = os.environ.get(_GPU_ENV, "").strip().lower() in {"1", "true", "yes"}
+_CUDA_MASK_BEFORE = os.environ.get("CUDA_VISIBLE_DEVICES")
+if not _GPU_OPTED_IN:
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
-from tests.serial_phase import runs_in_serial_phase
+import pytest  # noqa: E402 - after the GPU mask, on purpose
+
+from tests.serial_phase import runs_in_serial_phase  # noqa: E402
 
 if TYPE_CHECKING:
     # Type-only: the runtime lookup goes through `sys.modules` so that this
@@ -173,6 +191,46 @@ if _CAP is not None:
         # 848% came from, and that call above always lands, so this is a genuine
         # no-op rather than a swallowed failure.
         pass
+
+
+def gpu_regime_line(opted_in: bool = _GPU_OPTED_IN, before: str | None = _CUDA_MASK_BEFORE) -> str:
+    """The GPU regime of this session, as decided at the top of this file."""
+    if opted_in:
+        shown = "unset" if before is None else repr(before)
+        return f"GPU: allowed ({_GPU_ENV}=1; CUDA_VISIBLE_DEVICES {shown}, left alone)"
+    if before:
+        return (f"GPU: hidden (default; overrode CUDA_VISIBLE_DEVICES={before!r}) — "
+                f"set {_GPU_ENV}=1 to allow")
+    return f"GPU: hidden (default) — set {_GPU_ENV}=1 to allow"
+
+
+def gpu_device_fds(device: str = "/dev/dxg") -> list[str] | None:
+    """This process's fds that ARE the GPU device (by rdev, as the RL guard checks),
+    or None when the host has no such device. Stats only: nothing is opened."""
+    try:
+        target = os.stat(device).st_rdev
+    except OSError:
+        return None
+    held = []
+    for fd in os.listdir("/proc/self/fd"):
+        try:
+            st = os.stat(f"/proc/self/fd/{fd}")
+        except OSError:
+            continue
+        if st.st_rdev == target and (st.st_mode & 0o170000) == 0o020000:  # a character device
+            held.append(fd)
+    return held
+
+
+def gpu_device_line() -> str:
+    held = gpu_device_fds()
+    if held is None:
+        return "GPU device: no /dev/dxg on this host"
+    if not held:
+        return "GPU device: /dev/dxg not opened by this process"
+    return (f"GPU device: ⚑ /dev/dxg OPENED by this process (fd {', '.join(held)}). The RL guard treats that "
+            "as holding the GPU. On WSL2 a CUDA torch build opens it at the first backward() even with "
+            "the GPU hidden; run the suite with a CPU torch build (CI's) beside a GPU job")
 
 
 def thread_cap_regime_line() -> str:
@@ -321,6 +379,8 @@ def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
     when they wonder why the suite felt slow.
     """
     terminalreporter.write_line(thread_cap_regime_line())
+    terminalreporter.write_line(gpu_regime_line())
+    terminalreporter.write_line(gpu_device_line())
     terminalreporter.write_line(extension_freshness_line(_REPO_ROOT, os.environ))
 
 
@@ -739,6 +799,11 @@ def pytest_sessionstart(session: pytest.Session) -> None:
         problems = stale_extension_problems(_REPO_ROOT, os.environ)
         if problems:
             pytest.exit(stale_extension_message(problems), returncode=pytest.ExitCode.USAGE_ERROR)
+        # The GPU regime on the session's FIRST lines too, not only at the end. The
+        # terminal reporter exists by now (it is None in pytest_configure).
+        reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+        if reporter is not None:
+            reporter.write_line(gpu_regime_line())
     _SESSION_STATE["started"] = True
 
 

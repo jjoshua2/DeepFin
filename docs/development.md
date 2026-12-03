@@ -94,6 +94,15 @@ the regime, including under `-q`. Use `CAE_TEST_THREADS=auto` only on a dedicate
 runner or during a confirmed pause with no competing work; an explicit thread count
 is also supported. Invalid values retain the cap. In CI YAML, quote string values.
 
+`tests/conftest.py` also hides the GPU by default: it sets `CUDA_VISIBLE_DEVICES=""`
+before anything can initialise CUDA, overriding a non-empty value, unless
+`CAE_TEST_GPU=1` is set. The regime is printed on the session's first line and in the
+summary, with whether the process opened `/dev/dxg`. Use `CAE_TEST_GPU=1` only when
+no GPU job is running. On WSL2 a CUDA torch build still opens `/dev/dxg` at the first
+CPU `backward()` with the GPU hidden, and a GPU job's guard treats that as holding the
+GPU. Beside a GPU job, run the suite with a CPU torch build (the locked lint/CI
+environment).
+
 `validate.py cpu` spreads the suite across `pytest-xdist` processes when the thread
 setting is `auto`, as in CI, and stays in one process under the default cap. Override
 with `--workers N` or `CAE_TEST_WORKERS`. Files are the unit of distribution, so a
