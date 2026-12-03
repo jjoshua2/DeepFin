@@ -4294,6 +4294,7 @@ class WorkerSession:
             "mcts": str(mcts_type_arena),
             "mcts_simulations": int(mcts_sims_arena),
             "swap_sides": bool(swap_sides),
+            "draw_rule": str(stats.draw_rule),
         }
 
         out = self.arena_pending_dir / f"{ts}_{model_sha[:8]}_vs_{best_sha[:8]}_{stats.games}g.json"

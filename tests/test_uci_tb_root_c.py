@@ -90,6 +90,9 @@ class _FakeCExt:
         # each leaf gets (default 5: "no table", so leaves keep the net's WDL).
         self.leaf_calls: list[list[str]] = []
         self.leaf_code: Callable[[str], int] = lambda _fen: 5
+        # ``probe_dtz`` (positive-clock leaf wins/losses): None, "no DTZ
+        # table", unless a test scripts it.
+        self.leaf_dtz: Callable[[str], int | None] = lambda _fen: None
 
     def init(self, path: str) -> int:
         self.inits.append(path)
@@ -115,6 +118,9 @@ class _FakeCExt:
         fens = [cb.fen() for cb in boards]
         self.leaf_calls.append(fens)
         return bytes(self.leaf_code(f) for f in fens)
+
+    def probe_dtz(self, cboard) -> int | None:
+        return self.leaf_dtz(cboard.fen())
 
     def path(self) -> str | None:
         return self._path

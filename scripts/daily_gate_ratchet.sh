@@ -458,6 +458,8 @@ run_arena () {   # $1=reference  $2=series-label
     # `mixed_compile` plus the distinct values. An `ABOUT TO MIX
     # torch.compile` line in "$out" forecasts the splice; the row's
     # `mixed_compile` says whether the retry actually scored a pair.
+    # --draw-rule claimable (#1604): this series is read against every earlier
+    # day's banked rows, all played under the legacy claimable rule.
     timeout -k 20 "${budget}s" \
         python3 scripts/arena_standard.py \
         --candidate "$snap" --reference "$ref" \
@@ -465,6 +467,7 @@ run_arena () {   # $1=reference  $2=series-label
         --max-concurrent-games "$CONC" --report-every "$REPORT_EVERY" \
         --max-seconds "$inner" \
         $compile_arg --device cuda --seed 42 --resume \
+        --draw-rule claimable \
         --label "ratchet_${today}_iter${iter}_${series}" > "$out" 2>&1
     local rc=$?
     # The token recorded for this series if no row comes out of the log below.

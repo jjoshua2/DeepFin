@@ -115,8 +115,12 @@ def build_match_argv(
     pgn_out: Path | str,
     openings: Path | str | None = None,
     move_log_out: Path | str | None = None,
+    draw_rule: str,
 ) -> list[str]:
     """argv for one baseline-vs-candidate clock match via match_vs_uci.py.
+
+    ``draw_rule`` (#1604) is passed explicitly, so the match never inherits a
+    default the sweep did not record.
 
     Engine A is the baseline, engine B the candidate, so the PGN's White/Black
     headers carry the config labels and ``aggregate_pgn`` can attribute flags."""
@@ -130,6 +134,7 @@ def build_match_argv(
         "--clock-inc-ms", str(clock_inc_ms),
         "--games", str(games),
         "--max-plies", str(max_plies),
+        "--draw-rule", str(draw_rule),
         "--pgn-out", str(pgn_out),
     ]
     if openings is not None:
@@ -279,9 +284,10 @@ def format_summary(results: list[ConfigResult], *, baseline_label: str) -> str:
     return "\n".join(lines)
 
 
-def _result_record(r: ConfigResult, *, baseline_label: str) -> dict[str, object]:
+def _result_record(r: ConfigResult, *, baseline_label: str, draw_rule: str) -> dict[str, object]:
     ci = r.elo_ci95
     return {
+        "draw_rule": draw_rule,  # absent in a record from before #1604 = claimable
         "candidate": r.label,
         "baseline": baseline_label,
         "knobs": r.knobs,
@@ -342,6 +348,7 @@ def _run_one(
             pgn_out=pgn_out,
             openings=args.openings,
             move_log_out=move_log_out,
+            draw_rule=args.draw_rule,
         )
         if args.dry_run:
             print("[dry-run] " + " ".join(shlex.quote(a) for a in argv), flush=True)
@@ -380,6 +387,9 @@ def main() -> int:
     p.add_argument("--clock-inc-ms", type=int, default=100, help="increment per move (ms)")
     p.add_argument("--games", type=int, default=50, help="paired games per candidate")
     p.add_argument("--max-plies", type=int, default=300)
+    p.add_argument("--draw-rule", choices=("claimable", "threefold"), default="threefold",
+                   help="game-end draw rule handed to every match (#1604; match_vs_uci's default) and "
+                        "written into each --out record")
     p.add_argument("--openings", type=Path, default=None, help="FEN/EPD opening file (paired)")
     p.add_argument("--match-script", type=Path,
                    default=Path(__file__).with_name("match_vs_uci.py"),
@@ -414,7 +424,8 @@ def main() -> int:
     if args.out is not None:
         with args.out.open("a") as fh:
             for r in results:
-                fh.write(json.dumps(_result_record(r, baseline_label=baseline_label)) + "\n")
+                fh.write(json.dumps(_result_record(r, baseline_label=baseline_label,
+                                                   draw_rule=args.draw_rule)) + "\n")
     return 0 if validation_passed(results) else 1
 
 

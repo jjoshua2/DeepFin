@@ -72,7 +72,7 @@ def _capture(
     tmp_path: Path, opening: chess.Board, moves: tuple[str, ...],
     result: str, termination: str, *,
     mutate_row: dict | None = None, mutate_pgn: dict | None = None,
-    settings: dict | None = None,
+    settings: dict | None = None, tags: dict | None = None,
 ) -> tuple[bytes, bytes]:
     log_path = tmp_path / "games.jsonl"
     pgn_path = tmp_path / "games.pgn"
@@ -92,7 +92,7 @@ def _capture(
     ).hexdigest()
     with (
         GameLogWriter(log_path, driver="arena_standard", settings=config) as log,
-        ArenaPgnWriter(pgn_path, base_tags=TAGS) as pgn,
+        ArenaPgnWriter(pgn_path, base_tags=TAGS if tags is None else tags) as pgn,
     ):
         for half in (0, 1):
             candidate_white = half == 0
@@ -134,14 +134,14 @@ def _capture(
 
 def _verify(
     log: bytes, pgn: bytes, opening: chess.Board, tablebase: FakeWdlDtz,
-    *, settings: dict | None = None,
+    *, settings: dict | None = None, tags: dict | None = None,
 ):
     expected = ({**SETTINGS, "opening_plies": len(opening.move_stack)}
                 if settings is None else settings)
     return verify_strict_arena_history(
         log, pgn, expected_settings=expected,
         expected_openings={0: opening},
-        expected_pgn_tags=TAGS, candidate_name="candidate",
+        expected_pgn_tags=TAGS if tags is None else tags, candidate_name="candidate",
         reference_name="reference", candidate_search="cand-search",
         reference_search="ref-search", tablebase=tablebase,
         expected_opening_root_fen=opening.root().fen(),
@@ -385,3 +385,30 @@ def test_opening_and_max_ply_settings_bind_play(tmp_path: Path) -> None:
     )
     with pytest.raises(HistoryRefusal, match="stale or selected source/opening mismatch"):
         _verify(log, pgn, opening, FakeWdlDtz(), settings=too_short)
+
+
+@pytest.mark.parametrize("rule", ["threefold", "claimable"])
+def test_history_is_replayed_under_the_recorded_draw_rule(tmp_path: Path, rule: str) -> None:
+    # #1604: the opening already holds one knight cycle, so after three more
+    # plies a third occurrence is claimable and after four it is genuine. Each
+    # rule verifies exactly its own game length and refuses the other's.
+    opening = _knight_opening()
+    settings = {**SETTINGS, "opening_plies": 16, **({"draw_rule": rule} if rule == "threefold" else {})}
+    tags = {**TAGS, **({"DrawRule": rule} if rule == "threefold" else {})}
+    own, other = (("g1f3", "g8f6", "f3g1", "f6g8"), ("g1f3", "g8f6", "f3g1"))
+    if rule == "claimable":
+        own, other = other, own
+    log, pgn = _capture(tmp_path, opening, own, "1/2-1/2", "rules", settings=settings, tags=tags)
+    assert _verify(log, pgn, opening, FakeWdlDtz(), settings=settings, tags=tags).rules_games == 2
+    log, pgn = _capture(tmp_path, opening, other, "1/2-1/2", "rules", settings=settings, tags=tags)
+    with pytest.raises(HistoryRefusal, match=r"natural result differs|played after an adjudicable state"):
+        _verify(log, pgn, opening, FakeWdlDtz(), settings=settings, tags=tags)
+
+
+def test_a_threefold_history_without_its_pgn_tag_is_refused(tmp_path: Path) -> None:
+    opening = _knight_opening()
+    settings = {**SETTINGS, "opening_plies": 16, "draw_rule": "threefold"}
+    moves = ("g1f3", "g8f6", "f3g1", "f6g8")
+    log, pgn = _capture(tmp_path, opening, moves, "1/2-1/2", "rules", settings=settings)
+    with pytest.raises(HistoryRefusal, match="DrawRule"):
+        _verify(log, pgn, opening, FakeWdlDtz(), settings=settings)

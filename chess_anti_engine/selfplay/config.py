@@ -14,6 +14,7 @@ from chess_anti_engine.stockfish.wdl import (
     SEARCH_WDL_DRAW_PARAMETRIC_Q,
 )
 from chess_anti_engine.train.targets import DEFAULT_CATEGORICAL_BINS
+from chess_anti_engine.utils.claimable_outcome import DEFAULT_DRAW_RULE, DRAW_RULE_THREEFOLD, validate_draw_rule
 
 _LOG = logging.getLogger(__name__)
 
@@ -448,7 +449,22 @@ class GameConfig:
   # ply's simulation budget on every net-turn row. Compiled Gumbel path only.
     record_root_stats: bool = False
 
+  # Game-end draw rule (utils/claimable_outcome.DRAW_RULES, issue #1604).
+  # "threefold": drawn only once the position HAS occurred three times, or at
+  # clock 100 -- the rule the native C board ends every game on, so it is what
+  # the default (theoretical_wdl) route has always played. "claimable" (the
+  # strict rule50_match_v1 route's legacy rule): drawn as soon as the side to
+  # move COULD claim. Only the strict route reads it; the native route refuses
+  # "claimable" rather than accept and ignore it.
+    draw_rule: str = DEFAULT_DRAW_RULE
+
     def __post_init__(self) -> None:
+        validate_draw_rule(self.draw_rule)
+        if self.draw_rule != DRAW_RULE_THREEFOLD and self.syzygy_outcome_mode != "rule50_match_v1":
+            raise ValueError(
+                f"draw_rule={self.draw_rule!r} needs syzygy_outcome_mode='rule50_match_v1': the native "
+                "route ends games on the C board's genuine threefold / clock-100 rule only"
+            )
         if self.policy_row_retention not in ("legacy", "all_eligible"):
             raise ValueError("policy_row_retention must be 'legacy' or 'all_eligible'")
         if int(self.sf_label_nodes_cap or 0) > 0 and not self.sf_wdl_use_cp_logistic:

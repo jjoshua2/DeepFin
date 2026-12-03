@@ -16,12 +16,19 @@ import os
 from pathlib import Path
 import platform
 import re
+import hashlib
 import shlex
 import statistics
 import subprocess
 import sys
 import tempfile
 import time
+
+if __package__:
+    from . import test_impact
+else:
+    # Direct script execution puts scripts/ on sys.path; package imports use the branch above.
+    import test_impact  # pyright: ignore[reportImplicitRelativeImport]
 
 ROOT = Path(__file__).resolve().parents[1]
 # Path of a file listing, one per line, the test files tests/conftest.py deselects.
@@ -72,6 +79,11 @@ RECORD_TESTS = (
 SHARD_DURATIONS = "tests/ci_file_durations.json"
 # One xdist second costs this much wall time next to one serial-phase second.
 XDIST_WEIGHT = 0.25
+# A pull request's scoped suite gets the fewest shards (at most MAX_SHARDS) whose
+# predicted longest shard fits this many seconds: fewer jobs queue less behind
+# other runs for the plan's concurrent-job limit. The full suite always gets MAX_SHARDS.
+MAX_SHARDS = 10
+SCOPED_SHARD_TARGET_SECONDS = 180.0
 THREAD_VARS = (
     "OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS",
     "NUMEXPR_NUM_THREADS", "VECLIB_MAXIMUM_THREADS",
@@ -166,13 +178,53 @@ def assign_shards(files: Iterable[str], durations: Mapping[str, Mapping[str, flo
     return [sorted(shard) for shard in shards]
 
 
-def shard_files(root: Path, index: int, count: int) -> list[str]:
-    """The test files of shard ``index`` (1-based) of ``count``."""
+def shard_durations(root: Path) -> Mapping[str, Mapping[str, float]]:
     try:
         durations = json.loads((root / SHARD_DURATIONS).read_text(encoding="utf-8"))
-        return assign_shards(shard_universe(root), durations, count)[index - 1]
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"cannot read {SHARD_DURATIONS}: {exc}") from exc
+    if not isinstance(durations, dict):
+        raise RuntimeError(f"cannot read {SHARD_DURATIONS}: not a JSON object")
+    return durations
+
+
+def shard_files(root: Path, index: int, count: int, universe: list[str] | None = None) -> list[str]:
+    """The test files of shard ``index`` (1-based) of ``count``, over ``universe`` (default: every test file)."""
+    files = shard_universe(root) if universe is None else universe
+    try:
+        return assign_shards(files, shard_durations(root), count)[index - 1]
     except (AttributeError, TypeError, ValueError) as exc:
         raise RuntimeError(f"cannot read {SHARD_DURATIONS}: {exc}") from exc
+
+
+def plan_shard_count(files: list[str], durations: Mapping[str, Mapping[str, float]], scoped: bool,
+                     max_shards: int = MAX_SHARDS, target: float = SCOPED_SHARD_TARGET_SECONDS) -> int:
+    """How many parallel jobs to split ``files`` over.
+
+    The full suite (``scoped`` false) always uses ``max_shards``. A scoped suite
+    uses the fewest shards whose predicted longest shard is at most ``target``
+    seconds, never more shards than files, and at least one.
+    """
+    if not scoped:
+        return max_shards
+    serial, xdist = durations.get("serial", {}), durations.get("xdist", {})
+    known = [float(value) for value in (*serial.values(), *xdist.values())]
+    median = statistics.median(known) if known else 1.0
+    for count in range(1, max(1, min(max_shards, len(files))) + 1):
+        loads = []
+        for shard in assign_shards(files, durations, count):
+            in_serial = [float(serial.get(name, 0.0)) if name in serial or name in xdist else median
+                         for name in shard]
+            in_xdist = [float(xdist.get(name, 0.0)) for name in shard]
+            loads.append(shard_cost(sum(in_serial), sum(in_xdist), max(in_xdist, default=0.0)))
+        if max(loads, default=0.0) <= target:
+            return count
+    return max(1, min(max_shards, len(files)))
+
+
+def scope_digest(files: Iterable[str]) -> str:
+    """A short fingerprint of a test-file selection, so every shard can prove it planned the same one."""
+    return hashlib.sha256("".join(f"{name}\n" for name in sorted(files)).encode("utf-8")).hexdigest()[:16]
 
 
 def shard_exit_code(codes: list[int], any_selected: bool) -> int:
@@ -449,28 +501,73 @@ def preflight(suite: str, backend: str, require_cpu_wheel: bool) -> None:
             raise RuntimeError(f"{name}: expected {backend}, found {actual}; rebuild the intended slider arm")
 
 
-def apply_change_scope(env: dict[str, str], changed_vs: str | None, workdir: Path) -> frozenset[str]:
+def change_scope(changed_vs: str | None, environ: Mapping[str, str],
+                 impact: bool = True) -> tuple[frozenset[str] | None, str]:
+    """The test files the change set cannot affect, or ``(None, reason)`` to run everything.
+
+    ``scripts/test_impact.py`` follows imports and file references across the
+    tree and refuses any change set it cannot follow; the script-only rule above
+    is older and narrower. A file either rule skips is skipped. No pull request,
+    a git failure or a change the impact map refuses runs everything. With
+    ``impact`` false only the script-only rule applies: a CI shard that has no
+    plan to check against keeps the selection it had before planning existed.
+    """
+    files, reason = changed_files(changed_vs, environ)
+    if files is None:
+        return None, reason
+    if not impact:
+        return script_test_deselection(files, ROOT)
+    impact_deselected, impact_reason = test_impact.impact_deselection(files, ROOT)
+    if impact_deselected is None:
+        return None, impact_reason
+    script_only, _ = script_test_deselection(files, ROOT)
+    return impact_deselected | (script_only or frozenset()), f"{len(files)} changed files; {impact_reason}"
+
+
+def apply_change_scope(env: dict[str, str], changed_vs: str | None, workdir: Path,
+                       impact: bool = True) -> frozenset[str]:
     """Compute the deselection once and hand pytest its file list; print the outcome.
 
-    Returns the deselected test files (empty when scoping is off).
+    Returns the deselected test files (empty when scoping is off). ``impact`` is
+    passed to :func:`change_scope`.
 
     Every pytest process (each xdist worker and the serial phase) only reads
     the list, so the rule runs once per validation.
     """
-    files, reason = changed_files(changed_vs, os.environ)
-    deselected = None
-    if files is not None:
-        deselected, reason = script_test_deselection(files, ROOT)
-    if files is None or deselected is None:
+    deselected, reason = change_scope(changed_vs, os.environ, impact)
+    if deselected is None:
         print(f"change scoping: off ({reason}); running every test file", flush=True)
         return frozenset()
-    print(f"change scoping: on ({reason}); deselecting {len(deselected)} unaffected script-only "
-          "test files", flush=True)
+    print(f"change scoping: on ({reason}); deselecting {len(deselected)} unaffected test files", flush=True)
     if deselected:
         listing = workdir / "deselected-test-files.txt"
         listing.write_text("".join(f"{path}\n" for path in sorted(deselected)), encoding="utf-8")
         env[DESELECT_LIST_ENV] = str(listing)
     return deselected
+
+
+def scoped_selection(changed_vs: str | None) -> tuple[list[str], bool, str]:
+    """``(test files to run, whether change scoping removed any, reason)``."""
+    universe = shard_universe(ROOT)
+    deselected, reason = change_scope(changed_vs, os.environ)
+    if deselected is None:
+        return universe, False, reason
+    return [name for name in universe if name not in deselected], True, reason
+
+
+def print_plan(changed_vs: str | None) -> int:
+    """CI's ``classify`` job: the scoped selection's size, shard count and fingerprint.
+
+    Prints ``key=value`` lines for ``$GITHUB_OUTPUT`` on stdout and a summary on
+    stderr. Needs only the standard library: no torch, no build.
+    """
+    selected, scoped, reason = scoped_selection(changed_vs)
+    count = plan_shard_count(selected, shard_durations(ROOT), scoped)
+    print(f"change scoping: {'on' if scoped else 'off'} ({reason}); {len(selected)} test files "
+          f"in {count} shards", file=sys.stderr, flush=True)
+    print(f"scoped={'true' if scoped else 'false'}\nselected={len(selected)}\nshards={count}\n"
+          f"matrix={json.dumps(list(range(1, count + 1)))}\ndigest={scope_digest(selected)}", flush=True)
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -489,17 +586,34 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--report-dir", type=Path, default=Path("artifacts/validation"),
                         help="JUnit XML directory, relative to the checkout unless absolute; one file per suite.")
     parser.add_argument("--changed-vs", metavar="REF",
-                        help="cpu suite: skip script-only test files that the changes since the merge base "
-                             "with REF (plus uncommitted and untracked files) cannot affect, as CI does on a "
-                             "pull request. See docs/development.md.")
+                        help="cpu suite: skip the test files that the changes since the merge base with REF "
+                             "(plus uncommitted and untracked files) cannot affect, as CI does on a pull "
+                             "request. See docs/development.md.")
     parser.add_argument("--shard", metavar="K/N",
                         help="cpu suite: run only the test files of shard K of N (both phases). The N shards "
                              "partition every test file; CI runs them as parallel jobs.")
+    parser.add_argument("--plan", action="store_true",
+                        help="cpu suite: print the change-scoped selection's size, shard count and fingerprint "
+                             "as key=value lines (CI's classify job) and exit; needs no torch.")
+    parser.add_argument("--expect-scope", metavar="DIGEST",
+                        help="with --shard: shard only the change-scoped selection, and fail unless its "
+                             "fingerprint equals DIGEST (the --plan output), so every shard splits one selection.")
     args = parser.parse_args(argv)
     if args.changed_vs and args.suite != "cpu":
         parser.error("--changed-vs applies only to the cpu suite")
+    if args.plan:
+        if args.suite != "cpu" or args.shard is not None:
+            parser.error("--plan applies only to the cpu suite, without --shard")
+        try:
+            return print_plan(args.changed_vs)
+        except (OSError, RuntimeError) as exc:
+            print(f"planning failed: {exc}", file=sys.stderr, flush=True)
+            return 1
+    if args.expect_scope is not None and args.shard is None:
+        parser.error("--expect-scope applies only with --shard")
     shard: tuple[int, int] | None = None
     any_selected = True
+    run_pytest = True
     selected: list[str] = []
     if args.shard is not None:
         if args.suite != "cpu":
@@ -547,7 +661,23 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"compile_cache={cache_root} CXX={env.get('CXX', 'PATH default')} "
                       "compile_threads=1 MAX_JOBS=1", flush=True)
             preflight(args.suite, backend, args.require_cpu_wheel)
-            if shard is not None:
+            if shard is not None and args.expect_scope is not None:
+                # Shard the change-scoped selection itself; every shard must have planned the same one.
+                universe, scoped, reason = scoped_selection(args.changed_vs)
+                print(f"change scoping: {'on' if scoped else 'off'} ({reason}); {len(universe)} test files "
+                      f"in {shard[1]} shards", flush=True)
+                if scope_digest(universe) != args.expect_scope:
+                    raise RuntimeError(f"this shard's selection ({scope_digest(universe)}) differs from the plan's "
+                                       f"({args.expect_scope}); rerun the workflow")
+                selected = shard_files(ROOT, *shard, universe=universe)
+                print(f"shard {shard[0]}/{shard[1]}: {len(selected)} test files", flush=True)
+                if not selected and not scoped:
+                    raise RuntimeError(f"shard {shard[0]}/{shard[1]} has no test files")
+                any_selected = run_pytest = bool(selected)
+                for phase in (command, serial_command):
+                    if phase is not None:
+                        phase.extend(selected)
+            elif shard is not None:
                 # Explicit paths, so each shard collects only its own files.
                 selected = shard_files(ROOT, *shard)
                 print(f"shard {shard[0]}/{shard[1]}: {len(selected)} test files", flush=True)
@@ -556,15 +686,20 @@ def main(argv: list[str] | None = None) -> int:
                 for phase in (command, serial_command):
                     if phase is not None:
                         phase.extend(selected)
-            if args.suite == "cpu":
+            if args.suite == "cpu" and args.expect_scope is None:
                 scope_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="deepfin-scope-")))
-                deselected = apply_change_scope(env, args.changed_vs, scope_dir)
+                # A shard without a plan (CI's `classify` failed) keeps the script-only rule
+                # alone: the gate's serial-phase check assumes a nearly whole suite.
+                deselected = apply_change_scope(env, args.changed_vs, scope_dir, shard is None)
                 if shard is not None:
                     any_selected = any(name not in deselected for name in selected)
-            print(f"executing: {shlex.join(command)}", flush=True)
-            result = subprocess.run(command, cwd=ROOT, env=parallel_environment(env) if xdist else env, check=False)
-            code = result.returncode
-            if serial_command is not None:
+            if not run_pytest:
+                code = shard_exit_code([], any_selected)
+            else:
+                print(f"executing: {shlex.join(command)}", flush=True)
+                code = subprocess.run(command, cwd=ROOT, env=parallel_environment(env) if xdist else env,
+                                      check=False).returncode
+            if run_pytest and serial_command is not None:
                 # Always run it: a failure in one phase must not hide the other's.
                 print(f"executing: {shlex.join(serial_command)}", flush=True)
                 serial_code = subprocess.run(serial_command, cwd=ROOT, env=env, check=False).returncode
@@ -572,7 +707,7 @@ def main(argv: list[str] | None = None) -> int:
                     code = shard_exit_code([code, serial_code], any_selected)
                 else:
                     code = code or serial_code
-            elif shard is not None:
+            elif run_pytest and shard is not None:
                 code = shard_exit_code([code], any_selected)
     except (ImportError, OSError, RuntimeError) as exc:
         print(f"validation preflight/launch failed: {exc}", file=sys.stderr, flush=True)

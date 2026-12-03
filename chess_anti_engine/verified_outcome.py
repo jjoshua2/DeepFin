@@ -110,6 +110,7 @@ class VerifiedOutcomeVerifier:
         from chess_anti_engine.moves import index_to_move_strict
         from chess_anti_engine.moves.encode import checked_action_id
         from chess_anti_engine.selfplay.finalize import _stable_game_id
+        from chess_anti_engine.utils.claimable_outcome import outcome_for_rule, recorded_draw_rule
         from chess_anti_engine.utils.syzygy_config import validate_selfplay_syzygy
 
         require(not self.closed, 'verification handle closed')
@@ -150,13 +151,14 @@ class VerifiedOutcomeVerifier:
                 move_trace=','.join(str(x) for x in a['played_move_indices']), result=a['result'], total_plies_played=a['total_plies']), 'native game content ID')
         raw_witness = a['tablebase_witness']
         require(raw_witness is not None, 'missing strict witness')
-        actual = self.owner.resolve(board, move_offset=len(a['played_move_indices']))
+        draw_rule = recorded_draw_rule(cfg)  # a config written before the field: the legacy claimable rule
+        actual = self.owner.resolve(board, move_offset=len(a['played_move_indices']), draw_rule=draw_rule)
         require(canonical(raw_witness) == canonical(actual), 'actual strict resolve/rawclasses/history/assets differ from witness')
         require(actual.mode == 'rule50_match_v1' and actual.max_pieces == 6 and
                 actual.asset_inventory_sha256 == self.owner.asset_inventory_sha256, 'witness mode/capacity/assets')
         require(a['tablebase_rescore_result'] is None and a['result'] == a['resolved_result'] == actual.result,
                 'theoretical rescore contamination/result mismatch')
-        natural = board.outcome(claim_draw=True)
+        natural = outcome_for_rule(board, draw_rule)
         if actual.origin == 'NATURAL':
             require(natural is not None and natural.result() == a['natural_result'] == a['result'] != '*' and
                     a['resolution'] == 'natural', 'natural wire/rules mismatch')

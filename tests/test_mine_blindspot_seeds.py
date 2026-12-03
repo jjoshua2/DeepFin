@@ -439,7 +439,7 @@ def _history_game(
     names = ("deepfin_v1", "Cheese") if deepfin == chess.WHITE else ("Cheese", "deepfin_v1")
     text = io.StringIO()
     match._write_pgn_game(text, record=record, event="t", white_name=names[0],
-                          black_name=names[1], round_name="7")
+                          black_name=names[1], round_name="7", draw_rule="threefold")
     game = chess.pgn.read_game(io.StringIO(text.getvalue()))
     assert game is not None
     assert not game.errors
