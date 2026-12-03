@@ -2342,8 +2342,16 @@ class SearchWorker:
         allowed_root_indices: set[int] | None = None,
         note: str | None = None,
         lead_move: str | None = None,
+        after_line: str | None = None,
     ) -> None:
         """Emit one or more ``info`` lines, one per top-ranked PV.
+
+        ``after_line`` (a move the caller has already reported as ``multipv
+        1`` from outside this tree -- a carried mate): emit only ``multipv
+        2..N``, this tree's lines ranked as an in-search set led by that move
+        ranks them, minus that move's own line, and only lines whose first
+        move this tree searched (an unvisited child's Q is the default, not a
+        searched score). Fewer such moves, fewer lines; none, no lines.
 
         ``note`` (e.g. the tree-full stop reason) is appended to the first
         line's ``string`` field, so it reaches the GUI log next to the PV.
@@ -2362,7 +2370,7 @@ class SearchWorker:
         assert self._root_id is not None
         # A ponder phase ranks the predicted reply first (`run`'s
         # ``info_lead_move``); otherwise the final emission's ``lead_move``.
-        rank_lead = getattr(self, "_info_lead_move", None) or lead_move
+        rank_lead = after_line or getattr(self, "_info_lead_move", None) or lead_move
         lead_action = None if rank_lead is None else _uci_to_index(board, rank_lead)
         escape: int | None = None
         if rank_lead is None:
@@ -2375,10 +2383,23 @@ class SearchWorker:
             if escape is None:
                 played = self._played_root_action(board, allowed_root_indices)
                 lead_action = played if played >= 0 else None
+        width = self._multi_pv
+        if after_line is not None:
+            # Rank the searched others only: the order of an in-search set led
+            # by ``after_line``, minus that line, renumbered after it.
+            actions, visits = self._tree.get_children_visits(self._root_id)
+            allowed_root_indices = {
+                int(a) for a, v in zip(actions.tolist(), visits.tolist(), strict=True)
+                if v > 0 and int(a) != lead_action
+                and (allowed_root_indices is None or int(a) in allowed_root_indices)
+            }
+            if not allowed_root_indices or width < 2:
+                return
+            width, lead_action = width - 1, None
         lines = _multipv_lines(
             self._tree,
             self._root_id,
-            self._multi_pv,
+            width,
             root_q,
             allowed_root_indices=allowed_root_indices,
             lead_action=lead_action,
@@ -2388,12 +2409,15 @@ class SearchWorker:
             # move alone, scored as the exact draw it is (below).
             shifted = [(rank + 1, q, pv) for rank, q, pv in lines]
             lines = [(1, 0.0, [escape]), *shifted[:max(1, self._multi_pv) - 1]]
+        if after_line is not None:
+            lines = [(rank + 1, q, pv) for rank, q, pv in lines]
         if not lines:
             return
-        key = _pv_info_key(self._tree, self._root_id, total_nodes, lines)
-        if lead_move is not None and not self._is_new_pv_emission(key):
-            return
-        self._last_pv_info_key = key
+        if after_line is None:
+            key = _pv_info_key(self._tree, self._root_id, total_nodes, lines)
+            if lead_move is not None and not self._is_new_pv_emission(key):
+                return
+            self._last_pv_info_key = key
         emit_multipv = self._multi_pv > 1
         tbhits = tb_probe.hits if tb_probe is not None else 0
         draw_rate = (
@@ -5270,6 +5294,17 @@ class SearchWorker:
                 hashfull=self._hashfull_permille(),
                 seldepth=max(self._seldepth, len(carried_mate.pv)),
             )
+            if self._multi_pv > 1 and self._tree is not None and self._root_id is not None:
+                # MultiPV 2..N (#1700): the fresh tree's searched lines, ranked
+                # as the in-search set after the loss (led by the carried
+                # move) ranks them. The lost tree's other lines went with it,
+                # and a move the fresh tree has not searched has no score.
+                self._emit_pv_info(
+                    info_cb, board, float(last_value), total_nodes,
+                    deadline.elapsed_ms(), tb_probe,
+                    allowed_root_indices=allowed_root_indices,
+                    after_line=carried_mate.uci,
+                )
         elif info_cb is not None and self._drawing_escape_uci is not None:
             # The drawing escape is not a tree child, so the PV lines cannot
             # lead with it: report it on its own line, matching bestmove.
