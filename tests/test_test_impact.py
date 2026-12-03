@@ -287,3 +287,8 @@ def test_a_directory_a_main_only_test_reads_is_not_a_direct_dependency(tmp_path:
     slow = {"tests/test_walks_scripts.py"}
     assert "tests/test_walks_scripts.py" in _kept(root, ["scripts/tool.py"])
     assert "tests/test_walks_scripts.py" not in _kept_main_only(root, ["scripts/tool.py"], slow)
+
+
+def test_a_main_only_test_whose_direct_dependency_was_deleted_still_runs(tmp_path: Path) -> None:
+    root = _tree(tmp_path, {**_PACKAGE, "tests/test_slow.py": "import chess_anti_engine.gone\n"})
+    assert "tests/test_slow.py" in _kept_main_only(root, ["chess_anti_engine/gone.py"], {"tests/test_slow.py"})

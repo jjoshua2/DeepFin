@@ -74,7 +74,7 @@ RECORD_TESTS = (
     "tests/test_verify_evidence_stamps.py",
 )
 # Slow test files that a pull request runs only when it touches them directly:
-# when it changes the file itself, or a file the test imports or names, a package
+# when it changes the file itself, or a source file the test imports or names, a package
 # those imports execute, or what its conftest.py imports
 # (scripts/test_impact.py impact_deselection). Otherwise they run on main only,
 # in the full suite of every push, and a break they alone would catch shows up
@@ -562,7 +562,8 @@ def apply_change_scope(env: dict[str, str], changed_vs: str | None, workdir: Pat
     if deselected is None:
         print(f"change scoping: off ({reason}); running every test file", flush=True)
         return frozenset()
-    print(f"change scoping: on ({reason}); deselecting {len(deselected)} unaffected test files", flush=True)
+    print(f"change scoping: on ({reason}); deselecting {len(deselected)} test files (unaffected, or main-only "
+          "and not touched directly)", flush=True)
     if deselected:
         listing = workdir / "deselected-test-files.txt"
         listing.write_text("".join(f"{path}\n" for path in sorted(deselected)), encoding="utf-8")
@@ -611,8 +612,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="JUnit XML directory, relative to the checkout unless absolute; one file per suite.")
     parser.add_argument("--changed-vs", metavar="REF",
                         help="cpu suite: skip the test files that the changes since the merge base with REF "
-                             "(plus uncommitted and untracked files) cannot affect, as CI does on a pull "
-                             "request. See docs/development.md.")
+                             "(plus uncommitted and untracked files) cannot affect, and MAIN_ONLY_TESTS they "
+                             "do not touch directly, as CI does on a pull request. See docs/development.md.")
     parser.add_argument("--shard", metavar="K/N",
                         help="cpu suite: run only the test files of shard K of N (both phases). The N shards "
                              "partition every test file; CI runs them as parallel jobs.")

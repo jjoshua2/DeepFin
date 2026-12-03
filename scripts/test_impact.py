@@ -443,10 +443,10 @@ def impact_deselection(
     """Test files (``tests/**/test_*.py``, ``*_test.py``) that ``changed`` cannot affect.
 
     A test file in ``main_only`` is deselected too unless the change set touches
-    it directly: the file itself, or a file it depends on with nothing in
-    between (what it imports or names, the packages those imports execute, and
-    what its ``conftest.py`` imports). A directory it reads is not a direct
-    dependency. ``(None, reason)`` when the change set needs every test.
+    it directly: the file itself, or a source file it depends on with nothing
+    in between (what it imports or names, the packages those imports execute,
+    and what its ``conftest.py`` imports). A directory it reads, ``docs/`` and
+    top-level ``*.md`` files included, is not a direct dependency. ``(None, reason)`` when the change set needs every test.
     """
     seeds, dirs, reason = classify_changes(changed)
     if reason is not None:
