@@ -64,6 +64,9 @@ amendment)" where they sit.
   still reads, with that leg's missing share 1.
 - **When `git_sha` is read.** The checkout *must* stay at the pin for the whole leg; the passage read as though it
   does. "Conservative" is spelled out.
+- **Carried trees (#1593's final review, M3).** "What the arena cannot see" now states that in a carried-tree run the
+  two arms also differ in TT reuse, and that any carried-tree comparison of the two rules must bank `tt_stats()` per
+  arm. The first amendment said so only for the next step's collect. This arena's cold trees are unaffected.
 
 The deciding yardstick, its commands, the pre-committed rule, R2d's statistic D and its threshold are unchanged.
 
@@ -202,6 +205,11 @@ Intervals are Wilson 95 % over roots.
   neither `tree` nor `root_node_ids` (`arena_standard.py`, the `tree_reuse` field). So #1593's carried-tree machinery
   is not exercised in either arm: the reuse invalidation, the same-ply reuse guard and the rebuild on a rule change.
   The rule itself acts at every root that has game history.
+  (Added 2026-12-03, fifth amendment.) Nor is the larger TT difference that carried trees bring. In a carried-tree
+  run the two arms also differ in TT reuse: the in-tree arm refuses donors in the old subtree that a narrowed or
+  renumbered fresh root leaves, and under other games' roots in a tree shared across games, which the default arm
+  takes ("Where it is large: carried trees", below). So any carried-tree comparison of the two rules confounds the
+  rule with less TT reuse in the in-tree arm, and must bank `tt_stats()` per arm.
 - **TT reuse: a second difference between the seats** (added 2026-12-02, first amendment). Under `in_tree_twofold`,
   `gss_prepare_batch` refuses a TT donor outside the querying board's own root subtree (`tt_donor_in_root_subtree` in
   `_mcts_tree.c`; counted as `context_reject`, and the leaf is evaluated instead). The default rule has no such check.
@@ -215,8 +223,9 @@ Intervals are Wilson 95 % over roots.
     which still accepted such donors. That harness used a hashed policy, a material value and 40 constructed or
     random-game positions, so R2d measures the real rate.
   - **Where it is large: carried trees.** In the same review's narrowed-fresh-root harness, the default rule made
-    100–1,062 TT reuses per 40-position configuration and the in-tree rule 0. That matters for the next step's collect
-    comparison (below), not for this arena.
+    100–1,062 TT reuses per 40-position configuration and the in-tree rule 0. That matters for any carried-tree
+    comparison, such as the next step's collect (below), not for this arena (amended 2026-12-03, fifth amendment; it
+    read "for the next step's collect comparison").
   - **Confound line.** The arm is the option as merged: the in-tree terminal rule plus its TT refusal. The Elo verdict
     is for that package, which is also what an adoption would ship. It is credited to the terminal rule alone only
     under R2d's attribution rule (below). The difference is recorded with the readout, not corrected for.
