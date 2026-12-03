@@ -520,63 +520,101 @@ the variable lines at the top of a block, and only those, if you use other paths
      - a `train.sh` observer;
      - a Ray process;
      - a listener on port 45453.
-   - **The stop block** sends TERM only to this run's processes, by PID: the driver, processes naming the
-     server root, and the observers. It leaves Ray to `ray stop`, the same call `train.sh:436` makes. It
-     prints `STOPPED` only after the same check finds nothing. Anything left is listed, to stop by hand by
-     PID; nothing is pattern-killed.
+   - **Refusing is broad; signalling is narrow.** The liveness check above matches any command line that
+     merely *mentions* a server root or an observer script, plus Ray host-wide. Refusing too often is
+     safe: close the editor or `tail`, or wait for the other Ray job. **Signals use narrower rules**, so the
+     stop block never touches a stray shell, an editor, a `grep`, an agent's waiter or another Ray job.
+   - **The stop block** (an owner step) does **not** call `train.sh stop`, whose `pkill -9 -f 'ray::'` and
+     `'raylet'` (`train.sh:438-439`) and bare `ray stop` (`:436`) are host-wide. #1690 fixes that code. The
+     block sends TERM to exactly:
+     - every process in the **driver's session**: `train.sh` starts the driver with `setsid`, and the
+       server, broker, workers and the Ray processes it spawns inherit that session. The session id is the
+       PID in `/tmp/chess_training.pid`. If that PID is alive but is not a `-m chess_anti_engine.run`
+       driver, the block refuses.
+     - any process whose **parsed argv** has `-m chess_anti_engine.server.run_server`,
+       `.inference` or `.worker` **and** an argument **value** (`--server-root`, `--password-file`,
+       `--shared-cache-dir`) equal to, or under, this run's server root. This catches orphans that left
+       the session.
+     - `train.sh`'s observers, by **exact** argv (`bash scripts/watchdog_loop.sh` etc.) and cwd in the
+       deploy or live checkout.
+   - Workers go first, given up to 90 s for their SIGTERM handler to suspend in-flight games (what
+     `train.sh stop`'s drain does). The block prints `STOPPED` only when that set is empty and port 45453
+     is free. Anything left is listed, to stop by hand by PID. No signal is sent by pattern, and Ray is
+     never stopped host-wide.
+   - The fake-tree test (transcript on #1675) has decoys that must survive and do:
+     - `tail -f <root>/server/server.log`;
+     - a process mentioning `scripts/watchdog_loop.sh`;
+     - a worker of another run's server root.
+
+     Killed: a stand-in driver's child in the driver's session, an orphaned server matched by parsed
+     argv, and an exact-argv observer.
      ```bash
      bash <<'EOF'
      set -euo pipefail
      DEPLOY=/home/josh/projects/chess-worktrees/deploy-main
-     refuse() { echo "REFUSE: $*" >&2; exit 2; }
+     LIVE_CHECKOUT=/home/josh/projects/chess
      ROOTS="/home/josh/projects/chess/runs/pbt2_small/server /home/josh/chess-artifacts/runs/pbt2_small_resume/server"
      PORT=45453
      PIDFILE=/tmp/chess_training.pid
-     SELF=" $$ "; q=$$   # this shell and its ancestors are never "of this run"
+     SELF=" $$ "; q=$$   # this shell and its ancestors are never signalled
      while [ "$q" -gt 1 ]; do q=$(sed 's/.*) //' "/proc/$q/stat" | cut -d' ' -f2); SELF="$SELF$q "; done
-     own_pids() {  # this run's processes: the driver (pid file); server, broker and workers (their argv names a server root); train.sh's observers
-       if [ -s "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then cat "$PIDFILE"; fi
+     sid() { sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f4; }
+     argv() { tr '\0' ' ' 2>/dev/null < "/proc/$1/cmdline" | cut -c1-150; }
+     has_module() {  # $1 pid, $2 module: the parsed argv holds the element "-m" followed by exactly $2
+       local A=() i
+       mapfile -d '' -t A 2>/dev/null < "/proc/$1/cmdline" || return 1
+       for ((i = 0; i + 1 < ${#A[@]}; i++)); do [ "${A[i]}" = -m ] && [ "${A[i+1]}" = "$2" ] && return 0; done
+       return 1
+     }
+     names_root() {  # $1 pid: an argv VALUE (not a substring of the line) is a server root or a file under one
+       local A=() i r
+       mapfile -d '' -t A 2>/dev/null < "/proc/$1/cmdline" || return 1
+       for ((i = 0; i + 1 < ${#A[@]}; i++)); do
+         case "${A[i]}" in --server-root|--password-file|--shared-cache-dir)
+           for r in $ROOTS; do case "${A[i+1]}" in "$r"|"$r"/*) return 0 ;; esac; done ;;
+         esac
+       done
+       return 1
+     }
+     targets() {  # what this block signals; each rule is narrow, nothing is a pattern over the command line
+       local D="" d p m
+       if [ -s "$PIDFILE" ]; then D=$(cat "$PIDFILE"); fi
        for d in /proc/[0-9]*; do
-         case "$SELF" in *" ${d#/proc/} "*) continue ;; esac
-         a=$(tr '\0' ' ' 2>/dev/null < "$d/cmdline") || continue
-         hit=0
-         for r in $ROOTS; do case "$a" in *"$r"*) hit=1 ;; esac; done
-         case "$a" in *scripts/watchdog_loop.sh*|*scripts/monitor_fen.sh*|*scripts/ratchet_loop.sh*) hit=1 ;; esac
-         if [ "$hit" = 1 ]; then echo "${d#/proc/}"; fi
+         p=${d#/proc/}
+         case "$SELF" in *" $p "*) continue ;; esac
+         if [ -n "$D" ] && [ "$(sid "$p")" = "$D" ]; then echo "$p"; continue; fi  # the driver's session (train.sh starts it with setsid)
+         for m in chess_anti_engine.server.run_server chess_anti_engine.inference chess_anti_engine.worker; do
+           if has_module "$p" "$m" && names_root "$p"; then echo "$p"; continue 2; fi  # orphaned server, broker, worker
+         done
+         case "$(tr '\0' ' ' 2>/dev/null < "$d/cmdline")" in
+           "bash scripts/watchdog_loop.sh "|"bash scripts/monitor_fen.sh "|"bash scripts/ratchet_loop.sh ")
+             case "$(readlink "$d/cwd")" in "$DEPLOY"|"$LIVE_CHECKOUT") echo "$p" ;; esac ;;  # train.sh's observers, exact argv
+         esac
        done | sort -u
      }
-     ray_pids() {  # Ray (host-wide: train.sh's own stop treats Ray the same way)
-       for d in /proc/[0-9]*; do
-         case "$SELF" in *" ${d#/proc/} "*) continue ;; esac
-         a=$(tr '\0' ' ' 2>/dev/null < "$d/cmdline") || continue
-         case "$a" in "ray::"*|*/raylet*|*" raylet "*) echo "${d#/proc/}" ;; esac
-       done | sort -u
-     }
-     require_stopped() {
-       P="$(own_pids) $(ray_pids)"
-       if [ -n "$(echo $P)" ] || [ -n "$(ss -Hltn "( sport = :$PORT )")" ]; then
-         for p in $P; do echo "  alive: $p $(tr '\0' ' ' 2>/dev/null < "/proc/$p/cmdline" | cut -c1-150)" >&2; done
-         [ -z "$(ss -Hltn "( sport = :$PORT )")" ] || echo "  port $PORT is still bound" >&2
-         refuse "processes of this run are alive; run the stop block first"
-       fi
-     }
-     cd "$DEPLOY"
-     ./scripts/train.sh stop   # drains workers, stops the driver, `ray stop` (train.sh:233-470); returns at once if the driver is already gone (train.sh:234-237)
-     ray stop > /dev/null 2>&1 || true   # the Ray shutdown train.sh:436 runs, here also when the driver was already gone
-     P=$(own_pids)
-     if [ -n "$P" ]; then
-       for p in $P; do echo "TERM $p $(tr '\0' ' ' 2>/dev/null < "/proc/$p/cmdline" | cut -c1-150)"; done
-       kill -TERM $P 2>/dev/null || true   # only processes of this run (see own_pids), never a pattern-kill
-       for _ in $(seq 60); do [ -z "$(own_pids)" ] && break; sleep 1; done
+     if [ -s "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null && ! has_module "$(cat "$PIDFILE")" chess_anti_engine.run; then
+       echo "REFUSE: PID $(cat "$PIDFILE") in $PIDFILE is alive but is not a chess_anti_engine.run driver: $(argv "$(cat "$PIDFILE")")" >&2; exit 2
      fi
-     P="$(own_pids) $(ray_pids)"
-     if [ -n "$(echo $P)" ] || [ -n "$(ss -Hltn "( sport = :$PORT )")" ]; then
-       for p in $P; do echo "  still alive: $p $(tr '\0' ' ' 2>/dev/null < "/proc/$p/cmdline" | cut -c1-150)" >&2; done
+     W=""; for p in $(targets); do if has_module "$p" chess_anti_engine.worker; then W="$W $p"; fi; done
+     if [ -n "$W" ]; then   # workers first: their SIGTERM handler suspends in-flight games (train.sh's drain)
+       for p in $W; do echo "TERM worker $p $(argv "$p")"; done
+       kill -TERM $W 2>/dev/null || true
+       for _ in $(seq 90); do A=""; for p in $W; do if kill -0 "$p" 2>/dev/null; then A=1; fi; done; [ -z "$A" ] && break; sleep 1; done
+     fi
+     P=$(targets)
+     if [ -n "$P" ]; then
+       for p in $P; do echo "TERM $p $(argv "$p")"; done
+       kill -TERM $P 2>/dev/null || true
+       for _ in $(seq 60); do [ -z "$(targets)" ] && break; sleep 1; done
+     fi
+     P=$(targets)
+     if [ -n "$P" ] || [ -n "$(ss -Hltn "( sport = :$PORT )")" ]; then
+       for p in $P; do echo "  still alive: $p $(argv "$p")" >&2; done
        [ -z "$(ss -Hltn "( sport = :$PORT )")" ] || echo "  port $PORT is still bound: $(ss -Hltnp "( sport = :$PORT )")" >&2
        echo "FAIL: not stopped; stop the listed PIDs by hand (kill <PID>), then rerun this block" >&2
        exit 1
      fi
-     echo "STOPPED: no driver, server, broker, worker, observer or Ray process, and port $PORT is free"
+     echo "STOPPED: nothing in the driver's session, no server/broker/worker naming this run's server root, no observer, port $PORT free"
      EOF
      ```
    - **What a wrong start leaves behind:** a new `experiment_state-*.json` and a checkpoint in
