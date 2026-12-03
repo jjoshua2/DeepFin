@@ -1,8 +1,10 @@
 """Disposable command spies only; no project imports or operational launches."""
 from pathlib import Path
 import os
+import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -18,6 +20,7 @@ class PbtStrictCleanup(unittest.TestCase):
         self.config = Path()
         self.log = Path()
         self.env: dict[str, str] = {}
+        self.release_on_kill = False
 
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
@@ -70,8 +73,9 @@ class PbtStrictCleanup(unittest.TestCase):
         gate.write_text('#!/bin/bash\nprintf "gate %s\\n" "$*" >> "$SPY_LOG"\n', encoding="utf-8")
         # The copied benchmark owns only an inert python3 spy. Observe kill
         # without signalling; wait reaps that spy in its owning fixture shell.
+        release = ' : > "$SPY_LOG.released";' if self.release_on_kill else ""
         body = (
-            'kill() { printf "kill %s\\n" "$*" >> "$SPY_LOG"; }\n'
+            'kill() { printf "kill %s\\n" "$*" >> "$SPY_LOG";' + release + ' }\n'
             'wait() { builtin wait "$@"; local rc=$?; '
             'printf "wait %s\\n" "$*" >> "$SPY_LOG"; return "$rc"; }\n'
             'export -f kill wait\nexec bash "$1"\n'
@@ -112,10 +116,23 @@ class PbtStrictCleanup(unittest.TestCase):
         self.assert_cleanup(1)
 
     def test_cleanup_signals_only_the_childs_session(self) -> None:
-        # The child lingers (a real 2 s sleep after logging), so its session is
-        # non-empty at cleanup: it gets TERM by PID (then KILL if still there; the kill
-        # spy does not actually signal), and nothing else is signalled.
-        self.spy("python3", 'printf "python\\n" >> "$SPY_LOG"\nexec /bin/sleep 2\n')
+        # The child lingers until the cleanup signals it, so its session is
+        # non-empty at cleanup: it gets TERM by PID (then KILL if still there), and
+        # nothing else is signalled. The kill spy does not actually signal; it
+        # releases the child through a marker file instead. ⚑ Not a wall-clock
+        # linger: a real 2 s sleep here was gone before cleanup on a stalled CI
+        # runner (#1716), and the test then saw no kill. The 30 s cap only bounds
+        # a leak when the cleanup never signals; the fixture's 10 s timeout fails
+        # that case first.
+        # `exec` keeps the session to this one process, as the old `exec sleep` did.
+        poll = ("import os, sys, time\n"
+                "for _ in range(600):\n"
+                "    if os.path.exists(sys.argv[1]):\n"
+                "        break\n"
+                "    time.sleep(0.05)\n")
+        self.spy("python3", 'printf "python\\n" >> "$SPY_LOG"\n'
+                 f'exec {shlex.quote(sys.executable)} -c {shlex.quote(poll)} "$SPY_LOG.released"\n')
+        self.release_on_kill = True
         self.env["TAIL_STATUS"] = "17"
         result = self.run_fixture("bench_batch_wait.sh")
         assert result.returncode == 17, result.stderr
