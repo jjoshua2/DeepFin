@@ -592,8 +592,9 @@ Replay window, torch RNG and scheduler (since #1627):
     loaded. This holds whether the resume is verified, accepted by
     `CAE_RESUME_ACCEPT_REPLAY` or `verified_no_overlap`, and a refused resume also
     touches nothing. A shard left this way is recorded: `resume_replay_short_shards`
-    in `trial_meta.json` (its names) and in the result row (comma-joined, `""` when
-    none).
+    in `trial_meta.json` (a list of names) and in the result row (`|`-joined, with any
+    `,` `|` `%` in a name percent-escaped so the column stays comma-free for
+    `monitor_pbt.sh`; `""` when none).
 
   The resume refuses on a hole, any other changed row count (including, at the
   oldest position, a smaller nonzero count, a link whose target exists, or 0 with

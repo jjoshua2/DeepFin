@@ -39,16 +39,26 @@ def _row(label: str, fp: str, *, cand: dict[str, Any], ref: dict[str, Any], game
             "tt_stats_per_seat": {"source": "x", "scope": "this process", "candidate": cand, "reference": ref}}
 
 
-def _legs(tmp_path: Path, rows: list[dict[str, Any]]) -> dict[str, tuple[Path, Path, str]]:
+def _legs(tmp_path: Path, rows: list[dict[str, Any]], *,
+          settings: Any = None) -> dict[str, tuple[Path, Path, str]]:
     results = tmp_path / "results.jsonl"
     results.write_text("".join(json.dumps(r) + "\n" for r in rows))
     out = {}
     for leg, fp in (("A", "fpA"), ("B", "fpB")):
         log = tmp_path / f"{leg}.games.jsonl"
-        log.write_text(json.dumps({"kind": "header", "settings": {"games": GAMES}, "fingerprint": fp}) + "\n"
-                       + json.dumps({"kind": "game", "pair_id": 0, "half": 0}) + "\n")
+        header = {"kind": "header", "settings": {"games": GAMES} if settings is None else settings,
+                  "fingerprint": fp}
+        log.write_text(json.dumps(header) + "\n" + json.dumps({"kind": "game", "pair_id": 0, "half": 0}) + "\n")
         out[leg] = (log, results, f"rd_{leg}")
     return out
+
+
+def _argv(legs: dict[str, tuple[Path, Path, str]], out: Path, git_sha: str = PIN) -> list[str]:
+    argv = ["--git-sha", git_sha, "--out", str(out)]
+    for leg, (games, result, label) in legs.items():
+        argv += [f"--{leg.lower()}-games", str(games), f"--{leg.lower()}-result", str(result),
+                 f"--{leg.lower()}-label", label]
+    return argv
 
 
 def test_d_pools_both_legs_with_the_arm_on_its_own_seat_per_leg(tmp_path: Path) -> None:
@@ -70,6 +80,13 @@ def test_d_pools_both_legs_with_the_arm_on_its_own_seat_per_leg(tmp_path: Path) 
     assert rep["credited_to"] == AS_MERGED
     assert rep["reject_alarm"] is False
     assert rep["legs"]["A"]["missing_share"] == 0.0
+    # Per leg, each role's rate over that leg's own searched moves and the leg's base minus arm.
+    assert rep["legs"]["A"]["reuse_per_1000"] == {"arm": 0.0, "base": 3.0}
+    assert rep["legs"]["A"]["base_minus_arm_reuse_per_1000"] == 3.0
+    assert rep["legs"]["B"]["reuse_per_1000"] == pytest.approx({"arm": 1.0, "base": 5 / 3})
+    assert rep["legs"]["B"]["base_minus_arm_reuse_per_1000"] == pytest.approx(5 / 3 - 1.0)
+    # Each process's own counts, as its row banked them.
+    assert [u["tt_stats_per_seat"] for u in rep["legs"]["B"]["rows_used"]] == [rows[1]["tt_stats_per_seat"]]
 
 
 def test_d_below_the_threshold_credits_the_terminal_rule(tmp_path: Path) -> None:
@@ -95,6 +112,33 @@ def test_counters_that_never_moved_are_not_assessed_and_credit_the_option(tmp_pa
     assert rep["assessed"] is False
     assert rep["credited_to"] == AS_MERGED
     assert "probe_hits is 0" in rep["why"]
+
+
+def test_probe_hits_without_reuse_is_assessed_and_credits_the_terminal_rule(tmp_path: Path) -> None:
+    # The record's expected outcome: probe hits that are all context_reject (within-tree
+    # transpositions reached by another history), reuse 0 in both arms. The counters are
+    # live, so this is read: D = 0 < 1.
+    rows = [_row("rd_A", "fpA", cand=_seat(1000, context_reject=6), ref=_seat(1000, context_reject=4)),
+            _row("rd_B", "fpB", cand=_seat(1000, context_reject=5), ref=_seat(1000, context_reject=3))]
+    rep = run(git_sha=PIN, legs=_legs(tmp_path, rows))
+    assert rep["pooled"]["arm"]["probe_hits"] == 9
+    assert rep["pooled"]["arm"]["reuse"] == rep["pooled"]["base"]["reuse"] == 0
+    assert rep["assessed"] is True
+    assert rep["D"] == 0.0
+    assert rep["credited_to"] == TERMINAL_RULE
+
+
+def test_an_arm_with_no_searched_move_is_not_assessed(tmp_path: Path) -> None:
+    # Either side with no observed searched move: no rate, no D, whatever the other side shows.
+    for arm_moves, base_moves in ((0, 1000), (1000, 0)):
+        rows = [_row("rd_A", "fpA", cand=_seat(arm_moves), ref=_seat(base_moves, context_reject=base_moves // 100)),
+                _row("rd_B", "fpB", cand=_seat(base_moves, context_reject=base_moves // 100), ref=_seat(arm_moves))]
+        rep = run(git_sha=PIN, legs=_legs(tmp_path, rows))
+        assert rep["D"] is None
+        assert rep["assessed"] is False
+        assert rep["credited_to"] == AS_MERGED
+        assert rep["why"] == "no observed searched move for an arm"
+        assert rep["legs"]["A"]["base_minus_arm_reuse_per_1000"] is None
 
 
 def test_a_killed_process_is_missing_and_quoted_not_imputed(tmp_path: Path) -> None:
@@ -125,7 +169,8 @@ def test_rows_are_the_legs_label_fingerprint_and_pinned_commit(tmp_path: Path) -
         _row("rd_B", "fpB", cand=_seat(100, reuse=1), ref=_seat(100, reuse=1)),
     ]
     rep = run(git_sha=PIN, legs=_legs(tmp_path, rows))
-    assert rep["legs"]["A"]["rows_used"] == [{"ts": "t", "games": GAMES, "resumed_pairs": 0}]
+    assert rep["legs"]["A"]["rows_used"] == [{"ts": "t", "games": GAMES, "resumed_pairs": 0,
+                                              "tt_stats_per_seat": good_a["tt_stats_per_seat"]}]
     assert rep["legs"]["A"]["rows_at_another_commit"] == [{"ts": "old", "git_sha": "f" * 40}]
     assert rep["pooled"]["arm"]["searched_moves"] == 200
 
@@ -135,11 +180,56 @@ def test_a_row_set_that_overcounts_games_or_finds_no_leg_row_is_refused(tmp_path
              _row("rd_B", "fpB", cand=_seat(1), ref=_seat(1))]
     with pytest.raises(AttributionError, match="row set is wrong"):
         run(git_sha=PIN, legs=_legs(tmp_path, twice))
+    # The same check counts rows without counts: the row set is wrong whatever the counters banked.
+    twice_one_uncounted = [_row("rd_A", "fpA", cand=_seat(1), ref=_seat(1)),
+                           _row("rd_A", "fpA", cand=_seat(1, counters=False), ref=_seat(1)),
+                           _row("rd_B", "fpB", cand=_seat(1), ref=_seat(1))]
+    with pytest.raises(AttributionError, match="played 16 games"):
+        run(git_sha=PIN, legs=_legs(tmp_path, twice_one_uncounted))
     no_b = [_row("rd_A", "fpA", cand=_seat(1), ref=_seat(1))]
     with pytest.raises(AttributionError, match="'rd_B'"):
         run(git_sha=PIN, legs=_legs(tmp_path, no_b))
     with pytest.raises(AttributionError, match="hex digits"):
         run(git_sha="HEAD", legs=_legs(tmp_path, no_b))
+
+
+def test_the_pin_is_at_least_7_lowercase_hex_digits(tmp_path: Path) -> None:
+    legs = _legs(tmp_path, [_row("rd_A", "fpA", cand=_seat(1), ref=_seat(1)),
+                            _row("rd_B", "fpB", cand=_seat(1), ref=_seat(1))])
+    for short_or_upper in (PIN[:6], PIN[:12].upper()):
+        with pytest.raises(AttributionError, match="7 to 40 lowercase hex digits"):
+            run(git_sha=short_or_upper, legs=legs)
+    assert run(git_sha=PIN[:7], legs=legs)["legs"]["A"]["rows_with_counts"] == 1
+
+
+def test_counters_with_other_keys_are_refused_and_a_seat_with_no_call_reads_zero(tmp_path: Path) -> None:
+    keys = {"context_reject": 0, "probe_hits": 1, "reject": 0, "reuse": 1}
+    for counters in ({"probe_hits": 1, "reuse": 1}, {**keys, "new_counter": 0}):
+        bad = {"search_calls": 1, "searched_moves": 1, "counters": counters}
+        with pytest.raises(AttributionError, match="counter keys"):
+            run(git_sha=PIN, legs=_legs(tmp_path, [_row("rd_A", "fpA", cand=bad, ref=_seat(1)),
+                                                   _row("rd_B", "fpB", cand=_seat(1), ref=_seat(1))]))
+    # SeatTTStats.as_record writes {} for a seat that made no search call (a resumed
+    # process with nothing left to play): zeros, not a schema change.
+    idle = {"search_calls": 0, "searched_moves": 0, "counters": {}}
+    rows = [_row("rd_A", "fpA", cand=_seat(100, reuse=1), ref=_seat(100, reuse=1), games=4, ts="a1"),
+            _row("rd_A", "fpA", cand=idle, ref=idle, games=4, resumed_pairs=2, ts="a2"),
+            _row("rd_B", "fpB", cand=_seat(100, reuse=1), ref=_seat(100, reuse=1))]
+    rep = run(git_sha=PIN, legs=_legs(tmp_path, rows))
+    assert rep["legs"]["A"]["rows_with_counts"] == 2
+    assert rep["legs"]["A"]["arm"]["searched_moves"] == 100
+
+
+def test_a_header_without_a_positive_games_count_is_refused(tmp_path: Path,
+                                                            capsys: pytest.CaptureFixture[str]) -> None:
+    rows = [_row("rd_A", "fpA", cand=_seat(1), ref=_seat(1)), _row("rd_B", "fpB", cand=_seat(1), ref=_seat(1))]
+    for settings in ({}, {"games": 0}, {"games": True}, {"games": "8"}, "not a mapping"):
+        legs = _legs(tmp_path, rows, settings=settings)
+        with pytest.raises(AttributionError, match=r"settings\.games"):
+            run(git_sha=PIN, legs=legs)
+        assert main(_argv(legs, tmp_path / "r2d.json")) == 2
+        assert "REFUSED" in capsys.readouterr().err
+    assert not (tmp_path / "r2d.json").exists()
 
 
 def test_a_row_without_counts_is_missing_and_a_reject_raises_the_alarm(tmp_path: Path) -> None:
@@ -151,6 +241,15 @@ def test_a_row_without_counts_is_missing_and_a_reject_raises_the_alarm(tmp_path:
     assert rep["legs"]["A"]["rows_without_counts"] == 1
     assert rep["legs"]["A"]["missing_share"] == 1.0
     assert rep["pooled"]["arm"]["searched_moves"] == 100
+    # That reject is on the arm's side (leg B's reference) ...
+    assert rep["pooled"]["arm"]["reject"] == 1
+    assert rep["reject_alarm"] is True
+    # ... and a reject on the base's side alone (leg A's reference) raises it too.
+    base_only = [_row("rd_A", "fpA", cand=_seat(100, reuse=1), ref=_seat(100, reject=1)),
+                 _row("rd_B", "fpB", cand=_seat(100, reuse=1), ref=_seat(100))]
+    rep = run(git_sha=PIN, legs=_legs(tmp_path, base_only))
+    assert rep["pooled"]["arm"]["reject"] == 0
+    assert rep["pooled"]["base"]["reject"] == 1
     assert rep["reject_alarm"] is True
 
 
@@ -158,10 +257,7 @@ def test_the_cli_writes_the_reading(tmp_path: Path, capsys: pytest.CaptureFixtur
     legs = _legs(tmp_path, [_row("rd_A", "fpA", cand=_seat(1000), ref=_seat(1000, reuse=4)),
                             _row("rd_B", "fpB", cand=_seat(1000, reuse=4), ref=_seat(1000))])
     out = tmp_path / "r2d.json"
-    argv = ["--git-sha", PIN, "--out", str(out)]
-    for leg, (games, result, label) in legs.items():
-        argv += [f"--{leg.lower()}-games", str(games), f"--{leg.lower()}-result", str(result),
-                 f"--{leg.lower()}-label", label]
+    argv = _argv(legs, out)
     assert main(argv) == 0
     rep = json.loads(out.read_text())
     assert rep["D"] == pytest.approx(4.0)
