@@ -38,10 +38,15 @@ _VERDICT = ".bank-verdict.json"
 # and deleted last. Only a dir carrying it may be finished by a later pass: a pending
 # marker alone (e.g. a stage renamed into the bank by hand) never authorises deletion.
 _TRIM = ".bank-trim.json"
-_NOT_PAYLOAD = _MARKERS | {_VERDICT, _TRIM}
+# A stage removal's intent, written into the stage before the removal changes anything and
+# deleted last (_remove_stage). A stage cut short mid-removal no longer verifies; carrying
+# this, it is finished by the next pass instead of pinned for good (stage_fate).
+_REMOVAL = ".bank-remove.json"
+_NOT_PAYLOAD = _MARKERS | {_VERDICT, _TRIM, _REMOVAL}
 # The temp files _write_reserved creates before os.replace. A kill between the two
 # leaves one behind; it is bank metadata, never payload, and never evidence.
-_RESERVED_TEMP = re.compile(r"(?:" + re.escape(_VERDICT) + "|" + re.escape(_TRIM) + r")\.tmp-\d+\Z")
+_RESERVED_TEMP = re.compile(r"(?:" + "|".join(re.escape(name) for name in (_VERDICT, _TRIM, _REMOVAL))
+                            + r")\.tmp-\d+\Z")
 
 
 def _metadata(rel: str) -> bool:
@@ -596,13 +601,14 @@ PUBLISH, REMOVE, PIN, UNREAD = "publish", "remove", "pin", "unread"
 
 def stage_fate(stage: Path) -> tuple[str, Entry | None, str]:
     """What happens to an unpublished stage: (PUBLISH, entry, why) | (REMOVE, None, why) |
-    (PIN, None, why) | (UNREAD, entry or None, why).
+    (PIN, entry or None, why) | (UNREAD, entry or None, why).
 
     The ONE decision for a stage, used by a pass's own cleanup and by the next
     pass's recovery, always under the bank lock. Write order of a stage:
     _PENDING (metadata + the source's payload digests), the copy, the source
     check, os.replace(_PENDING -> _PROVENANCE), the rename to its entry name.
-    Removal renames _PROVENANCE back to _PENDING first and deletes _PENDING last.
+    Removal writes its intent (_REMOVAL) first and deletes it last, and renames _PROVENANCE
+    back to _PENDING before deleting any payload (_remove_stage).
 
     PIN is for a stage that cannot be classified whatever is read. UNREAD is for one that an
     I/O error kept from being classified: its listing, a marker's lstat or read, the source's
@@ -611,13 +617,60 @@ def stage_fate(stage: Path) -> tuple[str, Entry | None, str]:
     the next pass classifies it again. Pinned, it was a legacy slot that lowered capacity, so
     the ranking trimmed an entry the policy keeps (review of #1692). The entry it is a copy of
     is given when its marker was read, else None.
+
+    A stage that would be PIN but carries a removal intent naming it (_REMOVAL) is REMOVE: a
+    removal this daemon started, under the last line, was cut short, so its payload is partly
+    gone. Pinned, it was a legacy slot for good once its source was pruned (follow-up review of
+    #1692, m1). Only PIN is overridden: a stage cut short before it lost any payload still
+    verifies, and is classified as if no removal had started.
     """
+    fate, record, why = _stage_fate(stage)
+    return fate, None if record is None else record[0], why
+
+
+Record = tuple[Entry, dict | None]  # a marker's provenance: the entry, and its payload digests or None
+
+
+def _stage_fate(stage: Path) -> tuple[str, Record | None, str]:
+    """stage_fate, with the marker's whole record in place of the entry: _recover_stages compares
+    its digests with those of the copy that holds the entry's name."""
     try:
         names = {child.name for child in stage.iterdir()}
     except OSError as exc:
         return UNREAD, None, f"its contents could not be listed ({exc})"
     if all(_metadata(name) for name in names):
         return REMOVE, None, "it holds no checkpoint payload, only metadata"
+    fate, record, why = _classify_stage(stage, names)
+    if fate != PIN or _REMOVAL not in names:
+        return fate, record, why
+    try:
+        started = _removal_started(stage)
+    except OSError as exc:
+        return UNREAD, record, f"{why}, and whether a removal of it was started could not be read ({exc})"
+    if started:
+        return REMOVE, None, f"a removal of it was cut short ({why})"
+    return fate, record, why
+
+
+def _removal_started(stage: Path) -> bool:
+    """Whether ``stage`` carries a removal intent naming it. An OSError while checking or reading
+    it is raised: an intent that cannot be read is not the same as no intent."""
+    intent = stage / _REMOVAL
+    mode = _lstat_mode(intent)
+    if mode is None or not stat.S_ISREG(mode):
+        return False
+    try:
+        data = json.loads(intent.read_text(encoding="utf-8"))
+    except ValueError:  # its bytes were read, and they are not an intent
+        return False
+    if not isinstance(data, dict) or data.get("stage") != stage.name:
+        return False
+    version = data.get("stage_removal")
+    return type(version) is int and version == 1
+
+
+def _classify_stage(stage: Path, names: set[str]) -> tuple[str, Record | None, str]:
+    """_stage_fate for a stage that holds payload, before a removal intent is considered."""
     if _PROVENANCE in names:
         try:
             read = _read_provenance(stage / _PROVENANCE, strict=True)
@@ -628,11 +681,10 @@ def stage_fate(stage: Path) -> tuple[str, Entry | None, str]:
         try:
             verdict, detail = _verify(stage, read[1], strict=True)
         except OSError as exc:
-            return UNREAD, read[0], (f"it is marked complete, but its payload could not be read to verify it "
-                                     f"({exc})")
+            return UNREAD, read, f"it is marked complete, but its payload could not be read to verify it ({exc})"
         if verdict != MATCH:
-            return PIN, None, f"it is marked complete but {detail}"
-        return PUBLISH, read[0], "a verified complete copy"
+            return PIN, read, f"it is marked complete but {detail}"
+        return PUBLISH, read, "a verified complete copy"
     try:
         read = _read_provenance(stage / _PENDING, strict=True) if _PENDING in names else None
     except OSError as exc:
@@ -644,44 +696,61 @@ def stage_fate(stage: Path) -> tuple[str, Entry | None, str]:
         if _source_holds_checkpoint(entry):
             return REMOVE, None, f"an unverified copy; {entry.source} still holds the checkpoint"
     except OSError as exc:
-        return UNREAD, entry, (f"an unverified copy; whether {entry.source} still holds the checkpoint "
-                               f"could not be read ({exc})")
+        return UNREAD, read, (f"an unverified copy; whether {entry.source} still holds the checkpoint "
+                              f"could not be read ({exc})")
     try:
         verdict, detail = _verify(stage, expected, strict=True)
     except OSError as exc:
-        return UNREAD, entry, (f"an unverified copy of pruned {entry.source}, whose payload could not be "
-                               f"read to verify it ({exc})")
+        return UNREAD, read, (f"an unverified copy of pruned {entry.source}, whose payload could not be "
+                              f"read to verify it ({exc})")
     if verdict == MATCH:
-        return PUBLISH, entry, f"an unverified copy of pruned {entry.source} that matches its recorded digests"
-    return PIN, None, f"an unverified copy of pruned {entry.source}: {detail}"
+        return PUBLISH, read, f"an unverified copy of pruned {entry.source} that matches its recorded digests"
+    return PIN, read, f"an unverified copy of pruned {entry.source}: {detail}"
 
 
-def _holds_verified_copy(target: Path, entry: Entry, memo: Memo) -> tuple[bool, str]:
-    """Whether the committed entry ``target`` is a copy of exactly ``entry`` (the same provenance)
-    with every recorded payload item verified. An OSError while reading it is raised: whether it
-    is cannot be determined, which is never "it is not"."""
+def _holds_verified_copy(target: Path, record: Record, memo: Memo) -> tuple[bool, str]:
+    """Whether the committed entry ``target`` holds everything a stage with marker ``record``
+    could: a copy of exactly that entry (the same provenance) that records the same payload
+    digests, with every recorded payload item verified. The digests are compared because a
+    source signature misses an identical-stat content change, so two copies of one entry could
+    differ, and this is the only guard on the stage's deletion (the last line allows any stage).
+    An OSError while reading ``target`` is raised: whether it does cannot be determined, which is
+    never "it does not"."""
+    entry, expected = record
     if _managed(target, strict=True) != entry:
         return False, "it is not a valid committed copy of the same checkpoint"
     read = _read_provenance(target / _PROVENANCE, strict=True)
     if read is None:  # it validated just above, under the lock
         return False, "its provenance does not validate"
+    if expected is None or read[1] != expected:
+        return False, "it records other payload digests than the stage does"
     memo[target] = _recorded_state(target, read[1], strict=True)
     state, why = memo[target]
     return state == INTACT, why
 
 
 def _remove_stage(stage: Path) -> None:
-    """Delete a stage so that an interruption never leaves one that looks complete.
+    """Delete a stage so that an interruption never leaves one that looks complete, or one that
+    is pinned for good.
 
-    The completion marker is renamed to _PENDING first and deleted last, so a
-    dir cut short anywhere in between is recognisably mid-removal."""
+    Order: the removal intent (naming this stage), the completion marker renamed to _PENDING,
+    the payload, _PENDING, then the intent last, then the dir. A dir cut short anywhere in
+    between no longer looks complete; once it has lost payload it no longer verifies either,
+    and its intent makes the next pass finish the removal (stage_fate) instead of pinning it,
+    a legacy slot that lowered capacity, for good (follow-up review of #1692, m1)."""
+    intent = stage / _REMOVAL
+    mode = _lstat_mode(intent)
+    if mode is not None and not stat.S_ISREG(mode):
+        _delete(intent)  # not ours (os.replace cannot replace a dir); the stage goes anyway
+    _write_reserved(stage, _REMOVAL, json.dumps({"stage_removal": 1, "stage": stage.name}) + "\n")
     if (stage / _PROVENANCE).exists():
         os.replace(stage / _PROVENANCE, stage / _PENDING)  # invalidate the completion marker first
     for child in sorted(stage.iterdir()):
-        if child.name != _PENDING:
+        if child.name not in (_PENDING, _REMOVAL):
             _delete(child)
     if (stage / _PENDING).exists():
-        (stage / _PENDING).unlink()  # the marker goes last
+        (stage / _PENDING).unlink()
+    intent.unlink()  # the intent goes last
     stage.rmdir()
 
 
@@ -735,10 +804,10 @@ def _trim_entry(path: Path, keep: int) -> None:
 
 
 def _drop_metadata_files(path: Path) -> None:
-    """Unlink the mismatch cache and any stale _write_reserved temps in ``path`` (owned
-    by this code; unlink removes a link itself, never its target)."""
+    """Unlink the mismatch cache, a stage removal's intent and any stale _write_reserved temps
+    in ``path`` (owned by this code; unlink removes a link itself, never its target)."""
     for child in path.iterdir():
-        if child.name == _VERDICT or _RESERVED_TEMP.fullmatch(child.name):
+        if child.name in (_VERDICT, _REMOVAL) or _RESERVED_TEMP.fullmatch(child.name):
             child.unlink()
 
 
@@ -770,11 +839,11 @@ def _is_empty_dir(path: Path) -> bool:
 def _restore(path: Path, memo: Memo, why: str, expected: dict | None) -> None:
     """Undo an interrupted trim that deleted nothing: the marker renamed back, the intent last.
 
-    Stale metadata files (the mismatch cache, _write_reserved temps) are dropped only when
-    ``expected``, the entry's recorded digests, proves that none of them is payload: digests
-    recorded, and no recorded name reserved for bank metadata. An entry banked before #1640
-    has no record, so a payload file of its own with a metadata name could not be told apart:
-    it keeps every file, and a stale temp is an extra file, evidence of nothing."""
+    Stale metadata files (the mismatch cache, a removal intent, _write_reserved temps) are
+    dropped only when ``expected``, the entry's recorded digests, proves that none of them is
+    payload: digests recorded, and no recorded name reserved for bank metadata. An entry banked
+    before #1640 has no record, so a payload file of its own with a metadata name could not be
+    told apart: it keeps every file, and a stale temp is an extra file, evidence of nothing."""
     if expected is not None and not any(_metadata(rel) for rel in expected):
         _drop_metadata_files(path)
     os.replace(path / _PENDING, path / _PROVENANCE)
@@ -948,9 +1017,12 @@ def _recover_stages(destination: Path, keep: int = 1, memo: Memo | None = None, 
     pass was killed (SIGKILL, OOM) or crashed before its cleanup. Left alone
     it counted as a legacy entry, lowering KEEP capacity for good.
 
-    A verified stage whose entry name is already taken by a verified copy of the same
-    checkpoint (a pass published one from the source while the stage could not be read) holds
-    nothing that copy does not, so it is removed; pinned, it was a legacy slot for good.
+    A stage that its fate neither publishes nor removes (a verified one whose entry name is
+    taken, or a PIN one whose marker was read) is removed when that name holds a verified copy
+    of the same checkpoint recording the same payload digests (_holds_verified_copy): it holds
+    nothing that copy does not. Pinned, it was a legacy slot for good. Such a copy exists when a
+    pass published one from the source while the stage could not be read (review of #1692); a
+    removal of that stage cut short leaves it PIN, not verified (follow-up review of #1692, m1).
 
     Returns the stages an I/O error kept from being classified (name -> why): stage_fate's
     UNREAD, a failed lstat of the stage, or a failed read of the copy that holds its entry
@@ -971,34 +1043,38 @@ def _recover_stages(destination: Path, keep: int = 1, memo: Memo | None = None, 
             continue
         if mode is None or not stat.S_ISDIR(mode):
             raise ValueError(f"reserved stage name is not a plain directory: {path}")
-        fate, entry, why = stage_fate(path)
+        fate, record, why = _stage_fate(path)
         if fate == UNREAD:
             _keep_unreadable(path, why, unreadable)
-            if entry is not None and held is not None:
-                held.add(entry.name)
-        elif fate == PUBLISH:
-            assert entry is not None
-            if _publish_stage(path, entry, destination):
-                print(f"[bank] finished publishing a dead pass's stage {path.name} -> {entry.name}: {why}",
-                      flush=True)
-                continue
-            try:
-                same, detail = _holds_verified_copy(destination / entry.name, entry, memo)
-            except OSError as exc:
-                _keep_unreadable(path, f"{why}, but its entry name {entry.name} is taken by a dir that could "
-                                 f"not be read ({exc})", unreadable)
-                continue
-            if not same:
-                _pin(path, f"{why}, but its entry name {entry.name} is already taken ({detail})")
-            elif delete_under_invariant(destination, path, "stage", need=max(1, keep), memo=memo,
-                                        why=f"{why}, and {entry.name} already holds a verified copy of it"):
-                print(f"[bank] removing stage {path.name}: {why}, and {entry.name} already holds a verified "
-                      "copy of it (done)", flush=True)
-        elif fate == REMOVE:
+            if record is not None and held is not None:
+                held.add(record[0].name)
+            continue
+        if fate == REMOVE:
             if delete_under_invariant(destination, path, "stage", need=max(1, keep), memo=memo, why=why):
                 print(f"[bank] removing orphaned stage {path.name}: {why} (done)", flush=True)
-        else:
+            continue
+        if fate == PUBLISH:
+            assert record is not None
+            if _publish_stage(path, record[0], destination):
+                print(f"[bank] finished publishing a dead pass's stage {path.name} -> {record[0].name}: {why}",
+                      flush=True)
+                continue
+        if record is None:  # PIN, and its marker was not read
             _pin(path, why)
+            continue
+        name = record[0].name  # PUBLISH, its entry name taken; or PIN
+        try:
+            same, detail = _holds_verified_copy(destination / name, record, memo)
+        except OSError as exc:
+            _keep_unreadable(path, f"{why}, and whether {name}, its entry name, holds a verified copy of it "
+                             f"could not be read ({exc})", unreadable)
+            continue
+        if not same:
+            _pin(path, f"{why}, but its entry name {name} is already taken ({detail})" if fate == PUBLISH else why)
+        elif delete_under_invariant(destination, path, "stage", need=max(1, keep), memo=memo,
+                                    why=f"{why}, and {name} already holds a verified copy of it"):
+            print(f"[bank] removing stage {path.name}: {why}, and {name} already holds a verified copy of it "
+                  "(done)", flush=True)
     return unreadable
 
 

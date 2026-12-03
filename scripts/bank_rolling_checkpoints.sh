@@ -17,8 +17,11 @@
 # copies have source-qualified names/provenance; only managed bank entries may
 # be trimmed. Legacy entries are unvalidated, pinned and count against KEEP.
 # A `.bank-stage-*` dir is a dead pass's unpublished copy, never an entry. Under
-# the bank lock the next pass publishes it if its copy completed, removes it if
-# provably incomplete with its source intact, else pins it with a WARNING.
+# the bank lock the next pass publishes it if its copy completed; removes it if
+# provably incomplete with its source intact, if a removal of it was cut short,
+# or if a verified copy of the same checkpoint already holds its name; keeps it
+# as a KEEP slot of unknown rank while a read error keeps it from being
+# classified; else pins it with a WARNING.
 # BANK_DIR explicitly selects a different bank; the default path is unchanged.
 # New and old versions must not share a bank concurrently: old writers ignore
 # identity, provenance, the lock and the global mixed-layout retention budget.
