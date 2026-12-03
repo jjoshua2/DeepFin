@@ -159,20 +159,34 @@ a position bootstrap (2,000 draws, seed 20261201).
      - It also records that the flag was worth about 1 cp (`v1_stm` arm, line 28425).
    - Six of the eight history frames are still missing, so every net is still scored off its training input
      distribution, but less so than with a bare FEN.
-   - The per-net size of this penalty has not been measured for these nets. Two earlier measurements make a per-net
-     difference of this size plausible without measuring it here. Both are on a different ruler (policy-argmax regret,
-     history vs FEN-only) and different nets, and both used a root built from a bare FEN with no history at all, one
-     frame less than this ruler. They therefore likely overstate the penalty for this ruler, by an amount not measured:
-     - `docs/experiment_ledger.md`, 2026-09-01 history-mismatch probe (line 72095; table row line 72106) and Arm B (line
-       72894). Between two nets trained on real history, the penalty differs by about 8 cp: production `prod_g1586`
-       −2.5 [−5.1, +0.1] and Arm B −10.9 [−15.4, −6.4] cp (hist − FEN, d9 top-1 regret, T80 bank).
-     - `docs/experiment_ledger.md`, 2026-08-02 sweep (line 29428). Along one older lineage the history benefit was −3.0
-       to −5.2 cp at every checkpoint, so it largely cancels in paired deltas within that lineage.
+   - The per-net size of this penalty has not been measured for SL, kC or G3. The evidence that exists:
+     - **Most direct: a value-ruler history ablation on these same 3,723 rows**, for two older nets
+       (`docs/experiment_ledger.md`, 2026-08-02 audit-v2 readout, lines 28384 and 28406–28420). It compares 1-ply value
+       top-1 regret with real stored history (v2) against this FEN path (v1); the figures are v2 − v1, game-clustered:
+       - boot512 +1.07 [−3.57, +5.82] cp;
+       - iter477 −1.77 [−6.04, +2.40] cp;
+       - the ledger's reading: "value is history-insensitive for both nets".
+
+       History moved each net's value regret by less than about 2 cp, not significantly. The two nets differ by
+       about 2.8 cp, with ±4–5 cp intervals.
+     - Policy rulers on other nets, with the root built from a bare FEN (no history at all):
+       - the 2026-09-01 history-mismatch probe (line 72095; table row 72106) and Arm B (line 72894), on d9 policy
+         **top-1 (argmax)** regret on the T80 bank. Between two nets trained on real history, the penalty differs by
+         about 8 cp: `prod_g1586` −2.5 [−5.1, +0.1], Arm B −10.9 [−15.4, −6.4] (hist − FEN).
+       - the 2026-08-02 sweep (line 29428), on **expected** policy regret: −3.0 to −5.2 cp at every checkpoint of one
+         older lineage. That statistic moves on 98 % of positions; the same entry's top-1 statistic ranged −5.23 to
+         +1.84 cp, with 13 of 14 intervals including 0. A uniform shift in an expected metric does not show a uniform
+         shift in an argmax statistic like this ruler's.
    - Reading 3 (sibling ordering on history-bearing boards) sees no loss for kC (−0.0009 [−0.0037, +0.0020]) or G3 (−0.0002 [−0.0030, +0.0028]) against SL.
-   - **The sign of kC − SL and G3 − SL is therefore not established by this ruler.** The caveat is weaker than first
-     stated (one real parent frame, a correct colour flag), but it is not removed, and the +3 cp effect is small. The
-     audit rows carry no history beyond the FEN,
-     and no matched-rows index (`--input-encoding stored`) exists for this set, so a history-input run was not possible.
+   - **The sign of kC − SL and G3 − SL is therefore not established by this ruler.** The confound it rests on, a
+     per-net history penalty of about 3 cp, is small and plausible, not demonstrated. The one value-ruler measurement
+     suggests penalties of about 2 cp per net, but its intervals leave room for a 3 cp difference between nets.
+   - **A history-input run is possible.** A matched-rows index for this audit set is archived
+     (`audit_set_v1.matched_rows.npz`, 2026-09-04, `x_stored` for 4,000 / 4,000 rows, with `game_cluster_id`; ledger
+     line 73040 has the build command). Its source snapshot survives for a rebuild.
+     - The settling step is `value_regret.py --input-encoding stored --matched-rows <npz>` on SL, kC raw and G3, on the
+       same rows, with game-clustered intervals.
+     - It is reported as reading 2b, a follow-up.
 2. **Baked vs raw: settled, the bake is not the explanation.** kC, S and G3 are baked, meaning a (T, b) value recal is
    folded into the head; SL is raw. The settling test below scores kC RAW. Baked − raw kC is −0.17 [−0.51, +0.17] cp,
    and the regret changes on only 2.1 % of positions.
