@@ -354,6 +354,70 @@ def test_no_helper_starts_beside_an_inline_probe() -> None:
         engine.close()
 
 
+def test_an_inline_probe_that_raises_does_not_block_the_next_one() -> None:
+    """Review E, E1: the at-once inline probe releases its reservation when
+    its reader raises; the next at-once answer probes the table again."""
+    calls: list[int] = []
+
+    def broken(_board: chess.Board, **_kw: Any) -> str:
+        calls.append(1)
+        raise RuntimeError("probe failed")
+
+    worker = _mock_worker()
+    worker.tablebase_root_bestmove.side_effect = broken
+    worker.root_policy_bestmove.return_value = _TIER_MOVES["root_policy"]
+    engine = Engine(worker, options=EngineOptions())
+    board = chess.Board()
+    board.push_uci("e2e4")
+    try:
+        engine._clock_exhausted_move(board, (), 5000.0, engine._clock())
+        assert not engine._tb_probe_pending()
+        engine._clock_exhausted_move(board, (), 5000.0, engine._clock())
+        assert calls == [1, 1]
+    finally:
+        engine.close()
+
+
+@pytest.mark.parametrize("where", ["start_runtime", "start_memory", "constructor"])
+def test_a_helper_that_cannot_start_releases_the_reservation(
+    monkeypatch: pytest.MonkeyPatch, where: str,
+) -> None:
+    """Review E, E2 and the LOW nit: a helper thread that cannot be made or
+    started (RuntimeError, MemoryError from `start()`, or a failing
+    constructor) releases the reservation and falls to the next tier; once
+    threads can start again the next probe answers."""
+    real_thread = threading.Thread
+    real_start = threading.Thread.start
+
+    def failing_start(self: threading.Thread) -> None:
+        if self.name == engine_module._TB_PROBE_THREAD_NAME:
+            raise RuntimeError("can't start new thread") if where == "start_runtime" else MemoryError()
+        real_start(self)
+
+    def failing_thread(*args: Any, **kwargs: Any) -> threading.Thread:
+        if kwargs.get("name") == engine_module._TB_PROBE_THREAD_NAME:
+            raise MemoryError()
+        return real_thread(*args, **kwargs)
+
+    worker = _mock_worker()
+    engine = Engine(worker, options=EngineOptions())
+
+    def good(_board: chess.Board, **_kw: Any) -> str:
+        return _TIER_MOVES["tablebase"]
+
+    try:
+        if where == "constructor":
+            monkeypatch.setattr(engine_module.threading, "Thread", failing_thread)
+        else:
+            monkeypatch.setattr(threading.Thread, "start", failing_start)
+        assert engine._bounded_tb_probe(good, chess.Board(), (), 0.5) is None
+        assert not engine._tb_probe_pending()
+        monkeypatch.undo()
+        assert engine._bounded_tb_probe(good, chess.Board(), (), 0.5) == _TIER_MOVES["tablebase"]
+    finally:
+        engine.close()
+
+
 def test_abandoned_table_probes_cannot_pile_up() -> None:
     """A probe that outlives its wait is abandoned (it holds no evaluator and
     no engine lock). While it is still probing, later fallbacks skip the tier

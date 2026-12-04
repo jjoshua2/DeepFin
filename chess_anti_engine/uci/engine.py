@@ -2007,12 +2007,15 @@ class Engine:
             finally:
                 done.set()
 
-        helper = threading.Thread(target=run, daemon=True, name=_TB_PROBE_THREAD_NAME)
         try:
+            helper = threading.Thread(target=run, daemon=True, name=_TB_PROBE_THREAD_NAME)
             helper.start()
-        except RuntimeError:  # no thread to be had: no table answer, not a raise
-            done.set()
+        except Exception:  # no thread to be had: no table answer, not a raise
+            done.set()  # release the reservation: the next probe may run
             return None
+        except BaseException:  # KeyboardInterrupt and the like: released, re-raised
+            done.set()
+            raise
         if not done.wait(timeout_s):
             return None
         return box.get("move")
