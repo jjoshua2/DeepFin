@@ -1715,6 +1715,15 @@ class Engine:
         answer_by_ms = _at_once_answer_by_ms(
             clock_left_ms, (self._clock() - go_received_at) * 1000.0,
         )
+        # The go's own deadline is the clock's allowance for this move (too
+        # short to search, not too short to evaluate): the eval may use all of
+        # it when that is more than the share above -- under CPU load one root
+        # eval outran a 10 ms share and the go played its first legal move
+        # with 236 ms on the clock (#1732). Never past that deadline, nor past
+        # the watchdog's last moment.
+        if limits.deadline_ms is not None:
+            answer_by_ms = max(answer_by_ms, min(float(limits.deadline_ms),
+                                                 clock_left_ms - _WATCHDOG_LAST_MOMENT_MS))
         searchmoves = tuple(args.searchmoves)
         # A movetime binds when no side clock (less MoveOverheadMs) is at or
         # below it: only then may the eval run past the movetime's last moment
