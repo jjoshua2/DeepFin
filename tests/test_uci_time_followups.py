@@ -188,11 +188,14 @@ def test_other_bounds_are_not_movetime_fitted() -> None:
 
 # Each at-once tier offers a different legal reply to 1. e4; a tier set to None
 # has nothing to offer, so the next one answers.
-_TIER_MOVES = {"tablebase": "b8c6", "tree": "e7e5", "prev_tree": "c7c5",
+_TIER_MOVES = {"mate_in_one": "a7a6", "tablebase": "b8c6", "tree": "e7e5", "prev_tree": "c7c5",
                "root_policy": "d7d5", "fresh_root_eval": "g8f6"}
 
 
 @pytest.mark.parametrize(("offered", "expect"), [
+    (("mate_in_one", "tablebase", "tree", "prev_tree", "root_policy", "fresh_root_eval"),
+     "mate_in_one"),
+    (("mate_in_one", "tablebase"), "mate_in_one"),
     (("tablebase", "tree", "prev_tree", "root_policy", "fresh_root_eval"), "tablebase"),
     (("tablebase", "fresh_root_eval"), "tablebase"),
     (("tree", "prev_tree", "root_policy", "fresh_root_eval"), "tree"),
@@ -203,13 +206,15 @@ _TIER_MOVES = {"tablebase": "b8c6", "tree": "e7e5", "prev_tree": "c7c5",
 def test_an_at_once_answer_takes_the_first_tier_that_has_a_move(
     out, monkeypatch, offered: tuple[str, ...], expect: str,
 ) -> None:
-    """The at-once tiers are cheapest-and-best first: the root tablebase's
-    exact move (#1749), the reused tree's most-visited move, the previous
+    """The at-once tiers are cheapest-and-best first: a mate in one, then the
+    root tablebase's exact move -- a search's own first two answers, in its
+    order (#1749) -- the reused tree's most-visited move, the previous
     tree's choice, the cached root prior, a fresh eval. With several tiers
     answering at once (different moves), the earliest wins -- a searched tree
     is never overridden by its own prior, nor the table by a tree."""
     worker = _mock_worker()
-    readers = {"tablebase": worker.tablebase_root_bestmove,
+    readers = {"mate_in_one": worker.mate_in_one_bestmove,
+               "tablebase": worker.tablebase_root_bestmove,
                "tree": worker.tree_root_bestmove, "prev_tree": worker.reply_book_bestmove,
                "root_policy": worker.root_policy_bestmove}
     for tier, reader in readers.items():
@@ -227,19 +232,31 @@ def test_an_at_once_answer_takes_the_first_tier_that_has_a_move(
         engine.close()
 
 
-@pytest.mark.parametrize(("go", "best"), [
+_KRK = "7k/8/8/8/8/8/8/KR6 w - - 0 1"
+# KRvK with history: c2d2 (DTZ-best) lets Black's f5e5 repeat the start a third time.
+_KRK_REPEAT = "8/8/8/4k3/8/8/3K4/3R4 w - - 0 1 moves d2e2 e5f6 e2d2 f6e5 d2c2 e5f5"
+
+
+@pytest.mark.parametrize(("position", "go", "best", "source"), [
     # b1g1 is the fastest win (DTZ 19); among the searchmoves it is b1b7 (21).
-    ("go wtime 10 btime 10", "b1g1"),
-    ("go wtime 10 btime 10 searchmoves b1b2 b1b7 a1a2", "b1b7"),
+    (_KRK, "go wtime 10 btime 10", "b1g1", "tablebase"),
+    (_KRK, "go wtime 10 btime 10 searchmoves b1b2 b1b7 a1a2", "b1b7", "tablebase"),
+    # KQvKP with a mate in one: the table's DTZ move is h5h6; a search mates
+    # first, and so must the gate (review E, F-1).
+    ("8/8/7p/7Q/8/6K1/8/6k1 w - - 0 1", "go wtime 10 btime 10", "h5d1", "mate_in_one"),
+    # The restricted table answer c2d2 runs into the repeat: the shortcut's
+    # history guard declines it and the next tier answers (review E, F-2).
+    (_KRK_REPEAT, "go wtime 10 btime 10 searchmoves c2b2 c2d2", "c2b2", "first_legal"),
 ])
 def test_a_clock_exhausted_go_on_a_tablebase_root_plays_the_table_move(
-    out, go: str, best: str,
+    out, position: str, go: str, best: str, source: str,
 ) -> None:
     """#1749: the at-once gate (no time to search) runs before the worker, so
     the root tablebase shortcut never ran: a tablebase root it caught was
     answered from a tree, the prior, a fresh eval or the first legal move
-    (review D: `e2b5` on a won 6-man root at 10 s + 0.1 s). The table is now
-    the first at-once tier, with `searchmoves` honoured."""
+    (review D: `e2b5` on a won 6-man root at 10 s + 0.1 s). The gate now asks
+    what a search asks first, in its order: a mate in one, then the table,
+    with `searchmoves` and the table's history guard honoured."""
     from tests.test_uci_compliance_p2 import _smoke_syzygy, _tiny_worker
 
     path = _smoke_syzygy()
@@ -249,11 +266,11 @@ def test_a_clock_exhausted_go_on_a_tablebase_root_plays_the_table_move(
     engine = Engine(worker, options=EngineOptions())
     try:
         engine.dispatch(CmdSetOption(name="SyzygyPath", value=str(path)))
-        engine.dispatch(parse_command("position fen 7k/8/8/8/8/8/8/KR6 w - - 0 1"))
+        engine.dispatch(parse_command(f"position fen {position}"))
         engine.dispatch(parse_command(go))
         assert out.wait_bestmoves(1) == [best], out.text()
         assert "clock too short to search" in out.text()
-        assert f"source=tablebase move={best}" in out.text()
+        assert f"source={source} move={best}" in out.text()
     finally:
         engine.close()
         worker.close()

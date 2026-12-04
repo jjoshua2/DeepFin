@@ -491,6 +491,7 @@ def _mock_worker() -> MagicMock:
     worker._pucv_pool = worker._rpg_pool = None
     worker.advance_root.return_value = True
     worker.root_policy_bestmove.return_value = None
+    worker.mate_in_one_bestmove.return_value = None
     worker.tablebase_root_bestmove.return_value = None
     worker.tree_root_bestmove.return_value = None
     worker.reply_book_bestmove.return_value = None
