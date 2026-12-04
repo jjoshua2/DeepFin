@@ -1044,6 +1044,42 @@ def test_a_mate_in_one_on_a_kept_tree_prints_that_trees_searched_lines(
         engine.close()
 
 
+@pytest.mark.parametrize(("infinite", "go", "allowed"), [
+    # an unrestricted kept tree: lines 2..3 only from the new go's searchmoves
+    ("go infinite", "go depth 6 searchmoves d7d8 a1c1 h1h2", {"a1c1", "h1h2"}),
+    # a kept tree that visited none of them: the mate's line alone
+    ("go infinite searchmoves d7d8 a1a2 a1b1", "go depth 6 searchmoves d7d8 a1c1 h1h2", set()),
+])
+def test_a_mate_in_one_on_a_kept_tree_keeps_to_the_new_gos_searchmoves(
+    out: _Out, infinite: str, go: str, allowed: set[str],
+) -> None:
+    """#1735 review: the kept tree's lines after a mate-in-one answer obey the
+    NEW go's `searchmoves`. A move it excludes never prints, even when the
+    kept tree searched it (the review's N1 mutant leaked a1a2 / a1b1)."""
+    engine = Engine(_mate_worker(1, fen=_MATE_IN_ONE_1728))
+    try:
+        engine.dispatch(parse_command("setoption name MultiPV value 3"))
+        engine.dispatch(parse_command(f"position fen {_MATE_IN_ONE_1728}"))
+        engine.dispatch(parse_command(infinite))
+        until = time.monotonic() + 60.0
+        while not any(" multipv 3 " in ln for ln in list(out.lines)):
+            assert time.monotonic() < until, out.text()
+            time.sleep(0.02)
+        time.sleep(0.2)  # a few more chunks: the kept tree's other moves gain visits
+        engine.dispatch(parse_command("stop"))
+        assert len(out.wait_bestmoves(1, timeout=60.0)) == 1, out.text()
+        seg, best = _go(engine, out, _MATE_IN_ONE_1728, go)
+        pv_lines = [ln for ln in seg if " pv " in ln]
+        assert best == "d7d8"
+        assert pv_lines[0].endswith(" pv d7d8"), seg
+        heads = [_parse_info(ln)["pv"][0] for ln in pv_lines[1:]]
+        assert set(heads) <= allowed, seg
+        if not allowed:
+            assert len(pv_lines) == 1, seg
+    finally:
+        engine.close()
+
+
 def _delivers(board: chess.Board, pv: tuple[str, ...], mate: int) -> bool:
     b = board.copy()
     for uci in pv:
