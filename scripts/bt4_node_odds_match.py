@@ -100,6 +100,7 @@ def chunk_rng(seed: int, pair_offset: int) -> np.random.Generator:
 
 
 # ---------------------------------------------------------------------------------------------------- lc0 pool
+CPU_LC0_BACKENDS = frozenset({"eigen", "blas", "dnnl", "onednn", "onnx-cpu"})  # every other backend uses the GPU
 _CHILDREN: list[subprocess.Popen[str]] = []
 
 
@@ -140,7 +141,7 @@ class Lc0:
         )
         _CHILDREN.append(self.proc)
         self.lines: list[str] = []
-        self._q: queue.Queue[str] = queue.Queue()
+        self._q: queue.Queue[str | None] = queue.Queue()  # None = lc0's stdout closed (it exited)
         threading.Thread(target=self._read, daemon=True).start()
         self.send("uci")
         self.wait("uciok", 300)
@@ -154,6 +155,16 @@ class Lc0:
         assert self.proc.stdout is not None
         for line in self.proc.stdout:
             self._q.put(line.rstrip("\n"))
+        self._q.put(None)
+
+    def _next(self, timeout: float) -> str:
+        """The next lc0 line; raises at once if lc0 has exited, so no search thread outlives the engine
+        (a stop that reaps lc0 must not leave a worker blocked for the full timeout, holding the model)."""
+        line = self._q.get(timeout=timeout)
+        if line is None:
+            self._q.put(None)
+            raise RuntimeError(f"lc0 exited (pid {self.proc.pid}, rc {self.proc.poll()})")
+        return line
 
     def send(self, line: str) -> None:
         assert self.proc.stdin is not None
@@ -163,7 +174,7 @@ class Lc0:
     def wait(self, token: str, timeout: float) -> str:
         start = time.time()
         while True:
-            line = self._q.get(timeout=max(0.1, timeout - (time.time() - start)))
+            line = self._next(max(0.1, timeout - (time.time() - start)))
             self.lines.append(line)
             if line.startswith(token):
                 return line
@@ -176,7 +187,7 @@ class Lc0:
         self.send(f"go nodes {nodes}")
         last_info = None
         while True:
-            line = self._q.get(timeout=600)
+            line = self._next(600)
             if line.startswith("info") and " nodes " in line:
                 last_info = line
             if line.startswith("bestmove"):
@@ -229,7 +240,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     from chess_anti_engine.utils.gpu_gate import require_gpu_idle
 
-    require_gpu_idle("bt4_node_odds_match", allow_reason=args.allow_busy_gpu, device=args.device)
+    # --device is only our model: lc0 on a GPU backend needs the card too, so the CPU short-cut applies only
+    # when both sides are CPU.
+    gate_device = args.device if args.lc0_backend in CPU_LC0_BACKENDS else "cuda"
+    require_gpu_idle("bt4_node_odds_match", allow_reason=args.allow_busy_gpu, device=gate_device)
 
     out = args.out_dir
     out.mkdir(parents=True, exist_ok=True)

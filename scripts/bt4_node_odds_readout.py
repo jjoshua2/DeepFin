@@ -142,8 +142,13 @@ def json_safe(x: Any) -> Any:
 def readout(games_dir: Path, control: str, arm: str, planned_chunks: int) -> dict[str, Any]:
     both = sorted(complete_chunks(games_dir, control) & complete_chunks(games_dir, arm))
     rows_c, rows_a = load_leg(games_dir, control, both), load_leg(games_dir, arm, both)
-    boot = bootstrap_contrast(pair_points(rows_c), pair_points(rows_a))
-    complete = len(both) == planned_chunks and set(both) == set(range(planned_chunks))
+    if both:
+        boot = bootstrap_contrast(pair_points(rows_c), pair_points(rows_a))
+    else:  # stopped before any chunk finished in both legs: still a readout, never a crash
+        boot = {"pairs": 0, "contrast": math.nan, "contrast_ci95": [math.nan, math.nan],
+                "control_elo": math.nan, "control_elo_ci95": [math.nan, math.nan],
+                "arm_elo": math.nan, "arm_elo_ci95": [math.nan, math.nan]}
+    complete = bool(both) and len(both) == planned_chunks and set(both) == set(range(planned_chunks))
     lo, hi = boot["contrast_ci95"]
     replication = [r for r in rows_c if int(r["pair_id"]) < 200]
     return {

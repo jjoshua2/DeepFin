@@ -142,3 +142,69 @@ def test_a_leg_with_no_finished_game_is_unread_and_the_file_is_strict_json(tmp_p
     assert out["verdict"].startswith("UNREAD")
     text = json.dumps(ro.json_safe(out), allow_nan=False)
     assert json.loads(text)["contrast"] is None
+
+
+def test_a_run_stopped_before_any_balanced_chunk_still_reads_incomplete(tmp_path: Path) -> None:
+    _write_chunk(tmp_path, "SL", 0, {0: (1.0, 0.0)})                       # G1's first chunk never finished
+    _write_chunk(tmp_path, "G1", 0, {0: (1.0, 0.0)}, summary=False)
+    out = ro.readout(tmp_path, "SL", "G1", planned_chunks=20)
+    assert (out["verdict"], out["pairs"], out["chunks_read"]) == ("INCOMPLETE", 0, [])
+    assert json.loads(json.dumps(ro.json_safe(out), allow_nan=False))["contrast"] is None
+
+
+@pytest.mark.parametrize(("device", "backend", "gated"), [
+    ("cuda", "cuda-auto", "cuda"), ("cpu", "cuda-auto", "cuda"), ("cpu", "eigen", "cpu"), ("cuda", "eigen", "cuda"),
+])
+def test_driver_gpu_gate_covers_lc0_on_a_gpu_backend_even_when_our_side_is_cpu(
+    monkeypatch: pytest.MonkeyPatch, device: str, backend: str, gated: str,
+) -> None:
+    from chess_anti_engine.utils import gpu_gate
+
+    seen: list[str] = []
+
+    def fake_gate(_tool: str, *, allow_reason: str | None = None, device: str = "cuda") -> None:
+        del allow_reason
+        seen.append(device)
+        raise SystemExit(0)
+
+    monkeypatch.setattr(gpu_gate, "require_gpu_idle", fake_gate)
+    with pytest.raises(SystemExit):
+        match.main(["--checkpoint", "x", "--checkpoint-sha256", "0", "--openings", "x", "--openings-sha256", "0",
+                    "--pair-offset", "0", "--pairs", "1", "--seed", "1", "--device", device, "--lc0-cmd", "lc0",
+                    "--lc0-backend", backend, "--lc0-weights", "w", "--syzygy", "s", "--out-dir", "o", "--label", "L"])
+    assert seen == [gated]
+
+
+def test_a_dead_lc0_wakes_a_waiting_search_at_once() -> None:
+    """lc0 exits mid-search without a bestmove: the search raises immediately instead of blocking 600 s."""
+    import sys
+    import time
+
+    eng = match.Lc0.__new__(match.Lc0)
+    script = ("import sys\n"
+              "for line in sys.stdin:\n"
+              "    if line.startswith('isready'): print('readyok', flush=True)\n"
+              "    if line.startswith('go'): sys.exit(3)\n")
+    eng.proc = match.subprocess.Popen([sys.executable, "-c", script], stdin=match.subprocess.PIPE,
+                                      stdout=match.subprocess.PIPE, text=True, bufsize=1)
+    eng.lines = []
+    eng._q = match.queue.Queue()
+    match.threading.Thread(target=eng._read, daemon=True).start()
+    caught: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            eng.search("position startpos", 1)
+        except BaseException as exc:  # the test inspects whatever the search raised
+            caught.append(exc)
+
+    t0 = time.time()
+    worker = match.threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(30)
+    assert not worker.is_alive(), "the search is still blocked 30 s after lc0 exited"
+    assert time.time() - t0 < 30
+    assert len(caught) == 1
+    assert isinstance(caught[0], RuntimeError)
+    assert "lc0 exited" in str(caught[0])
+    eng.proc.wait(5)
