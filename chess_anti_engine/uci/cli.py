@@ -35,13 +35,43 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     if argv is not None:
         sys.argv = [sys.argv[0], *args]
-        return engine_main()
-    # A process launch (`deepfin`, `python -m chess_anti_engine.uci`): leave
-    # without interpreter finalization once `main` has stopped and joined
-    # everything it owns (#1739, `leave_process`).
     rc = engine_main()
-    importlib.import_module("chess_anti_engine.uci.__main__").leave_process(rc)
-    return rc  # not reached
+    if argv is None and launched_as_engine_process():
+        # The process IS the engine: leave without interpreter finalization
+        # once `main` has stopped and joined everything it owns (#1739,
+        # `leave_process`). A program that runs this entry in-process
+        # (`scripts/closed_actor_uci.py`, test launchers) gets control back.
+        importlib.import_module("chess_anti_engine.uci.__main__").leave_process(rc)
+    return rc
+
+
+#: `python -m <one of these>` starts the engine as the process itself.
+_ENGINE_MODULES = ("chess_anti_engine.uci", "chess_anti_engine.uci.__main__",
+                   "chess_anti_engine.uci.cli")
+
+
+def launched_as_engine_process() -> bool:
+    """True when this process was started AS the engine -- ``python [...] -m
+    chess_anti_engine.uci`` or the ``deepfin`` console script -- read from
+    the interpreter's own command line (``sys.orig_argv``), not from
+    ``sys.argv`` (which ``runpy`` callers rewrite)."""
+    orig = list(getattr(sys, "orig_argv", None) or [])
+    i = 1
+    while i < len(orig):
+        arg = orig[i]
+        if arg == "-m":
+            return orig[i + 1:i + 2] != [] and orig[i + 1] in _ENGINE_MODULES
+        if arg == "-c":
+            return False
+        if arg in ("-X", "-W"):  # interpreter options that take a value
+            i += 2
+            continue
+        if arg.startswith("-"):
+            i += 1
+            continue
+        name = arg.replace("\\", "/").rsplit("/", 1)[-1].lower()
+        return name in ("deepfin", "deepfin.exe", "deepfin-script.py")
+    return False
 
 
 if __name__ == "__main__":
