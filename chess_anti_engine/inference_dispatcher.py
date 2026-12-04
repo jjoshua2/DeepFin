@@ -306,34 +306,39 @@ def bootstrap_cudagraph_tls() -> None:
 
 _STASH_KEYS = ("tree_manager_containers", "tree_manager_locks")
 _stash_probe_lock = threading.Lock()
-# None until probed: does ``torch._C._stash_obj_in_tls`` take no reference
-# (torch < 2.12, #1755)?
-_stash_takes_no_reference: bool | None = None
-# Process-lifetime objects: the probe object, and what released keys point at.
+# Does ``torch._C._stash_obj_in_tls`` take no reference (torch < 2.12, #1755)?
+# One answer per function object the name was bound to when probed. The probe
+# measures whatever is bound there: a wrapper that keeps its own reference (a
+# test's, say) reads as "takes a reference", which is true of calls made
+# through that wrapper and false of the native function. Keying on the bound
+# object means no answer outlives the binding it measured (Codex P2 / review A
+# on #1778). Production binds nothing over the native function.
+_stash_steals_by_fn: dict[object, bool] = {}
+# Process-lifetime objects: the probe objects, and what released keys point at.
 _stash_lasting: list[object] = []
 _stash_sentinels: dict[str, object] = {}
 
 
-def _stash_steals_reference() -> bool:
-    """Probe, once per process, whether the TLS stash takes a reference. The
-    probe object stays stashed on the probing thread, so it is kept alive for
-    the process and, when the stash took no reference, given the store's one."""
-    global _stash_takes_no_reference
+def _stash_steals_reference(stash: Any) -> bool:
+    """Probe, once per binding ``stash`` of ``torch._C._stash_obj_in_tls``,
+    whether the TLS stash takes a reference. Each probe object stays stashed,
+    under its own key, on the probing thread, so it is kept alive for the
+    process and, when the stash took no reference, given the store's one."""
     import ctypes
 
-    import torch
-
     with _stash_probe_lock:
-        if _stash_takes_no_reference is None:
+        steals = _stash_steals_by_fn.get(stash)
+        if steals is None:
             probe: dict[str, object] = {}
+            key = f"cae_stash_reference_probe_{len(_stash_lasting)}"
             _stash_lasting.append(probe)
             before = sys.getrefcount(probe)
-            torch._C._stash_obj_in_tls("cae_stash_reference_probe", probe)
+            stash(key, probe)
             steals = sys.getrefcount(probe) == before
             if steals:
                 ctypes.pythonapi.Py_IncRef(ctypes.py_object(probe))
-            _stash_takes_no_reference = steals
-        return _stash_takes_no_reference
+            _stash_steals_by_fn[stash] = steals
+        return steals
 
 
 def release_cudagraph_tls_stash() -> None:
@@ -359,7 +364,10 @@ def release_cudagraph_tls_stash() -> None:
 
     if not any(torch._C._is_key_in_tls(key) for key in _STASH_KEYS):
         return
-    steals = _stash_steals_reference()
+    # One binding for the probe and the overwrites, so the answer always
+    # describes the function that does the overwrite.
+    stash = torch._C._stash_obj_in_tls
+    steals = _stash_steals_reference(stash)
     for key in _STASH_KEYS:
         if not torch._C._is_key_in_tls(key):
             continue
@@ -376,7 +384,7 @@ def release_cudagraph_tls_stash() -> None:
             # give it the sentinel's.
             ctypes.pythonapi.Py_IncRef(ctypes.py_object(old))
             ctypes.pythonapi.Py_IncRef(ctypes.py_object(sentinel))
-        torch._C._stash_obj_in_tls(key, sentinel)
+        stash(key, sentinel)
         del old
 
 
