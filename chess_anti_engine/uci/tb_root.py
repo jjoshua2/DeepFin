@@ -29,6 +29,13 @@ SEARCH a root python-chess answered; neither changes an answered move):
   python-chess could still rank it when every child resolved through zeroing
   moves. The engine warns at load when WDL tables lack DTZ.
 
+One deliberate difference that changes an answered move (#1748): when the
+DTZ-best move is a win the opponent can turn into a threefold with one reply
+(read from the board's move stack), another win of the same class is played,
+and when there is none the DTZ-best move is played with a DRAW result
+(:meth:`RootTablebase.pick`). A root with no such history -- every FEN-only
+root among them -- gets the ``try_tb_root_move`` move and result.
+
 Only the table lookups moved. python-chess is still the move generator and the
 claim oracle here; ``chess.syzygy`` is not used on this path (its table-NAME
 helpers ``is_tablename``/``normalize_tablename`` explain a refused file in
@@ -355,28 +362,26 @@ def _claim_dtz(child: chess.Board, *, rule50: bool) -> int | None:
     return None
 
 
-def reaches_a_known_repeat(child: chess.Board) -> bool:
-    """True when ``child`` (the position a root move reaches, with the game's
-    moves on its stack) or a position the opponent reaches from it in one
-    reply has already occurred since the last irreversible move.
+def hands_back_a_threefold(board: chess.Board, move: chess.Move) -> bool:
+    """True when playing ``move`` from ``board`` completes a threefold, or lets
+    the opponent complete one with a single reply (#1748). Only the KNOWN
+    history counts (python-chess ``is_repetition`` walks the move stack back
+    to the last irreversible move); a zeroing move can repeat nothing.
 
-    The one-ply test for "this move lets the game run into a repetition the
-    table cannot see": a position seen once before can become a threefold.
-    Only the KNOWN history counts (python-chess ``is_repetition`` walks the
-    move stack back to the last irreversible move): a FEN-only root with a
-    positive clock has no stack and is treated as repetition-free, as the
-    unrestricted shortcut and Stockfish's root probe treat unknown history.
-    A twofold elsewhere in the history that this move cannot reach does not
-    count. It looks one reply deep only; a position that occurred twice
-    earlier and recurs later in the line is not seen. (The first check is an
-    early exit: when ``child`` occurred before, the reply played after it
-    then also recreates a known position.)"""
-    if child.is_repetition(2):
+    The exact one-move condition under which a table win becomes a draw by
+    repetition before our next move: a reached twofold alone is not one (it
+    is re-checked before our next move). It looks one reply deep only.
+    ``board`` is left as given."""
+    child = board.copy()
+    child.push(move)
+    if child.halfmove_clock == 0:
+        return False
+    if child.is_repetition(3):
         return True
     for reply in list(child.legal_moves):
         child.push(reply)
         try:
-            if child.is_repetition(2):
+            if child.is_repetition(3):
                 return True
         finally:
             child.pop()
@@ -469,31 +474,59 @@ class RootTablebase:
             out.append((move, table_dtz if claimed is None else claimed))
         return out
 
-    def select(
+    def pick(
         self, board: chess.Board, *, allowed: Collection[str] | None = None,
-    ) -> tuple[chess.Move, int] | None:
-        """``tablebase._select_dtz_move`` on C per-move DTZ: (best move, its DTZ).
+    ) -> tuple[chess.Move, int, bool] | None:
+        """``tablebase._select_dtz_move`` on C per-move DTZ: (best move, its
+        DTZ, whether it hands back a threefold).
 
         ``allowed`` (UCI ``searchmoves``): the best of those moves only, or
-        None when none of them is legal here (#1740)."""
+        None when none of them is legal here (#1740).
+
+        A win the opponent can turn into a draw by repetition is not played
+        when another is available (#1748): when the DTZ-best move is a win and
+        `hands_back_a_threefold` (the opponent completes a threefold with one
+        reply -- the table cannot see the game's history), the DTZ-best move
+        of the same win class that does not is played instead. When every
+        such move does, the DTZ-best move is played anyway, flagged (the
+        third field): every move then lets a perfect opponent draw (history
+        only adds draws to the table's classes), the win stays if the
+        opponent misses the claim, and the answer comes at once -- a search
+        could find nothing better and can reach the watchdog under a short
+        clock. The same rule applies over ``allowed`` (#1748: the restricted
+        path used to decline to a search on any reachable twofold). A root
+        whose DTZ-best move hands back nothing -- every root without history
+        among them -- gets exactly the move it got before."""
         moves = self.move_dtz(board)
         if moves is None:
             return None
         if allowed is not None:
             moves = [(move, dtz) for move, dtz in moves if move.uci() in allowed]
         halfmove = board.halfmove_clock
-        best_move: chess.Move | None = None
-        best_key: tuple[int, int] | None = None
-        best_dtz = 0
-        for move, dtz in moves:
+        ranked: list[tuple[tuple[int, int], int, chess.Move, int]] = []
+        for order, (move, dtz) in enumerate(moves):
             key = _rule50_dtz_key(dtz, halfmove) if self.rule50 else _plain_dtz_key(dtz)
-            if best_key is None or key > best_key:
-                best_key = key
-                best_move = move
-                best_dtz = dtz
-        if best_move is None:
+            ranked.append((key, order, move, dtz))
+        if not ranked:
             return None
-        return best_move, best_dtz
+        # Best key first; equal keys keep legal-move order (first best wins).
+        ranked.sort(key=lambda r: (tuple(-k for k in r[0]), r[1]))
+        best_key, _, best_move, best_dtz = ranked[0]
+        if best_key[0] <= 0 or not hands_back_a_threefold(board, best_move):
+            return best_move, best_dtz, False
+        for key, _, move, dtz in ranked[1:]:
+            if key[0] != best_key[0]:
+                break
+            if not hands_back_a_threefold(board, move):
+                return move, dtz, False
+        return best_move, best_dtz, True  # every win hands back: still the best try
+
+    def select(
+        self, board: chess.Board, *, allowed: Collection[str] | None = None,
+    ) -> tuple[chess.Move, int] | None:
+        """:meth:`pick` without the hand-back flag: (move, its DTZ)."""
+        picked = self.pick(board, allowed=allowed)
+        return None if picked is None else picked[:2]
 
     def root_move(
         self, board: chess.Board, *, allowed: Collection[str] | None = None,
@@ -505,12 +538,16 @@ class RootTablebase:
         result the rule draws or one exactly on the edge at a positive
         counter (``tablebase._wdl_adjusted_for_rule50``; a loss there is
         still -2 when the root's own stored DTZ decides it, one extra DTZ
-        probe); without it, +2/-2 for any win/loss and 0 for a draw.
+        probe); without it, +2/-2 for any win/loss and 0 for a draw. A move
+        that hands back a threefold (:meth:`pick`, #1748) is 0 under either
+        rule: the opponent can claim the draw next move.
         """
-        picked = self.select(board, allowed=allowed)
+        picked = self.pick(board, allowed=allowed)
         if picked is None:
             return None
-        move, dtz = picked
+        move, dtz, handed_back = picked
+        if handed_back:
+            return move, 0  # the opponent can claim a threefold next move (#1748)
         if not self.rule50:
             return move, (2 if dtz > 0 else -2 if dtz < 0 else 0)
         child = board.copy(stack=False)
