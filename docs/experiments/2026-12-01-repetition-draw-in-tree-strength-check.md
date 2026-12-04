@@ -1,4 +1,4 @@
-# Search: in-tree twofold repetition rule (`repetition_draw = in_tree_twofold`, #1581) vs the current rule, 64-sim strength check (registered; pin amendment 2026-12-04: launch-ready, not launched)
+# Search: in-tree twofold repetition rule (`repetition_draw = in_tree_twofold`, #1581) vs the current rule, 64-sim strength check (registered; pin amendment 2026-12-04: launch-ready, NOT SCHEDULED after the owner's redirect)
 
 Date: 2026-12-01. Status: registered. Nothing trains. The live run and its yaml are untouched.
 
@@ -71,6 +71,14 @@ changes are tagged "(…, fifth amendment)" where they sit.
 
 The deciding yardstick, its commands, the pre-committed rule, R2d's statistic D and its threshold are unchanged.
 
+**Not scheduled (2026-12-04).** This check is launch-ready but deliberately NOT SCHEDULED on the GPU. After the pin
+amendment below was written, the owner redirected the work. His words: "instead of doing lots of complicated work that
+kind of is a waste either way whether it proves draw rule was problem or not we could generate new data with all our
+improvements and changes for draw rules and not mirror castle positions and anything else you can find and generate
+more data and try training off that and see if it works better? …". The next GPU work is therefore a regenerated
+generation 1 collected with every data-correctness fix on, including `repetition_draw = in_tree_twofold`. That run
+is registered in its own record. The launch command below stays valid for whenever the owner schedules this check.
+
 **Pin amendment (2026-12-04, pre-launch).** This amendment does what the launch gate asks for. It is tagged "(pin
 amendment)" where it changes a passage below. The design, the deciding yardstick, the pre-committed rule, R2d's
 statistic and its threshold are unchanged. There is one exception, labelled as a proposal: recovery replays a failed
@@ -101,7 +109,8 @@ named here.
     is: one search option, `repetition_draw`, on one file.
   - **From `6591d9780` to main `26b632c44`** (the base of this amendment), only `chess_anti_engine/uci/` changed,
     plus one new read-only tree getter (`MCTSTree.get_children_priors`, used by UCI). So the arena path at the pin
-    is the arena path on main today.
+    is the arena path at `26b632c44`. Main has since merged #1769, an inference-dispatcher change that sits off this
+    path under `--compile off`. The launcher runs the pin either way.
 - **The extension.** `chess_anti_engine/mcts/_mcts_tree.cpython-310-x86_64-linux-gnu.so` in the worktree
   `~/projects/chess-worktrees/g1-depth256-pin-6591d9780` (clean, HEAD = the commit above):
   - sha256 `812f36f1067ffab67b6354d9e4e4f14f447cc3dc9c5d2c490b50c37ddd00ca84`;
@@ -159,6 +168,13 @@ named here.
 
     Under the default rule the losing side scores the non-forced repeat as a proven draw and puts all of its target
     on it. Under the in-tree rule it does not. Without history the rules agree. The PGN tags name each seat's rule.
+  - **What is evidence here.** The field `c_tree_rule_codes` records the rule code that was requested, not the code
+    the C tree ended up holding. A reviewer's mutant that forced code 0 into the tree still recorded [0, 1]. The
+    evidence is the split in value and target above, and the same mutant did collapse that split.
+  - **Scope.** This proof covers cold arena searches only: the PGN tags read `tree_reuse=cold`, because
+    `pick_moves_for_boards` passes no tree. The collect searches carried trees. On that path `in_tree_twofold` also
+    runs `invalidate_repetition_draws`, the rebuild on a rule change, and the TT-donor refusal. None of that is
+    shown here. It is observed separately on the collect path, in `RD/collect/` (see its README).
 - **The openings are not a first-move slice.** The registered command samples 3,200 openings from the whole
   `eval.pgn` (sha256 `067675c2…`): book-weighted, seeded by 2026120181, deduplicated
   (`scripts/arena_standard.py` `load_paired_openings`).
@@ -186,8 +202,11 @@ named here.
   - So this check's openings differ from the G1 depth reads' slice (EVAL rows 0–999, 1.d4 / 1.c4 with no 1.e4). The
     registration is not changed.
 - **Recovery: a proposed change, for the reviewer to accept or reject before launch.**
-  - **Change:** a leg that fails or is stopped is set aside into `$OUT/aborted_<ts>_<leg>/` and replayed from its
-    first game, without `--resume`.
+  - **Change:** a leg that fails or times out is set aside automatically into `$OUT/aborted_<ts>_<leg>/` and
+    replayed from its first game, without `--resume`.
+  - **A stopped leg is different.** A leg stopped by TERM exits 143 and stays PARTIAL. The next launch refuses with
+    exit 87 until an operator moves it aside by hand, and the replay then starts from its first game.
+  - **Status:** accepted by the non-author review of #1776.
   - **Reason:** `--resume` keeps the games the killed process had already finished. Those games are biased towards
     short games, by survivorship. The project measured this on #1444's resume: 91.6 plies and 0.93 decisive for kept
     games, against 186.1 plies and 0.57 decisive for the same openings played through. A replay draws no such
@@ -207,11 +226,17 @@ named here.
     - No scores go into the timeline.
     - `RD/readout_1581.sh` refuses while the launcher is alive and refuses an incomplete run.
     - A STOP is only for an external reason, written to `$OUT/STOP_REASON` before any read.
-  - **Tests:** `RD/tests/loop_tests_1581.sh` passes 58 of 58 checks on the sealed files, and a CPU smoke of the
-    launcher passed (both legs on the tiny net, gate passed, sampler started after it). `RD/tests/mutants_1581.sh` (16
-    mutants of the launcher and the readout) is being re-run on the sealed files; its result goes into
-    `RD/tests/RESULTS.txt` and into this line before launch. On the previous seal its first three mutants were killed,
-    and the fourth exposed a hang in the harness, now bounded (`started()` waits at most 120 s).
+  - **Tests** (all in `RD/tests/RESULTS.txt`, sha256 `7ef914dd…`, listed in `RD/SHA256SUMS`):
+    - `RD/tests/loop_tests_1581.sh` passes 58 of 58 checks on the sealed files.
+    - A CPU smoke of the launcher passed: both legs on the tiny net, gate passed, the sampler started after it.
+    - `RD/tests/mutants_1581.sh` was run on the sealed files: 16 KILLED, 0 SURVIVED, 0 BROKEN. Its 16 mutants cover
+      12 of the launcher (sampler before the gate, `--resume` added, the arm flag dropped from leg A, legs
+      reordered, projection, cap, GPU-memory check, failed-row check, set-aside, extension check, inexact GO, STOP
+      ignored) and 4 of the readout (live guard, launcher exemption, partial read, the R2d pin).
+    - The mutant that would turn the run into a null comparison, `arm_flag_dropped_leg_A`, is killed by one check
+      only: case A's `leg A argv is the record's command` (bad = 1). Nothing else in the launcher would catch it at
+      run time. After a run, each game's PGN `WhiteSearch` / `BlackSearch` tag names its seat's rule.
+    - Had any mutant survived or broken, the launcher would not have been called launch-ready until it was killed.
   - **Launch command** (the operator):
 
     ```bash
@@ -629,8 +654,9 @@ It needs its own record with the exact commands before any collect compute.
   Relaunch the same leg's command **with `--resume` appended**. It checks the log's recorded settings (a mismatch,
   including another `--draw-rule`, is refused), keeps the finished pairs and plays only the rest. Without `--resume`
   an existing log is refused.
-  (Pin amendment, proposed.) Instead, the launcher sets a failed or stopped leg aside and replays it from its first
-  game. A resume keeps games biased short by survivorship; see the pin amendment.
+  (Pin amendment, accepted in review.) Instead, the launcher sets a failed or timed-out leg aside and replays it from
+  its first game. A TERM-stopped leg exits 143 and is set aside by hand: the next launch refuses with exit 87 until
+  then. A resume keeps games biased short by survivorship; see the pin amendment.
   Production is unaffected whatever the verdict, because the default stays `any_twofold` until a separate change.
 
 ## Bank
