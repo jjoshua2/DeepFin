@@ -35,13 +35,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     if argv is not None:
         sys.argv = [sys.argv[0], *args]
-    rc = engine_main()
-    if argv is None and launched_as_engine_process():
-        # The process IS the engine: leave without interpreter finalization
-        # once `main` has stopped and joined everything it owns (#1739,
-        # `leave_process`). A program that runs this entry in-process
-        # (`scripts/closed_actor_uci.py`, test launchers) gets control back,
-        # and so does any caller that passes an explicit ``argv``.
+    exit_process = argv is None and launched_as_engine_process()
+    # The process IS the engine (#1739): `main` ends a clean session by
+    # leaving the process itself, before any device-owner thread is closed or
+    # joined (`__main__._end_session`); a session that returns instead (an
+    # early refusal, a usage error) leaves here, without interpreter
+    # finalization (`leave_process`). A program that runs this entry
+    # in-process (`scripts/closed_actor_uci.py`, test launchers) gets control
+    # back with everything closed, and so does any caller that passes an
+    # explicit ``argv``.
+    rc = engine_main(exit_process=exit_process)
+    if exit_process:
         importlib.import_module("chess_anti_engine.uci.__main__").leave_process(rc)
     return rc
 
