@@ -2335,11 +2335,29 @@ def _end_session(
     if exit_process:
         if unwinding is not None:
             # The exit below never returns, so the exception would vanish
-            # with a clean status: report it as the interpreter would have,
-            # and fail -- 130 for SIGINT (128 + 2), 1 otherwise.
-            _stderr_note("".join(traceback.format_exception(
-                type(unwinding), unwinding, unwinding.__traceback__)).rstrip("\n"))
-            rc = max(rc, 130 if isinstance(unwinding, KeyboardInterrupt) else 1)
+            # with a clean status: report it and set the status as the
+            # interpreter would have -- SystemExit's own code (None -> 0, an
+            # int as is, anything else printed -> 1) with no traceback; 130 for
+            # SIGINT (128 + 2); 1 otherwise. The status first, and the note
+            # can never stop the exit: a GUI that closed both pipes makes the
+            # note's print raise, and an exception escaping here would skip
+            # `leave_process` and finalize beside the owner threads
+            # (#1757 review B).
+            note: str | None
+            if isinstance(unwinding, SystemExit):
+                code = unwinding.code
+                if code is None or isinstance(code, int):
+                    status, note = int(code or 0), None
+                else:
+                    status, note = 1, str(code)
+            else:
+                status = 130 if isinstance(unwinding, KeyboardInterrupt) else 1
+                note = "".join(traceback.format_exception(
+                    type(unwinding), unwinding, unwinding.__traceback__)).rstrip("\n")
+            rc = max(rc, status)
+            if note is not None:
+                with contextlib.suppress(BaseException):
+                    _stderr_note(note)
         leave_process(rc)
     return rc
 

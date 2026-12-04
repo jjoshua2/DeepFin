@@ -319,21 +319,14 @@ def test_the_engine_process_leaves_while_the_owner_thread_is_alive(
         eng.dispatcher.close()
 
 
-@pytest.mark.parametrize(("exc", "rc", "name"), [
-    (OSError(5, "Input/output error"), 1, "OSError"),
-    (KeyboardInterrupt(), 130, "KeyboardInterrupt"),
-])
-def test_an_exception_unwinding_through_main_is_reported_and_fails(
-    monkeypatch: pytest.MonkeyPatch, exc: BaseException, rc: int, name: str,
-) -> None:
-    """#1757 review B: an exception propagating through `main` (a stdin read
-    error, SIGINT) reaches `_end_session` on its way out. The exit never
-    returns, so its traceback goes to stderr there and the status fails --
-    1, or 130 for SIGINT -- still with the owner thread alive."""
+def _end_unwinding(
+    monkeypatch: pytest.MonkeyPatch, exc: BaseException, note: Any,
+) -> list[str]:
+    """`_end_session` of an engine process with ``exc`` propagating, the
+    stderr note replaced by ``note``; the events, ending in the hard exit."""
     events: list[str] = []
     eng = _OwnedEngine(events)
     owner = eng.dispatcher._owner
-    notes: list[str] = []
 
     def hard_exit(code: int) -> None:
         events.append(f"hard exit {code}, owner alive={owner.is_alive()}")
@@ -341,7 +334,7 @@ def test_an_exception_unwinding_through_main_is_reported_and_fails(
 
     monkeypatch.setattr(main_module.atexit, "_run_exitfuncs", lambda: events.append("atexit"))
     monkeypatch.setattr(main_module, "_hard_exit", hard_exit)
-    monkeypatch.setattr(main_module, "_stderr_note", notes.append)
+    monkeypatch.setattr(main_module, "_stderr_note", note)
     builder = threading.Thread(target=lambda: None)
     builder.start()
     builder.join()
@@ -355,10 +348,55 @@ def test_an_exception_unwinding_through_main_is_reported_and_fails(
                                          unwinding=unwinding)
         finally:
             eng.dispatcher.close()
+    return events
+
+
+@pytest.mark.parametrize(("exc", "rc", "name"), [
+    (OSError(5, "Input/output error"), 1, "OSError"),
+    (KeyboardInterrupt(), 130, "KeyboardInterrupt"),
+])
+def test_an_exception_unwinding_through_main_is_reported_and_fails(
+    monkeypatch: pytest.MonkeyPatch, exc: BaseException, rc: int, name: str,
+) -> None:
+    """#1757 review B: an exception propagating through `main` (a stdin read
+    error, SIGINT) reaches `_end_session` on its way out. The exit never
+    returns, so its traceback goes to stderr there and the status fails --
+    1, or 130 for SIGINT -- still with the owner thread alive."""
+    notes: list[str] = []
+    events = _end_unwinding(monkeypatch, exc, notes.append)
     assert events[-1] == f"hard exit {rc}, owner alive=True"
     assert len(notes) == 1
     assert name in notes[0]
     assert "Traceback" in notes[0]
+
+
+@pytest.mark.parametrize(("code", "rc", "notes_expected"), [
+    (3, 3, []),
+    (0, 0, []),
+    (None, 0, []),
+    ("engine gave up", 1, ["engine gave up"]),
+])
+def test_a_system_exit_through_main_keeps_its_code(
+    monkeypatch: pytest.MonkeyPatch, code: object, rc: int, notes_expected: list[str],
+) -> None:
+    """#1757 review B delta: a propagating ``SystemExit`` leaves as the
+    interpreter would -- None is 0, an int is itself, anything else is
+    printed and 1 -- with no traceback."""
+    notes: list[str] = []
+    events = _end_unwinding(monkeypatch, SystemExit(code), notes.append)
+    assert events[-1] == f"hard exit {rc}, owner alive=True"
+    assert notes == notes_expected
+
+
+def test_a_failing_traceback_note_still_reaches_the_exit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#1757 review B delta: with both pipes closed by the GUI, printing the
+    traceback raises. The status is already failed and the exit still goes
+    through `leave_process` with the owner alive -- never into finalization."""
+    def broken_note(_line: str) -> None:
+        raise BrokenPipeError(32, "Broken pipe")
+
+    events = _end_unwinding(monkeypatch, OSError(5, "Input/output error"), broken_note)
+    assert events[-2:] == ["atexit", "hard exit 1, owner alive=True"]
 
 
 def test_exit_handlers_that_hang_cannot_hold_the_exit(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -487,4 +525,39 @@ def test_sigint_in_the_engine_process_fails_with_status_130(tmp_path: Path) -> N
         proc.wait(timeout=10)
     assert rc == 130, err
     assert "KeyboardInterrupt" in err, err
+    assert (tmp_path / "marker.txt").read_text().split() == ["atexit"]
+
+
+def test_a_read_error_with_both_pipes_closed_still_leaves_by_the_hard_exit(
+    tmp_path: Path,
+) -> None:
+    """#1757 review B delta, a real engine process: the GUI closes stdout and
+    stderr after `readyok`, then stdin fails. Printing the traceback raises
+    into a closed pipe; the exit must still go through `leave_process` (the
+    marker is exactly ``atexit``, never ``finalized``) with a failed status."""
+    env = _observer_env(tmp_path)
+    (tmp_path / "observer" / "sitecustomize.py").write_text(_OBSERVER + _READ_ERROR_STDIN)
+    proc = _engine_proc(tmp_path, env)
+    # Read to readyok on this thread: a LineReader thread blocked in readline
+    # holds the stream's lock, and closing stdout under it would deadlock.
+    guard = threading.Timer(120.0, proc.kill)
+    guard.start()
+    try:
+        assert proc.stdout is not None
+        assert proc.stderr is not None
+        send_line(proc, "uci")
+        send_line(proc, "isready")
+        for line in proc.stdout:
+            if line.strip() == "readyok":
+                break
+        proc.stdout.close()
+        proc.stderr.close()
+        send_line(proc, "inject-read-error")
+        rc = proc.wait(timeout=30)
+    finally:
+        guard.cancel()
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=10)
+    assert rc == 1
     assert (tmp_path / "marker.txt").read_text().split() == ["atexit"]
