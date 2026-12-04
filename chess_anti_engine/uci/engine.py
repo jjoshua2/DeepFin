@@ -1546,16 +1546,24 @@ class Engine:
         )
         limits = _fit_movetime_limits(cmd.args, limits)
         min_chunk_ms = self._fastest_min_chunk_ms()
+        other_rule = limits.clock_exhausted
         unaffordable = _minimal_search_unaffordable(cmd.args, limits, min_chunk_ms)
+        probe = unaffordable and not self._min_chunk_gate_refuses()
+        if probe:
+            unaffordable = False  # one go through, to re-time the price
         if unaffordable:
             limits = replace(limits, clock_exhausted=True)
-            self._note_min_chunk_refusal()
         if uci_debug_enabled() and limits.deadline_ms is not None:
             # The gate's price on every clocked go, for a game log (#1763 review C).
             price = "not timed" if min_chunk_ms is None else f"{min_chunk_ms:.1f} ms"
+            decision = ("answering at once (the clock / movetime rule)" if other_rule
+                        else "answering at once (no time for one search chunk)" if unaffordable
+                        else "searching (let through to re-time the price)" if probe
+                        else "searching")
+            cut = getattr(self._worker, "last_deadline_cut", None) is True
             _println(f"info string debug: minimal chunk price {price}, deadline "
-                     f"{int(limits.deadline_ms)} ms: "
-                     + ("answering at once" if unaffordable else "searching"))
+                     f"{int(limits.deadline_ms)} ms: {decision}; previous search cut "
+                     f"at its deadline: {'yes' if cut else 'no'}")
         # Re-sampled after the join and the tree sync: everything spent so far.
         queued_ms = int((self._clock() - go_received_at) * 1000.0)
         if (not limits.clock_exhausted and not limits.ponder and not limits.infinite
@@ -1938,17 +1946,21 @@ class Engine:
                    f"{args.mate} is proven" if limits.mate_moves is not None else "")
             )
 
-    def _note_min_chunk_refusal(self) -> None:
-        """The at-once gate refused this go: tell the worker (its price
-        expires after a few refusals, `SearchWorker.note_min_chunk_refusal`)
-        and re-time the price at the next game boundary's free isready."""
+    def _min_chunk_gate_refuses(self) -> bool:
+        """The at-once gate would refuse this go: True to refuse it, False to
+        search it after all (`SearchWorker.min_chunk_gate_refuses`: one go in
+        a few is let through so a stale price is re-timed). Either way the
+        price is re-timed at the next game boundary's free isready. A worker
+        without the method always refuses."""
         self._min_chunk_retime_due = True
-        note = getattr(self._worker, "note_min_chunk_refusal", None)
-        if callable(note):
-            try:
-                note()
-            except Exception:
-                _log.warning("note_min_chunk_refusal raised", exc_info=True)
+        ask = getattr(self._worker, "min_chunk_gate_refuses", None)
+        if not callable(ask):
+            return True
+        try:
+            return ask() is not False
+        except Exception:
+            _log.warning("min_chunk_gate_refuses raised", exc_info=True)
+            return True
 
     def _retime_min_chunk(self) -> None:
         """Time one minimal chunk (`SearchWorker.retime_min_chunk`) on a

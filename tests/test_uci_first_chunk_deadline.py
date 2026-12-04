@@ -35,6 +35,10 @@ from tests.test_uci_info_line_protocol import _SpreadEvaluator
 from tests.test_uci_time_forfeits import _mock_worker, _Out
 
 FEN = "r1bq1rk1/pp2bppp/2n1pn2/3p4/2PP4/2N1PN2/PP2BPPP/R2QKB1R w KQ - 0 9"
+# A machine too slow for `go movetime 100` whose single NN batch still fits
+# its deadline (the G1 test): a timed minimal chunk spans several batches.
+SLOW_BATCH_S = 0.035
+SLOW_MINIBATCH = 2
 
 
 class _SlowEvaluator(_SpreadEvaluator):
@@ -50,13 +54,15 @@ class _SlowEvaluator(_SpreadEvaluator):
         return super().evaluate_encoded(x, relations)
 
 
-def _worker(ev: _SpreadEvaluator, *, chunk: int = 2048, root_full_width: bool = False) -> SearchWorker:
+def _worker(ev: _SpreadEvaluator, *, chunk: int = 2048, root_full_width: bool = False,
+            minibatch: int | None = 16) -> SearchWorker:
     w = SearchWorker(
         ev, device="cpu", chunk_sims=chunk, n_walkers=1,
         gumbel_cfg=GumbelConfig(simulations=chunk, topk=16, temperature=0.0, add_noise=False,
                                 root_full_width=root_full_width),
     )
-    w._minibatch_size = 16  # many NN batches per chunk
+    if minibatch is not None:
+        w._minibatch_size = minibatch  # many NN batches per chunk
     return w
 
 
@@ -265,35 +271,39 @@ def test_the_fastest_minimal_chunk_is_the_cheapest_timed_one() -> None:
         w.close()
 
 
-def test_a_price_the_gate_keeps_refusing_with_expires() -> None:
-    """#1763 review C, F1: a refused go times nothing, so a price timed under
-    contention refused every short go for good. After
-    `_MIN_CHUNK_PRICE_REFUSALS` refusals with no minimal chunk timed, the price
-    is dropped (the next go searches and times one); a new sample restarts
-    the count."""
-    from chess_anti_engine.uci.search import _MIN_CHUNK_PRICE_REFUSALS
+def test_one_refused_go_in_nine_is_let_through_and_the_price_is_kept() -> None:
+    """#1763 review C, F1 and G1: a refused go times nothing, so after
+    `_MIN_CHUNK_PRICE_REFUSALS` refusals the next go is let through to be
+    searched -- and the price is KEPT: only a completed minimal chunk
+    replaces it (a machine that really is too slow keeps refusing). A new
+    sample, or a new topology, restarts the count."""
+    from chess_anti_engine.uci.search import _MIN_CHUNK_PRICE_REFUSALS as n
 
     w = _worker(_SlowEvaluator(0.0))
     try:
         w._note_chunk_time(16, 300.0)
-        for _ in range(_MIN_CHUNK_PRICE_REFUSALS - 1):
-            w.note_min_chunk_refusal()
+        pattern = [w.min_chunk_gate_refuses() for _ in range(3 * (n + 1))]
+        assert pattern == ([True] * n + [False]) * 3
         assert w.fastest_min_chunk_ms() == pytest.approx(300.0)
-        w._note_chunk_time(16, 310.0)  # a fresh sample: the count starts over
-        for _ in range(_MIN_CHUNK_PRICE_REFUSALS - 1):
-            w.note_min_chunk_refusal()
+        for _ in range(n - 1):
+            assert w.min_chunk_gate_refuses()
+        w._note_chunk_time(16, 310.0)  # a fresh sample (slower: the minimum stays)
+        assert [w.min_chunk_gate_refuses() for _ in range(n + 1)] == [True] * n + [False]
         assert w.fastest_min_chunk_ms() == pytest.approx(300.0)
-        w.note_min_chunk_refusal()
-        assert w.fastest_min_chunk_ms() is None
+        for _ in range(n - 1):
+            assert w.min_chunk_gate_refuses()
+        w._chunk_rate_topology = lambda: (-1,)
+        w._note_chunk_time(16, 20.0)  # a new topology: its own price and count
+        assert [w.min_chunk_gate_refuses() for _ in range(n + 1)] == [True] * n + [False]
     finally:
         w.close()
 
 
 def _latched_engine() -> tuple[Engine, SearchWorker, _SlowEvaluator]:
     """A real engine whose price was timed on a contended machine (300 ms per
-    16 sims) and whose evaluator is now fast (no delay)."""
+    16 sims) and whose evaluator is now fast (no delay). Default minibatch."""
     ev = _SlowEvaluator(0.0)
-    w = _worker(ev, chunk=256)
+    w = _worker(ev, chunk=256, minibatch=None)
     w._note_chunk_time(16, 300.0)
     engine = Engine(w, options=EngineOptions())
     return engine, w, ev
@@ -312,8 +322,9 @@ def _go_once(engine: Engine, out: _Out, go: str) -> bool:
 def test_a_latched_price_heals_without_a_ucinewgame(out: _Out) -> None:
     """#1763 review C's reproduction (a contended startup price, then a fast
     machine) under a fixed-movetime match, which sends no `ucinewgame` between
-    moves: after `_MIN_CHUNK_PRICE_REFUSALS` refusals the next go searches and
-    re-times the price; every go after it is searched."""
+    moves: after `_MIN_CHUNK_PRICE_REFUSALS` refusals the next go is let
+    through, its search times a minimal chunk far under the stale price, and
+    every go after it is searched."""
     from chess_anti_engine.uci.search import _MIN_CHUNK_PRICE_REFUSALS
 
     engine, w, _ev = _latched_engine()
@@ -423,3 +434,33 @@ def test_a_cut_chunk_that_proved_the_mate_is_a_mate_stop(monkeypatch: pytest.Mon
         assert w.last_stop_reason == "mate"
     finally:
         w.close()
+
+
+def test_a_machine_too_slow_for_the_gate_searches_one_go_in_nine_in_time(out: _Out) -> None:
+    """#1763 review C, G1: a machine that really is too slow for `go movetime
+    100` (its timed minimal chunk spans several NN batches and is over the
+    deadline; one batch fits). 30 gos in one game, no `ucinewgame`: 8 refused,
+    1 searched, and so on -- the searched go is cut by the deadline handle
+    before it completes a minimal chunk, so the price stands and the gate goes
+    on refusing. No go reaches the stall watchdog (no counted fallback).
+    Dropping the price instead turned the gate off for the rest of the game."""
+    from chess_anti_engine.uci.search import _MIN_CHUNK_PRICE_REFUSALS as n
+
+    ev = _SlowEvaluator(SLOW_BATCH_S)
+    w = _worker(ev, chunk=256, minibatch=SLOW_MINIBATCH)
+    w.calibrate_chunk_model()
+    price = w.fastest_min_chunk_ms()
+    assert price is not None
+    assert price > 85.0, price  # over movetime 100's 82 ms threshold: refused
+    engine = Engine(w, options=EngineOptions())
+    try:
+        refused = []
+        for _ in range(30):
+            refused.append(_go_once(engine, out, "go movetime 100"))
+            time.sleep(0.05)
+        searched = [i for i, r in enumerate(refused) if not r]
+        assert searched == [n, 2 * n + 1, 3 * n + 2], (searched, out.text()[-2000:])
+        assert engine.bestmove_fallback_used == 0, out.text()[-2000:]
+        assert w.fastest_min_chunk_ms() == pytest.approx(price)
+    finally:
+        engine.close()

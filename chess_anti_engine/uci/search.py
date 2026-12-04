@@ -303,12 +303,12 @@ _CHUNK_OVERRUN_ALPHA = 0.2
 # Lower than `_MIN_FIRST_CHUNK`: on a slow device (the production net on CPU
 # measured ~15 sims/s) even 64 sims outlast a 2 s move.
 _MIN_TIME_CAPPED_CHUNK = MIN_SEARCH_CHUNK_SIMS
-# Gos the at-once gate may refuse in a row on one timed price before it is
-# dropped and the next go searches to re-time it (#1750,
-# `SearchWorker.note_min_chunk_refusal`). Counted in gos, not seconds: at
+# Gos the at-once gate refuses on one timed price before it lets ONE through
+# to be searched, so a stale price can be re-timed (#1750,
+# `SearchWorker.min_chunk_gate_refuses`). Counted in gos, not seconds: at
 # `movetime 100` a 30 s window would refuse a whole game. 8: a stale price
 # costs at most 8 unsearched moves; a machine that really is too slow
-# searches 1 short go in 9 (bounded by the deadline handle).
+# searches 1 short go in 9, under the deadline handle, and keeps its price.
 _MIN_CHUNK_PRICE_REFUSALS = 8
 # The minimal-chunk price `minimal_search_cost_ms` assumes before any chunk is
 # timed; `measured_min_chunk_ms` never goes below it until a fit exists.
@@ -809,8 +809,8 @@ class SearchWorker:
         # The fastest minimal chunk timed on `_cm_key`, scaled to 16 sims (ms;
         # None: none yet): the price of the #1750 at-once gate.
         self._fastest_min_chunk: float | None = None
-        # Gos the at-once gate refused since the price was last timed (#1750,
-        # `note_min_chunk_refusal`): a refused go times nothing.
+        # Gos the at-once gate refused since the price was last timed or one
+        # was let through (#1750, `min_chunk_gate_refuses`).
         self._min_chunk_refusals = 0
         # True once a chunk of the last `run` was cut at its deadline (#1750),
         # for a game log; reset by every `run`.
@@ -1970,6 +1970,7 @@ class SearchWorker:
             self._cm_last_fixed = None
             self._overrun_n, self._overrun_mean, self._overrun_var = 0, 1.0, 0.0
             self._fastest_min_chunk = None
+            self._min_chunk_refusals = 0
         if _MIN_TIME_CAPPED_CHUNK <= completed <= 2 * _MIN_TIME_CAPPED_CHUNK:
             per_min = float(dt_ms) * _MIN_TIME_CAPPED_CHUNK / float(completed)
             best = self._fastest_min_chunk
@@ -2044,21 +2045,29 @@ class SearchWorker:
         finally:
             self.reset_tree()
 
-    def note_min_chunk_refusal(self) -> None:
-        """The at-once gate refused a go at the current price (#1750). A
-        refused go searches nothing, so nothing re-times the price: one timed
-        under contention (startup calibration on a busy CPU) refused every
-        short go for good once the machine was fast again (#1763 review C,
-        F1). After `_MIN_CHUNK_PRICE_REFUSALS` refusals with no new minimal
-        chunk timed, the price is dropped: the next go searches (the deadline
-        handle bounds it to about one batch past its deadline) and times a
-        fresh one. On a machine that really is too slow that is one go in
-        `_MIN_CHUNK_PRICE_REFUSALS` + 1 searched; a stale price heals within
-        that many moves, with or without a `ucinewgame`."""
+    def min_chunk_gate_refuses(self) -> bool:
+        """The at-once gate would refuse this go at the current price (#1750):
+        True to refuse it, False to let it through and search it.
+
+        A refused go searches nothing, so nothing re-times the price: one
+        timed under contention (startup calibration on a busy CPU) refused
+        every short go for good once the machine was fast again (#1763 review
+        C, F1). So after `_MIN_CHUNK_PRICE_REFUSALS` refusals with no new
+        minimal chunk timed, the next one is let through. The price is KEPT
+        (review C, G1): only a completed 16-32-sim chunk from that search
+        replaces it, through `_note_chunk_time`'s minimum. A fast machine
+        then heals at once, with or without a `ucinewgame`. On a machine that
+        really is too slow, the search is cut by the deadline handle before
+        it completes a minimal chunk (or times one as slow as the price); the
+        price stands, the count restarts, and the gate goes on refusing --
+        one short go in `_MIN_CHUNK_PRICE_REFUSALS` + 1 searched. Dropping
+        the price instead turned the gate off for good on such a machine,
+        and every later short go reached the watchdog."""
         self._min_chunk_refusals += 1
-        if self._min_chunk_refusals >= _MIN_CHUNK_PRICE_REFUSALS:
-            self._fastest_min_chunk = None
+        if self._min_chunk_refusals > _MIN_CHUNK_PRICE_REFUSALS:
             self._min_chunk_refusals = 0
+            return False
+        return True
 
     def retime_min_chunk(self, *, abort_factor: float | None = None) -> None:
         """Time one minimal chunk now (`_MIN_TIME_CAPPED_CHUNK` sims from a
@@ -2082,8 +2091,7 @@ class SearchWorker:
         """The fastest minimal chunk timed on the current topology: the wall
         time of a `MIN_SEARCH_CHUNK_SIMS` to twice that sim chunk, scaled to
         `MIN_SEARCH_CHUNK_SIMS` sims; None before one is timed (calibration
-        times one: its 32-sim chunk) and after `note_min_chunk_refusal` drops
-        a price the gate kept refusing with. The cheapest price there is, for a rule that must never
+        times one: its 32-sim chunk). The cheapest price there is, for a rule that must never
         refuse a search the machine could finish (#1750): the chunk-model fit
         (`measured_min_chunk_ms`) priced a 16-sim chunk at 28 s on a loaded
         CPU whose timed 16-sim chunks took 320-410 ms (its 2048-sim
