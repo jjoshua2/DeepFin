@@ -928,7 +928,9 @@ def _make_evaluator_factory(
                 if compile_mode is not None and nw == 1:
                     evaluator = CUDAOwnerDispatcher(evaluator)
                 else:
-                    evaluator = BatchCoalescingDispatcher(evaluator, max_batch=max_batch)
+                    evaluator = BatchCoalescingDispatcher(
+                        evaluator, max_batch=max_batch, compiled=compile_mode is not None,
+                    )
   # Warm BELOW the eval cache: EncodedEvalCache dedupes identical rows and
   # serves full-hit batches without touching the inner evaluator, so warming
   # through it would compile/capture only the first call's shape on one
