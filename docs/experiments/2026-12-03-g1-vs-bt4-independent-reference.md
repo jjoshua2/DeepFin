@@ -1,4 +1,4 @@
-# RL: does fast-volume G1's gain over the SL base hold against an independent reference (BT4 at node odds)? (registered 2026-12-03; READ 2026-12-04: gain holds, +14.48 [+6.87, +22.10])
+# RL: does fast-volume G1's gain over the SL base hold against an independent reference (BT4 at node odds)? (registered 2026-12-03; READ 2026-12-04: gain holds vs a code-independent reference (BT4, also a teacher of the SL base), +14.48 [+6.87, +22.10])
 
 Registration only. Nothing has run on the GPU; the coordinator holds GPU custody and launches after review.
 Bank: `~/chess-artifacts/operations/rl-g1-vs-bt4-20261203/` (`BK/` below): `README.md`, `launch_bt4.sh`,
@@ -8,8 +8,10 @@ the commit named by its `PIN`.
 
 ## VERDICT (read 2026-12-04, same session as the readout check)
 
-**By the pre-committed rule: "gain holds vs an independent reference."** The contrast's LB95 is above 0, and all 20
-chunks are complete in both legs.
+**By the pre-committed rule: "gain holds vs an independent reference"**, the rule's output as registered. Qualified:
+BT4 is a **code-independent** reference that **was also a teacher of the SL base** (see Confounds). This is evidence
+that the gain's sign survives against an opponent *related* to the control, not one independent of it. The
+contrast's LB95 is above 0, and all 20 chunks are complete in both legs.
 
 | Read | Games | Score vs BT4 (1 node) | Elo vs BT4 [95 %] |
 |---|---:|---:|---|
@@ -95,10 +97,22 @@ chunks are complete in both legs.
   - Its `RESULT.json` lists five raw-BT4 catalogs in the row union: 530,018 games and 66,245,022 of the 174,053,867
     rows. That corpus carries one-evaluation BT4 labels beside the raw Stockfish bootstrap positions
     (`scripts/bt4_raw_corpus_sidecar.py`).
-  - So BT4 was a teacher for at least that part of the SL base's targets. The records I read do not state the source
-    of the remaining rows, and I do not guess it.
-  - Both legs descend from the SL base, so this lineage is shared. But BT4 at one node plays exactly what that teacher
-    output, so the reference is not data-independent of the control.
+  - So BT4 was a teacher for at least that part of the SL base's targets: 66,245,022 of 174,053,867 rows (38.1 %),
+    per the run's `training/RESULT.json` (`identity.raw_catalog`). The records I read do not state the source of the
+    remaining rows, and I do not guess it.
+  - The network that labelled those rows is very likely BT4-it332, the one played here: the labeller's default is a
+    BT4-it332 ONNX export (`DEFAULT_ONNX` in `scripts/bt4_policy_dump.py`). This is not verified per catalog. The SL
+    targets also mixed that prior with other sources and transforms.
+  - So BT4 at one node plays the argmax of (very likely) the network whose priors labelled at least 38 % of the SL
+    base's rows. The reference is code-independent, not data-independent of the control.
+  - **The direction of this confound is unknown.** Two plausible mechanisms push opposite ways, and neither is
+    measured:
+    - **Harder for G1 to pass:** our search models BT4's replies with our own prior. The control's prior is partly
+      distilled from BT4's, so it predicts BT4's replies better. G1 trained on its own search targets and has drifted
+      from that prior, so the control holds a BT4-specific edge that G1 has partly lost.
+    - **Easier for G1 to pass:** G1's self-play +19.2 was earned against the SL base. Weaknesses the SL base inherited
+      from BT4 are likely shared by BT4 itself, so a gain that exploits SL-like play would transfer to BT4 more than
+      to a truly independent opponent.
 - **The opening set is shared with the fast-volume reads:** the same 4,000 EVAL openings (white-biased) and the same
   seed. An opening-specific effect common to both rulers is not independent evidence.
 - **lc0 version and backend:** v0.32.1 with `cuda-auto`, the same in both legs.
