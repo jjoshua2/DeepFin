@@ -1037,6 +1037,24 @@ def test_a_clocked_go_on_a_proven_root_answers_from_the_proof_at_once(
         worker.close()
 
 
+@pytest.mark.parametrize(("bound", "reason"), [("nodes", "no_progress"), ("depth", "max_depth")])
+def test_a_bounded_clocked_go_on_a_proven_root_keeps_its_own_stop_rule(
+    bound: str, reason: str,
+) -> None:
+    """#1734 review R2: `go nodes N` / `go depth N` with a clock on a proven
+    root are left out of the solved-root stop and keep their own: `nodes`
+    stops on `no_progress` (classic Gumbel completes nothing there), `depth`
+    on its bound (the proven line already reaches it)."""
+    worker, board = _proven_root_worker(1)
+    try:
+        worker.run(board.copy(), stop_event=threading.Event(), deadline=Deadline(700),
+                   max_nodes=1_000_000 if bound == "nodes" else None,
+                   max_depth=64 if bound == "depth" else None)
+        assert worker.last_stop_reason == reason
+    finally:
+        worker.close()
+
+
 def test_a_clocked_proven_root_that_still_grows_keeps_its_clock(monkeypatch) -> None:
     """#1734 review Q5: the stop is for a proven root the chunk could NOT
     grow. One whose chunks still add nodes (a shorter mate may yet be found)
