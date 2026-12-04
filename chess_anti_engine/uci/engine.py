@@ -69,6 +69,7 @@ from .protocol import (
     format_readyok,
     format_uciok,
     set_uci_debug,
+    uci_debug_enabled,
 )
 from .search import (
     _TREE_ANSWER_MIN_VISITS,
@@ -726,6 +727,9 @@ class Engine:
   # ``_handle_isready`` re-warms the configured path before ``readyok``
   # so the first real ``go`` never pays cold capture on the clock.
         self._warmup_dirty = False
+        # The at-once gate refused a go since the price was last re-timed: the
+        # next free isready at a game boundary times one minimal chunk (#1750).
+        self._min_chunk_retime_due = False
   # Search-phase exceptions that selected a bestmove fallback. A ponder
   # fallback may be replaced after ponderhit; its fault still counts. Every
   # increment emits its phase; see the `bestmove_fallback_used` property.
@@ -1207,6 +1211,9 @@ class Engine:
         if self.worker_is_free():
             if not self._in_game and not _on_short_lived_thread(self._game_boundary_checks):
                 return  # exiting non-zero; no readyok over a broken search
+            if not self._in_game and self._min_chunk_retime_due:
+                self._min_chunk_retime_due = False
+                self._retime_min_chunk()
             if self._warmup_dirty:
                 try:
                     _on_short_lived_thread(self.warmup_search)
@@ -1542,6 +1549,13 @@ class Engine:
         unaffordable = _minimal_search_unaffordable(cmd.args, limits, min_chunk_ms)
         if unaffordable:
             limits = replace(limits, clock_exhausted=True)
+            self._note_min_chunk_refusal()
+        if uci_debug_enabled() and limits.deadline_ms is not None:
+            # The gate's price on every clocked go, for a game log (#1763 review C).
+            price = "not timed" if min_chunk_ms is None else f"{min_chunk_ms:.1f} ms"
+            _println(f"info string debug: minimal chunk price {price}, deadline "
+                     f"{int(limits.deadline_ms)} ms: "
+                     + ("answering at once" if unaffordable else "searching"))
         # Re-sampled after the join and the tree sync: everything spent so far.
         queued_ms = int((self._clock() - go_received_at) * 1000.0)
         if (not limits.clock_exhausted and not limits.ponder and not limits.infinite
@@ -1754,6 +1768,7 @@ class Engine:
             min_eval_s = max(0.0, min(min_eval_s, clock_left_now_ms / 1000.0))
         move, source = self._clock_exhausted_move(
             board, searchmoves, answer_by_ms, go_received_at, min_eval_s=min_eval_s,
+            eval_over_ms=unaffordable_chunk_ms,
         )
         if not self._claim_answer(gen):
             return
@@ -1806,11 +1821,17 @@ class Engine:
     def _clock_exhausted_move(
         self, board: chess.Board, searchmoves: tuple[str, ...], answer_by_ms: float,
         go_received_at: float, *, min_eval_s: float = 0.0,
+        eval_over_ms: float | None = None,
     ) -> tuple[str, str]:
         """``(uci, source)`` for `_answer_clock_exhausted` (worker free).
         ``answer_by_ms``: when, after ``go_received_at``, the answer must be out;
         ``min_eval_s``: the fresh eval's budget is never less than this
-        (`_AT_ONCE_MOVETIME_EVAL_S` when a movetime binds)."""
+        (`_AT_ONCE_MOVETIME_EVAL_S` when a movetime binds). ``eval_over_ms``:
+        the gate's minimal-chunk price when the gate answered (#1750): no
+        fresh eval is started when that price is over the eval's budget --
+        the gate already knows this machine is slower than that, and an eval
+        left running past the answer turned the next go away busy (#1756;
+        #1763 review C, N3)."""
         for source, name in (
             # The search's own first two answers, in its order (#1749): a mate
             # in one, then the exact table answer. The at-once gate runs before
@@ -1835,7 +1856,8 @@ class Engine:
         budget_s = max(
             min_eval_s, answer_by_ms / 1000.0 - (self._clock() - go_received_at),
         )
-        if budget_s >= _CLOCK_EXHAUSTED_MIN_EVAL_S:
+        if budget_s >= _CLOCK_EXHAUSTED_MIN_EVAL_S and (
+                eval_over_ms is None or eval_over_ms <= budget_s * 1000.0):
             fresh = self._bounded_fresh_eval(board, searchmoves, budget_s)
             if isinstance(fresh, str) and _is_playable_fallback(board, fresh, searchmoves):
                 return fresh, "fresh_root_eval"
@@ -1915,6 +1937,30 @@ class Engine:
                 + (", stopping as soon as a mate in <= "
                    f"{args.mate} is proven" if limits.mate_moves is not None else "")
             )
+
+    def _note_min_chunk_refusal(self) -> None:
+        """The at-once gate refused this go: tell the worker (its price
+        expires after a few refusals, `SearchWorker.note_min_chunk_refusal`)
+        and re-time the price at the next game boundary's free isready."""
+        self._min_chunk_retime_due = True
+        note = getattr(self._worker, "note_min_chunk_refusal", None)
+        if callable(note):
+            try:
+                note()
+            except Exception:
+                _log.warning("note_min_chunk_refusal raised", exc_info=True)
+
+    def _retime_min_chunk(self) -> None:
+        """Time one minimal chunk (`SearchWorker.retime_min_chunk`) on a
+        short-lived thread, like the re-warm; a failure only leaves the old
+        price, which still expires by refusals."""
+        retime = getattr(self._worker, "retime_min_chunk", None)
+        if not callable(retime):
+            return
+        try:
+            _on_short_lived_thread(lambda: retime(abort_factor=self._options.abort_factor))
+        except Exception:
+            _log.warning("minimal chunk re-time failed", exc_info=True)
 
     def _fastest_min_chunk_ms(self) -> float | None:
         """The worker's fastest timed minimal chunk, or None (none timed yet,

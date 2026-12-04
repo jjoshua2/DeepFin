@@ -103,7 +103,8 @@ def test_the_at_once_answer_uses_that_bound_for_its_eval(out, monkeypatch) -> No
 
     def spy(board, searchmoves, answer_by_ms, go_received_at, **kw):
         due.append(answer_by_ms)
-        assert kw == {"min_eval_s": 0.0}  # a binding clock gets no movetime floor
+        # A binding clock gets no movetime floor; not the #1750 gate, so no price.
+        assert kw == {"min_eval_s": 0.0, "eval_over_ms": None}
         return real(board, searchmoves, answer_by_ms, go_received_at, **kw)
 
     monkeypatch.setattr(engine, "_clock_exhausted_move", spy)

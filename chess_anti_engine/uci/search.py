@@ -303,6 +303,13 @@ _CHUNK_OVERRUN_ALPHA = 0.2
 # Lower than `_MIN_FIRST_CHUNK`: on a slow device (the production net on CPU
 # measured ~15 sims/s) even 64 sims outlast a 2 s move.
 _MIN_TIME_CAPPED_CHUNK = MIN_SEARCH_CHUNK_SIMS
+# Gos the at-once gate may refuse in a row on one timed price before it is
+# dropped and the next go searches to re-time it (#1750,
+# `SearchWorker.note_min_chunk_refusal`). Counted in gos, not seconds: at
+# `movetime 100` a 30 s window would refuse a whole game. 8: a stale price
+# costs at most 8 unsearched moves; a machine that really is too slow
+# searches 1 short go in 9 (bounded by the deadline handle).
+_MIN_CHUNK_PRICE_REFUSALS = 8
 # The minimal-chunk price `minimal_search_cost_ms` assumes before any chunk is
 # timed; `measured_min_chunk_ms` never goes below it until a fit exists.
 _UNMEASURED_MIN_CHUNK_MS = unmeasured_min_chunk_ms()
@@ -802,6 +809,12 @@ class SearchWorker:
         # The fastest minimal chunk timed on `_cm_key`, scaled to 16 sims (ms;
         # None: none yet): the price of the #1750 at-once gate.
         self._fastest_min_chunk: float | None = None
+        # Gos the at-once gate refused since the price was last timed (#1750,
+        # `note_min_chunk_refusal`): a refused go times nothing.
+        self._min_chunk_refusals = 0
+        # True once a chunk of the last `run` was cut at its deadline (#1750),
+        # for a game log; reset by every `run`.
+        self.last_deadline_cut = False
   # Running (EWMA) mean/variance of actual / predicted chunk time.
         self._overrun_n: int = 0
         self._overrun_mean: float = 1.0
@@ -1961,6 +1974,7 @@ class SearchWorker:
             per_min = float(dt_ms) * _MIN_TIME_CAPPED_CHUNK / float(completed)
             best = self._fastest_min_chunk
             self._fastest_min_chunk = per_min if best is None else min(best, per_min)
+            self._min_chunk_refusals = 0
         d = _CHUNK_MODEL_DECAY
         x, t = float(completed), float(dt_ms)
         c = self._cm
@@ -2030,11 +2044,46 @@ class SearchWorker:
         finally:
             self.reset_tree()
 
+    def note_min_chunk_refusal(self) -> None:
+        """The at-once gate refused a go at the current price (#1750). A
+        refused go searches nothing, so nothing re-times the price: one timed
+        under contention (startup calibration on a busy CPU) refused every
+        short go for good once the machine was fast again (#1763 review C,
+        F1). After `_MIN_CHUNK_PRICE_REFUSALS` refusals with no new minimal
+        chunk timed, the price is dropped: the next go searches (the deadline
+        handle bounds it to about one batch past its deadline) and times a
+        fresh one. On a machine that really is too slow that is one go in
+        `_MIN_CHUNK_PRICE_REFUSALS` + 1 searched; a stale price heals within
+        that many moves, with or without a `ucinewgame`."""
+        self._min_chunk_refusals += 1
+        if self._min_chunk_refusals >= _MIN_CHUNK_PRICE_REFUSALS:
+            self._fastest_min_chunk = None
+            self._min_chunk_refusals = 0
+
+    def retime_min_chunk(self, *, abort_factor: float | None = None) -> None:
+        """Time one minimal chunk now (`_MIN_TIME_CAPPED_CHUNK` sims from a
+        fresh tree on the start position), so a price the gate has been
+        refusing with is re-measured before the next game's first move (the
+        engine calls this at a free `isready` after a game boundary). Leaves
+        no tree behind."""
+        factor = _DEFAULT_ABORT_FACTOR if abort_factor is None else float(abort_factor)
+        try:
+            self.reset_tree()
+            self.run(
+                chess.Board(), stop_event=threading.Event(),
+                deadline=Deadline(deadline_ms=None),
+                max_nodes=min(_MIN_TIME_CAPPED_CHUNK, int(self._chunk_sims)), optimum_ms=None,
+                abort_factor=factor,
+            )
+        finally:
+            self.reset_tree()
+
     def fastest_min_chunk_ms(self) -> float | None:
         """The fastest minimal chunk timed on the current topology: the wall
         time of a `MIN_SEARCH_CHUNK_SIMS` to twice that sim chunk, scaled to
         `MIN_SEARCH_CHUNK_SIMS` sims; None before one is timed (calibration
-        times three). The cheapest price there is, for a rule that must never
+        times one: its 32-sim chunk) and after `note_min_chunk_refusal` drops
+        a price the gate kept refusing with. The cheapest price there is, for a rule that must never
         refuse a search the machine could finish (#1750): the chunk-model fit
         (`measured_min_chunk_ms`) priced a 16-sim chunk at 28 s on a loaded
         CPU whose timed 16-sim chunks took 320-410 ms (its 2048-sim
@@ -3659,7 +3708,11 @@ class SearchWorker:
         clocked phase (a finite ``deadline``) a `_DeadlineAbandon` that also
         fires once the next NN batch would not finish before the deadline
         (#1750) -- not on the go's stop, which a timed move still reads only
-        between chunks, as before; None for a node-bounded or untimed chunk -- and None under
+        between chunks, as before; None for an untimed chunk (`go nodes` /
+        `depth` alone, `go infinite`). A `go nodes` / `depth` sent with a
+        clock, and `go mate N` (its implicit cap), have a deadline and get the
+        handle: that deadline already bound them, the handle only keeps its
+        last batch inside it -- and None under
         `root_full_width` (never set by UCI), whose prelude has no abandon
         point and which `run_gumbel_root_many_c` refuses to combine with a
         hook. The last deadline handle is kept (`_deadline_abandon`) so the
@@ -4994,6 +5047,7 @@ class SearchWorker:
         self._last_pv_info_key = None
         self._drawing_escape_uci = None
         self.last_stop_reason = None
+        self.last_deadline_cut = False
         self._pool_search_counts = PoolSearchCounts()
         self._mate_check_key = None
         self._ensure_root_eval_cached(board, tb_probe)
@@ -5304,10 +5358,16 @@ class SearchWorker:
                 stop_reason = "time_margin"
   # Likewise a classic chunk abandoned because its next batch would not have
   # finished by the deadline (#1750): a time stop, never a zero-progress one.
+            # A cut chunk that proved the `go mate N` mate is a mate stop, as an
+            # uncut one is (the witness restriction below must still apply).
             deadline_abandon = getattr(self, "_deadline_abandon", None)
             if (stop_reason not in ("external", "time_margin")
                     and deadline_abandon is not None and deadline_abandon.fired):
-                stop_reason = "time_margin"
+                self.last_deadline_cut = True
+                stop_reason = (
+                    "mate" if mate_moves is not None and self._proven_mate_within(
+                        board, mate_moves, allowed_root_indices) is not None
+                    else "time_margin")
             if stop_reason is None and mate_moves is not None:
                 if self._proven_mate_within(board, mate_moves, allowed_root_indices) is not None:
                     stop_reason = "mate"

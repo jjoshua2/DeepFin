@@ -50,7 +50,7 @@ class _SlowEvaluator(_SpreadEvaluator):
         return super().evaluate_encoded(x, relations)
 
 
-def _worker(ev: _SlowEvaluator, *, chunk: int = 2048, root_full_width: bool = False) -> SearchWorker:
+def _worker(ev: _SpreadEvaluator, *, chunk: int = 2048, root_full_width: bool = False) -> SearchWorker:
     w = SearchWorker(
         ev, device="cpu", chunk_sims=chunk, n_walkers=1,
         gumbel_cfg=GumbelConfig(simulations=chunk, topk=16, temperature=0.0, add_noise=False,
@@ -131,7 +131,50 @@ def test_an_oversized_first_chunk_ends_by_its_deadline(
         # Far below the uncut chunk's ~640 ms; loose enough for a loaded host.
         assert wall_ms < deadline_ms + 150, (wall_ms, result.nodes, ev.calls)
         assert ev.calls < 2048 // 16
-        assert w.last_stop_reason == "time_margin"
+        # The handle cut the chunk. The reason is `time_margin`, or `external`
+        # when the deadline had already passed at the poll (a loaded host):
+        # diagnostic only, nothing branches on the difference.
+        assert w._deadline_abandon is not None
+        assert w._deadline_abandon.fired
+        assert w.last_stop_reason in ("time_margin", "external")
+    finally:
+        w.close()
+
+
+class _ClockedEvaluator(_SpreadEvaluator):
+    """Each NN batch advances a fake clock by ``batch_ms`` (no sleep): the cut
+    point depends on the handle's rule only, never on the host's load."""
+
+    def __init__(self, clock: list[float], batch_ms: float) -> None:
+        self.clock, self.batch_s, self.calls = clock, batch_ms / 1000.0, 0
+
+    def evaluate_encoded(self, x: np.ndarray, relations: np.ndarray | None = None) -> Any:
+        self.clock[0] += self.batch_s
+        self.calls += 1
+        return super().evaluate_encoded(x, relations)
+
+
+def test_a_cut_chunk_uses_its_deadline_less_the_reserve(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#1763 review C, F3, on a fake clock (5 ms per batch, a 500 ms deadline,
+    a 10 ms reserve): the oversized chunk is cut where the NEXT batch would
+    end inside the reserve, i.e. at 485-490 ms -- not at about half the
+    deadline (a handle that timed the whole chunk as "the last batch") and
+    not past the reserve (a handle that ignored it: 495-500 ms)."""
+    clock = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    ev = _ClockedEvaluator(clock, 5.0)
+    w = _worker(ev)
+    monkeypatch.setattr(w, "_time_capped_chunk", lambda chunk, _deadline, _nodes: chunk)
+    board = chess.Board(FEN)
+    try:
+        start = clock[0]
+        deadline = Deadline(500)
+        result = w.run(board, stop_event=threading.Event(), deadline=deadline, max_nodes=None)
+        used_ms = (clock[0] - start) * 1000.0
+        assert w._deadline_abandon is not None
+        assert w._deadline_abandon.fired
+        assert 400.0 <= used_ms <= 492.0, (used_ms, result.nodes, ev.calls)
+        assert result.nodes >= 0.8 * 500 / 5 * 16 * 0.9, result.nodes
     finally:
         w.close()
 
@@ -218,5 +261,165 @@ def test_the_fastest_minimal_chunk_is_the_cheapest_timed_one() -> None:
         assert w.fastest_min_chunk_ms() is None
         w._note_chunk_time(16, 20.0)
         assert w.fastest_min_chunk_ms() == pytest.approx(20.0)
+    finally:
+        w.close()
+
+
+def test_a_price_the_gate_keeps_refusing_with_expires() -> None:
+    """#1763 review C, F1: a refused go times nothing, so a price timed under
+    contention refused every short go for good. After
+    `_MIN_CHUNK_PRICE_REFUSALS` refusals with no minimal chunk timed, the price
+    is dropped (the next go searches and times one); a new sample restarts
+    the count."""
+    from chess_anti_engine.uci.search import _MIN_CHUNK_PRICE_REFUSALS
+
+    w = _worker(_SlowEvaluator(0.0))
+    try:
+        w._note_chunk_time(16, 300.0)
+        for _ in range(_MIN_CHUNK_PRICE_REFUSALS - 1):
+            w.note_min_chunk_refusal()
+        assert w.fastest_min_chunk_ms() == pytest.approx(300.0)
+        w._note_chunk_time(16, 310.0)  # a fresh sample: the count starts over
+        for _ in range(_MIN_CHUNK_PRICE_REFUSALS - 1):
+            w.note_min_chunk_refusal()
+        assert w.fastest_min_chunk_ms() == pytest.approx(300.0)
+        w.note_min_chunk_refusal()
+        assert w.fastest_min_chunk_ms() is None
+    finally:
+        w.close()
+
+
+def _latched_engine() -> tuple[Engine, SearchWorker, _SlowEvaluator]:
+    """A real engine whose price was timed on a contended machine (300 ms per
+    16 sims) and whose evaluator is now fast (no delay)."""
+    ev = _SlowEvaluator(0.0)
+    w = _worker(ev, chunk=256)
+    w._note_chunk_time(16, 300.0)
+    engine = Engine(w, options=EngineOptions())
+    return engine, w, ev
+
+
+def _go_once(engine: Engine, out: _Out, go: str) -> bool:
+    """Send one go; True when the gate answered it at once."""
+    before = out.text().count("no time for one search chunk")
+    answered = sum(1 for ln in out.text().splitlines() if ln.startswith("bestmove "))
+    engine.dispatch(parse_command("position startpos moves e2e4"))
+    engine.dispatch(parse_command(go))
+    assert len(out.wait_bestmoves(answered + 1, timeout=60.0)) == answered + 1, out.text()
+    return out.text().count("no time for one search chunk") > before
+
+
+def test_a_latched_price_heals_without_a_ucinewgame(out: _Out) -> None:
+    """#1763 review C's reproduction (a contended startup price, then a fast
+    machine) under a fixed-movetime match, which sends no `ucinewgame` between
+    moves: after `_MIN_CHUNK_PRICE_REFUSALS` refusals the next go searches and
+    re-times the price; every go after it is searched."""
+    from chess_anti_engine.uci.search import _MIN_CHUNK_PRICE_REFUSALS
+
+    engine, w, _ev = _latched_engine()
+    try:
+        refused = [_go_once(engine, out, "go movetime 100") for _ in range(_MIN_CHUNK_PRICE_REFUSALS)]
+        assert all(refused), out.text()
+        searched = [_go_once(engine, out, "go movetime 100") for _ in range(4)]
+        assert not any(searched), out.text()
+        price = w.fastest_min_chunk_ms()
+        assert price is not None
+        assert price < 100.0
+    finally:
+        engine.close()
+
+
+def test_a_latched_price_is_re_timed_at_the_next_game_boundary(out: _Out) -> None:
+    """After a refusal, the next free `isready` at a game boundary times one
+    minimal chunk: the next game's first move is searched at once, not after
+    `_MIN_CHUNK_PRICE_REFUSALS` more refusals."""
+    engine, w, _ev = _latched_engine()
+    try:
+        assert _go_once(engine, out, "go movetime 100")
+        engine.dispatch(parse_command("ucinewgame"))
+        engine.dispatch(parse_command("isready"))
+        deadline = time.monotonic() + 60.0
+        while "readyok" not in out.text() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        price = w.fastest_min_chunk_ms()
+        assert price is not None
+        assert price < 100.0
+        assert not _go_once(engine, out, "go movetime 100")
+    finally:
+        engine.close()
+
+
+def test_debug_on_reports_the_price_on_every_clocked_go(out: _Out) -> None:
+    """For a GPU game log (#1763 review C): `debug on` prints the gate's price
+    and its decision on every clocked go."""
+    worker = _mock_worker()
+    worker.fastest_min_chunk_ms.return_value = 12.5
+    worker.run.return_value = SearchResult("c7c5", None, 16, ("c7c5",), 0)
+    engine = Engine(worker, options=EngineOptions())
+    try:
+        engine.dispatch(parse_command("debug on"))
+        engine.dispatch(parse_command("position startpos moves e2e4"))
+        engine.dispatch(parse_command("go movetime 100"))
+        out.wait_bestmoves(1)
+        assert "info string debug: minimal chunk price 12.5 ms" in out.text()
+        assert "searching" in out.text()
+    finally:
+        engine.dispatch(parse_command("debug off"))
+        engine.close()
+
+
+@pytest.mark.parametrize(("price_ms", "fresh"), [(5000.0, False), (50.0, True)])
+def test_the_at_once_answer_starts_no_eval_the_price_says_cannot_fit(
+    monkeypatch: pytest.MonkeyPatch, price_ms: float, fresh: bool,
+) -> None:
+    """#1763 review C, N3: when the gate answered, its price is the cost of
+    one minimal chunk on this machine; a fresh root eval with a budget under
+    it is not started (one left running turned the next go away busy, #1756)."""
+    worker = _mock_worker()
+    engine = Engine(worker, options=EngineOptions())
+    calls: list[float] = []
+
+    def fake_eval(_board: chess.Board, _moves: tuple[str, ...], budget_s: float) -> str:
+        calls.append(budget_s)
+        return "d7d5"
+
+    monkeypatch.setattr(engine, "_bounded_fresh_eval", fake_eval)
+    try:
+        board = chess.Board()
+        board.push_uci("e2e4")
+        move, source = engine._clock_exhausted_move(
+            board, (), 200.0, engine._clock(), eval_over_ms=price_ms)
+        assert (source == "fresh_root_eval") is fresh, (move, source)
+        assert bool(calls) is fresh
+    finally:
+        engine.close()
+
+
+def test_a_cut_chunk_that_proved_the_mate_is_a_mate_stop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#1763 review C, N2: `go mate N` has a deadline (its implicit cap), so
+    its chunks get the handle. A chunk the handle cut that proved the mate is
+    a `mate` stop -- the witness restriction applies -- not `time_margin`."""
+    from chess_anti_engine.moves import move_to_index
+
+    board = chess.Board("8/8/8/7k/4RQ2/2K5/8/8 w - - 0 1")
+    witness = int(move_to_index(next(iter(board.legal_moves)), board))
+
+    def cut_at_once(handle: _DeadlineAbandon) -> bool:
+        handle.fired = True
+        return True
+
+    def proven(self: SearchWorker, *_args: Any) -> int:
+        self._mate_witness_action = witness
+        return 2
+
+    monkeypatch.setattr(_DeadlineAbandon, "is_set", cut_at_once)
+    monkeypatch.setattr(SearchWorker, "_proven_mate_within", proven)
+    w = _worker(_SlowEvaluator(0.0))
+    try:
+        w.run(board, stop_event=threading.Event(), deadline=Deadline(5_000), max_nodes=None,
+              mate_moves=3)
+        assert w._deadline_abandon is not None
+        assert w._deadline_abandon.fired
+        assert w.last_stop_reason == "mate"
     finally:
         w.close()
