@@ -50,6 +50,7 @@ previous citation.
 | `FV/` | `~/chess-artifacts/operations/rl-fast-volume` |
 | `PG/` | `~/chess-artifacts/operations/rl-precooldown-gen2` |
 | `BT/` | `~/chess-artifacts/operations/rl-g1-vs-bt4-20261203` |
+| `D2/` | `~/chess-artifacts/operations/rl-g1-depth256-20261204` |
 | `~/chess-artifacts/` | `~/chess-artifacts` |
 | `~/` | `~/` |
 
@@ -392,7 +393,7 @@ and .4555 vs SL base; U2 49.75% vs F1 and 45.375% vs SL base; SL base vs eight-t
 
 ## Already answered: do not rerun
 
-- **G1 vs BT4 at node odds (independent reference for the +19.2)** ([record](2026-12-03-g1-vs-bt4-independent-reference.md)): registered 12-03, launched 12-03 21:41, **READ 12-04: gain holds vs a code-independent reference (BT4, also a teacher of the SL base), contrast +14.48 [+6.87, +22.10]** (SL +4.9, G1 +19.3 vs BT4 at one node; 8,000 games per leg, 0 unresolved; GPU 9,959 s, peak 30,737 MiB; one crashed-before-any-game chunk replayed). See the Table 1 row. Bank `BT/` (`BT/SHA256SUMS.v2` [`b8af27d5`]).
+- **G1 vs BT4 at node odds — code-independent reference (also a teacher of the SL base) for the +19.2** ([record](2026-12-03-g1-vs-bt4-independent-reference.md)): registered 12-03, launched 12-03 21:41, **READ 12-04: gain holds vs a code-independent reference (BT4, also a teacher of the SL base), contrast +14.48 [+6.87, +22.10]** (SL +4.9, G1 +19.3 vs BT4 at one node; 8,000 games per leg, 0 unresolved; GPU 9,959 s, peak 30,737 MiB; one crashed-before-any-game chunk replayed). See the Table 1 row. Bank `BT/` (`BT/SHA256SUMS.v2` [`b8af27d5`]).
 - **SL base search gain at 64 / 256 / 800 sims?** +848.7 (64 v 1, veto-confounded), +272.4 (256 v 64), +478.0 (800 v 64). Table 1 search-gain rows. A 128-v-64 rerun was started and stopped as a duplicate.
 - **Search headroom over the raw prior (T0, temperature-0 64 v 1)?** +485.8 [+443.2, +540.3] (`t0_head`). Do not use the veto-confounded +849 for this. Table 1.
 - **Head-swap hybrids at 64 sims, F12 and Q50?** Q50: policy +4.3, value −55.2, full −63.2. F12: policy −15.7, value −18.3, full −34.9; additive within noise. Table 1 D4 rows.
@@ -441,6 +442,7 @@ and .4555 vs SL base; U2 49.75% vs F1 and 45.375% vs SL base; SL base vs eight-t
 
 ## Registered but not yet read / queued
 
+- **G1 at depth: G1_baked vs the SL base head to head at 256 v 256 sims** ([record](2026-12-04-g1-depth-256.md)): registered 12-04, **not launched**. Checked first: no fast-volume net has been played above 64 sims in any match; the only 256-sim readings are the SL base's (256 v 64 +272.4; vs BT4 at 1 / 4 / 16 nodes 0.776 / 0.578 / 0.399) and none measures GPU memory without lc0. One contrast: 4,000 games (EVAL rows 0–999 in 5 chunks, both seats and colours), genuine threefold, pin `6591d9780`, the fast-volume read's estimator (`VF/contrast_v.py`, `VF/common23/contrast_v2.py`) imported unchanged; LB95 > 0 holds / UB95 < 0 inverts / else NOT RESOLVED; expected half-width ≈ 7.8 Elo, ≈ 3.5–4.5 GPU-h, 6 h cap with a projection gate after chunk 0. The BT4 contrast at 256 sims was costed (half-width ≈ 10.5 in 6 h, 8 lc0 contexts) and not registered. Bank `D2/` (`D2/SHA256SUMS` [`c42cfd45`]).
 - **Fit probe** ([record](2026-12-01-rl-fit-probe.md)): READ 12-02, **(A) data-limited**; arm D A-like. See the Table 2 row. Diagnostic (curves only, no net kept).
 - **Pre-cooldown start** ([record](2026-11-27-rl-precooldown-start.md)): Stage 0 and Stage 1 (P half) **read 11-28**; moved to "Already answered". Not launched: the E2 half (A, B; `own` unread) and the Stage 2 chain from P.
 - **LR re-raise on the banked union** ([record](2026-11-29-rl-lr-reraise-banked-union.md)): **read 11-30**; moved to "Already answered".
