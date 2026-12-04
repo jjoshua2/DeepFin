@@ -4979,6 +4979,7 @@ class SearchWorker:
                 reserve_ms=chunk_reserve_ms,
             )
             _visits_before = self._root_visit_snapshot()
+            _nodes_before_chunk = self._tree_node_count()
             try:
                 if mate_hunt is not None and mate_hunt.current is not None:
                     # Only the chunk itself runs on the group's root (a new
@@ -5223,18 +5224,24 @@ class SearchWorker:
   # bound that bound can then never be reached, so stop; otherwise (ponder /
   # infinite / movetime, which must run until stop or their deadline) idle
   # briefly on the stop event instead of spinning a core.
+            if (not stop_event.is_set() and not stop_sensitive
+                    and deadline.remaining_ms() is not None  # under a clock
+                    and max_nodes is None and max_depth is None and mate_moves is None
+                    and (int(completed) == 0 or self._tree_node_count() == _nodes_before_chunk)
+                    and self._root_solved_status() != 0):
+                # A proven root (won, drawn or lost) under a clock that the
+                # chunk did not grow -- classic Gumbel completes nothing on it,
+                # the walker pool only revisits the proven lines -- cannot
+                # change the answer: answer from the proof now rather than run
+                # to the deadline, where a slow last chunk let the watchdog
+                # answer instead (#1727). Ponder / infinite (or no deadline)
+                # still wait for their stop; node / depth bounds and `go mate`
+                # keep theirs.
+                self.last_stop_reason = "solved_root"
+                break
             if int(completed) == 0 and not stop_event.is_set():
                 if max_nodes is not None or max_depth is not None:
                     self.last_stop_reason = "no_progress"
-                    break
-                if not stop_sensitive and self._root_solved_status() != 0:
-                    # A proven root (won, drawn or lost) the search cannot
-                    # grow, under a clock: nothing later can change the
-                    # answer, so answer from the proof now rather than idle
-                    # to the deadline -- where a slow last iteration let the
-                    # watchdog answer instead (#1727). Ponder / infinite still
-                    # wait for their stop.
-                    self.last_stop_reason = "solved_root"
                     break
                 stop_event.wait(_IDLE_CHUNK_WAIT_S)
 

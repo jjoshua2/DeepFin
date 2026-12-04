@@ -984,24 +984,44 @@ def test_a_carried_mates_other_lines_stay_inside_searchmoves() -> None:
         worker.close()
 
 
-def _proven_root_worker(walkers: int) -> tuple[SearchWorker, chess.Board]:
-    """A worker whose tree's root is TWO_MATES proven won (a `go mate 3`)."""
-    board = chess.Board(TWO_MATES)
-    worker = _mate_worker(walkers)
-    worker.run(board.copy(), stop_event=threading.Event(), deadline=Deadline(30_000),
-               max_nodes=None, mate_moves=3)
-    assert worker._root_solved_status() == 1
+_PROVEN_LOST = "7k/p4Q2/6K1/8/8/8/8/8 b - - 0 1"  # a7a6 / a7a5, then Qg7#
+_PROVEN_DRAWN = "7k/6Q1/8/8/8/8/8/K7 b - - 0 1"  # Kxg7 only: K v K
+
+
+def _proven_root_worker(walkers: int, fen: str = TWO_MATES,
+                        status: int = 1) -> tuple[SearchWorker, chess.Board]:
+    """A worker whose tree's root is ``fen`` proven ``status`` (won: a
+    `go mate 3`; lost / drawn: a 4,000-node search)."""
+    board = chess.Board(fen)
+    worker = _mate_worker(walkers, fen=fen)
+    if status == 1:
+        worker.run(board.copy(), stop_event=threading.Event(), deadline=Deadline(30_000),
+                   max_nodes=None, mate_moves=3)
+    else:
+        worker.run(board.copy(), stop_event=threading.Event(), deadline=Deadline(30_000),
+                   max_nodes=4000)
+    assert worker._root_solved_status() == status
     return worker, board
 
 
-def test_a_clocked_go_on_a_proven_root_answers_from_the_proof_at_once() -> None:
-    """#1727: `go movetime 700` re-sent on a root the tree has proven won.
-    The search cannot grow it (every classic chunk completes nothing), and it
-    idled to its deadline -- on two GPU roots past it, so the watchdog
-    answered. It now stops on the first such chunk and answers the proof.
-    (The CPU walker pool keeps visiting the proven lines, so it completes
-    nodes and is bounded by its clock as before.)"""
-    worker, board = _proven_root_worker(1)
+@pytest.mark.parametrize(("walkers", "fen", "status", "multi_pv"), [
+    (1, TWO_MATES, 1, 1), (2, TWO_MATES, 1, 1), (1, TWO_MATES, 1, 3), (2, TWO_MATES, 1, 3),
+    (1, _PROVEN_LOST, -1, 1), (2, _PROVEN_LOST, -1, 3), (2, _PROVEN_DRAWN, 2, 1),
+], ids=["won-w1", "won-w2", "won-w1-mpv3", "won-w2-mpv3", "lost-w1", "lost-w2-mpv3",
+        "drawn-w2"])
+def test_a_clocked_go_on_a_proven_root_answers_from_the_proof_at_once(
+    walkers: int, fen: str, status: int, multi_pv: int,
+) -> None:
+    """#1727: `go movetime 700` re-sent on a root the tree has proven.
+    Classic Gumbel completes nothing on it and idled to its deadline; the
+    walker pool (2 walkers) only revisits the proven lines -- on TWO_MATES
+    1,690 chunks, 106k visits, 0 new nodes on CPU -- and ran to it. On two GPU
+    roots the last chunk overran and the watchdog answered. Both now stop on
+    the first chunk that does not grow the tree and answer the proof: won,
+    lost or drawn, at any MultiPV. (The drawn root is forced: classic Gumbel
+    returns its one move unsimulated and never proves it, so walkers only.)"""
+    worker, board = _proven_root_worker(walkers, fen, status)
+    worker.set_multi_pv(multi_pv)
     try:
         start = time.monotonic()
         result = worker.run(board.copy(), stop_event=threading.Event(),
@@ -1009,8 +1029,34 @@ def test_a_clocked_go_on_a_proven_root_answers_from_the_proof_at_once() -> None:
         elapsed = time.monotonic() - start
         assert worker.last_stop_reason == "solved_root"
         assert elapsed < 0.3, elapsed
-        assert result.score_mate is not None
-        assert _delivers(board, result.pv, result.score_mate), result.pv
+        assert chess.Move.from_uci(result.bestmove_uci) in board.legal_moves
+        if status == 1:
+            assert result.score_mate is not None
+            assert _delivers(board, result.pv, result.score_mate), result.pv
+    finally:
+        worker.close()
+
+
+def test_a_clocked_proven_root_that_still_grows_keeps_its_clock(monkeypatch) -> None:
+    """#1734 review Q5: the stop is for a proven root the chunk could NOT
+    grow. One whose chunks still add nodes (a shorter mate may yet be found)
+    searches to its clock as before. The chunk is stubbed: it completes 8
+    visits and adds 8 nodes each time."""
+    worker, board = _proven_root_worker(1)
+    nodes = [worker._tree_node_count()]
+
+    def growing_chunk(_self, *_args, **_kwargs):
+        nodes[0] += 8
+        return 0.9, 8
+
+    monkeypatch.setattr(SearchWorker, "_run_one_chunk", growing_chunk)
+    monkeypatch.setattr(SearchWorker, "_tree_node_count", lambda _self: nodes[0])
+    try:
+        start = time.monotonic()
+        worker.run(board.copy(), stop_event=threading.Event(), deadline=Deadline(300),
+                   max_nodes=None)
+        assert worker.last_stop_reason != "solved_root"
+        assert time.monotonic() - start > 0.2
     finally:
         worker.close()
 
