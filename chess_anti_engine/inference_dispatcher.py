@@ -200,15 +200,19 @@ _cudagraph_import_lock = threading.Lock()
 # The thread that imported ``torch._inductor.cudagraph_trees`` for this process
 # when the first caller was not the main thread; it never ends (#1755).
 _cudagraph_import_anchor: threading.Thread | None = None
+# Set once the anchor's import attempt has finished. Every off-main caller that
+# finds the anchor waits for it: returning while the anchor has not yet begun
+# the import would let that caller's own import run the module first.
+_cudagraph_anchor_imported = threading.Event()
 
 
-def _cudagraph_import_anchor_main(imported: threading.Event) -> None:
+def _cudagraph_import_anchor_main() -> None:
     try:
         # A failure is seen again by the caller's own import of the module.
         with contextlib.suppress(Exception):
             importlib.import_module(_CUDAGRAPH_TREES_MODULE)
     finally:
-        imported.set()
+        _cudagraph_anchor_imported.set()
     # Never end: this thread's C++ thread-local store now holds the module's
     # stashed objects, which must not be torn down while the process runs.
     threading.Event().wait()
@@ -242,23 +246,24 @@ def import_cudagraph_trees_on_lasting_thread() -> None:
     first, this does nothing (it cannot move the store). One attempt per
     process."""
     global _cudagraph_import_anchor
-    if _CUDAGRAPH_TREES_MODULE in sys.modules or _cudagraph_import_anchor is not None:
+    # Once the module is in ``sys.modules`` its importer has begun running it,
+    # and a caller's own import waits on the module lock until it is done.
+    if _CUDAGRAPH_TREES_MODULE in sys.modules:
         return
     if threading.current_thread() is threading.main_thread():
         with contextlib.suppress(Exception):
             importlib.import_module(_CUDAGRAPH_TREES_MODULE)
         return
     with _cudagraph_import_lock:
-        if _CUDAGRAPH_TREES_MODULE in sys.modules or _cudagraph_import_anchor is not None:
-            return
-        imported = threading.Event()
-        anchor = threading.Thread(
-            target=_cudagraph_import_anchor_main, args=(imported,),
-            name="cudagraph-import-anchor", daemon=True,
-        )
-        anchor.start()
-        _cudagraph_import_anchor = anchor
-        imported.wait()
+        if _cudagraph_import_anchor is None and _CUDAGRAPH_TREES_MODULE not in sys.modules:
+            anchor = threading.Thread(
+                target=_cudagraph_import_anchor_main,
+                name="cudagraph-import-anchor", daemon=True,
+            )
+            anchor.start()
+            _cudagraph_import_anchor = anchor
+    if _cudagraph_import_anchor is not None:
+        _cudagraph_anchor_imported.wait()
 
 
 def bootstrap_cudagraph_tls() -> None:

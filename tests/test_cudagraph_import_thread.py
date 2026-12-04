@@ -63,6 +63,30 @@ if built_on == "worker":
     w = threading.Thread(target=run_worker, name="rpg-group-0")
     w.start()
     w.join()
+if built_on == "concurrent":
+    # Two pool workers bootstrap at once (root-parallel group startup); the
+    # anchor is slow to begin its import, so the second worker arrives after
+    # the anchor exists but before the module is in ``sys.modules``.
+    real_anchor_main = idp._cudagraph_import_anchor_main
+
+    def slow_anchor_main(*args):
+        time.sleep(0.5)
+        real_anchor_main(*args)
+
+    idp._cudagraph_import_anchor_main = slow_anchor_main
+
+    def run_named(name):
+        idp.bootstrap_cudagraph_tls()
+        worker[name] = torch._C._is_key_in_tls(KEY)
+
+    first = threading.Thread(target=run_named, args=("first",), name="rpg-group-0")
+    first.start()
+    while getattr(idp, "_cudagraph_import_anchor", None) is None and first.is_alive():
+        time.sleep(0.001)
+    second = threading.Thread(target=run_named, args=("second",), name="rpg-group-1")
+    second.start()
+    first.join()
+    second.join()
 if built_on == "builder":
     # The UCI engine builds its startup evaluator on the ``deepfin-build``
     # thread, which ends once the build is done.
@@ -109,11 +133,14 @@ def _run(built_on: str) -> dict:
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
 
-@pytest.mark.parametrize("built_on", ["builder", "main", "worker"])
+@pytest.mark.parametrize("built_on", ["builder", "main", "worker", "concurrent"])
 def test_owner_threads_never_hold_the_cudagraph_tls_objects(built_on: str) -> None:
     got = _run(built_on)
     if built_on == "worker":
         assert got["worker"] == {"key": False, "local": True}, got
+    if built_on == "concurrent":
+        # Neither worker imported the module itself (Codex P2 on #1769).
+        assert got["worker"] == {"first": False, "second": False}, got
     # The owner still has its own cudagraph dicts (bootstrap), as Python
     # objects its thread state owns, but nothing in its C++ thread-local store.
     assert got["owner_local"] is True
@@ -121,7 +148,7 @@ def test_owner_threads_never_hold_the_cudagraph_tls_objects(built_on: str) -> No
     assert got["replacement_key"] is False, got
     # Closing still ends the owner (close semantics unchanged).
     assert got["owner_alive_after_close"] is False, got
-    if built_on in ("builder", "worker"):
+    if built_on in ("builder", "worker", "concurrent"):
         # Built off the main thread: one parked daemon imported the module and
         # outlives every dispatcher.
         assert got["anchor"] == "cudagraph-import-anchor", got
