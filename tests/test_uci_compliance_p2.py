@@ -1564,6 +1564,77 @@ def test_syzygy50moverule_on_the_real_smoke_tables(out, value: str, score: int) 
         worker.close()
 
 
+_KRK_FEN = "7k/8/8/8/8/8/8/KR6 w - - 0 1"
+_KRK_SEARCHMOVES = ("b1b2", "b1b3", "b1b4", "b1b5", "b1b6")
+
+
+def test_a_tb_root_on_a_kept_tree_prints_that_trees_searched_lines(out) -> None:
+    """#1728 review: the root tablebase shortcut answers without searching,
+    but a tree kept from an earlier search of the same position holds scored
+    root moves. `searchmoves` skips the shortcut, so that go searches and
+    keeps its tree; the plain go after it is answered by the shortcut, and
+    under MultiPV 3 lines 2..3 are that tree's visited moves (#1713), at the
+    shortcut's node count. Main printed the shortcut's line alone."""
+    path = _smoke_syzygy()
+    if path is None:
+        pytest.skip("3-4 man smoke Syzygy set (data/syzygy_3-4man) not present")
+    tbmod.get_tablebase(str(path))
+    worker = _tiny_worker()
+    engine = Engine(worker)
+    try:
+        engine.dispatch(CmdSetOption(name="SyzygyPath", value=str(path)))
+        engine.dispatch(CmdSetOption(name="MultiPV", value="3"))
+        engine.dispatch(parse_command(f"position fen {_KRK_FEN}"))
+        _go(engine, "go nodes 256 searchmoves " + " ".join(_KRK_SEARCHMOVES))
+        start = len(out.lines)
+        _go(engine, "go nodes 256")
+        seg = out.lines[start:]
+        best = next(ln.split()[1] for ln in seg if ln.startswith("bestmove"))
+        pv_lines = [ln for ln in seg if ln.startswith("info") and " pv " in ln]
+        multipvs = [int(ln.split(" multipv ")[1].split()[0]) for ln in pv_lines]
+        assert multipvs == [1, 2, 3], seg
+        heads = [ln.split(" pv ")[1].split()[0] for ln in pv_lines]
+        assert heads[0] == best, seg
+        assert set(heads[1:]) <= set(_KRK_SEARCHMOVES) - {best}, seg
+        assert len(set(heads[1:])) == 2, seg
+        nodes = {ln.split(" nodes ")[1].split()[0] for ln in pv_lines}
+        assert len(nodes) == 1, seg
+    finally:
+        engine.close()
+        worker.close()
+
+
+def test_a_tb_root_go_with_searchmoves_after_a_kept_tree_keeps_to_them(out) -> None:
+    """#1735 review: the root tablebase shortcut runs only without
+    `searchmoves`, so a go WITH them on a TB root (after a kept tree of other
+    moves) searches: every line and the bestmove are among ITS searchmoves,
+    never the kept tree's moves or the tablebase move it excludes."""
+    path = _smoke_syzygy()
+    if path is None:
+        pytest.skip("3-4 man smoke Syzygy set (data/syzygy_3-4man) not present")
+    tbmod.get_tablebase(str(path))
+    worker = _tiny_worker()
+    engine = Engine(worker)
+    allowed = ("a1a2", "a1b2")  # king moves; the kept tree searched only rook moves
+    try:
+        engine.dispatch(CmdSetOption(name="SyzygyPath", value=str(path)))
+        engine.dispatch(CmdSetOption(name="MultiPV", value="3"))
+        engine.dispatch(parse_command(f"position fen {_KRK_FEN}"))
+        _go(engine, "go nodes 256 searchmoves " + " ".join(_KRK_SEARCHMOVES))
+        start = len(out.lines)
+        _go(engine, "go nodes 256 searchmoves " + " ".join(allowed))
+        seg = out.lines[start:]
+        best = next(ln.split()[1] for ln in seg if ln.startswith("bestmove"))
+        heads = [ln.split(" pv ")[1].split()[0]
+                 for ln in seg if ln.startswith("info") and " pv " in ln]
+        assert best in allowed, seg
+        assert heads, seg
+        assert set(heads) <= set(allowed), seg
+    finally:
+        engine.close()
+        worker.close()
+
+
 # --- 5. accepted-and-ignored inputs say so ----------------------------------
 
 
