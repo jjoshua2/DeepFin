@@ -5298,6 +5298,17 @@ class SearchWorker:
                 # answer instead (#1727). Ponder / infinite (or no deadline)
                 # still wait for their stop; node / depth bounds and `go mate`
                 # keep theirs.
+                # One such chunk is enough (#1741). A root proven by mate /
+                # terminal lines cannot grow: selection returns a
+                # proven-winning child outright (`_mcts_tree.c`, the solved
+                # pre-pass), so every later descent follows the proven lines
+                # into solved nodes and none expands -- more chunks cannot
+                # find a shorter mate. A proof through a tablebase-solved node
+                # is different: such a node is expanded with unproven children
+                # and walkers keep growing below it, so this stop does not
+                # fire and the go keeps its clock. Either way the root move is
+                # fixed by the proof. A rising `hashfull` on a mate-proven
+                # root is the arena's growth-step reserve, not new nodes.
                 self.last_stop_reason = "solved_root"
                 break
             if int(completed) == 0 and not stop_event.is_set():
