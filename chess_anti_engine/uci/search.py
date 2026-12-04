@@ -747,6 +747,9 @@ class SearchWorker:
   # Why the last `run()` stopped (`_should_stop_search` reason, or "tree_bytes"
   # from the shared-tree headroom check); None = budget/abort/early return.
         self.last_stop_reason: str | None = None
+        # ``(elapsed_ms, nodes)`` when the last `run` first saw its root proven,
+        # or None (#1747: what a proven root still costs the clock).
+        self.root_proven_at: tuple[int, int] | None = None
         self._pool_search_counts = PoolSearchCounts()
   # `go mate N` bookkeeping (`_proven_mate_within`): the (tree, root, solved
   # status, node count) of the last mate walk, so an unchanged tree is not
@@ -4159,6 +4162,42 @@ class SearchWorker:
             return 0
         return int(tree.get_solved_status(root_id))
 
+    def _proven_won_answer_is_fixed(self, allowed_root_indices: set[int] | None) -> bool:
+        """The root is proven WON and no further search can change the move
+        final selection plays (#1747, option B).
+
+        A root child that preserves the proof is one solved as a loss for the
+        opponent. Selection's solved pre-pass (`tree_select_child` /
+        `tree_gumbel_select_child` in `_mcts_tree.c`) sends every descent from
+        a root with such a child into the HIGHEST-PRIOR one (the first slot on
+        a tie), so no other root child is visited again, and no sibling can
+        gain or lose a proof. Final selection plays the visit leader among the
+        proving children (`_emitted_action`; on the classic path the halving
+        survivor, which its solved-root prep sets to that same child). Once
+        that leader IS the pre-pass child, every later visit only widens its
+        lead: the played move is fixed, and the clock left cannot change it.
+        Not before: with several proving moves another may still lead on
+        visits from before the proof, and more search would move the answer.
+        With ``searchmoves`` only the allowed children count."""
+        tree, root_id = self._tree, self._root_id
+        if tree is None or root_id is None or root_id < 0:
+            return False
+        if int(tree.get_solved_status(root_id)) != 1:
+            return False
+        actions, priors = tree.get_children_priors(root_id)
+        target, target_prior = -1, -1.0
+        for action, prior in zip(actions.tolist(), priors.tolist()):
+            if allowed_root_indices is not None and int(action) not in allowed_root_indices:
+                continue
+            if int(tree.get_solved_status(tree.find_child(root_id, int(action)))) != -1:
+                continue
+            if float(prior) > target_prior:  # strict: the first slot wins a tie, as in C
+                target, target_prior = int(action), float(prior)
+        if target < 0:
+            return False
+        visit_actions, visits = self._filtered_root_visits(allowed_root_indices)
+        return self._emitted_action(visit_actions, visits, allowed_root_indices) == target
+
     def _proven_mate_within(
         self, board: chess.Board, mate_moves: int,
         allowed_root_indices: set[int] | None,
@@ -4951,6 +4990,8 @@ class SearchWorker:
         self._last_pv_info_key = None
         self._drawing_escape_uci = None
         self.last_stop_reason = None
+        # When (ms, nodes) a clocked go first saw its root proven (#1747).
+        self.root_proven_at = None
         self._pool_search_counts = PoolSearchCounts()
         self._mate_check_key = None
         self._ensure_root_eval_cached(board, tb_probe)
@@ -5333,6 +5374,9 @@ class SearchWorker:
                 optimum_ms, deadline, total_nodes, allowed_root_indices, abort_factor,
             ):
                 break
+            if (self.root_proven_at is None and deadline.remaining_ms() is not None
+                    and self._root_solved_status() != 0):
+                self.root_proven_at = (int(deadline.elapsed_ms()), int(total_nodes))
   # A chunk that completed nothing (forced root: the Gumbel path returns the
   # sole action without simulating) cannot make progress. Under a node or depth
   # bound that bound can then never be reached, so stop; otherwise (ponder /
@@ -5363,6 +5407,25 @@ class SearchWorker:
                 # fixed by the proof. A rising `hashfull` on a mate-proven
                 # root is the arena's growth-step reserve, not new nodes.
                 self.last_stop_reason = "solved_root"
+                break
+            if (not stop_event.is_set() and not stop_sensitive
+                    and deadline.remaining_ms() is not None  # under a clock
+                    and max_nodes is None and max_depth is None and mate_moves is None
+                    and self.concurrency_profile()[0] == "walker_puct"
+                    and self._proven_won_answer_is_fixed(allowed_root_indices)):
+                # A proven WON root that still grows (a proof through a
+                # tablebase-solved node: the walker pool keeps expanding below
+                # it, so the stop above never fires, #1747). The answer is
+                # already fixed: see `_proven_won_answer_is_fixed`. Walker path
+                # only: there a mate proof never grows (#1741), so the growth
+                # is below a tablebase-solved child, whose score is fixed too;
+                # the classic path stops above (its solved-root prep adds no
+                # visit), and a classic proven root that did grow keeps its
+                # clock, as #1734 pinned (a shorter mate would change the
+                # score line). Drawn and lost proven roots keep running (no
+                # such test exists for them); `root_proven_at` and the final
+                # line's note measure what they cost.
+                self.last_stop_reason = "proven_won_answer_fixed"
                 break
             if int(completed) == 0 and not stop_event.is_set():
                 if max_nodes is not None or max_depth is not None:
@@ -5469,8 +5532,30 @@ class SearchWorker:
                 deadline.elapsed_ms(), tb_probe,
                 allowed_root_indices=allowed_root_indices,
                 lead_move=result.bestmove_uci if final_info else None,
+                note=self._proven_root_note(deadline, total_nodes) if final_info else None,
             )
         return result
+
+    def _proven_root_note(self, deadline: Deadline, total_nodes: int) -> str | None:
+        """The final line's ``string`` for a clocked go whose root was proven
+        before it stopped, or None (#1747). A proven won root stopped by
+        `_proven_won_answer_is_fixed` says so; a proven root searched on to its
+        end (drawn, lost, or won with the answer not yet fixed) says when it
+        was proven and what it cost after that -- the measurement a rule for
+        drawn / lost roots needs from a game log. Silent for the `solved_root`
+        stop (nothing spent) and for an untimed go."""
+        proven = self.root_proven_at
+        if proven is None or self.last_stop_reason == "solved_root":
+            return None
+        status = {1: "won", 2: "drawn", -1: "lost"}.get(self._root_solved_status(), "proven")
+        at_ms, at_nodes = proven
+        if self.last_stop_reason == "proven_won_answer_fixed":
+            return (f"proven {status} root: the proof fixes the move; stopped at "
+                    f"{int(deadline.elapsed_ms())} ms (proven at {at_ms} ms)")
+        return (f"proven {status} root searched on: proven at {at_ms} ms, then "
+                f"{max(0, int(deadline.elapsed_ms()) - at_ms)} ms and "
+                f"{max(0, int(total_nodes) - at_nodes)} nodes more "
+                f"(stop: {self.last_stop_reason or 'deadline'})")
 
     def _walker_stop_reserve_ms(
         self, deadline: Deadline, start_remaining_ms: int | None,
