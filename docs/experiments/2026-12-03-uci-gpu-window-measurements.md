@@ -211,7 +211,8 @@ still hold the bytes stamped above.
   So on this build, s031's faulting OS thread held main's thread state.
 
 ### B. Merged #1730 / #1733 re-measured on `793b63b88`: closes the pre-review-heads debt
-Windows 6 and 7 measured the pre-review heads. This re-measures the merged code on main `793b63b88`, in the same cells.
+Windows 6 and 7 measured the pre-review heads, yet the coordinator had reported #1730 / #1733 as GPU-confirmed. **That
+report was wrong.** This item re-measures the merged code on main `793b63b88`, in the same cells, and so closes that debt.
 - **#1730, window 6's cell** (`w10b_w6_summary.json` [`9e7c5d0b`]): 1,800 gos at 2 s + 20 ms under 16 busy loops.
   - **0 `first_legal`** in 1,800, 0 flags, 0 moves with < 10 ms left.
   - 11 gos found a live search; 0 parked, max wait 0.13 ms.
@@ -282,7 +283,7 @@ owner thread of the evaluator it replaces.
   `w10r_core/gdb_pass2.txt` [`95345dac`], `w10r_core/gdb_pass3.txt` [`a6a34807`]):
   - **The faulting thread is main** (LWP 3394801). The signal in the core is faulthandler's re-raise on that thread.
   - **The fault:** `PyObject_GetAttr+37` reading `tp_getattro` through an object whose type pointer is −1 (`rbx`
-    0xffffffffffffffff). That is a freed or overwritten Python object on main's heap.
+    0xffffffffffffffff). That is a freed or overwritten Python object.
   - **The old owner thread** (the one being joined) is not among the core's 25 threads: it had already exited.
   - **The cause of the corruption is NOT established.**
 - **Arm 2 (exploratory):** short sessions with one toggle each, interleaved.
@@ -311,12 +312,14 @@ owner thread of the evaluator it replaces.
 - **W02's core, `info threads` only** (`w10r_core/gdb_W02_threads.txt` [`c23b4245`]): 25 threads. The old startup-built owner
   is not present (it had exited), as in s01.
 - **Arm 3 (exploratory; a further coordinator amendment, ~11:45 EST).**
+  - **Reason:** to catch the thread that frees the object, rather than only the victim. Under the debug hooks, a
+    CPython allocator call made without the interpreter lock aborts on the calling thread.
   - **Design:** the same wrapped one-toggle sessions as arm 2, on `793b63b88`, with `PYTHONMALLOC=debug` in the
     engine's environment (`w10r3/D01/session.json` [`082d715c`]). Stop rule: 3 deaths.
   - **CPU pre-check:**
     - Engine startup and one toggle under the debug hooks completed, rc 0 (`w10r3_cpu_check/uci.jsonl` [`f5546732`]).
-    - The positive control (an allocator call without the interpreter lock aborts under the hooks) is reported in
-      `WINDOW10.md`. Its output is not banked as a separate file.
+    - The positive control (an allocator call without the interpreter lock aborts under the hooks) was reported by
+      the measurement agent. No output from it is banked.
   - **Counts:**
 
     | session | result |
@@ -336,22 +339,33 @@ owner thread of the evaluator it replaces.
   - **D02:** the old startup-built owner thread (LWP 3544892) is **alive** at OS-thread exit, in this native stack:
     `__call_tls_dtors` → torch `at::impl::ThreadLocalPythonObjects::~ThreadLocalPythonObjects` →
     `c10::SafePyObject` dispose → `ConcretePyInterpreterVTable::decref` → `pybind11::gil_scoped_acquire` →
-    `PyEval_AcquireThread`, waiting for the interpreter lock that main holds.
+    `PyEval_AcquireThread`. The thread is **blocked acquiring the interpreter lock**, which main holds, so that it can
+    drop a reference from torch's thread-local destructor. It has not re-entered Python in that core.
   - **D03 and D04:** the old owner (LWP 3551175, LWP 3557193) is not in the core; it had already exited.
-- **Combined first teardowns of a startup-built owner:**
-  - with main-thread Python activity in the join window (the wrappers): **7 crashes in 9 sessions** (s01, W01–W04,
-    D01–D04);
-  - without: **0 in 6** (s02–s04, U01–U03).
+- **First teardowns of a startup-built owner, by cell:**
+
+  | cell | sessions | crashes |
+  |---|---|---|
+  | production allocator, with wrappers (s01, W01–W04) | 5 | **4** |
+  | debug allocator, with wrappers (D01–D04) | 4 | **3** |
+  | no wrappers (s02–s04, U01–U03) | 6 | 0 |
+
+  A fix's acceptance test must be compared against its own cell: production allocator, wrapped, 4 crashes in 5.
 
   The wrappers amplify a fault that also exists without them: #1739's s031 died in the same join chain with no
   wrappers (1 crash in 68 sessions).
 - **What this establishes:**
   - main reads a freed Python object right after joining the startup-built owner;
-  - torch's thread-local destructor re-enters Python on the exiting owner thread in that window (seen in 1 of 3
-    cores, D02).
+  - on the exiting owner thread, torch's thread-local destructor is blocked acquiring the interpreter lock in that
+    window, in order to drop a reference (seen in 1 of 3 cores, D02).
 - **What it does NOT establish:**
   - which call frees the object that main is using;
   - why only the startup-built owner is affected.
+- **Errata in the bank's own text.** `WINDOW10.md` (banked bytes, unchanged) goes further than its transcripts in two
+  places. This record does not repeat either:
+  - it says arm 3's signal info shows the faulthandler re-raise, but the arm-3 gdb transcripts contain no `$_siginfo`
+    (it is shown for s01 only; arm 3's re-raise is visible only through the `raise` frames);
+  - it says no thread in the s01 core is in the CUDA library, but two driver threads have libcuda frames there.
 - **Follow-up:** the facts are posted on #1755 (comment 7418028545). A fix PR is being commissioned, with this
   reproducer as its acceptance test.
 
@@ -361,8 +375,11 @@ owner thread of the evaluator it replaces.
 - **#1755:** evaluator rebuilds tear down a CUDA owner thread mid-session.
 - **#1756:** the busy-worker fallback has no mate-in-one or tablebase tier.
 - **#1750:** the first clocked chunk cannot be interrupted. PR #1763 is in review.
-- **#1747:** a root proven through a tablebase-solved child spends its whole clock with 2 walkers.
+- **#1747:** a root proven through a tablebase-solved child spends its whole clock with 2 walkers. PR #1766 is in
+  review; its rule does not fire in the one-walker setup.
 - **#1764:** with stdout blocked, end of input on stdin leaves the engine alive.
 - **#1765:** the two answer-at-once gates use two different prices for a minimal chunk.
 - **Still open from earlier windows:** #1721 (cold start) and #1722 (short movetime).
+- **Closed:** #1740, #1749 and #1748 (each GPU-confirmed on `793b63b88`, in items C, D and E). Issue states were checked
+  through the API when this was written.
 - **Closed by window 10's re-measurement:** the pre-review-heads debt for #1730 / #1733 (B).
