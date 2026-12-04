@@ -2395,6 +2395,15 @@ _receipt_clock = time.monotonic
 # and still get the clean exit (status 0, everything closed) -- longer than the
 # 1.0 s our own `stop` gives a search before declaring it unresponsive.
 _STDOUT_STALL_S = 1.7
+# The same guard's window after stdin reached EOF while the main loop is still
+# working (#1764, #1770 review B). After EOF nobody can send `quit`, so the
+# process must not live forever on a stdout nobody reads; but a reader that
+# merely pauses -- `engine < cmds | less`, a slow consumer, a script that
+# closes stdin and reads later -- is legitimate and must get every line. So
+# EOF waits 60 s with no stdout progress (any completed print restarts it).
+# `quit` and a stdin read error keep `_STDOUT_STALL_S`; so does the main
+# loop's own end (its `finally` tightens the window, as on main).
+_EOF_STDOUT_STALL_S = 60.0
 _GUARD_LOOK_S = 0.05
 # `disarm_quit_guard`'s join: the guard leaves within one look once disarmed;
 # the margin covers a look that is mid-iteration under load.
@@ -2411,7 +2420,9 @@ class _StdinFeed:
     quit guard (#1764). Armed only on `quit`, a session that ended by EOF or
     a read error while the main thread was itself blocked writing to an
     undrained stdout never exited: the main thread never got back to its
-    `finally`, and nothing else was watching."""
+    `finally`, and nothing else was watching. EOF arms it with the long
+    window `_EOF_STDOUT_STALL_S` (a paused reader still gets its output);
+    `quit` and a read error with `_STDOUT_STALL_S`."""
 
     _EOF = object()
 
@@ -2420,6 +2431,8 @@ class _StdinFeed:
         self._disarmed = threading.Event()
         self._guard_lock = threading.Lock()
         self._guard: threading.Thread | None = None
+        # The armed guard's window; a later arm can only shorten it.
+        self._stall_s = _STDOUT_STALL_S
         self._reader = threading.Thread(
             target=self._read, args=(stream,), daemon=True, name="deepfin-stdin",
         )
@@ -2437,7 +2450,7 @@ class _StdinFeed:
             self.arm_quit_guard()
             return
         self._lines.put(self._EOF)
-        self.arm_quit_guard()
+        self.arm_quit_guard(_EOF_STDOUT_STALL_S)
 
     def __iter__(self) -> Iterator[tuple[str, float]]:
         while True:
@@ -2448,10 +2461,18 @@ class _StdinFeed:
                 raise item
             yield cast(tuple[str, float], item)
 
-    def arm_quit_guard(self) -> None:
+    def arm_quit_guard(self, stall_s: float | None = None) -> None:
+        """Arm the guard with window ``stall_s`` (default `_STDOUT_STALL_S`).
+        Already armed: the window becomes the shorter of the two -- the main
+        loop's `finally` after an EOF brings it back to `_STDOUT_STALL_S`."""
+        stall_s = _STDOUT_STALL_S if stall_s is None else stall_s
         with self._guard_lock:
-            if self._guard is not None or self._disarmed.is_set():
+            if self._disarmed.is_set():
                 return
+            if self._guard is not None:
+                self._stall_s = min(self._stall_s, stall_s)
+                return
+            self._stall_s = stall_s
             self._guard = threading.Thread(
                 target=self._guard_quit, daemon=True, name="deepfin-quit-guard",
             )
@@ -2480,7 +2501,7 @@ class _StdinFeed:
             if done != seen or not print_lock_held():
                 seen, since = done, time.monotonic()  # a print completed, or nobody is blocked
                 continue
-            if time.monotonic() - since >= _STDOUT_STALL_S and not self._disarmed.is_set():
+            if time.monotonic() - since >= self._stall_s and not self._disarmed.is_set():
                 _exit_stdout_stuck(1)
 
 

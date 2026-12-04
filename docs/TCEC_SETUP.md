@@ -709,6 +709,18 @@ move), these answers can print fewer than `MultiPV` lines:
 | `1` | Startup failed before `readyok` (`info string engine startup failed: ...`, and `deepfin: engine startup failed: ...` on stderr); a search-option flag out of range or a multi-GPU flag with one device; the health check at a game boundary failed (below); or `quit` while a search that ignored `stop` is still running, or while a fallback root eval's helper thread is still exiting the evaluator 3 s after `quit` (the same exit as for that search; whether a tournament manager treats exit 1 after `quit` differently from 0 is not verified). |
 | `2` | Refusal before anything starts: a required C extension is missing, stale or broken (stderr names the fix; nothing on stdout), or a bad command line (for example no `--checkpoint`). |
 
+**When nobody reads stdout.** A session ends on `quit`, on stdin EOF, or on a
+stdin read error. If a write to stdout is then blocked (the GUI stopped reading
+but kept the pipe open) and no line completes for 1.7 s (`_STDOUT_STALL_S`),
+the engine exits 1 with `deepfin: stdout is not being read ...` on stderr.
+That 1.7 s window applies after `quit`, after a read error, and once the
+command loop has finished. After stdin EOF while commands are still being
+answered, the window is 60 s (`_EOF_STDOUT_STALL_S`): nobody can send `quit`
+any more, so the process must not live forever, but a reader that pauses
+(`engine < cmds | less`, a slow consumer) still gets every line. Any completed
+line restarts either window. A reader that has closed the pipe gets EPIPE and
+an immediate exit instead.
+
 **A failed search never loses on time.** The move then comes from, in this
 order: the previous search's choice for this position (`source=prev_tree`, the
 tree's most-visited move at its own root, recorded between chunks), the

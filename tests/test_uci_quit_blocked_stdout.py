@@ -242,6 +242,8 @@ def _assert_quits_within_bound(engine: _Engine, tmp_path: Path) -> None:
 # DEEPFIN_TEST_BUILD_SLEEP_S: the startup model load sleeps that long.
 # DEEPFIN_TEST_STDIN_FAIL_ON: reading that stdin line raises OSError(5), like
 #   a broken terminal.
+# DEEPFIN_TEST_EOF_STALL_S: the guard's window after stdin EOF
+#   (`_EOF_STDOUT_STALL_S`, 60 s) shortened, so a test need not wait 60 s.
 _LAUNCHER = """
 import os, sys, time
 sys.path.insert(0, os.getcwd())
@@ -273,6 +275,10 @@ if fail_on:
         def __getattr__(self, name):
             return getattr(self._inner, name)
     sys.stdin = _FailingStdin(sys.stdin)
+eof_stall = os.environ.get("DEEPFIN_TEST_EOF_STALL_S")
+if eof_stall:
+    import chess_anti_engine.uci.__main__ as m
+    m._EOF_STDOUT_STALL_S = float(eof_stall)
 bs = os.environ.get("DEEPFIN_TEST_BUILD_SLEEP_S")
 if bs:
     import chess_anti_engine.uci.__main__ as m
@@ -382,6 +388,10 @@ def test_stdin_eof_with_stdout_blocked_exits_within_bound(
     assert engine.proc.returncode == 1
 
 
+# The shortened EOF window the real-process EOF case runs with (60 s in production).
+_TEST_EOF_STALL_S = 4.0
+
+
 @pytest.mark.parametrize("end", ["eof", "read_error"])
 def test_input_ending_while_the_main_thread_is_blocked_writing_exits_within_bound(
     tmp_path: Path, launcher: Path, end: str,
@@ -391,9 +401,13 @@ def test_input_ending_while_the_main_thread_is_blocked_writing_exits_within_boun
     EOF, or a stdin read error. The main thread never gets back to its
     `finally`, so only the stdout-stall guard can end the session; it was
     armed only by `quit`, and the process never exited (over 30 s on main
-    793b63b88). Now every end of input arms it: exit 1 within the bound."""
+    793b63b88). Now every end of input arms it. A read error: exit 1 within
+    the `quit` bound. EOF (#1770 review B): exit 1 at the long EOF window --
+    not before it, since a reader that merely pauses must keep its output --
+    shortened here to `_TEST_EOF_STALL_S`."""
     eng = _Engine(_make_tiny_checkpoint(tmp_path), tmp_path / "engine.stderr", launcher=launcher,
-                  env_extra={"DEEPFIN_TEST_STDIN_FAIL_ON": "inject-read-error"})
+                  env_extra={"DEEPFIN_TEST_STDIN_FAIL_ON": "inject-read-error",
+                             "DEEPFIN_TEST_EOF_STALL_S": str(_TEST_EOF_STALL_S)})
     try:
         _ready(eng)
         eng.block_stdout()
@@ -404,12 +418,55 @@ def test_input_ending_while_the_main_thread_is_blocked_writing_exits_within_boun
             eng.proc.stdin.close()
         else:
             eng.send("inject-read-error")
-        took = eng.wait_exit(_NEVER_S)
+        bound = _TEST_EOF_STALL_S + (QUIT_BOUND_S - 1.7) if end == "eof" else QUIT_BOUND_S
+        took = eng.wait_exit(bound + _NEVER_S)
         assert took is not None, (
-            f"no exit within {_NEVER_S}s of the end of input\n{_stderr_text(tmp_path)[-2000:]}")
-        assert took <= QUIT_BOUND_S + _SLACK_S, f"exit took {took:.2f}s > {QUIT_BOUND_S}s"
+            f"no exit within {bound + _NEVER_S}s of the end of input\n{_stderr_text(tmp_path)[-2000:]}")
+        assert took <= bound + _SLACK_S, f"exit took {took:.2f}s > {bound}s"
+        if end == "eof":
+            assert took >= _TEST_EOF_STALL_S - 0.2, f"EOF exited at {took:.2f}s, before its window"
         assert eng.proc.returncode == 1, _stderr_text(tmp_path)[-2000:]
         assert "stdout is not being read" in _stderr_text(tmp_path)
+    finally:
+        eng.close()
+
+
+def _drain_to_exit(eng: _Engine, timeout_s: float) -> None:
+    """Read stdout until the engine exited and the pipe is empty."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        r, _, _ = select.select([eng._r], [], [], 0.05)
+        if r:
+            chunk = os.read(eng._r, 65536)
+            if not chunk:
+                break  # every write end closed: the engine is gone
+            eng._buf += chunk
+            while b"\n" in eng._buf:
+                line, eng._buf = eng._buf.split(b"\n", 1)
+                eng.lines.append(line.decode(errors="replace"))
+        elif eng.proc.poll() is not None:
+            break
+    eng.proc.wait(timeout=max(0.1, deadline - time.monotonic()))
+
+
+def test_a_reader_that_pauses_after_eof_gets_every_line(tmp_path: Path) -> None:
+    """#1770 review B: `engine < cmds | less`. 40 `uci`, `isready`, then EOF,
+    with a reader that starts 3 s late. The main thread blocks writing the
+    answers, the reader is merely paused, and must get everything with a
+    clean exit 0 -- as on main. At 22ec8790e EOF armed the 1.7 s guard and
+    killed the session: rc 1, 28 of 40 `uciok`, no `readyok`."""
+    eng = _Engine(_make_tiny_checkpoint(tmp_path), tmp_path / "engine.stderr")
+    try:
+        assert eng.proc.stdin is not None
+        eng.proc.stdin.write(("uci\n" * 40 + "isready\n").encode())
+        eng.proc.stdin.close()
+        eng.wait_blocked_in_write()  # the pause really holds a writer
+        time.sleep(3.0)
+        _drain_to_exit(eng, 120.0)
+        assert eng.proc.returncode == 0, _stderr_text(tmp_path)[-2000:]
+        assert sum(1 for ln in eng.lines if ln == "uciok") == 40, eng.lines[-5:]
+        assert eng.lines.count("readyok") == 1, eng.lines[-5:]
+        assert "stdout is not being read" not in _stderr_text(tmp_path)
     finally:
         eng.close()
 
@@ -728,7 +785,8 @@ def _failing_stdin():
 def test_every_end_of_input_arms_the_guard(end: str) -> None:
     """#1764: EOF and a stdin read error end the session like `quit`, so they
     arm the stdout-stall guard too -- the main thread may itself be blocked
-    writing and never reach its `finally`."""
+    writing and never reach its `finally`. EOF with the long window (#1770: a
+    paused reader keeps its output), a read error with `quit`'s."""
     from chess_anti_engine.uci import __main__ as uci_main
 
     feed = uci_main._StdinFeed(iter(["isready\n"]) if end == "eof" else _failing_stdin())
@@ -736,8 +794,37 @@ def test_every_end_of_input_arms_the_guard(end: str) -> None:
         feed._reader.join(5)
         assert not feed._reader.is_alive()
         assert feed._guard is not None
+        want = uci_main._EOF_STDOUT_STALL_S if end == "eof" else uci_main._STDOUT_STALL_S
+        assert feed._stall_s == want
     finally:
         feed.disarm_quit_guard()
+
+
+def test_the_main_loops_end_shortens_the_eof_window() -> None:
+    """After EOF the main loop's `finally` arms the guard again: the window
+    drops to `_STDOUT_STALL_S`, the teardown bound main always had (a later
+    arm never lengthens it)."""
+    from chess_anti_engine.uci import __main__ as uci_main
+
+    feed = uci_main._StdinFeed(iter(["isready\n"]))
+    try:
+        feed._reader.join(5)
+        assert feed._stall_s == uci_main._EOF_STDOUT_STALL_S
+        feed.arm_quit_guard()
+        assert feed._stall_s == uci_main._STDOUT_STALL_S
+        feed.arm_quit_guard(uci_main._EOF_STDOUT_STALL_S)
+        assert feed._stall_s == uci_main._STDOUT_STALL_S
+    finally:
+        feed.disarm_quit_guard()
+
+
+def test_the_documented_eof_window_is_the_constant() -> None:
+    """docs/TCEC_SETUP.md states both windows; they are the constants."""
+    from chess_anti_engine.uci import __main__ as uci_main
+
+    doc = (Path(__file__).resolve().parents[1] / "docs" / "TCEC_SETUP.md").read_text()
+    assert f"the window is {uci_main._EOF_STDOUT_STALL_S:g} s (`_EOF_STDOUT_STALL_S`)" in doc
+    assert f"no line completes for {uci_main._STDOUT_STALL_S:g} s (`_STDOUT_STALL_S`)" in " ".join(doc.split())
 
 
 def test_the_pre_readiness_burst_still_searches_its_movetime(
@@ -831,10 +918,10 @@ def test_work_queued_ahead_of_go_is_charged_to_its_movetime(tmp_path: Path) -> N
         eng.close()
 
 
-# Where `__main__.py` may touch `sys.stderr` (#1757 review B's follow-up): the
-# one bounded choke point for every exit-path write, the bounded final flush,
-# the logging handler's setup, and startup argument handling that runs before
-# any session or exit path exists.
+# Where `__main__.py` may reach stderr (#1757 review B's follow-up, widened
+# on #1770): the one bounded choke point for every exit-path write, the
+# bounded final flush, the logging handler's setup, and startup argument
+# handling that runs before any session or exit path exists.
 _STDERR_ALLOWED = {
     "_stderr_note": "the choke point: never raises, time-bounded",
     "_flush_streams_bounded": "the hard exit's flush, time-bounded",
@@ -842,31 +929,107 @@ _STDERR_ALLOWED = {
     "_resolve_use_multi_gpu_pucv": "startup argument handling",
     "_clamp_startup_spin": "startup argument handling",
 }
+# Logging writes to stderr too (`_configure_logging`). The calls that may stay
+# unbounded, by (function, message): neither is on an exit path. A logging
+# call inside `_bounded_call(...)` is bounded and allowed anywhere.
+_LOGGING_ALLOWED = {
+    ("main", "dispatch failed"): "a command raised mid-session; the loop goes on",
+    ("_close_chain", "closing a failed build raised"): "debug level, during a build",
+}
+_LOG_METHODS = {"debug", "info", "warning", "warn", "error", "exception", "critical", "log"}
 
 
-def test_no_raw_stderr_write_outside_the_bounded_helpers() -> None:
-    """Structural: every `sys.stderr` reference in `__main__.py` sits in an
-    allowed function. A raw `print(..., file=sys.stderr)` on the exit path --
-    the kind an undrained or closed stderr blocks or raises in, which held the
-    exit four times in #1757's review (the `_drain_builder` site's bounded
-    note had no test of its own) -- fails here, wherever it is added."""
+def _stderr_reaches(path: Path) -> list[tuple[int, str, str]]:
+    """``(line, top-level function, what)`` for every construct in ``path``
+    that writes, or hands out, stderr: `sys.stderr` / `sys.__stderr__`, a
+    `print(file=...)` not to stdout, `traceback.print_*`, `os.write(2, ...)`,
+    and a logging call (not inside `_bounded_call`)."""
     import ast
 
-    path = Path(__file__).resolve().parents[1] / "chess_anti_engine" / "uci" / "__main__.py"
-    tree = ast.parse(path.read_text())
-    found: list[tuple[int, str]] = []
+    found: list[tuple[int, str, str]] = []
 
-    def walk(node: ast.AST, outer: str) -> None:
+    def is_logger(node: ast.expr) -> bool:
+        if isinstance(node, ast.Name):
+            return node.id in ("logging", "log", "_log", "logger", "_logger", "LOG", "_LOG")
+        return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "getLogger")
+
+    def walk(node: ast.AST, outer: str, bounded: bool) -> None:
         for child in ast.iter_child_nodes(node):
             name = outer
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) and not outer:
                 name = child.name
-            if (isinstance(child, ast.Attribute) and child.attr == "stderr"
+            inner_bounded = bounded or (
+                isinstance(child, ast.Call) and isinstance(child.func, ast.Name)
+                and child.func.id == "_bounded_call")
+            if (isinstance(child, ast.Attribute) and child.attr in ("stderr", "__stderr__")
                     and isinstance(child.value, ast.Name) and child.value.id == "sys"):
-                found.append((child.lineno, name))
-            walk(child, name)
+                found.append((child.lineno, name, f"sys.{child.attr}"))
+            if isinstance(child, ast.Name) and child.id in ("stderr", "__stderr__"):
+                found.append((child.lineno, name, child.id))  # `from sys import stderr`
+            if isinstance(child, ast.Call):
+                func = child.func
+                if isinstance(func, ast.Name) and func.id == "print":
+                    found.extend(
+                        (child.lineno, name, f"print(file={ast.unparse(kw.value)})")
+                        for kw in child.keywords
+                        if kw.arg == "file" and ast.unparse(kw.value) != "sys.stdout")
+                if isinstance(func, ast.Attribute):
+                    owner = func.value
+                    if (isinstance(owner, ast.Name) and owner.id == "traceback"
+                            and func.attr.startswith("print")):
+                        found.append((child.lineno, name, f"traceback.{func.attr}"))
+                    if (isinstance(owner, ast.Name) and owner.id == "os" and func.attr == "write"
+                            and child.args and ast.unparse(child.args[0]) == "2"):
+                        found.append((child.lineno, name, "os.write(2, ...)"))
+                    if func.attr in _LOG_METHODS and is_logger(owner) and not bounded:
+                        msg = child.args[0] if child.args else None
+                        text = msg.value if isinstance(msg, ast.Constant) else ast.unparse(msg) if msg else ""
+                        found.append((child.lineno, name, f"logging:{text}"))
+            walk(child, name, inner_bounded)
 
-    walk(tree, "")
-    assert found, "the scan found no sys.stderr at all: it no longer sees the file"
-    stray = [(line, fn or "<module>") for line, fn in found if fn not in _STDERR_ALLOWED]
-    assert not stray, f"raw sys.stderr use outside the bounded helpers: {stray}"
+    walk(ast.parse(path.read_text()), "", False)
+    return found
+
+
+def test_no_raw_stderr_write_outside_the_bounded_helpers() -> None:
+    """Structural: every construct in `__main__.py` that reaches stderr sits in
+    an allowed function (or is an allowed, named logging call). A raw
+    `print(..., file=sys.stderr)` on the exit path -- the kind an undrained or
+    closed stderr blocks or raises in, which held the exit four times in
+    #1757's review (the `_drain_builder` site's bounded note had no test of
+    its own) -- fails here, wherever it is added; so do `sys.__stderr__`, a
+    logging call, `traceback.print_*` and `os.write(2, ...)` (#1770 review B:
+    the first two evaded the `sys.stderr`-only scan)."""
+    path = Path(__file__).resolve().parents[1] / "chess_anti_engine" / "uci" / "__main__.py"
+    found = _stderr_reaches(path)
+    assert any(what == "sys.stderr" for _l, _f, what in found), (
+        "the scan found no sys.stderr at all: it no longer sees the file")
+    stray = []
+    for line, fn, what in found:
+        if what.startswith("logging:"):
+            if (fn, what.removeprefix("logging:")) not in _LOGGING_ALLOWED:
+                stray.append((line, fn or "<module>", what))
+        elif fn not in _STDERR_ALLOWED:
+            stray.append((line, fn or "<module>", what))
+    assert not stray, f"raw stderr use outside the bounded helpers: {stray}"
+
+
+@pytest.mark.parametrize("planted", [
+    'print("x", file=sys.stderr)',
+    'print("x", file=sys.__stderr__)',
+    'logging.getLogger(__name__).warning("x")',
+    'logging.warning("x")',
+    "traceback.print_exc()",
+    'os.write(2, b"x")',
+])
+def test_the_scan_sees_each_way_to_reach_stderr(tmp_path: Path, planted: str) -> None:
+    """The scan itself, on a copy of `__main__.py` with one write planted at
+    `_drain_builder` (review B's site): each form is reported there."""
+    path = Path(__file__).resolve().parents[1] / "chess_anti_engine" / "uci" / "__main__.py"
+    src = path.read_text()
+    anchor = "    join_thread(builder, _BUILDER_JOIN_TIMEOUT_S)\n"
+    assert src.count(anchor) == 1
+    copy = tmp_path / "main_copy.py"
+    copy.write_text(src.replace(anchor, f"    {planted}\n" + anchor))
+    assert [f for f in _stderr_reaches(copy) if f[1] == "_drain_builder"], planted
