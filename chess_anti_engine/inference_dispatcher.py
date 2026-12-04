@@ -497,9 +497,20 @@ class BatchCoalescingDispatcher:
     on a ~5ms call that's typically 3-4.
     """
 
-    def __init__(self, inner, max_batch: int = 128) -> None:
+    def __init__(self, inner, max_batch: int = 128, *, compiled: bool = False) -> None:
         self._inner = inner
         self._max_batch = int(max_batch)
+        # ``compiled``: the inner runs torch.compile'd code, so the submitter
+        # may record CUDA graphs. Then, as for every thread that can run
+        # compiled code (#1755, #1771): the cudagraph module is imported on a
+        # lasting thread before the submitter exists, and the submitter
+        # bootstraps its own containers. Without the bootstrap a submitter
+        # that did not import the module fails Inductor's thread-local lookup
+        # on its first record (torch 2.10, run on CPU); as the importer it
+        # would leave torch's unowned references to end with it.
+        self._compiled = bool(compiled)
+        if self._compiled:
+            import_cudagraph_trees_on_lasting_thread()
         self._lock = threading.Lock()
         self._pending: list[_CoalesceRequest] = []
         self._wake = threading.Event()
@@ -616,6 +627,8 @@ class BatchCoalescingDispatcher:
         return got
 
     def _submitter_loop(self) -> None:
+        if self._compiled:
+            bootstrap_cudagraph_tls()
         while True:
             self._wake.wait()
             self._wake.clear()

@@ -205,6 +205,14 @@ class ThreadedDispatcher:
         self._compile_probe_logged = False
         self._compile_probe_after_batches = 50
 
+        if compile_mode is not None:
+            # Before the dispatcher thread exists (#1755, #1771): it must not be
+            # the cudagraph module's importing thread (see
+            # ``_compile_model_on_dispatcher``).
+            from chess_anti_engine.inference_dispatcher import (
+                import_cudagraph_trees_on_lasting_thread,
+            )
+            import_cudagraph_trees_on_lasting_thread()
         self._thread = threading.Thread(
             target=self._dispatch_loop,
             name="ThreadedDispatcher",
@@ -457,6 +465,12 @@ class ThreadedDispatcher:
         model.eval()
         if self._compile_mode is None:
             return model
+        # This thread records and replays the CUDA graphs: give it its own
+        # Inductor cudagraph containers (it is never the module's importing
+        # thread, so it would otherwise fail Inductor's thread-local lookup on
+        # torch 2.10, and on 2.14 stash per-thread objects that its exit drops).
+        from chess_anti_engine.inference_dispatcher import bootstrap_cudagraph_tls
+        bootstrap_cudagraph_tls()
         # set_device wants an index or "cuda:N", not bare "cuda".
         dev = torch.device(self._device)
         if dev.type == "cuda":
