@@ -247,8 +247,10 @@ def test_a_searched_tb_root_is_a_proven_win_only_while_the_clock_and_history_all
 ) -> None:
     """Production path, the history a TB result needs. The roots are reached
     by moves from a clock-0 FEN, so the engine knows their run. Since #1740 a
-    `searchmoves` root is answered from the table only under the leaf probe's
-    history condition; otherwise it is searched and the leaf probe decides.
+    `searchmoves` root is answered from the table, and since #1748 under the
+    unrestricted shortcut's history rule (a win the opponent can turn into a
+    threefold with one reply is answered with a draw score when no other win
+    is allowed); the score read here is the shortcut's or the search's.
 
     * KRvK DTZ 23 at clock 40, with a repetition-free 40-ply run: every child
       has clock 41 and a DTZ that fits, so the root is the TB-proven win score
@@ -258,8 +260,8 @@ def test_a_searched_tb_root_is_a_proven_win_only_while_the_clock_and_history_all
     * Codex's repeat (#1619): after d2e2 e5f6 e2d2 f6e5 d2c2 e5f5, White's
       c2d2 leaves Black a DTZ -28 loss at clock 7 that is a draw, because f5e5
       repeats the start a third time. It must not score as a proven win --
-      neither in the search nor from the root shortcut, which would print the
-      table's win for the one allowed move."""
+      neither in the search nor from the root shortcut, which now answers the
+      one allowed move with a draw score (#1748; the table alone says win)."""
     from chess_anti_engine.uci.subprocess_client import LineReader
     from chess_anti_engine.uci.subprocess_client import send_line
     from tests.test_uci_smoke import _make_tiny_checkpoint, _spawn_engine

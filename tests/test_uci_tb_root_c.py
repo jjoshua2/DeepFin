@@ -275,44 +275,179 @@ def test_root_move_picks_only_among_the_allowed_moves() -> None:
 _KRK_D23_START = "8/8/8/4k3/8/8/3K4/3R4 w - - 0 1"  # KRvK, White wins (DTZ 23)
 
 
-@pytest.mark.parametrize(("position", "move", "exact"), [
-    # The reached position is the FIRST repeat (Ke2/ke5, Black to move, seen
-    # after d2e2) while the root's own history is repetition-free: declined.
-    (f"{_KRK_D23_START} moves d2e2 e5f6 e2f2 f6e5", "f2e2", False),
-    # The reached position is new, but f5e5 reaches the start a third time.
-    (f"{_KRK_D23_START} moves d2e2 e5f6 e2d2 f6e5 d2c2 e5f5", "c2d2", False),
-    # A twofold in the history (the start, twice) this move cannot reach.
-    (f"{_KRK_D23_START} moves d2e2 e5f6 e2d2 f6e5", "d2c3", True),
-    # Unknown history: a FEN-only root with a positive clock.
-    ("8/8/8/4k3/8/8/3K4/3R4 w - - 10 40", "d2e3", True),
-    # A fresh line: no position repeats.
-    (f"{_KRK_D23_START} moves d2e2 e5f6", "e2e3", True),
-])
-def test_a_restricted_tb_answer_declines_only_on_a_known_repeat(
-    position: str, move: str, exact: bool,
-) -> None:
-    """#1745 review D, F-1 / F-4: the restricted shortcut's history guard
-    declines (the root is searched) only when the chosen move's reached
-    position, or one the opponent reaches in one reply, already occurred
-    since the last irreversible move. Not on unknown history, not on a
-    twofold the move cannot reach -- those used to decline and took the
-    #1740 search route. The first case separates the reached position from
-    the root (the root's own history is repetition-free)."""
-    from chess_anti_engine.uci.search import SearchResult, _restricted_tb_answer_is_exact
-
+def _board_with_history(position: str) -> chess.Board:
     words = position.split()
     board = chess.Board(" ".join(words[:6]))
     for uci in words[7:]:
         board.push_uci(uci)
+    return board
+
+
+@pytest.mark.parametrize(("position", "move", "handed_back"), [
+    # The reached position is a twofold (Ke2/ke5, Black to move, seen after
+    # d2e2); no reply completes a threefold. #1745 declined it to a search;
+    # since #1748 it is answered, a win.
+    (f"{_KRK_D23_START} moves d2e2 e5f6 e2f2 f6e5", "f2e2", False),
+    # The reached position is new, but f5e5 reaches the start a third time.
+    # #1745 declined it; since #1748 it is answered from the table with a
+    # DRAW result (the only allowed move: nothing better exists).
+    (f"{_KRK_D23_START} moves d2e2 e5f6 e2d2 f6e5 d2c2 e5f5", "c2d2", True),
+    # A twofold in the history (the start, twice) this move cannot reach.
+    (f"{_KRK_D23_START} moves d2e2 e5f6 e2d2 f6e5", "d2c3", False),
+    # Unknown history: a FEN-only root with a positive clock.
+    ("8/8/8/4k3/8/8/3K4/3R4 w - - 10 40", "d2e3", False),
+    # A fresh line: no position repeats.
+    (f"{_KRK_D23_START} moves d2e2 e5f6", "e2e3", False),
+    # The reached position is new; the reply f6f5 recreates c2/f5 a SECOND
+    # time only -- a twofold. #1745 declined it; since #1748 it is answered.
+    (f"{_KRK_D23_START} moves d2c2 e5f5 c2d2 f5f6", "d2c2", False),
+])
+@pytest.mark.usefixtures("out", "py_table", "fake_c")
+def test_a_restricted_tb_answer_follows_the_threefold_rule(
+    position: str, move: str, handed_back: bool,
+) -> None:
+    """#1748 (replacing #1745's `_restricted_tb_answer_is_exact` test): a
+    `searchmoves` root is answered from the table under the SAME rule as an
+    unrestricted one, and never declined to a search on history. The only
+    allowed move is played; its result is a win unless the opponent can
+    complete a threefold with one reply, then a draw. #1745 declined the
+    first, second and last cases (a reachable twofold or threefold) and
+    answered the others; the answered move is the same in every case."""
+    board = _board_with_history(position)
     assert chess.Move.from_uci(move) in board.legal_moves
     before = (board.fen(), list(board.move_stack))
-    win = SearchResult(bestmove_uci=move, ponder_uci=None, nodes=1, pv=(move,),
-                       score_cp=41890, tbhits=1)
-    assert _restricted_tb_answer_is_exact(board, win) is exact
-    draw = SearchResult(bestmove_uci=move, ponder_uci=None, nodes=1, pv=(move,),
-                        score_cp=0, tbhits=1)
-    assert _restricted_tb_answer_is_exact(board, draw) is True  # a draw needs no history
+    engine, worker = _engine()
+    try:
+        engine.dispatch(CmdSetOption(name="SyzygyPath", value="stub-tables"))
+        root = worker._tb_root
+        assert root is not None
+        picked = root.root_move(board, allowed=frozenset({move}))
+        assert picked is not None
+        assert picked[0].uci() == move
+        assert (picked[1] == 0) is handed_back, picked
+        assert tb_root.hands_back_a_threefold(board, chess.Move.from_uci(move)) is handed_back
+    finally:
+        engine.close()
     assert (board.fen(), list(board.move_stack)) == before  # the root is left as given
+
+
+# The KRvK root `_KRK_FEN` (Rb1/Kh8) reached with history. P0 = Rb7/Kg8.
+# Twofold: after b7b1 g8h8 the stand-in's best b1b7 reaches Rb7/Kh8 (new) and
+# h8g8 recreates P0 a SECOND time -- a known repeat, not yet a threefold.
+_KRK_TWOFOLD = "6k1/1R6/8/8/8/8/8/K7 w - - 0 1 moves b7b1 g8h8"
+# Threefold: the same cycle once more; after b1b7, h8g8 recreates P0 a THIRD
+# time, a draw the table cannot see (#1748).
+_KRK_THREEFOLD = "6k1/1R6/8/8/8/8/8/K7 w - - 0 1 moves b7b1 g8h8 b1b7 h8g8 b7b1 g8h8"
+
+
+@pytest.mark.usefixtures("out", "py_table", "fake_c")
+def test_the_shortcut_plays_another_win_when_the_best_hands_back_a_threefold() -> None:
+    """#1748: the DTZ-best win b1b7 lets the opponent complete a threefold
+    (h8g8). Another win of the same class that hands back nothing is played
+    instead. Controls: the same position without history, and with only a
+    twofold reachable, still plays b1b7 -- unchanged from before."""
+    engine, worker = _engine()
+    try:
+        engine.dispatch(CmdSetOption(name="SyzygyPath", value="stub-tables"))
+        root = worker._tb_root
+        assert root is not None
+        best = chess.Move.from_uci(_C_BEST)
+        assert root.select(chess.Board(_KRK_FEN)) == (best, 5)
+        twofold = _board_with_history(_KRK_TWOFOLD)
+        assert twofold.epd() == chess.Board(_KRK_FEN).epd()
+        assert not tb_root.hands_back_a_threefold(twofold, best)
+        assert root.select(twofold) == (best, 5)
+        board = _board_with_history(_KRK_THREEFOLD)
+        assert board.epd() == chess.Board(_KRK_FEN).epd()
+        assert tb_root.hands_back_a_threefold(board, best)
+        before = (board.fen(), list(board.move_stack))
+        picked = root.select(board)
+        assert (board.fen(), list(board.move_stack)) == before
+        assert picked is not None
+        move, dtz = picked
+        assert move != best
+        assert dtz > 0
+        assert not tb_root.hands_back_a_threefold(board, move)
+    finally:
+        engine.close()
+
+
+@pytest.mark.usefixtures("out", "py_table")
+def test_the_shortcut_plays_the_dtz_best_win_when_every_win_hands_back(fake_c) -> None:
+    """#1748: when every move of the best win class hands back a threefold
+    (here the only win, b1b7; every other move draws), the DTZ-best win is
+    still played, from the table and at once: every move then lets a perfect
+    opponent draw, and only the win keeps a chance. The shortcut neither
+    declines (a search under a short clock reaches the watchdog) nor plays
+    a table draw."""
+    fake_c.rows = lambda board: [(m.uci(), 5 if m.uci() == _C_BEST else 0, 0, 0)
+                                 for m in board.legal_moves]
+    engine, worker = _engine()
+    try:
+        engine.dispatch(CmdSetOption(name="SyzygyPath", value="stub-tables"))
+        root = worker._tb_root
+        assert root is not None
+        board = _board_with_history(_KRK_THREEFOLD)
+        assert tb_root.hands_back_a_threefold(board, chess.Move.from_uci(_C_BEST))
+        assert root.select(board) == (chess.Move.from_uci(_C_BEST), 5)
+    finally:
+        engine.close()
+
+
+@pytest.mark.parametrize(("position", "move", "expected"), [
+    (_KRK_THREEFOLD, "b1b7", True),   # the reply h8g8 completes the threefold
+    (_KRK_TWOFOLD, "b1b7", False),    # the reply makes only a twofold
+    (_KRK_FEN, "b1b7", False),        # no history
+])
+def test_hands_back_a_threefold_reads_the_known_history(
+    position: str, move: str, expected: bool,
+) -> None:
+    """#1748: the one-move threefold test on the board's move stack."""
+    board = _board_with_history(position)
+    assert tb_root.hands_back_a_threefold(board, chess.Move.from_uci(move)) is expected
+
+
+def test_hands_back_a_threefold_flags_a_move_that_completes_one() -> None:
+    """The move itself recreating a position seen twice is a hand-back, even
+    when no reply after it repeats anything a third time: e6e5 recreates the
+    start (Kd2/ke5, White to move) a third time, and White's replies reach
+    positions seen at most once before."""
+    board = _board_with_history(f"{_KRK_D23_START} moves d2c1 e5e4 c1d2 e4e5 d2e1 e5e6 e1d2")
+    move = chess.Move.from_uci("e6e5")
+    child = board.copy()
+    child.push(move)
+    assert child.is_repetition(3)
+    for reply in list(child.legal_moves):
+        child.push(reply)
+        assert not child.is_repetition(3)
+        child.pop()
+    assert tb_root.hands_back_a_threefold(board, move)
+
+
+@pytest.mark.usefixtures("py_table", "fake_c")
+def test_a_restricted_go_whose_every_win_hands_back_is_answered_at_once_as_a_draw(out) -> None:
+    """#1748: `go movetime 100 searchmoves b1b7` where b1b7 lets the opponent
+    complete a threefold: answered from the table (`nodes 1`) with a draw
+    score -- #1745 searched it, and the search reached the stall watchdog
+    under a 100 ms clock. Allowing a second win (b1b6) plays that win, with
+    the table's win score."""
+    engine, _ = _engine()
+    try:
+        engine.dispatch(CmdSetOption(name="SyzygyPath", value="stub-tables"))
+        for allowed, best, score in (("b1b7", "b1b7", "score cp 0 "),
+                                     ("b1b7 b1b6", "b1b6", _TB_WIN_LINE)):
+            engine.dispatch(parse_command(f"position fen {_KRK_THREEFOLD}"))
+            start = len(out.lines)
+            _go(engine, f"go movetime 100 searchmoves {allowed}")
+            seg = out.lines[start:]
+            assert out.bestmoves()[-1] == best, seg
+            pv = [ln for ln in seg if ln.startswith("info depth")]
+            assert len(pv) == 1, seg
+            assert " nodes 1 " in pv[0], seg
+            assert score in pv[0], seg
+            assert not any("stalled" in ln for ln in seg), seg
+    finally:
+        engine.close()
 
 
 def test_a_syzygy_path_the_c_prober_refuses_is_loud_and_disables_tablebases(
