@@ -362,8 +362,13 @@ nothing.
   searched unless the clock is truly exhausted (under 20 ms after the cap).
 - The search runs in chunks, and a timed search sizes each chunk to fit. A
   clocked chunk is also checked after each network batch and stops once the
-  next batch would end past the deadline (judged by how long the last batch
-  took), keeping the simulations it finished. A single batch cannot be cut,
+  next batch would end past the moment the deadline watchdog could answer
+  (judged by how long the last batch took), less a short finishing margin,
+  keeping the simulations it finished. That moment is the move's budget less
+  8 ms or, past the deadline, 300 ms after the last completed chunk, whichever
+  comes first. A chunk that ends between the search's own deadline and that
+  moment is not cut. A `go` that the price gate lets through to re-time its
+  price runs a first chunk of 16 simulations, so that chunk is timed. A single batch cannot be cut,
   so a clocked `go` whose deadline plus the 20 ms finishing slack cannot pay
   for one 16-simulation chunk (priced at the fastest one this engine has
   timed on the current evaluator and device set) plus ~8 ms of fixed cost is

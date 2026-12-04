@@ -849,6 +849,8 @@ class Engine:
   # assignment from the search thread's per-chunk callback; read lock-free by
   # the watchdog, which uses it only when ``gen`` is the armed go's.
         self._heartbeat: tuple[int, float, float | None] | None = None
+        # (gen, last moment) of the last armed watchdog (`_arm_watchdog`).
+        self._armed_watchdog: tuple[int, float | None] | None = None
   # The slowest chunk of the last search that completed normally: the stall
   # scale before the current search has timed a chunk of its own.
         self._prev_chunk_ms: float | None = None
@@ -3797,6 +3799,8 @@ class Engine:
                 deadline_at,
                 started_at + (float(budget_ms) - self._watchdog_last_moment_ms()) / 1000.0,
             )
+        # The phase's chunks are cut against this watchdog (`Deadline.watchdog_at`).
+        self._armed_watchdog = (gen, last_moment_at)
         self._watchdog.arm(_WatchdogEntry(
             gen=gen, check_at=deadline_at, deadline_at=deadline_at,
             last_moment_at=last_moment_at, budget_ms=budget_ms,
@@ -3921,9 +3925,16 @@ class Engine:
         max_nodes = None if is_ponder else limits.max_nodes
         max_depth = None if is_ponder else limits.max_depth
         optimum_ms = None if is_ponder else limits.optimum_ms
+        # The watchdog armed for this go, if any: its chunks are cut where
+        # they would reach it, not at the soft deadline (`_deadline_cut_at`).
+        armed = getattr(self, "_armed_watchdog", None)
+        watched = (not is_ponder and deadline_ms is not None and armed is not None
+                   and armed[0] == (self._search_gen if gen is None else gen))
         deadline = Deadline(
             deadline_ms=deadline_ms,
             now=started_at if started_at is not None else clock_started_at,
+            watchdog_at=armed[1] if watched and armed is not None else None,
+            stall_floor_s=_WATCHDOG_STALL_FLOOR_MS / 1000.0 if watched else None,
         )
         if started_at is not None and (self._stop_event.is_set() or deadline.expired()):
             reason = ("ponder_transition_cancelled" if self._stop_event.is_set()

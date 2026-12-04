@@ -408,11 +408,31 @@ class Deadline:
     chunks. When ``deadline_ms`` is None the deadline is effectively infinite.
     """
 
-    def __init__(self, deadline_ms: int | None, *, now: float | None = None) -> None:
+    def __init__(
+        self, deadline_ms: int | None, *, now: float | None = None,
+        watchdog_at: float | None = None, stall_floor_s: float | None = None,
+    ) -> None:
         self._start = now if now is not None else time.monotonic()
         self._deadline_s: float | None = (
             None if deadline_ms is None else self._start + deadline_ms / 1000.0
         )
+        # The engine's deadline watchdog for this phase (#1763 GPU window 12),
+        # when one is armed: its last moment (monotonic s) and the floor of its
+        # stall limit (s). A clocked chunk's abandon handle cuts against the
+        # watchdog's moment, not this deadline: the deadline is a soft target
+        # the run loop already stops at between chunks.
+        self.watchdog_at = watchdog_at
+        self.stall_floor_s = stall_floor_s
+
+    @property
+    def start_s(self) -> float:
+        """The monotonic moment the phase's clock started."""
+        return self._start
+
+    @property
+    def deadline_at(self) -> float | None:
+        """The deadline as a monotonic moment (s); None: no deadline."""
+        return self._deadline_s
 
     def elapsed_ms(self, *, now: float | None = None) -> int:
         t = now if now is not None else time.monotonic()

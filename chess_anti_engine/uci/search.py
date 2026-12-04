@@ -822,6 +822,9 @@ class SearchWorker:
         # True once a chunk of the last `run` was cut at its deadline (#1750),
         # for a game log; reset by every `run`.
         self.last_deadline_cut = False
+        # When the run's last chunk completed (or its clock started): the
+        # base of the watchdog's stall rule, which the deadline cut respects.
+        self._cut_stall_base_at = 0.0
   # Running (EWMA) mean/variance of actual / predicted chunk time.
         self._overrun_n: int = 0
         self._overrun_mean: float = 1.0
@@ -3755,8 +3758,10 @@ class SearchWorker:
             return None
         if bool(self._cfg.root_full_width):
             return None
-        handle = _DeadlineAbandon(deadline, _stop_reserve_ms(deadline),
-                                  on_fire=self._note_deadline_cut)
+        handle = _DeadlineAbandon(
+            deadline, _stop_reserve_ms(deadline), on_fire=self._note_deadline_cut,
+            stall_base_at=getattr(self, "_cut_stall_base_at", None),
+        )
         self._deadline_abandon = handle
         return handle
 
@@ -5089,6 +5094,13 @@ class SearchWorker:
         self._drawing_escape_uci = None
         self.last_stop_reason = None
         self.last_deadline_cut = False
+        self._cut_stall_base_at = deadline.start_s
+        # A go the at-once gate let through to re-time its price (#1763 GPU
+        # window 12, (d)): its first clocked chunk IS a minimal chunk, timed by
+        # `_note_chunk_time`. Sized by the fitted model instead (303 sims in
+        # 69 ms on the GPU) it never was one, and the stale price stood.
+        probe_min_chunk = (bool(getattr(self, "_min_chunk_probe_pending", False))
+                           and deadline.remaining_ms() is not None)
         self._pool_search_counts = PoolSearchCounts()
         self._mate_check_key = None
         self._ensure_root_eval_cached(board, tb_probe)
@@ -5180,6 +5192,9 @@ class SearchWorker:
                 )
             if forced_root:
                 chunk = min(chunk, _FORCED_ROOT_CHUNK_SIMS)
+            if probe_min_chunk:
+                chunk = min(chunk, _MIN_TIME_CAPPED_CHUNK)
+                probe_min_chunk = False
             if max_depth is not None:
   # UCI `go depth N`: the PV length is checked only between chunks, so a first
   # chunk of ChunkSims ran 2048 sims for `go depth 3` (reported depth 5) and
@@ -5273,6 +5288,7 @@ class SearchWorker:
                 exc.child_checks[0] = witness_checks_total
                 if _witness_grown > 0:
                     self._record_batch_ms((time.monotonic() - _chunk_t0) * 1000.0)
+                self._cut_stall_base_at = time.monotonic()
                 if on_chunk is not None:
                     on_chunk(total_nodes)
                 pv_indices, _, _ = self._maybe_emit_pv_info(
@@ -5352,6 +5368,7 @@ class SearchWorker:
   # Per-chunk instrumentation hook (offline analysis of the accumulating tree —
   # the states the abort actually decides between). Fired after each chunk with
   # the cumulative node count; the callback reads worker root state itself.
+            self._cut_stall_base_at = time.monotonic()  # the watchdog's heartbeat
             if on_chunk is not None:
                 on_chunk(total_nodes)
 
@@ -6808,16 +6825,33 @@ class _DeadlineAbandon(threading.Event):
     chunk's setup), so it tracks this chunk's real batch cost whatever the
     nps model predicted. ``fired``: it stopped the chunk for time. The go's
     stop is not read here: a timed move reads it between chunks, as before
-    (opt-in abandon on stop is for ponder / `go infinite` only)."""
+    (opt-in abandon on stop is for ponder / `go infinite` only).
+
+    With the engine's watchdog known (`Deadline.watchdog_at`), the cut point
+    is the watchdog's moment instead (`_deadline_cut_at`): the chunk runs on
+    past the soft deadline as main's does, and is cut only where it would
+    reach the watchdog. Cutting at the deadline itself gave up nodes where
+    main already answered in time: at `movetime 50` (deadline 20 ms) 55 of
+    330 gos ended under 16 nodes against main's 1, nodes ratio 0.939, while
+    main's slowest answer was 29 ms and the watchdog answered none of its 432
+    short gos (#1763 GPU window 12, (b))."""
 
     def __init__(self, deadline: Deadline, reserve_ms: float,
-                 on_fire: Callable[[], None] | None = None) -> None:
+                 on_fire: Callable[[], None] | None = None,
+                 stall_base_at: float | None = None) -> None:
         super().__init__()
-        self._deadline = deadline
-        self._reserve_ms = float(reserve_ms)
         self._last = time.monotonic()
+        self._cut_at = _deadline_cut_at(
+            deadline, float(reserve_ms),
+            self._last if stall_base_at is None else float(stall_base_at),
+        )
         self._on_fire = on_fire
         self.fired = False
+
+    @property
+    def cut_at(self) -> float | None:
+        """The monotonic moment the chunk's next batch must end by."""
+        return self._cut_at
 
     def is_set(self) -> bool:
         if super().is_set():
@@ -6825,13 +6859,41 @@ class _DeadlineAbandon(threading.Event):
         now = time.monotonic()
         batch_ms = (now - self._last) * 1000.0
         self._last = now
-        remaining = self._deadline.remaining_ms()
-        if remaining is not None and remaining <= self._reserve_ms + batch_ms:
+        cut_at = self._cut_at
+        if cut_at is not None and (cut_at - now) * 1000.0 <= batch_ms:
             if not self.fired and self._on_fire is not None:
                 self._on_fire()
             self.fired = True
             return True
         return False
+
+
+def _deadline_cut_at(deadline: Deadline, reserve_ms: float, stall_base_at: float) -> float | None:
+    """The moment (monotonic s) a clocked chunk's next NN batch must end by
+    (`_DeadlineAbandon`); None with no deadline.
+
+    No watchdog known: the deadline less ``reserve_ms`` (the move's finish
+    reserve). Otherwise the watchdog's first possible answer, less a finish
+    margin, never earlier than that: its last moment (`watchdog_at`: the move's
+    budget less its 8 ms), or, past the deadline, its stall rule's (no chunk
+    completed for at least `stall_floor_s` since ``stall_base_at``, the last
+    completed chunk or the clock start). The margin is half the slack between
+    the deadline and that moment, at least ``reserve_ms`` and at most
+    `_STOP_RESERVE_MS`: the result build and the bestmove after the cut."""
+    deadline_at = deadline.deadline_at
+    if deadline_at is None:
+        return None
+    soft = deadline_at - reserve_ms / 1000.0
+    watch = deadline.watchdog_at
+    floor_s = deadline.stall_floor_s
+    if floor_s is not None:
+        stall_at = max(deadline_at, stall_base_at + floor_s)
+        watch = stall_at if watch is None else min(watch, stall_at)
+    if watch is None:
+        return soft
+    margin_s = min(_STOP_RESERVE_MS / 1000.0,
+                   max(reserve_ms / 1000.0, (watch - deadline_at) / 2.0))
+    return max(soft, watch - margin_s)
 
 
 def _stop_reserve_ms(deadline: Deadline) -> float:

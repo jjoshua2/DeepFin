@@ -29,7 +29,12 @@ import chess_anti_engine.uci.engine as engine_module
 from chess_anti_engine.mcts.gumbel import GumbelConfig
 from chess_anti_engine.uci.engine import Engine, EngineOptions
 from chess_anti_engine.uci.protocol import parse_command
-from chess_anti_engine.uci.search import SearchResult, SearchWorker, _DeadlineAbandon
+from chess_anti_engine.uci.search import (
+    SearchResult,
+    SearchWorker,
+    _DeadlineAbandon,
+    _deadline_cut_at,
+)
 from chess_anti_engine.uci.time_manager import Deadline
 from tests.test_uci_info_line_protocol import _SpreadEvaluator
 from tests.test_uci_time_forfeits import _mock_worker, _Out
@@ -537,3 +542,159 @@ def test_the_debug_line_reports_the_previous_cut(monkeypatch: pytest.MonkeyPatch
     finally:
         engine.dispatch(parse_command("debug off"))
         engine.close()
+
+
+# -- GPU window 12 (#1763): the heal on production chunk sizes; the cut at the watchdog --
+
+
+def test_a_let_through_times_a_minimal_chunk_on_production_chunk_sizes(out: _Out) -> None:
+    """GPU window 12, (d): the price was made stale (300 ms) AFTER a fast
+    calibration, as the window's driver did -- so the chunk-time model is fast
+    and sizes the let-through's first chunk far above 32 sims (303 sims in
+    69 ms on the GPU). No chunk landed in the 16-32-sim window
+    `_note_chunk_time` prices from, the price stayed 300 ms and gos 10-20 were
+    refused. The let-through's first chunk is now a minimal chunk itself: the
+    price heals at go 9 and every later go is searched."""
+    from chess_anti_engine.uci.search import _MIN_CHUNK_PRICE_REFUSALS as n
+    from chess_anti_engine.uci.search import _MIN_TIME_CAPPED_CHUNK
+
+    w = _worker(_SlowEvaluator(0.0), chunk=2048, minibatch=None)
+    w.calibrate_chunk_model()
+    w._fastest_min_chunk = 300.0  # the stale price, as the window induced it
+    first_chunks: list[int] = []
+    real_note = w._note_chunk_time
+
+    def note(completed: int, dt_ms: float) -> None:
+        if len(first_chunks) < 64:
+            first_chunks.append(completed)
+        real_note(completed, dt_ms)
+
+    w._note_chunk_time = note  # type: ignore[method-assign]
+    engine = Engine(w, options=EngineOptions())
+    try:
+        refused = [_go_once(engine, out, "go movetime 100") for _ in range(n + 1)]
+        let_through = list(first_chunks)  # go 9's chunks
+        refused += [_go_once(engine, out, "go movetime 100") for _ in range(20 - n - 1)]
+        searched = [i for i, r in enumerate(refused) if not r]
+        assert searched == list(range(n, 20)), (searched, first_chunks)
+        # Only its FIRST chunk is minimal; the rest of the search is sized as usual.
+        assert let_through[0] == _MIN_TIME_CAPPED_CHUNK, let_through
+        assert max(let_through[1:]) > 2 * _MIN_TIME_CAPPED_CHUNK, let_through
+        price = w.fastest_min_chunk_ms()
+        assert price is not None
+        assert price < 20.0, price
+    finally:
+        engine.close()
+
+
+def _deadline(deadline_ms: int, *, watchdog_ms: float | None, floor_ms: float | None,
+              start: float = 100.0) -> Deadline:
+    return Deadline(
+        deadline_ms, now=start,
+        watchdog_at=None if watchdog_ms is None else start + watchdog_ms / 1000.0,
+        stall_floor_s=None if floor_ms is None else floor_ms / 1000.0,
+    )
+
+
+@pytest.mark.parametrize(("deadline_ms", "watchdog_ms", "floor_ms", "base_ms", "reserve_ms", "cut_ms"), [
+    (20, None, None, 0.0, 0.4, 19.6),      # no watchdog known: the deadline less the reserve
+    (20, 42.0, 300.0, 0.0, 0.4, 31.0),     # movetime 50 at overhead 30: 42 - 11
+    (22, 42.0, 300.0, 0.0, 0.44, 32.0),    # movetime 50 at overhead 16: 42 - 10
+    (60, 1962.0, 300.0, 0.0, 1.2, 275.0),  # 2 s clock, first chunk: the stall rule, 300 - 25
+    (2000, 9000.0, 300.0, 1900.0, 25.0, 2175.0),  # long move, last chunk began at 1.9 s
+    (20, 20.0, 300.0, 0.0, 0.4, 19.6),     # the watchdog AT the deadline: as before
+])
+def test_the_cut_point_is_the_watchdogs_moment_less_a_finish_margin(
+    deadline_ms: int, watchdog_ms: float | None, floor_ms: float | None,
+    base_ms: float, reserve_ms: float, cut_ms: float,
+) -> None:
+    d = _deadline(deadline_ms, watchdog_ms=watchdog_ms, floor_ms=floor_ms)
+    cut = _deadline_cut_at(d, reserve_ms, d.start_s + base_ms / 1000.0)
+    assert cut is not None
+    assert (cut - d.start_s) * 1000.0 == pytest.approx(cut_ms, abs=1e-6)
+
+
+def test_a_chunk_runs_past_its_soft_deadline_until_the_watchdogs_moment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """GPU window 12, (b), on a fake clock (5 ms per batch): `movetime 50` at
+    overhead 30 -- deadline 20 ms, the watchdog's last moment 42 ms. The
+    oversized chunk is now cut where the next batch would end past 31 ms
+    (42 less an 11 ms finish margin), not at the 20 ms deadline: main's
+    chunks ran to 29 ms there and the watchdog answered none of them."""
+    clock = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    ev = _ClockedEvaluator(clock, 5.0)
+    w = _worker(ev)
+    monkeypatch.setattr(w, "_time_capped_chunk", lambda chunk, _deadline, _nodes: chunk)
+    board = chess.Board(FEN)
+    try:
+        start = clock[0]
+        deadline = _deadline(20, watchdog_ms=42.0, floor_ms=300.0, start=start)
+        w.run(board, stop_event=threading.Event(), deadline=deadline, max_nodes=None)
+        used_ms = (clock[0] - start) * 1000.0
+        assert w._deadline_abandon is not None
+        assert w._deadline_abandon.fired
+        assert 26.0 <= used_ms <= 31.5, used_ms
+    finally:
+        w.close()
+
+
+@pytest.mark.parametrize(("go", "lo_ms", "hi_ms"), [
+    ("go movetime 300", 275.0, 290.0),            # 292 - 11; was 270 - 5.4
+    ("go wtime 3000 btime 3000", 270.0, 280.0),   # the stall rule: 300 - 25
+])
+def test_the_engine_hands_its_watchdog_to_the_chunk_cut(
+    monkeypatch: pytest.MonkeyPatch, out: _Out, go: str, lo_ms: float, hi_ms: float,
+) -> None:
+    """The go's Deadline carries the armed watchdog's last moment and stall
+    floor, so the production cut point is the watchdog's, on each route."""
+    engine, w = _cutting_engine(monkeypatch)
+    seen: list[Deadline] = []
+    real_run = w.run
+
+    def run(*args: Any, **kwargs: Any) -> Any:
+        seen.append(kwargs["deadline"])
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr(w, "run", run)
+    try:
+        assert not _go_once(engine, out, go)
+        (deadline,) = seen
+        assert deadline.watchdog_at is not None
+        assert deadline.stall_floor_s == pytest.approx(0.3)
+        handle = w._deadline_abandon
+        assert handle is not None
+        assert handle.fired
+        assert handle.cut_at is not None
+        cut_ms = (handle.cut_at - deadline.start_s) * 1000.0
+        assert lo_ms <= cut_ms <= hi_ms, cut_ms
+        assert engine.bestmove_fallback_used == 0, out.text()
+    finally:
+        engine.close()
+
+
+def test_a_later_chunks_stall_rule_counts_from_the_last_completed_chunk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The watchdog's stall rule counts from the last completed chunk (its
+    heartbeat), so the cut does too. Fake clock, 5 ms per 16-sim batch,
+    1024-sim chunks (320 ms), deadline 500 ms, watchdog far: chunk 1 ends at
+    320 ms; chunk 2 may run to the stall moment 320 + 300 = 620 ms less the
+    25 ms margin, not to 500 ms (a base frozen at the clock start)."""
+    clock = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    ev = _ClockedEvaluator(clock, 5.0)
+    w = _worker(ev, chunk=1024)
+    monkeypatch.setattr(w, "_time_capped_chunk", lambda chunk, _deadline, _nodes: chunk)
+    board = chess.Board(FEN)
+    try:
+        start = clock[0]
+        deadline = _deadline(500, watchdog_ms=5000.0, floor_ms=300.0, start=start)
+        w.run(board, stop_event=threading.Event(), deadline=deadline, max_nodes=None)
+        used_ms = (clock[0] - start) * 1000.0
+        assert w._deadline_abandon is not None
+        assert w._deadline_abandon.fired
+        assert 585.0 <= used_ms <= 601.0, used_ms  # a frozen base: about 490
+    finally:
+        w.close()
