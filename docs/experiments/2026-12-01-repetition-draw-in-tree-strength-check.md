@@ -175,6 +175,56 @@ named here.
     `pick_moves_for_boards` passes no tree. The collect searches carried trees. On that path `in_tree_twofold` also
     runs `invalidate_repetition_draws`, the rebuild on a rule change, and the TT-donor refusal. None of that is
     shown here. It is observed separately on the collect path, in `RD/collect/` (see its README).
+- **Collect-path evidence (2026-12-04, CPU, sealed in `RD/SHA256SUMS`).** The regenerated generation relies on
+  this. `RD/collect/README.md` [`ccbe40d7`] has the commands; each run calls `collect_generation` with the
+  fast-volume G1 settings plus `draw_rule threefold`.
+  - **First-ply repro** (`RD/collect/repro_table.txt` [`481da726`]): #1581's position with the history
+    `g8f6 h1g1 f6g8 g1h1`.
+    - any_twofold stores P_target(Nf6) 1.000 and search W−L 0.
+    - in_tree_twofold stores 0.027 and −1.000.
+    - The control line gives −1.000 and 0.000 under both rules.
+  - **Carried trees** (`RD/collect/fortress3_in_tree_twofold/carried_events.jsonl` [`fc2198a1`], `.../carried_summary.json`
+    [`6ef36622`]): a locked-pawn fortress collect with tree reuse on, about 60 plies, 8 games per arm. An
+    observe-only probe walks each reused root's subtree before and after every search.
+
+    | | in_tree_twofold | any_twofold |
+    |---|---:|---:|
+    | rule read back from the C trees | 1 on all 60 calls | 0 on all 60 calls |
+    | `repetition_walks()` | 421 | 0 |
+    | `tt_stats()` context_reject | 10,075 | 3,098 |
+    | DRAW marks that became pre-root repeats after the carry | 480 | 217 |
+    | reverted (405 re-expanded in the same call, 3 unvisited) | 408 | 0 |
+    | kept: a genuine threefold (third occurrence), never expanded | 72 | n/a |
+    | **kept: a twofold** | **0** | 217 (correct under that rule) |
+
+    - The invalidation walk deliberately keeps a leaf that is also terminal under the in-tree rule, which is what a
+      third occurrence is.
+    - context_reject is not an in-tree signature, neither as a count nor as a ratio. In the fortress collect every
+      TT probe hit was rejected in both arms: context_reject equals probe_hits and reuse is 0 (in_tree 10,075 of
+      10,075, any 3,098 of 3,098). So the 10,075 against 3,098 measures probe volume, not the in-tree donor refusal.
+  - **Truncated census** (`RD/collect/census_table.txt` [`37f35c3d`]; EXPLORATORY, n = 64 games per arm). It was
+    stopped after 63.7 min to free the host for the pilot, which leaves no rows. Read from the journal, all 64
+    first-wave games, prefix ply 65:
+    - positions with a repeating child: 0.32 % under any_twofold, 0.57 % under in_tree_twofold;
+    - carried-root repeating children solved DRAW: 4 of 6 under any_twofold, 1 of 15 under in_tree_twofold (that one
+      a genuine threefold);
+    - one threefold-ended game, under in_tree_twofold;
+    - 62 against 61 plies in the same wall time.
+    It cannot show per-row stored targets or the SF standing.
+    - **It cannot be read in either direction.** It has too few events, and they are too clustered:
+      - positions with a repeating child: 10 against 18;
+      - solved DRAW: 4 of 6 against 1 of 15;
+      - mean target mass: 0.375 against 0.718.
+    - The 15 in-tree children are not independent. Five are one game's walk into its threefold, at plies 58 to 62,
+      with mass 0.88 to 1.00. The rest come mostly in runs of two or three plies from three other games.
+    - Under the in-tree rule these children are searched, not solved. High mass on them is legitimate when the repeat
+      is the best move.
+    - This bullet governs the sealed `RD/collect/README.md` and `RD/collect/census_table.txt`, which are not edited
+      or re-sealed. Where they report these numbers without this caveat, this bullet applies.
+    - Docstring discrepancy: `RD/collect/census_journal_rebuild.py` says a finished game's rebuilt moves "must equal"
+      its `games.jsonl` moves, but its assert checks only a prefix match. It is sealed, so it is noted here rather
+      than edited. A re-check found exact equality, by length and by content, for all 7 finished games (4 any, 3
+      in_tree).
 - **The openings are not a first-move slice.** The registered command samples 3,200 openings from the whole
   `eval.pgn` (sha256 `067675c2…`): book-weighted, seeded by 2026120181, deduplicated
   (`scripts/arena_standard.py` `load_paired_openings`).
@@ -226,7 +276,7 @@ named here.
     - No scores go into the timeline.
     - `RD/readout_1581.sh` refuses while the launcher is alive and refuses an incomplete run.
     - A STOP is only for an external reason, written to `$OUT/STOP_REASON` before any read.
-  - **Tests** (all in `RD/tests/RESULTS.txt`, sha256 `7ef914dd…`, listed in `RD/SHA256SUMS`):
+  - **Tests** (all in `RD/tests/RESULTS.txt` [`7ef914dd`], listed in `RD/SHA256SUMS`):
     - `RD/tests/loop_tests_1581.sh` passes 58 of 58 checks on the sealed files.
     - A CPU smoke of the launcher passed: both legs on the tiny net, gate passed, the sampler started after it.
     - `RD/tests/mutants_1581.sh` was run on the sealed files: 16 KILLED, 0 SURVIVED, 0 BROKEN. Its 16 mutants cover

@@ -812,6 +812,8 @@ class Engine:
   # Why the last `position` was rejected, or None. While set, every `go` answers
   # `bestmove 0000` (see `_handle_position`).
         self._position_error: str | None = None
+        # The last accepted `position` (`_validate_position`'s prefix).
+        self._last_validated: _ValidatedPosition | None = None
         self._search_thread: threading.Thread | None = None
         self._stop_event = threading.Event()
         self._cancel_event = threading.Event()
@@ -1329,6 +1331,7 @@ class Engine:
             self._worker.reset_tree()
         self._board = chess.Board()
         self._position_error = None
+        self._last_validated = None
         self._pending_fen = None
         self._pending_moves = []
         self._applied_fen = None
@@ -1347,7 +1350,7 @@ class Engine:
   # (`_refuse_go_for_rejected_position`). Never a move for a board the GUI did
   # not send: the old behaviour (the start position for a bad FEN, the legal
   # prefix for a bad move list) answered confidently for a different board.
-        validated = self._validated_position(cmd)
+        validated = self._validate_position(cmd, prefix=self._last_validated)
         if isinstance(validated, str):
             self._position_error = validated
             _println(
@@ -1355,7 +1358,9 @@ class Engine:
                 "position; go answers bestmove 0000 until a valid position arrives"
             )
             return
-        new_board, parsed, root_fen, notes = validated
+        self._last_validated = validated
+        new_board, parsed, root_fen, notes = (
+            validated.board.copy(), list(validated.parsed), validated.root_fen, validated.notes)
         for note in notes:
             _println(f"info string position: {note}")
         self._position_error = None
@@ -1383,7 +1388,24 @@ class Engine:
         cmd: CmdPosition,
     ) -> tuple[chess.Board, list[chess.Move], str | None, tuple[str, ...]] | str:
         """``(board, moves, root_fen, notes)`` for a `position` the engine can
-        answer, else the reason it cannot.
+        answer, else the reason it cannot: `_validate_position`'s full path."""
+        validated = Engine._validate_position(cmd)
+        return validated if isinstance(validated, str) else validated.as_tuple()
+
+    @staticmethod
+    def _validate_position(
+        cmd: CmdPosition, *, prefix: _ValidatedPosition | None = None,
+    ) -> _ValidatedPosition | str:
+        """The validated `position` (board, moves, root_fen, notes) the engine
+        can answer, else the reason it cannot.
+
+        ``prefix``: the last validated `position`. When ``cmd`` extends it --
+        the same root FEN as sent, its moves a prefix of ``cmd.moves``, and a
+        root that needed no tolerance -- only the new moves are checked, from
+        a copy of its board (move stack included). Validation is a pure
+        function of (FEN, moves), so the result is the full path's; the full
+        replay cost about 1 ms per 100 plies on every `position` of a game,
+        which a following `go` waited behind (#1779).
 
         ``root_fen`` is the FEN every later rebuild of the root uses (tree sync,
         the ponder board, and through them the C board and the net's planes):
@@ -1428,6 +1450,14 @@ class Engine:
         """
         if cmd.error is not None:
             return cmd.error
+        if (prefix is not None and not prefix.tolerated and prefix.fen == cmd.fen
+                and len(cmd.moves) >= len(prefix.moves)
+                and tuple(cmd.moves[:len(prefix.moves)]) == prefix.moves):
+            return _validate_moves(
+                prefix.board.copy(), cmd, start_ply=len(prefix.moves),
+                parsed=list(prefix.parsed), root_fen=prefix.root_fen,
+                notes=prefix.notes, tolerated=False,
+            )
         notes: list[str] = []
         root_fen: str | None = cmd.fen
         tolerated = False
@@ -1483,33 +1513,8 @@ class Engine:
                     f"FEN {cmd.fen!r} is unreachable ({_status_names(board.status())}) "
                     f"and {disagreement}"
                 )
-        parsed: list[chess.Move] = []
-        for ply, uci in enumerate(cmd.moves, start=1):
-            try:
-                mv = chess.Move.from_uci(uci)
-            except ValueError:
-                return f"move {ply} {uci!r} is not valid UCI"
-            if mv not in board.legal_moves:
-                return f"move {ply} {uci!r} is illegal in {board.fen()}"
-            board.push(mv)
-  # Defence in depth. python-chess's legal_moves includes CAPTURING THE ENEMY
-  # KING when the side not to move is already in check, which walked a legal-
-  # looking FEN + move list into a kingless board (measured:
-  # 4k2r/8/8/8/3p4/8/2P5/4R1K1 w - - 0 1 moves e1e8 h8h7 c2c4 gave a board the
-  # Python and C halves disagree about -- the key-MERGING divergence
-  # _cboard_impl.h's precondition (i) is about). OPPOSITE_CHECK roots are
-  # rejected above, and legal play from a VALID position cannot reach one; this
-  # stays because that argument is a property of the current rules, and an
-  # unreachable (tolerated) root weakens it.
-            post_reason = unsearchable_king_reason(board)
-            if post_reason is not None:
-                return f"move {ply} {uci!r} leaves an unsearchable position ({post_reason})"
-            if tolerated:
-                disagreement = _movegen_disagreement(board)
-                if disagreement is not None:
-                    return f"after move {ply} {uci!r}: {disagreement}"
-            parsed.append(mv)
-        return board, parsed, root_fen, tuple(notes)
+        return _validate_moves(board, cmd, start_ply=0, parsed=[], root_fen=root_fen,
+                               notes=tuple(notes), tolerated=tolerated)
 
     def _sync_tree_root(self, target_moves: list[chess.Move]) -> None:
         """Descend (or reset) the worker's tree so its root matches
@@ -5105,6 +5110,66 @@ def _receipt_time(received_at: float | None, now: float | None = None) -> float:
     clock (`Engine._clock` for a `go`); `time.monotonic()` when omitted."""
     now = time.monotonic() if now is None else now
     return now if received_at is None else min(float(received_at), now)
+
+
+@dataclass(frozen=True)
+class _ValidatedPosition:
+    """One accepted `position` (`Engine._validate_position`): the command's
+    FEN and moves AS SENT (the key a later `position` extends), the board they
+    reach -- private, never handed out (the engine takes a copy) -- the parsed
+    moves, the root FEN the tree is rebuilt from, the normalisation notes, and
+    whether the root needed tolerance (then every later `position` takes the
+    full path: tolerance re-checks every board)."""
+
+    fen: str | None
+    moves: tuple[str, ...]
+    board: chess.Board
+    parsed: tuple[chess.Move, ...]
+    root_fen: str | None
+    notes: tuple[str, ...]
+    tolerated: bool
+
+    def as_tuple(self) -> tuple[chess.Board, list[chess.Move], str | None, tuple[str, ...]]:
+        """``(board, moves, root_fen, notes)``: `Engine._validated_position`'s."""
+        return self.board, list(self.parsed), self.root_fen, self.notes
+
+
+def _validate_moves(
+    board: chess.Board, cmd: CmdPosition, *, start_ply: int, parsed: list[chess.Move],
+    root_fen: str | None, notes: tuple[str, ...], tolerated: bool,
+) -> _ValidatedPosition | str:
+    """`Engine._validate_position`'s move check: ``cmd.moves`` from index
+    ``start_ply`` on, played on ``board`` (which already holds the earlier
+    ones, and is consumed)."""
+    for ply, uci in enumerate(cmd.moves[start_ply:], start=start_ply + 1):
+        try:
+            mv = chess.Move.from_uci(uci)
+        except ValueError:
+            return f"move {ply} {uci!r} is not valid UCI"
+        if mv not in board.legal_moves:
+            return f"move {ply} {uci!r} is illegal in {board.fen()}"
+        board.push(mv)
+  # Defence in depth. python-chess's legal_moves includes CAPTURING THE ENEMY
+  # KING when the side not to move is already in check, which walked a legal-
+  # looking FEN + move list into a kingless board (measured:
+  # 4k2r/8/8/8/3p4/8/2P5/4R1K1 w - - 0 1 moves e1e8 h8h7 c2c4 gave a board the
+  # Python and C halves disagree about -- the key-MERGING divergence
+  # _cboard_impl.h's precondition (i) is about). OPPOSITE_CHECK roots are
+  # rejected by `Engine._validate_position`, and legal play from a VALID
+  # position cannot reach one; this stays because that argument is a property
+  # of the current rules, and an unreachable (tolerated) root weakens it.
+        post_reason = unsearchable_king_reason(board)
+        if post_reason is not None:
+            return f"move {ply} {uci!r} leaves an unsearchable position ({post_reason})"
+        if tolerated:
+            disagreement = _movegen_disagreement(board)
+            if disagreement is not None:
+                return f"after move {ply} {uci!r}: {disagreement}"
+        parsed.append(mv)
+    return _ValidatedPosition(
+        fen=cmd.fen, moves=tuple(cmd.moves), board=board, parsed=tuple(parsed),
+        root_fen=root_fen, notes=notes, tolerated=tolerated,
+    )
 
 
 def _fit_movetime_limits(args: GoArgs, limits: SearchLimits) -> SearchLimits:
