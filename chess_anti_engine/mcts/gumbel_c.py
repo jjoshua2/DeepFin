@@ -590,6 +590,41 @@ def buffer_full_flushes() -> int:
     return _BUFFER_FULL_FLUSHES
 
 
+# In-tree twofold rule (#1581) on carried trees: one count per reused root the
+# rule asked to revert (``carried_roots``), the subtree walks that request ran
+# (``walks``: ``MCTSTree.repetition_walks()``; an unmoved root is skipped, not
+# walked), the twofold draw marks the walks reverted (``reverted``) and the
+# carried roots whose tree READ BACK the in-tree rule (``tree_rule_in_tree``:
+# ``MCTSTree.get_repetition_rule()``, the rule the C search ran, not the code
+# the caller asked for; equal to ``carried_roots`` when the rule reached the
+# tree). Summed
+# over every C Gumbel search in this process and only ever incremented, so a
+# caller banks the delta around its own calls (``repetition_reuse_counts()``).
+# All zero under ``any_twofold``, which never calls the revert.
+_REPETITION_REUSE = {"carried_roots": 0, "walks": 0, "reverted": 0, "tree_rule_in_tree": 0}
+_REPETITION_REUSE_LOCK = threading.Lock()
+
+
+def repetition_reuse_counts() -> dict[str, int]:
+    """The process's in-tree-rule revert counters since process start (a copy)."""
+    with _REPETITION_REUSE_LOCK:
+        return dict(_REPETITION_REUSE)
+
+
+def _invalidate_carried_repetition_draws(tree: MCTSTree, rid: int, cboard: CBoard) -> int:
+    """``tree.invalidate_repetition_draws`` plus the process counters above."""
+    walks_before = int(tree.repetition_walks())
+    reverted = int(tree.invalidate_repetition_draws(rid, cboard))
+    walked = int(tree.repetition_walks()) - walks_before
+    in_tree = int(tree.get_repetition_rule()) == REPETITION_DRAW_RULES[REPETITION_DRAW_IN_TREE_TWOFOLD]
+    with _REPETITION_REUSE_LOCK:
+        _REPETITION_REUSE["carried_roots"] += 1
+        _REPETITION_REUSE["walks"] += walked
+        _REPETITION_REUSE["reverted"] += reverted
+        _REPETITION_REUSE["tree_rule_in_tree"] += int(in_tree)
+    return reverted
+
+
 def _bank_buffer_full(trees: list[MCTSTree], *, buffer_rows: int, n_boards: int) -> int:
     """Read each tree's per-search counter (consumer-side), add it to the process total."""
     global _BUFFER_FULL_FLUSHES, _BUFFER_FULL_WARNED
@@ -1814,7 +1849,7 @@ def run_gumbel_root_many_c(
                         # root. Revert the ones whose earlier occurrence is now
                         # pre-root, before anything below reads solved state.
                         if _in_tree_rule:
-                            tree.invalidate_repetition_draws(rid, root_cboards[i])
+                            _invalidate_carried_repetition_draws(tree, rid, root_cboards[i])
                     elif _support == _ROOT_SUPPORT_MISSING_ACTION:
                         _warn_root_coverage_miss()
                     else:
