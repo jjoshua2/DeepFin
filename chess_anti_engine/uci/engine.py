@@ -1914,10 +1914,11 @@ class Engine:
         wait); 0 (park at once) when no more than that is left. No clock:
         `_GO_WAIT_NO_CLOCK_S`.
 
-        A live search that has already answered its own go is only exiting
-        (#1726): it has no stop latency to cover, so an aged go too short to
-        search after a stop-floor join still waits for it, up to what is left
-        of its deadline less the stop floor, kept for the reply. Joined, the
+        A live search whose go is already answered (#1726) is usually only
+        exiting, with no stop latency to cover; one the watchdog answered may
+        still be inside a chunk, which the bound below covers too. An aged go
+        too short to search after a stop-floor join still waits for it, up to
+        what is left of its deadline less the stop floor, kept for the reply. Joined, the
         worker is free and the go answers at once from the tree, the prior or
         a fresh eval (`_answer_clock_exhausted`), not the busy-worker
         fallback's first legal move."""
