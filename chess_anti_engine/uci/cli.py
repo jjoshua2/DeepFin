@@ -35,7 +35,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     if argv is not None:
         sys.argv = [sys.argv[0], *args]
-    return engine_main()
+        return engine_main()
+    # A process launch (`deepfin`, `python -m chess_anti_engine.uci`): leave
+    # without interpreter finalization once `main` has stopped and joined
+    # everything it owns (#1739, `leave_process`).
+    rc = engine_main()
+    importlib.import_module("chess_anti_engine.uci.__main__").leave_process(rc)
+    return rc  # not reached
 
 
 if __name__ == "__main__":

@@ -9,6 +9,7 @@ engine is actually ready.
 from __future__ import annotations
 
 import argparse
+import atexit
 import concurrent.futures
 import contextlib
 import io
@@ -21,7 +22,7 @@ import select
 import sys
 import threading
 import time
-from typing import Any, TypedDict, cast
+from typing import Any, NoReturn, TypedDict, cast
 
 if __name__ == "__main__":
   # `python -m chess_anti_engine.uci` lands here BEFORE the imports below, which
@@ -2308,6 +2309,9 @@ _receipt_clock = time.monotonic
 # 1.0 s our own `stop` gives a search before declaring it unresponsive.
 _STDOUT_STALL_S = 1.7
 _GUARD_LOOK_S = 0.05
+# `disarm_quit_guard`'s join: the guard leaves within one look once disarmed;
+# the margin covers a look that is mid-iteration under load.
+_GUARD_JOIN_S = 1.0
 
 
 class _StdinFeed:
@@ -2359,8 +2363,17 @@ class _StdinFeed:
             self._guard.start()
 
     def disarm_quit_guard(self) -> None:
-        """`main` is returning normally: nothing left for the guard to rescue."""
+        """`main` is returning normally: nothing left for the guard to rescue.
+
+        Stops AND joins the guard (#1739): left running, it woke every
+        `_GUARD_LOOK_S` and ran Python while the interpreter was being torn
+        down after `main` returned. The join is bounded by one look: the guard
+        exits as soon as its wait sees the event."""
         self._disarmed.set()
+        with self._guard_lock:
+            guard = self._guard
+        if guard is not None and guard is not threading.current_thread():
+            guard.join(_GUARD_JOIN_S)
 
     def _guard_quit(self) -> None:
         seen = stdout_progress()
@@ -2502,7 +2515,32 @@ def _announce_fault_exit(fault: str, rc: int) -> None:
                  f"exiting with status {rc} without closing the evaluators")
 
 
-def _hard_exit(rc: int) -> None:
+def leave_process(rc: int) -> NoReturn:
+    """End a UCI process whose `main` has returned, without finalizing the
+    interpreter (#1739).
+
+    By now everything the engine owns is stopped and joined: the search and
+    its helpers (`Engine.close`, or `main` already hard-exited), the startup
+    builder (`_drain_builder`) and the stdin quit guard (`disarm_quit_guard`).
+    What finalization would still do is free the rest -- torch, Inductor's
+    compiled graphs and CUDA-graph trees, the C extensions' objects -- in an
+    order nothing controls, while threads we do not own (the CUDA driver's,
+    Inductor's compile workers, BLAS pools) are alive. A clean `quit` once ended
+    there in SIGSEGV on the GPU (a NULL write inside the interpreter, after
+    every answer), the class of crash every other exit path here already
+    avoids with `_hard_exit`. So: run the `atexit` handlers here, at one point
+    (logging, our trace flushes, torch's own shutdown hooks), flush both
+    streams, and leave with ``rc``. Only for a real process launch
+    (`cli.main` with no ``argv``): an in-process caller of `main` keeps its
+    interpreter."""
+    run_exitfuncs = getattr(atexit, "_run_exitfuncs", None)
+    if callable(run_exitfuncs):
+        with contextlib.suppress(BaseException):
+            run_exitfuncs()
+    _hard_exit(rc)
+
+
+def _hard_exit(rc: int) -> NoReturn:
     """Flush both streams, then leave without interpreter finalization.
 
     Not stdout once a quit-path print found it stuck: the flush would block on
