@@ -1,13 +1,15 @@
 """A clean `quit` ends the process in order (#1739).
 
-On the GPU a clean `quit` once ended in SIGSEGV (a NULL write inside the
-interpreter, after every answer had been sent): the process was finalizing the
-interpreter -- torch, Inductor's compiled graphs and CUDA-graph trees, the C
-extensions' objects freed in no controlled order -- with the stdin quit guard
-still running Python every 50 ms and threads we do not own alive. Now the guard
-is joined before `main` returns, and a process started AS the engine runs its
-`atexit` handlers at one point and leaves without finalizing (`leave_process`).
-A program that runs the entry in-process gets control back.
+On the GPU a clean `quit` once ended in SIGSEGV (exit -11, a NULL write inside
+the interpreter, no traceback, after every answer had been sent) while the
+interpreter was finalizing -- torch, Inductor's compiled graphs and CUDA-graph
+trees, the C extensions' objects freed in no controlled order, beside native
+threads we do not own. The exact culprit is not established (native threads and
+C-extension destructors are the suspects); `os._exit` sidesteps the whole
+finalization crash class. So a process started AS the engine runs its `atexit`
+handlers at one point and leaves without finalizing (`leave_process`); the
+stdin quit guard is joined before `main` returns, as hygiene. A program that
+runs the entry in-process gets control back.
 """
 from __future__ import annotations
 
@@ -74,8 +76,8 @@ def _play_and_quit(proc: subprocess.Popen[str]) -> int:
 
 def test_disarming_the_quit_guard_joins_it(monkeypatch: pytest.MonkeyPatch) -> None:
     """The guard is caught mid-look (its stdout check blocked); disarming it
-    must not return while it still runs. Main only set the event and returned,
-    leaving the guard to run Python into the interpreter's teardown."""
+    must not return while it still runs (hygiene: main only set the event and
+    returned, leaving our thread alive into the interpreter's teardown)."""
     entered, release = threading.Event(), threading.Event()
     looks: list[int] = []
 
@@ -151,6 +153,23 @@ def test_an_in_process_runner_of_the_entry_gets_control_back(tmp_path: Path) -> 
     )
     assert _play_and_quit(proc) == 0
     assert marker.read_text().split() == ["returned", "0", "atexit", "finalized"]
+
+
+@pytest.mark.parametrize(("argv", "leaves"), [(None, True), (["--no-compile"], False)])
+def test_an_explicit_argv_keeps_the_interpreter_even_in_an_engine_process(
+    monkeypatch: pytest.MonkeyPatch, argv: list[str] | None, leaves: bool,
+) -> None:
+    """`cli.main(argv)` is a programmatic call that wants the status back,
+    even inside a process started as the engine; only the argv-less process
+    entry leaves. (Pins the `argv is None` clause: dropping it would end
+    such a caller's process.)"""
+    monkeypatch.setattr(sys, "orig_argv", ["python", "-m", "chess_anti_engine.uci"])
+    monkeypatch.setattr(sys, "argv", ["deepfin"])
+    monkeypatch.setattr(main_module, "main", lambda: 7)
+    left: list[int] = []
+    monkeypatch.setattr(main_module, "leave_process", left.append)
+    assert cli.main(argv) == 7
+    assert left == ([7] if leaves else [])
 
 
 @pytest.mark.parametrize(("orig_argv", "engine"), [

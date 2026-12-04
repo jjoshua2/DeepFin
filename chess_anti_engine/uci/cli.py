@@ -40,7 +40,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         # The process IS the engine: leave without interpreter finalization
         # once `main` has stopped and joined everything it owns (#1739,
         # `leave_process`). A program that runs this entry in-process
-        # (`scripts/closed_actor_uci.py`, test launchers) gets control back.
+        # (`scripts/closed_actor_uci.py`, test launchers) gets control back,
+        # and so does any caller that passes an explicit ``argv``.
         importlib.import_module("chess_anti_engine.uci.__main__").leave_process(rc)
     return rc
 

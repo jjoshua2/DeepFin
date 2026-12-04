@@ -2365,10 +2365,12 @@ class _StdinFeed:
     def disarm_quit_guard(self) -> None:
         """`main` is returning normally: nothing left for the guard to rescue.
 
-        Stops AND joins the guard (#1739): left running, it woke every
-        `_GUARD_LOOK_S` and ran Python while the interpreter was being torn
-        down after `main` returned. The join is bounded by one look: the guard
-        exits as soon as its wait sees the event."""
+        Stops AND joins the guard (#1739), as hygiene: no thread of ours is
+        left running once `main` returns. It is not the established cause of
+        that crash -- once finalization starts, a daemon thread stops running
+        Python; `leave_process` is what sidesteps the crash class. The join is
+        bounded by one look: the guard exits as soon as its wait sees the
+        event."""
         self._disarmed.set()
         with self._guard_lock:
             guard = self._guard
@@ -2524,15 +2526,18 @@ def leave_process(rc: int) -> NoReturn:
     builder (`_drain_builder`) and the stdin quit guard (`disarm_quit_guard`).
     What finalization would still do is free the rest -- torch, Inductor's
     compiled graphs and CUDA-graph trees, the C extensions' objects -- in an
-    order nothing controls, while threads we do not own (the CUDA driver's,
-    Inductor's compile workers, BLAS pools) are alive. A clean `quit` once ended
-    there in SIGSEGV on the GPU (a NULL write inside the interpreter, after
-    every answer), the class of crash every other exit path here already
-    avoids with `_hard_exit`. So: run the `atexit` handlers here, at one point
-    (logging, our trace flushes, torch's own shutdown hooks), flush both
-    streams, and leave with ``rc``. Only for a real process launch
-    (`cli.main` with no ``argv``): an in-process caller of `main` keeps its
-    interpreter."""
+    order nothing controls, while native threads we do not own (the CUDA
+    driver's, Inductor / Triton workers, BLAS pools) are alive. A clean `quit`
+    once ended in SIGSEGV on the GPU after every answer (exit -11, a NULL
+    write inside the interpreter, no traceback). The exact culprit is not
+    established -- those native threads and C-extension destructors are the
+    likely suspects -- but every candidate runs during finalization, and
+    `os._exit` skips finalization: the crash class every other exit path here
+    already avoids with `_hard_exit`. So: run the `atexit` handlers here, at
+    one point (logging, our trace flushes, torch's own shutdown hooks), flush
+    both streams, and leave with ``rc``. Only for a process started as the
+    engine (`cli.launched_as_engine_process`, no explicit ``argv``): an
+    in-process caller keeps its interpreter."""
     run_exitfuncs = getattr(atexit, "_run_exitfuncs", None)
     if callable(run_exitfuncs):
         with contextlib.suppress(BaseException):
