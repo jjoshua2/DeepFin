@@ -5298,6 +5298,12 @@ class SearchWorker:
                 # answer instead (#1727). Ponder / infinite (or no deadline)
                 # still wait for their stop; node / depth bounds and `go mate`
                 # keep theirs.
+                # One such chunk is enough (#1741): selection returns a
+                # proven-winning child outright (`_mcts_tree.c`, the solved
+                # pre-pass), so every later descent follows the proven lines
+                # into solved nodes and none can expand -- more chunks cannot
+                # find a shorter mate. A rising `hashfull` on such a root is
+                # the arena's growth-step reserve, not new nodes.
                 self.last_stop_reason = "solved_root"
                 break
             if int(completed) == 0 and not stop_event.is_set():

@@ -1079,6 +1079,46 @@ def test_a_clocked_proven_root_that_still_grows_keeps_its_clock(monkeypatch) -> 
         worker.close()
 
 
+def test_walkers_on_a_proven_won_root_never_grow_the_tree() -> None:
+    """#1741: the solved-root stop answers after ONE chunk that does not grow
+    the tree. That is enough only because no later chunk can grow it either:
+    selection takes a proven-winning child outright, so every walker descent
+    follows the proven lines into solved nodes. Pinned with the stop out of
+    the way (a node bound): 20,000 more visits by 2 walkers add no node. If
+    selection ever explores beside a proof, this fails and the one-chunk rule
+    must be revisited. (GPU window 9 read a rising `hashfull` on r1bk4 as
+    growth; on CPU with the SL net its 280-node tree took 38.4M visits in
+    120 s and stayed at 280 nodes -- `hashfull` was the arena reserve.)"""
+    worker, board = _proven_root_worker(2)
+    try:
+        nodes = worker._tree_node_count()
+        chunks: list[int] = []
+        worker.run(board.copy(), stop_event=threading.Event(), deadline=Deadline(60_000),
+                   max_nodes=20_000, on_chunk=chunks.append)
+        assert len(chunks) >= 2, chunks  # several walker chunks, not one
+        assert chunks[-1] >= 20_000, chunks
+        assert worker._tree_node_count() == nodes
+        assert worker._root_solved_status() == 1
+    finally:
+        worker.close()
+
+
+def test_walkers_on_an_unproven_root_do_grow_the_tree() -> None:
+    """The control: the same worker and bound on a root it has not proven
+    (the start position) add nodes, so the test above can fail."""
+    worker = _mate_worker(2, fen=chess.STARTING_FEN)
+    try:
+        board = chess.Board()
+        worker.run(board.copy(), stop_event=threading.Event(), deadline=Deadline(60_000),
+                   max_nodes=512)
+        nodes = worker._tree_node_count()
+        worker.run(board.copy(), stop_event=threading.Event(), deadline=Deadline(60_000),
+                   max_nodes=4_000)
+        assert worker._tree_node_count() > nodes
+    finally:
+        worker.close()
+
+
 @pytest.mark.parametrize("walkers", [1, 2])
 def test_go_infinite_on_a_proven_root_still_waits_for_its_stop(walkers: int) -> None:
     """UCI: `go infinite` (and ponder) answers only after `stop`, proven root
