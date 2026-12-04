@@ -13,7 +13,7 @@ import atexit
 import concurrent.futures
 import contextlib
 import io
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 import logging
 import math
 import os
@@ -22,6 +22,7 @@ import select
 import sys
 import threading
 import time
+import traceback
 from typing import Any, NoReturn, TypedDict, cast
 
 if __name__ == "__main__":
@@ -1934,7 +1935,13 @@ def _startup_engine_options(
     return options
 
 
-def main() -> int:
+def main(*, exit_process: bool = False) -> int:
+    """The UCI engine. ``exit_process`` (`cli.main` for a process started AS
+    the engine, #1739): a clean session end leaves the process from here,
+    through `leave_process`, with the evaluators and their device-owner
+    threads still alive -- they are never closed or joined (see
+    `_end_session`). False (an in-process caller): everything is closed and
+    joined, and the status is returned."""
     if "--selfcheck" in sys.argv[1:]:
         from .selfcheck import main as selfcheck_main
         return selfcheck_main(sys.argv[1:])
@@ -2170,6 +2177,10 @@ def main() -> int:
 
     rc = 0
     feed = _StdinFeed(sys.stdin)
+    # An exception unwinding through the loop (a stdin read error, SIGINT's
+    # KeyboardInterrupt): `_end_session` must report it before an exit that
+    # never returns (#1757 review B).
+    unwinding: BaseException | None = None
     try:
         for raw, arrived_at in feed:
             cmd = parse_command(raw)
@@ -2206,6 +2217,9 @@ def main() -> int:
                 _println(f"info string command failed: {type(exc).__name__}; engine continues")
             if engine.quit_requested:
                 break
+    except BaseException as exc:
+        unwinding = exc
+        raise
     finally:
   # Close whatever evaluator is CURRENT at shutdown time, not a
   # one-shot snapshot — ``MaxBatch`` setoption rebuilds the evaluator
@@ -2235,7 +2249,7 @@ def main() -> int:
                 try:
                     quiesce()
                 except SearchNotQuiescent as exc:
-                    _println_bounded(f"info string engine shutdown failed: {exc}")
+                    _exit_println(f"info string engine shutdown failed: {exc}")
                     rc = 1
                 except Exception:
                     pass
@@ -2244,34 +2258,107 @@ def main() -> int:
             else:
                 _announce_fault_exit(fault, rc)
             _hard_exit(rc)
-        if eng is not None:
-            try:
+        rc = _end_session(eng, builder, feed, rc, exit_process=exit_process,
+                          unwinding=unwinding)
+    return rc
+
+
+def _end_session(
+    eng: Any, builder: threading.Thread, feed: _StdinFeed, rc: int, *, exit_process: bool,
+    unwinding: BaseException | None = None,
+) -> int:
+    """Stop the engine at the end of a session; return the exit status, or --
+    ``exit_process`` -- leave the process.
+
+    In-process (``exit_process`` False): `Engine.close` stops the search and
+    closes the evaluators, which joins their device-owner threads
+    (`CUDAOwnerDispatcher`'s owner, the coalescer's submitter, pool workers)
+    down to the OS thread's exit (`utils.thread_join`).
+
+    A process started as the engine (#1739) never closes them. On the GPU a
+    clean `quit` crashed (SIGSEGV, 1 in 68 long sessions on #1743's head): the
+    main thread faulted inside that join -- `await_os_thread_exit` polling
+    ``/proc/self/task/<tid>/stat`` while the owner thread ran its C++
+    ``thread_local`` destructors (the race `utils.thread_join` describes;
+    whether that teardown caused the fault is not established). So
+    the search is stopped (`Engine.quiesce_for_exit`: the stop, the search
+    join and the watchdog, with the same status as ``close``), the startup
+    builder is drained, the quit guard is joined, and the process leaves
+    through `leave_process` (the ``atexit`` handlers, both streams flushed,
+    ``os._exit``) while the owner threads are still alive, idle on their
+    queues. Skipped there, and left to the OS: closing the walker / PUCV /
+    multi-GPU pools and the evaluators (thread stops and joins), the GIL
+    probe's thread, and freeing this engine's C tablebase handle. Nothing in
+    them writes a log or a trace: the trace flushes and Inductor's
+    compile-worker shutdown are ``atexit`` handlers and still run (see
+    `leave_process` for the one that touches the device).
+
+    ``unwinding``: an exception propagating through `main` (a stdin read
+    error, SIGINT's ``KeyboardInterrupt``). The exit never returns, so its
+    traceback goes to stderr here and the status is at least 1 (130 for
+    SIGINT) -- never a clean 0 (#1757 review B).
+
+    Owner threads still torn down in such a process: a `quit` / EOF before
+    ``readyok`` (the startup builder closes what it built), a startup
+    failure, and mid-session evaluator rebuilds (#1755)."""
+    if eng is not None:
+        try:
+            if exit_process:
+                eng.quiesce_for_exit()
+            else:
                 eng.close()
-            except SearchNotQuiescent as exc:
-                _println_bounded(f"info string engine shutdown failed: {exc}")
-                rc = 1
-            except Exception:
-                pass
-        _drain_builder(builder, rc)
-        if _device_thread_wedged(eng):
-            _announce_wedged_exit(rc)
-            _hard_exit(rc)
-        if wedge.parked_threads() or wedge.device_fault() is not None:
+        except SearchNotQuiescent as exc:
+            _exit_println(f"info string engine shutdown failed: {exc}")
+            rc = 1
+        except Exception:
+            pass
+    _drain_builder(builder, rc)
+    if _device_thread_wedged(eng):
+        _announce_wedged_exit(rc)
+        _hard_exit(rc)
+    if wedge.parked_threads() or wedge.device_fault() is not None:
   # A device failed during the close itself: workers parked, nothing is stuck.
-            _announce_fault_exit(wedge.device_fault() or "a device call failed", rc)
-            _hard_exit(rc)
-        if eng is not None and getattr(eng, "has_live_threads", lambda: False)() is True:
+        _announce_fault_exit(wedge.device_fault() or "a device call failed", rc)
+        _hard_exit(rc)
+    if eng is not None and getattr(eng, "has_live_threads", lambda: False)() is True:
   # A search that ignored its stop, or a fallback eval stuck in the evaluator:
   # finalizing the interpreter under it can abort (exit 134) after a clean quit.
   # The last line on each channel says why the process exits, and with what.
-            why = ("a search that ignored stop, or a fallback eval stuck in the "
-                   "evaluator, is still running")
-            if getattr(eng, "only_wedged_device_threads", lambda: False)() is True:
-                why = "a multi-GPU worker is still stuck inside a dropped device's call"
-            _println_bounded(f"info string quit: {why}; exiting with status {rc} without waiting for it")
-            _stderr_note(f"deepfin: {why} at shutdown; exiting with status {rc} without waiting for it")
-            _hard_exit(rc)
+        why = ("a search that ignored stop, or a fallback eval stuck in the "
+               "evaluator, is still running")
+        if getattr(eng, "only_wedged_device_threads", lambda: False)() is True:
+            why = "a multi-GPU worker is still stuck inside a dropped device's call"
+        _exit_println(f"info string quit: {why}; exiting with status {rc} without waiting for it")
+        _stderr_note(f"deepfin: {why} at shutdown; exiting with status {rc} without waiting for it")
+        _hard_exit(rc)
     feed.disarm_quit_guard()
+    if exit_process:
+        if unwinding is not None:
+            # The exit below never returns, so the exception would vanish
+            # with a clean status: report it and set the status as the
+            # interpreter would have -- SystemExit's own code (None -> 0, an
+            # int & 0xFF, anything else printed -> 1) with no traceback; 130 for
+            # SIGINT (128 + 2); 1 otherwise. The status first, and the note
+            # can never stop the exit: a GUI that closed both pipes makes the
+            # note's print raise, and an exception escaping here would skip
+            # `leave_process` and finalize beside the owner threads
+            # (#1757 review B).
+            note: str | None
+            if isinstance(unwinding, SystemExit):
+                code = unwinding.code
+                if code is None or isinstance(code, int):
+                    status, note = int(code or 0) & 0xFF, None  # as the OS sees it
+                else:
+                    status, note = 1, str(code)
+            else:
+                status = 130 if isinstance(unwinding, KeyboardInterrupt) else 1
+                note = "".join(traceback.format_exception(
+                    type(unwinding), unwinding, unwinding.__traceback__)).rstrip("\n")
+            rc = max(rc, status)
+            if note is not None:
+                with contextlib.suppress(BaseException):
+                    _stderr_note(note)
+        leave_process(rc)
     return rc
 
 
@@ -2433,9 +2520,11 @@ def _report_startup_failure(exc: BaseException) -> None:
     then the unsearched fallback.
     """
     text = " ".join(f"{type(exc).__name__}: {exc}".split())[:500]
-    logging.getLogger(__name__).error("engine startup failed", exc_info=exc)
-    _println(f"info string engine startup failed: {text}")
-    print(f"deepfin: engine startup failed: {text}", file=sys.stderr, flush=True)
+    # Every write here can meet a closed or undrained pipe, and an exit
+    # follows: none may raise or block it (#1757 review B).
+    _bounded_call(lambda: logging.getLogger(__name__).error("engine startup failed", exc_info=exc))
+    _exit_println(f"info string engine startup failed: {text}")
+    _stderr_note(f"deepfin: engine startup failed: {text}")
 
 
 def _await_builder(ready: threading.Event, timeout_s: float | None) -> TimeoutError | None:
@@ -2480,9 +2569,24 @@ def _stderr_note(line: str, timeout_s: float = 0.25) -> None:
     """One diagnostic line on stderr, skipped if stderr does not take it within
     ``timeout_s`` (its reader may be gone with the GUI's stdout reader), and
     skipped when its writability cannot be known: on Windows `select` on a pipe
-    raises, and an unbounded write there could block the exit."""
+    raises, and an unbounded write there could block the exit.
+
+    Never raises: it runs right before an exit (a hard exit, the exit-handler
+    limit, an unwinding exception's report), and a closed stderr made its
+    print raise -- which skipped that exit (#1757 review B). Never waits
+    longer than ``timeout_s`` for the write either: the print runs inside
+    `_bounded_call`. `select` is only a fast skip -- it promises room for
+    about one pipe page, not for what the stream has already buffered (a
+    handler's 7000 unflushed characters went out with this note's newline
+    and blocked, Codex P2 on #1757). Never longer than `_NOTE_MAX_CHARS`
+    (the tail is kept)."""
+    stream = sys.stderr
+    if stream is None:
+        return
+    if len(line) > _NOTE_MAX_CHARS:
+        line = "[...] " + line[-(_NOTE_MAX_CHARS - 6):]
     try:
-        fd = sys.stderr.fileno()
+        fd = stream.fileno()
     except (AttributeError, OSError, ValueError):
         fd = None  # not a real file (a test's stand-in): writes cannot block
     if fd is not None:
@@ -2492,12 +2596,40 @@ def _stderr_note(line: str, timeout_s: float = 0.25) -> None:
             return
         if not w:
             return
-    print(line, file=sys.stderr)
+    _bounded_call(lambda: print(line, file=stream), timeout_s)
+
+
+# `_stderr_note`'s longest line: 1000 characters are at most 4000 bytes in
+# UTF-8, under one 4 KiB pipe page.
+_NOTE_MAX_CHARS = 1000
+
+
+def _exit_println(line: str) -> None:
+    """A UCI line on the exit path: `_println_bounded` (never waits on a stuck
+    print lock), never raising -- a closed stdout made the write raise, which
+    skipped the exit that follows (#1757 review B) -- and never waiting more
+    than `_EXIT_FLUSH_LIMIT_S` for a write blocked on an undrained pipe (the
+    quit guard is not armed on every such path: a startup that stalled)."""
+    _bounded_call(lambda: _println_bounded(line), _EXIT_FLUSH_LIMIT_S)
+
+
+def _bounded_call(fn: Callable[[], object], limit_s: float = 0.5) -> None:
+    """Run ``fn`` on a daemon thread and wait at most ``limit_s`` for it, never
+    raising: for an exit-path write (a log record, a stream flush) that an
+    undrained pipe could block indefinitely."""
+    def run() -> None:
+        with contextlib.suppress(BaseException):
+            fn()
+
+    with contextlib.suppress(BaseException):
+        t = threading.Thread(target=run, daemon=True, name="deepfin-exit-write")
+        t.start()
+        t.join(limit_s)
 
 
 def _announce_wedged_exit(rc: int) -> None:
     why = "a multi-GPU worker is still stuck inside a dropped device's call"
-    _println_bounded(f"info string quit: {why}; exiting with status {rc} without waiting for it")
+    _exit_println(f"info string quit: {why}; exiting with status {rc} without waiting for it")
     _stderr_note(f"deepfin: {why} at shutdown; exiting with status {rc} without waiting for it")
 
 
@@ -2506,12 +2638,12 @@ def _announce_fault_exit(fault: str, rc: int) -> None:
     # the fault path's (no interpreter teardown under threads that ran a
     # faulted call) and its status stays rc, but the line says what happened.
     if wedge.fault_recovered():
-        _println_bounded(f"info string quit: a device stalled this session and answered again ({fault}); "
+        _exit_println(f"info string quit: a device stalled this session and answered again ({fault}); "
                          f"exiting with status {rc} without closing the evaluators")
         _stderr_note(f"deepfin: a device stalled this session and answered again ({fault}); "
                      f"exiting with status {rc} without closing the evaluators")
         return
-    _println_bounded(f"info string quit: a device failed this session ({fault}); "
+    _exit_println(f"info string quit: a device failed this session ({fault}); "
                      f"exiting with status {rc} without closing the evaluators")
     _stderr_note(f"deepfin: a device failed this session ({fault}); "
                  f"exiting with status {rc} without closing the evaluators")
@@ -2521,10 +2653,13 @@ def leave_process(rc: int) -> NoReturn:
     """End a UCI process whose `main` has returned, without finalizing the
     interpreter (#1739).
 
-    By now everything the engine owns is stopped and joined: the search and
-    its helpers (`Engine.close`, or `main` already hard-exited), the startup
-    builder (`_drain_builder`) and the stdin quit guard (`disarm_quit_guard`).
-    What finalization would still do is free the rest -- torch, Inductor's
+    By now the search and its helpers are stopped (`Engine.quiesce_for_exit`,
+    or `main` already hard-exited), the startup builder is drained
+    (`_drain_builder`) and the stdin quit guard is joined
+    (`disarm_quit_guard`). The evaluators' device-owner threads are still
+    alive and idle: they are deliberately never closed or joined here
+    (`_end_session`; a clean `quit` crashed inside that join, #1739). What
+    finalization would still do is free the rest -- torch, Inductor's
     compiled graphs and CUDA-graph trees, the C extensions' objects -- in an
     order nothing controls, while native threads we do not own (the CUDA
     driver's, Inductor / Triton workers, BLAS pools) are alive. A clean `quit`
@@ -2535,14 +2670,50 @@ def leave_process(rc: int) -> NoReturn:
     `os._exit` skips finalization: the crash class every other exit path here
     already avoids with `_hard_exit`. So: run the `atexit` handlers here, at
     one point (logging, our trace flushes, torch's own shutdown hooks), flush
-    both streams, and leave with ``rc``. Only for a process started as the
-    engine (`cli.launched_as_engine_process`, no explicit ``argv``): an
-    in-process caller keeps its interpreter."""
+    both streams, and leave with ``rc``, within `_EXIT_HANDLERS_LIMIT_S`.
+
+    The handlers now run beside the live, idle owner threads. torch's
+    Python-level ``atexit`` registrations are log / statistics dumps,
+    cache-file moves and Inductor's compile-worker pool shutdown; ours write
+    trace files from buffers the idle owners no longer append to. One does
+    touch the device: ``atexit`` also runs live ``weakref.finalize``
+    callbacks, and Inductor's cudagraph-trees finalizer drops the tree
+    manager from the main thread, freeing graph execs and the private
+    memory pool that live in the owner thread's ``threading.local``
+    (#1757 review B). Believed safe: the owner is idle on its queue, holding
+    neither the tree lock nor any stream work; and the same finalizer ran
+    at exit in every earlier clean session (with the owner already dead).
+    Only for a process started as the engine
+    (`cli.launched_as_engine_process`, no explicit ``argv``): an in-process
+    caller keeps its interpreter."""
+    # Nothing may hold the exit: Inductor's compile-worker shutdown alone can
+    # wait up to 300 s per pool. Past `_EXIT_HANDLERS_LIMIT_S` the process
+    # leaves without the handlers still running (#1757 review B).
+    def _limit_reached() -> None:
+        # The deadline never waits on a write: the note gets at most
+        # `_LIMIT_NOTE_S` on its own daemon thread, and the exit follows
+        # whatever the note did -- no flush, nothing that a stuck stream
+        # (a handler blocked writing it) could hold (#1757 review B, Q4).
+        _bounded_call(lambda: _stderr_note(
+            f"deepfin: exit handlers still running after {_EXIT_HANDLERS_LIMIT_S:g} s; "
+            f"exiting with status {rc} without them"), _LIMIT_NOTE_S)
+        _exit_now(rc)
+
+    limit = threading.Timer(_EXIT_HANDLERS_LIMIT_S, _limit_reached)
+    limit.daemon = True
+    limit.start()
     run_exitfuncs = getattr(atexit, "_run_exitfuncs", None)
     if callable(run_exitfuncs):
         with contextlib.suppress(BaseException):
             run_exitfuncs()
+    limit.cancel()
     _hard_exit(rc)
+
+
+# The bound on `leave_process`'s exit handlers (a seam for tests).
+_EXIT_HANDLERS_LIMIT_S = 5.0
+# The most the exit-handler limit waits for its note before it exits.
+_LIMIT_NOTE_S = 0.25
 
 
 def _hard_exit(rc: int) -> NoReturn:
@@ -2550,10 +2721,31 @@ def _hard_exit(rc: int) -> NoReturn:
 
     Not stdout once a quit-path print found it stuck: the flush would block on
     the same undrained pipe (or on the buffer lock its blocked writer holds)."""
+    _flush_streams_bounded()
+    _exit_now(rc)
+
+
+def _flush_streams_bounded() -> None:
+    """`_hard_exit`'s flushes, never longer than `_EXIT_FLUSH_LIMIT_S`: a
+    writer blocked in `write` on an undrained pipe holds the stream's buffer
+    lock, and a flush would wait for it with no end (#1757 review B's
+    exit-path sweep)."""
     streams = (sys.stderr,) if stdout_stuck() else (sys.stdout, sys.stderr)
-    for stream in streams:
-        with contextlib.suppress(Exception):
-            stream.flush()
+
+    def flush() -> None:
+        for stream in streams:
+            with contextlib.suppress(Exception):
+                stream.flush()
+
+    _bounded_call(flush, _EXIT_FLUSH_LIMIT_S)
+
+
+# The bound on `_hard_exit`'s stream flushes.
+_EXIT_FLUSH_LIMIT_S = 0.5
+
+
+def _exit_now(rc: int) -> NoReturn:
+    """``os._exit`` (a seam for tests)."""
     os._exit(rc)
 
 
@@ -2581,10 +2773,7 @@ def _drain_builder(builder: threading.Thread, rc: int) -> None:
     # (utils/thread_join) still runs: it ran torch work and teardown follows.
     join_thread(builder, _BUILDER_JOIN_TIMEOUT_S)
     if builder.is_alive():
-        print(
-            "deepfin: startup build still running at shutdown; exiting without it",
-            file=sys.stderr,
-        )
+        _stderr_note("deepfin: startup build still running at shutdown; exiting without it")
         _hard_exit(rc)
 
 
