@@ -267,6 +267,93 @@ def test_an_at_once_answer_does_not_wait_behind_an_abandoned_probe() -> None:
         engine.close()
 
 
+def test_two_racing_fallbacks_start_one_probe() -> None:
+    """Codex P2 4806176443: the pending check and the reservation were not
+    atomic, and the event was installed only after `start()`. Two fallbacks
+    released together (here both stop inside their board copy, after their
+    check, until both arrive or 0.5 s passes) started two helpers, and the
+    untracked one made the at-once path wait out its probe. Now exactly one
+    probe starts, and the at-once path does not wait."""
+    barrier = threading.Barrier(2)
+
+    class _MeetingBoard(chess.Board):
+        def copy(self, *, stack: bool | int = True) -> chess.Board:  # type: ignore[override]
+            try:
+                barrier.wait(0.5)
+            except threading.BrokenBarrierError:
+                pass
+            return super().copy(stack=stack)
+
+    release = threading.Event()
+    calls: list[int] = []
+
+    def held(_board: chess.Board, **_kw: Any) -> str:
+        calls.append(1)
+        release.wait(10)
+        return _TIER_MOVES["tablebase"]
+
+    worker = _mock_worker()
+    worker.tablebase_root_bestmove.side_effect = held
+    worker.tree_root_bestmove.return_value = None
+    worker.reply_book_bestmove.return_value = None
+    worker.root_policy_bestmove.return_value = _TIER_MOVES["root_policy"]
+    engine = Engine(worker, options=EngineOptions())
+    board = _MeetingBoard()
+    board.push_uci("e2e4")
+    racers = [threading.Thread(target=engine._bounded_tb_probe,
+                               args=(held, board, (), 0.05)) for _ in range(2)]
+    try:
+        for t in racers:
+            t.start()
+        for t in racers:
+            t.join(5)
+        deadline = time.monotonic() + 1.0
+        while len(calls) < 1 and time.monotonic() < deadline:
+            time.sleep(0.005)
+        time.sleep(0.05)
+        assert len(calls) == 1, calls
+        plain = chess.Board()
+        plain.push_uci("e2e4")
+        start = time.monotonic()
+        assert engine._clock_exhausted_move(plain, (), 20.0, engine._clock())[1] == "root_policy"
+        assert time.monotonic() - start < 0.1
+        assert len(calls) == 1, calls
+    finally:
+        release.set()
+        engine.close()
+
+
+def test_no_helper_starts_beside_an_inline_probe() -> None:
+    """The at-once gate's inline probe takes the same reservation: while it
+    runs, a fallback skips the table instead of starting a helper that would
+    queue on the C root-probe mutex behind it."""
+    entered, release = threading.Event(), threading.Event()
+    calls: list[int] = []
+
+    def slow(_board: chess.Board, **_kw: Any) -> str:
+        calls.append(1)
+        entered.set()
+        release.wait(10)
+        return _TIER_MOVES["tablebase"]
+
+    worker = _mock_worker()
+    worker.tablebase_root_bestmove.side_effect = slow
+    engine = Engine(worker, options=EngineOptions())
+    board = chess.Board()
+    board.push_uci("e2e4")
+    inline = threading.Thread(
+        target=engine._clock_exhausted_move, args=(board.copy(), (), 5000.0, engine._clock()))
+    try:
+        inline.start()
+        assert entered.wait(5)
+        assert engine._bounded_tb_probe(slow, board, (), 0.05) is None
+        assert calls == [1]
+    finally:
+        release.set()
+        inline.join(5)
+        engine.close()
+
+
 def test_abandoned_table_probes_cannot_pile_up() -> None:
     """A probe that outlives its wait is abandoned (it holds no evaluator and
     no engine lock). While it is still probing, later fallbacks skip the tier

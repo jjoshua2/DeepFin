@@ -2578,7 +2578,8 @@ class SearchWorker:
         the search barrier, as for ``set_tb_probe``. ``notice`` prints an
         ``info string`` line (the engine's printer) when the shortcut has to
         be dropped mid-session."""
-        self._tb_root = root
+        with _TB_ROOT_LOCK:
+            self._tb_root = root
         self._tb_root_notice = notice
 
     def leaf_tb_inactive_mode(self) -> str | None:
@@ -2844,9 +2845,10 @@ class SearchWorker:
             # shortcut, say so once, and search this root normally.
             # Only THIS handle: a probe the busy-worker fallback abandoned can
             # fail late, after `SyzygyPath` installed a new one (#1775, Codex).
-            if self._tb_root is not tb_root:
-                return None
-            self._tb_root = None
+            with _TB_ROOT_LOCK:  # compare-and-clear, atomic with `set_tb_root`
+                if self._tb_root is not tb_root:
+                    return None
+                self._tb_root = None
             message = (f"info string root tablebase shortcut disabled ({exc}); "
                        "answering without it; set SyzygyPath again to restore it")
             _log.warning("%s", message)
@@ -6540,6 +6542,11 @@ def _allowed_root_indices(board: chess.Board, root_moves: tuple[str, ...]) -> se
             continue
         allowed.add(int(move_to_index(move, board)))
     return allowed
+
+
+# Makes `_try_tb_shortcut`'s compare-and-clear of a failed `_tb_root` atomic
+# with `set_tb_root` (an abandoned fallback probe can fail on another thread).
+_TB_ROOT_LOCK = threading.Lock()
 
 
 def _try_tb_root_bestmove(

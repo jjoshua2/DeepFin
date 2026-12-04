@@ -855,6 +855,8 @@ class Engine:
         # Set once the fallback's last bounded table probe returned
         # (`_bounded_tb_probe`); None before the first.
         self._tb_probe_done: threading.Event | None = None
+        # Guards the check-and-reserve of `_tb_probe_done` (`_reserve_tb_probe`).
+        self._tb_probe_lock = threading.Lock()
   # Fresh-eval helpers that returned within their budget while their OS thread
   # was still in its thread-local (torch) teardown: the at-once answer does not
   # wait for that, so they are waited for at the next `_wait_for_search` (quit
@@ -1925,12 +1927,21 @@ class Engine:
                 continue
             if source == "tablebase" and tb_timeout_s is not None:
                 candidate = self._bounded_tb_probe(reader, board, searchmoves, tb_timeout_s)
-            elif source == "tablebase" and self._tb_probe_pending():
-                # An abandoned fallback probe still holds the C root-probe
-                # mutex: an inline probe would wait behind it, unbounded, with
-                # stop / quit unread (review E / Codex P2 on #1775). Skipped:
-                # the next tier answers, as on the bounded route.
-                continue
+            elif source == "tablebase":
+                # Reserved like a helper's probe (`_reserve_tb_probe`): while
+                # another probe holds the C root-probe mutex an inline probe
+                # would wait behind it, unbounded, with stop / quit unread
+                # (review E / Codex P2 on #1775) -- skipped, the next tier
+                # answers; and no helper starts while this one runs.
+                done = self._reserve_tb_probe()
+                if done is None:
+                    continue
+                try:
+                    candidate = reader(board, searchmoves=searchmoves)
+                except Exception:
+                    candidate = None
+                finally:
+                    done.set()
             else:
                 try:
                     candidate = reader(board, searchmoves=searchmoves)
@@ -1941,10 +1952,24 @@ class Engine:
         return None
 
     def _tb_probe_pending(self) -> bool:
-        """The last bounded table probe has not returned (its helper may hold
-        the C root-probe mutex)."""
+        """The last table probe has not returned (it may hold the C
+        root-probe mutex)."""
         last = self._tb_probe_done
         return last is not None and not last.is_set()
+
+    def _reserve_tb_probe(self) -> threading.Event | None:
+        """Check-and-reserve, atomically under `_tb_probe_lock`: None while a
+        probe is pending, else a fresh unset event, already installed as
+        `_tb_probe_done`, which the caller sets once its probe has returned
+        (or failed to start). Two fallbacks racing (a parked search's
+        exception fallback beside the next busy reply) can no longer both
+        pass the check and start two helpers (Codex P2 on #1775)."""
+        done = threading.Event()
+        with self._tb_probe_lock:
+            if self._tb_probe_pending():
+                return None
+            self._tb_probe_done = done
+        return done
 
     def _bounded_tb_probe(
         self, reader: Callable[..., object], board: chess.Board,
@@ -1962,11 +1987,17 @@ class Engine:
         "Returned" is its own event, not `is_alive()`: a helper that answered
         is still alive for a moment while its thread exits, and a fallback
         right behind it skipped the table for that."""
-        if timeout_s <= 0.0 or self._tb_probe_pending():
+        if timeout_s <= 0.0:
+            return None
+        done = self._reserve_tb_probe()
+        if done is None:
             return None
         box: dict[str, object] = {}
-        done = threading.Event()
-        probe_board = board.copy()
+        try:
+            probe_board = board.copy()
+        except BaseException:
+            done.set()
+            raise
 
         def run() -> None:
             try:
@@ -1980,8 +2011,8 @@ class Engine:
         try:
             helper.start()
         except RuntimeError:  # no thread to be had: no table answer, not a raise
+            done.set()
             return None
-        self._tb_probe_done = done
         if not done.wait(timeout_s):
             return None
         return box.get("move")
@@ -2160,7 +2191,8 @@ class Engine:
 
     def _worker_owners(self) -> list[threading.Thread]:
         """The live threads holding the worker: the search thread, orphans."""
-        owners = [t for t in self._orphan_threads if t.is_alive()]
+        with self._state_lock:
+            owners = [t for t in self._orphan_threads if t.is_alive()]
         thread = self._search_thread
         if thread is not None and thread.is_alive():
             owners.append(thread)
