@@ -225,37 +225,80 @@ def test_go_infinite_on_a_proven_won_root_still_waits_for_its_stop(out: _Out) ->
         engine.close()
 
 
-@pytest.mark.parametrize(("searchmoves", "expect"), [
-    ("h1h8 a1b2", "a1b2"),  # the proving move allowed: answered from the proof
-    ("h1h8 h1h7", None),    # the proof excluded: no proven move to fix
-])
-def test_searchmoves_count_only_the_allowed_moves(
-    monkeypatch: pytest.MonkeyPatch, out: _Out, searchmoves: str, expect: str | None,
-) -> None:
-    """The proof must be among the allowed moves; the answer is one of them,
-    and the stop is asked about exactly the allowed set."""
-    real = SearchWorker._proven_won_answer_is_fixed
-    asked: list[set[int] | None] = []
-
-    def spy(self: SearchWorker, allowed: set[int] | None) -> bool:
-        asked.append(None if allowed is None else set(allowed))
-        return real(self, allowed)
-
-    monkeypatch.setattr(SearchWorker, "_proven_won_answer_is_fixed", spy)
+@pytest.mark.parametrize("searchmoves", ["h1h8 a1b2", "h1h8 h1h7"])
+def test_a_searchmoves_go_never_takes_the_walker_rule(out: _Out, searchmoves: str) -> None:
+    """Review D, F-3: with walkers installed, a `searchmoves` go runs the
+    CLASSIC route (`_run_one_chunk`: the walker paths have no root filter).
+    The rule is gated on the route the chunk ran, so it never fires there;
+    the answer is one of the allowed moves (the proof itself when allowed,
+    which classic's solved-root stop answers)."""
     engine, worker = _engine(2, TB_ONE, 1, out)
     try:
         _seg, best, _took = _go(engine, out, TB_ONE, f"go movetime 800 searchmoves {searchmoves}")
+        assert worker._last_chunk_on_walkers is False
     finally:
         engine.close()
     assert best in searchmoves.split()
+    assert worker.last_stop_reason != "proven_won_answer_fixed"
+    if "a1b2" in searchmoves:
+        assert best == "a1b2"
+
+
+def test_a_growing_classic_proven_root_keeps_its_clock_with_walkers_installed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review D, F-3: #1734 Q5's growing classic proven root (a shorter mate
+    could still change `score mate N`) keeps its clock -- also with 2 walkers
+    installed, when `searchmoves` sends the go down the classic route."""
+    from tests.test_uci_mate_witness import _proven_root_worker
+
+    worker, board = _proven_root_worker(2)
+    nodes = [worker._tree_node_count()]
+
+    def growing_chunk(self: SearchWorker, *_args: Any, **_kwargs: Any) -> tuple[float, int]:
+        self._last_chunk_on_walkers = False  # the classic route, as for `searchmoves`
+        nodes[0] += 8
+        return 0.9, 8
+
+    monkeypatch.setattr(SearchWorker, "_run_one_chunk", growing_chunk)
+    monkeypatch.setattr(SearchWorker, "_tree_node_count", lambda _self: nodes[0])
+    try:
+        start = time.monotonic()
+        worker.run(board.copy(), stop_event=threading.Event(), deadline=Deadline(300),
+                   max_nodes=None, root_moves=tuple(m.uci() for m in board.legal_moves))
+        assert worker.last_stop_reason not in ("solved_root", "proven_won_answer_fixed")
+        assert time.monotonic() - start > 0.2
+    finally:
+        worker.close()
+
+
+def test_a_note_survives_the_final_emissions_dedup() -> None:
+    """Review D, F-2 (Codex P2 x2): when the stopping chunk also hit the
+    periodic emission, the final emission repeats the same lines and was
+    dropped as a duplicate -- with the stop's note (or #1747's measurement)
+    in it. A new note is always printed; a repeat without one still is not."""
+    worker = _mate_worker(2, fen=TB_ONE)
     board = chess.Board(TB_ONE)
-    allowed = {int(move_to_index(chess.Move.from_uci(u), board)) for u in searchmoves.split()}
-    assert asked
-    assert all(a == allowed for a in asked), (asked, allowed)
-    if expect is not None:
-        assert best == expect
-    else:
-        assert worker.last_stop_reason != "proven_won_answer_fixed"
+    try:
+        worker.run(board.copy(), stop_event=threading.Event(), deadline=Deadline(None),
+                   max_nodes=200)
+        shown: list[dict[str, Any]] = []
+
+        def show(**fields: Any) -> None:
+            shown.append(fields)
+
+        # The same lines as a periodic emission just showed (same ranking).
+        worker._emit_pv_info(show, board, 0.9, 200, 10, None, lead_move="a1b2")
+        assert shown
+        before = len(shown)
+        worker._emit_pv_info(show, board, 0.9, 200, 10, None, lead_move="a1b2")
+        assert len(shown) == before  # same lines, no note: deduplicated as before
+        worker._emit_pv_info(show, board, 0.9, 200, 10, None, lead_move="a1b2",
+                             note="proven won root: the proof fixes the move")
+        assert any("proof fixes the move" in (f.get("string") or "") for f in shown[before:]), (
+            shown[before:])
+    finally:
+        worker.close()
 
 
 def _two_proof_tree(walkers: int = 2) -> tuple[SearchWorker, chess.Board, int, int]:
@@ -282,19 +325,27 @@ def _two_proof_tree(walkers: int = 2) -> tuple[SearchWorker, chess.Board, int, i
     return worker, board, low, high
 
 
-@pytest.mark.parametrize(("leader", "fixed"), [("high", True), ("low", False)])
+@pytest.mark.parametrize(("leader", "fixed"), [("high", True), ("low", False), ("sibling", True)])
 def test_the_answer_is_fixed_only_once_the_pre_pass_child_leads(
     monkeypatch: pytest.MonkeyPatch, leader: str, fixed: bool,
 ) -> None:
     """Two proving moves. Every later descent goes to the higher-prior one
     (the pre-pass). While the lower-prior one still leads on visits from
     before the proof, final selection would play it now but the other later
-    -- the stop must wait; once the pre-pass child leads, the move is fixed."""
+    -- the stop must wait; once the pre-pass child leads, the move is fixed.
+    "sibling": a NON-proving move leads overall on pre-proof visits while the
+    pre-pass child leads among the proving ones -- still fixed (final
+    selection plays only a proving child; review D's surviving mutant took
+    the leader over all children)."""
     worker, _board, low, high = _two_proof_tree()
     try:
         actions, visits = worker._filtered_root_visits(None)
-        lead = high if leader == "high" else low
-        visits = np.where(actions == lead, int(visits.max()) + 100, np.minimum(visits, 1))
+        lead = low if leader == "low" else high
+        top = int(visits.max())
+        visits = np.where(actions == lead, top + 100, np.minimum(visits, 1))
+        if leader == "sibling":
+            sibling = next(int(a) for a in actions.tolist() if int(a) not in (low, high))
+            visits = np.where(actions == sibling, top + 200, visits)
         monkeypatch.setattr(worker, "_filtered_root_visits",
                             lambda _allowed: (actions, visits.astype(np.int32)))
         assert worker._proven_won_answer_is_fixed(None) is fixed

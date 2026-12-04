@@ -583,6 +583,10 @@ class SearchWorker:
 
     # `_pv_info_key` of the last `_emit_pv_info` in this `run` (None: none yet).
     _last_pv_info_key: tuple[int, int, int, tuple[tuple[int, ...], ...]] | None = None
+    # The ``note`` that emission carried (#1766: a new note is never deduplicated).
+    _last_pv_info_note: str | None = None
+    # The last `_run_one_chunk` ran on the PUCT walker pool (#1766).
+    _last_chunk_on_walkers: bool = False
     # bestmove of the last `run` when it is the proven-loss drawing escape.
     _drawing_escape_uci: str | None = None
 
@@ -2422,9 +2426,15 @@ class SearchWorker:
             return
         if after_line is None:
             key = _pv_info_key(self._tree, self._root_id, total_nodes, lines)
-            if lead_move is not None and not self._is_new_pv_emission(key):
+            # The final emission repeats nothing already shown -- unless it
+            # carries a new note (a stop's reason, #1747's measurement): when
+            # the stopping chunk also hit the periodic emission, returning here
+            # dropped the note (Codex P2 on #1766).
+            new_note = note is not None and note != self._last_pv_info_note
+            if lead_move is not None and not self._is_new_pv_emission(key) and not new_note:
                 return
             self._last_pv_info_key = key
+            self._last_pv_info_note = note
         emit_multipv = self._multi_pv > 1
         tbhits = tb_probe.hits if tb_probe is not None else 0
         draw_rate = (
@@ -3538,7 +3548,11 @@ class SearchWorker:
         forced root (the Gumbel path returns its sole action without visiting
         it) print ~100M nodes at ~20M nps and fed that nps to
         ``_time_capped_chunk`` and the abort's provable-bank projection.
-        """
+
+        ``_last_chunk_on_walkers``: this chunk ran on the PUCT walker pool
+        (#1766: a `searchmoves` chunk takes the classic route even with the
+        pool installed)."""
+        self._last_chunk_on_walkers = False
         if allowed_root_indices is not None:
             # `searchmoves` restriction is only threaded through the single-walker
             # gumbel C path (via allowed_root_indices_batch). The pool / pucv / walker
@@ -3597,6 +3611,7 @@ class SearchWorker:
         if self._pucv_pool is not None:
             return self._run_pucv_pool_chunk(chunk, stop_event, *tb_args)
         if self._walker_pool is not None:
+            self._last_chunk_on_walkers = True
             return self._run_walker_chunk(chunk, stop_event, tb_probe)
         visits_before = self._root_visit_snapshot()
         if self._pucv is not None:
@@ -4988,6 +5003,7 @@ class SearchWorker:
         self._last_gumbel_action_idx = None
         self._seldepth = 0
         self._last_pv_info_key = None
+        self._last_pv_info_note = None
         self._drawing_escape_uci = None
         self.last_stop_reason = None
         # When (ms, nodes) a clocked go first saw its root proven (#1747).
@@ -5411,13 +5427,14 @@ class SearchWorker:
             if (not stop_event.is_set() and not stop_sensitive
                     and deadline.remaining_ms() is not None  # under a clock
                     and max_nodes is None and max_depth is None and mate_moves is None
-                    and self.concurrency_profile()[0] == "walker_puct"
+                    and getattr(self, "_last_chunk_on_walkers", False)
                     and self._proven_won_answer_is_fixed(allowed_root_indices)):
                 # A proven WON root that still grows (a proof through a
                 # tablebase-solved node: the walker pool keeps expanding below
                 # it, so the stop above never fires, #1747). The answer is
                 # already fixed: see `_proven_won_answer_is_fixed`. Walker path
-                # only: there a mate proof never grows (#1741), so the growth
+                # only -- the route this chunk RAN, not the pool installed (a
+                # `searchmoves` chunk is classic): there a mate proof never grows (#1741), so the growth
                 # is below a tablebase-solved child, whose score is fixed too;
                 # the classic path stops above (its solved-root prep adds no
                 # visit), and a classic proven root that did grow keeps its
