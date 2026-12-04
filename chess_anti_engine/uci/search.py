@@ -5227,6 +5227,15 @@ class SearchWorker:
                 if max_nodes is not None or max_depth is not None:
                     self.last_stop_reason = "no_progress"
                     break
+                if not stop_sensitive and self._root_solved_status() != 0:
+                    # A proven root (won, drawn or lost) the search cannot
+                    # grow, under a clock: nothing later can change the
+                    # answer, so answer from the proof now rather than idle
+                    # to the deadline -- where a slow last iteration let the
+                    # watchdog answer instead (#1727). Ponder / infinite still
+                    # wait for their stop.
+                    self.last_stop_reason = "solved_root"
+                    break
                 stop_event.wait(_IDLE_CHUNK_WAIT_S)
 
         self._record_growth_rate(

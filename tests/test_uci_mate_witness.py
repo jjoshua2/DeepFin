@@ -984,6 +984,63 @@ def test_a_carried_mates_other_lines_stay_inside_searchmoves() -> None:
         worker.close()
 
 
+def _proven_root_worker(walkers: int) -> tuple[SearchWorker, chess.Board]:
+    """A worker whose tree's root is TWO_MATES proven won (a `go mate 3`)."""
+    board = chess.Board(TWO_MATES)
+    worker = _mate_worker(walkers)
+    worker.run(board.copy(), stop_event=threading.Event(), deadline=Deadline(30_000),
+               max_nodes=None, mate_moves=3)
+    assert worker._root_solved_status() == 1
+    return worker, board
+
+
+def test_a_clocked_go_on_a_proven_root_answers_from_the_proof_at_once() -> None:
+    """#1727: `go movetime 700` re-sent on a root the tree has proven won.
+    The search cannot grow it (every classic chunk completes nothing), and it
+    idled to its deadline -- on two GPU roots past it, so the watchdog
+    answered. It now stops on the first such chunk and answers the proof.
+    (The CPU walker pool keeps visiting the proven lines, so it completes
+    nodes and is bounded by its clock as before.)"""
+    worker, board = _proven_root_worker(1)
+    try:
+        start = time.monotonic()
+        result = worker.run(board.copy(), stop_event=threading.Event(),
+                            deadline=Deadline(700), max_nodes=None)
+        elapsed = time.monotonic() - start
+        assert worker.last_stop_reason == "solved_root"
+        assert elapsed < 0.3, elapsed
+        assert result.score_mate is not None
+        assert _delivers(board, result.pv, result.score_mate), result.pv
+    finally:
+        worker.close()
+
+
+@pytest.mark.parametrize("walkers", [1, 2])
+def test_go_infinite_on_a_proven_root_still_waits_for_its_stop(walkers: int) -> None:
+    """UCI: `go infinite` (and ponder) answers only after `stop`, proven root
+    or not."""
+    worker, board = _proven_root_worker(walkers)
+    stop = threading.Event()
+    box: dict[str, Any] = {}
+    thread = threading.Thread(target=lambda: box.setdefault("r", worker.run(
+        board.copy(), stop_event=stop, deadline=Deadline(None), max_nodes=None,
+        stop_sensitive=True)))
+    try:
+        thread.start()
+        thread.join(0.2)
+        assert thread.is_alive()
+        stop.set()
+        thread.join(10.0)
+        assert not thread.is_alive()
+        result = box["r"]
+        assert result.score_mate is not None
+        assert _delivers(board, result.pv, result.score_mate), result.pv
+    finally:
+        stop.set()
+        thread.join(10.0)
+        worker.close()
+
+
 def _delivers(board: chess.Board, pv: tuple[str, ...], mate: int) -> bool:
     b = board.copy()
     for uci in pv:
