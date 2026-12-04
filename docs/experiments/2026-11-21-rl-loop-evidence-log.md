@@ -51,6 +51,7 @@ previous citation.
 | `PG/` | `~/chess-artifacts/operations/rl-precooldown-gen2` |
 | `BT/` | `~/chess-artifacts/operations/rl-g1-vs-bt4-20261203` |
 | `D2/` | `~/chess-artifacts/operations/rl-g1-depth256-20261204` |
+| `DL/` | `~/chess-artifacts/operations/rl-g1-depth-ladder-20261204` |
 | `~/chess-artifacts/` | `~/chess-artifacts` |
 | `~/` | `~/` |
 
@@ -446,6 +447,7 @@ and .4555 vs SL base; U2 49.75% vs F1 and 45.375% vs SL base; SL base vs eight-t
 
 ## Registered but not yet read / queued
 
+- **G1 depth ladder, stage 1: G1_baked vs the SL base at 64 v 64 sims under the 256-sim check's exact settings** ([record](2026-12-04-g1-depth-ladder.md)): registered 12-04, **not launched**. Same openings (EVAL rows 0–999, the depth bank's chunk files), threefold, pin `6591d9780`, seed, concurrency and eval batch as `D2/`; the only registered difference is sims. Primary: Elo(64) − Elo(256) paired by opening, percentile bootstrap over openings; LB95 > 0 shrinks / UB95 < 0 grows / else NOT RESOLVED; expected half-width ≈ 9–10, ≈ 1 GPU-h, cap 2 h; no 128-sim rung (no pending decision uses it). Post-hoc, no rule (frozen banked games): the 64-sim self-play read restricted to rows 0–999 +15.34 [+6.79, +23.89] (804 units; rows 1,000–3,999 +20.52) (`DL/posthoc/slice_64.json` [`db4ca30d`]); #1731's BT4 contrast on rows 0–999 +17.75 [+2.06, +33.44] (rows 1,000–3,999 +13.39) (`DL/posthoc/slice_bt4.json` [`bcd8619c`]): the slice carried a 64-sim gain, so it alone is unlikely to explain the 256-sim +1.5. Bank `DL/` (`DL/SHA256SUMS` [`f0287cfc`]).
 - **Fit probe** ([record](2026-12-01-rl-fit-probe.md)): READ 12-02, **(A) data-limited**; arm D A-like. See the Table 2 row. Diagnostic (curves only, no net kept).
 - **Pre-cooldown start** ([record](2026-11-27-rl-precooldown-start.md)): Stage 0 and Stage 1 (P half) **read 11-28**; moved to "Already answered". Not launched: the E2 half (A, B; `own` unread) and the Stage 2 chain from P.
 - **LR re-raise on the banked union** ([record](2026-11-29-rl-lr-reraise-banked-union.md)): **read 11-30**; moved to "Already answered".
