@@ -199,7 +199,9 @@ named here.
 
     - The invalidation walk deliberately keeps a leaf that is also terminal under the in-tree rule, which is what a
       third occurrence is.
-    - context_reject is nonzero under both rules, so it is not an in-tree-only signature.
+    - context_reject is not an in-tree signature, neither as a count nor as a ratio. In the fortress collect every
+      TT probe hit was rejected in both arms: context_reject equals probe_hits and reuse is 0 (in_tree 10,075 of
+      10,075, any 3,098 of 3,098). So the 10,075 against 3,098 measures probe volume, not the in-tree donor refusal.
   - **Truncated census** (`RD/collect/census_table.txt` [`37f35c3d`]; EXPLORATORY, n = 64 games per arm). It was
     stopped after 63.7 min to free the host for the pilot, which leaves no rows. Read from the journal, all 64
     first-wave games, prefix ply 65:
@@ -209,6 +211,20 @@ named here.
     - one threefold-ended game, under in_tree_twofold;
     - 62 against 61 plies in the same wall time.
     It cannot show per-row stored targets or the SF standing.
+    - **It cannot be read in either direction.** It has too few events, and they are too clustered:
+      - positions with a repeating child: 10 against 18;
+      - solved DRAW: 4 of 6 against 1 of 15;
+      - mean target mass: 0.375 against 0.718.
+    - The 15 in-tree children are not independent. Five are one game's walk into its threefold, at plies 58 to 62,
+      with mass 0.88 to 1.00. The rest come mostly in runs of two or three plies from three other games.
+    - Under the in-tree rule these children are searched, not solved. High mass on them is legitimate when the repeat
+      is the best move.
+    - This bullet governs the sealed `RD/collect/README.md` and `RD/collect/census_table.txt`, which are not edited
+      or re-sealed. Where they report these numbers without this caveat, this bullet applies.
+    - Docstring discrepancy: `RD/collect/census_journal_rebuild.py` says a finished game's rebuilt moves "must equal"
+      its `games.jsonl` moves, but its assert checks only a prefix match. It is sealed, so it is noted here rather
+      than edited. A re-check found exact equality, by length and by content, for all 7 finished games (4 any, 3
+      in_tree).
 - **The openings are not a first-move slice.** The registered command samples 3,200 openings from the whole
   `eval.pgn` (sha256 `067675c2…`): book-weighted, seeded by 2026120181, deduplicated
   (`scripts/arena_standard.py` `load_paired_openings`).
