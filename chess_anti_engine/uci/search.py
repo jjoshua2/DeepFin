@@ -719,6 +719,9 @@ class SearchWorker:
   # fallback reads the cached prior; without the key a failure on a NEW
   # position (before its root eval) picked a move from the PREVIOUS root.
         self._root_pol_key: str | None = None
+  # Whether `_root_wdl_logits` carries the Syzygy root probe: the fresh-eval
+  # fallback caches an unprobed one, which a kept cache (#1729) can hand on.
+        self._root_wdl_tb_probed = False
         self._last_gumbel_action_idx: int | None = None
   # Best-move stability across chunks, for the complexity gate on the early abort
   # (see ``_abort_ready``). Reset at the start of every search.
@@ -2325,6 +2328,7 @@ class SearchWorker:
         self._root_pol_logits = None
         self._root_pol_key = None
         self._root_wdl_logits = None
+        self._root_wdl_tb_probed = False
         self._last_gumbel_action_idx = None
         self._walker_cboard = None
         self._pucv_cboard = None
@@ -2631,7 +2635,15 @@ class SearchWorker:
         self._sync_tree_growth_step()
         self._root_id = rid
         self._tree_fen = b.fen()
+        # No move: the same root, board and history (an identical `position`
+        # re-sent). Its root NN eval still holds -- the at-once answer's
+        # `root_policy` tier (#1729); everything else is re-derived as before.
+        kept = (self._root_pol_logits, self._root_wdl_logits, self._root_pol_key,
+                self._root_wdl_tb_probed)
         self._invalidate_root_caches()
+        if not moves and kept[2] == self._tree_fen:
+            (self._root_pol_logits, self._root_wdl_logits, self._root_pol_key,
+             self._root_wdl_tb_probed) = kept
         return True
 
     def _resolve_pending_compaction(
@@ -2839,6 +2851,14 @@ class SearchWorker:
         call per chunk and lets us share the encoding across chunks.
         """
         if self._root_pol_logits is not None and self._root_wdl_logits is not None:
+            if tb_probe is not None and not self._root_wdl_tb_probed:
+                # Cached without the probe (the fresh-eval fallback's eval,
+                # kept across an identical position): probe it now, so the
+                # search's root starts from TB truth like a fresh eval's.
+                wdl_np = np.asarray(self._root_wdl_logits, dtype=np.float32).copy()
+                tb_probe.apply([CBoard.from_board(board)], wdl_np)
+                self._root_wdl_logits = wdl_np
+                self._root_wdl_tb_probed = True
             return
         xs = np.empty(
             (1, input_plane_count(self._cfg.input_extra_features), 8, 8),
@@ -2861,6 +2881,7 @@ class SearchWorker:
         self._root_pol_logits = pol_np
         self._root_wdl_logits = wdl_np
         self._root_pol_key = board.fen()
+        self._root_wdl_tb_probed = tb_probe is not None
 
     def _root_eval(
         self, xs: np.ndarray, rels: np.ndarray | None,
@@ -3517,12 +3538,13 @@ class SearchWorker:
     def _reset_tree_keep_root_eval(self, board: chess.Board) -> None:
         """Drop the tree mid-search but keep this position's cached root eval
         (the fallback move and the next chunk's priors need it)."""
-        pol, wdl, key = self._root_pol_logits, self._root_wdl_logits, self._root_pol_key
+        pol, wdl, key, probed = (self._root_pol_logits, self._root_wdl_logits, self._root_pol_key,
+                                 self._root_wdl_tb_probed)
         self.reset_tree()
         self._tree_fen = board.fen()
         if key == board.fen():
             self._root_pol_logits, self._root_wdl_logits = pol, wdl
-            self._root_pol_key = key
+            self._root_pol_key, self._root_wdl_tb_probed = key, probed
 
     def _chunk_abandon_event(
         self, stop_event: threading.Event, abandon_on_stop: bool,
@@ -3616,7 +3638,8 @@ class SearchWorker:
         labels: list[str] = [str(lab) for lab in getattr(pool, "_labels", ())]
         failed_k = labels.index(exc.label) if exc.label in labels else -1
         primary_shares_device = failed_k == 0
-        pol, wdl, key = self._root_pol_logits, self._root_wdl_logits, self._root_pol_key
+        pol, wdl, key, probed = (self._root_pol_logits, self._root_wdl_logits, self._root_pol_key,
+                                 self._root_wdl_tb_probed)
         self._rpg_pool = None
         evals = list(self._rpg_pool_evals)
         self._rpg_pool_evals = []
@@ -3678,7 +3701,7 @@ class SearchWorker:
         self._tree_fen = board.fen()
         if key == board.fen():
             self._root_pol_logits, self._root_wdl_logits = pol, wdl
-            self._root_pol_key = key
+            self._root_pol_key, self._root_wdl_tb_probed = key, probed
         self._flush_device_notes()
 
     def _classic_evaluator(self) -> Any:
@@ -4847,10 +4870,11 @@ class SearchWorker:
             # Convert an RPG-shaped tree once for this restricted search.
             # Later classic chunks must retain their own tree progress. Keep
             # the current root heads for the declined-root prior fallback.
-            pol, wdl, key = self._root_pol_logits, self._root_wdl_logits, self._root_pol_key
+            pol, wdl, key, probed = (self._root_pol_logits, self._root_wdl_logits,
+                                     self._root_pol_key, self._root_wdl_tb_probed)
             self.reset_tree()
             self._root_pol_logits, self._root_wdl_logits = pol, wdl
-            self._root_pol_key = key
+            self._root_pol_key, self._root_wdl_tb_probed = key, probed
         _rate_nodes_before = self._tree_node_count()
         _rate_t0 = time.monotonic()
         self._pre_expand_root_for_pool(
@@ -5468,7 +5492,7 @@ class SearchWorker:
             allowed_root_indices_batch=[allowed_root_indices],
             allow_terminal_root_shortcuts=allow_terminal_shortcuts,
             tb_probe=tb_probe,
-            pre_wdl_logits_tb_probed=True,
+            pre_wdl_logits_tb_probed=self._root_wdl_tb_probed,
             witness_stop_fn=witness_stop_fn,
             target_batch=self._minibatch_size,
   # C17: without this the classic-Gumbel UCI path (`--walkers 1`) runs the

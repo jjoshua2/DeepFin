@@ -1912,7 +1912,16 @@ class Engine:
         deadline after ``age_s`` (the time since the `go` arrived), never less
         than `_GO_WAIT_STOP_FLOOR_S` (capped at the share a fresh `go` would
         wait); 0 (park at once) when no more than that is left. No clock:
-        `_GO_WAIT_NO_CLOCK_S`."""
+        `_GO_WAIT_NO_CLOCK_S`.
+
+        A live search whose go is already answered (#1726) is usually only
+        exiting, with no stop latency to cover; one the watchdog answered may
+        still be inside a chunk, which the bound below covers too. An aged go
+        too short to search after a stop-floor join still waits for it, up to
+        what is left of its deadline less the stop floor, kept for the reply. Joined, the
+        worker is free and the go answers at once from the tree, the prior or
+        a fresh eval (`_answer_clock_exhausted`), not the busy-worker
+        fallback's first legal move."""
         try:
             limits = limits_from_go(
                 cmd.args, side_to_move_is_white=self._board.turn == chess.WHITE,
@@ -1933,6 +1942,8 @@ class Engine:
         # deadline would wait: with no age the budget is exactly the old one.
         stop_floor_s = min(_GO_WAIT_STOP_FLOOR_S, _GO_WAIT_MAX_SHARE * deadline_s)
         if age_s > 0.0 and left_s - stop_floor_s < _MIN_DEADLINE_MS / 1000.0:
+            if self._live_search_answered():
+                return max(0.0, left_s - stop_floor_s)
             # Even a join of the stop floor would leave less than the minimum
             # search: park the live search now (silenced, never answered for
             # this `go`) and answer from the busy-worker fallback at once.
@@ -1945,6 +1956,14 @@ class Engine:
         # floor, and the share is at most a quarter of left_s (<= left_s - 20 ms
         # from 26.7 ms up): the join always ends with a minimum search left.
         return max(stop_floor_s, budget)
+
+    def _live_search_answered(self) -> bool:
+        """The search thread is alive and its go's bestmove is claimed: by the
+        thread itself (printing it, or past it and exiting) or by the watchdog."""
+        thread = self._search_thread
+        with self._state_lock:
+            return (thread is not None and thread.is_alive()
+                    and self._claimed_gen == self._search_gen)
 
     def _failed_go_fresh_eval_budget_s(self, cmd: CmdGo) -> float | None:
         """A tenth of what is left of this `go`'s clock since receipt (None: no clock).
