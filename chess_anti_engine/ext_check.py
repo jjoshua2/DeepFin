@@ -98,6 +98,8 @@ REQUIRED_MCTSTREE_METHODS: tuple[str, ...] = (
     "reset_compact", "batch_descend_puct_tb",
     # GumbelConfig.repetition_draw (#1581).
     "set_repetition_rule", "get_repetition_rule", "invalidate_repetition_draws",
+    # The collect banks the in-tree rule's carried-tree walks (repetition_reuse_counts).
+    "repetition_walks",
     # The proven-won stop reads the solved pre-pass's priors (#1747).
     "get_children_priors",
 )

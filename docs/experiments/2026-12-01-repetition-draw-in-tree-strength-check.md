@@ -1,4 +1,4 @@
-# Search: in-tree twofold repetition rule (`repetition_draw = in_tree_twofold`, #1581) vs the current rule, 64-sim strength check (registered, not launched)
+# Search: in-tree twofold repetition rule (`repetition_draw = in_tree_twofold`, #1581) vs the current rule, 64-sim strength check (registered; pin amendment 2026-12-04: launch-ready, NOT SCHEDULED after the owner's redirect)
 
 Date: 2026-12-01. Status: registered. Nothing trains. The live run and its yaml are untouched.
 
@@ -71,7 +71,236 @@ changes are tagged "(…, fifth amendment)" where they sit.
 
 The deciding yardstick, its commands, the pre-committed rule, R2d's statistic D and its threshold are unchanged.
 
-**Code pin (to be pinned at launch).**
+**Not scheduled (2026-12-04).** This check is launch-ready but deliberately NOT SCHEDULED on the GPU. After the pin
+amendment below was written, the owner redirected the work. His words: "instead of doing lots of complicated work that
+kind of is a waste either way whether it proves draw rule was problem or not we could generate new data with all our
+improvements and changes for draw rules and not mirror castle positions and anything else you can find and generate
+more data and try training off that and see if it works better? …". The next GPU work is therefore a regenerated
+generation 1 collected with every data-correctness fix on, including `repetition_draw = in_tree_twofold`. That run
+is registered in its own record. The launch command below stays valid for whenever the owner schedules this check.
+
+**Pin amendment (2026-12-04, pre-launch).** This amendment does what the launch gate asks for. It is tagged "(pin
+amendment)" where it changes a passage below. The design, the deciding yardstick, the pre-committed rule, R2d's
+statistic and its threshold are unchanged. There is one exception, labelled as a proposal: recovery replays a failed
+leg instead of resuming it. Its reason is in the recovery item.
+
+Bank: `~/chess-artifacts/operations/rl-repetition-1581-20261204/` (`RD/` below). Its `SHA256SUMS` lists every file
+named here.
+
+- **The commit:** main `6591d9780d15a7623bb34d638eec989760bf5919` (the merge of #1738).
+  - **What it contains:**
+    - #1593, the search option (`685626e01`);
+    - #1622, the `--draw-rule` game rule (`fd27265ab`);
+    - the arena's per-seat `tt_stats()` banking: #1667 (`2f4bf2503`), #1683 (`b06901a12`) and its follow-ups #1692
+      (the pin refusal in `scripts/arena_tt_attribution.py`) and #1696.
+  - **Why this commit:** it is the pin the G1 256-sim read and the G1 depth ladder ran at, with the same extension
+    build. So this check and the add-on 256-sim legs pair with banked numbers on one build.
+  - **What merged into the arena and search paths after #1683.** Search, arena, tablebase and encoding code, first
+    parent of main:
+    - #1686: the Syzygy DTZ draw value in search under threefold;
+    - #1691: the Syzygy 50-move edge at the root, and the rule-off repetition guard in the C board's repetition-free
+      test;
+    - #1616: the opt-in rule-aware rescore, off here;
+    - #1692;
+    - #1648: an opt-in UCI abandon hook, which the arena never passes;
+    - #1696: zeroed bucket padding rows, never read by any result.
+
+    Each of these acts on both seats alike, or not at all on this path. None changes what the arm or the control
+    is: one search option, `repetition_draw`, on one file.
+  - **From `6591d9780` to main `26b632c44`** (the base of this amendment), only `chess_anti_engine/uci/` changed,
+    plus one new read-only tree getter (`MCTSTree.get_children_priors`, used by UCI). So the arena path at the pin
+    is the arena path at `26b632c44`. Main has since merged #1769, an inference-dispatcher change that sits off this
+    path under `--compile off`. The launcher runs the pin either way.
+- **The extension.** `chess_anti_engine/mcts/_mcts_tree.cpython-310-x86_64-linux-gnu.so` in the worktree
+  `~/projects/chess-worktrees/g1-depth256-pin-6591d9780` (clean, HEAD = the commit above):
+  - sha256 `812f36f1067ffab67b6354d9e4e4f14f447cc3dc9c5d2c490b50c37ddd00ca84`;
+  - GNU build-id `079dea21858b13195f9ba850be873c4a296774c9`.
+
+  The launcher refuses any other build (exit 95).
+- **R2d banking:** the arena's own `tt_stats_per_seat` result-row field at that commit
+  (`scripts/arena_standard.py:4757`). There is no wrapper and no flag.
+- **Read-only.** The banking only reads `tt_stats()` around each seat's `pick_moves_for_boards` call
+  (`scripts/arena_standard.py:2088-2108`, `_seat_search`; `chess_anti_engine/utils/seat_tt_stats.py:97-116`,
+  `SeatTTStats.call`): a snapshot before and after, no reset and no RNG draw. The call's arguments and return value
+  pass through untouched.
+- **The exact commands.** Both legs, the pool, R2d and the endings reading are "The ONE deciding yardstick", the R2d
+  command and the endings command below, unchanged, with:
+  - `$SL` = `~/chess-artifacts/operations/rl-run1-pilot/sl_base.pt` (sha256 `a39f900c…`);
+  - `$OUT` = `~/chess-artifacts/arena-repetition-draw-1581`;
+  - `$TB` = the production Syzygy pair;
+  - `$PIN` = the commit above.
+
+  They run from the pin worktree on `~/projects/chess/.venv/bin/python`.
+  - `RD/launch_1581.sh` runs the two leg commands character for character. Its loop test (case A) checks each leg's
+    argv against the record's command.
+  - `RD/readout_1581.sh` then runs the pool, R2d and the endings commands. Case A checks those too.
+- **The dry run at the pin passed.** The record's commands were run from that worktree with only the allowed
+  substitutions: `$SL` = a tiny 1-layer net, `--games 4`, `--device cpu`, and a scratch `$OUT`. Outputs are in
+  `RD/dryrun/out4/`; each item is in `RD/dryrun/gate_checks.txt` (sha256 in `RD/SHA256SUMS`).
+  - Both legs exit 0.
+  - Each leg's result row carries `tt_stats_per_seat`, with nonzero `searched_moves` for both seats (396 / 397 in
+    leg A, 277 / 277 in leg B) and non-null `counters`.
+  - `probe_hits` summed over both legs and both seats is **175** (> 0), so the counters are live at the pin.
+  - The PGN `WhiteSearch` / `BlackSearch` tags carry each seat's `repetition_draw`, matching the seat's name on 16
+    of 16 seats (`RD/dryrun/seat_tags.txt`).
+  - The R2d command at `--git-sha` = the pin wrote its report: D = 0.0000, missing share 0 on both legs.
+  - The endings reading ran.
+  - The pool refused the CPU rows only for `eval_max_batch_realised is null`. With that one field set in a scratch
+    copy it produced `elo_ci95`. On the GPU that field is set: the depth reads' rows at this pin carry 4096.
+  - The same dry run at main `95b23067e`, kept in `RD/superseded_pin_95b23067e/`, gave identical results.
+- **The option takes effect on the production C path, through the arena's own code.** `RD/proof/proof_cpath.py`
+  runs `scripts/arena_standard.py`'s `main()` at the pin, with each leg's registered flags.
+  - **Substitutions:** `--device cpu`, 4 games, `--max-plies 2`, and an openings file of two lines. The flags and the
+    SL base are otherwise the registered ones.
+  - **What it observes**, without changing it: the C search entry that `pick_moves_for_boards` calls, and the rule
+    code handed to each C tree. If the Python search had run, nothing would have been recorded.
+  - **The position:** #1581's reproduction position, made larger than six men so that Syzygy adjudication does not
+    end it before any search: `6nk/p6p/P6P/8/8/Q7/8/1R5K b - - 0 1`. It is played once with its history
+    `g8f6 h1g1 f6g8 g1h1`, after which Nf6 repeats a game position, and once without history as a control.
+  - **Result** (`RD/proof/proof_table.txt`, identical in both legs). The C trees were set to rule codes 0 and 1:
+
+    | Root (black to move, down a queen and a rook) | Rule | Root value | P_target(Nf6) | Played |
+    |---|---|---|---|---|
+    | with history | `any_twofold` | −0.000 | 1.000 | Nf6 |
+    | with history | `in_tree_twofold` | −1.000 | 0.027 | Nxh6 |
+    | no history | `any_twofold` | −1.000 | 0.000 | Nxh6 |
+    | no history | `in_tree_twofold` | −1.000 | 0.000 | Nxh6 |
+
+    Under the default rule the losing side scores the non-forced repeat as a proven draw and puts all of its target
+    on it. Under the in-tree rule it does not. Without history the rules agree. The PGN tags name each seat's rule.
+  - **What is evidence here.** The field `c_tree_rule_codes` records the rule code that was requested, not the code
+    the C tree ended up holding. A reviewer's mutant that forced code 0 into the tree still recorded [0, 1]. The
+    evidence is the split in value and target above, and the same mutant did collapse that split.
+  - **Scope.** This proof covers cold arena searches only: the PGN tags read `tree_reuse=cold`, because
+    `pick_moves_for_boards` passes no tree. The collect searches carried trees. On that path `in_tree_twofold` also
+    runs `invalidate_repetition_draws`, the rebuild on a rule change, and the TT-donor refusal. None of that is
+    shown here. It is observed separately on the collect path, in `RD/collect/` (see its README).
+- **Collect-path evidence (2026-12-04, CPU, sealed in `RD/SHA256SUMS`).** The regenerated generation relies on
+  this. `RD/collect/README.md` [`ccbe40d7`] has the commands; each run calls `collect_generation` with the
+  fast-volume G1 settings plus `draw_rule threefold`.
+  - **First-ply repro** (`RD/collect/repro_table.txt` [`481da726`]): #1581's position with the history
+    `g8f6 h1g1 f6g8 g1h1`.
+    - any_twofold stores P_target(Nf6) 1.000 and search W−L 0.
+    - in_tree_twofold stores 0.027 and −1.000.
+    - The control line gives −1.000 and 0.000 under both rules.
+  - **Carried trees** (`RD/collect/fortress3_in_tree_twofold/carried_events.jsonl` [`fc2198a1`], `.../carried_summary.json`
+    [`6ef36622`]): a locked-pawn fortress collect with tree reuse on, about 60 plies, 8 games per arm. An
+    observe-only probe walks each reused root's subtree before and after every search.
+
+    | | in_tree_twofold | any_twofold |
+    |---|---:|---:|
+    | rule read back from the C trees | 1 on all 60 calls | 0 on all 60 calls |
+    | `repetition_walks()` | 421 | 0 |
+    | `tt_stats()` context_reject | 10,075 | 3,098 |
+    | DRAW marks that became pre-root repeats after the carry | 480 | 217 |
+    | reverted (405 re-expanded in the same call, 3 unvisited) | 408 | 0 |
+    | kept: a genuine threefold (third occurrence), never expanded | 72 | n/a |
+    | **kept: a twofold** | **0** | 217 (correct under that rule) |
+
+    - The invalidation walk deliberately keeps a leaf that is also terminal under the in-tree rule, which is what a
+      third occurrence is.
+    - context_reject is not an in-tree signature, neither as a count nor as a ratio. In the fortress collect every
+      TT probe hit was rejected in both arms: context_reject equals probe_hits and reuse is 0 (in_tree 10,075 of
+      10,075, any 3,098 of 3,098). So the 10,075 against 3,098 measures probe volume, not the in-tree donor refusal.
+  - **Truncated census** (`RD/collect/census_table.txt` [`37f35c3d`]; EXPLORATORY, n = 64 games per arm). It was
+    stopped after 63.7 min to free the host for the pilot, which leaves no rows. Read from the journal, all 64
+    first-wave games, prefix ply 65:
+    - positions with a repeating child: 0.32 % under any_twofold, 0.57 % under in_tree_twofold;
+    - carried-root repeating children solved DRAW: 4 of 6 under any_twofold, 1 of 15 under in_tree_twofold (that one
+      a genuine threefold);
+    - one threefold-ended game, under in_tree_twofold;
+    - 62 against 61 plies in the same wall time.
+    It cannot show per-row stored targets or the SF standing.
+    - **It cannot be read in either direction.** It has too few events, and they are too clustered:
+      - positions with a repeating child: 10 against 18;
+      - solved DRAW: 4 of 6 against 1 of 15;
+      - mean target mass: 0.375 against 0.718.
+    - The 15 in-tree children are not independent. Five are one game's walk into its threefold, at plies 58 to 62,
+      with mass 0.88 to 1.00. The rest come mostly in runs of two or three plies from three other games.
+    - Under the in-tree rule these children are searched, not solved. High mass on them is legitimate when the repeat
+      is the best move.
+    - This bullet governs the sealed `RD/collect/README.md` and `RD/collect/census_table.txt`, which are not edited
+      or re-sealed. Where they report these numbers without this caveat, this bullet applies.
+    - Docstring discrepancy: `RD/collect/census_journal_rebuild.py` says a finished game's rebuilt moves "must equal"
+      its `games.jsonl` moves, but its assert checks only a prefix match. It is sealed, so it is noted here rather
+      than edited. A re-check found exact equality, by length and by content, for all 7 finished games (4 any, 3
+      in_tree).
+- **The openings are not a first-move slice.** The registered command samples 3,200 openings from the whole
+  `eval.pgn` (sha256 `067675c2…`): book-weighted, seeded by 2026120181, deduplicated
+  (`scripts/arena_standard.py` `load_paired_openings`).
+  - **First moves** (`RD/design/openings_hist.json`):
+
+    | First move | Openings |
+    |---|---:|
+    | e2e4 | 1,221 |
+    | d2d4 | 1,122 |
+    | g1f3 | 338 |
+    | c2c4 | 275 |
+    | f2f4 | 45 |
+    | g2g3 | 43 |
+    | e2e3 | 35 |
+    | b2b4 | 31 |
+    | b1c3 | 28 |
+    | b2b3 | 26 |
+    | c2c3 | 12 |
+    | d2d3 | 12 |
+    | h2h3 | 9 |
+    | a2a3 | 2 |
+    | g2g4 | 1 |
+
+  - **Other facts:** all 3,200 openings are unique positions; 2,973 have 16 plies and 227 have 4.
+  - So this check's openings differ from the G1 depth reads' slice (EVAL rows 0–999, 1.d4 / 1.c4 with no 1.e4). The
+    registration is not changed.
+- **Recovery: a proposed change, for the reviewer to accept or reject before launch.**
+  - **Change:** a leg that fails or times out is set aside automatically into `$OUT/aborted_<ts>_<leg>/` and
+    replayed from its first game, without `--resume`.
+  - **A stopped leg is different.** A leg stopped by TERM exits 143 and stays PARTIAL. The next launch refuses with
+    exit 87 until an operator moves it aside by hand, and the replay then starts from its first game.
+  - **Status:** accepted by the non-author review of #1776.
+  - **Reason:** `--resume` keeps the games the killed process had already finished. Those games are biased towards
+    short games, by survivorship. The project measured this on #1444's resume: 91.6 plies and 0.93 decisive for kept
+    games, against 186.1 plies and 0.57 decisive for the same openings played through. A replay draws no such
+    sample.
+  - **Cost:** at most one leg's GPU time, about 1.3 h, and only if a leg fails.
+  - **If the reviewer rejects it:** the launcher's relaunch line takes `--resume` instead, as the record's "Cost and
+    recovery" reads.
+- **Launch machinery:** `RD/launch_1581.sh`, built from the nets template (#1768).
+  - **Guards:** the GO file `RD/RD1581_GO`, which must hold exactly `design=registered-12-01`; the pin, clean-tree
+    and extension checks; STOP; fast-volume custody; the GPU-time cap of 16,200 s (4.5 h, against the registered
+    ≈ 2.5 h); the projection from leg A; leg A's GPU-memory peak against 31,000 MiB; card idle; host RAM. Every exit
+    code is listed in the header.
+  - **The sampler race fix:** the nvidia-smi sampler starts only after the leg's arena log shows
+    `gpu_gate: arena_standard: OK`, and it is reaped at the end of the leg.
+  - **The no-look rule:**
+    - Only the full 12,800 games are read.
+    - No scores go into the timeline.
+    - `RD/readout_1581.sh` refuses while the launcher is alive and refuses an incomplete run.
+    - A STOP is only for an external reason, written to `$OUT/STOP_REASON` before any read.
+  - **Tests** (all in `RD/tests/RESULTS.txt` [`7ef914dd`], listed in `RD/SHA256SUMS`):
+    - `RD/tests/loop_tests_1581.sh` passes 58 of 58 checks on the sealed files.
+    - A CPU smoke of the launcher passed: both legs on the tiny net, gate passed, the sampler started after it.
+    - `RD/tests/mutants_1581.sh` was run on the sealed files: 16 KILLED, 0 SURVIVED, 0 BROKEN. Its 16 mutants cover
+      12 of the launcher (sampler before the gate, `--resume` added, the arm flag dropped from leg A, legs
+      reordered, projection, cap, GPU-memory check, failed-row check, set-aside, extension check, inexact GO, STOP
+      ignored) and 4 of the readout (live guard, launcher exemption, partial read, the R2d pin).
+    - The mutant that would turn the run into a null comparison, `arm_flag_dropped_leg_A`, is killed by one check
+      only: case A's `leg A argv is the record's command` (bad = 1). Nothing else in the launcher would catch it at
+      run time. After a run, each game's PGN `WhiteSearch` / `BlackSearch` tag names its seat's rule.
+    - Had any mutant survived or broken, the launcher would not have been called launch-ready until it was killed.
+  - **Launch command** (the operator):
+
+    ```bash
+    B=$HOME/chess-artifacts/operations/rl-repetition-1581-20261204
+    echo "design=registered-12-01" > $B/RD1581_GO
+    env -u CUDA_VISIBLE_DEVICES setsid nohup $B/launch_1581.sh > $B/launch.out 2>&1 < /dev/null &
+    ```
+
+  - **Cost:** about 2.5 GPU-h, with a cap of 4.5 h. Expected peak about 7.6 GiB: the defaults are 128 concurrent
+    games and eval batch 4096, as in the ladder's 64-sim legs at this pin, which peaked at 7,459–7,691 MiB.
+- **The search-level reach amendment** (2026-12-01, "Reach") is already committed above. With this amendment, both
+  items the launch gate names are on main once it merges.
+
+**Code pin (pinned by the pin amendment above: `6591d9780`).**
 - #1593 (the search option) merged into main on 2026-12-02 as `685626e01` (PR head `1a29b43d0`).
 - #1622 (the `--draw-rule` game rule) merged into main on 2026-12-03 UTC as `fd27265ab` (PR head `313615232`)
   (amended 2026-12-03; it read "is still open").
@@ -475,6 +704,9 @@ It needs its own record with the exact commands before any collect compute.
   Relaunch the same leg's command **with `--resume` appended**. It checks the log's recorded settings (a mismatch,
   including another `--draw-rule`, is refused), keeps the finished pairs and plays only the rest. Without `--resume`
   an existing log is refused.
+  (Pin amendment, accepted in review.) Instead, the launcher sets a failed or timed-out leg aside and replays it from
+  its first game. A TERM-stopped leg exits 143 and is set aside by hand: the next launch refuses with exit 87 until
+  then. A resume keeps games biased short by survivorship; see the pin amendment.
   Production is unaffected whatever the verdict, because the default stays `any_twofold` until a separate change.
 
 ## Bank
