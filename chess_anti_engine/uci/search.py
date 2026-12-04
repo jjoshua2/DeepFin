@@ -2841,7 +2841,30 @@ class SearchWorker:
                 hashfull=None,
                 seldepth=len(short.pv),
             )
+            if self._kept_tree_can_follow():
+                self._emit_kept_tree_lines_after(info_cb, board, short, deadline, None)
         return short
+
+    def _kept_tree_can_follow(self) -> bool:
+        """A MultiPV answer that bypassed the search has a kept tree of this
+        position to draw lines 2..N from (`run` drops a tree of another one)."""
+        return self._multi_pv > 1 and self._tree is not None and self._root_id is not None
+
+    def _emit_kept_tree_lines_after(
+        self, info_cb: InfoCallback, board: chess.Board, short: SearchResult,
+        deadline: Deadline, allowed_root_indices: set[int] | None,
+    ) -> None:
+        """MultiPV 2..N after an answer that bypassed the search (a mate in one
+        on the board, the root tablebase shortcut; #1728). A tree kept from an
+        earlier search of this same position -- an analysis `go infinite`,
+        then a limited `go` -- holds searched scores for other root moves, and
+        #1713's rule prints them: the moves that tree visited, ranked after the
+        answer, at the answer's node count; none for a move it never searched."""
+        self._seldepth = 0
+        self._emit_pv_info(
+            info_cb, board, 0.0, short.nodes, deadline.elapsed_ms(), self._tb_probe,
+            allowed_root_indices=allowed_root_indices, after_line=short.bestmove_uci,
+        )
 
     def _ensure_root_eval_cached(self, board: chess.Board, tb_probe) -> None:
         """Cache root NN eval once per search.
@@ -4827,12 +4850,24 @@ class SearchWorker:
             )
 
         if allow_terminal_shortcuts:
-            # Answered before any search: no tree, so a MultiPV go prints only
-            # this line (no other move has a score; #1728, #1713's rule).
+            # Answered without searching (a limited go only: open-ended ones
+            # search). Under MultiPV the lines after it come only from a tree
+            # kept from an earlier search of this same position; with none,
+            # no other move has a score and only this line prints (#1728,
+            # #1713's rule). `Engine` prints the line itself when we do not.
             mate = _try_immediate_checkmate(
                 board, allowed_root_indices=allowed_root_indices,
             )
             if mate is not None:
+                if info_cb is not None and self._kept_tree_can_follow():
+                    info_cb(
+                        nodes=mate.nodes, elapsed_ms=deadline.elapsed_ms(),
+                        score_cp=mate.score_cp, pv=mate.pv, tbhits=mate.tbhits,
+                        score_mate=mate.score_mate, multipv=1, wdl=None,
+                    )
+                    self._emit_kept_tree_lines_after(
+                        info_cb, board, mate, deadline, allowed_root_indices,
+                    )
                 return mate
 
         short = (

@@ -989,8 +989,8 @@ _MATE_IN_ONE_1728 = "r1n2knr/pp1Qppb1/6pp/1P5q/P2p4/N2bPP1P/2PB4/R3K1NR w KQ - 6
 
 @pytest.mark.parametrize("go", ["go depth 6", "go movetime 300"])
 def test_a_mate_in_one_under_multipv_prints_its_one_scored_line(out: _Out, go: str) -> None:
-    """#1728 (documented, not a defect): a mate in one on the board is played
-    before any search -- no tree, so under MultiPV 3 no other move has a score
+    """#1728: under a limited go, a mate in one on a FRESH position is played
+    without searching -- no tree, so under MultiPV 3 no other move has a score
     and the go prints one line: `multipv 1`, `nodes 1`, `score mate 1`. The
     same rule as a carried mate's block (#1713): no line without a score."""
     engine = Engine(_mate_worker(1, fen=_MATE_IN_ONE_1728))
@@ -1004,6 +1004,42 @@ def test_a_mate_in_one_under_multipv_prints_its_one_scored_line(out: _Out, go: s
         assert " nodes 1 " in pv_lines[0]
         assert " score mate 1 " in pv_lines[0]
         assert pv_lines[0].endswith(" pv d7d8")
+    finally:
+        engine.close()
+
+
+@pytest.mark.parametrize("go", ["go depth 6", "go movetime 300", "go nodes 5000"])
+def test_a_mate_in_one_on_a_kept_tree_prints_that_trees_searched_lines(
+    out: _Out, go: str,
+) -> None:
+    """#1728 review: a `go infinite` searches a mate-in-one root (an open-ended
+    go takes no shortcut) and keeps its tree; a limited `go` on the same
+    position then answers the mate without searching. Lines 2..3 are owed
+    (#1713: up to k lines, the moves the tree visited, real scores only):
+    they come from the kept tree, ranked after the mate, at its node count.
+    Main printed the mate's line alone."""
+    engine = Engine(_mate_worker(1, fen=_MATE_IN_ONE_1728))
+    try:
+        engine.dispatch(parse_command("setoption name MultiPV value 3"))
+        engine.dispatch(parse_command(f"position fen {_MATE_IN_ONE_1728}"))
+        engine.dispatch(parse_command("go infinite"))
+        until = time.monotonic() + 60.0
+        while not any(" multipv 3 " in ln for ln in list(out.lines)):
+            assert time.monotonic() < until, out.text()
+            time.sleep(0.02)
+        engine.dispatch(parse_command("stop"))
+        assert len(out.wait_bestmoves(1, timeout=60.0)) == 1, out.text()
+        seg, best = _go(engine, out, _MATE_IN_ONE_1728, go)
+        pv_lines = [ln for ln in seg if " pv " in ln]
+        assert best == "d7d8"
+        assert [_parse_info(ln)["multipv"] for ln in pv_lines] == [1, 2, 3], seg
+        assert " score mate 1 " in pv_lines[0]
+        assert pv_lines[0].endswith(" pv d7d8")
+        heads = [_parse_info(ln)["pv"][0] for ln in pv_lines[1:]]
+        assert "d7d8" not in heads, seg
+        assert len(set(heads)) == 2, seg
+        assert all(" nodes 1 " in ln for ln in pv_lines), seg
+        assert all(" score cp " in ln or " score mate " in ln for ln in pv_lines[1:]), seg
     finally:
         engine.close()
 
