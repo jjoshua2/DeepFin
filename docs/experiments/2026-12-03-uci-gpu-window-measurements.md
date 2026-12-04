@@ -1,6 +1,6 @@
 # UCI engine GPU-window measurements (2026-12-03 to 12-04)
 
-- **What this is.** An index of the UCI engine readings banked in nine GPU windows. They ran between fast-volume
+- **What this is.** An index of the UCI engine readings banked in ten GPU windows. They ran between fast-volume
   stages, one engine process at a time, with the SL base (`a39f900c…`) under default UCI options unless a line says
   otherwise.
 - **What it is not.** These are engine correctness, latency and speed readings, not RL-loop measurements. The RL-loop
@@ -10,8 +10,8 @@
 - **Source.** Every number is copied from the bank.
 - **Pre-review heads.** Windows 6–8 measured the PR heads before review. #1730, #1733 and #1734 then took 1 / 3 / 4 more
   PR commits before merging, including a code change in #1733 (`fd39ffe46`). Window 9 re-ran only the #1727 / #1734,
-  #1735 and #1732 / #1736 cells on main. **The merged #1730 and #1733 code has not been re-measured on the GPU:** that is
-  an open GPU debt.
+  #1735 and #1732 / #1736 cells on main. Window 10 (B) re-measured the merged #1730 and #1733 code on main `793b63b88`,
+  which closes that debt.
 
 **Bank:** `~/chess-artifacts/operations/uci-gpu-window-20261203/`. Manifest `~/chess-artifacts/operations/uci-gpu-window-20261203/SHA256SUMS` [`763cec16`]
 (456 files; it verifies). The plans, commands and readings are in `~/chess-artifacts/operations/uci-gpu-window-20261203/README.md` [`50c8b92a`].
@@ -162,3 +162,160 @@ Judged by `w9_check_a.json` [`4e8252c8`], `w9_check_b.json` [`15e302c6`], `w9_ch
   - 0 `first_legal` in 681 gos at 0.3 s + 0 and 600 gos at 0.1 s + 10 ms (95 % upper bounds 0.44 % / 0.50 %);
   - fresh-eval max 15.7 ms against the 20 ms deadline;
   - control (window 6, `144ab050a`): 1 / 600.
+
+## Window 10 (12-04, 06:05–11:45 and later): the #1739 crash A/B, merged #1730 / #1733 re-measured, #1740 / #1749 / #1748 fixes, and the #1755 reproducer
+
+**Where the text lives.** Window 10's account is in `~/chess-artifacts/operations/uci-gpu-window-20261203/WINDOW10.md` [`WINDOW10_STAMP`], with its own
+manifest `~/chess-artifacts/operations/uci-gpu-window-20261203/SHA256SUMS.w10` [`W10SUMS_STAMP`] (W10SUMS_COUNT files). `README.md` and `SHA256SUMS`
+still hold the bytes stamped above.
+- **Why a separate file:** the coordinator first told the measurement agent to edit the stamped README. That edit was
+  reverted, and both hashes are unchanged.
+- **Cores:** kept outside the bank, in `uci-w10r-cores/` beside it under `operations/`, with their hashes listed below.
+- **Counts:** every count below was recomputed from the per-session files and summaries cited, not copied from
+  `WINDOW10.md`.
+
+### A. #1739 / #1743: the fix did NOT prevent the SIGSEGV after `quit`
+- **Arms.** The window-9 long kept-TB session (266 gos, MultiPV 3, production Syzygy pair), ended by `quit`, under
+  `python -X faulthandler -m chess_anti_engine.uci`. One session at a time.
+  - **Control:** `d489dde0e`, main just before #1743.
+  - **Head:** `88f98f3ac`, which contains #1743. It also contains #1746 (the #1741 fix), so the two arms differ by two
+    merges.
+- **The registered rule** (PR #1743 review comment 7406697004):
+  - run the control until ≥ 3 crashes or a 90-minute cap;
+  - run the head for ≥ 3·n0 sessions if the control reached 3 crashes in n0 sessions, otherwise for as many sessions
+    as the control ran;
+  - the head needs 0 crashes.
+- **Counts** (`w10_ctl/sessions.jsonl` [`4719ad2d`], `w10_head/sessions.jsonl` [`1326b593`]):
+
+  | arm | commit | sessions | crashes (rc −11) |
+  |---|---|---|---|
+  | control | `d489dde0e` | 79 (90-minute cap) | 0 |
+  | head | `88f98f3ac` | 68 of 79 planned | **1** (s031) |
+
+  - The remaining 11 head sessions were dropped on the coordinator's instruction, because the head had already failed.
+  - Every session ran 266 gos.
+  - The control never reached 3 crashes, so there is no n0, and **the registered rate comparison is not decided**.
+  - The head's 0-crash requirement is broken by s031.
+- **Where s031 crashed** (`w10_head/s031/stderr.log` [`dde331e6`], faulthandler dump):
+  - "Current thread" is main, inside `eng.close()` (`__main__.main:2249` → `engine.close` → `search.close` →
+    `inference_dispatcher.close` → `wedge.join_unless_wedged` → `await_os_thread_exit`). Main was waiting for the
+    CUDA owner thread's OS thread to exit.
+  - That is **before the exit handler**: the engine never reached atexit, and #1743's change acts only after that
+    point. So #1743 cannot prevent this crash.
+  - This record never named #1743 as the fix. **The coordinator's earlier report of #1743 as the fix was wrong.**
+- **Which thread "Current thread" names.** A CPU test on the same interpreter (venv Python 3.10.12):
+  - when main faults, it is labelled "Current thread" (`w10_fh_label/out_main.txt` [`94cdff37`]);
+  - a fault on a thread with no Python thread state labels no thread "Current thread" (`w10_fh_label/out_native.txt` [`4111d81b`],
+    `w10_fh_label/out_ended.txt` [`fca4394f`]).
+
+  So on this build, s031's faulting OS thread held main's thread state.
+
+### B. Merged #1730 / #1733 re-measured on `793b63b88`: closes the pre-review-heads debt
+Windows 6 and 7 measured the pre-review heads. This re-measures the merged code on main `793b63b88`, in the same cells.
+- **#1730, window 6's cell** (`w10b_w6_summary.json` [`9e7c5d0b`]): 1,800 gos at 2 s + 20 ms under 16 busy loops.
+  - **0 `first_legal`** in 1,800, 0 flags, 0 moves with < 10 ms left.
+  - 11 gos found a live search; 0 parked, max wait 0.13 ms.
+- **#1733, window 7's tiny cell** (`w10b_w7_summary.json` [`f0eff4c7`]): `go wtime 1` after the re-sent position on 200
+  roots.
+  - `root_policy` 114, `tree` 83, `mate_in_one` 3: **0 `first_legal` in 200**. On the pre-review head, the 3 mate-in-one
+    roots were `first_legal`.
+  - Kept vs fresh evaluation on a second instance: **342 / 342 match**.
+  - 0 illegal moves; the mate played on 60 / 60 mate-in-one gos.
+
+### C. #1740 / #1745: pass, with a caveat (issue closed)
+Source: `w10c_summary.jsonl` [`5c764414`]. Head `793b63b88` (contains #1745), control `88f98f3ac`.
+- **Head:**
+  - the #1740 restricted go `go movetime 100 searchmoves e2b5 f6d4` printed a line on 20 / 20, kept its bestmove inside
+    searchmoves on 20 / 20, with 0 watchdog answers and a max of 3.68 ms;
+  - a KRvK restricted root answered `nodes 1 tbhits 1` on 20 / 20.
+- **Control:** the stall recurred once, on the first restricted go after the full kept-TB pass (1 watchdog,
+  `root_policy`, no line). That is 3 of 3 sessions across windows 9 and 10.
+- **Caveat:**
+  - The 20 in-session repeats after the pass did **not** stall on the control (0 / 20), so the repeats do not reproduce
+    the stall.
+  - On the head, the build go that created the kept searchmoves tree is itself answered from the table, so that tree
+    no longer arises.
+  - The pass therefore rests on the table answer, by construction, not on a reproduced stall that the fix removes.
+
+### D. #1749 / #1753: pass, and the issue's command never takes the gate on the GPU (issue closed)
+Per-go records in `w10d_{m2,a71}_{p1,p2,p3,gate}/`, e.g. `w10d_m2_p1/goes.jsonl` [`4cc3c3c4`]. Head `793b63b88`,
+control `a714b7e2b` (before #1753).
+- **Sizing:**
+  - The measured GPU minimum chunk per process was 17.2 / 14.3 / 14.8 ms on the head and 16.3 / 14.0 / 16.4 ms on the
+    control.
+  - At 10 s + 0.1 s the gate fires only above about 570 ms (the bank's derivation from the gate rule).
+  - So the issue's command took the gate on **0 of 18** gos (9 per commit). Every one answered `a4a5` from the search's
+    own table shortcut (`nodes 1 tbhits 1`).
+- **Mate-in-one root at `go wtime 10`:** c4f7 on 3 / 3 on both commits. The head used `source=mate_in_one`; the control
+  used `source=first_legal`, where the first legal move happens to be the mate.
+- **Exhausted-clock supplement** (`go wtime 10` on the #1740 root and a KRvK root, 3 each; `w10d_a71_gate/goes.jsonl` [`ad550c04`]):
+  - on the #1740 root, the control answered `first_legal` **f6h8** (3 / 3) and the head answered the table move `a4a5`
+    with `source=tablebase` (3 / 3);
+  - on KRvK both commits played d2e3; the control reached it via `first_legal`.
+
+### E. #1748 / #1754: reproduces on `a714b7e2b`, fixed on `793b63b88`
+`go movetime 100` after `ucinewgame` on the issue's three KRvK histories, 3 processes per commit:
+- **`a714b7e2b`:** a4a7 / d8e8 / c5c6 on 3 / 3 each. These are the issue's threefold-allowing moves.
+- **`793b63b88`:** a4a6 / d8d6 / e8e7 on 3 / 3 each, `nodes 1 tbhits 1`.
+
+### F. #1755: the evaluator-rebuild teardown reproducer (main `793b63b88`)
+Each session toggles `EvalCacheEntries` (4096 / 8192) between `go nodes 64` searches. Each toggle tears down the CUDA
+owner thread of the evaluator it replaces.
+- **Arm 1 (registered stop rule: 3 crashes, or 450 teardowns with 0 crashes, or 75 min).**
+
+  | session | toggles | wrappers | result |
+  |---|---|---|---|
+  | s01 | died at the 1st | the passive wrappers | rc −11 |
+  | s02 | 200 | no | rc 0 |
+  | s03 | 200 | no | rc 0 |
+  | s04 | 48 | no | rc 0 |
+
+  - Totals: 449 teardowns, 1 crash, recomputed from `w10r/s0*/session.json` and `uci.jsonl`.
+  - The first teardown in each session closes the startup-built owner: **1 crash in 4**.
+  - Later teardowns close toggle-built owners: **0 crashes in 445**. The 3 quits were clean.
+- **Coordinator's amendment (~11:30 EST, after 1 crash in 401 teardowns):** arm 1 was stopped at about 450 instead of
+  running out its 75 minutes.
+  - **Reason:** both crashes seen so far (s031 and s01) closed a **startup-built** owner, and arm 1 has only one such
+    teardown per session.
+  - **What replaced it:** a gdb reading of the core, and a new exploratory arm 2.
+- **The s01 core, read with gdb** (read-only, CPU; `w10r/s01/stderr.log` [`1e15ef00`], `w10r_core/gdb_pass1.txt` [`7b787e61`],
+  `w10r_core/gdb_pass2.txt` [`95345dac`], `w10r_core/gdb_pass3.txt` [`a6a34807`]):
+  - **The faulting thread is main** (LWP 3394801). The signal in the core is faulthandler's re-raise on that thread.
+  - **The fault:** `PyObject_GetAttr+37` reading `tp_getattro` through an object whose type pointer is −1 (`rbx`
+    0xffffffffffffffff). That is a freed or overwritten Python object on main's heap.
+  - **The old owner thread** (the one being joined) is not among the core's 25 threads: it had already exited.
+  - **The cause of the corruption is NOT established.**
+- **Arm 2 (exploratory):** short sessions with one toggle each, interleaved.
+
+  | cell | sessions | crashes at the toggle |
+  |---|---|---|
+  | W, with the passive wrappers (they allocate in the join window) | 4 | **3** (W02–W04) |
+  | U, without wrappers | 3 | 0 |
+
+  - **Combined with arm 1**, the first teardown of a startup-built owner crashed in **4 of 5** sessions with the
+    wrappers (s01, W01–W04) and in **0 of 6** without them (s02–s04, U01–U03).
+  - Toggle-built owners: 0 of 445.
+  - The cells are tiny: counts only, no inference.
+- **Cores**, outside the bank, recomputed:
+
+  | core | bytes | sha256 |
+  |---|---|---|
+  | `s01/core.3394801` | 3,938,168,832 | `44426713b2a3bbd42172d5a61690b4bf10019b4ee010a2e609c4b2f3ddfeb422` |
+  | `arm2/W02/core.3493111` | 3,926,745,088 | `f270d7985473ff3a47fdfcd85e34e46ee87cd821db11e03adb4c0c371bced506` |
+  | `arm2/W03/core.3504292` | 3,929,821,184 | `a6cb1f0c2821badbb2e244c069c7c1b7ceac30ea85477345bd116890db0da444` |
+  | `arm2/W04/core.3515617` | 3,950,821,376 | `a0f1d88b97980516a281e493ba7d675e2cd324fe6381407d10bf1cbd7d11cc3f` |
+
+- **Arm 3** (`PYTHONMALLOC=debug`, exploratory): **ARM3_PENDING**, running at the time of writing. Its result will be
+  added here before this section is marked ready.
+
+## Open issues and debts after window 10
+- **#1739:** the SIGSEGV after `quit` is not fixed by #1743. PR #1757 ("a clean quit leaves before any device-owner
+  thread is torn down") is open.
+- **#1755:** evaluator rebuilds tear down a CUDA owner thread mid-session.
+- **#1756:** the busy-worker fallback has no mate-in-one or tablebase tier.
+- **#1750:** the first clocked chunk cannot be interrupted. PR #1763 is in review.
+- **#1747:** a root proven through a tablebase-solved child spends its whole clock with 2 walkers.
+- **#1764:** with stdout blocked, end of input on stdin leaves the engine alive.
+- **#1765:** the two answer-at-once gates use two different prices for a minimal chunk.
+- **Still open from earlier windows:** #1721 (cold start) and #1722 (short movetime).
+- **Closed by window 10's re-measurement:** the pre-review-heads debt for #1730 / #1733 (B).
