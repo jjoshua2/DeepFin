@@ -245,8 +245,8 @@ def test_searchmoves_restrict_the_c_root_shortcut(out, fake_c, py_table) -> None
         engine.close()
 
 
-@pytest.mark.usefixtures("out", "py_table")
-def test_root_move_picks_only_among_the_allowed_moves(fake_c) -> None:
+@pytest.mark.usefixtures("out", "py_table", "fake_c")
+def test_root_move_picks_only_among_the_allowed_moves() -> None:
     """``RootTablebase.root_move(allowed=...)`` (#1740): every legal move
     alone is its own answer; all of them is the unrestricted answer; none
     legal (or none at all) is no answer, and the search plays."""

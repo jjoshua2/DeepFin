@@ -2834,6 +2834,8 @@ class SearchWorker:
             return None
         if short is None:
             return None
+        if allowed is not None and not _restricted_tb_answer_is_exact(board, short):
+            return None  # searched, as before #1740: the leaf probe knows the run
         if info_cb is not None:
   # TB-decisive positions get saturated cp; no per-line q to derive
   # a wdl, so we omit the wdl field.
@@ -6383,6 +6385,25 @@ def _allowed_root_indices(board: chess.Board, root_moves: tuple[str, ...]) -> se
             continue
         allowed.add(int(move_to_index(move, board)))
     return allowed
+
+
+def _restricted_tb_answer_is_exact(board: chess.Board, short: SearchResult) -> bool:
+    """A `searchmoves` root answered from the table (#1740) only when the
+    table's win / loss holds for the game as played: the leaf probe's history
+    condition (``CBoard.repetition_free_since_zeroing``, tb_leaf.py) on the
+    position the chosen move reaches. A restricted move can hand the opponent
+    a threefold the table cannot see -- from ``8/8/8/4k3/8/8/3K4/3R4 w - - 0
+    1``, d2e2 e5f6 e2d2 f6e5 d2c2 e5f5, then only c2d2: DTZ -28 for Black,
+    and f5e5 repeats the start a third time. Such a root is searched, as every
+    `searchmoves` root was before; the search's leaf probe applies the same
+    condition. Draws, mates on the board and zeroing moves need no history."""
+    if short.score_mate is not None or abs(short.score_cp) < _TB_WIN_CP:
+        return True
+    child = board.copy()
+    child.push(chess.Move.from_uci(short.bestmove_uci))
+    if child.halfmove_clock == 0:
+        return True
+    return bool(CBoard.from_board(child).repetition_free_since_zeroing())
 
 
 def _try_tb_root_bestmove(

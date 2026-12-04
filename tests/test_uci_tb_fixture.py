@@ -174,7 +174,8 @@ def test_root_shortcut_differential_on_the_fixture() -> None:
 
 def test_engine_subprocess_on_the_fixture(tmp_path: Path) -> None:
     """The real entry point with ``SyzygyPath`` = the fixture: the load line
-    counts its 5 tables, a ``searchmoves`` search reports leaf tbhits, the
+    counts its 5 tables, a ``searchmoves`` search of a 4-man root the 3-man
+    fixture cannot answer (KQvKP; Qxc2 enters KQvK) reports leaf tbhits, the
     root shortcut answers KRvK, and no python-chess Syzygy entry point runs."""
     from chess_anti_engine.uci.selfcheck import _write_tiny_checkpoint
 
@@ -195,7 +196,7 @@ def test_engine_subprocess_on_the_fixture(tmp_path: Path) -> None:
         proc.stdin.write(f"setoption name SyzygyPath value {FIXTURE}\nisready\n")
         proc.stdin.flush()
         _read_until(proc, lines, "readyok", 180)
-        for fen, go in (("8/8/8/4k3/8/8/8/KQ6 w - - 0 1", "go nodes 200 searchmoves b1b5 b1e1"),
+        for fen, go in (("8/8/8/4k3/8/8/2p5/KQ6 w - - 0 1", "go nodes 200 searchmoves b1c2 b1b5"),
                         ("8/8/8/4k3/8/8/8/KR6 w - - 0 1", "go nodes 64")):
             proc.stdin.write(f"position fen {fen}\n{go}\n")
             proc.stdin.flush()
@@ -220,7 +221,7 @@ def test_engine_subprocess_on_the_fixture(tmp_path: Path) -> None:
     tbhits = [int(ln.split(" tbhits ")[1].split()[0]) for ln in infos]
     assert max(tbhits) > 1, tbhits
     best = [ln.split()[1] for ln in lines if ln.startswith("bestmove ")]
-    assert best[0] in ("b1b5", "b1e1"), best
+    assert best[0] in ("b1c2", "b1b5"), best
     want = tbmod.try_tb_root_move(chess.Board("8/8/8/4k3/8/8/8/KR6 w - - 0 1"), str(FIXTURE))
     assert want is not None
     assert best[1] == want[0].uci(), best
@@ -244,9 +245,10 @@ def _searched_score(send, reader, position: str, searchmoves: str) -> int:
 def test_a_searched_tb_root_is_a_proven_win_only_while_the_clock_and_history_allow(
     tmp_path: Path,
 ) -> None:
-    """Production path: `searchmoves` bypasses the root shortcut, so the
-    classic Gumbel search's leaf probe decides the score. The roots are
-    reached by moves from a clock-0 FEN, so the engine knows their run.
+    """Production path, the history a TB result needs. The roots are reached
+    by moves from a clock-0 FEN, so the engine knows their run. Since #1740 a
+    `searchmoves` root is answered from the table only under the leaf probe's
+    history condition; otherwise it is searched and the leaf probe decides.
 
     * KRvK DTZ 23 at clock 40, with a repetition-free 40-ply run: every child
       has clock 41 and a DTZ that fits, so the root is the TB-proven win score
@@ -255,7 +257,9 @@ def test_a_searched_tb_root_is_a_proven_win_only_while_the_clock_and_history_all
       cp 41890 before #1589).
     * Codex's repeat (#1619): after d2e2 e5f6 e2d2 f6e5 d2c2 e5f5, White's
       c2d2 leaves Black a DTZ -28 loss at clock 7 that is a draw, because f5e5
-      repeats the start a third time. It must not search as a proven win."""
+      repeats the start a third time. It must not score as a proven win --
+      neither in the search nor from the root shortcut, which would print the
+      table's win for the one allowed move."""
     from chess_anti_engine.uci.subprocess_client import LineReader
     from chess_anti_engine.uci.subprocess_client import send_line
     from tests.test_uci_smoke import _make_tiny_checkpoint, _spawn_engine
