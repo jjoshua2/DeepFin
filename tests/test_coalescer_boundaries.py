@@ -26,6 +26,7 @@ def prepared(inner, requests, *, max_batch=4, shutdown=True):
     dispatcher = BatchCoalescingDispatcher.__new__(BatchCoalescingDispatcher)
     dispatcher._inner = inner
     dispatcher._max_batch = max_batch
+    dispatcher._compiled = False  # eager inner: the submitter skips the cudagraph bootstrap
     dispatcher._lock = threading.Lock()
     dispatcher._wake = threading.Event()
     dispatcher._wake.set()
