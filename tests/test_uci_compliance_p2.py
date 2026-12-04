@@ -1714,13 +1714,15 @@ def test_a_fen_only_positive_clock_searchmoves_tb_root_is_answered_from_the_tabl
         worker.close()
 
 
-@pytest.mark.parametrize(("position", "handing_back"), [
-    ("5k2/R7/8/8/8/K7/8/8 w - - 0 1 moves a7a4 f8e8 a4a7 e8f8 a7a4 f8e8", "a4a7"),
-    ("4R3/7k/8/8/8/8/8/1K6 w - - 0 1 moves e8d8 h7g7 d8e8 g7h7 e8d8 h7g7", "d8e8"),
-    ("4K2k/8/2R5/8/8/8/8/8 w - - 0 1 moves c6c5 h8g7 c5c6 g7h8 c6c5 h8g7", "c5c6"),
+# `pick`: the DTZ-best of the safe wins (DTZ 23 / 27 / 11). The first safe win
+# in legal order would be a4a8 / d8c8 / e8d8 (#1754 review D, L-1).
+@pytest.mark.parametrize(("position", "handing_back", "pick"), [
+    ("5k2/R7/8/8/8/K7/8/8 w - - 0 1 moves a7a4 f8e8 a4a7 e8f8 a7a4 f8e8", "a4a7", "a4a6"),
+    ("4R3/7k/8/8/8/8/8/1K6 w - - 0 1 moves e8d8 h7g7 d8e8 g7h7 e8d8 h7g7", "d8e8", "d8d6"),
+    ("4K2k/8/2R5/8/8/8/8/8 w - - 0 1 moves c6c5 h8g7 c5c6 g7h8 c6c5 h8g7", "c5c6", "e8e7"),
 ])
 def test_the_root_shortcut_never_hands_back_a_win_by_threefold(
-    out, position: str, handing_back: str,
+    out, position: str, handing_back: str, pick: str,
 ) -> None:
     """#1748 (three sessions from review D): after the history shown, the
     DTZ-best move lets Black complete a threefold, a draw. The shortcut now
@@ -1741,6 +1743,7 @@ def test_the_root_shortcut_never_hands_back_a_win_by_threefold(
         best = next(ln.split()[1] for ln in seg if ln.startswith("bestmove"))
         pv_lines = [ln for ln in seg if ln.startswith("info") and " pv " in ln]
         assert best != handing_back, seg
+        assert best == pick, seg
         assert len(pv_lines) == 1, seg
         assert " nodes 1 " in pv_lines[0], seg
         assert " tbhits 1 " in pv_lines[0], seg
