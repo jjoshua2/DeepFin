@@ -393,7 +393,7 @@ and .4555 vs SL base; U2 49.75% vs F1 and 45.375% vs SL base; SL base vs eight-t
 
 ## Already answered: do not rerun
 
-- **G1 vs BT4 at node odds (independent reference for the +19.2)** ([record](2026-12-03-g1-vs-bt4-independent-reference.md)): registered 12-03, launched 12-03 21:41, **READ 12-04: gain holds vs a code-independent reference (BT4, also a teacher of the SL base), contrast +14.48 [+6.87, +22.10]** (SL +4.9, G1 +19.3 vs BT4 at one node; 8,000 games per leg, 0 unresolved; GPU 9,959 s, peak 30,737 MiB; one crashed-before-any-game chunk replayed). See the Table 1 row. Bank `BT/` (`BT/SHA256SUMS.v2` [`b8af27d5`]).
+- **G1 vs BT4 at node odds — code-independent reference (also a teacher of the SL base) for the +19.2** ([record](2026-12-03-g1-vs-bt4-independent-reference.md)): registered 12-03, launched 12-03 21:41, **READ 12-04: gain holds vs a code-independent reference (BT4, also a teacher of the SL base), contrast +14.48 [+6.87, +22.10]** (SL +4.9, G1 +19.3 vs BT4 at one node; 8,000 games per leg, 0 unresolved; GPU 9,959 s, peak 30,737 MiB; one crashed-before-any-game chunk replayed). See the Table 1 row. Bank `BT/` (`BT/SHA256SUMS.v2` [`b8af27d5`]).
 - **SL base search gain at 64 / 256 / 800 sims?** +848.7 (64 v 1, veto-confounded), +272.4 (256 v 64), +478.0 (800 v 64). Table 1 search-gain rows. A 128-v-64 rerun was started and stopped as a duplicate.
 - **Search headroom over the raw prior (T0, temperature-0 64 v 1)?** +485.8 [+443.2, +540.3] (`t0_head`). Do not use the veto-confounded +849 for this. Table 1.
 - **Head-swap hybrids at 64 sims, F12 and Q50?** Q50: policy +4.3, value −55.2, full −63.2. F12: policy −15.7, value −18.3, full −34.9; additive within noise. Table 1 D4 rows.
