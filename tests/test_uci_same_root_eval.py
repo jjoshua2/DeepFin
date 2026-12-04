@@ -10,11 +10,14 @@ from __future__ import annotations
 import sys
 import threading
 from types import SimpleNamespace
+from typing import Any
 
 import chess
+import numpy as np
 import pytest
 
 import chess_anti_engine.uci.engine as engine_module
+import chess_anti_engine.uci.search as search_module
 from chess_anti_engine.moves import move_to_index
 from chess_anti_engine.uci.engine import Engine
 from chess_anti_engine.uci.protocol import parse_command
@@ -85,3 +88,80 @@ def test_go_wtime_1_on_a_resent_position_answers_from_its_prior(out) -> None:
         assert f"source=root_policy move={_NET_MOVE}" in text
     finally:
         engine.close()
+
+
+_MARK = np.array([-12.0, 12.0, -12.0], dtype=np.float32)  # what the fake probe writes
+
+
+class _MarkingProbe:
+    """A root probe that writes `_MARK` (a TB draw) into every row it is
+    given; it probes no leaf (``max_pieces`` 0)."""
+
+    max_pieces = 0
+    hits = 0
+
+    def reset_counts(self) -> None:
+        self.hits = 0
+
+    def apply(self, cboards: Any, wdl: Any, indices: Any = None, solved_out: Any = None) -> int:
+        del solved_out
+        for i in (range(len(cboards)) if indices is None else [int(j) for j in indices]):
+            wdl[i] = _MARK
+        return len(cboards)
+
+
+def test_a_kept_fresh_eval_reaches_the_search_tb_probed(monkeypatch) -> None:
+    """#1733 review: the fresh-eval fallback caches a root WDL WITHOUT the
+    Syzygy probe. Kept across an identical position, it reached the search as
+    `pre_wdl_logits_tb_probed=True`, so the search skipped its root probe and
+    started from the raw net WDL. The kept eval says whether it was probed,
+    and the search's root WDL is probed either way."""
+    board = chess.Board()
+    worker = _worker()
+    worker.set_tb_probe(_MarkingProbe())
+    seen: list[tuple[Any, bool]] = []
+    real = search_module.run_gumbel_root_many_c
+
+    def recording(*args: Any, **kwargs: Any) -> Any:
+        seen.append((np.array(kwargs["pre_wdl_logits"], copy=True),
+                     bool(kwargs.get("pre_wdl_logits_tb_probed", False))))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(search_module, "run_gumbel_root_many_c", recording)
+    try:
+        worker.run(board.copy(), stop_event=threading.Event(), deadline=Deadline(30_000),
+                   max_nodes=256)
+        assert worker._root_wdl_tb_probed
+        worker.fresh_root_policy_bestmove(board)  # the fallback: one unprobed eval
+        assert not worker._root_wdl_tb_probed
+        assert not np.array_equal(np.asarray(worker._root_wdl_logits).reshape(-1), _MARK)
+        assert worker.advance_root(board.copy(), [])
+        assert not worker._root_wdl_tb_probed  # kept, and still says unprobed
+        seen.clear()
+        worker.run(board.copy(), stop_event=threading.Event(), deadline=Deadline(30_000),
+                   max_nodes=64)
+        assert seen
+        wdl, probed = seen[0]
+        if probed:
+            assert np.array_equal(np.asarray(wdl).reshape(-1), _MARK), wdl
+    finally:
+        worker.close()
+
+
+def test_a_reroot_refuses_an_eval_cached_for_another_board() -> None:
+    """#1733 review M6: the key check is what stops an eval cached for another
+    board from being kept (and then reused for priors with no key check)."""
+    board = chess.Board()
+    worker = _worker()
+    try:
+        worker.run(board.copy(), stop_event=threading.Event(), deadline=Deadline(30_000),
+                   max_nodes=256)
+        other = chess.Board()
+        other.push_uci("e2e4")
+        worker._root_pol_key = other.fen()
+        assert worker.advance_root(board.copy(), [])
+        assert worker._root_pol_logits is None
+        assert worker._root_wdl_logits is None
+        assert worker._root_pol_key is None
+    finally:
+        worker.close()
