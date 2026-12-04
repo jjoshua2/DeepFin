@@ -82,6 +82,7 @@ from .time_manager import (
     GO_IMPLICIT_CAP_MS,
     _DEFAULT_MOVES_REMAINING,
     _MIN_DEADLINE_MS,
+    _MIN_SEARCH_FIXED_MS,
     _OPTIMUM_FRACTION,
     Deadline,
     SearchLimits,
@@ -1537,6 +1538,10 @@ class Engine:
             min_chunk_ms=self._measured_min_chunk_ms(),
         )
         limits = _fit_movetime_limits(cmd.args, limits)
+        min_chunk_ms = self._fastest_min_chunk_ms()
+        unaffordable = _minimal_search_unaffordable(cmd.args, limits, min_chunk_ms)
+        if unaffordable:
+            limits = replace(limits, clock_exhausted=True)
         # Re-sampled after the join and the tree sync: everything spent so far.
         queued_ms = int((self._clock() - go_received_at) * 1000.0)
         if (not limits.clock_exhausted and not limits.ponder and not limits.infinite
@@ -1558,7 +1563,10 @@ class Engine:
                                          queued_ms=queued_ms)
             return
         if limits.clock_exhausted:
-            self._answer_clock_exhausted(cmd.args, search_board, limits, go_received_at)
+            self._answer_clock_exhausted(
+                cmd.args, search_board, limits, go_received_at,
+                unaffordable_chunk_ms=min_chunk_ms if unaffordable else None,
+            )
             return
         self._stop_event = threading.Event()
         self._cancel_event = threading.Event()
@@ -1679,6 +1687,7 @@ class Engine:
     def _answer_clock_exhausted(
         self, args: GoArgs, board: chess.Board, limits: SearchLimits,
         go_received_at: float, *, queued_ms: float | None = None,
+        unaffordable_chunk_ms: float | None = None,
     ) -> None:
         """Answer a clocked `go` at once, without a search: the side to move's
         clock less ``MoveOverheadMs`` and the search slack leaves less than the
@@ -1688,7 +1697,9 @@ class Engine:
         before the watchdog's last moment (`_fit_movetime_limits`, under 48 ms)
         is answered here too: searched, ``go movetime 5`` and ``10`` answered
         10-17 ms past their limit, and from 20 to 47 ms the search raced the
-        watchdog (each lost race a counted fallback).
+        watchdog (each lost race a counted fallback). So is a clocked go whose
+        deadline cannot pay for one minimal chunk on this machine
+        (``unaffordable_chunk_ms``, `_minimal_search_unaffordable`, #1750).
 
         The move is the best thing already known, cheapest first: a mate in
         one, then the root tablebase's move -- a search's own first two
@@ -1759,7 +1770,15 @@ class Engine:
                 or not movetime_alone_too_short
                 or int(clock_ms) - max(0, int(self._options.move_overhead_ms)) < args.movetime_ms
             )
-            if queued_ms is not None:
+            if unaffordable_chunk_ms is not None:
+                _println(
+                    f"info string no time for one search chunk: the "
+                    f"{max(0, int(limits.deadline_ms or 0))} ms deadline and its "
+                    f"{int(_MOVETIME_FINISH_SLACK_MS)} ms finish slack are under one minimal "
+                    f"chunk (the fastest timed: {unaffordable_chunk_ms:.0f} ms) and the per-search cost; "
+                    f"answering at once source={source} move={move}"
+                )
+            elif queued_ms is not None:
                 _println(
                     f"info string go waited {int(queued_ms)} ms behind earlier commands: its "
                     f"{max(0, int(limits.deadline_ms or 0))} ms deadline leaves under the "
@@ -1896,6 +1915,16 @@ class Engine:
                 + (", stopping as soon as a mate in <= "
                    f"{args.mate} is proven" if limits.mate_moves is not None else "")
             )
+
+    def _fastest_min_chunk_ms(self) -> float | None:
+        """The worker's fastest timed minimal chunk, or None (none timed yet,
+        or a worker double without one)."""
+        get = getattr(self._worker, "fastest_min_chunk_ms", None)
+        try:
+            ms = get() if callable(get) else None
+        except Exception:
+            return None
+        return float(ms) if isinstance(ms, (int, float)) and ms > 0 else None
 
     def _measured_min_chunk_ms(self) -> float | None:
         """The worker's predicted wall time of its smallest chunk, or None (not
@@ -4783,6 +4812,31 @@ def _fit_movetime_limits(args: GoArgs, limits: SearchLimits) -> SearchLimits:
     if limits.deadline_ms > latest:
         return replace(limits, deadline_ms=latest)
     return limits
+
+
+def _minimal_search_unaffordable(
+    args: GoArgs, limits: SearchLimits, min_chunk_ms: float | None,
+) -> bool:
+    """A clocked `go` whose search cannot finish one minimal chunk (#1750).
+
+    A search answers at most ``_MOVETIME_FINISH_SLACK_MS`` after its deadline;
+    before its first result it pays the per-search cost
+    (``_MIN_SEARCH_FIXED_MS``) and one `MIN_SEARCH_CHUNK_SIMS`-sim chunk, priced
+    at the fastest such chunk this process has timed
+    (`SearchWorker.fastest_min_chunk_ms`: the cheapest price, so the rule
+    refuses only a search that even the best case cannot finish). When that
+    does not fit, the search can only end in the stall watchdog's unsearched
+    answer -- on a loaded CPU one NN batch took 300-400 ms against
+    `go movetime 100`'s 72 ms deadline -- so the go is answered at once, as
+    for a clock that cannot pay for a search. Not for an untimed, node-,
+    depth- or mate-bounded go, ponder, `go infinite`, a deadline already
+    exhausted, or before any chunk is timed (None)."""
+    if (limits.clock_exhausted or limits.ponder or limits.infinite or limits.implicit_cap
+            or limits.deadline_ms is None or min_chunk_ms is None or min_chunk_ms <= 0.0
+            or args.nodes is not None or args.depth is not None or args.mate is not None):
+        return False
+    return (float(limits.deadline_ms) + _MOVETIME_FINISH_SLACK_MS
+            < float(min_chunk_ms) + _MIN_SEARCH_FIXED_MS)
 
 
 def _fresh_eval_budget_s(deadline: Deadline) -> float | None:

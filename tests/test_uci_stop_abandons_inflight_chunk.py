@@ -27,7 +27,7 @@ from chess_anti_engine.mcts.gumbel import GumbelConfig
 from chess_anti_engine.mcts.gumbel_c import run_gumbel_root_many_c
 from chess_anti_engine.mcts.gumbel import _completed_q_transform
 from chess_anti_engine.moves import index_to_move, move_to_index
-from chess_anti_engine.uci.search import SearchWorker
+from chess_anti_engine.uci.search import SearchWorker, _DeadlineAbandon
 from chess_anti_engine.uci.time_manager import Deadline
 from tests.test_uci_info_line_protocol import _SpreadEvaluator
 
@@ -534,16 +534,17 @@ def test_a_ponderhit_after_an_early_abandon_continues_the_tree() -> None:
 
 
 @pytest.mark.parametrize(("kwargs", "expect_handle"), [
-    ({"deadline_ms": 400, "max_nodes": None}, False),  # a clocked `go`
-    ({"deadline_ms": None, "max_nodes": 600}, False),  # `go nodes`
-    ({"deadline_ms": None, "max_nodes": 600, "stop_sensitive": True}, True),  # ponder / infinite
+    ({"deadline_ms": 400, "max_nodes": None}, "deadline"),  # a clocked `go`
+    ({"deadline_ms": None, "max_nodes": 600}, "none"),  # `go nodes`
+    ({"deadline_ms": None, "max_nodes": 600, "stop_sensitive": True}, "stop"),  # ponder / infinite
 ])
 def test_only_an_open_ended_run_hands_the_search_an_abandon_handle(
-    monkeypatch: pytest.MonkeyPatch, kwargs: dict[str, Any], expect_handle: bool,
+    monkeypatch: pytest.MonkeyPatch, kwargs: dict[str, Any], expect_handle: str,
 ) -> None:
-    """The handle `SearchWorker.run` passes into `_run_gumbel_chunk`: None for a
-    clocked `go` and for `go nodes`, the phase's stop event for ponder /
-    `go infinite`."""
+    """The handle `SearchWorker.run` passes into `_run_gumbel_chunk`: None for
+    `go nodes`, the phase's stop event for ponder / `go infinite`, and for a
+    clocked `go` a deadline-only `_DeadlineAbandon` (#1750) -- never the stop
+    event, which a timed move reads between chunks."""
     board = chess.Board(FEN)
     w = _worker(_CountingEvaluator(), chunk=256)
     seen: list[Any] = []
@@ -561,7 +562,14 @@ def test_only_an_open_ended_run_hands_the_search_an_abandon_handle(
     finally:
         w.close()
     assert seen
-    assert all((h is stop) if expect_handle else (h is None) for h in seen), seen
+    if expect_handle == "stop":
+        assert all(h is stop for h in seen), seen
+    elif expect_handle == "none":
+        assert all(h is None for h in seen), seen
+    else:
+        assert all(isinstance(h, _DeadlineAbandon) for h in seen), seen
+        stop.set()
+        assert not any(h.is_set() and not h.fired for h in seen), seen
 
 
 def test_timed_and_node_bounded_searches_never_abandon() -> None:

@@ -723,6 +723,8 @@ class SearchWorker:
   # fallback caches an unprobed one, which a kept cache (#1729) can hand on.
         self._root_wdl_tb_probed = False
         self._last_gumbel_action_idx: int | None = None
+  # The current clocked classic chunk's deadline abandon handle (#1750).
+        self._deadline_abandon: _DeadlineAbandon | None = None
   # Best-move stability across chunks, for the complexity gate on the early abort
   # (see ``_abort_ready``). Reset at the start of every search.
         self._abort_last_best: int = -1
@@ -797,6 +799,9 @@ class SearchWorker:
         # new topology (rebuilt evaluator, pool installed or degraded) until it
         # has its own fit.
         self._cm_prior_fixed: float | None = None
+        # The fastest minimal chunk timed on `_cm_key`, scaled to 16 sims (ms;
+        # None: none yet): the price of the #1750 at-once gate.
+        self._fastest_min_chunk: float | None = None
   # Running (EWMA) mean/variance of actual / predicted chunk time.
         self._overrun_n: int = 0
         self._overrun_mean: float = 1.0
@@ -1951,6 +1956,11 @@ class SearchWorker:
                 self._cm_prior_fixed = self._cm_last_fixed
             self._cm_last_fixed = None
             self._overrun_n, self._overrun_mean, self._overrun_var = 0, 1.0, 0.0
+            self._fastest_min_chunk = None
+        if _MIN_TIME_CAPPED_CHUNK <= completed <= 2 * _MIN_TIME_CAPPED_CHUNK:
+            per_min = float(dt_ms) * _MIN_TIME_CAPPED_CHUNK / float(completed)
+            best = self._fastest_min_chunk
+            self._fastest_min_chunk = per_min if best is None else min(best, per_min)
         d = _CHUNK_MODEL_DECAY
         x, t = float(completed), float(dt_ms)
         c = self._cm
@@ -2019,6 +2029,19 @@ class SearchWorker:
                 )
         finally:
             self.reset_tree()
+
+    def fastest_min_chunk_ms(self) -> float | None:
+        """The fastest minimal chunk timed on the current topology: the wall
+        time of a `MIN_SEARCH_CHUNK_SIMS` to twice that sim chunk, scaled to
+        `MIN_SEARCH_CHUNK_SIMS` sims; None before one is timed (calibration
+        times three). The cheapest price there is, for a rule that must never
+        refuse a search the machine could finish (#1750): the chunk-model fit
+        (`measured_min_chunk_ms`) priced a 16-sim chunk at 28 s on a loaded
+        CPU whose timed 16-sim chunks took 320-410 ms (its 2048-sim
+        calibration chunks took 80-110 s)."""
+        if getattr(self, "_cm_key", None) != self._chunk_rate_topology():
+            return None
+        return self._fastest_min_chunk
 
     def measured_min_chunk_ms(self) -> float | None:
         """Predicted wall time of the smallest time-capped chunk on the current
@@ -3517,8 +3540,15 @@ class SearchWorker:
         allow_terminal_shortcuts: bool,
         witness_stop_fn: Callable[[], bool] | None = None,
         abandon_on_stop: bool = False,
+        deadline: Deadline | None = None,
     ) -> tuple[float, int]:
         """Returns ``(root_value, completed_sims)``.
+
+        ``deadline`` (a clocked phase): the classic Gumbel chunk also abandons
+        between NN batches once the next batch would not finish before the
+        deadline (`_DeadlineAbandon`, #1750) -- a chunk sized from a wrong
+        nps estimate (the first chunk of a fresh tree above all) no longer
+        runs past the deadline into the stall watchdog.
 
         ``abandon_on_stop`` (a ponder / ``go infinite`` phase): the classic
         Gumbel chunk abandons its in-flight remainder between NN batches once
@@ -3552,14 +3582,14 @@ class SearchWorker:
                     chunk, board, tb_probe, allowed_root_indices,
                     allow_terminal_shortcuts=allow_terminal_shortcuts,
                     witness_stop_fn=witness_stop_fn,
-                    abandon_event=self._chunk_abandon_event(stop_event, abandon_on_stop),
+                    abandon_event=self._chunk_abandon_event(stop_event, abandon_on_stop, deadline),
                 )
             visits_before = self._root_visit_snapshot()
             value = self._run_gumbel_chunk(
                 chunk, board, tb_probe, allowed_root_indices,
                 allow_terminal_shortcuts=allow_terminal_shortcuts,
                 witness_stop_fn=witness_stop_fn,
-                abandon_event=self._chunk_abandon_event(stop_event, abandon_on_stop),
+                abandon_event=self._chunk_abandon_event(stop_event, abandon_on_stop, deadline),
             )
             return value, self._root_visits_added(visits_before)
         tb_args = () if tb_probe is None else (tb_probe,)
@@ -3590,6 +3620,7 @@ class SearchWorker:
                     allow_terminal_shortcuts=allow_terminal_shortcuts,
                     witness_stop_fn=witness_stop_fn,
                     abandon_on_stop=abandon_on_stop,
+                    deadline=deadline,
                 )
         if self._pucv_pool is not None:
             return self._run_pucv_pool_chunk(chunk, stop_event, *tb_args)
@@ -3603,7 +3634,7 @@ class SearchWorker:
             chunk, board, tb_probe, allowed_root_indices,
             allow_terminal_shortcuts=allow_terminal_shortcuts,
             witness_stop_fn=witness_stop_fn,
-            abandon_event=self._chunk_abandon_event(stop_event, abandon_on_stop),
+            abandon_event=self._chunk_abandon_event(stop_event, abandon_on_stop, deadline),
         )
         return value, self._root_visits_added(visits_before)
 
@@ -3620,16 +3651,28 @@ class SearchWorker:
 
     def _chunk_abandon_event(
         self, stop_event: threading.Event, abandon_on_stop: bool,
+        deadline: Deadline | None = None,
     ) -> threading.Event | None:
         """The abandon handle EVERY classic Gumbel chunk call passes (one rule,
         so a new route cannot forget it): the phase's stop event for an
-        open-ended phase (``abandon_on_stop``: ponder / `go infinite`), None for
-        a clocked or node-bounded chunk -- and None under `root_full_width`
-        (never set by UCI), whose prelude has no abandon point and which
-        `run_gumbel_root_many_c` refuses to combine with a hook."""
-        if not abandon_on_stop or bool(self._cfg.root_full_width):
+        open-ended phase (``abandon_on_stop``: ponder / `go infinite`); for a
+        clocked phase (a finite ``deadline``) a `_DeadlineAbandon` that also
+        fires once the next NN batch would not finish before the deadline
+        (#1750) -- not on the go's stop, which a timed move still reads only
+        between chunks, as before; None for a node-bounded or untimed chunk -- and None under
+        `root_full_width` (never set by UCI), whose prelude has no abandon
+        point and which `run_gumbel_root_many_c` refuses to combine with a
+        hook. The last deadline handle is kept (`_deadline_abandon`) so the
+        run loop can tell a deadline stop from a finished chunk."""
+        if abandon_on_stop:
+            return None if bool(self._cfg.root_full_width) else stop_event
+        if deadline is None or deadline.remaining_ms() is None:
             return None
-        return stop_event
+        if bool(self._cfg.root_full_width):
+            return None
+        handle = _DeadlineAbandon(deadline, _stop_reserve_ms(deadline))
+        self._deadline_abandon = handle
+        return handle
 
     def _run_restricted_chunk_beside_pool(
         self,
@@ -5094,6 +5137,7 @@ class SearchWorker:
             )
             _visits_before = self._root_visit_snapshot()
             _nodes_before_chunk = self._tree_node_count()
+            self._deadline_abandon = None  # set by this chunk's classic route, if any
             try:
                 if mate_hunt is not None and mate_hunt.current is not None:
                     # Only the chunk itself runs on the group's root (a new
@@ -5108,6 +5152,7 @@ class SearchWorker:
                     allow_terminal_shortcuts=allow_terminal_shortcuts,
                     witness_stop_fn=witness_stop,
                     abandon_on_stop=stop_sensitive,
+                    deadline=deadline,
                 )
             except SolvedRootWitnessUnavailable as exc:
                 self._tree = exc.partial_result[4]
@@ -5256,6 +5301,12 @@ class SearchWorker:
   # completed 0 sims, and a depth/node-bounded go ended as `no_progress`.
             if (stop_reason not in ("external", "time_margin")
                     and isinstance(chunk_stop, _EarlyStopEvent) and chunk_stop.reserve_reached()):
+                stop_reason = "time_margin"
+  # Likewise a classic chunk abandoned because its next batch would not have
+  # finished by the deadline (#1750): a time stop, never a zero-progress one.
+            deadline_abandon = getattr(self, "_deadline_abandon", None)
+            if (stop_reason not in ("external", "time_margin")
+                    and deadline_abandon is not None and deadline_abandon.fired):
                 stop_reason = "time_margin"
             if stop_reason is None and mate_moves is not None:
                 if self._proven_mate_within(board, mate_moves, allowed_root_indices) is not None:
@@ -6642,6 +6693,41 @@ class _EarlyStopEvent(threading.Event):
         """True once ``stop_at`` has passed: the chunk was (or is being)
         stopped by the batch reserve, not by its own budget."""
         return time.monotonic() >= self._stop_at
+
+
+class _DeadlineAbandon(threading.Event):
+    """The abandon handle of one clocked classic Gumbel chunk (#1750).
+
+    `run_gumbel_root_many_c` polls ``is_set`` after each NN batch is backed
+    up. True -- and the rest of the chunk is discarded, every visit in the
+    tree a completed simulation -- once the time left before ``deadline`` is
+    no more than ``reserve_ms``
+    (the move's finish reserve) plus the last batch's duration: the next
+    batch would end past the deadline. A batch's duration is the time
+    between polls (the first: since the handle was made, which includes the
+    chunk's setup), so it tracks this chunk's real batch cost whatever the
+    nps model predicted. ``fired``: it stopped the chunk for time. The go's
+    stop is not read here: a timed move reads it between chunks, as before
+    (opt-in abandon on stop is for ponder / `go infinite` only)."""
+
+    def __init__(self, deadline: Deadline, reserve_ms: float) -> None:
+        super().__init__()
+        self._deadline = deadline
+        self._reserve_ms = float(reserve_ms)
+        self._last = time.monotonic()
+        self.fired = False
+
+    def is_set(self) -> bool:
+        if super().is_set():
+            return True
+        now = time.monotonic()
+        batch_ms = (now - self._last) * 1000.0
+        self._last = now
+        remaining = self._deadline.remaining_ms()
+        if remaining is not None and remaining <= self._reserve_ms + batch_ms:
+            self.fired = True
+            return True
+        return False
 
 
 def _stop_reserve_ms(deadline: Deadline) -> float:

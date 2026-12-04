@@ -360,8 +360,19 @@ nothing.
   sudden-death threshold; `wtime 500 movestogo 40` and `wtime 600 winc 10` are
   answered at once, `wtime 2000 winc 100` is searched). An explicit work bound is still
   searched unless the clock is truly exhausted (under 20 ms after the cap).
-- The search runs in chunks that cannot be interrupted, so a timed search sizes
-  each chunk to fit. Chunk wall time is modelled as a fixed cost plus a cost per
+- The search runs in chunks, and a timed search sizes each chunk to fit. A
+  clocked chunk is also checked after each network batch and stops once the
+  next batch would end past the deadline (judged by how long the last batch
+  took), keeping the simulations it finished. A single batch cannot be cut,
+  so a clocked `go` whose deadline plus the 20 ms finishing slack cannot pay
+  for one 16-simulation chunk (priced at the fastest one this engine has
+  timed on the current evaluator and device set) plus ~8 ms of fixed cost is
+  not searched: it is answered at once from the same sources as a clock too
+  short to search, with
+  `info string no time for one search chunk: ... source=... move=...`. On a
+  loaded CPU, where one batch took 300–600 ms, that is every
+  `go movetime 100`. With 10–30 ms chunks (a GPU) `go movetime 50` and up are
+  still searched. Chunk wall time is modelled as a fixed cost plus a cost per
   simulation, both fitted (least squares, recent chunks weighted most) from
   every chunk this engine has timed on the current evaluator and device set; a
   rebuild, a pool install or a failed device starts the model over. Small chunks
