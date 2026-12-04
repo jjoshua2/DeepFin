@@ -171,6 +171,19 @@ every check and HOLD G1 had, and adds the following.
   - Rate: 317,000 games at the pilot's games/h must fit **20 h**. G1 took 13.8 h; G1's 2,000-game bench predicted its
     full rate within 3 %. Otherwise `HOLD_RATE`.
   - `pilotdata`: the take-effect read R1 (below) on every pilot shard. Otherwise `HOLD_DATA`.
+- **The counters gate, after #1780's review.**
+  - `g1c_check.py` requires `carried_roots > 0` and `walks == carried_roots`, which is one in-tree walk per carried
+    root, the reviewer's production invariant.
+  - `reverted` is reported and **never** required to be > 0. It was 0 in every tiny collect.
+  - `tree_rule_in_tree == carried_roots` is still checked, but it adds nothing beyond `carried_roots > 0`: the
+    counter counts only under the in-tree rule.
+  - The full invariant, `walks == carried_roots == searched plies − games − rebuilt roots`, is recorded as a
+    **reading**, not a gate. The collect does not bank searched plies or rebuilt roots in `stats.json`; the rebuilt
+    roots are the log's `root_support_narrowed` count.
+  - **Resumed collects:** a process resumed at game granularity banks counters for its final attempt only. The
+    killed attempt's record is gone, so its kept games are not counted. The check reports this as
+    `counter_coverage` (`procs_game_resumed`, `games_counted`, `games_not_counted`, and a note) and does not fail on
+    it. The carried_roots and walks gate still applies to what was counted.
 - **Collect checks:** `ckcollect` is the same check on the full pool. `ckdata` re-reads R1 on 40 shards. rtcheck and
   rtfid are G1's. The rtfid class share is reading (e).
 - **Train checks:**
@@ -199,7 +212,7 @@ definitions. It samples whole shards, bootstraps over games (B 2,000) and report
 | R3b outcome draw in a repetition-ended game, winning / losing SF-decisive rows | 0.035 / 0.051 | drops | reported (direction only) |
 | R4 rows with a repeating child; exact-q0 share of all rows | 0.031; 0.0094 | reported | — |
 | (e) retarget-fidelity class share | G1 ≈ 0 (0.008 % of rows saturated) | ≈ G1 | reported (rtfid's own ≤ 0.04 gate still applies) |
-| carried-tree counters (`stats.json` `repetition_reuse`) | not banked | `carried_roots`, `walks` > 0; `tree_rule_in_tree` = `carried_roots` | gate (`g1c_check.py`); `tt_stats` banked, not gated |
+| carried-tree counters (`stats.json` `repetition_reuse`) | not banked | `carried_roots` > 0 and `walks` = `carried_roots`; `reverted` reported, never required | gate (`g1c_check.py`); `tt_stats` banked, not gated |
 
 **Deviation (accepted by the coordinator):** the pilot (8,000 games, sealed before the collect starts) is the
 registered **early check on the first shards**. A
@@ -375,7 +388,13 @@ run, and 40 / 20 / 10 GiB free disk before collect / retarget / pilot.
 **Recovery:**
 
 - Every step is resumable (an exit of 0 is skipped).
-- The collect resumes at game granularity.
+- The collect resumes at game granularity. On a resumed collect, the carried-tree counters cover only the final
+  attempt of each game-resumed process (`counter_coverage` in `ckcollect`). For the kept games, the evidence that
+  stands in is:
+  - the manifest's realised rules (settings and dataclasses). A resume must match the interrupted collect's plan,
+    every setting and the code identity, or `collect.py` refuses it (`_plan`);
+  - the pilot's complete counters under the same flags;
+  - the counters of the processes and attempts that did run.
 - A retarget dir from a failed attempt stops the launcher (85).
 - A PARTIAL arena run is set aside and replayed, never resumed.
 - Nothing writes into `FV/` or any other bank. G1's pool, G1's nets and G2's pool are read only.
@@ -394,37 +413,30 @@ run, and 40 / 20 / 10 GiB free disk before collect / retarget / pilot.
    any_twofold kept all 217 of its stale marks. The precondition: **"the stale-still-DRAW residue is shown benign, or
    the defect is fixed and reviewed"**.
 
-   **Status: met PROVISIONALLY.** a5cbeb0d re-ran the fortress collect under in_tree_twofold with per-node
-   `is_expanded` and `is_threefold_repetition` flags. On its first 358 events:
-   - 286 stale marks were reverted (284 re-expanded in the same call, 2 left unvisited), all of them twofold;
-   - 49 were kept, **all of them threefold** (a third occurrence: game over under both rules;
-     `tree_invalidate_pre_root_twofold` keeps a leaf that is terminal under the in-tree rule, by design);
-   - **0 were both kept and twofold.**
-
-   The earlier "72 of 480" were this threefold class, counted by a probe with no threefold test, so the
-   "propagated proofs" guess is withdrawn. One kept node is dumped in a5cbeb0d's bank.
-
-   This is conditional on (i) the final counts when that collect ends (kept-and-twofold must stay 0) and (ii) the
-   independent code reading asked of #1780's reviewer: can a never-expanded leaf whose only repetition is a pre-root
-   twofold keep its DRAW mark? If either fails, the defect is fixed and reviewed, the PIN moves, and the launcher is
-   re-stamped.
-2. #1780 is reviewed by a non-author and merged; the PIN becomes its merge commit (or stays its head if merged as
-   is), and the launcher is re-stamped if the PIN moves.
+   **Status: MET (12-04).**
+   - **(i) Final counts.** a5cbeb0d's fortress collect ended with 480 stale marks: 408 reverted, and 72 kept. All 72
+     kept marks are genuine third occurrences, game over under both rules; `tree_invalidate_pre_root_twofold` keeps a
+     leaf that is terminal under the in-tree rule, by design. **0 marks were both kept and twofold.** The #1783
+     reviewer recomputed these counts independently and replayed the dumped node. The earlier "propagated proofs"
+     guess is withdrawn: the 72 were this threefold class, counted by a probe that had no threefold test.
+   - **(ii) Code reading and probe** by #1780's reviewer (PR #1780, comment 7424852579). Over 441 carried searches,
+     in_tree_twofold left 0 marks whose only cause is a pre-root twofold; the any_twofold control left 736. A
+     never-visited leaf cannot hold a mark.
+2. **MET.** #1780 is merged with a merge commit: main `ac4c9d2df` contains `67626f7c5` unchanged
+   (`git merge-base --is-ancestor 67626f7c5 origin/main`). The PIN does not move. The pin worktree is still clean
+   at `67626f7c5`, and its extensions were built at 15:51–15:52 on 12-04, before the dry chain ran on them.
 3. This record's PR is reviewed by a non-author.
 
-**Stamp (12-04, at PIN `67626f7c5`):**
+**Stamp (12-04, at PIN `67626f7c5`, re-stamped after the #1780 review notes):**
 
-- `SHA256SUMS` sha256 `3337e0ad…5e85`. It covers every bank file except `launch_g1c.sh`, `run/` and the smoke
+- `SHA256SUMS` sha256 `9b0cd8f6…19ba`. It covers every bank file except `launch_g1c.sh`, `run/` and the smoke
   output.
-- `launch_g1c.sh` sha256 `2c5ec45b…160c`. It pins `SHA256SUMS`, G1's train manifest, and the PIN's
+- `launch_g1c.sh` sha256 `3f57c46b…a1ae`. It pins `SHA256SUMS`, G1's train manifest, and the PIN's
   `fit_value_recal.py`, `retarget.py` and `learn.py`.
 - `launch_g1c_reads.sh` sha256 `d69f96e9…4ecc`, covered by `SHA256SUMS`.
 
-If #1780's merge moves the PIN, `g1c_flags.sh`, `SHA256SUMS` and the launcher's shas are re-stamped, and this line is
-updated.
-
-The bank is stamped, but **the final launch-ready line is withheld** until (i), (ii), #1780's merge and
-this record's review. The operator writes `G1C_GO` only after all of them.
+The bank is stamped, but **the final launch-ready line is withheld** until this record's PR is reviewed and merged.
+The operator writes `G1C_GO` only after that.
 
 ## Launch (by the operator, after review; not by the author)
 
