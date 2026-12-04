@@ -1081,14 +1081,17 @@ def test_a_clocked_proven_root_that_still_grows_keeps_its_clock(monkeypatch) -> 
 
 def test_walkers_on_a_proven_won_root_never_grow_the_tree() -> None:
     """#1741: the solved-root stop answers after ONE chunk that does not grow
-    the tree. That is enough only because no later chunk can grow it either:
-    selection takes a proven-winning child outright, so every walker descent
-    follows the proven lines into solved nodes. Pinned with the stop out of
-    the way (a node bound): 20,000 more visits by 2 walkers add no node. If
-    selection ever explores beside a proof, this fails and the one-chunk rule
-    must be revisited. (GPU window 9 read a rising `hashfull` on r1bk4 as
-    growth; on CPU with the SL net its 280-node tree took 38.4M visits in
-    120 s and stayed at 280 nodes -- `hashfull` was the arena reserve.)"""
+    the tree. On a root proven by mate lines no later chunk can grow it
+    either: selection takes a proven-winning child outright, so every walker
+    descent follows the proven lines into solved nodes. Pinned with the stop
+    out of the way (a node bound): 20,000 more visits by 2 walkers add no
+    node. If selection ever explores beside a mate proof, this fails and the
+    one-chunk rule must be revisited. (A proof through a tablebase-solved
+    node does grow -- walkers expand below it -- so there the stop does not
+    fire and the go keeps its clock; this test does not cover that case.
+    GPU window 9 read a rising `hashfull` on r1bk4 as growth; on CPU with the
+    SL net its 280-node tree took 38.4M visits in 120 s and stayed at 280
+    nodes -- `hashfull` was the arena reserve.)"""
     worker, board = _proven_root_worker(2)
     try:
         nodes = worker._tree_node_count()
