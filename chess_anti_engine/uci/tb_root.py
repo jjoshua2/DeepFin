@@ -51,7 +51,7 @@ import logging
 import os
 import threading
 import weakref
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 
 import chess
@@ -441,11 +441,18 @@ class RootTablebase:
             out.append((move, table_dtz if claimed is None else claimed))
         return out
 
-    def select(self, board: chess.Board) -> tuple[chess.Move, int] | None:
-        """``tablebase._select_dtz_move`` on C per-move DTZ: (best move, its DTZ)."""
+    def select(
+        self, board: chess.Board, *, allowed: Collection[str] | None = None,
+    ) -> tuple[chess.Move, int] | None:
+        """``tablebase._select_dtz_move`` on C per-move DTZ: (best move, its DTZ).
+
+        ``allowed`` (UCI ``searchmoves``): the best of those moves only, or
+        None when none of them is legal here (#1740)."""
         moves = self.move_dtz(board)
         if moves is None:
             return None
+        if allowed is not None:
+            moves = [(move, dtz) for move, dtz in moves if move.uci() in allowed]
         halfmove = board.halfmove_clock
         best_move: chess.Move | None = None
         best_key: tuple[int, int] | None = None
@@ -460,7 +467,9 @@ class RootTablebase:
             return None
         return best_move, best_dtz
 
-    def root_move(self, board: chess.Board) -> tuple[chess.Move, int] | None:
+    def root_move(
+        self, board: chess.Board, *, allowed: Collection[str] | None = None,
+    ) -> tuple[chess.Move, int] | None:
         """``tablebase.try_tb_root_move`` semantics: (DTZ-optimal move, WDL of it).
 
         WDL is from the side to move: with the 50-move rule, +2/-2 only while
@@ -470,7 +479,7 @@ class RootTablebase:
         still -2 when the root's own stored DTZ decides it, one extra DTZ
         probe); without it, +2/-2 for any win/loss and 0 for a draw.
         """
-        picked = self.select(board)
+        picked = self.select(board, allowed=allowed)
         if picked is None:
             return None
         move, dtz = picked

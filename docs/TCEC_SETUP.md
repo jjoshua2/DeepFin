@@ -689,13 +689,14 @@ move), these answers can print fewer than `MultiPV` lines:
   fresh position there is no such tree, so the mate's line is the only one.
   `go infinite`, a bare `go` and ponder do not take this shortcut: they search
   and print up to k lines as usual.
-- **The root tablebase shortcut** (every kind of `go` without `searchmoves`,
-  when `SyzygyPath` covers the root). The tablebase move is played without
-  searching: line 1 carries its tablebase score. Lines 2..k are, as above, only
-  the visited moves of a tree kept from an earlier search of the same position
-  (for example a `go` with `searchmoves`, which skips the shortcut). Otherwise
-  the tablebase line is the only one; the other moves' tablebase results are
-  not printed as lines.
+- **The root tablebase shortcut** (every kind of `go`, when `SyzygyPath`
+  covers the root; with `searchmoves`, the best tablebase move among them).
+  The tablebase move is played without searching: line 1 carries its
+  tablebase score. Lines 2..k are, as above, only the visited moves of a tree
+  kept from an earlier search (for example the search of the position before
+  the move that entered the tablebase), and under `searchmoves` only those
+  among them. Otherwise the tablebase line is the only one; the other moves'
+  tablebase results are not printed as lines.
 - **A mate proven before the search tree was replaced.** This is a carried mate,
   printed as `multipv 1`. The following lines are only the moves the fresh tree
   has searched, so there may be fewer of them, or none.

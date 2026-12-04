@@ -2800,18 +2800,27 @@ class SearchWorker:
         info_cb: InfoCallback | None,
         *,
         include_ponder: bool,
+        allowed_root_indices: set[int] | None = None,
     ) -> SearchResult | None:
         """If TB knows the answer at root, return DTZ-optimal move directly.
 
         MCTS picks by visits — in a TB-win with Q=1.0 everywhere that reduces
         to "most-popular NN prior" and yields valid but DTZ-suboptimal play.
         Bypassing MCTS here is a correctness win, not just a speed win.
+        ``allowed_root_indices`` (UCI ``searchmoves``): the DTZ-optimal move
+        among those, and the kept tree's lines keep to them too (#1740).
         """
         tb_root = self._tb_root
         if tb_root is None:
             return None
+        allowed = (
+            None if allowed_root_indices is None
+            else frozenset(m.uci() for m in board.legal_moves
+                           if int(move_to_index(m, board)) in allowed_root_indices)
+        )
         try:
-            short = _try_tb_root_bestmove(board, tb_root, include_ponder=include_ponder)
+            short = _try_tb_root_bestmove(board, tb_root, include_ponder=include_ponder,
+                                          allowed=allowed)
         except RootTablebaseError as exc:
             # The C table set changed under this handle (another engine in the
             # process re-loaded or freed it). Never answer from it: drop the
@@ -2842,7 +2851,9 @@ class SearchWorker:
                 seldepth=len(short.pv),
             )
             if self._kept_tree_can_follow():
-                self._emit_kept_tree_lines_after(info_cb, board, short, deadline, None)
+                self._emit_kept_tree_lines_after(
+                    info_cb, board, short, deadline, allowed_root_indices,
+                )
         return short
 
     def _kept_tree_can_follow(self) -> bool:
@@ -4870,14 +4881,18 @@ class SearchWorker:
                     )
                 return mate
 
+        # Under `searchmoves` too (#1740): the best tablebase move AMONG them.
+        # A restricted TB root once went to the search, whose first
+        # uninterruptible chunk ran past a 70 ms deadline into the watchdog.
         short = (
             None
-            if allowed_root_indices is not None
+            if allowed_root_indices is not None and not allowed_root_indices
             else self._try_tb_shortcut(
                 board,
                 deadline,
                 info_cb,
                 include_ponder=include_ponder,
+                allowed_root_indices=allowed_root_indices,
             )
         )
         if short is not None:
@@ -6372,6 +6387,7 @@ def _allowed_root_indices(board: chess.Board, root_moves: tuple[str, ...]) -> se
 
 def _try_tb_root_bestmove(
     board: chess.Board, tb_root: RootTablebase, *, include_ponder: bool,
+    allowed: frozenset[str] | None = None,
 ) -> SearchResult | None:
     """Return a SearchResult built from the TB's DTZ-optimal move at root,
     or None if the position isn't TB-eligible (or the probe fails).
@@ -6381,7 +6397,7 @@ def _try_tb_root_bestmove(
     ``Syzygy50MoveRule``; the engine builds it and the leaf probe from the same
     option, so the root shortcut and the leaves of one search follow one rule.
     """
-    root = tb_root.root_move(board)
+    root = tb_root.root_move(board, allowed=allowed)
     if root is None:
         return None
     best, wdl_val = root

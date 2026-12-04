@@ -264,8 +264,9 @@ def test_tb_root_shortcut_reports_the_board_mate() -> None:
     from chess_anti_engine.uci.search import _try_tb_root_bestmove
 
     class _LossTable:
-        def root_move(self, board: chess.Board) -> tuple[chess.Move, int]:
-            del board
+        def root_move(self, board: chess.Board, *, allowed: object = None,
+                      ) -> tuple[chess.Move, int]:
+            del board, allowed
             return chess.Move.from_uci("h8g8"), -2
 
     result = _try_tb_root_bestmove(
