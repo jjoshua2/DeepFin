@@ -21,9 +21,11 @@ is closed or joined (`_end_session`): the search is stopped
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -315,3 +317,174 @@ def test_the_engine_process_leaves_while_the_owner_thread_is_alive(
             assert not owner.is_alive()
     finally:
         eng.dispatcher.close()
+
+
+@pytest.mark.parametrize(("exc", "rc", "name"), [
+    (OSError(5, "Input/output error"), 1, "OSError"),
+    (KeyboardInterrupt(), 130, "KeyboardInterrupt"),
+])
+def test_an_exception_unwinding_through_main_is_reported_and_fails(
+    monkeypatch: pytest.MonkeyPatch, exc: BaseException, rc: int, name: str,
+) -> None:
+    """#1757 review B: an exception propagating through `main` (a stdin read
+    error, SIGINT) reaches `_end_session` on its way out. The exit never
+    returns, so its traceback goes to stderr there and the status fails --
+    1, or 130 for SIGINT -- still with the owner thread alive."""
+    events: list[str] = []
+    eng = _OwnedEngine(events)
+    owner = eng.dispatcher._owner
+    notes: list[str] = []
+
+    def hard_exit(code: int) -> None:
+        events.append(f"hard exit {code}, owner alive={owner.is_alive()}")
+        raise _Left
+
+    monkeypatch.setattr(main_module.atexit, "_run_exitfuncs", lambda: events.append("atexit"))
+    monkeypatch.setattr(main_module, "_hard_exit", hard_exit)
+    monkeypatch.setattr(main_module, "_stderr_note", notes.append)
+    builder = threading.Thread(target=lambda: None)
+    builder.start()
+    builder.join()
+    feed: Any = _Feed(events)
+    try:
+        raise exc
+    except BaseException as unwinding:
+        try:
+            with pytest.raises(_Left):
+                main_module._end_session(eng, builder, feed, 0, exit_process=True,
+                                         unwinding=unwinding)
+        finally:
+            eng.dispatcher.close()
+    assert events[-1] == f"hard exit {rc}, owner alive=True"
+    assert len(notes) == 1
+    assert name in notes[0]
+    assert "Traceback" in notes[0]
+
+
+def test_exit_handlers_that_hang_cannot_hold_the_exit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#1757 review B: Inductor's compile-worker shutdown can wait up to 300 s.
+    A handler still running at `_EXIT_HANDLERS_LIMIT_S` does not hold the
+    process: the hard exit is called from the limit's timer."""
+    released = threading.Event()
+    calls: list[tuple[str, int]] = []
+
+    def hanging() -> None:
+        released.wait(30.0)
+
+    def hard_exit(code: int) -> None:
+        calls.append((threading.current_thread().name, code))
+        if threading.current_thread() is not threading.main_thread():
+            released.set()  # the timer's exit: let the stand-in handler return
+            return
+        raise _Left
+
+    monkeypatch.setattr(main_module, "_EXIT_HANDLERS_LIMIT_S", 0.2)
+    monkeypatch.setattr(main_module.atexit, "_run_exitfuncs", hanging)
+    monkeypatch.setattr(main_module, "_hard_exit", hard_exit)
+    monkeypatch.setattr(main_module, "_stderr_note", lambda _line: None)
+    t0 = time.monotonic()
+    with pytest.raises(_Left):
+        main_module.leave_process(3)
+    assert calls[0][0] != threading.main_thread().name
+    assert calls[0][1] == 3
+    assert 0.15 <= time.monotonic() - t0 < 10.0
+
+
+def test_quick_exit_handlers_are_not_slowed_and_disarm_the_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A normal exit leaves as soon as its handlers return, and the limit's
+    timer never fires afterwards."""
+    calls: list[tuple[str, int]] = []
+
+    def hard_exit(code: int) -> None:
+        calls.append((threading.current_thread().name, code))
+        raise _Left
+
+    monkeypatch.setattr(main_module, "_EXIT_HANDLERS_LIMIT_S", 0.2)
+    monkeypatch.setattr(main_module.atexit, "_run_exitfuncs", lambda: None)
+    monkeypatch.setattr(main_module, "_hard_exit", hard_exit)
+    t0 = time.monotonic()
+    with pytest.raises(_Left):
+        main_module.leave_process(0)
+    assert time.monotonic() - t0 < 0.1
+    time.sleep(0.4)  # past the limit
+    assert calls == [(threading.main_thread().name, 0)]
+
+
+def _engine_proc(tmp_path: Path, env: dict[str, str]) -> subprocess.Popen[str]:
+    checkpoint = _make_tiny_checkpoint(tmp_path)
+    return subprocess.Popen(
+        [sys.executable, "-u", "-m", "chess_anti_engine.uci", "--checkpoint", str(checkpoint),
+         "--device", "cpu", "--no-compile"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, bufsize=1, env=gpu_free_env(env),
+    )
+
+
+def _ready(proc: subprocess.Popen[str]) -> None:
+    reader = LineReader(proc)
+    send_line(proc, "uci")
+    reader.read_until("uciok")
+    send_line(proc, "isready")
+    reader.read_until("readyok", timeout_s=60.0)
+
+
+# A stdin that fails like a broken terminal on the line "inject-read-error".
+_READ_ERROR_STDIN = """\
+import sys
+class _FailingStdin:
+    def __init__(self, inner):
+        self.inner = inner
+    def __iter__(self):
+        for line in self.inner:
+            if line.strip() == "inject-read-error":
+                raise OSError(5, "Input/output error")
+            yield line
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+sys.stdin = _FailingStdin(sys.stdin)
+"""
+
+
+def test_a_stdin_read_error_in_the_engine_process_fails_with_its_traceback(
+    tmp_path: Path,
+) -> None:
+    """#1757 review B, a real engine process: a read error on stdin unwinds
+    through `main`. Status 1 with the traceback on stderr, never a clean 0;
+    still no interpreter finalization and no `Engine.close`."""
+    env = _observer_env(tmp_path)
+    (tmp_path / "observer" / "sitecustomize.py").write_text(_OBSERVER + _READ_ERROR_STDIN)
+    proc = _engine_proc(tmp_path, env)
+    try:
+        _ready(proc)
+        send_line(proc, "inject-read-error")
+        rc = proc.wait(timeout=30)
+        err = proc.stderr.read() if proc.stderr is not None else ""
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=10)
+    assert rc == 1, err
+    assert "OSError" in err, err
+    assert "Input/output error" in err, err
+    assert (tmp_path / "marker.txt").read_text().split() == ["atexit"]
+
+
+def test_sigint_in_the_engine_process_fails_with_status_130(tmp_path: Path) -> None:
+    """#1757 review B, a real engine process: SIGINT while idle after
+    `readyok` raises KeyboardInterrupt through `main`: status 130 and the
+    traceback, never a clean 0."""
+    proc = _engine_proc(tmp_path, _observer_env(tmp_path))
+    try:
+        _ready(proc)
+        proc.send_signal(signal.SIGINT)
+        rc = proc.wait(timeout=30)
+        err = proc.stderr.read() if proc.stderr is not None else ""
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=10)
+    assert rc == 130, err
+    assert "KeyboardInterrupt" in err, err
+    assert (tmp_path / "marker.txt").read_text().split() == ["atexit"]

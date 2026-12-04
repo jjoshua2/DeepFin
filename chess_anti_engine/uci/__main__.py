@@ -22,6 +22,7 @@ import select
 import sys
 import threading
 import time
+import traceback
 from typing import Any, NoReturn, TypedDict, cast
 
 if __name__ == "__main__":
@@ -2176,6 +2177,10 @@ def main(*, exit_process: bool = False) -> int:
 
     rc = 0
     feed = _StdinFeed(sys.stdin)
+    # An exception unwinding through the loop (a stdin read error, SIGINT's
+    # KeyboardInterrupt): `_end_session` must report it before an exit that
+    # never returns (#1757 review B).
+    unwinding: BaseException | None = None
     try:
         for raw, arrived_at in feed:
             cmd = parse_command(raw)
@@ -2212,6 +2217,9 @@ def main(*, exit_process: bool = False) -> int:
                 _println(f"info string command failed: {type(exc).__name__}; engine continues")
             if engine.quit_requested:
                 break
+    except BaseException as exc:
+        unwinding = exc
+        raise
     finally:
   # Close whatever evaluator is CURRENT at shutdown time, not a
   # one-shot snapshot — ``MaxBatch`` setoption rebuilds the evaluator
@@ -2250,12 +2258,14 @@ def main(*, exit_process: bool = False) -> int:
             else:
                 _announce_fault_exit(fault, rc)
             _hard_exit(rc)
-        rc = _end_session(eng, builder, feed, rc, exit_process=exit_process)
+        rc = _end_session(eng, builder, feed, rc, exit_process=exit_process,
+                          unwinding=unwinding)
     return rc
 
 
 def _end_session(
     eng: Any, builder: threading.Thread, feed: _StdinFeed, rc: int, *, exit_process: bool,
+    unwinding: BaseException | None = None,
 ) -> int:
     """Stop the engine at the end of a session; return the exit status, or --
     ``exit_process`` -- leave the process.
@@ -2280,7 +2290,17 @@ def _end_session(
     multi-GPU pools and the evaluators (thread stops and joins), the GIL
     probe's thread, and freeing this engine's C tablebase handle. Nothing in
     them writes a log or a trace: the trace flushes and Inductor's
-    compile-worker shutdown are ``atexit`` handlers and still run."""
+    compile-worker shutdown are ``atexit`` handlers and still run (see
+    `leave_process` for the one that touches the device).
+
+    ``unwinding``: an exception propagating through `main` (a stdin read
+    error, SIGINT's ``KeyboardInterrupt``). The exit never returns, so its
+    traceback goes to stderr here and the status is at least 1 (130 for
+    SIGINT) -- never a clean 0 (#1757 review B).
+
+    Owner threads still torn down in such a process: a `quit` / EOF before
+    ``readyok`` (the startup builder closes what it built), a startup
+    failure, and mid-session evaluator rebuilds (#1755)."""
     if eng is not None:
         try:
             if exit_process:
@@ -2313,6 +2333,13 @@ def _end_session(
         _hard_exit(rc)
     feed.disarm_quit_guard()
     if exit_process:
+        if unwinding is not None:
+            # The exit below never returns, so the exception would vanish
+            # with a clean status: report it as the interpreter would have,
+            # and fail -- 130 for SIGINT (128 + 2), 1 otherwise.
+            _stderr_note("".join(traceback.format_exception(
+                type(unwinding), unwinding, unwinding.__traceback__)).rstrip("\n"))
+            rc = max(rc, 130 if isinstance(unwinding, KeyboardInterrupt) else 1)
         leave_process(rc)
     return rc
 
@@ -2580,18 +2607,43 @@ def leave_process(rc: int) -> NoReturn:
     `os._exit` skips finalization: the crash class every other exit path here
     already avoids with `_hard_exit`. So: run the `atexit` handlers here, at
     one point (logging, our trace flushes, torch's own shutdown hooks), flush
-    both streams, and leave with ``rc``. None of those handlers touches a
-    device, so they are safe beside the live owner threads: torch's
-    Python-level ones are log / statistics dumps, cache-file moves and
-    Inductor's compile-worker pool shutdown; ours write trace files from
-    buffers the (idle) owner threads no longer append to. Only for a process started as the
-    engine (`cli.launched_as_engine_process`, no explicit ``argv``): an
-    in-process caller keeps its interpreter."""
+    both streams, and leave with ``rc``, within `_EXIT_HANDLERS_LIMIT_S`.
+
+    The handlers now run beside the live, idle owner threads. torch's
+    Python-level ``atexit`` registrations are log / statistics dumps,
+    cache-file moves and Inductor's compile-worker pool shutdown; ours write
+    trace files from buffers the idle owners no longer append to. One does
+    touch the device: ``atexit`` also runs live ``weakref.finalize``
+    callbacks, and Inductor's cudagraph-trees finalizer drops the tree
+    manager from the main thread, freeing graph execs and the private
+    memory pool that live in the owner thread's ``threading.local``
+    (#1757 review B). Believed safe: the owner is idle on its queue, holding
+    neither the tree lock nor any stream work; and the same finalizer ran
+    at exit in every earlier clean session (with the owner already dead).
+    Only for a process started as the engine
+    (`cli.launched_as_engine_process`, no explicit ``argv``): an in-process
+    caller keeps its interpreter."""
+    # Nothing may hold the exit: Inductor's compile-worker shutdown alone can
+    # wait up to 300 s per pool. Past `_EXIT_HANDLERS_LIMIT_S` the process
+    # leaves without the handlers still running (#1757 review B).
+    def _limit_reached() -> None:
+        _stderr_note(f"deepfin: exit handlers still running after {_EXIT_HANDLERS_LIMIT_S:g} s; "
+                     f"exiting with status {rc} without them")
+        _hard_exit(rc)
+
+    limit = threading.Timer(_EXIT_HANDLERS_LIMIT_S, _limit_reached)
+    limit.daemon = True
+    limit.start()
     run_exitfuncs = getattr(atexit, "_run_exitfuncs", None)
     if callable(run_exitfuncs):
         with contextlib.suppress(BaseException):
             run_exitfuncs()
+    limit.cancel()
     _hard_exit(rc)
+
+
+# The bound on `leave_process`'s exit handlers (a seam for tests).
+_EXIT_HANDLERS_LIMIT_S = 5.0
 
 
 def _hard_exit(rc: int) -> NoReturn:
