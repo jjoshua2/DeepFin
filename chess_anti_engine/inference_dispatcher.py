@@ -27,7 +27,9 @@ which slot-aliasing would route around.
 from __future__ import annotations
 
 import contextlib
+import importlib
 import queue
+import sys
 import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -193,6 +195,72 @@ class ThreadSafeGPUDispatcher:
         return accepts_live_rows(self._eval)
 
 
+_CUDAGRAPH_TREES_MODULE = "torch._inductor.cudagraph_trees"
+_cudagraph_import_lock = threading.Lock()
+# The thread that imported ``torch._inductor.cudagraph_trees`` for this process
+# when the first caller was not the main thread; it never ends (#1755).
+_cudagraph_import_anchor: threading.Thread | None = None
+
+
+def _cudagraph_import_anchor_main(imported: threading.Event) -> None:
+    try:
+        # A failure is seen again by the caller's own import of the module.
+        with contextlib.suppress(Exception):
+            importlib.import_module(_CUDAGRAPH_TREES_MODULE)
+    finally:
+        imported.set()
+    # Never end: this thread's C++ thread-local store now holds the module's
+    # stashed objects, which must not be torn down while the process runs.
+    threading.Event().wait()
+
+
+def import_cudagraph_trees_on_lasting_thread() -> None:
+    """Import ``torch._inductor.cudagraph_trees`` on a thread that never ends
+    while the process runs: the calling thread if it is the main thread,
+    otherwise one parked daemon thread, started once per process.
+
+    Why (#1755). At import the module stores its importing thread's
+    ``threading.local`` dicts in that thread's C++ thread-local store
+    (``torch._C._stash_obj_in_tls``). On torch 2.10 that call does not take a
+    reference (measured: the refcount does not change; torch 2.14 does take
+    one). When the importing thread ends, its thread state is cleared first and
+    the dicts are freed; then, at the OS thread's exit, torch's thread-local
+    destructor drops a reference to that freed memory. If the memory already
+    holds a new object, that object loses a reference it owns and is freed
+    while still in use. Before this function, the first importer was the first
+    ``CUDAOwnerDispatcher`` owner thread (``bootstrap_cudagraph_tls``), which
+    an evaluator rebuild or ``quit`` ends mid-process. On CPU (torch 2.10,
+    CPython 3.10), threads that each stash a ``threading.local`` dict this way
+    and end made a main-thread dict lose a reference within at most a few
+    hundred threads, and the process then segfaulted, in 6 runs of 6; a thread
+    that imports the module itself and ends did it in 1 process of 120.
+
+    Imported here, the store is filled on a thread that does not end, and every
+    evaluator thread gets its own Python-owned dicts from
+    :func:`bootstrap_cudagraph_tls` instead, so its thread-local store has no
+    Python objects to drop when it ends. If another thread imported the module
+    first, this does nothing (it cannot move the store). One attempt per
+    process."""
+    global _cudagraph_import_anchor
+    if _CUDAGRAPH_TREES_MODULE in sys.modules or _cudagraph_import_anchor is not None:
+        return
+    if threading.current_thread() is threading.main_thread():
+        with contextlib.suppress(Exception):
+            importlib.import_module(_CUDAGRAPH_TREES_MODULE)
+        return
+    with _cudagraph_import_lock:
+        if _CUDAGRAPH_TREES_MODULE in sys.modules or _cudagraph_import_anchor is not None:
+            return
+        imported = threading.Event()
+        anchor = threading.Thread(
+            target=_cudagraph_import_anchor_main, args=(imported,),
+            name="cudagraph-import-anchor", daemon=True,
+        )
+        anchor.start()
+        _cudagraph_import_anchor = anchor
+        imported.wait()
+
+
 def bootstrap_cudagraph_tls() -> None:
     """Initialize Inductor cudagraph tree TLS on the *current* thread.
 
@@ -206,9 +274,14 @@ def bootstrap_cudagraph_tls() -> None:
     container dict + lock map — makes reduce-overhead / max-autotune safe
     on those workers. Each thread owns its managers; multi-GPU factories
     still serialize first capture across devices.
+
+    The module itself is imported on a thread that never ends
+    (:func:`import_cudagraph_trees_on_lasting_thread`, #1755), never by the
+    worker calling this, which usually ends before the process does.
     """
     from collections import defaultdict
 
+    import_cudagraph_trees_on_lasting_thread()
     try:
         import torch._inductor.cudagraph_trees as ct
     except Exception:
@@ -233,6 +306,10 @@ class CUDAOwnerDispatcher:
 
     def __init__(self, inner: Any) -> None:
         self._inner = inner
+        # Before the owner exists, so the owner (which ends at close) never is
+        # the module's importing thread (#1755); on the main thread this
+        # imports here and starts no anchor thread.
+        import_cudagraph_trees_on_lasting_thread()
         self._queue: queue.Queue[_OwnerCall | None] = queue.Queue()
         self._state_lock = threading.Lock()
         self._closed = False
