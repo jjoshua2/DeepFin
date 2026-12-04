@@ -61,8 +61,9 @@ Two attempts were refused by the arena's own GPU gate:
 - **The gate's message:** "REFUSED: a process holds the GPU device: pid … `nvidia-smi --query-gpu=memory.used,utilization.gpu --format=csv,noheader,nounits`".
 - **Cause, by the command line:** this is exactly the launcher's own memory sampler's query. The launcher starts the
   sampler (an `nvidia-smi` query every 3 s) on the line before the arena, so a query can be in flight when the arena's
-  gate scans for device holders a few seconds later. The pid's parentage was not recorded, so the attribution rests on
-  the command line and the timing.
+  gate scans for device holders a few seconds later. In each aborted attempt the sampler's ticks are at +0, +3 and
+  +6 s (`DL/run/gpu_mem/d64_c01_A.csv`, `DL/run/gpu_mem/d64_c02_A.csv`), and the refusals came at 6–7 s. The pid's
+  parentage was not recorded, so the attribution rests on the command line and the timing.
 - **What the launcher did:** it set each attempt aside, as registered (`DL/run/aborted_20261204T091708_d64_c01_A`,
   `DL/run/aborted_20261204T092412_d64_c02_A`), and exited 8.
 - **What the coordinator did:** relaunched the unchanged sealed launcher (sha `b537fddc`):
@@ -88,10 +89,13 @@ Two attempts were refused by the arena's own GPU gate:
 
 - S_dec = ΣW / (ΣW + ΣL) from G1's side is 0.546 at 64 sims (both replicates pooled) and 0.505 at 256 sims. The
   difference is **+0.0410 [+0.0144, +0.0677]** (bootstrap over openings, B = 20,000, seed 20261205).
-- **What it says:** the change is not only more draws diluting an unchanged edge. G1's share of the *decisive*
-  games is itself lower at 256 sims. So draw-rate compression (0.429 → 0.543) does not account for all of D.
-- **What it does not say:** how much of D is compression and how much is a smaller decisive-game edge. S_dec is a
-  ratio on a different scale from D and is not converted to Elo. It decides nothing.
+- **What it says:** G1's share of the *decisive* games is itself lower at 256 sims. Draw compression that turns
+  G1's wins and losses into draws in proportion leaves S_dec unchanged. So **proportional** draw compression
+  (0.429 → 0.543) does not account for all of D.
+- **What it does not say:** compression that is not proportional, with more of G1's wins than its losses becoming
+  draws, also lowers S_dec, and this reading cannot tell it apart from a smaller decisive-game edge. It also does
+  not say how much of D is compression. S_dec is a ratio on a different scale from D and is not converted to Elo.
+  It decides nothing.
 
 ### What the registered mapping says (verbatim from "What each outcome implies"; not extended)
 
