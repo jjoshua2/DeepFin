@@ -21,7 +21,7 @@ import pytest
 
 import chess_anti_engine.uci.engine as engine_module
 from chess_anti_engine.uci.engine import Engine, EngineOptions, SearchNotQuiescent
-from chess_anti_engine.uci.protocol import parse_command
+from chess_anti_engine.uci.protocol import CmdGo, parse_command
 from chess_anti_engine.uci.search import SearchResult
 from tests.test_uci_time_forfeits import _mock_worker, _Out
 from tests.test_uci_time_forfeits import out as out  # the fixture
@@ -34,6 +34,12 @@ _TIER_MOVES = {"mate_in_one": "a7a6", "tablebase": "b8c6", "prev_tree": "c7c5",
                "root_policy": "d7d5"}
 _READERS = {"mate_in_one": "mate_in_one_bestmove", "tablebase": "tablebase_root_bestmove",
             "prev_tree": "reply_book_bestmove", "root_policy": "root_policy_bestmove"}
+
+
+def _go_cmd(text: str) -> CmdGo:
+    cmd = parse_command(text)
+    assert isinstance(cmd, CmdGo)
+    return cmd
 
 
 def _result(move: str) -> SearchResult:
@@ -127,30 +133,34 @@ def test_a_slow_table_probe_does_not_hold_the_busy_answer(out: _Out) -> None:
         engine.close()
 
 
-@pytest.mark.parametrize(("kwargs", "answered"), [
-    ({"allow_fresh_eval": False}, False),               # the watchdog, park, ponder miss
-    ({"allow_fresh_eval": False, "budget_s": 1.0}, True),  # a clocked busy go
-    ({"allow_fresh_eval": True}, True),                # a failed go with the worker free
-    ({"allow_fresh_eval": True, "budget_s": 0.002}, False),  # a budget smaller than the probe
+@pytest.mark.parametrize(("kwargs", "bound_s"), [
+    ({"allow_fresh_eval": False}, 0.003),               # the watchdog, park, ponder miss
+    ({"allow_fresh_eval": False, "budget_s": 1.0}, 0.03),  # a clocked busy go
+    ({"allow_fresh_eval": True}, 0.03),                # a failed go with the worker free
+    ({"allow_fresh_eval": True, "budget_s": 0.002}, 0.002),  # a budget smaller than the cap
 ])
 def test_the_fallbacks_table_probe_bound_follows_its_route(
-    kwargs: dict[str, Any], answered: bool,
+    monkeypatch: pytest.MonkeyPatch, kwargs: dict[str, Any], bound_s: float,
 ) -> None:
-    """A warm probe (10 ms here) fits the clocked bound (`_FALLBACK_TB_TIMEOUT_S`,
-    30 ms, at most the budget) but not the 3 ms one kept for routes with no
-    budget and no fresh eval -- the watchdog answers 8 ms before the flag."""
-    def warm_table(_board: chess.Board, **_kw: Any) -> str:
-        time.sleep(0.01)
+    """The clocked bound (`_FALLBACK_TB_TIMEOUT_S`, 30 ms, at most the budget)
+    and the 3 ms one kept for routes with no budget and no fresh eval -- the
+    watchdog answers 8 ms before the flag. Read off the probe call itself
+    (a wall-clock version raced the scheduler under load)."""
+    worker = _mock_worker()
+    worker.tablebase_root_bestmove.return_value = _TIER_MOVES["tablebase"]
+    engine = Engine(worker, options=EngineOptions())
+    bounds: list[float] = []
+
+    def record(_reader: Any, _board: chess.Board, _sm: tuple[str, ...], timeout_s: float) -> str:
+        bounds.append(timeout_s)
         return _TIER_MOVES["tablebase"]
 
-    worker = _mock_worker()
-    worker.tablebase_root_bestmove.side_effect = warm_table
-    engine = Engine(worker, options=EngineOptions())
+    monkeypatch.setattr(engine, "_bounded_tb_probe", record)
     board = chess.Board()
     board.push_uci("e2e4")
     try:
-        move, source = engine._bestmove_fallback(board, (), **kwargs)
-        assert (source == "tablebase") is answered, (move, source)
+        assert engine._bestmove_fallback(board, (), **kwargs)[1] == "tablebase"
+        assert bounds == [pytest.approx(bound_s)]
     finally:
         engine.close()
 
@@ -177,6 +187,30 @@ def test_a_bounded_probe_reads_its_own_board_copy() -> None:
         assert seen[0] is not board
         assert board.fen() == chess.STARTING_FEN
         assert not board.move_stack
+    finally:
+        engine.close()
+
+
+def test_the_probe_guard_reads_the_last_probes_completion() -> None:
+    """The one-probe guard asks whether the last probe RETURNED (its event),
+    not whether its thread is alive: a helper that answered is still alive
+    for a moment while it exits, and a fallback right behind it skipped the
+    table (the race behind review E's F-4 failure)."""
+    worker = _mock_worker()
+    engine = Engine(worker, options=EngineOptions())
+    calls: list[int] = []
+
+    def reader(_board: chess.Board, **_kw: Any) -> str:
+        calls.append(1)
+        return _TIER_MOVES["tablebase"]
+
+    try:
+        engine._tb_probe_done = threading.Event()  # a probe that has not returned
+        assert engine._bounded_tb_probe(reader, chess.Board(), (), 0.5) is None
+        assert not calls
+        engine._tb_probe_done.set()  # it returned (its thread may still be exiting)
+        assert engine._bounded_tb_probe(reader, chess.Board(), (), 0.5) == _TIER_MOVES["tablebase"]
+        assert calls == [1]
     finally:
         engine.close()
 
@@ -461,6 +495,7 @@ def test_the_table_probe_is_safe_beside_a_live_search(out: _Out) -> None:
     worker = _tiny_worker()
     engine = Engine(worker, options=EngineOptions())
     krk = chess.Board(_KRK)
+    hammer_board = chess.Board(_KRK)  # its own: the fallback's mate scan pushes on krk
     errors: list[BaseException] = []
     answers: list[object] = []
     stop_hammer = threading.Event()
@@ -468,7 +503,7 @@ def test_the_table_probe_is_safe_beside_a_live_search(out: _Out) -> None:
     def hammer() -> None:
         try:
             while not stop_hammer.is_set():
-                answers.append(worker.tablebase_root_bestmove(krk.copy()))
+                answers.append(worker.tablebase_root_bestmove(hammer_board.copy()))
         except BaseException as exc:  # recorded for the assertion below
             errors.append(exc)
 
@@ -490,10 +525,219 @@ def test_the_table_probe_is_safe_beside_a_live_search(out: _Out) -> None:
         assert not errors, errors
         assert answers
         assert set(answers) == {"b1g1"}
-        assert set(got) == {("b1g1", "tablebase")}
+        # Under load a probe can overrun its 30 ms bound (review E, F-4): that
+        # answer is skipped to the next tier (first_legal here), never a wrong
+        # table move; most answer from the table.
+        table = [g for g in got if g[1] == "tablebase"]
+        assert all(g == ("b1g1", "tablebase") for g in table), got
+        assert all(chess.Move.from_uci(m) in krk.legal_moves for m, _src in got), got
+        assert len(table) >= len(got) // 2, got
         engine.dispatch(parse_command("stop"))
         assert len(out.wait_bestmoves(1, timeout=30.0)) == 1, out.text()
     finally:
         stop_hammer.set()
         engine.close()
         worker.close()
+
+
+def test_the_answered_owner_wait_follows_the_searchs_own_deadline() -> None:
+    """Codex P2 on #1775: the longer wait is sized from the deadline the search
+    itself runs under -- here TimeBudgetScale 0.5 halves it -- not from the
+    bare clock split, or a slow owner would eat the whole search budget."""
+    from chess_anti_engine.uci.engine import _ANSWERED_OWNER_RESERVE_S
+    from chess_anti_engine.uci.time_manager import limits_from_go
+
+    worker = _mock_worker()
+    worker.measured_min_chunk_ms.return_value = None
+    engine = Engine(worker, options=EngineOptions(time_budget_scale=0.5))
+    try:
+        orphan = _orphan_a_fresh_eval(engine, worker, 0.3)
+        cmd = _go_cmd("go wtime 30000 btime 30000 winc 100 binc 100")
+        searched = engine._effective_go_limits(cmd.args, engine._board)
+        bare = limits_from_go(cmd.args, side_to_move_is_white=True,
+                              move_overhead_ms=engine._options.move_overhead_ms)
+        assert searched.deadline_ms is not None
+        assert bare.deadline_ms is not None
+        assert searched.deadline_ms < bare.deadline_ms  # the scale binds
+        budget = engine._go_wait_budget_s(cmd)
+        assert budget == pytest.approx(searched.deadline_ms / 1000.0 - _ANSWERED_OWNER_RESERVE_S)
+        orphan.join(2)
+    finally:
+        engine.close()
+
+
+def test_a_late_failing_probe_keeps_a_newer_table_handle() -> None:
+    """Codex P2 on #1775: an abandoned fallback probe that fails late (its
+    table set was re-initialised) must not clear the handle `SyzygyPath`
+    installed meanwhile -- only its own."""
+    from chess_anti_engine.uci.search import SearchWorker
+    from chess_anti_engine.uci.tb_root import RootTablebaseError
+    from chess_anti_engine.uci.time_manager import Deadline
+
+    worker: Any = object.__new__(SearchWorker)
+    newer = object()
+
+    class _StaleHandle:
+        def root_move(self, _board: chess.Board, **_kw: Any) -> None:
+            worker._tb_root = newer  # SyzygyPath re-set while this probe ran
+            raise RootTablebaseError("re-initialised")
+
+    stale = _StaleHandle()
+    worker._tb_root = stale
+    worker._tb_root_notice = None
+    board = chess.Board(_KRK)
+    assert worker._try_tb_shortcut(board, Deadline(None), None, include_ponder=False) is None
+    assert worker._tb_root is newer
+    # Its own handle failing still drops it.
+
+    class _OwnStale:
+        def root_move(self, _board: chess.Board, **_kw: Any) -> None:
+            raise RootTablebaseError("re-initialised")
+
+    own = _OwnStale()
+    worker._tb_root = own
+    assert worker._try_tb_shortcut(board, Deadline(None), None, include_ponder=False) is None
+    assert worker._tb_root is None
+
+
+# -- review E, F-1: the answered-owner wait is bounded and gives way ------------------
+
+
+def _never_ending_orphan(engine: Engine, worker: Any) -> tuple[threading.Thread, threading.Event]:
+    """A fresh-eval helper that never returns (a wedge): answered, orphaned."""
+    release = threading.Event()
+
+    def wedged(_board: chess.Board, **_kw: Any) -> str:
+        release.wait(60)
+        return "g8f6"
+
+    worker.fresh_root_policy_bestmove.side_effect = wedged
+    board = chess.Board()
+    board.push_uci("e2e4")
+    assert engine._bounded_fresh_eval(board, (), 0.01) is None
+    (orphan,) = engine._orphan_threads
+    return orphan, release
+
+
+@pytest.mark.parametrize(("min_chunk_ms", "expect_s"), [(None, 1.0), (50.0, 0.2), (400.0, 1.0)])
+def test_the_expected_leftover_is_a_few_chunks_at_most_a_second(
+    min_chunk_ms: float | None, expect_s: float,
+) -> None:
+    worker = _mock_worker()
+    worker.measured_min_chunk_ms.return_value = min_chunk_ms
+    engine = Engine(worker, options=EngineOptions())
+    try:
+        assert engine._expected_leftover_s() == pytest.approx(expect_s)
+    finally:
+        engine.close()
+
+
+def test_a_wedged_owner_costs_the_share_from_the_second_move(out: _Out) -> None:
+    """Review E, F-1: behind a never-ending answered owner at 60 + 1 the first
+    go waits the expected leftover (1 s, no chunk measured) -- not its 2 s hard
+    deadline -- and answers busy. The owner is then remembered: the next go
+    behind it waits only the share (main's cost), not the leftover again."""
+    worker = _mock_worker()
+    worker.measured_min_chunk_ms.return_value = None
+    worker.root_policy_bestmove.return_value = _TIER_MOVES["root_policy"]
+    engine = Engine(worker, options=EngineOptions())
+    orphan, release = _never_ending_orphan(engine, worker)
+    go = "go wtime 60000 btime 60000 winc 1000 binc 1000"
+    try:
+        engine.dispatch(parse_command("position startpos moves e2e4"))
+        start = time.monotonic()
+        engine.dispatch(parse_command(go))
+        first = time.monotonic() - start
+        assert out.wait_bestmoves(1) == [_TIER_MOVES["root_policy"]], out.text()
+        assert "search not started" in out.text()
+        assert 0.9 <= first < 1.5, first
+        assert engine._owners_waited_out()
+        share = engine._go_wait_budget_s(_go_cmd(go))
+        assert share < 0.5
+        engine.dispatch(parse_command("position startpos moves e2e4 e7e5 g1f3"))
+        start = time.monotonic()
+        engine.dispatch(parse_command(go))
+        second = time.monotonic() - start
+        assert len(out.wait_bestmoves(2)) == 2
+        assert second < share + 0.2, (second, share)
+    finally:
+        release.set()
+        orphan.join(5)
+        engine.close()
+
+
+@pytest.mark.parametrize("command", ["stop", "quit"])
+def test_a_waiting_command_ends_the_wait_at_once(out: _Out, command: str) -> None:
+    """Review E, F-1: a line arriving during the wait (`input_waiting`, set by
+    `__main__` from the stdin reader) ends it at once: the go is answered
+    busy, and the command is read next -- `stop` then has nothing to stop,
+    `quit` exits. A wait that gave way does not mark the owner as wedged."""
+    worker = _mock_worker()
+    worker.measured_min_chunk_ms.return_value = None
+    engine = Engine(worker, options=EngineOptions())
+    orphan, release = _never_ending_orphan(engine, worker)
+    try:
+        engine.dispatch(parse_command("position startpos moves e2e4"))
+        start = time.monotonic()
+        engine.input_waiting = lambda: time.monotonic() - start > 0.05
+        engine.dispatch(parse_command("go wtime 60000 btime 60000 winc 1000 binc 1000"))
+        took = time.monotonic() - start
+        assert len(out.wait_bestmoves(1)) == 1
+        assert took < 0.3, took
+        assert not engine._owners_waited_out()
+        engine.dispatch(parse_command(command))
+        time.sleep(0.1)
+        assert len(out.wait_bestmoves(1)) == 1  # no second bestmove
+    finally:
+        release.set()
+        orphan.join(5)
+        engine.close()
+
+
+def test_quit_during_a_wait_on_a_never_ending_owner_exits_in_bound(tmp_path: Path) -> None:
+    """Review E, F-1, end to end: a real engine process. A fresh eval that
+    never returns is orphaned by an at-once `go movetime 5`; the next
+    `go wtime 60000 ...` waits behind it; `quit` sent 0.1 s into that wait
+    ends it at once (the go is rejected busy; after `quit` its reply is
+    superseded, as for any go on main) and the process exits within the
+    quit bound for a stuck helper, as on main: `close()` waits
+    `_SHUTDOWN_JOIN_S` (3 s) for it, then the process hard-exits. Without the
+    give-way the wait alone added 1 s (up to 30 s at a classical clock before
+    the bound, review E)."""
+    from tests.test_uci_quit_blocked_stdout import _Engine, _ready
+    from tests.test_uci_smoke import _make_tiny_checkpoint
+
+    launcher = tmp_path / "launch_engine.py"
+    launcher.write_text(
+        "import os, sys, threading\n"
+        "sys.path.insert(0, os.getcwd())\n"
+        "import chess_anti_engine.uci.search as s\n"
+        "def _wedged(self, *a, **k):\n"
+        "    threading.Event().wait()\n"
+        "s.SearchWorker.fresh_root_policy_bestmove = _wedged\n"
+        # The warmup times a small chunk; pin the expected leftover at its
+        # 1 s cap so the wait is still running when `quit` arrives.
+        "import chess_anti_engine.uci.engine as e\n"
+        "e._ANSWERED_OWNER_CHUNKS = 1e6\n"
+        "from chess_anti_engine.uci.cli import main\n"
+        "raise SystemExit(main())\n"
+    )
+    eng = _Engine(_make_tiny_checkpoint(tmp_path), tmp_path / "engine.stderr", launcher=launcher)
+    try:
+        _ready(eng)
+        eng.send("position startpos moves e2e4")
+        eng.send("go movetime 5")  # at once: the fresh eval times out and is orphaned
+        eng.read_until("bestmove", 30)
+        eng.send("position startpos moves e2e4 e7e5 g1f3")
+        eng.send("go wtime 60000 btime 60000 winc 1000 binc 1000")
+        time.sleep(0.1)
+        sent = time.monotonic()
+        eng.send("quit")
+        eng.read_until("info string command rejected (CmdGo)", 10)
+        gave_way = time.monotonic() - sent
+        took = eng.wait_exit(10)
+        assert took is not None, (tmp_path / "engine.stderr").read_text()[-2000:]
+        assert gave_way < 0.5, gave_way
+        assert time.monotonic() - sent < engine_module._SHUTDOWN_JOIN_S + 1.5
+    finally:
+        eng.close()

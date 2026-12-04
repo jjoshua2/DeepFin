@@ -2207,6 +2207,7 @@ def main(*, exit_process: bool = False) -> int:
                 break
             engine = engine_ref[0]
             assert engine is not None
+            engine.input_waiting = feed.input_waiting
             cmd = stamp_received(cmd, _clock_origin(arrived_at, ready_at[0]))
             try:
                 engine.dispatch(cmd)
@@ -2451,6 +2452,11 @@ class _StdinFeed:
             return
         self._lines.put(self._EOF)
         self.arm_quit_guard(_EOF_STDOUT_STALL_S)
+
+    def input_waiting(self) -> bool:
+        """A line (or the end of input) is queued and not yet consumed: a go
+        waiting for an answered owner gives way to it (`Engine.input_waiting`)."""
+        return not self._lines.empty()
 
     def __iter__(self) -> Iterator[tuple[str, float]]:
         while True:

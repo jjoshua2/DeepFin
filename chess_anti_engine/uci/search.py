@@ -2842,6 +2842,10 @@ class SearchWorker:
             # The C table set changed under this handle (another engine in the
             # process re-loaded or freed it). Never answer from it: drop the
             # shortcut, say so once, and search this root normally.
+            # Only THIS handle: a probe the busy-worker fallback abandoned can
+            # fail late, after `SyzygyPath` installed a new one (#1775, Codex).
+            if self._tb_root is not tb_root:
+                return None
             self._tb_root = None
             message = (f"info string root tablebase shortcut disabled ({exc}); "
                        "answering without it; set SyzygyPath again to restore it")

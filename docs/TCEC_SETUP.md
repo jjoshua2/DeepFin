@@ -761,10 +761,15 @@ previous search still holds the worker stops it and waits a share of its own
 deadline. When the previous `go` is already answered (by the deadline watchdog,
 or a search parked by `stop`), or the worker is held by a fresh evaluation that
 overran its budget, what is left is one network batch or evaluation, which
-cannot be interrupted. Such a `go` waits for it up to its whole deadline less
-30 ms, then searches, or answers at once from the free worker. Only a batch
-longer than that gets the busy-worker answer above (`info string search not
-started; ...`).
+cannot be interrupted. Such a `go` waits for it longer: up to four times the
+engine's measured smallest chunk (at most 1 s, and 1 s before any chunk is
+timed), and never past its own deadline less 30 ms. Then it searches, or
+answers at once from the free worker. Any command that arrives during this
+wait (`stop`, `quit`, `isready`, a new position) ends it at once: the `go` is
+answered from the busy-worker fallback and the command is read. A batch
+longer than the wait gets the busy-worker answer above (`info string search
+not started; ...`), and a later `go` behind that same thread (a wedge) waits
+only the usual share again.
 
 - `info string search error: ...`, followed by
   `info string WARNING search failed on ... consecutive move(s); this move is UNSEARCHED (fallback)`;

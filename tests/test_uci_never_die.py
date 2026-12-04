@@ -769,12 +769,9 @@ def _finish(release: threading.Event, engine: Engine) -> None:
 
 def test_go_with_a_clock_waits_only_its_own_budget_for_a_stuck_search(monkeypatch, capsys) -> None:
     elapsed, cmd, board, release, engine = _stuck_then_go(monkeypatch, "go movetime 2000")
-    # Behind the live, unanswered search: a tenth of the 1970 ms deadline.
-    assert elapsed < 0.197 + 0.5, elapsed  # not the 3 s (in production 30 s) join
-    # That search is now parked: answered, so a LATER go waits for it up to its
-    # deadline less the reply reserve (#1756), not the share.
     budget = engine._go_wait_budget_s(_go(cmd))
-    assert budget == pytest.approx(1.97 - engine_mod._ANSWERED_OWNER_RESERVE_S)
+    assert budget == pytest.approx(0.197)  # a tenth of the 1970 ms deadline
+    assert elapsed < budget + 0.5, elapsed  # not the 3 s (in production 30 s) join
     out = capsys.readouterr().out
     (move,) = _bestmoves(out)
     assert chess.Move.from_uci(move) in board.legal_moves  # the LATEST board
