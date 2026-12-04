@@ -225,9 +225,13 @@ def import_cudagraph_trees_on_lasting_thread() -> None:
 
     Why (#1755). At import the module stores its importing thread's
     ``threading.local`` dicts in that thread's C++ thread-local store
-    (``torch._C._stash_obj_in_tls``). On torch 2.10 that call does not take a
-    reference (measured: the refcount does not change; torch 2.14 does take
-    one). When the importing thread ends, its thread state is cleared first and
+    (``torch._C._stash_obj_in_tls``). Before torch 2.12 that call does not take
+    a reference (measured on 2.10: the refcount does not change). Upstream
+    added the missing ``Py_INCREF`` in commit f6ef243ef8b0 (PyTorch PR 173568),
+    first released in v2.12.0, so this workaround is needed for torch < 2.12
+    only; on newer torch it just keeps the stash off ending threads and can be
+    dropped once the floor is >= 2.12. When the importing thread ends, its
+    thread state is cleared first and
     the dicts are freed; then, at the OS thread's exit, torch's thread-local
     destructor drops a reference to that freed memory. If the memory already
     holds a new object, that object loses a reference it owns and is freed
