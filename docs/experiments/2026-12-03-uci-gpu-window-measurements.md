@@ -8,6 +8,10 @@
   pointer row to this record.
 - **Status.** Every line below is *diagnostic*: no pre-committed rule, and no claim about playing strength.
 - **Source.** Every number is copied from the bank.
+- **Pre-review heads.** Windows 6–8 measured the PR heads before review. #1730, #1733 and #1734 then took 1 / 3 / 4 more
+  PR commits before merging, including a code change in #1733 (`fd39ffe46`). Window 9 re-ran only the #1727 / #1734,
+  #1735 and #1732 / #1736 cells on main. **The merged #1730 and #1733 code has not been re-measured on the GPU:** that is
+  an open GPU debt.
 
 **Bank:** `~/chess-artifacts/operations/uci-gpu-window-20261203/`. Manifest `~/chess-artifacts/operations/uci-gpu-window-20261203/SHA256SUMS` [`763cec16`]
 (456 files; it verifies). The plans, commands and readings are in `~/chess-artifacts/operations/uci-gpu-window-20261203/README.md` [`50c8b92a`].
@@ -48,7 +52,7 @@
   | 100 ms | 366 | 65.1 ms |
   | 200 ms | 1,832 | 164.4 ms |
 
-  So 35–75 % of a short movetime goes unused. This reading led to #1722.
+  So 74 % and 35 % of the movetime go unused at 50 and 100 ms, and 18 % at 200 ms. This reading led to #1722.
 
 ## Window 3 (16:24–17:57): main `b4af30742` + a local uncommitted slack patch (#1722)
 
