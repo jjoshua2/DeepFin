@@ -359,7 +359,8 @@ complete a threefold with one reply (read from the move stack; unknown
 history counts as repetition-free), the DTZ-best win of the same class that
 does not is played; when every such win does, the DTZ-best move is played
 with a draw score (the opponent can claim). The check is one reply deep and
-re-runs before every move. The shortcut never declines to a search on
+re-runs before every move; that residual case (no safe win left) needs a
+history that already holds a twofold (#1754 review D). The shortcut never declines to a search on
 history. An input the C prober refuses (`ValueError`) is "no TB answer" and
 the search plays.
 

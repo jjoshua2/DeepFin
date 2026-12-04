@@ -2831,7 +2831,7 @@ class SearchWorker:
             # shortcut, say so once, and search this root normally.
             self._tb_root = None
             message = (f"info string root tablebase shortcut disabled ({exc}); "
-                       "searching instead; set SyzygyPath again to restore it")
+                       "answering without it; set SyzygyPath again to restore it")
             _log.warning("%s", message)
             if self._tb_root_notice is not None:
                 self._tb_root_notice(message)
@@ -3219,6 +3219,40 @@ class SearchWorker:
         if best is None or best_visits < max(1, int(min_visits)):
             return None
         return index_to_move(best, after).uci()
+
+    def mate_in_one_bestmove(
+        self, board: chess.Board, *, searchmoves: tuple[str, ...] = (),
+    ) -> str | None:
+        """A move that mates at once (among ``searchmoves`` when given), else
+        None: the same `_try_immediate_checkmate` a limited search runs
+        before its tablebase shortcut. The first at-once tier (#1749 review
+        E, F-1): a DTZ-optimal move is often not the mate, so the table must
+        not answer a root a search would mate from."""
+        allowed = _allowed_root_indices(board, searchmoves)
+        if allowed is not None and not allowed:
+            return None
+        mate = _try_immediate_checkmate(board, allowed_root_indices=allowed)
+        return None if mate is None else mate.bestmove_uci
+
+    def tablebase_root_bestmove(
+        self, board: chess.Board, *, searchmoves: tuple[str, ...] = (),
+    ) -> str | None:
+        """The root tablebase shortcut's move for ``board`` (the same
+        `_try_tb_shortcut` a search runs after its mate-in-one check:
+        DTZ-optimal among ``searchmoves`` when given, under the threefold
+        rule of `RootTablebase.pick`, #1748), else None: no tables, a root
+        they do not cover, or no legal searchmove. The second at-once tier
+        (#1749), after a mate in one as in a search: one C probe, an exact
+        answer, so it comes before any tree, prior or fresh eval. Its probe
+        has no latency bound, like the search's shortcut (first touch of a
+        table 2.8-25.5 ms, warm 0.7-1.7 ms on CPU, review E). Call only while
+        no search runs on this worker."""
+        allowed = _allowed_root_indices(board, searchmoves)
+        if allowed is not None and not allowed:
+            return None
+        short = self._try_tb_shortcut(board, Deadline(None), None, include_ponder=False,
+                                      allowed_root_indices=allowed)
+        return None if short is None else short.bestmove_uci
 
     def tree_root_bestmove(
         self, board: chess.Board, *, searchmoves: tuple[str, ...] = (),

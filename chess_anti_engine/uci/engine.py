@@ -1690,8 +1690,10 @@ class Engine:
         10-17 ms past their limit, and from 20 to 47 ms the search raced the
         watchdog (each lost race a counted fallback).
 
-        The move is the best thing already known, cheapest first: the reused
-        tree's most-visited move at this position, the previous tree's choice
+        The move is the best thing already known, cheapest first: a mate in
+        one, then the root tablebase's move -- a search's own first two
+        answers, in its order (#1749) -- the reused tree's most-visited move at this
+        position, the previous tree's choice
         (`reply_book_bestmove`), the cached root prior, one fresh root eval if
         what is left of the clock allows it, and only then the first legal move.
         Not a fault: it neither counts in ``bestmove_fallback_used`` nor extends
@@ -1791,6 +1793,13 @@ class Engine:
         ``min_eval_s``: the fresh eval's budget is never less than this
         (`_AT_ONCE_MOVETIME_EVAL_S` when a movetime binds)."""
         for source, name in (
+            # The search's own first two answers, in its order (#1749): a mate
+            # in one, then the exact table answer. The at-once gate runs before
+            # the worker, so without these a tablebase root it caught was
+            # answered from a tree, a prior or a fresh eval instead -- and the
+            # table before the mate played a slower win (review E, F-1).
+            ("mate_in_one", "mate_in_one_bestmove"),
+            ("tablebase", "tablebase_root_bestmove"),
             ("tree", "tree_root_bestmove"),
             ("prev_tree", "reply_book_bestmove"),
             ("root_policy", "root_policy_bestmove"),
