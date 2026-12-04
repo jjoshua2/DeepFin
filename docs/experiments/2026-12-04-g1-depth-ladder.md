@@ -1,9 +1,136 @@
-# RL: G1 depth ladder — G1 vs the SL base at 64 v 64 sims (two replicates) under the 256-sim check's exact settings (registered 2026-12-04; not launched)
+# RL: G1 depth ladder — G1 vs the SL base at 64 v 64 sims (two replicates) under the 256-sim check's exact settings (registered 2026-12-04; READ 2026-12-04: the gain shrinks with depth on this slice, +16.63 [+7.38, +25.62])
 
-Registration only. Nothing has run on the GPU; the coordinator holds GPU custody and launches after review.
+Registered before launch; the coordinator launched it after review (12-04 08:59 EST). The VERDICT section below was
+written after the readout; everything from "Why" on is the registration, unchanged.
 Bank: `~/chess-artifacts/operations/rl-g1-depth-ladder-20261204/` (`DL/` below): `README.md`, `launch_ladder.sh`,
 `readout_ladder.py`, `posthoc/`, `tests/`, `SHA256SUMS`. This adds no repo code. The launcher runs
 `scripts/arena_standard.py` from the same detached worktree as the 256-sim check, at `PIN` = `6591d9780`.
+
+## VERDICT (read 2026-12-04, same session as the readout)
+
+**By the pre-committed rule: "the gain shrinks with depth on this slice".** D = Elo(64, mean of 2 replicates) −
+Elo(256), paired by opening, is **+16.63 Elo [+7.38, +25.62]**. That is the percentile bootstrap over 1,000 opening
+units (B = 20,000, seed 20261204), and its LB95 > 0. The normal interval, a check, is [+7.46, +25.81].
+
+**Scope: this slice only.** That is EVAL rows 0–999: d2d4 519 and c2c4 348 lines, plus 133 lines opening 1.b4,
+1.Nc3, 1.b3, 1.c3, 1.d3 or 1.a3. There is no 1.e4 and no 1.Nf3 line. The setting is G1_baked vs the SL base, genuine
+threefold, pin `6591d9780`.
+
+| Read (this slice) | Games | G1 W / D / L | Draw rate | Elo G1 − SL [95 %] |
+|---|---:|---:|---:|---|
+| 64 sims, replicate 1 (seed 2026113051) | 4,000 | 1,244 / 1,744 / 1,012 | 0.436 | +20.15 [+11.92, +28.38] |
+| 64 sims, replicate 2 (seed 2026120402) | 4,000 | 1,248 / 1,689 / 1,063 | 0.422 | +16.07 [+8.11, +24.02] |
+| 64 sims, pooled (report-only) | 8,000 | 2,492 / 3,433 / 2,075 | 0.429 | +18.11 [+12.01, +24.21] |
+| 256 sims (banked, `D2/`) | 4,000 | 923 / 2,171 / 906 | 0.543 | +1.48 [−5.63, +8.58] |
+| **Paired difference 64 − 256 (deciding)** | 1,000 opening units | | | **+16.63 [+7.38, +25.62]** |
+
+- **Source:** `DL/run/readout.json` [`3a221181`]. This is the registered readout, run by the launcher after the last
+  run.
+- **Run facts:**
+  - launched 08:59:52 EST, finished 10:55:17 EST, exit 0, `LADDER_DONE`;
+  - GPU time 6,819 s of the 14,400 s cap;
+  - 20 runs DONE, peaks 7,459–7,691 MiB (desktop baseline included);
+  - 0 max-plies draws in all 30 runs read.
+  - Sources: `DL/run/chunk_wall.tsv` [`e5f2b65c`], `DL/run/timeline.txt` [`beada93a`], `DL/run/inputs.txt`
+    [`484084a8`].
+- **Readout check:** `DL/verdict/readout_check.txt` [`68165626`]. My own code, which does not import the readout,
+  re-derived these from the per-game logs, and every one is identical to the readout:
+  - D and its normal interval;
+  - E per read;
+  - W/D/L per read;
+  - the decisive-game score difference.
+
+  It also shows every results row reads pin `6591d9780`, threefold, 400 games, not truncated, 128 concurrent, eval
+  batch 4096, and the depth bank's opening file and sha for its chunk. The seeds are as registered. This is a check,
+  not the independent recomputation, which the reviewer does.
+- **Precision:** the realized half-width is 9.1, against 8.7 simulated. The by-opening correlation between the 64
+  pool and the 256 read was 0.040.
+- **Bank checksums:** `DL/SHA256SUMS.v2` [`ce8db793`] covers the bank, every `run/` output and both aborted
+  directories, plus the readout check. The pre-launch `DL/SHA256SUMS` [`76cfcf08`] is unchanged, with a
+  byte-identical copy as `SHA256SUMS.v1`.
+
+### Deviations: two refused attempts, one cause, not result-affecting
+
+Two attempts were refused by the arena's own GPU gate:
+
+| Attempt | Refused at | Time to refusal | Games | Exit |
+|---|---|---|---:|---:|
+| `d64_c01_A` | 09:17:01 EST | 7 s | 0 | 8 |
+| `d64_c02_A` | 09:24:06 EST | 6 s | 0 | 8 |
+
+- **The gate's message:** "REFUSED: a process holds the GPU device: pid … `nvidia-smi --query-gpu=memory.used,utilization.gpu --format=csv,noheader,nounits`".
+- **Cause, by the command line:** this is exactly the launcher's own memory sampler's query. The launcher starts the
+  sampler (an `nvidia-smi` query every 3 s) on the line before the arena, so a query can be in flight when the arena's
+  gate scans for device holders a few seconds later. The pid's parentage was not recorded, so the attribution rests on
+  the command line and the timing.
+- **What the launcher did:** it set each attempt aside, as registered (`DL/run/aborted_20261204T091708_d64_c01_A`,
+  `DL/run/aborted_20261204T092412_d64_c02_A`), and exited 8.
+- **What the coordinator did:** relaunched the unchanged sealed launcher (sha `b537fddc`):
+  - at 09:18:11 by hand;
+  - at 09:24:20 through a bounded watcher, limited to exactly this signature, at most 5 times (timeline `start`
+    09:24:24).
+
+  Each run was replayed from its first game, per the registered recovery.
+- **Verified from the bank:**
+  - each aborted directory holds only `.started`, the arena log and `.exit` (8): no game log and no results row;
+  - the readout reads only `run/arenas/`, so **no game of an aborted attempt is in the readout**;
+  - both relaunches' timeline `start` lines carry launcher `b537fddc`;
+  - the launcher refuses (84) any input set other than `run/inputs.txt` and did not, so **the replayed runs ran with
+    the recorded inputs**;
+  - `chunk_wall.tsv` accounts both 6–7 s attempts in the GPU total.
+- **It is a design race in the launcher template.** The same race is present, unhit, in the 256-sim launcher. It is
+  not a result-affecting event.
+- **Fix for future banks:** start the sampler only after the arena has passed its gate (for example, on the arena
+  log's first post-gate line), or have the gate exempt the launcher's own sampler pid. Not applied here: the sealed
+  launcher was not edited.
+
+### Secondary (registered; decides nothing): the decisive-game score
+
+- S_dec = ΣW / (ΣW + ΣL) from G1's side is 0.546 at 64 sims (both replicates pooled) and 0.505 at 256 sims. The
+  difference is **+0.0410 [+0.0144, +0.0677]** (bootstrap over openings, B = 20,000, seed 20261205).
+- **What it says:** the change is not only more draws diluting an unchanged edge. G1's share of the *decisive*
+  games is itself lower at 256 sims. So draw-rate compression (0.429 → 0.543) does not account for all of D.
+- **What it does not say:** how much of D is compression and how much is a smaller decisive-game edge. S_dec is a
+  ratio on a different scale from D and is not converted to Elo. It decides nothing.
+
+### What the registered mapping says (verbatim from "What each outcome implies"; not extended)
+
+> - **"the gain shrinks with depth on this slice":**
+>   - G1's gain on this slice is, at least partly, a 64-sim effect (or draw compression; see secondary 3).
+>   - A 64-sim pass is then not evidence of strength at the depth the engine plays. The 64-sim yardsticks (the
+>     registered +15 bar, G2's marks) would overstate gains at playing depth.
+>   - So before the recipe is scaled, the generation yardstick needs a deeper reading: ≥ 256 sims, or BT4 node odds at
+>     depth.
+>   - It does not by itself say whether more fast volume is worth it.
+
+### What is NOT shown
+
+- Anything about 1.e4 or 1.Nf3 openings, or any line outside EVAL rows 0–999.
+- Anything between 64 and 256 sims, or above 256.
+- Anything about generation 2.
+- Anything about cause: why the gain shrinks (search recovering what G1 learned, the training regime of 8-sim fast
+  plies, or something else) is not measured here.
+
+### Mechanism context (banked G1 readings; context only)
+
+| Reading | G1 − SL | Bank |
+|---|---|---|
+| Raw-policy deep-SF argmax regret (2,433 audit rows) | −1.7 cp [−4.8, +1.1] | `~/chess-artifacts/operations/rl-fast-volume-g1-mechanism-20261203/SHA256SUMS` [`36affcc2`] |
+| 1-ply value regret, stored inputs (reading 2c) | −0.25 cp [−2.63, +2.23] | `~/chess-artifacts/operations/rl-lineage-mechanism-20261201/out/reading2c.json` [`b0847ae9`] |
+| Sibling ordering vs deep SF (38,705 clear pairs) | +.0059 [+.0027, +.0095] | `~/chess-artifacts/operations/rl-fast-volume-g1-mechanism-20261203/SHA256SUMS` [`36affcc2`] |
+
+- All three are small. The two regrets include zero.
+- None of them predicted the 64-sim gain, and none explains its shrinking.
+- **What would be measured next** (named here, not registered; the coordinator commissions it separately): whether
+  the stock-game lineage's ≈ +8 over the SL base at 64 sims holds at 256 sims, and whether any banked net gains over
+  the SL base at 256 sims.
+
+### Consequences (stated; the owner decides)
+
+- The +15 bar, generation 2's marks and the G1-vs-BT4 contrast (+14.48, our side at 64 sims) are all 64-sim
+  readings.
+- Per the registered mapping, a 64-sim pass is not evidence of strength at the depth the engine plays.
+- Nothing here pre-empts the owner's G2 A / B / C.
 
 ## Why
 
