@@ -875,6 +875,49 @@ def test_an_aged_go_behind_a_search_that_has_not_answered_still_parks_at_once() 
         engine.close()
 
 
+_GO_1732 = "go wtime 236 btime 229 winc 0 binc 0"  # #1732: deadline 20 ms, 206 ms of clock
+
+
+@pytest.mark.parametrize(("aged_ms", "budget_s"), [(0, 0.020), (5, 0.015)])
+@pytest.mark.parametrize("white", [True, False])
+def test_an_at_once_eval_may_use_the_whole_deadline_not_only_its_share(
+    timed_out, monkeypatch, white: bool, aged_ms: int, budget_s: float,
+) -> None:
+    """#1732: a go with too little time to search but a 20 ms deadline gave
+    its fresh root eval only the clock share (10 ms of 206 ms); under CPU load
+    one eval outran it and the go played its first legal move with 236 ms on
+    the clock. The eval now gets what is left of the go's own deadline:
+    all 20 ms for a go read at once, 15 ms for one that waited 5 ms (the
+    deadline counts from the go's receipt, so its age is spent)."""
+    worker = _mock_worker()
+    clock = _FakeClock()
+    engine = Engine(worker, options=EngineOptions(move_overhead_ms=30), clock=clock)
+    budgets: list[float] = []
+
+    def fresh_eval(_board, _searchmoves, budget_s):
+        budgets.append(float(budget_s))
+        return "e2e4" if white else "e7e5"
+
+    monkeypatch.setattr(engine, "_bounded_fresh_eval", fresh_eval)
+    cmd = parse_command(_GO_1732)
+    assert isinstance(cmd, CmdGo)
+    limits = _fit_movetime_limits(cmd.args, limits_from_go(
+        cmd.args, side_to_move_is_white=white, move_overhead_ms=30))
+    assert limits.clock_exhausted
+    assert limits.deadline_ms == 20
+    try:
+        engine.dispatch(parse_command("position startpos" + ("" if white else " moves d2d4")))
+        n0 = len(timed_out.stamps)
+        engine.dispatch(stamp_received(cmd, clock() - aged_ms / 1000.0))
+        best = timed_out.wait_bestmove_after(n0)
+        assert best is not None
+        assert best[1] == ("bestmove e2e4" if white else "bestmove e7e5")
+        assert "source=fresh_root_eval" in timed_out.text()
+        assert budgets == [pytest.approx(budget_s, abs=1e-9)]
+    finally:
+        engine.close()
+
+
 _MATE_IN_ONE = "7k/6pp/8/8/8/8/8/R5K1 w - - 0 1"  # first legal g1h2; Ra8# on the board
 _QUEEN_ATTACKED = "r5k1/8/8/8/8/8/8/Q6K w - - 0 1"  # first legal h1h2 leaves the queen en prise
 _NET_EVAL_S = 0.015  # a net slower than the clock share, inside the movetime floor
