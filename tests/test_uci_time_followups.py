@@ -24,6 +24,8 @@ import pytest
 import chess_anti_engine.uci.__main__ as main_module
 import chess_anti_engine.uci.engine as engine_module
 from chess_anti_engine.uci.engine import (
+    _GO_WAIT_MAX_SHARE,
+    _GO_WAIT_STOP_FLOOR_S,
     _MOVETIME_FINISH_SLACK_MS,
     _WATCHDOG_LAST_MOMENT_MS,
     Engine,
@@ -668,6 +670,170 @@ def test_an_unstamped_gos_receipt_is_the_engines_clock(timed_out) -> None:
         engine.dispatch(parse_command("go nodes 100"))
         assert timed_out.wait_bestmove_after(n0) is not None
         assert engine._go_received_at == clock.now
+    finally:
+        engine.close()
+
+
+_GO_1726 = "go wtime 1864 btime 1843 winc 20 binc 20"  # #1726's go, MoveOverheadMs 30
+
+
+def _engine_behind_an_answered_search(
+    timed_out, monkeypatch, *, exits_on_stop: bool,
+) -> tuple[Engine, Any, _FakeClock, threading.Event]:
+    """#1726: an engine whose first go (white, startpos) has printed its
+    bestmove while its search thread is still alive -- held open after the
+    print, as a loaded host can hold it. ``exits_on_stop``: the thread ends
+    1 ms after the next go starts waiting for it (an exit, not a stop: well
+    under any wait the go can afford, never a zero-time join); otherwise it
+    stays until the returned event is set."""
+    worker = _mock_worker()
+    worker.run.return_value = SearchResult("e2e4", None, 16, ("e2e4",), 0)
+    clock = _FakeClock()
+    engine = Engine(worker, options=EngineOptions(move_overhead_ms=30), clock=clock)
+    real_emit = engine._emit_bestmove
+    real_wait = engine._wait_for_search
+    held_until = threading.Event()
+    waiting = threading.Event()
+
+    def emit_then_linger(result, **kw):
+        real_emit(result, **kw)
+        if exits_on_stop:
+            waiting.wait(10.0)
+            time.sleep(0.001)
+        else:
+            held_until.wait(10.0)
+
+    def wait_for_search(**kw):
+        waiting.set()
+        return real_wait(**kw)
+
+    monkeypatch.setattr(engine, "_emit_bestmove", emit_then_linger)
+    monkeypatch.setattr(engine, "_wait_for_search", wait_for_search)
+    engine.dispatch(parse_command("position startpos"))
+    engine.dispatch(stamp_received(parse_command(_GO_1726), clock()))
+    assert timed_out.wait_bestmove_after(0) is not None
+    thread = engine._search_thread
+    assert thread is not None
+    assert thread.is_alive()  # answered, not yet exited
+    return engine, worker, clock, held_until
+
+
+def _aged_go_1726(engine: Engine, clock: _FakeClock, age_s: float = 0.008) -> None:
+    engine.dispatch(parse_command("position startpos moves e2e4 e7e5"))
+    go = stamp_received(parse_command(_GO_1726), clock())
+    clock.advance(age_s)  # dispatched late under load, as in #1726 (5.3 ms there)
+    engine.dispatch(go)
+
+
+def test_an_aged_go_waits_for_a_search_that_already_answered(timed_out, monkeypatch) -> None:
+    """#1726: the next go arrived as the previous search printed its bestmove,
+    and was dispatched 8 ms late: too late for a minimum search after a
+    stop-floor join, so main parked the exiting thread at once and played the
+    busy-worker fallback's first legal move, unsearched, with 1.86 s on the
+    clock. A search that already answered has nothing to stop: the go waits
+    for it to exit, then answers at once with the worker free -- here the
+    net's move from a fresh root eval."""
+    engine, worker, clock, held = _engine_behind_an_answered_search(
+        timed_out, monkeypatch, exits_on_stop=True)
+    board = chess.Board()
+    board.push_uci("e2e4")
+    board.push_uci("e7e5")
+    assert next(iter(board.legal_moves)).uci() != "d2d4"
+    worker.fresh_root_policy_bestmove.side_effect = lambda b, **_kw: "d2d4"
+    try:
+        n0 = len(timed_out.stamps)
+        _aged_go_1726(engine, clock)
+        best = timed_out.wait_bestmove_after(n0)
+        assert best is not None
+        text = "\n".join(ln for _, ln in timed_out.stamps[n0:])
+        assert "command rejected" not in text
+        assert "first_legal" not in text
+        assert best[1] == "bestmove d2d4", text
+    finally:
+        held.set()
+        engine.close()
+
+
+def test_the_wait_for_an_answered_search_never_outlasts_the_gos_deadline(
+    timed_out, monkeypatch,
+) -> None:
+    """The same go behind an answered search that does NOT exit: the wait is
+    bounded by what is left of the go's own deadline (23 ms here, 8 ms of it
+    gone), then the thread is parked and the busy-worker fallback answers --
+    well inside the clock, never a 1 s no-clock wait or a 30 s join."""
+    engine, _worker, clock, held = _engine_behind_an_answered_search(
+        timed_out, monkeypatch, exits_on_stop=False)
+    try:
+        n0 = len(timed_out.stamps)
+        start = time.monotonic()
+        _aged_go_1726(engine, clock)
+        best = timed_out.wait_bestmove_after(n0)
+        assert best is not None
+        assert best[0] - start < 0.5
+        assert "command rejected" in timed_out.text()
+    finally:
+        held.set()
+        engine.close()
+
+
+def _go_1726_cmd() -> CmdGo:
+    cmd = parse_command(_GO_1726)
+    assert isinstance(cmd, CmdGo)
+    return cmd
+
+
+def _deadline_1726_s() -> float:
+    cmd = _go_1726_cmd()
+    limits = limits_from_go(cmd.args, side_to_move_is_white=True, move_overhead_ms=30)
+    deadline_ms = _fit_movetime_limits(cmd.args, limits).deadline_ms
+    assert deadline_ms is not None
+    return deadline_ms / 1000.0
+
+
+def test_the_wait_for_an_answered_search_keeps_the_stop_floor_for_the_reply(
+    timed_out, monkeypatch,
+) -> None:
+    """#1730 review W1: the wait behind an answered search ends one stop floor
+    before the go's deadline -- the floor is the reply's -- not at it."""
+    engine, _worker, _clock, held = _engine_behind_an_answered_search(
+        timed_out, monkeypatch, exits_on_stop=False)
+    try:
+        engine.dispatch(parse_command("position startpos moves e2e4 e7e5"))
+        age_s = 0.008
+        deadline_s = _deadline_1726_s()
+        floor_s = min(_GO_WAIT_STOP_FLOOR_S, _GO_WAIT_MAX_SHARE * deadline_s)
+        assert deadline_s - age_s - floor_s < _MIN_DEADLINE_MS / 1000.0  # the aged branch
+        budget = engine._go_wait_budget_s(_go_1726_cmd(), age_s=age_s)
+        assert budget > 0.0
+        assert budget == pytest.approx(deadline_s - age_s - floor_s, abs=1e-9)
+        assert age_s + budget + floor_s <= deadline_s + 1e-9
+    finally:
+        held.set()
+        engine.close()
+
+
+def test_an_aged_go_behind_a_search_that_has_not_answered_still_parks_at_once() -> None:
+    """#1730 review W2: only an ANSWERED search is waited for past the stop
+    floor. A live search that has not answered (here a `go infinite`) needs a
+    stop, so the same aged go keeps the park-at-once rule."""
+    entered = threading.Event()
+
+    def run_until_stopped(_board, *, stop_event, **_kw):
+        entered.set()
+        stop_event.wait(10.0)
+        return SearchResult("e2e4", None, 16, ("e2e4",), 0)
+
+    worker = _mock_worker()
+    worker.run.side_effect = run_until_stopped
+    engine = Engine(worker, options=EngineOptions(move_overhead_ms=30), clock=_FakeClock())
+    try:
+        engine.dispatch(parse_command("position startpos"))
+        engine.dispatch(parse_command("go infinite"))
+        assert entered.wait(10.0)
+        assert not engine._live_search_answered()
+        engine.dispatch(parse_command("position startpos moves e2e4 e7e5"))
+        # The same aged go behind an ANSWERED search waits (the W1 test).
+        assert engine._go_wait_budget_s(_go_1726_cmd(), age_s=0.008) == 0.0
     finally:
         engine.close()
 

@@ -46,11 +46,27 @@ class PbtStrictCleanup(unittest.TestCase):
             "TRAIN_WORK_DIR": str(self.root / "run"),
             "WATCHDOG_PBT_MAX_ITERS": "2", "WATCHDOG_INTERVAL_SECONDS": "0",
         }
-        # Logs its argv and keeps the config it was given (the bench's temp yaml).
-        self.spy("python3", 'printf "python %s\\n" "$*" >> "$SPY_LOG"\n'
+        # Records its PID, logs its argv and keeps the config it was given (the bench's temp yaml).
+        self.spy("python3", 'echo "$$" >> "$SPY_LOG.pids"\n'
+                 'printf "python %s\\n" "$*" >> "$SPY_LOG"\n'
                  'while [ $# -gt 0 ]; do [ "$1" = --config ] && cp "$2" "$SPY_LOG.cfg"; shift; done\n')
         self.spy("ray", 'printf "ray %s\\n" "$*" >> "$SPY_LOG"\n')
-        self.spy("sleep", ":\n")
+        # ⚑ The child must be GONE (exited and reaped) before cleanup looks (#1716): the
+        # sleeps are spied, so cleanup runs milliseconds after `setsid python3 &`, and a
+        # child still in its session then (a stalled runner) gets a TERM the tests do not
+        # expect. `sleep 15` is the bench's first call after each spawn: it waits until
+        # that spawn's child has recorded its PID and /proc/<pid> is gone (the bench shell
+        # reaps it while it waits on this spy), and logs `exited <pid>`, which
+        # assert_cleanup counts, so a script that stops calling it fails loudly. Each wait
+        # is bounded at 5 s; the fixture's 10 s timeout catches anything longer.
+        self.spy("sleep", '[ "${1:-}" = 15 ] || exit 0\n'
+                 'echo >> "$SPY_LOG.spawns"; n=$(wc -l < "$SPY_LOG.spawns")\n'
+                 'for _ in $(seq 500); do [ "$(wc -l < "$SPY_LOG.pids" 2>/dev/null || echo 0)" -ge "$n" ] && break; '
+                 '/bin/sleep 0.01; done\n'
+                 'pid=$(sed -n "${n}p" "$SPY_LOG.pids" 2>/dev/null)\n'
+                 '[ -n "$pid" ] || exit 0\n'
+                 'for _ in $(seq 500); do [ -e "/proc/$pid" ] || break; /bin/sleep 0.01; done\n'
+                 '[ -e "/proc/$pid" ] || printf "exited %s\\n" "$pid" >> "$SPY_LOG"\n')
         self.spy("pgrep", "exit 0\n")  # Always take the monitoring branch.
         self.spy("tail", 'exit "${TAIL_STATUS:-0}"\n')
 
@@ -101,6 +117,8 @@ class PbtStrictCleanup(unittest.TestCase):
             assert killed in ([f"-TERM {waited[0]}"], [f"-TERM {waited[0]}", f"-9 {waited[0]}"]), killed
         else:
             assert killed == [], killed  # the spy already exited: nothing left in its session
+            # ... and that was waited for, not assumed: one `exited` per child, before cleanup.
+            assert len(self.calls("exited ")) == count, self.calls("exited ")
         assert self.calls("ray ") == []
         assert len(self.calls("python")) == count
         # gated once, before the first child
@@ -133,6 +151,16 @@ class PbtStrictCleanup(unittest.TestCase):
         self.spy("python3", 'printf "python\\n" >> "$SPY_LOG"\n'
                  f'exec {shlex.quote(sys.executable)} -c {shlex.quote(poll)} "$SPY_LOG.released"\n')
         self.release_on_kill = True
+        self.spy("sleep", ":\n")  # this child lingers on purpose: do not wait for it to exit
+        # ⚑ And it must be IN its session before cleanup looks (#1716 again, CI on #1724):
+        # the sleeps are spied, so the fixture reaches cleanup within milliseconds of
+        # `setsid python3 &`, and a runner that had not yet scheduled the child to call
+        # setsid() showed cleanup an empty session -- no TERM, and `wait` then blocked
+        # (TimeoutExpired; `[]` with the old 2 s sleep). The `tail` whose failure starts
+        # cleanup therefore waits until the child has logged, which it does only after
+        # setsid(). Bounded at 5 s, so a child that never starts still fails cleanly.
+        self.spy("tail", 'for _ in $(seq 500); do grep -q "^python" "$SPY_LOG" 2>/dev/null && break; '
+                 '/bin/sleep 0.01; done\nexit "${TAIL_STATUS:-0}"\n')
         self.env["TAIL_STATUS"] = "17"
         result = self.run_fixture("bench_batch_wait.sh")
         assert result.returncode == 17, result.stderr
@@ -148,7 +176,10 @@ class PbtStrictCleanup(unittest.TestCase):
         self.env["BENCH_BATCH_WAIT_CONFIG"] = str(self.root / "missing.yaml")
         result = self.run_fixture("bench_batch_wait.sh")
         assert result.returncode != 0
-        # nothing but the (stubbed) GPU launch gate ran: no python child, no ray stop, no kill
+        # nothing but the (stubbed) GPU launch gate ran: no python child, no ray stop, no kill.
+        # The header is printed before the first spawn, synchronously: its absence proves no
+        # child was started (a child's own log line could still be on its way).
+        assert "wait_ms" not in result.stdout, result.stdout
         lines = self.log.read_text().splitlines() if self.log.exists() else []
         assert all(line.startswith("gate ") for line in lines), lines
         assert list(self.root.glob("bench_batch_wait.*.yaml")) == []
@@ -173,6 +204,8 @@ class PbtStrictCleanup(unittest.TestCase):
         assert result.returncode == 0, result.stderr
         assert self.calls("monitor") == ["monitor", "monitor"]
         assert self.calls("python") == []
+        # Synchronous proof no restart was launched (its python child is backgrounded).
+        assert "Restarting" not in result.stdout, result.stdout
 
     def test_monitor_success_continues(self) -> None:
         result = self.monitor_fixture(0)
@@ -253,3 +286,4 @@ class BenchStaysInItsScratchDir(PbtStrictCleanup):
         assert result.returncode == 3, result.stderr
         assert "some_new_output_path" in result.stderr
         assert self.calls("python") == []
+        assert "wait_ms" not in result.stdout, result.stdout  # refused before the first spawn
