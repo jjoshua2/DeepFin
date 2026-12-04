@@ -10,6 +10,9 @@ Bank: `~/chess-artifacts/operations/rl-fv-g1c-20261204/` (`G1C/` below). Fast-vo
 or its yaml. G2's banked pool and its HOLD files (`FV/run/HOLD_RETARGET_G2`, `FV/run/STAGE_STOP`) stay untouched, and
 PR #1723 (Amendment 4) stays unmerged.
 
+**G2 stays HELD** until the owner makes the still-open A/B/C decision (PR #1723). G1c neither replaces nor decides G2.
+The pooled follow-up registered below is **G1 + G1c**, not G2.
+
 ## Question and hypothesis
 
 **Hypothesis:** the same generation-1 recipe trained on corrected data makes a stronger net **at depth**.
@@ -125,7 +128,8 @@ The launcher re-derives L3 / 9e-06 / cosine-phase with `lr_arm_fv.py` and refuse
 
 ## Pin and dry run
 
-- **PIN** = `67626f7c5`, PR #1780's head on main `68161c378` (written into `G1C/g1c_flags.sh`). The worktree is
+- **PIN** = `67626f7c5`, PR #1780's head on main `68161c378` (written into `G1C/g1c_flags.sh`). #1780 merged as
+  `ac4c9d2df` with no change under `chess_anti_engine/` or `scripts/`, so the PIN stands. The worktree is
   `~/projects/chess-worktrees/rl-fv-g1c-<pin9>`, with extensions built by the production interpreter. The launcher
   pins `fit_value_recal.py`, `retarget.py` and `learn.py` at the PIN by sha256.
 - **The helper chain composes at the new pin** (`G1C/smoke/dry_chain.sh`, CPU, a tiny untrained Aurora net). The steps
@@ -200,13 +204,36 @@ every check and HOLD G1 had, and adds the following.
 
 ### Data readings (registered before the collect; G1 baseline measured)
 
+**R1 split (pre-registered 12-04 at reviewer B's N3, before any G1c data exists).** The first R1 counted every
+repeating child. That includes genuine-threefold children, which are draws under both rules and which in_tree keeps
+proven by design, so they could have tripped `HOLD_DATA` spuriously. `g1c_data.py` now classifies each repeating
+child by its prior occurrences in the game, using `chess.Board.is_repetition(3)` after the move. **The gate applies
+to the pre-root-twofold class only.** The threefold class (R1x) and the old pooled definition (R1all) are reported.
+The G1 baseline was re-measured under the split on the same 12 shards; the old file is kept in
+`G1C/prelaunch/old_def/`.
+
+- **G1 has no threefold children at all (R1x n = 0).** Under the claimable rule a game ends at the threefold claim,
+  so no searched position has a move into a third occurrence. Under G1c's threefold rule, games continue through
+  claimable positions, so threefold children appear. That is exactly the class that could have caused a spurious
+  HOLD_DATA under the pooled definition.
+- **A HOLD_DATA under the split** means visited pre-root-twofold children with stored Q exactly 0. It is resolved
+  without reading strength:
+  - check the counters' rule read-back and `walks == carried_roots`;
+  - dump a sample of the offending rows' positions;
+  - test whether each Q-0 comes from a genuine in-tree draw below the child (a legitimate exact 0) or from a stale
+    pre-root mark (the defect).
+
+  Only the owner lifts the HOLD.
+
 `G1C/g1c_data.py` is built from a5cbeb0d's `c2_pool.py` / `c2_agg.py` and `census_read.py`, with the same rebuilder and
 definitions. It samples whole shards, bootstraps over games (B 2,000) and reports 95 % intervals. G1 baseline
 (`G1C/prelaunch/data_G1_baseline.json`): 12 of 126 shards, 30,159 games, 240,049 rows, every row budget 64.
 
 | Reading | G1 (any_twofold, claimable) | Registered prediction for G1c | "The fix changed the data" iff |
 |---|---|---|---|
-| **R1** repetition-SOLVED \| repeating child (a visited repeating child with stored Q exactly 0) | **0.906 [0.900, 0.913]** | collapses | **UB95 < 0.10**: the take-effect GATE (pilot and full pool; `HOLD_DATA`) |
+| **R1** repetition-SOLVED \| pre-root TWOFOLD child: a visited child whose position occurs once before in the game, with stored Q exactly 0 | **0.906 [0.900, 0.913]** (all 7,436 repeating rows are twofold) | collapses | **UB95 < 0.10**: the take-effect GATE (pilot and full pool; `HOLD_DATA`) |
+| R1x the same \| genuine THREEFOLD child (the position occurs twice before: game over, a draw under both rules) | n = 0 (claimable ends the game first) | stays high (in_tree keeps these, by design) | diagnostic, never gated |
+| R1all the pre-split definition (any repeating child) | 0.906 [0.900, 0.913] | — | reported |
 | R2 target mass on repeating moves \| repeating child, losing rows (SF L ≥ 0.8) | 0.350 (a5cbeb0d, 40 shards: 0.365) | drops | UB95 < 0.25 |
 | R3a threefold-ended share of games | 0.124 [0.120, 0.128] (all claim-ended) | drops | UB95 < 0.115 |
 | R3b outcome draw in a repetition-ended game, winning / losing SF-decisive rows | 0.035 / 0.051 | drops | reported (direction only) |
@@ -268,6 +295,9 @@ the full size: 30 chunks × 0.29 × the measured mean 256-sim chunk wall. It dec
 The decision is written to `run/reads/legs64_chunks` (10 or 5) before the first 64-sim run, and is never re-decided.
 The readout takes it as `--legs64-chunks`.
 
+- It refuses a value that differs from that file.
+- It refuses when 64-sim runs exist but the file does not.
+
 **Banked comparators and their rules** (none is pooled with these legs):
 
 - G1 − SL +19.22 [+14.84, +23.59]: 64 sims, 12,800 games, seeded PGN sample of 3,200 of the 4,000 EVAL lines, pin
@@ -326,15 +356,18 @@ half-width 7.1 at 1,000 units):
 
 For the primary:
 
-- P(LB95 > 0) ≈ 0.43 at a true +5, 0.84 at +8 and 0.96 at +10.
-- **P(UB95 < +3) at a true 0 is only ≈ 0.21**, and ≈ 0.57 at a true −3. Under no difference, the likely outcome is NOT
-  RESOLVED.
-- The +3 bar is the coordinator's. Detecting equivalence at +3 with 0.8 power would need ≈ 4× the games (≈ 27 GPU-h
-  at 256 sims). It is not bought here. The ACTION rule does not depend on resolving equivalence.
+These figures use a half-width h = 5.0, so SE = h / 1.96 = 2.55. Reviewer B recomputed p256's half-width as 5.02.
+
+- P(LB95 > 0) = Φ((δ − h) / SE): **0.50 at a true +5, 0.88 at +8 and 0.975 at +10**. Reviewer B's numbers are
+  confirmed. The earlier 0.43 / 0.84 / 0.96 used a wider half-width (≈ 5.4) and are withdrawn.
+- **P(UB95 < +3) at a true 0 is only ≈ 0.22**, Φ((3 − h) / SE). At a true −3 it is ≈ 0.65 (corrected from 0.57).
+  Under no difference, the likely outcome is NOT RESOLVED.
+- The +3 bar is the coordinator's. Equivalence at +3 with 0.8 power at a true 0 needs h ≈ 2.1, which is ≈ 5.7× the
+  games (≈ 38 GPU-h at 256 sims; corrected from "≈ 4×, 27 GPU-h"). It is not bought here. The ACTION rule does not depend on resolving equivalence.
 
 ## The pooled follow-up (the ACTION rule's default next step) and its cost
 
-**Named follow-up:** G1 + G1c pooled, one presentation of the union (≈ 5.0M rows), from the SL base, with G1's recipe;
+**Named follow-up:** G1 + G1c pooled (not G2, which stays held pending the owner's A/B/C decision, PR #1723), one presentation of the union (≈ 5.0M rows), from the SL base, with G1's recipe;
 read against G1 at 256 with the same legs. It is **blocked as the code stands**:
 
 - `6fe291886` makes the trainer refuse mixed-rule pools: G1 is claimable and G1c is threefold.
@@ -360,6 +393,14 @@ made under two game rules. Neither is built or decided here.
    - the sibling store (opt-in, unused);
    - `q_spread_floor` now explicit at G1's implicit 1e-08;
    - the zero-row W/D/L count (`b737f1653`): the PID's upload; not used by simple_rl.
+
+   **Checked, not row-affecting** (from reviewer B's walk of the drift):
+   - `63bdf434e`: the inference teardown-thread fix;
+   - `f841fb69b`, `bc0c089f9`, `23b40ce14`: UCI abandon / stop hooks in the tree code. They are opt-in
+     (`abandon_fn=None`) and the collect never passes them;
+   - `95386fc42`, `77a54e832`, `57884ff9d`: the new `syzygy_rescore_mode` key, at the legacy `last_wdl`, visible in
+     the dataclass diff;
+   - `b61be4c26`: a zero-row batch is accepted.
 
    The manifests' settings diff is checked against an exact list, and the dataclass diff is banked.
 6. The counters PR (read-only counters; it cannot change a move).
@@ -422,18 +463,22 @@ run, and 40 / 20 / 10 GiB free disk before collect / retarget / pilot.
    - **(ii) Code reading and probe** by #1780's reviewer (PR #1780, comment 7424852579). Over 441 carried searches,
      in_tree_twofold left 0 marks whose only cause is a pre-root twofold; the any_twofold control left 736. A
      never-visited leaf cannot hold a mark.
-2. **MET.** #1780 is merged with a merge commit: main `ac4c9d2df` contains `67626f7c5` unchanged
-   (`git merge-base --is-ancestor 67626f7c5 origin/main`). The PIN does not move. The pin worktree is still clean
+2. **MET.** #1780 merged as `ac4c9d2df`, a merge commit that contains `67626f7c5` unchanged
+   (`git merge-base --is-ancestor 67626f7c5 origin/main`). `git diff 67626f7c5 ac4c9d2df -- chess_anti_engine
+   scripts` is empty, so **the PIN stays `67626f7c5`**. The pin worktree is still clean
    at `67626f7c5`, and its extensions were built at 15:51–15:52 on 12-04, before the dry chain ran on them.
 3. This record's PR is reviewed by a non-author.
 
-**Stamp (12-04, at PIN `67626f7c5`, re-stamped after the #1780 review notes):**
+**Stamp (12-04, at PIN `67626f7c5`, re-stamped after the #1780 review notes and reviewer B's findings):**
 
-- `SHA256SUMS` sha256 `9b0cd8f6…19ba`. It covers every bank file except `launch_g1c.sh`, `run/` and the smoke
+- `SHA256SUMS` sha256 `3c4700e1…e853`. It covers every bank file except `launch_g1c.sh`, `run/` and the smoke
   output.
-- `launch_g1c.sh` sha256 `3f57c46b…a1ae`. It pins `SHA256SUMS`, G1's train manifest, and the PIN's
+- `launch_g1c.sh` sha256 `c080b329…c769`. It pins `SHA256SUMS`, G1's train manifest, and the PIN's
   `fit_value_recal.py`, `retarget.py` and `learn.py`.
 - `launch_g1c_reads.sh` sha256 `d69f96e9…4ecc`, covered by `SHA256SUMS`.
+- Bank tests at this stamp: 50 pytest pass; **32 of 32 mutants killed**, including reviewer B's three survivors
+  (`carried_roots > 0` → `>= 0`, the settings `mirror_rule` check, `syzygy_outcome_mode` in the keep tuple) and the
+  new legs64-file and R1-split mutants; refusal harness 15 of 15.
 
 The bank is stamped, but **the final launch-ready line is withheld** until this record's PR is reviewed and merged.
 The operator writes `G1C_GO` only after that.
