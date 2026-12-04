@@ -804,6 +804,9 @@ class SearchWorker:
         # new topology (rebuilt evaluator, pool installed or degraded) until it
         # has its own fit.
         self._cm_prior_fixed: float | None = None
+        # The fastest minimal chunk timed on `_cm_key`, scaled to 16 sims (ms;
+        # None: none yet): the price of a minimal search (`fastest_min_chunk_ms`).
+        self._fastest_min_chunk: float | None = None
   # Running (EWMA) mean/variance of actual / predicted chunk time.
         self._overrun_n: int = 0
         self._overrun_mean: float = 1.0
@@ -1958,6 +1961,11 @@ class SearchWorker:
                 self._cm_prior_fixed = self._cm_last_fixed
             self._cm_last_fixed = None
             self._overrun_n, self._overrun_mean, self._overrun_var = 0, 1.0, 0.0
+            self._fastest_min_chunk = None
+        if _MIN_TIME_CAPPED_CHUNK <= completed <= 2 * _MIN_TIME_CAPPED_CHUNK:
+            per_min = float(dt_ms) * _MIN_TIME_CAPPED_CHUNK / float(completed)
+            best = self._fastest_min_chunk
+            self._fastest_min_chunk = per_min if best is None else min(best, per_min)
         d = _CHUNK_MODEL_DECAY
         x, t = float(completed), float(dt_ms)
         c = self._cm
@@ -2026,6 +2034,21 @@ class SearchWorker:
                 )
         finally:
             self.reset_tree()
+
+    def fastest_min_chunk_ms(self) -> float | None:
+        """The fastest minimal chunk timed on the current topology: the wall
+        time of a `MIN_SEARCH_CHUNK_SIMS` to twice that sim chunk, scaled to
+        `MIN_SEARCH_CHUNK_SIMS` sims; None before one is timed (startup
+        calibration times one, its 32-sim chunk). The cheapest a minimal
+        search can be: it lowers the queued-go gate's threshold below the
+        fixed 20 ms when this machine searches faster (#1779), and only ever
+        down, so a price timed under contention cannot latch the gate; it
+        merely leaves the fixed 20 ms in place. Not `measured_min_chunk_ms`:
+        that fit priced a 16-sim chunk at 28 s on a loaded CPU whose timed
+        16-sim chunks took 320-410 ms (#1763)."""
+        if getattr(self, "_cm_key", None) != self._chunk_rate_topology():
+            return None
+        return self._fastest_min_chunk
 
     def measured_min_chunk_ms(self) -> float | None:
         """Predicted wall time of the smallest time-capped chunk on the current
