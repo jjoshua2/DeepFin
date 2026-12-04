@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 import threading
 import time
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -27,26 +28,49 @@ def _fast_stage_poll(monkeypatch):
     monkeypatch.setattr(owned, "STAGE_POLL_SECONDS", _FAST_STAGE_POLL)
 
 
-def _stage_seconds(tmp_path, monkeypatch) -> float:
+def _poll_sleeps(tmp_path, monkeypatch) -> list[float]:
+    """The intervals ``run_owned_stage`` passes to ``sleep`` while its child runs.
+
+    ⚑ Not elapsed time (#1758): the loop checks the child BEFORE it sleeps, so an
+    instant child (``python -c pass``) that has exited by the first poll is never
+    slept on at all; `stage_seconds` was 0.02 s on a CI runner. Here the child
+    cannot exit until the first sleep releases it, and the module's ``time`` is a
+    proxy that records each interval and does not actually wait it.
+    """
     monkeypatch.setattr(owned, "disk_guard", lambda out: None)
+    release = tmp_path / "release"
+    sleeps: list[float] = []
+    real_sleep = time.sleep
+
+    def recorded_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        release.touch()
+        real_sleep(0.01)  # let the released child exit; no wall-clock assertion rests on it
+
+    monkeypatch.setattr(owned, "time", SimpleNamespace(
+        monotonic=time.monotonic, time=time.time, sleep=recorded_sleep))
+    child = ("import os, sys, time\n"
+             "while not os.path.exists(sys.argv[1]):\n"
+             "    time.sleep(0.005)\n")
     receipt = owned.run_owned_stage(
-        [sys.executable, "-c", "pass"], tmp_path / "poll", 35, None, "probe", {},
+        [sys.executable, "-c", child, str(release)], tmp_path / "poll", 35, None, "probe", {},
         manifest={}, cwd=tmp_path, env=dict(os.environ),
     )
     assert receipt["process_complete"] is True
-    return receipt["stage_seconds"]
+    assert sleeps, "the child was never polled while running"
+    return sleeps
 
 
 def test_owned_stage_polls_every_second_by_default(tmp_path, monkeypatch):
     monkeypatch.undo()  # drop the autouse fast poll: this pins the shipped value
-    # Read off the consumer's own receipt: an instant child still waits one poll.
     assert owned.STAGE_POLL_SECONDS == 1
-    assert _stage_seconds(tmp_path, monkeypatch) >= 1.0
+    # The interval the loop really waits between polls of a running child.
+    assert set(_poll_sleeps(tmp_path, monkeypatch)) == {1}
 
 
 def test_owned_stage_reads_the_poll_seam(tmp_path, monkeypatch):
     assert owned.STAGE_POLL_SECONDS == _FAST_STAGE_POLL
-    assert _stage_seconds(tmp_path, monkeypatch) < 0.9
+    assert set(_poll_sleeps(tmp_path, monkeypatch)) == {_FAST_STAGE_POLL}
 
 
 @pytest.mark.parametrize("where", ["out", "external"])
