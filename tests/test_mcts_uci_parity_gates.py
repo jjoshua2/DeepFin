@@ -367,7 +367,9 @@ def test_uci_tb_solved_root_shortcuts_without_evaluating() -> None:
     best = next(iter(board.legal_moves))
     calls: list[str] = []
 
-    def fake_root_move(probe_board: chess.Board) -> tuple[chess.Move, int] | None:
+    def fake_root_move(probe_board: chess.Board, *, allowed: object = None,
+                       ) -> tuple[chess.Move, int] | None:
+        del allowed
         calls.append(probe_board.fen())
         if probe_board.is_game_over():
             return None
@@ -605,17 +607,20 @@ def test_uci_build_engine_threads_policy_encoding_into_gumbel_config() -> None:
     assert engine._worker._cfg.policy_encoding == POLICY_ENCODING_LC0_1858
 
 
-def test_uci_searchmoves_bypass_tb_shortcut_and_filter_bestmove() -> None:
+def test_uci_searchmoves_reach_the_tb_shortcut_as_its_allowed_moves() -> None:
+    """#1740: the root shortcut answers under `searchmoves` too, asked for the
+    best of THOSE moves (it skipped them before, and the restricted search's
+    first chunk could run past a short clock into the watchdog)."""
     board = chess.Board()
     allowed_move = chess.Move.from_uci("e2e4")
     assert allowed_move in board.legal_moves
     allowed_idx = int(move_to_index(allowed_move, board))
-    tb_calls = 0
+    asked: list[object] = []
 
-    def fake_root_move(_board: chess.Board) -> tuple[chess.Move, int] | None:
-        nonlocal tb_calls
-        tb_calls += 1
-        return next(iter(board.legal_moves)), 2
+    def fake_root_move(_board: chess.Board, *, allowed: object = None,
+                       ) -> tuple[chess.Move, int] | None:
+        asked.append(allowed)
+        return allowed_move, 2
 
     evaluator = _ZeroEvaluator()
     worker = SearchWorker(
@@ -635,8 +640,9 @@ def test_uci_searchmoves_bypass_tb_shortcut_and_filter_bestmove() -> None:
         root_moves=(allowed_move.uci(),),
     )
 
-    assert tb_calls == 0
-    assert evaluator.calls > 0
+    assert asked == [frozenset({allowed_move.uci()})]
+    assert evaluator.calls == 0
+    assert result.nodes == 1
     assert result.bestmove_uci == allowed_move.uci()
     assert result.pv[0] == allowed_move.uci()
     assert uci_search._allowed_root_indices(board, (allowed_move.uci(),)) == {allowed_idx}

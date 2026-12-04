@@ -78,7 +78,7 @@ from chess_anti_engine.moves import index_to_move, move_to_index
 from .protocol import uci_debug_enabled
 from .score import q_to_cp
 from .tb_leaf import CLeafProbe
-from .tb_root import RootTablebase, RootTablebaseError
+from .tb_root import RootTablebase, RootTablebaseError, reaches_a_known_repeat
 from .time_manager import MIN_SEARCH_CHUNK_SIMS, Deadline, unmeasured_min_chunk_ms
 from .walker_pool import WalkerPool, WalkerPoolConfig
 from . import wedge
@@ -2800,18 +2800,27 @@ class SearchWorker:
         info_cb: InfoCallback | None,
         *,
         include_ponder: bool,
+        allowed_root_indices: set[int] | None = None,
     ) -> SearchResult | None:
         """If TB knows the answer at root, return DTZ-optimal move directly.
 
         MCTS picks by visits — in a TB-win with Q=1.0 everywhere that reduces
         to "most-popular NN prior" and yields valid but DTZ-suboptimal play.
         Bypassing MCTS here is a correctness win, not just a speed win.
+        ``allowed_root_indices`` (UCI ``searchmoves``): the DTZ-optimal move
+        among those, and the kept tree's lines keep to them too (#1740).
         """
         tb_root = self._tb_root
         if tb_root is None:
             return None
+        allowed = (
+            None if allowed_root_indices is None
+            else frozenset(m.uci() for m in board.legal_moves
+                           if int(move_to_index(m, board)) in allowed_root_indices)
+        )
         try:
-            short = _try_tb_root_bestmove(board, tb_root, include_ponder=include_ponder)
+            short = _try_tb_root_bestmove(board, tb_root, include_ponder=include_ponder,
+                                          allowed=allowed)
         except RootTablebaseError as exc:
             # The C table set changed under this handle (another engine in the
             # process re-loaded or freed it). Never answer from it: drop the
@@ -2825,6 +2834,8 @@ class SearchWorker:
             return None
         if short is None:
             return None
+        if allowed is not None and not _restricted_tb_answer_is_exact(board, short):
+            return None  # searched, as before #1740: the leaf probe knows the run
         if info_cb is not None:
   # TB-decisive positions get saturated cp; no per-line q to derive
   # a wdl, so we omit the wdl field.
@@ -2842,7 +2853,9 @@ class SearchWorker:
                 seldepth=len(short.pv),
             )
             if self._kept_tree_can_follow():
-                self._emit_kept_tree_lines_after(info_cb, board, short, deadline, None)
+                self._emit_kept_tree_lines_after(
+                    info_cb, board, short, deadline, allowed_root_indices,
+                )
         return short
 
     def _kept_tree_can_follow(self) -> bool:
@@ -4870,14 +4883,18 @@ class SearchWorker:
                     )
                 return mate
 
+        # Under `searchmoves` too (#1740): the best tablebase move AMONG them.
+        # A restricted TB root once went to the search, whose first
+        # uninterruptible chunk ran past a 70 ms deadline into the watchdog.
         short = (
             None
-            if allowed_root_indices is not None
+            if allowed_root_indices is not None and not allowed_root_indices
             else self._try_tb_shortcut(
                 board,
                 deadline,
                 info_cb,
                 include_ponder=include_ponder,
+                allowed_root_indices=allowed_root_indices,
             )
         )
         if short is not None:
@@ -6381,8 +6398,31 @@ def _allowed_root_indices(board: chess.Board, root_moves: tuple[str, ...]) -> se
     return allowed
 
 
+def _restricted_tb_answer_is_exact(board: chess.Board, short: SearchResult) -> bool:
+    """A `searchmoves` root answered from the table (#1740) unless the chosen
+    move runs into a KNOWN repeat: the position it reaches, or one the
+    opponent reaches from there in one reply, already occurred since the last
+    irreversible move (`tb_root.reaches_a_known_repeat`). A restricted move
+    can hand the opponent a threefold the table cannot see -- from
+    ``8/8/8/4k3/8/8/3K4/3R4 w - - 0 1``, d2e2 e5f6 e2d2 f6e5 d2c2 e5f5, then
+    only c2d2: DTZ -28 for Black, and f5e5 repeats the start a third time.
+    Such a root is searched, as every `searchmoves` root was before. Unknown
+    history (a FEN-only root with a positive clock) and a twofold this move
+    cannot reach do not decline: declining sends the root down the #1740
+    search route (review D, F-1). Draws, mates on the board and zeroing moves
+    need no history."""
+    if short.score_mate is not None or abs(short.score_cp) < _TB_WIN_CP:
+        return True
+    child = board.copy()
+    child.push(chess.Move.from_uci(short.bestmove_uci))
+    if child.halfmove_clock == 0:
+        return True
+    return not reaches_a_known_repeat(child)
+
+
 def _try_tb_root_bestmove(
     board: chess.Board, tb_root: RootTablebase, *, include_ponder: bool,
+    allowed: frozenset[str] | None = None,
 ) -> SearchResult | None:
     """Return a SearchResult built from the TB's DTZ-optimal move at root,
     or None if the position isn't TB-eligible (or the probe fails).
@@ -6392,7 +6432,7 @@ def _try_tb_root_bestmove(
     ``Syzygy50MoveRule``; the engine builds it and the leaf probe from the same
     option, so the root shortcut and the leaves of one search follow one rule.
     """
-    root = tb_root.root_move(board)
+    root = tb_root.root_move(board, allowed=allowed)
     if root is None:
         return None
     best, wdl_val = root

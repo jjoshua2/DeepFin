@@ -446,9 +446,11 @@ def test_engine_installs_the_c_leaf_probe_and_never_opens_python_chess(
     out, fake_c, monkeypatch,
 ) -> None:
     """SyzygyPath -> the worker's leaf probe IS the C one, on the C set; a
-    ``searchmoves`` search (no root shortcut) probes the root eval and leaves
-    through it, and the GUI's ``tbhits`` counts its hits."""
+    search of a root the root shortcut declines (the stand-in returns no root
+    rows) probes the root eval and leaves through it, and the GUI's ``tbhits``
+    counts its hits."""
     calls = _no_python_chess_tablebase(monkeypatch)
+    fake_c.rows = lambda _board: None
     # The root (White, clock 0) is a win; every child (Black, clock 1) a draw:
     # a decisive answer needs a reset clock under the 50-move rule, a draw not.
     fake_c.leaf_code = lambda fen: 4 if chess.Board(fen).turn == chess.WHITE else 2
@@ -464,7 +466,7 @@ def test_engine_installs_the_c_leaf_probe_and_never_opens_python_chess(
         assert "leaf prober: C Fathom" in out.text()
         engine.dispatch(parse_command(f"position fen {_KRK_FEN}"))
         _go(engine, "go nodes 64 searchmoves b1b7 a1a2")
-        assert fake_c.root_calls == []  # searchmoves: no root shortcut
+        assert fake_c.root_calls == [_KRK_FEN]  # asked; it declined
         assert fake_c.leaf_calls, "no leaf probe reached the C prober"
         assert fake_c.leaf_calls[0] == [_KRK_FEN]  # the root eval comes first
         last = [ln for ln in out.lines if ln.startswith("info depth")][-1]
@@ -498,7 +500,9 @@ def test_a_stale_leaf_probe_is_dropped_before_the_next_search(out, fake_c, py_ta
     """Another engine re-initialises the one C set: the first engine's next
     search drops its leaf probe and never probes the new set with it. The
     notice repeats on EVERY search while leaf probing stays off, and stops
-    once ``SyzygyPath`` is set again (which re-installs a live probe)."""
+    once ``SyzygyPath`` is set again (which re-installs a live probe). The
+    root shortcut declines this root (no root rows), so every go searches."""
+    fake_c.rows = lambda _board: None
     first, first_worker = _engine()
     second, _ = _engine()
     try:
@@ -837,7 +841,8 @@ _IDENTITY_CASES: list[tuple[str, tuple[str, ...]]] = [
     ("8/5pk1/6p1/8/3R4/6P1/5PK1/3r4 w - - 0 40", ()),
     ("2r5/5pk1/8/8/3R4/6P1/5PK1/8 b - - 3 50", ()),
     ("8/3k4/8/1p1P4/1P1K4/8/7r/7R w - - 0 60", ()),
-    # <= 6 men with searchmoves: the shortcut is skipped, leaves are probed.
+    # <= 6 men with searchmoves, searched with the root shortcut off (the
+    # harness drops it for a restricted case): the leaves are probed.
     ("8/8/8/4k3/8/8/4P3/R3K3 w - - 0 1", ("a1a7", "e1d2", "e2e4")),
     ("8/3k4/8/8/8/1q6/8/K1R5 w - - 30 70", ("c1c3", "c1b1")),
     ("8/8/8/3k4/8/3KP3/8/8 w - - 0 1", ("e3e4", "d3e2")),
@@ -846,7 +851,8 @@ _IDENTITY_CASES: list[tuple[str, tuple[str, ...]]] = [
 #: (position, go) pairs the UCI subprocess test plays.
 _SUBPROCESS_GOES: list[tuple[str, str]] = [
     ("8/8/8/2br4/3P2k1/4B3/2p5/4K3 w - - 0 40", "go nodes 400"),
-    ("8/8/8/4k3/8/8/4P3/R3K3 w - - 0 1", "go nodes 300 searchmoves a1a7 e2e4"),
+    ("8/8/8/2br4/3P2k1/4B3/2p5/4K3 w - - 0 40", "go nodes 300 searchmoves d4c5 e3f4"),
+    ("8/8/8/4k3/8/8/4P3/R3K3 w - - 0 1", "go nodes 64 searchmoves a1a7 e2e4"),
     ("8/8/8/4k3/8/8/8/KR6 w - - 0 1", "go nodes 64"),
 ]
 
@@ -952,11 +958,14 @@ class ClockRuleSyzygyProbe(SyzygyProbe):
 probe = (ClockRuleSyzygyProbe(path, cursed_as_draw=rule50, rule50_clock=False)
          if probe_kind == "py" else CLeafProbe(tables, cursed_as_draw=rule50))
 w.set_tb_probe(probe)
-w.set_tb_root(tb_root.RootTablebase(tables, rule50=rule50))
+root_tb = tb_root.RootTablebase(tables, rule50=rule50)
 CASES = json.loads(sys.argv[5])
 out = []
 for fen, moves in CASES:
     w.reset_tree()
+    # A restricted case is a leaf-probe case: the root shortcut (which now
+    # answers `searchmoves` too) would answer it without a tree.
+    w.set_tb_root(None if moves else root_tb)
     r = w.run(chess.Board(fen), stop_event=threading.Event(), deadline=Deadline(None),
               max_nodes=600, root_moves=tuple(moves))
     try:
@@ -1061,9 +1070,10 @@ def test_uci_subprocess_plays_with_zero_python_chess_syzygy_calls(tables: str,
                                                                   tmp_path: Path) -> None:
     """Take-effect proof on the real entry point: every python-chess Syzygy
     entry point (opening a Tablebase, adding directories/files, every probe)
-    writes a marker. Searches from TB-rich positions -- a 7-man root, a
-    ``go searchmoves`` root, a root the shortcut answers -- run with zero
-    markers and a non-zero count of C leaf batches."""
+    writes a marker. Searches from TB-rich positions -- a 7-man root, a 7-man
+    ``go searchmoves`` root, roots the shortcut answers with and without
+    ``searchmoves`` -- run with zero markers and a non-zero count of C leaf
+    batches."""
     from chess_anti_engine.uci.selfcheck import _write_tiny_checkpoint
 
     ckpt = _write_tiny_checkpoint(tmp_path)

@@ -350,14 +350,21 @@ never probed: the search drops the shortcut with one `info string root
 tablebase shortcut disabled ...` and searches the root normally.
 `Engine.close()` and clearing `SyzygyPath` free the C tables only while they
 are still the set this engine loaded.
-`go searchmoves` skips the shortcut, as before. An input the C prober refuses
-(`ValueError`) is "no TB answer" and the search plays.
+`go searchmoves` asks the shortcut for the DTZ-best of those moves
+(`RootTablebase.root_move(allowed=...)`, #1740; it used to skip the
+shortcut, and the restricted search's first chunk could overrun a short
+clock). A decisive restricted answer is searched instead only when its move
+runs into a known repeat: the position it reaches, or one the opponent
+reaches in one reply, already occurred since the last irreversible move
+(`tb_root.reaches_a_known_repeat`; unknown history counts as
+repetition-free). An input the C prober refuses (`ValueError`) is "no TB answer" and
+the search plays.
 
 ## UCI leaf probe (`uci/tb_leaf.py`)
 
 The search's in-tree probe (leaf WDL overrides on every wired UCI search path,
-and the root eval in `SearchWorker._ensure_root_eval_cached`, which also runs
-under `go searchmoves`) is `tb_leaf.CLeafProbe`. It is a subclass of
+and the root eval in `SearchWorker._ensure_root_eval_cached`, which runs
+whenever the root shortcut does not answer) is `tb_leaf.CLeafProbe`. It is a subclass of
 `tablebase.SyzygyProbe` so every search path's annotation accepts it, but it
 never calls `SyzygyProbe.__init__` (which opens python-chess) and defines every
 method the search uses. `Engine._install_tablebase` builds it from the table

@@ -51,7 +51,7 @@ import logging
 import os
 import threading
 import weakref
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 
 import chess
@@ -355,6 +355,34 @@ def _claim_dtz(child: chess.Board, *, rule50: bool) -> int | None:
     return None
 
 
+def reaches_a_known_repeat(child: chess.Board) -> bool:
+    """True when ``child`` (the position a root move reaches, with the game's
+    moves on its stack) or a position the opponent reaches from it in one
+    reply has already occurred since the last irreversible move.
+
+    The one-ply test for "this move lets the game run into a repetition the
+    table cannot see": a position seen once before can become a threefold.
+    Only the KNOWN history counts (python-chess ``is_repetition`` walks the
+    move stack back to the last irreversible move): a FEN-only root with a
+    positive clock has no stack and is treated as repetition-free, as the
+    unrestricted shortcut and Stockfish's root probe treat unknown history.
+    A twofold elsewhere in the history that this move cannot reach does not
+    count. It looks one reply deep only; a position that occurred twice
+    earlier and recurs later in the line is not seen. (The first check is an
+    early exit: when ``child`` occurred before, the reply played after it
+    then also recreates a known position.)"""
+    if child.is_repetition(2):
+        return True
+    for reply in list(child.legal_moves):
+        child.push(reply)
+        try:
+            if child.is_repetition(2):
+                return True
+        finally:
+            child.pop()
+    return False
+
+
 class RootTablebase:
     """The root DTZ shortcut for one engine configuration.
 
@@ -441,11 +469,18 @@ class RootTablebase:
             out.append((move, table_dtz if claimed is None else claimed))
         return out
 
-    def select(self, board: chess.Board) -> tuple[chess.Move, int] | None:
-        """``tablebase._select_dtz_move`` on C per-move DTZ: (best move, its DTZ)."""
+    def select(
+        self, board: chess.Board, *, allowed: Collection[str] | None = None,
+    ) -> tuple[chess.Move, int] | None:
+        """``tablebase._select_dtz_move`` on C per-move DTZ: (best move, its DTZ).
+
+        ``allowed`` (UCI ``searchmoves``): the best of those moves only, or
+        None when none of them is legal here (#1740)."""
         moves = self.move_dtz(board)
         if moves is None:
             return None
+        if allowed is not None:
+            moves = [(move, dtz) for move, dtz in moves if move.uci() in allowed]
         halfmove = board.halfmove_clock
         best_move: chess.Move | None = None
         best_key: tuple[int, int] | None = None
@@ -460,7 +495,9 @@ class RootTablebase:
             return None
         return best_move, best_dtz
 
-    def root_move(self, board: chess.Board) -> tuple[chess.Move, int] | None:
+    def root_move(
+        self, board: chess.Board, *, allowed: Collection[str] | None = None,
+    ) -> tuple[chess.Move, int] | None:
         """``tablebase.try_tb_root_move`` semantics: (DTZ-optimal move, WDL of it).
 
         WDL is from the side to move: with the 50-move rule, +2/-2 only while
@@ -470,7 +507,7 @@ class RootTablebase:
         still -2 when the root's own stored DTZ decides it, one extra DTZ
         probe); without it, +2/-2 for any win/loss and 0 for a draw.
         """
-        picked = self.select(board)
+        picked = self.select(board, allowed=allowed)
         if picked is None:
             return None
         move, dtz = picked

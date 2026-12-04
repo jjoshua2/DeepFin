@@ -1565,16 +1565,27 @@ def test_syzygy50moverule_on_the_real_smoke_tables(out, value: str, score: int) 
 
 
 _KRK_FEN = "7k/8/8/8/8/8/8/KR6 w - - 0 1"
-_KRK_SEARCHMOVES = ("b1b2", "b1b3", "b1b4", "b1b5", "b1b6")
+# A 5-man root the smoke set (3-4 men) cannot answer, so its go searches; the
+# capture b1b2 enters a 4-man tablebase root (KRvKP, Black to move) keeping
+# that search's subtree: a kept tree of a root the shortcut answers.
+_KRKP_PRE = "7k/8/8/8/8/8/1p5p/KR6 w - - 0 1"
+_KRKP_ENTRY = f"position fen {_KRKP_PRE} moves b1b2"
+
+
+def _tb_root_with_a_kept_tree(engine: Engine, worker) -> None:
+    engine.dispatch(parse_command(f"position fen {_KRKP_PRE}"))
+    _go(engine, "go nodes 256")
+    engine.dispatch(parse_command(_KRKP_ENTRY))
+    assert worker._tree is not None
+    assert worker._root_id is not None
 
 
 def test_a_tb_root_on_a_kept_tree_prints_that_trees_searched_lines(out) -> None:
     """#1728 review: the root tablebase shortcut answers without searching,
-    but a tree kept from an earlier search of the same position holds scored
-    root moves. `searchmoves` skips the shortcut, so that go searches and
-    keeps its tree; the plain go after it is answered by the shortcut, and
-    under MultiPV 3 lines 2..3 are that tree's visited moves (#1713), at the
-    shortcut's node count. Main printed the shortcut's line alone."""
+    but a tree kept from an earlier search holds scored root moves (here the
+    subtree of the move that entered the tablebase root). Under MultiPV 3
+    lines 2..3 are that tree's visited moves (#1713), at the shortcut's node
+    count. Main printed the shortcut's line alone."""
     path = _smoke_syzygy()
     if path is None:
         pytest.skip("3-4 man smoke Syzygy set (data/syzygy_3-4man) not present")
@@ -1584,8 +1595,7 @@ def test_a_tb_root_on_a_kept_tree_prints_that_trees_searched_lines(out) -> None:
     try:
         engine.dispatch(CmdSetOption(name="SyzygyPath", value=str(path)))
         engine.dispatch(CmdSetOption(name="MultiPV", value="3"))
-        engine.dispatch(parse_command(f"position fen {_KRK_FEN}"))
-        _go(engine, "go nodes 256 searchmoves " + " ".join(_KRK_SEARCHMOVES))
+        _tb_root_with_a_kept_tree(engine, worker)
         start = len(out.lines)
         _go(engine, "go nodes 256")
         seg = out.lines[start:]
@@ -1595,32 +1605,38 @@ def test_a_tb_root_on_a_kept_tree_prints_that_trees_searched_lines(out) -> None:
         assert multipvs == [1, 2, 3], seg
         heads = [ln.split(" pv ")[1].split()[0] for ln in pv_lines]
         assert heads[0] == best, seg
-        assert set(heads[1:]) <= set(_KRK_SEARCHMOVES) - {best}, seg
+        assert " tbhits 1 " in pv_lines[0], seg  # the shortcut's own line
+        assert best not in heads[1:], seg
         assert len(set(heads[1:])) == 2, seg
         nodes = {ln.split(" nodes ")[1].split()[0] for ln in pv_lines}
-        assert len(nodes) == 1, seg
+        assert nodes == {"1"}, seg
     finally:
         engine.close()
         worker.close()
 
 
 def test_a_tb_root_go_with_searchmoves_after_a_kept_tree_keeps_to_them(out) -> None:
-    """#1735 review: the root tablebase shortcut runs only without
-    `searchmoves`, so a go WITH them on a TB root (after a kept tree of other
-    moves) searches: every line and the bestmove are among ITS searchmoves,
-    never the kept tree's moves or the tablebase move it excludes."""
+    """#1735 review, now through the shortcut (#1740): a go WITH
+    `searchmoves` on a tablebase root that has a kept tree answers the best
+    tablebase move AMONG them, and the kept tree's lines keep to them too --
+    never the kept tree's other moves or the tablebase move they exclude."""
     path = _smoke_syzygy()
     if path is None:
         pytest.skip("3-4 man smoke Syzygy set (data/syzygy_3-4man) not present")
     tbmod.get_tablebase(str(path))
     worker = _tiny_worker()
     engine = Engine(worker)
-    allowed = ("a1a2", "a1b2")  # king moves; the kept tree searched only rook moves
+    allowed = ("h8g8", "h8g7")  # king moves; the overall best is a promotion
     try:
         engine.dispatch(CmdSetOption(name="SyzygyPath", value=str(path)))
         engine.dispatch(CmdSetOption(name="MultiPV", value="3"))
-        engine.dispatch(parse_command(f"position fen {_KRK_FEN}"))
-        _go(engine, "go nodes 256 searchmoves " + " ".join(_KRK_SEARCHMOVES))
+        _tb_root_with_a_kept_tree(engine, worker)
+        start = len(out.lines)
+        _go(engine, "go nodes 256")  # the unrestricted answer and kept lines
+        unrestricted = out.lines[start:]
+        outside = {ln.split(" pv ")[1].split()[0] for ln in unrestricted
+                   if ln.startswith("info") and " pv " in ln} - set(allowed)
+        assert len(outside) >= 2, unrestricted  # the restricted go has lines to drop
         start = len(out.lines)
         _go(engine, "go nodes 256 searchmoves " + " ".join(allowed))
         seg = out.lines[start:]
@@ -1629,7 +1645,70 @@ def test_a_tb_root_go_with_searchmoves_after_a_kept_tree_keeps_to_them(out) -> N
                  for ln in seg if ln.startswith("info") and " pv " in ln]
         assert best in allowed, seg
         assert heads, seg
+        assert heads[0] == best, seg
         assert set(heads) <= set(allowed), seg
+    finally:
+        engine.close()
+        worker.close()
+
+
+def test_a_clocked_searchmoves_go_on_a_tb_root_is_answered_from_the_table(out) -> None:
+    """#1740: a 100 ms `go movetime ... searchmoves` on a tablebase root went
+    to the search (the shortcut skipped `searchmoves`), and its first,
+    uninterruptible chunk ran past the deadline into the watchdog. It is
+    answered from the table now: the DTZ-best of the allowed moves (b1b7,
+    the win in 21 plies; b1b2 and a1a2 win in 29 and 27, and the overall
+    best b1g1 is excluded), one node, the tablebase score."""
+    path = _smoke_syzygy()
+    if path is None:
+        pytest.skip("3-4 man smoke Syzygy set (data/syzygy_3-4man) not present")
+    tbmod.get_tablebase(str(path))
+    worker = _tiny_worker()
+    engine = Engine(worker)
+    try:
+        engine.dispatch(CmdSetOption(name="SyzygyPath", value=str(path)))
+        engine.dispatch(parse_command(f"position fen {_KRK_FEN}"))
+        start = len(out.lines)
+        _go(engine, "go movetime 100 searchmoves b1b2 b1b7 a1a2")
+        seg = out.lines[start:]
+        assert [ln.split()[1] for ln in seg if ln.startswith("bestmove")] == ["b1b7"], seg
+        pv_lines = [ln for ln in seg if ln.startswith("info") and " pv " in ln]
+        assert len(pv_lines) == 1, seg
+        assert " nodes 1 " in pv_lines[0], seg
+        assert " tbhits 1 " in pv_lines[0], seg
+        assert pv_lines[0].split(" pv ")[1].split() == ["b1b7"], seg
+        assert " score cp " in pv_lines[0], seg
+        assert int(pv_lines[0].split(" score cp ")[1].split()[0]) > 10_000, seg
+    finally:
+        engine.close()
+        worker.close()
+
+
+def test_a_fen_only_positive_clock_searchmoves_tb_root_is_answered_from_the_table(out) -> None:
+    """#1745 review D, F-1: `position fen ... 10 40` without moves (the
+    commonest analysis form) does not know its history. The restricted
+    shortcut treats that as repetition-free, as the unrestricted shortcut
+    does, and answers from the table (nodes 1) instead of taking the #1740
+    search route. `searchmoves` lists every legal move."""
+    path = _smoke_syzygy()
+    if path is None:
+        pytest.skip("3-4 man smoke Syzygy set (data/syzygy_3-4man) not present")
+    tbmod.get_tablebase(str(path))
+    fen = "8/8/8/4k3/8/8/3K4/3R4 w - - 10 40"
+    every = " ".join(m.uci() for m in chess.Board(fen).legal_moves)
+    worker = _tiny_worker()
+    engine = Engine(worker)
+    try:
+        engine.dispatch(CmdSetOption(name="SyzygyPath", value=str(path)))
+        engine.dispatch(parse_command(f"position fen {fen}"))
+        start = len(out.lines)
+        _go(engine, f"go movetime 100 searchmoves {every}")
+        seg = out.lines[start:]
+        pv_lines = [ln for ln in seg if ln.startswith("info") and " pv " in ln]
+        assert len(pv_lines) == 1, seg
+        assert " nodes 1 " in pv_lines[0], seg
+        assert " tbhits 1 " in pv_lines[0], seg
+        assert int(pv_lines[0].split(" score cp ")[1].split()[0]) > 10_000, seg
     finally:
         engine.close()
         worker.close()
