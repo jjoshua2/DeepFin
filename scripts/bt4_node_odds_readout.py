@@ -119,11 +119,24 @@ def bootstrap_contrast(
 def verdict(lo: float, hi: float, *, complete: bool) -> str:
     if not complete:
         return "INCOMPLETE"
+    if not (math.isfinite(lo) and math.isfinite(hi)):
+        return "UNREAD: no finite interval (a leg has no finished game in some resample)"
     if lo > 0:
         return "gain holds vs an independent reference"
     if hi < 0:
         return "inverts: the self-play gain is ruler-specific"
     return f"NOT RESOLVED (half-width {(hi - lo) / 2:.1f} Elo)"
+
+
+def json_safe(x: Any) -> Any:
+    """Non-finite floats (no finished game, a 0 or 1 score) become null: strict JSON, never ``NaN``."""
+    if isinstance(x, dict):
+        return {k: json_safe(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [json_safe(v) for v in x]
+    if isinstance(x, float) and not math.isfinite(x):
+        return None
+    return x
 
 
 def readout(games_dir: Path, control: str, arm: str, planned_chunks: int) -> dict[str, Any]:
@@ -154,8 +167,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args(argv)
     out = readout(args.games_dir, args.control, args.arm, args.chunks)
-    args.out.write_text(json.dumps(out, indent=1) + "\n", encoding="utf-8")
-    print(json.dumps({k: out[k] for k in ("verdict", "contrast", "contrast_ci95", "pairs", "complete")}))
+    args.out.write_text(json.dumps(json_safe(out), indent=1, allow_nan=False) + "\n", encoding="utf-8")
+    print(json.dumps(json_safe({k: out[k] for k in ("verdict", "contrast", "contrast_ci95", "pairs", "complete")})))
     return 0
 
 

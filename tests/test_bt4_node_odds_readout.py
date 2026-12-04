@@ -133,3 +133,12 @@ def test_driver_openings_are_file_rows_keyed_by_row_index(tmp_path: Path) -> Non
     assert got[0][2].root().fen() == chess.STARTING_FEN   # history kept: lc0 gets root + moves
     with pytest.raises(SystemExit, match="not all there"):
         match.load_openings(p, 2, 2)
+
+
+def test_a_leg_with_no_finished_game_is_unread_and_the_file_is_strict_json(tmp_path: Path) -> None:
+    _write_chunk(tmp_path, "SL", 0, {0: (None, None)})
+    _write_chunk(tmp_path, "G1", 0, {0: (None, None)})
+    out = ro.readout(tmp_path, "SL", "G1", planned_chunks=1)
+    assert out["verdict"].startswith("UNREAD")
+    text = json.dumps(ro.json_safe(out), allow_nan=False)
+    assert json.loads(text)["contrast"] is None
