@@ -671,6 +671,35 @@ other lines are the remaining moves in the order the search keeps them,
 proven-win or proven-draw moves first, then by visits; neither the search lines
 nor the final set are sorted by score.
 
+**Fewer than `MultiPV` lines.** A line beyond `multipv 1` is printed only for a
+move with a score that something actually computed: the search, or (for the
+first line) an exact result. No score is made up for a move nothing evaluated.
+This is a **deliberate deviation from the UCI text**, which says "in k-best
+mode always send all k variants in k strings together": a line with an
+invented score would be presented to a GUI or an analyst as an evaluation the
+engine never made, so the engine prints fewer lines instead. Tournament
+managers read `multipv 1` and `bestmove`, so play is unaffected. Besides the
+single-line answers above (a fallback, the watchdog, the left-out drawing
+move), these answers can print fewer than `MultiPV` lines:
+- **A mate in one on the board, under a limited `go`** (`depth`, `nodes`,
+  `movetime`, a clock, `go mate 1`). The move is played without searching: line
+  1 is `nodes 1`, `score mate 1`. Lines 2..k are the moves that a tree **kept
+  from an earlier search of the same position** visited (for example a
+  `go infinite` analysis, then a limited `go`), with that tree's scores. On a
+  fresh position there is no such tree, so the mate's line is the only one.
+  `go infinite`, a bare `go` and ponder do not take this shortcut: they search
+  and print up to k lines as usual.
+- **The root tablebase shortcut** (every kind of `go` without `searchmoves`,
+  when `SyzygyPath` covers the root). The tablebase move is played without
+  searching: line 1 carries its tablebase score. Lines 2..k are, as above, only
+  the visited moves of a tree kept from an earlier search of the same position
+  (for example a `go` with `searchmoves`, which skips the shortcut). Otherwise
+  the tablebase line is the only one; the other moves' tablebase results are
+  not printed as lines.
+- **A mate proven before the search tree was replaced.** This is a carried mate,
+  printed as `multipv 1`. The following lines are only the moves the fresh tree
+  has searched, so there may be fewer of them, or none.
+
 **Strict startup and exit codes.**
 
 | Exit | When |

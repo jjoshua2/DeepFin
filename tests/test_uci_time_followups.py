@@ -185,6 +185,43 @@ def test_other_bounds_are_not_movetime_fitted() -> None:
         assert _fit_movetime_limits(args, limits) is limits
 
 
+# Each at-once tier offers a different legal reply to 1. e4; a tier set to None
+# has nothing to offer, so the next one answers.
+_TIER_MOVES = {"tree": "e7e5", "prev_tree": "c7c5", "root_policy": "d7d5",
+               "fresh_root_eval": "g8f6"}
+
+
+@pytest.mark.parametrize(("offered", "expect"), [
+    (("tree", "prev_tree", "root_policy", "fresh_root_eval"), "tree"),
+    (("prev_tree", "root_policy", "fresh_root_eval"), "prev_tree"),
+    (("root_policy", "fresh_root_eval"), "root_policy"),
+    (("tree", "root_policy"), "tree"),
+])
+def test_an_at_once_answer_takes_the_first_tier_that_has_a_move(
+    out, monkeypatch, offered: tuple[str, ...], expect: str,
+) -> None:
+    """The at-once tiers are cheapest-and-best first: the reused tree's
+    most-visited move, the previous tree's choice, the cached root prior, a
+    fresh eval. With several tiers answering at once (different moves), the
+    earliest wins -- a searched tree is never overridden by its own prior."""
+    worker = _mock_worker()
+    readers = {"tree": worker.tree_root_bestmove, "prev_tree": worker.reply_book_bestmove,
+               "root_policy": worker.root_policy_bestmove}
+    for tier, reader in readers.items():
+        reader.return_value = _TIER_MOVES[tier] if tier in offered else None
+    engine = Engine(worker, options=EngineOptions())
+    fresh = _TIER_MOVES["fresh_root_eval"] if "fresh_root_eval" in offered else None
+    monkeypatch.setattr(engine, "_bounded_fresh_eval", lambda *_a: fresh)
+    try:
+        engine.dispatch(parse_command("position startpos moves e2e4"))
+        engine.dispatch(parse_command("go movetime 5"))
+        assert out.wait_bestmoves(1) == [_TIER_MOVES[expect]], out.text()
+        assert f"source={expect} " in out.text()
+        assert worker.run.call_count == 0
+    finally:
+        engine.close()
+
+
 @pytest.mark.parametrize("n", [5, 47])
 def test_the_engine_answers_a_tiny_movetime_without_searching(out, n) -> None:
     worker = _mock_worker()
