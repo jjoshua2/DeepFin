@@ -3218,6 +3218,23 @@ class SearchWorker:
             return None
         return index_to_move(best, after).uci()
 
+    def tablebase_root_bestmove(
+        self, board: chess.Board, *, searchmoves: tuple[str, ...] = (),
+    ) -> str | None:
+        """The root tablebase shortcut's move for ``board`` (DTZ-optimal, the
+        same `_try_tb_shortcut` a search runs first, among ``searchmoves``
+        when given, with its history guard), else None: no tables, a root
+        they do not cover, no legal searchmove, or a restricted answer the
+        guard declines. The first at-once tier (#1749): one C probe, an exact
+        answer, so it comes before any tree, prior or fresh eval. Call only
+        while no search runs on this worker."""
+        allowed = _allowed_root_indices(board, searchmoves)
+        if allowed is not None and not allowed:
+            return None
+        short = self._try_tb_shortcut(board, Deadline(None), None, include_ponder=False,
+                                      allowed_root_indices=allowed)
+        return None if short is None else short.bestmove_uci
+
     def tree_root_bestmove(
         self, board: chess.Board, *, searchmoves: tuple[str, ...] = (),
     ) -> str | None:

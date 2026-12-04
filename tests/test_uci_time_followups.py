@@ -37,6 +37,7 @@ from chess_anti_engine.uci.protocol import (
     CmdGo,
     CmdIsReady,
     CmdPonderHit,
+    CmdSetOption,
     GoArgs,
     parse_command,
     stamp_received,
@@ -187,11 +188,13 @@ def test_other_bounds_are_not_movetime_fitted() -> None:
 
 # Each at-once tier offers a different legal reply to 1. e4; a tier set to None
 # has nothing to offer, so the next one answers.
-_TIER_MOVES = {"tree": "e7e5", "prev_tree": "c7c5", "root_policy": "d7d5",
-               "fresh_root_eval": "g8f6"}
+_TIER_MOVES = {"tablebase": "b8c6", "tree": "e7e5", "prev_tree": "c7c5",
+               "root_policy": "d7d5", "fresh_root_eval": "g8f6"}
 
 
 @pytest.mark.parametrize(("offered", "expect"), [
+    (("tablebase", "tree", "prev_tree", "root_policy", "fresh_root_eval"), "tablebase"),
+    (("tablebase", "fresh_root_eval"), "tablebase"),
     (("tree", "prev_tree", "root_policy", "fresh_root_eval"), "tree"),
     (("prev_tree", "root_policy", "fresh_root_eval"), "prev_tree"),
     (("root_policy", "fresh_root_eval"), "root_policy"),
@@ -200,12 +203,14 @@ _TIER_MOVES = {"tree": "e7e5", "prev_tree": "c7c5", "root_policy": "d7d5",
 def test_an_at_once_answer_takes_the_first_tier_that_has_a_move(
     out, monkeypatch, offered: tuple[str, ...], expect: str,
 ) -> None:
-    """The at-once tiers are cheapest-and-best first: the reused tree's
-    most-visited move, the previous tree's choice, the cached root prior, a
-    fresh eval. With several tiers answering at once (different moves), the
-    earliest wins -- a searched tree is never overridden by its own prior."""
+    """The at-once tiers are cheapest-and-best first: the root tablebase's
+    exact move (#1749), the reused tree's most-visited move, the previous
+    tree's choice, the cached root prior, a fresh eval. With several tiers
+    answering at once (different moves), the earliest wins -- a searched tree
+    is never overridden by its own prior, nor the table by a tree."""
     worker = _mock_worker()
-    readers = {"tree": worker.tree_root_bestmove, "prev_tree": worker.reply_book_bestmove,
+    readers = {"tablebase": worker.tablebase_root_bestmove,
+               "tree": worker.tree_root_bestmove, "prev_tree": worker.reply_book_bestmove,
                "root_policy": worker.root_policy_bestmove}
     for tier, reader in readers.items():
         reader.return_value = _TIER_MOVES[tier] if tier in offered else None
@@ -220,6 +225,38 @@ def test_an_at_once_answer_takes_the_first_tier_that_has_a_move(
         assert worker.run.call_count == 0
     finally:
         engine.close()
+
+
+@pytest.mark.parametrize(("go", "best"), [
+    # b1g1 is the fastest win (DTZ 19); among the searchmoves it is b1b7 (21).
+    ("go wtime 10 btime 10", "b1g1"),
+    ("go wtime 10 btime 10 searchmoves b1b2 b1b7 a1a2", "b1b7"),
+])
+def test_a_clock_exhausted_go_on_a_tablebase_root_plays_the_table_move(
+    out, go: str, best: str,
+) -> None:
+    """#1749: the at-once gate (no time to search) runs before the worker, so
+    the root tablebase shortcut never ran: a tablebase root it caught was
+    answered from a tree, the prior, a fresh eval or the first legal move
+    (review D: `e2b5` on a won 6-man root at 10 s + 0.1 s). The table is now
+    the first at-once tier, with `searchmoves` honoured."""
+    from tests.test_uci_compliance_p2 import _smoke_syzygy, _tiny_worker
+
+    path = _smoke_syzygy()
+    if path is None:
+        pytest.skip("3-4 man smoke Syzygy set (data/syzygy_3-4man) not present")
+    worker = _tiny_worker()
+    engine = Engine(worker, options=EngineOptions())
+    try:
+        engine.dispatch(CmdSetOption(name="SyzygyPath", value=str(path)))
+        engine.dispatch(parse_command("position fen 7k/8/8/8/8/8/8/KR6 w - - 0 1"))
+        engine.dispatch(parse_command(go))
+        assert out.wait_bestmoves(1) == [best], out.text()
+        assert "clock too short to search" in out.text()
+        assert f"source=tablebase move={best}" in out.text()
+    finally:
+        engine.close()
+        worker.close()
 
 
 @pytest.mark.parametrize("n", [5, 47])
