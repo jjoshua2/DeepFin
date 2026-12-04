@@ -240,6 +240,8 @@ def _assert_quits_within_bound(engine: _Engine, tmp_path: Path) -> None:
 # DEEPFIN_TEST_TEARDOWN_S: Engine.close sleeps that long, then the real close
 #   runs and DEEPFIN_TEST_CLOSED_MARK is written (proof the cleanup completed).
 # DEEPFIN_TEST_BUILD_SLEEP_S: the startup model load sleeps that long.
+# DEEPFIN_TEST_STDIN_FAIL_ON: reading that stdin line raises OSError(5), like
+#   a broken terminal.
 _LAUNCHER = """
 import os, sys, time
 sys.path.insert(0, os.getcwd())
@@ -254,6 +256,23 @@ if td:
             fh.write("closed")
         return out
     e.Engine.close = close
+fail_on = os.environ.get("DEEPFIN_TEST_STDIN_FAIL_ON")
+if fail_on:
+    class _FailingStdin:
+        def __init__(self, inner):
+            self._inner = inner
+        def __iter__(self):
+            return self
+        def __next__(self):
+            line = self._inner.readline()
+            if not line:
+                raise StopIteration
+            if line.strip() == fail_on:
+                raise OSError(5, "Input/output error")
+            return line
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+    sys.stdin = _FailingStdin(sys.stdin)
 bs = os.environ.get("DEEPFIN_TEST_BUILD_SLEEP_S")
 if bs:
     import chess_anti_engine.uci.__main__ as m
@@ -361,6 +380,38 @@ def test_stdin_eof_with_stdout_blocked_exits_within_bound(
     assert took is not None, f"no exit within {_NEVER_S}s\n{_stderr_text(tmp_path)[-2000:]}"
     assert took <= QUIT_BOUND_S + _SLACK_S, f"exit took {took:.2f}s > {QUIT_BOUND_S}s"
     assert engine.proc.returncode == 1
+
+
+@pytest.mark.parametrize("end", ["eof", "read_error"])
+def test_input_ending_while_the_main_thread_is_blocked_writing_exits_within_bound(
+    tmp_path: Path, launcher: Path, end: str,
+) -> None:
+    """#1764 (review B on #1757): the main thread's OWN write blocks (a `uci`
+    answered into a full, undrained stdout), then input ends without `quit`:
+    EOF, or a stdin read error. The main thread never gets back to its
+    `finally`, so only the stdout-stall guard can end the session; it was
+    armed only by `quit`, and the process never exited (over 30 s on main
+    793b63b88). Now every end of input arms it: exit 1 within the bound."""
+    eng = _Engine(_make_tiny_checkpoint(tmp_path), tmp_path / "engine.stderr", launcher=launcher,
+                  env_extra={"DEEPFIN_TEST_STDIN_FAIL_ON": "inject-read-error"})
+    try:
+        _ready(eng)
+        eng.block_stdout()
+        eng.send("uci")  # its answer blocks the main thread in write(stdout)
+        eng.wait_blocked_in_write()
+        if end == "eof":
+            assert eng.proc.stdin is not None
+            eng.proc.stdin.close()
+        else:
+            eng.send("inject-read-error")
+        took = eng.wait_exit(_NEVER_S)
+        assert took is not None, (
+            f"no exit within {_NEVER_S}s of the end of input\n{_stderr_text(tmp_path)[-2000:]}")
+        assert took <= QUIT_BOUND_S + _SLACK_S, f"exit took {took:.2f}s > {QUIT_BOUND_S}s"
+        assert eng.proc.returncode == 1, _stderr_text(tmp_path)[-2000:]
+        assert "stdout is not being read" in _stderr_text(tmp_path)
+    finally:
+        eng.close()
 
 
 def test_stdin_eof_after_the_gui_closed_our_stdout_exits_on_epipe(
@@ -643,14 +694,48 @@ def test_a_line_queued_behind_a_slow_command_keeps_its_arrival_stamp(
     ("position startpos moves e2e4 quit\n", False),
 ])
 def test_only_the_quit_command_arms_the_guard(line: str, arms: bool) -> None:
+    """Of the lines, only the `quit` command arms the guard -- not a line that
+    merely contains the word. stdin stays open after the line (an end of input
+    arms it too, #1764: see the next test)."""
     from chess_anti_engine.uci import __main__ as uci_main
 
-    feed = uci_main._StdinFeed(iter([line]))
+    release = threading.Event()
+
+    def stream():
+        yield line
+        release.wait(10.0)  # stdin still open: no EOF yet
+
+    feed = uci_main._StdinFeed(stream())
     try:
         assert next(iter(feed))[0] == line  # after `quit` the main loop stops reading
+        if arms:
+            feed._reader.join(5)
+            assert not feed._reader.is_alive()
+        else:
+            time.sleep(0.2)  # the reader is waiting for the next line
+        assert (feed._guard is not None) is arms
+    finally:
+        release.set()
+        feed.disarm_quit_guard()
+
+
+def _failing_stdin():
+    yield "isready\n"
+    raise OSError(5, "Input/output error")
+
+
+@pytest.mark.parametrize("end", ["eof", "read_error"])
+def test_every_end_of_input_arms_the_guard(end: str) -> None:
+    """#1764: EOF and a stdin read error end the session like `quit`, so they
+    arm the stdout-stall guard too -- the main thread may itself be blocked
+    writing and never reach its `finally`."""
+    from chess_anti_engine.uci import __main__ as uci_main
+
+    feed = uci_main._StdinFeed(iter(["isready\n"]) if end == "eof" else _failing_stdin())
+    try:
         feed._reader.join(5)
         assert not feed._reader.is_alive()
-        assert (feed._guard is not None) is arms
+        assert feed._guard is not None
     finally:
         feed.disarm_quit_guard()
 
@@ -744,3 +829,44 @@ def test_work_queued_ahead_of_go_is_charged_to_its_movetime(tmp_path: Path) -> N
         assert took <= 1.25, f"bestmove {took:.2f}s after the GUI sent go movetime 1000"
     finally:
         eng.close()
+
+
+# Where `__main__.py` may touch `sys.stderr` (#1757 review B's follow-up): the
+# one bounded choke point for every exit-path write, the bounded final flush,
+# the logging handler's setup, and startup argument handling that runs before
+# any session or exit path exists.
+_STDERR_ALLOWED = {
+    "_stderr_note": "the choke point: never raises, time-bounded",
+    "_flush_streams_bounded": "the hard exit's flush, time-bounded",
+    "_configure_logging": "hands sys.stderr to the logging handler (no write)",
+    "_resolve_use_multi_gpu_pucv": "startup argument handling",
+    "_clamp_startup_spin": "startup argument handling",
+}
+
+
+def test_no_raw_stderr_write_outside_the_bounded_helpers() -> None:
+    """Structural: every `sys.stderr` reference in `__main__.py` sits in an
+    allowed function. A raw `print(..., file=sys.stderr)` on the exit path --
+    the kind an undrained or closed stderr blocks or raises in, which held the
+    exit four times in #1757's review (the `_drain_builder` site's bounded
+    note had no test of its own) -- fails here, wherever it is added."""
+    import ast
+
+    path = Path(__file__).resolve().parents[1] / "chess_anti_engine" / "uci" / "__main__.py"
+    tree = ast.parse(path.read_text())
+    found: list[tuple[int, str]] = []
+
+    def walk(node: ast.AST, outer: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            name = outer
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) and not outer:
+                name = child.name
+            if (isinstance(child, ast.Attribute) and child.attr == "stderr"
+                    and isinstance(child.value, ast.Name) and child.value.id == "sys"):
+                found.append((child.lineno, name))
+            walk(child, name)
+
+    walk(tree, "")
+    assert found, "the scan found no sys.stderr at all: it no longer sees the file"
+    stray = [(line, fn or "<module>") for line, fn in found if fn not in _STDERR_ALLOWED]
+    assert not stray, f"raw sys.stderr use outside the bounded helpers: {stray}"

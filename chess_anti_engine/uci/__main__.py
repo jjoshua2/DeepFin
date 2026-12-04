@@ -2405,7 +2405,13 @@ class _StdinFeed:
     """stdin's lines with their arrival times (`_received_lines`), read on a
     daemon thread and consumed in order by the main loop; ends after a `quit`
     command or EOF as the main loop does. A read error is raised in the main
-    loop, where it was raised before."""
+    loop, where it was raised before.
+
+    Every end of input -- `quit`, EOF, a read error -- arms the stdout-stall
+    quit guard (#1764). Armed only on `quit`, a session that ended by EOF or
+    a read error while the main thread was itself blocked writing to an
+    undrained stdout never exited: the main thread never got back to its
+    `finally`, and nothing else was watching."""
 
     _EOF = object()
 
@@ -2428,8 +2434,10 @@ class _StdinFeed:
                     return
         except BaseException as exc:  # handed to the main loop
             self._lines.put(exc)
+            self.arm_quit_guard()
             return
         self._lines.put(self._EOF)
+        self.arm_quit_guard()
 
     def __iter__(self) -> Iterator[tuple[str, float]]:
         while True:
