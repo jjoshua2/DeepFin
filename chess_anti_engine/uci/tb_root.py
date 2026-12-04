@@ -355,6 +355,34 @@ def _claim_dtz(child: chess.Board, *, rule50: bool) -> int | None:
     return None
 
 
+def reaches_a_known_repeat(child: chess.Board) -> bool:
+    """True when ``child`` (the position a root move reaches, with the game's
+    moves on its stack) or a position the opponent reaches from it in one
+    reply has already occurred since the last irreversible move.
+
+    The one-ply test for "this move lets the game run into a repetition the
+    table cannot see": a position seen once before can become a threefold.
+    Only the KNOWN history counts (python-chess ``is_repetition`` walks the
+    move stack back to the last irreversible move): a FEN-only root with a
+    positive clock has no stack and is treated as repetition-free, as the
+    unrestricted shortcut and Stockfish's root probe treat unknown history.
+    A twofold elsewhere in the history that this move cannot reach does not
+    count. It looks one reply deep only; a position that occurred twice
+    earlier and recurs later in the line is not seen. (The first check is an
+    early exit: when ``child`` occurred before, the reply played after it
+    then also recreates a known position.)"""
+    if child.is_repetition(2):
+        return True
+    for reply in list(child.legal_moves):
+        child.push(reply)
+        try:
+            if child.is_repetition(2):
+                return True
+        finally:
+            child.pop()
+    return False
+
+
 class RootTablebase:
     """The root DTZ shortcut for one engine configuration.
 

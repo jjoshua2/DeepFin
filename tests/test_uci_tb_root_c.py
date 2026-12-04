@@ -272,6 +272,49 @@ def test_root_move_picks_only_among_the_allowed_moves() -> None:
         engine.close()
 
 
+_KRK_D23_START = "8/8/8/4k3/8/8/3K4/3R4 w - - 0 1"  # KRvK, White wins (DTZ 23)
+
+
+@pytest.mark.parametrize(("position", "move", "exact"), [
+    # The reached position is the FIRST repeat (Ke2/ke5, Black to move, seen
+    # after d2e2) while the root's own history is repetition-free: declined.
+    (f"{_KRK_D23_START} moves d2e2 e5f6 e2f2 f6e5", "f2e2", False),
+    # The reached position is new, but f5e5 reaches the start a third time.
+    (f"{_KRK_D23_START} moves d2e2 e5f6 e2d2 f6e5 d2c2 e5f5", "c2d2", False),
+    # A twofold in the history (the start, twice) this move cannot reach.
+    (f"{_KRK_D23_START} moves d2e2 e5f6 e2d2 f6e5", "d2c3", True),
+    # Unknown history: a FEN-only root with a positive clock.
+    ("8/8/8/4k3/8/8/3K4/3R4 w - - 10 40", "d2e3", True),
+    # A fresh line: no position repeats.
+    (f"{_KRK_D23_START} moves d2e2 e5f6", "e2e3", True),
+])
+def test_a_restricted_tb_answer_declines_only_on_a_known_repeat(
+    position: str, move: str, exact: bool,
+) -> None:
+    """#1745 review D, F-1 / F-4: the restricted shortcut's history guard
+    declines (the root is searched) only when the chosen move's reached
+    position, or one the opponent reaches in one reply, already occurred
+    since the last irreversible move. Not on unknown history, not on a
+    twofold the move cannot reach -- those used to decline and took the
+    #1740 search route. The first case separates the reached position from
+    the root (the root's own history is repetition-free)."""
+    from chess_anti_engine.uci.search import SearchResult, _restricted_tb_answer_is_exact
+
+    words = position.split()
+    board = chess.Board(" ".join(words[:6]))
+    for uci in words[7:]:
+        board.push_uci(uci)
+    assert chess.Move.from_uci(move) in board.legal_moves
+    before = (board.fen(), list(board.move_stack))
+    win = SearchResult(bestmove_uci=move, ponder_uci=None, nodes=1, pv=(move,),
+                       score_cp=41890, tbhits=1)
+    assert _restricted_tb_answer_is_exact(board, win) is exact
+    draw = SearchResult(bestmove_uci=move, ponder_uci=None, nodes=1, pv=(move,),
+                        score_cp=0, tbhits=1)
+    assert _restricted_tb_answer_is_exact(board, draw) is True  # a draw needs no history
+    assert (board.fen(), list(board.move_stack)) == before  # the root is left as given
+
+
 def test_a_syzygy_path_the_c_prober_refuses_is_loud_and_disables_tablebases(
     out, tmp_path: Path,
 ) -> None:

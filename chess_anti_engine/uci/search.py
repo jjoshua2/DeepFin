@@ -78,7 +78,7 @@ from chess_anti_engine.moves import index_to_move, move_to_index
 from .protocol import uci_debug_enabled
 from .score import q_to_cp
 from .tb_leaf import CLeafProbe
-from .tb_root import RootTablebase, RootTablebaseError
+from .tb_root import RootTablebase, RootTablebaseError, reaches_a_known_repeat
 from .time_manager import MIN_SEARCH_CHUNK_SIMS, Deadline, unmeasured_min_chunk_ms
 from .walker_pool import WalkerPool, WalkerPoolConfig
 from . import wedge
@@ -6399,22 +6399,25 @@ def _allowed_root_indices(board: chess.Board, root_moves: tuple[str, ...]) -> se
 
 
 def _restricted_tb_answer_is_exact(board: chess.Board, short: SearchResult) -> bool:
-    """A `searchmoves` root answered from the table (#1740) only when the
-    table's win / loss holds for the game as played: the leaf probe's history
-    condition (``CBoard.repetition_free_since_zeroing``, tb_leaf.py) on the
-    position the chosen move reaches. A restricted move can hand the opponent
-    a threefold the table cannot see -- from ``8/8/8/4k3/8/8/3K4/3R4 w - - 0
-    1``, d2e2 e5f6 e2d2 f6e5 d2c2 e5f5, then only c2d2: DTZ -28 for Black,
-    and f5e5 repeats the start a third time. Such a root is searched, as every
-    `searchmoves` root was before; the search's leaf probe applies the same
-    condition. Draws, mates on the board and zeroing moves need no history."""
+    """A `searchmoves` root answered from the table (#1740) unless the chosen
+    move runs into a KNOWN repeat: the position it reaches, or one the
+    opponent reaches from there in one reply, already occurred since the last
+    irreversible move (`tb_root.reaches_a_known_repeat`). A restricted move
+    can hand the opponent a threefold the table cannot see -- from
+    ``8/8/8/4k3/8/8/3K4/3R4 w - - 0 1``, d2e2 e5f6 e2d2 f6e5 d2c2 e5f5, then
+    only c2d2: DTZ -28 for Black, and f5e5 repeats the start a third time.
+    Such a root is searched, as every `searchmoves` root was before. Unknown
+    history (a FEN-only root with a positive clock) and a twofold this move
+    cannot reach do not decline: declining sends the root down the #1740
+    search route (review D, F-1). Draws, mates on the board and zeroing moves
+    need no history."""
     if short.score_mate is not None or abs(short.score_cp) < _TB_WIN_CP:
         return True
     child = board.copy()
     child.push(chess.Move.from_uci(short.bestmove_uci))
     if child.halfmove_clock == 0:
         return True
-    return bool(CBoard.from_board(child).repetition_free_since_zeroing())
+    return not reaches_a_known_repeat(child)
 
 
 def _try_tb_root_bestmove(

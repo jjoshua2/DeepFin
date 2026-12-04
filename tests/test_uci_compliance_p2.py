@@ -1684,6 +1684,36 @@ def test_a_clocked_searchmoves_go_on_a_tb_root_is_answered_from_the_table(out) -
         worker.close()
 
 
+def test_a_fen_only_positive_clock_searchmoves_tb_root_is_answered_from_the_table(out) -> None:
+    """#1745 review D, F-1: `position fen ... 10 40` without moves (the
+    commonest analysis form) does not know its history. The restricted
+    shortcut treats that as repetition-free, as the unrestricted shortcut
+    does, and answers from the table (nodes 1) instead of taking the #1740
+    search route. `searchmoves` lists every legal move."""
+    path = _smoke_syzygy()
+    if path is None:
+        pytest.skip("3-4 man smoke Syzygy set (data/syzygy_3-4man) not present")
+    tbmod.get_tablebase(str(path))
+    fen = "8/8/8/4k3/8/8/3K4/3R4 w - - 10 40"
+    every = " ".join(m.uci() for m in chess.Board(fen).legal_moves)
+    worker = _tiny_worker()
+    engine = Engine(worker)
+    try:
+        engine.dispatch(CmdSetOption(name="SyzygyPath", value=str(path)))
+        engine.dispatch(parse_command(f"position fen {fen}"))
+        start = len(out.lines)
+        _go(engine, f"go movetime 100 searchmoves {every}")
+        seg = out.lines[start:]
+        pv_lines = [ln for ln in seg if ln.startswith("info") and " pv " in ln]
+        assert len(pv_lines) == 1, seg
+        assert " nodes 1 " in pv_lines[0], seg
+        assert " tbhits 1 " in pv_lines[0], seg
+        assert int(pv_lines[0].split(" score cp ")[1].split()[0]) > 10_000, seg
+    finally:
+        engine.close()
+        worker.close()
+
+
 # --- 5. accepted-and-ignored inputs say so ----------------------------------
 
 

@@ -353,7 +353,11 @@ are still the set this engine loaded.
 `go searchmoves` asks the shortcut for the DTZ-best of those moves
 (`RootTablebase.root_move(allowed=...)`, #1740; it used to skip the
 shortcut, and the restricted search's first chunk could overrun a short
-clock). An input the C prober refuses (`ValueError`) is "no TB answer" and
+clock). A decisive restricted answer is searched instead only when its move
+runs into a known repeat: the position it reaches, or one the opponent
+reaches in one reply, already occurred since the last irreversible move
+(`tb_root.reaches_a_known_repeat`; unknown history counts as
+repetition-free). An input the C prober refuses (`ValueError`) is "no TB answer" and
 the search plays.
 
 ## UCI leaf probe (`uci/tb_leaf.py`)
