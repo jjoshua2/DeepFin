@@ -671,6 +671,16 @@ other lines are the remaining moves in the order the search keeps them,
 proven-win or proven-draw moves first, then by visits; neither the search lines
 nor the final set are sorted by score.
 
+**Fewer than `MultiPV` lines.** A line beyond `multipv 1` is printed only for a
+move with a score: one the search reached, or an exact result on the board. No
+score is made up for a move nothing evaluated, so two answers can print fewer
+lines than `MultiPV`:
+- **A mate in one on the board.** It is played before any search runs: one
+  line, `nodes 1`, `score mate 1`, and no tree, so no other move has a score.
+- **A mate proven before the search tree was replaced.** This is a carried mate,
+  printed as `multipv 1`. The following lines are only the moves the fresh tree
+  has searched, so there may be fewer of them, or none.
+
 **Strict startup and exit codes.**
 
 | Exit | When |

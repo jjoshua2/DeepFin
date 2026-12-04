@@ -984,6 +984,30 @@ def test_a_carried_mates_other_lines_stay_inside_searchmoves() -> None:
         worker.close()
 
 
+_MATE_IN_ONE_1728 = "r1n2knr/pp1Qppb1/6pp/1P5q/P2p4/N2bPP1P/2PB4/R3K1NR w KQ - 6 19"  # Qd8#
+
+
+@pytest.mark.parametrize("go", ["go depth 6", "go movetime 300"])
+def test_a_mate_in_one_under_multipv_prints_its_one_scored_line(out: _Out, go: str) -> None:
+    """#1728 (documented, not a defect): a mate in one on the board is played
+    before any search -- no tree, so under MultiPV 3 no other move has a score
+    and the go prints one line: `multipv 1`, `nodes 1`, `score mate 1`. The
+    same rule as a carried mate's block (#1713): no line without a score."""
+    engine = Engine(_mate_worker(1, fen=_MATE_IN_ONE_1728))
+    try:
+        engine.dispatch(parse_command("setoption name MultiPV value 3"))
+        seg, best = _go(engine, out, _MATE_IN_ONE_1728, go)
+        pv_lines = [ln for ln in seg if " pv " in ln]
+        assert best == "d7d8"
+        assert len(pv_lines) == 1, seg
+        assert " multipv 1 " in pv_lines[0]
+        assert " nodes 1 " in pv_lines[0]
+        assert " score mate 1 " in pv_lines[0]
+        assert pv_lines[0].endswith(" pv d7d8")
+    finally:
+        engine.close()
+
+
 def _delivers(board: chess.Board, pv: tuple[str, ...], mate: int) -> bool:
     b = board.copy()
     for uci in pv:

@@ -4804,6 +4804,8 @@ class SearchWorker:
             )
 
         if allow_terminal_shortcuts:
+            # Answered before any search: no tree, so a MultiPV go prints only
+            # this line (no other move has a score; #1728, #1713's rule).
             mate = _try_immediate_checkmate(
                 board, allowed_root_indices=allowed_root_indices,
             )
