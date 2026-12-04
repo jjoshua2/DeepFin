@@ -1,4 +1,4 @@
-# RL: G1 depth ladder — G1 vs the SL base at 64 v 64 sims under the 256-sim check's exact settings (registered 2026-12-04; not launched)
+# RL: G1 depth ladder — G1 vs the SL base at 64 v 64 sims (two replicates) under the 256-sim check's exact settings (registered 2026-12-04; not launched)
 
 Registration only. Nothing has run on the GPU; the coordinator holds GPU custody and launches after review.
 Bank: `~/chess-artifacts/operations/rl-g1-depth-ladder-20261204/` (`DL/` below): `README.md`, `launch_ladder.sh`,
@@ -83,7 +83,9 @@ On the 256-sim check's exact openings, rule and pin, does G1's gain over the SL 
 
 ## Design
 
-**Stage 1 only: G1_baked vs the SL base at 64 v 64 sims, with the 256-sim read's exact settings.**
+**Stage 1 only: G1_baked vs the SL base at 64 v 64 sims, with the 256-sim read's exact settings, played as two
+replicates.** (The second replicate was added after the review of #1752 found the one-replicate power at about
+0.77.)
 
 - **Code:** `DL/launch_ladder.sh` is a parameterised copy of the depth launcher [`6b97784c`].
 - **Unchanged from the 256-sim read:**
@@ -92,41 +94,68 @@ On the 256-sim check's exact openings, rule and pin, does G1's gain over the SL 
     `--compile off`;
   - 128 concurrent games, `--eval-max-batch 4096` with CUDA graphs;
   - `--max-plies 600 --on-max-plies draw`, `--draw-rule threefold`, the production Syzygy pair;
-  - seed 2026113051;
+  - seed 2026113051 for replicate 1;
   - pin `6591d9780`, from the same PIN worktree.
 - **Openings:** the **same files**. The launcher reads the depth bank's `openings/chunk_c00.txt` … `chunk_c04.txt`
   in place: EVAL rows 0–999, 200 per chunk, both colours.
-- **Seats:** the same order (even chunks A then B, odd chunks B then A), 400 games per run, 4,000 games, 1,000 opening
-  units.
-- **The only registered difference is sims: 64 v 64 instead of 256 v 256.** The readout refuses (exit 2) if:
-  - any header setting other than `sims_candidate` / `sims_reference` differs between the two reads, the search shape
-    included;
-  - the per-chunk, per-seat pair-id → opening maps differ;
-  - G1 is off its registered side in any run.
+- **Seats:** the same order (even chunks A then B, odd chunks B then A), 400 games per run, 4,000 games per
+  replicate, 1,000 opening units.
+- **Two replicates, both registered now and unconditional:**
+  - replicate 1: labels `d64_cNN_{A,B}`, seed 2026113051 (the 256-sim read's);
+  - replicate 2: labels `d64r2_cNN_{A,B}`, seed 2026120402. **Nothing else differs.**
+  - 8,000 games in all.
+  - Replicate 1 runs to completion first, then replicate 2. There is **no look after replicate 1**: the launcher
+    never computes or prints a score between runs. The timeline carries only rc, wall time and memory per run. The
+    single readout runs after both replicates.
+  - A failed or timed-out run is set aside and replayed, as before.
+- **The only registered differences are sims (64 v 64 instead of 256 v 256) and, for replicate 2 only, the seed.**
+  For every 64-sim run against the 256-sim run of the same chunk and seat, the readout refuses (exit 2) unless:
+  - **game-log header:** every setting is identical except `sims_candidate` / `sims_reference`. That covers the
+    search shape, draw rule, max plies, temperature, Gumbel noise, Syzygy settings, openings path, games and seed.
+    Replicate 1's seed must equal the 256-sim read's (2026113051), and replicate 2's must be 2026120402.
+  - **results row:** these fields, which the header lacks, are identical and present: `git_sha` (the pin),
+    `max_concurrent_games`, `eval_max_batch_realised`, `eval_cuda_graphs`, `compile`, `openings_sha256`, `device`,
+    `config_hash`, and `on_max_plies` (the max-plies policy);
+  - the per-chunk, per-seat pair-id → opening maps are identical;
+  - G1 is on its registered side, and sims are as registered.
 - **The 256-sim read is used read-only, as banked.** The launcher refuses (92) unless the depth bank's
   `SHA256SUMS.v2` is [`2d9b8bbb`] and the 36 files it uses verify against it. Those are the 5 chunk files,
   `smoke.txt`, and every 256-sim run's game log, results row and exit file.
 
 ### Expected precision and cost
 
-- **Half-width of the paired difference:**
-  - The per-opening-unit SD is 0.165 at 256 sims (this slice, realized). At 64 sims on this slice it is about 0.178,
-    from the post-hoc slice above (claimable rule).
-  - With no correlation between the two reads by opening, the SD of the difference is about 0.242. The half-width is
-    then 1.96 × 694.87 × 0.242 / √1000 ≈ **10.4 Elo**.
-  - At a correlation of 0.2 (what the BT4 legs showed through shared openings), it is ≈ **9.3**.
-- **Power (P(LB95 > 0)):**
-  - If the 64-sim gain on this slice is the post-hoc +15.3, the difference is about +13.9, and the power is 0.74–0.83
-    over that range of correlations.
-  - At a difference of +17.7 (the full 64-sim +19.2 against +1.5), the power is 0.91–0.96.
-- **Cost: about 1 GPU-h.**
+- **Inputs to the power calculation (all measured on banked data):**
+  - per-opening-unit SD 0.165 at 256 sims (this slice, realized);
+  - about 0.178 per 64-sim replicate (the post-hoc slice above, claimable rule);
+  - **corr(e_A(o), e_B(o)) = 0.078** on the 256-sim read. That is two seats' measurements of G1's edge on the same
+    opening at the same sims. The #1752 reviewer measured it; I re-derived it from the banked games (0.0781).
+  - So two independent replicates' d(o) correlate at most 2r / (1 + r) ≈ 0.145. Two reads at different sims cannot
+    be expected to correlate more than that.
+- **Simulated power** (`DL/design/power_sim.py` → `DL/design/power_sim.json` [`80d98a13`]): a unit-level Monte Carlo, 2,000 reads
+  per cell, each scored exactly as the readout does (paired mean, percentile bootstrap over openings at B = 1,000).
+  Cross-sims correlation ρ = 0.07 is the main case, with 0 and 0.145 as bounds:
+
+  | True Δ | Replicates | P("shrinks") | P("grows") | Mean half-width |
+  |---|---:|---:|---:|---:|
+  | +13.9 | 1 | **0.77** (0.76–0.81 over ρ 0–0.145) | 0.00 | 10.0 |
+  | +13.9 | **2 (registered)** | **0.87** (0.85–0.92) | 0.00 | 8.7 |
+  | 0 | 1 | 0.025 | 0.019 | 10.0 |
+  | 0 | 2 | 0.024 | 0.028 | 8.7 |
+
+  - Monte Carlo SE is about ±0.008.
+  - The reviewer's independent game-level simulation gave 0.773 for one replicate, with nominal coverage.
+  - **Δ = +13.9 is a post-hoc subgroup point** (the 64-sim slice +15.3, itself ±8.5, minus the 256-sim +1.5). So
+    the true power is uncertain, and lower than these figures if the true Δ is smaller.
+  - More openings would be worse per GPU-hour. They need new 256-sim games, and they would break "the same files as
+    the 256-sim read".
+- **Cost: about 2 GPU-h** (two replicates of 4,000 games each).
   - Basis: the 64-sim read's two 6,400-game seats took 4,830 s and 6,262 s at the same concurrency and eval batch
-    (pin `d08b03adb`). That is 3,680–4,770 games/h, so 4,000 games take 0.84–1.09 h.
+    (pin `d08b03adb`). That is 3,680–4,770 games/h, so 8,000 games take 1.7–2.2 h.
   - The 256-sim read realized about 1,200 games/h. Four times fewer evaluations per move gives about 4,800 games/h,
     the top of that range.
 - **Registered limits:**
-  - GPU-time cap **7,200 s**;
-  - a projection gate after chunk 0 (stops if chunk 0 > 1,440 s);
+  - GPU-time cap **14,400 s** (raised from 7,200 for the second replicate);
+  - a projection gate after replicate 1's chunk 0 (stops if its two runs × 10 > the cap, i.e. chunk 0 > 1,440 s);
   - run timeout **1,800 s** (expected 5–7 min per 400-game run);
   - the same memory ceiling, 31,000 MiB on the first completed run (the 256-sim runs peaked at 8,065 MiB).
 
@@ -136,8 +165,8 @@ On the 256-sim check's exact openings, rule and pin, does G1's gain over the SL 
 - No pending decision depends on that location:
   - the G2 hold is the owner's A / B / C;
   - the registered bars and G2's marks are at 64 sims.
-- It would cost about 2 GPU-h, twice this stage, for a paired difference against either end with a half-width of
-  about 10. That is less decision value per GPU-hour than stage 1.
+- It would cost about 2 GPU-h per replicate (twice a 64-sim replicate) for a paired difference against either end
+  with a half-width of about 10. That is less decision value per GPU-hour than stage 1's second replicate.
 - If stage 1 reads "shrinks" and the owner wants the curve, a 128-sim rung is registered then, as its own record.
 
 ## The deciding yardstick (one command)
@@ -152,55 +181,101 @@ CUDA_VISIBLE_DEVICES= python DL/readout_ladder.py DL/run/arenas <depth bank>/run
 **Per read:**
 - The fast-volume estimator, imported unchanged and sha-checked:
   - `VF/contrast_v.py` [`2be3fee9`]: `read_log`, `arm_excess`, `mean_ci`;
-  - `VF/common23/contrast_v2.py` [`ab514cae`]: `check_orientation`, `max_plies_account`, `header_settings`.
-- d_s(o) = (e_A(o) + e_B(o)) / 2 is the seat-balanced per-game excess from G1's side, for opening unit o at s sims.
+  - `VF/common23/contrast_v2.py` [`ab514cae`]: `check_orientation`, `max_plies_account`, `header_settings`,
+    `result_row`.
+- d_r(o) = (e_A(o) + e_B(o)) / 2 is the seat-balanced per-game excess from G1's side, for opening unit o in read r.
 
 **Primary, paired by opening:**
+- d_64(o) = (d_rep1(o) + d_rep2(o)) / 2, the two replicates averaged by opening.
 - Δ(o) = d_64(o) − d_256(o); D = mean_o Δ(o), in Elo by the linear slope 1600 / ln 10.
 - **95 % interval:** a percentile bootstrap over opening units. Resample the 1,000 units with replacement,
   B = 20,000, `random.Random(20261204)`; take the 2.5th and 97.5th percentiles of the resampled means, times the slope.
 - The normal interval (SE = sd_o / √K) is reported beside it as a check. **The rule reads the bootstrap.**
 
-**Secondary (labelled; decides nothing):** E_64 on this slice (`mean_ci`), against the banked 64-sim read's +19.22,
-and against the post-hoc slice figure above.
-- E_64 near +15 says the slice and the rule did not move the 64-sim number much.
-- E_64 near +1.5 says they did.
-- This is reading guidance, not a rule.
+**Secondary (labelled; decides nothing; defined now):**
+1. **E_64** on this slice (`mean_ci`), pooled and per replicate. It is compared with the banked 64-sim read's +19.22
+   and with the post-hoc slice figure above.
+   - E_64 near +15 says the slice and the rule did not move the 64-sim number much.
+   - E_64 near +1.5 says they did.
+   - This is reading guidance, not a rule.
+2. **G1's W/D/L and draw rate per read:** replicate 1, replicate 2, the 64 pool, and 256.
+3. **Decisive-game score difference:** S_dec(64) − S_dec(256), where S_dec = ΣW / (ΣW + ΣL) from G1's side. The 64
+   side pools both replicates. The interval is a percentile bootstrap over openings (B = 20,000,
+   `random.Random(20261205)`). This is the draw-compression reading:
+   - **A "shrinks" verdict cannot by itself exclude draw-rate compression.** At 256 sims more games are drawn (0.543
+     on this slice), and that shrinks a per-game edge even if G1's edge in decisive games is unchanged.
+   - If D > 0 while the decisive-score difference includes 0, the verdict stands as registered and the record says
+     the change is consistent with compression.
+   - D itself is also reported in per-game excess units.
 
-**Tested on synthetic data:** `DL/tests/test_readout_ladder.py`. The point equals the hand-computed paired
-per-opening mean. The bootstrap is seeded and reproducible, it resamples by opening (its width matches the normal SE
-on a known case), and its width agrees with the normal interval at K = 300.
+**Tested on synthetic data:** `DL/tests/test_readout_ladder.py`.
+- The point equals the hand-computed mean over openings of (replicate average − 256), and replicate 2 measurably
+  enters it.
+- The bootstrap is seeded and reproducible. It resamples by opening (its width matches the normal SE on a known case),
+  and its width agrees with the normal interval at K = 300.
+- W/D/L and the decisive score are counted from G1's side.
+- Each refusal fires: openings, header settings in either replicate, seeds, each results-row field, a missing field,
+  sims, side, the max-plies policy, and completeness.
 
 ## Pre-committed rule
 
-Applied once, when all 10 runs of this read are done (the 256-sim read is complete and banked):
+Applied once, when all 20 new runs (both replicates) are done; the 256-sim read is complete and banked:
 
 - **Bootstrap LB95 > 0 → "the gain shrinks with depth on this slice".**
 - **Bootstrap UB95 < 0 → "the gain grows with depth on this slice".**
 - **Otherwise → "NOT RESOLVED"**, reported with its half-width.
 
-The readout writes **HOLD** instead of a verdict if any run of either read has max-plies draws above 0.25 % (the
+The readout writes **HOLD** instead of a verdict if any run of any read has max-plies draws above 0.25 % (the
 256-sim read had 0); the owner then decides. It writes **INCOMPLETE** while any run is not done.
+
+## What each outcome implies for the fast-volume line (stated now; the owner decides)
+
+None of these pre-empts the owner's G2 A / B / C, and none is a verdict about G2.
+
+- **"the gain shrinks with depth on this slice":**
+  - G1's gain on this slice is, at least partly, a 64-sim effect (or draw compression; see secondary 3).
+  - A 64-sim pass is then not evidence of strength at the depth the engine plays. The 64-sim yardsticks (the
+    registered +15 bar, G2's marks) would overstate gains at playing depth.
+  - So before the recipe is scaled, the generation yardstick needs a deeper reading: ≥ 256 sims, or BT4 node odds at
+    depth.
+  - It does not by itself say whether more fast volume is worth it.
+- **"the gain grows with depth on this slice":**
+  - This needs E_64 on this slice, under threefold, to fall well below the 256-sim +1.5. Then the drop from +19.2 came
+    from the slice and the rule, not from depth, and the +19.2 does not transfer to this slice and rule at 64 sims
+    either.
+  - What stays unknown: whether the rule or the slice did it. The next measurement is a rule-only swap at 64 sims
+    (claimable vs threefold on this slice), or the full book under threefold at 64 sims.
+- **NOT RESOLVED:**
+  - Depth vs slice/rule stays open. The secondary E_64 says which way it leans, and decides nothing.
+  - The line's evidence stays where it was before this read: +19.2 at 64 sims (full book, claimable rule), and +1.5
+    [−5.6, +8.6] at 256 sims on this slice.
+  - The next measurement is a deeper reading on the full book (256 sims, or BT4 node odds at depth), not more of this
+    slice.
 
 ## Reported, not deciding
 
-- E_64 and E_256 on this slice, with seat excesses.
+- E_64 (pooled and per replicate) and E_256 on this slice.
+- W/D/L and draw rate per read, and the decisive-game score difference (secondary 3).
 - The by-opening correlation of the two reads.
 - The normal interval.
 - Wall time and GPU-memory peak per run.
 
 ## Not claimed
 
-- **Anything about openings outside this slice.** There are no 1.e4 or 1.Nf3 lines in it, so a "shrinks" verdict
-  is about d4/c4-type positions.
+- **Anything about openings outside this slice.** There are no 1.e4 or 1.Nf3 lines in it. About 13 % is 1.b4,
+  1.Nc3, 1.b3, 1.c3, 1.d3 or 1.a3, so a "shrinks" verdict is about d4/c4-led, queen's-side openings.
 - Anything about sims other than 64 and 256, or time controls.
 - A mechanism for any change. The banked mechanism readings are in the depth verdict, as context.
 - Anything about G2.
 
 ## Confounds
 
-- **None registered between the two reads apart from sims.** The pin, rule, openings, seeds, concurrency and eval
-  batch are identical, and the readout refuses any other header difference.
+- **None registered between the reads apart from sims (and replicate 2's seed).**
+  - The readout checks this on two records per run: the game-log header (every setting but sims and, for replicate
+    2, seed) and the results-row fields listed under Design (pin sha, concurrency, realised eval batch, CUDA graphs,
+    compile, openings sha256, device, config hash, max-plies policy).
+  - Fields in neither record are bound only by the launcher's command line, which is the depth launcher's with sims
+    and seed changed (Syzygy path is in the header).
 - The two reads were played on different days, on the same card and code.
 - One seed, one book slice.
 
@@ -222,15 +297,27 @@ These are the depth launcher's gates, unchanged:
 - **Inputs:** `run/inputs.txt` binds the inputs, including the depth bank's `SHA256SUMS.v2` hash.
 
 **Tests (all CPU; outputs in `DL/tests/RESULTS.txt`):**
-- **Readout:** 12 synthetic tests; 6 mutants each killed (difference sign, opening-map check, settings check,
-  bootstrap resample size, sims check, completeness gate).
-- **Launcher loop on stubs:** 37 checks, the depth bank's 33 plus the case the #1742 review found missing. In that
-  case another job takes the card after run 1: the launcher exits 8 before run 2, prints the measured value, and a
-  relaunch refuses while the card stays busy.
-- **Launcher mutants:** 8 mutants (the depth bank's 6, plus "no idle check before each run" and "failed run left in
-  place").
+- **Readout:** 29 synthetic tests; 21 mutants each killed. They cover the difference sign, replicate 2 left out of the
+  average, the opening-map check, the header check, the registered-seed check, the results-row comparison as a whole
+  and each of its nine fields, the missing-field check, the bootstrap resample size, the sims check, completeness,
+  W/D/L side, and the decisive score pooling only replicate 1.
+- **Readout on real data:** the banked 256-sim read, paired with a copy of itself as both replicates (replicate 2's
+  header seed set to 2026120402), passes every check and gives exactly 0. Changing one results-row `git_sha` in that
+  copy is refused.
+- **Launcher loop on stubs:** 43 checks: the depth bank's, plus:
+  - the case the #1742 review found missing (another job takes the card after run 1: exit 8 before run 2, the
+    measured value printed, a relaunch refused while the card stays busy);
+  - the run order of both replicates, each replicate's seed, and the openings path the arena is given (the depth
+    bank's file; this kills the review's `$B`-for-`$DB` mutant);
+  - no per-run score in the timeline.
+- **Launcher mutants:** 13, each killed: the depth bank's 6, plus:
+  - no idle check before each run;
+  - a failed run left in place;
+  - openings read from this bank instead of the depth bank;
+  - replicate 2 played with replicate 1's seed;
+  - scores printed in the timeline.
 - **Refusal dry run:** 18 cases. The new one: the depth bank's `SHA256SUMS.v2` is not the pinned file.
-- **CPU smoke:** through the real arena at the PIN.
+- **CPU smoke:** through the real arena at the PIN, both replicates.
 
 ## Launch
 
@@ -242,5 +329,5 @@ echo "authorised by <who> $(date -Is)" > $B/LADDER_GO
 env -u CUDA_VISIBLE_DEVICES setsid nohup $B/launch_ladder.sh > $B/launch.out 2>&1 < /dev/null &
 ```
 
-Expected: about 1 GPU-h (cap 2 h), 4,000 games, paired half-width about 9–10 Elo. Read `DL/run/readout.json` and
+Expected: about 2 GPU-h (1.7–2.2; cap 4 h), 8,000 games in two replicates, paired half-width about 8.7 Elo. Read `DL/run/readout.json` and
 record the verdict here in the same session.
