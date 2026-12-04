@@ -373,6 +373,7 @@ def test_an_exception_unwinding_through_main_is_reported_and_fails(
 @pytest.mark.parametrize(("code", "rc", "notes_expected"), [
     (3, 3, []),
     (0, 0, []),
+    (-1, 255, []),  # the OS keeps the low byte, as the interpreter's exit does
     (None, 0, []),
     ("engine gave up", 1, ["engine gave up"]),
 ])
@@ -399,33 +400,66 @@ def test_a_failing_traceback_note_still_reaches_the_exit(monkeypatch: pytest.Mon
     assert events[-2:] == ["atexit", "hard exit 1, owner alive=True"]
 
 
+class _ClosedStream:
+    """A stream whose reader is gone: every write and flush raises."""
+
+    def __init__(self) -> None:
+        self.attempts = 0
+
+    def write(self, _text: str) -> int:
+        self.attempts += 1
+        raise BrokenPipeError(32, "Broken pipe")
+
+    def flush(self) -> None:
+        raise BrokenPipeError(32, "Broken pipe")
+
+
+class _StuckStream:
+    """A stream whose reader stopped draining: a flush blocks (here until
+    released, 30 s at most)."""
+
+    def __init__(self) -> None:
+        self.release = threading.Event()
+
+    def write(self, text: str) -> int:
+        return len(text)
+
+    def flush(self) -> None:
+        self.release.wait(30.0)
+
+
 def test_exit_handlers_that_hang_cannot_hold_the_exit(monkeypatch: pytest.MonkeyPatch) -> None:
     """#1757 review B: Inductor's compile-worker shutdown can wait up to 300 s.
     A handler still running at `_EXIT_HANDLERS_LIMIT_S` does not hold the
-    process: the hard exit is called from the limit's timer."""
+    process: the limit's timer leaves at once, straight through `_exit_now` --
+    even with stderr's reader gone, where its note's print raised and killed
+    the timer thread before the exit (review B delta, Codex P2)."""
     released = threading.Event()
     calls: list[tuple[str, int]] = []
 
     def hanging() -> None:
-        released.wait(30.0)
+        released.wait(3.0)
+
+    def exit_now(code: int) -> None:
+        calls.append((threading.current_thread().name, code))
+        released.set()  # the timer's exit: let the stand-in handler return
 
     def hard_exit(code: int) -> None:
         calls.append((threading.current_thread().name, code))
-        if threading.current_thread() is not threading.main_thread():
-            released.set()  # the timer's exit: let the stand-in handler return
-            return
         raise _Left
 
     monkeypatch.setattr(main_module, "_EXIT_HANDLERS_LIMIT_S", 0.2)
     monkeypatch.setattr(main_module.atexit, "_run_exitfuncs", hanging)
     monkeypatch.setattr(main_module, "_hard_exit", hard_exit)
-    monkeypatch.setattr(main_module, "_stderr_note", lambda _line: None)
+    monkeypatch.setattr(main_module, "_exit_now", exit_now, raising=False)
+    monkeypatch.setattr(sys, "stderr", _ClosedStream())
     t0 = time.monotonic()
     with pytest.raises(_Left):
         main_module.leave_process(3)
+    assert calls, "nothing exited"
     assert calls[0][0] != threading.main_thread().name
     assert calls[0][1] == 3
-    assert 0.15 <= time.monotonic() - t0 < 10.0
+    assert 0.15 <= time.monotonic() - t0 < 2.5
 
 
 def test_quick_exit_handlers_are_not_slowed_and_disarm_the_limit(
@@ -442,12 +476,70 @@ def test_quick_exit_handlers_are_not_slowed_and_disarm_the_limit(
     monkeypatch.setattr(main_module, "_EXIT_HANDLERS_LIMIT_S", 0.2)
     monkeypatch.setattr(main_module.atexit, "_run_exitfuncs", lambda: None)
     monkeypatch.setattr(main_module, "_hard_exit", hard_exit)
+    monkeypatch.setattr(main_module, "_exit_now", hard_exit, raising=False)
     t0 = time.monotonic()
     with pytest.raises(_Left):
         main_module.leave_process(0)
     assert time.monotonic() - t0 < 0.1
     time.sleep(0.4)  # past the limit
     assert calls == [(threading.main_thread().name, 0)]
+
+
+def test_a_stderr_note_never_raises_and_stays_short(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every exit announcement goes through `_stderr_note` right before an
+    exit: a closed stderr, or none at all, must not raise; a long note keeps
+    its tail and stays within one pipe page."""
+    closed = _ClosedStream()
+    monkeypatch.setattr(sys, "stderr", closed)
+    main_module._stderr_note("deepfin: going")
+    assert closed.attempts == 1
+    monkeypatch.setattr(sys, "stderr", None)
+    main_module._stderr_note("deepfin: going")
+    lines: list[str] = []
+
+    class _Sink:
+        def write(self, text: str) -> int:
+            lines.append(text)
+            return len(text)
+
+        def flush(self) -> None:
+            pass
+
+    monkeypatch.setattr(sys, "stderr", _Sink())
+    main_module._stderr_note("x" * 50_000 + "THE END")
+    written = "".join(lines)
+    assert written.rstrip("\n").endswith("THE END")
+    assert len(written.encode()) < 4096
+
+
+def test_hard_exit_does_not_wait_on_a_stuck_flush(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`_hard_exit` flushes both streams first (`_flush_streams_bounded`; the
+    test conftest stubs `_hard_exit` itself). A flush blocked on an undrained
+    pipe -- its writer holds the buffer lock -- must not hold the exit."""
+    stuck = _StuckStream()
+    monkeypatch.setattr(main_module, "_EXIT_FLUSH_LIMIT_S", 0.2, raising=False)
+    monkeypatch.setattr(sys, "stdout", stuck)
+    t0 = time.monotonic()
+    try:
+        main_module._flush_streams_bounded()
+    finally:
+        stuck.release.set()
+    assert time.monotonic() - t0 < 2.0
+
+
+def test_exit_announcements_never_raise(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The lines written right before a hard exit (wedged / failed device,
+    startup failure) meet closed pipes when the GUI is gone: neither the UCI
+    line nor the stderr note may raise, or the exit after them is skipped."""
+    def broken(_line: str, *_a: Any, **_k: Any) -> bool:
+        raise BrokenPipeError(32, "Broken pipe")
+
+    monkeypatch.setattr(main_module, "_println_bounded", broken)
+    monkeypatch.setattr(main_module, "_println", broken)
+    monkeypatch.setattr(sys, "stderr", _ClosedStream())
+    main_module._announce_wedged_exit(1)
+    main_module._announce_fault_exit("a device call failed", 1)
+    main_module._report_startup_failure(RuntimeError("no device"))
 
 
 def _engine_proc(tmp_path: Path, env: dict[str, str]) -> subprocess.Popen[str]:
@@ -561,3 +653,66 @@ def test_a_read_error_with_both_pipes_closed_still_leaves_by_the_hard_exit(
         proc.wait(timeout=10)
     assert rc == 1
     assert (tmp_path / "marker.txt").read_text().split() == ["atexit"]
+
+
+_HANGING_EXIT_HANDLER = """
+import atexit, time
+atexit.register(lambda: time.sleep(60))
+"""
+
+
+def test_a_hanging_exit_handler_with_both_pipes_closed_ends_at_the_limit(
+    tmp_path: Path,
+) -> None:
+    """#1757 review B delta (Codex P2), a real engine process: the GUI closed
+    stdout and stderr after `readyok`, then sends `quit`; an exit handler
+    hangs. The limit's timer must still end the process at
+    `_EXIT_HANDLERS_LIMIT_S` (5 s), status 0 -- before, its note raised into
+    the closed stderr, the timer thread died and the exit waited for the
+    handler."""
+    env = _observer_env(tmp_path)
+    (tmp_path / "observer" / "sitecustomize.py").write_text(_OBSERVER + _HANGING_EXIT_HANDLER)
+    proc = _engine_proc(tmp_path, env)
+    guard = threading.Timer(120.0, proc.kill)
+    guard.start()
+    try:
+        assert proc.stdout is not None
+        assert proc.stderr is not None
+        send_line(proc, "uci")
+        send_line(proc, "isready")
+        for line in proc.stdout:
+            if line.strip() == "readyok":
+                break
+        proc.stdout.close()
+        proc.stderr.close()
+        t0 = time.monotonic()
+        send_line(proc, "quit")
+        rc = proc.wait(timeout=20)
+        took = time.monotonic() - t0
+    finally:
+        guard.cancel()
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=10)
+    assert rc == 0
+    assert took < 15.0
+
+
+def test_an_exit_line_does_not_wait_on_a_blocked_stdout(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A UCI line on the exit path whose write blocks on an undrained pipe
+    (the GUI stopped reading; not every such path has the quit guard armed)
+    is abandoned after `_EXIT_FLUSH_LIMIT_S`: the exit after it still runs."""
+    release = threading.Event()
+
+    def blocked(_line: str, *_a: Any, **_k: Any) -> bool:
+        release.wait(30.0)
+        return True
+
+    monkeypatch.setattr(main_module, "_EXIT_FLUSH_LIMIT_S", 0.2, raising=False)
+    monkeypatch.setattr(main_module, "_println_bounded", blocked)
+    t0 = time.monotonic()
+    try:
+        main_module._exit_println("info string quit: going")
+    finally:
+        release.set()
+    assert time.monotonic() - t0 < 2.0

@@ -13,7 +13,7 @@ import atexit
 import concurrent.futures
 import contextlib
 import io
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 import logging
 import math
 import os
@@ -2249,7 +2249,7 @@ def main(*, exit_process: bool = False) -> int:
                 try:
                     quiesce()
                 except SearchNotQuiescent as exc:
-                    _println_bounded(f"info string engine shutdown failed: {exc}")
+                    _exit_println(f"info string engine shutdown failed: {exc}")
                     rc = 1
                 except Exception:
                     pass
@@ -2308,7 +2308,7 @@ def _end_session(
             else:
                 eng.close()
         except SearchNotQuiescent as exc:
-            _println_bounded(f"info string engine shutdown failed: {exc}")
+            _exit_println(f"info string engine shutdown failed: {exc}")
             rc = 1
         except Exception:
             pass
@@ -2328,7 +2328,7 @@ def _end_session(
                "evaluator, is still running")
         if getattr(eng, "only_wedged_device_threads", lambda: False)() is True:
             why = "a multi-GPU worker is still stuck inside a dropped device's call"
-        _println_bounded(f"info string quit: {why}; exiting with status {rc} without waiting for it")
+        _exit_println(f"info string quit: {why}; exiting with status {rc} without waiting for it")
         _stderr_note(f"deepfin: {why} at shutdown; exiting with status {rc} without waiting for it")
         _hard_exit(rc)
     feed.disarm_quit_guard()
@@ -2337,7 +2337,7 @@ def _end_session(
             # The exit below never returns, so the exception would vanish
             # with a clean status: report it and set the status as the
             # interpreter would have -- SystemExit's own code (None -> 0, an
-            # int as is, anything else printed -> 1) with no traceback; 130 for
+            # int & 0xFF, anything else printed -> 1) with no traceback; 130 for
             # SIGINT (128 + 2); 1 otherwise. The status first, and the note
             # can never stop the exit: a GUI that closed both pipes makes the
             # note's print raise, and an exception escaping here would skip
@@ -2347,7 +2347,7 @@ def _end_session(
             if isinstance(unwinding, SystemExit):
                 code = unwinding.code
                 if code is None or isinstance(code, int):
-                    status, note = int(code or 0), None
+                    status, note = int(code or 0) & 0xFF, None  # as the OS sees it
                 else:
                     status, note = 1, str(code)
             else:
@@ -2520,9 +2520,11 @@ def _report_startup_failure(exc: BaseException) -> None:
     then the unsearched fallback.
     """
     text = " ".join(f"{type(exc).__name__}: {exc}".split())[:500]
-    logging.getLogger(__name__).error("engine startup failed", exc_info=exc)
-    _println(f"info string engine startup failed: {text}")
-    print(f"deepfin: engine startup failed: {text}", file=sys.stderr, flush=True)
+    # Every write here can meet a closed or undrained pipe, and an exit
+    # follows: none may raise or block it (#1757 review B).
+    _bounded_call(lambda: logging.getLogger(__name__).error("engine startup failed", exc_info=exc))
+    _exit_println(f"info string engine startup failed: {text}")
+    _stderr_note(f"deepfin: engine startup failed: {text}")
 
 
 def _await_builder(ready: threading.Event, timeout_s: float | None) -> TimeoutError | None:
@@ -2567,9 +2569,20 @@ def _stderr_note(line: str, timeout_s: float = 0.25) -> None:
     """One diagnostic line on stderr, skipped if stderr does not take it within
     ``timeout_s`` (its reader may be gone with the GUI's stdout reader), and
     skipped when its writability cannot be known: on Windows `select` on a pipe
-    raises, and an unbounded write there could block the exit."""
+    raises, and an unbounded write there could block the exit.
+
+    Never raises: it runs right before an exit (a hard exit, the exit-handler
+    limit, an unwinding exception's report), and a closed stderr made its
+    print raise -- which skipped that exit (#1757 review B). Never longer than
+    `_NOTE_MAX_CHARS` (the tail is kept): `select` promises room for about one
+    pipe page, and a longer write to an undrained pipe would block."""
+    stream = sys.stderr
+    if stream is None:
+        return
+    if len(line) > _NOTE_MAX_CHARS:
+        line = "[...] " + line[-(_NOTE_MAX_CHARS - 6):]
     try:
-        fd = sys.stderr.fileno()
+        fd = stream.fileno()
     except (AttributeError, OSError, ValueError):
         fd = None  # not a real file (a test's stand-in): writes cannot block
     if fd is not None:
@@ -2579,12 +2592,41 @@ def _stderr_note(line: str, timeout_s: float = 0.25) -> None:
             return
         if not w:
             return
-    print(line, file=sys.stderr)
+    with contextlib.suppress(Exception):
+        print(line, file=stream)
+
+
+# `_stderr_note`'s longest line: 1000 characters are at most 4000 bytes in
+# UTF-8, under one 4 KiB pipe page.
+_NOTE_MAX_CHARS = 1000
+
+
+def _exit_println(line: str) -> None:
+    """A UCI line on the exit path: `_println_bounded` (never waits on a stuck
+    print lock), never raising -- a closed stdout made the write raise, which
+    skipped the exit that follows (#1757 review B) -- and never waiting more
+    than `_EXIT_FLUSH_LIMIT_S` for a write blocked on an undrained pipe (the
+    quit guard is not armed on every such path: a startup that stalled)."""
+    _bounded_call(lambda: _println_bounded(line), _EXIT_FLUSH_LIMIT_S)
+
+
+def _bounded_call(fn: Callable[[], object], limit_s: float = 0.5) -> None:
+    """Run ``fn`` on a daemon thread and wait at most ``limit_s`` for it, never
+    raising: for an exit-path write (a log record, a stream flush) that an
+    undrained pipe could block indefinitely."""
+    def run() -> None:
+        with contextlib.suppress(BaseException):
+            fn()
+
+    with contextlib.suppress(BaseException):
+        t = threading.Thread(target=run, daemon=True, name="deepfin-exit-write")
+        t.start()
+        t.join(limit_s)
 
 
 def _announce_wedged_exit(rc: int) -> None:
     why = "a multi-GPU worker is still stuck inside a dropped device's call"
-    _println_bounded(f"info string quit: {why}; exiting with status {rc} without waiting for it")
+    _exit_println(f"info string quit: {why}; exiting with status {rc} without waiting for it")
     _stderr_note(f"deepfin: {why} at shutdown; exiting with status {rc} without waiting for it")
 
 
@@ -2593,12 +2635,12 @@ def _announce_fault_exit(fault: str, rc: int) -> None:
     # the fault path's (no interpreter teardown under threads that ran a
     # faulted call) and its status stays rc, but the line says what happened.
     if wedge.fault_recovered():
-        _println_bounded(f"info string quit: a device stalled this session and answered again ({fault}); "
+        _exit_println(f"info string quit: a device stalled this session and answered again ({fault}); "
                          f"exiting with status {rc} without closing the evaluators")
         _stderr_note(f"deepfin: a device stalled this session and answered again ({fault}); "
                      f"exiting with status {rc} without closing the evaluators")
         return
-    _println_bounded(f"info string quit: a device failed this session ({fault}); "
+    _exit_println(f"info string quit: a device failed this session ({fault}); "
                      f"exiting with status {rc} without closing the evaluators")
     _stderr_note(f"deepfin: a device failed this session ({fault}); "
                  f"exiting with status {rc} without closing the evaluators")
@@ -2645,9 +2687,11 @@ def leave_process(rc: int) -> NoReturn:
     # wait up to 300 s per pool. Past `_EXIT_HANDLERS_LIMIT_S` the process
     # leaves without the handlers still running (#1757 review B).
     def _limit_reached() -> None:
+        # Straight to the OS: no flush (it could block on the stream a
+        # handler is stuck writing), and a note that cannot raise.
         _stderr_note(f"deepfin: exit handlers still running after {_EXIT_HANDLERS_LIMIT_S:g} s; "
                      f"exiting with status {rc} without them")
-        _hard_exit(rc)
+        _exit_now(rc)
 
     limit = threading.Timer(_EXIT_HANDLERS_LIMIT_S, _limit_reached)
     limit.daemon = True
@@ -2669,10 +2713,31 @@ def _hard_exit(rc: int) -> NoReturn:
 
     Not stdout once a quit-path print found it stuck: the flush would block on
     the same undrained pipe (or on the buffer lock its blocked writer holds)."""
+    _flush_streams_bounded()
+    _exit_now(rc)
+
+
+def _flush_streams_bounded() -> None:
+    """`_hard_exit`'s flushes, never longer than `_EXIT_FLUSH_LIMIT_S`: a
+    writer blocked in `write` on an undrained pipe holds the stream's buffer
+    lock, and a flush would wait for it with no end (#1757 review B's
+    exit-path sweep)."""
     streams = (sys.stderr,) if stdout_stuck() else (sys.stdout, sys.stderr)
-    for stream in streams:
-        with contextlib.suppress(Exception):
-            stream.flush()
+
+    def flush() -> None:
+        for stream in streams:
+            with contextlib.suppress(Exception):
+                stream.flush()
+
+    _bounded_call(flush, _EXIT_FLUSH_LIMIT_S)
+
+
+# The bound on `_hard_exit`'s stream flushes.
+_EXIT_FLUSH_LIMIT_S = 0.5
+
+
+def _exit_now(rc: int) -> NoReturn:
+    """``os._exit`` (a seam for tests)."""
     os._exit(rc)
 
 
@@ -2700,10 +2765,7 @@ def _drain_builder(builder: threading.Thread, rc: int) -> None:
     # (utils/thread_join) still runs: it ran torch work and teardown follows.
     join_thread(builder, _BUILDER_JOIN_TIMEOUT_S)
     if builder.is_alive():
-        print(
-            "deepfin: startup build still running at shutdown; exiting without it",
-            file=sys.stderr,
-        )
+        _stderr_note("deepfin: startup build still running at shutdown; exiting without it")
         _hard_exit(rc)
 
 
