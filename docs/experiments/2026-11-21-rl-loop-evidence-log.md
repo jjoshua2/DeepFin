@@ -52,6 +52,7 @@ previous citation.
 | `BT/` | `~/chess-artifacts/operations/rl-g1-vs-bt4-20261203` |
 | `D2/` | `~/chess-artifacts/operations/rl-g1-depth256-20261204` |
 | `DL/` | `~/chess-artifacts/operations/rl-g1-depth-ladder-20261204` |
+| `RD/` | `~/chess-artifacts/operations/rl-repetition-1581-20261204` |
 | `DC/` | `~/chess-artifacts/operations/rl-g1-drawrule-counterfactual-20261204` |
 | `~/chess-artifacts/` | `~/chess-artifacts` |
 | `~/` | `~/` |
@@ -452,6 +453,7 @@ and .4555 vs SL base; U2 49.75% vs F1 and 45.375% vs SL base; SL base vs eight-t
 
 ## Registered but not yet read / queued
 
+- **Search rule #1581: SL base with `repetition_draw = in_tree_twofold` vs the default `any_twofold`, 64 sims, 12,800 games** ([record](2026-12-01-repetition-draw-in-tree-strength-check.md)): registered 12-01, **pin amendment 12-04, launch-ready, not launched**. Pin `6591d9780` (the G1 depth reads' build, extension sha256 `812f36f1…`). Dry run at the pin passed, with `probe_hits` 175. The option is proven to take effect on the production C path through the arena's own code: on #1581's position with history, `any_twofold` gives root value 0 and P_target(Nf6) 1.000; `in_tree_twofold` gives −1.000 and 0.027. The openings are a seeded sample of the whole `eval.pgn` (e4 1,221, d4 1,122, Nf3 338, c4 275, …), not a slice. Proposed: replay a failed leg instead of `--resume` (survivorship). Bank `RD/` (`RD/SHA256SUMS`).
 - **Fit probe** ([record](2026-12-01-rl-fit-probe.md)): READ 12-02, **(A) data-limited**; arm D A-like. See the Table 2 row. Diagnostic (curves only, no net kept).
 - **Pre-cooldown start** ([record](2026-11-27-rl-precooldown-start.md)): Stage 0 and Stage 1 (P half) **read 11-28**; moved to "Already answered". Not launched: the E2 half (A, B; `own` unread) and the Stage 2 chain from P.
 - **LR re-raise on the banked union** ([record](2026-11-29-rl-lr-reraise-banked-union.md)): **read 11-30**; moved to "Already answered".
