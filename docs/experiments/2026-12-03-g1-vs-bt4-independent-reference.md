@@ -167,10 +167,11 @@ the pre-launch line below.
 
 ## Pre-launch record
 
-- **PIN** `7f6641c576b00cf4ac4110a3f0cd2bd10eb851ab` (this PR's code; later commits on the PR touch only docs). A
+- **PIN** `6289bfcc1d1483ca06c05400bea7ef794a0010a1` (this PR's code after the Codex fixes; later commits touch only
+  docs). A
   detached worktree at the PIN has extensions built with the live `.venv` python (the launcher's) and the CPU python.
   If review changes code, the PIN, the worktree and the launcher's sha256 change together, and this line with them.
-- **Launcher** `BK/launch_bt4.sh` sha256 `80711df2908a9e8056e6ea6be8320386abb554264d88adfe399a4dd705924513`;
+- **Launcher** `BK/launch_bt4.sh` sha256 `4f00f480dbf58f22d0a182fd541f55724958a3f103912a763cd59141cbd7b9e4`;
   `BK/SHA256SUMS` lists it and `BK/README.md`, and the launcher refuses if either differs.
 - **Refusal dry run** (a copy of the bank, fake `nvidia-smi` / meminfo through test seams honoured only with a
   harness marker): 14 cases, each the expected exit (90 no GO, 82 seam outside the harness, 94 empty
@@ -181,4 +182,6 @@ the pre-launch line below.
   CPU lc0 with the same weights, through both legs, the readout and the done marker, exit 0. Two driver smokes covered
   the lc0 handshake (510 WDL / 510 DTZ, 1 node per move) and game end (a Syzygy win and a rule draw, scored by
   colour). The first PIN's smoke exposed the readout writing `NaN` when no game finished; fixed before this PIN.
+- **Yield now:** in smoke mode, `kill -TERM` of the launcher 7 s into a chunk gave exit 143 within 0.8 s with no lc0
+  or driver process left, and the chunk PARTIAL (refused on relaunch, exit 87, until moved aside).
   **Not proved:** GPU memory, speed, CUDA lc0 determinism, the CUDA-graph evaluator, a natural game end in real play.
