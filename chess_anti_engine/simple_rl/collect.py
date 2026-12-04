@@ -1201,6 +1201,38 @@ def _repair_proc_dir(spec: ProcSpec) -> dict[str, Any] | None:
     return record
 
 
+def _tt_counters() -> dict[str, int] | None:
+    """The C search's process-cumulative transposition counters, read without a reset."""
+    try:
+        from chess_anti_engine.mcts import _mcts_tree
+    except ImportError:
+        return None
+    reader = getattr(_mcts_tree, "tt_stats", None)
+    return None if reader is None else {k: int(v) for k, v in reader().items()}
+
+
+def _counter_delta(before: dict[str, int] | None, after: dict[str, int] | None) -> dict[str, int] | None:
+    """``after - before`` per key; null when either side is null; refused if the keys changed."""
+    if before is None or after is None:
+        return None
+    if before.keys() != after.keys():
+        raise RuntimeError(f"counter keys changed during the collect: {sorted(before)} -> {sorted(after)}")
+    return {k: int(after[k]) - int(before[k]) for k in before}
+
+
+def _sum_counter_records(records: list[dict[str, Any]], key: str) -> dict[str, int] | None:
+    """Per-key sum of each process record's ``key``; null unless every record has it with the same keys."""
+    values: list[dict[str, int]] = []
+    for r in records:
+        v = r.get(key)
+        if v is None:
+            return None
+        values.append(v)
+    if not values or len({tuple(sorted(v)) for v in values}) != 1:
+        return None
+    return {k: int(sum(int(v[k]) for v in values)) for k in values[0]}
+
+
 def _play_proc(spec: ProcSpec) -> dict[str, Any]:
     """Play one process's share of the generation into its own directory.
 
@@ -1256,9 +1288,10 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
     games_kept = int(resume["kept_games"]) if resume is not None else 0
     rows_kept = int(resume["kept_rows"]) if resume is not None else 0
     games_done, rows_done = games_kept, rows_kept
-    from chess_anti_engine.mcts.gumbel_c import buffer_full_flushes
+    from chess_anti_engine.mcts.gumbel_c import buffer_full_flushes, repetition_reuse_counts
 
     flushes_before = buffer_full_flushes()
+    rep_before, tt_before = repetition_reuse_counts(), _tt_counters()
     model_sha = sha256_file(checkpoint)
     journal = _Journal(proc_dir / JOURNAL)
     from chess_anti_engine.simple_rl.common import STOP_FILE
@@ -1391,6 +1424,11 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
             "games_sha256": sha256_file(proc_dir / GAMES),
             # Observed in THIS process (gumbel_c's counter is per process).
             "buffer_full_flushes": int(buffer_full_flushes() - flushes_before),
+            # The in-tree twofold rule on carried trees (#1581) and the C search's
+            # transposition counters, as deltas over THIS process's play (both are
+            # process-cumulative). tt_stats is null on a build without tt_stats().
+            "repetition_reuse": _counter_delta(rep_before, repetition_reuse_counts()),
+            "tt_stats": _counter_delta(tt_before, _tt_counters()),
             "leaf_rows_required": required_leaf_rows(settings), **evaluator_graph_record(evaluator),
             # Where it played: the device it was assigned (proc_device) and the one its
             # model's weights were observed on (torch reports any CPU device as "cpu").
@@ -1705,6 +1743,10 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
     # were made by a different search than the pinned settings describe; written
     # to stats.json, and the generation is refused unsealed (redone whole).
     stats["buffer_full_flushes"] = int(sum(int(r["buffer_full_flushes"]) for r in records))
+    # Summed over the processes; null when any process record lacks them (kept
+    # from an attempt made before they were banked, or no tt_stats()).
+    stats["repetition_reuse"] = _sum_counter_records(records, "repetition_reuse")
+    stats["tt_stats"] = _sum_counter_records(records, "tt_stats")
     write_json_atomic(gen_dir / STATS, stats)
     if stats["buffer_full_flushes"] > 0:
         shutil.rmtree(gen_dir / PROCS_DIR, ignore_errors=True)  # nothing of this attempt may be kept
