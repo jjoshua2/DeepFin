@@ -252,6 +252,7 @@ def search_fixture(rpg=True):
     worker._tree = worker._root_id = worker._tree_fen = None
     worker._root_pol_logits = worker._root_wdl_logits = None
     worker._root_pol_key = None
+    worker._root_wdl_tb_probed = False
     worker._rpg_pool = SimpleNamespace(n_groups=2, gather=8) if rpg else None
     worker._pucv_pool = worker._walker_pool = worker._pucv = None
     worker._tb_probe = None
