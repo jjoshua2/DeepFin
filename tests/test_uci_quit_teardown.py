@@ -698,6 +698,144 @@ def test_a_hanging_exit_handler_with_both_pipes_closed_ends_at_the_limit(
     assert took < 15.0
 
 
+class _BlockedWriteStream(_StuckStream):
+    """A stream whose write blocks (the pipe is full and nobody reads it)."""
+
+    def write(self, text: str) -> int:
+        self.release.wait(30.0)
+        return len(text)
+
+
+def test_a_stderr_note_never_waits_on_a_blocked_write(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`_stderr_note` is the one choke point for every exit-path stderr write:
+    a write that blocks (an undrained pipe, whatever `select` said) is
+    abandoned after the note's bound, so no caller waits on it."""
+    stream = _BlockedWriteStream()
+    monkeypatch.setattr(main_module.sys, "stderr", stream)
+    t0 = time.monotonic()
+    try:
+        main_module._stderr_note("deepfin: going", timeout_s=0.2)
+    finally:
+        stream.release.set()
+    assert time.monotonic() - t0 < 2.0
+
+
+# Codex P2 4802520290's recipe: an exit handler leaves 4096 bytes in an
+# 8 KiB stderr pipe nobody reads, then 7000 unflushed characters in
+# `sys.stderr`'s buffer, then hangs. The limit's note passes `select` (half
+# the pipe is free), and its newline flushes the 7000 characters too.
+_BUFFERED_STDERR_LEAVER = """\
+import atexit, os, sys, time
+import chess_anti_engine.uci.__main__ as m
+m._EXIT_HANDLERS_LIMIT_S = 0.1
+def handler():
+    os.write(2, b"x" * 4096)
+    sys.stderr.write("y" * 7000)
+    time.sleep(20)
+atexit.register(handler)
+os.write(1, b"leaving\\n")
+m.leave_process(0)
+"""
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs a Linux pipe whose size can be set")
+def test_the_limit_does_not_wait_on_a_note_buffered_stderr_cannot_take() -> None:
+    """Codex P2 4802520290 / review B: the exit-handler limit must exit even
+    when its note blocks on stderr (an open pipe nobody reads, with text the
+    handler left in the stream's buffer). It exits at about the limit (0.1 s)
+    plus the note's bound; before, it was still alive after 30 s."""
+    import fcntl  # POSIX only, behind the skip
+
+    read_end, write_end = os.pipe()
+    fcntl.fcntl(write_end, fcntl.F_SETPIPE_SZ, 8192)
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _BUFFERED_STDERR_LEAVER], stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=write_end, env=gpu_free_env(os.environ.copy()),
+    )
+    os.close(write_end)
+    guard = threading.Timer(120.0, proc.kill)
+    guard.start()
+    try:
+        assert proc.stdout is not None
+        assert proc.stdout.readline() == b"leaving\n"
+        t0 = time.monotonic()
+        try:
+            rc = proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            rc = None
+        took = time.monotonic() - t0
+    finally:
+        guard.cancel()
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=10)
+        os.close(read_end)  # never read: the pipe stays undrained to the end
+    assert rc == 0, f"still running {took:.1f} s after the 0.1 s limit"
+    assert took < 3.0
+
+
+# Undrained pipes (review B's routes): after `readyok` a thread inside the
+# engine writes to the named streams until the pipe is full and its write
+# blocks, holding the stream's buffer lock -- like a blocked logging writer.
+_FILL_STREAMS = """
+import os, sys, threading, time
+def _fill_after_go():
+    go = os.environ["FILL_GO"]
+    while not os.path.exists(go):
+        time.sleep(0.01)
+    def fill(stream):
+        try:
+            while True:
+                stream.write("z" * 1024)
+        except Exception:
+            pass
+    for name in os.environ["FILL_STREAMS"].split(","):
+        threading.Thread(target=fill, args=(getattr(sys, name),), daemon=True).start()
+threading.Thread(target=_fill_after_go, daemon=True).start()
+"""
+
+
+@pytest.mark.parametrize("streams", ["stderr", "stdout,stderr"])
+def test_a_hanging_exit_handler_with_undrained_pipes_ends_at_the_limit(
+    tmp_path: Path, streams: str,
+) -> None:
+    """Review B's undrained-pipe routes, a real engine process: the pipes stay
+    open but full (nothing reads them), a writer is blocked on them, an exit
+    handler hangs, then `quit`. The process still ends at the 5 s limit,
+    status 0 (B measured 5.3 s)."""
+    env = _observer_env(tmp_path)
+    (tmp_path / "observer" / "sitecustomize.py").write_text(
+        _OBSERVER + _HANGING_EXIT_HANDLER + _FILL_STREAMS)
+    env["FILL_GO"] = str(tmp_path / "fill.go")
+    env["FILL_STREAMS"] = streams
+    proc = _engine_proc(tmp_path, env)
+    guard = threading.Timer(120.0, proc.kill)
+    guard.start()
+    try:
+        assert proc.stdout is not None
+        send_line(proc, "uci")
+        send_line(proc, "isready")
+        for line in proc.stdout:
+            if line.strip() == "readyok":
+                break
+        (tmp_path / "fill.go").write_text("")
+        time.sleep(1.0)  # the pipes fill and the fillers block
+        t0 = time.monotonic()
+        send_line(proc, "quit")
+        try:
+            rc = proc.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            rc = None
+        took = time.monotonic() - t0
+    finally:
+        guard.cancel()
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=10)
+    assert rc == 0, f"still running {took:.1f} s after quit"
+    assert took < 12.0
+
+
 def test_an_exit_line_does_not_wait_on_a_blocked_stdout(monkeypatch: pytest.MonkeyPatch) -> None:
     """A UCI line on the exit path whose write blocks on an undrained pipe
     (the GUI stopped reading; not every such path has the quit guard armed)

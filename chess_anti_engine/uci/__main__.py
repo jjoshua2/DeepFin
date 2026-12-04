@@ -2573,9 +2573,13 @@ def _stderr_note(line: str, timeout_s: float = 0.25) -> None:
 
     Never raises: it runs right before an exit (a hard exit, the exit-handler
     limit, an unwinding exception's report), and a closed stderr made its
-    print raise -- which skipped that exit (#1757 review B). Never longer than
-    `_NOTE_MAX_CHARS` (the tail is kept): `select` promises room for about one
-    pipe page, and a longer write to an undrained pipe would block."""
+    print raise -- which skipped that exit (#1757 review B). Never waits
+    longer than ``timeout_s`` for the write either: the print runs inside
+    `_bounded_call`. `select` is only a fast skip -- it promises room for
+    about one pipe page, not for what the stream has already buffered (a
+    handler's 7000 unflushed characters went out with this note's newline
+    and blocked, Codex P2 on #1757). Never longer than `_NOTE_MAX_CHARS`
+    (the tail is kept)."""
     stream = sys.stderr
     if stream is None:
         return
@@ -2592,8 +2596,7 @@ def _stderr_note(line: str, timeout_s: float = 0.25) -> None:
             return
         if not w:
             return
-    with contextlib.suppress(Exception):
-        print(line, file=stream)
+    _bounded_call(lambda: print(line, file=stream), timeout_s)
 
 
 # `_stderr_note`'s longest line: 1000 characters are at most 4000 bytes in
@@ -2687,10 +2690,13 @@ def leave_process(rc: int) -> NoReturn:
     # wait up to 300 s per pool. Past `_EXIT_HANDLERS_LIMIT_S` the process
     # leaves without the handlers still running (#1757 review B).
     def _limit_reached() -> None:
-        # Straight to the OS: no flush (it could block on the stream a
-        # handler is stuck writing), and a note that cannot raise.
-        _stderr_note(f"deepfin: exit handlers still running after {_EXIT_HANDLERS_LIMIT_S:g} s; "
-                     f"exiting with status {rc} without them")
+        # The deadline never waits on a write: the note gets at most
+        # `_LIMIT_NOTE_S` on its own daemon thread, and the exit follows
+        # whatever the note did -- no flush, nothing that a stuck stream
+        # (a handler blocked writing it) could hold (#1757 review B, Q4).
+        _bounded_call(lambda: _stderr_note(
+            f"deepfin: exit handlers still running after {_EXIT_HANDLERS_LIMIT_S:g} s; "
+            f"exiting with status {rc} without them"), _LIMIT_NOTE_S)
         _exit_now(rc)
 
     limit = threading.Timer(_EXIT_HANDLERS_LIMIT_S, _limit_reached)
@@ -2706,6 +2712,8 @@ def leave_process(rc: int) -> NoReturn:
 
 # The bound on `leave_process`'s exit handlers (a seam for tests).
 _EXIT_HANDLERS_LIMIT_S = 5.0
+# The most the exit-handler limit waits for its note before it exits.
+_LIMIT_NOTE_S = 0.25
 
 
 def _hard_exit(rc: int) -> NoReturn:
