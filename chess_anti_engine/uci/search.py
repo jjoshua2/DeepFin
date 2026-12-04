@@ -3258,8 +3258,10 @@ class SearchWorker:
         (#1749), after a mate in one as in a search: one C probe, an exact
         answer, so it comes before any tree, prior or fresh eval. Its probe
         has no latency bound, like the search's shortcut (first touch of a
-        table 2.8-25.5 ms, warm 0.7-1.7 ms on CPU, review E). Call only while
-        no search runs on this worker."""
+        table 2.8-25.5 ms, warm 0.7-1.7 ms on CPU, review E). It reads only
+        ``_tb_root`` and the C tables, whose root probe serialises behind a
+        concurrent one (a C mutex), so the busy-worker fallback may call it
+        beside a running search -- bounded there, for the latency (#1756)."""
         allowed = _allowed_root_indices(board, searchmoves)
         if allowed is not None and not allowed:
             return None

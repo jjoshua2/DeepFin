@@ -315,8 +315,9 @@ def test_the_watchdog_with_no_cached_eval_answers_the_mate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The search is stuck before its root evaluation (and before its own
-    mate-in-one shortcut): no PV, no tree, no cached prior, so the watchdog's
-    last source answers -- `first_legal`, which now takes the mate."""
+    mate-in-one shortcut): no PV, no tree, no cached prior. The watchdog's
+    fallback starts with the mate-in-one tier (#1756: the at-once gate's
+    order), so the mate is answered from it; `first_legal` would take it too."""
     fen, seed, first = MATE_IN_ONE
     out = _Out()
     monkeypatch.setattr(engine_module, "sys", SimpleNamespace(stdout=out, stderr=sys.stderr))
@@ -339,7 +340,7 @@ def test_the_watchdog_with_no_cached_eval_answers_the_mate(
         assert answer != first
         fired = [ln for ln in out.lines if "deadline watchdog" in ln]
         assert len(fired) == 1, out.lines
-        assert f"source=first_legal move={answer}" in fired[0], fired
+        assert f"source=mate_in_one move={answer}" in fired[0], fired
     finally:
         release.set()
         engine.close()
