@@ -50,6 +50,7 @@ previous citation.
 | `FV/` | `~/chess-artifacts/operations/rl-fast-volume` |
 | `PG/` | `~/chess-artifacts/operations/rl-precooldown-gen2` |
 | `BT/` | `~/chess-artifacts/operations/rl-g1-vs-bt4-20261203` |
+| `D2/` | `~/chess-artifacts/operations/rl-g1-depth256-20261204` |
 | `~/chess-artifacts/` | `~/chess-artifacts` |
 | `~/` | `~/` |
 
@@ -441,6 +442,7 @@ and .4555 vs SL base; U2 49.75% vs F1 and 45.375% vs SL base; SL base vs eight-t
 
 ## Registered but not yet read / queued
 
+- **G1 at depth: G1_baked vs the SL base head to head at 256 v 256 sims** ([record](2026-12-04-g1-depth-256.md)): registered 12-04, **not launched**. Checked first: no fast-volume net has been played above 64 sims in any match; the only 256-sim readings are the SL base's (256 v 64 +272.4; vs BT4 at 1 / 4 / 16 nodes 0.776 / 0.578 / 0.399) and none measures GPU memory without lc0. One contrast: 4,000 games (EVAL rows 0–999 in 5 chunks, both seats and colours), genuine threefold, pin `6591d9780`, the fast-volume read's estimator (`VF/contrast_v.py`, `VF/common23/contrast_v2.py`) imported unchanged; LB95 > 0 holds / UB95 < 0 inverts / else NOT RESOLVED; expected half-width ≈ 7.8 Elo, ≈ 3.5–4.5 GPU-h, 6 h cap with a projection gate after chunk 0. The BT4 contrast at 256 sims was costed (half-width ≈ 10.5 in 6 h, 8 lc0 contexts) and not registered. Bank `D2/` (`D2/SHA256SUMS` [`c42cfd45`]).
 - **Fit probe** ([record](2026-12-01-rl-fit-probe.md)): READ 12-02, **(A) data-limited**; arm D A-like. See the Table 2 row. Diagnostic (curves only, no net kept).
 - **Pre-cooldown start** ([record](2026-11-27-rl-precooldown-start.md)): Stage 0 and Stage 1 (P half) **read 11-28**; moved to "Already answered". Not launched: the E2 half (A, B; `own` unread) and the Stage 2 chain from P.
 - **LR re-raise on the banked union** ([record](2026-11-29-rl-lr-reraise-banked-union.md)): **read 11-30**; moved to "Already answered".
