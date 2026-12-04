@@ -304,6 +304,82 @@ def bootstrap_cudagraph_tls() -> None:
         local.tree_manager_locks = defaultdict(threading.Lock)
 
 
+_STASH_KEYS = ("tree_manager_containers", "tree_manager_locks")
+_stash_probe_lock = threading.Lock()
+# None until probed: does ``torch._C._stash_obj_in_tls`` take no reference
+# (torch < 2.12, #1755)?
+_stash_takes_no_reference: bool | None = None
+# Process-lifetime objects: the probe object, and what released keys point at.
+_stash_lasting: list[object] = []
+_stash_sentinels: dict[str, object] = {}
+
+
+def _stash_steals_reference() -> bool:
+    """Probe, once per process, whether the TLS stash takes a reference. The
+    probe object stays stashed on the probing thread, so it is kept alive for
+    the process and, when the stash took no reference, given the store's one."""
+    global _stash_takes_no_reference
+    import ctypes
+
+    import torch
+
+    with _stash_probe_lock:
+        if _stash_takes_no_reference is None:
+            probe: dict[str, object] = {}
+            _stash_lasting.append(probe)
+            before = sys.getrefcount(probe)
+            torch._C._stash_obj_in_tls("cae_stash_reference_probe", probe)
+            steals = sys.getrefcount(probe) == before
+            if steals:
+                ctypes.pythonapi.Py_IncRef(ctypes.py_object(probe))
+            _stash_takes_no_reference = steals
+        return _stash_takes_no_reference
+
+
+def release_cudagraph_tls_stash() -> None:
+    """Point this thread's stashed cudagraph objects at process-lifetime
+    sentinels; call it on a thread that ran compiled TRAINING code, before the
+    thread ends.
+
+    Inference threads never stash (:func:`bootstrap_cudagraph_tls`). A training
+    thread needs the stash: autograd copies it to the device threads that run
+    the backward, where Inductor finds the tree managers only through it. On
+    torch < 2.12 the stash holds no reference (#1755), so when such a thread
+    ends, its thread-local destructor drops a reference to dicts its thread
+    state already freed. Overwriting each key with a sentinel, after paying the
+    reference the overwrite drops on such a torch, moves that: the thread's own
+    dicts (and its tree managers) are freed by its thread-state teardown, with
+    the interpreter, and the destructor only drops a reference to a sentinel
+    that lives as long as the process. No-op on a thread with nothing stashed.
+    """
+    import ctypes
+    from collections import defaultdict
+
+    import torch
+
+    if not any(torch._C._is_key_in_tls(key) for key in _STASH_KEYS):
+        return
+    steals = _stash_steals_reference()
+    for key in _STASH_KEYS:
+        if not torch._C._is_key_in_tls(key):
+            continue
+        with _stash_probe_lock:
+            sentinel = _stash_sentinels.setdefault(
+                key, {} if key == "tree_manager_containers" else defaultdict(threading.Lock),
+            )
+        old = torch._C._get_obj_in_tls(key)
+        if old is sentinel:
+            continue
+        if steals:
+            # The overwrite below destroys the old entry, which drops one
+            # reference it never took: pay it. The new entry takes none either:
+            # give it the sentinel's.
+            ctypes.pythonapi.Py_IncRef(ctypes.py_object(old))
+            ctypes.pythonapi.Py_IncRef(ctypes.py_object(sentinel))
+        torch._C._stash_obj_in_tls(key, sentinel)
+        del old
+
+
 class CUDAOwnerDispatcher:
     """Run every CUDA evaluator call on one persistent owner thread.
 

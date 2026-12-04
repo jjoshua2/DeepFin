@@ -592,20 +592,34 @@ def _cleanup_trial_resources(
     distributed_worker_procs, distributed_inference_broker_proc,
     sf, eval_sf,
 ) -> None:
-    if shard_prefetcher is not None:
-        shard_prefetcher.stop()
-    if async_test_eval is not None:
+    try:
+        if shard_prefetcher is not None:
+            shard_prefetcher.stop()
+        if async_test_eval is not None:
   # Drain in-flight eval, then signal the long-lived worker thread to
   # exit cleanly (avoids the daemon thread getting torn down mid-CUDA-
   # call on interpreter exit).
-        async_test_eval.collect(timeout=10.0)
-        async_test_eval.shutdown(timeout=5.0)
-    _stop_worker_processes(distributed_worker_procs)
-    _stop_process(distributed_inference_broker_proc)
-    if sf is not None:
-        sf.close()
-    if eval_sf is not None:
-        eval_sf.close()
+            async_test_eval.collect(timeout=10.0)
+            async_test_eval.shutdown(timeout=5.0)
+        _stop_worker_processes(distributed_worker_procs)
+        _stop_process(distributed_inference_broker_proc)
+        if sf is not None:
+            sf.close()
+        if eval_sf is not None:
+            eval_sf.close()
+    finally:
+        # Runs on the trial's thread (Ray's function-trainable runner thread),
+        # which compiled and trained the model and ends when ``train_trial``
+        # returns, before its actor process does (#1771). Never raises: this
+        # runs while ``train_trial``'s own exception may be unwinding, and a
+        # raise here would replace it.
+        try:
+            from chess_anti_engine.inference_dispatcher import release_cudagraph_tls_stash
+            release_cudagraph_tls_stash()
+        except Exception:
+            logging.getLogger(__name__).exception(
+                "releasing the trial thread's cudagraph TLS stash failed; carrying on"
+            )
 
 
 def _avg_batch_from_worker_logs(distributed_dirs, offsets: dict[str, int]) -> float:
