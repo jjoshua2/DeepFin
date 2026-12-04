@@ -1548,6 +1548,8 @@ class Engine:
         min_chunk_ms = self._fastest_min_chunk_ms()
         other_rule = limits.clock_exhausted
         unaffordable = _minimal_search_unaffordable(cmd.args, limits, min_chunk_ms)
+        if not unaffordable and _min_chunk_gate_applies(cmd.args, limits, min_chunk_ms):
+            self._note_min_chunk_affordable()  # the gate's schedule starts over
         probe = unaffordable and not self._min_chunk_gate_refuses()
         if probe:
             unaffordable = False  # one go through, to re-time the price
@@ -1560,10 +1562,8 @@ class Engine:
                         else "answering at once (no time for one search chunk)" if unaffordable
                         else "searching (let through to re-time the price)" if probe
                         else "searching")
-            cut = getattr(self._worker, "last_deadline_cut", None) is True
             _println(f"info string debug: minimal chunk price {price}, deadline "
-                     f"{int(limits.deadline_ms)} ms: {decision}; previous search cut "
-                     f"at its deadline: {'yes' if cut else 'no'}")
+                     f"{int(limits.deadline_ms)} ms: {decision}")
         # Re-sampled after the join and the tree sync: everything spent so far.
         queued_ms = int((self._clock() - go_received_at) * 1000.0)
         if (not limits.clock_exhausted and not limits.ponder and not limits.infinite
@@ -1961,6 +1961,17 @@ class Engine:
         except Exception:
             _log.warning("min_chunk_gate_refuses raised", exc_info=True)
             return True
+
+    def _note_min_chunk_affordable(self) -> None:
+        """Tell the worker a clocked go was affordable at its price
+        (`SearchWorker.note_min_chunk_affordable`): a let-through healed."""
+        note = getattr(self._worker, "note_min_chunk_affordable", None)
+        if not callable(note):
+            return
+        try:
+            note()
+        except Exception:
+            _log.warning("note_min_chunk_affordable raised", exc_info=True)
 
     def _retime_min_chunk(self) -> None:
         """Time one minimal chunk (`SearchWorker.retime_min_chunk`) on a
@@ -4889,12 +4900,23 @@ def _minimal_search_unaffordable(
     for a clock that cannot pay for a search. Not for an untimed, node-,
     depth- or mate-bounded go, ponder, `go infinite`, a deadline already
     exhausted, or before any chunk is timed (None)."""
-    if (limits.clock_exhausted or limits.ponder or limits.infinite or limits.implicit_cap
-            or limits.deadline_ms is None or min_chunk_ms is None or min_chunk_ms <= 0.0
-            or args.nodes is not None or args.depth is not None or args.mate is not None):
+    if not _min_chunk_gate_applies(args, limits, min_chunk_ms):
         return False
+    assert limits.deadline_ms is not None
+    assert min_chunk_ms is not None
     return (float(limits.deadline_ms) + _MOVETIME_FINISH_SLACK_MS
             < float(min_chunk_ms) + _MIN_SEARCH_FIXED_MS)
+
+
+def _min_chunk_gate_applies(
+    args: GoArgs, limits: SearchLimits, min_chunk_ms: float | None,
+) -> bool:
+    """The #1750 gate judges this go: clocked, priced, not already answered
+    at once by the clock rule, and not ponder, infinite, the implicit cap or
+    a node / depth / mate bound."""
+    return not (limits.clock_exhausted or limits.ponder or limits.infinite or limits.implicit_cap
+                or limits.deadline_ms is None or min_chunk_ms is None or min_chunk_ms <= 0.0
+                or args.nodes is not None or args.depth is not None or args.mate is not None)
 
 
 def _fresh_eval_budget_s(deadline: Deadline) -> float | None:

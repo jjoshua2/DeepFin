@@ -1,17 +1,15 @@
-"""A clocked classic Gumbel chunk honours the deadline (#1750).
+"""A clocked go that cannot pay for one minimal chunk is answered at once (#1750).
 
-The deadline was checked only between chunks, and the classic chunk could not
-be interrupted. A chunk sized from a wrong nps estimate -- the first chunk of
-a fresh tree above all, which has no estimate of its own -- ran past the
-deadline into the stall watchdog: 12 of 12 clocked gos at `movetime 50/100`
-on CPU (two 7-man roots, with and without Syzygy). Now a clocked chunk gets a
-`_DeadlineAbandon` handle: polled after each NN batch, it stops the chunk once
-the next batch would end past the deadline.
+The classic chunk cannot be interrupted, and on a loaded CPU ONE NN batch
+outlasted `go movetime 100`'s whole deadline (300-400 ms per 16-sim batch
+against 70 ms): the search could only end in the stall watchdog's unsearched
+answer, 12 of 12 clocked gos at `movetime 50/100` on CPU. So a clocked go
+whose deadline cannot pay for one minimal chunk, at the fastest this process
+has timed, is answered at once from what is known instead of searched.
 
-That cannot help when ONE batch outlasts the deadline (a loaded CPU: 300-400 ms
-per 16-sim batch against `go movetime 100`'s 70 ms). So a clocked go whose
-deadline cannot pay for one minimal chunk, at the fastest this process has
-timed, is answered at once from what is known instead of searched.
+The between-batch deadline cut this PR first carried was dropped after GPU
+window 12 (main reached the watchdog in none of 432 short gos there; the cut
+only cost nodes). Its watchdog-anchored redesign is a follow-up.
 """
 from __future__ import annotations
 
@@ -29,8 +27,7 @@ import chess_anti_engine.uci.engine as engine_module
 from chess_anti_engine.mcts.gumbel import GumbelConfig
 from chess_anti_engine.uci.engine import Engine, EngineOptions
 from chess_anti_engine.uci.protocol import parse_command
-from chess_anti_engine.uci.search import SearchResult, SearchWorker, _DeadlineAbandon
-from chess_anti_engine.uci.time_manager import Deadline
+from chess_anti_engine.uci.search import SearchResult, SearchWorker
 from tests.test_uci_info_line_protocol import _SpreadEvaluator
 from tests.test_uci_time_forfeits import _mock_worker, _Out
 
@@ -64,139 +61,6 @@ def _worker(ev: _SpreadEvaluator, *, chunk: int = 2048, root_full_width: bool = 
     if minibatch is not None:
         w._minibatch_size = minibatch  # many NN batches per chunk
     return w
-
-
-def test_the_abandon_handle_follows_the_phase() -> None:
-    """A clocked phase gets the deadline handle; an open-ended phase keeps its
-    stop event; an untimed or node-bounded chunk and `root_full_width` get
-    none (their drain is unchanged)."""
-    ev = _SlowEvaluator(0.0)
-    w = _worker(ev)
-    stop = threading.Event()
-    try:
-        clocked = w._chunk_abandon_event(stop, False, Deadline(100))
-        assert isinstance(clocked, _DeadlineAbandon)
-        assert w._deadline_abandon is clocked
-        assert w._chunk_abandon_event(stop, True, Deadline(100)) is stop
-        assert w._chunk_abandon_event(stop, False, Deadline(None)) is None
-        assert w._chunk_abandon_event(stop, False) is None
-    finally:
-        w.close()
-    full = _worker(ev, root_full_width=True)
-    try:
-        assert full._chunk_abandon_event(stop, False, Deadline(100)) is None
-    finally:
-        full.close()
-
-
-def test_the_handle_fires_when_the_next_batch_would_end_past_the_deadline() -> None:
-    """Fires once what is left before the deadline is no more than the reserve
-    plus the last batch's duration (the time since the previous poll);
-    otherwise the chunk goes on. Not on the go's stop: a timed move reads that
-    between chunks, as before."""
-    far = _DeadlineAbandon(Deadline(10_000), 5.0)
-    time.sleep(0.03)  # a 30 ms "batch"
-    assert not far.is_set()  # ~10 s left
-    assert not far.fired
-    near = _DeadlineAbandon(Deadline(60), 5.0)
-    time.sleep(0.03)  # ~30 ms left <= 5 + ~30: the next batch would end past it
-    assert near.is_set()
-    assert near.fired
-    stop = threading.Event()
-    w = _worker(_SlowEvaluator(0.0))
-    try:
-        handle = w._chunk_abandon_event(stop, False, Deadline(10_000))
-        assert isinstance(handle, _DeadlineAbandon)
-        stop.set()
-        assert not handle.is_set()  # the go's stop is read between chunks
-        assert not handle.fired
-    finally:
-        w.close()
-
-
-@pytest.mark.parametrize("deadline_ms", [50, 100])
-def test_an_oversized_first_chunk_ends_by_its_deadline(
-    monkeypatch: pytest.MonkeyPatch, deadline_ms: int,
-) -> None:
-    """The #1750 shape: the first chunk of a fresh tree is sized far beyond
-    the clock (here the time cap is bypassed, as a wrong nps estimate does)
-    and every NN batch takes 5 ms. The 2048-sim chunk is 128 batches, about
-    640 ms; the search must answer by its deadline instead, with the chunk
-    stopped for time and its completed simulations kept."""
-    ev = _SlowEvaluator(0.005)
-    w = _worker(ev)
-    monkeypatch.setattr(w, "_time_capped_chunk", lambda chunk, _deadline, _nodes: chunk)
-    board = chess.Board(FEN)
-    try:
-        t0 = time.monotonic()
-        result = w.run(board, stop_event=threading.Event(), deadline=Deadline(deadline_ms),
-                       max_nodes=None)
-        wall_ms = (time.monotonic() - t0) * 1000.0
-        assert chess.Move.from_uci(result.bestmove_uci) in board.legal_moves
-        assert result.nodes > 0
-        # Far below the uncut chunk's ~640 ms; loose enough for a loaded host.
-        assert wall_ms < deadline_ms + 150, (wall_ms, result.nodes, ev.calls)
-        assert ev.calls < 2048 // 16
-        # The handle cut the chunk. The reason is `time_margin`, or `external`
-        # when the deadline had already passed at the poll (a loaded host):
-        # diagnostic only, nothing branches on the difference.
-        assert w._deadline_abandon is not None
-        assert w._deadline_abandon.fired
-        assert w.last_stop_reason in ("time_margin", "external")
-    finally:
-        w.close()
-
-
-class _ClockedEvaluator(_SpreadEvaluator):
-    """Each NN batch advances a fake clock by ``batch_ms`` (no sleep): the cut
-    point depends on the handle's rule only, never on the host's load."""
-
-    def __init__(self, clock: list[float], batch_ms: float) -> None:
-        self.clock, self.batch_s, self.calls = clock, batch_ms / 1000.0, 0
-
-    def evaluate_encoded(self, x: np.ndarray, relations: np.ndarray | None = None) -> Any:
-        self.clock[0] += self.batch_s
-        self.calls += 1
-        return super().evaluate_encoded(x, relations)
-
-
-def test_a_cut_chunk_uses_its_deadline_less_the_reserve(monkeypatch: pytest.MonkeyPatch) -> None:
-    """#1763 review C, F3, on a fake clock (5 ms per batch, a 500 ms deadline,
-    a 10 ms reserve): the oversized chunk is cut where the NEXT batch would
-    end inside the reserve, i.e. at 485-490 ms -- not at about half the
-    deadline (a handle that timed the whole chunk as "the last batch") and
-    not past the reserve (a handle that ignored it: 495-500 ms)."""
-    clock = [1000.0]
-    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
-    ev = _ClockedEvaluator(clock, 5.0)
-    w = _worker(ev)
-    monkeypatch.setattr(w, "_time_capped_chunk", lambda chunk, _deadline, _nodes: chunk)
-    board = chess.Board(FEN)
-    try:
-        start = clock[0]
-        deadline = Deadline(500)
-        result = w.run(board, stop_event=threading.Event(), deadline=deadline, max_nodes=None)
-        used_ms = (clock[0] - start) * 1000.0
-        assert w._deadline_abandon is not None
-        assert w._deadline_abandon.fired
-        assert 400.0 <= used_ms <= 492.0, (used_ms, result.nodes, ev.calls)
-        assert result.nodes >= 0.8 * 500 / 5 * 16 * 0.9, result.nodes
-    finally:
-        w.close()
-
-
-def test_an_untimed_chunk_runs_to_its_size() -> None:
-    """Control: the same chunk under a node bound (no deadline) is not cut."""
-    ev = _SlowEvaluator(0.0)
-    w = _worker(ev, chunk=256)
-    board = chess.Board(FEN)
-    try:
-        result = w.run(board, stop_event=threading.Event(), deadline=Deadline(None),
-                       max_nodes=256)
-        assert result.nodes >= 250
-        assert w._deadline_abandon is None
-    finally:
-        w.close()
 
 
 # -- the engine: a deadline that cannot pay for one minimal chunk -------------
@@ -281,7 +145,9 @@ def test_refused_gos_are_let_through_with_a_back_off_and_the_price_is_kept() -> 
     searched -- and the price is KEPT (only a completed minimal chunk
     replaces it). While let-throughs time nothing (a machine that really is
     too slow) the interval doubles to `_MIN_CHUNK_PRICE_REFUSALS_MAX`: 8, 16,
-    32, 64, 64. A new sample, or a new topology, resets count and interval."""
+    32, 64, 64. An affordable go (`note_min_chunk_affordable`: the price
+    healed), or a new topology, resets count and interval; a new sample alone
+    does not (a too-slow machine's let-through times one as slow as the price)."""
     from chess_anti_engine.uci.search import _MIN_CHUNK_PRICE_REFUSALS as n
     from chess_anti_engine.uci.search import _MIN_CHUNK_PRICE_REFUSALS_MAX as cap
 
@@ -294,7 +160,11 @@ def test_refused_gos_are_let_through_with_a_back_off_and_the_price_is_kept() -> 
         assert w.fastest_min_chunk_ms() == pytest.approx(300.0)
         for _ in range(n - 1):
             assert w.min_chunk_gate_refuses()
-        w._note_chunk_time(16, 310.0)  # a fresh sample (slower: the minimum stays)
+        w._note_chunk_time(16, 310.0)  # a fresh sample, as slow: the back-off goes on
+        left = [w.min_chunk_gate_refuses() for _ in range(cap - (n - 1) + 1)]
+        assert left == [True] * (cap - (n - 1)) + [False]
+        assert [w.min_chunk_gate_refuses() for _ in range(cap + 1)] == _let_through_schedule([cap])
+        w.note_min_chunk_affordable()  # a go was affordable: start over
         assert [w.min_chunk_gate_refuses() for _ in range(n + 1)] == [True] * n + [False]
         assert [w.min_chunk_gate_refuses() for _ in range(2 * n + 1)] == _let_through_schedule([2 * n])
         assert w.fastest_min_chunk_ms() == pytest.approx(300.0)
@@ -414,45 +284,16 @@ def test_the_at_once_answer_starts_no_eval_the_price_says_cannot_fit(
         engine.close()
 
 
-def test_a_cut_chunk_that_proved_the_mate_is_a_mate_stop(monkeypatch: pytest.MonkeyPatch) -> None:
-    """#1763 review C, N2: `go mate N` has a deadline (its implicit cap), so
-    its chunks get the handle. A chunk the handle cut that proved the mate is
-    a `mate` stop -- the witness restriction applies -- not `time_margin`."""
-    from chess_anti_engine.moves import move_to_index
-
-    board = chess.Board("8/8/8/7k/4RQ2/2K5/8/8 w - - 0 1")
-    witness = int(move_to_index(next(iter(board.legal_moves)), board))
-
-    def cut_at_once(handle: _DeadlineAbandon) -> bool:
-        handle.fired = True
-        return True
-
-    def proven(self: SearchWorker, *_args: Any) -> int:
-        self._mate_witness_action = witness
-        return 2
-
-    monkeypatch.setattr(_DeadlineAbandon, "is_set", cut_at_once)
-    monkeypatch.setattr(SearchWorker, "_proven_mate_within", proven)
-    w = _worker(_SlowEvaluator(0.0))
-    try:
-        w.run(board, stop_event=threading.Event(), deadline=Deadline(5_000), max_nodes=None,
-              mate_moves=3)
-        assert w._deadline_abandon is not None
-        assert w._deadline_abandon.fired
-        assert w.last_stop_reason == "mate"
-    finally:
-        w.close()
-
-
 def test_a_machine_too_slow_for_the_gate_lets_gos_through_ever_more_rarely(out: _Out) -> None:
     """#1763 review C, G1: a machine that really is too slow for `go movetime
     100` (its timed minimal chunk spans several NN batches and is over the
     deadline; one batch fits). 60 gos in one game, no `ucinewgame`: searched
-    exactly at gos 9, 26 and 59 (the back-off: 8, 16, 32 refusals) -- each
-    searched go is cut by the deadline handle before it completes a minimal
-    chunk, so the price stands and the gate goes on refusing. No go reaches
-    the stall watchdog (no counted fallback). Dropping the price instead
-    turned the gate off for the rest of the game."""
+    exactly at gos 9, 26 and 59 (the back-off: 8, 16, 32 refusals). Each
+    let-through runs one minimal chunk, which times as slow as the price, so
+    the next go is refused again. That chunk outlasts the deadline: the
+    watchdog answers each let-through (3 counted fallbacks, the cost of
+    re-timing on such a machine) -- and nothing else. Dropping the price
+    instead turned the gate off for the rest of the game."""
     from chess_anti_engine.uci.search import _MIN_CHUNK_PRICE_REFUSALS as n
 
     ev = _SlowEvaluator(SLOW_BATCH_S)
@@ -466,74 +307,133 @@ def test_a_machine_too_slow_for_the_gate_lets_gos_through_ever_more_rarely(out: 
         refused = []
         for _ in range(60):
             refused.append(_go_once(engine, out, "go movetime 100"))
-            time.sleep(0.02)
+            # A let-through's overrun ends before the next go (its busy
+            # answer is #1756's, not this test's).
+            time.sleep(0.02 if refused[-1] else 0.6)
         searched = [i for i, r in enumerate(refused) if not r]
         assert searched == [n, 3 * n + 1, 7 * n + 2], (searched, out.text()[-2000:])
-        assert engine.bestmove_fallback_used == 0, out.text()[-2000:]
-        assert w.fastest_min_chunk_ms() == pytest.approx(price)
+        assert engine.bestmove_fallback_used == 3, out.text()[-2000:]
+        now = w.fastest_min_chunk_ms()
+        assert now is not None
+        assert now > 85.0, now  # re-timed, still too slow: the gate still refuses
     finally:
         engine.close()
 
 
-def _cutting_engine(monkeypatch: pytest.MonkeyPatch) -> tuple[Engine, SearchWorker]:
-    """A real engine whose every clocked chunk is oversized (the time cap
-    bypassed, as a wrong nps estimate does) on a 5 ms-per-batch evaluator:
-    the deadline handle must cut it."""
-    w = _worker(_SlowEvaluator(0.005))
-    monkeypatch.setattr(w, "_time_capped_chunk", lambda chunk, _deadline, _nodes: chunk)
-    return Engine(w, options=EngineOptions()), w
 
 
-@pytest.mark.parametrize("go", [
-    "go movetime 300",
-    "go wtime 3000 btime 3000",
-    "go wtime 3000 btime 3000 winc 100 binc 100",
-    "go nodes 100000 movetime 300",
-    "go depth 40 movetime 300",
-    "go mate 9 movetime 300",
-])
-def test_every_clocked_route_records_a_deadline_cut(
-    monkeypatch: pytest.MonkeyPatch, out: _Out, go: str,
-) -> None:
-    """#1763 review C, H1 (Codex P2): `last_deadline_cut` -- which the GPU
-    window reads -- is set by the handle itself when it fires. It was set only
-    where the run loop relabelled the stop reason, so under `go movetime`
-    (`fixed_time_margin`: the loop already reads `time_margin`) a cut was
-    never recorded (C: 10 of 10)."""
-    engine, w = _cutting_engine(monkeypatch)
+# -- GPU window 12 (#1763): the heal on production chunk sizes; a stale-low price --
+
+
+def test_a_let_through_times_a_minimal_chunk_on_production_chunk_sizes(out: _Out) -> None:
+    """GPU window 12, (d): the price was made stale (300 ms) AFTER a fast
+    calibration, as the window's driver did -- so the chunk-time model is fast
+    and sized the let-through's first chunk far above 32 sims (303 sims in
+    69 ms on the GPU). No chunk landed in the 16-32-sim window
+    `_note_chunk_time` prices from, the price stayed 300 ms and gos 10-20 were
+    refused. The let-through's FIRST chunk is now a minimal chunk: the price
+    heals at go 9 and every later go is searched."""
+    from chess_anti_engine.uci.search import _MIN_CHUNK_PRICE_REFUSALS as n
+    from chess_anti_engine.uci.search import _MIN_TIME_CAPPED_CHUNK
+
+    w = _worker(_SlowEvaluator(0.0), chunk=2048, minibatch=None)
+    w.calibrate_chunk_model()
+    w._fastest_min_chunk = 300.0  # the stale price, as the window induced it
+    chunks: list[int] = []
+    real_note = w._note_chunk_time
+
+    def note(completed: int, dt_ms: float) -> None:
+        chunks.append(completed)
+        real_note(completed, dt_ms)
+
+    w._note_chunk_time = note  # type: ignore[method-assign]
+    engine = Engine(w, options=EngineOptions())
     try:
-        assert not _go_once(engine, out, go)
-        assert w._deadline_abandon is not None
-        assert w._deadline_abandon.fired
-        assert w.last_deadline_cut is True
+        refused = [_go_once(engine, out, "go movetime 100") for _ in range(n + 1)]
+        let_through = list(chunks)  # go 9's chunks
+        refused += [_go_once(engine, out, "go movetime 100") for _ in range(20 - n - 1)]
+        searched = [i for i, r in enumerate(refused) if not r]
+        assert searched == list(range(n, 20)), (searched, chunks)
+        assert let_through[0] == _MIN_TIME_CAPPED_CHUNK, let_through
+        price = w.fastest_min_chunk_ms()
+        assert price is not None
+        assert price < 20.0, price
     finally:
         engine.close()
 
 
-def test_a_cut_after_ponderhit_is_recorded(monkeypatch: pytest.MonkeyPatch, out: _Out) -> None:
-    """H1, the ponder route: the phase after `ponderhit` is clocked and gets
-    the handle; its cut is recorded too."""
-    engine, w = _cutting_engine(monkeypatch)
+def test_a_healed_price_starts_the_schedule_over(out: _Out) -> None:
+    """After a let-through heals the price, the next affordable go starts the
+    gate's schedule over (`note_min_chunk_affordable`): a price that goes
+    stale AGAIN is let through after 8 refusals, not after a doubled 16 (the
+    healing let-through is not mistaken for one that timed nothing)."""
+    from chess_anti_engine.uci.search import _MIN_CHUNK_PRICE_REFUSALS as n
+
+    engine, w, _ev = _latched_engine()
     try:
-        engine.dispatch(parse_command("position startpos moves e2e4 e7e5"))
-        engine.dispatch(parse_command("go ponder movetime 300"))
-        time.sleep(0.1)
-        engine.dispatch(parse_command("ponderhit"))
-        assert len(out.wait_bestmoves(1, timeout=60.0)) == 1, out.text()
-        assert w.last_deadline_cut is True
+        assert all(_go_once(engine, out, "go movetime 100") for _ in range(n))
+        assert not _go_once(engine, out, "go movetime 100")  # the let-through heals
+        assert not _go_once(engine, out, "go movetime 100")  # affordable
+        w._fastest_min_chunk = 300.0  # stale again
+        again = [_go_once(engine, out, "go movetime 100") for _ in range(n + 1)]
+        assert again == [True] * n + [False], again
     finally:
         engine.close()
 
 
-def test_the_debug_line_reports_the_previous_cut(monkeypatch: pytest.MonkeyPatch, out: _Out) -> None:
-    """The per-go debug line says whether the previous search was cut."""
-    engine, _w = _cutting_engine(monkeypatch)
+def test_only_the_let_throughs_first_chunk_is_minimal() -> None:
+    """The cap is one chunk: the rest of a let-through search is sized as
+    usual, and the next search is not capped (deterministic: a node bound
+    under a long deadline)."""
+    from chess_anti_engine.uci.search import _MIN_TIME_CAPPED_CHUNK
+    from chess_anti_engine.uci.time_manager import Deadline
+
+    w = _worker(_SlowEvaluator(0.0), chunk=256, minibatch=None)
+    w.calibrate_chunk_model()
+    chunks: list[int] = []
+    real_note = w._note_chunk_time
+
+    def note(completed: int, dt_ms: float) -> None:
+        chunks.append(completed)
+        real_note(completed, dt_ms)
+
+    w._note_chunk_time = note  # type: ignore[method-assign]
+    board = chess.Board(FEN)
     try:
-        engine.dispatch(parse_command("debug on"))
-        _go_once(engine, out, "go movetime 300")
-        _go_once(engine, out, "go movetime 300")
-        lines = [ln for ln in out.text().splitlines() if "debug: minimal chunk price" in ln]
-        assert lines[-1].endswith("previous search cut at its deadline: yes"), lines
+        w._min_chunk_probe_pending = True  # the gate let this go through
+        w.run(board, stop_event=threading.Event(), deadline=Deadline(60_000), max_nodes=600)
+        assert chunks[0] == _MIN_TIME_CAPPED_CHUNK, chunks
+        assert max(chunks[1:]) > 2 * _MIN_TIME_CAPPED_CHUNK, chunks
+        w._min_chunk_probe_pending = False
+        chunks.clear()
+        w.reset_tree()
+        w.run(board, stop_event=threading.Event(), deadline=Deadline(60_000), max_nodes=600)
+        assert chunks[0] > 2 * _MIN_TIME_CAPPED_CHUNK, chunks
     finally:
-        engine.dispatch(parse_command("debug off"))
+        w.close()
+
+
+def test_a_stale_low_price_refuses_nothing(out: _Out) -> None:
+    """The price is the fastest minimal chunk ever timed: nothing re-prices
+    it UPWARD. Calibrated fast, then the machine slows (35 ms per NN batch,
+    a minimal chunk about 280 ms, over `go movetime 100`'s deadline): the gate
+    refuses no go, and each is searched -- and overruns -- exactly as on main.
+    The gate only ever removes searches main would make, never adds a refusal
+    main would not; a stale-low price costs what main costs."""
+    ev = _SlowEvaluator(0.0)
+    w = _worker(ev, chunk=256, minibatch=SLOW_MINIBATCH)
+    w.calibrate_chunk_model()
+    low = w.fastest_min_chunk_ms()
+    assert low is not None
+    assert low < 60.0, low
+    ev.delay_s = SLOW_BATCH_S  # the slowdown
+    engine = Engine(w, options=EngineOptions())
+    try:
+        refused = []
+        for _ in range(3):
+            refused.append(_go_once(engine, out, "go movetime 100"))
+            time.sleep(0.6)
+        assert refused == [False, False, False], out.text()[-2000:]
+        assert w.fastest_min_chunk_ms() == pytest.approx(low)
+    finally:
         engine.close()

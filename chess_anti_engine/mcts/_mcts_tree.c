@@ -4010,6 +4010,44 @@ static PyObject *MCTSTree_get_children_visits(MCTSTreeObject *self, PyObject *ar
 }
 
 
+/* get_children_priors(node_id) -> (actions: int32[], priors: float64[])
+ * The priors selection reads (`t->prior`), in child-slot order: the solved
+ * pre-pass of `tree_select_child` / `tree_gumbel_select_child` takes the
+ * highest-prior proving child, the first slot on a tie (#1747). */
+static PyObject *MCTSTree_get_children_priors(MCTSTreeObject *self, PyObject *args) {
+    int node_id;
+    if (!PyArg_ParseTuple(args, "i", &node_id))
+        return NULL;
+
+    TreeData *t = &self->tree;
+    if (!validate_node_id(t, node_id, "node_id")) return NULL;
+    int32_t n_ch = t->num_children[node_id];
+    int32_t off = t->children_offset[node_id];
+
+    npy_intp dims[1] = {n_ch};
+    PyObject *actions = PyArray_SimpleNew(1, dims, NPY_INT32);
+    PyObject *priors = PyArray_SimpleNew(1, dims, NPY_FLOAT64);
+    if (!actions || !priors) {
+        Py_XDECREF(actions);
+        Py_XDECREF(priors);
+        return NULL;
+    }
+
+    int32_t *a_data = (int32_t *)PyArray_DATA((PyArrayObject *)actions);
+    double *p_data = (double *)PyArray_DATA((PyArrayObject *)priors);
+
+    for (int32_t i = 0; i < n_ch; i++) {
+        a_data[i] = t->child_action[off + i];
+        p_data[i] = (double)t->prior[t->child_node[off + i]];
+    }
+
+    PyObject *result = PyTuple_Pack(2, actions, priors);
+    Py_DECREF(actions);
+    Py_DECREF(priors);
+    return result;
+}
+
+
 /* get_children_q(node_id, default_q) -> (actions: int32[], visits: int32[], q: float64[])
  * Parent-perspective Q: exact for proven outcomes, otherwise -child_W/child_N
  * for visited children or default_q for unvisited. Visits remain unchanged. */
@@ -6433,6 +6471,8 @@ static PyMethodDef MCTSTree_methods[] = {
      "get_gumbel_remaining() -> list[list[int]]. Get remaining candidates after sim."},
     {"get_children_visits", (PyCFunction)MCTSTree_get_children_visits, METH_VARARGS,
      "get_children_visits(node_id) -> (actions_int32, visits_int32)"},
+    {"get_children_priors", (PyCFunction)MCTSTree_get_children_priors, METH_VARARGS,
+     "get_children_priors(node_id) -> (actions_int32, priors_float64)"},
     {"get_children_q", (PyCFunction)MCTSTree_get_children_q, METH_VARARGS,
      "get_children_q(node_id, default_q) -> (actions_int32, visits_int32, q_float64)"},
     {"node_q", (PyCFunction)MCTSTree_node_q, METH_VARARGS,

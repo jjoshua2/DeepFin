@@ -308,9 +308,10 @@ _MIN_TIME_CAPPED_CHUNK = MIN_SEARCH_CHUNK_SIMS
 # `SearchWorker.min_chunk_gate_refuses`). Counted in gos, not seconds: at
 # `movetime 100` a 30 s window would refuse a whole game. 8: a stale price
 # costs at most 8 unsearched moves (its first let-through re-times it). While
-# let-throughs time no new minimal chunk (a machine that really is too slow)
-# the interval doubles up to `_MIN_CHUNK_PRICE_REFUSALS_MAX`: a let-through
-# there may reach the watchdog and turn the next quick go away busy (#1756).
+# let-throughs do not make the next go affordable (a machine that really is
+# too slow) the interval doubles up to `_MIN_CHUNK_PRICE_REFUSALS_MAX`: such a
+# let-through overruns its deadline by about one minimal chunk, reaches the
+# watchdog and may turn the next quick go away busy (#1756).
 _MIN_CHUNK_PRICE_REFUSALS = 8
 _MIN_CHUNK_PRICE_REFUSALS_MAX = 64
 # The minimal-chunk price `minimal_search_cost_ms` assumes before any chunk is
@@ -593,6 +594,10 @@ class SearchWorker:
 
     # `_pv_info_key` of the last `_emit_pv_info` in this `run` (None: none yet).
     _last_pv_info_key: tuple[int, int, int, tuple[tuple[int, ...], ...]] | None = None
+    # The ``note`` that emission carried (#1766: a new note is never deduplicated).
+    _last_pv_info_note: str | None = None
+    # The last `_run_one_chunk` ran on the PUCT walker pool (#1766).
+    _last_chunk_on_walkers: bool = False
     # bestmove of the last `run` when it is the proven-loss drawing escape.
     _drawing_escape_uci: str | None = None
 
@@ -733,8 +738,6 @@ class SearchWorker:
   # fallback caches an unprobed one, which a kept cache (#1729) can hand on.
         self._root_wdl_tb_probed = False
         self._last_gumbel_action_idx: int | None = None
-  # The current clocked classic chunk's deadline abandon handle (#1750).
-        self._deadline_abandon: _DeadlineAbandon | None = None
   # Best-move stability across chunks, for the complexity gate on the early abort
   # (see ``_abort_ready``). Reset at the start of every search.
         self._abort_last_best: int = -1
@@ -759,6 +762,9 @@ class SearchWorker:
   # Why the last `run()` stopped (`_should_stop_search` reason, or "tree_bytes"
   # from the shared-tree headroom check); None = budget/abort/early return.
         self.last_stop_reason: str | None = None
+        # ``(elapsed_ms, nodes)`` when the last `run` first saw its root proven,
+        # or None (#1747: what a proven root still costs the clock).
+        self.root_proven_at: tuple[int, int] | None = None
         self._pool_search_counts = PoolSearchCounts()
   # `go mate N` bookkeeping (`_proven_mate_within`): the (tree, root, solved
   # status, node count) of the last mate walk, so an unchanged tree is not
@@ -812,16 +818,13 @@ class SearchWorker:
         # The fastest minimal chunk timed on `_cm_key`, scaled to 16 sims (ms;
         # None: none yet): the price of the #1750 at-once gate.
         self._fastest_min_chunk: float | None = None
-        # Gos the at-once gate refused since the price was last timed or one
-        # was let through (#1750, `min_chunk_gate_refuses`).
+        # Gos the at-once gate refused since its schedule last started over
+        # (#1750, `min_chunk_gate_refuses`).
         self._min_chunk_refusals = 0
-        # Refusals before the next let-through (doubles while let-throughs time
-        # nothing), and whether the last let-through has timed nothing yet.
+        # Refusals before the next let-through (doubles while let-throughs do
+        # not heal), and whether the last let-through is still unjudged.
         self._min_chunk_probe_gap = _MIN_CHUNK_PRICE_REFUSALS
         self._min_chunk_probe_pending = False
-        # True once a chunk of the last `run` was cut at its deadline (#1750),
-        # for a game log; reset by every `run`.
-        self.last_deadline_cut = False
   # Running (EWMA) mean/variance of actual / predicted chunk time.
         self._overrun_n: int = 0
         self._overrun_mean: float = 1.0
@@ -1982,7 +1985,6 @@ class SearchWorker:
             per_min = float(dt_ms) * _MIN_TIME_CAPPED_CHUNK / float(completed)
             best = self._fastest_min_chunk
             self._fastest_min_chunk = per_min if best is None else min(best, per_min)
-            self._reset_min_chunk_probe()
         d = _CHUNK_MODEL_DECAY
         x, t = float(completed), float(dt_ms)
         c = self._cm
@@ -2059,23 +2061,21 @@ class SearchWorker:
         A refused go searches nothing, so nothing re-times the price: one
         timed under contention (startup calibration on a busy CPU) refused
         every short go for good once the machine was fast again (#1763 review
-        C, F1). So after `_MIN_CHUNK_PRICE_REFUSALS` refusals with no new
-        minimal chunk timed, the next one is let through; while let-throughs
-        time nothing, the interval doubles (16, 32, then every
-        `_MIN_CHUNK_PRICE_REFUSALS_MAX`), and a timed chunk or a new topology
-        resets it. The price is KEPT
-        (review C, G1): only a completed 16-32-sim chunk from that search
-        replaces it, through `_note_chunk_time`'s minimum. A fast machine
-        then heals at once, with or without a `ucinewgame`. On a machine that
-        really is too slow, the search is cut by the deadline handle before
-        it completes a minimal chunk (or times one as slow as the price); the
-        price stands, the gate goes on refusing, and the let-throughs thin
-        out: go 9, 26, 59, then one in 65. Dropping
-        the price instead turned the gate off for good on such a machine,
-        and every later short go reached the watchdog."""
+        C, F1). So after `_MIN_CHUNK_PRICE_REFUSALS` refusals the next go is
+        let through, and its first chunk is a minimal chunk (`run`), timed
+        into the price through `_note_chunk_time`'s minimum. The price is
+        KEPT otherwise (review C, G1). A fast machine then heals at once, with
+        or without a `ucinewgame`: the next go is affordable and
+        `note_min_chunk_affordable` starts the schedule over. On a machine
+        that really is too slow the new sample is as slow as the price, the
+        next go is refused again, and the interval doubles (16, 32, then every
+        `_MIN_CHUNK_PRICE_REFUSALS_MAX`): let-throughs at go 9, 26, 59, then
+        one in 65. A new topology starts it over too. Dropping the price
+        instead turned the gate off for good on such a machine, and every
+        later short go reached the watchdog."""
         if self._min_chunk_probe_pending:
-            # The last let-through timed no minimal chunk: back off (#1763
-            # review C) -- 8, 16, 32, then every 64.
+            # The last let-through did not make this go affordable: back off
+            # (#1763 review C) -- 8, 16, 32, then every 64.
             self._min_chunk_probe_pending = False
             self._min_chunk_probe_gap = min(2 * self._min_chunk_probe_gap,
                                             _MIN_CHUNK_PRICE_REFUSALS_MAX)
@@ -2086,9 +2086,15 @@ class SearchWorker:
             return False
         return True
 
+    def note_min_chunk_affordable(self) -> None:
+        """A clocked go was affordable at the current price (the engine calls
+        this whenever the gate passes a go without asking): the refusal count
+        and the let-through interval start over."""
+        self._reset_min_chunk_probe()
+
     def _reset_min_chunk_probe(self) -> None:
-        """A minimal chunk was timed, or the topology changed: the gate's
-        refusal count and let-through interval start over."""
+        """The topology changed, or a go was affordable: the gate's refusal
+        count and let-through interval start over."""
         self._min_chunk_refusals = 0
         self._min_chunk_probe_gap = _MIN_CHUNK_PRICE_REFUSALS
         self._min_chunk_probe_pending = False
@@ -2523,9 +2529,15 @@ class SearchWorker:
             return
         if after_line is None:
             key = _pv_info_key(self._tree, self._root_id, total_nodes, lines)
-            if lead_move is not None and not self._is_new_pv_emission(key):
+            # The final emission repeats nothing already shown -- unless it
+            # carries a new note (a stop's reason, #1747's measurement): when
+            # the stopping chunk also hit the periodic emission, returning here
+            # dropped the note (Codex P2 on #1766).
+            new_note = note is not None and note != self._last_pv_info_note
+            if lead_move is not None and not self._is_new_pv_emission(key) and not new_note:
                 return
             self._last_pv_info_key = key
+            self._last_pv_info_note = note
         emit_multipv = self._multi_pv > 1
         tbhits = tb_probe.hits if tb_probe is not None else 0
         draw_rate = (
@@ -3621,15 +3633,8 @@ class SearchWorker:
         allow_terminal_shortcuts: bool,
         witness_stop_fn: Callable[[], bool] | None = None,
         abandon_on_stop: bool = False,
-        deadline: Deadline | None = None,
     ) -> tuple[float, int]:
         """Returns ``(root_value, completed_sims)``.
-
-        ``deadline`` (a clocked phase): the classic Gumbel chunk also abandons
-        between NN batches once the next batch would not finish before the
-        deadline (`_DeadlineAbandon`, #1750) -- a chunk sized from a wrong
-        nps estimate (the first chunk of a fresh tree above all) no longer
-        runs past the deadline into the stall watchdog.
 
         ``abandon_on_stop`` (a ponder / ``go infinite`` phase): the classic
         Gumbel chunk abandons its in-flight remainder between NN batches once
@@ -3646,7 +3651,11 @@ class SearchWorker:
         forced root (the Gumbel path returns its sole action without visiting
         it) print ~100M nodes at ~20M nps and fed that nps to
         ``_time_capped_chunk`` and the abort's provable-bank projection.
-        """
+
+        ``_last_chunk_on_walkers``: this chunk ran on the PUCT walker pool
+        (#1766: a `searchmoves` chunk takes the classic route even with the
+        pool installed)."""
+        self._last_chunk_on_walkers = False
         if allowed_root_indices is not None:
             # `searchmoves` restriction is only threaded through the single-walker
             # gumbel C path (via allowed_root_indices_batch). The pool / pucv / walker
@@ -3663,14 +3672,14 @@ class SearchWorker:
                     chunk, board, tb_probe, allowed_root_indices,
                     allow_terminal_shortcuts=allow_terminal_shortcuts,
                     witness_stop_fn=witness_stop_fn,
-                    abandon_event=self._chunk_abandon_event(stop_event, abandon_on_stop, deadline),
+                    abandon_event=self._chunk_abandon_event(stop_event, abandon_on_stop),
                 )
             visits_before = self._root_visit_snapshot()
             value = self._run_gumbel_chunk(
                 chunk, board, tb_probe, allowed_root_indices,
                 allow_terminal_shortcuts=allow_terminal_shortcuts,
                 witness_stop_fn=witness_stop_fn,
-                abandon_event=self._chunk_abandon_event(stop_event, abandon_on_stop, deadline),
+                abandon_event=self._chunk_abandon_event(stop_event, abandon_on_stop),
             )
             return value, self._root_visits_added(visits_before)
         tb_args = () if tb_probe is None else (tb_probe,)
@@ -3701,11 +3710,11 @@ class SearchWorker:
                     allow_terminal_shortcuts=allow_terminal_shortcuts,
                     witness_stop_fn=witness_stop_fn,
                     abandon_on_stop=abandon_on_stop,
-                    deadline=deadline,
                 )
         if self._pucv_pool is not None:
             return self._run_pucv_pool_chunk(chunk, stop_event, *tb_args)
         if self._walker_pool is not None:
+            self._last_chunk_on_walkers = True
             return self._run_walker_chunk(chunk, stop_event, tb_probe)
         visits_before = self._root_visit_snapshot()
         if self._pucv is not None:
@@ -3715,7 +3724,7 @@ class SearchWorker:
             chunk, board, tb_probe, allowed_root_indices,
             allow_terminal_shortcuts=allow_terminal_shortcuts,
             witness_stop_fn=witness_stop_fn,
-            abandon_event=self._chunk_abandon_event(stop_event, abandon_on_stop, deadline),
+            abandon_event=self._chunk_abandon_event(stop_event, abandon_on_stop),
         )
         return value, self._root_visits_added(visits_before)
 
@@ -3732,41 +3741,16 @@ class SearchWorker:
 
     def _chunk_abandon_event(
         self, stop_event: threading.Event, abandon_on_stop: bool,
-        deadline: Deadline | None = None,
     ) -> threading.Event | None:
         """The abandon handle EVERY classic Gumbel chunk call passes (one rule,
         so a new route cannot forget it): the phase's stop event for an
-        open-ended phase (``abandon_on_stop``: ponder / `go infinite`); for a
-        clocked phase (a finite ``deadline``) a `_DeadlineAbandon` that also
-        fires once the next NN batch would not finish before the deadline
-        (#1750) -- not on the go's stop, which a timed move still reads only
-        between chunks, as before; None for an untimed chunk (`go nodes` /
-        `depth` alone, `go infinite`). A `go nodes` / `depth` sent with a
-        clock, and `go mate N` (its implicit cap), have a deadline and get the
-        handle: that deadline already bound them, the handle only keeps its
-        last batch inside it -- and None under
-        `root_full_width` (never set by UCI), whose prelude has no abandon
-        point and which `run_gumbel_root_many_c` refuses to combine with a
-        hook. The last deadline handle is kept (`_deadline_abandon`) so the
-        run loop can tell a deadline stop from a finished chunk."""
-        if abandon_on_stop:
-            return None if bool(self._cfg.root_full_width) else stop_event
-        if deadline is None or deadline.remaining_ms() is None:
+        open-ended phase (``abandon_on_stop``: ponder / `go infinite`), None for
+        a clocked or node-bounded chunk -- and None under `root_full_width`
+        (never set by UCI), whose prelude has no abandon point and which
+        `run_gumbel_root_many_c` refuses to combine with a hook."""
+        if not abandon_on_stop or bool(self._cfg.root_full_width):
             return None
-        if bool(self._cfg.root_full_width):
-            return None
-        handle = _DeadlineAbandon(deadline, _stop_reserve_ms(deadline),
-                                  on_fire=self._note_deadline_cut)
-        self._deadline_abandon = handle
-        return handle
-
-    def _note_deadline_cut(self) -> None:
-        """A chunk of this `run` was cut at its deadline (`last_deadline_cut`),
-        whatever stop reason the run loop then reads: under `go movetime`
-        (`fixed_time_margin`) the loop already says `time_margin` and the
-        relabel below never ran, so the flag stayed False (Codex P2 /
-        #1763 review C, H1)."""
-        self.last_deadline_cut = True
+        return stop_event
 
     def _run_restricted_chunk_beside_pool(
         self,
@@ -4295,6 +4279,42 @@ class SearchWorker:
         if tree is None or root_id is None:
             return 0
         return int(tree.get_solved_status(root_id))
+
+    def _proven_won_answer_is_fixed(self, allowed_root_indices: set[int] | None) -> bool:
+        """The root is proven WON and no further search can change the move
+        final selection plays (#1747, option B).
+
+        A root child that preserves the proof is one solved as a loss for the
+        opponent. Selection's solved pre-pass (`tree_select_child` /
+        `tree_gumbel_select_child` in `_mcts_tree.c`) sends every descent from
+        a root with such a child into the HIGHEST-PRIOR one (the first slot on
+        a tie), so no other root child is visited again, and no sibling can
+        gain or lose a proof. Final selection plays the visit leader among the
+        proving children (`_emitted_action`; on the classic path the halving
+        survivor, which its solved-root prep sets to that same child). Once
+        that leader IS the pre-pass child, every later visit only widens its
+        lead: the played move is fixed, and the clock left cannot change it.
+        Not before: with several proving moves another may still lead on
+        visits from before the proof, and more search would move the answer.
+        With ``searchmoves`` only the allowed children count."""
+        tree, root_id = self._tree, self._root_id
+        if tree is None or root_id is None or root_id < 0:
+            return False
+        if int(tree.get_solved_status(root_id)) != 1:
+            return False
+        actions, priors = tree.get_children_priors(root_id)
+        target, target_prior = -1, -1.0
+        for action, prior in zip(actions.tolist(), priors.tolist()):
+            if allowed_root_indices is not None and int(action) not in allowed_root_indices:
+                continue
+            if int(tree.get_solved_status(tree.find_child(root_id, int(action)))) != -1:
+                continue
+            if float(prior) > target_prior:  # strict: the first slot wins a tie, as in C
+                target, target_prior = int(action), float(prior)
+        if target < 0:
+            return False
+        visit_actions, visits = self._filtered_root_visits(allowed_root_indices)
+        return self._emitted_action(visit_actions, visits, allowed_root_indices) == target
 
     def _proven_mate_within(
         self, board: chess.Board, mate_moves: int,
@@ -5086,9 +5106,17 @@ class SearchWorker:
         self._last_gumbel_action_idx = None
         self._seldepth = 0
         self._last_pv_info_key = None
+        self._last_pv_info_note = None
         self._drawing_escape_uci = None
         self.last_stop_reason = None
-        self.last_deadline_cut = False
+        # A go the at-once gate let through to re-time its price (#1763 GPU
+        # window 12, (d)): its first clocked chunk IS a minimal chunk, timed by
+        # `_note_chunk_time`. Sized by the fitted model instead (303 sims in
+        # 69 ms on the GPU) it never was one, and the stale price stood.
+        probe_min_chunk = (bool(getattr(self, "_min_chunk_probe_pending", False))
+                           and deadline.remaining_ms() is not None)
+        # When (ms, nodes) a clocked go first saw its root proven (#1747).
+        self.root_proven_at = None
         self._pool_search_counts = PoolSearchCounts()
         self._mate_check_key = None
         self._ensure_root_eval_cached(board, tb_probe)
@@ -5180,6 +5208,9 @@ class SearchWorker:
                 )
             if forced_root:
                 chunk = min(chunk, _FORCED_ROOT_CHUNK_SIMS)
+            if probe_min_chunk:
+                chunk = min(chunk, _MIN_TIME_CAPPED_CHUNK)
+                probe_min_chunk = False
             if max_depth is not None:
   # UCI `go depth N`: the PV length is checked only between chunks, so a first
   # chunk of ChunkSims ran 2048 sims for `go depth 3` (reported depth 5) and
@@ -5232,7 +5263,6 @@ class SearchWorker:
             )
             _visits_before = self._root_visit_snapshot()
             _nodes_before_chunk = self._tree_node_count()
-            self._deadline_abandon = None  # set by this chunk's classic route, if any
             try:
                 if mate_hunt is not None and mate_hunt.current is not None:
                     # Only the chunk itself runs on the group's root (a new
@@ -5247,7 +5277,6 @@ class SearchWorker:
                     allow_terminal_shortcuts=allow_terminal_shortcuts,
                     witness_stop_fn=witness_stop,
                     abandon_on_stop=stop_sensitive,
-                    deadline=deadline,
                 )
             except SolvedRootWitnessUnavailable as exc:
                 self._tree = exc.partial_result[4]
@@ -5397,17 +5426,6 @@ class SearchWorker:
             if (stop_reason not in ("external", "time_margin")
                     and isinstance(chunk_stop, _EarlyStopEvent) and chunk_stop.reserve_reached()):
                 stop_reason = "time_margin"
-  # Likewise a classic chunk abandoned because its next batch would not have
-  # finished by the deadline (#1750): a time stop, never a zero-progress one.
-            # A cut chunk that proved the `go mate N` mate is a mate stop, as an
-            # uncut one is (the witness restriction below must still apply).
-            deadline_abandon = getattr(self, "_deadline_abandon", None)
-            if (stop_reason not in ("external", "time_margin")
-                    and deadline_abandon is not None and deadline_abandon.fired):
-                stop_reason = (
-                    "mate" if mate_moves is not None and self._proven_mate_within(
-                        board, mate_moves, allowed_root_indices) is not None
-                    else "time_margin")
             if stop_reason is None and mate_moves is not None:
                 if self._proven_mate_within(board, mate_moves, allowed_root_indices) is not None:
                     stop_reason = "mate"
@@ -5484,6 +5502,9 @@ class SearchWorker:
                 optimum_ms, deadline, total_nodes, allowed_root_indices, abort_factor,
             ):
                 break
+            if (self.root_proven_at is None and deadline.remaining_ms() is not None
+                    and self._root_solved_status() != 0):
+                self.root_proven_at = (int(deadline.elapsed_ms()), int(total_nodes))
   # A chunk that completed nothing (forced root: the Gumbel path returns the
   # sole action without simulating) cannot make progress. Under a node or depth
   # bound that bound can then never be reached, so stop; otherwise (ponder /
@@ -5514,6 +5535,26 @@ class SearchWorker:
                 # fixed by the proof. A rising `hashfull` on a mate-proven
                 # root is the arena's growth-step reserve, not new nodes.
                 self.last_stop_reason = "solved_root"
+                break
+            if (not stop_event.is_set() and not stop_sensitive
+                    and deadline.remaining_ms() is not None  # under a clock
+                    and max_nodes is None and max_depth is None and mate_moves is None
+                    and getattr(self, "_last_chunk_on_walkers", False)
+                    and self._proven_won_answer_is_fixed(allowed_root_indices)):
+                # A proven WON root that still grows (a proof through a
+                # tablebase-solved node: the walker pool keeps expanding below
+                # it, so the stop above never fires, #1747). The answer is
+                # already fixed: see `_proven_won_answer_is_fixed`. Walker path
+                # only -- the route this chunk RAN, not the pool installed (a
+                # `searchmoves` chunk is classic): there a mate proof never grows (#1741), so the growth
+                # is below a tablebase-solved child, whose score is fixed too;
+                # the classic path stops above (its solved-root prep adds no
+                # visit), and a classic proven root that did grow keeps its
+                # clock, as #1734 pinned (a shorter mate would change the
+                # score line). Drawn and lost proven roots keep running (no
+                # such test exists for them); `root_proven_at` and the final
+                # line's note measure what they cost.
+                self.last_stop_reason = "proven_won_answer_fixed"
                 break
             if int(completed) == 0 and not stop_event.is_set():
                 if max_nodes is not None or max_depth is not None:
@@ -5620,8 +5661,30 @@ class SearchWorker:
                 deadline.elapsed_ms(), tb_probe,
                 allowed_root_indices=allowed_root_indices,
                 lead_move=result.bestmove_uci if final_info else None,
+                note=self._proven_root_note(deadline, total_nodes) if final_info else None,
             )
         return result
+
+    def _proven_root_note(self, deadline: Deadline, total_nodes: int) -> str | None:
+        """The final line's ``string`` for a clocked go whose root was proven
+        before it stopped, or None (#1747). A proven won root stopped by
+        `_proven_won_answer_is_fixed` says so; a proven root searched on to its
+        end (drawn, lost, or won with the answer not yet fixed) says when it
+        was proven and what it cost after that -- the measurement a rule for
+        drawn / lost roots needs from a game log. Silent for the `solved_root`
+        stop (nothing spent) and for an untimed go."""
+        proven = self.root_proven_at
+        if proven is None or self.last_stop_reason == "solved_root":
+            return None
+        status = {1: "won", 2: "drawn", -1: "lost"}.get(self._root_solved_status(), "proven")
+        at_ms, at_nodes = proven
+        if self.last_stop_reason == "proven_won_answer_fixed":
+            return (f"proven {status} root: the proof fixes the move; stopped at "
+                    f"{int(deadline.elapsed_ms())} ms (proven at {at_ms} ms)")
+        return (f"proven {status} root searched on: proven at {at_ms} ms, then "
+                f"{max(0, int(deadline.elapsed_ms()) - at_ms)} ms and "
+                f"{max(0, int(total_nodes) - at_nodes)} nodes more "
+                f"(stop: {self.last_stop_reason or 'deadline'})")
 
     def _walker_stop_reserve_ms(
         self, deadline: Deadline, start_remaining_ms: int | None,
@@ -6793,45 +6856,6 @@ class _EarlyStopEvent(threading.Event):
         """True once ``stop_at`` has passed: the chunk was (or is being)
         stopped by the batch reserve, not by its own budget."""
         return time.monotonic() >= self._stop_at
-
-
-class _DeadlineAbandon(threading.Event):
-    """The abandon handle of one clocked classic Gumbel chunk (#1750).
-
-    `run_gumbel_root_many_c` polls ``is_set`` after each NN batch is backed
-    up. True -- and the rest of the chunk is discarded, every visit in the
-    tree a completed simulation -- once the time left before ``deadline`` is
-    no more than ``reserve_ms``
-    (the move's finish reserve) plus the last batch's duration: the next
-    batch would end past the deadline. A batch's duration is the time
-    between polls (the first: since the handle was made, which includes the
-    chunk's setup), so it tracks this chunk's real batch cost whatever the
-    nps model predicted. ``fired``: it stopped the chunk for time. The go's
-    stop is not read here: a timed move reads it between chunks, as before
-    (opt-in abandon on stop is for ponder / `go infinite` only)."""
-
-    def __init__(self, deadline: Deadline, reserve_ms: float,
-                 on_fire: Callable[[], None] | None = None) -> None:
-        super().__init__()
-        self._deadline = deadline
-        self._reserve_ms = float(reserve_ms)
-        self._last = time.monotonic()
-        self._on_fire = on_fire
-        self.fired = False
-
-    def is_set(self) -> bool:
-        if super().is_set():
-            return True
-        now = time.monotonic()
-        batch_ms = (now - self._last) * 1000.0
-        self._last = now
-        remaining = self._deadline.remaining_ms()
-        if remaining is not None and remaining <= self._reserve_ms + batch_ms:
-            if not self.fired and self._on_fire is not None:
-                self._on_fire()
-            self.fired = True
-            return True
-        return False
 
 
 def _stop_reserve_ms(deadline: Deadline) -> float:
