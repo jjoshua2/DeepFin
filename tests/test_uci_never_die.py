@@ -649,14 +649,21 @@ def test_stop_on_a_search_that_will_not_stop_answers_once_for_that_board(monkeyp
     worker = _held_worker(release, entered)
     engine = Engine(worker, options=EngineOptions())
     engine.dispatch(CmdPosition(None, ("e2e4",)))
-    engine.dispatch(parse_command("go movetime 300"))
+    # Clocked, so the deadline watchdog is armed, but far beyond this test: with
+    # `movetime 300` its last-moment rule answered at ~292 ms, and a test thread
+    # delayed that long (loaded host) discarded that answer below (#1760).
+    engine.dispatch(parse_command("go movetime 60000"))
     assert entered.wait(5)
     held = engine._search_thread
     capsys.readouterr()
     t0 = time.monotonic()
     engine.dispatch(parse_command("stop"))
-    assert time.monotonic() - t0 < 1.0
-    (move,) = _bestmoves(capsys.readouterr().out)
+    assert time.monotonic() - t0 < 1.0  # stop waits its 0.1 s budget, not the held search
+    out = capsys.readouterr().out
+    # The answer is stop's parked-search fallback, not the watchdog's.
+    assert "search did not stop in time; answering unsearched" in out
+    assert engine._watchdog_fires == 0
+    (move,) = _bestmoves(out)
     board = chess.Board()
     board.push_uci("e2e4")
     assert chess.Move.from_uci(move) in board.legal_moves
