@@ -1934,7 +1934,13 @@ def _startup_engine_options(
     return options
 
 
-def main() -> int:
+def main(*, exit_process: bool = False) -> int:
+    """The UCI engine. ``exit_process`` (`cli.main` for a process started AS
+    the engine, #1739): a clean session end leaves the process from here,
+    through `leave_process`, with the evaluators and their device-owner
+    threads still alive -- they are never closed or joined (see
+    `_end_session`). False (an in-process caller): everything is closed and
+    joined, and the status is returned."""
     if "--selfcheck" in sys.argv[1:]:
         from .selfcheck import main as selfcheck_main
         return selfcheck_main(sys.argv[1:])
@@ -2244,34 +2250,70 @@ def main() -> int:
             else:
                 _announce_fault_exit(fault, rc)
             _hard_exit(rc)
-        if eng is not None:
-            try:
+        rc = _end_session(eng, builder, feed, rc, exit_process=exit_process)
+    return rc
+
+
+def _end_session(
+    eng: Any, builder: threading.Thread, feed: _StdinFeed, rc: int, *, exit_process: bool,
+) -> int:
+    """Stop the engine at the end of a session; return the exit status, or --
+    ``exit_process`` -- leave the process.
+
+    In-process (``exit_process`` False): `Engine.close` stops the search and
+    closes the evaluators, which joins their device-owner threads
+    (`CUDAOwnerDispatcher`'s owner, the coalescer's submitter, pool workers)
+    down to the OS thread's exit (`utils.thread_join`).
+
+    A process started as the engine (#1739) never closes them. On the GPU a
+    clean `quit` crashed (SIGSEGV, 1 in 68 long sessions on #1743's head): the
+    main thread faulted inside that join -- `await_os_thread_exit` polling
+    ``/proc/self/task/<tid>/stat`` while the owner thread ran its C++
+    ``thread_local`` destructors (the race `utils.thread_join` describes;
+    whether that teardown caused the fault is not established). So
+    the search is stopped (`Engine.quiesce_for_exit`: the stop, the search
+    join and the watchdog, with the same status as ``close``), the startup
+    builder is drained, the quit guard is joined, and the process leaves
+    through `leave_process` (the ``atexit`` handlers, both streams flushed,
+    ``os._exit``) while the owner threads are still alive, idle on their
+    queues. Skipped there, and left to the OS: closing the walker / PUCV /
+    multi-GPU pools and the evaluators (thread stops and joins), the GIL
+    probe's thread, and freeing this engine's C tablebase handle. Nothing in
+    them writes a log or a trace: the trace flushes and Inductor's
+    compile-worker shutdown are ``atexit`` handlers and still run."""
+    if eng is not None:
+        try:
+            if exit_process:
+                eng.quiesce_for_exit()
+            else:
                 eng.close()
-            except SearchNotQuiescent as exc:
-                _println_bounded(f"info string engine shutdown failed: {exc}")
-                rc = 1
-            except Exception:
-                pass
-        _drain_builder(builder, rc)
-        if _device_thread_wedged(eng):
-            _announce_wedged_exit(rc)
-            _hard_exit(rc)
-        if wedge.parked_threads() or wedge.device_fault() is not None:
+        except SearchNotQuiescent as exc:
+            _println_bounded(f"info string engine shutdown failed: {exc}")
+            rc = 1
+        except Exception:
+            pass
+    _drain_builder(builder, rc)
+    if _device_thread_wedged(eng):
+        _announce_wedged_exit(rc)
+        _hard_exit(rc)
+    if wedge.parked_threads() or wedge.device_fault() is not None:
   # A device failed during the close itself: workers parked, nothing is stuck.
-            _announce_fault_exit(wedge.device_fault() or "a device call failed", rc)
-            _hard_exit(rc)
-        if eng is not None and getattr(eng, "has_live_threads", lambda: False)() is True:
+        _announce_fault_exit(wedge.device_fault() or "a device call failed", rc)
+        _hard_exit(rc)
+    if eng is not None and getattr(eng, "has_live_threads", lambda: False)() is True:
   # A search that ignored its stop, or a fallback eval stuck in the evaluator:
   # finalizing the interpreter under it can abort (exit 134) after a clean quit.
   # The last line on each channel says why the process exits, and with what.
-            why = ("a search that ignored stop, or a fallback eval stuck in the "
-                   "evaluator, is still running")
-            if getattr(eng, "only_wedged_device_threads", lambda: False)() is True:
-                why = "a multi-GPU worker is still stuck inside a dropped device's call"
-            _println_bounded(f"info string quit: {why}; exiting with status {rc} without waiting for it")
-            _stderr_note(f"deepfin: {why} at shutdown; exiting with status {rc} without waiting for it")
-            _hard_exit(rc)
+        why = ("a search that ignored stop, or a fallback eval stuck in the "
+               "evaluator, is still running")
+        if getattr(eng, "only_wedged_device_threads", lambda: False)() is True:
+            why = "a multi-GPU worker is still stuck inside a dropped device's call"
+        _println_bounded(f"info string quit: {why}; exiting with status {rc} without waiting for it")
+        _stderr_note(f"deepfin: {why} at shutdown; exiting with status {rc} without waiting for it")
+        _hard_exit(rc)
     feed.disarm_quit_guard()
+    if exit_process:
+        leave_process(rc)
     return rc
 
 
@@ -2521,10 +2563,13 @@ def leave_process(rc: int) -> NoReturn:
     """End a UCI process whose `main` has returned, without finalizing the
     interpreter (#1739).
 
-    By now everything the engine owns is stopped and joined: the search and
-    its helpers (`Engine.close`, or `main` already hard-exited), the startup
-    builder (`_drain_builder`) and the stdin quit guard (`disarm_quit_guard`).
-    What finalization would still do is free the rest -- torch, Inductor's
+    By now the search and its helpers are stopped (`Engine.quiesce_for_exit`,
+    or `main` already hard-exited), the startup builder is drained
+    (`_drain_builder`) and the stdin quit guard is joined
+    (`disarm_quit_guard`). The evaluators' device-owner threads are still
+    alive and idle: they are deliberately never closed or joined here
+    (`_end_session`; a clean `quit` crashed inside that join, #1739). What
+    finalization would still do is free the rest -- torch, Inductor's
     compiled graphs and CUDA-graph trees, the C extensions' objects -- in an
     order nothing controls, while native threads we do not own (the CUDA
     driver's, Inductor / Triton workers, BLAS pools) are alive. A clean `quit`
@@ -2535,7 +2580,11 @@ def leave_process(rc: int) -> NoReturn:
     `os._exit` skips finalization: the crash class every other exit path here
     already avoids with `_hard_exit`. So: run the `atexit` handlers here, at
     one point (logging, our trace flushes, torch's own shutdown hooks), flush
-    both streams, and leave with ``rc``. Only for a process started as the
+    both streams, and leave with ``rc``. None of those handlers touches a
+    device, so they are safe beside the live owner threads: torch's
+    Python-level ones are log / statistics dumps, cache-file moves and
+    Inductor's compile-worker pool shutdown; ours write trace files from
+    buffers the (idle) owner threads no longer append to. Only for a process started as the
     engine (`cli.launched_as_engine_process`, no explicit ``argv``): an
     in-process caller keeps its interpreter."""
     run_exitfuncs = getattr(atexit, "_run_exitfuncs", None)
