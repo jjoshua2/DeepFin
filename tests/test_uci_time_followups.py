@@ -244,9 +244,15 @@ _KRK_REPEAT = "8/8/8/4k3/8/8/3K4/3R4 w - - 0 1 moves d2e2 e5f6 e2d2 f6e5 d2c2 e5
     # KQvKP with a mate in one: the table's DTZ move is h5h6; a search mates
     # first, and so must the gate (review E, F-1).
     ("8/8/7p/7Q/8/6K1/8/6k1 w - - 0 1", "go wtime 10 btime 10", "h5d1", "mate_in_one"),
-    # The restricted table answer c2d2 runs into the repeat: the shortcut's
-    # history guard declines it and the next tier answers (review E, F-2).
-    (_KRK_REPEAT, "go wtime 10 btime 10 searchmoves c2b2 c2d2", "c2b2", "first_legal"),
+    # The mate tier honours searchmoves: the first mate overall (b4a5) is not
+    # allowed, b4a3 is; without the restriction the tier offers b4a5, the
+    # gate rejects it and the table plays b4b5, a slower win (review E).
+    ("8/8/8/1p6/1Q6/8/8/k1K5 w - - 0 1", "go wtime 10 btime 10 searchmoves b4a3 b4b5", "b4a3",
+     "mate_in_one"),
+    # c2d2 and c2b2 tie on DTZ and c2d2 comes first, but it lets Black repeat
+    # the start a third time: the table answers c2b2 (review E, F-2, under
+    # #1748's rule; before #1748 the guard declined and first_legal answered).
+    (_KRK_REPEAT, "go wtime 10 btime 10 searchmoves c2b2 c2d2", "c2b2", "tablebase"),
 ])
 def test_a_clock_exhausted_go_on_a_tablebase_root_plays_the_table_move(
     out, position: str, go: str, best: str, source: str,
@@ -256,7 +262,7 @@ def test_a_clock_exhausted_go_on_a_tablebase_root_plays_the_table_move(
     answered from a tree, the prior, a fresh eval or the first legal move
     (review D: `e2b5` on a won 6-man root at 10 s + 0.1 s). The gate now asks
     what a search asks first, in its order: a mate in one, then the table,
-    with `searchmoves` and the table's history guard honoured."""
+    with `searchmoves` and the table's threefold rule (#1748) honoured."""
     from tests.test_uci_compliance_p2 import _smoke_syzygy, _tiny_worker
 
     path = _smoke_syzygy()

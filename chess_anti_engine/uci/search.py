@@ -3237,16 +3237,16 @@ class SearchWorker:
     def tablebase_root_bestmove(
         self, board: chess.Board, *, searchmoves: tuple[str, ...] = (),
     ) -> str | None:
-        """The root tablebase shortcut's move for ``board`` (DTZ-optimal, the
-        same `_try_tb_shortcut` a search runs first, among ``searchmoves``
-        when given, with its history guard), else None: no tables, a root
-        they do not cover, no legal searchmove, or a restricted answer the
-        guard declines. The second at-once tier (#1749), after a mate in one
-        as in a search: one C probe, an exact answer, so it comes before any
-        tree, prior or fresh eval. Its probe has no latency bound, like the
-        search's shortcut (first touch of a table 2.8-25.5 ms, warm 0.7-1.7
-        ms on CPU, review E). Call only while no search runs on this
-        worker."""
+        """The root tablebase shortcut's move for ``board`` (the same
+        `_try_tb_shortcut` a search runs after its mate-in-one check:
+        DTZ-optimal among ``searchmoves`` when given, under the threefold
+        rule of `RootTablebase.pick`, #1748), else None: no tables, a root
+        they do not cover, or no legal searchmove. The second at-once tier
+        (#1749), after a mate in one as in a search: one C probe, an exact
+        answer, so it comes before any tree, prior or fresh eval. Its probe
+        has no latency bound, like the search's shortcut (first touch of a
+        table 2.8-25.5 ms, warm 0.7-1.7 ms on CPU, review E). Call only while
+        no search runs on this worker."""
         allowed = _allowed_root_indices(board, searchmoves)
         if allowed is not None and not allowed:
             return None
