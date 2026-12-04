@@ -1,10 +1,120 @@
-# RL: does fast-volume G1's gain over the SL base hold against an independent reference (BT4 at node odds)? (registered 2026-12-03, not launched)
+# RL: does fast-volume G1's gain over the SL base hold against an independent reference (BT4 at node odds)? (registered 2026-12-03; READ 2026-12-04: gain holds, +14.48 [+6.87, +22.10])
 
 Registration only. Nothing has run on the GPU; the coordinator holds GPU custody and launches after review.
 Bank: `~/chess-artifacts/operations/rl-g1-vs-bt4-20261203/` (`BK/` below): `README.md`, `launch_bt4.sh`,
 `SHA256SUMS`. Code: `scripts/bt4_node_odds_match.py` (one chunk of games) and `scripts/bt4_node_odds_readout.py`
 (the deciding readout), added by the PR that adds this record; the launcher runs them from a detached worktree at
 the commit named by its `PIN`.
+
+## VERDICT (read 2026-12-04, same session as the readout check)
+
+**By the pre-committed rule: "gain holds vs an independent reference."** The contrast's LB95 is above 0, and all 20
+chunks are complete in both legs.
+
+| Read | Games | Score vs BT4 (1 node) | Elo vs BT4 [95 %] |
+|---|---:|---:|---|
+| SL base (control), 64 sims | 8,000 (W 2,706 / D 2,700 / L 2,594), 0 unresolved | 0.5070 | +4.9 [−1.2, +10.9] |
+| G1_baked (arm), 64 sims | 8,000 (W 2,869 / D 2,707 / L 2,424), 0 unresolved | 0.5278 | +19.3 [+13.3, +25.2] |
+| **Contrast G1 − SL** (deciding) | 4,000 opening pairs | | **+14.48 [+6.87, +22.10]** |
+
+- **Source:** `~/chess-artifacts/operations/rl-g1-vs-bt4-20261203/run/readout.json` [`91427bb1`], the registered readout run by the launcher after the last chunk.
+- **Bank checksums:** `~/chess-artifacts/operations/rl-g1-vs-bt4-20261203/SHA256SUMS.v2` [`b8af27d5`] covers the readout, every game, chunk and memory file, the
+  aborted chunk and the verdict files. The pre-launch `BK/SHA256SUMS` is kept unchanged, with a byte-identical copy
+  as `SHA256SUMS.v1`.
+- **Check 1, the registered readout command re-run into a scratch path:** run from the PIN worktree with both the
+  CPU interpreter and the live `.venv` interpreter. The output is identical to the banked readout in every field.
+- **Check 2, an independent recomputation from the per-game jsonl** (`BK/verdict/recompute.py`, which does not import
+  the readout):
+  - it pairs games by `pair_id`;
+  - it checks that every pair has both colours and that both legs used the same opening and colour (all 4,000 pairs);
+  - point estimate +14.4817, identical to the readout;
+  - its own paired bootstrap (40,000 resamples, a different generator) gives [+6.91, +22.19];
+  - the delta method gives [+6.85, +22.11];
+  - the differences from the readout's [+6.87, +22.10] are Monte-Carlo error, and the verdict is the same under
+    each. Nothing else differs (W/D/L, scores and Elo all match).
+- **Precision:** the realized half-width is 7.6 Elo, under the 8-Elo target. The legs' per-pair scores correlate
+  0.20 through the shared openings, which is why the half-width is narrower than the 8.54 Elo the same data would
+  give with independent legs.
+
+### By-products (reported, not deciding)
+
+- **Node-odds distance:** our 64-sim search vs BT4 at one fresh node (its raw policy) is about parity for the SL base
+  (+4.9 [−1.2, +10.9]) and +19.3 [+13.3, +25.2] for G1.
+- **Replication line** (registered, report only): the fresh SL leg on pairs 0–199 scored 0.485 (−10.4 Elo, 400
+  games), against 0.494 in the 11-21 bank. The seed, draw rule and code differ.
+- **Draw rates:** SL 0.338, G1 0.338.
+- **Terminations:** SL 3,891 by rule and 4,109 by Syzygy; G1 3,664 and 4,336. There were 0 games at the ply cap.
+- **Game length:** mean 94.7 / 95.8 plies, maximum 294 / 371.
+- **Score by our colour:** SL 0.576 as white and 0.438 as black; G1 0.596 and 0.459. G1 gains about +0.02 in each
+  colour.
+- **lc0 node count:** BT4 reported exactly 1 node on all 762,153 of its moves.
+- **Time:**
+  - GPU total 9,959 s (2.77 h) of the 6 h cap, against the 3.9 h estimate;
+  - chunks took 237–264 s, except the crashed attempt;
+  - wall time 21:41:17 to 00:28:37 EST, including a 51 s relaunch gap.
+- **GPU memory:** the first chunk peaked at 30,644 MiB, under the 31,000 MiB ceiling. The maximum over all chunks
+  was 30,737 MiB (G1_c04), 263 MiB below the ceiling and 1,870 MiB below the card's 32,607. This fits a decimal
+  reading of the 11-21 bank's "31.6 GB"; the binary reading (32,358 MiB) was not seen, though the code differs.
+
+### Deviation: G1_c10 crashed once and was replayed
+
+- **What happened:**
+  - The first attempt at G1_c10 started at 23:08:34 and exited rc 1 at 23:08:50, 16 s in, with the card at
+    29,095 MiB (lc0 processes loaded).
+  - The error was `torch.AcceleratorError: CUDA error: too many resources requested for launch`
+    (`cudaErrorLaunchOutOfResources`).
+  - Per the traceback, it was raised inside the evaluator's CUDA-graph capture during the first forward of our first
+    search at ply 0 (`pick_moves_for_boards` → `run_gumbel_root_many_c` → … → `_capture` → `_forward`).
+  - Its games file has 0 lines and there is no summary.
+- **Recovery:** per the registered procedure, the coordinator moved the chunk's files into
+  `BK/run/aborted_20261203T231500/` with a `NOTE.txt` (the directory name's time is nominal; the move was at 23:09
+  EST). The coordinator then relaunched the unchanged launcher at 23:09:36. The replay finished rc 0 at 23:13:50,
+  248 s, peak 30,633 MiB.
+- **Recurrence:** the error did not recur in the replay or the 18 chunks after it. Its cause is not diagnosed.
+- **Accounting:** the attempt's 16 s count toward the 9,959 s GPU total (`chunk_wall.tsv`).
+- **Why it cannot bias the contrast:**
+  - No game outcome existed when it died: 0 games, our first move not yet chosen. So nothing was kept, dropped or
+    selected on a result.
+  - The replay used the same openings (rows 2,000–2,199), the same RNG stream (`default_rng([2026113051, 2000])`),
+    the same checkpoint (sha256 `f14039d1…`) and every other setting. Its `settings_G1_c10.json` equals the aborted
+    one in all 63 fields except `started`.
+  - The readout reads only chunks with a summary.
+
+### Confounds
+
+- **The bake.** G1 plays with its value head recalibrated to fast-game outcomes (T 0.5914, b +0.5100, folded into the
+  weights); the SL base is unbaked. That is the pair the +19.2 measured, so it is the pair tested.
+- **BT4 at one node is BT4's raw policy argmax** (the 11-21 pre-flight: 100/100). The contrast measures our two nets
+  with search against BT4's policy network, not against lc0 searching.
+- **What "independent" does and does not cover.**
+  - **It covers code:** BT4 shares no search, value or evaluation code with us. It is a separate network run by a
+    separate engine (lc0 v0.32.1, `cuda-auto`).
+  - **It does not cover training data.** The SL base's training run (174,053,867 rows, step 680,276) used stored
+    neural-teacher labels (`search_wdl_frac` 1.0, `sf_wdl_frac` 0; evidence log I25; 11-11 epoch-2 record, "consuming
+    stored neural-teacher values").
+  - Its `RESULT.json` lists five raw-BT4 catalogs in the row union: 530,018 games and 66,245,022 of the 174,053,867
+    rows. That corpus carries one-evaluation BT4 labels beside the raw Stockfish bootstrap positions
+    (`scripts/bt4_raw_corpus_sidecar.py`).
+  - So BT4 was a teacher for at least that part of the SL base's targets. The records I read do not state the source
+    of the remaining rows, and I do not guess it.
+  - Both legs descend from the SL base, so this lineage is shared. But BT4 at one node plays exactly what that teacher
+    output, so the reference is not data-independent of the control.
+- **The opening set is shared with the fast-volume reads:** the same 4,000 EVAL openings (white-biased) and the same
+  seed. An opening-specific effect common to both rulers is not independent evidence.
+- **lc0 version and backend:** v0.32.1 with `cuda-auto`, the same in both legs.
+- **Draw rule:** genuine threefold here, claimable in the self-play read. The same in both legs.
+- **Code:** both legs ran at PIN `6289bfcc1`; the self-play read ran at `d08b03adb`.
+- **One seed and one book.** There is no second seed.
+
+### Not claimed
+
+- Nothing about G2 or any later generation.
+- No strength claim at longer searches, at other sim counts, or against BT4 with search (N > 1).
+- **The two rulers are different and are not equated.** The self-play +19.2 [+14.8, +23.6] (G1 vs the SL base) and
+  this +14.5 [+6.9, +22.1] (G1 − SL against BT4) measure different things, and their intervals overlap. They are not
+  "equal", and the +19.2 is not "confirmed to the Elo". The result says only that the gain's sign survives against
+  this reference, at this point.
+- The node-odds distances above are by-products, not decided by any rule.
 
 ## Why
 
@@ -31,7 +141,7 @@ expectation; a negative point estimate would be a surprise.
 
 - Evidence log Table 1, rows dated 11-21 "BT4 node odds, 64 sims" and "256 sims": the only banked BT4 match ladder.
   Bank `RC/bt4-node-odds/` (`RC` = `~/chess-artifacts/operations/rl-claude-20261119`), sealed PREREG, readout
-  `readout.json` [`1a5baf1b`].
+  `RC/bt4-node-odds/readout.json` [`1a5baf1b`].
   - Tool: the bank script `node_odds_match.py` (our side through the arena's matched-sims search; lc0 at `go nodes N`
     with `ucinewgame` before every move, Threads 1, NNCacheSize 0), run from main `6c72b821b` with the live `.venv`
     (py3.10, torch 2.10.0+cu128). lc0 v0.32.1 CUDA build (binary sha256 `d3230262…`), backend `cuda-auto` (GPU),
