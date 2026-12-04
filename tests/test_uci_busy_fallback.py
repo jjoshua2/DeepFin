@@ -234,6 +234,39 @@ def test_a_raising_probe_does_not_block_the_next_one() -> None:
         engine.close()
 
 
+def test_an_at_once_answer_does_not_wait_behind_an_abandoned_probe() -> None:
+    """Review E / Codex P2 (#1775): the at-once gate probes the table inline.
+    Behind an abandoned fallback probe that probe waits on the C root-probe
+    mutex the helper holds -- unbounded, stop / quit unread (E: 974 ms for a
+    20 ms answer). With a probe pending the inline table tier is skipped and
+    the next tier answers within the deadline."""
+    release = threading.Event()
+
+    def held(_board: chess.Board, **_kw: Any) -> str:
+        release.wait(10)  # the C mutex, held by the abandoned helper
+        return _TIER_MOVES["tablebase"]
+
+    worker = _mock_worker()
+    worker.tablebase_root_bestmove.side_effect = held
+    worker.tree_root_bestmove.return_value = None
+    worker.reply_book_bestmove.return_value = None
+    worker.root_policy_bestmove.return_value = _TIER_MOVES["root_policy"]
+    engine = Engine(worker, options=EngineOptions())
+    board = chess.Board()
+    board.push_uci("e2e4")
+    try:
+        assert engine._bestmove_fallback(board, (), allow_fresh_eval=False, budget_s=1.0)[1] != "tablebase"
+        assert engine._tb_probe_pending()
+        start = time.monotonic()
+        move, source = engine._clock_exhausted_move(board, (), 20.0, engine._clock())
+        took = time.monotonic() - start
+        assert (move, source) == (_TIER_MOVES["root_policy"], "root_policy")
+        assert took < 0.1, took
+    finally:
+        release.set()
+        engine.close()
+
+
 def test_abandoned_table_probes_cannot_pile_up() -> None:
     """A probe that outlives its wait is abandoned (it holds no evaluator and
     no engine lock). While it is still probing, later fallbacks skip the tier
@@ -767,8 +800,7 @@ def test_an_aged_short_go_behind_a_wedged_orphan_keeps_the_reply_reserve(out: _O
     26 ms), a go that waited even 2 ms behind earlier commands takes the aged
     branch. Behind a never-ending orphan it waited to the stop floor -- 21 ms,
     then 25 ms, every move of the wedge answered 1-5 ms before the hard
-    deadline. Now it keeps the 30 ms reply reserve (no wait: there is no room
-    for one) on go 1, and the wedge memory on go 2: main's 0."""
+    deadline. Now it is exactly main: no wait behind an orphan, go 1 and go 2."""
     worker = _mock_worker()
     worker.measured_min_chunk_ms.return_value = None
     engine = Engine(worker, options=EngineOptions(move_overhead_ms=30))
@@ -781,6 +813,9 @@ def test_an_aged_short_go_behind_a_wedged_orphan_keeps_the_reply_reserve(out: _O
             limits = engine._effective_go_limits(cmd.args, engine._board)
             assert limits.deadline_ms is not None
             assert limits.deadline_ms < 40, limits.deadline_ms  # the aged branch
+            reply = engine._search_thread  # go 1's busy-answer thread, exiting
+            if reply is not None:
+                reply.join(5)  # (while it exits, main's rule waits for it too)
             assert engine._go_wait_budget_s(cmd, age_s=0.002) == 0.0
             sent = time.monotonic()
             engine.dispatch(stamp_received(cmd, sent - 0.002))

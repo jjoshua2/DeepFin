@@ -1841,7 +1841,8 @@ class Engine:
         ``min_eval_s``: the fresh eval's budget is never less than this
         (`_AT_ONCE_MOVETIME_EVAL_S` when a movetime binds)."""
         # The worker is free here: the live tree is read, and the table probe
-        # is not bounded (#1749).
+        # is not bounded (#1749) -- skipped while an abandoned bounded probe
+        # still holds the C root-probe mutex (`_tb_probe_pending`).
 
         def fresh_eval() -> str | None:
             # Its budget is what is left once the earlier tiers ran.
@@ -1874,8 +1875,9 @@ class Engine:
         E, F-1). The table's move is `RootTablebase.pick`'s, threefold-safe
         (#1748). Then a searched tree is never overridden by its own prior.
 
-        ``tb_timeout_s``: None probes the table inline (worker free); a number
-        bounds it (`_bounded_tb_probe`). ``live_tree``: read the live tree's
+        ``tb_timeout_s``: None probes the table inline (worker free; skipped
+        while an abandoned bounded probe is pending); a number bounds it
+        (`_bounded_tb_probe`). ``live_tree``: read the live tree's
         root (`tree_root_bestmove`); False -- a search may still be writing
         that tree, or one just raised mid-chunk -- reads the previous tree's
         between-chunk snapshot of this root instead (``source=prev_tree``).
@@ -1914,13 +1916,21 @@ class Engine:
     ) -> tuple[str, str] | None:
         """``(uci, source)`` from the first `_BOARD_TIERS` tier with a playable
         move, else None. ``tb_timeout_s``: None probes the table inline (the
-        worker is free); a number bounds the probe (`_bounded_tb_probe`)."""
+        worker is free) unless an abandoned bounded probe is still running
+        (`_tb_probe_pending`: the tier is skipped); a number bounds the probe
+        (`_bounded_tb_probe`)."""
         for source, name in _BOARD_TIERS:
             reader = getattr(self._worker, name, None)
             if not callable(reader):
                 continue
             if source == "tablebase" and tb_timeout_s is not None:
                 candidate = self._bounded_tb_probe(reader, board, searchmoves, tb_timeout_s)
+            elif source == "tablebase" and self._tb_probe_pending():
+                # An abandoned fallback probe still holds the C root-probe
+                # mutex: an inline probe would wait behind it, unbounded, with
+                # stop / quit unread (review E / Codex P2 on #1775). Skipped:
+                # the next tier answers, as on the bounded route.
+                continue
             else:
                 try:
                     candidate = reader(board, searchmoves=searchmoves)
@@ -1929,6 +1939,12 @@ class Engine:
             if isinstance(candidate, str) and _is_playable_fallback(board, candidate, searchmoves):
                 return candidate, source
         return None
+
+    def _tb_probe_pending(self) -> bool:
+        """The last bounded table probe has not returned (its helper may hold
+        the C root-probe mutex)."""
+        last = self._tb_probe_done
+        return last is not None and not last.is_set()
 
     def _bounded_tb_probe(
         self, reader: Callable[..., object], board: chess.Board,
@@ -1946,10 +1962,7 @@ class Engine:
         "Returned" is its own event, not `is_alive()`: a helper that answered
         is still alive for a moment while its thread exits, and a fallback
         right behind it skipped the table for that."""
-        if timeout_s <= 0.0:
-            return None
-        last = self._tb_probe_done
-        if last is not None and not last.is_set():
+        if timeout_s <= 0.0 or self._tb_probe_pending():
             return None
         box: dict[str, object] = {}
         done = threading.Event()
@@ -2112,15 +2125,12 @@ class Engine:
         # deadline would wait: with no age the budget is exactly the old one.
         stop_floor_s = min(_GO_WAIT_STOP_FLOOR_S, _GO_WAIT_MAX_SHARE * deadline_s)
         if age_s > 0.0 and left_s - stop_floor_s < _MIN_DEADLINE_MS / 1000.0:
+            # Exactly main. Behind an answered orphan there is no wait: this
+            # branch leaves under 30 ms, the reply reserve -- be8114f18 waited
+            # to the stop floor there, answering every move of a wedge 1-5 ms
+            # before the hard deadline at 2 s + 20 ms (review E, F-5).
             if self._live_search_answered():
-                return max(0.0, left_s - stop_floor_s)  # as on main
-            # Behind an answered orphan: the reply reserve, the expected
-            # leftover and the wedge memory apply here too. Waiting to the stop
-            # floor answered every move of a wedge 1-5 ms before the hard
-            # deadline at 2 s + 20 ms (review E, F-5).
-            if self._worker_owner_answered() and not self._owners_waited_out():
-                return max(0.0, min(left_s - _ANSWERED_OWNER_RESERVE_S,
-                                    self._expected_leftover_s()))
+                return max(0.0, left_s - stop_floor_s)
             # Even a join of the stop floor would leave less than the minimum
             # search: park the live search now (silenced, never answered for
             # this `go`) and answer from the busy-worker fallback at once.
