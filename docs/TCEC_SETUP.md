@@ -766,7 +766,9 @@ engine's measured smallest chunk (at most 1 s, and 1 s before any chunk is
 timed), and never past its own deadline less 30 ms. Then it searches, or
 answers at once from the free worker. Any command that arrives during this
 wait (`stop`, `quit`, `isready`, a new position) ends it at once: the `go` is
-answered from the busy-worker fallback and the command is read. A batch
+answered from the busy-worker fallback and the command is read. This is by
+design for every queued line, `isready` included: a GUI that sends its next
+commands before the `bestmove` turns each such wait into a busy answer. A batch
 longer than the wait gets the busy-worker answer above (`info string search
 not started; ...`), and a later `go` behind that same thread (a wedge) waits
 only the usual share again.

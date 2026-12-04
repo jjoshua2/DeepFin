@@ -2112,8 +2112,15 @@ class Engine:
         # deadline would wait: with no age the budget is exactly the old one.
         stop_floor_s = min(_GO_WAIT_STOP_FLOOR_S, _GO_WAIT_MAX_SHARE * deadline_s)
         if age_s > 0.0 and left_s - stop_floor_s < _MIN_DEADLINE_MS / 1000.0:
-            if self._worker_owner_answered():
-                return max(0.0, left_s - stop_floor_s)
+            if self._live_search_answered():
+                return max(0.0, left_s - stop_floor_s)  # as on main
+            # Behind an answered orphan: the reply reserve, the expected
+            # leftover and the wedge memory apply here too. Waiting to the stop
+            # floor answered every move of a wedge 1-5 ms before the hard
+            # deadline at 2 s + 20 ms (review E, F-5).
+            if self._worker_owner_answered() and not self._owners_waited_out():
+                return max(0.0, min(left_s - _ANSWERED_OWNER_RESERVE_S,
+                                    self._expected_leftover_s()))
             # Even a join of the stop floor would leave less than the minimum
             # search: park the live search now (silenced, never answered for
             # this `go`) and answer from the busy-worker fallback at once.

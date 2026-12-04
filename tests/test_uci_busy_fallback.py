@@ -21,7 +21,7 @@ import pytest
 
 import chess_anti_engine.uci.engine as engine_module
 from chess_anti_engine.uci.engine import Engine, EngineOptions, SearchNotQuiescent
-from chess_anti_engine.uci.protocol import CmdGo, parse_command
+from chess_anti_engine.uci.protocol import CmdGo, parse_command, stamp_received
 from chess_anti_engine.uci.search import SearchResult
 from tests.test_uci_time_forfeits import _mock_worker, _Out
 from tests.test_uci_time_forfeits import out as out  # the fixture
@@ -211,6 +211,25 @@ def test_the_probe_guard_reads_the_last_probes_completion() -> None:
         engine._tb_probe_done.set()  # it returned (its thread may still be exiting)
         assert engine._bounded_tb_probe(reader, chess.Board(), (), 0.5) == _TIER_MOVES["tablebase"]
         assert calls == [1]
+    finally:
+        engine.close()
+
+
+def test_a_raising_probe_does_not_block_the_next_one() -> None:
+    """Review E, L-1: a probe that RAISES still marks itself done; the next
+    fallback probes the table again instead of skipping the tier for good."""
+    worker = _mock_worker()
+    engine = Engine(worker, options=EngineOptions())
+
+    def broken(_board: chess.Board, **_kw: Any) -> str:
+        raise RuntimeError("probe failed")
+
+    def good(_board: chess.Board, **_kw: Any) -> str:
+        return _TIER_MOVES["tablebase"]
+
+    try:
+        assert engine._bounded_tb_probe(broken, chess.Board(), (), 0.5) is None
+        assert engine._bounded_tb_probe(good, chess.Board(), (), 0.5) == _TIER_MOVES["tablebase"]
     finally:
         engine.close()
 
@@ -741,3 +760,33 @@ def test_quit_during_a_wait_on_a_never_ending_owner_exits_in_bound(tmp_path: Pat
         assert time.monotonic() - sent < engine_module._SHUTDOWN_JOIN_S + 1.5
     finally:
         eng.close()
+
+
+def test_an_aged_short_go_behind_a_wedged_orphan_keeps_the_reply_reserve(out: _Out) -> None:
+    """Review E, F-5: at 2 s + 20 ms, MoveOverheadMs 30 (a deadline of about
+    26 ms), a go that waited even 2 ms behind earlier commands takes the aged
+    branch. Behind a never-ending orphan it waited to the stop floor -- 21 ms,
+    then 25 ms, every move of the wedge answered 1-5 ms before the hard
+    deadline. Now it keeps the 30 ms reply reserve (no wait: there is no room
+    for one) on go 1, and the wedge memory on go 2: main's 0."""
+    worker = _mock_worker()
+    worker.measured_min_chunk_ms.return_value = None
+    engine = Engine(worker, options=EngineOptions(move_overhead_ms=30))
+    orphan, release = _never_ending_orphan(engine, worker)
+    text = "go wtime 2000 btime 2000 winc 20 binc 20"
+    try:
+        for n, moves in enumerate(("e2e4", "e2e4 e7e5 g1f3"), start=1):
+            engine.dispatch(parse_command(f"position startpos moves {moves}"))
+            cmd = _go_cmd(text)
+            limits = engine._effective_go_limits(cmd.args, engine._board)
+            assert limits.deadline_ms is not None
+            assert limits.deadline_ms < 40, limits.deadline_ms  # the aged branch
+            assert engine._go_wait_budget_s(cmd, age_s=0.002) == 0.0
+            sent = time.monotonic()
+            engine.dispatch(stamp_received(cmd, sent - 0.002))
+            assert len(out.wait_bestmoves(n)) == n, out.text()
+            assert time.monotonic() - sent < 0.015
+    finally:
+        release.set()
+        orphan.join(5)
+        engine.close()
