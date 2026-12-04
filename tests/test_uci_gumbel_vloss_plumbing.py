@@ -57,6 +57,7 @@ def _bare_worker(*, vloss_weight: int, minibatch: int = 0) -> SearchWorker:
     w._evaluator = cast(Any, object())
     w._root_pol_logits = None
     w._root_wdl_logits = None
+    w._root_wdl_tb_probed = False
     w._tree = None
     w._root_id = None
     w._last_gumbel_action_idx = None
