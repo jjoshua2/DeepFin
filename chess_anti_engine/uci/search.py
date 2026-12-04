@@ -307,9 +307,12 @@ _MIN_TIME_CAPPED_CHUNK = MIN_SEARCH_CHUNK_SIMS
 # to be searched, so a stale price can be re-timed (#1750,
 # `SearchWorker.min_chunk_gate_refuses`). Counted in gos, not seconds: at
 # `movetime 100` a 30 s window would refuse a whole game. 8: a stale price
-# costs at most 8 unsearched moves; a machine that really is too slow
-# searches 1 short go in 9, under the deadline handle, and keeps its price.
+# costs at most 8 unsearched moves (its first let-through re-times it). While
+# let-throughs time no new minimal chunk (a machine that really is too slow)
+# the interval doubles up to `_MIN_CHUNK_PRICE_REFUSALS_MAX`: a let-through
+# there may reach the watchdog and turn the next quick go away busy (#1756).
 _MIN_CHUNK_PRICE_REFUSALS = 8
+_MIN_CHUNK_PRICE_REFUSALS_MAX = 64
 # The minimal-chunk price `minimal_search_cost_ms` assumes before any chunk is
 # timed; `measured_min_chunk_ms` never goes below it until a fit exists.
 _UNMEASURED_MIN_CHUNK_MS = unmeasured_min_chunk_ms()
@@ -812,6 +815,10 @@ class SearchWorker:
         # Gos the at-once gate refused since the price was last timed or one
         # was let through (#1750, `min_chunk_gate_refuses`).
         self._min_chunk_refusals = 0
+        # Refusals before the next let-through (doubles while let-throughs time
+        # nothing), and whether the last let-through has timed nothing yet.
+        self._min_chunk_probe_gap = _MIN_CHUNK_PRICE_REFUSALS
+        self._min_chunk_probe_pending = False
         # True once a chunk of the last `run` was cut at its deadline (#1750),
         # for a game log; reset by every `run`.
         self.last_deadline_cut = False
@@ -1970,12 +1977,12 @@ class SearchWorker:
             self._cm_last_fixed = None
             self._overrun_n, self._overrun_mean, self._overrun_var = 0, 1.0, 0.0
             self._fastest_min_chunk = None
-            self._min_chunk_refusals = 0
+            self._reset_min_chunk_probe()
         if _MIN_TIME_CAPPED_CHUNK <= completed <= 2 * _MIN_TIME_CAPPED_CHUNK:
             per_min = float(dt_ms) * _MIN_TIME_CAPPED_CHUNK / float(completed)
             best = self._fastest_min_chunk
             self._fastest_min_chunk = per_min if best is None else min(best, per_min)
-            self._min_chunk_refusals = 0
+            self._reset_min_chunk_probe()
         d = _CHUNK_MODEL_DECAY
         x, t = float(completed), float(dt_ms)
         c = self._cm
@@ -2053,21 +2060,38 @@ class SearchWorker:
         timed under contention (startup calibration on a busy CPU) refused
         every short go for good once the machine was fast again (#1763 review
         C, F1). So after `_MIN_CHUNK_PRICE_REFUSALS` refusals with no new
-        minimal chunk timed, the next one is let through. The price is KEPT
+        minimal chunk timed, the next one is let through; while let-throughs
+        time nothing, the interval doubles (16, 32, then every
+        `_MIN_CHUNK_PRICE_REFUSALS_MAX`), and a timed chunk or a new topology
+        resets it. The price is KEPT
         (review C, G1): only a completed 16-32-sim chunk from that search
         replaces it, through `_note_chunk_time`'s minimum. A fast machine
         then heals at once, with or without a `ucinewgame`. On a machine that
         really is too slow, the search is cut by the deadline handle before
         it completes a minimal chunk (or times one as slow as the price); the
-        price stands, the count restarts, and the gate goes on refusing --
-        one short go in `_MIN_CHUNK_PRICE_REFUSALS` + 1 searched. Dropping
+        price stands, the gate goes on refusing, and the let-throughs thin
+        out: go 9, 26, 59, then one in 65. Dropping
         the price instead turned the gate off for good on such a machine,
         and every later short go reached the watchdog."""
+        if self._min_chunk_probe_pending:
+            # The last let-through timed no minimal chunk: back off (#1763
+            # review C) -- 8, 16, 32, then every 64.
+            self._min_chunk_probe_pending = False
+            self._min_chunk_probe_gap = min(2 * self._min_chunk_probe_gap,
+                                            _MIN_CHUNK_PRICE_REFUSALS_MAX)
         self._min_chunk_refusals += 1
-        if self._min_chunk_refusals > _MIN_CHUNK_PRICE_REFUSALS:
+        if self._min_chunk_refusals > self._min_chunk_probe_gap:
             self._min_chunk_refusals = 0
+            self._min_chunk_probe_pending = True
             return False
         return True
+
+    def _reset_min_chunk_probe(self) -> None:
+        """A minimal chunk was timed, or the topology changed: the gate's
+        refusal count and let-through interval start over."""
+        self._min_chunk_refusals = 0
+        self._min_chunk_probe_gap = _MIN_CHUNK_PRICE_REFUSALS
+        self._min_chunk_probe_pending = False
 
     def retime_min_chunk(self, *, abort_factor: float | None = None) -> None:
         """Time one minimal chunk now (`_MIN_TIME_CAPPED_CHUNK` sims from a
@@ -3731,9 +3755,18 @@ class SearchWorker:
             return None
         if bool(self._cfg.root_full_width):
             return None
-        handle = _DeadlineAbandon(deadline, _stop_reserve_ms(deadline))
+        handle = _DeadlineAbandon(deadline, _stop_reserve_ms(deadline),
+                                  on_fire=self._note_deadline_cut)
         self._deadline_abandon = handle
         return handle
+
+    def _note_deadline_cut(self) -> None:
+        """A chunk of this `run` was cut at its deadline (`last_deadline_cut`),
+        whatever stop reason the run loop then reads: under `go movetime`
+        (`fixed_time_margin`) the loop already says `time_margin` and the
+        relabel below never ran, so the flag stayed False (Codex P2 /
+        #1763 review C, H1)."""
+        self.last_deadline_cut = True
 
     def _run_restricted_chunk_beside_pool(
         self,
@@ -5371,7 +5404,6 @@ class SearchWorker:
             deadline_abandon = getattr(self, "_deadline_abandon", None)
             if (stop_reason not in ("external", "time_margin")
                     and deadline_abandon is not None and deadline_abandon.fired):
-                self.last_deadline_cut = True
                 stop_reason = (
                     "mate" if mate_moves is not None and self._proven_mate_within(
                         board, mate_moves, allowed_root_indices) is not None
@@ -6778,11 +6810,13 @@ class _DeadlineAbandon(threading.Event):
     stop is not read here: a timed move reads it between chunks, as before
     (opt-in abandon on stop is for ponder / `go infinite` only)."""
 
-    def __init__(self, deadline: Deadline, reserve_ms: float) -> None:
+    def __init__(self, deadline: Deadline, reserve_ms: float,
+                 on_fire: Callable[[], None] | None = None) -> None:
         super().__init__()
         self._deadline = deadline
         self._reserve_ms = float(reserve_ms)
         self._last = time.monotonic()
+        self._on_fire = on_fire
         self.fired = False
 
     def is_set(self) -> bool:
@@ -6793,6 +6827,8 @@ class _DeadlineAbandon(threading.Event):
         self._last = now
         remaining = self._deadline.remaining_ms()
         if remaining is not None and remaining <= self._reserve_ms + batch_ms:
+            if not self.fired and self._on_fire is not None:
+                self._on_fire()
             self.fired = True
             return True
         return False
