@@ -438,6 +438,7 @@ and .4555 vs SL base; U2 49.75% vs F1 and 45.375% vs SL base; SL base vs eight-t
 
 ## Registered but not yet read / queued
 
+- **G1 vs BT4 at node odds (independent reference for the +19.2)** ([record](2026-12-03-g1-vs-bt4-independent-reference.md)): registered 12-03, not launched (GPU custody: coordinator). Contrast = Elo(G1_baked vs BT4) − Elo(SL base vs BT4), 64 sims vs lc0 BT4-it332 at `go nodes 1` (the banked 11-21 point closest to 50 %: SL 0.494), EVAL rows 0–3,999 both colours, 8,000 games per leg, seed 2026113051, genuine-threefold game end, both legs fresh and interleaved (the banked 11-21 leg differs in code, rule, seed and size; reported as a replication line only). Rule: contrast LB95 > 0 → gain holds vs an independent reference; UB95 < 0 → inverts (ruler-specific); else NOT RESOLVED with the half-width (expected ≈ 8.7 Elo with independent legs, less if paired by opening). ≈ 3.9 GPU-h. Bank `~/chess-artifacts/operations/rl-g1-vs-bt4-20261203/`.
 - **Fit probe** ([record](2026-12-01-rl-fit-probe.md)): READ 12-02, **(A) data-limited**; arm D A-like. See the Table 2 row. Diagnostic (curves only, no net kept).
 - **Pre-cooldown start** ([record](2026-11-27-rl-precooldown-start.md)): Stage 0 and Stage 1 (P half) **read 11-28**; moved to "Already answered". Not launched: the E2 half (A, B; `own` unread) and the Stage 2 chain from P.
 - **LR re-raise on the banked union** ([record](2026-11-29-rl-lr-reraise-banked-union.md)): **read 11-30**; moved to "Already answered".

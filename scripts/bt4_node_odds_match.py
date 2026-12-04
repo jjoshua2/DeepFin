@@ -1,0 +1,459 @@
+"""One chunk of a BT4 node-odds match: our net through the ARENA's search vs lc0 + BT4 at fixed nodes.
+
+Generalises the 2026-11-21 node-odds bank script (``rl-claude-20261119/bt4-node-odds/scripts/node_odds_match.py``)
+to any checkpoint, a pair range of the opening file, a game-end draw rule, and a stub-able lc0 command. Our side
+plays exactly as ``scripts/arena_standard.py --mode matched_sims`` plays one side: ``pick_moves_for_boards`` with
+``mcts_type="gumbel"``, the ``--search-shape training`` SideSearch, temperature 0.1, no Gumbel noise, a cold tree per
+move, one long-lived evaluator (``build_arena_evaluator``), and the strict rule50-aware Syzygy probe in search with
+the game's draw rule. The loop is a copy of ``play_paired_games_matched_sims`` with the reference seat replaced by
+lc0:
+
+* every ply, every unfinished game is first checked for a game end under ``--draw-rule``
+  (``is_game_over_for_rule``), then adjudicated by the arena's rule50-aware Syzygy rule
+  (``rule50_match_result``, <= 6 men), whichever side is to move, so adjudication is symmetric;
+* games where we are to move are searched in one batch; games where lc0 is to move go to a pool of K lc0
+  processes, one cold search per move (``ucinewgame``, ``position fen <opening root> moves <...>``,
+  ``go nodes N``). The two disjoint sets run concurrently, which cannot change any move;
+* an illegal lc0 bestmove aborts the chunk (never a substituted move);
+* a game unresolved at ``--max-plies`` is recorded with result ``*`` and is not scored.
+
+A chunk is the unit of resume. Its four output files are write-once and ``summary_<label>.json`` is written
+last: a chunk without a summary is PARTIAL, and its finished games must never be mixed with a replay (the
+launcher moves the whole chunk aside and replays it from the first game).
+
+Our move-sampling RNG is ``np.random.default_rng([seed, pair_offset])``: two legs that play the same chunk
+consume the same seed stream.
+
+usage: bt4_node_odds_match.py --checkpoint CKPT --checkpoint-sha256 SHA --openings eval.jsonl
+           --openings-sha256 SHA --pair-offset 0 --pairs 200 --out-dir DIR --label L
+           [--sims 64] [--lc0-nodes 1] [--seed S] [--draw-rule threefold] [--device cuda]
+Run from the repo root with PYTHONPATH=. (arena helpers are imported from scripts/arena_standard.py).
+"""
+
+from __future__ import annotations
+
+import argparse
+import atexit
+import hashlib
+import json
+import os
+import queue
+import shlex
+import signal
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any
+
+import chess
+import chess.pgn
+import numpy as np
+
+TEMPERATURE = 0.1
+TB_MAX = 6
+RESULT_POINTS = {"1-0": 1.0, "0-1": 0.0, "1/2-1/2": 0.5}
+
+
+def sha256_file(path: str | Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def load_openings(path: Path, offset: int, pairs: int) -> list[tuple[int, str, chess.Board]]:
+    """Rows ``[offset, offset + pairs)`` of a simple-RL opening file, as (row index, id, board).
+
+    The row index is the pair id, so a pair means the same opening in every leg and every generation.
+    """
+    with open(path, encoding="utf-8") as fh:
+        rows = [json.loads(line) for line in fh]
+    chosen = rows[offset:offset + pairs]
+    if len(chosen) != pairs:
+        raise SystemExit(f"{path} has {len(rows)} rows; rows [{offset}, {offset + pairs}) are not all there")
+    out = []
+    for k, row in enumerate(chosen):
+        fen, moves = (part.strip() for part in row["line"].split("|"))
+        board = chess.Board(fen)
+        for uci in moves.split():
+            board.push_uci(uci)
+        out.append((offset + k, str(row["id"]), board))
+    return out
+
+
+def our_score(result: str, we_are_white: bool) -> float | None:
+    """Our points for a finished game, None for an unresolved one (``*``)."""
+    if result not in RESULT_POINTS:
+        return None
+    points = RESULT_POINTS[result]
+    return points if we_are_white else 1.0 - points
+
+
+def chunk_rng(seed: int, pair_offset: int) -> np.random.Generator:
+    """The same stream for every leg that plays this chunk."""
+    return np.random.default_rng([int(seed), int(pair_offset)])
+
+
+# ---------------------------------------------------------------------------------------------------- lc0 pool
+CPU_LC0_BACKENDS = frozenset({"eigen", "blas", "dnnl", "onednn", "onnx-cpu"})  # every other backend uses the GPU
+_CHILDREN: list[subprocess.Popen[str]] = []
+
+
+def _reap_children() -> None:
+    """Quit, then kill, every lc0 started here: none may be left holding the GPU."""
+    for child in _CHILDREN:
+        if child.poll() is None and child.stdin is not None:
+            try:
+                child.stdin.write("quit\n")
+                child.stdin.flush()
+            except (OSError, ValueError):
+                pass
+    deadline = time.time() + 5
+    for child in _CHILDREN:
+        try:
+            child.wait(timeout=max(0.1, deadline - time.time()))
+        except subprocess.TimeoutExpired:
+            pass
+        if child.poll() is None:
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except OSError:
+                child.kill()
+
+
+def _on_signal(signum: int, _frame: object) -> None:
+    _reap_children()
+    sys.exit(128 + signum)
+
+
+class Lc0:
+    """One lc0 process; each search is a cold one (``ucinewgame`` first)."""
+
+    def __init__(self, cmd: Sequence[str], options: Sequence[tuple[str, str]], nodes: int) -> None:
+        self.proc = subprocess.Popen(
+            list(cmd), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, bufsize=1, start_new_session=True,  # own group: killpg reaches an exec'd lc0
+        )
+        _CHILDREN.append(self.proc)
+        self.lines: list[str] = []
+        self._q: queue.Queue[str | None] = queue.Queue()  # None = lc0's stdout closed (it exited)
+        threading.Thread(target=self._read, daemon=True).start()
+        self.send("uci")
+        self.wait("uciok", 300)
+        for name, value in options:
+            self.send(f"setoption name {name} value {value}")
+        self.send("isready")
+        self.wait("readyok", 600)
+        self.search("position startpos", nodes)  # throwaway warm-up (backend init, TB load); not recorded
+
+    def _read(self) -> None:
+        assert self.proc.stdout is not None
+        for line in self.proc.stdout:
+            self._q.put(line.rstrip("\n"))
+        self._q.put(None)
+
+    def _next(self, timeout: float) -> str:
+        """The next lc0 line; raises at once if lc0 has exited, so no search thread outlives the engine
+        (a stop that reaps lc0 must not leave a worker blocked for the full timeout, holding the model)."""
+        line = self._q.get(timeout=timeout)
+        if line is None:
+            self._q.put(None)
+            raise RuntimeError(f"lc0 exited (pid {self.proc.pid}, rc {self.proc.poll()})")
+        return line
+
+    def send(self, line: str) -> None:
+        assert self.proc.stdin is not None
+        self.proc.stdin.write(line + "\n")
+        self.proc.stdin.flush()
+
+    def wait(self, token: str, timeout: float) -> str:
+        start = time.time()
+        while True:
+            line = self._next(max(0.1, timeout - (time.time() - start)))
+            self.lines.append(line)
+            if line.startswith(token):
+                return line
+
+    def search(self, position: str, nodes: int) -> tuple[str, str | None]:
+        self.send("ucinewgame")
+        self.send("isready")
+        self.wait("readyok", 120)
+        self.send(position)
+        self.send(f"go nodes {nodes}")
+        last_info = None
+        while True:
+            line = self._next(600)
+            if line.startswith("info") and " nodes " in line:
+                last_info = line
+            if line.startswith("bestmove"):
+                return line.split()[1], last_info
+
+
+def reported_nodes(info: str | None) -> int | None:
+    if not info:
+        return None
+    tokens = info.split()
+    return int(tokens[tokens.index("nodes") + 1]) if "nodes" in tokens else None
+
+
+# ---------------------------------------------------------------------------------------------------- main
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    from chess_anti_engine.utils.claimable_outcome import DEFAULT_DRAW_RULE, DRAW_RULES
+    from chess_anti_engine.utils.gpu_gate import add_allow_busy_gpu_argument
+
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--checkpoint", type=Path, required=True)
+    ap.add_argument("--checkpoint-sha256", required=True, help="refuses a checkpoint with another sha256")
+    ap.add_argument("--openings", type=Path, required=True, help="simple-RL opening file (jsonl, 'line' field)")
+    ap.add_argument("--openings-sha256", required=True)
+    ap.add_argument("--pair-offset", type=int, required=True)
+    ap.add_argument("--pairs", type=int, required=True)
+    ap.add_argument("--sims", type=int, default=64)
+    ap.add_argument("--lc0-nodes", type=int, default=1)
+    ap.add_argument("--seed", type=int, required=True)
+    ap.add_argument("--draw-rule", choices=DRAW_RULES, default=DEFAULT_DRAW_RULE)
+    ap.add_argument("--max-plies", type=int, default=600, help="game plies after the opening")
+    ap.add_argument("--device", default="cuda")
+    ap.add_argument("--lc0-cmd", required=True,
+                    help="lc0 command line (shell-split), e.g. the CUDA build's lc0_tb.sh (BT4 + Syzygy)")
+    ap.add_argument("--lc0-backend", default="cuda-auto")
+    ap.add_argument("--lc0-procs", type=int, default=8)
+    ap.add_argument("--lc0-binary", type=Path, default=None, help="recorded with its sha256 (default: next to --lc0-cmd)")
+    ap.add_argument("--lc0-weights", type=Path, required=True,
+                    help="recorded with its sha256 (the weights the lc0 command loads)")
+    ap.add_argument("--syzygy", required=True, help="Syzygy path(s), colon-separated (the production pair)")
+    ap.add_argument("--eval-max-batch", type=int, default=4096)
+    ap.add_argument("--no-cuda-graphs", action="store_true")
+    ap.add_argument("--torch-threads", type=int, default=0)
+    ap.add_argument("--out-dir", type=Path, required=True)
+    ap.add_argument("--label", required=True)
+    add_allow_busy_gpu_argument(ap)
+    return ap.parse_args(argv)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = parse_args(argv)
+    from chess_anti_engine.utils.gpu_gate import require_gpu_idle
+
+    # --device is only our model: lc0 on a GPU backend needs the card too, so the CPU short-cut applies only
+    # when both sides are CPU.
+    gate_device = args.device if args.lc0_backend in CPU_LC0_BACKENDS else "cuda"
+    require_gpu_idle("bt4_node_odds_match", allow_reason=args.allow_busy_gpu, device=gate_device)
+
+    out = args.out_dir
+    out.mkdir(parents=True, exist_ok=True)
+    p_games, p_pgn = out / f"games_{args.label}.jsonl", out / f"{args.label}.pgn"
+    p_sum, p_set = out / f"summary_{args.label}.json", out / f"settings_{args.label}.json"
+    for p in (p_games, p_pgn, p_sum, p_set):
+        if p.exists():
+            raise SystemExit(f"refusing to overwrite {p} (a chunk is write-once)")
+    if sha256_file(args.checkpoint) != args.checkpoint_sha256:
+        raise SystemExit(f"{args.checkpoint}: sha256 is not {args.checkpoint_sha256}")
+    if sha256_file(args.openings) != args.openings_sha256:
+        raise SystemExit(f"{args.openings}: sha256 is not {args.openings_sha256}")
+    openings = load_openings(args.openings, args.pair_offset, args.pairs)
+
+    import torch
+
+    if args.torch_threads:
+        torch.set_num_threads(args.torch_threads)
+    from chess_anti_engine.selfplay.match import apply_actions_to_boards, pick_moves_for_boards
+    from chess_anti_engine.tablebase import SyzygyProbe, open_strict_match_tablebase, rule50_match_result
+    from chess_anti_engine.uci.model_loader import load_model_from_checkpoint
+    from chess_anti_engine.utils.claimable_outcome import is_game_over_for_rule, result_for_rule
+    from scripts.arena_standard import (
+        _opening_history,
+        build_arena_evaluator,
+        overrides_with_volatility,
+        resolve_search_shape,
+    )
+
+    atexit.register(_reap_children)
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(sig, _on_signal)
+    lc0_cmd = shlex.split(args.lc0_cmd)
+    lc0_opts = [("Threads", "1"), ("NNCacheSize", "0"), ("Backend", args.lc0_backend)]
+    pool: queue.Queue[Lc0] = queue.Queue()
+    with ThreadPoolExecutor(args.lc0_procs) as ex:
+        engines = list(ex.map(lambda _i: Lc0(lc0_cmd, lc0_opts, args.lc0_nodes), range(args.lc0_procs)))
+    for eng in engines:
+        pool.put(eng)
+    tb_lines = sorted({ln for ln in engines[0].lines if "yzygy" in ln or "ablebase" in ln})
+
+    def lc0_move(board: chess.Board) -> tuple[chess.Move, int | None]:
+        root, moves = _opening_history(board)
+        position = f"position fen {root}" + (" moves " + " ".join(moves) if moves else "")
+        eng = pool.get()
+        try:
+            best, info = eng.search(position, args.lc0_nodes)
+        finally:
+            pool.put(eng)
+        move = chess.Move.from_uci(best)
+        if move not in board.legal_moves:
+            raise RuntimeError(f"lc0 illegal bestmove {best} at {board.fen()}")
+        return move, reported_nodes(info)
+
+    model = load_model_from_checkpoint(str(args.checkpoint), device=args.device)
+    evaluator = build_arena_evaluator(
+        model, device=args.device, max_batch=args.eval_max_batch,
+        cuda_graphs=args.device.startswith("cuda") and not args.no_cuda_graphs,
+    )
+    side = resolve_search_shape("training")
+    overrides = overrides_with_volatility(side, {})
+    syz_tb = open_strict_match_tablebase(args.syzygy, max_pieces=TB_MAX)
+    tb_probe = SyzygyProbe(args.syzygy, max_pieces=TB_MAX, rule50_aware=True, tablebase=syz_tb,
+                           draw_rule=args.draw_rule)
+    rng = chunk_rng(args.seed, args.pair_offset)
+    lc0_binary = args.lc0_binary or Path(lc0_cmd[0]).resolve().parent / "lc0"
+    settings: dict[str, Any] = {
+        "label": args.label,
+        "ours": {
+            "checkpoint": str(args.checkpoint), "sha256": args.checkpoint_sha256, "sims": args.sims,
+            "mode": "arena matched_sims side", "search_shape": "training", "gumbel": overrides,
+            "vloss_weight": side.vloss_weight, "target_batch": side.target_batch, "tree_reuse": side.tree_reuse,
+            "temperature": TEMPERATURE, "gumbel_add_noise": False, "seed": args.seed,
+            "rng": f"default_rng([{args.seed}, {args.pair_offset}])", "eval_max_batch": args.eval_max_batch,
+            "cuda_graphs": args.device.startswith("cuda") and not args.no_cuda_graphs, "device": args.device,
+            "syzygy": args.syzygy, "tb_max_pieces": TB_MAX,
+        },
+        "lc0": {
+            "cmd": lc0_cmd, "binary": str(lc0_binary),
+            "binary_sha256": sha256_file(lc0_binary) if lc0_binary.exists() else None,
+            "weights": str(args.lc0_weights),
+            "weights_sha256": sha256_file(args.lc0_weights) if args.lc0_weights.exists() else None,
+            "options": lc0_opts, "go": f"go nodes {args.lc0_nodes}",
+            "per_move": "ucinewgame + position fen <root> moves <...>", "procs": args.lc0_procs,
+            "tb_lines": tb_lines,
+        },
+        "openings": {"file": str(args.openings), "sha256": args.openings_sha256, "pair_offset": args.pair_offset,
+                     "pairs": args.pairs, "ids": [oid for _, oid, _ in openings]},
+        "draw_rule": args.draw_rule, "max_plies": args.max_plies,
+        "adjudication": "is_game_over_for_rule, then rule50_match_result <= 6 men; both sides, every ply",
+        "git_head": subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True,
+                                   check=False).stdout.strip(),
+        "python": sys.executable, "torch": torch.__version__, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+    }
+    with open(p_set, "x", encoding="utf-8") as fh:
+        json.dump(settings, fh, indent=1)
+
+    boards: list[chess.Board] = []
+    we_white: list[bool] = []
+    pair_of: list[int] = []
+    open_id: list[str] = []
+    starts: list[int] = []
+    for pair_id, oid, board in openings:
+        for white in (True, False):
+            boards.append(board.copy())
+            we_white.append(white)
+            pair_of.append(pair_id)
+            open_id.append(oid)
+            starts.append(len(board.move_stack))
+    g = len(boards)
+    done = [False] * g
+    result: list[str] = ["*"] * g
+    term: list[str] = [""] * g
+    lc0_nodes: list[list[int | None]] = [[] for _ in range(g)]
+    t0 = time.time()
+    timers = {"ours": 0.0, "lc0": 0.0}
+    fg = open(p_games, "x", encoding="utf-8")  # noqa: SIM115 (appended as games finish, closed below)
+
+    def finish(i: int, res: str, why: str) -> None:
+        done[i], result[i], term[i] = True, res, why
+        moves = [m.uci() for m in boards[i].move_stack[starts[i]:]]
+        root, opening_uci = _opening_history(boards[i])
+        fg.write(json.dumps({
+            "label": args.label, "pair_id": pair_of[i], "half": i % 2, "opening_id": open_id[i],
+            "we_are_white": we_white[i], "opening_root_fen": root, "opening_uci": list(opening_uci[:starts[i]]),
+            "moves": moves, "plies": len(moves), "result": res, "termination": why,
+            "our_score": our_score(res, we_white[i]), "sims": args.sims, "lc0_nodes": args.lc0_nodes,
+            "draw_rule": args.draw_rule, "lc0_reported_nodes": lc0_nodes[i], "t": round(time.time() - t0, 1),
+        }) + "\n")
+        fg.flush()
+
+    lc0_ex = ThreadPoolExecutor(args.lc0_procs)
+    for ply in range(args.max_plies + 1):
+        for i in range(g):
+            if done[i]:
+                continue
+            if is_game_over_for_rule(boards[i], args.draw_rule):
+                finish(i, result_for_rule(boards[i], args.draw_rule), "rules")
+                continue
+            tb_res = rule50_match_result(boards[i], syz_tb, max_pieces=TB_MAX, draw_rule=args.draw_rule)
+            if tb_res is not None:
+                finish(i, tb_res, "syzygy")
+        active = [i for i in range(g) if not done[i]]
+        if not active:
+            break
+        if ply == args.max_plies:
+            for i in active:
+                finish(i, "*", "max_plies")
+            break
+        ours = [i for i in active if (boards[i].turn == chess.WHITE) == we_white[i]]
+        theirs = [i for i in active if (boards[i].turn == chess.WHITE) != we_white[i]]
+        ta = time.time()
+        futures = {i: lc0_ex.submit(lc0_move, boards[i]) for i in theirs}
+        actions: list[int] = []
+        if ours:
+            tb = time.time()
+            actions = pick_moves_for_boards(
+                model, [boards[i] for i in ours], device=args.device, rng=rng, mcts_type="gumbel",
+                mcts_simulations=args.sims, temperature=TEMPERATURE, gumbel_add_noise=False,
+                gumbel_overrides=overrides, gumbel_vloss_weight=side.vloss_weight,
+                gumbel_target_batch=side.target_batch, evaluator=evaluator, tb_probe=tb_probe,
+            )
+            timers["ours"] += time.time() - tb
+        replies = {i: f.result() for i, f in futures.items()}
+        timers["lc0"] += time.time() - ta
+        if ours:
+            apply_actions_to_boards(boards, ours, actions, strict=True)
+        for i, (move, nodes) in replies.items():
+            boards[i].push(move)
+            lc0_nodes[i].append(nodes)
+        if ply % 20 == 0:
+            print(f"ply {ply}: {g - len(active)}/{g} finished, {time.time() - t0:.0f}s "
+                  f"(ours {timers['ours']:.0f}s, lc0+overlap {timers['lc0']:.0f}s)", flush=True)
+    fg.close()
+    lc0_ex.shutdown()
+    _reap_children()
+    syz_tb.close()
+
+    with open(p_pgn, "x", encoding="utf-8") as fp:
+        for i in range(g):
+            game = chess.pgn.Game()
+            root, opening_uci = _opening_history(boards[i])
+            game.setup(chess.Board(root))
+            node: chess.pgn.GameNode = game
+            for uci in opening_uci:
+                node = node.add_variation(chess.Move.from_uci(uci))
+            us, them = f"{args.label}_s{args.sims}", f"BT4_n{args.lc0_nodes}"
+            game.headers.update({
+                "Event": f"bt4-node-odds {args.label}", "White": us if we_white[i] else them,
+                "Black": them if we_white[i] else us, "Result": result[i], "PairId": str(pair_of[i]),
+                "PairHalf": str(i % 2), "OpeningId": open_id[i], "Termination": term[i],
+                "OpeningPlies": str(starts[i]), "DrawRule": args.draw_rule,
+            })
+            fp.write(str(game) + "\n\n")
+    scores = [our_score(result[i], we_white[i]) for i in range(g)]
+    finished = [s for s in scores if s is not None]
+    summary = {
+        "label": args.label, "games": g, "finished": len(finished), "unresolved_max_plies": g - len(finished),
+        "score": float(np.mean(finished)) if finished else None,
+        "W": sum(s == 1.0 for s in finished), "D": sum(s == 0.5 for s in finished),
+        "L": sum(s == 0.0 for s in finished), "terminations": {t: term.count(t) for t in sorted(set(term))},
+        "pair_offset": args.pair_offset, "pairs": args.pairs, "checkpoint_sha256": args.checkpoint_sha256,
+        "wall_s": round(time.time() - t0, 1), "ours_search_s": round(timers["ours"], 1),
+        "lc0_wall_s": round(timers["lc0"], 1),
+    }
+    with open(p_sum, "x", encoding="utf-8") as fh:  # LAST: its presence marks the chunk complete
+        json.dump(summary, fh, indent=1)
+    print(json.dumps(summary), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
