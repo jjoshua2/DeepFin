@@ -43,15 +43,15 @@ atexit.register(lambda: os.write(_fd, b"atexit\\n"))
 """
 
 
-def _observed_env(tmp_path: Path) -> tuple[dict[str, str], Path]:
+def _observer_env(tmp_path: Path) -> dict[str, str]:
+    """The environment that loads the observer; it writes `tmp_path/marker.txt`."""
     observer = tmp_path / "observer"
-    observer.mkdir()
+    observer.mkdir(exist_ok=True)
     (observer / "sitecustomize.py").write_text(_OBSERVER)
-    marker = tmp_path / "marker.txt"
     env = os.environ.copy()
     env["PYTHONPATH"] = os.pathsep.join([str(observer), env.get("PYTHONPATH") or "."])
-    env["EXIT_MARKER"] = str(marker)
-    return gpu_free_env(env), marker
+    env["EXIT_MARKER"] = str(tmp_path / "marker.txt")
+    return env
 
 
 def _play_and_quit(proc: subprocess.Popen[str]) -> int:
@@ -104,9 +104,9 @@ def test_disarming_the_quit_guard_joins_it(monkeypatch: pytest.MonkeyPatch) -> N
 
 def test_the_exit_observer_sees_a_finalizing_interpreter(tmp_path: Path) -> None:
     """The observer is not vacuous: an ordinary exit reports both events."""
-    env, marker = _observed_env(tmp_path)
+    marker = tmp_path / "marker.txt"
     rc = subprocess.run([sys.executable, "-c", "raise SystemExit(0)"], timeout=60,
-                        check=False, env=env).returncode
+                        check=False, env=gpu_free_env(_observer_env(tmp_path))).returncode
     assert rc == 0
     assert marker.read_text().split() == ["atexit", "finalized"]
 
@@ -116,12 +116,12 @@ def test_a_clean_quit_runs_atexit_and_leaves_without_finalizing(tmp_path: Path) 
     the GPU windows and `deepfin` run it): search, `quit`, status 0; the atexit
     handlers ran, the interpreter was not finalized."""
     checkpoint = _make_tiny_checkpoint(tmp_path)
-    env, marker = _observed_env(tmp_path)
+    marker = tmp_path / "marker.txt"
     proc = subprocess.Popen(
         [sys.executable, "-u", "-m", "chess_anti_engine.uci", "--checkpoint", str(checkpoint),
          "--device", "cpu", "--no-compile"],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        text=True, bufsize=1, env=env,
+        text=True, bufsize=1, env=gpu_free_env(_observer_env(tmp_path)),
     )
     assert _play_and_quit(proc) == 0
     assert marker.read_text().split() == ["atexit"]
@@ -132,7 +132,7 @@ def test_an_in_process_runner_of_the_entry_gets_control_back(tmp_path: Path) -> 
     writes its witness after it returns; the engine must not end that
     process. Its exit is the runner's, finalized as usual."""
     checkpoint = _make_tiny_checkpoint(tmp_path)
-    env, marker = _observed_env(tmp_path)
+    marker = tmp_path / "marker.txt"
     runner = tmp_path / "runner.py"
     runner.write_text(
         "import os, runpy, sys\n"
@@ -147,7 +147,7 @@ def test_an_in_process_runner_of_the_entry_gets_control_back(tmp_path: Path) -> 
         [sys.executable, "-u", str(runner), "--checkpoint", str(checkpoint),
          "--device", "cpu", "--no-compile"],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        text=True, bufsize=1, env=env,
+        text=True, bufsize=1, env=gpu_free_env(_observer_env(tmp_path)),
     )
     assert _play_and_quit(proc) == 0
     assert marker.read_text().split() == ["returned", "0", "atexit", "finalized"]
