@@ -1,0 +1,501 @@
+# RL: fast-volume generation 1 on corrected data (G1c) — pre-registration (registered 2026-12-04, not launched)
+
+Owner request (2026-12-04, verbatim): "generate new data with all our improvements and changes for draw rules and not
+mirror castle positions and anything else you can find and generate more data and try training off that and see if
+it works better? and if its identical we have double the data and if its better than we won so it's win/win either
+way?"
+
+Bank: `~/chess-artifacts/operations/rl-fv-g1c-20261204/` (`G1C/` below). Fast-volume G1, the comparator, is
+`~/chess-artifacts/operations/rl-fast-volume/` (`FV/`; read only). Nothing here touches the live training deployment
+or its yaml. G2's banked pool and its HOLD files (`FV/run/HOLD_RETARGET_G2`, `FV/run/STAGE_STOP`) stay untouched, and
+PR #1723 (Amendment 4) stays unmerged.
+
+**G2 stays HELD** until the owner makes the still-open A/B/C decision (PR #1723). G1c neither replaces nor decides G2.
+The pooled follow-up registered below is **G1 + G1c**, not G2.
+
+## Question and hypothesis
+
+**Hypothesis:** the same generation-1 recipe trained on corrected data makes a stronger net **at depth**.
+
+- The arm (G1c) is fast-volume G1's recipe and volume, unchanged, with every data-correctness fix that main can switch
+  on today (the bundle below).
+- The control is G1 itself (`FV/run/G1_baked.pt`, `f14039d1…`), from the same start (the SL base, `a39f900c…`).
+- The PRIMARY yardstick is G1c − G1 head to head at 256 simulations.
+
+**The coordinator's design decisions** (recorded as the coordinator's):
+
+1. G1c starts from the SL base. G1c − G1 therefore isolates the data bundle, and two equal pools could be pooled.
+2. The bundle is ONE arm. Rule 3 ("one data-affecting change per readout window") is knowingly set aside. The
+   Confounds section lists every bundled change, and no single change can be credited with the result.
+3. (a), (b) and (d) are passed EXPLICITLY on the command line and are asserted in the manifests. (c) is recorded as
+   "already in G1, not a change". (e) stays out and is registered as a reading. `q_spread_floor` (#1582) stays out:
+   there is no agreed value and no owner decision. The coordinator will name it to the owner as an option.
+4. The trainer refuses mixed-rule pools (see "The pooled follow-up"). This is named here as the cost of the
+   "equivalent → pool" branch. The override is not built now.
+5. G1c uses a new collect seed. G1's banked reads are comparators under their own seeds.
+
+## The bundle: what G1 used and what main can do (inventory)
+
+The basis for each row:
+
+- G1's collect at pin `d08b03adb`: `FV/run/pool_G1/gen_0001/collect/manifest.json` [`e3f9a3af`]. It has no
+  `repetition_draw` and no `draw_rule` key, so the pin's legacy rules applied.
+- G1's train flags (`stage2_flags.sh` TRAIN plus `arm_flags`, `--mirror-prob 0.5`; G1's train manifest
+  [`e74fba05`] has no `mirror_rule`, which is the legacy `all`).
+- main `68161c378`, plus the counters PR named below.
+
+| | Change | What it changes in rows, labels, targets | On main? | Reaches the fast C collect path / trainer: the observation | Default | Decision / issue | Risk | In G1c? |
+|---|---|---|---|---|---|---|---|---|
+| (a) | `--repetition-draw in_tree_twofold` (lc0's rule: only a repeat at or after the search root is a draw) | Search values of pre-root twofold children: the played move, the stored policy target and its search WDL, game length and outcome | yes (`9dd9048f1`; reuse and TT guards `e045501d8`, `1a29b43d0`) | **Collect path:** a5cbeb0d's bank `rl-repetition-1581-20261204/collect/`. `collect_proof.py` calls `simple_rl.collect.collect_generation` (the function `simple_rl_loop.py collect` calls) with pool_G1's settings + `draw_rule threefold` on #1581's position. Under any_twofold: P_target(Nf6) 1.000, search W−L 0.000, Nf6 played. Under in_tree_twofold: 0.027, −1.000, Nxh6. The control route reads −1.000 / 0.000 under both. The manifest records `config.settings.repetition_draw`; shard metadata does not. **Arena:** PR #1776. **Carried trees** (the collect runs `tree_reuse=True`): until now only unit tests covered this. The counters PR makes every collect bank it (below), and the launcher refuses a pool without it. **G1 baseline:** on G1's own rows the repetition-SOLVED share is 0.906 (Data readings) | any_twofold (must be passed) | #1581 | Rate under the walker is unmeasured on the GPU. The pilot measures it before the collect, with a 20 h cap | **yes** |
+| (b) | `--draw-rule threefold` (a game ends at a genuine threefold, not at a claimable one) | Which games end drawn, and when; outcome labels; game length. Also the strict in-search TB probe's natural-outcome check (`selfplay/state.py` passes `draw_rule=game.draw_rule` to the rule50-aware `SyzygyProbe`) | yes (`fcfb12a2c`; follow-ups `388aab76b`, `20870946c`, `6fe291886`) | `settings.draw_rule` is pinned in run_config and the manifest; `test_issue_1604_reproduction_continues_under_threefold`; the manifest and dataclass assertions in `g1c_check.py` | threefold for new collects (strict route); G1's pin read as claimable | owner 12-01, #1604 | small (≈ 1 % of results flip under the other accounting: `2026-12-04-g1-drawrule-counterfactual.md`) | **yes** |
+| (c) | Cursed wins / blessed losses count as draws in labels | — | — | **Already in G1.** At `d08b03adb` the strict route (`syzygy_outcome_mode rule50_match_v1`, G1's manifest) scores WDL ±1 as a 50-move draw (`rule50_match_status`). `1b999fdda` moved the *non-strict* default (`rule50_v1`). The simple_rl collect uses the strict route whenever `--syzygy` is set (`collect.py`: `"rule50_match_v1" if strict`). | — | owner 12-01 | — | not a change |
+| (d) | `--mirror-rule no_castling_rights` (rows with a castling right for either side are never mirrored) | Training inputs only: a castling-rights row is no longer fed flipped | yes (`231eeb7ff`, `1fc7a154e`, `1099ea8c4`, `0150ef341`) | `test_train_generation_never_feeds_the_model_a_mirrored_castling_row` checks every training forward of `train_generation` (mirror_prob 1). The train manifest realises the rule, and the summary's `mirror` record counts the castling-rights rows kept unmirrored; `g1c_check.py train` requires both | no_castling_rights | owner 12-01 | fewer augmented rows (castling rows are opening-heavy) | **yes** |
+| (e) | G2 retarget-fidelity class (flat child Q with a proven child, so the target equals the prior) | The policy target on decided rows | the inherent part is analytic. The fixable part (root-level proof bookkeeping) is not on main | 3.93 % of G2's pool. In G1, only 0.008 % of rows reach \|v\| ≥ 1 − 3.3e-5 | — | #1723 | — | no: **registered reading** (class share on G1c's pool, `rt_fidelity.json`) |
+| (f1) | TB search-probe changes `a2695d7c9`, `4bb462698` | **Checked; they reach the strict collect route only through (b).** The rule50-aware probe sets the DTZ draw bound, and the clock-99 natural check follows the game's rule, only when `draw_rule != claimable` (`tablebase.py`, `SyzygyProbe.__call__`). Under threefold, a positive-clock ±2 leaf with \|dtz\| + clock ≥ 101 gets draw LOGITS but is never marked solved (`a2695d7c9`), and a clock-99 leaf is no longer drawn by the fifty-move claim (`4bb462698`). Effect on rows: search values at ≤ 6-man leaves near the 50-move edge. The claimable probe is byte-identical | yes | tests `test_the_threefold_search_probe_keeps_the_draws_its_dtz_proves`, `test_adjudication_does_not_use_the_search_probes_dtz_bound` | follows (b) | #1622 reviews | small (6-man, clock ≥ 1) | yes, as part of (b) (Confounds) |
+| (f2) | Other code drift between the pins | See Confounds | | | | | | unavoidable |
+
+**Not in the bundle:**
+
+- `q_spread_floor` (#1582, opt-in `a168beb24`): a real defect in decided positions, but there is no agreed F and no
+  owner decision.
+- rule-aware rescore (#1596): does not apply; the strict route adjudicates at the first decided position.
+- #1597: the PID's W/D/L only; simple_rl does not use it.
+- #1627, #1638, #1641, #1721: no data effect.
+
+**Which search path the collect uses (the reviewer's question on #1776).** The fast-volume collect's network turns
+take the classic C Gumbel entry (`network_turn` → `gumbel_c.run_gumbel_root_many_c`). The Python reference is used
+only for the volatility arms, which G1c does not use. Both honour `repetition_draw`. The walker / pucv / pool PUCT
+descents keep any_twofold by design, but no fast-volume path calls them.
+
+The banked counter is incremented only inside `run_gumbel_root_many_c`'s carried-root branch under the in-tree rule.
+So `carried_roots > 0` in a collect's `stats.json` is the observation that the classic C path ran with tree reuse
+under the in-tree rule. The TT-donor refusal outside the root subtree bumps the C `context_reject` counter, which
+legacy history-context rejects bump too. The collect now banks it as `tt_stats` but cannot attribute it.
+
+## The counters PR (code, separate; Refs #1581)
+
+PR #1780 (`feat/collect-banks-repetition-counters`, head `67626f7c5`): `gumbel_c.repetition_reuse_counts()` counts, per process:
+
+- each carried root the in-tree rule asks to revert (`carried_roots`);
+- the subtree walks that request ran (`walks`, from `MCTSTree.repetition_walks()`);
+- the twofold marks reverted (`reverted`);
+- the carried roots whose tree **reads back** the in-tree rule (`tree_rule_in_tree`, from
+  `MCTSTree.get_repetition_rule()`). This is the rule the C search ran, not the code the caller asked for.
+
+The collect banks each process's delta, plus the C `tt_stats()` delta, in its `done.json`, and sums them into
+`stats.json`.
+
+Tests run a real tiny collect (K = 1 and K = 2) under both rules:
+
+- any_twofold: every counter is 0, and also with tree reuse off;
+- in_tree: `carried_roots > 0`, `0 < walks ≤ carried_roots` and `tree_rule_in_tree == carried_roots`.
+
+Mutants: 10 of 10 killed.
+
+`tt_stats` is banked but **never gated**. a5cbeb0d measured its `context_reject` as nonzero under both rules (324 vs
+370), so it is no in-tree signature.
+
+a5cbeb0d also observed the carried-tree revert live in a real collect: bank `rl-repetition-1581-20261204/collect/`,
+`carried_probe.py` / `carried_read.py`, `fortress_*/carried_events.jsonl`. Draw-marked nodes that became pre-root
+repeats only after the tree was carried:
+
+- any_twofold kept all 65 as DRAW;
+- in_tree reverted 50 of 51; the remaining one is probably re-proved by propagation in a fortress.
+
+It is cited here, not redone.
+
+G1c's PIN is that PR's head (see Pin). If review changes the PR, the launcher is re-stamped.
+
+## Recipe (identical to G1 except the bundle and the seed)
+
+`G1C/g1c_flags.sh` composes the strings from the same pinned `stage2_flags.sh` [`043b4810`] as `FV/launch_fv.sh`
+[`313a9bdf`]:
+
+- **collect:** COMMON_COLLECT (openings, SL base, cuda, `--collect-procs 3 --concurrency 128 --eval-chunk-rows 512
+  --c-scale 0.1 --c-visit 50 --max-plies 450`, the production Syzygy pair, Stockfish) + `--sims 64 --topk 16
+  --full-prob 0.08 --fast-sims 8` + **`--repetition-draw in_tree_twofold --draw-rule threefold`** + `--seed 2026120441
+  --games 317000`.
+- **Every stored row has search budget 64.** The 8-sim plies are the fast moves, which store no row, so "8 sims"
+  describes the fast moves, not the stored rows. G1 stored 2,515,881 rows from 317,000 games.
+- **retarget:** `--no-target-q-rescale`.
+- **train:** TRAIN + **`--mirror-rule no_castling_rights`** + `--value-outcome-weight 1 --value-search-weight 0
+  --value-search-source stored_search_wdl --no-target-q-rescale` + L3's `--lr 9e-06 --lr-floor 3e-06 --lr-schedule
+  cosine-phase`. Each row is presented once. Snapshots fall at (U+1)/2 and U of G1c's own plan.
+- **after training:** recal against the parent (the SL base) on pool_G3's hold-out, with bounds anchored as for G1
+  (`lr_arm_fv.py`'s anchor), then bake.
+
+The launcher re-derives L3 / 9e-06 / cosine-phase with `lr_arm_fv.py` and refuses any other result (91).
+
+## Pin and dry run
+
+- **PIN** = `67626f7c5`, PR #1780's head on main `68161c378` (written into `G1C/g1c_flags.sh`). #1780 merged as
+  `ac4c9d2df` with no change under `chess_anti_engine/` or `scripts/`, so the PIN stands. The worktree is
+  `~/projects/chess-worktrees/rl-fv-g1c-<pin9>`, with extensions built by the production interpreter. The launcher
+  pins `fit_value_recal.py`, `retarget.py` and `learn.py` at the PIN by sha256.
+- **The helper chain composes at the new pin** (`G1C/smoke/dry_chain.sh`, CPU, a tiny untrained Aurora net). The steps
+  are collect with the bundle flags → retarget → `rt_check.py` → `rt_fidelity_a1.py` → `planned_updates.py --precheck`
+  → train → plan check → `g1c_check.py` collect / train. The output and logs are banked in `G1C/smoke/dry/`. The
+  launcher's flag strings are used, with only the device, procs, concurrency, games, init net, batch and probe rows
+  substituted.
+  - **Result at the PIN (rc 0, 12-04).** 16 games and 165 rows. `check_collect.json` passes; the carried-tree counters
+    read `carried_roots` 2,008, `walks` 2,008, `tree_rule_in_tree` 2,008 and `reverted` 0. A tiny untrained net
+    rarely repeats, so 0 reverts is expected; reverts are covered by the PR's tests and by a5cbeb0d's fortress
+    collect. `check_train.json` passes: the realised mirror rule is `no_castling_rights`, 5 castling-rights rows were
+    kept unmirrored out of 165 presented, the bundle is traced from the source collect through the retarget, and 3 of
+    3 served batches ran under that rule.
+  - The end-to-end observation the coordinator required for (a) and (b) is therefore the manifests plus these
+    counters, and for (d) the train manifest's kept-row count. The same checks gate the real run (`pilotchk`,
+    `ckcollect`, `trchk_1`).
+- **The read chain composes at the PIN** (`launch_g1c_reads.sh` smoke mode, CPU, 2 sims, 4 games per run). It runs
+  every leg and both seats through the real arena, with a copy of the SL base standing in for G1c: rc 0, 12 runs,
+  `READS_DONE`.
+  - The early-stop decision ran once and was logged: "64-sim legs: 10 chunks each (GPU so far 456s + estimated 191s
+    for 30 chunks vs cap 72000s)".
+  - All 12 run headers pass `readout_g1c.check_rules`: threefold, and in_tree_twofold on both seats.
+  - `readout_g1c.py` **refuses** the smoke bank ("sims (2, 2), registered (256, 256)"), as designed. Its estimator and
+    rules are covered by the bank's tests and mutants instead.
+
+## Guards, HOLDs and the pilot
+
+`G1C/launch_g1c.sh` is a copy of `FV/launch_fv.sh`, generation 1 only. It uses the same step machinery (lib23, pinned
+through `SHA256SUMS.step23`) and this bank's copy of the GPU guard (`gpu_guard_g1c.sh`: stage `g1c`, this bank's
+release file, log and lock, and the fast-volume launch lock taken read-only). It never writes into `FV/`. It keeps
+every check and HOLD G1 had, and adds the following.
+
+- **GO:** `G1C/G1C_GO` must hold exactly `bundle=a,b,d` (90 / 91).
+- **Pilot** (GPU, about 0.4 h): 8,000 games with the exact collect flags at seed 2026120440.
+  - The pilot is **not** part of the 317,000. It uses its own seed and its own run dir (`run/pilot/`), so it shares no
+    seed stream with the collect (seed 2026120441).
+  - Its games are extra data. They stay in the bank and are **excluded from training**.
+  - **Nothing strength-related is read from it**: only settings, rate and the data readings.
+  - `pilotchk`: the registered settings. They may differ from G1's only in seed, games and the keys main added, each at
+    its registered value: `repetition_draw in_tree_twofold`, `draw_rule threefold`, `q_spread_floor 1e-08`,
+    `collect_devices []`. Also checked: the dataclasses carry the bundle, G1's game dataclass is otherwise kept, the
+    carried-tree counters are > 0, and G1's bounds hold.
+  - Rate: 317,000 games at the pilot's games/h must fit **20 h**. G1 took 13.8 h; G1's 2,000-game bench predicted its
+    full rate within 3 %. Otherwise `HOLD_RATE`.
+  - `pilotdata`: the take-effect read R1 (below) on every pilot shard. Otherwise `HOLD_DATA`.
+- **The counters gate, after #1780's review.**
+  - `g1c_check.py` requires `carried_roots > 0` and `walks == carried_roots`, which is one in-tree walk per carried
+    root, the reviewer's production invariant.
+  - `reverted` is reported and **never** required to be > 0. It was 0 in every tiny collect.
+  - `tree_rule_in_tree == carried_roots` is still checked, but it adds nothing beyond `carried_roots > 0`: the
+    counter counts only under the in-tree rule.
+  - The full invariant, `walks == carried_roots == searched plies − games − rebuilt roots`, is recorded as a
+    **reading**, not a gate. The collect does not bank searched plies or rebuilt roots in `stats.json`; the rebuilt
+    roots are the log's `root_support_narrowed` count.
+  - **Resumed collects:** a process resumed at game granularity banks counters for its final attempt only. The
+    killed attempt's record is gone, so its kept games are not counted. The check reports this as
+    `counter_coverage` (`procs_game_resumed`, `games_counted`, `games_not_counted`, and a note) and does not fail on
+    it. The carried_roots and walks gate still applies to what was counted.
+- **Collect checks:** `ckcollect` is the same check on the full pool. `ckdata` re-reads R1 on 40 shards. rtcheck and
+  rtfid are G1's. The rtfid class share is reading (e).
+- **Train checks:**
+  - `same_1` compares G1c's train settings with **G1's own** train manifest. They may differ only in seed,
+    snapshot_updates and mirror_rule (`no_castling_rights` vs G1's absent = legacy).
+  - `trchk_1`: the realised mirror rule, castling-rights rows kept unmirrored > 0, and the trained collect's bundle,
+    followed through `collect_reference` → the retarget → this pool.
+- **Pre-read assertion:** `g1c_check.py read` on G1c's pool manifest before `G1C_DONE`, and again in the reads
+  launcher before any arena.
+- **Stop / peek rule:** `run/STAGE_STOP` stops at a stage boundary (80). A HOLD stops until the owner decides. The data
+  readings are banked JSON that may be read at any time. They are not strength results. No arena score is read before
+  the readout: the reads launcher logs wall time and GPU peak only, and the readout refuses while the launcher is
+  alive.
+
+### Data readings (registered before the collect; G1 baseline measured)
+
+**R1 split (pre-registered 12-04 at reviewer B's N3, before any G1c data exists).** The first R1 counted every
+repeating child. That includes genuine-threefold children, which are draws under both rules and which in_tree keeps
+proven by design, so they could have tripped `HOLD_DATA` spuriously. `g1c_data.py` now classifies each repeating
+child by its prior occurrences in the game, using `chess.Board.is_repetition(3)` after the move. **The gate applies
+to the pre-root-twofold class only.** The threefold class (R1x) and the old pooled definition (R1all) are reported.
+The G1 baseline was re-measured under the split on the same 12 shards; the old file is kept in
+`G1C/prelaunch/old_def/`.
+
+- **G1 has no threefold children at all (R1x n = 0).** Under the claimable rule a game ends at the threefold claim,
+  so no searched position has a move into a third occurrence. Under G1c's threefold rule, games continue through
+  claimable positions, so threefold children appear. That is exactly the class that could have caused a spurious
+  HOLD_DATA under the pooled definition.
+- **A HOLD_DATA under the split** means visited pre-root-twofold children with stored Q exactly 0. It is resolved
+  without reading strength:
+  - check the counters' rule read-back and `walks == carried_roots`;
+  - dump a sample of the offending rows' positions;
+  - test whether each Q-0 comes from a genuine in-tree draw below the child (a legitimate exact 0) or from a stale
+    pre-root mark (the defect).
+
+  Only the owner lifts the HOLD.
+
+`G1C/g1c_data.py` is built from a5cbeb0d's `c2_pool.py` / `c2_agg.py` and `census_read.py`, with the same rebuilder and
+definitions. It samples whole shards, bootstraps over games (B 2,000) and reports 95 % intervals. G1 baseline
+(`G1C/prelaunch/data_G1_baseline.json`): 12 of 126 shards, 30,159 games, 240,049 rows, every row budget 64.
+
+| Reading | G1 (any_twofold, claimable) | Registered prediction for G1c | "The fix changed the data" iff |
+|---|---|---|---|
+| **R1** repetition-SOLVED \| pre-root TWOFOLD child: a visited child whose position occurs once before in the game, with stored Q exactly 0 | **0.906 [0.900, 0.913]** (all 7,436 repeating rows are twofold) | collapses | **UB95 < 0.10**: the take-effect GATE (pilot and full pool; `HOLD_DATA`) |
+| R1x the same \| genuine THREEFOLD child (the position occurs twice before: game over, a draw under both rules) | n = 0 (claimable ends the game first) | stays high (in_tree keeps these, by design) | diagnostic, never gated |
+| R1all the pre-split definition (any repeating child) | 0.906 [0.900, 0.913] | — | reported |
+| R2 target mass on repeating moves \| repeating child, losing rows (SF L ≥ 0.8) | 0.350 (a5cbeb0d, 40 shards: 0.365) | drops | UB95 < 0.25 |
+| R3a threefold-ended share of games | 0.124 [0.120, 0.128] (all claim-ended) | drops | UB95 < 0.115 |
+| R3b outcome draw in a repetition-ended game, winning / losing SF-decisive rows | 0.035 / 0.051 | drops | reported (direction only) |
+| R4 rows with a repeating child; exact-q0 share of all rows | 0.031; 0.0094 | reported | — |
+| (e) retarget-fidelity class share | G1 ≈ 0 (0.008 % of rows saturated) | ≈ G1 | reported (rtfid's own ≤ 0.04 gate still applies) |
+| carried-tree counters (`stats.json` `repetition_reuse`) | not banked | `carried_roots` > 0 and `walks` = `carried_roots`; `reverted` reported, never required | gate (`g1c_check.py`); `tt_stats` banked, not gated |
+
+**Deviation (accepted by the coordinator):** the pilot (8,000 games, sealed before the collect starts) is the
+registered **early check on the first shards**. A
+running collect's shards are unmerged per process, and the production rebuilder reads sealed collects only. So the
+first shards of the real collect are read as the pilot, which has the same flags under another seed, before any
+collect GPU time is spent. A failed R1 stops everything before the collect. A failed R2 or R3a is a reading, not a
+stop: it means the data changed less than predicted, which is itself the "equivalent" mechanism.
+
+## Reads
+
+`G1C/launch_g1c_reads.sh` is a copy of the depth-ladder launcher (`rl-nets-depth256-20261204/launch_nets.sh`). It
+keeps the nvidia-smi sampler started only after the arena's `gpu_gate: arena_standard: OK` line, the GPU-time cap,
+the throughput projection, the first-run memory ceiling, STOP between runs, PARTIAL runs set aside and never resumed,
+and the custody checks. It refuses until `G1C_DONE`, a passing bake verify, and the bundle in G1c's pool manifest.
+
+**Rules for both seats, every leg:** matched sims, training shape, no noise, `--draw-rule threefold`,
+`--cand-gumbel repetition_draw=in_tree_twofold --ref-gumbel repetition_draw=in_tree_twofold`, max plies 600 (draw),
+the production Syzygy pair, seed 2026120451. `readout_g1c.py` refuses a run whose header lacks either rule.
+
+**Openings:** `G1C/openings/chunk_c00..c09.txt`. These are 2,000 EVAL rows taken at stride 2 (rows 0, 2, …, 3998) and
+interleaved so that chunk c holds EVAL rows 2c, 2c+20, 2c+40, …. Every chunk, and every prefix of chunks, therefore
+spans the whole sorted book (`openings_histogram.json`):
+
+| First move | whole book | the 2,000 | chunks 0–4 | EVAL rows 0–999 (the depth slice) |
+|---|---:|---:|---:|---:|
+| 1.e4 | 38.2 % | 38.2 % | 38.1 % | 0 % |
+| 1.d4 | 35.2 % | 35.2 % | 35.4 % | 51.9 % |
+| 1.Nf3 | 10.6 % | 10.6 % | 10.5 % | 0 % |
+| 1.c4 | 8.7 % | 8.7 % | 8.8 % | 34.8 % |
+
+The depth-read slice (EVAL rows 0–999) is **not reused**. Its first-move mix has no 1.e4 and no 1.Nf3. A pairing with
+the banked +1.48 would also mix in the search-rule change, because that read ran under any_twofold. Leg s256g, G1
+vs SL at 256 under the corrected rules, replaces it as the comparator.
+
+Read order and budget are the coordinator's. The three 256-sim legs come first, then the 64-sim legs. Each leg in
+play order, with what it is for:
+
+| # | Leg | Sims | Games | Candidate vs opponent | What it is for |
+|---|---|---:|---:|---|---|
+| 1 | p256 | 256 | 8,000 (2,000 units) | G1c vs G1 | **PRIMARY**: is the corrected-data net better than G1 at depth (the claim and the action) |
+| 2 | s256c | 256 | 4,000 (1,000 units) | G1c vs SL | read 2: does G1c hold a gain over the SL base at depth, where G1 lost its gain |
+| 3 | s256g | 256 | 4,000 | G1 vs SL | re-measures G1 vs SL at depth under the corrected rules, so read 2 has a same-rules comparator (D256 = s256c − s256g, paired) |
+| 4 | s64c | 64 | 8,000, or 4,000 | G1c vs SL | read 1: G1c's 64-sim gain on G1's +19.2 design question |
+| 5 | s64g | 64 | 8,000, or 4,000 | G1 vs SL | re-measures G1's 64-sim gain under the corrected rules, so read 1 has a same-rules comparator (D64, paired) |
+| 6 | p64 | 64 | 8,000, or 4,000 | G1c vs G1 | the primary at 64: is any G1c − G1 difference depth-specific |
+
+**Early-stop rule (the coordinator's).** After p256, s256c and s256g, the reads launcher estimates the 64-sim legs at
+the full size: 30 chunks × 0.29 × the measured mean 256-sim chunk wall. It decides once:
+
+- if the GPU time so far plus that estimate fits the 20 GPU-h cap, the 64-sim legs run 8,000 games each;
+- otherwise they are cut to **4,000 each (1,000 units)**, with an expected half-width of ≈ 7.8 Elo instead of ≈ 5.5.
+
+The decision is written to `run/reads/legs64_chunks` (10 or 5) before the first 64-sim run, and is never re-decided.
+The readout takes it as `--legs64-chunks`.
+
+- It refuses a value that differs from that file.
+- It refuses when 64-sim runs exist but the file does not.
+
+**Banked comparators and their rules** (none is pooled with these legs):
+
+- G1 − SL +19.22 [+14.84, +23.59]: 64 sims, 12,800 games, seeded PGN sample of 3,200 of the 4,000 EVAL lines, pin
+  `d08b03adb`: claimable game end, any_twofold search.
+- G1 − SL +1.48 [−5.63, +8.58]: 256 sims, 4,000 games, EVAL rows 0–999, pin `6591d9780`: threefold game end,
+  any_twofold search.
+
+The banked reads ran under other rules: the +19.2 under claimable / any_twofold at `d08b03adb`, and the +1.5 under
+threefold / any_twofold at `6591d9780`. Both differ from these legs' rule for both seats (threefold +
+in_tree_twofold), and from their openings. **s64g and s256g are exactly the legs that re-measure G1 vs SL under the
+corrected rules.** The banked numbers are comparators only: they are never differenced against, or pooled with, a
+new leg.
+
+**Estimator:** `readout_g1c.py`, a copy of `readout_nets.py`.
+
+- It imports the fast-volume estimator unchanged and sha-pinned: `contrast_v.read_log` / `arm_excess` / `mean_ci`
+  [`2be3fee9`] and `contrast_v2` [`ab514cae`].
+- Per opening unit: the seat-balanced per-game excess from the candidate's side.
+- E: normal 95 % interval.
+- Paired leg differences (D64 = s64c − s64g, D256 = s256c − s256g): percentile bootstrap over units, B 20,000, seed
+  20261204.
+- Elo by the linear slope 1600 / ln 10.
+
+**Pre-committed rule.** Every verdict carries a 256-sim reading. The CLAIM rule and the ACTION rule are registered
+separately; both are the coordinator's.
+
+**CLAIM rule:**
+
+- **PRIMARY (p256, G1c − G1 at 256):**
+  - LB95 > 0 → **"corrected data is BETTER at 256 sims"**;
+  - else UB95 < +3 → **"EQUIVALENT at 256 sims: pool"** (worse also if UB95 < 0);
+  - else **NOT RESOLVED**.
+- The same rule on p64 is the labelled secondary reading.
+- Reads 1 and 2: E(s64c) and E(s256c), with D64 and D256 reported. They have no rule of their own.
+- A run with max-plies draws above 0.25 % holds every verdict (owner).
+
+**ACTION rule (the next step).** This follows the owner's "win/win": the new data is used either way.
+
+- **Unless p256 shows G1c WORSE (UB95 < 0)**, the follow-up is the **pooled generation**: both pools, each row used
+  once. It needs the mixed-rule override PR and its own short registration (below). This covers BETTER, EQUIVALENT
+  and NOT RESOLVED alike.
+- **If G1c is worse (UB95 < 0):** stop and do not pool. Unpick the bundle in this order:
+  1. the mirror rule first, because it can be separated in training alone on the SAME pool (a cheap retrain of G1c's
+     retarget with `--mirror-rule all`, no recollect);
+  2. only then the collect-side changes, (a) and (b), which need a recollect.
+
+**Power** (the half-widths scale from banked reads: G1's 64-sim SE 2.23 Elo at 3,200 units; the 256-sim read's
+half-width 7.1 at 1,000 units):
+
+| Leg | Expected half-width |
+|---|---|
+| p256 | ≈ 5.0 |
+| 64-sim legs | ≈ 5.5 at 8,000 games; ≈ 7.8 at 4,000 (early stop) |
+| s256c / s256g | ≈ 7.1 |
+| D (unpaired worst case) | ≈ 7.5–10 |
+
+For the primary:
+
+These figures use a half-width h = 5.0, so SE = h / 1.96 = 2.55. Reviewer B recomputed p256's half-width as 5.02.
+
+- P(LB95 > 0) = Φ((δ − h) / SE): **0.50 at a true +5, 0.88 at +8 and 0.975 at +10**. Reviewer B's numbers are
+  confirmed. The earlier 0.43 / 0.84 / 0.96 used a wider half-width (≈ 5.4) and are withdrawn.
+- **P(UB95 < +3) at a true 0 is only ≈ 0.22**, Φ((3 − h) / SE). At a true −3 it is ≈ 0.65 (corrected from 0.57).
+  Under no difference, the likely outcome is NOT RESOLVED.
+- The +3 bar is the coordinator's. Equivalence at +3 with 0.8 power at a true 0 needs h ≈ 2.1, which is ≈ 5.7× the
+  games (≈ 38 GPU-h at 256 sims; corrected from "≈ 4×, 27 GPU-h"). It is not bought here. The ACTION rule does not depend on resolving equivalence.
+
+## The pooled follow-up (the ACTION rule's default next step) and its cost
+
+**Named follow-up:** G1 + G1c pooled (not G2, which stays held pending the owner's A/B/C decision, PR #1723), one presentation of the union (≈ 5.0M rows), from the SL base, with G1's recipe;
+read against G1 at 256 with the same legs. It is **blocked as the code stands**:
+
+- `6fe291886` makes the trainer refuse mixed-rule pools: G1 is claimable and G1c is threefold.
+- The run_config pins on `repetition_draw` and `mirror_rule` would refuse the mix too.
+
+So the pooled run needs an explicit, reviewed mixed-pool override (a code PR) and an owner decision on mixing labels
+made under two game rules. Neither is built or decided here.
+
+## Confounds (every bundled change; none can be credited alone)
+
+1. (a) the in-tree repetition rule in the collect search, including the carried-tree revert, the renumbered-root
+   rebuild and the TT-donor refusal outside the root subtree.
+2. (b) the genuine-threefold game end, which also reaches the strict in-search TB probe (f1: the DTZ draw bound as a
+   value, no clock-99 claim at leaves).
+3. (d) no mirroring of castling-rights rows in training.
+4. The collect seed: 2026120441 vs G1's 2026113041. Different games and openings order; same book.
+5. **Code drift `d08b03adb` → PIN** that can touch rows or training:
+   - gumbel_c bucket padding sent as zero rows (`0eb771103`, `3d4477c6c`, `4b2c3e2a0`): padding rows only;
+   - the proven-root abandon (`65524c52c`);
+   - action-id and ledger strictness (`41c47a272`, `ba94f0c13`, `e253540c6`);
+   - `retain_samples=False` (`03f8e8ab9`);
+   - the trainer's resume and replay-identity work (`440ebf178` and follow-ups): bookkeeping;
+   - the sibling store (opt-in, unused);
+   - `q_spread_floor` now explicit at G1's implicit 1e-08;
+   - the zero-row W/D/L count (`b737f1653`): the PID's upload; not used by simple_rl.
+
+   **Checked, not row-affecting** (from reviewer B's walk of the drift):
+   - `63bdf434e`: the inference teardown-thread fix;
+   - `f841fb69b`, `bc0c089f9`, `23b40ce14`: UCI abandon / stop hooks in the tree code. They are opt-in
+     (`abandon_fn=None`) and the collect never passes them;
+   - `95386fc42`, `77a54e832`, `57884ff9d`: the new `syzygy_rescore_mode` key, at the legacy `last_wdl`, visible in
+     the dataclass diff;
+   - `b61be4c26`: a zero-row batch is accepted.
+
+   The manifests' settings diff is checked against an exact list, and the dataclass diff is banked.
+6. The counters PR (read-only counters; it cannot change a move).
+7. Reads are at the PIN under the corrected rules for both seats. G1's banked reads ran at other pins, rules and
+   openings, so they are context, not comparators.
+
+## Budget and timeline (per stage)
+
+| Stage | Where | Estimate | Basis |
+|---|---|---|---|
+| pilot + checks | GPU + CPU | ≈ 0.5 h | 8,000 games at G1's 22,900 games/h |
+| collect | GPU | **≈ 13.8 h** at G1's rate; HOLD above 20 h | G1 49,783 s active |
+| ckcollect … plan | CPU | ≈ 1.6 h | G1's step timestamps |
+| smoke, train | GPU | ≈ 1.4 h | G1: 0.35 h + 1.0 h |
+| panel, fits | GPU | ≈ 0.4 h | G1 |
+| bounds, bake | CPU | minutes | G1 |
+| **subtotal to `G1C_DONE`** | | **≈ 18 h** (≈ 16 GPU-h) | |
+| reads: p256 | GPU | ≈ 6.7 h | 256 sims ≈ 1,200 games/h (the depth read) |
+| reads: s256c + s256g | GPU | ≈ 6.7 h | same |
+| reads: three 64-sim legs | GPU | ≈ 2–3 h at 8,000 each, about half at 4,000 each (early stop) | 0.29 of a 256-sim chunk (the ladder's ratio); G1's 64-sim read ran about 9,500 games/h |
+| reads total | GPU | **≈ 15–17 h**; cap 20 GPU-h (72,000 s); the projection gate covers the three 256-sim legs from p256 chunk 0 | |
+
+**RAM:** the same floors as G1 and G2: 86 GiB before smoke and train (lib23's `ram_floor`), 58 GiB before each arena
+run, and 40 / 20 / 10 GiB free disk before collect / retarget / pilot.
+
+**Recovery:**
+
+- Every step is resumable (an exit of 0 is skipped).
+- The collect resumes at game granularity. On a resumed collect, the carried-tree counters cover only the final
+  attempt of each game-resumed process (`counter_coverage` in `ckcollect`). For the kept games, the evidence that
+  stands in is:
+  - the manifest's realised rules (settings and dataclasses). A resume must match the interrupted collect's plan,
+    every setting and the code identity, or `collect.py` refuses it (`_plan`);
+  - the pilot's complete counters under the same flags;
+  - the counters of the processes and attempts that did run.
+- A retarget dir from a failed attempt stops the launcher (85).
+- A PARTIAL arena run is set aside and replayed, never resumed.
+- Nothing writes into `FV/` or any other bank. G1's pool, G1's nets and G2's pool are read only.
+- The live deployment is untouched; no rollback concerns it.
+- To abandon: `touch G1C/run/STAGE_STOP`; the banked files stay.
+
+## Launch preconditions (the launcher is NOT launch-ready until all hold)
+
+1. **Stale-still-DRAW residue on carried trees.** In a5cbeb0d's fortress collect (`carried_summary.json`, 60 plies × 8
+   games per arm), the in-tree rule:
+   - read back rule 1 on all 60 calls;
+   - ran `repetition_walks` 421 times (any_twofold: 0);
+   - reverted 408 stale pre-root draw marks;
+   - left **72 of 480 still DRAW** after the call.
+
+   any_twofold kept all 217 of its stale marks. The precondition: **"the stale-still-DRAW residue is shown benign, or
+   the defect is fixed and reviewed"**.
+
+   **Status: MET (12-04).**
+   - **(i) Final counts.** a5cbeb0d's fortress collect ended with 480 stale marks: 408 reverted, and 72 kept. All 72
+     kept marks are genuine third occurrences, game over under both rules; `tree_invalidate_pre_root_twofold` keeps a
+     leaf that is terminal under the in-tree rule, by design. **0 marks were both kept and twofold.** The #1783
+     reviewer recomputed these counts independently and replayed the dumped node. The earlier "propagated proofs"
+     guess is withdrawn: the 72 were this threefold class, counted by a probe that had no threefold test.
+   - **(ii) Code reading and probe** by #1780's reviewer (PR #1780, comment 7424852579). Over 441 carried searches,
+     in_tree_twofold left 0 marks whose only cause is a pre-root twofold; the any_twofold control left 736. A
+     never-visited leaf cannot hold a mark.
+2. **MET.** #1780 merged as `ac4c9d2df`, a merge commit that contains `67626f7c5` unchanged
+   (`git merge-base --is-ancestor 67626f7c5 origin/main`). `git diff 67626f7c5 ac4c9d2df -- chess_anti_engine
+   scripts` is empty, so **the PIN stays `67626f7c5`**. The pin worktree is still clean
+   at `67626f7c5`, and its extensions were built at 15:51–15:52 on 12-04, before the dry chain ran on them.
+3. This record's PR is reviewed by a non-author.
+
+**Stamp (12-04, at PIN `67626f7c5`, re-stamped after the #1780 review notes and reviewer B's findings):**
+
+- `SHA256SUMS` sha256 `3c4700e1…e853`. It covers every bank file except `launch_g1c.sh`, `run/` and the smoke
+  output.
+- `launch_g1c.sh` sha256 `c080b329…c769`. It pins `SHA256SUMS`, G1's train manifest, and the PIN's
+  `fit_value_recal.py`, `retarget.py` and `learn.py`.
+- `launch_g1c_reads.sh` sha256 `d69f96e9…4ecc`, covered by `SHA256SUMS`.
+- Bank tests at this stamp: 50 pytest pass; **32 of 32 mutants killed**, including reviewer B's three survivors
+  (`carried_roots > 0` → `>= 0`, the settings `mirror_rule` check, `syzygy_outcome_mode` in the keep tuple) and the
+  new legs64-file and R1-split mutants; refusal harness 15 of 15.
+
+The bank is stamped, but **the final launch-ready line is withheld** until this record's PR is reviewed and merged.
+The operator writes `G1C_GO` only after that.
+
+## Launch (by the operator, after review; not by the author)
+
+```bash
+B=~/chess-artifacts/operations/rl-fv-g1c-20261204
+# 1. release the GPU for stage g1c (the operator's measured idle baseline), and authorise
+echo "g1c idle_mib=<MiB> $(date -Is)" >> $B/GPU_RELEASED_BY_OPERATOR
+echo "bundle=a,b,d" > $B/G1C_GO
+# 2. collect -> train -> bake (about 18 h)
+env -u CUDA_VISIBLE_DEVICES setsid nohup $B/launch_g1c.sh > $B/launch.out 2>&1 < /dev/null &
+# 3. after G1C_DONE: the reads (about 15-17 GPU-h, cap 20)
+echo "legs=p256,s256c,s256g,s64c,s64g,p64" > $B/READS_GO
+env -u CUDA_VISIBLE_DEVICES setsid nohup $B/launch_g1c_reads.sh > $B/reads.out 2>&1 < /dev/null &
+```
+
+Read `run/data_pilot.json` and `run/pilot_check.json` first (the take-effect and rate gates). The verdict comes from
+`run/reads/readout.json`, by the rule above, and is recorded in the same session as the readout.
