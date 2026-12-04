@@ -72,7 +72,8 @@ expectation; a negative point estimate would be a surprise.
   `default_rng([2026113051, pair_offset])`, the same stream for both legs at a chunk.
 - **Game end:** genuine threefold and the 50-move rule at clock 100 (`--draw-rule threefold`), then the arena's
   rule50-aware Syzygy adjudication (≤ 6 men, cursed wins are draws), both sides, every ply. 600-ply cap; an
-  unresolved game is `*`, not scored, counted (flag > 1 % per leg).
+  unresolved game is `*`, not scored, counted. Above 1 % per leg it is flagged in the readout; the flag is
+  report-only and does not void the verdict.
 - **Size:** 20 chunks of 200 pairs per leg (rows 0–3,999), **8,000 games per leg, 16,000 in all.** Chunks are
   interleaved SL c00, G1 c00, G1 c01, SL c01, SL c02, G1 c02, … (the leg order alternates), so a stop at any point
   leaves the legs balanced and clock drift falls on both.
@@ -83,10 +84,39 @@ expectation; a negative point estimate would be a surprise.
   and the EVAL split has 4,000. Repeating openings would replay near-identical games (lc0 is deterministic at one
   node), so it is not done.
 - **Wall time, expected:** the bank's 64 v 1 rung took 350 s from start to summary for 400 games (308 s of play), so
-  40 chunks are about **3.9 GPU-hours** (cap 6 h; stop and report at the cap).
-- **GPU and host gates at launch:** card memory ≤ 3,894 MiB and idle, no fast-volume launcher alive, host
-  MemAvailable ≥ 58 GiB. The bank measured 28–31.6 GB of 32 GB in use during a rung with these settings: a narrow
-  margin that leaves no room for a second GPU job.
+  40 chunks are about **3.9 GPU-hours**.
+- **GPU-time cap, registered: 6 h (21,600 s), enforced by the launcher.** Every chunk attempt's wall time (complete,
+  failed, timed out or stopped) is appended to `run/chunk_wall.tsv`. The sum is GPU time, accumulated across launches.
+  Before every chunk the launcher stops with exit 78 and a `CAP` line in `run/timeline.txt` once the sum reaches the
+  cap; a relaunch then refuses the same way. Because the check is before a chunk, the overrun is at most one chunk
+  (≤ the chunk timeout). Reaching the cap before chunk 20 makes the result "unread, insufficient evidence".
+- **Chunk timeout, registered: 1,200 s** (3.4× the expected 350 s). A chunk still running then gets TERM, and KILL
+  30 s later. It is treated as killed: the launcher moves its files into `run/aborted_<ts>_<chunk>/`, logs a
+  `TIMEOUT` line and exits 76. A relaunch replays the chunk from its first game. Nothing from a timed-out chunk is
+  kept. Two timeouts of the same chunk mean stop and report, not a third try.
+- **GPU memory, registered ceiling: 31,000 MiB total card memory** (desktop baseline included), on a 32,607 MiB card.
+  That leaves 1,607 MiB (4.9 %), about one more lc0 process's worth.
+  - During every chunk the launcher samples `nvidia-smi` every 3 s into `run/gpu_mem/<chunk>.csv` and writes the
+    chunk's peak to `run/chunk_wall.tsv` and the timeline.
+  - If the **first completed chunk** peaked above 31,000 MiB, or was not measured at all (fails closed), the launcher
+    stops with exit 77 and a `GPU-MEM` line before the next chunk. Every relaunch then refuses the same way until an
+    amendment changes the settings.
+  - Later chunks' peaks are recorded, not gated.
+  - The 11-21 bank's "28–31.6 GB" has no recorded unit. 31.6 GB is 30,136 MiB if decimal and 32,358 MiB if binary,
+    so that measurement sits either under or over this ceiling. If the run stops after c00, that is why. The obvious
+    remedy (eval max batch 4096 → 1024, which buys only CUDA-graph memory at ≤ 400 boards per call) would be an
+    amendment, applied to both legs.
+  - Samples 3 s apart can miss a shorter spike.
+- **What an OOM looks like:** a loud crash, never a silent fallback. Torch raises out-of-memory, or a dead lc0 makes
+  the next search raise `lc0 exited`. The driver exits ≠ 0 without a summary, the launcher logs the code and exits
+  with it, and the chunk is PARTIAL. The next launch refuses (87) until its files are moved into a new
+  `run/aborted_<ts>/`, and then replays it. One chunk (about 6 min) is lost.
+- **Nothing else may run on the card beside it**: no arena, no collect, no training, no game. The OOM victim can be a
+  co-tenant that starts mid-chunk, not this job. The idle gate (≤ 3,894 MiB and ≤ 5 % utilisation) is checked at
+  launch and before every chunk (with a 30 s grace for the previous chunk's release). A refusal prints the measured
+  value and the WSL processes holding `/dev/dxg`; Windows-side users are not visible from WSL. The Windows idle
+  baseline is about 3,700–3,830 MiB. The 4,975 MiB the review read was another agent's engine, not idle.
+- **Host gate:** MemAvailable ≥ 58 GiB at launch and before every chunk.
 
 ## The deciding yardstick (one command)
 
@@ -105,7 +135,8 @@ each leg's Elo the logistic map of its mean score over finished games; 95 % inte
 Applied only when all 20 chunks are complete in both legs (otherwise the readout's verdict is `INCOMPLETE`):
 
 - **contrast LB95 > 0 → "gain holds vs an independent reference";**
-- **contrast UB95 < 0 → "inverts: the +19.2 is ruler-specific";**
+- **contrast UB95 < 0 → "inverts: the +19.2 is ruler-specific"** (the readout prints "inverts: the self-play gain is
+  ruler-specific");
 - **else NOT RESOLVED, with the half-width.**
 
 If the run stops at the 6 h cap or by a yield before chunk 20, the record reports the balanced chunks read and their
@@ -143,10 +174,14 @@ interval and says "unread, insufficient evidence" unless the remaining chunks ar
 
 ## Recovery and yield
 
-- **Yield between chunks (within one chunk, ≈ 6 min):** `touch ~/chess-artifacts/operations/rl-g1-vs-bt4-20261203/run/STOP`.
-  The launcher checks it before every chunk and exits 80; nothing is lost.
+- **Yield between chunks:** `touch ~/chess-artifacts/operations/rl-g1-vs-bt4-20261203/run/STOP`. The launcher checks
+  it before every chunk and exits 80; nothing is lost. A chunk cannot outlast the 1,200 s timeout, so the yield comes
+  within one chunk by construction (about 6 min expected, 20.5 min at most).
+- **Custody, before every chunk:** a live fast-volume launcher (`fv.pid`, or any process whose argv[0] or argv[1] is
+  `launch_fv.sh`) stops the run with exit 83 and a `CUSTODY` line. So do the GPU-time cap (78), the memory ceiling
+  (77), the idle gate (8) and host RAM (89). Each check is logged.
 - **Yield now:** `kill -TERM $(cat …/run/bt4.pid)`. The launcher stops the chunk's driver, the driver reaps its lc0
-  processes, and the exit file records the code. The in-flight chunk has no summary, so it is PARTIAL: the next
+  processes, the attempt's wall time and peak are accounted, a `TERM` line is logged, and the exit file records 143. The in-flight chunk has no summary, so it is PARTIAL: the next
   launch refuses (exit 87) until its files are moved into a new `run/aborted_<ts>/`, then replays that chunk from its
   first game. A partial chunk's finished games are never kept (no survivorship).
 - **Resume:** relaunch the same launcher; complete chunks are skipped. The recorded `run/inputs.txt` (PIN, every
@@ -171,9 +206,22 @@ the pre-launch line below.
   docs). A
   detached worktree at the PIN has extensions built with the live `.venv` python (the launcher's) and the CPU python.
   If review changes code, the PIN, the worktree and the launcher's sha256 change together, and this line with them.
-- **Launcher** `BK/launch_bt4.sh` sha256 `4f00f480dbf58f22d0a182fd541f55724958a3f103912a763cd59141cbd7b9e4`;
-  `BK/SHA256SUMS` lists it and `BK/README.md`, and the launcher refuses if either differs.
-- **Refusal dry run** (a copy of the bank, fake `nvidia-smi` / meminfo through test seams honoured only with a
+- **Launcher** `BK/launch_bt4.sh` sha256 `e0fa31eeb8c15a4b4d3249672aab1b1e5715a90d66ca18ff12c925bd7e916cf3`
+  (after the review's FIX-THEN-MERGE: GPU-time cap, memory ceiling, per-chunk custody, chunk timeout, idle-refusal
+  detail). `BK/SHA256SUMS` lists it, `BK/README.md` and the two test scripts in `BK/tests/`; the launcher refuses if
+  any differs.
+- **Run-loop tests** (`BK/tests/loop_tests_bt4.sh`: a scratch copy of the launcher pointed at a stub driver, stub
+  `nvidia-smi` and stub PIN repo; no GPU): 26/26 checks pass.
+  - the cap reached across two launches (78);
+  - a first-chunk peak over the ceiling (77, a clean stop before chunk 2);
+  - a fast-volume launcher appearing mid-chunk (83 before the next chunk);
+  - a chunk timeout (76, files moved to `aborted_`, relaunch replays it);
+  - TERM mid-chunk (143, attempt accounted, relaunch 87);
+  - a full stub run.
+
+  Five mutants, one per fix, each killed. The TERM-handler mutant guards a bug the real-driver yield test found in
+  the first version of these fixes: the attempt was not accounted under `set -e`.
+- **Refusal dry run** (`BK/tests/dryrun_bt4.sh`, a copy of the bank, fake `nvidia-smi` / meminfo through test seams honoured only with a
   harness marker): 14 cases, each the expected exit (90 no GO, 82 seam outside the harness, 94 empty
   `CUDA_VISIBLE_DEVICES`, 93 bank file changed, 8 card busy, 89 host RAM, 81 STOP, 85 another bt4 launcher, 83 a
   fast-volume launcher, 86 outputs without inputs, 84 inputs differ, 87 a partial chunk; 0 when all pass, and 0 on a
@@ -182,6 +230,8 @@ the pre-launch line below.
   CPU lc0 with the same weights, through both legs, the readout and the done marker, exit 0. Two driver smokes covered
   the lc0 handshake (510 WDL / 510 DTZ, 1 node per move) and game end (a Syzygy win and a rule draw, scored by
   colour). The first PIN's smoke exposed the readout writing `NaN` when no game finished; fixed before this PIN.
-- **Yield now:** in smoke mode, `kill -TERM` of the launcher 7 s into a chunk gave exit 143 within 0.8 s with no lc0
-  or driver process left, and the chunk PARTIAL (refused on relaunch, exit 87, until moved aside).
+- **Yield now:** in smoke mode with the final launcher, `kill -TERM` 6 s into a chunk gave exit 143 within 0.8 s.
+  No lc0, driver or timeout process was left, the attempt was accounted in `chunk_wall.tsv`, and the chunk was PARTIAL
+  (refused on relaunch, exit 87, until moved aside). The full smoke with the final launcher completed both legs (173 s
+  and 168 s, GPU total 341 s), the readout and `BT4_DONE`.
   **Not proved:** GPU memory, speed, CUDA lc0 determinism, the CUDA-graph evaluator, a natural game end in real play.
