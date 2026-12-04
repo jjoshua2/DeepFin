@@ -163,10 +163,10 @@ Judged by `w9_check_a.json` [`4e8252c8`], `w9_check_b.json` [`15e302c6`], `w9_ch
   - fresh-eval max 15.7 ms against the 20 ms deadline;
   - control (window 6, `144ab050a`): 1 / 600.
 
-## Window 10 (12-04, 06:05–11:45 and later): the #1739 crash A/B, merged #1730 / #1733 re-measured, #1740 / #1749 / #1748 fixes, and the #1755 reproducer
+## Window 10 (12-04, 06:05–11:47): the #1739 crash A/B, merged #1730 / #1733 re-measured, #1740 / #1749 / #1748 fixes, and the #1755 reproducer
 
-**Where the text lives.** Window 10's account is in `~/chess-artifacts/operations/uci-gpu-window-20261203/WINDOW10.md` [`WINDOW10_STAMP`], with its own
-manifest `~/chess-artifacts/operations/uci-gpu-window-20261203/SHA256SUMS.w10` [`W10SUMS_STAMP`] (W10SUMS_COUNT files). `README.md` and `SHA256SUMS`
+**Where the text lives.** Window 10's account is in `~/chess-artifacts/operations/uci-gpu-window-20261203/WINDOW10.md` [`553c440d`], with its own
+manifest `~/chess-artifacts/operations/uci-gpu-window-20261203/SHA256SUMS.w10` [`3bb30ffe`] (936 files; it verifies). `README.md` and `SHA256SUMS`
 still hold the bytes stamped above.
 - **Why a separate file:** the coordinator first told the measurement agent to edit the stamped README. That edit was
   reverted, and both hashes are unchanged.
@@ -296,7 +296,7 @@ owner thread of the evaluator it replaces.
     wrappers (s01, W01–W04) and in **0 of 6** without them (s02–s04, U01–U03).
   - Toggle-built owners: 0 of 445.
   - The cells are tiny: counts only, no inference.
-- **Cores**, outside the bank, recomputed:
+- **Cores** from arms 1–3 (seven), kept outside the bank; sizes and sha256 recomputed:
 
   | core | bytes | sha256 |
   |---|---|---|
@@ -304,9 +304,56 @@ owner thread of the evaluator it replaces.
   | `arm2/W02/core.3493111` | 3,926,745,088 | `f270d7985473ff3a47fdfcd85e34e46ee87cd821db11e03adb4c0c371bced506` |
   | `arm2/W03/core.3504292` | 3,929,821,184 | `a6cb1f0c2821badbb2e244c069c7c1b7ceac30ea85477345bd116890db0da444` |
   | `arm2/W04/core.3515617` | 3,950,821,376 | `a0f1d88b97980516a281e493ba7d675e2cd324fe6381407d10bf1cbd7d11cc3f` |
+  | `arm3/D02/core.3544248` | 3,994,861,568 | `f9559c756d725fc8d7e2bc4fb3404b7b9558c33f5460b3cca1bb8e85bac8162e` |
+  | `arm3/D03/core.3550701` | 3,991,461,888 | `86c32255b38d7c05f14a90a56051378e7b56d131777058eb7f1dc7b987c66c71` |
+  | `arm3/D04/core.3556727` | 3,984,637,952 | `f375ae0fc31ee07e3cc0597f7066cf7d24452822b915626ae4ed60eb2b1ba156` |
 
-- **Arm 3** (`PYTHONMALLOC=debug`, exploratory): **ARM3_PENDING**, running at the time of writing. Its result will be
-  added here before this section is marked ready.
+- **W02's core, `info threads` only** (`w10r_core/gdb_W02_threads.txt` [`c23b4245`]): 25 threads. The old startup-built owner
+  is not present (it had exited), as in s01.
+- **Arm 3 (exploratory; a further coordinator amendment, ~11:45 EST).**
+  - **Design:** the same wrapped one-toggle sessions as arm 2, on `793b63b88`, with `PYTHONMALLOC=debug` in the
+    engine's environment (`w10r3/D01/session.json` [`082d715c`]). Stop rule: 3 deaths.
+  - **CPU pre-check:**
+    - Engine startup and one toggle under the debug hooks completed, rc 0 (`w10r3_cpu_check/uci.jsonl` [`f5546732`]).
+    - The positive control (an allocator call without the interpreter lock aborts under the hooks) is reported in
+      `WINDOW10.md`. Its output is not banked as a separate file.
+  - **Counts:**
+
+    | session | result |
+    |---|---|
+    | D01 | clean, rc 0 |
+    | D02, D03, D04 | died at the toggle, rc −11 |
+
+    That is 3 deaths in 4 sessions.
+  - **The debug hooks reported nothing** in any of the three deaths: no "allocator called without holding the GIL"
+    message, no bad-ID or freed-block report. Each was a plain `Fatal Python error: Segmentation fault`
+    (`w10r3/D02/stderr.log` [`accf669a`]).
+  - **Cell M was not run;** it was conditional on cell D having zero deaths.
+- **Arm 3 cores, read with gdb** (read-only, CPU; `w10r_core/gdb_D02.txt` [`436403c2`], `w10r_core/gdb_D02_pass2.txt` [`c2445323`],
+  `w10r_core/gdb_D03.txt` [`a994e630`], `w10r_core/gdb_D04.txt` [`88c92f5a`]):
+  - **All three:** the faulting thread is main, at `PyObject_GetAttr+37`, with `rbx` = 0xdddddddddddddddd. The object
+    read holds 0xdddddddddddddddf 0xdddddddddddddddd …, the debug allocator's fill for **freed** memory (0xDD).
+  - **D02:** the old startup-built owner thread (LWP 3544892) is **alive** at OS-thread exit, in this native stack:
+    `__call_tls_dtors` → torch `at::impl::ThreadLocalPythonObjects::~ThreadLocalPythonObjects` →
+    `c10::SafePyObject` dispose → `ConcretePyInterpreterVTable::decref` → `pybind11::gil_scoped_acquire` →
+    `PyEval_AcquireThread`, waiting for the interpreter lock that main holds.
+  - **D03 and D04:** the old owner (LWP 3551175, LWP 3557193) is not in the core; it had already exited.
+- **Combined first teardowns of a startup-built owner:**
+  - with main-thread Python activity in the join window (the wrappers): **7 crashes in 9 sessions** (s01, W01–W04,
+    D01–D04);
+  - without: **0 in 6** (s02–s04, U01–U03).
+
+  The wrappers amplify a fault that also exists without them: #1739's s031 died in the same join chain with no
+  wrappers (1 crash in 68 sessions).
+- **What this establishes:**
+  - main reads a freed Python object right after joining the startup-built owner;
+  - torch's thread-local destructor re-enters Python on the exiting owner thread in that window (seen in 1 of 3
+    cores, D02).
+- **What it does NOT establish:**
+  - which call frees the object that main is using;
+  - why only the startup-built owner is affected.
+- **Follow-up:** the facts are posted on #1755 (comment 7418028545). A fix PR is being commissioned, with this
+  reproducer as its acceptance test.
 
 ## Open issues and debts after window 10
 - **#1739:** the SIGSEGV after `quit` is not fixed by #1743. PR #1757 ("a clean quit leaves before any device-owner
