@@ -13,6 +13,7 @@ Devices are CPU evaluators; faults are injected by wrappers, as in
 """
 from __future__ import annotations
 
+import collections
 import sys
 import threading
 import time
@@ -555,20 +556,24 @@ def test_a_primary_stall_on_the_root_eval_moves_root_evals_to_the_pool(out) -> N
 # values that differ at bf16 rounding, so a net with two allowed root moves
 # near-tied at that precision keeps a different one in sequential halving. An
 # unseeded `_model()` drew such a net about 1 run in 100 (CI failed on PR
-# #1775's merge head); with `torch.manual_seed`, 2 of seeds 0-299 do (275, 294),
-# every time. Seed 0 is not near-tied.
+# #1775's merge head); with `torch.manual_seed` on torch 2.14 / CPU, 2 of seeds
+# 0-299 did (275, 294), every time -- an example, not a test: which seeds tie
+# depends on the torch build. Seed 0 is not near-tied there.
 _GUARD_SEED = 0
-_GUARD_NEAR_TIED_SEED = 275
 
 
-def _guarded_vs_unguarded_visits(seed: int) -> list[list[tuple[int, int]]]:
+def _guarded_vs_unguarded_visits(
+    seed: int, calls: dict[str, collections.Counter[str]] | None = None,
+) -> list[list[tuple[int, int]]]:
     torch.manual_seed(seed)
     model = _model()
 
-    def worker() -> SearchWorker:
+    def worker(counter: collections.Counter[str] | None) -> SearchWorker:
         from chess_anti_engine.inference_dispatcher import ThreadSafeGPUDispatcher
-        ev = ThreadSafeGPUDispatcher(DirectGPUEvaluator(
-            model, device="cpu", max_batch=64, use_amp=False, n_slots=2))
+        direct = DirectGPUEvaluator(model, device="cpu", max_batch=64, use_amp=False, n_slots=2)
+        if counter is not None:
+            _count_evaluator_calls(direct, counter)
+        ev = ThreadSafeGPUDispatcher(direct)
         return SearchWorker(
             ev, device="cpu",
             gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=96, add_noise=False),
@@ -579,7 +584,7 @@ def _guarded_vs_unguarded_visits(seed: int) -> list[list[tuple[int, int]]]:
     allowed = {int(move_to_index(chess.Move.from_uci(u), board)) for u in ("e2e4", "d2d4", "g1f3")}
     results = []
     for guard in (False, True):
-        w = worker()
+        w = worker(None if calls is None else calls["guarded" if guard else "unguarded"])
         try:
             w._ensure_root_eval_cached(board, None)
             runner = DeviceCallRunner("primary", bootstrap=False)
@@ -607,16 +612,30 @@ def test_guarded_primary_searchmoves_is_identical_to_the_unguarded_search() -> N
     assert sum(v for _, v in results[0]) > 0
 
 
-def test_a_near_tied_net_is_why_the_guarded_search_may_differ() -> None:
-    """Pins #1788's mechanism: on a net whose allowed root moves are near-tied
-    at bf16 precision, the guard's fp32 path keeps a different move in
-    sequential halving -- the same visit counts, permuted, the same total. If
-    this starts passing as equal (the guard gained the bf16 path, or the net
-    init changed), the comment above needs a new example, not a looser test."""
-    unguarded, guarded = _guarded_vs_unguarded_visits(_GUARD_NEAR_TIED_SEED)
-    assert unguarded != guarded
-    assert [a for a, _ in unguarded] == [a for a, _ in guarded]
-    assert sorted(v for _, v in unguarded) == sorted(v for _, v in guarded)
+def _count_evaluator_calls(inner: DirectGPUEvaluator, counter: collections.Counter[str]) -> None:
+    """Count, by method name, the primary's evaluate* calls (instance
+    attributes over the class methods)."""
+    for name in dir(DirectGPUEvaluator):
+        if not name.startswith("evaluate"):
+            continue
+        method = getattr(inner, name)
+
+        def counted(*a: Any, _m: Any = method, _n: str = name, **kw: Any) -> Any:
+            counter[_n] += 1
+            return _m(*a, **kw)
+        setattr(inner, name, counted)
+
+
+def test_the_guarded_search_evaluates_on_another_precision_path() -> None:
+    """Pins #1788's mechanism, whatever the net: the unguarded chunk reads the
+    primary's bf16 legal-policy / in-place paths, the guarded chunk only the
+    synchronous fp32 `evaluate_encoded` -- why a net near-tied at bf16
+    precision can visit differently through the guard."""
+    calls: dict[str, collections.Counter[str]] = {
+        "unguarded": collections.Counter(), "guarded": collections.Counter()}
+    _guarded_vs_unguarded_visits(_GUARD_SEED, calls)
+    assert set(calls["guarded"]) == {"evaluate_encoded"}, calls
+    assert any("bf16" in name for name in calls["unguarded"]), calls
 
 
 # ── 5. self-check ───────────────────────────────────────────────────────────
