@@ -136,7 +136,10 @@ def test_quit_with_a_stuck_search_says_why_and_with_what_status(monkeypatch) -> 
         else:
             real_print(*args, file=file, **kwargs)
 
-    monkeypatch.setattr(uci_main, "print", capture_print, raising=False)
+    # `_stderr_note` writes through the shared `uci.stderr_note` module.
+    from chess_anti_engine.uci import stderr_note as stderr_note_module
+
+    monkeypatch.setattr(stderr_note_module, "print", capture_print, raising=False)
     worker = _worker()
     entered, release = threading.Event(), threading.Event()
 

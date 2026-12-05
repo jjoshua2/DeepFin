@@ -32,6 +32,7 @@ from chess_anti_engine.tb import _tb_ext as real_tb_ext
 from chess_anti_engine.uci import tb_root
 from chess_anti_engine.uci.engine import Engine, EngineOptions
 from chess_anti_engine.uci.protocol import CmdSetOption, parse_command, set_uci_debug
+import chess_anti_engine.uci.search as search_module
 from chess_anti_engine.uci.search import SearchWorker
 from chess_anti_engine.uci.tb_probe_gate import SHORTCUT_THREAD_NAME, TbProbeGate
 from chess_anti_engine.uci.time_manager import Deadline
@@ -117,11 +118,15 @@ def _child_wdl(fen: str, uci: str) -> int:
         return tb.probe_wdl(board)
 
 
-def test_a_slow_probe_gives_way_and_the_searched_root_keeps_its_win(capture, held) -> None:
+def test_a_slow_probe_gives_way_and_the_searched_root_keeps_its_win(capture, held, monkeypatch) -> None:
     """Review E, B-1: the probe is held past its limit, the root is searched,
     and the searched answer keeps the table's WDL class (the leaves see the
     tables and the proven-won stop answers a proven child). The held probe
     keeps the engine's reservation (the fallback's table tier would skip)."""
+    # The production reserve (12 ms) is a minimal chunk on the 5090; this
+    # CPU test's first chunk under a loaded suite needs more, and the point
+    # here is the give-way, not the reserve's size (pinned by its own test).
+    monkeypatch.setattr(search_module, "_TB_SHORTCUT_RESERVE_MS", 150.0)
     engine, _ = _engine(move_overhead_ms=0)
     try:
         held.hold.set()
@@ -154,7 +159,8 @@ def test_a_probe_given_up_on_reports_its_numbers_late_on_stderr(capture, held, c
         n0 = len(capture.text().splitlines())
         _go(engine, "go movetime 200")
         lines, f, _best = _goes(capture, n0)
-        assert f is not None and f["outcome"] == "timeout", lines
+        assert f is not None, lines
+        assert f["outcome"] == "timeout", lines
         assert (f["root_probes"], f["dtz_lookups"]) == ("0", "0"), f
         held.release.set()
         deadline = time.monotonic() + 5.0
@@ -199,7 +205,8 @@ def test_a_late_line_never_holds_the_reservation(capture, held, monkeypatch, std
         n0 = len(capture.text().splitlines())
         _go(engine, "go movetime 200")
         _lines, f, _best = _goes(capture, n0)
-        assert f is not None and f["outcome"] == "timeout"
+        assert f is not None
+        assert f["outcome"] == "timeout"
         held.hold.clear()
         held.release.set()
         t0 = time.monotonic()
@@ -209,7 +216,8 @@ def test_a_late_line_never_holds_the_reservation(capture, held, monkeypatch, std
         n1 = len(capture.text().splitlines())
         _go(engine, "go movetime 300")
         _lines, g, _best = _goes(capture, n1)
-        assert g is not None and g["outcome"] == "answered", _lines
+        assert g is not None, _lines
+        assert g["outcome"] == "answered", _lines
     finally:
         held.release.set()
         engine.close()

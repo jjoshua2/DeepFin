@@ -11,7 +11,6 @@ and makes the v2 multi-GPU swap a local change.
 from __future__ import annotations
 
 import dataclasses
-import sys
 import threading
 from dataclasses import dataclass
 from collections.abc import Callable

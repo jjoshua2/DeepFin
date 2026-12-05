@@ -291,7 +291,8 @@ def test_a_slow_probe_at_a_short_clock_answers_its_line_on_time(capture, timed_c
     out_lines = capture.text().splitlines()
     best = [i for i, ln in enumerate(out_lines) if ln.startswith("bestmove ")]
     mine = [i for i, ln in enumerate(out_lines) if ln.startswith(_LINE)]
-    assert len(mine) == 1 and mine[0] < best[0], out_lines
+    assert len(mine) == 1, out_lines
+    assert mine[0] < best[0], out_lines
     assert _fields(out_lines[mine[0]])["outcome"] == "timeout", out_lines
     assert not [ln for ln in out_lines[best[0] + 1:] if not ln.startswith("info string")], out_lines
     err = [ln for ln in capsys.readouterr().err.splitlines() if ln.startswith(_LINE)]
