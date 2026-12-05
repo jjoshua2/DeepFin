@@ -2126,6 +2126,11 @@ _CALL_SITE_ARGS: dict[str, str] = {
         "yaml — and SHAPE_COVERAGE_NOTE says so, so a clean shape table is not "
         "read as covering it."
     ),
+    "value_exact_draw_out=exact_sub": (
+        "an OUTPUT list the runner fills (which returned values are proven "
+        "draws, #1777) -- runtime result, not a search knob; it changes "
+        "nothing the search does"
+    ),
     "allow_terminal_root_shortcuts=True": (
         "a literal: selfplay always allows them. Not config-derived, and it "
         "must not BECOME config-derived without landing on the shape"

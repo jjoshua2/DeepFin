@@ -339,7 +339,9 @@ def _start_gumbel_trailing_args(
 # finds the encode buffer full with the ROOT's Q (wrong-signed at odd depths)
 # instead of flushing, silently, whenever an evaluator cap binds; and it lacks
 # gumbel_buffer_full_flushes(), which this module reads after every search.
-_REQUIRED_MCTS_ABI = 11
+# Raised to 12 for batch_process_ply's exact_draw flags (#1777): selfplay passes
+# them on every ply, so a stale .so would die mid-collect on the argument count.
+_REQUIRED_MCTS_ABI = 12
 
 # Mirrors the VLOSS_MODE_* defines in _mcts_tree.c (205-206). LEGACY scores a
 # pending leaf as a loss (parallel-PUCT pessimism); VIRTUAL_MEAN scores it at
@@ -1119,6 +1121,21 @@ def _full_width_round0(
         remaining_per_board[i] = list(cands)
 
 
+def _value_is_proven_draw(tree: MCTSTree | None, rid: int, action: int | None, value: float) -> bool:
+    """Whether a root's returned value is a PROVEN draw (#1777): the root is
+    solved as a draw, or the value is the exact 0 of the returned move's child
+    and that child is solved as a draw (a repetition, a tablebase draw, a
+    stalemate). Solved status 2 is DRAW from either side's view."""
+    if tree is None or rid < 0:
+        return False
+    if tree.get_solved_status(rid) == 2:
+        return True
+    if action is None or int(action) < 0 or float(value) != 0.0:
+        return False
+    child = tree.find_child(rid, int(action))
+    return child >= 0 and tree.get_solved_status(child) == 2
+
+
 @torch.no_grad()
 @overload
 def run_gumbel_root_many_c(
@@ -1148,6 +1165,7 @@ def run_gumbel_root_many_c(
     witness_stop_fn: Callable[[], bool] | None = None,
     abandon_fn: Callable[[], bool] | None = None,
     root_stats_out: list[RootSearchStats | None] | None = None,
+    value_exact_draw_out: list[bool] | None = None,
     per_game_rng: Sequence[np.random.Generator] | None = None,
     per_game_root_full_width: Sequence[bool] | None = None,
     return_diagnostics: Literal[False] = False,
@@ -1182,6 +1200,7 @@ def run_gumbel_root_many_c(
     witness_stop_fn: Callable[[], bool] | None = None,
     abandon_fn: Callable[[], bool] | None = None,
     root_stats_out: list[RootSearchStats | None] | None = None,
+    value_exact_draw_out: list[bool] | None = None,
     per_game_rng: Sequence[np.random.Generator] | None = None,
     per_game_root_full_width: Sequence[bool] | None = None,
     return_diagnostics: Literal[True],
@@ -1215,6 +1234,7 @@ def run_gumbel_root_many_c(
     witness_stop_fn: Callable[[], bool] | None = None,
     abandon_fn: Callable[[], bool] | None = None,
     root_stats_out: list[RootSearchStats | None] | None = None,
+    value_exact_draw_out: list[bool] | None = None,
     per_game_rng: Sequence[np.random.Generator] | None = None,
     per_game_root_full_width: Sequence[bool] | None = None,
     return_diagnostics: bool = False,
@@ -1312,8 +1332,8 @@ def run_gumbel_root_many_c(
             "(missing the start_gumbel_sims root-scale args, the audit-W1 "
             "transposition-key fix, history-safe TT evaluation reuse, "
             "batch_process_ply's search_wdl draw-mode args, bound root history or "
-            "the ABI-10 dense CBoard cache / Hash footprint API, or the ABI-11 "
-            "buffer-full flush); "
+            "the ABI-10 dense CBoard cache / Hash footprint API, the ABI-11 "
+            "buffer-full flush, or the ABI-12 exact-draw search-WDL flags); "
             "rebuild the C "
             "extension: "
             "python3 scripts/build_production_extensions.py"
@@ -1391,6 +1411,13 @@ def run_gumbel_root_many_c(
         # arithmetic (terminal shortcut, solved root, unresolved witness)
         # keeps None, so no caller can mistake a one-hot proof for a search.
         root_stats_out[:] = [None] * n_boards
+    if value_exact_draw_out is not None:
+        # Opt-in observation (#1777): True where the returned value is a PROVEN
+        # draw -- the root is solved as a draw, the value is a solved-draw
+        # child's exact 0 (a repetition, a tablebase draw, a stalemate), or the
+        # pruned-draw fallback played an on-board draw. Filled after step 4.
+        value_exact_draw_out[:] = [False] * n_boards
+    _pruned_draw_played: set[int] = set()
     start_visits_by_board = [0] * n_boards
     prelude_visits = [0] * n_boards
     if n_boards == 0:
@@ -2632,11 +2659,21 @@ def run_gumbel_root_many_c(
                 probs_out[i], actions_out[i], values_out[i] = one_hot_root_policy(
                     min(_pruned), value=0.0,
                 )
+                _pruned_draw_played.add(i)
                 # The returned row is no longer the completed-Q arithmetic the
                 # statistics describe (the draw is not a searched child), so
                 # they are withdrawn, like every other exact shortcut's.
                 if root_stats_out is not None:
                     root_stats_out[i] = None
+
+    if value_exact_draw_out is not None:
+        for i in range(n_boards):
+            if _tree_for_board is not None and _rid_for_board is not None:
+                _xtree, _xrid = _tree_for_board[i], _rid_for_board[i]
+            else:
+                _xtree, _xrid = tree, root_ids[i]
+            value_exact_draw_out[i] = i in _pruned_draw_played or _value_is_proven_draw(
+                _xtree, _xrid, actions_out[i], values_out[i])
 
   # Build legal masks
     legal_masks_out: list[np.ndarray] = []

@@ -427,6 +427,23 @@ def search_value_wdl(q: np.ndarray, draw: np.ndarray) -> np.ndarray:
     return np.stack([(1.0 - d + q) / 2.0, d, (1.0 - d - q) / 2.0], axis=-1)
 
 
+def repair_proven_draw_search_wdl(wdl: np.ndarray, flag: np.ndarray) -> int:
+    """Store draw mass 1 on rows whose search value is an exact draw (#1777).
+
+    A root whose search value is a PROVEN draw (a repetition, a tablebase draw,
+    a stalemate child, a solved-draw root) has q exactly 0. Collects before
+    the fix stored such a row's search WDL as the net's raw draw mass with the
+    rest split evenly, e.g. (0.50, 0.0004, 0.50) -- a coin flip, not a draw --
+    and the survivor-Q value source rebuilds the same split from the net's
+    draw. Both show as W == L exactly with D < 1; an unsolved search value is
+    essentially never exactly 0. In place; returns the number of rows changed.
+    """
+    w = np.asarray(wdl)
+    exact = (np.asarray(flag) > 0) & (w[:, 0] == w[:, 2]) & (w[:, 1] < 1.0)
+    wdl[exact] = np.asarray((0.0, 1.0, 0.0), dtype=wdl.dtype)
+    return int(exact.sum())
+
+
 PRIOR_MIX_CHUNK_ROWS = 8192
 
 
@@ -459,6 +476,13 @@ def prepare_targets(rows: dict[str, np.ndarray], settings: TrainSettings,
         info["value_from_survivor_q"] = int(has.sum())
         info["value_fallback_stored_search_wdl"] = int((~has & (flag > 0)).sum())
         info["value_without_search_target"] = int((flag == 0).sum())
+    if float(settings.w_wdl) > 0 and settings.search_wdl_frac() > 0 and n and "search_wdl" in out:
+        # Only when the search value is trained: an outcome-only recipe never
+        # reads search_wdl, so its rows are left byte-identical.
+        wdl = np.asarray(out["search_wdl"], dtype=np.float32).copy()
+        flag = np.asarray(out.get("has_search_wdl", np.zeros(n)), dtype=np.uint8)
+        info["value_search_exact_draw_repaired"] = repair_proven_draw_search_wdl(wdl, flag)
+        out["search_wdl"] = wdl
     lam = float(settings.policy_prior_mix)
     if lam < 1.0 and n:
         policy = np.asarray(out.get("has_policy", np.ones(n)), dtype=bool)

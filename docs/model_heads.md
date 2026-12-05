@@ -148,6 +148,19 @@ its D axis, in the default mode, is not:
   `w = 0.72`. Both twins therefore clamp `W` to `[0, 1 − D]` **in float32**,
   which also makes them agree BITWISE rather than to a tolerance.
 
+**A proven draw stores (0, 1, 0) in either mode (#1777).** When the search's
+returned value is a proven draw -- the root is solved as a draw, the returned
+move's child is solved as a draw (a repetition, a genuine threefold, a
+tablebase draw, a stalemate) with its exact 0, or the pruned-draw fallback
+played an on-board draw -- the compiled search reports it
+(`run_gumbel_root_many_c(value_exact_draw_out=...)`) and both recorders store
+draw mass 1. Before, such a row stored the net's draw guess with the rest split
+W = L around q = 0 (e.g. `(0.50, 0.0004, 0.50)`). Rows written before the fix
+keep that encoding; the simple-RL learner repairs them at load (W == L exactly
+with D < 1 -> (0, 1, 0)) only when the search value is trained
+(`learn.repair_proven_draw_search_wdl`). The distributed replay path does not
+repair them.
+
 ⚑ **What `parametric_q` gives up.** `cp_to_wdl`'s own draw mass is that same
 function of its own q, so under this mode BOTH the SF component and the search
 component carry `D = D(q_component)` on one shared curve: the trained target's

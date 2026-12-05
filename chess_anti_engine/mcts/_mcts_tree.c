@@ -6589,7 +6589,8 @@ static PyTypeObject MCTSTreeType = {
  *                   df_enabled, df_q_weight, df_pol_scale, df_min, df_slope,
  *                   [input_history_lc0_root, n_extra, with_relations,
  *                    df_norm_scale, df_norm_slope, df_norm_clip,
- *                    swdl_draw_mode, swdl_cp_slope, swdl_cp_draw_width])
+ *                    swdl_draw_mode, swdl_cp_slope, swdl_cp_draw_width,
+ *                    exact_draw])
  *   -> (sample_x, sample_probs, sample_wdl_net, sample_wdl_search,
  *       sample_priority, sample_priority_policy_kl, sample_priority_q_delta,
  *       sample_keep_prob, sample_legal_mask,
@@ -6617,14 +6618,20 @@ static PyObject *py_batch_process_ply(PyObject *self, PyObject *args) {
      * every existing caller keeps the original arithmetic bit-for-bit. */
     int swdl_draw_mode = SWDL_DRAW_NET_RAW;
     double swdl_cp_slope = 0.0, swdl_cp_draw_width = 0.0;
+    /* Per-row "the search value is a PROVEN draw" flags (#1777), uint8, or
+     * None. A flagged row stores search WDL (0, 1, 0) in either draw mode:
+     * a repetition / tablebase / stalemate draw is a certain draw, not the
+     * net's raw draw mass with the rest split W/L around q = 0. */
+    PyObject *exact_draw_obj = Py_None;
 
-    if (!PyArg_ParseTuple(args, "OOOOOOidddd|iiidddidd",
+    if (!PyArg_ParseTuple(args, "OOOOOOidddd|iiidddiddO",
                           &cboards_list, &pol_obj, &wdl_obj, &actions_obj,
                           &values_obj, &mcts_probs_obj,
                           &df_enabled, &df_q_weight, &df_pol_scale, &df_min, &df_slope,
                           &input_history_lc0_root, &n_extra, &with_relations,
                           &df_norm_scale, &df_norm_slope, &df_norm_clip,
-                          &swdl_draw_mode, &swdl_cp_slope, &swdl_cp_draw_width))
+                          &swdl_draw_mode, &swdl_cp_slope, &swdl_cp_draw_width,
+                          &exact_draw_obj))
         return NULL;
     if (swdl_draw_mode != SWDL_DRAW_NET_RAW &&
         swdl_draw_mode != SWDL_DRAW_PARAMETRIC_Q) {
@@ -6682,10 +6689,12 @@ static PyObject *py_batch_process_ply(PyObject *self, PyObject *args) {
     PyArrayObject *act_arr = FROMANY_1D(actions_obj, NPY_INT32);
     PyArrayObject *val_arr = FROMANY_1D(values_obj, NPY_FLOAT64);
     PyArrayObject *probs_arr = FROMANY_2D(mcts_probs_obj, NPY_FLOAT32);
+    PyArrayObject *exact_arr = exact_draw_obj == Py_None ? NULL : FROMANY_1D(exact_draw_obj, NPY_UINT8);
 
-    if (!pol_arr || !wdl_arr || !act_arr || !val_arr || !probs_arr) {
+    if (!pol_arr || !wdl_arr || !act_arr || !val_arr || !probs_arr ||
+        (exact_draw_obj != Py_None && !exact_arr)) {
         Py_XDECREF(pol_arr); Py_XDECREF(wdl_arr); Py_XDECREF(act_arr);
-        Py_XDECREF(val_arr); Py_XDECREF(probs_arr);
+        Py_XDECREF(val_arr); Py_XDECREF(probs_arr); Py_XDECREF(exact_arr);
         return NULL;
     }
 
@@ -6717,6 +6726,10 @@ static PyObject *py_batch_process_ply(PyObject *self, PyObject *args) {
         PyErr_SetString(PyExc_ValueError, "values too short");
         goto fail;
     }
+    if (exact_arr && PyArray_DIM(exact_arr, 0) < n) {
+        PyErr_SetString(PyExc_ValueError, "exact_draw too short");
+        goto fail;
+    }
     if (PyArray_DIM(probs_arr, 0) < n || PyArray_DIM(probs_arr, 1) != 4672) {
         PyErr_SetString(PyExc_ValueError, "mcts_probs must have shape (>=n, 4672)");
         goto fail;
@@ -6728,6 +6741,7 @@ static PyObject *py_batch_process_ply(PyObject *self, PyObject *args) {
     const int32_t *actions = (const int32_t *)PyArray_DATA(act_arr);
     const double *values = (const double *)PyArray_DATA(val_arr);
     const float *mcts_probs = (const float *)PyArray_DATA(probs_arr);
+    const uint8_t *exact_draw = exact_arr ? (const uint8_t *)PyArray_DATA(exact_arr) : NULL;
     /* n is the game/slot batch size (can be 512), not a per-node legal count.
      * Only range-check each played action's policy index. */
     if (!validate_policy_index_values(actions, n)) goto fail;
@@ -6958,6 +6972,12 @@ static PyObject *py_batch_process_ply(PyObject *self, PyObject *args) {
             wdl_search_out[i * 3 + 1] = d_raw;
             wdl_search_out[i * 3 + 2] = rem - w_search;
         }
+        if (exact_draw && exact_draw[i]) {
+            /* A proven draw (#1777): draw mass 1, in both modes. */
+            wdl_search_out[i * 3 + 0] = 0.0f;
+            wdl_search_out[i * 3 + 1] = 1.0f;
+            wdl_search_out[i * 3 + 2] = 0.0f;
+        }
         if (!isfinite(wdl_search_out[i*3]) || !isfinite(wdl_search_out[i*3+1]) || !isfinite(wdl_search_out[i*3+2])) {
             wdl_search_out[i * 3 + 0] = 0.0f;
             wdl_search_out[i * 3 + 1] = 1.0f;
@@ -6994,7 +7014,7 @@ static PyObject *py_batch_process_ply(PyObject *self, PyObject *args) {
     free(boards);
 
     Py_DECREF(pol_arr); Py_DECREF(wdl_arr); Py_DECREF(act_arr);
-    Py_DECREF(val_arr); Py_DECREF(probs_arr);
+    Py_DECREF(val_arr); Py_DECREF(probs_arr); Py_XDECREF(exact_arr);
 
     if (with_relations)
         return Py_BuildValue("(NNNNNNNNNNNNN)",
@@ -7009,7 +7029,7 @@ static PyObject *py_batch_process_ply(PyObject *self, PyObject *args) {
 fail:
     free(boards);   /* NULL-safe */
     Py_XDECREF(pol_arr); Py_XDECREF(wdl_arr); Py_XDECREF(act_arr);
-    Py_XDECREF(val_arr); Py_XDECREF(probs_arr);
+    Py_XDECREF(val_arr); Py_XDECREF(probs_arr); Py_XDECREF(exact_arr);
     return NULL;
 }
 
@@ -7690,13 +7710,15 @@ static PyMethodDef module_methods[] = {
      "df_enabled, df_q_w, df_pol_s, df_min, df_slope, "
      "[input_history_lc0_root, n_extra, with_relations, "
      "df_norm_scale, df_norm_slope, df_norm_clip, "
-     "swdl_draw_mode, swdl_cp_slope, swdl_cp_draw_width]) -> tuple of arrays. "
+     "swdl_draw_mode, swdl_cp_slope, swdl_cp_draw_width, exact_draw]) -> tuple of arrays. "
      "df_norm_scale > 0 divides difficulty by it before the keep clamp and "
      "uses df_norm_slope in place of df_slope; 0 = original arithmetic. "
      "swdl_draw_mode selects the stored search_wdl draw channel: "
      "SWDL_DRAW_NET_RAW (0, default, bit-identical) or SWDL_DRAW_PARAMETRIC_Q "
      "(1), which builds the whole triple from the searched q through the "
-     "cp-logistic curve given by swdl_cp_slope/swdl_cp_draw_width."},
+     "cp-logistic curve given by swdl_cp_slope/swdl_cp_draw_width. "
+     "exact_draw (uint8 per row, or None): a flagged row's search value is a "
+     "proven draw and stores search WDL (0, 1, 0) in either mode (#1777)."},
     {"batch_compute_relations", py_batch_compute_relations, METH_VARARGS,
      "batch_compute_relations(cboards, out[N,5,64,64] u8) -> None. "
      "Dynamic board-relation matrices; GIL released."},
@@ -7782,8 +7804,11 @@ PyMODINIT_FUNC PyInit__mcts_tree(void) {
      * 11 = buffer-full flush-and-resume + gumbel_buffer_full_flushes(). ABI 10
      * backs a leaf that finds the encode buffer full with the ROOT's Q
      * (wrong-signed at every odd depth) whenever an evaluator cap binds: a
-     * silent, data-affecting semantic, so stale binaries must fail fast. */
-    if (PyModule_AddIntConstant(m, "ABI_VERSION", 11) < 0) {
+     * silent, data-affecting semantic, so stale binaries must fail fast.
+     * 12 = batch_process_ply's optional exact_draw flags (#1777): a proven-draw
+     * row stores search WDL (0, 1, 0). Selfplay passes them on every ply, so a
+     * stale .so would raise "takes at most 20 arguments" mid-collect. */
+    if (PyModule_AddIntConstant(m, "ABI_VERSION", 12) < 0) {
         Py_DECREF(m);
         return NULL;
     }
