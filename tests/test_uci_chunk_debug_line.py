@@ -28,6 +28,9 @@ from chess_anti_engine.uci.protocol import parse_command, set_uci_debug
 from chess_anti_engine.uci.search import (
     SearchResult,
     SearchWorker,
+    _CHUNK_LOG_HEAD,
+    _CHUNK_LOG_TAIL,
+    _ChunkLog,
     _ChunkRecord,
     chunk_debug_line,
 )
@@ -65,25 +68,30 @@ def _chunk(field: str) -> tuple[int, int, float, float, str]:
 # -- the line itself ----------------------------------------------------------------
 
 
-def _records(origin: float) -> list[_ChunkRecord]:
+def _records(origin: float, deadline: Deadline) -> _ChunkLog:
     # Three chunks from the go's origin: [5, 25), [26, 60), [61, 140) ms.
     def at(ms: float) -> float:
         return origin + ms / 1000.0
-    return [
+    log = _ChunkLog(deadline.expires_at)
+    for rec in (
         _ChunkRecord(at(5), at(25), 64, 64, 20.0),
         _ChunkRecord(at(26), at(60), 128, 128, None),
         _ChunkRecord(at(61), at(140), 256, 200, 70.0),
-    ]
+    ):
+        log.append(rec)
+    return log
 
 
 def test_the_chunk_in_flight_at_the_deadline_and_at_stop() -> None:
     origin = 1000.0
-    recs = _records(origin)
+    deadline = Deadline(40, now=origin)
     f = _fields(chunk_debug_line(
-        recs, Deadline(40, now=origin), stop_at=origin + 0.010, now=origin + 0.142,
-        reason="time",
+        _records(origin, deadline), deadline, stop_at=origin + 0.010, now=origin + 0.142,
+        reason="time", path="gumbel",
     ))
     assert f["n"] == "3"
+    assert f["elided"] == "0"
+    assert f["path"] == "gumbel"
     assert f["deadline_ms"] == "40.0"
     assert f["stop_ms"] == "10.0"
     assert f["end_ms"] == "142.0"
@@ -101,8 +109,9 @@ def test_the_chunk_in_flight_at_the_deadline_and_at_stop() -> None:
 ])
 def test_a_moment_outside_every_chunk_is_named(at_ms: float, expected: str) -> None:
     origin = 50.0
+    deadline = Deadline(None, now=origin)
     f = _fields(chunk_debug_line(
-        _records(origin), Deadline(None, now=origin), stop_at=origin + at_ms / 1000.0,
+        _records(origin, deadline), deadline, stop_at=origin + at_ms / 1000.0,
         now=origin + 0.300, reason=None,
     ))
     assert f["at_stop"] == expected
@@ -113,8 +122,9 @@ def test_a_moment_outside_every_chunk_is_named(at_ms: float, expected: str) -> N
 
 def test_a_deadline_that_has_not_passed_names_no_chunk() -> None:
     origin = 7.0
+    deadline = Deadline(500, now=origin)
     f = _fields(chunk_debug_line(
-        _records(origin), Deadline(500, now=origin), stop_at=None, now=origin + 0.142,
+        _records(origin, deadline), deadline, stop_at=None, now=origin + 0.142,
         reason="external",
     ))
     assert f["deadline_ms"] == "500.0"
@@ -124,9 +134,39 @@ def test_a_deadline_that_has_not_passed_names_no_chunk() -> None:
 
 
 def test_no_chunk_at_all() -> None:
-    f = _fields(chunk_debug_line([], Deadline(10, now=0.0), stop_at=0.005, now=0.02, reason=None))
+    f = _fields(chunk_debug_line(_ChunkLog(None), Deadline(10, now=0.0), stop_at=0.005, now=0.02,
+                                 reason=None))
     assert f["n"] == "0"
     assert f["at_deadline"] == f["at_stop"] == f["last"] == f["longest"] == f["all"] == "none"
+
+
+def test_the_log_and_the_line_stay_bounded_on_a_long_search() -> None:
+    """Review C, F1 on #1801: 20,000 chunks made a 435 KB line, composed on
+    the answer path. The log keeps the first and last chunks, the longest and
+    the one in flight at the deadline; `n` stays exact."""
+    origin = 0.0
+    n = 10_000
+    # 1 ms chunks back to back; the deadline passes inside chunk 5,000 (elided),
+    # chunk 7,000 is the longest (elided too).
+    deadline = Deadline(5000, now=origin)
+    log = _ChunkLog(deadline.expires_at)
+    t = origin
+    for k in range(n):
+        start = origin + k * 0.001 + 0.0001 + (0.049 if k > 7000 else 0.0)
+        t = start + (0.050 if k == 7000 else 0.001)
+        log.append(_ChunkRecord(start, t, 16, 16, 1.0))
+    line = chunk_debug_line(log, deadline, stop_at=origin + 3.0005, now=t, reason="external")
+    f = _fields(line)
+    assert len(line) < 2500
+    assert f["n"] == str(n)
+    assert f["elided"] == str(n - _CHUNK_LOG_HEAD - _CHUNK_LOG_TAIL)
+    kept = f["all"].split(";")
+    assert len(kept) == _CHUNK_LOG_HEAD + _CHUNK_LOG_TAIL + 1
+    assert kept[_CHUNK_LOG_HEAD] == "..."
+    assert _chunk(f["at_deadline"])[2] == pytest.approx(4999.1)  # kept although elided
+    assert _chunk(f["longest"])[3] == pytest.approx(50.0)
+    assert f["at_stop"] == "elided"
+    assert f["last"] == kept[-1]
 
 
 # -- the search records its chunks ---------------------------------------------------
@@ -322,3 +362,35 @@ def test_a_real_search_prints_one_line_before_its_answer(timed_out: _TimedOut) -
     f = _fields(out[chunk[0]])
     assert int(f["n"]) >= 1
     assert sum(_chunk(c)[1] for c in f["all"].split(";")) == 200
+
+
+def test_a_silenced_searchs_line_goes_to_stderr_marked_late(
+    capsys: pytest.CaptureFixture[str], timed_out: _TimedOut,
+) -> None:
+    """Review C, F2 on #1801: the watchdog answers a go whose search is still
+    in a slow chunk (the tail #1787 measures). The search thread's chunk line
+    is not dropped: it goes to stderr marked `late=1 gen=… mono_ms=…`, and
+    stdout gets no chunk line at all (nothing after the bestmove)."""
+    engine = Engine(_worker(_SlowAfterRoot(0.3), chunk=16), options=EngineOptions())
+    set_uci_debug(True)
+    try:
+        engine.dispatch(parse_command("position startpos"))
+        n0 = len(timed_out.stamps)
+        engine.dispatch(parse_command("go movetime 50"))
+        assert timed_out.wait_bestmove_after(n0) is not None
+        thread = engine._search_thread
+        if thread is not None:
+            thread.join(10)
+        out = [ln for _, ln in timed_out.stamps[n0:]]
+    finally:
+        engine.close()
+    assert "deadline watchdog" in "\n".join(out), out
+    assert not [ln for ln in out if ln.startswith(PREFIX)], out
+    err = [ln for ln in capsys.readouterr().err.splitlines() if ln.startswith(PREFIX)]
+    assert len(err) == 1, err
+    f = _fields(err[0])
+    assert f["late"] == "1"
+    assert int(f["gen"]) >= 1
+    assert float(f["mono_ms"]) > 0.0
+    assert int(f["n"]) >= 1
+    assert float(f["end_ms"]) > float(f["deadline_ms"])

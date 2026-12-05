@@ -78,6 +78,7 @@ from .search import (
     GO_DEPTH_ZERO,
     SearchResult,
     SearchWorker,
+    _stderr_line_bounded,
     unsearched_mate_in_one,
 )
 from .time_manager import (
@@ -3889,7 +3890,17 @@ class Engine:
   # Gate the emit: if a newer `go` has started, our result is stale
   # and the new search owns bestmove. Silently drop.
         if not self._claim_answer(gen):
-            return  # a newer go, quit, `stop`'s parked answer or the watchdog owns it
+            # A newer go, quit, `stop`'s parked answer or the watchdog owns it.
+            # The chunk line still matters (the watchdog's gos are the tail
+            # #1787 measures): stderr, marked late, never after the bestmove
+            # on stdout (review C on #1801, as #1792's shortcut line).
+            # The marker goes up front: the helper truncates long lines.
+            if chunk_line is not None:
+                _stderr_line_bounded(chunk_line.replace(
+                    "chunks ",
+                    f"chunks late=1 gen={gen} mono_ms={time.monotonic() * 1000.0:.3f} ", 1,
+                ))
+            return
         self._watchdog.disarm(gen)
         with _answer_owner():
             if chunk_line is not None:
