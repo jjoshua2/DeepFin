@@ -227,9 +227,8 @@ def test_growth_rate_is_dropped_on_any_reset_and_on_a_hash_change() -> None:
     assert w._recent_visits_per_ms == 0.0
 
     _rerooted(w, hash_fraction=0.3)
-    w.set_num_threads(2)
+    w.set_vloss_weight(w._vloss_weight + 1)  # (was Threads; the walker pool is deleted, #1786)
     assert w._recent_visits_per_ms == 0.0
-    w.set_num_threads(1)
 
 
 def test_ucinewgame_drops_the_growth_rate() -> None:

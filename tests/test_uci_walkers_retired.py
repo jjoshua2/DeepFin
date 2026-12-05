@@ -13,7 +13,7 @@ from __future__ import annotations
 import sys
 import threading
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from unittest.mock import MagicMock
 
 import chess
@@ -211,7 +211,7 @@ def test_the_programmatic_walker_routes_refuse() -> None:
         EngineOptions(search_walkers=2)
     for kw in ({"n_walkers": 2}, {"n_walkers": 1}, {"walker_gather": 8}):
         with pytest.raises(TypeError):
-            SearchWorker(_evaluator(), device="cpu", **kw)  # pyright: ignore[reportCallIssue]
+            cast(Any, SearchWorker)(_evaluator(), device="cpu", **kw)
 
 
 def test_no_walker_path_or_class_is_left() -> None:
