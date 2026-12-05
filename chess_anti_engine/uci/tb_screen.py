@@ -43,14 +43,24 @@ THREAD_NAME = "tb-screen"
 OrderFn = Callable[[chess.Board, Sequence[chess.Move]], "list[chess.Move] | None"]
 
 
+def screen_key(board: chess.Board) -> tuple[str, tuple[str, ...]]:
+    """What a screen is about: the position with its history (the threefold
+    check of a keeping win reads it), as the shortcut's record key
+    (`search._tb_root_key`) without `searchmoves` and ponder (the screen
+    classes every legal move; its readers intersect) or the table epoch (an
+    epoch bump drops the screen)."""
+    return board.fen(), tuple(m.uci() for m in board.move_stack)
+
+
 class TbScreen:
     """One root's screen. Start with `start`; read `restrict`; `cancel` when
     the next root's shortcut begins (the helper ends after its current
-    look-up). ``key`` is the root's FEN (clock included)."""
+    look-up, and publishes nothing more). ``key`` is `screen_key` of the
+    root."""
 
     def __init__(self, board: chess.Board, tb_root: RootTablebase, order: OrderFn | None = None) -> None:
         self.board = board.copy()
-        self.key = board.fen()
+        self.key = screen_key(board)
         self._tb_root = tb_root
         self._order = order
         self._lock = threading.Lock()
@@ -69,7 +79,13 @@ class TbScreen:
         return self
 
     def cancel(self) -> None:
-        self._cancel.set()
+        # Under the publication lock: once this returns, the helper adds
+        # nothing (it re-checks the flag under the same lock).
+        with self._lock:
+            self._cancel.set()
+
+    def matches(self, board: chess.Board) -> bool:
+        return screen_key(board) == self.key
 
     def _status(self, board: chess.Board) -> int | None:
         if board.is_checkmate():
@@ -82,6 +98,8 @@ class TbScreen:
         try:
             root = self._status(self.board)
             with self._lock:
+                if self._cancel.is_set():
+                    return
                 self.root_status = root
             if root not in (1, 2):
                 return
@@ -105,6 +123,8 @@ class TbScreen:
                 if keep and root == 1 and hands_back_a_threefold(self.board, move):
                     continue
                 with self._lock:
+                    if self._cancel.is_set():
+                        return  # another root's shortcut began meanwhile
                     if keep:
                         self.keeping.append(move.uci())
                     else:
@@ -124,7 +144,7 @@ class TbScreen:
         known (``why`` = ``keeping``); else the legal moves minus the refuted
         ones (``unrefuted``) while one remains; else ``legal`` unchanged
         (``none``)."""
-        if board.fen() != self.key:
+        if not self.matches(board):
             return list(legal), "none"
         with self._lock:
             keeping = [m for m in self.keeping if m in legal]
@@ -139,7 +159,7 @@ class TbScreen:
     def refutes(self, board: chess.Board, move: str) -> bool:
         """True when ``move`` from ``board`` (the screened root) is known to
         drop its class."""
-        if board.fen() != self.key:
+        if not self.matches(board):
             return False
         with self._lock:
             return move in self.refuted

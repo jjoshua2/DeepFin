@@ -3012,7 +3012,7 @@ class SearchWorker:
             # Only this root's own probe may ever be adopted or reused.
             self._tb_inflight = previous if previous is not None and previous.key == key else None
             screen = self._tb_screen
-            if screen is not None and screen.key != board.fen():
+            if screen is not None and not screen.matches(board):
                 screen.cancel()  # another root: its helper ends after its current look-up
                 self._tb_screen = None
         if bounded and not tb_root.could_answer(board):
@@ -3143,7 +3143,7 @@ class SearchWorker:
         for it is already running or done. Never raises: the screen is a
         safety net for the unsearched answers, not part of the search."""
         screen = self._tb_screen
-        if screen is not None and screen.key == board.fen():
+        if screen is not None and screen.matches(board):
             return
         try:
             self._tb_screen = TbScreen(board, tb_root, self._prior_order).start()
@@ -3178,7 +3178,7 @@ class SearchWorker:
         """The screen's state for a `debug on` line, or None (no screen of
         ``board``)."""
         screen = self._tb_screen
-        if screen is None or screen.key != board.fen():
+        if screen is None or not screen.matches(board):
             return None
         return screen.describe()
 
@@ -3502,7 +3502,7 @@ class SearchWorker:
         if allowed is not None and not allowed:
             return None
         screen = self._tb_screen
-        if screen is not None and screen.key == board.fen():
+        if screen is not None and screen.matches(board):
             # The give-up screen (#1795): never a move it has shown to drop
             # the root's tablebase class; one it has shown to keep it, if any.
             legal = [m.uci() for m in board.legal_moves

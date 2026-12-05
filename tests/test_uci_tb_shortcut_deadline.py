@@ -1053,13 +1053,14 @@ def _rook_hanging_policy(board: chess.Board) -> Any:
     return policy
 
 
-def _give_up(worker: SearchWorker, fen: str) -> Any:
+def _give_up(worker: SearchWorker, fen: str, *, wait: bool = True) -> Any:
     short = worker._try_tb_shortcut(chess.Board(fen), Deadline(20), None, include_ponder=False,
                                     stop_event=threading.Event())
     assert short is None  # the held probe was given up on
     screen = worker._tb_screen
     assert screen is not None
-    assert screen.done.wait(5)
+    if wait:
+        assert screen.done.wait(5)
     return screen
 
 
@@ -1116,7 +1117,8 @@ def _expected_classes(fen: str) -> tuple[set[str], set[str]]:
 
 @pytest.mark.parametrize("fen", [_HANG, _KRK, _KQK, "4k3/8/4K3/4P3/8/8/8/8 b - - 0 1",
                                  "8/8/8/3k4/8/8/3P4/3K4 b - - 0 1",
-                                 "8/8/8/4k3/8/8/3K4/3R4 w - - 90 60"])  # a rule-50 draw: DTZ decides
+                                 "8/8/8/4k3/8/8/3K4/3R4 w - - 90 60",  # a rule-50 draw: DTZ decides
+                                 "8/8/8/8/8/8/P2k4/K7 w - - 97 80"])  # a win only by a pawn push
 def test_the_screen_classifies_every_child_as_python_chess_does(held, fen: str) -> None:
     engine, worker = _engine()
     try:
@@ -1172,3 +1174,371 @@ def test_the_screen_is_dropped_with_the_tables_and_for_another_root(held) -> Non
     finally:
         held.release.set()
         engine.close()
+
+
+def test_the_screen_answers_through_the_real_go_with_history(capture, held, monkeypatch) -> None:
+    """End to end: `position ... moves`, a go whose probe is held and whose
+    search hangs after the root eval; the deadline watchdog's root-policy
+    answer is the screen's keeping move. The search's root and the watchdog's
+    board must be the same root with history (`tb_screen.screen_key`)."""
+    engine, worker = _engine(move_overhead_ms=0)
+    board = chess.Board("8/8/8/8/4k3/8/8/K1R5 b - - 0 1")
+    hang = threading.Event()
+    real_ensure = worker._ensure_root_eval_cached
+
+    def ensure_then_hang(b: chess.Board, tb_probe: Any) -> None:
+        real_ensure(b, tb_probe)
+        screen = worker._tb_screen
+        assert screen is not None
+        screen.done.wait(5)  # deterministic: the screen has finished
+        hang.wait(10)
+
+    monkeypatch.setattr(worker, "_ensure_root_eval_cached", ensure_then_hang)
+    board.push_uci("e4d4")
+    monkeypatch.setattr(worker, "_root_policy_move", _rook_hanging_policy(board))
+    try:
+        held.hold.set()
+        engine.dispatch(parse_command("position fen 8/8/8/8/4k3/8/8/K1R5 b - - 0 1 moves e4d4"))
+        n0 = len(capture.text().splitlines())
+        engine.dispatch(parse_command("go movetime 300"))
+        assert _wait_for(lambda: len(capture.bestmoves()) == 1, 5)
+        lines = capture.text().splitlines()[n0:]
+    finally:
+        hang.set()
+        held.release.set()
+        engine.close()
+    best = [ln for ln in lines if ln.startswith("bestmove ")][-1].split()[1]
+    assert [ln for ln in lines if "source=root_policy" in ln], lines
+    assert best not in _HANGS, lines
+    assert _child_wdl(board.fen(), best) == -2, (best, lines)
+    assert [ln for ln in lines if ln.startswith("info string debug: tb_screen root=1 ")], lines
+
+
+def test_a_screen_look_up_never_queues_behind_a_root_probe_in_c() -> None:
+    """Coordinator (1) on #1795: the screen's look-ups take only the C
+    extension's shared table lock. A root probe paused INSIDE C, holding the
+    root mutex and the table lock as a cold read does (`_pause_next_root_probe`),
+    does not delay the screen: it finishes while the probe is still in C."""
+    engine, worker = _engine()
+    try:
+        real_tb_ext._pause_next_root_probe(1_500_000)
+        started = time.monotonic()
+        screen = _give_up(worker, _HANG, wait=False)
+        assert screen.done.wait(1.0)
+        screen_s = time.monotonic() - started
+        assert engine._tb_probe_pending()  # the root probe is still paused in C
+        assert screen.root_status == 1
+        assert screen.refuted >= _HANGS
+        assert _wait_for(lambda: not engine._tb_probe_pending(), 5)
+        probe_s = time.monotonic() - started
+    finally:
+        real_tb_ext._pause_next_root_probe(0)
+        engine.close()
+    assert screen_s < 1.0 < 1.4 <= probe_s, (screen_s, probe_s)
+
+
+def _blocking_status(monkeypatch: pytest.MonkeyPatch, child_fen: str) -> tuple[threading.Event, threading.Event]:
+    """Make every screen's look-up of ``child_fen`` stop AFTER its class is
+    known and BEFORE it is published, until released."""
+    from chess_anti_engine.uci import tb_screen
+
+    reached, release = threading.Event(), threading.Event()
+    real_status = tb_screen.TbScreen._status
+
+    def status(self: Any, board: chess.Board) -> int | None:
+        result = real_status(self, board)
+        if board.fen() == child_fen:
+            reached.set()
+            release.wait(10)
+        return result
+
+    monkeypatch.setattr(tb_screen.TbScreen, "_status", status)
+    return reached, release
+
+
+def _child_fen(fen: str, uci: str) -> str:
+    board = chess.Board(fen)
+    board.push_uci(uci)
+    return board.fen()
+
+
+def test_a_cancel_between_a_look_up_and_its_publication_publishes_nothing(held, monkeypatch) -> None:
+    """Coordinator (2): another root's shortcut cancels the screen while a
+    child's class is known but not yet published; the screen then adds
+    nothing, and the new root's readers never see the old root's classes."""
+    engine, worker = _engine()
+    reached, release = _blocking_status(monkeypatch, _child_fen(_HANG, "c1c3"))
+    try:
+        held.hold.set()
+        first = _give_up(worker, _HANG, wait=False)
+        assert reached.wait(5)
+        before = (list(first.keeping), set(first.refuted))
+        second = _give_up(worker, _KQK, wait=False)  # another root's shortcut
+        assert first._cancel.is_set()
+        release.set()
+        assert first.done.wait(5)
+        assert second.done.wait(5)
+        assert (list(first.keeping), set(first.refuted)) == before
+        assert "c1c3" not in first.refuted
+        assert worker._tb_screen is second
+        assert not worker.tb_screen_refutes(chess.Board(_HANG), "c1c3")
+        assert worker.tb_screen_note(chess.Board(_HANG)) is None
+    finally:
+        release.set()
+        held.release.set()
+        engine.close()
+
+
+@pytest.mark.parametrize("clear", ["ucinewgame", "rule50_off", "same_path_again"])
+@pytest.mark.usefixtures("capture")
+def test_clearing_mid_look_up_neither_waits_nor_deadlocks(held, monkeypatch, clear) -> None:
+    """Coordinator (1): `ucinewgame`, `Syzygy50MoveRule` and a `SyzygyPath`
+    reload while the screen sits inside a look-up return at once; the screen
+    then ends and publishes nothing for the old tables or rule."""
+    engine, worker = _engine()
+    reached, release = _blocking_status(monkeypatch, _child_fen(_HANG, "c1c3"))
+    command = {
+        "ucinewgame": "ucinewgame",
+        "rule50_off": "setoption name Syzygy50MoveRule value false",
+        "same_path_again": f"setoption name SyzygyPath value {FIXTURE}",
+    }[clear]
+    try:
+        held.hold.set()
+        screen = _give_up(worker, _HANG, wait=False)
+        assert reached.wait(5)
+        before = (list(screen.keeping), set(screen.refuted))
+        box: dict[str, float] = {}
+
+        def dispatch() -> None:
+            t0 = time.monotonic()
+            engine.dispatch(parse_command(command))
+            box["s"] = time.monotonic() - t0
+
+        thread = threading.Thread(target=dispatch, daemon=True)
+        thread.start()
+        thread.join(5)
+        assert not thread.is_alive(), "the clear waited on the screen"
+        assert box["s"] < 2.0, box
+        assert worker._tb_screen is None
+        release.set()
+        assert screen.done.wait(5)
+        assert (list(screen.keeping), set(screen.refuted)) == before
+    finally:
+        release.set()
+        held.release.set()
+        engine.close()
+
+
+@pytest.mark.usefixtures("capture")
+def test_a_reload_while_the_root_probe_and_the_screen_are_in_c_ends_both() -> None:
+    """Coordinator (1), with the real C locks: a root probe paused in C holds
+    the table lock, the screen reads beside it, and a `SyzygyPath` reload
+    (the exclusive lock) waits for the probe -- never for the screen -- after
+    which everything has ended and the old screen is gone."""
+    engine, worker = _engine()
+    try:
+        real_tb_ext._pause_next_root_probe(500_000)
+        screen = _give_up(worker, _HANG, wait=False)
+        box: dict[str, float] = {}
+
+        def reload() -> None:
+            t0 = time.monotonic()
+            engine.dispatch(parse_command(f"setoption name SyzygyPath value {FIXTURE}"))
+            box["s"] = time.monotonic() - t0
+
+        thread = threading.Thread(target=reload, daemon=True)
+        thread.start()
+        thread.join(5)
+        assert not thread.is_alive()
+        assert screen.done.wait(5)
+        assert _wait_for(lambda: not engine._tb_probe_pending(), 5)
+        assert worker._tb_screen is None
+        assert box["s"] < 3.0, box
+    finally:
+        real_tb_ext._pause_next_root_probe(0)
+        engine.close()
+
+
+def test_a_win_kept_only_by_a_zeroing_move_burns_no_clock(held) -> None:
+    """Coordinator (3), clock 97: Ka1-b2 keeps the WDL win (black still lost,
+    DTZ -12) but at clock 98 it is a 50-move draw (12 + 98 >= 101): refuted.
+    a2-a4 zeroes the clock: kept. a2-a3 and Ka1-b1 draw by WDL: refuted."""
+    fen = "8/8/8/8/8/8/P2k4/K7 w - - 97 80"
+    engine, worker = _engine()
+    try:
+        held.hold.set()
+        screen = _give_up(worker, fen)
+    finally:
+        held.release.set()
+        engine.close()
+    assert screen.root_status == 1
+    assert screen.keeping == ["a2a4"]
+    assert screen.refuted == {"a1b2", "a1b1", "a2a3"}
+
+
+def test_without_the_50_move_rule_the_clock_burning_move_keeps_the_win(held) -> None:
+    fen = "8/8/8/8/8/8/P2k4/K7 w - - 97 80"
+    engine, worker = _engine()
+    try:
+        engine.dispatch(parse_command("setoption name Syzygy50MoveRule value false"))
+        held.hold.set()
+        screen = _give_up(worker, fen)
+    finally:
+        held.release.set()
+        engine.close()
+    assert screen.root_status == 1
+    assert set(screen.keeping) == {"a2a4", "a1b2"}
+    assert screen.refuted == {"a1b1", "a2a3"}
+
+
+@pytest.mark.parametrize("rule50", [True, False])
+def test_a_cursed_win_and_a_blessed_loss_follow_the_50_move_rule(held, monkeypatch, rule50) -> None:
+    """Coordinator (3): Fathom's +1 / -1 (a win or loss past the 50-move
+    rule) are draws under `Syzygy50MoveRule`, decisive without it. The 3-man
+    fixture has none, so the C answer is replaced for one root and one child
+    (the production tables are never read by tests)."""
+    blessed_child = _child_fen(_HANG, "a1b2")
+    real_probe = real_tb_ext.probe_wdl_fen
+
+    def probe_wdl_fen(fen: str, *args: Any) -> Any:
+        if fen == _KRK:
+            return 1  # a cursed win
+        if fen == blessed_child:
+            return -1  # a blessed loss for black
+        return real_probe(fen, *args)
+
+    monkeypatch.setattr(held, "probe_wdl_fen", probe_wdl_fen, raising=False)
+    engine, worker = _engine()
+    try:
+        if not rule50:
+            engine.dispatch(parse_command("setoption name Syzygy50MoveRule value false"))
+        held.hold.set()
+        cursed = _give_up(worker, _KRK)
+        hang = _give_up(worker, _HANG)
+    finally:
+        held.release.set()
+        engine.close()
+    if rule50:
+        assert cursed.root_status == 2  # a draw: nothing a drawn root can drop to a draw
+        assert cursed.keeping  # every move that does not let white lose
+        assert "a1b2" in hang.refuted  # a draw for a won root
+    else:
+        assert cursed.root_status == 1
+        assert "a1b2" in hang.keeping
+
+
+@pytest.mark.usefixtures("capture")
+def test_a_screen_that_has_shown_nothing_changes_no_answer_and_adds_no_wait(held, monkeypatch) -> None:
+    """Coordinator (4): while the screen sits in its first look-up the
+    unsearched answers are exactly today's -- the same move and source -- and
+    take no longer: nothing waits on the screen."""
+    engine, worker = _engine()
+    board = chess.Board(_HANG)
+    from chess_anti_engine.uci import tb_screen
+
+    reached, release = threading.Event(), threading.Event()
+    real_status = tb_screen.TbScreen._status
+
+    def status(self: Any, b: chess.Board) -> int | None:
+        reached.set()
+        release.wait(10)
+        return real_status(self, b)
+
+    try:
+        monkeypatch.setattr(worker, "_root_policy_move", _rook_hanging_policy(board))
+        worker._ensure_root_eval_cached(board, None)
+        base_policy = worker.root_policy_bestmove(board)
+        base = engine._unsearched_move(board, (), tb_timeout_s=0.0, live_tree=True, fresh_eval=None)
+        monkeypatch.setattr(tb_screen.TbScreen, "_status", status)
+        held.hold.set()
+        screen = _give_up(worker, _HANG, wait=False)
+        assert reached.wait(5)
+        assert worker._tb_screen is screen
+        t0 = time.monotonic()
+        policy = worker.root_policy_bestmove(board)
+        got = engine._unsearched_move(board, (), tb_timeout_s=0.0, live_tree=True, fresh_eval=None)
+        took = time.monotonic() - t0
+        assert not screen.done.is_set()
+    finally:
+        release.set()
+        held.release.set()
+        engine.close()
+    assert base_policy in _HANGS  # today's answer: the policy's top move
+    assert (policy, got) == (base_policy, base)
+    assert took < 0.25, took
+
+
+def test_restrict_keeps_the_unknown_moves_while_only_refutations_are_known() -> None:
+    """A screen part-way through, with refutations and no keeping move yet:
+    the unknown moves stay allowed (today's answer among them); all refuted:
+    nothing is withheld; another root: nothing applies."""
+    from chess_anti_engine.uci.tb_screen import TbScreen
+
+    board = chess.Board(_HANG)
+    legal = [m.uci() for m in board.legal_moves]
+    screen = TbScreen(board, SimpleNamespace())  # pyright: ignore[reportArgumentType]  # never started
+    screen.refuted = set(_HANGS)
+    assert screen.restrict(board, legal) == ([m for m in legal if m not in _HANGS], "unrefuted")
+    screen.refuted = set(legal)
+    assert screen.restrict(board, legal) == (legal, "none")
+    screen.keeping = ["c1c8"]
+    assert screen.restrict(board, legal) == (["c1c8"], "keeping")
+    line_a, line_b = chess.Board(_HANG), chess.Board(_HANG)
+    for uci in ("a1b1", "d4d3", "b1a1", "d3d4"):
+        line_a.push_uci(uci)
+    for uci in ("a1a2", "d4d3", "a2a1", "d3d4"):
+        line_b.push_uci(uci)
+    assert line_a.fen() == line_b.fen()  # the same FEN, another history
+    keyed = TbScreen(line_a, SimpleNamespace())  # pyright: ignore[reportArgumentType]
+    keyed.refuted = set(_HANGS)
+    assert keyed.restrict(line_a, legal)[1] == "unrefuted"
+    assert keyed.restrict(line_b, legal) == (legal, "none")
+    assert not keyed.refutes(line_b, "c1c3")
+
+
+def test_behind_another_roots_pending_probe_the_screen_still_runs(held) -> None:
+    """The shortcut skips the probe (another root's is still in C: the gate
+    is held), yet this root's screen runs -- its look-ups take no root mutex."""
+    engine, worker = _engine()
+    try:
+        held.hold.set()
+        _give_up(worker, _KQK)
+        assert engine._tb_probe_pending()
+        short = worker._try_tb_shortcut(chess.Board(_HANG), Deadline(20), None, include_ponder=False,
+                                        stop_event=threading.Event())
+        assert short is None
+        screen = worker._tb_screen
+        assert screen is not None
+        assert screen.matches(chess.Board(_HANG))
+        assert screen.done.wait(5)
+        assert held.entered == [_KQK]  # no second root probe
+    finally:
+        held.release.set()
+        engine.close()
+    assert screen.root_status == 1
+    assert screen.refuted >= _HANGS
+
+
+def test_a_table_win_that_hands_back_a_threefold_is_not_kept(held) -> None:
+    """Rb1-b2 is a table win (black lost after it) but repeats the position
+    for the third time: never offered as a keeping move."""
+    board = chess.Board(_KRK)
+    for uci in ("b1b2", "e5e4", "b2b1", "e4e5") * 2:
+        board.push_uci(uci)
+    engine, worker = _engine()
+    try:
+        held.hold.set()
+        short = worker._try_tb_shortcut(board, Deadline(20), None, include_ponder=False,
+                                        stop_event=threading.Event())
+        assert short is None
+        screen = worker._tb_screen
+        assert screen is not None
+        assert screen.done.wait(5)
+    finally:
+        held.release.set()
+        engine.close()
+    assert screen.root_status == 1
+    assert _child_wdl(board.fen(), "b1b2") == -2  # the table alone would keep it
+    assert "b1b2" not in screen.keeping
+    assert "b1b2" not in screen.refuted
+    assert screen.keeping
