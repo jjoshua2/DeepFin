@@ -16,6 +16,12 @@ Since `863f12aa9` the UCI default has changed to classic Gumbel (`--walkers 1`,
 grounds that classic Gumbel is the only strength-validated search path
 (section 1). Rows below that still describe the walker default are marked.
 
+**#1786 deleted the walker pool** (`uci/walker_pool.py`, `WalkerPoolConfig`,
+`BatchCoalescingDispatcher`, the walker stop reserve and the walker-only
+proven-won stop). Rows naming them are marked *(deleted, #1786)* and kept as the
+record of what the map saw. The C `walker_descend_puct[_tb]` /
+`walker_integrate_leaf` entry points still exist, with no production caller.
+
 ---
 
 ## 1. Search implementations
@@ -37,7 +43,7 @@ Gumbel state machine only).
 |---|---|---|
 | A. Gumbel state machine | `start_gumbel_sims` / `continue_gumbel_sims` (`gss_*` :1536-2107, :4220, :4682) | `tree_gumbel_collect_leaf` (:3560): forced root action, then `tree_gumbel_select_child` (:3365); PUCT `tree_select_child` (:3627) only if `full_tree=False` |
 | B. Python-driven PUCT | `select_leaves` (:2428) | `tree_select_leaf` (:971), PUCT |
-| C. Walker PUCT | `walker_descend_puct[_tb]` / `walker_integrate_leaf` (:2560, :2776) | `tree_select_leaf`, PUCT + virtual loss |
+| C. Walker PUCT | `walker_descend_puct[_tb]` / `walker_integrate_leaf` (:2560, :2776) — no production caller since #1786 | `tree_select_leaf`, PUCT + virtual loss |
 | D. Batched PUCT | `batch_descend_puct[_tb]` / `batch_integrate_leaves` (:2882, :3172) | `tree_select_leaf`, PUCT + virtual loss, batched |
 
 ### Drivers
@@ -51,7 +57,7 @@ with PR #1305 (the PUCT retirement); re-check them before relying on them.
 | 2 | `mcts/gumbel.py:1726 run_gumbel_root_many` | Pure Python, python-chess boards, own `Node` tree | — | Selfplay (`network_turn.py:1235`) and arena (`match.py:217`) only when volatility search is configured (refused for selfplay at yaml load, `utils/config_yaml.py`) or inside the explicit `ext_check.python_reference_paths` opt-in; a stale build that cannot import the C runner is **refused** (section 8). Research: `scripts/audit_targets.py`, `scripts/lc0_adapter_probe.py`, `scripts/gumbel_scale_probe.py`, `bench/play_batch_timing.py`; 17 test files incl. the parity test `tests/test_mcts_uci_parity_gates.py` |
 | 3 | ~~`mcts/puct_c.py run_mcts_many_c`~~ | — | B | **Deleted 2026-11-14** (step 4). It was the selfplay PUCT branch (only under an explicit `mcts: puct` above `max(64, fast_simulations)` sims), `match.py` under an explicit `mcts_type="puct"`, and `eval/puzzles.py` `search="puct"`. `puct` is now refused at every one of those boundaries (`utils/search_type.require_gumbel_search`). Present on `main` up to the merge of #1305 (any `main` commit before that merge, e.g. the merge commit's first parent); also in tag `pre-slim-20261113`. The UCI PUCT engines (#5-#8) never used it |
 | 4 | ~~`mcts/puct.py run_mcts_many`~~ | — | — | **Deleted 2026-11-14** with #3, together with `MCTSConfig`/`run_mcts`. `mcts/puct.py` keeps only the tree primitives #2 is built on (`Node`, `_expand_sparse`, `_backprop`, `_terminal_value`) and `_value_scalar_from_wdl_logits`, which the UCI engine reads |
-| 5 | `uci/walker_pool.py WalkerPool` | Python threads over C | C | unreachable since #1786 (`--walkers` / `SearchWalkers` above 1 run as 1 walker); it was the default launch at `863f12aa9` |
+| 5 | `uci/walker_pool.py WalkerPool` *(deleted, #1786)* | Python threads over C | C | deleted in #1786 (`--walkers` / `SearchWalkers` above 1 run as 1 walker); it was the default launch at `863f12aa9` |
 | 6 | `mcts/puct_vl.py:74 PucvChunker` | Python 2-slot async pipeline over C | D | UCI `UseVL=true` at 1 thread (`uci/search.py:879`); also the per-candidate engine inside #8 |
 | 7 | `uci/multi_gpu_pucv_pool.py MultiGpuPucvPool` | One Python thread per GPU over C | D | UCI with `--devices` listing >= 2 devices; switched on automatically (`__main__.py:866`, `search.py:610`) |
 | 8 | `uci/root_parallel_gumbel.py RootParallelGumbelPool` | Python orchestration + Python halving | D | UCI `SearchParallel=gumbel` with >= 2 devices (`search.py:671`) |
@@ -108,7 +114,7 @@ What each driver re-implements:
 Config objects: `GumbelConfig` (`mcts/gumbel.py:323`); selfplay `SearchConfig` (`selfplay/config.py`);
 `SelfplaySearchShape` (`selfplay/network_turn.py`, which exists because
 `vloss_weight` and `target_batch` are runner arguments, not `GumbelConfig`
-fields); `WalkerPoolConfig`, `MultiGpuPucvConfig`, `RootParallelGumbelConfig`;
+fields); `MultiGpuPucvConfig`, `RootParallelGumbelConfig` (and `WalkerPoolConfig`, *deleted, #1786*);
 `EngineOptions` (`uci/engine.py:206`) plus the `SEARCH_OPTIONS` registry
 (`mcts/search_options.py:143`); the arena's `SideSearch`; and the constants
 `PLAY_SEARCH_DEFAULTS` / `PLAY_PUCT_DEFAULTS` / `PLAY_SEARCH_VLOSS_WEIGHT=3`
@@ -152,8 +158,9 @@ The selfplay `fpu_reduction` / `fpu_at_root` yaml keys are dead keys since then:
 | input_history_encoding / extra features | Y | Y | Y | Y | Y | Y | Y | Y |
 
 **`fpu_at_root` on the PUCT engines (settled by reading).** Every UCI PUCT
-engine carries the value into its C descent: `WalkerPoolConfig.fpu_at_root`
-→ `walker_pool.py:217` → `walker_descend_puct[_tb]` (:301/:308);
+engine carries the value into its C descent: (*deleted, #1786:*
+`WalkerPoolConfig.fpu_at_root` → `walker_pool.py:217` →
+`walker_descend_puct[_tb]` (:301/:308);)
 `PucvChunker(fpu_at_root=)` (`puct_vl.py:88`, :114) → `descend_batch`
 (:250); `MultiGpuPucvConfig.fpu_at_root` (`multi_gpu_pucv_pool.py:55`) →
 :439/:489; `RootParallelGumbelConfig.fpu_at_root`
@@ -161,7 +168,7 @@ engine carries the value into its C descent: `WalkerPoolConfig.fpu_at_root`
 it is the FPU reduction used for the first `tree_select_child` call at the
 descent's root, after which `fpu_reduction` applies (`_mcts_tree.c:979-989`);
 for RPG that "root" is the candidate node. **But all four construction sites
-hard-code 0.0** (`uci/search.py:501` walker, `:600` pool, `:726` RPG, `:891`
+hard-code 0.0** (`uci/search.py:501` walker — *deleted, #1786* —, `:600` pool, `:726` RPG, `:891`
 pucv), and no UCI option or CLI flag sets it. So it reaches the search but is
 pinned at 0.0, not tunable. The selfplay yaml `fpu_at_root` and
 `fpu_reduction` keys are accepted and do nothing (the yaml's own comment says
@@ -277,8 +284,9 @@ python-chess APIs the engine runtime relies on:
   `SharedSlotBroker` (:3771) and AOT are optional.
 - **UCI:** `DirectGPUEvaluator` compiled with max-autotune
   (`uci/__main__.py:322`), wrapped by mode: `MultiGPUDispatcher` for multiple
-  `--devices`; `ThreadSafeGPUDispatcher`; `CUDAOwnerDispatcher` at 1 walker or
-  `BatchCoalescingDispatcher` above 1 (:338-340); `EncodedEvalCache` (:349,
+  `--devices`; `ThreadSafeGPUDispatcher` (eager); `CUDAOwnerDispatcher` when
+  compiled (`BatchCoalescingDispatcher`, once used above 1 walker, is *deleted,
+  #1786*); `EncodedEvalCache` (:349,
   only when `EvalCacheEntries > 0`, default 0); per-device factories for #7/#8
   (:373); `PucvEvalCache` inside #6/#7.
 - **Arena matched_sims:** a hoisted `DirectGPUEvaluator`
@@ -339,7 +347,7 @@ with two eligibility rules**:
 | Wiring | Used by | Eligibility | Writes into |
 |---|---|---|---|
 | `gumbel_c._tb_override` (:590; call sites :1524-1850) | selfplay, arena, UCI classic Gumbel | **any halfmove clock** (C filter `get_pending_tb_leaves`, `_mcts_tree.c:4918`, checks castling and piece count only) | the evaluator's returned `wdl`, in place |
-| inline in `uci/walker_pool.py:340` | walker pool | **halfmove_clock == 0 only** | a copy |
+| inline in `uci/walker_pool.py:340` *(deleted, #1786)* | walker pool *(deleted)* | **halfmove_clock == 0 only** | a copy |
 | `mcts/puct_tb.py` (`descend_batch` / `override_leaf_values` / `mark_batch_solved`) | pucv, pool, RPG | **halfmove_clock == 0 only** | a copy |
 
 **Can the in-place write in `gumbel_c` leak into `EncodedEvalCache` on the
@@ -498,8 +506,8 @@ oracle and the only home of volatility search) and the tree primitives it uses
 in `puct.py`.
 **Delete — done 2026-11-14:** `puct_c.run_mcts_many_c`, the pure-Python PUCT
 search and the selfplay PUCT branch.
-**Retire or mark experimental:** the single-GPU walker pool and single-GPU
-pucv.
+**Retire or mark experimental:** the single-GPU walker pool (*deleted, #1786*)
+and single-GPU pucv.
 
 **Not to be retired without a match: the multi-GPU modes.** The target
 tournament hardware (TCEC) is 4 GPUs, so a multi-GPU search is the tournament
@@ -560,7 +568,7 @@ Sizes: S/M/L. "Risk" says what the step can change.
    path to clock == 0 changes selfplay targets because `syzygy_in_search` is
    true; moving the PUCT paths to any-clock changes only the engine. Order:
    first move the walker pool onto `puct_tb` with its rule unchanged (no
-   behaviour change); then score the rule question on the frozen deep-SF audit
+   behaviour change; moot since #1786 deleted the pool); then score the rule question on the frozen deep-SF audit
    set before any training compute (CLAUDE.md experiment rules 1 and 5).
 7. **(M, changes engine strength)** Make classic Gumbel the UCI default
    (`--walkers 1`) and stop `Threads` from selecting the walker pool; mark
