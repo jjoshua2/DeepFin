@@ -42,7 +42,7 @@ from chess_anti_engine.replay.augment import (
     MIRROR_RULE_ALL, MIRROR_RULE_ARRAY_KEY, batch_mirror_rule, castling_rights_rows, validate_mirror_rule,
 )
 from chess_anti_engine.simple_rl.collect import concat_arrays, gather_rows, generation_shards, shard_row_meta
-from chess_anti_engine.simple_rl.packed_rows import take, window_bytes
+from chess_anti_engine.simple_rl.packed_rows import per_row, take, window_bytes
 from chess_anti_engine.simple_rl.common import (
     input_ref, is_holdout_game, resolve_collect_dir, seed_for, sha256_file, write_json_atomic, write_manifest,
 )
@@ -2365,12 +2365,12 @@ def mirror_summary(trainer: Any, sampler: Any, rows: dict[str, np.ndarray], serv
     def rights(arrs: dict[str, np.ndarray] | None, idx: np.ndarray | None) -> tuple[int, int]:
         if arrs is None:
             return 0, 0
-        x = np.asarray(arrs["x"])
-        if not x.shape[0]:
+        if not arrs["x"].shape[0]:
             return 0, 0
         # Reduce to the per-row bool over the WHOLE store first (it copies only the four castling planes),
-        # then index that vector: indexing x by the presented rows would copy the full input tensor.
-        has = castling_rights_rows(x, input_history_encoding=enc)
+        # then index that vector: indexing x by the presented rows would copy the full input tensor. A packed
+        # window is rebuilt in bounded row chunks (the same bytes, never the whole window at once).
+        has = per_row(arrs["x"], lambda x: castling_rights_rows(x, input_history_encoding=enc))
         if idx is not None:
             has = has[idx]
         return int(has.shape[0]), int(has.sum())
@@ -2407,7 +2407,7 @@ KEY_NEUTRAL_DEFAULTS: dict[str, Any] = {"sibling_loss": "diff", "sibling_order_m
 # Settings that never enter the key: they change memory, not the update (gradient-equivalent up to float summation
 # order), so a phase may resume under another value -- the natural out-of-memory recovery. The term records each
 # value per segment in its own state and summary.
-KEY_EXCLUDED: tuple[str, ...] = ("sibling_chunk_pairs",)
+KEY_EXCLUDED: tuple[str, ...] = ("sibling_chunk_pairs", "pack_window")
 
 
 def _order_form_version() -> int:

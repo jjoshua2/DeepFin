@@ -75,3 +75,36 @@ def test_an_undeclared_encoding_is_refused_and_a_whole_window_unpack_is_refused(
     with pytest.raises(TypeError, match="whole-window unpack"):
         np.asarray(p)
     assert take(np.arange(5), np.array([4, 0])).tolist() == [4, 0]
+
+
+def test_empty_writes_and_reads_are_valid() -> None:
+    """A shard whose games are all held out selects no train rows: put of 0 rows is a no-op, not a crash."""
+    rng = np.random.default_rng(3)
+    x = _x(rng, 10)
+    m = (rng.random((10, 1858)) < 0.1).astype(np.uint8)
+    p, pm = PackedPlanes(10, 175, ENC), PackedMask(10, 1858)
+    p.put(0, x[:0], where="empty")
+    pm.put(0, m[:0], where="empty")
+    p.put(0, x, where="a")
+    pm.put(0, m, where="a")
+    p.put(10, x[:0], where="empty at the end")
+    pm.put(10, m[:0], where="empty at the end")
+    assert p.take_rows(np.arange(10)).tobytes() == x.tobytes()
+    assert pm.take_rows(np.arange(10)).tobytes() == m.tobytes()
+    assert p.take_rows(np.arange(0)).shape == (0, 175, 8, 8)
+    assert pm.take_rows(np.arange(0)).shape == (0, 1858)
+
+
+def test_per_row_reduces_a_packed_window_in_chunks_to_the_dense_answer() -> None:
+    from chess_anti_engine.simple_rl.packed_rows import per_row
+
+    rng = np.random.default_rng(4)
+    x = _x(rng, 50)
+    p = PackedPlanes(50, 175, ENC)
+    p.put(0, x, where="a")
+
+    def fn(a: np.ndarray) -> np.ndarray:
+        return a.reshape(a.shape[0], -1).astype(np.float64).sum(axis=1)
+
+    assert np.array_equal(per_row(p, fn, chunk=7), fn(x))
+    assert np.array_equal(per_row(x, fn), fn(x))

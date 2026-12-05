@@ -108,13 +108,15 @@ class PackedPlanes:
                                     f"{int(self.binary_idx[p])} is declared binary but holds {vals} "
                                     f"(bit patterns other than 0x0000 / 0x3C00); refusing to pack")
         k = rows.shape[0]
+        if k == 0:   # a shard whose games are all held out selects no train rows: a valid, empty write
+            return
         self.bits[offset:offset + k] = np.packbits((u == _F16_ONE).reshape(k, -1), axis=1, bitorder="little")
         self.dense[offset:offset + k] = rows[:, self.dense_idx]
 
     def take_rows(self, idx: Any) -> np.ndarray:
         idx = _rows_index(idx)
         k = int(idx.size)
-        flat = np.unpackbits(self.bits[idx].reshape(k, -1), axis=1, count=self.nbits, bitorder="little")
+        flat = np.unpackbits(self.bits[idx].reshape(k, self.bits.shape[1]), axis=1, count=self.nbits, bitorder="little")
         flat = flat.reshape(k, self.binary_idx.size, 64)
         out = np.empty((k, self.planes, 8, 8), dtype=np.float16)
         o16 = out.view(np.uint16).reshape(k, self.planes, 64)
@@ -165,7 +167,7 @@ class PackedMask:
         idx = _rows_index(idx)
         k = int(idx.size)
         return np.ascontiguousarray(
-            np.unpackbits(self.bits[idx].reshape(k, -1), axis=1, count=self.size, bitorder="little"))
+            np.unpackbits(self.bits[idx].reshape(k, self.bits.shape[1]), axis=1, count=self.size, bitorder="little"))
 
     def __getitem__(self, key: Any) -> np.ndarray:
         if isinstance(key, slice):
@@ -181,6 +183,19 @@ def take(v: Any, idx: Any) -> np.ndarray:
     if isinstance(v, PACKED_TYPES):
         return v.take_rows(idx)
     return np.asarray(v)[idx]
+
+
+PER_ROW_CHUNK = 8192
+
+
+def per_row(v: Any, fn: Any, chunk: int = PER_ROW_CHUNK) -> np.ndarray:
+    """``fn(np.asarray(v))`` for a row-wise ``fn``; a packed ``v`` is rebuilt and reduced in bounded row chunks,
+    so a whole-window consumer (a summary, a count) never unpacks the whole window at once."""
+    if not isinstance(v, PACKED_TYPES):
+        return fn(np.asarray(v))
+    n = int(v.shape[0])
+    parts = [np.asarray(fn(v.take_rows(np.arange(lo, min(lo + chunk, n))))) for lo in range(0, n, chunk)]
+    return np.concatenate(parts) if parts else np.asarray(fn(v.take_rows(np.arange(0))))
 
 
 def window_bytes(rows: dict[str, Any]) -> int:

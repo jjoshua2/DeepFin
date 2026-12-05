@@ -355,6 +355,10 @@ RUN_CONFIG_EXEMPT = frozenset({
     # deciding autocast and every collect device must be of its type.
     "command", "run_dir", "generations", "generation", "redo", "redo_downstream", "allow_config_change", "threads",
     "pause_marker", "eval_device", "collect_devices", "tripwire", *TRIPWIRE_FIELDS,
+    # `pack_window_rows` only changes how the window is held in host RAM: every served batch is byte-identical
+    # (tests/test_simple_rl_packed_rows_e2e.py), so it may be switched on mid-run -- the out-of-memory recovery.
+    # Each phase records what it realised (summary `window_packed`, `window_train_bytes`).
+    "pack_window_rows",
 })
 
 
@@ -364,8 +368,6 @@ RUN_CONFIG_EXEMPT = frozenset({
 ADDED_SINCE_PINNING = {"init_optimizer_state": "fresh",
                        "matrix_optimizer_scope": "default", "adopt_checkpoint_optimizer_hparams": False,
                        "allow_capped_collect_rows": False, "snapshot_updates": None, "collect_from": None,
-                       # Every run before --pack-window-rows held its window unpacked.
-                       "pack_window_rows": False,
                        "optimizer_hparams_source": "trainer", "matrix_lr_multiplier": None,
                        "matrix_weight_decay": None, "aux_weight_decay": None, "aurora_pp_iterations": None,
                        "aurora_pp_beta": None, "aurora_polar_steps": None, "aurora_polar_method": None,
