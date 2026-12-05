@@ -2861,9 +2861,20 @@ static PyObject *MCTSTree_backprop(MCTSTreeObject *self, PyObject *args) {
 
 
 /* ================================================================
- * Walker-pool reentrant API (Phase 5)
+ * Walker-pool reentrant API (Phase 5) -- TEST-ONLY ORACLES since #1786
  *
- * Each walker thread drives ONE simulation at a time:
+ * The Python walker pool that drove these was deleted (#1786); no
+ * production path calls them. They are kept deliberately as the
+ * one-simulation-at-a-time reference the tests compare the production
+ * descents against: `batch_descend_puct(N)` == N x `walker_descend_puct`
+ * (tests/test_batch_descend_puct.py), forced collapse, solved propagation,
+ * history encoding, the repetition-draw rule, RPG policy temperature and
+ * vloss release. Do not delete them without first re-basing those oracles,
+ * and do not add a production caller without a new review: they are not in
+ * ext_check's required-method list, so a build without them would still
+ * pass the startup gate.
+ *
+ * Each walker thread drove ONE simulation at a time:
  *     leaf, path, legal, terminal_q = tree.walker_descend_puct(...)
  *     if terminal_q is None:
  *         pol, wdl = evaluator.evaluate_encoded(enc_buf)

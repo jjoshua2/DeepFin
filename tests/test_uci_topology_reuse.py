@@ -246,6 +246,7 @@ def search_fixture(rpg=True):
              'SearchWorker._pre_expand_root_for_pool', 'SearchWorker._chunk_budget',
              'SearchWorker._should_stop_search', 'SearchWorker._depth_pv_len', 'SearchWorker.reset_tree', '_allowed_root_indices',
              'SearchWorker._root_visits_added', 'SearchWorker._root_visit_snapshot',
+             'SearchWorker._installed_chunk_route',
              '_root_move_count']
     defs = definitions('chess_anti_engine/uci/search.py', names, ns)
     cls = type('ActualSearchCallers', (), {name.rsplit('.', 1)[-1]: fn for name, fn in defs.items() if name.startswith('SearchWorker.')})
