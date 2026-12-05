@@ -76,11 +76,28 @@ class _SpreadEvaluator:
         return pol, wdl
 
 
+_WORKERS: list[SearchWorker] = []
+
+
+@pytest.fixture(autouse=True)
+def _close_workers() -> Iterator[None]:
+    """Close every `_worker` a test made: an open 2-walker worker leaves its
+    `walker-*` threads alive for the rest of the session, and a later file's
+    "no stray walker threads" check (test_uci_evaluator_replacement_ownership)
+    then fails on them."""
+    yield
+    while _WORKERS:
+        with contextlib.suppress(Exception):
+            _WORKERS.pop().close()
+
+
 def _worker(walkers: int = 1) -> SearchWorker:
-    return SearchWorker(
+    worker = SearchWorker(
         _SpreadEvaluator(), device="cpu", chunk_sims=64, n_walkers=walkers,
         gumbel_cfg=GumbelConfig(simulations=64, topk=16, temperature=0.0, add_noise=False),
     )
+    _WORKERS.append(worker)
+    return worker
 
 
 def _dispatch(engine: Engine, *lines: str) -> None:

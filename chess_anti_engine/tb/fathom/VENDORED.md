@@ -51,6 +51,12 @@ mid-game. It is deliberately NOT a general hardening of the decoder:
   reference cycle, marks the table corrupt instead of reading out of bounds or
   recursing without end.
 
+A second, diagnostic-only change (#1789): `probe_table` counts each look-up in
+`df_table_probes[type]`, a thread-local array that `_tb_fathom.c` declares
+before including this file and reads through `df_tb_thread_counters` (the UCI
+`debug on` root-shortcut line reports the counts per root probe). It changes no
+result.
+
 On Windows the file-size bound is not available here and those checks are
 inert (Windows is untested anyway). Corruption inside the compressed data is
 not detected; see docs/tablebase_prober.md, "Eager validation at load".
@@ -62,7 +68,7 @@ not detected; see docs/tablebase_prober.md, "Eager validation at load".
 | `src/stdendian.h` | `e5b8187eec89ef83e731ea92be8ca0df4b533d8d21075fc4e2c86b4b00d7b7c3` |
 | `src/tbchess.c` | `119f19fa8714686798ca7be011e5b234f99c93aec751e9492f2664757d6c029d` |
 | `src/tbconfig.h` | `69fe1821b471164bd759cf46c486d55b7fa727e348a5ee306b18d19537ac3a03` |
-| `src/tbprobe.c` | `206fe66758935b4665facef459e08a4e241de6635e9e43fc25492b0384d9d80d` |
+| `src/tbprobe.c` | `8aa2c4201d4727f37771bcf30737bf40fd8b600700307057d7cfcc1b394ad94d` |
 | `src/tbprobe.h` | `dc7808dc58c2a1af921a612f94041b917dfac94d3215a76a2b2b0c53c94ea561` |
 
 `tests/test_tb_prober.py::test_vendored_fathom_files_match_recorded_hashes`

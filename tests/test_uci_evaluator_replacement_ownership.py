@@ -78,8 +78,25 @@ def fault_allocation(monkeypatch, error, cause):
     monkeypatch.setattr(walkers.np, "empty", empty)
 
 
+_PREEXISTING: set[threading.Thread] = set()
+
+
+@pytest.fixture(autouse=True)
+def _preexisting_walkers():
+    """Walker threads an EARLIER test left alive are not this test's: the
+    checks below look only at threads started after this test began."""
+    _PREEXISTING.clear()
+    _PREEXISTING.update(live_walker_threads())
+    yield
+    _PREEXISTING.clear()
+
+
+def live_walker_threads() -> set[threading.Thread]:
+    return {t for t in threading.enumerate() if t.name.startswith("walker-") and t.is_alive()}
+
+
 def assert_no_walkers():
-    live = [t for t in threading.enumerate() if t.name.startswith("walker-") and t.is_alive()]
+    live = live_walker_threads() - _PREEXISTING
     assert not live, "walker threads still alive:\n" + _thread_origin.describe(live)
 
 
@@ -122,7 +139,7 @@ def test_public_replacement_failure_keeps_old_primary_and_retires_new(monkeypatc
         assert old.thread.is_alive()
         assert worker._walker_pool is previous_pool
         assert all(t.is_alive() for t in previous_pool._threads)
-        live_walkers = {t for t in threading.enumerate() if t.name.startswith("walker-") and t.is_alive()}
+        live_walkers = live_walker_threads() - _PREEXISTING
         # nothing half-built left running
         assert live_walkers == set(previous_pool._threads), (
             "walker threads other than the kept pool's:\n"

@@ -11,6 +11,8 @@ and makes the v2 multi-GPU swap a local change.
 from __future__ import annotations
 
 import dataclasses
+import select
+import sys
 import threading
 from dataclasses import dataclass
 from collections.abc import Callable
@@ -78,7 +80,12 @@ from chess_anti_engine.moves import index_to_move, move_to_index
 from .protocol import uci_debug_enabled
 from .score import q_to_cp
 from .tb_leaf import CLeafProbe
-from .tb_root import RootTablebase, RootTablebaseError
+from .tb_root import (
+    RootProbeStats,
+    RootTablebase,
+    RootTablebaseError,
+    collecting_root_probe_stats,
+)
 from .time_manager import MIN_SEARCH_CHUNK_SIMS, Deadline, unmeasured_min_chunk_ms
 from .walker_pool import WalkerPool, WalkerPoolConfig
 from . import wedge
@@ -2838,6 +2845,7 @@ class SearchWorker:
         *,
         include_ponder: bool,
         allowed_root_indices: set[int] | None = None,
+        report: bool = False,
     ) -> SearchResult | None:
         """If TB knows the answer at root, return DTZ-optimal move directly.
 
@@ -2850,6 +2858,10 @@ class SearchWorker:
         a win the opponent can turn into a threefold with one reply gives way
         to another win of its class, or is played with a draw score when none
         exists. Neither declines to a search on history.
+
+        ``report`` (the search's own call): under UCI ``debug on``, a
+        ``debug: tb_shortcut`` line (`_tb_shortcut_debug_line`) whenever the
+        C root entry was reached, printed before the answer's info line.
         """
         tb_root = self._tb_root
         if tb_root is None:
@@ -2859,9 +2871,29 @@ class SearchWorker:
             else frozenset(m.uci() for m in board.legal_moves
                            if int(move_to_index(m, board)) in allowed_root_indices)
         )
+        collect = (contextlib.nullcontext(None)
+                   if not (report and uci_debug_enabled() and self._tb_root_notice is not None)
+                   else collecting_root_probe_stats())
+        outcome = "error"  # anything raised other than the handled cases below
         try:
-            short = _try_tb_root_bestmove(board, tb_root, include_ponder=include_ponder,
-                                          allowed=allowed)
+            with collect as stats:
+                started = time.perf_counter()
+                try:
+                    short = _try_tb_root_bestmove(board, tb_root, include_ponder=include_ponder,
+                                                  allowed=allowed)
+                    outcome = ("answered" if short is not None
+                               else "refused" if stats is not None and stats.refused
+                               else "none")
+                except RootTablebaseError:
+                    outcome = "disabled"
+                    raise
+                finally:
+                    if stats is not None and stats.root_probes > 0:
+                        notice = self._tb_root_notice
+                        if notice is not None:
+                            _report_shortcut_line(notice, _tb_shortcut_debug_line(
+                                stats, board, time.perf_counter() - started,
+                                outcome=outcome, ponder=include_ponder))
         except RootTablebaseError as exc:
             # The C table set changed under this handle (another engine in the
             # process re-loaded or freed it). Never answer from it: drop the
@@ -5016,6 +5048,7 @@ class SearchWorker:
                 info_cb,
                 include_ponder=include_ponder,
                 allowed_root_indices=allowed_root_indices,
+                report=True,
             )
         )
         if short is not None:
@@ -6570,6 +6603,81 @@ def _allowed_root_indices(board: chess.Board, root_moves: tuple[str, ...]) -> se
 # Makes `_try_tb_shortcut`'s compare-and-clear of a failed `_tb_root` atomic
 # with `set_tb_root` (an abandoned fallback probe can fail on another thread).
 _TB_ROOT_LOCK = threading.Lock()
+
+
+def _report_shortcut_line(notice: Callable[[str], object], line: str) -> None:
+    """Print the shortcut's `debug on` line, or -- when ``notice`` (the
+    engine's `_println`) refuses it because this search thread has been
+    silenced (the watchdog answered for it, or the next go parked it: the
+    cold overruns #1789 is about) -- write it to stderr marked
+    ``late=1 mono_ms=<time.monotonic()>``, so the measurement survives
+    without anything reaching stdout after the go's bestmove (review E on
+    #1792). ``mono_ms`` is the system monotonic clock a driver can join on."""
+    if notice(line) is not False:
+        return
+    _stderr_line_bounded(f"{line} late=1 mono_ms={time.monotonic() * 1000.0:.3f}")
+
+
+# `_stderr_line_bounded`: how long the writing thread (a silenced search thread
+# that still owns the worker) may wait on the write, and the longest line.
+_LATE_WRITE_LIMIT_S = 0.05
+_LATE_LINE_MAX_CHARS = 1000
+
+
+def _stderr_line_bounded(line: str) -> None:
+    """One diagnostic line on stderr that can neither raise nor block its
+    caller (review E on #1792; the `__main__._stderr_note` pattern, #1757):
+    no stderr (None, fd 2 closed at launch) or an unknown writability -> skip;
+    `select` with timeout 0 as a fast skip when the pipe is full (nobody
+    drains it); the write itself on a daemon thread waited at most
+    `_LATE_WRITE_LIMIT_S` (select promises about one pipe page, not what the
+    stream already buffered); every exception swallowed. The line may be
+    lost; the worker never is."""
+    try:
+        stream = sys.stderr
+        if stream is None:
+            return
+        if len(line) > _LATE_LINE_MAX_CHARS:
+            line = line[:_LATE_LINE_MAX_CHARS]
+        try:
+            fd = stream.fileno()
+        except (AttributeError, OSError, ValueError):
+            fd = None  # not a real file (a test's stand-in): writes cannot block
+        if fd is not None:
+            try:
+                _r, w, _x = select.select([], [fd], [], 0.0)
+            except (OSError, ValueError):
+                return  # writability unknown (Windows pipes): no possibly unbounded write
+            if not w:
+                return
+
+        def write() -> None:
+            with contextlib.suppress(BaseException):
+                stream.write(line + "\n")
+                stream.flush()
+
+        t = threading.Thread(target=write, daemon=True, name="uci-late-stderr")
+        t.start()
+        t.join(_LATE_WRITE_LIMIT_S)
+    except Exception:  # the line is lost, nothing else
+        pass
+
+
+def _tb_shortcut_debug_line(
+    stats: RootProbeStats, board: chess.Board, elapsed_s: float, *, outcome: str, ponder: bool,
+) -> str:
+    """The `debug on` line for one search's root shortcut (#1789): outcome
+    (answered / none / refused / disabled / error), men, wall ms, then the C
+    entry's times and table look-ups (`RootProbeStats`)."""
+    return (
+        f"info string debug: tb_shortcut outcome={outcome} "
+        f"men={chess.popcount(board.occupied)} ms={elapsed_s * 1000.0:.3f} "
+        f"root_probes={stats.root_probes} lock_wait_ms={stats.lock_wait_ns / 1e6:.3f} "
+        f"c_probe_ms={stats.probe_ns / 1e6:.3f} wdl_lookups={stats.wdl_lookups} "
+        f"dtz_lookups={stats.dtz_lookups} major_faults={stats.major_faults} "
+        f"root_dtz_calls={stats.root_dtz_calls} "
+        f"ponder={int(ponder)}"
+    )
 
 
 def _try_tb_root_bestmove(
