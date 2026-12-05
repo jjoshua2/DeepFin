@@ -59,8 +59,12 @@ def settings_diff(source_manifest: dict[str, Any], settings: Any) -> dict[str, A
     # route and the genuine threefold on the native one.
     have["draw_rule"] = recorded_collect_draw_rule(have)
     want = {k: (list(v) if isinstance(v, tuple) else v) for k, v in asdict(settings).items()}
+    # A union source (union.py) pools collects that differ in the keys its manifest records: an arm may
+    # take any one source's value for exactly those keys (its run_config then pins that value), never another.
+    union_differ = (source_manifest.get("union") or {}).get("settings_differ") or {}
     return {k: {"source": have.get(k), "arm": v} for k, v in sorted(want.items())
-            if k not in EXECUTION_ONLY_SETTINGS and have.get(k) != v}
+            if k not in EXECUTION_ONLY_SETTINGS and have.get(k) != v
+            and not (k in union_differ and v in union_differ[k])}
 
 
 def precheck_source(source_run_dir: Path, generation: int, settings: Any) -> dict[str, Any]:

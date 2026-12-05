@@ -1,0 +1,268 @@
+"""Offline union: one sealed collect whose rows are those of two or more sealed collects.
+
+Why. The exact-once trainer trains one generation's collect per phase, and an arm
+references exactly one source collect (``reference.py``). A pooled generation --
+one network trained once over the rows of several collects -- needs those rows
+in ONE sealed collect. This module writes it, the way ``retarget`` writes a
+rebuilt one: a full run dir (``gen_0000`` copied, so an arm's generation-0 check
+passes) whose ``gen_<g>/collect`` holds a copy of every source shard, renumbered
+in source order, with its row-meta sidecar byte-identical, plus ``games.jsonl``
+and ``starts.txt`` concatenated in source order. Nothing is rebuilt: every
+array, row and game id is the source's.
+
+Game ids are NOT remapped. A simple-RL game id is the content hash of the game
+(``selfplay.finalize._stable_game_id``: opening, start FEN, moves, result,
+length), so two collects share an id exactly when they played the identical
+game, and every reader keyed by it -- the held-out split (``is_holdout_game``),
+the probe (the first trained generation's held-out rows), ``value_row_choice``
+-- then treats the identical game identically. Each source's held-out split is
+therefore exactly the games it held out in its own generation, and an identical
+game can never be trained on from one source while held out from another. The
+union records how many ids occur in more than one source.
+
+What it refuses. A source that is not sealed, is a reference or a union, no
+longer matches its sealed sha256s, or whose evaluator cap could absorb leaves;
+sources whose generation-0 models, actors (the collect's ``checkpoint``) or
+TRAIN openings differ (each source must have been played by the same start
+model, so an arm's generation-``g - 1`` check holds for every row); settings
+that differ outside ``UNION_MAY_DIFFER`` (and execution-only fields); and any
+mix of draw-rule sets the caller did not name EXACTLY in ``accept_rules``
+("<repetition_draw>+<draw_rule>" per set). There is no blanket allow.
+
+What it records (``manifest["union"]``): every source's run / collect /
+manifest sha256 / shard digest / shard range / rule set / rows and games, the
+accepted rule sets, every differing collect setting and dataclass field with
+each source's value, and the shared game ids. ``config`` is the FIRST source's
+(the primary); ``reference.settings_diff`` exempts exactly the recorded
+differing keys, and only for an arm value that one of the sources used.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import shutil
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from chess_anti_engine.simple_rl.common import (
+    COLLECT_REFERENCE,
+    input_ref,
+    read_manifest,
+    sha256_file,
+    sha256_tree,
+    write_manifest,
+)
+from chess_anti_engine.utils.claimable_outcome import recorded_collect_draw_rule
+
+UNION = "union"
+RETARGET = "retarget"
+# Collect settings two pooled collects may differ in (recorded either way). Everything else must be equal:
+# a pool of collects made with other sims / topk / targets would be another experiment, not more rows.
+UNION_MAY_DIFFER = frozenset({"seed", "games", "repetition_draw", "draw_rule", "q_spread_floor"})
+# A collect sealed before a setting existed played at this value.
+SETTINGS_ADDED_SINCE = {"collect_procs": 1, "repetition_draw": "any_twofold"}
+
+
+def _gen(run_dir: Path, g: int) -> Path:
+    return Path(run_dir) / f"gen_{int(g):04d}"
+
+
+def source_settings(manifest: dict[str, Any]) -> dict[str, Any]:
+    have = {**SETTINGS_ADDED_SINCE, **dict(manifest.get("config", {}).get("settings", {}))}
+    have["draw_rule"] = recorded_collect_draw_rule(have)
+    return have
+
+
+def rule_set(manifest: dict[str, Any]) -> str:
+    s = source_settings(manifest)
+    return f"{s['repetition_draw']}+{s['draw_rule']}"
+
+
+def parse_accept_rules(raw: str | list[str]) -> list[str]:
+    from chess_anti_engine.utils.claimable_outcome import validate_draw_rule
+
+    items = [r.strip() for r in (raw.split(",") if isinstance(raw, str) else raw) if r.strip()]
+    if not items:
+        raise ValueError("union: --accept-collect-rules names no rule set")
+    for r in items:
+        rep, sep, draw = r.partition("+")
+        if not sep or rep not in ("any_twofold", "in_tree_twofold"):
+            raise ValueError(f"union: rule set {r!r} is not <any_twofold|in_tree_twofold>+<draw rule>")
+        validate_draw_rule(draw)
+    if len(set(items)) != len(items):
+        raise ValueError(f"union: --accept-collect-rules repeats a rule set: {items}")
+    return items
+
+
+def _check_source(run_dir: Path, generation: int) -> tuple[Path, dict[str, Any], dict[str, Any]]:
+    from chess_anti_engine.simple_rl.collect import capped_collect_record
+
+    src = _gen(run_dir, generation) / "collect"
+    manifest = read_manifest(src)
+    if manifest is None:
+        raise ValueError(f"union: {src} is not sealed (no manifest.json)")
+    if COLLECT_REFERENCE in manifest:
+        raise ValueError(f"union: {src} is a reference collect; pool the run that holds the rows "
+                         f"({manifest[COLLECT_REFERENCE]['source_run_dir']})")
+    if UNION in manifest:
+        raise ValueError(f"union: {src} is itself a union; pool its sources directly")
+    for name, ref in sorted(manifest.get("outputs", {}).items()):
+        p = src / Path(ref["path"]).name
+        if not p.exists() or sha256_tree(p) != ref["sha256"]:
+            raise ValueError(f"union: {src}'s {name} ({p}) no longer matches its sealed sha256")
+    capped = capped_collect_record(manifest)
+    if capped is not None:
+        raise ValueError(f"union: {src} was collected at an evaluator cap that could absorb leaves ({capped}); "
+                         "its targets are corrupt and are not pooled")
+    gen0 = _gen(run_dir, 0)
+    gen0_manifest = read_manifest(gen0)
+    if gen0_manifest is None or sha256_file(gen0 / "model.pt") != gen0_manifest["outputs"]["model"]["sha256"]:
+        raise ValueError(f"union: {run_dir}'s generation-0 model is not sealed or no longer matches")
+    return src, manifest, gen0_manifest
+
+
+def _differ(values: list[dict[str, Any]]) -> dict[str, list[Any]]:
+    keys = sorted(set().union(*[set(v) for v in values]))
+    return {k: [v.get(k) for v in values] for k in keys
+            if len({json.dumps(v.get(k), sort_keys=True, default=str) for v in values}) > 1}
+
+
+def union_collects(*, source_run_dirs: list[Path], generation: int, out_run_dir: Path,
+                   accept_rules: str | list[str]) -> dict[str, Any]:
+    """Write ``out_run_dir`` (must not exist) as the union of the sources' generation-``generation``
+    collects. Returns the ``union`` record."""
+    from chess_anti_engine.simple_rl.collect import GAMES, generation_shards
+    from chess_anti_engine.simple_rl.reference import EXECUTION_ONLY_SETTINGS
+
+    accepted = parse_accept_rules(accept_rules)
+    runs = [Path(r).resolve() for r in source_run_dirs]
+    out_run_dir = Path(out_run_dir)
+    if len(runs) < 2:
+        raise ValueError("union: needs at least two source runs")
+    if len(set(runs)) != len(runs):
+        raise ValueError(f"union: a source is named twice: {[str(r) for r in runs]}")
+    if out_run_dir.exists():
+        raise ValueError(f"union: {out_run_dir} exists; the union is a new artifact, never an overwrite")
+    if out_run_dir.resolve() in runs:
+        raise ValueError("union: the output is a source")
+    checked = [_check_source(r, generation) for r in runs]
+    manifests = [m for _, m, _ in checked]
+    gen0_shas = [g0["outputs"]["model"]["sha256"] for _, _, g0 in checked]
+    if len(set(gen0_shas)) != 1:
+        raise ValueError(f"union: the sources' generation-0 models differ ({[s[:12] for s in gen0_shas]}); "
+                         "pooled rows must all descend from the same start model")
+    actors = [m["inputs"]["checkpoint"]["sha256"] for m in manifests]
+    if len(set(actors)) != 1:
+        raise ValueError(f"union: the sources were played by different models ({[a[:12] for a in actors]}); "
+                         "an arm's played-by-generation-g-1 check must hold for every pooled row")
+    if int(generation) == 1 and actors[0] != gen0_shas[0]:
+        raise ValueError(f"union: generation-1 sources were not played by their generation-0 model "
+                         f"({actors[0][:12]} vs {gen0_shas[0][:12]})")
+    openings = [m["inputs"]["train_openings"]["sha256"] for m in manifests]
+    if len(set(openings)) != 1:
+        raise ValueError(f"union: the sources used different TRAIN openings ({[o[:12] for o in openings]})")
+    rules = [rule_set(m) for m in manifests]
+    if set(rules) != set(accepted):
+        raise ValueError(f"union: the sources' draw-rule sets are {sorted(set(rules))} (per source {rules}); "
+                         f"--accept-collect-rules names {accepted}. It must name exactly the sets pooled")
+    settings = [source_settings(m) for m in manifests]
+    settings_differ = _differ(settings)
+    bad = sorted(k for k in settings_differ if k not in UNION_MAY_DIFFER and k not in EXECUTION_ONLY_SETTINGS)
+    if bad:
+        raise ValueError(f"union: the sources' collect settings differ in {bad} "
+                         f"({ {k: settings_differ[k] for k in bad} }); only {sorted(UNION_MAY_DIFFER)} "
+                         "(and execution-only fields) may differ between pooled collects")
+    dataclass_differ = {c: d for c in sorted(set().union(*[set(m["config"].get("dataclasses", {}))
+                                                            for m in manifests]))
+                        if (d := _differ([dict(m["config"].get("dataclasses", {}).get(c, {})) for m in manifests]))}
+
+    tmp = out_run_dir.with_name(f".{out_run_dir.name}.partial")
+    if tmp.exists():
+        shutil.rmtree(tmp)
+    try:
+        out_gen0 = _gen(tmp, 0)
+        out_gen0.mkdir(parents=True)
+        shutil.copy2(_gen(runs[0], 0) / "model.pt", out_gen0 / "model.pt")
+        out_collect = _gen(tmp, generation) / "collect"
+        (out_collect / "shards").mkdir(parents=True)
+        width = max(5, len(str(sum(len(generation_shards(src)) for src, _, _ in checked) - 1)))
+        k = 0
+        per_source: list[dict[str, Any]] = []
+        ids: list[set[int]] = []
+        with (out_collect / GAMES).open("w") as games_out, (out_collect / "starts.txt").open("w") as starts_out:
+            for i, (src, manifest, _g0) in enumerate(checked):
+                first = k
+                gids: set[int] = set()
+                for shard in generation_shards(src):
+                    meta = shard.with_name(shard.name.replace(".zarr", ".meta.npz"))
+                    name = f"shard_{k:0{width}d}"
+                    shutil.copytree(shard, out_collect / "shards" / f"{name}.zarr")
+                    shutil.copy2(meta, out_collect / "shards" / f"{name}.meta.npz")
+                    with np.load(meta) as z:
+                        gids.update(int(g) for g in np.unique(z["game_id"]))
+                    k += 1
+                games_text = (src / GAMES).read_text()
+                games_out.write(games_text if games_text.endswith("\n") or not games_text else games_text + "\n")
+                starts = (src / "starts.txt").read_text() if (src / "starts.txt").exists() else ""
+                starts_out.write(starts if starts.endswith("\n") or not starts else starts + "\n")
+                ids.append(gids)
+                per_source.append({
+                    "run_dir": str(runs[i]), "collect_dir": str(src),
+                    "manifest_sha256": sha256_file(src / "manifest.json"),
+                    "shards_sha256": manifest["outputs"]["shards"]["sha256"],
+                    "shards": [first, k - 1], "rule_set": rules[i],
+                    "rows": int(manifest.get("counts", {}).get("rows", 0)),
+                    "games": int(manifest.get("counts", {}).get("games", 0)),
+                    "game_ids_with_rows": len(gids),
+                    "retarget_of": (manifest.get(RETARGET) or {}).get("source_collect_dir")})
+        shared = set()
+        for a in range(len(ids)):
+            for b in range(a + 1, len(ids)):
+                shared |= ids[a] & ids[b]
+        final_collect = _gen(out_run_dir, generation) / "collect"
+        record = {"sources": per_source, "accepted_rule_sets": accepted,
+                  "settings_differ": settings_differ, "dataclass_differ": dataclass_differ,
+                  "primary": 0, "game_ids_shared_across_sources": len(shared),
+                  "game_ids": "content hashes, NOT remapped: an id shared across sources is the identical game, "
+                              "held out or trained identically in every source"}
+
+        def ref(path_in_tmp: Path, final: Path) -> dict[str, Any]:
+            return {"path": str(final), "sha256": sha256_tree(path_in_tmp)}
+
+        g0m = checked[0][2]
+        write_manifest(out_gen0, stage=str(g0m.get("stage", "gen0")), config=g0m.get("config", {}),
+                       inputs={**g0m.get("inputs", {}),
+                               "source_gen0_manifest": input_ref(_gen(runs[0], 0) / "manifest.json")},
+                       outputs={"model": ref(out_gen0 / "model.pt", _gen(out_run_dir, 0) / "model.pt")},
+                       counts=g0m.get("counts", {}), seeds=g0m.get("seeds", {}),
+                       extra={UNION: {"copied_from": str(_gen(runs[0], 0))}})
+        inputs = dict(manifests[0]["inputs"])
+        inputs["checkpoint"] = ref(out_gen0 / "model.pt", _gen(out_run_dir, 0) / "model.pt")
+        for i, (src, _m, _g) in enumerate(checked):
+            inputs[f"source_collect_manifest_{i}"] = input_ref(src / "manifest.json")
+        inputs.pop("source_collect_manifest", None)
+        outputs = {"games": ref(out_collect / GAMES, final_collect / GAMES),
+                   "shards": ref(out_collect / "shards", final_collect / "shards"),
+                   "starts": ref(out_collect / "starts.txt", final_collect / "starts.txt")}
+        counts = {"games": sum(int(m.get("counts", {}).get("games", 0)) for m in manifests),
+                  "rows": sum(int(m.get("counts", {}).get("rows", 0)) for m in manifests), "shards": k}
+        stats = copy.deepcopy(manifests[0].get("stats", {}))
+        for key in ("games", "rows"):
+            if key in stats:
+                stats[key] = counts[key]
+        (out_collect / "stats.json").write_text(json.dumps(stats, indent=1, sort_keys=True, default=str))
+        write_manifest(out_collect, stage="collect", config=copy.deepcopy(manifests[0]["config"]), inputs=inputs,
+                       outputs=outputs, counts=counts, seeds=manifests[0].get("seeds", {}),
+                       extra={"generation": int(generation), "stats": stats,
+                              "union_source_stats": [m.get("stats", {}) for m in manifests], UNION: record})
+        tmp.rename(out_run_dir)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    return record
+
+
+def union_summary(record: dict[str, Any]) -> str:
+    return json.dumps({UNION: record}, sort_keys=True)
