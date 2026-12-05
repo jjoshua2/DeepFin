@@ -198,8 +198,44 @@ def test_debug_on_names_the_gate_and_the_waits_halves(
         assert f"gate={gate} " in line
         assert f"threshold_ms={min(20.0, price + 8.0):.1f}" in line
         assert f"price_ms={price:.1f}" in line
-        for field in ("join_ms=", "os_exit_ms=", "polls=", "waited_ms=1 ", "queued_ms="):
+        for field in ("entry_ms=", "join_ms=", "os_exit_ms=", "polls=", "waited_ms=1 ", "queued_ms="):
             assert field in line, line
+    finally:
+        set_uci_debug(False)
+        engine.close()
+
+
+def test_the_debug_line_precedes_an_instant_answers_bestmove(
+    timed_out: _TimedOut, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A search that answers at once -- the root tablebase shortcut, a few ms
+    on the GPU -- printed its bestmove before the go's debug line, which then
+    read as the NEXT go's (the GPU cell's spot-check, 1 go in 800). Here the
+    search answers instantly and the engine's post-start bookkeeping waits for
+    that bestmove: the debug line must still come first."""
+    worker = _mock_worker()
+    worker.fastest_min_chunk_ms.return_value = GPU_PRICE
+    worker.run.return_value = SearchResult("e2e4", None, 1, ("e2e4",), 0)
+    real_note_started = engine_module.note_started
+
+    def note_started_after_the_answer(thread: threading.Thread) -> None:
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and "bestmove" not in timed_out.text():
+            time.sleep(0.001)
+        real_note_started(thread)
+
+    monkeypatch.setattr(engine_module, "note_started", note_started_after_the_answer)
+    engine = Engine(worker, options=EngineOptions())
+    set_uci_debug(True)
+    try:
+        engine.dispatch(parse_command("position startpos"))
+        n0 = len(timed_out.stamps)
+        engine.dispatch(parse_command("go movetime 1000"))
+        assert timed_out.wait_bestmove_after(n0) is not None
+        lines = [ln for _, ln in timed_out.stamps[n0:]]
+        gate = next(k for k, ln in enumerate(lines) if "go gate=none" in ln)
+        best = next(k for k, ln in enumerate(lines) if ln.startswith("bestmove "))
+        assert gate < best, lines
     finally:
         set_uci_debug(False)
         engine.close()

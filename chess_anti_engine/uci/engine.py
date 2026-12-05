@@ -1553,6 +1553,10 @@ class Engine:
         # deadline.
         go_received_at = _receipt_time(cmd.received_at, self._clock())
         self._go_received_at = go_received_at
+        # Receipt to this handler (`debug on`, #1779): the time the go spent
+        # queued behind earlier commands and the stdin hand-off, before any
+        # wait for the previous search.
+        entry_ms = (self._clock() - go_received_at) * 1000.0
         # Only the opponent's clock sent: the side to move's reads as 0 ms
         # rather than leaving a clocked `go` with no bound (it never answered).
         # `self._board` is the GUI's position, whose side to move is ours for a
@@ -1615,7 +1619,8 @@ class Engine:
                 return None
             return (f"info string debug: go gate={gate} threshold_ms={gate_ms:.1f} "
                     f"price_ms={'none' if price_ms is None else f'{price_ms:.1f}'} "
-                    f"deadline_ms={limits.deadline_ms} waited_ms={waited_ms} queued_ms={queued_ms} "
+                    f"deadline_ms={limits.deadline_ms} entry_ms={entry_ms:.3f} waited_ms={waited_ms} "
+                    f"queued_ms={queued_ms} "
                     f"join_ms={join_stats.join_s * 1000.0:.3f} "
                     f"os_exit_ms={join_stats.poll_s * 1000.0:.3f} polls={join_stats.polls}")
 
@@ -1706,13 +1711,16 @@ class Engine:
                 board=self._board, searchmoves=tuple(cmd.args.searchmoves),
                 thread=self._search_thread, stops=(self._stop_event, self._cancel_event),
             )
+        # Before the search starts: a search that answers at once (the root
+        # tablebase shortcut, a few ms) printed its bestmove first, and the
+        # line read as the NEXT go's (GPU spot-check, #1779 cell).
+        debug_line = gate_debug("none")
+        if debug_line is not None:
+            _println(debug_line)
         self._search_thread.start()
         # Its task start time, for the OS-thread wait once it has ended
         # (``_wait_for_search``): a reused tid then costs nothing.
         note_started(self._search_thread)
-        debug_line = gate_debug("none")
-        if debug_line is not None:
-            _println(debug_line)
 
     def _queued_gate_ms(self) -> tuple[float, float | None]:
         """``(threshold_ms, price_ms)`` of the queued-go gate: a minimal
