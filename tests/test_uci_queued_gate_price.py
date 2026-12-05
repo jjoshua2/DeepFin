@@ -97,13 +97,33 @@ def test_startup_calibration_sets_the_price() -> None:
 # -- the gate -------------------------------------------------------------------------
 
 
+#: How far the real deadline watchdog is moved out of the gate tests' reach.
+_FAR_MS = 2000
+
+
 def _dispatch_waited_go(timed_out: _TimedOut, monkeypatch: pytest.MonkeyPatch, *, price: Any,
                         movetime: int, overhead: int, waited_ms: float, sync_ms: float,
-                        debug: bool = False) -> tuple[Engine, Any]:
+                        debug: bool = False, far_watchdog: bool = True,
+                        anchor_back_s: float = 0.0) -> tuple[Engine, Any]:
+    """Dispatch a `go movetime <movetime>` that waited ``waited_ms`` and whose
+    tree sync took ``sync_ms``, on the fake clock.
+
+    ``far_watchdog`` (review C on #1791): the fake clock is anchored to the
+    real monotonic clock, and the deadline watchdog and the search thread read
+    real time from that anchor -- a 24 ms deadline let the watchdog answer
+    `first_legal` before the mock `run` under load. So the go asks for
+    `movetime + 2000` and the fake sync takes the extra deadline too: the gate
+    sees exactly the remaining time it would have, and the real watchdog is
+    2 s away. ``anchor_back_s`` anchors the fake clock that far in the past
+    (review C's reproduction: 60 ms)."""
     worker = _mock_worker()
     worker.fastest_min_chunk_ms.return_value = price
     worker.run.return_value = SearchResult("e2e4", None, 16, ("e2e4",), 0)
+    if far_watchdog:
+        sync_ms += _mt_limits(movetime + _FAR_MS, overhead).deadline_ms - _mt_limits(movetime, overhead).deadline_ms
+        movetime += _FAR_MS
     clock = _FakeClock()
+    clock.now -= anchor_back_s
     engine = Engine(worker, options=EngineOptions(move_overhead_ms=overhead), clock=clock)
     real_sync = engine._sync_tree_root
 
@@ -159,6 +179,25 @@ def test_a_stale_high_price_never_answers_a_go_the_fixed_gate_searched(
         engine.close()
 
 
+@pytest.mark.parametrize(("price", "at_once"), [(None, True), (GPU_PRICE, False), (0.5, False)])
+def test_the_gate_decision_does_not_race_the_real_watchdog(
+    timed_out: _TimedOut, monkeypatch: pytest.MonkeyPatch, price: Any, at_once: bool,
+) -> None:
+    """Review C's reproduction on #1791: the fake clock anchored 60 ms in the
+    past, as a loaded machine leaves it by the time the go is dispatched. The
+    13 ms the gate sees are unchanged, so is its decision, and a searched go
+    still reaches `run` -- the real watchdog is 2 s away, not 24 ms."""
+    engine, worker = _dispatch_waited_go(timed_out, monkeypatch, price=price, movetime=52,
+                                         overhead=0, waited_ms=1.5, sync_ms=10.0,
+                                         anchor_back_s=0.060)
+    try:
+        assert "deadline watchdog" not in timed_out.text()
+        assert ("behind earlier commands" in timed_out.text()) is at_once
+        assert (worker.run.call_count == 0) is at_once
+    finally:
+        engine.close()
+
+
 @pytest.mark.parametrize(("price", "at_once"), [(None, True), (GPU_PRICE, False)])
 def test_the_1779_shape_movetime_50_at_overhead_30_is_searched_on_a_gpu_price(
     timed_out: _TimedOut, monkeypatch: pytest.MonkeyPatch, price: Any, at_once: bool,
@@ -189,8 +228,11 @@ def test_the_1779_shape_movetime_50_at_overhead_30_is_searched_on_a_gpu_price(
 def test_debug_on_names_the_gate_and_the_waits_halves(
     timed_out: _TimedOut, monkeypatch: pytest.MonkeyPatch, price: float, movetime: int, gate: str,
 ) -> None:
+    # The time rule reads the deadline itself, so its case keeps the short one:
+    # it answers inside `dispatch`, before any thread a watchdog could race.
     engine, _ = _dispatch_waited_go(timed_out, monkeypatch, price=price, movetime=movetime,
-                                    overhead=0, waited_ms=1.5, sync_ms=10.0, debug=True)
+                                    overhead=0, waited_ms=1.5, sync_ms=10.0, debug=True,
+                                    far_watchdog=gate != "time_rule")
     try:
         lines = [ln for ln in timed_out.text().splitlines() if ln.startswith("info string debug: go gate=")]
         assert len(lines) == 1, timed_out.text()
