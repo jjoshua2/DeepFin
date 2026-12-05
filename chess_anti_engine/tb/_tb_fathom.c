@@ -13,6 +13,18 @@
 
 #include <stdlib.h>
 
+/* #1789 diagnostics, counted by the DEEPFIN-LOCAL line in probe_table: the
+ * calling thread's table look-ups by kind (Fathom's WDL / DTM / DTZ enum
+ * order): every probe_wdl_table / probe_dtz_table, the recursive ones inside
+ * probe_dtz included. Thread-local, so a probe's numbers are its own
+ * thread's whatever runs beside it. */
+static _Thread_local unsigned long long df_table_probes[3];
+
+void df_tb_thread_counters(DfTbCounters *out) {
+    out->wdl = df_table_probes[0];
+    out->dtz = df_table_probes[2];
+}
+
 /* Fathom's own sources trip a few of the project's baseline warnings
  * (-Wshadow, -Wsign-compare, ...). They are upstream code we do not edit, so
  * the warnings are silenced for the included file only. */

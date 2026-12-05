@@ -73,6 +73,13 @@ int df_tb_probe_dtz(const DfTbPos *pos, int *out);
 /* Rank every legal root move with Fathom's root_probe_dtz (50-move aware via
  * pos->rule50 and use_rule50). *n_out receives the move count (0 at a
  * checkmate or stalemate root). */
+/* This thread's running table counters (monotonic; take differences). */
+typedef struct {
+    unsigned long long wdl;  /* probe_table(WDL) look-ups */
+    unsigned long long dtz;  /* probe_table(DTZ) look-ups */
+} DfTbCounters;
+void df_tb_thread_counters(DfTbCounters *out);
+
 int df_tb_probe_root(const DfTbPos *pos, int has_repeated, int use_rule50,
                      DfTbRootMove *out, int *n_out);
 

@@ -36,7 +36,9 @@
 #include <string.h>
 #include <limits.h>
 #include <stdlib.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "../encoding/_cboard_impl.h"
@@ -274,16 +276,69 @@ static PyObject *probe_scalar(const DfTbPos *pos, ProbeKind kind) {
     return finish_scalar(rc, value);
 }
 
+/* The calling thread's last probe_root (last_root_probe_stats()):
+ * nanoseconds waiting for g_root_lock, nanoseconds from holding it to
+ * releasing it (the table read lock and Fathom's probes), the table look-ups
+ * Fathom made meanwhile (df_tb_thread_counters), and this thread's major page
+ * faults meanwhile (getrusage RUSAGE_THREAD, Linux; 0 elsewhere): the table
+ * pages read from disk, i.e. the cold cost (tables are mmapped, and
+ * tb_root.load initialises every table eagerly, so no header is read here).
+ * Thread-local: a probe stays on its OS thread across the GIL release, and
+ * two threads' probes never see each other's numbers. A diagnostic (#1789). */
+static _Thread_local unsigned long long g_root_lock_wait_ns = 0;
+static _Thread_local unsigned long long g_root_probe_ns = 0;
+static _Thread_local DfTbCounters g_root_counts = {0, 0};
+static _Thread_local unsigned long long g_root_major_faults = 0;
+
+static unsigned long long thread_major_faults(void) {
+#ifdef RUSAGE_THREAD
+    struct rusage ru;
+    if (getrusage(RUSAGE_THREAD, &ru) == 0) return (unsigned long long)ru.ru_majflt;
+#endif
+    return 0;
+}
+
+/* Every root entry starts here, before its FEN parse or position gate can
+ * raise: a refused call then reports 0, never the previous call's numbers. */
+static void reset_root_stats(void) {
+    g_root_lock_wait_ns = 0;
+    g_root_probe_ns = 0;
+    g_root_counts.wdl = 0;
+    g_root_counts.dtz = 0;
+    g_root_major_faults = 0;
+}
+
+static unsigned long long monotonic_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (unsigned long long)ts.tv_sec * 1000000000ULL + (unsigned long long)ts.tv_nsec;
+}
+
 static PyObject *probe_root_core(const DfTbPos *pos, int has_repeated, int use_rule50) {
     DfTbRootMove moves[DF_TB_MAX_ROOT_MOVES];
     int n = 0, rc;
+    unsigned long long t_ask, t_held, t_done;
+    DfTbCounters before, after;
+    unsigned long long faults_before, faults_after;
     Py_BEGIN_ALLOW_THREADS
+    t_ask = monotonic_ns();
     pthread_mutex_lock(&g_root_lock);
+    t_held = monotonic_ns();
+    df_tb_thread_counters(&before);
+    faults_before = thread_major_faults();
     pthread_rwlock_rdlock(&g_tables_lock);
     rc = df_tb_probe_root(pos, has_repeated, use_rule50, moves, &n);
     pthread_rwlock_unlock(&g_tables_lock);
+    faults_after = thread_major_faults();
+    df_tb_thread_counters(&after);
+    t_done = monotonic_ns();
     pthread_mutex_unlock(&g_root_lock);
     Py_END_ALLOW_THREADS
+    g_root_lock_wait_ns = t_held - t_ask;
+    g_root_probe_ns = t_done - t_held;
+    g_root_counts.wdl = after.wdl - before.wdl;
+    g_root_counts.dtz = after.dtz - before.dtz;
+    g_root_major_faults = faults_after - faults_before;
     if (rc == DF_TB_UNAVAILABLE) Py_RETURN_NONE;
     if (rc == DF_TB_INVALID) {
         PyErr_SetString(PyExc_ValueError, "not a legal chess position");
@@ -631,8 +686,19 @@ static PyObject *tb_probe_wdl_batch_py(PyObject *self, PyObject *args) {
     return out;
 }
 
+/* last_root_probe_stats() -> (lock_wait_ns, probe_ns, wdl_lookups,
+ * dtz_lookups, major_faults) of this thread's last probe_root /
+ * probe_root_fen call that reached the prober; all 0 before any. */
+static PyObject *tb_last_root_probe_stats_py(PyObject *self, PyObject *noargs) {
+    (void)self;
+    (void)noargs;
+    return Py_BuildValue("(KKKKK)", g_root_lock_wait_ns, g_root_probe_ns, g_root_counts.wdl,
+                         g_root_counts.dtz, g_root_major_faults);
+}
+
 static PyObject *tb_probe_root_py(PyObject *self, PyObject *args, PyObject *kwargs) {
     static char *kwlist[] = {"board", "has_repeated", "use_rule50", NULL};
+    reset_root_stats();
     PyObject *obj;
     int has_repeated = 0, use_rule50 = 1;
     if (!PyArg_ParseTupleAndKeywords(args, kwargs, "O|pp", kwlist,
@@ -644,6 +710,7 @@ static PyObject *tb_probe_root_py(PyObject *self, PyObject *args, PyObject *kwar
 
 static PyObject *tb_probe_root_fen_py(PyObject *self, PyObject *args, PyObject *kwargs) {
     static char *kwlist[] = {"fen", "has_repeated", "use_rule50", NULL};
+    reset_root_stats();
     const char *fen;
     int has_repeated = 0, use_rule50 = 1;
     if (!PyArg_ParseTupleAndKeywords(args, kwargs, "s|pp", kwlist,
@@ -719,6 +786,10 @@ static PyMethodDef tb_methods[] = {
      "-2..2, 5 for None, 6 for an illegal position. None (nothing probed) when the "
      "table set is no longer `generation`."},
     {"probe_dtz_fen", tb_probe_dtz_fen_py, METH_VARARGS, "probe_dtz for a FEN string."},
+    {"last_root_probe_stats", tb_last_root_probe_stats_py, METH_NOARGS,
+     "last_root_probe_stats() -> (lock_wait_ns, probe_ns, wdl_lookups, dtz_lookups, "
+     "major_faults): this thread's last root probe: the wait for the root-probe "
+     "mutex, the time holding it, Fathom's table look-ups and the major page faults."},
     {"probe_root", (PyCFunction)(void (*)(void))tb_probe_root_py, METH_VARARGS | METH_KEYWORDS,
      "probe_root(cboard, has_repeated=False, use_rule50=True) -> "
      "list[(uci, dtz, rank, score)] | None. Fathom root_probe_dtz over every "
