@@ -334,11 +334,12 @@ def test_a_path_whose_leaves_miss_the_tables_waits_for_the_probe(
         engine.close()
 
 
-@pytest.mark.parametrize("path", ["gumbel", "walker", "pucv", "pucv_pool", "rpg"])
+@pytest.mark.parametrize("path", ["gumbel", "pucv", "pucv_pool", "rpg"])
 def test_every_wired_search_path_has_leaf_probes(path: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """The bound is safe because every wired path's leaves see the tables; a
     new path that does not makes `_tb_shortcut_limit_ms` wait (above) until
-    its leaf transport exists. This pins today's five."""
+    its leaf transport exists. This pins today's four (the walker pool is
+    deleted, #1786: `walker` is no longer a path `realized_search_path` names)."""
     worker = _tiny_worker()
     try:
         worker._tb_probe = object()  # type: ignore[assignment]  # a probe is installed

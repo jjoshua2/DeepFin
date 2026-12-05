@@ -6774,8 +6774,9 @@ def _report_late_shortcut_line(line: str) -> None:
 
 # `_stderr_line_bounded`: how long the writing thread (a silenced search thread
 # that still owns the worker, or a probe helper holding the reservation) may
-# wait on the write.
+# wait on the write, and the longest line.
 _LATE_WRITE_LIMIT_S = 0.05
+_LATE_LINE_MAX_CHARS = 1000
 _LATE_WRITER_LOCK = threading.Lock()
 _LATE_WRITER: threading.Thread | None = None
 
@@ -6787,8 +6788,12 @@ def _stderr_line_bounded(line: str) -> None:
     flight (review E on #1792): `select` always reports a regular file
     writable, so on a stalled filesystem every line left one stuck thread; a
     line is now skipped while the previous writer is still alive. The line
-    may be lost; the caller never waits."""
+    may be lost; the caller never waits. A long line keeps its FRONT (the
+    chunk line's `late=1 gen=… mono_ms=…` marker is there, #1787 / #1810):
+    it is cut here, before `stderr_note`, which would keep the tail."""
     global _LATE_WRITER
+    if len(line) > _LATE_LINE_MAX_CHARS:
+        line = line[:_LATE_LINE_MAX_CHARS]
     with _LATE_WRITER_LOCK:
         if _LATE_WRITER is not None and _LATE_WRITER.is_alive():
             return
