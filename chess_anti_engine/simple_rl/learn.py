@@ -427,21 +427,24 @@ def search_value_wdl(q: np.ndarray, draw: np.ndarray) -> np.ndarray:
     return np.stack([(1.0 - d + q) / 2.0, d, (1.0 - d - q) / 2.0], axis=-1)
 
 
-def repair_proven_draw_search_wdl(wdl: np.ndarray, flag: np.ndarray) -> int:
-    """Store draw mass 1 on rows whose search value is an exact draw (#1777).
+def proven_draw_rows(search_wdl: Any, has_search_wdl: Any, n: int) -> np.ndarray:
+    """Rows whose collect PROVED the search value a draw (#1777).
 
-    A root whose search value is a PROVEN draw (a repetition, a tablebase draw,
-    a stalemate child, a solved-draw root) has q exactly 0. Collects before
-    the fix stored such a row's search WDL as the net's raw draw mass with the
-    rest split evenly, e.g. (0.50, 0.0004, 0.50) -- a coin flip, not a draw --
-    and the survivor-Q value source rebuilds the same split from the net's
-    draw. Both show as W == L exactly with D < 1; an unsolved search value is
-    essentially never exactly 0. In place; returns the number of rows changed.
+    Since #1777 the recorder stores such a row's search WDL as exactly
+    (0, 1, 0) (a repetition, a tablebase draw, a stalemate child, a
+    solved-draw root). That triple is the proof's only carrier in the row,
+    and float16 holds 0 and 1 exactly. Nothing else is inferred: a pool
+    collected before the fix stored those rows as the net's draw guess with
+    W == L, and W == L is NOT a proof -- float16 rounds near-zero search values
+    to equal channels, and an averaged zero is not a solved draw -- so such
+    rows keep their encoding (the PR body and docs say how a reader can
+    estimate them).
     """
-    w = np.asarray(wdl)
-    exact = (np.asarray(flag) > 0) & (w[:, 0] == w[:, 2]) & (w[:, 1] < 1.0)
-    wdl[exact] = np.asarray((0.0, 1.0, 0.0), dtype=wdl.dtype)
-    return int(exact.sum())
+    if search_wdl is None:
+        return np.zeros(n, dtype=bool)
+    w = np.asarray(search_wdl)
+    has = np.asarray(has_search_wdl if has_search_wdl is not None else np.zeros(n), dtype=bool)
+    return has & (w[:, 0] == 0) & (w[:, 1] == 1) & (w[:, 2] == 0)
 
 
 PRIOR_MIX_CHUNK_ROWS = 8192
@@ -469,20 +472,17 @@ def prepare_targets(rows: dict[str, np.ndarray], settings: TrainSettings,
         else:
             draw = np.zeros(n)
         wdl = np.asarray(out["search_wdl"], dtype=np.float32).copy() if "search_wdl" in out else np.zeros((n, 3), np.float32)
-        wdl[has] = search_value_wdl(q[has], draw[has]).astype(np.float32)
+        # A proven draw keeps the collect's (0, 1, 0): rebuilt from q = 0 and
+        # the net's draw guess it would become a W/L split again (#1777).
+        proven = proven_draw_rows(out.get("search_wdl"), out.get("has_search_wdl"), n)
+        wdl[has & ~proven] = search_value_wdl(q[has & ~proven], draw[has & ~proven]).astype(np.float32)
         flag = np.asarray(out.get("has_search_wdl", np.zeros(n)), dtype=np.uint8).copy()
         flag[has] = 1
         out["search_wdl"], out["has_search_wdl"] = wdl, flag
-        info["value_from_survivor_q"] = int(has.sum())
+        info["value_from_survivor_q"] = int((has & ~proven).sum())
+        info["value_proven_draw_kept"] = int(proven.sum())
         info["value_fallback_stored_search_wdl"] = int((~has & (flag > 0)).sum())
         info["value_without_search_target"] = int((flag == 0).sum())
-    if float(settings.w_wdl) > 0 and settings.search_wdl_frac() > 0 and n and "search_wdl" in out:
-        # Only when the search value is trained: an outcome-only recipe never
-        # reads search_wdl, so its rows are left byte-identical.
-        wdl = np.asarray(out["search_wdl"], dtype=np.float32).copy()
-        flag = np.asarray(out.get("has_search_wdl", np.zeros(n)), dtype=np.uint8)
-        info["value_search_exact_draw_repaired"] = repair_proven_draw_search_wdl(wdl, flag)
-        out["search_wdl"] = wdl
     lam = float(settings.policy_prior_mix)
     if lam < 1.0 and n:
         policy = np.asarray(out.get("has_policy", np.ones(n)), dtype=bool)

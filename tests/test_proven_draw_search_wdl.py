@@ -36,7 +36,7 @@ from chess_anti_engine.selfplay.network_turn import (
     _append_records_via_c,
     _append_records_via_python,
 )
-from chess_anti_engine.simple_rl.learn import TrainSettings, prepare_targets, repair_proven_draw_search_wdl
+from chess_anti_engine.simple_rl.learn import TrainSettings, prepare_targets, proven_draw_rows
 from tests.test_repetition_draw_rule import (
     RULES,
     MaterialEval,
@@ -108,6 +108,41 @@ def test_a_tablebase_draw_root_is_reported() -> None:
     flags, _res = _flags(board, _cfg(REPETITION_DRAW_IN_TREE_TWOFOLD, sims=128),
                          evaluator=ZeroEval(), tb_probe=_DrawEverywhereProbe())
     assert flags == [True]
+
+
+class _DecisiveEverywhereProbe:
+    """A tablebase stand-in that proves every eligible leaf won (1) or lost
+    (-1) for its side to move, so the root and every child is solved decisive."""
+
+    max_pieces = 32
+
+    def __init__(self, status: int) -> None:
+        self.status = status
+
+    def apply(self, boards: Any, wdl: Any, indices: Any = None, solved_out: Any = None) -> None:
+        del boards, wdl, indices
+        if solved_out is not None:
+            solved_out[:] = self.status
+
+
+@requires_c
+@pytest.mark.parametrize("status", [1, -1])
+def test_a_solved_decisive_root_is_never_reported(status: int) -> None:
+    """Review B N1: only a solved DRAW is a proof of a draw; a root or child
+    solved as a win or a loss must not be flagged."""
+    board = chess.Board(_repro_board().fen())
+    flags, _res = _flags(board, _cfg(REPETITION_DRAW_IN_TREE_TWOFOLD, sims=128),
+                         evaluator=ZeroEval(), tb_probe=_DecisiveEverywhereProbe(status))
+    assert flags == [False]
+
+
+@requires_c
+def test_a_mate_in_one_root_is_not_reported() -> None:
+    """The returned child is solved (checkmate) with a decisive value."""
+    board = chess.Board("6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1")
+    flags, res = _flags(board, _cfg(REPETITION_DRAW_IN_TREE_TWOFOLD, sims=64), evaluator=ZeroEval())
+    assert res[1][0] == _idx(board, "a1a8")
+    assert flags == [False]
 
 
 @requires_c
@@ -243,47 +278,65 @@ def test_network_turn_passes_the_searchs_flags_to_the_recorder(monkeypatch: pyte
     assert any(seen["flags"])
 
 
-# --- the learner repairs pools collected before the fix ---------------------
+# --- the learner: the stored (0, 1, 0) is the proof; nothing is inferred ------
 
 
-def _rows(n: int = 4) -> dict[str, np.ndarray]:
-    wdl = np.array([[0.4998, 0.0004, 0.4998], [0.6, 0.1, 0.3], [0.0, 1.0, 0.0], [0.45, 0.1, 0.45]], np.float32)[:n]
-    return {"x": np.zeros((n, 1), np.float32), "search_wdl": wdl,
-            "has_search_wdl": np.array([1, 1, 1, 0], np.uint8)[:n]}
+def _f16(rows: list[list[float]]) -> np.ndarray:
+    """Search WDL as a shard stores it: float16 (replay/shard.py), read back."""
+    return np.asarray(rows, np.float32).astype(np.float16).astype(np.float32)
 
 
-def test_the_repair_turns_an_exact_zero_split_into_a_draw() -> None:
-    rows = _rows()
-    wdl = rows["search_wdl"].copy()
-    assert repair_proven_draw_search_wdl(wdl, rows["has_search_wdl"]) == 1
-    np.testing.assert_array_equal(wdl[0], [0.0, 1.0, 0.0])
-    np.testing.assert_array_equal(wdl[1:], rows["search_wdl"][1:])  # decisive, already a draw, no target
+def _rows() -> dict[str, np.ndarray]:
+    """Row 0: a proven draw as recorded since #1777. Row 1: the SAME position
+    as a pool before the fix stored it (q = 0, the net's 0.0004 draw). Row 2:
+    a float16 collision -- search value q = -2.1e-5, not a draw, whose W and L
+    round to the same float16 (B's G1 example). Row 3: decisive. Row 4: no
+    search target."""
+    q = -2.1e-5
+    d = 0.71875
+    wdl = _f16([[0.0, 1.0, 0.0], [0.4998, 0.0004, 0.4998],
+                [(1 - d + q) / 2, d, (1 - d - q) / 2], [0.6, 0.1, 0.3], [0.45, 0.1, 0.45]])
+    assert wdl[2, 0] == wdl[2, 2]  # the collision is real in float16
+    return {"x": np.zeros((5, 1), np.float32), "search_wdl": wdl,
+            "has_search_wdl": np.array([1, 1, 1, 1, 0], np.uint8),
+            "root_survivor_q": np.array([0.0, 0.0, q, 0.3, 0.0], np.float32),
+            "has_root_survivor_q": np.array([1, 1, 1, 1, 0], np.uint8),
+            "root_net_wdl": np.array([[0.4998, 0.0004, 0.4998], [0.4998, 0.0004, 0.4998],
+                                      [0.14, d, 0.14], [0.5, 0.2, 0.3], [0.4, 0.2, 0.4]], np.float32),
+            "has_root_net_wdl": np.ones(5, np.uint8)}
 
 
 def _settings(**kw: Any) -> TrainSettings:
     return TrainSettings(**kw)
 
 
-def test_an_outcome_only_recipe_leaves_the_rows_untouched() -> None:
-    """G1 / G1c train outcome-only: search_wdl is never read, so the rows the
-    learner hands the loss are byte-identical (no repair runs)."""
+def test_only_the_stored_triple_counts_as_a_proof() -> None:
     rows = _rows()
-    out, info = prepare_targets(rows, _settings(value_outcome_weight=1.0, value_search_weight=0.0))
-    np.testing.assert_array_equal(out["search_wdl"], rows["search_wdl"])
-    assert "value_search_exact_draw_repaired" not in info
+    np.testing.assert_array_equal(proven_draw_rows(rows["search_wdl"], rows["has_search_wdl"], 5),
+                                  [True, False, False, False, False])
 
 
-@pytest.mark.parametrize("source", ["stored_search_wdl", "survivor_q"])
-def test_a_trained_search_value_reads_a_draw(source: str) -> None:
+def test_the_stored_source_rewrites_nothing() -> None:
+    """Codex P2 / review B F1: equal float16 W and L are not a proof, so the
+    stored-search-WDL source hands the loss every row as collected -- the
+    collision (row 2) and the pre-fix row (row 1) included."""
     rows = _rows()
-    if source == "survivor_q":
-        # The survivor-Q source rebuilds the WDL from q and the net's draw: a
-        # proven draw's q = 0 with the net's 0.0004 draw is the same coin flip.
-        rows.update(root_survivor_q=np.array([0.0, 0.3, 0.0, 0.0]), has_root_survivor_q=np.ones(4, np.uint8),
-                    root_net_wdl=np.array([[0.4998, 0.0004, 0.4998]] * 4, np.float32),
-                    has_root_net_wdl=np.ones(4, np.uint8))
+    for w_search in (0.0, 1.0):
+        out, _info = prepare_targets(rows, _settings(value_outcome_weight=1.0, value_search_weight=w_search,
+                                                     value_search_source="stored_search_wdl"))
+        np.testing.assert_array_equal(out["search_wdl"], rows["search_wdl"])
+
+
+@pytest.mark.parametrize("draw_source", ["net", "zero"])
+def test_the_survivor_source_keeps_a_proven_draw_and_rebuilds_the_rest(draw_source: str) -> None:
+    rows = _rows()
     out, info = prepare_targets(rows, _settings(value_outcome_weight=1.0, value_search_weight=1.0,
-                                                value_search_source=source))
-    np.testing.assert_array_equal(out["search_wdl"][0], [0.0, 1.0, 0.0])
-    assert info["value_search_exact_draw_repaired"] >= 1
-    assert out["search_wdl"][1][1] < 1.0  # a decisive row is not touched
+                                                value_search_source="survivor_q", value_draw_source=draw_source))
+    w = out["search_wdl"]
+    np.testing.assert_array_equal(w[0], [0.0, 1.0, 0.0])  # the proof survives the rebuild
+    assert info["value_proven_draw_kept"] == 1
+    # Everything else is rebuilt from q exactly as before: the pre-fix row and
+    # the collision are NOT turned into draws.
+    for j in (1, 2, 3):
+        assert w[j][1] < 1.0
+        assert w[j][0] - w[j][2] == pytest.approx(float(rows["root_survivor_q"][j]), abs=1e-6)
