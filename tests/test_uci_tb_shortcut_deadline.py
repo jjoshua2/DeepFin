@@ -32,7 +32,6 @@ from chess_anti_engine.tb import _tb_ext as real_tb_ext
 from chess_anti_engine.uci import tb_root
 from chess_anti_engine.uci.engine import Engine, EngineOptions
 from chess_anti_engine.uci.protocol import CmdSetOption, parse_command, set_uci_debug
-import chess_anti_engine.uci.search as search_module
 from chess_anti_engine.uci.search import SearchWorker
 from chess_anti_engine.uci.tb_probe_gate import SHORTCUT_THREAD_NAME, TbProbeGate
 from chess_anti_engine.uci.time_manager import Deadline
@@ -123,11 +122,11 @@ def test_a_slow_probe_gives_way_and_the_searched_root_keeps_its_win(capture, hel
     and the searched answer keeps the table's WDL class (the leaves see the
     tables and the proven-won stop answers a proven child). The held probe
     keeps the engine's reservation (the fallback's table tier would skip)."""
-    # The production reserve (12 ms) is a minimal chunk on the 5090; this
-    # CPU test's first chunk under a loaded suite needs more, and the point
-    # here is the give-way, not the reserve's size (pinned by its own test).
-    monkeypatch.setattr(search_module, "_TB_SHORTCUT_RESERVE_MS", 150.0)
-    engine, _ = _engine(move_overhead_ms=0)
+    # The reserve is the measured minimal chunk + 8 ms (#1791's price): the
+    # 5090's 12 ms would leave this loaded CPU's first chunk short. The point
+    # here is the give-way; the reserve's arithmetic has its own test.
+    engine, worker = _engine(move_overhead_ms=0)
+    monkeypatch.setattr(worker, "fastest_min_chunk_ms", lambda: 142.0)  # a 150 ms reserve
     try:
         held.hold.set()
         engine.dispatch(parse_command(f"position fen {_KRK}"))
@@ -353,10 +352,21 @@ def test_every_wired_search_path_has_leaf_probes(path: str, monkeypatch: pytest.
         worker.close()
 
 
-@pytest.mark.parametrize(("remaining", "want"), [(20, 10.0), (100, 88.0), (8, 4.0), (0, 0.0)])
-def test_the_limit_leaves_the_search_its_reserve(remaining: int, want: float) -> None:
-    """remaining - 12 ms, but at least half of what is left; 0 when nothing is."""
+@pytest.mark.parametrize(("price", "remaining", "want"), [
+    (None, 20, 10.0), (None, 100, 88.0), (None, 8, 4.0), (None, 0, 0.0),  # unpriced: 12 ms
+    (4.0, 100, 88.0),     # the 5090's price: the same 12 ms
+    (42.0, 100, 50.0),    # a slower host: 50 ms reserve
+    (350.0, 100, 50.0),   # a loaded CPU: the floor, half of what is left
+    (0.0, 100, 88.0),     # not a positive price: the fixed reserve
+    ("bogus", 100, 88.0),
+])
+def test_the_limit_leaves_the_search_its_reserve(
+    price: object, remaining: int, want: float, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """remaining - (measured minimal chunk + 8 ms; 12 ms unpriced), but at
+    least half of what is left; 0 when nothing is."""
     worker = _tiny_worker()
+    monkeypatch.setattr(worker, "fastest_min_chunk_ms", lambda: price)
     try:
         now = time.monotonic()
         limit = worker._tb_shortcut_limit_ms(Deadline(remaining, now=now))

@@ -112,6 +112,12 @@ _TB_WIN_CP = 41890
 # sims, ~4 ms) plus the time manager's fixed 8 ms per search. A cold 6-man
 # probe took 33-42+ ms against a 20 ms deadline; warm, ~4.5 ms.
 _TB_SHORTCUT_RESERVE_MS = 12.0
+# With a measured price (`fastest_min_chunk_ms`, #1791) the reserve is that
+# price plus the same fixed finish the queued-go gate adds: 12 ms on the 5090
+# (4 + 8), more on a slower host. Unlike the gate it is not capped: a high
+# price only shrinks the wait toward its floor (half of what is left), it
+# never skips the probe, so a stale-high price cannot latch anything.
+_TB_SHORTCUT_FINISH_MS = 8.0
 _TB_LOSS_CP = -41890
 
 
@@ -2628,8 +2634,9 @@ class SearchWorker:
 
     def _tb_shortcut_limit_ms(self, deadline: Deadline) -> float | None:
         """How long the search's root shortcut may wait for its probe (#1789):
-        what is left of the go's deadline minus `_TB_SHORTCUT_RESERVE_MS` for
-        the search that follows a give-up, but at least half of what is left;
+        what is left of the go's deadline minus the reserve for the search
+        that follows a give-up (`_tb_shortcut_reserve_ms`: the measured price
+        of a minimal chunk plus 8 ms), but at least half of what is left;
         0.0 when nothing is left; None (no limit) without a deadline -- and
         on a search path whose leaves do not see the tables
         (`leaf_tb_inactive_mode`), where a give-up would search blind (review
@@ -2639,7 +2646,20 @@ class SearchWorker:
             return None
         if remaining <= 0:
             return 0.0
-        return max(remaining - _TB_SHORTCUT_RESERVE_MS, remaining / 2.0)
+        return max(remaining - self._tb_shortcut_reserve_ms(), remaining / 2.0)
+
+    def _tb_shortcut_reserve_ms(self) -> float:
+        """What a give-up leaves the search: this process's measured minimal
+        chunk plus `_TB_SHORTCUT_FINISH_MS`; `_TB_SHORTCUT_RESERVE_MS` (a 5090
+        minimal chunk plus the finish) before one is timed or when the price
+        is not a positive number."""
+        try:
+            price = self.fastest_min_chunk_ms()
+        except Exception:
+            price = None
+        if not isinstance(price, (int, float)) or isinstance(price, bool) or not price > 0.0:
+            return _TB_SHORTCUT_RESERVE_MS
+        return float(price) + _TB_SHORTCUT_FINISH_MS
 
     def leaf_tb_inactive_mode(self) -> str | None:
         """The realized search path whose leaves never see the installed Syzygy probe.
