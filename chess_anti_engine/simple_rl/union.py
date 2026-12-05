@@ -114,8 +114,9 @@ def pooled_stats(stats: list[dict[str, Any]]) -> dict[str, Any]:
     for k in sorted(set().union(*[set(s) for s in stats])):
         vals = [s.get(k) for s in stats]
         if k in STATS_SUMMED:
-            if all(isinstance(v, int) and not isinstance(v, bool) for v in vals):
-                out[k] = sum(vals)
+            ints = [v for v in vals if isinstance(v, int) and not isinstance(v, bool)]
+            if len(ints) == len(vals):
+                out[k] = sum(ints)
         elif all(json.dumps(v, sort_keys=True, default=str) == json.dumps(vals[0], sort_keys=True, default=str)
                  for v in vals):
             out[k] = copy.deepcopy(vals[0])

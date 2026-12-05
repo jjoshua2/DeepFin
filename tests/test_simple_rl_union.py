@@ -281,7 +281,10 @@ def test_stats_are_pooled_and_games_lines_recorded(sources: dict[str, Path], tmp
     union_collects(source_run_dirs=[sources["a"], b2], generation=1, out_run_dir=u, accept_rules=RULES)
     m = read_manifest(u / "gen_0001" / "collect")
     assert m is not None
-    sa, sb = (read_manifest(r / "gen_0001" / "collect")["stats"] for r in (sources["a"], b2))  # type: ignore[index]
+    ma, mb = (read_manifest(r / "gen_0001" / "collect") for r in (sources["a"], b2))
+    assert ma is not None
+    assert mb is not None
+    sa, sb = ma["stats"], mb["stats"]
     assert sa["draw_rate"] != sb["draw_rate"]
     st = m["stats"]
     assert st["games"] == sa["games"] + sb["games"]
