@@ -102,6 +102,37 @@ REQUIRED_MCTSTREE_METHODS: tuple[str, ...] = (
     "repetition_walks",
 )
 
+# Tree / CBoard methods the package uses that the startup gate does NOT list,
+# because every build it admits has them (#1803). `tests/test_required_methods.py`
+# derives the used set from the package's call sites and fails when a used
+# method is in none of REQUIRED_*_METHODS, these, or selfcheck's
+# UCI_EXTRA_CBOARD_METHODS, and when a listed one has no use left. A method
+# added to the C source after the ABI floor goes in REQUIRED_*_METHODS (or the
+# floor moves), never here.
+_PRE_ABI12_TREE = "in _mcts_tree.c before ABI_VERSION 12 (#1777): the ABI gate refuses any build without it"
+_PRE_ABI12_CBOARD = (
+    "in _lc0_ext.c before the tree's ABI_VERSION 12 (#1777); the extensions are built in one step "
+    "(build_production_extensions.py / setup.py build_ext) and the freshness check covers every one"
+)
+BASELINE_MCTSTREE_METHODS: dict[str, str] = dict.fromkeys((
+    "abandon_gumbel_sims", "add_root", "backprop", "backprop_many", "batch_descend_puct",
+    "batch_integrate_leaves", "compact_to_subtree", "continue_gumbel_sims", "expand",
+    "expand_from_logits", "find_child", "footprint_bytes", "get_children_q", "get_children_visits",
+    "get_gumbel_remaining", "get_pending_tb_leaves", "get_solved_status", "gumbel_buffer_full_flushes",
+    "is_expanded", "mark_solved_path", "mark_tb_solved", "memory_stats", "node_capacity", "node_count",
+    "node_q", "remove_vloss_path", "reserve", "root_context_matches", "set_cpuct_scaling",
+    "set_growth_step", "start_gumbel_sims",
+    # Also a python-chess Board method: the call-site scan cannot tell them apart.
+    "reset",
+), _PRE_ABI12_TREE)
+BASELINE_CBOARD_METHODS: dict[str, str] = dict.fromkeys((
+    "compute_relations", "encode_planes", "encode_planes_lc0_root", "from_board", "from_raw",
+    "is_threefold_repetition", "push_index", "terminal_value",
+    # Also python-chess Board methods: the call-site scan cannot tell them apart.
+    "copy", "fen", "has_legal_en_passant", "is_checkmate", "is_game_over", "is_repetition",
+    "is_stalemate", "result",
+), _PRE_ABI12_CBOARD)
+
 # Names that the coverage scan finds probed with hasattr/getattr and that also
 # exist on an extension object, but are NOT optional C symbols:
 GUARDED_OPTIONAL_ALLOWLIST: dict[str, str] = {
