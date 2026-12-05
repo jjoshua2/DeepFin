@@ -12,7 +12,8 @@ PR #1723 (Amendment 4) stays unmerged.
 
 **Amendment 1 (2026-12-05), below:** the memory-smoke script fix, run by a new launcher copy
 (`G1C/amend1/launch_g1c_a1.sh`). **Amendment 2 (2026-12-05), below:** the recalibration-box carry-over of fast-volume
-Amendment 2 (#1669) to `bounds_1`, decided before any G1c fit exists.
+Amendment 2 (#1669) to `bounds_1`, decided before any G1c fit exists. **Amendment 3 (2026-12-05, under Reads):** p256 and
+p64 co-primary, with the claim and action rules, dated before any G1c read.
 
 **G2 stays HELD** until the owner makes the still-open A/B/C decision (PR #1723). G1c neither replaces nor decides G2.
 The pooled follow-up registered below is **G1 + G1c**, not G2.
@@ -343,10 +344,37 @@ separately; both are the coordinator's.
 - **Unless p256 shows G1c WORSE (UB95 < 0)**, the follow-up is the **pooled generation**: both pools, each row used
   once. It needs the mixed-rule override PR and its own short registration (below). This covers BETTER, EQUIVALENT
   and NOT RESOLVED alike.
+  - **Superseded by Amendment 3 below (2026-12-05).**
+  - **Correction (2026-12-05):** the "`6fe291886` makes the trainer refuse mixed-rule pools" sentence below is wrong;
+    see the G1p record's correction line.
 - **If G1c is worse (UB95 < 0):** stop and do not pool. Unpick the bundle in this order:
   1. the mirror rule first, because it can be separated in training alone on the SAME pool (a cheap retrain of G1c's
      retarget with `--mirror-rule all`, no recollect);
   2. only then the collect-side changes, (a) and (b), which need a recollect.
+
+### Amendment 3 (dated 2026-12-05, before any G1c read exists; the reads have not started)
+
+Made by the coordinator after the owner's statement of 2026-12-05 (≈ 10:00, verbatim): "im not 100% convinced that 256
+sims matter more than 64 sims, ideally we would just have a outside of error bars improvement on both". The owner is
+informed and may overrule.
+
+- **Co-primary legs.** p256 is no longer "the" primary. **p256 and p64** (G1c vs G1) are co-primary. p256 is 8,000 games
+  (half-width ≈ 5.0). p64 is 8,000 games (≈ 5.5) when the launcher's early-stop rule gives 10 chunks, else 4,000
+  (≈ 7.8): the two co-primaries can have unequal precision, and a 4,000-game p64 resolves a smaller effect less often.
+- **Claim rule** (precedence top to bottom): **WORSE** = UB95 < 0 at either count; **BETTER** = LB95 > 0 at both;
+  **PARTIAL** = LB95 > 0 at one count and UB95 ≥ 0 at the other (the verdict names the count); **EQUIVALENT** = UB95 < +3
+  at both; else **NOT RESOLVED**. The max-plies hold is unchanged.
+- **Action rule.** WORSE → stop and unpick the bundle as registered above (mirror rule first, then the collect-side
+  changes). BETTER at both → G1 is not pooled; G1c is extended instead (a second collect under its own registration:
+  seed, pilot, budget); the owner may overrule. PARTIAL, EQUIVALENT or NOT RESOLVED → pool G1 + G1c
+  ([the G1p record](2026-12-05-rl-fast-volume-g1p-pooled.md)).
+- **What does not change.** The sealed reads launcher (`G1C/launch_g1c_reads.sh`) is not edited: it already plays
+  p256 and p64 (order p256, s256c, s256g, s64c, s64g, p64; the 64-sim legs get 10 chunks unless the GPU-time cap forces
+  5). `G1C/readout_g1c.py` is sealed too, and its printed `verdict_primary` line encodes the old p256-only rule: the
+  verdict PR ignores that line and applies this amended rule by hand from the readout's per-leg numbers (`E.p256` and
+  `E.p64`, each `elo` and `elo_ci95`), stating that it does so.
+- **Wording correction.** G1's +19.2 [+14.8, +23.6] at 64 sims is outside its error bars; at 256 sims G1 vs SL is
+  unresolved, +1.5 [−5.6, +8.6]. Neither result is "not strength"; they are strength at two search depths.
 
 **Power** (the half-widths scale from banked reads: G1's 64-sim SE 2.23 Elo at 3,200 units; the 256-sim read's
 half-width 7.1 at 1,000 units):

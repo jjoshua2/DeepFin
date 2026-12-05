@@ -14,13 +14,13 @@ is now keyed by a serial stamped on the object the first time it is seen.
 """
 from __future__ import annotations
 
-import gc
 import threading
 from types import SimpleNamespace
 
 import chess
 import pytest
 
+import chess_anti_engine.uci.search as search_module
 from chess_anti_engine.inference_cache import EncodedEvalCache
 from chess_anti_engine.uci.search import (
     _TOPOLOGY_SERIAL_ATTR,
@@ -106,27 +106,20 @@ class _Ev:
         self.payload = [0] * 4
 
 
-def test_an_evaluator_at_a_freed_ones_address_never_keeps_the_key() -> None:
-    """Review A on #1806 (F1): free the evaluator, allocate a new one, and when
-    it lands at the freed address the topology key must still change. An
-    ``id()`` key (main's code before #1806) keeps it every time the address is
-    reused. Asserted only on the tries where the address WAS reused; skipped,
-    not passed, if CPython reused none."""
-    reused = 0
-    for _ in range(200):
-        w = SimpleNamespace(_evaluator=_Ev(), _pucv=None, _pucv_pool=None, _rpg_pool=None,
-                            failed_pool_devices=lambda: ())
-        old_id = id(w._evaluator)
-        before = SearchWorker._chunk_rate_topology(w)  # pyright: ignore[reportArgumentType]
-        w._evaluator = None
-        gc.collect()
-        w._evaluator = _Ev()
-        if id(w._evaluator) != old_id:
-            continue
-        reused += 1
-        assert SearchWorker._chunk_rate_topology(w) != before  # pyright: ignore[reportArgumentType]
-    if reused == 0:
-        pytest.skip("no address was reused in 200 tries; the id()-reuse case did not occur")
+def test_an_evaluator_at_a_freed_ones_address_never_keeps_the_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review A on #1806 (F1): a replacement evaluator allocated at a freed
+    one's address must still change the topology key. ``id`` is patched to a
+    constant in the search module, so every object "is at the same address"
+    deterministically: an ``id()`` key (main's code before #1806) keeps the key
+    on every run; the stamped serial changes it. (Was a 200-try free-and-
+    reallocate loop: about 33 s in CI with torch loaded, and it could skip.)"""
+    monkeypatch.setattr(search_module, "id", lambda _obj: 0x5EED, raising=False)
+    w = SimpleNamespace(_evaluator=_Ev(), _pucv=None, _pucv_pool=None, _rpg_pool=None,
+                        failed_pool_devices=lambda: ())
+    before = SearchWorker._chunk_rate_topology(w)  # pyright: ignore[reportArgumentType]
+    w._evaluator = _Ev()  # the old one is freed; its successor reports the same id
+    assert search_module.id(w._evaluator) == 0x5EED  # pyright: ignore[reportAttributeAccessIssue]
+    assert SearchWorker._chunk_rate_topology(w) != before  # pyright: ignore[reportArgumentType]
 
 
 def test_a_wrapper_never_reports_its_inner_evaluators_serial() -> None:

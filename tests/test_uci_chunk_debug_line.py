@@ -378,7 +378,10 @@ def test_a_silenced_searchs_line_goes_to_stderr_marked_late(
     try:
         engine.dispatch(parse_command("position startpos"))
         n0 = len(timed_out.stamps)
-        engine.dispatch(parse_command("go movetime 50"))
+        # 150 ms: a 120 ms deadline after the 30 ms default overhead, far from
+        # the 20 ms at-once gate (at 50 ms it was exactly 20: a few ms of
+        # queueing answered at once). The 0.3 s batch outlives the watchdog.
+        engine.dispatch(parse_command("go movetime 150"))
         assert timed_out.wait_bestmove_after(n0) is not None
         thread = engine._search_thread
         if thread is not None:
@@ -534,7 +537,7 @@ def test_a_long_silenced_line_keeps_its_late_marker_at_the_front(
     worker = _mock_worker()
 
     def run(board: chess.Board, **_kw: Any) -> SearchResult:
-        time.sleep(0.4)  # past `go movetime 50`'s budget: the watchdog answers
+        time.sleep(0.6)  # well past `go movetime 150`'s budget: the watchdog answers
         move = next(iter(board.legal_moves)).uci()
         return SearchResult(move, None, 8, (move,), 0)
 
@@ -545,7 +548,9 @@ def test_a_long_silenced_line_keeps_its_late_marker_at_the_front(
     try:
         engine.dispatch(parse_command("position startpos"))
         n0 = len(timed_out.stamps)
-        engine.dispatch(parse_command("go movetime 50"))
+        # 150 ms, not 50: 50 ms minus the 30 ms overhead is exactly the 20 ms
+        # at-once gate, and 4 ms of queueing under load answered at once.
+        engine.dispatch(parse_command("go movetime 150"))
         assert timed_out.wait_bestmove_after(n0) is not None
         thread = engine._search_thread
         if thread is not None:
