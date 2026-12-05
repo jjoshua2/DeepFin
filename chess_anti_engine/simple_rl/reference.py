@@ -31,7 +31,7 @@ from typing import Any
 
 from chess_anti_engine.utils.claimable_outcome import recorded_collect_draw_rule
 from chess_anti_engine.simple_rl.common import (
-    COLLECT_REFERENCE, input_ref, read_manifest, sha256_file, sha256_tree, write_manifest,
+    COLLECT_REFERENCE, UNION, input_ref, read_manifest, sha256_file, sha256_tree, write_manifest,
 )
 
 # Collect settings that say how/where the source ran, not which rows it made
@@ -50,7 +50,12 @@ def source_collect_dir(source_run_dir: Path, generation: int) -> Path:
 
 # Collect settings added after sources were sealed, with the value every older
 # source implicitly had (a source manifest without the key ran at it).
-SETTINGS_ADDED_SINCE = {"collect_procs": 1}
+SETTINGS_ADDED_SINCE = {"collect_procs": 1,
+                        # #1581: before the key every collect searched under the any-twofold rule.
+                        "repetition_draw": "any_twofold",
+                        # #1582: before the key the completed-Q spread epsilon was the fixed 1e-8
+                        # (mcts/gumbel.py: "1e-8 is the legacy epsilon (bit-identical)").
+                        "q_spread_floor": 1e-8}
 
 
 def settings_diff(source_manifest: dict[str, Any], settings: Any) -> dict[str, Any]:
@@ -59,8 +64,12 @@ def settings_diff(source_manifest: dict[str, Any], settings: Any) -> dict[str, A
     # route and the genuine threefold on the native one.
     have["draw_rule"] = recorded_collect_draw_rule(have)
     want = {k: (list(v) if isinstance(v, tuple) else v) for k, v in asdict(settings).items()}
+    # A union source (union.py) pools collects that differ in the keys its manifest records: an arm may
+    # take any one source's value for exactly those keys (its run_config then pins that value), never another.
+    union_differ = (source_manifest.get("union") or {}).get("settings_differ") or {}
     return {k: {"source": have.get(k), "arm": v} for k, v in sorted(want.items())
-            if k not in EXECUTION_ONLY_SETTINGS and have.get(k) != v}
+            if k not in EXECUTION_ONLY_SETTINGS and have.get(k) != v
+            and not (k in union_differ and v in union_differ[k])}
 
 
 def precheck_source(source_run_dir: Path, generation: int, settings: Any) -> dict[str, Any]:
@@ -134,5 +143,7 @@ def reference_collect(*, collect_dir: Path, generation: int, source_run_dir: Pat
                    extra={"generation": int(generation), "stats": manifest.get("stats", {}),
                           "opening_cursor": manifest.get("opening_cursor"),
                           "opening_cursor_before": manifest.get("opening_cursor_before"),
-                          COLLECT_REFERENCE: ref})
+                          COLLECT_REFERENCE: ref,
+                          # a union's record travels with every reference to it (single-rule readers refuse it)
+                          **({UNION: manifest[UNION]} if UNION in manifest else {})})
     return dict(manifest.get("stats", {}))
