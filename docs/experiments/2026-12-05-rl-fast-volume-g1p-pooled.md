@@ -282,8 +282,10 @@ HOLD files stop until the owner decides. The live deployment is untouched.
 
 ## Launch preconditions
 
-1. PRs #1802 and #1804 reviewed by a non-author and merged; the pin is main at that merge, extensions built by the
-   production interpreter.
+1. PRs #1802 and #1804 reviewed by a non-author and merged: both are now merged, #1802 as `a982f8f53` and #1804 as
+   `a7c6210a8`. The pin is main at `a7c6210a8`, or at the later merge of the small #1804 follow-up (a union's cap check
+   relies on its per-source records) if that lands first. Extensions are built by the production interpreter; the
+   `simple_rl` diff since G1c's pin is banked as `G1P/prelaunch/diffstat_simple_rl_67626f7c5_a7c6210a8.txt`.
 2. G1c's verdict read (p256 and p64, G1c Amendment 3) and the trigger above fires.
 3. G1c's retarget sealed (`G1C/run/rt_G1c`); the launcher stamped at the pin; the CPU dry chain
    (`G1P/smoke/dry_chain_g1p.sh`: a complete tiny generation from the SL base through sealing and the bake, packed, on
@@ -293,6 +295,22 @@ HOLD files stop until the owner decides. The live deployment is untouched.
    which loads the whole packed window (the floor check precedes it). It runs `G1P/smoke/train_smoke_g1p.py`, the shared
    smoke script with `mirror_rule=settings.mirror_rule` added (the same one-line fix as G1c's Amendment 1: at this pin
    `ScheduledSampler` requires it).
+   **Measured so far (12-05, before the pin; at `5014194a2`, the #1804 head merged over main with #1802).**
+   `G1P/smoke/dry5.out` [`c005a86d`] records a dry run that sealed end to end:
+   - mini sources;
+   - G1c-pilot retarget;
+   - union;
+   - `g1p_check.py union`, ok: `G1P/smoke/dry5/check_union.json` [`b2145ded`];
+   - plan;
+   - CPU smoke through `train_smoke_g1p.py`, 3 updates on the packed window: `G1P/smoke/dry5/smoke_mem.json` [`38c80124`];
+   - packed train, 28 updates;
+   - plan check;
+   - `g1p_check.py train`, ok, including `window_packed` true and the union record carried into the arm's manifest:
+     `G1P/smoke/dry5/check_train.json` [`7f33a14c`];
+   - fits, bounds, bake and verify, ok: `G1P/smoke/dry5/G1p_dry_baked.pt.verify.json` [`1657f506`].
+
+   The run used 960 real rows: 320 from each of the two pilot shards and 320 from G1's shard 00125. It ran at batch 32,
+   peak RSS 4.2 GB, 19 min wall. It is re-run at the pin as `G1P/smoke/dry6`.
 4. G1c's sealed pool and retarget realise `eval_max_batch_realised` 4096 = `leaf_rows_required` 4096, as G1's retarget
    and the G1c pilot do (read from their manifests' `stats`). The union keeps the smallest realised cap and the largest
    leaf request (#1804), so a G1c pool at a lower realised cap would make the trainer refuse the union as capped.
