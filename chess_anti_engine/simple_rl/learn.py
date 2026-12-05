@@ -1779,8 +1779,9 @@ def write_snapshot(*, out_dir: Path, update: int, trainer: Any, arch: dict[str, 
     entropy / value NLL, probe drift vs the phase's init model, realised lr).
     Transient, for resuming a killed phase from here: ``resume_trainer.pt``
     (``Trainer.save``: weights, optimizer, scheduler, step) and
-    ``resume_state.pt`` (sampler cursor / served rows / RNG streams, anchor
-    counters, the trainer metrics of the chunks so far). Only the newest
+    ``resume_state.pt`` (sampler cursor / served rows / the mirror rule each
+    served batch carried / RNG streams, anchor counters, the trainer metrics of
+    the chunks so far). Only the newest
     snapshot keeps them, and sealing the stage removes them. ``snapshot.json``
     is written LAST: a step dir without it is incomplete and is redone.
     """
@@ -1804,6 +1805,9 @@ def write_snapshot(*, out_dir: Path, update: int, trainer: Any, arch: dict[str, 
     trainer.save(d / RESUME_TRAINER)
     torch.save({"resume_key": resume_key, "update": int(update), "cursor": int(sampler.cursor),
                 "served": list(sampler.served), "served_sl": list(sampler.served_sl),
+                # The seal's mirror evidence (config.realised.mirror_rule, summary.mirror.served_batches_by_rule)
+                # is read off served_rules: a resume restores it, so it covers the batches served before the kill.
+                "served_rules": list(sampler.served_rules),
                 "drawn_rows": int(sampler.drawn_rows), "realised_sl_rows": int(sampler.realised_sl_rows),
                 "sampler_rng": sampler.rng.bit_generator.state, "rng": rng, "chunks": chunks,
                 "anchor": None if anchor is None else {k: getattr(anchor, k) for k in _ANCHOR_COUNTERS},
@@ -1870,12 +1874,37 @@ def load_resume_state(d: Path) -> dict[str, Any]:
     return state
 
 
+def restored_served_rules(state: dict[str, Any], *, update: int, rule: str) -> list[str]:
+    """The mirror rule each batch served before ``step_<update>`` carried, checked against the configured ``rule``.
+
+    Refused, never invented: a snapshot from code that did not record it (no ``served_rules``) would otherwise seal
+    the phase with an empty (a resume from the last update) or under-counted mirror record. Like a snapshot missing
+    any other state, it is refused and kept, not deleted."""
+    if "served_rules" not in state:
+        raise RuntimeError(
+            f"snapshot step_{update} was written by code that did not record the mirror rule its served batches "
+            "carried (no served_rules in its resume state); resuming it would seal the phase without that evidence, "
+            "and this code will neither invent it nor delete the snapshot. Move the phase's snapshots aside to start "
+            "the phase over")
+    raw = state["served_rules"]
+    if not isinstance(raw, (list, tuple)) or len(raw) != int(state["cursor"]):
+        raise RuntimeError(f"snapshot step_{update} records the mirror rule of "
+                           f"{len(raw) if isinstance(raw, (list, tuple)) else type(raw).__name__} served batches, "
+                           f"its sampler served {int(state['cursor'])}; refusing to resume")
+    rules = [str(r) for r in raw]
+    if sorted(set(rules)) != [rule]:
+        raise RuntimeError(f"mirror rule: snapshot step_{update}'s served batches carried {sorted(set(rules))}, "
+                           f"the phase is configured {rule!r}; refusing to resume")
+    return rules
+
+
 def resume_from_snapshot(out_dir: Path, update: int, *, trainer: Any, sampler: ScheduledSampler,
                          anchor: ReferenceAnchor | None, sibling: Any = None) -> list[dict[str, Any]]:
     """Restore the phase's whole state as it was when ``step_<update>`` was
     written; returns the trainer metrics of the chunks already trained."""
     d = snapshot_dir(out_dir, update)
     state = load_resume_state(d)
+    served_rules = restored_served_rules(state, update=update, rule=sampler.mirror_rule)
     try:
         trainer.load(d / RESUME_TRAINER, exact_resume=True)
     except Exception as e:   # any unreadable file: refuse with a message, never delete
@@ -1883,6 +1912,7 @@ def resume_from_snapshot(out_dir: Path, update: int, *, trainer: Any, sampler: S
     sampler.cursor = int(state["cursor"])
     sampler.served = list(state["served"])
     sampler.served_sl = list(state["served_sl"])
+    sampler.served_rules = served_rules
     sampler.drawn_rows = int(state["drawn_rows"])
     sampler.realised_sl_rows = int(state["realised_sl_rows"])
     sampler.rng.bit_generator.state = state["sampler_rng"]
@@ -2202,10 +2232,11 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
     wall = time.perf_counter() - t0
     if int(trainer.step) != start_step + updates:
         raise RuntimeError(f"Trainer applied {int(trainer.step) - start_step} of {updates} updates")
-    # What was SERVED, not what the sampler was told: every batch the trainer consumed in this process must
-    # have carried the configured rule (an untagged batch would be mirrored under the legacy rule).
+    # What was SERVED, not what the sampler was told: every batch of the phase must have carried the configured
+    # rule (an untagged batch would be mirrored under the legacy rule). A resumed phase's record includes the
+    # batches served before the kill (restored from the snapshot), so a resume from the last update is checked too.
     served_rules = sorted(set(sampler.served_rules))
-    if updates > (resumed_from or 0) and served_rules != [settings.mirror_rule]:
+    if served_rules != [settings.mirror_rule]:
         raise RuntimeError(f"mirror rule: the served batches carried {served_rules}, the phase is configured "
                            f"{settings.mirror_rule!r}; refusing to seal")
     if isinstance(sampler, ScheduledSampler):
