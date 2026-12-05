@@ -240,11 +240,33 @@ def test_a_probe_that_raises_on_the_first_call_is_reported_as_an_error(capture, 
     assert (f["outcome"], f["root_probes"]) == ("error", "1"), debug[0]
 
 
-def test_a_silenced_search_writes_its_line_to_stderr_marked_late(capture, timed_c, capsys) -> None:
-    """Review E, MEDIUM on #1792 -- the case #1789 is about: a probe slower
-    than the go (0.4 s at `go movetime 50`), the watchdog answers and silences
-    the search thread, and `_println` drops the shortcut's line. It now goes
-    to stderr with `late=1 mono_ms=...`; stdout gets no line after bestmove."""
+def test_a_silenced_search_writes_its_line_to_stderr_marked_late(capsys) -> None:
+    """Review E, MEDIUM on #1792: a line `_println` refuses (the search
+    thread was silenced by the watchdog or a park) goes to stderr with
+    `late=1 mono_ms=...`, not nowhere. Since PR B the clocked shortcut gives
+    way before the deadline (its own line is then on time, and the given-up
+    helper's numbers arrive as `late_return`); a silenced shortcut remains on
+    a path with no limit (`leaf_tb_inactive_mode`)."""
+    from chess_anti_engine.uci.search import _report_shortcut_line
+
+    set_uci_debug(True)
+    printed: list[str] = []
+    _report_shortcut_line(lambda ln: printed.append(ln) or True, _LINE + " outcome=answered")
+    assert printed == [_LINE + " outcome=answered"]
+    assert capsys.readouterr().err == ""
+    _report_shortcut_line(lambda _ln: False, _LINE + " outcome=answered")
+    err = capsys.readouterr().err.splitlines()
+    assert len(err) == 1, err
+    f = _fields(err[0])
+    assert (f["outcome"], f["late"]) == ("answered", "1"), err[0]
+    assert float(f["mono_ms"]) > 0.0
+
+
+def test_a_slow_probe_at_a_short_clock_answers_its_line_on_time(capture, timed_c, capsys) -> None:
+    """E's #1792 repro under PR B: a 0.4 s probe at `go movetime 50`. The
+    shortcut gives way at its limit: its `outcome=timeout` line comes before
+    the go's bestmove on stdout, nothing follows the bestmove on stdout, and
+    the helper's own numbers arrive on stderr as `late_return` (ms >= 350)."""
     timed_c.delay_s = 0.4
     engine, _ = _engine()
     try:
@@ -257,6 +279,7 @@ def test_a_silenced_search_writes_its_line_to_stderr_marked_late(capture, timed_
         deadline = time.monotonic() + 5.0
         while timed_c.returned < 1 and time.monotonic() < deadline:
             time.sleep(0.01)
+        time.sleep(0.05)
         thread = engine._search_thread
         if thread is not None:
             thread.join(5)
@@ -264,16 +287,15 @@ def test_a_silenced_search_writes_its_line_to_stderr_marked_late(capture, timed_
         engine.close()
     out_lines = capture.text().splitlines()
     best = [i for i, ln in enumerate(out_lines) if ln.startswith("bestmove ")]
-    assert "deadline watchdog" in capture.text()
-    assert not [ln for ln in out_lines if ln.startswith(_LINE)], out_lines
+    mine = [i for i, ln in enumerate(out_lines) if ln.startswith(_LINE)]
+    assert len(mine) == 1 and mine[0] < best[0], out_lines
+    assert _fields(out_lines[mine[0]])["outcome"] == "timeout", out_lines
     assert not [ln for ln in out_lines[best[0] + 1:] if not ln.startswith("info string")], out_lines
     err = [ln for ln in capsys.readouterr().err.splitlines() if ln.startswith(_LINE)]
     assert len(err) == 1, err
     f = _fields(err[0])
-    assert (f["outcome"], f["late"]) == ("answered", "1"), err[0]
-    assert float(f["mono_ms"]) > 0.0
+    assert (f["outcome"], f["late"], f["root_probes"]) == ("late_return", "1", "1"), err[0]
     assert float(f["ms"]) >= 350.0
-
 
 def test_a_refusal_never_reports_the_previous_probes_numbers() -> None:
     """Codex P2 on #1792, the C half: every root entry zeroes this thread's

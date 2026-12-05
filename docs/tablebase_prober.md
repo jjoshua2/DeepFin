@@ -228,6 +228,9 @@ Fathom's tables are process-global, so `_tb_ext` is a process-wide singleton:
   watchdog table tier: a probe given up on keeps the reservation until it
   returns, and later callers skip the table rather than wait on the root mutex
   behind it (#1789, #1781).
+  A helper given up on still reports: when its probe returns it writes its
+  own `debug: tb_shortcut outcome=late_return` line, with the C numbers, to
+  stderr (`late=1 mono_ms=...`), never stdout.
 - `probe_wdl_batch` compares the caller's `generation` with the loaded one
   under the same shared lock as its probes, and `init()`/`free()` bump the
   generation under the exclusive lock. A caller therefore can neither probe

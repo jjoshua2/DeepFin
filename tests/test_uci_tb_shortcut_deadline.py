@@ -142,6 +142,36 @@ def test_a_slow_probe_gives_way_and_the_searched_root_keeps_its_win(capture, hel
         engine.close()
 
 
+def test_a_probe_given_up_on_reports_its_numbers_late_on_stderr(capture, held, capsys) -> None:
+    """The timed-out tail is what #1789 measures: the go's own line reads
+    `outcome=timeout` with zeros, and once the abandoned helper's probe
+    returns it writes `outcome=late_return` with the real C look-ups (KRvK:
+    239/239 on the fixture) to stderr, `late=1`, never to stdout."""
+    engine, _ = _engine(move_overhead_ms=0)
+    try:
+        held.hold.set()
+        engine.dispatch(parse_command(f"position fen {_KRK}"))
+        n0 = len(capture.text().splitlines())
+        _go(engine, "go movetime 200")
+        lines, f, _best = _goes(capture, n0)
+        assert f is not None and f["outcome"] == "timeout", lines
+        assert (f["root_probes"], f["dtz_lookups"]) == ("0", "0"), f
+        held.release.set()
+        deadline = time.monotonic() + 5.0
+        while engine._tb_probe_pending() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        time.sleep(0.05)  # the line is written just after the probe's event
+    finally:
+        held.release.set()
+        engine.close()
+    assert not [ln for ln in capture.text().splitlines() if "late_return" in ln]
+    err = [ln for ln in capsys.readouterr().err.splitlines() if ln.startswith(_LINE)]
+    assert len(err) == 1, err
+    g = _fields(err[0])
+    assert (g["outcome"], g["late"], g["root_probes"]) == ("late_return", "1", "1"), err[0]
+    assert (g["wdl_lookups"], g["dtz_lookups"]) == ("239", "239"), err[0]
+
+
 def test_the_next_go_behind_a_pending_probe_searches_at_once(capture, held) -> None:
     """#1781: while an earlier probe (here the fallback tier's, reserved on the
     engine's gate) has not returned, the shortcut is skipped -- no C call, no

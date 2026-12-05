@@ -2894,11 +2894,29 @@ class SearchWorker:
             return None  # never sent to C: no helper, no line
         probe_board = board.copy() if bounded else board
 
+        # A helper given up on still reports its C numbers -- the cold tail
+        # #1789 measures: whichever of it and the caller comes second under
+        # `handoff` carries them (the caller's line if the probe had just
+        # returned, else the helper's own `late_return` line on stderr).
+        handoff = threading.Lock()
+        shared: dict[str, Any] = {"gave_up": False, "stats": None}
+
         def probe() -> tuple[SearchResult | None, RootProbeStats | None]:
             collect = collecting_root_probe_stats() if want_line else contextlib.nullcontext(None)
-            with collect as stats:
-                return _try_tb_root_bestmove(probe_board, tb_root, include_ponder=include_ponder,
-                                             allowed=allowed), stats
+            probe_started = time.perf_counter()
+            with collect as pstats:
+                try:
+                    return _try_tb_root_bestmove(probe_board, tb_root, include_ponder=include_ponder,
+                                                 allowed=allowed), pstats
+                finally:
+                    if pstats is not None:
+                        with handoff:
+                            shared["stats"] = pstats
+                            late = shared["gave_up"]
+                        if late:
+                            _report_late_shortcut_line(_tb_shortcut_debug_line(
+                                pstats, probe_board, time.perf_counter() - probe_started,
+                                outcome="late_return", ponder=include_ponder))
 
         outcome = "error"  # anything raised other than the handled cases below
         stats: RootProbeStats | None = None
@@ -2920,6 +2938,10 @@ class SearchWorker:
                             probe, None if limit_ms is None else limit_ms / 1000.0, stop=stop_event)
                         if status == "done":
                             short, stats = value
+                        elif status in ("timeout", "stopped"):
+                            with handoff:
+                                shared["gave_up"] = True
+                                stats = shared["stats"]  # it returned just after the give-up
                 outcome = (status if status != "done"
                            else "answered" if short is not None
                            else "refused" if stats is not None and stats.refused
@@ -2928,6 +2950,10 @@ class SearchWorker:
                 outcome = "disabled"
                 raise
             finally:
+                if stats is None and not shared["gave_up"]:
+                    # The probe raised (its numbers never came back as a value),
+                    # on this thread or a helper that has returned.
+                    stats = shared["stats"]
                 notice = self._tb_root_notice
                 if want_line and notice is not None and (
                         (stats is not None and stats.root_probes > 0) or (bounded and outcome != "none")):
@@ -6655,6 +6681,14 @@ def _report_shortcut_line(notice: Callable[[str], object], line: str) -> None:
     without anything reaching stdout after the go's bestmove (review E on
     #1792). ``mono_ms`` is the system monotonic clock a driver can join on."""
     if notice(line) is not False:
+        return
+    _report_late_shortcut_line(line)
+
+
+def _report_late_shortcut_line(line: str) -> None:
+    """Write a `tb_shortcut` line that may no longer reach stdout to stderr,
+    marked ``late=1 mono_ms=<time.monotonic()>``."""
+    if not uci_debug_enabled():
         return
     try:
         sys.stderr.write(f"{line} late=1 mono_ms={time.monotonic() * 1000.0:.3f}\n")
