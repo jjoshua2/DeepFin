@@ -2768,7 +2768,7 @@ class Engine:
         if n is None:
             return
         if n > 1:
-            _println(walkers_retired_note(n, "SearchWalkers"))
+            _println(walkers_retired_note(n, "SearchWalkers", self._worker.realized_search_path()))
             n = 1
             if self._options.search_walkers == 1:
                 return
@@ -2859,7 +2859,7 @@ class Engine:
         self._warmup_dirty = True
         _println(
             f"info string LeafGather set to {n}"
-            + self._path_note(("walker",), "by the SearchWalkers>1 walker pool")
+            + self._path_note(("walker",), "only by the retired walker pool (#1786)")
         )
 
     def _set_use_vl(self, value: str) -> None:
@@ -5208,11 +5208,13 @@ def _fit_movetime_limits(args: GoArgs, limits: SearchLimits) -> SearchLimits:
     return limits
 
 
-def walkers_retired_note(n: int, name: str) -> str:
+def walkers_retired_note(n: int, name: str, path: str | None = None) -> str:
     """The one line said when `SearchWalkers` / `--walkers` asks for more than
-    one walker (#1786): accepted, run as 1."""
+    one walker (#1786): accepted, run as 1. ``path`` is the search path that
+    really runs (`realized_search_path()`); None before the engine exists."""
+    where = f"path={path}" if path is not None else "no walker pool"
     return (
-        f"info string {name} {n} accepted; running 1 walker (classic Gumbel): the "
+        f"info string {name} {n} accepted; running 1 walker ({where}): the "
         "multi-walker pool is retired on one GPU (16-24x slower than 1 walker, "
         "#1786); UseVL is the batched-PUCT path"
     )

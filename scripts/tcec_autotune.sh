@@ -7,7 +7,8 @@
 #
 # Phases (each prints per-config sims/s; the summary at the end names the winner):
 #   A  batching sweep     — predefined (chunk_sims, topk, max_batch) grid, single GPU
-#   B  walker sweep       — search-parallelism {1,2,4,8} at the production batching
+#   B  UseVL sweep        — single-GPU batched PUCT (UseVL) gather sweep (the walker
+#                           sweep is retired: SearchWalkers above 1 runs as 1, #1786)
 #   C  multi-GPU sweep    — only when --devices lists 2+ GPUs (PUCV gather modes)
 #
 # The FIRST search triggers a one-time torch.compile (~2 min on a cold cache)
@@ -47,9 +48,9 @@ say "=== phase A: batching sweep (includes one-time compile on the first config)
 python3 scripts/bench_uci_engine.py --checkpoint "$CHECKPOINT" --device cuda \
   --sweep --nodes "$NODES" --repeats "$REPEATS" 2>&1 | tee -a "$OUT"
 
-say "=== phase B: walker sweep ==="
+say "=== phase B: single-GPU UseVL sweep ==="
 python3 scripts/bench_uci_engine.py --checkpoint "$CHECKPOINT" --device cuda \
-  --walker-sweep --nodes "$NODES" --repeats "$REPEATS" 2>&1 | tee -a "$OUT"
+  --single-pucv-sweep --nodes "$NODES" --repeats "$REPEATS" 2>&1 | tee -a "$OUT"
 
 if [ -n "$DEVICES" ] && echo "$DEVICES" | grep -q ","; then
   # Scaling curve, not one point: sweep prefixes of the device list

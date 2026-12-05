@@ -27,7 +27,7 @@ falls through to classic Gumbel):
                no multi-GPU pool). The tuned play shape lives here.
 ``rpg``        root-parallel Gumbel over >=2 devices (SearchParallel=gumbel).
                Root decisions are Gumbel; the intra-candidate descent is PUCT.
-``walker``     PUCT walker pool (SearchWalkers>1). Plain PUCT — no Gumbel knob.
+``walker``     PUCT walker pool (unreachable since #1786: SearchWalkers>1 runs as 1). Plain PUCT — no Gumbel knob.
 ``pucv``       single-thread batched-VL PUCT (UseVL=true). Plain PUCT.
 ``pucv_pool``  multi-GPU shared-tree PUCT pool (UseMultiGpuPUCV). Plain PUCT.
 """
@@ -59,7 +59,7 @@ SEARCH_PATHS: tuple[str, ...] = ("gumbel", "rpg", "walker", "pucv", "pucv_pool")
 PATH_DESCRIPTIONS: Mapping[str, str] = {
     "gumbel": "classic single-thread Gumbel (SearchWalkers=1, UseVL off)",
     "rpg": "root-parallel Gumbel (SearchParallel=gumbel, >=2 devices)",
-    "walker": "PUCT walker pool (SearchWalkers>1)",
+    "walker": "PUCT walker pool (unreachable since #1786)",
     "pucv": "single-thread batched-VL PUCT (UseVL=true)",
     "pucv_pool": "multi-GPU PUCT pool (UseMultiGpuPUCV=true)",
 }

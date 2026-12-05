@@ -96,8 +96,8 @@ so once (an `info string` at `setoption`, a stderr line for `--walkers`). The
 PUCT walker pool it used to select was 16-24x slower than one walker on one GPU
 (about one row per walker per GPU call; #1786), and re-tuned it would still be a
 slower twin of `UseVL`, which is the batched-PUCT path. `LeafGather` /
-`--walker-gather` applied only to that pool and have no effect (the engine says
-so when they are set).
+`--walker-gather` applied only to that pool and have no effect: `setoption
+LeafGather` says so; `--walker-gather` at startup is accepted silently.
 
 **Several GPUs** (the 4-GPU path): `--devices` with more than one entry turns on the
 shared-tree multi-GPU PUCV pool (one worker per GPU, PUCT descent with virtual

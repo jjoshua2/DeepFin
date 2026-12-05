@@ -525,7 +525,8 @@ Sizes: S/M/L. "Risk" says what the step can change.
    chess_anti_engine.uci --checkpoint C --walkers 2" --clock-base-ms 30000
    --clock-inc-ms 100 --openings <book> --games 200 --games-out ...`.
    Still worth running to know what the walker pool is worth, but it **no
-   longer gates the default flip** (step 7).
+   longer gates the default flip** (step 7). ⚑ Since #1786 this recipe compares
+   two identical engines: `--walkers 2` runs as one walker (classic Gumbel).
 2. **(S, no behaviour change)** Fold the three `_ensure_*_root_expanded`
    methods into one helper. Proof: UCI tests plus a byte-identical fixed-node
    move log before/after.
