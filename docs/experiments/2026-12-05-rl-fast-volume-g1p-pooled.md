@@ -449,7 +449,8 @@ accepted.
    `6ae5594c4725fcfca2ed57aee64c54dccaba9da452b3b01abd42ca90c5c6999d`, is the operator's trust anchor:** compare it
    before writing a GO file (a launcher edited together with that list would otherwise be self-consistent). The
    files as first stamped are kept in the bank's `reviews/prefix_20261205/`, as stamped the second time in
-   `reviews/prefix_round2/`. G1c's retarget manifest does not exist yet, so its
+   `reviews/prefix_round2/`. G1c's retarget manifest was not sealed when the bank was stamped (it was written at
+   15:16 on 12-05: `G1C/run/rt_G1c/gen_0001/collect/manifest.json` [`c1ad8f32`]), so its
    sha256 is not a stamped pin: `launch_g1p.sh` takes it at the first launch, records it in `inputs.txt` and
    compares it on every relaunch. **Neither launcher has been executed**, not even a refusal path (the host is
    running G1c); what has run is:
@@ -491,10 +492,10 @@ accepted.
      `G1P/tests/test_readout_g1p.py` [`ffa0f0e1`],
      `G1P/tests/pytest_g1p.out` [`3401dc1d`],
      `G1P/tests/mutants_g1p.out` [`4d3dd73a`];
-   - the launchers' shell glue around `best_parent.py` (31 rows: the trigger refusals, the binding and BEST in the
+   - the launchers' shell glue around `best_parent.py` (30 rows: the trigger refusals, the binding and BEST in the
      launcher's order, BEST never re-decided, a missing G1c seat, a held readout, G1c's 5-chunk complete read
      accepted and its unread p64 refused, the trainer seal, the final fit, the bake's T) and the reads launcher's
-     run-section blocks (93 rows: the ledger, the seat limit at 5,429 / 5,430 / 5,431 s, the receipt rule, the
+     run-section blocks (92 rows: the ledger, the seat limit at 5,429 / 5,430 / 5,431 s, the receipt rule, the
      PARTIAL scan, the budget and failure blocks, the validated cap stop, the `o256` decision, the projection, the
      finalization, the smoke path, argv custody, no numbered descriptor, the exact GO bytes), each cut out of the
      STAMPED launchers and evaluated on synthetic files, and negative controls for the checks added (`cap`,
@@ -560,10 +561,14 @@ hold in G1p's `run/recal_bounds.json` and `run/fits_G1p/`:
    two `snapshot_updates`) and `recal_final` — each with finite T and b equal to the `T`, `b` of its
    `fits_G1p/recal_*.json`.
 2. All three fail R1, and each fails solely on the upper b bound: T inside `R1_box.T`, and
-   0.41933382749557485 < b ≤ 0.7460166667051213. The lower number is the box's actual upper edge `R1_box.b[1]`. The
-   cap is G1's halfway b plus the R2 bound G1 was judged with, 0.6096786439418794 + 0.13633802276324186, both read
-   from `FV/run/recal_bounds_G1.json` [`a96c33af`].
-3. The end-snapshot and final fits have equal parameters (the same T and the same b), as G1's did.
+   0.41933382749557485 < b ≤ 0.7460. The lower number is the box's actual upper edge `R1_box.b[1]`. The cap is
+   exactly 0.7460, the figure G1c's Amendment 2 registered: it is G1's halfway b plus the R2 bound G1 was judged
+   with (0.6096786439418794 + 0.13633802276324186 = 0.7460166667051213, both read from `FV/run/recal_bounds_G1.json`
+   [`a96c33af`]) rounded DOWN to four decimals. The smaller number is used on purpose, so that nothing qualifies here
+   that did not qualify under Amendment 2's wording.
+3. The end-snapshot and final fits are fits of the same weights and agree: |ΔT| ≤ 1e-6 and |Δb| ≤ 1e-6 (G1's were
+   bit-identical: T 0.5914348960047238, b 0.5100100994110106 in both). This is a structural check: the final model
+   IS the end snapshot.
 4. R2 `ok` is true and its `against` is the planned halfway fit.
 5. The anchor block is `usable` and is G1's: the file `rl-lr-reraise/run/fits_L3/recal_final.json` with sha256
    `9f862be466d2959d76de5208c1305412055a0fbe2fdc53c7ec028d0959941c21` (T 0.629648843822514,
@@ -574,8 +579,8 @@ G1 itself is the pattern (`recal_bounds_G1.json`): `recal_2335` T 0.576540517241
 `recal_2335` ok (|Δ ln T| 0.0255, |Δb| 0.0997, bound 0.1363); `FV/run/bounds_1.exit.r1miss` [`5b9f863b`] reads exit 1.
 
 **Disposition if it qualifies.** The launcher never applies it: `bounds_1` exits 1, writes `HOLD_RECAL`, and the
-launcher stops before the bake. The coordinator — not the author of the launcher, not an agent — then, by hand, in
-`run/`:
+launcher stops before the bake. The coordinator then, by hand (not through a delegated sub-agent and not the
+launcher's author), in `run/`:
 - copies `bounds_1.exit` to `bounds_1.exit.r1miss` and renames `HOLD_RECAL` to `bounds_1.HOLD_RECAL.r1miss` (kept, and
   outside the `HOLD_*` names the launcher refuses on); `recal_bounds.json` stays where it is;
 - writes `bounds_1.exit` as the one line `0 <ISO time> coordinator decision: Amendment 1, PR #1817`;
@@ -585,7 +590,7 @@ launcher stops before the bake. The coordinator — not the author of the launch
 Every threshold, the anchor and the reads are unchanged.
 
 **Anything outside the pattern is a hold for the owner**, unchanged: a T outside its box, a b below the box or above
-the cap, fewer than all three fits missing, end and final fits that differ, an R2 miss, an R2 against another fit, an
+the cap, fewer than all three fits missing, end and final fits that differ by more than the tolerance, an R2 miss, an R2 against another fit, an
 unusable or different anchor, an incomplete receipt.
 
 This text replaces the first wording of this amendment (which allowed any subset of R1 entries to miss, a rounded cap

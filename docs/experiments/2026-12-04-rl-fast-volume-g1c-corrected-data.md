@@ -12,7 +12,8 @@ PR #1723 (Amendment 4) stays unmerged.
 
 **Amendment 1 (2026-12-05), below:** the memory-smoke script fix, run by a new launcher copy
 (`G1C/amend1/launch_g1c_a1.sh`). **Amendment 2 (2026-12-05), below:** the recalibration-box carry-over of fast-volume
-Amendment 2 (#1669) to `bounds_1`, decided before any G1c fit exists. **Amendment 3 (2026-12-05, under Reads):** p256 and
+Amendment 2 (#1669) to `bounds_1`, decided before any G1c fit exists; **Amendment 2a (2026-12-05), below:** a
+tightening of Amendment 2 to G1's exact miss pattern, also before any G1c fit exists. **Amendment 3 (2026-12-05, under Reads):** p256 and
 p64 co-primary, with the claim and action rules, dated before any G1c read.
 
 **G2 stays HELD** until the owner makes the still-open A/B/C decision (PR #1723). G1c neither replaces nor decides G2.
@@ -656,7 +657,33 @@ change). The findings and the coordinator's dispositions are banked as `G1C/amen
   deleted, and a fit json is never reused without parsing it;
 - **the reads preflight, by hand** before the reads GO: the baked checkpoint's sha256 equals its verify receipt's
   `baked_sha256`, and the receipt's `src_sha256` equals the sealed trainer model;
-- **the reads GPU-time cap may overrun by one seat:** accepted (the cap is a budget, not a safety limit).
+- **the reads GPU-time cap may overrun by one seat:** accepted (the cap is a budget, not a safety limit);
+- **`nvidia-smi` probes without a timeout in the shell guards:** accepted for this run.
+
+**What has happened since (2026-12-05, each statement from the run file cited; no interpretation).**
+- The collect sealed at 15:01 with 317,000 games and 2,570,374 rows: `G1C/run/pool_G1c/gen_0001/collect/manifest.json`
+  [`1552b300`]; `G1C/run/collect_1.exit` [`3008f82f`] reads `0 2026-12-05T15:01:20-05:00`.
+- `ckcollect` and `ckdata` exited 0 (15:01:20, 15:04:41): `G1C/run/collect_check.json` [`194f1ddc`],
+  `G1C/run/ckdata.exit` [`e737e71b`]. The stored rows carry the registered rules: `G1C/run/data_G1c.json` [`e8f5cd3d`]
+  records `manifest_repetition_draw` `in_tree_twofold` and `manifest_draw_rule` `threefold`, and the take-effect
+  reading R1 (repetition-SOLVED given a repeating child) 0.0024 [0.0019, 0.0029] on the 40 of 129 shards it reads.
+- The retarget, its check, its fidelity check and the plan exited 0 by 15:25:16:
+  `G1C/run/rt_G1c/gen_0001/collect/manifest.json` [`c1ad8f32`] (written 15:16:56),
+  `G1C/run/rt_check.json` [`53133ec7`], `G1C/run/rt_fidelity.json` [`db8f705d`], `G1C/run/plan.json` [`8ac5db1f`];
+  `G1C/run/retarget_1.exit` [`0c611276`], `G1C/run/rtcheck_1.exit` [`03de51fb`], `G1C/run/rtfid_1.exit` [`900168fe`],
+  `G1C/run/plan_1.exit` [`547fe35a`].
+- The original launcher stopped at the stage gate before training (exit 80 at 15:25:16): `G1C/launch.out`
+  [`eba2843d`] ends "STOPPED before stage train (run/STAGE_STOP)".
+- The run was relaunched through the Amendment 1 launcher at 15:25:47: `G1C/amend1/AMEND1_GO` [`8a87b3bc`],
+  `G1C/run/inputs_a1.txt` [`f6c185e5`]; the stop marker was moved aside as
+  `run/STAGE_STOP.cleared_20261205T202547Z`.
+- `smoke_G1c` passed: `G1C/run/smoke_mem.json` [`7ee8bbb1`] reads verdict PASS, peak reserved 16.957 GiB of 31.816;
+  `G1C/run/smoke_G1c.exit` [`77991146`] reads `0 2026-12-05T15:41:00-05:00`.
+- `train_G1c` was refused by the trainer's own GPU gate at 15:41: its log's refusal line reads "GPU memory.used 3896
+  MiB > ceiling 3894 MiB", and `run/train_G1c.exit` reads `8 2026-12-05T15:41:11-05:00` (these two files are
+  rewritten by the next relaunch, so they are quoted here, not stamped). This is the audit's first finding.
+- Training has not started as of this commit. The relaunch waits for the card to read ≤ 3,894 MiB, or for the
+  owner's operator baseline file.
 
 ## Amendment 2 (2026-12-05) — recalibration-box carry-over
 
@@ -699,7 +726,8 @@ Amendment 2a only NARROWS the cases in which Amendment 2's exception applies: ev
 qualified under 2, and the reverse is not true. It therefore cannot be used to rescue a result. It was prompted by the
 independent review of the G1p bank (#1817), which found Amendment 2's wording wider than the pattern G1 showed:
 "every failed R1 entry" allowed any subset of the fits to miss; the end and final fits were not required to agree; R2
-was not tied to the halfway fit; the anchor was named but not bound by digest; the box edge and the cap were rounded;
+was not tied to the halfway fit; the anchor was named but not bound by digest; the box edge was rounded (the cap
+stays Amendment 2's 0.7460, see item 2);
 a complete receipt was not required; and who writes the exit marker, and where T and b are reported, was left open.
 Amendment 2's sentence "The readout reports G1c's final T and b" is corrected below: the stamped readout does not
 emit them.
@@ -711,10 +739,14 @@ hold in G1c's `run/recal_bounds.json` and `run/fits_G1c/`:
    two `snapshot_updates`) and `recal_final` — each with finite T and b equal to the `T`, `b` of its
    `fits_G1c/recal_*.json`.
 2. All three fail R1, and each fails solely on the upper b bound: T inside `R1_box.T`, and
-   0.41933382749557485 < b ≤ 0.7460166667051213. The lower number is the box's actual upper edge `R1_box.b[1]`. The
-   cap is G1's halfway b plus the R2 bound G1 was judged with, 0.6096786439418794 + 0.13633802276324186, both read
-   from `FV/run/recal_bounds_G1.json` [`a96c33af`].
-3. The end-snapshot and final fits have equal parameters (the same T and the same b), as G1's did.
+   0.41933382749557485 < b ≤ 0.7460. The lower number is the box's actual upper edge `R1_box.b[1]`. The cap is
+   exactly 0.7460, the figure G1c's Amendment 2 registered: it is G1's halfway b plus the R2 bound G1 was judged
+   with (0.6096786439418794 + 0.13633802276324186 = 0.7460166667051213, both read from `FV/run/recal_bounds_G1.json`
+   [`a96c33af`]) rounded DOWN to four decimals. The smaller number is used on purpose, so that nothing qualifies here
+   that did not qualify under Amendment 2's wording.
+3. The end-snapshot and final fits are fits of the same weights and agree: |ΔT| ≤ 1e-6 and |Δb| ≤ 1e-6 (G1's were
+   bit-identical: T 0.5914348960047238, b 0.5100100994110106 in both). This is a structural check: the final model
+   IS the end snapshot.
 4. R2 `ok` is true and its `against` is the planned halfway fit.
 5. The anchor block is `usable` and is G1's: the file `rl-lr-reraise/run/fits_L3/recal_final.json` with sha256
    `9f862be466d2959d76de5208c1305412055a0fbe2fdc53c7ec028d0959941c21` (T 0.629648843822514,
@@ -725,8 +757,8 @@ G1 itself is the pattern (`recal_bounds_G1.json`): `recal_2335` T 0.576540517241
 `recal_2335` ok (|Δ ln T| 0.0255, |Δb| 0.0997, bound 0.1363); `FV/run/bounds_1.exit.r1miss` [`5b9f863b`] reads exit 1.
 
 **Disposition if it qualifies.** The launcher never applies it: `bounds_1` exits 1, writes `HOLD_RECAL`, and the
-launcher stops before the bake. The coordinator — not the author of the launcher, not an agent — then, by hand, in
-`run/`:
+launcher stops before the bake. The coordinator then, by hand (not through a delegated sub-agent and not the
+launcher's author), in `run/`:
 - copies `bounds_1.exit` to `bounds_1.exit.r1miss` and renames `HOLD_RECAL` to `bounds_1.HOLD_RECAL.r1miss` (kept, and
   outside the `HOLD_*` names the launcher refuses on); `recal_bounds.json` stays where it is;
 - writes `bounds_1.exit` as the one line `0 <ISO time> coordinator decision: Amendment 2a, PR #1817`;
@@ -736,5 +768,5 @@ launcher stops before the bake. The coordinator — not the author of the launch
 Every threshold, the anchor and the reads are unchanged.
 
 **Anything outside the pattern is a hold for the owner**, unchanged: a T outside its box, a b below the box or above
-the cap, fewer than all three fits missing, end and final fits that differ, an R2 miss, an R2 against another fit, an
+the cap, fewer than all three fits missing, end and final fits that differ by more than the tolerance, an R2 miss, an R2 against another fit, an
 unusable or different anchor, an incomplete receipt.
