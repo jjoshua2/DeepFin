@@ -720,7 +720,7 @@ def test_default_launch_selects_one_walker() -> None:
 def test_threads_is_accepted_reported_and_does_not_change_the_search(capsys) -> None:
     from tests.test_uci_search_options import _make_engine
 
-    engine = _make_engine(threads=1)
+    engine = _make_engine()
     try:
         assert engine._worker.realized_search_path() == "gumbel"
         engine.dispatch(parse_command("setoption name Threads value 8"))

@@ -106,7 +106,7 @@ def test_padding_evaluator_runs_only_ladder_shapes_and_returns_live_rows() -> No
 @pytest.mark.usefixtures("no_compile")
 def test_primary_factory_warms_every_reachable_shape(cold) -> None:
     build = uci_main._make_evaluator_factory(
-        [_model()], ["cpu"], True, 1, 1, compile_mode="max-autotune",
+        [_model()], ["cpu"], compile_mode="max-autotune",
     )
     chain: Any = build(256)
     try:
@@ -130,7 +130,7 @@ def test_multi_device_primary_chain_warms_every_device() -> None:
     pins the factory's warm-up only: before #1319 the full engine could not
     start on this chain at all.)"""
     build = uci_main._make_evaluator_factory(
-        [_model(), _model(), _model()], ["cpu", "cpu", "cpu"], True, 1, 1,
+        [_model(), _model(), _model()], ["cpu", "cpu", "cpu"],
         compile_mode="default",
     )
     chain: Any = build(128)
@@ -178,7 +178,7 @@ def test_incomplete_warmup_refuses_to_start(monkeypatch) -> None:
 
     monkeypatch.setattr(uci_main, "_verify_and_arm", verify)
     monkeypatch.setattr(uci_main, "_warmup_compiled_buckets", _warm_without_shape_7)
-    build = uci_main._make_evaluator_factory([_model()], ["cpu"], True, 1, 1, compile_mode="default")
+    build = uci_main._make_evaluator_factory([_model()], ["cpu"], compile_mode="default")
     with pytest.raises(RuntimeError, match="warmup incomplete"):
         build(64)
     assert calls["n"] == 1
@@ -222,7 +222,7 @@ def test_real_searches_after_warmup_meet_no_cold_shape(cold) -> None:
     (before this change the same searches met 32/64/96/170/384 on Gumbel and
     arbitrary budget remainders on the pool)."""
     primary = uci_main._make_evaluator_factory(
-        [_model()], ["cpu"], True, 1, 1, compile_mode="max-autotune",
+        [_model()], ["cpu"], compile_mode="max-autotune",
     )(512)
     worker = SearchWorker(
         primary, device="cpu",

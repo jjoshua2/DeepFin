@@ -31,7 +31,7 @@ class NeutralEvaluator:
 class RecordingWorker(SearchWorker):
     def __init__(self) -> None:
         self.evaluator = NeutralEvaluator()
-        super().__init__(self.evaluator, device='cpu', n_walkers=1, chunk_sims=3,
+        super().__init__(self.evaluator, device='cpu', chunk_sims=3,
                          gumbel_cfg=GumbelConfig(topk=4, add_noise=False, temperature=0.0))
         self.boards: list[chess.Board] = []
         self.budgets: list[int | None] = []

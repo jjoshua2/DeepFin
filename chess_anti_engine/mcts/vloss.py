@@ -3,9 +3,12 @@
 Every batched-VL search in this repo splits one atomic operation across two C
 calls with arbitrary Python — including a network evaluation — in between::
 
-    tree.walker_descend_puct(...)      # APPLIES vloss along each path
+    tree.batch_descend_puct(...)       # APPLIES vloss along each path
     pol, wdl = evaluator.evaluate(...) # <-- can raise (broker TimeoutError)
-    tree.walker_integrate_leaf(...)    # REMOVES vloss, then backprops
+    tree.batch_integrate_leaves(...)   # REMOVES vloss, then backprops
+
+(The single-leaf `walker_descend_puct` / `walker_integrate_leaf` pair has the
+same shape; since #1786 it is a test oracle only.)
 
 If the middle line raises, the vloss stays on the tree. The tree is
 caller-owned and outlives the failed run (``SearchWorker._tree`` is reused
@@ -43,9 +46,9 @@ def release_paths(tree: Any, paths: Sequence[Any], *, vloss_weight: int) -> int:
     """Remove vloss from each path in ``paths``. Returns how many were released.
 
     ``paths`` must contain ONLY paths that were descended and not integrated:
-    ``walker_integrate_leaf``/``batch_integrate_leaves`` already remove vloss
-    for what they consume, and removing twice would push the counters below the
-    real in-flight vloss of a concurrent walker.
+    ``batch_integrate_leaves`` (and the test-oracle ``walker_integrate_leaf``)
+    already remove vloss for what they consume, and removing twice would push
+    the counters below the real in-flight vloss of a concurrent descent.
     """
     if vloss_weight <= 0 or not paths:
         return 0
@@ -62,7 +65,7 @@ def release_paths(tree: Any, paths: Sequence[Any], *, vloss_weight: int) -> int:
         # fires, and this one only ever runs on a path that is already
         # unwinding an exception -- so there is no other trace that it worked.
         # Bounded by the failure rate: the pools set stop_event on the first
-        # error, so a broker outage costs roughly one line per walker thread.
+        # error, so a broker outage costs roughly one line per pool thread.
         _log.warning(
             "released virtual loss on %d un-integrated leaf path(s) after a "
             "failed descend/evaluate/integrate cycle (SHARED_BROKER_AUDIT B7)",

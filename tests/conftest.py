@@ -1150,8 +1150,8 @@ def close_thread_owners() -> Iterator[list[object]]:
 @pytest.fixture(scope="module", autouse=True)
 def _no_engine_thread_outlives_its_file() -> Iterator[None]:
     """After a test FILE's last test, no engine-owned thread (by name:
-    walkers, RPG groups, device-call runners, the deadline watchdog, the
-    coalescing submitter, hang watchdogs, the per-go search thread) that the
+    RPG groups, pool workers, device-call runners, the deadline watchdog,
+    the CUDA owner thread, hang watchdogs, the per-go search thread) that the
     file started may still be alive after a 10 s grace: an error naming each
     thread and the test that started it. A later file's process-wide thread
     check then never depends on file order (#1793, #1794)."""

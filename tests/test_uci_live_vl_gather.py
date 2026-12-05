@@ -24,7 +24,7 @@ class _RecordingEval(_DetAsyncEval):
 ])
 def test_live_gather_reaches_native_dispatch(commands: list[str]) -> None:
     ev = _RecordingEval()
-    engine = _make_engine(threads=1, evaluator=ev)
+    engine = _make_engine(evaluator=ev)
     try:
         engine.dispatch(parse_command('setoption name ChunkSims value 128'))
         for command in commands:
@@ -47,7 +47,7 @@ def test_live_gather_reaches_native_dispatch(commands: list[str]) -> None:
 
 
 def test_repeating_same_gather_preserves_chunker() -> None:
-    engine = _make_engine(threads=1, evaluator=_RecordingEval())
+    engine = _make_engine(evaluator=_RecordingEval())
     try:
         engine.dispatch(parse_command('setoption name UseVL value true'))
         original = engine._worker._pucv

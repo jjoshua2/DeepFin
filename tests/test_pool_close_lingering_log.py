@@ -22,7 +22,6 @@ import pytest
 from chess_anti_engine.uci import wedge
 from chess_anti_engine.uci.multi_gpu_pucv_pool import MultiGpuPucvPool
 from chess_anti_engine.uci.root_parallel_gumbel import RootParallelGumbelPool
-from chess_anti_engine.uci.walker_pool import WalkerPool
 
 _LINGER_S = 2.4  # beyond close()'s 2 s join
 
@@ -38,14 +37,6 @@ def _rpg(th: threading.Thread) -> Any:
     return pool
 
 
-def _walkers(th: threading.Thread) -> Any:
-    pool = object.__new__(WalkerPool)
-    pool._shutdown = threading.Event()
-    pool._wakes = [threading.Event()]
-    pool._started_threads = [th]
-    return pool
-
-
 def _multi_gpu(th: threading.Thread) -> Any:
     pool = object.__new__(MultiGpuPucvPool)
     pool._shutdown = threading.Event()
@@ -58,9 +49,8 @@ def _multi_gpu(th: threading.Thread) -> Any:
 
 @pytest.mark.parametrize(("make", "name"), [
     (_rpg, "root-parallel Gumbel pool"),
-    (_walkers, "walker pool"),
     (_multi_gpu, "multi-GPU PUCT pool"),
-], ids=["rpg", "walkers", "multi_gpu"])
+], ids=["rpg", "multi_gpu"])
 def test_a_worker_outliving_close_is_logged_once(
     caplog: pytest.LogCaptureFixture, make: Callable[[threading.Thread], Any], name: str,
 ) -> None:
@@ -87,7 +77,7 @@ def test_a_worker_that_ends_in_time_logs_nothing(caplog: pytest.LogCaptureFixtur
     th = threading.Thread(target=lambda: None, name="pool-worker-under-test", daemon=True)
     th.start()
     with caplog.at_level(logging.WARNING):
-        _walkers(th).close()
+        _rpg(th).close()
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
 
@@ -127,9 +117,9 @@ def test_after_a_device_fault_a_worker_that_neither_parks_nor_ends_is_logged(
     try:
         assert wedge.join_unless_wedged(th, 0.05) is False
         with caplog.at_level(logging.WARNING):
-            _walkers(th).close()
+            _rpg(th).close()
         assert _warnings(caplog) == [
-            "walker pool close: busy-worker still running after the 2s join; left running"
+            "root-parallel Gumbel pool close: busy-worker still running after the 2s join; left running"
         ]
     finally:
         release.set()
@@ -144,14 +134,14 @@ def test_two_lingering_workers_get_one_line_naming_both(
                                 daemon=True) for k in range(2)]
     for th in threads:
         th.start()
-    pool = _walkers(threads[0])
-    pool._wakes = [threading.Event(), threading.Event()]
+    pool = _rpg(threads[0])
+    pool._threads = threads
     pool._started_threads = threads
     try:
         with caplog.at_level(logging.WARNING):
             pool.close()
         assert _warnings(caplog) == [
-            "walker pool close: w-0, w-1 still running after the 2s join; left running"
+            "root-parallel Gumbel pool close: w-0, w-1 still running after the 2s join; left running"
         ]
     finally:
         release.set()
@@ -172,6 +162,6 @@ def test_a_worker_that_parked_during_a_no_fault_join_is_not_called_running(
     th = threading.Thread(target=wedge.parking(work), name="parks-mid-join", daemon=True)
     th.start()
     with caplog.at_level(logging.WARNING):
-        _walkers(th).close()
+        _rpg(th).close()
     assert th in wedge.parked_threads()
     assert _warnings(caplog) == []

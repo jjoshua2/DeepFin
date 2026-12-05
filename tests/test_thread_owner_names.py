@@ -2,7 +2,7 @@
 
 `tests/_thread_owners.OWNED_THREAD` is a list of thread names. Probing it with
 threads given literal names tests the pattern, not the engine: a production
-rename (say ``walker-{i}`` -> ``walkerpool-{i}``) would leave the guard blind to
+rename (say ``rpg-group-{i}`` -> ``rpggroup-{i}``) would leave the guard blind to
 that owner while every probe still passes. So each owner is built here, on
 CPU, and every thread it starts must be one the guard sees (#1796).
 """
@@ -46,15 +46,6 @@ def closing() -> Iterator[list[Callable[[], object]]]:
         close()
 
 
-def test_walker_pool(closing) -> None:
-    from chess_anti_engine.uci.walker_pool import WalkerPool, WalkerPoolConfig
-
-    pool, threads = _started_by(lambda: WalkerPool(
-        WalkerPoolConfig(n_walkers=3, c_puct=1.5, fpu_at_root=0.0, fpu_reduction=0.33), MagicMock()))
-    closing.append(pool.close)
-    _assert_all_owned(threads, at_least=3)
-
-
 def test_root_parallel_gumbel_pool(closing) -> None:
     from chess_anti_engine.mcts.gumbel import GumbelConfig
     from chess_anti_engine.uci.root_parallel_gumbel import RootParallelGumbelConfig, RootParallelGumbelPool
@@ -82,14 +73,6 @@ def test_device_call_runner(closing) -> None:
 
     runner, threads = _started_by(lambda: DeviceCallRunner("probe0", bootstrap=False))
     closing.append(lambda: runner.close(1.0))
-    _assert_all_owned(threads)
-
-
-def test_coalescing_dispatcher(closing) -> None:
-    from chess_anti_engine.inference_dispatcher import BatchCoalescingDispatcher
-
-    disp, threads = _started_by(lambda: BatchCoalescingDispatcher(MagicMock()))
-    closing.append(disp.close)
     _assert_all_owned(threads)
 
 

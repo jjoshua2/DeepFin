@@ -125,7 +125,7 @@ def test_run_one_phase_refreshes_stale_periodic_node_count(capsys) -> None:
 
 def test_gil_profile_emits_uci_safe_search_metadata(capsys) -> None:
     worker = MagicMock()
-    worker.concurrency_profile.return_value = ("walker_puct", 4)
+    worker.concurrency_profile.return_value = ("root_parallel_gumbel", 4)
     engine = Engine(worker=worker, search_devices=("cuda:0", "cuda:1"), gil_profile=True)
     assert engine._gil_probe is not None
     engine._gil_probe.reset()
@@ -136,7 +136,7 @@ def test_gil_profile_emits_uci_safe_search_metadata(capsys) -> None:
 
     output = capsys.readouterr().out
     assert output.startswith("info string gil_profile ")
-    assert "phase=main mode=walker_puct threads=4 devices=2 nodes=123" in output
+    assert "phase=main mode=root_parallel_gumbel threads=4 devices=2 nodes=123" in output
     assert "samples=1" in output
 
 
@@ -344,7 +344,7 @@ def test_use_multi_gpu_pucv_setoption_installs_factories(capsys) -> None:
     assert engine._options.use_multi_gpu_pucv is True
     out = capsys.readouterr().out
     assert "UseMultiGpuPUCV on" in out
-    # Inert-tuning parity with the SearchWalkers>1 warning: the pool is plain PUCT,
+    # Inert-tuning warning: the pool is plain PUCT,
     # so installing it must surface that c_scale/c_visit stop applying.
     assert "c_scale/c_visit are inactive on the multi-GPU PUCV pool" in out
 
@@ -372,11 +372,7 @@ def test_eval_cache_entries_setoption_rebuilds_evaluator(capsys) -> None:
     rebuilt = _DummyEval()
     calls: list[tuple[int, int]] = []
 
-    def rebuild(
-        max_batch: int, eval_cache_entries: int = 0,
-        *, n_walkers: int | None = None,
-    ) -> _DummyEval:
-        del n_walkers
+    def rebuild(max_batch: int, eval_cache_entries: int = 0) -> _DummyEval:
         calls.append((max_batch, eval_cache_entries))
         return rebuilt
 
@@ -405,7 +401,7 @@ def test_eval_cache_entries_reinstalls_multi_gpu_pucv(capsys) -> None:
     rebuilt = _DummyEval()
     engine = Engine(
         worker=worker,
-        rebuild_evaluator=lambda max_batch, eval_cache_entries=0, *, n_walkers=None: rebuilt,
+        rebuild_evaluator=lambda max_batch, eval_cache_entries=0: rebuilt,
         rebuild_multi_gpu_pucv_factories=lambda max_batch, gather: factories,
         options=EngineOptions(use_multi_gpu_pucv=True),
     )
@@ -430,51 +426,13 @@ def test_eval_cache_entries_reinstalls_multi_gpu_pucv(capsys) -> None:
     assert "EvalCacheEntries set to 256" in out
 
 
-def test_search_walkers_above_one_returns_a_legacy_walker_engine_to_one_walker(capsys) -> None:
-    """An engine built with more than one walker (programmatic options; neither
-    `SearchWalkers` nor `--walkers` can select that any more, #1786) is taken
-    back to the classic tier by any SearchWalkers value: the evaluator is
-    rebuilt for ONE walker."""
-    worker = MagicMock()
-
-    class _DummyEval:
-        def evaluate_encoded(self, x: Any, relations: Any = None) -> tuple[Any, Any]:
-            del relations  # interface conformance for BatchEvaluator
-            return x, x
-
-    rebuilt = _DummyEval()
-    calls: list[tuple[int, int, int | None]] = []
-
-    def rebuild(
-        max_batch: int, eval_cache_entries: int = 0,
-        *, n_walkers: int | None = None,
-    ) -> _DummyEval:
-        calls.append((max_batch, eval_cache_entries, n_walkers))
-        return rebuilt
-
-    engine = Engine(
-        worker=worker,
-        rebuild_evaluator=rebuild,
-        options=EngineOptions(search_walkers=8),
-    )
-    engine._handle_setoption(CmdSetOption(name="SearchWalkers", value="4"))
-    assert calls == [(1024, 0, 1)]
-    worker.set_num_threads.assert_called_once_with(1)
-    worker.set_evaluator.assert_called_once_with(rebuilt)
-    assert engine._options.search_walkers == 1
-    assert "running 1 walker" in capsys.readouterr().out
-
-
 def test_search_walkers_above_one_under_a_multi_gpu_pool_changes_nothing(capsys) -> None:
     worker = MagicMock()
-    calls: list[int | None] = []
+    calls: list[int] = []
 
-    def rebuild(
-        max_batch: int, eval_cache_entries: int = 0,
-        *, n_walkers: int | None = None,
-    ) -> Any:
-        del max_batch, eval_cache_entries
-        calls.append(n_walkers)
+    def rebuild(max_batch: int, eval_cache_entries: int = 0) -> Any:
+        calls.append(max_batch)
+        del eval_cache_entries
         return MagicMock()
 
     engine = Engine(
@@ -484,7 +442,6 @@ def test_search_walkers_above_one_under_a_multi_gpu_pool_changes_nothing(capsys)
     )
     engine._handle_setoption(CmdSetOption(name="SearchWalkers", value="4"))
     assert calls == []
-    worker.set_num_threads.assert_not_called()
     assert engine._options.search_walkers == 1
     out = capsys.readouterr().out
     assert out.count("info string") == 1, out

@@ -11,6 +11,8 @@ real two-generation multi-shard collect.
 from __future__ import annotations
 
 import dataclasses
+import glob
+import os
 from pathlib import Path
 from typing import Any
 
@@ -249,3 +251,139 @@ def test_gather_rows_fills_every_group_at_its_own_offsets(runs: tuple[Path, Path
         parts = [learn._select({k: v for k, v in loaded[shards.index(s)].items()
                                 if k in TRAIN_KEYS or str(k).startswith("_")}, m) for s, m in group]
         _same(concat_arrays(parts), out)
+
+
+# ---- the bit-packed window (packed_rows, --pack-window-rows) ----------------------------------
+def _epoch_identical(shards: list[Path], held: list[np.ndarray], seed: int = 7, batch: int = 64) -> tuple[int, dict]:
+    """Build the unpacked and the packed window over ``shards`` (with ``held`` out) and compare every
+    served batch of a fixed-seed epoch, then every mirrored batch under BOTH mirror rules, byte for byte
+    (dtype, shape, layout, values); then the held-out rows; then every row's x / legal_mask."""
+    from chess_anti_engine.replay.augment import (
+        MIRROR_RULE_ALL,
+        MIRROR_RULE_NO_CASTLING_RIGHTS,
+        maybe_mirror_batch_arrays,
+    )
+    from chess_anti_engine.simple_rl.collect import gather_rows
+    from chess_anti_engine.simple_rl.packed_rows import PackedMask, PackedPlanes
+
+    keys = (*TRAIN_KEYS, "_input_history_encoding")
+    groups = [[(s, ~h) for s, h in zip(shards, held, strict=True)], [(s, h) for s, h in zip(shards, held, strict=True)]]
+    dense, dense_h = gather_rows(groups, keys=keys)
+    packed, packed_h = gather_rows(groups, keys=keys, pack=[True, False])
+    assert isinstance(packed["x"], PackedPlanes)
+    assert isinstance(packed["legal_mask"], PackedMask)
+    assert list(dense_h) == list(packed_h)
+    for k in dense_h:
+        assert np.asarray(dense_h[k]).tobytes() == np.asarray(packed_h[k]).tobytes(), k
+    n = int(dense["x"].shape[0])
+    assert packed["x"].shape == dense["x"].shape
+    assert packed["legal_mask"].shape == dense["legal_mask"].shape
+    enc = str(np.asarray(dense["_input_history_encoding"]))
+    served, mirrored_by_rule = 0, {}
+    for rule in (MIRROR_RULE_ALL, MIRROR_RULE_NO_CASTLING_RIGHTS):
+        batches, _ = learn.plan_batches(n, batch_size=batch, sl_frac=0.0, sl_available=0,
+                                        rng=np.random.default_rng(seed))
+        a = learn.ScheduledSampler(dense, batches, rng=np.random.default_rng(seed), mirror_rule=rule)
+        b = learn.ScheduledSampler(packed, batches, rng=np.random.default_rng(seed), mirror_rule=rule)
+        ra, rb = np.random.default_rng(seed + 1), np.random.default_rng(seed + 1)
+        mirrored = 0
+        for _ in batches:
+            ba, bb = a.sample_batch_arrays(batch), b.sample_batch_arrays(batch)
+            assert list(ba) == list(bb)
+            for k in ba:
+                va, vb = np.asarray(ba[k]), np.asarray(bb[k])
+                assert (va.dtype, va.shape, va.flags.c_contiguous) == (vb.dtype, vb.shape, vb.flags.c_contiguous), k
+                assert va.tobytes() == vb.tobytes(), k
+            ma = maybe_mirror_batch_arrays(dict(ba), rng=ra, prob=0.5, input_history_encoding=enc)
+            mb = maybe_mirror_batch_arrays(dict(bb), rng=rb, prob=0.5, input_history_encoding=enc)
+            assert list(ma) == list(mb)
+            for k in ma:
+                assert np.asarray(ma[k]).tobytes() == np.asarray(mb[k]).tobytes(), (rule, k)
+            mirrored += int(np.asarray(ma["x"]).tobytes() != np.asarray(ba["x"]).tobytes())
+            served += int(np.asarray(ba["x"]).shape[0])
+        mirrored_by_rule[rule] = mirrored
+    assert served == 2 * n
+    for start in range(0, n, 4096):   # the full plane check: every row, every plane
+        idx = np.arange(start, min(n, start + 4096))
+        assert packed["x"].take_rows(idx).tobytes() == np.asarray(dense["x"])[idx].tobytes()
+        assert packed["legal_mask"].take_rows(idx).tobytes() == np.asarray(dense["legal_mask"])[idx].tobytes()
+    return n, mirrored_by_rule
+
+
+@pytest.fixture(scope="module")
+def root_runs(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
+    """The ``runs`` collect under production's input encoding (lc0_root_legacy_meta + v2_threats)."""
+    import json
+
+    tmp_path = tmp_path_factory.mktemp("loader_root")
+    mp = pytest.MonkeyPatch()
+    try:
+        openings, model_config = _setup(tmp_path, mp)
+        cfg = json.loads(model_config.read_text())
+        cfg.update(input_history_encoding="lc0_root_legacy_meta", input_extra_features="v2_threats")
+        model_config.write_text(json.dumps(cfg))
+        run = tmp_path / "run"
+        argv = _argv(run, openings, model_config)
+        argv[argv.index("--rows-per-shard") + 1] = "50"
+        assert simple_rl_loop.main(argv) == 0
+        out = tmp_path / "retargeted"
+        retarget_collect(source_run_dir=run, generation=1, out_run_dir=out)
+    finally:
+        mp.undo()
+    return run, out
+
+
+def test_the_legacy_encoding_is_refused_not_packed(runs: tuple[Path, Path]) -> None:
+    from chess_anti_engine.simple_rl.packed_rows import PackedRowsRefused
+
+    run, _ = runs
+    with pytest.raises(PackedRowsRefused, match="no declared non-binary plane set"):
+        learn.load_window(run, 2, TrainSettings(presentations=2, holdout_frac=0.25, pack_window=True))
+
+
+def test_a_packed_epoch_serves_the_unpacked_batches_byte_for_byte(root_runs: tuple[Path, Path]) -> None:
+    from chess_anti_engine.replay.augment import MIRROR_RULE_ALL
+
+    run, rt = root_runs
+    for collect in (run / "gen_0001" / "collect", run / "gen_0002" / "collect", rt / "gen_0001" / "collect"):
+        shards = generation_shards(collect)
+        held = [learn.holdout_mask(shard_row_meta(s), 0.25) for s in shards]
+        assert any(h.any() for h in held)
+        assert any((~h).any() for h in held)
+        n, mirrored = _epoch_identical(shards, held, batch=16)
+        assert n > 30
+        assert mirrored[MIRROR_RULE_ALL] > 0
+
+
+def test_load_window_packed_equals_unpacked(root_runs: tuple[Path, Path]) -> None:
+    run, _ = root_runs
+    settings = TrainSettings(presentations=2, holdout_frac=0.25)
+    plain = learn.load_window(run, 2, settings)
+    packed = learn.load_window(run, 2, dataclasses.replace(settings, pack_window=True))
+    assert type(packed[0]["x"]).__name__ == "PackedPlanes"
+    assert type(packed[1]["x"]).__name__ == "ndarray"
+    assert plain[2] == packed[2]
+    assert np.array_equal(plain[3], packed[3])
+    idx = np.arange(int(plain[0]["x"].shape[0]))
+    for k in plain[0]:
+        got = packed[0][k] if str(k).startswith("_") else learn.take(packed[0][k], idx)
+        assert np.asarray(plain[0][k]).tobytes() == np.asarray(got).tobytes(), k
+    for k in plain[1]:
+        assert np.asarray(plain[1][k]).tobytes() == np.asarray(packed[1][k]).tobytes(), k
+
+
+REAL = os.environ.get("SIMPLE_RL_PACKED_REAL_SHARDS")
+
+
+@pytest.mark.skipif(not REAL, reason="SIMPLE_RL_PACKED_REAL_SHARDS not set (banked pools; run by hand)")
+@pytest.mark.parametrize("pattern", (REAL or "-").split(":"))
+def test_real_shards_epoch_byte_identity(pattern: str) -> None:
+    """Two shards of each ``:``-separated glob (full rows), held out at the production 0.05."""
+    shards = [Path(p) for p in sorted(glob.glob(pattern))[:2]]
+    assert shards, pattern
+    held = [learn.holdout_mask(shard_row_meta(s), 0.05) for s in shards]
+    n, mirrored = _epoch_identical(shards, held, batch=512)
+    assert all(v > 0 for v in mirrored.values()), mirrored
+    print(f"REAL {pattern}: {n} train rows + {int(sum(h.sum() for h in held))} held out: byte-identical "
+          f"over a fixed-seed epoch under both mirror rules (batches with mirrored rows: {mirrored})")
+
