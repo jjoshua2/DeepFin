@@ -242,8 +242,12 @@ Fathom's tables are process-global, so `_tb_ext` is a process-wide singleton:
   chunks and once more just before its result goes out (`outcome=adopted`;
   the 50-move edge, where the leaves keep the table class but not the
   rule-50 class), and the real phase after `ponderhit` waits for it within
-  its own limit instead of skipping (`outcome=reused`). An answer landing
-  after the bestmove is never used by that go.
+  its own limit instead of skipping (`outcome=reused`) -- or the ponder
+  phase's search, still running just after `ponderhit`, adopts it. An answer
+  landing after the bestmove is never used by that go. A kept answer is
+  dropped whenever the tables or the rule change (`SyzygyPath`,
+  `Syzygy50MoveRule`, a stale C set) and at `ucinewgame`; the record's key
+  also carries a table epoch bumped at each of them.
 - `probe_wdl_batch` compares the caller's `generation` with the loaded one
   under the same shared lock as its probes, and `init()`/`free()` bump the
   generation under the exclusive lock. A caller therefore can neither probe

@@ -1320,6 +1320,10 @@ class Engine:
 
     def _handle_newgame(self) -> None:
         self._in_game = False
+        # A new game never adopts or reuses a root probe given up in the last
+        # one (#1795). Safe with a search still running: it only bumps the
+        # epoch its key holds and drops the reference.
+        self._worker.drop_tb_answers()
         try:
             self._wait_for_search()
         except SearchNotQuiescent as exc:

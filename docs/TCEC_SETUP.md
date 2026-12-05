@@ -596,8 +596,11 @@ the position is searched -- the search's leaves still see the tables, so a won
 root keeps a winning move, though not necessarily the DTZ-shortest one -- and
 the helper finishes in the background. If it returns before the search's
 bestmove, its exact answer is played instead (checked between chunks): at the
-50-move edge only the exact move keeps a win. After `ponderhit` the real phase
-waits for the ponder phase's probe of the same position rather than skip it.
+50-move edge only the exact move keeps a win. After `ponderhit` the ponder
+phase's probe of the same position is still used: by the real phase, which
+waits for it within its own limit, or by the ponder phase's search if that is
+still running when it lands. A changed `SyzygyPath` or `Syzygy50MoveRule`, or
+`ucinewgame`, discards such an answer.
 The reserve is this machine's measured minimal chunk plus 8 ms (12 ms before
 one is measured). One root probe at a time per engine: a
 go that finds the previous one still running searches at once instead of

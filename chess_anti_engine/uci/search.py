@@ -760,6 +760,11 @@ class SearchWorker:
         # its gate over (`set_tb_probe_gate`); a bare worker has its own.
         self._tb_gate = TbProbeGate()
         self._tb_inflight: _TbInflight | None = None
+        # Bumped whenever what a root probe would answer may change (a table
+        # consumer installed, replaced or cleared: `SyzygyPath`,
+        # `Syzygy50MoveRule`, a stale C set) and at `ucinewgame`; part of the
+        # record's key, so a record from before can never match.
+        self._tb_epoch = 0
         # Set while leaf tablebase probing is off because the C table set was
         # replaced under this engine; repeated before every search until
         # ``set_tb_probe`` installs (or explicitly clears) a probe.
@@ -2586,6 +2591,7 @@ class SearchWorker:
         to reset and let the next search rebuild from scratch."""
         self._tb_probe = probe
         self._tb_leaf_disabled_notice = None
+        self.drop_tb_answers()
         self.reset_tree()
 
     def _drop_stale_tb_probe(self) -> None:
@@ -2626,6 +2632,18 @@ class SearchWorker:
         with _TB_ROOT_LOCK:
             self._tb_root = root
         self._tb_root_notice = notice
+        self.drop_tb_answers()
+
+    def drop_tb_answers(self) -> None:
+        """Forget a given-up root probe's answer (review E's P2-A / Codex on
+        #1795): called when the table consumers are installed, replaced or
+        cleared -- `SyzygyPath`, `Syzygy50MoveRule` (the same tables under
+        another rule), a stale C set -- and at `ucinewgame`. The epoch in the
+        record's key is the second line: a search already running computed
+        its key under the old epoch, so a record it leaves behind can never
+        be adopted or reused by a later go."""
+        self._tb_epoch += 1
+        self._tb_inflight = None
 
     def set_tb_probe_gate(self, gate: TbProbeGate) -> None:
         """Share the engine's root-probe reservation (`tb_probe_gate`): the
@@ -2936,7 +2954,7 @@ class SearchWorker:
         )
         want_line = report and uci_debug_enabled() and self._tb_root_notice is not None
         bounded = stop_event is not None
-        key = _tb_root_key(board, allowed_root_indices, include_ponder) if bounded else None
+        key = _tb_root_key(board, allowed_root_indices, include_ponder, self._tb_epoch) if bounded else None
         previous = self._tb_inflight if bounded else None
         if bounded:
             # Only this root's own probe may ever be adopted or reused.
@@ -5233,7 +5251,7 @@ class SearchWorker:
         )
         if short is not None:
             return short
-        tb_key = _tb_root_key(board, allowed_root_indices, include_ponder)
+        tb_key = _tb_root_key(board, allowed_root_indices, include_ponder, self._tb_epoch)
 
         if allowed_root_indices is not None and not allowed_root_indices:
             return SearchResult(
@@ -6840,12 +6858,16 @@ class _TbInflight:
 
 
 def _tb_root_key(board: chess.Board, allowed_root_indices: set[int] | None,
-                 include_ponder: bool) -> tuple[Any, ...]:
+                 include_ponder: bool, tb_epoch: int) -> tuple[Any, ...]:
     """What makes two shortcut calls the same question: the position with its
-    history (the threefold and 50-move rules read it), `searchmoves`, ponder."""
+    history (the threefold and 50-move rules read it), `searchmoves`, ponder,
+    and the table epoch (`SearchWorker.drop_tb_answers`: every table or rule
+    change and every new game). An epoch rather than the option values: it
+    covers whatever reaches the table consumers, including an option added
+    later, where a list of values would silently miss one."""
     return (board.fen(), tuple(m.uci() for m in board.move_stack),
             None if allowed_root_indices is None else frozenset(allowed_root_indices),
-            include_ponder)
+            include_ponder, tb_epoch)
 
 
 def _report_shortcut_line(notice: Callable[[str], object], line: str) -> None:

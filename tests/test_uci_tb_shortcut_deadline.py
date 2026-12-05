@@ -634,9 +634,13 @@ def test_stop_racing_an_adoption_gives_one_bestmove(capture, held, monkeypatch: 
 
 def test_ponderhit_keeps_the_same_roots_probe(capture, held) -> None:
     """Review E's P2-2 on #1795: `ponderhit` gave up the ponder phase's probe
-    (`stopped`) and the real phase then skipped behind it. The real phase now
-    waits for the SAME root's in-flight probe within its own limit and plays
-    its answer (`outcome=reused`): the exact tablebase move."""
+    (`stopped`) and the real phase then skipped behind it. Now the probe's
+    answer is played whichever phase is running when it lands: the real
+    phase waits for the SAME root's in-flight probe within its own limit
+    (`outcome=reused`), or -- review E's run on a loaded CPU -- the ponder
+    phase's search, still running just after `ponderhit`, adopts it
+    (`outcome=adopted`). Either way: never `skipped_pending`, one bestmove,
+    the exact tablebase move."""
     want = _inline_answer(_KRK, held, include_ponder=True)
     engine, _ = _engine(move_overhead_ms=0)
     try:
@@ -657,8 +661,10 @@ def test_ponderhit_keeps_the_same_roots_probe(capture, held) -> None:
         engine.close()
     outcomes = [_fields(ln)["outcome"] for ln in lines if ln.startswith(_LINE)]
     assert "skipped_pending" not in outcomes, lines
-    assert outcomes[-1] == "reused", lines
-    assert held.entered == [_KRK], held.entered  # one probe, not a second one
+    assert "reused" in outcomes or "adopted" in outcomes, lines
+    if "reused" in outcomes:
+        assert held.entered == [_KRK], held.entered  # one probe, not a second one
+    assert len([ln for ln in lines if ln.startswith("bestmove ")]) == 1, lines
     assert next(ln for ln in lines if ln.startswith("bestmove ")).split()[1] == want, lines
 
 
@@ -806,3 +812,212 @@ def test_another_roots_probe_is_never_adopted(capture, held, monkeypatch: pytest
     assert not [ln for ln in lines if "outcome=adopted" in ln], lines
     best = next(ln for ln in lines if ln.startswith("bestmove ")).split()[1]
     assert chess.Move.from_uci(best) in chess.Board(_KQK).legal_moves
+
+
+_KRK_95 = "8/8/8/4k3/8/8/8/KR6 w - - 95 1"  # review E's P2-A repro root
+
+
+def _leave_an_answer_behind(engine: Engine, worker: SearchWorker, capture: _Out, held: _HeldC,
+                            fen: str) -> None:
+    """A go at ``fen`` gives its probe up; the probe returns AFTER the
+    bestmove, leaving an unused answer in the worker's record."""
+    held.hold.set()
+    engine.dispatch(parse_command(f"position fen {fen}"))
+    _go(engine, "go movetime 200")
+    assert "outcome=timeout" in capture.text(), capture.text()
+    held.release.set()
+    assert _wait_for(lambda: len(held.returned) == 1)
+    time.sleep(0.05)
+    record = worker._tb_inflight
+    assert record is not None  # the answer is there, unused
+    assert record.returned.is_set()
+    assert not record.taken
+    held.hold.clear()
+
+
+def _score_and_outcomes(capture: _Out, n0: int) -> tuple[list[str], list[str], str | None]:
+    lines = capture.text().splitlines()[n0:]
+    outcomes = [_fields(ln)["outcome"] for ln in lines if ln.startswith(_LINE)]
+    best = next(ln for ln in lines if ln.startswith("bestmove ")).split()[1]
+    scored = [ln for ln in lines if ln.startswith("info ") and " score " in ln
+              and ln.split(" pv ")[-1].split()[0] == best]
+    return lines, outcomes, " ".join(scored[-1].split(" score ")[1].split()[:2]) if scored else None
+
+
+@pytest.mark.parametrize("change", ["rule50_off", "same_path_again", "ucinewgame"])
+def test_a_table_or_game_change_drops_the_kept_answer(capture, held, monkeypatch, change) -> None:
+    """Review E's P2-A (Codex 4809565337): an answer kept from before a
+    `Syzygy50MoveRule` change, a `SyzygyPath` reload or `ucinewgame` was
+    reused at the same root -- under the rule switched off, `score cp 0`
+    where a fresh probe says `cp 41890`. Now every one of them drops it: the
+    same root is probed afresh."""
+    engine, worker = _engine(move_overhead_ms=0)
+    monkeypatch.setattr(worker, "fastest_min_chunk_ms", lambda: 1000.0)
+    try:
+        _leave_an_answer_behind(engine, worker, capture, held, _KRK_95)
+        if change == "rule50_off":
+            engine.dispatch(parse_command("setoption name Syzygy50MoveRule value false"))
+        elif change == "same_path_again":
+            engine.dispatch(CmdSetOption(name="SyzygyPath", value=str(FIXTURE)))
+        else:
+            engine.dispatch(parse_command("ucinewgame"))
+        assert worker._tb_inflight is None
+        engine.dispatch(parse_command(f"position fen {_KRK_95}"))
+        n0 = len(capture.text().splitlines())
+        _go(engine, "go movetime 300")
+        lines, outcomes, score = _score_and_outcomes(capture, n0)
+    finally:
+        held.release.set()
+        engine.close()
+    assert "reused" not in outcomes, lines
+    assert "adopted" not in outcomes, lines
+    assert outcomes[0] == "answered", lines
+    assert len(held.entered) == 2, held.entered  # probed afresh
+    if change == "rule50_off":
+        assert score == "cp 41890", lines  # a win once the rule is off, not the old rule's draw
+
+
+def test_a_cleared_syzygy_path_neither_reuses_nor_adopts(capture, held, monkeypatch) -> None:
+    """Review E's P2-A, the cleared path (Codex's second point): with
+    `SyzygyPath` empty the shortcut returns before its key filter, so only
+    dropping the record keeps the search loop from adopting the old answer."""
+    engine, worker = _engine(move_overhead_ms=0)
+    monkeypatch.setattr(worker, "fastest_min_chunk_ms", lambda: 1000.0)
+    try:
+        _leave_an_answer_behind(engine, worker, capture, held, _KRK_95)
+        engine.dispatch(CmdSetOption(name="SyzygyPath", value=""))
+        assert worker._tb_inflight is None
+        engine.dispatch(parse_command(f"position fen {_KRK_95}"))
+        n0 = len(capture.text().splitlines())
+        _go(engine, "go movetime 300")
+        lines = capture.text().splitlines()[n0:]
+    finally:
+        held.release.set()
+        engine.close()
+    assert not [ln for ln in lines if ln.startswith(_LINE)], lines
+    assert len(held.entered) == 1, held.entered
+
+
+def test_a_record_from_an_older_epoch_is_never_used(capture, held, monkeypatch) -> None:
+    """The epoch in the key is the second line: a record left by a search
+    that was still running when the tables or the game changed (so the drop
+    could not catch it) carries the old epoch and is neither reused nor
+    adopted."""
+    engine, worker = _engine(move_overhead_ms=0)
+    monkeypatch.setattr(worker, "fastest_min_chunk_ms", lambda: 1000.0)
+    try:
+        _leave_an_answer_behind(engine, worker, capture, held, _KRK_95)
+        worker._tb_epoch += 1  # the bump without the drop: the record stays
+        assert worker._tb_inflight is not None
+        engine.dispatch(parse_command(f"position fen {_KRK_95}"))
+        n0 = len(capture.text().splitlines())
+        _go(engine, "go movetime 300")
+        lines, outcomes, _score = _score_and_outcomes(capture, n0)
+    finally:
+        held.release.set()
+        engine.close()
+    assert outcomes[0] == "answered", lines
+    assert "reused" not in outcomes, lines
+    assert "adopted" not in outcomes, lines
+
+
+def test_another_roots_returned_answer_is_not_reused(capture, held, monkeypatch) -> None:
+    """Review E's P3 (N3): an unused answer at root A has returned; a go at
+    root B must probe B, never print `reused`."""
+    engine, worker = _engine(move_overhead_ms=0)
+    monkeypatch.setattr(worker, "fastest_min_chunk_ms", lambda: 1000.0)
+    try:
+        _leave_an_answer_behind(engine, worker, capture, held, _KRK)
+        engine.dispatch(parse_command(f"position fen {_KQK}"))
+        n0 = len(capture.text().splitlines())
+        _go(engine, "go movetime 300")
+        lines, outcomes, _score = _score_and_outcomes(capture, n0)
+    finally:
+        held.release.set()
+        engine.close()
+    assert outcomes[0] == "answered", lines
+    assert held.entered == [_KRK, _KQK], held.entered
+    best = next(ln for ln in lines if ln.startswith("bestmove ")).split()[1]
+    assert chess.Move.from_uci(best) in chess.Board(_KQK).legal_moves
+
+
+def test_the_reuse_wait_is_bounded_by_this_gos_limit(capture, held) -> None:
+    """Review E's P2-B (N2): after `ponderhit` the real phase waits for the
+    ponder phase's in-flight probe only within ITS OWN limit -- with the probe
+    held throughout, the bestmove still comes on the go's clock."""
+    engine, _ = _engine(move_overhead_ms=0)
+    try:
+        held.hold.set()
+        engine.dispatch(parse_command(f"position fen {_KRK}"))
+        n0 = len(capture.text().splitlines())
+        engine.dispatch(parse_command("go ponder wtime 3000 btime 3000"))
+        assert _wait_for(lambda: len(held.entered) == 1)
+        engine.dispatch(parse_command("ponderhit"))
+        hit = time.monotonic()
+        assert capture.wait_bestmoves(1, timeout=5.0)
+        took = time.monotonic() - hit
+        lines = capture.text().splitlines()[n0:]
+    finally:
+        held.release.set()
+        engine.close()
+    assert took < 1.5, (took, lines)  # unbounded, it waits for the held probe (10 s)
+    outcomes = [_fields(ln)["outcome"] for ln in lines if ln.startswith(_LINE)]
+    assert "timeout" in outcomes, lines
+    assert held.entered == [_KRK], held.entered
+
+
+def test_stop_ends_the_reuse_wait(capture, held) -> None:
+    """Review E's P2-B: `stop` during the real phase's wait for the ponder
+    phase's probe ends it at once (`outcome=stopped`)."""
+    engine, _ = _engine(move_overhead_ms=0)
+    try:
+        held.hold.set()
+        engine.dispatch(parse_command(f"position fen {_KRK}"))
+        n0 = len(capture.text().splitlines())
+        engine.dispatch(parse_command("go ponder wtime 600000 btime 600000"))
+        assert _wait_for(lambda: len(held.entered) == 1)
+        engine.dispatch(parse_command("ponderhit"))
+        time.sleep(0.3)  # the real phase is inside the reuse wait (limit: seconds)
+        assert not capture.bestmoves()
+        engine.dispatch(parse_command("stop"))
+        stopped = time.monotonic()
+        assert capture.wait_bestmoves(1, timeout=5.0)
+        took = time.monotonic() - stopped
+        # The search thread itself left the wait (not only the engine's
+        # answer): with the probe still held, it is done within a second.
+        thread = engine._search_thread
+        if thread is not None:
+            thread.join(1.0)
+        search_done = thread is None or not thread.is_alive()
+        lines = capture.text().splitlines()[n0:]
+    finally:
+        held.release.set()
+        engine.close()
+    assert took < 1.0, (took, lines)
+    assert search_done, lines
+    assert not [ln for ln in lines if "watchdog" in ln or "bestmove_fallback_used" in ln], lines
+    outcomes = [_fields(ln)["outcome"] for ln in lines if ln.startswith(_LINE)]
+    assert outcomes[-1] == "stopped", lines
+
+
+@pytest.mark.parametrize("consumer", ["leaf_probe", "root_shortcut"])
+def test_each_table_consumer_change_drops_the_kept_answer_on_its_own(capture, held, monkeypatch,
+                                                                      consumer) -> None:
+    """The engine replaces both consumers together, but each drop stands on
+    its own: `set_tb_probe` alone is what a stale C table set triggers
+    (`_drop_stale_tb_probe`), `set_tb_root` alone what a dropped shortcut
+    does."""
+    engine, worker = _engine(move_overhead_ms=0)
+    monkeypatch.setattr(worker, "fastest_min_chunk_ms", lambda: 1000.0)
+    try:
+        _leave_an_answer_behind(engine, worker, capture, held, _KRK_95)
+        epoch = worker._tb_epoch
+        if consumer == "leaf_probe":
+            worker.set_tb_probe(worker._tb_probe)
+        else:
+            worker.set_tb_root(worker._tb_root, notice=worker._tb_root_notice)
+        assert worker._tb_inflight is None
+        assert worker._tb_epoch == epoch + 1
+    finally:
+        held.release.set()
+        engine.close()
