@@ -1805,7 +1805,8 @@ def shard_row_meta(shard: Path) -> dict[str, np.ndarray]:
 
 
 def gather_rows(groups: Sequence[Sequence[tuple[Path, np.ndarray | None]]], *,
-                keys: tuple[str, ...] | None = None) -> list[dict[str, np.ndarray]]:
+                keys: tuple[str, ...] | None = None,
+                pack: Sequence[bool] | None = None) -> list[dict[str, Any]]:
     """Fill each group's row arrays straight from its shards, in order.
 
     A group is a list of (shard, row mask or None for every row); the result is
@@ -1813,12 +1814,18 @@ def gather_rows(groups: Sequence[Sequence[tuple[Path, np.ndarray | None]]], *,
     (``concat_arrays``: same keys and order, ``np.concatenate`` dtypes, absent
     fields zero-filled with the schema default, metadata keys equal across the
     group's shards), but the per-shard arrays never coexist with the full copy.
+    ``pack[i]`` stores group i's ``x`` and ``legal_mask`` bit-packed
+    (``packed_rows``: every row verified, exact rebuild per batch).
     A first pass reads only shard declarations (row count, dtype, shape) to
     preallocate; the second loads each shard once -- eagerly, with the same
     content validation as any shard read -- copies the wanted rows of the wanted
     keys into every group that uses it, and drops it. Peak memory is the
     output plus one shard, instead of about twice the output."""
     from chess_anti_engine.replay.shard import load_shard_arrays, open_shard_arrays, zeros_for_storage_field
+    from chess_anti_engine.simple_rl.packed_rows import PACKED_TYPES, PackedMask, PackedPlanes, PackedRowsRefused
+
+    if pack is not None and len(pack) != len(groups):
+        raise ValueError(f"pack has {len(pack)} entries for {len(groups)} groups")
 
     wanted = (lambda k: True) if keys is None else (lambda k: k in keys or str(k).startswith("_"))
     decl: dict[Path, dict[str, Any]] = {}
@@ -1847,7 +1854,8 @@ def gather_rows(groups: Sequence[Sequence[tuple[Path, np.ndarray | None]]], *,
         for (shard, mask), _c in zip(group, counts, strict=True):
             if mask is not None and mask.shape != (decl[shard]["n"],):
                 raise ValueError(f"row mask for {shard} has shape {mask.shape}, the shard has {decl[shard]['n']} rows")
-        out: dict[str, np.ndarray] = {}
+        out: dict[str, Any] = {}
+        packing = bool(pack[gi]) if pack is not None else False
         for k in order:
             if str(k).startswith("_"):
                 values = {str(decl[s]["metadata"][k].tolist()) for s, _ in group if k in decl[s]["metadata"]}
@@ -1864,6 +1872,16 @@ def gather_rows(groups: Sequence[Sequence[tuple[Path, np.ndarray | None]]], *,
                     specs.append((z.dtype, tuple(z.shape[1:])))
             if len({sh for _, sh in specs}) != 1:
                 raise ValueError(f"field {k} has different row shapes across shards: {sorted({sh for _, sh in specs})}")
+            if packing and k in ("x", "legal_mask"):
+                if k == "x":
+                    encs = {str(np.asarray(decl[s]["metadata"].get("_input_history_encoding"))) for s, _ in group}
+                    if len(encs) != 1 or any("_input_history_encoding" not in decl[s]["metadata"] for s, _ in group):
+                        raise PackedRowsRefused(f"packing x needs one _input_history_encoding across the group's "
+                                                f"shards, got {sorted(encs)}")
+                    out[k] = PackedPlanes(sum(counts), int(specs[0][1][0]), encs.pop())
+                else:
+                    out[k] = PackedMask(sum(counts), int(specs[0][1][0]))
+                continue
             out[k] = np.empty((sum(counts), *specs[0][1]), dtype=np.result_type(*[dt for dt, _ in specs]))
         outs.append(out)
         offset = 0
@@ -1882,6 +1900,10 @@ def gather_rows(groups: Sequence[Sequence[tuple[Path, np.ndarray | None]]], *,
                 src = arrays[k] if k in arrays else zeros_for_storage_field(
                     k, n=n, x_planes=first["x_planes"], policy_size=first["policy_size"])
                 rows = src if mask is None else np.asarray(src)[mask]
+                if isinstance(dst, PACKED_TYPES):
+                    dst.put(offset, np.asarray(rows), where=str(shard),
+                            src_rows=None if mask is None else np.flatnonzero(mask))
+                    continue
                 dst[offset:offset + rows.shape[0]] = rows
         del arrays
     return outs

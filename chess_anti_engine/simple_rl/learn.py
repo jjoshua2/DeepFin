@@ -42,6 +42,7 @@ from chess_anti_engine.replay.augment import (
     MIRROR_RULE_ALL, MIRROR_RULE_ARRAY_KEY, batch_mirror_rule, castling_rights_rows, validate_mirror_rule,
 )
 from chess_anti_engine.simple_rl.collect import concat_arrays, gather_rows, generation_shards, shard_row_meta
+from chess_anti_engine.simple_rl.packed_rows import per_row, take, window_bytes
 from chess_anti_engine.simple_rl.common import (
     input_ref, is_holdout_game, resolve_collect_dir, seed_for, sha256_file, write_json_atomic, write_manifest,
 )
@@ -175,6 +176,11 @@ class TrainSettings:
     # Train on rows from collects whose evaluator cap could absorb leaves
     # (capped_collect_record). Refused by default; recorded when allowed.
     allow_capped_collect_rows: bool = False
+    # Hold the window's train rows' x / legal_mask bit-packed in host RAM
+    # (packed_rows: the binary planes declared by the input encoding, verified
+    # on every row; each served batch is rebuilt bit-identically on the host).
+    # Execution only: the served batches are the unpacked loader's, byte for byte.
+    pack_window: bool = False
     # Exact-once mode only: after each listed optimizer update count (strictly
     # increasing, each <= the phase's planned updates) the phase writes
     # train/snapshots/step_<k>/ (weights-only model.pt + metrics.json) without
@@ -609,7 +615,8 @@ def load_window(run_dir: Path, generation: int, settings: TrainSettings) -> tupl
     # Only the keys the loss and THIS target configuration read are loaded, into
     # preallocated arrays (collect.gather_rows): the train rows and the held-out
     # rows are filled from each shard in one pass, never via a full extra copy.
-    train, holdout = gather_rows([train_group, holdout_group], keys=(*TRAIN_KEYS, *target_source_keys(settings)))
+    train, holdout = gather_rows([train_group, holdout_group], keys=(*TRAIN_KEYS, *target_source_keys(settings)),
+                                 pack=[bool(settings.pack_window), False])
     return train, holdout, gens, np.concatenate(ids, axis=0)
 
 
@@ -791,7 +798,7 @@ class ScheduledSampler:
             raise RuntimeError("ScheduledSampler exhausted: the Trainer asked for more batches than planned")
         own, sl_idx = self.batches[self.cursor]
         self.cursor += 1
-        batch = {k: (v if str(k).startswith("_") else np.asarray(v)[own]) for k, v in self.rows.items()}
+        batch = {k: (v if str(k).startswith("_") else take(v, own)) for k, v in self.rows.items()}
         if sl_idx.size:
             assert self.sl_rows is not None
             sl = {k: (v if str(k).startswith("_") else np.asarray(v)[sl_idx]) for k, v in self.sl_rows.items()}
@@ -1048,7 +1055,7 @@ class WindowSampler:
     def sample_batch_arrays(self, batch_size: int) -> dict[str, np.ndarray]:
         n_sl = round(self.sl_frac * batch_size) if self.sl_rows is not None else 0
         own = self.rng.integers(0, self.n, size=batch_size - n_sl)
-        batch = {k: (v if str(k).startswith("_") else np.asarray(v)[own]) for k, v in self.rows.items()}
+        batch = {k: (v if str(k).startswith("_") else take(v, own)) for k, v in self.rows.items()}
         if n_sl:
             assert self.sl_rows is not None
             idx = self.rng.integers(0, int(self.sl_rows["x"].shape[0]), size=n_sl)
@@ -2265,6 +2272,9 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
                                  tracked=isinstance(sampler, ScheduledSampler)),
         "sl_cursor": [sl_cursor, sl_end],
         "window_generations": gens, "window_rows": sampler.n, "holdout_rows": int(holdout["x"].shape[0]),
+        # Read off the realised arrays, not the setting: packed iff the loader built packed containers.
+        "window_packed": type(train_rows["x"]).__name__ == "PackedPlanes",
+        "window_train_bytes": window_bytes(train_rows),
         "drawn_rows": sampler.drawn_rows, "sl_rows_drawn": sampler.realised_sl_rows,
         "sl_frac_realised": sampler.realised_sl_rows / max(1, sampler.drawn_rows),
         "capped_collect_rows": {str(k): v for k, v in capped.items()},
@@ -2355,12 +2365,12 @@ def mirror_summary(trainer: Any, sampler: Any, rows: dict[str, np.ndarray], serv
     def rights(arrs: dict[str, np.ndarray] | None, idx: np.ndarray | None) -> tuple[int, int]:
         if arrs is None:
             return 0, 0
-        x = np.asarray(arrs["x"])
-        if not x.shape[0]:
+        if not arrs["x"].shape[0]:
             return 0, 0
         # Reduce to the per-row bool over the WHOLE store first (it copies only the four castling planes),
-        # then index that vector: indexing x by the presented rows would copy the full input tensor.
-        has = castling_rights_rows(x, input_history_encoding=enc)
+        # then index that vector: indexing x by the presented rows would copy the full input tensor. A packed
+        # window is rebuilt in bounded row chunks (the same bytes, never the whole window at once).
+        has = per_row(arrs["x"], lambda x: castling_rights_rows(x, input_history_encoding=enc))
         if idx is not None:
             has = has[idx]
         return int(has.shape[0]), int(has.sum())
@@ -2397,7 +2407,7 @@ KEY_NEUTRAL_DEFAULTS: dict[str, Any] = {"sibling_loss": "diff", "sibling_order_m
 # Settings that never enter the key: they change memory, not the update (gradient-equivalent up to float summation
 # order), so a phase may resume under another value -- the natural out-of-memory recovery. The term records each
 # value per segment in its own state and summary.
-KEY_EXCLUDED: tuple[str, ...] = ("sibling_chunk_pairs",)
+KEY_EXCLUDED: tuple[str, ...] = ("sibling_chunk_pairs", "pack_window")
 
 
 def _order_form_version() -> int:
