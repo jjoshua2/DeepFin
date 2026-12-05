@@ -395,11 +395,41 @@ def capped_collect_record(manifest: dict[str, Any]) -> dict[str, Any] | None:
     compares against the 2x buffer. Read from the manifest's own config, so it
     works on old-format collects that predate the stats fields; the realised cap
     comes from stats when recorded, else the setting, else the legacy fixed 512.
+
+    A union collect (and every reference to one, which carries the union record)
+    is capped iff one of its SOURCES is, each on its own settings and realised
+    cap; the record names the first such source (``union_source``).
     """
     settings = dict(manifest.get("config", {}).get("settings", {}))
+    union = manifest.get("union") or {}
+    sources = union.get("sources") or []
+    if not sources:
+        return _capped_record(settings, manifest.get("stats") or {})
+    # A union (simple_rl.union): ``config`` is the PRIMARY's and the pooled stats keep the smallest cap, so one request
+    # against the pooled cap reads a small safe source listed after a large one as capped (games may differ). Each
+    # source is judged on its OWN settings and cap instead -- the pair union._check_source verified before pooling it.
+    # Its settings are the primary's with the union's recorded per-source differences (``settings_differ``; a key the
+    # source's manifest lacked is dropped, so the same defaults apply as on its own manifest).
+    differ = union.get("settings_differ") or {}
+    for i, src in enumerate(sources):
+        own = dict(settings)
+        for key, values in differ.items():
+            if not isinstance(values, list) or len(values) != len(sources):
+                raise ValueError(f"union record: settings_differ[{key!r}] does not hold one value per source")
+            if values[i] is None:
+                own.pop(key, None)
+            else:
+                own[key] = values[i]
+        rec = _capped_record(own, {"eval_max_batch_realised": src.get("eval_max_batch_realised")})
+        if rec is not None:
+            return {**rec, "union_source": i}
+    return None
+
+
+def _capped_record(settings: dict[str, Any], stats: dict[str, Any]) -> dict[str, Any] | None:
+    """One collect's could-bind test (``capped_collect_record``), on its own settings and stats."""
     if not str(settings.get("device", "cpu")).startswith("cuda"):
         return None
-    stats = manifest.get("stats") or {}
     realised = stats.get("eval_max_batch_realised")
     source = "stats"
     if realised is None:
