@@ -43,6 +43,7 @@ from chess_anti_engine.utils.bitboards import unsearchable_king_reason
 from chess_anti_engine.utils.gil_probe import GilContentionProbe
 from chess_anti_engine.utils.thread_join import (
     OS_EXIT_WAIT_S,
+    JoinStats,
     await_os_thread_exit,
     join_thread,
     note_started,
@@ -70,6 +71,7 @@ from .protocol import (
     format_readyok,
     format_uciok,
     set_uci_debug,
+    uci_debug_enabled,
 )
 from .search import (
     _TREE_ANSWER_MIN_VISITS,
@@ -280,6 +282,14 @@ _CLOCK_EXHAUSTED_EVAL_FLOOR_S = 0.01
 # has not finished by then still falls back to the first legal move. A clock
 # that binds keeps the share above: there an overrun loses the game.
 _AT_ONCE_MOVETIME_EVAL_S = 0.03
+# The queued-go gate (#1779): a `go` that waited is answered at once when less
+# than a minimal search is left of its deadline. A minimal search costs the
+# worker's measured price (`SearchWorker.fastest_min_chunk_ms`, one 16-sim
+# chunk at the fastest this process has timed) plus this much to finish (the
+# info line and bestmove); never more than the fixed `_MIN_DEADLINE_MS` it
+# replaces. On the GPU a 16-sim chunk costs a few ms, so a 20 ms deadline that
+# waited 1-2 ms (a thread join) is searched instead of answered unsearched.
+_QUEUED_GATE_FINISH_MS = 8.0
 # The board-only tiers every unsearched answer starts with: a search's own first
 # two answers, in its order (#1749): a mate in one, then the root tablebase's
 # exact move. They read only the board (and the tables), so the busy-worker /
@@ -1546,6 +1556,10 @@ class Engine:
         # deadline.
         go_received_at = _receipt_time(cmd.received_at, self._clock())
         self._go_received_at = go_received_at
+        # Receipt to this handler (`debug on`, #1779): the time the go spent
+        # queued behind earlier commands and the stdin hand-off, before any
+        # wait for the previous search.
+        entry_ms = (self._clock() - go_received_at) * 1000.0
         # Only the opponent's clock sent: the side to move's reads as 0 ms
         # rather than leaving a clocked `go` with no bound (it never answered).
         # `self._board` is the GUI's position, whose side to move is ours for a
@@ -1559,10 +1573,14 @@ class Engine:
         # bounded by what is left of this move's clock after its age, then
         # `dispatch` answers from the busy-worker fallback for the latest board
         # (the parked search is silenced: its bestmove is never this go's).
+        # `debug on`: where the wait went -- `Thread.join`, then the OS-thread
+        # exit poll (`utils/thread_join`) -- for the gate's debug line (#1779).
+        join_stats = JoinStats() if uci_debug_enabled() else None
         self._wait_for_search(
             timeout_s=self._go_wait_budget_s(cmd, age_s=self._clock() - go_received_at),
             tolerate_exiting_helpers=True,
             yield_to_input=self._worker_owner_answered(),
+            join_stats=join_stats,
         )
         # How long the `go` had waited before this handler's own work: behind
         # earlier commands, then for the previous search. Whole milliseconds,
@@ -1597,12 +1615,24 @@ class Engine:
         limits = self._effective_go_limits(cmd.args, search_board)
         # Re-sampled after the join and the tree sync: everything spent so far.
         queued_ms = int((self._clock() - go_received_at) * 1000.0)
+        gate_ms, price_ms = self._queued_gate_ms()
+
+        def gate_debug(gate: str) -> str | None:
+            if join_stats is None:
+                return None
+            return (f"info string debug: go gate={gate} threshold_ms={gate_ms:.1f} "
+                    f"price_ms={'none' if price_ms is None else f'{price_ms:.1f}'} "
+                    f"deadline_ms={limits.deadline_ms} entry_ms={entry_ms:.3f} waited_ms={waited_ms} "
+                    f"queued_ms={queued_ms} "
+                    f"join_ms={join_stats.join_s * 1000.0:.3f} "
+                    f"os_exit_ms={join_stats.poll_s * 1000.0:.3f} polls={join_stats.polls}")
+
         if (not limits.clock_exhausted and not limits.ponder and not limits.infinite
                 and not limits.implicit_cap
                 and limits.deadline_ms is not None
                 and limits.deadline_ms >= _MIN_DEADLINE_MS
                 and waited_ms >= 1
-                and limits.deadline_ms - queued_ms < _MIN_DEADLINE_MS):
+                and limits.deadline_ms - queued_ms < gate_ms):
             # The `go` waited (behind earlier commands, for the previous search)
             # until less than the minimum search is left of a deadline that had
             # room for one: answer at once, as for a clock that cannot pay for
@@ -1613,10 +1643,12 @@ class Engine:
             # that did not wait at all.
             limits = replace(limits, clock_exhausted=True)
             self._answer_clock_exhausted(cmd.args, search_board, limits, go_received_at,
-                                         queued_ms=queued_ms)
+                                         queued_ms=queued_ms, queued_gate_ms=gate_ms,
+                                         debug_line=gate_debug("queued"))
             return
         if limits.clock_exhausted:
-            self._answer_clock_exhausted(cmd.args, search_board, limits, go_received_at)
+            self._answer_clock_exhausted(cmd.args, search_board, limits, go_received_at,
+                                         debug_line=gate_debug("time_rule"))
             return
         self._stop_event = threading.Event()
         self._cancel_event = threading.Event()
@@ -1682,10 +1714,32 @@ class Engine:
                 board=self._board, searchmoves=tuple(cmd.args.searchmoves),
                 thread=self._search_thread, stops=(self._stop_event, self._cancel_event),
             )
+        # Before the search starts: a search that answers at once (the root
+        # tablebase shortcut, a few ms) printed its bestmove first, and the
+        # line read as the NEXT go's (GPU spot-check, #1779 cell).
+        debug_line = gate_debug("none")
+        if debug_line is not None:
+            _println(debug_line)
         self._search_thread.start()
         # Its task start time, for the OS-thread wait once it has ended
         # (``_wait_for_search``): a reused tid then costs nothing.
         note_started(self._search_thread)
+
+    def _queued_gate_ms(self) -> tuple[float, float | None]:
+        """``(threshold_ms, price_ms)`` of the queued-go gate: a minimal
+        search's measured price plus `_QUEUED_GATE_FINISH_MS`, at most the
+        fixed `_MIN_DEADLINE_MS`; that fixed minimum while there is no price
+        (none timed yet, or a worker without one). A price can only lower the
+        threshold, so a stale-high one (timed under contention) is today's
+        20 ms, never a latch."""
+        get = getattr(self._worker, "fastest_min_chunk_ms", None)
+        try:
+            price = get() if callable(get) else None
+        except Exception:
+            price = None
+        if not isinstance(price, (int, float)) or isinstance(price, bool) or not price > 0.0:
+            return float(_MIN_DEADLINE_MS), None
+        return min(float(_MIN_DEADLINE_MS), float(price) + _QUEUED_GATE_FINISH_MS), float(price)
 
     def _refuse_go_for_rejected_position(self, args: GoArgs) -> None:
         """Answer this `go` with ``bestmove 0000``: the last `position` was
@@ -1737,6 +1791,7 @@ class Engine:
     def _answer_clock_exhausted(
         self, args: GoArgs, board: chess.Board, limits: SearchLimits,
         go_received_at: float, *, queued_ms: float | None = None,
+        queued_gate_ms: float = float(_MIN_DEADLINE_MS), debug_line: str | None = None,
     ) -> None:
         """Answer a clocked `go` at once, without a search: the side to move's
         clock less ``MoveOverheadMs`` and the search slack leaves less than the
@@ -1805,6 +1860,8 @@ class Engine:
         if not self._claim_answer(gen):
             return
         with _answer_owner():
+            if debug_line is not None:
+                _println(debug_line)
             # Blame the movetime only when it alone leaves no room to search
             # (`_fit_movetime_limits`); otherwise the clock (its cap or its
             # funding rule) is what answered at once.
@@ -1821,7 +1878,7 @@ class Engine:
                 _println(
                     f"info string go waited {int(queued_ms)} ms behind earlier commands: its "
                     f"{max(0, int(limits.deadline_ms or 0))} ms deadline leaves under the "
-                    f"{_MIN_DEADLINE_MS} ms minimum search; answering at once "
+                    f"{queued_gate_ms:.0f} ms a minimal search needs; answering at once "
                     f"source={source} move={move}"
                 )
             elif not clock_binds:
@@ -4715,6 +4772,7 @@ class Engine:
     def _wait_for_search(
         self, *, timeout_s: float | None = None, answer_parked: bool = False,
         tolerate_exiting_helpers: bool = False, yield_to_input: bool = False,
+        join_stats: JoinStats | None = None,
     ) -> None:
         """Stop the current search and make sure nothing else owns the worker.
 
@@ -4732,7 +4790,9 @@ class Engine:
         helper then stays recorded and keeps the worker non-free for every
         evaluator-closing path. ``yield_to_input`` (only `go`, behind an
         answered owner): the joins give way as soon as a stdin line waits
-        (`input_waiting`), as if the budget had run out.
+        (`input_waiting`), as if the budget had run out. ``join_stats``: the
+        search and orphan joins add their `Thread.join` and OS-exit poll time
+        there (`go` under `debug on`, #1779).
         """
         self._wait_yielded = False
         probe = self.input_waiting if yield_to_input else None
@@ -4745,7 +4805,7 @@ class Engine:
             self._ponder_release.set()
             # OS-thread wait (utils/thread_join): the search ran evaluator work and
             # ``quit`` closes the evaluators next.
-            if _join_until(thread, end, probe):
+            if _join_until(thread, end, probe, join_stats):
                 self._wait_yielded = True
             if thread.is_alive():
                 self._park_search_thread(thread, answer=answer_parked)
@@ -4768,13 +4828,13 @@ class Engine:
             # reuses them -- and the lingering thread is only finishing its own
             # thread-local teardown. The paths that close evaluators (setoption
             # rebuilds, ucinewgame, quit) wait with budgets of 1 s or more.
-            await_os_thread_exit(thread, cap_s=max(0.0, end - time.monotonic()))
+            await_os_thread_exit(thread, cap_s=max(0.0, end - time.monotonic()), stats=join_stats)
         if not self._warmup_done.wait(timeout=max(0.0, end - time.monotonic())):
             raise SearchNotQuiescent("warmup stop timed out; worker unchanged")
         for orphan in list(self._orphan_threads):
             if timeout_s is None:
                 join_thread(orphan, 0.0, deadline=end)
-            elif _join_until(orphan, end, probe):
+            elif _join_until(orphan, end, probe, join_stats):
                 self._wait_yielded = True
             if orphan.is_alive():
                 raise SearchNotQuiescent(
@@ -5008,14 +5068,16 @@ def _ponder_line_for_gui(
 
 def _join_until(
     thread: threading.Thread, end: float, probe: Callable[[], bool] | None,
+    stats: JoinStats | None = None,
 ) -> bool:
     """`join_thread` until ``end``; True when it gave way to waiting input.
     With ``probe`` (a go behind an answered owner, `Engine.input_waiting`):
     in slices of `_GO_WAIT_INPUT_POLL_S`, stopping early once ``probe()``
     says a stdin line waits. A thread that ended gets the rest of the budget
-    for its OS-thread exit, as one join would give it."""
+    for its OS-thread exit, as one join would give it. ``stats``: as
+    `join_thread`'s."""
     if probe is None:
-        join_thread(thread, max(0.0, end - time.monotonic()), deadline=end)
+        join_thread(thread, max(0.0, end - time.monotonic()), deadline=end, stats=stats)
         return False
     while thread.is_alive():
         left = end - time.monotonic()
@@ -5024,8 +5086,8 @@ def _join_until(
         if _input_is_waiting(probe):
             return True
         step = min(_GO_WAIT_INPUT_POLL_S, left)
-        join_thread(thread, step, deadline=time.monotonic() + step)
-    join_thread(thread, 0.0, deadline=end)
+        join_thread(thread, step, deadline=time.monotonic() + step, stats=stats)
+    join_thread(thread, 0.0, deadline=end, stats=stats)
     return False
 
 

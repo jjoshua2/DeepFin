@@ -741,7 +741,9 @@ an immediate exit instead.
 tiers, in the same order, as an answer given at once without a search:
 a move that mates at once (`source=mate_in_one`), the root tablebase's
 move (`source=tablebase`; the probe is bounded here: at most 30 ms and at most
-the go's fallback budget, 3 ms for the watchdog's own answer, skipped if slower),
+the go's fallback budget, 3 ms for the watchdog's own answer, skipped if slower;
+on the busy route the timeout is what is left of the go's budget after its
+go-wait, so a go-wait that used the whole budget skips the table tier),
 the tree's most-visited root move (`source=tree`, only with the worker free;
 otherwise the previous search's choice for this position, `source=prev_tree`,
 recorded between chunks), the previous search's choice recorded for the
