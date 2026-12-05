@@ -298,6 +298,16 @@ static unsigned long long thread_major_faults(void) {
     return 0;
 }
 
+/* Every root entry starts here, before its FEN parse or position gate can
+ * raise: a refused call then reports 0, never the previous call's numbers. */
+static void reset_root_stats(void) {
+    g_root_lock_wait_ns = 0;
+    g_root_probe_ns = 0;
+    g_root_counts.wdl = 0;
+    g_root_counts.dtz = 0;
+    g_root_major_faults = 0;
+}
+
 static unsigned long long monotonic_ns(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -688,6 +698,7 @@ static PyObject *tb_last_root_probe_stats_py(PyObject *self, PyObject *noargs) {
 
 static PyObject *tb_probe_root_py(PyObject *self, PyObject *args, PyObject *kwargs) {
     static char *kwlist[] = {"board", "has_repeated", "use_rule50", NULL};
+    reset_root_stats();
     PyObject *obj;
     int has_repeated = 0, use_rule50 = 1;
     if (!PyArg_ParseTupleAndKeywords(args, kwargs, "O|pp", kwlist,
@@ -699,6 +710,7 @@ static PyObject *tb_probe_root_py(PyObject *self, PyObject *args, PyObject *kwar
 
 static PyObject *tb_probe_root_fen_py(PyObject *self, PyObject *args, PyObject *kwargs) {
     static char *kwlist[] = {"fen", "has_repeated", "use_rule50", NULL};
+    reset_root_stats();
     const char *fen;
     int has_repeated = 0, use_rule50 = 1;
     if (!PyArg_ParseTupleAndKeywords(args, kwargs, "s|pp", kwlist,

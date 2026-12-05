@@ -11,6 +11,7 @@ and makes the v2 multi-GPU swap a local change.
 from __future__ import annotations
 
 import dataclasses
+import sys
 import threading
 from dataclasses import dataclass
 from collections.abc import Callable
@@ -2930,7 +2931,7 @@ class SearchWorker:
                 notice = self._tb_root_notice
                 if want_line and notice is not None and (
                         (stats is not None and stats.root_probes > 0) or (bounded and outcome != "none")):
-                    notice(_tb_shortcut_debug_line(
+                    _report_shortcut_line(notice, _tb_shortcut_debug_line(
                         stats or RootProbeStats(), board, time.perf_counter() - started,
                         outcome=outcome, ponder=include_ponder, limit_ms=limit_ms))
         except RootTablebaseError as exc:
@@ -6643,6 +6644,23 @@ def _allowed_root_indices(board: chess.Board, root_moves: tuple[str, ...]) -> se
 # Makes `_try_tb_shortcut`'s compare-and-clear of a failed `_tb_root` atomic
 # with `set_tb_root` (an abandoned fallback probe can fail on another thread).
 _TB_ROOT_LOCK = threading.Lock()
+
+
+def _report_shortcut_line(notice: Callable[[str], object], line: str) -> None:
+    """Print the shortcut's `debug on` line, or -- when ``notice`` (the
+    engine's `_println`) refuses it because this search thread has been
+    silenced (the watchdog answered for it, or the next go parked it: the
+    cold overruns #1789 is about) -- write it to stderr marked
+    ``late=1 mono_ms=<time.monotonic()>``, so the measurement survives
+    without anything reaching stdout after the go's bestmove (review E on
+    #1792). ``mono_ms`` is the system monotonic clock a driver can join on."""
+    if notice(line) is not False:
+        return
+    try:
+        sys.stderr.write(f"{line} late=1 mono_ms={time.monotonic() * 1000.0:.3f}\n")
+        sys.stderr.flush()
+    except (OSError, ValueError):  # a closed or broken stderr: the line is lost, nothing else
+        pass
 
 
 def _tb_shortcut_debug_line(
