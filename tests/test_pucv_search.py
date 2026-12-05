@@ -176,7 +176,6 @@ def test_searchworker_use_pucv_produces_bestmove() -> None:
         device="cpu",
         gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=64, add_noise=False),
         chunk_sims=64,
-        n_walkers=1,
     )
     worker.set_use_pucv(True, gather=16)
     stop = threading.Event()
@@ -186,25 +185,4 @@ def test_searchworker_use_pucv_produces_bestmove() -> None:
     assert result.bestmove_uci, "no bestmove emitted"
     assert len(result.bestmove_uci) >= 4
     assert result.nodes >= 32
-    worker.close()
-
-
-def test_searchworker_use_pucv_silently_disables_with_threads_gt_1() -> None:
-    """Threads>1 + UseVL=on → pucv silently inactive (returns None from
-    _build_pucv). Walker pool path runs instead. No crash, no error."""
-    dispatcher = _make_dispatcher(max_batch=128)
-    worker = SearchWorker(
-        dispatcher,
-        device="cpu",
-        gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=64, add_noise=False),
-        chunk_sims=64,
-        n_walkers=2,  # walker pool engaged
-    )
-    worker.set_use_pucv(True, gather=16)
-    assert worker._pucv is None, "pucv must be disabled when n_walkers != 1"
-    stop = threading.Event()
-    deadline = Deadline(2_000)
-    result = worker.run(chess.Board(), stop_event=stop, deadline=deadline,
-                        max_nodes=64)
-    assert result.bestmove_uci
     worker.close()

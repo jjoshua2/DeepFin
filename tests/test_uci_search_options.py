@@ -31,7 +31,6 @@ import io
 import pathlib
 import re
 import sys
-import threading
 from types import SimpleNamespace
 
 import chess
@@ -58,7 +57,6 @@ from chess_anti_engine.moves import POLICY_SIZE
 from chess_anti_engine.uci.engine import Engine, EngineOptions, emit_handshake
 from chess_anti_engine.uci.protocol import parse_command
 from chess_anti_engine.uci.search import SearchWorker
-from chess_anti_engine.uci.walker_pool import WalkerPoolConfig
 
 # A quiet middlegame-ish position with plenty of legal moves, so the root has
 # more candidates than `topk` and the halving schedule really runs.
@@ -109,7 +107,6 @@ class _DetEval:
 
 def _make_engine(
     *,
-    threads: int = 1,
     evaluator: _DetEval | None = None,
     cfg_over: dict[str, float] | None = None,
 ) -> Engine:
@@ -125,10 +122,9 @@ def _make_engine(
             **{**PLAY_SEARCH_DEFAULTS, **(cfg_over or {})},
         ),
         chunk_sims=256,
-        n_walkers=threads,
         vloss_weight=3,
     )
-    options = EngineOptions(search_walkers=threads)
+    options = EngineOptions()
   # Copy worker -> options exactly as `_build_engine` does. Without it the
   # harness diverges from production in a way that MAKES ITS OWN FINDINGS:
   # EngineOptions defaults to the PLAY_PUCT values (c_puct 1.75, fpu 0.33,
@@ -191,10 +187,8 @@ def _signature(engine: Engine) -> tuple[int, int, tuple[int, ...]]:
     )
 
 
-def _run(
-    lines: tuple[str, ...] = (), *, threads: int = 1,
-) -> tuple[int, int, tuple[int, ...]]:
-    engine = _make_engine(threads=threads)
+def _run(lines: tuple[str, ...] = ()) -> tuple[int, int, tuple[int, ...]]:
+    engine = _make_engine()
     try:
         for line in lines:
             _setoption(engine, line)
@@ -209,9 +203,7 @@ def _run(
 def test_the_harness_is_deterministic() -> None:
     """Precondition for every 'the search changed' assertion below.
 
-    If this fails, a knob test could pass on run-to-run noise. The walker pool
-    genuinely IS nondeterministic, which is why the walker-mode assertions in
-    this file are structural rather than behavioural.
+    If this fails, a knob test could pass on run-to-run noise.
     """
     assert _run() == _run()
 
@@ -371,40 +363,20 @@ def test_puct_option_is_reported_inert_under_classic_gumbel(
 @pytest.mark.parametrize(
     "name", ["CScale", "CVisit", "Topk", "PolicyTemperature", "HalvingDiv"],
 )
-def test_gumbel_option_is_reported_inert_on_the_walker_pool(
+def test_gumbel_option_is_reported_inert_on_the_pucv_path(
     name: str, capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """SearchWalkers>1 is plain PUCT: every Gumbel shape knob stops applying.
-
-    The report is asserted behaviourally-by-proxy rather than by a visit-count
-    diff, because the walker pool races N threads onto a shared tree and its
-    visit distribution is NOT reproducible — a diff there would be
-    uninterpretable. `test_the_walker_pool_config_carries_no_gumbel_knob`
-    supplies the structural half.
-    """
-    engine = _make_engine(threads=2)
+    """UseVL is plain PUCT: every Gumbel shape knob stops applying, said so.
+    (Asserted on the walker pool until it was deleted, #1786.)"""
+    engine = _make_pucv_engine()
     try:
         capsys.readouterr()
         _setoption(engine, f"setoption name {name} value 3")
         out = capsys.readouterr().out
         assert "NO EFFECT" in out
-        assert "walker" in out
+        assert "pucv" in out
     finally:
         engine._worker.close()
-
-
-def test_the_walker_pool_config_carries_no_gumbel_knob() -> None:
-    """Structural proof behind the walker-mode inertness claim.
-
-    The pool cannot read what it was never given. Adding a Gumbel field to
-    `WalkerPoolConfig` should fail this test and force a re-decision of the
-    `live_in` sets in the registry.
-    """
-    fields = {f.name for f in dataclasses.fields(WalkerPoolConfig)}
-    gumbel_only = {
-        o.field for o in SEARCH_OPTIONS if "walker" not in o.live_in
-    }
-    assert not (fields & gumbel_only), sorted(fields & gumbel_only)
 
 
 def test_minibatch_size_is_inert_off_the_classic_gumbel_path(
@@ -413,10 +385,10 @@ def test_minibatch_size_is_inert_off_the_classic_gumbel_path(
     """MinibatchSize shipped before this PR with no mode gate at all.
 
     It is `run_gumbel_root_many_c(target_batch=...)` — a C-path function
-    argument — so on the walker pool it was accepted, stored, echoed back as
+    argument — so on a PUCT path it was accepted, stored, echoed back as
     "MinibatchSize set to N", and read by nothing.
     """
-    engine = _make_engine(threads=2)
+    engine = _make_pucv_engine()
     try:
         capsys.readouterr()
         _setoption(engine, "setoption name MinibatchSize value 512")
@@ -472,11 +444,11 @@ def test_minibatch_size_marks_the_captured_cudagraph_stale(
         engine._worker.close()
 
 
-def test_vloss_weight_reaches_the_walker_pool_on_the_shipped_default() -> None:
-    """SearchWalkers=2 (the shipped default until 2026-11) and the walker pool copies
-    `vloss_weight` into `WalkerPoolConfig` at CONSTRUCTION.
+def test_vloss_weight_reaches_the_pucv_chunker() -> None:
+    """`PucvChunker` copies `vloss_weight` into `_vloss` at CONSTRUCTION (as the
+    deleted walker pool did into its config, #1786).
 
-    So `SearchWorker.set_vloss_weight`'s pool rebuild is the part that makes the
+    So `SearchWorker.set_vloss_weight`'s chunker rebuild is the part that makes the
     option real. `Engine._apply_search_option` also calls
     `_reinstall_configured_search_path()`, which LOOKS like a second cover — but
     on the default configuration (`search_parallel="pucv"`, multi-GPU off, not
@@ -485,15 +457,15 @@ def test_vloss_weight_reaches_the_walker_pool_on_the_shipped_default() -> None:
     while the pool keeps descending on 3 and `realized_search_values()` reports
     3. Accepted, echoed, and ignored.
     """
-    engine = _make_engine(threads=2)
+    engine = _make_pucv_engine()
     try:
-        assert engine._worker.realized_search_path() == "walker"
+        assert engine._worker.realized_search_path() == "pucv"
         before = engine._worker.realized_search_values()["vloss_weight"]
         assert before != 17
         _setoption(engine, "setoption name VLossWeight value 17")
         assert engine._worker.realized_search_values()["vloss_weight"] == 17
-        assert engine._worker._walker_pool is not None
-        assert engine._worker._walker_pool._cfg.vloss_weight == 17
+        assert engine._worker._pucv is not None
+        assert engine._worker._pucv._vloss == 17
     finally:
         engine._worker.close()
 
@@ -501,16 +473,18 @@ def test_vloss_weight_reaches_the_walker_pool_on_the_shipped_default() -> None:
 def test_the_worker_setter_rebuilds_the_pool_without_the_engine() -> None:
     """`SearchWorker.set_vloss_weight`'s OWN contract, no Engine involved.
 
-    The method is public and the pool rebuild is inside it; a caller that is
+    The method is public and the chunker rebuild is inside it; a caller that is
     not the UCI handler gets no `_reinstall_configured_search_path` at all.
     """
-    engine = _make_engine(threads=2)
+    engine = _make_pucv_engine()
     worker = engine._worker
     try:
-        assert worker._walker_pool is not None
+        before = worker._pucv
+        assert before is not None
         worker.set_vloss_weight(17)
-        assert worker._walker_pool is not None
-        assert worker._walker_pool._cfg.vloss_weight == 17
+        assert worker._pucv is not None
+        assert worker._pucv is not before
+        assert worker._pucv._vloss == 17
     finally:
         worker.close()
 
@@ -665,9 +639,7 @@ def test_advertised_defaults_match_the_live_worker() -> None:
         topk=9,
         c_scale=0.077,
         policy_temp=1.5,
-        n_walkers=1,
         vloss_weight=2,
-        walker_gather=1,
         pucv_vloss_mode=0,
         max_batch=64,
         vl_gather=64,
@@ -738,7 +710,7 @@ def test_the_printed_handshake_advertises_the_live_worker() -> None:
         evaluator=_DetEval(planes), primary_device="cpu",
         chunk_sims=777, topk=9, c_scale=0.077, policy_temp=1.5,
         halving_div=4, root_noise_scale=0.25, c_visit=13.0,
-        n_walkers=1, vloss_weight=2, walker_gather=1, pucv_vloss_mode=0,
+        vloss_weight=2, pucv_vloss_mode=0,
         max_batch=64, vl_gather=64, eval_cache_entries=0,
         use_multi_gpu_pucv=False, input_extra_features="v2_threats",
         options=options,
@@ -805,7 +777,6 @@ def test_the_first_uci_advertises_the_engine_that_is_about_to_be_built() -> None
         "--c-visit", "13.0", "--vloss-weight", "5", "--c-puct", "3.25",
         "--fpu-reduction", "0.9", "--c-visit-root", "123.0",
         "--cpuct-factor", "7.0", "--cpuct-base", "12345.0",
-        "--walkers", "2",
     ])
     startup_options = _startup_engine_options(
         args, search_parallel="pucv", restore_multi_gpu_pucv=False,
@@ -817,7 +788,7 @@ def test_the_first_uci_advertises_the_engine_that_is_about_to_be_built() -> None
     built_from = _engine_search_kwargs(args)
     engine = _build_engine(
         evaluator=_DetEval(planes), primary_device="cpu",
-        n_walkers=int(args.walkers), walker_gather=1, pucv_vloss_mode=0,
+        pucv_vloss_mode=0,
         max_batch=64, vl_gather=64, eval_cache_entries=0,
         use_multi_gpu_pucv=False, input_extra_features="v2_threats",
         options=EngineOptions(),
@@ -886,7 +857,7 @@ def test_the_startup_copy_is_taken_after_the_multi_gpu_pool_installs(
         evaluator=_DetEval(planes), primary_device="cpu",
         chunk_sims=256, topk=9,
         c_puct=1.75, cpuct_factor=3.89, cpuct_base=38739.0, fpu_reduction=0.33,
-        n_walkers=1, vloss_weight=2, walker_gather=1, pucv_vloss_mode=0,
+        vloss_weight=2, pucv_vloss_mode=0,
         max_batch=64, vl_gather=64, eval_cache_entries=0,
         use_multi_gpu_pucv=True,
         rebuild_multi_gpu_pucv_factories=lambda _mb, _g: [object(), object()],
@@ -1105,7 +1076,7 @@ def test_topk_is_live_on_both_gumbel_paths_and_dead_on_the_puct_ones() -> None:
     values = {o.field: o.default for o in SEARCH_OPTIONS}
     assert inert_reason(topk, "gumbel", values) is None
     assert inert_reason(topk, "rpg", values) is None
-    for path in ("walker", "pucv", "pucv_pool"):
+    for path in ("pucv", "pucv_pool"):
         assert inert_reason(topk, path, values) is not None
 
 
@@ -1115,23 +1086,23 @@ def test_the_puct_family_is_live_exactly_where_a_puct_descent_runs() -> None:
     This asks `inert_reason` what it thinks and never asks the search, so on
     its own it is exactly the kind of self-certifying assertion this file
     exists to distrust: it passed while a `setoption` provably could not
-    deliver any of these four on `walker` or `pucv`. The behavioural half is
-    `test_the_puct_family_reaches_the_pucv_descent_through_a_setoption` and
-    `test_a_puct_setoption_rebuilds_the_walker_pool_the_threads_read`.
+    deliver any of these four on `walker` (since deleted, #1786) or `pucv`. The
+    behavioural half is
+    `test_the_puct_family_reaches_the_pucv_descent_through_a_setoption`.
     """
     values = {o.field: o.default for o in SEARCH_OPTIONS}
     for name in ("cpuct", "cpuctfactor", "cpuctbase", "fpureduction"):
         opt = OPTIONS_BY_NAME[name]
         assert inert_reason(opt, "gumbel", values) is not None
-        for path in ("walker", "pucv", "pucv_pool", "rpg"):
+        for path in ("pucv", "pucv_pool", "rpg"):
             assert inert_reason(opt, path, values) is None
 
 
 # --- a [LIVE] claim must be true of a setoption, not only of the CLI ---------
 #
 # `searchconfig` certifies CPuct / CPuctFactor / CPuctBase / FpuReduction as
-# [LIVE] on `walker` (the SHIPPED default -- `--walkers default=2`) and on
-# `pucv`. Both of those descents read the family off a config they snapshot at
+# [LIVE] on `pucv` (and did on the since-deleted `walker`, #1786). Those
+# descents read the family off a config they snapshot at
 # CONSTRUCTION, so until `rebuild_puct_helpers` existed the certification was
 # false in the direction this whole surface exists to prevent: the engine
 # printed "FpuReduction set to 9.0" and `FpuReduction = 9.0 [LIVE]` while the
@@ -1146,7 +1117,7 @@ class _DetAsyncEval(_DetEval):
     """`_DetEval` plus the 2-slot inplace-async API `PucvChunker` requires.
 
     The pucv path is single-threaded (CPU/GPU overlap, not parallelism), so
-    unlike the walker pool it IS reproducible -- which is what makes a real
+    it IS reproducible -- which is what makes a real
     before/after search comparison possible on a PUCT descent at all.
     `test_the_pucv_harness_is_deterministic` is the precondition.
     """
@@ -1166,20 +1137,10 @@ class _DetAsyncEval(_DetEval):
         return pol, wdl, None
 
 
-def _live_walker_threads() -> int:
-    """Walker threads alive right now. `WalkerPool` names them `walker-N`."""
-    return sum(
-        1 for t in threading.enumerate()
-        if t.is_alive() and t.name.startswith("walker-")
-    )
-
-
 def _make_pucv_engine(cfg_over: dict[str, float] | None = None) -> Engine:
     """Engine whose realized search path is `pucv`, asserted not assumed."""
     planes = input_plane_count("v2_threats")
-    engine = _make_engine(
-        threads=1, evaluator=_DetAsyncEval(planes), cfg_over=cfg_over,
-    )
+    engine = _make_engine(evaluator=_DetAsyncEval(planes), cfg_over=cfg_over)
     _setoption(engine, "setoption name VLGather value 32")
     _setoption(engine, "setoption name UseVL value true")
     assert engine._worker.realized_search_path() == "pucv", (
@@ -1307,75 +1268,8 @@ def test_a_puct_setoption_lands_now_and_not_on_a_later_unrelated_command() -> No
         engine._worker.close()
 
 
-def test_a_puct_setoption_rebuilds_the_walker_pool_the_threads_read() -> None:
-    """Same claim on `walker`, the SHIPPED default (`--walkers default=2`).
-
-    Structural rather than a signature diff, and deliberately so: the walker
-    pool races N threads onto one tree, so its node count and visit vector are
-    not reproducible and a diff there would be uninterpretable (same reason as
-    `test_gumbel_option_is_reported_inert_on_the_walker_pool`). What IS exact
-    is the object the descent reads — `walker_pool.py` pulls `c_puct`,
-    `fpu_reduction`, `cpuct_factor` and `cpuct_base` off `self._cfg` inside the
-    descent — so assert every one of the four certified-[LIVE] fields on that
-    config, and that it is a genuinely rebuilt object rather than the stale one.
-    """
-    engine = _make_engine(threads=2)
-    try:
-        before_pool = engine._worker._walker_pool
-        assert before_pool is not None
-        assert engine._worker.realized_search_path() == "walker"
-  # DELTA, not an absolute: `SearchWorker.close()` does not close the walker
-  # pool (pre-existing; the threads are daemons and production has one worker
-  # for the process lifetime), so earlier tests in this file leave their own
-  # walkers parked and an absolute count would measure them.
-        threads_before = _live_walker_threads()
-        before = before_pool._cfg
-        for line in (
-            "setoption name FpuReduction value -9.0",
-            "setoption name CPuct value 99.0",
-            "setoption name CPuctFactor value 7.0",
-            "setoption name CPuctBase value 12345.0",
-        ):
-            _setoption(engine, line)
-        after = engine._worker._walker_pool
-        assert after is not None
-        cfg = after._cfg
-        assert cfg is not before, (
-            "the walker pool was never rebuilt, so its threads still descend "
-            "on the configuration they were constructed with"
-        )
-        assert (
-            cfg.c_puct, cfg.fpu_reduction, cfg.cpuct_factor, cfg.cpuct_base,
-        ) == pytest.approx((99.0, -9.0, 7.0, 12345.0)), (
-            f"walker descent config is {cfg} after four setoptions the engine "
-            f"reported as reaching the live search"
-        )
-  # The rebuild must SHUT DOWN the pool it replaced. Nothing observed this, so
-  # dropping the `close()` passed every test while leaking two walker threads
-  # per setoption on the shipped default — the growth is invisible until a
-  # tournament's worth of `setoption`s has run.
-        assert before_pool._shutdown.is_set(), (
-            "the replaced walker pool was never closed; its threads are still "
-            "parked on the old config"
-        )
-        assert _live_walker_threads() == threads_before, (
-            f"walker threads {threads_before} -> {_live_walker_threads()} "
-            f"across four rebuilds of a 2-walker pool — the replaced pools are "
-            f"leaking two threads per setoption"
-        )
-  # Stated as a gap, not papered over: `rpg` needs >= 2 devices with evaluator
-  # factories, so neither this file nor any reviewer could drive it
-  # behaviourally. Its rebuild path (`_reinstall_rpg_if_active`) and
-  # `pucv_pool`'s (`_install_multi_gpu_pucv_pool`) are covered only by the
-  # structural `test_realized_search_path_mirrors_the_dispatch_branch_order`
-  # and by inspection.
-    finally:
-        engine._worker.close()
-
-
-@pytest.mark.parametrize("path", ["walker", "pucv"])
 def test_the_readback_witnesses_the_descent_and_not_the_request(
-    path: str, capsys: pytest.CaptureFixture[str],
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     """`searchconfig` must be independent evidence, not a restatement of it.
 
@@ -1391,10 +1285,10 @@ def test_the_readback_witnesses_the_descent_and_not_the_request(
     proves is insufficient on a PUCT path — so the divergent state is produced
     legitimately rather than by patching the engine.
     """
-    engine = _make_engine(threads=2) if path == "walker" else _make_pucv_engine()
+    engine = _make_pucv_engine()
     try:
         worker = engine._worker
-        assert worker.realized_search_path() == path
+        assert worker.realized_search_path() == "pucv"
         descent_before = worker._puct_descent_values()
 
         worker.set_gumbel_field("c_puct", 99.0)
@@ -1436,7 +1330,7 @@ def test_the_readback_witnesses_the_descent_and_not_the_request(
 
 
 def test_every_live_row_on_a_puct_path_is_read_off_the_descent_object() -> None:
-    """No `[LIVE]` row on `walker`/`pucv` may be sourced from the request.
+    """No `[LIVE]` row on `pucv` may be sourced from the request.
 
     The registry is the moving part: adding an option with
     `live_in=_PUCT_PATHS` whose value the pool snapshots would silently
@@ -1445,8 +1339,7 @@ def test_every_live_row_on_a_puct_path_is_read_off_the_descent_object() -> None:
     """
     from chess_anti_engine.uci.search import _PUCT_DESCENT_FIELDS
 
-    for path, factory in (("walker", lambda: _make_engine(threads=2)),
-                          ("pucv", _make_pucv_engine)):
+    for path, factory in (("pucv", _make_pucv_engine),):
         engine = factory()
         try:
             worker = engine._worker
@@ -1818,13 +1711,13 @@ def test_realized_search_path_mirrors_the_dispatch_branch_order() -> None:
 
     src = inspect.getsource(SearchWorker._run_one_chunk)
     order: list[str] = []
-    for m in re.findall(r"self\.(_rpg_pool|_pucv_pool|_walker_pool|_pucv) is not None", src):
+    for m in re.findall(r"self\.(_rpg_pool|_pucv_pool|_pucv) is not None", src):
         # The `searchmoves` guard tests `_rpg_pool` a second time before the
         # branch chain; dedupe so this compares dispatch ORDER, not mentions.
         if m not in order:
             order.append(m)
     reported = re.findall(
-        r"self\.(_rpg_pool|_pucv_pool|_walker_pool|_pucv) is not None",
+        r"self\.(_rpg_pool|_pucv_pool|_pucv) is not None",
         inspect.getsource(SearchWorker.realized_search_path),
     )
     assert reported == order[: len(reported)]
@@ -2044,7 +1937,7 @@ def test_main_builds_the_engine_from_the_args_it_advertised(
     `_engine_search_kwargs(args)` at `main()`'s `_build_engine` call is a line
     somebody can drop or re-point, and no test in the repo drove `main()` at
     all — both subprocess suites only assert that a bestmove appears, and
-    `test_uci_walker_pool.py` passes `--chunk-sims 32` without ever checking it
+    the (since deleted) walker-pool smoke passed `--chunk-sims 32` without ever checking it
     landed. Repointing that one argument at a freshly-parsed default namespace
     left the whole suite green while the newly-truthful handshake certified
     `--c-scale 0.077 --topk 9 --policy-temp 1.5` for an engine running
@@ -2164,24 +2057,13 @@ _LEAF_TB_NOTE = "leaf tablebase probing is inactive on search path"
 def test_syzygy_path_reports_no_inactive_note_for_implemented_routes(
     tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Walker, Gumbel and the real asynchronous PUCV route all receive it."""
+    """Gumbel and the real asynchronous PUCV route both receive it."""
     tb_dir = tmp_path / "tb"
     tb_dir.mkdir()
     for name in ("KQvK.rtbw", "KQvK.rtbz"):  # names only: never probed here
         (tb_dir / name).write_bytes(b"")
 
-    walker = _make_engine(threads=2)
-    try:
-        assert walker._worker.realized_search_path() == "walker"
-        capsys.readouterr()
-        _setoption(walker, f"setoption name SyzygyPath value {tb_dir}")
-        assert _LEAF_TB_NOTE not in capsys.readouterr().out
-    finally:
-        walker._worker.close()
-
-    gumbel = _make_engine(
-        threads=1, evaluator=_DetAsyncEval(input_plane_count("v2_threats")),
-    )
+    gumbel = _make_engine(evaluator=_DetAsyncEval(input_plane_count("v2_threats")))
     try:
         assert gumbel._worker.realized_search_path() == "gumbel"
         capsys.readouterr()
@@ -2207,7 +2089,7 @@ def test_unknown_future_leaf_route_keeps_warning_dedup(
 ) -> None:
     from chess_anti_engine.tablebase import SyzygyProbe
 
-    engine = _make_engine(threads=1)
+    engine = _make_engine()
     try:
         engine._worker._tb_probe = SyzygyProbe("not opened", max_pieces=3)
         monkeypatch.setattr(engine._worker, "realized_search_path", lambda: "future_unwired")

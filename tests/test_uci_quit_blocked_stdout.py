@@ -929,6 +929,7 @@ _STDERR_ALLOWED = {
     "_resolve_use_multi_gpu_pucv": "startup argument handling",
     "_clamp_startup_spin": "startup argument handling",
     "_startup_walkers": "startup argument handling (--walkers above 1 runs as 1, #1786)",
+    "_startup_retired_flags": "startup argument handling (--walker-gather / --no-coalesce: no effect, #1786)",
 }
 # Logging writes to stderr too (`_configure_logging`). The calls that may stay
 # unbounded, by (function, message): neither is on an exit path. A logging

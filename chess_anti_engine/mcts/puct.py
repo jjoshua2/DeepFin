@@ -6,8 +6,8 @@ volatility-arm search) is built on; ``_value_scalar_from_wdl_logits`` is also
 read by the UCI engine. The pure-Python PUCT search that used to live here
 (``run_mcts_many``/``run_mcts``/``MCTSConfig``) and its compiled driver
 (``mcts/puct_c.py``) were retired on 2026-11-14: selfplay, arena and puzzle
-eval have one search, compiled Gumbel. The UCI PUCT engines (walker pool,
-pucv, multi-GPU pool, root-parallel Gumbel) drive ``_mcts_tree`` directly and
+eval have one search, compiled Gumbel. The UCI PUCT engines (pucv,
+multi-GPU pool, root-parallel Gumbel) drive ``_mcts_tree`` directly and
 never used either.
 """
 from __future__ import annotations

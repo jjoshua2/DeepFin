@@ -1276,7 +1276,7 @@ def check_dynamic_relations_transport(config: dict) -> None:
     a silently bias-less selfplay stream would invalidate the experiment.
 
     Supported: worker-local DirectGPUEvaluator (with the thread-safe /
-    coalescing / multi-GPU dispatchers and the eval cache) and the
+    multi-GPU dispatchers and the eval cache) and the
     in-process gumbel-C path. Not yet wired: the shared-memory slot broker
     and the threaded worker dispatcher.
     """

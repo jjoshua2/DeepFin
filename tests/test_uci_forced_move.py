@@ -141,24 +141,6 @@ def test_node_count_is_root_visits() -> None:
     assert 0 < result.nodes <= 1024
 
 
-def test_forced_root_on_walker_pool_spends_one_small_chunk() -> None:
-    """The PUCT walker pool does simulate the forced child; a clocked search
-    banks after one capped chunk instead of a full chunk_sims chunk."""
-    w = SearchWorker(
-        _SpreadEvaluator(), device="cpu", chunk_sims=2048, n_walkers=2,
-        gumbel_cfg=GumbelConfig(simulations=2048, topk=16, temperature=0.0, add_noise=False),
-    )
-    try:
-        result = w.run(
-            chess.Board(FORCED), stop_event=threading.Event(), deadline=Deadline(20_000),
-            max_nodes=None, optimum_ms=2_500,
-        )
-    finally:
-        w.close()
-    assert result.bestmove_uci == "h1g2"
-    assert 0 < result.nodes <= 64, result.nodes
-
-
 def test_searchmoves_narrowing_rebuilt_root_counts_its_nodes() -> None:
     """A narrowed `searchmoves` root is rebuilt inside the chunk; its visits
     must be counted from 0, not clamped against the old root (which reported 0
@@ -204,13 +186,12 @@ def test_forced_root_idle_wait_does_not_spin_a_core() -> None:
     assert cpu < 0.4, cpu  # spinning measured ~0.6 s CPU per 0.6 s wall
 
 
-@pytest.mark.parametrize("walkers", [1, 2])
-def test_forced_move_emits_one_info_line_with_score_and_pv(walkers: int, capsys) -> None:
+def test_forced_move_emits_one_info_line_with_score_and_pv(capsys) -> None:
     from chess_anti_engine.uci.engine import Engine
     from chess_anti_engine.uci.protocol import parse_command
 
     worker = SearchWorker(
-        _SpreadEvaluator(), device="cpu", chunk_sims=256, n_walkers=walkers,
+        _SpreadEvaluator(), device="cpu", chunk_sims=256,
         gumbel_cfg=GumbelConfig(simulations=256, topk=16, temperature=0.0, add_noise=False),
     )
     engine = Engine(worker)

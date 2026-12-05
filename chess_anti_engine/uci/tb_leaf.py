@@ -13,8 +13,8 @@ What is unchanged, by construction (``apply`` mirrors ``SyzygyProbe.apply``
 line for line, docs/tablebase_prober.md "UCI leaf probe"):
 
 * eligibility: with ``indices`` the caller pre-filtered (the C tree's
-  ``get_pending_tb_leaves``, or the walker / PUCV / RPG clock-0 rule in
-  ``mcts/puct_tb.py`` and ``uci/walker_pool.py`` -- untouched); without them
+  ``get_pending_tb_leaves``, or the PUCV / RPG clock-0 rule in
+  ``mcts/puct_tb.py`` -- untouched); without them
   (the root eval) a leaf is probed when it has no castling rights and at most
   ``max_pieces`` men, exactly as before. ``max_pieces`` is the largest WDL
   table's man count, which is what ``SyzygyProbe`` derived from its keys;
@@ -114,7 +114,7 @@ class CLeafProbe(SyzygyProbe):
         self.dtz_probes = 0
         #: Leaf batches refused because the table set was replaced under us.
         self.stale_batches = 0
-        # Walker / pool threads share one probe; the GIL is released inside
+        # Pool threads share one probe; the GIL is released inside
         # probe_wdl_batch, so the counters get a lock of their own.
         self._count_lock = threading.Lock()
 

@@ -30,7 +30,8 @@ evaluator workers, so real scaling claims should wait for the 8x machine.
 2. Add pool instrumentation: per-worker batches, leaves, average batch size,
    evaluation time, wall time, and worker share.
 3. Benchmark the current alternatives under fixed nodes and fixed time on the
-   one-GPU box: classic Gumbel, single-GPU PUCV, and walker pool. Use CPU or
+   one-GPU box: classic Gumbel, single-GPU PUCV, and walker pool (deleted,
+   #1786). Use CPU or
    same-device simulated `MultiGpuPucvPool` only for correctness/stress, not
    for speedup claims.
 4. Add an optional pending-aware selection mode in the C tree. Keep the
@@ -82,7 +83,7 @@ erase the benefit of saved GPU rows.
 
 ## One-GPU Benchmark Matrix
 
-- Modes: classic Gumbel, single-GPU `UseVL`, walker pool.
+- Modes: classic Gumbel, single-GPU `UseVL` (the walker pool was deleted, #1786).
 - Gather: `128`, `256`, `384`, `512`, `768`, `1024` for `UseVL`.
 - Pending mode: `legacy`, `virtual-mean`.
 - Modes: fixed nodes first, fixed wall-clock second.

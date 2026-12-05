@@ -61,7 +61,7 @@ def test_best_move_is_restricted_to_searchmoves() -> None:
     assert pv == [e2e4]
     # The production chooser (bestmove, the `go depth` line, the in-search
     # info lead) honours the same restriction.
-    worker = SearchWorker(MagicMock(), device="cpu", n_walkers=1)
+    worker = SearchWorker(MagicMock(), device="cpu")
     worker._tree, worker._root_id = tree, root
     try:
         assert worker._played_root_action(board, {e2e4}) == e2e4
@@ -70,7 +70,7 @@ def test_best_move_is_restricted_to_searchmoves() -> None:
         worker.close()
 
 
-@pytest.mark.parametrize("pool_path", ["walker", "pucv", "pucv_pool"])
+@pytest.mark.parametrize("pool_path", ["pucv", "pucv_pool"])
 def test_unrestricted_pool_rebuilds_a_root_left_narrowed_by_searchmoves(
     pool_path: str,
 ) -> None:
@@ -116,12 +116,9 @@ def test_unrestricted_pool_rebuilds_a_root_left_narrowed_by_searchmoves(
     assert cached_policy is not None
     assert cached_wdl is not None
 
-    worker._walker_pool = None
     worker._pucv = None
     worker._pucv_pool = None
-    if pool_path == "walker":
-        worker._walker_pool = MagicMock()
-    elif pool_path == "pucv":
+    if pool_path == "pucv":
         worker._pucv = MagicMock()
     else:
         worker._pucv_pool = MagicMock()
@@ -141,7 +138,7 @@ def test_unrestricted_pool_rebuilds_a_root_left_narrowed_by_searchmoves(
     assert worker._root_wdl_logits is cached_wdl
 
 
-@pytest.mark.parametrize("pool_path", ["walker", "pucv", "pucv_pool"])
+@pytest.mark.parametrize("pool_path", ["pucv", "pucv_pool"])
 def test_pool_prep_keeps_an_already_full_root(pool_path: str) -> None:
     """The support guard must not turn normal same-position reuse into rebuilds."""
     board = chess.Board()
@@ -157,18 +154,15 @@ def test_pool_prep_keeps_an_already_full_root(pool_path: str) -> None:
         np.full(legal.size, 1.0 / legal.size, dtype=np.float64),
     )
 
-    worker = SearchWorker(MagicMock(), device="cpu", n_walkers=1)
+    worker = SearchWorker(MagicMock(), device="cpu")
     worker._tree = tree
     worker._root_id = root
     worker._tree_fen = board.fen()
     worker._root_pol_logits = np.zeros((1, POLICY_SIZE), dtype=np.float32)
     worker._root_wdl_logits = np.zeros((1, 3), dtype=np.float32)
-    worker._walker_pool = None
     worker._pucv = None
     worker._pucv_pool = None
-    if pool_path == "walker":
-        worker._walker_pool = MagicMock()
-    elif pool_path == "pucv":
+    if pool_path == "pucv":
         worker._pucv = MagicMock()
     else:
         worker._pucv_pool = MagicMock()
@@ -188,7 +182,7 @@ def test_run_reaches_the_pool_root_support_guard() -> None:
     This drives two real searches on ONE worker at ONE position: a
     ``searchmoves`` search (routed to classic Gumbel, which leaves the
     persistent root expanded over e2e4 alone), then an unrestricted search with
-    a walker pool installed. The second search must run on a root carrying the
+    a PUCT chunker installed. The second search must run on a root carrying the
     board's full legal support, in a different tree.
 
     It also pins the verdict MAPPING: a root missing legal moves is the routine
@@ -222,7 +216,7 @@ def test_run_reaches_the_pool_root_support_guard() -> None:
 
     pool = MagicMock()
     pool.run.return_value = 1
-    worker._walker_pool = pool
+    worker._pucv = pool
     rebuilds_before = pool_root_support_rebuild_count()
     corruptions_before = pool_root_support_corruption_count()
 
@@ -233,7 +227,7 @@ def test_run_reaches_the_pool_root_support_guard() -> None:
         max_nodes=1,
     )
 
-    assert pool.run.called, "the walker pool must actually have been searched"
+    assert pool.run.called, "the chunker must actually have been searched"
     assert worker._tree is not None
     assert worker._root_id is not None
     assert worker._tree is not narrowed_tree
@@ -264,14 +258,13 @@ def test_pool_root_carrying_a_nonlegal_action_is_counted_as_corruption() -> None
         root, actions, np.full(actions.size, 1.0 / actions.size, dtype=np.float64),
     )
 
-    worker = SearchWorker(MagicMock(), device="cpu", n_walkers=1)
+    worker = SearchWorker(MagicMock(), device="cpu")
     worker._tree = tree
     worker._root_id = root
     worker._tree_fen = board.fen()
     worker._root_pol_logits = np.zeros((1, POLICY_SIZE), dtype=np.float32)
     worker._root_wdl_logits = np.zeros((1, 3), dtype=np.float32)
-    worker._walker_pool = MagicMock()
-    worker._pucv = None
+    worker._pucv = MagicMock()
     worker._pucv_pool = None
     rebuilds_before = pool_root_support_rebuild_count()
     corruptions_before = pool_root_support_corruption_count()
@@ -334,7 +327,7 @@ def test_reused_root_info_is_restricted_to_searchmoves() -> None:
     )
     tree.backprop(np.array([root, tree.find_child(root, d2d4)], dtype=np.int32), 1.0)
 
-    worker = SearchWorker(MagicMock(), device="cpu", n_walkers=1)
+    worker = SearchWorker(MagicMock(), device="cpu")
     worker._tree = tree
     worker._root_id = root
     seen: list[tuple[str, ...]] = []
@@ -364,8 +357,7 @@ def test_result_ponder_failure_does_not_poison_bestmove(
     """If converting the ponder move raises, the bestmove must still be
     returned instead of letting the exception propagate and turning the
     whole search into ``bestmove 0000``."""
-    worker = SearchWorker(MagicMock(), device="cpu", n_walkers=1)
-    worker._walker_pool = None  # force single-walker Gumbel path
+    worker = SearchWorker(MagicMock(), device="cpu")
     board = chess.Board()
     e2e4 = int(move_to_index(chess.Move.from_uci("e2e4"), board))
     e7e5 = int(move_to_index(chess.Move.from_uci("e7e5"), board))
@@ -421,8 +413,7 @@ def test_board_after_returns_none_when_bestmove_index_cannot_be_pushed(
 def test_ponder_is_not_computed_when_not_requested(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    worker = SearchWorker(MagicMock(), device="cpu", n_walkers=1)
-    worker._walker_pool = None  # force single-walker Gumbel path
+    worker = SearchWorker(MagicMock(), device="cpu")
     board = chess.Board()
     e2e4 = int(move_to_index(chess.Move.from_uci("e2e4"), board))
 
@@ -459,8 +450,7 @@ def test_ponder_aligns_with_gumbel_bestmove_not_most_visited_root() -> None:
     """When the Gumbel survivor differs from the most-visited root child,
     the ponder reply must come from the Gumbel survivor's child node, not
     from the most-visited root child's reply."""
-    worker = SearchWorker(MagicMock(), device="cpu", n_walkers=1)
-    worker._walker_pool = None  # force single-walker Gumbel path
+    worker = SearchWorker(MagicMock(), device="cpu")
     board = chess.Board()
     e2e4 = int(move_to_index(chess.Move.from_uci("e2e4"), board))
     d2d4 = int(move_to_index(chess.Move.from_uci("d2d4"), board))
@@ -519,8 +509,7 @@ def test_sampled_multi_ply_mate_pv_does_not_emit_proven_mate_score() -> None:
     emit UCI ``score mate``. Otherwise sampled PVs can look like definite mate
     scores in match logs and then disappear on the next root.
     """
-    worker = SearchWorker(MagicMock(), device="cpu", n_walkers=1)
-    worker._walker_pool = None  # force single-walker Gumbel path
+    worker = SearchWorker(MagicMock(), device="cpu")
 
     board = chess.Board()
     board.push_san("f3")

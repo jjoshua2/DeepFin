@@ -7,7 +7,6 @@ import pytest
 
 from chess_anti_engine.async_safety import cleanup_notes
 from chess_anti_engine.uci.multi_gpu_pucv_pool import MultiGpuPucvConfig, MultiGpuPucvPool
-from chess_anti_engine.uci.walker_pool import WalkerPool, WalkerPoolConfig
 from tests.test_async_pipeline_safety import SentinelEvaluator, tree_root
 
 
@@ -29,7 +28,7 @@ def record_threads(monkeypatch):
     threads = []
     original = threading.Thread.start
     def start(thread):
-        if thread.name.startswith(('pucv-gpu-', 'walker-')):
+        if thread.name.startswith('pucv-gpu-'):
             threads.append(thread)
         original(thread)
     monkeypatch.setattr(threading.Thread, 'start', start)
@@ -39,45 +38,34 @@ def record_threads(monkeypatch):
 
 
 def create_pool(kind, workers, evaluators, relations=False, factories=False):
-    if kind == 'multi':
-        cfg = MultiGpuPucvConfig(n_gpus=workers, gather=2, compute_relations=relations)
-        if factories:
-            return MultiGpuPucvPool(cfg, evaluator_factories=evaluators)
-        return MultiGpuPucvPool(cfg, evaluators=evaluators)
-    return WalkerPool(WalkerPoolConfig(n_walkers=workers, c_puct=1.4, fpu_at_root=0., fpu_reduction=.2, gather=2, compute_relations=relations), evaluators[0])
+    assert kind == 'multi'  # the walker pool is deleted (#1786)
+    cfg = MultiGpuPucvConfig(n_gpus=workers, gather=2, compute_relations=relations)
+    if factories:
+        return MultiGpuPucvPool(cfg, evaluator_factories=evaluators)
+    return MultiGpuPucvPool(cfg, evaluators=evaluators)
 
 
-@pytest.mark.parametrize(('kind', 'stage'), [('multi', 'first'), ('multi', 'second'), ('walker', 'encoding'), ('walker', 'relations')])
+@pytest.mark.parametrize(('kind', 'stage'), [('multi', 'first'), ('multi', 'second')])
 @pytest.mark.parametrize('workers', [1, 2])
 def test_constructor_buffer_failure_rendezvous(monkeypatch, kind, stage, workers):
     import chess_anti_engine.uci.multi_gpu_pucv_pool as multi
-    import chess_anti_engine.uci.walker_pool as walker
     threads, errors = record_threads(monkeypatch)
     borrowed = [OwnedEvaluator() for _ in range(workers)]
     primary = MemoryError('tiny controlled per-worker startup allocation failure')
     counts = {}
     failed_worker = workers - 1
-    if kind == 'multi':
-        original = multi._alloc_buffers
-        def allocate_multi_buffers(*args, **kwargs):
-            name = threading.current_thread().name
-            counts[name] = counts.get(name, 0) + 1
-            if name == f'pucv-gpu-{failed_worker}' and counts[name] == (1 if stage == 'first' else 2):
-                raise primary
-            return original(*args, **kwargs)
-        monkeypatch.setattr(multi, '_alloc_buffers', allocate_multi_buffers)
-    else:
-        name = 'empty' if stage == 'encoding' else 'zeros'
-        original = getattr(walker.np, name)
-        def allocate_walker_array(*args, **kwargs):
-            if threading.current_thread().name == f'walker-{failed_worker}':
-                raise primary
-            return original(*args, **kwargs)
-        monkeypatch.setattr(walker.np, name, allocate_walker_array)
+    original = multi._alloc_buffers
+    def allocate_multi_buffers(*args, **kwargs):
+        name = threading.current_thread().name
+        counts[name] = counts.get(name, 0) + 1
+        if name == f'pucv-gpu-{failed_worker}' and counts[name] == (1 if stage == 'first' else 2):
+            raise primary
+        return original(*args, **kwargs)
+    monkeypatch.setattr(multi, '_alloc_buffers', allocate_multi_buffers)
     pool = None
     try:
         with pytest.raises(MemoryError) as exc:
-            pool = create_pool(kind, workers, borrowed, relations=stage == 'relations')
+            pool = create_pool(kind, workers, borrowed)
         assert exc.value is primary
         assert all(not thread.is_alive() for thread in threads)
         assert not errors
@@ -139,7 +127,7 @@ def test_factory_startup_failure_retires_all_owned_evaluators(monkeypatch, stage
             pool.close()
 
 
-@pytest.mark.parametrize('kind', ['multi', 'walker'])
+@pytest.mark.parametrize('kind', ['multi'])
 @pytest.mark.parametrize('workers', [1, 2])
 def test_clean_startup_run_stop_and_idempotent_close(kind, workers):
     borrowed = [OwnedEvaluator() for _ in range(workers)]

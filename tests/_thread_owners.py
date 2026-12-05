@@ -1,8 +1,8 @@
 """Engine-owned threads must not outlive the test file that started them (#1794).
 
 A test that builds a search worker, an engine or an evaluator wrapper and
-never closes it leaves daemon threads (walkers, the deadline watchdog, a
-coalescing submitter, a device-call runner, ...) alive for the rest of the
+never closes it leaves daemon threads (pool workers, the deadline watchdog,
+a CUDA owner thread, a device-call runner, ...) alive for the rest of the
 session. A later file's process-wide thread check then fails on them, and
 whether it does depends on file order: #1793 was one such case, the #1794
 census found ~20 more.
@@ -45,7 +45,7 @@ from tests import _thread_origin
 #: `tests/test_thread_owner_names.py` builds each owner and checks that the
 #: threads it really starts match this pattern, so a rename cannot slip past.
 OWNED_THREAD = re.compile(
-    r"^(?:walker-\d+|rpg-group-\d+|pucv-gpu-\d+|device-call-.+|coalesce-submitter"
+    r"^(?:rpg-group-\d+|pucv-gpu-\d+|device-call-.+"
     r"|.+-hang-watchdog|uci-deadline-watchdog|uci-main-offload|cuda-owner-dispatcher"
     r"|ThreadedDispatcher|gil-delay-probe|uci-phase-deadline)$"
     r"|\(_run_search\)$"
@@ -112,12 +112,10 @@ def _close_trainer_writer(owner: Any) -> None:
 _OWNER_CLOSERS: tuple[tuple[str, str, Callable[[Any], object]], ...] = (
     ("chess_anti_engine.uci.engine", "Engine", lambda o: o.close()),
     ("chess_anti_engine.uci.search", "SearchWorker", lambda o: o.close()),
-    ("chess_anti_engine.uci.walker_pool", "WalkerPool", lambda o: o.close()),
     ("chess_anti_engine.uci.root_parallel_gumbel", "RootParallelGumbelPool", lambda o: o.close()),
     ("chess_anti_engine.uci.multi_gpu_pucv_pool", "MultiGpuPucvPool", lambda o: o.close()),
     ("chess_anti_engine.uci.device_guard", "DeviceCallRunner", lambda o: o.close(1.0)),
     ("chess_anti_engine.uci.device_guard", "DegradingMultiGPUDispatcher", lambda o: o.close()),
-    ("chess_anti_engine.inference_dispatcher", "BatchCoalescingDispatcher", lambda o: o.close()),
     ("chess_anti_engine.broker_hang", "BrokerHangWatchdog", _stop_hang_watchdog),
     ("chess_anti_engine.utils.gil_probe", "GilContentionProbe", lambda o: o.close()),
     # Not engine-owned and not guarded (its tensorboard writer thread is

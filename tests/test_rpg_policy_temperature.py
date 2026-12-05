@@ -66,8 +66,6 @@ def _worker(
     try:
         yield worker, groups
     finally:
-        if worker._walker_pool is not None:
-            worker._walker_pool.close()
         worker.close()
 
 
@@ -218,18 +216,16 @@ def test_live_classic_temperature_invalidates_root() -> None:
         assert worker._tree is root
 
 
-@pytest.mark.parametrize("path", ["walker", "pucv", "pucv_pool"])
+@pytest.mark.parametrize("path", ["pucv", "pucv_pool"])
 def test_policy_temperature_keeps_plain_puct_inert(path: str, capsys: pytest.CaptureFixture[str]) -> None:
     with _worker() as (worker, groups):
-        if path == "walker":
-            worker.set_num_threads(2)
-        elif path == "pucv":
+        if path == "pucv":
             worker.set_use_pucv(True, gather=2)
         else:
             worker.install_multi_gpu_pucv(groups, gather=2)
         # Options must name the path the worker realizes (the setoption invariant).
         engine = Engine(worker, options=EngineOptions(
-            policy_temp=1.0, search_walkers=2 if path == "walker" else 1,
+            policy_temp=1.0,
             use_vl=path == "pucv", use_multi_gpu_pucv=path == "pucv_pool",
         ))
         worker.run(chess.Board(), stop_event=threading.Event(), deadline=Deadline(None), max_nodes=8)

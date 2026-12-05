@@ -72,8 +72,6 @@ def build_worker(
         device=device,
         gumbel_cfg=GumbelConfig(simulations=128, topk=16, add_noise=False),
         chunk_sims=128,
-        n_walkers=1,
-        walker_gather=1,
     )
 
 

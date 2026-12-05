@@ -17,7 +17,6 @@ from chess_anti_engine.mcts.puct_vl import PucvChunker, _alloc_buffers
 from chess_anti_engine.uci.multi_gpu_pucv_pool import MultiGpuPucvConfig, MultiGpuPucvPool
 from chess_anti_engine.uci.root_parallel_gumbel import RootParallelGumbelConfig, RootParallelGumbelPool
 from chess_anti_engine.uci.search import SearchWorker
-from chess_anti_engine.uci.walker_pool import WalkerPool, WalkerPoolConfig
 
 # #1794: close the engine objects each test builds (tests/_thread_owners.py).
 pytestmark = pytest.mark.usefixtures("close_thread_owners")
@@ -191,24 +190,20 @@ class _RecordingEvaluator:
 
 @pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("case", ["black_history", "white_repetition"])
-@pytest.mark.parametrize("route", ["walker", "pucv", "multi", "rpg"])
+@pytest.mark.parametrize("route", ["pucv", "multi", "rpg"])
 def test_checkpoint_history_reaches_real_searchworker_puct_callers(mode, case, route):
     board, move = _position(case)
     tree, root, cb, child, action, _ = _seed(board, move)
     evaluator = _RecordingEvaluator()
     worker = SearchWorker(
-        evaluator, device="cpu", n_walkers=2 if route == "walker" else 1,
+        evaluator, device="cpu",
         gumbel_cfg=GumbelConfig(
             input_extra_features="v1", input_history_encoding=mode,
             compute_relations=True, topk=1, add_noise=False, temperature=0.0,
         ),
     )
     try:
-        if route == "walker":
-            assert worker._walker_pool is not None
-            worker._walker_pool.run(tree=tree, root_id=root, root_cboard=cb,
-                                    target_sims=1, stop_event=threading.Event())
-        elif route == "pucv":
+        if route == "pucv":
             worker.set_use_pucv(True)
             assert worker._pucv is not None
             worker._pucv.run(tree, root, cb, 1)
@@ -272,8 +267,6 @@ def test_checkpoint_history_reaches_real_searchworker_puct_callers(mode, case, r
     finally:
         worker.clear_root_parallel_gumbel()
         worker.clear_multi_gpu_pucv(restore_fallback=False)
-        if worker._walker_pool is not None:
-            worker._walker_pool.close()
 
 
 @pytest.mark.parametrize(("alias", "expected"), [(" current ", ()), (" ROOT_POV ", (1,)),
@@ -282,15 +275,12 @@ def test_existing_history_aliases_are_normalized(alias, expected):
     assert puct_history_args(alias) == expected
 
 
-@pytest.mark.parametrize("route", ["walker", "pucv", "multi", "rpg"])
+@pytest.mark.parametrize("route", ["pucv", "multi", "rpg"])
 def test_rooted_mode_stale_binary_rejected_before_threads_or_evaluator(route, monkeypatch):
     monkeypatch.setattr(_mcts_tree, "ABI_VERSION", 8)
     assert puct_history_args("legacy") == ()
     evaluator = _RecordingEvaluator()
-    if route == "walker":
-        build = partial(WalkerPool, WalkerPoolConfig(1, 1.5, 0.0, 0.2,
-                         input_history_encoding="lc0_root"), evaluator)
-    elif route == "pucv":
+    if route == "pucv":
         build = partial(PucvChunker, evaluator, input_history_encoding="lc0_root_legacy_meta")
     elif route == "multi":
         build = partial(MultiGpuPucvPool,

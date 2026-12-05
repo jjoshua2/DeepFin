@@ -1,4 +1,9 @@
-"""Primary UCI startup ownership uses real dispatchers, workers and idle pools."""
+"""Primary UCI startup ownership uses real dispatchers, workers and idle pools.
+
+The primary is a real `CUDAOwnerDispatcher` (its owner thread is the one the
+primary must retire); it was the call coalescer until that was deleted with the
+walker pool (#1786).
+"""
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -7,7 +12,7 @@ import threading
 import numpy as np
 import pytest
 
-from chess_anti_engine.inference_dispatcher import BatchCoalescingDispatcher
+from chess_anti_engine.inference_dispatcher import CUDAOwnerDispatcher
 from chess_anti_engine.uci import __main__ as main
 from chess_anti_engine.uci import wedge
 from chess_anti_engine.uci.engine import Engine
@@ -36,9 +41,9 @@ class CpuEvaluator:
         self.close_calls += 1
 
 
-class CountingDispatcher(BatchCoalescingDispatcher):
+class CountingDispatcher(CUDAOwnerDispatcher):
     def __init__(self, *, fail_close=False, inner=None):
-        super().__init__(inner if inner is not None else CpuEvaluator(), max_batch=64)
+        super().__init__(inner if inner is not None else CpuEvaluator())
         self.close_calls = 0
         self.fail_close = fail_close
 
@@ -54,7 +59,7 @@ def record_workers(monkeypatch):
 
     def build(*args, **kwargs):
         worker = SearchWorker(*args, **kwargs)
-        workers.append((worker, worker._walker_pool))
+        workers.append(worker)
         return worker
 
     monkeypatch.setattr(main, "SearchWorker", build)
@@ -65,7 +70,7 @@ def configure_main(monkeypatch, primary, factory_builder):
     monkeypatch.setattr(main, "_load_models", lambda *_a, **_kw: [SimpleNamespace(), SimpleNamespace()])
     monkeypatch.setattr(main, "_make_evaluator_factory", lambda *_a, **_kw: lambda *_b, **_k: primary)
     monkeypatch.setattr(main, "_make_multi_gpu_pucv_factory_builder", lambda *_a, **_kw: factory_builder)
-    monkeypatch.setattr(main.sys, "argv", ["deepfin", "--checkpoint", "inert-placeholder", "--devices", "cpu,cpu", "--walkers", "2", "--no-compile", "--max-batch", "64", "--vl-gather", "32"])
+    monkeypatch.setattr(main.sys, "argv", ["deepfin", "--checkpoint", "inert-placeholder", "--devices", "cpu,cpu", "--no-compile", "--max-batch", "64", "--vl-gather", "32"])
     monkeypatch.setattr(main.sys, "stdin", iter(["isready\n", "quit\n"]))
 
 
@@ -83,13 +88,11 @@ def _record_startup_failures(monkeypatch) -> list[BaseException]:
 
 
 def clean_probe(workers, primary):
-    for worker, walker in workers:
+    for worker in workers:
         # Baseline failures retain idle threads; retire them after observations.
         if worker._pucv_pool is not None:
             worker._pucv_pool.close()
-        if walker is not None:
-            walker.close()
-    if not primary._shutdown.is_set():
+    if not primary._closed:
         try:
             primary.close()
         except RuntimeError:
@@ -118,12 +121,11 @@ def test_main_every_secondary_factory_failing_releases_primary_once(monkeypatch,
         assert len(reported) == 1
         assert "secondary factory failure" in str(reported[0])
         assert primary.close_calls == 1
-        assert primary._shutdown.is_set()
-        assert not primary._submitter.is_alive()
+        assert primary._closed
+        assert not primary._owner.is_alive()
         assert len(factory_threads) == 2
         assert not any(t.is_alive() for t in factory_threads)
         assert len(workers) == 1
-        assert workers[0][1] is None  # --walkers 2 runs as 1 walker (#1786): no walker pool to retire
         assert [h.close_calls for h in helpers] == [0, 0]
     finally:
         clean_probe(workers, primary)
@@ -206,10 +208,9 @@ def test_main_factory_builder_failure_retires_partial_worker_and_preserves_error
         assert main.main() == 1
         assert reported == [error]
         assert primary.close_calls == 1
-        assert primary._shutdown.is_set()
-        assert not primary._submitter.is_alive()
+        assert primary._closed
+        assert not primary._owner.is_alive()
         assert len(workers) == 1
-        assert workers[0][1] is None  # --walkers 2 runs as 1 walker (#1786): no walker pool to retire
     finally:
         monkeypatch.setattr(SearchWorker, "close", real_close)
         clean_probe(workers, primary)
@@ -231,37 +232,46 @@ def test_main_success_transfers_primary_and_closes_owned_helpers_once(monkeypatc
         assert main.main() == 0
         assert wedge.device_fault() is None  # the no-fault path: closes, no parking
         assert primary.close_calls == 1
-        assert primary._shutdown.is_set()
-        assert not primary._submitter.is_alive()
+        assert primary._closed
+        assert not primary._owner.is_alive()
         assert [ev.close_calls for ev in helpers] == [1, 1]
         assert not any(t.is_alive() for t in factory_threads)
-        assert workers[0][1] is None  # --walkers 2 runs as 1 walker (#1786): no walker pool to retire
     finally:
         clean_probe(workers, primary)
 
 
-def test_engine_close_retires_owned_idle_walkers():
+def test_engine_close_closes_the_owned_primary_once():
+    """(Was: retires the owned idle walker pool -- deleted, #1786.)"""
     primary = CountingDispatcher()
-    worker = SearchWorker(primary, device="cpu", n_walkers=2)
-    pool = worker._walker_pool
-    assert pool is not None
+    worker = SearchWorker(primary, device="cpu")
     engine = Engine(worker)
     try:
         engine.close()
         engine.close()
         assert wedge.device_fault() is None
         assert primary.close_calls == 1
-        assert pool._shutdown.is_set()
-        assert not any(t.is_alive() for t in pool._threads)
+        assert not primary._owner.is_alive()
     finally:
-        pool.close()
-        if not primary._shutdown.is_set():
+        if not primary._closed:
             primary.close()
 
+
 def test_build_failure_retires_helpers_but_retains_callers_primary(monkeypatch):
+    """A failed `_build_engine` closes the worker it built for its helpers only
+    (`close_evaluator=False`): the caller still owns the primary. (The helper it
+    retired was a walker pool until that was deleted, #1786; the close call is
+    the observation now.)"""
     primary = CountingDispatcher()
     workers = record_workers(monkeypatch)
     error = RuntimeError("factory builder failure")
+    closes: list[tuple[SearchWorker, dict]] = []
+    real_close = SearchWorker.close
+
+    def recording_close(worker, **kwargs):
+        closes.append((worker, kwargs))
+        real_close(worker, **kwargs)
+
+    monkeypatch.setattr(SearchWorker, "close", recording_close)
 
     def factory_builder(*_a, **_kw):
         raise error
@@ -269,15 +279,14 @@ def test_build_failure_retires_helpers_but_retains_callers_primary(monkeypatch):
     try:
         with pytest.raises(RuntimeError) as caught:
             main._build_engine(evaluator=primary, primary_device="cpu", chunk_sims=16,
-                               topk=4, n_walkers=2, vloss_weight=1, walker_gather=1,
-                               pucv_vloss_mode=0, max_batch=64, vl_gather=32,
+                               topk=4, vloss_weight=1, pucv_vloss_mode=0, max_batch=64, vl_gather=32,
                                eval_cache_entries=0, use_multi_gpu_pucv=True,
                                rebuild_multi_gpu_pucv_factories=factory_builder)
         assert caught.value is error
         assert primary.close_calls == 0
-        assert not primary._shutdown.is_set()
-        assert primary._submitter.is_alive()
-        assert workers[0][1]._shutdown.is_set()
-        assert not any(t.is_alive() for t in workers[0][1]._threads)
+        assert not primary._closed
+        assert primary._owner.is_alive()
+        assert len(workers) == 1
+        assert closes == [(workers[0], {"close_evaluator": False})], closes
     finally:
         clean_probe(workers, primary)

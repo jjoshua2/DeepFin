@@ -1,6 +1,6 @@
 """Arena headroom for lock-free concurrent descents on one shared ``MCTSTree``.
 
-The walker pool, the multi-device PUCV pool and the root-parallel Gumbel pool
+The multi-device PUCV pool and the root-parallel Gumbel pool
 (each group in its own candidate subtree, all in one arena) descend the tree
 from several threads without ``tree_lock`` while other threads expand leaves
 under it. An
@@ -13,8 +13,9 @@ from __future__ import annotations
 from typing import Any
 
 # One simulation adds at most this many nodes (and child edges): the leaf's
-# legal moves (at most 218) plus, on the walker path, up to 16 forced
-# single-child expansions along the descent (218 + 16 = 234), with margin.
+# legal moves (at most 218) plus, through the C `walker_descend_puct` (a test
+# oracle only since #1786; the term is now just conservative), up to 16 forced single-child expansions along
+# the descent (218 + 16 = 234), with margin.
 MAX_NODES_PER_SIM = 256
 
 

@@ -257,8 +257,7 @@ def _tiny_worker() -> SearchWorker:
     return SearchWorker(
         evaluator, device="cpu",
         gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=64, add_noise=False),
-        chunk_sims=64, n_walkers=1,
-    )
+        chunk_sims=64, )
 
 
 # Re8+ Rxe8 Rxe8# -- the reply is forced, so a small search proves it.
@@ -1778,7 +1777,7 @@ def test_the_root_shortcut_never_hands_back_a_win_by_threefold(
         ("Topk", "abc", "Topk: 'abc' is not an integer; keeping 32"),
         ("PolicyTemperature", "abc", "PolicyTemperature: 'abc' is not a number; keeping 1.0"),
         ("RPGOpenVPA", "8", "NO EFFECT on the live search (path=gumbel)"),
-        ("LeafGather", "8", "NO EFFECT on the live search (path=gumbel)"),
+        ("LeafGather", "8", "NO EFFECT on any search path"),
     ],
 )
 def test_ignored_option_values_are_announced(out, name: str, value: str | None, expect: str) -> None:

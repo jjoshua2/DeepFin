@@ -5,9 +5,9 @@ Each worker:
     device, with its own torch.compile + cudagraph state).
   - Runs the 2-slot async pipeline (the same one ``PucvChunker`` uses)
     against the SHARED MCTSTree. Tree mutations are atomic + mutex-
-    protected in the C extension (same guarantees walker_pool relies on).
-  - Pulls work from a shared atomic budget (Semaphore, like walker_pool)
-    so faster GPUs naturally take more leaves.
+    protected in the C extension.
+  - Pulls work from a shared atomic budget (Semaphore) so faster GPUs
+    naturally take more leaves.
 
 This is the pool-level multi-GPU primitive. The single-GPU PucvChunker
 stays as a leaner code path for `Threads=1` UCI; this kicks in when the
@@ -45,11 +45,10 @@ Degrade path (one device failing must not cost the move or the game):
   - Every drop is announced once through ``drain_notes()``; the failed
     evaluator stays quarantined (``async_safety``) so nothing reuses it.
 
-Why a new class instead of extending WalkerPool: walker_pool's hot path
-is ``walker_descend_puct`` (single leaf → ONE submit per gather) on a
-shared evaluator. Multi-GPU pucv runs ``batch_descend_puct`` (G leaves →
-ONE submit) on a per-worker evaluator with 2-slot pipelining. The shapes
-are different enough that unifying them would muddy both.
+Multi-GPU pucv runs ``batch_descend_puct`` (G leaves → ONE submit) on a
+per-worker evaluator with 2-slot pipelining. (The walker pool's
+single-leaf ``walker_descend_puct`` on a shared evaluator was a different
+shape; that pool is deleted, #1786.)
 """
 from __future__ import annotations
 
@@ -1398,7 +1397,7 @@ class MultiGpuPucvPool:
   # integrated. batch_descend_puct applies it, batch_integrate_leaves
   # removes it, and the evaluator between them can raise; the tree outlives
   # this call, so an unguarded escape biases it permanently
-  # (SHARED_BROKER_AUDIT B7 -- reproduced on the WalkerPool twin).
+  # (SHARED_BROKER_AUDIT B7 -- reproduced on the since-deleted walker pool).
   # Shared with the run thread, which releases it if this worker is abandoned
   # inside a stuck device call (see ``_abandon_stuck_locked``).
         outstanding: dict[int, int] = self._outstanding[idx]

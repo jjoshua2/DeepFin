@@ -1,9 +1,10 @@
 #!/bin/bash
 # TCEC throughput autotune — find the best nps (sims/s) configuration for
-# THIS machine. Estimated time on one GPU at the default NODES/REPEATS: ~20-25
-# minutes (phase A, 9 classic configs: ~10-12 min including the one-time
-# compile; phase B, 12 UseVL configs: ~8-12 min — each config starts a fresh
-# engine). Phase C adds ~10 min per GPU-count step. THROUGHPUT ONLY, not strength.
+# THIS machine. Time on one GPU at the default NODES/REPEATS, DERIVED from the
+# config counts (not measured): ~20-25 minutes (phase A, 9 classic configs:
+# ~10-12 min including the one-time compile; phase B, 12 UseVL configs: ~8-12
+# min — each config starts a fresh engine). Phase C adds ~10 min per GPU-count
+# step. THROUGHPUT ONLY, not strength.
 #
 #   bash scripts/tcec_autotune.sh --checkpoint /path/to/trainer.pt
 #   bash scripts/tcec_autotune.sh --checkpoint /path/to/trainer.pt --devices cuda:0,cuda:1
@@ -11,7 +12,7 @@
 # Phases (each prints per-config sims/s; the summary at the end names the winner):
 #   A  batching sweep     — predefined (chunk_sims, topk, max_batch) grid, single GPU
 #   B  UseVL sweep        — single-GPU batched PUCT (UseVL) gather sweep (the walker
-#                           sweep is retired: SearchWalkers above 1 runs as 1, #1786)
+#                           pool and its sweep are deleted, #1786)
 #   C  multi-GPU sweep    — only when --devices lists 2+ GPUs (PUCV gather modes)
 #
 # The FIRST search triggers a one-time torch.compile (~2 min on a cold cache)
@@ -74,14 +75,26 @@ fi
 
 say "=== done — full log: $OUT ==="
 say "Summary: mean sims/s over the bench positions, per config, highest first."
-say "THROUGHPUT ONLY, NOT STRENGTH: classic Gumbel (A) and UseVL batched PUCT (B, C) are"
-say "different searches; a higher sims/s does not make one stronger — compare by an arena."
-awk '
-  /=== phase A/ { ph = "A classic Gumbel" }
-  /=== phase B/ { ph = "B UseVL (1 GPU)" }
-  /=== phase C/ { ph = "C multi-GPU PUCV" }
-  /^## / { if (n) printf "%10.1f  [%s] %s\n", sum / n, cph, cfg; cfg = substr($0, 4); cph = ph; sum = 0; n = 0 }
-  /sims\/s avg=/ { v = $0; sub(/.*sims\/s avg= */, "", v); sub(/ .*/, "", v); sum += v; n++ }
-  END { if (n) printf "%10.1f  [%s] %s\n", sum / n, cph, cfg }
-' "$OUT" | sort -rn | head -12 | tee -a "$OUT" || true
+say "THROUGHPUT ONLY, NOT STRENGTH: classic Gumbel (A), single-GPU UseVL batched PUCT (B) and"
+say "the multi-GPU PUCV pool (C) are different searches; a higher sims/s does not make one"
+say "stronger — compare by an arena."
+# One row per config: its mean sims/s, or CRASHED when it printed no position
+# line (it failed or timed out before its first search) -- never left out.
+_rows() {
+  awk -v want="$1" '
+    function flush() {
+      if (cfg == "") return
+      if (n) { if (want == "ok") printf "%10.1f  [%s] %s\n", sum / n, cph, cfg }
+      else if (want == "crashed") printf "   CRASHED  [%s] %s  (no position line: failed or timed out before its first search)\n", cph, cfg
+    }
+    /=== phase A/ { ph = "A classic Gumbel" }
+    /=== phase B/ { ph = "B UseVL (1 GPU)" }
+    /=== phase C/ { ph = "C multi-GPU PUCV pool" }
+    /^## / { flush(); cfg = substr($0, 4); cph = ph; sum = 0; n = 0 }
+    /sims\/s avg=/ { v = $0; sub(/.*sims\/s avg= */, "", v); sub(/ .*/, "", v); sum += v; n++ }
+    END { flush() }
+  ' "$OUT"
+}
+_rows ok | sort -rn | head -12 | tee -a "$OUT" || true
+_rows crashed | tee -a "$OUT" || true
 say "Please send the whole $OUT file back; we will reply with the exact engine command line to register."
