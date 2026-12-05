@@ -200,7 +200,7 @@ def train_settings(a: argparse.Namespace, run_dir: Path) -> TrainSettings:
         kl_policy=a.kl_policy, kl_wdl=a.kl_wdl, kl_reference=ref, sl_mix_dir=a.sl_mix_dir,
         sl_mix_frac=a.sl_mix_frac, sl_mix_max_rows=a.sl_mix_max_rows, holdout_frac=a.holdout_frac,
         probe_rows=a.probe_rows, device=a.device, use_amp=str(a.device).startswith("cuda"), seed=a.seed,
-        allow_capped_collect_rows=a.allow_capped_collect_rows,
+        allow_capped_collect_rows=a.allow_capped_collect_rows, pack_window=a.pack_window_rows,
         snapshot_updates=parse_snapshot_updates(a.snapshot_updates),
         optimizer_hparams_source=a.optimizer_hparams_source, matrix_lr_multiplier=a.matrix_lr_multiplier,
         matrix_weight_decay=a.matrix_weight_decay, aux_weight_decay=a.aux_weight_decay,
@@ -364,6 +364,8 @@ RUN_CONFIG_EXEMPT = frozenset({
 ADDED_SINCE_PINNING = {"init_optimizer_state": "fresh",
                        "matrix_optimizer_scope": "default", "adopt_checkpoint_optimizer_hparams": False,
                        "allow_capped_collect_rows": False, "snapshot_updates": None, "collect_from": None,
+                       # Every run before --pack-window-rows held its window unpacked.
+                       "pack_window_rows": False,
                        "optimizer_hparams_source": "trainer", "matrix_lr_multiplier": None,
                        "matrix_weight_decay": None, "aux_weight_decay": None, "aurora_pp_iterations": None,
                        "aurora_pp_beta": None, "aurora_polar_steps": None, "aurora_polar_method": None,
@@ -849,6 +851,10 @@ def _common(p: argparse.ArgumentParser) -> None:
     t.add_argument("--allow-capped-collect-rows", action="store_true",
                    help="train on rows from collects whose evaluator cap could absorb search leaves (default: "
                         "refused; when allowed the phase records trained_on_capped_rows)")
+    t.add_argument("--pack-window-rows", action="store_true",
+                   help="hold the train window's x / legal_mask bit-packed in host RAM (about 6.8 KB/row instead "
+                        "of 28 KB): the input encoding's declared binary planes are verified 0/1 on every row "
+                        "(a row that is not is refused), and each served batch is rebuilt bit-identically")
     t.add_argument("--snapshot-updates", default=None, metavar="N[,N...]",
                    help="exact-once schedule: after these optimizer update counts of each phase write "
                         "train/snapshots/step_<N>/ (weights-only model.pt + metrics.json); strictly increasing, "
