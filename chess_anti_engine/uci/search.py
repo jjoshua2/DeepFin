@@ -504,10 +504,18 @@ class _ChunkLog:
         self.tail: collections.deque[_ChunkRecord] = collections.deque(maxlen=_CHUNK_LOG_TAIL)
         self.longest: _ChunkRecord | None = None
         self.at_deadline: _ChunkRecord | None = None
+        # Chunks run on the classic path for a restricted (`searchmoves` /
+        # mate-hunt) search, whatever is installed (Codex P2 on #1801).
+        self.n_restricted = 0
+        # The search reached its own stop-reason reset: a terminal / mate /
+        # tablebase shortcut returns before it, and `last_stop_reason` is then
+        # the previous search's (Codex P3 on #1801).
+        self.searched = False
         self._expires_at = expires_at
 
-    def append(self, rec: _ChunkRecord) -> None:
+    def append(self, rec: _ChunkRecord, *, restricted: bool = False) -> None:
         self.n += 1
+        self.n_restricted += int(restricted)
         if len(self.head) < _CHUNK_LOG_HEAD:
             self.head.append(rec)
         else:
@@ -559,8 +567,15 @@ def chunk_debug_line(
     last `_CHUNK_LOG_TAIL`, with ``...`` where ``elided`` chunks were dropped,
     so the line stays bounded. ``at_deadline`` is ``none`` with no deadline or
     one that had not passed by ``end_ms``; ``at_stop`` is ``none`` without a
-    `stop`. ``path``: the search path (`SearchWorker.realized_search_path`).
+    `stop`. ``path``: the path the chunks ran on -- the installed one
+    (`SearchWorker.realized_search_path`), ``gumbel`` when every chunk was a
+    restricted classic one, ``<installed>+gumbel`` when some were. ``reason``
+    is ``none`` for a search that returned before its stop-reason reset.
     """
+    if log.n_restricted and path != "gumbel":
+        path = "gumbel" if log.n_restricted == log.n else f"{path or 'none'}+gumbel"
+    if not log.searched:
+        reason = None
     origin = deadline.started_at
     expires = deadline.expires_at
     passed = expires if expires is not None and expires <= now else None
@@ -5005,6 +5020,8 @@ class SearchWorker:
         self._last_pv_info_note = None
         self._drawing_escape_uci = None
         self.last_stop_reason = None
+        if chunk_log is not None:
+            chunk_log.searched = True
         # When (ms, nodes) a clocked go first saw its root proven (#1747).
         self.root_proven_at = None
         self._pool_search_counts = PoolSearchCounts()
@@ -5135,6 +5152,7 @@ class SearchWorker:
                     break
 
             _chunk_pred_ms = None if chunk_log is None else self._predict_chunk_ms(int(chunk))
+            _chunk_restricted = allowed_root_indices is not None
             _chunk_t0 = time.monotonic()
             _footprint_before = self._tree_footprint_bytes()
             _visits_before = self._root_visit_snapshot()
@@ -5165,7 +5183,8 @@ class SearchWorker:
                 _witness_grown = self._root_visits_added(_visits_before)
                 if chunk_log is not None:
                     chunk_log.append(_ChunkRecord(_chunk_t0, time.monotonic(), int(chunk),
-                                                  int(_witness_grown), _chunk_pred_ms))
+                                                  int(_witness_grown), _chunk_pred_ms),
+                                     restricted=_chunk_restricted)
                 if mate_hunt is not None:
                     allowed_root_indices = self._park_mate_hunt(board, mate_hunt)
                     if mate_hunt.lost:  # as after a normal chunk (below)
@@ -5216,7 +5235,8 @@ class SearchWorker:
                 raise
             if chunk_log is not None:
                 chunk_log.append(_ChunkRecord(_chunk_t0, time.monotonic(), int(chunk),
-                                              int(completed), _chunk_pred_ms))
+                                              int(completed), _chunk_pred_ms),
+                                 restricted=_chunk_restricted)
             if mate_hunt is not None:
                 allowed_root_indices = self._park_mate_hunt(board, mate_hunt)
                 if mate_hunt.lost:

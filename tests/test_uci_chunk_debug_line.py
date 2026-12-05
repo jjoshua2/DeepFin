@@ -73,6 +73,7 @@ def _records(origin: float, deadline: Deadline) -> _ChunkLog:
     def at(ms: float) -> float:
         return origin + ms / 1000.0
     log = _ChunkLog(deadline.expires_at)
+    log.searched = True
     for rec in (
         _ChunkRecord(at(5), at(25), 64, 64, 20.0),
         _ChunkRecord(at(26), at(60), 128, 128, None),
@@ -150,6 +151,7 @@ def test_the_log_and_the_line_stay_bounded_on_a_long_search() -> None:
     # chunk 7,000 is the longest (elided too).
     deadline = Deadline(5000, now=origin)
     log = _ChunkLog(deadline.expires_at)
+    log.searched = True
     t = origin
     for k in range(n):
         start = origin + k * 0.001 + 0.0001 + (0.049 if k > 7000 else 0.0)
@@ -394,3 +396,48 @@ def test_a_silenced_searchs_line_goes_to_stderr_marked_late(
     assert float(f["mono_ms"]) > 0.0
     assert int(f["n"]) >= 1
     assert float(f["end_ms"]) > float(f["deadline_ms"])
+
+
+def test_the_path_names_the_classic_chunks_a_restricted_search_ran() -> None:
+    """Codex P2 on #1801: with a pucv chunker installed, a `searchmoves` go
+    runs classic Gumbel chunks; the line says so instead of the installed path."""
+    from tests.test_native_search_boundaries import _puct_config, _puct_worker
+
+    worker = _puct_worker(_SpreadEvaluator(), _puct_config())
+    try:
+        set_uci_debug(True)
+        worker.run(chess.Board(), stop_event=threading.Event(), deadline=Deadline(None),
+                   max_nodes=24, optimum_ms=None)
+        assert _fields(worker.take_chunk_debug_line() or "")["path"] == "pucv"
+        worker.reset_tree()
+        worker.run(chess.Board(), stop_event=threading.Event(), deadline=Deadline(None),
+                   max_nodes=24, optimum_ms=None, root_moves=("e2e4", "d2d4"))
+        assert _fields(worker.take_chunk_debug_line() or "")["path"] == "gumbel"
+    finally:
+        worker.close()
+    log = _ChunkLog(None)
+    log.append(_ChunkRecord(0.0, 0.001, 16, 16, None))
+    log.append(_ChunkRecord(0.002, 0.003, 16, 16, None), restricted=True)
+    f = _fields(chunk_debug_line(log, Deadline(None, now=0.0), stop_at=None, now=0.004,
+                                 reason=None, path="pucv"))
+    assert f["path"] == "pucv+gumbel"
+
+
+def test_a_shortcut_search_never_reports_the_previous_searchs_reason() -> None:
+    """Codex P3 on #1801: a terminal root returns before the search's own
+    stop-reason reset; its line must not carry the previous search's reason."""
+    worker = _worker(chunk=64)
+    try:
+        set_uci_debug(True)
+        worker.run(chess.Board(), stop_event=threading.Event(), deadline=Deadline(None),
+                   max_nodes=64, optimum_ms=None)
+        assert _fields(worker.take_chunk_debug_line() or "")["reason"] == "max_nodes"
+        mated = chess.Board("rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3")
+        assert mated.is_checkmate()
+        worker.run(mated, stop_event=threading.Event(), deadline=Deadline(None),
+                   max_nodes=64, optimum_ms=None)
+        f = _fields(worker.take_chunk_debug_line() or "")
+    finally:
+        worker.close()
+    assert f["n"] == "0"
+    assert f["reason"] == "none"
