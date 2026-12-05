@@ -211,7 +211,10 @@ Fathom's tables are process-global, so `_tb_ext` is a process-wide singleton:
   `debug: tb_shortcut` line before its answer (#1789). A search thread the
   watchdog (or the next go's park) has silenced writes that line to stderr
   instead, marked `late=1 mono_ms=<system monotonic clock>`, so a cold overrun
-  is still measured and stdout gets nothing after the go's bestmove. The C
+  is still measured and stdout gets nothing after the go's bestmove. That
+  write can neither raise nor block the thread (it still owns the worker): no
+  stderr is a skip, a full pipe is skipped by a zero-timeout `select`, and the
+  write runs on a daemon thread waited at most 50 ms. The C
   numbers are collected on every root probe, debug on or off (three clock
   reads and two `getrusage` calls, about 2-4 us against a 0.1-4.5 ms warm
   probe); only the line is gated on `debug on`.

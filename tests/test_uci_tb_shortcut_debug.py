@@ -10,8 +10,11 @@ the real C timing entry and the committed 3-man fixture, so all of it runs in CI
 """
 from __future__ import annotations
 
+import contextlib
+import os
 import re
 import sys
+import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -314,3 +317,122 @@ def test_a_refusal_never_reports_the_previous_probes_numbers() -> None:
     with pytest.raises(ValueError, match="malformed FEN"):
         _tb_ext.probe_root_fen("not a fen")
     assert _tb_ext.last_root_probe_stats() == (0, 0, 0, 0, 0)
+    # The CBoard entry (unused by the search, which probes by FEN) resets too.
+    assert _tb_ext.probe_root_fen("8/8/8/4k3/8/8/8/KR6 w - - 0 1")
+    with pytest.raises(TypeError, match="expected a CBoard"):
+        _tb_ext.probe_root(object())  # pyright: ignore[reportArgumentType]
+    assert _tb_ext.last_root_probe_stats() == (0, 0, 0, 0, 0)
+
+
+def _full_pipe() -> tuple[int, int]:
+    """A pipe nobody reads, filled until a write would block."""
+    r, w = os.pipe()
+    os.set_blocking(w, False)
+    with contextlib.suppress(BlockingIOError):
+        while True:
+            os.write(w, b"x" * 65536)
+    os.set_blocking(w, True)
+    return r, w
+
+
+def test_a_late_line_never_raises_without_stderr(monkeypatch) -> None:
+    """Review E on #1792: fd 2 closed at launch gives `sys.stderr = None`;
+    the late write must not raise into the search (a counted fallback)."""
+    from chess_anti_engine.uci.search import _report_shortcut_line
+
+    monkeypatch.setattr(sys, "stderr", None)
+    _report_shortcut_line(lambda _ln: False, _LINE + " outcome=answered")
+
+
+def test_a_late_line_never_blocks_on_a_full_stderr_pipe(monkeypatch) -> None:
+    """Review E on #1792: an undrained, full stderr pipe must not wedge the
+    silenced thread that still owns the worker -- the write is skipped."""
+    from chess_anti_engine.uci.search import _report_shortcut_line
+
+    r, w = _full_pipe()
+    stream = os.fdopen(w, "w")
+    try:
+        monkeypatch.setattr(sys, "stderr", stream)
+        t0 = time.monotonic()
+        _report_shortcut_line(lambda _ln: False, _LINE + " outcome=answered")
+        assert time.monotonic() - t0 < 0.5
+    finally:
+        monkeypatch.undo()
+        os.close(r)  # the reader goes first: a pending flush then fails, never blocks
+        with contextlib.suppress(OSError):
+            stream.close()
+
+
+def test_a_late_line_never_blocks_on_a_write_that_hangs(monkeypatch) -> None:
+    """`select` promises about one pipe page, not what the stream buffered:
+    a write that blocks anyway is abandoned after the bound."""
+    from chess_anti_engine.uci.search import _report_shortcut_line
+
+    release = threading.Event()
+
+    class _Hangs:
+        def write(self, _text: str) -> int:
+            release.wait(10)
+            return 0
+
+        def flush(self) -> None:
+            pass
+
+    monkeypatch.setattr(sys, "stderr", _Hangs())
+    t0 = time.monotonic()
+    try:
+        _report_shortcut_line(lambda _ln: False, _LINE + " outcome=answered")
+        assert time.monotonic() - t0 < 0.5
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize("stderr_kind", ["none", "full_pipe"])
+def test_a_silenced_search_is_free_whatever_stderr_is(capture, timed_c, monkeypatch, stderr_kind) -> None:
+    """End to end (E's repro, with stderr gone or full): the probe outlasts
+    `go movetime 50`, the watchdog answers, the probe returns, and the search
+    thread is free within a bound; the next go is answered by a search, not a
+    fallback."""
+    timed_c.delay_s = 0.4
+    r = w = None
+    stream = None
+    if stderr_kind == "none":
+        monkeypatch.setattr(sys, "stderr", None)
+    else:
+        r, w = _full_pipe()
+        stream = os.fdopen(w, "w")
+        monkeypatch.setattr(sys, "stderr", stream)
+    engine, _ = _engine()
+    try:
+        engine.dispatch(CmdSetOption(name="SyzygyPath", value="stub-tables"))
+        engine.dispatch(CmdSetOption(name="MoveOverheadMs", value="30"))
+        set_uci_debug(True)
+        engine.dispatch(parse_command(f"position fen {_KRK_FEN}"))
+        engine.dispatch(parse_command("go movetime 50"))
+        assert capture.wait_bestmoves(1)
+        deadline = time.monotonic() + 5.0
+        while timed_c.returned < 1 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        t0 = time.monotonic()
+        thread = engine._search_thread
+        if thread is not None:
+            thread.join(2.0)
+            assert not thread.is_alive(), "the silenced search thread is stuck"
+        assert time.monotonic() - t0 < 2.0
+        timed_c.delay_s = 0.0
+        engine.dispatch(parse_command("go nodes 16"))
+        assert capture.wait_bestmoves(2)
+    finally:
+        engine.close()
+        monkeypatch.undo()
+        if r is not None:
+            os.close(r)
+        if stream is not None:
+            with contextlib.suppress(OSError):
+                stream.close()
+    text = capture.text()
+    assert "search failed" not in text
+    second = text.split("bestmove ", 2)[2] if text.count("bestmove ") >= 2 else ""
+    assert second, text
+    after_first = text[text.index("bestmove ") :]
+    assert "bestmove_fallback_used" not in after_first.split("\n", 1)[1], text

@@ -11,6 +11,7 @@ and makes the v2 multi-GPU swap a local change.
 from __future__ import annotations
 
 import dataclasses
+import select
 import sys
 import threading
 from dataclasses import dataclass
@@ -6687,13 +6688,56 @@ def _report_shortcut_line(notice: Callable[[str], object], line: str) -> None:
 
 def _report_late_shortcut_line(line: str) -> None:
     """Write a `tb_shortcut` line that may no longer reach stdout to stderr,
-    marked ``late=1 mono_ms=<time.monotonic()>``."""
+    marked ``late=1 mono_ms=<time.monotonic()>``, through the bounded writer:
+    the caller is a silenced search thread or a shortcut helper that still
+    holds the engine's probe reservation, and neither may raise or block."""
     if not uci_debug_enabled():
         return
+    _stderr_line_bounded(f"{line} late=1 mono_ms={time.monotonic() * 1000.0:.3f}")
+
+
+# `_stderr_line_bounded`: how long the writing thread (a silenced search thread
+# that still owns the worker) may wait on the write, and the longest line.
+_LATE_WRITE_LIMIT_S = 0.05
+_LATE_LINE_MAX_CHARS = 1000
+
+
+def _stderr_line_bounded(line: str) -> None:
+    """One diagnostic line on stderr that can neither raise nor block its
+    caller (review E on #1792; the `__main__._stderr_note` pattern, #1757):
+    no stderr (None, fd 2 closed at launch) or an unknown writability -> skip;
+    `select` with timeout 0 as a fast skip when the pipe is full (nobody
+    drains it); the write itself on a daemon thread waited at most
+    `_LATE_WRITE_LIMIT_S` (select promises about one pipe page, not what the
+    stream already buffered); every exception swallowed. The line may be
+    lost; the worker never is."""
     try:
-        sys.stderr.write(f"{line} late=1 mono_ms={time.monotonic() * 1000.0:.3f}\n")
-        sys.stderr.flush()
-    except (OSError, ValueError):  # a closed or broken stderr: the line is lost, nothing else
+        stream = sys.stderr
+        if stream is None:
+            return
+        if len(line) > _LATE_LINE_MAX_CHARS:
+            line = line[:_LATE_LINE_MAX_CHARS]
+        try:
+            fd = stream.fileno()
+        except (AttributeError, OSError, ValueError):
+            fd = None  # not a real file (a test's stand-in): writes cannot block
+        if fd is not None:
+            try:
+                _r, w, _x = select.select([], [fd], [], 0.0)
+            except (OSError, ValueError):
+                return  # writability unknown (Windows pipes): no possibly unbounded write
+            if not w:
+                return
+
+        def write() -> None:
+            with contextlib.suppress(BaseException):
+                stream.write(line + "\n")
+                stream.flush()
+
+        t = threading.Thread(target=write, daemon=True, name="uci-late-stderr")
+        t.start()
+        t.join(_LATE_WRITE_LIMIT_S)
+    except Exception:  # the line is lost, nothing else
         pass
 
 
