@@ -82,6 +82,7 @@ from .engine import (
     print_lock_held,
     stdout_progress,
     stdout_stuck,
+    walkers_retired_note,
 )
 from . import startup_progress, wedge
 from .device_guard import DegradingMultiGPUDispatcher, find_degrade_source
@@ -1587,10 +1588,10 @@ def _build_parser() -> argparse.ArgumentParser:
   # Explicit values > 1 select the PUCT walker pool with virtual loss,
   # without sequential-halving semantics. UCI Threads does not select this route.
     p.add_argument("--walkers", type=int, default=1,
-                   help="search walkers (UCI option SearchWalkers): 1 = classic Gumbel, the "
-                        "validated tournament search (default); >1 = PUCT walker pool, where "
-                        "most tuned Gumbel knobs are inert. The UCI `Threads` option never "
-                        "changes this.")
+                   help="search walkers (UCI option SearchWalkers). Accepted for existing "
+                        "configs; any value runs as 1 walker, the classic Gumbel path (the "
+                        "multi-walker pool was 16-24x slower on one GPU, #1786). UseVL is the "
+                        "batched-PUCT path.")
     p.add_argument("--vloss-weight", type=int, default=PLAY_SEARCH_VLOSS_WEIGHT,
                    help="virtual-loss weight, walker AND classic-Gumbel modes "
                         f"(default: {PLAY_SEARCH_VLOSS_WEIGHT}, lc0 default)")
@@ -1875,6 +1876,16 @@ def _refuse_out_of_range_startup_value(
     )
 
 
+def _startup_walkers(n: int) -> int:
+    """``--walkers`` above 1 runs as 1 (#1786), said once on stderr (stdout is
+    not ready for UCI text at startup)."""
+    if n <= 1:
+        return n
+    print("deepfin: " + walkers_retired_note(n, "--walkers").removeprefix("info string "),
+          file=sys.stderr, flush=True)
+    return 1
+
+
 def _clamp_startup_spin(name: str, flag: str, raw: int) -> int:
     """A CLI value for spin option ``name``, clamped to its advertised range.
 
@@ -1909,7 +1920,7 @@ def _startup_engine_options(
     rather than an error.
     """
     options = EngineOptions(
-        search_walkers=_clamp_startup_spin("SearchWalkers", "--walkers", args.walkers),
+        search_walkers=_startup_walkers(_clamp_startup_spin("SearchWalkers", "--walkers", args.walkers)),
         leaf_gather=_clamp_startup_spin("LeafGather", "--walker-gather", args.walker_gather),
         use_multi_gpu_pucv=restore_multi_gpu_pucv,
         pucv_pending_mode=str(args.pucv_pending_mode),

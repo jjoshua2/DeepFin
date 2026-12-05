@@ -2723,8 +2723,7 @@ class Engine:
         _println(
             f"info string Threads set to {n} — NO EFFECT on the search: the "
             f"search path is path={self._worker.realized_search_path()} "
-            f"(SearchWalkers={self._options.search_walkers}); walker count is set "
-            "only by SearchWalkers / --walkers"
+            "(one walker; SearchWalkers above 1 also runs as 1, #1786)"
         )
 
     @staticmethod
@@ -2756,16 +2755,23 @@ class Engine:
         return True
 
     def _set_search_walkers(self, value: str) -> None:
-        """`SearchWalkers` (operator-only): 1 = classic Gumbel, >1 = PUCT walker pool.
+        """`SearchWalkers`: accepted for GUIs and configs that send it; any value
+        above 1 runs as 1 walker, the classic Gumbel path (#1786).
 
-        This is the ONLY setoption that selects between those two paths. It used
-        to be `Threads`, which every GUI sends from its own concurrency setting,
-        so a routine `Threads 8` silently moved a tournament engine off the
-        validated Gumbel search onto a pool where most tuned knobs are inert.
+        The PUCT walker pool it used to select was 16-24x slower than one walker
+        on a GPU, and a re-tuned pool would still be a slower twin of `UseVL`
+        (the batched PUCT path), so the option no longer reaches it. Said once,
+        out loud: an accepted and silently ignored value is this repo's
+        signature defect.
         """
         n = self._parse_clamped_int(value, "SearchWalkers")
         if n is None:
             return
+        if n > 1:
+            _println(walkers_retired_note(n, "SearchWalkers"))
+            n = 1
+            if self._options.search_walkers == 1:
+                return
         old_walkers = self._options.search_walkers
         if n == old_walkers:
             self._unchanged("SearchWalkers", n)
@@ -5200,6 +5206,16 @@ def _fit_movetime_limits(args: GoArgs, limits: SearchLimits) -> SearchLimits:
     if limits.deadline_ms > latest:
         return replace(limits, deadline_ms=latest)
     return limits
+
+
+def walkers_retired_note(n: int, name: str) -> str:
+    """The one line said when `SearchWalkers` / `--walkers` asks for more than
+    one walker (#1786): accepted, run as 1."""
+    return (
+        f"info string {name} {n} accepted; running 1 walker (classic Gumbel): the "
+        "multi-walker pool is retired on one GPU (16-24x slower than 1 walker, "
+        "#1786); UseVL is the batched-PUCT path"
+    )
 
 
 def _fresh_eval_budget_s(deadline: Deadline) -> float | None:
