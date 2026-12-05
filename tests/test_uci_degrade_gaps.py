@@ -22,6 +22,7 @@ from typing import Any
 import chess
 import numpy as np
 import pytest
+import torch
 
 import chess_anti_engine.uci.engine as engine_module
 from chess_anti_engine.inference import DirectGPUEvaluator
@@ -548,10 +549,20 @@ def test_a_primary_stall_on_the_root_eval_moves_root_evals_to_the_pool(out) -> N
         worker.close()
 
 
-def test_guarded_primary_searchmoves_is_identical_to_the_unguarded_search() -> None:
-    """The healthy path: a ``searchmoves`` chunk through the guard (copying
-    entry, primary's batch cap as the leaf cap) visits exactly as the direct
-    primary does."""
+# A fixed seed: the two arms evaluate differently (#1788). The unguarded search
+# calls the primary's bf16 legal-policy and in-place paths; the guard exposes
+# only the synchronous fp32 `evaluate_encoded`. Same leaf cap, same shape, but
+# values that differ at bf16 rounding, so a net with two allowed root moves
+# near-tied at that precision keeps a different one in sequential halving. An
+# unseeded `_model()` drew such a net about 1 run in 100 (CI failed on PR
+# #1775's merge head); with `torch.manual_seed`, 2 of seeds 0-299 do (275, 294),
+# every time. Seed 0 is not near-tied.
+_GUARD_SEED = 0
+_GUARD_NEAR_TIED_SEED = 275
+
+
+def _guarded_vs_unguarded_visits(seed: int) -> list[list[tuple[int, int]]]:
+    torch.manual_seed(seed)
     model = _model()
 
     def worker() -> SearchWorker:
@@ -583,8 +594,29 @@ def test_guarded_primary_searchmoves_is_identical_to_the_unguarded_search() -> N
             runner.close(1.0)
         finally:
             w.close()
+    return results
+
+
+def test_guarded_primary_searchmoves_is_identical_to_the_unguarded_search() -> None:
+    """The healthy path: a ``searchmoves`` chunk through the guard (copying
+    entry, primary's batch cap as the leaf cap) has the unguarded search's
+    shape, and on a net with no bf16-level near-tie between allowed root moves
+    (the fixed seed) visits exactly as the direct primary does."""
+    results = _guarded_vs_unguarded_visits(_GUARD_SEED)
     assert results[0] == results[1]
     assert sum(v for _, v in results[0]) > 0
+
+
+def test_a_near_tied_net_is_why_the_guarded_search_may_differ() -> None:
+    """Pins #1788's mechanism: on a net whose allowed root moves are near-tied
+    at bf16 precision, the guard's fp32 path keeps a different move in
+    sequential halving -- the same visit counts, permuted, the same total. If
+    this starts passing as equal (the guard gained the bf16 path, or the net
+    init changed), the comment above needs a new example, not a looser test."""
+    unguarded, guarded = _guarded_vs_unguarded_visits(_GUARD_NEAR_TIED_SEED)
+    assert unguarded != guarded
+    assert [a for a, _ in unguarded] == [a for a, _ in guarded]
+    assert sorted(v for _, v in unguarded) == sorted(v for _, v in guarded)
 
 
 # ── 5. self-check ───────────────────────────────────────────────────────────
