@@ -79,6 +79,10 @@ def test_go_wtime_1_on_a_resent_position_answers_from_its_prior(out) -> None:
         engine.dispatch(parse_command("position startpos"))
         engine.dispatch(parse_command("go nodes 4"))
         assert len(out.wait_bestmoves(1)) == 1
+        # The bestmove is printed before the search thread exits; a go that
+        # arrives first finds the worker busy and, with 1 ms on the clock,
+        # cannot wait for it (CI flake on #1807). Join it first.
+        engine._wait_for_search()
         start = len(out.lines)
         engine.dispatch(parse_command("position startpos"))
         engine.dispatch(parse_command("go wtime 1 btime 1 winc 0 binc 0"))
