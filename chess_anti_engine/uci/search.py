@@ -3517,17 +3517,23 @@ class SearchWorker:
         allowed = _allowed_root_indices(board, searchmoves)
         if allowed is not None and not allowed:
             return None
-        screen = self._tb_screen
-        if screen is not None and screen.matches(board):
-            # The give-up screen (#1795): never a move it has shown to drop
-            # the root's tablebase class; one it has shown to keep it, if any.
-            legal = [m.uci() for m in board.legal_moves
-                     if allowed is None or int(move_to_index(m, board)) in allowed]
-            kept, why = screen.restrict(board, legal)
-            if why != "none":
-                allowed = {int(move_to_index(chess.Move.from_uci(u), board)) for u in kept}
-        move = self._unsearched_root_move(board, allowed)
+        move = self._unsearched_root_move(board, self._screen_allowed(board, allowed))
         return move.uci() if move is not None else None
+
+    def _screen_allowed(self, board: chess.Board, allowed: set[int] | None) -> set[int] | None:
+        """``allowed`` narrowed by the give-up screen of ``board`` (#1795):
+        its keeping moves when it knows one, else every move it has not
+        refuted; unchanged without a screen of ``board``, or when it has
+        refuted every allowed move (`TbScreen.restrict`)."""
+        screen = self._tb_screen
+        if screen is None or not screen.matches(board):
+            return allowed
+        legal = [m.uci() for m in board.legal_moves
+                 if allowed is None or int(move_to_index(m, board)) in allowed]
+        kept, why = screen.restrict(board, legal)
+        if why == "none":
+            return allowed
+        return {int(move_to_index(chess.Move.from_uci(u), board)) for u in kept}
 
     def _unsearched_root_move(
         self, board: chess.Board, allowed_root_indices: set[int] | None,
@@ -3813,7 +3819,7 @@ class SearchWorker:
         self._root_pol_logits = self._root_wdl_logits = None
         self._root_pol_key = None
         self._ensure_root_eval_cached(board, None)
-        move = self._unsearched_root_move(board, allowed)
+        move = self._unsearched_root_move(board, self._screen_allowed(board, allowed))
         return move.uci() if move is not None else None
 
     def _drop_pool_root_if_support_differs(self, board: chess.Board) -> None:

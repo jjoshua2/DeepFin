@@ -1957,6 +1957,7 @@ class Engine:
         thread may own the evaluator."""
         first = self._board_tier_move(board, searchmoves, tb_timeout_s=tb_timeout_s)
         if first is not None:
+            self._note_tb_screen(board, first[1], first[0])  # exact answers: noted, not narrowed
             return first
         tiers: list[tuple[str, str, dict[str, object]]] = [
             ("tree", "tree_root_bestmove", {}) if live_tree
@@ -1984,11 +1985,30 @@ class Engine:
                 self._note_tb_screen(board, source, candidate)
                 return candidate, source
         # One forward pass on THIS board, no search, beats a square-order move.
+        # Neither it nor the square-order move may play what the give-up
+        # screen refuted while an unrefuted move remains (#1795, review E F1).
+        unrefuted = self._tb_screen_unrefuted(board, searchmoves)
         if fresh_eval is not None:
             fresh = fresh_eval()
-            if isinstance(fresh, str) and _is_playable_fallback(board, fresh, searchmoves):
+            if (isinstance(fresh, str) and _is_playable_fallback(board, fresh, searchmoves)
+                    and (not unrefuted or fresh in unrefuted)):
+                self._note_tb_screen(board, "fresh_root_eval", fresh)
                 return fresh, "fresh_root_eval"
-        return _legal_fallback_move(board, searchmoves), "first_legal"
+        move = _legal_fallback_move(board, searchmoves, prefer=unrefuted)
+        self._note_tb_screen(board, "first_legal", move)
+        return move, "first_legal"
+
+    def _tb_screen_unrefuted(self, board: chess.Board, searchmoves: tuple[str, ...]) -> list[str]:
+        """The legal moves (inside ``searchmoves`` when given) the give-up
+        screen has not refuted, in legal-move order -- empty when it has
+        refuted none of them (nothing to steer) or all of them (its knowledge
+        cannot keep the class: the tiers answer as without a screen)."""
+        if not callable(getattr(self._worker, "tb_screen_refutes", None)):
+            return []
+        wanted = set(searchmoves)
+        legal = [m.uci() for m in board.legal_moves if not wanted or m.uci() in wanted]
+        rest = [m for m in legal if not self._tb_screen_refutes(board, m)]
+        return rest if 0 < len(rest) < len(legal) else []
 
     def _tb_screen_refutes(self, board: chess.Board, move: str) -> bool:
         """True when the worker's give-up screen (`tb_screen`, #1795) has
@@ -4095,10 +4115,14 @@ class Engine:
             stop.set()
         snap = self._pv_snapshot
         if (snap is not None and snap[0] == entry.board.fen()
-                and _is_playable_fallback(entry.board, snap[1], entry.searchmoves)):
+                and _is_playable_fallback(entry.board, snap[1], entry.searchmoves)
+                and not self._tb_screen_refutes(entry.board, snap[1])):
             # The ponderhit's seed (still unreplaced by a real-phase PV) is
-            # the finished ponder tree's searched answer, not a fallback.
+            # the finished ponder tree's searched answer, not a fallback. A
+            # PV move the give-up screen refuted gives way to the tiers
+            # (#1795), which apply the screen.
             move, source = snap[1], ("ponder_tree" if snap is self._ponder_seed else "last_pv")
+            self._note_tb_screen(entry.board, source, move)
         else:
             move, source = self._bestmove_fallback(
                 entry.board, entry.searchmoves, allow_fresh_eval=False,
@@ -5277,16 +5301,23 @@ def _is_playable_fallback(
     return not searchmoves or uci in searchmoves
 
 
-def _legal_fallback_move(board: chess.Board, searchmoves: tuple[str, ...]) -> str:
+def _legal_fallback_move(
+    board: chess.Board, searchmoves: tuple[str, ...], *, prefer: list[str] | None = None,
+) -> str:
     """Return a legal fallback that respects UCI ``searchmoves`` constraints:
     a move that mates at once if there is one (`unsearched_mate_in_one`, the
-    value-free part of the unsearched root answer), else the first legal one."""
+    value-free part of the unsearched root answer), else the first of
+    ``prefer`` that is legal there (the give-up screen's unrefuted moves,
+    #1795), else the first legal one."""
     try:
         mate = unsearched_mate_in_one(board, searchmoves)
     except Exception:
         mate = None
     if mate is not None:
         return mate
+    for uci in prefer or ():
+        if _is_playable_fallback(board, uci, searchmoves):
+            return uci
     if searchmoves:
         for uci in searchmoves:
             try:

@@ -1563,3 +1563,180 @@ def test_without_a_cached_prior_the_screens_keeping_move_answers(capture, held) 
     assert (move, source) == (screen.keeping[0], "tb_screen")
     assert _child_wdl(_HANG, move) == -2
     assert [ln for ln in lines if "tb_screen root=1" in ln and "source=tb_screen" in ln], lines
+
+
+# -- review E, F1: the fresh-eval and square-order tiers obey the screen too ------
+
+
+def _refutations_only(worker: SearchWorker) -> Any:
+    """A screen of `_HANG` that has refuted the rook-hanging moves and has
+    shown no keeping move yet (the cold case, part-way at the watchdog)."""
+    screen = _give_up(worker, _HANG)
+    screen.keeping = []
+    assert screen.refuted >= _HANGS
+    return screen
+
+
+def _screen_notes(capture: _Out) -> list[str]:
+    return [ln for ln in capture.text().splitlines() if ln.startswith("info string debug: tb_screen ")]
+
+
+def test_a_fresh_eval_answer_the_screen_refutes_gives_way(capture, held) -> None:
+    engine, worker = _engine()
+    board = chess.Board(_HANG)
+    try:
+        held.hold.set()
+        _refutations_only(worker)
+        assert worker.root_policy_bestmove(board) is None  # no cached prior
+        refuted = engine._unsearched_move(board, (), tb_timeout_s=0.0, live_tree=True,
+                                          fresh_eval=lambda: "c1c3")
+        kept = engine._unsearched_move(board, (), tb_timeout_s=0.0, live_tree=True,
+                                       fresh_eval=lambda: "a1b2")
+    finally:
+        held.release.set()
+        engine.close()
+    assert refuted[0] not in _HANGS, refuted
+    assert refuted[1] == "first_legal"
+    assert kept == ("a1b2", "fresh_root_eval")
+    notes = _screen_notes(capture)
+    assert any("keeping=0" in n and "source=first_legal" in n and f"move={refuted[0]}" in n for n in notes), notes
+    assert any("source=fresh_root_eval move=a1b2" in n for n in notes), notes
+
+
+def test_the_workers_fresh_eval_is_narrowed_by_the_screen(held, monkeypatch) -> None:
+    engine, worker = _engine()
+    board = chess.Board(_HANG)
+    try:
+        held.hold.set()
+        _refutations_only(worker)
+        monkeypatch.setattr(worker, "_root_policy_move", _rook_hanging_policy(board))
+        move = worker.fresh_root_policy_bestmove(board)
+    finally:
+        held.release.set()
+        engine.close()
+    assert move is not None
+    assert move not in _HANGS
+
+
+def test_the_square_order_move_skips_a_refuted_move(capture, held) -> None:
+    """`searchmoves c1c3 c1c8`: today's square-order answer is c1c3, which the
+    screen refuted; c1c8 is played."""
+    engine, worker = _engine()
+    board = chess.Board(_HANG)
+    try:
+        held.hold.set()
+        _refutations_only(worker)
+        got = engine._unsearched_move(board, ("c1c3", "c1c8"), tb_timeout_s=0.0, live_tree=True,
+                                      fresh_eval=None)
+    finally:
+        held.release.set()
+        engine.close()
+    assert engine_module._legal_fallback_move(board, ("c1c3", "c1c8")) == "c1c3"  # today's answer
+    assert got == ("c1c8", "first_legal")
+    assert any("source=first_legal move=c1c8" in n for n in _screen_notes(capture))
+
+
+def test_when_every_allowed_move_is_refuted_the_answer_is_todays_and_noted(capture, held) -> None:
+    """The corner: every move the go allows is refuted. The screen's knowledge
+    cannot keep the class with any of them, so it withholds nothing and the
+    tiers answer as without it -- and the note shows `keeping=0` with the
+    refutations, so a cell sees it. (For a whole won or drawn root this
+    cannot happen: its best child is on the same DTZ + clock sum. A screen
+    part-way with refutations only still has unknown moves, which are
+    played: the test above.)"""
+    engine, worker = _engine()
+    board = chess.Board(_HANG)
+    try:
+        held.hold.set()
+        _refutations_only(worker)
+        got = engine._unsearched_move(board, ("c1c3", "c1c4"), tb_timeout_s=0.0, live_tree=True,
+                                      fresh_eval=lambda: "c1c4")
+        square = engine._unsearched_move(board, ("c1c3", "c1c4"), tb_timeout_s=0.0, live_tree=True,
+                                         fresh_eval=None)
+    finally:
+        held.release.set()
+        engine.close()
+    assert got == ("c1c4", "fresh_root_eval")
+    assert square == ("c1c3", "first_legal")
+    notes = _screen_notes(capture)
+    assert any("keeping=0" in n and "source=first_legal move=c1c3" in n for n in notes), notes
+
+
+def test_a_lost_root_is_not_screened_and_the_answer_is_todays(capture, held) -> None:
+    lost = "8/8/8/4k3/8/8/8/KR6 b - - 0 1"
+    engine, worker = _engine()
+    board = chess.Board(lost)
+    try:
+        held.hold.set()
+        screen = _give_up(worker, lost)
+        got = engine._unsearched_move(board, (), tb_timeout_s=0.0, live_tree=True, fresh_eval=None)
+    finally:
+        held.release.set()
+        engine.close()
+    assert screen.root_status == -1
+    assert (screen.keeping, screen.refuted) == ([], set())
+    assert got == (engine_module._legal_fallback_move(board, ()), "first_legal")
+    assert any("root=-1" in n for n in _screen_notes(capture))
+
+
+def test_an_exact_board_tier_answer_on_a_screened_root_is_noted(capture, held) -> None:
+    """Once the given-up probe has returned, the table tier answers the
+    screened root exactly; the answer still carries its `tb_screen` note, so
+    every unsearched answer on a screened root is visible to a cell."""
+    engine, worker = _engine()
+    board = chess.Board(_HANG)
+    try:
+        held.hold.set()
+        _give_up(worker, _HANG)
+        held.release.set()
+        assert _wait_for(lambda: not engine._tb_probe_pending())
+        move, source = engine._unsearched_move(board, (), tb_timeout_s=None, live_tree=True, fresh_eval=None)
+    finally:
+        held.release.set()
+        engine.close()
+    assert source == "tablebase"
+    assert _child_wdl(_HANG, move) == -2
+    assert any(f"source=tablebase move={move}" in n for n in _screen_notes(capture))
+
+
+@pytest.mark.parametrize("pv_move", ["c1c3", "c1c8"])
+def test_the_watchdogs_pv_answer_obeys_the_screen(capture, held, monkeypatch, pv_move) -> None:
+    """The watchdog's `last_pv` answer (a published PV move of the stuck
+    search): one the screen refuted gives way to the tiers, which apply the
+    screen; one it did not is played, with its note."""
+    engine, worker = _engine(move_overhead_ms=0)
+    board = chess.Board(_HANG)
+    hang = threading.Event()
+    real_ensure = worker._ensure_root_eval_cached
+
+    def ensure_then_hang(b: chess.Board, tb_probe: Any) -> None:
+        real_ensure(b, tb_probe)
+        screen = worker._tb_screen
+        assert screen is not None
+        screen.done.wait(5)
+        engine._pv_snapshot = (b.fen(), pv_move)  # as a published PV line would
+        hang.wait(10)
+
+    monkeypatch.setattr(worker, "_ensure_root_eval_cached", ensure_then_hang)
+    monkeypatch.setattr(worker, "_root_policy_move", _rook_hanging_policy(board))
+    try:
+        held.hold.set()
+        engine.dispatch(parse_command(f"position fen {_HANG}"))
+        n0 = len(capture.text().splitlines())
+        engine.dispatch(parse_command("go movetime 300"))
+        assert _wait_for(lambda: len(capture.bestmoves()) == 1, 5)
+        lines = capture.text().splitlines()[n0:]
+    finally:
+        hang.set()
+        held.release.set()
+        engine.close()
+    best = capture.bestmoves()[-1]
+    notes = [ln for ln in lines if ln.startswith("info string debug: tb_screen ")]
+    if pv_move in _HANGS:
+        assert best not in _HANGS, lines
+        assert [ln for ln in lines if "source=root_policy" in ln], lines
+    else:
+        assert best == pv_move, lines
+        assert [ln for ln in notes if f"source=last_pv move={pv_move}" in ln], lines
+    assert _child_wdl(_HANG, best) == -2
+    assert notes, lines
