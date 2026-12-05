@@ -733,11 +733,16 @@ def _append_records_via_c(
     gumbel_diags: list[dict[str, float] | None],
     is_full_py: list[bool], sample_weights: list[float],
     diff_focus,
+    exact_draws: list[bool] | None = None,
 ) -> None:
-    """C-fast-path per-ply append (GIL released inside ``c_process_ply``)."""
+    """C-fast-path per-ply append (GIL released inside ``c_process_ply``).
+
+    ``exact_draws[j]``: row j's search value is a PROVEN draw (the search's
+    ``value_exact_draw_out``), so its stored search WDL is (0, 1, 0) (#1777)."""
     n = len(net_idxs)
     actions_arr = np.array(actions, dtype=np.int32)
     values_arr = np.array(values_list, dtype=np.float64)
+    exact_arr = np.zeros(n, dtype=np.uint8) if exact_draws is None else np.asarray(exact_draws, dtype=np.uint8)
     # All slots filled by _run_mcts_group above; cast for np.stack's strict ArrayLike protocol.
     probs_arr = np.stack(cast("list[np.ndarray]", probs_list)).astype(np.float32, copy=False)
     pol_logits_full = _expand_policy_logits_for_ply(pol_logits)
@@ -784,6 +789,7 @@ def _append_records_via_c(
         _SWDL_DRAW_MODE_TO_C[_search_wdl_draw_mode(state.game)],
         float(state.game.sf_wdl_cp_slope),
         float(state.game.sf_wdl_cp_draw_width),
+        exact_arr,
     )
     c_rel = c_result[12] if _want_rel else None
     (c_x, c_probs, c_wdl_net, c_wdl_search, c_priority,
@@ -893,6 +899,7 @@ def _append_records_via_python(
     masks_list: list[np.ndarray | None],
     is_full: np.ndarray, sample_weights: list[float],
     diff_focus,
+    exact_draws: list[bool] | None = None,
 ) -> None:
     """Python reference per-ply loop (only runs when C ply path is unavailable).
 
@@ -1032,6 +1039,8 @@ def _append_records_via_python(
             swdl_buf[0] = w_search
             swdl_buf[1] = d_raw
             swdl_buf[2] = rem - w_search
+        if exact_draws is not None and exact_draws[j]:
+            swdl_buf[:] = (0.0, 1.0, 0.0)  # a proven draw (#1777), as in C
         search_wdl_est = swdl_buf.copy()
         if not np.all(np.isfinite(search_wdl_est)):
             search_wdl_est = np.array([0.0, 1.0, 0.0], dtype=np.float32)
@@ -1150,6 +1159,9 @@ def run_network_turn(state: SelfplayState, net_idxs: list[int], *,
     gumbel_diags: list[dict[str, float] | None] = [None] * len(net_idxs)
     record_root_stats = bool(getattr(state.game, "record_root_stats", False))
     root_stats_list: list[RootSearchStats | None] = [None] * len(net_idxs)
+    # Rows whose search value is a PROVEN draw (#1777); the compiled search
+    # reports them (value_exact_draw_out), the Python search does not.
+    exact_draw_list: list[bool] = [False] * len(net_idxs)
 
     # Per-game action temperature based on each game's own ply count.  Pure
     # selfplay can keep exploration while SF-curriculum games stay sharp.
@@ -1241,6 +1253,7 @@ def run_network_turn(state: SelfplayState, net_idxs: list[int], *,
         root_stats_sub: list[RootSearchStats | None] | None = (
             [] if record_root_stats else None
         )
+        exact_sub: list[bool] = []
         if used_gumbel_c:
             # Map group indices to game-level root IDs for tree reuse.
             # SearchConfig.gumbel_tree_reuse=False hands the runner no carried
@@ -1271,6 +1284,7 @@ def run_network_turn(state: SelfplayState, net_idxs: list[int], *,
                     return_diagnostics=True,
                     witness_stop_fn=witness_stop_fn,
                     root_stats_out=root_stats_sub,
+                    value_exact_draw_out=exact_sub,
                     per_game_rng=None if game_rngs is None else [game_rngs[j] for j in group],
                     per_game_root_full_width=None if per_game_full is None else [per_game_full[j] for j in group],
                     **search_shape.runner_kwargs(),
@@ -1369,6 +1383,8 @@ def run_network_turn(state: SelfplayState, net_idxs: list[int], *,
             gumbel_diags[jj] = _refresh_gumbel_action_diag(diag_sub[local_j], p, int(a))
             if root_stats_sub is not None:
                 root_stats_list[jj] = root_stats_sub[local_j]
+            if exact_sub:
+                exact_draw_list[jj] = bool(exact_sub[local_j])
             # Advance tree root to chosen move's child for next-ply reuse
             if state.mcts_tree is not None:
                 game_idx = net_idxs[jj]
@@ -1411,6 +1427,7 @@ def run_network_turn(state: SelfplayState, net_idxs: list[int], *,
         masks_list = [masks_list[j] for j in keep]
         gumbel_diags = [gumbel_diags[j] for j in keep]
         root_stats_list = [root_stats_list[j] for j in keep]
+        exact_draw_list = [exact_draw_list[j] for j in keep]
         is_full_py, is_full = [is_full_py[j] for j in keep], is_full[keep]
         sample_weights = [sample_weights[j] for j in keep]
 
@@ -1447,6 +1464,7 @@ def run_network_turn(state: SelfplayState, net_idxs: list[int], *,
             gumbel_diags=gumbel_diags,
             is_full_py=is_full_py, sample_weights=sample_weights,
             diff_focus=diff_focus,
+            exact_draws=exact_draw_list,
         )
     else:
         _append_records_via_python(
@@ -1458,6 +1476,7 @@ def run_network_turn(state: SelfplayState, net_idxs: list[int], *,
             masks_list=masks_list,
             is_full=is_full, sample_weights=sample_weights,
             diff_focus=diff_focus,
+            exact_draws=exact_draw_list,
         )
     if records_before is not None:
         budgets = [full_sims if bool(f) else fast_sims for f in is_full_py]
