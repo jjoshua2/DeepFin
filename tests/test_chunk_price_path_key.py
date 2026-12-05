@@ -14,10 +14,14 @@ is now keyed by a serial stamped on the object the first time it is seen.
 """
 from __future__ import annotations
 
+import gc
 import threading
+from types import SimpleNamespace
 
 import chess
+import pytest
 
+from chess_anti_engine.inference_cache import EncodedEvalCache
 from chess_anti_engine.uci.search import (
     _TOPOLOGY_SERIAL_ATTR,
     SearchWorker,
@@ -95,3 +99,46 @@ def test_a_replacement_evaluator_never_inherits_the_price() -> None:
         assert worker._chunk_rate_topology() == before
     finally:
         worker.close()
+
+
+class _Ev:
+    def __init__(self) -> None:
+        self.payload = [0] * 4
+
+
+def test_an_evaluator_at_a_freed_ones_address_never_keeps_the_key() -> None:
+    """Review A on #1806 (F1): free the evaluator, allocate a new one, and when
+    it lands at the freed address the topology key must still change. An
+    ``id()`` key (main's code before #1806) keeps it every time the address is
+    reused. Asserted only on the tries where the address WAS reused; skipped,
+    not passed, if CPython reused none."""
+    reused = 0
+    for _ in range(200):
+        w = SimpleNamespace(_evaluator=_Ev(), _pucv=None, _pucv_pool=None, _rpg_pool=None,
+                            failed_pool_devices=lambda: ())
+        old_id = id(w._evaluator)
+        before = SearchWorker._chunk_rate_topology(w)  # type: ignore[arg-type]
+        w._evaluator = None
+        gc.collect()
+        w._evaluator = _Ev()
+        if id(w._evaluator) != old_id:
+            continue
+        reused += 1
+        assert SearchWorker._chunk_rate_topology(w) != before  # type: ignore[arg-type]
+    if reused == 0:
+        pytest.skip("no address was reused in 200 tries; the id()-reuse case did not occur")
+
+
+def test_a_wrapper_never_reports_its_inner_evaluators_serial() -> None:
+    """Review A on #1806 (F2): `EncodedEvalCache.__getattr__` forwards unknown
+    attributes to its inner evaluator, so reading the stamp with ``getattr``
+    would give a rebuilt cache around a stamped evaluator the inner's serial
+    (and the old price). The stamp is read from the object's own ``vars()``."""
+    inner = _SpreadEvaluator()
+    inner_serial = _topology_serial(inner)
+    source = SimpleNamespace(input_extra_features=(), input_history_encoding="none", policy_encoding="lc0_1858",
+                             use_dynamic_relations=False)
+    cache = EncodedEvalCache(inner, encoding_source=source)
+    assert getattr(cache, _TOPOLOGY_SERIAL_ATTR) == inner_serial  # the forwarding is real
+    assert _topology_serial(cache) != inner_serial
+    assert _topology_serial(EncodedEvalCache(inner, encoding_source=source)) not in {inner_serial, _topology_serial(cache)}
