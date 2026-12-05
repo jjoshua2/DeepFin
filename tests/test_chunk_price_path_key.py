@@ -117,14 +117,14 @@ def test_an_evaluator_at_a_freed_ones_address_never_keeps_the_key() -> None:
         w = SimpleNamespace(_evaluator=_Ev(), _pucv=None, _pucv_pool=None, _rpg_pool=None,
                             failed_pool_devices=lambda: ())
         old_id = id(w._evaluator)
-        before = SearchWorker._chunk_rate_topology(w)  # type: ignore[arg-type]
+        before = SearchWorker._chunk_rate_topology(w)  # pyright: ignore[reportArgumentType]
         w._evaluator = None
         gc.collect()
         w._evaluator = _Ev()
         if id(w._evaluator) != old_id:
             continue
         reused += 1
-        assert SearchWorker._chunk_rate_topology(w) != before  # type: ignore[arg-type]
+        assert SearchWorker._chunk_rate_topology(w) != before  # pyright: ignore[reportArgumentType]
     if reused == 0:
         pytest.skip("no address was reused in 200 tries; the id()-reuse case did not occur")
 
