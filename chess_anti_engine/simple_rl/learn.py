@@ -427,7 +427,10 @@ def search_value_wdl(q: np.ndarray, draw: np.ndarray) -> np.ndarray:
     return np.stack([(1.0 - d + q) / 2.0, d, (1.0 - d - q) / 2.0], axis=-1)
 
 
-def proven_draw_rows(search_wdl: Any, has_search_wdl: Any, n: int) -> np.ndarray:
+def proven_draw_rows(
+    search_wdl: Any, has_search_wdl: Any, n: int,
+    survivor_q: Any = None, has_survivor_q: Any = None,
+) -> np.ndarray:
     """Rows whose collect PROVED the search value a draw (#1777).
 
     Since #1777 the recorder stores such a row's search WDL as exactly
@@ -439,12 +442,24 @@ def proven_draw_rows(search_wdl: Any, has_search_wdl: Any, n: int) -> np.ndarray
     to equal channels, and an averaged zero is not a solved draw -- so such
     rows keep their encoding (the PR body and docs say how a reader can
     estimate them).
+
+    The triple is a proof only where the row's survivor statistics agree: a
+    real proven draw either carries a survivor Q of exactly 0 (the solved
+    child's Q is overridden to 0) or none at all (the exact-shortcut paths
+    withdraw them). A ``net_raw`` row whose net put float32 draw mass exactly
+    1.0 on the root also stores (0, 1, 0) -- its confidence clamp zeroes q --
+    whatever the search found; a nonzero survivor Q exposes it.
     """
     if search_wdl is None:
         return np.zeros(n, dtype=bool)
     w = np.asarray(search_wdl)
     has = np.asarray(has_search_wdl if has_search_wdl is not None else np.zeros(n), dtype=bool)
-    return has & (w[:, 0] == 0) & (w[:, 1] == 1) & (w[:, 2] == 0)
+    triple = has & (w[:, 0] == 0) & (w[:, 1] == 1) & (w[:, 2] == 0)
+    if survivor_q is None:
+        return triple
+    hsq = np.asarray(has_survivor_q if has_survivor_q is not None else np.zeros(n), dtype=bool)
+    sq = np.asarray(survivor_q, dtype=np.float64)
+    return triple & (~hsq | (sq == 0.0))
 
 
 PRIOR_MIX_CHUNK_ROWS = 8192
@@ -474,7 +489,8 @@ def prepare_targets(rows: dict[str, np.ndarray], settings: TrainSettings,
         wdl = np.asarray(out["search_wdl"], dtype=np.float32).copy() if "search_wdl" in out else np.zeros((n, 3), np.float32)
         # A proven draw keeps the collect's (0, 1, 0): rebuilt from q = 0 and
         # the net's draw guess it would become a W/L split again (#1777).
-        proven = proven_draw_rows(out.get("search_wdl"), out.get("has_search_wdl"), n)
+        proven = proven_draw_rows(out.get("search_wdl"), out.get("has_search_wdl"), n,
+                                  out.get("root_survivor_q"), out.get("has_root_survivor_q"))
         wdl[has & ~proven] = search_value_wdl(q[has & ~proven], draw[has & ~proven]).astype(np.float32)
         flag = np.asarray(out.get("has_search_wdl", np.zeros(n)), dtype=np.uint8).copy()
         flag[has] = 1

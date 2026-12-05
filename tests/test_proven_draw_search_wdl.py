@@ -10,8 +10,9 @@ Three layers, each observed, none read from source:
 * both per-ply recorders (C ``batch_process_ply`` and the Python twin) store
   (0, 1, 0) on a flagged row and leave every other row unchanged;
 * ``network_turn`` hands the search's flags to the recorder, end to end;
-* the simple-RL learner repairs rows from pools collected before the fix when
-  (and only when) the search value is trained.
+* the simple-RL learner's survivor-Q source keeps a proven draw's stored
+  (0, 1, 0) instead of rebuilding a split from q = 0 -- and infers nothing
+  for pools collected before the fix (equal float16 W and L are no proof).
 What the search PLAYS is unchanged: same policy, action and value.
 """
 from __future__ import annotations
@@ -36,6 +37,7 @@ from chess_anti_engine.selfplay.network_turn import (
     _append_records_via_c,
     _append_records_via_python,
 )
+from chess_anti_engine.mcts.gumbel_c import run_gumbel_root_many_c
 from chess_anti_engine.simple_rl.learn import TrainSettings, prepare_targets, proven_draw_rows
 from tests.test_repetition_draw_rule import (
     RULES,
@@ -143,6 +145,27 @@ def test_a_mate_in_one_root_is_not_reported() -> None:
     flags, res = _flags(board, _cfg(REPETITION_DRAW_IN_TREE_TWOFOLD, sims=64), evaluator=ZeroEval())
     assert res[1][0] == _idx(board, "a1a8")
     assert flags == [False]
+
+
+@requires_c
+def test_the_flag_describes_the_value_not_a_temperature_sampled_move() -> None:
+    """Codex P2 (gumbel_c): with runner temperature > 0 the returned action is
+    sampled, but the returned value is the survivor's. The flag follows the
+    value: the repro's survivor g8f6 is a solved repetition draw (value 0),
+    so the row is flagged whichever move was sampled."""
+    import dataclasses
+
+    board = _repro_board()
+    cfg = dataclasses.replace(_cfg(REPETITION_DRAW_ANY_TWOFOLD), temperature=50.0)
+    sampled_away = 0
+    for seed in range(24):
+        out: list[bool] = []
+        res = run_gumbel_root_many_c(None, [board], device="cpu", rng=np.random.default_rng(seed), cfg=cfg,
+                                     evaluator=MaterialEval(), vloss_weight=1, value_exact_draw_out=out)
+        assert res[2][0] == 0.0  # the survivor's value
+        assert out == [True], seed
+        sampled_away += int(res[1][0] != _idx(board, "g8f6"))
+    assert sampled_away > 0  # the trap is exercised: some draws sampled another move
 
 
 @requires_c
@@ -291,19 +314,30 @@ def _rows() -> dict[str, np.ndarray]:
     as a pool before the fix stored it (q = 0, the net's 0.0004 draw). Row 2:
     a float16 collision -- search value q = -2.1e-5, not a draw, whose W and L
     round to the same float16 (B's G1 example). Row 3: decisive. Row 4: no
-    search target."""
+    search target. Row 5: Codex P2 -- a net whose float32 draw is exactly 1.0
+    makes the net_raw recorder store (0, 1, 0) whatever the search found;
+    survivor q = 0.25 exposes it. Row 6: a near-certain but unproven draw.
+    Row 7: the triple with no search target. Row 8: a proven draw from an
+    exact shortcut, which withdraws its survivor statistics."""
     q = -2.1e-5
     d = 0.71875
     wdl = _f16([[0.0, 1.0, 0.0], [0.4998, 0.0004, 0.4998],
-                [(1 - d + q) / 2, d, (1 - d - q) / 2], [0.6, 0.1, 0.3], [0.45, 0.1, 0.45]])
+                [(1 - d + q) / 2, d, (1 - d - q) / 2], [0.6, 0.1, 0.3], [0.45, 0.1, 0.45],
+                [0.0, 1.0, 0.0], [0.0005, 0.999, 0.0005], [0.0, 1.0, 0.0], [0.0, 1.0, 0.0]])
     assert wdl[2, 0] == wdl[2, 2]  # the collision is real in float16
-    return {"x": np.zeros((5, 1), np.float32), "search_wdl": wdl,
-            "has_search_wdl": np.array([1, 1, 1, 1, 0], np.uint8),
-            "root_survivor_q": np.array([0.0, 0.0, q, 0.3, 0.0], np.float32),
-            "has_root_survivor_q": np.array([1, 1, 1, 1, 0], np.uint8),
+    assert wdl[6, 1] < 1.0
+    return {"x": np.zeros((9, 1), np.float32), "search_wdl": wdl,
+            "has_search_wdl": np.array([1, 1, 1, 1, 0, 1, 1, 0, 1], np.uint8),
+            "root_survivor_q": np.array([0.0, 0.0, q, 0.3, 0.0, 0.25, 0.0, 0.0, 0.0], np.float32),
+            "has_root_survivor_q": np.array([1, 1, 1, 1, 0, 1, 1, 0, 0], np.uint8),
             "root_net_wdl": np.array([[0.4998, 0.0004, 0.4998], [0.4998, 0.0004, 0.4998],
-                                      [0.14, d, 0.14], [0.5, 0.2, 0.3], [0.4, 0.2, 0.4]], np.float32),
-            "has_root_net_wdl": np.ones(5, np.uint8)}
+                                      [0.14, d, 0.14], [0.5, 0.2, 0.3], [0.4, 0.2, 0.4],
+                                      [0.0, 1.0, 0.0], [0.0005, 0.999, 0.0005], [0.4, 0.2, 0.4],
+                                      [0.4, 0.2, 0.4]], np.float32),
+            "has_root_net_wdl": np.ones(9, np.uint8)}
+
+
+_PROVEN = [True, False, False, False, False, False, False, False, True]
 
 
 def _settings(**kw: Any) -> TrainSettings:
@@ -312,8 +346,9 @@ def _settings(**kw: Any) -> TrainSettings:
 
 def test_only_the_stored_triple_counts_as_a_proof() -> None:
     rows = _rows()
-    np.testing.assert_array_equal(proven_draw_rows(rows["search_wdl"], rows["has_search_wdl"], 5),
-                                  [True, False, False, False, False])
+    got = proven_draw_rows(rows["search_wdl"], rows["has_search_wdl"], 9,
+                           rows["root_survivor_q"], rows["has_root_survivor_q"])
+    np.testing.assert_array_equal(got, _PROVEN)
 
 
 def test_the_stored_source_rewrites_nothing() -> None:
@@ -334,9 +369,13 @@ def test_the_survivor_source_keeps_a_proven_draw_and_rebuilds_the_rest(draw_sour
                                                 value_search_source="survivor_q", value_draw_source=draw_source))
     w = out["search_wdl"]
     np.testing.assert_array_equal(w[0], [0.0, 1.0, 0.0])  # the proof survives the rebuild
-    assert info["value_proven_draw_kept"] == 1
-    # Everything else is rebuilt from q exactly as before: the pre-fix row and
-    # the collision are NOT turned into draws.
-    for j in (1, 2, 3):
+    np.testing.assert_array_equal(w[8], [0.0, 1.0, 0.0])  # a shortcut's proof is never rebuilt
+    assert info["value_proven_draw_kept"] == 2
+    # Everything else is rebuilt from q exactly as before: the pre-fix row, the
+    # collision, the net-certain draw with q = 0.25 and the near-certain draw
+    # are NOT kept as draws.
+    expect5 = [0.25, 0.75, 0.0] if draw_source == "net" else [0.625, 0.0, 0.375]
+    np.testing.assert_allclose(w[5], expect5, atol=1e-6)
+    for j in (1, 2, 3, 6):
         assert w[j][1] < 1.0
         assert w[j][0] - w[j][2] == pytest.approx(float(rows["root_survivor_q"][j]), abs=1e-6)

@@ -1418,6 +1418,10 @@ def run_gumbel_root_many_c(
         # pruned-draw fallback played an on-board draw. Filled after step 4.
         value_exact_draw_out[:] = [False] * n_boards
     _pruned_draw_played: set[int] = set()
+    # The move whose child supplied each returned value (-1: the value is the
+    # root's own). The draw flag must describe the VALUE, and with runner
+    # temperature > 0 the returned action is sampled, not the survivor.
+    _value_action: dict[int, int] = {}
     start_visits_by_board = [0] * n_boards
     prelude_visits = [0] * n_boards
     if n_boards == 0:
@@ -2640,10 +2644,13 @@ def run_gumbel_root_many_c(
         slot = action_to_slot.get(best_a)
         if solved == -1:
             values_out[i] = _qtree.node_q(rid)
+            _value_action[i] = -1
         elif slot is not None and int(child_visits[slot]) > 0 and best_in_legal:
             values_out[i] = float(completed_q[j_best])
+            _value_action[i] = int(best_a)
         else:
             values_out[i] = root_q_i
+            _value_action[i] = -1
 
   # Pruned-draw fallback. A winning-looking root (root_q > 0) left its
   # on-board drawing moves out of the search. When every move the search DID
@@ -2673,7 +2680,7 @@ def run_gumbel_root_many_c(
             else:
                 _xtree, _xrid = tree, root_ids[i]
             value_exact_draw_out[i] = i in _pruned_draw_played or _value_is_proven_draw(
-                _xtree, _xrid, actions_out[i], values_out[i])
+                _xtree, _xrid, _value_action.get(i, actions_out[i]), values_out[i])
 
   # Build legal masks
     legal_masks_out: list[np.ndarray] = []
