@@ -39,6 +39,9 @@ from chess_anti_engine.uci.search import SearchResult, SearchWorker
 from chess_anti_engine.uci.time_manager import Deadline, SearchLimits, limits_from_go
 from chess_anti_engine.uci.protocol import GoArgs
 
+# #1794: close the engine objects each test builds (tests/_thread_owners.py).
+pytestmark = pytest.mark.usefixtures("close_thread_owners")
+
 # python-chess iterates legal moves in square order, so this is what the old
 # `next(iter(board.legal_moves))` fallback plays from the start position. It is
 # a knight to the rim — the point of U2 is that it is effectively random.

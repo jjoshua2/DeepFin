@@ -14,6 +14,9 @@ from chess_anti_engine.inference_dispatcher import (
 )
 from chess_anti_engine.uci import __main__ as uci_main
 
+# #1794: close the engine objects each test builds (tests/_thread_owners.py).
+pytestmark = pytest.mark.usefixtures("close_thread_owners")
+
 
 class _TinyModule(torch.nn.Module):
     input_history_encoding = "legacy"

@@ -19,6 +19,9 @@ from chess_anti_engine.uci.root_parallel_gumbel import RootParallelGumbelConfig,
 from chess_anti_engine.uci.search import SearchWorker
 from chess_anti_engine.uci.walker_pool import WalkerPool, WalkerPoolConfig
 
+# #1794: close the engine objects each test builds (tests/_thread_owners.py).
+pytestmark = pytest.mark.usefixtures("close_thread_owners")
+
 MODES = ["legacy", "lc0_root", "lc0_root_legacy_meta"]
 
 

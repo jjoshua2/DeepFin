@@ -26,6 +26,9 @@ from chess_anti_engine.uci.protocol import parse_command
 from chess_anti_engine.uci.search import Deadline, SearchWorker
 from tests.test_root_parallel_gumbel import _make_evaluator
 
+# #1794: close the engine objects each test builds (tests/_thread_owners.py).
+pytestmark = pytest.mark.usefixtures("close_thread_owners")
+
 
 def _engine(*, walkers: int = 1, multi: bool = True) -> Engine:
     worker = SearchWorker(

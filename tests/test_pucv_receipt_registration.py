@@ -23,6 +23,9 @@ from chess_anti_engine.mcts import puct_vl
 from chess_anti_engine.mcts._mcts_tree import MCTSTree
 from chess_anti_engine.uci import multi_gpu_pucv_pool as multi
 
+# #1794: close the engine objects each test builds (tests/_thread_owners.py).
+pytestmark = pytest.mark.usefixtures("close_thread_owners")
+
 
 class AllocationFailure(MemoryError):
     pass
