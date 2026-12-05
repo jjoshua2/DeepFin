@@ -351,3 +351,37 @@ def test_join_stats_time_the_join_half() -> None:
     thread_join.join_thread(t, 5.0, stats=stats)
     assert not t.is_alive()
     assert stats.join_s >= 0.02
+
+
+def test_the_gate_line_and_the_tb_shortcut_line_both_precede_the_answer(timed_out: _TimedOut) -> None:
+    """With #1792 merged, a searched go that takes the root tablebase shortcut
+    prints two debug lines: the go's `go gate=none` line (before the search
+    thread starts) and the search's `tb_shortcut` line (before its info line).
+    Both come before the bestmove, in that order, once each, and nothing but
+    `info string` follows the bestmove."""
+    from pathlib import Path
+
+    from chess_anti_engine.uci.protocol import CmdSetOption
+
+    fixture = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "syzygy_3man"
+    engine = Engine(_worker(64), options=EngineOptions())
+    try:
+        engine.dispatch(CmdSetOption(name="SyzygyPath", value=str(fixture)))
+        set_uci_debug(True)
+        engine.dispatch(parse_command("position fen 8/8/8/4k3/8/8/8/KR6 w - - 0 1"))
+        n0 = len(timed_out.stamps)
+        engine.dispatch(parse_command("go movetime 1000"))
+        assert timed_out.wait_bestmove_after(n0) is not None
+        engine._wait_for_search()
+        lines = [ln for _, ln in timed_out.stamps[n0:]]
+    finally:
+        set_uci_debug(False)
+        engine.close()
+    gate = [k for k, ln in enumerate(lines) if ln.startswith("info string debug: go gate=none ")]
+    tb = [k for k, ln in enumerate(lines) if ln.startswith("info string debug: tb_shortcut outcome=answered ")]
+    best = [k for k, ln in enumerate(lines) if ln.startswith("bestmove ")]
+    assert len(gate) == 1, lines
+    assert len(tb) == 1, lines
+    assert len(best) == 1, lines
+    assert gate[0] < tb[0] < best[0], lines
+    assert all(ln.startswith("info string") for ln in lines[best[0] + 1:]), lines
