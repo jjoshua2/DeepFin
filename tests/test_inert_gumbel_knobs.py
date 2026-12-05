@@ -62,7 +62,7 @@ def test_every_remaining_play_default_is_a_real_gumbel_field() -> None:
 
 
 def test_the_puct_defaults_kept_their_values_in_their_new_home() -> None:
-    """Moving them must not have retuned the UCI PUCT walkers."""
+    """Moving them must not have retuned the UCI PUCT paths."""
     assert PLAY_PUCT_DEFAULTS == {
         "c_puct": 1.75,
         "cpuct_factor": 3.89,

@@ -8,8 +8,8 @@ silently ignored. Normalising once at each config boundary closes that.
 Since 2026-11-14 selfplay, arena and puzzle eval have one search, compiled
 Gumbel. ``"puct"`` is still a recognised word (so the error names the real
 problem instead of "unknown value"), but ``require_gumbel_search`` refuses it
-at every selfplay/arena/puzzle config boundary. The UCI engine's PUCT walker,
-pucv and multi-GPU pools are a separate path and do not read this knob.
+at every selfplay/arena/puzzle config boundary. The UCI engine's PUCT paths
+(pucv, the multi-GPU pool, RPG) are separate and do not read this knob.
 """
 from __future__ import annotations
 

@@ -1719,8 +1719,7 @@ class SearchWorker:
         is not comparable across weights, whereas these only bias selection.
 
         Also deliberately does not set `Engine._warmup_dirty`. Re-warming exists
-        for knobs that RESHAPE the batch (Threads, LeafGather, VLGather,
-        MinibatchSize); a rebuilt chunker reallocates the same shapes against
+        for knobs that RESHAPE the batch (Threads, VLGather, MinibatchSize); a rebuilt chunker reallocates the same shapes against
         the same evaluator, so the captured graph stays valid.
         """
         self._rebuild_classic_helpers()

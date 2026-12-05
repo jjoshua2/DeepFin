@@ -90,7 +90,7 @@ def assert_owners_closed_and_retired(owners):
 
 def assert_pool_threads_retired():
     offenders = [t for t in threading.enumerate()
-                 if t.name.startswith(("rpg-group-", "walker-")) and not _ended_or_parked(t)]
+                 if t.name.startswith("rpg-group-") and not _ended_or_parked(t)]
     parked = set(wedge.parked_threads())
     assert not offenders, (
         f"pool threads neither ended nor parked (device_fault={wedge.device_fault()!r}):\n"

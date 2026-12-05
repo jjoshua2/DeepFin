@@ -1259,7 +1259,7 @@ its realized value and a LIVE/INERT verdict for the path that will actually
 run:
 
 ```
-info string searchconfig path=gumbel (classic single-thread Gumbel (SearchWalkers=1, UseVL off)) devices=1
+info string searchconfig path=gumbel (classic single-thread Gumbel (UseVL off)) devices=1
 info string searchconfig PolicyTemperature = 1.0 [LIVE]
 info string searchconfig CScale = 0.025 [LIVE]
 info string searchconfig CPuct = 1.75 [INERT] — CPuct does not reach the gumbel path (...)
@@ -1283,7 +1283,7 @@ it had run. Neuter the rebuild today and `searchconfig` says `CPuct = 2.5
 
 | path | selected by | search |
 |---|---|---|
-| `gumbel` | `SearchWalkers 1` (the default since 2026-11), `UseVL false`, one device | classic single-thread Gumbel C |
+| `gumbel` | `UseVL false`, one device (`SearchWalkers` is ignored: any value runs as 1, #1786) | classic single-thread Gumbel C |
 | `rpg` | `SearchParallel gumbel` + ≥2 devices | root-parallel Gumbel; Gumbel at the root, PUCT below it |
 | `pucv` | `UseVL true` (+ slot-API evaluator) | single-thread batched-VL PUCT |
 | `pucv_pool` | `UseMultiGpuPUCV true` + ≥2 devices | multi-GPU shared-tree PUCT |
