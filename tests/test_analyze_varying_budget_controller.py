@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import inspect
 import json
 import math
 from pathlib import Path
@@ -236,17 +235,15 @@ def collector_module():
     return collector
 
 
-def test_collector_imports_current_search_apis() -> None:
+def test_collector_keeps_the_bank_constants_and_refuses_to_collect() -> None:
+    """The two-walker path it collected on is deleted (#1786): the bank's
+    constants stay (the analyzer reads banks made under them), collection refuses."""
     collector = collector_module()
-    from chess_anti_engine.uci.__main__ import _make_evaluator_factory
-    from chess_anti_engine.uci.search import SearchWorker
-
     assert collector.CHUNK_SIMS == 2048
     assert collector.MAX_CHUNKS == 8
     assert collector.WALKERS == 2
-    assert "compile_mode" in inspect.signature(_make_evaluator_factory).parameters
-    assert "on_chunk" in inspect.signature(SearchWorker.run).parameters
-    assert hasattr(SearchWorker, "realized_search_path")
+    with pytest.raises(SystemExit, match="deleted"):
+        collector.main()
 
 
 def test_resume_repair_drops_partial_and_duplicate_groups(tmp_path: Path) -> None:

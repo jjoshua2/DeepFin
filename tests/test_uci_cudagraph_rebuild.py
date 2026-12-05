@@ -277,7 +277,7 @@ def test_engine_receives_the_verifier_from_build_engine(monkeypatch) -> None:
     monkeypatch.setattr(uci_main, "SEARCH_OPTIONS", ())
     uci_main._build_engine(
         evaluator=MagicMock(), primary_device="cpu", chunk_sims=64, topk=8,
-        n_walkers=1, vloss_weight=3, walker_gather=1, pucv_vloss_mode=0, max_batch=64,
+        vloss_weight=3, pucv_vloss_mode=0, max_batch=64,
         vl_gather=64, eval_cache_entries=0, use_multi_gpu_pucv=False,
         options=EngineOptions(), verify_evaluator=marker,
     )
@@ -545,7 +545,7 @@ def test_failed_rebuilds_leave_no_live_evaluator_or_owner_thread(monkeypatch) ->
 
     monkeypatch.setattr(uci_main, "_warmup_evaluator", failing_warmup)
     build = uci_main._make_evaluator_factory(
-        [_model()], ["cpu"], True, 1, 1, compile_mode="max-autotune",
+        [_model()], ["cpu"], compile_mode="max-autotune",
     )
     threads_before = {t.ident for t in threading.enumerate()}
     for _ in range(6):
@@ -564,7 +564,7 @@ def test_successful_rebuilds_release_the_replaced_evaluators() -> None:
 
     built: list[weakref.ref] = []
     build = uci_main._make_evaluator_factory(
-        [_model()], ["cpu"], True, 1, 1, compile_mode="max-autotune",
+        [_model()], ["cpu"], compile_mode="max-autotune",
     )
     current: Any = None
     for cache in (0, 4096, 0, 4096, 0, 4096):
@@ -634,7 +634,7 @@ def test_chain_repeat_builds_without_graphs_and_honours_the_override(monkeypatch
     monkeypatch.setattr(uci_main, "DirectGPUEvaluator", _FakeDirect)
     monkeypatch.setattr(uci_main, "_warmup_evaluator", lambda *_a, **_kw: None)
     build = uci_main._make_evaluator_factory(
-        [_model(), _model()], ["cuda:0", "cuda:0"], True, 1, 1, compile_mode="max-autotune",
+        [_model(), _model()], ["cuda:0", "cuda:0"], compile_mode="max-autotune",
     )
     chain = build(64)
     uci_main._close_chain(chain)
@@ -672,7 +672,7 @@ def test_chain_cudagraph_warmup_failure_falls_back_to_no_graphs(monkeypatch, cap
 
     monkeypatch.setattr(uci_main, "_warmup_evaluator", warm)
     build = uci_main._make_evaluator_factory(
-        [_model(), _model()], ["cuda:0", "cuda:1"], True, 1, 1, compile_mode="max-autotune",
+        [_model(), _model()], ["cuda:0", "cuda:1"], compile_mode="max-autotune",
     )
     chain = build(64)
     try:
@@ -698,7 +698,7 @@ def test_single_gpu_warmup_failure_still_raises(monkeypatch) -> None:
 
     monkeypatch.setattr(uci_main, "_warmup_evaluator", warm)
     build = uci_main._make_evaluator_factory(
-        [_model()], ["cuda:0"], True, 1, 1, compile_mode="max-autotune",
+        [_model()], ["cuda:0"], compile_mode="max-autotune",
     )
     with pytest.raises(RuntimeError, match="batch=340"):
         build(64)
@@ -874,7 +874,7 @@ def test_every_cuda_rebuild_first_returns_the_allocators_cached_blocks(monkeypat
     monkeypatch.setattr(uci_main, "DirectGPUEvaluator", _FakeDirect)
     monkeypatch.setattr(uci_main, "_warmup_evaluator", lambda *_a, **_kw: None)
     build = uci_main._make_evaluator_factory(
-        [_model()], ["cuda:0"], True, 1, 1, compile_mode="max-autotune",
+        [_model()], ["cuda:0"], compile_mode="max-autotune",
     )
     for _ in range(3):
         uci_main._close_chain(build(64))
@@ -892,7 +892,7 @@ def test_every_cuda_rebuild_first_returns_the_allocators_cached_blocks(monkeypat
 
     emptied.clear()
     cpu_build = uci_main._make_evaluator_factory(
-        [_model()], ["cpu"], True, 1, 1, compile_mode="max-autotune",
+        [_model()], ["cpu"], compile_mode="max-autotune",
     )
     uci_main._close_chain(cpu_build(64))
     assert emptied == []  # nothing to release on a CPU-only stack

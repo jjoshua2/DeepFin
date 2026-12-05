@@ -104,8 +104,7 @@ def real(monkeypatch):
         evaluator,  # pyright: ignore[reportArgumentType]
         device="cpu",
         gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=64, add_noise=False),
-        chunk_sims=8, n_walkers=1,
-    )
+        chunk_sims=8, )
     ends: list[float] = []  # each run()'s own finish time, absolute
     real_run = worker.run
 

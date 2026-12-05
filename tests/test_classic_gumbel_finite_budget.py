@@ -27,7 +27,7 @@ class NeutralEvaluator:
 
 @pytest.mark.parametrize('budget', [1, 8, 9, 18, 19, 21, 25, 33, 100])
 def test_uci_classic_budget_caps_actual_root_child_visits(budget: int) -> None:
-    worker = SearchWorker(NeutralEvaluator(), device='cpu', n_walkers=1, chunk_sims=512,
+    worker = SearchWorker(NeutralEvaluator(), device='cpu', chunk_sims=512,
                           gumbel_cfg=GumbelConfig(topk=20, add_noise=False, temperature=0.0))
     try:
         result = worker.run(chess.Board(), stop_event=threading.Event(), deadline=Deadline(None),
@@ -48,7 +48,7 @@ def test_uci_classic_searches_a_root_with_one_nondrawing_move(
     expected = {int(move_to_index(move, board)) for move in board.legal_moves}
     assert len(expected) == 2
     worker = SearchWorker(
-        NeutralEvaluator(), device="cpu", n_walkers=1, chunk_sims=64,
+        NeutralEvaluator(), device="cpu", chunk_sims=64,
         gumbel_cfg=GumbelConfig(topk=2, add_noise=False, temperature=0.0),
     )
     root_eval = worker._root_eval
@@ -97,7 +97,7 @@ def test_uci_classic_plays_the_pruned_draw_when_every_searched_move_is_below_zer
     board = chess.Board("7k/8/6KP/8/8/8/8/8 w - - 0 1")
     draw = int(move_to_index(chess.Move.from_uci("h6h7"), board))
     worker = SearchWorker(
-        SideToMoveWinsEvaluator(), device="cpu", n_walkers=1, chunk_sims=2,
+        SideToMoveWinsEvaluator(), device="cpu", chunk_sims=2,
         gumbel_cfg=GumbelConfig(topk=16, add_noise=False, temperature=0.0),
     )
     try:

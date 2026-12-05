@@ -36,8 +36,8 @@ _LEAK = '''
 
     _never = threading.Event()
 
-    def test_leaves_a_walker_running():
-        threading.Thread(target=_never.wait, name="walker-0", daemon=True).start()
+    def test_leaves_a_pool_worker_running():
+        threading.Thread(target=_never.wait, name="rpg-group-0", daemon=True).start()
 
     def test_a_later_test():
         assert True
@@ -48,13 +48,13 @@ def test_an_engine_thread_left_alive_fails_its_file(tmp_path: Path) -> None:
     rc, text = _run_probe(tmp_path, _LEAK)
     assert rc != 0, text
     assert "engine-owned threads started in this file are still alive" in text, text
-    assert "walker-0" in text, text
-    assert "test_leaves_a_walker_running" in text, text  # the test that started it is named
+    assert "rpg-group-0" in text, text
+    assert "test_leaves_a_pool_worker_running" in text, text  # the test that started it is named
     assert "2 passed" in text, text  # the tests themselves pass: the error is the file's
 
 
 def test_a_thread_the_engine_does_not_own_is_ignored(tmp_path: Path) -> None:
-    rc, text = _run_probe(tmp_path, _LEAK.replace('"walker-0"', '"probe-helper"'))
+    rc, text = _run_probe(tmp_path, _LEAK.replace('"rpg-group-0"', '"probe-helper"'))
     assert rc == 0, text
 
 
@@ -63,8 +63,8 @@ def test_an_engine_thread_exiting_within_the_grace_passes(tmp_path: Path) -> Non
         import threading
         import time
 
-        def test_starts_a_walker_that_ends_soon():
-            threading.Thread(target=time.sleep, args=(0.5,), name="walker-0", daemon=True).start()
+        def test_starts_a_pool_worker_that_ends_soon():
+            threading.Thread(target=time.sleep, args=(0.5,), name="rpg-group-0", daemon=True).start()
     ''')
     assert rc == 0, text
 

@@ -1444,7 +1444,7 @@ class DirectGPUEvaluator(LocalModelEvaluator):
     def evaluate_legal_bf16(
         self, x: np.ndarray, legal_flat: np.ndarray, legal_counts: np.ndarray,
     ) -> tuple[np.ndarray, np.ndarray]:
-        """Synchronous compact-policy wrapper used by coalescing dispatchers.
+        """Synchronous compact-policy wrapper used by the dispatchers and the Gumbel C path.
 
         Pad only the board/count dimension to the compiled bucket. Legal logits
         remain unpadded, so transport stays proportional to actual legal moves.

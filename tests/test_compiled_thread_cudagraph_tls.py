@@ -3,11 +3,12 @@
 The rule (#1755): ``torch._inductor.cudagraph_trees`` is imported on a lasting
 thread before such a thread exists, and the thread bootstraps its own cudagraph
 containers. #1769 applied it to the ``CUDAOwnerDispatcher`` owner and to the
-threads that call ``bootstrap_cudagraph_tls``. These cases cover the other two
+threads that call ``bootstrap_cudagraph_tls``. These cases cover the
 dispatcher threads that run compiled code:
 
-* ``BatchCoalescingDispatcher``'s submitter, as built by the UCI evaluator
-  factory for a compiled engine with ``SearchWalkers`` > 1;
+* the ``CUDAOwnerDispatcher`` owner, as built by the UCI evaluator factory for a
+  compiled engine (this case covered ``BatchCoalescingDispatcher``'s submitter
+  until the coalescer was deleted with the walker pool, #1786);
 * ``inference_threaded.ThreadedDispatcher``'s dispatcher thread (selfplay
   ``--threaded-selfplay --compile-inference``).
 
@@ -80,18 +81,19 @@ if sys.argv[3] == "preimported":
 torch.compile = lambda model, **kw: model
 """
 
-_COALESCER = _PROBE + r"""
+_UCI_FACTORY = _PROBE + r"""
 import chess_anti_engine.uci.__main__ as uci_main
 from chess_anti_engine.inference import DirectGPUEvaluator
 from chess_anti_engine.model import ModelConfig, build_model
 
 
 def probe_eval(self, x, relations=None, **kw):
-    if threading.current_thread().name == "coalesce-submitter" and "thread" not in probe:
+    name = threading.current_thread().name
+    if "thread" not in probe and (name == "cuda-owner-dispatcher" or not compiled):
         if compiled:
             record_probe()
         else:
-            probe["thread"] = threading.current_thread().name
+            probe["thread"] = name
     n = int(x.shape[0])
     return np.zeros((n, 1858), np.float32), np.zeros((n, 3), np.float32)
 
@@ -104,7 +106,7 @@ model = build_model(ModelConfig(
 ))
 model.eval()
 build = uci_main._make_evaluator_factory(
-    [model], ["cpu"], True, 2, 1, compile_mode="reduce-overhead" if compiled else None,
+    [model], ["cpu"], compile_mode="reduce-overhead" if compiled else None,
 )
 box = {}
 if on_main:
@@ -116,7 +118,7 @@ else:
     b.join()
 ev = box["ev"]
 tier = type(ev).__name__
-ev.close()
+getattr(ev, "close", lambda: None)()
 print(json.dumps({"tier": tier, "probe": probe, "anchor": anchor_state(),
                   "imported_at_end": MODULE in sys.modules}))
 """
@@ -166,20 +168,20 @@ _THREAD_OK = {"local": True, "record": "after-lookup", "key": False}
 
 
 @pytest.mark.parametrize("preimported", ["fresh", "preimported", "fresh-main"])
-def test_uci_compiled_multiwalker_submitter_bootstraps(preimported: str) -> None:
-    got = _run(_COALESCER, "compiled", preimported)
-    assert got["tier"] == "BatchCoalescingDispatcher", got
+def test_uci_compiled_owner_thread_bootstraps(preimported: str) -> None:
+    got = _run(_UCI_FACTORY, "compiled", preimported)
+    assert got["tier"] == "CUDAOwnerDispatcher", got
     probe = got["probe"]
-    assert probe["thread"] == "coalesce-submitter", got
-    # The module was imported before the submitter ran anything.
+    assert probe["thread"] == "cuda-owner-dispatcher", got
+    # The module was imported before the owner ran anything.
     assert probe["imported_before_probe"] is True, got
     assert {k: probe[k] for k in _THREAD_OK} == _THREAD_OK, got
     if preimported == "fresh":
         # Built on the builder thread: the parked anchor did the import.
         assert got["anchor"] == ["cudagraph-import-anchor", True], got
     if preimported == "fresh-main":
-        # Built on the main thread: the coalescer imported there, before its
-        # submitter existed, so no anchor thread was needed.
+        # Built on the main thread: the dispatcher imported there, before its
+        # owner existed, so no anchor thread was needed.
         assert got["anchor"] is None, got
 
 
@@ -196,10 +198,10 @@ def test_selfplay_compiled_threaded_dispatcher_bootstraps(preimported: str) -> N
 
 def test_eager_dispatchers_do_not_import_inductor() -> None:
     """The rule costs nothing without compile: the Inductor import (about a
-    second) stays out of eager coalescing and eager threaded selfplay."""
-    got = _run(_COALESCER, "eager", "fresh")
-    assert got["tier"] == "BatchCoalescingDispatcher", got
-    assert got["probe"]["thread"] == "coalesce-submitter", got
+    second) stays out of the eager UCI factory and eager threaded selfplay."""
+    got = _run(_UCI_FACTORY, "eager", "fresh")
+    assert got["tier"] == "ThreadSafeGPUDispatcher", got
+    assert got["probe"]["thread"] == "deepfin-build", got  # no owner thread when eager
     assert got["imported_at_end"] is False, got
     got = _run(_THREADED, "eager", "fresh")
     assert got["imported_at_end"] is False, got

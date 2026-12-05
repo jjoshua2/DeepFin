@@ -17,7 +17,6 @@ from chess_anti_engine.uci import __main__ as main
 from chess_anti_engine.uci.engine import Engine
 from chess_anti_engine.uci.root_parallel_gumbel import RootParallelGumbelConfig, RootParallelGumbelPool
 from chess_anti_engine.uci.search import SearchWorker
-from chess_anti_engine.uci.walker_pool import WalkerPool, WalkerPoolConfig
 
 
 class _LoanStream:
@@ -343,7 +342,7 @@ class _CpuEvaluator:
             raise RuntimeError("secondary evaluator cleanup failure")
 
 
-@pytest.mark.parametrize("kind", ["walker", "rpg_owned", "rpg_borrowed"])
+@pytest.mark.parametrize("kind", ["rpg_owned", "rpg_borrowed"])
 @pytest.mark.parametrize("failed_index", [0, 1, 2])
 @pytest.mark.parametrize("cleanup_fails", [False, True])
 def test_partial_thread_start_unwinds_started_workers(monkeypatch, kind, failed_index, cleanup_fails):
@@ -359,7 +358,7 @@ def test_partial_thread_start_unwinds_started_workers(monkeypatch, kind, failed_
             initialized.set()
         return barrier_wait(barrier, *args, **kwargs)
     monkeypatch.setattr(threading.Barrier, "wait", wait)
-    prefix = "walker-" if kind == "walker" else "rpg-group-"
+    prefix = "rpg-group-"
     def fail_start(thread):
         if thread.name.startswith(prefix):
             captured.append(thread._target.__self__)
@@ -374,8 +373,6 @@ def test_partial_thread_start_unwinds_started_workers(monkeypatch, kind, failed_
         return start(thread)
     monkeypatch.setattr(threading.Thread, "start", fail_start)
     def construct():
-        if kind == "walker":
-            return WalkerPool(WalkerPoolConfig(n_walkers=3, c_puct=1., fpu_at_root=0., fpu_reduction=0., input_planes=1), evaluators[0])
         if kind == "rpg_owned":
             return RootParallelGumbelPool(RootParallelGumbelConfig(n_groups=3, gather=1, input_planes=1), GumbelConfig(),
                                           evaluator_factories=[lambda ev=ev: ev for ev in evaluators])
@@ -409,13 +406,9 @@ def test_partial_thread_start_unwinds_started_workers(monkeypatch, kind, failed_
                 thread.join(timeout=3)
 
 
-@pytest.mark.parametrize("kind", ["walker", "rpg"])
-def test_successful_pool_start_and_close_preserves_borrowed_owner(kind):
+def test_successful_pool_start_and_close_preserves_borrowed_owner():
     evaluator = _CpuEvaluator()
-    if kind == "walker":
-        pool = WalkerPool(WalkerPoolConfig(n_walkers=2, c_puct=1., fpu_at_root=0., fpu_reduction=0., input_planes=1), evaluator)
-    else:
-        pool = RootParallelGumbelPool(RootParallelGumbelConfig(n_groups=2, gather=1, input_planes=1), GumbelConfig(), evaluators=[evaluator, evaluator])
+    pool = RootParallelGumbelPool(RootParallelGumbelConfig(n_groups=2, gather=1, input_planes=1), GumbelConfig(), evaluators=[evaluator, evaluator])
     pool.close()
     pool.close()
     assert not any(thread.is_alive() for thread in pool._threads)
@@ -436,7 +429,7 @@ def test_successful_rpg_startup_transfers_close_ownership_before_worker_resumes(
     thread_failures: list[str] = []
     real_wait = threading.Barrier.wait
     real_join = threading.Thread.join
-    worker = SearchWorker(primary, device="cpu", n_walkers=1, chunk_sims=8)
+    worker = SearchWorker(primary, device="cpu", chunk_sims=8)
     pool = None
 
     def wait(barrier, *args, **kwargs):

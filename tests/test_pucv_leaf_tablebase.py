@@ -479,7 +479,7 @@ def test_search_dispatch_passes_the_live_probe_to_each_route(route, monkeypatch)
     board = chess.Board("7k/8/8/8/8/8/P7/K7 w - - 0 1")
     worker._tree, worker._root_id, _ = branch(board, ["a2a3"])
     worker._pucv_cboard = worker._pucv_pool_cboard = CBoard.from_board(board)
-    worker._walker_pool = worker._pucv = worker._pucv_pool = worker._rpg_pool = None
+    worker._pucv = worker._pucv_pool = worker._rpg_pool = None
     worker._pool_search_counts = PoolSearchCounts()
     observed = []
 

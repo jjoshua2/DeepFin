@@ -1,11 +1,16 @@
 """A rejected FEN must never be searched: the next go answers 0000 without
-touching the tree, and the next VALID position is served normally."""
+touching the tree, and the next VALID position is served normally.
+
+The search intercepted is the UseVL PUCT chunker (it was the walker pool until
+that was deleted, #1786): a PUCT descent expands the tree the checks below read.
+"""
 from __future__ import annotations
 
 import chess
 import numpy as np
 import pytest
 
+from chess_anti_engine.encoding import input_plane_count
 from chess_anti_engine.encoding._lc0_ext import CBoard
 from chess_anti_engine.mcts.gumbel import GumbelConfig
 from chess_anti_engine.moves.encode import move_to_index
@@ -29,6 +34,17 @@ class _Evaluator:
         pol[:, self.black_action] = 12
         return pol, np.zeros((len(x), 3), np.float32)
 
+    # The 2-slot in-place API the UseVL chunker needs.
+    n_slots = 2
+    _bufs = tuple(np.zeros((64, input_plane_count("v1"), 8, 8), np.float32) for _ in range(2))
+
+    def get_input_buffer(self, bsz, slot=0):
+        return self._bufs[slot][:bsz]
+
+    def evaluate_inplace_async(self, bsz, *, slot=0):
+        pol, wdl = self.evaluate_encoded(self._bufs[slot][:bsz])
+        return pol, wdl, None
+
 
 def _join(engine):
     assert engine._search_thread is not None
@@ -38,11 +54,13 @@ def _join(engine):
 
 def _searched_engine(mode):
     worker = SearchWorker(
-        _Evaluator(), device="cpu", n_walkers=2, chunk_sims=16,
+        _Evaluator(), device="cpu", chunk_sims=16,
         gumbel_cfg=GumbelConfig(input_extra_features="v1", input_history_encoding=mode,
                                 add_noise=False),
     )
     engine = Engine(worker)
+    engine.dispatch(parse_command("setoption name UseVL value true"))
+    assert worker.realized_search_path() == "pucv"
     engine.dispatch(parse_command("position fen " + _OLD_FEN))
     engine.dispatch(parse_command("go nodes 64"))
     _join(engine)
@@ -75,13 +93,13 @@ def test_rejected_fen_answers_0000_and_never_reaches_the_tree(mode, fen, monkeyp
         assert engine._board == old_board  # the previous position, kept
         assert engine._force_tree_reset is False
         assert "position: rejected" in capsys.readouterr().out
-        assert worker._walker_pool is not None
+        assert worker._pucv is not None
 
-        def capture(**kwargs):
-            captured.append((kwargs["tree"], kwargs["root_cboard"].fen()))
+        def capture(*, tree, root_cboard, **_kw):
+            captured.append((tree, root_cboard.fen()))
             raise RuntimeError("intercept before native descent")
 
-        monkeypatch.setattr(worker._walker_pool, "run", capture)
+        monkeypatch.setattr(worker._pucv, "run", capture)
         engine.dispatch(parse_command("go nodes 1"))
         out = capsys.readouterr().out
         assert "go refused: the last position command was rejected" in out
@@ -103,13 +121,13 @@ def test_valid_same_fen_keeps_useful_tree_reuse(monkeypatch):
     captured = []
     try:
         engine.dispatch(parse_command("position fen " + _OLD_FEN))
-        assert worker._walker_pool is not None
+        assert worker._pucv is not None
 
-        def capture(**kwargs):
-            captured.append((kwargs["tree"], kwargs["root_cboard"].fen()))
+        def capture(*, tree, root_cboard, **_kw):
+            captured.append((tree, root_cboard.fen()))
             raise RuntimeError("intercept before native descent")
 
-        monkeypatch.setattr(worker._walker_pool, "run", capture)
+        monkeypatch.setattr(worker._pucv, "run", capture)
         engine.dispatch(parse_command("go nodes 1"))
         _join(engine)
         assert len(captured) == 1

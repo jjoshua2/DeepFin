@@ -30,7 +30,7 @@ class _Zero:
 
 class _ClockWorker(SearchWorker):
     def __init__(self) -> None:
-        super().__init__(_Zero(), device="cpu", n_walkers=1, chunk_sims=8,
+        super().__init__(_Zero(), device="cpu", chunk_sims=8,
                          gumbel_cfg=GumbelConfig(topk=4, add_noise=False, temperature=0.0))
         self.elapsed_at_entry: list[int] = []
         self.ran = threading.Event()

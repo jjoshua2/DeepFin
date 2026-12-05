@@ -1238,8 +1238,8 @@ cannot drift from the code without a test going red.
 never silently accepted.** The engine has five search paths and most knobs are
 live on only some of them — `c_puct` and the `fpu_*` family are structurally
 inert in a Gumbel search (`GumbelConfig.full_tree=True` makes the PUCT descent
-unreachable), and the Gumbel shape knobs are equally inert on the PUCT walker
-pool. So a `setoption` that lands on a knob the *live* path cannot read is
+unreachable), and the Gumbel shape knobs are equally inert on the PUCT paths
+(`pucv`, `pucv_pool`). So a `setoption` that lands on a knob the *live* path cannot read is
 accepted, applied to the config, and reported:
 
 ```
@@ -1259,7 +1259,7 @@ its realized value and a LIVE/INERT verdict for the path that will actually
 run:
 
 ```
-info string searchconfig path=gumbel (classic single-thread Gumbel (SearchWalkers=1, UseVL off)) devices=1
+info string searchconfig path=gumbel (classic single-thread Gumbel (UseVL off)) devices=1
 info string searchconfig PolicyTemperature = 1.0 [LIVE]
 info string searchconfig CScale = 0.025 [LIVE]
 info string searchconfig CPuct = 1.75 [INERT] — CPuct does not reach the gumbel path (...)
@@ -1283,9 +1283,8 @@ it had run. Neuter the rebuild today and `searchconfig` says `CPuct = 2.5
 
 | path | selected by | search |
 |---|---|---|
-| `gumbel` | `SearchWalkers 1` (the default since 2026-11), `UseVL false`, one device | classic single-thread Gumbel C |
+| `gumbel` | `UseVL false`, one device (`SearchWalkers` is ignored: any value runs as 1, #1786) | classic single-thread Gumbel C |
 | `rpg` | `SearchParallel gumbel` + ≥2 devices | root-parallel Gumbel; Gumbel at the root, PUCT below it |
-| `walker` | unreachable since #1786: `SearchWalkers >1` / `--walkers >1` run as 1 walker (`gumbel`) | PUCT walker pool (retired; deletion follows) |
 | `pucv` | `UseVL true` (+ slot-API evaluator) | single-thread batched-VL PUCT |
 | `pucv_pool` | `UseMultiGpuPUCV true` + ≥2 devices | multi-GPU shared-tree PUCT |
 
@@ -1326,10 +1325,10 @@ installed descent object. `searchconfig` remains the authority for what a
 | `ChunkSims` | spin | 32 – 131072 | 2048 | all | sims per search chunk (max = the int32 tree-id headroom, 2^25 nodes / 256 per sim) |
 | `VLossWeight` | spin | 0 – 64 | 3 | all | virtual loss on in-flight leaves |
 | `MinibatchSize` | spin | 0 – 8192 | 0 | **gumbel only** | C-side leaf-flush target; 0 = C default |
-| `CPuct` | string | 1e-4 – 100 | 1.75 | walker, pucv, pucv_pool, rpg | PUCT exploration constant |
-| `CPuctFactor` | string | 0 – 100 | 3.89 | walker, pucv, pucv_pool, rpg | 0 = fixed CPuct |
-| `CPuctBase` | string | 1 – 1e9 | 38739.0 | walker, pucv, pucv_pool, rpg | log((N+base)/base) |
-| `FpuReduction` | string | -10 – 10 | 0.33 | walker, pucv, pucv_pool, rpg | first-play-urgency reduction |
+| `CPuct` | string | 1e-4 – 100 | 1.75 | pucv, pucv_pool, rpg | PUCT exploration constant |
+| `CPuctFactor` | string | 0 – 100 | 3.89 | pucv, pucv_pool, rpg | 0 = fixed CPuct |
+| `CPuctBase` | string | 1 – 1e9 | 38739.0 | pucv, pucv_pool, rpg | log((N+base)/base) |
+| `FpuReduction` | string | -10 – 10 | 0.33 | pucv, pucv_pool, rpg | first-play-urgency reduction |
 
 **Removed 2026-08-23: `QVisitExp`, `QVisitFloor`, `QGlobalScale`.** They drove
 three DESCENT value-transform knobs on `GumbelConfig` that were never promoted —
@@ -1380,17 +1379,19 @@ The distinction is load-bearing and was got wrong once already.
 
 #### A `[LIVE]` row is a promise about `setoption`, not about the CLI
 
-Four of the paths run a PUCT descent that reads `CPuct` / `CPuctFactor` /
+Three of the paths run a PUCT descent that reads `CPuct` / `CPuctFactor` /
 `CPuctBase` / `FpuReduction` off a config **snapshotted when the helper was
-built** — `WalkerPoolConfig` at pool construction, `PucvChunker._c_puct` /
-`._fpu_red` at chunker construction. Assigning the shared `GumbelConfig` field
-therefore does *not* reach those two descents, so `Engine._sync_cpuct_to_worker`
-rebuilds whichever helper is installed: `_reinstall_rpg_if_active` for `rpg`,
+built** — `PucvChunker._c_puct` / `._fpu_red` at chunker construction, and the
+pools at pool construction. Assigning the shared `GumbelConfig` field therefore
+does *not* reach those descents, so `Engine._sync_cpuct_to_worker` rebuilds
+whichever helper is installed: `_reinstall_rpg_if_active` for `rpg`,
 `_install_multi_gpu_pucv_pool` for `pucv_pool`, and
-`SearchWorker.rebuild_puct_helpers` for `walker` and `pucv`.
+`SearchWorker.rebuild_puct_helpers` for `pucv`. (The fourth, the `walker` pool,
+was deleted in #1786.)
 
 That last branch did not exist until 2026-08-09, and on the then-shipped default
-(`--walkers default=2` → `walker`; the default is 1 → `gumbel` since 2026-11) the engine printed `FpuReduction set to 9.0`
+(`--walkers default=2` → the walker pool, deleted in #1786; the default is
+`gumbel` since 2026-11) the engine printed `FpuReduction set to 9.0`
 and `searchconfig FpuReduction = 9.0 [LIVE]` while the pool kept descending on
 `1.2`. Worse than dead: the dropped value landed **later**, whenever the next
 unrelated option happened to rebuild — on the `pucv` path a subsequent
@@ -1426,18 +1427,20 @@ reset the tree, because vloss-adjusted `Q` is not comparable across weights.
 `test_a_mid_tree_puct_change_keeps_the_tree_and_is_a_hybrid` pins the decision
 in both directions.
 
-`VLossWeight`'s delivery on the walker path (`SearchWalkers 2` → `walker`, the shipped default until 2026-11) rests
-entirely on the pool rebuild inside `SearchWorker.set_vloss_weight`. The
+`VLossWeight`'s delivery on the `pucv` path (`UseVL`) rests entirely on the
+chunker rebuild inside `SearchWorker.set_vloss_weight` (`_rebuild_classic_helpers`;
+the classic Gumbel chunk takes the weight per call). The
 `_reinstall_configured_search_path()` that `_apply_search_option` calls next
 *looks* like a second cover and is not: with `search_parallel="pucv"`,
 multi-GPU off and not leaving Gumbel, that method falls through every branch
-and does nothing. Measured with the rebuild removed — the engine prints
-`VLossWeight set to 17` while `WalkerPoolConfig.vloss_weight` and
-`searchconfig` both stay at 3. `MinibatchSize` has the matching one-liner:
+and does nothing. Measured with the rebuild removed (on the walker pool, the
+shipped default until 2026-11, deleted in #1786) — the engine printed
+`VLossWeight set to 17` while the pool's vloss weight and `searchconfig` both
+stayed at 3. `MinibatchSize` has the matching one-liner:
 it reshapes the leaf batch the cudagraph was captured at, so it sets
 `_warmup_dirty` and the next idle `isready` re-captures **before** the clock
 starts. Both are pinned behaviourally
-(`test_vloss_weight_reaches_the_walker_pool_on_the_shipped_default`,
+(`test_vloss_weight_reaches_the_pucv_chunker`,
 `test_minibatch_size_marks_the_captured_cudagraph_stale`).
 
 `QVisitExpRoot` is the second kind, and its arms are exact — read off the C, no

@@ -87,7 +87,6 @@ from .tb_root import (
     collecting_root_probe_stats,
 )
 from .time_manager import MIN_SEARCH_CHUNK_SIMS, Deadline, unmeasured_min_chunk_ms
-from .walker_pool import WalkerPool, WalkerPoolConfig
 from . import wedge
 import contextlib
 import logging as _logging
@@ -123,19 +122,14 @@ _INFO_EMIT_INTERVAL_MS = 1000
 
 # First-chunk size for a time-managed search of a forced root (one legal or
 # `searchmoves` move); the visit-margin abort banks the move after that chunk.
-# Only the walker / pool paths simulate a forced root at all (the classic Gumbel
+# Only the pool / PUCT paths simulate a forced root at all (the classic Gumbel
 # path returns the sole action without a simulation); this keeps them from
 # spending a full `chunk_sims` chunk on a decided move. `run` emits the info
 # line (score from the root evaluation / the visited child, pv = the move).
 _FORCED_ROOT_CHUNK_SIMS = 64
-# Walker-pool leaf gather default -- the ONE source for `LeafGather`,
-# `--walker-gather`, `SearchWorker(walker_gather=...)` and the evaluator warm-up.
-# The single-walker path never reads it. A larger gather raises walker throughput
-# (CPU tiny net, 6 s movetime: walkers 2/4/8 at gather 1 ran 1.4k/1.6k/2.2k nps,
-# at 32 4.7k/5.5k/5.5k; GPU (review): 2 walkers 450 -> 5.5k nps), but one walker
-# batch cannot be interrupted, and at full concurrency on a slow device it can
-# outlast a short move's budget (walkers 8, a slow CPU net: the stall watchdog
-# answered clock moves unsearched). Raising the default is a separate change.
+# The default advertised for `LeafGather` / `--walker-gather`. Both are
+# accepted for existing configs and have no effect: they sized the per-walker
+# batch of the walker pool, which is deleted (#1786).
 DEFAULT_LEAF_GATHER = 1
 # `go mate N` on a forced root (one legal / `searchmoves` move): simulations
 # spent looking for a mate for the mover behind the forced move, per mate move
@@ -151,7 +145,7 @@ _IDLE_CHUNK_WAIT_S = 0.01
 _RPG_STALL_READMIT_LIMIT = 3
 
 # --- shared-tree concurrency: pre-grow to avoid mid-chunk realloc ------------
-# The walker / multi-GPU pucv pools mutate one MCTSTree from N threads. The C
+# The multi-GPU pucv / root-parallel pools mutate one MCTSTree from N threads. The C
 # extension reads node/child arrays lock-free during descent, and `_mcts_tree.c`
 # documents that a `tree_grow_*` realloc mid-descent can hand a concurrent
 # reader a stale (freed) base pointer — a use-after-free. Its contract: callers
@@ -170,10 +164,11 @@ _RPG_STALL_READMIT_LIMIT = 3
 # child edges, since #edges == #nodes-1 in a tree). Two contributions:
 #   - the leaf expansion eagerly creates one child per legal move, up to
 #     _MAX_LEGAL_MOVES (the absolute maximum in any chess position); plus
-#   - on the walker path, walker_descend_puct first runs try_forced_collapse for
-#     up to _FORCED_COLLAPSE_DEPTH plies, each expanding one forced single-child
-#     node along the descent (the pucv pool's batch_descend_puct omits forced
-#     collapse, so only the leaf expansion applies there).
+#   - a descent through the C extension's `walker_descend_puct` (no Python
+#     caller since the walker pool was deleted, #1786) first runs
+#     try_forced_collapse for up to _FORCED_COLLAPSE_DEPTH plies, each expanding
+#     one forced single-child node (the pools' batch_descend_puct omits forced
+#     collapse, so only the leaf expansion applies there). Kept in the bound.
 # 256 covers the worst case (218 + 16 = 234) with margin.
 _MAX_LEGAL_MOVES = 218
 _FORCED_COLLAPSE_DEPTH = 16  # try_forced_collapse depth cap in walker_descend_puct
@@ -227,7 +222,7 @@ _STOP_SENSITIVE_COMPACTION_MAX_MS = 250.0
 # CBoard owner map (int32 per cached board) before freeing the old ones, so
 # RSS peaks at footprint + that transient. Compaction is not chosen when the
 # peak would exceed Hash by more than this (the transient is ~13% of the kept
-# footprint on the walker path, ~2 GB at a 16 GB keep-all, so an unchecked
+# footprint on the shared-tree paths, ~2 GB at a 16 GB keep-all, so an unchecked
 # compaction near the cap would break the "Hash + ~150 MB" provisioning rule).
 _COMPACTION_TRANSIENT_MARGIN_BYTES = 32 * 1024 * 1024
 assert _TREE_MAX_LEAF_BRANCHING >= _MAX_LEGAL_MOVES + _FORCED_COLLAPSE_DEPTH
@@ -340,7 +335,7 @@ _UNSEARCHED_LOST_DRAW_Q = -0.5
 # Where each PUCT path keeps the family it will actually descend on. All four
 # snapshot the values at CONSTRUCTION, so these -- not the shared `GumbelConfig`
 # a setter writes -- are the live objects `realized_search_values` must read.
-# WalkerPoolConfig / MultiGpuPucvConfig / RootParallelGumbelConfig share the
+# MultiGpuPucvConfig / RootParallelGumbelConfig share the
 # dataclass field names; PucvChunker keeps them in private attributes.
 _PUCT_DESCENT_FIELDS: tuple[str, ...] = (
     "c_puct", "cpuct_factor", "cpuct_base", "fpu_reduction", "vloss_weight",
@@ -592,8 +587,6 @@ class SearchWorker:
     _last_pv_info_key: tuple[int, int, int, tuple[tuple[int, ...], ...]] | None = None
     # The ``note`` that emission carried (#1766: a new note is never deduplicated).
     _last_pv_info_note: str | None = None
-    # The last `_run_one_chunk` ran on the PUCT walker pool (#1766).
-    _last_chunk_on_walkers: bool = False
     # bestmove of the last `run` when it is the proven-loss drawing escape.
     _drawing_escape_uci: str | None = None
 
@@ -604,9 +597,7 @@ class SearchWorker:
         device: str,
         gumbel_cfg: GumbelConfig | None = None,
         chunk_sims: int = _DEFAULT_CHUNK_SIMS,
-        n_walkers: int = 1,
         vloss_weight: int = PLAY_SEARCH_VLOSS_WEIGHT,
-        walker_gather: int = DEFAULT_LEAF_GATHER,
         pucv_vloss_mode: int = 0,
         eval_cache_entries: int = 0,
     ) -> None:
@@ -638,33 +629,22 @@ class SearchWorker:
         )
         self._chunk_sims = _checked_chunk_sims(chunk_sims)
         self._rng = np.random.default_rng()
-  # n_walkers > 1 → PUCT pool with vloss, sequential halving dropped.
-  # evaluator MUST be thread-safe (caller wraps with Thread/MultiGPU
-  # dispatcher or BatchCoalescingDispatcher).
         self._vloss_weight = int(vloss_weight)
         self._pucv_vloss_mode = 1 if int(pucv_vloss_mode) == 1 else 0
         self._eval_cache_entries = max(0, int(eval_cache_entries))
-        self._n_walkers = max(1, int(n_walkers))
-  # Per-walker leaf gather: each walker collects up to this many
-  # descents before submitting one NN batch. 1 = classic batch=1
-  # per walker; higher amplifies the effective submit batch without
-  # spawning more threads. Set via UCI `LeafGather`.
-        self._walker_gather = max(1, int(walker_gather))
-        self._walker_pool: WalkerPool | None = self._build_walker_pool(self._n_walkers)
-        self._walker_cboard: CBoard | None = None
   # Async-pipeline batched-VL PUCT (single-thread, 2-slot CPU/GPU
   # overlap via batch_descend_puct + batch_integrate_leaves). Active
-  # only when n_walkers == 1, evaluator exposes evaluate_inplace_async
-  # with n_slots >= 2, and ``set_use_pucv(True)`` was called. Bench
-  # showed +112% over sync evaluate_encoded — same throughput as
-  # gumbel walkers=1 with classic PUCT visit counts.
+  # only when the evaluator exposes evaluate_inplace_async with
+  # n_slots >= 2 and ``set_use_pucv(True)`` was called. Bench showed
+  # +112% over sync evaluate_encoded -- the classic path's throughput
+  # with classic PUCT visit counts.
         self._use_pucv: bool = False
         self._pucv_gather: int = 512
         self._pucv: PucvChunker | None = None
         self._pucv_cboard: CBoard | None = None
   # Multi-GPU pucv pool: one worker thread per GPU, each running its
   # own 2-slot pipeline against the shared tree. Active when set via
-  # ``install_multi_gpu_pucv`` — overrides both walker_pool and pucv.
+  # ``install_multi_gpu_pucv`` — overrides pucv.
   # Caller is responsible for building the per-GPU evaluators (typically
   # via ``_make_evaluator_factory`` repeated per device).
         self._pucv_pool: MultiGpuPucvPool | None = None
@@ -841,26 +821,6 @@ class SearchWorker:
         # `run`'s ``info_lead_move``: the root move info lines rank first (ponder).
         self._info_lead_move: str | None = None
 
-    def _build_walker_pool(self, n: int) -> WalkerPool | None:
-        if n <= 1:
-            return None
-        return WalkerPool(
-            WalkerPoolConfig(
-                n_walkers=n,
-                c_puct=float(self._cfg.c_puct),
-                cpuct_factor=float(getattr(self._cfg, "cpuct_factor", 0.0) or 0.0),
-                cpuct_base=float(getattr(self._cfg, "cpuct_base", 38739.0) or 38739.0),
-                fpu_at_root=0.0,
-                fpu_reduction=float(self._cfg.fpu_reduction),
-                vloss_weight=self._vloss_weight,
-                gather=self._walker_gather,
-                input_planes=input_plane_count(self._cfg.input_extra_features),
-                compute_relations=bool(self._cfg.compute_relations),
-                input_history_encoding=self._cfg.input_history_encoding,
-            ),
-            self._evaluator,
-        )
-
     def set_show_wdl(self, enabled: bool) -> None:
         """Toggle WDL emission on info lines. Takes effect next emit."""
         self._show_wdl = bool(enabled)
@@ -871,8 +831,6 @@ class SearchWorker:
             return "root_parallel_gumbel", max(1, len(self._rpg_pool_evals))
         if self._pucv_pool is not None:
             return "multi_gpu_pucv", max(1, self._pucv_pool.n_devices)
-        if self._walker_pool is not None:
-            return "walker_puct", max(1, int(self._n_walkers))
         if self._pucv is not None:
             return "pucv", 1
         return "gumbel", 1
@@ -940,27 +898,6 @@ class SearchWorker:
         no rebuild, no tree reset."""
         self._multi_pv = max(1, int(n))
 
-    def set_walker_gather(self, n: int) -> None:
-        """Set per-walker leaf gather. Rebuilds the walker pool (now
-        spawns N persistent threads, so tear the old pool down first) and
-        resets the tree only when walker pool exists; at n_walkers=1 the
-        option is accepted but has no runtime effect until threads are
-        raised. Caller holds the search barrier."""
-        n = max(1, int(n))
-        if n == self._walker_gather:
-            return
-        if self._walker_pool is None:
-            self._walker_gather = n
-            return
-        previous = self._walker_gather
-        self._walker_gather = n
-        try:
-            new_pool = self._build_walker_pool(self._n_walkers)
-        except BaseException:
-            self._walker_gather = previous  # old pool is untouched and live
-            raise
-        self._swap_walker_pool(new_pool)
-
     def install_multi_gpu_pucv(
         self,
         evaluators_or_factories: list[Any],
@@ -990,18 +927,15 @@ class SearchWorker:
             it from a worker thread crashes with a TLS-key assertion
             inside torch._inductor.cudagraph_trees.
 
-        Replaces both ``_walker_pool`` and ``_pucv`` so this becomes the
+        Replaces ``_pucv`` so this becomes the
         sole search path until ``clear_multi_gpu_pucv`` is called. Caller
         holds the search barrier (same as ``set_evaluator``).
         """
         if not evaluators_or_factories:
             raise ValueError("at least one evaluator/factory required")
-        # Teardown only — do not rebuild walker/PUCV that we immediately close.
+        # Teardown only — do not rebuild a PUCV chunker that we immediately drop.
         self.clear_multi_gpu_pucv(restore_fallback=False)
         self.clear_root_parallel_gumbel()
-        if self._walker_pool is not None:
-            self._walker_pool.close()
-            self._walker_pool = None
         self._pucv = None
         cfg = MultiGpuPucvConfig(
             n_gpus=len(evaluators_or_factories),
@@ -1250,19 +1184,17 @@ class SearchWorker:
             _log.debug("device note emitter raised", exc_info=True)
 
     def clear_multi_gpu_pucv(self, *, restore_fallback: bool = True) -> None:
-        """Tear down the multi-GPU pool; optionally restore walker/pucv routing.
+        """Tear down the multi-GPU pool; optionally restore pucv routing.
 
-        ``install_multi_gpu_pucv`` closes ``_walker_pool`` and nulls ``_pucv``
-        so the pool is the sole search path. Dropping the pool without
-        rebuilding those fallbacks leaves configured ``SearchWalkers > 1``
-        on the classic Gumbel path, or ``UseVL`` inert while ``_use_pucv``
-        is still set. Routing follows ``SearchWalkers`` / ``--walkers`` and
+        ``install_multi_gpu_pucv`` nulls ``_pucv`` so the pool is the sole
+        search path. Dropping the pool without rebuilding that fallback leaves
+        ``UseVL`` inert while ``_use_pucv`` is still set. Routing follows
         ``UseVL``, not ``Threads``.
 
         Pass ``restore_fallback=False`` from callers that immediately rebuild
         the path they want (``install_multi_gpu_pucv``, ``set_evaluator``) so
-        we do not spawn a walker pool only to tear it down again. Default
-        ``True`` is for UCI opt-out. Idempotent.
+        we do not build a chunker only to drop it again. Default ``True`` is
+        for UCI opt-out. Idempotent.
         """
         had_pool = self._pucv_pool is not None or bool(self._pucv_pool_evals)
         if self._pucv_pool is not None:
@@ -1338,9 +1270,6 @@ class SearchWorker:
         self._rpg_retired_reason = None
         # Teardown only — install immediately owns the path.
         self.clear_multi_gpu_pucv(restore_fallback=False)
-        if self._walker_pool is not None:
-            self._walker_pool.close()
-            self._walker_pool = None
         self._pucv = None
         n_groups = len(evaluators_or_factories)
         gath = max(1, int(gather))
@@ -1407,7 +1336,7 @@ class SearchWorker:
 
     def clear_root_parallel_gumbel(self) -> None:
         """Tear down the root-parallel Gumbel pool and revert to the
-        single-evaluator gumbel/walker/pucv routing. Idempotent.
+        single-evaluator gumbel/pucv routing. Idempotent.
 
         Always resets the persistent tree: RPG updates only candidate-child
         N/W and never backprops into the root node (its scorer takes the
@@ -1448,32 +1377,17 @@ class SearchWorker:
             self.reset_tree()
 
     def restore_classic_search_path(self) -> None:
-        """Rebuild walker-pool / single-thread PUCV after multi-GPU teardown.
+        """Rebuild the single-thread PUCV chunker after multi-GPU teardown.
 
-        ``install_root_parallel_gumbel`` / ``install_multi_gpu_pucv`` close the
-        walker pool and clear ``_pucv`` without touching ``_n_walkers`` /
-        ``_use_pucv``, so ``set_num_threads`` / ``set_use_pucv`` early-return
-        and leave the engine on the single-thread classic Gumbel path. Call
-        this after ``clear_*`` when the configured non-multi-GPU path should
-        come back.
+        ``install_root_parallel_gumbel`` / ``install_multi_gpu_pucv`` clear
+        ``_pucv`` without touching ``_use_pucv``, so ``set_use_pucv``
+        early-returns and leaves the engine on the single-thread classic Gumbel
+        path. Call this after ``clear_*`` when the configured non-multi-GPU
+        path should come back.
         """
         # Build first, then swap: a failed build leaves the current path live.
-        new_pool = self._build_walker_pool(self._n_walkers)
-        try:
-            new_pucv = self._build_pucv() if self._use_pucv else None
-        except BaseException:
-            if new_pool is not None:
-                new_pool.close()
-            raise
-        self._swap_walker_pool(new_pool)
-        self._pucv = new_pucv
+        self._pucv = self._build_pucv() if self._use_pucv else None
         self.reset_tree()
-
-    def _swap_walker_pool(self, new_pool: WalkerPool | None) -> None:
-        """Install an already-built walker pool, then retire the old one."""
-        old_pool, self._walker_pool = self._walker_pool, new_pool
-        if old_pool is not None and old_pool is not new_pool:
-            old_pool.close()
 
     def realized_rpg_vloss_mode(self) -> tuple[int, ...] | None:
         """Per-group pending accounting the installed RPG pool descends with.
@@ -1496,8 +1410,7 @@ class SearchWorker:
         """Set batched-PUCV pending accounting.
 
         ``0`` keeps legacy absolute virtual-loss scoring. ``1`` uses
-        virtual-mean pending samples during batched PUCT selection. The
-        walker-pool path is unchanged because it uses the single-leaf C API.
+        virtual-mean pending samples during batched PUCT selection.
 
         Reaches all three batched consumers: the single-thread chunker (rebuilt),
         the multi-GPU pucv pool (reads ``_cfg`` per job) and the root-parallel
@@ -1523,7 +1436,7 @@ class SearchWorker:
 
     def set_use_pucv(self, enabled: bool, *, gather: int | None = None) -> None:
         """Enable async-pipeline batched-VL PUCT (single-thread, 2-slot
-        overlap). Requires ``n_walkers == 1`` and an evaluator with
+        overlap). Requires an evaluator with
         ``evaluate_inplace_async`` + ``n_slots >= 2``. When the requirement
         isn't met or ``enabled`` is False, the classic gumbel path is used.
         Resets the tree because pucv accumulates vloss-adjusted Q/N stats
@@ -1564,8 +1477,6 @@ class SearchWorker:
         self.reset_tree()
 
     def _build_pucv(self) -> PucvChunker | None:
-        if self._n_walkers != 1:
-            return None
         ev = self._evaluator
         if not hasattr(ev, "evaluate_inplace_async"):
             return None
@@ -1616,7 +1527,7 @@ class SearchWorker:
     # re-measured by the next search -- restoring it could resurrect a rate
     # measured under a configuration the failed setoption half-changed.
     _SEARCH_STATE_FIELDS: tuple[str, ...] = (
-        "_n_walkers", "_walker_gather", "_use_pucv", "_pucv_gather",
+        "_use_pucv", "_pucv_gather",
         "_vloss_weight", "_eval_cache_entries", "_root_noise_scale",
         "_chunk_sims", "_pucv_vloss_mode", "_minibatch_size",
         "_batch_margin_sigmas", "_multi_pv", "_show_wdl", "_max_tree_bytes",
@@ -1658,22 +1569,12 @@ class SearchWorker:
         return changed
 
     def classic_helpers_missing(self) -> bool:
-        """The classic path the state names is not (or no longer) installed.
-
-        A CLOSED walker pool counts as missing: `realized_search_path()` would
-        report "walker" while every run raises "WalkerPool is closed".
-        """
-        pool = self._walker_pool
-        if self._n_walkers > 1:
-            return pool is None or pool.closed
-        if pool is not None:
-            return True  # a pool beside a single-walker state
+        """The classic path the state names is not (or no longer) installed."""
         return self._use_pucv and self._pucv is None and self._build_pucv_supported()
 
     def _build_pucv_supported(self) -> bool:
         ev = self._evaluator
-        return (self._n_walkers == 1 and hasattr(ev, "evaluate_inplace_async")
-                and getattr(ev, "n_slots", 1) >= 2)
+        return hasattr(ev, "evaluate_inplace_async") and getattr(ev, "n_slots", 1) >= 2
 
     def realized_search_path(self) -> str:
         """Which search path a `run()` right now would actually dispatch to.
@@ -1687,8 +1588,6 @@ class SearchWorker:
             return "rpg"
         if self._pucv_pool is not None:
             return "pucv_pool"
-        if self._walker_pool is not None:
-            return "walker"
         if self._pucv is not None:
             return "pucv"
         return "gumbel"
@@ -1699,11 +1598,7 @@ class SearchWorker:
         Branch order mirrors `realized_search_path` so the readback can never
         answer off a pool the dispatch would not reach.
         """
-        pool = (
-            self._rpg_pool if self._rpg_pool is not None else
-            self._pucv_pool if self._pucv_pool is not None else
-            self._walker_pool
-        )
+        pool = self._rpg_pool if self._rpg_pool is not None else self._pucv_pool
         if pool is not None:
             cfg = pool._cfg
             return {f: getattr(cfg, f) for f in _PUCT_DESCENT_FIELDS}
@@ -1730,10 +1625,9 @@ class SearchWorker:
         from `self._cfg` would be re-reading the REQUEST -- and the readback
         would then certify `CPuct = 99.0 [LIVE]` on a pool still descending on
         2.5, which is exactly the failure it is supposed to expose. It stayed
-        wrong for a reachable reason too: `rebuild_puct_helpers` closes before
-        it rebuilds, so a `_build_walker_pool` that raises leaves the CLOSED
-        pool installed with the old config, and a `_cfg`-sourced readback would
-        certify the new value while the next `go` errors out.
+        wrong for a reachable reason too: a rebuild that raises leaves the old
+        helper installed with the old config, and a `_cfg`-sourced readback
+        would certify the new value while the search descends on the old one.
 
         Everything not in that override does come off `self._cfg`, and for
         those fields `_cfg` IS the live object, not a proxy for it: the classic
@@ -1769,13 +1663,13 @@ class SearchWorker:
 
         `self._cfg` is the object every path reads its shape off, and the
         classic Gumbel chunk `dataclasses.replace`s it per call, so a plain
-        assignment IS live there. The PUCT helpers (walker pool / PucvChunker /
-        multi-GPU pool / RPG) copy c_puct & friends at CONSTRUCTION time, so
+        assignment IS live there. The PUCT helpers (PucvChunker / multi-GPU
+        pool / RPG) copy c_puct & friends at CONSTRUCTION time, so
         for those the assignment alone is inert and something must rebuild
         them: `Engine._sync_cpuct_to_worker` routes RPG to
         `_reinstall_rpg_if_active`, the multi-GPU pool to
-        `_install_multi_gpu_pucv_pool`, and walker / single-thread PucvChunker
-        to `rebuild_puct_helpers` below.
+        `_install_multi_gpu_pucv_pool`, and the single-thread PucvChunker to
+        `rebuild_puct_helpers` below.
         """
         previous = getattr(self._cfg, field)
         setattr(self._cfg, field, value)
@@ -1796,10 +1690,9 @@ class SearchWorker:
     def rebuild_puct_helpers(self) -> None:
         """Re-materialize the helpers that snapshot c_puct & friends at build.
 
-        The walker pool copies the family into its own `WalkerPoolConfig` and
-        `PucvChunker` copies it into `_c_puct` / `_fpu_red` / `_cpuct_*`, both
-        at CONSTRUCTION. Writing `_cfg.c_puct` therefore does not reach either
-        descent, which is the "accepted, certified realized, and then ignored"
+        `PucvChunker` copies the family into `_c_puct` / `_fpu_red` /
+        `_cpuct_*` at CONSTRUCTION. Writing `_cfg.c_puct` therefore does not
+        reach its descent, which is the "accepted, certified realized, and then ignored"
         failure this whole option surface exists to prevent — and it is worse
         than dead, because the stale value silently lands later on the next
         command that happens to rebuild (`VLossWeight`, `MaxBatch`, ...).
@@ -1826,34 +1719,20 @@ class SearchWorker:
         is not comparable across weights, whereas these only bias selection.
 
         Also deliberately does not set `Engine._warmup_dirty`. Re-warming exists
-        for knobs that RESHAPE the batch (Threads, LeafGather, VLGather,
-        MinibatchSize); a rebuilt chunker reallocates the same shapes against
+        for knobs that RESHAPE the batch (Threads, VLGather, MinibatchSize); a rebuilt chunker reallocates the same shapes against
         the same evaluator, so the captured graph stays valid.
         """
         self._rebuild_classic_helpers()
 
     def _rebuild_classic_helpers(self) -> None:
-        """Rebuild the installed walker pool / PucvChunker from current state.
+        """Rebuild the installed PucvChunker from current state.
 
-        BUILD, THEN SWAP: both replacements are constructed before either old
-        helper is retired, so a raise leaves the old (live, unclosed) helpers in
-        place and the caller reverts the field it changed. Closing first used to
-        leave `_walker_pool` pointing at a CLOSED pool after a failed build, and
-        every later move was a fallback.
+        BUILD, THEN SWAP: the replacement is constructed before the old one is
+        dropped, so a raise leaves the old chunker in place and the caller
+        reverts the field it changed.
         """
-        new_pool = (
-            self._build_walker_pool(self._n_walkers) if self._walker_pool is not None else None
-        )
-        try:
-            new_pucv = self._build_pucv() if self._pucv is not None else None
-        except BaseException:
-            if new_pool is not None:
-                new_pool.close()
-            raise
-        if new_pool is not None:
-            self._swap_walker_pool(new_pool)
         if self._pucv is not None:
-            self._pucv = new_pucv
+            self._pucv = self._build_pucv()
 
     def set_root_noise_scale(self, scale: float) -> None:
         """Root Gumbel-noise strength for match play. 0 = deterministic.
@@ -1944,7 +1823,7 @@ class SearchWorker:
     def _chunk_rate_topology(self) -> tuple[int, ...]:
         """Identity of what a chunk runs on: the evaluator and every search
         helper. A rate measured on one topology says nothing about another
-        (a rebuilt evaluator, a walker pool, a multi-GPU pool), nor on the same
+        (a rebuilt evaluator, a PUCV chunker, a multi-GPU pool), nor on the same
         pool after one of its devices failed (the count of dropped devices is
         part of the key, so the rate and the overrun bound start over)."""
         try:
@@ -1953,7 +1832,7 @@ class SearchWorker:
             failed = 0
         return (*(
             id(getattr(self, name, None))
-            for name in ("_evaluator", "_pucv", "_pucv_pool", "_walker_pool", "_rpg_pool")
+            for name in ("_evaluator", "_pucv", "_pucv_pool", "_rpg_pool")
         ), failed)
 
     def _note_chunk_time(self, completed: int, dt_ms: float) -> None:
@@ -2201,19 +2080,15 @@ class SearchWorker:
     def close(self, *, close_evaluator: bool = True) -> None:
         """Close the current evaluator. Safe to call multiple times; no-op
         if the evaluator has no ``close`` method. Used at process shutdown
-        to drain ``BatchCoalescingDispatcher``'s submitter thread before
-        Python tears down PyTorch's CUDA context. Also tears down the
+        to drain the evaluator chain's owner thread (``CUDAOwnerDispatcher``)
+        before Python tears down PyTorch's CUDA context. Also tears down the
         owned search-pool threads. ``close_evaluator=False`` retires helpers
         for a failed construction while the caller retains the primary."""
-        if self._walker_pool is not None:
-            self._walker_pool.close()
-            self._walker_pool = None
         self.clear_root_parallel_gumbel()
         if self._pucv_pool is not None:
             self._close_pucv_pool(self._pucv_pool)
             self._pucv_pool = None
-  # Each per-GPU evaluator may also need close() (BatchCoalescingDispatcher
-  # submitter etc.).
+  # Each per-GPU evaluator may also need close() (its owner thread etc.).
         self._close_pucv_pool_evals()
         self._retire_primary_runner()
         if close_evaluator:
@@ -2227,23 +2102,21 @@ class SearchWorker:
     def set_evaluator(self, evaluator: BatchEvaluator, *, keep_pools: bool = False) -> None:
         """Swap in a freshly-built (and warmed-up) evaluator. BUILD, THEN SWAP.
 
-        The walker pool / single-thread PUCV chunker are rebuilt against the
-        new evaluator BEFORE anything is torn down. If that build raises, the
-        worker is exactly as it was -- old evaluator, old helpers, old pools,
-        all live -- the replacement is closed (ownership passed to us with the
-        call), and the error propagates. Only after a successful build are the
-        multi-GPU pools cleared, the helpers swapped and the old evaluator
-        closed. Before, a raise here left `_walker_pool` pointing at the
-        CLOSED old pool and every later search failed ("WalkerPool is closed").
+        The single-thread PUCV chunker is rebuilt against the new evaluator
+        BEFORE anything is torn down. If that build raises, the worker is
+        exactly as it was -- old evaluator, old helpers, old pools, all live --
+        the replacement is closed (ownership passed to us with the call), and
+        the error propagates. Only after a successful build are the multi-GPU
+        pools cleared, the helper swapped and the old evaluator closed.
 
         ``keep_pools=True`` swaps only the primary under an already-installed
-        multi-GPU pool (the pool owns search, so no walker / PUCV helper is
-        built beside it). Caller holds the search barrier.
+        multi-GPU pool (the pool owns search, so no PUCV helper is built beside
+        it). Caller holds the search barrier.
 
         Closes the outgoing evaluator to release its background threads
-        (notably ``BatchCoalescingDispatcher``'s non-daemon submitter).
-        Without this, ``setoption MaxBatch`` repeatedly would leak one
-        submitter per rebuild and block process shutdown.
+        (notably ``CUDAOwnerDispatcher``'s owner thread). Without this,
+        ``setoption MaxBatch`` repeatedly would leak one thread per rebuild
+        and block process shutdown.
         """
         old = self._evaluator
         pools_kept = keep_pools and (self._rpg_pool is not None or self._pucv_pool is not None)
@@ -2251,17 +2124,12 @@ class SearchWorker:
         self._primary_failed = False
         self._primary_failure_reason = None
         self._retire_primary_runner()
-        new_pool: WalkerPool | None = None
         new_pucv: PucvChunker | None = None
         try:
             if not pools_kept:
-                new_pool = self._build_walker_pool(self._n_walkers)
                 new_pucv = self._build_pucv() if self._use_pucv else None
         except BaseException as exc:
             self._evaluator = old
-            if new_pool is not None:
-                with contextlib.suppress(Exception):
-                    new_pool.close()
             if evaluator is not old:
                 try:
                     close = getattr(evaluator, "close", None)
@@ -2273,7 +2141,6 @@ class SearchWorker:
         if not pools_kept:
             self.clear_multi_gpu_pucv(restore_fallback=False)
             self.clear_root_parallel_gumbel()
-            self._swap_walker_pool(new_pool)
             self._pucv = new_pucv
         self.reset_tree()
         if old is not evaluator:
@@ -2311,46 +2178,10 @@ class SearchWorker:
         with contextlib.suppress(Exception):
             src.close()
 
-    def set_num_threads(self, n: int) -> None:
-        """Rebuild the walker pool at thread count ``n`` (1 = classic Gumbel
-        path, no pool). Drops the persistent tree because walker-pool Q/N
-        stats accumulate with vloss adjustments that depend on thread count.
-        Caller should hold the search barrier — same pattern as
-        ``set_tb_probe``.
-
-        When a multi-GPU pool (RPG or multi-GPU PUCV) is active it owns
-        search; only store ``n`` for the next leave-multi-GPU restore and
-        skip spawning an idle walker pool beside the live path.
-        """
-        n = max(1, int(n))
-        if self._rpg_pool is not None or self._pucv_pool is not None:
-            self._n_walkers = n
-            if self._walker_pool is not None:
-                self._walker_pool.close()
-                self._walker_pool = None
-            self._pucv = None
-            return
-        if n == self._n_walkers:
-            return
-        previous = self._n_walkers
-        self._n_walkers = n
-        # Build first, then swap: a failed build keeps the old count and pool.
-        try:
-            new_pool = self._build_walker_pool(n)
-        except BaseException:
-            self._n_walkers = previous
-            raise
-        self._swap_walker_pool(new_pool)
-        # pucv requires single-thread; rebuild against the new walker count
-        # (returns None when n != 1, which silently disables the path).
-        if self._use_pucv:
-            self._pucv = self._build_pucv()
-        self.reset_tree()
-
     def reset_tree(self) -> None:
         self._compaction_pending = False
   # Every evaluator swap and search-topology change (MaxBatch / EvalCacheEntries
-  # rebuild, Threads, walkers, VL, multi-GPU / RPG install or teardown) and
+  # rebuild, Threads, VL, multi-GPU / RPG install or teardown) and
   # `ucinewgame` reset the tree, so a growth rate measured under the old
   # configuration is dropped here too. A rate measured on a slower setup
   # would inflate `carried` and keep a full arena.
@@ -2367,7 +2198,6 @@ class SearchWorker:
         self._root_wdl_logits = None
         self._root_wdl_tb_probed = False
         self._last_gumbel_action_idx = None
-        self._walker_cboard = None
         self._pucv_cboard = None
         self._pucv_pool_cboard = None
 
@@ -2622,7 +2452,7 @@ class SearchWorker:
         if self._tb_probe is None:
             return None
         path = self.realized_search_path()
-        return None if path in ("gumbel", "walker", "pucv", "pucv_pool", "rpg") else path
+        return None if path in ("gumbel", "pucv", "pucv_pool", "rpg") else path
 
     def advance_root(self, board: chess.Board, moves: list[chess.Move]) -> bool:
         """Descend the current tree by ``moves`` plies, making the last-reached
@@ -2656,10 +2486,10 @@ class SearchWorker:
                 return False
             b.push(mv)
   # The self-play reuse gate (`gumbel_c.py`, `is_expanded` + root context),
-  # mirrored for the PUCT pool / walker paths, which have none of their own.
+  # mirrored for the PUCT pool / pucv paths, which have none of their own.
   # A twofold repetition is a search terminal marked DRAW and never expanded,
   # and the mark is kept when the node becomes the root: the runner then
-  # treated the root as solved with no child supporting it (a pool / walker
+  # treated the root as solved with no child supporting it (a pool / pucv
   # root stayed DRAW through `go nodes 2000`; a hand-marked expanded node made
   # the classic runner play the repeating move with `score cp 0`). So refuse
   # (the caller resets the tree) a root that is unexpanded (nothing to reuse)
@@ -3493,7 +3323,7 @@ class SearchWorker:
         """Drop an expanded root a PUCT pool cannot safely widen in place.
 
         A searchmoves search is routed through classic Gumbel because the PUCV
-        and walker paths have no root filter. That Gumbel search can leave the
+        paths have no root filter. That Gumbel search can leave the
         persistent root expanded over only the requested actions. A later
         unrestricted pool search used to see an already-expanded root and adopt
         it verbatim, permanently hiding every excluded legal move.
@@ -3519,7 +3349,7 @@ class SearchWorker:
   # `reset_tree()` before a searchmoves search while an RPG pool is installed,
   # and `advance_root` refuses cross-move reuse outright — and "gumbel" because
   # that path runs the classifier itself.
-        if self.realized_search_path() not in ("pucv_pool", "walker", "pucv"):
+        if self.realized_search_path() not in ("pucv_pool", "pucv"):
             return
         if self._tree is None or self._root_id is None or self._root_id < 0:
             return
@@ -3556,7 +3386,6 @@ class SearchWorker:
         self._tree = None
         self._root_id = None
         self._last_gumbel_action_idx = None
-        self._walker_cboard = None
         self._pucv_cboard = None
         self._pucv_pool_cboard = None
 
@@ -3578,8 +3407,6 @@ class SearchWorker:
             )
         elif self._pucv_pool is not None:
             self._ensure_pucv_pool_root_expanded(board)
-        elif self._walker_pool is not None:
-            self._ensure_walker_root_expanded(board)
         elif self._pucv is not None:
             self._ensure_pucv_root_expanded(board)
 
@@ -3604,21 +3431,16 @@ class SearchWorker:
         direct chunk, `searchmoves` beside a multi-GPU pool (both runs) and the
         classic chunk after an RPG device failure.
 
-        Multi-GPU pool and walker pool report real completed counts (either
-        can stop mid-chunk on ``stop_event``). Single-thread PUCV and the
+        The multi-GPU pool reports real completed counts (it can stop
+        mid-chunk on ``stop_event``). Single-thread PUCV and the
         gumbel C path do not report a count, so theirs is the root's visit
         growth over the chunk. Counting the REQUESTED ``chunk`` instead made a
         forced root (the Gumbel path returns its sole action without visiting
         it) print ~100M nodes at ~20M nps and fed that nps to
-        ``_time_capped_chunk`` and the abort's provable-bank projection.
-
-        ``_last_chunk_on_walkers``: this chunk ran on the PUCT walker pool
-        (#1766: a `searchmoves` chunk takes the classic route even with the
-        pool installed)."""
-        self._last_chunk_on_walkers = False
+        ``_time_capped_chunk`` and the abort's provable-bank projection."""
         if allowed_root_indices is not None:
-            # `searchmoves` restriction is only threaded through the single-walker
-            # gumbel C path (via allowed_root_indices_batch). The pool / pucv / walker
+            # `searchmoves` restriction is only threaded through the classic
+            # gumbel C path (via allowed_root_indices_batch). The pool / pucv
             # paths have no such filter, so routing here keeps `searchmoves` correct
             # even at Threads>1 — at the cost of single-threaded search for that move.
             # Do NOT "optimize" this back onto the pools without first teaching them to
@@ -3673,9 +3495,6 @@ class SearchWorker:
                 )
         if self._pucv_pool is not None:
             return self._run_pucv_pool_chunk(chunk, stop_event, *tb_args)
-        if self._walker_pool is not None:
-            self._last_chunk_on_walkers = True
-            return self._run_walker_chunk(chunk, stop_event, tb_probe)
         visits_before = self._root_visit_snapshot()
         if self._pucv is not None:
             value = self._run_pucv_chunk(chunk, *tb_args)
@@ -3843,10 +3662,7 @@ class SearchWorker:
             self._wedged_device_threads = list(getattr(self, "_wedged_device_threads", ()))
             self._wedged_device_threads.extend(threads[k] for k in sorted(abandoned) if k < len(threads))
         if use_rows:
-            # Walker pool / single-thread PUCV would run on the primary.
-            if self._walker_pool is not None:
-                self._walker_pool.close()
-                self._walker_pool = None
+            # Single-thread PUCV would run on the primary.
             self._pucv = None
             self.reset_tree()
         else:
@@ -3903,9 +3719,6 @@ class SearchWorker:
         pool.set_vloss_mode(self._pucv_vloss_mode)
         self._rpg_suspended = None
         self._rpg_readmits = getattr(self, "_rpg_readmits", 0) + 1
-        if self._walker_pool is not None:
-            self._walker_pool.close()
-            self._walker_pool = None
         self._pucv = None
         self._rpg_pool = pool
         self._rpg_pool_evals = list(evals)
@@ -3960,7 +3773,7 @@ class SearchWorker:
         A changed repetition rule is such a root even at the same tree object
         and root id: `run_gumbel_root_many_c` rebuilds a carried tree searched
         under the other rule IN PLACE (`tree.reset()`, ids renumbered from 0),
-        so a `searchmoves` chunk under `in_tree_twofold` after a walker / PUCV
+        so a `searchmoves` chunk under `in_tree_twofold` after a PUCV
         search re-roots at id 0 with fewer visits than the old root had, and
         the difference read as 0 sims -- a `no_progress` stop at 0 nodes."""
         tree_id, root_id, rule, visits = before
@@ -4210,9 +4023,9 @@ class SearchWorker:
         change the verdict (statuses are never cleared), so waiting cannot
         improve the move even when a child's draw rests on a twofold. (A
         position whose only move stalemates never answered `go depth 4` on the
-        pool / walker paths.) Otherwise the raw length, and a ``go depth`` the
+        pool / pucv paths.) Otherwise the raw length, and a ``go depth`` the
         search cannot complete waits for ``stop`` as before. On the pool /
-        walker / root-parallel paths a proven root re-visits its proven lines
+        pucv / root-parallel paths a proven root re-visits its proven lines
         forever, so without this the depth bound never ended."""
         n = len(pv_indices)
         tree, root = self._tree, self._root_id
@@ -4239,42 +4052,6 @@ class SearchWorker:
         if tree is None or root_id is None:
             return 0
         return int(tree.get_solved_status(root_id))
-
-    def _proven_won_answer_is_fixed(self, allowed_root_indices: set[int] | None) -> bool:
-        """The root is proven WON and no further search can change the move
-        final selection plays (#1747, option B).
-
-        A root child that preserves the proof is one solved as a loss for the
-        opponent. Selection's solved pre-pass (`tree_select_child` /
-        `tree_gumbel_select_child` in `_mcts_tree.c`) sends every descent from
-        a root with such a child into the HIGHEST-PRIOR one (the first slot on
-        a tie), so no other root child is visited again, and no sibling can
-        gain or lose a proof. Final selection plays the visit leader among the
-        proving children (`_emitted_action`; on the classic path the halving
-        survivor, which its solved-root prep sets to that same child). Once
-        that leader IS the pre-pass child, every later visit only widens its
-        lead: the played move is fixed, and the clock left cannot change it.
-        Not before: with several proving moves another may still lead on
-        visits from before the proof, and more search would move the answer.
-        With ``searchmoves`` only the allowed children count."""
-        tree, root_id = self._tree, self._root_id
-        if tree is None or root_id is None or root_id < 0:
-            return False
-        if int(tree.get_solved_status(root_id)) != 1:
-            return False
-        actions, priors = tree.get_children_priors(root_id)
-        target, target_prior = -1, -1.0
-        for action, prior in zip(actions.tolist(), priors.tolist()):
-            if allowed_root_indices is not None and int(action) not in allowed_root_indices:
-                continue
-            if int(tree.get_solved_status(tree.find_child(root_id, int(action)))) != -1:
-                continue
-            if float(prior) > target_prior:  # strict: the first slot wins a tie, as in C
-                target, target_prior = int(action), float(prior)
-        if target < 0:
-            return False
-        visit_actions, visits = self._filtered_root_visits(allowed_root_indices)
-        return self._emitted_action(visit_actions, visits, allowed_root_indices) == target
 
     def _proven_mate_within(
         self, board: chess.Board, mate_moves: int,
@@ -4311,7 +4088,7 @@ class SearchWorker:
         the current tree without rebuilding it. `run_gumbel_root_many_c`
         resets a carried tree IN PLACE when its repetition rule is not the
         configured one (#1593): same object, every node renumbered from 0. The
-        walker / PUCV / pool descents build their trees under the default rule
+        PUCV / pool descents build their trees under the default rule
         whatever `RepetitionDraw` says, so with `in_tree_twofold` a hunt on such
         a tree would rebuild on its first chunk -- and, after the lost hunt's
         re-proof, again on the next one. It is not started: the go answers the
@@ -4329,7 +4106,7 @@ class SearchWorker:
     ) -> _MateHunt:
         """`go mate N` on a root proven won with no mate in <= N: the search
         stops growing a solved root (classic Gumbel returns at once, the
-        walker / pool paths spend every visit on the proven child), so a
+        pucv / pool paths spend every visit on the proven child), so a
         shorter mate behind an unproven move is never found when the prior
         prefers the longer one (#1595). Hunt the moves not yet proven, in
         prior order, in groups of at most `topk` (all of a group are halving
@@ -4527,17 +4304,13 @@ class SearchWorker:
 
     def _is_shared_tree_path(self, allowed_root_indices: set[int] | None) -> bool:
         """True when the active chunk path mutates the shared tree from multiple
-        threads (walker pool, multi-GPU pucv pool, or the root-parallel Gumbel
+        threads (multi-GPU pucv pool, or the root-parallel Gumbel
         pool — its groups own disjoint candidate subtrees but still allocate
         nodes from the one shared arena). ``searchmoves`` forces the
         single-thread gumbel path, so it is never shared-tree."""
         if allowed_root_indices is not None:
             return False
-        return (
-            self._pucv_pool is not None
-            or self._walker_pool is not None
-            or self._rpg_pool is not None
-        )
+        return self._pucv_pool is not None or self._rpg_pool is not None
 
     def _chunk_budget(self, allowed_root_indices: set[int] | None) -> int:
         """Sims to request from the active path for one chunk.
@@ -4758,7 +4531,7 @@ class SearchWorker:
 
         Mirrors ``_build_final_search_result``: the Gumbel path plays the
         sequential-halving survivor (``_last_gumbel_action_idx``) when it is a
-        legal root child, not the visit leader; other paths (walker / pucv pool)
+        legal root child, not the visit leader; other paths (pucv / pucv pool)
         leave the survivor unset and select by visits. A known WIN/DRAW proof
         takes priority over a survivor or visit leader that would discard it."""
         if actions.size == 0:
@@ -5001,9 +4774,9 @@ class SearchWorker:
 
   # No legal move at the root: checkmate or stalemate. Answer immediately with
   # the UCI null move. Without this the classic-Gumbel path leaves the root id
-  # at -1 and raises `node_id out of range`, while the walker pool descends
-  # every walker straight into the terminal root until the deadline expires and
-  # reports tens of thousands of "nodes" for zero tree growth.
+  # at -1 and raises `node_id out of range`, while a PUCT pool descends
+  # straight into the terminal root until the deadline expires and reports
+  # tens of thousands of "nodes" for zero tree growth.
         if not any(board.legal_moves):
             return SearchResult(
                 bestmove_uci="0000",
@@ -5173,7 +4946,7 @@ class SearchWorker:
                     break
                 chunk = min(chunk, max(_MIN_TIME_CAPPED_CHUNK, total_nodes))
 
-  # Shared-tree (walker / multi-GPU pucv) chunks descend lock-free from N
+  # Shared-tree (multi-GPU pucv / RPG) chunks descend lock-free from N
   # threads; grow the arena now, while quiescent, so the chunk can't realloc
   # mid-descent (use-after-free). The pre-grow is bounded by the Hash cap and
   # returns the sims that fit; 0 means we're at the cap, so stop (same final
@@ -5201,18 +4974,6 @@ class SearchWorker:
 
             _chunk_t0 = time.monotonic()
             _footprint_before = self._tree_footprint_bytes()
-  # The reserve this chunk's early stop is computed with. `batch_ms_hi` decays
-  # with every batch, so the reserve re-read after the chunk can be smaller: a
-  # chunk that stopped inside the launch reserve (possibly before any sim) would
-  # then not count as a time stop and ended the go through the zero-progress
-  # break with no stop reason. The stop check below uses the larger of the two.
-            chunk_reserve_ms = self._walker_stop_reserve_ms(
-                deadline, start_remaining_ms, allowed_root_indices,
-            )
-            chunk_stop = self._walker_chunk_stop(
-                stop_event, deadline, start_remaining_ms, allowed_root_indices,
-                reserve_ms=chunk_reserve_ms,
-            )
             _visits_before = self._root_visit_snapshot()
             _nodes_before_chunk = self._tree_node_count()
             try:
@@ -5224,7 +4985,7 @@ class SearchWorker:
                     self._root_id = mate_hunt.roots.get(mate_hunt.current, mate_hunt.home_root)
                     _visits_before = self._root_visit_snapshot()
                 last_value, completed = self._run_one_chunk(
-                    chunk, board, chunk_stop,
+                    chunk, board, stop_event,
                     tb_probe, allowed_root_indices,
                     allow_terminal_shortcuts=allow_terminal_shortcuts,
                     witness_stop_fn=witness_stop,
@@ -5358,11 +5119,6 @@ class SearchWorker:
             time_margin_ms = self._timed_stop_margin_ms(
                 optimum_ms, start_remaining_ms, deadline, total_nodes, fixed_time=fixed_time_margin,
             )
-  # A walker chunk launched with less than one walker batch left would stop at
-  # once (`_walker_chunk_stop`): stop here instead of spinning empty chunks.
-            time_margin_ms = max(time_margin_ms, chunk_reserve_ms, self._walker_stop_reserve_ms(
-                deadline, start_remaining_ms, allowed_root_indices,
-            ))
             stop_reason = self._should_stop_search(
                 stop_event=stop_event, deadline=deadline,
                 max_nodes=max_nodes, max_depth=max_depth,
@@ -5370,14 +5126,6 @@ class SearchWorker:
                 time_margin_ms=time_margin_ms,
                 tree_growth_bytes=self._tree_footprint_bytes() - _footprint_before,
             )
-  # A walker chunk whose reserve stop has fired is a time stop, whatever the
-  # re-check above says: `remaining_ms()` floors to whole ms, so a chunk that
-  # stopped at its reserve with no batch in flight re-reads remaining == reserve
-  # and `rem < reserve` is false. The next chunk then launched already stopped,
-  # completed 0 sims, and a depth/node-bounded go ended as `no_progress`.
-            if (stop_reason not in ("external", "time_margin")
-                    and isinstance(chunk_stop, _EarlyStopEvent) and chunk_stop.reserve_reached()):
-                stop_reason = "time_margin"
             if stop_reason is None and mate_moves is not None:
                 if self._proven_mate_within(board, mate_moves, allowed_root_indices) is not None:
                     stop_reason = "mate"
@@ -5423,12 +5171,12 @@ class SearchWorker:
                     # move without simulating), when the root is proven (its
                     # one child is: won with no mate <= N found, drawn, lost),
                     # or once the forced-root mate budget is spent. The pool /
-                    # walker paths simulate a forced root (completed > 0) and
+                    # PUCT paths simulate a forced root (completed > 0) and
                     # would otherwise run to the implicit 60 s cap.
                     stop_reason = "mate_forced_root"
                 elif self._root_solved_status() == -1:
                     # The side to move is proven lost: no mate for it can be
-                    # found, and the pool / walker paths, which keep visiting
+                    # found, and the pool / PUCT paths, which keep visiting
                     # the proven lines, would otherwise run to the implicit cap.
                     stop_reason = "mate_unreachable"
             if stop_reason is not None:
@@ -5469,7 +5217,7 @@ class SearchWorker:
                     and self._root_solved_status() != 0):
                 # A proven root (won, drawn or lost) under a clock that the
                 # chunk did not grow -- classic Gumbel completes nothing on it,
-                # the walker pool only revisits the proven lines -- cannot
+                # a PUCT pool only revisits the proven lines -- cannot
                 # change the answer: answer from the proof now rather than run
                 # to the deadline, where a slow last chunk let the watchdog
                 # answer instead (#1727). Ponder / infinite (or no deadline)
@@ -5482,31 +5230,11 @@ class SearchWorker:
                 # into solved nodes and none expands -- more chunks cannot
                 # find a shorter mate. A proof through a tablebase-solved node
                 # is different: such a node is expanded with unproven children
-                # and walkers keep growing below it, so this stop does not
+                # and a PUCT descent keeps growing below it, so this stop does not
                 # fire and the go keeps its clock. Either way the root move is
                 # fixed by the proof. A rising `hashfull` on a mate-proven
                 # root is the arena's growth-step reserve, not new nodes.
                 self.last_stop_reason = "solved_root"
-                break
-            if (not stop_event.is_set() and not stop_sensitive
-                    and deadline.remaining_ms() is not None  # under a clock
-                    and max_nodes is None and max_depth is None and mate_moves is None
-                    and getattr(self, "_last_chunk_on_walkers", False)
-                    and self._proven_won_answer_is_fixed(allowed_root_indices)):
-                # A proven WON root that still grows (a proof through a
-                # tablebase-solved node: the walker pool keeps expanding below
-                # it, so the stop above never fires, #1747). The answer is
-                # already fixed: see `_proven_won_answer_is_fixed`. Walker path
-                # only -- the route this chunk RAN, not the pool installed (a
-                # `searchmoves` chunk is classic): there a mate proof never grows (#1741), so the growth
-                # is below a tablebase-solved child, whose score is fixed too;
-                # the classic path stops above (its solved-root prep adds no
-                # visit), and a classic proven root that did grow keeps its
-                # clock, as #1734 pinned (a shorter mate would change the
-                # score line). Drawn and lost proven roots keep running (no
-                # such test exists for them); `root_proven_at` and the final
-                # line's note measure what they cost.
-                self.last_stop_reason = "proven_won_answer_fixed"
                 break
             if int(completed) == 0 and not stop_event.is_set():
                 if max_nodes is not None or max_depth is not None:
@@ -5619,10 +5347,8 @@ class SearchWorker:
 
     def _proven_root_note(self, deadline: Deadline, total_nodes: int) -> str | None:
         """The final line's ``string`` for a clocked go whose root was proven
-        before it stopped, or None (#1747). A proven won root stopped by
-        `_proven_won_answer_is_fixed` says so; a proven root searched on to its
-        end (drawn, lost, or won with the answer not yet fixed) says when it
-        was proven and what it cost after that -- the measurement a rule for
+        before it stopped, or None (#1747). A proven root searched on to its
+        end says when it was proven and what it cost after that -- the measurement a rule for
         drawn / lost roots needs from a game log. Silent for the `solved_root`
         stop (nothing spent) and for an untimed go."""
         proven = self.root_proven_at
@@ -5630,74 +5356,10 @@ class SearchWorker:
             return None
         status = {1: "won", 2: "drawn", -1: "lost"}.get(self._root_solved_status(), "proven")
         at_ms, at_nodes = proven
-        if self.last_stop_reason == "proven_won_answer_fixed":
-            return (f"proven {status} root: the proof fixes the move; stopped at "
-                    f"{int(deadline.elapsed_ms())} ms (proven at {at_ms} ms)")
         return (f"proven {status} root searched on: proven at {at_ms} ms, then "
                 f"{max(0, int(deadline.elapsed_ms()) - at_ms)} ms and "
                 f"{max(0, int(total_nodes) - at_nodes)} nodes more "
                 f"(stop: {self.last_stop_reason or 'deadline'})")
-
-    def _walker_stop_reserve_ms(
-        self, deadline: Deadline, start_remaining_ms: int | None,
-        allowed_root_indices: set[int] | None,
-    ) -> float:
-        """How long before a finite deadline a walker-pool chunk must be told
-        to stop: one walker's in-flight batch (`WalkerPool.batch_ms_hi`, the
-        decayed maximum measured on this pool). A walker that has submitted a
-        batch sees a stop only after that batch is evaluated and integrated, so
-        a stop AT the deadline ended the search one batch late -- with the
-        default gather (32 leaves a batch) late enough on CPU that the deadline
-        watchdog answered an unsearched move. Capped at
-        `_MAX_BATCH_MARGIN_FRACTION` of the move's starting budget. 0.0 off the
-        walker path, without a deadline, or before the pool has timed a batch."""
-        # getattr: unit tests may construct SearchWorker via object.__new__.
-        pool = getattr(self, "_walker_pool", None)
-        if (allowed_root_indices is not None or pool is None
-                or getattr(self, "_rpg_pool", None) is not None
-                or getattr(self, "_pucv_pool", None) is not None
-                or deadline.remaining_ms() is None):
-            return 0.0
-        reserve = float(pool.batch_ms_hi())
-        if start_remaining_ms is not None:
-            reserve = min(reserve, _MAX_BATCH_MARGIN_FRACTION * float(start_remaining_ms))
-        return max(0.0, reserve)
-
-    def _walker_chunk_stop(
-        self, stop_event: threading.Event, deadline: Deadline,
-        start_remaining_ms: int | None, allowed_root_indices: set[int] | None,
-        *, reserve_ms: float | None = None,
-    ) -> threading.Event:
-        """The stop event a walker-pool chunk polls: ``stop_event``, or also set
-        once the deadline is within `_walker_stop_reserve_ms` (one walker
-        batch), so batches in flight at the stop finish by the deadline.
-        ``stop_event`` itself off the walker path or without a reserve."""
-        reserve = reserve_ms if reserve_ms is not None else self._walker_stop_reserve_ms(
-            deadline, start_remaining_ms, allowed_root_indices,
-        )
-        remaining = deadline.remaining_ms()
-        if reserve <= 0.0 or remaining is None:
-            return stop_event
-        return _EarlyStopEvent(
-            stop_event, time.monotonic() + (float(remaining) - reserve) / 1000.0,
-        )
-
-    def _run_walker_chunk(
-        self, chunk: int, stop_event: threading.Event, tb_probe=None,
-    ) -> tuple[float, int]:
-        assert self._tree is not None
-        assert self._root_id is not None
-        assert self._walker_pool is not None
-        assert self._walker_cboard is not None
-        completed = self._walker_pool.run(
-            tree=self._tree,
-            root_id=self._root_id,
-            root_cboard=self._walker_cboard,
-            target_sims=chunk,
-            stop_event=stop_event,
-            tb_probe=tb_probe,
-        )
-        return self._tree.node_q(self._root_id), int(completed)
 
     def _run_gumbel_chunk(
         self,
@@ -5776,10 +5438,10 @@ class SearchWorker:
             pre_wdl_logits_tb_probed=self._root_wdl_tb_probed,
             witness_stop_fn=witness_stop_fn,
             target_batch=self._minibatch_size,
-  # C17: without this the classic-Gumbel UCI path (`--walkers 1`) runs the
+  # C17: without this the classic-Gumbel UCI path runs the
   # PRE-virtual-loss search --- a later halving rep re-walks an unchanged tree
   # back onto a leaf already in the batch and back-propagates the same value
-  # again. The four PUCT/walker/pool sibling call sites above all pass
+  # again. The PUCT / pool sibling call sites above all pass
   # `self._vloss_weight`; this one silently did not, so the knob (and its UCI
   # `--vloss-weight` flag) was dead on the only path that uses Gumbel.
             vloss_weight=self._vloss_weight,
@@ -5887,9 +5549,9 @@ class SearchWorker:
         )
 
     def _ensure_pucv_pool_root_expanded(self, board: chess.Board) -> None:
-        """Same root-prep contract as walker_pool / pucv: pool workers
-        race on the root's first descent, so it must be expanded before
-        run() returns control. Mirrors ``_ensure_walker_root_expanded``."""
+        """Same root-prep contract as pucv: pool workers race on the root's
+        first descent, so it must be expanded before run() returns control.
+        Mirrors ``_ensure_pucv_root_expanded``."""
         assert self._root_pol_logits is not None
         if self._tree is None:
             self._tree = MCTSTree()
@@ -5925,8 +5587,7 @@ class SearchWorker:
 
     def _ensure_pucv_root_expanded(self, board: chess.Board) -> None:
         """pucv path needs the root pre-expanded (batch_descend_puct expects
-        an expanded root) and a CBoard handle reused across calls. Mirrors
-        ``_ensure_walker_root_expanded``."""
+        an expanded root) and a CBoard handle reused across calls."""
         assert self._root_pol_logits is not None
         if self._tree is None:
             self._tree = MCTSTree()
@@ -5947,33 +5608,6 @@ class SearchWorker:
                     self._root_pol_logits[0],
                 )
 
-    def _ensure_walker_root_expanded(self, board: chess.Board) -> None:
-        """Walker path needs the root pre-expanded before workers start;
-        otherwise all N walkers hit the same unexpanded leaf and waste
-        N-1 NN evals on the first sim."""
-        assert self._root_pol_logits is not None
-        if self._tree is None:
-            self._tree = MCTSTree()
-  # Pre-size so concurrent descents can't trigger a realloc.
-            self._tree.reserve(50_000, 500_000)
-            self._root_id = None
-        if self._root_id is None:
-            assert self._root_wdl_logits is not None
-            root_q = float(_value_scalar_from_wdl_logits(
-                self._root_wdl_logits[0]))
-            self._root_id = int(self._tree.add_root(1, root_q))
-        if self._walker_cboard is None:
-            self._walker_cboard = CBoard.from_board(board)
-        if not self._tree.is_expanded(self._root_id):
-            legal_idx = self._walker_cboard.legal_move_indices()
-            if legal_idx.size > 0:
-  # _root_pol_logits is shape (1, 4672) — we cache the
-  # batched eval output. expand_from_logits wants 1D.
-                self._tree.expand_from_logits(
-                    self._root_id,
-                    legal_idx.astype(np.int32),
-                    self._root_pol_logits[0],
-                )
 
 
 # --- tree + move helpers -----------------------------------------------------
@@ -6863,31 +6497,6 @@ def _uci_pv(root_board: chess.Board, pv_indices: list[int]) -> tuple[str, ...]:
         out.append(mv.uci())
         b.push(mv)
     return tuple(out)
-
-
-class _EarlyStopEvent(threading.Event):
-    """A stop event for one walker-pool chunk: set when ``parent`` is set or
-    from ``stop_at`` (monotonic seconds) on, whichever comes first. Walkers
-    only poll ``is_set`` (per gathered leaf) and call ``set`` on an error,
-    which is forwarded to ``parent`` as the plain event would have been."""
-
-    def __init__(self, parent: threading.Event, stop_at: float) -> None:
-        super().__init__()
-        self._parent = parent
-        self._stop_at = float(stop_at)
-
-    def is_set(self) -> bool:
-        return (super().is_set() or self._parent.is_set()
-                or time.monotonic() >= self._stop_at)
-
-    def set(self) -> None:
-        super().set()
-        self._parent.set()
-
-    def reserve_reached(self) -> bool:
-        """True once ``stop_at`` has passed: the chunk was (or is being)
-        stopped by the batch reserve, not by its own budget."""
-        return time.monotonic() >= self._stop_at
 
 
 def _stop_reserve_ms(deadline: Deadline) -> float:

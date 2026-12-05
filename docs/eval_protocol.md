@@ -96,8 +96,9 @@ PYTHONPATH=. python scripts/arena_standard.py \
   puct`) can no longer be reproduced on `main` after the merge of #1305. Reproduce
   it from tag `pre-slim-20261113`, or from any `main` commit before the merge of
   #1305 (e.g. that merge commit's first parent); `mcts/puct_c.py` exists on `main`
-  until that merge. The UCI engine's PUCT paths (walker pool, pucv, multi-GPU pool,
-  root-parallel Gumbel) are separate and unchanged.
+  until that merge. The UCI engine's PUCT paths (pucv, multi-GPU pool,
+  root-parallel Gumbel; the walker pool was deleted later, #1786) are separate
+  and unchanged.
 - **Puzzle eval is not comparable across 2026-11-14.** The training puzzle eval
   (`puzzle_interval > 0`, off in production) used to call `run_puzzle_eval` with no
   search arguments, i.e. the pure-Python PUCT search. It now runs the compiled Gumbel

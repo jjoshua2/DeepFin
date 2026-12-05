@@ -96,7 +96,6 @@ def _spawn(checkpoint: str, device: str, *,
            devices: str | None = None,
            chunk_sims: int, topk: int, max_batch: int,
            eval_cache_entries: int = 0,
-           walkers: int = 1, coalesce: bool = True,
            multi_gpu_pucv: bool = False, vl_gather: int = 512,
            pucv_pending_mode: str = "legacy",
            search_parallel: str | None = None,
@@ -111,7 +110,6 @@ def _spawn(checkpoint: str, device: str, *,
            "--topk", str(topk),
            "--max-batch", str(max_batch),
            "--eval-cache-entries", str(max(0, int(eval_cache_entries))),
-           "--walkers", str(walkers),
            "--vl-gather", str(vl_gather),
            "--pucv-pending-mode", pucv_pending_mode,
            "--log-level", log_level]
@@ -119,8 +117,6 @@ def _spawn(checkpoint: str, device: str, *,
         cmd.extend(["--devices", devices])
     else:
         cmd.extend(["--device", device])
-    if not coalesce:
-        cmd.append("--no-coalesce")
     if multi_gpu_pucv:
         if _device_count(devices) < 2:
             # The engine refuses --multi-gpu-pucv on one device (exit 1); say
@@ -262,7 +258,6 @@ def _run_config(
     chunk_sims: int, topk: int, max_batch: int,
     eval_cache_entries: int = 0,
     label: str,
-    walkers: int = 1, coalesce: bool = True,
     multi_gpu_pucv: bool = False, vl_gather: int = 512,
     pucv_pending_mode: str = "legacy",
     search_parallel: str | None = None,
@@ -276,7 +271,6 @@ def _run_config(
     proc = _spawn(checkpoint, device, devices=devices,
                   chunk_sims=chunk_sims, topk=topk, max_batch=max_batch,
                   eval_cache_entries=eval_cache_entries,
-                  walkers=walkers, coalesce=coalesce,
                   multi_gpu_pucv=multi_gpu_pucv, vl_gather=vl_gather,
                   pucv_pending_mode=pucv_pending_mode,
                   search_parallel=search_parallel,
@@ -309,7 +303,6 @@ def _run_config(
         raise
 
     expect_pool_stats = _expects_pool_stats(devices, search_parallel)
-    coal_str = "" if walkers == 1 else f"  walkers={walkers}  coalesce={coalesce}"
     device_str = f"devices={devices}" if devices else f"device={device}"
     pucv_str = ""
     if devices:
@@ -319,7 +312,7 @@ def _run_config(
         )
     elif use_vl:
         pucv_str = f"  use_vl=True  vl_gather={vl_gather} pending={pucv_pending_mode}"
-    print(f"\n## {label}  {device_str}  chunk_sims={chunk_sims}  topk={topk}  max_batch={max_batch}{coal_str}{pucv_str}")
+    print(f"\n## {label}  {device_str}  chunk_sims={chunk_sims}  topk={topk}  max_batch={max_batch}{pucv_str}")
     if eval_cache_entries > 0:
         print(f"  eval_cache_entries={eval_cache_entries}")
     try:
@@ -455,7 +448,7 @@ def main() -> int:
                    default="legacy",
                    help="pending accounting for batched PUCV paths")
     p.add_argument("--no-coalesce", dest="coalesce", action="store_false",
-                   help="no effect: coalescing served only the retired walker pool (#1786)")
+                   help="no effect: coalescing served only the deleted walker pool (#1786)")
     p.set_defaults(coalesce=True)
     p.add_argument("--log-level", default="WARNING",
                    help="DEBUG to see per-search gumbel profile (GPU calls, avg batch, time breakdown).")
@@ -477,6 +470,9 @@ def main() -> int:
         p.error("walker runs are retired: the engine runs SearchWalkers above 1 as one walker "
                 "(#1786), so the row would measure classic Gumbel under a walker label; "
                 "use --single-pucv-sweep or --use-vl for the batched-PUCT path")
+    if not args.coalesce:
+        print("bench: --no-coalesce accepted; no effect: coalescing served only the walker pool, "
+              "which is deleted (#1786)", file=sys.stderr)
     # GPU launch gate (docs/operations.md): refuse beside a running GPU job unless --allow-busy-gpu.
     require_gpu_idle("bench_uci_engine", allow_reason=args.allow_busy_gpu, device=None if args.devices else args.device)
 
@@ -498,7 +494,6 @@ def main() -> int:
                         nodes=args.nodes, repeats=args.repeats, timeout_s=args.timeout_s,
                         chunk_sims=512, topk=32, max_batch=max(args.max_batch, gather),
                         eval_cache_entries=cache_entries,
-                        walkers=1, coalesce=args.coalesce,
                         multi_gpu_pucv=False, vl_gather=gather,
                         pucv_pending_mode=pending_mode,
                         label=(
@@ -523,7 +518,6 @@ def main() -> int:
                         nodes=args.nodes, repeats=args.repeats, timeout_s=args.timeout_s,
                         chunk_sims=512, topk=32, max_batch=max(args.max_batch, gather),
                         eval_cache_entries=cache_entries,
-                        walkers=args.walkers, coalesce=args.coalesce,
                         multi_gpu_pucv=True, vl_gather=gather,
                         pucv_pending_mode=pending_mode,
                         label=(
@@ -570,7 +564,6 @@ def main() -> int:
             nodes=args.nodes, repeats=args.repeats, timeout_s=args.timeout_s,
             chunk_sims=args.chunk_sims, topk=args.topk, max_batch=args.max_batch,
             eval_cache_entries=args.eval_cache_entries,
-            walkers=args.walkers, coalesce=args.coalesce,
             multi_gpu_pucv=args.multi_gpu_pucv, vl_gather=args.vl_gather,
             pucv_pending_mode=args.pucv_pending_mode,
             search_parallel=args.search_parallel,

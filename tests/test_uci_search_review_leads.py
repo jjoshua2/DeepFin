@@ -13,28 +13,25 @@ by the case that reproduced it.
   root-parallel Gumbel / classic Gumbel played a losing pawn move.
 - E1: an at-once answer's fresh eval waited up to 1 s for the helper's OS
   thread to exit after it returned, outside its few-millisecond budget.
-- W1: ``WalkerPool.run`` reserved the worst-case arena for its whole target
-  before looking at a stop already set (~14 GB for the 1M-sim stop test).
+- W1 (``WalkerPool.run`` reserving the worst-case arena before looking at a
+  stop already set) went with the walker pool's deletion (#1786).
 """
 from __future__ import annotations
 
 import threading
 import time
-from typing import Any
 
 import chess
 import numpy as np
 import pytest
 
 import chess_anti_engine.utils.thread_join as thread_join
-from chess_anti_engine.encoding._lc0_ext import CBoard
 from chess_anti_engine.mcts._mcts_tree import MCTSTree
 from chess_anti_engine.moves import move_to_index
 from chess_anti_engine.uci.engine import Engine, EngineOptions
 from chess_anti_engine.uci.root_parallel_gumbel import root_forced_draw_actions
 from chess_anti_engine.uci.search import SearchWorker
 from chess_anti_engine.uci.time_manager import Deadline
-from chess_anti_engine.uci.walker_pool import WalkerPool, WalkerPoolConfig
 from tests.test_uci_solved_root_stops import (
     _WINNING_WDL,
     CLAIMABLE_ONLY,
@@ -51,7 +48,7 @@ from tests.test_uci_time_forfeits import _mock_worker
 ONLY_MOVE_STALEMATES = ("8/6qK/8/8/8/8/2Q5/k7 w - - 0 1", "h7g7")
 
 
-@pytest.mark.parametrize("path", ["pool", "walkers"])
+@pytest.mark.parametrize("path", ["pool"])
 def test_go_depth_answers_on_a_proven_drawn_root(path: str) -> None:
     fen, only = ONLY_MOVE_STALEMATES
     worker = _make_worker(path)
@@ -70,7 +67,7 @@ def test_go_depth_answers_on_a_proven_drawn_root(path: str) -> None:
         worker.close()
 
 
-@pytest.mark.parametrize("path", ["walkers", "pool"])
+@pytest.mark.parametrize("path", ["pool"])
 def test_go_depth_does_not_stop_on_a_rerooted_stale_draw(path: str) -> None:
     """Review repro: the C tree marks an in-tree twofold LEAF drawn, and
     `advance_root` reroots onto it with that status, so the new root reads
@@ -293,34 +290,3 @@ def test_the_fresh_eval_never_waits_past_its_budget_for_the_os_thread(monkeypatc
         assert took < 0.2, f"answered {took * 1000:.0f} ms into a 10 ms budget"
     finally:
         engine.close()
-
-
-# -- W1: a stop already set reserves nothing ------------------------------------------
-
-
-class _NeverEvaluated:
-    def evaluate_encoded(self, *_a: Any, **_kw: Any):
-        raise AssertionError("a pre-stopped run evaluated a leaf")
-
-
-def test_a_pre_stopped_walker_run_reserves_no_arena() -> None:
-    tree = MCTSTree()
-    tree.reserve(512, 4096)
-    root_cb = CBoard.from_board(chess.Board())
-    rid = int(tree.add_root(1, 0.0))
-    legal = root_cb.legal_move_indices().astype(np.int32)
-    tree.expand(rid, legal, np.full(legal.size, 1.0 / legal.size))
-    before = int(tree.node_capacity())
-    pool = WalkerPool(
-        WalkerPoolConfig(n_walkers=2, c_puct=1.5, fpu_at_root=0.0,
-                         fpu_reduction=0.33, vloss_weight=3),
-        _NeverEvaluated(),
-    )
-    stop = threading.Event()
-    stop.set()
-    try:
-        assert pool.run(tree=tree, root_id=rid, root_cboard=root_cb,
-                        target_sims=4096, stop_event=stop) == 0
-        assert int(tree.node_capacity()) == before
-    finally:
-        pool.close()

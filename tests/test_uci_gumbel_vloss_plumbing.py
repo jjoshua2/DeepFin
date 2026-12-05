@@ -3,7 +3,7 @@
 Same defect class as ``tests/test_selfplay_gumbel_batching_plumbing.py``: a
 value that is accepted and then silently ignored. ``SearchWorker`` takes
 ``vloss_weight`` (UCI ``--vloss-weight``, default 3) and hands it to the walker
-pool, the multi-GPU pucv pool, the root-parallel Gumbel pool and the pucv
+pool (deleted since, #1786), the multi-GPU pucv pool, the root-parallel Gumbel pool and the pucv
 chunker — but ``_run_gumbel_chunk`` passed only ``target_batch``, so the one
 path that actually runs Gumbel (``--walkers 1``) ran with ``vloss_weight=0``:
 the pre-C17 duplicate-leaf search, where a later halving rep re-walks an
@@ -36,7 +36,6 @@ from chess_anti_engine.uci.search import SearchWorker
 # exists for, so the sweep is over the call names rather than line numbers.
 _SEARCH_LAUNCH_CALLS = {
     "run_gumbel_root_many_c",
-    "WalkerPoolConfig",
     "MultiGpuPucvConfig",
     "RootParallelGumbelConfig",
     "PucvChunker",

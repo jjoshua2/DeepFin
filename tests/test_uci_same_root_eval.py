@@ -39,7 +39,7 @@ def out(monkeypatch) -> _Out:
 def _worker() -> SearchWorker:
     board = chess.Board()
     return SearchWorker(_CheckSeeker(board, {_NET_MOVE: 6.0}), device="cpu", chunk_sims=8,
-                        n_walkers=1, gumbel_cfg=_gumbel())
+                        gumbel_cfg=_gumbel())
 
 
 def test_a_no_move_reroot_keeps_the_root_eval_and_a_move_drops_it() -> None:

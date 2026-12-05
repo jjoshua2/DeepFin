@@ -46,7 +46,6 @@ from chess_anti_engine.inference import DirectGPUEvaluator
 from chess_anti_engine.inference import DirectGPUEvaluator as _RealDirectGPUEvaluator
 from chess_anti_engine.inference_cache import EncodedEvalCache, PucvEvalCache
 from chess_anti_engine.inference_dispatcher import (
-    BatchCoalescingDispatcher,
     CUDAOwnerDispatcher,
     ThreadSafeGPUDispatcher,
     bootstrap_cudagraph_tls,
@@ -266,7 +265,7 @@ def direct_evaluators(chain) -> list:
 
     Walks the wrapper attributes the UCI chain is built from
     (``EncodedEvalCache._inner``, ``CUDAOwnerDispatcher._inner``,
-    ``BatchCoalescingDispatcher._inner``, ``ThreadSafeGPUDispatcher._eval``,
+    ``ThreadSafeGPUDispatcher._eval``,
     ``MultiGPUDispatcher._evals``). Only padding evaluators are returned:
     they are the ones whose shape set is finite and therefore warmable.
     """
@@ -343,8 +342,6 @@ def _verify_and_arm(directs, max_rows_by_eval, *, legal: bool = False) -> None:
 def _warmup_evaluator(
     evaluator,
     *,
-    n_walkers: int = 1,
-    walker_gather: int = DEFAULT_LEAF_GATHER,
     n_devices: int = 1,
     input_history_encoding: str = "legacy",
     input_extra_features: str | None = None,
@@ -355,12 +352,9 @@ def _warmup_evaluator(
     search will actually hit, so the first `go` doesn't pay compile
     latency (~3-5s per new shape).
 
-    Walker path (n_walkers > 1) hits batches 1..G per walker (where G is
-    walker_gather) plus up to N_walkers×G from coalesced wavefronts.
-    Gumbel path (n_walkers == 1) hits batch=1 for root eval and batch=128
-    for the single-game bucket (gumbel_c._BUCKETS). We warm the endpoints
-    for the selected path — intermediate sizes fall through the same
-    compiled graph once the endpoints are captured.
+    The search hits batch=1 for root eval and batch=128 for the single-game
+    bucket (gumbel_c._BUCKETS). We warm the endpoints -- intermediate sizes
+    fall through the same compiled graph once the endpoints are captured.
 
     ``n_devices``: each shape is issued this many times so a routing chain
     containing ``MultiGPUDispatcher`` warms EVERY device, not just the
@@ -373,7 +367,7 @@ def _warmup_evaluator(
     STRICT: a failure raises. At startup the builder turns that into a clear
     error and a non-zero exit before ``readyok``. Mid-session this factory is
     reached two ways: through ``Engine._rebuild_or_keep`` (``MaxBatch``,
-    ``EvalCacheEntries``, ``SearchWalkers``, the game-boundary health rebuild),
+    ``EvalCacheEntries``, the game-boundary health rebuild),
     which catches the raise and keeps the previous evaluator; or as the
     primary rebuild inside a multi-GPU pool install, where the raise unwinds
     to the setoption / health-rebuild transaction, which restores the
@@ -400,14 +394,8 @@ def _warmup_evaluator(
         if chain_source is not None:
             chain_source.arm()
         return
-    if n_walkers > 1:
-  # batch=1 covers the pre-gather single-descent phase (e.g. when
-  # budget runs out mid-gather). walker_gather is the per-walker
-  # submit; n_walkers*walker_gather is the fully-coalesced wavefront.
-        batches = sorted({1, int(walker_gather), int(n_walkers) * int(walker_gather)})
-    else:
-  # Gumbel path: root eval at 1, bucket flushes at 128.
-        batches = [1, 128]
+  # Root eval at 1, bucket flushes at 128.
+    batches = [1, 128]
   # The evaluator cannot take more than ``max_batch`` rows (the search never
   # submits more), so warm the cap instead of a shape it would refuse. While
   # warmup was best-effort, MaxBatch 64 silently skipped the 128 shape.
@@ -454,7 +442,7 @@ def _warmup_compiled_buckets(
     The shape set comes from the evaluators' own padding function
     (``DirectGPUEvaluator.reachable_forward_rows`` -> ``compiled_forward_rows``)
     over their full ``max_batch``, which bounds every search path that can
-    reach this chain (classic Gumbel leaves, root evals, walkers, UseVL, the
+    reach this chain (classic Gumbel leaves, root evals, UseVL, the
     eval cache's misses). Each shape goes through the entry the search uses on
     this chain -- the pinned in-place async path when the chain has one, the
     synchronous path otherwise -- and batch 1 (root evals) always through the
@@ -647,8 +635,7 @@ def clear_eval_caches(root, *, max_depth: int = 6) -> int:
     """Empty every eval cache reachable from ``root`` (the search worker).
 
     Walks instance attributes of this package's objects (and the lists, tuples
-    and dicts holding them) -- the evaluator chain, a multi-GPU pool, a walker
-    pool -- and clears each ``EncodedEvalCache`` / ``PucvEvalCache``. The
+    and dicts holding them) -- the evaluator chain, a multi-GPU pool -- and clears each ``EncodedEvalCache`` / ``PucvEvalCache``. The
     health check's real search then evaluates on the evaluator instead of being
     answered from evals cached before it broke. Returns the caches cleared.
     """
@@ -796,20 +783,20 @@ def _load_models(checkpoint: str, devices: list[str]):
 
 
 def _make_evaluator_factory(
-    models, devices, coalesce, n_walkers, walker_gather,
+    models, devices,
     *, compile_mode: str | None = None,
     device_startup_timeout_s: float | None = None,
 ):
     """Return a ``build(max_batch) -> evaluator`` closure. The models are
     captured once at startup; each call constructs fresh evaluator
     wrappers at the new max_batch and warms them at the shapes the
-    walker count + gumbel bucket will actually hit.
+    search will actually hit.
 
     ``compile_mode`` (e.g. ``"reduce-overhead"``) wraps the model with
     ``torch.compile`` before warmup. Compile + cudagraph capture must happen
     on the same thread that later replays the graph. In UCI the search itself
-    runs on worker threads, so compiled evaluators use the submitter-thread
-    dispatcher even at walkers=1; eager walkers=1 can keep the direct inplace
+    runs on worker threads, so compiled evaluators go through
+    ``CUDAOwnerDispatcher``'s owner thread; eager ones keep the direct inplace
     evaluator path.
     """
     input_history_encoding = str(getattr(models[0], "input_history_encoding", "legacy"))
@@ -817,20 +804,13 @@ def _make_evaluator_factory(
     use_relations = bool(getattr(models[0], "use_dynamic_relations", False))
     compact_bf16 = os.environ.get("CAE_UCI_COMPACT_BF16", "0") == "1"
 
-  # Live-updatable walker count: the runtime `SearchWalkers` setoption crosses
-  # the dispatcher tier (CUDAOwner at 1 walker vs BatchCoalescing at >1),
-  # so rebuilds must see the NEW count, and later rebuilds (MaxBatch /
-  # EvalCacheEntries) must keep it — hence remembered, not re-frozen.
-    walker_state = {"n_walkers": int(n_walkers)}
-
     def build(
         max_batch: int,
         eval_cache_entries: int = 0,
         *,
         primary_only: bool = False,
-        n_walkers: int | None = None,
     ):
-        """Build a primary (root / walker) evaluator stack.
+        """Build a primary (root) evaluator stack.
 
         ``primary_only=True`` forces a single-device stack on ``devices[0]``
         even when multiple devices were loaded. Used when the multi-GPU PUCV
@@ -839,9 +819,6 @@ def _make_evaluator_factory(
         evaluator/buffer/cudagraph memory after auto-enable made the pool
         the multi-device default.
         """
-        # Remembered only once the build SUCCEEDS: a failed rebuild keeps the
-        # previous evaluator, so the next rebuild must keep its tier too.
-        nw = walker_state["n_walkers"] if n_walkers is None else max(1, int(n_walkers))
         _release_cached_device_memory(devices)
         active_models = models
         active_devices = devices
@@ -915,28 +892,20 @@ def _make_evaluator_factory(
                     max_batch=max_batch, n_slots=2, input_bf16=compact_bf16, legal_bf16=compact_bf16,
                     **pad_kw,
                 )
-  # Always wrap in ThreadSafeGPUDispatcher so the UCI `SearchWalkers`
-  # option can bump walker count at runtime without a race. Lock
-  # is uncontended at 1 thread — overhead is ~10ns.
+  # Always wrap in ThreadSafeGPUDispatcher: the search thread and the
+  # engine's own calls (root eval, health checks) may meet here. The lock
+  # is uncontended at one caller -- overhead is ~10ns.
                 evaluator = ThreadSafeGPUDispatcher(evaluator)
   # A persistent owner thread is mandatory for compiled evaluators: CUDA graph
-  # capture and replay need to stay on the same thread. Single-walker search
-  # forwards the direct evaluator's pinned in-place API; concurrent walkers use
-  # the heavier coalescer so their requests can still become one GPU batch.
-  # For eager evaluation coalescing is only a batching optimization, so
-  # --no-coalesce can bypass it.
-            if compile_mode is not None or (coalesce and nw > 1):
-                if compile_mode is not None and nw == 1:
-                    evaluator = CUDAOwnerDispatcher(evaluator)
-                else:
-                    evaluator = BatchCoalescingDispatcher(
-                        evaluator, max_batch=max_batch, compiled=compile_mode is not None,
-                    )
+  # capture and replay need to stay on the same thread. It forwards the direct
+  # evaluator's pinned in-place API.
+            if compile_mode is not None:
+                evaluator = CUDAOwnerDispatcher(evaluator)
   # Warm BELOW the eval cache: EncodedEvalCache dedupes identical rows and
   # serves full-hit batches without touching the inner evaluator, so warming
   # through it would compile/capture only the first call's shape on one
   # device and leave every other shape/device cold. Warming the pre-cache
-  # chain still runs on the persistent owner/submitter thread (the thread that
+  # chain still runs on the persistent owner thread (the thread that
   # replays cudagraphs in real searches).
             warm_target = evaluator
             if eval_cache_entries > 0:
@@ -951,7 +920,7 @@ def _make_evaluator_factory(
 
         def warm(warm_target) -> None:
             _warmup_evaluator(
-                warm_target, n_walkers=nw, walker_gather=walker_gather,
+                warm_target,
                 n_devices=len(active_devices), max_batch=max_batch,
                 input_history_encoding=input_history_encoding,
                 input_extra_features=input_extra_features,
@@ -989,7 +958,6 @@ def _make_evaluator_factory(
                 f"info string multi-GPU: routing chain fell back to compile mode "
                 f"{_MULTI_GPU_NO_CUDAGRAPH_MODE!r}"
             )
-        walker_state["n_walkers"] = nw
         return evaluator
     return build
 
@@ -1197,9 +1165,7 @@ def _build_engine(
     repetition_draw: str = REPETITION_DRAW_ANY_TWOFOLD,
   # Completed-Q spread floor (UCI `QSpreadFloor`, #1582); 1e-8 = legacy.
     q_spread_floor: float = 1e-8,
-    n_walkers: int,
     vloss_weight: int,
-    walker_gather: int,
     pucv_vloss_mode: int,
     max_batch: int,
     vl_gather: int,
@@ -1244,9 +1210,7 @@ def _build_engine(
             compute_relations=compute_relations,
         ),
         chunk_sims=chunk_sims,
-        n_walkers=n_walkers,
         vloss_weight=vloss_weight,
-        walker_gather=walker_gather,
         pucv_vloss_mode=pucv_vloss_mode,
         eval_cache_entries=eval_cache_entries,
     )
@@ -1337,8 +1301,8 @@ def _resolve_use_multi_gpu_pucv(
     With one device the pool cannot install (needs >= 2 factories) — always
     False, keeping single-device behavior identical. With multiple devices
     the pool is the only path that runs the GPUs concurrently: the routing
-    chain (BatchCoalescingDispatcher over MultiGPUDispatcher) has ONE
-    submitter thread that calls the inner evaluator synchronously, so
+    chain (one search thread over MultiGPUDispatcher) calls the inner
+    evaluator synchronously, so
     exactly one GPU is busy at a time — worse than a single device once
     cache behavior is counted. Hence:
 
@@ -1480,14 +1444,14 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Search-time twofold rule (#1581): any_twofold (default, legacy: "
              "an earlier occurrence anywhere in the game, pre-root history "
              "included, is a draw) or in_tree_twofold (lc0: only an occurrence "
-             "at or after the root). The PUCT descents (walkers, UseVL, "
+             "at or after the root). The PUCT descents (UseVL, "
              "multi-GPU PUCT, root-parallel's intra-candidate search) keep "
              "any_twofold. Off classic Gumbel it reaches only the classic-"
              "Gumbel searches a go is routed to (`go ... searchmoves`, and on "
-             "walkers / UseVL / multi-GPU PUCT the `go mate` hunt) and, on "
-             "those three, the later gos that search a carried tree such a "
+             "UseVL / multi-GPU PUCT the `go mate` hunt) and, on "
+             "those two, the later gos that search a carried tree such a "
              "search rebuilt; which notice an option gets ignores that routing, "
-             "so root-parallel's says NO EFFECT. On those three, under "
+             "so root-parallel's says NO EFFECT. On those two, under "
              "in_tree_twofold `go mate` hunts for a shorter mate only on a "
              "carried tree such a search rebuilt. "
              "Also UCI `RepetitionDraw`.",
@@ -1511,30 +1475,30 @@ def _build_parser() -> argparse.ArgumentParser:
              "noise at that strength for opening diversity. Also UCI "
              "`GumbelScale`.",
     )
-  # PUCT-descent knobs (walker pool / multi-GPU PUCV). They do NOT reach the
+  # PUCT-descent knobs (UseVL / multi-GPU PUCV). They do NOT reach the
   # Gumbel search -- see mcts.gumbel.INERT_GUMBEL_KNOBS -- which is why their
   # defaults come from PLAY_PUCT_DEFAULTS and not PLAY_SEARCH_DEFAULTS.
     p.add_argument(
         "--c-puct", type=float, default=PLAY_PUCT_DEFAULTS["c_puct"],
         help="PUCT init (Lc0 CPuct, default: 1.75). With --cpuct-factor>0 this is "
-             "the init term in c(N)=c_puct+factor*log((N+base)/base). PUCT walkers "
+             "the init term in c(N)=c_puct+factor*log((N+base)/base). PUCT descents "
              "only -- inert in the Gumbel search.",
     )
     p.add_argument(
         "--cpuct-factor", type=float,
         default=float(PLAY_PUCT_DEFAULTS["cpuct_factor"]),
         help="Lc0 CPuctFactor (default: 3.89). 0 = fixed c_puct (no log ramp). "
-             "PUCT walkers only -- inert in the Gumbel search.",
+             "PUCT descents only -- inert in the Gumbel search.",
     )
     p.add_argument(
         "--cpuct-base", type=float,
         default=float(PLAY_PUCT_DEFAULTS["cpuct_base"]),
-        help="Lc0 CPuctBase in log((N+base)/base) (default: 38739). PUCT walkers "
+        help="Lc0 CPuctBase in log((N+base)/base) (default: 38739). PUCT descents "
              "only -- inert in the Gumbel search.",
     )
     p.add_argument("--fpu-reduction", type=float, default=PLAY_PUCT_DEFAULTS["fpu_reduction"],
                    help="first-play-urgency reduction for unvisited children "
-                        "(default: 0.33). PUCT walkers only -- inert in the Gumbel search.")
+                        "(default: 0.33). PUCT descents only -- inert in the Gumbel search.")
   # Gumbel root/descent split params (merged dormant in #68; C path only —
   # run_gumbel_root_many_c). All default to legacy: a GumbelConfig built with
   # the defaults below reproduces the pre-#68 single-floor/linear behavior.
@@ -1561,7 +1525,7 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="LRU entries for encoded eval caches, including single-thread PUCV (default: 0/off). "
                         "NOT free: the encoded-row cache hashes every 44.8 KB row and assembles "
                         "outputs per row (~55-75 us/row of CPU, hit or miss), and on the "
-                        "single-walker chain it gives up the zero-copy in-place path. It pays "
+                        "classic chain it gives up the zero-copy in-place path. It pays "
                         "only when a hit saves more evaluator time than that; measure first.")
     p.add_argument("--abort-factor", type=float, default=1.0,
                    help="visit-margin early-abort aggressiveness (Lc0 smart-pruning factor): "
@@ -1584,25 +1548,21 @@ def _build_parser() -> argparse.ArgumentParser:
         "--gil-profile", action="store_true",
         help="emit per-search delayed-GIL-reacquisition telemetry as UCI info strings",
     )
-  # SearchWalkers / --walkers defaults to 1: classic Gumbel search.
-  # Explicit values > 1 select the PUCT walker pool with virtual loss,
-  # without sequential-halving semantics. UCI Threads does not select this route.
+  # SearchWalkers / --walkers: accepted for existing configs; the walker pool a
+  # value above 1 used to select is deleted (#1786), so any value runs as 1.
     p.add_argument("--walkers", type=int, default=1,
                    help="search walkers (UCI option SearchWalkers). Accepted for existing "
-                        "configs; any value runs as 1 walker, the classic Gumbel path (the "
-                        "multi-walker pool was 16-24x slower on one GPU, #1786). UseVL is the "
+                        "configs; any value runs as 1 walker (the multi-walker pool was "
+                        "16-24x slower on one GPU and is deleted, #1786). UseVL is the "
                         "batched-PUCT path.")
     p.add_argument("--vloss-weight", type=int, default=PLAY_SEARCH_VLOSS_WEIGHT,
-                   help="virtual-loss weight, walker AND classic-Gumbel modes "
+                   help="virtual-loss weight, classic-Gumbel and PUCT modes "
                         f"(default: {PLAY_SEARCH_VLOSS_WEIGHT}, lc0 default)")
-  # Per-walker leaf gather: each walker does G descents → one NN batch.
-  # Walker pool only (--walkers > 1); the classic path never reads it. A
-  # larger gather raises walker throughput (see DEFAULT_LEAF_GATHER).
-  # Matches lc0's MinibatchSize semantic (our --minibatch-size UCI option
-  # controls the separate Gumbel path's C state machine, not this).
+  # --walker-gather (UCI LeafGather): sized the deleted walker pool's batch
+  # (#1786). Accepted for existing configs, announced as having no effect.
     p.add_argument("--walker-gather", type=int, default=DEFAULT_LEAF_GATHER,
-                   help="per-walker leaf gather, walker pool only "
-                        f"(default: {DEFAULT_LEAF_GATHER})")
+                   help="no effect: the per-walker leaf gather of the deleted walker pool "
+                        f"(#1786); accepted for existing configs (default: {DEFAULT_LEAF_GATHER})")
     p.add_argument("--vl-gather", type=int, default=512,
                    help="leaf gather for UseVL and UseMultiGpuPUCV (default: 512)")
   # Tri-state: None = unset (auto-enable with >1 devices), True/False =
@@ -1627,10 +1587,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--pucv-pending-mode", choices=["legacy", "virtual-mean"],
                    default="legacy",
                    help="pending accounting for batched PUCV paths (default: legacy)")
-  # Coalesce concurrent walker calls into batched submits. On by default
-  # when walkers > 1 since batch=1 per walker wastes GPU.
+  # --no-coalesce: disabled the deleted walker pool's call coalescer (#1786).
+  # Accepted for existing command lines, announced as having no effect.
     p.add_argument("--no-coalesce", dest="coalesce", action="store_false",
-                   help="disable walker-call coalescing (debug / A-B bench only)")
+                   help="no effect: coalescing served only the deleted walker pool (#1786); "
+                        "accepted for existing command lines")
     p.set_defaults(coalesce=True)
   # torch.compile + cudagraph wins are large for 384-dim/9-layer at small
   # batches (selfplay sees ~3-5x). Selfplay path uses ``reduce-overhead``;
@@ -1886,6 +1847,18 @@ def _startup_walkers(n: int) -> int:
     return 1
 
 
+def _startup_retired_flags(args: argparse.Namespace) -> None:
+    """``--walker-gather`` (non-default) and ``--no-coalesce`` are accepted and
+    have no effect since the walker pool was deleted (#1786): said once each on
+    stderr, never silently dropped."""
+    if int(args.walker_gather) != DEFAULT_LEAF_GATHER:
+        print(f"deepfin: --walker-gather {int(args.walker_gather)} accepted; no effect: it sized "
+              "the walker pool's batch, which is deleted (#1786)", file=sys.stderr, flush=True)
+    if not bool(args.coalesce):
+        print("deepfin: --no-coalesce accepted; no effect: coalescing served only the "
+              "walker pool, which is deleted (#1786)", file=sys.stderr, flush=True)
+
+
 def _clamp_startup_spin(name: str, flag: str, raw: int) -> int:
     """A CLI value for spin option ``name``, clamped to its advertised range.
 
@@ -1919,6 +1892,7 @@ def _startup_engine_options(
     somebody can drop, and the symptom would be a silently wrong handshake
     rather than an error.
     """
+    _startup_retired_flags(args)
     options = EngineOptions(
         search_walkers=_startup_walkers(_clamp_startup_spin("SearchWalkers", "--walkers", args.walkers)),
         leaf_gather=_clamp_startup_spin("LeafGather", "--walker-gather", args.walker_gather),
@@ -2029,26 +2003,15 @@ def main(*, exit_process: bool = False) -> int:
         building_engine: Engine | None = None
         building_evaluator = None
         try:
-            n_walkers = startup_options.search_walkers
-            walker_gather = startup_options.leaf_gather
-  # c_scale / c_visit shape the Gumbel sigma(q) value transform; the PUCT
-  # walker pool (n_walkers > 1, opt-in via --walkers/SearchWalkers) selects on
-  # raw Q and never reads them, so the tuned c_scale=0.025 win only lands on
-  # the classic Gumbel path. Warn so the inert tuning isn't silent. The
-  # multi-GPU pucv pool is plain PUCT too and overrides both other paths,
-  # so it gets the same warning.
+  # c_scale / c_visit shape the Gumbel sigma(q) value transform; the multi-GPU
+  # pucv pool is plain PUCT, selects on raw Q and never reads them, so the
+  # tuned c_scale win only lands on the classic Gumbel path. Warn so the inert
+  # tuning isn't silent.
             if use_multi_gpu_pucv:
                 _println(
                     "info string c-scale/c-visit are Gumbel-only and ignored "
                     "while the multi-GPU PUCV pool is active (plain PUCT); "
-                    "run a single device with SearchWalkers/--walkers 1 for the "
-                    "c_scale-tuned classic Gumbel path"
-                )
-            elif n_walkers > 1:
-                _println(
-                    "info string c-scale/c-visit are Gumbel-only and ignored at "
-                    f"walkers={n_walkers} (PUCT walker pool); set SearchWalkers/--walkers 1 "
-                    "for the c_scale-tuned classic Gumbel path"
+                    "run a single device for the c_scale-tuned classic Gumbel path"
                 )
             models = _load_models(args.checkpoint, devices)
   # quit/EOF arrived while we were inside torch: stop between phases instead of
@@ -2081,8 +2044,7 @@ def main(*, exit_process: bool = False) -> int:
                     "(pool workers own compiled/cudagraph capture)"
                 )
             build_eval = _make_evaluator_factory(
-                models, devices, coalesce=bool(args.coalesce),
-                n_walkers=n_walkers, walker_gather=walker_gather,
+                models, devices,
                 compile_mode=primary_compile_mode,
                 device_startup_timeout_s=device_startup_timeout_s,
             )
@@ -2096,18 +2058,14 @@ def main(*, exit_process: bool = False) -> int:
                 else None
             )
   # Primary stack: when the multi-GPU PUCV or RPG pool owns search, only device 0
-  # is needed for root eval (and for the walker fallback after opt-out until
+  # is needed for root eval (and for the classic fallback after opt-out until
   # rebuild expands it). Avoid building MultiGPUDispatcher + pool factories
   # (≈2× per-device memory). rebuild_evaluator closes over startup_options so
   # MaxBatch / UseMultiGpuPUCV toggles keep the sizing correct.
-            def rebuild_evaluator(
-                max_batch: int, eval_cache_entries: int = 0,
-                *, n_walkers: int | None = None,
-            ):
+            def rebuild_evaluator(max_batch: int, eval_cache_entries: int = 0):
                 return build_eval(
                     max_batch,
                     eval_cache_entries,
-                    n_walkers=n_walkers,
                     primary_only=bool(
                         startup_options.search_parallel == "gumbel"
                         or (startup_options.use_multi_gpu_pucv
@@ -2124,8 +2082,6 @@ def main(*, exit_process: bool = False) -> int:
             building_engine = _build_engine(
                 evaluator=building_evaluator, primary_device=devices[0],
                 **_engine_search_kwargs(args),
-                n_walkers=n_walkers,
-                walker_gather=walker_gather,
                 pucv_vloss_mode=1 if args.pucv_pending_mode == "virtual-mean" else 0,
                 max_batch=startup_options.max_batch,
                 vl_gather=startup_options.vl_gather,
@@ -2286,7 +2242,7 @@ def _end_session(
 
     In-process (``exit_process`` False): `Engine.close` stops the search and
     closes the evaluators, which joins their device-owner threads
-    (`CUDAOwnerDispatcher`'s owner, the coalescer's submitter, pool workers)
+    (`CUDAOwnerDispatcher`'s owner, pool workers)
     down to the OS thread's exit (`utils.thread_join`).
 
     A process started as the engine (#1739) never closes them. On the GPU a
@@ -2300,7 +2256,7 @@ def _end_session(
     builder is drained, the quit guard is joined, and the process leaves
     through `leave_process` (the ``atexit`` handlers, both streams flushed,
     ``os._exit``) while the owner threads are still alive, idle on their
-    queues. Skipped there, and left to the OS: closing the walker / PUCV /
+    queues. Skipped there, and left to the OS: closing the PUCV /
     multi-GPU pools and the evaluators (thread stops and joins), the GIL
     probe's thread, and freeing this engine's C tablebase handle. Nothing in
     them writes a log or a trace: the trace flushes and Inductor's
