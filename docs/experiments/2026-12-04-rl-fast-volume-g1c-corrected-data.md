@@ -11,7 +11,8 @@ or its yaml. G2's banked pool and its HOLD files (`FV/run/HOLD_RETARGET_G2`, `FV
 PR #1723 (Amendment 4) stays unmerged.
 
 **Amendment 1 (2026-12-05), below:** the memory-smoke script fix, run by a new launcher copy
-(`G1C/amend1/launch_g1c_a1.sh`), and the pre-registered carry-over of fast-volume's Amendment 2 to `bounds_1`.
+(`G1C/amend1/launch_g1c_a1.sh`). **Amendment 2 (2026-12-05), below:** the recalibration-box carry-over of fast-volume
+Amendment 2 (#1669) to `bounds_1`, decided before any G1c fit exists.
 
 **G2 stays HELD** until the owner makes the still-open A/B/C decision (PR #1723). G1c neither replaces nor decides G2.
 The pooled follow-up registered below is **G1 + G1c**, not G2.
@@ -538,6 +539,10 @@ nor the shared common23 file.
 
   Guard, RAM floors, holds, steps, checks and `G1C_DONE` are byte-identical. `run/STAGE_STOP` is moved aside before
   the launch.
+- **`launch_g1c_a1.sh` has NEVER been executed.** The rehearsal below ran each stage's command cut out of the ORIGINAL
+  launcher. The new launcher code runs for the first time at the real relaunch: the original-sha inputs compare, the
+  `inputs_a1.txt` write/compare, the `SHA256SUMS.a1` verification, the token check and the prior-steps refusal. It
+  was checked only by reading its diff (non-author review), `bash -n` and `SHA256SUMS.a1`.
 
 **It changes no training input.** The smoke is a 3-update GPU memory and LR check. It writes only its own
 `smoke_mem.json` / `.jsonl` (opened `"x"`): no weights are saved and its probe run directory is never written.
@@ -552,7 +557,7 @@ is stopped at its return, nothing played): `G1C/amend1/rehearsal/bind_reads.json
 refusal matches `launch_g1c.sh` by name and will not see `launch_g1c_a1.sh`. That is harmless, because the reads also
 refuse until `G1C_DONE`, which the train launcher writes last.
 
-**Rehearsal of every remaining stage** (CPU, at the PIN, scratch `G1C/amend1/rehearsal/`, the launcher's own commands;
+**Rehearsal of every remaining stage** (CPU, at the PIN, scratch `G1C/amend1/rehearsal/`, each stage's command cut out of the original `launch_g1c.sh`;
 scripts `G1C/amend1/rehearse_a.sh` [`c63443da`], `G1C/amend1/rehearse_smoke.sh` [`05478572`],
 `G1C/amend1/rehearse_b.sh` [`f8ab8cc1`]; logs `G1C/amend1/rehearsal/stages.txt` [`384230e9`],
 `G1C/amend1/rehearsal/stages_b.txt` [`94a265e3`]).
@@ -583,7 +588,10 @@ scripts `G1C/amend1/rehearse_a.sh` [`c63443da`], `G1C/amend1/rehearse_smoke.sh` 
 in that bank and were moved out unchanged to `G1C/amend1/rehearsal_misdirected_into_rl-run1-pilot/`. The bank's top
 directory mtime changed (11:48 EST), and its `SHA256SUMS` still verifies (all 101 stamped files).
 
-### Amendment 1, part 2: fast-volume's Amendment 2 carries over to G1c (pre-registered 2026-12-05, before the fit; needs the owner's word)
+## Amendment 2 (2026-12-05) — recalibration-box carry-over
+
+Decided on 2026-12-05, before any G1c fit exists, by the coordinator as the owner's delegate, as fast-volume Amendment 2
+(#1669) was. The owner was informed the same day and may overrule at any time before the bake.
 
 G1c's `bounds_1` uses G1's anchor, the L3 fit `rl-lr-reraise/run/fits_L3/recal_final.json`, whose box is T [0.3965,
 1.5882], b [−0.8387, +0.4193]. G1 itself missed this box: `FV/run/bounds_1.exit.r1miss` [`5b9f863b`] and
@@ -592,14 +600,15 @@ G1c's `bounds_1` uses G1's anchor, the L3 fit `rl-lr-reraise/run/fits_L3/recal_f
 - R1 `ok` false for `recal_4670` = `recal_final` (T 0.5914 in, **b +0.5100 above**);
 - R2 (`against` recal_2335) passed: |Δ ln T| 0.0255, |Δb| 0.0997, bound 0.1363.
 
-The owner disposed of that miss by Amendment 2 of the fast-volume record (PR #1669): bake with the generation's own fit.
-G1c will very probably miss in the same way.
+That miss was disposed of by fast-volume Amendment 2 (#1669), decided by the coordinator as the owner's delegate: bake with
+the generation's own fit. G1c will very probably miss in the same way.
 
 **The qualifying pattern, exactly.** It qualifies only if, in G1c's `recal_bounds.json`:
 - the only failed checks are R1 entries;
-- every failed R1 entry has T inside `R1_box.T` and b above `R1_box.b[1]` (+0.4193);
+- every failed R1 entry has T inside `R1_box.T` AND +0.4193 < b ≤ +0.7460 (the cap is G1's worst b, +0.6097, plus
+  the R2 tolerance 0.1363);
 - R2 `ok` is true;
-- the anchor block is G1's (the same file, T 0.6296, b −0.4193, `usable` true).
+- the anchor block is usable and is G1's (the same file, T 0.6296, b −0.4193).
 
 **Disposition if it qualifies.**
 - Bake G1c with its own final fit (`fits_G1c/recal_final.json["cli"]`).
@@ -607,5 +616,5 @@ G1c will very probably miss in the same way.
 - The `HOLD_RECAL` and the bounds JSON are kept beside the exit marker (as G1's `bounds_1.exit.r1miss`).
 - The readout reports G1c's final T and b next to G1's (0.5914, +0.5100).
 
-**Any other failed check is a hold for the owner:** T outside its box, b below the box, an R2 miss, or an unusable
-anchor. Whatever the pattern, the author writes no exit marker; the operator does, after the owner's word.
+**Anything else is a hold for the owner:** T outside its box, b below the box, b above the +0.7460 cap, an R2 miss, or
+an unusable or different anchor. Whatever the pattern, no exit marker is written by the author.
