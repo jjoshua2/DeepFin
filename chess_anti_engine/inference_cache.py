@@ -213,8 +213,7 @@ class EncodedEvalCache:
         ``supports_inplace_api()`` reads this explicit flag before any hasattr
         probe, and Gumbel picks the pinned ``get_input_buffer`` /
         ``evaluate_inplace_async`` path on it. Through ``__getattr__`` the flag
-        used to be the inner dispatcher's ``True``, so single-walker,
-        non-coalesced UCI wrote every root and leaf straight into the inner
+        used to be the inner dispatcher's ``True``, so classic UCI wrote every root and leaf straight into the inner
         evaluator's slots and this cache saw zero requests. Declaring False
         sends Gumbel through ``evaluate_encoded`` (cached).
 

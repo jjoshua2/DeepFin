@@ -19,7 +19,7 @@ from chess_anti_engine.uci import __main__ as uci_main
 from chess_anti_engine.uci import wedge as uci_wedge
 from chess_anti_engine.uci.engine import _decayed_max as _engine_decayed_max
 from chess_anti_engine.uci.engine import _on_short_lived_thread as _engine_on_short_lived_thread
-from chess_anti_engine.uci.search import PoolSearchCounts, _EarlyStopEvent
+from chess_anti_engine.uci.search import PoolSearchCounts
 from chess_anti_engine.uci.tb_leaf import CLeafProbe
 from tests.uci_println_capture import capture_into
 
@@ -124,7 +124,7 @@ def engine_fixture(enabled=False, parallel='pucv', devices=2):
     namespace: dict[str, Any] = {'os': os, 'DirectGPUEvaluator': Direct, 'MultiGPUDispatcher': Wrapper,
                      'DegradingMultiGPUDispatcher': Wrapper,
                      'ThreadSafeGPUDispatcher': Wrapper, 'CUDAOwnerDispatcher': Wrapper,
-                     'BatchCoalescingDispatcher': Wrapper, 'EncodedEvalCache': Wrapper,
+                     'EncodedEvalCache': Wrapper,
                      '_warmup_evaluator': lambda *_args, **_kwargs: None,
                      'wedge': uci_wedge, '_println': lambda *_args: True}
     # The factory's module-level helpers, real (they only read the names they are given).
@@ -133,7 +133,7 @@ def engine_fixture(enabled=False, parallel='pucv', devices=2):
                    '_pad_kw', 'resolve_multi_gpu_compile_mode'):
         namespace[helper] = getattr(uci_main, helper)
     defs = definitions('chess_anti_engine/uci/__main__.py', ['_make_evaluator_factory', 'main._build.rebuild_evaluator'], namespace)
-    build_eval = defs['_make_evaluator_factory'](models, device_names, False, 1, 8)
+    build_eval = defs['_make_evaluator_factory'](models, device_names)
     options = SimpleNamespace(use_multi_gpu_pucv=enabled, search_parallel=parallel,
                               max_batch=64, eval_cache_entries=0, vl_gather=8)
     namespace.update(build_eval=build_eval, startup_options=options)
@@ -238,14 +238,13 @@ def search_fixture(rpg=True):
               'SolvedRootWitnessUnavailable': Witness, 'run_gumbel_root_many_c': native_boundary,
               '_try_immediate_checkmate': lambda *_args, **_kwargs: None, 'SearchResult': SimpleNamespace,
               '_TREE_NODE_ID_LIMIT': 1 << 30, 'CLeafProbe': CLeafProbe,
-              '_EarlyStopEvent': _EarlyStopEvent,
               'PoolSearchCounts': PoolSearchCounts,
               # `debug on` off: `run` records no chunks (#1787).
               'uci_debug_enabled': lambda: False}
     names = ['SearchWorker.run', 'SearchWorker._drop_stale_tb_probe', 'SearchWorker._run_one_chunk', 'SearchWorker._run_gumbel_chunk',
              'SearchWorker._run_gumbel_chunk_inner', 'SearchWorker._chunk_abandon_event',
              'SearchWorker._pre_expand_root_for_pool', 'SearchWorker._chunk_budget',
-             'SearchWorker._should_stop_search', 'SearchWorker._depth_pv_len', 'SearchWorker._walker_chunk_stop', 'SearchWorker._walker_stop_reserve_ms', 'SearchWorker.reset_tree', '_allowed_root_indices',
+             'SearchWorker._should_stop_search', 'SearchWorker._depth_pv_len', 'SearchWorker.reset_tree', '_allowed_root_indices',
              'SearchWorker._root_visits_added', 'SearchWorker._root_visit_snapshot',
              '_root_move_count']
     defs = definitions('chess_anti_engine/uci/search.py', names, ns)
@@ -256,7 +255,7 @@ def search_fixture(rpg=True):
     worker._root_pol_key = None
     worker._root_wdl_tb_probed = False
     worker._rpg_pool = SimpleNamespace(n_groups=2, gather=8) if rpg else None
-    worker._pucv_pool = worker._walker_pool = worker._pucv = None
+    worker._pucv_pool = worker._pucv = None
     worker._tb_probe = None
     worker._tb_leaf_disabled_notice = None
     worker._device, worker._rng, worker._cfg = 'cpu-stub', None, Config()

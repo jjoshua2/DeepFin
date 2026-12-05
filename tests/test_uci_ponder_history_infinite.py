@@ -35,7 +35,7 @@ class RecordingEvaluator:
 
 class RecordingWorker(SearchWorker):
     def __init__(self, evaluator: RecordingEvaluator) -> None:
-        super().__init__(evaluator, device='cpu', n_walkers=1, chunk_sims=4,
+        super().__init__(evaluator, device='cpu', chunk_sims=4,
                          gumbel_cfg=GumbelConfig(topk=20, add_noise=False, temperature=0.0,
                                                 input_history_encoding='lc0_root_legacy_meta'))
         self.boards: list[chess.Board] = []

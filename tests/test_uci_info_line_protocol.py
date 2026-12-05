@@ -81,19 +81,17 @@ _WORKERS: list[SearchWorker] = []
 
 @pytest.fixture(autouse=True)
 def _close_workers() -> Iterator[None]:
-    """Close every `_worker` a test made: an open 2-walker worker leaves its
-    `walker-*` threads alive for the rest of the session, and a later file's
-    "no stray walker threads" check (test_uci_evaluator_replacement_ownership)
-    then fails on them."""
+    """Close every `_worker` a test made: an open worker leaves engine-owned
+    threads alive, and the file's thread-owner guard then fails on them."""
     yield
     while _WORKERS:
         with contextlib.suppress(Exception):
             _WORKERS.pop().close()
 
 
-def _worker(walkers: int = 1) -> SearchWorker:
+def _worker() -> SearchWorker:
     worker = SearchWorker(
-        _SpreadEvaluator(), device="cpu", chunk_sims=64, n_walkers=walkers,
+        _SpreadEvaluator(), device="cpu", chunk_sims=64,
         gumbel_cfg=GumbelConfig(simulations=64, topk=16, temperature=0.0, add_noise=False),
     )
     _WORKERS.append(worker)
@@ -166,21 +164,20 @@ def test_searchconfig_reports_the_real_device_count(capsys, devices, expected) -
     assert "1 device" not in first
 
 
-def _run_forced(fen: str, walkers: int = 1) -> list[dict[str, Any]]:
+def _run_forced(fen: str) -> list[dict[str, Any]]:
     lines: list[dict[str, Any]] = []
-    _worker(walkers).run(
+    _worker().run(
         chess.Board(fen), stop_event=threading.Event(), deadline=Deadline(20_000),
         max_nodes=None, optimum_ms=2_500, info_cb=lambda **kw: lines.append(kw),
     )
     return lines
 
 
-@pytest.mark.parametrize("walkers", [1, 2])
-def test_forced_move_into_mate_reports_mate_minus_one(walkers: int) -> None:
+def test_forced_move_into_mate_reports_mate_minus_one() -> None:
     """Soak F12: the classic path banks a forced move without visiting it and
     printed the root's network eval (``score cp 17``) where the truth is mated
-    in one. The walker path searches it and already said so."""
-    lines = _run_forced(FORCED_INTO_MATE, walkers)
+    in one."""
+    lines = _run_forced(FORCED_INTO_MATE)
     assert len(lines) == 1
     assert tuple(lines[0]["pv"])[:1] == ("h8g8",)
     assert lines[0]["score_mate"] == -1
@@ -210,12 +207,11 @@ def test_board_mate_is_not_claimed_when_the_move_completes_a_threefold() -> None
     assert _board_line_mate(fresh, int(move_to_index(move, fresh))) == -1
 
 
-@pytest.mark.parametrize("walkers", [1, 2])
 @pytest.mark.parametrize("fen", [FORCED_INTO_BARE_KINGS, FORCED_INTO_STALEMATE])
-def test_forced_move_into_a_board_draw_scores_zero(fen: str, walkers: int) -> None:
+def test_forced_move_into_a_board_draw_scores_zero(fen: str) -> None:
     """Review item 6: a forced move that leaves insufficient material or
     stalemate is an exact draw; the classic path printed the root's eval."""
-    lines = _run_forced(fen, walkers)
+    lines = _run_forced(fen)
     assert len(lines) == 1
     assert tuple(lines[0]["pv"])[:1] == ("b1b2",) if fen == FORCED_INTO_STALEMATE else ("a1b2",)
     assert lines[0]["score_mate"] is None
@@ -247,12 +243,10 @@ def test_go_mate_on_a_non_forced_root_without_progress_keeps_searching(monkeypat
     assert time.monotonic() - t0 >= 0.4
 
 
-@pytest.mark.parametrize("walkers", [1, 2])
-def test_go_mate_on_a_forced_root_that_is_mated_answers_at_once(walkers: int) -> None:
-    """Review item 4: the walker (and pool) paths keep visiting the proven
-    lines of a forced root that is mated next move, and ran `go mate 1` to the
-    60 s cap."""
-    w = _worker(walkers)
+def test_go_mate_on_a_forced_root_that_is_mated_answers_at_once() -> None:
+    """Review item 4: the PUCT paths keep visiting the proven lines of a forced
+    root that is mated next move, and ran `go mate 1` to the 60 s cap."""
+    w = _worker()
     t0 = time.monotonic()
     result = w.run(
         chess.Board(FORCED_INTO_MATE), stop_event=threading.Event(), deadline=Deadline(60_000),
@@ -263,11 +257,10 @@ def test_go_mate_on_a_forced_root_that_is_mated_answers_at_once(walkers: int) ->
     assert w.last_stop_reason in ("mate_forced_root", "mate_unreachable")
 
 
-@pytest.mark.parametrize("walkers", [1, 2])
-def test_go_mate_on_a_proven_lost_root_answers_at_once(walkers: int) -> None:
+def test_go_mate_on_a_proven_lost_root_answers_at_once() -> None:
     """Not forced (a6 / a5) but every move is met by mate: once the tree proves
     the root lost, no mate for the mover can exist, so `go mate` stops."""
-    w = _worker(walkers)
+    w = _worker()
     t0 = time.monotonic()
     w.run(chess.Board("7k/p4Q2/6K1/8/8/8/8/8 b - - 0 1"), stop_event=threading.Event(),
           deadline=Deadline(60_000), max_nodes=None, mate_moves=1)
@@ -350,16 +343,15 @@ def _threefold_mate_root() -> chess.Board:
 _MATES_IN_ONE = {"a7a8", "a7b8", "a7g7"}
 
 
-@pytest.mark.parametrize("walkers", [1, 2])
 @pytest.mark.parametrize("root", ["halfmove100", "threefold"])
-def test_mate_in_one_is_played_at_a_root_drawn_by_rule(walkers: int, root: str) -> None:
+def test_mate_in_one_is_played_at_a_root_drawn_by_rule(root: str) -> None:
     """Soak F11: checkmate takes precedence over a claimable draw. At such a
     root the C Gumbel path declines to search and answers from the prior; the
     root mate check runs first and must still find the mate."""
     board = (chess.Board("7k/Q7/6K1/8/8/8/8/8 w - - 100 80") if root == "halfmove100"
              else _threefold_mate_root())
     assert not board.is_game_over()
-    result = _worker(walkers).run(
+    result = _worker().run(
         board, stop_event=threading.Event(), deadline=Deadline(20_000), max_nodes=64,
     )
     assert result.bestmove_uci in _MATES_IN_ONE, result
@@ -459,7 +451,6 @@ _MODES: dict[str, tuple[list[str], str | None]] = {
     "pool": (["--devices", "cpu,cpu"], "info string pucv leaves="),
     "rpg": (["--devices", "cpu,cpu", "--search-parallel", "gumbel"], "info string rpg phase="),
     "chain": (["--devices", "cpu,cpu", "--no-multi-gpu-pucv"], None),
-    "walkers": (["--walkers", "4"], None),
 }
 _DIAGNOSTICS = ("pucv leaves=", "pucv pending=", "rpg phase=")
 

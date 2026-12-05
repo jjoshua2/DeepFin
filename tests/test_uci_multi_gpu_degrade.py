@@ -668,8 +668,7 @@ def _engine_with_pool(pool_evals: list[Any], primary: Any | None = None) -> tupl
     worker = SearchWorker(
         primary if primary is not None else _evaluator(), device="cpu",
         gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=64, add_noise=False),
-        chunk_sims=64, n_walkers=1,
-    )
+        chunk_sims=64, )
     worker.install_multi_gpu_pucv(
         pool_evals, gather=8, as_factories=False,
         device_labels=[f"cpu:{k}" for k in range(len(pool_evals))],

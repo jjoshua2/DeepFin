@@ -168,8 +168,7 @@ def test_pucv_pending_mode_reaches_the_rpg_descent() -> None:
             input_extra_features="v1", simulations=64,
             add_noise=False, temperature=0.0,
         ),
-        chunk_sims=64, n_walkers=1,
-    )
+        chunk_sims=64, )
     try:
         worker.install_root_parallel_gumbel(
             [_make_evaluator(max_batch=64), _make_evaluator(max_batch=64)],
@@ -199,8 +198,7 @@ def test_rpg_search_reports_realized_mode_and_distinct_nodes() -> None:
             input_extra_features="v1", simulations=64,
             add_noise=False, temperature=0.0,
         ),
-        chunk_sims=64, n_walkers=1,
-    )
+        chunk_sims=64, )
     try:
         worker.install_root_parallel_gumbel(
             [_make_evaluator(max_batch=64), _make_evaluator(max_batch=64)],

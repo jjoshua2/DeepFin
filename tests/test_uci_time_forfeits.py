@@ -343,8 +343,7 @@ def _tiny_worker() -> SearchWorker:
     return SearchWorker(
         ev, device="cpu",
         gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=64, add_noise=False),
-        chunk_sims=64, n_walkers=1,
-    )
+        chunk_sims=64, )
 
 
 def test_the_reply_book_names_a_searched_answer_two_plies_on(monkeypatch) -> None:

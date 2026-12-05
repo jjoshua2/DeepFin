@@ -89,8 +89,7 @@ def test_policy_only_checkpoint_uci_warmup_requests_relations(policy_only_checkp
     monkeypatch.setattr(uci, "ThreadSafeGPUDispatcher", lambda evaluator: evaluator)
     monkeypatch.setattr(uci, "_warmup_evaluator", lambda evaluator, **kwargs: warmups.append(kwargs))
     factory = uci._make_evaluator_factory(
-        [policy_only_checkpoint], ["cpu"], coalesce=False, n_walkers=1, walker_gather=1,
-    )
+        [policy_only_checkpoint], ["cpu"], )
     factory(4)
     assert warmups[0]["compute_relations"] is True
 

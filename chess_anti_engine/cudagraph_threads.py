@@ -7,8 +7,7 @@ mode reuses one dynamo cache entry, and that entry's ``cudagraphify`` closure
 binds each batch shape to the cudagraph tree manager of whichever thread ran
 the shape FIRST (``cudagraph_trees.cudagraphify_impl.fn_cache``). A later
 evaluator on another thread -- a rebuilt UCI evaluator's new owner thread, a
-second pool worker or routing-chain device on the same GPU, a ``SearchWalkers``
-change that swaps the owner dispatcher for the coalescer -- therefore replays
+second pool worker or routing-chain device on the same GPU -- therefore replays
 and RECORDS through the first thread's manager. Measured on torch 2.10 / RTX
 5090 (real 61M net and a two-layer toy model alike):
 

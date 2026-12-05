@@ -134,7 +134,8 @@ UCI mirrors: `SearchParallel`, `EvalGroups`, `EvalStripe` (combo/spin).
 ## 5. Existing-PUCV hardening (parallel track, shipped regardless)
 
 From the 2026-07-09 review, in priority order:
-- (#1) `--devices` >1 without the pool serializes through the coalescer —
+- (#1) `--devices` >1 without the pool serializes through the coalescer
+  (deleted with the walker pool, #1786) —
   one GPU busy at a time. Fix: auto-enable the pool for >1 devices (or
   hard-warn + refuse); nobody should ever benchmark the serialized path.
 - (#2) `torch.cuda.set_device(dev)` first thing in each pool worker's
@@ -145,7 +146,7 @@ From the 2026-07-09 review, in priority order:
 - (#6) `run()` returns actual sims (not target) on early stop; skip GPU
   submit for terminal-only batches.
 - Emit the "c_scale inert on this path" warning when the pool is active
-  (exists for walkers>1, missing for the pool).
+  (existed for walkers>1 until #1786, missing for the pool).
 - Docs/defaults: Hash ≥ 65536 guidance for ≥4 GPUs (tree at 8× node rate).
 
 ## 6. Expected outcomes (pre-committed hypotheses)

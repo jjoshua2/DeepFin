@@ -402,8 +402,9 @@ place of a `chess.Board(cb.fen())` + `Tablebase.probe_wdl` per leaf:
 
 - **Eligibility is the caller's, unchanged.** With `indices` the leaves were
   pre-filtered: classic Gumbel by the C tree (`get_pending_tb_leaves`: no
-  castling, at most `max_pieces` men, any halfmove clock), the walker pool and
-  `puct_tb` (PUCV, pool, RPG) by their clock-0 rule. Without `indices` (the
+  castling, at most `max_pieces` men, any halfmove clock) and `puct_tb`
+  (PUCV, pool, RPG) by its clock-0 rule (the walker pool, deleted in #1786,
+  used the same clock-0 rule). Without `indices` (the
   root eval) the probe filters castling and piece count itself, as before.
   `max_pieces` is the largest WDL table's man count, the value `SyzygyProbe`
   derived from its `wdl` keys (`LoadedTables.largest_wdl`).
@@ -475,7 +476,7 @@ place of a `chess.Board(cb.fen())` + `Tablebase.probe_wdl` per leaf:
 - **Counting, unchanged.** `probes` counts every leaf handed to the prober,
   `hits` every answered one; `tbhits` in `info` is `hits` (plus the root
   shortcut's 1). The counters take a lock: the GIL is released inside the
-  batch call and walker / pool threads share one probe.
+  batch call and pool threads share one probe.
 - **"No TB answer"**, where the leaf keeps the net's WDL and counts as a probe:
   every input python-chess raised on (castling rights, a table missing from
   every directory with no capture cutoff, illegal positions, `KeyError` /
@@ -485,8 +486,8 @@ place of a `chess.Board(cb.fen())` + `Tablebase.probe_wdl` per leaf:
   below a legal root never produces, and positions above `largest()`, which no
   caller hands over because every filter uses `max_pieces`), the leaf is "no TB
   answer". There is no fallback to python-chess.
-- **No cache.** Neither probe caches answers; `override_leaf_values` and the
-  walker pool write into a copy, classic Gumbel into the evaluator's fresh
+- **No cache.** Neither probe caches answers; `override_leaf_values` writes into a copy
+  (as the walker pool did before #1786), classic Gumbel into the evaluator's fresh
   output (section 6 of `docs/search_and_encode_paths.md`), all unchanged.
 
 Lifetime: the probe carries `LoadedTables.c_generation` and passes it to
@@ -553,11 +554,11 @@ frozen input set, because a difference at a selfplay leaf is a target change.
 3. **Strict match status** (`rule50_match_status`, `selfplay/strict_tb.py`).
 4. **Selfplay adjudication and rescoring** (`probe_wdl`,
    `tb_adjudicate_result`, `rescore_game_samples`).
-5. **Walker / `puct_tb` leaf hooks.**
+5. **`puct_tb` leaf hooks** (the walker hook was deleted, #1786).
 
 **Do not unify or change the leaf eligibility rules while switching.**
-Selfplay, arena and classic UCI Gumbel probe at any halfmove clock. The walker
-and `puct_tb` probe only at clock 0, and strict mode has a third rule. Moving
+Selfplay, arena and classic UCI Gumbel probe at any halfmove clock. `puct_tb`
+probes only at clock 0, and strict mode has a third rule. Moving
 any of these changes selfplay targets or engine behaviour, and needs an
 experiment record and the owner's go-ahead
 (`docs/search_and_encode_paths.md` §6).

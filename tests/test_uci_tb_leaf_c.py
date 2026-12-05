@@ -909,7 +909,7 @@ def ev():
 tables = tb_root.load(path)
 w = SearchWorker(ev(), device="cpu",
                  gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=256, add_noise=False),
-                 chunk_sims=128, n_walkers=1)
+                 chunk_sims=128)
 if mode == "pool1":
     w.install_multi_gpu_pucv([ev()], gather=24, as_factories=False)
 class ClockRuleSyzygyProbe(SyzygyProbe):

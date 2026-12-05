@@ -1001,8 +1001,8 @@ def test_uci_option_reaches_the_live_search() -> None:
 def test_a_startup_rule_on_a_non_gumbel_uci_path_is_announced(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """`--repetition-draw in_tree_twofold` with `--walkers 2` must be announced at
-    startup, as reaching only part of the search -- not NO EFFECT: the walker
+    """`--repetition-draw in_tree_twofold` on a PUCT path must be announced at
+    startup, as reaching only part of the search -- not NO EFFECT: the PUCT
     path's `go ... searchmoves` chunks and its `go mate` hunt gate read it. On
     rpg (no hunt) it is still NO EFFECT: the per-path notices do not count the
     classic-Gumbel `go ... searchmoves` search (as for Topk on the PUCT paths).
@@ -1016,7 +1016,7 @@ def test_a_startup_rule_on_a_non_gumbel_uci_path_is_announced(
         engine._options.set_search_value("repetition_draw", REPETITION_DRAW_IN_TREE_TWOFOLD)
         engine.announce_inert_startup_options(("repetition_draw",))
         assert "RepetitionDraw" not in capsys.readouterr().out   # gumbel path: live
-        for path in ("walker", "pucv", "pucv_pool"):
+        for path in ("pucv", "pucv_pool"):
             monkeypatch.setattr(engine._worker, "realized_search_path", lambda p=path: p)
             engine.announce_inert_startup_options(("repetition_draw",))
             out = capsys.readouterr().out
@@ -1037,46 +1037,55 @@ def test_a_startup_rule_on_a_non_gumbel_uci_path_is_announced(
         engine._worker.close()
 
 
-@pytest.mark.parametrize("walkers", [1, 2])
+@pytest.mark.parametrize("path", ["gumbel", "pucv_pool"])
 def test_build_engine_announces_the_startup_rule_only_off_classic_gumbel(
-    walkers: int, capsys: pytest.CaptureFixture[str],
+    path: str, capsys: pytest.CaptureFixture[str],
 ) -> None:
     """The wiring: the real `_build_engine` (what `--repetition-draw` reaches)
-    makes the announcement after the search path is installed."""
+    makes the announcement after the search path is installed. (The off-classic
+    case was the walker pool until it was deleted, #1786; it is now the
+    two-device PUCT pool.)"""
     from chess_anti_engine.encoding.encode import input_plane_count
     from chess_anti_engine.uci.__main__ import _build_engine
     from chess_anti_engine.uci.engine import EngineOptions
-    from tests.test_uci_search_options import _DetEval
+    from tests.test_uci_search_options import _DetAsyncEval
 
+    def det() -> Any:
+        return _DetAsyncEval(input_plane_count("v2_threats"))
+
+    multi: dict[str, Any] = {} if path == "gumbel" else {
+        "devices": ("cpu", "cpu"),
+        "rebuild_multi_gpu_pucv_factories": lambda *_a, **_kw: [det, det],
+    }
     engine = _build_engine(
-        evaluator=_DetEval(input_plane_count("v2_threats")), primary_device="cpu", chunk_sims=64, topk=16, vloss_weight=1,
-        repetition_draw=REPETITION_DRAW_IN_TREE_TWOFOLD, n_walkers=walkers, walker_gather=1,
-        pucv_vloss_mode=0, max_batch=64, vl_gather=64, eval_cache_entries=0, use_multi_gpu_pucv=False,
-        input_extra_features="v2_threats", options=EngineOptions(),
+        evaluator=det(), primary_device="cpu", chunk_sims=64, topk=16, vloss_weight=1,
+        repetition_draw=REPETITION_DRAW_IN_TREE_TWOFOLD, pucv_vloss_mode=0, max_batch=64, vl_gather=64, eval_cache_entries=0, use_multi_gpu_pucv=path == "pucv_pool",
+        input_extra_features="v2_threats", options=EngineOptions(), **multi,
     )
     try:
+        assert engine._worker.realized_search_path() == path
         out = capsys.readouterr().out
-        assert ("RepetitionDraw is in_tree_twofold at startup" in out) == (walkers > 1)
-        assert ("reaches only part of the live search" in out) == (walkers > 1)
+        assert ("RepetitionDraw is in_tree_twofold at startup" in out) == (path != "gumbel")
+        assert ("reaches only part of the live search" in out) == (path != "gumbel")
         assert "NO EFFECT" not in out
     finally:
         engine._worker.close()
 
 
-@pytest.mark.parametrize("path", ["walker", "pucv"])
+@pytest.mark.parametrize("path", ["pucv"])
 def test_setoption_and_searchconfig_say_which_part_of_a_puct_search_the_rule_reaches(
     path: str, capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """On walker / pucv the rule was reported `NO EFFECT` / `[INERT]`, but the
+    """On pucv (and the since-deleted walker pool) the rule was reported `NO EFFECT` / `[INERT]`, but the
     classic-Gumbel chunks `go ... searchmoves` runs there read it, and under
     in_tree_twofold the `go mate` hunt gate (`_mate_hunt_keeps_tree`) declines
     the hunt on a tree the PUCT descent built. Both surfaces must say it
     reaches part of the search, and which part, without claiming the PUCT
     descent reads it."""
     from chess_anti_engine.uci.protocol import parse_command
-    from tests.test_uci_search_options import _make_engine, _make_pucv_engine, _setoption
+    from tests.test_uci_search_options import _make_pucv_engine, _setoption
 
-    engine = _make_engine(threads=2) if path == "walker" else _make_pucv_engine()
+    engine = _make_pucv_engine()
     try:
         assert engine._worker.realized_search_path() == path
         capsys.readouterr()
@@ -1111,23 +1120,23 @@ def test_sibling_exclusion_follows_the_collect_rule() -> None:
 
 
 @pytest.mark.parametrize("rule", RULES)
-def test_a_searchmoves_go_after_a_walker_go_counts_the_rebuilt_trees_visits(
+def test_a_searchmoves_go_after_a_puct_go_counts_the_rebuilt_trees_visits(
     rule: str, capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Walkers + in_tree_twofold: `go nodes` builds the tree under the default
+    """A PUCT path (pucv; the walker pool until it was deleted, #1786) + in_tree_twofold: `go nodes` builds the tree under the default
     rule; the next `go ... searchmoves` runs classic Gumbel, which rebuilds that
     tree IN PLACE (same object, root id 0 again) under the in-tree rule. The
     chunk's sims were read as new root visits minus the old root's, so ~256
     after 2000 read as 0: the go stopped `no_progress` at `nodes 0`.
     `_root_visits_added` must count a rule change from 0, like a new root.
     any_twofold (no rebuild) is the control."""
-    from tests.test_uci_search_options import _make_engine, _setoption
+    from tests.test_uci_search_options import _make_pucv_engine, _setoption
     from chess_anti_engine.uci.protocol import parse_command
 
-    engine = _make_engine(threads=2)
+    engine = _make_pucv_engine()
     worker = engine._worker
     try:
-        assert worker.realized_search_path() == "walker"
+        assert worker.realized_search_path() == "pucv"
         _setoption(engine, f"setoption name RepetitionDraw value {rule}")
         engine.dispatch(parse_command("position startpos"))
         for go in ("go nodes 2000", "go nodes 2000 searchmoves e2e4 d2d4"):
