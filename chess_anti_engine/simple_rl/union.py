@@ -88,6 +88,13 @@ DATACLASS_MAY_DIFFER = frozenset({("search", "gumbel_repetition_draw"), ("game",
 STATS_SUMMED = ("games", "rows", "draws", "white_wins", "black_wins", "mate_count", "cap_reached_games",
                 "unresolved_games", "buffer_full_flushes", "policy_rows", "root_stats_rows", "rows_without_root_stats",
                 "tb_policy_override_rows", "duplicate_game_ids")
+# The evaluator-cap pair collect.capped_collect_record reads off a collect's stats: every source is refused at union
+# time unless ITS cap covers ITS leaf request (_check_source), and the leaf request (concurrency x topk) must be equal
+# across sources (neither is allowed to differ), so the union keeps the binding pair: the SMALLEST realised cap and
+# the LARGEST leaf request. Dropping a differing cap instead would make capped_collect_record fall back to the legacy
+# fixed 512 and refuse verified-safe rows.
+STATS_MIN = ("eval_max_batch_realised",)
+STATS_MAX = ("leaf_rows_required",)
 
 
 def _gen(run_dir: Path, g: int) -> Path:
@@ -114,10 +121,10 @@ def pooled_stats(stats: list[dict[str, Any]]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for k in sorted(set().union(*[set(s) for s in stats])):
         vals = [s.get(k) for s in stats]
-        if k in STATS_SUMMED:
-            ints = [v for v in vals if isinstance(v, int) and not isinstance(v, bool)]
+        ints = [v for v in vals if isinstance(v, int) and not isinstance(v, bool)]
+        if k in STATS_SUMMED or k in STATS_MIN or k in STATS_MAX:
             if len(ints) == len(vals):
-                out[k] = sum(ints)
+                out[k] = sum(ints) if k in STATS_SUMMED else min(ints) if k in STATS_MIN else max(ints)
         elif all(json.dumps(v, sort_keys=True, default=str) == json.dumps(vals[0], sort_keys=True, default=str)
                  for v in vals):
             out[k] = copy.deepcopy(vals[0])
@@ -289,6 +296,9 @@ def union_collects(*, source_run_dirs: list[Path], generation: int, out_run_dir:
                     "rows": int(manifest.get("counts", {}).get("rows", 0)),
                     "games": int(manifest.get("counts", {}).get("games", 0)),
                     "game_ids_with_rows": len(gids),
+                    # verified uncapped at union time (_check_source); the pooled stats keep the binding pair
+                    "eval_max_batch_realised": (manifest.get("stats") or {}).get("eval_max_batch_realised"),
+                    "leaf_rows_required": (manifest.get("stats") or {}).get("leaf_rows_required"),
                     "retarget_of": (manifest.get(RETARGET) or {}).get("source_collect_dir")})
         shared = set()
         for a in range(len(ids)):

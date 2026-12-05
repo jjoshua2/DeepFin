@@ -339,3 +339,38 @@ def test_reference_legacy_defaults_match_the_union() -> None:
     assert settings_diff(legacy, Arm()) == {}
     assert "repetition_draw" in settings_diff(legacy, Arm(repetition_draw="in_tree_twofold"))
     assert "q_spread_floor" in settings_diff(legacy, Arm(q_spread_floor=1e-6))
+
+
+@pytest.mark.parametrize("caps", [(1024, 1024), (1024, 2048), (2048, 1024)])
+def test_sources_with_differing_realised_caps_keep_the_binding_cap(sources: dict[str, Path], tmp_path: Path,
+                                                                   caps: tuple[int, int]) -> None:
+    """Each source is verified uncapped on its own; the union keeps min(cap) / max(request), never drops the cap (a
+    dropped cap reads as the legacy fixed 512 in capped_collect_record and would refuse verified-safe rows)."""
+    from chess_anti_engine.simple_rl.collect import capped_collect_record
+
+    def gpu_collect(cap: int, leaf_rows: int) -> Any:
+        def edit(m: dict) -> None:   # a cuda collect whose one search rep asks for 64 boards x 16 = 1024 leaves
+            m["config"]["settings"].update(device="cuda", concurrency=64, topk=16, games=1000)
+            m["stats"].update(eval_max_batch_realised=cap, leaf_rows_required=leaf_rows)
+        return edit
+
+    a2 = _edited_copy(sources["a"], tmp_path / "a2", gpu_collect(caps[0], 1024))
+    b2 = _edited_copy(sources["b"], tmp_path / "b2", gpu_collect(caps[1], 512))   # the union keeps the larger request
+    union_collects(source_run_dirs=[a2, b2], generation=1, out_run_dir=tmp_path / "u", accept_rules=RULES)
+    m = read_manifest(tmp_path / "u" / "gen_0001" / "collect")
+    assert m is not None
+    assert m["stats"]["eval_max_batch_realised"] == min(caps)
+    assert m["stats"]["leaf_rows_required"] == 1024
+    assert [s["eval_max_batch_realised"] for s in m[UNION]["sources"]] == list(caps)
+    assert capped_collect_record(m) is None
+
+
+def test_a_capped_source_is_refused(sources: dict[str, Path], tmp_path: Path) -> None:
+    def capped(m: dict) -> None:
+        m["config"]["settings"].update(device="cuda", concurrency=64, topk=16, games=1000)
+        m["stats"].update(eval_max_batch_realised=512, leaf_rows_required=1024)
+
+    b2 = _edited_copy(sources["b"], tmp_path / "b2", capped)
+    with pytest.raises(ValueError, match="evaluator cap that could absorb leaves"):
+        union_collects(source_run_dirs=[sources["a"], b2], generation=1, out_run_dir=tmp_path / "u",
+                       accept_rules=RULES)
