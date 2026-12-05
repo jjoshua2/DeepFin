@@ -23,7 +23,7 @@ blocks.
 **Owner request (2026-12-04, G1c):** "if its identical we have double the data and if its better than we won so it's
 win/win either way". **Owner, 2026-12-05 ≈ 10:00 (verbatim):** "im not 100% convinced that 256 sims matter more than
 64 sims, ideally we would just have a outside of error bars improvement on both". G1c's action rule, as amended on
-2026-12-05 before any G1c read (G1c record, Amendment 1), pools G1 + G1c unless G1c is WORSE at either sim count, and
+2026-12-05 before any G1c read (G1c record, Amendment 3), pools G1 + G1c unless G1c is WORSE at either sim count, and
 extends G1c instead if G1c is BETTER at both.
 
 **Hypothesis (a PACKAGE, not one variable).** One shuffled pass from the SL base over ≈ 4.8M distinct fast-volume rows
@@ -119,7 +119,7 @@ unresolved, +1.5 [−5.6, +8.6].
 **Better parent (BEST), fixed from G1c's reads before G1p exists.** From G1c's banked readout
 `G1C/run/reads/readout.json` (G1c − G1; fields `E.p256` and `E.p64`, each `elo` and `elo_ci95`), by
 `G1P/best_parent.py`:
-1. G1c if G1c − G1 has LB95 > 0 at both counts (in that case G1p is not run: Amendment 1 extends G1c instead);
+1. G1c if G1c − G1 has LB95 > 0 at both counts (in that case G1p is not run: Amendment 3 extends G1c instead);
 2. G1 if G1c − G1 has UB95 < 0 at both counts (in that case G1p is not run either: G1c is WORSE);
 3. otherwise G1c if `E.p256.elo + E.p64.elo ≥ 0`, else G1 (the sign of the SUM of the two point estimates).
 OTHER is the remaining parent. The reads launcher writes `G1P/run/reads/best.json` (the rule applied, the sum, both
@@ -210,7 +210,7 @@ co-primary legs.
 
 ## Trigger and branches (pre-committed)
 
-G1c's reads decide, under the G1c record's Amendment 1 (dated 2026-12-05, before any G1c read; the coordinator's
+G1c's reads decide, under the G1c record's Amendment 3 (dated 2026-12-05, before any G1c read; the coordinator's
 decision after the owner's statement above; the owner is informed and may overrule):
 - **G1c PARTIAL, EQUIVALENT or NOT RESOLVED → G1p runs** as registered here.
 - **G1c BETTER at both counts → G1 is NOT pooled** (it would add rows of the convention the reads found weaker at both
@@ -284,10 +284,16 @@ HOLD files stop until the owner decides. The live deployment is untouched.
 
 1. PRs #1802 and #1804 reviewed by a non-author and merged; the pin is main at that merge, extensions built by the
    production interpreter.
-2. G1c's verdict read (p256 and p64, Amendment 1) and the trigger above fires.
+2. G1c's verdict read (p256 and p64, G1c Amendment 3) and the trigger above fires.
 3. G1c's retarget sealed (`G1C/run/rt_G1c`); the launcher stamped at the pin; the CPU dry chain
    (`G1P/smoke/dry_chain_g1p.sh`: a complete tiny generation from the SL base through sealing and the bake, packed, on
-   real shards of both pools, at a small `DRY_BATCH` so it stays under ≈ 2 GB) re-run at the pin. The full-size memory check is
-   the launcher's own first train stage, `smoke_G1p`: 3 updates on the GPU with the exact train flags, which loads the
-   whole packed window (the floor check precedes it).
-4. This record reviewed by a non-author.
+   real shards of both pools, on a few hundred real rows per pool at a small `DRY_BATCH`; a CPU trainer of this net has a
+   ≈ 2.6 GB floor before its first update and Aurora costs ≈ 11 s per update on the CPU) re-run at the pin. The full-size
+   memory check is the launcher's own first train stage, `smoke_G1p`: 3 updates on the GPU with the exact train flags,
+   which loads the whole packed window (the floor check precedes it). It runs `G1P/smoke/train_smoke_g1p.py`, the shared
+   smoke script with `mirror_rule=settings.mirror_rule` added (the same one-line fix as G1c's Amendment 1: at this pin
+   `ScheduledSampler` requires it).
+4. G1c's sealed pool and retarget realise `eval_max_batch_realised` 4096 = `leaf_rows_required` 4096, as G1's retarget
+   and the G1c pilot do (read from their manifests' `stats`). The union keeps the smallest realised cap and the largest
+   leaf request (#1804), so a G1c pool at a lower realised cap would make the trainer refuse the union as capped.
+5. This record reviewed by a non-author.

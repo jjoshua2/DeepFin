@@ -339,7 +339,7 @@ separately; both are the coordinator's.
 - **Unless p256 shows G1c WORSE (UB95 < 0)**, the follow-up is the **pooled generation**: both pools, each row used
   once. It needs the mixed-rule override PR and its own short registration (below). This covers BETTER, EQUIVALENT
   and NOT RESOLVED alike.
-  - **Superseded by Amendment 1 below (2026-12-05).**
+  - **Superseded by Amendment 3 below (2026-12-05).**
   - **Correction (2026-12-05):** the "`6fe291886` makes the trainer refuse mixed-rule pools" sentence below is wrong;
     see the G1p record's correction line.
 - **If G1c is worse (UB95 < 0):** stop and do not pool. Unpick the bundle in this order:
@@ -347,7 +347,7 @@ separately; both are the coordinator's.
      retarget with `--mirror-rule all`, no recollect);
   2. only then the collect-side changes, (a) and (b), which need a recollect.
 
-### Amendment 1 (dated 2026-12-05, before any G1c read exists; the reads have not started)
+### Amendment 3 (dated 2026-12-05, before any G1c read exists; the reads have not started)
 
 Made by the coordinator after the owner's statement of 2026-12-05 (≈ 10:00, verbatim): "im not 100% convinced that 256
 sims matter more than 64 sims, ideally we would just have a outside of error bars improvement on both". The owner is
