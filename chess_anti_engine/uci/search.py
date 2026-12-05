@@ -804,7 +804,7 @@ class SearchWorker:
         self._batch_m2_ms: float = 0.0
         # Chunk-time model (see `_CHUNK_MODEL_DECAY`): decayed sums of
         # [1, s, t, s*s, s*t] over timed chunks on topology `_cm_key`.
-        self._cm_key: tuple[int, ...] | None = None
+        self._cm_key: tuple[object, ...] | None = None
         self._cm: list[float] = [0.0] * 5
         self._cm_n: int = 0
         # Fixed cost (ms) of the last separable fit on `_cm_key` (None: none
