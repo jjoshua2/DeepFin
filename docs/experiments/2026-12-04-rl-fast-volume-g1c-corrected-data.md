@@ -10,6 +10,11 @@ Bank: `~/chess-artifacts/operations/rl-fv-g1c-20261204/` (`G1C/` below). Fast-vo
 or its yaml. G2's banked pool and its HOLD files (`FV/run/HOLD_RETARGET_G2`, `FV/run/STAGE_STOP`) stay untouched, and
 PR #1723 (Amendment 4) stays unmerged.
 
+**Amendment 1 (2026-12-05), below:** the memory-smoke script fix, run by a new launcher copy
+(`G1C/amend1/launch_g1c_a1.sh`). **Amendment 2 (2026-12-05), below:** the recalibration-box carry-over of fast-volume
+Amendment 2 (#1669) to `bounds_1`, decided before any G1c fit exists. **Amendment 3 (2026-12-05, under Reads):** p256 and
+p64 co-primary, with the claim and action rules, dated before any G1c read.
+
 **G2 stays HELD** until the owner makes the still-open A/B/C decision (PR #1723). G1c neither replaces nor decides G2.
 The pooled follow-up registered below is **G1 + G1c**, not G2.
 
@@ -526,3 +531,118 @@ env -u CUDA_VISIBLE_DEVICES setsid nohup $B/launch_g1c_reads.sh > $B/reads.out 2
 
 Read `run/data_pilot.json` and `run/pilot_check.json` first (the take-effect and rate gates). The verdict comes from
 `run/reads/readout.json`, by the rule above, and is recorded in the same session as the readout.
+
+## Amendment 1 (2026-12-05): memory-smoke script fix
+
+Dated 2026-12-05, during the collect, before the train stage and before any G1c fit or read exists.
+
+**What failed.** `smoke_G1c` runs `common23/train_smoke_v.py` (shared, sha-pinned through `SHA256SUMS.step23`). Its line
+73 builds `ScheduledSampler(train_rows, batches[:STEPS], rng=...)`. At the PIN `67626f7c5`, `learn.ScheduledSampler`
+takes `mirror_rule` as a keyword-only argument with no default, so the smoke would raise `TypeError: ... missing 1
+required keyword-only argument: 'mirror_rule'` after loading the window and before any update. The launcher would then
+write `HOLD_MEM` before `train_G1c`. Reproduced on the CPU at the PIN with G1c's exact smoke command
+(`TRAIN_MEM_SMOKE_CPU=1`) on a rehearsal retarget of the pilot: `G1C/amend1/rehearsal/smoke_mem_orig.log` [`c5e96de1`].
+
+**Why no reviewer or harness saw it.** The prelaunch harness (`HARNESS_FAKE_HOME`) stops after the launcher's refusals,
+before any stage runs. The CPU dry chain (`G1C/smoke/dry_chain.sh`) trains through `simple_rl_loop.py run`, not through
+the smoke script. G1 ran the same smoke script at its own pin `d08b03adb`, where `mirror_rule` was not yet required.
+So the smoke script had never been executed at this PIN.
+
+**The fix: one line, in new files only.** Nothing sealed is edited: not `launch_g1c.sh`, `SHA256SUMS`, `inputs.txt`,
+nor the shared common23 file.
+- `G1C/amend1/train_smoke_v_a1.py` [`83fe137c`] is the common23 file with line 73 changed to pass
+  `mirror_rule=settings.mirror_rule`, i.e. the arm's own rule parsed from its exact flags (`no_castling_rights`). The
+  diff is `G1C/amend1/train_smoke_v_a1.diff` [`f837d0e0`]. Both files are listed in `G1C/amend1/SHA256SUMS.a1`
+  [`9988e438`].
+- `G1C/amend1/launch_g1c_a1.sh` [`bb3c714d`] is `G1C/launch_g1c.sh` [`c080b329`] with a 40-line diff,
+  `G1C/amend1/launch_g1c_a1.diff` [`58d5cda0`]. The changes:
+  - `smoke_G1c` runs the amended script;
+  - the `inputs.txt` compare uses the original launcher's sha as a constant, so the recorded inputs must still match
+    exactly;
+  - the original launcher, `SHA256SUMS.a1` and every original stamp are verified;
+  - `run/inputs_a1.txt` is written once and compared on any relaunch (exit 84);
+  - it refuses (exit 91) unless `amend1/AMEND1_GO` holds exactly `amend1=smoke_mirror_rule a1=<first 16 hex of the A1
+    launcher's own sha256>`. The operator writes it after the owner's word;
+  - it refuses (exit 84) unless every step before the smoke reads exit 0.
+
+  Guard, RAM floors, holds, steps, checks and `G1C_DONE` are byte-identical. `run/STAGE_STOP` is moved aside before
+  the launch.
+- **`launch_g1c_a1.sh` has NEVER been executed.** The rehearsal below ran each stage's command cut out of the ORIGINAL
+  launcher. The new launcher code runs for the first time at the real relaunch: the original-sha inputs compare, the
+  `inputs_a1.txt` write/compare, the `SHA256SUMS.a1` verification, the token check and the prior-steps refusal. It
+  was checked only by reading its diff (non-author review), `bash -n` and `SHA256SUMS.a1`.
+
+**It changes no training input.** The smoke is a 3-update GPU memory and LR check. It writes only its own
+`smoke_mem.json` / `.jsonl` (opened `"x"`): no weights are saved and its probe run directory is never written.
+`train_G1c` starts from `$SL` independently. The amended smoke passes on the CPU:
+- 3 updates (batch 16 substituted for CPU memory), `G1C/amend1/rehearsal/smoke_mem_a1.json` [`7e6636a4`];
+- the launcher's inline LR checks hold on its output: 4 groups, group 0 = 20 × peak, groups 1–3 at peak;
+- `verdict` is GPU-only and null on the CPU.
+
+**The reads launcher needs nothing.** `launch_g1c_reads.sh` checks `G1C_DONE`, the bake verify and `g1c_check.py read`,
+not the train launcher's sha. Every flag it passes to `arena_standard.py` parses at the PIN (256 and 64 sims; the parser
+is stopped at its return, nothing played): `G1C/amend1/rehearsal/bind_reads.json` [`3fb18e97`]. Its live-launcher
+refusal matches `launch_g1c.sh` by name and will not see `launch_g1c_a1.sh`. That is harmless, because the reads also
+refuse until `G1C_DONE`, which the train launcher writes last.
+
+**Rehearsal of every remaining stage** (CPU, at the PIN, scratch `G1C/amend1/rehearsal/`, each stage's command cut out of the original `launch_g1c.sh`;
+scripts `G1C/amend1/rehearse_a.sh` [`c63443da`], `G1C/amend1/rehearse_smoke.sh` [`05478572`],
+`G1C/amend1/rehearse_b.sh` [`f8ab8cc1`]; logs `G1C/amend1/rehearsal/stages.txt` [`384230e9`],
+`G1C/amend1/rehearsal/stages_b.txt` [`94a265e3`]).
+- **Substitutions.** The source is the pilot pool, so the collect flags carry the pilot's seed and games. Part B runs on a
+  640-row slice of the rehearsal retarget, with `--device cpu`, `--batch-size 32` appended, and fits and panel on that
+  slice instead of pool_G3.
+- **Independent check.** A non-author reviewer separately diffed every module these stages touch between G1's pin
+  `d08b03adb` and `67626f7c5` and found no other stale call.
+
+| Stage | Treatment | Result |
+|---|---|---|
+| retarget_1, rtcheck_1, rtfid_1, plan_1 | run on the pilot (64,689 rows) | rc 0 each; rt_check 7/7, rt_fidelity 4/4; plan 121 updates |
+| smoke_G1c (original) | run | **TypeError** (above) |
+| smoke_G1c (amended) | run, batch 16 | rc 0, 3 updates |
+| train_G1c + its plan check | run, 19 updates | rc 0; realised = planned = 19, snapshots 10 / 19 |
+| lrchk_1 | run | the divergence checks and 10 of 12 LR checks pass. The two misses are artefacts of 19 updates: `ends_at_the_floor` (the cosine end at update U − 1 is 1.4 % above the floor; at G1's 4,670 updates it is 2.3e-7) and `non_lr_optimizer_fields_equal_reference` (zclip still in its 25-update warm-up: buffer 19, not initialised, vs G3's initialised; nothing else differs) |
+| same_1 | run (the launcher's inline check) | only `train_settings_equal_G1_but_by_design` misses, on exactly the substituted keys `batch_size`, `device`, `use_amp`; collect diff `target_q_rescale` only |
+| trchk_1 | run | rc 0 |
+| panel_1 | run on the slice | rc 0 |
+| fits_1 | run, CPU, on the slice | rc 0 (snapshots + final) |
+| bounds_1 | run | rc 1 on a toy fit: meaningless for G1c |
+| bake_G1c | run | rc 0, verify ok |
+| `g1c_check.py read` + the reads launcher's non-smoke refusals | run | rc 0 |
+| reads arena command lines | parser bind at the PIN | ok at 256 and 64 |
+
+**Incident during the rehearsal.** The first rehearsal script used a variable `R`, which the sourced
+`phaseb/stage2_flags.sh` sets to the rl-run1-pilot bank. Part A's outputs (7 files and a retarget dir) therefore landed
+in that bank and were moved out unchanged to `G1C/amend1/rehearsal_misdirected_into_rl-run1-pilot/`. The bank's top
+directory mtime changed (11:48 EST), and its `SHA256SUMS` still verifies (all 101 stamped files).
+
+## Amendment 2 (2026-12-05) — recalibration-box carry-over
+
+Decided on 2026-12-05, before any G1c fit exists, by the coordinator as the owner's delegate, as fast-volume Amendment 2
+(#1669) was. The owner was informed the same day and may overrule at any time before the bake.
+
+G1c's `bounds_1` uses G1's anchor, the L3 fit `rl-lr-reraise/run/fits_L3/recal_final.json`, whose box is T [0.3965,
+1.5882], b [−0.8387, +0.4193]. G1 itself missed this box: `FV/run/bounds_1.exit.r1miss` [`5b9f863b`] and
+`FV/run/recal_bounds_G1.json` [`a96c33af`]:
+- R1 `ok` false for `recal_2335` (T 0.5765 in the box, **b +0.6097 above +0.4193**);
+- R1 `ok` false for `recal_4670` = `recal_final` (T 0.5914 in, **b +0.5100 above**);
+- R2 (`against` recal_2335) passed: |Δ ln T| 0.0255, |Δb| 0.0997, bound 0.1363.
+
+That miss was disposed of by fast-volume Amendment 2 (#1669), decided by the coordinator as the owner's delegate: bake with
+the generation's own fit. G1c will very probably miss in the same way.
+
+**The qualifying pattern, exactly.** It qualifies only if, in G1c's `recal_bounds.json`:
+- the only failed checks are R1 entries;
+- every failed R1 entry has T inside `R1_box.T` AND +0.4193 < b ≤ +0.7460 (the cap is G1's worst b, +0.6097, plus
+  the R2 tolerance 0.1363);
+- R2 `ok` is true;
+- the anchor block is usable and is G1's (the same file, T 0.6296, b −0.4193).
+
+**Disposition if it qualifies.**
+- Bake G1c with its own final fit (`fits_G1c/recal_final.json["cli"]`).
+- Every threshold, the anchor and the reads are unchanged.
+- The `HOLD_RECAL` and the bounds JSON are kept beside the exit marker (as G1's `bounds_1.exit.r1miss`).
+- The readout reports G1c's final T and b next to G1's (0.5914, +0.5100).
+
+**Anything else is a hold for the owner:** T outside its box, b below the box, b above the +0.7460 cap, an R2 miss, or
+an unusable or different anchor. Whatever the pattern, no exit marker is written by the author.
