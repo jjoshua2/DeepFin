@@ -38,6 +38,9 @@ from chess_anti_engine.inference import (
     SlotBroker,
 )
 
+# #1794: close the engine objects each test builds (tests/_thread_owners.py).
+pytestmark = pytest.mark.usefixtures("close_thread_owners")
+
 _SENTINEL = 1234.5
 
 

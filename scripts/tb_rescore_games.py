@@ -71,6 +71,7 @@ from typing import Any
 import chess
 
 from chess_anti_engine.tablebase import RuleAwareRescore, rescore_game_rule_aware
+from chess_anti_engine.simple_rl.common import refuse_mixed_rule_collect
 from chess_anti_engine.utils.claimable_outcome import DRAW_RULES, recorded_collect_draw_rule
 from chess_anti_engine.utils.syzygy import require_complete_table_set
 
@@ -167,6 +168,7 @@ def check_collect_draw_rule(manifest_path: Path, draw_rule: str) -> None:
     """Raise ValueError unless ``draw_rule`` is the rule the collect behind
     ``manifest_path`` (a simple_rl collect ``manifest.json``) was played under."""
     manifest = json.loads(Path(manifest_path).read_text())
+    refuse_mixed_rule_collect(manifest, where=str(manifest_path))
     settings = (manifest.get("config") or {}).get("settings")
     if not isinstance(settings, dict):
         raise ValueError(f"{manifest_path} has no config.settings: not a simple_rl collect manifest")

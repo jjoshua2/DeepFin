@@ -308,8 +308,7 @@ def test_multi_gpu_cpu_cpu_one_hung_evaluator_still_answers(out) -> None:
     worker = SearchWorker(
         evaluator(), device="cpu",
         gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=64, add_noise=False),
-        chunk_sims=64, n_walkers=1,
-    )
+        chunk_sims=64, )
     worker.install_multi_gpu_pucv(
         [evaluator(), _Wedged(evaluator(), release, entered)], gather=8, as_factories=False,
     )
@@ -1233,8 +1232,7 @@ class NeverReturns:
 worker = SearchWorker(
     evaluator(), device="cpu",
     gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=64, add_noise=False),
-    chunk_sims=64, n_walkers=1,
-)
+    chunk_sims=64, )
 worker.install_multi_gpu_pucv(
     [evaluator(), NeverReturns(evaluator())], gather=8, as_factories=False,
 )

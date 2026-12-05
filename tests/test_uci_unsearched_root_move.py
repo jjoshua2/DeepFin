@@ -72,8 +72,7 @@ def _evaluator(seed: int, value: list[float] | None) -> Any:
 
 def _worker(evaluator: Any) -> SearchWorker:
     return SearchWorker(
-        evaluator, device="cpu", chunk_sims=8, n_walkers=1,
-        gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=64, add_noise=False),
+        evaluator, device="cpu", chunk_sims=8, gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=64, add_noise=False),
     )
 
 

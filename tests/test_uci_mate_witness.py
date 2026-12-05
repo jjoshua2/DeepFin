@@ -201,11 +201,10 @@ def test_root_parallel_go_mate_plays_the_move_that_met_the_bound(out: _Out) -> N
         engine.close()
 
 
-@pytest.mark.parametrize("walkers", [1, 2])
-def test_score_mate_pv_is_the_line_that_delivers_it(out: _Out, walkers: int) -> None:
+def test_score_mate_pv_is_the_line_that_delivers_it(out: _Out) -> None:
     # Pseudo-random priors and values: the visit PV wanders off the mate line.
-    worker = SearchWorker(_SpreadEvaluator(), device="cpu", chunk_sims=64, n_walkers=walkers,
-                          walker_gather=8, gumbel_cfg=_gumbel())
+    worker = SearchWorker(_SpreadEvaluator(), device="cpu", chunk_sims=64,
+                          gumbel_cfg=_gumbel())
     engine = Engine(worker)
     answered = visit_pv_differs = 0
     try:
@@ -231,16 +230,15 @@ def test_score_mate_pv_is_the_line_that_delivers_it(out: _Out, walkers: int) -> 
     assert visit_pv_differs >= 1, visit_pv_differs
 
 
-@pytest.mark.parametrize("walkers", [1, 2])
 @pytest.mark.parametrize("fen", [
     "8/5k2/8/5P2/8/7r/4q3/2K5 w - - 0 1",  # every white move allows a mate in one
     "7k/8/6KQ/8/8/8/8/8 b - - 0 1",  # Kg8 only (unsearched on classic), then Qg7#
     "k7/8/1K6/8/8/8/8/1Q6 b - - 0 1",  # mated in 2
 ])
-def test_a_mated_line_shows_the_opponents_mate(out: _Out, walkers: int, fen: str) -> None:
+def test_a_mated_line_shows_the_opponents_mate(out: _Out, fen: str) -> None:
     """`score mate -N`: the pv runs to the opponent's mate, not the visit line."""
-    worker = SearchWorker(_SpreadEvaluator(), device="cpu", chunk_sims=64, n_walkers=walkers,
-                          walker_gather=8, gumbel_cfg=_gumbel())
+    worker = SearchWorker(_SpreadEvaluator(), device="cpu", chunk_sims=64,
+                          gumbel_cfg=_gumbel())
     engine = Engine(worker)
     mated = 0
     try:
@@ -252,7 +250,7 @@ def test_a_mated_line_shows_the_opponents_mate(out: _Out, walkers: int, fen: str
                 _assert_mate_lines_deliver(seg, best, fen, None)
     finally:
         engine.close()
-    if fen.startswith("k7") and walkers == 1:
+    if fen.startswith("k7"):
         return  # classic proves no distance here (scored in cp): nothing to check
     assert mated, fen
 
@@ -262,21 +260,19 @@ def test_a_mated_line_shows_the_opponents_mate(out: _Out, walkers: int, fen: str
 ONLY_MATE_IN_3 = "8/1K4R1/8/8/2Q5/k7/8/8 w - - 0 1"
 
 
-def _mate_worker(walkers: int, root_logits: dict[str, float] | None = None,
+def _mate_worker(root_logits: dict[str, float] | None = None,
                  fen: str = TWO_MATES) -> SearchWorker:
     seeker = _CheckSeeker(chess.Board(fen), root_logits) if root_logits else _CheckSeeker()
-    return SearchWorker(seeker, device="cpu", chunk_sims=64, n_walkers=walkers,
-                        walker_gather=8, gumbel_cfg=_gumbel())
+    return SearchWorker(seeker, device="cpu", chunk_sims=64, gumbel_cfg=_gumbel())
 
 
-@pytest.mark.parametrize("walkers", [1, 2])
-def test_go_mate_keeps_hunting_past_a_longer_proven_mate(out: _Out, walkers: int) -> None:
+def test_go_mate_keeps_hunting_past_a_longer_proven_mate(out: _Out) -> None:
     """The root prior favours Re5+ (mate in 3), so it is proven first and
     solves the root. Classic Gumbel then stopped (`mate_solved_root`) and the
     walker pool spent every visit on the proven move: both answered e4e5 with
     `score mate 3`, although Qg3 mates in 2. Qg3's prior is the lowest, so
     it is in the last group the hunt reaches."""
-    worker = _mate_worker(walkers, {LONG: 8.0, SHORT: -4.0})
+    worker = _mate_worker({LONG: 8.0, SHORT: -4.0})
     engine = Engine(worker)
     try:
         seg, best = _go(engine, out, TWO_MATES, "go mate 2 movetime 20000")
@@ -286,14 +282,13 @@ def test_go_mate_keeps_hunting_past_a_longer_proven_mate(out: _Out, walkers: int
         engine.close()
 
 
-@pytest.mark.parametrize("walkers", [1, 2])
 @pytest.mark.parametrize("go", ["go mate 2 nodes 3000", "go mate 2 movetime 3000"])
 def test_go_mate_with_only_a_longer_mate_answers_it_at_its_bound(
-    out: _Out, walkers: int, go: str,
+    out: _Out, go: str,
 ) -> None:
     """No mate in 2 exists: the hunt runs until the go's own bound stops it,
     then answers the proven mate in 3 with its real distance, never 2."""
-    worker = _mate_worker(walkers)
+    worker = _mate_worker()
     engine = Engine(worker)
     try:
         seg, best = _go(engine, out, ONLY_MATE_IN_3, go)
@@ -310,9 +305,10 @@ def test_go_mate_with_only_a_longer_mate_answers_it_at_its_bound(
 
 
 def _hunt_path_worker(path: str) -> SearchWorker:
-    """A `_mate_worker` on the classic path, two walkers, or beside a live
-    two-device multi-GPU PUCV pool."""
-    worker = _mate_worker(2 if path == "walkers" else 1)
+    """A `_mate_worker` on the classic path, or beside a live two-device
+    multi-GPU PUCV pool (two walkers too, until the walker pool was deleted,
+    #1786)."""
+    worker = _mate_worker()
     if path == "pool":
         worker.install_multi_gpu_pucv(
             [DirectGPUEvaluator(_SeekerModule(_CheckSeeker()).eval(), device="cpu",
@@ -323,9 +319,7 @@ def _hunt_path_worker(path: str) -> SearchWorker:
 
 
 @pytest.mark.parametrize(("path", "rule", "hunts"), [
-    ("walkers", "any_twofold", True),  # controls: these searches do reach a hunt
-    ("pool", "any_twofold", True),
-    ("walkers", "in_tree_twofold", False),
+    ("pool", "any_twofold", True),  # control: this search does reach a hunt
     ("pool", "in_tree_twofold", False),
     ("classic", "in_tree_twofold", True),
 ])
@@ -351,7 +345,7 @@ def test_go_mate_hunts_only_on_a_tree_kept_under_the_configured_repetition_rule(
     monkeypatch.setattr(SearchWorker, "_run_one_chunk", logged)
     worker = _hunt_path_worker(path)
     engine = Engine(worker)
-    realized = {"classic": "gumbel", "walkers": "walker", "pool": "pucv_pool"}[path]
+    realized = {"classic": "gumbel", "pool": "pucv_pool"}[path]
     try:
         # What `setoption name RepetitionDraw` calls. Not the setoption itself:
         # the engine's default options name classic Gumbel, so any setoption on
@@ -389,12 +383,13 @@ def test_go_mate_hunts_only_on_a_tree_kept_under_the_configured_repetition_rule(
 BEFORE_ONLY_MATE_IN_3 = "8/1K4R1/8/8/8/2Q5/k7/8 w - - 0 1"
 
 
-def test_go_mate_on_walkers_hunts_on_a_tree_a_searchmoves_go_rebuilt(out: _Out, monkeypatch) -> None:
-    """The no-hunt above is about the tree the walker descent built. A
+def test_go_mate_on_the_pool_hunts_on_a_tree_a_searchmoves_go_rebuilt(out: _Out, monkeypatch) -> None:
+    """The no-hunt above is about the tree the PUCT descent built. A
     `go ... searchmoves` runs classic Gumbel, whose first chunk rebuilds the
     carried tree under `in_tree_twofold`, and the tree keeps that rule while
-    it is carried: after 1.Qc4+ Ka3 the walker go searches it, the hunt can
-    run on it without a rebuild, and it does (finding no mate in 2)."""
+    it is carried: after 1.Qc4+ Ka3 the pool go searches it, the hunt can
+    run on it without a rebuild, and it does (finding no mate in 2). (Pinned
+    on the walker pool until it was deleted, #1786.)"""
     supports: list[set[int] | None] = []
     hooked = SearchWorker._run_one_chunk
 
@@ -403,7 +398,7 @@ def test_go_mate_on_walkers_hunts_on_a_tree_a_searchmoves_go_rebuilt(out: _Out, 
         return hooked(self, chunk, board, stop, tb_probe, allowed, **kwargs)
 
     monkeypatch.setattr(SearchWorker, "_run_one_chunk", logged)
-    worker = _hunt_path_worker("walkers")
+    worker = _hunt_path_worker("pool")
     engine = Engine(worker)
     try:
         worker.set_gumbel_field("repetition_draw", "in_tree_twofold")  # as in the test above
@@ -418,11 +413,11 @@ def test_go_mate_on_walkers_hunts_on_a_tree_a_searchmoves_go_rebuilt(out: _Out, 
         thread = engine._search_thread
         if thread is not None:
             thread.join(10)
-        assert worker.realized_search_path() == "walker"
+        assert worker.realized_search_path() == "pucv_pool"
         assert worker._tree is not None
         assert worker._tree.get_repetition_rule() == 1  # carried, not a fresh descent tree
         assert worker.last_stop_reason == "max_nodes"
-        assert supports[0] is None, supports            # the walker go itself
+        assert supports[0] is None, supports            # the pool go itself
         assert any(sup is not None for sup in supports), supports  # then the hunt
         assert _assert_mate_lines_deliver(seg, best, ONLY_MATE_IN_3, None) == 3
     finally:
@@ -432,7 +427,7 @@ def test_go_mate_on_walkers_hunts_on_a_tree_a_searchmoves_go_rebuilt(out: _Out, 
 def test_plain_go_still_stops_on_a_solved_root(out: _Out) -> None:
     """No mate request: a root solved by the longer mate ends the search as
     before (classic: nothing left to grow), with that mate reported."""
-    worker = _mate_worker(1, {LONG: 8.0})
+    worker = _mate_worker({LONG: 8.0})
     engine = Engine(worker)
     try:
         seg, best = _go(engine, out, TWO_MATES, "go nodes 20000")
@@ -507,8 +502,7 @@ def test_go_mate_hunt_round_robin_does_not_starve_a_later_group(out: _Out) -> No
     lowest prior). Without it the hunt spends the whole bound on group one."""
     seeker = _CheckSeeker(chess.Board(TWO_MATES),
                           {LONG: 10.0, "f4h6": 9.0, "f4g5": 9.0, SHORT: -4.0})
-    worker = SearchWorker(seeker, device="cpu", chunk_sims=64, n_walkers=1,
-                          gumbel_cfg=dataclasses.replace(_gumbel(), topk=2))
+    worker = SearchWorker(seeker, device="cpu", chunk_sims=64, gumbel_cfg=dataclasses.replace(_gumbel(), topk=2))
     engine = Engine(worker)
     try:
         seg, best = _go(engine, out, TWO_MATES, "go mate 2 nodes 8000")
@@ -586,8 +580,7 @@ def test_a_stop_right_after_a_groups_first_chunk_keeps_its_proof(monkeypatch) ->
     # topk 2: the first search proves Re5+ (mate in 3) beside Qh6+; the first
     # hunt group is {Qh6+, Qg3}, where one chunk proves Qg3's mate in 2.
     seeker = _CheckSeeker(chess.Board(TWO_MATES), {LONG: 10.0, "f4h6": 9.0, SHORT: 5.0})
-    worker = SearchWorker(seeker, device="cpu", chunk_sims=64, n_walkers=1,
-                          gumbel_cfg=dataclasses.replace(_gumbel(), topk=2))
+    worker = SearchWorker(seeker, device="cpu", chunk_sims=64, gumbel_cfg=dataclasses.replace(_gumbel(), topk=2))
     try:
         result = worker.run(chess.Board(TWO_MATES), stop_event=stop_event,
                             deadline=Deadline(30_000), max_nodes=None, mate_moves=2)
@@ -598,15 +591,13 @@ def test_a_stop_right_after_a_groups_first_chunk_keeps_its_proof(monkeypatch) ->
         worker.close()
 
 
-@pytest.mark.parametrize("walkers", [1, 2])
-def test_a_tree_replaced_mid_hunt_ends_the_hunt_cleanly(monkeypatch, walkers: int) -> None:
+def test_a_tree_replaced_mid_hunt_ends_the_hunt_cleanly(monkeypatch) -> None:
     """Codex P2: device recovery (`_reset_tree_keep_root_eval`, then the same
     restricted chunk rerun) replaces the tree under a hunt. The saved root ids
     belong to the dropped tree; reading them on the new one must not happen.
-    The search goes on afresh and still answers the mate in 2. At walkers 2
-    the next (unrestricted) chunk is a walker chunk, which needs the fresh
-    tree's root expanded (#1670: without the rebuild it asserted and the
-    engine played an unsearched fallback move)."""
+    The search goes on afresh and still answers the mate in 2. (On the
+    deleted walker pool the next chunk also needed the fresh tree's root
+    expanded, #1670.)"""
 
     def replace_tree(worker, board, *, before: bool) -> None:
         if before:
@@ -621,7 +612,7 @@ def test_a_tree_replaced_mid_hunt_ends_the_hunt_cleanly(monkeypatch, walkers: in
         return hooked(self, chunk, board, stop, tb_probe, allowed, **kwargs)
 
     monkeypatch.setattr(SearchWorker, "_run_one_chunk", logged)
-    worker = _mate_worker(walkers, {LONG: 8.0, SHORT: -4.0})
+    worker = _mate_worker({LONG: 8.0, SHORT: -4.0})
     try:
         result = worker.run(chess.Board(TWO_MATES), stop_event=threading.Event(),
                             deadline=Deadline(30_000), max_nodes=6000, mate_moves=2)
@@ -670,7 +661,7 @@ def test_a_tree_reset_in_place_mid_hunt_ends_the_hunt_cleanly(monkeypatch) -> No
         return hooked(self, chunk, board, stop, tb_probe, allowed, **kwargs)
 
     monkeypatch.setattr(SearchWorker, "_run_one_chunk", logged)
-    worker = _mate_worker(1, {LONG: 8.0, SHORT: -4.0})
+    worker = _mate_worker({LONG: 8.0, SHORT: -4.0})
     try:
         result = worker.run(chess.Board(TWO_MATES), stop_event=threading.Event(),
                             deadline=Deadline(30_000), max_nodes=6000, mate_moves=2)
@@ -767,8 +758,7 @@ def test_a_tree_lost_beside_a_pool_rebuilds_the_pool_root(monkeypatch, witness: 
             )
 
     calls = _first_hunt_chunk_then(monkeypatch, lose_primary)
-    worker = SearchWorker(primary, device="cpu", chunk_sims=64, n_walkers=1,
-                          walker_gather=8, gumbel_cfg=_gumbel())
+    worker = SearchWorker(primary, device="cpu", chunk_sims=64, gumbel_cfg=_gumbel())
     try:
         result = worker.run(board, stop_event=threading.Event(),
                             deadline=Deadline(30_000), max_nodes=6000, mate_moves=2)
@@ -817,8 +807,7 @@ def test_a_proven_mate_survives_a_tree_lost_beside_a_pool(monkeypatch, witness: 
 
     calls = _first_hunt_chunk_then(monkeypatch, lose_primary)
     lines, info_cb = _info_collector()
-    worker = SearchWorker(primary, device="cpu", chunk_sims=64, n_walkers=1,
-                          walker_gather=8, gumbel_cfg=_gumbel())
+    worker = SearchWorker(primary, device="cpu", chunk_sims=64, gumbel_cfg=_gumbel())
     try:
         result = worker.run(board, stop_event=threading.Event(), deadline=Deadline(30_000),
                             max_nodes=6000, mate_moves=2, info_cb=info_cb)
@@ -875,8 +864,7 @@ def _carried_mate_block(monkeypatch, multi_pv: int, moves: int, witness: bool):
 
     _first_hunt_chunk_then(monkeypatch, lose_primary)
     lines, info_cb = _info_collector()
-    worker = SearchWorker(primary, device="cpu", chunk_sims=64, n_walkers=1,
-                          walker_gather=8, gumbel_cfg=_gumbel())
+    worker = SearchWorker(primary, device="cpu", chunk_sims=64, gumbel_cfg=_gumbel())
     worker.set_multi_pv(multi_pv)
     try:
         result = worker.run(board.copy(), stop_event=threading.Event(), deadline=Deadline(30_000),
@@ -952,7 +940,7 @@ def test_a_carried_mates_other_lines_stay_inside_searchmoves() -> None:
     the go's `searchmoves` only -- visited moves inside the subset, minus the
     carried move. A subset holding only the carried move adds no line."""
     board = chess.Board()
-    worker = _mate_worker(1, fen=chess.STARTING_FEN)
+    worker = _mate_worker(fen=chess.STARTING_FEN)
     worker.set_multi_pv(8)
     try:
         worker.run(board.copy(), stop_event=threading.Event(), deadline=Deadline(30_000),
@@ -985,15 +973,14 @@ def test_a_carried_mates_other_lines_stay_inside_searchmoves() -> None:
 
 
 _PROVEN_LOST = "7k/p4Q2/6K1/8/8/8/8/8 b - - 0 1"  # a7a6 / a7a5, then Qg7#
-_PROVEN_DRAWN = "7k/6Q1/8/8/8/8/8/K7 b - - 0 1"  # Kxg7 only: K v K
 
 
-def _proven_root_worker(walkers: int, fen: str = TWO_MATES,
+def _proven_root_worker(fen: str = TWO_MATES,
                         status: int = 1) -> tuple[SearchWorker, chess.Board]:
     """A worker whose tree's root is ``fen`` proven ``status`` (won: a
     `go mate 3`; lost / drawn: a 4,000-node search)."""
     board = chess.Board(fen)
-    worker = _mate_worker(walkers, fen=fen)
+    worker = _mate_worker(fen=fen)
     if status == 1:
         worker.run(board.copy(), stop_event=threading.Event(), deadline=Deadline(30_000),
                    max_nodes=None, mate_moves=3)
@@ -1004,13 +991,11 @@ def _proven_root_worker(walkers: int, fen: str = TWO_MATES,
     return worker, board
 
 
-@pytest.mark.parametrize(("walkers", "fen", "status", "multi_pv"), [
-    (1, TWO_MATES, 1, 1), (2, TWO_MATES, 1, 1), (1, TWO_MATES, 1, 3), (2, TWO_MATES, 1, 3),
-    (1, _PROVEN_LOST, -1, 1), (2, _PROVEN_LOST, -1, 3), (2, _PROVEN_DRAWN, 2, 1),
-], ids=["won-w1", "won-w2", "won-w1-mpv3", "won-w2-mpv3", "lost-w1", "lost-w2-mpv3",
-        "drawn-w2"])
+@pytest.mark.parametrize(("fen", "status", "multi_pv"), [
+    (TWO_MATES, 1, 1), (TWO_MATES, 1, 3), (_PROVEN_LOST, -1, 1), (_PROVEN_LOST, -1, 3),
+], ids=["won", "won-mpv3", "lost", "lost-mpv3"])
 def test_a_clocked_go_on_a_proven_root_answers_from_the_proof_at_once(
-    walkers: int, fen: str, status: int, multi_pv: int,
+    fen: str, status: int, multi_pv: int,
 ) -> None:
     """#1727: `go movetime 700` re-sent on a root the tree has proven.
     Classic Gumbel completes nothing on it and idled to its deadline; the
@@ -1018,9 +1003,9 @@ def test_a_clocked_go_on_a_proven_root_answers_from_the_proof_at_once(
     1,690 chunks, 106k visits, 0 new nodes on CPU -- and ran to it. On two GPU
     roots the last chunk overran and the watchdog answered. Both now stop on
     the first chunk that does not grow the tree and answer the proof: won,
-    lost or drawn, at any MultiPV. (The drawn root is forced: classic Gumbel
-    returns its one move unsimulated and never proves it, so walkers only.)"""
-    worker, board = _proven_root_worker(walkers, fen, status)
+    lost or drawn, at any MultiPV. (The drawn case ran on walkers only -- a
+    forced root classic Gumbel never proves -- and went with them, #1786.)"""
+    worker, board = _proven_root_worker(fen, status)
     worker.set_multi_pv(multi_pv)
     try:
         start = time.monotonic()
@@ -1045,7 +1030,7 @@ def test_a_bounded_clocked_go_on_a_proven_root_keeps_its_own_stop_rule(
     root are left out of the solved-root stop and keep their own: `nodes`
     stops on `no_progress` (classic Gumbel completes nothing there), `depth`
     on its bound (the proven line already reaches it)."""
-    worker, board = _proven_root_worker(1)
+    worker, board = _proven_root_worker()
     try:
         worker.run(board.copy(), stop_event=threading.Event(), deadline=Deadline(700),
                    max_nodes=1_000_000 if bound == "nodes" else None,
@@ -1060,7 +1045,7 @@ def test_a_clocked_proven_root_that_still_grows_keeps_its_clock(monkeypatch) -> 
     grow. One whose chunks still add nodes (a shorter mate may yet be found)
     searches to its clock as before. The chunk is stubbed: it completes 8
     visits and adds 8 nodes each time."""
-    worker, board = _proven_root_worker(1)
+    worker, board = _proven_root_worker()
     nodes = [worker._tree_node_count()]
 
     def growing_chunk(_self, *_args, **_kwargs):
@@ -1079,54 +1064,10 @@ def test_a_clocked_proven_root_that_still_grows_keeps_its_clock(monkeypatch) -> 
         worker.close()
 
 
-def test_walkers_on_a_proven_won_root_never_grow_the_tree() -> None:
-    """#1741: the solved-root stop answers after ONE chunk that does not grow
-    the tree. On a root proven by mate lines no later chunk can grow it
-    either: selection takes a proven-winning child outright, so every walker
-    descent follows the proven lines into solved nodes. Pinned with the stop
-    out of the way (a node bound): 20,000 more visits by 2 walkers add no
-    node. If selection ever explores beside a mate proof, this fails and the
-    one-chunk rule must be revisited. (A proof through a tablebase-solved
-    node does grow -- walkers expand below it -- so there the stop does not
-    fire and the go keeps its clock; this test does not cover that case.
-    GPU window 9 read a rising `hashfull` on r1bk4 as growth; on CPU with the
-    SL net its 280-node tree took 38.4M visits in 120 s and stayed at 280
-    nodes -- `hashfull` was the arena reserve.)"""
-    worker, board = _proven_root_worker(2)
-    try:
-        nodes = worker._tree_node_count()
-        chunks: list[int] = []
-        worker.run(board.copy(), stop_event=threading.Event(), deadline=Deadline(60_000),
-                   max_nodes=20_000, on_chunk=chunks.append)
-        assert len(chunks) >= 2, chunks  # several walker chunks, not one
-        assert chunks[-1] >= 20_000, chunks
-        assert worker._tree_node_count() == nodes
-        assert worker._root_solved_status() == 1
-    finally:
-        worker.close()
-
-
-def test_walkers_on_an_unproven_root_do_grow_the_tree() -> None:
-    """The control: the same worker and bound on a root it has not proven
-    (the start position) add nodes, so the test above can fail."""
-    worker = _mate_worker(2, fen=chess.STARTING_FEN)
-    try:
-        board = chess.Board()
-        worker.run(board.copy(), stop_event=threading.Event(), deadline=Deadline(60_000),
-                   max_nodes=512)
-        nodes = worker._tree_node_count()
-        worker.run(board.copy(), stop_event=threading.Event(), deadline=Deadline(60_000),
-                   max_nodes=4_000)
-        assert worker._tree_node_count() > nodes
-    finally:
-        worker.close()
-
-
-@pytest.mark.parametrize("walkers", [1, 2])
-def test_go_infinite_on_a_proven_root_still_waits_for_its_stop(walkers: int) -> None:
+def test_go_infinite_on_a_proven_root_still_waits_for_its_stop() -> None:
     """UCI: `go infinite` (and ponder) answers only after `stop`, proven root
     or not."""
-    worker, board = _proven_root_worker(walkers)
+    worker, board = _proven_root_worker()
     stop = threading.Event()
     box: dict[str, Any] = {}
     thread = threading.Thread(target=lambda: box.setdefault("r", worker.run(
@@ -1157,7 +1098,7 @@ def test_a_mate_in_one_under_multipv_prints_its_one_scored_line(out: _Out, go: s
     without searching -- no tree, so under MultiPV 3 no other move has a score
     and the go prints one line: `multipv 1`, `nodes 1`, `score mate 1`. The
     same rule as a carried mate's block (#1713): no line without a score."""
-    engine = Engine(_mate_worker(1, fen=_MATE_IN_ONE_1728))
+    engine = Engine(_mate_worker(fen=_MATE_IN_ONE_1728))
     try:
         engine.dispatch(parse_command("setoption name MultiPV value 3"))
         seg, best = _go(engine, out, _MATE_IN_ONE_1728, go)
@@ -1182,7 +1123,7 @@ def test_a_mate_in_one_on_a_kept_tree_prints_that_trees_searched_lines(
     (#1713: up to k lines, the moves the tree visited, real scores only):
     they come from the kept tree, ranked after the mate, at its node count.
     Main printed the mate's line alone."""
-    engine = Engine(_mate_worker(1, fen=_MATE_IN_ONE_1728))
+    engine = Engine(_mate_worker(fen=_MATE_IN_ONE_1728))
     try:
         engine.dispatch(parse_command("setoption name MultiPV value 3"))
         engine.dispatch(parse_command(f"position fen {_MATE_IN_ONE_1728}"))
@@ -1220,7 +1161,7 @@ def test_a_mate_in_one_on_a_kept_tree_keeps_to_the_new_gos_searchmoves(
     """#1735 review: the kept tree's lines after a mate-in-one answer obey the
     NEW go's `searchmoves`. A move it excludes never prints, even when the
     kept tree searched it (the review's N1 mutant leaked a1a2 / a1b1)."""
-    engine = Engine(_mate_worker(1, fen=_MATE_IN_ONE_1728))
+    engine = Engine(_mate_worker(fen=_MATE_IN_ONE_1728))
     try:
         engine.dispatch(parse_command("setoption name MultiPV value 3"))
         engine.dispatch(parse_command(f"position fen {_MATE_IN_ONE_1728}"))
@@ -1254,9 +1195,8 @@ def _delivers(board: chess.Board, pv: tuple[str, ...], mate: int) -> bool:
     return b.is_checkmate() and len(pv) == 2 * mate - 1
 
 
-@pytest.mark.parametrize("walkers", [1, 2])
-def test_a_proven_mate_survives_a_tree_replaced_before_a_stop(monkeypatch, walkers: int) -> None:
-    """Walker path: the tree is replaced under the hunt (dropped before its
+def test_a_proven_mate_survives_a_tree_replaced_before_a_stop(monkeypatch) -> None:
+    """The tree is replaced under the hunt (dropped before its
     first group chunk) and the go is stopped right after that chunk, before
     the fresh search can prove anything. The proven Re5+ mate in 3 is still
     the answer."""
@@ -1269,7 +1209,7 @@ def test_a_proven_mate_survives_a_tree_replaced_before_a_stop(monkeypatch, walke
             stop_event.set()
 
     calls = _first_hunt_chunk_then(monkeypatch, replace_then_stop)
-    worker = _mate_worker(walkers, {LONG: 8.0, SHORT: -4.0})
+    worker = _mate_worker({LONG: 8.0, SHORT: -4.0})
     try:
         result = worker.run(chess.Board(TWO_MATES), stop_event=stop_event,
                             deadline=Deadline(30_000), max_nodes=None, mate_moves=2)
@@ -1301,7 +1241,7 @@ def test_a_carried_mate_is_replaced_by_a_shorter_fresh_proof(monkeypatch) -> Non
 
     monkeypatch.setattr(SearchWorker, "_park_mate_hunt", parked)
     lines, info_cb = _info_collector()
-    worker = _mate_worker(1, {LONG: 8.0, SHORT: -4.0})
+    worker = _mate_worker({LONG: 8.0, SHORT: -4.0})
     try:
         result = worker.run(chess.Board(TWO_MATES), stop_event=threading.Event(),
                             deadline=Deadline(30_000), max_nodes=6000, mate_moves=2,
@@ -1345,8 +1285,7 @@ def test_a_carried_lead_is_released_when_the_fresh_root_proves_a_shorter_mate(
 
     calls = _first_hunt_chunk_then(monkeypatch, lose_tree_and_flip_prior)
     lines, info_cb = _info_collector()
-    worker = SearchWorker(seeker, device="cpu", chunk_sims=64, n_walkers=1,
-                          walker_gather=8, gumbel_cfg=_gumbel())
+    worker = SearchWorker(seeker, device="cpu", chunk_sims=64, gumbel_cfg=_gumbel())
     try:
         result = worker.run(board, stop_event=threading.Event(), deadline=Deadline(30_000),
                             max_nodes=6000, mate_moves=2, info_cb=info_cb)
@@ -1377,8 +1316,7 @@ def test_a_lost_or_drawn_root_carries_no_mate_across_a_tree_loss(monkeypatch, fe
             primary.lost = True
 
     calls = _first_hunt_chunk_then(monkeypatch, lose_primary)
-    worker = SearchWorker(primary, device="cpu", chunk_sims=64, n_walkers=1,
-                          walker_gather=8, gumbel_cfg=_gumbel())
+    worker = SearchWorker(primary, device="cpu", chunk_sims=64, gumbel_cfg=_gumbel())
     try:
         result = worker.run(board, stop_event=threading.Event(), deadline=Deadline(30_000),
                             max_nodes=2000, mate_moves=2,
@@ -1400,7 +1338,7 @@ def test_a_group_proof_no_shorter_than_the_carry_does_not_take_the_answer() -> N
     from chess_anti_engine.uci.search import _ProvenMate
 
     board = chess.Board(TWO_MATES)
-    worker = _mate_worker(1, {LONG: 8.0, SHORT: -4.0})
+    worker = _mate_worker({LONG: 8.0, SHORT: -4.0})
     try:
         worker.run(board, stop_event=threading.Event(), deadline=Deadline(30_000),
                    max_nodes=64, mate_moves=2)  # one chunk: Re5+ proves the root
@@ -1436,7 +1374,7 @@ def test_a_proven_mate_record_keeps_only_a_line_that_delivers_it(monkeypatch) ->
     from chess_anti_engine.uci import search as search_module
 
     board = chess.Board(TWO_MATES)
-    worker = _mate_worker(1, {LONG: 8.0, SHORT: -4.0})
+    worker = _mate_worker({LONG: 8.0, SHORT: -4.0})
     try:
         worker.run(board, stop_event=threading.Event(), deadline=Deadline(30_000),
                    max_nodes=64, mate_moves=2)  # one chunk: Re5+ proves the root
@@ -1491,14 +1429,18 @@ def test_a_carried_record_that_does_not_replay_here_is_never_played(monkeypatch)
 
     calls = _first_hunt_chunk_then(monkeypatch, replace_then_stop)
     board = chess.Board(TWO_MATES)
-    worker = _mate_worker(2, {LONG: 8.0, SHORT: -4.0})
+    worker = _mate_worker({LONG: 8.0, SHORT: -4.0})
     try:
         result = worker.run(board, stop_event=stop_event, deadline=Deadline(30_000),
                             max_nodes=None, mate_moves=2)
         assert calls[0] == 1
         assert result.bestmove_uci != "c4c3"
         assert chess.Move.from_uci(result.bestmove_uci) in board.legal_moves
-        assert result.score_mate is None, result
+        # The fresh classic search may prove a mate of its own before the stop
+        # (on the deleted 2-walker pool it never could, #1786); any mate it
+        # claims must be its own line, delivering on this board.
+        if result.score_mate is not None:
+            assert _delivers(board, result.pv, result.score_mate), result
     finally:
         worker.close()
 
@@ -1515,7 +1457,7 @@ def test_a_carried_mate_never_reaches_the_next_go(monkeypatch) -> None:
             stop_event.set()
 
     _first_hunt_chunk_then(monkeypatch, replace_then_stop)
-    worker = _mate_worker(2, {LONG: 8.0, SHORT: -4.0})
+    worker = _mate_worker({LONG: 8.0, SHORT: -4.0})
     try:
         first = worker.run(chess.Board(TWO_MATES), stop_event=stop_event,
                            deadline=Deadline(30_000), max_nodes=None, mate_moves=2)
@@ -1547,7 +1489,7 @@ def test_a_carried_mate_is_not_answered_on_a_position_where_it_only_replays(monk
             stop_event.set()
 
     _first_hunt_chunk_then(monkeypatch, replace_then_stop)
-    worker = _mate_worker(2, {LONG: 8.0, SHORT: -4.0})
+    worker = _mate_worker({LONG: 8.0, SHORT: -4.0})
     try:
         first = worker.run(chess.Board(TWO_MATES), stop_event=stop_event,
                            deadline=Deadline(30_000), max_nodes=None, mate_moves=2)
@@ -1601,9 +1543,9 @@ def test_a_proven_mate_survives_two_tree_losses_in_one_go(monkeypatch) -> None:
         return result
 
     monkeypatch.setattr(SearchWorker, "_run_one_chunk", chunk)
-    # Walkers 2: the walker chunk after the stop simulates nothing, so the
-    # answer cannot come from a third proof of the fresh tree.
-    worker = _mate_worker(2, {LONG: 8.0, SHORT: -4.0})
+    # The stop ends the go before a further chunk, so the answer cannot come
+    # from a third proof of the fresh tree.
+    worker = _mate_worker({LONG: 8.0, SHORT: -4.0})
     try:
         result = worker.run(chess.Board(TWO_MATES), stop_event=stop_event,
                             deadline=Deadline(30_000), max_nodes=None, mate_moves=2)
@@ -1640,7 +1582,7 @@ def test_a_hunt_chunk_that_raises_leaves_the_answers_root(monkeypatch) -> None:
             raise RuntimeError("injected hunt chunk failure")
 
     calls = _first_hunt_chunk_then(monkeypatch, raise_after)
-    worker = _mate_worker(1, {LONG: 8.0, SHORT: -4.0})
+    worker = _mate_worker({LONG: 8.0, SHORT: -4.0})
     try:
         with pytest.raises(RuntimeError, match="injected hunt chunk failure"):
             worker.run(chess.Board(TWO_MATES), stop_event=threading.Event(),
@@ -1654,9 +1596,8 @@ def test_a_hunt_chunk_that_raises_leaves_the_answers_root(monkeypatch) -> None:
         worker.close()
 
 
-@pytest.mark.parametrize("walkers", [1, 2])
 def test_a_watchdog_answer_mid_hunt_is_the_roots_proven_mate(
-    out: _Out, monkeypatch, walkers: int,
+    out: _Out, monkeypatch,
 ) -> None:
     """The deadline watchdog answers an overrunning timed go with the last
     info line's move. During a hunt that line must describe the real root
@@ -1679,7 +1620,7 @@ def test_a_watchdog_answer_mid_hunt_is_the_roots_proven_mate(
         return result
 
     monkeypatch.setattr(SearchWorker, "_run_one_chunk", overrun)
-    worker = _mate_worker(walkers)
+    worker = _mate_worker()
     engine = Engine(worker)
     try:
         seg, best = _go(engine, out, ONLY_MATE_IN_3, f"go mate 2 movetime {int(budget_s * 1000)}")
@@ -1728,7 +1669,7 @@ def test_a_ponder_mate_line_is_for_the_guis_board_and_delivers_the_mate(
     on the GUI's board, and mates in exactly 2N-1 plies."""
     root = chess.Board(fen)
     worker = SearchWorker(_CheckSeeker(root, logits), device="cpu", chunk_sims=64,
-                          n_walkers=1, gumbel_cfg=_gumbel())
+                          gumbel_cfg=_gumbel())
     engine = Engine(worker, options=EngineOptions(ponder=True))
     gui = chess.Board(fen)
     gui.push_uci(reply)

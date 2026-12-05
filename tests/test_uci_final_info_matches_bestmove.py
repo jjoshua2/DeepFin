@@ -40,6 +40,9 @@ from tests.test_uci_compliance_p2 import _MATE_IN_2, _go, _Out, _tiny_worker
 from tests.test_uci_degrade_gaps_subprocess import _fault_env, _Session, _tiny_checkpoint
 from tests.test_uci_tb_root_c import _TABLES, needs_tables
 
+# #1794: close the engine objects each test builds (tests/_thread_owners.py).
+pytestmark = pytest.mark.usefixtures("close_thread_owners")
+
 _INT_FIELDS = ("depth", "seldepth", "multipv", "nodes", "nps", "time", "hashfull", "tbhits")
 
 
@@ -424,18 +427,18 @@ class _VariedEvaluator:
         return np.zeros((n, POLICY_SIZE), np.float32), wdl
 
 
-@pytest.mark.parametrize("walkers", [1, 3])
-def test_final_line_score_is_the_played_moves_not_the_roots(walkers: int) -> None:
+def test_final_line_score_is_the_played_moves_not_the_roots() -> None:
     """The final line's score is the played move's own Q. On classic Gumbel the
-    search's returned value already is the survivor's Q; on the walker pool it
-    is the root's average, so there the two must differ (non-vacuity)."""
+    search's returned value already is the survivor's Q. (Its non-vacuity case,
+    the walker pool, where the returned value was the root's average, is deleted
+    with the pool, #1786.)"""
     from chess_anti_engine.mcts.gumbel import GumbelConfig
     from chess_anti_engine.uci.search import SearchWorker
     from chess_anti_engine.uci.time_manager import Deadline
 
-    worker = SearchWorker(_VariedEvaluator(), device="cpu", n_walkers=walkers,  # type: ignore[arg-type]
+    worker = SearchWorker(_VariedEvaluator(), device="cpu",  # type: ignore[arg-type]
                           chunk_sims=64, gumbel_cfg=GumbelConfig(add_noise=False))
-    checked = differs_from_root = 0
+    checked = 0
     try:
         for fen in _random_positions(60, 5):
             board = chess.Board(fen)
@@ -455,12 +458,9 @@ def test_final_line_score_is_the_played_moves_not_the_roots(walkers: int) -> Non
                 continue
             checked += 1
             assert (last["score_mate"], last["score_cp"]) == (None, expected[1]), (fen, last)
-            differs_from_root += expected[1] != result.score_cp
     finally:
         worker.close()
     assert checked >= 40, checked
-    if walkers > 1:
-        assert differs_from_root >= 10, differs_from_root
 
 
 def test_multipv_final_set_leads_with_the_played_move(out: _Out) -> None:
@@ -723,10 +723,9 @@ def test_classic_multipv_and_show_wdl(ckpt: Path, tmp_path: Path) -> None:
         assert all("wdl" in f for f in infos[-3:])
 
 
-@pytest.mark.parametrize("path", ["walkers", "pool", "rpg", "chain"])
+@pytest.mark.parametrize("path", ["pool", "rpg", "chain"])
 def test_parallel_paths(ckpt: Path, tmp_path: Path, path: str) -> None:
     args = {
-        "walkers": ["--device", "cpu", "--walkers", "3"],
         "pool": ["--devices", "cpu,cpu", "--vl-gather", "32"],
         "rpg": ["--devices", "cpu,cpu", "--search-parallel", "gumbel", "--vl-gather", "32"],
         "chain": ["--devices", "cpu,cpu", "--no-multi-gpu-pucv"],

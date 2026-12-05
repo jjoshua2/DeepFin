@@ -63,6 +63,27 @@ from tests.test_uci_multi_gpu_degrade import (
     _run,
     _wait_for,
 )
+from tests._thread_owners import describe, leaked_owned_threads, owned_threads
+
+
+def _release_and_join(release: threading.Event, before: set[threading.Thread]) -> None:
+    """End a simulated startup hang and join the pool threads it held (#1796).
+
+    A factory that never returns keeps its pool thread alive after the pool's
+    constructor gave up on it (by design: a thread in a device call cannot be
+    killed). The test that made the hang ends it, so no thread outlives the
+    test -- the file-end thread guard, and any test run alone, see none.
+
+    Released, the thread does not end: a device fault was noted this session,
+    so it PARKS (``wedge``). The autouse wedge reset after the test releases
+    only threads already parked by then -- not one still in its factory -- so
+    wait for it to park, then reset here, which releases and joins it."""
+    release.set()
+    held = sorted(owned_threads() - before, key=lambda t: t.name)
+    assert _wait_for(lambda: all(_ended_or_parked(t) for t in held), timeout=10), describe(held)
+    wedge.reset_session_for_tests()
+    leaked = leaked_owned_threads(before, grace_s=10.0)
+    assert not leaked, describe(leaked)
 
 
 @pytest.fixture
@@ -133,8 +154,7 @@ def _chain_engine(devices: list[Any]) -> tuple[Engine, SearchWorker, DegradingMu
     worker = SearchWorker(
         chain, device="cpu",
         gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=64, add_noise=False),
-        chunk_sims=64, n_walkers=1,
-    )
+        chunk_sims=64, )
     worker.configure_device_notes(engine_module.emit_info_string_unless_silenced, ())
     return Engine(worker, options=EngineOptions()), worker, chain
 
@@ -331,8 +351,7 @@ def _rpg_engine(groups: list[Any]) -> tuple[Engine, SearchWorker]:
     worker = SearchWorker(
         _evaluator(), device="cpu",
         gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=64, add_noise=False),
-        chunk_sims=64, n_walkers=1,
-    )
+        chunk_sims=64, )
     worker.configure_device_notes(engine_module.emit_info_string_unless_silenced, ())
     worker.install_root_parallel_gumbel(groups, gather=8, as_factories=False)
     return Engine(worker, options=EngineOptions()), worker
@@ -365,19 +384,25 @@ def test_rpg_device_failure_retires_rpg_and_the_move_is_searched(out, mode, go) 
 
 
 def test_rpg_startup_hang_fails_construction_instead_of_hanging() -> None:
+    before = owned_threads()
+    release = threading.Event()
+
     def hang() -> Any:
-        threading.Event().wait(30)
+        release.wait(30)
         return _evaluator()
 
-    started = time.monotonic()
-    with pytest.raises(TimeoutError, match="made no progress"):
-        RootParallelGumbelPool(
-            RootParallelGumbelConfig(n_groups=2, gather=8),
-            GumbelConfig(input_extra_features="v1"),
-            evaluator_factories=[_evaluator, hang],
-            startup_timeout_s=0.5,
-        )
-    assert time.monotonic() - started < 5.0
+    try:
+        started = time.monotonic()
+        with pytest.raises(TimeoutError, match="made no progress"):
+            RootParallelGumbelPool(
+                RootParallelGumbelConfig(n_groups=2, gather=8),
+                GumbelConfig(input_extra_features="v1"),
+                evaluator_factories=[_evaluator, hang],
+                startup_timeout_s=0.5,
+            )
+        assert time.monotonic() - started < 5.0
+    finally:
+        _release_and_join(release, before)
 
 
 # ── 3. startup hang timeout ─────────────────────────────────────────────────
@@ -418,18 +443,24 @@ def test_pool_startup_hang_starts_degraded_and_the_hung_build_retires_later() ->
 
 
 def test_pool_startup_every_device_hung_raises() -> None:
+    before = owned_threads()
+    release = threading.Event()
+
     def hang() -> Any:
-        threading.Event().wait(30)
+        release.wait(30)
         return _evaluator()
 
-    started = time.monotonic()
-    with pytest.raises(TimeoutError, match="made no progress"):
-        MultiGpuPucvPool(
-            MultiGpuPucvConfig(n_gpus=2, gather=8, degrade_on_startup_failure=True,
-                               startup_timeout_s=0.5),
-            evaluator_factories=[hang, hang],
-        )
-    assert time.monotonic() - started < 4.0
+    try:
+        started = time.monotonic()
+        with pytest.raises(TimeoutError, match="made no progress"):
+            MultiGpuPucvPool(
+                MultiGpuPucvConfig(n_gpus=2, gather=8, degrade_on_startup_failure=True,
+                                   startup_timeout_s=0.5),
+                evaluator_factories=[hang, hang],
+            )
+        assert time.monotonic() - started < 4.0
+    finally:
+        _release_and_join(release, before)
 
 
 def test_a_device_waiting_for_the_compile_turn_is_not_timed_out() -> None:
@@ -437,10 +468,12 @@ def test_a_device_waiting_for_the_compile_turn_is_not_timed_out() -> None:
     g1 is dropped: its turn is revoked and g2 then builds. (Before the turn
     was revocable, every device queued behind a hung one was lost with it.)"""
     turn = startup_progress.StartupTurn()
+    before = owned_threads()
+    release = threading.Event()
 
     def hang_holding_turn() -> Any:
         with turn:
-            threading.Event().wait(30)
+            release.wait(30)
         return _evaluator()
 
     def wait_for_turn() -> Any:
@@ -462,6 +495,7 @@ def test_a_device_waiting_for_the_compile_turn_is_not_timed_out() -> None:
         assert pool.n_devices == 2
     finally:
         pool.close()
+        _release_and_join(release, before)
 
 
 def test_startup_timeout_flag_reaches_every_pool_install() -> None:
@@ -480,7 +514,7 @@ def test_startup_timeout_flag_reaches_every_pool_install() -> None:
         parser.parse_args(["--checkpoint", "x", "--device-startup-timeout", "-1"])
     engine = uci_main._build_engine(
         evaluator=_evaluator(), primary_device="cpu", chunk_sims=64, topk=8,
-        n_walkers=1, vloss_weight=3, walker_gather=1, pucv_vloss_mode=0, max_batch=64,
+        vloss_weight=3, pucv_vloss_mode=0, max_batch=64,
         vl_gather=8, eval_cache_entries=0, use_multi_gpu_pucv=True, devices=("cpu", "cpu"),
         input_extra_features="v1",
         rebuild_multi_gpu_pucv_factories=lambda _mb, _g: [_evaluator, _evaluator],
@@ -577,8 +611,7 @@ def _guarded_vs_unguarded_visits(
         return SearchWorker(
             ev, device="cpu",
             gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=96, add_noise=False),
-            chunk_sims=96, n_walkers=1,
-        )
+            chunk_sims=96, )
 
     board = chess.Board()
     allowed = {int(move_to_index(chess.Move.from_uci(u), board)) for u in ("e2e4", "d2d4", "g1f3")}
@@ -1052,8 +1085,7 @@ def test_rpg_reinstall_after_a_wedge_stays_retired() -> None:
     worker = SearchWorker(
         _evaluator(), device="cpu",
         gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=64, add_noise=False),
-        chunk_sims=64, n_walkers=1,
-    )
+        chunk_sims=64, )
     try:
         worker.install_root_parallel_gumbel(
             [_evaluator, _evaluator], gather=8, as_factories=True, devices=["cpu", "cpu"],
@@ -1101,8 +1133,7 @@ def test_prebuilt_rpg_evaluators_receive_the_startup_timeout() -> None:
     worker = SearchWorker(
         _evaluator(), device="cpu",
         gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=64, add_noise=False),
-        chunk_sims=64, n_walkers=1,
-    )
+        chunk_sims=64, )
     try:
         worker.set_device_startup_timeout(123.0)
         worker.install_root_parallel_gumbel([_evaluator(), _evaluator()], gather=8, as_factories=False)
@@ -1346,22 +1377,19 @@ def test_every_device_drop_notes_a_device_fault(path: str) -> None:
         assert wedge.device_fault() == "the primary evaluator failed"
 
 
-def test_walker_and_owner_threads_park_after_a_device_fault() -> None:
-    """Item 7: the persistent walker-pool and CUDA-owner threads run
-    evaluator work, so after a device fault they park instead of ending."""
+def test_owner_thread_parks_after_a_device_fault() -> None:
+    """Item 7: the persistent CUDA-owner thread runs evaluator work, so after
+    a device fault it parks instead of ending. (Its walker-pool twin is
+    deleted with the pool, #1786.)"""
     from chess_anti_engine.inference_dispatcher import CUDAOwnerDispatcher
-    from chess_anti_engine.uci.walker_pool import WalkerPool, WalkerPoolConfig
 
     wedge.note_device_fault("device g1 raised")
-    walkers = WalkerPool(WalkerPoolConfig(n_walkers=2, c_puct=1.0, fpu_at_root=0.0,
-                                          fpu_reduction=0.0, input_planes=146), _direct())
     owner = CUDAOwnerDispatcher(_direct())
     started = time.monotonic()
-    walkers.close()  # returns once each walker parked: no 2 s join per walker
     owner.close()  # no 30 s join of a parked owner
-    # Plain joins would take >= 4 s (2 s per walker) and 30 s for the owner.
+    # A plain join would take 30 s for the owner.
     assert time.monotonic() - started < 3.5
-    threads = [*walkers._threads, owner._owner]
+    threads = [owner._owner]
     assert _wait_for(lambda: all(th in wedge.parked_threads() for th in threads), timeout=5)
 
 
@@ -1376,7 +1404,7 @@ def _rebuild_probe_engine(monkeypatch) -> tuple[Engine, list[str]]:
         (engine, ("_install_multi_gpu_pucv_pool", "_try_install_root_parallel_gumbel",
                   "_reinstall_configured_search_path", "_sync_cpuct_to_worker",
                   "_rebuild_or_keep")),
-        (engine._worker, ("set_num_threads", "set_walker_gather", "set_use_pucv",
+        (engine._worker, ("set_use_pucv",
                           "set_pucv_vloss_mode", "set_vloss_weight", "clear_multi_gpu_pucv",
                           "clear_root_parallel_gumbel")),
     ):
@@ -1517,8 +1545,7 @@ def test_clearing_rpg_after_a_fault_keeps_the_parked_groups_evaluators(fault: bo
     worker = SearchWorker(
         _evaluator(), device="cpu",
         gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=64, add_noise=False),
-        chunk_sims=64, n_walkers=1,
-    )
+        chunk_sims=64, )
     try:
         worker.install_root_parallel_gumbel([lambda ev=ev: ev for ev in evals], gather=8,
                                             as_factories=True)

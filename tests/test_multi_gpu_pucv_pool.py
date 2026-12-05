@@ -199,8 +199,7 @@ def test_searchworker_pool_nodes_reflect_completed_sims() -> None:
     worker = SearchWorker(
         primary, device="cpu",
         gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=64, add_noise=False),
-        chunk_sims=64, n_walkers=1,
-    )
+        chunk_sims=64, )
     p0 = _make_evaluator(max_batch=64)
     p1 = _make_evaluator(max_batch=64)
     worker.install_multi_gpu_pucv([p0, p1], gather=8, as_factories=False)
@@ -285,8 +284,7 @@ def test_searchworker_install_multi_gpu_pucv_produces_bestmove() -> None:
     worker = SearchWorker(
         primary, device="cpu",
         gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=64, add_noise=False),
-        chunk_sims=64, n_walkers=1,
-    )
+        chunk_sims=64, )
   # Two pool evaluators (independent of `primary`, used only for root-eval).
     p0 = _make_evaluator(max_batch=64)
     p1 = _make_evaluator(max_batch=64)
@@ -315,8 +313,7 @@ def test_shared_tree_headroom_pregrows_arena_past_fixed_reserve() -> None:
     worker = SearchWorker(
         ev, device="cpu",
         gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=64, add_noise=False),
-        chunk_sims=512, n_walkers=1,
-    )
+        chunk_sims=512, )
     try:
         tree = MCTSTree()
         tree.reserve(64, 256)  # tiny, like a freshly created tree
@@ -342,8 +339,7 @@ def test_shared_tree_headroom_respects_hash_cap() -> None:
     worker = SearchWorker(
         ev, device="cpu",
         gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=64, add_noise=False),
-        chunk_sims=512, n_walkers=1,
-    )
+        chunk_sims=512, )
 
     def _fresh() -> MCTSTree:
         tree, rid, _ = _seed_tree()
@@ -382,8 +378,7 @@ def test_shared_tree_headroom_uses_free_slots_at_tiny_hash() -> None:
     worker = SearchWorker(
         ev, device="cpu",
         gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=64, add_noise=False),
-        chunk_sims=512, n_walkers=1,
-    )
+        chunk_sims=512, )
     try:
   # Production-sized initial reserve (lots of free slots), then a Hash cap
   # below current usage so `growable` is 0 and only free slots remain.
@@ -406,8 +401,7 @@ def test_chunk_budget_scales_by_gather_and_devices() -> None:
     worker = SearchWorker(
         primary, device="cpu",
         gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=64, add_noise=False),
-        chunk_sims=64, n_walkers=1,
-    )
+        chunk_sims=64, )
     p0 = _make_evaluator(max_batch=64)
     p1 = _make_evaluator(max_batch=64)
   # gather 128 > chunk_sims 64 -> per-device budget must use the gather.
@@ -423,8 +417,7 @@ def test_chunk_budget_rpg_uses_large_schedule() -> None:
     worker = SearchWorker(
         primary, device="cpu",
         gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=64, add_noise=False),
-        chunk_sims=512, n_walkers=1,
-    )
+        chunk_sims=512, )
     factories = [lambda: _make_evaluator(max_batch=64) for _ in range(2)]
     # install via public API
     worker.install_root_parallel_gumbel(
@@ -439,13 +432,12 @@ def test_chunk_budget_rpg_uses_large_schedule() -> None:
 
 def test_current_best_root_action_tracks_emitted_move() -> None:
     """Soft-stop stability must judge the move final selection will emit: the
-    Gumbel survivor when set+legal, else the visit leader (walker/pucv paths)."""
+    Gumbel survivor when set+legal, else the visit leader (pucv paths)."""
     ev = _make_evaluator()
     worker = SearchWorker(
         ev, device="cpu",
         gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=64, add_noise=False),
-        chunk_sims=64, n_walkers=1,
-    )
+        chunk_sims=64, )
     try:
         tree, rid, cb = _seed_tree()
         worker._tree = tree
@@ -457,7 +449,7 @@ def test_current_best_root_action_tracks_emitted_move() -> None:
         assert worker._current_best_root_action(None) == survivor
   # searchmoves excludes the survivor -> fall back to a visit-leader in-set.
         assert worker._current_best_root_action({int(legal[0])}) == int(legal[0])
-  # No survivor (walker / pucv paths) -> a legal visit-leader.
+  # No survivor (pucv paths) -> a legal visit-leader.
         worker._last_gumbel_action_idx = None
         assert worker._current_best_root_action(None) in set(legal.tolist())
     finally:
@@ -472,8 +464,7 @@ def test_searchworker_multi_gpu_pucv_multi_chunk_search() -> None:
     worker = SearchWorker(
         primary, device="cpu",
         gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=64, add_noise=False),
-        chunk_sims=64, n_walkers=1,
-    )
+        chunk_sims=64, )
     p0 = _make_evaluator(max_batch=64)
     p1 = _make_evaluator(max_batch=64)
     worker.install_multi_gpu_pucv([p0, p1], gather=8, as_factories=False)
@@ -492,8 +483,7 @@ def test_search_emit_info_reports_hashfull_and_seldepth() -> None:
     worker = SearchWorker(
         ev, device="cpu",
         gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=64, add_noise=False),
-        chunk_sims=64, n_walkers=1,
-    )
+        chunk_sims=64, )
     try:
         worker.set_max_tree_mb(16)
         tree, rid, _ = _seed_tree()
@@ -523,8 +513,7 @@ def test_root_visit_lead_returns_emitted_move_margin() -> None:
     worker = SearchWorker(
         ev, device="cpu",
         gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=32, add_noise=False),
-        chunk_sims=32, n_walkers=1,
-    )
+        chunk_sims=32, )
     try:
         worker.run(chess.Board(), stop_event=threading.Event(),
                    deadline=Deadline(5_000), max_nodes=256)
@@ -550,8 +539,7 @@ def test_abort_ready_branches() -> None:
     worker = SearchWorker(
         ev, device="cpu",
         gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=32, add_noise=False),
-        chunk_sims=32, n_walkers=1,
-    )
+        chunk_sims=32, )
     try:
         past = Deadline(deadline_ms=60_000, now=_time.monotonic() - 5.0)  # elapsed ~5s
         worker._root_visit_lead = lambda allowed_root_indices: (5, 100)
@@ -588,8 +576,7 @@ def test_search_abort_terminates_with_legal_move() -> None:
     worker = SearchWorker(
         ev, device="cpu",
         gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=64, add_noise=False),
-        chunk_sims=64, n_walkers=1,
-    )
+        chunk_sims=64, )
     try:
         t0 = _time.monotonic()
         result = worker.run(
@@ -615,8 +602,7 @@ def test_time_capped_chunk_shrinks_to_remaining_time() -> None:
     worker = SearchWorker(
         ev, device="cpu",
         gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=64, add_noise=False),
-        chunk_sims=64, n_walkers=1,
-    )
+        chunk_sims=64, )
     try:
   # elapsed ~1000ms, nps = 1000/1000 = 1; ~500ms remaining -> cap ~500.
         d = Deadline(deadline_ms=1500, now=_time.monotonic() - 1.0)
@@ -636,13 +622,12 @@ def test_time_capped_chunk_shrinks_to_remaining_time() -> None:
 
 def test_searchworker_clear_multi_gpu_pucv_reverts() -> None:
     """install_multi_gpu_pucv → clear_multi_gpu_pucv must drop the pool and
-    leave subsequent searches running through the gumbel/walker path."""
+    leave subsequent searches running through the classic path."""
     primary = _make_evaluator(max_batch=64)
     worker = SearchWorker(
         primary, device="cpu",
         gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=64, add_noise=False),
-        chunk_sims=64, n_walkers=1,
-    )
+        chunk_sims=64, )
     p0 = _make_evaluator(max_batch=64)
     worker.install_multi_gpu_pucv([p0], gather=8, as_factories=False)
     assert worker._pucv_pool is not None
@@ -655,47 +640,13 @@ def test_searchworker_clear_multi_gpu_pucv_reverts() -> None:
     worker.close()
 
 
-def test_clear_multi_gpu_pucv_restores_walker_pool() -> None:
-    """UCI opt-out after multi-GPU install must restore Threads>1 walkers.
-
-    install_multi_gpu_pucv closes the walker pool. Without a rebuild on
-    clear, the default Threads=2 path silently falls back to single-thread
-    Gumbel (Codex review on PR #138).
-    """
-    primary = _make_evaluator(max_batch=64)
-    worker = SearchWorker(
-        primary, device="cpu",
-        gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=64, add_noise=False),
-        chunk_sims=64, n_walkers=2,
-    )
-    try:
-        assert worker._walker_pool is not None
-        p0 = _make_evaluator(max_batch=64)
-        p1 = _make_evaluator(max_batch=64)
-        worker.install_multi_gpu_pucv([p0, p1], gather=8, as_factories=False)
-        assert worker._pucv_pool is not None
-        assert worker._walker_pool is None
-        worker.clear_multi_gpu_pucv()
-        assert worker._pucv_pool is None
-        assert worker._walker_pool is not None
-        deadline = Deadline(2_000)
-        result = worker.run(
-            chess.Board(), stop_event=threading.Event(),
-            deadline=deadline, max_nodes=64,
-        )
-        assert result.bestmove_uci
-    finally:
-        worker.close()
-
-
 def test_clear_multi_gpu_pucv_restores_use_pucv() -> None:
     """clear must rebuild single-thread PUCV when UseVL was on under the pool."""
     primary = _make_evaluator(max_batch=64)
     worker = SearchWorker(
         primary, device="cpu",
         gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=64, add_noise=False),
-        chunk_sims=64, n_walkers=1,
-    )
+        chunk_sims=64, )
     try:
         worker.set_use_pucv(True, gather=8)
         assert worker._pucv is not None
@@ -711,43 +662,23 @@ def test_clear_multi_gpu_pucv_restores_use_pucv() -> None:
         worker.close()
 
 
-def test_clear_multi_gpu_pucv_restore_fallback_false_skips_walker() -> None:
+def test_clear_multi_gpu_pucv_restore_fallback_false_skips_the_chunker() -> None:
     """install/set_evaluator pass restore_fallback=False to avoid thrash."""
     primary = _make_evaluator(max_batch=64)
     worker = SearchWorker(
         primary, device="cpu",
         gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=64, add_noise=False),
-        chunk_sims=64, n_walkers=2,
+        chunk_sims=64,
     )
     try:
+        worker.set_use_pucv(True, gather=8)
         p0 = _make_evaluator(max_batch=64)
         p1 = _make_evaluator(max_batch=64)
         worker.install_multi_gpu_pucv([p0, p1], gather=8, as_factories=False)
-        assert worker._walker_pool is None
+        assert worker._pucv is None
         worker.clear_multi_gpu_pucv(restore_fallback=False)
         assert worker._pucv_pool is None
-        assert worker._walker_pool is None  # not rebuilt
-    finally:
-        worker.close()
-
-
-def test_set_num_threads_under_pucv_pool_does_not_spawn_walkers() -> None:
-    primary = _make_evaluator(max_batch=64)
-    worker = SearchWorker(
-        primary, device="cpu",
-        gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=64, add_noise=False),
-        chunk_sims=64, n_walkers=1,
-    )
-    try:
-        p0 = _make_evaluator(max_batch=64)
-        p1 = _make_evaluator(max_batch=64)
-        worker.install_multi_gpu_pucv([p0, p1], gather=8, as_factories=False)
-        assert worker._walker_pool is None
-        worker.set_num_threads(4)
-        assert worker._n_walkers == 4
-        assert worker._walker_pool is None
-        worker.clear_multi_gpu_pucv()
-        assert worker._walker_pool is not None  # restore uses stored n=4
+        assert worker._pucv is None  # not rebuilt
     finally:
         worker.close()
 
@@ -759,8 +690,7 @@ def test_debug_counters_sum_every_chunk_of_a_search() -> None:
     worker = SearchWorker(
         _make_evaluator(max_batch=64), device="cpu",
         gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=64, add_noise=False),
-        chunk_sims=64, n_walkers=1,
-    )
+        chunk_sims=64, )
     worker.install_multi_gpu_pucv(
         [_make_evaluator(max_batch=64), _make_evaluator(max_batch=64)], gather=8, as_factories=False,
     )
@@ -838,8 +768,7 @@ def test_debug_duplicate_counter_sums_every_chunk_of_a_search() -> None:
     worker = SearchWorker(
         _make_evaluator(max_batch=64), device="cpu",
         gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=64, add_noise=False),
-        chunk_sims=64, n_walkers=1,
-    )
+        chunk_sims=64, )
     worker.install_multi_gpu_pucv(
         [_make_evaluator(max_batch=64), _make_evaluator(max_batch=64)], gather=8, as_factories=False,
     )

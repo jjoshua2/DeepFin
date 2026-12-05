@@ -22,6 +22,9 @@ from chess_anti_engine.encoding.features import (
 )
 from chess_anti_engine.model import ModelConfig, build_model, load_state_dict_tolerant
 
+# Closes the tensorboard writer of every Trainer built here (#1796).
+pytestmark = pytest.mark.usefixtures("close_thread_owners")
+
 R_ATTACKS, R_DEFENDS, R_PINNED_BY, R_OPEN_LINE, R_TENSION = range(5)
 
 
@@ -480,7 +483,7 @@ def test_transport_check_rejects_aot_and_broker():
 
 
 # ---------------------------------------------------------------------------
-# UCI search-path transport (PucvChunker / WalkerPool / MultiGpuPucvPool /
+# UCI search-path transport (PucvChunker / MultiGpuPucvPool /
 # SearchWorker root eval)
 # ---------------------------------------------------------------------------
 
@@ -563,35 +566,6 @@ def test_pucv_chunker_transports_relations():
             saw_root_row = True
     assert saw_root_row
     del root_rel
-
-
-def test_walker_pool_transports_relations():
-    import threading
-
-    from chess_anti_engine.uci.walker_pool import WalkerPool, WalkerPoolConfig
-
-    ev = _RelRecordingEncodedEvaluator()
-    tree, rid, cb = _seeded_tree()
-    pool = WalkerPool(
-        WalkerPoolConfig(
-            n_walkers=2, c_puct=1.4, fpu_at_root=0.0, fpu_reduction=0.2,
-            gather=4, compute_relations=True,
-        ),
-        ev,
-    )
-    try:
-        pool.run(
-            tree=tree, root_id=rid, root_cboard=cb,
-            target_sims=16, stop_event=threading.Event(),
-        )
-    finally:
-        pool.close()
-    assert ev.relations_seen
-    for rel in ev.relations_seen:
-        assert rel is not None
-        assert rel.shape[1:] == (RELATION_COUNT, 64, 64)
-        assert rel.dtype == np.uint8
-        assert np.asarray(rel).any()  # depth>=1 startpos leaves all have relations
 
 
 def test_multi_gpu_pucv_pool_transports_relations():

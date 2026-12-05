@@ -189,9 +189,9 @@ PLAY_SEARCH_DEFAULTS: dict[str, float | int] = {
 # arguments of `start_gumbel_sims`; the C reads them off the tree via
 # `set_cpuct_scaling`, which only the PUCT entry points call.
 #
-# The fields stay on GumbelConfig because `uci/search.py` and `uci/walker_pool.py`
-# read them OFF the shared config object to drive their genuine PUCT walkers --
-# they are live there, and only there.
+# The fields stay on GumbelConfig because `uci/search.py` reads them OFF the
+# shared config object to drive its genuine PUCT descents (pucv, the multi-GPU
+# pool, rpg's intra-candidate search) -- they are live there, and only there.
 INERT_GUMBEL_KNOBS: frozenset[str] = frozenset(
     {"c_puct", "cpuct_factor", "cpuct_base", "fpu_reduction"}
 )
@@ -378,7 +378,7 @@ def assert_python_path_can_run(cfg: GumbelConfig, *, where: str) -> None:
     )
 
 # Lc0 classic-search defaults (Oct 2025 engine flags page) for the UCI engine's
-# PUCT descent -- the walker pool and the multi-GPU PUCV pool, which really do
+# PUCT descent -- pucv and the multi-GPU PUCV pool, which really do
 # consume these. NOT a Gumbel surface: do not merge back into
 # PLAY_SEARCH_DEFAULTS (tests/test_inert_gumbel_knobs.py fails if you do).
 PLAY_PUCT_DEFAULTS: dict[str, float] = {

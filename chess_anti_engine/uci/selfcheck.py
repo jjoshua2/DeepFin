@@ -1222,7 +1222,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="Verify a DeepFin engine install: interpreter, torch/GPU, C extensions "
                     "(ABI, staleness, behaviour), optional checkpoint and Syzygy, and a UCI "
                     "exchange with the engine's real flags. Any argument not listed here is "
-                    "passed to the engine subprocess unchanged (e.g. --walkers 2). "
+                    "passed to the engine subprocess unchanged (e.g. --hash 256). "
                     "Exit 0 only if nothing FAILs.",
     )
     p.add_argument("--selfcheck", action="store_true", help=argparse.SUPPRESS)

@@ -23,11 +23,10 @@ reads which pool is installed, not which option was requested, because
 ``UseVL=true`` against an evaluator without the slot API is accepted and then
 falls through to classic Gumbel):
 
-``gumbel``     classic single-thread Gumbel C path (SearchWalkers=1, no UseVL,
-               no multi-GPU pool). The tuned play shape lives here.
+``gumbel``     classic single-thread Gumbel C path (no UseVL, no multi-GPU
+               pool). The tuned play shape lives here.
 ``rpg``        root-parallel Gumbel over >=2 devices (SearchParallel=gumbel).
                Root decisions are Gumbel; the intra-candidate descent is PUCT.
-``walker``     PUCT walker pool (SearchWalkers>1). Plain PUCT — no Gumbel knob.
 ``pucv``       single-thread batched-VL PUCT (UseVL=true). Plain PUCT.
 ``pucv_pool``  multi-GPU shared-tree PUCT pool (UseMultiGpuPUCV). Plain PUCT.
 """
@@ -52,27 +51,26 @@ SearchValue = float | int | bool | str
 
 # Every search path the UCI engine can dispatch to. Ordered most-to-least
 # Gumbel-shaped so a table printed in this order reads sensibly.
-SEARCH_PATHS: tuple[str, ...] = ("gumbel", "rpg", "walker", "pucv", "pucv_pool")
+SEARCH_PATHS: tuple[str, ...] = ("gumbel", "rpg", "pucv", "pucv_pool")
 
 # Human-facing one-liners, used verbatim in the info-string warnings so an
 # operator reading a match log knows which engine mode swallowed their knob.
 PATH_DESCRIPTIONS: Mapping[str, str] = {
-    "gumbel": "classic single-thread Gumbel (SearchWalkers=1, UseVL off)",
+    "gumbel": "classic single-thread Gumbel (UseVL off)",
     "rpg": "root-parallel Gumbel (SearchParallel=gumbel, >=2 devices)",
-    "walker": "PUCT walker pool (SearchWalkers>1)",
     "pucv": "single-thread batched-VL PUCT (UseVL=true)",
     "pucv_pool": "multi-GPU PUCT pool (UseMultiGpuPUCV=true)",
 }
 
 _GUMBEL_PATHS = frozenset({"gumbel", "rpg"})
-_PUCT_PATHS = frozenset({"walker", "pucv", "pucv_pool", "rpg"})
+_PUCT_PATHS = frozenset({"pucv", "pucv_pool", "rpg"})
 _ALL_PATHS = frozenset(SEARCH_PATHS)
 # Paths where RepetitionDraw reaches the search only in part (`scope_note`):
 # there it decides whether `go mate N` hunts (`_mate_hunt_keeps_tree`). rpg is
 # not one: it runs no `go mate` hunt, and the classic-Gumbel chunks a go is
 # routed to (`searchmoves`, the hunt) are per-go routing, which this registry
 # does not count (`SearchWorker.realized_search_path`).
-_REPETITION_DRAW_PARTIAL_PATHS = ("walker", "pucv", "pucv_pool")
+_REPETITION_DRAW_PARTIAL_PATHS = ("pucv", "pucv_pool")
 
 
 @dataclass(frozen=True)
@@ -241,16 +239,16 @@ SEARCH_OPTIONS: tuple[SearchOption, ...] = (
         "before the root included, is scored as an exact draw the first time "
         "the search reaches it. in_tree_twofold (lc0's rule): only an earlier "
         "occurrence at or after the root counts; repeating pre-root history "
-        "alone needs a genuine threefold. The PUCT descents (walker, pucv, "
+        "alone needs a genuine threefold. The PUCT descents (pucv, "
         "the multi-GPU pool, rpg's intra-candidate search) keep the legacy "
         "rule. It still reaches the classic-Gumbel searches a go can be "
         "routed to (`go ... searchmoves` on every path, the `go mate N` hunt "
-        "on walker / pucv / pool) and the later gos that search a carried "
+        "on pucv / pool) and the later gos that search a carried "
         "tree such a search rebuilt. Which notice an option gets is judged "
         "from the path's own search, not from that routing: rpg reports NO "
-        "EFFECT, as Topk does on walker / pucv / pool, although the "
+        "EFFECT, as Topk does on pucv / pool, although the "
         "`searchmoves` and hunt chunks there read it. Under in_tree_twofold, "
-        "`go mate N` on walker / pucv / pool hunts for a shorter mate only on "
+        "`go mate N` on pucv / pool hunts for a shorter mate only on "
         "a carried tree such a search rebuilt (see scope_note).",
         choices=tuple(REPETITION_DRAW_RULES),
     ),

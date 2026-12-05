@@ -106,7 +106,7 @@ import numpy as np
 
 from chess_anti_engine.simple_rl.collect import GAMES, generation_shards, shard_row_meta, x_hash
 from chess_anti_engine.simple_rl.common import (
-    is_holdout_game, read_manifest, resolve_collect_dir, seed_for, sha256_file,
+    is_holdout_game, read_manifest, refuse_mixed_rule_collect, resolve_collect_dir, seed_for, sha256_file,
 )
 
 SIDECAR_VERSION = 2  # 2: children excluded by the search's terminal rule (incl. 2-fold)
@@ -183,6 +183,7 @@ def open_collect(collect_dir: Path) -> CollectView:
     manifest = read_manifest(root)
     if manifest is None or manifest.get("stage") != "collect":
         raise ValueError(f"{root} has no sealed collect manifest")
+    refuse_mixed_rule_collect(manifest, where=f"sibling.open_collect({root})")   # its repetition_draw is per source
     arch = dict(manifest.get("config", {}).get("arch") or {})
     missing = [k for k in ("input_history_encoding", "input_extra_features", "history_rep_fix") if k not in arch]
     if missing:

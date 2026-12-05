@@ -40,6 +40,9 @@ from chess_anti_engine.uci.protocol import (
 )
 from chess_anti_engine.uci.search import SearchResult
 
+# #1794: close the engine objects each test builds (tests/_thread_owners.py).
+pytestmark = pytest.mark.usefixtures("close_thread_owners")
+
 # Read off the module (not imported by name) so this file still collects
 # against a tree without the table and fails on behaviour, not on import.
 _SPIN_BOUNDS: dict[str, tuple[int, int]] = getattr(engine_mod, "_SPIN_BOUNDS", {})
@@ -261,8 +264,9 @@ def test_every_declared_spin_option_stays_inside_its_advertised_range(which, cap
     for name, (default, lo, hi) in realized.items():
         assert lo <= default <= hi, f"{name}={default} outside advertised [{lo}, {hi}]"
         if which != "below" and name in _SPIN_BOUNDS:
-            # Hand-written spins clamp (announced) rather than reject.
-            assert default == hi, name
+            # Hand-written spins clamp (announced) rather than reject --
+            # except SearchWalkers, which runs as 1 walker above 1 (#1786).
+            assert default == (1 if name == "SearchWalkers" else hi), name
 
 
 def test_spin_clamp_is_announced(capsys) -> None:
@@ -313,12 +317,11 @@ def _oom(*_a, **_kw):
 @pytest.mark.parametrize(
     ("option", "value", "attr"),
     [("MaxBatch", "4096", "max_batch"),
-     ("EvalCacheEntries", "1000", "eval_cache_entries"),
-     ("SearchWalkers", "1", "search_walkers")],
+     ("EvalCacheEntries", "1000", "eval_cache_entries")],
 )
 def test_failed_rebuild_keeps_previous_evaluator_and_settings(option, value, attr, capsys) -> None:
     worker = MagicMock()
-    options = EngineOptions(search_walkers=2)
+    options = EngineOptions()
     engine = Engine(worker, options=options, rebuild_evaluator=_oom)
     before = getattr(options, attr)
 
@@ -326,42 +329,11 @@ def test_failed_rebuild_keeps_previous_evaluator_and_settings(option, value, att
 
     assert getattr(options, attr) == before
     worker.set_evaluator.assert_not_called()
-    worker.set_num_threads.assert_not_called()
     worker.set_eval_cache_entries.assert_not_called()
     out = capsys.readouterr().out
     assert "evaluator rebuild failed" in out
     assert "keeping the previous evaluator and settings" in out
     assert "error handling" not in out  # handled at the rebuild, not by the guard
-
-
-def test_factory_keeps_its_walker_tier_after_a_failed_rebuild(monkeypatch) -> None:
-    from chess_anti_engine.uci import __main__ as main
-
-    fail = [False]
-
-    class _Direct:
-        def __init__(self, *_a, **_kw):
-            if fail[0]:
-                raise RuntimeError("out of memory")
-
-    class _Coalescing:
-        def __init__(self, inner, **_kw):
-            self.inner = inner
-
-    monkeypatch.setattr(main, "DirectGPUEvaluator", _Direct)
-    monkeypatch.setattr(main, "ThreadSafeGPUDispatcher", lambda e: e)
-    monkeypatch.setattr(main, "BatchCoalescingDispatcher", _Coalescing)
-    monkeypatch.setattr(main, "_warmup_evaluator", lambda *_a, **_kw: None)
-    build = main._make_evaluator_factory(
-        [SimpleNamespace()], ["cpu"], coalesce=True, n_walkers=1, walker_gather=1,
-    )
-    assert isinstance(build(64), _Direct)
-    fail[0] = True
-    with pytest.raises(RuntimeError):
-        build(64, n_walkers=4)
-    fail[0] = False
-    # The failed 1 -> 4 rebuild must not leave the factory believing in 4.
-    assert isinstance(build(64), _Direct)
 
 
 # --- (d) quit during startup is deterministic --------------------------------
@@ -505,8 +477,7 @@ def _real_engine():
         gumbel_cfg=GumbelConfig(
             input_extra_features="v1", simulations=32, add_noise=False, temperature=0.0,
         ),
-        chunk_sims=32, n_walkers=1,
-    )
+        chunk_sims=32, )
     return Engine(worker, options=EngineOptions(search_walkers=1))
 
 

@@ -1132,3 +1132,39 @@ def _reset_uci_wedge_latch():
         wedge.reset_session_for_tests()
         if real_hard_exit is not None:
             setattr(uci_main, "_hard_exit", real_hard_exit)
+
+
+# #1794: engine-owned threads must not outlive their test file (see
+# tests/_thread_owners.py). `close_thread_owners` is the opt-in fixture a file
+# uses to close what its tests build; the guard below fails the file that
+# leaves one alive.
+@pytest.fixture
+def close_thread_owners() -> Iterator[list[object]]:
+    """Close every engine object the test builds, newest first (opt in per
+    file with ``pytestmark = pytest.mark.usefixtures("close_thread_owners")``)."""
+    from tests import _thread_owners
+
+    yield from _thread_owners.closing_owners()
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _no_engine_thread_outlives_its_file() -> Iterator[None]:
+    """After a test FILE's last test, no engine-owned thread (by name:
+    RPG groups, pool workers, device-call runners, the deadline watchdog,
+    the CUDA owner thread, hang watchdogs, the per-go search thread) that the
+    file started may still be alive after a 10 s grace: an error naming each
+    thread and the test that started it. A later file's process-wide thread
+    check then never depends on file order (#1793, #1794)."""
+    from tests import _thread_origin, _thread_owners
+
+    _thread_origin.install()
+    before = _thread_owners.owned_threads()
+    yield
+    leaked = _thread_owners.leaked_owned_threads(before)
+    if leaked:
+        pytest.fail(
+            "engine-owned threads started in this file are still alive after its last test "
+            "(close what the tests build: `pytestmark = pytest.mark.usefixtures(\"close_thread_owners\")`):\n"
+            + _thread_owners.describe(leaked),
+            pytrace=False,
+        )

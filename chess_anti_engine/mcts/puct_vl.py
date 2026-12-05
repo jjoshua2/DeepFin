@@ -3,11 +3,11 @@
 Drives N sims by alternating between two pinned-input slots so the GPU
 forward of chunk K runs concurrently with the CPU descent of chunk K+1.
 Bench at gather=512 hits ~54k nps on a 10-layer 384-dim model on RTX 5090,
-matching the gumbel walkers=1 path while giving classic PUCT visit counts.
+matching the classic Gumbel path while giving classic PUCT visit counts.
 
 The pipeline lives inside ``run`` — caller hands in (tree, root_id,
 root_cboard, target_sims) and gets back when all sims are integrated. No
-threading, no walker pool: the throughput comes from CPU/GPU overlap, not
+threading: the throughput comes from CPU/GPU overlap, not
 parallelism. Buffers are pre-allocated once in ``__init__`` and reused
 across calls.
 

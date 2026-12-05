@@ -38,7 +38,6 @@ from chess_anti_engine.inference import (
     compiled_forward_rows,
 )
 from chess_anti_engine.inference_dispatcher import (
-    BatchCoalescingDispatcher,
     CUDAOwnerDispatcher,
     MultiGPUDispatcher,
     ThreadSafeGPUDispatcher,
@@ -47,6 +46,9 @@ from chess_anti_engine.inference_threaded import ThreadedDispatcher
 from chess_anti_engine.mcts import gumbel_c
 from chess_anti_engine.mcts.gumbel import GumbelConfig
 from chess_anti_engine.model import ModelConfig, build_model
+
+# #1794: close the engine objects each test builds (tests/_thread_owners.py).
+pytestmark = pytest.mark.usefixtures("close_thread_owners")
 
 _PLANES = 146
 
@@ -799,7 +801,6 @@ _SEARCH_ENTRIES = frozenset({"evaluate_encoded", "evaluate_encoded_async", "eval
 _LIVE_ROWS_EXEMPT: dict[str, str] = {
     "chess_anti_engine.inference.BatchEvaluator": "Protocol, not an evaluator",
     "chess_anti_engine.inference.AsyncBatchEvaluator": "Protocol, not an evaluator",
-    "chess_anti_engine.uci.walker_pool._Evaluator": "Protocol, not an evaluator",
     "chess_anti_engine.inference.LocalModelEvaluator":
         "eager evaluator; records no forward-size trace, so there is no count to correct",
     "chess_anti_engine.inference_cache.EncodedEvalCache":
@@ -929,20 +930,6 @@ def test_the_guarded_primary_forwards_live_rows(trace) -> None:
         GuardedPrimaryEvaluator(LocalModelEvaluator(_model(), device="cpu"), lambda f: f()))
     guarded.evaluate_encoded(_x(16), live_rows=9)
     assert [(g, r) for g, r, _ in _triples(trace)] == [("dense", 9)]
-
-
-def test_the_coalescer_sums_its_requests_live_rows(trace) -> None:
-    dev = DirectGPUEvaluator(_model(), device="cpu", max_batch=64, use_amp=False)
-    co = BatchCoalescingDispatcher(dev, max_batch=64)
-    try:
-        assert inference.accepts_live_rows(co)
-        co.evaluate_encoded(_x(16), live_rows=9)
-        co.evaluate_encoded(_x(5))
-    finally:
-        co.close()
-    assert not inference.accepts_live_rows(
-        BatchCoalescingDispatcher(LocalModelEvaluator(_model(), device="cpu")))
-    assert [(g, r) for g, r, _ in _triples(trace)] == [("dense", 9), ("dense", 5)]
 
 
 def test_the_threaded_dispatcher_takes_a_callers_live_rows(trace) -> None:

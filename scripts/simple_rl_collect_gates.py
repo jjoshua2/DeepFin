@@ -61,6 +61,7 @@ if __package__ in (None, ""):
 
 from chess_anti_engine.simple_rl.collect import GAMES, capped_collect_record
 from chess_anti_engine.simple_rl.common import read_manifest, resolve_collect_dir
+from chess_anti_engine.simple_rl.common import refuse_mixed_rule_collect
 from chess_anti_engine.utils.claimable_outcome import recorded_collect_draw_rule
 
 EXIT_GATE = 3
@@ -299,6 +300,7 @@ def collect_gates(collect_dir: Path, *, sample: int, seed: int, temps: list[floa
     manifest = read_manifest(collect_dir)
     if manifest is None:
         raise SystemExit(f"{collect_dir} is not a sealed collect (no manifest.json)")
+    refuse_mixed_rule_collect(manifest, where=f"collect_gates({collect_dir})")   # draw_rate etc. need one rule
     rows_dir = resolve_collect_dir(collect_dir)
     games = [json.loads(r) for r in (rows_dir / GAMES).read_text().splitlines() if r.strip()]
     start_ply = {int(g["game_id"]): int(g["start_ply"]) for g in games}

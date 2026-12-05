@@ -8,11 +8,13 @@ import torch
 
 from chess_anti_engine.inference_cache import EncodedEvalCache
 from chess_anti_engine.inference_dispatcher import (
-    BatchCoalescingDispatcher,
     CUDAOwnerDispatcher,
     ThreadSafeGPUDispatcher,
 )
 from chess_anti_engine.uci import __main__ as uci_main
+
+# #1794: close the engine objects each test builds (tests/_thread_owners.py).
+pytestmark = pytest.mark.usefixtures("close_thread_owners")
 
 
 class _TinyModule(torch.nn.Module):
@@ -96,12 +98,12 @@ def test_warmup_covers_compact_legal_graph() -> None:
             )
 
     evaluator = _WarmRecorder()
-    uci_main._warmup_evaluator(evaluator, n_walkers=1)
+    uci_main._warmup_evaluator(evaluator)
     assert evaluator.dense == [1, 128]
     assert evaluator.legal == [1, 128]
 
 
-def test_compiled_single_walker_uses_cuda_owner_dispatcher(
+def test_compiled_factory_uses_cuda_owner_dispatcher(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(uci_main, "DirectGPUEvaluator", _FakeDirectEvaluator)
@@ -111,9 +113,6 @@ def test_compiled_single_walker_uses_cuda_owner_dispatcher(
     factory = uci_main._make_evaluator_factory(
         [_TinyModule()],
         ["cuda"],
-        coalesce=True,
-        n_walkers=1,
-        walker_gather=1,
         compile_mode="max-autotune",
     )
     evaluator = factory(max_batch=64, eval_cache_entries=0)
@@ -130,8 +129,7 @@ def test_compact_bf16_env_reaches_direct_evaluator(
     monkeypatch.setattr(torch, "compile", _compile_identity)
 
     factory = uci_main._make_evaluator_factory(
-        [_TinyModule()], ["cuda"], coalesce=True, n_walkers=1,
-        walker_gather=1, compile_mode="max-autotune",
+        [_TinyModule()], ["cuda"], compile_mode="max-autotune",
     )
     evaluator = factory(max_batch=64, eval_cache_entries=0)
     assert isinstance(evaluator, CUDAOwnerDispatcher)
@@ -153,8 +151,7 @@ def test_compact_bf16_env_off_disables_legal_path(
     monkeypatch.setattr(torch, "compile", _compile_identity)
 
     factory = uci_main._make_evaluator_factory(
-        [_TinyModule()], ["cuda"], coalesce=True, n_walkers=1,
-        walker_gather=1, compile_mode="max-autotune",
+        [_TinyModule()], ["cuda"], compile_mode="max-autotune",
     )
     evaluator = factory(max_batch=64, eval_cache_entries=0)
     assert isinstance(evaluator, CUDAOwnerDispatcher)
@@ -168,27 +165,7 @@ def test_compact_bf16_env_off_disables_legal_path(
     evaluator.close()
 
 
-def test_compiled_single_walker_ignores_no_coalesce_for_thread_affinity(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(uci_main, "DirectGPUEvaluator", _FakeDirectEvaluator)
-    monkeypatch.setattr(uci_main, "_warmup_evaluator", _skip_warmup)
-    monkeypatch.setattr(torch, "compile", _compile_identity)
-
-    factory = uci_main._make_evaluator_factory(
-        [_TinyModule()],
-        ["cuda"],
-        coalesce=False,
-        n_walkers=1,
-        walker_gather=1,
-        compile_mode="max-autotune",
-    )
-    evaluator = factory(max_batch=64, eval_cache_entries=0)
-    assert isinstance(evaluator, CUDAOwnerDispatcher)
-    evaluator.close()
-
-
-def test_eager_single_walker_keeps_direct_dispatcher(
+def test_eager_factory_keeps_direct_dispatcher(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(uci_main, "DirectGPUEvaluator", _FakeDirectEvaluator)
@@ -197,9 +174,6 @@ def test_eager_single_walker_keeps_direct_dispatcher(
     factory = uci_main._make_evaluator_factory(
         [_TinyModule()],
         ["cuda"],
-        coalesce=True,
-        n_walkers=1,
-        walker_gather=1,
         compile_mode=None,
     )
     evaluator = factory(max_batch=64, eval_cache_entries=0)
@@ -250,23 +224,22 @@ def test_warmup_covers_every_device_in_routing_chain(
     factory = uci_main._make_evaluator_factory(
         [_TinyModule(), _TinyModule(), _TinyModule()],
         ["cpu", "cpu", "cpu"],
-        coalesce=True,
-        n_walkers=2,
-        walker_gather=1,
         compile_mode=None,
     )
     evaluator = factory(max_batch=64, eval_cache_entries=0)
-    assert isinstance(evaluator, BatchCoalescingDispatcher)
     try:
         instances = _RecordingDirectEvaluator.instances
         assert len(instances) == 3
-        # walkers=2, gather=1 warms shapes {1, 2}; every device sees BOTH.
+        # The Gumbel shapes {1, 128}, the 128 capped at max_batch=64 (no walker
+        # batch set since #1786); every device sees BOTH.
         for inst in instances:
-            assert sorted(inst.batch_sizes) == [1, 2], (
+            assert sorted(inst.batch_sizes) == [1, 64], (
                 f"device missed warmup shapes: {inst.batch_sizes}"
             )
     finally:
-        evaluator.close()
+        close = getattr(evaluator, "close", None)
+        if callable(close):
+            close()
 
 
 def test_primary_only_builds_single_device_stack(
@@ -283,9 +256,6 @@ def test_primary_only_builds_single_device_stack(
     factory = uci_main._make_evaluator_factory(
         [_TinyModule(), _TinyModule()],
         ["cpu:0", "cpu:1"],
-        coalesce=False,
-        n_walkers=1,
-        walker_gather=1,
         compile_mode=None,
     )
     evaluator = factory(max_batch=64, eval_cache_entries=0, primary_only=True)
@@ -312,9 +282,6 @@ def test_primary_multi_device_default_unchanged(
     factory = uci_main._make_evaluator_factory(
         [_TinyModule(), _TinyModule()],
         ["cpu:0", "cpu:1"],
-        coalesce=False,
-        n_walkers=1,
-        walker_gather=1,
         compile_mode=None,
     )
     evaluator = factory(max_batch=64, eval_cache_entries=0)
@@ -339,9 +306,6 @@ def test_warmup_runs_below_eval_cache(
     factory = uci_main._make_evaluator_factory(
         [_TinyModule()],
         ["cpu"],
-        coalesce=True,
-        n_walkers=1,
-        walker_gather=1,
         compile_mode=None,
     )
     evaluator = factory(max_batch=256, eval_cache_entries=64)
@@ -531,32 +495,22 @@ def test_pucv_startup_remains_active_multi_gpu_default(capsys) -> None:
     assert "auto-enabling" in capsys.readouterr().err
 
 
-def test_threads_retier_rebuild_switches_dispatcher_class(
+def test_rebuilds_stay_on_the_owner_dispatcher_with_no_walker_tier(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A rebuild with a new n_walkers crosses the dispatcher tier, and the
-    factory remembers the last count for later rebuilds (MaxBatch etc.)."""
+    """The coalescing tier a multi-walker rebuild crossed into is deleted with
+    the walker pool (#1786): every compiled rebuild is a `CUDAOwnerDispatcher`,
+    and the factory no longer takes a walker count."""
     monkeypatch.setattr(uci_main, "DirectGPUEvaluator", _FakeDirectEvaluator)
     monkeypatch.setattr(uci_main, "_warmup_evaluator", _skip_warmup)
     monkeypatch.setattr(torch, "compile", _compile_identity)
 
     factory = uci_main._make_evaluator_factory(
-        [_TinyModule()], ["cuda"], coalesce=True, n_walkers=1,
-        walker_gather=1, compile_mode="max-autotune",
+        [_TinyModule()], ["cuda"], compile_mode="max-autotune",
     )
-    evaluator = factory(max_batch=64, eval_cache_entries=0)
-    assert isinstance(evaluator, CUDAOwnerDispatcher)
-    evaluator.close()
-
-    evaluator = factory(max_batch=64, eval_cache_entries=0, n_walkers=4)
-    assert isinstance(evaluator, BatchCoalescingDispatcher)
-    evaluator.close()
-
-    # n_walkers omitted: the factory keeps the last-set count (4).
-    evaluator = factory(max_batch=64, eval_cache_entries=0)
-    assert isinstance(evaluator, BatchCoalescingDispatcher)
-    evaluator.close()
-
-    evaluator = factory(max_batch=64, eval_cache_entries=0, n_walkers=1)
-    assert isinstance(evaluator, CUDAOwnerDispatcher)
-    evaluator.close()
+    for _ in range(2):
+        evaluator = factory(max_batch=64, eval_cache_entries=0)
+        assert isinstance(evaluator, CUDAOwnerDispatcher)
+        evaluator.close()
+    with pytest.raises(TypeError):
+        factory(max_batch=64, eval_cache_entries=0, n_walkers=4)  # pyright: ignore[reportCallIssue]

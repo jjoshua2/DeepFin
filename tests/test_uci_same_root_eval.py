@@ -39,7 +39,7 @@ def out(monkeypatch) -> _Out:
 def _worker() -> SearchWorker:
     board = chess.Board()
     return SearchWorker(_CheckSeeker(board, {_NET_MOVE: 6.0}), device="cpu", chunk_sims=8,
-                        n_walkers=1, gumbel_cfg=_gumbel())
+                        gumbel_cfg=_gumbel())
 
 
 def test_a_no_move_reroot_keeps_the_root_eval_and_a_move_drops_it() -> None:
@@ -79,6 +79,10 @@ def test_go_wtime_1_on_a_resent_position_answers_from_its_prior(out) -> None:
         engine.dispatch(parse_command("position startpos"))
         engine.dispatch(parse_command("go nodes 4"))
         assert len(out.wait_bestmoves(1)) == 1
+        # The bestmove is printed before the search thread exits; a go that
+        # arrives first finds the worker busy and, with 1 ms on the clock,
+        # cannot wait for it (CI flake on #1807). Join it first.
+        engine._wait_for_search()
         start = len(out.lines)
         engine.dispatch(parse_command("position startpos"))
         engine.dispatch(parse_command("go wtime 1 btime 1 winc 0 binc 0"))

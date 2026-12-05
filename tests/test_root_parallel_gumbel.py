@@ -600,7 +600,7 @@ def test_a_run_never_reallocs_the_arena_under_a_descending_group() -> None:
     """Each group descends its candidate subtree with the GIL released while
     another group's expansion grows the ONE shared arena: a realloc then is a
     use-after-free in the descending group. ``run`` reserves the run's worst
-    case up front (as the walker and multi-device PUCV pools do), so every
+    case up front (as the multi-device PUCV pool does), so every
     evaluation -- which runs while the other group descends -- sees one arena."""
     tree = MCTSTree()  # no reserve: the smallest arena
     seen: list[tuple[int, int]] = []
@@ -739,8 +739,7 @@ def _make_worker(chunk_sims: int = 64) -> SearchWorker:
         gumbel_cfg=GumbelConfig(input_extra_features="v1",
             simulations=chunk_sims, add_noise=False, temperature=0.0,
         ),
-        chunk_sims=chunk_sims, n_walkers=1,
-    )
+        chunk_sims=chunk_sims, )
 
 
 def test_searchworker_install_root_parallel_gumbel_produces_bestmove() -> None:
@@ -891,8 +890,7 @@ def test_engine_max_batch_reinstalls_gumbel() -> None:
         builds.append((mb, g))
         return [_make_evaluator, _make_evaluator]
 
-    def rebuild_eval(mb: int, _cache: int = 0, *, n_walkers: int | None = None) -> Any:
-        del n_walkers
+    def rebuild_eval(mb: int, _cache: int = 0) -> Any:
         return _make_evaluator(max_batch=mb)
 
     engine = Engine(
@@ -921,8 +919,7 @@ def test_engine_leaving_gumbel_restores_use_vl() -> None:
     worker = SearchWorker(
         _make_evaluator(max_batch=64), device="cpu",
         gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=64, add_noise=False, temperature=0.0),
-        chunk_sims=64, n_walkers=1,
-    )
+        chunk_sims=64, )
     worker.set_use_pucv(True, gather=32)
     assert worker._pucv is not None
 
@@ -1001,8 +998,7 @@ def test_use_multi_gpu_pucv_forces_search_parallel_pucv() -> None:
     def factories(_mb: int, _g: int) -> list[Any]:
         return [_make_evaluator, _make_evaluator]
 
-    def rebuild_eval(mb: int, _cache: int = 0, *, n_walkers: int | None = None) -> Any:
-        del n_walkers
+    def rebuild_eval(mb: int, _cache: int = 0) -> Any:
         return _make_evaluator(max_batch=mb)
 
     engine = Engine(
@@ -1030,8 +1026,9 @@ def test_use_multi_gpu_pucv_forces_search_parallel_pucv() -> None:
 
 
 def test_search_walkers_under_gumbel_does_not_materialize_walker() -> None:
-    """SearchWalkers setoption while SearchParallel=gumbel must not spawn a live
-    walker pool beside RPG; the count is stored for leave-gumbel restore."""
+    """SearchWalkers setoption while SearchParallel=gumbel leaves RPG alone --
+    and leaving it restores classic: the walker pool is deleted (#1786), so
+    nothing is stored for a leave-gumbel restore."""
     worker = _make_worker()
 
     def factories(_mb: int, _g: int) -> list[Any]:
@@ -1044,17 +1041,14 @@ def test_search_walkers_under_gumbel_does_not_materialize_walker() -> None:
     )
     try:
         engine._set_search_parallel("gumbel")
-        assert worker._rpg_pool is not None
-        assert worker._walker_pool is None
+        rpg = worker._rpg_pool
+        assert rpg is not None
         engine._set_search_walkers("4")
-        assert engine._options.search_walkers == 4
-        assert worker._n_walkers == 4
-        assert worker._walker_pool is None, "must not allocate walker beside RPG"
-        assert worker._rpg_pool is not None
+        assert engine._options.search_walkers == 1
+        assert worker._rpg_pool is rpg
         engine._set_search_parallel("pucv")
         assert worker._rpg_pool is None
-        assert worker._walker_pool is not None, "leave-gumbel must build walker pool"
-        assert worker._n_walkers == 4
+        assert worker.realized_search_path() == "gumbel"
     finally:
         engine.close()
 
@@ -1064,7 +1058,7 @@ def test_install_rpg_wires_eval_cache_entries() -> None:
     worker = SearchWorker(
         _make_evaluator(max_batch=64), device="cpu",
         gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=64, add_noise=False, temperature=0.0),
-        chunk_sims=64, n_walkers=1, eval_cache_entries=128,
+        chunk_sims=64, eval_cache_entries=128,
     )
     try:
         worker.install_root_parallel_gumbel(
@@ -1087,8 +1081,7 @@ def test_option_matrix_multi_gpu_transitions() -> None:
     def factories(_mb: int, _g: int) -> list[Any]:
         return [_make_evaluator, _make_evaluator]
 
-    def rebuild_eval(mb: int, _cache: int = 0, *, n_walkers: int | None = None) -> Any:
-        del n_walkers
+    def rebuild_eval(mb: int, _cache: int = 0) -> Any:
         return _make_evaluator(max_batch=mb)
 
     def live_path(worker: SearchWorker) -> str:
@@ -1096,8 +1089,6 @@ def test_option_matrix_multi_gpu_transitions() -> None:
             return "rpg"
         if worker._pucv_pool is not None:
             return "pucv_pool"
-        if worker._walker_pool is not None:
-            return "walker"
         if worker._pucv is not None:
             return "use_vl"
         return "classic"
@@ -1107,8 +1098,7 @@ def test_option_matrix_multi_gpu_transitions() -> None:
     worker = SearchWorker(
         _make_evaluator(max_batch=64), device="cpu",
         gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=32, add_noise=False, temperature=0.0),
-        chunk_sims=32, n_walkers=1,
-    )
+        chunk_sims=32, )
     worker.set_use_pucv(True, gather=32)
     engine = Engine(
         worker,
@@ -1153,7 +1143,8 @@ def test_option_matrix_multi_gpu_transitions() -> None:
     finally:
         engine.close()
 
-    # C: gumbel → SearchWalkers/UseVL deferred → leave materialises both intents
+    # C: gumbel → SearchWalkers 4 (runs as 1, #1786) + UseVL deferred → leave
+    # materialises UseVL
     worker = _make_worker(chunk_sims=32)
     engine = Engine(
         worker,
@@ -1164,18 +1155,14 @@ def test_option_matrix_multi_gpu_transitions() -> None:
         engine._set_search_parallel("gumbel")
         engine._set_search_walkers("4")
         engine._set_use_vl("true")
-        assert worker._walker_pool is None
         assert worker._pucv is None
-        assert worker._n_walkers == 4
         assert worker._use_pucv is True
         engine._set_search_parallel("pucv")
-        # SearchWalkers=4 wins over UseVL (pucv requires n_walkers==1).
-        assert live_path(worker) == "walker"
-        assert worker._n_walkers == 4
+        assert live_path(worker) == "use_vl"
     finally:
         engine.close()
 
-    # D: multi-pucv → SearchWalkers deferred (no dual walker) → off builds walker
+    # D: multi-pucv → SearchWalkers 4 (runs as 1, #1786) → off: classic
     worker = _make_worker(chunk_sims=32)
     engine = Engine(
         worker,
@@ -1186,11 +1173,8 @@ def test_option_matrix_multi_gpu_transitions() -> None:
         engine._set_use_multi_gpu_pucv("true")
         engine._set_search_walkers("4")
         assert worker._pucv_pool is not None
-        assert worker._walker_pool is None, "must not dual-allocate walker beside multi-pucv"
-        assert worker._n_walkers == 4
         engine._set_use_multi_gpu_pucv("false")
-        assert live_path(worker) == "walker"
-        assert worker._n_walkers == 4
+        assert live_path(worker) == "classic"
     finally:
         engine.close()
 
@@ -1198,7 +1182,7 @@ def test_option_matrix_multi_gpu_transitions() -> None:
     worker = SearchWorker(
         _make_evaluator(max_batch=64), device="cpu",
         gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=32, add_noise=False, temperature=0.0),
-        chunk_sims=32, n_walkers=1, eval_cache_entries=0,
+        chunk_sims=32, eval_cache_entries=0,
     )
     engine = Engine(
         worker,

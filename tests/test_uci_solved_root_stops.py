@@ -74,10 +74,7 @@ def _make_worker(
         gumbel_cfg=GumbelConfig(
             input_extra_features="v1", simulations=64, add_noise=False, temperature=0.0,
         ),
-        chunk_sims=64, n_walkers=2 if path == "walkers" else 1, walker_gather=8,
-    )
-    if path == "walkers":
-        return worker
+        chunk_sims=64, )
     if path == "classic":
         return worker
     pair = [
@@ -262,11 +259,11 @@ def test_go_infinite_on_proven_root_still_waits_for_stop(path: str) -> None:
 FORCED_NO_MATE = "7k/8/8/8/8/8/5P1P/r5K1 w - - 0 1"
 
 
-@pytest.mark.parametrize("path", ["pool", "walkers", "rpg"])
+@pytest.mark.parametrize("path", ["pool", "rpg"])
 def test_go_mate_on_forced_root_answers_within_its_budget(
     path: str, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The pool / walker paths simulate a forced root (completed > 0), so the
+    """The pool path (and the deleted walker pool) simulates a forced root (completed > 0), so the
     old completed == 0 forced-root stop never fired and `go mate N` ran to its
     60 s cap. The move is decided; the mate search behind it is bounded.
 
@@ -288,13 +285,13 @@ def test_go_mate_on_forced_root_answers_within_its_budget(
         expected = None if path == "rpg" else "mate_forced_root"
         assert worker.last_stop_reason == expected, worker.last_stop_reason
         # The budget is checked between chunks: at most one chunk (chunk_sims=64)
-        # past it. Measured: pool 576, walkers 512, rpg 0.
+        # past it. Measured: pool 576, rpg 0.
         assert result.nodes <= 2 * budget + 64, result.nodes
     finally:
         worker.close()
 
 
-@pytest.mark.parametrize("path", ["pool", "walkers"])
+@pytest.mark.parametrize("path", ["pool"])
 def test_go_mate_on_forced_root_still_finds_the_mate_behind_it(path: str) -> None:
     """The budget bounds the mate search behind the forced move; it must not
     pre-empt a mate the search can prove (Kxf1, then mate next move)."""
@@ -498,7 +495,7 @@ def test_depth_pv_end_counts_only_when_nothing_better_can_exist() -> None:
 TEMPTING_STALEMATE = ("7k/2K5/8/8/8/8/2Q5/8 w - - 0 1", "c2g6")
 
 
-@pytest.mark.parametrize("path", ["pool", "walkers"])
+@pytest.mark.parametrize("path", ["pool"])
 def test_go_depth_never_settles_for_the_stalemate_in_a_won_position(path: str) -> None:
     """The drawn PV end must not complete `go depth`: the root is unproven and
     a mate exists. (What an UNPROVEN search plays when it is cut off is the
@@ -515,7 +512,7 @@ def test_go_depth_never_settles_for_the_stalemate_in_a_won_position(path: str) -
         if worker.last_stop_reason == "max_depth":
             assert worker._root_solved_status() == 1 or len(result.pv) >= 10, result.pv
         else:
-            # The deadline ended it (walkers: one walker batch early).
+            # The deadline ended it.
             assert worker.last_stop_reason in ("external", "time_margin"), worker.last_stop_reason
     finally:
         worker.close()
@@ -610,7 +607,7 @@ def test_visit_ties_rank_first_the_move_bestmove_plays() -> None:
         worker.close()
 
 
-@pytest.mark.parametrize("path", ["classic", "walkers", "pool"])
+@pytest.mark.parametrize("path", ["classic", "pool"])
 @pytest.mark.parametrize("case", ["visit_tie", "gumbel_survivor"])
 def test_go_depth_measures_the_line_of_the_move_it_plays(path: str, case: str) -> None:
     """The played move c7c8's line is 4 plies and ends drawn (K vs K) on an
@@ -649,7 +646,7 @@ def test_go_depth_and_bestmove_share_the_longest_loss_choice(
     """On a proven-lost root bestmove is `_longest_proven_loss`'s pick, not
     the visit leader; the depth line must follow the same pick."""
     tree, rid, board = _tied_root_tree(survivor_leads=True)
-    worker = _make_worker("walkers", seed=0)
+    worker = _make_worker("pool", seed=0)
     worker._tree, worker._root_id = tree, rid
     longest = move_to_index(chess.Move.from_uci("c7d6"), board)
     monkeypatch.setattr(worker, "_longest_proven_loss", lambda *_a: longest)
@@ -700,7 +697,7 @@ def test_in_search_info_leads_with_the_gumbel_survivor() -> None:
 
 def test_in_search_info_leads_with_the_longest_loss(monkeypatch: pytest.MonkeyPatch) -> None:
     tree, rid, board = _tied_root_tree(survivor_leads=True)  # c7c8 leads visits
-    worker = _make_worker("walkers", seed=0)
+    worker = _make_worker("pool", seed=0)
     worker._tree, worker._root_id = tree, rid
     longest = move_to_index(chess.Move.from_uci("c7d6"), board)
     monkeypatch.setattr(worker, "_longest_proven_loss", lambda *_a: longest)
@@ -748,7 +745,7 @@ DRAW_ESCAPES = [
 ]
 
 
-@pytest.mark.parametrize("path", ["classic", "pool", "rpg", "walkers"])
+@pytest.mark.parametrize("path", ["classic", "pool", "rpg"])
 @pytest.mark.parametrize(("fen", "draw"), DRAW_ESCAPES)
 def test_a_lost_root_plays_the_pruned_drawing_move(path: str, fen: str, draw: str) -> None:
     if path == "classic" and fen == DRAW_ESCAPES[1][0]:
@@ -789,7 +786,7 @@ LONGEST_LOSS = [
 ]
 
 
-@pytest.mark.parametrize("path", ["classic", "pool", "rpg", "walkers"])
+@pytest.mark.parametrize("path", ["classic", "pool", "rpg"])
 @pytest.mark.parametrize(("fen", "longest"), LONGEST_LOSS)
 def test_a_proven_lost_root_plays_the_longest_loss(path: str, fen: str, longest: str) -> None:
     if path == "classic" and fen == LONGEST_LOSS[1][0]:
@@ -994,107 +991,10 @@ def test_tree_answer_on_a_lost_root_avoids_mate_in_one() -> None:
     assert worker.tree_root_bestmove(board) == "h3h4"
 
 
-def test_walker_time_stop_is_named_when_the_batch_reserve_decays(monkeypatch: pytest.MonkeyPatch) -> None:
-    """CI flake (`...stalemate_in_a_won_position[walkers]`: last_stop_reason None).
-
-    A walker chunk's early stop is computed from `batch_ms_hi`, a decayed
-    maximum, when the chunk launches; the loop re-read it after the chunk, by
-    when it could have decayed. A chunk launched inside its own reserve stops
-    before any sim, the re-read reserve said "not yet", and the go ended through
-    the zero-progress break with no stop reason. Here the reserve reads 1.5 s at
-    each chunk launch and 0 at each re-check: the go must end as a time stop.
-
-    Deadline-only (no depth/node bound): a real walker chunk that completes 0
-    sims for an unrelated reason (slow CI runner) then idles instead of taking
-    the zero-progress exit, so only the race decides the reason. Without the
-    fix every chunk stops at once and the go runs to the 3 s deadline."""
-    worker = _make_worker("walkers")
-    calls = [0]
-
-    def decaying_reserve(*_args: Any) -> float:
-        calls[0] += 1
-        return 1500.0 if calls[0] % 2 == 1 else 0.0  # launch, then re-check
-
-    monkeypatch.setattr(worker, "_walker_stop_reserve_ms", decaying_reserve)
-    try:
-        t0 = time.monotonic()
-        worker.run(
-            chess.Board(), stop_event=threading.Event(),
-            deadline=Deadline(3_000), max_nodes=None, max_depth=None,
-        )
-        took = time.monotonic() - t0
-        assert worker.last_stop_reason == "time_margin", worker.last_stop_reason
-        assert 1.0 < took < 2.5, took  # ended at the 1.5 s reserve, not the deadline
-        assert calls[0] >= 2
-    finally:
-        worker.close()
-
-
-def test_a_walker_chunk_stopped_at_its_reserve_is_a_time_stop_at_the_ms_boundary(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """CI flake on #1449 (`no_progress` under `max_depth`). `remaining_ms()`
-    floors to whole ms; a chunk that stopped at its reserve with no batch in
-    flight re-read remaining == reserve, `rem < reserve` was false, the next
-    chunk launched already stopped and completed 0 sims, and the depth-bounded
-    go ended as `no_progress` -- a time stop mislabelled as "cannot progress".
-    Pinned exactly: the reserve equals the floored remaining time, so the
-    chunk's stop has fired at launch and the strict re-check ties."""
-    worker = _make_worker("walkers")
-    monkeypatch.setattr(
-        worker, "_walker_stop_reserve_ms",
-        lambda deadline, *_a: float(deadline.remaining_ms() or 0),
-    )
-    try:
-        worker.run(
-            chess.Board(), stop_event=threading.Event(),
-            deadline=Deadline(3_000), max_nodes=None, max_depth=50,
-        )
-        assert worker.last_stop_reason == "time_margin", worker.last_stop_reason
-    finally:
-        worker.close()
-
-
-def test_each_walker_chunk_stop_is_built_from_its_launch_reserve(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """One reserve per chunk: the value read at launch is the one the chunk's
-    early stop is built from (and the one the re-check honours). A stop that
-    re-read `batch_ms_hi` itself could disagree with the loop's copy -- the
-    race #1449 fixes -- so the launch value must be passed in, never re-read."""
-    worker = _make_worker("walkers")
-    served: list[float] = []
-
-    def distinct_reserve(*_args: Any) -> float:
-        served.append(100.0 + len(served))  # every read distinguishable
-        return served[-1]
-
-    built: list[float | None] = []
-    real_stop = worker._walker_chunk_stop
-
-    def recording_stop(*args: Any, **kwargs: Any) -> threading.Event:
-        built.append(kwargs.get("reserve_ms"))
-        return real_stop(*args, **kwargs)
-
-    monkeypatch.setattr(worker, "_walker_stop_reserve_ms", distinct_reserve)
-    monkeypatch.setattr(worker, "_walker_chunk_stop", recording_stop)
-    try:
-        worker.run(
-            chess.Board(), stop_event=threading.Event(),
-            deadline=Deadline(5_000), max_nodes=200, max_depth=None,
-        )
-        assert built, "no walker chunk ran"
-        assert None not in built, built  # the stop never re-reads the reserve
-        # Reads alternate launch / re-check: chunk k's stop got launch read k.
-        assert built == served[0::2][:len(built)], (built, served)
-    finally:
-        worker.close()
-
-
 def test_a_zero_progress_bounded_search_names_its_stop(monkeypatch: pytest.MonkeyPatch) -> None:
     """A chunk that completes nothing cannot move a node or depth bound, so the
     search stops at once -- and must say why, not leave last_stop_reason None."""
-    worker = _make_worker("walkers")
+    worker = _make_worker("pool")  # a non-classic path, as walkers were before #1786
     monkeypatch.setattr(worker, "_run_one_chunk", lambda *_a, **_k: (0.0, 0))
     try:
         worker.run(

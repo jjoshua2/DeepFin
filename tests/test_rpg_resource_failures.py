@@ -23,6 +23,9 @@ from chess_anti_engine.uci import root_parallel_gumbel as rpg
 from tests import _thread_origin
 from tests.test_gumbel_pipeline_receipts import ZeroModel, run_pipeline_case
 
+# #1794: close the engine objects each test builds (tests/_thread_owners.py).
+pytestmark = pytest.mark.usefixtures("close_thread_owners")
+
 _thread_origin.install()
 
 
@@ -49,7 +52,7 @@ class Owner(CUDAOwnerDispatcher):
 def build(primary, factory):
     return main._build_engine(
         evaluator=primary, primary_device="cpu", chunk_sims=16, topk=4,
-        n_walkers=2, vloss_weight=1, walker_gather=1, pucv_vloss_mode=0,
+        vloss_weight=1, pucv_vloss_mode=0,
         max_batch=64, vl_gather=32, eval_cache_entries=0,
         use_multi_gpu_pucv=False, use_root_parallel_gumbel=True,
         devices=("cpu", "cpu"),
@@ -87,7 +90,7 @@ def assert_owners_closed_and_retired(owners):
 
 def assert_pool_threads_retired():
     offenders = [t for t in threading.enumerate()
-                 if t.name.startswith(("rpg-group-", "walker-")) and not _ended_or_parked(t)]
+                 if t.name.startswith("rpg-group-") and not _ended_or_parked(t)]
     parked = set(wedge.parked_threads())
     assert not offenders, (
         f"pool threads neither ended nor parked (device_fault={wedge.device_fault()!r}):\n"

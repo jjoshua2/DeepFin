@@ -90,28 +90,14 @@ walker):
 deepfin --checkpoint /path/to/trainer.pt --device cuda:0                                     # (GPU, not run)
 ```
 
-`--walkers N` (UCI `SearchWalkers`) above 1 swaps classic Gumbel for a PUCT
-walker pool, and on one GPU that pool is **slower than classic**, not faster.
-Measured on one GPU: classic about 13,400 nps; two walkers at the default leaf
-gather of 1 (`--walker-gather`, UCI `LeafGather`) about 450 nps, so clocked
-moves fell back to the watchdog; with `--walker-gather 32` set by hand 5,500 nps
-at two walkers and 8,600 at eight. On CPU with a tiny test net (6 s `movetime`)
-classic ran 5,200-5,600 nps and walkers 2 / 4 / 8 ran 1,400 / 1,600 / 2,200 at
-gather 1 and 4,700 / 5,500 / 5,500 at gather 32. Keep one walker for play.
-
-A larger gather raises walker throughput (CPU, `--walkers 4`, gather 32 against
-1: median nodes per `movetime` move 630 against 214 with a tiny net, 67 against
-27 with a 128-wide 4-layer net), but a walker finishes the batch it is
-evaluating before it sees a stop. Every timed search (`movetime` and clocks)
-therefore stops a walker pool one walker batch early: the slowest recent full
-batch on that pool (a decayed maximum, measured from the startup warmup on), at
-most half of the move's budget. That does not cover every case: when one walker
-batch at full concurrency takes longer than about half the move's budget, the
-watchdog can still answer unsearched. Measured with `--walkers 8 --walker-gather
-32` on the 128-wide net on CPU (eight full 32-row batches of about 456 ms at
-once), 1 or 2 clock moves in about 100 per run were answered unsearched (the
-first move of a 10+0.1 game, which can then cascade to `engine unhealthy`);
-the default gather of 1 had none.
+`--walkers N` (UCI `SearchWalkers`) is accepted for existing configs, but any
+value above 1 runs as **one walker, the classic Gumbel path**, and the engine says
+so once (an `info string` at `setoption`, a stderr line for `--walkers`). The
+PUCT walker pool it used to select was 16-24x slower than one walker on one GPU
+(about one row per walker per GPU call) and is deleted (#1786); `UseVL` is the
+batched-PUCT path. `LeafGather` / `--walker-gather` and `--no-coalesce` sized or
+served only that pool: they are accepted and have no effect, and each says so
+(`setoption LeafGather` with an `info string`, the flags with a stderr line).
 
 **Several GPUs** (the 4-GPU path): `--devices` with more than one entry turns on the
 shared-tree multi-GPU PUCV pool (one worker per GPU, PUCT descent with virtual
@@ -159,14 +145,14 @@ Every engine flag, with the default the argument parser really has:
 | `--moves-horizon` | 50 | Upper cap on the moves-left estimate. |
 | `--log-level` | `WARNING` | stderr log level. |
 | `--gil-profile` | off | Per-search GIL telemetry as `info string` lines. |
-| `--walkers` | 1 | 1 = classic Gumbel; > 1 = PUCT walker pool (UCI `SearchWalkers`). |
+| `--walkers` | 1 | Accepted; any value runs as 1 walker, classic Gumbel (UCI `SearchWalkers`; #1786). |
 | `--vloss-weight` | 3 | Virtual-loss weight (UCI `VLossWeight`). |
-| `--walker-gather` | 1 | Per-walker leaf gather, walker pool only (UCI `LeafGather`). |
+| `--walker-gather` | 1 | Accepted, no effect (said on stderr): it sized the deleted walker pool's batch (UCI `LeafGather`). |
 | `--vl-gather` | 512 | Leaf gather for `UseVL` / multi-GPU (UCI `VLGather`). |
 | `--multi-gpu-pucv` / `--no-multi-gpu-pucv` | auto | Force the multi-GPU pool on / off (off is for debugging). `--multi-gpu-pucv` with one device refuses to start. |
 | `--search-parallel` | `pucv` | Multi-GPU mode: `pucv` or `gumbel` (UCI `SearchParallel`). `gumbel` with one device refuses to start. |
 | `--pucv-pending-mode` | `legacy` | `legacy` or `virtual-mean` (UCI `PUCVPendingMode`). |
-| `--no-coalesce` | off | Disable walker-call coalescing (debug / benchmark only). |
+| `--no-coalesce` | off | Accepted, no effect (said on stderr): coalescing served only the deleted walker pool (#1786). |
 | `--compile` / `--no-compile` | compile on | torch.compile the model. |
 | `--compile-mode` | `max-autotune` | torch.compile mode. |
 | `--compile-cache-dir` | `~/.cache/deepfin/worker_cache` | Compile cache root (env `DEEPFIN_COMPILE_CACHE`). |
@@ -216,8 +202,8 @@ between moves, and on failure the previous settings and evaluator stay).
 |---|---|---|---|---|
 | `Hash` | spin 1024..524288 | 16384 | Tree memory cap in MB (section 6). | no |
 | `Threads` | spin 1..64 | 1 | **No effect**; accepted because GUIs send it, and answered with an `info string` saying so. | no |
-| `SearchWalkers` | spin 1..64 | 1 | 1 = classic Gumbel; > 1 = PUCT walker pool, where most Gumbel options are inert. | evaluator when crossing 1 <-> > 1; walker pool |
-| `LeafGather` | spin 1..64 | 1 | Leaf gather per walker; walker pool only. | walker pool |
+| `SearchWalkers` | spin 1..64 | 1 | Accepted; any value runs as 1 walker, classic Gumbel, answered with one `info string` (#1786). `UseVL` is the batched-PUCT path. | no |
+| `LeafGather` | spin 1..64 | 1 | No effect: it sized the deleted walker pool's batch (#1786); the `info string` says so. | no |
 | `UseVL` | check | false | Single-GPU virtual-loss PUCV path. | search helper |
 | `UseMultiGpuPUCV` | check | false | Multi-GPU PUCV pool (on automatically with several `--devices`). | pool (+ primary evaluator) |
 | `PUCVPendingMode` | combo `legacy` / `virtual-mean` | legacy | Pending accounting on batched PUCV paths. | pool reinstall |
@@ -247,7 +233,7 @@ between moves, and on failure the previous settings and evaluator stay).
 | `Topk` | spin 2..256 | 32 | Gumbel root candidates. | no |
 | `QSpreadFloor` | string 1e-08..2.0 | 1e-08 | Floor on the completed-Q spread the value rescale divides by; 1e-08 = legacy. | no |
 | `GumbelScale` | string 0.0..5.0 | 0.0 | Root noise; 0 = deterministic. | no |
-| `RepetitionDraw` | combo `any_twofold` / `in_tree_twofold` | any_twofold | Search-time twofold rule: `in_tree_twofold` counts only repeats of positions at or after the root (lc0). The PUCT descents (walkers, `UseVL`, multi-GPU PUCT, `SearchParallel gumbel`'s intra-candidate search) keep `any_twofold`; off classic Gumbel it reaches only the classic-Gumbel searches a go is routed to (`go ... searchmoves`, and on walkers / `UseVL` / multi-GPU PUCT the `go mate` hunt) and, on those three, the later gos that search a carried tree such a search rebuilt. On those three, under `in_tree_twofold` `go mate` hunts for a shorter mate only on a carried tree such a search rebuilt. | no |
+| `RepetitionDraw` | combo `any_twofold` / `in_tree_twofold` | any_twofold | Search-time twofold rule: `in_tree_twofold` counts only repeats of positions at or after the root (lc0). The PUCT descents (`UseVL`, multi-GPU PUCT, `SearchParallel gumbel`'s intra-candidate search) keep `any_twofold`; off classic Gumbel it reaches only the classic-Gumbel searches a go is routed to (`go ... searchmoves`, and on `UseVL` / multi-GPU PUCT the `go mate` hunt) and, on those two, the later gos that search a carried tree such a search rebuilt. On those two, under `in_tree_twofold` `go mate` hunts for a shorter mate only on a carried tree such a search rebuilt. | no |
 | `ChunkSims` | spin 32..131072 | 2048 | Simulations per chunk. | no |
 | `VLossWeight` | spin 0..64 | 3 | Virtual loss on in-flight leaves. | no |
 | `MinibatchSize` | spin 0..8192 | 0 | Leaves batched by the C Gumbel search; 0 = its default. Classic Gumbel only. | no |
@@ -259,12 +245,12 @@ between moves, and on failure the previous settings and evaluator stay).
 Leave every search option at its default unless told otherwise; the defaults are
 the tuned values. A search option that cannot affect the live search path says so
 (`info string ... NO EFFECT on the live search ...`); one that reaches only part of it
-(`RepetitionDraw` on walkers, `UseVL` or multi-GPU PUCT, where it decides whether
+(`RepetitionDraw` on `UseVL` or multi-GPU PUCT, where it decides whether
 `go mate` hunts) says which part
 (`info string ... reaches only part of the live search ...`). Which notice an
 option gets is judged from the path's own search, not from the classic-Gumbel
 searches a go can be routed to: `go ... searchmoves` on every path, and the
-`go mate` hunt on walkers / `UseVL` / multi-GPU PUCT. So `Topk` says `NO EFFECT`
+`go mate` hunt on `UseVL` / multi-GPU PUCT. So `Topk` says `NO EFFECT`
 on a PUCT path, and `RepetitionDraw` says `NO EFFECT` under `SearchParallel gumbel`,
 although each applies to those searches. The non-standard command `searchconfig` prints
 every realized search parameter as `info string searchconfig ...` lines, each
@@ -388,8 +374,8 @@ nothing.
   `info string move unsearched (0 visits): score is the network's evaluation of this position, not a search result`.
   `go mate N` there answers at once too, so on this path it cannot report a mate
   longer than one move behind a forced first move: the forced root is not
-  searched. The multi-GPU PUCV pool and the walker pool do search a forced root
-  under `go mate N`: they stop at a proven mate in N or fewer, when the forced
+  searched. The multi-GPU PUCV pool does search a forced root
+  under `go mate N` (as the walker pool did before #1786): it stops at a proven mate in N or fewer, when the forced
   move's position is proven, or after 4,096 simulations per mate move asked
   (`go mate 2`: 8,192), whichever comes first, instead of running to the 60 s
   cap. `go mate N` also stops at once when the side to move is proven lost,
@@ -416,13 +402,13 @@ nothing.
   are still unproven does not end the search, so such a `go depth` waits for
   `stop`, as before. `go nodes N` counts its visits and ends as usual;
   `go infinite` still waits for `stop`.
-- Known gap: the pool and walker paths score a position that repeats one already
+- Known gap: the multi-GPU pool path scores a position that repeats one already
   on the board or in the line (a twofold repetition) as a draw. A root whose only
   escape is such a repetition can be marked drawn although it is lost. The engine
   does not stop `go mate` on a drawn root for that reason; the score it reports
   can still read 0.00 there. `go depth` stops on it only once every root move
   is proven (above).
-- The two items above describe the default `RepetitionDraw any_twofold`; `RepetitionDraw in_tree_twofold` counts a repeat as a draw only when the earlier occurrence is at or after the root, in the classic Gumbel search and in `go ... searchmoves` on every path; the pool, walker and `UseVL` descents and `SearchParallel gumbel`'s intra-candidate search keep the default rule.
+- The two items above describe the default `RepetitionDraw any_twofold`; `RepetitionDraw in_tree_twofold` counts a repeat as a draw only when the earlier occurrence is at or after the root, in the classic Gumbel search and in `go ... searchmoves` on every path; the pool and `UseVL` descents and `SearchParallel gumbel`'s intra-candidate search keep the default rule.
 - When the network thinks the root is winning, the search leaves out moves that
   draw at once. If every move it did search is then proven lost, the engine plays
   a move that ends the game drawn on the board (stalemate, insufficient material,
@@ -1059,7 +1045,7 @@ cannot continue without the failed device, so a device that raises, or blocks on
 search step for more than 1 s while another device is idle (at least 5 s while all
 are busy), **retires** root-parallel Gumbel: the same move continues on classic
 Gumbel, and later moves stay there. It runs on the primary evaluator (with the
-configured walkers / `UseVL`) when the failed device is not `devices[0]`. When it
+configured `UseVL`) when the failed device is not `devices[0]`. When it
 is `devices[0]` (which the primary shares), or the primary already failed, the
 primary is set aside and classic Gumbel runs on a surviving group's own
 evaluator and thread instead. Announced once, naming the device that carries on
@@ -1214,7 +1200,8 @@ tournament machine with the real network `<C>`, a free GPU and no other load.
    machine with Hash >= 64 GB, a long `go infinite` then `stop`: `info` lines at a
    regular cadence (each tree growth step was measured on CPU to stall about 50 ms
    at most), and `tree memory full` if the footprint reaches Hash. Above about
-   130 GB of walker-path footprint, expect `tree node-id space full` instead.
+   130 GB of footprint (the figure was taken on the walker path, deleted in
+   #1786), expect `tree node-id space full` instead.
 10. **Tree reuse over a game** (#1264, #1270): a 10- to 20-move game at
     `go wtime 600000 btime 600000`; reuse on every move, and no `tree memory full`
     before the hash is full. Repeat at `Hash 4096`, where the tree fills it within

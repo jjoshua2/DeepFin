@@ -148,7 +148,7 @@ class SearchConfig:
   # a board count -- 0.565 @12, 0.564 @24, 0.608 @48.
   #
   # gumbel_vloss_weight > 0 makes an in-flight leaf unattractive to the next
-  # walker, so a batch fills with DISTINCT leaves instead: 2.2-2.4x more distinct
+  # descent, so a batch fills with DISTINCT leaves instead: 2.2-2.4x more distinct
   # positions for ~4% fewer rows at the same batch size. LEGACY (the only mode
   # selfplay uses) values the pending visit as a loss; that pessimism IS the
   # spreading mechanism, which is why VLOSS_MODE_VIRTUAL_MEAN -- theoretically

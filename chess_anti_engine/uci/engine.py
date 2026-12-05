@@ -79,6 +79,7 @@ from .search import (
     GO_DEPTH_ZERO,
     SearchResult,
     SearchWorker,
+    _stderr_line_bounded,
     unsearched_mate_in_one,
 )
 from .time_manager import (
@@ -217,6 +218,9 @@ def emit_handshake(options: EngineOptions) -> None:
 # stale bestmove against the next board — a cold CUDA-graph compile on
 # the first search is ~3-4s on its own.
 _JOIN_TIMEOUT_S = 30.0
+# `debug on` (#1787): stop arrival times kept for the last this-many search
+# generations (a parked search outlives later ones; see `_stop_seen`).
+_STOP_SEEN_KEEP_GENS = 8
 # A `go` waits for the worker at most this fraction of its own hard deadline
 # (clamped to [_GO_WAIT_MIN_S, _JOIN_TIMEOUT_S]), or _GO_WAIT_NO_CLOCK_S with no
 # clock, then answers from the busy-worker fallback. Normally the previous
@@ -358,7 +362,7 @@ _MOVETIME_FINISH_SLACK_MS = 20.0
 # that is left to `__main__`, which hard-exits instead of finalizing under it.
 _SHUTDOWN_JOIN_S = 3.0
 
-# After a device fault every rebuilt pool / walker pool leaves its old worker
+# After a device fault every rebuilt pool leaves its old worker
 # threads parked with their evaluators (``uci.wedge``): about one thread per
 # device and ~30 MB RSS per rebuild on CPU, and the old evaluators' device
 # memory on GPU. Option changes that rebuild are refused (announced) once this
@@ -568,21 +572,17 @@ class EngineOptions:
   # search: a GUI sends it from its own CPU-thread setting, and letting it pick
   # the search algorithm moved tournament play off the validated Gumbel path.
     threads: int = 1
-  # Number of MCTS walker threads. 1 = classic Gumbel path (the validated
-  # tournament search); >1 = PUCT walker pool with virtual loss, where most
-  # tuned Gumbel knobs are inert. Operator-only: `--walkers` / `SearchWalkers`.
+  # `SearchWalkers` / `--walkers`: advertised and accepted for existing GUIs
+  # and configs, always 1. The PUCT walker pool a value above 1 selected is
+  # deleted (#1786); a request above 1 is announced and runs as 1. Anything
+  # else is refused at construction (`__post_init__`).
     search_walkers: int = 1
-  # Per-walker leaf gather: each walker does G descents → one NN batch
-  # instead of one descent per submit. Amplifies effective batch to
-  # N_walkers×G without spawning more threads. Read only by the walker pool
-  # (SearchWalkers > 1); the classic path never consults it. At the default
-  # of 1 a GPU sees ~1-2 leaves per call (~450 nps at two walkers against
-  # classic's ~13,400; see DEFAULT_LEAF_GATHER). Set via UCI `LeafGather`.
+  # `LeafGather` / `--walker-gather`: advertised, accepted and echoed; no
+  # effect (it sized the deleted walker pool's batch, #1786), said so when set.
     leaf_gather: int = DEFAULT_LEAF_GATHER
-  # Single-thread async-pipeline batched-VL PUCT. Active only at
-  # `SearchWalkers=1` with a 2-slot inplace-async evaluator. Bench: +112%
-  # over sync gumbel walkers=1 (54k vs 26k nps on a 10-layer model).
-  # Set via UCI `UseVL`.
+  # Single-thread async-pipeline batched-VL PUCT. Active only with a 2-slot
+  # inplace-async evaluator. Bench: +112% over sync classic Gumbel (54k vs 26k
+  # nps on a 10-layer model). Set via UCI `UseVL`.
     use_vl: bool = False
   # Multi-GPU shared-tree PUCT. Active only when the executable supplied
   # per-device evaluator factories; otherwise the option is accepted but
@@ -702,6 +702,14 @@ class EngineOptions:
     repetition_draw: str = _search_default_str("repetition_draw")
     q_spread_floor: float = _search_default("q_spread_floor")
 
+    def __post_init__(self) -> None:
+        if int(self.search_walkers) != 1:
+            raise ValueError(
+                f"EngineOptions(search_walkers={self.search_walkers}): the walker pool is "
+                "deleted (#1786); SearchWalkers runs as 1 -- map the request first "
+                "(`setoption SearchWalkers` / `--walkers` announce and do that)"
+            )
+
     def search_value(self, field: str) -> SearchValue:
         """The configured value of one registry field."""
         return getattr(self, _SEARCH_ATTR.get(field, field))
@@ -711,14 +719,9 @@ class EngineOptions:
 
 
 class RebuildEvaluator(Protocol):
-    """Evaluator factory: ``n_walkers`` (when given) re-tiers the dispatcher
-    stack (CUDAOwner at 1 walker vs BatchCoalescing at >1) and is remembered
-    by the factory for later rebuilds; ``None`` keeps the current count."""
+    """Evaluator factory: a fresh, warmed primary at ``max_batch`` rows."""
 
-    def __call__(
-        self, max_batch: int, eval_cache_entries: int = 0, /,
-        *, n_walkers: int | None = None,
-    ) -> BatchEvaluator: ...
+    def __call__(self, max_batch: int, eval_cache_entries: int = 0, /) -> BatchEvaluator: ...
 
 
 class Engine:
@@ -755,7 +758,7 @@ class Engine:
         if callable(configure_notes):
             configure_notes(emit_info_string_unless_silenced, tuple(search_devices or ()))
   # Factory that takes a max_batch and returns a warmed-up evaluator
-  # (model + devices + coalesce flag are captured at construction).
+  # (model + devices are captured at construction).
   # When None, the MaxBatch setoption silently no-ops.
         self._rebuild_evaluator = rebuild_evaluator
         self._rebuild_multi_gpu_pucv_factories = rebuild_multi_gpu_pucv_factories
@@ -773,7 +776,7 @@ class Engine:
         self._tb_generation: int | None = None
         self._tb_refusal: str | None = None
   # Set by setoption handlers that reshape the search path / evaluator
-  # (SearchWalkers/UseVL/UseMultiGpuPUCV/LeafGather/VLGather/MaxBatch/
+  # (UseVL/UseMultiGpuPUCV/VLGather/MaxBatch/
   # EvalCacheEntries). The build-time ``warmup_search`` runs BEFORE any
   # setoption is applied, so such a change leaves its cudagraph stale;
   # ``_handle_isready`` re-warms the configured path before ``readyok``
@@ -882,6 +885,12 @@ class Engine:
   # search parked as an orphan by `_wait_for_search` still gets its one bestmove.
         self._live_go: tuple[chess.Board, tuple[str, ...]] | None = None
         self._go_received_at: float | None = None
+        # `debug on` (#1787): search generation -> `time.monotonic()` of the
+        # first `stop` handled for it, until that search's chunk line takes it.
+        # Per generation: a search parked past its join outlives the next
+        # go's `stop` (Codex on #1801). Bounded to the last
+        # `_STOP_SEEN_KEEP_GENS` generations.
+        self._stop_seen: dict[int, float] = {}
   # Who answers a go: the generation whose bestmove has been printed. Every
   # bestmove writer (the search's emit, the reply-only thread, the parked-search
   # answer at `stop`, the deadline watchdog) claims it under `_state_lock`
@@ -1014,9 +1023,6 @@ class Engine:
             f"path={self._worker.realized_search_path()}"
         )
 
-    def _set_configured_walkers(self, n: int) -> None:
-        self._options.search_walkers = n
-
     def _path_mismatch(self) -> str | None:
         """Why the realized search path is not the one the options name, or None.
 
@@ -1037,8 +1043,6 @@ class Engine:
             allowed: tuple[str, ...] = ("rpg",)
         elif o.use_multi_gpu_pucv:
             allowed = ("pucv_pool",)
-        elif int(o.search_walkers) > 1:
-            allowed = ("walker",)
         elif o.use_vl:
             allowed = ("pucv", "gumbel")
         else:
@@ -1075,8 +1079,6 @@ class Engine:
             o.use_multi_gpu_pucv = False
             worker.set_use_pucv(False)
             o.use_vl = False
-            worker.set_num_threads(1)
-            self._set_configured_walkers(1)
         except Exception as exc:
             _log.error("single-evaluator fallback failed", exc_info=True)
             return (
@@ -1084,7 +1086,7 @@ class Engine:
                 "moves will be unsearched fallbacks"
             )
         return ("fell back to the single-evaluator classic Gumbel path "
-                "(multi-GPU pools OFF, UseVL off, 1 walker)")
+                "(multi-GPU pools OFF, UseVL off)")
 
     def _ensure_configured_path_installed(self, *, force: bool = False) -> None:
         """Install the path the options name if it is missing (or ``force``).
@@ -1103,9 +1105,8 @@ class Engine:
             if (pucv_pool is None or force) and self._install_multi_gpu_pucv_pool() is None:
                 raise RuntimeError("multi-GPU PUCV pool could not be reinstalled")
         else:
-            # A pool install tears the walker pool / PUCV chunker down before it
-            # builds; if it then failed, the classic helpers are missing -- and a
-            # CLOSED pool is missing too (see `classic_helpers_missing`).
+            # A pool install tears the PUCV chunker down before it builds; if it
+            # then failed, the classic helper is missing (`classic_helpers_missing`).
             missing = getattr(worker, "classic_helpers_missing", None)
             helpers_missing = bool(missing()) if callable(missing) else False
             if rpg is not None or pucv_pool is not None or helpers_missing or force:
@@ -2344,6 +2345,13 @@ class Engine:
         return max(0.0, remaining_s) * 0.1
 
     def _handle_stop(self) -> None:
+        if uci_debug_enabled():
+            # When this handler took the `stop` (the GUI's line plus the stdin
+            # hand-off before it), for the live search's chunk line.
+            gen = self._search_gen
+            self._stop_seen.setdefault(gen, time.monotonic())
+            for old in [g for g in list(self._stop_seen) if g <= gen - _STOP_SEEN_KEEP_GENS]:
+                self._stop_seen.pop(old, None)
         try:
             # The GUI is waiting for this bestmove: a search that has not stopped
             # within a second is parked and answered from the fallback.
@@ -2563,7 +2571,7 @@ class Engine:
         """Push one option into the object the search actually reads.
 
         The three worker-level fields do not live on GumbelConfig at all, and
-        the PUCT knobs are copied into the walker / PucvChunker / pool configs
+        the PUCT knobs are copied into the PucvChunker / pool configs
         at CONSTRUCTION time — so for those, assigning the config field is
         precisely the "accepted then ignored" failure, and the reinstall is the
         part that makes the option real.
@@ -2732,8 +2740,7 @@ class Engine:
         _println(
             f"info string Threads set to {n} — NO EFFECT on the search: the "
             f"search path is path={self._worker.realized_search_path()} "
-            f"(SearchWalkers={self._options.search_walkers}); walker count is set "
-            "only by SearchWalkers / --walkers"
+            "(one walker; SearchWalkers above 1 also runs as 1, #1786)"
         )
 
     @staticmethod
@@ -2765,104 +2772,36 @@ class Engine:
         return True
 
     def _set_search_walkers(self, value: str) -> None:
-        """`SearchWalkers` (operator-only): 1 = classic Gumbel, >1 = PUCT walker pool.
+        """`SearchWalkers`: accepted for GUIs and configs that send it; any value
+        runs as 1 walker (#1786).
 
-        This is the ONLY setoption that selects between those two paths. It used
-        to be `Threads`, which every GUI sends from its own concurrency setting,
-        so a routine `Threads 8` silently moved a tournament engine off the
-        validated Gumbel search onto a pool where most tuned knobs are inert.
+        The PUCT walker pool a value above 1 selected was 16-24x slower than one
+        walker on a GPU, a re-tuned pool would still be a slower twin of `UseVL`
+        (the batched PUCT path), and it is deleted. A request above 1 is said
+        once, naming the path that really runs: an accepted and silently ignored
+        value is this repo's signature defect.
         """
         n = self._parse_clamped_int(value, "SearchWalkers")
         if n is None:
             return
-        old_walkers = self._options.search_walkers
-        if n == old_walkers:
-            self._unchanged("SearchWalkers", n)
-            return
-        if self._rebuild_refused_after_fault("SearchWalkers"):
-            return
-        if self._multi_gpu_path_active():
-            self._options.search_walkers = n
-            self._worker.set_num_threads(n)
-            # Worker stores n_walkers for leave-multi-GPU restore; live
-            # dispatch still uses the RPG / multi-GPU PUCV pool.
-            mode = (
-                "SearchParallel=gumbel"
-                if self._options.search_parallel == "gumbel"
-                else "UseMultiGpuPUCV"
-            )
-            _println(
-                f"info string SearchWalkers set to {n} "
-                f"(deferred — {mode} is active)",
-            )
-            return
-        # Crossing 1 <-> >1 changes which dispatcher tier the factory builds
-        # (compiled: CUDAOwner at 1 walker vs BatchCoalescing at >1). The
-        # walker-pool rebuild alone leaves the old wrapper in place — walkers
-        # would then serialize through the owner queue (1->N) or lose the
-        # pinned in-place path (N->1). Same-tier changes skip the rebuild.
-        # The rebuild runs BEFORE any option or worker state moves, so a
-        # failed one leaves the engine exactly as it was.
-        new_eval = None
-        if (
-            (n == 1) != (old_walkers == 1)
-            and self._rebuild_evaluator is not None
-        ):
-            _println(
-                f"info string SearchWalkers {old_walkers}->{n} crosses dispatcher "
-                "tier; rebuilding evaluator…"
-            )
-            new_eval = self._rebuild_or_keep(
-                f"SearchWalkers {n}", self._options.max_batch,
-                self._options.eval_cache_entries, n_walkers=n,
-            )
-            if new_eval is None:
-                return
-        # Both worker steps build before they swap, so a raise leaves the old
-        # pool / evaluator live; undo the first if the second fails.
-        try:
-            self._worker.set_num_threads(n)
-        except Exception:
-            _close_quietly(new_eval)
-            raise
-        if new_eval is not None:
-            try:
-                self._worker.set_evaluator(new_eval)
-            except Exception:
-                self._worker.set_num_threads(old_walkers)
-                raise
-        self._options.search_walkers = n
-        self._warmup_dirty = True
-        if new_eval is not None:
-            self._reinstall_configured_search_path()
-        _println(
-            f"info string SearchWalkers set to {n} "
-            f"({'walker pool' if n > 1 else 'classic Gumbel path'})"
-        )
-        # The walker pool selects on raw Q and never reads c_scale/c_visit (Gumbel
-        # sigma(q) only), so switching to SearchWalkers>1 silently drops the tuned
-        # c_scale value. Surface it; SearchWalkers=1 restores the c_scale-tuned path.
         if n > 1:
-            _println(
-                "info string note: c_scale/c_visit are inactive on the walker pool; "
-                "SearchWalkers=1 uses the c_scale-tuned classic Gumbel path"
-            )
+            _println(walkers_retired_note(n, "SearchWalkers", self._worker.realized_search_path()))
+            return
+        self._unchanged("SearchWalkers", n)
 
     def _set_leaf_gather(self, value: str) -> None:
+        """`LeafGather`: accepted and echoed in the handshake; no effect (it sized
+        the walker pool's batch, which is deleted, #1786), said so."""
         n = self._parse_clamped_int(value, "LeafGather")
         if n is None:
             return
         if n == self._options.leaf_gather:
             self._unchanged("LeafGather", n)
             return
-        if self._rebuild_refused_after_fault("LeafGather"):
-            return
         self._options.leaf_gather = n
-        self._worker.set_walker_gather(n)
-        self._warmup_dirty = True
         _println(
-            f"info string LeafGather set to {n}"
-            + self._path_note(("walker",), "by the SearchWalkers>1 walker pool")
+            f"info string LeafGather set to {n} — NO EFFECT on any search path: it sized "
+            "the walker pool's batch, which is deleted (#1786)"
         )
 
     def _set_use_vl(self, value: str) -> None:
@@ -2891,7 +2830,7 @@ class Engine:
         _println(
             f"info string UseVL {'on' if enabled else 'off'} "
             f"(gather={self._options.vl_gather}; "
-            f"requires SearchWalkers=1 + 2-slot async evaluator)"
+            f"requires a 2-slot async evaluator)"
         )
 
     def _set_use_multi_gpu_pucv(self, value: str) -> None:
@@ -2912,7 +2851,7 @@ class Engine:
         if not enabled:
             had_pool = getattr(self._worker, "_pucv_pool", None) is not None
             # Size the primary for the remaining path: RPG still needs only
-            # device 0; the routing/walker path uses all devices.
+            # device 0; the routing path uses all devices.
             # Build the replacement primary BEFORE tearing the pool down: a
             # failed build leaves pool, primary and options exactly as they were.
             new_eval = None
@@ -2943,10 +2882,10 @@ class Engine:
             if self._options.search_parallel == "gumbel":
                 self._try_install_root_parallel_gumbel()
             elif had_pool:
-                # install_multi_gpu_pucv tears down walker / UseVL; restore
-                # them the same way leave-Gumbel does. Without this,
-                # gumbel → UseMultiGpuPUCV on (forces sp=pucv) → off leaves
-                # UseVL/SearchWalkers flags set but no live path materialised.
+                # install_multi_gpu_pucv tears down UseVL; restore it the same
+                # way leave-Gumbel does. Without this, gumbel → UseMultiGpuPUCV
+                # on (forces sp=pucv) → off leaves the UseVL flag set but no
+                # live path materialised.
                 self._reinstall_configured_search_path(after_leaving_gumbel=True)
             return
         n_devices = self._install_multi_gpu_pucv_pool(rebuild_primary=True)
@@ -2963,12 +2902,11 @@ class Engine:
             f"info string UseMultiGpuPUCV on "
             f"(devices={n_devices} gather={gather})"
         )
-        # Same inertness as the SearchWalkers>1 walker pool: the
-        # pool selects with plain PUCT and never reads c_scale/c_visit, so the
+        # The pool selects with plain PUCT and never reads c_scale/c_visit, so the
         # tuned Gumbel values silently stop applying while it is installed.
         _println(
             "info string note: c_scale/c_visit are inactive on the multi-GPU "
-            "PUCV pool (plain PUCT); a single device with SearchWalkers=1 restores "
+            "PUCV pool (plain PUCT); a single device restores "
             "the c_scale-tuned classic Gumbel path"
         )
 
@@ -3053,7 +2991,7 @@ class Engine:
         """Switch the multi-GPU search mode: ``gumbel`` installs the
         root-parallel Gumbel pool (>= 2 device factories required, else the
         option reverts to ``pucv``); ``pucv`` tears it down and restores the
-        UseMultiGpuPUCV / SearchWalkers / UseVL routing. Single-device configs never
+        UseMultiGpuPUCV / UseVL routing. Single-device configs never
         construct the new module — dispatch falls through to the classic
         paths untouched."""
         normalized = value.strip().lower()
@@ -3099,9 +3037,9 @@ class Engine:
         self._warmup_dirty = True
         _println("info string SearchParallel pucv")
         # Restore whichever non-RPG path is configured. install_root_parallel
-        # gumbel closed the walker pool and cleared single-thread PUCV, so
-        # leaving only clear_root_parallel_gumbel would fall through to
-        # single-thread classic Gumbel even with SearchWalkers>1 / UseVL / PUCV on.
+        # gumbel cleared single-thread PUCV, so leaving only
+        # clear_root_parallel_gumbel would fall through to single-thread
+        # classic Gumbel even with UseVL / PUCV on.
         self._reinstall_configured_search_path(after_leaving_gumbel=True)
 
     def _try_install_root_parallel_gumbel(self, *, rebuild_primary: bool = False) -> bool:
@@ -3269,11 +3207,10 @@ class Engine:
         # Rebuild every helper that CACHES the family at construction time.
         # One branch per realized path, in `realized_search_path()` order, so a
         # path cannot be reported [LIVE] with nothing here to make it so. The
-        # walker pool and the single-thread PucvChunker used to fall off the
-        # end of this chain -- `set_use_pucv(True)` early-returns when pucv is
-        # already on, and there was no walker branch at all -- so on the
-        # then-shipped default (Threads=2 -> walker) four options `searchconfig`
-        # certifies as [LIVE] could not be moved by a `setoption`.
+        # single-thread PucvChunker used to fall off the end of this chain --
+        # `set_use_pucv(True)` early-returns when pucv is already on -- so four
+        # options `searchconfig` certifies as [LIVE] could not be moved by a
+        # `setoption`.
         if self._options.search_parallel == "gumbel":
             self._reinstall_rpg_if_active(reason="CPuct")
         elif self._options.use_multi_gpu_pucv:
@@ -3285,12 +3222,12 @@ class Engine:
         self, *, after_leaving_gumbel: bool = False,
     ) -> None:
         """Reinstall the search path that ``search_parallel`` / multi-GPU /
-        SearchWalkers / UseVL currently advertise.
+        UseVL currently advertise.
 
         Used after evaluator rebuilds (MaxBatch, EvalCacheEntries) and after
         VLGather reshape so Gumbel mode is not silently dropped when
         ``set_evaluator`` clears ``_rpg_pool``. Also used when leaving Gumbel
-        so walker/PUCV come back when multi-GPU PUCV is off.
+        so PUCV comes back when multi-GPU PUCV is off.
         """
         if self._options.search_parallel == "gumbel":
             if not self._try_install_root_parallel_gumbel():
@@ -3308,9 +3245,9 @@ class Engine:
                 self._install_multi_gpu_pucv_pool()
             return
         if after_leaving_gumbel:
-            # Rebuild walker / single-thread PUCV from the options that
-            # install_root_parallel_gumbel tore down (n_walkers / _use_pucv
-            # flags survive install; only the live pool/chunker was cleared).
+            # Rebuild single-thread PUCV from the options that
+            # install_root_parallel_gumbel tore down (the _use_pucv flag
+            # survives install; only the live chunker was cleared).
             self._worker.restore_classic_search_path()
             if self._options.use_vl:
                 # Toggle so gather is applied even if _use_pucv was already True
@@ -3336,8 +3273,8 @@ class Engine:
             if self._options.use_multi_gpu_pucv:
                 # gather is a pool-construction param; reinstall without primary rebuild.
                 self._install_multi_gpu_pucv_pool()
-        # VLGather reshapes the pucv / multi-GPU / RPG per-worker batch, the
-        # same way LeafGather reshapes the walker batch — re-warm the path.
+        # VLGather reshapes the pucv / multi-GPU / RPG per-worker batch --
+        # re-warm the path.
         self._warmup_dirty = True
         _println(
             f"info string VLGather set to {n}"
@@ -3464,7 +3401,7 @@ class Engine:
     def _install_rebuilt_primary(self, new_eval: BatchEvaluator, **option_updates: int) -> None:
         """Commit ``option_updates`` and make ``new_eval`` the primary, all or nothing.
 
-        Classic path: ``set_evaluator`` builds the walker / PUCV helpers before
+        Classic path: ``set_evaluator`` builds the PUCV helper before
         it swaps, so a raise leaves the old evaluator live. Multi-GPU path: the
         pool is rebuilt from the new options FIRST and the primary swapped in
         last with the pool kept; if the pool rebuild raises, the old primary is
@@ -3492,7 +3429,6 @@ class Engine:
 
     def _rebuild_or_keep(
         self, what: str, max_batch: int, eval_cache_entries: int,
-        *, n_walkers: int | None = None,
     ) -> BatchEvaluator | None:
         """A replacement evaluator, or ``None`` with the current one kept.
 
@@ -3509,11 +3445,7 @@ class Engine:
             # Off the main thread like every other torch call here (see
             # `_on_short_lived_thread`): the factory's warm forward would give
             # the main thread a torch worker-thread team for the process's life.
-            if n_walkers is None:
-                return _on_short_lived_thread(lambda: rebuild(max_batch, eval_cache_entries))
-            return _on_short_lived_thread(
-                lambda: rebuild(max_batch, eval_cache_entries, n_walkers=n_walkers),
-            )
+            return _on_short_lived_thread(lambda: rebuild(max_batch, eval_cache_entries))
         except NameError:
             # A code defect, never a device or memory failure: keeping the last
             # good setup here would hide it as an ordinary refused rebuild.
@@ -3878,13 +3810,38 @@ class Engine:
         # After ponderhit, use the real phase's limits so finite searches emit.
         if not limits.ponder and limits.is_open_ended():
             cancel.wait()
+        # `debug on` (#1787): taken by every search that ends here (a
+        # superseded one's is dropped with its answer), printed just before
+        # the bestmove it explains.
+        chunk_line = self._take_chunk_debug_line(gen) if uci_debug_enabled() else None
   # Gate the emit: if a newer `go` has started, our result is stale
   # and the new search owns bestmove. Silently drop.
         if not self._claim_answer(gen):
-            return  # a newer go, quit, `stop`'s parked answer or the watchdog owns it
+            # A newer go, quit, `stop`'s parked answer or the watchdog owns it.
+            # The chunk line still matters (the watchdog's gos are the tail
+            # #1787 measures): stderr, marked late, never after the bestmove
+            # on stdout (review C on #1801, as #1792's shortcut line).
+            # The marker goes up front: the helper truncates long lines.
+            if chunk_line is not None:
+                _stderr_line_bounded(chunk_line.replace(
+                    "chunks ",
+                    f"chunks late=1 gen={gen} mono_ms={time.monotonic() * 1000.0:.3f} ", 1,
+                ))
+            return
         self._watchdog.disarm(gen)
         with _answer_owner():
+            if chunk_line is not None:
+                _println(chunk_line)
             self._emit_bestmove(result, gen=gen)
+
+    def _take_chunk_debug_line(self, gen: int) -> str | None:
+        """The worker's chunk line for search ``gen``, with the time its `stop`
+        arrived if it had one (`SearchWorker.take_chunk_debug_line`)."""
+        take = getattr(self._worker, "take_chunk_debug_line", None)
+        if not callable(take):
+            return None
+        line = take(stop_at=self._stop_seen.pop(gen, None))
+        return line if isinstance(line, str) else None
 
   # -- unhealthy engine: streak, boundary rebuild, strict re-check ------------
   #
@@ -4420,7 +4377,7 @@ class Engine:
         """Announce and count a published bestmove the search REFUSED to produce.
 
         Distinct from `bestmove_fallback_used` on purpose. A raise is a *fault*
-        — evaluator, walker, CUDA, OOM — and `bestmove_fallback_used` is a
+        — evaluator, pool, CUDA, OOM — and `bestmove_fallback_used` is a
         health signal whose only acceptable value is 0. A declined root is not a
         fault: `CBoard.is_game_over()` legitimately refuses claimable draws, and
         threefold is reached through the move stack, so in real match play this
@@ -4470,7 +4427,7 @@ class Engine:
         moves is already in memory and free to read. Prefer its argmax;
         ``next(iter(board.legal_moves))`` is python-chess square order —
         effectively a random move (the measured case hangs a knight), and it is
-        the terminal handler for a claimable-draw root, a walker raise, a
+        the terminal handler for a claimable-draw root, a search raise, a
         transient CUDA fault and an OOM alike.
 
         The worker's answer is re-validated here rather than trusted: a fallback
@@ -4694,8 +4651,8 @@ class Engine:
 
     def close(self) -> None:
         """Stop any running search and release the worker's evaluator. Call
-        from the UCI main loop's finally block so ``BatchCoalescingDispatcher``
-        (if active) drains its submitter before the interpreter
+        from the UCI main loop's finally block so ``CUDAOwnerDispatcher``
+        (if active) drains its owner thread before the interpreter
         tears down torch's CUDA context. A surviving search raises
         ``SearchNotQuiescent`` and retains worker ownership for a later join."""
         if self._closed:
@@ -5209,6 +5166,18 @@ def _fit_movetime_limits(args: GoArgs, limits: SearchLimits) -> SearchLimits:
     if limits.deadline_ms > latest:
         return replace(limits, deadline_ms=latest)
     return limits
+
+
+def walkers_retired_note(n: int, name: str, path: str | None = None) -> str:
+    """The one line said when `SearchWalkers` / `--walkers` asks for more than
+    one walker (#1786): accepted, run as 1. ``path`` is the search path that
+    really runs (`realized_search_path()`); None before the engine exists."""
+    where = f"path={path}" if path is not None else "no walker pool"
+    return (
+        f"info string {name} {n} accepted; running 1 walker ({where}): the "
+        "multi-walker pool is retired on one GPU (16-24x slower than 1 walker, "
+        "#1786); UseVL is the batched-PUCT path"
+    )
 
 
 def _fresh_eval_budget_s(deadline: Deadline) -> float | None:

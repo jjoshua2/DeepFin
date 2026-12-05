@@ -68,7 +68,7 @@ def usable(owner):
 @pytest.mark.parametrize("fail_drain", [False, True])
 def test_actual_factory_cache_owner_failure_and_retry(monkeypatch, cache, fail_drain):
     # Real factory construction and CPU warmup; fake only CUDA primitives.
-    factory = _make_evaluator_factory([Model()], ["cpu"], False, 1, 2)
+    factory = _make_evaluator_factory([Model()], ["cpu"])
     owner = cast(Any, factory(128, eval_cache_entries=cache))
     assert isinstance(owner, EncodedEvalCache if cache else ThreadSafeGPUDispatcher)
     dispatcher = cast(Any, owner)._inner if cache else owner

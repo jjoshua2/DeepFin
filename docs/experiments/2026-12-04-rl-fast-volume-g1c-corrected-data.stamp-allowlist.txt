@@ -1,0 +1,5 @@
+stage2_flags.sh | bare name after a G1C/ citation; the file is phase B's `~/chess-artifacts/operations/rl-deep-fast/stage2/phaseb/stage2_flags.sh` (sha-pinned in G1C/launch_g1c.sh)
+~/projects/chess-worktrees/rl-fv-g1c-<pin9> | a pattern (the pin worktree named by the first 9 hex digits of the PIN), not a path
+G1C/openings/chunk_c00..c09.txt | a range written in prose: the files are G1C/openings/chunk_c00.txt ... chunk_c09.txt (all present)
+mean_ci | a function name in contrast_v2.py, not a file
+contrast_v2 | a module name (`~/chess-artifacts/operations/rl-value-followup/common23/contrast_v2.py`), not a file under G1C/

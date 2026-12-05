@@ -29,6 +29,9 @@ from chess_anti_engine.uci.engine import Engine, EngineOptions
 from chess_anti_engine.uci.protocol import parse_command
 from chess_anti_engine.uci.search import SearchWorker
 
+# #1794: close the engine objects each test builds (tests/_thread_owners.py).
+pytestmark = pytest.mark.usefixtures("close_thread_owners")
+
 
 class _Out:
     def __init__(self) -> None:
@@ -101,8 +104,7 @@ def real(monkeypatch):
         evaluator,  # pyright: ignore[reportArgumentType]
         device="cpu",
         gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=64, add_noise=False),
-        chunk_sims=8, n_walkers=1,
-    )
+        chunk_sims=8, )
     ends: list[float] = []  # each run()'s own finish time, absolute
     real_run = worker.run
 

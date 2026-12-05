@@ -54,6 +54,7 @@ previous citation.
 | `DL/` | `~/chess-artifacts/operations/rl-g1-depth-ladder-20261204` |
 | `RD/` | `~/chess-artifacts/operations/rl-repetition-1581-20261204` |
 | `DC/` | `~/chess-artifacts/operations/rl-g1-drawrule-counterfactual-20261204` |
+| `G1C/` | `~/chess-artifacts/operations/rl-fv-g1c-20261204` |
 | `~/chess-artifacts/` | `~/chess-artifacts` |
 | `~/` | `~/` |
 

@@ -143,6 +143,24 @@ def read_manifest(stage_dir: Path) -> dict[str, Any] | None:
 # (simple_rl.reference) instead of holding rows of its own.
 COLLECT_REFERENCE = "collect_reference"
 
+# Key of a collect manifest whose rows pool several sealed collects (simple_rl.union), carried into every
+# reference collect of it, so a derived run's manifest still says its rows are pooled.
+UNION = "union"
+
+
+def refuse_mixed_rule_collect(manifest: dict[str, Any], *, where: str) -> None:
+    """Raise unless the collect's rows were all played under ONE draw-rule set.
+
+    A union of collects made under different ``repetition_draw`` / ``draw_rule``
+    sets has no single rule: its ``config.settings`` are the first source's, so a
+    reader that takes one rule from them would apply that rule to every row,
+    silently. Every such single-rule reader calls this first."""
+    rules = list((manifest.get(UNION) or {}).get("accepted_rule_sets") or [])
+    if len(rules) > 1:
+        raise ValueError(f"{where}: this collect pools rows played under several draw-rule sets {rules} (a union "
+                         "collect, or a reference to one); it has no single repetition_draw / draw_rule, and this "
+                         "reader applies one rule to every row")
+
 
 def resolve_collect_dir(collect_dir: Path) -> Path:
     """The directory holding a collect's rows: its own, or -- for a sealed

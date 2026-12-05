@@ -39,6 +39,9 @@ from chess_anti_engine.uci.search import SearchResult, SearchWorker
 from chess_anti_engine.uci.time_manager import Deadline, SearchLimits, limits_from_go
 from chess_anti_engine.uci.protocol import GoArgs
 
+# #1794: close the engine objects each test builds (tests/_thread_owners.py).
+pytestmark = pytest.mark.usefixtures("close_thread_owners")
+
 # python-chess iterates legal moves in square order, so this is what the old
 # `next(iter(board.legal_moves))` fallback plays from the start position. It is
 # a knight to the rim — the point of U2 is that it is effectively random.
@@ -105,13 +108,12 @@ class _FixedEvaluator:
         return pol, wdl
 
 
-def _worker(evaluator: Any, *, n_walkers: int = 1) -> SearchWorker:
+def _worker(evaluator: Any) -> SearchWorker:
     return SearchWorker(
         evaluator,
         device="cpu",
         gumbel_cfg=GumbelConfig(simulations=8, add_noise=False, temperature=0.0),
         chunk_sims=8,
-        n_walkers=n_walkers,
     )
 
 
@@ -240,11 +242,8 @@ def test_root_policy_bestmove_is_none_before_any_root_eval() -> None:
 
 
 @pytest.mark.parametrize(("name", "fen"), sorted(_DECLINED_ROOTS.items()))
-@pytest.mark.parametrize("n_walkers", [1, 2])
-def test_run_answers_declined_roots_without_raising(
-    name: str, fen: str, n_walkers: int,
-) -> None:
-    """Red on main at ``n_walkers=1``: ``ValueError: node_id out of range``.
+def test_run_answers_declined_roots_without_raising(name: str, fen: str) -> None:
+    """Red on main (classic path): ``ValueError: node_id out of range``.
 
     Positions with legal moves must get one of them; a 0-legal-move position
     gets the UCI null move. Both arms of the audit's U1 yardstick.
@@ -252,7 +251,7 @@ def test_run_answers_declined_roots_without_raising(
     import threading
 
     board = chess.Board(fen)
-    worker = _worker(_FixedEvaluator(), n_walkers=n_walkers)
+    worker = _worker(_FixedEvaluator())
 
     result = worker.run(
         board,
@@ -280,7 +279,7 @@ def test_declined_root_reports_zero_nodes_and_a_reason() -> None:
     import threading
 
     board = chess.Board(_DECLINED_ROOTS["fifty_move_with_legal_moves"])
-    worker = _worker(_FixedEvaluator(), n_walkers=1)
+    worker = _worker(_FixedEvaluator())
 
     result = worker.run(
         board,
@@ -309,7 +308,7 @@ def test_threefold_reached_through_the_move_stack_is_named() -> None:
     assert board.is_repetition(3)
     assert board.legal_moves.count() > 0
 
-    worker = _worker(_FixedEvaluator(), n_walkers=1)
+    worker = _worker(_FixedEvaluator())
     result = worker.run(
         board,
         stop_event=threading.Event(),
@@ -370,7 +369,7 @@ def test_a_searched_root_carries_no_declined_flag() -> None:
     import threading
 
     board = chess.Board()
-    worker = _worker(_FixedEvaluator(), n_walkers=1)
+    worker = _worker(_FixedEvaluator())
 
     result = worker.run(
         board,
@@ -384,12 +383,12 @@ def test_a_searched_root_carries_no_declined_flag() -> None:
 
 
 def test_run_on_a_mated_root_returns_immediately() -> None:
-    """0 legal moves must not burn the deadline (the walker pool used to spin
-    every walker into the terminal root and report ~35k 'nodes')."""
+    """0 legal moves must not burn the deadline (the since-deleted walker pool
+    used to spin every walker into the terminal root and report ~35k 'nodes')."""
     import threading
 
     board = chess.Board(_DECLINED_ROOTS["checkmate"])
-    worker = _worker(_FixedEvaluator(), n_walkers=2)
+    worker = _worker(_FixedEvaluator())
 
     result = worker.run(
         board,
@@ -415,7 +414,6 @@ def test_declined_root_plays_the_policy_argmax_not_the_first_legal_move(
     target = next(m for m in legal if m != legal[0])
     worker = _worker(
         _FixedEvaluator(preferred={_index(board, target): 12.0}, width=width),
-        n_walkers=1,
     )
 
     result = worker.run(

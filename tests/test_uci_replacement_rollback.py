@@ -4,8 +4,8 @@ Each case injects a build failure into one replacement route and then checks
 the two things a tournament operator would: the NEXT `go` runs a real search
 (not the unsearched fallback), and `searchconfig` reports the path that is
 actually installed, which in turn matches the options. Before build-then-swap a
-failed `set_evaluator` left the worker pointing at a CLOSED walker pool (every
-later move: "WalkerPool is closed" + fallback), and a failed multi-GPU
+failed `set_evaluator` left the worker pointing at a CLOSED helper pool (every
+later move: "pool is closed" + fallback), and a failed multi-GPU
 transition left options advertising a pool nobody had installed.
 
 CPU only: real `SearchWorker`, tiny real models, two CPU "devices" for the
@@ -26,29 +26,38 @@ from chess_anti_engine.uci.protocol import parse_command
 from chess_anti_engine.uci.search import Deadline, SearchWorker
 from tests.test_root_parallel_gumbel import _make_evaluator
 
+# #1794: close the engine objects each test builds (tests/_thread_owners.py).
+pytestmark = pytest.mark.usefixtures("close_thread_owners")
 
-def _engine(*, walkers: int = 1, multi: bool = True) -> Engine:
+
+def _engine(*, use_vl: bool = False, multi: bool = True) -> Engine:
+    """``use_vl``: install the single-evaluator PUCT chunker (path ``pucv``), the
+    classic helper a rebuild replaces now that the walker pool is deleted (#1786)."""
     worker = SearchWorker(
         _make_evaluator(max_batch=64), device="cpu",
         gumbel_cfg=GumbelConfig(
             input_extra_features="v1", simulations=32, add_noise=False, temperature=0.0,
         ),
-        chunk_sims=32, n_walkers=walkers,
+        chunk_sims=32,
     )
 
-    def rebuild(max_batch: int, _cache: int = 0, *, n_walkers: int | None = None) -> Any:
-        del n_walkers
+    def rebuild(max_batch: int, _cache: int = 0) -> Any:
         return _make_evaluator(max_batch=max_batch)
 
     def factories(_mb: int, _gather: int) -> list[Callable[[], Any]]:
         return [_make_evaluator, _make_evaluator]
 
-    return Engine(
+    engine = Engine(
         worker,
         rebuild_evaluator=rebuild,
         rebuild_multi_gpu_pucv_factories=factories if multi else None,
-        options=EngineOptions(max_batch=64, search_walkers=walkers, vl_gather=32),
+        options=EngineOptions(max_batch=64, vl_gather=32),
     )
+    if use_vl:
+        engine.dispatch(parse_command("setoption name UseVL value true"))
+        assert worker.realized_search_path() == "pucv"
+        assert worker._pucv is not None
+    return engine
 
 
 def _expected_path(options: EngineOptions) -> str:
@@ -56,8 +65,6 @@ def _expected_path(options: EngineOptions) -> str:
         return "rpg"
     if options.use_multi_gpu_pucv:
         return "pucv_pool"
-    if options.search_walkers > 1:
-        return "walker"
     return "pucv" if options.use_vl else "gumbel"
 
 
@@ -103,9 +110,6 @@ def _fail(monkeypatch, name: str, *, times: int = 1, teardown_first: bool = Fals
             if teardown_first:
                 self.clear_multi_gpu_pucv(restore_fallback=False)
                 self.clear_root_parallel_gumbel()
-                if self._walker_pool is not None:
-                    self._walker_pool.close()
-                    self._walker_pool = None
                 self._pucv = None
             raise MemoryError(f"injected {name} failure")
         return real(self, *args, **kwargs)
@@ -128,57 +132,48 @@ def make_engine():
         engine.close()
 
 
-def test_failed_max_batch_rebuild_keeps_the_live_walker_pool(make_engine, monkeypatch, capsys) -> None:
-    """The reviewer's repro: walkers=2, MaxBatch, walker-pool build fails."""
-    engine = make_engine(walkers=2)
-    pool = engine._worker._walker_pool
-    calls = _fail(monkeypatch, "_build_walker_pool")
+def test_failed_max_batch_rebuild_keeps_the_live_chunker(make_engine, monkeypatch, capsys) -> None:
+    """The reviewer's repro (then on the walker pool): MaxBatch, the helper build fails."""
+    engine = make_engine(use_vl=True)
+    chunker = engine._worker._pucv
+    calls = _fail(monkeypatch, "_build_pucv")
     engine.dispatch(parse_command("setoption name MaxBatch value 128"))
     assert calls[0] == 1
-    assert engine._worker._walker_pool is pool
+    assert engine._worker._pucv is chunker
     assert engine._options.max_batch == 64
     out = capsys.readouterr().out
-    assert "previous configuration kept: path=walker" in out
-    assert _assert_searches_and_reports_truthfully(engine, capsys) == "walker"
+    assert "previous configuration kept: path=pucv" in out
+    assert _assert_searches_and_reports_truthfully(engine, capsys) == "pucv"
 
 
 def test_failed_eval_cache_rebuild_keeps_the_previous_setup(make_engine, monkeypatch, capsys) -> None:
-    engine = make_engine(walkers=2)
-    _fail(monkeypatch, "_build_walker_pool")
+    engine = make_engine(use_vl=True)
+    _fail(monkeypatch, "_build_pucv")
     engine.dispatch(parse_command("setoption name EvalCacheEntries value 128"))
     assert engine._options.eval_cache_entries == 0
     assert engine._worker._eval_cache_entries == 0
-    assert _assert_searches_and_reports_truthfully(engine, capsys) == "walker"
-
-
-def test_failed_search_walkers_tier_cross_keeps_the_previous_setup(make_engine, monkeypatch, capsys) -> None:
-    engine = make_engine(walkers=1)
-    _fail(monkeypatch, "_build_walker_pool")
-    engine.dispatch(parse_command("setoption name SearchWalkers value 2"))
-    assert engine._options.search_walkers == 1
-    assert engine._worker._n_walkers == 1
-    assert _assert_searches_and_reports_truthfully(engine, capsys) == "gumbel"
+    assert _assert_searches_and_reports_truthfully(engine, capsys) == "pucv"
 
 
 def test_failed_pucv_pool_install_keeps_the_old_primary(make_engine, monkeypatch, capsys) -> None:
-    engine = make_engine(walkers=2)
+    engine = make_engine(use_vl=True)
     primary = engine._worker._evaluator
     _fail(monkeypatch, "install_multi_gpu_pucv", teardown_first=True)
     engine.dispatch(parse_command("setoption name UseMultiGpuPUCV value true"))
     assert engine._worker._evaluator is primary
     assert engine._options.use_multi_gpu_pucv is False
-    assert "previous configuration kept: path=walker" in capsys.readouterr().out
-    assert _assert_searches_and_reports_truthfully(engine, capsys) == "walker"
+    assert "previous configuration kept: path=pucv" in capsys.readouterr().out
+    assert _assert_searches_and_reports_truthfully(engine, capsys) == "pucv"
 
 
 def test_failed_rpg_install_restores_the_classic_path(make_engine, monkeypatch, capsys) -> None:
-    engine = make_engine(walkers=2)
+    engine = make_engine(use_vl=True)
     primary = engine._worker._evaluator
     _fail(monkeypatch, "install_root_parallel_gumbel", teardown_first=True)
     engine.dispatch(parse_command("setoption name SearchParallel value gumbel"))
     assert engine._worker._evaluator is primary
     assert engine._options.search_parallel == "pucv"
-    assert _assert_searches_and_reports_truthfully(engine, capsys) == "walker"
+    assert _assert_searches_and_reports_truthfully(engine, capsys) == "pucv"
 
 
 def test_failed_primary_build_when_leaving_rpg_keeps_rpg(make_engine, capsys) -> None:
@@ -216,9 +211,9 @@ def test_failed_primary_build_when_leaving_pucv_pool_keeps_the_pool(make_engine,
 
 def test_failed_swap_when_leaving_pucv_pool_reinstalls_the_pool(make_engine, monkeypatch, capsys) -> None:
     """The primary built, but its helpers did not: options and pool come back."""
-    engine = make_engine(walkers=2)
+    engine = make_engine(use_vl=True)
     engine.dispatch(parse_command("setoption name UseMultiGpuPUCV value true"))
-    _fail(monkeypatch, "_build_walker_pool", times=2)  # restore + set_evaluator
+    _fail(monkeypatch, "_build_pucv", times=2)  # restore + set_evaluator
     engine.dispatch(parse_command("setoption name UseMultiGpuPUCV value false"))
     assert engine._options.use_multi_gpu_pucv is True
     assert "previous configuration kept: path=pucv_pool" in capsys.readouterr().out
@@ -256,18 +251,12 @@ def test_unrestorable_pool_falls_back_to_a_consistent_single_evaluator_path(make
 
 # --- PUCT-family / VLossWeight / UseVL / LeafGather routes (round 3) ----------
 #
-# These rebuilt the walker pool / PucvChunker close-then-build, and wrote the new
-# value into worker state (`_cfg`, `_use_pucv`, `_vloss_weight`) BEFORE the build,
-# outside the `EngineOptions` snapshot: a failed `setoption CPuct 2.5` left options
-# at 1.75, the worker config at 2.5 and the walker pool CLOSED.
-
-
-def _search_engine(*, walkers: int, use_vl: bool = False) -> Engine:
-    engine = _engine(walkers=walkers, multi=False)
-    if use_vl:
-        engine.dispatch(parse_command("setoption name UseVL value true"))
-        assert engine._worker.realized_search_path() == "pucv"
-    return engine
+# These rebuilt the (since deleted, #1786) walker pool / PucvChunker
+# close-then-build, and wrote the new value into worker state (`_cfg`,
+# `_use_pucv`, `_vloss_weight`) BEFORE the build, outside the `EngineOptions`
+# snapshot: a failed `setoption CPuct 2.5` left options at 1.75, the worker
+# config at 2.5 and the helper CLOSED. The PucvChunker is the classic helper
+# left to rebuild.
 
 
 @pytest.mark.parametrize(("option", "field", "value"), [
@@ -276,22 +265,16 @@ def _search_engine(*, walkers: int, use_vl: bool = False) -> Engine:
     ("CPuctBase", "cpuct_base", "20000"),
     ("FpuReduction", "fpu_reduction", "0.7"),
 ])
-@pytest.mark.parametrize(("walkers", "use_vl", "builder"), [
-    (2, False, "_build_walker_pool"),
-    (1, True, "_build_pucv"),
-])
 def test_failed_puct_family_rebuild_keeps_options_worker_config_and_helpers(
-    make_engine, monkeypatch, capsys, option, field, value, walkers, use_vl, builder,
+    make_engine, monkeypatch, capsys, option, field, value,
 ) -> None:
-    engine = make_engine(walkers=walkers, multi=False)
-    if use_vl:
-        engine.dispatch(parse_command("setoption name UseVL value true"))
+    engine = make_engine(use_vl=True, multi=False)
     worker = engine._worker
     path = worker.realized_search_path()
-    pool, pucv = worker._walker_pool, worker._pucv
+    pucv = worker._pucv
     before_opt = engine._options.search_value(field)
     before_cfg = getattr(worker._cfg, field)
-    calls = _fail(monkeypatch, builder)
+    calls = _fail(monkeypatch, "_build_pucv")
     capsys.readouterr()
     engine.dispatch(parse_command(f"setoption name {option} value {value}"))
     assert calls[0] >= 1
@@ -300,30 +283,26 @@ def test_failed_puct_family_rebuild_keeps_options_worker_config_and_helpers(
     # The live descent object (whatever the rollback left installed) carries the
     # restored value, and nothing installed is closed.
     assert worker._puct_descent_values()[field] == pytest.approx(before_cfg)
-    assert (worker._walker_pool is None) == (pool is None)
-    assert (worker._pucv is None) == (pucv is None)
-    if worker._walker_pool is not None:
-        assert not worker._walker_pool.closed
+    assert (worker._pucv is None) == (pucv is None)  # rebuilt from restored state, not dropped
     assert f"previous configuration kept: path={path}" in capsys.readouterr().out
     assert _assert_searches_and_reports_truthfully(engine, capsys) == path
 
 
-def test_failed_vloss_weight_rebuild_keeps_the_live_walker_pool(make_engine, monkeypatch, capsys) -> None:
-    engine = make_engine(walkers=2, multi=False)
-    pool = engine._worker._walker_pool
+def test_failed_vloss_weight_rebuild_keeps_the_live_chunker(make_engine, monkeypatch, capsys) -> None:
+    engine = make_engine(use_vl=True, multi=False)
+    chunker = engine._worker._pucv
     before = engine._worker._vloss_weight
-    _fail(monkeypatch, "_build_walker_pool")
+    _fail(monkeypatch, "_build_pucv")
     engine.dispatch(parse_command(f"setoption name VLossWeight value {before + 3}"))
     assert engine._worker._vloss_weight == before
-    assert engine._worker._walker_pool is pool
-    assert not pool.closed
-    assert _assert_searches_and_reports_truthfully(engine, capsys) == "walker"
+    assert engine._worker._pucv is chunker
+    assert _assert_searches_and_reports_truthfully(engine, capsys) == "pucv"
 
 
 def test_failed_use_vl_does_not_leave_the_pucv_flags_set(make_engine, monkeypatch, capsys) -> None:
     """Before: `_use_pucv` stayed True, the rollback rebuilt PUCV, and the game
     was searched with untuned PUCT while options said UseVL=false."""
-    engine = make_engine(walkers=1, multi=False)
+    engine = make_engine(multi=False)
     _fail(monkeypatch, "_build_pucv")
     engine.dispatch(parse_command("setoption name UseVL value true"))
     assert engine._options.use_vl is False
@@ -332,60 +311,41 @@ def test_failed_use_vl_does_not_leave_the_pucv_flags_set(make_engine, monkeypatc
     assert _assert_searches_and_reports_truthfully(engine, capsys) == "gumbel"
 
 
-def test_failed_leaf_gather_keeps_the_previous_gather(make_engine, monkeypatch, capsys) -> None:
-    engine = make_engine(walkers=2, multi=False)
-    gather = engine._worker._walker_gather
-    option = engine._options.leaf_gather
-    assert option != 4
-    pool = engine._worker._walker_pool
-    _fail(monkeypatch, "_build_walker_pool")
-    engine.dispatch(parse_command("setoption name LeafGather value 4"))
-    assert engine._options.leaf_gather == option
-    assert engine._worker._walker_gather == gather
-    assert engine._worker._walker_pool is pool
-    assert _assert_searches_and_reports_truthfully(engine, capsys) == "walker"
-
-
 @pytest.mark.parametrize(("setter", "arg", "field"), [
-    ("set_walker_gather", 4, "_walker_gather"),
     ("set_vloss_weight", 9, "_vloss_weight"),
-    ("set_num_threads", 3, "_n_walkers"),
     ("rebuild_puct_helpers", None, None),
 ])
 def test_worker_setters_build_before_they_swap(monkeypatch, setter, arg, field) -> None:
     """Setter level, so the transaction's own restore cannot mask a setter that
-    forgets to revert (the reviewer's surviving `set_walker_gather` mutant)."""
-    engine = _engine(walkers=2, multi=False)
+    forgets to revert (the reviewer's surviving mutant, then on a walker setter)."""
+    engine = _engine(use_vl=True, multi=False)
     try:
         worker = engine._worker
-        pool = worker._walker_pool
-        assert pool is not None
+        chunker = worker._pucv
+        assert chunker is not None
         before = getattr(worker, field) if field else None
-        _fail(monkeypatch, "_build_walker_pool")
+        _fail(monkeypatch, "_build_pucv")
         with pytest.raises(MemoryError):
             getattr(worker, setter)(*(() if arg is None else (arg,)))
-        assert worker._walker_pool is pool
-        assert not pool.closed
+        assert worker._pucv is chunker
         if field:
             assert getattr(worker, field) == before
     finally:
         engine.close()
 
 
-def test_a_closed_walker_pool_counts_as_missing(make_engine) -> None:
-    engine = make_engine(walkers=2, multi=False)
+def test_a_dropped_chunker_counts_as_missing(make_engine) -> None:
+    engine = make_engine(use_vl=True, multi=False)
     worker = engine._worker
     assert worker.classic_helpers_missing() is False
-    pool = worker._walker_pool
-    assert pool is not None
-    pool.close()
+    worker._pucv = None
     assert worker.classic_helpers_missing() is True
 
 
 def test_a_setoption_that_leaves_options_and_path_disagreeing_falls_back(make_engine, monkeypatch, capsys) -> None:
     """Invariant on SUCCESS too: a handler that 'succeeds' while the realized
     path differs from what the options name lands on the last resort, loudly."""
-    engine = make_engine(walkers=1, multi=False)
+    engine = make_engine(multi=False)
 
     def desync(self, _value):
         self._worker.set_use_pucv(True)  # path changes, options do not
@@ -403,10 +363,10 @@ def test_a_setoption_that_leaves_options_and_path_disagreeing_falls_back(make_en
 def test_rollback_after_a_completed_helper_swap_rebuilds_from_restored_state(
     make_engine, monkeypatch, capsys,
 ) -> None:
-    """VLossWeight rebuilt the walker pool (new weight baked in), THEN a later
-    step raised: restoring the worker field alone would leave the live pool on
+    """VLossWeight rebuilt the chunker (new weight baked in), THEN a later
+    step raised: restoring the worker field alone would leave the live chunker on
     the failed value. The transaction rebuilds helpers from the restored state."""
-    engine = make_engine(walkers=2, multi=False)
+    engine = make_engine(use_vl=True, multi=False)
     before = engine._worker._vloss_weight
 
     def boom(*_a, **_kw):
@@ -416,15 +376,15 @@ def test_rollback_after_a_completed_helper_swap_rebuilds_from_restored_state(
     engine.dispatch(parse_command(f"setoption name VLossWeight value {before + 5}"))
     worker = engine._worker
     assert worker._vloss_weight == before
-    pool = worker._walker_pool
-    assert pool is not None
-    assert pool._cfg.vloss_weight == before  # the LIVE pool, not just the field
-    assert "previous configuration kept: path=walker" in capsys.readouterr().out
-    assert _assert_searches_and_reports_truthfully(engine, capsys) == "walker"
+    chunker = worker._pucv
+    assert chunker is not None
+    assert chunker._vloss == before  # the LIVE chunker, not just the field
+    assert "previous configuration kept: path=pucv" in capsys.readouterr().out
+    assert _assert_searches_and_reports_truthfully(engine, capsys) == "pucv"
 
 
 def test_set_use_pucv_sets_its_flags_only_after_the_build(monkeypatch) -> None:
-    engine = _engine(walkers=1, multi=False)
+    engine = _engine(multi=False)
     try:
         worker = engine._worker
         _fail(monkeypatch, "_build_pucv")
@@ -440,7 +400,7 @@ def test_set_use_pucv_sets_its_flags_only_after_the_build(monkeypatch) -> None:
 def test_a_rollback_that_leaves_the_wrong_path_falls_back_loudly(make_engine, monkeypatch, capsys) -> None:
     """The invariant also gates the ROLLBACK: a restore that 'succeeds' while
     the realized path still disagrees with the options is not 'kept'."""
-    engine = make_engine(walkers=1, multi=False)
+    engine = make_engine(multi=False)
 
     def desync_then_fail(self, _value):
         self._worker.set_use_pucv(True)
@@ -495,7 +455,7 @@ def test_restored_hash_cap_resyncs_the_live_tree_growth_step() -> None:
 
 
 def test_health_rebuild_restores_the_pool_after_a_failed_install(make_engine, monkeypatch, capsys) -> None:
-    engine = make_engine(walkers=1, multi=True)
+    engine = make_engine(multi=True)
     engine.dispatch(parse_command("setoption name UseMultiGpuPUCV value true"))
     assert engine._worker.realized_search_path() == "pucv_pool"
     engine._mark_unhealthy("test")
@@ -514,7 +474,7 @@ def test_health_rebuild_restores_the_pool_after_a_failed_install(make_engine, mo
 
 
 def test_health_rebuild_that_cannot_restore_the_pool_says_degraded(make_engine, monkeypatch, capsys) -> None:
-    engine = make_engine(walkers=1, multi=True)
+    engine = make_engine(multi=True)
     engine.dispatch(parse_command("setoption name UseMultiGpuPUCV value true"))
     engine._mark_unhealthy("test")
     _fail(monkeypatch, "install_multi_gpu_pucv", times=99, teardown_first=True)

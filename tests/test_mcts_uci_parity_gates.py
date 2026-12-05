@@ -447,7 +447,7 @@ def test_uci_gumbel_chunk_threads_terminal_shortcut_gate_to_c(
     assert seen_flags == [False]
 
 
-def test_uci_searchmoves_uses_filtered_gumbel_path_with_walkers(
+def test_uci_searchmoves_runs_the_filtered_gumbel_chunk(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     board = chess.Board()
@@ -457,7 +457,6 @@ def test_uci_searchmoves_uses_filtered_gumbel_path_with_walkers(
         _ZeroEvaluator(),
         device="cpu",
         chunk_sims=4,
-        n_walkers=2,
         gumbel_cfg=GumbelConfig(simulations=4, topk=4, temperature=1.0, add_noise=True),
     )
 
@@ -466,12 +465,7 @@ def test_uci_searchmoves_uses_filtered_gumbel_path_with_walkers(
             calls.append(("gumbel", args, kwargs))
             return 0.25
 
-        def fake_walker(*args: Any, **kwargs: Any) -> float:
-            calls.append(("walker", args, kwargs))
-            return -0.25
-
         monkeypatch.setattr(worker, "_run_gumbel_chunk", fake_gumbel)
-        monkeypatch.setattr(worker, "_run_walker_chunk", fake_walker)
 
         value, completed = worker._run_one_chunk(
             4,
@@ -518,8 +512,7 @@ def _abandon_route_worker(monkeypatch: pytest.MonkeyPatch) -> tuple[SearchWorker
     """A worker whose classic Gumbel chunk is a spy recording its kwargs."""
     calls: list[dict[str, Any]] = []
     worker = SearchWorker(
-        _ZeroEvaluator(), device="cpu", chunk_sims=4, n_walkers=1,
-        gumbel_cfg=GumbelConfig(simulations=4, topk=4, temperature=0.0, add_noise=False),
+        _ZeroEvaluator(), device="cpu", chunk_sims=4, gumbel_cfg=GumbelConfig(simulations=4, topk=4, temperature=0.0, add_noise=False),
     )
 
     def fake_gumbel(*_args: Any, **kwargs: Any) -> float:
@@ -598,9 +591,7 @@ def test_uci_build_engine_threads_policy_encoding_into_gumbel_config() -> None:
         primary_device="cpu",
         chunk_sims=4,
         topk=4,
-        n_walkers=1,
         vloss_weight=1,
-        walker_gather=1,
         pucv_vloss_mode=0,
         max_batch=64,
         vl_gather=64,

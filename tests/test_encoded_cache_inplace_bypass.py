@@ -46,8 +46,8 @@ def tiny_model() -> torch.nn.Module:
 def _single_walker_evaluator(
     model: torch.nn.Module, cache_entries: int, max_batch: int = 64,
 ) -> Any:
-    # coalesce=False, n_walkers=1: the chain that used to bypass the cache.
-    factory = _make_evaluator_factory([model], ["cpu"], False, 1, 1)
+    # The classic chain: the one that used to bypass the cache.
+    factory = _make_evaluator_factory([model], ["cpu"])
     return factory(max_batch, eval_cache_entries=cache_entries)
 
 
