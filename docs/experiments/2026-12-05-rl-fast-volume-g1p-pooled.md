@@ -180,7 +180,8 @@ files, never re-plays.
 
 **Readout:**
 `python G1P/readout_g1p.py G1P/run/reads/arenas --g1p G1P/run/G1p_baked.pt --best "$BEST" --other "$OTHER" --sl
-~/chess-artifacts/operations/rl-run1-pilot/sl_base.pt --out G1P/run/reads/readout.json` — G1c's `readout_g1c.py` with
+~/chess-artifacts/operations/rl-run1-pilot/sl_base.pt --openings-sums G1C/SHA256SUMS --out
+G1P/run/reads/readout.json` — G1c's `readout_g1c.py` with
 the legs renamed and the co-primary rule below: the same estimator imports, pinned `contrast_v.py` sha256
 `2be3fee98c14…` and `contrast_v2.py` sha256 `ab514cae5450…` (`contrast_v.py` in
 `~/chess-artifacts/operations/rl-value-followup/`, `contrast_v2.py` in its `common23/` directory),
@@ -372,9 +373,11 @@ any state; their children inherit it. Then `launch_g1p.sh` refuses (83) while a 
 `launch_g1p.sh`.
 
 **Operator notes.**
-- A train, panel, fit or arena step needs the card at ≤ 3,894 MiB used and < 10 % busy when it starts: that is the
-  pin's own gate (`utils/gpu_gate.py`, no `GPU_IDLE_BASELINE` file today), whatever baseline was released to the
-  bank's guard. A refusal there loses nothing; relaunch when the card reads below both.
+- The pin's own gate (`utils/gpu_gate.py`, no `GPU_IDLE_BASELINE` file today) is ≤ 3,894 MiB used and < 10 % busy;
+  the train step and every arena call it when they start, whatever baseline was released to the bank's guard. The
+  panel and fit steps do not call it: they start under the bank's guard only. The reads launcher additionally
+  requires ≤ 5 % busy before each seat. The operator's rule is the stricter one throughout: start any GPU step only
+  with the card below 3,894 MiB and idle. A refusal there loses nothing; relaunch when the card reads below both.
 - GO files are compared byte for byte (the text, at most one final newline). Before writing one, run
   `sha256sum -c SHA256SUMS.launchers` in the bank; each launcher also refuses unless its own sha256 is listed there.
 - `CHESS_ANTI_ENGINE_LIVE_CONFIG` set in the environment is refused (it would replace the pin's in-tree config).
@@ -494,33 +497,52 @@ Decided on 2026-12-05 by the coordinator as the owner's delegate, before `fits_1
 has been made; G1p has not launched). The owner is informed and may overrule at any time before the bake.
 
 G1p's `bounds_1` uses G1's anchor, the L3 fit `rl-lr-reraise/run/fits_L3/recal_final.json`, whose box is T [0.3965,
-1.5882], b [−0.8387, +0.4193]. G1 itself missed this box on b only (`recal_2335` b +0.6097, `recal_final` b +0.5100;
-T inside; R2 passed), and that miss was disposed of by fast-volume Amendment 2 (#1669). G1c's record registers the
-same disposition for G1c (its Amendment 2).
+1.5882], b [−0.8387, +0.4193]. G1 itself missed this box on b only, at all three fits (`recal_2335` b +0.6097,
+`recal_4670` = `recal_final` b +0.5100; T inside; R2 passed), and that miss was disposed of by fast-volume Amendment 2
+(#1669). G1c's record registers the same disposition for G1c (its Amendment 2, tightened by its Amendment 2a).
 
 **Why G1p is expected to miss the same way: a prediction, not evidence.** The miss is a draw offset: a generation
 trained with outcome-only value on these pools fits a larger draw bias against the SL base than the L3 anchor's box
 allows. G1 showed it; G1c is expected to (same recipe, same volume); G1p trains the same recipe on the union of the
 two pools. No G1p or G1c fit exists when this is written, so this is an expectation about a number not yet seen.
 
-**The qualifying pattern, exactly** (the same as G1c's Amendment 2). It qualifies only if, in G1p's
-`recal_bounds.json`:
-- the only failed checks are R1 entries;
-- every failed R1 entry has T inside `R1_box.T` AND +0.4193 < b ≤ +0.7460 (the cap is G1's worst b, +0.6097, plus the
-  R2 tolerance 0.1363);
-- R2 `ok` is true;
-- the anchor block is usable and is G1's (the same file, T 0.6296, b −0.4193).
+**The qualifying pattern, exactly** (G1's historical miss and nothing wider). It qualifies only if ALL of these
+hold in G1p's `run/recal_bounds.json` and `run/fits_G1p/`:
+1. The bounds receipt is complete: `run/bounds_1.exit` reads exit 1; `recal_bounds.json` parses, its top-level `ok` is
+   false, and its `R1` block has exactly the three planned fits — the halfway snapshot, the end snapshot (the plan's
+   two `snapshot_updates`) and `recal_final` — each with finite T and b equal to the `T`, `b` of its
+   `fits_G1p/recal_*.json`.
+2. All three fail R1, and each fails solely on the upper b bound: T inside `R1_box.T`, and
+   0.41933382749557485 < b ≤ 0.7460166667051213. The lower number is the box's actual upper edge `R1_box.b[1]`. The
+   cap is G1's halfway b plus the R2 bound G1 was judged with, 0.6096786439418794 + 0.13633802276324186, both read
+   from `FV/run/recal_bounds_G1.json` [`a96c33af`].
+3. The end-snapshot and final fits have equal parameters (the same T and the same b), as G1's did.
+4. R2 `ok` is true and its `against` is the planned halfway fit.
+5. The anchor block is `usable` and is G1's: the file `rl-lr-reraise/run/fits_L3/recal_final.json` with sha256
+   `9f862be466d2959d76de5208c1305412055a0fbe2fdc53c7ec028d0959941c21` (T 0.629648843822514,
+   b −0.41933382749557485).
 
-**Disposition if it qualifies.**
-- Bake G1p with its own final fit (`fits_G1p/recal_final.json["cli"]`). Every threshold, the anchor and the reads are
-  unchanged.
-- It is applied by hand, not by the launcher: `bounds_1` exits non-zero and writes `HOLD_RECAL`, and the launcher
-  stops before the bake. The miss is kept as `bounds_1.exit.r1miss` with `HOLD_RECAL` and the bounds JSON beside it;
-  `bounds_1.exit` is then written reading 0 with a reference to this amendment, and the launcher is relaunched.
-- The readout reports G1p's final T and b next to G1's (0.5914, +0.5100) and G1c's.
+G1 itself is the pattern (`recal_bounds_G1.json`): `recal_2335` T 0.5765405172414996, b 0.6096786439418794;
+`recal_4670` and `recal_final` both T 0.5914348960047238, b 0.5100100994110106; all three R1 `ok` false; R2 against
+`recal_2335` ok (|Δ ln T| 0.0255, |Δb| 0.0997, bound 0.1363); `FV/run/bounds_1.exit.r1miss` [`5b9f863b`] reads exit 1.
 
-**Anything else is a hold for the owner:** T outside its box, b below the box, b above the +0.7460 cap, an R2 miss, or
-an unusable or different anchor.
+**Disposition if it qualifies.** The launcher never applies it: `bounds_1` exits 1, writes `HOLD_RECAL`, and the
+launcher stops before the bake. The coordinator — not the author of the launcher, not an agent — then, by hand, in
+`run/`:
+- copies `bounds_1.exit` to `bounds_1.exit.r1miss` and renames `HOLD_RECAL` to `bounds_1.HOLD_RECAL.r1miss` (kept, and
+  outside the `HOLD_*` names the launcher refuses on); `recal_bounds.json` stays where it is;
+- writes `bounds_1.exit` as the one line `0 <ISO time> coordinator decision: Amendment 1, PR #1817`;
+- records T and b of the three fits, read from `fits_G1p/recal_*.json`, in the handoff log and in the verdict record
+  (the stamped readout does not emit T or b; that is where they are read);
+- relaunches through the same launcher, which bakes G1p with its own final fit (`fits_G1p/recal_final.json["cli"]`).
+Every threshold, the anchor and the reads are unchanged.
+
+**Anything outside the pattern is a hold for the owner**, unchanged: a T outside its box, a b below the box or above
+the cap, fewer than all three fits missing, end and final fits that differ, an R2 miss, an R2 against another fit, an
+unusable or different anchor, an incomplete receipt.
+
+This text replaces the first wording of this amendment (which allowed any subset of R1 entries to miss, a rounded cap
+and an anchor named but not bound by digest) before any G1p fit exists. It is the same text as G1c's Amendment 2a.
 
 ## Independent review of the bank (2026-12-05) and the re-stamp
 

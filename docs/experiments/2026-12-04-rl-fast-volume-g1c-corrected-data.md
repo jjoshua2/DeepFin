@@ -688,3 +688,53 @@ the generation's own fit. G1c will very probably miss in the same way.
 
 **Anything else is a hold for the owner:** T outside its box, b below the box, b above the +0.7460 cap, an R2 miss, or
 an unusable or different anchor. Whatever the pattern, no exit marker is written by the author.
+
+## Amendment 2a (2026-12-05) — tightening of Amendment 2, registered before any G1c fit exists
+
+Decided on 2026-12-05 (≈ 15:15 local) by the coordinator as the owner's delegate, before any G1c fit exists: G1c's
+`fits_1` has not started (there is no `fits_1.started`, no `fits_G1c/` and no `recal_bounds.json` in G1c's run
+directory when this is written). The owner is informed and may overrule at any time before the bake.
+
+Amendment 2a only NARROWS the cases in which Amendment 2's exception applies: every result that qualifies under 2a
+qualified under 2, and the reverse is not true. It therefore cannot be used to rescue a result. It was prompted by the
+independent review of the G1p bank (#1817), which found Amendment 2's wording wider than the pattern G1 showed:
+"every failed R1 entry" allowed any subset of the fits to miss; the end and final fits were not required to agree; R2
+was not tied to the halfway fit; the anchor was named but not bound by digest; the box edge and the cap were rounded;
+a complete receipt was not required; and who writes the exit marker, and where T and b are reported, was left open.
+Amendment 2's sentence "The readout reports G1c's final T and b" is corrected below: the stamped readout does not
+emit them.
+
+**The qualifying pattern, exactly** (G1's historical miss and nothing wider). It qualifies only if ALL of these
+hold in G1c's `run/recal_bounds.json` and `run/fits_G1c/`:
+1. The bounds receipt is complete: `run/bounds_1.exit` reads exit 1; `recal_bounds.json` parses, its top-level `ok` is
+   false, and its `R1` block has exactly the three planned fits — the halfway snapshot, the end snapshot (the plan's
+   two `snapshot_updates`) and `recal_final` — each with finite T and b equal to the `T`, `b` of its
+   `fits_G1c/recal_*.json`.
+2. All three fail R1, and each fails solely on the upper b bound: T inside `R1_box.T`, and
+   0.41933382749557485 < b ≤ 0.7460166667051213. The lower number is the box's actual upper edge `R1_box.b[1]`. The
+   cap is G1's halfway b plus the R2 bound G1 was judged with, 0.6096786439418794 + 0.13633802276324186, both read
+   from `FV/run/recal_bounds_G1.json` [`a96c33af`].
+3. The end-snapshot and final fits have equal parameters (the same T and the same b), as G1's did.
+4. R2 `ok` is true and its `against` is the planned halfway fit.
+5. The anchor block is `usable` and is G1's: the file `rl-lr-reraise/run/fits_L3/recal_final.json` with sha256
+   `9f862be466d2959d76de5208c1305412055a0fbe2fdc53c7ec028d0959941c21` (T 0.629648843822514,
+   b −0.41933382749557485).
+
+G1 itself is the pattern (`recal_bounds_G1.json`): `recal_2335` T 0.5765405172414996, b 0.6096786439418794;
+`recal_4670` and `recal_final` both T 0.5914348960047238, b 0.5100100994110106; all three R1 `ok` false; R2 against
+`recal_2335` ok (|Δ ln T| 0.0255, |Δb| 0.0997, bound 0.1363); `FV/run/bounds_1.exit.r1miss` [`5b9f863b`] reads exit 1.
+
+**Disposition if it qualifies.** The launcher never applies it: `bounds_1` exits 1, writes `HOLD_RECAL`, and the
+launcher stops before the bake. The coordinator — not the author of the launcher, not an agent — then, by hand, in
+`run/`:
+- copies `bounds_1.exit` to `bounds_1.exit.r1miss` and renames `HOLD_RECAL` to `bounds_1.HOLD_RECAL.r1miss` (kept, and
+  outside the `HOLD_*` names the launcher refuses on); `recal_bounds.json` stays where it is;
+- writes `bounds_1.exit` as the one line `0 <ISO time> coordinator decision: Amendment 2a, PR #1817`;
+- records T and b of the three fits, read from `fits_G1c/recal_*.json`, in the handoff log and in the verdict record
+  (the stamped readout does not emit T or b; that is where they are read);
+- relaunches through the same launcher, which bakes G1c with its own final fit (`fits_G1c/recal_final.json["cli"]`).
+Every threshold, the anchor and the reads are unchanged.
+
+**Anything outside the pattern is a hold for the owner**, unchanged: a T outside its box, a b below the box or above
+the cap, fewer than all three fits missing, end and final fits that differ, an R2 miss, an R2 against another fit, an
+unusable or different anchor, an incomplete receipt.
