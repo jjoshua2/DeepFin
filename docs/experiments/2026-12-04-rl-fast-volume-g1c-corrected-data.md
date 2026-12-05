@@ -381,8 +381,8 @@ informed and may overrule.
   can stop the reads inside it. Rule, fixed here before any read: the leg's complete chunk prefix is read as it
   stands (whole chunks only, both seats of each), and its realised half-width is stated beside the estimate. If
   fewer than 5 chunks of p64 completed, the leg is **unread, insufficient evidence**: the verdict then cannot be
-  BETTER or EQUIVALENT (both need p64), it is WORSE only if p256 alone has UB95 < 0, and otherwise NOT RESOLVED,
-  which pools. The sealed `readout_g1c.py` reads a leg only at its registered chunk count, so a prefix read is made
+  BETTER, PARTIAL or EQUIVALENT (each needs p64 read: PARTIAL names one count against the other), it is WORSE only
+  if p256 alone has UB95 < 0, and otherwise NOT RESOLVED, which pools. The sealed `readout_g1c.py` reads a leg only at its registered chunk count, so a prefix read is made
   by hand with the same pinned estimator and stated as such. `G1P/best_parent.py` refuses a readout without
   `E.p64`: with p64 unread, G1p's better parent and trigger need the coordinator's dated decision, not a default.
 - **Conjunction power (p64 at either size).** With SE 2.55 at 256 sims and, at 64 sims, SE 2.82 for 8,000 games or

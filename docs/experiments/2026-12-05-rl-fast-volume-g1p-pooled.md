@@ -329,9 +329,10 @@ launcher refuses the same set plus `launch_g1p.sh`.
    `a7c6210a8`. The pin is set: main at `a7c6210a8`. The small #1804 follow-up (a union's cap check judges each source on
    its own recorded cap and request; PR #1814, open when this text was written) is not a reason to move it: it only
    changes the answer for sources whose game counts differ enough to change the leaf request. G1's retarget manifest
-   records 317,000 games at concurrency 128 and topk 16, a request of 2,048 leaves against a realised cap of 4,096;
-   G1c's collect runs with the same three values (its manifest is not sealed yet), and `ckcap` requires 4096 = 4096
-   on each source before anything is pooled. Moving the pin would need the bank re-stamped and the dry chain re-run,
+   records 317,000 games at concurrency 128 and topk 16, with `leaf_rows_required` 4096 = `eval_max_batch_realised`
+   4096 (the request equals the realised cap, as precondition 4 states); G1c's collect runs with the same three
+   values (its manifest is not sealed yet), and `ckcap` requires 4096 = 4096 on each source before anything is
+   pooled. Moving the pin would need the bank re-stamped and the dry chain re-run,
    and is the coordinator's decision. Extensions are built by the production interpreter; the
    `simple_rl` diff since G1c's pin is banked as `G1P/prelaunch/diffstat_simple_rl_67626f7c5_a7c6210a8.txt`.
 2. G1c's verdict read (p256 and p64, G1c Amendment 3) and the trigger above fires: checked by the launcher itself
@@ -380,6 +381,10 @@ launcher refuses the same set plus `launch_g1p.sh`.
      `G1P/rehearsal/glue.tsv` [`e7c2b691`],
      `G1P/rehearsal/glue_cap.tsv` [`fe0b39e8`],
      `G1P/rehearsal/check_negatives.tsv` [`9e9f1492`].
+   - **Where `window_packed` was observed.** dry6's `smoke_mem.json` has NO `window_packed` field: the smoke script
+     gained the field after dry6's smoke ran. The smoke's `window_packed` true was observed in the stage rehearsal
+     (its `smoke_G1p` stage, run with the stamped smoke script), and the launcher's smoke check passing on that
+     record and failing on `window_packed` false or absent is in `check_negatives.tsv` (cited above).
 
    Not executed anywhere: both launchers' refusal preambles, the GPU guard, the pid / trap handling, the reads
    launcher's run loop as a whole (its sampler, per-run cap check, memory ceiling and final readout call) and its CPU
