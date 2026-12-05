@@ -10,9 +10,23 @@ record does two things:
 Bank: `~/chess-artifacts/operations/research-depth-gap-20261205/` (`DG/` below; prefix row added to the
 [evidence log](2026-11-21-rl-loop-evidence-log.md)). This adds no repo code.
 
-**Review state.** The probe script `DG/root_probe.py` [`0079ea3b`] is under a separate review as this record is
-written. **That review is pending, and the probe runs only after it passes** (a script change made in review gets a new
-stamp in an amendment here before the run).
+**Review state.** A non-author reviewed the probe script `DG/root_probe.py` [`0079ea3b`] on 2026-12-05, before the
+run. **Verdict: GO.** The script is unchanged since the review (same stamp). The review verified:
+- **Search settings.** The configuration equals the banked matches' realised settings: top-k 16, `c_scale` 0.1,
+  `c_visit` 50, `any_twofold`, cold tree, noise off, the same Syzygy construction, CUDA graphs on.
+- **Hybrid evaluator.** It replaces the WDL output on every forward, at the root and at the leaves.
+- **Roots** are replayed with their full move history.
+- **`in_tree_twofold`** exists at the pin and takes effect.
+- **Readout guards.** The readout refuses an incomplete or duplicated bank. A synthetic bank with known effects is
+  recovered with the right signs, and a swapped-contrast mutant is caught.
+- **Checkpoints.** The sha256 of the three nets match the arena provenance: SL base `a39f900c…`, G1 baked `f14039d1…`
+  (both in `D2/run/readout.json` [`c3111919`]), raw G1 model `1139fc1d…` (`FV/run/fits_G1/recal_final.json`
+  [`3c97807a`]).
+- **Bake.** It changes only the value head's last layer, so raw vs baked G1 is a clean bake-only contrast.
+- **Memory.** Estimated GPU memory is 4–8 GB.
+
+The review also found readout defects. Their corrections are registered below, before the run, in "Estimator
+corrections registered before the run".
 
 ## Question and why now
 
@@ -122,7 +136,7 @@ the ladder played. **Fixed by stamp:** the script `DG/root_probe.py` [`0079ea3b`
 `DG/audit_roots.jsonl` [`1ffa71ac`] and `DG/repetition_roots.jsonl` [`1f36764b`] (prepare logs
 `DG/audit_roots_prepare.log` [`9ac61687`]: 384 roots, 155 clusters; `DG/repetition_roots_prepare.log`
 [`ea2a5953`]: 144 roots, 144 clusters). The CPU panel replay and synthetic sign controls passed
-(`DG/root_probe_check.log` [`5522ee1d`]); **GPU execution is unverified**.
+(`DG/root_probe_check.log` [`5522ee1d`]); GPU execution had not been tried when this record was written.
 
 ### Probe 1 — policy/value swap, bake and root scale on the same roots
 
@@ -133,9 +147,9 @@ the ladder played. **Fixed by stamp:** the script `DG/root_probe.py` [`0079ea3b`
     second the value net (S = SL base, G = G1_baked); the hybrid arms evaluate two nets per leaf;
   - GR = raw (unbaked) G1;
   - a common half-root-scale control for both native nets (`c_scale_root` 0.05): SS_half_root, GG_half_root.
-- **Deciding score.** Capped deep-SF regret (cp) of the sequential-halving survivor. An unscored move is charged the
-  position's worst scored regret (a bound). A sensitivity uses only the rows where every selected move is scored.
-  Intervals are game-clustered.
+- **Deciding score.** Capped deep-SF regret (cp) of the sequential-halving survivor. A sensitivity uses only the rows
+  where every selected move is scored. Intervals are game-clustered. The fill value for an unscored move is corrected
+  in correction (b) below.
 - **Cost.** Estimate 4–12 GPU-minutes, hard cap 18 minutes (`timeout`).
 - **PRE-COMMITTED READINGS.**
   - **Favour H1** if the G1 policy effect at 64 has a positive lower bound **and** its attenuation at 256 is
@@ -157,8 +171,9 @@ the ladder played. **Fixed by stamp:** the script `DG/root_probe.py` [`0079ea3b`
 - **Cost.** Estimate 2–6 GPU-minutes, hard cap 9 minutes.
 - **PRE-COMMITTED READING.**
   - **Favour a depth-specific H3 mechanism** if the rule changes **at least 10 pp more twofold-related survivors for
-    G1 relative to SL at 256 than at 64**, with a positive game-bootstrap lower bound and a drop in pre-root-twofold
-    draw visits.
+    G1 relative to SL at 256 than at 64**, with a positive bootstrap lower bound and a drop in pre-root-twofold
+    draw visits. Corrections (c) and (d) below set the bootstrap unit (openings) and turn the draw-visit clause into
+    a take-effect check only.
   - A change counts when either survivor enters the pre-root twofold, so the rule can reveal a viable repeat or remove
     a false draw. The direction and the search-value change are reported separately.
   - If the rule takes effect and the upper bound is **below 10 pp**, deprioritize H3 on this enriched sample.
@@ -168,7 +183,14 @@ the ladder played. **Fixed by stamp:** the script `DG/root_probe.py` [`0079ea3b`
 ### Command (from the report; scratch path replaced by the bank)
 
 `<pin>` is a detached worktree at `6591d9780`, `<python>` is the repository venv's interpreter, and `DG` is the bank
-directory above. The output directory `root_read_01` must not exist (`mkdir` fails otherwise).
+directory above. Outputs go into the bank, `DG/root_read_01/`, never a scratch directory. The output directory
+must not exist yet (`mkdir` fails otherwise).
+
+The script's own metadata line records checkpoint paths, not hashes. So the coordinator also banks the following
+beside the output:
+- the sha256 of the three checkpoints and of the search extension;
+- the pin commit;
+- a GPU-memory trace of the run.
 
 ```bash
 set -euo pipefail
@@ -202,6 +224,34 @@ Outputs (written by the run; not yet present): `DG/root_read_01/audit.jsonl`, `D
 lowest-level observations: per-root priors, child visits, child Q, survivor and root Q, and leaf repetition classes.
 They are keyed by position id and game cluster (repo rule 4), so a corrected estimator re-reads them, never a rerun.
 
+### Estimator corrections registered before the run (from the script's review)
+
+The `search` step freezes the observations. The readout is corrected on CPU afterwards, in a separate, versioned
+script, and the pre-committed thresholds above stay unchanged. Where a correction changes a number, the shipped
+`summarize` output is reported beside the corrected one, and **the corrected one decides**.
+
+- **(a) `verdict_eligible` flag.** A regret contrast is read against its rule only if every cell it uses has at least
+  90 % selected-move SF coverage. The shipped readout prints contrasts regardless of coverage.
+- **(b) Fill value for an unscored selected move.**
+  - *Shipped rule.* The readout charges the worst scored move's value. That is not always a lower bound on regret,
+    because a label can carry extra moves beyond the multipv top 10.
+  - *How often.* 82 audit roots have 11–14 scored moves (`DG/audit_roots.jsonl`: 66 with 11, 11 with 12, 3 with 13,
+    2 with 14).
+  - *Corrected rule.* The fill is the 10th-best scored value (the multipv floor). Roots with 10 or fewer scored moves
+    keep the worst scored value, because there it is the floor.
+  - Both versions are reported; the corrected one decides.
+- **(c) Bootstrap unit for the repetition panel.** It is resampled by OPENING, the ladder's registered resampling
+  unit, not by game. Its 144 game clusters collapse to 136 opening clusters.
+- **(d) The H3 draw-visit clause cannot fail.** Under `in_tree_twofold`, "a drop in pre-root-twofold draw visits"
+  always holds: the counter counts tree-solved draws, and the rule removes those by construction. The clause is kept
+  only as a take-effect check. The evidence for H3 is the 256-minus-64 interaction in twofold-related survivor
+  changes alone, with the ≥ 10 pp threshold unchanged.
+- **(e) Secondary reading, no rule.** Expected regret under the arena's actual move choice, a T = 0.1 sample from the
+  improved policy. It is computed from the banked improved-policy vector and reported beside the survivor's regret.
+- **(f) Stated limits.**
+  - Batch composition: 32 roots per call. Every arm sees the same composition, so paired contrasts are unaffected.
+  - The probe's roots carry history from the start position, whereas arena games started from opening FENs.
+
 ## What the result will and will not license
 
 - **Will:** rank H1, H2, H3, H6 and H7 on these two panels, at these search settings.
@@ -229,6 +279,8 @@ They are keyed by position id and game cluster (repo rule 4), so a corrected est
 ## Confounds and limits
 
 - **Batching.** The probe searches at batch 32 so that tree records are returned. The matches used rolling batching.
+  All arms see the same batch composition, so paired contrasts are unaffected (correction (f)).
+- **History.** Probe roots carry history from the start position; arena games started from opening FENs.
 - **Panels.** These are deep-SF audit and ladder positions, not a random sample of game positions. The repetition
   panel is enriched for SF-winning roots with a twofold available.
 - **Hybrid arms.** GS and SG intervene on the evaluator (one net's policy with another's value). They are not
