@@ -682,8 +682,16 @@ change). The findings and the coordinator's dispositions are banked as `G1C/amen
 - `train_G1c` was refused by the trainer's own GPU gate at 15:41: its log's refusal line reads "GPU memory.used 3896
   MiB > ceiling 3894 MiB", and `run/train_G1c.exit` reads `8 2026-12-05T15:41:11-05:00` (these two files are
   rewritten by the next relaunch, so they are quoted here, not stamped). This is the audit's first finding.
-- Training has not started as of this commit. The relaunch waits for the card to read ≤ 3,894 MiB, or for the
-  owner's operator baseline file.
+- The run was relaunched through the same Amendment 1 launcher at 16:17:21, and the trainer's gate passed. Quoted,
+  not stamped, because these files are still being written; read at 16:22 local on 12-05: `run/resume.log` reads
+  `2026-12-05T16:17:21-05:00 g1c launch pid 2867952 …`, `skip smoke_G1c (exit 0)` at 16:17:21 and
+  `2026-12-05T16:17:27-05:00 run train_G1c`; `run/train_G1c.log` reads "memory.used 3737 MiB, ceiling 3894 MiB …
+  utilisation max 1 % over 5 samples" and then `gpu_gate: simple_rl_loop: OK`; `run/train_G1c.started` reads
+  `2026-12-05T16:17:27-05:00`.
+- At that reading (16:22) `train_G1c` is running: the launcher pid is alive and its child `simple_rl_loop.py run`
+  process had been up 4 min 39 s with 27.6 GB resident (the window loading in host RAM); `nvidia-smi` read 3,781 MiB
+  used and 0 % busy, so no update had reached the card yet. `run/train_G1c.exit` still holds the refused attempt's
+  line (`8 2026-12-05T15:41:11-05:00`); the step machinery rewrites it when this attempt ends.
 
 ## Amendment 2 (2026-12-05) — recalibration-box carry-over
 
