@@ -61,7 +61,6 @@ written after the readout.
 - **Wrapper.** The coordinator's wrapper `DG/run_root_read.sh` [`54b73d40`] ran the registered command block with
   `D` = the bank. Differences from the registered command block:
   - it runs at `nice -n 10`, not 19;
-  - `summarize` runs with the GPU hidden;
   - it adds the provenance lines and the GPU trace.
   - Its time limits (refuse after 16:00, skip the repetition panel after 16:25) were moved one hour later at about
     14:20, because G1c's collect ran late (the script's own comment; file mtime 14:18). Nothing else changed.
@@ -121,6 +120,24 @@ means raw G1 has lower regret than baked G1. Attenuation is gain(64) − gain(25
   - value effect at 256 +0.44 [−0.73, +1.75];
   - raw − baked growth −3.11 [−8.92, +1.07].
 
+**Phase slices (banked, unregistered, exploratory).** The readout banks 30 slice contrasts (10 contrasts × 3 phases)
+with no multiplicity adjustment. They change no verdict word.
+- Phase is set by piece count, as in `position_analysis.phase_from_board`: endgame ≤ 13 pieces, middlegame 14–22,
+  opening > 22.
+- Each slice has 128 roots.
+- The corrected-fill slices equal the shipped ones (`phase_slices_corrected` in `DG/root_read_01/audit_summary_v2.json`
+  [`9e2792f9`], `phase_slices` in `DG/root_read_01/audit_summary.json` [`41f351a9`]).
+
+| Slice (pieces; clusters) | G1 policy effect at 64 | at 256 | Policy attenuation 64 → 256 | Native advantage (SS − GG) 64 − 256 |
+|---|---|---|---|---|
+| Opening (23–32; 82) | +2.09 [−0.32, +4.78] | −2.06 [−5.09, +0.52] | **+4.14 [+0.56, +8.33]** | **+4.77 [+1.01, +9.73]** |
+| Middlegame (14–22; 97) | −2.51 [−11.14, +3.94] | −2.59 [−6.98, +1.00] | +0.08 [−8.67, +7.03] | −2.15 [−19.03, +10.47] |
+| Endgame (7–13; 77) | +0.38 [−10.73, +11.60] | +9.72 [−1.12, +28.47] | −9.34 [−22.59, +1.07] | −12.34 [−34.19, +1.48] |
+
+Only the opening slice has an attenuation interval that excludes zero, and its sign and depth pattern match the
+games: G1's policy helps at 64 and not at 256. It is one of 30 unadjusted slice contrasts; a registered measurement
+must confirm it.
+
 ### Probe 2 — repetition panel (144 roots; REP_CHILD 96 roots in 93 of the panel's 132 opening clusters)
 
 | Quantity (REP_CHILD, opening-clustered) | Point [95 %] |
@@ -158,32 +175,46 @@ The rule takes effect in all four cells.
 
 ### Mechanism reading (coordinator; interpretation, not a registered result)
 
-1. **The two tight nulls are informative.** On these roots, G1's value head changes root-move regret at 256 sims by
-   less than about 1.2 cp in either direction ([−0.98, +1.18]). Baked versus raw value costs at most about 1.5 cp
-   in the harmful direction (raw − baked UB +1.46). So the bake-versus-deep-search explanation gets no support, and
-   the value head is not where the depth gap lives at the root.
+1. **The two tight bounds are at 256 sims only.**
+   - At 256 sims, on these roots, swapping G1's value head for the SL base's changes root-move regret by about a
+     centipawn at most: [−0.98, +1.18] cp. Undoing the bake (raw − baked) changes it by −0.53 [−3.07, +1.46] cp.
+     So the bake-versus-deep-search explanation gets no support.
+   - At 64 sims neither contrast is resolved: value −1.52 [−6.44, +3.12] cp, raw − baked +2.19 [−1.68, +8.06] cp.
+     Both are as wide as the policy null in point 3.
 2. **The in-tree repetition rule takes effect but does not separate the nets.** Pre-root-twofold draw visits fall
    from 0.067–0.086 per simulation to 0.0009–0.0023. Yet the rule moves the G1-minus-SL difference in
    twofold-related choices by at most 2.2 points (UB of the interaction). The repetition explanation is
    deprioritized, as registered.
 3. **The policy reading is a null of a different kind.**
-   - The panel does not reproduce G1's 64-sim advantage at all: the policy effect at 64 is ≈ 0 ± 4.4 cp, and native
+   - The pooled panel does not reproduce G1's 64-sim advantage: the policy effect at 64 is ≈ 0 ± 4.4 cp, and native
      G1 (GG) is no better than the SL base (SS) at 64 on these roots (21.2 vs 19.6 cp). The games show +18 Elo. So
-     the panel cannot say whether that advantage attenuates.
-   - Either root-move regret against a deep-Stockfish label on 384 general positions is too blunt for an effect of
-     this size, **or** the advantage is not a general move-quality gain.
-   - The banked CPU re-analysis points at the second: about 88 % of the depth gap is booked in tablebase-adjudicated
-     games, and most of it when G1 plays Black (29.18 vs 4.08 Elo; section 2, rows 3–4).
+     the pooled panel cannot say whether that advantage attenuates.
+   - The same holds for the middlegame and endgame slices. It does **not** hold for the opening slice (23–32
+     pieces). There the sign and the depth pattern match the games: policy effect +2.09 at 64 and −2.06 at 256,
+     attenuation +4.14 [+0.56, +8.33] cp, native advantage 64 − 256 +4.77 [+1.01, +9.73] cp. This is exploratory,
+     one of 30 unadjusted slices, and needs a registered confirmation.
+   - The CPU re-analysis's raw-policy regret points the same way: in the opening bucket G1 is −6.50 [−14.86, +0.12]
+     cp vs the SL base, against +0.20 in endgames (section 2).
+   - Elsewhere, either root-move regret against a deep-Stockfish label on general positions is too blunt for an
+     effect of this size, **or** the advantage is not a general move-quality gain.
+   - The games locate where the score is *booked*: ≈ 88 % of the gap in tablebase-adjudicated games, mostly with G1
+     as Black (29.18 vs 4.08 Elo; section 2, rows 3–4). The opening-slice result is compatible with an early policy
+     difference that changes which endings each side reaches, the reading the report already offered under H4. It
+     does not establish one.
 4. **What this licenses.** Nothing about strength. It removes two candidate recipe changes from the front of the
    queue: skipping the bake, and another repetition-rule variant. It leaves "where does the 64-sim gain live" open.
 5. **Next measurements** (not registered here; each is registered before it runs).
-   - **The same swap design on roots from the ladder games' own late phases:** few-piece positions before
-     tablebase adjudication, balanced by G1's colour. That is where the re-analysis says the gap is booked.
+   - **The same swap design on roots sampled from the ladder games themselves, balanced by G1's colour.**
+     - It should cover the opening phase (> 22 pieces), where the only depth-pattern slice signal appeared.
+     - It should also cover the late phase (few-piece positions before tablebase adjudication), where the
+       re-analysis says the score is booked.
+     - The exploratory endgame slice here does not show the pattern (attenuation −9.34 [−22.59, +1.07]). So a
+       late-phase-only panel would not test the one slice that does.
      - *Sizing.* This run's paired policy contrast at 64 had a 95 % half-width of ≈ 4.4 cp (SE ≈ 2.25 cp) on 384
        roots in 155 clusters.
      - A ±1.5 cp half-width needs ≈ (4.4 / 1.5)² ≈ 8.6× the information: ≈ 3,300 roots at the same
        roots-per-cluster ratio (≈ 1,340 game clusters).
-     - That assumes the per-root variance carries over to late-phase roots, which must be checked on a pilot.
+     - That assumes the per-root variance carries over to the new roots, which must be checked on a pilot.
      - The value contrast at 256 was already tight (half-width ≈ 1.1 cp at N = 384).
    - **G1c's own two-depth read** (running 12-05/12-06). It tests whether the corrected draw and mirror rules change
      the 64-versus-256 pattern at the level that matters, in games.
