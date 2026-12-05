@@ -16,6 +16,9 @@ from chess_anti_engine.uci.protocol import parse_command
 from chess_anti_engine.uci.search import SearchWorker
 from tests.uci_println_capture import capture_into
 
+# #1794: close the engine objects each test builds (tests/_thread_owners.py).
+pytestmark = pytest.mark.usefixtures("close_thread_owners")
+
 torch.set_num_threads(2)
 DRAW_POSITIONS = (
     "position fen rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 100 1",

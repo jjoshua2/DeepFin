@@ -16,6 +16,9 @@ from chess_anti_engine.uci.protocol import (
 from chess_anti_engine.uci.search import SearchResult
 from tests.uci_println_capture import capture_into
 
+# #1794: close the engine objects each test builds (tests/_thread_owners.py).
+pytestmark = pytest.mark.usefixtures("close_thread_owners")
+
 
 def _result(board: chess.Board) -> SearchResult:
     move = next(iter(board.legal_moves)).uci()

@@ -33,6 +33,9 @@ from chess_anti_engine.uci.protocol import CmdGo, GoArgs, parse_command
 from chess_anti_engine.uci.search import SearchResult
 from chess_anti_engine.uci.time_manager import SearchLimits
 
+# #1794: close the engine objects each test builds (tests/_thread_owners.py).
+pytestmark = pytest.mark.usefixtures("close_thread_owners")
+
 
 def _bestmoves(out: str) -> list[str]:
     return [ln.split()[1] for ln in out.splitlines() if ln.startswith("bestmove ")]

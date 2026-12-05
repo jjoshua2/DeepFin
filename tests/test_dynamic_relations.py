@@ -22,6 +22,9 @@ from chess_anti_engine.encoding.features import (
 )
 from chess_anti_engine.model import ModelConfig, build_model, load_state_dict_tolerant
 
+# Closes the tensorboard writer of every Trainer built here (#1796).
+pytestmark = pytest.mark.usefixtures("close_thread_owners")
+
 R_ATTACKS, R_DEFENDS, R_PINNED_BY, R_OPEN_LINE, R_TENSION = range(5)
 
 

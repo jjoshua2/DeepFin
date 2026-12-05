@@ -40,6 +40,9 @@ from tests.test_uci_compliance_p2 import _MATE_IN_2, _go, _Out, _tiny_worker
 from tests.test_uci_degrade_gaps_subprocess import _fault_env, _Session, _tiny_checkpoint
 from tests.test_uci_tb_root_c import _TABLES, needs_tables
 
+# #1794: close the engine objects each test builds (tests/_thread_owners.py).
+pytestmark = pytest.mark.usefixtures("close_thread_owners")
+
 _INT_FIELDS = ("depth", "seldepth", "multipv", "nodes", "nps", "time", "hashfull", "tbhits")
 
 

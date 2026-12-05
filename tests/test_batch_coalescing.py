@@ -15,6 +15,11 @@ import numpy as np
 
 from chess_anti_engine.inference_dispatcher import BatchCoalescingDispatcher
 
+import pytest
+
+# #1794: close the engine objects each test builds (tests/_thread_owners.py).
+pytestmark = pytest.mark.usefixtures("close_thread_owners")
+
 
 class _RecordingInner:
     """Inner dispatcher that records every submitted batch size, then

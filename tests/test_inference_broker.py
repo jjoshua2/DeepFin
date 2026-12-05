@@ -34,6 +34,9 @@ from chess_anti_engine.inference import (
 from chess_anti_engine.model import ModelConfig, build_model
 from chess_anti_engine.utils import sha256_file as _sha256_file
 
+# #1794: close the engine objects each test builds (tests/_thread_owners.py).
+pytestmark = pytest.mark.usefixtures("close_thread_owners")
+
 
 def _install_loaded_model(broker: SlotBroker, model: torch.nn.Module) -> None:
     """Represent an already-loaded publication without waiting for a missing manifest."""

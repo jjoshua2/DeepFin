@@ -31,6 +31,9 @@ from chess_anti_engine.uci.search import SearchResult, SearchWorker
 from chess_anti_engine.uci.time_manager import Deadline
 from tests.uci_println_capture import capture_into
 
+# #1794: close the engine objects each test builds (tests/_thread_owners.py).
+pytestmark = pytest.mark.usefixtures("close_thread_owners")
+
 
 class _ImmediateWorker:
     """Stand-in for a worker that has already finished the root."""

@@ -63,6 +63,27 @@ from tests.test_uci_multi_gpu_degrade import (
     _run,
     _wait_for,
 )
+from tests._thread_owners import describe, leaked_owned_threads, owned_threads
+
+
+def _release_and_join(release: threading.Event, before: set[threading.Thread]) -> None:
+    """End a simulated startup hang and join the pool threads it held (#1796).
+
+    A factory that never returns keeps its pool thread alive after the pool's
+    constructor gave up on it (by design: a thread in a device call cannot be
+    killed). The test that made the hang ends it, so no thread outlives the
+    test -- the file-end thread guard, and any test run alone, see none.
+
+    Released, the thread does not end: a device fault was noted this session,
+    so it PARKS (``wedge``). The autouse wedge reset after the test releases
+    only threads already parked by then -- not one still in its factory -- so
+    wait for it to park, then reset here, which releases and joins it."""
+    release.set()
+    held = sorted(owned_threads() - before, key=lambda t: t.name)
+    assert _wait_for(lambda: all(_ended_or_parked(t) for t in held), timeout=10), describe(held)
+    wedge.reset_session_for_tests()
+    leaked = leaked_owned_threads(before, grace_s=10.0)
+    assert not leaked, describe(leaked)
 
 
 @pytest.fixture
@@ -365,19 +386,25 @@ def test_rpg_device_failure_retires_rpg_and_the_move_is_searched(out, mode, go) 
 
 
 def test_rpg_startup_hang_fails_construction_instead_of_hanging() -> None:
+    before = owned_threads()
+    release = threading.Event()
+
     def hang() -> Any:
-        threading.Event().wait(30)
+        release.wait(30)
         return _evaluator()
 
-    started = time.monotonic()
-    with pytest.raises(TimeoutError, match="made no progress"):
-        RootParallelGumbelPool(
-            RootParallelGumbelConfig(n_groups=2, gather=8),
-            GumbelConfig(input_extra_features="v1"),
-            evaluator_factories=[_evaluator, hang],
-            startup_timeout_s=0.5,
-        )
-    assert time.monotonic() - started < 5.0
+    try:
+        started = time.monotonic()
+        with pytest.raises(TimeoutError, match="made no progress"):
+            RootParallelGumbelPool(
+                RootParallelGumbelConfig(n_groups=2, gather=8),
+                GumbelConfig(input_extra_features="v1"),
+                evaluator_factories=[_evaluator, hang],
+                startup_timeout_s=0.5,
+            )
+        assert time.monotonic() - started < 5.0
+    finally:
+        _release_and_join(release, before)
 
 
 # ── 3. startup hang timeout ─────────────────────────────────────────────────
@@ -418,18 +445,24 @@ def test_pool_startup_hang_starts_degraded_and_the_hung_build_retires_later() ->
 
 
 def test_pool_startup_every_device_hung_raises() -> None:
+    before = owned_threads()
+    release = threading.Event()
+
     def hang() -> Any:
-        threading.Event().wait(30)
+        release.wait(30)
         return _evaluator()
 
-    started = time.monotonic()
-    with pytest.raises(TimeoutError, match="made no progress"):
-        MultiGpuPucvPool(
-            MultiGpuPucvConfig(n_gpus=2, gather=8, degrade_on_startup_failure=True,
-                               startup_timeout_s=0.5),
-            evaluator_factories=[hang, hang],
-        )
-    assert time.monotonic() - started < 4.0
+    try:
+        started = time.monotonic()
+        with pytest.raises(TimeoutError, match="made no progress"):
+            MultiGpuPucvPool(
+                MultiGpuPucvConfig(n_gpus=2, gather=8, degrade_on_startup_failure=True,
+                                   startup_timeout_s=0.5),
+                evaluator_factories=[hang, hang],
+            )
+        assert time.monotonic() - started < 4.0
+    finally:
+        _release_and_join(release, before)
 
 
 def test_a_device_waiting_for_the_compile_turn_is_not_timed_out() -> None:
@@ -437,10 +470,12 @@ def test_a_device_waiting_for_the_compile_turn_is_not_timed_out() -> None:
     g1 is dropped: its turn is revoked and g2 then builds. (Before the turn
     was revocable, every device queued behind a hung one was lost with it.)"""
     turn = startup_progress.StartupTurn()
+    before = owned_threads()
+    release = threading.Event()
 
     def hang_holding_turn() -> Any:
         with turn:
-            threading.Event().wait(30)
+            release.wait(30)
         return _evaluator()
 
     def wait_for_turn() -> Any:
@@ -462,6 +497,7 @@ def test_a_device_waiting_for_the_compile_turn_is_not_timed_out() -> None:
         assert pool.n_devices == 2
     finally:
         pool.close()
+        _release_and_join(release, before)
 
 
 def test_startup_timeout_flag_reaches_every_pool_install() -> None:

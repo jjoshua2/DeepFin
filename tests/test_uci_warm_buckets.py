@@ -30,6 +30,9 @@ from chess_anti_engine.model import ModelConfig, build_model
 from chess_anti_engine.uci.search import SearchWorker
 from chess_anti_engine.uci.time_manager import Deadline
 
+# #1794: close the engine objects each test builds (tests/_thread_owners.py).
+pytestmark = pytest.mark.usefixtures("close_thread_owners")
+
 
 def _model() -> torch.nn.Module:
     m = build_model(ModelConfig(
