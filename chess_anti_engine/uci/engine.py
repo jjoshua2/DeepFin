@@ -217,6 +217,9 @@ def emit_handshake(options: EngineOptions) -> None:
 # stale bestmove against the next board — a cold CUDA-graph compile on
 # the first search is ~3-4s on its own.
 _JOIN_TIMEOUT_S = 30.0
+# `debug on` (#1787): stop arrival times kept for the last this-many search
+# generations (a parked search outlives later ones; see `_stop_seen`).
+_STOP_SEEN_KEEP_GENS = 8
 # A `go` waits for the worker at most this fraction of its own hard deadline
 # (clamped to [_GO_WAIT_MIN_S, _JOIN_TIMEOUT_S]), or _GO_WAIT_NO_CLOCK_S with no
 # clock, then answers from the busy-worker fallback. Normally the previous
@@ -879,9 +882,12 @@ class Engine:
   # search parked as an orphan by `_wait_for_search` still gets its one bestmove.
         self._live_go: tuple[chess.Board, tuple[str, ...]] | None = None
         self._go_received_at: float | None = None
-        # `debug on` (#1787): (search generation, `time.monotonic()`) of the
-        # last `stop` handled, for the chunk line of that generation's search.
-        self._stop_seen: tuple[int, float] | None = None
+        # `debug on` (#1787): search generation -> `time.monotonic()` of the
+        # first `stop` handled for it, until that search's chunk line takes it.
+        # Per generation: a search parked past its join outlives the next
+        # go's `stop` (Codex on #1801). Bounded to the last
+        # `_STOP_SEEN_KEEP_GENS` generations.
+        self._stop_seen: dict[int, float] = {}
   # Who answers a go: the generation whose bestmove has been printed. Every
   # bestmove writer (the search's emit, the reply-only thread, the parked-search
   # answer at `stop`, the deadline watchdog) claims it under `_state_lock`
@@ -2333,7 +2339,10 @@ class Engine:
         if uci_debug_enabled():
             # When this handler took the `stop` (the GUI's line plus the stdin
             # hand-off before it), for the live search's chunk line.
-            self._stop_seen = (self._search_gen, time.monotonic())
+            gen = self._search_gen
+            self._stop_seen.setdefault(gen, time.monotonic())
+            for old in [g for g in list(self._stop_seen) if g <= gen - _STOP_SEEN_KEEP_GENS]:
+                self._stop_seen.pop(old, None)
         try:
             # The GUI is waiting for this bestmove: a search that has not stopped
             # within a second is parked and answered from the fallback.
@@ -3822,8 +3831,7 @@ class Engine:
         take = getattr(self._worker, "take_chunk_debug_line", None)
         if not callable(take):
             return None
-        seen = self._stop_seen
-        line = take(stop_at=seen[1] if seen is not None and seen[0] == gen else None)
+        line = take(stop_at=self._stop_seen.pop(gen, None))
         return line if isinstance(line, str) else None
 
   # -- unhealthy engine: streak, boundary rebuild, strict re-check ------------

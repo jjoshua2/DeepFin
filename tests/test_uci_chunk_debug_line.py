@@ -340,7 +340,7 @@ def test_debug_off_never_asks_for_the_line(timed_out: _TimedOut) -> None:
     finally:
         engine.close()
     assert worker.take_chunk_debug_line.call_count == 0
-    assert engine._stop_seen is None
+    assert engine._stop_seen == {}
     assert PREFIX not in timed_out.text()
 
 
@@ -475,3 +475,34 @@ def test_a_chunk_that_raises_is_recorded() -> None:
     assert float(ms) >= 40.0
     assert float(start) <= 20.0 < float(start) + float(ms)
     assert f["at_deadline"] == f["last"] == f["all"] == f["longest"]
+
+
+def test_a_parked_searchs_stop_survives_the_next_gos_stop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Codex on #1801 (c9250e884): a search parked past its join keeps running
+    while a newer go gets its own `stop`; each search's line still gets the
+    arrival time of its own stop, once."""
+    lines: list[str] = []
+    stop_ats: list[float | None] = []
+    engine = Engine(_blocking_worker(lines, stop_ats), options=EngineOptions())
+    monkeypatch.setattr(engine, "_wait_for_search", lambda **_kw: None)
+    clock = iter([10.0, 20.0, 30.0])
+    monkeypatch.setattr(engine_module.time, "monotonic", lambda: next(clock))
+    set_uci_debug(True)
+    try:
+        engine._search_gen = 5
+        engine._handle_stop()  # 10.0: the search that will be parked
+        engine._search_gen = 6
+        engine._handle_stop()  # 20.0: the newer go's stop
+        engine._handle_stop()  # 30.0: a second stop for gen 6 keeps the first
+        engine._take_chunk_debug_line(6)
+        engine._take_chunk_debug_line(5)  # the orphan finishes last
+        engine._take_chunk_debug_line(5)  # taken once
+        engine._search_gen = 6 + engine_module._STOP_SEEN_KEEP_GENS
+        engine._stop_seen[1] = 1.0
+        monkeypatch.setattr(engine_module.time, "monotonic", lambda: 40.0)
+        engine._handle_stop()
+    finally:
+        monkeypatch.setattr(engine_module.time, "monotonic", time.monotonic)
+        engine.close()
+    assert stop_ats == [20.0, 10.0, None]
+    assert engine._stop_seen == {6 + engine_module._STOP_SEEN_KEEP_GENS: 40.0}  # bounded
