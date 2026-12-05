@@ -374,3 +374,61 @@ def test_a_capped_source_is_refused(sources: dict[str, Path], tmp_path: Path) ->
     with pytest.raises(ValueError, match="evaluator cap that could absorb leaves"):
         union_collects(source_run_dirs=[sources["a"], b2], generation=1, out_run_dir=tmp_path / "u",
                        accept_rules=RULES)
+
+
+def _gpu_source(games: int, cap: int) -> Any:
+    def edit(m: dict) -> None:   # a cuda collect whose one search rep asks for min(64, games) boards x 16 leaves
+        m["config"]["settings"].update(device="cuda", concurrency=64, topk=16, games=games)
+        m["stats"].update(eval_max_batch_realised=cap, leaf_rows_required=2 * min(64, games) * 16)
+    return edit
+
+
+@pytest.mark.parametrize("small_first", [True, False])
+def test_a_small_safe_source_does_not_make_the_union_read_as_capped(sources: dict[str, Path], tmp_path: Path,
+                                                                    small_first: bool) -> None:
+    """Games may differ between sources. A small source (8 games: request 128, cap 256) and a large one (1000 games:
+    request 1024, cap 1024) are each safe; the union's config is the PRIMARY's and its pooled cap is the smallest, so
+    with the large source first one request (1024) against the pooled cap (256) would read verified-safe rows as
+    capped. The check judges each source on its own recorded cap and settings, in either order."""
+    from chess_anti_engine.simple_rl.collect import capped_collect_record
+
+    small = _edited_copy(sources["a"], tmp_path / "small", _gpu_source(8, 256))
+    big = _edited_copy(sources["b"], tmp_path / "big", _gpu_source(1000, 1024))
+    order = [small, big] if small_first else [big, small]
+    union_collects(source_run_dirs=order, generation=1, out_run_dir=tmp_path / "u", accept_rules=RULES)
+    m = read_manifest(tmp_path / "u" / "gen_0001" / "collect")
+    assert m is not None
+    assert m["stats"]["eval_max_batch_realised"] == 256            # the pooled pair is still the binding record
+    assert m["config"]["settings"]["games"] == (8 if small_first else 1000)
+    assert m[UNION]["settings_differ"]["games"] == ([8, 1000] if small_first else [1000, 8])
+    assert capped_collect_record(m) is None
+    assert learn.capped_collects(tmp_path / "u", [1]) == {}       # the reader the trainer's refusal goes through
+
+
+def test_a_union_source_below_its_own_request_still_reads_as_capped(sources: dict[str, Path], tmp_path: Path) -> None:
+    """The per-source check never accepts a source capped below its OWN request, whatever the other sources or the
+    pooled stats say: the recorded cap of either source, lowered by one below that source's request, reads as capped
+    and names the source."""
+    import copy
+
+    from chess_anti_engine.simple_rl.collect import capped_collect_record
+
+    big = _edited_copy(sources["a"], tmp_path / "big", _gpu_source(1000, 4096))
+    small = _edited_copy(sources["b"], tmp_path / "small", _gpu_source(8, 4096))
+    union_collects(source_run_dirs=[big, small], generation=1, out_run_dir=tmp_path / "u", accept_rules=RULES)
+    m = read_manifest(tmp_path / "u" / "gen_0001" / "collect")
+    assert m is not None
+    assert capped_collect_record(m) is None
+    for i, request in ((0, 1024), (1, 128)):
+        bad = copy.deepcopy(m)
+        bad[UNION]["sources"][i]["eval_max_batch_realised"] = request - 1   # the pooled stats stay 4096 / safe
+        rec = capped_collect_record(bad)
+        assert rec is not None
+        assert (rec["union_source"], rec["leaf_request_per_rep"], rec["eval_max_batch"]) == (i, request, request - 1)
+        ok = copy.deepcopy(m)
+        ok[UNION]["sources"][i]["eval_max_batch_realised"] = request        # exactly the request: not capped
+        assert capped_collect_record(ok) is None
+    broken = copy.deepcopy(m)
+    broken[UNION]["settings_differ"]["games"] = [1000]                      # not one value per source
+    with pytest.raises(ValueError, match="one value per source"):
+        capped_collect_record(broken)
