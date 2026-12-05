@@ -23,6 +23,9 @@ from chess_anti_engine.uci import root_parallel_gumbel as rpg
 from tests import _thread_origin
 from tests.test_gumbel_pipeline_receipts import ZeroModel, run_pipeline_case
 
+# #1794: close the engine objects each test builds (tests/_thread_owners.py).
+pytestmark = pytest.mark.usefixtures("close_thread_owners")
+
 _thread_origin.install()
 
 

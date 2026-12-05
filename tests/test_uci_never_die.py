@@ -40,6 +40,9 @@ from chess_anti_engine.uci.protocol import (
 )
 from chess_anti_engine.uci.search import SearchResult
 
+# #1794: close the engine objects each test builds (tests/_thread_owners.py).
+pytestmark = pytest.mark.usefixtures("close_thread_owners")
+
 # Read off the module (not imported by name) so this file still collects
 # against a tree without the table and fails on behaviour, not on import.
 _SPIN_BOUNDS: dict[str, tuple[int, int]] = getattr(engine_mod, "_SPIN_BOUNDS", {})

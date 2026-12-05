@@ -69,6 +69,9 @@ from chess_anti_engine.inference import (
     SlotBroker,
 )
 
+# #1794: close the engine objects each test builds (tests/_thread_owners.py).
+pytestmark = pytest.mark.usefixtures("close_thread_owners")
+
 
 class _TinyPolicy(torch.nn.Module):
     """A model that answers, so a SERVED row can be told from a refused one.
