@@ -1963,6 +1963,10 @@ class Engine:
             else ("prev_tree", "reply_book_bestmove", {"root_only": True}),
             ("prev_tree", "reply_book_bestmove", {}),
             ("root_policy", "root_policy_bestmove", {}),
+            # No cached prior for this root: a move the give-up screen has
+            # shown to keep its tablebase class beats a fresh eval's or a
+            # square-order move (#1795).
+            ("tb_screen", "tb_screen_bestmove", {}),
         ]
         for source, name, extra in tiers:
             reader = getattr(self._worker, name, None)
@@ -1975,7 +1979,7 @@ class Engine:
                     _println(f"info string root-policy fallback unavailable: {exc!r}")
                 candidate = None
             if isinstance(candidate, str) and _is_playable_fallback(board, candidate, searchmoves):
-                if source != "root_policy" and self._tb_screen_refutes(board, candidate):
+                if source not in ("root_policy", "tb_screen") and self._tb_screen_refutes(board, candidate):
                     continue  # a tree move the give-up screen shows dropping the class (#1795)
                 self._note_tb_screen(board, source, candidate)
                 return candidate, source

@@ -3174,6 +3174,22 @@ class SearchWorker:
         screen = self._tb_screen
         return screen is not None and screen.refutes(board, move)
 
+    def tb_screen_bestmove(
+        self, board: chess.Board, *, searchmoves: tuple[str, ...] = (),
+    ) -> str | None:
+        """The first move the give-up screen of ``board`` has shown to keep
+        its tablebase class (inside ``searchmoves`` when given), or None.
+        The tier after the root policy (`Engine._unsearched_move`): read only
+        when no prior is cached for ``board``."""
+        screen = self._tb_screen
+        if screen is None or not screen.matches(board):
+            return None
+        allowed = _allowed_root_indices(board, searchmoves)
+        legal = [m.uci() for m in board.legal_moves
+                 if allowed is None or int(move_to_index(m, board)) in allowed]
+        kept, why = screen.restrict(board, legal)
+        return kept[0] if why == "keeping" else None
+
     def tb_screen_note(self, board: chess.Board) -> str | None:
         """The screen's state for a `debug on` line, or None (no screen of
         ``board``)."""

@@ -1542,3 +1542,23 @@ def test_a_table_win_that_hands_back_a_threefold_is_not_kept(held) -> None:
     assert "b1b2" not in screen.keeping
     assert "b1b2" not in screen.refuted
     assert screen.keeping
+
+
+def test_without_a_cached_prior_the_screens_keeping_move_answers(capture, held) -> None:
+    """No root eval cached for this root (the root-policy tier has nothing):
+    the screen's keeping move answers before a fresh eval or a square-order
+    move."""
+    engine, worker = _engine()
+    board = chess.Board(_HANG)
+    try:
+        held.hold.set()
+        screen = _give_up(worker, _HANG)
+        assert worker.root_policy_bestmove(board) is None  # no prior cached
+        move, source = engine._unsearched_move(board, (), tb_timeout_s=0.0, live_tree=True, fresh_eval=None)
+        lines = capture.text().splitlines()
+    finally:
+        held.release.set()
+        engine.close()
+    assert (move, source) == (screen.keeping[0], "tb_screen")
+    assert _child_wdl(_HANG, move) == -2
+    assert [ln for ln in lines if "tb_screen root=1" in ln and "source=tb_screen" in ln], lines

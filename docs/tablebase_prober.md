@@ -259,7 +259,11 @@ Fathom's tables are process-global, so `_tb_ext` is a process-wide singleton:
   The unsearched answers (the watchdog, busy and failed-search tiers) never
   play a move it shows dropping the class. The root-policy tier plays the
   best-prior move it shows keeping the class, when it knows one. Nothing
-  waits on the screen: it only narrows what those tiers may play. Under
+  waits on the screen: it only narrows what those tiers may play. A screen
+  belongs to one root with its history (FEN plus move stack). It is dropped
+  with the tables, the rule and at `ucinewgame`, and is cancelled when another
+  root's shortcut starts. A cancelled screen publishes nothing more: the
+  cancel and each publication share one lock. Under
   `debug on` such an answer is preceded by `debug: tb_screen root=…
   keeping=… refuted=… done=… age_ms=… source=… move=…`.
   Why: on the cell's cold C1 root (`4kB2/8/2K1P3/8/2Bb4/8/8/8 w - - 2 78`) the
