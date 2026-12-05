@@ -266,18 +266,25 @@ def test_a_silenced_search_writes_its_line_to_stderr_marked_late(capsys) -> None
 
 
 def test_a_slow_probe_at_a_short_clock_answers_its_line_on_time(capture, timed_c, capsys) -> None:
-    """E's #1792 repro under PR B: a 0.4 s probe at `go movetime 50`. The
+    """E's #1792 repro under PR B: a slow probe at a short clock. The
     shortcut gives way at its limit: its `outcome=timeout` line comes before
     the go's bestmove on stdout, nothing follows the bestmove on stdout, and
-    the helper's own numbers arrive on stderr as `late_return` (ms >= 350)."""
-    timed_c.delay_s = 0.4
+    the helper's own numbers arrive on stderr as `late_return` (ms >= 450).
+
+    `go movetime 150` at MoveOverheadMs 30 leaves 120 ms: 100 ms above the
+    queued-go gate's 20 ms, where `movetime 50` left exactly 20 and 1 ms of
+    queueing answered the go at once, unsearched, with no shortcut line. The
+    shortcut's limit is then at most 108 ms (120 - the 12 ms reserve; half of
+    it on a slow host), so the 0.5 s probe outlasts it by what the 0.4 s one
+    had at `movetime 50`."""
+    timed_c.delay_s = 0.5
     engine, _ = _engine()
     try:
         engine.dispatch(CmdSetOption(name="SyzygyPath", value="stub-tables"))
         engine.dispatch(CmdSetOption(name="MoveOverheadMs", value="30"))
         set_uci_debug(True)
         engine.dispatch(parse_command(f"position fen {_KRK_FEN}"))
-        engine.dispatch(parse_command("go movetime 50"))
+        engine.dispatch(parse_command("go movetime 150"))
         assert capture.wait_bestmoves(1)
         deadline = time.monotonic() + 5.0
         while timed_c.returned < 1 and time.monotonic() < deadline:
@@ -299,7 +306,7 @@ def test_a_slow_probe_at_a_short_clock_answers_its_line_on_time(capture, timed_c
     assert len(err) == 1, err
     f = _fields(err[0])
     assert (f["outcome"], f["late"], f["root_probes"]) == ("late_return", "1", "1"), err[0]
-    assert float(f["ms"]) >= 350.0
+    assert float(f["ms"]) >= 450.0
 
 def test_a_refusal_never_reports_the_previous_probes_numbers() -> None:
     """Codex P2 on #1792, the C half: every root entry zeroes this thread's
@@ -394,10 +401,15 @@ def test_a_late_line_never_blocks_on_a_write_that_hangs(monkeypatch) -> None:
 @pytest.mark.parametrize("stderr_kind", ["none", "full_pipe"])
 def test_a_silenced_search_is_free_whatever_stderr_is(capture, timed_c, monkeypatch, stderr_kind) -> None:
     """End to end (E's repro, with stderr gone or full): the probe outlasts
-    `go movetime 50`, the watchdog answers, the probe returns, and the search
-    thread is free within a bound; the next go is answered by a search, not a
-    fallback."""
-    timed_c.delay_s = 0.4
+    the go -- since PR B its shortcut's limit (at most 108 ms of the 120 ms
+    `go movetime 150` leaves at MoveOverheadMs 30) and the bestmove that
+    follows, searched or the watchdog's -- then returns and writes its late
+    line; the search thread is free within a bound and the next go is answered
+    by a search, not a fallback. 120 ms is 100 ms above the queued-go gate's
+    20 ms (`movetime 50` left exactly 20: 1 ms of queueing answered at once,
+    and no probe was ever given up on); the 0.5 s probe keeps the margin the
+    0.4 s one had."""
+    timed_c.delay_s = 0.5
     r = w = None
     stream = None
     if stderr_kind == "none":
@@ -412,7 +424,7 @@ def test_a_silenced_search_is_free_whatever_stderr_is(capture, timed_c, monkeypa
         engine.dispatch(CmdSetOption(name="MoveOverheadMs", value="30"))
         set_uci_debug(True)
         engine.dispatch(parse_command(f"position fen {_KRK_FEN}"))
-        engine.dispatch(parse_command("go movetime 50"))
+        engine.dispatch(parse_command("go movetime 150"))
         assert capture.wait_bestmoves(1)
         deadline = time.monotonic() + 5.0
         while timed_c.returned < 1 and time.monotonic() < deadline:
