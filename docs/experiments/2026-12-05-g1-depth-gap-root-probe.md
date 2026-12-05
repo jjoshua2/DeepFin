@@ -40,7 +40,8 @@ pre-committed readings:
 - H3 is deprioritized on this enriched sample.
 
 The probe is still **EXPLORATORY** and a mechanism diagnostic. It makes no strength claim (repo rule 6).
-Everything from "Question and why now" on is the registration and the CPU re-analysis, unchanged; this section was
+Everything from "Question and why now" on is the registration and the CPU re-analysis, unchanged, except one dated
+addendum at the end of the CPU re-analysis section (12-05, from the shelved follow-up's CPU mining). This section was
 written after the readout.
 
 ### Run facts
@@ -81,7 +82,19 @@ written after the readout.
   the worst value, and the opening key falling back to the game cluster. Under the shipped fill, v2 reproduces the
   shipped contrasts exactly; the script asserts this at run time.
 - **Bootstrap.** 6,000 draws, seed 20261205.
-- **A separate non-author check of `summarize_v2.py` is pending.** This record will be updated on its result.
+- **Non-author check of `summarize_v2.py`: CONFIRMED** by an independent model, Sol 6.2
+  (`DG/probe2_shelved/V2_CHECK.md` [`035b2004`]). Per that file:
+  - "The two CPU reruns are byte-identical to the banked v2 summaries."
+  - "All 26 checks in the author's synthetic suite passed."
+  - The checker "independently rebuilt the repetition interaction from the survivors and reproduced its
+    opening-resampled percentiles from integer cluster sums".
+  - All three judgment calls are rated "defensible".
+  - "For all deciding contrasts I found paired rows on the real bank."
+  - **Future-bank fixes only.** At `summarize_v2.py:302–310` the two take-effect means are filtered independently.
+    The file says to "intersect their finite masks before comparing and report the common support". Here "all four
+    comparisons had 96/96 joint rows", so this run is unaffected. A second item asks to validate the exact
+    cell-metadata grid and to suppress the T = 0.1 numeric readout when `computable` is false. The file notes
+    that "the real bank's full cell grid and configs pass".
 - **The three judgment calls v2 makes,** where the registration left room:
   1. "≥ 2 cp" is read on the point estimate. Where the registered text adds "with a positive lower bound", that LB
      must also exceed 0.
@@ -135,8 +148,9 @@ with no multiplicity adjustment. They change no verdict word.
 | Endgame (7–13; 77) | +0.38 [−10.73, +11.60] | +9.72 [−1.12, +28.47] | −9.34 [−22.59, +1.07] | −12.34 [−34.19, +1.48] |
 
 Only the opening slice has an attenuation interval that excludes zero, and its sign and depth pattern match the
-games: G1's policy helps at 64 and not at 256. It is one of 30 unadjusted slice contrasts; a registered measurement
-must confirm it.
+games. The policy *point* estimates are positive at 64 and negative at 256: +2.09 [−0.32, +4.78] and
+−2.06 [−5.09, +0.52]. Neither interval excludes zero. It is one of 30 unadjusted slice contrasts; a registered
+measurement must confirm it.
 
 ### Probe 2 — repetition panel (144 roots; REP_CHILD 96 roots in 93 of the panel's 132 opening clusters)
 
@@ -176,9 +190,10 @@ The rule takes effect in all four cells.
 ### Mechanism reading (coordinator; interpretation, not a registered result)
 
 1. **The two tight bounds are at 256 sims only.**
-   - At 256 sims, on these roots, swapping G1's value head for the SL base's changes root-move regret by about a
-     centipawn at most: [−0.98, +1.18] cp. Undoing the bake (raw − baked) changes it by −0.53 [−3.07, +1.46] cp.
-     So the bake-versus-deep-search explanation gets no support.
+   - At 256 sims, on these roots, swapping G1's value head for the SL base's changes root-move regret by
+     +0.02 [−0.98, +1.18] cp. Undoing the bake (raw − baked) changes it by −0.53 [−3.07, +1.46] cp: raw G1 is at
+     most 1.46 cp better than baked G1, and at most 3.07 cp worse. So the bake-versus-deep-search explanation gets
+     no support.
    - At 64 sims neither contrast is resolved: value −1.52 [−6.44, +3.12] cp, raw − baked +2.19 [−1.68, +8.06] cp.
      Both are as wide as the policy null in point 3.
 2. **The in-tree repetition rule takes effect but does not separate the nets.** Pre-root-twofold draw visits fall
@@ -292,6 +307,45 @@ the ones of record.
   7dba9c00 today, and it does not contain −3.34.
 
 The report rounds the power design games to 6,450 / 8,625; the json says 6,444 / 8,624.
+
+**Addendum (12-05): CPU mining from the shelved follow-up probe.** Exploratory facts, unadjusted. Each was checked
+here against the bank file it cites. Score points are per 100 games, and positive means the 64-sim read scores
+higher for G1 than the 256-sim read.
+- **The recorded gap is decided before tablebase entry, not by play inside the tables.**
+  - Every Syzygy-adjudicated game ended on a six-piece board: 4,538 at 64 sims and 2,433 at 256, 6,971 in all, with
+    0 in every other piece band.
+  - The score gap from instant adjudication equals the whole Syzygy contribution. The contribution from later
+    adjudication, and the residual from tablebase entry to adjudication, are 0.000.
+  - The design note states the stronger form: "All 6,971 Syzygy endings were adjudicated on their *first* covered
+    six-piece board". The json carries the zero later-adjudication term, not a per-game count of first boards.
+  - Source: `DG/probe2_shelved/mining/mining.json` [`5b6d60ae`] (`endpoint.*.syzygy/*`, `entry.all`);
+    `DG/probe2_shelved/DESIGN.md` [`ef0a6e9f`].
+- **Score split.** The gap is +2.394 [+1.038, +3.700] score points per 100 games; Syzygy endings account for
+  +2.113 [+1.144, +3.075] of it. With G1 as Black, Syzygy endings contribute +4.125 [+2.737, +5.463] per 100
+  Black-G1 games, of a Black-G1 total of +4.200 [+2.288, +6.138]. Source: `.../mining/mining.json` [`5b6d60ae`]
+  (`endpoint.all.total`, `endpoint.all.syzygy`, `endpoint.black.*`).
+- **Fork timing.** Same-colour 64-vs-256 pairs fork 8.45 plies earlier [7.91, 9.00] than two 64-sim replicates do:
+  6.96 shared plies against 15.41. Source: `DG/probe2_shelved/power.json` [`98cef12d`]
+  (`matches.same_budget_divergence_control`).
+- **Static evaluation after the fork.** Static Stockfish NNUE evaluation 24 plies after the fork favours G1's
+  64-sim branch over its 256-sim branch:
+  - by +9.22 [+2.76, +15.71] cp when G1 is Black;
+  - pooled +3.07 [−1.25, +7.41] cp;
+  - −3.26 [−10.26, +3.73] cp when G1 is White.
+  - Source: `DG/probe2_shelved/trace_static/summary.json` [`9757a436`].
+- **No per-move search values.** The ladder logs carry none: 0 PGN comments or eval annotations over 1,204,950
+  mainline plies, and no per-move value field in the game JSON. Source: `DG/probe2_shelved/mining/mining.json` [`5b6d60ae`]
+  (`field_occurrences`).
+- **Power.**
+  - At 256 opening clusters, native attenuation projects a 6.23 cp half-width (on this run's expected-regret
+    variance), and a 2 cp half-width would need 2,483 opening clusters.
+  - A full-opening match powered (80 %) for an 18-Elo-sized depth interaction projects to about 3.17 GPU-hours:
+    738 openings at the observed 0.851 s/game at 64 sims and 3.011 s/game at 256.
+  - **This is why a root probe is the wrong instrument for an effect of this size:** a match resolves it for a
+    few GPU-hours, while a root panel needs thousands of opening clusters.
+  - Source: `DG/probe2_shelved/power.json` [`98cef12d`] (`audit.expected_regret_cp.native_advantage64_minus256_cp`,
+    `matches.full_match_gpu_hours_for_18elo_delta_at_80pct`); the per-game rates are in
+    `DG/probe2_shelved/DESIGN.md` [`ef0a6e9f`].
 
 ## Hypotheses, as the report ranks them
 
@@ -443,6 +497,21 @@ script, and the pre-committed thresholds above stay unchanged. Where a correctio
   improved policy. It is computed from the banked improved-policy vector and reported beside the survivor's regret.
 - **(f) Stated limit.** Batch composition: 32 roots per call. Every arm sees the same composition, so paired
   contrasts are unaffected.
+
+## Follow-up measurement — designed, shelved
+
+A second probe was designed and built on CPU by an independent model (Sol 6.2). **It is NOT registered and NOT
+run.**
+- **Design.** 800 roots from 587 openings. The policy/value swap is applied at the opening fork, 24 plies later, and
+  at ten- and seven-piece positions, with search-time Syzygy toggled near tablebase entry.
+- **Why it is shelved.** The owner's direction of 2026-12-05, paraphrased: stop spending effort on explaining the
+  64-versus-256 difference, and put it into the next data set. This paraphrase is not approval of anything else.
+- **Coordinator's rule.** The probe is registered and run only if G1c's own two-depth read shows the same pattern:
+  outside error bars at 64 sims, unresolved at 256.
+- **Bank.** `DG/probe2_shelved/` holds `DG/probe2_shelved/SHELVED.md` [`44deb838`], `DG/probe2_shelved/DESIGN.md`
+  [`ef0a6e9f`] and `DG/probe2_shelved/SHA256SUMS` [`8b6521be`]. The checksum file lists 60 files and verifies in
+  this copy.
+- **Banked results.** Its CPU mining is banked as the dated addendum at the end of the CPU re-analysis section.
 
 ## What the result will and will not license
 
