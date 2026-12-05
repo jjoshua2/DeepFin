@@ -38,6 +38,9 @@ import pytest
 
 from chess_anti_engine.worker import WorkerSession
 
+# #1794: close the engine objects each test builds (tests/_thread_owners.py).
+pytestmark = pytest.mark.usefixtures("close_thread_owners")
+
 
 class _RecoStub:
     """Only the surface `_active_difficulty` touches.

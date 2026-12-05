@@ -11,6 +11,8 @@ import sys
 import textwrap
 from pathlib import Path
 
+from tests._child_env import gpu_free_env
+
 _REPO = Path(__file__).resolve().parents[1]
 
 
@@ -18,10 +20,9 @@ def _run_probe(tmp_path: Path, source: str) -> tuple[int, str]:
     probe = tmp_path / "test_probe_threads.py"
     probe.write_text(textwrap.dedent(source))
     inherited = os.environ.get("PYTHONPATH", "")
-    env = dict(os.environ, CUDA_VISIBLE_DEVICES="",
-               PYTHONPATH=os.pathsep.join(p for p in [str(_REPO), inherited] if p))
-    for key in ("PYTEST_CURRENT_TEST", "PYTEST_ADDOPTS", "PYTEST_XDIST_WORKER"):
-        env.pop(key, None)
+    drop = ("PYTEST_CURRENT_TEST", "PYTEST_ADDOPTS", "PYTEST_XDIST_WORKER")
+    base = {k: v for k, v in os.environ.items() if k not in drop}
+    env = gpu_free_env(dict(base, PYTHONPATH=os.pathsep.join(p for p in [str(_REPO), inherited] if p)))
     done = subprocess.run(
         [sys.executable, "-m", "pytest", "-p", "tests.conftest", "-p", "no:cacheprovider",
          "-o", "addopts=", "-rA", "--rootdir", str(tmp_path), str(probe)],
