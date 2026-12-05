@@ -2,4 +2,3 @@
 # 2026-11-21-rl-loop-evidence-log.md. One line per token: <token> | <reason>.
 # A citation that goes MISSING and is not listed here fails the check.
 file | the format example "(`file` [`1a2b3c4d`])" in the header, not a citation
-DG/root_read_01/ | output directory of the registered G1 depth-gap root probe (2026-12-05-g1-depth-gap-root-probe.md); written by the run, not yet run

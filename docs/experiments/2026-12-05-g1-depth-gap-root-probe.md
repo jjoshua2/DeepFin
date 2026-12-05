@@ -1,4 +1,4 @@
-# RL: why does fast-volume G1's gain over the SL base vanish at 256 sims? Root probe on fixed positions (EXPLORATORY diagnostic, registered 2026-12-05, not run) + the banked CPU re-analysis (read 2026-12-05)
+# RL: why does fast-volume G1's gain over the SL base vanish at 256 sims? Root probe on fixed positions (EXPLORATORY diagnostic, registered 2026-12-05; READ 2026-12-05: no registered hypothesis favoured; two bounded — G1's value at 256 sims < 2 cp, H3 deprioritized) + the banked CPU re-analysis (read 2026-12-05)
 
 **EXPLORATORY mechanism diagnostic. Not a strength claim. It changes no training data and trains nothing.** This
 record does two things:
@@ -30,6 +30,163 @@ run. **Verdict: GO.** The script is unchanged since the review (same stamp). The
 
 The review also found readout defects. Their corrections are registered below, before the run, in "Estimator
 corrections registered before the run".
+
+## VERDICT (read 2026-12-05, same session as the readout)
+
+**Result: no registered hypothesis is favoured; two are bounded.** This is a read result, not "unread". By the
+pre-committed readings:
+- H1, H2, H3 and H6 are not favoured (or not revived);
+- G1's value effect at 256 sims is bounded below 2 cp on this panel;
+- H3 is deprioritized on this enriched sample.
+
+The probe is still **EXPLORATORY** and a mechanism diagnostic. It makes no strength claim (repo rule 6).
+Everything from "Question and why now" on is the registration and the CPU re-analysis, unchanged; this section was
+written after the readout.
+
+### Run facts
+
+- **When.** 2026-12-05 15:02:10 → 15:06:02 EST. Both searches exited rc 0.
+  - Audit search: 2 min 54 s, cap 18 min. Repetition search: 48 s, cap 9 min.
+  - Source: `DG/root_read_01/inputs.txt` [`c6469b09`]. Per-arm wall times: `DG/root_read_01/audit.log` [`4e6a2d07`],
+    `DG/root_read_01/repetition.log` [`9d115a6b`].
+- **GPU.** Idle at start: 3,830 MiB, 1 % utilisation. Peak 7,784 MiB total, including the desktop baseline
+  (`DG/root_read_01/gpu_trace.csv` [`ced97074`], 5-second samples). The wrapper started the probe only after G1c's
+  collect had finished and the GPU read idle.
+- **Inputs.** `DG/root_probe.py` was unmodified [`0079ea3b`]. `inputs.txt` banks hashes that equal the registered
+  ones:
+  - pin `6591d9780d15a7623bb34d638eec989760bf5919`;
+  - extension `812f36f1…`;
+  - SL base `a39f900c…`, G1 baked `f14039d1…`, raw G1 `1139fc1d…`;
+  - both panels, `1ffa71ac…` and `1f36764b…`.
+- **Wrapper.** The coordinator's wrapper `DG/run_root_read.sh` [`54b73d40`] ran the registered command block with
+  `D` = the bank. Differences from the registered command block:
+  - it runs at `nice -n 10`, not 19;
+  - `summarize` runs with the GPU hidden;
+  - it adds the provenance lines and the GPU trace.
+  - Its time limits (refuse after 16:00, skip the repetition panel after 16:25) were moved one hour later at about
+    14:20, because G1c's collect ran late (the script's own comment; file mtime 14:18). Nothing else changed.
+- **Outputs.**
+  - Observation banks: `DG/root_read_01/audit.jsonl` [`a5037eb7`], `DG/root_read_01/repetition.jsonl` [`20a26cd6`].
+  - Shipped readouts: `DG/root_read_01/audit_summary.json` [`41f351a9`],
+    `DG/root_read_01/repetition_summary.json` [`254314e3`].
+  - Corrected readouts: `DG/root_read_01/audit_summary_v2.json` [`9e2792f9`],
+    `DG/root_read_01/repetition_summary_v2.json` [`5ee423ff`].
+  - Each v2 file embeds the shipped readout verbatim; this was checked by dict equality.
+
+### Corrected readout (registered corrections (a)–(e))
+
+- **Script.** `DG/summarize_v2.py` [`9410b148`], with `DG/summarize_v2_validate.py` [`35886882`] and
+  `DG/summarize_v2.README.md` [`8a4008de`]. The script's reviewer wrote them before reading the real output (mtimes
+  14:04–14:06, against observation banks written at 15:05).
+- **Validation.** Synthetic recovery passed 26/26 checks. Two mutants were caught: the corrected fill falling back to
+  the worst value, and the opening key falling back to the game cluster. Under the shipped fill, v2 reproduces the
+  shipped contrasts exactly; the script asserts this at run time.
+- **Bootstrap.** 6,000 draws, seed 20261205.
+- **A separate non-author check of `summarize_v2.py` is pending.** This record will be updated on its result.
+- **The three judgment calls v2 makes,** where the registration left room:
+  1. "≥ 2 cp" is read on the point estimate. Where the registered text adds "with a positive lower bound", that LB
+     must also exceed 0.
+  2. H3 is decided on the REP_CHILD class: the 96 roots that have a pre-root twofold move. PRE and CONTROL roots
+     contribute 0 by construction. The pooled value over all 144 roots is reported too.
+  3. "Takes effect" means the any-twofold mean pre-root-twofold draw visits exceed the in-tree ones in every
+     net × depth cell.
+- **Fill.** The corrected fill (b) decides. On this run it equals the shipped fill on every contrast.
+- **Coverage.** Every reading is `verdict_eligible`. Selected-move SF coverage is ≥ 99.74 % in every cell: 100 %
+  except GG and GG_half_root at 64 sims, which reach 99.74 %, i.e. one unscored move in 384.
+
+### Probe 1 — audit panel (384 roots, 155 game clusters), cp of deep-SF regret
+
+Sign convention: a positive policy or value effect means G1's component lowers regret. A positive raw − baked value
+means raw G1 has lower regret than baked G1. Attenuation is gain(64) − gain(256).
+
+| Contrast (corrected fill) | Point [95 %] |
+|---|---|
+| G1 policy effect at 64 | −0.01 [−4.51, +4.31] |
+| G1 policy effect at 256 | +1.69 [−2.49, +7.95] |
+| Policy attenuation 64 → 256 | −1.71 [−7.12, +2.79] |
+| G1 value effect at 64 | −1.52 [−6.44, +3.12] |
+| G1 value effect at 256 | +0.02 [−0.98, +1.18] |
+| Raw − baked G1 at 64 | +2.19 [−1.68, +8.06] |
+| Raw − baked G1 at 256 | −0.53 [−3.07, +1.46] |
+| Raw − baked growth 64 → 256 | −2.72 [−8.64, +1.73] |
+| Half-root-scale interaction (secondary) | −3.35 [−11.10, +3.01] |
+| Native advantage (SS − GG) 64 − 256 (reported, no rule) | −3.24 [−12.27, +3.83] |
+| H6: ΔKL(256) − ΔKL(64), noise-free search targets, nats (371 roots, 154 clusters) | +0.0027 [−0.0072, +0.0128] |
+
+- Survivor regret is 16.9–24.2 cp in every arm × depth cell (`regret_by_arm_depth_cp`).
+- The all-moves-scored sensitivity (383 roots) changes no point by more than 0.05 cp.
+- **Secondary (no rule):** expected regret under the arena's own move choice, a T = 0.1 sample from the banked
+  improved policy:
+  - attenuation −3.91 [−9.88, +0.86];
+  - value effect at 256 +0.44 [−0.73, +1.75];
+  - raw − baked growth −3.11 [−8.92, +1.07].
+
+### Probe 2 — repetition panel (144 roots; REP_CHILD 96 roots in 93 of the panel's 132 opening clusters)
+
+| Quantity (REP_CHILD, opening-clustered) | Point [95 %] |
+|---|---|
+| G1 − SL twofold-related survivor change, 64 sims | −2.08 pp [−5.43, 0.00] |
+| same, 256 sims | −3.13 pp [−7.07, 0.00] |
+| **Interaction 256 − 64 (deciding)** | **−1.04 pp [−4.90, +2.20]** (game-clustered [−4.95, +2.22]; all 144 roots −0.69 [−3.36, +1.43]) |
+
+**Take-effect check.** Mean pre-root-twofold draw visits per simulation, `any_twofold` → `in_tree_twofold`:
+
+| Cell | Draw visits per simulation | Survivor changed by the rule |
+|---|---|---|
+| SL, 64 sims | 0.0785 → 0.0023 | 10.4 % |
+| SL, 256 sims | 0.0856 → 0.0017 | 14.6 % |
+| G1, 64 sims | 0.0674 → 0.0015 | 3.1 % |
+| G1, 256 sims | 0.0739 → 0.0009 | 8.3 % |
+
+The rule takes effect in all four cells.
+
+### What each pre-committed reading says follows
+
+| Reading | Word | What the registered rule says follows |
+|---|---|---|
+| Favour H1 (policy gain at 64 with LB > 0 **and** attenuation ≥ 2 cp with LB > 0) | **FAIL** | H1 is not favoured. |
+| Value bound (G1 value effect at 256, UB < 2 cp) | **PASS** (UB +1.18) | Any benefit from G1's value is bounded on this panel. |
+| Favour H2 (raw − baked ≥ 2 cp at 256 **and** growth ≥ 2 cp with LB > 0) | **FAIL** | H2 is not favoured. |
+| H6 revived (depth interaction ≥ 0.01 nats with LB > 0) | **FAIL** | The 64-specific explanation is not revived. |
+| Favour a depth-specific H3 (interaction ≥ 10 pp, LB > 0) | **FAIL** | H3 is not favoured. |
+| Deprioritize H3 (take-effect in every cell **and** UB < 10 pp) | **PASS** (UB +2.20 pp) | H3 is deprioritized on this enriched sample. |
+
+- The registered rules say nothing more.
+- H4, H5 and H7 have no reading in this probe. The value bound is the only reading that touches H7.
+- Sources for every number in this section: `DG/root_read_01/audit_summary_v2.json` [`9e2792f9`] and
+  `DG/root_read_01/repetition_summary_v2.json` [`5ee423ff`].
+
+### Mechanism reading (coordinator; interpretation, not a registered result)
+
+1. **The two tight nulls are informative.** On these roots, G1's value head changes root-move regret at 256 sims by
+   less than about 1.2 cp in either direction ([−0.98, +1.18]). Baked versus raw value costs at most about 1.5 cp
+   in the harmful direction (raw − baked UB +1.46). So the bake-versus-deep-search explanation gets no support, and
+   the value head is not where the depth gap lives at the root.
+2. **The in-tree repetition rule takes effect but does not separate the nets.** Pre-root-twofold draw visits fall
+   from 0.067–0.086 per simulation to 0.0009–0.0023. Yet the rule moves the G1-minus-SL difference in
+   twofold-related choices by at most 2.2 points (UB of the interaction). The repetition explanation is
+   deprioritized, as registered.
+3. **The policy reading is a null of a different kind.**
+   - The panel does not reproduce G1's 64-sim advantage at all: the policy effect at 64 is ≈ 0 ± 4.4 cp, and native
+     G1 (GG) is no better than the SL base (SS) at 64 on these roots (21.2 vs 19.6 cp). The games show +18 Elo. So
+     the panel cannot say whether that advantage attenuates.
+   - Either root-move regret against a deep-Stockfish label on 384 general positions is too blunt for an effect of
+     this size, **or** the advantage is not a general move-quality gain.
+   - The banked CPU re-analysis points at the second: about 88 % of the depth gap is booked in tablebase-adjudicated
+     games, and most of it when G1 plays Black (29.18 vs 4.08 Elo; section 2, rows 3–4).
+4. **What this licenses.** Nothing about strength. It removes two candidate recipe changes from the front of the
+   queue: skipping the bake, and another repetition-rule variant. It leaves "where does the 64-sim gain live" open.
+5. **Next measurements** (not registered here; each is registered before it runs).
+   - **The same swap design on roots from the ladder games' own late phases:** few-piece positions before
+     tablebase adjudication, balanced by G1's colour. That is where the re-analysis says the gap is booked.
+     - *Sizing.* This run's paired policy contrast at 64 had a 95 % half-width of ≈ 4.4 cp (SE ≈ 2.25 cp) on 384
+       roots in 155 clusters.
+     - A ±1.5 cp half-width needs ≈ (4.4 / 1.5)² ≈ 8.6× the information: ≈ 3,300 roots at the same
+       roots-per-cluster ratio (≈ 1,340 game clusters).
+     - That assumes the per-root variance carries over to late-phase roots, which must be checked on a pilot.
+     - The value contrast at 256 was already tight (half-width ≈ 1.1 cp at N = 384).
+   - **G1c's own two-depth read** (running 12-05/12-06). It tests whether the corrected draw and mirror rules change
+     the 64-versus-256 pattern at the level that matters, in games.
 
 ## Question and why now
 
