@@ -1082,6 +1082,7 @@ def test_the_give_up_screen_keeps_the_root_policy_off_a_drawing_move(held, monke
     finally:
         held.release.set()
         engine.close()
+    assert move is not None
     assert move not in _HANGS
     assert _child_wdl(_HANG, move) == -2, move
 
