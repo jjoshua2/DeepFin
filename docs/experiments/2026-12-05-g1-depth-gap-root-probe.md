@@ -16,14 +16,17 @@ run. **Verdict: GO.** The script is unchanged since the review (same stamp). The
   `c_visit` 50, `any_twofold`, cold tree, noise off, the same Syzygy construction, CUDA graphs on.
 - **Hybrid evaluator.** It replaces the WDL output on every forward, at the root and at the leaves.
 - **Roots** are replayed with their full move history.
-- **`in_tree_twofold`** exists at the pin and takes effect.
+- **`in_tree_twofold`** exists at the pin and reaches the tree (the rule reads back as 1 on CPU). The behavioural
+  take-effect check is the run's own (correction (d)).
 - **Readout guards.** The readout refuses an incomplete or duplicated bank. A synthetic bank with known effects is
   recovered with the right signs, and a swapped-contrast mutant is caught.
 - **Checkpoints.** The sha256 of the three nets match the arena provenance: SL base `a39f900c…`, G1 baked `f14039d1…`
   (both in `D2/run/readout.json` [`c3111919`]), raw G1 model `1139fc1d…` (`FV/run/fits_G1/recal_final.json`
   [`3c97807a`]).
 - **Bake.** It changes only the value head's last layer, so raw vs baked G1 is a clean bake-only contrast.
-- **Memory.** Estimated GPU memory is 4–8 GB.
+- **Memory.** Expected GPU memory is 4–8 GB; it could reach about 10 GB in the worst case.
+
+**Limits of the review.** It did not verify what the audit set's leak mask is measured against.
 
 The review also found readout defects. Their corrections are registered below, before the run, in "Estimator
 corrections registered before the run".
@@ -241,16 +244,17 @@ script, and the pre-committed thresholds above stay unchanged. Where a correctio
     keep the worst scored value, because there it is the floor.
   - Both versions are reported; the corrected one decides.
 - **(c) Bootstrap unit for the repetition panel.** It is resampled by OPENING, the ladder's registered resampling
-  unit, not by game. Its 144 game clusters collapse to 136 opening clusters.
+  unit, not by game. The opening key is `chunk:pair_id`. Here `chunk` is the arena chunk (`c00`–`c04`), and `pair_id`
+  is the row index in that chunk's openings file; the A and B halves use the same 200 rows. With that key the 144
+  game clusters collapse to 132 opening clusters.
 - **(d) The H3 draw-visit clause cannot fail.** Under `in_tree_twofold`, "a drop in pre-root-twofold draw visits"
   always holds: the counter counts tree-solved draws, and the rule removes those by construction. The clause is kept
   only as a take-effect check. The evidence for H3 is the 256-minus-64 interaction in twofold-related survivor
   changes alone, with the ≥ 10 pp threshold unchanged.
 - **(e) Secondary reading, no rule.** Expected regret under the arena's actual move choice, a T = 0.1 sample from the
   improved policy. It is computed from the banked improved-policy vector and reported beside the survivor's regret.
-- **(f) Stated limits.**
-  - Batch composition: 32 roots per call. Every arm sees the same composition, so paired contrasts are unaffected.
-  - The probe's roots carry history from the start position, whereas arena games started from opening FENs.
+- **(f) Stated limit.** Batch composition: 32 roots per call. Every arm sees the same composition, so paired
+  contrasts are unaffected.
 
 ## What the result will and will not license
 
@@ -280,7 +284,6 @@ script, and the pre-committed thresholds above stay unchanged. Where a correctio
 
 - **Batching.** The probe searches at batch 32 so that tree records are returned. The matches used rolling batching.
   All arms see the same batch composition, so paired contrasts are unaffected (correction (f)).
-- **History.** Probe roots carry history from the start position; arena games started from opening FENs.
 - **Panels.** These are deep-SF audit and ladder positions, not a random sample of game positions. The repetition
   panel is enriched for SF-winning roots with a twofold available.
 - **Hybrid arms.** GS and SG intervene on the evaluator (one net's policy with another's value). They are not
