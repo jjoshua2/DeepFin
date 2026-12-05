@@ -104,7 +104,7 @@ def test_an_answered_shortcut_prints_its_line_before_its_info_and_bestmove(captu
     assert lines[best[-1]].split()[1] == _C_BEST
     f = _fields(lines[debug[0]])
     assert f == {
-        "outcome": "answered", "men": "3", "ms": f["ms"], "root_probes": "1",
+        "outcome": "answered", "men": "3", "ms": f["ms"], "limit_ms": "none", "root_probes": "1",
         "lock_wait_ms": "2.000", "c_probe_ms": "7.250", "wdl_lookups": "17",
         "dtz_lookups": "239", "major_faults": "5", "root_dtz_calls": "0", "ponder": "0",
     }, lines[debug[0]]

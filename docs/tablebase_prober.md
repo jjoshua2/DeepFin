@@ -209,6 +209,12 @@ Fathom's tables are process-global, so `_tb_ext` is a process-wide singleton:
   the thread's major page faults; `last_root_probe_stats()` returns them. Under
   UCI `debug on` the search's root shortcut prints them as one
   `debug: tb_shortcut` line before its answer (#1789).
+- The search's root shortcut calls `probe_root` on a helper thread, waited at
+  most the go's deadline minus a search reserve, and reserves through the
+  engine's one-probe gate (`uci/tb_probe_gate.py`) shared with the busy /
+  watchdog table tier: a probe given up on keeps the reservation until it
+  returns, and later callers skip the table rather than wait on the root mutex
+  behind it (#1789, #1781).
 - `probe_wdl_batch` compares the caller's `generation` with the loaded one
   under the same shared lock as its probes, and `init()`/`free()` bump the
   generation under the exclusive lock. A caller therefore can neither probe

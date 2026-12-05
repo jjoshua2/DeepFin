@@ -78,6 +78,7 @@ from chess_anti_engine.moves import index_to_move, move_to_index
 from .protocol import uci_debug_enabled
 from .score import q_to_cp
 from .tb_leaf import CLeafProbe
+from .tb_probe_gate import TbProbeGate
 from .tb_root import (
     RootProbeStats,
     RootTablebase,
@@ -105,6 +106,11 @@ _log = _logging.getLogger(__name__)
 # naturally emits when Q is pinned to ±1 by the SyzygyProbe's wdl override,
 # so the two code paths report consistently.
 _TB_WIN_CP = 41890
+# The part of a go's deadline the root tablebase shortcut leaves to the search
+# when its probe is slow (#1789): about a minimal chunk on the RTX 5090 (16
+# sims, ~4 ms) plus the time manager's fixed 8 ms per search. A cold 6-man
+# probe took 33-42+ ms against a 20 ms deadline; warm, ~4.5 ms.
+_TB_SHORTCUT_RESERVE_MS = 12.0
 _TB_LOSS_CP = -41890
 
 
@@ -743,6 +749,9 @@ class SearchWorker:
   # beside ``_tb_probe`` and clears both together.
         self._tb_root: RootTablebase | None = None
         self._tb_root_notice: Callable[[str], object] | None = None
+        # One root table probe in flight per engine (#1781): the engine hands
+        # its gate over (`set_tb_probe_gate`); a bare worker has its own.
+        self._tb_gate = TbProbeGate()
         # Set while leaf tablebase probing is off because the C table set was
         # replaced under this engine; repeated before every search until
         # ``set_tb_probe`` installs (or explicitly clears) a probe.
@@ -2587,6 +2596,27 @@ class SearchWorker:
             self._tb_root = root
         self._tb_root_notice = notice
 
+    def set_tb_probe_gate(self, gate: TbProbeGate) -> None:
+        """Share the engine's root-probe reservation (`tb_probe_gate`): the
+        search's root shortcut and the engine's fallback table tier then
+        never run two root probes at once (#1781)."""
+        self._tb_gate = gate
+
+    def _tb_shortcut_limit_ms(self, deadline: Deadline) -> float | None:
+        """How long the search's root shortcut may wait for its probe (#1789):
+        what is left of the go's deadline minus `_TB_SHORTCUT_RESERVE_MS` for
+        the search that follows a give-up, but at least half of what is left;
+        0.0 when nothing is left; None (no limit) without a deadline -- and
+        on a search path whose leaves do not see the tables
+        (`leaf_tb_inactive_mode`), where a give-up would search blind (review
+        E, B-1): there the probe is waited for, stop still honoured."""
+        remaining = deadline.remaining_ms()
+        if remaining is None or self.leaf_tb_inactive_mode() is not None:
+            return None
+        if remaining <= 0:
+            return 0.0
+        return max(remaining - _TB_SHORTCUT_RESERVE_MS, remaining / 2.0)
+
     def leaf_tb_inactive_mode(self) -> str | None:
         """The realized search path whose leaves never see the installed Syzygy probe.
 
@@ -2821,6 +2851,7 @@ class SearchWorker:
         include_ponder: bool,
         allowed_root_indices: set[int] | None = None,
         report: bool = False,
+        stop_event: threading.Event | None = None,
     ) -> SearchResult | None:
         """If TB knows the answer at root, return DTZ-optimal move directly.
 
@@ -2836,7 +2867,17 @@ class SearchWorker:
 
         ``report`` (the search's own call): under UCI ``debug on``, a
         ``debug: tb_shortcut`` line (`_tb_shortcut_debug_line`) whenever the
-        C root entry was reached, printed before the answer's info line.
+        C root entry was reached or the bounded probe gave way, printed
+        before the answer's info line.
+
+        ``stop_event`` (the search's own call, #1789): the probe runs on a
+        helper reserved through the engine's `TbProbeGate`, waited at most
+        `_tb_shortcut_limit_ms` of the go's deadline (no limit without one)
+        and given up on at ``stop``. A probe still pending from an earlier
+        go is not waited for (#1781). Given up on, the root is SEARCHED: the
+        search's leaf probes still see the tables, so the root's children
+        carry their exact WDL. A probe that returns in time gives exactly
+        the inline answer (the same call on a copy with the move stack).
         """
         tb_root = self._tb_root
         if tb_root is None:
@@ -2846,29 +2887,52 @@ class SearchWorker:
             else frozenset(m.uci() for m in board.legal_moves
                            if int(move_to_index(m, board)) in allowed_root_indices)
         )
-        collect = (contextlib.nullcontext(None)
-                   if not (report and uci_debug_enabled() and self._tb_root_notice is not None)
-                   else collecting_root_probe_stats())
-        outcome = "error"  # anything raised other than the handled cases below
-        try:
+        want_line = report and uci_debug_enabled() and self._tb_root_notice is not None
+        bounded = stop_event is not None
+        if bounded and not tb_root.could_answer(board):
+            return None  # never sent to C: no helper, no line
+        probe_board = board.copy() if bounded else board
+
+        def probe() -> tuple[SearchResult | None, RootProbeStats | None]:
+            collect = collecting_root_probe_stats() if want_line else contextlib.nullcontext(None)
             with collect as stats:
-                started = time.perf_counter()
-                try:
-                    short = _try_tb_root_bestmove(board, tb_root, include_ponder=include_ponder,
-                                                  allowed=allowed)
-                    outcome = ("answered" if short is not None
-                               else "refused" if stats is not None and stats.refused
-                               else "none")
-                except RootTablebaseError:
-                    outcome = "disabled"
-                    raise
-                finally:
-                    if stats is not None and stats.root_probes > 0:
-                        notice = self._tb_root_notice
-                        if notice is not None:
-                            notice(_tb_shortcut_debug_line(
-                                stats, board, time.perf_counter() - started,
-                                outcome=outcome, ponder=include_ponder))
+                return _try_tb_root_bestmove(probe_board, tb_root, include_ponder=include_ponder,
+                                             allowed=allowed), stats
+
+        outcome = "error"  # anything raised other than the handled cases below
+        stats: RootProbeStats | None = None
+        limit_ms: float | None = None
+        short: SearchResult | None = None
+        started = time.perf_counter()
+        try:
+            try:
+                if not bounded:
+                    short, stats = probe()
+                    status = "done"
+                else:
+                    assert stop_event is not None
+                    limit_ms = self._tb_shortcut_limit_ms(deadline)
+                    if limit_ms == 0.0:
+                        status = "no_time"
+                    else:
+                        status, value = self._tb_gate.run_bounded(
+                            probe, None if limit_ms is None else limit_ms / 1000.0, stop=stop_event)
+                        if status == "done":
+                            short, stats = value
+                outcome = (status if status != "done"
+                           else "answered" if short is not None
+                           else "refused" if stats is not None and stats.refused
+                           else "none")
+            except RootTablebaseError:
+                outcome = "disabled"
+                raise
+            finally:
+                notice = self._tb_root_notice
+                if want_line and notice is not None and (
+                        (stats is not None and stats.root_probes > 0) or (bounded and outcome != "none")):
+                    notice(_tb_shortcut_debug_line(
+                        stats or RootProbeStats(), board, time.perf_counter() - started,
+                        outcome=outcome, ponder=include_ponder, limit_ms=limit_ms))
         except RootTablebaseError as exc:
             # The C table set changed under this handle (another engine in the
             # process re-loaded or freed it). Never answer from it: drop the
@@ -5024,6 +5088,7 @@ class SearchWorker:
                 include_ponder=include_ponder,
                 allowed_root_indices=allowed_root_indices,
                 report=True,
+                stop_event=stop_event,
             )
         )
         if short is not None:
@@ -6582,13 +6647,17 @@ _TB_ROOT_LOCK = threading.Lock()
 
 def _tb_shortcut_debug_line(
     stats: RootProbeStats, board: chess.Board, elapsed_s: float, *, outcome: str, ponder: bool,
+    limit_ms: float | None = None,
 ) -> str:
     """The `debug on` line for one search's root shortcut (#1789): outcome
-    (answered / none / refused / disabled / error), men, wall ms, then the C
-    entry's times and table look-ups (`RootProbeStats`)."""
+    (answered / none / refused / disabled / error, and for the bounded probe
+    timeout / stopped / skipped_pending / no_time / no_thread), men, wall ms,
+    the probe's limit, then the C entry's times and table look-ups
+    (`RootProbeStats`; zeros when the probe did not return in time)."""
+    limit = "none" if limit_ms is None else f"{limit_ms:.1f}"
     return (
         f"info string debug: tb_shortcut outcome={outcome} "
-        f"men={chess.popcount(board.occupied)} ms={elapsed_s * 1000.0:.3f} "
+        f"men={chess.popcount(board.occupied)} ms={elapsed_s * 1000.0:.3f} limit_ms={limit} "
         f"root_probes={stats.root_probes} lock_wait_ms={stats.lock_wait_ns / 1e6:.3f} "
         f"c_probe_ms={stats.probe_ns / 1e6:.3f} wdl_lookups={stats.wdl_lookups} "
         f"dtz_lookups={stats.dtz_lookups} major_faults={stats.major_faults} "

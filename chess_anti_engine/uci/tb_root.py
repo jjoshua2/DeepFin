@@ -497,6 +497,14 @@ class RootTablebase:
             return None
         return {uci: int(dtz) for uci, dtz, _rank, _score in rows}
 
+    def could_answer(self, board: chess.Board) -> bool:
+        """`move_dtz`'s position checks, without probing: the root is one the
+        C entry would be asked about (no castling rights, not over, within
+        the loaded tables' men). The search's bounded shortcut starts a
+        helper only for such a root (#1789)."""
+        return (is_tb_eligible(board) and not board.is_game_over(claim_draw=False)
+                and chess.popcount(board.occupied) <= self.tables.largest)
+
     def move_dtz(self, board: chess.Board) -> list[tuple[chess.Move, int]] | None:
         """Every legal move with its DTZ from the mover's view, in python-chess
         legal-move order: ``tablebase._dtz_of_played_move`` per child, with the
