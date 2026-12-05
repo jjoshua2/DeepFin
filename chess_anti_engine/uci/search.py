@@ -16,6 +16,7 @@ import select
 import sys
 import threading
 from dataclasses import dataclass
+import collections
 from collections.abc import Callable
 from typing import Any, Protocol, cast
 
@@ -479,6 +480,157 @@ def _topology_serial(obj: object) -> object:
         return ("id", id(obj))
 
 
+@dataclasses.dataclass(frozen=True)
+class _ChunkRecord:
+    """One chunk of a search, for the `debug on` chunk line (#1787).
+
+    ``started`` / ``ended``: ``time.monotonic()`` seconds around
+    `_run_one_chunk`; ``requested``: the sims it was launched with (after every
+    cap); ``completed``: the sims it reported; ``pred_ms``: the chunk-time
+    model's price for ``requested`` at launch (None: no model yet);
+    ``raised``: the chunk exited by an exception (the go answers from its
+    fallback), shown as ``done=raised``.
+    """
+
+    started: float
+    ended: float
+    requested: int
+    completed: int
+    pred_ms: float | None
+    raised: bool = False
+
+
+def _chunk_field(rec: _ChunkRecord, origin: float) -> str:
+    """``req/done/start_ms/ms/pred_ms`` (times from the go's clock origin)."""
+    pred = "none" if rec.pred_ms is None else f"{rec.pred_ms:.1f}"
+    done = "raised" if rec.raised else rec.completed
+    return (f"{rec.requested}/{done}/{(rec.started - origin) * 1000.0:.1f}/"
+            f"{(rec.ended - rec.started) * 1000.0:.1f}/{pred}")
+
+
+# The chunk log keeps the first `_CHUNK_LOG_HEAD` and the last
+# `_CHUNK_LOG_TAIL` chunks, the longest and the one in flight at the deadline
+# (review C on #1801): the line is composed on the answer path, and an hour of
+# `go infinite` under `debug on` would otherwise hold a million records and
+# print tens of MB before its bestmove.
+_CHUNK_LOG_HEAD = 8
+_CHUNK_LOG_TAIL = 40
+
+
+class _ChunkLog:
+    """A search's chunks for the `debug on` line, bounded (see above).
+
+    ``expires_at``: the search's deadline (``time.monotonic()``), so the chunk
+    in flight when it passed is kept whatever is elided."""
+
+    def __init__(self, expires_at: float | None) -> None:
+        self.n = 0
+        self.head: list[_ChunkRecord] = []
+        self.tail: collections.deque[_ChunkRecord] = collections.deque(maxlen=_CHUNK_LOG_TAIL)
+        self.longest: _ChunkRecord | None = None
+        self.at_deadline: _ChunkRecord | None = None
+        # Chunks run on the classic path for a restricted (`searchmoves` /
+        # mate-hunt) search, whatever is installed (Codex P2 on #1801).
+        self.n_restricted = 0
+        # The search reached its own stop-reason reset: a terminal / mate /
+        # tablebase shortcut returns before it, and `last_stop_reason` is then
+        # the previous search's (Codex P3 on #1801).
+        self.searched = False
+        self._expires_at = expires_at
+
+    def append(self, rec: _ChunkRecord, *, restricted: bool = False) -> None:
+        self.n += 1
+        self.n_restricted += int(restricted)
+        if len(self.head) < _CHUNK_LOG_HEAD:
+            self.head.append(rec)
+        else:
+            self.tail.append(rec)
+        if self.longest is None or rec.ended - rec.started > self.longest.ended - self.longest.started:
+            self.longest = rec
+        expires = self._expires_at
+        if expires is not None and rec.started <= expires < rec.ended:
+            self.at_deadline = rec
+
+    @property
+    def elided(self) -> int:
+        return self.n - len(self.head) - len(self.tail)
+
+    def records(self) -> list[_ChunkRecord]:
+        return [*self.head, *self.tail]
+
+
+def _chunk_at(log: _ChunkLog, at: float | None, origin: float) -> str:
+    """The chunk in flight at the moment ``at``: its field, or ``none`` (no
+    such moment, or it had not come by the end), ``before`` (ahead of the
+    first chunk), ``gap`` (between two chunks), ``after`` (after the last) or
+    ``elided`` (among the chunks the bounded log dropped)."""
+    records = log.records()
+    if at is None or not records:
+        return "none"
+    for rec in records:
+        if rec.started <= at < rec.ended:
+            return _chunk_field(rec, origin)
+    if at < records[0].started:
+        return "before"
+    if at >= records[-1].ended:
+        return "after"
+    if log.elided and log.head[-1].ended <= at < log.tail[0].started:
+        return "elided"
+    return "gap"
+
+
+def chunk_debug_line(
+    log: _ChunkLog, deadline: Deadline, *,
+    stop_at: float | None, now: float, reason: str | None, path: str | None = None,
+) -> str:
+    """The `debug on` chunk line (#1787): the chunk in flight when the
+    internal deadline passed and when `stop` arrived, the last and the longest
+    chunk, and the kept chunks. Times are ms from the go's clock origin (the
+    deadline's); a chunk is ``req/done/start_ms/ms/pred_ms``.
+
+    ``n`` counts every chunk; ``all`` holds the first `_CHUNK_LOG_HEAD` and the
+    last `_CHUNK_LOG_TAIL`, with ``...`` where ``elided`` chunks were dropped,
+    so the line stays bounded. ``at_deadline`` is ``none`` with no deadline or
+    one that had not passed by ``end_ms``; ``at_stop`` is ``none`` without a
+    `stop`. ``path``: the path the chunks ran on -- the installed one
+    (`SearchWorker.realized_search_path`), ``gumbel`` when every chunk was a
+    restricted classic one, ``<installed>+gumbel`` when some were. ``reason``
+    is ``none`` for a search that returned before its stop-reason reset.
+    """
+    if log.n_restricted and path != "gumbel":
+        path = "gumbel" if log.n_restricted == log.n else f"{path or 'none'}+gumbel"
+    if not log.searched:
+        reason = None
+    origin = deadline.started_at
+    expires = deadline.expires_at
+    passed = expires if expires is not None and expires <= now else None
+
+    def ms(t: float | None) -> str:
+        return "none" if t is None else f"{(t - origin) * 1000.0:.1f}"
+
+    if passed is None:
+        at_deadline = "none"
+    elif log.at_deadline is not None:
+        at_deadline = _chunk_field(log.at_deadline, origin)
+    else:
+        at_deadline = _chunk_at(log, passed, origin)
+    records = log.records()
+    kept = [_chunk_field(r, origin) for r in log.head]
+    if log.elided:
+        kept.append("...")
+    kept.extend(_chunk_field(r, origin) for r in log.tail)
+    return (
+        f"info string debug: chunks n={log.n} elided={log.elided} path={path or 'none'} "
+        f"deadline_ms={ms(expires)} "
+        f"stop_ms={ms(stop_at)} end_ms={ms(now)} reason={reason or 'none'} "
+        f"at_deadline={at_deadline} "
+        f"at_stop={_chunk_at(log, stop_at, origin)} "
+        f"last={'none' if not records else _chunk_field(records[-1], origin)} "
+        f"longest={'none' if log.longest is None else _chunk_field(log.longest, origin)} "
+        f"all={';'.join(kept) or 'none'}"
+    )
+
+
 def _pucv_stats_string(
     stats: MultiGpuPucvStats | None,
     *,
@@ -761,6 +913,9 @@ class SearchWorker:
         self.last_stop_reason: str | None = None
         # The path the last chunk ran on (`_run_one_chunk`), for the price key.
         self._last_chunk_route: str | None = None
+        # `debug on` (#1787): the last search's chunks and its deadline.
+        self._chunk_log: _ChunkLog | None = None
+        self._chunk_log_deadline: Deadline | None = None
         # ``(elapsed_ms, nodes)`` when the last `run` first saw its root proven,
         # or None (#1747: what a proven root still costs the clock).
         self.root_proven_at: tuple[int, int] | None = None
@@ -1239,6 +1394,26 @@ class SearchWorker:
     def pool_search_counts(self) -> PoolSearchCounts:
         """Pool counters summed over every chunk of the current (or last) search."""
         return self._pool_search_counts
+
+    def take_chunk_debug_line(self, *, stop_at: float | None = None) -> str | None:
+        """The last search's `debug on` chunk line (#1787), once: None with
+        debug off at its start, or if already taken. ``stop_at``: when `stop`
+        reached the engine (``time.monotonic()``), None without one."""
+        # (getattr: a `SearchWorker.__new__` test double never ran `__init__`.)
+        log = getattr(self, "_chunk_log", None)
+        deadline = getattr(self, "_chunk_log_deadline", None)
+        self._chunk_log = None
+        if log is None or deadline is None:
+            return None
+        now = time.monotonic()
+        try:
+            path: str | None = self.realized_search_path()
+        except Exception:
+            path = None
+        return chunk_debug_line(
+            log, deadline, stop_at=stop_at, now=now,
+            reason=self.last_stop_reason, path=path,
+        )
 
     def last_single_pucv_cache_stats(self) -> Any | None:
         """Return cache stats for the active single-thread PUCV chunker."""
@@ -4782,6 +4957,12 @@ class SearchWorker:
         result and ``bestmove`` are unchanged.
         """
         self._info_lead_move = info_lead_move
+        # `debug on` (#1787): every chunk this search runs, for the line the
+        # engine prints before the answer (`take_chunk_debug_line`). None --
+        # nothing recorded -- with debug off.
+        chunk_log = _ChunkLog(deadline.expires_at) if uci_debug_enabled() else None
+        self._chunk_log = chunk_log
+        self._chunk_log_deadline = deadline
         fen = board.fen()
   # Multi-GPU degrade bookkeeping, once per search: re-admit devices whose
   # stalled call came back clean, print pending drop/restore notes (including
@@ -4887,6 +5068,8 @@ class SearchWorker:
         self._last_pv_info_note = None
         self._drawing_escape_uci = None
         self.last_stop_reason = None
+        if chunk_log is not None:
+            chunk_log.searched = True
         # When (ms, nodes) a clocked go first saw its root proven (#1747).
         self.root_proven_at = None
         self._pool_search_counts = PoolSearchCounts()
@@ -5016,6 +5199,8 @@ class SearchWorker:
                         )
                     break
 
+            _chunk_pred_ms = None if chunk_log is None else self._predict_chunk_ms(int(chunk))
+            _chunk_restricted = allowed_root_indices is not None
             _chunk_t0 = time.monotonic()
             _footprint_before = self._tree_footprint_bytes()
             _visits_before = self._root_visit_snapshot()
@@ -5044,6 +5229,10 @@ class SearchWorker:
                 # (root visit growth), not the requested chunk.
                 # An incomplete chunk is not yet an exhausted whole go.
                 _witness_grown = self._root_visits_added(_visits_before)
+                if chunk_log is not None:
+                    chunk_log.append(_ChunkRecord(_chunk_t0, time.monotonic(), int(chunk),
+                                                  int(_witness_grown), _chunk_pred_ms),
+                                     restricted=_chunk_restricted)
                 if mate_hunt is not None:
                     allowed_root_indices = self._park_mate_hunt(board, mate_hunt)
                     if mate_hunt.lost:  # as after a normal chunk (below)
@@ -5089,9 +5278,17 @@ class SearchWorker:
                 # abort or a proven-value PV. Continue within the original cap.
                 continue
             except BaseException:
+                if chunk_log is not None:  # the go answers from its fallback (Codex P2 on #1801)
+                    chunk_log.append(_ChunkRecord(_chunk_t0, time.monotonic(), int(chunk), 0,
+                                                  _chunk_pred_ms, raised=True),
+                                     restricted=_chunk_restricted)
                 if mate_hunt is not None:
                     self._park_mate_hunt(board, mate_hunt)  # never leave a group root behind
                 raise
+            if chunk_log is not None:
+                chunk_log.append(_ChunkRecord(_chunk_t0, time.monotonic(), int(chunk),
+                                              int(completed), _chunk_pred_ms),
+                                 restricted=_chunk_restricted)
             if mate_hunt is not None:
                 allowed_root_indices = self._park_mate_hunt(board, mate_hunt)
                 if mate_hunt.lost:
