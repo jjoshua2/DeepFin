@@ -284,12 +284,12 @@ play order, with what it is for:
 
 | # | Leg | Sims | Games | Candidate vs opponent | What it is for |
 |---|---|---:|---:|---|---|
-| 1 | p256 | 256 | 8,000 (2,000 units) | G1c vs G1 | **PRIMARY**: is the corrected-data net better than G1 at depth (the claim and the action) |
-| 2 | s256c | 256 | 4,000 (1,000 units) | G1c vs SL | read 2: does G1c hold a gain over the SL base at depth, where G1 lost its gain |
+| 1 | p256 | 256 | 8,000 (2,000 units) | G1c vs G1 | **PRIMARY** (co-primary with p64 since Amendment 3): is the corrected-data net better than G1 at depth (the claim and the action) |
+| 2 | s256c | 256 | 4,000 (1,000 units) | G1c vs SL | read 2: does G1c hold a gain over the SL base at depth, where G1 lost its gain (wording superseded by Amendment 3: G1's 256-sim gain is unresolved, +1.5 [−5.6, +8.6], not lost) |
 | 3 | s256g | 256 | 4,000 | G1 vs SL | re-measures G1 vs SL at depth under the corrected rules, so read 2 has a same-rules comparator (D256 = s256c − s256g, paired) |
 | 4 | s64c | 64 | 8,000, or 4,000 | G1c vs SL | read 1: G1c's 64-sim gain on G1's +19.2 design question |
 | 5 | s64g | 64 | 8,000, or 4,000 | G1 vs SL | re-measures G1's 64-sim gain under the corrected rules, so read 1 has a same-rules comparator (D64, paired) |
-| 6 | p64 | 64 | 8,000, or 4,000 | G1c vs G1 | the primary at 64: is any G1c − G1 difference depth-specific |
+| 6 | p64 | 64 | 8,000, or 4,000 | G1c vs G1 | the primary at 64 (co-primary since Amendment 3): is any G1c − G1 difference depth-specific |
 
 **Early-stop rule (the coordinator's).** After p256, s256c and s256g, the reads launcher estimates the 64-sim legs at
 the full size: 30 chunks × 0.29 × the measured mean 256-sim chunk wall. It decides once:
@@ -358,6 +358,10 @@ Made by the coordinator after the owner's statement of 2026-12-05 (≈ 10:00, ve
 sims matter more than 64 sims, ideally we would just have a outside of error bars improvement on both". The owner is
 informed and may overrule.
 
+- **A stated deviation from rule 1.** The repo's experiment rule 1 asks for ONE deciding yardstick. This amendment
+  registers TWO co-primary matches instead. It is the coordinator's registration, made on the owner's statement of
+  2026-12-05 quoted above (the owner is informed and may overrule); the deviation is deliberate, and both matches,
+  their sizes and the conjunction rule are fixed before any read.
 - **Co-primary legs.** p256 is no longer "the" primary. **p256 and p64** (G1c vs G1) are co-primary. p256 is 8,000 games
   (half-width ≈ 5.0). p64 is 8,000 games (≈ 5.5) when the launcher's early-stop rule gives 10 chunks, else 4,000
   (≈ 7.8): the two co-primaries can have unequal precision, and a 4,000-game p64 resolves a smaller effect less often.
@@ -373,8 +377,30 @@ informed and may overrule.
   5). `G1C/readout_g1c.py` is sealed too, and its printed `verdict_primary` line encodes the old p256-only rule: the
   verdict PR ignores that line and applies this amended rule by hand from the readout's per-leg numbers (`E.p256` and
   `E.p64`, each `elo` and `elo_ci95`), stating that it does so.
+- **If the GPU-time cap leaves p64 incomplete.** p64 is the last leg in the sealed play order, so the cap (exit 78)
+  can stop the reads inside it. Rule, fixed here before any read: the leg's complete chunk prefix is read as it
+  stands (whole chunks only, both seats of each), and its realised half-width is stated beside the estimate. If
+  fewer than 5 chunks of p64 completed, the leg is **unread, insufficient evidence**: the verdict then cannot be
+  BETTER, PARTIAL or EQUIVALENT (each needs p64 read: PARTIAL names one count against the other), it is WORSE only
+  if p256 alone has UB95 < 0, and otherwise NOT RESOLVED, which pools. The sealed `readout_g1c.py` reads a leg only at its registered chunk count, so a prefix read is made
+  by hand with the same pinned estimator and stated as such. `G1P/best_parent.py` refuses a readout without
+  `E.p64`: with p64 unread, G1p's better parent and trigger need the coordinator's dated decision, not a default.
+- **Conjunction power (p64 at either size).** With SE 2.55 at 256 sims and, at 64 sims, SE 2.82 for 8,000 games or
+  3.98 for 4,000 (half-width 7.8), and the two matches taken as independent given the true effect δ at both counts,
+  P(BETTER: LB95 > 0 at both) is:
+
+  | True δ (both counts) | p64 at 8,000 games | p64 at 4,000 games (early stop) |
+  |---:|---:|---:|
+  | +5 | 0.21 | 0.12 |
+  | +7 | 0.55 | 0.33 |
+  | +10 | 0.92 | 0.69 |
+  | +15 | > 0.999 | 0.97 |
+
+  The Power section below is p256 alone.
 - **Wording correction.** G1's +19.2 [+14.8, +23.6] at 64 sims is outside its error bars; at 256 sims G1 vs SL is
-  unresolved, +1.5 [−5.6, +8.6]. Neither result is "not strength"; they are strength at two search depths.
+  unresolved, +1.5 [−5.6, +8.6]. Neither result is "not strength"; they are strength at two search depths. The reads
+  table's leg-2 text "where G1 lost its gain" is superseded by this line: at 256 sims G1's gain over the SL base is
+  unresolved, not lost.
 
 **Power** (the half-widths scale from banked reads: G1's 64-sim SE 2.23 Elo at 3,200 units; the 256-sim read's
 half-width 7.1 at 1,000 units):

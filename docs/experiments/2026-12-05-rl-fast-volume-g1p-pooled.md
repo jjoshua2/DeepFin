@@ -76,8 +76,11 @@ What each banked result predicts:
 - **Mirror rule: `no_castling_rights` for both pools' rows** (owner, 2026-12-01). Verified in code: the rule is a
   trainer-side batch tag (`learn.with_mirror_rule` → `augment.maybe_mirror_batch_arrays`), applied per served batch to
   whatever rows the batch holds; nothing about it is stored in a shard. G1's rows were mirrored under `all` in G1's own
-  run; here they are not mirrored when they carry castling rights. The train check requires the realised rule and a
-  castling-rights row count > 0 from BOTH sources.
+  run; here they are not mirrored when they carry castling rights. The train check (`g1p_check.py train`) requires
+  the realised rule, a castling-rights row count > 0 over the presented rows, and castling-rights rows presented from
+  EACH source: counted with the repo's own reader (`castling_rights_rows`, on the planes the shard's declared input
+  encoding names) over the presented rows of each source's first shard that has presented rows, a per-source lower
+  bound that must be > 0 and must not exceed the trainer's own total.
 
 ## Training (G1's recipe, twice the rows)
 
@@ -122,9 +125,17 @@ unresolved, +1.5 [−5.6, +8.6].
 1. G1c if G1c − G1 has LB95 > 0 at both counts (in that case G1p is not run: Amendment 3 extends G1c instead);
 2. G1 if G1c − G1 has UB95 < 0 at both counts (in that case G1p is not run either: G1c is WORSE);
 3. otherwise G1c if `E.p256.elo + E.p64.elo ≥ 0`, else G1 (the sign of the SUM of the two point estimates).
-OTHER is the remaining parent. The reads launcher writes `G1P/run/reads/best.json` (the rule applied, the sum, both
-shas) before the first arena and refuses if it would change. `G1C/readout_g1c.py` prints a p256-only verdict line; the
-rule above reads only the per-leg numbers.
+OTHER is the remaining parent. BEST is decided ONCE: `best_parent.py best` writes `G1P/run/reads/best.json` (the rule
+applied, the sum, the per-leg numbers, and the sha256 of the readout and of both nets) before the first arena, by
+exclusive create. A relaunch never re-decides: it reads the file and refuses (exit 84) if the readout or either net no
+longer has the recorded sha256. A readout without `E.p256` / `E.p64`, or with a non-finite or inconsistent `elo` /
+`elo_ci95`, is refused (no default). `G1C/readout_g1c.py` prints a p256-only verdict line; the rule above reads only
+the per-leg numbers.
+
+**A stated deviation from rule 1.** The repo's experiment rule 1 asks for ONE deciding yardstick. This record
+registers TWO co-primary matches instead. It is the coordinator's registration, made on the owner's statement of
+2026-12-05 quoted above (the owner is informed and may overrule); the deviation is deliberate, and both matches, their
+sizes and the conjunction rule are fixed before G1p exists.
 
 **Deciding yardstick: TWO co-primary matches, G1p vs BEST, at 256 sims (`q256`) and at 64 sims (`q64`), 8,000 games
 each** (10 chunks × 2 seats × 400 games; 2,000 opening units). Openings `G1C/openings/chunk_c0*.txt` (`chunk_c00` …
@@ -160,8 +171,13 @@ files, never re-plays.
 `python G1P/readout_g1p.py G1P/run/reads/arenas --g1p G1P/run/G1p_baked.pt --best "$BEST" --other "$OTHER" --sl
 ~/chess-artifacts/operations/rl-run1-pilot/sl_base.pt --out G1P/run/reads/readout.json` — G1c's `readout_g1c.py` with
 the legs renamed and the co-primary rule below: the same estimator imports, pinned `contrast_v.py` sha256
-`2be3fee98c14…` and `contrast_v2.py` sha256 `ab514cae5450…` (both in `~/chess-artifacts/operations/rl-value-followup/`),
-the same per-opening seat-balanced excess, normal 95 % interval and refusals.
+`2be3fee98c14…` and `contrast_v2.py` sha256 `ab514cae5450…` (`contrast_v.py` in
+`~/chess-artifacts/operations/rl-value-followup/`, `contrast_v2.py` in its `common23/` directory),
+the same per-opening seat-balanced excess, normal 95 % interval and refusals. It prints one line per leg (games, Elo,
+95 % interval; `l256` / `l64` with their position against +15), one line per sim count with G1p vs BEST, vs OTHER and
+vs the SL base side by side, and writes `verdict_word` (WORSE / BETTER / PARTIAL / EQUIVALENT / NOT RESOLVED / HOLD /
+INCOMPLETE) as a field of its own beside the sentence. The readout and `best_parent.py` are tested on synthetic
+inputs (`G1P/tests/test_readout_g1p.py`; mutants in `G1P/tests/mutants_g1p.out`).
 
 **Claim rule on (`q256`, `q64`)** (precedence top to bottom) **and pre-committed action per verdict** (the coordinator's
 decisions, 2026-12-05):
@@ -195,8 +211,16 @@ RESOLVED, whose action is the same as EQUIVALENT's.
 
 **Further legs, in this order after `q256` and `q64`, the same commands with the leg's nets, sims and label:** `l256`
 G1p vs the SL base at 256 (5 chunks, 4,000 games); `l64` G1p vs the SL base at 64 (5 chunks, 4,000 games); `o256` G1p
-vs OTHER at 256 (5 chunks; the first leg dropped if the 20 GPU-h cap would be passed; the launcher's projection is
-q256 chunk 0 × 10 × 2.44).
+vs OTHER at 256 (5 chunks, 4,000 games), played last and the first leg the 20 GPU-h cap drops.
+- **The cap, exactly as the reads launcher applies it.**
+  - *Projection, after `q256` chunk 0 (exit 75, the whole run halts for a decision):* `q256` chunk 0's wall × 10 ×
+    1.94 must fit the cap. 1.94 is the FOUR legs without `o256` in units of the `q256` leg: (10 + 5 chunks at 256 +
+    15 chunks at 64 × 0.29) / 10 = 1.935. A miss means the four registered legs do not fit; nothing is cut silently.
+  - *`o256`, one recorded decision:* when the four legs before it are complete, the launcher writes `play` or `drop`
+    to its `run/reads/o256_decision` file, once: `play` iff the GPU time so far plus 10 × the mean completed
+    256-sim run wall fits the cap. A relaunch reads the file and never re-decides. On `drop` the readout reads four
+    legs, says so in its label, and reports `o256` as not read.
+  - *Per-run cap (exit 78):* no run starts once the summed GPU time has reached the cap.
 - **`l256` / `l64` against the owner's bar:** each point estimate and its 95 % interval is reported against +15, side by
   side with `q256` / `q64`. One look at 4,000 games per count: an interval containing +15 neither meets nor misses the
   bar, and meeting it ("twice") needs its own registered confirmation.
@@ -213,6 +237,12 @@ co-primary legs.
 G1c's reads decide, under the G1c record's Amendment 3 (dated 2026-12-05, before any G1c read; the coordinator's
 decision after the owner's statement above; the owner is informed and may overrule):
 - **G1c PARTIAL, EQUIVALENT or NOT RESOLVED → G1p runs** as registered here.
+- **The launcher enforces this** (`launch_g1p.sh`, a refusal before anything is written): it needs G1c's banked
+  readout, classifies G1c − G1 under Amendment 3 itself from the per-leg numbers `E.p256` / `E.p64`
+  (`best_parent.py trigger`; never from the sealed readout's printed verdict, which encodes the superseded p256-only
+  rule), and refuses when the readout is absent or unusable, when G1c is BETTER at both counts, or WORSE at either.
+  There is no override variable: an owner overrule is a dated amendment and a re-stamped launcher. The classification
+  and the readout's sha256 are recorded in the run's `inputs.txt` (compared on every relaunch) and `trigger.json`.
 - **G1c BETTER at both counts → G1 is NOT pooled** (it would add rows of the convention the reads found weaker at both
   depths); G1c is **extended** instead: a second 317k-game collect with G1c's flags, then the union of G1c + G1c-ext
   (one rule set, `--accept-collect-rules in_tree_twofold+threefold`), trained as above. The extension needs its own
@@ -254,7 +284,9 @@ decision after the owner's statement above; the owner is informed and may overru
 7. **Shared game ids: a stated exception to "exactly once".** A game id is a content hash, so an id in both pools is the
    identical game, and its positions are presented once from each pool, with targets searched under different rules
    (two views of the same input). Measured: 3 ids shared by G1 and the G1c pilot's 7,983 games (3 pilot rows; 10 G1
-   rows, including G1's own repeats); projected at G1c's 317,000 games ≈ 119 games (≈ 0.005 % of rows). The union
+   rows, including G1's own repeats); projected at G1c's 317,000 games ≈ 119 games (3 × 317,000 / 7,983): ≈ 119
+   G1c-side rows, ≈ 0.005 % of G1c's ≈ 2.5M rows; counting G1's copies as well (10 rows for the 3 ids measured,
+   ≈ 400 projected) it is ≈ 0.01 % of the union's ≈ 5.0M rows. The union
    records the realised count (`union.game_ids_shared_across_sources`), filled in at the readout. Kept, not dropped:
    the union copies shards byte for byte, and dropping a duplicate deterministically would need either a shard
    rewriter or a per-row exclusion mask in the trainer's loader, which no bank has used (the wide-window precedent:
@@ -271,8 +303,8 @@ decision after the owner's statement above; the owner is informed and may overru
 | panel, fits, bounds, bake | GPU + CPU | ≈ 0.5 h |
 | **subtotal to `G1P_DONE`** | | **≈ 4.3 h** (the train step adds its own ≈ 20–35 min load; ≈ 3.5 GPU-h) |
 | co-primary legs: q256 (8,000 at 256) + q64 (8,000 at 64) | GPU | ≈ 6.7 h + ≈ 1.9 h |
-| further legs: l256 + l64 + o256 | GPU | ≈ 3.4 h + ≈ 1.0 h + ≈ 3.4 h; cap 20 GPU-h total (o256 dropped first) |
-| mechanism readings | CPU | ≈ 4 h, after the deciding leg |
+| further legs: l256 + l64 + o256 | GPU | ≈ 3.4 h + ≈ 1.0 h + ≈ 3.4 h; all five legs ≈ 16.4 GPU-h, the four without o256 ≈ 13.0; cap 20 GPU-h total (o256 dropped first, by one recorded decision) |
+| mechanism readings | CPU | ≈ 4 h, after the two co-primary legs |
 
 ## Recovery
 
@@ -280,22 +312,84 @@ Every step resumable (exit 0 skipped); the union is a new artifact built in a `.
 nothing a rerun refuses); nothing writes into `FV/` or `G1C/`; `touch G1P/run/STAGE_STOP` stops at a stage boundary;
 HOLD files stop until the owner decides. The live deployment is untouched.
 
+**The packed window is a launch rule, not only a flag.** `--pack-window-rows` is in neither the run config nor the
+snapshot resume key (Confound 4), so a smoke, train or resume invocation without it would be accepted and would load
+the window unpacked (≈ 140 GB against a 98 GiB host). Rule: every smoke, train and resume invocation carries the flag
+(the launcher's one flag string, `G1P_TRAIN`), and each phase HOLDS unless it reports `window_packed` true, read off
+the loaded arrays: the smoke (`train_smoke_g1p.py` records it; `HOLD_LR` otherwise), the train step's own check and
+`g1p_check.py train` (`HOLD_TRAIN_CHECK`). A resume by hand outside the launcher is not allowed.
+
+**Custody.** `launch_g1p.sh` refuses (83) while a G1c collect / train launcher (`launch_g1c.sh`, `launch_g1c_a1.sh`),
+G1c's reads launcher, a G1p reads launcher or another G1p launcher is alive (pid files and argv); the G1p reads
+launcher refuses the same set plus `launch_g1p.sh`.
+
 ## Launch preconditions
 
 1. PRs #1802 and #1804 reviewed by a non-author and merged: both are now merged, #1802 as `a982f8f53` and #1804 as
-   `a7c6210a8`. The pin is main at `a7c6210a8`, or at the later merge of the small #1804 follow-up (a union's cap check
-   relies on its per-source records) if that lands first. Extensions are built by the production interpreter; the
+   `a7c6210a8`. The pin is set: main at `a7c6210a8`. The small #1804 follow-up (a union's cap check judges each source on
+   its own recorded cap and request; PR #1814, open when this text was written) is not a reason to move it: it only
+   changes the answer for sources whose game counts differ enough to change the leaf request. G1's retarget manifest
+   records 317,000 games at concurrency 128 and topk 16, with `leaf_rows_required` 4096 = `eval_max_batch_realised`
+   4096 (the request equals the realised cap, as precondition 4 states); G1c's collect runs with the same three
+   values (its manifest is not sealed yet), and `ckcap` requires 4096 = 4096 on each source before anything is
+   pooled. Moving the pin would need the bank re-stamped and the dry chain re-run,
+   and is the coordinator's decision. Extensions are built by the production interpreter; the
    `simple_rl` diff since G1c's pin is banked as `G1P/prelaunch/diffstat_simple_rl_67626f7c5_a7c6210a8.txt`.
-2. G1c's verdict read (p256 and p64, G1c Amendment 3) and the trigger above fires.
-3. G1c's retarget sealed (`G1C/run/rt_G1c`); the launcher stamped at the pin; the CPU dry chain
+2. G1c's verdict read (p256 and p64, G1c Amendment 3) and the trigger above fires: checked by the launcher itself
+   (Trigger and branches), as well as attested by the operator's GO file.
+3. G1c's retarget sealed (`G1C/run/rt_G1c`); the bank stamped at the pin; the CPU dry chain
    (`G1P/smoke/dry_chain_g1p.sh`: a complete tiny generation from the SL base through sealing and the bake, packed, on
    real shards of both pools, on a few hundred real rows per pool at a small `DRY_BATCH`; a CPU trainer of this net has a
    ≈ 2.6 GB floor before its first update and Aurora costs ≈ 11 s per update on the CPU) re-run at the pin. The full-size
    memory check is the launcher's own first train stage, `smoke_G1p`: 3 updates on the GPU with the exact train flags,
    which loads the whole packed window (the floor check precedes it). It runs `G1P/smoke/train_smoke_g1p.py`, the shared
    smoke script with `mirror_rule=settings.mirror_rule` added (the same one-line fix as G1c's Amendment 1: at this pin
-   `ScheduledSampler` requires it).
-   **Measured so far (12-05, before the pin; at `5014194a2`, the #1804 head merged over main with #1802).**
+   `ScheduledSampler` requires it) and with `window_packed` recorded.
+   **State of the bank (12-05, as this text is written).** The pin is set (`a7c6210a8`, in `g1p_flags.sh`) and the bank
+   is stamped: `G1P/SHA256SUMS` lists every bank file but the two launchers, each launcher pins that file's sha256,
+   and the launchers' own sha256s are in `G1P/SHA256SUMS.launchers` and in each run's `inputs.txt`. G1c's retarget
+   manifest does not exist yet, so its sha256 is not a stamped pin: `launch_g1p.sh` takes it at the first launch,
+   records it in `inputs.txt` and compares it on every relaunch. **Neither launcher has been executed**, not even a
+   refusal path (the host is running G1c); what has run is:
+   - dry6, the dry chain at the pin, sealed end to end:
+     `G1P/smoke/dry6.out` [`4c753c00`],
+     `G1P/smoke/dry6/check_union.json` [`b2145ded`],
+     `G1P/smoke/dry6/smoke_mem.json` [`291ba22f`],
+     `G1P/smoke/dry6/check_train.json` [`7f33a14c`],
+     `G1P/smoke/dry6/G1p_dry_baked.pt.verify.json` [`0ab7a65b`];
+   - the rehearsal
+     `G1P/rehearsal/rehearse_g1p.sh` [`75a7c97a`],
+     `G1P/rehearsal/stages.tsv` [`43ef0515`],
+     `G1P/rehearsal/REHEARSAL.md` [`4e4d21ae`]:
+     every stage of `launch_g1p.sh`, each as the launcher's own function text cut out
+     of it and run on the CPU at the pin on dry6's mini sources, through the shared step machinery (skip of an
+     exit-0 step, rerun of a failed step, `STAGE_STOP`); its substitutions (CPU, batch 32, mini sources and panel,
+     injected smoke verdict, RAM floor) are listed in the script, and the stages that fail on mini data fail only
+     in the checks those substitutions touch (the table says which);
+   - the reads launcher's arena command, cut out of it and bound for every leg and both seats against the pin's
+     `scripts/arena_standard.py` parser and search-side resolver, and compared flag for flag with the commands above:
+     `G1P/rehearsal/bind_argv.jsonl` [`f4c7bb2b`], `G1P/rehearsal/bind_reads.json` [`96759702`];
+   - `readout_g1p.py` and `best_parent.py` on synthetic readouts and arena logs (G1c better at both, G1 better at
+     both, mixed signs, missing and malformed fields, `o256` dropped):
+     `G1P/tests/test_readout_g1p.py` [`ccdfd1a2`],
+     `G1P/tests/pytest_g1p.out` [`18ca2229`],
+     `G1P/tests/mutants_g1p.out` [`4975e91d`];
+   - the launchers' shell glue around `best_parent.py` (the trigger refusal; BEST decided once and never re-decided)
+     and the reads launcher's `o256` decision block and projection lines, each cut out and evaluated on synthetic
+     readouts / chunk walls, and negative controls for the checks added (`cap`, per-source castling rows,
+     `window_packed`):
+     `G1P/rehearsal/glue.tsv` [`e7c2b691`],
+     `G1P/rehearsal/glue_cap.tsv` [`fe0b39e8`],
+     `G1P/rehearsal/check_negatives.tsv` [`9e9f1492`].
+   - **Where `window_packed` was observed.** dry6's `smoke_mem.json` has NO `window_packed` field: the smoke script
+     gained the field after dry6's smoke ran. The smoke's `window_packed` true was observed in the stage rehearsal
+     (its `smoke_G1p` stage, run with the stamped smoke script), and the launcher's smoke check passing on that
+     record and failing on `window_packed` false or absent is in `check_negatives.tsv` (cited above).
+
+   Not executed anywhere: both launchers' refusal preambles, the GPU guard, the pid / trap handling, the reads
+   launcher's run loop as a whole (its sampler, per-run cap check, memory ceiling and final readout call) and its CPU
+   smoke mode; and nothing has run on the GPU.
+   **Measured before the pin (12-05; at `5014194a2`, the #1804 head merged over main with #1802).**
    `G1P/smoke/dry5.out` [`c005a86d`] records a dry run that sealed end to end:
    - mini sources;
    - G1c-pilot retarget;
@@ -310,8 +404,11 @@ HOLD files stop until the owner decides. The live deployment is untouched.
    - fits, bounds, bake and verify, ok: `G1P/smoke/dry5/G1p_dry_baked.pt.verify.json` [`1657f506`].
 
    The run used 960 real rows: 320 from each of the two pilot shards and 320 from G1's shard 00125. It ran at batch 32,
-   peak RSS 4.2 GB, 19 min wall. It is re-run at the pin as `G1P/smoke/dry6`.
+   peak RSS 4.2 GB, 19 min wall. It was re-run at the pin as dry6 (above): same rows, exit 0, peak RSS 4.1 GB,
+   11 min wall.
 4. G1c's sealed pool and retarget realise `eval_max_batch_realised` 4096 = `leaf_rows_required` 4096, as G1's retarget
    and the G1c pilot do (read from their manifests' `stats`). The union keeps the smallest realised cap and the largest
    leaf request (#1804), so a G1c pool at a lower realised cap would make the trainer refuse the union as capped.
+   Checked by the launcher's first step, `ckcap` (`g1p_check.py cap` on G1c's pool, G1c's retarget and G1's retarget;
+   `HOLD_UNION` before anything is copied), and again on the union's own record by `g1p_check.py union`.
 5. This record reviewed by a non-author.

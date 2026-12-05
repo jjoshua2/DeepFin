@@ -1,4 +1,4 @@
 G1C/run/rt_G1c | G1c's retarget: written by G1c's launcher after its collect (expected ~14:15 on 12-05); a launch precondition
 G1P/run/union | written by launch_g1p.sh's union_1 at launch; not yet launched
-G1C/run/reads/readout.json | G1c's p256 readout: written by G1c's reads launcher after G1C_DONE; G1p is triggered by it
+G1C/run/reads/readout.json | G1c's readout (p256 and p64, the co-primary legs): written by G1c's reads launcher after G1C_DONE; G1p's trigger and better parent are read from it
 G1P/run/reads/best.json | written by the G1p reads launcher before its first arena
