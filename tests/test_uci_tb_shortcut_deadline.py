@@ -172,6 +172,57 @@ def test_a_probe_given_up_on_reports_its_numbers_late_on_stderr(capture, held, c
     assert (g["wdl_lookups"], g["dtz_lookups"]) == ("239", "239"), err[0]
 
 
+@pytest.mark.parametrize("stderr_kind", ["none", "full_pipe"])
+def test_a_late_line_never_holds_the_reservation(capture, held, monkeypatch, stderr_kind) -> None:
+    """Review E on #1792, applied to PR B: the helper's `late_return` write
+    goes through the bounded pattern, so with stderr gone or a full pipe
+    nobody reads, the helper neither raises nor blocks -- its probe's
+    reservation is released within a bound and the next go's shortcut answers."""
+    r = stream = None
+    if stderr_kind == "none":
+        monkeypatch.setattr(sys, "stderr", None)
+    else:
+        r, w = os.pipe()
+        os.set_blocking(w, False)
+        try:
+            while True:
+                os.write(w, b"x" * 65536)
+        except BlockingIOError:
+            pass
+        os.set_blocking(w, True)
+        stream = os.fdopen(w, "w")
+        monkeypatch.setattr(sys, "stderr", stream)
+    engine, _ = _engine(move_overhead_ms=0)
+    try:
+        held.hold.set()
+        engine.dispatch(parse_command(f"position fen {_KRK}"))
+        n0 = len(capture.text().splitlines())
+        _go(engine, "go movetime 200")
+        _lines, f, _best = _goes(capture, n0)
+        assert f is not None and f["outcome"] == "timeout"
+        held.hold.clear()
+        held.release.set()
+        t0 = time.monotonic()
+        while engine._tb_probe_pending() and time.monotonic() - t0 < 2.0:
+            time.sleep(0.01)
+        assert not engine._tb_probe_pending(), "the helper is stuck in its late write"
+        n1 = len(capture.text().splitlines())
+        _go(engine, "go movetime 300")
+        _lines, g, _best = _goes(capture, n1)
+        assert g is not None and g["outcome"] == "answered", _lines
+    finally:
+        held.release.set()
+        engine.close()
+        monkeypatch.undo()
+        if r is not None:
+            os.close(r)
+        if stream is not None:
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+
 def test_the_next_go_behind_a_pending_probe_searches_at_once(capture, held) -> None:
     """#1781: while an earlier probe (here the fallback tier's, reserved on the
     engine's gate) has not returned, the shortcut is skipped -- no C call, no
