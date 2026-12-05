@@ -82,13 +82,15 @@ written after the readout.
   the worst value, and the opening key falling back to the game cluster. Under the shipped fill, v2 reproduces the
   shipped contrasts exactly; the script asserts this at run time.
 - **Bootstrap.** 6,000 draws, seed 20261205.
-- **Non-author check of `summarize_v2.py`: CONFIRMED** by an independent model, Sol 6.2
-  (`DG/probe2_shelved/V2_CHECK.md` [`035b2004`]). Per that file:
+- **Non-author check of `summarize_v2.py`: CONFIRMED** (`DG/probe2_shelved/V2_CHECK.md` [`035b2004`]). The file
+  does not name its author; the shelved-probe notes attribute the check to an independent model, Sol 6.2. Per the
+  file:
   - "The two CPU reruns are byte-identical to the banked v2 summaries."
   - "All 26 checks in the author's synthetic suite passed."
   - The checker "independently rebuilt the repetition interaction from the survivors and reproduced its
     opening-resampled percentiles from integer cluster sums".
-  - All three judgment calls are rated "defensible".
+  - Judgment calls 1 and 3 are rated "defensible" (3: "for this bank"). Call 2 is rated "Defensible and
+    consequential to the estimand".
   - "For all deciding contrasts I found paired rows on the real bank."
   - **Future-bank fixes only.** At `summarize_v2.py:302–310` the two take-effect means are filtered independently.
     The file says to "intersect their finite masks before comparing and report the common support". Here "all four
@@ -308,18 +310,20 @@ the ones of record.
 
 The report rounds the power design games to 6,450 / 8,625; the json says 6,444 / 8,624.
 
-**Addendum (12-05): CPU mining from the shelved follow-up probe.** Exploratory facts, unadjusted. Each was checked
-here against the bank file it cites. Score points are per 100 games, and positive means the 64-sim read scores
+**Addendum (12-05): CPU mining from the shelved follow-up probe.** Exploratory facts, unadjusted.
+- They were mined on CPU by one model (Sol 6.2) from the banked games.
+- Here they were transcription-checked against its json. They were not re-derived by a second party, and none is a
+  registered measurement. Score points are per 100 games, and positive means the 64-sim read scores
 higher for G1 than the 256-sim read.
-- **The recorded gap is decided before tablebase entry, not by play inside the tables.**
-  - Every Syzygy-adjudicated game ended on a six-piece board: 4,538 at 64 sims and 2,433 at 256, 6,971 in all, with
-    0 in every other piece band.
-  - The score gap from instant adjudication equals the whole Syzygy contribution. The contribution from later
-    adjudication, and the residual from tablebase entry to adjudication, are 0.000.
-  - The design note states the stronger form: "All 6,971 Syzygy endings were adjudicated on their *first* covered
-    six-piece board". The json carries the zero later-adjudication term, not a per-game count of first boards.
-  - Source: `DG/probe2_shelved/mining/mining.json` [`5b6d60ae`] (`endpoint.*.syzygy/*`, `entry.all`);
-    `DG/probe2_shelved/DESIGN.md` [`ef0a6e9f`].
+- **The Syzygy component (+2.113 of +2.394) is fixed at tablebase entry.**
+  - Every Syzygy-ended game was adjudicated on its first six-piece board: `entry.adjudicated_on_first_covered_position`
+    = `entry.syzygy_ends` = 4,538 / 2,433, 6,971 in all, with 0 in every other piece band.
+  - So the component is the WDL class of the six-piece position each read reached.
+  - The arena plays no moves inside the tables. The zero later-adjudication and entry-to-adjudication terms follow
+    from that protocol; they are not a finding.
+  - How the reads got there, including search-time Syzygy probes above six pieces, is not separated.
+  - The non-Syzygy remainder (≈ +0.28 per 100 games) never entered the tables.
+  - Source: `DG/probe2_shelved/mining/mining.json` [`5b6d60ae`] (`entry`, `endpoint.*.syzygy/*`).
 - **Score split.** The gap is +2.394 [+1.038, +3.700] score points per 100 games; Syzygy endings account for
   +2.113 [+1.144, +3.075] of it. With G1 as Black, Syzygy endings contribute +4.125 [+2.737, +5.463] per 100
   Black-G1 games, of a Black-G1 total of +4.200 [+2.288, +6.138]. Source: `.../mining/mining.json` [`5b6d60ae`]
@@ -327,11 +331,12 @@ higher for G1 than the 256-sim read.
 - **Fork timing.** Same-colour 64-vs-256 pairs fork 8.45 plies earlier [7.91, 9.00] than two 64-sim replicates do:
   6.96 shared plies against 15.41. Source: `DG/probe2_shelved/power.json` [`98cef12d`]
   (`matches.same_budget_divergence_control`).
-- **Static evaluation after the fork.** Static Stockfish NNUE evaluation 24 plies after the fork favours G1's
-  64-sim branch over its 256-sim branch:
-  - by +9.22 [+2.76, +15.71] cp when G1 is Black;
-  - pooled +3.07 [−1.25, +7.41] cp;
-  - −3.26 [−10.26, +3.73] cp when G1 is White.
+- **Static evaluation after the fork.** Static Stockfish NNUE evaluation 24 plies after the fork, G1's 64-sim
+  branch minus its 256-sim branch:
+  - +9.22 [+2.76, +15.71] cp when G1 is Black;
+  - pooled +3.07 [−1.25, +7.41] cp, unresolved;
+  - −3.26 [−10.26, +3.73] cp when G1 is White, unresolved.
+  - The Black +24 cell is one of six unadjusted cells (colour × offset 8 / 24).
   - Source: `DG/probe2_shelved/trace_static/summary.json` [`9757a436`].
 - **No per-move search values.** The ladder logs carry none: 0 PGN comments or eval annotations over 1,204,950
   mainline plies, and no per-move value field in the game JSON. Source: `DG/probe2_shelved/mining/mining.json` [`5b6d60ae`]
@@ -341,8 +346,9 @@ higher for G1 than the 256-sim read.
     variance), and a 2 cp half-width would need 2,483 opening clusters.
   - A full-opening match powered (80 %) for an 18-Elo-sized depth interaction projects to about 3.17 GPU-hours:
     738 openings at the observed 0.851 s/game at 64 sims and 3.011 s/game at 256.
-  - **This is why a root probe is the wrong instrument for an effect of this size:** a match resolves it for a
-    few GPU-hours, while a root panel needs thousands of opening clusters.
+  - **On these variances** (a planning judgment from the power file), a match resolves an 18-Elo depth interaction
+    in about 3.17 GPU-hours, while a root panel needs 2,483 opening clusters for a 2 cp half-width. At this effect
+    size a root probe of affordable size cannot resolve it; a match can.
   - Source: `DG/probe2_shelved/power.json` [`98cef12d`] (`audit.expected_regret_cp.native_advantage64_minus256_cp`,
     `matches.full_match_gpu_hours_for_18elo_delta_at_80pct`); the per-game rates are in
     `DG/probe2_shelved/DESIGN.md` [`ef0a6e9f`].
