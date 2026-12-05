@@ -385,6 +385,9 @@ def test_a_late_line_never_blocks_on_a_write_that_hangs(monkeypatch) -> None:
         assert time.monotonic() - t0 < 0.5
     finally:
         release.set()
+        for t in threading.enumerate():
+            if t.name == "uci-late-stderr":
+                t.join(2)  # the next test's late line is not skipped behind it
 
 
 @pytest.mark.parametrize("stderr_kind", ["none", "full_pipe"])
@@ -436,3 +439,39 @@ def test_a_silenced_search_is_free_whatever_stderr_is(capture, timed_c, monkeypa
     assert second, text
     after_first = text[text.index("bestmove ") :]
     assert "bestmove_fallback_used" not in after_first.split("\n", 1)[1], text
+
+
+def test_one_late_writer_in_flight(monkeypatch) -> None:
+    """Review E's LOW on #1792: `select` always reports a regular file
+    writable, so on a stalled filesystem each late line left one stuck writer
+    thread (20 lines: 20 threads, about 1 s). A line is now skipped while the
+    previous writer is alive: 20 lines leave one thread and cost one bound."""
+    from chess_anti_engine.uci.search import _report_shortcut_line
+
+    release = threading.Event()
+    writes: list[str] = []
+
+    class _Stalled:
+        def write(self, text: str) -> int:
+            writes.append(text)
+            release.wait(10)
+            return len(text)
+
+        def flush(self) -> None:
+            pass
+
+    monkeypatch.setattr(sys, "stderr", _Stalled())
+    t0 = time.monotonic()
+    try:
+        for _ in range(20):
+            _report_shortcut_line(lambda _ln: False, _LINE + " outcome=answered")
+        took = time.monotonic() - t0
+        alive = [t for t in threading.enumerate() if t.name == "uci-late-stderr" and t.is_alive()]
+        assert len(alive) == 1, alive
+        assert len(writes) == 1, len(writes)
+        assert took < 0.5, took
+    finally:
+        release.set()
+        for t in threading.enumerate():
+            if t.name == "uci-late-stderr":
+                t.join(2)

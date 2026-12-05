@@ -214,7 +214,10 @@ Fathom's tables are process-global, so `_tb_ext` is a process-wide singleton:
   is still measured and stdout gets nothing after the go's bestmove. That
   write can neither raise nor block the thread (it still owns the worker): no
   stderr is a skip, a full pipe is skipped by a zero-timeout `select`, and the
-  write runs on a daemon thread waited at most 50 ms. The C
+  write runs on a daemon thread waited at most 50 ms (`uci/stderr_note.py`,
+  shared with the exit path's `_stderr_note`). One writer is in flight at a
+  time: `select` always reports a regular file writable, so on a stalled
+  filesystem later lines are skipped instead of each leaving a stuck thread. The C
   numbers are collected on every root probe, debug on or off (three clock
   reads and two `getrusage` calls, about 2-4 us against a 0.1-4.5 ms warm
   probe); only the line is gated on `debug on`.
