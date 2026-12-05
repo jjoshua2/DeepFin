@@ -25,6 +25,7 @@ elsewhere it returns at once.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import logging
 import threading
 import time
@@ -59,6 +60,17 @@ _noted_lock = threading.Lock()
 _noted: weakref.WeakKeyDictionary[threading.Thread, int] = weakref.WeakKeyDictionary()
 
 _E = TypeVar("_E", bound=ThreadPoolExecutor)
+
+
+@dataclasses.dataclass
+class JoinStats:
+    """Where a join's time went, accumulated over calls (the UCI `debug on`
+    attribution of a `go`'s wait, #1779): ``join_s`` in ``Thread.join``,
+    ``poll_s`` in the OS-thread exit poll below, ``polls`` its sleeps."""
+
+    join_s: float = 0.0
+    poll_s: float = 0.0
+    polls: int = 0
 
 
 def task_start_time(tid: int) -> int | None:
@@ -106,11 +118,27 @@ def _give_up(thread: threading.Thread, cap_s: float, *, log: bool) -> None:
 
 def _await(
     thread: threading.Thread, cap: float, start_time: int | None, *,
-    cap_hit_if_expired: bool, log: bool = True,
+    cap_hit_if_expired: bool, log: bool = True, stats: JoinStats | None = None,
 ) -> bool:
     """The wait itself. ``cap_hit_if_expired`` (decided by the caller from the
     bound it set, not from the time left here): running out is a cap hit
-    (remembered, and warned if ``log``)."""
+    (remembered, and warned if ``log``). ``stats``: its time and sleeps are
+    added there."""
+    if stats is None:
+        return _await_os_exit(thread, cap, start_time, cap_hit_if_expired=cap_hit_if_expired,
+                              log=log)
+    t0 = time.monotonic()
+    try:
+        return _await_os_exit(thread, cap, start_time, cap_hit_if_expired=cap_hit_if_expired,
+                              log=log, stats=stats)
+    finally:
+        stats.poll_s += time.monotonic() - t0
+
+
+def _await_os_exit(
+    thread: threading.Thread, cap: float, start_time: int | None, *,
+    cap_hit_if_expired: bool, log: bool = True, stats: JoinStats | None = None,
+) -> bool:
     tid = getattr(thread, "native_id", None)
     if tid is None or thread.is_alive():
         return True
@@ -132,11 +160,14 @@ def _await(
             if cap_hit_if_expired:
                 _give_up(thread, OS_EXIT_WAIT_S, log=log)
             return False
+        if stats is not None:
+            stats.polls += 1
         time.sleep(_POLL_S)
 
 
 def await_os_thread_exit(
     thread: threading.Thread, *, cap_s: float | None = None, start_time: int | None = None,
+    stats: JoinStats | None = None,
 ) -> bool:
     """After ``thread`` ended, wait (bounded) until its OS thread is gone.
 
@@ -152,14 +183,15 @@ def await_os_thread_exit(
     omitted, or that large) running out is a cap hit: logged once, and that
     thread is never waited for again. A smaller caller budget that runs out (a
     tiny clock) is neither logged nor remembered, so a later call with more
-    budget still waits."""
+    budget still waits. ``stats``: the wait's time is added there."""
     module_cap = cap_s is None or cap_s >= STUCK_AFTER_S
     cap = OS_EXIT_WAIT_S if cap_s is None else cap_s
-    return _await(thread, cap, start_time, cap_hit_if_expired=module_cap)
+    return _await(thread, cap, start_time, cap_hit_if_expired=module_cap, stats=stats)
 
 
 def join_thread(
     thread: threading.Thread, timeout: float | None = None, *, deadline: float | None = None,
+    stats: JoinStats | None = None,
 ) -> None:
     """``thread.join(timeout)``, then :func:`await_os_thread_exit` if it ended.
 
@@ -169,13 +201,16 @@ def join_thread(
     OS-thread wait; when it allowed at least :data:`STUCK_AFTER_S` at the call,
     running out is a cap hit (logged once), however long the join itself took.
     A thread alive at the call has its task start time read first, so a reused
-    tid ends the wait at once."""
+    tid ends the wait at once. ``stats``: the two halves' times are added there."""
     module_cap = deadline is None or deadline - time.monotonic() >= STUCK_AFTER_S
     tid = thread.native_id if thread.is_alive() else None
     start_time = task_start_time(tid) if tid is not None else None
+    t0 = time.monotonic()
     thread.join(timeout)
+    if stats is not None:
+        stats.join_s += time.monotonic() - t0
     cap = OS_EXIT_WAIT_S if deadline is None else deadline - time.monotonic()
-    _await(thread, cap, start_time, cap_hit_if_expired=module_cap)
+    _await(thread, cap, start_time, cap_hit_if_expired=module_cap, stats=stats)
 
 
 # Pool cap hits (``os_joined``) are logged at most once per this many seconds:
