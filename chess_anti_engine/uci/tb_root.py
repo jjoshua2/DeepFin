@@ -54,11 +54,12 @@ search thread and changes options only between searches.
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import threading
 import weakref
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Generator
 from dataclasses import dataclass
 
 import chess
@@ -388,6 +389,49 @@ def hands_back_a_threefold(board: chess.Board, move: chess.Move) -> bool:
     return False
 
 
+@dataclass
+class RootProbeStats:
+    """What one root-shortcut answer cost on one thread (#1789), from the C
+    entry (``_tb_ext.last_root_probe_stats``), summed over its root probes.
+
+    ``wdl_lookups`` / ``dtz_lookups``: Fathom's table look-ups by kind during
+    the probes -- every ``probe_wdl_table`` / ``probe_dtz_table``, the ones
+    ``probe_dtz`` makes recursively included.
+    ``major_faults``: the probing thread's major page faults meanwhile -- table
+    pages read from disk, the cold cost (0 off Linux). ``root_dtz_calls``: the
+    scalar root DTZ probes ``_wdl_adjusted_for_rule50`` made (no root lock;
+    their look-ups are not in the counts)."""
+
+    root_probes: int = 0
+    wdl_lookups: int = 0
+    dtz_lookups: int = 0
+    major_faults: int = 0
+    root_dtz_calls: int = 0
+    lock_wait_ns: int = 0
+    probe_ns: int = 0
+    refused: bool = False
+
+
+_STATS = threading.local()
+
+
+@contextlib.contextmanager
+def collecting_root_probe_stats() -> Generator[RootProbeStats]:
+    """Collect :class:`RootProbeStats` for this thread's root probes inside
+    the block (nested blocks restore the outer collector on exit)."""
+    stats = RootProbeStats()
+    outer = getattr(_STATS, "current", None)
+    _STATS.current = stats
+    try:
+        yield stats
+    finally:
+        _STATS.current = outer
+
+
+def _collector() -> RootProbeStats | None:
+    return getattr(_STATS, "current", None)
+
+
 class RootTablebase:
     """The root DTZ shortcut for one engine configuration.
 
@@ -418,6 +462,9 @@ class RootTablebase:
         root exactly on the 50-move edge
         (``tablebase._wdl_adjusted_for_rule50``)."""
         self._require_current()
+        stats = _collector()
+        if stats is not None:
+            stats.root_dtz_calls += 1
         try:
             return _tb_ext.probe_dtz_fen(board.fen())
         except ValueError:
@@ -426,6 +473,7 @@ class RootTablebase:
     def _dtz_by_move(self, board: chess.Board) -> dict[str, int] | None:
         self._require_current()
         self.root_probes += 1
+        stats = _collector()
         try:
             rows = _tb_ext.probe_root_fen(board.fen(), has_repeated=False, use_rule50=True)
         except ValueError as exc:
@@ -433,7 +481,18 @@ class RootTablebase:
             # refuses (an illegal position or an impossible en-passant square a
             # GUI can still send) is "no TB" -- the search answers it.
             _log.debug("C root probe refused %s: %s", board.fen(), exc)
+            if stats is not None:
+                stats.root_probes += 1
+                stats.refused = True
             return None
+        if stats is not None:
+            stats.root_probes += 1
+            lock_wait_ns, probe_ns, wdl, dtz, faults = _tb_ext.last_root_probe_stats()
+            stats.lock_wait_ns += lock_wait_ns
+            stats.probe_ns += probe_ns
+            stats.wdl_lookups += wdl
+            stats.dtz_lookups += dtz
+            stats.major_faults += faults
         if rows is None:
             return None
         return {uci: int(dtz) for uci, dtz, _rank, _score in rows}

@@ -1869,6 +1869,8 @@ static int probe_table(const Pos *pos, int s, int *success, const int type)
   if (type == WDL && key == 0ULL)
     return 0;
 
+  df_table_probes[type]++;  /* DEEPFIN-LOCAL: #1789 counters (_tb_fathom.c) */
+
   int hashIdx = key >> (64 - TB_HASHBITS);
   while (tbHash[hashIdx].key && tbHash[hashIdx].key != key)
     hashIdx = (hashIdx + 1) & ((1 << TB_HASHBITS) - 1);

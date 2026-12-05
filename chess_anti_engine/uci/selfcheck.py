@@ -67,7 +67,8 @@ REQUIRED_EXTENSIONS: tuple[str, ...] = _ext_check.REQUIRED_EXTENSIONS
 TB_EXT = "chess_anti_engine.tb._tb_ext"
 UCI_EXTRA_SYMBOLS: dict[str, tuple[str, ...]] = {
     TB_EXT: ("init", "free", "path", "table_counts", "probe_root_fen", "probe_wdl_fen",
-             "generation", "probe_wdl_batch", "probe_dtz", "FATHOM_COMMIT"),
+             "generation", "probe_wdl_batch", "probe_dtz", "last_root_probe_stats",
+             "FATHOM_COMMIT"),
 }
 # CBoard methods only the engine calls: the leaf probe's positive-clock DTZ
 # rule (`uci/tb_leaf.py`). Kept out of the shared REQUIRED_CBOARD_METHODS for

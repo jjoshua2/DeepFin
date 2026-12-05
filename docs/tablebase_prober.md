@@ -203,6 +203,12 @@ Fathom's tables are process-global, so `_tb_ext` is a process-wide singleton:
 - `probe_root` also holds a module mutex. Fathom documents `tb_probe_root` as
   not thread-safe, and the lock makes concurrent calls serialise instead of
   relying on callers.
+- Each `probe_root` records, for its own thread, the wait for that mutex, the
+  time holding it, Fathom's WDL / DTZ table look-ups (the recursive ones inside
+  `probe_dtz` included; one `DEEPFIN-LOCAL` counter line in `probe_table`) and
+  the thread's major page faults; `last_root_probe_stats()` returns them. Under
+  UCI `debug on` the search's root shortcut prints them as one
+  `debug: tb_shortcut` line before its answer (#1789).
 - `probe_wdl_batch` compares the caller's `generation` with the loaded one
   under the same shared lock as its probes, and `init()`/`free()` bump the
   generation under the exclusive lock. A caller therefore can neither probe

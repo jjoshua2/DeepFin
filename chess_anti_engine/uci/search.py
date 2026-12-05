@@ -78,7 +78,12 @@ from chess_anti_engine.moves import index_to_move, move_to_index
 from .protocol import uci_debug_enabled
 from .score import q_to_cp
 from .tb_leaf import CLeafProbe
-from .tb_root import RootTablebase, RootTablebaseError
+from .tb_root import (
+    RootProbeStats,
+    RootTablebase,
+    RootTablebaseError,
+    collecting_root_probe_stats,
+)
 from .time_manager import MIN_SEARCH_CHUNK_SIMS, Deadline, unmeasured_min_chunk_ms
 from .walker_pool import WalkerPool, WalkerPoolConfig
 from . import wedge
@@ -2815,6 +2820,7 @@ class SearchWorker:
         *,
         include_ponder: bool,
         allowed_root_indices: set[int] | None = None,
+        report: bool = False,
     ) -> SearchResult | None:
         """If TB knows the answer at root, return DTZ-optimal move directly.
 
@@ -2827,6 +2833,10 @@ class SearchWorker:
         a win the opponent can turn into a threefold with one reply gives way
         to another win of its class, or is played with a draw score when none
         exists. Neither declines to a search on history.
+
+        ``report`` (the search's own call): under UCI ``debug on``, a
+        ``debug: tb_shortcut`` line (`_tb_shortcut_debug_line`) whenever the
+        C root entry was reached, printed before the answer's info line.
         """
         tb_root = self._tb_root
         if tb_root is None:
@@ -2836,9 +2846,29 @@ class SearchWorker:
             else frozenset(m.uci() for m in board.legal_moves
                            if int(move_to_index(m, board)) in allowed_root_indices)
         )
+        collect = (contextlib.nullcontext(None)
+                   if not (report and uci_debug_enabled() and self._tb_root_notice is not None)
+                   else collecting_root_probe_stats())
+        outcome = "error"  # anything raised other than the handled cases below
         try:
-            short = _try_tb_root_bestmove(board, tb_root, include_ponder=include_ponder,
-                                          allowed=allowed)
+            with collect as stats:
+                started = time.perf_counter()
+                try:
+                    short = _try_tb_root_bestmove(board, tb_root, include_ponder=include_ponder,
+                                                  allowed=allowed)
+                    outcome = ("answered" if short is not None
+                               else "refused" if stats is not None and stats.refused
+                               else "none")
+                except RootTablebaseError:
+                    outcome = "disabled"
+                    raise
+                finally:
+                    if stats is not None and stats.root_probes > 0:
+                        notice = self._tb_root_notice
+                        if notice is not None:
+                            notice(_tb_shortcut_debug_line(
+                                stats, board, time.perf_counter() - started,
+                                outcome=outcome, ponder=include_ponder))
         except RootTablebaseError as exc:
             # The C table set changed under this handle (another engine in the
             # process re-loaded or freed it). Never answer from it: drop the
@@ -4993,6 +5023,7 @@ class SearchWorker:
                 info_cb,
                 include_ponder=include_ponder,
                 allowed_root_indices=allowed_root_indices,
+                report=True,
             )
         )
         if short is not None:
@@ -6547,6 +6578,23 @@ def _allowed_root_indices(board: chess.Board, root_moves: tuple[str, ...]) -> se
 # Makes `_try_tb_shortcut`'s compare-and-clear of a failed `_tb_root` atomic
 # with `set_tb_root` (an abandoned fallback probe can fail on another thread).
 _TB_ROOT_LOCK = threading.Lock()
+
+
+def _tb_shortcut_debug_line(
+    stats: RootProbeStats, board: chess.Board, elapsed_s: float, *, outcome: str, ponder: bool,
+) -> str:
+    """The `debug on` line for one search's root shortcut (#1789): outcome
+    (answered / none / refused / disabled / error), men, wall ms, then the C
+    entry's times and table look-ups (`RootProbeStats`)."""
+    return (
+        f"info string debug: tb_shortcut outcome={outcome} "
+        f"men={chess.popcount(board.occupied)} ms={elapsed_s * 1000.0:.3f} "
+        f"root_probes={stats.root_probes} lock_wait_ms={stats.lock_wait_ns / 1e6:.3f} "
+        f"c_probe_ms={stats.probe_ns / 1e6:.3f} wdl_lookups={stats.wdl_lookups} "
+        f"dtz_lookups={stats.dtz_lookups} major_faults={stats.major_faults} "
+        f"root_dtz_calls={stats.root_dtz_calls} "
+        f"ponder={int(ponder)}"
+    )
 
 
 def _try_tb_root_bestmove(
