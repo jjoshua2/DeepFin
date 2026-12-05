@@ -214,7 +214,10 @@ Fathom's tables are process-global, so `_tb_ext` is a process-wide singleton:
   is still measured and stdout gets nothing after the go's bestmove. That
   write can neither raise nor block the thread (it still owns the worker): no
   stderr is a skip, a full pipe is skipped by a zero-timeout `select`, and the
-  write runs on a daemon thread waited at most 50 ms. The C
+  write runs on a daemon thread waited at most 50 ms (`uci/stderr_note.py`,
+  shared with the exit path's `_stderr_note`). One writer is in flight at a
+  time: `select` always reports a regular file writable, so on a stalled
+  filesystem later lines are skipped instead of each leaving a stuck thread. The C
   numbers are collected on every root probe, debug on or off (three clock
   reads and two `getrusage` calls, about 2-4 us against a 0.1-4.5 ms warm
   probe); only the line is gated on `debug on`.
@@ -225,6 +228,26 @@ Fathom's tables are process-global, so `_tb_ext` is a process-wide singleton:
   readahead map several pages per fault, so it counts I/O events, not pages.
   Cold 6-man probes measured 104-206 faults at about 0.2 ms each (21-41 ms),
   warm ones 0.
+- The search's root shortcut calls `probe_root` on a helper thread, waited at
+  most the go's deadline minus a search reserve, and reserves through the
+  engine's one-probe gate (`uci/tb_probe_gate.py`) shared with the busy /
+  watchdog table tier: a probe given up on keeps the reservation until it
+  returns, and later callers skip the table rather than wait on the root mutex
+  behind it (#1789, #1781).
+  A helper given up on still reports: when its probe returns it writes its
+  own `debug: tb_shortcut outcome=late_return` line, with the C numbers, to
+  stderr (`late=1 mono_ms=...`), never stdout.
+  Its answer stays usable for the SAME root (position, history,
+  `searchmoves`, ponder) until the bestmove: the search adopts it between
+  chunks and once more just before its result goes out (`outcome=adopted`;
+  the 50-move edge, where the leaves keep the table class but not the
+  rule-50 class), and the real phase after `ponderhit` waits for it within
+  its own limit instead of skipping (`outcome=reused`) -- or the ponder
+  phase's search, still running just after `ponderhit`, adopts it. An answer
+  landing after the bestmove is never used by that go. A kept answer is
+  dropped whenever the tables or the rule change (`SyzygyPath`,
+  `Syzygy50MoveRule`, a stale C set) and at `ucinewgame`; the record's key
+  also carries a table epoch bumped at each of them.
 - `probe_wdl_batch` compares the caller's `generation` with the loaded one
   under the same shared lock as its probes, and `init()`/`free()` bump the
   generation under the exclusive lock. A caller therefore can neither probe

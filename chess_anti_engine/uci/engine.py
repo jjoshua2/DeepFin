@@ -38,6 +38,7 @@ from chess_anti_engine.mcts.search_options import (
     scope_note,
 )
 from chess_anti_engine.uci import tb_leaf, tb_root, wedge
+from chess_anti_engine.uci.tb_probe_gate import TbProbeGate
 from chess_anti_engine.utils.bitboards import unsearchable_king_reason
 from chess_anti_engine.utils.gil_probe import GilContentionProbe
 from chess_anti_engine.utils.thread_join import (
@@ -867,11 +868,13 @@ class Engine:
         self.input_waiting: Callable[[], bool] | None = None
         # The last `_wait_for_search` gave way to waiting input.
         self._wait_yielded = False
-        # Set once the fallback's last bounded table probe returned
-        # (`_bounded_tb_probe`); None before the first.
-        self._tb_probe_done: threading.Event | None = None
-        # Guards the check-and-reserve of `_tb_probe_done` (`_reserve_tb_probe`).
-        self._tb_probe_lock = threading.Lock()
+        # One root table probe in flight per engine (`tb_probe_gate`): the
+        # fallback's bounded probe (`_bounded_tb_probe`) and the search's root
+        # shortcut (handed the same gate) reserve through it (#1781).
+        self._tb_gate = TbProbeGate()
+        set_gate = getattr(worker, "set_tb_probe_gate", None)
+        if callable(set_gate):
+            set_gate(self._tb_gate)
   # Fresh-eval helpers that returned within their budget while their OS thread
   # was still in its thread-local (torch) teardown: the at-once answer does not
   # wait for that, so they are waited for at the next `_wait_for_search` (quit
@@ -1318,6 +1321,10 @@ class Engine:
 
     def _handle_newgame(self) -> None:
         self._in_game = False
+        # A new game never adopts or reuses a root probe given up in the last
+        # one (#1795). Safe with a search still running: it only bumps the
+        # epoch its key holds and drops the reference.
+        self._worker.drop_tb_answers()
         try:
             self._wait_for_search()
         except SearchNotQuiescent as exc:
@@ -2014,25 +2021,27 @@ class Engine:
                 return candidate, source
         return None
 
+    @property
+    def _tb_probe_done(self) -> threading.Event | None:
+        """The last reserved table probe's "returned" event (`TbProbeGate.done`)."""
+        return self._tb_gate.done
+
+    @_tb_probe_done.setter
+    def _tb_probe_done(self, done: threading.Event | None) -> None:
+        self._tb_gate.done = done
+
     def _tb_probe_pending(self) -> bool:
-        """The last table probe has not returned (it may hold the C
-        root-probe mutex)."""
-        last = self._tb_probe_done
-        return last is not None and not last.is_set()
+        """The last table probe -- the fallback's or the search shortcut's --
+        has not returned (it may hold the C root-probe mutex)."""
+        return self._tb_gate.pending()
 
     def _reserve_tb_probe(self) -> threading.Event | None:
-        """Check-and-reserve, atomically under `_tb_probe_lock`: None while a
-        probe is pending, else a fresh unset event, already installed as
-        `_tb_probe_done`, which the caller sets once its probe has returned
-        (or failed to start). Two fallbacks racing (a parked search's
-        exception fallback beside the next busy reply) can no longer both
-        pass the check and start two helpers (Codex P2 on #1775)."""
-        done = threading.Event()
-        with self._tb_probe_lock:
-            if self._tb_probe_pending():
-                return None
-            self._tb_probe_done = done
-        return done
+        """`TbProbeGate.reserve`: None while a probe is pending, else a fresh
+        unset event the caller sets once its probe has returned (or failed to
+        start). Atomic: two fallbacks racing (a parked search's exception
+        fallback beside the next busy reply) cannot both start a helper
+        (Codex P2 on #1775), nor a fallback beside the search's shortcut."""
+        return self._tb_gate.reserve()
 
     def _bounded_tb_probe(
         self, reader: Callable[..., object], board: chess.Board,
