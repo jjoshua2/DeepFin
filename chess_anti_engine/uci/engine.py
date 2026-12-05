@@ -230,10 +230,35 @@ _GO_WAIT_NO_CLOCK_S = 1.0
 # live search is parked at once (no wait) and the `go` answered from the
 # busy-worker fallback.
 _GO_WAIT_STOP_FLOOR_S = 0.01
+# A `go` whose worker is held only by something ALREADY answered -- a search the
+# deadline watchdog answered (#1726), a parked orphan, a fresh-eval helper that
+# overran -- waits for it up to what is left of its deadline less this reply
+# reserve, not just the share above (#1756). Such an owner ends after its
+# current network batch or eval; nothing of this go's own search is at stake by
+# waiting, and the busy-worker fallback it would otherwise get reads no
+# evaluator (C on #1763: the NEXT go was answered busy first-legal whenever it
+# came within about 0.5 s of a go that reached the watchdog). Joined, the go
+# searches what is left or answers at once from the free worker. The reserve
+# covers that answer's fresh eval (`_AT_ONCE_MOVETIME_EVAL_S`) or the busy
+# fallback's bounded table probe (`_FALLBACK_TB_TIMEOUT_S`).
+_ANSWERED_OWNER_RESERVE_S = 0.03
+# ... and never longer than the leftover can be expected to take (review E on
+# #1775, F-1): `_ANSWERED_OWNER_CHUNKS` x the measured smallest chunk, at most
+# `_ANSWERED_OWNER_WAIT_CAP_S` (also the bound with no measurement). A wedged
+# owner never ends: waiting it out to the deadline cost every move its hard
+# deadline (1.4x the soft budget at 60+1) and held stop / quit for up to 30 s.
+_ANSWERED_OWNER_CHUNKS = 4.0
+_ANSWERED_OWNER_WAIT_CAP_S = 1.0
+# While a go waits for an answered owner it looks this often for a waiting
+# stdin line (`Engine.input_waiting`) and gives way to it at once: `stop`,
+# `quit`, `isready` or a new position are read, not held behind the wait.
+_GO_WAIT_INPUT_POLL_S = 0.01
 # The one fresh root eval a fallback may run: at most this long (and at most a
 # tenth of the remaining clock), then first-legal. A hung evaluator must not
 # withhold the bestmove.
 _FRESH_EVAL_TIMEOUT_S = 0.15
+# Its helper thread's name: an orphaned one is named as such in a rejection.
+_FRESH_EVAL_THREAD_NAME = "uci-fresh-eval"
 # A no-time-to-search answer (`_answer_clock_exhausted`) tries a fresh root eval
 # only when at least this much of the clock is left for it; below that the eval
 # helper would be abandoned mid-call and hold the worker into the next move.
@@ -254,6 +279,24 @@ _CLOCK_EXHAUSTED_EVAL_FLOOR_S = 0.01
 # has not finished by then still falls back to the first legal move. A clock
 # that binds keeps the share above: there an overrun loses the game.
 _AT_ONCE_MOVETIME_EVAL_S = 0.03
+# The board-only tiers every unsearched answer starts with: a search's own first
+# two answers, in its order (#1749): a mate in one, then the root tablebase's
+# exact move. They read only the board (and the tables), so the busy-worker /
+# failed-search fallback runs them too (#1756) -- it answered a non-mating move
+# with a mate on the board, and a non-table move on a table root.
+_BOARD_TIERS: tuple[tuple[str, str], ...] = (
+    ("mate_in_one", "mate_in_one_bestmove"),
+    ("tablebase", "tablebase_root_bestmove"),
+)
+# The fallback route's tablebase probe is bounded (the at-once gate's, with the
+# worker free, is not): a table's first touch took 2.8-25.5 ms on CPU (warm
+# 0.7-1.7 ms), and the C root probe serialises behind a search's own. With a
+# clocked budget: at most this long (and at most that budget). With no budget
+# and no fresh eval allowed -- the watchdog, which answers 8 ms before the
+# flag, a parked search, a ponder miss -- only a warm probe fits.
+_FALLBACK_TB_TIMEOUT_S = 0.03
+_FALLBACK_TB_WARM_S = 0.003
+_TB_PROBE_THREAD_NAME = "uci-tb-fallback"
 # Deadline watchdog (see `_DeadlineWatchdog`): it answers a clocked `go` the
 # search is not going to answer in time, and leaves a search that is making
 # progress alone. Two thresholds, both from the moment the clock started:
@@ -804,6 +847,18 @@ class Engine:
   # fallback reply. They may still own the worker, so the quiescence barrier
   # waits for them too.
         self._orphan_threads: list[threading.Thread] = []
+        # Owners that outlasted a whole go wait (`_owners_waited_out`).
+        self._waited_out_owners: set[threading.Thread] = set()
+        # Set by `__main__`: True while a stdin line waits unread. A go's wait
+        # for an answered owner gives way to it (`_GO_WAIT_INPUT_POLL_S`).
+        self.input_waiting: Callable[[], bool] | None = None
+        # The last `_wait_for_search` gave way to waiting input.
+        self._wait_yielded = False
+        # Set once the fallback's last bounded table probe returned
+        # (`_bounded_tb_probe`); None before the first.
+        self._tb_probe_done: threading.Event | None = None
+        # Guards the check-and-reserve of `_tb_probe_done` (`_reserve_tb_probe`).
+        self._tb_probe_lock = threading.Lock()
   # Fresh-eval helpers that returned within their budget while their OS thread
   # was still in its thread-local (torch) teardown: the at-once answer does not
   # wait for that, so they are waited for at the next `_wait_for_search` (quit
@@ -885,6 +940,8 @@ class Engine:
   # worker. This `go` must still be answered exactly once, from a fallback that
   # does not touch the busy worker's evaluator.
                 self._answer_failed_go(cmd, worker_busy=True)
+                if not self._wait_yielded:
+                    self._remember_waited_out_owners()
         except Exception as exc:
   # A handler bug or a resource failure must never end the process: a dead
   # engine forfeits every remaining game, a lost option costs nothing. One
@@ -1135,8 +1192,10 @@ class Engine:
         with self._state_lock:
             if gen != self._search_gen or self._quit_requested:
                 return
+        # The worker free (not the busy route): nothing writes its tree.
         move, source = self._bestmove_fallback(
             board, searchmoves, allow_fresh_eval=allow_fresh_eval, budget_s=fresh_budget_s,
+            live_tree=allow_fresh_eval,
         )
         # Claimed only once the move is in hand: if this thread stalls inside
         # the fallback and `stop` parks it, park answers the go instead.
@@ -1500,6 +1559,7 @@ class Engine:
         self._wait_for_search(
             timeout_s=self._go_wait_budget_s(cmd, age_s=self._clock() - go_received_at),
             tolerate_exiting_helpers=True,
+            yield_to_input=self._worker_owner_answered(),
         )
         # How long the `go` had waited before this handler's own work: behind
         # earlier commands, then for the previous search. Whole milliseconds,
@@ -1531,17 +1591,7 @@ class Engine:
         self._note_leaf_tb_inactive()
         self._sync_tree_root(target_moves)
         overhead = self._options.move_overhead_ms
-        limits = limits_from_go(
-            cmd.args,
-            side_to_move_is_white=(search_board.turn == chess.WHITE),
-            move_overhead_ms=overhead,
-            time_budget_scale=self._options.time_budget_scale,
-            optimum_fraction=self._options.optimum_fraction,
-            moves_horizon=self._options.moves_horizon,
-            pieces=chess.popcount(search_board.occupied),
-            min_chunk_ms=self._measured_min_chunk_ms(),
-        )
-        limits = _fit_movetime_limits(cmd.args, limits)
+        limits = self._effective_go_limits(cmd.args, search_board)
         # Re-sampled after the join and the tree sync: everything spent so far.
         queued_ms = int((self._clock() - go_received_at) * 1000.0)
         if (not limits.clock_exhausted and not limits.ponder and not limits.infinite
@@ -1797,35 +1847,183 @@ class Engine:
         ``answer_by_ms``: when, after ``go_received_at``, the answer must be out;
         ``min_eval_s``: the fresh eval's budget is never less than this
         (`_AT_ONCE_MOVETIME_EVAL_S` when a movetime binds)."""
-        for source, name in (
-            # The search's own first two answers, in its order (#1749): a mate
-            # in one, then the exact table answer. The at-once gate runs before
-            # the worker, so without these a tablebase root it caught was
-            # answered from a tree, a prior or a fresh eval instead -- and the
-            # table before the mate played a slower win (review E, F-1).
-            ("mate_in_one", "mate_in_one_bestmove"),
-            ("tablebase", "tablebase_root_bestmove"),
-            ("tree", "tree_root_bestmove"),
-            ("prev_tree", "reply_book_bestmove"),
-            ("root_policy", "root_policy_bestmove"),
-        ):
+        # The worker is free here: the live tree is read, and the table probe
+        # is not bounded (#1749) -- skipped while an abandoned bounded probe
+        # still holds the C root-probe mutex (`_tb_probe_pending`).
+
+        def fresh_eval() -> str | None:
+            # Its budget is what is left once the earlier tiers ran.
+            budget_s = max(
+                min_eval_s, answer_by_ms / 1000.0 - (self._clock() - go_received_at),
+            )
+            if budget_s < _CLOCK_EXHAUSTED_MIN_EVAL_S:
+                return None
+            return self._bounded_fresh_eval(board, searchmoves, budget_s)
+
+        return self._unsearched_move(
+            board, searchmoves, tb_timeout_s=None, live_tree=True, fresh_eval=fresh_eval,
+        )
+
+    def _unsearched_move(
+        self, board: chess.Board, searchmoves: tuple[str, ...], *,
+        tb_timeout_s: float | None, live_tree: bool,
+        fresh_eval: Callable[[], str | None] | None,
+    ) -> tuple[str, str]:
+        """``(uci, source)`` for every answer no search of THIS go produced:
+        the at-once gate (`_clock_exhausted_move`) and the busy-worker /
+        failed-search fallback (`_bestmove_fallback`) -- one order (#1756):
+
+        mate in one -> tablebase -> tree -> previous tree -> root policy ->
+        fresh eval -> first legal.
+
+        The first two are a search's own first answers, in its order (#1749):
+        without them a tablebase root was answered from a tree, a prior or a
+        fresh eval, and the table before the mate played a slower win (review
+        E, F-1). The table's move is `RootTablebase.pick`'s, threefold-safe
+        (#1748). Then a searched tree is never overridden by its own prior.
+
+        ``tb_timeout_s``: None probes the table inline (worker free; skipped
+        while an abandoned bounded probe is pending); a number bounds it
+        (`_bounded_tb_probe`). ``live_tree``: read the live tree's
+        root (`tree_root_bestmove`); False -- a search may still be writing
+        that tree, or one just raised mid-chunk -- reads the previous tree's
+        between-chunk snapshot of this root instead (``source=prev_tree``).
+        ``fresh_eval``: runs the one bounded fresh eval, or None when another
+        thread may own the evaluator."""
+        first = self._board_tier_move(board, searchmoves, tb_timeout_s=tb_timeout_s)
+        if first is not None:
+            return first
+        tiers: list[tuple[str, str, dict[str, object]]] = [
+            ("tree", "tree_root_bestmove", {}) if live_tree
+            else ("prev_tree", "reply_book_bestmove", {"root_only": True}),
+            ("prev_tree", "reply_book_bestmove", {}),
+            ("root_policy", "root_policy_bestmove", {}),
+        ]
+        for source, name, extra in tiers:
             reader = getattr(self._worker, name, None)
             if not callable(reader):
                 continue
             try:
-                candidate = reader(board, searchmoves=searchmoves)
-            except Exception:
+                candidate = reader(board, searchmoves=searchmoves, **extra)
+            except Exception as exc:
+                if source == "root_policy":
+                    _println(f"info string root-policy fallback unavailable: {exc!r}")
                 candidate = None
             if isinstance(candidate, str) and _is_playable_fallback(board, candidate, searchmoves):
                 return candidate, source
-        budget_s = max(
-            min_eval_s, answer_by_ms / 1000.0 - (self._clock() - go_received_at),
-        )
-        if budget_s >= _CLOCK_EXHAUSTED_MIN_EVAL_S:
-            fresh = self._bounded_fresh_eval(board, searchmoves, budget_s)
+        # One forward pass on THIS board, no search, beats a square-order move.
+        if fresh_eval is not None:
+            fresh = fresh_eval()
             if isinstance(fresh, str) and _is_playable_fallback(board, fresh, searchmoves):
                 return fresh, "fresh_root_eval"
         return _legal_fallback_move(board, searchmoves), "first_legal"
+
+    def _board_tier_move(
+        self, board: chess.Board, searchmoves: tuple[str, ...], *, tb_timeout_s: float | None,
+    ) -> tuple[str, str] | None:
+        """``(uci, source)`` from the first `_BOARD_TIERS` tier with a playable
+        move, else None. ``tb_timeout_s``: None probes the table inline (the
+        worker is free) unless an abandoned bounded probe is still running
+        (`_tb_probe_pending`: the tier is skipped); a number bounds the probe
+        (`_bounded_tb_probe`)."""
+        for source, name in _BOARD_TIERS:
+            reader = getattr(self._worker, name, None)
+            if not callable(reader):
+                continue
+            if source == "tablebase" and tb_timeout_s is not None:
+                candidate = self._bounded_tb_probe(reader, board, searchmoves, tb_timeout_s)
+            elif source == "tablebase":
+                # Reserved like a helper's probe (`_reserve_tb_probe`): while
+                # another probe holds the C root-probe mutex an inline probe
+                # would wait behind it, unbounded, with stop / quit unread
+                # (review E / Codex P2 on #1775) -- skipped, the next tier
+                # answers; and no helper starts while this one runs.
+                done = self._reserve_tb_probe()
+                if done is None:
+                    continue
+                try:
+                    candidate = reader(board, searchmoves=searchmoves)
+                except Exception:
+                    candidate = None
+                finally:
+                    done.set()
+            else:
+                try:
+                    candidate = reader(board, searchmoves=searchmoves)
+                except Exception:
+                    candidate = None
+            if isinstance(candidate, str) and _is_playable_fallback(board, candidate, searchmoves):
+                return candidate, source
+        return None
+
+    def _tb_probe_pending(self) -> bool:
+        """The last table probe has not returned (it may hold the C
+        root-probe mutex)."""
+        last = self._tb_probe_done
+        return last is not None and not last.is_set()
+
+    def _reserve_tb_probe(self) -> threading.Event | None:
+        """Check-and-reserve, atomically under `_tb_probe_lock`: None while a
+        probe is pending, else a fresh unset event, already installed as
+        `_tb_probe_done`, which the caller sets once its probe has returned
+        (or failed to start). Two fallbacks racing (a parked search's
+        exception fallback beside the next busy reply) can no longer both
+        pass the check and start two helpers (Codex P2 on #1775)."""
+        done = threading.Event()
+        with self._tb_probe_lock:
+            if self._tb_probe_pending():
+                return None
+            self._tb_probe_done = done
+        return done
+
+    def _bounded_tb_probe(
+        self, reader: Callable[..., object], board: chess.Board,
+        searchmoves: tuple[str, ...], timeout_s: float,
+    ) -> object:
+        """``reader(board copy, searchmoves=...)`` on a daemon helper, waited
+        at most ``timeout_s``; None on a timeout or a raise.
+
+        The helper gets its own board copy: a probe pushes and pops moves, and
+        the caller goes on reading ``board``. One that outlives its wait is
+        abandoned: it holds no evaluator and no engine lock, only (possibly)
+        the C root-probe mutex, and ends when its probe returns. At most ONE
+        is probing: while the last one has not returned the tier is skipped,
+        no second helper is started, so helpers cannot pile up across gos.
+        "Returned" is its own event, not `is_alive()`: a helper that answered
+        is still alive for a moment while its thread exits, and a fallback
+        right behind it skipped the table for that."""
+        if timeout_s <= 0.0:
+            return None
+        done = self._reserve_tb_probe()
+        if done is None:
+            return None
+        box: dict[str, object] = {}
+        try:
+            probe_board = board.copy()
+        except BaseException:
+            done.set()
+            raise
+
+        def run() -> None:
+            try:
+                box["move"] = reader(probe_board, searchmoves=searchmoves)
+            except Exception:
+                box["move"] = None
+            finally:
+                done.set()
+
+        try:
+            helper = threading.Thread(target=run, daemon=True, name=_TB_PROBE_THREAD_NAME)
+            helper.start()
+        except Exception:  # no thread to be had: no table answer, not a raise
+            done.set()  # release the reservation: the next probe may run
+            return None
+        except BaseException:  # KeyboardInterrupt and the like: released, re-raised
+            done.set()
+            raise
+        if not done.wait(timeout_s):
+            return None
+        return box.get("move")
 
     def _held_refusal(self, gen: int, hold: threading.Event) -> None:
         hold.wait()
@@ -1944,15 +2142,16 @@ class Engine:
         what is left of its deadline less the stop floor, kept for the reply. Joined, the
         worker is free and the go answers at once from the tree, the prior or
         a fresh eval (`_answer_clock_exhausted`), not the busy-worker
-        fallback's first legal move."""
+        fallback's first legal move.
+
+        Sized from the go's own effective limits (`_effective_go_limits`:
+        every time option, the piece count, the chunk price), the ones its
+        search runs under -- a bare clock split waited past the real hard
+        deadline under TimeBudgetScale (review E / Codex on #1775, F-2)."""
         try:
-            limits = limits_from_go(
-                cmd.args, side_to_move_is_white=self._board.turn == chess.WHITE,
-                move_overhead_ms=self._options.move_overhead_ms,
-            )
+            limits = self._effective_go_limits(cmd.args, self._board)
         except Exception:
             return _GO_WAIT_NO_CLOCK_S
-        limits = _fit_movetime_limits(cmd.args, limits)
         if cmd.args.ponder or limits.deadline_ms is None:
             return _GO_WAIT_NO_CLOCK_S
         if limits.implicit_cap:
@@ -1965,6 +2164,10 @@ class Engine:
         # deadline would wait: with no age the budget is exactly the old one.
         stop_floor_s = min(_GO_WAIT_STOP_FLOOR_S, _GO_WAIT_MAX_SHARE * deadline_s)
         if age_s > 0.0 and left_s - stop_floor_s < _MIN_DEADLINE_MS / 1000.0:
+            # Exactly main. Behind an answered orphan there is no wait: this
+            # branch leaves under 30 ms, the reply reserve -- be8114f18 waited
+            # to the stop floor there, answering every move of a wedge 1-5 ms
+            # before the hard deadline at 2 s + 20 ms (review E, F-5).
             if self._live_search_answered():
                 return max(0.0, left_s - stop_floor_s)
             # Even a join of the stop floor would leave less than the minimum
@@ -1978,7 +2181,73 @@ class Engine:
         # With an age, the branch above leaves left_s - 20 ms >= the stop
         # floor, and the share is at most a quarter of left_s (<= left_s - 20 ms
         # from 26.7 ms up): the join always ends with a minimum search left.
-        return max(stop_floor_s, budget)
+        budget = max(stop_floor_s, budget)
+        if self._worker_owner_answered() and not self._owners_waited_out():
+            budget = max(budget, min(_JOIN_TIMEOUT_S, left_s - _ANSWERED_OWNER_RESERVE_S,
+                                     self._expected_leftover_s()))
+        return budget
+
+    def _expected_leftover_s(self) -> float:
+        """How long an answered owner's leftover -- one network batch or eval
+        -- can be expected to take: `_ANSWERED_OWNER_CHUNKS` x the measured
+        smallest chunk, at most `_ANSWERED_OWNER_WAIT_CAP_S` (that cap alone
+        before any chunk is measured)."""
+        min_chunk_ms = self._measured_min_chunk_ms()
+        if min_chunk_ms is None:
+            return _ANSWERED_OWNER_WAIT_CAP_S
+        return min(_ANSWERED_OWNER_WAIT_CAP_S, _ANSWERED_OWNER_CHUNKS * min_chunk_ms / 1000.0)
+
+    def _worker_owners(self) -> list[threading.Thread]:
+        """The live threads holding the worker: the search thread, orphans."""
+        with self._state_lock:
+            owners = [t for t in self._orphan_threads if t.is_alive()]
+        thread = self._search_thread
+        if thread is not None and thread.is_alive():
+            owners.append(thread)
+        return owners
+
+    def _owners_waited_out(self) -> bool:
+        """Every thread holding the worker already outlasted one go's wait
+        that ended in a busy answer (`_waited_out_owners`): a wedge, most
+        likely. A go behind it waits only the share, as on main, instead of
+        the expected leftover again on every move (review E, F-1)."""
+        owners = self._worker_owners()
+        return bool(owners) and all(t in self._waited_out_owners for t in owners)
+
+    def _remember_waited_out_owners(self) -> None:
+        """A go's full wait ended in a busy answer: remember who held the
+        worker (and forget threads that have ended)."""
+        self._waited_out_owners = {t for t in self._waited_out_owners if t.is_alive()}
+        self._waited_out_owners.update(self._worker_owners())
+
+    def _effective_go_limits(self, args: GoArgs, board: chess.Board) -> SearchLimits:
+        """The limits a search of ``board`` for ``args`` runs under: every
+        time option (MoveOverheadMs, TimeBudgetScale, the optimum fraction,
+        the moves horizon), the piece count and the measured chunk price,
+        movetime-fitted. `_handle_go` and the answered-owner wait both read it."""
+        return _fit_movetime_limits(args, limits_from_go(
+            args,
+            side_to_move_is_white=(board.turn == chess.WHITE),
+            move_overhead_ms=self._options.move_overhead_ms,
+            time_budget_scale=self._options.time_budget_scale,
+            optimum_fraction=self._options.optimum_fraction,
+            moves_horizon=self._options.moves_horizon,
+            pieces=chess.popcount(board.occupied),
+            min_chunk_ms=self._measured_min_chunk_ms(),
+        ))
+
+    def _worker_owner_answered(self) -> bool:
+        """Whatever holds the worker owes no bestmove any more: a live search
+        whose go is claimed (`_live_search_answered`), or -- no live search --
+        only orphans (each parked answered or silenced) and fresh-eval helpers.
+        False with the worker free: there is nothing to wait for."""
+        if self._live_search_answered():
+            return True
+        thread = self._search_thread
+        if thread is not None and thread.is_alive():
+            return False
+        with self._state_lock:
+            return any(t.is_alive() for t in self._orphan_threads)
 
     def _live_search_answered(self) -> bool:
         """The search thread is alive and its go's bestmove is claimed: by the
@@ -4126,6 +4395,7 @@ class Engine:
     def _bestmove_fallback(
         self, board: chess.Board, searchmoves: tuple[str, ...],
         *, allow_fresh_eval: bool = True, budget_s: float | None = None,
+        live_tree: bool = False,
     ) -> tuple[str, str]:
         """``(uci, source)`` for a bestmove the search could not produce.
 
@@ -4140,43 +4410,23 @@ class Engine:
         The worker's answer is re-validated here rather than trusted: a fallback
         that is illegal in the real position is a forfeit, which is strictly
         worse than the random move it replaces.
+
+        The tiers and their order are the at-once gate's (`_unsearched_move`,
+        #1756), with the table probe bounded (`_FALLBACK_TB_*`). ``live_tree``
+        only where no thread can be writing the tree and no search just raised
+        in it (a failed go with the worker free); elsewhere the previous tree's
+        snapshot of this root answers in its place. No fresh eval while
+        another thread may own the evaluator (``allow_fresh_eval``).
         """
-        reader = getattr(self._worker, "reply_book_bestmove", None)
-        # The tree's own choice for THIS position (the snapshot's root, enough
-        # visits) beats the raw prior: it is what the search has preferred.
-        try:
-            candidate = (reader(board, searchmoves=searchmoves, root_only=True)
-                         if callable(reader) else None)
-        except Exception:
-            candidate = None
-        if isinstance(candidate, str) and _is_playable_fallback(board, candidate, searchmoves):
-            return candidate, "prev_tree"
-        try:
-            candidate = self._worker.root_policy_bestmove(board, searchmoves=searchmoves)
-        except Exception as exc:
-            _println(f"info string root-policy fallback unavailable: {exc!r}")
-            candidate = None
-        if isinstance(candidate, str) and _is_playable_fallback(board, candidate, searchmoves):
-            return candidate, "root_policy"
-  # The previous tree's choice: a snapshot taken between chunks, so it is safe to
-  # read while a search still owns the worker. That is the busy-worker case: the
-  # cached prior belongs to the position the stuck search is on, and the GUI's
-  # board is usually that position + our answered move + the reply, which the
-  # snapshot covers when the earlier tree looked at that reply.
-        try:
-            candidate = reader(board, searchmoves=searchmoves) if callable(reader) else None
-        except Exception:
-            candidate = None
-        if isinstance(candidate, str) and _is_playable_fallback(board, candidate, searchmoves):
-            return candidate, "prev_tree"
-  # The cache is empty or belongs to another position (a `go` that failed before
-  # its own root eval). One forward pass on THIS board, no search, beats a
-  # square-order move. Skipped when another thread may still own the evaluator.
-        if allow_fresh_eval:
-            fresh = self._bounded_fresh_eval(board, searchmoves, budget_s)
-            if isinstance(fresh, str) and _is_playable_fallback(board, fresh, searchmoves):
-                return fresh, "fresh_root_eval"
-        return _legal_fallback_move(board, searchmoves), "first_legal"
+        if budget_s is not None:
+            tb_timeout_s = min(_FALLBACK_TB_TIMEOUT_S, max(0.0, budget_s))
+        else:
+            tb_timeout_s = _FALLBACK_TB_TIMEOUT_S if allow_fresh_eval else _FALLBACK_TB_WARM_S
+        return self._unsearched_move(
+            board, searchmoves, tb_timeout_s=tb_timeout_s, live_tree=live_tree,
+            fresh_eval=(lambda: self._bounded_fresh_eval(board, searchmoves, budget_s))
+            if allow_fresh_eval else None,
+        )
 
     @property
     def bestmove_fallback_used(self) -> int:
@@ -4459,7 +4709,7 @@ class Engine:
 
     def _wait_for_search(
         self, *, timeout_s: float | None = None, answer_parked: bool = False,
-        tolerate_exiting_helpers: bool = False,
+        tolerate_exiting_helpers: bool = False, yield_to_input: bool = False,
     ) -> None:
         """Stop the current search and make sure nothing else owns the worker.
 
@@ -4475,8 +4725,12 @@ class Engine:
         including a fallback eval helper whose thread has not exited by the end
         of the budget -- unless ``tolerate_exiting_helpers`` (only `go`): the
         helper then stays recorded and keeps the worker non-free for every
-        evaluator-closing path.
+        evaluator-closing path. ``yield_to_input`` (only `go`, behind an
+        answered owner): the joins give way as soon as a stdin line waits
+        (`input_waiting`), as if the budget had run out.
         """
+        self._wait_yielded = False
+        probe = self.input_waiting if yield_to_input else None
         budget = _JOIN_TIMEOUT_S if timeout_s is None else max(0.0, timeout_s)
         end = time.monotonic() + budget
         thread = self._search_thread
@@ -4486,7 +4740,8 @@ class Engine:
             self._ponder_release.set()
             # OS-thread wait (utils/thread_join): the search ran evaluator work and
             # ``quit`` closes the evaluators next.
-            join_thread(thread, max(0.0, end - time.monotonic()), deadline=end)
+            if _join_until(thread, end, probe):
+                self._wait_yielded = True
             if thread.is_alive():
                 self._park_search_thread(thread, answer=answer_parked)
                 if budget <= 0.0:
@@ -4512,10 +4767,14 @@ class Engine:
         if not self._warmup_done.wait(timeout=max(0.0, end - time.monotonic())):
             raise SearchNotQuiescent("warmup stop timed out; worker unchanged")
         for orphan in list(self._orphan_threads):
-            wait = 0.0 if timeout_s is None else max(0.0, end - time.monotonic())
-            join_thread(orphan, wait, deadline=end)
+            if timeout_s is None:
+                join_thread(orphan, 0.0, deadline=end)
+            elif _join_until(orphan, end, probe):
+                self._wait_yielded = True
             if orphan.is_alive():
                 raise SearchNotQuiescent(
+                    "a fresh root-eval fallback that overran its budget still owns the worker"
+                    if orphan.name == _FRESH_EVAL_THREAD_NAME else
                     "an earlier search that missed its stop deadline still owns the worker"
                 )
             with self._state_lock:
@@ -4608,7 +4867,7 @@ class Engine:
         # One evaluator call per fallback reply, ending after it like a per-go
         # thread: not wrapped in ``wedge.parking`` (one parked thread per
         # fallback would grow without bound).
-        helper = threading.Thread(target=run, daemon=True, name="uci-fresh-eval")
+        helper = threading.Thread(target=run, daemon=True, name=_FRESH_EVAL_THREAD_NAME)
         # Wait for the eval itself, never for the thread's exit: an at-once
         # answer to `go movetime 20` waited out a torch thread-local teardown,
         # and from CPython 3.13 `Thread.join(timeout)` on a thread whose Python
@@ -4740,6 +4999,37 @@ def _ponder_line_for_gui(
     flipped_wdl = None if wdl is None else (wdl[2], wdl[1], wdl[0])
     depth_sel = None if seldepth is None else max(0, seldepth - 1)
     return pv[1:], -int(score_cp), mate, flipped_wdl, depth_sel
+
+
+def _join_until(
+    thread: threading.Thread, end: float, probe: Callable[[], bool] | None,
+) -> bool:
+    """`join_thread` until ``end``; True when it gave way to waiting input.
+    With ``probe`` (a go behind an answered owner, `Engine.input_waiting`):
+    in slices of `_GO_WAIT_INPUT_POLL_S`, stopping early once ``probe()``
+    says a stdin line waits. A thread that ended gets the rest of the budget
+    for its OS-thread exit, as one join would give it."""
+    if probe is None:
+        join_thread(thread, max(0.0, end - time.monotonic()), deadline=end)
+        return False
+    while thread.is_alive():
+        left = end - time.monotonic()
+        if left <= 0.0:
+            return False
+        if _input_is_waiting(probe):
+            return True
+        step = min(_GO_WAIT_INPUT_POLL_S, left)
+        join_thread(thread, step, deadline=time.monotonic() + step)
+    join_thread(thread, 0.0, deadline=end)
+    return False
+
+
+def _input_is_waiting(probe: Callable[[], bool]) -> bool:
+    """``probe()``; a probe that raises reads as no input."""
+    try:
+        return bool(probe())
+    except Exception:
+        return False
 
 
 def _at_once_answer_by_ms(clock_left_ms: float, elapsed_ms: float) -> float:

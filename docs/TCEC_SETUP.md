@@ -721,13 +721,19 @@ any more, so the process must not live forever, but a reader that pauses
 line restarts either window. A reader that has closed the pipe gets EPIPE and
 an immediate exit instead.
 
-**A failed search never loses on time.** The move then comes from, in this
-order: the previous search's choice for this position (`source=prev_tree`, the
-tree's most-visited move at its own root, recorded between chunks), the
-network's cached root policy for this position (with the board checks
-below), the previous search's choice recorded for the positions two plies on (`source=prev_tree`; the most-visited
+**A failed search never loses on time.** The move then comes from the same
+tiers, in the same order, as an answer given at once without a search:
+a move that mates at once (`source=mate_in_one`), the root tablebase's
+move (`source=tablebase`; the probe is bounded here: at most 30 ms and at most
+the go's fallback budget, 3 ms for the watchdog's own answer, skipped if slower),
+the tree's most-visited root move (`source=tree`, only with the worker free;
+otherwise the previous search's choice for this position, `source=prev_tree`,
+recorded between chunks), the previous search's choice recorded for the
+positions two plies on (`source=prev_tree`; the most-visited
 move there, except the proven win at a position the tree proved won, and a move
-that does not allow mate in one at a position it proved lost), one bounded
+that does not allow mate in one at a position it proved lost), the
+network's cached root policy for this position (with the board checks
+below), one bounded
 fresh evaluation (its wait never runs past its own small time budget), or the
 first legal move, and says so on an `info string` with
 `bestmove_fallback_used=N source=... move=...`. The root policy, cached or
@@ -749,6 +755,23 @@ the tablebases loaded (the fresh evaluation never is). The first legal move
 mates at once if there is one, else the first legal move; no value rule applies
 to it.
 These lines mean something went wrong and are worth a report:
+
+**A `go` behind a search it cannot interrupt.** A `go` that arrives while the
+previous search still holds the worker stops it and waits a share of its own
+deadline. When the previous `go` is already answered (by the deadline watchdog,
+or a search parked by `stop`), or the worker is held by a fresh evaluation that
+overran its budget, what is left is one network batch or evaluation, which
+cannot be interrupted. Such a `go` waits for it longer: up to four times the
+engine's measured smallest chunk (at most 1 s, and 1 s before any chunk is
+timed), and never past its own deadline less 30 ms. Then it searches, or
+answers at once from the free worker. Any command that arrives during this
+wait (`stop`, `quit`, `isready`, a new position) ends it at once: the `go` is
+answered from the busy-worker fallback and the command is read. This is by
+design for every queued line, `isready` included: a GUI that sends its next
+commands before the `bestmove` turns each such wait into a busy answer. A batch
+longer than the wait gets the busy-worker answer above (`info string search
+not started; ...`), and a later `go` behind that same thread (a wedge) waits
+only the usual share again.
 
 - `info string search error: ...`, followed by
   `info string WARNING search failed on ... consecutive move(s); this move is UNSEARCHED (fallback)`;

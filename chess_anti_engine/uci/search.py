@@ -2578,7 +2578,8 @@ class SearchWorker:
         the search barrier, as for ``set_tb_probe``. ``notice`` prints an
         ``info string`` line (the engine's printer) when the shortcut has to
         be dropped mid-session."""
-        self._tb_root = root
+        with _TB_ROOT_LOCK:
+            self._tb_root = root
         self._tb_root_notice = notice
 
     def leaf_tb_inactive_mode(self) -> str | None:
@@ -2842,7 +2843,12 @@ class SearchWorker:
             # The C table set changed under this handle (another engine in the
             # process re-loaded or freed it). Never answer from it: drop the
             # shortcut, say so once, and search this root normally.
-            self._tb_root = None
+            # Only THIS handle: a probe the busy-worker fallback abandoned can
+            # fail late, after `SyzygyPath` installed a new one (#1775, Codex).
+            with _TB_ROOT_LOCK:  # compare-and-clear, atomic with `set_tb_root`
+                if self._tb_root is not tb_root:
+                    return None
+                self._tb_root = None
             message = (f"info string root tablebase shortcut disabled ({exc}); "
                        "answering without it; set SyzygyPath again to restore it")
             _log.warning("%s", message)
@@ -3258,8 +3264,10 @@ class SearchWorker:
         (#1749), after a mate in one as in a search: one C probe, an exact
         answer, so it comes before any tree, prior or fresh eval. Its probe
         has no latency bound, like the search's shortcut (first touch of a
-        table 2.8-25.5 ms, warm 0.7-1.7 ms on CPU, review E). Call only while
-        no search runs on this worker."""
+        table 2.8-25.5 ms, warm 0.7-1.7 ms on CPU, review E). It reads only
+        ``_tb_root`` and the C tables, whose root probe serialises behind a
+        concurrent one (a C mutex), so the busy-worker fallback may call it
+        beside a running search -- bounded there, for the latency (#1756)."""
         allowed = _allowed_root_indices(board, searchmoves)
         if allowed is not None and not allowed:
             return None
@@ -6534,6 +6542,11 @@ def _allowed_root_indices(board: chess.Board, root_moves: tuple[str, ...]) -> se
             continue
         allowed.add(int(move_to_index(move, board)))
     return allowed
+
+
+# Makes `_try_tb_shortcut`'s compare-and-clear of a failed `_tb_root` atomic
+# with `set_tb_root` (an abandoned fallback probe can fail on another thread).
+_TB_ROOT_LOCK = threading.Lock()
 
 
 def _try_tb_root_bestmove(
