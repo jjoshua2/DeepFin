@@ -463,6 +463,77 @@ class InfoCallback(Protocol):
         ...
 
 
+@dataclasses.dataclass(frozen=True)
+class _ChunkRecord:
+    """One chunk of a search, for the `debug on` chunk line (#1787).
+
+    ``started`` / ``ended``: ``time.monotonic()`` seconds around
+    `_run_one_chunk`; ``requested``: the sims it was launched with (after every
+    cap); ``completed``: the sims it reported; ``pred_ms``: the chunk-time
+    model's price for ``requested`` at launch (None: no model yet).
+    """
+
+    started: float
+    ended: float
+    requested: int
+    completed: int
+    pred_ms: float | None
+
+
+def _chunk_field(rec: _ChunkRecord, origin: float) -> str:
+    """``req/done/start_ms/ms/pred_ms`` (times from the go's clock origin)."""
+    pred = "none" if rec.pred_ms is None else f"{rec.pred_ms:.1f}"
+    return (f"{rec.requested}/{rec.completed}/{(rec.started - origin) * 1000.0:.1f}/"
+            f"{(rec.ended - rec.started) * 1000.0:.1f}/{pred}")
+
+
+def _chunk_at(records: list[_ChunkRecord], at: float | None, origin: float) -> str:
+    """The chunk in flight at the moment ``at``: its field, or ``none`` (no
+    such moment, or it had not come by the end), ``before`` (ahead of the
+    first chunk), ``gap`` (between two chunks) or ``after`` (after the last)."""
+    if at is None or not records:
+        return "none"
+    for rec in records:
+        if rec.started <= at < rec.ended:
+            return _chunk_field(rec, origin)
+    if at < records[0].started:
+        return "before"
+    if at >= records[-1].ended:
+        return "after"
+    return "gap"
+
+
+def chunk_debug_line(
+    records: list[_ChunkRecord], deadline: Deadline, *,
+    stop_at: float | None, now: float, reason: str | None,
+) -> str:
+    """The `debug on` chunk line (#1787): the chunk in flight when the
+    internal deadline passed and when `stop` arrived, the last and the longest
+    chunk, and every chunk. Times are ms from the go's clock origin (the
+    deadline's); a chunk is ``req/done/start_ms/ms/pred_ms``.
+
+    ``at_deadline`` is ``none`` with no deadline or one that had not passed
+    by ``end_ms``; ``at_stop`` is ``none`` without a `stop`.
+    """
+    origin = deadline.started_at
+    expires = deadline.expires_at
+    passed = expires if expires is not None and expires <= now else None
+
+    def ms(t: float | None) -> str:
+        return "none" if t is None else f"{(t - origin) * 1000.0:.1f}"
+
+    longest = max(records, key=lambda r: r.ended - r.started, default=None)
+    return (
+        f"info string debug: chunks n={len(records)} deadline_ms={ms(expires)} "
+        f"stop_ms={ms(stop_at)} end_ms={ms(now)} reason={reason or 'none'} "
+        f"at_deadline={_chunk_at(records, passed, origin)} "
+        f"at_stop={_chunk_at(records, stop_at, origin)} "
+        f"last={'none' if not records else _chunk_field(records[-1], origin)} "
+        f"longest={'none' if longest is None else _chunk_field(longest, origin)} "
+        f"all={';'.join(_chunk_field(r, origin) for r in records) or 'none'}"
+    )
+
+
 def _pucv_stats_string(
     stats: MultiGpuPucvStats | None,
     *,
@@ -758,6 +829,9 @@ class SearchWorker:
   # Why the last `run()` stopped (`_should_stop_search` reason, or "tree_bytes"
   # from the shared-tree headroom check); None = budget/abort/early return.
         self.last_stop_reason: str | None = None
+        # `debug on` (#1787): the last search's chunks and its deadline.
+        self._chunk_log: list[_ChunkRecord] | None = None
+        self._chunk_log_deadline: Deadline | None = None
         # ``(elapsed_ms, nodes)`` when the last `run` first saw its root proven,
         # or None (#1747: what a proven root still costs the clock).
         self.root_proven_at: tuple[int, int] | None = None
@@ -1284,6 +1358,21 @@ class SearchWorker:
     def pool_search_counts(self) -> PoolSearchCounts:
         """Pool counters summed over every chunk of the current (or last) search."""
         return self._pool_search_counts
+
+    def take_chunk_debug_line(self, *, stop_at: float | None = None) -> str | None:
+        """The last search's `debug on` chunk line (#1787), once: None with
+        debug off at its start, or if already taken. ``stop_at``: when `stop`
+        reached the engine (``time.monotonic()``), None without one."""
+        # (getattr: a `SearchWorker.__new__` test double never ran `__init__`.)
+        log = getattr(self, "_chunk_log", None)
+        deadline = getattr(self, "_chunk_log_deadline", None)
+        self._chunk_log = None
+        if log is None or deadline is None:
+            return None
+        return chunk_debug_line(
+            log, deadline, stop_at=stop_at, now=time.monotonic(),
+            reason=self.last_stop_reason,
+        )
 
     def last_single_pucv_cache_stats(self) -> Any | None:
         """Return cache stats for the active single-thread PUCV chunker."""
@@ -4965,6 +5054,12 @@ class SearchWorker:
         result and ``bestmove`` are unchanged.
         """
         self._info_lead_move = info_lead_move
+        # `debug on` (#1787): every chunk this search runs, for the line the
+        # engine prints before the answer (`take_chunk_debug_line`). None --
+        # nothing recorded -- with debug off.
+        chunk_log: list[_ChunkRecord] | None = [] if uci_debug_enabled() else None
+        self._chunk_log = chunk_log
+        self._chunk_log_deadline = deadline
         fen = board.fen()
   # Multi-GPU degrade bookkeeping, once per search: re-admit devices whose
   # stalled call came back clean, print pending drop/restore notes (including
@@ -5199,6 +5294,7 @@ class SearchWorker:
                         )
                     break
 
+            _chunk_pred_ms = None if chunk_log is None else self._predict_chunk_ms(int(chunk))
             _chunk_t0 = time.monotonic()
             _footprint_before = self._tree_footprint_bytes()
   # The reserve this chunk's early stop is computed with. `batch_ms_hi` decays
@@ -5239,6 +5335,9 @@ class SearchWorker:
                 # (root visit growth), not the requested chunk.
                 # An incomplete chunk is not yet an exhausted whole go.
                 _witness_grown = self._root_visits_added(_visits_before)
+                if chunk_log is not None:
+                    chunk_log.append(_ChunkRecord(_chunk_t0, time.monotonic(), int(chunk),
+                                                  int(_witness_grown), _chunk_pred_ms))
                 if mate_hunt is not None:
                     allowed_root_indices = self._park_mate_hunt(board, mate_hunt)
                     if mate_hunt.lost:  # as after a normal chunk (below)
@@ -5287,6 +5386,9 @@ class SearchWorker:
                 if mate_hunt is not None:
                     self._park_mate_hunt(board, mate_hunt)  # never leave a group root behind
                 raise
+            if chunk_log is not None:
+                chunk_log.append(_ChunkRecord(_chunk_t0, time.monotonic(), int(chunk),
+                                              int(completed), _chunk_pred_ms))
             if mate_hunt is not None:
                 allowed_root_indices = self._park_mate_hunt(board, mate_hunt)
                 if mate_hunt.lost:

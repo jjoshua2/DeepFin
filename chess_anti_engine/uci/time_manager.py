@@ -414,6 +414,16 @@ class Deadline:
             None if deadline_ms is None else self._start + deadline_ms / 1000.0
         )
 
+    @property
+    def started_at(self) -> float:
+        """The clock origin (``time.monotonic()`` seconds)."""
+        return self._start
+
+    @property
+    def expires_at(self) -> float | None:
+        """When the deadline passes (``time.monotonic()`` seconds); None: never."""
+        return self._deadline_s
+
     def elapsed_ms(self, *, now: float | None = None) -> int:
         t = now if now is not None else time.monotonic()
         return int((t - self._start) * 1000.0)

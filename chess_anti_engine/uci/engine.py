@@ -879,6 +879,9 @@ class Engine:
   # search parked as an orphan by `_wait_for_search` still gets its one bestmove.
         self._live_go: tuple[chess.Board, tuple[str, ...]] | None = None
         self._go_received_at: float | None = None
+        # `debug on` (#1787): (search generation, `time.monotonic()`) of the
+        # last `stop` handled, for the chunk line of that generation's search.
+        self._stop_seen: tuple[int, float] | None = None
   # Who answers a go: the generation whose bestmove has been printed. Every
   # bestmove writer (the search's emit, the reply-only thread, the parked-search
   # answer at `stop`, the deadline watchdog) claims it under `_state_lock`
@@ -2335,6 +2338,10 @@ class Engine:
         return max(0.0, remaining_s) * 0.1
 
     def _handle_stop(self) -> None:
+        if uci_debug_enabled():
+            # When this handler took the `stop` (the GUI's line plus the stdin
+            # hand-off before it), for the live search's chunk line.
+            self._stop_seen = (self._search_gen, time.monotonic())
         try:
             # The GUI is waiting for this bestmove: a search that has not stopped
             # within a second is parked and answered from the fallback.
@@ -3875,13 +3882,29 @@ class Engine:
         # After ponderhit, use the real phase's limits so finite searches emit.
         if not limits.ponder and limits.is_open_ended():
             cancel.wait()
+        # `debug on` (#1787): taken by every search that ends here (a
+        # superseded one's is dropped with its answer), printed just before
+        # the bestmove it explains.
+        chunk_line = self._take_chunk_debug_line(gen) if uci_debug_enabled() else None
   # Gate the emit: if a newer `go` has started, our result is stale
   # and the new search owns bestmove. Silently drop.
         if not self._claim_answer(gen):
             return  # a newer go, quit, `stop`'s parked answer or the watchdog owns it
         self._watchdog.disarm(gen)
         with _answer_owner():
+            if chunk_line is not None:
+                _println(chunk_line)
             self._emit_bestmove(result, gen=gen)
+
+    def _take_chunk_debug_line(self, gen: int) -> str | None:
+        """The worker's chunk line for search ``gen``, with the time its `stop`
+        arrived if it had one (`SearchWorker.take_chunk_debug_line`)."""
+        take = getattr(self._worker, "take_chunk_debug_line", None)
+        if not callable(take):
+            return None
+        seen = self._stop_seen
+        line = take(stop_at=seen[1] if seen is not None and seen[0] == gen else None)
+        return line if isinstance(line, str) else None
 
   # -- unhealthy engine: streak, boundary rebuild, strict re-check ------------
   #
