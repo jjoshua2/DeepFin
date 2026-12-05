@@ -116,6 +116,37 @@ class _MateEvaluator:
         return np.tile(self.pol, (len(x), 1)), wdl
 
 
+class _Inplace:
+    """The 2-slot in-place API `PucvChunker` needs, over a plain evaluator: the
+    single-evaluator PUCT path (UseVL) is the PUCT descent left after the
+    walker pool's deletion (#1786)."""
+
+    def __init__(self, inner, planes: int, max_batch: int = 64):
+        self._inner = inner
+        self.n_slots = 2
+        self._bufs = [np.zeros((max_batch, planes, 8, 8), np.float32) for _ in range(2)]
+
+    def evaluate_encoded(self, x, relations=None):
+        return self._inner.evaluate_encoded(x, relations)
+
+    def get_input_buffer(self, bsz, slot=0):
+        return self._bufs[slot][:bsz]
+
+    def evaluate_inplace_async(self, bsz, *, slot=0):
+        pol, wdl = self._inner.evaluate_encoded(self._bufs[slot][:bsz])
+        return pol, wdl, None
+
+
+def _puct_worker(evaluator, cfg, **kw) -> SearchWorker:
+    from chess_anti_engine.encoding import input_plane_count
+
+    planes = input_plane_count(cfg.input_extra_features)
+    worker = SearchWorker(_Inplace(evaluator, planes), device='cpu', gumbel_cfg=cfg, chunk_sims=1, **kw)
+    worker.set_use_pucv(True, gather=1)
+    assert worker.realized_search_path() == 'pucv'
+    return worker
+
+
 def _puct_config():
     return GumbelConfig(
         c_puct=PLAY_PUCT_DEFAULTS['c_puct'],
@@ -132,12 +163,10 @@ def test_puct_cutoff_preserves_a_late_real_mate_proof():
     stalemate = board.copy(stack=True)
     stalemate.push_uci('f5g6')
     assert stalemate.is_stalemate()
-    worker = SearchWorker(_MateEvaluator(board), device='cpu',
-                          gumbel_cfg=_puct_config(),
-                          chunk_sims=1, n_walkers=2, vloss_weight=1)
+    worker = _puct_worker(_MateEvaluator(board), _puct_config(), vloss_weight=1)
     try:
         result = worker.run(board, stop_event=threading.Event(), deadline=Deadline(None),
-                            max_nodes=11, include_ponder=True)
+                            max_nodes=21, include_ponder=True)  # 21: the first budget the pucv descent proves the mate at (11 on the deleted walker pool)
         tree, rid = worker._tree, worker._root_id
         assert tree is not None
         assert rid is not None
@@ -146,7 +175,7 @@ def test_puct_cutoff_preserves_a_late_real_mate_proof():
         draw = int(move_to_index(chess.Move.from_uci('f5g6'), board))
         a, visits = tree.get_children_visits(rid)
         assert visits[np.where(a == draw)[0][0]] > visits[np.where(a == proof)[0][0]]
-        assert result.nodes == 11
+        assert result.nodes == 21
         assert result.bestmove_uci == 'f5g5'
         assert result.pv == ('f5g5', 'h8h7', 'g5g7')
         assert result.ponder_uci == 'h8h7'
@@ -261,8 +290,7 @@ class _RootSeedEvaluator:
 def test_fresh_puct_root_value_seed_has_a_counted_visit(budget):
     cfg = _puct_config()
     cfg.input_history_encoding = 'lc0_root_legacy_meta'
-    worker = SearchWorker(_RootSeedEvaluator(), device='cpu', chunk_sims=1, n_walkers=2,
-                          gumbel_cfg=cfg)
+    worker = _puct_worker(_RootSeedEvaluator(), cfg)
     try:
         result = worker.run(chess.Board(), stop_event=threading.Event(), deadline=Deadline(None), max_nodes=budget)
         tree, rid = worker._tree, worker._root_id

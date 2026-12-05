@@ -94,10 +94,10 @@ deepfin --checkpoint /path/to/trainer.pt --device cuda:0                        
 value above 1 runs as **one walker, the classic Gumbel path**, and the engine says
 so once (an `info string` at `setoption`, a stderr line for `--walkers`). The
 PUCT walker pool it used to select was 16-24x slower than one walker on one GPU
-(about one row per walker per GPU call; #1786), and re-tuned it would still be a
-slower twin of `UseVL`, which is the batched-PUCT path. `LeafGather` /
-`--walker-gather` applied only to that pool and have no effect: `setoption
-LeafGather` says so; `--walker-gather` at startup is accepted silently.
+(about one row per walker per GPU call) and is deleted (#1786); `UseVL` is the
+batched-PUCT path. `LeafGather` / `--walker-gather` and `--no-coalesce` sized or
+served only that pool: they are accepted and have no effect, and each says so
+(`setoption LeafGather` with an `info string`, the flags with a stderr line).
 
 **Several GPUs** (the 4-GPU path): `--devices` with more than one entry turns on the
 shared-tree multi-GPU PUCV pool (one worker per GPU, PUCT descent with virtual
@@ -147,12 +147,12 @@ Every engine flag, with the default the argument parser really has:
 | `--gil-profile` | off | Per-search GIL telemetry as `info string` lines. |
 | `--walkers` | 1 | Accepted; any value runs as 1 walker, classic Gumbel (UCI `SearchWalkers`; #1786). |
 | `--vloss-weight` | 3 | Virtual-loss weight (UCI `VLossWeight`). |
-| `--walker-gather` | 1 | No effect: applied only to the retired walker pool (UCI `LeafGather`). |
+| `--walker-gather` | 1 | Accepted, no effect (said on stderr): it sized the deleted walker pool's batch (UCI `LeafGather`). |
 | `--vl-gather` | 512 | Leaf gather for `UseVL` / multi-GPU (UCI `VLGather`). |
 | `--multi-gpu-pucv` / `--no-multi-gpu-pucv` | auto | Force the multi-GPU pool on / off (off is for debugging). `--multi-gpu-pucv` with one device refuses to start. |
 | `--search-parallel` | `pucv` | Multi-GPU mode: `pucv` or `gumbel` (UCI `SearchParallel`). `gumbel` with one device refuses to start. |
 | `--pucv-pending-mode` | `legacy` | `legacy` or `virtual-mean` (UCI `PUCVPendingMode`). |
-| `--no-coalesce` | off | Disable walker-call coalescing (debug / benchmark only). |
+| `--no-coalesce` | off | Accepted, no effect (said on stderr): coalescing served only the deleted walker pool (#1786). |
 | `--compile` / `--no-compile` | compile on | torch.compile the model. |
 | `--compile-mode` | `max-autotune` | torch.compile mode. |
 | `--compile-cache-dir` | `~/.cache/deepfin/worker_cache` | Compile cache root (env `DEEPFIN_COMPILE_CACHE`). |
@@ -203,7 +203,7 @@ between moves, and on failure the previous settings and evaluator stay).
 | `Hash` | spin 1024..524288 | 16384 | Tree memory cap in MB (section 6). | no |
 | `Threads` | spin 1..64 | 1 | **No effect**; accepted because GUIs send it, and answered with an `info string` saying so. | no |
 | `SearchWalkers` | spin 1..64 | 1 | Accepted; any value runs as 1 walker, classic Gumbel, answered with one `info string` (#1786). `UseVL` is the batched-PUCT path. | no |
-| `LeafGather` | spin 1..64 | 1 | No effect: applied only to the retired walker pool; the `info string` says so. | no |
+| `LeafGather` | spin 1..64 | 1 | No effect: it sized the deleted walker pool's batch (#1786); the `info string` says so. | no |
 | `UseVL` | check | false | Single-GPU virtual-loss PUCV path. | search helper |
 | `UseMultiGpuPUCV` | check | false | Multi-GPU PUCV pool (on automatically with several `--devices`). | pool (+ primary evaluator) |
 | `PUCVPendingMode` | combo `legacy` / `virtual-mean` | legacy | Pending accounting on batched PUCV paths. | pool reinstall |

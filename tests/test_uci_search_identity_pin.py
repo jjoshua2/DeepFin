@@ -53,7 +53,7 @@ FENS = [chess.STARTING_FEN,
         "8/8/8/4k3/8/8/4P3/4K3 w - - 0 1"]
 w = SearchWorker(ev(), device="cpu",
                  gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=256, add_noise=False),
-                 chunk_sims=128, n_walkers=1)
+                 chunk_sims=128)
 if mode == "pool1":
     w.install_multi_gpu_pucv([ev()], gather=24, as_factories=False)
 out = []

@@ -52,7 +52,7 @@ class Owner(CUDAOwnerDispatcher):
 def build(primary, factory):
     return main._build_engine(
         evaluator=primary, primary_device="cpu", chunk_sims=16, topk=4,
-        n_walkers=2, vloss_weight=1, walker_gather=1, pucv_vloss_mode=0,
+        vloss_weight=1, pucv_vloss_mode=0,
         max_batch=64, vl_gather=32, eval_cache_entries=0,
         use_multi_gpu_pucv=False, use_root_parallel_gumbel=True,
         devices=("cpu", "cpu"),

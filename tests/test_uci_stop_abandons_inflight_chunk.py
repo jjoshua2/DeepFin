@@ -50,10 +50,10 @@ class _CountingEvaluator(_SpreadEvaluator):
         return out
 
 
-def _worker(ev: _CountingEvaluator, *, chunk: int = 256, walkers: int = 1,
+def _worker(ev: _CountingEvaluator, *, chunk: int = 256,
             repetition_draw: str = "any_twofold") -> SearchWorker:
     w = SearchWorker(
-        ev, device="cpu", chunk_sims=chunk, n_walkers=walkers,
+        ev, device="cpu", chunk_sims=chunk,
         gumbel_cfg=GumbelConfig(simulations=chunk, topk=16, temperature=0.0, add_noise=False,
                                 repetition_draw=repetition_draw),
     )
@@ -189,8 +189,7 @@ def test_root_full_width_refuses_an_abandon_hook_and_uci_does_not_pass_one() -> 
         )
     ev = _CountingEvaluator()
     w = SearchWorker(
-        ev, device="cpu", chunk_sims=256, n_walkers=1,
-        gumbel_cfg=GumbelConfig(simulations=256, topk=16, temperature=0.0,
+        ev, device="cpu", chunk_sims=256, gumbel_cfg=GumbelConfig(simulations=256, topk=16, temperature=0.0,
                                 add_noise=False, root_full_width=True),
     )
     w._minibatch_size = 16
@@ -380,16 +379,15 @@ def test_a_hook_that_never_fires_changes_nothing_node_for_node(repetition_draw: 
     assert results[0] == results[1]
 
 
-@pytest.mark.parametrize("walkers", [1, 2])
-def test_a_stopped_open_ended_search_answers_with_the_visit_leader(walkers: int) -> None:
+def test_a_stopped_open_ended_search_answers_with_the_visit_leader() -> None:
     """`stop` in a ponder / `go infinite` phase: the classic chunk abandons at
-    the next batch (walkers 2 already stop between walker batches), and the
+    the next batch, and the
     answer is a legal visit leader of the completed simulations
     (`test_an_early_abandon_breaks_visit_ties_by_the_halving_score` pins
     which one)."""
     board = chess.Board(FEN)
     ev = _CountingEvaluator()
-    w = _worker(ev, chunk=2048, walkers=walkers)
+    w = _worker(ev, chunk=2048)
     stop = threading.Event()
     ev.after, ev.event = 6, stop
     infos: list[Any] = []
@@ -415,9 +413,8 @@ def test_a_stopped_open_ended_search_answers_with_the_visit_leader(walkers: int)
         top = max(visits.values())
         played = move_to_index(chess.Move.from_uci(result.bestmove_uci), board)
         assert visits[int(played)] == top  # a visit leader
-        if walkers == 1:
-            assert w._last_gumbel_action_idx == int(played)
-            assert ev.calls <= 6 + 1  # the batch in flight at the stop, at most one more
+        assert w._last_gumbel_action_idx == int(played)
+        assert ev.calls <= 6 + 1  # the batch in flight at the stop, at most one more
     finally:
         w.close()
 
@@ -641,8 +638,7 @@ def test_a_stop_inside_a_mate_hunt_chunk_abandons_it_and_answers_the_proven_mate
     calls = _first_hunt_chunk_then(monkeypatch, arm)
     # topk 2: two whole-root chunks prove a mate in 3; the first hunt group's
     # chunk takes several NN batches (a stop has a boundary to abandon at).
-    worker = SearchWorker(seeker, device="cpu", chunk_sims=64, n_walkers=1,
-                          gumbel_cfg=dataclasses.replace(_gumbel(), topk=2))
+    worker = SearchWorker(seeker, device="cpu", chunk_sims=64, gumbel_cfg=dataclasses.replace(_gumbel(), topk=2))
     try:
         result = worker.run(board, stop_event=stop, deadline=Deadline(None), max_nodes=None,
                             mate_moves=2, stop_sensitive=True)

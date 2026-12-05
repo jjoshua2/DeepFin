@@ -46,8 +46,7 @@ def timed_out(monkeypatch: pytest.MonkeyPatch) -> _TimedOut:
 
 def _worker(chunk: int = 2048) -> SearchWorker:
     return SearchWorker(
-        _SpreadEvaluator(), device="cpu", chunk_sims=chunk, n_walkers=1,
-        gumbel_cfg=GumbelConfig(simulations=chunk, topk=16, temperature=0.0, add_noise=False),
+        _SpreadEvaluator(), device="cpu", chunk_sims=chunk, gumbel_cfg=GumbelConfig(simulations=chunk, topk=16, temperature=0.0, add_noise=False),
     )
 
 

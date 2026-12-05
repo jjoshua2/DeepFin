@@ -56,7 +56,7 @@ class CpuSlots(PreferredRoot):
 
 class ObservedWorker(SearchWorker):
     def __init__(self):
-        super().__init__(PreferredRoot(), device="cpu", n_walkers=1, chunk_sims=3,
+        super().__init__(PreferredRoot(), device="cpu", chunk_sims=3,
                          gumbel_cfg=GumbelConfig(topk=4, simulations=4, add_noise=False,
                                                temperature=0.0, input_extra_features="v1"))
         self.results = []

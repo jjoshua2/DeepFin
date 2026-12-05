@@ -1,10 +1,12 @@
-"""`SearchWalkers` / `--walkers` above 1 run as 1 walker (#1786).
+"""The walker pool is deleted (#1786); its options and flags stay accepted.
 
-The PUCT walker pool the option used to select was 16-24x slower than one
-walker on a GPU, and re-tuned it would still be a slower twin of `UseVL`. So the
-option stays declared and accepted -- GUIs and configs that set it must not
-break -- but any value above 1 runs one walker, said once, naming the path
-that really runs (classic Gumbel, or pucv with UseVL on).
+The PUCT walker pool `SearchWalkers > 1` used to select was 16-24x slower than
+one walker on a GPU, and re-tuned it would still be a slower twin of `UseVL`.
+PR 1 mapped every request to one walker; PR 2 deleted the pool and its call
+coalescer. GUIs and command lines that set `SearchWalkers` / `--walkers`,
+`LeafGather` / `--walker-gather` or `--no-coalesce` must not break, and none of
+them may be silently dropped: each is accepted and said once. The programmatic
+routes (`EngineOptions(search_walkers=N)`, `SearchWorker(n_walkers=...)`) refuse.
 """
 from __future__ import annotations
 
@@ -41,8 +43,7 @@ def _real_engine() -> tuple[Engine, SearchWorker]:
     worker = SearchWorker(
         _evaluator(), device="cpu",
         gumbel_cfg=GumbelConfig(input_extra_features="v1", simulations=64, add_noise=False),
-        chunk_sims=64, n_walkers=1,
-    )
+        chunk_sims=64, )
     return Engine(worker, options=EngineOptions()), worker
 
 
@@ -56,12 +57,10 @@ def test_setoption_above_one_is_accepted_said_once_and_searches_single_walker(ou
         assert lines == [f"info string SearchWalkers {value} {_NOTE} (path=gumbel): {_TAIL}"], lines
         assert engine._options.search_walkers == 1
         assert worker.realized_search_path() == "gumbel"
-        assert worker._walker_pool is None
         engine.dispatch(parse_command("position startpos"))
         engine.dispatch(parse_command("go nodes 64"))
         assert len(out.wait_bestmoves(1, timeout=60)) == 1
         assert worker.realized_search_path() == "gumbel"
-        assert worker._walker_pool is None
         started = sorted(t.name for t in set(threading.enumerate()) - before)
         assert not any(n.startswith(("walker-", "coalesce-submitter")) for n in started), started
     finally:
@@ -74,7 +73,6 @@ def test_setoption_one_is_unchanged_and_the_option_stays_declared(capsys) -> Non
     engine = Engine(worker=worker, options=EngineOptions())
     engine._handle_setoption(CmdSetOption(name="SearchWalkers", value="1"))
     assert "SearchWalkers already 1" in capsys.readouterr().out
-    worker.set_num_threads.assert_not_called()
     emit_handshake(EngineOptions())
     assert "option name SearchWalkers type spin default 1 min 1 max 64" in capsys.readouterr().out
 
@@ -83,8 +81,8 @@ def test_setoption_above_one_never_rebuilds_or_touches_the_worker(capsys) -> Non
     worker = MagicMock()
     rebuilds: list[Any] = []
 
-    def rebuild(max_batch: int, eval_cache_entries: int = 0, /, *, n_walkers: int | None = None) -> Any:
-        rebuilds.append((max_batch, eval_cache_entries, n_walkers))
+    def rebuild(max_batch: int, eval_cache_entries: int = 0, /) -> Any:
+        rebuilds.append((max_batch, eval_cache_entries))
         return MagicMock()
 
     engine = Engine(worker=worker, rebuild_evaluator=rebuild, options=EngineOptions())
@@ -93,7 +91,6 @@ def test_setoption_above_one_never_rebuilds_or_touches_the_worker(capsys) -> Non
     assert text.count("info string") == 1, text
     assert _NOTE in text, text
     assert rebuilds == []
-    worker.set_num_threads.assert_not_called()
     worker.set_evaluator.assert_not_called()
 
 
@@ -107,8 +104,7 @@ def test_cli_walkers_above_one_runs_as_one_said_on_stderr(capsys) -> None:
 
 
 def test_the_startup_options_carry_one_walker() -> None:
-    """`--walkers 4` reaches the engine's startup options as 1: the factory
-    that builds the evaluator stack then never wraps it in a coalescer."""
+    """`--walkers 4` reaches the engine's startup options as 1."""
     args = uci_main._build_parser().parse_args(["--checkpoint", "x", "--walkers", "4"])
     assert args.walkers == 4  # still parses: existing command lines keep working
     options = uci_main._startup_engine_options(args, search_parallel="pucv", restore_multi_gpu_pucv=False)
@@ -181,3 +177,61 @@ def test_the_bench_refuses_walker_rows(argv: list[str]) -> None:
     assert done.returncode == 2, done.stdout + done.stderr
     assert "walker runs are retired" in done.stderr
     assert "--single-pucv-sweep" in done.stderr
+
+
+def test_retired_startup_flags_are_accepted_and_said_once(capsys) -> None:
+    """`--walker-gather` (non-default) and `--no-coalesce` parse, and say on
+    stderr that they have no effect; the defaults say nothing."""
+    quiet = uci_main._build_parser().parse_args(["--checkpoint", "x"])
+    uci_main._startup_engine_options(quiet, search_parallel="pucv", restore_multi_gpu_pucv=False)
+    assert capsys.readouterr().err == ""
+    args = uci_main._build_parser().parse_args(
+        ["--checkpoint", "x", "--walker-gather", "32", "--no-coalesce"])
+    options = uci_main._startup_engine_options(args, search_parallel="pucv", restore_multi_gpu_pucv=False)
+    err = capsys.readouterr().err
+    assert err.count("deepfin: --walker-gather 32 accepted; no effect") == 1, err
+    assert err.count("deepfin: --no-coalesce accepted; no effect") == 1, err
+    assert options.leaf_gather == 32  # echoed in the handshake, as before
+
+
+def test_setoption_leaf_gather_is_echoed_and_says_no_effect(capsys) -> None:
+    worker = MagicMock()
+    engine = Engine(worker=worker, options=EngineOptions())
+    worker.reset_mock()  # construction's own calls
+    engine._handle_setoption(CmdSetOption(name="LeafGather", value="8"))
+    text = capsys.readouterr().out
+    assert "info string LeafGather set to 8 — NO EFFECT on any search path" in text, text
+    assert engine._options.leaf_gather == 8
+    assert engine._warmup_dirty is False  # nothing reshaped
+    assert worker.method_calls == [], worker.method_calls
+
+
+def test_the_programmatic_walker_routes_refuse() -> None:
+    with pytest.raises(ValueError, match="walker pool is deleted"):
+        EngineOptions(search_walkers=2)
+    for kw in ({"n_walkers": 2}, {"n_walkers": 1}, {"walker_gather": 8}):
+        with pytest.raises(TypeError):
+            SearchWorker(_evaluator(), device="cpu", **kw)  # pyright: ignore[reportCallIssue]
+
+
+def test_no_walker_path_or_class_is_left() -> None:
+    import importlib
+
+    from chess_anti_engine import inference_dispatcher
+    from chess_anti_engine.mcts.search_options import PATH_DESCRIPTIONS, SEARCH_PATHS
+
+    assert "walker" not in SEARCH_PATHS
+    assert "walker" not in PATH_DESCRIPTIONS
+    assert not hasattr(inference_dispatcher, "BatchCoalescingDispatcher")
+    with pytest.raises(ModuleNotFoundError):
+        importlib.import_module("chess_anti_engine.uci.walker_pool")
+    assert "walker" not in Engine._paths_named_by(MagicMock(), EngineOptions())
+
+
+def test_the_varying_budget_collector_refuses() -> None:
+    """It hard-coded the two-walker pool; substituting another path would change
+    the intervention its bank measured, so it refuses instead."""
+    from scripts import collect_varying_budget_trajectories as collector
+
+    with pytest.raises(SystemExit, match="two-walker PUCT path"):
+        collector.main()

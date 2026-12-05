@@ -481,8 +481,7 @@ def _carrier_engine(board, tree, root, probe):
     worker = SearchWorker(
         _NeutralEvaluator(bad), device="cpu",
         gumbel_cfg=GumbelConfig(simulations=1, topk=1, temperature=0.0, add_noise=False),
-        chunk_sims=1, n_walkers=1,
-    )
+        chunk_sims=1, )
     worker._tree, worker._root_id, worker._tree_fen = tree, root, board.fen()
     worker._root_pol_logits = np.zeros((1, 4672), np.float32)
     worker._root_pol_logits[0, bad] = 20.0
@@ -613,8 +612,7 @@ def test_real_search_worker_passes_stop_to_child_lookup_and_retains_tree(capsys,
     worker = SearchWorker(
         _NeutralEvaluator(bad), device="cpu",
         gumbel_cfg=GumbelConfig(simulations=1, topk=1, temperature=0.0, add_noise=False),
-        chunk_sims=1, n_walkers=1,
-    )
+        chunk_sims=1, )
     worker._tree, worker._root_id, worker._tree_fen = tree, root, board.fen()
     worker._root_pol_logits = np.zeros((1, 4672), np.float32)
     worker._root_pol_logits[0, bad] = 20.0

@@ -1285,7 +1285,6 @@ it had run. Neuter the rebuild today and `searchconfig` says `CPuct = 2.5
 |---|---|---|
 | `gumbel` | `SearchWalkers 1` (the default since 2026-11), `UseVL false`, one device | classic single-thread Gumbel C |
 | `rpg` | `SearchParallel gumbel` + ≥2 devices | root-parallel Gumbel; Gumbel at the root, PUCT below it |
-| `walker` | unreachable since #1786: `SearchWalkers >1` / `--walkers >1` run as 1 walker (`gumbel`) | PUCT walker pool (retired; deletion follows) |
 | `pucv` | `UseVL true` (+ slot-API evaluator) | single-thread batched-VL PUCT |
 | `pucv_pool` | `UseMultiGpuPUCV true` + ≥2 devices | multi-GPU shared-tree PUCT |
 
@@ -1326,10 +1325,10 @@ installed descent object. `searchconfig` remains the authority for what a
 | `ChunkSims` | spin | 32 – 131072 | 2048 | all | sims per search chunk (max = the int32 tree-id headroom, 2^25 nodes / 256 per sim) |
 | `VLossWeight` | spin | 0 – 64 | 3 | all | virtual loss on in-flight leaves |
 | `MinibatchSize` | spin | 0 – 8192 | 0 | **gumbel only** | C-side leaf-flush target; 0 = C default |
-| `CPuct` | string | 1e-4 – 100 | 1.75 | walker, pucv, pucv_pool, rpg | PUCT exploration constant |
-| `CPuctFactor` | string | 0 – 100 | 3.89 | walker, pucv, pucv_pool, rpg | 0 = fixed CPuct |
-| `CPuctBase` | string | 1 – 1e9 | 38739.0 | walker, pucv, pucv_pool, rpg | log((N+base)/base) |
-| `FpuReduction` | string | -10 – 10 | 0.33 | walker, pucv, pucv_pool, rpg | first-play-urgency reduction |
+| `CPuct` | string | 1e-4 – 100 | 1.75 | pucv, pucv_pool, rpg | PUCT exploration constant |
+| `CPuctFactor` | string | 0 – 100 | 3.89 | pucv, pucv_pool, rpg | 0 = fixed CPuct |
+| `CPuctBase` | string | 1 – 1e9 | 38739.0 | pucv, pucv_pool, rpg | log((N+base)/base) |
+| `FpuReduction` | string | -10 – 10 | 0.33 | pucv, pucv_pool, rpg | first-play-urgency reduction |
 
 **Removed 2026-08-23: `QVisitExp`, `QVisitFloor`, `QGlobalScale`.** They drove
 three DESCENT value-transform knobs on `GumbelConfig` that were never promoted —

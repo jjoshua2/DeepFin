@@ -13,7 +13,8 @@ caller-owned and outlives the failed run (``SearchWorker._tree`` is reused
 across chunks and plies), so the leak biased selection away from those subtrees
 for the rest of the game — invisibly, since nothing reads virtual loss back.
 
-Measured pre-fix by ``sb_cwalk_vloss_leak_on_eval_error.py``: 5/5 failed runs
+(The walker pool, the first such site, is deleted, #1786; the C descent pair
+keeps the names.) Measured pre-fix by ``sb_cwalk_vloss_leak_on_eval_error.py``: 5/5 failed runs
 leaked 8-48 units; 1/1 clean run leaked none. The clean-run control is repeated
 here, because a cleanup that fires unconditionally would also read as "no leak"
 while corrupting a healthy search.
@@ -31,34 +32,8 @@ from chess_anti_engine.encoding import input_plane_count
 from chess_anti_engine.encoding._lc0_ext import CBoard
 from chess_anti_engine.mcts._mcts_tree import MCTSTree
 from chess_anti_engine.mcts.puct_vl import PucvChunker
-from chess_anti_engine.uci.walker_pool import WalkerPool, WalkerPoolConfig
 
 PLANES = input_plane_count()
-
-
-class _FlakyEvaluator:
-    """Serves ``ok_calls`` batches, then raises the broker's own failure."""
-
-    def __init__(self, ok_calls: int) -> None:
-        self.calls = 0
-        self.ok_calls = ok_calls
-        self._lock = threading.Lock()
-
-    def evaluate_encoded(
-        self, x: np.ndarray, relations: np.ndarray | None = None,
-    ) -> tuple[np.ndarray, np.ndarray]:
-        assert relations is None
-        with self._lock:
-            self.calls += 1
-            n = self.calls
-        if n > self.ok_calls:
-            raise TimeoutError("inference broker timed out after 30.000s")
-        rng = np.random.default_rng(n)
-        b = int(x.shape[0])
-        return (
-            rng.normal(size=(b, 4672)).astype(np.float32),
-            rng.normal(size=(b, 3)).astype(np.float32),
-        )
 
 
 def _total_vloss(tree: MCTSTree) -> tuple[int, int]:
@@ -79,136 +54,6 @@ def _fresh_tree() -> tuple[MCTSTree, CBoard, int]:
     legal = root_cb.legal_move_indices().astype(np.int32)
     tree.expand(rid, legal, np.full(legal.size, 1.0 / legal.size, dtype=np.float64))
     return tree, root_cb, rid
-
-
-def _run_walkers(*, ok_calls: int, walkers: int, gather: int, sims: int) -> tuple[int, int, bool]:
-    tree, root_cb, rid = _fresh_tree()
-    pool = WalkerPool(
-        WalkerPoolConfig(
-            n_walkers=walkers, c_puct=1.5, fpu_at_root=0.0, fpu_reduction=0.33,
-            vloss_weight=3, gather=gather, input_planes=PLANES,
-        ),
-        _FlakyEvaluator(ok_calls),
-    )
-    raised = False
-    try:
-        pool.run(tree=tree, root_id=rid, root_cboard=root_cb,
-                 target_sims=sims, stop_event=threading.Event())
-    except Exception:
-        raised = True
-    finally:
-        pool.close()
-    total, nonzero = _total_vloss(tree)
-    return total, nonzero, raised
-
-
-def test_walker_pool_control_clean_run_ends_at_zero_vloss() -> None:
-    """Negative control. Without it, a cleanup that ran unconditionally would
-    pass every other assertion in this file while corrupting healthy searches."""
-    total, nonzero, raised = _run_walkers(ok_calls=10_000, walkers=4, gather=4, sims=200)
-    assert not raised
-    assert (total, nonzero) == (0, 0)
-
-
-def test_walker_pool_releases_vloss_when_the_evaluator_raises() -> None:
-    """The repro's exact shape: 4 walkers, gather 8, evaluator dies after 2 calls.
-
-    Repeated 5x for the same reason the repro was: WHICH leaves are in flight
-    when the evaluator raises is timing-dependent, so a single run can miss.
-    Pre-fix all 5 leaked (totals 48/32/16/16/16 in one sitting).
-    """
-    for trial in range(5):
-        total, nonzero, raised = _run_walkers(ok_calls=2, walkers=4, gather=8, sims=400)
-        assert raised, f"[{trial}] the flaky evaluator must actually fail the run"
-        assert (total, nonzero) == (0, 0), (
-            f"[{trial}] leaked {total} virtual loss over {nonzero} nodes; the "
-            "tree the caller keeps is permanently biased away from those subtrees"
-        )
-
-
-def test_walker_pool_leaves_a_partially_integrated_batch_consistent() -> None:
-    """The evaluator returns, then integration itself fails part-way.
-
-    ``walker_integrate_leaf`` removes vloss for the leaf it consumes, so only
-    the UN-integrated tail may be released.
-
-    ⚑ The end-state total CANNOT see a double release: ``remove_vloss_path``
-    floors at 0, so releasing an already-integrated path still ends at 0 on an
-    idle tree. It is not harmless — the decrement lands on shared ancestors and
-    steals a CONCURRENT walker's in-flight virtual loss, biasing selection back
-    toward the subtree everyone is already in. So this test counts the release
-    CALLS instead of summing the result; a mutation that releases the whole
-    batch survives every total-based assertion and dies here.
-    """
-    tree, root_cb, rid = _fresh_tree()
-
-    class _FlakyIntegrateTree:
-        """Delegating proxy: MCTSTree is a C type, its methods are read-only."""
-
-        def __init__(self, inner: MCTSTree) -> None:
-            self._inner = inner
-            self.integrated = 0
-            self.descended_nonterminal = 0
-            self.removed = 0
-
-        def __getattr__(self, name: str) -> object:
-            return getattr(self._inner, name)
-
-        def walker_descend_puct(
-            self, root_id: int, root_cboard: CBoard, c_puct: float,
-            fpu_root: float, fpu_reduction: float, vloss_weight: int,
-            enc_out: np.ndarray, rel_out: np.ndarray | None = None,
-        ) -> tuple:
-            out = self._inner.walker_descend_puct(
-                root_id, root_cboard, c_puct, fpu_root, fpu_reduction,
-                vloss_weight, enc_out, rel_out,
-            )
-            if out[3] is None:  # term_q None == non-terminal == vloss applied
-                self.descended_nonterminal += 1
-            return out
-
-        def remove_vloss_path(self, path: np.ndarray) -> None:
-            self.removed += 1
-            self._inner.remove_vloss_path(path)
-
-        def walker_integrate_leaf(
-            self, node_path: np.ndarray, legal: np.ndarray,
-            pol_logits: np.ndarray, wdl_logits: np.ndarray, vloss_weight: int,
-        ) -> None:
-            if self.integrated >= 3:
-                raise RuntimeError("integrate blew up")
-            self._inner.walker_integrate_leaf(
-                node_path, legal, pol_logits, wdl_logits, vloss_weight,
-            )
-            self.integrated += 1
-
-    proxy = _FlakyIntegrateTree(tree)
-    pool = WalkerPool(
-        WalkerPoolConfig(
-            n_walkers=1, c_puct=1.5, fpu_at_root=0.0, fpu_reduction=0.33,
-            vloss_weight=3, gather=8, input_planes=PLANES,
-        ),
-        _FlakyEvaluator(10_000),
-    )
-    try:
-        with pytest.raises(RuntimeError, match="integrate blew up"):
-            pool.run(tree=proxy, root_id=rid, root_cboard=root_cb,  # pyright: ignore[reportArgumentType]
-                     target_sims=64, stop_event=threading.Event())
-    finally:
-        pool.close()
-    assert proxy.integrated == 3, "integration must have partially succeeded"
-    assert proxy.descended_nonterminal > proxy.integrated, (
-        "the batch must have had un-integrated leaves left over"
-    )
-    assert proxy.removed == proxy.descended_nonterminal - proxy.integrated, (
-        f"released {proxy.removed} paths for "
-        f"{proxy.descended_nonterminal - proxy.integrated} un-integrated leaves "
-        f"({proxy.integrated} already had their vloss removed by "
-        "walker_integrate_leaf); a double release steals a concurrent walker's "
-        "in-flight vloss and the end-state total cannot see it"
-    )
-    total, nonzero = _total_vloss(tree)
-    assert (total, nonzero) == (0, 0), f"leaked {total} over {nonzero} nodes"
 
 
 class _InplaceEvaluator:
@@ -332,14 +177,14 @@ def test_the_release_is_observable_when_it_fires(
     is noise rather than a signal.
     """
     with caplog.at_level(logging.WARNING, logger="chess_anti_engine.mcts.vloss"):
-        _run_walkers(ok_calls=10_000, walkers=4, gather=4, sims=200)
+        _run_chunker(ok_calls=10_000, gather=4, sims=200)
     assert not [r for r in caplog.records if "released virtual loss" in r.message], (
         "a healthy search must not log a release"
     )
 
     caplog.clear()
     with caplog.at_level(logging.WARNING, logger="chess_anti_engine.mcts.vloss"):
-        _run_walkers(ok_calls=2, walkers=4, gather=8, sims=400)
+        _run_chunker(ok_calls=2, gather=8, sims=128)
     hits = [r for r in caplog.records if "released virtual loss" in r.message]
     assert hits, "the release fired but left no observable trace"
     assert "B7" in hits[0].message

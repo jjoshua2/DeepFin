@@ -73,7 +73,7 @@ def test_the_puct_defaults_kept_their_values_in_their_new_home() -> None:
 
 
 def test_the_inert_fields_stay_on_gumbelconfig_for_the_puct_callers() -> None:
-    """uci/search.py and uci/walker_pool.py read these OFF the shared config.
+    """uci/search.py reads these OFF the shared config for its PUCT descents.
 
     Deleting the fields would break real PUCT descents; only the Gumbel
     *surface* was the lie.

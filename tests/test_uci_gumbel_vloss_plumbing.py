@@ -36,7 +36,6 @@ from chess_anti_engine.uci.search import SearchWorker
 # exists for, so the sweep is over the call names rather than line numbers.
 _SEARCH_LAUNCH_CALLS = {
     "run_gumbel_root_many_c",
-    "WalkerPoolConfig",
     "MultiGpuPucvConfig",
     "RootParallelGumbelConfig",
     "PucvChunker",
