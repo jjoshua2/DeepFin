@@ -63,7 +63,7 @@ def _assert_root_not_stale(worker: SearchWorker) -> None:
 
 
 @pytest.mark.parametrize("case", sorted(_NATURAL))
-@pytest.mark.parametrize("path", ["walkers", "pool"])
+@pytest.mark.parametrize("path", ["pool"])
 def test_a_natural_twofold_leaf_is_not_adopted_as_the_root(path: str, case: str) -> None:
     fen, history, repeat = _NATURAL[case]
     worker = _make_worker(path, seed=0)
@@ -122,7 +122,7 @@ def _reroot_onto_a_marked_twofold_leaf(worker: SearchWorker) -> tuple[bool, ches
     return _reroot_like_the_engine(worker, b0, [m1, m2]), b2
 
 
-@pytest.mark.parametrize("path", ["classic", "walkers", "pool"])
+@pytest.mark.parametrize("path", ["classic", "pool"])
 def test_an_expanded_root_with_a_stale_draw_mark_is_not_reused(path: str) -> None:
     worker = _make_worker(path, seed=0)
     try:
@@ -249,7 +249,7 @@ def test_position_onto_a_natural_twofold_resets_the_tree(out: _Out) -> None:
     twofold + `go`: `_sync_tree_root` gets the refusal and resets the tree;
     the search then runs on a fresh root and answers a legal move."""
     fen, history, repeat = _NATURAL["knight_shuffle"]
-    worker = _make_worker("walkers", seed=0)
+    worker = _make_worker("pool", seed=0)  # walkers until #1786 deleted them
     engine = Engine(worker, options=EngineOptions())
     try:
         engine.dispatch(parse_command(f"position fen {fen} moves {' '.join(history)}"))
@@ -284,7 +284,7 @@ def test_ponderhit_onto_a_natural_twofold_resets_the_tree(out: _Out) -> None:
     fen = "4k3/8/8/8/8/8/8/R3K3 w - - 0 1"
     history = ["a1a2", "e8d8", "a2a1"]
     predicted = chess.Move.from_uci("d8e8")
-    worker = _make_worker("walkers", seed=0)
+    worker = _make_worker("pool", seed=0)  # walkers until #1786 deleted them
     engine = Engine(worker, options=EngineOptions())
     try:
         engine.dispatch(parse_command(
