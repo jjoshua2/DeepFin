@@ -166,14 +166,17 @@ def test_no_walker_thread_from_a_go_after_the_option(out) -> None:
 def test_the_bench_refuses_walker_rows(argv: list[str]) -> None:
     """Review A F1: a walker row would now measure classic Gumbel under a
     walker label, so the bench refuses it before launching anything."""
+    import os
     import subprocess
     from pathlib import Path
+
+    from tests._child_env import gpu_free_env
 
     repo = Path(__file__).resolve().parents[1]
     done = subprocess.run(
         [sys.executable, str(repo / "scripts" / "bench_uci_engine.py"), "--checkpoint", "x.pt", *argv],
         capture_output=True, text=True, timeout=120, check=False, cwd=str(repo),
-        env={**__import__("os").environ, "PYTHONPATH": str(repo), "CUDA_VISIBLE_DEVICES": ""},
+        env=gpu_free_env({**os.environ, "PYTHONPATH": str(repo)}),
     )
     assert done.returncode == 2, done.stdout + done.stderr
     assert "walker runs are retired" in done.stderr
