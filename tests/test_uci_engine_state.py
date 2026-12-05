@@ -430,7 +430,11 @@ def test_eval_cache_entries_reinstalls_multi_gpu_pucv(capsys) -> None:
     assert "EvalCacheEntries set to 256" in out
 
 
-def test_search_walkers_tier_cross_rebuilds_evaluator(capsys) -> None:
+def test_search_walkers_above_one_returns_a_legacy_walker_engine_to_one_walker(capsys) -> None:
+    """An engine built with more than one walker (programmatic options; neither
+    `SearchWalkers` nor `--walkers` can select that any more, #1786) is taken
+    back to the classic tier by any SearchWalkers value: the evaluator is
+    rebuilt for ONE walker."""
     worker = MagicMock()
 
     class _DummyEval:
@@ -451,27 +455,17 @@ def test_search_walkers_tier_cross_rebuilds_evaluator(capsys) -> None:
     engine = Engine(
         worker=worker,
         rebuild_evaluator=rebuild,
-        options=EngineOptions(search_walkers=1),
+        options=EngineOptions(search_walkers=8),
     )
-
-    # 1 -> 4 crosses the tier: rebuild with the NEW walker count.
     engine._handle_setoption(CmdSetOption(name="SearchWalkers", value="4"))
-    assert calls == [(1024, 0, 4)]
+    assert calls == [(1024, 0, 1)]
+    worker.set_num_threads.assert_called_once_with(1)
     worker.set_evaluator.assert_called_once_with(rebuilt)
-    assert "crosses dispatcher tier" in capsys.readouterr().out
-
-    # 4 -> 8 stays in the walker-pool tier: no rebuild.
-    engine._handle_setoption(CmdSetOption(name="SearchWalkers", value="8"))
-    assert len(calls) == 1
-    assert "crosses dispatcher tier" not in capsys.readouterr().out
-
-    # 8 -> 1 crosses back: rebuild with n_walkers=1.
-    engine._handle_setoption(CmdSetOption(name="SearchWalkers", value="1"))
-    assert calls[-1] == (1024, 0, 1)
-    assert worker.set_evaluator.call_count == 2
+    assert engine._options.search_walkers == 1
+    assert "running 1 walker" in capsys.readouterr().out
 
 
-def test_search_walkers_tier_cross_defers_while_multi_gpu_pool_active(capsys) -> None:
+def test_search_walkers_above_one_under_a_multi_gpu_pool_changes_nothing(capsys) -> None:
     worker = MagicMock()
     calls: list[int | None] = []
 
@@ -490,4 +484,8 @@ def test_search_walkers_tier_cross_defers_while_multi_gpu_pool_active(capsys) ->
     )
     engine._handle_setoption(CmdSetOption(name="SearchWalkers", value="4"))
     assert calls == []
-    assert "deferred" in capsys.readouterr().out
+    worker.set_num_threads.assert_not_called()
+    assert engine._options.search_walkers == 1
+    out = capsys.readouterr().out
+    assert out.count("info string") == 1, out
+    assert "running 1 walker" in out, out

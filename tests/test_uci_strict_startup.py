@@ -731,11 +731,10 @@ def test_threads_is_accepted_reported_and_does_not_change_the_search(capsys) -> 
         assert len(notes) == 1
         assert "NO EFFECT on the search" in notes[0]
         assert "path=gumbel" in notes[0]
-        # The operator control still works, and reaches the worker.
+        # SearchWalkers no longer moves it either: above 1 runs as 1 (#1786).
         engine.dispatch(parse_command("setoption name SearchWalkers value 2"))
-        assert engine._worker.realized_search_path() == "walker"
-        engine.dispatch(parse_command("setoption name SearchWalkers value 1"))
         assert engine._worker.realized_search_path() == "gumbel"
+        assert "running 1 walker" in capsys.readouterr().out
     finally:
         engine.close()
 

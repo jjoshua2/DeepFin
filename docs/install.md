@@ -69,7 +69,7 @@ build.
 deepfin --selfcheck --checkpoint /path/to/trainer.pt --syzygy /path/to/syzygy
 deepfin --selfcheck --json ...                    # same results as JSON
 deepfin --selfcheck --devices cuda:0,cuda:1 ...   # multi-GPU host: name every GPU
-deepfin --selfcheck ... --walkers 2               # any other flag goes to the engine
+deepfin --selfcheck ... --hash 256               # any other flag goes to the engine
 ```
 
 `python -m chess_anti_engine.uci --selfcheck` behaves the same, including on an

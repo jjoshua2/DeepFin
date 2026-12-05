@@ -928,6 +928,7 @@ _STDERR_ALLOWED = {
     "_configure_logging": "hands sys.stderr to the logging handler (no write)",
     "_resolve_use_multi_gpu_pucv": "startup argument handling",
     "_clamp_startup_spin": "startup argument handling",
+    "_startup_walkers": "startup argument handling (--walkers above 1 runs as 1, #1786)",
 }
 # Logging writes to stderr too (`_configure_logging`). The calls that may stay
 # unbounded, by (function, message): neither is on an exit path. A logging

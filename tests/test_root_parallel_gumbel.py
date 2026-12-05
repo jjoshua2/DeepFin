@@ -1031,7 +1031,8 @@ def test_use_multi_gpu_pucv_forces_search_parallel_pucv() -> None:
 
 def test_search_walkers_under_gumbel_does_not_materialize_walker() -> None:
     """SearchWalkers setoption while SearchParallel=gumbel must not spawn a live
-    walker pool beside RPG; the count is stored for leave-gumbel restore."""
+    walker pool beside RPG -- nor after leaving it: any value above 1 runs as 1
+    walker (#1786), so nothing is stored for a leave-gumbel restore."""
     worker = _make_worker()
 
     def factories(_mb: int, _g: int) -> list[Any]:
@@ -1047,14 +1048,14 @@ def test_search_walkers_under_gumbel_does_not_materialize_walker() -> None:
         assert worker._rpg_pool is not None
         assert worker._walker_pool is None
         engine._set_search_walkers("4")
-        assert engine._options.search_walkers == 4
-        assert worker._n_walkers == 4
+        assert engine._options.search_walkers == 1
+        assert worker._n_walkers == 1
         assert worker._walker_pool is None, "must not allocate walker beside RPG"
         assert worker._rpg_pool is not None
         engine._set_search_parallel("pucv")
         assert worker._rpg_pool is None
-        assert worker._walker_pool is not None, "leave-gumbel must build walker pool"
-        assert worker._n_walkers == 4
+        assert worker._walker_pool is None, "SearchWalkers 4 runs as 1 walker (#1786)"
+        assert worker._n_walkers == 1
     finally:
         engine.close()
 
@@ -1153,7 +1154,8 @@ def test_option_matrix_multi_gpu_transitions() -> None:
     finally:
         engine.close()
 
-    # C: gumbel → SearchWalkers/UseVL deferred → leave materialises both intents
+    # C: gumbel → SearchWalkers 4 (runs as 1, #1786) + UseVL deferred → leave
+    # materialises UseVL
     worker = _make_worker(chunk_sims=32)
     engine = Engine(
         worker,
@@ -1166,16 +1168,15 @@ def test_option_matrix_multi_gpu_transitions() -> None:
         engine._set_use_vl("true")
         assert worker._walker_pool is None
         assert worker._pucv is None
-        assert worker._n_walkers == 4
+        assert worker._n_walkers == 1
         assert worker._use_pucv is True
         engine._set_search_parallel("pucv")
-        # SearchWalkers=4 wins over UseVL (pucv requires n_walkers==1).
-        assert live_path(worker) == "walker"
-        assert worker._n_walkers == 4
+        assert live_path(worker) == "use_vl"
+        assert worker._n_walkers == 1
     finally:
         engine.close()
 
-    # D: multi-pucv → SearchWalkers deferred (no dual walker) → off builds walker
+    # D: multi-pucv → SearchWalkers 4 (runs as 1, #1786) → off: classic, no walker
     worker = _make_worker(chunk_sims=32)
     engine = Engine(
         worker,
@@ -1187,10 +1188,10 @@ def test_option_matrix_multi_gpu_transitions() -> None:
         engine._set_search_walkers("4")
         assert worker._pucv_pool is not None
         assert worker._walker_pool is None, "must not dual-allocate walker beside multi-pucv"
-        assert worker._n_walkers == 4
+        assert worker._n_walkers == 1
         engine._set_use_multi_gpu_pucv("false")
-        assert live_path(worker) == "walker"
-        assert worker._n_walkers == 4
+        assert live_path(worker) == "classic"
+        assert worker._n_walkers == 1
     finally:
         engine.close()
 

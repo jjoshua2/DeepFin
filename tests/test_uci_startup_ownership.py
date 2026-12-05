@@ -123,7 +123,7 @@ def test_main_every_secondary_factory_failing_releases_primary_once(monkeypatch,
         assert len(factory_threads) == 2
         assert not any(t.is_alive() for t in factory_threads)
         assert len(workers) == 1
-        assert not any(t.is_alive() for t in workers[0][1]._threads)
+        assert workers[0][1] is None  # --walkers 2 runs as 1 walker (#1786): no walker pool to retire
         assert [h.close_calls for h in helpers] == [0, 0]
     finally:
         clean_probe(workers, primary)
@@ -209,9 +209,7 @@ def test_main_factory_builder_failure_retires_partial_worker_and_preserves_error
         assert primary._shutdown.is_set()
         assert not primary._submitter.is_alive()
         assert len(workers) == 1
-        walker = workers[0][1]
-        assert walker._shutdown.is_set()
-        assert not any(t.is_alive() for t in walker._threads)
+        assert workers[0][1] is None  # --walkers 2 runs as 1 walker (#1786): no walker pool to retire
     finally:
         monkeypatch.setattr(SearchWorker, "close", real_close)
         clean_probe(workers, primary)
@@ -237,7 +235,7 @@ def test_main_success_transfers_primary_and_closes_owned_helpers_once(monkeypatc
         assert not primary._submitter.is_alive()
         assert [ev.close_calls for ev in helpers] == [1, 1]
         assert not any(t.is_alive() for t in factory_threads)
-        assert not any(t.is_alive() for t in workers[0][1]._threads)
+        assert workers[0][1] is None  # --walkers 2 runs as 1 walker (#1786): no walker pool to retire
     finally:
         clean_probe(workers, primary)
 

@@ -424,8 +424,9 @@ def main() -> int:
     p.add_argument("--sweep", action="store_true",
                    help="sweep predefined (chunk_sims, topk, max_batch) configs")
     p.add_argument("--walker-sweep", action="store_true",
-                   help="sweep --walkers {1,2,4,8} at the production chunk=512/topk=32/mb=1024 config. "
-                        "Single-walker uses classic Gumbel; >1 switches to PUCT walker pool.")
+                   help="REFUSED: the engine runs SearchWalkers above 1 as one walker (#1786), "
+                        "so every row would measure classic Gumbel under a walker label. "
+                        "Use --single-pucv-sweep (UseVL, the batched-PUCT path).")
     p.add_argument("--pucv-sweep", action="store_true",
                    help="sweep multi-GPU PUCV gather and pending modes; requires --devices")
     p.add_argument("--single-pucv-sweep", action="store_true",
@@ -440,7 +441,8 @@ def main() -> int:
     p.add_argument("--cache-sweep", action="store_true",
                    help="for PUCV sweeps, run cache off and on")
     p.add_argument("--walkers", type=int, default=1,
-                   help="PUCT walker threads for a single --walkers config run (default 1 = Gumbel).")
+                   help="only 1 is accepted: the engine runs SearchWalkers above 1 as one "
+                        "walker (#1786), so a larger value would mislabel the row.")
     p.add_argument("--vl-gather", type=int, default=512,
                    help="VLGather / multi-GPU PUCV gather size")
     p.add_argument("--multi-gpu-pucv", action="store_true",
@@ -453,7 +455,7 @@ def main() -> int:
                    default="legacy",
                    help="pending accounting for batched PUCV paths")
     p.add_argument("--no-coalesce", dest="coalesce", action="store_false",
-                   help="disable walker-call coalescing (only meaningful with --walkers > 1)")
+                   help="no effect: coalescing served only the retired walker pool (#1786)")
     p.set_defaults(coalesce=True)
     p.add_argument("--log-level", default="WARNING",
                    help="DEBUG to see per-search gumbel profile (GPU calls, avg batch, time breakdown).")
@@ -471,6 +473,10 @@ def main() -> int:
     from chess_anti_engine.utils.gpu_gate import add_allow_busy_gpu_argument, require_gpu_idle
     add_allow_busy_gpu_argument(p)
     args = p.parse_args()
+    if args.walker_sweep or args.walkers != 1:
+        p.error("walker runs are retired: the engine runs SearchWalkers above 1 as one walker "
+                "(#1786), so the row would measure classic Gumbel under a walker label; "
+                "use --single-pucv-sweep or --use-vl for the batched-PUCT path")
     # GPU launch gate (docs/operations.md): refuse beside a running GPU job unless --allow-busy-gpu.
     require_gpu_idle("bench_uci_engine", allow_reason=args.allow_busy_gpu, device=None if args.devices else args.device)
 
@@ -549,33 +555,6 @@ def main() -> int:
                 nodes=args.nodes, repeats=args.repeats, timeout_s=args.timeout_s,
                 chunk_sims=cs, topk=tk, max_batch=mb, label=label,
                 eval_cache_entries=args.eval_cache_entries,
-                multi_gpu_pucv=args.multi_gpu_pucv, vl_gather=args.vl_gather,
-                pucv_pending_mode=args.pucv_pending_mode,
-                search_parallel=args.search_parallel,
-                compile_model=args.compile,
-                compile_mode=args.compile_mode,
-                compile_cache_dir=args.compile_cache_dir,
-                gil_profile=args.gil_profile,
-                log_level=args.log_level,
-            )
-    elif args.walker_sweep:
-        # Production chunk/topk/mb (2026-04-21 sweep winners). Vary walkers only.
-        # walkers=1 runs the classic Gumbel path; >1 switches to PUCT walker
-        # pool with virtual loss + batch coalescing.
-        walker_configs = [
-            ("walkers=1 (Gumbel)",         1,  True),
-            ("walkers=2 + coalesce",       2,  True),
-            ("walkers=4 + coalesce",       4,  True),
-            ("walkers=8 + coalesce",       8,  True),
-            ("walkers=4 no-coalesce",      4,  False),
-        ]
-        for label, w, coal in walker_configs:
-            _run_config(
-                args.checkpoint, args.device, devices=args.devices,
-                nodes=args.nodes, repeats=args.repeats, timeout_s=args.timeout_s,
-                chunk_sims=512, topk=32, max_batch=1024,
-                eval_cache_entries=args.eval_cache_entries,
-                walkers=w, coalesce=coal, label=label,
                 multi_gpu_pucv=args.multi_gpu_pucv, vl_gather=args.vl_gather,
                 pucv_pending_mode=args.pucv_pending_mode,
                 search_parallel=args.search_parallel,

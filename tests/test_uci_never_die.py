@@ -264,8 +264,9 @@ def test_every_declared_spin_option_stays_inside_its_advertised_range(which, cap
     for name, (default, lo, hi) in realized.items():
         assert lo <= default <= hi, f"{name}={default} outside advertised [{lo}, {hi}]"
         if which != "below" and name in _SPIN_BOUNDS:
-            # Hand-written spins clamp (announced) rather than reject.
-            assert default == hi, name
+            # Hand-written spins clamp (announced) rather than reject --
+            # except SearchWalkers, which runs as 1 walker above 1 (#1786).
+            assert default == (1 if name == "SearchWalkers" else hi), name
 
 
 def test_spin_clamp_is_announced(capsys) -> None:

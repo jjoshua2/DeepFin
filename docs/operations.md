@@ -1285,7 +1285,7 @@ it had run. Neuter the rebuild today and `searchconfig` says `CPuct = 2.5
 |---|---|---|
 | `gumbel` | `SearchWalkers 1` (the default since 2026-11), `UseVL false`, one device | classic single-thread Gumbel C |
 | `rpg` | `SearchParallel gumbel` + ≥2 devices | root-parallel Gumbel; Gumbel at the root, PUCT below it |
-| `walker` | `SearchWalkers >1` / `--walkers >1` (operator opt-in; the GUI's `Threads` never selects it) | PUCT walker pool |
+| `walker` | unreachable since #1786: `SearchWalkers >1` / `--walkers >1` run as 1 walker (`gumbel`) | PUCT walker pool (retired; deletion follows) |
 | `pucv` | `UseVL true` (+ slot-API evaluator) | single-thread batched-VL PUCT |
 | `pucv_pool` | `UseMultiGpuPUCV true` + ≥2 devices | multi-GPU shared-tree PUCT |
 

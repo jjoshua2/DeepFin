@@ -1,13 +1,17 @@
 #!/bin/bash
 # TCEC throughput autotune — find the best nps (sims/s) configuration for
-# THIS machine in ~5-10 minutes, including an optional multi-GPU pass.
+# THIS machine. Estimated time on one GPU at the default NODES/REPEATS: ~20-25
+# minutes (phase A, 9 classic configs: ~10-12 min including the one-time
+# compile; phase B, 12 UseVL configs: ~8-12 min — each config starts a fresh
+# engine). Phase C adds ~10 min per GPU-count step. THROUGHPUT ONLY, not strength.
 #
 #   bash scripts/tcec_autotune.sh --checkpoint /path/to/trainer.pt
 #   bash scripts/tcec_autotune.sh --checkpoint /path/to/trainer.pt --devices cuda:0,cuda:1
 #
 # Phases (each prints per-config sims/s; the summary at the end names the winner):
 #   A  batching sweep     — predefined (chunk_sims, topk, max_batch) grid, single GPU
-#   B  walker sweep       — search-parallelism {1,2,4,8} at the production batching
+#   B  UseVL sweep        — single-GPU batched PUCT (UseVL) gather sweep (the walker
+#                           sweep is retired: SearchWalkers above 1 runs as 1, #1786)
 #   C  multi-GPU sweep    — only when --devices lists 2+ GPUs (PUCV gather modes)
 #
 # The FIRST search triggers a one-time torch.compile (~2 min on a cold cache)
@@ -47,9 +51,9 @@ say "=== phase A: batching sweep (includes one-time compile on the first config)
 python3 scripts/bench_uci_engine.py --checkpoint "$CHECKPOINT" --device cuda \
   --sweep --nodes "$NODES" --repeats "$REPEATS" 2>&1 | tee -a "$OUT"
 
-say "=== phase B: walker sweep ==="
+say "=== phase B: single-GPU UseVL sweep ==="
 python3 scripts/bench_uci_engine.py --checkpoint "$CHECKPOINT" --device cuda \
-  --walker-sweep --nodes "$NODES" --repeats "$REPEATS" 2>&1 | tee -a "$OUT"
+  --single-pucv-sweep --nodes "$NODES" --repeats "$REPEATS" 2>&1 | tee -a "$OUT"
 
 if [ -n "$DEVICES" ] && echo "$DEVICES" | grep -q ","; then
   # Scaling curve, not one point: sweep prefixes of the device list
@@ -69,6 +73,15 @@ else
 fi
 
 say "=== done — full log: $OUT ==="
-say "Best-effort summary (highest sims/s lines):"
-grep -iE "sims/s|sims_per_s|nps" "$OUT" | sort -t= -k2 -rn 2>/dev/null | head -8 || true
+say "Summary: mean sims/s over the bench positions, per config, highest first."
+say "THROUGHPUT ONLY, NOT STRENGTH: classic Gumbel (A) and UseVL batched PUCT (B, C) are"
+say "different searches; a higher sims/s does not make one stronger — compare by an arena."
+awk '
+  /=== phase A/ { ph = "A classic Gumbel" }
+  /=== phase B/ { ph = "B UseVL (1 GPU)" }
+  /=== phase C/ { ph = "C multi-GPU PUCV" }
+  /^## / { if (n) printf "%10.1f  [%s] %s\n", sum / n, cph, cfg; cfg = substr($0, 4); cph = ph; sum = 0; n = 0 }
+  /sims\/s avg=/ { v = $0; sub(/.*sims\/s avg= */, "", v); sub(/ .*/, "", v); sum += v; n++ }
+  END { if (n) printf "%10.1f  [%s] %s\n", sum / n, cph, cfg }
+' "$OUT" | sort -rn | head -12 | tee -a "$OUT" || true
 say "Please send the whole $OUT file back; we will reply with the exact engine command line to register."
