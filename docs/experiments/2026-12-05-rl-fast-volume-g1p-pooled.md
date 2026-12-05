@@ -6,6 +6,9 @@ Bank: `~/chess-artifacts/operations/rl-fv-g1p-20261205/` (`G1P/` below). Read on
 A/B/C decision (PR #1723, untouched). Bank prefixes (`G1P/`, `G1C/`, `FV/`) are in the evidence log's prefix table;
 citations are checked with `scripts/verify_evidence_stamps.py --prefix-source docs/experiments/2026-11-21-rl-loop-evidence-log.md`.
 
+**Amendment 1 (2026-12-05), below:** the recalibration disposition, registered before any G1p fit exists. **Independent
+review (2026-12-05), below:** 19 findings on the bank; the bank was re-stamped; this text describes the re-stamped bank.
+
 Code this run needs, both on main before launch:
 - PR #1802: the bit-packed in-RAM training window (`--pack-window-rows`);
 - PR #1804: the multi-source union collect (`simple_rl_loop.py union --accept-collect-rules ...`).
@@ -106,11 +109,19 @@ Measured on G1's own retarget shards (`window_bench.py`, `G1P/prelaunch/bench_*.
 | packed, 152k / 305k rows (`G1P/prelaunch/bench_packed_8.json` [`36dbbca6`], `G1P/prelaunch/bench_packed_16.json` [`3910affd`]) | 6,807 | 3.60 / 4.77 GiB |
 | **packed, all of G1 (2,390,870 train + 125,011 held out; `G1P/prelaunch/bench_packed_fullG1.json` [`cb978262`])** | **6,807** | **20.7 GiB** |
 
-G1p ≈ 4.8M train + 0.25M held-out rows: packed ≈ 4.8M × 6.8 KB + 0.25M × 28 KB ≈ 39.6 GB + the process ≈ **42 GiB**
-(unpacked it would be ≈ 140 GB; the host has 98 GiB). **G1P's RAM floor before smoke and train: 56 GiB available**
-(42 GiB + 14 GiB margin for the load temporaries, ≈ 1–1.5 GB per shard, and the process; G1's own floor of 86 GiB
-covered an unpacked window measured at 27.5 KB/row, ≈ 64 GiB). A packed 317k-game run would
-need ≈ 21 GiB + margin: floor 35 GiB (the template's 86 GiB stays in the sealed G1c bank, unchanged).
+G1p ≈ 4.8M train + 0.25M held-out rows: packed ≈ 4.8M × 6.8 KB + 0.25M × 28 KB ≈ 39.6 GB ≈ 36.95 GiB for the loaded
+window and hold-out (unpacked it would be ≈ 140 GB; the host has 98 GiB).
+
+**G1P's RAM floor before smoke and train: 72 GiB available. This is a derivation, not a measurement.** The first
+registration set 56 GiB from the loaded window alone. The independent review (below, finding 3) pointed out that the
+trainer's first held-out evaluation (`learn.heldout_metrics` at the pin) runs on all ≈ 0.25M held-out rows at once, and
+in G1 every held-out row is a policy row (125,011 of 125,011 in G1's train metrics). It then holds five float64
+matrices of 250k × 1858 (log-probabilities, probabilities, target, masked log-probabilities and the cross-entropy
+product: 5 × 3.46 = 17.30 GiB), the float32 logits and their policy-row copy (2 × 1.73 GiB) and two masks (2 × 0.43
+GiB): ≈ 21.6 GiB on top of the 36.95 GiB. With ≈ 4 GiB of process the estimated peak is ≈ 62.6 GiB; the floor adds ≈ 9
+GiB for load temporaries and the allocator. The 3-update smoke loads the window but does NOT run that evaluation, and
+the CPU rehearsals ran 960 rows, so nothing has measured this peak. (G1's own floor of 86 GiB covered an unpacked
+window measured at 27.5 KB/row, ≈ 64 GiB; the template's 86 GiB stays in the sealed G1c bank, unchanged.)
 
 ## Reads
 
@@ -220,10 +231,29 @@ vs OTHER at 256 (5 chunks, 4,000 games), played last and the first leg the 20 GP
     to its `run/reads/o256_decision` file, once: `play` iff the GPU time so far plus 10 × the mean completed
     256-sim run wall fits the cap. A relaunch reads the file and never re-decides. On `drop` the readout reads four
     legs, says so in its label, and reports `o256` as not read.
-  - *Per-run cap (exit 78):* no run starts once the summed GPU time has reached the cap.
+  - *Per-seat budget (exit 78):* every seat's timeout is min(5,400 s, the GPU time left − a 30 s kill grace), so no
+    seat can pass the cap. A registered leg that cannot start (less than 60 s + the grace left) or that hits its
+    budget-bounded timeout stops the run with exit 78.
+  - *The optional leg never costs the four registered legs their readout:* if the budget runs out before or inside
+    an `o256` seat, the launcher records `run/reads/o256_capstop` once and goes on to the readout, which reads the four
+    registered legs and says so in its label. `o256_decision` is never rewritten.
+  - *The timing ledger:* one line per attempt (label + start epoch). A seat the arena finished and banked whose
+    receipt is missing (a kill between the two) is reconciled from its 400 banked games, not replayed; an attempt
+    moved aside without a ledger line is charged from its start stamp to its last write; a malformed ledger line, or
+    fewer than 30 completed 256-sim runs when `o256` is decided, is a refusal (86), never a zero.
+- **What the readout accepts.** A leg is read only at its registered size: its chunk count (10 / 10 / 5 / 5 / 5), 400
+  games per seat in the header and the results row, the results row's `openings_sha256` equal to the digest G1c's
+  `SHA256SUMS` lists for that chunk, `game_log_agrees` true, and in every game row the colour its half implies and
+  the score its result gives. The readout has no size option. It exits 4 on a HOLD verdict (the launcher then writes
+  `HOLD_VERDICT` and does not stamp `READS_DONE`) and 5 on INCOMPLETE.
+- **The reads stand on the evidence training stood on** (`best_parent.py bind`, refusal 88): the same G1c readout
+  bytes the training trigger recorded (`run/trigger.json`); G1c, G1 and the SL base are the nets that readout's
+  `net_sha256` names; `G1p_baked.pt` is the net its bake receipt verified (`baked_sha256`) from the sealed trainer
+  model (`src_sha256`). `best.json` is published whole (a complete temporary file, then an exclusive link).
 - **`l256` / `l64` against the owner's bar:** each point estimate and its 95 % interval is reported against +15, side by
   side with `q256` / `q64`. One look at 4,000 games per count: an interval containing +15 neither meets nor misses the
-  bar, and meeting it ("twice") needs its own registered confirmation.
+  bar (the readout: meets iff LB95 > +15, misses iff UB95 < +15), and meeting it ("twice") needs its own registered
+  confirmation.
 
 **Mechanism readings (accompany the verdict; no rule):** the lineage-mechanism instruments
 (`~/chess-artifacts/operations/rl-lineage-mechanism-20261201/scripts/`), each on the child vs **both parents and the SL
@@ -241,8 +271,14 @@ decision after the owner's statement above; the owner is informed and may overru
   readout, classifies G1c − G1 under Amendment 3 itself from the per-leg numbers `E.p256` / `E.p64`
   (`best_parent.py trigger`; never from the sealed readout's printed verdict, which encodes the superseded p256-only
   rule), and refuses when the readout is absent or unusable, when G1c is BETTER at both counts, or WORSE at either.
+  It also refuses when G1c's readout carries a max-plies HOLD in its structured `max_plies` records (any run over
+  its bound: Amendment 3 keeps that hold), or lacks those records for either co-primary leg; a held G1c readout is
+  disposed of by a dated amendment, not by a variable.
   There is no override variable: an owner overrule is a dated amendment and a re-stamped launcher. The classification
   and the readout's sha256 are recorded in the run's `inputs.txt` (compared on every relaunch) and `trigger.json`.
+  `inputs.txt` also records, at the first launch: G1c's retarget manifest (`src_a`) and the pool manifest it names
+  as its source (`pool_a`; the two must agree), the sha256 of the pin's `configs/pbt2_small.yaml` (`yaml`), one digest
+  over the built native extensions in the pin worktree (`ext`) and the RAM floor.
 - **G1c BETTER at both counts → G1 is NOT pooled** (it would add rows of the convention the reads found weaker at both
   depths); G1c is **extended** instead: a second 317k-game collect with G1c's flags, then the union of G1c + G1c-ext
   (one rule set, `--accept-collect-rules in_tree_twofold+threefold`), trained as above. The extension needs its own
@@ -308,9 +344,19 @@ decision after the owner's statement above; the owner is informed and may overru
 
 ## Recovery
 
-Every step resumable (exit 0 skipped); the union is a new artifact built in a `.partial` dir and renamed (a kill leaves
-nothing a rerun refuses); nothing writes into `FV/` or `G1C/`; `touch G1P/run/STAGE_STOP` stops at a stage boundary;
-HOLD files stop until the owner decides. The live deployment is untouched.
+Every step resumable (exit 0 skipped); nothing writes into `FV/` or `G1C/`; HOLD files stop until the owner decides.
+The live deployment is untouched.
+
+Step order, with a stop gate at every "|" (`touch G1P/run/STAGE_STOP`, or the trainer's pause marker `STOP`; exit 80):
+`| ckcap, union_1, ckunion, plan_1 | smoke_G1p, train_G1p | lrchk_1, same_1, trchk_1 | panel_1 | fits_1, bounds_1 |
+bake_G1p`. A stop requested during training therefore stops before the panel and the fits.
+
+What a relaunch does with the leftovers of a kill (never by replaying finished work, never by deleting):
+- a sealed union without its step receipt is ADOPTED if it verifies (`g1p_check.py adopt`: the union checks again,
+  and every sealed output re-hashed); otherwise `HOLD_UNION`, exit 85, the directory preserved;
+- smoke outputs of an unfinished smoke, a fit json that does not parse or is not a fit of that net against the SL
+  base, and a baked net that does not match its receipt are moved into `run/aborted_<ts>_<step>/`, and only that
+  piece is redone; a baked net with a matching receipt and no verification is verified, not baked again.
 
 **The packed window is a launch rule, not only a flag.** `--pack-window-rows` is in neither the run config nor the
 snapshot resume key (Confound 4), so a smoke, train or resume invocation without it would be accepted and would load
@@ -319,9 +365,19 @@ the window unpacked (≈ 140 GB against a 98 GiB host). Rule: every smoke, train
 the loaded arrays: the smoke (`train_smoke_g1p.py` records it; `HOLD_LR` otherwise), the train step's own check and
 `g1p_check.py train` (`HOLD_TRAIN_CHECK`). A resume by hand outside the launcher is not allowed.
 
-**Custody.** `launch_g1p.sh` refuses (83) while a G1c collect / train launcher (`launch_g1c.sh`, `launch_g1c_a1.sh`),
-G1c's reads launcher, a G1p reads launcher or another G1p launcher is alive (pid files and argv); the G1p reads
-launcher refuses the same set plus `launch_g1p.sh`.
+**Custody.** Both G1p launchers take ONE bank lock (`flock` on the bank's `.custody.lock`) before reading or writing
+any state; their children inherit it. Then `launch_g1p.sh` refuses (83) while a G1c collect / train launcher
+(`launch_g1c.sh`, `launch_g1c_a1.sh`), G1c's reads launcher, a G1p reads launcher or the fast-volume launcher is alive
+(pid files, including the fast-volume bank's, and argv); the G1p reads launcher refuses the same set plus
+`launch_g1p.sh`.
+
+**Operator notes.**
+- A train, panel, fit or arena step needs the card at ≤ 3,894 MiB used and < 10 % busy when it starts: that is the
+  pin's own gate (`utils/gpu_gate.py`, no `GPU_IDLE_BASELINE` file today), whatever baseline was released to the
+  bank's guard. A refusal there loses nothing; relaunch when the card reads below both.
+- GO files are compared byte for byte (the text, at most one final newline). Before writing one, run
+  `sha256sum -c SHA256SUMS.launchers` in the bank; each launcher also refuses unless its own sha256 is listed there.
+- `CHESS_ANTI_ENGINE_LIVE_CONFIG` set in the environment is refused (it would replace the pin's in-tree config).
 
 ## Launch preconditions
 
@@ -345,50 +401,69 @@ launcher refuses the same set plus `launch_g1p.sh`.
    which loads the whole packed window (the floor check precedes it). It runs `G1P/smoke/train_smoke_g1p.py`, the shared
    smoke script with `mirror_rule=settings.mirror_rule` added (the same one-line fix as G1c's Amendment 1: at this pin
    `ScheduledSampler` requires it) and with `window_packed` recorded.
-   **State of the bank (12-05, as this text is written).** The pin is set (`a7c6210a8`, in `g1p_flags.sh`) and the bank
-   is stamped: `G1P/SHA256SUMS` lists every bank file but the two launchers, each launcher pins that file's sha256,
-   and the launchers' own sha256s are in `G1P/SHA256SUMS.launchers` and in each run's `inputs.txt`. G1c's retarget
-   manifest does not exist yet, so its sha256 is not a stamped pin: `launch_g1p.sh` takes it at the first launch,
-   records it in `inputs.txt` and compares it on every relaunch. **Neither launcher has been executed**, not even a
-   refusal path (the host is running G1c); what has run is:
-   - dry6, the dry chain at the pin, sealed end to end:
+   **State of the bank (12-05, as this text is written, after the re-stamp).** The pin is set (`a7c6210a8`, in
+   `g1p_flags.sh`). The bank was stamped, read by an independent reviewer (below), changed, and stamped again:
+   `G1P/SHA256SUMS` [`4db1a08b`] lists every bank file but the two launchers, the bulky run outputs and
+   the post-stamp checks; each launcher pins that file's sha256; the launchers' own sha256s
+   (`G1P/launch_g1p.sh` [`50ad52d3`], `G1P/launch_g1p_reads.sh` [`2e78b3c5`]) are in
+   `G1P/SHA256SUMS.launchers` [`df2d3c64`] and in each run's `inputs.txt`. The files as first
+   stamped are kept in the bank's `reviews/prefix_20261205/`. G1c's retarget manifest does not exist yet, so its
+   sha256 is not a stamped pin: `launch_g1p.sh` takes it at the first launch, records it in `inputs.txt` and
+   compares it on every relaunch. **Neither launcher has been executed**, not even a refusal path (the host is
+   running G1c); what has run is:
+   - dry6, the dry chain at the pin, sealed end to end (before the review; the dry chain script did not change):
      `G1P/smoke/dry6.out` [`4c753c00`],
      `G1P/smoke/dry6/check_union.json` [`b2145ded`],
      `G1P/smoke/dry6/smoke_mem.json` [`291ba22f`],
      `G1P/smoke/dry6/check_train.json` [`7f33a14c`],
      `G1P/smoke/dry6/G1p_dry_baked.pt.verify.json` [`0ab7a65b`];
-   - the rehearsal
+   - the first rehearsal
      `G1P/rehearsal/rehearse_g1p.sh` [`75a7c97a`],
-     `G1P/rehearsal/stages.tsv` [`43ef0515`],
-     `G1P/rehearsal/REHEARSAL.md` [`4e4d21ae`]:
-     every stage of `launch_g1p.sh`, each as the launcher's own function text cut out
-     of it and run on the CPU at the pin on dry6's mini sources, through the shared step machinery (skip of an
-     exit-0 step, rerun of a failed step, `STAGE_STOP`); its substitutions (CPU, batch 32, mini sources and panel,
-     injected smoke verdict, RAM floor) are listed in the script, and the stages that fail on mini data fail only
-     in the checks those substitutions touch (the table says which);
+     `G1P/rehearsal/stages.tsv` [`43ef0515`]:
+     every stage of `launch_g1p.sh` as it then was, each as the launcher's own function text cut out of it and run
+     on the CPU at the pin on dry6's mini sources, through the shared step machinery (skip of an exit-0 step, rerun
+     of a failed step, `STAGE_STOP`); its substitutions (CPU, batch 32, mini sources and panel, injected smoke
+     verdict, RAM floor) are listed in the script, and the stages that fail on mini data fail only in the checks
+     those substitutions touch;
+   - the delta rehearsal after the review
+     `G1P/rehearsal/rehearse_delta.sh` [`b772d800`],
+     `G1P/rehearsal/delta.tsv` [`d1f68f16`],
+     `G1P/rehearsal/delta_union.tsv` [`cc960e3d`],
+     `G1P/rehearsal/REHEARSAL.md` [`833d4422`]:
+     the 16 stage functions the review did not change are byte-identical to the ones first run; the changed and
+     added ones ran the same way on a copy of the first run (a sealed union adopted, a tampered one held, a torn
+     smoke output / fit / baked net set aside and redone, a baked net with its receipt verified and not baked
+     again, the stop gates);
    - the reads launcher's arena command, cut out of it and bound for every leg and both seats against the pin's
-     `scripts/arena_standard.py` parser and search-side resolver, and compared flag for flag with the commands above:
-     `G1P/rehearsal/bind_argv.jsonl` [`f4c7bb2b`], `G1P/rehearsal/bind_reads.json` [`96759702`];
-   - `readout_g1p.py` and `best_parent.py` on synthetic readouts and arena logs (G1c better at both, G1 better at
-     both, mixed signs, missing and malformed fields, `o256` dropped):
-     `G1P/tests/test_readout_g1p.py` [`ccdfd1a2`],
-     `G1P/tests/pytest_g1p.out` [`18ca2229`],
-     `G1P/tests/mutants_g1p.out` [`4975e91d`];
-   - the launchers' shell glue around `best_parent.py` (the trigger refusal; BEST decided once and never re-decided)
-     and the reads launcher's `o256` decision block and projection lines, each cut out and evaluated on synthetic
-     readouts / chunk walls, and negative controls for the checks added (`cap`, per-source castling rows,
-     `window_packed`):
-     `G1P/rehearsal/glue.tsv` [`e7c2b691`],
-     `G1P/rehearsal/glue_cap.tsv` [`fe0b39e8`],
+     `scripts/arena_standard.py` parser and search-side resolver, and compared flag for flag with the commands above
+     (unchanged by the review: the cut is byte-identical):
+     `G1P/rehearsal/bind_argv.jsonl` [`f4c7bb2b`],
+     `G1P/rehearsal/bind_reads.json` [`96759702`];
+   - `readout_g1p.py` and `best_parent.py` on synthetic readouts and arena logs (55 tests on both interpreters; 52
+     mutants, all killed):
+     `G1P/tests/test_readout_g1p.py` [`9f06af36`],
+     `G1P/tests/pytest_g1p.out` [`7d58ed0e`],
+     `G1P/tests/mutants_g1p.out` [`dd2be52e`];
+   - the launchers' shell glue around `best_parent.py` (the trigger refusal including a held G1c readout, BEST
+     decided once, the evidence binding), the reads launcher's run-section blocks (the ledger, one receipt per
+     attempt, reconcile, the budget-bounded timeout and the cap stop, the per-seat peak, the `o256` decision, the
+     projection, the finalization on each readout exit code, the exact GO bytes), each cut out and evaluated on
+     synthetic files, and negative controls for the checks added (`cap`, per-source castling rows, `window_packed`):
+     `G1P/rehearsal/glue.tsv` [`9cae7bde`],
+     `G1P/rehearsal/glue_reads_run.tsv` [`cd97806b`],
      `G1P/rehearsal/check_negatives.tsv` [`9e9f1492`].
    - **Where `window_packed` was observed.** dry6's `smoke_mem.json` has NO `window_packed` field: the smoke script
-     gained the field after dry6's smoke ran. The smoke's `window_packed` true was observed in the stage rehearsal
-     (its `smoke_G1p` stage, run with the stamped smoke script), and the launcher's smoke check passing on that
-     record and failing on `window_packed` false or absent is in `check_negatives.tsv` (cited above).
+     gained the field after dry6's smoke ran. The smoke's `window_packed` true was observed in the stage rehearsals
+     (their smoke stage, run with the stamped smoke script), and the launcher's smoke check passing on that record
+     and failing on `window_packed` false or absent is in `check_negatives.tsv` (cited above).
 
-   Not executed anywhere: both launchers' refusal preambles, the GPU guard, the pid / trap handling, the reads
-   launcher's run loop as a whole (its sampler, per-run cap check, memory ceiling and final readout call) and its CPU
-   smoke mode; and nothing has run on the GPU.
+   **Never run in place** (only as text cut out, or not at all): both launchers' preambles as a whole (the GO, sums
+   and pin refusals, the bank lock, the custody loops, the pool → retarget link, the config and extension digests,
+   the inputs compare), the GPU guard, the pid / trap handling, `run_all_g1p`'s loop with its stop gates, the reads
+   launcher's run loop as a whole (the arena launch in its own process group was exercised with `sleep` in the
+   arena's place, not as the cut line; its sampler and its real readout call never ran) and its CPU smoke mode.
+   Nothing has run on the GPU: the cuda / AMP / batch-512 forms of smoke, train, panel and fits, and the full packed
+   window, are first exercised by the launch itself. The 72 GiB floor is a host condition and a derivation.
    **Measured before the pin (12-05; at `5014194a2`, the #1804 head merged over main with #1802).**
    `G1P/smoke/dry5.out` [`c005a86d`] records a dry run that sealed end to end:
    - mini sources;
@@ -412,3 +487,70 @@ launcher refuses the same set plus `launch_g1p.sh`.
    Checked by the launcher's first step, `ckcap` (`g1p_check.py cap` on G1c's pool, G1c's retarget and G1's retarget;
    `HOLD_UNION` before anything is copied), and again on the union's own record by `g1p_check.py union`.
 5. This record reviewed by a non-author.
+
+## Amendment 1 (2026-12-05) — recalibration disposition, registered before any fit
+
+Decided on 2026-12-05 by the coordinator as the owner's delegate, before `fits_1` exists (no G1p fit, bound or bake
+has been made; G1p has not launched). The owner is informed and may overrule at any time before the bake.
+
+G1p's `bounds_1` uses G1's anchor, the L3 fit `rl-lr-reraise/run/fits_L3/recal_final.json`, whose box is T [0.3965,
+1.5882], b [−0.8387, +0.4193]. G1 itself missed this box on b only (`recal_2335` b +0.6097, `recal_final` b +0.5100;
+T inside; R2 passed), and that miss was disposed of by fast-volume Amendment 2 (#1669). G1c's record registers the
+same disposition for G1c (its Amendment 2).
+
+**Why G1p is expected to miss the same way: a prediction, not evidence.** The miss is a draw offset: a generation
+trained with outcome-only value on these pools fits a larger draw bias against the SL base than the L3 anchor's box
+allows. G1 showed it; G1c is expected to (same recipe, same volume); G1p trains the same recipe on the union of the
+two pools. No G1p or G1c fit exists when this is written, so this is an expectation about a number not yet seen.
+
+**The qualifying pattern, exactly** (the same as G1c's Amendment 2). It qualifies only if, in G1p's
+`recal_bounds.json`:
+- the only failed checks are R1 entries;
+- every failed R1 entry has T inside `R1_box.T` AND +0.4193 < b ≤ +0.7460 (the cap is G1's worst b, +0.6097, plus the
+  R2 tolerance 0.1363);
+- R2 `ok` is true;
+- the anchor block is usable and is G1's (the same file, T 0.6296, b −0.4193).
+
+**Disposition if it qualifies.**
+- Bake G1p with its own final fit (`fits_G1p/recal_final.json["cli"]`). Every threshold, the anchor and the reads are
+  unchanged.
+- It is applied by hand, not by the launcher: `bounds_1` exits non-zero and writes `HOLD_RECAL`, and the launcher
+  stops before the bake. The miss is kept as `bounds_1.exit.r1miss` with `HOLD_RECAL` and the bounds JSON beside it;
+  `bounds_1.exit` is then written reading 0 with a reference to this amendment, and the launcher is relaunched.
+- The readout reports G1p's final T and b next to G1's (0.5914, +0.5100) and G1c's.
+
+**Anything else is a hold for the owner:** T outside its box, b below the box, b above the +0.7460 cap, an R2 miss, or
+an unusable or different anchor.
+
+## Independent review of the bank (2026-12-05) and the re-stamp
+
+A reader from a different model family read both launchers against the pin, read only, after the first stamp. Verdict
+FIX, 19 findings: `G1P/reviews/REVIEW_sol_20261205.md` [`0e1fe29b`]. Each was checked against the code before it was acted
+on; none was a false positive. The bank was changed and stamped again (stamps under Launch preconditions). The same
+table, with more detail, is in the bank's README.
+
+| # | Finding | Disposition |
+|---:|---|---|
+| 1 | a G1c readout carrying a max-plies HOLD could start G1p | fixed |
+| 2 | training and reads could stand on different parent evidence | fixed (evidence binding) |
+| 3 | the 56 GiB floor missed the first held-out evaluation | fixed: 72 GiB, derived (RAM section) |
+| 4 | a sealed union without its step receipt stranded the launcher | fixed (adopt) |
+| 5 | smoke, bake and `best.json` could not recover an interrupted publication | fixed in the bank; the shared scripts are not edited |
+| 6 | a torn fit json was treated as a fit | fixed in the bank |
+| 7 | no atomic custody claim | fixed (one lock); process start-time validation not done |
+| 8 | a finished arena could be replayed and its time charged twice | fixed |
+| 9 | a slow optional leg could suppress the four registered results | fixed |
+| 10 | the readout could call an undersized or mis-scored match complete | fixed |
+| 11 | digests checked after the files were sourced | fixed |
+| 12 | runtime and input identity gaps | partly: config and extension digests recorded, pool → retarget link, contrast code imported by path, ambient config refused; the interpreter environment is accepted as unpinned |
+| 13 | status checks that pass when a subprocess fails | fixed where the launcher owns the text; the shared step library's own lines are documented |
+| 14 | STOP / HOLD coverage differed by stage | fixed |
+| 15 | the bank guard and the pin's own GPU gate disagree on idle | accepted, documented (Operator notes); each seat's own peak is now checked |
+| 16 | path overrides and GO exactness | fixed (exact bytes, clean absolute bank path); the copied stage functions keep unquoted paths |
+| 17 | record and launcher projections differed | no change: this record (since PR #1815) and the launcher both say × 1.94 |
+| 18 | G1's recalibration miss pattern would hold G1p | Amendment 1 above |
+| 19 | the +15 bar's endpoint | fixed: meets iff LB95 > +15 |
+
+One defect the fixes themselves would have introduced was caught before the re-stamp: the arena records a max-plies
+draw with result `*`, which a strict result check would have refused on real logs; the readout accepts `*` only with
+termination `max_plies`.

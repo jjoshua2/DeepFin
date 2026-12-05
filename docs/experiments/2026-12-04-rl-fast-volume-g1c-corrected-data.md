@@ -642,6 +642,22 @@ scripts `G1C/amend1/rehearse_a.sh` [`c63443da`], `G1C/amend1/rehearse_smoke.sh` 
 in that bank and were moved out unchanged to `G1C/amend1/rehearsal_misdirected_into_rl-run1-pilot/`. The bank's top
 directory mtime changed (11:48 EST), and its `SHA256SUMS` still verifies (all 101 stamped files).
 
+**Independent audit before the relaunch (2026-12-05).** A reader from a different model family read the Amendment 1
+launcher's remaining stages, read only, before the relaunch. Verdict FIX (operational: no file of the bank had to
+change). The findings and the coordinator's dispositions are banked as `G1C/amend1/AUDIT_20261205.md` [`054ee124`]:
+- **the trainer's own GPU gate.** The pin's gate has a 3,894 MiB ceiling in code, below what the bank's guard accepts
+  at the released baseline. Nothing is changed; a refusal there means relaunching through the same launcher when the
+  card reads ≤ 3,894 MiB and < 10 %. The same rule holds for each reads seat;
+- **the RAM floor** (86 GiB) is measured again at the handoff, after the original launcher has exited;
+- **the final-snapshot resume hazard.** A resume from the LAST snapshot seals an empty realised mirror rule (the pin
+  does not persist the served rules), which would fail the train check. The training process is not stopped in that
+  window; a fix is being written for main;
+- **recovery of partial outputs:** a failed step's partial outputs are archived together before a relaunch, never
+  deleted, and a fit json is never reused without parsing it;
+- **the reads preflight, by hand** before the reads GO: the baked checkpoint's sha256 equals its verify receipt's
+  `baked_sha256`, and the receipt's `src_sha256` equals the sealed trainer model;
+- **the reads GPU-time cap may overrun by one seat:** accepted (the cap is a budget, not a safety limit).
+
 ## Amendment 2 (2026-12-05) — recalibration-box carry-over
 
 Decided on 2026-12-05, before any G1c fit exists, by the coordinator as the owner's delegate, as fast-volume Amendment 2
