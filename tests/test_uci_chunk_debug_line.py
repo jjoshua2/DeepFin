@@ -506,3 +506,58 @@ def test_a_parked_searchs_stop_survives_the_next_gos_stop(monkeypatch: pytest.Mo
         engine.close()
     assert stop_ats == [20.0, 10.0, None]
     assert engine._stop_seen == {6 + engine_module._STOP_SEEN_KEEP_GENS: 40.0}  # bounded
+
+
+def _long_chunk_line(n_chunks: int) -> str:
+    """The real `chunk_debug_line` of a search of ``n_chunks`` 16-sim chunks."""
+    origin = time.monotonic()
+    deadline = Deadline(50, now=origin)
+    log = _ChunkLog(deadline.expires_at)
+    log.searched = True
+    for k in range(n_chunks):
+        start = origin + (1.0 + 3.0 * k) / 1000.0
+        log.append(_ChunkRecord(start, start + 0.0025, 16, 16, 2.5))
+    return chunk_debug_line(log, deadline, stop_at=None, now=origin + 3.0 * n_chunks / 1000.0,
+                            reason="time", path="gumbel")
+
+
+def test_a_long_silenced_line_keeps_its_late_marker_at_the_front(
+    capsys: pytest.CaptureFixture[str], timed_out: _TimedOut,
+) -> None:
+    """Review C on #1801 (surviving mutant): a full chunk line of a long search
+    is 1.1-1.4 KB and the stderr helper cuts at 1,000 characters, so the
+    `late=1 gen=… mono_ms=…` marker must be at the front: at the end it would be
+    cut off and the late line lost to the readout. The worker's search outlives
+    the watchdog's answer and hands the engine a real 64-chunk line."""
+    line = _long_chunk_line(64)
+    assert len(line) > 1100  # longer than the helper's cut
+    worker = _mock_worker()
+
+    def run(board: chess.Board, **_kw: Any) -> SearchResult:
+        time.sleep(0.4)  # past `go movetime 50`'s budget: the watchdog answers
+        move = next(iter(board.legal_moves)).uci()
+        return SearchResult(move, None, 8, (move,), 0)
+
+    worker.run.side_effect = run
+    worker.take_chunk_debug_line.side_effect = lambda **_kw: line
+    engine = Engine(worker, options=EngineOptions())
+    set_uci_debug(True)
+    try:
+        engine.dispatch(parse_command("position startpos"))
+        n0 = len(timed_out.stamps)
+        engine.dispatch(parse_command("go movetime 50"))
+        assert timed_out.wait_bestmove_after(n0) is not None
+        thread = engine._search_thread
+        if thread is not None:
+            thread.join(10)
+        out = [ln for _, ln in timed_out.stamps[n0:]]
+    finally:
+        engine.close()
+    assert "deadline watchdog" in "\n".join(out), out
+    err = [ln for ln in capsys.readouterr().err.splitlines() if ln.startswith(PREFIX)]
+    assert len(err) == 1, err
+    assert err[0].startswith(f"{PREFIX}late=1 gen="), err[0][:120]
+    f = _fields(err[0].rsplit(" ", 1)[0])  # the cut leaves the last token incomplete
+    assert float(f["mono_ms"]) > 0.0
+    assert f["n"] == "64"
+    assert len(err[0]) == 1000  # the helper cut it: only a front marker survives
