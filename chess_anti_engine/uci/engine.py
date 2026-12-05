@@ -4443,6 +4443,11 @@ class Engine:
         one thing it is for. Two counters; both emit an `info string`, and both
         return `nodes=0` so the behavioural proxy sees either.
         """
+        live = self._live_go
+        if live is not None and getattr(result, "search_incomplete", None) == GO_DEPTH_ZERO:
+            self._note_tb_screen(live[0], GO_DEPTH_ZERO, result.bestmove_uci)
+        elif live is not None and isinstance(getattr(result, "root_declined", None), str):
+            self._note_tb_screen(live[0], "prior_only", result.bestmove_uci)
         if getattr(result, "search_incomplete", None) == GO_DEPTH_ZERO:
             # Asked for, not refused: its own line, and no prior_only_root count.
             _println(

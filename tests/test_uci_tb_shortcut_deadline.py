@@ -1740,3 +1740,57 @@ def test_the_watchdogs_pv_answer_obeys_the_screen(capture, held, monkeypatch, pv
         assert [ln for ln in notes if f"source=last_pv move={pv_move}" in ln], lines
     assert _child_wdl(_HANG, best) == -2
     assert notes, lines
+
+
+def test_go_depth_zero_on_a_screened_root_plays_no_refuted_prior(capture, held, monkeypatch) -> None:
+    """Review E's F3: `go depth 0` answers with the root prior and no tree
+    (`_build_final_search_result`'s tree-less branch). It is narrowed by the
+    screen like every unsearched answer, and noted."""
+    engine, worker = _engine(move_overhead_ms=0)
+    board = chess.Board(_HANG)
+    real_ensure = worker._ensure_root_eval_cached
+
+    def ensure_after_the_screen(b: chess.Board, tb_probe: Any) -> None:
+        real_ensure(b, tb_probe)
+        screen = worker._tb_screen
+        assert screen is not None
+        screen.done.wait(5)  # deterministic: the screen has finished
+
+    monkeypatch.setattr(worker, "_ensure_root_eval_cached", ensure_after_the_screen)
+    monkeypatch.setattr(worker, "_root_policy_move", _rook_hanging_policy(board))
+    try:
+        held.hold.set()
+        engine.dispatch(parse_command(f"position fen {_HANG}"))
+        n0 = len(capture.text().splitlines())
+        _go(engine, "go depth 0 movetime 300")
+        lines = capture.text().splitlines()[n0:]
+    finally:
+        held.release.set()
+        engine.close()
+    best = capture.bestmoves()[-1]
+    assert [ln for ln in lines if "search skipped reason=go_depth_0" in ln], lines
+    assert best not in _HANGS, lines
+    assert _child_wdl(_HANG, best) == -2
+    assert [ln for ln in lines if ln.startswith("info string debug: tb_screen ")
+            and f"source=go_depth_0 move={best}" in ln], lines
+
+
+def test_a_declined_roots_prior_on_a_screened_root_is_noted(capture, held) -> None:
+    """The C path's declined root answers from the same tree-less branch as
+    `go depth 0` (narrowed there); its `prior_only_root` line gets the note."""
+    from chess_anti_engine.uci.search import SearchResult
+
+    engine, worker = _engine()
+    board = chess.Board(_HANG)
+    try:
+        held.hold.set()
+        _give_up(worker, _HANG)
+        engine._live_go = (board, ())
+        engine._report_declined_root(SearchResult(
+            bestmove_uci="c1c8", ponder_uci=None, nodes=0, pv=("c1c8",), score_cp=0,
+            root_declined="claimable_draw",
+        ))
+    finally:
+        held.release.set()
+        engine.close()
+    assert any("source=prior_only move=c1c8" in n for n in _screen_notes(capture)), capture.text()

@@ -4352,7 +4352,10 @@ class SearchWorker:
   # move is UNSEARCHED, so it must not be reported as if it were searched.
   # `nodes` is 0 (the caller has already discarded the fabricated chunk count)
   # and `root_declined` carries the reason up to `Engine`, which prints it.
-            policy_move = self._root_policy_move(board, allowed_root_indices)
+            # The give-up screen narrows it as every unsearched answer (#1795).
+            policy_move = self._root_policy_move(
+                board, self._screen_allowed(board, allowed_root_indices),
+            )
             return SearchResult(
                 bestmove_uci=policy_move.uci() if policy_move is not None else "0000",
                 ponder_uci=None,
