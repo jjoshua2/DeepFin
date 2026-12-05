@@ -274,7 +274,9 @@ def test_dataclass_differences_outside_the_rule_mirrors_are_refused(
 
 def test_stats_are_pooled_and_games_lines_recorded(sources: dict[str, Path], tmp_path: Path) -> None:
     def other_counts(m: dict) -> None:   # rates that differ, so the pooled rate must be recomputed from the counts
-        m["stats"].update(games=10, draws=7, draw_rate=0.7, decisive_rate=0.3, games_per_hour=123.0)
+        # 10 games: 7 draws, 2 decisive, 1 unresolved (neither): decisive_rate is wins / games, not 1 - draw_rate
+        m["stats"].update(games=10, draws=7, white_wins=1, black_wins=1, unresolved_games=1, draw_rate=0.7,
+                          decisive_rate=0.2, games_per_hour=123.0)
 
     b2 = _edited_copy(sources["b"], tmp_path / "b2", other_counts)
     u = tmp_path / "u"
@@ -290,7 +292,9 @@ def test_stats_are_pooled_and_games_lines_recorded(sources: dict[str, Path], tmp
     assert st["games"] == sa["games"] + sb["games"]
     assert st["draws"] == sa["draws"] + sb["draws"]
     assert st["draw_rate"] == pytest.approx((sa["draws"] + sb["draws"]) / (sa["games"] + sb["games"]))
-    assert st["decisive_rate"] == pytest.approx(1.0 - st["draw_rate"])
+    wins = sa["white_wins"] + sa["black_wins"] + sb["white_wins"] + sb["black_wins"]
+    assert st["decisive_rate"] == pytest.approx(wins / (sa["games"] + sb["games"]))
+    assert st["decisive_rate"] + st["draw_rate"] < 1.0   # the unresolved game is in neither
     assert "games_per_hour" not in st      # a per-source rate: only in union_source_stats
     assert m["union_source_stats"][1]["games_per_hour"] == 123.0
     na = len((sources["a"] / "gen_0001" / "collect" / "games.jsonl").read_text().splitlines())

@@ -109,7 +109,8 @@ def source_dataclasses(manifest: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 
 def pooled_stats(stats: list[dict[str, Any]]) -> dict[str, Any]:
-    """Counts summed, decisive / draw rates recomputed from them, and only the keys every source agrees on."""
+    """Counts summed, draw / decisive rates recomputed from them (collect's definitions), and only the keys every
+    source agrees on."""
     out: dict[str, Any] = {}
     for k in sorted(set().union(*[set(s) for s in stats])):
         vals = [s.get(k) for s in stats]
@@ -120,9 +121,17 @@ def pooled_stats(stats: list[dict[str, Any]]) -> dict[str, Any]:
         elif all(json.dumps(v, sort_keys=True, default=str) == json.dumps(vals[0], sort_keys=True, default=str)
                  for v in vals):
             out[k] = copy.deepcopy(vals[0])
-    if isinstance(out.get("games"), int) and isinstance(out.get("draws"), int) and out["games"] > 0:
-        out["draw_rate"] = out["draws"] / out["games"]
-        out["decisive_rate"] = 1.0 - out["draw_rate"]
+    games = out.get("games")
+    if isinstance(games, int) and games > 0:
+        if isinstance(out.get("draws"), int):
+            out["draw_rate"] = out["draws"] / games
+        else:
+            out.pop("draw_rate", None)
+        # collect's definition: (white_wins + black_wins) / games -- an unresolved game is neither decisive nor a draw
+        if isinstance(out.get("white_wins"), int) and isinstance(out.get("black_wins"), int):
+            out["decisive_rate"] = (out["white_wins"] + out["black_wins"]) / games
+        else:
+            out.pop("decisive_rate", None)
     out["pooled_from_sources"] = len(stats)
     return out
 
