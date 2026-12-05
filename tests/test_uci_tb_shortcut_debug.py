@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 import sys
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -39,6 +40,9 @@ class _TimedFakeCExt(_FakeCExt):
     def __init__(self) -> None:
         super().__init__(_c_rows)
         self.refuse = False
+        self.raise_error = False
+        self.delay_s = 0.0
+        self.returned = 0
 
     def last_root_probe_stats(self) -> tuple[int, int, int, int, int]:
         return _LOCK_NS, _PROBE_NS, _WDL, _DTZ, _FAULTS
@@ -47,7 +51,14 @@ class _TimedFakeCExt(_FakeCExt):
         if self.refuse:
             self.root_calls.append(fen)
             raise ValueError("not a legal chess position")
-        return super().probe_root_fen(fen, has_repeated, use_rule50)
+        if self.raise_error:
+            self.root_calls.append(fen)
+            raise RuntimeError("prober broke")
+        if self.delay_s:
+            time.sleep(self.delay_s)
+        rows = super().probe_root_fen(fen, has_repeated, use_rule50)
+        self.returned += 1
+        return rows
 
 
 @pytest.fixture
@@ -129,7 +140,9 @@ def test_a_refused_root_is_named_and_searched(capture, timed_c) -> None:
     debug = [ln for ln in lines if ln.startswith(_LINE)]
     assert len(debug) == 1, lines
     f = _fields(debug[0])
-    assert (f["outcome"], f["root_probes"], f["dtz_lookups"]) == ("refused", "1", "0")
+    # The refused call's own C numbers (Codex P2 on #1792): read on refusal too.
+    assert (f["outcome"], f["root_probes"], f["lock_wait_ms"], f["c_probe_ms"]) == (
+        "refused", "1", "2.000", "7.250"), debug[0]
     assert [ln for ln in lines if ln.startswith("bestmove ")]
 
 
@@ -214,3 +227,68 @@ def test_the_line_on_real_tables_carries_the_entrys_look_ups(capture) -> None:
     assert (f["outcome"], f["men"], f["root_probes"]) == ("answered", "3", "1")
     assert (f["wdl_lookups"], f["dtz_lookups"]) == ("239", "239")
     assert float(f["c_probe_ms"]) > 0.0
+
+
+def test_a_probe_that_raises_on_the_first_call_is_reported_as_an_error(capture, timed_c) -> None:
+    """Review E, LOW on #1792: the probe is counted before the call, so a raise
+    other than a refusal on the FIRST probe still prints `outcome=error`."""
+    timed_c.raise_error = True
+    lines = _run(capture, _KRK_FEN, "go nodes 16")
+    debug = [ln for ln in lines if ln.startswith(_LINE)]
+    assert len(debug) == 1, lines
+    f = _fields(debug[0])
+    assert (f["outcome"], f["root_probes"]) == ("error", "1"), debug[0]
+
+
+def test_a_silenced_search_writes_its_line_to_stderr_marked_late(capture, timed_c, capsys) -> None:
+    """Review E, MEDIUM on #1792 -- the case #1789 is about: a probe slower
+    than the go (0.4 s at `go movetime 50`), the watchdog answers and silences
+    the search thread, and `_println` drops the shortcut's line. It now goes
+    to stderr with `late=1 mono_ms=...`; stdout gets no line after bestmove."""
+    timed_c.delay_s = 0.4
+    engine, _ = _engine()
+    try:
+        engine.dispatch(CmdSetOption(name="SyzygyPath", value="stub-tables"))
+        engine.dispatch(CmdSetOption(name="MoveOverheadMs", value="30"))
+        set_uci_debug(True)
+        engine.dispatch(parse_command(f"position fen {_KRK_FEN}"))
+        engine.dispatch(parse_command("go movetime 50"))
+        assert capture.wait_bestmoves(1)
+        deadline = time.monotonic() + 5.0
+        while timed_c.returned < 1 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        thread = engine._search_thread
+        if thread is not None:
+            thread.join(5)
+    finally:
+        engine.close()
+    out_lines = capture.text().splitlines()
+    best = [i for i, ln in enumerate(out_lines) if ln.startswith("bestmove ")]
+    assert "deadline watchdog" in capture.text()
+    assert not [ln for ln in out_lines if ln.startswith(_LINE)], out_lines
+    assert not [ln for ln in out_lines[best[0] + 1:] if not ln.startswith("info string")], out_lines
+    err = [ln for ln in capsys.readouterr().err.splitlines() if ln.startswith(_LINE)]
+    assert len(err) == 1, err
+    f = _fields(err[0])
+    assert (f["outcome"], f["late"]) == ("answered", "1"), err[0]
+    assert float(f["mono_ms"]) > 0.0
+    assert float(f["ms"]) >= 350.0
+
+
+def test_a_refusal_never_reports_the_previous_probes_numbers() -> None:
+    """Codex P2 on #1792, the C half: every root entry zeroes this thread's
+    numbers first, so a position the C prober refuses after a real probe
+    reports its own (no look-ups), not the KRvK probe's 239."""
+    tb_root.load(str(FIXTURE))
+    assert _tb_ext.probe_root_fen("8/8/8/4k3/8/8/8/KR6 w - - 0 1")
+    assert _tb_ext.last_root_probe_stats()[2:4] == (239, 239)
+    # Refused inside the C core (the side not to move is in check): its own
+    # lock wait and probe time, no look-ups.
+    with pytest.raises(ValueError, match="not a legal chess position"):
+        _tb_ext.probe_root_fen("k7/Q7/8/8/8/8/8/K7 w - - 0 1")
+    assert _tb_ext.last_root_probe_stats()[2:4] == (0, 0)
+    # Refused before the core (the FEN parse): all zeros, not the KRvK probe's.
+    assert _tb_ext.probe_root_fen("8/8/8/4k3/8/8/8/KR6 w - - 0 1")
+    with pytest.raises(ValueError, match="malformed FEN"):
+        _tb_ext.probe_root_fen("not a fen")
+    assert _tb_ext.last_root_probe_stats() == (0, 0, 0, 0, 0)

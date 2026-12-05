@@ -208,7 +208,20 @@ Fathom's tables are process-global, so `_tb_ext` is a process-wide singleton:
   `probe_dtz` included; one `DEEPFIN-LOCAL` counter line in `probe_table`) and
   the thread's major page faults; `last_root_probe_stats()` returns them. Under
   UCI `debug on` the search's root shortcut prints them as one
-  `debug: tb_shortcut` line before its answer (#1789).
+  `debug: tb_shortcut` line before its answer (#1789). A search thread the
+  watchdog (or the next go's park) has silenced writes that line to stderr
+  instead, marked `late=1 mono_ms=<system monotonic clock>`, so a cold overrun
+  is still measured and stdout gets nothing after the go's bestmove. The C
+  numbers are collected on every root probe, debug on or off (three clock
+  reads and two `getrusage` calls, about 2-4 us against a 0.1-4.5 ms warm
+  probe); only the line is gated on `debug on`.
+- `major_faults` caveats: it is the probing thread's own count, taken after
+  the root mutex is acquired (a lock wait takes none); it counts MAJOR faults
+  only, so a page whose read another thread already started (a leaf probe, the
+  fallback helper) waits in the kernel without counting; and fault-around /
+  readahead map several pages per fault, so it counts I/O events, not pages.
+  Cold 6-man probes measured 104-206 faults at about 0.2 ms each (21-41 ms),
+  warm ones 0.
 - `probe_wdl_batch` compares the caller's `generation` with the loaded one
   under the same shared lock as its probes, and `init()`/`free()` bump the
   generation under the exclusive lock. A caller therefore can neither probe

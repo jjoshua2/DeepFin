@@ -474,6 +474,8 @@ class RootTablebase:
         self._require_current()
         self.root_probes += 1
         stats = _collector()
+        if stats is not None:
+            stats.root_probes += 1  # counted before the call: a raise still reports a line
         try:
             rows = _tb_ext.probe_root_fen(board.fen(), has_repeated=False, use_rule50=True)
         except ValueError as exc:
@@ -482,17 +484,20 @@ class RootTablebase:
             # GUI can still send) is "no TB" -- the search answers it.
             _log.debug("C root probe refused %s: %s", board.fen(), exc)
             if stats is not None:
-                stats.root_probes += 1
                 stats.refused = True
             return None
-        if stats is not None:
-            stats.root_probes += 1
-            lock_wait_ns, probe_ns, wdl, dtz, faults = _tb_ext.last_root_probe_stats()
-            stats.lock_wait_ns += lock_wait_ns
-            stats.probe_ns += probe_ns
-            stats.wdl_lookups += wdl
-            stats.dtz_lookups += dtz
-            stats.major_faults += faults
+        finally:
+            # Also after a refusal (Codex P2 on #1792): one inside the C core
+            # waited for the root lock like any probe. The entry zeroes the
+            # numbers first, so one refused before the core reads 0, never a
+            # previous call's.
+            if stats is not None:
+                lock_wait_ns, probe_ns, wdl, dtz, faults = _tb_ext.last_root_probe_stats()
+                stats.lock_wait_ns += lock_wait_ns
+                stats.probe_ns += probe_ns
+                stats.wdl_lookups += wdl
+                stats.dtz_lookups += dtz
+                stats.major_faults += faults
         if rows is None:
             return None
         return {uci: int(dtz) for uci, dtz, _rank, _score in rows}
