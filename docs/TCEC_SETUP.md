@@ -589,12 +589,17 @@ between games that is one probe, but on a slow disk nothing else bounds it.
 **The root answer is bounded by the go's clock (#1789).** On tables not yet in
 the page cache a root probe can take tens of milliseconds (cold 6-man DTZ reads:
 33-42+ ms were seen against a 20 ms deadline). The probe runs on a helper and
-is waited for at most what is left of the go's deadline minus 12 ms for a
+is waited for at most what is left of the go's deadline minus a reserve for a
 search (but at least half of what is left); `go infinite`, ponder and
 `nodes`/`depth` gos wait with no limit and give it up at `stop`. Given up on,
 the position is searched -- the search's leaves still see the tables, so a won
 root keeps a winning move, though not necessarily the DTZ-shortest one -- and
-the helper finishes in the background. One root probe at a time per engine: a
+the helper finishes in the background. If it returns before the search's
+bestmove, its exact answer is played instead (checked between chunks): at the
+50-move edge only the exact move keeps a win. After `ponderhit` the real phase
+waits for the ponder phase's probe of the same position rather than skip it.
+The reserve is this machine's measured minimal chunk plus 8 ms (12 ms before
+one is measured). One root probe at a time per engine: a
 go that finds the previous one still running searches at once instead of
 waiting behind it. `debug on` shows each case on a `debug: tb_shortcut` line
 (`outcome=answered|timeout|skipped_pending|stopped|...`, `limit_ms`, times and

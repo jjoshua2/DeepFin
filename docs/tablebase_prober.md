@@ -237,6 +237,13 @@ Fathom's tables are process-global, so `_tb_ext` is a process-wide singleton:
   A helper given up on still reports: when its probe returns it writes its
   own `debug: tb_shortcut outcome=late_return` line, with the C numbers, to
   stderr (`late=1 mono_ms=...`), never stdout.
+  Its answer stays usable for the SAME root (position, history,
+  `searchmoves`, ponder) until the bestmove: the search adopts it between
+  chunks and once more just before its result goes out (`outcome=adopted`;
+  the 50-move edge, where the leaves keep the table class but not the
+  rule-50 class), and the real phase after `ponderhit` waits for it within
+  its own limit instead of skipping (`outcome=reused`). An answer landing
+  after the bestmove is never used by that go.
 - `probe_wdl_batch` compares the caller's `generation` with the loaded one
   under the same shared lock as its probes, and `init()`/`free()` bump the
   generation under the exclusive lock. A caller therefore can neither probe

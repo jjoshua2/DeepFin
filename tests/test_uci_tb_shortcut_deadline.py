@@ -216,7 +216,8 @@ def test_a_late_line_never_holds_the_reservation(capture, held, monkeypatch, std
         _go(engine, "go movetime 300")
         _lines, g, _best = _goes(capture, n1)
         assert g is not None, _lines
-        assert g["outcome"] == "answered", _lines
+        # The same root again: the returned probe's answer is reused (P2-2's record).
+        assert g["outcome"] == "reused", _lines
     finally:
         held.release.set()
         engine.close()
@@ -509,3 +510,299 @@ def test_the_helper_probes_its_own_board_copy(monkeypatch: pytest.MonkeyPatch) -
         assert seen[0].move_stack == board.move_stack
     finally:
         engine.close()
+
+
+# -- review E on #1795: adoption before the bestmove (P2-1), ponderhit (P2-2) ----------
+
+_KRK_90 = "8/8/8/4k3/8/8/8/KR6 w - - 90 120"   # KRvK at halfmove 90: the 50-move edge
+
+
+def _wait_for(pred: Any, timeout: float = 5.0) -> bool:
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if pred():
+            return True
+        time.sleep(0.002)
+    return False
+
+
+def _inline_answer(fen: str, held: _HeldC, *, include_ponder: bool = False) -> str:
+    """The exact tablebase move, from the inline (unbounded) shortcut; the
+    probe it makes is not counted in ``held``."""
+    engine, worker = _engine()
+    try:
+        short = worker._try_tb_shortcut(chess.Board(fen), Deadline(None), None, include_ponder=include_ponder)
+        assert short is not None
+        return short.bestmove_uci
+    finally:
+        engine.close()
+        held.entered.clear()
+        held.returned.clear()
+
+
+@pytest.mark.parametrize("halfmove", [80, 90, 98])
+def test_a_probe_returning_before_the_bestmove_is_adopted(
+    capture, held, monkeypatch: pytest.MonkeyPatch, halfmove: int,
+) -> None:
+    """Review E's P2-1 on #1795: at the 50-move edge the searched root keeps
+    the table's class but not the rule-50 class. A probe that returns between
+    its wait limit and the search's bestmove is ADOPTED between chunks: the
+    exact tablebase move is played, after an `outcome=adopted` line."""
+    fen = _KRK_90.replace(" 90 ", f" {halfmove} ")
+    want = _inline_answer(fen, held)
+    engine, worker = _engine(move_overhead_ms=0)
+    # A 1 s price: the limit is the floor, half of what is left (~300 ms of 600).
+    monkeypatch.setattr(worker, "fastest_min_chunk_ms", lambda: 1000.0)
+    try:
+        held.hold.set()
+        engine.dispatch(parse_command(f"position fen {fen}"))
+        n0 = len(capture.text().splitlines())
+        engine.dispatch(parse_command("go movetime 600"))
+        assert _wait_for(lambda: "outcome=timeout" in capture.text())
+        assert capture.bestmoves() == []
+        held.release.set()
+        assert capture.wait_bestmoves(1)
+        thread = engine._search_thread
+        if thread is not None:
+            thread.join(5)
+        lines = capture.text().splitlines()[n0:]
+    finally:
+        held.release.set()
+        engine.close()
+    adopted = [k for k, ln in enumerate(lines) if ln.startswith(_LINE + "outcome=adopted ")]
+    best = [k for k, ln in enumerate(lines) if ln.startswith("bestmove ")]
+    assert len(adopted) == 1, lines
+    assert len(best) == 1, lines
+    assert adopted[0] < best[0], lines
+    assert lines[best[0]].split()[1] == want, (want, lines)
+
+
+def test_a_probe_returning_after_the_bestmove_is_not_adopted(capture, held, capsys) -> None:
+    """B-3, narrowed: an answer that lands after the bestmove is never used
+    for that go -- it only writes its `late_return` line."""
+    engine, _ = _engine(move_overhead_ms=0)
+    try:
+        held.hold.set()
+        engine.dispatch(parse_command(f"position fen {_KRK}"))
+        n0 = len(capture.text().splitlines())
+        _go(engine, "go movetime 200")
+        assert len(capture.bestmoves()) == 1
+        held.release.set()
+        assert _wait_for(lambda: not engine._tb_probe_pending())
+        time.sleep(0.05)
+        lines = capture.text().splitlines()[n0:]
+    finally:
+        held.release.set()
+        engine.close()
+    assert not [ln for ln in lines if "outcome=adopted" in ln], lines
+    assert len([ln for ln in lines if ln.startswith("bestmove ")]) == 1, lines
+    err = [ln for ln in capsys.readouterr().err.splitlines() if ln.startswith(_LINE)]
+    assert [_fields(ln)["outcome"] for ln in err] == ["late_return"], err
+
+
+def test_stop_racing_an_adoption_gives_one_bestmove(capture, held, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`stop` arriving as the given-up probe returns: the adopted answer and
+    the stopped search's go out through the same answer-once claim -- exactly
+    one bestmove, every time."""
+    engine, worker = _engine(move_overhead_ms=0)
+    monkeypatch.setattr(worker, "fastest_min_chunk_ms", lambda: 1000.0)
+    try:
+        for rep in range(5):
+            held.release.clear()
+            held.hold.set()
+            engine.dispatch(parse_command(f"position fen {_KRK}"))
+            before = len(capture.bestmoves())
+            engine.dispatch(parse_command("go movetime 600"))
+            # The shortcut has run: given up (a fresh probe), or -- when the
+            # previous rep's stop won before its answer was adopted -- reused.
+            assert _wait_for(lambda n=rep: sum(capture.text().count(f"outcome={o} ")
+                                               for o in ("timeout", "reused")) > n)
+            held.release.set()
+            engine.dispatch(parse_command("stop"))
+            assert capture.wait_bestmoves(before + 1)
+            thread = engine._search_thread
+            if thread is not None:
+                thread.join(5)
+            time.sleep(0.05)
+            assert len(capture.bestmoves()) == before + 1, capture.text()
+            held.hold.clear()
+            assert _wait_for(lambda: not engine._tb_probe_pending())
+    finally:
+        held.release.set()
+        engine.close()
+
+
+def test_ponderhit_keeps_the_same_roots_probe(capture, held) -> None:
+    """Review E's P2-2 on #1795: `ponderhit` gave up the ponder phase's probe
+    (`stopped`) and the real phase then skipped behind it. The real phase now
+    waits for the SAME root's in-flight probe within its own limit and plays
+    its answer (`outcome=reused`): the exact tablebase move."""
+    want = _inline_answer(_KRK, held, include_ponder=True)
+    engine, _ = _engine(move_overhead_ms=0)
+    try:
+        held.hold.set()
+        engine.dispatch(parse_command(f"position fen {_KRK}"))
+        n0 = len(capture.text().splitlines())
+        engine.dispatch(parse_command("go ponder wtime 5000 btime 5000"))
+        assert _wait_for(lambda: len(held.entered) == 1)
+        engine.dispatch(parse_command("ponderhit"))
+        threading.Timer(0.03, held.release.set).start()
+        assert capture.wait_bestmoves(1)
+        thread = engine._search_thread
+        if thread is not None:
+            thread.join(5)
+        lines = capture.text().splitlines()[n0:]
+    finally:
+        held.release.set()
+        engine.close()
+    outcomes = [_fields(ln)["outcome"] for ln in lines if ln.startswith(_LINE)]
+    assert "skipped_pending" not in outcomes, lines
+    assert outcomes[-1] == "reused", lines
+    assert held.entered == [_KRK], held.entered  # one probe, not a second one
+    assert next(ln for ln in lines if ln.startswith("bestmove ")).split()[1] == want, lines
+
+
+def test_a_root_the_tables_cannot_answer_starts_no_helper(capture, held) -> None:
+    """Review E's P3-1 (M1): a root the C entry would not be asked about (here
+    four men on 3-man tables) starts no helper and takes no reservation."""
+    engine, _ = _engine()
+    try:
+        engine.dispatch(parse_command("position fen 8/8/8/4k3/8/8/4P3/KR6 w - - 0 1"))
+        _go(engine, "go movetime 200")
+        assert len(capture.bestmoves()) == 1
+        assert held.entered == []
+        assert engine._tb_gate.done is None
+        assert not [ln for ln in capture.text().splitlines() if ln.startswith(_LINE)]
+        assert not [t for t in threading.enumerate() if t.name == SHORTCUT_THREAD_NAME]
+    finally:
+        engine.close()
+
+
+def test_no_time_left_starts_no_helper(held) -> None:
+    """Review E's P3-1 (M2): with nothing left of the deadline the shortcut
+    starts no helper (none to abandon, no reservation for the fallback tier to
+    skip behind) and leaves the root to the search."""
+    engine, worker = _engine()
+    try:
+        deadline = Deadline(5, now=time.monotonic() - 1.0)  # long expired
+        short = worker._try_tb_shortcut(chess.Board(_KRK), deadline, None, include_ponder=False,
+                                        stop_event=threading.Event())
+        assert short is None
+        assert held.entered == []
+        assert engine._tb_gate.done is None
+    finally:
+        engine.close()
+
+
+def test_an_adopted_answer_ends_the_search_at_the_next_chunk(
+    capture, held, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Adoption is checked BETWEEN chunks, not only at the end: a probe that
+    returns early in a long go ends the search at once (the bestmove follows
+    the release within a second, not at the 4 s deadline)."""
+    engine, worker = _engine(move_overhead_ms=0)
+    monkeypatch.setattr(worker, "fastest_min_chunk_ms", lambda: 100_000.0)  # limit = the floor, ~2 s
+    # The search's own stop rules (a proven-won root ends a clocked go) could
+    # end it first and leave the answer to the final check: the first stop
+    # decision after the release waits for the helper and says "go on", so
+    # only the between-chunk check can adopt -- and the final result is then
+    # never built.
+    real_stop = worker._should_stop_search
+    waited = threading.Event()
+    builds: list[int] = []
+    real_build = worker._build_final_search_result
+
+    def stop_after_the_helper(**kwargs: Any) -> Any:
+        if held.release.is_set() and not waited.is_set():
+            assert _wait_for(lambda: len(held.returned) == 1)
+            time.sleep(0.02)
+            waited.set()
+            return None
+        return real_stop(**kwargs)
+
+    def counting_build(*args: Any, **kwargs: Any) -> Any:
+        builds.append(1)
+        return real_build(*args, **kwargs)
+
+    monkeypatch.setattr(worker, "_should_stop_search", stop_after_the_helper)
+    monkeypatch.setattr(worker, "_build_final_search_result", counting_build)
+    try:
+        held.hold.set()
+        engine.dispatch(parse_command(f"position fen {_KRK}"))
+        engine.dispatch(parse_command("go movetime 4000"))
+        assert _wait_for(lambda: "outcome=timeout" in capture.text(), timeout=5.0)
+        released = time.monotonic()
+        held.release.set()
+        assert capture.wait_bestmoves(1, timeout=5.0)
+        took = time.monotonic() - released
+        assert "outcome=adopted" in capture.text()
+        assert took < 1.0, took
+        assert builds == [], "adopted by the final check, not between chunks"
+    finally:
+        held.release.set()
+        engine.close()
+
+
+def test_an_answer_landing_after_the_last_chunk_is_adopted_before_the_result(
+    capture, held, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The last check runs just before the search's result goes out: a probe
+    that returns while the final result is being built is still adopted."""
+    engine, worker = _engine(move_overhead_ms=0)
+    monkeypatch.setattr(worker, "fastest_min_chunk_ms", lambda: 1000.0)
+    real_build = worker._build_final_search_result
+
+    def build_then_release(*args: Any, **kwargs: Any) -> Any:
+        result = real_build(*args, **kwargs)
+        held.release.set()
+        assert _wait_for(lambda: len(held.returned) == 1)
+        time.sleep(0.02)  # the helper's record is filled just after its C call returns
+        return result
+
+    monkeypatch.setattr(worker, "_build_final_search_result", build_then_release)
+    want = None
+    try:
+        held.hold.set()
+        engine.dispatch(parse_command(f"position fen {_KRK}"))
+        _go(engine, "go movetime 400")
+        want_line = [ln for ln in capture.text().splitlines() if ln.startswith(_LINE + "outcome=adopted ")]
+        assert len(want_line) == 1, capture.text()
+        want = want_line[0].split("move=")[1]
+        assert capture.wait_bestmoves(1), capture.text()
+        assert capture.bestmoves()[-1] == want
+    finally:
+        held.release.set()
+        engine.close()
+
+
+def test_another_roots_probe_is_never_adopted(capture, held, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The record answers only its own root: a KRvK probe given up by one go,
+    whose answer is in its record when the NEXT go (KQvK) searches, is not
+    adopted there."""
+    engine, worker = _engine(move_overhead_ms=0)
+    monkeypatch.setattr(worker, "fastest_min_chunk_ms", lambda: 1000.0)
+    try:
+        held.hold.set()
+        engine.dispatch(parse_command(f"position fen {_KRK}"))
+        _go(engine, "go movetime 200")  # gave up; the probe stays held past the bestmove
+        assert len(capture.bestmoves()) == 1
+        engine.dispatch(parse_command(f"position fen {_KQK}"))
+        # Without its own shortcut call the next go cannot replace the record:
+        # only adoption's key check keeps the KRvK answer out.
+        monkeypatch.setattr(worker, "_tb_root", None)
+        held.release.set()  # the KRvK answer is in its record before the next go starts
+        assert _wait_for(lambda: len(held.returned) == 1)
+        time.sleep(0.02)
+        n0 = len(capture.text().splitlines())
+        engine.dispatch(parse_command("go movetime 600"))
+        assert capture.wait_bestmoves(2)
+        thread = engine._search_thread
+        if thread is not None:
+            thread.join(5)
+        lines = capture.text().splitlines()[n0:]
+    finally:
+        held.release.set()
+        engine.close()
+    assert not [ln for ln in lines if "outcome=adopted" in ln], lines
+    best = next(ln for ln in lines if ln.startswith("bestmove ")).split()[1]
+    assert chess.Move.from_uci(best) in chess.Board(_KQK).legal_moves
