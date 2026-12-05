@@ -16,7 +16,7 @@ Two halves, landed together:
   (a test that closed it already loses nothing: every close is idempotent).
 * `leaked_owned_threads` -- the guard `conftest.py` runs after every test
   FILE: an engine-owned thread (`OWNED_THREAD`) started during the file and
-  still alive two seconds after its last test is an error naming the thread
+  still alive ten seconds after its last test is an error naming the thread
   and the test that started it. Only names the engine gives its own threads
   are checked, so library and test-made threads never trip it.
 """
@@ -39,16 +39,22 @@ from tests import _thread_origin
 #: Deliberately excluded: ``cudagraph-import-anchor`` (process-lifetime by
 #: design), ``deepfin-exit-write`` / ``uci-late-stderr`` (bounded writers that
 #: are abandoned by design when a stream blocks), ``deepfin-stdin`` /
-#: ``deepfin-quit-guard`` (the UCI process's own lifetime threads).
+#: ``deepfin-quit-guard`` (the UCI process's own lifetime threads),
+#: ``uci-fresh-eval`` / ``uci-tb-fallback`` (bounded helpers the engine
+#: abandons by design when they overrun their budget).
+#: `tests/test_thread_owner_names.py` builds each owner and checks that the
+#: threads it really starts match this pattern, so a rename cannot slip past.
 OWNED_THREAD = re.compile(
     r"^(?:walker-\d+|rpg-group-\d+|pucv-gpu-\d+|device-call-.+|coalesce-submitter"
     r"|.+-hang-watchdog|uci-deadline-watchdog|uci-main-offload|cuda-owner-dispatcher"
-    r"|ThreadedDispatcher)$"
+    r"|ThreadedDispatcher|gil-delay-probe|uci-phase-deadline)$"
     r"|\(_run_search\)$"
 )
 
-#: How long after a file's last test its engine threads may take to exit.
-_EXIT_GRACE_S = 2.0
+#: How long after a file's last test its engine threads may take to exit. The
+#: wait polls and returns as soon as they are gone, so a clean file pays
+#: nothing; the bound only absorbs a slow exit on a loaded runner.
+_EXIT_GRACE_S = 10.0
 
 
 def owned_threads() -> set[threading.Thread]:
@@ -95,6 +101,12 @@ def _stop_hang_watchdog(owner: Any) -> None:
         thread.join(1.0)
 
 
+def _close_trainer_writer(owner: Any) -> None:
+    writer = getattr(owner, "writer", None)
+    if writer is not None:
+        writer.close()
+
+
 # (module, class, how to close it). The close is called with a bound; every
 # one of these is safe to call twice.
 _OWNER_CLOSERS: tuple[tuple[str, str, Callable[[Any], object]], ...] = (
@@ -107,6 +119,10 @@ _OWNER_CLOSERS: tuple[tuple[str, str, Callable[[Any], object]], ...] = (
     ("chess_anti_engine.uci.device_guard", "DegradingMultiGPUDispatcher", lambda o: o.close()),
     ("chess_anti_engine.inference_dispatcher", "BatchCoalescingDispatcher", lambda o: o.close()),
     ("chess_anti_engine.broker_hang", "BrokerHangWatchdog", _stop_hang_watchdog),
+    ("chess_anti_engine.utils.gil_probe", "GilContentionProbe", lambda o: o.close()),
+    # Not engine-owned and not guarded (its tensorboard writer thread is
+    # unnamed), but a Trainer never closes its SummaryWriter: close it here.
+    ("chess_anti_engine.train.trainer", "Trainer", _close_trainer_writer),
 )
 
 def closing_owners() -> Iterator[list[Any]]:

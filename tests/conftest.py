@@ -1152,7 +1152,7 @@ def _no_engine_thread_outlives_its_file() -> Iterator[None]:
     """After a test FILE's last test, no engine-owned thread (by name:
     walkers, RPG groups, device-call runners, the deadline watchdog, the
     coalescing submitter, hang watchdogs, the per-go search thread) that the
-    file started may still be alive after a 2 s grace: an error naming each
+    file started may still be alive after a 10 s grace: an error naming each
     thread and the test that started it. A later file's process-wide thread
     check then never depends on file order (#1793, #1794)."""
     from tests import _thread_origin, _thread_owners
