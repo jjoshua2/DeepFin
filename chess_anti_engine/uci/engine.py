@@ -1975,6 +1975,9 @@ class Engine:
                     _println(f"info string root-policy fallback unavailable: {exc!r}")
                 candidate = None
             if isinstance(candidate, str) and _is_playable_fallback(board, candidate, searchmoves):
+                if source != "root_policy" and self._tb_screen_refutes(board, candidate):
+                    continue  # a tree move the give-up screen shows dropping the class (#1795)
+                self._note_tb_screen(board, source, candidate)
                 return candidate, source
         # One forward pass on THIS board, no search, beats a square-order move.
         if fresh_eval is not None:
@@ -1982,6 +1985,32 @@ class Engine:
             if isinstance(fresh, str) and _is_playable_fallback(board, fresh, searchmoves):
                 return fresh, "fresh_root_eval"
         return _legal_fallback_move(board, searchmoves), "first_legal"
+
+    def _tb_screen_refutes(self, board: chess.Board, move: str) -> bool:
+        """True when the worker's give-up screen (`tb_screen`, #1795) has
+        shown ``move`` to drop ``board``'s tablebase class."""
+        refutes = getattr(self._worker, "tb_screen_refutes", None)
+        if not callable(refutes):
+            return False
+        try:
+            return refutes(board, move) is True
+        except Exception:
+            return False
+
+    def _note_tb_screen(self, board: chess.Board, source: str, move: str) -> None:
+        """Under `debug on`, the give-up screen's state beside an unsearched
+        answer it could have shaped (`SearchWorker.tb_screen_note`)."""
+        if not uci_debug_enabled():
+            return
+        note = getattr(self._worker, "tb_screen_note", None)
+        if not callable(note):
+            return
+        try:
+            text = note(board)
+        except Exception:
+            return
+        if isinstance(text, str):
+            _println(f"info string debug: tb_screen {text} source={source} move={move}")
 
     def _board_tier_move(
         self, board: chess.Board, searchmoves: tuple[str, ...], *, tb_timeout_s: float | None,

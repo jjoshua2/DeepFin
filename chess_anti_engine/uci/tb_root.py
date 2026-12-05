@@ -69,6 +69,7 @@ from chess_anti_engine.tablebase import (
     _rule50_dtz_key,
     _wdl_adjusted_for_rule50,
     is_tb_eligible,
+    rule50_leaf_status,
 )
 from chess_anti_engine.tb import _tb_ext
 
@@ -501,6 +502,41 @@ class RootTablebase:
         if rows is None:
             return None
         return {uci: int(dtz) for uci, dtz, _rank, _score in rows}
+
+    def rule50_status(self, board: chess.Board) -> int | None:
+        """``board``'s class from its side to move: +1 win, -1 loss, 2 draw,
+        None unknown (not covered, refused, or exactly on the 50-move edge).
+        One WDL look-up plus, for a decisive one at a positive clock, one DTZ
+        (`tablebase.rule50_leaf_status`, the leaf's boundary); WDL only when
+        `Syzygy50MoveRule` is off. Not the root mutex: the C probes take only
+        the shared table lock, so this runs beside a root probe in flight (the
+        give-up screen, `tb_screen`, #1795). Raises `RootTablebaseError` if
+        the table set changed."""
+        self._require_current()
+        if not is_tb_eligible(board) or chess.popcount(board.occupied) > self.tables.largest:
+            return None
+        fen = board.fen()
+        try:
+            wdl = _tb_ext.probe_wdl_fen(fen)
+        except ValueError:
+            return None
+        if wdl is None:
+            return None
+        wdl = int(wdl)
+        if not self.rule50:
+            status: int | None = 2 if wdl == 0 else (1 if wdl > 0 else -1)
+        else:
+
+            def dtz() -> int | None:
+                try:
+                    value = _tb_ext.probe_dtz_fen(fen)
+                except ValueError:
+                    return None
+                return None if value is None else int(value)
+
+            status = rule50_leaf_status(wdl, board.halfmove_clock, dtz)
+        self._require_current()
+        return status
 
     def could_answer(self, board: chess.Board) -> bool:
         """`move_dtz`'s position checks, without probing: the root is one the

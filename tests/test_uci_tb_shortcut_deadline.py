@@ -1022,3 +1022,153 @@ def test_each_table_consumer_change_drops_the_kept_answer_on_its_own(capture, he
     finally:
         held.release.set()
         engine.close()
+
+
+# -- the give-up screen (#1795's acceptance cell, R1) --------------------------------
+#
+# The cell's C1 root `4kB2/8/2K1P3/8/2Bb4/8/8/8 w - - 2 78` lost its win three
+# times out of three: the cold probe ran 44-52 ms from its start, the watchdog
+# answered at 42 ms of `go movetime 50` from the root policy, and its top move
+# (e6e7) draws. Here the probe is held, as the cold read sat in C, and the root
+# policy's top moves hang the rook.
+
+_HANG = "8/8/8/8/3k4/8/8/K1R5 w - - 0 1"    # white wins; Rc3 / Rc4 / Rc5 hang the rook
+_HANGS = {"c1c3", "c1c4", "c1c5"}
+
+
+def _rook_hanging_policy(board: chess.Board) -> Any:
+    """A `_root_policy_move` stand-in whose prior ranks the rook-hanging
+    moves first (the tiny net's prior is arbitrary)."""
+    from chess_anti_engine.moves import move_to_index
+
+    prefer = ["c1c3", "c1c4", "c1c5"] + [m.uci() for m in board.legal_moves]
+
+    def policy(b: chess.Board, allowed: set[int] | None) -> chess.Move | None:
+        for uci in prefer:
+            move = chess.Move.from_uci(uci)
+            if move in b.legal_moves and (allowed is None or int(move_to_index(move, b)) in allowed):
+                return move
+        return None
+
+    return policy
+
+
+def _give_up(worker: SearchWorker, fen: str) -> Any:
+    short = worker._try_tb_shortcut(chess.Board(fen), Deadline(20), None, include_ponder=False,
+                                    stop_event=threading.Event())
+    assert short is None  # the held probe was given up on
+    screen = worker._tb_screen
+    assert screen is not None
+    assert screen.done.wait(5)
+    return screen
+
+
+def test_the_give_up_screen_keeps_the_root_policy_off_a_drawing_move(held, monkeypatch) -> None:
+    """The watchdog's root-policy answer, while the root probe is still held,
+    never plays a move the screen shows dropping the win, and plays one it
+    shows keeping it -- without waiting for the probe (R3)."""
+    engine, worker = _engine()
+    try:
+        held.hold.set()
+        screen = _give_up(worker, _HANG)
+        assert held.returned == []  # the root probe is still in C
+        assert screen.root_status == 1
+        assert screen.refuted >= _HANGS
+        monkeypatch.setattr(worker, "_root_policy_move", _rook_hanging_policy(chess.Board(_HANG)))
+        started = time.monotonic()
+        move = worker.root_policy_bestmove(chess.Board(_HANG))
+        assert time.monotonic() - started < 0.5
+    finally:
+        held.release.set()
+        engine.close()
+    assert move not in _HANGS
+    assert _child_wdl(_HANG, move) == -2, move
+
+
+def _expected_classes(fen: str) -> tuple[set[str], set[str]]:
+    """(keeping, refuted) children by python-chess's own probe on the fixture,
+    on the leaf's rule-50 boundary."""
+    from chess_anti_engine.tablebase import rule50_leaf_status
+
+    board = chess.Board(fen)
+    with chess.syzygy.open_tablebase(str(FIXTURE)) as tb:
+        def status(b: chess.Board) -> int | None:
+            if b.is_checkmate():
+                return -1
+            if b.is_stalemate() or b.is_insufficient_material():
+                return 2
+            return rule50_leaf_status(tb.probe_wdl(b), b.halfmove_clock, lambda: tb.probe_dtz(b))
+
+        root = status(board)
+        keeping, refuted = set(), set()
+        if root not in (1, 2):
+            return keeping, refuted  # a lost or unknown root is not screened
+        for move in board.legal_moves:
+            child = board.copy()
+            child.push(move)
+            st = status(child)
+            if st is None:
+                continue
+            keep = st == -1 if root == 1 else st != 1
+            (keeping if keep else refuted).add(move.uci())
+    return keeping, refuted
+
+
+@pytest.mark.parametrize("fen", [_HANG, _KRK, _KQK, "4k3/8/4K3/4P3/8/8/8/8 b - - 0 1",
+                                 "8/8/8/3k4/8/8/3P4/3K4 b - - 0 1",
+                                 "8/8/8/4k3/8/8/3K4/3R4 w - - 90 60"])  # a rule-50 draw: DTZ decides
+def test_the_screen_classifies_every_child_as_python_chess_does(held, fen: str) -> None:
+    engine, worker = _engine()
+    try:
+        held.hold.set()
+        screen = _give_up(worker, fen)
+    finally:
+        held.release.set()
+        engine.close()
+    keeping, refuted = _expected_classes(fen)
+    assert set(screen.keeping) == keeping
+    assert screen.refuted == refuted
+
+
+def test_a_tree_answer_the_screen_refutes_gives_way(capture, held, monkeypatch) -> None:
+    """The unsearched tiers skip a tree move the screen shows dropping the
+    class; the root policy, restricted, answers instead."""
+    engine, worker = _engine()
+    board = chess.Board(_HANG)
+    try:
+        held.hold.set()
+        _give_up(worker, _HANG)
+        monkeypatch.setattr(worker, "tree_root_bestmove", lambda *_a, **_k: "c1c3")
+        monkeypatch.setattr(worker, "_root_policy_move", _rook_hanging_policy(board))
+        move, source = engine._unsearched_move(board, (), tb_timeout_s=0.0, live_tree=True, fresh_eval=None)
+        lines = capture.text().splitlines()
+    finally:
+        held.release.set()
+        engine.close()
+    assert source == "root_policy", (move, source)
+    assert move not in _HANGS
+    assert _child_wdl(_HANG, move) == -2
+    notes = [ln for ln in lines if ln.startswith("info string debug: tb_screen ")]
+    assert notes, lines
+    assert "root=1" in notes[-1]
+    assert f"move={move}" in notes[-1]
+
+
+def test_the_screen_is_dropped_with_the_tables_and_for_another_root(held) -> None:
+    engine, worker = _engine()
+    try:
+        held.hold.set()
+        first = _give_up(worker, _HANG)
+        worker.drop_tb_answers()
+        assert worker._tb_screen is None
+        assert first._cancel.is_set()
+        assert not worker.tb_screen_refutes(chess.Board(_HANG), "c1c3")
+        first = _give_up(worker, _HANG)
+        second = _give_up(worker, _KQK)
+        assert second is not first
+        assert first._cancel.is_set()  # another root: its helper is told to end
+        assert worker._tb_screen is second
+        assert not worker.tb_screen_refutes(chess.Board(_HANG), "c1c3")
+    finally:
+        held.release.set()
+        engine.close()

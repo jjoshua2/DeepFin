@@ -248,6 +248,25 @@ Fathom's tables are process-global, so `_tb_ext` is a process-wide singleton:
   dropped whenever the tables or the rule change (`SyzygyPath`,
   `Syzygy50MoveRule`, a stale C set) and at `ucinewgame`; the record's key
   also carries a table epoch bumped at each of them.
+- A shortcut that gives up (or finds another root's probe pending, or no time
+  left) starts the root's **give-up screen** (`uci/tb_screen.py`, #1795's
+  acceptance cell). The screen is a helper that reads the root's rule-50
+  class, then its children's one at a time, in the net's prior order once the
+  root eval is cached. Each read is one `probe_wdl_fen`, plus one
+  `probe_dtz_fen` for a decisive answer at a positive clock (the leaf's
+  boundary). Those take only the shared table lock, never the root mutex, so
+  the screen runs beside the probe it shadows.
+  The unsearched answers (the watchdog, busy and failed-search tiers) never
+  play a move it shows dropping the class. The root-policy tier plays the
+  best-prior move it shows keeping the class, when it knows one. Nothing
+  waits on the screen: it only narrows what those tiers may play. Under
+  `debug on` such an answer is preceded by `debug: tb_screen root=…
+  keeping=… refuted=… done=… age_ms=… source=… move=…`.
+  Why: on the cell's cold C1 root (`4kB2/8/2K1P3/8/2Bb4/8/8/8 w - - 2 78`) the
+  probe returned 44-52 ms after it started, against the watchdog's 42 ms of a
+  `go movetime 50`. The root policy's top move drew, 3 times out of 3. No
+  wait inside the movetime holds both: one of the three probes returned past
+  50 ms.
 - `probe_wdl_batch` compares the caller's `generation` with the loaded one
   under the same shared lock as its probes, and `init()`/`free()` bump the
   generation under the exclusive lock. A caller therefore can neither probe

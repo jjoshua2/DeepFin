@@ -15,7 +15,7 @@ import itertools
 import threading
 from dataclasses import dataclass
 import collections
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any, Protocol, cast
 
 import chess
@@ -82,6 +82,7 @@ from .score import q_to_cp
 from .stderr_note import stderr_note
 from .tb_leaf import CLeafProbe
 from .tb_probe_gate import TbProbeGate
+from .tb_screen import TbScreen
 from .tb_root import (
     RootProbeStats,
     RootTablebase,
@@ -913,6 +914,10 @@ class SearchWorker:
         # its gate over (`set_tb_probe_gate`); a bare worker has its own.
         self._tb_gate = TbProbeGate()
         self._tb_inflight: _TbInflight | None = None
+        # The give-up screen of the last root whose bounded shortcut gave up
+        # (`tb_screen`, #1795): which moves keep its tablebase class, for the
+        # unsearched answers (`root_policy_bestmove`, `tb_screen_refutes`).
+        self._tb_screen: TbScreen | None = None
         # Bumped whenever what a root probe would answer may change (a table
         # consumer installed, replaced or cleared: `SyzygyPath`,
         # `Syzygy50MoveRule`, a stale C set) and at `ucinewgame`; part of the
@@ -2687,6 +2692,10 @@ class SearchWorker:
         be adopted or reused by a later go."""
         self._tb_epoch += 1
         self._tb_inflight = None
+        screen = self._tb_screen
+        self._tb_screen = None  # its classes came from the old tables / rule
+        if screen is not None:
+            screen.cancel()
 
     def set_tb_probe_gate(self, gate: TbProbeGate) -> None:
         """Share the engine's root-probe reservation (`tb_probe_gate`): the
@@ -3002,6 +3011,10 @@ class SearchWorker:
         if bounded:
             # Only this root's own probe may ever be adopted or reused.
             self._tb_inflight = previous if previous is not None and previous.key == key else None
+            screen = self._tb_screen
+            if screen is not None and screen.key != board.fen():
+                screen.cancel()  # another root: its helper ends after its current look-up
+                self._tb_screen = None
         if bounded and not tb_root.could_answer(board):
             return None  # never sent to C: no helper, no line
         probe_board = board.copy() if bounded else board
@@ -3089,6 +3102,11 @@ class SearchWorker:
                 outcome = "disabled"
                 raise
             finally:
+                if bounded and (gave_up or outcome in ("no_time", "skipped_pending")):
+                    # No table answer for this go: the give-up screen (#1795)
+                    # for the unsearched answers. It takes no root mutex, so
+                    # it also runs behind another root's pending probe.
+                    self._start_tb_screen(board, tb_root)
                 if stats is None and not gave_up and outcome not in ("reused", "none"):
                     # The probe raised (its numbers never came back as a value),
                     # on this thread or a helper that has returned.
@@ -3119,6 +3137,50 @@ class SearchWorker:
             return None
         self._emit_tb_answer_info(info_cb, board, short, deadline, allowed_root_indices)
         return short
+
+    def _start_tb_screen(self, board: chess.Board, tb_root: RootTablebase) -> None:
+        """Start this root's give-up screen (`tb_screen`, #1795) unless one
+        for it is already running or done. Never raises: the screen is a
+        safety net for the unsearched answers, not part of the search."""
+        screen = self._tb_screen
+        if screen is not None and screen.key == board.fen():
+            return
+        try:
+            self._tb_screen = TbScreen(board, tb_root, self._prior_order).start()
+        except Exception:
+            _log.debug("tablebase screen not started", exc_info=True)
+            self._tb_screen = None
+
+    def _prior_order(self, board: chess.Board, moves: Sequence[chess.Move]) -> list[chess.Move] | None:
+        """``moves`` by the cached root prior, best first, or None before the
+        root eval of ``board`` is cached (the screen asks again later)."""
+        logits = self._root_pol_logits
+        if logits is None or self._root_pol_key != board.fen():
+            return None
+        row = np.asarray(
+            _policy_logits_to_full(np.asarray(logits, dtype=np.float32), cfg=self._cfg),
+            dtype=np.float32,
+        ).reshape(-1)
+
+        def prior(move: chess.Move) -> float:
+            idx = int(move_to_index(move, board))
+            return float(row[idx]) if 0 <= idx < row.size else -np.inf
+
+        return sorted(moves, key=prior, reverse=True)
+
+    def tb_screen_refutes(self, board: chess.Board, move: str) -> bool:
+        """True when the give-up screen of ``board`` has shown ``move`` to
+        drop the root's tablebase class (`TbScreen.refutes`)."""
+        screen = self._tb_screen
+        return screen is not None and screen.refutes(board, move)
+
+    def tb_screen_note(self, board: chess.Board) -> str | None:
+        """The screen's state for a `debug on` line, or None (no screen of
+        ``board``)."""
+        screen = self._tb_screen
+        if screen is None or screen.key != board.fen():
+            return None
+        return screen.describe()
 
     def _emit_tb_answer_info(
         self, info_cb: InfoCallback | None, board: chess.Board, short: SearchResult,
@@ -3439,6 +3501,15 @@ class SearchWorker:
         allowed = _allowed_root_indices(board, searchmoves)
         if allowed is not None and not allowed:
             return None
+        screen = self._tb_screen
+        if screen is not None and screen.key == board.fen():
+            # The give-up screen (#1795): never a move it has shown to drop
+            # the root's tablebase class; one it has shown to keep it, if any.
+            legal = [m.uci() for m in board.legal_moves
+                     if allowed is None or int(move_to_index(m, board)) in allowed]
+            kept, why = screen.restrict(board, legal)
+            if why != "none":
+                allowed = {int(move_to_index(chess.Move.from_uci(u), board)) for u in kept}
         move = self._unsearched_root_move(board, allowed)
         return move.uci() if move is not None else None
 
