@@ -466,7 +466,9 @@ class _ChunkRecord:
     ``started`` / ``ended``: ``time.monotonic()`` seconds around
     `_run_one_chunk`; ``requested``: the sims it was launched with (after every
     cap); ``completed``: the sims it reported; ``pred_ms``: the chunk-time
-    model's price for ``requested`` at launch (None: no model yet).
+    model's price for ``requested`` at launch (None: no model yet);
+    ``raised``: the chunk exited by an exception (the go answers from its
+    fallback), shown as ``done=raised``.
     """
 
     started: float
@@ -474,12 +476,14 @@ class _ChunkRecord:
     requested: int
     completed: int
     pred_ms: float | None
+    raised: bool = False
 
 
 def _chunk_field(rec: _ChunkRecord, origin: float) -> str:
     """``req/done/start_ms/ms/pred_ms`` (times from the go's clock origin)."""
     pred = "none" if rec.pred_ms is None else f"{rec.pred_ms:.1f}"
-    return (f"{rec.requested}/{rec.completed}/{(rec.started - origin) * 1000.0:.1f}/"
+    done = "raised" if rec.raised else rec.completed
+    return (f"{rec.requested}/{done}/{(rec.started - origin) * 1000.0:.1f}/"
             f"{(rec.ended - rec.started) * 1000.0:.1f}/{pred}")
 
 
@@ -5230,6 +5234,10 @@ class SearchWorker:
                 # abort or a proven-value PV. Continue within the original cap.
                 continue
             except BaseException:
+                if chunk_log is not None:  # the go answers from its fallback (Codex P2 on #1801)
+                    chunk_log.append(_ChunkRecord(_chunk_t0, time.monotonic(), int(chunk), 0,
+                                                  _chunk_pred_ms, raised=True),
+                                     restricted=_chunk_restricted)
                 if mate_hunt is not None:
                     self._park_mate_hunt(board, mate_hunt)  # never leave a group root behind
                 raise

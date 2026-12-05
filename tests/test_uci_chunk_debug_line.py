@@ -441,3 +441,37 @@ def test_a_shortcut_search_never_reports_the_previous_searchs_reason() -> None:
         worker.close()
     assert f["n"] == "0"
     assert f["reason"] == "none"
+
+
+class _RaisesAfterRoot(_SlowAfterRoot):
+    """The root evaluation succeeds; the first chunk's batch sleeps, then raises."""
+
+    def evaluate_encoded(
+        self, x: np.ndarray, relations: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        if self.calls >= 1:
+            time.sleep(self.delay_s)
+            raise RuntimeError("evaluator failed mid-chunk")
+        return super().evaluate_encoded(x, relations)
+
+
+def test_a_chunk_that_raises_is_recorded() -> None:
+    """Codex P2 on #1801 (6d91905f8): a chunk that exits by an exception (the
+    engine answers from its fallback) stays in the line, marked done=raised,
+    and is the one named at the deadline it spanned."""
+    worker = _worker(_RaisesAfterRoot(0.040), chunk=32)
+    try:
+        set_uci_debug(True)
+        with pytest.raises(RuntimeError, match="mid-chunk"):
+            worker.run(chess.Board(), stop_event=threading.Event(),
+                       deadline=Deadline(20), max_nodes=None, optimum_ms=None)
+        f = _fields(worker.take_chunk_debug_line() or "")
+    finally:
+        worker.close()
+    assert f["n"] == "1"
+    req, done, start, ms, _pred = f["last"].split("/")
+    assert done == "raised"
+    assert int(req) > 0
+    assert float(ms) >= 40.0
+    assert float(start) <= 20.0 < float(start) + float(ms)
+    assert f["at_deadline"] == f["last"] == f["all"] == f["longest"]
