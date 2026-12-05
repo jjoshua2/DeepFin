@@ -11,6 +11,7 @@ and makes the v2 multi-GPU swap a local change.
 from __future__ import annotations
 
 import dataclasses
+import itertools
 import select
 import sys
 import threading
@@ -458,6 +459,26 @@ class InfoCallback(Protocol):
         ...
 
 
+_TOPOLOGY_SERIAL_ATTR = "_cae_topology_serial"
+_TOPOLOGY_SERIALS = itertools.count(1)
+
+
+def _topology_serial(obj: object) -> object:
+    """A key for ``obj`` that a later object never shares: a serial stamped on
+    it the first time it is seen. ``id()`` (tagged) for an object that cannot
+    carry an attribute; 0 for None."""
+    if obj is None:
+        return 0
+    try:
+        serial = vars(obj).get(_TOPOLOGY_SERIAL_ATTR)
+        if serial is None:
+            serial = next(_TOPOLOGY_SERIALS)
+            setattr(obj, _TOPOLOGY_SERIAL_ATTR, serial)
+        return serial
+    except (TypeError, AttributeError):
+        return ("id", id(obj))
+
+
 def _pucv_stats_string(
     stats: MultiGpuPucvStats | None,
     *,
@@ -738,6 +759,8 @@ class SearchWorker:
   # Why the last `run()` stopped (`_should_stop_search` reason, or "tree_bytes"
   # from the shared-tree headroom check); None = budget/abort/early return.
         self.last_stop_reason: str | None = None
+        # The path the last chunk ran on (`_run_one_chunk`), for the price key.
+        self._last_chunk_route: str | None = None
         # ``(elapsed_ms, nodes)`` when the last `run` first saw its root proven,
         # or None (#1747: what a proven root still costs the clock).
         self.root_proven_at: tuple[int, int] | None = None
@@ -1820,20 +1843,35 @@ class SearchWorker:
         self._batch_mean_ms += delta / self._batch_n
         self._batch_m2_ms += delta * (dt_ms - self._batch_mean_ms)
 
-    def _chunk_rate_topology(self) -> tuple[int, ...]:
+    def _chunk_rate_topology(self) -> tuple[object, ...]:
         """Identity of what a chunk runs on: the evaluator and every search
         helper. A rate measured on one topology says nothing about another
         (a rebuilt evaluator, a PUCV chunker, a multi-GPU pool), nor on the same
         pool after one of its devices failed (the count of dropped devices is
-        part of the key, so the rate and the overrun bound start over)."""
+        part of the key, so the rate and the overrun bound start over).
+
+        Each member is keyed by a serial stamped on the object the first time
+        it is seen (`_topology_serial`), not by ``id()``: a replacement
+        evaluator allocated at a freed one's address would otherwise inherit
+        the old price."""
         try:
             failed = len(self.failed_pool_devices())
         except Exception:
             failed = 0
         return (*(
-            id(getattr(self, name, None))
+            _topology_serial(getattr(self, name, None))
             for name in ("_evaluator", "_pucv", "_pucv_pool", "_rpg_pool")
         ), failed)
+
+    def _installed_chunk_route(self) -> str:
+        """The path an unrestricted chunk runs on (`_run_one_chunk`'s order)."""
+        if getattr(self, "_rpg_pool", None) is not None:
+            return "rpg"
+        if getattr(self, "_pucv_pool", None) is not None:
+            return "pucv_pool"
+        if getattr(self, "_pucv", None) is not None:
+            return "pucv"
+        return "classic"
 
     def _note_chunk_time(self, completed: int, dt_ms: float) -> None:
         """Fold one completed chunk into the chunk-time model of the current
@@ -3449,6 +3487,9 @@ class SearchWorker:
             # Beside a live multi-GPU pool the primary is one device among
             # several: ``_run_restricted_chunk_beside_pool`` keeps the
             # restriction when it fails, rerunning on the pool's devices.
+            # Either way the chunk is a classic one, whatever is installed:
+            # its time must not price the installed path (#1791 edge).
+            self._last_chunk_route = "classic"
             if self._rows_source() is not None:
                 return self._run_restricted_chunk_beside_pool(
                     chunk, board, tb_probe, allowed_root_indices,
@@ -3465,6 +3506,9 @@ class SearchWorker:
             )
             return value, self._root_visits_added(visits_before)
         tb_args = () if tb_probe is None else (tb_probe,)
+        # The installed path runs it (an RPG chunk that fails over re-enters
+        # below and records the classic route it then took).
+        self._last_chunk_route = self._installed_chunk_route()
         if self._rpg_pool is not None:
             try:
                 return self._run_rpg_chunk(chunk, stop_event, *tb_args)
@@ -5073,8 +5117,13 @@ class SearchWorker:
             if int(completed) > 0:
                 _chunk_ms = (time.monotonic() - _chunk_t0) * 1000.0
                 self._record_batch_ms(_chunk_ms)
-                self._note_chunk_overrun(int(completed), _chunk_ms)  # judged first,
-                self._note_chunk_time(int(completed), _chunk_ms)  # then folded in
+                # The price is the installed path's (#1791 edge): a chunk
+                # that ran elsewhere -- a `searchmoves` chunk on the classic
+                # path beside a pucv chunker or a pool -- is neither judged
+                # against nor folded into it.
+                if getattr(self, "_last_chunk_route", None) == self._installed_chunk_route():
+                    self._note_chunk_overrun(int(completed), _chunk_ms)  # judged first,
+                    self._note_chunk_time(int(completed), _chunk_ms)  # then folded in
                 self._snapshot_reply_book(board)
   # Count the sims actually completed, not the requested chunk: a pool chunk
   # cut short by stop_event would otherwise inflate reported nodes AND the nps
