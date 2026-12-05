@@ -18,23 +18,34 @@ the probe (the first trained generation's held-out rows), ``value_row_choice``
 -- then treats the identical game identically. Each source's held-out split is
 therefore exactly the games it held out in its own generation, and an identical
 game can never be trained on from one source while held out from another. The
-union records how many ids occur in more than one source.
+union records how many ids occur in more than one source; their copies are KEPT
+(each copy's stored targets are its own source's search, under its own rule),
+which is a counted exception to "each game's rows once" -- dropping them would
+mean rewriting sealed shard bytes, which nothing here does.
 
-What it refuses. A source that is not sealed, is a reference or a union, no
+What it refuses. Any generation but 1 (the copied generation-0 model is the
+actor only for generation-1 rows). A source that is not sealed, is a reference or a union, no
 longer matches its sealed sha256s, or whose evaluator cap could absorb leaves;
 sources whose generation-0 models, actors (the collect's ``checkpoint``) or
 TRAIN openings differ (each source must have been played by the same start
 model, so an arm's generation-``g - 1`` check holds for every row); settings
-that differ outside ``UNION_MAY_DIFFER`` (and execution-only fields); and any
+that differ outside ``UNION_MAY_DIFFER`` (and execution-only fields), after the
+explicit legacy normalisation ``SETTINGS_ADDED_SINCE``; realised dataclass fields
+that differ outside ``DATACLASS_MAY_DIFFER`` (after ``DATACLASS_ADDED_SINCE``); and any
 mix of draw-rule sets the caller did not name EXACTLY in ``accept_rules``
 ("<repetition_draw>+<draw_rule>" per set). There is no blanket allow.
 
 What it records (``manifest["union"]``): every source's run / collect /
 manifest sha256 / shard digest / shard range / rule set / rows and games, the
 accepted rule sets, every differing collect setting and dataclass field with
-each source's value, and the shared game ids. ``config`` is the FIRST source's
-(the primary); ``reference.settings_diff`` exempts exactly the recorded
-differing keys, and only for an arm value that one of the sources used.
+each source's value, each source's games.jsonl line range, and the shared game
+ids. ``config`` is the FIRST source's (the primary); ``reference.settings_diff``
+exempts exactly the recorded differing keys, and only for an arm value that one
+of the sources used. ``stats`` are pooled (counts summed, draw / decisive rates
+recomputed, other keys only where every source agrees); each source's own stats
+are in ``union_source_stats``. The record travels into every reference collect
+of the union, and every reader that applies ONE draw rule to a collect's rows
+(``common.refuse_mixed_rule_collect``) refuses a mixed-rule union.
 """
 from __future__ import annotations
 
@@ -48,6 +59,7 @@ import numpy as np
 
 from chess_anti_engine.simple_rl.common import (
     COLLECT_REFERENCE,
+    UNION,
     input_ref,
     read_manifest,
     sha256_file,
@@ -56,13 +68,26 @@ from chess_anti_engine.simple_rl.common import (
 )
 from chess_anti_engine.utils.claimable_outcome import recorded_collect_draw_rule
 
-UNION = "union"
 RETARGET = "retarget"
 # Collect settings two pooled collects may differ in (recorded either way). Everything else must be equal:
 # a pool of collects made with other sims / topk / targets would be another experiment, not more rows.
-UNION_MAY_DIFFER = frozenset({"seed", "games", "repetition_draw", "draw_rule", "q_spread_floor"})
-# A collect sealed before a setting existed played at this value.
-SETTINGS_ADDED_SINCE = {"collect_procs": 1, "repetition_draw": "any_twofold"}
+# q_spread_floor is NOT here: it scales the stored completed-Q policy target.
+UNION_MAY_DIFFER = frozenset({"seed", "games", "repetition_draw", "draw_rule"})
+# A collect sealed before a setting existed played at this value (the explicit normalisation; tested):
+#   repetition_draw (#1581): the any-twofold rule; q_spread_floor (#1582): the fixed legacy epsilon 1e-8.
+SETTINGS_ADDED_SINCE = {"collect_procs": 1, "repetition_draw": "any_twofold", "q_spread_floor": 1e-8}
+# The same for the realised dataclasses (``config.dataclasses``): (class, field) -> the value an older collect ran.
+DATACLASS_ADDED_SINCE = {("search", "gumbel_repetition_draw"): "any_twofold",
+                         ("search", "gumbel_q_spread_floor"): 1e-8,
+                         ("game", "syzygy_rescore_mode"): "last_wdl"}   # rule_aware is opt-in (#1596)
+# Dataclass fields that may differ: the two rule mirrors and the opening list's own path (each source's starts.txt).
+DATACLASS_MAY_DIFFER = frozenset({("search", "gumbel_repetition_draw"), ("game", "draw_rule"),
+                                  ("opening", "opening_fen_list_path")})
+# stats.json: count keys that add across sources; rates recomputed from them; any other key is kept only when every
+# source has the same value (the per-source stats are in ``union_source_stats``).
+STATS_SUMMED = ("games", "rows", "draws", "white_wins", "black_wins", "mate_count", "cap_reached_games",
+                "unresolved_games", "buffer_full_flushes", "policy_rows", "root_stats_rows", "rows_without_root_stats",
+                "tb_policy_override_rows", "duplicate_game_ids")
 
 
 def _gen(run_dir: Path, g: int) -> Path:
@@ -73,6 +98,32 @@ def source_settings(manifest: dict[str, Any]) -> dict[str, Any]:
     have = {**SETTINGS_ADDED_SINCE, **dict(manifest.get("config", {}).get("settings", {}))}
     have["draw_rule"] = recorded_collect_draw_rule(have)
     return have
+
+
+def source_dataclasses(manifest: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    dcs = {c: dict(v) for c, v in (manifest.get("config", {}).get("dataclasses") or {}).items()}
+    for (c, f), legacy in DATACLASS_ADDED_SINCE.items():
+        if c in dcs and dcs[c].get(f) is None:
+            dcs[c][f] = legacy
+    return dcs
+
+
+def pooled_stats(stats: list[dict[str, Any]]) -> dict[str, Any]:
+    """Counts summed, decisive / draw rates recomputed from them, and only the keys every source agrees on."""
+    out: dict[str, Any] = {}
+    for k in sorted(set().union(*[set(s) for s in stats])):
+        vals = [s.get(k) for s in stats]
+        if k in STATS_SUMMED:
+            if all(isinstance(v, int) and not isinstance(v, bool) for v in vals):
+                out[k] = sum(vals)
+        elif all(json.dumps(v, sort_keys=True, default=str) == json.dumps(vals[0], sort_keys=True, default=str)
+                 for v in vals):
+            out[k] = copy.deepcopy(vals[0])
+    if isinstance(out.get("games"), int) and isinstance(out.get("draws"), int) and out["games"] > 0:
+        out["draw_rate"] = out["draws"] / out["games"]
+        out["decisive_rate"] = 1.0 - out["draw_rate"]
+    out["pooled_from_sources"] = len(stats)
+    return out
 
 
 def rule_set(manifest: dict[str, Any]) -> str:
@@ -137,6 +188,11 @@ def union_collects(*, source_run_dirs: list[Path], generation: int, out_run_dir:
     from chess_anti_engine.simple_rl.reference import EXECUTION_ONLY_SETTINGS
 
     accepted = parse_accept_rules(accept_rules)
+    if int(generation) != 1:
+        # Only generation-1 sources, played by their generation-0 model, are pooled: for g > 1 the actor is each
+        # source's generation g-1 model, which the union's copied generation 0 cannot stand in for.
+        raise ValueError(f"union: generation {generation} refused; only generation-1 collects (played by the "
+                         "sources' common generation-0 model) are pooled")
     runs = [Path(r).resolve() for r in source_run_dirs]
     out_run_dir = Path(out_run_dir)
     if len(runs) < 2:
@@ -174,9 +230,13 @@ def union_collects(*, source_run_dirs: list[Path], generation: int, out_run_dir:
         raise ValueError(f"union: the sources' collect settings differ in {bad} "
                          f"({ {k: settings_differ[k] for k in bad} }); only {sorted(UNION_MAY_DIFFER)} "
                          "(and execution-only fields) may differ between pooled collects")
-    dataclass_differ = {c: d for c in sorted(set().union(*[set(m["config"].get("dataclasses", {}))
-                                                            for m in manifests]))
-                        if (d := _differ([dict(m["config"].get("dataclasses", {}).get(c, {})) for m in manifests]))}
+    dcs = [source_dataclasses(m) for m in manifests]
+    dataclass_differ = {c: d for c in sorted(set().union(*[set(x) for x in dcs]))
+                        if (d := _differ([x.get(c, {}) for x in dcs]))}
+    bad_dc = sorted(f"{c}.{f}" for c, d in dataclass_differ.items() for f in d if (c, f) not in DATACLASS_MAY_DIFFER)
+    if bad_dc:
+        raise ValueError(f"union: the sources' realised dataclasses differ in {bad_dc}; only "
+                         f"{sorted(f'{c}.{f}' for c, f in DATACLASS_MAY_DIFFER)} may differ between pooled collects")
 
     tmp = out_run_dir.with_name(f".{out_run_dir.name}.partial")
     if tmp.exists():
@@ -189,11 +249,13 @@ def union_collects(*, source_run_dirs: list[Path], generation: int, out_run_dir:
         (out_collect / "shards").mkdir(parents=True)
         width = max(5, len(str(sum(len(generation_shards(src)) for src, _, _ in checked) - 1)))
         k = 0
+        lines_out = 0
         per_source: list[dict[str, Any]] = []
         ids: list[set[int]] = []
         with (out_collect / GAMES).open("w") as games_out, (out_collect / "starts.txt").open("w") as starts_out:
             for i, (src, manifest, _g0) in enumerate(checked):
                 first = k
+                first_line = lines_out
                 gids: set[int] = set()
                 for shard in generation_shards(src):
                     meta = shard.with_name(shard.name.replace(".zarr", ".meta.npz"))
@@ -205,6 +267,7 @@ def union_collects(*, source_run_dirs: list[Path], generation: int, out_run_dir:
                     k += 1
                 games_text = (src / GAMES).read_text()
                 games_out.write(games_text if games_text.endswith("\n") or not games_text else games_text + "\n")
+                lines_out += len(games_text.splitlines())
                 starts = (src / "starts.txt").read_text() if (src / "starts.txt").exists() else ""
                 starts_out.write(starts if starts.endswith("\n") or not starts else starts + "\n")
                 ids.append(gids)
@@ -212,7 +275,7 @@ def union_collects(*, source_run_dirs: list[Path], generation: int, out_run_dir:
                     "run_dir": str(runs[i]), "collect_dir": str(src),
                     "manifest_sha256": sha256_file(src / "manifest.json"),
                     "shards_sha256": manifest["outputs"]["shards"]["sha256"],
-                    "shards": [first, k - 1], "rule_set": rules[i],
+                    "shards": [first, k - 1], "games_lines": [first_line, lines_out - 1], "rule_set": rules[i],
                     "rows": int(manifest.get("counts", {}).get("rows", 0)),
                     "games": int(manifest.get("counts", {}).get("games", 0)),
                     "game_ids_with_rows": len(gids),
@@ -248,10 +311,7 @@ def union_collects(*, source_run_dirs: list[Path], generation: int, out_run_dir:
                    "starts": ref(out_collect / "starts.txt", final_collect / "starts.txt")}
         counts = {"games": sum(int(m.get("counts", {}).get("games", 0)) for m in manifests),
                   "rows": sum(int(m.get("counts", {}).get("rows", 0)) for m in manifests), "shards": k}
-        stats = copy.deepcopy(manifests[0].get("stats", {}))
-        for key in ("games", "rows"):
-            if key in stats:
-                stats[key] = counts[key]
+        stats = pooled_stats([dict(m.get("stats", {})) for m in manifests])
         (out_collect / "stats.json").write_text(json.dumps(stats, indent=1, sort_keys=True, default=str))
         write_manifest(out_collect, stage="collect", config=copy.deepcopy(manifests[0]["config"]), inputs=inputs,
                        outputs=outputs, counts=counts, seeds=manifests[0].get("seeds", {}),

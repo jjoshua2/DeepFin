@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import shutil
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -111,6 +112,9 @@ def test_load_window_on_an_arm_of_the_union_is_both_windows(sources: dict[str, P
     ref = read_manifest(arm / "gen_0001" / "collect")
     assert ref is not None
     assert ref["collect_reference"]["source_run_dir"] == str(u.resolve())
+    um = read_manifest(u / "gen_0001" / "collect")
+    assert um is not None
+    assert ref[UNION] == um[UNION]   # the arm's own manifest still says its rows are pooled
     settings = learn.TrainSettings(presentations=1, holdout_frac=0.25)
     rows = learn.phase_train_rows(arm, 1, settings)
     want = sum(int((~learn.holdout_mask(shard_row_meta(s), 0.25)).sum())
@@ -187,3 +191,144 @@ def test_an_arm_value_outside_the_sources_values_is_refused() -> None:
     assert "repetition_draw" in settings_diff(src, Arm("any_twofold"))        # a plain source: reported
     assert "repetition_draw" in settings_diff(union, Arm("bogus"))            # not one of the sources' values
     assert "sims" in settings_diff(union, Arm("any_twofold", sims=16))        # an unrecorded key: reported
+
+
+def _edited_copy(src: Path, dst: Path, edit: Any) -> Path:
+    """A copy of a source run whose generation-1 collect manifest is edited (outputs untouched, so it stays 'sealed')."""
+    shutil.copytree(src, dst)
+    mp = dst / "gen_0001" / "collect" / "manifest.json"
+    m = json.loads(mp.read_text())
+    edit(m)
+    mp.write_text(json.dumps(m))
+    return dst
+
+
+def test_only_generation_1_is_pooled(sources: dict[str, Path], tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="generation 2 refused"):
+        union_collects(source_run_dirs=[sources["a"], sources["b"]], generation=2, out_run_dir=tmp_path / "u",
+                       accept_rules=RULES)
+
+
+def test_sources_played_by_different_actors_are_refused(sources: dict[str, Path], tmp_path: Path) -> None:
+    def other_actor(m: dict) -> None:
+        m["inputs"]["checkpoint"]["sha256"] = "0" * 64
+
+    b2 = _edited_copy(sources["b"], tmp_path / "b2", other_actor)
+    with pytest.raises(ValueError, match="played by different models"):
+        union_collects(source_run_dirs=[sources["a"], b2], generation=1, out_run_dir=tmp_path / "u",
+                       accept_rules=RULES)
+    a2 = _edited_copy(sources["a"], tmp_path / "a2", other_actor)
+    with pytest.raises(ValueError, match="not played by their generation-0 model"):
+        union_collects(source_run_dirs=[a2, b2], generation=1, out_run_dir=tmp_path / "u2", accept_rules=RULES)
+
+
+def test_q_spread_floor_must_match_and_an_absent_key_is_the_legacy_epsilon(sources: dict[str, Path],
+                                                                         tmp_path: Path) -> None:
+    def floor(v: float | None) -> Any:
+        def edit(m: dict) -> None:
+            if v is None:
+                m["config"]["settings"].pop("q_spread_floor", None)
+                m["config"]["dataclasses"]["search"].pop("gumbel_q_spread_floor", None)
+            else:
+                m["config"]["settings"]["q_spread_floor"] = v
+                m["config"]["dataclasses"]["search"]["gumbel_q_spread_floor"] = v
+        return edit
+
+    legacy = _edited_copy(sources["b"], tmp_path / "legacy", floor(None))
+    union_collects(source_run_dirs=[sources["a"], legacy], generation=1, out_run_dir=tmp_path / "u",
+                   accept_rules=RULES)   # absent = 1e-8 (#1582's legacy epsilon) = the other source's default
+    m = read_manifest(tmp_path / "u" / "gen_0001" / "collect")
+    assert m is not None
+    assert "q_spread_floor" not in m[UNION]["settings_differ"]
+    other = _edited_copy(sources["b"], tmp_path / "other", floor(1e-6))
+    with pytest.raises(ValueError, match=r"differ in \['q_spread_floor'\]"):
+        union_collects(source_run_dirs=[sources["a"], other], generation=1, out_run_dir=tmp_path / "u2",
+                       accept_rules=RULES)
+
+
+@pytest.mark.parametrize(("cls", "field", "value", "accepted"), [
+    ("game", "syzygy_rescore_mode", "rule_aware", False),     # changes outcome labels
+    ("game", "syzygy_rescore_mode", None, True),              # absent = last_wdl, the pre-#1596 behaviour
+    ("search", "gumbel_c_scale", 0.2, False),
+    ("game", "max_plies", 31, False),
+    ("opening", "opening_fen_list_path", "/elsewhere/starts.txt", True),   # each source's own starts.txt
+    ("game", "draw_rule", "claimable", True),                 # a rule mirror: refused or accepted by the rule sets
+])
+def test_dataclass_differences_outside_the_rule_mirrors_are_refused(
+        sources: dict[str, Path], tmp_path: Path, cls: str, field: str, value: Any, accepted: bool) -> None:
+    def edit(m: dict) -> None:
+        if value is None:
+            m["config"]["dataclasses"][cls].pop(field, None)
+        else:
+            m["config"]["dataclasses"][cls][field] = value
+
+    b2 = _edited_copy(sources["b"], tmp_path / "b2", edit)
+    if accepted:
+        union_collects(source_run_dirs=[sources["a"], b2], generation=1, out_run_dir=tmp_path / "u",
+                       accept_rules=RULES)
+    else:
+        with pytest.raises(ValueError, match=rf"dataclasses differ in \['{cls}\.{field}'\]"):
+            union_collects(source_run_dirs=[sources["a"], b2], generation=1, out_run_dir=tmp_path / "u",
+                           accept_rules=RULES)
+
+
+def test_stats_are_pooled_and_games_lines_recorded(sources: dict[str, Path], tmp_path: Path) -> None:
+    def other_counts(m: dict) -> None:   # rates that differ, so the pooled rate must be recomputed from the counts
+        m["stats"].update(games=10, draws=7, draw_rate=0.7, decisive_rate=0.3, games_per_hour=123.0)
+
+    b2 = _edited_copy(sources["b"], tmp_path / "b2", other_counts)
+    u = tmp_path / "u"
+    union_collects(source_run_dirs=[sources["a"], b2], generation=1, out_run_dir=u, accept_rules=RULES)
+    m = read_manifest(u / "gen_0001" / "collect")
+    assert m is not None
+    sa, sb = (read_manifest(r / "gen_0001" / "collect")["stats"] for r in (sources["a"], b2))  # type: ignore[index]
+    assert sa["draw_rate"] != sb["draw_rate"]
+    st = m["stats"]
+    assert st["games"] == sa["games"] + sb["games"]
+    assert st["draws"] == sa["draws"] + sb["draws"]
+    assert st["draw_rate"] == pytest.approx((sa["draws"] + sb["draws"]) / (sa["games"] + sb["games"]))
+    assert st["decisive_rate"] == pytest.approx(1.0 - st["draw_rate"])
+    assert "games_per_hour" not in st      # a per-source rate: only in union_source_stats
+    assert m["union_source_stats"][1]["games_per_hour"] == 123.0
+    na = len((sources["a"] / "gen_0001" / "collect" / "games.jsonl").read_text().splitlines())
+    nb = len((b2 / "gen_0001" / "collect" / "games.jsonl").read_text().splitlines())
+    assert [s["games_lines"] for s in m[UNION]["sources"]] == [[0, na - 1], [na, na + nb - 1]]
+
+
+def test_single_rule_readers_refuse_a_mixed_rule_union_and_its_references(sources: dict[str, Path],
+                                                                           tmp_path: Path) -> None:
+    from chess_anti_engine.simple_rl.common import refuse_mixed_rule_collect
+    from chess_anti_engine.simple_rl.retarget import retarget_collect
+    from chess_anti_engine.simple_rl.sibling import open_collect
+    from scripts.simple_rl_collect_gates import collect_gates
+    from scripts.tb_rescore_games import check_collect_draw_rule
+
+    u = _union(sources, tmp_path)
+    uc = u / "gen_0001" / "collect"
+    with pytest.raises(ValueError, match="several draw-rule sets"):
+        open_collect(uc)
+    with pytest.raises(ValueError, match="several draw-rule sets"):
+        check_collect_draw_rule(uc / "manifest.json", "threefold")
+    with pytest.raises(ValueError, match="several draw-rule sets"):
+        collect_gates(uc, sample=8, seed=1, temps=[1.0])
+    with pytest.raises(ValueError, match="is a union collect"):
+        retarget_collect(source_run_dir=u, generation=1, out_run_dir=tmp_path / "rt")
+    # a single-rule union passes, and so does an ordinary collect
+    refuse_mixed_rule_collect({UNION: {"accepted_rule_sets": ["in_tree_twofold+threefold"]}}, where="t")
+    refuse_mixed_rule_collect({}, where="t")
+
+
+def test_reference_legacy_defaults_match_the_union() -> None:
+    import dataclasses
+
+    from chess_anti_engine.simple_rl.reference import settings_diff
+
+    @dataclasses.dataclass
+    class Arm:
+        repetition_draw: str = "any_twofold"
+        q_spread_floor: float = 1e-8
+
+    legacy = {"config": {"settings": {"draw_rule": "threefold"}}}   # sealed before both keys existed
+    assert settings_diff(legacy, Arm()) == {}
+    assert "repetition_draw" in settings_diff(legacy, Arm(repetition_draw="in_tree_twofold"))
+    assert "q_spread_floor" in settings_diff(legacy, Arm(q_spread_floor=1e-6))

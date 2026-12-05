@@ -53,6 +53,7 @@ import numpy as np
 
 from chess_anti_engine.simple_rl.common import (
     COLLECT_REFERENCE,
+    UNION,
     input_ref,
     read_manifest,
     sha256_file,
@@ -130,6 +131,8 @@ def _check_source(source_run_dir: Path, generation: int) -> tuple[Path, dict[str
     if RETARGET in manifest:
         raise ValueError(f"retarget: {src} is itself a retarget of {manifest[RETARGET]['source_collect_dir']}; "
                          "rebuild from the collect that played the games")
+    if UNION in manifest:
+        raise ValueError(f"retarget: {src} is a union collect; retarget each source, then union the retargets")
     if COLLECT_REFERENCE in manifest:
         raise ValueError(f"retarget: {src} is a reference collect; retarget the run that holds the rows "
                          f"({manifest[COLLECT_REFERENCE]['source_run_dir']})")
