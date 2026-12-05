@@ -3,7 +3,8 @@
 Bank: `~/chess-artifacts/operations/rl-fv-g1p-20261205/` (`G1P/` below). Read only: fast-volume G1's bank
 `~/chess-artifacts/operations/rl-fast-volume/` (`FV/`) and G1c's bank `~/chess-artifacts/operations/rl-fv-g1c-20261204/`
 (`G1C/`, sealed). Nothing here touches the live training deployment or its yaml. **G2 stays held** pending the owner's
-A/B/C decision (PR #1723, untouched).
+A/B/C decision (PR #1723, untouched). Bank prefixes (`G1P/`, `G1C/`, `FV/`) are in the evidence log's prefix table;
+citations are checked with `scripts/verify_evidence_stamps.py --prefix-source docs/experiments/2026-11-21-rl-loop-evidence-log.md`.
 
 Code this run needs, both on main before launch:
 - PR #1802: the bit-packed in-RAM training window (`--pack-window-rows`);
@@ -20,11 +21,18 @@ blocks.
 ## Question and hypothesis
 
 **Owner request (2026-12-04, G1c):** "if its identical we have double the data and if its better than we won so it's
-win/win either way". G1c's action rule pools G1 + G1c unless p256 shows G1c worse.
+win/win either way". **Owner, 2026-12-05 ≈ 10:00 (verbatim):** "im not 100% convinced that 256 sims matter more than
+64 sims, ideally we would just have a outside of error bars improvement on both". G1c's action rule, as amended on
+2026-12-05 before any G1c read (G1c record, Amendment 1), pools G1 + G1c unless G1c is WORSE at either sim count, and
+extends G1c instead if G1c is BETTER at both.
 
-**Hypothesis (one variable: distinct rows, used once).** At the fast-volume recipe the net is data-limited: one
-shuffled pass over ≈ 4.8M distinct fast-volume rows (G1's ≈ 2.4M + G1c's ≈ 2.4M train rows) from the SL base makes a
-stronger net at 256 sims than one pass over either pool alone.
+**Hypothesis (a PACKAGE, not one variable).** One shuffled pass from the SL base over ≈ 4.8M distinct fast-volume rows
+(G1's ≈ 2.4M + G1c's ≈ 2.4M train rows), which at batch 512 is also ≈ 2× the updates on a 2×-stretched schedule, makes
+a stronger net, at 256 AND at 64 sims, than either parent (one pass over one pool). A verdict is credited to the package
+(2× distinct rows + 2× updates on a stretched schedule), never to "the net is data-limited".
+- **Why the separating control is not run.** G1 retrained on its own pool for ≈ 9,340 updates (two presentations per
+  row, the same stretched `cosine-phase`) would separate more rows from more updates and stays within "≤ 2 views per
+  row", but it breaks the owner's "each stored row used exactly once". It is excluded for that reason.
 
 What each banked result predicts:
 - **Fit probe (2026-12-01, read 12-02: "(A) data-limited"):** the SL base keeps lowering held-out loss on fresh 64-sim
@@ -37,7 +45,7 @@ What each banked result predicts:
   is mostly a 64-sim gain. Predicts G1p's 256-sim gain over its parents is small even if its 64-sim gain is real.
 - **G1c pilot mechanism readings (12-05):** the in-tree rule takes effect in search (R1 0.0019 [0.0004, 0.0037] vs G1
   0.906) but the data's repetition footprint moves little (R2 0.462 vs 0.350; threefold-ended 10.7 % vs 12.4 %). Predicts
-  G1 ≈ G1c, which is the case in which pooling is the registered action.
+  G1 ≈ G1c, which is the case in which pooling is the action.
 
 ## The pooled data
 
@@ -50,7 +58,9 @@ What each banked result predicts:
 - Built by PR #1804's `union`: both retargets' shards copied byte for byte and renumbered (G1c first, the primary,
   then G1), games and starts concatenated, nothing rebuilt. The union refuses unless both sources were played by the SL
   base (`a39f900c…`, both manifests' `checkpoint` and both `gen_0000` models), use the same TRAIN openings, are
-  uncapped, and differ only in seed, games, repetition_draw, draw_rule, q_spread_floor and execution-only fields
+  uncapped, and differ only in seed, games, repetition_draw, draw_rule and execution-only fields (G1's manifest
+  has no q_spread_floor key: a collect sealed before #1582 ran the fixed legacy 1e-8, the pilot's value; the union
+  normalises an absent key to 1e-8 explicitly and refuses any real difference)
   (every difference is recorded per source). `--accept-collect-rules
   in_tree_twofold+threefold,any_twofold+claimable` names exactly the two rule sets; any other set is refused.
 - **Game ids are not remapped.** A game id is the content hash of the game (opening, moves, result, length). An id
@@ -89,8 +99,9 @@ Measured on G1's own retarget shards (`window_bench.py`, `G1P/prelaunch/bench_*.
 
 | Window | Bytes per train row | Peak RSS |
 |---|---:|---:|
-| unpacked, 152k / 305k rows | 27,992 | 5.76 / 9.94 GiB (slope 27.5 KB/row → ≈ 64 GiB at G1's 2.39M) |
-| **packed, all of G1 (2,390,870 train + 125,011 held out)** | **6,807** | **20.7 GiB** |
+| unpacked, 152k / 305k rows (`G1P/prelaunch/bench_dense_8.json` [`e14f2d62`], `G1P/prelaunch/bench_dense_16.json` [`4c2ec0f8`]) | 27,992 | 5.76 / 9.94 GiB (slope 27.5 KB/row → ≈ 64 GiB at G1's 2.39M) |
+| packed, 152k / 305k rows (`G1P/prelaunch/bench_packed_8.json` [`36dbbca6`], `G1P/prelaunch/bench_packed_16.json` [`3910affd`]) | 6,807 | 3.60 / 4.77 GiB |
+| **packed, all of G1 (2,390,870 train + 125,011 held out; `G1P/prelaunch/bench_packed_fullG1.json` [`cb978262`])** | **6,807** | **20.7 GiB** |
 
 G1p ≈ 4.8M train + 0.25M held-out rows: packed ≈ 4.8M × 6.8 KB + 0.25M × 28 KB ≈ 39.6 GB + the process ≈ **42 GiB**
 (unpacked it would be ≈ 140 GB; the host has 98 GiB). **G1P's RAM floor before smoke and train: 56 GiB available**
@@ -100,41 +111,113 @@ need ≈ 21 GiB + margin: floor 35 GiB (the template's 86 GiB stays in the seale
 
 ## Reads
 
-**Deciding yardstick (one):** G1p vs **the better parent** at 256 sims, 8,000 games (2,000 opening units), both seats
-`--draw-rule threefold`, `repetition_draw=in_tree_twofold`, matched sims, training shape, no noise, max plies 600, the
-production Syzygy pair, G1c's openings design (`G1C/openings/chunk_c00..c09.txt`, stride-2 interleaved EVAL rows),
-seed 2026120551. **The better parent** is G1c if G1c's p256 point estimate vs G1 is ≥ 0, else G1 (pre-committed;
-pooling runs only when p256's UB95 ≥ 0, so the better parent is the one the data favour). Exact command:
-`G1P/launch_g1p_reads.sh` (leg `q256:256:10:G1P:BEST`), estimator `readout_g1p.py` (G1c's `readout_g1c.py`, same
-pinned `contrast_v` / `contrast_v2`).
+**The owner's bar, plainly.** The owner's bar (≈ +15 Elo, twice, then scale) is read against the SL base **at both 256
+and 64 sims** (legs `l256` and `l64`, 4,000 games each, expected half-width ≈ 7.1 and ≈ 7.8), reported side by side
+with the parent contrasts. G1's +19.2 [+14.8, +23.6] at 64 sims is outside its error bars; at 256 sims G1 vs SL is
+unresolved, +1.5 [−5.6, +8.6].
 
-**Claim rule (the coordinator's, as G1c):** LB95 > 0 → "the pooled net is BETTER at 256 sims"; else UB95 < +3 →
-"EQUIVALENT at 256 sims"; else NOT RESOLVED. A max-plies draw share above 0.25 % holds the verdict.
+**Better parent (BEST), fixed from G1c's reads before G1p exists.** From G1c's banked readout
+`G1C/run/reads/readout.json` (G1c − G1; fields `E.p256` and `E.p64`, each `elo` and `elo_ci95`), by
+`G1P/best_parent.py`:
+1. G1c if G1c − G1 has LB95 > 0 at both counts (in that case G1p is not run: Amendment 1 extends G1c instead);
+2. G1 if G1c − G1 has UB95 < 0 at both counts (in that case G1p is not run either: G1c is WORSE);
+3. otherwise G1c if `E.p256.elo + E.p64.elo ≥ 0`, else G1 (the sign of the SUM of the two point estimates).
+OTHER is the remaining parent. The reads launcher writes `G1P/run/reads/best.json` (the rule applied, the sum, both
+shas) before the first arena and refuses if it would change. `G1C/readout_g1c.py` prints a p256-only verdict line; the
+rule above reads only the per-leg numbers.
 
-**Minimum detectable effect.** Expected half-width ≈ 5.0 Elo (SE 2.55). P(LB95 > 0) = 0.50 at a true +5, 0.88 at +8,
-0.975 at +10, and > 0.999 at the owner's bar of ≈ +15; the effect detected with 80 % power is ≈ +7.1 Elo. P(UB95 < +3)
-at a true 0 is ≈ 0.22.
+**Deciding yardstick: TWO co-primary matches, G1p vs BEST, at 256 sims (`q256`) and at 64 sims (`q64`), 8,000 games
+each** (10 chunks × 2 seats × 400 games; 2,000 opening units). Openings `G1C/openings/chunk_c0*.txt` (`chunk_c00` …
+`chunk_c09`; G1c's design: 2,000 EVAL rows at stride 2, interleaved). Every run, from the G1p pin worktree with the
+production interpreter, for chunk `KK` in 00..09 (even chunks seat A then B, odd B then A), with
+`SYZ=~/projects/chess/data/syzygy_3-4-5:~/projects/chess/data/syzygy_6`, and `S` = 256 with `L` = `q256`, then
+`S` = 64 with `L` = `q64`:
 
-**Secondary legs (reported, no rule):** G1p vs the other parent at 256 (4,000 games); G1p vs SL at 256 (4,000) and at 64
-(8,000). Order: the deciding leg first, then these; the 64-sim leg is cut to 4,000 if the 20 GPU-h cap would be
-passed.
+```bash
+# seat A: G1p is the arena's candidate
+PYTHONPATH=. python -u scripts/arena_standard.py --mode matched_sims --sims $S --search-shape training \
+  --no-gumbel-noise --compile off --openings-fen G1C/openings/chunk_cKK.txt --max-plies 600 --on-max-plies draw \
+  --draw-rule threefold --cand-gumbel repetition_draw=in_tree_twofold --ref-gumbel repetition_draw=in_tree_twofold \
+  --syzygy "$SYZ" --max-concurrent-games 128 --eval-max-batch 4096 --device cuda --seed 2026120551 --games 400 \
+  --candidate G1P/run/G1p_baked.pt --reference "$BEST" --label ${L}_cKK_A \
+  --games-out G1P/run/reads/arenas/${L}_cKK_A/${L}_cKK_A.games.jsonl \
+  --pgn-out G1P/run/reads/arenas/${L}_cKK_A/${L}_cKK_A.pgn --out G1P/run/reads/arenas/${L}_cKK_A/results.jsonl
+# seat B: the same with the nets swapped
+PYTHONPATH=. python -u scripts/arena_standard.py --mode matched_sims --sims $S --search-shape training \
+  --no-gumbel-noise --compile off --openings-fen G1C/openings/chunk_cKK.txt --max-plies 600 --on-max-plies draw \
+  --draw-rule threefold --cand-gumbel repetition_draw=in_tree_twofold --ref-gumbel repetition_draw=in_tree_twofold \
+  --syzygy "$SYZ" --max-concurrent-games 128 --eval-max-batch 4096 --device cuda --seed 2026120551 --games 400 \
+  --candidate "$BEST" --reference G1P/run/G1p_baked.pt --label ${L}_cKK_B \
+  --games-out G1P/run/reads/arenas/${L}_cKK_B/${L}_cKK_B.games.jsonl \
+  --pgn-out G1P/run/reads/arenas/${L}_cKK_B/${L}_cKK_B.pgn --out G1P/run/reads/arenas/${L}_cKK_B/results.jsonl
+```
+
+These are G1c's read commands (`G1C/launch_g1c_reads.sh`) with the nets, labels and seed changed; `G1P/launch_g1p_reads.sh`
+runs exactly these. `--games-out` banks every game with its pair id and opening (rule 4); the readout re-analyses those
+files, never re-plays.
+
+**Readout:**
+`python G1P/readout_g1p.py G1P/run/reads/arenas --g1p G1P/run/G1p_baked.pt --best "$BEST" --other "$OTHER" --sl
+~/chess-artifacts/operations/rl-run1-pilot/sl_base.pt --out G1P/run/reads/readout.json` — G1c's `readout_g1c.py` with
+the legs renamed and the co-primary rule below: the same estimator imports, pinned `contrast_v.py` sha256
+`2be3fee98c14…` and `contrast_v2.py` sha256 `ab514cae5450…` (both in `~/chess-artifacts/operations/rl-value-followup/`),
+the same per-opening seat-balanced excess, normal 95 % interval and refusals.
+
+**Claim rule on (`q256`, `q64`)** (precedence top to bottom) **and pre-committed action per verdict** (the coordinator's
+decisions, 2026-12-05):
+- **WORSE: UB95 < 0 at either count — the kill branch.** G1p is discarded as a parent; the mixed-label pool is the named
+  suspect; the follow-up is the mechanism comparison of G1p against both parents and the SL base, not another pooled
+  run.
+- **BETTER: LB95 > 0 at both counts.** G1p becomes the candidate parent. The next generation needs its own registration
+  and the owner's decision on the held G2 (PR #1723 stays untouched); nothing launches automatically.
+- **PARTIAL: LB95 > 0 at one count and UB95 ≥ 0 at the other** (the verdict names which). Reported as partial; G1p may be
+  carried as a candidate parent only with the owner's word.
+- **EQUIVALENT: UB95 < +3 at both counts, or NOT RESOLVED (anything else).** Doubling the rows at this recipe does not
+  buy strength at these depths: no further volume at this recipe; the next lever is chosen from the mechanism readings
+  and registered separately; the better parent stays the reference net.
+- A max-plies draw share above 0.25 % in any read run holds the verdict.
+- In every case the verdict PR is written in the same session as the readout, with the mechanism readings.
+
+**Power** (half-widths from the banked reads, as in the G1c record: ≈ 5.0 at 256 sims and ≈ 5.5 at 64 sims for 8,000
+games; SE 2.55 / 2.82). Assuming the two matches are independent given the true effects, at the same true effect δ at
+both counts:
+
+| True δ (both counts) | P(LB95 > 0) at 256 | P(LB95 > 0) at 64 | P(BETTER: both) |
+|---:|---:|---:|---:|
+| +5 | 0.50 | 0.43 | 0.21 |
+| +7 | 0.78 | 0.70 | 0.55 |
+| +10 | 0.975 | 0.94 | 0.92 |
+| +15 | > 0.999 | > 0.999 | > 0.999 |
+
+The conjunction is detected with 80 % power at δ ≈ +8.7 (a single 256-sim match: ≈ +7.1). P(EQUIVALENT: UB95 < +3 at
+both) at a true 0 is ≈ 0.04: equivalence is almost never resolved at this size, so a null result will mostly read NOT
+RESOLVED, whose action is the same as EQUIVALENT's.
+
+**Further legs, in this order after `q256` and `q64`, the same commands with the leg's nets, sims and label:** `l256`
+G1p vs the SL base at 256 (5 chunks, 4,000 games); `l64` G1p vs the SL base at 64 (5 chunks, 4,000 games); `o256` G1p
+vs OTHER at 256 (5 chunks; the first leg dropped if the 20 GPU-h cap would be passed; the launcher's projection is
+q256 chunk 0 × 10 × 2.44).
+- **`l256` / `l64` against the owner's bar:** each point estimate and its 95 % interval is reported against +15, side by
+  side with `q256` / `q64`. One look at 4,000 games per count: an interval containing +15 neither meets nor misses the
+  bar, and meeting it ("twice") needs its own registered confirmation.
 
 **Mechanism readings (accompany the verdict; no rule):** the lineage-mechanism instruments
-(`~/chess-artifacts/operations/rl-lineage-mechanism-20261201/scripts/`), each on G1p vs G1 and vs G1c:
-raw-policy deep-SF regret (readings 1 / 3, `roots_children.py` + `analyze.py`), stored-input 1-ply value regret on the
-frozen audit set (reading 2c's `run_r2c_g1.sh` with the net swapped), policy KL child vs parent (reading 5,
-`r5_roots.py` + `r5_analyze.py`), and sibling ordering (reading 4b, `reading4b.py`). CPU, after the deciding leg.
+(`~/chess-artifacts/operations/rl-lineage-mechanism-20261201/scripts/`), each on the child vs **both parents and the SL
+base**: raw-policy deep-SF regret (readings 1 / 3, `roots_children.py` + `analyze.py`), stored-input 1-ply value regret
+on the frozen audit set (reading 2c's `run_r2c_g1.sh` with the net swapped), policy KL child vs each of the three
+(reading 5, `r5_roots.py` + `r5_analyze.py`), and sibling ordering (reading 4b, `reading4b.py`). CPU, after the
+co-primary legs.
 
 ## Trigger and branches (pre-committed)
 
-- **G1p runs when** G1c's p256 shows UB95 ≥ 0 (G1c not worse), per G1c's action rule.
-- **If G1c is better (LB95 > 0):** pooling would add rows of the convention the read just found weaker. Pre-committed:
-  do **not** pool G1; **extend G1c** instead: a second 317k-game collect with G1c's exact flags at a new seed, then the
-  union of G1c + G1c-ext (one rule set, so `--accept-collect-rules in_tree_twofold+threefold`), trained exactly as
-  above. This bank's launcher takes the second source as a parameter; the extension's collect is its own short
-  registration (≈ 13.6 h collect). **Owner decision flagged** (it costs a collect).
-- **If G1c is equivalent or not resolved:** G1p as registered.
-- **If G1c is worse (UB95 < 0):** no G1p (G1c's rule: stop and unpick the bundle).
+G1c's reads decide, under the G1c record's Amendment 1 (dated 2026-12-05, before any G1c read; the coordinator's
+decision after the owner's statement above; the owner is informed and may overrule):
+- **G1c PARTIAL, EQUIVALENT or NOT RESOLVED → G1p runs** as registered here.
+- **G1c BETTER at both counts → G1 is NOT pooled** (it would add rows of the convention the reads found weaker at both
+  depths); G1c is **extended** instead: a second 317k-game collect with G1c's flags, then the union of G1c + G1c-ext
+  (one rule set, `--accept-collect-rules in_tree_twofold+threefold`), trained as above. The extension needs its own
+  registration (its seed, pilot, budget, ≈ 13.6 h collect); this record does not launch it.
+- **G1c WORSE at either count → no G1p** (stop and unpick the bundle as G1c's record registers).
 
 ## Confounds
 
@@ -145,8 +228,9 @@ frozen audit set (reading 2c's `run_r2c_g1.sh` with the net swapped), policy KL 
    from a repetition-ended game 4.3 % vs 5.1 %. The pooled net sees both on the ≈ 3 % of rows with a repeating child.
 2. **Two mirror histories.** G1's rows were mirrored under `all` in G1's run; here `no_castling_rights` applies to all
    rows. G1p vs G1 therefore also changes G1's rows' augmentation.
-3. **Steps double** (≈ 9,340 vs 4,670) with the same LR shape: G1p differs from each parent in total updates as well as
-   rows. Not separable here (the rows ARE the steps at batch 512 and one view).
+3. **Steps double** (≈ 9,340 vs 4,670) on a stretched LR schedule: G1p differs from each parent in total updates as
+   well as rows. Separable only by a two-presentation control, which is excluded because it breaks "each row used
+   once" (Hypothesis); any verdict is the package's.
 4. **The in-RAM representation changed** (`--pack-window-rows`, PR #1802). Proven bit-identical: every served batch
    tensor of a fixed-seed epoch, mirrored under both rules, plus the held-out rows, byte for byte against the unpacked
    loader, on a real collect in CI and on two real G1 and two real G1c-pilot shards by hand (reproduced by the
@@ -158,22 +242,36 @@ frozen audit set (reading 2c's `run_r2c_g1.sh` with the net swapped), policy KL 
    by **#1797** (proven-draw rows keep search WDL (0, 1, 0)): a **proven no-op at value-search-weight 0** — the changed
    branch runs only when `uses_survivor_value()` (search weight > 0 and source survivor_q); G1/G1c/G1p use
    outcome-only value with `stored_search_wdl`. Checked: `prepare_targets` output on 40,014 G1 retarget rows and
-   21,389 G1c-pilot rows, under G1's own train settings, is byte-identical at `67626f7c5` and at `23987c167`
-   (sha256 `db1017261d1f…` / `ce07c9c6fbab…` at both; `G1P/prelaunch/targets_*.json`). Every other change since
-   `67626f7c5` is in UCI, search, TB probing, inference and tests, outside the training path (diff `--stat` in the bank).
+   21,389 G1c-pilot rows, under G1's own train settings, is byte-identical at `67626f7c5` and at `96cfc9b20`
+   (#1802's head, which contains main `23987c167`'s #1797; `G1P/prelaunch/targets_67626f7c5.json` [`e0277268`], `G1P/prelaunch/targets_96cfc9b20.json` [`df817409`]; each JSON
+   records the commit it ran at and an empty dirty-file list). Every
+   other change on main since `67626f7c5` is in UCI, search (`mcts/`, `_mcts_tree.c`, `gumbel_c.py`), selfplay's
+   `network_turn.py`, TB probing, inference and tests, outside the training path
+   (`G1P/prelaunch/diffstat_since_67626f7c5.txt` [`b112dfe8`]). The search changes do touch the READS: G1p's matches run
+   at the G1p pin with both seats on the same code, so each contrast is internally consistent, but G1p's reads are
+   never pooled or differenced with G1c's (played at `67626f7c5`).
 6. Each parent's own seed; G1p's train seed is G1c's (2026120441), recorded.
+7. **Shared game ids: a stated exception to "exactly once".** A game id is a content hash, so an id in both pools is the
+   identical game, and its positions are presented once from each pool, with targets searched under different rules
+   (two views of the same input). Measured: 3 ids shared by G1 and the G1c pilot's 7,983 games (3 pilot rows; 10 G1
+   rows, including G1's own repeats); projected at G1c's 317,000 games ≈ 119 games (≈ 0.005 % of rows). The union
+   records the realised count (`union.game_ids_shared_across_sources`), filled in at the readout. Kept, not dropped:
+   the union copies shards byte for byte, and dropping a duplicate deterministically would need either a shard
+   rewriter or a per-row exclusion mask in the trainer's loader, which no bank has used (the wide-window precedent:
+   13 repeated ids, kept and counted). Held-out consistency holds either way: both copies fall on the same side of
+   the split.
 
 ## Budget and timeline
 
 | Stage | Where | Estimate |
 |---|---|---|
 | union (copy ≈ 14 GB) + checks | CPU | ≈ 0.3 h |
-| plan + smoke | CPU + GPU | ≈ 0.6 h |
+| plan + smoke (a packed load of ≈ 5M rows: ≈ 20–35 min) | CPU + GPU | ≈ 1.0 h |
 | train (≈ 9,340 updates at G1's ≈ 0.77 s) | GPU | ≈ 2.0 h |
 | panel, fits, bounds, bake | GPU + CPU | ≈ 0.5 h |
-| **subtotal to `G1P_DONE`** | | **≈ 3.4 h** (≈ 3 GPU-h) |
-| deciding leg (8,000 games at 256) | GPU | ≈ 6.7 h |
-| secondary legs | GPU | ≈ 8–9 h; cap 20 GPU-h total |
+| **subtotal to `G1P_DONE`** | | **≈ 4.3 h** (the train step adds its own ≈ 20–35 min load; ≈ 3.5 GPU-h) |
+| co-primary legs: q256 (8,000 at 256) + q64 (8,000 at 64) | GPU | ≈ 6.7 h + ≈ 1.9 h |
+| further legs: l256 + l64 + o256 | GPU | ≈ 3.4 h + ≈ 1.0 h + ≈ 3.4 h; cap 20 GPU-h total (o256 dropped first) |
 | mechanism readings | CPU | ≈ 4 h, after the deciding leg |
 
 ## Recovery
@@ -186,6 +284,10 @@ HOLD files stop until the owner decides. The live deployment is untouched.
 
 1. PRs #1802 and #1804 reviewed by a non-author and merged; the pin is main at that merge, extensions built by the
    production interpreter.
-2. G1c's p256 verdict read and the trigger above fires.
-3. G1c's retarget sealed (`G1C/run/rt_G1c`) and the union's dry run (`G1P/smoke/dry_chain.sh`) re-run on it.
+2. G1c's verdict read (p256 and p64, Amendment 1) and the trigger above fires.
+3. G1c's retarget sealed (`G1C/run/rt_G1c`); the launcher stamped at the pin; the CPU dry chain
+   (`G1P/smoke/dry_chain_g1p.sh`: a complete tiny generation from the SL base through sealing and the bake, packed, on
+   real shards of both pools, at a small `DRY_BATCH` so it stays under ≈ 2 GB) re-run at the pin. The full-size memory check is
+   the launcher's own first train stage, `smoke_G1p`: 3 updates on the GPU with the exact train flags, which loads the
+   whole packed window (the floor check precedes it).
 4. This record reviewed by a non-author.
