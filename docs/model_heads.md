@@ -148,6 +148,24 @@ its D axis, in the default mode, is not:
   `w = 0.72`. Both twins therefore clamp `W` to `[0, 1 − D]` **in float32**,
   which also makes them agree BITWISE rather than to a tolerance.
 
+**A proven draw stores (0, 1, 0) in either mode (#1777).** When the search's
+returned value is a proven draw -- the root is solved as a draw, the returned
+move's child is solved as a draw (a repetition, a genuine threefold, a
+tablebase draw, a stalemate) with its exact 0, or the pruned-draw fallback
+played an on-board draw -- the compiled search reports it
+(`run_gumbel_root_many_c(value_exact_draw_out=...)`) and both recorders store
+draw mass 1. Before, such a row stored the net's draw guess with the rest split
+W = L around q = 0 (e.g. `(0.50, 0.0004, 0.50)`). The stored (0, 1, 0) is the
+proof's only carrier in a row: the simple-RL learner's survivor-Q value source
+keeps it instead of rebuilding a split from q = 0 and the net's draw
+(`learn.proven_draw_rows`). Rows written before the fix keep their encoding and
+are NOT repaired: W == L is not a proof (the shard stores `search_wdl` as
+float16, which rounds near-zero search values to equal channels, and an
+averaged zero is not a solved draw). `root_survivor_q == 0` exactly (float32)
+estimates them, with averaged zeros as its known false positives. A draw-valued
+DTZ leaf (positive clock, |dtz| + clock >= 101) is never marked solved, so it
+is not flagged either.
+
 ⚑ **What `parametric_q` gives up.** `cp_to_wdl`'s own draw mass is that same
 function of its own q, so under this mode BOTH the SF component and the search
 component carry `D = D(q_component)` on one shared curve: the trained target's
