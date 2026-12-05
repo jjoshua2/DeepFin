@@ -40,6 +40,9 @@ from chess_anti_engine.uci.protocol import parse_command
 from chess_anti_engine.uci.search import SearchWorker
 from chess_anti_engine.uci.selfcheck import UCI_FAILURE_MARKERS, _failure_lines
 
+# #1794: close the engine objects each test builds (tests/_thread_owners.py).
+pytestmark = pytest.mark.usefixtures("close_thread_owners")
+
 
 def _evaluator(max_batch: int = 64) -> Any:
     model = build_model(ModelConfig(

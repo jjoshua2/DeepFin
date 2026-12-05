@@ -25,6 +25,9 @@ from chess_anti_engine.inference import (
 )
 from chess_anti_engine.tune.distributed_runtime import _launch_inference_broker
 
+# #1794: close the engine objects each test builds (tests/_thread_owners.py).
+pytestmark = pytest.mark.usefixtures("close_thread_owners")
+
 
 # ---------------------------------------------------------------------------
 # Pure helpers

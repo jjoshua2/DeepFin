@@ -243,7 +243,8 @@ def _session_tree(root: Path) -> Path:
     """`_tree` plus this repo's conftest and a probe test that leaves a mark if it runs."""
     _tree(root)
     (root / "tests").mkdir()
-    for rel in ("tests/__init__.py", "tests/conftest.py", "tests/serial_phase.py"):
+    for rel in ("tests/__init__.py", "tests/conftest.py", "tests/serial_phase.py",
+                "tests/_thread_origin.py", "tests/_thread_owners.py"):
         shutil.copy2(_REPO / rel, root / rel)
     (root / "tests" / "test_probe.py").write_text(
         "from pathlib import Path\n\n\ndef test_probe():\n"

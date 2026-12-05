@@ -16,6 +16,11 @@ import chess
 from chess_anti_engine.uci.engine import Engine
 from chess_anti_engine.uci.protocol import CmdGo, GoArgs
 
+import pytest
+
+# #1794: close the engine objects each test builds (tests/_thread_owners.py).
+pytestmark = pytest.mark.usefixtures("close_thread_owners")
+
 
 def _make_engine() -> Engine:
     worker = MagicMock()
