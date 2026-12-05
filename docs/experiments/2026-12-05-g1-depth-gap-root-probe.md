@@ -326,7 +326,7 @@ higher for G1 than the 256-sim read.
   - Source: `DG/probe2_shelved/mining/mining.json` [`5b6d60ae`] (`entry`, `endpoint.*.syzygy/*`).
 - **Score split.** The gap is +2.394 [+1.038, +3.700] score points per 100 games; Syzygy endings account for
   +2.113 [+1.144, +3.075] of it. With G1 as Black, Syzygy endings contribute +4.125 [+2.737, +5.463] per 100
-  Black-G1 games, of a Black-G1 total of +4.200 [+2.288, +6.138]. Source: `.../mining/mining.json` [`5b6d60ae`]
+  Black-G1 games, of a Black-G1 total of +4.200 [+2.288, +6.138]. Source: `DG/probe2_shelved/mining/mining.json` [`5b6d60ae`]
   (`endpoint.all.total`, `endpoint.all.syzygy`, `endpoint.black.*`).
 - **Fork timing.** Same-colour 64-vs-256 pairs fork 8.45 plies earlier [7.91, 9.00] than two 64-sim replicates do:
   6.96 shared plies against 15.41. Source: `DG/probe2_shelved/power.json` [`98cef12d`]
