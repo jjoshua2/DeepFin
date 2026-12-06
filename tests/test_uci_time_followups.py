@@ -15,6 +15,7 @@ import inspect
 import sys
 import threading
 import time
+import traceback
 from types import SimpleNamespace
 from typing import Any
 
@@ -594,11 +595,25 @@ def test_an_aged_go_behind_a_late_stopping_search_answers_within_its_movetime(
         engine.dispatch(parse_command("position startpos moves e2e4"))
         n0 = len(timed_out.stamps)
         origin = time.monotonic() - age_ms / 1000.0
+        # Where every thread is if no bestmove is out by 990 ms (#1825: the
+        # [50-930] case answered at 1.12-1.14 s on CI, never locally).
+        late_stacks: list[str] = []
+        snap = threading.Timer(max(0.0, origin + 0.99 - time.monotonic()), lambda: late_stacks.extend(
+            f"--- {th.name if th else tid}\n{''.join(traceback.format_stack(frame))}"
+            for tid, frame in sys._current_frames().items()
+            for th in [next((t for t in threading.enumerate() if t.ident == tid), None)]
+        ) if not any(ln.startswith("bestmove ") for _, ln in timed_out.stamps[n0:]) else None)
+        snap.daemon = True
+        snap.start()
         engine.dispatch(stamp_received(parse_command("go movetime 1000"), origin))
         hit = timed_out.wait_bestmove_after(n0)
+        snap.cancel()
+        snap.join(1.0)
         assert hit is not None
         at, line = hit
-        assert (at - origin) * 1000.0 <= 1000.0, (at - origin)
+        if (at - origin) * 1000.0 > 1000.0:
+            pytest.fail(f"answered at {at - origin:.4f} s; threads at 990 ms:\n" + "\n".join(late_stacks),
+                        pytrace=False)
         move = line.split()[1]
         board = chess.Board()
         board.push_uci("e2e4")
