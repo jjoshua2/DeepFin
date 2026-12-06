@@ -1497,6 +1497,37 @@ def test_restrict_keeps_the_unknown_moves_while_only_refutations_are_known() -> 
     assert not keyed.refutes(line_b, "c1c3")
 
 
+def test_the_one_call_refuted_set_is_keyed_on_the_root_and_its_history(held) -> None:
+    """`tb_screen_refuted` hands back the screened root's refutations only:
+    the same FEN reached by another history (or none) and another root get
+    an empty set, never the last screen's bare UCI strings (review T1)."""
+    screened = chess.Board(_HANG)
+    for uci in ("a1b1", "d4d3", "b1a1", "d3d4"):
+        screened.push_uci(uci)
+    no_history = chess.Board(screened.fen())
+    other_line = chess.Board(_HANG)
+    for uci in ("a1a2", "d4d3", "a2a1", "d3d4"):
+        other_line.push_uci(uci)
+    assert screened.fen() == no_history.fen() == other_line.fen()  # one FEN, three histories
+    engine, worker = _engine()
+    try:
+        held.hold.set()
+        short = worker._try_tb_shortcut(screened, Deadline(20), None, include_ponder=False,
+                                        stop_event=threading.Event())
+        assert short is None  # the held probe was given up on
+        screen = worker._tb_screen
+        assert screen is not None
+        assert screen.done.wait(5)
+        assert screen.refuted >= _HANGS
+        assert worker.tb_screen_refuted(no_history) == frozenset()
+        assert worker.tb_screen_refuted(other_line) == frozenset()
+        assert worker.tb_screen_refuted(chess.Board(_KRK)) == frozenset()
+        assert worker.tb_screen_refuted(screened) == frozenset(screen.refuted)
+    finally:
+        held.release.set()
+        engine.close()
+
+
 def test_behind_another_roots_pending_probe_the_screen_still_runs(held) -> None:
     """The shortcut skips the probe (another root's is still in C: the gate
     is held), yet this root's screen runs -- its look-ups take no root mutex."""
