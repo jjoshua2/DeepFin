@@ -519,7 +519,7 @@ accepted.
      is the `./launch_g1c_reads.sh` line; the openings lines the reads launcher checks through that file are
      unchanged.
    - *The reads launcher's idle gate.* `launch_g1p_reads.sh` carried the same constant `IDLE_MIB=3894` that refused
-     G1c's reads three times on 12-05. The constant is removed; `idle()` asks the pin's
+     G1c's reads four times on 12-05. The constant is removed; `idle()` asks the pin's
      `chess_anti_engine.utils.gpu_gate.memory_ceiling(Path.home())[0]` through a new `idle_memory_ceiling()`, run
      with the launcher's own pin worktree and interpreter (both set before the first idle check). With the
      owner's baseline file the limit is 4,608 MiB, without it 3,894 MiB; a failing call or a non-integer answer
@@ -643,7 +643,7 @@ and an anchor named but not bound by digest) before any G1p fit exists. It is th
 A reader from a different model family read both launchers against the pin, read only, after the first stamp. Verdict
 FIX, 19 findings: `G1P/reviews/REVIEW_sol_20261205.md` [`0e1fe29b`]. Each was checked against the code before it was acted
 on; none was a false positive. The bank was changed and stamped again (the second stamp; the current stamps, under
-Launch preconditions, are the third's). The same
+Launch preconditions, were the third's when this was written and are the fourth's since 2026-12-06). The same
 table, with more detail, is in the bank's README.
 
 | # | Finding | Disposition |

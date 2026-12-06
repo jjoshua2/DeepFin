@@ -374,7 +374,8 @@ informed and may overrule.
   changes). BETTER at both → G1 is not pooled; G1c is extended instead (a second collect under its own registration:
   seed, pilot, budget); the owner may overrule. PARTIAL, EQUIVALENT or NOT RESOLVED → pool G1 + G1c
   ([the G1p record](2026-12-05-rl-fast-volume-g1p-pooled.md)).
-- **What does not change.** The sealed reads launcher (`G1C/launch_g1c_reads.sh`) is not edited: it already plays
+- **What does not change.** The sealed reads launcher (`G1C/launch_g1c_reads.sh`) is not edited (true on 12-05; on
+  2026-12-06 Amendment 4, at the end, edited its idle gate and nothing else): it already plays
   p256 and p64 (order p256, s256c, s256g, s64c, s64g, p64; the 64-sim legs get 10 chunks unless the GPU-time cap forces
   5). `G1C/readout_g1c.py` is sealed too, and its printed `verdict_primary` line encodes the old p256-only rule: the
   verdict PR ignores that line and applies this amended rule by hand from the readout's per-leg numbers (`E.p256` and
@@ -792,15 +793,37 @@ at the PIN `67626f7c5`, the calculation every arena run already applies. That is
 baseline file fails closed. Nothing else in the launcher changed
 (`G1C/amend4_idle_gate_20261206/baseline.patch` [`679b891f`]).
 
-**Why.** The desktop's idle GPU memory sat at 3,901–3,906 MiB with no compute process on the card. The constant
-refused the launcher three times on 2026-12-05 (20:11, 21:43, 23:58), and about 3 h of GPU time were lost. The idle
+**Why.** The desktop's idle GPU memory sat at 3,901–3,903 MiB with no compute process on the card, and the constant
+refused the launcher four times on 2026-12-05:
+
+| Time (EST) | Reading | Where | Source |
+|---|---|---|---|
+| 20:11:09 | 3,902 MiB | before `p256_c04_A` | `run/reads/timeline.txt` |
+| ≈ 21:43 | 3,901 MiB | a relaunch, refused at the launcher's start check | `launch_reads.out` (the time is the file's) |
+| 23:04:12 | 3,903 MiB | before `p256_c06_B` | `run/reads/timeline.txt` |
+| 23:58:10 | 3,903 MiB | before `p256_c07_A` | `run/reads/timeline.txt` |
+
+The gaps between a stop and the next start in the timeline are 38 min (20:11 → 20:49), 30 min (21:31 → 22:01),
+13 min (23:04 → 23:17) and 9 min (23:58 → 00:07): 90 min in all. The second gap began with a requested
+`STOP before p256_c05_B` at 21:31:03, not with a refusal; the coordinator attributes about 12 min of it to that
+stop's own work and about 18 min to the 21:43 refusal, which gives **about 1.3 h lost to the constant**. The idle
 gate decides only whether a seat may start; it is not an input of any game.
 
 **Who.** The patch was staged and tested on the owner's side (`G1C/amend4_idle_gate_20261206/README.txt`
 [`21a9310b`], `G1C/amend4_idle_gate_20261206/idle-only.sh` [`400a4946`]) and handed over by the owner on
 2026-12-06. The coordinator installed it after checking that the candidate equals the original plus the patch, that
 `bash -n` passes, and that the pinned `memory_ceiling` returns 4,608 with the owner's file. The bank's own record is
-`G1C/amend4_idle_gate_20261206/AMENDMENT.md` [`7124fefc`].
+`G1C/amend4_idle_gate_20261206/AMENDMENT.md` [`1e56565f`]. Its first version said "three" refusals and "about 3 h";
+a "Correction" section appended on 12-06 (the original text is kept above it) gives the four refusals and the
+times stated here.
+
+**Order of events — a deviation.** The amended launcher was installed and the run resumed at 2026-12-06 00:07:37
+(`p256_c07_A` passed its gate at 00:07:45), on the owner's in-session handoff, by the coordinator's decision as the
+owner's delegate, with the bank's `AMENDMENT.md` written first. The non-author review of the amendment (the review
+of the pull request that adds this section) came AFTER the resume. The staging note cited above reads "Staged
+only, not for launch against sealed bank … Reviewed amendment and owner handoff required": the review it asks for
+did not precede the launch. The seats played since 00:07:37 stand on that decision. What the bank itself shows of
+the owner's part is the baseline file (written 00:02 on 12-06) and the two notes.
 
 **Seals re-stamped** (the originals are kept in `amend4_idle_gate_20261206/`):
 - the launcher's sha256: `d69f96e996feafff08cb43053f8531a0a2337559dc21f56dc434a2851a6c4ecc` →
@@ -818,8 +841,13 @@ gate decides only whether a seat may start; it is not an input of any game.
 were played by the old launcher and are untouched: none is moved or replayed. Runs from `p256_c07_A` on are started
 by the new launcher.
 
-**Confounds:** none on the games. The PIN, the nets, the openings, the seed, the rules and the search settings are
-the same; the only difference is the desktop memory a seat may start beside (up to 4,608 MiB instead of 3,894).
+**Confounds:** none by construction (same PIN, nets, openings, seed, rules, search settings); not tested. Three facts
+belong beside that:
+- the split falls inside the co-primary p256 leg: 15 of its 20 runs were started by the old launcher, the remaining 5 are the new one's;
+- it falls inside chunk c07: seat B (`p256_c07_B`) was started by the old launcher, seat A by the new. The sealed
+  readout does not distinguish the two;
+- the owner's baseline file also raised each arena run's own start gate (3,894 → 4,608 MiB) for every seat started
+  after 00:02 on 12-06, so later seats may start beside more desktop memory at both gates.
 
 **Downstream.** G1p's two launchers pin the sha256 of this bank's `SHA256SUMS`; they were re-stamped for the new
 digest and given the same idle gate (the G1p record, "Fourth stamp").
