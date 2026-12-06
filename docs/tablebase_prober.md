@@ -212,12 +212,14 @@ Fathom's tables are process-global, so `_tb_ext` is a process-wide singleton:
   watchdog (or the next go's park) has silenced writes that line to stderr
   instead, marked `late=1 mono_ms=<system monotonic clock>`, so a cold overrun
   is still measured and stdout gets nothing after the go's bestmove. That
-  write can neither raise nor block the thread (it still owns the worker): no
-  stderr is a skip, a full pipe is skipped by a zero-timeout `select`, and the
-  write runs on a daemon thread waited at most 50 ms (`uci/stderr_note.py`,
-  shared with the exit path's `_stderr_note`). One writer is in flight at a
-  time: `select` always reports a regular file writable, so on a stalled
-  filesystem later lines are skipped instead of each leaving a stuck thread. The C
+  write can neither raise nor block the thread (it still owns the worker): it
+  goes through the process's one bounded stderr writer
+  (`chess_anti_engine/bounded_stderr.py`, shared with the C Gumbel search's
+  own diagnostics, #1821). No stderr is a skip; a regular file or /dev/null
+  is written inline; a pipe, pty or socket is skipped at once when `poll`
+  finds it full, else written on a daemon thread waited at most 50 ms. One
+  write is in flight at a time, and once a wait on it times out, later lines
+  drop at once until it returns. The C
   numbers are collected on every root probe, debug on or off (three clock
   reads and two `getrusage` calls, about 2-4 us against a 0.1-4.5 ms warm
   probe); only the line is gated on `debug on`.

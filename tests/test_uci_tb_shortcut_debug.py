@@ -410,6 +410,12 @@ def test_a_silenced_search_is_free_whatever_stderr_is(capture, timed_c, monkeypa
     and no probe was ever given up on); the 0.5 s probe keeps the margin the
     0.4 s one had."""
     timed_c.delay_s = 0.5
+    # The C Gumbel search's once-per-process halving line (#1821, review E's
+    # F2 on #1795) is unlatched, so this search reaches that print on every
+    # run whatever ran earlier in the process.
+    from chess_anti_engine.mcts import gumbel_c
+
+    monkeypatch.setattr(gumbel_c, "_halving_rev_reported", False)
     r = w = None
     stream = None
     if stderr_kind == "none":

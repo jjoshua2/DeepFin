@@ -22,6 +22,7 @@ import chess
 import numpy as np
 
 from chess_anti_engine.async_safety import note_cleanup
+from chess_anti_engine.bounded_stderr import stderr_line
 from chess_anti_engine.encoding import input_plane_count
 from chess_anti_engine.encoding.cboard_encode import CBoard, encode_cboard
 from chess_anti_engine.inference import BatchEvaluator
@@ -79,7 +80,6 @@ from chess_anti_engine.moves import index_to_move, move_to_index
 
 from .protocol import uci_debug_enabled
 from .score import q_to_cp
-from .stderr_note import stderr_note
 from .tb_leaf import CLeafProbe
 from .tb_probe_gate import TbProbeGate
 from .tb_screen import TbScreen
@@ -6873,31 +6873,27 @@ def _report_late_shortcut_line(line: str) -> None:
 # wait on the write, and the longest line.
 _LATE_WRITE_LIMIT_S = 0.05
 _LATE_LINE_MAX_CHARS = 1000
-_LATE_WRITER_LOCK = threading.Lock()
-_LATE_WRITER: threading.Thread | None = None
 
 
 def _stderr_line_bounded(line: str) -> None:
-    """One late diagnostic line through `stderr_note.stderr_note` (the exit
-    path's choke point, #1757): never raises, a zero-timeout `select` skips a
-    full pipe, the write waited at most `_LATE_WRITE_LIMIT_S`. One writer in
-    flight (review E on #1792): `select` always reports a regular file
-    writable, so on a stalled filesystem every line left one stuck thread; a
-    line is now skipped while the previous writer is still alive. The line
-    may be lost; the caller never waits. A long line keeps its FRONT (the
-    chunk line's `late=1 gen=… mono_ms=…` marker is there, #1787 / #1810):
-    it is cut here, before `stderr_note`, which would keep the tail."""
-    global _LATE_WRITER
-    if len(line) > _LATE_LINE_MAX_CHARS:
-        line = line[:_LATE_LINE_MAX_CHARS]
-    with _LATE_WRITER_LOCK:
-        if _LATE_WRITER is not None and _LATE_WRITER.is_alive():
-            return
-        try:
-            _LATE_WRITER = stderr_note(line, 0.0, write_limit_s=_LATE_WRITE_LIMIT_S,
-                                       name="uci-late-stderr")
-        except Exception:  # never raises, by contract; belt and braces
-            _LATE_WRITER = None
+    """One diagnostic line on stderr that can neither raise nor block its
+    caller (review E on #1792; the `__main__._stderr_note` pattern, #1757),
+    through the process's one bounded stderr writer
+    (`chess_anti_engine.bounded_stderr.stderr_line`, shared with the search's
+    own diagnostics, #1821): no stderr -> skip; a regular file or /dev/null
+    -> written inline; a pipe, pty or socket -> `poll` as a fast skip when it
+    is full, then the write on a daemon thread waited at most
+    `_LATE_WRITE_LIMIT_S`; a stream with no descriptor -> the daemon thread
+    too. One write in flight at a time; once a wait on it times out, later
+    lines drop at once until it returns. Longer than
+    `_LATE_LINE_MAX_CHARS`, the head is kept. The line may be lost; the
+    worker never is."""
+    try:
+        if len(line) > _LATE_LINE_MAX_CHARS:
+            line = line[:_LATE_LINE_MAX_CHARS]
+        stderr_line(line, limit_s=_LATE_WRITE_LIMIT_S, name="uci-late-stderr")
+    except Exception:  # the line is lost, nothing else
+        pass
 
 
 def _tb_shortcut_debug_line(
