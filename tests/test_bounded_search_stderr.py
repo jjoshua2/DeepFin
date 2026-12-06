@@ -189,7 +189,10 @@ def _join_writers() -> None:
             t.join(2)
 
 
-def test_a_stuck_write_makes_later_lines_wait_the_limit_then_drop(monkeypatch) -> None:
+def test_a_stuck_write_costs_one_bound_then_lines_drop_at_once(monkeypatch) -> None:
+    """The first line waits its bound on a write that hangs; the next 19 drop
+    at once (review E on #1792: one bound, not one per line); one writer
+    thread; every drop counted. Once the write returns, lines flow again."""
     r, w = os.pipe()
     stuck = _StuckStream(w)
     monkeypatch.setattr(sys, "stderr", stuck)
@@ -198,19 +201,37 @@ def test_a_stuck_write_makes_later_lines_wait_the_limit_then_drop(monkeypatch) -
     try:
         t0 = time.monotonic()
         first = bounded_stderr.stderr_line("one", limit_s=0.05)
-        second = bounded_stderr.stderr_line("two", limit_s=0.05)
-        took = time.monotonic() - t0
-        assert (first, second) == (False, False)
-        assert 0.09 <= took < 0.5, took  # each waited its limit
-        assert stuck.writes == 1  # the second line started no writer
+        t1 = time.monotonic()
+        rest, each = [], []
+        for i in range(19):
+            c0 = time.perf_counter()
+            rest.append(bounded_stderr.stderr_line(f"line {i}", limit_s=0.05))
+            each.append(time.perf_counter() - c0)
+        assert first is False
+        assert not any(rest)
+        assert t1 - t0 >= 0.04, t1 - t0
+        # Dropped at once, no second bound (review C: was 50 ms per call). The
+        # 90th percentile, not the max: a nice-19 test can be preempted.
+        assert sorted(each)[int(0.9 * len(each))] < 0.001, each
+        assert max(each) < 0.02, each
+        assert stuck.writes == 1
         assert bounded_stderr.writer_threads_started() - threads0 == 1
-        assert bounded_stderr.dropped_lines() - dropped0 == 2
+        assert bounded_stderr.dropped_lines() - dropped0 == 20
     finally:
         stuck.release.set()
+        _join_writers()
+    pipe = _Drained()
+    monkeypatch.setattr(sys, "stderr", pipe.stream)
+    try:
+        ok = bounded_stderr.stderr_line("after")
+    finally:
         monkeypatch.undo()
         _join_writers()
+        got = pipe.close()
         os.close(r)
         os.close(w)
+    assert ok
+    assert got == ["after"]
 
 
 def test_a_full_pipe_is_dropped_without_a_writer_thread(monkeypatch) -> None:
@@ -317,12 +338,9 @@ def test_back_to_back_lines_to_a_drained_pipe_all_land_in_order(monkeypatch) -> 
 @pytest.mark.parametrize("target", ["pipe", "file"])
 def test_two_racing_threads_lose_nothing_and_keep_their_order(monkeypatch, tmp_path, target) -> None:
     n = 300
-    if target == "pipe":
-        pipe = _Drained()
-        stream = pipe.stream
-    else:
-        path = tmp_path / "log"
-        stream = open(path, "w")  # noqa: SIM115
+    path = tmp_path / "log"
+    pipe = _Drained() if target == "pipe" else None
+    stream = pipe.stream if pipe is not None else open(path, "w")  # noqa: SIM115
     monkeypatch.setattr(sys, "stderr", stream)
     results: dict[str, list[bool]] = {"a": [], "b": []}
     go = threading.Event()
@@ -340,7 +358,7 @@ def test_two_racing_threads_lose_nothing_and_keep_their_order(monkeypatch, tmp_p
         t.join(30)
     monkeypatch.undo()
     _join_writers()
-    if target == "pipe":
+    if pipe is not None:
         got = pipe.close()
     else:
         stream.close()
@@ -392,3 +410,48 @@ def test_drops_are_counted_and_reported_once_at_exit(monkeypatch, capsys) -> Non
     assert capsys.readouterr().err == (
         "deepfin: 1 stderr diagnostic line(s) were dropped: stderr was not taking them\n"
     )
+
+
+def test_a_write_that_raises_on_the_writer_thread_is_counted_as_dropped(monkeypatch) -> None:
+    """Codex P2 on #1822: a failed background write is a drop, not a success."""
+
+    class _Raises:
+        def write(self, _text: str) -> int:
+            raise OSError("reader went away")
+
+        def flush(self) -> None:
+            pass
+
+    monkeypatch.setattr(sys, "stderr", _Raises())
+    dropped0 = bounded_stderr.dropped_lines()
+    try:
+        ok = bounded_stderr.stderr_line("x", limit_s=2.0)
+    finally:
+        monkeypatch.undo()
+        _join_writers()
+    assert ok is False
+    assert bounded_stderr.dropped_lines() - dropped0 == 1
+    assert bounded_stderr.stderr_line("next", limit_s=2.0) is True  # not left stalled
+
+
+def test_a_pty_is_not_written_inline(monkeypatch) -> None:
+    """Review C's N5: among character devices only /dev/null is inline; a
+    tty can block (a stopped terminal), so it goes through the writer."""
+    pty = pytest.importorskip("pty")
+    master, slave = pty.openpty()
+    stream = os.fdopen(slave, "w")
+    monkeypatch.setattr(sys, "stderr", stream)
+    threads0 = bounded_stderr.writer_threads_started()
+    try:
+        ok = bounded_stderr.stderr_line("on a tty", limit_s=2.0)
+    finally:
+        monkeypatch.undo()
+        _join_writers()
+        stream.close()
+    try:
+        out = os.read(master, 4096)
+    finally:
+        os.close(master)
+    assert ok
+    assert bounded_stderr.writer_threads_started() == threads0 + 1
+    assert b"on a tty" in out

@@ -6508,10 +6508,12 @@ def _stderr_line_bounded(line: str) -> None:
     caller (review E on #1792; the `__main__._stderr_note` pattern, #1757),
     through the process's one bounded stderr writer
     (`chess_anti_engine.bounded_stderr.stderr_line`, shared with the search's
-    own diagnostics, #1821): no stderr -> skip; a regular file, /dev/null or
-    an in-memory stream -> written inline; a pipe -> `poll` as a fast skip
-    when it is full, then the write on a daemon thread waited at most
-    `_LATE_WRITE_LIMIT_S`, one write in flight at a time. Longer than
+    own diagnostics, #1821): no stderr -> skip; a regular file or /dev/null
+    -> written inline; a pipe, pty or socket -> `poll` as a fast skip when it
+    is full, then the write on a daemon thread waited at most
+    `_LATE_WRITE_LIMIT_S`; a stream with no descriptor -> the daemon thread
+    too. One write in flight at a time; once a wait on it times out, later
+    lines drop at once until it returns. Longer than
     `_LATE_LINE_MAX_CHARS`, the head is kept. The line may be lost; the
     worker never is."""
     try:
