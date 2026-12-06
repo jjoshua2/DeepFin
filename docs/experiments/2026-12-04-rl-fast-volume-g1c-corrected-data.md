@@ -55,6 +55,23 @@ written after the readout.
 - **Max plies.** 0 max-plies draws in all 100 runs, so the max-plies hold does not apply.
 - **Nets.** The readout records sha256 G1c `c94a3450…`, G1 `f14039d1…` and SL base `a39f900c…`. They match the
   reads' inputs (`G1C/run/reads/inputs.txt` [`e4ba1f97`]).
+- **The G1c net that every leg reads was baked through Amendment 2a's hand disposition.**
+  - `bounds_1` missed R1: `G1C/run/bounds_1.exit.r1miss` [`3cc43ee8`] reads `1 2026-12-05T17:21:53-05:00`. The hold
+    is kept as `G1C/run/bounds_1.HOLD_RECAL.r1miss` [`2a81171b`].
+  - The coordinator cleared it at 2026-12-05 17:22:36 under Amendment 2a (PR #1817). `G1C/run/bounds_1.exit`
+    [`f3982136`] reads `0 2026-12-05T17:22:36-05:00 coordinator decision: Amendment 2a, PR #1817`.
+  - The pattern's clauses, checked here against `G1C/run/recal_bounds.json` [`5f003a58`] and `G1C/run/fits_G1c/`:
+    1. **Complete receipt:** the top-level `ok` is false, and the R1 block holds exactly `recal_2386`, `recal_4771`
+       and `recal_final`. Each has finite T and b equal to its fit file.
+    2. **All three fail on the upper b bound only.**
+       - b values: 0.6872238636016849, 0.6703369259834291, 0.6703369259834291.
+       - Each lies in 0.41933382749557485 < b ≤ 0.7460.
+       - T values: 0.5801 and 0.5718, both inside `R1_box.T` [0.3965, 1.5882].
+    3. **End and final fits are identical:** T 0.5718118445843994, b 0.6703369259834291 in both.
+    4. **R2:** `ok` is true, `against` is `recal_2386` (the halfway snapshot), |Δ ln T| 0.0145, |Δb| 0.0169, bound
+       0.1363.
+    5. **Anchor:** `usable`, and it is G1's: `rl-lr-reraise/run/fits_L3/recal_final.json`, sha256 `9f862be4…`,
+       T 0.629648843822514, b −0.41933382749557485.
 - **Readout.** `G1C/run/reads/readout.json` [`a9f7cc6e`].
 - **Mid-leg change.** Amendment 4 changed the launcher's idle gate inside p256, at chunk c07 (see Amendment 4 and
   Confounds).
@@ -75,21 +92,22 @@ registered. `equivalence_ub` in the readout is 3.0.
 
 ### Mechanism reading (readings with their evidence and limits; no causal claim)
 
-1. **The bundled corrections did not move strength relative to G1 at either depth.**
+1. **No difference from G1 detected at either depth** (the intervals allow about −6.6 … +3.4 at 256 sims and
+   −1.3 … +9.8 at 64).
    - The bundle is: in-tree twofold search, threefold game end in generation, cursed wins as draws (already in G1),
      and no mirroring of castling-rights rows.
    - At 256 sims the interval still allows G1c to be up to 3.4 Elo better or 6.6 worse than G1. At 64 sims it allows
      up to 9.8 better or 1.3 worse.
    - Neither primary meets the registered equivalence bound (UB95 < +3), so this is not "equivalent".
    - Per the record's power section, NOT RESOLVED was the likely outcome under no difference.
-2. **The fast-volume recipe reproduced.** Two independently generated data sets from the same SL base, under the same
-   recipe, each gain about +23 Elo over the SL base at 64 sims, outside error bars (s64c +23.5, s64g +22.6). Their
+2. **The fast-volume recipe reproduced.** Nets trained on two independently generated data sets from the same SL
+   base, under the same recipe, each gain about +23 Elo over the SL base at 64 sims, outside error bars (s64c +23.5, s64g +22.6). Their
    paired difference is +0.9 [−6.8, +8.8].
    - s64g re-measures G1 under the corrected match rules and the whole-book openings.
    - G1's banked +19.2 [+14.8, +23.6] ran under other rules and openings. It is a comparator only and is not
      differenced against s64g.
    - **This is one generation reproduced twice, not a second stacked generation.**
-3. **The depth pattern is unchanged by the corrections.**
+3. **The same depth pattern appears with the corrections** (G1c outside error bars at 64 sims, unresolved at 256).
    - At 256 sims neither net's gain over the SL base is outside error bars: G1c +6.5 [−0.8, +13.8], G1
      +0.8 [−6.4, +7.9]. G1's +0.8 is in line with its banked +1.5 [−5.6, +8.6] (other rules and openings;
      comparator only).
@@ -120,17 +138,19 @@ registered. `equivalence_ub` in the readout is 3.0.
 **Registered data readings on G1c's pool** (`G1C/run/data_G1c.json` [`e8f5cd3d`], 40 of 129 shards):
 - **R1 (take-effect gate): passed,** 0.0024 [0.0019, 0.0029] against G1's 0.906.
 - **R3a: passed,** UB95 < 0.115.
-- **R2: did not pass.** Target mass on repeating moves given a repeating child in losing rows is 0.479 [0.464, 0.495]
-  against G1's 0.350 [0.316, 0.383], against a registered UB95 < 0.25. By the record's own wording, a failed R2 "means
-  the data changed less than predicted".
+- **R2: did not pass, and it moved in the opposite direction to the prediction.** Target mass on repeating moves
+  given a repeating child in losing rows rose, to 0.479 [0.464, 0.495] from G1's 0.350 [0.316, 0.383]. The registered
+  prediction was a drop to UB95 < 0.25, and the two intervals do not overlap. The registered consequence is unchanged:
+  a failed R2 is a reading, not a stop, and by the record's own wording it "means the data changed less than
+  predicted".
 
 **Confounds.**
 - The registered list ("Confounds (every bundled change; none can be credited alone)") stands: the bundle is one
   arm, and no single change can be credited or blamed.
 - Amendment 4 changed the reads launcher's idle gate inside the co-primary p256 leg. 15 of its 20 runs were started
   by the old launcher, and chunk c07's two seats by different launchers (see Amendment 4).
-- 256-sim legs used 5 chunks and the 64-sim legs 10, so the 64-minus-256 differences above compare different opening
-  sets in part.
+- The 256-sim legs against the SL base used 5 chunks (p256 used 10), and the 64-sim legs 10. So the 64-minus-256
+  differences above compare different opening sets in part.
 
 ## Question and hypothesis
 

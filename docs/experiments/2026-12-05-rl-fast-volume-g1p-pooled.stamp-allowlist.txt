@@ -1,2 +1,1 @@
-G1P/run/union | written by launch_g1p.sh's union_1 (started 2026-12-06 14:19:27); not yet present when last checked
 G1P/run/reads/best.json | written by the G1p reads launcher before its first arena
