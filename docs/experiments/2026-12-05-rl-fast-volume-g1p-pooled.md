@@ -408,11 +408,13 @@ operator error (one operator starts these, one at a time). A recycled pid in a s
 accepted.
 
 **Operator notes.**
-- The pin's own gate (`utils/gpu_gate.py`, no `GPU_IDLE_BASELINE` file today) is ≤ 3,894 MiB used and < 10 % busy;
+- The pin's own gate (`utils/gpu_gate.py`) is ≤ its memory ceiling and < 10 % busy. The ceiling is 4,608 MiB since
+  the owner wrote a `GPU_IDLE_BASELINE` file (`idle_mib=4096`) on 2026-12-06, and 3,894 MiB without that file;
   the train step and every arena call it when they start, whatever baseline was released to the bank's guard. The
   panel and fit steps do not call it: they start under the bank's guard only. The reads launcher additionally
-  requires ≤ 5 % busy before each seat. The operator's rule is the stricter one throughout: start any GPU step only
-  with the card below 3,894 MiB and idle. A refusal there loses nothing; relaunch when the card reads below both.
+  requires ≤ 5 % busy before each seat and, since the fourth stamp, takes its memory limit from the same pinned
+  function (it carried the constant 3,894 before). The operator's rule is the stricter one throughout: start any
+  GPU step only with the card at or below that ceiling and idle. A refusal there loses nothing; relaunch when the card reads below both.
 - GO files are compared byte for byte (the text, at most one final newline). Before writing one, run
   `sha256sum -c SHA256SUMS.launchers` in the bank; each launcher also refuses unless its own sha256 is listed there.
 - `CHESS_ANTI_ENGINE_LIVE_CONFIG` set in the environment is refused (it would replace the pin's in-tree config).
@@ -439,17 +441,18 @@ accepted.
    which loads the whole packed window (the floor check precedes it). It runs `G1P/smoke/train_smoke_g1p.py`, the shared
    smoke script with `mirror_rule=settings.mirror_rule` added (the same one-line fix as G1c's Amendment 1: at this pin
    `ScheduledSampler` requires it) and with `window_packed` recorded.
-   **State of the bank (12-05, as this text is written, after the THIRD stamp).** The pin is set (`a7c6210a8`, in
+   **State of the bank (12-06, after the FOURTH stamp).** The pin is set (`a7c6210a8`, in
    `g1p_flags.sh`). The bank was stamped, read by an independent reviewer, changed and stamped again, read again
-   (delta review, below), changed and stamped a third time:
-   `G1P/SHA256SUMS` [`b8e2a187`] lists every bank file but the two launchers, the bulky run outputs and
+   (delta review, below), changed and stamped a third time on 12-05, and stamped a fourth time on 12-06 (what
+   changed and why: "Fourth stamp" below; nothing had been launched under the third):
+   `G1P/SHA256SUMS` [`2f4a7a75`] lists every bank file but the two launchers, the bulky run outputs and
    the post-stamp checks; each launcher pins that file's sha256; the launchers' own sha256s
-   (`G1P/launch_g1p.sh` [`e058df7b`], `G1P/launch_g1p_reads.sh` [`68ce4361`]) are in
-   `G1P/SHA256SUMS.launchers` [`6ae5594c`] and in each run's `inputs.txt`. **`SHA256SUMS.launchers`' digest,
-   `6ae5594c4725fcfca2ed57aee64c54dccaba9da452b3b01abd42ca90c5c6999d`, is the operator's trust anchor:** compare it
+   (`G1P/launch_g1p.sh` [`4fe9e27f`], `G1P/launch_g1p_reads.sh` [`3baa6d8b`]) are in
+   `G1P/SHA256SUMS.launchers` [`41ff084f`] and in each run's `inputs.txt`. **`SHA256SUMS.launchers`' digest,
+   `41ff084f5bd6745d3712ae9eb6a715b74318cd19149ffbdb5b08dbb338843b00`, is the operator's trust anchor:** compare it
    before writing a GO file (a launcher edited together with that list would otherwise be self-consistent). The
    files as first stamped are kept in the bank's `reviews/prefix_20261205/`, as stamped the second time in
-   `reviews/prefix_round2/`. G1c's retarget manifest was not sealed when the bank was stamped (it was written at
+   `reviews/prefix_round2/`, as stamped the third time in `reviews/prefix_stamp3_20261206/`. G1c's retarget manifest was not sealed when the bank was stamped (it was written at
    15:16 on 12-05: `G1C/run/rt_G1c/gen_0001/collect/manifest.json` [`c1ad8f32`]), so its
    sha256 is not a stamped pin: `launch_g1p.sh` takes it at the first launch, records it in `inputs.txt` and
    compares it on every relaunch. **Neither launcher has been executed**, not even a refusal path (the host is
@@ -495,18 +498,57 @@ accepted.
    - the launchers' shell glue around `best_parent.py` (30 rows: the trigger refusals, the binding and BEST in the
      launcher's order, BEST never re-decided, a missing G1c seat, a held readout, G1c's 5-chunk complete read
      accepted and its unread p64 refused, the trainer seal, the final fit, the bake's T) and the reads launcher's
-     run-section blocks (92 rows: the ledger, the seat limit at 5,429 / 5,430 / 5,431 s, the receipt rule, the
+     run-section blocks (101 rows since the fourth stamp, 92 before: the ledger, the seat limit at 5,429 / 5,430 / 5,431 s, the receipt rule, the
      PARTIAL scan, the budget and failure blocks, the validated cap stop, the `o256` decision, the projection, the
-     finalization, the smoke path, argv custody, no numbered descriptor, the exact GO bytes), each cut out of the
+     finalization, the smoke path, argv custody, no numbered descriptor, the exact GO bytes, the idle gate), each cut out of the
      STAMPED launchers and evaluated on synthetic files, and negative controls for the checks added (`cap`,
      per-source castling rows, `window_packed`):
-     `G1P/rehearsal/poststamp/glue.tsv` [`233a23a0`],
-     `G1P/rehearsal/poststamp/glue_reads_run.tsv` [`d0fba6bf`],
+     `G1P/rehearsal/poststamp/glue.tsv` [`790b107c`],
+     `G1P/rehearsal/poststamp/glue_reads_run.tsv` [`800d4d2e`],
      `G1P/rehearsal/poststamp/check_negatives.tsv` [`9e9f1492`].
    - **Where `window_packed` was observed.** dry6's `smoke_mem.json` has NO `window_packed` field: the smoke script
      gained the field after dry6's smoke ran. The smoke's `window_packed` true was observed in the stage rehearsals
      (their smoke stage, run with the stamped smoke script), and the launcher's smoke check passing on that record
      and failing on `window_packed` false or absent is in `check_negatives.tsv` (cited above).
+
+   **Fourth stamp (2026-12-06).** Two causes, both from G1c's Amendment 4 (the G1c record, "Amendment 4 — idle
+   gate"); nothing had been launched from this bank, so no run record is affected.
+   - *G1c's checksum list changed.* Both launchers pin the sha256 of G1c's `SHA256SUMS` as `G1C_SUMS_SHA`. That file's
+     digest went `3c4700e1…e853` → `fedebcba8f6c969a22f564e1de63961e5fef80052c450e4c7a4257779f6cfcee`. Compared
+     with the original G1c kept (`G1C/amend4_idle_gate_20261206/SHA256SUMS.orig` [`3c4700e1`]), the only difference
+     is the `./launch_g1c_reads.sh` line; the openings lines the reads launcher checks through that file are
+     unchanged.
+   - *The reads launcher's idle gate.* `launch_g1p_reads.sh` carried the same constant `IDLE_MIB=3894` that refused
+     G1c's reads four times on 12-05. The constant is removed; `idle()` asks the pin's
+     `chess_anti_engine.utils.gpu_gate.memory_ceiling(Path.home())[0]` through a new `idle_memory_ceiling()`, run
+     with the launcher's own pin worktree and interpreter (both set before the first idle check). With the
+     owner's baseline file the limit is 4,608 MiB, without it 3,894 MiB; a failing call or a non-integer answer
+     fails closed; ≤ 5 % busy and the refusal message's format are unchanged. The text is G1c's patch, except
+     that G1p keeps its own check that `nvidia-smi` printed exactly one `MiB, %` sample. At the pin the function
+     has the signature `memory_ceiling(home: Path) -> tuple[int, str]` and refuses a baseline above 4,096, so the
+     owner's value is the largest the pin accepts. `launch_g1p.sh` and `gpu_guard_g1p.sh` hold no fixed memory
+     limit: the guard reads `idle_mib=` from the operator's release line.
+   - *Difference from the third stamp.* `launch_g1p.sh`: the `SUMS_SHA` and `G1C_SUMS_SHA` lines only.
+     `launch_g1p_reads.sh`: those two lines, the constant's line, the four added lines of `idle_memory_ceiling()`,
+     and inside `idle()` one line replaced by four and the two lines that named the constant. Bank files changed
+     besides the launchers: `rehearsal/glue_reads_run.sh` (the cut now starts at `idle_memory_ceiling()`; its idle
+     rows run the pinned function under a synthetic home directory: 14 rows where there were 5) with its two
+     outputs, and one sentence of `README.md` (the ceiling). The new `SHA256SUMS` lists 157 files: the 137 of the
+     third stamp, the 19 files of `reviews/prefix_stamp3_20261206/`, and
+     `reviews/HAPPY_PATH_sol_20261205.md`, a dated review that was added to the bank after the third stamp and
+     whose description of `idle()` is the third stamp's.
+   - *Checks after the stamp* (CPU, each cut out of the stamped launchers; neither launcher executed):
+     `G1P/rehearsal/poststamp/pin_audit.out` [`80b2f24a`]: 28 pins OK, exit 0, with `G1C_SUMS_SHA` and `SUMS_SHA`
+     matching the files on disk for both launchers; the bound arena commands byte-identical to
+     `G1P/rehearsal/bind_argv.jsonl` [`f4c7bb2b`]; `launch_g1p.sh`'s function region and step list identical to the
+     third stamp's references (`rehearsal/launcher_functions3.sh`, `rehearsal/steps3.txt`); `glue.tsv` 30 rows,
+     `glue_reads_run.tsv` 101 rows, `check_negatives.tsv` 9 rows, every row as wanted (stamps above). The 87
+     rows of `glue_reads_run.tsv` outside the idle gate have the same name, result and expectation as at the third
+     stamp. The idle rows: no baseline file allows 3,894 MiB at 5 % and refuses 3,906 MiB; baseline 4,096 allows
+     3,906 and 4,608 MiB at 5 % and refuses 4,609 MiB and 6 % busy; a malformed, empty or over-cap baseline, a
+     missing pin worktree, a non-numeric sample, two lines and a failing `nvidia-smi` are refused.
+   - *Not re-run for this stamp* (their inputs did not change): the pytest and mutant runs, the stage rehearsals
+     and dry6. `rehearsal/REHEARSAL.md` still describes the third stamp's row counts and idle rows.
 
    **Never run in place** (only as text cut out, or not at all): both launchers' preambles as a whole (the GO, sums
    and pin refusals, the custody loops, the pool → retarget link, the config and extension digests,
@@ -601,7 +643,7 @@ and an anchor named but not bound by digest) before any G1p fit exists. It is th
 A reader from a different model family read both launchers against the pin, read only, after the first stamp. Verdict
 FIX, 19 findings: `G1P/reviews/REVIEW_sol_20261205.md` [`0e1fe29b`]. Each was checked against the code before it was acted
 on; none was a false positive. The bank was changed and stamped again (the second stamp; the current stamps, under
-Launch preconditions, are the third's). The same
+Launch preconditions, were the third's when this was written and are the fourth's since 2026-12-06). The same
 table, with more detail, is in the bank's README.
 
 | # | Finding | Disposition |
