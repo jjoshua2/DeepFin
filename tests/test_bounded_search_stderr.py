@@ -455,3 +455,33 @@ def test_a_pty_is_not_written_inline(monkeypatch) -> None:
     assert ok
     assert bounded_stderr.writer_threads_started() == threads0 + 1
     assert b"on a tty" in out
+
+
+def test_giving_up_on_a_write_that_already_returned_marks_nothing_stalled(monkeypatch) -> None:
+    """Review C's surviving S3 on #1822: a caller whose wait timed out just as
+    the write returned must not mark the stream stalled -- a mark with nothing
+    in flight is never cleared, and every later line would drop silently for
+    the rest of the process."""
+    assert not bounded_stderr._stalled.is_set()
+    returned = threading.Event()
+    returned.set()  # the write it waited on has already returned
+    dropped0 = bounded_stderr.dropped_lines()
+    try:
+        assert bounded_stderr._give_up(returned) is False
+        assert not bounded_stderr._stalled.is_set()
+        assert bounded_stderr._in_flight is None
+        assert bounded_stderr._give_up(None) is False  # nothing in flight at all
+        assert not bounded_stderr._stalled.is_set()
+        assert bounded_stderr.dropped_lines() - dropped0 == 2  # each caller's own line is a drop
+        pipe = _Drained()
+        monkeypatch.setattr(sys, "stderr", pipe.stream)
+        try:
+            ok = bounded_stderr.stderr_line("next")
+        finally:
+            monkeypatch.undo()
+            _join_writers()
+            got = pipe.close()
+    finally:
+        bounded_stderr._stalled.clear()  # never leak a mark into later tests
+    assert ok
+    assert got == ["next"]
