@@ -12,8 +12,6 @@ from __future__ import annotations
 
 import dataclasses
 import itertools
-import select
-import sys
 import threading
 from dataclasses import dataclass
 import collections
@@ -24,6 +22,7 @@ import chess
 import numpy as np
 
 from chess_anti_engine.async_safety import note_cleanup
+from chess_anti_engine.bounded_stderr import stderr_line
 from chess_anti_engine.encoding import input_plane_count
 from chess_anti_engine.encoding.cboard_encode import CBoard, encode_cboard
 from chess_anti_engine.inference import BatchEvaluator
@@ -6506,39 +6505,21 @@ _LATE_LINE_MAX_CHARS = 1000
 
 def _stderr_line_bounded(line: str) -> None:
     """One diagnostic line on stderr that can neither raise nor block its
-    caller (review E on #1792; the `__main__._stderr_note` pattern, #1757):
-    no stderr (None, fd 2 closed at launch) or an unknown writability -> skip;
-    `select` with timeout 0 as a fast skip when the pipe is full (nobody
-    drains it); the write itself on a daemon thread waited at most
-    `_LATE_WRITE_LIMIT_S` (select promises about one pipe page, not what the
-    stream already buffered); every exception swallowed. The line may be
-    lost; the worker never is."""
+    caller (review E on #1792; the `__main__._stderr_note` pattern, #1757),
+    through the process's one bounded stderr writer
+    (`chess_anti_engine.bounded_stderr.stderr_line`, shared with the search's
+    own diagnostics, #1821): no stderr -> skip; a regular file or /dev/null
+    -> written inline; a pipe, pty or socket -> `poll` as a fast skip when it
+    is full, then the write on a daemon thread waited at most
+    `_LATE_WRITE_LIMIT_S`; a stream with no descriptor -> the daemon thread
+    too. One write in flight at a time; once a wait on it times out, later
+    lines drop at once until it returns. Longer than
+    `_LATE_LINE_MAX_CHARS`, the head is kept. The line may be lost; the
+    worker never is."""
     try:
-        stream = sys.stderr
-        if stream is None:
-            return
         if len(line) > _LATE_LINE_MAX_CHARS:
             line = line[:_LATE_LINE_MAX_CHARS]
-        try:
-            fd = stream.fileno()
-        except (AttributeError, OSError, ValueError):
-            fd = None  # not a real file (a test's stand-in): writes cannot block
-        if fd is not None:
-            try:
-                _r, w, _x = select.select([], [fd], [], 0.0)
-            except (OSError, ValueError):
-                return  # writability unknown (Windows pipes): no possibly unbounded write
-            if not w:
-                return
-
-        def write() -> None:
-            with contextlib.suppress(BaseException):
-                stream.write(line + "\n")
-                stream.flush()
-
-        t = threading.Thread(target=write, daemon=True, name="uci-late-stderr")
-        t.start()
-        t.join(_LATE_WRITE_LIMIT_S)
+        stderr_line(line, limit_s=_LATE_WRITE_LIMIT_S, name="uci-late-stderr")
     except Exception:  # the line is lost, nothing else
         pass
 

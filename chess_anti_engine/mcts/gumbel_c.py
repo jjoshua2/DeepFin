@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import logging as _logging
 import os
-import sys as _sys
 import threading
 import time as _time
 from collections.abc import Callable, Sequence
@@ -31,6 +30,7 @@ from numpy.typing import NDArray
 from chess_anti_engine.encoding._lc0_ext import CBoard
 from chess_anti_engine.encoding import check_encode_buffer_planes, input_plane_count
 from chess_anti_engine.async_safety import drain_failed_receipts
+from chess_anti_engine.bounded_stderr import stderr_line
 from chess_anti_engine.ext_check import refuse_fallback
 from chess_anti_engine.inference_dispatcher import supports_inplace_api
 from chess_anti_engine.mcts._mcts_tree import batch_compute_relations
@@ -638,10 +638,10 @@ def _bank_buffer_full(trees: list[MCTSTree], *, buffer_rows: int, n_boards: int)
         first = not _BUFFER_FULL_WARNED
         _BUFFER_FULL_WARNED = True
     if first:
-        print(f"[mcts] gumbel leaf buffer FULL: {n} flush(es) in one search of {n_boards} board(s) at "
-              f"{buffer_rows} buffer rows -- the evaluator's max batch is below what this search asks for, so "
-              "it was re-batched (every leaf is still evaluated). Counted in buffer_full_flushes(); further "
-              "occurrences are counted, not printed.", file=_sys.stderr, flush=True)
+        stderr_line(f"[mcts] gumbel leaf buffer FULL: {n} flush(es) in one search of {n_boards} board(s) at "
+                    f"{buffer_rows} buffer rows -- the evaluator's max batch is below what this search asks "
+                    "for, so it was re-batched (every leaf is still evaluated). Counted in "
+                    "buffer_full_flushes(); further occurrences are counted, not printed.")
     return n
 
 
@@ -680,7 +680,7 @@ def _report_guard_health() -> None:
     if not (alarms_moved or context_first_seen or narrowed_first_seen):
         return
     _tt_health_reported = current
-    print(
+    stderr_line(
         f"[mcts] search guards FIRED since process start: "
         f"tt_donor_reject={current[0]} root_coverage_miss={current[1]} "
         f"tt_context_reject={current[2]} root_support_narrowed={current[3]}. "
@@ -692,9 +692,7 @@ def _report_guard_health() -> None:
         "different history-sensitive network/search context and was correctly "
         "re-evaluated; root_support_narrowed>0 means the search intentionally "
         "narrowed its root support and rebuilt it. Routine counters are "
-        "reported once, not per occurrence.",
-        file=_sys.stderr,
-        flush=True,
+        "reported once, not per occurrence."
     )
 
 
@@ -712,6 +710,9 @@ def _report_guard_health() -> None:
 # semantic, hence the default of 1 rather than "unknown".
 #
 # stderr and once per process, for the same reasons as _report_guard_health.
+# All three of this file's search-path lines go through `stderr_line` (#1821):
+# a plain print to a pipe nobody drains blocked the searching thread forever.
+# Each latch is set BEFORE the write, so a dropped line is never retried.
 _GSS_HALVING_REV_LEGACY = 1
 _halving_rev_reported = False
 
@@ -735,12 +736,10 @@ def _report_halving_rev() -> None:
         rule = "fresh root_qs + carried root priors (pre-prior-refresh)"
     else:
         rule = "running W[root]/N[root] + carried root priors (pre-fix)"
-    print(
+    stderr_line(
         f"[mcts] gss_halving_rev={rev} loaded from {_mcts_tree_ext.__file__}: "
         f"root sequential-halving eliminates against the {rule}. "
-        "Not gating — a stale .so runs, it just searches by the old rule.",
-        file=_sys.stderr,
-        flush=True,
+        "Not gating — a stale .so runs, it just searches by the old rule."
     )
 
 
