@@ -18,7 +18,6 @@ import logging
 import math
 import os
 import queue
-import select
 import sys
 import threading
 import time
@@ -84,6 +83,7 @@ from .engine import (
     walkers_retired_note,
 )
 from . import startup_progress, wedge
+from .stderr_note import bounded_call, stderr_note
 from .device_guard import DegradingMultiGPUDispatcher, find_degrade_source
 from .model_loader import load_model_from_checkpoint
 from .protocol import CmdQuit, CmdUci, parse_command, stamp_received
@@ -2570,42 +2570,13 @@ def _device_thread_wedged(eng: Any) -> bool:
 
 
 def _stderr_note(line: str, timeout_s: float = 0.25) -> None:
-    """One diagnostic line on stderr, skipped if stderr does not take it within
-    ``timeout_s`` (its reader may be gone with the GUI's stdout reader), and
-    skipped when its writability cannot be known: on Windows `select` on a pipe
-    raises, and an unbounded write there could block the exit.
-
-    Never raises: it runs right before an exit (a hard exit, the exit-handler
-    limit, an unwinding exception's report), and a closed stderr made its
-    print raise -- which skipped that exit (#1757 review B). Never waits
-    longer than ``timeout_s`` for the write either: the print runs inside
-    `_bounded_call`. `select` is only a fast skip -- it promises room for
-    about one pipe page, not for what the stream has already buffered (a
-    handler's 7000 unflushed characters went out with this note's newline
-    and blocked, Codex P2 on #1757). Never longer than `_NOTE_MAX_CHARS`
-    (the tail is kept)."""
-    stream = sys.stderr
-    if stream is None:
-        return
-    if len(line) > _NOTE_MAX_CHARS:
-        line = "[...] " + line[-(_NOTE_MAX_CHARS - 6):]
-    try:
-        fd = stream.fileno()
-    except (AttributeError, OSError, ValueError):
-        fd = None  # not a real file (a test's stand-in): writes cannot block
-    if fd is not None:
-        try:
-            _r, w, _x = select.select([], [fd], [], timeout_s)
-        except (OSError, ValueError):
-            return
-        if not w:
-            return
-    _bounded_call(lambda: print(line, file=stream), timeout_s)
-
-
-# `_stderr_note`'s longest line: 1000 characters are at most 4000 bytes in
-# UTF-8, under one 4 KiB pipe page.
-_NOTE_MAX_CHARS = 1000
+    """One diagnostic line on stderr for the exit path: `stderr_note.stderr_note`
+    (shared with the search's late lines) -- never raises, skipped when stderr
+    is gone, full or cannot be polled, the write waited at most ``timeout_s``,
+    never longer than `NOTE_MAX_CHARS` (the tail is kept). It runs right before
+    an exit (a hard exit, the exit-handler limit, an unwinding exception's
+    report), where a raising or blocking print skipped or held the exit (#1757)."""
+    stderr_note(line, timeout_s)
 
 
 def _exit_println(line: str) -> None:
@@ -2620,15 +2591,8 @@ def _exit_println(line: str) -> None:
 def _bounded_call(fn: Callable[[], object], limit_s: float = 0.5) -> None:
     """Run ``fn`` on a daemon thread and wait at most ``limit_s`` for it, never
     raising: for an exit-path write (a log record, a stream flush) that an
-    undrained pipe could block indefinitely."""
-    def run() -> None:
-        with contextlib.suppress(BaseException):
-            fn()
-
-    with contextlib.suppress(BaseException):
-        t = threading.Thread(target=run, daemon=True, name="deepfin-exit-write")
-        t.start()
-        t.join(limit_s)
+    undrained pipe could block indefinitely (`stderr_note.bounded_call`)."""
+    bounded_call(fn, limit_s)
 
 
 def _announce_wedged_exit(rc: int) -> None:

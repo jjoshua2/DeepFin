@@ -212,9 +212,14 @@ Fathom's tables are process-global, so `_tb_ext` is a process-wide singleton:
   watchdog (or the next go's park) has silenced writes that line to stderr
   instead, marked `late=1 mono_ms=<system monotonic clock>`, so a cold overrun
   is still measured and stdout gets nothing after the go's bestmove. That
-  write can neither raise nor block the thread (it still owns the worker): no
-  stderr is a skip, a full pipe is skipped by a zero-timeout `select`, and the
-  write runs on a daemon thread waited at most 50 ms. The C
+  write can neither raise nor block the thread (it still owns the worker): it
+  goes through the process's one bounded stderr writer
+  (`chess_anti_engine/bounded_stderr.py`, shared with the C Gumbel search's
+  own diagnostics, #1821). No stderr is a skip; a regular file or /dev/null
+  is written inline; a pipe, pty or socket is skipped at once when `poll`
+  finds it full, else written on a daemon thread waited at most 50 ms. One
+  write is in flight at a time, and once a wait on it times out, later lines
+  drop at once until it returns. The C
   numbers are collected on every root probe, debug on or off (three clock
   reads and two `getrusage` calls, about 2-4 us against a 0.1-4.5 ms warm
   probe); only the line is gated on `debug on`.
@@ -225,6 +230,56 @@ Fathom's tables are process-global, so `_tb_ext` is a process-wide singleton:
   readahead map several pages per fault, so it counts I/O events, not pages.
   Cold 6-man probes measured 104-206 faults at about 0.2 ms each (21-41 ms),
   warm ones 0.
+- The search's root shortcut calls `probe_root` on a helper thread, waited at
+  most the go's deadline minus a search reserve, and reserves through the
+  engine's one-probe gate (`uci/tb_probe_gate.py`) shared with the busy /
+  watchdog table tier: a probe given up on keeps the reservation until it
+  returns, and later callers skip the table rather than wait on the root mutex
+  behind it (#1789, #1781).
+  A helper given up on still reports: when its probe returns it writes its
+  own `debug: tb_shortcut outcome=late_return` line, with the C numbers, to
+  stderr (`late=1 mono_ms=...`), never stdout.
+  Its answer stays usable for the SAME root (position, history,
+  `searchmoves`, ponder) until the bestmove: the search adopts it between
+  chunks and once more just before its result goes out (`outcome=adopted`;
+  the 50-move edge, where the leaves keep the table class but not the
+  rule-50 class), and the real phase after `ponderhit` waits for it within
+  its own limit instead of skipping (`outcome=reused`) -- or the ponder
+  phase's search, still running just after `ponderhit`, adopts it. An answer
+  landing after the bestmove is never used by that go. A kept answer is
+  dropped whenever the tables or the rule change (`SyzygyPath`,
+  `Syzygy50MoveRule`, a stale C set) and at `ucinewgame`; the record's key
+  also carries a table epoch bumped at each of them.
+- A shortcut that gives up (or finds another root's probe pending, or no time
+  left) starts the root's **give-up screen** (`uci/tb_screen.py`, #1795's
+  acceptance cell). The screen is a helper that reads the root's rule-50
+  class, then its children's one at a time, in the net's prior order once the
+  root eval is cached. Each read is one `probe_wdl_fen`, plus one
+  `probe_dtz_fen` for a decisive answer at a positive clock (the leaf's
+  boundary). Those take only the shared table lock, never the root mutex, so
+  the screen runs beside the probe it shadows.
+  The unsearched answers (the watchdog, busy and failed-search tiers) never
+  play a move it shows dropping the class while a move it has not refuted
+  remains. That covers every tier: the tree, the root policy, the fresh
+  eval and the square-order move (review E's F1). The root-policy tier plays
+  the best-prior move it shows keeping the class, when it knows one; with no
+  cached prior, a `tb_screen` tier plays it. When the screen has refuted
+  every allowed move, its knowledge cannot keep the class with any of them,
+  so it withholds nothing and the tiers answer as without it. For a whole
+  won or drawn root that cannot happen, and a screen part-way through still
+  has unknown moves, which are played. A lost root is not screened. Nothing
+  waits on the screen: it only narrows what those tiers may play. A screen
+  belongs to one root with its history (FEN plus move stack). It is dropped
+  with the tables, the rule and at `ucinewgame`, and is cancelled when another
+  root's shortcut starts. A cancelled screen publishes nothing more: the
+  cancel and each publication share one lock. Under
+  `debug on` every unsearched answer on a screened root is preceded by `debug: tb_screen root=…
+  keeping=… refuted=… done=… age_ms=… source=… move=…`.
+  Why: on the cell's cold C1 root (`4kB2/8/2K1P3/8/2Bb4/8/8/8 w - - 2 78`) the
+  probe returned 44-52 ms after it started, against the watchdog's 42 ms of a
+  `go movetime 50`. The root policy's top move drew, 3 times out of 3. No
+  wait inside the movetime holds both: one of the three probes returned past
+  50 ms.
 - `probe_wdl_batch` compares the caller's `generation` with the loaded one
   under the same shared lock as its probes, and `init()`/`free()` bump the
   generation under the exclusive lock. A caller therefore can neither probe

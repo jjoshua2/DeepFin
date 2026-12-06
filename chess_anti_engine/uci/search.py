@@ -15,7 +15,7 @@ import itertools
 import threading
 from dataclasses import dataclass
 import collections
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any, Protocol, cast
 
 import chess
@@ -81,6 +81,8 @@ from chess_anti_engine.moves import index_to_move, move_to_index
 from .protocol import uci_debug_enabled
 from .score import q_to_cp
 from .tb_leaf import CLeafProbe
+from .tb_probe_gate import TbProbeGate
+from .tb_screen import TbScreen
 from .tb_root import (
     RootProbeStats,
     RootTablebase,
@@ -107,6 +109,17 @@ _log = _logging.getLogger(__name__)
 # naturally emits when Q is pinned to ±1 by the SyzygyProbe's wdl override,
 # so the two code paths report consistently.
 _TB_WIN_CP = 41890
+# The part of a go's deadline the root tablebase shortcut leaves to the search
+# when its probe is slow (#1789): about a minimal chunk on the RTX 5090 (16
+# sims, ~4 ms) plus the time manager's fixed 8 ms per search. A cold 6-man
+# probe took 33-42+ ms against a 20 ms deadline; warm, ~4.5 ms.
+_TB_SHORTCUT_RESERVE_MS = 12.0
+# With a measured price (`fastest_min_chunk_ms`, #1791) the reserve is that
+# price plus the same fixed finish the queued-go gate adds: 12 ms on the 5090
+# (4 + 8), more on a slower host. Unlike the gate it is not capped: a high
+# price only shrinks the wait toward its floor (half of what is left), it
+# never skips the probe, so a stale-high price cannot latch anything.
+_TB_SHORTCUT_FINISH_MS = 8.0
 _TB_LOSS_CP = -41890
 
 
@@ -897,6 +910,19 @@ class SearchWorker:
   # beside ``_tb_probe`` and clears both together.
         self._tb_root: RootTablebase | None = None
         self._tb_root_notice: Callable[[str], object] | None = None
+        # One root table probe in flight per engine (#1781): the engine hands
+        # its gate over (`set_tb_probe_gate`); a bare worker has its own.
+        self._tb_gate = TbProbeGate()
+        self._tb_inflight: _TbInflight | None = None
+        # The give-up screen of the last root whose bounded shortcut gave up
+        # (`tb_screen`, #1795): which moves keep its tablebase class, for the
+        # unsearched answers (`root_policy_bestmove`, `tb_screen_refutes`).
+        self._tb_screen: TbScreen | None = None
+        # Bumped whenever what a root probe would answer may change (a table
+        # consumer installed, replaced or cleared: `SyzygyPath`,
+        # `Syzygy50MoveRule`, a stale C set) and at `ucinewgame`; part of the
+        # record's key, so a record from before can never match.
+        self._tb_epoch = 0
         # Set while leaf tablebase probing is off because the C table set was
         # replaced under this engine; repeated before every search until
         # ``set_tb_probe`` installs (or explicitly clears) a probe.
@@ -2613,6 +2639,7 @@ class SearchWorker:
         to reset and let the next search rebuild from scratch."""
         self._tb_probe = probe
         self._tb_leaf_disabled_notice = None
+        self.drop_tb_answers()
         self.reset_tree()
 
     def _drop_stale_tb_probe(self) -> None:
@@ -2653,6 +2680,57 @@ class SearchWorker:
         with _TB_ROOT_LOCK:
             self._tb_root = root
         self._tb_root_notice = notice
+        self.drop_tb_answers()
+
+    def drop_tb_answers(self) -> None:
+        """Forget a given-up root probe's answer (review E's P2-A / Codex on
+        #1795): called when the table consumers are installed, replaced or
+        cleared -- `SyzygyPath`, `Syzygy50MoveRule` (the same tables under
+        another rule), a stale C set -- and at `ucinewgame`. The epoch in the
+        record's key is the second line: a search already running computed
+        its key under the old epoch, so a record it leaves behind can never
+        be adopted or reused by a later go."""
+        self._tb_epoch += 1
+        self._tb_inflight = None
+        screen = self._tb_screen
+        self._tb_screen = None  # its classes came from the old tables / rule
+        if screen is not None:
+            screen.cancel()
+
+    def set_tb_probe_gate(self, gate: TbProbeGate) -> None:
+        """Share the engine's root-probe reservation (`tb_probe_gate`): the
+        search's root shortcut and the engine's fallback table tier then
+        never run two root probes at once (#1781)."""
+        self._tb_gate = gate
+
+    def _tb_shortcut_limit_ms(self, deadline: Deadline) -> float | None:
+        """How long the search's root shortcut may wait for its probe (#1789):
+        what is left of the go's deadline minus the reserve for the search
+        that follows a give-up (`_tb_shortcut_reserve_ms`: the measured price
+        of a minimal chunk plus 8 ms), but at least half of what is left;
+        0.0 when nothing is left; None (no limit) without a deadline -- and
+        on a search path whose leaves do not see the tables
+        (`leaf_tb_inactive_mode`), where a give-up would search blind (review
+        E, B-1): there the probe is waited for, stop still honoured."""
+        remaining = deadline.remaining_ms()
+        if remaining is None or self.leaf_tb_inactive_mode() is not None:
+            return None
+        if remaining <= 0:
+            return 0.0
+        return max(remaining - self._tb_shortcut_reserve_ms(), remaining / 2.0)
+
+    def _tb_shortcut_reserve_ms(self) -> float:
+        """What a give-up leaves the search: this process's measured minimal
+        chunk plus `_TB_SHORTCUT_FINISH_MS`; `_TB_SHORTCUT_RESERVE_MS` (a 5090
+        minimal chunk plus the finish) before one is timed or when the price
+        is not a positive number."""
+        try:
+            price = self.fastest_min_chunk_ms()
+        except Exception:
+            price = None
+        if not isinstance(price, (int, float)) or isinstance(price, bool) or not price > 0.0:
+            return _TB_SHORTCUT_RESERVE_MS
+        return float(price) + _TB_SHORTCUT_FINISH_MS
 
     def leaf_tb_inactive_mode(self) -> str | None:
         """The realized search path whose leaves never see the installed Syzygy probe.
@@ -2888,6 +2966,7 @@ class SearchWorker:
         include_ponder: bool,
         allowed_root_indices: set[int] | None = None,
         report: bool = False,
+        stop_event: threading.Event | None = None,
     ) -> SearchResult | None:
         """If TB knows the answer at root, return DTZ-optimal move directly.
 
@@ -2903,7 +2982,19 @@ class SearchWorker:
 
         ``report`` (the search's own call): under UCI ``debug on``, a
         ``debug: tb_shortcut`` line (`_tb_shortcut_debug_line`) whenever the
-        C root entry was reached, printed before the answer's info line.
+        C root entry was reached or the bounded probe gave way, printed
+        before the answer's info line.
+
+        ``stop_event`` (the search's own call, #1789): the probe runs on a
+        helper reserved through the engine's `TbProbeGate`, waited at most
+        `_tb_shortcut_limit_ms` of the go's deadline (no limit without one)
+        and given up on at ``stop``. A probe still pending from an earlier
+        go is not waited for (#1781) -- unless it is THIS root's (the ponder
+        phase's, after `ponderhit`), whose answer it waits for or reuses
+        (`_TbInflight`; review E's P2-2 on #1795). Given up on, the root is SEARCHED: the
+        search's leaf probes still see the tables, so the root's children
+        carry their exact WDL. A probe that returns in time gives exactly
+        the inline answer (the same call on a copy with the move stack).
         """
         tb_root = self._tb_root
         if tb_root is None:
@@ -2913,29 +3004,119 @@ class SearchWorker:
             else frozenset(m.uci() for m in board.legal_moves
                            if int(move_to_index(m, board)) in allowed_root_indices)
         )
-        collect = (contextlib.nullcontext(None)
-                   if not (report and uci_debug_enabled() and self._tb_root_notice is not None)
-                   else collecting_root_probe_stats())
-        outcome = "error"  # anything raised other than the handled cases below
-        try:
-            with collect as stats:
-                started = time.perf_counter()
+        want_line = report and uci_debug_enabled() and self._tb_root_notice is not None
+        bounded = stop_event is not None
+        key = _tb_root_key(board, allowed_root_indices, include_ponder, self._tb_epoch) if bounded else None
+        previous = self._tb_inflight if bounded else None
+        if bounded:
+            # Only this root's own probe may ever be adopted or reused.
+            self._tb_inflight = previous if previous is not None and previous.key == key else None
+            screen = self._tb_screen
+            if screen is not None and not screen.matches(board):
+                screen.cancel()  # another root: its helper ends after its current look-up
+                self._tb_screen = None
+        if bounded and not tb_root.could_answer(board):
+            return None  # never sent to C: no helper, no line
+        probe_board = board.copy() if bounded else board
+        # The record a give-up leaves behind (bounded only). Whichever of the
+        # helper and the caller comes second under its lock carries the C
+        # numbers: the caller's line if the probe had just returned, else the
+        # helper's own `late_return` line on stderr.
+        record = _TbInflight(key if key is not None else ())
+
+        def probe() -> tuple[SearchResult | None, RootProbeStats | None]:
+            collect = collecting_root_probe_stats() if want_line else contextlib.nullcontext(None)
+            probe_started = time.perf_counter()
+            result: SearchResult | None = None
+            with collect as pstats:
                 try:
-                    short = _try_tb_root_bestmove(board, tb_root, include_ponder=include_ponder,
-                                                  allowed=allowed)
-                    outcome = ("answered" if short is not None
-                               else "refused" if stats is not None and stats.refused
-                               else "none")
-                except RootTablebaseError:
-                    outcome = "disabled"
-                    raise
+                    result = _try_tb_root_bestmove(probe_board, tb_root, include_ponder=include_ponder,
+                                                   allowed=allowed)
+                    return result, pstats
                 finally:
-                    if stats is not None and stats.root_probes > 0:
-                        notice = self._tb_root_notice
-                        if notice is not None:
-                            _report_shortcut_line(notice, _tb_shortcut_debug_line(
-                                stats, board, time.perf_counter() - started,
-                                outcome=outcome, ponder=include_ponder))
+                    with record.lock:
+                        record.result = result
+                        record.stats = pstats
+                        late = record.gave_up
+                        record.returned.set()
+                    if late and pstats is not None:
+                        _report_late_shortcut_line(_tb_shortcut_debug_line(
+                            pstats, probe_board, time.perf_counter() - probe_started,
+                            outcome="late_return", ponder=include_ponder))
+
+        outcome = "error"  # anything raised other than the handled cases below
+        stats: RootProbeStats | None = None
+        limit_ms: float | None = None
+        short: SearchResult | None = None
+        gave_up = False
+        started = time.perf_counter()
+        try:
+            try:
+                if not bounded:
+                    short, stats = probe()
+                    status = "done"
+                else:
+                    assert stop_event is not None
+                    limit_ms = self._tb_shortcut_limit_ms(deadline)
+                    reuse = self._tb_inflight
+                    if reuse is not None and reuse.returned.is_set():
+                        # Returned since it was given up: its answer, if any
+                        # and not yet used, is this root's exact answer.
+                        short = reuse.take()
+                        if short is None:
+                            reuse = self._tb_inflight = None  # used or empty: probe afresh (warm now)
+                    if short is not None:
+                        status = "reused"
+                    elif reuse is not None:
+                        # The same root's probe is still in flight (the ponder
+                        # phase gave it up at `ponderhit`): wait for IT within
+                        # this phase's limit instead of skipping behind it.
+                        if limit_ms != 0.0 and reuse.wait(
+                                None if limit_ms is None else limit_ms / 1000.0, stop_event):
+                            short = reuse.take()
+                            status = "reused" if short is not None else "reused_none"
+                        else:
+                            status = "no_time" if limit_ms == 0.0 else (
+                                "stopped" if stop_event.is_set() else "timeout")
+                            gave_up = True  # still adoptable by this go's search
+                    elif limit_ms == 0.0:
+                        status = "no_time"
+                    else:
+                        status, value = self._tb_gate.run_bounded(
+                            probe, None if limit_ms is None else limit_ms / 1000.0, stop=stop_event)
+                        if status == "done":
+                            short, stats = value
+                        elif status in ("timeout", "stopped"):
+                            with record.lock:
+                                record.gave_up = True
+                                stats = record.stats  # it returned just after the give-up
+                            gave_up = True
+                            self._tb_inflight = record
+                outcome = (status if status != "done"
+                           else "answered" if short is not None
+                           else "refused" if stats is not None and stats.refused
+                           else "none")
+                if outcome == "reused_none":
+                    outcome = "none"
+            except RootTablebaseError:
+                outcome = "disabled"
+                raise
+            finally:
+                if bounded and (gave_up or outcome in ("no_time", "skipped_pending")):
+                    # No table answer for this go: the give-up screen (#1795)
+                    # for the unsearched answers. It takes no root mutex, so
+                    # it also runs behind another root's pending probe.
+                    self._start_tb_screen(board, tb_root)
+                if stats is None and not gave_up and outcome not in ("reused", "none"):
+                    # The probe raised (its numbers never came back as a value),
+                    # on this thread or a helper that has returned.
+                    stats = record.stats
+                notice = self._tb_root_notice
+                if want_line and notice is not None and (
+                        (stats is not None and stats.root_probes > 0) or (bounded and outcome != "none")):
+                    _report_shortcut_line(notice, _tb_shortcut_debug_line(
+                        stats or RootProbeStats(), board, time.perf_counter() - started,
+                        outcome=outcome, ponder=include_ponder, limit_ms=limit_ms))
         except RootTablebaseError as exc:
             # The C table set changed under this handle (another engine in the
             # process re-loaded or freed it). Never answer from it: drop the
@@ -2954,26 +3135,129 @@ class SearchWorker:
             return None
         if short is None:
             return None
-        if info_cb is not None:
+        self._emit_tb_answer_info(info_cb, board, short, deadline, allowed_root_indices)
+        return short
+
+    def _start_tb_screen(self, board: chess.Board, tb_root: RootTablebase) -> None:
+        """Start this root's give-up screen (`tb_screen`, #1795) unless one
+        for it is already running or done. Never raises: the screen is a
+        safety net for the unsearched answers, not part of the search."""
+        screen = self._tb_screen
+        if screen is not None and screen.matches(board):
+            return
+        try:
+            self._tb_screen = TbScreen(board, tb_root, self._prior_order).start()
+        except Exception:
+            _log.debug("tablebase screen not started", exc_info=True)
+            self._tb_screen = None
+
+    def _prior_order(self, board: chess.Board, moves: Sequence[chess.Move]) -> list[chess.Move] | None:
+        """``moves`` by the cached root prior, best first, or None before the
+        root eval of ``board`` is cached (the screen asks again later)."""
+        logits = self._root_pol_logits
+        if logits is None or self._root_pol_key != board.fen():
+            return None
+        row = np.asarray(
+            _policy_logits_to_full(np.asarray(logits, dtype=np.float32), cfg=self._cfg),
+            dtype=np.float32,
+        ).reshape(-1)
+
+        def prior(move: chess.Move) -> float:
+            idx = int(move_to_index(move, board))
+            return float(row[idx]) if 0 <= idx < row.size else -np.inf
+
+        return sorted(moves, key=prior, reverse=True)
+
+    def tb_screen_refutes(self, board: chess.Board, move: str) -> bool:
+        """True when the give-up screen of ``board`` has shown ``move`` to
+        drop the root's tablebase class (`TbScreen.refutes`)."""
+        screen = self._tb_screen
+        return screen is not None and screen.refutes(board, move)
+
+    def tb_screen_refuted(self, board: chess.Board) -> frozenset[str]:
+        """Every move the give-up screen of ``board`` has shown to drop its
+        tablebase class, in one call (`TbScreen.refuted_moves`): empty with
+        no screen of ``board``. The unsearched tiers ask once per answer, not
+        once per legal move."""
+        screen = self._tb_screen
+        return frozenset() if screen is None else screen.refuted_moves(board)
+
+    def tb_screen_bestmove(
+        self, board: chess.Board, *, searchmoves: tuple[str, ...] = (),
+    ) -> str | None:
+        """The first move the give-up screen of ``board`` has shown to keep
+        its tablebase class (inside ``searchmoves`` when given), or None.
+        The tier after the root policy (`Engine._unsearched_move`): read only
+        when no prior is cached for ``board``."""
+        screen = self._tb_screen
+        if screen is None or not screen.matches(board):
+            return None
+        allowed = _allowed_root_indices(board, searchmoves)
+        legal = [m.uci() for m in board.legal_moves
+                 if allowed is None or int(move_to_index(m, board)) in allowed]
+        kept, why = screen.restrict(board, legal)
+        return kept[0] if why == "keeping" else None
+
+    def tb_screen_note(self, board: chess.Board) -> str | None:
+        """The screen's state for a `debug on` line, or None (no screen of
+        ``board``)."""
+        screen = self._tb_screen
+        if screen is None or not screen.matches(board):
+            return None
+        return screen.describe()
+
+    def _emit_tb_answer_info(
+        self, info_cb: InfoCallback | None, board: chess.Board, short: SearchResult,
+        deadline: Deadline, allowed_root_indices: set[int] | None,
+    ) -> None:
+        """The root tablebase answer's own `info` line (and MultiPV 2..N from a
+        kept tree of this position)."""
+        if info_cb is None:
+            return
   # TB-decisive positions get saturated cp; no per-line q to derive
   # a wdl, so we omit the wdl field.
-            info_cb(
-                nodes=short.nodes,
-                elapsed_ms=deadline.elapsed_ms(),
-                score_cp=short.score_cp,
-                pv=short.pv,
-                tbhits=short.tbhits,
-                score_mate=short.score_mate,
-                multipv=1 if self._multi_pv > 1 else None,
-                wdl=None,
+        info_cb(
+            nodes=short.nodes,
+            elapsed_ms=deadline.elapsed_ms(),
+            score_cp=short.score_cp,
+            pv=short.pv,
+            tbhits=short.tbhits,
+            score_mate=short.score_mate,
+            multipv=1 if self._multi_pv > 1 else None,
+            wdl=None,
   # TB shortcut bypasses MCTS, so there is no tree to report fill for.
-                hashfull=None,
-                seldepth=len(short.pv),
+            hashfull=None,
+            seldepth=len(short.pv),
+        )
+        if self._kept_tree_can_follow():
+            self._emit_kept_tree_lines_after(
+                info_cb, board, short, deadline, allowed_root_indices,
             )
-            if self._kept_tree_can_follow():
-                self._emit_kept_tree_lines_after(
-                    info_cb, board, short, deadline, allowed_root_indices,
-                )
+
+    def _adopt_late_tb_answer(
+        self, key: tuple[Any, ...], board: chess.Board, info_cb: InfoCallback | None,
+        deadline: Deadline, allowed_root_indices: set[int] | None,
+    ) -> SearchResult | None:
+        """This go's given-up root probe's answer, if its helper has returned
+        with one since (review E's P2-1 on #1795): called between the search's
+        chunks and once more just before its result is returned, so only an
+        answer that lands BEFORE the bestmove is adopted -- the result goes
+        out through the same answer-once claim as any search result, so a
+        `stop` or the watchdog's answer racing it still yields one bestmove.
+        Emits the answer's `info` line (and, under `debug on`, an
+        `outcome=adopted` line); None otherwise."""
+        inflight = self._tb_inflight
+        if inflight is None or inflight.key != key:
+            return None
+        short = inflight.take()
+        if short is None:
+            return None
+        notice = self._tb_root_notice
+        if uci_debug_enabled() and notice is not None:
+            _report_shortcut_line(notice, (
+                f"info string debug: tb_shortcut outcome=adopted men={chess.popcount(board.occupied)} "
+                f"ms={deadline.elapsed_ms():.3f} move={short.bestmove_uci}"))
+        self._emit_tb_answer_info(info_cb, board, short, deadline, allowed_root_indices)
         return short
 
     def _kept_tree_can_follow(self) -> bool:
@@ -3241,8 +3525,23 @@ class SearchWorker:
         allowed = _allowed_root_indices(board, searchmoves)
         if allowed is not None and not allowed:
             return None
-        move = self._unsearched_root_move(board, allowed)
+        move = self._unsearched_root_move(board, self._screen_allowed(board, allowed))
         return move.uci() if move is not None else None
+
+    def _screen_allowed(self, board: chess.Board, allowed: set[int] | None) -> set[int] | None:
+        """``allowed`` narrowed by the give-up screen of ``board`` (#1795):
+        its keeping moves when it knows one, else every move it has not
+        refuted; unchanged without a screen of ``board``, or when it has
+        refuted every allowed move (`TbScreen.restrict`)."""
+        screen = self._tb_screen
+        if screen is None or not screen.matches(board):
+            return allowed
+        legal = [m.uci() for m in board.legal_moves
+                 if allowed is None or int(move_to_index(m, board)) in allowed]
+        kept, why = screen.restrict(board, legal)
+        if why == "none":
+            return allowed
+        return {int(move_to_index(chess.Move.from_uci(u), board)) for u in kept}
 
     def _unsearched_root_move(
         self, board: chess.Board, allowed_root_indices: set[int] | None,
@@ -3528,7 +3827,7 @@ class SearchWorker:
         self._root_pol_logits = self._root_wdl_logits = None
         self._root_pol_key = None
         self._ensure_root_eval_cached(board, None)
-        move = self._unsearched_root_move(board, allowed)
+        move = self._unsearched_root_move(board, self._screen_allowed(board, allowed))
         return move.uci() if move is not None else None
 
     def _drop_pool_root_if_support_differs(self, board: chess.Board) -> None:
@@ -4061,7 +4360,10 @@ class SearchWorker:
   # move is UNSEARCHED, so it must not be reported as if it were searched.
   # `nodes` is 0 (the caller has already discarded the fabricated chunk count)
   # and `root_declined` carries the reason up to `Engine`, which prints it.
-            policy_move = self._root_policy_move(board, allowed_root_indices)
+            # The give-up screen narrows it as every unsearched answer (#1795).
+            policy_move = self._root_policy_move(
+                board, self._screen_allowed(board, allowed_root_indices),
+            )
             return SearchResult(
                 bestmove_uci=policy_move.uci() if policy_move is not None else "0000",
                 ponder_uci=None,
@@ -5046,10 +5348,12 @@ class SearchWorker:
                 include_ponder=include_ponder,
                 allowed_root_indices=allowed_root_indices,
                 report=True,
+                stop_event=stop_event,
             )
         )
         if short is not None:
             return short
+        tb_key = _tb_root_key(board, allowed_root_indices, include_ponder, self._tb_epoch)
 
         if allowed_root_indices is not None and not allowed_root_indices:
             return SearchResult(
@@ -5140,7 +5444,13 @@ class SearchWorker:
   # The carried subtree's choices, before the first chunk can make this search
   # unreachable (see `reply_book_bestmove`).
         self._snapshot_reply_book(board, force=True)
+        adopted: SearchResult | None = None
         while True:
+            # A given-up root probe that has returned since: its exact answer
+            # beats any search (the 50-move edge, P2-1 on #1795).
+            adopted = self._adopt_late_tb_answer(tb_key, board, info_cb, deadline, allowed_root_indices)
+            if adopted is not None:
+                break
   # Hash-capped growth step on whatever tree the previous chunk left (the
   # classic Gumbel path creates its tree inside the first chunk).
             self._sync_tree_growth_step()
@@ -5490,6 +5800,10 @@ class SearchWorker:
         self._record_growth_rate(
             total_nodes, _rate_nodes_before, (time.monotonic() - _rate_t0) * 1000.0,
         )
+        if adopted is not None:
+            if mate_hunt is not None:
+                self._park_mate_hunt(board, mate_hunt)  # never leave a group root behind
+            return adopted
   # A `go mate N` stop plays the root move whose proof met the bound. Final
   # selection is outcome-only (Gumbel survivor, then visits among the proven
   # wins), so it could otherwise answer another proven win with a longer mate
@@ -5588,6 +5902,11 @@ class SearchWorker:
                 lead_move=result.bestmove_uci if final_info else None,
                 note=self._proven_root_note(deadline, total_nodes) if final_info else None,
             )
+        # Once more just before the result goes out (its `info` line then
+        # follows the search's, so the last line matches the bestmove).
+        late = self._adopt_late_tb_answer(tb_key, board, info_cb, deadline, allowed_root_indices)
+        if late is not None:
+            return late
         return result
 
     def _proven_root_note(self, deadline: Deadline, total_nodes: int) -> str | None:
@@ -6484,6 +6803,57 @@ def _allowed_root_indices(board: chess.Board, root_moves: tuple[str, ...]) -> se
 _TB_ROOT_LOCK = threading.Lock()
 
 
+class _TbInflight:
+    """A bounded root probe the search gave up waiting for (#1789): its helper
+    still runs, and what it returns stays usable for the SAME root until the
+    answer has been emitted -- adopted between chunks of this go's search
+    (review E's P2-1 on #1795: a timeout at halfmove 80-98 lost won roots to
+    the 50-move rule, which the leaves do not recover), or reused by the next
+    phase of the same go after `ponderhit` (P2-2). Never after the bestmove:
+    the record is replaced by the next root's probe and consumed at most once."""
+
+    def __init__(self, key: tuple[Any, ...]) -> None:
+        self.key = key
+        self.lock = threading.Lock()
+        self.returned = threading.Event()
+        self.gave_up = False
+        self.result: SearchResult | None = None
+        self.stats: RootProbeStats | None = None
+        self.taken = False
+
+    def take(self) -> SearchResult | None:
+        """The helper's answer once it has returned with one, at most once."""
+        with self.lock:
+            if self.taken or not self.returned.is_set() or self.result is None:
+                return None
+            self.taken = True
+            return self.result
+
+    def wait(self, limit_s: float | None, stop: threading.Event) -> bool:
+        """Wait for the helper to return, at most ``limit_s`` (None: no limit)
+        or until ``stop``; True once it has returned."""
+        end = None if limit_s is None else time.monotonic() + max(0.0, limit_s)
+        while not self.returned.is_set():
+            if stop.is_set() or (end is not None and time.monotonic() >= end):
+                return False
+            step = 0.002 if end is None else min(0.002, max(0.0, end - time.monotonic()))
+            self.returned.wait(step)
+        return True
+
+
+def _tb_root_key(board: chess.Board, allowed_root_indices: set[int] | None,
+                 include_ponder: bool, tb_epoch: int) -> tuple[Any, ...]:
+    """What makes two shortcut calls the same question: the position with its
+    history (the threefold and 50-move rules read it), `searchmoves`, ponder,
+    and the table epoch (`SearchWorker.drop_tb_answers`: every table or rule
+    change and every new game). An epoch rather than the option values: it
+    covers whatever reaches the table consumers, including an option added
+    later, where a list of values would silently miss one."""
+    return (board.fen(), tuple(m.uci() for m in board.move_stack),
+            None if allowed_root_indices is None else frozenset(allowed_root_indices),
+            include_ponder, tb_epoch)
+
+
 def _report_shortcut_line(notice: Callable[[str], object], line: str) -> None:
     """Print the shortcut's `debug on` line, or -- when ``notice`` (the
     engine's `_println`) refuses it because this search thread has been
@@ -6494,11 +6864,21 @@ def _report_shortcut_line(notice: Callable[[str], object], line: str) -> None:
     #1792). ``mono_ms`` is the system monotonic clock a driver can join on."""
     if notice(line) is not False:
         return
+    _report_late_shortcut_line(line)
+
+
+def _report_late_shortcut_line(line: str) -> None:
+    """Write a `tb_shortcut` line that may no longer reach stdout to stderr,
+    marked ``late=1 mono_ms=<time.monotonic()>``, through the bounded writer:
+    the caller is a silenced search thread or a shortcut helper that still
+    holds the engine's probe reservation, and neither may raise or block.
+    Only called for a line `debug on` asked for when the go started."""
     _stderr_line_bounded(f"{line} late=1 mono_ms={time.monotonic() * 1000.0:.3f}")
 
 
 # `_stderr_line_bounded`: how long the writing thread (a silenced search thread
-# that still owns the worker) may wait on the write, and the longest line.
+# that still owns the worker, or a probe helper holding the reservation) may
+# wait on the write, and the longest line.
 _LATE_WRITE_LIMIT_S = 0.05
 _LATE_LINE_MAX_CHARS = 1000
 
@@ -6526,13 +6906,17 @@ def _stderr_line_bounded(line: str) -> None:
 
 def _tb_shortcut_debug_line(
     stats: RootProbeStats, board: chess.Board, elapsed_s: float, *, outcome: str, ponder: bool,
+    limit_ms: float | None = None,
 ) -> str:
     """The `debug on` line for one search's root shortcut (#1789): outcome
-    (answered / none / refused / disabled / error), men, wall ms, then the C
-    entry's times and table look-ups (`RootProbeStats`)."""
+    (answered / none / refused / disabled / error, and for the bounded probe
+    timeout / stopped / skipped_pending / no_time / no_thread), men, wall ms,
+    the probe's limit, then the C entry's times and table look-ups
+    (`RootProbeStats`; zeros when the probe did not return in time)."""
+    limit = "none" if limit_ms is None else f"{limit_ms:.1f}"
     return (
         f"info string debug: tb_shortcut outcome={outcome} "
-        f"men={chess.popcount(board.occupied)} ms={elapsed_s * 1000.0:.3f} "
+        f"men={chess.popcount(board.occupied)} ms={elapsed_s * 1000.0:.3f} limit_ms={limit} "
         f"root_probes={stats.root_probes} lock_wait_ms={stats.lock_wait_ns / 1e6:.3f} "
         f"c_probe_ms={stats.probe_ns / 1e6:.3f} wdl_lookups={stats.wdl_lookups} "
         f"dtz_lookups={stats.dtz_lookups} major_faults={stats.major_faults} "

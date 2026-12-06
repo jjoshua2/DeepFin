@@ -68,6 +68,11 @@ static unsigned long long g_generation = 1;
  * cleared under that lock, so exactly one lifecycle call pauses. Anything such
  * a call still wrote after the unlock would land after a later call's. */
 static unsigned g_lifecycle_pause_us = 0;
+/* Test seam (`_pause_next_root_probe`): microseconds the next probe_root sleeps
+ * while it holds the root mutex and the shared table lock, as a cold table
+ * read sits there (#1795: the give-up screen's look-ups must not queue behind
+ * it). Read and cleared under the root mutex, so exactly one probe pauses. */
+static unsigned g_root_probe_pause_us = 0;
 
 static int ensure_cboard_type(void) {
     if (g_cboard_type) return 0;
@@ -320,13 +325,17 @@ static PyObject *probe_root_core(const DfTbPos *pos, int has_repeated, int use_r
     unsigned long long t_ask, t_held, t_done;
     DfTbCounters before, after;
     unsigned long long faults_before, faults_after;
+    unsigned pause_us;
     Py_BEGIN_ALLOW_THREADS
     t_ask = monotonic_ns();
     pthread_mutex_lock(&g_root_lock);
     t_held = monotonic_ns();
+    pause_us = g_root_probe_pause_us;
+    g_root_probe_pause_us = 0;
     df_tb_thread_counters(&before);
     faults_before = thread_major_faults();
     pthread_rwlock_rdlock(&g_tables_lock);
+    if (pause_us) usleep(pause_us);
     rc = df_tb_probe_root(pos, has_repeated, use_rule50, moves, &n);
     pthread_rwlock_unlock(&g_tables_lock);
     faults_after = thread_major_faults();
@@ -500,6 +509,17 @@ static PyObject *tb_pause_next_lifecycle_py(PyObject *self, PyObject *args) {
     pthread_rwlock_wrlock(&g_tables_lock);
     g_lifecycle_pause_us = us;
     pthread_rwlock_unlock(&g_tables_lock);
+    Py_END_ALLOW_THREADS
+    Py_RETURN_NONE;
+}
+
+static PyObject *tb_pause_next_root_probe_py(PyObject *self, PyObject *args) {
+    unsigned int us;
+    if (!PyArg_ParseTuple(args, "I", &us)) return NULL;
+    Py_BEGIN_ALLOW_THREADS
+    pthread_mutex_lock(&g_root_lock);
+    g_root_probe_pause_us = us;
+    pthread_mutex_unlock(&g_root_lock);
     Py_END_ALLOW_THREADS
     Py_RETURN_NONE;
 }
@@ -777,6 +797,9 @@ static PyMethodDef tb_methods[] = {
     {"_pause_next_lifecycle", tb_pause_next_lifecycle_py, METH_VARARGS,
      "_pause_next_lifecycle(us) -> None. Tests only: the next init()/free() sleeps "
      "``us`` microseconds after releasing the table lock, before it returns."},
+    {"_pause_next_root_probe", tb_pause_next_root_probe_py, METH_VARARGS,
+     "_pause_next_root_probe(us) -> None. Tests only: the next probe_root sleeps "
+     "``us`` microseconds holding the root mutex and the shared table lock."},
     {"generation", tb_generation_py, METH_NOARGS,
      "generation() -> int. Identity of the loaded table set: changes on every init() "
      "that reaches Fathom and every free()."},

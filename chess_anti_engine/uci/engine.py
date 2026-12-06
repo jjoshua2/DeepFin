@@ -38,6 +38,7 @@ from chess_anti_engine.mcts.search_options import (
     scope_note,
 )
 from chess_anti_engine.uci import tb_leaf, tb_root, wedge
+from chess_anti_engine.uci.tb_probe_gate import TbProbeGate
 from chess_anti_engine.utils.bitboards import unsearchable_king_reason
 from chess_anti_engine.utils.gil_probe import GilContentionProbe
 from chess_anti_engine.utils.thread_join import (
@@ -867,11 +868,13 @@ class Engine:
         self.input_waiting: Callable[[], bool] | None = None
         # The last `_wait_for_search` gave way to waiting input.
         self._wait_yielded = False
-        # Set once the fallback's last bounded table probe returned
-        # (`_bounded_tb_probe`); None before the first.
-        self._tb_probe_done: threading.Event | None = None
-        # Guards the check-and-reserve of `_tb_probe_done` (`_reserve_tb_probe`).
-        self._tb_probe_lock = threading.Lock()
+        # One root table probe in flight per engine (`tb_probe_gate`): the
+        # fallback's bounded probe (`_bounded_tb_probe`) and the search's root
+        # shortcut (handed the same gate) reserve through it (#1781).
+        self._tb_gate = TbProbeGate()
+        set_gate = getattr(worker, "set_tb_probe_gate", None)
+        if callable(set_gate):
+            set_gate(self._tb_gate)
   # Fresh-eval helpers that returned within their budget while their OS thread
   # was still in its thread-local (torch) teardown: the at-once answer does not
   # wait for that, so they are waited for at the next `_wait_for_search` (quit
@@ -1318,6 +1321,10 @@ class Engine:
 
     def _handle_newgame(self) -> None:
         self._in_game = False
+        # A new game never adopts or reuses a root probe given up in the last
+        # one (#1795). Safe with a search still running: it only bumps the
+        # epoch its key holds and drops the reference.
+        self._worker.drop_tb_answers()
         try:
             self._wait_for_search()
         except SearchNotQuiescent as exc:
@@ -1950,12 +1957,17 @@ class Engine:
         thread may own the evaluator."""
         first = self._board_tier_move(board, searchmoves, tb_timeout_s=tb_timeout_s)
         if first is not None:
+            self._note_tb_screen(board, first[1], first[0])  # exact answers: noted, not narrowed
             return first
         tiers: list[tuple[str, str, dict[str, object]]] = [
             ("tree", "tree_root_bestmove", {}) if live_tree
             else ("prev_tree", "reply_book_bestmove", {"root_only": True}),
             ("prev_tree", "reply_book_bestmove", {}),
             ("root_policy", "root_policy_bestmove", {}),
+            # No cached prior for this root: a move the give-up screen has
+            # shown to keep its tablebase class beats a fresh eval's or a
+            # square-order move (#1795).
+            ("tb_screen", "tb_screen_bestmove", {}),
         ]
         for source, name, extra in tiers:
             reader = getattr(self._worker, name, None)
@@ -1968,13 +1980,70 @@ class Engine:
                     _println(f"info string root-policy fallback unavailable: {exc!r}")
                 candidate = None
             if isinstance(candidate, str) and _is_playable_fallback(board, candidate, searchmoves):
+                if source not in ("root_policy", "tb_screen") and self._tb_screen_refutes(board, candidate):
+                    continue  # a tree move the give-up screen shows dropping the class (#1795)
+                self._note_tb_screen(board, source, candidate)
                 return candidate, source
         # One forward pass on THIS board, no search, beats a square-order move.
+        # Neither it nor the square-order move may play what the give-up
+        # screen refuted while an unrefuted move remains (#1795, review E F1).
+        unrefuted = self._tb_screen_unrefuted(board, searchmoves)
         if fresh_eval is not None:
             fresh = fresh_eval()
-            if isinstance(fresh, str) and _is_playable_fallback(board, fresh, searchmoves):
+            if (isinstance(fresh, str) and _is_playable_fallback(board, fresh, searchmoves)
+                    and (not unrefuted or fresh in unrefuted)):
+                self._note_tb_screen(board, "fresh_root_eval", fresh)
                 return fresh, "fresh_root_eval"
-        return _legal_fallback_move(board, searchmoves), "first_legal"
+        move = _legal_fallback_move(board, searchmoves, prefer=unrefuted)
+        self._note_tb_screen(board, "first_legal", move)
+        return move, "first_legal"
+
+    def _tb_screen_unrefuted(self, board: chess.Board, searchmoves: tuple[str, ...]) -> list[str]:
+        """The legal moves (inside ``searchmoves`` when given) the give-up
+        screen has not refuted, in legal-move order -- empty when it has
+        refuted none of them (nothing to steer) or all of them (its knowledge
+        cannot keep the class: the tiers answer as without a screen)."""
+        refuted_of = getattr(self._worker, "tb_screen_refuted", None)
+        if not callable(refuted_of):
+            return []
+        try:
+            # One call per answer (#1825: one per legal move cost a 20-call
+            # loop on every unsearched answer, screened root or not).
+            refuted = refuted_of(board)
+        except Exception:
+            return []
+        if not isinstance(refuted, frozenset) or not refuted:
+            return []
+        wanted = set(searchmoves)
+        legal = [m.uci() for m in board.legal_moves if not wanted or m.uci() in wanted]
+        rest = [m for m in legal if m not in refuted]
+        return rest if 0 < len(rest) < len(legal) else []
+
+    def _tb_screen_refutes(self, board: chess.Board, move: str) -> bool:
+        """True when the worker's give-up screen (`tb_screen`, #1795) has
+        shown ``move`` to drop ``board``'s tablebase class."""
+        refutes = getattr(self._worker, "tb_screen_refutes", None)
+        if not callable(refutes):
+            return False
+        try:
+            return refutes(board, move) is True
+        except Exception:
+            return False
+
+    def _note_tb_screen(self, board: chess.Board, source: str, move: str) -> None:
+        """Under `debug on`, the give-up screen's state beside an unsearched
+        answer it could have shaped (`SearchWorker.tb_screen_note`)."""
+        if not uci_debug_enabled():
+            return
+        note = getattr(self._worker, "tb_screen_note", None)
+        if not callable(note):
+            return
+        try:
+            text = note(board)
+        except Exception:
+            return
+        if isinstance(text, str):
+            _println(f"info string debug: tb_screen {text} source={source} move={move}")
 
     def _board_tier_move(
         self, board: chess.Board, searchmoves: tuple[str, ...], *, tb_timeout_s: float | None,
@@ -2014,25 +2083,27 @@ class Engine:
                 return candidate, source
         return None
 
+    @property
+    def _tb_probe_done(self) -> threading.Event | None:
+        """The last reserved table probe's "returned" event (`TbProbeGate.done`)."""
+        return self._tb_gate.done
+
+    @_tb_probe_done.setter
+    def _tb_probe_done(self, done: threading.Event | None) -> None:
+        self._tb_gate.done = done
+
     def _tb_probe_pending(self) -> bool:
-        """The last table probe has not returned (it may hold the C
-        root-probe mutex)."""
-        last = self._tb_probe_done
-        return last is not None and not last.is_set()
+        """The last table probe -- the fallback's or the search shortcut's --
+        has not returned (it may hold the C root-probe mutex)."""
+        return self._tb_gate.pending()
 
     def _reserve_tb_probe(self) -> threading.Event | None:
-        """Check-and-reserve, atomically under `_tb_probe_lock`: None while a
-        probe is pending, else a fresh unset event, already installed as
-        `_tb_probe_done`, which the caller sets once its probe has returned
-        (or failed to start). Two fallbacks racing (a parked search's
-        exception fallback beside the next busy reply) can no longer both
-        pass the check and start two helpers (Codex P2 on #1775)."""
-        done = threading.Event()
-        with self._tb_probe_lock:
-            if self._tb_probe_pending():
-                return None
-            self._tb_probe_done = done
-        return done
+        """`TbProbeGate.reserve`: None while a probe is pending, else a fresh
+        unset event the caller sets once its probe has returned (or failed to
+        start). Atomic: two fallbacks racing (a parked search's exception
+        fallback beside the next busy reply) cannot both start a helper
+        (Codex P2 on #1775), nor a fallback beside the search's shortcut."""
+        return self._tb_gate.reserve()
 
     def _bounded_tb_probe(
         self, reader: Callable[..., object], board: chess.Board,
@@ -4053,10 +4124,14 @@ class Engine:
             stop.set()
         snap = self._pv_snapshot
         if (snap is not None and snap[0] == entry.board.fen()
-                and _is_playable_fallback(entry.board, snap[1], entry.searchmoves)):
+                and _is_playable_fallback(entry.board, snap[1], entry.searchmoves)
+                and not self._tb_screen_refutes(entry.board, snap[1])):
             # The ponderhit's seed (still unreplaced by a real-phase PV) is
-            # the finished ponder tree's searched answer, not a fallback.
+            # the finished ponder tree's searched answer, not a fallback. A
+            # PV move the give-up screen refuted gives way to the tiers
+            # (#1795), which apply the screen.
             move, source = snap[1], ("ponder_tree" if snap is self._ponder_seed else "last_pv")
+            self._note_tb_screen(entry.board, source, move)
         else:
             move, source = self._bestmove_fallback(
                 entry.board, entry.searchmoves, allow_fresh_eval=False,
@@ -4377,6 +4452,11 @@ class Engine:
         one thing it is for. Two counters; both emit an `info string`, and both
         return `nodes=0` so the behavioural proxy sees either.
         """
+        live = self._live_go
+        if live is not None and getattr(result, "search_incomplete", None) == GO_DEPTH_ZERO:
+            self._note_tb_screen(live[0], GO_DEPTH_ZERO, result.bestmove_uci)
+        elif live is not None and isinstance(getattr(result, "root_declined", None), str):
+            self._note_tb_screen(live[0], "prior_only", result.bestmove_uci)
         if getattr(result, "search_incomplete", None) == GO_DEPTH_ZERO:
             # Asked for, not refused: its own line, and no prior_only_root count.
             _println(
@@ -5235,16 +5315,23 @@ def _is_playable_fallback(
     return not searchmoves or uci in searchmoves
 
 
-def _legal_fallback_move(board: chess.Board, searchmoves: tuple[str, ...]) -> str:
+def _legal_fallback_move(
+    board: chess.Board, searchmoves: tuple[str, ...], *, prefer: list[str] | None = None,
+) -> str:
     """Return a legal fallback that respects UCI ``searchmoves`` constraints:
     a move that mates at once if there is one (`unsearched_mate_in_one`, the
-    value-free part of the unsearched root answer), else the first legal one."""
+    value-free part of the unsearched root answer), else the first of
+    ``prefer`` that is legal there (the give-up screen's unrefuted moves,
+    #1795), else the first legal one."""
     try:
         mate = unsearched_mate_in_one(board, searchmoves)
     except Exception:
         mate = None
     if mate is not None:
         return mate
+    for uci in prefer or ():
+        if _is_playable_fallback(board, uci, searchmoves):
+            return uci
     if searchmoves:
         for uci in searchmoves:
             try:

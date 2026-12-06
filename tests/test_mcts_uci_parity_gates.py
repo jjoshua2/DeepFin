@@ -46,6 +46,11 @@ class _FakeTbRoot:
     def __init__(self, root_move) -> None:
         self.root_move = root_move
 
+    @staticmethod
+    def could_answer(board: chess.Board) -> bool:
+        """`RootTablebase.could_answer`: the bounded shortcut asks it first (#1789)."""
+        return not board.is_game_over()
+
 
 class _FakeTbProbe:
     _path: str = "fake-tb"

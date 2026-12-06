@@ -874,7 +874,9 @@ def test_stderr_note_is_skipped_when_stderr_cannot_be_polled(
     def no_select(*_a, **_k):
         raise OSError("select on a pipe is not supported")
 
-    monkeypatch.setattr(uci_main.select, "select", no_select)
+    import select  # the module `stderr_note` polls with (shared with the search's late lines)
+
+    monkeypatch.setattr(select, "select", no_select)
     with (tmp_path / "stderr").open("w") as real:
         monkeypatch.setattr(sys, "stderr", real)
         uci_main._stderr_note("deepfin: note")

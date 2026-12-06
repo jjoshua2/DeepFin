@@ -240,7 +240,8 @@ def search_fixture(rpg=True):
               '_TREE_NODE_ID_LIMIT': 1 << 30, 'CLeafProbe': CLeafProbe,
               'PoolSearchCounts': PoolSearchCounts,
               # `debug on` off: `run` records no chunks (#1787).
-              'uci_debug_enabled': lambda: False}
+              'uci_debug_enabled': lambda: False,
+              '_tb_root_key': lambda *_args, **_kwargs: None}
     names = ['SearchWorker.run', 'SearchWorker._drop_stale_tb_probe', 'SearchWorker._run_one_chunk', 'SearchWorker._run_gumbel_chunk',
              'SearchWorker._run_gumbel_chunk_inner', 'SearchWorker._chunk_abandon_event',
              'SearchWorker._pre_expand_root_for_pool', 'SearchWorker._chunk_budget',
@@ -289,6 +290,8 @@ def search_fixture(rpg=True):
     worker._tree_node_count = lambda: 0
     worker._record_growth_rate = lambda *_args: None
     worker._try_tb_shortcut = lambda *_args, **_kwargs: None
+    worker._adopt_late_tb_answer = lambda *_args, **_kwargs: None  # late root-TB answer (#1795; not under test)
+    worker._tb_epoch = 0
     worker._chain_degrade_source = lambda: None  # no routing-chain degrade source
     worker._rows_source = lambda: None  # no surviving-device rows source (healthy primary)
     worker._classic_evaluator = lambda: worker._evaluator

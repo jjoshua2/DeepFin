@@ -118,7 +118,7 @@ def test_an_answered_shortcut_prints_its_line_before_its_info_and_bestmove(captu
     assert lines[best[-1]].split()[1] == _C_BEST
     f = _fields(lines[debug[0]])
     assert f == {
-        "outcome": "answered", "men": "3", "ms": f["ms"], "root_probes": "1",
+        "outcome": "answered", "men": "3", "ms": f["ms"], "limit_ms": "none", "root_probes": "1",
         "lock_wait_ms": "2.000", "c_probe_ms": "7.250", "wdl_lookups": "17",
         "dtz_lookups": "239", "major_faults": "5", "root_dtz_calls": "0", "ponder": "0",
     }, lines[debug[0]]
@@ -243,23 +243,53 @@ def test_a_probe_that_raises_on_the_first_call_is_reported_as_an_error(capture, 
     assert (f["outcome"], f["root_probes"]) == ("error", "1"), debug[0]
 
 
-def test_a_silenced_search_writes_its_line_to_stderr_marked_late(capture, timed_c, capsys) -> None:
-    """Review E, MEDIUM on #1792 -- the case #1789 is about: a probe slower
-    than the go (0.4 s at `go movetime 50`), the watchdog answers and silences
-    the search thread, and `_println` drops the shortcut's line. It now goes
-    to stderr with `late=1 mono_ms=...`; stdout gets no line after bestmove."""
-    timed_c.delay_s = 0.4
+def test_a_silenced_search_writes_its_line_to_stderr_marked_late(capsys) -> None:
+    """Review E, MEDIUM on #1792: a line `_println` refuses (the search
+    thread was silenced by the watchdog or a park) goes to stderr with
+    `late=1 mono_ms=...`, not nowhere. Since PR B the clocked shortcut gives
+    way before the deadline (its own line is then on time, and the given-up
+    helper's numbers arrive as `late_return`); a silenced shortcut remains on
+    a path with no limit (`leaf_tb_inactive_mode`)."""
+    from chess_anti_engine.uci.search import _report_shortcut_line
+
+    set_uci_debug(True)
+    printed: list[str] = []
+    _report_shortcut_line(lambda ln: printed.append(ln) or True, _LINE + " outcome=answered")
+    assert printed == [_LINE + " outcome=answered"]
+    assert capsys.readouterr().err == ""
+    _report_shortcut_line(lambda _ln: False, _LINE + " outcome=answered")
+    err = capsys.readouterr().err.splitlines()
+    assert len(err) == 1, err
+    f = _fields(err[0])
+    assert (f["outcome"], f["late"]) == ("answered", "1"), err[0]
+    assert float(f["mono_ms"]) > 0.0
+
+
+def test_a_slow_probe_at_a_short_clock_answers_its_line_on_time(capture, timed_c, capsys) -> None:
+    """E's #1792 repro under PR B: a slow probe at a short clock. The
+    shortcut gives way at its limit: its `outcome=timeout` line comes before
+    the go's bestmove on stdout, nothing follows the bestmove on stdout, and
+    the helper's own numbers arrive on stderr as `late_return` (ms >= 450).
+
+    `go movetime 150` at MoveOverheadMs 30 leaves 120 ms: 100 ms above the
+    queued-go gate's 20 ms, where `movetime 50` left exactly 20 and 1 ms of
+    queueing answered the go at once, unsearched, with no shortcut line. The
+    shortcut's limit is then at most 108 ms (120 - the 12 ms reserve; half of
+    it on a slow host), so the 0.5 s probe outlasts it by what the 0.4 s one
+    had at `movetime 50`."""
+    timed_c.delay_s = 0.5
     engine, _ = _engine()
     try:
         engine.dispatch(CmdSetOption(name="SyzygyPath", value="stub-tables"))
         engine.dispatch(CmdSetOption(name="MoveOverheadMs", value="30"))
         set_uci_debug(True)
         engine.dispatch(parse_command(f"position fen {_KRK_FEN}"))
-        engine.dispatch(parse_command("go movetime 50"))
+        engine.dispatch(parse_command("go movetime 150"))
         assert capture.wait_bestmoves(1)
         deadline = time.monotonic() + 5.0
         while timed_c.returned < 1 and time.monotonic() < deadline:
             time.sleep(0.01)
+        time.sleep(0.05)
         thread = engine._search_thread
         if thread is not None:
             thread.join(5)
@@ -267,16 +297,16 @@ def test_a_silenced_search_writes_its_line_to_stderr_marked_late(capture, timed_
         engine.close()
     out_lines = capture.text().splitlines()
     best = [i for i, ln in enumerate(out_lines) if ln.startswith("bestmove ")]
-    assert "deadline watchdog" in capture.text()
-    assert not [ln for ln in out_lines if ln.startswith(_LINE)], out_lines
+    mine = [i for i, ln in enumerate(out_lines) if ln.startswith(_LINE)]
+    assert len(mine) == 1, out_lines
+    assert mine[0] < best[0], out_lines
+    assert _fields(out_lines[mine[0]])["outcome"] == "timeout", out_lines
     assert not [ln for ln in out_lines[best[0] + 1:] if not ln.startswith("info string")], out_lines
     err = [ln for ln in capsys.readouterr().err.splitlines() if ln.startswith(_LINE)]
     assert len(err) == 1, err
     f = _fields(err[0])
-    assert (f["outcome"], f["late"]) == ("answered", "1"), err[0]
-    assert float(f["mono_ms"]) > 0.0
-    assert float(f["ms"]) >= 350.0
-
+    assert (f["outcome"], f["late"], f["root_probes"]) == ("late_return", "1", "1"), err[0]
+    assert float(f["ms"]) >= 450.0
 
 def test_a_refusal_never_reports_the_previous_probes_numbers() -> None:
     """Codex P2 on #1792, the C half: every root entry zeroes this thread's
@@ -363,15 +393,29 @@ def test_a_late_line_never_blocks_on_a_write_that_hangs(monkeypatch) -> None:
         assert time.monotonic() - t0 < 0.5
     finally:
         release.set()
+        for t in threading.enumerate():
+            if t.name == "uci-late-stderr":
+                t.join(2)  # the next test's late line is not skipped behind it
 
 
 @pytest.mark.parametrize("stderr_kind", ["none", "full_pipe"])
 def test_a_silenced_search_is_free_whatever_stderr_is(capture, timed_c, monkeypatch, stderr_kind) -> None:
     """End to end (E's repro, with stderr gone or full): the probe outlasts
-    `go movetime 50`, the watchdog answers, the probe returns, and the search
-    thread is free within a bound; the next go is answered by a search, not a
-    fallback."""
-    timed_c.delay_s = 0.4
+    the go -- since PR B its shortcut's limit (at most 108 ms of the 120 ms
+    `go movetime 150` leaves at MoveOverheadMs 30) and the bestmove that
+    follows, searched or the watchdog's -- then returns and writes its late
+    line; the search thread is free within a bound and the next go is answered
+    by a search, not a fallback. 120 ms is 100 ms above the queued-go gate's
+    20 ms (`movetime 50` left exactly 20: 1 ms of queueing answered at once,
+    and no probe was ever given up on); the 0.5 s probe keeps the margin the
+    0.4 s one had."""
+    timed_c.delay_s = 0.5
+    # The C Gumbel search's once-per-process halving line (#1821, review E's
+    # F2 on #1795) is unlatched, so this search reaches that print on every
+    # run whatever ran earlier in the process.
+    from chess_anti_engine.mcts import gumbel_c
+
+    monkeypatch.setattr(gumbel_c, "_halving_rev_reported", False)
     r = w = None
     stream = None
     if stderr_kind == "none":
@@ -386,7 +430,7 @@ def test_a_silenced_search_is_free_whatever_stderr_is(capture, timed_c, monkeypa
         engine.dispatch(CmdSetOption(name="MoveOverheadMs", value="30"))
         set_uci_debug(True)
         engine.dispatch(parse_command(f"position fen {_KRK_FEN}"))
-        engine.dispatch(parse_command("go movetime 50"))
+        engine.dispatch(parse_command("go movetime 150"))
         assert capture.wait_bestmoves(1)
         deadline = time.monotonic() + 5.0
         while timed_c.returned < 1 and time.monotonic() < deadline:
@@ -414,3 +458,39 @@ def test_a_silenced_search_is_free_whatever_stderr_is(capture, timed_c, monkeypa
     assert second, text
     after_first = text[text.index("bestmove ") :]
     assert "bestmove_fallback_used" not in after_first.split("\n", 1)[1], text
+
+
+def test_one_late_writer_in_flight(monkeypatch) -> None:
+    """Review E's LOW on #1792: `select` always reports a regular file
+    writable, so on a stalled filesystem each late line left one stuck writer
+    thread (20 lines: 20 threads, about 1 s). A line is now skipped while the
+    previous writer is alive: 20 lines leave one thread and cost one bound."""
+    from chess_anti_engine.uci.search import _report_shortcut_line
+
+    release = threading.Event()
+    writes: list[str] = []
+
+    class _Stalled:
+        def write(self, text: str) -> int:
+            writes.append(text)
+            release.wait(10)
+            return len(text)
+
+        def flush(self) -> None:
+            pass
+
+    monkeypatch.setattr(sys, "stderr", _Stalled())
+    t0 = time.monotonic()
+    try:
+        for _ in range(20):
+            _report_shortcut_line(lambda _ln: False, _LINE + " outcome=answered")
+        took = time.monotonic() - t0
+        alive = [t for t in threading.enumerate() if t.name == "uci-late-stderr" and t.is_alive()]
+        assert len(alive) == 1, alive
+        assert len(writes) == 1, len(writes)
+        assert took < 0.5, took
+    finally:
+        release.set()
+        for t in threading.enumerate():
+            if t.name == "uci-late-stderr":
+                t.join(2)
