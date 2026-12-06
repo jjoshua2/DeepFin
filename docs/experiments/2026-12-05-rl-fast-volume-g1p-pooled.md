@@ -1,10 +1,12 @@
-# 2026-12-05: RL — pooled fast-volume generation (G1p): one net from the SL base on G1's pool + G1c's pool, each row once (registered, not launched)
+# 2026-12-05: RL — pooled fast-volume generation (G1p): one net from the SL base on G1's pool + G1c's pool, each row once (registered; launched 2026-12-06)
 
 Bank: `~/chess-artifacts/operations/rl-fv-g1p-20261205/` (`G1P/` below). Read only: fast-volume G1's bank
 `~/chess-artifacts/operations/rl-fast-volume/` (`FV/`) and G1c's bank `~/chess-artifacts/operations/rl-fv-g1c-20261204/`
 (`G1C/`, sealed). Nothing here touches the live training deployment or its yaml. **G2 stays held** pending the owner's
 A/B/C decision (PR #1723, untouched). Bank prefixes (`G1P/`, `G1C/`, `FV/`) are in the evidence log's prefix table;
 citations are checked with `scripts/verify_evidence_stamps.py --prefix-source docs/experiments/2026-11-21-rl-loop-evidence-log.md`.
+
+**State (2026-12-06):** training launched 2026-12-06 14:19:18 (`G1P/G1P_GO`; the launcher logged its start at 14:19:27 in `G1P/run/resume.log`) on trigger readout `a9f7cc6e…` (`G1P/run/trigger.json` [`1fc991bd`]: G1c NOT RESOLVED under Amendment 3, trigger fires); running, unread.
 
 **Amendment 1 (2026-12-05), below:** the recalibration disposition, registered before any G1p fit exists. **Independent
 review (2026-12-05), below:** 19 findings on the bank; the bank was re-stamped; this text describes the re-stamped bank.

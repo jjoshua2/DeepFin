@@ -1,4 +1,4 @@
-# RL: fast-volume generation 1 on corrected data (G1c) — pre-registration (registered 2026-12-04, not launched)
+# RL: fast-volume generation 1 on corrected data (G1c) — registered 2026-12-04; READ 2026-12-06: NOT RESOLVED at both 256 and 64 sims (Amendment 3) → pool (G1p launched)
 
 Owner request (2026-12-04, verbatim): "generate new data with all our improvements and changes for draw rules and not
 mirror castle positions and anything else you can find and generate more data and try training off that and see if
@@ -19,6 +19,118 @@ the reads launcher's idle gate takes its memory limit from the pinned code inste
 
 **G2 stays HELD** until the owner makes the still-open A/B/C decision (PR #1723). G1c neither replaces nor decides G2.
 The pooled follow-up registered below is **G1 + G1c**, not G2.
+
+## VERDICT (read 2026-12-06, same session as the readout)
+
+**By Amendment 3's claim rule, applied by hand from the readout's per-leg numbers as Amendment 3 requires: G1c vs G1 is
+NOT RESOLVED at both depths.**
+- **p256** (G1c − G1, 256 sims, 8,000 games): **−1.6 [−6.6, +3.4]**.
+- **p64** (G1c − G1, 64 sims, 8,000 games): **+4.3 [−1.3, +9.8]**.
+- It is not BETTER: no lower bound is above 0.
+- It is not PARTIAL: neither count is clear.
+- It is not WORSE: no upper bound is below 0.
+- It is not EQUIVALENT: the registered bound is UB95 < +3 at both counts, and p256's upper bound is +3.37 and
+  p64's +9.80.
+- **The sealed readout agrees.** It prints `verdict_primary` "NOT RESOLVED at 256 sims" and `verdict_secondary_64`
+  "NOT RESOLVED at 64 sims". Under the old p256-only rule the verdict is the same.
+- **ACTION as registered: pool G1 + G1c** ([G1p](2026-12-05-rl-fast-volume-g1p-pooled.md)).
+  - G1p's trigger file records `g1c_verdict_amendment3` "NOT RESOLVED", `g1p_trigger_fires` true and this readout's
+    sha256 (`G1P/run/trigger.json` [`1fc991bd`]).
+  - G1p was launched through the fourth-stamp launchers. Their digest file, `G1P/SHA256SUMS.launchers`
+    [`41ff084f`], equals the trust anchor in the G1p record.
+  - `G1P/G1P_GO` was written at 14:19:18, and the launcher logged its start at 14:19:27 (`G1P/run/resume.log`).
+  - At this writing it has passed `ckcap` and started `union_1`. G1p is running; its result is not part of this
+    record.
+
+Everything from "Question and hypothesis" on is the registration and its amendments, unchanged; this section was
+written after the readout.
+
+### Run facts
+
+- **Completion.** `READS_DONE` was written at 2026-12-06 14:18:21 (`G1C/run/reads/READS_DONE` [`6e972bae`]).
+- **Scale.** 100 runs and 40,000 games (400 per run), using 69,455 GPU-s of the 72,000 cap
+  (`G1C/run/reads/timeline.txt` [`4a061500`], `G1C/run/reads/chunk_wall.tsv` [`ade8f32c`]).
+- **Every leg is complete as registered.** `legs64_chunks` is 10, so each 64-sim leg ran 8,000 games
+  (`G1C/run/reads/legs64_chunks` [`917df332`]).
+- **Max plies.** 0 max-plies draws in all 100 runs, so the max-plies hold does not apply.
+- **Nets.** The readout records sha256 G1c `c94a3450…`, G1 `f14039d1…` and SL base `a39f900c…`. They match the
+  reads' inputs (`G1C/run/reads/inputs.txt` [`e4ba1f97`]).
+- **Readout.** `G1C/run/reads/readout.json` [`a9f7cc6e`].
+- **Mid-leg change.** Amendment 4 changed the launcher's idle gate inside p256, at chunk c07 (see Amendment 4 and
+  Confounds).
+
+| Leg | Sims | Games (units) | Pairing | Elo [95 %] | W / D / L (candidate) | Draw rate |
+|---|---:|---:|---|---|---|---:|
+| p256 | 256 | 8,000 (2,000) | G1c vs G1 | −1.6 [−6.6, +3.4] | 1,847 / 4,269 / 1,884 | 53.4 % |
+| s256c | 256 | 4,000 (1,000) | G1c vs SL | +6.5 [−0.8, +13.8] | 963 / 2,149 / 888 | 53.7 % |
+| s256g | 256 | 4,000 (1,000) | G1 vs SL | +0.8 [−6.4, +7.9] | 932 / 2,145 / 923 | 53.6 % |
+| s64c | 64 | 8,000 (2,000) | G1c vs SL | +23.5 [+17.9, +29.2] | 2,609 / 3,324 / 2,067 | 41.6 % |
+| s64g | 64 | 8,000 (2,000) | G1 vs SL | +22.6 [+16.9, +28.3] | 2,610 / 3,301 / 2,089 | 41.3 % |
+| p64 | 64 | 8,000 (2,000) | G1c vs G1 | +4.3 [−1.3, +9.8] | 2,290 / 3,518 / 2,192 | 44.0 % |
+| read 1: D64 = s64c − s64g (paired by opening, bootstrap) | | 2,000 units | | +0.9 [−6.8, +8.8] | | |
+| read 2: D256 = s256c − s256g (paired by opening, bootstrap) | | 1,000 units | | +5.7 [−3.7, +15.4] | | |
+
+The E intervals are normal and the D intervals are percentile bootstraps over openings (B 20,000, seed 20261204), as
+registered. `equivalence_ub` in the readout is 3.0.
+
+### Mechanism reading (readings with their evidence and limits; no causal claim)
+
+1. **The bundled corrections did not move strength relative to G1 at either depth.**
+   - The bundle is: in-tree twofold search, threefold game end in generation, cursed wins as draws (already in G1),
+     and no mirroring of castling-rights rows.
+   - At 256 sims the interval still allows G1c to be up to 3.4 Elo better or 6.6 worse than G1. At 64 sims it allows
+     up to 9.8 better or 1.3 worse.
+   - Neither primary meets the registered equivalence bound (UB95 < +3), so this is not "equivalent".
+   - Per the record's power section, NOT RESOLVED was the likely outcome under no difference.
+2. **The fast-volume recipe reproduced.** Two independently generated data sets from the same SL base, under the same
+   recipe, each gain about +23 Elo over the SL base at 64 sims, outside error bars (s64c +23.5, s64g +22.6). Their
+   paired difference is +0.9 [−6.8, +8.8].
+   - s64g re-measures G1 under the corrected match rules and the whole-book openings.
+   - G1's banked +19.2 [+14.8, +23.6] ran under other rules and openings. It is a comparator only and is not
+     differenced against s64g.
+   - **This is one generation reproduced twice, not a second stacked generation.**
+3. **The depth pattern is unchanged by the corrections.**
+   - At 256 sims neither net's gain over the SL base is outside error bars: G1c +6.5 [−0.8, +13.8], G1
+     +0.8 [−6.4, +7.9]. G1's +0.8 is in line with its banked +1.5 [−5.6, +8.6] (other rules and openings;
+     comparator only).
+   - The hypothesis that the old draw rules or the mirroring caused the 64-vs-256 gap is not supported: read 2,
+     +5.7 [−3.7, +15.4], is unresolved, and the direct p256 is −1.6 [−6.6, +3.4].
+   - **64 minus 256 sims, for each net vs the SL base** (exploratory and not paired: independent-leg SEs from the
+     readout's per-leg `se`, ignoring that the 256-sim legs' 1,000 units are a subset of the 64-sim legs' 2,000):
+     - G1c: 23.5 − 6.5 = **+17.0 [+7.8, +26.3]**;
+     - G1: 22.6 − 0.8 = **+21.8 [+12.7, +31.0]**.
+   - G1c is outside error bars at 64 sims and unresolved at 256 sims; so is G1.
+4. **Calibration: G1c's draw offset b is higher than G1's at both fits.** The fit is the same: SL base reference on
+   pool_G3's 139,949 rows.
+   - G1c: halfway `recal_2386` T 0.5801, b +0.6872; end `recal_4771` = `recal_final` T 0.5718, b +0.6703
+     (`G1C/run/fits_G1c/recal_2386.json` [`1b1f9219`], `G1C/run/fits_G1c/recal_4771.json` [`e0edb6c1`],
+     `G1C/run/fits_G1c/recal_final.json` [`565dc852`]).
+   - G1: `recal_2335` b +0.6097 and `recal_final` b +0.5100 (`FV/run/recal_bounds_G1.json` [`a96c33af`]).
+   - **This is not consistent with "more drawn labels in the corrected data".** The banked data readings do not show
+     more drawn labels in G1c's pool:
+     - share of rows with a drawn outcome: 0.3485 on G1c's 40 sampled shards (`G1C/run/data_G1c.json` [`e8f5cd3d`])
+       vs 0.3537 on G1's 12 (`G1C/prelaunch/data_G1_baseline.json` [`f12c43e6`]);
+     - share of drawn games: 0.324 vs 0.338;
+     - threefold-ended games (R3a): 0.105 [0.103, 0.107] vs 0.124 [0.121, 0.128];
+     - no intervals were computed for the pooled shares.
+   - Cursed-win relabelling is in both pools (bundle item (c)), and the readings carry no count of it.
+   - The higher b is recorded as an observation only.
+5. **Draw rates by leg.** The 256-sim legs drew 53.4–53.7 %, and the 64-sim legs 41.3–44.0 % (table above).
+
+**Registered data readings on G1c's pool** (`G1C/run/data_G1c.json` [`e8f5cd3d`], 40 of 129 shards):
+- **R1 (take-effect gate): passed,** 0.0024 [0.0019, 0.0029] against G1's 0.906.
+- **R3a: passed,** UB95 < 0.115.
+- **R2: did not pass.** Target mass on repeating moves given a repeating child in losing rows is 0.479 [0.464, 0.495]
+  against G1's 0.350 [0.316, 0.383], against a registered UB95 < 0.25. By the record's own wording, a failed R2 "means
+  the data changed less than predicted".
+
+**Confounds.**
+- The registered list ("Confounds (every bundled change; none can be credited alone)") stands: the bundle is one
+  arm, and no single change can be credited or blamed.
+- Amendment 4 changed the reads launcher's idle gate inside the co-primary p256 leg. 15 of its 20 runs were started
+  by the old launcher, and chunk c07's two seats by different launchers (see Amendment 4).
+- 256-sim legs used 5 chunks and the 64-sim legs 10, so the 64-minus-256 differences above compare different opening
+  sets in part.
 
 ## Question and hypothesis
 
