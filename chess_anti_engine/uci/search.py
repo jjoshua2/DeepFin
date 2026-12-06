@@ -3174,6 +3174,14 @@ class SearchWorker:
         screen = self._tb_screen
         return screen is not None and screen.refutes(board, move)
 
+    def tb_screen_refuted(self, board: chess.Board) -> frozenset[str]:
+        """Every move the give-up screen of ``board`` has shown to drop its
+        tablebase class, in one call (`TbScreen.refuted_moves`): empty with
+        no screen of ``board``. The unsearched tiers ask once per answer, not
+        once per legal move."""
+        screen = self._tb_screen
+        return frozenset() if screen is None else screen.refuted_moves(board)
+
     def tb_screen_bestmove(
         self, board: chess.Board, *, searchmoves: tuple[str, ...] = (),
     ) -> str | None:

@@ -156,6 +156,14 @@ class TbScreen:
             return rest, "unrefuted"
         return list(legal), "none"
 
+    def refuted_moves(self, board: chess.Board) -> frozenset[str]:
+        """The moves from ``board`` (the screened root) known to drop its
+        class; empty for any other board."""
+        if not self.matches(board):
+            return frozenset()
+        with self._lock:
+            return frozenset(self.refuted)
+
     def refutes(self, board: chess.Board, move: str) -> bool:
         """True when ``move`` from ``board`` (the screened root) is known to
         drop its class."""

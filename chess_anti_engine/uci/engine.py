@@ -2003,11 +2003,20 @@ class Engine:
         screen has not refuted, in legal-move order -- empty when it has
         refuted none of them (nothing to steer) or all of them (its knowledge
         cannot keep the class: the tiers answer as without a screen)."""
-        if not callable(getattr(self._worker, "tb_screen_refutes", None)):
+        refuted_of = getattr(self._worker, "tb_screen_refuted", None)
+        if not callable(refuted_of):
+            return []
+        try:
+            # One call per answer (#1825: one per legal move cost a 20-call
+            # loop on every unsearched answer, screened root or not).
+            refuted = refuted_of(board)
+        except Exception:
+            return []
+        if not isinstance(refuted, frozenset) or not refuted:
             return []
         wanted = set(searchmoves)
         legal = [m.uci() for m in board.legal_moves if not wanted or m.uci() in wanted]
-        rest = [m for m in legal if not self._tb_screen_refutes(board, m)]
+        rest = [m for m in legal if m not in refuted]
         return rest if 0 < len(rest) < len(legal) else []
 
     def _tb_screen_refutes(self, board: chess.Board, move: str) -> bool:

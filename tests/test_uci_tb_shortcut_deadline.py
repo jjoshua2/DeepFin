@@ -1794,3 +1794,43 @@ def test_a_declined_roots_prior_on_a_screened_root_is_noted(capture, held) -> No
         held.release.set()
         engine.close()
     assert any("source=prior_only move=c1c8" in n for n in _screen_notes(capture)), capture.text()
+
+
+def test_an_unsearched_answer_asks_the_screen_once_not_once_per_legal_move() -> None:
+    """#1825: the fallback tiers asked the worker's screen about every legal
+    move on every unsearched answer, screened root or not (20 calls from the
+    start position); on a mock worker in a big CI process that loop cost
+    ~180 ms of a go's movetime. One `tb_screen_refuted` call per answer now;
+    the per-move `tb_screen_refutes` is left to the tree tiers' single move."""
+    from tests.test_uci_time_forfeits import _mock_worker
+
+    worker = _mock_worker()
+    worker.tb_screen_refuted.return_value = frozenset()
+    engine = Engine(worker, options=EngineOptions())
+    board = chess.Board()
+    try:
+        got = engine._unsearched_move(board, (), tb_timeout_s=0.0, live_tree=True, fresh_eval=None)
+    finally:
+        engine.close()
+    assert got == (engine_module._legal_fallback_move(board, ()), "first_legal")
+    assert worker.tb_screen_refuted.call_count == 1
+    assert worker.tb_screen_refutes.call_count == 0
+
+
+def test_the_one_screen_query_still_steers_the_square_order_move() -> None:
+    """The refuted set from that one call keeps the square-order move off a
+    refuted move while an unrefuted one remains."""
+    from tests.test_uci_time_forfeits import _mock_worker
+
+    board = chess.Board()
+    first = engine_module._legal_fallback_move(board, ())
+    worker = _mock_worker()
+    worker.tb_screen_refuted.return_value = frozenset({first})
+    engine = Engine(worker, options=EngineOptions())
+    try:
+        move, source = engine._unsearched_move(board, (), tb_timeout_s=0.0, live_tree=True, fresh_eval=None)
+    finally:
+        engine.close()
+    assert source == "first_legal"
+    assert move != first
+    assert chess.Move.from_uci(move) in board.legal_moves
