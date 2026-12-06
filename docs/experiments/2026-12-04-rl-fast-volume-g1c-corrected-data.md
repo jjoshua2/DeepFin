@@ -14,7 +14,8 @@ PR #1723 (Amendment 4) stays unmerged.
 (`G1C/amend1/launch_g1c_a1.sh`). **Amendment 2 (2026-12-05), below:** the recalibration-box carry-over of fast-volume
 Amendment 2 (#1669) to `bounds_1`, decided before any G1c fit exists; **Amendment 2a (2026-12-05), below:** a
 tightening of Amendment 2 to G1's exact miss pattern, also before any G1c fit exists. **Amendment 3 (2026-12-05, under Reads):** p256 and
-p64 co-primary, with the claim and action rules, dated before any G1c read.
+p64 co-primary, with the claim and action rules, dated before any G1c read. **Amendment 4 (2026-12-06), at the end:**
+the reads launcher's idle gate takes its memory limit from the pinned code instead of a constant.
 
 **G2 stays HELD** until the owner makes the still-open A/B/C decision (PR #1723). G1c neither replaces nor decides G2.
 The pooled follow-up registered below is **G1 + G1c**, not G2.
@@ -534,7 +535,8 @@ run, and 40 / 20 / 10 GiB free disk before collect / retarget / pilot.
   output.
 - `launch_g1c.sh` sha256 `c080b329…c769`. It pins `SHA256SUMS`, G1's train manifest, and the PIN's
   `fit_value_recal.py`, `retarget.py` and `learn.py`.
-- `launch_g1c_reads.sh` sha256 `d69f96e9…4ecc`, covered by `SHA256SUMS`.
+- `launch_g1c_reads.sh` sha256 `d69f96e9…4ecc`, covered by `SHA256SUMS`. (Both digests of this stamp were replaced
+  on 2026-12-06 by Amendment 4, at the end.)
 - Bank tests at this stamp: 50 pytest pass; **32 of 32 mutants killed**, including reviewer B's three survivors
   (`carried_roots > 0` → `>= 0`, the settings `mirror_rule` check, `syzygy_outcome_mode` in the keep tuple) and the
   new legs64-file and R1-split mutants; refusal harness 15 of 15.
@@ -648,7 +650,8 @@ launcher's remaining stages, read only, before the relaunch. Verdict FIX (operat
 change). The findings and the coordinator's dispositions are banked as `G1C/amend1/AUDIT_20261205.md` [`054ee124`]:
 - **the trainer's own GPU gate.** The pin's gate has a 3,894 MiB ceiling in code, below what the bank's guard accepts
   at the released baseline. Nothing is changed; a refusal there means relaunching through the same launcher when the
-  card reads ≤ 3,894 MiB and < 10 %. The same rule holds for each reads seat;
+  card reads ≤ 3,894 MiB and < 10 %. The same rule holds for each reads seat (the limit is 4,608 MiB since
+  2026-12-06: Amendment 4, at the end);
 - **the RAM floor** (86 GiB) is measured again at the handoff, after the original launcher has exited;
 - **the final-snapshot resume hazard.** A resume from the LAST snapshot seals an empty realised mirror rule (the pin
   does not persist the served rules), which would fail the train check. The training process is not stopped in that
@@ -778,3 +781,45 @@ Every threshold, the anchor and the reads are unchanged.
 **Anything outside the pattern is a hold for the owner**, unchanged: a T outside its box, a b below the box or above
 the cap, fewer than all three fits missing, end and final fits that differ by more than the tolerance, an R2 miss, an R2 against another fit, an
 unusable or different anchor, an incomplete receipt.
+
+## Amendment 4 — idle gate (2026-12-06)
+
+**What changed.** `launch_g1c_reads.sh` no longer carries the constant `IDLE_MIB=3894`. Before each seat its `idle()`
+check now asks the pinned code for the memory limit: `chess_anti_engine.utils.gpu_gate.memory_ceiling(Path.home())[0]`
+at the PIN `67626f7c5`, the calculation every arena run already applies. That is `idle_mib + 512` from
+`~/chess-artifacts/operations/GPU_IDLE_BASELINE` when the file exists, else the default 3,894 MiB. The owner wrote
+`idle_mib=4096` on 2026-12-06, so the limit is 4,608 MiB. The busy limit stays ≤ 5 %. An unreadable or malformed
+baseline file fails closed. Nothing else in the launcher changed
+(`G1C/amend4_idle_gate_20261206/baseline.patch` [`679b891f`]).
+
+**Why.** The desktop's idle GPU memory sat at 3,901–3,906 MiB with no compute process on the card. The constant
+refused the launcher three times on 2026-12-05 (20:11, 21:43, 23:58), and about 3 h of GPU time were lost. The idle
+gate decides only whether a seat may start; it is not an input of any game.
+
+**Who.** The patch was staged and tested on the owner's side (`G1C/amend4_idle_gate_20261206/README.txt`
+[`21a9310b`], `G1C/amend4_idle_gate_20261206/idle-only.sh` [`400a4946`]) and handed over by the owner on
+2026-12-06. The coordinator installed it after checking that the candidate equals the original plus the patch, that
+`bash -n` passes, and that the pinned `memory_ceiling` returns 4,608 with the owner's file. The bank's own record is
+`G1C/amend4_idle_gate_20261206/AMENDMENT.md` [`7124fefc`].
+
+**Seals re-stamped** (the originals are kept in `amend4_idle_gate_20261206/`):
+- the launcher's sha256: `d69f96e996feafff08cb43053f8531a0a2337559dc21f56dc434a2851a6c4ecc` →
+  `970ca2340c141182d91c8f727eccc2ae942a0158c47e4c5a89d2c6acf3e50207`
+  (the original: `G1C/amend4_idle_gate_20261206/launch_g1c_reads.sh.orig` [`d69f96e9`]);
+- `SHA256SUMS`: the launcher's line only. A `diff` against
+  `G1C/amend4_idle_gate_20261206/SHA256SUMS.orig` [`3c4700e1`] shows that one line and nothing else; the openings
+  lines are untouched. The file's own sha256 is now
+  `fedebcba8f6c969a22f564e1de63961e5fef80052c450e4c7a4257779f6cfcee`;
+- `run/reads/inputs.txt`: the `launcher=` field only
+  (`G1C/amend4_idle_gate_20261206/inputs.txt.orig` [`32fe01fb`]); every other recorded input (legs, cap, timeout,
+  ceiling, PIN, the three nets, seed, games, rules) is identical.
+
+**Completed seats.** The 15 runs completed before the change (p256 chunks c00–c06, both seats, and `p256_c07_B`)
+were played by the old launcher and are untouched: none is moved or replayed. Runs from `p256_c07_A` on are started
+by the new launcher.
+
+**Confounds:** none on the games. The PIN, the nets, the openings, the seed, the rules and the search settings are
+the same; the only difference is the desktop memory a seat may start beside (up to 4,608 MiB instead of 3,894).
+
+**Downstream.** G1p's two launchers pin the sha256 of this bank's `SHA256SUMS`; they were re-stamped for the new
+digest and given the same idle gate (the G1p record, "Fourth stamp").
