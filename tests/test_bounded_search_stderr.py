@@ -155,14 +155,16 @@ def test_no_stderr_drops_the_line_without_raising(monkeypatch) -> None:
     assert gumbel_c_mod._halving_rev_reported
 
 
-def test_an_in_memory_stream_is_written_inline(capsys) -> None:
-    assert bounded_stderr.stderr_line("hello") is True
+def test_a_stream_without_a_descriptor_is_written_through_the_writer(capsys) -> None:
+    threads0 = bounded_stderr.writer_threads_started()
+    assert bounded_stderr.stderr_line("hello", limit_s=2.0) is True
     assert capsys.readouterr().err == "hello\n"
+    assert bounded_stderr.writer_threads_started() == threads0 + 1
 
 
 class _StuckStream:
-    """A real, select-writable descriptor whose write never returns until
-    released: a stalled filesystem (select always reports a file writable)."""
+    """A pipe's write end (poll reports room) whose write never returns until
+    released: a writer stuck mid-write."""
 
     def __init__(self, fd: int) -> None:
         self._fd = fd
@@ -181,24 +183,212 @@ class _StuckStream:
         pass
 
 
-def test_one_writer_in_flight_on_a_stalled_stream(monkeypatch, tmp_path) -> None:
-    fd = os.open(tmp_path / "stalled", os.O_WRONLY | os.O_CREAT)
-    stuck = _StuckStream(fd)
+def _join_writers() -> None:
+    for t in threading.enumerate():
+        if t.name in ("deepfin-stderr-line", "uci-late-stderr"):
+            t.join(2)
+
+
+def test_a_stuck_write_makes_later_lines_wait_the_limit_then_drop(monkeypatch) -> None:
+    r, w = os.pipe()
+    stuck = _StuckStream(w)
     monkeypatch.setattr(sys, "stderr", stuck)
+    dropped0 = bounded_stderr.dropped_lines()
+    threads0 = bounded_stderr.writer_threads_started()
     try:
         t0 = time.monotonic()
         first = bounded_stderr.stderr_line("one", limit_s=0.05)
         second = bounded_stderr.stderr_line("two", limit_s=0.05)
         took = time.monotonic() - t0
         assert (first, second) == (False, False)
-        assert took < 0.5, took
+        assert 0.09 <= took < 0.5, took  # each waited its limit
         assert stuck.writes == 1  # the second line started no writer
-        alive = [t for t in threading.enumerate() if t.name == "deepfin-stderr-line" and t.is_alive()]
-        assert len(alive) == 1
+        assert bounded_stderr.writer_threads_started() - threads0 == 1
+        assert bounded_stderr.dropped_lines() - dropped0 == 2
     finally:
         stuck.release.set()
         monkeypatch.undo()
-        os.close(fd)
-    for t in threading.enumerate():
-        if t.name == "deepfin-stderr-line":
-            t.join(2)
+        _join_writers()
+        os.close(r)
+        os.close(w)
+
+
+def test_a_full_pipe_is_dropped_without_a_writer_thread(monkeypatch) -> None:
+    """The `poll` prefilter (review C's surviving M1): no room -> dropped at
+    once, no thread left blocked in the pipe."""
+    r, w = _full_pipe()
+    stream = os.fdopen(w, "w")
+    monkeypatch.setattr(sys, "stderr", stream)
+    threads0 = bounded_stderr.writer_threads_started()
+    dropped0 = bounded_stderr.dropped_lines()
+    try:
+        t0 = time.monotonic()
+        assert bounded_stderr.stderr_line("x", limit_s=1.0) is False
+        took = time.monotonic() - t0
+    finally:
+        monkeypatch.undo()
+        for _ in range(20):
+            _drain(r)
+            time.sleep(0.01)
+        _join_writers()
+        with contextlib.suppress(OSError):
+            stream.close()
+        os.close(r)
+    assert took < 0.2, took
+    assert bounded_stderr.writer_threads_started() == threads0
+    assert bounded_stderr.dropped_lines() - dropped0 == 1
+
+
+_N = 2000
+
+
+def test_back_to_back_lines_to_a_regular_file_all_land_inline(monkeypatch, tmp_path) -> None:
+    path = tmp_path / "log"
+    stream = open(path, "w")  # noqa: SIM115
+    monkeypatch.setattr(sys, "stderr", stream)
+    threads0 = bounded_stderr.writer_threads_started()
+    try:
+        results = [bounded_stderr.stderr_line(f"line {i}") for i in range(_N)]
+    finally:
+        monkeypatch.undo()
+        stream.close()
+    assert all(results)
+    assert path.read_text().splitlines() == [f"line {i}" for i in range(_N)]
+    assert bounded_stderr.writer_threads_started() == threads0  # no helper thread
+
+
+def test_dev_null_is_written_inline(monkeypatch) -> None:
+    stream = open(os.devnull, "w")  # noqa: SIM115
+    monkeypatch.setattr(sys, "stderr", stream)
+    threads0 = bounded_stderr.writer_threads_started()
+    try:
+        results = [bounded_stderr.stderr_line("x") for _ in range(200)]
+    finally:
+        monkeypatch.undo()
+        stream.close()
+    assert all(results)
+    assert bounded_stderr.writer_threads_started() == threads0
+
+
+class _Drained:
+    """A pipe whose read end a thread drains, collecting what arrives."""
+
+    def __init__(self, write_fd: int | None = None) -> None:
+        r, w = os.pipe()
+        if write_fd is not None:
+            os.dup2(w, write_fd)
+            os.close(w)
+            w = write_fd
+        self.r, self.w = r, w
+        self.stream = os.fdopen(w, "w")
+        self.chunks: list[bytes] = []
+        self.thread = threading.Thread(target=self._drain, daemon=True)
+        self.thread.start()
+
+    def _drain(self) -> None:
+        while True:
+            data = os.read(self.r, 1 << 16)
+            if not data:
+                return
+            self.chunks.append(data)
+
+    def close(self) -> list[str]:
+        self.stream.close()
+        self.thread.join(5)
+        os.close(self.r)
+        return b"".join(self.chunks).decode().splitlines()
+
+
+def test_back_to_back_lines_to_a_drained_pipe_all_land_in_order(monkeypatch) -> None:
+    pipe = _Drained()
+    monkeypatch.setattr(sys, "stderr", pipe.stream)
+    dropped0 = bounded_stderr.dropped_lines()
+    try:
+        results = [bounded_stderr.stderr_line(f"line {i}") for i in range(_N)]
+    finally:
+        monkeypatch.undo()
+        _join_writers()
+        got = pipe.close()
+    assert all(results), results.count(False)
+    assert got == [f"line {i}" for i in range(_N)]
+    assert bounded_stderr.dropped_lines() == dropped0
+
+
+@pytest.mark.parametrize("target", ["pipe", "file"])
+def test_two_racing_threads_lose_nothing_and_keep_their_order(monkeypatch, tmp_path, target) -> None:
+    n = 300
+    if target == "pipe":
+        pipe = _Drained()
+        stream = pipe.stream
+    else:
+        path = tmp_path / "log"
+        stream = open(path, "w")  # noqa: SIM115
+    monkeypatch.setattr(sys, "stderr", stream)
+    results: dict[str, list[bool]] = {"a": [], "b": []}
+    go = threading.Event()
+
+    def run(tag: str) -> None:
+        go.wait(5)
+        for i in range(n):
+            results[tag].append(bounded_stderr.stderr_line(f"{tag} {i}"))
+
+    threads = [threading.Thread(target=run, args=(tag,)) for tag in ("a", "b")]
+    for t in threads:
+        t.start()
+    go.set()
+    for t in threads:
+        t.join(30)
+    monkeypatch.undo()
+    _join_writers()
+    if target == "pipe":
+        got = pipe.close()
+    else:
+        stream.close()
+        got = path.read_text().splitlines()
+    assert all(results["a"]) and all(results["b"])  # noqa: PT018
+    assert len(got) == 2 * n
+    for tag in ("a", "b"):
+        assert [ln for ln in got if ln.startswith(tag + " ")] == [f"{tag} {i}" for i in range(n)]
+
+
+def test_a_descriptor_above_1023_is_written(monkeypatch) -> None:
+    """`poll`, not `select`: select refuses fd >= FD_SETSIZE (1024)."""
+    resource = pytest.importorskip("resource")
+    soft, _hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if soft <= 1100:
+        pytest.skip(f"RLIMIT_NOFILE {soft}")
+    pipe = _Drained(write_fd=1100)
+    monkeypatch.setattr(sys, "stderr", pipe.stream)
+    try:
+        ok = bounded_stderr.stderr_line("high fd")
+    finally:
+        monkeypatch.undo()
+        _join_writers()
+        got = pipe.close()
+    assert ok
+    assert got == ["high fd"]
+
+
+def test_the_uci_late_line_goes_through_the_one_writer(monkeypatch) -> None:
+    """UCI's `_stderr_line_bounded` keeps its truncation and its thread name,
+    and writes through the shared writer (one guard on fd 2)."""
+    from chess_anti_engine.uci import search as search_mod
+
+    seen: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(search_mod, "stderr_line", lambda line, **kw: bool(seen.append((line, kw))))
+    search_mod._stderr_line_bounded("x" * (search_mod._LATE_LINE_MAX_CHARS + 50))
+    assert seen == [("x" * search_mod._LATE_LINE_MAX_CHARS,
+                     {"limit_s": search_mod._LATE_WRITE_LIMIT_S, "name": "uci-late-stderr"})]
+
+
+def test_drops_are_counted_and_reported_once_at_exit(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(bounded_stderr, "_dropped", 0)
+    monkeypatch.setattr(sys, "stderr", None)
+    assert bounded_stderr.stderr_line("lost") is False
+    assert bounded_stderr.dropped_lines() == 1
+    monkeypatch.undo()
+    monkeypatch.setattr(bounded_stderr, "_dropped", 1)
+    bounded_stderr._report_drops_at_exit()
+    assert capsys.readouterr().err == (
+        "deepfin: 1 stderr diagnostic line(s) were dropped: stderr was not taking them\n"
+    )
