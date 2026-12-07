@@ -569,8 +569,14 @@ optional.
 `setoption name SyzygyPath value <empty>` turns tablebases off:
 `info string SyzygyPath cleared; tablebase probing disabled`. Changing
 `SyzygyPath` mid-session reloads both probers for the next search. The reload
-waits for a root probe still in flight (it needs the table set's write lock):
-between games that is one probe, but on a slow disk nothing else bounds it.
+needs the table set's write lock, so it waits for a root probe still in flight
+(one at most: an earlier answer's probe that the engine gave up on), saying
+`info string SyzygyPath: waiting up to ... ms for an in-flight root tablebase probe ...`
+(2000 ms). A probe that has not returned by then is stuck, and the change is refused rather
+than left to block the engine (#1781):
+`info string error: SyzygyPath ... NOT applied: a root tablebase probe has not returned after ... ms ...; still using ... -- send the setoption again`,
+repeated once before the next `readyok`. The previous tables stay in use; send the
+option again once the disk has caught up.
 
 **The root answer is bounded by the go's clock (#1789).** On tables not yet in
 the page cache a root probe can take tens of milliseconds (cold 6-man DTZ reads:
