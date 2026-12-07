@@ -39,6 +39,7 @@ if __name__ == "__main__":
 import chess
 import numpy as np
 
+from chess_anti_engine.bounded_stderr import BoundedStderrHandler
 from chess_anti_engine.encoding._lc0_ext import CBoard
 from chess_anti_engine.encoding.cboard_encode import encode_cboard
 from chess_anti_engine.inference import DirectGPUEvaluator
@@ -2718,12 +2719,22 @@ def _exit_now(rc: int) -> NoReturn:
 
 
 def _configure_logging(level_name: str) -> None:
-    """Logs go to stderr: stdout is reserved for the UCI protocol."""
+    """Logs go to stderr: stdout is reserved for the UCI protocol.
+
+    Through `BoundedStderrHandler`, never a plain stream handler: a GUI that
+    never reads stderr lets the pipe fill, and a log line written mid-session
+    (a handler failure on the command thread, a search note) then blocked its
+    thread with no bound -- on the command thread, every later command (#1774).
+    A full stderr now drops the line instead. Warnings are routed through
+    logging for the same reason: their default ``showwarning`` writes to
+    ``sys.stderr`` directly."""
+    handler = BoundedStderrHandler()
+    handler.setFormatter(logging.Formatter("%(asctime)s %(name)s %(levelname)s %(message)s"))
     logging.basicConfig(
         level=getattr(logging, level_name.upper(), logging.WARNING),
-        stream=sys.stderr,
-        format="%(asctime)s %(name)s %(levelname)s %(message)s",
+        handlers=[handler],
     )
+    logging.captureWarnings(True)
 
 
 def _drain_builder(builder: threading.Thread, rc: int) -> None:

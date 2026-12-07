@@ -23,6 +23,7 @@ from collections.abc import Callable
 
 import chess
 
+from chess_anti_engine.bounded_stderr import stderr_line
 from chess_anti_engine.inference import set_cold_shape_hook
 from chess_anti_engine.mcts.solved_root import SolvedRootWitnessUnavailable
 from chess_anti_engine.moves import index_to_move, move_to_index
@@ -4013,7 +4014,8 @@ class Engine:
             _log.error("health re-check failed", exc_info=True)
             text = " ".join(f"{type(exc).__name__}: {exc}".split())[:500]
             _println(f"info string engine health check failed ({reason}): {text}; exiting")
-            print(f"deepfin: engine health check failed: {text}", file=sys.stderr, flush=True)
+            # Bounded: a full stderr must not hold the exit that follows (#1774).
+            stderr_line(f"deepfin: engine health check failed: {text}", limit_s=0.25)
             self._exit_code = 1
             with self._state_lock:
                 self._quit_requested = True

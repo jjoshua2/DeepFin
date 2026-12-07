@@ -4,7 +4,8 @@ One writer for every diagnostic line written from a thread that must not
 stall: the C Gumbel search's three lines (`mcts/gumbel_c.py`: the halving
 revision, the guard-health report, the first buffer-full flush) and the UCI
 engine's late lines (`uci/search._stderr_line_bounded`: a silenced search
-thread's `tb_shortcut` / `chunks` line). A plain ``print`` to a pipe nobody
+thread's `tb_shortcut` / `chunks` line), and the UCI engine's logging
+(`BoundedStderrHandler`, #1774). A plain ``print`` to a pipe nobody
 drains blocks forever: review E on #1795 found a UCI search silenced by the
 watchdog stuck in `_report_halving_rev`'s print, every later go waiting behind
 it. Selfplay workers and arenas run the same search.
@@ -38,6 +39,7 @@ Never raises.
 from __future__ import annotations
 
 import atexit
+import logging
 import os
 import select
 import stat
@@ -201,6 +203,34 @@ def stderr_line(line: str, *, limit_s: float = WRITE_LIMIT_S, name: str = "deepf
         return _give_up(done)  # still pending: counted, though it may land later
     except Exception:
         return _drop()
+
+
+class BoundedStderrHandler(logging.Handler):
+    """A logging handler that writes each formatted record through
+    `stderr_line`, so a log call never blocks its thread on stderr (#1774).
+
+    A ``StreamHandler`` on stderr blocks the logging thread inside ``write``
+    once a GUI that never reads stderr lets the pipe fill: on the UCI command
+    thread that is every later command unanswered, ``isready`` included. Here
+    the record is written exactly as that handler wrote it (the formatted text
+    and a newline) when stderr takes it, and dropped -- counted in
+    `dropped_lines` -- when it cannot within the bound.
+
+    A record that cannot be formatted is reported in one short line through
+    the same writer, never by ``Handler.handleError``, which prints a
+    traceback straight to ``sys.stderr``."""
+
+    def __init__(self, level: int = logging.NOTSET, *, limit_s: float = WRITE_LIMIT_S) -> None:
+        super().__init__(level)
+        self._limit_s = float(limit_s)
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            text = self.format(record)
+        except Exception:
+            text = (f"deepfin: a log record could not be formatted "
+                    f"({record.levelname} {record.name}, {record.pathname}:{record.lineno})")
+        stderr_line(text, limit_s=self._limit_s, name="deepfin-log-stderr")
 
 
 def _report_drops_at_exit() -> None:
