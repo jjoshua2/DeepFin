@@ -2,13 +2,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import operator
-import sys
 import threading
 from typing import TYPE_CHECKING
 
 import chess
 import numpy as np
 
+from chess_anti_engine.bounded_stderr import stderr_line
 from chess_anti_engine.ext_check import refuse_fallback
 from chess_anti_engine.utils.bitboards import orient_square
 
@@ -597,7 +597,9 @@ def _note_decode_fallback(index: int, board: chess.Board) -> None:
     _DECODE_FALLBACKS += 1
     if not _DECODE_FALLBACK_WARNED:
         _DECODE_FALLBACK_WARNED = True
-        print(
+        # Bounded (#1774): this runs on the UCI search thread, whose stderr a
+        # GUI may never drain; a raw print there blocked the search forever.
+        stderr_line(
             f"[moves] action id {int(index)} did not decode to a legal move; "
             f"SUBSTITUTED the first legal move and kept playing. "
             f"{_decode_failure_detail(index, board)}; side to move "
@@ -605,9 +607,7 @@ def _note_decode_fallback(index: int, board: chess.Board) -> None:
             "changes the move that is actually played, so an action-space "
             "regression shows up here first. Further occurrences are counted, "
             "not logged; read the total with "
-            "chess_anti_engine.moves.decode_fallback_count().",
-            file=sys.stderr,
-            flush=True,
+            "chess_anti_engine.moves.decode_fallback_count()."
         )
 
 

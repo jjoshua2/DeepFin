@@ -4,7 +4,8 @@ One writer for every diagnostic line written from a thread that must not
 stall: the C Gumbel search's three lines (`mcts/gumbel_c.py`: the halving
 revision, the guard-health report, the first buffer-full flush) and the UCI
 engine's late lines (`uci/search._stderr_line_bounded`: a silenced search
-thread's `tb_shortcut` / `chunks` line). A plain ``print`` to a pipe nobody
+thread's `tb_shortcut` / `chunks` line), and the UCI engine's logging
+(`BoundedStderrHandler`, #1774). A plain ``print`` to a pipe nobody
 drains blocks forever: review E on #1795 found a UCI search silenced by the
 watchdog stuck in `_report_halving_rev`'s print, every later go waiting behind
 it. Selfplay workers and arenas run the same search.
@@ -38,6 +39,7 @@ Never raises.
 from __future__ import annotations
 
 import atexit
+import logging
 import os
 import select
 import stat
@@ -203,11 +205,139 @@ def stderr_line(line: str, *, limit_s: float = WRITE_LIMIT_S, name: str = "deepf
         return _drop()
 
 
+#: Logger of the records this module writes about itself and of the uncaught
+#: exceptions its hooks report (`log_thread_exception`, `log_unraisable`).
+LOG_NAME = "chess_anti_engine.bounded_stderr"
+
+
+def _other_log_handlers() -> list[logging.Handler]:
+    """The root logger's handlers that do not write to stderr (a LogFile)."""
+    return [h for h in logging.getLogger().handlers
+            if not isinstance(h, BoundedStderrHandler) and not _writes_stderr(h)]
+
+
+def _note_to_other_handlers(message: str) -> None:
+    """``message`` as one WARNING record to `_other_log_handlers` only: a note
+    about stderr itself, which stderr cannot be trusted to carry. Never raises."""
+    record = logging.LogRecord(LOG_NAME, logging.WARNING, __file__, 0, message, None, None)
+    for handler in _other_log_handlers():
+        try:
+            handler.handle(record)
+        except Exception:
+            pass
+
+
+class BoundedStderrHandler(logging.Handler):
+    """A logging handler that writes each formatted record through
+    `stderr_line`, so a log call never blocks its thread on stderr (#1774).
+
+    A ``StreamHandler`` on stderr blocks the logging thread inside ``write``
+    once a GUI that never reads stderr lets the pipe fill: on the UCI command
+    thread that is every later command unanswered, ``isready`` included. Here
+    the record is written exactly as that handler wrote it (the formatted text
+    and a newline) when stderr takes it, and dropped -- counted in
+    `dropped_lines` -- when it cannot within the bound.
+
+    The first record it drops is announced once to the root logger's other
+    handlers (a LogFile): a drop is otherwise invisible, since the exit-time
+    count goes to the same stderr that is not taking lines.
+
+    A record that cannot be formatted is reported in one short line through
+    the same writer, never by ``Handler.handleError``, which prints a
+    traceback straight to ``sys.stderr``."""
+
+    def __init__(self, level: int = logging.NOTSET, *, limit_s: float = WRITE_LIMIT_S) -> None:
+        super().__init__(level)
+        self._limit_s = float(limit_s)
+        self._drop_noted = False
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            text = self.format(record)
+        except Exception:
+            text = (f"deepfin: a log record could not be formatted "
+                    f"({record.levelname} {record.name}, {record.pathname}:{record.lineno})")
+        if stderr_line(text, limit_s=self._limit_s, name="deepfin-log-stderr") or self._drop_noted:
+            return
+        self._drop_noted = True
+        _note_to_other_handlers(
+            "stderr is not taking log lines (full or stalled): this record and later "
+            "ones may be missing from stderr; this log keeps every record")
+
+
+def _writes_stderr(handler: logging.Handler) -> bool:
+    """A handler other than ours that writes to the process's stderr: a
+    ``StreamHandler`` on it, or torch's ``_StderrHandler`` (a plain Handler
+    whose ``stream`` property follows ``sys.stderr``). A file handler is not."""
+    if isinstance(handler, (BoundedStderrHandler, logging.FileHandler)):
+        return False
+    try:
+        stream = getattr(handler, "stream", None)
+    except Exception:
+        return False
+    return stream is not None and stream in (sys.stderr, sys.__stderr__)
+
+
+def route_stderr_loggers_to_root() -> list[str]:
+    """Remove every stderr-writing handler from the non-root loggers and let
+    those loggers propagate, so their records reach the root logger's handlers
+    (the bounded one, and a LogFile) instead of writing raw to stderr.
+
+    Importing torch installs its own stderr handler, with ``propagate=False``,
+    on ``torch``, ``torch._dynamo``, ``torch._inductor`` and its other
+    registered loggers (`torch._logging._internal._init_logs`): a torch
+    warning mid-session (a recompile limit, a cudagraph note) then blocked its
+    thread on a full stderr (#1774 review). Levels are kept. A later
+    ``torch._logging.set_logs`` re-runs that setup and would re-install them:
+    nothing on the UCI path calls it (`tests/test_uci_stderr_full_midsession.py`
+    pins that), and ``TORCH_LOGS`` is read at import, before this runs.
+    Returns the names of the loggers changed."""
+    changed: list[str] = []
+    for name, logger in list(logging.Logger.manager.loggerDict.items()):
+        if not isinstance(logger, logging.Logger):
+            continue  # a PlaceHolder: no handlers
+        raw = [h for h in logger.handlers if _writes_stderr(h)]
+        if not raw:
+            continue
+        for handler in raw:
+            logger.removeHandler(handler)
+        logger.propagate = True
+        changed.append(name)
+    return changed
+
+
+def log_thread_exception(args: Any) -> None:
+    """``threading.excepthook`` through logging: the default writes the
+    traceback raw to stderr, so a thread dying on a full stderr never ended
+    and a later join waited behind it (#1774 review). ``SystemExit`` is
+    silent, as with the default hook."""
+    if args.exc_type is SystemExit or (isinstance(args.exc_type, type) and issubclass(args.exc_type, SystemExit)):
+        return
+    name = getattr(args.thread, "name", None) or "<unknown>"
+    logging.getLogger(LOG_NAME).error(
+        "Exception in thread %s", name,
+        exc_info=(args.exc_type, args.exc_value, args.exc_traceback))
+
+
+def log_unraisable(args: Any) -> None:
+    """``sys.unraisablehook`` through logging (a ``__del__`` that raised, an
+    exception in a finalizer): the default writes raw to stderr."""
+    try:
+        what = repr(args.object)
+    except Exception:
+        what = "<object repr() failed>"
+    message = getattr(args, "err_msg", None) or "Exception ignored in"
+    exc_info = ((args.exc_type, args.exc_value, args.exc_traceback)
+                if args.exc_type is not None else None)
+    logging.getLogger(LOG_NAME).error("%s: %s", message, what, exc_info=exc_info)
+
+
 def _report_drops_at_exit() -> None:
     n = _dropped
     if n:
-        stderr_line(f"deepfin: {n} stderr diagnostic line(s) were dropped: stderr was not taking them",
-                    limit_s=0.25)  # the exit path's bound (`__main__._stderr_note`)
+        message = f"deepfin: {n} stderr diagnostic line(s) were dropped: stderr was not taking them"
+        stderr_line(message, limit_s=0.25)  # the exit path's bound (`__main__._stderr_note`)
+        _note_to_other_handlers(message)  # stderr may be the stream that was not taking them
 
 
 atexit.register(_report_drops_at_exit)

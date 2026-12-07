@@ -927,15 +927,16 @@ def test_work_queued_ahead_of_go_is_charged_to_its_movetime(tmp_path: Path) -> N
 _STDERR_ALLOWED = {
     "_stderr_note": "the choke point: never raises, time-bounded",
     "_flush_streams_bounded": "the hard exit's flush, time-bounded",
-    "_configure_logging": "hands sys.stderr to the logging handler (no write)",
+    "_configure_logging": "installs the bounded logging handler (no write; #1774)",
     "_resolve_use_multi_gpu_pucv": "startup argument handling",
     "_clamp_startup_spin": "startup argument handling",
     "_startup_walkers": "startup argument handling (--walkers above 1 runs as 1, #1786)",
     "_startup_retired_flags": "startup argument handling (--walker-gather / --no-coalesce: no effect, #1786)",
 }
-# Logging writes to stderr too (`_configure_logging`). The calls that may stay
-# unbounded, by (function, message): neither is on an exit path. A logging
-# call inside `_bounded_call(...)` is bounded and allowed anywhere.
+# Logging writes to stderr too (`_configure_logging`), through the bounded
+# handler (#1774), but a LogFile mirror is a plain file handler, so the calls
+# outside `_bounded_call(...)` are still named, by (function, message): neither
+# is on an exit path. A logging call inside `_bounded_call(...)` is allowed anywhere.
 _LOGGING_ALLOWED = {
     ("main", "dispatch failed"): "a command raised mid-session; the loop goes on",
     ("_close_chain", "closing a failed build raised"): "debug level, during a build",
@@ -947,7 +948,8 @@ def _stderr_reaches(path: Path) -> list[tuple[int, str, str]]:
     """``(line, top-level function, what)`` for every construct in ``path``
     that writes, or hands out, stderr: `sys.stderr` / `sys.__stderr__`, a
     `print(file=...)` not to stdout, `traceback.print_*`, `os.write(2, ...)`,
-    and a logging call (not inside `_bounded_call`)."""
+    `warnings.warn` (its default handler writes to stderr, #1774), and a
+    logging call (not inside `_bounded_call`)."""
     import ast
 
     found: list[tuple[int, str, str]] = []
@@ -971,6 +973,9 @@ def _stderr_reaches(path: Path) -> list[tuple[int, str, str]]:
                 found.append((child.lineno, name, f"sys.{child.attr}"))
             if isinstance(child, ast.Name) and child.id in ("stderr", "__stderr__"):
                 found.append((child.lineno, name, child.id))  # `from sys import stderr`
+            if (isinstance(child, ast.ImportFrom) and child.module in ("warnings", "traceback")
+                    and any(a.name == "warn" or a.name.startswith("print") for a in child.names)):
+                found.append((child.lineno, name, f"from {child.module} import ..."))
             if isinstance(child, ast.Call):
                 func = child.func
                 if isinstance(func, ast.Name) and func.id == "print":
@@ -986,6 +991,8 @@ def _stderr_reaches(path: Path) -> list[tuple[int, str, str]]:
                     if (isinstance(owner, ast.Name) and owner.id == "os" and func.attr == "write"
                             and child.args and ast.unparse(child.args[0]) == "2"):
                         found.append((child.lineno, name, "os.write(2, ...)"))
+                    if isinstance(owner, ast.Name) and owner.id == "warnings" and func.attr == "warn":
+                        found.append((child.lineno, name, "warnings.warn"))
                     if func.attr in _LOG_METHODS and is_logger(owner) and not bounded:
                         msg = child.args[0] if child.args else None
                         text = msg.value if isinstance(msg, ast.Constant) else ast.unparse(msg) if msg else ""
@@ -1026,6 +1033,9 @@ def test_no_raw_stderr_write_outside_the_bounded_helpers() -> None:
     'logging.warning("x")',
     "traceback.print_exc()",
     'os.write(2, b"x")',
+    'warnings.warn("x")',
+    "from warnings import warn",
+    "from traceback import print_exc",
 ])
 def test_the_scan_sees_each_way_to_reach_stderr(tmp_path: Path, planted: str) -> None:
     """The scan itself, on a copy of `__main__.py` with one write planted at
