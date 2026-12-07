@@ -918,6 +918,9 @@ class SearchWorker:
         # (`tb_screen`, #1795): which moves keep its tablebase class, for the
         # unsearched answers (`root_policy_bestmove`, `tb_screen_refutes`).
         self._tb_screen: TbScreen | None = None
+  # Every screen started and maybe not yet ended: a cancelled one still
+  # finishes its current look-up in C (`quiesce_tb_screens`).
+        self._tb_screens_started: list[TbScreen] = []
         # Bumped whenever what a root probe would answer may change (a table
         # consumer installed, replaced or cleared: `SyzygyPath`,
         # `Syzygy50MoveRule`, a stale C set) and at `ucinewgame`; part of the
@@ -2697,6 +2700,27 @@ class SearchWorker:
         if screen is not None:
             screen.cancel()
 
+    def quiesce_tb_screens(self, timeout_s: float) -> bool:
+        """Cancel the give-up screen and wait at most ``timeout_s`` until no
+        screen is inside a table look-up; whether none is. A `SyzygyPath`
+        change calls it before taking the C table set's write lock, which
+        would otherwise wait, unbounded, for a look-up stuck in C (#1838
+        review). The screen is forgotten (the next go starts a new one, for
+        the tables then loaded); the shortcut's epoch is left alone, since
+        a refused change keeps the tables."""
+        screen = self._tb_screen
+        self._tb_screen = None
+        if screen is not None:
+            screen.cancel()
+        deadline = time.monotonic() + max(0.0, timeout_s)
+        live = [s for s in self._tb_screens_started if not s.done.is_set()]
+        for s in live:
+            if not s.done.wait(max(0.0, deadline - time.monotonic())):
+                self._tb_screens_started = [x for x in live if not x.done.is_set()]
+                return False
+        self._tb_screens_started = []
+        return True
+
     def set_tb_probe_gate(self, gate: TbProbeGate) -> None:
         """Share the engine's root-probe reservation (`tb_probe_gate`): the
         search's root shortcut and the engine's fallback table tier then
@@ -3147,6 +3171,9 @@ class SearchWorker:
             return
         try:
             self._tb_screen = TbScreen(board, tb_root, self._prior_order).start()
+            self._tb_screens_started = [
+                s for s in self._tb_screens_started if not s.done.is_set()
+            ] + [self._tb_screen]
         except Exception:
             _log.debug("tablebase screen not started", exc_info=True)
             self._tb_screen = None

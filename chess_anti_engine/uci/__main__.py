@@ -39,6 +39,12 @@ if __name__ == "__main__":
 import chess
 import numpy as np
 
+from chess_anti_engine.bounded_stderr import (
+    BoundedStderrHandler,
+    log_thread_exception,
+    log_unraisable,
+    route_stderr_loggers_to_root,
+)
 from chess_anti_engine.encoding._lc0_ext import CBoard
 from chess_anti_engine.encoding.cboard_encode import encode_cboard
 from chess_anti_engine.inference import DirectGPUEvaluator
@@ -2113,6 +2119,11 @@ def main(*, exit_process: bool = False) -> int:
             building_evaluator = None
             if shutdown_requested.is_set():
                 return
+            # A compile (or a module first imported during warmup) can install
+            # a logger with its own raw stderr handler after `_configure_logging`
+            # ran: route those through the root handlers too, after this and
+            # every later re-warm (#1774 review).
+            building_engine.after_warmup = route_stderr_loggers_to_root
             building_engine.warmup_search()
             # Only a drained builder can transfer worker ownership to the loop.
             with engine_owner_lock:
@@ -2177,6 +2188,7 @@ def main(*, exit_process: bool = False) -> int:
             engine = engine_ref[0]
             assert engine is not None
             engine.input_waiting = feed.input_waiting
+            engine.quit_waiting = feed.quit_waiting
             cmd = stamp_received(cmd, _clock_origin(arrived_at, ready_at[0]))
             try:
                 engine.dispatch(cmd)
@@ -2399,6 +2411,7 @@ class _StdinFeed:
     def __init__(self, stream: Iterable[str]) -> None:
         self._lines: queue.SimpleQueue[object] = queue.SimpleQueue()
         self._disarmed = threading.Event()
+        self._quit_read = threading.Event()
         self._guard_lock = threading.Lock()
         self._guard: threading.Thread | None = None
         # The armed guard's window; a later arm can only shorten it.
@@ -2411,16 +2424,23 @@ class _StdinFeed:
     def _read(self, stream: Iterable[str]) -> None:
         try:
             for raw, arrived_at in _received_lines(stream):
-                self._lines.put((raw, arrived_at))
                 if isinstance(parse_command(raw), CmdQuit):
+                    self._quit_read.set()
+                    self._lines.put((raw, arrived_at))
                     self.arm_quit_guard()
                     return
+                self._lines.put((raw, arrived_at))
         except BaseException as exc:  # handed to the main loop
             self._lines.put(exc)
             self.arm_quit_guard()
             return
         self._lines.put(self._EOF)
         self.arm_quit_guard(_EOF_STDOUT_STALL_S)
+
+    def quit_waiting(self) -> bool:
+        """A `quit` has been read (it may still be queued): a bounded wait in
+        the engine gives way to it (`Engine.quit_waiting`)."""
+        return self._quit_read.is_set()
 
     def input_waiting(self) -> bool:
         """A line (or the end of input) is queued and not yet consumed: a go
@@ -2718,12 +2738,34 @@ def _exit_now(rc: int) -> NoReturn:
 
 
 def _configure_logging(level_name: str) -> None:
-    """Logs go to stderr: stdout is reserved for the UCI protocol."""
+    """Logs go to stderr: stdout is reserved for the UCI protocol.
+
+    Through `BoundedStderrHandler`, never a plain stream handler: a GUI that
+    never reads stderr lets the pipe fill, and a log line written mid-session
+    (a handler failure on the command thread, a search note) then blocked its
+    thread with no bound -- on the command thread, every later command (#1774).
+    A full stderr now drops the line instead. Warnings are routed through
+    logging for the same reason: their default ``showwarning`` writes to
+    ``sys.stderr`` directly, and so are torch's own loggers and the
+    uncaught-exception hooks of threads and finalizers."""
+    handler = BoundedStderrHandler()
+    handler.setFormatter(logging.Formatter("%(asctime)s %(name)s %(levelname)s %(message)s"))
     logging.basicConfig(
         level=getattr(logging, level_name.upper(), logging.WARNING),
-        stream=sys.stderr,
-        format="%(asctime)s %(name)s %(levelname)s %(message)s",
+        handlers=[handler],
     )
+    logging.captureWarnings(True)
+    # A record on a logger with no handler of its own and propagation off
+    # (torch's off-by-default artifact loggers, created with propagate=False
+    # when their module is first imported) goes to `logging.lastResort`, a raw
+    # stderr writer: bounded too, at its usual WARNING threshold.
+    logging.lastResort = BoundedStderrHandler(logging.WARNING)
+    # torch's loggers carry their own raw stderr handler (propagate off); a
+    # thread's uncaught exception and an unraisable one print raw by default.
+    # All of them now go through the root handlers: bounded, and a LogFile.
+    route_stderr_loggers_to_root()
+    threading.excepthook = log_thread_exception
+    sys.unraisablehook = log_unraisable
 
 
 def _drain_builder(builder: threading.Thread, rc: int) -> None:

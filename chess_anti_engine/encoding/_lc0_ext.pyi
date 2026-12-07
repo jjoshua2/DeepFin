@@ -71,6 +71,8 @@ class CBoard:
         rooks: int, queens: int, kings: int,
         occ_white: int, occ_black: int,
         turn: int, castling: int, ep_square: int, halfmove_clock: int,
+        ply: int = 0,
+        /,
     ) -> CBoard: ...
 
     def copy(self) -> CBoard: ...
@@ -102,6 +104,11 @@ class CBoard:
     def encode_full_and_legal(
         self, hist_mode: int = 0, n_extra: int = 34,
     ) -> tuple[NDArray[np.float32], NDArray[np.int32]]: ...
+
+# Position-API queries (chess_anti_engine/position.py).
+def position_legal_moves(cb: CBoard, /) -> tuple[tuple[int, int, int, int], ...]: ...
+def position_in_check(cb: CBoard, /) -> bool: ...
+def position_attackers(cb: CBoard, by_white: bool, square: int, /) -> int: ...
 
 # Which sliding-attack implementation THIS extension was compiled with:
 # "pext", "magic", or "rays". Published by every extension so a test can ask the

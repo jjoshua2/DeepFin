@@ -528,11 +528,21 @@ static PyObject* PyCBoard_from_raw(PyTypeObject *type, PyObject *args) {
     uint64_t pawns, knights, bishops, rooks, queens, kings;
     uint64_t occ_w, occ_b;
     int turn_int, castling_int, ep_sq, hmc;
+    /* Optional 13th argument (default 0, which is what every 12-argument caller
+     * got from the memset below): the board's ply, i.e. half-moves since the
+     * game start. from_board derives it from python-chess's fullmove number;
+     * this lets a caller holding only a FEN (chess_anti_engine/position.py)
+     * build the same board. */
+    int ply = 0;
 
-    if (!PyArg_ParseTuple(args, "KKKKKKKKiiii",
+    if (!PyArg_ParseTuple(args, "KKKKKKKKiiii|i",
         &pawns, &knights, &bishops, &rooks, &queens, &kings,
-        &occ_w, &occ_b, &turn_int, &castling_int, &ep_sq, &hmc))
+        &occ_w, &occ_b, &turn_int, &castling_int, &ep_sq, &hmc, &ply))
         return NULL;
+    if (ply < 0 || ply > 0xFFFF) {
+        PyErr_Format(PyExc_ValueError, "ply must be 0..65535, got %d", ply);
+        return NULL;
+    }
 
     PyCBoard *self = (PyCBoard*)type->tp_alloc(type, 0);
     if (!self) return NULL;
@@ -552,6 +562,7 @@ static PyObject* PyCBoard_from_raw(PyTypeObject *type, PyObject *args) {
     b->castling = (uint8_t)castling_int;
     b->ep_square = cboard_sanitize_ep(ep_sq);
     b->halfmove_clock = (uint8_t)(hmc > 255 ? 255 : (hmc < 0 ? 0 : hmc));
+    b->ply = (uint16_t)ply;
 
     b->hash = cboard_compute_hash(b);
 
@@ -1408,6 +1419,90 @@ static PyObject* py_encode_full_batch(PyObject *self, PyObject *args) {
     Py_RETURN_NONE;
 }
 
+
+/* ================================================================
+ * Position-API queries (chess_anti_engine/position.py)
+ *
+ * Module-level functions taking a CBoard, so the python-chess-free position
+ * API can reach the board's own move generator, policy map and attack tables
+ * without new CBoard methods. They add no rule of their own: each is a thin
+ * view of code the search already runs.
+ * ================================================================ */
+
+static const CBoard *position_board_arg(PyObject *obj) {
+    if (!PyObject_TypeCheck(obj, &PyCBoardType)) {
+        PyErr_Format(PyExc_TypeError, "expected a CBoard, got %s", Py_TYPE(obj)->tp_name);
+        return NULL;
+    }
+    return &((PyCBoard*)obj)->board;
+}
+
+/* position_legal_moves(cb) -> tuple[(action, from_sq, to_sq, promotion), ...]
+ *
+ * The legal moves of the side to move in ascending 4672 action-index order
+ * (the order CBoard.legal_move_indices returns). Squares are a1=0 .. h8=63 in
+ * real (not side-to-move) coordinates, decoded through POLICY_LUT, the same
+ * table cboard_push_index reads. promotion: 0 = none, 2/3/4/5 = knight /
+ * bishop / rook / queen (piece index + 1, cboard_push's convention). The
+ * LUT's tentative queen flag on a queen-like move to the last rank is resolved
+ * here exactly as cboard_push resolves it: a queen promotion iff a pawn makes
+ * the move. */
+static PyObject* py_position_legal_moves(PyObject *Py_UNUSED(self), PyObject *arg) {
+    const CBoard *b = position_board_arg(arg);
+    if (!b) return NULL;
+    int indices[CBOARD_MAX_LEGAL_MOVES];
+    int n = cboard_legal_move_indices(b, indices, /*sorted=*/1);
+    PyObject *out = PyTuple_New(n);
+    if (!out) return NULL;
+    for (int i = 0; i < n; i++) {
+        PolicyMove pm = POLICY_LUT[b->turn][indices[i]];
+        int promo = pm.promotion;
+        if (promo == PROMO_MAYBE_QUEEN) {
+            int to_rank = sq_rank(pm.to_sq);
+            promo = (piece_type_at(b, pm.from_sq) == PAWN && (to_rank == 0 || to_rank == 7))
+                ? PROMO_MAYBE_QUEEN : 0;
+        }
+        PyObject *item = Py_BuildValue("(iiii)", indices[i], (int)pm.from_sq, (int)pm.to_sq, promo);
+        if (!item) { Py_DECREF(out); return NULL; }
+        PyTuple_SET_ITEM(out, i, item);
+    }
+    return out;
+}
+
+/* position_in_check(cb) -> bool: cboard_in_check, the predicate behind
+ * CBoard.is_checkmate / is_stalemate (False when the side to move has no
+ * king; the lowest king square when it has several). */
+static PyObject* py_position_in_check(PyObject *Py_UNUSED(self), PyObject *arg) {
+    const CBoard *b = position_board_arg(arg);
+    if (!b) return NULL;
+    return PyBool_FromLong(cboard_in_check(b));
+}
+
+/* position_attackers(cb, by_white, square) -> int bitboard of the pieces of
+ * one colour that attack `square` on the current occupancy -- the sets
+ * is_attacked_by tests, returned instead of OR-ed into a bool. */
+static PyObject* py_position_attackers(PyObject *Py_UNUSED(self), PyObject *args) {
+    PyObject *board_obj;
+    int by_white, sq;
+    if (!PyArg_ParseTuple(args, "Opi", &board_obj, &by_white, &sq)) return NULL;
+    const CBoard *b = position_board_arg(board_obj);
+    if (!b) return NULL;
+    if (sq < 0 || sq > 63) {
+        PyErr_Format(PyExc_ValueError, "square must be 0..63, got %d", sq);
+        return NULL;
+    }
+    int c = by_white ? WHITE_C : BLACK_C;
+    uint64_t mine = b->occ[c];
+    uint64_t occ = b->occ[0] | b->occ[1];
+    uint64_t m = 0;
+    m |= PAWN_ATTACKS[1 - c][sq] & b->bb[PAWN] & mine;
+    m |= KNIGHT_ATTACKS[sq] & b->bb[KNIGHT] & mine;
+    m |= KING_ATTACKS[sq] & b->bb[KING] & mine;
+    m |= bishop_attacks(sq, occ) & (b->bb[BISHOP] | b->bb[QUEEN]) & mine;
+    m |= rook_attacks(sq, occ) & (b->bb[ROOK] | b->bb[QUEEN]) & mine;
+    return PyLong_FromUnsignedLongLong(m);
+}
+
 static PyMethodDef methods[] = {
     {"set_history_rep_fix", py_set_history_rep_fix, METH_O,
      "set_history_rep_fix(enabled) -> None. Toggle the lc0-root per-slot "
@@ -1427,6 +1522,13 @@ static PyMethodDef methods[] = {
      "encode_full_batch(boards_seq, out_ndarray, hist_mode=0, n_extra=34) -> None. "
      "Encode N CBoards into a pre-allocated (N, 112+n_extra, 8, 8) float32 array. "
      "hist_mode: 0=full history, 1=lc0_root, 2=lc0_root_legacy_meta."},
+    {"position_legal_moves", py_position_legal_moves, METH_O,
+     "position_legal_moves(cb) -> tuple of (action, from_sq, to_sq, promotion), "
+     "ascending action order; promotion 0 or 2..5 (N, B, R, Q)."},
+    {"position_in_check", py_position_in_check, METH_O,
+     "position_in_check(cb) -> bool. Is the side to move in check?"},
+    {"position_attackers", py_position_attackers, METH_VARARGS,
+     "position_attackers(cb, by_white, square) -> int bitboard of attackers."},
     DEEPFIN_SLIDER_PY_METHODS
     {NULL, NULL, 0, NULL}
 };
