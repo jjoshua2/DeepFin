@@ -416,6 +416,15 @@ class SearchNotQuiescent(TimeoutError):
 #: stray file the operator must remove or rename.
 _TB_REFUSAL_LIMIT = 8000
 
+#: How long `setoption SyzygyPath` waits for an in-flight root tablebase probe
+#: before re-initialising (or freeing) the C table set, whose write lock waits
+#: for that probe (#1781). A cold 6-man root probe takes hundreds of ms; a probe
+#: still running after this is stuck, and the change is refused, not left to
+#: block the command thread (`_await_tb_probe_for_path_change`).
+_SYZYGY_PATH_PROBE_WAIT_S = 2.0
+#: The wait above checks for a queued `quit` at least this often.
+_SYZYGY_PATH_WAIT_SLICE_S = 0.05
+
 
 def _one_line(exc: BaseException, limit: int = 300) -> str:
     """``Type: message`` on one line, for an ``info string``.
@@ -801,6 +810,9 @@ class Engine:
   # of a SyzygyPath the C prober refused, repeated on every isready.
         self._tb_generation: int | None = None
         self._tb_refusal: str | None = None
+  # A `SyzygyPath` change refused because a probe did not return in time
+  # (#1781): repeated once before the next `readyok`, then dropped.
+        self._tb_path_change_refused: str | None = None
   # Set by setoption handlers that reshape the search path / evaluator
   # (UseVL/UseMultiGpuPUCV/VLGather/MaxBatch/
   # EvalCacheEntries). The build-time ``warmup_search`` runs BEFORE any
@@ -897,6 +909,10 @@ class Engine:
         # Set by `__main__`: True while a stdin line waits unread. A go's wait
         # for an answered owner gives way to it (`_GO_WAIT_INPUT_POLL_S`).
         self.input_waiting: Callable[[], bool] | None = None
+  # Set by the UCI main loop: a `quit` has been read and is queued behind the
+  # command being handled. A bounded wait (`SyzygyPath` behind a tablebase
+  # look-up, #1781) gives way to it instead of stacking before the exit.
+        self.quit_waiting: Callable[[], bool] | None = None
         # The last `_wait_for_search` gave way to waiting input.
         self._wait_yielded = False
         # One root table probe in flight per engine (`tb_probe_gate`): the
@@ -1335,6 +1351,9 @@ class Engine:
         refusal = self._tb_refusal
         if refusal is not None:
             _println(refusal)
+        change_refused, self._tb_path_change_refused = self._tb_path_change_refused, None
+        if change_refused is not None:
+            _println(change_refused)
         _println(format_readyok())
 
     def _pool_degraded_summary(self) -> str | None:
@@ -3561,8 +3580,117 @@ class Engine:
   # Conventional UCI sentinel for "unset".
         if v.lower() in ("", "<empty>"):
             v = ""
-        self._options.syzygy_path = v
-        self._install_tablebase(v)
+        # Any newer SyzygyPath setoption supersedes an earlier refusal: its
+        # repeat before `readyok` must not report a change that was since
+        # applied (#1838 review).
+        self._tb_path_change_refused = None
+        # Only a change that takes the C write lock (a new set, or freeing
+        # this engine's) can wait on a probe; the same path again keeps the
+        # loaded set (`tb_root.load`'s fast path) and returns at once.
+        takes_lock = (self._tb_generation is not None) if not v else tb_root.changes_tables(v)
+        if not takes_lock:
+            self._options.syzygy_path = v
+            self._install_tablebase(v)
+            return
+        previous = self._tb_gate.done
+        held = self._await_tb_probe_for_path_change(v)
+        if held is None:
+            return  # refused, said so; the previous tables stay in use
+        try:
+            self._options.syzygy_path = v
+            self._install_tablebase(v)
+        finally:
+            self._tb_gate.withdraw(held, previous)
+
+    def _await_tb_probe_for_path_change(self, path: str) -> threading.Event | None:
+        """Make the C table set quiet for a `SyzygyPath` change, within one
+        budget of `_SYZYGY_PATH_PROBE_WAIT_S` (#1781).
+
+        Loading or freeing the set takes its write lock, which waits for every
+        reader still inside C: a root probe the busy / watchdog answer or the
+        search's shortcut gave up on (its helper runs on), and the give-up
+        screen's WDL look-ups (`tb_screen`, #1795; its own helper, which
+        outlives the search). On the command thread that wait had no bound.
+
+        First the engine's probe gate is reserved, so no new root probe can
+        start; then the worker's screens are cancelled and waited for
+        (`quiesce_tb_screens`), so none is mid look-up. Returns the
+        reservation (the caller withdraws it once the change is done), or None
+        -- the change REFUSED with an ``info string error`` line, also repeated
+        before the next ``readyok``, the previous tables and value kept --
+        when a look-up outlived the budget, or a `quit` arrived meanwhile
+        (it is not kept waiting). Refused rather than applied later: a look-up
+        running that long is stuck in C, and applying the change at any later
+        point would block on the same lock; the GUI can send the option again."""
+        t0 = time.monotonic()
+        deadline = t0 + _SYZYGY_PATH_PROBE_WAIT_S
+        announced = False
+
+        def announce() -> None:
+            nonlocal announced
+            if not announced:
+                announced = True
+                _println(
+                    f"info string SyzygyPath: waiting up to "
+                    f"{round(_SYZYGY_PATH_PROBE_WAIT_S * 1000)} ms for an in-flight tablebase "
+                    "look-up (a root probe or the give-up screen) to return before changing "
+                    "the tables"
+                )
+
+        def quit_pending() -> bool:
+            probe = self.quit_waiting
+            if probe is None:
+                return False
+            try:
+                return bool(probe())
+            except Exception:
+                return False
+
+        held = self._tb_gate.reserve()
+        while held is None:
+            announce()
+            if quit_pending():
+                return self._refuse_path_change(path, t0, "quit")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return self._refuse_path_change(path, t0, "a root tablebase probe")
+            done = self._tb_gate.done
+            if done is not None:
+                done.wait(min(remaining, _SYZYGY_PATH_WAIT_SLICE_S))
+            held = self._tb_gate.reserve()
+        previous = self._tb_gate.done
+        quiesce = getattr(self._worker, "quiesce_tb_screens", None)
+        if not callable(quiesce) or quiesce(0.0) is not False:
+            return held
+        announce()
+        while True:
+            if quit_pending():
+                self._tb_gate.withdraw(held, previous)
+                return self._refuse_path_change(path, t0, "quit")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                self._tb_gate.withdraw(held, previous)
+                return self._refuse_path_change(path, t0, "a tablebase screen look-up")
+            if quiesce(min(remaining, _SYZYGY_PATH_WAIT_SLICE_S)) is not False:
+                return held
+
+    def _refuse_path_change(self, path: str, t0: float, what: str) -> None:
+        """Refuse a `SyzygyPath` change (`_await_tb_probe_for_path_change`):
+        one ``info string error`` line now, repeated before the next
+        ``readyok``. Returns None, the refusal."""
+        waited_ms = int((time.monotonic() - t0) * 1000)
+        previous = self._options.syzygy_path
+        if what == "quit":
+            why = f"a quit arrived while it waited {waited_ms} ms for a tablebase look-up"
+        else:
+            why = (f"{what} has not returned after {waited_ms} ms, and changing the tables "
+                   "would block this engine behind it")
+        self._tb_path_change_refused = (
+            f"info string error: SyzygyPath {path!r} NOT applied: {why}; still using "
+            f"{previous or '<empty>'!r} -- send the setoption again"
+        )
+        _println(self._tb_path_change_refused)
+        return None
 
     # Options whose handler writes only a reporting field read at the next info
     # emission; safe to apply while an orphan is still inside the worker. They

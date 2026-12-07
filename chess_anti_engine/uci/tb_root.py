@@ -150,6 +150,27 @@ def loaded() -> LoadedTables | None:
         return _loaded
 
 
+def _is_current_locked(wanted: str) -> bool:
+    """``wanted`` (normalised) is the C table set loaded now: `load` keeps
+    it without re-initialising. Caller holds ``_state_lock``."""
+    return (_loaded is not None and _loaded.configured == wanted
+            and _tb_ext.path() == _loaded.resolved
+            and _tb_ext.generation() == _loaded.c_generation)
+
+
+def changes_tables(path: str) -> bool:
+    """Whether loading ``path`` (``""``: clearing) takes the C table set's
+    write lock -- a (re)initialisation or a free -- rather than keeping the
+    set already loaded. `setoption SyzygyPath` waits for an in-flight root
+    probe only then (#1781): the write lock waits for that probe, the kept
+    set does not."""
+    wanted = normalise_path(path)
+    with _state_lock:
+        if not wanted:
+            return _loaded is not None
+        return not _is_current_locked(wanted)
+
+
 def _table_files(path: str) -> dict[str, list[str]]:
     """Every ``.rtbw`` / ``.rtbz`` file name in ``path``'s directories -> its full paths."""
     files: dict[str, list[str]] = {}
@@ -282,9 +303,7 @@ def load(path: str, *, owner: object | None = None) -> LoadedTables:
     if not wanted:
         raise RootTablebaseError(f"SyzygyPath {path!r} names no directory")
     with _state_lock:
-        if (_loaded is not None and _loaded.configured == wanted
-                and _tb_ext.path() == _loaded.resolved
-                and _tb_ext.generation() == _loaded.c_generation):
+        if _loaded is not None and _is_current_locked(wanted):
             if owner is not None:
                 _add_owner(owner)
             return _loaded

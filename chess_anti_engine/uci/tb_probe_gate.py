@@ -55,6 +55,17 @@ class TbProbeGate:
             self.done = done
         return done
 
+    def withdraw(self, done: threading.Event, previous: threading.Event | None) -> None:
+        """End a reservation that ran no probe (a `SyzygyPath` change held the
+        gate so no probe could start under the table write lock, #1781): set
+        ``done`` and, if it is still the last reservation, put back
+        ``previous`` (None or an already-returned probe), so the gate reads as
+        it did before -- "no probe reserved" stays observable."""
+        done.set()
+        with self._lock:
+            if self.done is done and (previous is None or previous.is_set()):
+                self.done = previous
+
     def run_bounded(
         self, probe: Callable[[], Any], limit_s: float | None, *,
         stop: threading.Event | None = None, name: str = SHORTCUT_THREAD_NAME,

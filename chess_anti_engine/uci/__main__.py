@@ -2188,6 +2188,7 @@ def main(*, exit_process: bool = False) -> int:
             engine = engine_ref[0]
             assert engine is not None
             engine.input_waiting = feed.input_waiting
+            engine.quit_waiting = feed.quit_waiting
             cmd = stamp_received(cmd, _clock_origin(arrived_at, ready_at[0]))
             try:
                 engine.dispatch(cmd)
@@ -2410,6 +2411,7 @@ class _StdinFeed:
     def __init__(self, stream: Iterable[str]) -> None:
         self._lines: queue.SimpleQueue[object] = queue.SimpleQueue()
         self._disarmed = threading.Event()
+        self._quit_read = threading.Event()
         self._guard_lock = threading.Lock()
         self._guard: threading.Thread | None = None
         # The armed guard's window; a later arm can only shorten it.
@@ -2422,16 +2424,23 @@ class _StdinFeed:
     def _read(self, stream: Iterable[str]) -> None:
         try:
             for raw, arrived_at in _received_lines(stream):
-                self._lines.put((raw, arrived_at))
                 if isinstance(parse_command(raw), CmdQuit):
+                    self._quit_read.set()
+                    self._lines.put((raw, arrived_at))
                     self.arm_quit_guard()
                     return
+                self._lines.put((raw, arrived_at))
         except BaseException as exc:  # handed to the main loop
             self._lines.put(exc)
             self.arm_quit_guard()
             return
         self._lines.put(self._EOF)
         self.arm_quit_guard(_EOF_STDOUT_STALL_S)
+
+    def quit_waiting(self) -> bool:
+        """A `quit` has been read (it may still be queued): a bounded wait in
+        the engine gives way to it (`Engine.quit_waiting`)."""
+        return self._quit_read.is_set()
 
     def input_waiting(self) -> bool:
         """A line (or the end of input) is queued and not yet consumed: a go
