@@ -1,0 +1,616 @@
+{
+ "source": "Engine._validate_position on origin/main before #1831 slice 2 (python-chess admission)",
+ "rows": [
+  {
+   "line": "position startpos",
+   "accepted": true,
+   "message": null,
+   "root_fen": null,
+   "notes": [],
+   "tolerated": false,
+   "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+   "fen_raw": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+   "parsed": []
+  },
+  {
+   "line": "position startpos moves e2e4 e7e5 g1f3 b8c6",
+   "accepted": true,
+   "message": null,
+   "root_fen": null,
+   "notes": [],
+   "tolerated": false,
+   "fen": "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3",
+   "fen_raw": "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3",
+   "parsed": [
+    "e2e4",
+    "e7e5",
+    "g1f3",
+    "b8c6"
+   ]
+  },
+  {
+   "line": "position fen r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1 moves e1g1 e8c8",
+   "accepted": true,
+   "message": null,
+   "root_fen": "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1",
+   "notes": [],
+   "tolerated": false,
+   "fen": "2kr3r/8/8/8/8/8/8/R4RK1 w - - 2 2",
+   "fen_raw": "2kr3r/8/8/8/8/8/8/R4RK1 w - - 2 2",
+   "parsed": [
+    "e1g1",
+    "e8c8"
+   ]
+  },
+  {
+   "line": "position fen 4k3/8/8/8/8/8/8/4K2R w KQkq - 0 1",
+   "accepted": true,
+   "message": null,
+   "root_fen": "4k3/8/8/8/8/8/8/4K2R w K - 0 1",
+   "notes": [
+    "normalised castling rights KQkq -> K (a right without its king/rook on the home square)"
+   ],
+   "tolerated": false,
+   "fen": "4k3/8/8/8/8/8/8/4K2R w K - 0 1",
+   "fen_raw": "4k3/8/8/8/8/8/8/4K2R w K - 0 1",
+   "parsed": []
+  },
+  {
+   "line": "position fen 4k3/8/8/8/8/8/8/R3K3 w K - 0 1",
+   "accepted": true,
+   "message": null,
+   "root_fen": "4k3/8/8/8/8/8/8/R3K3 w - - 0 1",
+   "notes": [
+    "normalised castling rights K -> - (a right without its king/rook on the home square)"
+   ],
+   "tolerated": false,
+   "fen": "4k3/8/8/8/8/8/8/R3K3 w - - 0 1",
+   "fen_raw": "4k3/8/8/8/8/8/8/R3K3 w - - 0 1",
+   "parsed": []
+  },
+  {
+   "line": "position fen r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1 moves a1a2 a8a7 a2a1",
+   "accepted": true,
+   "message": null,
+   "root_fen": "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1",
+   "notes": [],
+   "tolerated": false,
+   "fen": "4k2r/r7/8/8/8/8/8/R3K2R b Kk - 3 2",
+   "fen_raw": "4k2r/r7/8/8/8/8/8/R3K2R b Kk - 3 2",
+   "parsed": [
+    "a1a2",
+    "a8a7",
+    "a2a1"
+   ]
+  },
+  {
+   "line": "position fen 4k3/8/8/8/8/8/8/4K3 w - e6 0 1",
+   "accepted": true,
+   "message": null,
+   "root_fen": "4k3/8/8/8/8/8/8/4K3 w - - 0 1",
+   "notes": [
+    "normalised en-passant square e6 is impossible -> none"
+   ],
+   "tolerated": false,
+   "fen": "4k3/8/8/8/8/8/8/4K3 w - - 0 1",
+   "fen_raw": "4k3/8/8/8/8/8/8/4K3 w - - 0 1",
+   "parsed": []
+  },
+  {
+   "line": "position fen 4k3/8/8/8/3pP3/8/4P3/4K3 b - e3 0 1 moves d4e3",
+   "accepted": true,
+   "message": null,
+   "root_fen": "4k3/8/8/8/3pP3/8/4P3/4K3 b - e3 0 1",
+   "notes": [
+    "kept en-passant square e3: unreachable by a double push, but the pushed pawn is behind it and a capture on it is legal"
+   ],
+   "tolerated": true,
+   "fen": "4k3/8/8/8/8/4p3/4P3/4K3 w - - 0 2",
+   "fen_raw": "4k3/8/8/8/8/4p3/4P3/4K3 w - - 0 2",
+   "parsed": [
+    "d4e3"
+   ]
+  },
+  {
+   "line": "position fen 4k3/8/8/8/3pN3/8/8/4K3 b - e3 0 1",
+   "accepted": true,
+   "message": null,
+   "root_fen": "4k3/8/8/8/3pN3/8/8/4K3 b - - 0 1",
+   "notes": [
+    "normalised en-passant square e3 is impossible -> none"
+   ],
+   "tolerated": false,
+   "fen": "4k3/8/8/8/3pN3/8/8/4K3 b - - 0 1",
+   "fen_raw": "4k3/8/8/8/3pN3/8/8/4K3 b - - 0 1",
+   "parsed": []
+  },
+  {
+   "line": "position fen 4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1 moves e5d6",
+   "accepted": true,
+   "message": null,
+   "root_fen": "4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1",
+   "notes": [],
+   "tolerated": false,
+   "fen": "4k3/8/3P4/8/8/8/8/4K3 b - - 0 1",
+   "fen_raw": "4k3/8/3P4/8/8/8/8/4K3 b - - 0 1",
+   "parsed": [
+    "e5d6"
+   ]
+  },
+  {
+   "line": "position fen 4k3/8/8/3pP3/8/8/8/4K3 w - c6 0 1",
+   "accepted": true,
+   "message": null,
+   "root_fen": "4k3/8/8/3pP3/8/8/8/4K3 w - - 0 1",
+   "notes": [
+    "normalised en-passant square c6 is impossible -> none"
+   ],
+   "tolerated": false,
+   "fen": "4k3/8/8/3pP3/8/8/8/4K3 w - - 0 1",
+   "fen_raw": "4k3/8/8/3pP3/8/8/8/4K3 w - - 0 1",
+   "parsed": []
+  },
+  {
+   "line": "position fen 4k3/8/8/8/8/P7/PPPPPPPP/4K3 w - - 0 1 moves e1d1 e8d8",
+   "accepted": true,
+   "message": null,
+   "root_fen": "4k3/8/8/8/8/P7/PPPPPPPP/4K3 w - - 0 1",
+   "notes": [],
+   "tolerated": true,
+   "fen": "3k4/8/8/8/8/P7/PPPPPPPP/3K4 w - - 2 2",
+   "fen_raw": "3k4/8/8/8/8/P7/PPPPPPPP/3K4 w - - 2 2",
+   "parsed": [
+    "e1d1",
+    "e8d8"
+   ]
+  },
+  {
+   "line": "position fen 4k3/8/8/8/4P3/8/4P3/4K3 b - e3 0 1",
+   "accepted": true,
+   "message": null,
+   "root_fen": "4k3/8/8/8/4P3/8/4P3/4K3 b - - 0 1",
+   "notes": [
+    "normalised en-passant square e3 is impossible -> none"
+   ],
+   "tolerated": false,
+   "fen": "4k3/8/8/8/4P3/8/4P3/4K3 b - - 0 1",
+   "fen_raw": "4k3/8/8/8/4P3/8/4P3/4K3 b - - 0 1",
+   "parsed": []
+  },
+  {
+   "line": "position fen 8/8/8/8/k2pP2R/8/4P3/4K3 b - e3 0 1",
+   "accepted": true,
+   "message": null,
+   "root_fen": "8/8/8/8/k2pP2R/8/4P3/4K3 b - - 0 1",
+   "notes": [
+    "normalised en-passant square e3 is impossible -> none"
+   ],
+   "tolerated": false,
+   "fen": "8/8/8/8/k2pP2R/8/4P3/4K3 b - - 0 1",
+   "fen_raw": "8/8/8/8/k2pP2R/8/4P3/4K3 b - - 0 1",
+   "parsed": []
+  },
+  {
+   "line": "position fen 8/8/7B/8/5P2/8/3k3R/K7 b - f3 0 1",
+   "accepted": true,
+   "message": null,
+   "root_fen": "8/8/7B/8/5P2/8/3k3R/K7 b - f3 0 1",
+   "notes": [],
+   "tolerated": true,
+   "fen": "8/8/7B/8/5P2/8/3k3R/K7 b - - 0 1",
+   "fen_raw": "8/8/7B/8/5P2/8/3k3R/K7 b - f3 0 1",
+   "parsed": []
+  },
+  {
+   "line": "position fen 4k2r/8/8/8/3p4/8/2P5/4R1K1 w - - 0 1 moves e1e8",
+   "accepted": false,
+   "message": "FEN '4k2r/8/8/8/3p4/8/2P5/4R1K1 w - - 0 1' is not a legal position: opposite check",
+   "root_fen": null,
+   "notes": [],
+   "tolerated": false,
+   "fen": null,
+   "fen_raw": null,
+   "parsed": []
+  },
+  {
+   "line": "position fen 8/8/8/8/8/8/8/8 w - - 0 1",
+   "accepted": false,
+   "message": "FEN '8/8/8/8/8/8/8/8 w - - 0 1' is not a legal position: no white king, no black king, empty",
+   "root_fen": null,
+   "notes": [],
+   "tolerated": false,
+   "fen": null,
+   "fen_raw": null,
+   "parsed": []
+  },
+  {
+   "line": "position fen 4k3/8/8/8/8/8/8/8 w - - 0 1",
+   "accepted": false,
+   "message": "FEN '4k3/8/8/8/8/8/8/8 w - - 0 1' is not a legal position: no white king",
+   "root_fen": null,
+   "notes": [],
+   "tolerated": false,
+   "fen": null,
+   "fen_raw": null,
+   "parsed": []
+  },
+  {
+   "line": "position fen 4k3/8/8/8/8/8/8/3KK3 w - - 0 1",
+   "accepted": false,
+   "message": "FEN '4k3/8/8/8/8/8/8/3KK3 w - - 0 1' is not a legal position: too many kings",
+   "root_fen": null,
+   "notes": [],
+   "tolerated": false,
+   "fen": null,
+   "fen_raw": null,
+   "parsed": []
+  },
+  {
+   "line": "position fen P3k3/8/8/8/8/8/8/4K3 w - - 0 1",
+   "accepted": false,
+   "message": "FEN 'P3k3/8/8/8/8/8/8/4K3 w - - 0 1' is not a legal position: pawns on backrank",
+   "root_fen": null,
+   "notes": [],
+   "tolerated": false,
+   "fen": null,
+   "fen_raw": null,
+   "parsed": []
+  },
+  {
+   "line": "position fen 4k3/8/8/8/8/8/8/4K3 w - - 300 1000",
+   "accepted": true,
+   "message": null,
+   "root_fen": "4k3/8/8/8/8/8/8/4K3 w - - 300 1000",
+   "notes": [],
+   "tolerated": false,
+   "fen": "4k3/8/8/8/8/8/8/4K3 w - - 300 1000",
+   "fen_raw": "4k3/8/8/8/8/8/8/4K3 w - - 300 1000",
+   "parsed": []
+  },
+  {
+   "line": "position fen 4k3/8/8/8/8/8/8/4K3 b - - 0 0",
+   "accepted": true,
+   "message": null,
+   "root_fen": "4k3/8/8/8/8/8/8/4K3 b - - 0 0",
+   "notes": [],
+   "tolerated": false,
+   "fen": "4k3/8/8/8/8/8/8/4K3 b - - 0 1",
+   "fen_raw": "4k3/8/8/8/8/8/8/4K3 b - - 0 1",
+   "parsed": []
+  },
+  {
+   "line": "position fen 4k3/8/8/8/8/8/8/4K3 w",
+   "accepted": false,
+   "message": "FEN has 2 field(s), need 4-6: '4k3/8/8/8/8/8/8/4K3 w'",
+   "root_fen": null,
+   "notes": [],
+   "tolerated": false,
+   "fen": null,
+   "fen_raw": null,
+   "parsed": []
+  },
+  {
+   "line": "position fen 4k3/8/8/8/8/8/8/4K3 w - -",
+   "accepted": true,
+   "message": null,
+   "root_fen": "4k3/8/8/8/8/8/8/4K3 w - - 0 1",
+   "notes": [],
+   "tolerated": false,
+   "fen": "4k3/8/8/8/8/8/8/4K3 w - - 0 1",
+   "fen_raw": "4k3/8/8/8/8/8/8/4K3 w - - 0 1",
+   "parsed": []
+  },
+  {
+   "line": "position fen rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBN w KQkq - 0 1",
+   "accepted": false,
+   "message": "FEN 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBN w KQkq - 0 1': expected 8 columns per row in position part of fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBN'",
+   "root_fen": null,
+   "notes": [],
+   "tolerated": false,
+   "fen": null,
+   "fen_raw": null,
+   "parsed": []
+  },
+  {
+   "line": "position fen rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR x KQkq - 0 1",
+   "accepted": false,
+   "message": "FEN 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR x KQkq - 0 1': expected 'w' or 'b' for turn part of fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR x KQkq - 0 1'",
+   "root_fen": null,
+   "notes": [],
+   "tolerated": false,
+   "fen": null,
+   "fen_raw": null,
+   "parsed": []
+  },
+  {
+   "line": "position fen rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq z9 0 1",
+   "accepted": false,
+   "message": "FEN 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq z9 0 1': invalid en passant part in fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq z9 0 1'",
+   "root_fen": null,
+   "notes": [],
+   "tolerated": false,
+   "fen": null,
+   "fen_raw": null,
+   "parsed": []
+  },
+  {
+   "line": "position fen rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - -1 1",
+   "accepted": false,
+   "message": "FEN 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - -1 1': half-move clock cannot be negative: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - -1 1'",
+   "root_fen": null,
+   "notes": [],
+   "tolerated": false,
+   "fen": null,
+   "fen_raw": null,
+   "parsed": []
+  },
+  {
+   "line": "position startpos moves e2e5",
+   "accepted": false,
+   "message": "move 1 'e2e5' is illegal in rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+   "root_fen": null,
+   "notes": [],
+   "tolerated": false,
+   "fen": null,
+   "fen_raw": null,
+   "parsed": []
+  },
+  {
+   "line": "position startpos moves e2e4 e7e5 e1e2 e8e7 0000",
+   "accepted": false,
+   "message": "move 5 '0000' is illegal in rnbq1bnr/ppppkppp/8/4p3/4P3/8/PPPPKPPP/RNBQ1BNR w - - 2 3",
+   "root_fen": null,
+   "notes": [],
+   "tolerated": false,
+   "fen": null,
+   "fen_raw": null,
+   "parsed": []
+  },
+  {
+   "line": "position startpos moves e2e4x",
+   "accepted": false,
+   "message": "move 1 'e2e4x' is not valid UCI",
+   "root_fen": null,
+   "notes": [],
+   "tolerated": false,
+   "fen": null,
+   "fen_raw": null,
+   "parsed": []
+  },
+  {
+   "line": "position startpos moves E2E4",
+   "accepted": false,
+   "message": "move 1 'E2E4' is not valid UCI",
+   "root_fen": null,
+   "notes": [],
+   "tolerated": false,
+   "fen": null,
+   "fen_raw": null,
+   "parsed": []
+  },
+  {
+   "line": "position startpos moves P@e4",
+   "accepted": false,
+   "message": "move 1 'P@e4' is illegal in rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+   "root_fen": null,
+   "notes": [],
+   "tolerated": false,
+   "fen": null,
+   "fen_raw": null,
+   "parsed": []
+  },
+  {
+   "line": "position startpos moves e2e2",
+   "accepted": false,
+   "message": "move 1 'e2e2' is not valid UCI",
+   "root_fen": null,
+   "notes": [],
+   "tolerated": false,
+   "fen": null,
+   "fen_raw": null,
+   "parsed": []
+  },
+  {
+   "line": "position fen 4k3/P7/8/8/8/8/8/4K3 w - - 0 1 moves a7a8k",
+   "accepted": false,
+   "message": "move 1 'a7a8k' is illegal in 4k3/P7/8/8/8/8/8/4K3 w - - 0 1",
+   "root_fen": null,
+   "notes": [],
+   "tolerated": false,
+   "fen": null,
+   "fen_raw": null,
+   "parsed": []
+  },
+  {
+   "line": "position fen 4k3/P7/8/8/8/8/8/4K3 w - - 0 1 moves a7a8p",
+   "accepted": false,
+   "message": "move 1 'a7a8p' is illegal in 4k3/P7/8/8/8/8/8/4K3 w - - 0 1",
+   "root_fen": null,
+   "notes": [],
+   "tolerated": false,
+   "fen": null,
+   "fen_raw": null,
+   "parsed": []
+  },
+  {
+   "line": "position fen 4k3/P7/8/8/8/8/8/4K3 w - - 0 1 moves a7a8n",
+   "accepted": true,
+   "message": null,
+   "root_fen": "4k3/P7/8/8/8/8/8/4K3 w - - 0 1",
+   "notes": [],
+   "tolerated": false,
+   "fen": "N3k3/8/8/8/8/8/8/4K3 b - - 0 1",
+   "fen_raw": "N3k3/8/8/8/8/8/8/4K3 b - - 0 1",
+   "parsed": [
+    "a7a8n"
+   ]
+  },
+  {
+   "line": "position fen 4k3/P7/8/8/8/8/8/4K3 w - - 0 1 moves a7a8",
+   "accepted": false,
+   "message": "move 1 'a7a8' is illegal in 4k3/P7/8/8/8/8/8/4K3 w - - 0 1",
+   "root_fen": null,
+   "notes": [],
+   "tolerated": false,
+   "fen": null,
+   "fen_raw": null,
+   "parsed": []
+  },
+  {
+   "line": "position fen 4k3/8/8/8/8/8/8/4K3 w - - 0 1 moves e1e2 e8e7 e2e1 e7e8 e1e2 e8e7 e2e1 e7e8",
+   "accepted": true,
+   "message": null,
+   "root_fen": "4k3/8/8/8/8/8/8/4K3 w - - 0 1",
+   "notes": [],
+   "tolerated": false,
+   "fen": "4k3/8/8/8/8/8/8/4K3 w - - 8 5",
+   "fen_raw": "4k3/8/8/8/8/8/8/4K3 w - - 8 5",
+   "parsed": [
+    "e1e2",
+    "e8e7",
+    "e2e1",
+    "e7e8",
+    "e1e2",
+    "e8e7",
+    "e2e1",
+    "e7e8"
+   ]
+  },
+  {
+   "line": "position startpos moves e2e4 e7e5 g1f3 b8c6 f1c4 g8f6 e1h1",
+   "accepted": true,
+   "message": null,
+   "root_fen": null,
+   "notes": [],
+   "tolerated": false,
+   "fen": "r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQ1RK1 b kq - 5 4",
+   "fen_raw": "r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQ1RK1 b kq - 5 4",
+   "parsed": [
+    "e2e4",
+    "e7e5",
+    "g1f3",
+    "b8c6",
+    "f1c4",
+    "g8f6",
+    "e1h1"
+   ]
+  },
+  {
+   "line": "position fen r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1 moves e1a1 e8h8",
+   "accepted": true,
+   "message": null,
+   "root_fen": "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1",
+   "notes": [],
+   "tolerated": false,
+   "fen": "r4rk1/8/8/8/8/8/8/2KR3R w - - 2 2",
+   "fen_raw": "r4rk1/8/8/8/8/8/8/2KR3R w - - 2 2",
+   "parsed": [
+    "e1a1",
+    "e8h8"
+   ]
+  },
+  {
+   "line": "position fen r3k2r/8/8/8/8/8/8/R3K2R w Qkq - 0 1 moves e1h1",
+   "accepted": false,
+   "message": "move 1 'e1h1' is illegal in r3k2r/8/8/8/8/8/8/R3K2R w Qkq - 0 1",
+   "root_fen": null,
+   "notes": [],
+   "tolerated": false,
+   "fen": null,
+   "fen_raw": null,
+   "parsed": []
+  },
+  {
+   "line": "position fen r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1 moves e8a8",
+   "accepted": true,
+   "message": null,
+   "root_fen": "r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1",
+   "notes": [],
+   "tolerated": false,
+   "fen": "2kr3r/8/8/8/8/8/8/R3K2R w KQ - 1 2",
+   "fen_raw": "2kr3r/8/8/8/8/8/8/R3K2R w KQ - 1 2",
+   "parsed": [
+    "e8a8"
+   ]
+  },
+  {
+   "line": "position fen r3k2r/8/8/8/8/8/8/R3K1R1 w KQkq - 0 1 moves e1h1",
+   "accepted": false,
+   "message": "move 1 'e1h1' is illegal in r3k2r/8/8/8/8/8/8/R3K1R1 w Qkq - 0 1",
+   "root_fen": null,
+   "notes": [],
+   "tolerated": false,
+   "fen": null,
+   "fen_raw": null,
+   "parsed": []
+  },
+  {
+   "line": "position fen 4k3/8/8/8/8/8/8/4K2R w K - 0 1 moves e1h1",
+   "accepted": true,
+   "message": null,
+   "root_fen": "4k3/8/8/8/8/8/8/4K2R w K - 0 1",
+   "notes": [],
+   "tolerated": false,
+   "fen": "4k3/8/8/8/8/8/8/5RK1 b - - 1 1",
+   "fen_raw": "4k3/8/8/8/8/8/8/5RK1 b - - 1 1",
+   "parsed": [
+    "e1h1"
+   ]
+  },
+  {
+   "line": "position fen 4k3/8/8/8/8/8/8/4K2R w K - +1 1",
+   "accepted": true,
+   "message": null,
+   "root_fen": "4k3/8/8/8/8/8/8/4K2R w K - +1 1",
+   "notes": [],
+   "tolerated": false,
+   "fen": "4k3/8/8/8/8/8/8/4K2R w K - 1 1",
+   "fen_raw": "4k3/8/8/8/8/8/8/4K2R w K - 1 1",
+   "parsed": []
+  },
+  {
+   "line": "position fen 4k3/8/8/8/8/8/8/4K2R w K - 1_0 1",
+   "accepted": true,
+   "message": null,
+   "root_fen": "4k3/8/8/8/8/8/8/4K2R w K - 1_0 1",
+   "notes": [],
+   "tolerated": false,
+   "fen": "4k3/8/8/8/8/8/8/4K2R w K - 10 1",
+   "fen_raw": "4k3/8/8/8/8/8/8/4K2R w K - 10 1",
+   "parsed": []
+  },
+  {
+   "line": "position fen r3k2r/8/8/8/8/8/8/R3K2R w QK - 0 1",
+   "accepted": true,
+   "message": null,
+   "root_fen": "r3k2r/8/8/8/8/8/8/R3K2R w QK - 0 1",
+   "notes": [],
+   "tolerated": false,
+   "fen": "r3k2r/8/8/8/8/8/8/R3K2R w KQ - 0 1",
+   "fen_raw": "r3k2r/8/8/8/8/8/8/R3K2R w KQ - 0 1",
+   "parsed": []
+  },
+  {
+   "line": "position fen r3k2r/8/8/8/8/8/8/R3K2R w kqKQ - 0 1",
+   "accepted": false,
+   "message": "FEN 'r3k2r/8/8/8/8/8/8/R3K2R w kqKQ - 0 1': invalid castling part in fen: 'r3k2r/8/8/8/8/8/8/R3K2R w kqKQ - 0 1'",
+   "root_fen": null,
+   "notes": [],
+   "tolerated": false,
+   "fen": null,
+   "fen_raw": null,
+   "parsed": []
+  },
+  {
+   "line": "position fen 4k3/8/8/8/8/8/8/4K~2R w K - 0 1",
+   "accepted": false,
+   "message": "FEN '4k3/8/8/8/8/8/8/4K~2R w K - 0 1': white's only king is marked promoted, so python-chess sees none",
+   "root_fen": null,
+   "notes": [],
+   "tolerated": false,
+   "fen": null,
+   "fen_raw": null,
+   "parsed": []
+  }
+ ]
+}

@@ -27,6 +27,17 @@ from chess_anti_engine.bounded_stderr import stderr_line
 from chess_anti_engine.inference import set_cold_shape_hook
 from chess_anti_engine.mcts.solved_root import SolvedRootWitnessUnavailable
 from chess_anti_engine.moves import index_to_move, move_to_index
+from chess_anti_engine.position import (
+    STARTING_FEN,
+    FenError,
+    IllegalMoveError,
+    MalformedMoveError,
+    Position,
+    Status,
+    from_fen,
+    square_name,
+    startpos,
+)
 from chess_anti_engine.mcts.search_options import (
     branch_note,
     OPTIONS_BY_NAME,
@@ -40,7 +51,6 @@ from chess_anti_engine.mcts.search_options import (
 )
 from chess_anti_engine.uci import tb_leaf, tb_root, wedge
 from chess_anti_engine.uci.tb_probe_gate import TbProbeGate
-from chess_anti_engine.utils.bitboards import unsearchable_king_reason
 from chess_anti_engine.utils.gil_probe import GilContentionProbe
 from chess_anti_engine.utils.thread_join import (
     OS_EXIT_WAIT_S,
@@ -439,13 +449,26 @@ def _one_line(exc: BaseException, limit: int = 300) -> str:
 # the king predicate holds, but the C move generator's assumptions are not
 # guaranteed, so `_validated_position` accepts these only when the C board and
 # python-chess agree on the legal-move set (`_movegen_disagreement`).
+# `position.Status` carries python-chess's flag NAMES but not its integer
+# values, so flags are only ever handled through this module's `Status`.
 _TOLERATED_STATUS = (
-    chess.STATUS_TOO_MANY_WHITE_PAWNS
-    | chess.STATUS_TOO_MANY_BLACK_PAWNS
-    | chess.STATUS_TOO_MANY_WHITE_PIECES
-    | chess.STATUS_TOO_MANY_BLACK_PIECES
-    | chess.STATUS_IMPOSSIBLE_CHECK
-    | chess.STATUS_TOO_MANY_CHECKERS
+    Status.TOO_MANY_WHITE_PAWNS
+    | Status.TOO_MANY_BLACK_PAWNS
+    | Status.TOO_MANY_WHITE_PIECES
+    | Status.TOO_MANY_BLACK_PIECES
+    | Status.IMPOSSIBLE_CHECK
+    | Status.TOO_MANY_CHECKERS
+)
+
+# The order `_status_names` lists flags in: python-chess's `Status` member
+# order, so a rejection reads exactly as it did when python-chess admitted
+# positions.
+_STATUS_ORDER: tuple[Status, ...] = (
+    Status.NO_WHITE_KING, Status.NO_BLACK_KING, Status.TOO_MANY_KINGS,
+    Status.TOO_MANY_WHITE_PAWNS, Status.TOO_MANY_BLACK_PAWNS, Status.PAWNS_ON_BACKRANK,
+    Status.TOO_MANY_WHITE_PIECES, Status.TOO_MANY_BLACK_PIECES, Status.BAD_CASTLING_RIGHTS,
+    Status.INVALID_EP_SQUARE, Status.OPPOSITE_CHECK, Status.EMPTY,
+    Status.TOO_MANY_CHECKERS, Status.IMPOSSIBLE_CHECK,
 )
 
 
@@ -455,11 +478,11 @@ def _combo_refusal(option: str, value: str, choices: tuple[str, ...], current: s
             f"{' / '.join(choices)}; keeping {current}")
 
 
-def _status_names(status: int) -> str:
+def _status_names(status: Status) -> str:
     return ", ".join(
         str(flag.name).lower().replace("_", " ")
-        for flag in chess.Status
-        if flag and flag & status
+        for flag in _STATUS_ORDER
+        if flag & status
     )
 
 
@@ -519,19 +542,79 @@ def _movegen_disagreement(board: chess.Board) -> str | None:
     return None
 
 
-def _ep_square_is_real(board: chess.Board) -> bool:
+def _ep_square_is_real(position: Position) -> bool:
     """The en-passant square is one a double push COULD have left: on the
     right rank, the enemy pawn that pushed stands behind it, and a capture on
     it is legal. Only the squares the push passed over can be wrong (occupied
     start square), which python-chess and the C board both ignore."""
-    ep = board.ep_square
+    ep = position.ep_square
     if ep is None:
         return False
-    us = board.turn
-    if chess.square_rank(ep) != (5 if us == chess.WHITE else 2):
+    white = position.turn
+    if ep // 8 != (5 if white else 2):
         return False
-    behind = ep - 8 if us == chess.WHITE else ep + 8
-    return board.piece_at(behind) == chess.Piece(chess.PAWN, not us) and board.has_legal_en_passant()
+    behind = ep - 8 if white else ep + 8
+    # A legal capture on it is exactly what makes the legal-mode FEN print it.
+    return (position.piece_at(behind) == ("p" if white else "P")
+            and position.fen().split()[3] != "-")
+
+
+# King-takes-own-rook castling (`e1h1`), which python-chess accepted from a GUI
+# in standard chess: the move -> (the king's home square, the rook's corner,
+# the standard two-square move). `_castling_as_two_square_move` applies it.
+_KING_TAKES_ROOK = {
+    "e1h1": (4, 7, "e1g1"), "e1a1": (4, 0, "e1c1"),
+    "e8h8": (60, 63, "e8g8"), "e8a8": (60, 56, "e8c8"),
+}
+
+
+def _castling_as_two_square_move(position: Position, uci: str) -> str:
+    """``uci`` as `Position` reads it: king-takes-own-rook castling (``e1h1``)
+    becomes the standard two-square move (``e1g1``) when the side to move's
+    king is on its home square and its own rook on that corner -- where the
+    king-takes-rook move could mean nothing else (Chess960 is not supported).
+    Whether the castle is LEGAL is still `Position.push`'s call; every other
+    string comes back unchanged."""
+    entry = _KING_TAKES_ROOK.get(uci)
+    if entry is None:
+        return uci
+    king_square, rook_square, standard = entry
+    king, rook = ("K", "R") if position.turn else ("k", "r")
+    if (king_square < 8) != position.turn:
+        return uci
+    if position.piece_at(king_square) == king and position.piece_at(rook_square) == rook:
+        return standard
+    return uci
+
+
+_UCI_SQUARES = frozenset(f + r for f in "abcdefgh" for r in "12345678")
+
+
+def _uci_is_well_formed(uci: str) -> bool:
+    """Whether ``uci`` is a UCI move string at all, by python-chess's
+    ``Move.from_uci`` rule (the null move, drops and king/pawn promotions
+    included: those are well formed, merely never legal here). Keeps the two
+    rejection texts -- "not valid UCI" and "illegal in <fen>" -- where they
+    were."""
+    if uci == "0000":
+        return True
+    if len(uci) == 4 and uci[1] == "@":
+        return uci[0].lower() in "pnbrqk" and uci[2:] in _UCI_SQUARES
+    if len(uci) not in (4, 5):
+        return False
+    if uci[0:2] not in _UCI_SQUARES or uci[2:4] not in _UCI_SQUARES or uci[0:2] == uci[2:4]:
+        return False
+    return len(uci) == 4 or uci[4] in "pnbrqk"
+
+
+def _king_count_reason(position: Position) -> str | None:
+    """`unsearchable_king_reason` for a `Position`: exactly one king per side.
+    (`Position` refuses python-chess's ``~`` promoted marker at parse, so the
+    other half of that predicate cannot arise.)"""
+    for n_kings, name in zip(position.king_counts(), ("white", "black"), strict=True):
+        if n_kings != 1:
+            return f"{name} has {n_kings} kings, need exactly 1"
+    return None
 
 
 # Advertised (and now enforced) floor for the `Hash` UCI option, in MB. Keep this
@@ -850,6 +933,13 @@ class Engine:
   # and the exit it can trigger run only while this is False; the plain
   # re-warm after an option rebuild runs on ANY isready while the worker is free.
         self._in_game = False
+  # The GUI's position. `_position` is the single source of truth: admission
+  # (`_validate_position`), move legality and the engine's own queries (side to
+  # move, the game-boundary test) read it. `_board` is a python-chess
+  # PROJECTION of it for the consumers not converted yet (search, tablebases,
+  # the fallback and watchdog tiers): built from `_position`'s root FEN and its
+  # normalised moves at every accepted `position`, never edited on its own.
+        self._position: Position = startpos()
         self._board = chess.Board()
   # Why the last `position` was rejected, or None. While set, every `go` answers
   # `bestmove 0000` (see `_handle_position`).
@@ -1192,7 +1282,7 @@ class Engine:
         args = cmd.args
         try:
             open_ended = limits_from_go(
-                args, side_to_move_is_white=self._board.turn == chess.WHITE,
+                args, side_to_move_is_white=self._position.turn,
             ).is_open_ended()
         except Exception:
             open_ended = args.infinite or args.ponder
@@ -1387,6 +1477,7 @@ class Engine:
             # next free isready, never here -- a GUI may send `position` + `go`
             # right after `ucinewgame` and would not see an exit until it wrote.
             self._worker.reset_tree()
+        self._position = startpos()
         self._board = chess.Board()
         self._position_error = None
         self._last_validated = None
@@ -1422,6 +1513,9 @@ class Engine:
         for note in notes:
             _println(f"info string position: {note}")
         self._position_error = None
+        # Shared, not copied: a validated `Position` is never pushed again (a
+        # later `position` extending it pushes onto a copy).
+        self._position = validated.position
         self._board = new_board
   # Game boundary for a GUI that never sends `ucinewgame`: the standard start
   # position with NO moves. Inside a game every `position` carries the moves
@@ -1431,8 +1525,7 @@ class Engine:
   # the one exception, a takeback all the way to the initial position, IS a
   # game start. It only opens the boundary: the checks run at the next free
   # isready, never here, because a `go` (and our clock) may follow at once.
-        if not cmd.moves and new_board.board_fen() == chess.STARTING_BOARD_FEN \
-                and new_board.fen() == chess.STARTING_FEN:
+        if not cmd.moves and self._position.fen() == STARTING_FEN:
             self._in_game = False
   # Record intent; the tree is advanced in _handle_go so ponder mode
   # can choose to stop one ply short.
@@ -1454,28 +1547,38 @@ class Engine:
     def _validate_position(
         cmd: CmdPosition, *, prefix: _ValidatedPosition | None = None,
     ) -> _ValidatedPosition | str:
-        """The validated `position` (board, moves, root_fen, notes) the engine
-        can answer, else the reason it cannot.
+        """The validated `position` (position, board, moves, root_fen, notes)
+        the engine can answer, else the reason it cannot.
+
+        Admission runs on `chess_anti_engine.position.Position` (the C move
+        generator, exact counters, python-chess's `status()` flag names);
+        python-chess only receives the result, as the `board` projection the
+        not-yet-converted consumers read, and stays the independent oracle of
+        the tolerated path (`_movegen_disagreement`).
 
         ``prefix``: the last validated `position`. When ``cmd`` extends it --
         the same root FEN as sent, its moves a prefix of ``cmd.moves``, and a
         root that needed no tolerance -- only the new moves are checked, from
-        a copy of its board (move stack included). Validation is a pure
-        function of (FEN, moves), so the result is the full path's; the full
-        replay cost about 1 ms per 100 plies on every `position` of a game,
-        which a following `go` waited behind (#1779).
+        a copy of its position and board (history included). Validation is a
+        pure function of (FEN, moves), so the result is the full path's; the
+        full replay cost about 1 ms per 100 plies on every `position` of a
+        game, which a following `go` waited behind (#1779).
 
         ``root_fen`` is the FEN every later rebuild of the root uses (tree sync,
         the ponder board, and through them the C board and the net's planes):
-        ``cmd.fen`` unchanged for a ``Board.status()``-VALID root, the NORMALISED
-        FEN otherwise, so python-chess, the C board and the planes all see the
+        ``cmd.fen`` unchanged for a `status()`-VALID root, the NORMALISED FEN
+        otherwise, so the position, the C board and the planes all see the
         same castling rights and en-passant square. ``notes`` names each
         normalisation, for one `info string` apiece.
 
-        Normalised (a legal answer exists; python-chess's own move generation
-        already ignores these, the C board did not): castling rights without the
-        king and rook on their squares -> ``clean_castling_rights()``; an
-        "impossible" en-passant square -> none, unless `_ep_square_is_real`.
+        Normalised (a legal answer exists; the move generator already ignores
+        these): castling rights without the king and rook on their squares ->
+        the clean rights; an "impossible" en-passant square -> none, unless
+        `_ep_square_is_real`. King-takes-own-rook castling in the move list
+        (``e1h1``, which python-chess accepted) is played as the standard
+        two-square move (``e1g1``) when the king and that rook stand on their
+        home squares (`_castling_as_two_square_move`); the parsed moves and the
+        projection then hold ``e1g1``.
 
         An impossible en-passant square that is real in every other respect
         (right rank, the enemy pawn that double-pushed behind it, a capture on
@@ -1488,11 +1591,15 @@ class Engine:
         capture differently.
 
         Rejected (no answer exists, or the C board cannot search it): a
-        malformed command (``cmd.error``); an unparseable FEN; missing / extra
-        kings, an empty board, pawns on the back rank, the side NOT to move in
-        check (``unsearchable_king_reason`` too); any status flag this method
-        does not know; and any move in ``moves`` that is not legal where it is
-        played.
+        malformed command (``cmd.error``); a FEN `Position` cannot parse --
+        including, by design, the forms python-chess read loosely: counters
+        that are not plain ASCII digits (``+1``, ``1_0``), a castling field
+        that is not ``KQkq`` in that order, the ``~`` promoted marker and
+        non-ASCII piece letters (the `info string` names the reason; no other
+        position is substituted); missing / extra kings, an empty board, pawns
+        on the back rank, the side NOT to move in check; any status flag this
+        method does not know; and any move in ``moves`` that is not legal
+        where it is played.
 
         Tolerated only when the C board agrees (too many pieces / pawns, an
         impossible check, too many checkers, a kept impossible-but-capturable
@@ -1511,41 +1618,54 @@ class Engine:
         if (prefix is not None and not prefix.tolerated and prefix.fen == cmd.fen
                 and len(cmd.moves) >= len(prefix.moves)
                 and tuple(cmd.moves[:len(prefix.moves)]) == prefix.moves):
-            return _validate_moves(
-                prefix.board.copy(), cmd, start_ply=len(prefix.moves),
-                parsed=list(prefix.parsed), root_fen=prefix.root_fen,
-                notes=prefix.notes, tolerated=False,
-            )
+            if len(cmd.moves) == len(prefix.moves):
+                return prefix
+            # The new moves go onto the prefix's own projection (a python-chess
+            # copy is O(game length), the cost this path exists to avoid): an
+            # accepted extension takes the board over, a rejected one is
+            # popped back. A prefix whose board an earlier extension took over
+            # holds more moves than it validated and takes the full path.
+            board = prefix.board
+            if len(board.move_stack) == len(prefix.moves):
+                validated = _validate_moves(
+                    prefix.position.copy(), board, cmd, start_ply=len(prefix.moves),
+                    parsed=list(prefix.parsed), root_fen=prefix.root_fen,
+                    notes=prefix.notes, tolerated=False,
+                )
+                if isinstance(validated, str):
+                    while len(board.move_stack) > len(prefix.moves):
+                        board.pop()
+                return validated
         notes: list[str] = []
         root_fen: str | None = cmd.fen
         tolerated = False
         if cmd.fen is None:
-            start = chess.Board()
+            start = startpos()
         else:
             try:
-                start = chess.Board(cmd.fen)
-            except ValueError as exc:
+                start = from_fen(cmd.fen)
+            except FenError as exc:
                 return f"FEN {cmd.fen!r}: {exc}"
             status = start.status()
-            if status != chess.STATUS_VALID:
-                if status & chess.STATUS_BAD_CASTLING_RIGHTS:
-                    # The FEN's own field: `castling_xfen()` already prints
-                    # the cleaned rights.
-                    fields = cmd.fen.split()
-                    before = fields[2] if len(fields) > 2 else "?"
-                    start.castling_rights = start.clean_castling_rights()
+            if status != Status.VALID:
+                fields = start.fen(en_passant="fen").split()
+                if status & Status.BAD_CASTLING_RIGHTS:
+                    # The FEN's own field; `fen()` already prints the cleaned
+                    # rights, which the re-parse below makes the stored ones.
+                    sent = cmd.fen.split()
+                    before = sent[2] if len(sent) > 2 else "?"
                     notes.append(
-                        f"normalised castling rights {before} -> {start.castling_xfen()} "
+                        f"normalised castling rights {before} -> {fields[2]} "
                         "(a right without its king/rook on the home square)"
                     )
                 tolerable = _TOLERATED_STATUS
-                if status & chess.STATUS_INVALID_EP_SQUARE and start.ep_square is not None:
-                    square = chess.square_name(start.ep_square)
+                if status & Status.INVALID_EP_SQUARE and start.ep_square is not None:
+                    square = square_name(start.ep_square)
                     if _ep_square_is_real(start):
                         # Only the push's start square is occupied: the capture
                         # is a real one, so keep the square (behind the movegen
                         # gate) rather than reject a move list playing it.
-                        tolerable |= chess.STATUS_INVALID_EP_SQUARE
+                        tolerable |= Status.INVALID_EP_SQUARE
                         notes.append(
                             f"kept en-passant square {square}: unreachable by a double "
                             "push, but the pushed pawn is behind it and a capture on it "
@@ -1553,25 +1673,29 @@ class Engine:
                         )
                     else:
                         notes.append(f"normalised en-passant square {square} is impossible -> none")
-                        start.ep_square = None
+                        fields[3] = "-"
+                root_fen = " ".join(fields)
+                start = from_fen(root_fen)
                 status = start.status()
                 hard = status & ~tolerable
                 if hard:
                     return f"FEN {cmd.fen!r} is not a legal position: {_status_names(hard)}"
                 tolerated = bool(status)
-                root_fen = start.fen(en_passant="fen")
-            king = unsearchable_king_reason(start)
+            king = _king_count_reason(start)
             if king is not None:
                 return f"FEN {cmd.fen!r}: {king}"
-        board = start.copy(stack=False)
+        try:
+            board = chess.Board() if root_fen is None else chess.Board(root_fen)
+        except ValueError as exc:  # never seen: python-chess reads every FEN `Position` does
+            return f"FEN {cmd.fen!r}: {exc}"
         if tolerated:
             disagreement = _movegen_disagreement(board)
             if disagreement is not None:
                 return (
-                    f"FEN {cmd.fen!r} is unreachable ({_status_names(board.status())}) "
+                    f"FEN {cmd.fen!r} is unreachable ({_status_names(start.status())}) "
                     f"and {disagreement}"
                 )
-        return _validate_moves(board, cmd, start_ply=0, parsed=[], root_fen=root_fen,
+        return _validate_moves(start, board, cmd, start_ply=0, parsed=[], root_fen=root_fen,
                                notes=tuple(notes), tolerated=tolerated)
 
     def _sync_tree_root(self, target_moves: list[chess.Move]) -> None:
@@ -1620,7 +1744,7 @@ class Engine:
         # `self._board` is the GUI's position, whose side to move is ours for a
         # `go ponder` too. Named on an `info string` below, after the wait.
         filled_args, clock_note = fill_missing_own_clock(
-            cmd.args, side_to_move_is_white=self._board.turn == chess.WHITE,
+            cmd.args, side_to_move_is_white=self._position.turn,
         )
         if clock_note is not None:
             cmd = replace(cmd, args=filled_args)
@@ -1740,7 +1864,7 @@ class Engine:
             self._pending_real_limits = None
         self._pending_real_budget_ms = (
             self._move_budget_ms(replace(cmd.args, ponder=False),
-                                 white_to_move=self._board.turn == chess.WHITE)
+                                 white_to_move=self._position.turn)
             if cmd.args.ponder else None
         )
         with self._state_lock:
@@ -1764,7 +1888,7 @@ class Engine:
             self._arm_watchdog(
                 gen, started_at=go_received_at, deadline_ms=limits.deadline_ms,
                 budget_ms=self._move_budget_ms(
-                    cmd.args, white_to_move=self._board.turn == chess.WHITE,
+                    cmd.args, white_to_move=self._position.turn,
                 ),
                 board=self._board, searchmoves=tuple(cmd.args.searchmoves),
                 thread=self._search_thread, stops=(self._stop_event, self._cancel_event),
@@ -2262,7 +2386,7 @@ class Engine:
             return
         try:
             limits = limits_from_go(
-                args, side_to_move_is_white=self._board.turn == chess.WHITE,
+                args, side_to_move_is_white=self._position.turn,
                 move_overhead_ms=self._options.move_overhead_ms,
             )
         except Exception:
@@ -2446,7 +2570,7 @@ class Engine:
             return None
         try:
             limits = limits_from_go(
-                cmd.args, side_to_move_is_white=self._board.turn == chess.WHITE,
+                cmd.args, side_to_move_is_white=self._position.turn,
                 move_overhead_ms=self._options.move_overhead_ms,
             )
         except Exception:
@@ -5326,14 +5450,19 @@ def _receipt_time(received_at: float | None, now: float | None = None) -> float:
 @dataclass(frozen=True)
 class _ValidatedPosition:
     """One accepted `position` (`Engine._validate_position`): the command's
-    FEN and moves AS SENT (the key a later `position` extends), the board they
-    reach -- private, never handed out (the engine takes a copy) -- the parsed
-    moves, the root FEN the tree is rebuilt from, the normalisation notes, and
-    whether the root needed tolerance (then every later `position` takes the
-    full path: tolerance re-checks every board)."""
+    FEN and moves AS SENT (the key a later `position` extends), the
+    `Position` they reach -- the engine's single source of truth for the
+    root, never pushed again once validated -- its python-chess projection
+    (``board``, private: the engine takes a copy, and the next accepted
+    extension takes the board itself over) and the parsed moves, both
+    built from the position's normalised moves, the root FEN the tree is
+    rebuilt from, the normalisation notes, and whether the root needed
+    tolerance (then every later `position` takes the full path: tolerance
+    re-checks every board)."""
 
     fen: str | None
     moves: tuple[str, ...]
+    position: Position
     board: chess.Board
     parsed: tuple[chess.Move, ...]
     root_fen: str | None
@@ -5346,22 +5475,24 @@ class _ValidatedPosition:
 
 
 def _validate_moves(
-    board: chess.Board, cmd: CmdPosition, *, start_ply: int, parsed: list[chess.Move],
-    root_fen: str | None, notes: tuple[str, ...], tolerated: bool,
+    position: Position, board: chess.Board, cmd: CmdPosition, *, start_ply: int,
+    parsed: list[chess.Move], root_fen: str | None, notes: tuple[str, ...], tolerated: bool,
 ) -> _ValidatedPosition | str:
     """`Engine._validate_position`'s move check: ``cmd.moves`` from index
-    ``start_ply`` on, played on ``board`` (which already holds the earlier
-    ones, and is consumed)."""
+    ``start_ply`` on, played on ``position`` and mirrored onto its projection
+    ``board`` (both already hold the earlier ones, and are consumed)."""
     for ply, uci in enumerate(cmd.moves[start_ply:], start=start_ply + 1):
-        try:
-            mv = chess.Move.from_uci(uci)
-        except ValueError:
+        if not _uci_is_well_formed(uci):
             return f"move {ply} {uci!r} is not valid UCI"
-        if mv not in board.legal_moves:
-            return f"move {ply} {uci!r} is illegal in {board.fen()}"
+        played = _castling_as_two_square_move(position, uci)
+        try:
+            position.push(played)
+        except (MalformedMoveError, IllegalMoveError):
+            return f"move {ply} {uci!r} is illegal in {position.fen()}"
+        mv = chess.Move.from_uci(played)
         board.push(mv)
-  # Defence in depth. python-chess's legal_moves includes CAPTURING THE ENEMY
-  # KING when the side not to move is already in check, which walked a legal-
+  # Defence in depth. python-chess's legal_moves included CAPTURING THE ENEMY
+  # KING when the side not to move was already in check, which walked a legal-
   # looking FEN + move list into a kingless board (measured:
   # 4k2r/8/8/8/3p4/8/2P5/4R1K1 w - - 0 1 moves e1e8 h8h7 c2c4 gave a board the
   # Python and C halves disagree about -- the key-MERGING divergence
@@ -5369,7 +5500,7 @@ def _validate_moves(
   # rejected by `Engine._validate_position`, and legal play from a VALID
   # position cannot reach one; this stays because that argument is a property
   # of the current rules, and an unreachable (tolerated) root weakens it.
-        post_reason = unsearchable_king_reason(board)
+        post_reason = _king_count_reason(position)
         if post_reason is not None:
             return f"move {ply} {uci!r} leaves an unsearchable position ({post_reason})"
         if tolerated:
@@ -5378,8 +5509,8 @@ def _validate_moves(
                 return f"after move {ply} {uci!r}: {disagreement}"
         parsed.append(mv)
     return _ValidatedPosition(
-        fen=cmd.fen, moves=tuple(cmd.moves), board=board, parsed=tuple(parsed),
-        root_fen=root_fen, notes=notes, tolerated=tolerated,
+        fen=cmd.fen, moves=tuple(cmd.moves), position=position, board=board,
+        parsed=tuple(parsed), root_fen=root_fen, notes=notes, tolerated=tolerated,
     )
 
 
