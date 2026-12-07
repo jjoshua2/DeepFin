@@ -111,7 +111,9 @@ Read from the bank `rl-scratch-gumbel-20261206`: `run_K/readout.json` (per gener
 arm P from `run_P/readout.json` and `run_P/loop/gen_NNNN/train/metrics.json`. Times are local (UTC−5).
 
 `run_K/readout.txt` ends with "VERDICT SUCCESS: steps 2-6 LB95>0 ... sum steps 2-11 = +1572.9": that is the loop's
-built-in rule from arm P's record, not arm K's registered rule, and it plays no part in this verdict.
+built-in rule from arm P's record, not arm K's registered rule, and it plays no part in this verdict. The four
+cross-arm match files `run_x_K_P/xmatch_*.txt` end with a "WINNER P" line: that label is reused from the arm-choice
+head-to-head and means nothing here; the candidate is K in all four, and K won all four.
 
 **Settings changes**: `run_K/loop/run_config.json` lists exactly one change, `snapshot_updates` null → 125 (adopted
 at generation 5 with `--allow-config-change`). The extension's start at 16:15 added none (file read during
@@ -167,11 +169,19 @@ What is comparable:
   per generation (mean 74,175 against 119,301), 2.5× the games and fewer updates (250–340 against 433–525).
 - **Collection time** per generation was 875 s for K against 1,357 s for P (means over generations 2–11), 0.64×,
   not the "about the same" the design expected. Per collection hour the two arms stored about the same rows
-  (≈ 305 k against ≈ 316 k), K's from 3.9× as many games.
+  (≈ 305 k against ≈ 316 k), K's from 3.9× as many games. This is not like for like. Per nominal simulation
+  (K: rows × 100 + other plies after the book × 16; P: plies after the book × 100; divided by collect wall time) K
+  collected 11.6–14.2 k sims/s in every generation, against 8.3–10.3 k for P in generations 2–11. That is about
+  1.4× faster (means 12.8 k against 8.9 k). P's generation 1, mostly before the CPU jobs below, ran 12.6 k. The parent
+  record attributes P's slowdown after generation 1 to the owner's CPU jobs sharing the host, and host load during K
+  was not recorded, so part or all of K's wall-time advantage may be host load rather than the recipe.
 - **Per GPU-hour**: K's loop reached generation 11 in 4.45 h (next section); P's took 2.44 h to generation 4,
   6.46 h to generation 10 and 7.57 h to generation 11 (its own wall time, not cleaned of its two gate refusals at its
   last arena). K11 beat P10 and P11 having used less GPU time than either. At P's generation-4 time K had finished
-  generation 6 (2.24 h). No match at equal GPU time was played.
+  generation 6 (2.24 h). No match at equal GPU time was played. The GPU-time comparison carries the same caveat as
+  collection time: K collected about 1.4× more nominal simulations per second than P did in generations 2–11, P's
+  slowdown is attributed to the owner's CPU jobs, and K's host load was not recorded. "Less GPU time" may therefore
+  partly reflect host load, not the recipe.
 
 ### GPU time (launch to the end of the generation-11 cross-arm matches)
 
@@ -220,11 +230,13 @@ it (paused seconds 0; per-process walls of 259–1,189 s, but spreads like that 
 
 ### Midpoint diagnostic (reported only)
 
-Held-out games are the newest generation's only (5 % by game-id hash). Shadow = generations 1–4 retrained afterwards
+Held-out games are the newest generation's only (5 % by game-id hash). The "held-out games" column counts held-out
+games with at least one stored row, the ones that are scored. Generations 3 and 5 each have one more held-out game
+(192 and 196) that ended before any full-search ply and stored no row. Shadow = generations 1–4 retrained afterwards
 from the sealed stages with a snapshot added (`run_K_mid/`); their finals equal the real finals in every printed
 digit (held-out value NLL, policy CE and the phase-mean losses).
 
-| Gen | source | snapshot update / phase updates | held-out games / rows | value NLL mid | final | final − mid | policy CE mid | final | final − mid |
+| Gen | source | snapshot update / phase updates | held-out games (≥ 1 row) / rows | value NLL mid | final | final − mid | policy CE mid | final | final − mid |
 |---|---|---|---|---|---|---|---|---|---|
 | 1 | shadow | 109 / 218 | 175 / 5,789 | 0.948 | 0.945 | −0.003 | 2.713 | 2.671 | −0.043 |
 | 2 | shadow | 170 / 340 | 199 / 3,439 | 0.688 | 0.698 | +0.009 | 2.332 | 2.284 | −0.048 |
@@ -276,7 +288,8 @@ Measured:
   1.0), and K's gap to the phase-mean training value loss (−0.06 to +0.09) is under half of arm P's at every
   generation from 3 to 11 (P +0.46 to +1.38). At generation 8: K 0.572 training against 0.665 held out; P 0.182
   against 1.388. (The gap can be negative because the training loss is a mean over a phase in which the net improves.)
-- **Value stopped improving at about generation 6.** Training value loss is flat at 0.57–0.62 from generation 4.
+- **From generation 6, a phase no longer lowers held-out value NLL on its own generation's held-out games**, and
+  phase-mean training value loss is flat at 0.57–0.62 from generation 4.
   Held-out value NLL for generations 6–11 is 0.590, 0.610, 0.665, 0.563, 0.647, 0.673: higher at the end, not
   monotonic. The held-out games are new each generation, so that series mixes the net with the games; on the same
   games, training a generation moved held-out value NLL by −0.016 to +0.015 in generations 6–11, i.e. no longer in a
