@@ -249,6 +249,13 @@ class TrainSettings:
     sibling_order_margin: float | None = None
     sibling_order_min_dq: float | None = None
     sibling_dir: str | None = None
+    # Value-head step multiplier (0 < m <= 1; 1 = off, the default path untouched). After every optimizer step each
+    # parameter of the WDL value head is set to old + m * (new - old), so its whole update -- the adaptive step AND the
+    # decoupled weight decay -- is m times what the optimizer computed, at every step (warmup and any schedule
+    # included). The optimizer's moments and group layout are not touched. Scaling the value LOSS (w_wdl) cannot do
+    # this under an Adam-family optimizer: the step of a parameter only the value loss reaches is normalised by that
+    # parameter's own gradient scale. See ValueHeadStepScale.
+    value_head_lr_mult: float = 1.0
 
     def effective_batch(self) -> int:
         return int(self.batch_size) * int(self.accum_steps)
@@ -344,6 +351,12 @@ class TrainSettings:
                              "value-row counts, so the accumulated value gradient is not the effective batch's; "
                              "use accum_steps 1")
         self._validate_sibling()
+        m = self.value_head_lr_mult
+        if isinstance(m, bool) or not math.isfinite(float(m)) or not 0.0 < float(m) <= 1.0:
+            raise ValueError(f"value_head_lr_mult must be a finite number in (0, 1] (1 = off), got {m!r}")
+        if float(m) < 1.0 and not any(float(w) > 0 for w in (self.w_wdl, self.w_sibling, self.kl_wdl)):
+            raise ValueError(f"value_head_lr_mult {m} with w_wdl, w_sibling and kl_wdl all 0 would be ignored: "
+                             "nothing trains the value head")
         if not any(float(w) > 0 for w in (self.w_policy, self.w_wdl, self.w_sibling, self.kl_policy, self.kl_wdl)):
             # Nothing would carry a gradient: the first backward fails after the
             # whole phase has been set up. Refused here instead.
@@ -1134,6 +1147,132 @@ def attach_anchor(trainer: Any, anchor: Any) -> None:
     trainer._frozen_policy_anchor = anchor
 
 
+def value_head_parameters(model: Any) -> list[tuple[str, Any]]:
+    """The parameters of the WDL value head the simple loop trains, by unique storage, with their names.
+
+    ``ChessNet.value_wdl`` (its token projection and MLP) or ``TinyNet.wdl``: the only parameters that the WDL output
+    reaches and the policy output (``policy_own`` / ``policy``) does not. The trunk is shared by both outputs and is not
+    included; neither are the auxiliary value heads (``value_sf_eval``, the categorical head), which the simple loop
+    gives weight 0 and which therefore carry no gradient. Refused for any other model class, and when a head tensor is
+    also bound under a name outside the head (a tie to a shared module would scale that module's step too)."""
+    from chess_anti_engine.model.tiny import TinyNet
+    from chess_anti_engine.model.transformer import ChessNet
+
+    base = getattr(model, "_orig_mod", model)
+    if isinstance(base, ChessNet):
+        head, prefix = base.value_wdl, "value_wdl."
+    elif isinstance(base, TinyNet):
+        head, prefix = base.wdl, "wdl."
+    else:
+        raise ValueError(f"value_head_lr_mult: no known WDL value head on a {type(base).__name__}")
+    ids = {id(p) for p in head.parameters()}
+    shared = sorted(n for n, p in base.named_parameters(remove_duplicate=False)
+                    if id(p) in ids and not n.startswith(prefix))
+    if shared:
+        raise ValueError(f"value_head_lr_mult: value-head tensors are also bound outside the head ({shared}); "
+                         "scaling them would scale a shared module's step")
+    out = [(n, p) for n, p in base.named_parameters() if id(p) in ids]
+    if not out:
+        raise ValueError("value_head_lr_mult: the value head has no parameters")
+    return out
+
+
+class ValueHeadStepScale:
+    """Scales every optimizer step of the value-head parameters by ``mult``, for any optimizer.
+
+    A step pre-hook keeps a copy of the head's parameters; the post-hook sets each to ``old + mult * (new - old)``.
+    The head's update -- adaptive step plus decoupled weight decay, whatever the optimizer computed from the clipped
+    gradient -- is therefore exactly ``mult`` times the update the optimizer applied, at every step. For optimizers
+    whose update is linear in the learning rate with state that does not depend on it (AdamW / NAdamW, the Muon /
+    Aurora orthogonalised and AdamW branches, SOAP), that equals training the head at ``mult x lr`` with the same
+    weight-decay coefficient. Nothing in the optimizer changes: moments, step counters and the param-group layout are
+    exactly what they would be, so a checkpoint is interchangeable with one trained without the scale (and
+    ``--optimizer-state continue`` restores into it unchanged).
+
+    It measures what it did (device-side, read once per summary): the squared norms of the step the optimizer
+    computed and of the step applied, summed over every head parameter and step, so
+    ``sqrt(applied / computed)`` is the realised ratio (``mult`` up to float rounding)."""
+
+    def __init__(self, optimizer: Any, params: list[tuple[str, Any]], mult: float) -> None:
+        import torch
+
+        self.mult = float(mult)
+        self.names = [n for n, _ in params]
+        self.params = [p for _, p in params]
+        self.steps = 0
+        dev = self.params[0].device
+        self._computed_sq = torch.zeros((), dtype=torch.float64, device=dev)
+        self._applied_sq = torch.zeros((), dtype=torch.float64, device=dev)
+        self._old: list[Any] | None = None
+        self._handles = [optimizer.register_step_pre_hook(self._pre),
+                         optimizer.register_step_post_hook(self._post)]
+
+    def _pre(self, _opt: Any, _args: Any, _kwargs: Any) -> None:
+        if self._old is not None:
+            raise RuntimeError("value_head_lr_mult: optimizer step began twice without finishing")
+        self._old = [p.detach().clone() for p in self.params]
+
+    def _post(self, _opt: Any, _args: Any, _kwargs: Any) -> None:
+        import torch
+
+        old, self._old = self._old, None
+        if old is None:
+            raise RuntimeError("value_head_lr_mult: optimizer step finished without the pre-step copy")
+        with torch.no_grad():
+            for p, o in zip(self.params, old, strict=True):
+                computed = p.detach() - o
+                self._computed_sq += computed.double().square().sum()
+                p.copy_(torch.add(o, computed, alpha=self.mult))
+                self._applied_sq += (p.detach() - o).double().square().sum()
+        self.steps += 1
+
+    def remove(self) -> None:
+        for h in self._handles:
+            h.remove()
+
+    def state(self) -> dict[str, Any]:
+        return {"mult": self.mult, "steps": int(self.steps), "computed_sq": float(self._computed_sq.item()),
+                "applied_sq": float(self._applied_sq.item())}
+
+    def restore(self, state: dict[str, Any]) -> None:
+        if float(state["mult"]) != self.mult:
+            raise RuntimeError(f"value_head_lr_mult: the snapshot ran at {state['mult']}, this phase at {self.mult}")
+        self.steps = int(state["steps"])
+        self._computed_sq.fill_(float(state["computed_sq"]))
+        self._applied_sq.fill_(float(state["applied_sq"]))
+
+
+def value_head_lr_record(trainer: Any, settings: TrainSettings, scale: ValueHeadStepScale | None) -> dict[str, Any]:
+    """What the multiplier realised, read off the live objects: the head's parameters and the param groups that hold
+    them (their lr x the multiplier is the head's effective lr), the steps the hooks scaled and the realised ratio of
+    the applied to the computed step norm."""
+    ids = {id(p): n for n, p in value_head_parameters(trainer.model)}
+    groups = sorted({i for i, g in enumerate(trainer.opt.param_groups) for p in g["params"] if id(p) in ids})
+    mult = float(settings.value_head_lr_mult)
+    out: dict[str, Any] = {
+        "mult": mult, "applied": scale is not None,
+        "head_params": len(ids), "head_numel": int(sum(p.numel() for _, p in value_head_parameters(trainer.model))),
+        "param_groups": groups,
+        "effective_lr": [float(trainer.opt.param_groups[i]["lr"]) * (mult if scale is not None else 1.0)
+                         for i in groups],
+    }
+    if scale is not None:
+        st = scale.state()
+        out.update(steps_scaled=st["steps"], computed_step_norm=math.sqrt(st["computed_sq"]),
+                   applied_step_norm=math.sqrt(st["applied_sq"]),
+                   realised_step_ratio=(math.sqrt(st["applied_sq"] / st["computed_sq"])
+                                        if st["computed_sq"] > 0 else None))
+    return out
+
+
+def attach_value_head_lr(trainer: Any, settings: TrainSettings) -> ValueHeadStepScale | None:
+    """Install the value-head step scale on the trainer's optimizer; None (nothing installed, the trainer exactly as
+    built) at a multiplier of 1."""
+    if float(settings.value_head_lr_mult) == 1.0:
+        return None
+    return ValueHeadStepScale(trainer.opt, value_head_parameters(trainer.model), float(settings.value_head_lr_mult))
+
+
 def schedule_period(settings: TrainSettings, phase_updates: int | None) -> int:
     """CosineAnnealingWarmRestarts T_0 for the requested schedule."""
     if settings.lr_schedule == "flat":
@@ -1769,7 +1908,7 @@ def _set_rng_states(states: dict[str, Any]) -> None:
 
 def write_snapshot(*, out_dir: Path, update: int, trainer: Any, arch: dict[str, Any], sampler: ScheduledSampler,
                    anchor: ReferenceAnchor | None, chunks: list[dict[str, Any]], measure: Callable[[], dict[str, Any]],
-                   resume_key: str, sibling: Any = None) -> dict[str, Any]:
+                   resume_key: str, sibling: Any = None, value_head: Any = None) -> dict[str, Any]:
     """Write ``train/snapshots/step_<update>/`` mid-phase. Nothing here touches
     the training that continues afterwards (the RNG streams are saved first and
     the measurements run under ``fork_rng``).
@@ -1811,7 +1950,9 @@ def write_snapshot(*, out_dir: Path, update: int, trainer: Any, arch: dict[str, 
                 "drawn_rows": int(sampler.drawn_rows), "realised_sl_rows": int(sampler.realised_sl_rows),
                 "sampler_rng": sampler.rng.bit_generator.state, "rng": rng, "chunks": chunks,
                 "anchor": None if anchor is None else {k: getattr(anchor, k) for k in _ANCHOR_COUNTERS},
-                "sibling": None if sibling is None else sibling.state()},
+                "sibling": None if sibling is None else sibling.state(),
+                # Only with the value-head step scale on, so the default path's resume state is unchanged.
+                **({} if value_head is None else {"value_head_lr": value_head.state()})},
                str(d / RESUME_STATE))
     record = {"update": int(update), "resume_key": resume_key,
               "files": {name: input_ref(d / name) for name in (MODEL_FILE, "metrics.json")}}
@@ -1899,7 +2040,8 @@ def restored_served_rules(state: dict[str, Any], *, update: int, rule: str) -> l
 
 
 def resume_from_snapshot(out_dir: Path, update: int, *, trainer: Any, sampler: ScheduledSampler,
-                         anchor: ReferenceAnchor | None, sibling: Any = None) -> list[dict[str, Any]]:
+                         anchor: ReferenceAnchor | None, sibling: Any = None,
+                         value_head: Any = None) -> list[dict[str, Any]]:
     """Restore the phase's whole state as it was when ``step_<update>`` was
     written; returns the trainer metrics of the chunks already trained."""
     d = snapshot_dir(out_dir, update)
@@ -1923,6 +2065,10 @@ def resume_from_snapshot(out_dir: Path, update: int, *, trainer: Any, sampler: S
         if state.get("sibling") is None:
             raise RuntimeError(f"snapshot step_{update} has no sibling-term state but the phase trains it")
         sibling.restore(state["sibling"])
+    if value_head is not None:
+        if not isinstance(state.get("value_head_lr"), dict):
+            raise RuntimeError(f"snapshot step_{update} has no value-head step-scale state but the phase scales it")
+        value_head.restore(state["value_head_lr"])
     _set_rng_states(state["rng"])
     return list(state["chunks"])
 
@@ -2052,6 +2198,9 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
         init_optimizer = init_optimizer_from_checkpoint(trainer, init_checkpoint, settings)
     else:
         load_weights(trainer, init_checkpoint)
+    # After every restore above (a restore loads state into the same optimizer object, so the hooks survive the
+    # snapshot resume's trainer.load below too).
+    value_head = attach_value_head_lr(trainer, settings)
 
     probe_path = run_dir / "probe.npz"
     if not probe_path.exists():
@@ -2204,7 +2353,7 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
                 shutil.rmtree(d)
         if resumed_from is not None:
             chunks = resume_from_snapshot(out_dir, resumed_from, trainer=trainer, sampler=sampler, anchor=anchor,
-                                          sibling=sibling)
+                                          sibling=sibling, value_head=value_head)
             if int(trainer.step) != start_step + resumed_from:
                 raise RuntimeError(f"snapshot step_{resumed_from} restored trainer step {int(trainer.step)}, "
                                    f"expected {start_step + resumed_from}")
@@ -2217,7 +2366,8 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
                     "probe_vs_previous": probe_drift(trainer.model, previous_model(), probe, settings.device),
                     "realised_lr_param_groups": [float(g["lr"]) for g in trainer.opt.param_groups],
                     "rows_presented": int(sum(int(a.size) for a in sampler.served)),
-                    "losses_so_far": merged_losses(chunks)}
+                    "losses_so_far": merged_losses(chunks),
+                    "value_head_lr": value_head_lr_record(trainer, settings, value_head)}
 
         for k in [*snapshots, updates]:
             if k <= done:
@@ -2227,11 +2377,15 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
             if k in snapshots:
                 rec = write_snapshot(out_dir=out_dir, update=k, trainer=trainer, arch=arch, sampler=sampler,
                                      anchor=anchor, chunks=chunks, measure=measure, resume_key=resume_key,
-                                     sibling=sibling)
+                                     sibling=sibling, value_head=value_head)
                 snapshot_records.append({key: rec[key] for key in ("update", "resume_key", "files")})
     wall = time.perf_counter() - t0
     if int(trainer.step) != start_step + updates:
         raise RuntimeError(f"Trainer applied {int(trainer.step) - start_step} of {updates} updates")
+    if value_head is not None and isinstance(sampler, ScheduledSampler) and value_head.steps != updates:
+        # Exact-once never skips a step (a non-finite gradient fails the phase), so every update must have passed
+        # through the hooks; fewer would mean the multiplier was silently not applied.
+        raise RuntimeError(f"value_head_lr_mult: the step scale ran on {value_head.steps} of {updates} updates")
     # What was SERVED, not what the sampler was told: every batch of the phase must have carried the configured
     # rule (an untagged batch would be mirrored under the legacy rule). A resumed phase's record includes the
     # batches served before the kill (restored from the snapshot), so a resume from the last update is checked too.
@@ -2277,6 +2431,7 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
     realised_lr = [float(g["lr"]) for g in trainer.opt.param_groups]
     realised_opt = realised_optimizer(trainer)  # read off the live optimizer after the phase's steps
     realised_opt["built_split_matches_init_checkpoint"] = built_split
+    value_head_record = value_head_lr_record(trainer, settings, value_head)
     # One train_steps call without snapshots (its metrics verbatim); one per
     # snapshot interval with them (rows-weighted mean losses, chunks kept).
     m = chunks[0] if len(chunks) == 1 else {**merged_losses(chunks), "chunks": chunks}
@@ -2314,6 +2469,7 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
         "trained_on_capped_rows": bool(capped) or inherited_taint,
         "optimizer_continued": continued, "optimizer_from_init_checkpoint": init_optimizer,
         "realised_lr_param_groups": realised_lr,
+        "value_head_lr": value_head_record,
         "realised_optimizer": realised_opt, "optimizer_continue_check": optimizer_check,
         "realised_search_wdl_frac": float(trainer._loss_kwargs["search_wdl_frac"]),
         "realised_w_wdl": float(trainer._loss_kwargs["w_wdl"]),
@@ -2367,7 +2523,8 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
     write_manifest(out_dir, stage="train",
                    config={"settings": asdict(settings), "arch": arch,
                            # realised, read off the objects that consumed them
-                           "realised": {"optimizer": realised_opt, "amp": bool(trainer.use_amp),
+                           "realised": {"optimizer": realised_opt, "value_head_lr": value_head_record,
+                                        "amp": bool(trainer.use_amp),
                                         "device": str(trainer.device),
                                         "mirror_prob": float(trainer.mirror_prob),
                                         # the rule the sampler tagged every served batch with
@@ -2434,7 +2591,8 @@ def _rows_per_step(sampler: Any, accum_steps: int) -> dict[str, Any] | None:
 # default, except mirror_rule: older code mirrored every row ("all"), the new default is "no_castling_rights", so a
 # phase begun on older code resumes only under an explicit "all" and is refused under the new default.
 KEY_NEUTRAL_DEFAULTS: dict[str, Any] = {"sibling_loss": "diff", "sibling_order_margin": None,
-                                        "sibling_order_min_dq": None, "sibling_unit": "pairs", "mirror_rule": "all"}
+                                        "sibling_order_min_dq": None, "sibling_unit": "pairs", "mirror_rule": "all",
+                                        "value_head_lr_mult": 1.0}
 # Settings that never enter the key: they change memory, not the update (gradient-equivalent up to float summation
 # order), so a phase may resume under another value -- the natural out-of-memory recovery. The term records each
 # value per segment in its own state and summary.

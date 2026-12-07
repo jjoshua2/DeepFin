@@ -1234,6 +1234,50 @@ instead of asking Stockfish. Without `--syzygy` a ply-cap game is scored a draw.
     attached to the penalty hook. Pinned in `run_config.json`; a run pinned before
     the flag resumes at 0.
 
+- **`--value-head-lr-mult M`** (default 1 = off; `0 < M <= 1`) makes the WDL value
+  head take steps M times the size it takes today, while the trunk and the policy
+  heads train as before.
+  - **Why the loss weight cannot do it.** Lowering `--w-wdl` scales the value
+    gradient, but Adam-family optimizers (NAdamW, the AdamW branch of Muon /
+    Aurora) divide each parameter's step by its own gradient scale. For a
+    parameter that only the value loss reaches, a smaller loss gives the same step.
+    (The value share of the trunk's gradient does shrink.)
+  - **What it does.** A step pre-hook on the trainer's optimizer copies the head's
+    parameters, and a post-hook sets each one to `old + M × (new − old)`. The
+    head's whole update is then M times what the optimizer computed from the
+    clipped gradient, at every update, warmup and any schedule included. That
+    covers the adaptive step and the decoupled weight decay, so the decay is scaled
+    consistently with the step. Where the update is linear in the learning rate
+    and the optimizer's state does not depend on it, this equals training the head
+    at `M × lr` with the same decay coefficient. That holds for AdamW / NAdamW, both
+    Muon / Aurora branches and SOAP. The optimizer is not touched: its moments,
+    step counts and param-group layout are what they would be without the flag. A
+    checkpoint is interchangeable with one trained without it, and
+    `--optimizer-state continue` from a phase trained without the flag (a mid-run
+    switch, or a shadow retrain of one generation) restores the moments exactly. At
+    M = 1 nothing is installed, so training is bit-identical to a run without the
+    flag (`tests/test_simple_rl_value_head_lr.py`).
+  - **Which parameters.** `ChessNet.value_wdl` (`TinyNet.wdl`): exactly the
+    parameters that the WDL output reaches and `policy_own` does not. This is
+    checked by autograd on the scratch `s256x8` net and on the production config:
+    six tensors, about 1.08 M elements at trunk width 256. The auxiliary value heads
+    (`value_sf_eval`, the categorical head) are not scaled: the simple loop gives
+    them weight 0, so no loss trains them. The scale applies to every gradient the
+    head gets, including `--w-sibling` and `--kl-wdl`. It is refused when none of
+    `--w-wdl`, `--w-sibling` and `--kl-wdl` is positive (it would be ignored).
+  - **How to read that it took effect.** The train summary, the manifest's
+    `config.realised` and each snapshot's `metrics.json` carry `value_head_lr`.
+    It holds `mult`, `applied`, the head's parameter and element counts, the param
+    groups that hold the head and their lr × M (`effective_lr`), `steps_scaled`,
+    and `realised_step_ratio`. That ratio is sqrt(sum of squared applied head steps /
+    sum of squared computed head steps) over the phase, and should read M up to
+    float rounding. Under the exact-once schedule the phase refuses to seal unless
+    the hooks ran on every update. The counters are kept across a snapshot resume.
+  - Pinned in `run_config.json`. A run pinned before the flag resumes at 1;
+    changing it needs `--allow-config-change`. It enters the snapshot resume key
+    only when it is not 1, so existing keys are unchanged. Cost: one copy of the
+    head, about 4 MB at `s256x8`, and a few elementwise operations per update.
+
 - **Row loading is streamed into preallocated arrays.** `load_window` loads only the
   keys the loss and the configured target source read (`TRAIN_KEYS` plus
   `target_source_keys(settings)`: survivor-Q value adds 2–4 small columns, the actor
