@@ -1,5 +1,8 @@
 # 2026-12-06: RL — a plain Gumbel self-play loop from random weights (registered, not launched)
 
+**Amendment 1 (at the end) governs where it differs from the text below**: 100 simulations instead of 64, two
+arms on c_scale (1.0 and 0.1), the net and the arm-choice rule. The body is kept as first registered.
+
 Owner direction (2026-12-06): "I want a rl loop that works more than knowing why everything that doesn't work
 breaks. I expect most things not to work but I expect simple loops like gumbel paper proved to work. Maybe we should
 try doing gumbel more thoroughly from scratch if we can't get it working from improved sl base? And once its working
@@ -143,3 +146,80 @@ Each is a property of this loop, not a variable under test. One run, one seed.
 2. Tune c_scale and simulations (see deviations).
 3. KataGo playout-cap randomisation (`--full-prob`, `--fast-sims`), same rule shape vs this loop's chain.
 4. lc0-style diff focus.
+
+## Amendment 1 (2026-12-06, before launch): two arms on c_scale, 100 simulations, net size, audit
+
+Owner, after reading the conformance audit: "Well maybe we should try 1 since they changed default for chess on
+purpose probably? Unless they did that first and changed the others. I think if we start from random the number wont
+matter mych until it gets stronger maybe. Maybe start with 100?" (read as: c_scale 1.0, 100 simulations).
+
+**What changes (nothing was launched under the original settings):**
+
+- **Simulations: 100** for collection and for the deciding step matches (the record's 64 is replaced; the paper's
+  chess runs used 400). Secondary matches stay at 256.
+- **Two arms, identical except c_scale**, same seed, same random generation-0 weights, same games per generation:
+  **arm P** c_scale **1.0** (the paper text's value for chess and Go) and **arm M** c_scale **0.1** (the mctx
+  default, the record's original setting). Both keep the min-max rescale of completed Q (the mctx form, which the
+  audit found this search matches in form). The step matches of each arm play both seats at that arm's c_scale.
+- **Why two arms and not one**: on a rescaled Q the best-to-worst gap is always the full range, so c_scale 1.0 puts
+  at least 50 logits between the best and worst root move whatever the real difference; whether the paper's chess
+  runs rescaled is not verified (the appendix was not read). The pilot's c_scale-0.1 cells from random weights gave
+  target entropy 2.32 against prior entropy 3.38 (KL(target ‖ prior) 1.00). The coordinator expects 1.0 to be too
+  sharp from random weights; the owner expects the scale to matter little that early. The arms decide.
+- **Order and length**: P to generation 4, then M to generation 4, then one head-to-head; the winner continues to
+  generation 11 and the other arm stops, banked.
+- **Net: `s256x8`** (16,001,237 parameters), collect shape 6 processes × 128 games. Pilot at 64 sims, 120-ply
+  games from random weights: `s256x8` 544 k plies/h at 3 × 128 and 595 k at 6 × 128 (peak 12,756 MiB);
+  `s384x10` at 3 × 128 ran 398 k plies/h, 1.37× slower per ply than `s256x8`. The smaller net is chosen for
+  generations per hour.
+- **Games per generation**: the record's formula at 0.5 h, with plies/hour scaled by 64/100 from the pilot's 64-sim
+  measurement (≈ 381 k plies/h, an estimate, not a measurement at 100 sims) and plies/game from the pilot's cap
+  cell. The number is the launcher's `GAMES`, pinned in each arm's `run_config.json` and reported with the verdict.
+
+**Rule (replaces nothing; adds the arm choice):**
+
+- Each arm is read by the record's own clauses on its steps: KILL = two consecutive steps among 2–6 with
+  UB95 < +20 (inside the first four generations that means steps 2–3 or 3–4). A killed arm stops; the other
+  continues without a head-to-head. Both killed = the record's diagnose clause.
+- **Head-to-head** (both arms at generation 4): P's generation-4 net (candidate) vs M's (reference), the record's
+  yardstick command at 100 sims, 400 games, played twice — once with both seats at c_scale 1.0, once with both at
+  0.1 (a net is trained toward its own arm's targets, so neither search is neutral). **Winner = the sign of the sum
+  of the two point estimates; a sum of exactly 0, or an undefined one (a match scored 100 % or 0 %), goes to M**
+  (the record's original setting). This is a selection rule for which arm continues, not a strength claim; the
+  write-up reports both intervals and says "not resolved" for any match whose 95 % interval contains 0. An arm with
+  a step whose LB95 ≤ 0 but no KILL still enters the head-to-head.
+- **Cap hold**: the record's generation-1 `cap_share` > 0.50 hold applies to each arm's own generation 1. Arm P
+  runs first; a re-plan after a hold is recorded as an amendment and applies to both arms alike (arm M is not
+  launched under settings arm P could not use), so the arms stay identical except c_scale.
+- The winner's steps 2–11 are then judged by the record's SUCCESS / NO-SUCCESS rule, unchanged.
+
+Budget: ≈ 0.75 GPU-h per generation (collect ≈ 0.5 h, train, one 400-game match), so ≈ 3 GPU-h per arm to
+generation 4, ≈ 0.3 GPU-h head-to-head, ≈ 5 GPU-h for the winner's generations 5–11.
+
+**Confounds added**: the losing arm's c_scale is not re-tested later in the run; sequential arms share one seed, so
+a difference at generation 4 is one sample per arm (the step matches inside each arm are the stronger reading); the
+C sequential-halving schedule at 100 sims and 16 candidates gives cumulative visits 1, 4, 11, 27 per surviving move
+where mctx's schedule gives 1, 4, 10, 28 (computed from the audit's two formulas; at 64 sims they agree).
+
+**Conformance audit (GPT-6.2 Sol, read-only, on the pinned code; banked as
+`reviews/gumbel_paper_conformance_sol.md` in the operations bank).** No flag in the SETTINGS block changes because
+of it. It confirms: the sequential-halving allocation at 64 sims / 16 candidates equals mctx's (1, 2, 4, 8); the
+root completed-Q mix, the σ form with c_visit 50, the non-root selection rule and the stored target formula
+(softmax of log-prior + σ over all searched legal moves, no top-k truncation) match mctx in form; the planned
+flags give Gumbel scale 1 with no second sampling of the played move. Deviations it adds to the list above, all
+needing code and all left in place:
+
+- tactical root shortcuts stay on: a mate in one is played with a one-hot target before any simulation, drawn or
+  claimable-draw moves can be pruned from a root whose raw value is positive, solved roots return proof targets;
+- inside the tree, unvisited children are valued with the node's running mean (W/N), not its raw network value;
+- sequential halving keeps ceil(r/2) and rounds visits differently from mctx away from 64 sims / 16 candidates;
+- transposition donors can supply priors and running Q to a fresh node; virtual-loss batching evaluates several
+  descents on stale statistics;
+- the stored target is float16 (very low-mass legal moves can drop to zero); the value loss is cross-entropy on
+  win/draw/loss, not a squared error on a scalar; inputs are 175 planes with engineered features, mirrored with
+  probability 0.5 when no castling rights remain.
+
+The audit's own closest-to-the-paper flag set also asks for 400 sims, start-position-only openings, no mirroring,
+virtual loss 0 and a 512-ply cap; none is adopted here (owner: 100 sims now, tune after the loop works; the rest
+are the record's stated properties of this loop). Its statements about the paper's appendix are the auditor's
+recollection and were not checked against the text.
