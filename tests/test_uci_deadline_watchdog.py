@@ -10,6 +10,7 @@ worker that blocks until released.
 """
 from __future__ import annotations
 
+import re
 import sys
 import threading
 import time
@@ -108,8 +109,81 @@ class _Gate:
         return _ok(board, self.result_move)
 
 
-def _engine(worker, **opts) -> Engine:
-    return Engine(worker, options=EngineOptions(**opts))
+def _engine(worker, *, clock=None, stall: float | None = None, **opts) -> Engine:
+    """Every engine in this file is built here, and every one is loaded:
+    its go handler loses the CPU for ``stall`` (default `_DESCHEDULE_S`)
+    before it decides how to answer (`_deschedule_before_search`). A test
+    that needs a short-clock go searched must survive that -- with
+    `_HeldClock` when the short deadline is its point, or a clock well above
+    the queued-go gate -- instead of waiting for a loaded CI box to find it
+    (#1820)."""
+    if clock is None:
+        engine = Engine(worker, options=EngineOptions(**opts))
+    else:
+        engine = Engine(worker, options=EngineOptions(**opts), clock=clock)
+    _deschedule_before_search(engine, _DESCHEDULE_S if stall is None else stall)
+    return engine
+
+
+class _HeldClock:
+    """`Engine(clock=...)` that holds the go's receipt clock at its creation
+    (anchored to the real monotonic clock, which the search thread and the
+    watchdog read): time the handler loses before it answers is not charged
+    to the go, so the queued-go gate cannot answer it unsearched (#1820)."""
+
+    def __init__(self) -> None:
+        self.now = time.monotonic()
+
+    def hold(self) -> None:
+        """Re-anchor to now: call just before the `go` whose receipt it holds,
+        so that go's deadline counts from the moment it was sent."""
+        self.now = time.monotonic()
+
+    def __call__(self) -> float:
+        return self.now
+
+
+# How long `_deschedule_before_search` holds the go handler: a loaded CI box or
+# a nice-19 run beside a GPU job (#1820's 1 failure in 5) loses the CPU for
+# longer than the 1 ms (20 ms deadline) or 17 ms (36 ms deadline) that tips
+# the queued-go gate.
+_DESCHEDULE_S = 0.03
+
+
+def _deschedule_before_search(engine: Engine, seconds: float = _DESCHEDULE_S) -> None:
+    """Load, made deterministic (#1820): the `go` handler loses the CPU for
+    ``seconds`` in its wait for the previous search, before it decides how
+    to answer. The engine charges that time to the go (its receipt clock), so
+    a short-clock go is answered at once by the queued-go gate
+    (`Engine._handle_go`) and the worker is never asked to search. A test
+    that needs the search must survive this."""
+    real_wait = engine._wait_for_search
+
+    def wait(*args, **kwargs):
+        time.sleep(seconds)
+        return real_wait(*args, **kwargs)
+
+    engine._wait_for_search = wait
+
+
+def test_every_engine_here_is_loaded_and_the_go_is_charged_for_it(out) -> None:
+    """Pins the file-wide stall (#1820): an `_engine` go loses at least
+    `_DESCHEDULE_S` before it decides, and the engine charges it to the go --
+    so a 30 ms deadline is answered by the queued-go gate. If the helper ever
+    stopped applying (the handler calls its wait some other way), this fails
+    rather than every short-clock test silently passing unloaded."""
+    worker = _worker()
+    engine = _engine(worker)
+    try:
+        engine.dispatch(parse_command("go movetime 60"))
+        assert out.wait_bestmoves(1)
+        waited = re.search(r"go waited (\d+) ms behind earlier commands", out.text())
+        assert waited is not None, out.text()
+        assert int(waited.group(1)) >= int(_DESCHEDULE_S * 1000)
+        worker.run.assert_not_called()
+    finally:
+        _join_all(engine)
+        engine.close()
 
 
 def _join_all(engine: Engine) -> None:
@@ -131,10 +205,15 @@ def test_hang_at_the_first_batch_is_answered_once_before_the_flag(out) -> None:
     gate = _Gate()
     worker = _worker()
     worker.run.side_effect = gate
-    engine = _engine(worker)  # MoveOverheadMs 30
+    # The 70 ms deadline leaves the queued-go gate under 20 ms after a stall
+    # of 50 ms or more: hold the receipt clock (#1820). The deadline and the
+    # watchdog still count from the go, on the real clock.
+    clock = _HeldClock()
+    engine = _engine(worker, clock=clock)  # MoveOverheadMs 30
     try:
         engine.dispatch(parse_command("position startpos moves e2e4"))
         started = time.monotonic()
+        clock.hold()
         engine.dispatch(parse_command("go movetime 100"))
         assert gate.entered.wait(5)
         moves = out.wait_bestmoves(1)
@@ -176,9 +255,11 @@ def test_the_watchdog_answer_is_one_write(out, monkeypatch) -> None:
     gate = _Gate()
     worker = _worker()
     worker.run.side_effect = gate
-    engine = _engine(worker)
+    clock = _HeldClock()  # 70 ms deadline: see the test above (#1820)
+    engine = _engine(worker, clock=clock)
     try:
         engine.dispatch(parse_command("position startpos moves e2e4"))
+        clock.hold()
         engine.dispatch(parse_command("go movetime 100"))
         assert gate.entered.wait(5)
         assert len(out.wait_bestmoves(1)) == 1
@@ -198,7 +279,10 @@ def test_hang_mid_search_answers_with_the_published_pv_move(out) -> None:
     worker = _worker()
     worker.run.side_effect = gate
     worker.root_policy_bestmove.return_value = "d2d4"  # the snapshot outranks it
-    engine = _engine(worker)
+    # The 2 s clock keeps the watchdog's last moment (about 1.96 s) inside the
+    # 5 s wait below, but its 20 ms deadline is answered unsearched by the
+    # queued-go gate after any wait of 1 ms or more: hold the receipt clock.
+    engine = _engine(worker, clock=_HeldClock())
     try:
         engine.dispatch(parse_command("position startpos"))
         engine.dispatch(parse_command("go wtime 2000 btime 2000"))
@@ -218,13 +302,49 @@ def test_without_a_pv_the_cached_root_policy_answers(out) -> None:
     worker = _worker()
     worker.run.side_effect = gate
     worker.root_policy_bestmove.return_value = "d2d4"
-    engine = _engine(worker)
+    # Movetime 200 (a 170 ms deadline): the stall between the go and the
+    # search start must not let the watchdog answer before the worker is
+    # entered (#1833 review: at movetime 60 it did, 2 runs in 4 at a 60 ms
+    # stall). The held clock keeps the queued-go gate out whatever the stall.
+    clock = _HeldClock()
+    engine = _engine(worker, clock=clock)
     try:
-        engine.dispatch(parse_command("go movetime 60"))
+        clock.hold()
+        engine.dispatch(parse_command("go movetime 200"))
         assert out.wait_bestmoves(1) == ["d2d4"]
-        assert "source=root_policy move=d2d4" in out.text()
+        # The hung search's watchdog answered, not the queued-go gate.
+        assert gate.entered.is_set()
+        assert engine._watchdog_fires == 1
+        assert "deadline watchdog answers unsearched source=root_policy move=d2d4" in out.text()
         # Never a fresh eval on a hung evaluator.
         worker.fresh_root_policy_bestmove.assert_not_called()
+    finally:
+        gate.release.set()
+        engine.close()
+
+
+def test_without_a_cached_policy_the_watchdog_never_runs_a_fresh_eval(out) -> None:
+    """The watchdog answers a hung search while the evaluator may still be
+    held by it: with no cached root policy it falls to the first legal move,
+    never a fresh eval (`allow_fresh_eval=False`), which would queue behind
+    the hang. The test above cannot see this -- the cached policy answers
+    first (#1833 review side note)."""
+    gate = _Gate()
+    worker = _worker()
+    worker.run.side_effect = gate
+    worker.root_policy_bestmove.return_value = None  # nothing cached
+    worker.fresh_root_policy_bestmove.return_value = "e2e4"
+    clock = _HeldClock()  # movetime 200 and the held clock: see the test above
+    engine = _engine(worker, clock=clock)
+    try:
+        clock.hold()
+        engine.dispatch(parse_command("go movetime 200"))
+        moves = out.wait_bestmoves(1)
+        assert gate.entered.is_set()
+        assert engine._watchdog_fires == 1
+        worker.fresh_root_policy_bestmove.assert_not_called()
+        assert "deadline watchdog answers unsearched source=first_legal" in out.text()
+        _legal(chess.Board(), moves)
     finally:
         gate.release.set()
         engine.close()
@@ -312,7 +432,7 @@ def test_multi_gpu_cpu_cpu_one_hung_evaluator_still_answers(out) -> None:
     worker.install_multi_gpu_pucv(
         [evaluator(), _Wedged(evaluator(), release, entered)], gather=8, as_factories=False,
     )
-    engine = Engine(worker, options=EngineOptions())
+    engine = _engine(worker)
     try:
         engine.dispatch(parse_command("position startpos moves e2e4"))
         engine.dispatch(parse_command("go movetime 300"))
@@ -401,9 +521,14 @@ def test_a_clock_game_budget_is_the_side_to_moves_remaining_clock(overhead) -> N
     gate = _Gate()
     worker = _worker()
     worker.run.side_effect = gate
-    engine = _engine(worker, move_overhead_ms=overhead)
+    # Overhead 500 leaves this go a 20 ms deadline, which the queued-go gate
+    # answers unsearched after any stall (#1820): hold the receipt clock. The
+    # test pins the last moment's arithmetic, not how long the handler took.
+    clock = _HeldClock()
+    engine = _engine(worker, clock=clock, move_overhead_ms=overhead)
     try:
         engine.dispatch(parse_command("position startpos moves e2e4"))  # black to move
+        clock.hold()
         engine.dispatch(parse_command("go wtime 7000 btime 9000"))
         armed = engine._watchdog.armed
         assert armed is not None
@@ -416,17 +541,21 @@ def test_a_clock_game_budget_is_the_side_to_moves_remaining_clock(overhead) -> N
         engine.close()
 
 
+# The clock games use 60 s, not 2 s: at 2 s the deadline is 20 ms (36 ms with
+# `optimum_fraction` 0), and a go handler that loses the CPU for 1 ms (17 ms)
+# before it answers is answered unsearched by the queued-go gate, so the
+# worker is never asked (#1820). At 60 s the deadline is about 1.9 s.
 @pytest.mark.parametrize(("go", "margin", "opts"), [
     ("go movetime 200", True, {}),
-    ("go wtime 2000 btime 2000", False, {}),
+    ("go wtime 60000 btime 60000", False, {}),
     ("go nodes 64", False, {}),
     ("go infinite", False, {}),
     ("go movetime 200 nodes 64", True, {}),
     # Time management OFF (the A/B baseline arm): a clock game has no
     # optimum_ms, and must still not get the margin -- that arm reproduces
     # the pre-time-management engine exactly.
-    ("go wtime 2000 btime 2000", False, {"optimum_fraction": 0.0}),
-    ("go wtime 2000 btime 2000 nodes 64", False, {}),
+    ("go wtime 60000 btime 60000", False, {"optimum_fraction": 0.0}),
+    ("go wtime 60000 btime 60000 nodes 64", False, {}),
 ])
 @pytest.mark.usefixtures("out")
 def test_only_movetime_asks_the_worker_for_the_fixed_time_stop_margin(go, margin, opts) -> None:
@@ -915,7 +1044,8 @@ def test_stop_arriving_while_the_watchdog_answers(out, monkeypatch) -> None:
     gate = _Gate()
     worker = _worker()
     worker.run.side_effect = gate
-    engine = _engine(worker)
+    clock = _HeldClock()  # a 30 ms deadline: no stall may be charged (#1820)
+    engine = _engine(worker, clock=clock)
     in_fallback, finish = threading.Event(), threading.Event()
     real = engine._bestmove_fallback
 
@@ -928,6 +1058,7 @@ def test_stop_arriving_while_the_watchdog_answers(out, monkeypatch) -> None:
     monkeypatch.setattr(engine, "_bestmove_fallback", held)
     try:
         engine.dispatch(parse_command("position startpos moves e2e4"))
+        clock.hold()
         engine.dispatch(parse_command("go movetime 60"))
         assert in_fallback.wait(5)  # claimed, answer not yet printed
         engine.dispatch(parse_command("stop"))  # parks the search; must not answer
@@ -960,11 +1091,23 @@ def test_after_the_watchdog_answers_the_stuck_search_stays_silent(out) -> None:
         _publish(kw["info_cb"], "a2a3")
         return _ok(board, "a2a4")
 
-    worker.run.side_effect = run
-    engine = _engine(worker)
+    entered = threading.Event()
+
+    def entering_run(board, **kw):
+        entered.set()
+        return run(board, **kw)
+
+    worker.run.side_effect = entering_run
+    clock = _HeldClock()  # movetime 200 and the held clock: see the test above
+    engine = _engine(worker, clock=clock)
     try:
-        engine.dispatch(parse_command("go movetime 60"))
+        clock.hold()
+        engine.dispatch(parse_command("go movetime 200"))
         assert len(out.wait_bestmoves(1)) == 1
+        # The stuck search is real and the watchdog answered it: there IS late
+        # output to suppress (under the queued-go gate there was none).
+        assert entered.is_set()
+        assert engine._watchdog_fires == 1
         before = out.text()
         late.set()
         _join_all(engine)
@@ -1021,9 +1164,11 @@ def test_forced_root_with_a_hung_evaluator_answers_the_only_move(out) -> None:
     gate = _Gate()
     worker = _worker()
     worker.run.side_effect = gate
-    engine = _engine(worker)
+    clock = _HeldClock()  # a 30 ms deadline: no stall may be charged (#1820)
+    engine = _engine(worker, clock=clock)
     try:
         engine.dispatch(parse_command(f"position fen {FORCED}"))
+        clock.hold()
         engine.dispatch(parse_command("go movetime 60"))
         assert out.wait_bestmoves(1) == ["h1g2"]
         assert engine._watchdog_fires == 1
