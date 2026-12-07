@@ -24,7 +24,9 @@ if TYPE_CHECKING:
 
 SCRIPT = Path(__file__).resolve()
 SHAPES = {"1x128": (1, 128), "1x384": (1, 384), "1x768": (1, 768),
-          "2x384": (2, 384), "3x256": (3, 256), "6x128": (6, 128)}
+          "2x384": (2, 384), "3x256": (3, 256), "6x128": (6, 128),
+          "6x128s": (6, 128), "8x128s": (8, 128), "12x128s": (12, 128), "6x256s": (6, 256)}
+SHARED_CELLS = frozenset({"6x128s", "8x128s", "12x128s", "6x256s"})
 CELLS = (*SHAPES, "ceiling")
 
 
@@ -56,6 +58,7 @@ def settings_from_run(args: argparse.Namespace, cell_dir: Path, pinned: dict[str
             setattr(a, key, value)
     a.draw_rule = recorded_collect_draw_rule(pinned)
     a.collect_procs, a.concurrency = SHAPES.get(args.cell, SHAPES["1x128"])
+    a.collect_evaluator = "shared" if args.cell in SHARED_CELLS else "per-process"
     a.device, a.collect_devices = args.device, None
     if args.games is not None:
         a.games = args.games
@@ -70,16 +73,31 @@ def collect_rates(result: dict[str, Any], trace: Path, seconds: float) -> dict[s
     procs = sorted(result["procs"], key=lambda r: (r["finished"], r["proc"]))
     cutoffs = {r["pid"]: r["through"] for r in procs if r["through"] is not None}
     rows = live = calls = forwards = 0
+    owner = result.get("shared_owner")
+    busy = wait_seconds = 0.0
+    if owner:
+        trace = Path(owner["requests"])
+        cutoffs = {r["proc"]: r["through"] for r in procs if r["through"] is not None}
     with trace.open() as f:
         for line in f:
             call = json.loads(line)
-            cutoff = cutoffs.get(call["pid"])
-            if cutoff is not None and result["started"] <= call["t"] < cutoff:
+            if owner:
+                t = call["finished"]
+                cutoff = cutoffs.get(call["proc"])
+                busy += max(0.0, min(t, result["deadline"]) - max(call["started"], result["started"]))
+            else:
+                t = call["t"]
+                cutoff = cutoffs.get(call["pid"])
+            if cutoff is not None and result["started"] <= t < cutoff:
                 rows += call["call_rows"]
                 live += call["live_rows"]
                 forwards += call["chunks"]
                 calls += 1
-    return {**result, "window_seconds": seconds, "plies_per_s": sum(p["plies"] for p in procs) / seconds,
+                if owner:
+                    wait_seconds += call["started"] - call["submitted"]
+    timing = {"owner_busy_fraction": busy / seconds,
+              "mean_request_wait_seconds": wait_seconds / calls if calls else None} if owner else {}
+    return {**result, **timing, "window_seconds": seconds, "plies_per_s": sum(p["plies"] for p in procs) / seconds,
             "simulations_per_s": sum(p["simulations"] for p in procs) / seconds,
             "gpu_evals_per_s": rows / seconds, "live_gpu_evals_per_s": live / seconds,
             "gpu_forwards_per_s": forwards / seconds,
@@ -136,8 +154,8 @@ def gpu_ceiling(checkpoint: Path, settings: CollectSettings, seconds: float) -> 
 
 
 def run_cell(args: argparse.Namespace) -> None:
-    # The outer launcher imports only the standard library and owns no CUDA
-    # context. Each child rechecks idle before torch is imported.
+    # The outer launcher owns no CUDA context. Shared cells gate in their
+    # evaluator owner, which is the only process that opens a collect context.
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(SCRIPT.parents[1]))
     from chess_anti_engine.utils.gpu_gate import ENV_ALLOW, ENV_PASSED, require_gpu_idle
@@ -146,7 +164,8 @@ def run_cell(args: argparse.Namespace) -> None:
         raise ValueError("CUDA_VISIBLE_DEVICES is empty")
     os.environ.pop(ENV_PASSED, None)
     os.environ.pop(ENV_ALLOW, None)
-    require_gpu_idle("bench_collect_shapes", device=args.device)
+    if args.cell not in SHARED_CELLS:
+        require_gpu_idle("bench_collect_shapes", device=args.device)
     pinned = json.loads(args.run_config.read_text())["settings"]
     cell_dir = args.output_dir.resolve() / args.cell
     cell_dir.mkdir(parents=True, exist_ok=False)

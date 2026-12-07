@@ -676,6 +676,36 @@ Stockfish labels (6%) and encoding (3%) are each small. The GPU is the
 bottleneck there, so moving any one CPU cost into C buys single-digit percent at
 most.
 
+### Shared collect evaluator
+
+Pass `--collect-evaluator shared` to `collect` or `run` to give the existing
+search workers one evaluator owner on one device. Workers start with CUDA
+hidden and exchange one dense request at a time through their own shared
+memory slots. The owner passes each request to the same evaluator with the
+same leaf cap, precision, graph settings and forward chunks as the
+per-process path. The collect VRAM check charges one evaluator. Host shared
+memory still scales with the number of workers and their leaf capacity.
+
+The mode is pinned in `run_config.json`. Existing run configs without it
+resume at `per-process`, the default for new runs. An unsealed collect also
+pins shared mode in its plan. A dead owner aborts the collect with
+`SharedEvaluatorOwnerDied`; the committed game prefix and move journal are
+available on resume. PAUSE holds the workers at step boundaries and STOP
+drains their in-flight games.
+
+CPU tests compare every stored array, game ID, shard boundary and journal
+across modes, including a matched worker kill and resume. Manifest output
+hashes also match when the test fixes shard timestamps. CUDA identity and
+shared-mode throughput remain unverified.
+
+Measured 2026-12-07 on an RTX 5090 with the `s256x8` checkpoint family, CUDA
+graphs and 512-row forward chunks, the forward-only rate was 54.8k
+evaluations/s. The existing collector delivered about 12.5k simulations/s
+with six CUDA contexts (23% of the forward-only rate) and about 10k with one
+worker. `bench_collect_shapes.py` adds `6x128s`, `8x128s`, `12x128s` and
+`6x256s` to measure the shared path, including the owner's request-service
+fraction and average request queue wait.
+
 ## Forward chunking (`--eval-chunk-rows`)
 
 Peak GPU memory follows the rows of the largest network forward, about

@@ -21,7 +21,8 @@ def test_dry_run_lists_all_cells_without_touching_outputs(tmp_path: Path, capsys
                        "--games", "1920", "--seconds", "17", "--auto-eval-max-batch", "--dry-run"]) == 0
     commands = [shlex.split(line) for line in capsys.readouterr().out.splitlines()]
     assert [cmd[cmd.index("--cell") + 1] for cmd in commands] == [
-        "1x128", "1x384", "1x768", "2x384", "3x256", "6x128", "ceiling"]
+        "1x128", "1x384", "1x768", "2x384", "3x256", "6x128", "6x128s", "8x128s", "12x128s",
+        "6x256s", "ceiling"]
     for cmd in commands:
         assert cmd[cmd.index("--output-dir") + 1] == str(output)
         assert cmd[cmd.index("--seconds") + 1] == "17.0"
@@ -47,6 +48,9 @@ def test_shape_override_preserves_pinned_search(tmp_path: Path) -> None:
     assert settings.eval_max_batch == 32768
     args.auto_eval_max_batch = True
     assert bench.settings_from_run(args, tmp_path, pinned).eval_max_batch is None
+    args.cell = "12x128s"
+    settings = bench.settings_from_run(args, tmp_path, pinned)
+    assert (settings.collect_procs, settings.concurrency, settings.collect_evaluator) == (12, 128, "shared")
 
 
 def test_rates_use_only_batches_from_completed_steps(tmp_path: Path) -> None:
@@ -69,6 +73,23 @@ def test_rates_use_only_batches_from_completed_steps(tmp_path: Path) -> None:
     assert rates["finish_order"] == [1, 2, 0]
     assert rates["plies_per_s"] == 5
     assert rates["simulations_per_s"] == 30
+
+
+def test_shared_rates_attribute_requests_to_worker_and_clip_owner_busy_time(tmp_path: Path) -> None:
+    trace = tmp_path / "owner.jsonl"
+    trace.write_text("".join(
+        json.dumps({"proc": p, "submitted": queued, "started": start, "finished": end,
+                    "call_rows": 8, "live_rows": 6, "chunks": 2}) + "\n"
+        for p, queued, start, end in [(0, 0.5, 1.0, 2.0), (1, 1.0, 2.0, 3.0), (0, 3.0, 4.0, 6.0)]))
+    procs = [{"proc": p, "pid": 10 + p, "through": cutoff, "finished": 6, "plies": 1, "simulations": 5}
+             for p, cutoff in [(0, 2.5), (1, 3.5)]]
+    rates = bench.collect_rates({"started": 1.0, "deadline": 5.0, "procs": procs,
+                                 "shared_owner": {"requests": str(trace)}}, tmp_path / "unused", 4.0)
+    assert rates["gpu_evals_per_s"] == 4
+    assert rates["live_gpu_evals_per_s"] == 3
+    assert rates["gpu_forwards_per_s"] == 1
+    assert rates["owner_busy_fraction"] == 0.75
+    assert rates["mean_request_wait_seconds"] == 0.75
 
 
 def test_deadline_keeps_complete_step_counts_without_sealing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

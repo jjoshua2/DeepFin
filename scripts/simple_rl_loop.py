@@ -171,6 +171,7 @@ def collect_settings(a: argparse.Namespace) -> CollectSettings:
         exact_repeat_vs_previous=a.exact_repeat_vs_previous,
         device=a.device, eval_max_batch=a.eval_max_batch, eval_chunk_rows=a.eval_chunk_rows,
         collect_procs=resolve_collect_procs(a), seed=a.seed, collect_devices=collect_devices(a),
+        collect_evaluator=resolve_collect_evaluator(a),
     )
 
 
@@ -299,7 +300,8 @@ def do_collect(a: argparse.Namespace, run_dir: Path, g: int) -> None:
         stats = collect_generation(gen_dir=gen_dir(run_dir, g) / "collect", generation=g, checkpoint=ckpt,
                                    train_jsonl=Path(a.openings_dir) / "train.jsonl", settings=collect_settings(a),
                                    pause_markers=tuple(Path(m) for m in (a.pause_marker or ())),
-                                   redo=bool(getattr(a, "redo", False)))
+                                   redo=bool(getattr(a, "redo", False)),
+                                   allow_busy_gpu=getattr(a, "allow_busy_gpu", None))
     except CollectDrained as exc:
         print(f"[simple_rl] {exc}", file=sys.stderr, flush=True)
         raise SystemExit(EXIT_BLOCKED) from exc
@@ -375,6 +377,7 @@ ADDED_SINCE_PINNING = {"init_optimizer_state": "fresh",
                        "lr_schedule": "flat",
                        # Every collect before --collect-procs ran as one process.
                        "collect_procs": 1, "accum_steps": 1, "snapshot_rows": None,
+                       "collect_evaluator": "per-process",
                        # Every run before --eval-chunk-rows ran without the flag (execution-only: a forward-size bound).
                        "eval_chunk_rows": None,
                        # Every run before --value-rows-per-game trained the value on every row.
@@ -450,6 +453,14 @@ def resolve_collect_shape(a: argparse.Namespace) -> tuple[int, int]:
 
 def resolve_collect_procs(a: argparse.Namespace) -> int:
     return resolve_collect_shape(a)[0]
+
+
+def resolve_collect_evaluator(a: argparse.Namespace) -> str:
+    if a.collect_evaluator is not None:
+        return str(a.collect_evaluator)
+    path = Path(a.run_dir) / RUN_CONFIG
+    legacy = str(ADDED_SINCE_PINNING["collect_evaluator"])
+    return str(json.loads(path.read_text())["settings"].get("collect_evaluator", legacy)) if path.is_file() else legacy
 
 
 def validate_before_pinning(a: argparse.Namespace, run_dir: Path, stages: set[str]) -> None:
@@ -597,7 +608,10 @@ def cmd_run(a: argparse.Namespace) -> int:
     # arena_standard.py: the pass exports CAE_GPU_GATE_PASSED=<this pid>:simple_rl_loop, which
     # _child_env() carries to the arena so it does not refuse the GPU memory this driver holds.
     from chess_anti_engine.utils.gpu_gate import require_gpu_idle
-    require_gpu_idle("simple_rl_loop", allow_reason=a.allow_busy_gpu, device=a.device)
+    shared = a.collect_evaluator == "shared"
+    gated = not shared
+    if gated:
+        require_gpu_idle("simple_rl_loop", allow_reason=a.allow_busy_gpu, device=a.device)
     # Validate BEFORE creating anything: a refused setting leaves no run dir behind.
     validate_before_pinning(a, run_dir, {"collect", "train"} | run_stages_left(a, run_dir))
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -617,6 +631,11 @@ def cmd_run(a: argparse.Namespace) -> int:
             if blocked:
                 print(f"stopping before gen {g} {name}: " + "; ".join(blocked), file=sys.stderr)
                 return EXIT_BLOCKED
+            # A shared collect gates in its owner. The driver still gates
+            # before the first train or arena stage that it launches.
+            if not gated and name != "collect":
+                require_gpu_idle("simple_rl_loop", allow_reason=a.allow_busy_gpu, device=a.device)
+                gated = True
             fn(a, run_dir, g)
         code = tripwire_exit(a, run_dir)
         if code:
@@ -659,6 +678,8 @@ def cmd_stage(a: argparse.Namespace) -> int:
     if a.command == "collect":
         init_run(run_dir, init_checkpoint=a.init_checkpoint, random_init=a.random_init,
                  model_config=a.model_config, arch_from=a.arch_from, seed=a.seed)
+        if a.collect_evaluator == "shared" and not (run_dir / RUN_CONFIG).exists():
+            check_run_config(a, run_dir)
     {"collect": do_collect, "train": do_train, "evaluate": do_evaluate}[a.command](a, run_dir, a.generation)
     return tripwire_exit(a, run_dir) if a.command == "evaluate" else 0
 
@@ -780,6 +801,9 @@ def _common(p: argparse.ArgumentParser) -> None:
                         "else by --sims from collect.CUDA_COLLECT_SHAPES on CUDA (8 at <= 16 sims, 3 above) and "
                         "1 on CPU (with --collect-devices: that many per device). Refused, never stepped down, "
                         "when it would not fit in usable GPU memory")
+    c.add_argument("--collect-evaluator", choices=("per-process", "shared"), default=None,
+                   help="one evaluator per search process or a single shared owner on one device "
+                        "(default: pinned setting, otherwise per-process)")
     c.add_argument("--collect-devices", default=None, metavar="DEV[,DEV...]",
                    help="(collect only; accepted and unused by train / evaluate, like the other collect flags) "
                         "comma-separated devices of --device's type (e.g. cuda:0,cuda:1) for the collect "
@@ -1043,6 +1067,7 @@ def main(argv: list[str] | None = None) -> int:
     a = parser().parse_args(argv)
     if hasattr(a, "collect_procs"):
         a.collect_procs, a.concurrency = resolve_collect_shape(a)
+        a.collect_evaluator = resolve_collect_evaluator(a)
     if getattr(a, "threads", 0):
         import torch
 
