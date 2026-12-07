@@ -32,6 +32,7 @@ from typing import Any
 import pytest
 
 from chess_anti_engine import bounded_stderr
+from chess_anti_engine.uci.engine import _DeepFinLogFileHandler
 from tests._child_env import gpu_free_env
 from tests.test_uci_smoke import _make_tiny_checkpoint
 
@@ -100,14 +101,26 @@ class _Engine:
         self.proc.stdin.write((line + "\n").encode())
         self.proc.stdin.flush()
 
-    def wait_for(self, want: str, timeout_s: float) -> list[str] | None:
-        """The stdout lines read so far once one starts with ``want``; None if
-        none does within ``timeout_s``."""
-        start = len(self.lines)
+    def mark(self) -> int:
+        """Where the next reply will start: take it BEFORE sending the command."""
+        with self._cond:
+            return len(self.lines)
+
+    def wait_for(self, want: str, timeout_s: float, *, since: int) -> list[str] | None:
+        """The stdout lines read so far once one at or after index ``since``
+        (a `mark` taken before the command was sent) starts with ``want``;
+        None if none does within ``timeout_s``. Searching from the moment of
+        the call instead missed a reply that had already arrived and blamed
+        the engine for it (#1832 review)."""
         with self._cond:
             ok = self._cond.wait_for(
-                lambda: any(s.startswith(want) for s in self.lines[start:]), timeout_s)
+                lambda: any(s.startswith(want) for s in self.lines[since:]), timeout_s)
             return list(self.lines) if ok else None
+
+    def send_and_wait(self, line: str, want: str, timeout_s: float) -> list[str] | None:
+        mark = self.mark()
+        self.send(line)
+        return self.wait_for(want, timeout_s, since=mark)
 
     def fill_stderr(self) -> None:
         """Fill the stderr pipe to the brim; any blocking write to it now blocks."""
@@ -136,16 +149,20 @@ def test_a_mid_session_stderr_line_to_a_full_pipe_does_not_block_the_command_thr
 ) -> None:
     eng = _Engine(tmp_path, mode)
     try:
-        eng.send("uci")
-        assert eng.wait_for("uciok", 120.0) is not None
+        assert eng.send_and_wait("uci", "uciok", 120.0) is not None
         log_file = tmp_path / "engine.log"
         eng.send(f"setoption name LogFile value {log_file}")
+        assert eng.send_and_wait("isready", "readyok", 120.0) is not None
+        # The rig itself: a reply that lands before the wait starts is found.
+        mark = eng.mark()
         eng.send("isready")
-        assert eng.wait_for("readyok", 120.0) is not None
+        time.sleep(1.0)
+        assert eng.wait_for("readyok", 10.0, since=mark) is not None, "the rig missed a readyok"
         eng.fill_stderr()
+        mark = eng.mark()
         eng.send("setoption name Ponder value true")  # the fault writes to stderr
         eng.send("isready")
-        lines = eng.wait_for("readyok", 10.0)
+        lines = eng.wait_for("readyok", 10.0, since=mark)
         assert lines is not None, (
             f"{mode}: no readyok after a mid-session stderr line to a full pipe -- "
             f"the command thread is blocked writing it; last lines {eng.lines[-5:]}")
@@ -192,6 +209,25 @@ def full_stderr(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
     released instead of outliving the test."""
     r, w = _full_pipe()
     stream = os.fdopen(w, "w")
+    try:
+        yield stream
+    finally:
+        monkeypatch.undo()
+        for _ in range(50):
+            _drain(r)
+            time.sleep(0.01)
+        with contextlib.suppress(OSError):
+            stream.close()
+        os.close(r)
+
+
+@pytest.fixture
+def blocking_full_stderr(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
+    """`full_stderr` with the write end BLOCKING, as a GUI's stderr pipe is: a
+    raw write to it waits until someone reads (the drain at teardown)."""
+    r, w = _full_pipe()
+    os.set_blocking(w, True)
+    stream = os.fdopen(w, "w", buffering=1)
     try:
         yield stream
     finally:
@@ -284,6 +320,7 @@ def engine_logging(monkeypatch, tmp_path):
     monkeypatch.setattr(threading, "excepthook", threading.excepthook)
     monkeypatch.setattr(sys, "unraisablehook", sys.unraisablehook)
     monkeypatch.setattr(warnings, "showwarning", warnings.showwarning)
+    monkeypatch.setattr(logging, "lastResort", logging.lastResort)
     torch_logs._init_logs()  # torch's stderr handlers, as right after `import torch`
     uci_main._configure_logging("warning")
     root.addHandler(file_handler)
@@ -380,6 +417,170 @@ def test_the_first_drop_is_noted_once_in_the_log_file(engine_logging, full_stder
     assert text.count("stderr is not taking log lines") == 1, text
 
 
+def test_a_logger_with_no_handler_and_no_propagation_is_bounded_by_last_resort(
+    engine_logging, full_stderr, monkeypatch,
+) -> None:
+    """torch's off-by-default artifact loggers are created with propagate=False
+    and no handler when their module is first imported: a WARNING on one goes
+    to `logging.lastResort`, a raw stderr writer by default (#1832 review)."""
+    del engine_logging
+    log = logging.getLogger("x.y.created_after_configure")
+    monkeypatch.setattr(log, "propagate", False)
+    monkeypatch.setattr(log, "handlers", [])
+    assert isinstance(logging.lastResort, bounded_stderr.BoundedStderrHandler)
+    assert logging.lastResort.level == logging.WARNING
+    monkeypatch.setattr(sys, "stderr", full_stderr)
+    before = bounded_stderr.dropped_lines()
+    returned, took = _returns_within(lambda: log.warning("no handler of its own"), 3.0)
+    assert returned, "a handler-less logger's warning is stuck in logging.lastResort"
+    assert took < 0.5, took
+    assert bounded_stderr.dropped_lines() == before + 1  # dropped, and counted
+
+
+def _late_stderr_logger(monkeypatch) -> logging.Logger:
+    """A logger that installs its own raw stderr handler (propagate off) AFTER
+    `_configure_logging`, as `torch.fx.passes.utils.source_matcher_utils` does
+    when a compile first imports it."""
+    log = logging.getLogger("x.y.lazily_imported_during_compile")
+    monkeypatch.setattr(log, "handlers", [logging.StreamHandler(sys.stderr)])
+    monkeypatch.setattr(log, "propagate", False)
+    return log
+
+
+def test_the_warmup_hook_reroutes_a_stderr_logger_installed_during_warmup(
+    engine_logging, full_stderr, monkeypatch,
+) -> None:
+    """`Engine.after_warmup` runs after every successful search-path warmup;
+    with the entry point's `route_stderr_loggers_to_root` a logger installed
+    during the warmup no longer writes raw to stderr."""
+    from chess_anti_engine.uci.engine import Engine
+    from tests.test_uci_deadline_watchdog import _worker
+
+    engine = Engine(_worker())
+    late: list[logging.Logger] = []
+    monkeypatch.setattr(engine, "_warmup_search_owned", lambda: late.append(_late_stderr_logger(monkeypatch)))
+    engine.after_warmup = bounded_stderr.route_stderr_loggers_to_root
+    try:
+        engine.warmup_search()
+    finally:
+        engine.close()
+    (log,) = late
+    assert log.propagate
+    assert not [h for h in log.handlers if bounded_stderr._writes_stderr(h)], log.handlers
+    monkeypatch.setattr(sys, "stderr", full_stderr)
+    returned, took = _returns_within(lambda: log.warning("compiled late"), 3.0)
+    assert returned
+    assert took < 0.5, took
+    assert "compiled late" in engine_logging.read_text()
+
+
+def test_the_entry_point_installs_the_warmup_reroute(monkeypatch) -> None:
+    """The entry point hands `route_stderr_loggers_to_root` to the engine it
+    builds before warming it: a logger installed during that warmup is
+    rerouted by the time `readyok` is answered."""
+    from types import SimpleNamespace
+
+    from chess_anti_engine.uci import __main__ as uci_main
+    from chess_anti_engine.uci.engine import Engine
+    from tests.test_uci_deadline_watchdog import _worker
+
+    root = logging.getLogger()
+    monkeypatch.setattr(root, "handlers", [])
+    monkeypatch.setattr(root, "level", root.level)
+    monkeypatch.setattr(threading, "excepthook", threading.excepthook)
+    monkeypatch.setattr(sys, "unraisablehook", sys.unraisablehook)
+    monkeypatch.setattr(warnings, "showwarning", warnings.showwarning)
+    monkeypatch.setattr(logging, "lastResort", logging.lastResort)
+    output: list[str] = []
+    monkeypatch.setattr(uci_main, "_println", lambda line, *_a, **_k: output.append(line) or True)
+    engine = Engine(_worker())
+    late: list[logging.Logger] = []
+    monkeypatch.setattr(engine, "_warmup_search_owned", lambda: late.append(_late_stderr_logger(monkeypatch)))
+    monkeypatch.setattr(sys, "argv", ["deepfin", "--checkpoint", "dummy"])
+    monkeypatch.setattr(sys, "stdin", iter(["isready\n", "quit\n"]))
+    monkeypatch.setattr(uci_main, "_pick_device", lambda _device: "cpu")
+    monkeypatch.setattr(uci_main, "_resolve_multi_gpu_startup", lambda *_args: (False, False, False))
+    monkeypatch.setattr(uci_main, "_startup_engine_options", lambda *_args, **_kwargs: SimpleNamespace(
+        eval_cache_entries=0, max_batch=1, vl_gather=1,
+        use_multi_gpu_pucv=False, search_parallel="pucv",
+        search_walkers=1, leaf_gather=1,
+    ))
+    monkeypatch.setattr(uci_main, "_load_models", lambda *_args: [SimpleNamespace()])
+    monkeypatch.setattr(uci_main, "_make_evaluator_factory", lambda *_args, **_kwargs: lambda *_a, **_k: object())
+    monkeypatch.setattr(uci_main, "_engine_search_kwargs", lambda _args: {})
+    monkeypatch.setattr(uci_main, "_build_engine", lambda **_kwargs: engine)
+    monkeypatch.setattr(uci_main, "_hard_exit", lambda _rc: None)
+    import torch._logging._internal as torch_logs
+
+    try:
+        assert uci_main.main() == 0
+    finally:
+        logging.captureWarnings(False)
+        engine.close()
+        torch_logs._init_logs()  # `_configure_logging` rerouted torch's loggers
+    assert engine.after_warmup is bounded_stderr.route_stderr_loggers_to_root
+    (log,) = late
+    assert log.propagate
+    assert not [h for h in log.handlers if bounded_stderr._writes_stderr(h)], log.handlers
+
+
+def _failing_log_file(tmp_path) -> _DeepFinLogFileHandler:
+    """The engine's LogFile handler on a stream that refuses every write (a
+    full or failing disk: ``ENOSPC`` / ``EIO``)."""
+    handler = _DeepFinLogFileHandler(str(tmp_path / "engine.log"), mode="a")
+    assert handler.stream is not None
+    handler.stream.close()  # every later write raises
+    return handler
+
+
+def _close_failed(handler: logging.FileHandler) -> None:
+    handler.stream = None  # type: ignore[assignment]  # already closed: nothing to flush
+    handler.close()
+
+
+def test_a_failing_log_file_on_a_full_pipe_neither_blocks_nor_is_silent(
+    tmp_path, blocking_full_stderr, monkeypatch,
+) -> None:
+    """`Handler.handleError` writes `--- Logging error ---` and a traceback raw
+    to stderr; on a full pipe that blocked the logging thread (#1832 review).
+    The LogFile handler counts the failure and reports it the bounded way."""
+    handler = _failing_log_file(tmp_path)
+    log = _logger(handler)
+    monkeypatch.setattr(logging, "raiseExceptions", True)  # the default: handleError would print
+    monkeypatch.setattr(sys, "stderr", blocking_full_stderr)
+    before = bounded_stderr.dropped_lines()
+    returned, took = _returns_within(lambda: log.error("dispatch failed"), 3.0)
+    # A stuck report holds the handler's lock: closing it would wait too. The
+    # fixture's drain releases the stuck writer; only then may it be closed.
+    if returned:
+        _close_failed(handler)
+    assert returned, "a failing LogFile write is stuck reporting itself to a full stderr pipe"
+    assert took < 0.5, took
+    assert handler.failed_records == 1
+    assert bounded_stderr.dropped_lines() == before + 1  # its report was dropped, and counted
+
+
+def test_a_failing_log_file_is_reported_on_a_healthy_stderr_at_powers_of_two(tmp_path, monkeypatch) -> None:
+    handler = _failing_log_file(tmp_path)
+    log = _logger(handler)
+    err = tmp_path / "stderr.txt"
+    with err.open("w") as stream:
+        monkeypatch.setattr(sys, "stderr", stream)
+        try:
+            for i in range(5):
+                log.error("record %d", i)
+        finally:
+            _close_failed(handler)
+    text = err.read_text()
+    assert handler.failed_records == 5
+    assert "--- Logging error ---" not in text
+    lines = [ln for ln in text.splitlines() if "could not write a log record" in ln]
+    assert [ln.rsplit("; ", 1)[1] for ln in lines] == [
+        f"{n} record(s) missing from the log file so far" for n in (1, 2, 4)
+    ], text
+    assert "ValueError" in lines[0]
+
+
 # -- structural: no raw stderr on the modules a go reaches ---------------------
 
 _PKG = Path(__file__).resolve().parents[1] / "chess_anti_engine"
@@ -404,15 +605,45 @@ _RAW_IMPORTS = {("sys", "stderr"), ("sys", "__stderr__"), ("warnings", "warn"),
                 ("traceback", "print_stack"), ("traceback", "print_tb")}
 
 
+_ALIASED_MODULES = ("sys", "os", "traceback", "warnings", "logging")
+
+
+def _module_aliases(tree: ast.AST) -> dict[str, str]:
+    """Local name -> module, for `import sys` and `import sys as X` (and the
+    other modules the scan reads): ``X.stderr`` is ``sys.stderr``."""
+    aliases = {name: name for name in _ALIASED_MODULES}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name in _ALIASED_MODULES:
+                    aliases[alias.asname or alias.name] = alias.name
+    return aliases
+
+
+def _is_stdout(node: ast.expr, aliases: dict[str, str]) -> bool:
+    return (isinstance(node, ast.Attribute) and node.attr == "stdout"
+            and isinstance(node.value, ast.Name) and aliases.get(node.value.id) == "sys")
+
+
 def _raw_stderr_uses(source: str) -> list[tuple[int, str]]:
     """Every construct in ``source`` that writes to, or hands out, stderr
     without the bounded writer: `sys.stderr` / `sys.__stderr__`, `stderr`
     imported from sys, a `print(file=...)` not to stdout, `traceback.print_*`,
-    `os.write(2, ...)`, and `warnings.warn` however imported."""
+    `os.write(2, ...)`, `warnings.warn` however imported, and a
+    `logging.StreamHandler` not on stdout (no stream means stderr) -- each
+    also through `import <module> as <alias>`."""
+    tree = ast.parse(source)
+    aliases = _module_aliases(tree)
+    stream_handler_names = {
+        alias.asname or alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module == "logging"
+        for alias in node.names if alias.name == "StreamHandler"
+    }
     found: list[tuple[int, str]] = []
-    for node in ast.walk(ast.parse(source)):
+    for node in ast.walk(tree):
         if (isinstance(node, ast.Attribute) and node.attr in ("stderr", "__stderr__")
-                and isinstance(node.value, ast.Name) and node.value.id == "sys"):
+                and isinstance(node.value, ast.Name) and aliases.get(node.value.id) == "sys"):
             found.append((node.lineno, f"sys.{node.attr}"))
         if isinstance(node, ast.ImportFrom) and node.module in ("sys", "warnings", "traceback"):
             found.extend((node.lineno, f"from {node.module} import {alias.name}")
@@ -423,9 +654,18 @@ def _raw_stderr_uses(source: str) -> list[tuple[int, str]]:
         if isinstance(func, ast.Name) and func.id == "print":
             found.extend((node.lineno, f"print(file={ast.unparse(kw.value)})")
                          for kw in node.keywords
-                         if kw.arg == "file" and ast.unparse(kw.value) != "sys.stdout")
+                         if kw.arg == "file" and not _is_stdout(kw.value, aliases))
+        is_stream_handler = (
+            (isinstance(func, ast.Name) and func.id in stream_handler_names)
+            or (isinstance(func, ast.Attribute) and func.attr == "StreamHandler"
+                and isinstance(func.value, ast.Name) and aliases.get(func.value.id) == "logging"))
+        if is_stream_handler:
+            stream = node.args[0] if node.args else next(
+                (kw.value for kw in node.keywords if kw.arg == "stream"), None)
+            if stream is None or not _is_stdout(stream, aliases):
+                found.append((node.lineno, "logging.StreamHandler (stderr)"))
         if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
-            owner, attr = func.value.id, func.attr
+            owner, attr = aliases.get(func.value.id, func.value.id), func.attr
             if owner == "traceback" and attr.startswith("print"):
                 found.append((node.lineno, f"traceback.{attr}"))
             if owner == "os" and attr == "write" and node.args and ast.unparse(node.args[0]) == "2":
@@ -458,10 +698,21 @@ def test_no_module_on_a_go_path_writes_raw_stderr() -> None:
     'os.write(2, b"x")',
     'warnings.warn("x")',
     "from warnings import warn",
+    # Through an alias, and a handler that defaults to stderr (#1832 review).
+    "import sys as _s\n_s.stderr.write('x')",
+    "import sys as _s\nprint('x', file=_s.__stderr__)",
+    "import traceback as tb\ntb.print_exc()",
+    "import os as _os\n_os.write(2, b'x')",
+    "import warnings as w\nw.warn('x')",
+    "logging.getLogger(__name__).addHandler(logging.StreamHandler())",
+    "import logging as lg\nh = lg.StreamHandler(stream=sys.stderr)",
+    "from logging import StreamHandler as SH\nh = SH()",
 ])
 def test_the_go_path_scan_sees_each_way_to_reach_stderr(planted: str) -> None:
     assert _raw_stderr_uses(planted), planted
-    assert not _raw_stderr_uses('print("x")\nprint("y", file=sys.stdout)\nos.write(1, b"x")')
+    assert not _raw_stderr_uses(
+        'print("x")\nprint("y", file=sys.stdout)\nos.write(1, b"x")\n'
+        "import sys as _s\nprint('z', file=_s.stdout)\nh = logging.StreamHandler(sys.stdout)")
 
 
 def test_nothing_in_the_package_reinstalls_torchs_stderr_handlers() -> None:

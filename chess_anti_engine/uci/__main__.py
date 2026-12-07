@@ -2119,6 +2119,11 @@ def main(*, exit_process: bool = False) -> int:
             building_evaluator = None
             if shutdown_requested.is_set():
                 return
+            # A compile (or a module first imported during warmup) can install
+            # a logger with its own raw stderr handler after `_configure_logging`
+            # ran: route those through the root handlers too, after this and
+            # every later re-warm (#1774 review).
+            building_engine.after_warmup = route_stderr_loggers_to_root
             building_engine.warmup_search()
             # Only a drained builder can transfer worker ownership to the loop.
             with engine_owner_lock:
@@ -2741,6 +2746,11 @@ def _configure_logging(level_name: str) -> None:
         handlers=[handler],
     )
     logging.captureWarnings(True)
+    # A record on a logger with no handler of its own and propagation off
+    # (torch's off-by-default artifact loggers, created with propagate=False
+    # when their module is first imported) goes to `logging.lastResort`, a raw
+    # stderr writer: bounded too, at its usual WARNING threshold.
+    logging.lastResort = BoundedStderrHandler(logging.WARNING)
     # torch's loggers carry their own raw stderr handler (propagate off); a
     # thread's uncaught exception and an unraisable one print raw by default.
     # All of them now go through the root handlers: bounded, and a LogFile.
