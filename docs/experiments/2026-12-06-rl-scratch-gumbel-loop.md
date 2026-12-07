@@ -240,12 +240,14 @@ predated Amendment 1.
 
 **GPU time (wall, one job at a time)**: P generations 1–4 2.44 h; M generations 1–4 3.05 h; head-to-head 0.19 h;
 P generations 5–11 5.13 h; total **10.8 h**. The owner's CPU jobs shared the machine from about 00:07 (collection
-ran 310–325 k plies/h against 455 k in generation 1 before they started).
+ran 298–372 k plies/h in generations 2–11 against 455 k in generation 1, before they started).
 
 **Arm choice (head-to-head at generation 4, 400 games each, 100 sims)**: P − M = **+520.9 [+455.1, +621.8]** with
 both seats at c_scale 1.0 and **+759.1 [+653.0, +1060.7]** at 0.1. Sum +1,280 → **P continues**. Both intervals
 exclude 0: at generation 4 the c_scale 1.0 arm is the stronger net under either search. The coordinator's
-expectation (1.0 too sharp from random weights) was wrong; the owner's call was right.
+expectation (1.0 too sharp from random weights) was wrong; the owner's call was right. The claim holds at
+generation 4 only: P's lead comes from generation 1 (+700 against +30 over random weights); over steps 2–4 arm M
+gained more (+603 against +262) and its last step was still +68. Which c_scale is ahead later was not measured.
 
 | Gen | Arm P step Elo [95 %] | rows | draw | target H | held-out policy CE | train value loss | held-out value NLL | updates |
 |---|---|---|---|---|---|---|---|---|
@@ -275,17 +277,22 @@ target entropy 1.87 → 1.58; held-out value NLL 0.91, 1.36, 1.93, 1.23 against 
 **Mechanism reading**:
 - The loop learns fast from random weights (about +260 over steps 2–3 on top of generation 1), then gains slowly
   with large alternating steps: steps 7–11 are 0, −20, +151, −100, +94 (sum +125), and generation 11 beats
-  generation 6 by +61 [+28, +94] at 256 sims. It is still improving, by roughly +10 to +25 Elo per generation
-  on average, not flat; single steps are unreliable as a progress measure at this stage.
+  generation 6 by +61 [+28, +94] at 256 sims. It is still improving, not flat: the direct 256-sim match gives
+  +12 per generation (interval +6 to +19); the sum of the five 100-sim step matches gives +25 per generation and
+  the difference of the two matches against generation 1 gives +22 (neither is a direct 11-vs-6 match at
+  100 sims). Single steps are unreliable as a progress measure at this stage.
 - **The value head memorises games.** Mean training value loss per phase falls monotonically 0.87 → 0.17 while
   value NLL on held-out games is 0.69 at generation 2 and then 0.74–1.58, above a uniform guess (1.10) at
   generations 3, 6, 8, 9 and 11, moving by up to 0.7 between consecutive generations. A generation is about
   118 k rows from 1,536 games (≈ 77 positions per game sharing one outcome label), each presented twice, in a
-  window of about 3,000 games. Arm M shows the same gap. Held-out policy CE has not improved since generation 2
-  (2.38; 2.53–2.65 after) while the target sharpened slightly less (entropy 0.25 → 0.5).
+  window of about 3,000 games. Arm M shows the same gap. Held-out policy CE is no lower after generation 2
+  (2.38; 2.53–2.65 after), but the target also got softer (entropy 0.25 → 0.5), which raises CE on its own;
+  KL(target ‖ prior) at collection fell from 2.60 at generation 2 to 2.04 at generation 11, so the policy is
+  still absorbing the search.
 - c_scale: at 1.0 the stored target is near one-hot from the first generation (entropy 0.25 against a prior of
-  2.9) and generation 1 is +700 over random; at 0.1 (entropy 1.9) generation 1 is +30 [−4, +64]. Sharp targets
-  extracted far more from the early tactical and tablebase signal.
+  2.9) and generation 1 is +700 over random; at 0.1 (entropy 1.9) generation 1 is +30 [−4, +64]. Why the sharp
+  target is worth so much in the first generation is not established (a conjecture: it passes on the early
+  tactical and tablebase signal almost undiluted; nothing banked separates those positions).
 
 **Follow-up registered**: [2026-12-07 playout-cap arm K](2026-12-07-rl-scratch-gumbel-playout-cap.md) (more games,
 fewer rows per game), launched 2026-12-07 10:50 against arm P's generation-10 and generation-11 nets.

@@ -91,9 +91,9 @@ launcher; `STOP` drains a collect. Arm P's bank is read-only for this record.
   (0, −20, +151, −100, +94), not the +31 of steps 7–10 known when this record was written: arm P was slow and
   oscillating rather than flat. The rule is unchanged.
 - Generation 1: 3,840 games, 117,037 rows (30.5 per game: games from random weights are long), 218 updates,
-  +849 [+716, +∞] over random weights (reported only). Its collection included a stall of about ten minutes in
-  the WSL GPU bridge (three of six collect processes blocked in a driver call, then resumed; no process was
-  restarted and no game was dropped).
+  +849 [+716, +∞] over random weights (reported only). The coordinator observed a stall of about ten minutes
+  in the WSL GPU bridge during its collection (three of six collect processes blocked in a driver call, then
+  resumed; no process was restarted). The bank does not record it (no paused seconds, no log line).
 - **Midpoint checkpoints (diagnostic only; owner's request).** From the launcher's next start (generation 5) each
   training phase also writes one weights-only snapshot at about half its updates (`--snapshot-updates`, which
   leaves the training bit-identical on CPU; the final checkpoint still feeds the next generation). Reported:
