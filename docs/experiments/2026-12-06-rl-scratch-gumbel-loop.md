@@ -26,20 +26,27 @@ then the launcher's own arenas. Launcher, glue and model configs live in the ope
   `s256x8` (embed 256, 8 layers, 8 heads) **16,001,237**; `s384x10` (384, 10, 12) **28,059,661** (the SL base:
   61,444,448). Per-layer Smolgen is about half of `s256x8`'s parameters (dense1 + dense2 + generator ≈ 9.5 M). The
   launcher's `pilot` stage measures both; the coordinator picks one and records it in an amendment here.
-- **Search** (Danihelka et al. 2022 values where a flag exists): 64 sims, m = topk 16, c_visit 50, c_scale 1.0,
-  min-max Q rescale (as mctx), policy temperature 1, no playout cap (`--full-prob 1.0`), Gumbel scale 1 on every move
-  (`--root-noise 1 --root-noise-after 1`), play the sequential-halving survivor (`--temp-start 0 --temp-floor 0`),
-  fresh tree every move (`--no-tree-reuse`), virtual-loss weight 1 (the batched-descent default; mctx runs
-  simulations one at a time). Corrected rules: `--draw-rule threefold --repetition-draw in_tree_twofold`. The block
-  is the launcher's SETTINGS; a separate paper-conformance audit reconciles it before launch.
+- **Search**: **64 sims, this loop's choice** (the owner's): the paper's chess and 19×19 Go runs used n = 400 per
+  move for Gumbel and the baseline; its 2–200-simulation results are 9×9 Go only, evaluated at 800, and that
+  small-board evidence is the reason to expect a weak net to learn from few simulations. From the paper
+  (Danihelka et al. 2022) / mctx: m = topk 16, c_visit 50, min-max rescale of the completed Q to [0, 1], policy
+  temperature 1, no playout cap (`--full-prob 1.0`), Gumbel scale 1 on every move (`--root-noise 1
+  --root-noise-after 1`), play the sequential-halving survivor (`--temp-start 0 --temp-floor 0`), fresh tree every
+  move (`--no-tree-reuse`). **c_scale 0.1** (see deviations). Virtual-loss weight 1 (the batched-descent default;
+  mctx runs simulations one at a time). Corrected rules: `--draw-rule threefold --repetition-draw in_tree_twofold`.
+  The block is the launcher's SETTINGS; the paper-conformance audit reconciles it before launch, and it cannot
+  change after launch.
 - **Data**: openings from the shared TRAIN/EVAL split used since RL run 1 (8-move + 2-move books, `cycle`
   sampling); Syzygy (production pair) in search and adjudication, per the owner's tablebase rule — on this strict
   route a game unresolved at 450 plies stores **no rows**, so its share is banked (`cap_share`). Stockfish runs only
   as the handle `play_batch` requires (1 node); no target uses it.
-- **Loop shape**: many short generations. `GAMES = floor(plies_per_hour × 0.75 h / 200 plies)`, plies/hour from the
-  pilot (fixed sims make a ply's cost nearly independent of the weights; 200 plies/game is a prior for weak nets,
-  re-planned once from gens 1–2 if a collect falls outside 0.5–1.1 h). Target: collect + train + match ≤ 1.5 h.
-  Prior: the 61 M SL base ran 551 k plies/h at 3 × 128, 64 sims, full plies (phase B arm C).
+- **Loop shape**: many short generations. `GAMES = floor(plies_per_hour × 0.5 h / plies_per_game)`: plies/hour
+  from the pilot's throughput cells (fixed sims make a ply's cost nearly independent of the weights), plies/game from
+  the pilot's one cell at the real 450-ply cap (192 games from random weights; it also measures `cap_share`).
+  Target: collect + train + match ≤ 1–1.5 h. Prior: the 61 M SL base ran 551 k plies/h at 3 × 128, 64 sims, full
+  plies (phase B arm C). **Policy**: short early generations are expected to be enough for +50 Elo per step;
+  generation size is re-planned upward only when a step stops clearing +50, through the launcher's
+  `ALLOW_CHANGE=1` (recorded in the run's pinned config).
 - **Window and views**: `--presentations 2`, the exact-once scheduler: each stored row is presented exactly twice in
   its life, in its own generation's phase and the next one, shuffled, without replacement; a mirror is one of those
   two presentations, never a third, and rows with castling rights are not mirrored. The replay window is therefore
@@ -57,21 +64,28 @@ then the launcher's own arenas. Launcher, glue and model configs live in the ope
 ## Deciding yardstick (one)
 
 Step k = generation k vs generation k−1, 400 games (200 EVAL openings, both colours, pair = unit), 64 sims, both
-seats on the loop's search, corrected rules, no root noise. Run by the launcher after each generation:
+seats on the loop's search, corrected rules. The arena plays move temperature 0.1 with root noise off on both seats
+(stated explicitly below); the collect plays the paper's selection, noise on and temperature 0. Run by the
+launcher after each generation:
 
 ```bash
 PYTHONPATH=. python -u scripts/arena_standard.py --mode matched_sims --search-shape training --sims 64 \
   --games 400 --openings <split>/eval.pgn --opening-plies 16 --max-plies 600 --on-max-plies draw \
-  --draw-rule threefold \
-  --cand-gumbel c_scale=1.0,c_visit=50,topk=16,policy_temp=1.0,repetition_draw=in_tree_twofold \
-  --ref-gumbel  c_scale=1.0,c_visit=50,topk=16,policy_temp=1.0,repetition_draw=in_tree_twofold \
+  --draw-rule threefold --temperature 0.1 \
+  --cand-gumbel c_scale=0.1,c_visit=50,topk=16,policy_temp=1.0,repetition_draw=in_tree_twofold \
+  --ref-gumbel c_scale=0.1,c_visit=50,topk=16,policy_temp=1.0,repetition_draw=in_tree_twofold \
   --no-gumbel-noise --compile off --syzygy <production pair> --max-concurrent-games 128 --eval-max-batch 4096 \
-  --device cuda --seed 2026120602 --candidate <loop>/gen_<k>/train/model.pt \
-  --reference <loop>/gen_<k-1>/train/model.pt --out <run>/arenas/g<k>_vs_prev_s64/results.jsonl ...
+  --device cuda --seed 2026120602 \
+  --candidate <loop>/gen_<k>/train/model.pt --reference <loop>/gen_<k-1>/train/model.pt \
+  --pgn-candidate-name cand_gen_<k> --pgn-reference-name ref_vs_prev_s64 --label scratch_g<k>_vs_prev_s64 \
+  --pause-marker <loop>/PAUSE --out <arena>/results.jsonl --pgn-out <arena>/games.pgn \
+  --games-out <arena>/games.jsonl
 ```
 
-The `--cand-gumbel`/`--ref-gumbel` overrides matter: `--search-shape training` alone reads c_scale 0.1 and the old
-repetition rule from the production yaml, and the loop's built-in `evaluate` stage passes neither. Elo and 95 % CI
+`<k>` is zero-padded to four digits; `<arena>` is `<run>/arenas/g<k>_vs_prev_s64`; generation 0's model is
+`<loop>/gen_0000/model.pt`. The `--cand-gumbel`/`--ref-gumbel` overrides matter: `--search-shape training` alone
+reads the production yaml (whose c_scale happens to be 0.1, with the old `any_twofold` repetition rule), and the
+loop's built-in `evaluate` stage passes neither. Elo and 95 % CI
 come from the pentanomial pair counts (the arena's formula, recomputed by `scratch_glue.py readout`).
 
 Secondary, reported only: at generations 6, 11, 16, … N vs N−5 at 256 sims and N vs generation 1 at 64 sims (the
@@ -84,17 +98,21 @@ Step 1 (generation 1 vs random weights) is reported only: its Elo is unbounded.
 - **KILL / diagnose**: two consecutive steps among 2–6 with UB95 < +20. Stop the loop, diagnose from the
   mechanism readings and banked games; no new settings are tried inside this record.
 - Otherwise NO-SUCCESS once SUCCESS cannot be met (the loop may run to step 11 for the readings), else RUNNING.
-- Readout horizon: step 11 (11 generations). Budget: pilot ≈ 0.5 GPU-h; ≤ 1.5 GPU-h per generation; ≈ 17 GPU-h to
+  The launcher exits on a KILL readout; SUCCESS does not stop it.
+- **Cap HOLD**: if generation 1's `cap_share` (games unresolved at 450 plies, which store no rows) exceeds
+  **0.50**, the loop stops before generation 2 for the coordinator to re-plan (recorded as an amendment). A
+  generation that discards more than half its games is a hold, not a silent bias.
+- Readout horizon: step 11 (11 generations). Budget: pilot ≈ 0.6 GPU-h; ≤ 1.5 GPU-h per generation; ≈ 17 GPU-h to
   the readout, plus ≈ 1 GPU-h of secondary matches.
 
 ## Mechanism readings (every generation, from the run's own manifests; `run/readout.json`)
 
 Policy entropy and target entropy (collect), KL(target ‖ prior), draw and decisive rate, mean game length and
 `cap_share`, held-out policy CE and value NLL before/after the phase (held-out = 5 % of each window's games),
-probe KL previous → new, realised LR per group, collect and train wall time. Expect the target to be far sharper
-than the prior early (c_scale 1 on a min-max-rescaled Q gives up to ≈ +50 logits; the CPU smoke at 8 sims gave
-target entropy 0.04 vs prior 3.2): read that as the paper's improved policy, not as a fault, unless policy entropy
-collapses with no strength gain.
+probe KL previous → new, realised LR per group, collect and train wall time. Expect the target to be sharper
+than the prior early (σ = (c_visit + max N) · c_scale · q̂ on a min-max-rescaled q̂ adds at most ≈ +5–8 logits at
+c_scale 0.1; at c_scale 1.0 the CPU smoke at 8 sims gave target entropy 0.04 vs prior 3.2, near one-hot targets
+from a random net's noisy Q, which is why 1.0 was not kept).
 
 ## Recovery
 
@@ -105,11 +123,23 @@ presentation ledger. Resume = rerun the launcher: sealed stages are skipped, an 
 
 ## Deviations from the paper, and confounds
 
-Openings from books instead of the start position; Syzygy adjudication and in-search probes; capped games dropped
-(strict route); virtual loss 1; discrete generations with a two-generation window instead of a continuous replay
-buffer. Each is a property of this loop, not a variable under test. One run, one seed.
+- **c_scale 0.1 with the min-max rescale on**: the mctx default, not the paper text's 1.0 (the text gives c_visit 50,
+  c_scale 1.0 for Go and chess, 0.1 for Atari; whether its chess runs rescaled Q is not verified; 1.0 on a rescaled Q
+  is attested by neither source). It is also this codebase's production value. To be reconciled with the
+  conformance audit before launch; tuning c_scale and simulations is the first follow-up once the loop works.
+- 64 simulations instead of the paper's 400 for chess (above).
+- Openings from books instead of the start position; Syzygy adjudication and in-search probes; capped games dropped
+  (strict route); virtual loss 1; discrete generations with a two-generation window instead of a continuous replay
+  buffer; the arena's temperature 0.1 / noise-off selection versus the collect's noise-on temperature 0.
 
-## Next, one at a time, only after SUCCESS
+Each is a property of this loop, not a variable under test. One run, one seed.
 
-1. KataGo playout-cap randomisation (`--full-prob`, `--fast-sims`), same rule shape vs this loop's chain.
-2. lc0-style diff focus. Each gets its own record.
+## Next, one at a time, once it works (each its own record before launch)
+
+1. **Arm 2 (SL-start control)**: the same small net trained briefly on banked Stockfish-labelled data to about the
+   strength this loop (arm 1) reaches after a few generations, then the identical loop from it. Reading: if arm 2
+   stalls or dips while arm 1 climbed through that level, the supervised start itself is the obstacle (the owner's
+   "local basin" hypothesis); if both climb alike, it is not. Registered here as a follow-up only.
+2. Tune c_scale and simulations (see deviations).
+3. KataGo playout-cap randomisation (`--full-prob`, `--fast-sims`), same rule shape vs this loop's chain.
+4. lc0-style diff focus.
