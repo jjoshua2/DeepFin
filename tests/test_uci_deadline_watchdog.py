@@ -108,8 +108,46 @@ class _Gate:
         return _ok(board, self.result_move)
 
 
-def _engine(worker, **opts) -> Engine:
-    return Engine(worker, options=EngineOptions(**opts))
+def _engine(worker, *, clock=None, **opts) -> Engine:
+    if clock is None:
+        return Engine(worker, options=EngineOptions(**opts))
+    return Engine(worker, options=EngineOptions(**opts), clock=clock)
+
+
+class _HeldClock:
+    """`Engine(clock=...)` that holds the go's receipt clock at its creation
+    (anchored to the real monotonic clock, which the search thread and the
+    watchdog read): time the handler loses before it answers is not charged
+    to the go, so the queued-go gate cannot answer it unsearched (#1820)."""
+
+    def __init__(self) -> None:
+        self.now = time.monotonic()
+
+    def __call__(self) -> float:
+        return self.now
+
+
+# How long `_deschedule_before_search` holds the go handler: a loaded CI box or
+# a nice-19 run beside a GPU job (#1820's 1 failure in 5) loses the CPU for
+# longer than the 1 ms (20 ms deadline) or 17 ms (36 ms deadline) that tips
+# the queued-go gate.
+_DESCHEDULE_S = 0.03
+
+
+def _deschedule_before_search(engine: Engine, seconds: float = _DESCHEDULE_S) -> None:
+    """Load, made deterministic (#1820): the `go` handler loses the CPU for
+    ``seconds`` in its wait for the previous search, before it decides how
+    to answer. The engine charges that time to the go (its receipt clock), so
+    a short-clock go is answered at once by the queued-go gate
+    (`Engine._handle_go`) and the worker is never asked to search. A test
+    that needs the search must survive this."""
+    real_wait = engine._wait_for_search
+
+    def wait(*args, **kwargs):
+        time.sleep(seconds)
+        return real_wait(*args, **kwargs)
+
+    engine._wait_for_search = wait
 
 
 def _join_all(engine: Engine) -> None:
@@ -198,7 +236,11 @@ def test_hang_mid_search_answers_with_the_published_pv_move(out) -> None:
     worker = _worker()
     worker.run.side_effect = gate
     worker.root_policy_bestmove.return_value = "d2d4"  # the snapshot outranks it
-    engine = _engine(worker)
+    # The 2 s clock keeps the watchdog's last moment (about 1.96 s) inside the
+    # 5 s wait below, but its 20 ms deadline is answered unsearched by the
+    # queued-go gate after any wait of 1 ms or more: hold the receipt clock.
+    engine = _engine(worker, clock=_HeldClock())
+    _deschedule_before_search(engine)
     try:
         engine.dispatch(parse_command("position startpos"))
         engine.dispatch(parse_command("go wtime 2000 btime 2000"))
@@ -416,17 +458,21 @@ def test_a_clock_game_budget_is_the_side_to_moves_remaining_clock(overhead) -> N
         engine.close()
 
 
+# The clock games use 60 s, not 2 s: at 2 s the deadline is 20 ms (36 ms with
+# `optimum_fraction` 0), and a go handler that loses the CPU for 1 ms (17 ms)
+# before it answers is answered unsearched by the queued-go gate, so the
+# worker is never asked (#1820). At 60 s the deadline is about 1.9 s.
 @pytest.mark.parametrize(("go", "margin", "opts"), [
     ("go movetime 200", True, {}),
-    ("go wtime 2000 btime 2000", False, {}),
+    ("go wtime 60000 btime 60000", False, {}),
     ("go nodes 64", False, {}),
     ("go infinite", False, {}),
     ("go movetime 200 nodes 64", True, {}),
     # Time management OFF (the A/B baseline arm): a clock game has no
     # optimum_ms, and must still not get the margin -- that arm reproduces
     # the pre-time-management engine exactly.
-    ("go wtime 2000 btime 2000", False, {"optimum_fraction": 0.0}),
-    ("go wtime 2000 btime 2000 nodes 64", False, {}),
+    ("go wtime 60000 btime 60000", False, {"optimum_fraction": 0.0}),
+    ("go wtime 60000 btime 60000 nodes 64", False, {}),
 ])
 @pytest.mark.usefixtures("out")
 def test_only_movetime_asks_the_worker_for_the_fixed_time_stop_margin(go, margin, opts) -> None:
@@ -441,6 +487,7 @@ def test_only_movetime_asks_the_worker_for_the_fixed_time_stop_margin(go, margin
 
     worker.run.side_effect = run
     engine = _engine(worker, **opts)
+    _deschedule_before_search(engine)
     try:
         engine.dispatch(parse_command(go))
         if go == "go infinite":
