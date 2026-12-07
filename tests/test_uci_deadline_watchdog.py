@@ -302,11 +302,15 @@ def test_without_a_pv_the_cached_root_policy_answers(out) -> None:
     worker = _worker()
     worker.run.side_effect = gate
     worker.root_policy_bestmove.return_value = "d2d4"
-    clock = _HeldClock()  # a 30 ms deadline: no stall may be charged (#1820)
+    # Movetime 200 (a 170 ms deadline): the stall between the go and the
+    # search start must not let the watchdog answer before the worker is
+    # entered (#1833 review: at movetime 60 it did, 2 runs in 4 at a 60 ms
+    # stall). The held clock keeps the queued-go gate out whatever the stall.
+    clock = _HeldClock()
     engine = _engine(worker, clock=clock)
     try:
         clock.hold()
-        engine.dispatch(parse_command("go movetime 60"))
+        engine.dispatch(parse_command("go movetime 200"))
         assert out.wait_bestmoves(1) == ["d2d4"]
         # The hung search's watchdog answered, not the queued-go gate.
         assert gate.entered.is_set()
@@ -314,6 +318,33 @@ def test_without_a_pv_the_cached_root_policy_answers(out) -> None:
         assert "deadline watchdog answers unsearched source=root_policy move=d2d4" in out.text()
         # Never a fresh eval on a hung evaluator.
         worker.fresh_root_policy_bestmove.assert_not_called()
+    finally:
+        gate.release.set()
+        engine.close()
+
+
+def test_without_a_cached_policy_the_watchdog_never_runs_a_fresh_eval(out) -> None:
+    """The watchdog answers a hung search while the evaluator may still be
+    held by it: with no cached root policy it falls to the first legal move,
+    never a fresh eval (`allow_fresh_eval=False`), which would queue behind
+    the hang. The test above cannot see this -- the cached policy answers
+    first (#1833 review side note)."""
+    gate = _Gate()
+    worker = _worker()
+    worker.run.side_effect = gate
+    worker.root_policy_bestmove.return_value = None  # nothing cached
+    worker.fresh_root_policy_bestmove.return_value = "e2e4"
+    clock = _HeldClock()  # movetime 200 and the held clock: see the test above
+    engine = _engine(worker, clock=clock)
+    try:
+        clock.hold()
+        engine.dispatch(parse_command("go movetime 200"))
+        moves = out.wait_bestmoves(1)
+        assert gate.entered.is_set()
+        assert engine._watchdog_fires == 1
+        worker.fresh_root_policy_bestmove.assert_not_called()
+        assert "deadline watchdog answers unsearched source=first_legal" in out.text()
+        _legal(chess.Board(), moves)
     finally:
         gate.release.set()
         engine.close()
@@ -1067,11 +1098,11 @@ def test_after_the_watchdog_answers_the_stuck_search_stays_silent(out) -> None:
         return run(board, **kw)
 
     worker.run.side_effect = entering_run
-    clock = _HeldClock()  # a 30 ms deadline: no stall may be charged (#1820)
+    clock = _HeldClock()  # movetime 200 and the held clock: see the test above
     engine = _engine(worker, clock=clock)
     try:
         clock.hold()
-        engine.dispatch(parse_command("go movetime 60"))
+        engine.dispatch(parse_command("go movetime 200"))
         assert len(out.wait_bestmoves(1)) == 1
         # The stuck search is real and the watchdog answered it: there IS late
         # output to suppress (under the queued-go gate there was none).
