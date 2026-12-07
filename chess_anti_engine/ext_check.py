@@ -133,11 +133,12 @@ BASELINE_CBOARD_METHODS: dict[str, str] = dict.fromkeys((
     "is_stalemate", "result",
 ), _PRE_ABI12_CBOARD)
 
-# Names that the coverage scan finds probed with hasattr/getattr and that also
-# exist on an extension object, but are NOT optional C symbols:
+# References the coverage scan sees but startup does not need to enforce.
 GUARDED_OPTIONAL_ALLOWLIST: dict[str, str] = {
     # `module.__file__` is read for provenance (source/bt4_npz_unit_v1.py).
     "__file__": "module provenance, present on every module",
+    # Benchmark workers import the counter when they start measuring.
+    "gumbel_simulations": "throughput counter used only by bench_collect_shapes, outside production search",
 }
 
 # The command that clears a refusal must force a recompile: deleting the .so

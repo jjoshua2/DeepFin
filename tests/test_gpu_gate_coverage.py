@@ -35,6 +35,7 @@ GATED_PY = {
     "scripts/bench_multi_worker.py": True,
     "scripts/bench_production_sf_workers.py": True,
     "scripts/bench_selfplay_identity.py": True,
+    "scripts/bench_collect_shapes.py": False,
     "scripts/profile_selfplay.py": True,
     "scripts/profile_training.py": True,
     "scripts/profile_worker_inference.py": True,
@@ -96,6 +97,19 @@ def test_gated_module_calls_the_gate_under_its_module_name(path, tool):
     calls = _gate_calls(ast.parse((REPO / path).read_text()))
     assert any(c.args and isinstance(c.args[0], ast.Constant) and c.args[0].value == tool
                and any(k.arg == "allow_reason" for k in c.keywords) for c in calls), path
+
+
+def test_shared_collect_gates_in_the_owner_before_cuda():
+    path = REPO / "chess_anti_engine/simple_rl/collect.py"
+    tree = ast.parse(path.read_text())
+    owner, = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_shared_owner_main"]
+    gate, = _gate_calls(tree)
+    assert gate in list(ast.walk(owner))
+    assert isinstance(gate.args[0], ast.Constant)
+    assert gate.args[0].value == "simple_rl_loop"
+    for name in ("bind_current_cuda_device", "_check_vram_one", "load_model_from_checkpoint"):
+        call, = [n for n in ast.walk(owner) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == name]
+        assert gate.lineno < call.lineno
 
 
 @pytest.mark.parametrize("path", GATED_SH)

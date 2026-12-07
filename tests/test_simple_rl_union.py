@@ -341,6 +341,30 @@ def test_reference_legacy_defaults_match_the_union() -> None:
     assert "q_spread_floor" in settings_diff(legacy, Arm(q_spread_floor=1e-6))
 
 
+def test_reference_defaults_match_a_legacy_collect_but_coalescing_changes_settings() -> None:
+    from dataclasses import replace
+
+    from chess_anti_engine.simple_rl.collect import CollectSettings, recorded_settings
+    from chess_anti_engine.simple_rl.reference import settings_diff
+
+    arm = CollectSettings(games=6)
+    def sealed(settings: CollectSettings) -> dict[str, Any]:
+        return json.loads(json.dumps(recorded_settings(settings)))
+
+    legacy_settings = sealed(arm)
+    assert not any(key.startswith("collect_coalesce_") for key in legacy_settings)
+    legacy = {"config": {"settings": legacy_settings}}
+    assert settings_diff(legacy, arm) == {}
+    assert settings_diff(legacy, replace(arm, collect_evaluator="shared", collect_coalesce_wait_ms=2.0)) == {}
+    coalesced = sealed(replace(arm, collect_evaluator="shared", collect_coalesce_rows=-1))
+    assert settings_diff({"config": {"settings": coalesced}}, arm) == {
+        "collect_coalesce_rows": {"source": -1, "arm": 0},
+    }
+    assert settings_diff({"config": {"settings": coalesced}}, replace(
+        arm, collect_evaluator="shared", collect_coalesce_rows=-1, collect_coalesce_wait_ms=2.0,
+    )) == {"collect_coalesce_wait_ms": {"source": 1.0, "arm": 2.0}}
+
+
 @pytest.mark.parametrize("caps", [(1024, 1024), (1024, 2048), (2048, 1024)])
 def test_sources_with_differing_realised_caps_keep_the_binding_cap(sources: dict[str, Path], tmp_path: Path,
                                                                    caps: tuple[int, int]) -> None:

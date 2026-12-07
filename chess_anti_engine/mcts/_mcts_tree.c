@@ -1555,6 +1555,10 @@ static inline int stored_append_terminal(StoredPrepState *s,
  * 1024-2048 per flush; CPU/TinyNet paths would prefer 256-512. */
 #define GSS_GPU_BATCH 1024
 
+/* Completed Gumbel backups on this calling thread, across trees and resets.
+ * Terminal and TT hits count; an unevaluated or abandoned leaf does not. */
+static _Thread_local uint64_t g_gumbel_simulations = 0;
+
 typedef struct {
     /* Configuration */
     int32_t n_boards;
@@ -2100,6 +2104,7 @@ static int32_t gss_prepare_batch(
                         ? (atomic_load_double(&t->W[existing]) / (double)existing_n)
                         : 0.0;
                     tree_backprop(t, path_buf, path_len, q);
+                    g_gumbel_simulations++;
                     tree_ht_insert(t, tt_key, leaf_id);
                     if (cache_ok) tree_cb_cache_put(t, leaf_id, &cb);
                     continue;
@@ -2156,6 +2161,7 @@ static int32_t gss_prepare_batch(
         }
     }
     /* Reset terminal count since we've backpropped them */
+    g_gumbel_simulations += (uint64_t)s->n_terminals;
     s->n_terminals = 0;
     s->term_path_flat_used = 0;
 
@@ -5787,6 +5793,7 @@ static PyObject *MCTSTree_continue_gumbel_sims(MCTSTreeObject *self, PyObject *a
     Py_BEGIN_ALLOW_THREADS
 
     gss_finish_batch(&self->tree, s, pol_data, wdl_data, g->sel.vloss_weight);
+    g_gumbel_simulations += (uint64_t)s->n_leaves;
 
     /* Reset stored state for next batch */
     s->n_leaves = 0;
@@ -5855,6 +5862,7 @@ static PyObject *MCTSTree_continue_gumbel_sims_legal_bf16(MCTSTreeObject *self, 
     Py_BEGIN_ALLOW_THREADS
 
     gss_finish_batch_legal_bf16(&self->tree, s, pol_data, wdl_data, g->sel.vloss_weight);
+    g_gumbel_simulations += (uint64_t)s->n_leaves;
 
     s->n_leaves = 0;
     s->n_terminals = 0;
@@ -7709,7 +7717,13 @@ static PyObject *py_tt_stats(PyObject *Py_UNUSED(self), PyObject *args, PyObject
                          "context_reject", ctx_rej);
 }
 
+static PyObject *py_gumbel_simulations(PyObject *Py_UNUSED(self), PyObject *Py_UNUSED(args)) {
+    return PyLong_FromUnsignedLongLong((unsigned long long)g_gumbel_simulations);
+}
+
 static PyMethodDef module_methods[] = {
+    {"gumbel_simulations", py_gumbel_simulations, METH_NOARGS,
+     "Completed Gumbel backups on the calling thread."},
     {"tt_stats", (PyCFunction)(void (*)(void))py_tt_stats, METH_VARARGS | METH_KEYWORDS,
      "tt_stats(reset=False) -> dict with probe_hits/reuse/reject/context_reject "
      "counts for the Gumbel transposition table."},

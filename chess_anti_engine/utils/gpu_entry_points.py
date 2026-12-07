@@ -30,6 +30,7 @@ GPU_ENTRY_POINT_NAMES: frozenset[str] = frozenset({
     "bake_recal.py",
     "bench_arena_identity.py",
     "bench_batch_wait.sh",
+    "bench_collect_shapes.py",
     "bench_multi_worker.py",
     "bench_pipeline.py",
     "bench_production_sf_workers.py",

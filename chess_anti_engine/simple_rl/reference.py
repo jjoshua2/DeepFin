@@ -40,7 +40,10 @@ from chess_anti_engine.simple_rl.common import (
 # arm's run_config yet have no effect on the rows it trains on. ``seed`` is
 # deliberately NOT exempt: the same --seed also draws the train phase's batch
 # plan, so arms with another seed would silently see other sample orders.
-EXECUTION_ONLY_SETTINGS = frozenset({"device", "collect_devices", "eval_max_batch", "eval_chunk_rows",
+# Without coalescing, shared mode forwards each request with the same model,
+# input bytes and chunk shapes as per-process mode. Output bytes are verified
+# identical on CPU; on CUDA that is expected, not yet measured.
+EXECUTION_ONLY_SETTINGS = frozenset({"device", "collect_devices", "collect_evaluator", "eval_max_batch", "eval_chunk_rows",
                                      "dup_sketch_budget", "exact_repeat_vs_previous"})
 
 
@@ -55,7 +58,10 @@ SETTINGS_ADDED_SINCE = {"collect_procs": 1,
                         "repetition_draw": "any_twofold",
                         # #1582: before the key the completed-Q spread epsilon was the fixed 1e-8
                         # (mcts/gumbel.py: "1e-8 is the legacy epsilon (bit-identical)").
-                        "q_spread_floor": 1e-8}
+                        "q_spread_floor": 1e-8,
+                        "collect_evaluator": "per-process",
+                        "collect_coalesce_rows": 0,
+                        "collect_coalesce_wait_ms": 1.0}
 
 
 def settings_diff(source_manifest: dict[str, Any], settings: Any) -> dict[str, Any]:
@@ -64,6 +70,9 @@ def settings_diff(source_manifest: dict[str, Any], settings: Any) -> dict[str, A
     # route and the genuine threefold on the native one.
     have["draw_rule"] = recorded_collect_draw_rule(have)
     want = {k: (list(v) if isinstance(v, tuple) else v) for k, v in asdict(settings).items()}
+    # Wait time is inert if both sides disable coalescing.
+    if have["collect_coalesce_rows"] == want.get("collect_coalesce_rows") == 0:
+        want.pop("collect_coalesce_wait_ms", None)
     # A union source (union.py) pools collects that differ in the keys its manifest records: an arm may
     # take any one source's value for exactly those keys (its run_config then pins that value), never another.
     union_differ = (source_manifest.get("union") or {}).get("settings_differ") or {}

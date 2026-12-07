@@ -676,6 +676,80 @@ Stockfish labels (6%) and encoding (3%) are each small. The GPU is the
 bottleneck there, so moving any one CPU cost into C buys single-digit percent at
 most.
 
+### Shared collect evaluator
+
+Pass `--collect-evaluator shared` to `collect` or `run` to give the existing
+search workers one evaluator owner on one device. Workers start with CUDA
+hidden and exchange one dense request at a time through their own shared
+memory slots. By default the owner keeps each request's forward shapes and
+uses the per-process path's leaf cap, precision, graph settings and chunk
+size. The collect VRAM check charges one evaluator. Host shared
+memory still scales with the number of workers and their leaf capacity.
+
+`run` pins the mode in `run_config.json`. Existing run configs without it
+resume at `per-process`, the default for new runs. A standalone `collect` in
+an unpinned directory records shared mode in its collect plan. If the owner
+dies, collect raises `SharedEvaluatorOwnerDied` and keeps the committed game
+prefix and move journal for resume. PAUSE holds the workers at step
+boundaries and STOP drains their in-flight games.
+
+Opt into coalescing with `--collect-coalesce-rows auto` or a positive row
+limit. `auto` uses the largest forward-chunk multiple within the evaluator
+capacity, or the capacity when it is smaller than one chunk. The owner
+packs pending rows in FIFO order and may split a request across batches.
+Each worker receives its own results in row order after its last slice has
+been copied back. `--collect-coalesce-wait-ms` defaults to 1 ms and sets
+how long the oldest pending request can wait for company. Use 0 to gather
+only requests already readable at dispatch. Queue time behind active
+batches can exceed this setting. `run` pins both flags in the run config,
+and collect records them in its coalesced plan. `--collect-coalesce-rows 0`
+disables coalescing.
+
+CUDA coalescing fills forward chunks and rounds the last partial chunk up
+using the existing shape buckets, within the configured row limit. Changing
+which rows share a BF16 forward can change logits, search choices and output
+bytes. A resumed CUDA collect keeps its committed games and recorded moves.
+Future grouping depends on worker arrival times. CPU outputs are exactly
+equal for row-wise, batch-shape-invariant evaluators. For diagnostic
+comparisons of batch-shape-sensitive kernels, use `atol=1e-6, rtol=1e-5`
+for FP32 and start with `atol=0.02, rtol=0.02` for BF16. These are
+comparison thresholds. Validate them on raw policy and WDL logits from
+the checkpoint under test. Near-tied search choices can change even when
+the raw logits are within tolerance.
+
+CPU tests compare every stored array, game ID, shard boundary and journal
+across modes, including a matched worker kill and resume. Manifest output
+hashes also match when the test fixes shard timestamps.
+
+Compare collect modes using live evaluated rows per second
+(`live_evaluated_rows_per_s`), excluding bucket padding. The benchmark also
+reports `simulations_per_s` and `padded_forward_rows_per_s`. The latter counts
+all forwarded rows, including padding, over the cell's measurement window.
+The forward-only pilot on 2026-12-07 reached 54.8k live evaluated rows per
+second on an RTX 5090 with `s256x8`, CUDA graphs and 512-row forward chunks.
+The collect pilot measured about 12.5k simulations per second with six
+CUDA contexts and about 10k with one worker.
+
+`bench_collect_shapes.py` includes `6x128` for per-process collect and
+`6x128s` for the same shape with a shared owner. Cells ending in `c`, such as
+`6x128c`, use automatic coalescing. With `--warmup-seconds`, each worker starts
+counting at its first completed step at or after the warm-up boundary.
+Completed-step rates sum each worker's counts divided by its actual timed
+seconds, up to its last completed step before the deadline. The summary reports
+owner spans per batch and queue time per request. Forward and readback enqueue
+spans are host time. The sync span includes outstanding device work and host
+wake-up. The graph capture count identifies late captures in the timed window.
+
+A single cell writes directly into its new `--output-dir`. A suite writes one
+subdirectory per cell. Budget startup before the worker timer, plus
+`--warmup-seconds` for worker spawn, model load and graph capture, plus the
+`--seconds` measurement window. Leave extra time for the last search step,
+worker shutdown and summary writing. For example, a 30 s warm-up and a 60 s
+window already need 90 s before adding startup and cleanup. At the measurement
+deadline the cell writes `summary.json` after workers finish. On SIGTERM it
+writes a terminated summary with paths to any available traces and worker
+records. Give SIGTERM time to finish cleanup before a forced kill.
+
 ## Forward chunking (`--eval-chunk-rows`)
 
 Peak GPU memory follows the rows of the largest network forward, about
