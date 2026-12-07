@@ -505,11 +505,66 @@ def test_search_dispatch_passes_the_live_probe_to_each_route(route, monkeypatch)
     assert worker.leaf_tb_inactive_mode() is None
 
 
-def test_multi_workers_keep_distinct_owned_snapshots(monkeypatch):
+class _RecordedDescents:
+    """Wraps the pool's `descend_batch` (#1824): records the leaf ids each
+    worker's descent selected, and with ``collide`` forces the race CI hit.
+
+    Pool workers descend lock-free; a descent applies its virtual loss only
+    after it has selected its leaf (`batch_descend_puct` in `_mcts_tree.c`),
+    so a second worker that selects inside that window does not see it and
+    can pick the same leaf. ``collide`` makes that deterministic: the first
+    descent's virtual loss is hidden until the second descent has selected,
+    then restored, so the first worker's own release still balances it."""
+
+    def __init__(self, monkeypatch, *, collide: bool) -> None:
+        self.leaves: list[int] = []
+        self._real = multi.descend_batch
+        self._collide = collide
+        self._lock = threading.Lock()
+        self._first_selected = threading.Event()
+        self._second_selected = threading.Event()
+        monkeypatch.setattr(multi, "descend_batch", self)
+
+    def __call__(self, tree, root_id, root_cb, n, *args):
+        bufs = args[5]  # (c_puct, fpu_root, fpu_red, vloss, enc, bufs, ...)
+        with self._lock:
+            order = len(self.leaves)
+            self.leaves.append(-1)  # claim a slot in call order
+        if self._collide and order == 1:
+            assert self._first_selected.wait(5)
+        snapshots = self._real(tree, root_id, root_cb, n, *args)
+        self.leaves[order] = int(bufs["leaf_ids"][0])  # gather=1: one row
+        if self._collide and order == 0:
+            start, length = 0, int(bufs["path_lens"][0])
+            path = np.array(bufs["path_buf"][start : start + length], dtype=np.int32)
+            tree.remove_vloss_path(path)
+            self._first_selected.set()
+            assert self._second_selected.wait(5)
+            tree.apply_vloss_path(path)
+        elif self._collide and order == 1:
+            self._second_selected.set()
+        return snapshots
+
+
+@pytest.mark.parametrize("collide", [False, True], ids=["natural", "collision"])
+def test_multi_workers_keep_distinct_owned_snapshots(monkeypatch, collide):
+    """Each pool worker's leaf probe reads the board of the leaf ITS descent
+    selected (call-owned snapshots, no shared pending state), and the tree's
+    accounting stays exact.
+
+    Distinct leaves across workers are NOT guaranteed (#1824: CI once saw both
+    workers probe a2a3): descents are lock-free, so two workers can select the
+    same leaf. That collision costs one wasted evaluation and counts a second
+    visit with the same value -- exactly how a duplicate selection inside one
+    batch is counted (`_distinct_leaf_rows`) -- but it cannot unbalance
+    virtual loss, lose a visit or corrupt a solved status, which is what this
+    test pins in both cases."""
     board = chess.Board("7k/8/8/8/8/8/P7/K7 w - - 0 1")
     probe, tables = probe_for(monkeypatch, 2)
     tree, root, actions = branch(board, ["a2a3", "a2a4"])
+    children = {int(tree.find_child(root, int(a))): m for a, m in zip(actions, ["a2a3", "a2a4"])}
     barrier = threading.Barrier(2)
+    descents = _RecordedDescents(monkeypatch, collide=collide)
 
     class ConcurrentEvaluator(RawEvaluator):
         def evaluate_inplace_async(self, n, *, slot=0):
@@ -531,19 +586,28 @@ def test_multi_workers_keep_distinct_owned_snapshots(monkeypatch):
             )
             == 2
         )
-    expected = []
-    for move in ("a2a3", "a2a4"):
+
+    def fen_after(move: str) -> str:
         child = board.copy(stack=True)
         child.push_uci(move)
-        expected.append(child.fen())
-    assert sorted(tables.positions) == sorted(expected)
+        return child.fen()
+
+    assert len(descents.leaves) == 2
+    assert all(leaf in children for leaf in descents.leaves), descents.leaves
+    if collide:
+        assert descents.leaves[0] == descents.leaves[1], "the forced race did not collide"
+    # Every evaluation was probed, each with its own worker's leaf.
+    assert sorted(tables.positions) == sorted(fen_after(children[leaf]) for leaf in descents.leaves)
     assert all(len(ev.receipts) == 1 for ev in evaluators)
-    assert all(
-        tree.get_solved_status(tree.find_child(root, int(action))) == 1
-        for action in actions
-    )
-    assert tree.get_solved_status(root) == -1
+    # Accounting: both visits landed, no virtual loss left anywhere.
+    _child_actions, visits = tree.get_children_visits(root)
+    assert int(np.sum(visits)) == 2
     assert all(tree.get_virtual_loss(i) == 0 for i in range(tree.node_count()))
+    # Every probed child is solved; the root only when both children were probed.
+    for leaf in set(descents.leaves):
+        assert tree.get_solved_status(leaf) == 1
+    probed_both = set(descents.leaves) == set(children)
+    assert tree.get_solved_status(root) == (-1 if probed_both else 0)
 
 
 @pytest.mark.parametrize(
