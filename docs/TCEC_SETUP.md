@@ -569,14 +569,17 @@ optional.
 `setoption name SyzygyPath value <empty>` turns tablebases off:
 `info string SyzygyPath cleared; tablebase probing disabled`. Changing
 `SyzygyPath` mid-session reloads both probers for the next search. The reload
-needs the table set's write lock, so it waits for a root probe still in flight
-(one at most: an earlier answer's probe that the engine gave up on), saying
-`info string SyzygyPath: waiting up to ... ms for an in-flight root tablebase probe ...`
-(2000 ms). A probe that has not returned by then is stuck, and the change is refused rather
-than left to block the engine (#1781):
-`info string error: SyzygyPath ... NOT applied: a root tablebase probe has not returned after ... ms ...; still using ... -- send the setoption again`,
-repeated once before the next `readyok`. The previous tables stay in use; send the
-option again once the disk has caught up.
+needs the table set's write lock, so it first waits for every table reader still in
+C: a root probe the engine gave up on (at most one; no new one starts while the
+change waits), and the give-up screen's look-ups (cancelled first; the look-up in
+progress runs to its end). It says
+`info string SyzygyPath: waiting up to ... ms for an in-flight tablebase look-up ...`
+(2000 ms, one budget for both). A look-up that has not returned by then is stuck, and the
+change is refused rather than left to block the engine (#1781):
+`info string error: SyzygyPath ... NOT applied: ... has not returned after ... ms ...; still using ... -- send the setoption again`
+(naming a root tablebase probe or a tablebase screen look-up), repeated once before the next `readyok` unless a
+later `SyzygyPath` setoption supersedes it. A `quit` read meanwhile ends the wait at
+once. The previous tables stay in use; send the option again once the disk has caught up.
 
 **The root answer is bounded by the go's clock (#1789).** On tables not yet in
 the page cache a root probe can take tens of milliseconds (cold 6-man DTZ reads:
