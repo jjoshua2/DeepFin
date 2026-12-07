@@ -9,13 +9,14 @@ doesn't show the loop can keep improving."
 
 Step Elo (400 games, 100 sims, each against the previous generation): +336, +191, +298, +242, +115, +138, +80 for
 steps 2–8, every one with LB95 > 0. Cross-arm at equal generations: K4 − P4 = +361 [+311, +426], K8 − P8 =
-+822 [+700, +∞). Held-out value NLL 0.56–0.70 against training value loss 0.57–0.95 (arm P at generation 8: 1.39
-against 0.18). Arm K's own verdict is written in its record when generation 11 and its cross-arm matches are read.
++822 [+700, +∞). Over generations 2–8 held-out value NLL is 0.56–0.70 against training value loss 0.57–0.84 (arm P at
+generation 8: 1.39 against 0.18). Arm K's own verdict is written in its record when generation 11 and its cross-arm matches are read.
 
 ## Question, hypothesis and control
 
-- **Question**: does the same recipe keep gaining for another ten generations, or does it flatten the way arm P did
-  after generation 6?
+- **Question**: does the same recipe keep a resolvable gain per five generations for another ten generations, at a
+  level far above arm P's? (Arm P's own block, generation 11 vs 6, was +61 [+28, +94]: STILL IMPROVING by the rule
+  below, slowly. The rule tests "still gaining at all", not "gaining faster than arm P".)
 - **Hypothesis**: it keeps gaining at 256 sims in both five-generation blocks.
 - **Control**: none is run. Each block is the net against its own ancestor five generations back, so the comparison
   is within the arm. Arm P's corresponding block (generation 11 vs 6 at 256 sims) was +61 [+28, +94].
@@ -38,16 +39,34 @@ inside arm K's registered run, is the reference block.
 
 ## Pre-committed rule
 
-Read per block (16 vs 11, then 21 vs 16), from the banked finals:
+Each block (first: generation 16 vs 11; second: 21 vs 16) gets exactly one word, from the banked final of its
+256-sim match, in this order of precedence:
 
-- **STILL IMPROVING** (the block): LB95 > 0.
-- **PLATEAU** (the block): UB95 < +50, i.e. under 10 Elo per generation is the most the block supports.
-- Anything else (interval contains 0 and reaches +50 or more) is **NOT RESOLVED** for that block.
-- **Early stop**: block 16 vs 11 with UB95 < 0 (the net got weaker) → stop at generation 16, verdict REGRESSED.
+1. **REGRESSED**: UB95 < 0.
+2. **STILL IMPROVING**: LB95 > 0.
+3. **PLATEAU**: UB95 < +50 (the block supports under 10 Elo per generation).
+4. **NOT RESOLVED**: anything else (the interval contains 0 and reaches +50 or more).
 
-Verdict of the extension: **KEEPS IMPROVING** if both blocks are STILL IMPROVING; **PLATEAU FROM GENERATION g** if a
-block is PLATEAU (g = that block's first generation); otherwise the per-block words are reported as they stand. A
-block that is both STILL IMPROVING and PLATEAU (LB95 > 0 and UB95 < +50) is reported as **IMPROVING SLOWLY**.
+At 400 games these intervals are about ±33 wide, so in practice an estimate above about +33 reads STILL IMPROVING,
+below about +17 PLATEAU, and between them NOT RESOLVED; a block cannot be both STILL IMPROVING and PLATEAU.
+
+**Stopping**: the run stops at generation 16 only if the first block is REGRESSED. After any other first-block word
+it continues to generation 21.
+
+**Verdict of the extension** (first block, second block):
+
+| First (16 vs 11) | Second (21 vs 16) | Verdict |
+|---|---|---|
+| STILL IMPROVING | STILL IMPROVING | KEEPS IMPROVING |
+| STILL IMPROVING | PLATEAU | PLATEAU FROM GENERATION 16 |
+| PLATEAU | PLATEAU | PLATEAU FROM GENERATION 11 |
+| PLATEAU | STILL IMPROVING | FLAT 11–16, IMPROVING 16–21 (no plateau established) |
+| REGRESSED | (not played) | REGRESSED FROM GENERATION 11 |
+| any other | REGRESSED | REGRESSED FROM GENERATION 16 |
+| any pair containing NOT RESOLVED (and no REGRESSED) | | the two block words as they stand; no overall claim |
+
+The verdict also states that the run's `run_config.json` lists exactly one settings change (`snapshot_updates`), since
+arm K launches adopt a settings change instead of refusing it.
 
 ## Mechanism readings (every generation, reported with the verdict)
 
@@ -57,7 +76,10 @@ midpoint-versus-final held-out value NLL and policy CE; rows per game; draw rate
 ## Recovery and cost
 
 - The run is resumable at every sealed stage; nothing outside its own run directory is written.
-- Estimated GPU time: ten generations at about 21 minutes each plus two 256-sim matches ≈ 4 hours.
+- Estimated GPU time: ten generations at 20–29 minutes each end to end (collection is getting slower as games
+  lengthen) plus two 256-sim matches ≈ 4.5 hours.
+- The launcher also plays generations 16 and 21 against generation 1 at 100 sims. That match is saturated (generation
+  6 already won 199 of 200 pairs) and is reported only.
 
 ## Confounds
 
