@@ -197,7 +197,8 @@ def test_train_generation_continues_a_flagless_phase_and_records_the_realised_ra
     off = s1["value_head_lr"]
     assert (off["mult"], off["applied"], off["head_params"]) == (1.0, False, 6)
     assert "steps_scaled" not in off
-    assert off["effective_lr"] == pytest.approx([1e-3] * len(off["param_groups"]))
+    assert off["final_effective_lr"] == pytest.approx([1e-3] * len(off["param_groups"]))
+    assert off["peak_effective_lr"] == pytest.approx([1e-3] * len(off["param_groups"]))
     prev = run / "gen_0001" / "train" / "model.pt"
     s2 = train_generation(run_dir=run, generation=2, init_checkpoint=prev, prev_trainer_checkpoint=prev,
                           settings=TrainSettings(**common, value_head_lr_mult=0.25))
@@ -207,7 +208,12 @@ def test_train_generation_continues_a_flagless_phase_and_records_the_realised_ra
     assert rec["applied"] is True
     assert rec["steps_scaled"] == s2["updates"] > 0
     assert rec["realised_step_ratio"] == pytest.approx(0.25, rel=1e-3)
-    assert rec["effective_lr"] == pytest.approx([0.25e-3] * len(rec["param_groups"]))
+    assert rec["final_effective_lr"] == pytest.approx([0.25e-3] * len(rec["param_groups"]))
+    assert rec["peak_effective_lr"] == pytest.approx([0.25e-3] * len(rec["param_groups"]))
+    # The tensors the hooks scaled, read off the hook object, are the classification.
+    assert rec["scaled_tensors"] == [f"value_wdl.{s}" for s in ("token_proj.weight", "token_proj.bias", "net.0.weight",
+                                                               "net.0.bias", "net.2.weight", "net.2.bias")]
+    assert rec["scaled_numel"] == rec["head_numel"]
     manifest = json.loads((run / "gen_0002" / "train" / "manifest.json").read_text())
     assert manifest["config"]["realised"]["value_head_lr"]["realised_step_ratio"] == rec["realised_step_ratio"]
     assert manifest["config"]["settings"]["value_head_lr_mult"] == 0.25
@@ -221,23 +227,54 @@ def _reachable(model: torch.nn.Module, out_key: str, outputs: dict[str, torch.Te
     return {id(p) for p, g in zip(params, grads, strict=True) if g is not None}
 
 
-def _assert_head_is_the_wdl_only_set(model: Any) -> int:
-    """The head classification equals {params the WDL output reaches} - {params policy_own reaches}, by autograd on
-    a real forward (unique storage via ``parameters()``); returns the head's element count."""
+# The loss weights the simple loop trains with (trainer_kwargs): which forward outputs they read. The sibling term and
+# the KL-WDL anchor read `wdl`; the KL-policy anchor reads `policy_own`.
+_TRAINED_OUTPUT_OF_WEIGHT = {"w_policy": "policy_own", "w_wdl": "wdl"}
+
+
+def _trained_outputs() -> set[str]:
+    """The outputs the simple loop gives a non-zero loss weight, read off trainer_kwargs (all flags at their defaults
+    and at the most value-heavy settings): pins that nothing else is trained."""
+    from chess_anti_engine.simple_rl.learn import trainer_kwargs
+
+    out: set[str] = set()
+    for settings in (TrainSettings(device="cpu"),
+                     TrainSettings(device="cpu", w_wdl=2.0, value_search_weight=1.0, kl_wdl=0.1, kl_policy=0.1,
+                                   kl_reference="ref.pt")):
+        weights = {k for k, v in trainer_kwargs(settings).items()
+                   if k.startswith("w_") and isinstance(v, (int, float)) and float(v) > 0}
+        assert weights <= set(_TRAINED_OUTPUT_OF_WEIGHT), weights
+        out |= {_TRAINED_OUTPUT_OF_WEIGHT[w] for w in weights}
+    return out
+
+
+def _check_classification(model: Any) -> dict[str, set[str]]:
+    """Autograd on a real forward, from EVERY output: the scaled set is exactly value_wdl's / TinyNet.wdl's parameters,
+    it is reached by `wdl`, and no other output the simple loop trains with a non-zero weight reaches any of it.
+    Returns, per output, the head tensors it reaches (unique storage via ``parameters()``)."""
     model.train()
-    x = torch.randn(2, int(model.cfg.in_planes), 8, 8)
-    outputs = model(x)
-    wdl = _reachable(model, "wdl", outputs)
-    policy = _reachable(model, "policy_own", outputs)
-    wdl_only = wdl - policy
-    head = {id(p) for _, p in value_head_parameters(model)}
-    assert head == wdl_only
-    assert head
-    assert policy - wdl  # both sides are non-trivial: there IS a policy-only set the head excludes
-    return sum(p.numel() for p in model.parameters() if id(p) in head)
+    planes = int(model.cfg.in_planes) if hasattr(model, "cfg") else int(model.trunk[0].in_channels)
+    outputs = model(torch.randn(2, planes, 8, 8))
+    head = dict(value_head_parameters(model))
+    head_ids = {id(p): n for n, p in head.items()}
+    own = getattr(model, "value_wdl", None) or model.wdl
+    assert set(head_ids) == {id(p) for p in own.parameters()}
+    reach = {k: {head_ids[i] for i in _reachable(model, k, outputs) if i in head_ids}
+             for k, v in outputs.items() if torch.is_tensor(v) and v.requires_grad}
+    assert reach["wdl"] == set(head)
+    trained = _trained_outputs()
+    assert trained == {"policy_own", "wdl"}
+    for k in trained - {"wdl"}:
+        key = k if k in reach else "policy"  # TinyNet names its policy output "policy"
+        assert reach[key] == set(), (k, reach[key])
+    return reach
 
 
-def test_classification_is_exactly_the_wdl_only_parameters_on_the_scratch_net() -> None:
+def _numel(model: Any) -> int:
+    return sum(p.numel() for _, p in value_head_parameters(model))
+
+
+def test_classification_on_the_scratch_net_and_the_coupled_categorical_reach() -> None:
     from chess_anti_engine.model import ARCH_SCHEMA_VERSION, ModelConfig, build_model
     from chess_anti_engine.uci.model_loader import model_config_from_arch
 
@@ -246,20 +283,87 @@ def test_classification_is_exactly_the_wdl_only_parameters_on_the_scratch_net() 
     torch.manual_seed(0)
     model = build_model(cfg)
     assert sum(p.numel() for p in model.parameters()) == S256X8_PARAMS  # unique storage: the record's count
+    reach = _check_classification(model)
     # token_proj 256x128+128, net.0 8192x128+128, net.2 128x3+3.
-    assert _assert_head_is_the_wdl_only_set(model) == 256 * 128 + 128 + 8192 * 128 + 128 + 128 * 3 + 3
+    assert _numel(model) == 256 * 128 + 128 + 8192 * 128 + 128 + 128 * 3 + 3
+    # s256x8 couples the categorical head to value_wdl's hidden layer: that (weight-0) output reaches the stem.
+    assert reach["categorical"] == {"value_wdl.token_proj.weight", "value_wdl.token_proj.bias",
+                                    "value_wdl.net.0.weight", "value_wdl.net.0.bias"}
+    assert all(not r for k, r in reach.items() if k not in ("wdl", "categorical"))
 
 
-def test_classification_is_exactly_the_wdl_only_parameters_on_the_production_config() -> None:
+def test_classification_on_the_production_config() -> None:
     from chess_anti_engine.model import build_model, model_config_from_flat_config
     from chess_anti_engine.utils import flatten_run_config_defaults, load_yaml_file
 
     flat = flatten_run_config_defaults(load_yaml_file(str(_REPO / "configs" / "pbt2_small.yaml")))
     torch.manual_seed(0)
-    model = build_model(model_config_from_flat_config(flat))
-    m: Any = model
-    d = int(m.value_wdl.token_proj.in_features)  # the trunk's output width
-    assert _assert_head_is_the_wdl_only_set(model) == d * 128 + 128 + 8192 * 128 + 128 + 128 * 3 + 3
+    model: Any = build_model(model_config_from_flat_config(flat))
+    reach = _check_classification(model)
+    d = int(model.value_wdl.token_proj.in_features)  # the trunk's output width
+    assert _numel(model) == d * 128 + 128 + 8192 * 128 + 128 + 128 * 3 + 3
+    assert all(not r for k, r in reach.items() if k != "wdl")
+
+
+def test_classification_on_the_tiny_test_config() -> None:
+    torch.manual_seed(0)
+    reach = _check_classification(_trainer(TrainSettings(device="cpu")).model)
+    assert all(not r for k, r in reach.items() if k != "wdl")
+
+
+def test_a_coupled_categorical_head_trained_with_weight_is_refused() -> None:
+    from chess_anti_engine.model import ARCH_SCHEMA_VERSION, ModelConfig
+    from chess_anti_engine.uci.model_loader import model_config_from_arch
+    from tests.simple_rl_helpers import TINY_ARCH
+
+    cfg = model_config_from_arch({"_schema_version": ARCH_SCHEMA_VERSION, **dataclasses.asdict(ModelConfig()),
+                                  **TINY_ARCH, "categorical_head_coupled": True})
+    settings = TrainSettings(device="cpu", value_head_lr_mult=0.25)
+    trainer = build_trainer(cfg, settings, log_dir=None)
+    assert float(trainer._loss_kwargs["w_categorical"]) == 0.0  # the simple loop's setting: allowed
+    allowed = attach_value_head_lr(trainer, settings)
+    assert allowed is not None
+    allowed.remove()
+    trainer.w_categorical = 0.5  # what a config training the coupled head would set
+    with pytest.raises(ValueError, match="coupled categorical head"):
+        attach_value_head_lr(trainer, settings)
+
+
+@pytest.mark.parametrize("optimizer", ["muon", "aurora"])
+def test_the_orthogonalised_branch_is_linear_in_lr(optimizer: str) -> None:
+    """No current matrix scope routes the value head into the Muon / Aurora matrix group (every scope selects only
+    ``blocks.`` tensors), so the trainer-level tests exercise their AdamW branch. This checks the other branch on a
+    synthetic matrix: the hook at lr equals a plain optimizer at M x lr, decoupled decay included, over 20 steps of a
+    fixed gradient sequence, and the momentum buffers are identical."""
+    from chess_anti_engine.train.aurora import AuroraWithAuxAdam
+    from chess_anti_engine.train.muon import MuonWithAuxAdam
+
+    torch.manual_seed(0)
+    w0 = torch.randn(16, 24, dtype=torch.float64)
+    grads = [torch.randn(16, 24, dtype=torch.float64) for _ in range(20)]
+    lr, m, wd = 0.02, 0.25, 0.05
+
+    def build(rate: float) -> tuple[torch.nn.Parameter, torch.optim.Optimizer]:
+        p = torch.nn.Parameter(w0.clone())
+        flag = "use_muon" if optimizer == "muon" else "use_aurora"
+        group = {"params": [p], "lr": rate, "weight_decay": wd, flag: True}
+        opt = (MuonWithAuxAdam([group]) if optimizer == "muon"
+               else AuroraWithAuxAdam([group], aurora_polar_dtype=torch.float64, aurora_cuda_graphs=False))
+        return p, opt
+
+    p_hook, opt_hook = build(lr)
+    p_ref, opt_ref = build(m * lr)
+    ValueHeadStepScale(opt_hook, [("w", p_hook)], m)
+    for g in grads:
+        for p, o in ((p_hook, opt_hook), (p_ref, opt_ref)):
+            p.grad = g.clone()
+            o.step()
+    moved = float((p_ref.detach() - w0).abs().max())
+    assert moved > 1e-3
+    assert float((p_hook.detach() - p_ref.detach()).abs().max()) <= 1e-12 * max(1.0, moved)
+    for k, v in opt_ref.state[p_ref].items():
+        if torch.is_tensor(v):
+            assert torch.allclose(opt_hook.state[p_hook][k], v, rtol=0, atol=1e-12), k
 
 
 def test_tinynet_head_and_unknown_models() -> None:

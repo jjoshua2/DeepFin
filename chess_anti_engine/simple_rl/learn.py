@@ -1150,11 +1150,15 @@ def attach_anchor(trainer: Any, anchor: Any) -> None:
 def value_head_parameters(model: Any) -> list[tuple[str, Any]]:
     """The parameters of the WDL value head the simple loop trains, by unique storage, with their names.
 
-    ``ChessNet.value_wdl`` (its token projection and MLP) or ``TinyNet.wdl``: the only parameters that the WDL output
-    reaches and the policy output (``policy_own`` / ``policy``) does not. The trunk is shared by both outputs and is not
-    included; neither are the auxiliary value heads (``value_sf_eval``, the categorical head), which the simple loop
-    gives weight 0 and which therefore carry no gradient. Refused for any other model class, and when a head tensor is
-    also bound under a name outside the head (a tie to a shared module would scale that module's step too)."""
+    The WDL head's own modules: ``ChessNet.value_wdl`` (its token projection and MLP) or ``TinyNet.wdl``. Among the
+    outputs the simple loop trains with a non-zero weight (``wdl`` -- also read by the sibling term and the KL-WDL
+    anchor -- and ``policy_own``), these are exactly the parameters only ``wdl`` reaches; the trunk, which both reach,
+    is not included. The auxiliary value heads' own modules (``value_sf_eval``, the categorical head's projection) are
+    not included either. On a net with ``categorical_head_coupled`` the categorical output reads ``value_wdl``'s hidden
+    layer, so it reaches ``token_proj`` and ``net.0`` and its output moves with the scaled stem; the simple loop trains
+    it with weight 0, so no other gradient moves those tensors (``attach_value_head_lr`` refuses a coupled categorical
+    head trained with a non-zero weight). Refused for any other model class, and when a head tensor is also bound under
+    a name outside the head (a tie to a shared module would scale that module's step too)."""
     from chess_anti_engine.model.tiny import TinyNet
     from chess_anti_engine.model.transformer import ChessNet
 
@@ -1243,22 +1247,29 @@ class ValueHeadStepScale:
 
 
 def value_head_lr_record(trainer: Any, settings: TrainSettings, scale: ValueHeadStepScale | None) -> dict[str, Any]:
-    """What the multiplier realised, read off the live objects: the head's parameters and the param groups that hold
-    them (their lr x the multiplier is the head's effective lr), the steps the hooks scaled and the realised ratio of
-    the applied to the computed step norm."""
-    ids = {id(p): n for n, p in value_head_parameters(trainer.model)}
+    """What the multiplier realised, read off the live objects: the head's parameters (the classification) and, when
+    applied, the tensors the hooks actually scale (read off the hook object); the param groups that hold them, with the
+    head's effective lr (group lr x the multiplier) at the schedule's peak (``peak_effective_lr``, the scheduler's base
+    lr) and at the moment of recording (``final_effective_lr``: the end of the phase in the summary, after any
+    warmup / cosine); the steps the hooks scaled and the realised ratio of the applied to the computed step norm."""
+    head = value_head_parameters(trainer.model)
+    ids = {id(p): n for n, p in head}
     groups = sorted({i for i, g in enumerate(trainer.opt.param_groups) for p in g["params"] if id(p) in ids})
     mult = float(settings.value_head_lr_mult)
+    eff = mult if scale is not None else 1.0
+    base_lrs = list(getattr(trainer._scheduler, "base_lrs", []))
     out: dict[str, Any] = {
         "mult": mult, "applied": scale is not None,
-        "head_params": len(ids), "head_numel": int(sum(p.numel() for _, p in value_head_parameters(trainer.model))),
+        "head_params": len(ids), "head_numel": int(sum(p.numel() for _, p in head)),
         "param_groups": groups,
-        "effective_lr": [float(trainer.opt.param_groups[i]["lr"]) * (mult if scale is not None else 1.0)
-                         for i in groups],
+        "peak_effective_lr": [float(base_lrs[i]) * eff for i in groups] if len(base_lrs) == len(
+            trainer.opt.param_groups) else None,
+        "final_effective_lr": [float(trainer.opt.param_groups[i]["lr"]) * eff for i in groups],
     }
     if scale is not None:
         st = scale.state()
-        out.update(steps_scaled=st["steps"], computed_step_norm=math.sqrt(st["computed_sq"]),
+        out.update(scaled_tensors=list(scale.names), scaled_numel=int(sum(p.numel() for p in scale.params)),
+                   steps_scaled=st["steps"], computed_step_norm=math.sqrt(st["computed_sq"]),
                    applied_step_norm=math.sqrt(st["applied_sq"]),
                    realised_step_ratio=(math.sqrt(st["applied_sq"] / st["computed_sq"])
                                         if st["computed_sq"] > 0 else None))
@@ -1267,9 +1278,19 @@ def value_head_lr_record(trainer: Any, settings: TrainSettings, scale: ValueHead
 
 def attach_value_head_lr(trainer: Any, settings: TrainSettings) -> ValueHeadStepScale | None:
     """Install the value-head step scale on the trainer's optimizer; None (nothing installed, the trainer exactly as
-    built) at a multiplier of 1."""
+    built) at a multiplier of 1.
+
+    Refused when a coupled categorical head (which reads ``value_wdl``'s hidden layer) is trained with a non-zero
+    weight: its gradient would then also move part of the scaled set, and the multiplier would scale an auxiliary
+    head's step too. The simple loop's ``trainer_kwargs`` gives it weight 0."""
     if float(settings.value_head_lr_mult) == 1.0:
         return None
+    base = getattr(trainer.model, "_orig_mod", trainer.model)
+    if getattr(base, "value_categorical_coupled", None) is not None \
+            and float(trainer._loss_kwargs.get("w_categorical", 0.0)) > 0:
+        raise ValueError("value_head_lr_mult < 1 with a coupled categorical head trained at w_categorical "
+                         f"{trainer._loss_kwargs['w_categorical']}: that head reads value_wdl's hidden layer, so the "
+                         "multiplier would also scale its step")
     return ValueHeadStepScale(trainer.opt, value_head_parameters(trainer.model), float(settings.value_head_lr_mult))
 
 
@@ -2386,6 +2407,9 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
         # Exact-once never skips a step (a non-finite gradient fails the phase), so every update must have passed
         # through the hooks; fewer would mean the multiplier was silently not applied.
         raise RuntimeError(f"value_head_lr_mult: the step scale ran on {value_head.steps} of {updates} updates")
+    if value_head is not None and list(value_head.names) != [n for n, _ in value_head_parameters(trainer.model)]:
+        raise RuntimeError(f"value_head_lr_mult: the hooks scaled {value_head.names}, the value head is "
+                           f"{[n for n, _ in value_head_parameters(trainer.model)]}")
     # What was SERVED, not what the sampler was told: every batch of the phase must have carried the configured
     # rule (an untagged batch would be mirrored under the legacy rule). A resumed phase's record includes the
     # batches served before the kill (restored from the snapshot), so a resume from the last update is checked too.

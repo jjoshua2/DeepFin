@@ -1257,22 +1257,51 @@ instead of asking Stockfish. Without `--syzygy` a ply-cap game is scored a draw.
     switch, or a shadow retrain of one generation) restores the moments exactly. At
     M = 1 nothing is installed, so training is bit-identical to a run without the
     flag (`tests/test_simple_rl_value_head_lr.py`).
-  - **Which parameters.** `ChessNet.value_wdl` (`TinyNet.wdl`): exactly the
-    parameters that the WDL output reaches and `policy_own` does not. This is
-    checked by autograd on the scratch `s256x8` net and on the production config:
-    six tensors, about 1.08 M elements at trunk width 256. The auxiliary value heads
-    (`value_sf_eval`, the categorical head) are not scaled: the simple loop gives
-    them weight 0, so no loss trains them. The scale applies to every gradient the
-    head gets, including `--w-sibling` and `--kl-wdl`. It is refused when none of
-    `--w-wdl`, `--w-sibling` and `--kl-wdl` is positive (it would be ignored).
+  - **Which parameters.** The WDL head's own modules, `ChessNet.value_wdl`
+    (`TinyNet.wdl`): six tensors, about 1.08 M elements at trunk width 256. The
+    simple loop trains two outputs with a non-zero weight: `wdl` (also read by the
+    sibling term and the KL-WDL anchor) and `policy_own`. Of the parameters those
+    outputs reach, these six are exactly the ones only `wdl` reaches. The tests
+    check this by autograd from every output on the scratch `s256x8` net, the
+    production config and the tiny test config.
+    - The auxiliary value heads' own modules (`value_sf_eval`, the categorical
+      projection) are not scaled.
+    - On a net with `categorical_head_coupled` (the `s256x8` scratch net is one),
+      the categorical output reads `value_wdl`'s hidden layer, so it reaches
+      `token_proj` and `net.0`. Its output therefore moves with the scaled stem.
+      The simple loop trains it with weight 0, so no other gradient moves those
+      tensors. Training a coupled categorical head with a non-zero weight while
+      M < 1 is refused.
+    - The scale applies to every gradient the head gets, including from
+      `--w-sibling` and `--kl-wdl`. It is refused when none of `--w-wdl`,
+      `--w-sibling` and `--kl-wdl` is positive (it would be ignored).
+    - **Under `--optimizer muon` / `aurora`** the head sits in the auxiliary AdamW
+      groups for every current `--matrix-optimizer-scope`: each scope selects only
+      `blocks.` tensors. The multiplier therefore acts on an AdamW-style step
+      there. The orthogonalised branch is also linear in lr, checked by a unit test
+      on a synthetic matrix, but no current configuration routes the head through
+      it.
   - **How to read that it took effect.** The train summary, the manifest's
     `config.realised` and each snapshot's `metrics.json` carry `value_head_lr`.
-    It holds `mult`, `applied`, the head's parameter and element counts, the param
-    groups that hold the head and their lr × M (`effective_lr`), `steps_scaled`,
-    and `realised_step_ratio`. That ratio is sqrt(sum of squared applied head steps /
-    sum of squared computed head steps) over the phase, and should read M up to
-    float rounding. Under the exact-once schedule the phase refuses to seal unless
-    the hooks ran on every update. The counters are kept across a snapshot resume.
+    It holds:
+    - `mult` and `applied`;
+    - the head's parameter and element counts (the classification);
+    - with the scale on, `scaled_tensors` and `scaled_numel`, read off the hook
+      object itself. The phase refuses to seal if they differ from the
+      classification;
+    - the param groups that hold the head, with the head's effective rate, group lr
+      × M, at the schedule's peak (`peak_effective_lr`) and at the moment of
+      recording (`final_effective_lr`). In the summary the latter is the end of the
+      phase, after any warmup or cosine, not the peak;
+    - `steps_scaled`;
+    - `realised_step_ratio`: sqrt(sum of squared applied head steps / sum of
+      squared computed head steps) over the phase. It should read M up to float
+      rounding.
+
+    Under the exact-once schedule the phase also refuses to seal unless the hooks
+    ran on every update. The counters are kept across a snapshot resume. At M = 1
+    the block is still written (`applied: false`); only the weights, optimizer and
+    resume state are guaranteed unchanged.
   - Pinned in `run_config.json`. A run pinned before the flag resumes at 1;
     changing it needs `--allow-config-change`. It enters the snapshot resume key
     only when it is not 1, so existing keys are unchanged. Cost: one copy of the
