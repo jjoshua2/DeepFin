@@ -982,3 +982,16 @@ def test_symlinked_package_loads_the_extension_from_one_path(tmp_path: Path) -> 
                             cwd=tmp_path, timeout=120, check=False)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "OK", result.stdout
+
+
+@pytest.mark.parametrize("digits", [4300, 4301, 5000])
+def test_a_counter_past_4300_digits_is_a_fen_error(digits: int) -> None:
+    """Reachable from a GUI: a plain ValueError from `int()` escaped the
+    engine's admission (Codex P2 on #1841). 4,300 digits still reads, as in
+    python-chess; past that, `from_fen` raises only its own `FenError`."""
+    for fen in (f"4k3/8/8/8/8/8/8/4K3 w - - {'1' * digits} 1", f"4k3/8/8/8/8/8/8/4K3 w - - 0 {'1' * digits}"):
+        if digits <= 4300:
+            assert P.from_fen(fen).fen(en_passant="fen") == chess.Board(fen).fen(en_passant="fen")
+        else:
+            with pytest.raises(P.FenError, match=f"has {digits} digits, more than 4300"):
+                P.from_fen(fen)

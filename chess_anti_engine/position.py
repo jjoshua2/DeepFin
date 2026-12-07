@@ -53,8 +53,9 @@ as python-chess accepts them:
 * 1 to 6 whitespace-separated fields; missing trailing fields default to
   ``w - - 0 1``; any run of whitespace separates fields, and leading or
   trailing whitespace is ignored;
-* counters with leading zeros (``007``), of any size; a fullmove number of 0
-  reads as 1;
+* counters with leading zeros (``007``), up to 4,300 digits (CPython's default
+  int-from-string limit, where python-chess's ``int()`` stopped too); a
+  fullmove number of 0 reads as 1;
 * castling rights whose king or rook is not on its home square (status
   ``BAD_CASTLING_RIGHTS``; `fen` prints only the rights that survive, as
   python-chess does; `clean_castling_rights` gives them). A ``Q`` / ``q``
@@ -70,7 +71,9 @@ Rejected (`FenError`, a ``ValueError``), as python-chess rejects them: more
 than six fields; a placement without exactly 8 ranks of exactly 8 squares; a
 character outside ``PNBRQKpnbrqk1-8``; two consecutive digits (``44``); a turn
 other than ``w`` / ``b``; an en-passant field other than ``-`` or a square
-name; a negative or non-numeric counter. Rejected DELIBERATELY although
+name; a negative or non-numeric counter, or one longer than 4,300 digits
+(always `FenError`, never the interpreter's own ValueError). Rejected
+DELIBERATELY although
 python-chess accepts them (standard FEN for standard chess only):
 
 * a counter that is not plain ASCII digits (python-chess's ``int()`` also takes
@@ -292,10 +295,23 @@ def _squares(bb: int) -> list[int]:
     return out
 
 
+# The longest counter `from_fen` converts: CPython's default limit on
+# int-from-string conversion (``sys.int_info.default_max_str_digits``), past
+# which python-chess's `int()` refused the FEN too. Bounded before converting,
+# so a lowered interpreter limit cannot turn a long counter into a plain
+# ValueError either (that is caught below as well).
+_MAX_COUNTER_DIGITS = 4300
+
+
 def _parse_counter(text: str, what: str, fen: str) -> int:
     if not (text.isascii() and text.isdigit()):
         raise FenError(f"{what} must be a non-negative decimal integer, got {text!r}: {fen!r}")
-    return int(text)
+    if len(text) > _MAX_COUNTER_DIGITS:
+        raise FenError(f"{what} has {len(text)} digits, more than {_MAX_COUNTER_DIGITS}: {fen[:80]!r}...")
+    try:
+        return int(text)
+    except ValueError as exc:  # an interpreter limit set below the bound above
+        raise FenError(f"{what} cannot be read ({exc}): {fen[:80]!r}...") from exc
 
 
 # FEN piece letter -> (C board piece type, white?). ASCII letters only.

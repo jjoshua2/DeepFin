@@ -13,6 +13,7 @@ import gc
 import logging
 import math
 import os
+import re
 import sys
 import threading
 import time
@@ -33,6 +34,7 @@ from chess_anti_engine.position import (
     IllegalMoveError,
     MalformedMoveError,
     Position,
+    PositionError,
     Status,
     from_fen,
     square_name,
@@ -585,6 +587,54 @@ def _castling_as_two_square_move(position: Position, uci: str) -> str:
     if position.piece_at(king_square) == king and position.piece_at(rook_square) == rook:
         return standard
     return uci
+
+
+# Shredder / X-FEN castling letters (the rook's file) that name the STANDARD
+# rooks, which python-chess accepted for a standard game: letter -> (KQkq
+# letter, the king's square, the rook's square, white?).
+_CASTLING_FIELD_SHAPE = re.compile(r"[KQA-H]{0,2}[kqa-h]{0,2}")
+_SHREDDER_STANDARD = {
+    "H": ("K", 4, 7, True), "A": ("Q", 4, 0, True),
+    "h": ("k", 60, 63, False), "a": ("q", 60, 56, False),
+}
+
+
+def _shredder_castling_as_kqkq(fen: str) -> tuple[str, str] | None:
+    """(the FEN with its castling field in ``KQkq`` letters, the note) when
+    that field uses Shredder file letters for the standard rooks (``HAha``,
+    ``AHah``, ``Hk`` ...): each such letter's king on e1/e8 and rook on its
+    a/h corner, where the letter can mean nothing else (Chess960 is not
+    supported). None otherwise -- including any other file letter, a right
+    named twice, or a field python-chess did not read either (White's letters
+    must come first: ``hA`` was refused there too) -- and `from_fen` then
+    refuses the field, naming it."""
+    fields = fen.split()
+    if len(fields) < 3 or not any(ch in _SHREDDER_STANDARD for ch in fields[2]):
+        return None
+    field = fields[2]
+    if _CASTLING_FIELD_SHAPE.fullmatch(field) is None:
+        return None
+    try:
+        board = from_fen(" ".join([*fields[:2], "-", *fields[3:]]))
+    except FenError:
+        return None  # the FEN's own error is reported on the real parse
+    letters: list[str] = []
+    for ch in field:
+        if ch in _SHREDDER_STANDARD:
+            standard, king_square, rook_square, white = _SHREDDER_STANDARD[ch]
+            king, rook = ("K", "R") if white else ("k", "r")
+            if board.piece_at(king_square) != king or board.piece_at(rook_square) != rook:
+                return None
+            letters.append(standard)
+        elif ch in "KQkq":
+            letters.append(ch)
+        else:
+            return None
+    if len(set(letters)) != len(letters):
+        return None
+    normalised = "".join(ch for ch in "KQkq" if ch in letters)
+    fields[2] = normalised
+    return " ".join(fields), f"normalised Shredder castling field {field} -> {normalised}"
 
 
 _UCI_SQUARES = frozenset(f + r for f in "abcdefgh" for r in "12345678")
@@ -1499,7 +1549,13 @@ class Engine:
   # (`_refuse_go_for_rejected_position`). Never a move for a board the GUI did
   # not send: the old behaviour (the start position for a bad FEN, the legal
   # prefix for a bad move list) answered confidently for a different board.
-        validated = self._validate_position(cmd, prefix=self._last_validated)
+        try:
+            validated = self._validate_position(cmd, prefix=self._last_validated)
+        except Exception as exc:  # admission's own refusals are strings; this is a fault
+            # Refused like any other bad `position`, never left to `dispatch`'s
+            # catch-all: that kept the previous position WITHOUT the refusal
+            # flag, so the next `go` searched a board the GUI had replaced.
+            validated = f"internal error while validating it ({_one_line(exc)})"
         if isinstance(validated, str):
             self._position_error = validated
             _println(
@@ -1618,20 +1674,26 @@ class Engine:
         if (prefix is not None and not prefix.tolerated and prefix.fen == cmd.fen
                 and len(cmd.moves) >= len(prefix.moves)
                 and tuple(cmd.moves[:len(prefix.moves)]) == prefix.moves):
-            if len(cmd.moves) == len(prefix.moves):
-                return prefix
             # The new moves go onto the prefix's own projection (a python-chess
             # copy is O(game length), the cost this path exists to avoid): an
-            # accepted extension takes the board over, a rejected one is
-            # popped back. A prefix whose board an earlier extension took over
-            # holds more moves than it validated and takes the full path.
+            # accepted extension takes the board over; a rejected one -- or an
+            # exception part-way -- is popped back. A prefix whose projection
+            # does not hold exactly its own moves (an earlier extension took it
+            # over) is never handed out again: both cases take the full path.
             board = prefix.board
             if len(board.move_stack) == len(prefix.moves):
-                validated = _validate_moves(
-                    prefix.position.copy(), board, cmd, start_ply=len(prefix.moves),
-                    parsed=list(prefix.parsed), root_fen=prefix.root_fen,
-                    notes=prefix.notes, tolerated=False,
-                )
+                if len(cmd.moves) == len(prefix.moves):
+                    return prefix
+                try:
+                    validated = _validate_moves(
+                        prefix.position.copy(), board, cmd, start_ply=len(prefix.moves),
+                        parsed=list(prefix.parsed), root_fen=prefix.root_fen,
+                        notes=prefix.notes, tolerated=False,
+                    )
+                except BaseException:
+                    while len(board.move_stack) > len(prefix.moves):
+                        board.pop()
+                    raise
                 if isinstance(validated, str):
                     while len(board.move_stack) > len(prefix.moves):
                         board.pop()
@@ -1642,9 +1704,19 @@ class Engine:
         if cmd.fen is None:
             start = startpos()
         else:
+            fen_text = cmd.fen
+            shredder = _shredder_castling_as_kqkq(fen_text)
+            if shredder is not None:
+                fen_text, note = shredder
+                root_fen = fen_text
+                notes.append(note)
             try:
-                start = from_fen(cmd.fen)
+                start = from_fen(fen_text)
             except FenError as exc:
+                fields = fen_text.split()
+                if len(fields) > 2 and any(ch not in "KQkq-" and ch.lower() in "abcdefgh" for ch in fields[2]):
+                    return (f"FEN {cmd.fen!r}: {exc} (Shredder file letters are read only for the "
+                            "standard a/h rooks with the king on e1/e8; Chess960 is not supported)")
                 return f"FEN {cmd.fen!r}: {exc}"
             status = start.status()
             if status != Status.VALID:
@@ -1652,7 +1724,7 @@ class Engine:
                 if status & Status.BAD_CASTLING_RIGHTS:
                     # The FEN's own field; `fen()` already prints the cleaned
                     # rights, which the re-parse below makes the stored ones.
-                    sent = cmd.fen.split()
+                    sent = fen_text.split()
                     before = sent[2] if len(sent) > 2 else "?"
                     notes.append(
                         f"normalised castling rights {before} -> {fields[2]} "
@@ -1675,7 +1747,10 @@ class Engine:
                         notes.append(f"normalised en-passant square {square} is impossible -> none")
                         fields[3] = "-"
                 root_fen = " ".join(fields)
-                start = from_fen(root_fen)
+                try:
+                    start = from_fen(root_fen)
+                except FenError as exc:  # never seen: it re-reads `fen()`'s own output
+                    return f"FEN {cmd.fen!r} could not be normalised: {exc}"
                 status = start.status()
                 hard = status & ~tolerable
                 if hard:
@@ -5487,7 +5562,7 @@ def _validate_moves(
         played = _castling_as_two_square_move(position, uci)
         try:
             position.push(played)
-        except (MalformedMoveError, IllegalMoveError):
+        except (MalformedMoveError, IllegalMoveError, PositionError):
             return f"move {ply} {uci!r} is illegal in {position.fen()}"
         mv = chess.Move.from_uci(played)
         board.push(mv)

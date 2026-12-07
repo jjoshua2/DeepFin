@@ -611,6 +611,125 @@
    "fen": null,
    "fen_raw": null,
    "parsed": []
+  },
+  {
+   "line": "position fen r3k2r/8/8/8/8/8/8/R3K2R w KK - 0 1",
+   "accepted": true,
+   "message": null,
+   "root_fen": "r3k2r/8/8/8/8/8/8/R3K2R w KK - 0 1",
+   "notes": [],
+   "tolerated": false,
+   "fen": "r3k2r/8/8/8/8/8/8/R3K2R w K - 0 1",
+   "fen_raw": "r3k2r/8/8/8/8/8/8/R3K2R w K - 0 1",
+   "parsed": []
+  },
+  {
+   "line": "position fen r3k2r/8/8/8/8/8/8/R3K2R w HK - 0 1",
+   "accepted": true,
+   "message": null,
+   "root_fen": "r3k2r/8/8/8/8/8/8/R3K2R w HK - 0 1",
+   "notes": [],
+   "tolerated": false,
+   "fen": "r3k2r/8/8/8/8/8/8/R3K2R w K - 0 1",
+   "fen_raw": "r3k2r/8/8/8/8/8/8/R3K2R w K - 0 1",
+   "parsed": []
+  },
+  {
+   "line": "position fen r3k2r/8/8/8/8/8/8/R3K2R w HAha - 0 1 moves e1g1 e8c8",
+   "accepted": true,
+   "message": null,
+   "root_fen": "r3k2r/8/8/8/8/8/8/R3K2R w HAha - 0 1",
+   "notes": [],
+   "tolerated": false,
+   "fen": "2kr3r/8/8/8/8/8/8/R4RK1 w - - 2 2",
+   "fen_raw": "2kr3r/8/8/8/8/8/8/R4RK1 w - - 2 2",
+   "parsed": [
+    "e1g1",
+    "e8c8"
+   ]
+  },
+  {
+   "line": "position fen r3k2r/8/8/8/8/8/8/R3K2R w AHah - 0 1",
+   "accepted": true,
+   "message": null,
+   "root_fen": "r3k2r/8/8/8/8/8/8/R3K2R w AHah - 0 1",
+   "notes": [],
+   "tolerated": false,
+   "fen": "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1",
+   "fen_raw": "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1",
+   "parsed": []
+  },
+  {
+   "line": "position fen r3k2r/8/8/8/8/8/8/R3K2R b Hk - 0 1 moves e8g8",
+   "accepted": true,
+   "message": null,
+   "root_fen": "r3k2r/8/8/8/8/8/8/R3K2R b Hk - 0 1",
+   "notes": [],
+   "tolerated": false,
+   "fen": "r4rk1/8/8/8/8/8/8/R3K2R w K - 1 2",
+   "fen_raw": "r4rk1/8/8/8/8/8/8/R3K2R w K - 1 2",
+   "parsed": [
+    "e8g8"
+   ]
+  },
+  {
+   "line": "position fen r3k2r/8/8/8/8/8/8/1R2K2R w HAha - 0 1",
+   "accepted": true,
+   "message": null,
+   "root_fen": "r3k2r/8/8/8/8/8/8/1R2K2R w Kkq - 0 1",
+   "notes": [
+    "normalised castling rights HAha -> Kkq (a right without its king/rook on the home square)"
+   ],
+   "tolerated": false,
+   "fen": "r3k2r/8/8/8/8/8/8/1R2K2R w Kkq - 0 1",
+   "fen_raw": "r3k2r/8/8/8/8/8/8/1R2K2R w Kkq - 0 1",
+   "parsed": []
+  },
+  {
+   "line": "position fen r3k2r/8/8/8/8/8/8/R3K2R w Bb - 0 1",
+   "accepted": true,
+   "message": null,
+   "root_fen": "r3k2r/8/8/8/8/8/8/R3K2R w - - 0 1",
+   "notes": [
+    "normalised castling rights Bb -> - (a right without its king/rook on the home square)"
+   ],
+   "tolerated": false,
+   "fen": "r3k2r/8/8/8/8/8/8/R3K2R w - - 0 1",
+   "fen_raw": "r3k2r/8/8/8/8/8/8/R3K2R w - - 0 1",
+   "parsed": []
+  },
+  {
+   "line": "position fen 4k3/8/8/8/8/8/8/4K2R w K - \u0663 1",
+   "accepted": true,
+   "message": null,
+   "root_fen": "4k3/8/8/8/8/8/8/4K2R w K - \u0663 1",
+   "notes": [],
+   "tolerated": false,
+   "fen": "4k3/8/8/8/8/8/8/4K2R w K - 3 1",
+   "fen_raw": "4k3/8/8/8/8/8/8/4K2R w K - 3 1",
+   "parsed": []
+  },
+  {
+   "line": "position fen r3k2r/8/8/8/8/8/8/R3\u212a2R w - - 0 1",
+   "accepted": true,
+   "message": null,
+   "root_fen": "r3k2r/8/8/8/8/8/8/R3\u212a2R w - - 0 1",
+   "notes": [],
+   "tolerated": false,
+   "fen": "r3k2r/8/8/8/8/8/8/R3K2R w - - 0 1",
+   "fen_raw": "r3k2r/8/8/8/8/8/8/R3K2R w - - 0 1",
+   "parsed": []
+  },
+  {
+   "line": "position fen r3k3/8/8/3p4/4k2P/6q1/8/R3K2R b - h3 1 0",
+   "accepted": false,
+   "message": "FEN 'r3k3/8/8/3p4/4k2P/6q1/8/R3K2R b - h3 1 0' is not a legal position: too many kings, opposite check",
+   "root_fen": null,
+   "notes": [],
+   "tolerated": false,
+   "fen": null,
+   "fen_raw": null,
+   "parsed": []
   }
  ]
 }

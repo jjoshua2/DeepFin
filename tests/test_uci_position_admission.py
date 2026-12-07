@@ -26,7 +26,7 @@ from unittest.mock import MagicMock
 import chess
 import pytest
 
-from chess_anti_engine.position import Status
+from chess_anti_engine.position import Position, Status
 from chess_anti_engine.uci.engine import Engine, _status_names, _ValidatedPosition
 from chess_anti_engine.uci.protocol import CmdPosition, parse_command
 
@@ -36,15 +36,38 @@ _GOLDEN = json.loads(
 
 _KING_TAKES_ROOK = {"e1h1": "e1g1", "e1a1": "e1c1", "e8h8": "e8g8", "e8a8": "e8c8"}
 
-# FENs python-chess read loosely (it took `+1` as 1, `1_0` as 10, `QK` as KQ)
-# that admission now refuses, naming the reason, instead of answering for a
-# position the GUI may not have meant.
+_SHREDDER_HINT = "Chess960 is not supported"
+_CASTLING_ORDER = "castling field must be '-' or a subsequence of 'KQkq' in that order"
+
+# FENs python-chess read loosely that admission now refuses, naming the
+# reason, instead of answering for a position the GUI may not have meant:
+# python-chess took `+1` as 1, `1_0` as 10, `\u0663` (ARABIC-INDIC THREE) as 3,
+# `QK` and `KK` as K(Q), `HK` as K, an `A` with no rook on a1 or a `Bb` as
+# nothing, and the KELVIN SIGN as a king.
 _REFUSED_BY_DESIGN = {
     "4k3/8/8/8/8/8/8/4K2R w K - +1 1": "halfmove clock must be a non-negative decimal integer, got '+1'",
     "4k3/8/8/8/8/8/8/4K2R w K - 1_0 1": "halfmove clock must be a non-negative decimal integer, got '1_0'",
-    "r3k2r/8/8/8/8/8/8/R3K2R w QK - 0 1": "castling field must be '-' or a subsequence of 'KQkq' in that order",
+    "4k3/8/8/8/8/8/8/4K2R w K - \u0663 1": "halfmove clock must be a non-negative decimal integer",
+    "r3k2r/8/8/8/8/8/8/R3K2R w QK - 0 1": _CASTLING_ORDER,
+    "r3k2r/8/8/8/8/8/8/R3K2R w KK - 0 1": _CASTLING_ORDER,
+    "r3k2r/8/8/8/8/8/8/R3K2R w HK - 0 1": _SHREDDER_HINT,
+    "r3k2r/8/8/8/8/8/8/1R2K2R w HAha - 0 1": _SHREDDER_HINT,
+    "r3k2r/8/8/8/8/8/8/R3K2R w Bb - 0 1": _SHREDDER_HINT,
     "4k3/8/8/8/8/8/8/4K~2R w K - 0 1": "'~' is not a piece letter",
+    "r3k2r/8/8/8/8/8/8/R3\u212a2R w - - 0 1": "is not a piece letter",
 }
+
+# Shredder letters naming the standard rooks: played as KQkq (the root FEN
+# the tree and planes rebuild from carries KQkq, and a note says so).
+_SHREDDER_NORMALISED = {
+    "r3k2r/8/8/8/8/8/8/R3K2R w HAha - 0 1": "KQkq",
+    "r3k2r/8/8/8/8/8/8/R3K2R w AHah - 0 1": "KQkq",
+    "r3k2r/8/8/8/8/8/8/R3K2R b Hk - 0 1": "Kk",
+}
+
+# `Position.status()` computes no check flag without exactly one king per side
+# (slice 1's documented divergence), so such a rejection no longer lists them.
+_CHECK_FLAG_NAMES = (", opposite check", ", too many checkers", ", impossible check")
 
 
 def _cmd(line: str) -> CmdPosition:
@@ -68,6 +91,11 @@ def _fen_of(line: str) -> str | None:
     return cmd.fen
 
 
+def _kings_per_side(fen: str) -> tuple[int, int]:
+    placement = fen.split()[0]
+    return placement.count("K"), placement.count("k")
+
+
 @pytest.mark.parametrize("before", _GOLDEN, ids=[row["line"][9:60] for row in _GOLDEN])
 def test_admission_matches_the_python_chess_engine_except_where_stated(before: dict[str, object]) -> None:
     line = str(before["line"])
@@ -88,15 +116,31 @@ def test_admission_matches_the_python_chess_engine_except_where_stated(before: d
     parsed = before["parsed"]
     assert isinstance(parsed, list)
     expected = dict(before, parsed=[_KING_TAKES_ROOK.get(m, m) for m in parsed])
+    if fen in _SHREDDER_NORMALISED:
+        fields = fen.split()
+        field, fields[2] = fields[2], _SHREDDER_NORMALISED[fen]
+        expected["root_fen"] = " ".join(fields)
+        notes = before["notes"]
+        assert isinstance(notes, list)
+        expected["notes"] = [f"normalised Shredder castling field {field} -> {fields[2]}", *notes]
+    if isinstance(message, str) and fen is not None and _kings_per_side(fen) != (1, 1):
+        for name in _CHECK_FLAG_NAMES:
+            message = message.replace(name, "")
+        expected["message"] = message
     assert now == expected
 
 
 def test_the_golden_table_covers_each_stated_difference() -> None:
     """The exceptions above are each exercised, so none of them is dead."""
-    lines = [str(row["line"]) for row in _GOLDEN]
-    assert {fen for fen in map(_fen_of, lines) if fen in _REFUSED_BY_DESIGN} == set(_REFUSED_BY_DESIGN)
+    fens = [_fen_of(str(row["line"])) for row in _GOLDEN]
+    assert {fen for fen in fens if fen in _REFUSED_BY_DESIGN} == set(_REFUSED_BY_DESIGN)
+    assert {fen for fen in fens if fen in _SHREDDER_NORMALISED} == set(_SHREDDER_NORMALISED)
     normalised = {m for row in _GOLDEN if row["accepted"] for m in row["parsed"]} & set(_KING_TAKES_ROOK)
     assert normalised == set(_KING_TAKES_ROOK)
+    dropped = [row for row in _GOLDEN if isinstance(row["message"], str)
+               and any(name in row["message"] for name in _CHECK_FLAG_NAMES)
+               and _kings_per_side(str(_fen_of(str(row["line"])))) != (1, 1)]
+    assert dropped, "no golden row exercises the dropped check flags"
 
 
 # ── king-takes-rook castling ────────────────────────────────────────────────
@@ -292,3 +336,172 @@ def test_a_rejected_extension_leaves_the_cached_prefix_as_it_was() -> None:
         assert again.board.fen() == full.board.fen()
         assert [m.uci() for m in again.board.move_stack] == [m.uci() for m in full.board.move_stack]
         assert again.position.move_history() == full.position.move_history()
+
+
+# ── refusals always set the position error ─────────────────────────────────
+
+
+@pytest.mark.parametrize("field", ["halfmove", "fullmove"])
+def test_a_counter_past_the_int_string_limit_is_refused_and_go_answers_0000(
+    field: str, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Codex P2 on #1841: 5,000 digits made `int()` raise a plain ValueError
+    that escaped admission, so `_position_error` stayed unset and the next
+    `go` searched the PREVIOUS position. As on main, the command is refused and
+    the `go` after it answers `bestmove 0000` without searching."""
+    from tests.test_uci_time_forfeits import _mock_worker
+
+    from chess_anti_engine.uci.engine import EngineOptions
+
+    digits = "1" * 5000
+    counters = f"{digits} 1" if field == "halfmove" else f"0 {digits}"
+    worker = _mock_worker()
+    engine = Engine(worker, options=EngineOptions())
+    try:
+        engine.dispatch(parse_command("position startpos moves e2e4"))
+        capsys.readouterr()
+        engine.dispatch(parse_command(f"position fen 4k3/8/8/8/8/8/8/4K2R w K - {counters}"))
+        out = capsys.readouterr().out
+        assert out.startswith("info string position: rejected (FEN ")
+        assert "has 5000 digits, more than 4300" in out
+        assert "error handling" not in out
+        assert engine._position_error is not None
+        assert engine._position.move_history() == ["e2e4"]  # kept, and flagged
+        engine.dispatch(parse_command("go nodes 1"))
+        out = capsys.readouterr().out
+        assert "go refused: the last position command was rejected" in out
+        assert out.strip().splitlines()[-1] == "bestmove 0000"
+        worker.run.assert_not_called()
+    finally:
+        engine.close()
+
+
+def _garbage(rng: random.Random) -> tuple[str, tuple[str, ...]]:
+    """A FEN-ish string and move list: valid FENs mangled character by
+    character, odd field counts, long and non-ASCII counters, random castling
+    and en-passant fields, and random move tokens."""
+    alphabet = "pnbrqkPNBRQK12345678/ -wbKQkqabcdefghAH0123456789~+_@#K٣é\t"
+    base = rng.choice([chess.STARTING_FEN, *[s for s in _STARTS if s is not None]])
+    chars = list(base)
+    for _ in range(rng.randint(0, 6)):
+        i = rng.randrange(len(chars) + 1)
+        op = rng.random()
+        if op < 0.4 and chars:
+            chars[min(i, len(chars) - 1)] = rng.choice(alphabet)
+        elif op < 0.7:
+            chars.insert(i, rng.choice(alphabet))
+        elif chars:
+            del chars[min(i, len(chars) - 1)]
+    fen = "".join(chars)
+    fields = fen.split()
+    roll = rng.random()
+    if roll < 0.1 and len(fields) >= 4:
+        fields[rng.choice([4, 5]) if len(fields) >= 6 else -1] = rng.choice(["9" * rng.choice([4299, 4301, 6000]), "٣", "-0", "1e3"])
+    elif roll < 0.2 and len(fields) >= 3:
+        fields[2] = "".join(rng.choice("KQkqHAhaBbXx-") for _ in range(rng.randint(1, 6)))
+    elif roll < 0.3 and len(fields) >= 4:
+        fields[3] = rng.choice(["e3", "e6", "a9", "z1", "-", "--", "e"])
+    fen = " ".join(fields[:rng.choice([1, 2, 4, 6, 7])]) if rng.random() < 0.15 else " ".join(fields)
+    tokens = ["e2e4", "e7e5", "g1f3", "e1h1", "e1g1", "0000", "P@e4", "e7e8k", "a7a8q", "zz11",
+              "e2e2", "e2", "K1e2", "e1e2e3", "", "a1a8", "h7h8n"]
+    moves = tuple(rng.choice(tokens) for _ in range(rng.randint(0, 5)))
+    return fen, moves
+
+
+def test_admission_answers_garbage_with_a_refusal_never_an_exception() -> None:
+    """Whatever arrives, `_validate_position` returns a validated position or
+    the reason it refuses -- through the full path and the prefix path."""
+    rng = random.Random("slice2-garbage")
+    prefix = Engine._validate_position(_cmd("position startpos moves e2e4 e7e5"))
+    assert isinstance(prefix, _ValidatedPosition)
+    accepted = refused = 0
+    for _ in range(3000):
+        fen, moves = _garbage(rng)
+        for cmd in (CmdPosition(fen=fen, moves=moves), CmdPosition(fen=None, moves=("e2e4", "e7e5", *moves))):
+            v = Engine._validate_position(cmd, prefix=prefix)
+            assert isinstance(v, (str, _ValidatedPosition)), (cmd, v)
+            if isinstance(v, str):
+                refused += 1
+            else:
+                accepted += 1
+                assert v.board.fen() == v.position.fen(), cmd
+        assert [m.uci() for m in prefix.board.move_stack] == ["e2e4", "e7e5"] or len(
+            prefix.board.move_stack) > 2  # popped back, or taken over by an accepted extension
+        if len(prefix.board.move_stack) != len(prefix.moves):
+            prefix = Engine._validate_position(_cmd("position startpos moves e2e4 e7e5"))
+            assert isinstance(prefix, _ValidatedPosition)
+    assert accepted > 300, accepted
+    assert refused > 1500, refused
+
+
+def test_an_exception_during_an_extension_is_refused_and_leaves_the_pair_consistent(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The reviewer's injection: one exception between the projection's push
+    and the return. The command is refused (so a `go` answers 0000), the
+    cached projection is popped back, and re-sending the accepted line
+    installs a projection holding exactly the position's moves."""
+    from chess_anti_engine.uci import engine as engine_module
+
+    engine = Engine(worker=MagicMock())
+    engine._handle_position(_cmd("position startpos moves e2e4 e7e5"))
+    real = engine_module._king_count_reason
+    calls = [0]
+
+    def fail_once(position: Position) -> str | None:
+        calls[0] += 1
+        if calls[0] == 1:
+            raise RuntimeError("injected")
+        return real(position)
+
+    monkeypatch.setattr(engine_module, "_king_count_reason", fail_once)
+    capsys.readouterr()
+    engine._handle_position(_cmd("position startpos moves e2e4 e7e5 g1f3"))
+    out = capsys.readouterr().out
+    assert "position: rejected (internal error while validating it (RuntimeError: injected))" in out
+    assert engine._position_error is not None
+    last = engine._last_validated
+    assert last is not None
+    assert [m.uci() for m in last.board.move_stack] == ["e2e4", "e7e5"]
+    engine._handle_position(_cmd("position startpos moves e2e4 e7e5"))
+    assert engine._position_error is None
+    assert engine._position.move_history() == ["e2e4", "e7e5"]
+    assert [m.uci() for m in engine._board.move_stack] == ["e2e4", "e7e5"]
+    assert [m.uci() for m in engine._pending_moves] == ["e2e4", "e7e5"]
+
+
+def test_an_identical_command_never_hands_out_a_projection_ahead_of_its_position() -> None:
+    """Defence in depth: a cached prefix whose projection holds more moves
+    than it validated is not returned for an identical command."""
+    first = Engine._validate_position(_cmd("position startpos moves e2e4 e7e5"))
+    assert isinstance(first, _ValidatedPosition)
+    first.board.push(chess.Move.from_uci("g1f3"))  # as if an extension had raised mid-way
+    again = Engine._validate_position(_cmd("position startpos moves e2e4 e7e5"), prefix=first)
+    assert isinstance(again, _ValidatedPosition)
+    assert again is not first
+    assert [m.uci() for m in again.board.move_stack] == ["e2e4", "e7e5"]
+    assert again.position.move_history() == ["e2e4", "e7e5"]
+
+
+# ── Shredder castling letters ──────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(("field", "expected"), [("HAha", "KQkq"), ("AHah", "KQkq"), ("Ha", "Kq"), ("Ah", "Qk")])
+def test_shredder_letters_for_the_standard_rooks_are_played_as_kqkq(field: str, expected: str) -> None:
+    fen = f"r3k2r/8/8/8/8/8/8/R3K2R w {field} - 0 1"
+    board = chess.Board(fen)  # python-chess's reading, the behaviour kept
+    v = Engine._validate_position(CmdPosition(fen=fen, moves=()))
+    assert isinstance(v, _ValidatedPosition)
+    assert v.position.fen().split()[2] == expected == board.castling_xfen()
+    assert v.root_fen == f"r3k2r/8/8/8/8/8/8/R3K2R w {expected} - 0 1"
+    assert v.notes == (f"normalised Shredder castling field {field} -> {expected}",)
+    assert set(v.position.legal_moves()) == {m.uci() for m in board.legal_moves}
+
+
+@pytest.mark.parametrize("field", ["hA", "HAhaH", "HH", "Hb", "HAhb"])
+def test_other_shredder_fields_stay_refused_naming_chess960(field: str) -> None:
+    fen = f"r3k2r/8/8/8/8/8/8/R3K2R w {field} - 0 1"
+    v = Engine._validate_position(CmdPosition(fen=fen, moves=()))
+    assert isinstance(v, str)
+    assert v.startswith(f"FEN {fen!r}: castling field must be")
+    assert v.endswith("Chess960 is not supported)")
