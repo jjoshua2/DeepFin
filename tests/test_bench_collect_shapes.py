@@ -3,8 +3,10 @@ from __future__ import annotations
 import argparse
 import json
 import shlex
+import signal
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import chess
@@ -87,15 +89,16 @@ def test_rates_use_only_batches_from_completed_steps(tmp_path: Path) -> None:
     processes = [{"proc": 0, "pid": 100, "through": 3.0, "finished": 15.0, "plies": 20, "simulations": 130},
                  {"proc": 1, "pid": 101, "through": 8.0, "finished": 13.0, "plies": 30, "simulations": 170},
                  {"proc": 2, "pid": 102, "through": None, "finished": 14.0, "plies": 0, "simulations": 0}]
-    rates = bench.collect_rates({"started": 1.0, "procs": processes}, trace, 10.0)
-    assert rates["gpu_evals_per_s"] == 40
-    assert rates["live_gpu_evals_per_s"] == 36
-    assert rates["gpu_forwards_per_s"] == 0.3
-    assert rates["mean_eval_batch_size"] == pytest.approx(400 / 3)
+    rates = bench.collect_rates({"started": 1.0, "deadline": 11.0, "procs": processes}, trace)
+    assert rates["workers_measured"] == 2
+    assert rates["padded_forward_rows_per_s"] == 49.4
+    assert rates["live_evaluated_rows_per_s"] == pytest.approx(100 / 2 + 260 / 7)
+    assert rates["gpu_forwards_per_s"] == 0.6
+    assert rates["mean_eval_batch_size"] == pytest.approx(494 / 6)
     assert rates["mean_evaluator_request_size"] == 200
     assert rates["finish_order"] == [1, 2, 0]
-    assert rates["plies_per_s"] == 5
-    assert rates["simulations_per_s"] == 30
+    assert rates["plies_per_s"] == pytest.approx(20 / 2 + 30 / 7)
+    assert rates["simulations_per_s"] == pytest.approx(130 / 2 + 170 / 7)
 
 
 def test_shared_rates_attribute_requests_to_worker_and_clip_owner_busy_time(tmp_path: Path) -> None:
@@ -107,9 +110,9 @@ def test_shared_rates_attribute_requests_to_worker_and_clip_owner_busy_time(tmp_
     procs = [{"proc": p, "pid": 10 + p, "through": cutoff, "finished": 6, "plies": 1, "simulations": 5}
              for p, cutoff in [(0, 2.5), (1, 3.5)]]
     rates = bench.collect_rates({"started": 1.0, "deadline": 5.0, "procs": procs,
-                                 "shared_owner": {"requests": str(trace)}}, tmp_path / "unused", 4.0)
-    assert rates["gpu_evals_per_s"] == 4
-    assert rates["live_gpu_evals_per_s"] == 3
+                                 "shared_owner": {"requests": str(trace)}}, tmp_path / "unused")
+    assert rates["padded_forward_rows_per_s"] == 4
+    assert rates["live_evaluated_rows_per_s"] == pytest.approx(6 / 1.5 + 6 / 2.5)
     assert rates["gpu_forwards_per_s"] == 1
     assert rates["owner_busy_fraction"] == 0.75
     assert rates["mean_request_wait_seconds"] == 0.75
@@ -127,11 +130,12 @@ def test_coalesced_rates_count_batch_spans_once(tmp_path: Path) -> None:
     processes = [{"proc": p, "since": since, "through": 4.5, "finished": 5.0, "plies": 1, "simulations": 5}
                  for p, since in enumerate((3.25, 4.25))]
     rates = bench.collect_rates({"started": 2.0, "deadline": 6.0, "procs": processes,
-                                 "shared_owner": {"requests": str(trace)}}, tmp_path / "unused", 4.0)
+                                 "shared_owner": {"requests": str(trace)}}, tmp_path / "unused")
     assert rates["owner_busy_fraction"] == 1.5 / 4
     assert rates["gpu_forwards_per_s"] == 3 / 4
     assert rates["mean_eval_batch_size"] == 16
-    assert rates["live_gpu_evals_per_s"] == 2
+    assert rates["live_evaluated_rows_per_s"] == 8 / 1.25
+    assert rates["padded_forward_rows_per_s"] == 48 / 4
     assert rates["owner_batches_timed"] == 1
     assert rates["owner_graph_captures_timed"] == 2
     assert rates["owner_mean_spans_seconds"] == {"sync": 0.75, "copy_out": 0.125, "service": 1.0}
@@ -178,3 +182,48 @@ def test_deadline_keeps_complete_step_counts_without_sealing(tmp_path: Path, mon
     assert not (output / "procs/00/done.json").exists()
     assert (output / "procs/00/benchmark.json").exists()
     assert len((output / "procs/00/journal.jsonl").read_text().splitlines()) == 2
+
+
+@pytest.mark.parametrize("stop", ["deadline", "sigterm"])
+def test_cell_writes_summary_when_stopped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stop: str) -> None:
+    # Use a mock cell environment and backend. The process still has CUDA hidden.
+    monkeypatch.setattr(bench, "os", SimpleNamespace(environ={}))
+    monkeypatch.setattr(bench, "settings_from_run", Mock())
+    monkeypatch.setattr(bench.sys, "path", list(bench.sys.path))
+    monkeypatch.setattr(bench.sys, "dont_write_bytecode", True)
+    config = tmp_path / "run_config.json"
+    config.write_text('{"settings": {}}')
+    out = tmp_path / "cell"
+    trace = out / "evals.jsonl"
+
+    def finish(**kwargs: Path) -> dict[str, object]:
+        record = kwargs["gen_dir"] / "procs/00/benchmark.json"
+        record.parent.mkdir(parents=True)
+        worker = {"proc": 0, "pid": 123, "finished": 4, "since": 1, "through": 2, "plies": 1,
+                  "simulations": 5, "active_seconds": 3, "first_step": 1, "deadline_reached": stop == "deadline"}
+        record.write_text(json.dumps(worker))
+        trace.write_text('{"pid":123,"t":1.5,"call_rows":8,"live_rows":5,"chunks":1}\n')
+        if stop == "sigterm":
+            signal.raise_signal(signal.SIGTERM)
+        return {"started": 1, "deadline": 3, "procs": [worker]}
+
+    monkeypatch.setattr(collect, "collect_generation", finish)
+    args = ["--cell", "6x128c", "--checkpoint", "unused.pt", "--openings-dir", str(tmp_path),
+            "--output-dir", str(out), "--run-config", str(config), "--seconds", "2"]
+    previous = signal.getsignal(signal.SIGTERM)
+    if stop == "sigterm":
+        with pytest.raises(SystemExit, match="143"):
+            bench.main(args)
+    else:
+        assert bench.main(args) == 0
+    assert signal.getsignal(signal.SIGTERM) == previous
+    summary = json.loads((out / "summary.json").read_text())
+    assert summary["trace_files"] == [str(trace)]
+    if stop == "sigterm":
+        assert summary["status"] == "terminated"
+        assert summary["live_evaluated_rows_per_s"] is None
+        assert summary["worker_record_files"] == [str(out / "gen_0001/collect/procs/00/benchmark.json")]
+    else:
+        assert summary["status"] == "complete"
+        assert summary["live_evaluated_rows_per_s"] == 5
+        assert summary["padded_forward_rows_per_s"] == 4

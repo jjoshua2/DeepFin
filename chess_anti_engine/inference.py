@@ -1188,8 +1188,14 @@ class DirectGPUEvaluator(LocalModelEvaluator):
         """Dense collect owner only. One caller, one stream, one completed receipt.
 
         Queue each chunk's readback before replaying the next graph. This
-        avoids assembling a temporary full-batch output on the GPU.
+        avoids assembling a temporary full-batch output on the GPU. The
+        owner uses this entry exclusively, so its side stream has no work.
         """
+        assert not self._pad_to_buckets, "collect owner cannot use a compiled bucket-padding evaluator"
+        assert self._use_cuda, "collect owner requires a CUDA evaluator"
+        assert self._n_slots == 1, "collect owner requires a single-slot evaluator"
+        if not 0 < rows <= self._max_batch:
+            raise ValueError(f"collect batch {rows} outside capacity 1..{self._max_batch}")
         ensure_usable(self)
         self._forward_rows(rows, "sync", live_rows)
         spans = self._chunk_spans(rows) or ((0, rows),)

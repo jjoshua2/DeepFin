@@ -306,7 +306,9 @@ def test_every_public_evaluate_entry_point_honours_the_bound() -> None:
         "evaluate_legal_bf16": lambda: ev.evaluate_legal_bf16(x, flat, counts),
     }
     public = {n for n in dir(DirectGPUEvaluator) if n.startswith("evaluate") and callable(getattr(DirectGPUEvaluator, n))}
-    assert public == set(calls), f"entry points without a chunking decision: {public ^ set(calls)}"
+    # The collect-owner entry is CUDA-only. The graph chunk test below exercises its bound.
+    checked = set(calls) | {"evaluate_collect_inplace"}
+    assert public == checked, f"entry points without a chunking decision: {public ^ checked}"
     for name, call in calls.items():
         before = ev.forward_chunk_stats["chunked_forwards"]
         rec = _ForwardRows(model)
@@ -324,6 +326,12 @@ def test_every_public_evaluate_entry_point_honours_the_bound() -> None:
     for got, want in zip(ev.evaluate_encoded_with_volatility(x), plain.evaluate_encoded_with_volatility(x)):
         assert got.shape == want.shape
         np.testing.assert_allclose(got, want, atol=1e-4)
+
+
+def test_collect_owner_entry_refuses_bucket_padding() -> None:
+    ev = DirectGPUEvaluator(_model(), device="cpu", pad_to_compiled_buckets=True)
+    with pytest.raises(AssertionError, match="compiled bucket-padding evaluator"):
+        ev.evaluate_collect_inplace(1, live_rows=1, timings=None)
 
 
 def test_chunks_slice_the_relations_input_with_their_rows() -> None:
@@ -524,6 +532,13 @@ def test_cuda_graph_chunks_replay_and_match_one_eager_forward_within_bf16_roundi
     d_wdl = float(np.abs(wdl - wdl1).max())
     tol_wdl = 2 * _bf16_ulp(float(np.abs(wdl1).max()))
     assert d_wdl <= tol_wdl, (d_wdl, tol_wdl)
+
+    owner = DirectGPUEvaluator(model, device="cuda", max_batch=CUDA_ROWS, legal_bf16=False, cuda_graphs=True)
+    owner.get_input_buffer(CUDA_ROWS)[:] = x
+    owner_pol, owner_wdl = owner.evaluate_collect_inplace(CUDA_ROWS, live_rows=CUDA_ROWS, timings=None)
+    assert owner.forward_chunk_stats == {"chunked_forwards": 1, "forward_chunks": 6}
+    np.testing.assert_array_equal(owner_pol, pol)
+    np.testing.assert_array_equal(owner_wdl, wdl)
 
 
 @needs_cuda

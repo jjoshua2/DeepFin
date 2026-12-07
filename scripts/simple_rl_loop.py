@@ -678,8 +678,6 @@ def cmd_stage(a: argparse.Namespace) -> int:
     if a.command == "collect":
         init_run(run_dir, init_checkpoint=a.init_checkpoint, random_init=a.random_init,
                  model_config=a.model_config, arch_from=a.arch_from, seed=a.seed)
-        if a.collect_evaluator == "shared" and not (run_dir / RUN_CONFIG).exists():
-            check_run_config(a, run_dir)
     {"collect": do_collect, "train": do_train, "evaluate": do_evaluate}[a.command](a, run_dir, a.generation)
     return tripwire_exit(a, run_dir) if a.command == "evaluate" else 0
 

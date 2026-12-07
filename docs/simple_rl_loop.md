@@ -686,12 +686,12 @@ uses the per-process path's leaf cap, precision, graph settings and chunk
 size. The collect VRAM check charges one evaluator. Host shared
 memory still scales with the number of workers and their leaf capacity.
 
-The mode is pinned in `run_config.json`. Existing run configs without it
-resume at `per-process`, the default for new runs. An unsealed collect also
-pins shared mode in its plan. A dead owner aborts the collect with
-`SharedEvaluatorOwnerDied`; the committed game prefix and move journal are
-available on resume. PAUSE holds the workers at step boundaries and STOP
-drains their in-flight games.
+`run` pins the mode in `run_config.json`. Existing run configs without it
+resume at `per-process`, the default for new runs. A standalone `collect` in
+an unpinned directory records shared mode in its collect plan. If the owner
+dies, collect raises `SharedEvaluatorOwnerDied` and keeps the committed game
+prefix and move journal for resume. PAUSE holds the workers at step
+boundaries and STOP drains their in-flight games.
 
 Opt into coalescing with `--collect-coalesce-rows auto` or a positive row
 limit. `auto` uses the largest forward-chunk multiple within the evaluator
@@ -701,8 +701,9 @@ Each worker receives its own results in row order after its last slice has
 been copied back. `--collect-coalesce-wait-ms` defaults to 1 ms and sets
 how long the oldest pending request can wait for company. Use 0 to gather
 only requests already readable at dispatch. Queue time behind active
-batches can exceed this setting. Both flags are pinned in the run config
-and coalesced collect plan. `--collect-coalesce-rows 0` disables coalescing.
+batches can exceed this setting. `run` pins both flags in the run config,
+and collect records them in its coalesced plan. `--collect-coalesce-rows 0`
+disables coalescing.
 
 CUDA coalescing fills forward chunks and rounds the last partial chunk up
 using the existing shape buckets, within the configured row limit. Changing
@@ -720,20 +721,34 @@ CPU tests compare every stored array, game ID, shard boundary and journal
 across modes, including a matched worker kill and resume. Manifest output
 hashes also match when the test fixes shard timestamps.
 
-Measured 2026-12-07 on an RTX 5090 with the `s256x8` checkpoint family, CUDA
-graphs and 512-row forward chunks, the forward-only rate was 54.8k
-evaluations/s. The existing collector delivered about 12.5k simulations/s
-with six CUDA contexts (23% of the forward-only rate) and about 10k with one
-worker. `bench_collect_shapes.py` adds `6x128s`, `8x128s`, `12x128s` and
-`6x256s` to measure the shared path. The `6x128c`, `8x128c`, `12x128c`,
-`16x128c` and `12x64c` cells use automatic coalescing. With
-`--warmup-seconds`, each worker starts counting at its first completed
-step at or after the warm-up boundary. The summary reports owner spans per
-batch and queue time per request. Forward and readback enqueue spans are
-host time. The sync span includes outstanding device work and host wake-up.
-The graph capture count helps identify late captures in the timed window.
-A single cell writes directly into its new `--output-dir`. A suite writes
-one subdirectory per cell under its new `--output-dir`.
+Compare collect modes using live evaluated rows per second
+(`live_evaluated_rows_per_s`), excluding bucket padding. The benchmark also
+reports `simulations_per_s` and `padded_forward_rows_per_s`. The latter counts
+all forwarded rows, including padding, over the cell's measurement window.
+The forward-only pilot on 2026-12-07 reached 54.8k live evaluated rows per
+second on an RTX 5090 with `s256x8`, CUDA graphs and 512-row forward chunks.
+The collect pilot measured about 12.5k simulations per second with six
+CUDA contexts and about 10k with one worker.
+
+`bench_collect_shapes.py` includes `6x128` for per-process collect and
+`6x128s` for the same shape with a shared owner. Cells ending in `c`, such as
+`6x128c`, use automatic coalescing. With `--warmup-seconds`, each worker starts
+counting at its first completed step at or after the warm-up boundary.
+Completed-step rates sum each worker's counts divided by its actual timed
+seconds, up to its last completed step before the deadline. The summary reports
+owner spans per batch and queue time per request. Forward and readback enqueue
+spans are host time. The sync span includes outstanding device work and host
+wake-up. The graph capture count identifies late captures in the timed window.
+
+A single cell writes directly into its new `--output-dir`. A suite writes one
+subdirectory per cell. Budget startup before the worker timer, plus
+`--warmup-seconds` for worker spawn, model load and graph capture, plus the
+`--seconds` measurement window. Leave extra time for the last search step,
+worker shutdown and summary writing. For example, a 30 s warm-up and a 60 s
+window already need 90 s before adding startup and cleanup. At the measurement
+deadline the cell writes `summary.json` after workers finish. On SIGTERM it
+writes a terminated summary with paths to any available traces and worker
+records. Give SIGTERM time to finish cleanup before a forced kill.
 
 ## Forward chunking (`--eval-chunk-rows`)
 

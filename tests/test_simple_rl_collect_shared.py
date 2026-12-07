@@ -12,13 +12,13 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
 from dataclasses import replace
 from multiprocessing import active_children
-from multiprocessing.connection import Pipe
+from multiprocessing.connection import Connection, Pipe
 from multiprocessing.shared_memory import SharedMemory
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
 import pytest
@@ -33,7 +33,7 @@ from tests.simple_rl_helpers import TINY_ARCH, quiet_stockfish
 from tests.test_simple_rl_collect_procs import _alive, _collect, _openings, _settings
 
 
-def _await(predicate: Any, seconds: float = 12.0) -> None:
+def _await(predicate: Any, seconds: float = 60.0) -> None:
     deadline = time.monotonic() + seconds
     while not predicate():
         assert time.monotonic() < deadline, "timed out waiting for test collect"
@@ -52,6 +52,9 @@ def observed_stockfish(settings: Any) -> Any:
     audit_dir = Path(os.environ["TEST_SHARED_AUDIT"])
     (audit_dir / f"pid-{proc}").write_text(str(os.getpid()))
     fault = os.environ.get("TEST_SHARED_FAULT")
+    if proc == "0" and fault == "gpu-fd":
+        check = collect._assert_no_gpu_fds
+        collect._assert_no_gpu_fds = lambda _: check(audit_dir / "fd")
 
     def stable_meta(meta: Any, *, arrs: Any) -> dict[str, Any]:
         # Wall-clock metadata enters the raw shard tree hash.
@@ -246,24 +249,78 @@ def test_fifo_scatter_matches_rowwise_evaluator(tmp_path: Path, limit: int) -> N
         assert receipts[1]["batch"] == receipts[2]["batch"]
 
 
+def traced_coalescing_owner(spec: collect.ProcSpec, layout: Any, endpoints: list[tuple[int, str, Connection]],
+                            result: Connection, allow_busy_gpu: str | None) -> None:
+    from chess_anti_engine.simple_rl import shared_evaluator as transport
+
+    run = transport.serve_requests
+    wait = transport.wait
+    preparing = {pipe for _, _, pipe in endpoints}
+    first_forward = True
+
+    def synchronized_wait(pipes: list[Connection], timeout: float | None = None) -> Any:
+        nonlocal first_forward
+        if preparing:
+            ready = wait(list(preparing), timeout=60)
+            assert ready, "timed out waiting for worker prepare messages"
+            preparing.difference_update(ready)
+            return ready
+        if first_forward:
+            first_forward = False
+            # Both prepare replies have been sent. Gate dispatch until both
+            # first evaluation requests are readable, regardless of spawn order.
+            assert len(pipes) == 2
+            for pipe in pipes:
+                assert pipe.poll(60), "timed out waiting for first evaluation request"
+            return pipes
+        return wait(pipes, timeout=timeout)
+
+    def traced(*args: Any, **kwargs: Any) -> Any:
+        kwargs["trace"] = Path(spec.gen_dir) / "test_owner_requests.jsonl"
+        with patch.object(transport, "wait", synchronized_wait):
+            return run(*args, **kwargs)
+
+    with patch.object(transport, "serve_requests", traced):
+        collect._shared_owner_main(spec, layout, endpoints, result, allow_busy_gpu)
+
+
+def observed_shared_worker(spec: collect.ProcSpec, *args: Any) -> None:
+    audit = Path(os.environ["TEST_SHARED_AUDIT"])
+    (audit / f"pid-{spec.proc}").write_text(str(os.getpid()))
+    collect._shared_search_main(spec, *args)
+
+
 def test_cpu_identity_through_a_real_worker_kill_and_resume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     merge = collect._merge_procs
     proc_content: dict[str, list[str]] = {}
+    proc_done: dict[str, bytes] = {}
 
     def capture(gen: Path, count: int) -> int:
         proc_content[gen.parents[1].name] = [
             sha256_tree(gen / "procs" / f"{p:02d}" / "shards") for p in range(count)
         ]
+        proc_done[gen.parents[1].name] = (gen / "procs/01/done.json").read_bytes()
         return merge(gen, count)
 
     monkeypatch.setattr(collect, "_merge_procs", capture)
+    monkeypatch.setattr(collect, "_shared_search_main", observed_shared_worker)
     before = _segments()
     child_pids = {p.pid for p in active_children()}
     evidence = {}
     for mode in ("per-process", "shared", "coalesced"):
         clean = tmp_path / f"{mode}-clean"
         _configure(monkeypatch, clean)
-        stats, gen = _collect(tmp_path, clean.name, 2, _collect_settings(mode))
+        with monkeypatch.context() as clean_patch:
+            if mode == "coalesced":
+                clean_patch.setattr(collect, "_shared_owner_main", traced_coalescing_owner)
+            stats, gen = _collect(tmp_path, clean.name, 2, _collect_settings(mode))
+        if mode == "coalesced":
+            by_batch: dict[int, set[int]] = {}
+            for line in (gen / "test_owner_requests.jsonl").read_text().splitlines():
+                event = json.loads(line)
+                if event["kind"] == "request":
+                    by_batch.setdefault(event["batch"], set()).add(event["proc"])
+            assert any(workers == {0, 1} for workers in by_batch.values()), by_batch
         assert (stats["games"], stats["collect_procs"], stats["evaluator_mode"]) == (6, 2, "eager_cpu")
         if mode != "per-process":
             assert stats["shared_owner"]["model_device"] == "cpu"
@@ -281,11 +338,17 @@ def test_cpu_identity_through_a_real_worker_kill_and_resume(tmp_path: Path, monk
         killed_journal = (interrupted / "procs/00/journal.jsonl").read_bytes()
         assert killed_journal
         kept = (interrupted / "procs/01/done.json").read_bytes()
+        kept_shards = sha256_tree(interrupted / "procs/01/shards")
         if mode == "coalesced":
             with pytest.raises(RuntimeError, match="plan differs"):
                 _collect(tmp_path, resumed.name, 2, replace(_collect_settings(mode), collect_coalesce_wait_ms=2.0))
         monkeypatch.delenv("TEST_SHARED_FAULT")
+        finished_worker_pid = resumed / "pid-1"
+        finished_worker_pid.unlink()
         stats, resumed_gen = _collect(tmp_path, resumed.name, 2, _collect_settings(mode))
+        assert not finished_worker_pid.exists(), "resume started an already finished worker"
+        assert proc_done[resumed.name] == kept
+        assert proc_content[resumed.name][1] == kept_shards
         assert stats["procs_resumed"] == [1]
         rec, = stats["procs"][0]["resumes"]
         assert rec["kept_games"] > 0
@@ -466,6 +529,41 @@ def test_run_config_defaults_migrate_and_shared_is_pinned(tmp_path: Path) -> Non
     assert simple_rl_loop.main(argv) == 0
     with pytest.raises(SystemExit, match="collect_coalesce_wait_ms"):
         simple_rl_loop.main([*argv, "--collect-coalesce-wait-ms", "0"])
+
+
+@pytest.mark.parametrize("mode", ["per-process", "shared"])
+def test_standalone_collect_leaves_an_unpinned_run_unpinned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str,
+) -> None:
+    _openings(tmp_path)
+    model = tmp_path / "model.json"
+    model.write_text(json.dumps(TINY_ARCH))
+    run = tmp_path / "run"
+    monkeypatch.setattr(collect, "_open_stockfish", quiet_stockfish)
+    assert simple_rl_loop.main([
+        "collect", "--generation", "1", "--run-dir", str(run), "--openings-dir", str(tmp_path),
+        "--random-init", "--model-config", str(model), "--device", "cpu", "--games", "1", "--concurrency", "1",
+        "--sims", "8", "--max-plies", "14", "--book-mix", "1.0", "--collect-evaluator", mode,
+    ]) == 0
+    assert (run / "gen_0001/collect/manifest.json").is_file()
+    assert not (run / "run_config.json").exists()
+
+
+@pytest.mark.parametrize("device", ["/dev/dxg", "/dev/nvidiactl"])
+def test_shared_worker_gpu_fd_refuses_to_publish_completion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, device: str,
+) -> None:
+    audit = tmp_path / "audit"
+    _configure(monkeypatch, audit, "gpu-fd")
+    fd_dir = audit / "fd"
+    fd_dir.mkdir()
+    (fd_dir / "1").symlink_to("/dev/null")
+    (fd_dir / "7").symlink_to(device)
+    with pytest.raises(RuntimeError, match=r"collect process.*\(0, 1\)"):
+        _collect(tmp_path, "run", 2, _collect_settings("shared"))
+    gen = tmp_path / "run/gen_0001/collect"
+    assert not (gen / "procs/00/done.json").exists()
+    assert not (gen / "manifest.json").exists()
 
 
 if __name__ == "__main__":

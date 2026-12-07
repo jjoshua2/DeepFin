@@ -3,8 +3,8 @@
 
 A warm-up can precede the measurement window for worker spawn, model load,
 and graph capture. Only completed steps inside the window count. Workers stop
-at a step boundary, so cleanup can outlast the window. Each cell writes
-unsealed scratch output.
+at a step boundary, so budget startup, warm-up, measurement and cleanup time.
+Each cell writes unsealed scratch output.
 """
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import json
 import math
 import os
 import shlex
+import signal
 import subprocess
 import sys
 import time
@@ -77,12 +78,19 @@ def settings_from_run(args: argparse.Namespace, cell_dir: Path, pinned: dict[str
     return loop.collect_settings(a)
 
 
-def collect_rates(result: dict[str, Any], trace: Path, seconds: float) -> dict[str, Any]:
+def collect_rates(result: dict[str, Any], trace: Path) -> dict[str, Any]:
     procs = sorted(result["procs"], key=lambda r: (r["finished"], r["proc"]))
     owner = result.get("shared_owner")
-    bounds = {r["proc" if owner else "pid"]: (r.get("since") or result["started"], r["through"])
-              for r in procs if r["through"] is not None}
-    rows = live = calls = forwards = forwarded = batches = captures = 0
+    start, deadline = result["started"], result["deadline"]
+    seconds = deadline - start
+    windows = {}
+    for worker in procs:
+        since = worker.get("since")
+        lo, hi = start if since is None else since, worker["through"]
+        if hi is not None and hi > lo:
+            windows[worker["proc" if owner else "pid"]] = (lo, hi, worker)
+    live = dict.fromkeys(windows, 0)
+    rows = calls = forwards = forwarded = batches = captures = 0
     busy = wait_seconds = 0.0
     span_totals: dict[str, float] = {}
     if owner:
@@ -95,12 +103,12 @@ def collect_rates(result: dict[str, Any], trace: Path, seconds: float) -> dict[s
             if owner:
                 t = call["finished"]
                 if not is_request:
-                    busy += max(0.0, min(t, result["deadline"]) - max(call["started"], result["started"]))
+                    busy += max(0.0, min(t, deadline) - max(call["started"], start))
                 if is_batch:
-                    if result["started"] <= t < result["deadline"]:
+                    if start <= t < deadline:
                         forwards += call["chunks"]
                         forwarded += call["forward_rows"]
-                    if result["started"] <= call["started"] and t < result["deadline"]:
+                    if start <= call["started"] and t < deadline:
                         batches += 1
                         captures += call.get("graph_captures", 0)
                         span_totals["service_seconds"] = span_totals.get("service_seconds", 0.0) + t - call["started"]
@@ -108,16 +116,17 @@ def collect_rates(result: dict[str, Any], trace: Path, seconds: float) -> dict[s
                             if span.endswith("_seconds"):
                                 span_totals[span] = span_totals.get(span, 0.0) + duration
                     continue
-                window = bounds.get(call["proc"])
+                worker_id = call["proc"]
             else:
                 t = call["t"]
-                window = bounds.get(call["pid"])
+                worker_id = call["pid"]
+            if not is_request and start <= t < deadline:
+                forwards += call["chunks"]
+                forwarded += call["call_rows"]
+            window = windows.get(worker_id)
             if window is not None and window[0] <= t < window[1]:
                 rows += call["call_rows"]
-                live += call["live_rows"]
-                if not is_request:
-                    forwards += call["chunks"]
-                    forwarded += call["call_rows"]
+                live[worker_id] += call["live_rows"]
                 calls += 1
                 if owner:
                     wait_seconds += call["started"] - call["submitted"]
@@ -127,10 +136,14 @@ def collect_rates(result: dict[str, Any], trace: Path, seconds: float) -> dict[s
                "owner_mean_spans_seconds": {key.removesuffix("_seconds"): total / batches
                                             for key, total in span_totals.items()}}
               if owner else {})
-    return {**result, **timing, "window_seconds": seconds, "plies_per_s": sum(p["plies"] for p in procs) / seconds,
-            "simulations_per_s": sum(p["simulations"] for p in procs) / seconds,
-            "gpu_evals_per_s": rows / seconds, "live_gpu_evals_per_s": live / seconds,
-            "gpu_forwards_per_s": forwards / seconds,
+    # Each worker counts only completed steps in its own window. Physical
+    # forwards use the common cell window, since a batch can serve several workers.
+    search_rates = {f"{metric}_per_s": (sum(worker[metric] / (hi - lo) for lo, hi, worker in windows.values())
+                                        if windows else None) for metric in ("plies", "simulations")}
+    return {**result, **timing, **search_rates, "window_seconds": seconds, "workers_measured": len(windows),
+            "live_evaluated_rows_per_s": (sum(live[w] / (hi - lo) for w, (lo, hi, _) in windows.items())
+                                          if windows else None),
+            "padded_forward_rows_per_s": forwarded / seconds, "gpu_forwards_per_s": forwards / seconds,
             "mean_eval_batch_size": forwarded / forwards if forwards else None,
             "mean_evaluator_request_size": rows / calls if calls else None,
             "finish_order": [p["proc"] for p in procs]}
@@ -185,9 +198,10 @@ def gpu_ceiling(checkpoint: Path, settings: CollectSettings, seconds: float, war
             stream.synchronize()
             forwards += 32
         elapsed = time.monotonic() - started
-    return {"wall_seconds": elapsed, "mode": "cuda_graphs" if graph is not None else "eager",
-            "gpu_evals_per_s": rows * forwards / elapsed, "gpu_forwards_per_s": forwards / elapsed,
-            "mean_eval_batch_size": rows}
+    row_rate = rows * forwards / elapsed
+    return {"window_seconds": elapsed, "mode": "cuda_graphs" if graph is not None else "eager",
+            "live_evaluated_rows_per_s": row_rate, "padded_forward_rows_per_s": row_rate,
+            "simulations_per_s": None, "gpu_forwards_per_s": forwards / elapsed, "mean_eval_batch_size": rows}
 
 
 def run_cell(args: argparse.Namespace) -> None:
@@ -195,41 +209,63 @@ def run_cell(args: argparse.Namespace) -> None:
     # evaluator owner, which is the only process that opens a collect context.
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(SCRIPT.parents[1]))
-    from chess_anti_engine.utils.gpu_gate import ENV_ALLOW, ENV_PASSED, require_gpu_idle
-
     if os.environ.get("CUDA_VISIBLE_DEVICES") == "":
         raise ValueError("CUDA_VISIBLE_DEVICES is empty")
-    os.environ.pop(ENV_PASSED, None)
-    os.environ.pop(ENV_ALLOW, None)
-    if args.cell not in SHARED_CELLS:
-        require_gpu_idle("bench_collect_shapes", device=args.device)
-    pinned = json.loads(args.run_config.read_text())["settings"]
+    from chess_anti_engine.simple_rl.common import write_json_atomic
+    from chess_anti_engine.utils.gpu_gate import ENV_ALLOW, ENV_PASSED, require_gpu_idle
+
     cell_dir = args.output_dir.absolute()
-    settings = settings_from_run(args, cell_dir, pinned)
     fresh_output(cell_dir)
     trace = cell_dir / "evals.jsonl"
-    os.environ.pop("CAE_BUCKET_HIST", None)
-    os.environ.pop("CAE_ARRIVAL_TRACE", None)
-    os.environ.update(TMPDIR=str(cell_dir), XDG_CACHE_HOME=str(cell_dir),
-                      CUDA_CACHE_PATH=str(cell_dir / "cuda-cache"), CAE_BATCH_TRACE=str(trace))
-    import torch
+    gen_dir = cell_dir / f"gen_{args.generation:04d}" / "collect"
+    launched = time.monotonic()
+    result: dict[str, Any] = {"status": "failed", "cell": args.cell, "warmup_seconds": args.warmup_seconds,
+                              "requested_window_seconds": args.seconds, "live_evaluated_rows_per_s": None,
+                              "simulations_per_s": None, "padded_forward_rows_per_s": None}
 
-    from chess_anti_engine.simple_rl.collect import collect_generation
-    from chess_anti_engine.simple_rl.common import write_json_atomic
+    def on_term(_signum: int, _frame: Any) -> None:
+        raise SystemExit(128 + signal.SIGTERM)
 
-    if args.threads:
-        torch.set_num_threads(args.threads)
-    if args.cell == "ceiling":
-        result = gpu_ceiling(args.checkpoint, settings, args.seconds, args.warmup_seconds)
-    else:
-        result = collect_generation(gen_dir=cell_dir / f"gen_{args.generation:04d}" / "collect",
-                                    generation=args.generation, checkpoint=args.checkpoint,
-                                    train_jsonl=args.openings_dir / "train.jsonl", settings=settings,
-                                    benchmark_seconds=args.seconds, benchmark_warmup_seconds=args.warmup_seconds)
-        result = collect_rates(result, trace, args.seconds)
-    result["cell"] = args.cell
-    result["warmup_seconds"] = args.warmup_seconds
-    write_json_atomic(cell_dir / "summary.json", result)
+    previous = signal.signal(signal.SIGTERM, on_term)
+    try:
+        os.environ.pop(ENV_PASSED, None)
+        os.environ.pop(ENV_ALLOW, None)
+        if args.cell not in SHARED_CELLS:
+            require_gpu_idle("bench_collect_shapes", device=args.device)
+        pinned = json.loads(args.run_config.read_text())["settings"]
+        settings = settings_from_run(args, cell_dir, pinned)
+        os.environ.pop("CAE_BUCKET_HIST", None)
+        os.environ.pop("CAE_ARRIVAL_TRACE", None)
+        os.environ.update(TMPDIR=str(cell_dir), XDG_CACHE_HOME=str(cell_dir),
+                          CUDA_CACHE_PATH=str(cell_dir / "cuda-cache"), CAE_BATCH_TRACE=str(trace))
+        import torch
+
+        from chess_anti_engine.simple_rl.collect import collect_generation
+
+        if args.threads:
+            torch.set_num_threads(args.threads)
+        if args.cell == "ceiling":
+            result.update(gpu_ceiling(args.checkpoint, settings, args.seconds, args.warmup_seconds))
+        else:
+            result.update(collect_generation(gen_dir=gen_dir, generation=args.generation,
+                                             checkpoint=args.checkpoint, train_jsonl=args.openings_dir / "train.jsonl",
+                                             settings=settings, benchmark_seconds=args.seconds,
+                                             benchmark_warmup_seconds=args.warmup_seconds))
+            result.update(collect_rates(result, trace))
+        result["status"] = "complete"
+    except SystemExit as exc:
+        if exc.code == 128 + signal.SIGTERM:
+            result["status"] = "terminated"
+        raise
+    finally:
+        try:
+            result["cell_wall_seconds"] = time.monotonic() - launched
+            result["trace_files"] = [str(p) for p in (trace, gen_dir / "owner_requests.jsonl") if p.is_file()]
+            if result["status"] != "complete":
+                result["worker_record_files"] = [str(p) for p in sorted(gen_dir.glob("procs/*/benchmark.json"))]
+            write_json_atomic(cell_dir / "summary.json", result)
+        finally:
+            signal.signal(signal.SIGTERM, previous)
     printable = {k: v for k, v in result.items() if k not in ("procs", "vram")}
     if "procs" in result:
         printable["workers"] = [

@@ -1544,6 +1544,10 @@ def _play_proc(spec: ProcSpec, *, shared: Any = None, arch: dict[str, Any] | Non
             pool.close()
     flush()
     journal.close()
+    if shared is not None:
+        if torch.cuda.is_initialized():
+            raise RuntimeError("shared collect search worker initialized CUDA")
+        _assert_no_gpu_fds(Path("/proc/self/fd"))  # before publishing any success record
     wall = time.perf_counter() - t0
     evaluator_record = evaluator_graph_record(None if shared is not None and shared.model_device == "cpu"
                                               else evaluator)
@@ -1688,6 +1692,16 @@ def _run_procs(specs: list[ProcSpec]) -> list[dict[str, Any]]:
     return _proc_records(specs)
 
 
+def _assert_no_gpu_fds(fd_dir: Path) -> None:
+    for fd in fd_dir.iterdir():
+        try:
+            target = str(fd.readlink())
+        except FileNotFoundError:
+            continue  # the directory scan itself can leave a stale fd entry
+        if target == "/dev/dxg" or target.startswith("/dev/nvidia"):
+            raise RuntimeError(f"shared collect search worker opened GPU device {target} (fd {fd.name})")
+
+
 def _shared_search_main(spec: ProcSpec, arch: dict[str, Any], checkpoint_sha256: str,
                         layout: _SlotLayout, name: str, pipe: Connection) -> None:
     from contextlib import closing
@@ -1715,8 +1729,6 @@ def _shared_search_main(spec: ProcSpec, arch: dict[str, Any], checkpoint_sha256:
         except SharedEvaluatorOwnerDied as exc:
             print(f"SharedEvaluatorOwnerDied: collect worker {spec.proc}: {exc}", flush=True)
             raise SystemExit(_OWNER_LOST_EXIT) from exc
-        if torch.cuda.is_initialized():
-            raise RuntimeError("shared collect search worker initialized CUDA")
 
 
 def _shared_owner_main(spec: ProcSpec, layout: _SlotLayout, endpoints: list[tuple[int, str, Connection]],
