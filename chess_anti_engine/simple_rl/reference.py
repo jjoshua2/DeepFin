@@ -41,7 +41,8 @@ from chess_anti_engine.simple_rl.common import (
 # deliberately NOT exempt: the same --seed also draws the train phase's batch
 # plan, so arms with another seed would silently see other sample orders.
 # Without coalescing, shared mode forwards each request with the same model,
-# input bytes and chunk shapes as per-process mode, preserving output bytes.
+# input bytes and chunk shapes as per-process mode. Output bytes are verified
+# identical on CPU; on CUDA that is expected, not yet measured.
 EXECUTION_ONLY_SETTINGS = frozenset({"device", "collect_devices", "collect_evaluator", "eval_max_batch", "eval_chunk_rows",
                                      "dup_sketch_budget", "exact_repeat_vs_previous"})
 

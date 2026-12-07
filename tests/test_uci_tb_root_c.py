@@ -94,6 +94,11 @@ class _FakeCExt:
         # table", unless a test scripts it.
         self.leaf_dtz: Callable[[str], int | None] = lambda _fen: None
 
+    def last_root_probe_stats(self) -> tuple[int, int, int, int, int]:
+        # tb_root reads this only under UCI debug; a test elsewhere in the same
+        # worker can leave debug on, so the double must answer it.
+        return 0, 0, 0, 0, 0
+
     def init(self, path: str) -> int:
         self.inits.append(path)
         if not path:
