@@ -507,19 +507,27 @@ def test_search_dispatch_passes_the_live_probe_to_each_route(route, monkeypatch)
 
 class _RecordedDescents:
     """Wraps the pool's `descend_batch` (#1824): records the leaf ids each
-    worker's descent selected, and with ``collide`` forces the race CI hit.
+    worker's descent selected, and can force either outcome of the race.
 
     Pool workers descend lock-free; a descent applies its virtual loss only
     after it has selected its leaf (`batch_descend_puct` in `_mcts_tree.c`),
     so a second worker that selects inside that window does not see it and
-    can pick the same leaf. ``collide`` makes that deterministic: the first
-    descent's virtual loss is hidden until the second descent has selected,
-    then restored, so the first worker's own release still balances it."""
+    can pick the same leaf. ``mode``:
 
-    def __init__(self, monkeypatch, *, collide: bool) -> None:
+    * ``"natural"``: no interference; either outcome can happen.
+    * ``"collide"``: the race CI hit, made deterministic. The first descent's
+      virtual loss is hidden until the second descent has selected, then
+      restored, so the first worker's own release still balances it.
+    * ``"serial"``: the other outcome, made deterministic. The second descent
+      starts only once the first has returned with its virtual loss applied,
+      so it sees it and picks the other child."""
+
+    def __init__(self, monkeypatch, *, mode: str) -> None:
+        assert mode in ("natural", "collide", "serial"), mode
         self.leaves: list[int] = []
         self._real = multi.descend_batch
-        self._collide = collide
+        self._collide = mode == "collide"
+        self._serial = mode == "serial"
         self._lock = threading.Lock()
         self._first_selected = threading.Event()
         self._second_selected = threading.Event()
@@ -530,10 +538,12 @@ class _RecordedDescents:
         with self._lock:
             order = len(self.leaves)
             self.leaves.append(-1)  # claim a slot in call order
-        if self._collide and order == 1:
+        if (self._collide or self._serial) and order == 1:
             assert self._first_selected.wait(5)
         snapshots = self._real(tree, root_id, root_cb, n, *args)
         self.leaves[order] = int(bufs["leaf_ids"][0])  # gather=1: one row
+        if self._serial and order == 0:
+            self._first_selected.set()  # returned: its virtual loss is applied
         if self._collide and order == 0:
             start, length = 0, int(bufs["path_lens"][0])
             path = np.array(bufs["path_buf"][start : start + length], dtype=np.int32)
@@ -546,8 +556,9 @@ class _RecordedDescents:
         return snapshots
 
 
-@pytest.mark.parametrize("collide", [False, True], ids=["natural", "collision"])
-def test_multi_workers_keep_distinct_owned_snapshots(monkeypatch, collide):
+@pytest.mark.parametrize("mode", ["natural", "collide", "serial"],
+                         ids=["natural", "collision", "distinct"])
+def test_multi_workers_keep_distinct_owned_snapshots(monkeypatch, mode):
     """Each pool worker's leaf probe reads the board of the leaf ITS descent
     selected (call-owned snapshots, no shared pending state), and the tree's
     accounting stays exact.
@@ -564,7 +575,7 @@ def test_multi_workers_keep_distinct_owned_snapshots(monkeypatch, collide):
     tree, root, actions = branch(board, ["a2a3", "a2a4"])
     children = {int(tree.find_child(root, int(a))): m for a, m in zip(actions, ["a2a3", "a2a4"])}
     barrier = threading.Barrier(2)
-    descents = _RecordedDescents(monkeypatch, collide=collide)
+    descents = _RecordedDescents(monkeypatch, mode=mode)
 
     class ConcurrentEvaluator(RawEvaluator):
         def evaluate_inplace_async(self, n, *, slot=0):
@@ -594,8 +605,13 @@ def test_multi_workers_keep_distinct_owned_snapshots(monkeypatch, collide):
 
     assert len(descents.leaves) == 2
     assert all(leaf in children for leaf in descents.leaves), descents.leaves
-    if collide:
+    # The forced modes pin which outcome happened, so each outcome is checked
+    # every run; the assertions below never read the mode -- they hold for
+    # whichever outcome the natural run gets (Codex P2 on #1836).
+    if mode == "collide":
         assert descents.leaves[0] == descents.leaves[1], "the forced race did not collide"
+    if mode == "serial":
+        assert descents.leaves[0] != descents.leaves[1], "the serialised descents collided"
     # Every evaluation was probed, each with its own worker's leaf.
     assert sorted(tables.positions) == sorted(fen_after(children[leaf]) for leaf in descents.leaves)
     assert all(len(ev.receipts) == 1 for ev in evaluators)
@@ -606,8 +622,9 @@ def test_multi_workers_keep_distinct_owned_snapshots(monkeypatch, collide):
     # Expanded once: a collided leaf's second integration must not expand it
     # again (the `expanded` re-check under `tree_lock` and the pre-check in
     # `batch_integrate_leaves`). The arena holds the root, its two children
-    # and one child per legal move of each DISTINCT probed leaf -- 6 nodes on
-    # a collision, 9 without; a double expansion adds a second set.
+    # and one child per legal move of each DISTINCT probed leaf, whichever
+    # leaves were probed (6 nodes on a collision, 9 without); a double
+    # expansion adds a second set.
     def legal_after(move: str) -> int:
         child = board.copy(stack=True)
         child.push_uci(move)
@@ -618,7 +635,11 @@ def test_multi_workers_keep_distinct_owned_snapshots(monkeypatch, collide):
         leaf_actions, _leaf_visits = tree.get_children_visits(leaf)
         assert len(leaf_actions) == legal_after(children[leaf]), (leaf, len(leaf_actions))
     assert tree.node_count() == 1 + len(children) + sum(legal_after(children[leaf]) for leaf in distinct)
-    assert tree.node_count() == (6 if collide else 9)
+    # The forced outcomes, exactly (K+P vs K: 3 legal replies to each pawn move).
+    if mode == "collide":
+        assert tree.node_count() == 6
+    if mode == "serial":
+        assert tree.node_count() == 9
     # Every probed child is solved; the root only when both children were probed.
     for leaf in distinct:
         assert tree.get_solved_status(leaf) == 1
