@@ -166,7 +166,7 @@ matter mych until it gets stronger maybe. Maybe start with 100?" (read as: c_sca
 - **Order and length**: P to generation 4, then M to generation 4, then one head-to-head; the winner continues to
   generation 11 and the other arm stops, banked.
 - **Net: `s256x8`** (16,001,237 parameters), collect shape 6 processes × 128 games. Pilot at 64 sims, 120-ply
-  games from random weights: `s256x8` 544 k plies/h at 3 × 128 and 595 k at 6 × 128 (peak 12.8 GB);
+  games from random weights: `s256x8` 544 k plies/h at 3 × 128 and 595 k at 6 × 128 (peak 12,756 MiB);
   `s384x10` at 3 × 128 took 1.40× the wall time of `s256x8` for the same games. Collection throughput of the
   16 M net is close to the 61 M SL base's (551 k plies/h), so the search, not the net, bounds it at this size.
 - **Games per generation**: the record's formula at 0.5 h, with plies/hour scaled by 64/100 from the pilot's 64-sim
