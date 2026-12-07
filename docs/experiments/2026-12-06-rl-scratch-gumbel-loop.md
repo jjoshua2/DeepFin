@@ -1,5 +1,8 @@
 # 2026-12-06: RL — a plain Gumbel self-play loop from random weights (registered, not launched)
 
+**Amendment 1 (at the end) governs where it differs from the text below**: 100 simulations instead of 64, two
+arms on c_scale (1.0 and 0.1), the net and the arm-choice rule. The body is kept as first registered.
+
 Owner direction (2026-12-06): "I want a rl loop that works more than knowing why everything that doesn't work
 breaks. I expect most things not to work but I expect simple loops like gumbel paper proved to work. Maybe we should
 try doing gumbel more thoroughly from scratch if we can't get it working from improved sl base? And once its working
@@ -167,8 +170,8 @@ matter mych until it gets stronger maybe. Maybe start with 100?" (read as: c_sca
   generation 11 and the other arm stops, banked.
 - **Net: `s256x8`** (16,001,237 parameters), collect shape 6 processes × 128 games. Pilot at 64 sims, 120-ply
   games from random weights: `s256x8` 544 k plies/h at 3 × 128 and 595 k at 6 × 128 (peak 12,756 MiB);
-  `s384x10` at 3 × 128 took 1.40× the wall time of `s256x8` for the same games. Collection throughput of the
-  16 M net is close to the 61 M SL base's (551 k plies/h), so the search, not the net, bounds it at this size.
+  `s384x10` at 3 × 128 ran 398 k plies/h, 1.37× slower per ply than `s256x8`. The smaller net is chosen for
+  generations per hour.
 - **Games per generation**: the record's formula at 0.5 h, with plies/hour scaled by 64/100 from the pilot's 64-sim
   measurement (≈ 381 k plies/h, an estimate, not a measurement at 100 sims) and plies/game from the pilot's cap
   cell. The number is the launcher's `GAMES`, pinned in each arm's `run_config.json` and reported with the verdict.
@@ -181,8 +184,13 @@ matter mych until it gets stronger maybe. Maybe start with 100?" (read as: c_sca
 - **Head-to-head** (both arms at generation 4): P's generation-4 net (candidate) vs M's (reference), the record's
   yardstick command at 100 sims, 400 games, played twice — once with both seats at c_scale 1.0, once with both at
   0.1 (a net is trained toward its own arm's targets, so neither search is neutral). **Winner = the sign of the sum
-  of the two point estimates.** This is a selection rule for which arm continues, not a strength claim; the
-  write-up reports both intervals and says "not resolved" for any match whose 95 % interval contains 0.
+  of the two point estimates; a sum of exactly 0, or an undefined one (a match scored 100 % or 0 %), goes to M**
+  (the record's original setting). This is a selection rule for which arm continues, not a strength claim; the
+  write-up reports both intervals and says "not resolved" for any match whose 95 % interval contains 0. An arm with
+  a step whose LB95 ≤ 0 but no KILL still enters the head-to-head.
+- **Cap hold**: the record's generation-1 `cap_share` > 0.50 hold applies to each arm's own generation 1. Arm P
+  runs first; a re-plan after a hold is recorded as an amendment and applies to both arms alike (arm M is not
+  launched under settings arm P could not use), so the arms stay identical except c_scale.
 - The winner's steps 2–11 are then judged by the record's SUCCESS / NO-SUCCESS rule, unchanged.
 
 Budget: ≈ 0.75 GPU-h per generation (collect ≈ 0.5 h, train, one 400-game match), so ≈ 3 GPU-h per arm to
