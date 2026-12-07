@@ -152,6 +152,8 @@ class CollectSettings:
     collect_devices: tuple[str, ...] = ()
     extra: dict[str, Any] = field(default_factory=dict)
     collect_evaluator: str = "per-process"
+    collect_coalesce_rows: int = 0  # 0: off; -1: largest chunk multiple within the evaluator capacity
+    collect_coalesce_wait_ms: float = 1.0
 
 
 def recorded_settings(settings: CollectSettings) -> dict[str, Any]:
@@ -159,6 +161,8 @@ def recorded_settings(settings: CollectSettings) -> dict[str, Any]:
     record = asdict(settings)
     if settings.collect_evaluator == "per-process":
         del record["collect_evaluator"]
+    if settings.collect_coalesce_rows == 0 and settings.collect_coalesce_wait_ms == 1.0:
+        del record["collect_coalesce_rows"], record["collect_coalesce_wait_ms"]
     return record
 
 
@@ -501,6 +505,20 @@ def realised_eval_chunk_rows(settings: CollectSettings) -> int:
     return int(settings.eval_chunk_rows)
 
 
+def realised_collect_coalesce_rows(settings: CollectSettings) -> int:
+    rows = settings.collect_coalesce_rows
+    if not rows:
+        return 0
+    cuda = settings.device.startswith("cuda")
+    cap = realised_eval_max_batch(settings) if cuda else required_leaf_rows(settings)
+    chunk = realised_eval_chunk_rows(settings) if cuda else cap
+    if rows == -1:
+        return cap // chunk * chunk or cap
+    if not 1 <= rows <= cap:
+        raise ValueError(f"--collect-coalesce-rows must be off (0), auto, or between 1 and {cap} rows")
+    return rows
+
+
 def validate_settings(settings: CollectSettings) -> None:
     """Every refusal a collect would raise from its settings alone, raised up front.
 
@@ -523,6 +541,13 @@ def validate_settings(settings: CollectSettings) -> None:
         raise ValueError(f"unknown --collect-evaluator {settings.collect_evaluator!r}")
     if settings.collect_evaluator == "shared" and len(settings.collect_devices) > 1:
         raise ValueError("--collect-evaluator shared uses one device; pass at most one --collect-devices entry")
+    if not math.isfinite(settings.collect_coalesce_wait_ms) or settings.collect_coalesce_wait_ms < 0:
+        raise ValueError("--collect-coalesce-wait-ms must be finite and non-negative")
+    if settings.collect_coalesce_rows and settings.collect_evaluator != "shared":
+        raise ValueError("--collect-coalesce-rows requires --collect-evaluator shared")
+    if not settings.collect_coalesce_rows and settings.collect_coalesce_wait_ms != 1.0:
+        raise ValueError("--collect-coalesce-wait-ms requires --collect-coalesce-rows")
+    realised_collect_coalesce_rows(settings)
     if str(settings.device).startswith("cuda"):
         realised_eval_max_batch(settings)  # a leaf-dropping evaluator cap
         realised_eval_chunk_rows(settings)
@@ -964,6 +989,7 @@ class ProcSpec:
     pause_markers: tuple[str, ...]
     parent_pid: int
     benchmark_deadline: float | None = None
+    benchmark_start: float | None = None
 
     @property
     def proc_dir(self) -> Path:
@@ -1301,13 +1327,16 @@ class _BenchmarkDeadline(Exception):
 
 
 class _BenchmarkWindow:
-    def __init__(self, deadline: float, journal: _Journal) -> None:
+    def __init__(self, deadline: float, journal: _Journal, start: float | None = None) -> None:
         from chess_anti_engine.mcts._mcts_tree import gumbel_simulations
 
         self.deadline = deadline
         self.journal = journal
         self.simulations = gumbel_simulations
         self.initial_simulations = gumbel_simulations()
+        self.start = start
+        self.since: float | None = None
+        self.initial_plies = 0
         self.plies = 0
         self.first_step: float | None = None
         self.sample: dict[str, Any] = {"plies": 0, "simulations": 0, "through": None}
@@ -1323,8 +1352,15 @@ class _BenchmarkWindow:
             self.first_step = now
         self.deadline_reached = now >= self.deadline
         if not self.deadline_reached:
-            self.sample = {"plies": self.plies, "simulations": self.simulations() - self.initial_simulations,
-                           "through": now}
+            if self.start is not None and self.since is None:
+                if now >= self.start:
+                    self.since = now
+                self.initial_plies = self.plies
+                self.initial_simulations = self.simulations()
+                return
+            self.sample = {"plies": self.plies - self.initial_plies,
+                           "simulations": self.simulations() - self.initial_simulations,
+                           "since": self.since, "through": now}
 
     def on_step(self) -> None:
         self.snapshot()
@@ -1400,7 +1436,8 @@ def _play_proc(spec: ProcSpec, *, shared: Any = None, arch: dict[str, Any] | Non
     rep_before, tt_before = repetition_reuse_counts(), _tt_counters()
     model_sha = checkpoint_sha256 or sha256_file(checkpoint)
     journal = _Journal(proc_dir / JOURNAL)
-    bench = _BenchmarkWindow(spec.benchmark_deadline, journal) if spec.benchmark_deadline is not None else None
+    bench = (_BenchmarkWindow(spec.benchmark_deadline, journal, spec.benchmark_start)
+             if spec.benchmark_deadline is not None else None)
     from chess_anti_engine.simple_rl.common import STOP_FILE
 
     # <run>/STOP during a collect = drain: deal nothing new, finish what is in flight.
@@ -1715,11 +1752,14 @@ def _shared_owner_main(spec: ProcSpec, layout: _SlotLayout, endpoints: list[tupl
         return evaluator, model_device
 
     trace = Path(spec.gen_dir) / "owner_requests.jsonl" if spec.benchmark_deadline is not None else None
+    coalesce_rows = realised_collect_coalesce_rows(settings)
     with result:
         evaluator = serve_requests(layout, endpoints, load, cuda=cuda,
-                                   chunk=realised_eval_chunk_rows(settings) if cuda else None, trace=trace)
+                                   chunk=realised_eval_chunk_rows(settings) if cuda else None, trace=trace,
+                                   coalesce_rows=coalesce_rows, coalesce_wait_ms=settings.collect_coalesce_wait_ms)
         result.send({"pid": os.getpid(), "model_device": model_device, "vram": vram,
                      "evaluator": evaluator_graph_record(evaluator if cuda else None),
+                     "coalesce_rows": coalesce_rows,
                      **({"requests": str(trace)} if trace is not None else {})})
 
 
@@ -1913,7 +1953,7 @@ def _combined_evaluator_record(records: list[dict[str, Any]]) -> dict[str, Any]:
 
 def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, train_jsonl: Path,
                        settings: CollectSettings, pause_markers: tuple[Path, ...] = (),
-                       redo: bool = False, benchmark_seconds: float | None = None,
+                       redo: bool = False, benchmark_seconds: float | None = None, benchmark_warmup_seconds: float = 0.0,
                        allow_busy_gpu: str | None = None) -> dict[str, Any]:
     """Play one generation into ``gen_dir`` with ``settings.collect_procs`` processes.
 
@@ -1928,6 +1968,8 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
     ``--redo``); without it the collect refuses and nothing is deleted."""
     if benchmark_seconds is not None and (gen_dir.exists() or redo or pause_markers):
         raise ValueError("benchmark collect needs a fresh output directory with no redo or pause markers")
+    if not math.isfinite(benchmark_warmup_seconds) or benchmark_warmup_seconds < 0:
+        raise ValueError("benchmark warm-up must be finite and non-negative")
     validate_settings(settings)  # refuse before any work (incl. a leaf-dropping cap)
     shared = settings.collect_evaluator == "shared"
     vram = None if shared else check_vram(settings)
@@ -1950,6 +1992,7 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
     plan = _plan(settings, generation, checkpoint, openings, cursor_before)
     if benchmark_seconds is not None:
         plan["benchmark_seconds"] = benchmark_seconds
+        plan["benchmark_warmup_seconds"] = benchmark_warmup_seconds
     if gen_dir.exists():
         old = json.loads((gen_dir / PLAN).read_text()) if (gen_dir / PLAN).is_file() else None
         if old is not None and not redo:
@@ -1995,10 +2038,12 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
         return _run_procs(todo)
 
     if benchmark_seconds is not None:
-        started = time.monotonic()
+        launched = time.monotonic()
+        started = launched + benchmark_warmup_seconds
         deadline = started + benchmark_seconds
-        records = run([replace(s, benchmark_deadline=deadline) for s in specs])
-        return {"started": started, "deadline": deadline, "wall_seconds": time.monotonic() - started,
+        records = run([replace(s, benchmark_deadline=deadline, benchmark_start=started if benchmark_warmup_seconds
+                               else None) for s in specs])
+        return {"started": started, "deadline": deadline, "wall_seconds": time.monotonic() - launched,
                 "vram": vram, "procs": records, **({"shared_owner": owner} if shared else {})}
     done = {s.proc: d for s in specs if (d := _proc_done(s)) is not None}
     if done:

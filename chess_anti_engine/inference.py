@@ -944,6 +944,7 @@ class DirectGPUEvaluator(LocalModelEvaluator):
         self._forward_chunk_rows: int | None = chunk
         self._chunked_forwards = 0  # calls split into chunks
         self._forward_chunks = 0    # chunks those calls ran as
+        self._collect_done: torch.cuda.Event | None = None
 
     @property
     def cuda_graphs(self) -> bool:
@@ -1180,6 +1181,45 @@ class DirectGPUEvaluator(LocalModelEvaluator):
         else:
             self._pinned_inputs_np[slot][:bsz] = x
             self._slot_input_bf16[slot] = False
+
+    def evaluate_collect_inplace(
+        self, rows: int, *, live_rows: int, timings: dict[str, float] | None,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Dense collect owner only. One caller, one stream, one completed receipt.
+
+        Queue each chunk's readback before replaying the next graph. This
+        avoids assembling a temporary full-batch output on the GPU.
+        """
+        ensure_usable(self)
+        self._forward_rows(rows, "sync", live_rows)
+        spans = self._chunk_spans(rows) or ((0, rows),)
+        stream = torch.cuda.current_stream(torch.device(self.device))
+        done = self._collect_done
+        if done is None:
+            done = self._collect_done = torch.cuda.Event()
+        host = self._host_input(rows, slot=0)
+        forward = readback = 0.0
+        clock = time.perf_counter
+        graphs = self._eager_graphs
+        captures = graphs.captures if graphs is not None and timings is not None else 0
+        with launch_guard(self, stream):
+            for lo, hi in spans:
+                start = clock() if timings is not None else 0.0
+                pol, wdl = self._dense_forward_chunk(host[lo:hi], None)
+                queued = clock() if timings is not None else 0.0
+                self._pinned_pols[0][lo:hi].copy_(pol, non_blocking=True)
+                self._pinned_wdls[0][lo:hi].copy_(wdl, non_blocking=True)
+                if timings is not None:
+                    forward += queued - start
+                    readback += clock() - queued
+            start = clock() if timings is not None else 0.0
+            done.record(stream)
+            done.synchronize()
+            if timings is not None:
+                timings.update(forward_seconds=forward, readback_enqueue_seconds=readback,
+                               sync_seconds=clock() - start)
+                timings["graph_captures"] = graphs.captures - captures if graphs is not None else 0
+        return self._pinned_pols_np[0][:rows], self._pinned_wdls_np[0][:rows]
 
     def evaluate_inplace(
         self, bsz: int, *, copy_out: bool = True, slot: int = 0,

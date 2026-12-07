@@ -681,9 +681,9 @@ most.
 Pass `--collect-evaluator shared` to `collect` or `run` to give the existing
 search workers one evaluator owner on one device. Workers start with CUDA
 hidden and exchange one dense request at a time through their own shared
-memory slots. The owner passes each request to the same evaluator with the
-same leaf cap, precision, graph settings and forward chunks as the
-per-process path. The collect VRAM check charges one evaluator. Host shared
+memory slots. By default the owner keeps each request's forward shapes and
+uses the per-process path's leaf cap, precision, graph settings and chunk
+size. The collect VRAM check charges one evaluator. Host shared
 memory still scales with the number of workers and their leaf capacity.
 
 The mode is pinned in `run_config.json`. Existing run configs without it
@@ -693,18 +693,47 @@ pins shared mode in its plan. A dead owner aborts the collect with
 available on resume. PAUSE holds the workers at step boundaries and STOP
 drains their in-flight games.
 
+Opt into coalescing with `--collect-coalesce-rows auto` or a positive row
+limit. `auto` uses the largest forward-chunk multiple within the evaluator
+capacity, or the capacity when it is smaller than one chunk. The owner
+packs pending rows in FIFO order and may split a request across batches.
+Each worker receives its own results in row order after its last slice has
+been copied back. `--collect-coalesce-wait-ms` defaults to 1 ms and sets
+how long the oldest pending request can wait for company. Use 0 to gather
+only requests already readable at dispatch. Queue time behind active
+batches can exceed this setting. Both flags are pinned in the run config
+and coalesced collect plan. `--collect-coalesce-rows 0` disables coalescing.
+
+CUDA coalescing fills forward chunks and rounds the last partial chunk up
+using the existing shape buckets, within the configured row limit. Changing
+which rows share a BF16 forward can change logits, search choices and output
+bytes. A resumed CUDA collect keeps its committed games and recorded moves.
+Future grouping depends on worker arrival times. CPU outputs are exactly
+equal for row-wise, batch-shape-invariant evaluators. For diagnostic
+comparisons of batch-shape-sensitive kernels, use `atol=1e-6, rtol=1e-5`
+for FP32 and start with `atol=0.02, rtol=0.02` for BF16. These are
+comparison thresholds. Validate them on raw policy and WDL logits from
+the checkpoint under test. Near-tied search choices can change even when
+the raw logits are within tolerance.
+
 CPU tests compare every stored array, game ID, shard boundary and journal
 across modes, including a matched worker kill and resume. Manifest output
-hashes also match when the test fixes shard timestamps. CUDA identity and
-shared-mode throughput remain unverified.
+hashes also match when the test fixes shard timestamps.
 
 Measured 2026-12-07 on an RTX 5090 with the `s256x8` checkpoint family, CUDA
 graphs and 512-row forward chunks, the forward-only rate was 54.8k
 evaluations/s. The existing collector delivered about 12.5k simulations/s
 with six CUDA contexts (23% of the forward-only rate) and about 10k with one
 worker. `bench_collect_shapes.py` adds `6x128s`, `8x128s`, `12x128s` and
-`6x256s` to measure the shared path, including the owner's request-service
-fraction and average request queue wait.
+`6x256s` to measure the shared path. The `6x128c`, `8x128c`, `12x128c`,
+`16x128c` and `12x64c` cells use automatic coalescing. With
+`--warmup-seconds`, each worker starts counting at its first completed
+step at or after the warm-up boundary. The summary reports owner spans per
+batch and queue time per request. Forward and readback enqueue spans are
+host time. The sync span includes outstanding device work and host wake-up.
+The graph capture count helps identify late captures in the timed window.
+A single cell writes directly into its new `--output-dir`. A suite writes
+one subdirectory per cell under its new `--output-dir`.
 
 ## Forward chunking (`--eval-chunk-rows`)
 

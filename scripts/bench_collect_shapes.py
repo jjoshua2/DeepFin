@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Compare finite collect shapes in separate, GPU-gated processes.
 
-The shared measurement window includes worker spawn and model load. Only
-completed steps inside that window count. Workers stop at a step boundary, so
-cleanup can outlast the window. Each cell writes unsealed scratch output.
+A warm-up can precede the measurement window for worker spawn, model load,
+and graph capture. Only completed steps inside the window count. Workers stop
+at a step boundary, so cleanup can outlast the window. Each cell writes
+unsealed scratch output.
 """
 from __future__ import annotations
 
@@ -25,16 +26,21 @@ if TYPE_CHECKING:
 SCRIPT = Path(__file__).resolve()
 SHAPES = {"1x128": (1, 128), "1x384": (1, 384), "1x768": (1, 768),
           "2x384": (2, 384), "3x256": (3, 256), "6x128": (6, 128),
-          "6x128s": (6, 128), "8x128s": (8, 128), "12x128s": (12, 128), "6x256s": (6, 256)}
-SHARED_CELLS = frozenset({"6x128s", "8x128s", "12x128s", "6x256s"})
+          "6x128s": (6, 128), "8x128s": (8, 128), "12x128s": (12, 128), "6x256s": (6, 256),
+          "6x128c": (6, 128), "8x128c": (8, 128), "12x128c": (12, 128), "16x128c": (16, 128),
+          "12x64c": (12, 64)}
+COALESCED_CELLS = frozenset(cell for cell in SHAPES if cell.endswith("c"))
+SHARED_CELLS = COALESCED_CELLS | {cell for cell in SHAPES if cell.endswith("s")}
 CELLS = (*SHAPES, "ceiling")
 
 
 def cell_command(args: argparse.Namespace, cell: str) -> list[str]:
+    output = args.output_dir if args.cell else args.output_dir / cell
     cmd = [sys.executable, "-B", str(SCRIPT), "--cell", cell,
            "--checkpoint", str(args.checkpoint.resolve()), "--openings-dir", str(args.openings_dir.resolve()),
-           "--run-config", str(args.run_config.resolve()), "--output-dir", str(args.output_dir.resolve()),
+           "--run-config", str(args.run_config.resolve()), "--output-dir", str(output.absolute()),
            "--seconds", str(args.seconds), "--device", args.device, "--threads", str(args.threads),
+           "--warmup-seconds", str(args.warmup_seconds),
            "--generation", str(args.generation)]
     if args.games is not None:
         cmd += ["--games", str(args.games)]
@@ -59,6 +65,8 @@ def settings_from_run(args: argparse.Namespace, cell_dir: Path, pinned: dict[str
     a.draw_rule = recorded_collect_draw_rule(pinned)
     a.collect_procs, a.concurrency = SHAPES.get(args.cell, SHAPES["1x128"])
     a.collect_evaluator = "shared" if args.cell in SHARED_CELLS else "per-process"
+    a.collect_coalesce_rows = -1 if args.cell in COALESCED_CELLS else 0
+    a.collect_coalesce_wait_ms = loop.ADDED_SINCE_PINNING["collect_coalesce_wait_ms"]
     a.device, a.collect_devices = args.device, None
     if args.games is not None:
         a.games = args.games
@@ -71,42 +79,64 @@ def settings_from_run(args: argparse.Namespace, cell_dir: Path, pinned: dict[str
 
 def collect_rates(result: dict[str, Any], trace: Path, seconds: float) -> dict[str, Any]:
     procs = sorted(result["procs"], key=lambda r: (r["finished"], r["proc"]))
-    cutoffs = {r["pid"]: r["through"] for r in procs if r["through"] is not None}
-    rows = live = calls = forwards = 0
     owner = result.get("shared_owner")
+    bounds = {r["proc" if owner else "pid"]: (r.get("since") or result["started"], r["through"])
+              for r in procs if r["through"] is not None}
+    rows = live = calls = forwards = forwarded = batches = captures = 0
     busy = wait_seconds = 0.0
+    span_totals: dict[str, float] = {}
     if owner:
         trace = Path(owner["requests"])
-        cutoffs = {r["proc"]: r["through"] for r in procs if r["through"] is not None}
     with trace.open() as f:
         for line in f:
             call = json.loads(line)
+            is_batch = call.get("kind") == "batch"
+            is_request = call.get("kind") == "request"
             if owner:
                 t = call["finished"]
-                cutoff = cutoffs.get(call["proc"])
-                busy += max(0.0, min(t, result["deadline"]) - max(call["started"], result["started"]))
+                if not is_request:
+                    busy += max(0.0, min(t, result["deadline"]) - max(call["started"], result["started"]))
+                if is_batch:
+                    if result["started"] <= t < result["deadline"]:
+                        forwards += call["chunks"]
+                        forwarded += call["forward_rows"]
+                    if result["started"] <= call["started"] and t < result["deadline"]:
+                        batches += 1
+                        captures += call.get("graph_captures", 0)
+                        span_totals["service_seconds"] = span_totals.get("service_seconds", 0.0) + t - call["started"]
+                        for span, duration in call.items():
+                            if span.endswith("_seconds"):
+                                span_totals[span] = span_totals.get(span, 0.0) + duration
+                    continue
+                window = bounds.get(call["proc"])
             else:
                 t = call["t"]
-                cutoff = cutoffs.get(call["pid"])
-            if cutoff is not None and result["started"] <= t < cutoff:
+                window = bounds.get(call["pid"])
+            if window is not None and window[0] <= t < window[1]:
                 rows += call["call_rows"]
                 live += call["live_rows"]
-                forwards += call["chunks"]
+                if not is_request:
+                    forwards += call["chunks"]
+                    forwarded += call["call_rows"]
                 calls += 1
                 if owner:
                     wait_seconds += call["started"] - call["submitted"]
-    timing = {"owner_busy_fraction": busy / seconds,
-              "mean_request_wait_seconds": wait_seconds / calls if calls else None} if owner else {}
+    timing = ({"owner_busy_fraction": busy / seconds,
+               "mean_request_wait_seconds": wait_seconds / calls if calls else None,
+               "owner_batches_timed": batches, "owner_graph_captures_timed": captures,
+               "owner_mean_spans_seconds": {key.removesuffix("_seconds"): total / batches
+                                            for key, total in span_totals.items()}}
+              if owner else {})
     return {**result, **timing, "window_seconds": seconds, "plies_per_s": sum(p["plies"] for p in procs) / seconds,
             "simulations_per_s": sum(p["simulations"] for p in procs) / seconds,
             "gpu_evals_per_s": rows / seconds, "live_gpu_evals_per_s": live / seconds,
             "gpu_forwards_per_s": forwards / seconds,
-            "mean_eval_batch_size": rows / forwards if forwards else None,
+            "mean_eval_batch_size": forwarded / forwards if forwards else None,
             "mean_evaluator_request_size": rows / calls if calls else None,
             "finish_order": [p["proc"] for p in procs]}
 
 
-def gpu_ceiling(checkpoint: Path, settings: CollectSettings, seconds: float) -> dict[str, Any]:
+def gpu_ceiling(checkpoint: Path, settings: CollectSettings, seconds: float, warmup_seconds: float) -> dict[str, Any]:
     import torch
 
     from chess_anti_engine.encoding import input_plane_count
@@ -116,6 +146,7 @@ def gpu_ceiling(checkpoint: Path, settings: CollectSettings, seconds: float) -> 
 
     rows = realised_eval_chunk_rows(settings)
     device = settings.device
+    warm_until = time.monotonic() + warmup_seconds
     model = load_model_from_checkpoint(checkpoint, device=device).eval()
     x = torch.zeros((rows, input_plane_count(getattr(model, "input_extra_features", None)), 8, 8), device=device)
     stream = torch.cuda.Stream(device=device)
@@ -137,6 +168,12 @@ def gpu_ceiling(checkpoint: Path, settings: CollectSettings, seconds: float) -> 
             graph.replay()
             stream.synchronize()
             assert captured[0].shape[0] == rows
+        while time.monotonic() < warm_until:
+            if graph is not None:
+                graph.replay()
+            else:
+                forward()
+            stream.synchronize()
         started = time.monotonic()
         forwards = 0
         while time.monotonic() - started < seconds:
@@ -167,8 +204,9 @@ def run_cell(args: argparse.Namespace) -> None:
     if args.cell not in SHARED_CELLS:
         require_gpu_idle("bench_collect_shapes", device=args.device)
     pinned = json.loads(args.run_config.read_text())["settings"]
-    cell_dir = args.output_dir.resolve() / args.cell
-    cell_dir.mkdir(parents=True, exist_ok=False)
+    cell_dir = args.output_dir.absolute()
+    settings = settings_from_run(args, cell_dir, pinned)
+    fresh_output(cell_dir)
     trace = cell_dir / "evals.jsonl"
     os.environ.pop("CAE_BUCKET_HIST", None)
     os.environ.pop("CAE_ARRIVAL_TRACE", None)
@@ -181,16 +219,16 @@ def run_cell(args: argparse.Namespace) -> None:
 
     if args.threads:
         torch.set_num_threads(args.threads)
-    settings = settings_from_run(args, cell_dir, pinned)
     if args.cell == "ceiling":
-        result = gpu_ceiling(args.checkpoint, settings, args.seconds)
+        result = gpu_ceiling(args.checkpoint, settings, args.seconds, args.warmup_seconds)
     else:
         result = collect_generation(gen_dir=cell_dir / f"gen_{args.generation:04d}" / "collect",
                                     generation=args.generation, checkpoint=args.checkpoint,
                                     train_jsonl=args.openings_dir / "train.jsonl", settings=settings,
-                                    benchmark_seconds=args.seconds)
+                                    benchmark_seconds=args.seconds, benchmark_warmup_seconds=args.warmup_seconds)
         result = collect_rates(result, trace, args.seconds)
     result["cell"] = args.cell
+    result["warmup_seconds"] = args.warmup_seconds
     write_json_atomic(cell_dir / "summary.json", result)
     printable = {k: v for k, v in result.items() if k not in ("procs", "vram")}
     if "procs" in result:
@@ -201,11 +239,20 @@ def run_cell(args: argparse.Namespace) -> None:
     print(json.dumps(printable), flush=True)
 
 
+def fresh_output(path: Path) -> None:
+    try:
+        path.mkdir(parents=True, exist_ok=False)
+    except FileExistsError as exc:
+        raise SystemExit(f"--output-dir already exists: {path}. Choose a new directory for this attempt.") from exc
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("checkpoint", "openings-dir", "run-config", "output-dir"):
         parser.add_argument(f"--{name}", type=Path, required=True)
     parser.add_argument("--seconds", type=float, default=120.0, help="measurement seconds per cell")
+    parser.add_argument("--warmup-seconds", type=float, default=0.0,
+                        help="seconds before measurement for startup and graph capture")
     parser.add_argument("--device", default="cuda:0", help="one visible CUDA device")
     parser.add_argument("--threads", type=int, default=0, help="torch intra-op threads, as in simple_rl_loop")
     parser.add_argument("--generation", type=int, default=1, help="generation number used for seeding")
@@ -217,17 +264,24 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if not math.isfinite(args.seconds) or args.seconds <= 0:
         parser.error("--seconds must be finite and positive")
-    if not (args.device == "cuda" or (args.device.startswith("cuda:") and args.device[5:].isdigit())):
-        parser.error("--device must be cuda or cuda:N")
+    if not math.isfinite(args.warmup_seconds) or args.warmup_seconds < 0:
+        parser.error("--warmup-seconds must be finite and non-negative")
+    index = args.device[5:]
+    if not (args.device == "cuda" or (args.device.startswith("cuda:") and index.isascii() and index.isdecimal())):
+        parser.error(f"--device {args.device!r} is invalid. Allowed values are cuda and cuda:N "
+                     "(N is a non-negative visible CUDA device index).")
     if args.generation < 1 or args.threads < 0 or (args.games is not None and args.games < 1):
         parser.error("--generation and --games must be positive and --threads non-negative")
     if args.dry_run:
         for cell in (args.cell,) if args.cell else CELLS:
             print(shlex.join(cell_command(args, cell)))
         return 0
+    if args.output_dir.exists() or args.output_dir.is_symlink():
+        parser.error(f"--output-dir already exists: {args.output_dir}. Choose a new directory for this attempt.")
     if args.cell:
         run_cell(args)
         return 0
+    fresh_output(args.output_dir)
     status = 0
     for cell in CELLS:
         cmd = cell_command(args, cell)

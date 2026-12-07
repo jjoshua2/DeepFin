@@ -171,7 +171,7 @@ def collect_settings(a: argparse.Namespace) -> CollectSettings:
         exact_repeat_vs_previous=a.exact_repeat_vs_previous,
         device=a.device, eval_max_batch=a.eval_max_batch, eval_chunk_rows=a.eval_chunk_rows,
         collect_procs=resolve_collect_procs(a), seed=a.seed, collect_devices=collect_devices(a),
-        collect_evaluator=resolve_collect_evaluator(a),
+        **resolve_collect_owner(a),
     )
 
 
@@ -377,7 +377,7 @@ ADDED_SINCE_PINNING = {"init_optimizer_state": "fresh",
                        "lr_schedule": "flat",
                        # Every collect before --collect-procs ran as one process.
                        "collect_procs": 1, "accum_steps": 1, "snapshot_rows": None,
-                       "collect_evaluator": "per-process",
+                       "collect_evaluator": "per-process", "collect_coalesce_rows": 0, "collect_coalesce_wait_ms": 1.0,
                        # Every run before --eval-chunk-rows ran without the flag (execution-only: a forward-size bound).
                        "eval_chunk_rows": None,
                        # Every run before --value-rows-per-game trained the value on every row.
@@ -455,12 +455,12 @@ def resolve_collect_procs(a: argparse.Namespace) -> int:
     return resolve_collect_shape(a)[0]
 
 
-def resolve_collect_evaluator(a: argparse.Namespace) -> str:
-    if a.collect_evaluator is not None:
-        return str(a.collect_evaluator)
+def resolve_collect_owner(a: argparse.Namespace) -> dict[str, Any]:
     path = Path(a.run_dir) / RUN_CONFIG
-    legacy = str(ADDED_SINCE_PINNING["collect_evaluator"])
-    return str(json.loads(path.read_text())["settings"].get("collect_evaluator", legacy)) if path.is_file() else legacy
+    keys = ("collect_evaluator", "collect_coalesce_rows", "collect_coalesce_wait_ms")
+    pinned = json.loads(path.read_text())["settings"] if path.is_file() else {}
+    return {key: given if (given := getattr(a, key, None)) is not None else pinned.get(key, ADDED_SINCE_PINNING[key])
+            for key in keys}
 
 
 def validate_before_pinning(a: argparse.Namespace, run_dir: Path, stages: set[str]) -> None:
@@ -804,6 +804,12 @@ def _common(p: argparse.ArgumentParser) -> None:
     c.add_argument("--collect-evaluator", choices=("per-process", "shared"), default=None,
                    help="one evaluator per search process or a single shared owner on one device "
                         "(default: pinned setting, otherwise per-process)")
+    c.add_argument("--collect-coalesce-rows", type=lambda n: -1 if n == "auto" else int(n), metavar="N|auto",
+                   help="shared owner row limit per coalesced batch. Use auto for the largest chunk multiple "
+                        "within eval-max-batch. Default: pinned setting, otherwise off (0).")
+    c.add_argument("--collect-coalesce-wait-ms", type=float,
+                   help="maximum age of the oldest request when waiting for more rows "
+                        "(default: pinned setting, otherwise 1 ms)")
     c.add_argument("--collect-devices", default=None, metavar="DEV[,DEV...]",
                    help="(collect only; accepted and unused by train / evaluate, like the other collect flags) "
                         "comma-separated devices of --device's type (e.g. cuda:0,cuda:1) for the collect "
@@ -1067,7 +1073,7 @@ def main(argv: list[str] | None = None) -> int:
     a = parser().parse_args(argv)
     if hasattr(a, "collect_procs"):
         a.collect_procs, a.concurrency = resolve_collect_shape(a)
-        a.collect_evaluator = resolve_collect_evaluator(a)
+        vars(a).update(resolve_collect_owner(a))
     if getattr(a, "threads", 0):
         import torch
 

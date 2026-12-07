@@ -7,12 +7,15 @@ import signal
 import subprocess
 import sys
 import time
-from contextlib import closing
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, closing
 from dataclasses import replace
-from functools import partial
 from multiprocessing import active_children
+from multiprocessing.connection import Pipe
 from multiprocessing.shared_memory import SharedMemory
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
@@ -20,6 +23,7 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
+from chess_anti_engine.moves import POLICY_SIZE
 from chess_anti_engine.replay import shard as shard_mod
 from chess_anti_engine.simple_rl import collect
 from chess_anti_engine.simple_rl.common import sha256_tree
@@ -88,61 +92,158 @@ def _configure(monkeypatch: pytest.MonkeyPatch, audit: Path, fault: str | None =
 
 
 def _collect_settings(mode: str) -> collect.CollectSettings:
-    return replace(_settings(2, games=6), collect_evaluator=mode, max_plies=14, rows_per_shard=1,
+    return replace(_settings(2, games=6), collect_evaluator="shared" if mode == "coalesced" else mode,
+                   collect_coalesce_rows=-1 if mode == "coalesced" else 0, max_plies=14, rows_per_shard=1,
                    full_prob=0.6, fast_sims=3, fast_value_rows=True)
 
 
-def test_cuda_client_preserves_dense_entry_points_and_request_payloads(monkeypatch: pytest.MonkeyPatch) -> None:
-    import torch
+def _echo(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    ids = x[:, 0, 0, 0, None]
+    return ids + np.arange(POLICY_SIZE, dtype=np.float32), ids - np.arange(3, dtype=np.float32)
 
+
+@pytest.mark.parametrize("limit", [0, 5])
+def test_cuda_client_preserves_dense_entry_points_and_request_payloads(monkeypatch: pytest.MonkeyPatch,
+                                                                       limit: int) -> None:
     from chess_anti_engine.inference import _InferenceSlot, _SlotLayout
     from chess_anti_engine.simple_rl import shared_evaluator as transport
 
     layout = _SlotLayout.compute(5, channels=1)
     inputs = np.arange(320, dtype=np.float32).reshape(5, 1, 8, 8)
     staging = np.empty_like(inputs)
-    event = Mock()
     seen = []
     with closing(SharedMemory(create=True, size=layout.total_bytes)) as shm:
         try:
             slot = _InferenceSlot(shm, layout)
 
-            def evaluate(name: str, batch: int | np.ndarray, *, live_rows: int, copy_out: bool | None = None) -> Any:
-                x = staging[:batch] if isinstance(batch, int) else batch
-                seen.append((name, x.copy(), live_rows, copy_out))
-                pol, wdl = np.zeros_like(slot.policy[:len(x)]), np.zeros_like(slot.wdl[:len(x)])
-                if name.endswith("_async"):
-                    return torch.from_numpy(pol), torch.from_numpy(wdl), event
-                return pol, wdl
+            def evaluate(rows: int, *, live_rows: int, timings: Any) -> Any:
+                assert timings is None
+                x = staging[:rows]
+                seen.append((x.copy(), live_rows))
+                return _echo(x)
 
-            evaluator = SimpleNamespace(get_input_buffer=lambda n: staging[:n], **{
-                name: partial(evaluate, name) for name in (
-                    "evaluate_encoded", "evaluate_encoded_async", "evaluate_inplace", "evaluate_inplace_async")
-            })
-            client = transport.SharedCudaEvaluatorClient(slot, Mock(), 5, 2)
+            evaluator = SimpleNamespace(get_input_buffer=lambda n: staging[:n], evaluate_collect_inplace=evaluate)
+            pipe = Mock()
+            client = transport.SharedCudaEvaluatorClient(slot, pipe, 5, 4)
 
-            def exchange(message: tuple[int, bool, bool, float]) -> int:
-                request_id, asynchronous, inplace, _ = message
-                transport._serve_request(evaluator, slot, request_id, asynchronous, inplace, cuda=True)
+            def exchange(message: tuple[int, float]) -> int:
+                request_id, submitted = message
+                item = transport._Request.read(0, pipe, slot, request_id, submitted)
+                parts = transport._take_batch(deque([item]), item.rows)
+                transport._serve_batch(evaluator, parts, cuda=True, chunk=4, limit=limit, staging=None, timings=None)
+                slot.state = transport._STATE_RESPONSE
                 return request_id
 
             monkeypatch.setattr(client, "_exchange", exchange)
-            client.evaluate_encoded(inputs[:4], live_rows=3)
-            client.evaluate_encoded_async(inputs[1:], live_rows=2)
+            pol, wdl = client.evaluate_encoded(inputs[:4], live_rows=3)
+            pol_t, wdl_t, done = client.evaluate_encoded_async(inputs[1:], live_rows=2)
+            assert done is None
             client.get_input_buffer(5)[:] = inputs
-            client.evaluate_inplace(5, live_rows=4)
+            view, _ = client.evaluate_inplace(5, live_rows=4, copy_out=False)
+            assert np.shares_memory(view, slot.policy)
             client.get_input_buffer(3)[:] = inputs[:3]
-            client.evaluate_inplace_async(3, live_rows=2)
+            inplace_pol, inplace_wdl, done = client.evaluate_inplace_async(3, live_rows=2)
+            assert done is None
+            for output, expected in ((pol, _echo(inputs[:4])[0]), (wdl, _echo(inputs[:4])[1]),
+                                     (pol_t.numpy(), _echo(inputs[1:])[0]), (wdl_t.numpy(), _echo(inputs[1:])[1]),
+                                     (inplace_pol.numpy(), _echo(inputs[:3])[0]),
+                                     (inplace_wdl.numpy(), _echo(inputs[:3])[1])):
+                np.testing.assert_array_equal(output, expected)
         finally:
             shm.unlink()
 
-    assert [(name, live, copy) for name, _, live, copy in seen] == [
-        ("evaluate_encoded", 3, False), ("evaluate_encoded_async", 2, None),
-        ("evaluate_inplace", 4, False), ("evaluate_inplace_async", 2, None),
-    ]
-    for (_, payload, _, _), expected in zip(seen, [inputs[:4], inputs[1:], inputs, inputs[:3]], strict=True):
-        np.testing.assert_array_equal(payload, expected)
-    assert event.synchronize.call_count == 2
+    assert [live for _, live in seen] == [3, 2, 4, 2]
+    for (payload, _), expected in zip(seen, [inputs[:4], inputs[1:], inputs, inputs[:3]], strict=True):
+        np.testing.assert_array_equal(payload[:len(expected)], expected)
+        np.testing.assert_array_equal(payload[len(expected):], 0)
+    assert len(seen[-1][0]) == (4 if limit else 3)
+
+
+@pytest.mark.parametrize("limit", [0, 4])
+def test_fifo_scatter_matches_rowwise_evaluator(tmp_path: Path, limit: int) -> None:
+    from chess_anti_engine.inference import _InferenceSlot, _SlotLayout
+    from chess_anti_engine.simple_rl import shared_evaluator as transport
+
+    layout = _SlotLayout.compute(8, channels=1)
+    trace = tmp_path / "requests.jsonl"
+    first_forward, release = Event(), Event()
+
+    def evaluate(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        if not first_forward.is_set():
+            first_forward.set()
+            assert release.wait(5)
+        return _echo(x)
+
+    with ExitStack() as stack:
+        pool = stack.enter_context(ThreadPoolExecutor(max_workers=1))
+        endpoints, peers = [], []
+        for proc in range(3):
+            shm = stack.enter_context(closing(SharedMemory(create=True, size=layout.total_bytes)))
+            stack.callback(shm.unlink)
+            server, peer = Pipe()
+            stack.enter_context(server)
+            stack.enter_context(peer)
+            slot = _InferenceSlot(shm, layout)
+            endpoints.append((proc, shm.name, server))
+            peers.append((peer, slot))
+            peer.send(None)
+
+        def submit(proc: int, request_id: int, count: int) -> np.ndarray:
+            peer, slot = peers[proc]
+            x = np.broadcast_to((proc * 1000 + request_id * 10 + np.arange(count))[:, None, None, None],
+                                (count, 1, 8, 8)).astype(np.float32)
+            slot.input[:count] = x
+            slot.batch_size = slot.live_rows = count
+            slot.request_id = request_id
+            slot.request_mode = transport._MODE_DENSE_F32
+            slot.state = transport._STATE_REQUEST
+            peer.send((request_id, time.monotonic()))
+            return x
+
+        def verify(proc: int, request_id: int, x: np.ndarray) -> None:
+            peer, slot = peers[proc]
+            assert peer.poll(5)
+            assert peer.recv() == slot.request_id == request_id
+            assert slot.state == transport._STATE_RESPONSE
+            pol, wdl = _echo(x)
+            np.testing.assert_array_equal(slot.policy[:len(x)], pol)
+            np.testing.assert_array_equal(slot.wdl[:len(x)], wdl)
+
+        owner = pool.submit(transport.serve_requests, layout, endpoints,
+                            lambda: (SimpleNamespace(evaluate_encoded=evaluate), "cpu"),
+                            cuda=False, chunk=None, trace=trace, coalesce_rows=limit)
+        try:
+            for peer, _ in peers:
+                assert peer.poll(5)
+                assert peer.recv() == ("cpu", False)
+            # The first forward holds the owner while a second worker queues a
+            # larger request. It must get service ahead of the busy worker's
+            # immediate resubmission. Its final row shares a batch with worker 2.
+            a = submit(0, 1, 1)
+            assert first_forward.wait(5)
+            b = submit(1, 1, 5)
+            c = submit(2, 1, 2)
+            release.set()
+            verify(0, 1, a)
+            a = submit(0, 2, 2)
+            verify(1, 1, b)
+            verify(2, 1, c)
+            verify(0, 2, a)
+            for request_id in range(3, 9):
+                verify(0, request_id, submit(0, request_id, 3))
+        finally:
+            release.set()
+            for peer, _ in peers:
+                peer.close()
+        owner.result(timeout=5)
+    records = [json.loads(line) for line in trace.read_text().splitlines()]
+    receipts = [r for r in records if r["kind"] == "request"]
+    batch_finished = {r["batch"]: r["finished"] for r in records if r["kind"] == "batch"}
+    assert all(r["submitted"] <= r["started"] <= r["finished"] <= batch_finished[r["batch"]] for r in receipts)
+    assert [(r["proc"], r["request_id"]) for r in receipts[:4]] == [(0, 1), (1, 1), (2, 1), (0, 2)]
+    if limit:
+        assert all(r["call_rows"] <= limit for r in records if r["kind"] == "batch")
+        assert receipts[1]["batch"] == receipts[2]["batch"]
 
 
 def test_cpu_identity_through_a_real_worker_kill_and_resume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -159,12 +260,12 @@ def test_cpu_identity_through_a_real_worker_kill_and_resume(tmp_path: Path, monk
     before = _segments()
     child_pids = {p.pid for p in active_children()}
     evidence = {}
-    for mode in ("per-process", "shared"):
+    for mode in ("per-process", "shared", "coalesced"):
         clean = tmp_path / f"{mode}-clean"
         _configure(monkeypatch, clean)
         stats, gen = _collect(tmp_path, clean.name, 2, _collect_settings(mode))
         assert (stats["games"], stats["collect_procs"], stats["evaluator_mode"]) == (6, 2, "eager_cpu")
-        if mode == "shared":
+        if mode != "per-process":
             assert stats["shared_owner"]["model_device"] == "cpu"
             assert all(p["search_device"] == "cpu" for p in stats["procs"])
         assert {p.pid for p in active_children()} == child_pids
@@ -180,6 +281,9 @@ def test_cpu_identity_through_a_real_worker_kill_and_resume(tmp_path: Path, monk
         killed_journal = (interrupted / "procs/00/journal.jsonl").read_bytes()
         assert killed_journal
         kept = (interrupted / "procs/01/done.json").read_bytes()
+        if mode == "coalesced":
+            with pytest.raises(RuntimeError, match="plan differs"):
+                _collect(tmp_path, resumed.name, 2, replace(_collect_settings(mode), collect_coalesce_wait_ms=2.0))
         monkeypatch.delenv("TEST_SHARED_FAULT")
         stats, resumed_gen = _collect(tmp_path, resumed.name, 2, _collect_settings(mode))
         assert stats["procs_resumed"] == [1]
@@ -203,6 +307,7 @@ def test_cpu_identity_through_a_real_worker_kill_and_resume(tmp_path: Path, monk
                           proc_content[resumed.name],
                           [(d / f"journal-{p}").read_bytes() for d in (clean, resumed) for p in range(2)]]
     assert evidence["shared"] == evidence["per-process"]
+    assert evidence["coalesced"] == evidence["shared"]
 
 
 def _run_driver(tmp: Path) -> None:
@@ -210,24 +315,34 @@ def _run_driver(tmp: Path) -> None:
 
     torch.set_num_threads(1)
     collect._open_stockfish = observed_stockfish
-    if os.environ.get("TEST_SHARED_FAULT") == "owner-inflight":
+    fault = os.environ.get("TEST_SHARED_FAULT")
+    if fault in ("owner-inflight", "worker-inflight"):
         collect._shared_owner_main = stalled_owner
-    _collect(tmp, "run", 2, _collect_settings("shared"))
+    _collect(tmp, "run", 2, fault_settings(fault))
+
+
+def fault_settings(fault: str | None) -> collect.CollectSettings:
+    return replace(_collect_settings("coalesced"), collect_coalesce_wait_ms=500 if fault == "worker-inflight" else 1.0)
 
 
 def stalled_owner(*args: Any) -> None:
     from chess_anti_engine.simple_rl import shared_evaluator
 
-    serve = shared_evaluator._serve_request
+    serve = shared_evaluator._serve_batch
     gen = Path(args[0].gen_dir)
+    fault = os.environ["TEST_SHARED_FAULT"]
+    audit = Path(os.environ["TEST_SHARED_AUDIT"])
 
-    def stall(*request: Any, **kwargs: Any) -> tuple[int, int]:
-        if (gen / "procs/00/shards/shard_00000.commit.json").is_file():
-            (Path(os.environ["TEST_SHARED_AUDIT"]) / "forwarding").touch()
+    def stall(evaluator: Any, parts: Any, **kwargs: Any) -> tuple[int, int]:
+        if fault == "owner-inflight" and (gen / "procs/00/shards/shard_00000.commit.json").is_file():
+            (audit / "forwarding").touch()
             time.sleep(15)
-        return serve(*request, **kwargs)
+        if fault == "worker-inflight" and {item.proc for item, _, _ in parts} == {0, 1}:
+            (audit / "forwarding").touch()
+            _await((audit / "release").exists, seconds=5)
+        return serve(evaluator, parts, **kwargs)
 
-    shared_evaluator._serve_request = stall
+    shared_evaluator._serve_batch = stall
     collect._shared_owner_main(*args)
 
 
@@ -236,11 +351,12 @@ def _children(pid: int) -> list[int]:
     return [int(p) for p in path.read_text().split()] if path.exists() else []
 
 
-@pytest.mark.parametrize("action", ["owner-kill", "owner-inflight", "driver-term", "markers"])
+@pytest.mark.parametrize("action", ["owner-kill", "owner-inflight", "worker-inflight", "driver-term", "markers"])
 def test_shared_cleanup_and_markers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str) -> None:
     _openings(tmp_path)
     audit = tmp_path / "audit"
-    _configure(monkeypatch, audit, "owner-inflight" if action == "owner-inflight" else "markers")
+    fault = action if action.endswith("-inflight") else "markers"
+    _configure(monkeypatch, audit, fault)
     run = tmp_path / "run"
     gen = run / "gen_0001/collect"
     before = _segments()
@@ -249,7 +365,7 @@ def test_shared_cleanup_and_markers(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     ) as driver:
         try:
             def ready() -> bool:
-                if action == "owner-inflight":
+                if action.endswith("-inflight"):
                     return (audit / "forwarding").is_file()
                 return all((gen / f"procs/{p:02d}/PAUSED").is_file() for p in range(2))
 
@@ -265,6 +381,9 @@ def test_shared_cleanup_and_markers(tmp_path: Path, monkeypatch: pytest.MonkeyPa
             if action.startswith("owner-"):
                 owner, = [p for p in children - workers if b"spawn_main" in Path(f"/proc/{p}/cmdline").read_bytes()]
                 os.kill(owner, signal.SIGKILL)
+            elif action == "worker-inflight":
+                os.kill(int((audit / "pid-0").read_text()), signal.SIGKILL)
+                (audit / "release").touch()
             elif action == "driver-term":
                 driver.terminate()
             else:
@@ -298,6 +417,8 @@ def test_shared_cleanup_and_markers(tmp_path: Path, monkeypatch: pytest.MonkeyPa
             assert contents.count("SharedEvaluatorOwnerDied: collect worker") == 2
     elif action == "driver-term":
         assert driver.returncode == 143
+    elif action == "worker-inflight":
+        assert "collect process(es) failed (proc, exit code): [(0, -9)]" in contents
     else:
         assert "CollectDrained" in contents
         for p in (gen / "procs").iterdir():
@@ -306,7 +427,7 @@ def test_shared_cleanup_and_markers(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     (run / "PAUSE").unlink(missing_ok=True)
     (run / "STOP").unlink(missing_ok=True)
     monkeypatch.delenv("TEST_SHARED_FAULT")
-    stats, _ = _collect(tmp_path, "run", 2, _collect_settings("shared"))
+    stats, _ = _collect(tmp_path, "run", 2, fault_settings(fault))
     assert stats["games"] == 6
     assert (gen / "manifest.json").exists()
     assert _segments() == before
@@ -332,6 +453,19 @@ def test_run_config_defaults_migrate_and_shared_is_pinned(tmp_path: Path) -> Non
     assert simple_rl_loop.main(argv) == 0
     with pytest.raises(SystemExit, match="collect_evaluator"):
         simple_rl_loop.main([*argv, "--collect-evaluator", "per-process"])
+    value = json.loads(pinned.read_text())
+    for key in ("collect_coalesce_rows", "collect_coalesce_wait_ms"):
+        value["settings"].pop(key)
+    pinned.write_text(json.dumps(value))
+    assert simple_rl_loop.main(argv) == 0
+    with pytest.raises(SystemExit, match="collect_coalesce_rows"):
+        simple_rl_loop.main([*argv, "--collect-coalesce-rows", "auto"])
+    assert simple_rl_loop.main([*argv, "--collect-coalesce-rows", "auto", "--collect-coalesce-wait-ms", "2",
+                                "--allow-config-change"]) == 0
+    assert json.loads(pinned.read_text())["settings"]["collect_coalesce_rows"] == -1
+    assert simple_rl_loop.main(argv) == 0
+    with pytest.raises(SystemExit, match="collect_coalesce_wait_ms"):
+        simple_rl_loop.main([*argv, "--collect-coalesce-wait-ms", "0"])
 
 
 if __name__ == "__main__":

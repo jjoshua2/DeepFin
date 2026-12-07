@@ -5,6 +5,7 @@ import json
 import shlex
 import time
 from pathlib import Path
+from unittest.mock import Mock
 
 import chess
 import pytest
@@ -18,17 +19,33 @@ def test_dry_run_lists_all_cells_without_touching_outputs(tmp_path: Path, capsys
     output = tmp_path / "scratch output"
     assert bench.main(["--checkpoint", str(tmp_path / "missing.pt"), "--openings-dir", str(tmp_path),
                        "--output-dir", str(output), "--run-config", str(tmp_path / "missing.json"),
-                       "--games", "1920", "--seconds", "17", "--auto-eval-max-batch", "--dry-run"]) == 0
+                       "--games", "1920", "--seconds", "17", "--warmup-seconds", "25",
+                       "--auto-eval-max-batch", "--dry-run"]) == 0
     commands = [shlex.split(line) for line in capsys.readouterr().out.splitlines()]
     assert [cmd[cmd.index("--cell") + 1] for cmd in commands] == [
         "1x128", "1x384", "1x768", "2x384", "3x256", "6x128", "6x128s", "8x128s", "12x128s",
-        "6x256s", "ceiling"]
+        "6x256s", "6x128c", "8x128c", "12x128c", "16x128c", "12x64c", "ceiling"]
     for cmd in commands:
-        assert cmd[cmd.index("--output-dir") + 1] == str(output)
+        assert cmd[cmd.index("--output-dir") + 1] == str(output / cmd[cmd.index("--cell") + 1])
         assert cmd[cmd.index("--seconds") + 1] == "17.0"
+        assert cmd[cmd.index("--warmup-seconds") + 1] == "25.0"
         assert cmd[cmd.index("--games") + 1] == "1920"
         assert "--auto-eval-max-batch" in cmd
     assert not output.exists()
+
+
+@pytest.mark.parametrize("extra", [[], ["--cell", "6x128c"]])
+def test_existing_output_is_refused_before_running(tmp_path: Path, capsys: pytest.CaptureFixture[str],
+                                                    extra: list[str]) -> None:
+    args = ["--checkpoint", "missing.pt", "--openings-dir", str(tmp_path), "--output-dir", str(tmp_path),
+            "--run-config", "missing.json", *extra]
+    with pytest.raises(SystemExit, match="2"):
+        bench.main(args)
+    assert "--output-dir already exists" in capsys.readouterr().err
+    assert not list(tmp_path.iterdir())
+    with pytest.raises(SystemExit, match="2"):
+        bench.main([*args, "--device", "cuda:²"])
+    assert "Allowed values are cuda and cuda:N" in capsys.readouterr().err
 
 
 def test_shape_override_preserves_pinned_search(tmp_path: Path) -> None:
@@ -51,6 +68,12 @@ def test_shape_override_preserves_pinned_search(tmp_path: Path) -> None:
     args.cell = "12x128s"
     settings = bench.settings_from_run(args, tmp_path, pinned)
     assert (settings.collect_procs, settings.concurrency, settings.collect_evaluator) == (12, 128, "shared")
+    assert settings.collect_coalesce_rows == 0
+    args.cell = "16x128c"
+    settings = bench.settings_from_run(args, tmp_path, pinned)
+    assert (settings.collect_procs, settings.concurrency, settings.collect_evaluator) == (16, 128, "shared")
+    assert collect.realised_collect_coalesce_rows(settings) > 0
+    assert collect.realised_collect_coalesce_rows(settings) % collect.realised_eval_chunk_rows(settings) == 0
 
 
 def test_rates_use_only_batches_from_completed_steps(tmp_path: Path) -> None:
@@ -90,6 +113,40 @@ def test_shared_rates_attribute_requests_to_worker_and_clip_owner_busy_time(tmp_
     assert rates["gpu_forwards_per_s"] == 1
     assert rates["owner_busy_fraction"] == 0.75
     assert rates["mean_request_wait_seconds"] == 0.75
+
+
+def test_coalesced_rates_count_batch_spans_once(tmp_path: Path) -> None:
+    trace = tmp_path / "owner.jsonl"
+    records = [{"kind": "batch", "started": 1.0, "finished": 2.5, "chunks": 1, "forward_rows": 16,
+                "graph_captures": 1},
+               {"kind": "batch", "started": 3.0, "finished": 4.0, "chunks": 2, "forward_rows": 32,
+                "sync_seconds": 0.75, "copy_out_seconds": 0.125, "graph_captures": 2},
+               *({"kind": "request", "proc": p, "submitted": 2.75, "started": 3.0, "finished": 4.0,
+                  "call_rows": 10, "live_rows": 8} for p in range(2))]
+    trace.write_text("".join(json.dumps(r) + "\n" for r in records))
+    processes = [{"proc": p, "since": since, "through": 4.5, "finished": 5.0, "plies": 1, "simulations": 5}
+                 for p, since in enumerate((3.25, 4.25))]
+    rates = bench.collect_rates({"started": 2.0, "deadline": 6.0, "procs": processes,
+                                 "shared_owner": {"requests": str(trace)}}, tmp_path / "unused", 4.0)
+    assert rates["owner_busy_fraction"] == 1.5 / 4
+    assert rates["gpu_forwards_per_s"] == 3 / 4
+    assert rates["mean_eval_batch_size"] == 16
+    assert rates["live_gpu_evals_per_s"] == 2
+    assert rates["owner_batches_timed"] == 1
+    assert rates["owner_graph_captures_timed"] == 2
+    assert rates["owner_mean_spans_seconds"] == {"sync": 0.75, "copy_out": 0.125, "service": 1.0}
+
+
+def test_warmup_excludes_steps_crossing_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    tick = iter([10, 11, 12, 20])
+    monkeypatch.setattr(collect.time, "monotonic", lambda: next(tick))
+    bench_window = collect._BenchmarkWindow(20, Mock(), 10.5)
+    bench_window.simulations = lambda: bench_window.plies * 10
+    for step in (1, 2, 3, 4):
+        bench_window.plies = step
+        bench_window.snapshot()
+    assert bench_window.sample == {"plies": 1, "simulations": 10, "since": 11, "through": 12}
+    assert bench_window.deadline_reached
 
 
 def test_deadline_keeps_complete_step_counts_without_sealing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
