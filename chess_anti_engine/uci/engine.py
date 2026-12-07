@@ -23,6 +23,7 @@ from collections.abc import Callable
 
 import chess
 
+from chess_anti_engine.bounded_stderr import stderr_line
 from chess_anti_engine.inference import set_cold_shape_hook
 from chess_anti_engine.mcts.solved_root import SolvedRootWitnessUnavailable
 from chess_anti_engine.moves import index_to_move, move_to_index
@@ -104,7 +105,32 @@ if TYPE_CHECKING:
 
 
 class _DeepFinLogFileHandler(logging.FileHandler):
-    """Marker subclass so repeat setoption can find and replace our handler."""
+    """Marker subclass so repeat setoption can find and replace our handler.
+
+    A record it cannot write (``ENOSPC``, ``EIO``, a closed stream) is counted
+    and reported through the bounded writer, never by
+    ``Handler.handleError``, which prints ``--- Logging error ---`` and a
+    traceback straight to ``sys.stderr``: on a full stderr pipe that blocked
+    the logging thread -- the command thread -- with no bound (#1774 review).
+    The first failure, and then every power of two, is one ``stderr_line``;
+    the total is in `failed_records`."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.failed_records = 0
+
+    def handleError(self, record: logging.LogRecord) -> None:
+        self.failed_records += 1
+        n = self.failed_records
+        if n & (n - 1):
+            return  # not the first failure nor a power of two: counted only
+        exc = sys.exc_info()[1]
+        stderr_line(
+            f"deepfin: LogFile {self.baseFilename!r} could not write a log record "
+            f"({record.levelname} {record.name}: "
+            f"{_one_line(exc, limit=200) if exc is not None else 'unknown error'}); "
+            f"{n} record(s) missing from the log file so far"
+        )
 
 
 def _attach_log_file(path: str) -> None:
@@ -851,6 +877,11 @@ class Engine:
         self._state_lock = threading.Lock()
         self._warmup_done = threading.Event()
         self._warmup_done.set()
+  # Called after every successful search-path warmup (startup and the isready
+  # re-warm): the UCI entry point re-routes the stderr loggers a compile or a
+  # lazily imported module installed meanwhile (#1774 review). Never raises
+  # into the warmup.
+        self.after_warmup: Callable[[], object] | None = None
   # `position` commands go here; the tree isn't advanced until `go` so
   # ponder mode can choose to back off one ply (see _handle_go).
         self._pending_fen: str | None = None
@@ -3810,6 +3841,12 @@ class Engine:
             self._warmup_done.clear()
         try:
             self._warmup_search_owned()
+            hook = self.after_warmup
+            if hook is not None:
+                try:
+                    hook()
+                except Exception:
+                    _log.exception("after-warmup hook failed")
         finally:
             self._warmup_done.set()
 
@@ -4141,7 +4178,8 @@ class Engine:
             _log.error("health re-check failed", exc_info=True)
             text = " ".join(f"{type(exc).__name__}: {exc}".split())[:500]
             _println(f"info string engine health check failed ({reason}): {text}; exiting")
-            print(f"deepfin: engine health check failed: {text}", file=sys.stderr, flush=True)
+            # Bounded: a full stderr must not hold the exit that follows (#1774).
+            stderr_line(f"deepfin: engine health check failed: {text}", limit_s=0.25)
             self._exit_code = 1
             with self._state_lock:
                 self._quit_requested = True
