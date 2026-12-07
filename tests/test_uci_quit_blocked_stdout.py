@@ -973,6 +973,9 @@ def _stderr_reaches(path: Path) -> list[tuple[int, str, str]]:
                 found.append((child.lineno, name, f"sys.{child.attr}"))
             if isinstance(child, ast.Name) and child.id in ("stderr", "__stderr__"):
                 found.append((child.lineno, name, child.id))  # `from sys import stderr`
+            if (isinstance(child, ast.ImportFrom) and child.module in ("warnings", "traceback")
+                    and any(a.name == "warn" or a.name.startswith("print") for a in child.names)):
+                found.append((child.lineno, name, f"from {child.module} import ..."))
             if isinstance(child, ast.Call):
                 func = child.func
                 if isinstance(func, ast.Name) and func.id == "print":
@@ -1031,6 +1034,8 @@ def test_no_raw_stderr_write_outside_the_bounded_helpers() -> None:
     "traceback.print_exc()",
     'os.write(2, b"x")',
     'warnings.warn("x")',
+    "from warnings import warn",
+    "from traceback import print_exc",
 ])
 def test_the_scan_sees_each_way_to_reach_stderr(tmp_path: Path, planted: str) -> None:
     """The scan itself, on a copy of `__main__.py` with one write planted at

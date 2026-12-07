@@ -39,7 +39,12 @@ if __name__ == "__main__":
 import chess
 import numpy as np
 
-from chess_anti_engine.bounded_stderr import BoundedStderrHandler
+from chess_anti_engine.bounded_stderr import (
+    BoundedStderrHandler,
+    log_thread_exception,
+    log_unraisable,
+    route_stderr_loggers_to_root,
+)
 from chess_anti_engine.encoding._lc0_ext import CBoard
 from chess_anti_engine.encoding.cboard_encode import encode_cboard
 from chess_anti_engine.inference import DirectGPUEvaluator
@@ -2727,7 +2732,8 @@ def _configure_logging(level_name: str) -> None:
     thread with no bound -- on the command thread, every later command (#1774).
     A full stderr now drops the line instead. Warnings are routed through
     logging for the same reason: their default ``showwarning`` writes to
-    ``sys.stderr`` directly."""
+    ``sys.stderr`` directly, and so are torch's own loggers and the
+    uncaught-exception hooks of threads and finalizers."""
     handler = BoundedStderrHandler()
     handler.setFormatter(logging.Formatter("%(asctime)s %(name)s %(levelname)s %(message)s"))
     logging.basicConfig(
@@ -2735,6 +2741,12 @@ def _configure_logging(level_name: str) -> None:
         handlers=[handler],
     )
     logging.captureWarnings(True)
+    # torch's loggers carry their own raw stderr handler (propagate off); a
+    # thread's uncaught exception and an unraisable one print raw by default.
+    # All of them now go through the root handlers: bounded, and a LogFile.
+    route_stderr_loggers_to_root()
+    threading.excepthook = log_thread_exception
+    sys.unraisablehook = log_unraisable
 
 
 def _drain_builder(builder: threading.Thread, rc: int) -> None:

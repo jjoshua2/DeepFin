@@ -138,6 +138,8 @@ def test_a_mid_session_stderr_line_to_a_full_pipe_does_not_block_the_command_thr
     try:
         eng.send("uci")
         assert eng.wait_for("uciok", 120.0) is not None
+        log_file = tmp_path / "engine.log"
+        eng.send(f"setoption name LogFile value {log_file}")
         eng.send("isready")
         assert eng.wait_for("readyok", 120.0) is not None
         eng.fill_stderr()
@@ -150,6 +152,10 @@ def test_a_mid_session_stderr_line_to_a_full_pipe_does_not_block_the_command_thr
         if mode == "raise":
             # The dispatcher's stdout line follows its log record: it got past it.
             assert any(s.startswith("info string error handling CmdSetOption") for s in lines)
+        # LogFile has the record stderr dropped, and says once that stderr dropped it.
+        logged = log_file.read_text()
+        assert "injected" in logged
+        assert logged.count("stderr is not taking log lines") == 1, logged
         eng.send("quit")
         assert eng.proc.wait(30) == 0
     finally:
@@ -261,38 +267,215 @@ def test_a_record_that_cannot_be_formatted_neither_raises_nor_writes_raw(monkeyp
     assert "could not be formatted" in sink[0], sink
 
 
-def test_the_engines_logging_setup_is_bounded_and_captures_warnings(monkeypatch) -> None:
-    """`_configure_logging` installs the bounded handler (not a StreamHandler on
-    stderr) and routes `warnings` through logging."""
+@pytest.fixture
+def engine_logging(monkeypatch, tmp_path):
+    """`_configure_logging` on a clean root logger with a LogFile-like file
+    handler beside it; everything it changes is restored afterwards, torch's
+    own handlers included (`_init_logs`, as at torch import)."""
+    import torch._logging._internal as torch_logs
+
     from chess_anti_engine.uci import __main__ as uci_main
 
     root = logging.getLogger()
+    log_file = tmp_path / "engine.log"
+    file_handler = logging.FileHandler(log_file)
+    file_handler.setFormatter(logging.Formatter(_FORMAT))
     monkeypatch.setattr(root, "handlers", [])
-    saved_showwarning = warnings.showwarning
+    monkeypatch.setattr(threading, "excepthook", threading.excepthook)
+    monkeypatch.setattr(sys, "unraisablehook", sys.unraisablehook)
+    monkeypatch.setattr(warnings, "showwarning", warnings.showwarning)
+    torch_logs._init_logs()  # torch's stderr handlers, as right after `import torch`
+    uci_main._configure_logging("warning")
+    root.addHandler(file_handler)
     try:
-        uci_main._configure_logging("warning")
-        assert [type(h) for h in root.handlers] == [bounded_stderr.BoundedStderrHandler]
-        assert warnings.showwarning is not saved_showwarning  # captured by logging
+        yield log_file
     finally:
+        # `monkeypatch.undo` puts back root's own handler list (and the hooks);
+        # the handlers added here lived only on the replacement list.
         logging.captureWarnings(False)
-        warnings.showwarning = saved_showwarning
-        for h in root.handlers:
-            root.removeHandler(h)
+        file_handler.close()
+        monkeypatch.undo()
+        torch_logs._init_logs()
 
 
-def test_the_engine_module_writes_no_raw_stderr() -> None:
-    """Structural: `engine.py` runs on the command and search threads mid-session;
-    its stderr lines go through logging (bounded) or `stderr_line`, never a raw
-    `print(file=sys.stderr)` / `sys.stderr` / `warnings.warn`."""
-    path = Path(__file__).resolve().parents[1] / "chess_anti_engine" / "uci" / "engine.py"
-    tree = ast.parse(path.read_text())
-    found = []
-    for node in ast.walk(tree):
+def test_the_engines_logging_setup_is_bounded_and_captures_warnings(engine_logging) -> None:
+    """`_configure_logging` installs the bounded handler (not a StreamHandler on
+    stderr), routes `warnings` through logging, and installs the two
+    uncaught-exception hooks."""
+    del engine_logging
+    root = logging.getLogger()
+    ours = [type(h) for h in root.handlers if not type(h).__module__.startswith("_pytest")]
+    assert ours == [bounded_stderr.BoundedStderrHandler, logging.FileHandler]
+    assert warnings.showwarning.__module__ == "logging"  # captured by logging
+    assert threading.excepthook is bounded_stderr.log_thread_exception
+    assert sys.unraisablehook is bounded_stderr.log_unraisable
+
+
+def _returns_within(fn, limit_s: float) -> tuple[bool, float]:
+    t0 = time.monotonic()
+    t = threading.Thread(target=fn, daemon=True)
+    t.start()
+    t.join(limit_s)
+    return not t.is_alive(), time.monotonic() - t0
+
+
+@pytest.mark.parametrize("name", ["torch", "torch._dynamo", "torch._inductor",
+                                  "torch._inductor.cudagraph_trees"])
+def test_a_torch_logger_record_to_a_full_pipe_returns_and_reaches_the_log_file(
+    engine_logging, full_stderr, monkeypatch, name,
+) -> None:
+    """torch installs its own raw stderr handler (propagate off) on its loggers
+    at import; `_configure_logging` removes it, so a torch record goes through
+    the root handlers: bounded on stderr, and into a LogFile (#1774 review)."""
+    log = logging.getLogger(name)
+    monkeypatch.setattr(sys, "stderr", full_stderr)
+    returned, took = _returns_within(lambda: log.warning("torch says %s", name), 3.0)
+    assert returned, f"{name}: a torch warning is stuck writing to a full stderr pipe"
+    assert took < 0.5, took
+    assert not [h for h in log.handlers if bounded_stderr._writes_stderr(h)], log.handlers
+    assert log.propagate
+    assert f"torch says {name}" in engine_logging.read_text()
+
+
+def test_a_dying_thread_on_a_full_pipe_ends_and_is_logged(engine_logging, full_stderr, monkeypatch) -> None:
+    monkeypatch.setattr(sys, "stderr", full_stderr)
+
+    def die() -> None:
+        raise RuntimeError("thread died")
+
+    t = threading.Thread(target=die, name="doomed-thread", daemon=True)
+    t.start()
+    t.join(3.0)
+    assert not t.is_alive(), "threading.excepthook is stuck writing to a full stderr pipe"
+    text = engine_logging.read_text()
+    assert "Exception in thread doomed-thread" in text
+    assert "RuntimeError: thread died" in text
+
+
+def test_an_unraisable_exception_on_a_full_pipe_returns_and_is_logged(
+    engine_logging, full_stderr, monkeypatch,
+) -> None:
+    monkeypatch.setattr(sys, "stderr", full_stderr)
+
+    class Raises:
+        def __del__(self) -> None:
+            raise RuntimeError("finalizer raised")
+
+    def drop() -> None:
+        Raises()  # dropped at once: __del__ raises into sys.unraisablehook
+
+    returned, took = _returns_within(drop, 3.0)
+    assert returned, "sys.unraisablehook is stuck writing to a full stderr pipe"
+    assert took < 0.5, took
+    assert "RuntimeError: finalizer raised" in engine_logging.read_text()
+
+
+def test_the_first_drop_is_noted_once_in_the_log_file(engine_logging, full_stderr, monkeypatch) -> None:
+    monkeypatch.setattr(sys, "stderr", full_stderr)
+    log = logging.getLogger("chess_anti_engine.uci.engine")
+    for i in range(3):
+        assert _returns_within(lambda i=i: log.error("record %d", i), 3.0)[0]
+    text = engine_logging.read_text()
+    assert all(f"record {i}" in text for i in range(3)), text
+    assert text.count("stderr is not taking log lines") == 1, text
+
+
+# -- structural: no raw stderr on the modules a go reaches ---------------------
+
+_PKG = Path(__file__).resolve().parents[1] / "chess_anti_engine"
+# Not on a go's path, or the bounded choke points themselves: `__main__.py`
+# has its own scan with an allow-list (`test_uci_quit_blocked_stdout.py`);
+# `selfcheck.py` / `cli.py` are the self-check CLI and the import refusal;
+# `stderr_note.py` / `bounded_stderr.py` are the bounded writers; `perft.py`
+# is a CLI.
+_SCAN_EXCLUDED = {"uci/__main__.py", "uci/selfcheck.py", "uci/cli.py", "uci/stderr_note.py",
+                  "encoding/perft.py"}
+
+
+def _go_path_modules() -> list[Path]:
+    paths = [*sorted((_PKG / "uci").glob("*.py")), *sorted((_PKG / "moves").glob("*.py")),
+             *sorted((_PKG / "mcts").glob("*.py")), *sorted((_PKG / "encoding").glob("*.py")),
+             *sorted(_PKG.glob("inference*.py")), _PKG / "tablebase.py"]
+    return [p for p in paths if p.relative_to(_PKG).as_posix() not in _SCAN_EXCLUDED]
+
+
+_RAW_IMPORTS = {("sys", "stderr"), ("sys", "__stderr__"), ("warnings", "warn"),
+                ("traceback", "print_exc"), ("traceback", "print_exception"),
+                ("traceback", "print_stack"), ("traceback", "print_tb")}
+
+
+def _raw_stderr_uses(source: str) -> list[tuple[int, str]]:
+    """Every construct in ``source`` that writes to, or hands out, stderr
+    without the bounded writer: `sys.stderr` / `sys.__stderr__`, `stderr`
+    imported from sys, a `print(file=...)` not to stdout, `traceback.print_*`,
+    `os.write(2, ...)`, and `warnings.warn` however imported."""
+    found: list[tuple[int, str]] = []
+    for node in ast.walk(ast.parse(source)):
         if (isinstance(node, ast.Attribute) and node.attr in ("stderr", "__stderr__")
                 and isinstance(node.value, ast.Name) and node.value.id == "sys"):
             found.append((node.lineno, f"sys.{node.attr}"))
-        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                and isinstance(node.func.value, ast.Name) and node.func.value.id == "warnings"
-                and node.func.attr == "warn"):
-            found.append((node.lineno, "warnings.warn"))
-    assert not found, f"raw stderr use in engine.py: {found}"
+        if isinstance(node, ast.ImportFrom) and node.module in ("sys", "warnings", "traceback"):
+            found.extend((node.lineno, f"from {node.module} import {alias.name}")
+                         for alias in node.names if (node.module, alias.name) in _RAW_IMPORTS)
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Name) and func.id == "print":
+            found.extend((node.lineno, f"print(file={ast.unparse(kw.value)})")
+                         for kw in node.keywords
+                         if kw.arg == "file" and ast.unparse(kw.value) != "sys.stdout")
+        if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+            owner, attr = func.value.id, func.attr
+            if owner == "traceback" and attr.startswith("print"):
+                found.append((node.lineno, f"traceback.{attr}"))
+            if owner == "os" and attr == "write" and node.args and ast.unparse(node.args[0]) == "2":
+                found.append((node.lineno, "os.write(2, ...)"))
+            if owner == "warnings" and attr == "warn":
+                found.append((node.lineno, "warnings.warn"))
+    return found
+
+
+def test_no_module_on_a_go_path_writes_raw_stderr() -> None:
+    """Structural: the UCI engine's command and search threads run these
+    modules mid-session; their stderr lines go through logging (bounded) or
+    `stderr_line`, never raw (#1774: `engine.py`'s health-check line, and the
+    search thread's one-shot decode-fallback line in `moves/encode.py`)."""
+    modules = _go_path_modules()
+    assert any(p.name == "encode.py" for p in modules)
+    assert any(p.name == "engine.py" for p in modules)
+    stray = [(p.relative_to(_PKG).as_posix(), line, what)
+             for p in modules for line, what in _raw_stderr_uses(p.read_text())]
+    assert not stray, f"raw stderr use on a go's path: {stray}"
+
+
+@pytest.mark.parametrize("planted", [
+    'print("x", file=sys.stderr)',
+    "sys.stderr.write('x')",
+    "out = sys.__stderr__",
+    "from sys import stderr",
+    "traceback.print_exc()",
+    "from traceback import print_exc",
+    'os.write(2, b"x")',
+    'warnings.warn("x")',
+    "from warnings import warn",
+])
+def test_the_go_path_scan_sees_each_way_to_reach_stderr(planted: str) -> None:
+    assert _raw_stderr_uses(planted), planted
+    assert not _raw_stderr_uses('print("x")\nprint("y", file=sys.stdout)\nos.write(1, b"x")')
+
+
+def test_nothing_in_the_package_reinstalls_torchs_stderr_handlers() -> None:
+    """`route_stderr_loggers_to_root` runs once, at startup; a later
+    `torch._logging.set_logs` (or `_init_logs`) would put torch's raw stderr
+    handlers back. Nothing in the package may call them."""
+    def called(node: ast.AST) -> str | None:
+        if not isinstance(node, ast.Call):
+            return None
+        func = node.func
+        return func.attr if isinstance(func, ast.Attribute) else func.id if isinstance(func, ast.Name) else None
+
+    calls = [(path.relative_to(_PKG).as_posix(), getattr(node, "lineno", 0))
+             for path in sorted(_PKG.rglob("*.py"))
+             for node in ast.walk(ast.parse(path.read_text()))
+             if called(node) in ("set_logs", "_init_logs")]
+    assert not calls, calls
