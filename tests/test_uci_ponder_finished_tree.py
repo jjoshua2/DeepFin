@@ -196,7 +196,18 @@ def test_a_stalled_next_go_does_not_answer_the_previous_seed(out) -> None:
         clock.hold()
         engine.dispatch(parse_command("go movetime 60"))
         moves = out.wait_bestmoves(2)
-        assert "source=ponder_tree" not in out.text().split("bestmove")[-2]
+        # The stalled go's watchdog line. (Not a split on "bestmove": the line
+        # itself carries `bestmove_fallback_used=`, which cut it short and left
+        # the source check below reading nothing.)
+        watchdog = [ln for ln in out.text().splitlines() if "deadline watchdog answers" in ln]
+        assert len(watchdog) == 1, watchdog
+        answer = watchdog[0]
+        assert "source=" in answer, answer
+        assert "source=ponder_tree" not in answer
+        # Nor the previous go's seed under this go's name: the per-go reset of
+        # the PV snapshot is what keeps g1f3 (the seed) out (#1833 review).
+        assert "source=last_pv" not in answer, answer
+        assert moves[1] != "g1f3", answer
         assert engine.bestmove_fallback_used == 1
         _legal(_REAL, moves[1:])
     finally:
