@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""Compare finite collect shapes in separate, GPU-gated processes.
+
+The shared measurement window includes worker spawn and model load. Only
+completed steps inside that window count. Workers stop at a step boundary, so
+cleanup can outlast the window. Each cell writes unsealed scratch output.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import shlex
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from chess_anti_engine.simple_rl.collect import CollectSettings
+
+
+SCRIPT = Path(__file__).resolve()
+SHAPES = {"1x128": (1, 128), "1x384": (1, 384), "1x768": (1, 768),
+          "2x384": (2, 384), "3x256": (3, 256), "6x128": (6, 128)}
+CELLS = (*SHAPES, "ceiling")
+
+
+def cell_command(args: argparse.Namespace, cell: str) -> list[str]:
+    cmd = [sys.executable, "-B", str(SCRIPT), "--cell", cell,
+           "--checkpoint", str(args.checkpoint.resolve()), "--openings-dir", str(args.openings_dir.resolve()),
+           "--run-config", str(args.run_config.resolve()), "--output-dir", str(args.output_dir.resolve()),
+           "--seconds", str(args.seconds), "--device", args.device, "--threads", str(args.threads),
+           "--generation", str(args.generation)]
+    if args.games is not None:
+        cmd += ["--games", str(args.games)]
+    if args.auto_eval_max_batch:
+        cmd += ["--auto-eval-max-batch"]
+    return cmd
+
+
+def settings_from_run(args: argparse.Namespace, cell_dir: Path, pinned: dict[str, Any]) -> CollectSettings:
+    from chess_anti_engine.utils.claimable_outcome import recorded_collect_draw_rule
+    from scripts import simple_rl_loop as loop
+
+    # Start from the real CLI defaults, including the migration for older runs
+    # that played claimable draws when a tablebase path was supplied.
+    a = loop.parser().parse_args(["collect", "--run-dir", str(cell_dir), "--openings-dir", str(args.openings_dir),
+                                  "--generation", str(args.generation)])
+    if pinned.get("collect_from"):
+        raise ValueError("run_config.json describes a reference collect, which does no search")
+    for key, value in {**loop.ADDED_SINCE_PINNING, **pinned}.items():
+        if hasattr(a, key):
+            setattr(a, key, value)
+    a.draw_rule = recorded_collect_draw_rule(pinned)
+    a.collect_procs, a.concurrency = SHAPES.get(args.cell, SHAPES["1x128"])
+    a.device, a.collect_devices = args.device, None
+    if args.games is not None:
+        a.games = args.games
+    if args.auto_eval_max_batch:
+        a.eval_max_batch = None
+    if args.cell != "ceiling" and int(a.games) < a.collect_procs * a.concurrency:
+        raise ValueError("increase --games to give every worker at least its concurrency in openings")
+    return loop.collect_settings(a)
+
+
+def collect_rates(result: dict[str, Any], trace: Path, seconds: float) -> dict[str, Any]:
+    procs = sorted(result["procs"], key=lambda r: (r["finished"], r["proc"]))
+    cutoffs = {r["pid"]: r["through"] for r in procs if r["through"] is not None}
+    rows = live = calls = forwards = 0
+    with trace.open() as f:
+        for line in f:
+            call = json.loads(line)
+            cutoff = cutoffs.get(call["pid"])
+            if cutoff is not None and result["started"] <= call["t"] < cutoff:
+                rows += call["call_rows"]
+                live += call["live_rows"]
+                forwards += call["chunks"]
+                calls += 1
+    return {**result, "window_seconds": seconds, "plies_per_s": sum(p["plies"] for p in procs) / seconds,
+            "simulations_per_s": sum(p["simulations"] for p in procs) / seconds,
+            "gpu_evals_per_s": rows / seconds, "live_gpu_evals_per_s": live / seconds,
+            "gpu_forwards_per_s": forwards / seconds,
+            "mean_eval_batch_size": rows / forwards if forwards else None,
+            "mean_evaluator_request_size": rows / calls if calls else None,
+            "finish_order": [p["proc"] for p in procs]}
+
+
+def gpu_ceiling(checkpoint: Path, settings: CollectSettings, seconds: float) -> dict[str, Any]:
+    import torch
+
+    from chess_anti_engine.encoding import input_plane_count
+    from chess_anti_engine.inference import _forward_no_grad, _policy_output_full
+    from chess_anti_engine.simple_rl.collect import COLLECT_CUDA_GRAPH_MAX_ROWS, realised_eval_chunk_rows
+    from chess_anti_engine.uci.model_loader import load_model_from_checkpoint
+
+    rows = realised_eval_chunk_rows(settings)
+    device = settings.device
+    model = load_model_from_checkpoint(checkpoint, device=device).eval()
+    x = torch.zeros((rows, input_plane_count(getattr(model, "input_extra_features", None)), 8, 8), device=device)
+    stream = torch.cuda.Stream(device=device)
+    stream.wait_stream(torch.cuda.current_stream(device))
+
+    def forward() -> tuple[torch.Tensor, torch.Tensor]:
+        out = _forward_no_grad(model, x, device=device, use_amp=True, amp_dtype="bfloat16")
+        return _policy_output_full(out).detach().float(), out["wdl"].detach().float()
+
+    graph = None
+    with torch.cuda.device(device), torch.cuda.stream(stream):
+        for _ in range(3):
+            forward()
+        stream.synchronize()
+        if rows <= COLLECT_CUDA_GRAPH_MAX_ROWS:
+            graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(graph, stream=stream):
+                captured = forward()
+            graph.replay()
+            stream.synchronize()
+            assert captured[0].shape[0] == rows
+        started = time.monotonic()
+        forwards = 0
+        while time.monotonic() - started < seconds:
+            for _ in range(32):
+                if graph is not None:
+                    graph.replay()
+                else:
+                    forward()
+            stream.synchronize()
+            forwards += 32
+        elapsed = time.monotonic() - started
+    return {"wall_seconds": elapsed, "mode": "cuda_graphs" if graph is not None else "eager",
+            "gpu_evals_per_s": rows * forwards / elapsed, "gpu_forwards_per_s": forwards / elapsed,
+            "mean_eval_batch_size": rows}
+
+
+def run_cell(args: argparse.Namespace) -> None:
+    # The outer launcher imports only the standard library and owns no CUDA
+    # context. Each child rechecks idle before torch is imported.
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(SCRIPT.parents[1]))
+    from chess_anti_engine.utils.gpu_gate import ENV_ALLOW, ENV_PASSED, require_gpu_idle
+
+    if os.environ.get("CUDA_VISIBLE_DEVICES") == "":
+        raise ValueError("CUDA_VISIBLE_DEVICES is empty")
+    os.environ.pop(ENV_PASSED, None)
+    os.environ.pop(ENV_ALLOW, None)
+    require_gpu_idle("bench_collect_shapes", device=args.device)
+    pinned = json.loads(args.run_config.read_text())["settings"]
+    cell_dir = args.output_dir.resolve() / args.cell
+    cell_dir.mkdir(parents=True, exist_ok=False)
+    trace = cell_dir / "evals.jsonl"
+    os.environ.pop("CAE_BUCKET_HIST", None)
+    os.environ.pop("CAE_ARRIVAL_TRACE", None)
+    os.environ.update(TMPDIR=str(cell_dir), XDG_CACHE_HOME=str(cell_dir),
+                      CUDA_CACHE_PATH=str(cell_dir / "cuda-cache"), CAE_BATCH_TRACE=str(trace))
+    import torch
+
+    from chess_anti_engine.simple_rl.collect import collect_generation
+    from chess_anti_engine.simple_rl.common import write_json_atomic
+
+    if args.threads:
+        torch.set_num_threads(args.threads)
+    settings = settings_from_run(args, cell_dir, pinned)
+    if args.cell == "ceiling":
+        result = gpu_ceiling(args.checkpoint, settings, args.seconds)
+    else:
+        result = collect_generation(gen_dir=cell_dir / f"gen_{args.generation:04d}" / "collect",
+                                    generation=args.generation, checkpoint=args.checkpoint,
+                                    train_jsonl=args.openings_dir / "train.jsonl", settings=settings,
+                                    benchmark_seconds=args.seconds)
+        result = collect_rates(result, trace, args.seconds)
+    result["cell"] = args.cell
+    write_json_atomic(cell_dir / "summary.json", result)
+    printable = {k: v for k, v in result.items() if k not in ("procs", "vram")}
+    if "procs" in result:
+        printable["workers"] = [
+            {k: p[k] for k in ("proc", "active_seconds", "first_step", "deadline_reached", "plies", "simulations")}
+            for p in result["procs"]
+        ]
+    print(json.dumps(printable), flush=True)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("checkpoint", "openings-dir", "run-config", "output-dir"):
+        parser.add_argument(f"--{name}", type=Path, required=True)
+    parser.add_argument("--seconds", type=float, default=120.0, help="measurement seconds per cell")
+    parser.add_argument("--device", default="cuda:0", help="one visible CUDA device")
+    parser.add_argument("--threads", type=int, default=0, help="torch intra-op threads, as in simple_rl_loop")
+    parser.add_argument("--generation", type=int, default=1, help="generation number used for seeding")
+    parser.add_argument("--games", type=int, help="opening supply, defaulting to the pinned --games")
+    parser.add_argument("--auto-eval-max-batch", action="store_true",
+                        help="derive a leaf buffer for each shape instead of copying a pinned explicit cap")
+    parser.add_argument("--cell", choices=CELLS, help="run just this cell")
+    parser.add_argument("--dry-run", action="store_true", help="print commands without reading model or probing GPU")
+    args = parser.parse_args(argv)
+    if not math.isfinite(args.seconds) or args.seconds <= 0:
+        parser.error("--seconds must be finite and positive")
+    if not (args.device == "cuda" or (args.device.startswith("cuda:") and args.device[5:].isdigit())):
+        parser.error("--device must be cuda or cuda:N")
+    if args.generation < 1 or args.threads < 0 or (args.games is not None and args.games < 1):
+        parser.error("--generation and --games must be positive and --threads non-negative")
+    if args.dry_run:
+        for cell in (args.cell,) if args.cell else CELLS:
+            print(shlex.join(cell_command(args, cell)))
+        return 0
+    if args.cell:
+        run_cell(args)
+        return 0
+    status = 0
+    for cell in CELLS:
+        cmd = cell_command(args, cell)
+        print(shlex.join(cmd), flush=True)
+        code = subprocess.run(cmd, check=False).returncode
+        if code == 8:
+            return code  # gate refused
+        if code:
+            print(f"{cell}: failed (exit {code})", file=sys.stderr, flush=True)
+            status = 1
+    return status
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

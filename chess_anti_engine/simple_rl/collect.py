@@ -939,6 +939,7 @@ class ProcSpec:
     run_dir: str
     pause_markers: tuple[str, ...]
     parent_pid: int
+    benchmark_deadline: float | None = None
 
     @property
     def proc_dir(self) -> Path:
@@ -1263,6 +1264,45 @@ def _sum_counter_records(records: list[dict[str, Any]], key: str) -> dict[str, i
     return {k: int(sum(int(v[k]) for v in values)) for k in values[0]}
 
 
+BENCHMARK_RECORD = "benchmark.json"
+
+
+class _BenchmarkDeadline(Exception):
+    """Stop at a selfplay step boundary, leaving in-flight games unsealed."""
+
+
+class _BenchmarkWindow:
+    def __init__(self, deadline: float, journal: _Journal) -> None:
+        from chess_anti_engine.mcts._mcts_tree import gumbel_simulations
+
+        self.deadline = deadline
+        self.journal = journal
+        self.simulations = gumbel_simulations
+        self.initial_simulations = gumbel_simulations()
+        self.plies = 0
+        self.first_step: float | None = None
+        self.sample: dict[str, Any] = {"plies": 0, "simulations": 0, "through": None}
+        self.deadline_reached = False
+
+    def write(self, entries: list[dict[str, Any]]) -> None:
+        self.journal.write(entries)
+        self.plies += len(entries)
+
+    def snapshot(self) -> None:
+        now = time.monotonic()
+        if self.first_step is None:
+            self.first_step = now
+        self.deadline_reached = now >= self.deadline
+        if not self.deadline_reached:
+            self.sample = {"plies": self.plies, "simulations": self.simulations() - self.initial_simulations,
+                           "through": now}
+
+    def on_step(self) -> None:
+        self.snapshot()
+        if self.deadline_reached:
+            raise _BenchmarkDeadline
+
+
 def _play_proc(spec: ProcSpec) -> dict[str, Any]:
     """Play one process's share of the generation into its own directory.
 
@@ -1324,6 +1364,7 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
     rep_before, tt_before = repetition_reuse_counts(), _tt_counters()
     model_sha = sha256_file(checkpoint)
     journal = _Journal(proc_dir / JOURNAL)
+    bench = _BenchmarkWindow(spec.benchmark_deadline, journal) if spec.benchmark_deadline is not None else None
     from chess_anti_engine.simple_rl.common import STOP_FILE
 
     # <run>/STOP during a collect = drain: deal nothing new, finish what is in flight.
@@ -1415,15 +1456,31 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
                 evaluator=evaluator, games=min(int(settings.concurrency), len(openings)),
                 target_games=len(openings), on_game_complete=on_samples, on_game_provenance=on_game,
                 fen_dole_queue=queue, pause_fn=gate, game_rng_base=seed, doled_game_indices=doled,
-                game_journal=journal.write, forced_prefixes=forced,
+                game_journal=bench.write if bench is not None else journal.write, forced_prefixes=forced,
+                **({"on_step": bench.on_step} if bench is not None else {}),
                 deal_fn=lambda: not stop_file.exists(), retain_samples=False, **cfg,
             )
+            played_games = int(batch_stats.games)
+            if bench is not None:
+                bench.snapshot()
+        except _BenchmarkDeadline:
+            if bench is None:
+                raise
         finally:
             pool.close()
-        played_games = int(batch_stats.games)
     flush()
     journal.close()
     wall = time.perf_counter() - t0
+    if bench is not None:
+        from chess_anti_engine.inference import _flush_batch_trace_atexit
+
+        _flush_batch_trace_atexit()  # publish the partial trace buffer before the driver reads it
+        record = {"proc": spec.proc, "pid": os.getpid(), "seed": spec.seed, "games": games_done, "rows": rows_done,
+                  "active_seconds": wall - gate.paused_seconds, "finished": time.monotonic(),
+                  "first_step": bench.first_step, "deadline_reached": bench.deadline_reached, **bench.sample,
+                  **evaluator_graph_record(evaluator)}
+        write_json_atomic(proc_dir / BENCHMARK_RECORD, record)
+        return record
     if games_done != n_games and not pending and stop_file.exists() and len(queue) == n_games - games_done:
         # Drained: every dealt game finished and is committed; nothing in flight.
         record = {"proc": spec.proc, "dealt": n_games - len(queue), "games": games_done, "of": n_games,
@@ -1550,6 +1607,8 @@ def _run_procs(specs: list[ProcSpec]) -> list[dict[str, Any]]:
             wait([c.sentinel for c in children if c.exitcode is None], timeout=5.0)
     finally:
         _stop_children(children)
+    if specs and specs[0].benchmark_deadline is not None:
+        return [json.loads((s.proc_dir / BENCHMARK_RECORD).read_text()) for s in specs]
     return [json.loads((s.proc_dir / PROC_DONE).read_text()) if (s.proc_dir / PROC_DONE).is_file()
             else {**json.loads((s.proc_dir / DRAINED).read_text()), "drained": True} for s in specs]
 
@@ -1625,7 +1684,7 @@ def _combined_evaluator_record(records: list[dict[str, Any]]) -> dict[str, Any]:
 
 def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, train_jsonl: Path,
                        settings: CollectSettings, pause_markers: tuple[Path, ...] = (),
-                       redo: bool = False) -> dict[str, Any]:
+                       redo: bool = False, benchmark_seconds: float | None = None) -> dict[str, Any]:
     """Play one generation into ``gen_dir`` with ``settings.collect_procs`` processes.
 
     The opening list is drawn exactly as for one process (the cursor advances by
@@ -1637,6 +1696,8 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
     is unchanged keeps its finished processes and restarts the rest. Any other
     existing attempt is removed and redone whole ONLY with ``redo`` (the stage's
     ``--redo``); without it the collect refuses and nothing is deleted."""
+    if benchmark_seconds is not None and (gen_dir.exists() or redo or pause_markers):
+        raise ValueError("benchmark collect needs a fresh output directory with no redo or pause markers")
     validate_settings(settings)  # refuse before any work (incl. a leaf-dropping cap)
     vram = check_vram(settings)
     import torch
@@ -1656,6 +1717,8 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
         openings = sample_openings(train_jsonl, games=settings.games, book_mix=settings.book_mix,
                                    seed=seed_for(settings.seed, "openings", generation))
     plan = _plan(settings, generation, checkpoint, openings, cursor_before)
+    if benchmark_seconds is not None:
+        plan["benchmark_seconds"] = benchmark_seconds
     if gen_dir.exists():
         old = json.loads((gen_dir / PLAN).read_text()) if (gen_dir / PLAN).is_file() else None
         if old is not None and not redo:
@@ -1690,6 +1753,12 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
                       torch_threads=int(torch.get_num_threads()), run_dir=str(run_dir),
                       pause_markers=tuple(str(m) for m in pause_markers), parent_pid=os.getpid())
              for p in range(k_procs)]
+    if benchmark_seconds is not None:
+        started = time.monotonic()
+        deadline = started + benchmark_seconds
+        records = _run_procs([replace(s, benchmark_deadline=deadline) for s in specs])
+        return {"started": started, "deadline": deadline, "wall_seconds": time.monotonic() - started,
+                "vram": vram, "procs": records}
     done = {s.proc: d for s in specs if (d := _proc_done(s)) is not None}
     if done:
         print(f"[simple_rl] generation {generation}: keeping finished collect process(es) {sorted(done)}", flush=True)

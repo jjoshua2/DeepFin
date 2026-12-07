@@ -35,6 +35,7 @@ GATED_PY = {
     "scripts/bench_multi_worker.py": True,
     "scripts/bench_production_sf_workers.py": True,
     "scripts/bench_selfplay_identity.py": True,
+    "scripts/bench_collect_shapes.py": False,
     "scripts/profile_selfplay.py": True,
     "scripts/profile_training.py": True,
     "scripts/profile_worker_inference.py": True,

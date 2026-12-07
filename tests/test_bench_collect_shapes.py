@@ -1,0 +1,102 @@
+from __future__ import annotations
+
+import argparse
+import json
+import shlex
+import time
+from pathlib import Path
+
+import chess
+import pytest
+
+from chess_anti_engine.simple_rl import collect
+from scripts import bench_collect_shapes as bench
+from tests.simple_rl_helpers import quiet_stockfish, save_tiny_checkpoint
+
+
+def test_dry_run_lists_all_cells_without_touching_outputs(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    output = tmp_path / "scratch output"
+    assert bench.main(["--checkpoint", str(tmp_path / "missing.pt"), "--openings-dir", str(tmp_path),
+                       "--output-dir", str(output), "--run-config", str(tmp_path / "missing.json"),
+                       "--games", "1920", "--seconds", "17", "--auto-eval-max-batch", "--dry-run"]) == 0
+    commands = [shlex.split(line) for line in capsys.readouterr().out.splitlines()]
+    assert [cmd[cmd.index("--cell") + 1] for cmd in commands] == [
+        "1x128", "1x384", "1x768", "2x384", "3x256", "6x128", "ceiling"]
+    for cmd in commands:
+        assert cmd[cmd.index("--output-dir") + 1] == str(output)
+        assert cmd[cmd.index("--seconds") + 1] == "17.0"
+        assert cmd[cmd.index("--games") + 1] == "1920"
+        assert "--auto-eval-max-batch" in cmd
+    assert not output.exists()
+
+
+def test_shape_override_preserves_pinned_search(tmp_path: Path) -> None:
+    args = argparse.Namespace(openings_dir=tmp_path, generation=4, cell="3x256", device="cuda:0",
+                              games=None, auto_eval_max_batch=False)
+    pinned = {"games": 3840, "collect_procs": 6, "concurrency": 128, "sims": 100, "full_prob": 0.25,
+              "fast_sims": 16, "no_tree_reuse": True, "root_full_width": True, "topk": 32,
+              "seed": 73, "syzygy": "/some/tablebases", "eval_max_batch": 32768, "eval_chunk_rows": 256}
+    settings = bench.settings_from_run(args, tmp_path, pinned)
+    assert (settings.collect_procs, settings.concurrency, settings.games) == (3, 256, 3840)
+    assert (settings.sims, settings.full_prob, settings.fast_sims, settings.topk) == (100, 0.25, 16, 32)
+    assert settings.draw_rule == "claimable"
+    assert settings.seed == 73
+    assert settings.root_full_width
+    assert not settings.tree_reuse
+    assert settings.eval_chunk_rows == 256
+    assert settings.eval_max_batch == 32768
+    args.auto_eval_max_batch = True
+    assert bench.settings_from_run(args, tmp_path, pinned).eval_max_batch is None
+
+
+def test_rates_use_only_batches_from_completed_steps(tmp_path: Path) -> None:
+    trace = tmp_path / "evals.jsonl"
+    trace.write_text("".join(json.dumps({"t": ts, "pid": pid, "call_rows": rows,
+                                         "live_rows": live, "chunks": chunks}) + "\n"
+                             for ts, pid, rows, live, chunks in [
+                                 (0.5, 100, 128, 100, 1), (1.5, 100, 128, 100, 1),
+                                 (2.5, 101, 272, 260, 2), (3.5, 100, 32, 32, 1),
+                                 (5.5, 102, 30, 30, 1), (9.5, 101, 32, 32, 1)]))
+    processes = [{"proc": 0, "pid": 100, "through": 3.0, "finished": 15.0, "plies": 20, "simulations": 130},
+                 {"proc": 1, "pid": 101, "through": 8.0, "finished": 13.0, "plies": 30, "simulations": 170},
+                 {"proc": 2, "pid": 102, "through": None, "finished": 14.0, "plies": 0, "simulations": 0}]
+    rates = bench.collect_rates({"started": 1.0, "procs": processes}, trace, 10.0)
+    assert rates["gpu_evals_per_s"] == 40
+    assert rates["live_gpu_evals_per_s"] == 36
+    assert rates["gpu_forwards_per_s"] == 0.3
+    assert rates["mean_eval_batch_size"] == pytest.approx(400 / 3)
+    assert rates["mean_evaluator_request_size"] == 200
+    assert rates["finish_order"] == [1, 2, 0]
+    assert rates["plies_per_s"] == 5
+    assert rates["simulations_per_s"] == 30
+
+
+def test_deadline_keeps_complete_step_counts_without_sealing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    class EndAfterTwoSteps(collect._BenchmarkWindow):
+        steps = 0
+
+        def on_step(self) -> None:
+            self.steps += 1
+            if self.steps == 3:
+                self.deadline = time.monotonic()
+            super().on_step()
+
+    monkeypatch.setattr(collect, "_BenchmarkWindow", EndAfterTwoSteps)
+    monkeypatch.setattr(collect, "_open_stockfish", quiet_stockfish)
+    checkpoint = save_tiny_checkpoint(tmp_path / "model.pt")
+    openings = tmp_path / "train.jsonl"
+    openings.write_text(json.dumps({"id": "o0", "book": 1, "line": chess.STARTING_FEN + " | e2e4"}) + "\n")
+    output = tmp_path / "bench" / "gen_0001" / "collect"
+    settings = collect.CollectSettings(games=1, concurrency=1, book_mix=(1.0,), sims=8, max_plies=20)
+    result = collect.collect_generation(gen_dir=output, generation=1, checkpoint=checkpoint,
+                                        train_jsonl=openings, settings=settings, benchmark_seconds=100)
+    (record,) = result["procs"]
+    assert record["plies"] == 1
+    assert 0 < record["simulations"] <= 8
+    assert record["deadline_reached"]
+    assert record["through"] >= result["started"]
+    assert record["games"] == 0
+    assert not (output / "manifest.json").exists()
+    assert not (output / "procs/00/done.json").exists()
+    assert (output / "procs/00/benchmark.json").exists()
+    assert len((output / "procs/00/journal.jsonl").read_text().splitlines()) == 2
