@@ -1,4 +1,4 @@
-# 2026-12-07: RL — from-scratch Gumbel loop with KataGo playout-cap randomisation (registered, not launched)
+# 2026-12-07: RL — from-scratch Gumbel loop with KataGo playout-cap randomisation (registered; **launched 2026-12-07 10:50**)
 
 Parent: [2026-12-06 plain Gumbel loop from random weights](2026-12-06-rl-scratch-gumbel-loop.md), arm P
 (c_scale 1.0, 100 sims, `s256x8`, 1,536 games per generation). This is that record's follow-up 3, moved ahead of
@@ -82,4 +82,23 @@ launcher; `STOP` drains a collect. Arm P's bank is read-only for this record.
 - Fewer rows and updates per generation come with the cap (stated above); a win or loss is for the package.
 - Fast plies add weaker moves to the games, so positions and outcomes differ in kind, not only in count.
 - One seed per arm; the owner's CPU jobs share the machine, so wall times are compared with that noted.
-- Arm P's generation-11 net is the fixed reference; arm P is not extended.
+- Arm P's generation-11 and generation-10 nets are the fixed references (generation 8's for the KILL clause);
+  arm P is not extended.
+
+## Launch note (2026-12-07 10:50) and diagnostic addition (owner, 2026-12-07)
+
+- Launched from pin `7617972af` when arm P's generation 11 was sealed. Arm P's own steps 7–11 summed to +125
+  (0, −20, +151, −100, +94), not the +31 of steps 7–10 known when this record was written: arm P was slow and
+  oscillating rather than flat. The rule is unchanged.
+- Generation 1: 3,840 games, 117,037 rows (30.5 per game: games from random weights are long), 218 updates,
+  +849 [+716, +∞] over random weights (reported only). The coordinator observed a stall of about ten minutes
+  in the WSL GPU bridge during its collection (three of six collect processes blocked in a driver call, then
+  resumed; no process was restarted). The bank does not record it (no paused seconds, no log line).
+- **Midpoint checkpoints (diagnostic only; owner's request).** From the launcher's next start (generation 5) each
+  training phase also writes one weights-only snapshot at about half its updates (`--snapshot-updates`, which
+  leaves the training bit-identical on CPU; the final checkpoint still feeds the next generation). Reported:
+  midpoint vs final on the same held-out games every generation from 5, and midpoint-vs-final matches (the
+  step-match command, 400 games, 100 sims) at generations 8 and 11. The midpoint of a two-generation window is
+  half of a mix of first and second presentations, not "every row once". None of this enters the rule.
+- If arm K still shows credible gains at generation 11, a separate bounded extension toward generation 20 is
+  registered first, with fixed rules for continued improvement versus plateau.

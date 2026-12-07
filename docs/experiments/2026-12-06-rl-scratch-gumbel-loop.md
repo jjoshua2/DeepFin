@@ -1,4 +1,4 @@
-# 2026-12-06: RL — a plain Gumbel self-play loop from random weights (registered, not launched)
+# 2026-12-06: RL — a plain Gumbel self-play loop from random weights (**READ 2026-12-07: NO-SUCCESS by the per-step clause; c_scale 1.0 beat 0.1 by +521 / +759 at generation 4; +456 over generation 1 by generation 11**)
 
 **Amendment 1 (at the end) governs where it differs from the text below**: 100 simulations instead of 64, two
 arms on c_scale (1.0 and 0.1), the net and the arm-choice rule. The body is kept as first registered.
@@ -223,3 +223,76 @@ The audit's own closest-to-the-paper flag set also asks for 400 sims, start-posi
 virtual loss 0 and a 512-ply cap; none is adopted here (owner: 100 sims now, tune after the loop works; the rest
 are the record's stated properties of this loop). Its statements about the paper's appendix are the auditor's
 recollection and were not checked against the text.
+
+## Launch note and verdict (2026-12-07): arms P and M — **NO-SUCCESS** by the registered rule; c_scale 1.0 chosen
+
+**Launched** 2026-12-07 00:01 from pin `7617972af`, bank `rl-scratch-gumbel-20261206`. Settings as Amendment 1:
+`s256x8`, 100 sims, 6 × 128 collect, **`GAMES = 1536`** (two waves of 768 slots; the formula gave 1,551 with the
+pilot's cap cell: 595 k plies/h × 64/100 × 0.5 h / 122.8 plies per game). Pilot cap cell (192 games from random
+weights at the 450-ply cap): `cap_share` 0.000, 122.8 plies per game after the book, 45 % tablebase-adjudicated.
+All three arms' generation-0 weights are tensor-identical (the files differ only in metadata). Launcher idle check:
+utilisation < 10 % (the pinned gate's own limit; the desktop idled at 2–11 %), with retry when the pinned gate
+refuses.
+
+**Amendment 1 wording corrected here**: the head-to-head tie-break sends only a sum of exactly 0 or an undefined
+sum (+∞ − ∞) to M; a positive or +∞ sum is P (as the launcher's glue implemented). The index line's "≈ 17 GPU-h"
+predated Amendment 1.
+
+**GPU time (wall, one job at a time)**: P generations 1–4 2.44 h; M generations 1–4 3.05 h; head-to-head 0.19 h;
+P generations 5–11 5.13 h; total **10.8 h**. The owner's CPU jobs shared the machine from about 00:07 (collection
+ran 298–372 k plies/h in generations 2–11 against 455 k in generation 1, before they started).
+
+**Arm choice (head-to-head at generation 4, 400 games each, 100 sims)**: P − M = **+520.9 [+455.1, +621.8]** with
+both seats at c_scale 1.0 and **+759.1 [+653.0, +1060.7]** at 0.1. Sum +1,280 → **P continues**. Both intervals
+exclude 0: at generation 4 the c_scale 1.0 arm is the stronger net under either search. The coordinator's
+expectation (1.0 too sharp from random weights) was wrong; the owner's call was right. The claim holds at
+generation 4 only: P's lead comes from generation 1 (+700 against +30 over random weights); over steps 2–4 arm M
+gained more (+603 against +262) and its last step was still +68. Which c_scale is ahead later was not measured.
+
+| Gen | Arm P step Elo [95 %] | rows | draw | target H | held-out policy CE | train value loss | held-out value NLL | updates |
+|---|---|---|---|---|---|---|---|---|
+| 1 | +700 [+602, +929] (vs random; reported only) | 160,006 | 0.115 | 0.25 | 2.625 | 0.867 | 0.805 | 297 |
+| 2 | +90 [+56, +125] | 123,315 | 0.070 | 0.25 | 2.382 | 0.669 | 0.693 | 525 |
+| 3 | +166 [+128, +208] | 120,845 | 0.057 | 0.33 | 2.643 | 0.448 | 1.339 | 455 |
+| 4 | +6 [−26, +38] | 115,540 | 0.024 | 0.34 | 2.567 | 0.277 | 0.739 | 441 |
+| 5 | +2 [−33, +37] | 116,655 | 0.040 | 0.37 | 2.528 | 0.238 | 0.899 | 433 |
+| 6 | +72 [+38, +108] | 118,827 | 0.035 | 0.44 | 2.606 | 0.204 | 1.583 | 439 |
+| 7 | 0 [−35, +35] | 115,374 | 0.033 | 0.48 | 2.620 | 0.194 | 0.897 | 436 |
+| 8 | −20 [−55, +15] | 118,873 | 0.033 | 0.49 | 2.635 | 0.182 | 1.388 | 436 |
+| 9 | +151 [+116, +190] | 117,357 | 0.034 | 0.57 | 2.654 | 0.179 | 1.330 | 442 |
+| 10 | −100 [−137, −65] | 118,401 | 0.029 | 0.48 | 2.550 | 0.173 | 1.084 | 441 |
+| 11 | +94 [+61, +130] | 127,823 | 0.038 | 0.53 | 2.576 | 0.166 | 1.401 | 457 |
+
+Secondary (reported only): generation 6 vs 1 at 256 sims +352 [+305, +412], at 100 sims +348 [+300, +410];
+generation 11 vs 6 at 256 sims **+61 [+28, +94]**; generation 11 vs 1 at 100 sims +456 [+399, +537].
+
+Arm M (c_scale 0.1), steps 1–4: +30 [−4, +64] (vs random), +321 [+276, +376], +214 [+175, +258], +68 [+35, +101];
+target entropy 1.87 → 1.58; held-out value NLL 0.91, 1.36, 1.93, 1.23 against training value loss 0.86, 0.49,
+0.28, 0.22. Stopped at generation 4 by the arm rule (no KILL).
+
+**Verdict (arm P, the registered rule)**: **NO-SUCCESS** — steps 4 and 5 have LB95 ≤ 0 (+6 [−26, +38],
++2 [−33, +37]). The sum of steps 2–11 is +462, above the +300 bar; the per-step clause is what fails. No KILL
+(no two consecutive steps among 2–6 with UB95 < +20: step 4's UB95 is +38).
+
+**Mechanism reading**:
+- The loop learns fast from random weights (about +260 over steps 2–3 on top of generation 1), then gains slowly
+  with large alternating steps: steps 7–11 are 0, −20, +151, −100, +94 (sum +125), and generation 11 beats
+  generation 6 by +61 [+28, +94] at 256 sims. It is still improving, not flat: the direct 256-sim match gives
+  +12 per generation (interval +6 to +19); the sum of the five 100-sim step matches gives +25 per generation and
+  the difference of the two matches against generation 1 gives +22 (neither is a direct 11-vs-6 match at
+  100 sims). Single steps are unreliable as a progress measure at this stage.
+- **The value head memorises games.** Mean training value loss per phase falls monotonically 0.87 → 0.17 while
+  value NLL on held-out games is 0.69 at generation 2 and then 0.74–1.58, above a uniform guess (1.10) at
+  generations 3, 6, 8, 9 and 11, moving by up to 0.7 between consecutive generations. A generation is about
+  118 k rows from 1,536 games (≈ 77 positions per game sharing one outcome label), each presented twice, in a
+  window of about 3,000 games. Arm M shows the same gap. Held-out policy CE is no lower after generation 2
+  (2.38; 2.53–2.65 after), but the target also got softer (entropy 0.25 → 0.5), which raises CE on its own;
+  KL(target ‖ prior) at collection fell from 2.60 at generation 2 to 2.04 at generation 11, so the policy is
+  still absorbing the search.
+- c_scale: at 1.0 the stored target is near one-hot from the first generation (entropy 0.25 against a prior of
+  2.9) and generation 1 is +700 over random; at 0.1 (entropy 1.9) generation 1 is +30 [−4, +64]. Why the sharp
+  target is worth so much in the first generation is not established (a conjecture: it passes on the early
+  tactical and tablebase signal almost undiluted; nothing banked separates those positions).
+
+**Follow-up registered**: [2026-12-07 playout-cap arm K](2026-12-07-rl-scratch-gumbel-playout-cap.md) (more games,
+fewer rows per game), launched 2026-12-07 10:50 against arm P's generation-10 and generation-11 nets.
