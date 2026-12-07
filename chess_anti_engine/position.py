@@ -116,6 +116,22 @@ admission rejects outright (each pinned by a test):
 
 `Status` carries python-chess's flag NAMES, not its integer values: compare
 flags by name, never as integers.
+
+``VALID`` does not mean reachable. `status` matches python-chess's flags,
+including where python-chess's ``IMPOSSIBLE_CHECK`` test after a double push
+stops short of the rules of chess. Two such gaps are known, and both are pinned
+by a test as parity with python-chess, not as chess:
+
+* the pawn back on its start square would itself have attacked the king
+  (``8/K7/8/2n5/6P1/5p1k/8/5B2 b - g3 0 1``: with the pawn on g2 the black
+  king on h3 was in check with White to move);
+* the pushed pawn gives check, but before the push the king was already
+  attacked along a line the pawn now blocks
+  (``3q4/8/8/6p1/5N1K/8/2bk4/8 w - g6 0 1``: Qd8 attacked h4 through g5).
+
+Getting the rules' answer would take two changes in `_check_is_impossible`:
+count the start-square pawn's attack, and apply the pre-push test to a check
+by the pushed pawn as well.
 """
 from __future__ import annotations
 
@@ -777,7 +793,9 @@ class Position:
             # landing square empty -- and look for the mover's attackers. The
             # pawn's own attack from its start square is not counted (a
             # stand-in of the defending side fills that square), which is where
-            # python-chess draws the line (measured).
+            # python-chess draws the line (measured). Both shortcuts are
+            # tolerances that match python-chess, not rules of chess (module
+            # notes, "VALID does not mean reachable").
             if _popcount(checkers) == 2:
                 return True
             start, landing = push
@@ -805,9 +823,12 @@ class Position:
         return False
 
     def status(self) -> Status:
-        """Every reason the position is unreachable or unplayable (see `Status`).
-        Grouped by subject: kings, pawns, men per side, castling, en passant,
-        check."""
+        """The reasons python-chess's `status` would give for the position
+        being unreachable or unplayable (see `Status`). Grouped by subject:
+        kings, pawns, men per side, castling, en passant, check.
+
+        ``VALID`` does not mean reachable: like python-chess, this misses some
+        impossible checks after a double push (see the module notes)."""
         b = self._board
         flags = Status.VALID
         white_kings = _popcount(b.kings & b.occ_white)

@@ -446,6 +446,26 @@ def test_double_push_cannot_follow_a_check_the_pawn_now_blocks(fen: str) -> None
     assert _status_names(pos.status(), P.Status) == _status_names(board.status(), chess.Status)
 
 
+@pytest.mark.parametrize("fen", [
+    # (a) Bf1 checks h3 through g2, but with the pawn back on g2 the black king
+    # on h3 was already in check with White to move.
+    "8/K7/8/2n5/6P1/5p1k/8/5B2 b - g3 0 1",
+    # (b) g7-g5 checks h4, but before the push Qd8 already attacked h4 through
+    # g5 with Black to move.
+    "3q4/8/8/6p1/5N1K/8/2bk4/8 w - g6 0 1",
+])
+def test_valid_does_not_mean_reachable_after_a_double_push(fen: str) -> None:
+    """KNOWN TOLERANCE, NOT A RULE: both positions are impossible by the rules
+    of chess, yet python-chess calls them VALID and so does this module. The
+    test pins today's parity with python-chess; if the rules' answer is ever
+    wanted, this test changes on purpose (module notes)."""
+    board, pos = chess.Board(fen), P.from_fen(fen)
+    assert board.is_check()
+    assert _status_names(board.status(), chess.Status) == set()
+    assert _status_names(pos.status(), P.Status) == set()
+    assert pos.is_valid()
+
+
 def test_status_after_a_double_push_into_check() -> None:
     """Random boards whose en-passant square is real (the opponent's pawn just
     double-pushed) with the side to move in check: the IMPOSSIBLE_CHECK cases
