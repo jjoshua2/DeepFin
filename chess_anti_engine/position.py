@@ -15,10 +15,15 @@ time, never imports ``chess``. ``chess_anti_engine.encoding``'s package
 ``_lc0_ext`` is loaded here WITHOUT executing that ``__init__``
 (`_load_lc0_ext`), under its normal dotted name but without registering it in
 ``sys.modules`` (registering it would let a later ``import
-chess_anti_engine.encoding._lc0_ext`` skip importing its parent package). A
-later ordinary import then initialises nothing twice: CPython hands back the
-same single-phase extension's cached contents, so the ``CBoard`` type is ONE
-object either way. The native symbols this module needs
+chess_anti_engine.encoding._lc0_ext`` skip importing its parent package).
+The file is located from this module's own ``__file__`` (not a resolved
+path), so it is the same path string an ordinary import of the extension
+derives, symlinked ``sys.path`` entries included. On that condition a later
+ordinary import initialises nothing twice: CPython keys its single-phase
+extension cache on (name, path) and hands back the cached contents, so the
+``CBoard`` type is ONE object either way. (Were the paths to differ, the
+extension's init would run again; it is idempotent and the type is static,
+so even then there is one ``CBoard`` type.) The native symbols this module needs
 (`_NATIVE_SYMBOLS`) are refused at import when missing -- no fallback. They are
 deliberately NOT in ``ext_check.REQUIRED_SYMBOLS`` yet: no production entry
 point uses this module; the rewire that makes one use it must add them.
@@ -74,7 +79,8 @@ python-chess accepts them (standard FEN for standard chess only):
   that order (python-chess also takes duplicates such as ``KK``, other orders
   such as ``QK``, and Shredder/X-FEN file letters such as ``AH``);
 * the crazyhouse promoted-piece marker ``~`` (python-chess ignores it on the
-  board but then reports a ``K~`` king as no king at all).
+  board but then reports a ``K~`` king as no king at all);
+* a non-ASCII piece letter (python-chess reads U+212A KELVIN SIGN as a king).
 
 Domain of the move rules
 ------------------------
@@ -96,6 +102,20 @@ square. python-chess also generates a "capture" onto a FEN's en-passant square
 with no pawn (or a non-pawn) behind it; this class does not (such a square is
 always ``INVALID_EP_SQUARE``, and the engine's admission drops it). Positions
 flagged ``OPPOSITE_CHECK`` are accepted but outside the tested domain.
+
+Further known differences from python-chess, all on positions today's engine
+admission rejects outright (each pinned by a test):
+
+* a pawn on its own back rank (``PAWNS_ON_BACKRANK``) gets no double push here;
+  python-chess generates one (``a1a3`` from ``P3K3`` on rank 1);
+* with zero or several kings on a side (``NO_*_KING`` / ``TOO_MANY_KINGS``),
+  `fen`'s castling and en-passant fields, `clean_castling_rights` and
+  ``BAD_CASTLING_RIGHTS`` can differ: python-chess reads castling letters
+  against whichever king it picks, and calls an en-passant capture legal when
+  the capturer has no king, where the C board has no king to test it against.
+
+`Status` carries python-chess's flag NAMES, not its integer values: compare
+flags by name, never as integers.
 """
 from __future__ import annotations
 
@@ -103,8 +123,8 @@ import enum
 import importlib
 import importlib.machinery
 import importlib.util
+import os
 import sys
-from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING
 
@@ -140,8 +160,10 @@ def _load_lc0_ext() -> ModuleType:
         return loaded
     if "chess_anti_engine.encoding" in sys.modules:
         return importlib.import_module(_LC0_EXT)
-    encoding_dir = Path(__file__).resolve().parent / "encoding"
-    found = importlib.machinery.PathFinder.find_spec("_lc0_ext", [str(encoding_dir)])
+    # Unresolved on purpose: the ordinary import derives the path from the
+    # same sys.path entry this module's __file__ came from.
+    encoding_dir = os.path.join(os.path.dirname(__file__), "encoding")
+    found = importlib.machinery.PathFinder.find_spec("_lc0_ext", [encoding_dir])
     origin = None if found is None else found.origin
     if origin is None or not origin.endswith(tuple(importlib.machinery.EXTENSION_SUFFIXES)):
         raise ImportError(f"{_LC0_EXT} is not built: no compiled extension in {encoding_dir}")
@@ -189,7 +211,8 @@ class PositionError(ValueError):
 class Status(enum.IntFlag):
     """What makes a position unreachable or unplayable. The flag NAMES (and
     meanings, as measured against python-chess 1.11.2) are python-chess's
-    ``chess.Status`` names; the numeric values are this module's own."""
+    ``chess.Status`` names; the integer values are this module's own and
+    differ from python-chess's, so compare flags by name."""
 
     VALID = 0
     EMPTY = enum.auto()
@@ -259,41 +282,55 @@ def _parse_counter(text: str, what: str, fen: str) -> int:
     return int(text)
 
 
+# FEN piece letter -> (C board piece type, white?). ASCII letters only.
+_PLACEMENT_LETTERS = {
+    letter: (kind, letter.isupper())
+    for kind, lower in enumerate(_PIECE_SYMBOLS) for letter in (lower, lower.upper())
+}
+
+
 def _parse_placement(text: str, fen: str) -> tuple[list[int], int, int]:
-    """(piece bitboards by C piece type, white occupancy, black occupancy)."""
-    rows = text.split("/")
-    if len(rows) != 8:
-        raise FenError(f"expected 8 ranks in the piece placement, got {len(rows)}: {fen!r}")
+    """(piece bitboards by C piece type, white occupancy, black occupancy).
+
+    One left-to-right pass with a cursor that starts on a8: a letter puts a
+    man on the cursor square and steps one file, a digit 1-8 skips that many
+    files, ``/`` moves to the a-file of the rank below once the current rank
+    is exactly full. An empty-square count must be a single digit (``44`` is
+    refused, as python-chess refuses it)."""
     pieces = [0] * 6
-    occ_white = occ_black = 0
-    for row_index, row in enumerate(rows):
-        rank = 7 - row_index
-        file = 0
-        previous_digit = False
-        for ch in row:
-            if ch in "12345678":
-                if previous_digit:
-                    raise FenError(f"two consecutive digits in rank {rank + 1} {row!r}: {fen!r}")
-                file += int(ch)
-                previous_digit = True
-            elif ch.lower() in _PIECE_SYMBOLS and ch.isascii():
-                if file >= 8:
-                    raise FenError(f"rank {rank + 1} {row!r} has more than 8 squares: {fen!r}")
-                square = rank * 8 + file
-                pieces[_PIECE_SYMBOLS.index(ch.lower())] |= _bit(square)
-                if ch.isupper():
-                    occ_white |= _bit(square)
-                else:
-                    occ_black |= _bit(square)
-                file += 1
-                previous_digit = False
-            else:
-                raise FenError(f"invalid character {ch!r} in the piece placement: {fen!r}")
-            if file > 8:
-                raise FenError(f"rank {rank + 1} {row!r} has more than 8 squares: {fen!r}")
-        if file != 8:
-            raise FenError(f"rank {rank + 1} {row!r} has {file} squares, expected 8: {fen!r}")
-    return pieces, occ_white, occ_black
+    by_colour = [0, 0]  # [black, white]
+    rank, file = 7, 0
+    counted_gap = False  # was the last character an empty-square count?
+    for ch in text:
+        if ch == "/":
+            if file != 8:
+                raise FenError(f"placement rank {rank + 1} covers {file} files, not 8: {fen!r}")
+            if rank == 0:
+                raise FenError(f"placement has more than 8 ranks: {fen!r}")
+            rank, file, counted_gap = rank - 1, 0, False
+        elif "1" <= ch <= "8":
+            if counted_gap:
+                raise FenError(f"placement rank {rank + 1}: a run of empty squares must be one digit: {fen!r}")
+            file += int(ch)
+            counted_gap = True
+        elif ch in _PLACEMENT_LETTERS:
+            if file == 8:
+                raise FenError(f"placement rank {rank + 1} runs past the h-file: {fen!r}")
+            kind, white = _PLACEMENT_LETTERS[ch]
+            square_bit = _bit(rank * 8 + file)
+            pieces[kind] |= square_bit
+            by_colour[white] |= square_bit
+            file += 1
+            counted_gap = False
+        else:
+            raise FenError(f"placement: {ch!r} is not a piece letter, a digit 1-8 or '/': {fen!r}")
+        if file > 8:
+            raise FenError(f"placement rank {rank + 1} runs past the h-file: {fen!r}")
+    if rank != 0:
+        raise FenError(f"placement has {8 - rank} ranks, not 8: {fen!r}")
+    if file != 8:
+        raise FenError(f"placement rank 1 covers {file} files, not 8: {fen!r}")
+    return pieces, by_colour[1], by_colour[0]
 
 
 def _parse_castling(text: str, fen: str) -> int:
@@ -365,7 +402,7 @@ class Position:
         castling: int, raw_ep: int | None, halfmove: int, fullmove: int,
     ) -> Position:
         ply = (fullmove - 1) * 2 + (0 if white_to_move else 1)
-        board_ep = raw_ep if raw_ep is not None and _ep_is_pawn_consistent(
+        board_ep = raw_ep if raw_ep is not None and _ep_usable_by_generator(
             raw_ep, white_to_move, pieces[0], occ_white, occ_black) else -1
         board = _CBoardType.from_raw(
             pieces[0], pieces[1], pieces[2], pieces[3], pieces[4], pieces[5],
@@ -603,30 +640,38 @@ class Position:
         return bool(self._board.is_stalemate())
 
     def has_insufficient_material(self, white: bool) -> bool:
-        """True when ``white``'s side (False: Black) cannot deliver mate by any
-        sequence of legal moves, judged from material alone (sound, not
-        complete: True only when mate is impossible)."""
+        """True when ``white``'s side (False: Black) can never give mate,
+        judged from material alone -- sound, not complete. The dead cases
+        recognised (each one a FIDE dead position for that side):
+
+        1. bare king: the side has no man but its king;
+        2. lone knight: the side has a knight and at most one other man (its
+           king), and the opponent has no man but kings and queens. A knight
+           mates only a king walled in by its own men, and a queen used as that
+           wall can always take the knight on its checking square (python-chess
+           draws the same line; measured);
+        3. one-colour bishops: the side's men besides its king are all
+           bishops, every bishop on the board stands on one square colour, and
+           the opponent has no pawn or knight. Such bishops never attack the
+           other colour, so the mated king's flight squares of that colour must
+           be walled by men that then cannot interpose on the checking
+           diagonal, and only a pawn or a knight manages that.
+        """
         b = self._board
         own, theirs = (b.occ_white, b.occ_black) if white else (b.occ_black, b.occ_white)
         if own & (b.pawns | b.rooks | b.queens):
-            return False
-        if own & b.knights:
-            # A lone knight mates only a king boxed in by its own men. A queen
-            # cannot do the boxing: on any square next to a cornered king it
-            # also attacks both of the knight's checking squares.
-            return _popcount(own) <= 2 and not theirs & ~b.kings & ~b.queens
-        if own & b.bishops:
-            # Bishops on one square colour never attack the other, so the mated
-            # king's flight squares of that other colour must be filled by its
-            # own men -- ones that cannot then interpose on the checking
-            # diagonal. A pawn or a knight can be such a blocker (as can a
-            # bishop of the other colour, which the same-colour test already
-            # excludes). A rook or queen does not count: in the corner
-            # patterns a mate needs, such a blocker can interpose on the
-            # checking diagonal. (python-chess's rule, measured, is the same.)
-            same_colour = not b.bishops & _DARK_SQUARES or not b.bishops & _LIGHT_SQUARES
-            return same_colour and not theirs & (b.pawns | b.knights)
-        return True
+            return False  # a pawn, rook or queen can always force or help mate
+        knights = _popcount(own & b.knights)
+        bishops = _popcount(own & b.bishops)
+        if not knights and not bishops:
+            return True  # case 1
+        if not knights:
+            bishops_on_light = bool(b.bishops & _LIGHT_SQUARES)
+            bishops_on_dark = bool(b.bishops & _DARK_SQUARES)
+            walls = theirs & (b.pawns | b.knights)
+            return bishops_on_light != bishops_on_dark and not walls  # case 3
+        men = _popcount(own)
+        return men <= 2 and not theirs & ~(b.kings | b.queens)  # case 2
 
     def is_insufficient_material(self) -> bool:
         """Neither side can mate (`has_insufficient_material` for both)."""
@@ -698,84 +743,116 @@ class Position:
 
     # ── status ─────────────────────────────────────────────────────────────
 
-    def _ep_square_is_valid(self) -> bool:
-        """The stored en-passant square is one a double push could have left:
-        on the right rank, empty, the pushing side's pawn beyond it, and the
-        push's start square empty."""
+    def _real_double_push(self) -> tuple[int, int] | None:
+        """(start, landing) of the double push by the side that just moved that
+        left the stored en-passant square -- when one could have: the square is
+        on the rank such a push skips, it and the start square are empty, and
+        that side's pawn stands on the landing square. Otherwise None."""
         ep = self._raw_ep
         if ep is None:
-            return True
+            return None
         b = self._board
-        white_to_move = bool(b.turn)
-        if not _ep_is_pawn_consistent(ep, white_to_move, b.pawns, b.occ_white, b.occ_black):
-            return False
-        start = ep + 8 if white_to_move else ep - 8
-        return not (b.occ_white | b.occ_black) & _bit(start)
+        push = _double_push_squares(ep, bool(b.turn))
+        if push is None:
+            return None
+        start, landing = push
+        mover = b.occ_black if b.turn else b.occ_white
+        empty = ~(b.occ_white | b.occ_black)
+        if empty & _bit(start) and empty & _bit(ep) and b.pawns & mover & _bit(landing):
+            return push
+        return None
 
-    def _impossible_check(self, checkers: int, king: int) -> bool:
-        """Could the last move have produced this check at all? (Called only
-        with one or two checkers.)"""
+    def _check_is_impossible(self, checkers: int, king: int) -> bool:
+        """No single legal move by the side that just moved produces these
+        (one or two) checkers on ``king``."""
         b = self._board
-        if self._raw_ep is not None and self._ep_square_is_valid():
-            # The last move was the double push that left the en-passant
-            # square: the pushed pawn checks, or the slider it uncovered by
-            # leaving its start square does -- never both, never anything else.
-            pushed = self._raw_ep - 8 if b.turn else self._raw_ep + 8
-            start = self._raw_ep + 8 if b.turn else self._raw_ep - 8
-            if checkers == _bit(pushed):
+        push = self._real_double_push()
+        if push is not None:
+            # That move was the double push. Two checkers cannot come from it
+            # (the pushed pawn checks from a square no line through its start
+            # square reaches the king from). A check by the pushed pawn itself
+            # is accepted as it stands. Any other single checker must have been
+            # uncovered by the push, and the king must not have been attacked
+            # before it: rebuild the board as it stood -- start square filled,
+            # landing square empty -- and look for the mover's attackers. The
+            # pawn's own attack from its start square is not counted (a
+            # stand-in of the defending side fills that square), which is where
+            # python-chess draws the line (measured).
+            if _popcount(checkers) == 2:
+                return True
+            start, landing = push
+            if checkers == _bit(landing):
                 return False
-            if _popcount(checkers) == 1:
-                slider = checkers.bit_length() - 1
-                return not _strictly_between(slider, king, start)
-            return True
+            mover_white = not b.turn
+            stand_in = _bit(start)
+            occ_white, occ_black = b.occ_white, b.occ_black
+            if mover_white:
+                occ_white &= ~_bit(landing)
+                occ_black |= stand_in
+            else:
+                occ_black &= ~_bit(landing)
+                occ_white |= stand_in
+            pawns = (b.pawns & ~_bit(landing)) | stand_in
+            before = _CBoardType.from_raw(
+                pawns, b.knights, b.bishops, b.rooks, b.queens, b.kings,
+                occ_white, occ_black, 1 if mover_white else 0, 0, -1, 0)
+            return bool(_native_attackers(before, mover_white, king))
         if _popcount(checkers) == 2:
+            # Two checkers with the king between them on one line: whichever
+            # moved last, the other's line already ran through the king.
             first, second = _squares(checkers)
-            # Two checkers on one line through the king, on opposite sides of
-            # it: no single move uncovers one and delivers the other.
-            return _aligned(first, second, king)
+            return _strictly_between(first, second, king)
         return False
 
     def status(self) -> Status:
-        """Every reason the position is unreachable or unplayable (see `Status`)."""
+        """Every reason the position is unreachable or unplayable (see `Status`).
+        Grouped by subject: kings, pawns, men per side, castling, en passant,
+        check."""
         b = self._board
         flags = Status.VALID
-        occupied = b.occ_white | b.occ_black
-        if not occupied:
-            flags |= Status.EMPTY
-        if not b.kings & b.occ_white:
+        white_kings = _popcount(b.kings & b.occ_white)
+        black_kings = _popcount(b.kings & b.occ_black)
+        # Kings.
+        if not white_kings:
             flags |= Status.NO_WHITE_KING
-        if not b.kings & b.occ_black:
+        if not black_kings:
             flags |= Status.NO_BLACK_KING
-        if _popcount(b.kings) > 2:
+        if white_kings + black_kings > 2:
             flags |= Status.TOO_MANY_KINGS
+        # Pawns.
         if _popcount(b.pawns & b.occ_white) > 8:
             flags |= Status.TOO_MANY_WHITE_PAWNS
         if _popcount(b.pawns & b.occ_black) > 8:
             flags |= Status.TOO_MANY_BLACK_PAWNS
         if b.pawns & (_RANK_1 | _RANK_8):
             flags |= Status.PAWNS_ON_BACKRANK
+        # Men per side.
+        if not b.occ_white | b.occ_black:
+            flags |= Status.EMPTY
         if _popcount(b.occ_white) > 16:
             flags |= Status.TOO_MANY_WHITE_PIECES
         if _popcount(b.occ_black) > 16:
             flags |= Status.TOO_MANY_BLACK_PIECES
-        if self.clean_castling_rights() != b.castling:
+        # Castling.
+        if b.castling != self.clean_castling_rights():
             flags |= Status.BAD_CASTLING_RIGHTS
-        if not self._ep_square_is_valid():
+        # En passant.
+        if self._raw_ep is not None and self._real_double_push() is None:
             flags |= Status.INVALID_EP_SQUARE
-        if flags & (Status.NO_WHITE_KING | Status.NO_BLACK_KING | Status.TOO_MANY_KINGS):
-            # The check-derived flags need one king per side. Without that the
-            # position is already unplayable, and python-chess's own answers
-            # there depend on which of several kings it happens to pick.
+        # Check -- only with one king a side: otherwise the position is already
+        # unplayable, and python-chess's answers depend on which of several
+        # kings it picks.
+        if white_kings != 1 or black_kings != 1:
             return flags
-        own_king = (b.kings & (b.occ_white if b.turn else b.occ_black)).bit_length() - 1
-        their_king = (b.kings & (b.occ_black if b.turn else b.occ_white)).bit_length() - 1
-        if _native_attackers(b, bool(b.turn), their_king):
+        mover_king = (b.kings & (b.occ_white if b.turn else b.occ_black)).bit_length() - 1
+        other_king = (b.kings & (b.occ_black if b.turn else b.occ_white)).bit_length() - 1
+        if _native_attackers(b, bool(b.turn), other_king):
             flags |= Status.OPPOSITE_CHECK
-        checkers = int(_native_attackers(b, not b.turn, own_king))
-        if _popcount(checkers) > 2:
-            # No single move gives three checks; python-chess also sets both.
+        checkers = int(_native_attackers(b, not b.turn, mover_king))
+        if _popcount(checkers) >= 3:
+            # No single move gives three checks; python-chess sets both flags.
             flags |= Status.TOO_MANY_CHECKERS | Status.IMPOSSIBLE_CHECK
-        elif checkers and self._impossible_check(checkers, own_king):
+        elif checkers and self._check_is_impossible(checkers, mover_king):
             flags |= Status.IMPOSSIBLE_CHECK
         return flags
 
@@ -786,12 +863,24 @@ class Position:
         return f"Position({self.fen()!r}, moves={len(self._moves)})"
 
 
-def _ep_is_pawn_consistent(ep: int, white_to_move: bool, pawns: int, occ_white: int, occ_black: int) -> bool:
-    """On the sixth rank (White to move) / third rank (Black to move), empty,
-    and the side that just moved has a pawn on the square beyond it."""
+def _double_push_squares(ep: int, white_to_move: bool) -> tuple[int, int] | None:
+    """(start, landing) of the opponent's double push that skips ``ep``, or
+    None when ``ep`` is not on the rank such a push skips."""
     if white_to_move:
-        return ep // 8 == 5 and not (occ_white | occ_black) & _bit(ep) and bool(pawns & occ_black & _bit(ep - 8))
-    return ep // 8 == 2 and not (occ_white | occ_black) & _bit(ep) and bool(pawns & occ_white & _bit(ep + 8))
+        return (ep + 8, ep - 8) if ep // 8 == 5 else None
+    return (ep - 8, ep + 8) if ep // 8 == 2 else None
+
+
+def _ep_usable_by_generator(ep: int, white_to_move: bool, pawns: int, occ_white: int, occ_black: int) -> bool:
+    """The C generator resolves an en-passant capture by taking a pawn off the
+    landing square, so it gets the square only when that pawn is there (and
+    the square itself is empty)."""
+    push = _double_push_squares(ep, white_to_move)
+    if push is None:
+        return False
+    landing = push[1]
+    mover = occ_black if white_to_move else occ_white
+    return not (occ_white | occ_black) & _bit(ep) and bool(pawns & mover & _bit(landing))
 
 
 def _direction(a: int, b: int) -> tuple[int, int] | None:
@@ -814,11 +903,6 @@ def _strictly_between(a: int, b: int, square: int) -> bool:
             return True
         f, r = f + step[0], r + step[1]
     return False
-
-
-def _aligned(first: int, second: int, king: int) -> bool:
-    """The king stands on the line through both checkers, between them."""
-    return _strictly_between(first, second, king)
 
 
 def startpos() -> Position:

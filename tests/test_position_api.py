@@ -9,6 +9,7 @@ en-passant, promotion, clock, repetition and FEN-admission cases.
 """
 from __future__ import annotations
 
+import ast
 import json
 import os
 import random
@@ -23,6 +24,7 @@ import pytest
 from chess_anti_engine import position as P
 from chess_anti_engine.encoding._lc0_ext import CBoard
 from chess_anti_engine.moves.encode import move_to_index
+from tests._child_env import gpu_free_env
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -432,6 +434,91 @@ def test_check_flags_are_not_computed_without_one_king_each() -> None:
     assert _status_names(P.from_fen(fen).status(), P.Status) == {"TOO_MANY_KINGS"}
 
 
+@pytest.mark.parametrize("fen", [
+    # Rh2 checks through f2, which f2-f4 just vacated -- but before the push
+    # Bh6 already attacked d2 through f4: Black was in check with White to move.
+    "8/8/7B/8/5P2/8/3k3R/K7 b - f3 0 1",
+    "Q4Q2/4Q3/2Q1QQQQ/8/1q3Pp1/6Q1/3k3Q/4q1K1 b KQkq f3 149 40",
+])
+def test_double_push_cannot_follow_a_check_the_pawn_now_blocks(fen: str) -> None:
+    board, pos = chess.Board(fen), P.from_fen(fen)
+    assert "IMPOSSIBLE_CHECK" in _status_names(board.status(), chess.Status)
+    assert _status_names(pos.status(), P.Status) == _status_names(board.status(), chess.Status)
+
+
+def test_status_after_a_double_push_into_check() -> None:
+    """Random boards whose en-passant square is real (the opponent's pawn just
+    double-pushed) with the side to move in check: the IMPOSSIBLE_CHECK cases
+    the generic placement sweep almost never builds."""
+    rng = random.Random("double-push-check")
+    outcomes: dict[bool, int] = {True: 0, False: 0}
+    compared = 0
+    while compared < 1500:
+        white_to_move = rng.random() < 0.5
+        file = rng.randrange(8)
+        ep, landing, start = (40 + file, 32 + file, 48 + file) if white_to_move else (16 + file, 24 + file, 8 + file)
+        board = chess.Board(None)
+        board.turn = white_to_move
+        board.set_piece_at(landing, chess.Piece(chess.PAWN, not white_to_move))
+        squares = rng.sample([sq for sq in range(64) if sq not in (ep, landing, start)], rng.randint(2, 9))
+        board.set_piece_at(squares[0], chess.Piece(chess.KING, chess.WHITE))
+        board.set_piece_at(squares[1], chess.Piece(chess.KING, chess.BLACK))
+        for square in squares[2:]:
+            board.set_piece_at(square, chess.Piece(rng.choice([1, 2, 3, 4, 5]), rng.random() < 0.5))
+        board.ep_square = ep
+        if not board.is_check():
+            continue
+        fen = board.fen(en_passant="fen")
+        theirs = _status_names(board.status(), chess.Status)
+        assert _status_names(P.from_fen(fen).status(), P.Status) == theirs, fen
+        outcomes["IMPOSSIBLE_CHECK" in theirs] += 1
+        compared += 1
+    assert outcomes[True] >= 100, outcomes
+    assert outcomes[False] >= 50, outcomes
+
+
+def test_status_flag_names_are_python_chess_names_but_not_its_values() -> None:
+    """Compare Status by NAME: the names are python-chess's, the integer
+    values are this module's own."""
+    names = {str(f.name) for f in P.Status if f}
+    assert names <= {str(f.name) for f in chess.Status if f}
+    assert any(int(P.Status[n]) != int(chess.Status[n]) for n in names)
+
+
+# Pinned divergences outside the engine's admitted domain (module doc).
+
+def test_a_back_rank_pawn_has_no_double_push() -> None:
+    fen = "4k3/8/8/8/8/8/8/P3K3 w - - 0 1"
+    board, pos = chess.Board(fen), P.from_fen(fen)
+    assert "PAWNS_ON_BACKRANK" in _status_names(pos.status(), P.Status)
+    assert {m.uci() for m in board.legal_moves} - set(pos.legal_moves()) == {"a1a3"}
+    assert set(pos.legal_moves()) <= {m.uci() for m in board.legal_moves}
+
+
+@pytest.mark.parametrize(("fen", "theirs", "ours"), [
+    # Two white kings: python-chess keeps a K right, this module none.
+    ("4k3/8/8/8/8/8/2K5/4K2R w Q - 0 1", ("4k3/8/8/8/8/8/2K5/4K2R w K - 0 1", {"TOO_MANY_KINGS"}),
+     ("4k3/8/8/8/8/8/2K5/4K2R w - - 0 1", {"TOO_MANY_KINGS", "BAD_CASTLING_RIGHTS"})),
+    # No white king: python-chess calls the ep capture legal, the C board has no
+    # king to test it against.
+    ("8/8/8/3pP3/8/8/8/4k3 w - d6 0 1", ("8/8/8/3pP3/8/8/8/4k3 w - d6 0 1", {"NO_WHITE_KING"}),
+     ("8/8/8/3pP3/8/8/8/4k3 w - - 0 1", {"NO_WHITE_KING"})),
+])
+def test_fen_and_castling_without_one_king_each(
+    fen: str, theirs: tuple[str, set[str]], ours: tuple[str, set[str]],
+) -> None:
+    board, pos = chess.Board(fen), P.from_fen(fen)
+    assert (board.fen(), _status_names(board.status(), chess.Status)) == theirs
+    assert (pos.fen(), _status_names(pos.status(), P.Status)) == ours
+
+
+def test_non_ascii_piece_letters_are_rejected() -> None:
+    fen = "4k3/8/8/8/8/8/8/4K3 w - - 0 1"  # KELVIN SIGN for the white king
+    assert chess.Board(fen).king(chess.WHITE) == chess.E1  # python-chess takes it as a king
+    with pytest.raises(P.FenError):
+        P.from_fen(fen)
+
+
 def _random_fen(rng: random.Random, *, odd_kings: bool) -> str:
     board = chess.Board(None)
     squares = rng.sample(range(64), rng.randint(2, 14))
@@ -626,10 +713,24 @@ def test_native_attackers_and_check_match_python_chess() -> None:
 
 # ── the import contract ─────────────────────────────────────────────────────
 
+POSITION_SOURCE = REPO_ROOT / "chess_anti_engine" / "position.py"
+
 _SCRIPTED_GAME = ["e2e4", "e7e5", "g1f3", "b8c6", "f1b5", "a7a6", "e1g1", "a6b5", "d2d4",
                   "e5d4", "f3d4", "c6d4", "d1d4", "d7d6", "c2c4", "b5c4", "b2b4", "c4c3"]
 
-_NO_CHESS_GAME = textwrap.dedent("""
+# Scenarios the no-chess child plays; the parent replays each with python-chess.
+_CHILD_SCENARIOS = {
+    "game": (chess.STARTING_FEN, _SCRIPTED_GAME),
+    "mate": ("7k/8/6K1/8/8/8/8/R7 w - - 0 1", ["a1a8"]),
+    "stalemate": ("7k/8/5QK1/8/8/8/8/8 w - - 99 80", ["f6f7"]),
+    "material": ("4k3/8/8/8/8/8/8/3NK2b w - - 0 1", []),
+    "shuffle": (chess.STARTING_FEN, ["g1f3", "g8f6", "f3g1", "f6g8"] * 2 + ["g1f3", "g8f6", "f3g1"]),
+    "fifty": ("4k3/8/8/8/8/8/8/R3K3 w - - 99 60", ["a1a2"]),
+    "seventyfive": ("4k3/8/8/8/8/8/8/R3K3 w - - 149 90", ["a1a2"]),
+    "ep_check": ("8/8/7B/8/5P2/8/3k3R/K7 b - f3 0 1", []),
+}
+
+_NO_CHESS_CHILD = textwrap.dedent("""
     import json
     import sys
 
@@ -648,40 +749,171 @@ _NO_CHESS_GAME = textwrap.dedent("""
         raise SystemExit("the blocker does not block python-chess")
     from chess_anti_engine import position as P
 
-    pos = P.startpos()
-    for i, uci in enumerate(json.loads(sys.argv[1])):
-        pos.push(uci if i % 2 else pos.parse_uci(uci))
+    scenarios, fen_lists = json.loads(sys.argv[1]), json.loads(sys.argv[2])
+    called = set()
+
+    def call(obj, name, *args, **kwargs):
+        called.add(name)
+        return getattr(obj, name)(*args, **kwargs)
+
+    def observe(pos):
+        out = {}
+        for name in ("fen", "board_fen", "ply", "castling_rights", "clean_castling_rights",
+                     "legal_moves", "legal_actions", "move_history", "action_history",
+                     "is_check", "checkers", "is_checkmate", "is_stalemate",
+                     "is_insufficient_material", "repetition_count", "is_fivefold_repetition",
+                     "can_claim_threefold_repetition", "is_fifty_moves", "is_seventyfive_moves",
+                     "can_claim_fifty_moves", "is_valid"):
+            out[name] = call(pos, name)
+        out["raw_fen"] = call(pos, "fen", en_passant="fen")
+        out["status"] = sorted(f.name for f in P.Status if f and f & call(pos, "status"))
+        out["insufficient"] = [call(pos, "has_insufficient_material", c) for c in (True, False)]
+        out["is_repetition_2"] = call(pos, "is_repetition", 2)
+        out["pieces"] = [call(pos, "piece_at", sq) for sq in range(64)]
+        out["uci"] = [call(pos, "uci", a) for a in out["legal_actions"]]
+        for name in ("turn", "halfmove_clock", "fullmove_number", "ep_square"):
+            called.add(name)
+            out[name] = getattr(pos, name)
+        out["repr"] = repr(pos)
+        return out
+
+    results = {}
+    for key, (fen, moves) in scenarios.items():
+        pos = P.from_fen(fen)
+        called.add("from_fen")
+        for i, uci in enumerate(moves):
+            call(pos, "push", uci if i % 2 else call(pos, "parse_uci", uci))
+        results[key] = observe(pos)
+        if moves:
+            twin = call(pos, "copy")
+            root = call(pos, "copy", history=False)
+            assert call(twin, "pop") == moves[-1]
+            assert root.move_history() == [] and twin.fen() != pos.fen()
+    start = P.startpos()
+    called.update({"startpos", "square_name"})
+    assert P.square_name(0) == "a1" and P.square_name(63) == "h8"
+    errors = {}
+    for label, attempt in (
+        ("fen", lambda: P.from_fen("8/8/8 w - - 0 1")),
+        ("malformed", lambda: start.parse_uci("e2e9")),
+        ("illegal", lambda: start.parse_uci("e2e5")),
+        ("illegal_action", lambda: start.push(4671)),
+        ("domain", lambda: P.from_fen("8/8/8/8/8/8/8/4K3 w - - 0 1").legal_moves()),
+        ("pop", lambda: start.pop()),
+    ):
+        try:
+            attempt()
+        except Exception as exc:
+            errors[label] = type(exc).__name__
+    admitted = {}
+    for fen in fen_lists:
+        try:
+            pos = P.from_fen(fen)
+        except P.FenError:
+            admitted[fen] = None
+        else:
+            admitted[fen] = [pos.fen(), sorted(f.name for f in P.Status if f and f & pos.status())]
     loaded = sorted(m for m in sys.modules if m == "chess" or m.startswith("chess."))
-    print(json.dumps({
-        "fen": pos.fen(), "raw_fen": pos.fen(en_passant="fen"), "legal": pos.legal_moves(),
-        "status": int(pos.status()), "check": pos.is_check(), "chess_modules": loaded,
-    }))
+    print(json.dumps({"results": results, "errors": errors, "admitted": admitted,
+                      "called": sorted(called), "chess_modules": loaded}))
 """)
 
 
-def _child_env() -> dict[str, str]:
-    return {**os.environ, "PYTHONPATH": str(REPO_ROOT), "CUDA_VISIBLE_DEVICES": ""}
+def _public_surface() -> set[str]:
+    names = {n for n in dir(P.Position) if not n.startswith("_")}
+    return names | {n for n in P.__all__ if callable(getattr(P, n)) and not isinstance(getattr(P, n), type)}
 
 
 def test_module_runs_with_chess_unimportable() -> None:
-    """A child process that cannot import python-chess imports the module and
-    plays a short game (castling, en passant); the parent checks the result
-    against python-chess."""
+    """A child that cannot import python-chess imports the module and calls
+    every public function and method (a lazy ``import chess`` anywhere it
+    reaches would raise there); the parent checks the answers against
+    python-chess."""
+    fen_lists = list(UNUSUAL_ACCEPTED_FENS + STRICTER_THAN_PYTHON_CHESS + MALFORMED_FENS)
     result = subprocess.run(
-        [sys.executable, "-c", _NO_CHESS_GAME, json.dumps(_SCRIPTED_GAME)],
-        capture_output=True, text=True, env=_child_env(), cwd=REPO_ROOT, timeout=120, check=False,
+        [sys.executable, "-c", _NO_CHESS_CHILD, json.dumps(_CHILD_SCENARIOS), json.dumps(fen_lists)],
+        capture_output=True, text=True, cwd=REPO_ROOT, timeout=180, check=False,
+        env=gpu_free_env({**os.environ, "PYTHONPATH": str(REPO_ROOT)}),
     )
     assert result.returncode == 0, result.stderr
     got = json.loads(result.stdout)
-    board = chess.Board()
-    for uci in _SCRIPTED_GAME:
-        board.push_uci(uci)
     assert got["chess_modules"] == []
-    assert got["fen"] == board.fen()
-    assert got["raw_fen"] == board.fen(en_passant="fen")
-    assert set(got["legal"]) == {m.uci() for m in board.legal_moves}
-    assert got["status"] == int(P.Status.VALID)
-    assert got["check"] == board.is_check()
+    assert set(got["called"]) >= _public_surface(), _public_surface() - set(got["called"])
+    for key, (fen, moves) in _CHILD_SCENARIOS.items():
+        board = chess.Board(fen)
+        for uci in moves:
+            board.push_uci(uci)
+        seen = got["results"][key]
+        assert seen["fen"] == board.fen(), key
+        assert seen["raw_fen"] == board.fen(en_passant="fen"), key
+        assert set(seen["legal_moves"]) == {m.uci() for m in board.legal_moves}, key
+        assert seen["uci"] == seen["legal_moves"], key
+        assert seen["status"] == sorted(_status_names(board.status(), chess.Status)), key
+        assert seen["is_check"] == board.is_check(), key
+        assert seen["checkers"] == int(board.checkers_mask()), key
+        assert seen["is_checkmate"] == board.is_checkmate(), key
+        assert seen["is_stalemate"] == board.is_stalemate(), key
+        assert seen["insufficient"] == [board.has_insufficient_material(c) for c in (True, False)], key
+        assert seen["is_insufficient_material"] == board.is_insufficient_material(), key
+        assert seen["repetition_count"] == _repetition_count(board), key
+        assert seen["can_claim_threefold_repetition"] == board.can_claim_threefold_repetition(), key
+        assert seen["is_fifty_moves"] == board.is_fifty_moves(), key
+        assert seen["is_seventyfive_moves"] == board.is_seventyfive_moves(), key
+        assert seen["can_claim_fifty_moves"] == board.can_claim_fifty_moves(), key
+        assert seen["move_history"] == moves, key
+        assert seen["pieces"] == [None if (pc := board.piece_at(sq)) is None else pc.symbol()
+                                  for sq in range(64)], key
+    assert got["results"]["mate"]["is_checkmate"]
+    assert got["results"]["stalemate"]["is_stalemate"]
+    assert got["results"]["shuffle"]["repetition_count"] == 3
+    assert got["errors"] == {"fen": "FenError", "malformed": "MalformedMoveError", "illegal": "IllegalMoveError",
+                             "illegal_action": "IllegalMoveError", "domain": "PositionError", "pop": "IndexError"}
+    for fen in fen_lists:
+        if fen in UNUSUAL_ACCEPTED_FENS:
+            board = chess.Board(fen)
+            assert got["admitted"][fen] == [board.fen(), sorted(_status_names(board.status(), chess.Status))]
+        else:
+            assert got["admitted"][fen] is None, fen
+
+
+_CHESS_IMPORTERS = ("import_module", "__import__", "find_spec", "spec_from_file_location")
+
+
+def _chess_imports(source: str) -> list[tuple[int, str]]:
+    """(line, text) of every way ``source`` could import python-chess:
+    import statements at any depth, and import-machinery calls naming it."""
+    found = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            found += [(node.lineno, a.name) for a in node.names if a.name.split(".")[0] == "chess"]
+        elif isinstance(node, ast.ImportFrom) and not node.level and (node.module or "").split(".")[0] == "chess":
+            found.append((node.lineno, f"from {node.module}"))
+        elif isinstance(node, ast.Call):
+            func = node.func
+            name = func.attr if isinstance(func, ast.Attribute) else func.id if isinstance(func, ast.Name) else ""
+            if name in _CHESS_IMPORTERS:
+                for arg in node.args:
+                    if isinstance(arg, ast.Constant) and isinstance(arg.value, str) \
+                            and arg.value.split(".")[0] == "chess":
+                        found.append((node.lineno, f"{name}({arg.value!r})"))
+    return found
+
+
+def test_position_source_never_imports_chess() -> None:
+    assert _chess_imports(POSITION_SOURCE.read_text(encoding="utf-8")) == []
+
+
+@pytest.mark.parametrize("snippet", [
+    "import chess",
+    "import chess.pgn as pgn",
+    "def f():\n    import chess\n",
+    "class C:\n    def m(self):\n        from chess import Board\n",
+    "from chess.engine import SimpleEngine",
+    "import importlib\nimportlib.import_module('chess')",
+    "__import__('chess.polyglot')",
+])
+def test_the_chess_import_scan_sees_each_form(snippet: str) -> None:
+    assert _chess_imports(snippet), snippet
 
 
 def test_extension_loaded_first_is_the_type_everyone_imports() -> None:
@@ -696,6 +928,7 @@ def test_extension_loaded_first_is_the_type_everyone_imports() -> None:
         import chess_anti_engine.encoding as enc
         from chess_anti_engine.encoding._lc0_ext import CBoard
         assert CBoard is P._CBoardType and ext.CBoard is P._CBoardType
+        assert ext.__file__ == P._ext.__file__, (ext.__file__, P._ext.__file__)
         assert enc.encode_position is not None
         import chess
         cb = CBoard.from_board(chess.Board())
@@ -704,6 +937,26 @@ def test_extension_loaded_first_is_the_type_everyone_imports() -> None:
         print("OK")
     """)
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
-                            env=_child_env(), cwd=REPO_ROOT, timeout=120, check=False)
+                            env=gpu_free_env({**os.environ, "PYTHONPATH": str(REPO_ROOT)}),
+                            cwd=REPO_ROOT, timeout=120, check=False)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "OK", result.stdout
+
+
+def test_symlinked_package_loads_the_extension_from_one_path(tmp_path: Path) -> None:
+    """Through a symlinked sys.path entry both loads must name the same file,
+    or CPython's single-phase extension cache misses and initialises the
+    extension a second time."""
+    (tmp_path / "chess_anti_engine").symlink_to(REPO_ROOT / "chess_anti_engine", target_is_directory=True)
+    code = textwrap.dedent("""
+        from chess_anti_engine import position as P
+        import chess_anti_engine.encoding._lc0_ext as ext
+        assert ext.__file__ == P._ext.__file__, (ext.__file__, P._ext.__file__)
+        assert ext.CBoard is P._CBoardType
+        print("OK")
+    """)
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                            env=gpu_free_env({**os.environ, "PYTHONPATH": str(tmp_path)}),
+                            cwd=tmp_path, timeout=120, check=False)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "OK", result.stdout
