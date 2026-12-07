@@ -603,8 +603,24 @@ def test_multi_workers_keep_distinct_owned_snapshots(monkeypatch, collide):
     _child_actions, visits = tree.get_children_visits(root)
     assert int(np.sum(visits)) == 2
     assert all(tree.get_virtual_loss(i) == 0 for i in range(tree.node_count()))
+    # Expanded once: a collided leaf's second integration must not expand it
+    # again (the `expanded` re-check under `tree_lock` and the pre-check in
+    # `batch_integrate_leaves`). The arena holds the root, its two children
+    # and one child per legal move of each DISTINCT probed leaf -- 6 nodes on
+    # a collision, 9 without; a double expansion adds a second set.
+    def legal_after(move: str) -> int:
+        child = board.copy(stack=True)
+        child.push_uci(move)
+        return child.legal_moves.count()
+
+    distinct = set(descents.leaves)
+    for leaf in distinct:
+        leaf_actions, _leaf_visits = tree.get_children_visits(leaf)
+        assert len(leaf_actions) == legal_after(children[leaf]), (leaf, len(leaf_actions))
+    assert tree.node_count() == 1 + len(children) + sum(legal_after(children[leaf]) for leaf in distinct)
+    assert tree.node_count() == (6 if collide else 9)
     # Every probed child is solved; the root only when both children were probed.
-    for leaf in set(descents.leaves):
+    for leaf in distinct:
         assert tree.get_solved_status(leaf) == 1
     probed_both = set(descents.leaves) == set(children)
     assert tree.get_solved_status(root) == (-1 if probed_both else 0)
