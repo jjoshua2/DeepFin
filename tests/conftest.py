@@ -1134,6 +1134,79 @@ def _reset_uci_wedge_latch():
             setattr(uci_main, "_hard_exit", real_hard_exit)
 
 
+@pytest.fixture(autouse=True)
+def _restore_uci_debug_flag():
+    """``debug on`` sets a process-wide flag (`uci.protocol.set_uci_debug`);
+    a test that turned it on (``tests/test_uci_tb_shortcut_deadline``'s
+    engine, reached from ``test_uci_syzygy_path_probe_wait``) left every later
+    engine in debug mode, whose extra tablebase root probe broke the call
+    counts in ``test_uci_tb_leaf_c`` / ``test_uci_tb_root_c`` when the files
+    shared a process. Restored to the value the test started with. Imports
+    nothing heavy (the module is only read once already loaded)."""
+    protocol = sys.modules.get("chess_anti_engine.uci.protocol")
+    before = protocol.uci_debug_enabled() if protocol is not None else False
+    try:
+        yield
+    finally:
+        protocol = sys.modules.get("chess_anti_engine.uci.protocol")
+        if protocol is not None and protocol.uci_debug_enabled() != before:
+            protocol.set_uci_debug(before)
+
+
+def _pytest_owned(handler: object) -> bool:
+    return type(handler).__module__.startswith("_pytest")
+
+
+@pytest.fixture(autouse=True)
+def _restore_process_logging_configuration():
+    """Undo what a test's in-process ``uci.__main__.main()`` (its
+    `_configure_logging`) or any other logging setup left behind: the root
+    logger's own handlers and level, each existing logger's handlers /
+    propagation / level (torch's loggers are rerouted), ``logging.lastResort``,
+    the thread and unraisable hooks, and ``logging.captureWarnings``.
+
+    The last one broke ``test_uci_stderr_full_midsession``: a ``main()`` run
+    in ``test_uci_search_options`` left ``captureWarnings(True)`` on; pytest
+    then restored ``warnings.showwarning`` after that test, but logging's
+    saved original stayed set, so the next ``captureWarnings(True)`` was a
+    no-op and warnings were no longer routed through logging. pytest's own
+    capture handlers come and go per phase and are left to pytest."""
+    import logging
+    import warnings
+
+    root = logging.getLogger()
+    root_handlers = [h for h in root.handlers if not _pytest_owned(h)]
+    root_level = root.level
+    loggers = {
+        name: (lg, list(lg.handlers), lg.propagate, lg.level)
+        for name, lg in logging.Logger.manager.loggerDict.items()
+        if isinstance(lg, logging.Logger)
+    }
+    captured = logging._warnings_showwarning  # pyright: ignore[reportAttributeAccessIssue]  -- CPython private, not in typeshed
+    showwarning = warnings.showwarning
+    last_resort = logging.lastResort
+    excepthook, unraisablehook = threading.excepthook, sys.unraisablehook
+    try:
+        yield
+    finally:
+        logging._warnings_showwarning = captured  # pyright: ignore[reportAttributeAccessIssue]
+        warnings.showwarning = showwarning
+        logging.lastResort = last_resort
+        threading.excepthook, sys.unraisablehook = excepthook, unraisablehook
+        for handler in [h for h in root.handlers if not _pytest_owned(h)]:
+            if handler not in root_handlers:
+                root.removeHandler(handler)
+        for handler in root_handlers:
+            if handler not in root.handlers:
+                root.addHandler(handler)
+        root.setLevel(root_level)
+        for lg, handlers, propagate, level in loggers.values():
+            if lg.handlers != handlers:
+                lg.handlers = handlers
+            lg.propagate = propagate
+            lg.level = level
+
+
 # #1794: engine-owned threads must not outlive their test file (see
 # tests/_thread_owners.py). `close_thread_owners` is the opt-in fixture a file
 # uses to close what its tests build; the guard below fails the file that
