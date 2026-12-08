@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shlex
 import signal
 import sys
@@ -21,18 +22,20 @@ import pytest
 from scripts import bt4_node_odds_match as match
 
 STUB = r'''
+import os
 import sys
 import chess
 log = open(sys.argv[1], "a", encoding="utf-8")
 board = chess.Board()
 for line in sys.stdin:
     line = line.strip()
-    log.write(line + "\n"); log.flush()
+    log.write(f"{os.getpid()}\t{line}\n"); log.flush()
     if line == "uci":
         print("id name StubFish 1")
         print("id author test")
         for opt in ("Threads type spin default 1 min 1 max 1", "Hash type spin default 16 min 1 max 64",
-                    "SyzygyPath type string default <empty>", "Skill Level type spin default 20 min 0 max 20"):
+                    "SyzygyPath type string default <empty>", "Skill Level type spin default 20 min 0 max 20",
+                    "UCI_LimitStrength type check default false", "Backend type combo default cpu var cpu var cuda"):
             print("option name " + opt)
         print("uciok", flush=True)
     elif line == "isready":
@@ -98,23 +101,29 @@ def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     def sha(p: Path) -> str:
         return hashlib.sha256(p.read_bytes()).hexdigest()
 
-    def run(*extra: str, label: str = "L") -> dict[str, Any]:
+    def run(*extra: str, label: str = "L", procs: int = 1, cmd: str | None = None) -> dict[str, Any]:
+        lc0_cmd = cmd or f"{shlex.quote(sys.executable)} {shlex.quote(str(stub))} {shlex.quote(str(engine_log))}"
         argv = ["--checkpoint", str(ckpt), "--checkpoint-sha256", sha(ckpt), "--openings", str(openings),
                 "--openings-sha256", sha(openings), "--pair-offset", "0", "--pairs", "1", "--seed", "1",
-                "--device", "cpu", "--max-plies", "4", "--lc0-procs", "1", "--syzygy", "unused",
-                "--lc0-cmd", f"{shlex.quote(sys.executable)} {shlex.quote(str(stub))} {shlex.quote(str(engine_log))}",
-                "--out-dir", str(tmp_path / "out"), "--label", label, *extra]
+                "--device", "cpu", "--max-plies", "4", "--lc0-procs", str(procs), "--syzygy", "unused",
+                "--lc0-cmd", lc0_cmd, "--out-dir", str(tmp_path / "out"), "--label", label, *extra]
         rc = match.main(argv)
         assert rc == 0
         out = tmp_path / "out"
+        raw = engine_log.read_text(encoding="utf-8").splitlines()
+        streams: dict[str, list[str]] = {}
+        for ln in raw:
+            pid, _, cmd_line = ln.partition("\t")
+            streams.setdefault(pid, []).append(cmd_line)
         return {
             "settings": json.loads((out / f"settings_{label}.json").read_text(encoding="utf-8")),
             "games": [json.loads(x) for x in (out / f"games_{label}.jsonl").read_text(encoding="utf-8").splitlines()],
             "pgn": (out / f"{label}.pgn").read_text(encoding="utf-8"),
-            "sent": engine_log.read_text(encoding="utf-8").splitlines(),
+            "sent": [ln.partition("\t")[2] for ln in raw],
+            "streams": streams,
         }
 
-    yield run, calls, gates
+    yield run, calls, gates, stub, engine_log
     for s, h in saved.items():
         signal.signal(s, h)
 
@@ -124,7 +133,7 @@ SPEC = "c_scale=1.0,c_visit=50,topk=16,policy_temp=1.0,repetition_draw=in_tree_t
 
 
 def test_gumbel_overrides_and_engine_options_reach_their_consumers(harness) -> None:
-    run, calls, gates = harness
+    run, calls, gates, *_ = harness
     got = run(*SF_OPTS, "--gumbel", SPEC, "--opponent-name", "SF_n64", "--pgn-event", "scratch-anchor")
     # our side: every search call received the overridden knobs (read off the consumer's own kwargs)
     assert calls, "our side never searched"
@@ -163,7 +172,7 @@ def test_gumbel_overrides_and_engine_options_reach_their_consumers(harness) -> N
 def test_without_gumbel_our_side_is_the_plain_training_shape(harness) -> None:
     from scripts.arena_standard import overrides_with_volatility, resolve_search_shape
 
-    run, calls, _ = harness
+    run, calls, *_ = harness
     got = run(*SF_OPTS)
     base = overrides_with_volatility(resolve_search_shape("training"), {})
     assert calls
@@ -173,14 +182,14 @@ def test_without_gumbel_our_side_is_the_plain_training_shape(harness) -> None:
 
 
 def test_an_option_the_engine_does_not_advertise_is_refused(harness) -> None:
-    run, calls, _ = harness
+    run, calls, *_ = harness
     with pytest.raises(RuntimeError, match=r"does not advertise option\(s\) \['NNCacheSize'\]"):
         run("--engine-option", "Hash=16", "--engine-option", "NNCacheSize=0")
     assert not calls
 
 
 def test_lc0_backend_is_refused_when_engine_options_replace_the_defaults(harness) -> None:
-    run, _, gates = harness
+    run, _, gates, *_ = harness
     with pytest.raises(SystemExit, match="--lc0-backend is not applied"):
         run("--engine-option", "Hash=16", "--lc0-backend", "eigen")
     assert gates == []
@@ -215,3 +224,74 @@ def test_uci_option_names_with_spaces_are_parsed() -> None:
     assert match.parse_engine_options(["Skill Level=3", "SyzygyPath="]) == [("Skill Level", "3"), ("SyzygyPath", "")]
     with pytest.raises(SystemExit, match="Name=Value"):
         match.parse_engine_options(["Hash"])
+
+
+def test_engine_command_stream_order_and_a_cold_search_every_move(harness) -> None:
+    """Per engine process: uci, then each setoption exactly once, then the first isready; every search is
+    ucinewgame + isready + position + `go nodes N` (the record's "a cold search per move")."""
+    run, *_ = harness
+    got = run(*SF_OPTS, "--lc0-nodes", "4096", procs=2)
+    assert len(got["streams"]) == 2
+    for stream in got["streams"].values():
+        sets = [i for i, c in enumerate(stream) if c.startswith("setoption ")]
+        assert stream[0] == "uci"
+        assert [stream[i] for i in sets] == ["setoption name Threads value 1", "setoption name Hash value 16",
+                                             "setoption name SyzygyPath value /tb/a:/tb/b"]
+        first_ready = stream.index("isready")
+        assert max(sets) < first_ready
+        gos = [i for i, c in enumerate(stream) if c.startswith("go")]
+        assert gos
+        for k, i in enumerate(gos):
+            assert stream[i] == "go nodes 4096"
+            prev = gos[k - 1] if k else first_ready
+            window = stream[prev + 1:i]
+            assert window[:2] == ["ucinewgame", "isready"]
+            assert window[-1].startswith("position ")
+
+
+def test_a_duplicate_option_name_is_refused_case_insensitively() -> None:
+    base = ["--checkpoint", "x", "--checkpoint-sha256", "0", "--openings", "x", "--openings-sha256", "0",
+            "--pair-offset", "0", "--pairs", "1", "--seed", "1", "--device", "cpu", "--lc0-cmd", "e",
+            "--syzygy", "s", "--out-dir", "o", "--label", "L"]
+    for second in ("Backend=cuda-auto", "backend=cuda"):
+        args = match.parse_args([*base, "--engine-option", "Backend=eigen", "--engine-option", second])
+        with pytest.raises(SystemExit, match="more than once"):
+            match.opponent_options(args)
+
+
+@pytest.mark.parametrize("key", ["simulations=256", "temperature=1.0", "add_noise=1", "gumbel_scale=0.5",
+                                 "policy_encoding=lc0_1858"])
+def test_gumbel_may_not_set_what_the_match_or_checkpoint_owns(harness, key: str) -> None:
+    run, calls, *_ = harness
+    with pytest.raises(SystemExit, match="may not set"):
+        run(*SF_OPTS, "--gumbel", f"c_scale=1.0,{key}")
+    assert not calls
+
+
+def test_a_bare_engine_name_is_found_on_path_and_its_binary_recorded(
+    harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run, _, _, stub, engine_log = harness
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    exe = bindir / "stubfish"
+    exe.write_text(f"#!{sys.executable}\n" + stub.read_text(encoding="utf-8"), encoding="utf-8")
+    exe.chmod(0o755)
+    elsewhere = tmp_path / "cwd"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)                       # no 'stubfish' here: only PATH can find it
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}")
+    got = run(*SF_OPTS, cmd=f"stubfish {shlex.quote(str(engine_log))}")
+    assert got["settings"]["lc0"]["binary"] == str(exe.resolve())
+    assert got["settings"]["lc0"]["binary_sha256"] == hashlib.sha256(exe.read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize(("opt", "why"), [
+    ("Hash=1000", "outside the advertised"), ("Skill Level=-1", "outside the advertised"),
+    ("Hash=big", "not an integer"), ("UCI_LimitStrength=yes", "true or false"), ("Backend=eigen", "advertised values"),
+])
+def test_an_option_value_the_engine_would_clamp_or_ignore_is_refused(harness, opt: str, why: str) -> None:
+    run, calls, *_ = harness
+    with pytest.raises(RuntimeError, match=why):
+        run("--engine-option", "Threads=1", "--engine-option", opt)
+    assert not calls

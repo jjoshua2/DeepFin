@@ -52,6 +52,7 @@ import json
 import os
 import queue
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -164,6 +165,11 @@ class Lc0:
             # A UCI engine answers an unknown setoption with at most an info line and plays on without it.
             raise RuntimeError(f"engine {list(cmd)} does not advertise option(s) {unknown}; refusing rather than "
                                f"playing with them silently ignored (advertised: {sorted(advertised)})")
+        specs = advertised_option_specs(self.lines)
+        bad = [problem for name, value in options if (problem := option_value_problem(name, value, specs))]
+        if bad:
+            # An out-of-range spin is clamped by the engine and an unknown combo/check value ignored, silently.
+            raise RuntimeError(f"engine {list(cmd)} would not apply option value(s): {bad}")
         for name, value in options:
             self.send(f"setoption name {name} value {value}")
         self.send("isready")
@@ -222,15 +228,79 @@ def advertised_options(lines: Sequence[str]) -> set[str]:
     return out
 
 
+def advertised_option_specs(lines: Sequence[str]) -> dict[str, dict[str, Any]]:
+    """Lower-cased option name -> {"type", "min", "max", "vars"} from a ``uci`` reply."""
+    out: dict[str, dict[str, Any]] = {}
+    for line in lines:
+        if not (line.startswith("option name ") and " type " in line):
+            continue
+        name = line[len("option name "):line.index(" type ")].strip().lower()
+        rest = line[line.index(" type ") + len(" type "):].split(" var ")
+        words = rest[0].split()
+        spec: dict[str, Any] = {"type": words[0] if words else "", "min": None, "max": None,
+                                "vars": [v.strip().lower() for v in rest[1:]]}
+        for key in ("min", "max"):
+            if key in words[:-1]:
+                try:
+                    spec[key] = int(words[words.index(key) + 1])
+                except ValueError:
+                    pass
+        out[name] = spec
+    return out
+
+
+def option_value_problem(name: str, value: str, specs: dict[str, dict[str, Any]]) -> str | None:
+    """Why the engine would not apply ``value`` as given (clamp, ignore), or None. Checks spin range, check
+    true/false and combo vars; string and button options take any value."""
+    spec = specs.get(name.lower())
+    if spec is None:
+        return f"{name}: not advertised"
+    kind = spec["type"]
+    if kind == "spin":
+        try:
+            v = int(value)
+        except ValueError:
+            return f"{name}={value!r}: not an integer (spin)"
+        if (spec["min"] is not None and v < spec["min"]) or (spec["max"] is not None and v > spec["max"]):
+            return f"{name}={v}: outside the advertised [{spec['min']}, {spec['max']}] (the engine would clamp it)"
+    elif kind == "check" and value.lower() not in ("true", "false"):
+        return f"{name}={value!r}: a check option takes true or false"
+    elif kind == "combo" and spec["vars"] and value.lower() not in spec["vars"]:
+        return f"{name}={value!r}: not one of the advertised values {spec['vars']}"
+    return None
+
+
 def parse_engine_options(specs: Sequence[str]) -> list[tuple[str, str]]:
-    """``Name=Value`` strings -> (name, value) pairs, in order; a name may contain spaces, a value may be empty."""
+    """``Name=Value`` strings -> (name, value) pairs, in order; a name may contain spaces, a value may be empty.
+
+    A name given twice (case-insensitively, as UCI matches names) is refused: the engine applies the LAST value,
+    so anything reading the list (the GPU gate's Backend, the settings file) could disagree with what it plays."""
     out = []
+    seen: set[str] = set()
     for spec in specs:
         name, sep, value = spec.partition("=")
         if not sep or not name.strip():
             raise SystemExit(f"--engine-option expects Name=Value, got {spec!r}")
+        if name.strip().lower() in seen:
+            raise SystemExit(f"--engine-option {name.strip()!r} is given more than once (names are case-insensitive)")
+        seen.add(name.strip().lower())
         out.append((name.strip(), value.strip()))
     return out
+
+
+def refuse_match_owned_gumbel_keys(spec: str | None) -> None:
+    """--gumbel may not set what the match owns (sims, temperature, root noise) or what the checkpoint owns
+    (encodings): pick_moves_for_boards applies the overrides LAST, so such a key would beat --sims etc. while the
+    settings file and every game row recorded the flag values. Refused here only; arena_standard's --cand-gumbel
+    parser is shared with banked launchers and is left as it is."""
+    from scripts.arena_standard import ARENA_OWNED_GUMBEL_FIELDS, CHECKPOINT_OWNED_GUMBEL_FIELDS
+
+    owned = ARENA_OWNED_GUMBEL_FIELDS | CHECKPOINT_OWNED_GUMBEL_FIELDS
+    keys = [part.split("=", 1)[0].strip() for part in (spec or "").split(",") if part.strip()]
+    hit = sorted(k for k in keys if k in owned)
+    if hit:
+        raise SystemExit(f"--gumbel may not set {hit}: the match owns sims/temperature/noise (--sims, temperature "
+                         f"{TEMPERATURE}, no noise) and the checkpoint owns its encodings")
 
 
 def opponent_options(args: argparse.Namespace) -> tuple[list[tuple[str, str]], bool]:
@@ -246,8 +316,8 @@ def opponent_options(args: argparse.Namespace) -> tuple[list[tuple[str, str]], b
             raise SystemExit("--lc0-backend is not applied when --engine-option replaces the lc0 options; "
                              "pass the backend as --engine-option Backend=... instead")
         opts = parse_engine_options(args.engine_option)
-        backend = next((v for n, v in opts if n.lower() == "backend"), None)
-        return opts, backend is None or backend not in CPU_LC0_BACKENDS
+        backend = next((v for n, v in opts if n.lower() == "backend"), None)   # names are unique (refused twice)
+        return opts, backend is None or backend.lower() not in CPU_LC0_BACKENDS
     backend = args.lc0_backend or "cuda-auto"
     return [("Threads", "1"), ("NNCacheSize", "0"), ("Backend", backend)], backend not in CPU_LC0_BACKENDS
 
@@ -322,6 +392,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     from scripts.arena_standard import apply_search_overrides, resolve_search_shape
 
     # Before any output file or model load, so a bad --gumbel costs nothing. The arena's own parser.
+    refuse_match_owned_gumbel_keys(args.gumbel)
     side = apply_search_overrides(resolve_search_shape("training"), spec=args.gumbel)
 
     out = args.out_dir
@@ -388,10 +459,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     rng = chunk_rng(args.seed, args.pair_offset)
     if args.lc0_binary is not None:
         lc0_binary = args.lc0_binary
-    elif args.engine_option:
-        lc0_binary = Path(lc0_cmd[0]).resolve()
     else:
-        lc0_binary = Path(lc0_cmd[0]).resolve().parent / "lc0"
+        # the file Popen executes: a bare name is found on PATH, not under the current directory
+        exe = Path(shutil.which(lc0_cmd[0]) or lc0_cmd[0]).resolve()
+        lc0_binary = exe if args.engine_option else exe.parent / "lc0"
     settings: dict[str, Any] = {
         "label": args.label,
         "ours": {
