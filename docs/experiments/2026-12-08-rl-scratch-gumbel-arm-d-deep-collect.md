@@ -229,6 +229,10 @@ that changes each process's batch composition.
 
 All references are to pin `5bc99931f`.
 
+The pin was a local commit when this record was registered. It is now published as the branch
+`exp/scratch-gumbel-pin-5bc99931f`, whose head is `5bc99931f` (main at the #1827 merge commit `7617972af` plus the
+code of merged PRs #1842 and #1849), so the exact code can be checked out.
+
 1. **Flag to settings.** `scripts/simple_rl_loop.py` `--sims` (default 64) becomes `CollectSettings.sims`.
 2. **Settings to the search config.** `simple_rl/collect.py` `build_configs` builds
    `SearchConfig(simulations=int(settings.sims), fast_simulations=int(settings.fast_sims) if full_prob < 1 else
@@ -733,7 +737,8 @@ Read plainly:
 **3. Equal games, not equal compute.** Collect + train for generations 22–26 took **65.4 min for D against 39.5 min
 for VA** (1.66×); the loop's stage time, including its matches, was 100.1 min against 76.8. Collect wall per
 generation was 647–706 s for D against 358–373 s for VA (about 1.85×). The equal-compute control, D26 − VA30, is
-registered in PR #1874 and has not run. Nothing here reads equal compute.
+registered in [the equal-compute and arm Q record](2026-12-08-rl-scratch-gumbel-equal-compute-and-arm-q.md) (#1874, merged); it was launched at 17:15:22 and has not been read. Nothing here reads
+equal compute.
 
 **4. The registered confounds are all still in the word.**
 - Collect processes 4 against VA's 6 (forced by the collect's GPU-memory refusal), with every per-process RNG
@@ -741,7 +746,7 @@ registered in PR #1874 and has not run. Nothing here reads equal compute.
 - The stored policy target is about **1.43× more Q-weighted** at 256 sims with `c_scale` unchanged, and `c_scale`
   also acts on **move selection** (the played move is the best-scored survivor under the same transform). The word
   does not separate "deeper search" from "a more Q-weighted target and different move choice". Arm Q (100 sims,
-  collect `c_scale` 1.4286) is registered in PR #1874 to separate them.
+  collect `c_scale` 1.4286) is registered in #1874 to separate them; it runs after the equal-compute control.
 - D22 trained on VA21's 100-sim collect as well as its own; D23–D26 trained on 256-sim collects only.
 
 **5. Through the outside opponent, D26 − VA26 is not resolved at either depth.** `run_D_anchor/report.txt`, 400 games
@@ -962,5 +967,6 @@ walls were 647–706 s.
 
 ### Next steps
 
-Exactly what PR #1874 registers: first the equal-compute control
-(D26 − VA30), then arm Q. Their rules are in that record and are not restated here.
+Exactly what [the equal-compute and arm Q record](2026-12-08-rl-scratch-gumbel-equal-compute-and-arm-q.md) registers (#1874, merged as `0f80a97b8`): first the
+equal-compute control (D26 − VA30), then arm Q. Run 1, the equal-compute control, was launched at 17:15:22 on
+2026-12-08; no result is stated here. Their rules are in that record and are not restated here.
