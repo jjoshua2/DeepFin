@@ -184,8 +184,8 @@ Arm D's record named the separating arm as 256 simulations at `c_scale` 0.70. Th
 0.70 × 110 = 77 at 256 sims. This record registers **the mirror image** instead: **100 simulations with `c_scale`
 raised so the root scale matches D's 110.**
 
-- **Cost.** It runs at VA's speed: collect + train ≈ 7.9 min a generation instead of D's 12.5–13.6. That is about
-  VA's 2.4 GPU-h with its matches, against about D's 3.4–3.9.
+- **Cost.** It runs at VA's speed: collect + train ≈ 7.9 min a generation instead of D's 12.5–13.6. The whole run
+  is ≈ 2.2 GPU-h (cost table below), against arm D's registered ≈ 3.4–3.9.
 - **It tests the candidate recipe directly.** If target sharpness explains D's gain, arm Q *is* the cheap recipe one
   would adopt. A 256-sim / 0.70 arm could only say "depth explains it" and would still leave the expensive collect.
 - **The two arms answer the same question from opposite sides.** Q holds the root scale at D's value and the depth at
@@ -597,12 +597,12 @@ A higher `c_scale` may change game lengths and so the collect time a little. Tha
 
 | file | sha256 | role |
 |---|---|---|
-| `run_E.sh` | `@SHA_run_E.sh@` | run 1 driver (pins `check_E_ready.sh`) |
-| `check_E_ready.sh` | `@SHA_check_E_ready.sh@` | run 1 readiness (`REC_PR=@PR@`) |
+| `run_E.sh` | `c8bb26c97364726bccf091c1a486fd10b97ba0446aad8af4cd593639d00181cf` | run 1 driver (pins `check_E_ready.sh`) |
+| `check_E_ready.sh` | `a87598733f0c3ad9344c43981cfbe0c9b34e319e580d4904fb209aeb5158fb02` | run 1 readiness (`REC_PR=1874`) |
 | `launch_scratch_Q.sh` | `f3cc698b0a7831a09244a64e9dfb060609a03e94fd3f15abed8314b73ef04976` | arm Q's loop (copy of VA's, diff above) |
 | `prepare_run_Q.sh` | `4d923944a19fdaf438e68207d852ed026bc490fd6819e1f8b46bbd032ac55019` | builds `run_Q` from run_VA 0–21, sha-checked |
-| `run_Q.sh` | `@SHA_run_Q.sh@` | run 2 driver (pins `check_Q_ready.sh`) |
-| `check_Q_ready.sh` | `@SHA_check_Q_ready.sh@` | run 2 readiness (`REC_PR=@PR@`) |
+| `run_Q.sh` | `c234aeb7ad436fed2acb1beb20f8c588b795367a4d71424101a6120248ace8cd` | run 2 driver (pins `check_Q_ready.sh`) |
+| `check_Q_ready.sh` | `683b2100daacd706833597d50f95a617675278f9092a8483160a97f47ba7be29` | run 2 readiness (`REC_PR=1874`) |
 | `eq_rule.py` | `b33f3077149c30e1e350d778194bc5df7eca2467e081a49cc2d8359ee2131a6e` | both rules, the kill rule, the tables, k and GPU time |
 | `q_rows.py` | `5f6d8f6345e29622dd904cc044d73d8b73ae05a9dc271d3264aa0eeb64081874` | the stored-target check |
 | `launch_scratch_VA.sh`, `blocks_rule.py` | `3c798d1b…`, `52f2ba61…` | unchanged, called / imported |
@@ -653,7 +653,7 @@ The diff sha (`diff launch_scratch_VA.sh launch_scratch_Q.sh | sha256sum`) is `5
 | run 1: deciding on 100 instead of 256 | 6 |
 | run 2: BOTH CONTRIBUTE removed | 2 (rows 1, 4 → SHARPNESS) |
 | run 2: DEPTH without the +40 bound | 2 (rows 8, 9 → DEPTH) |
-| run 2: only the Q − VA reading (BOTH and DEPTH removed) | 4 |
+| run 2: only the Q − VA reading (BOTH and DEPTH clauses removed) | 4 (rows 1, 4 → SHARPNESS; 5, 6 → NOT RESOLVED) |
 
 **Override refusals.** These used copies whose registered-bank constant points at a scratch directory:
 
@@ -662,7 +662,29 @@ The diff sha (`diff launch_scratch_VA.sh launch_scratch_Q.sh | sha256sum`) is `5
 - **mutant**: `run_E.sh` with the refusal removed proceeds and writes `arms.log` and `launch_E.out` into the "registered
   bank".
 
-@READY@
+**Readiness checks.**
+
+On a stub bank (the PR faked merged), both checks read READY. Each of these was caught:
+
+- PR unmerged;
+- the arm D "finished" line missing;
+- run 1's line missing (run 2's check only; run 1's check correctly ignores it);
+- `eq_rule.py` changed by one byte;
+- `launch_scratch_Q.sh` changed by one character (run 2's check flags it twice: its sha, and the diff sha);
+- another stage's live `launcher.pid`;
+- a placeholder PR number;
+- `STOP_ALL`.
+
+Installed in the bank and run read-only against it on 2026-12-08, both checks are NOT READY for exactly the expected
+reasons:
+
+- arm D's driver is live (its pid file and its bank script);
+- arm D has not finished;
+- PR 1874 is unmerged;
+- for run 2, also: run 1 has not finished.
+
+Every registered sha256 and the launcher diff passed. With `E_FAKE_MERGED=true` set on the real bank, the check
+reports the override as NOT READY and still asks GitHub.
 
 ## Confounds
 
