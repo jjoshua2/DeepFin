@@ -1,17 +1,17 @@
-# 2026-12-08: RL — after arm D: (1) the equal-compute control D26 − VA28, (2) arm Q: VA's recipe at 100 simulations with `c_scale` 1.4286 (registered; not launched)
+# 2026-12-08: RL — after arm D: (1) the equal-compute control D26 − VA30, (2) arm Q: VA's recipe at 100 simulations with `c_scale` 1.4286 (registered; not launched)
 
 Arm D read STRONGER. This record registers the two follow-ups that result calls for. They are two separately gated
 runs, run in this order, with one data-affecting change each:
 
-1. **Run 1, the equal-compute control.** Arm D won at equal games, but its loop cost more GPU time. Does D26 still beat
-   VA once VA has had the same loop GPU time?
+1. **Run 1, the equal-compute control.** Arm D won at equal games, but its collect + train cost more GPU time. Does D26
+   still beat VA once VA has had at least the same collect + train time?
 2. **Run 2, arm Q.** Arm D changed two things at the root at once: search depth, and the policy target's Q weight. Arm Q
    separates them, and it is the cheap candidate recipe.
 
 Parents: [arm D](2026-12-08-rl-scratch-gumbel-arm-d-deep-collect.md) (STRONGER; its verdict record follows when its
 driver exits) and [the VA extension](2026-12-08-rl-scratch-gumbel-va-extension.md) (STILL IMPROVING).
-Bank: `rl-scratch-gumbel-20261206`. Run 1 writes `run_VA` generations 27–28 and `run_x_D_VA` (new match directories);
-run 2 writes `run_Q`, `run_x_Q_VA` and `run_x_Q_D` (new).
+Bank: `rl-scratch-gumbel-20261206`. Run 1 writes `run_VA` generations 27–30 and `run_x_D_VA` (new match directories);
+run 2 writes `run_Q`, `run_x_Q_VA`, `run_x_Q_D` and `run_Q_anchor` (new).
 
 ## Motivation, and how much arm D's result supports
 
@@ -48,7 +48,7 @@ Run 2 additionally needs run 1 finished (its last line, "equal-compute run finis
 
 **One data-affecting change each:**
 
-- Run 1 changes nothing in VA's recipe; it only runs two more generations.
+- Run 1 changes nothing in VA's recipe; it only runs four more generations.
 - Run 2 changes only the collect's `c_scale`.
 
 Neither starts automatically. The coordinator starts each driver by hand.
@@ -59,7 +59,7 @@ Neither starts automatically. The coordinator starts each driver by hand.
 
 ### Hypothesis and control
 
-**Question.** Is D26 still ahead of VA once VA has had the same loop GPU time?
+**Question.** Is D26 still ahead of VA once VA has had at least the same collect + train time?
 
 - **Hypothesis (D's collect is worth its cost).** D26 beats VA(26 + k) at 256 sims, and at 100 sims too.
 - **Alternative.** D's gain was bought with compute: VA's cheaper generations, given the same GPU time, reach D26.
@@ -74,15 +74,16 @@ Only `MAX_GEN` rises.
 
 ### Pre-committing k from the timelines
 
-**Definition (the coordinator's):** loop GPU time = collect + train + every loop match, generations 22–26.
+**Definition: compute = COLLECT + TRAIN.** The loop matches are measurement overhead. They cost the same per generation
+in both arms and would not exist in a production loop, so they are not the compute that differs. (A first draft of
+this record counted them and got k = 2. The coordinator corrected the definition before review. That point is kept
+as a reported-only reading, below.)
 
-- Each stage is timed from its `start` line to its `end rc=0` line in `run_<arm>/timeline.txt`. The ~40 s launcher
-  gates between stages are excluded, and both arms have the same number of them.
-- VA's cost per added generation is its plain-generation mean over 22–25: collect + train, step match and
-  average-vs-raw match. Generations 27 and 28 have no fifth-generation matches; the next is at 31.
-- **k is the smallest integer with VA(22–26) + k × plain ≥ D(22–26).**
+- Each `collect+train` stage is timed from its `start` line to its `end rc=0` line in `run_<arm>/timeline.txt`.
+- VA's cost per added generation is the mean of its collect + train over 22–26.
+- **k is the smallest integer with VA's cumulative collect + train through 26 + k ≥ D's through 26.**
 
-`eq_rule.py k` computes this:
+`eq_rule.py k` computes this. The loop-match columns are shown for the equal-loop-time point only:
 
 | generation | VA: collect + train / loop matches / total (min) | D: collect + train / loop matches / total (min) |
 |---|---|---|
@@ -91,41 +92,41 @@ Only `MAX_GEN` rises.
 | 24 | 7.93 / 5.99 / 13.92 | 12.87 / 5.67 / 18.53 |
 | 25 | 8.03 / 5.60 / 13.63 | 13.37 / 5.10 / 18.47 |
 | 26 (with the 256-sim and generation-1 matches) | 7.87 / 13.88 / 21.75 | 12.52 / 12.72 / 25.23 |
-| **22–26** | 39.53 / 37.26 / **76.78** | 65.42 / 34.68 / **100.10** |
+| **22–26** | **39.53** / 37.26 / 76.78 | **65.42** / 34.68 / 100.10 |
 
-- VA's plain generation: **13.76 min** (13.63–13.92).
-- D − VA = 23.32 min = 1.69 plain generations.
-- **k = 2:** VA through 28 = 104.3 min ≥ D's 100.1. With k = 1, VA through 27 is 90.5 min.
+- VA's collect + train per generation: **7.91 min** (7.82–8.03).
+- D − VA = 25.89 min = 3.27 VA generations.
+- **k = 4:** VA's collect + train through 30 = 71.16 min, **8.8 % more** than D's 65.42.
+- k = 3 falls 3.3 % short (63.25 min).
 
-**What k = 2 does not cover.** The definition includes the matches, which both arms play at the same cost. On collect
-+ train alone (the training compute) D spent 65.4 min against VA's 39.5:
+k = 4 errs against the more expensive arm: VA gets about 9 % *more* collect + train time than D. For an adoption
+decision that is the right side to err on, because D has to beat VA even when VA is slightly over-funded.
 
-- that is 3.27 VA collect + trains (7.9 min each), so **k would be 4**;
-- k = 3 falls 3 % short (63.3 min).
+**The equal-loop-time point** (collect + train + every loop match) would be k = 2: VA 76.78 + 2 × 13.76 ≥ D's
+100.10. It is kept as a reported-only reading (D26 − VA28 at 256 sims, one block), so both definitions are on record.
 
-So k = 2 is the registered equal loop time. It is **not** equal training compute; VA(26 + 4) would be. This is stated,
-not run.
-
-The driver recomputes k from the timelines at its start and refuses (exit 9) unless it is still 2. D's and VA's 22–26
-stage lines are final.
+The driver recomputes k (collect + train) from the timelines at its start and refuses (exit 9) unless it is still 4.
+D's and VA's 22–26 stage lines are final.
 
 ### The deciding yardstick (ONE fixed final sample)
 
-**D26 (average) − VA28 (average), at 100 and 256 sims.** Two 400-game blocks per depth, seeds 2026120602 (block 1)
+**D26 (average) − VA30 (average), at 100 and 256 sims.** Two 400-game blocks per depth, seeds 2026120602 (block 1)
 and 2026120603 (block 2). Only the **pooled 800-game reading per depth** is read; block 1 alone is descriptive.
 
 ```bash
-ARM=VA MAX_GEN=27 launch_scratch_VA.sh loop; ARM=VA MAX_GEN=28 launch_scratch_VA.sh loop   # validity after each
-env -u ARM XA=D XB=VA XGEN=26 XGEN_B=28 XCS=1.0 launch_scratch_VA.sh xmatch                              # 100, block 1
-env -u ARM XA=D XB=VA XGEN=26 XGEN_B=28 XSEED=2026120603 XCS=1.0 launch_scratch_VA.sh xmatch             # 100, block 2
-env -u ARM XA=D XB=VA XGEN=26 XGEN_B=28 XSIMS=256 XCS=1.0 launch_scratch_VA.sh xmatch                    # 256, block 1
-env -u ARM XA=D XB=VA XGEN=26 XGEN_B=28 XSIMS=256 XSEED=2026120603 XCS=1.0 launch_scratch_VA.sh xmatch   # 256, block 2
-blocks_rule.py pool <block1> <block2> --cand <D26 avg sha> --ref <VA28 avg sha> --sims {100,256}
+for G in 27 28 29 30; do ARM=VA MAX_GEN=$G launch_scratch_VA.sh loop; done   # the VA extension's validity check after each
+env -u ARM XA=D XB=VA XGEN=26 XGEN_B=30 XCS=1.0 launch_scratch_VA.sh xmatch                              # 100, block 1
+env -u ARM XA=D XB=VA XGEN=26 XGEN_B=30 XSEED=2026120603 XCS=1.0 launch_scratch_VA.sh xmatch             # 100, block 2
+env -u ARM XA=D XB=VA XGEN=26 XGEN_B=30 XSIMS=256 XCS=1.0 launch_scratch_VA.sh xmatch                    # 256, block 1
+env -u ARM XA=D XB=VA XGEN=26 XGEN_B=30 XSIMS=256 XSEED=2026120603 XCS=1.0 launch_scratch_VA.sh xmatch   # 256, block 2
+blocks_rule.py pool <block1> <block2> --cand <D26 avg sha> --ref <VA30 avg sha> --sims {100,256}
 eq_rule.py e <pooled 100> <pooled 256>
+env -u ARM XA=D XB=VA XGEN=26 XGEN_B=28 XSIMS=256 XCS=1.0 launch_scratch_VA.sh xmatch    # reported only: equal loop time
 ```
 
-Every block record must show `search_candidate.gumbel.c_scale` = `search_reference.gumbel.c_scale` = 1.0, or the
-driver stops INVALID.
+Generations 27–30 have no fifth-generation matches; the next is at 31. Every block record (and the reported-only one)
+must show `search_candidate.gumbel.c_scale` = `search_reference.gumbel.c_scale` = 1.0. A deciding block that does not
+stops the driver INVALID; the reported-only record is logged as refused and not read.
 
 ### The rule (`eq_rule.py e`), first clause that holds
 
@@ -134,7 +135,7 @@ driver stops INVALID.
 3. **AHEAD AT DEPTH ONLY**: LB95 > 0 at 256 (not at 100; the 100-sim reading may be resolved below 0).
 4. **NOT RESOLVED** otherwise.
 
-| case | D26 − VA28 at 256 [LB95, UB95] | at 100 [LB95, UB95] | word |
+| case | D26 − VA30 at 256 [LB95, UB95] | at 100 [LB95, UB95] | word |
 |---|---|---|---|
 | 1 | [+10, +60] | [+5, +50] | AHEAD AT EQUAL COMPUTE |
 | 2 | [+10, +60] | [-20, +25] | AHEAD AT DEPTH ONLY |
@@ -153,26 +154,30 @@ Case 3 is a 256-sim gain with a resolved 100-sim loss. It reads AHEAD AT DEPTH O
 **What each word means for adopting D's collect as the baseline.** The owner's criterion is speed of improvement,
 i.e. gain per GPU-hour.
 
-- **AHEAD AT EQUAL COMPUTE**: D's collect improved faster per loop GPU-hour at both depths. Adopt 256-sim collects as
+- **AHEAD AT EQUAL COMPUTE**: D's collect improved faster per collect + train GPU-hour at both depths, even against a
+  VA given 9 % more. Adopt 256-sim collects as
   the baseline, unless run 2 reads SHARPNESS EXPLAINS IT (then the cheaper recipe gets the same gain).
 - **AHEAD AT DEPTH ONLY**: per GPU-hour D is ahead only at 256. It is not a strength claim (the owner's both-depths
   rule). Adopt D's collect only if 256-sim play is the target; otherwise run 2 decides.
-- **BEHIND**: at equal loop time VA's cheaper generations reach further at 256. D's equal-games gain was bought with
+- **BEHIND**: at (slightly more than) equal collect + train time, VA's cheaper generations reach further at 256. D's equal-games gain was bought with
   compute. Keep VA's collect.
 - **NOT RESOLVED**: equal compute does not separate them. D's equal-games STRONGER stands, but it is not shown to be
   faster per GPU-hour. The baseline stays the cheaper recipe unless run 2 says depth.
 
 ### Reported only (pre-stated; none of these changes the word)
 
-- VA's steps 27 and 28 and average − raw at 100 sims (the loop's matches);
-- the realised loop GPU time of both arms (VA 22–28, D 22–26, by the same stage arithmetic).
+- **the equal-loop-time point**: D26 − VA28 at 256 sims, one 400-game block (seed 2026120602). It is one block, read
+  against nothing;
+- VA's steps 27–30 and average − raw at 100 sims (the loop's matches);
+- the realised GPU time of both arms (VA 22–30, D 22–26, by the same stage arithmetic).
 
 ### Cost
 
-- Two VA generations: 2 × 13.8 min ≈ 0.46 h.
+- Four VA generations, with their loop matches: 4 × 13.8 min ≈ 0.92 h.
 - Four deciding blocks: 2 × ≈ 3 min at 100 sims + 2 × ≈ 6.6 min at 256 ≈ 0.32 h.
+- The reported-only 256-sim block: ≈ 0.11 h.
 - About 40 s of gate per stage.
-- **≈ 0.85 h** in total.
+- **≈ 1.4 h** in total.
 
 ---
 
@@ -185,7 +190,7 @@ Arm D's record named the separating arm as 256 simulations at `c_scale` 0.70. Th
 raised so the root scale matches D's 110.**
 
 - **Cost.** It runs at VA's speed: collect + train ≈ 7.9 min a generation instead of D's 12.5–13.6. The whole run
-  is ≈ 2.2 GPU-h (cost table below), against arm D's registered ≈ 3.4–3.9.
+  is ≈ 2.4 GPU-h (cost table below), against arm D's registered ≈ 3.4–3.9.
 - **It tests the candidate recipe directly.** If target sharpness explains D's gain, arm Q *is* the cheap recipe one
   would adopt. A 256-sim / 0.70 arm could only say "depth explains it" and would still leave the expensive collect.
 - **The two arms answer the same question from opposite sides.** Q holds the root scale at D's value and the depth at
@@ -456,6 +461,14 @@ Later generations are played by different nets, so their entropies are reported,
 As in arm D, the check runs after each generation's train and loop matches, because the launcher runs collect and train
 in one call. An invalid generation costs about one generation before exit 12, and nothing is decided on it.
 
+**Generation 22 is checked before generation 23 starts.** The driver calls the launcher once per generation
+(`MAX_GEN=22`, then `MAX_GEN=23`, …) and runs every validity check between the calls. The SearchConfig check is one of
+them: `build_configs` cannot run on CPU (it imports the compiled `_lc0_ext`), so the driver reads the realised
+`gumbel_c_scale` (and simulations, fast simulations, playout-cap fraction) from generation 22's collect manifest at run
+time. A generation 22 collected at the wrong scale therefore stops the arm with exit 12 before any generation-23 stage.
+The dry run shows this: with generation 22's manifest at 1.0, the launcher was called once (`MAX_GEN=22`) and
+`run_Q/loop` holds no generation 23.
+
 ### The deciding yardstick (ONE fixed final sample per contrast)
 
 **Q26 − VA26 and Q26 − D26 (all averages), each two 400-game blocks per depth at 100 and 256 sims** (seeds
@@ -533,10 +546,38 @@ decides. A killed arm plays no deciding match and gets no word.
   - the `q_rows.py` line (stored-target entropy and top-1 mass);
   - the collect wall time;
 - the 100-sim pooled readings of both contrasts;
-- arm Q's loop GPU time.
+- arm Q's loop GPU time;
+- **the outside ladder** (below).
 
-Not included: per-generation average − raw at 256, raw − raw matches, and the outside ladder. They can be registered
-separately if the word calls for them.
+Not included: per-generation average − raw at 256 and raw − raw matches.
+
+### Outside ladder (reported only)
+
+Every recipe since this morning is judged against the frozen Stockfish rung e1600 of
+[the outside-anchor ladder](2026-12-08-rl-scratch-gumbel-outside-anchor-sf.md), so Q gets its cells too.
+`anchor_Q.sh` plays **Q26 (average) vs SF e1600 at 100 and 256 sims, two 100-pair chunks each** (`e1600_Q26_s100_c0/c1`,
+`e1600_Q26_s256_c0/c1`, 400 games per depth), exactly as `anchor_D.sh` plays D26 and VA26.
+
+`anchor_D.sh` names its nets (D26, VA26) and arm D's readiness check in its body, so it cannot take Q26 without an
+edit. `anchor_Q.sh` is a copy with only these changed: the net list, the readiness check (`check_Q_ready.sh`), the
+output directory (`run_Q_anchor`), the PGN event name, the dry-run variable names (`Q_ANCHOR_*`) and the report call.
+The match command and every frozen setting are `anchor_D.sh`'s:
+
+- `scripts/bt4_node_odds_match.py` at the ladder's pin (`run_anchor/PIN`, `e1ee5c606`);
+- our side the loop arenas' search (`c_scale=1.0,c_visit=50,topk=16,policy_temp=1.0,repetition_draw=in_tree_twofold`).
+  The ladder plays every net at 1.0, so Q26 plays the same search as D26 and VA26, not its collect scale;
+- SF `run_anchor/bin/stockfish` (sha-checked) at e1600: go nodes 4096, `UCI_LimitStrength` + `UCI_Elo` 1600;
+- openings `run_anchor/main200.jsonl` (sha-checked), seed 2026120811, threefold, 600 plies.
+
+Every cell is validated by the unchanged `anchor_rule.py check` (sha `e0eb86a7…`), in the dry run too. Then
+`eq_rule.py anchor` writes `run_Q_anchor/report.txt`:
+
+- Q26's score and Elo vs SF at each depth;
+- where arm D's cells exist (same pairs, chunks and seed), Q26 − VA26 and Q26 − D26 through the rung;
+- Q26's depth gain (Elo at 256 minus at 100) and the depth-gain differences against VA26 and D26.
+
+None of it is a word. It runs after the rule, behind its own readiness check, and resumes at the first cell without
+`DONE`.
 
 ### Cost
 
@@ -545,8 +586,9 @@ separately if the word calls for them.
 | loop, generations 22–26 (VA's realised pace, 76.8 min) | 1.3 h |
 | interim (Q24 − VA24, 256 sims) | 0.11 h |
 | deciding: 8 blocks (4 × ≈ 3 min at 100, 4 × ≈ 6.6 min at 256) | 0.64 h |
+| outside ladder: 4 cells (the ladder's V21 e1600 cells took 1.4–1.5 min at 100, 2.0–2.5 min at 256) | ≈ 0.15 h |
 | gates | ≈ 0.15 h |
-| **total** | **≈ 2.2 h** |
+| **total** | **≈ 2.4 h** |
 
 A higher `c_scale` may change game lengths and so the collect time a little. That is reported, not controlled.
 
@@ -566,25 +608,28 @@ A higher `c_scale` may change game lengths and so the collect time a little. Tha
   - no dry-run override (`E_FAKE_MERGED`, `E_PINW`) is set on the registered bank.
 - **`check_Q_ready.sh`** (run 2) checks the same, and also:
   - `launch_scratch_Q.sh` and its diff against VA's launcher are the registered ones;
-  - `prepare_run_Q.sh` and `q_rows.py` are the registered files;
+  - `prepare_run_Q.sh`, `q_rows.py`, `anchor_Q.sh` and the unchanged `anchor_rule.py` are the registered files;
   - **run 1 has finished**.
 - Each driver verifies its check's sha256 at start (exit 9 otherwise).
 - Each driver **refuses its dry-run overrides on the registered bank** (exit 9, before writing anything):
   - run 1: `E_PY`, `E_L`, `E_READY`;
-  - run 2: `Q_PY`, `Q_L`, `Q_LVA`, `Q_READY`, `Q_PREPARE`.
+  - run 2: `Q_PY`, `Q_L`, `Q_LVA`, `Q_READY`, `Q_PREPARE`, `Q_ANCHOR`;
+  - the ladder (`anchor_Q.sh`): `Q_ANCHOR_DRY`, `Q_ANCHOR_OUT`, `Q_ANCHOR_FAKE_MATCH`, `Q_ANCHOR_READY`, `Q_ANCHOR_PY`.
 - The drivers are not verified at run time (a file cannot carry its own hash); their sha256 are in the table below.
 
 **Recovery.**
 
-- **Run 1** writes only `run_VA` generations 27–28 (new stages; 0–26 are sealed and only read) and new match
-  directories `run_x_D_VA/arenas/g0026_D_vs_VAg28_*`. Rollback = delete those (owner).
-- **Run 2** writes only the new `run_Q`, `run_x_Q_VA` and `run_x_Q_D`.
+- **Run 1** writes only `run_VA` generations 27–30 (new stages; 0–26 are sealed and only read) and new match
+  directories `run_x_D_VA/arenas/g0026_D_vs_VAg30_*` and `g0026_D_vs_VAg28_cs1.0_s256`. Rollback = delete those (owner).
+- **Run 2** writes only the new `run_Q`, `run_x_Q_VA`, `run_x_Q_D` and `run_Q_anchor`. It reads `run_anchor/` and
+  `run_D_anchor/`.
 - Neither touches a live yaml, production run or shared input.
 - To stop:
   - `touch <bank>/STOP_ALL` stops either driver between stages;
   - `run_VA/loop/STOP` or `run_Q/loop/STOP` drains a running collect.
 - To resume, rerun the driver: sealed stages and finished matches are skipped.
-- Exit codes: 0 done or STOP_ALL; 1 a stage failed; 3 not ready; 9 refused; 11 killed (run 2); 12 INVALID.
+- Exit codes: 0 done or STOP_ALL; 1 a stage failed; 3 not ready; 8 the ladder's GPU gate stayed busy (run 2; rerun
+  resumes); 9 refused; 11 killed (run 2); 12 INVALID.
 
 **Banked** (rule 4: frozen observations):
 
@@ -597,15 +642,16 @@ A higher `c_scale` may change game lengths and so the collect time a little. Tha
 
 | file | sha256 | role |
 |---|---|---|
-| `run_E.sh` | `c8bb26c97364726bccf091c1a486fd10b97ba0446aad8af4cd593639d00181cf` | run 1 driver (pins `check_E_ready.sh`) |
-| `check_E_ready.sh` | `a87598733f0c3ad9344c43981cfbe0c9b34e319e580d4904fb209aeb5158fb02` | run 1 readiness (`REC_PR=1874`) |
+| `run_E.sh` | `cc902d6ef15423db98a241bd746545d749615eade78c2da6d09e03291643542d` | run 1 driver (K = 4; pins `check_E_ready.sh`) |
+| `check_E_ready.sh` | `3afea16d33399f561eda7fa9a13ef30defd7fcc0abee239bb7acad66dbb26564` | run 1 readiness (`REC_PR=1874`) |
 | `launch_scratch_Q.sh` | `f3cc698b0a7831a09244a64e9dfb060609a03e94fd3f15abed8314b73ef04976` | arm Q's loop (copy of VA's, diff above) |
 | `prepare_run_Q.sh` | `4d923944a19fdaf438e68207d852ed026bc490fd6819e1f8b46bbd032ac55019` | builds `run_Q` from run_VA 0–21, sha-checked |
-| `run_Q.sh` | `c234aeb7ad436fed2acb1beb20f8c588b795367a4d71424101a6120248ace8cd` | run 2 driver (pins `check_Q_ready.sh`) |
-| `check_Q_ready.sh` | `683b2100daacd706833597d50f95a617675278f9092a8483160a97f47ba7be29` | run 2 readiness (`REC_PR=1874`) |
-| `eq_rule.py` | `b33f3077149c30e1e350d778194bc5df7eca2467e081a49cc2d8359ee2131a6e` | both rules, the kill rule, the tables, k and GPU time |
+| `run_Q.sh` | `5be2c6c1b694305a3abd24376a46291ac3da1eb995bb49d52392c68bb097a10c` | run 2 driver (pins `check_Q_ready.sh`) |
+| `check_Q_ready.sh` | `168a81dbb075f8ec841e4fa249dd153cae0a0e96f3efa1d435f4e13d9b5e85bc` | run 2 readiness (`REC_PR=1874`) |
+| `eq_rule.py` | `a8ac8e05b5d6e74a1e4cc1e67c213f41e31ad915de05d11d702fb6bf77305add` | both rules, the kill rule, the tables, k, GPU time, the ladder summary |
 | `q_rows.py` | `5f6d8f6345e29622dd904cc044d73d8b73ae05a9dc271d3264aa0eeb64081874` | the stored-target check |
-| `launch_scratch_VA.sh`, `blocks_rule.py` | `3c798d1b…`, `52f2ba61…` | unchanged, called / imported |
+| `anchor_Q.sh` | `4bf9074db153a0456aa92f7f30cfc72d0458c0c77d17f9dabd21ada046f6dc5e` | arm Q's outside ladder (copy of `anchor_D.sh` `92413da1…`) |
+| `launch_scratch_VA.sh`, `blocks_rule.py`, `anchor_rule.py` | `3c798d1b…`, `52f2ba61…`, `e0eb86a7…` | unchanged, called / imported |
 
 The diff sha (`diff launch_scratch_VA.sh launch_scratch_Q.sh | sha256sum`) is `5442acaa4da2fb0a10129491329b88eebfaf30dc912676d75d64759a9e46de78`.
 
@@ -615,26 +661,29 @@ The diff sha (`diff launch_scratch_VA.sh launch_scratch_Q.sh | sha256sum`) is `5
 
 | scenario | exit | result |
 |---|---|---|
-| null blocks | 0 | k line (k = 2), generations 27–28 valid, four blocks, NOT RESOLVED, steps and GPU time logged |
+| null blocks | 0 | k line (k = 4; k = 3 −3.3 %, k = 4 +8.8 %; equal loop time k = 2), generations 27–30 valid, four blocks, NOT RESOLVED, the reported-only D26 − VA28 at 256 logged, steps and GPU time logged |
 | positive at both depths | 0 | AHEAD AT EQUAL COMPUTE |
 | 256 positive, 100 null | 0 | AHEAD AT DEPTH ONLY |
 | 256 positive, 100 negative | 0 | AHEAD AT DEPTH ONLY |
 | 256 negative | 0 | BEHIND |
-| a block recorded at `c_scale` 1.4286 (mutant) | 12 | INVALID |
-| a driver registering K = 3 (mutant) | 9 | refused: the timelines give 2 |
+| a deciding block recorded at `c_scale` 1.4286 (mutant) | 12 | INVALID |
+| the reported-only VA28 block recorded at `c_scale` 1.4286 (mutant) | 0 | the rule reads as before; the VA28 record is logged as refused, not read |
+| a driver registering K = 2 (mutant: the old loop-time k) | 9 | refused: the timelines give 4 |
 | not ready | 3 | refused before anything |
 
 **Run 2 driver** (`run_Q.sh`; the stub loop writes shards whose rows carry root stats and targets built from them):
 
 | scenario | exit | result |
 |---|---|---|
-| null blocks | 0 | five generations valid (`q_rows` ok; generation-22 entropy 0.177 ≤ 0.19), interim and kill rule CONTINUE, eight blocks, NOT RESOLVED |
+| null blocks | 0 | five generations valid (`q_rows` ok; generation-22 entropy 0.177 ≤ 0.19), interim and kill rule CONTINUE, eight blocks, NOT RESOLVED; the ladder's four Q26 cells pass `anchor_rule.py check` and the report prints Q26, D26, VA26 and the via-SF contrasts |
 | Q − VA positive at 256 | 0 | SHARPNESS EXPLAINS IT |
 | Q − D negative at 256 | 0 | DEPTH EXPLAINS IT |
 | both | 0 | BOTH CONTRIBUTE |
 | Q − VA positive at both depths | 0 | SHARPNESS EXPLAINS IT; strength claim yes |
 | Q − VA negative at 256 | 0 | NOT RESOLVED, with the "cost strength" note |
 | generation 23 collected at `c_scale` 1.0 (mutant) | 12 | INVALID: settings, settings-diff, SearchConfig, stored targets |
+| generation 22 collected at `c_scale` 1.0 (mutant) | 12 | INVALID after the `MAX_GEN=22` call; the launcher is never called for 23 |
+| a ladder cell played with the wrong search (mutant) | 12 | INVALID cell, from `anchor_rule.py check` |
 | generation 25 flags 1.4286, targets built at 1.0 (mutant) | 12 | INVALID on the stored-target check alone |
 | generation 22's loop matches at `c_scale` 1.4286 (mutant) | 12 | INVALID on the arena check |
 | a deciding Q − D block at 1.4286 (mutant) | 12 | INVALID |
@@ -657,7 +706,7 @@ The diff sha (`diff launch_scratch_VA.sh launch_scratch_Q.sh | sha256sum`) is `5
 
 **Override refusals.** These used copies whose registered-bank constant points at a scratch directory:
 
-- each of run 1's three and run 2's five overrides: exit 9, nothing written;
+- each of run 1's three, run 2's six and the ladder's five overrides: exit 9, nothing written;
 - a missing or unregistered check file: exit 9;
 - **mutant**: `run_E.sh` with the refusal removed proceeds and writes `arms.log` and `launch_E.out` into the "registered
   bank".
@@ -670,6 +719,7 @@ On a stub bank (the PR faked merged), both checks read READY. Each of these was 
 - the arm D "finished" line missing;
 - run 1's line missing (run 2's check only; run 1's check correctly ignores it);
 - `eq_rule.py` changed by one byte;
+- `anchor_Q.sh` changed by one byte (run 2's check; run 1's check correctly ignores it);
 - `launch_scratch_Q.sh` changed by one character (run 2's check flags it twice: its sha, and the diff sha);
 - another stage's live `launcher.pid`;
 - a placeholder PR number;
@@ -689,8 +739,9 @@ reports the override as NOT READY and still asks GitHub.
 ## Confounds
 
 - **Run 1:**
-  - **Equal loop time is not equal training compute.** k = 2 counts the matches. On collect + train alone it would be
-    4. VA28 has had 2 more generations of training, which is the point of the run, but not D's training compute.
+  - **k = 4 over-funds VA.** VA30 has about 9 % more collect + train time than D26 (k = 3 would be 3 % short). This errs
+    against D, the more expensive arm. The equal-loop-time point (VA28) is one reported-only block at 256.
+  - VA's per-generation cost is extrapolated from 22–26. Generations 27–30 are timed and reported, not re-fitted.
   - It is one VA continuation on one seed.
 - **Run 2:**
   - **`c_scale` changes search, not only the target.** It enters the root halving every round, the played move,
