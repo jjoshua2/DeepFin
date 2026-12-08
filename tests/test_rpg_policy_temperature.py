@@ -1,5 +1,6 @@
 """RPG temperature reaches native priors without changing plain PUCT or raw cache."""
 from __future__ import annotations
+from chess_anti_engine.position import startpos
 
 import contextlib
 import itertools
@@ -72,7 +73,7 @@ def _worker(
 def _prepare(worker: SearchWorker) -> None:
     worker._root_pol_logits = np.zeros((1, POLICY_SIZE), dtype=np.float32)
     worker._root_wdl_logits = np.zeros((1, 3), dtype=np.float32)
-    worker._ensure_rpg_root_prepared(chess.Board())
+    worker._ensure_rpg_root_prepared(startpos())
 
 
 def _touch(

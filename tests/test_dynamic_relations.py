@@ -21,6 +21,7 @@ from chess_anti_engine.encoding.features import (
     relation_matrices_c,
 )
 from chess_anti_engine.model import ModelConfig, build_model, load_state_dict_tolerant
+from chess_anti_engine.uci.search import _as_position
 
 # Closes the tensorboard writer of every Trainer built here (#1796).
 pytestmark = pytest.mark.usefixtures("close_thread_owners")
@@ -612,7 +613,7 @@ def test_search_worker_root_eval_passes_relations():
         ),
     )
     board = chess.Board()
-    worker._ensure_root_eval_cached(board, None)
+    worker._ensure_root_eval_cached(_as_position(board), None)
     assert len(ev.relations_seen) == 1
     rel = ev.relations_seen[0]
     assert rel is not None

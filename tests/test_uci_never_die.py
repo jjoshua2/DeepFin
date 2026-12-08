@@ -40,6 +40,8 @@ from chess_anti_engine.uci.protocol import (
     parse_command,
 )
 from chess_anti_engine.uci.search import SearchResult
+from chess_anti_engine.uci.search import _as_position
+from tests.position_as_board import board_of
 
 # #1794: close the engine objects each test builds (tests/_thread_owners.py).
 pytestmark = pytest.mark.usefixtures("close_thread_owners")
@@ -489,7 +491,7 @@ def test_cached_root_prior_is_keyed_by_position() -> None:
         a = chess.Board()
         b = chess.Board()
         b.push_uci("e2e4")
-        worker._ensure_root_eval_cached(a, None)
+        worker._ensure_root_eval_cached(_as_position(a), None)
         assert worker.root_policy_bestmove(a) is not None
         # Same cache, different position: no answer rather than a's move.
         assert worker.root_policy_bestmove(b) is None
@@ -536,7 +538,7 @@ def test_fresh_eval_failure_still_answers_first_legal(capsys) -> None:
     worker.root_policy_bestmove.return_value = None
     worker.fresh_root_policy_bestmove.side_effect = RuntimeError("evaluator is gone")
     engine = Engine(worker, options=EngineOptions())
-    move, source = engine._bestmove_fallback(chess.Board(), startpos(), ())
+    move, source = engine._bestmove_fallback(startpos(), ())
     assert source == "first_legal"
     assert chess.Move.from_uci(move) in chess.Board().legal_moves
     assert "fresh root-eval fallback unavailable" in capsys.readouterr().out
@@ -555,7 +557,7 @@ def test_go_rejected_as_not_quiescent_is_still_answered_exactly_once(monkeypatch
     def run(board, **_kw):
         entered.set()
         assert release.wait(5)
-        return SearchResult(next(iter(board.legal_moves)).uci(), None, 1, (), 0)
+        return SearchResult(next(iter(board_of(board).legal_moves)).uci(), None, 1, (), 0)
 
     worker.run.side_effect = run
     engine = Engine(worker, options=EngineOptions())
@@ -609,7 +611,7 @@ def _held_worker(release: threading.Event, entered: threading.Event) -> MagicMoc
     def run(board, **_kw):
         entered.set()
         assert release.wait(10)
-        return SearchResult(next(iter(board.legal_moves)).uci(), None, 1, (), 0)
+        return SearchResult(next(iter(board_of(board).legal_moves)).uci(), None, 1, (), 0)
 
     worker.run.side_effect = run
     return worker

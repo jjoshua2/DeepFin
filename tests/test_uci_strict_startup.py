@@ -27,7 +27,9 @@ import chess
 import pytest
 
 from chess_anti_engine.mcts.solved_root import SolvedRootWitnessUnavailable
+from chess_anti_engine.position import startpos
 from chess_anti_engine.uci import __main__ as main
+from tests.position_as_board import board_of
 from chess_anti_engine.uci.engine import Engine, EngineOptions
 from chess_anti_engine.uci.protocol import CmdGo, GoArgs, parse_command
 from chess_anti_engine.uci.search import SearchResult
@@ -145,8 +147,9 @@ def _flaky_engine(rebuild=None) -> tuple[Engine, MagicMock, list[object]]:
     return engine, worker, rebuilt
 
 
-def _ok(board, **_kw):
-    move = next(iter(board.legal_moves)).uci()
+def _ok(root, **_kw):
+    # python-chess's first legal move, as before `run` took the `Position`.
+    move = next(iter(board_of(root).legal_moves)).uci()
     return SearchResult(move, None, 8, (move,), 0)
 
 
@@ -561,7 +564,7 @@ def test_isready_rewarms_mid_game_without_ucinewgame(capsys) -> None:
     runs = worker.run.call_count
     engine.dispatch(parse_command("isready"))
     assert worker.run.call_count == runs + 1  # the search path was re-warmed
-    assert worker.run.call_args.args[0] == chess.Board()
+    assert worker.run.call_args.args[0].fen() == chess.STARTING_FEN  # the start position
     assert not engine._warmup_dirty
     assert capsys.readouterr().out.splitlines()[-1] == "readyok"
 
@@ -692,7 +695,7 @@ def test_solved_root_without_witness_is_exempt_and_transition_extends_the_streak
     assert engine._consecutive_search_failures == 1
 
     result = engine._run_one_phase(
-        SearchLimits(deadline_ms=10), is_ponder=False, board=chess.Board(),
+        SearchLimits(deadline_ms=10), is_ponder=False, root=startpos(),
         started_at=time.monotonic() - 1.0,
     )
     assert result.search_incomplete == "ponder_transition_deadline"

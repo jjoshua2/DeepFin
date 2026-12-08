@@ -33,9 +33,11 @@ from chess_anti_engine.moves import (
     compact_policy_index,
     move_to_index,
 )
+from chess_anti_engine.position import startpos
 from chess_anti_engine.uci.engine import Engine, EngineOptions, _MIN_HASH_MB
 from chess_anti_engine.uci.protocol import CmdPosition, CmdSetOption, parse_command
 from chess_anti_engine.uci.search import SearchResult, SearchWorker
+from chess_anti_engine.uci.search import _as_position
 from chess_anti_engine.uci.time_manager import Deadline, SearchLimits, limits_from_go
 from chess_anti_engine.uci.protocol import GoArgs
 
@@ -144,7 +146,7 @@ def test_search_exception_falls_back_to_root_policy_argmax(width: int, capsys) -
     engine = Engine(worker=_worker(evaluator))
     limits = SearchLimits(deadline_ms=None, max_nodes=64, searchmoves=())
 
-    result = engine._run_one_phase(limits, is_ponder=False, board=board)
+    result = engine._run_one_phase(limits, is_ponder=False, root=_as_position(board))
 
     assert result.bestmove_uci == "e2e4"
     assert result.bestmove_uci != _FIRST_LEGAL_FROM_STARTPOS
@@ -167,7 +169,7 @@ def test_bestmove_fallback_counter_is_zero_on_a_clean_search(capsys) -> None:
     limits = SearchLimits(deadline_ms=None, max_nodes=None, searchmoves=())
 
     for _ in range(3):
-        engine._run_one_phase(limits, is_ponder=False, board=chess.Board())
+        engine._run_one_phase(limits, is_ponder=False, root=startpos())
 
     assert engine.bestmove_fallback_used == 0
     assert "bestmove_fallback_used" not in capsys.readouterr().out
@@ -180,7 +182,7 @@ def test_fallback_counter_accumulates_across_moves(capsys) -> None:
     limits = SearchLimits(deadline_ms=None, max_nodes=None, searchmoves=())
 
     for _ in range(3):
-        engine._run_one_phase(limits, is_ponder=False, board=chess.Board())
+        engine._run_one_phase(limits, is_ponder=False, root=startpos())
 
     assert engine.bestmove_fallback_used == 3
     assert "bestmove_fallback_used=3" in capsys.readouterr().out
@@ -198,7 +200,7 @@ def test_fallback_rejects_a_worker_answer_that_is_illegal_here(capsys) -> None:
     engine = Engine(worker=worker)
     limits = SearchLimits(deadline_ms=None, max_nodes=None, searchmoves=())
 
-    result = engine._run_one_phase(limits, is_ponder=False, board=chess.Board())
+    result = engine._run_one_phase(limits, is_ponder=False, root=startpos())
 
     assert result.bestmove_uci == _FIRST_LEGAL_FROM_STARTPOS
     assert "source=first_legal" in capsys.readouterr().out
@@ -211,7 +213,7 @@ def test_fallback_survives_a_worker_that_raises_in_the_policy_path(capsys) -> No
     engine = Engine(worker=worker)
     limits = SearchLimits(deadline_ms=None, max_nodes=None, searchmoves=())
 
-    result = engine._run_one_phase(limits, is_ponder=False, board=chess.Board())
+    result = engine._run_one_phase(limits, is_ponder=False, root=startpos())
 
     assert result.bestmove_uci == _FIRST_LEGAL_FROM_STARTPOS
     assert "root-policy fallback unavailable" in capsys.readouterr().out
@@ -224,7 +226,7 @@ def test_root_policy_bestmove_honours_searchmoves(width: int) -> None:
         _index(board, "e2e4"): 12.0, _index(board, "d2d4"): 6.0,
     }, width=width)
     worker = _worker(evaluator)
-    worker._ensure_root_eval_cached(board, None)
+    worker._ensure_root_eval_cached(_as_position(board), None)
 
     assert worker.root_policy_bestmove(board) == "e2e4"
     assert worker.root_policy_bestmove(board, searchmoves=("d2d4", "a2a3")) == "d2d4"
@@ -332,7 +334,7 @@ def test_engine_announces_and_counts_a_declined_root(capsys) -> None:
     limits = SearchLimits(deadline_ms=None, max_nodes=None, searchmoves=())
 
     for count in range(2):
-        result = engine._run_one_phase(limits, is_ponder=False, board=chess.Board())
+        result = engine._run_one_phase(limits, is_ponder=False, root=startpos())
         assert engine.prior_only_roots == count
         engine._emit_bestmove(result)
 
@@ -358,7 +360,7 @@ def test_prior_only_counter_is_zero_on_a_clean_search(capsys) -> None:
     limits = SearchLimits(deadline_ms=None, max_nodes=None, searchmoves=())
 
     for _ in range(3):
-        engine._run_one_phase(limits, is_ponder=False, board=chess.Board())
+        engine._run_one_phase(limits, is_ponder=False, root=startpos())
 
     assert engine.prior_only_roots == 0
     assert "prior_only_root" not in capsys.readouterr().out

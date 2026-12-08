@@ -14,6 +14,7 @@ from chess_anti_engine.uci.engine import Engine
 from chess_anti_engine.uci.protocol import CmdGo, parse_command
 from chess_anti_engine.uci.search import SearchResult, SearchWorker
 from chess_anti_engine.uci.time_manager import limits_from_go
+from tests.position_as_board import board_of
 
 
 class NeutralEvaluator:
@@ -42,7 +43,7 @@ class RecordingWorker(SearchWorker):
 
     def run(self, board: chess.Board, **kwargs: Any) -> SearchResult:
         phase = len(self.boards)
-        self.boards.append(board.copy(stack=True))
+        self.boards.append(board_of(board))  # the searched `Position`, replayed
         self.budgets.append(kwargs.get('max_nodes'))
         self.root_moves.append(tuple(kwargs.get('root_moves') or ()))
         self.started[phase].set()

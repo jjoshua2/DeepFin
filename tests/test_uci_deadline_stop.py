@@ -8,9 +8,9 @@ import threading
 import time
 from unittest.mock import MagicMock
 
-import chess
 import pytest
 
+from chess_anti_engine.position import startpos
 from chess_anti_engine.uci.engine import Engine
 from chess_anti_engine.uci.search import SearchResult
 from chess_anti_engine.uci.time_manager import SearchLimits
@@ -48,7 +48,7 @@ def test_timer_is_joined_after_success_or_failure_and_captures_phase(monkeypatch
     worker.run = run
     try:
         engine._run_one_phase(
-            SearchLimits(deadline_ms=10_000), is_ponder=False, board=chess.Board(),
+            SearchLimits(deadline_ms=10_000), is_ponder=False, root=startpos(),
         )
         assert len(timers) == 1
         assert not timers[0].is_alive()
@@ -90,7 +90,7 @@ def test_timer_respects_phase_deadline(monkeypatch, limits, is_ponder, finite):
     engine = Engine(worker)
     try:
         engine._run_one_phase(
-            limits, is_ponder=is_ponder, board=chess.Board(),
+            limits, is_ponder=is_ponder, root=startpos(),
             started_at=time.monotonic() - 2.0 if finite else None,
         )
         assert len(timers) == int(finite)

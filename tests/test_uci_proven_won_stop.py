@@ -8,6 +8,7 @@ growing classic proven root keeps its clock, and a stop's note survives the
 final emissions' dedup.
 """
 from __future__ import annotations
+from chess_anti_engine.uci.search import _as_position
 
 import threading
 import time
@@ -66,12 +67,12 @@ def test_a_note_survives_the_final_emissions_dedup() -> None:
             shown.append(fields)
 
         # The same lines as a periodic emission just showed (same ranking).
-        worker._emit_pv_info(show, board, 0.9, 200, 10, None, lead_move="a1b2")
+        worker._emit_pv_info(show, _as_position(board), 0.9, 200, 10, None, lead_move="a1b2")
         assert shown
         before = len(shown)
-        worker._emit_pv_info(show, board, 0.9, 200, 10, None, lead_move="a1b2")
+        worker._emit_pv_info(show, _as_position(board), 0.9, 200, 10, None, lead_move="a1b2")
         assert len(shown) == before  # same lines, no note: deduplicated as before
-        worker._emit_pv_info(show, board, 0.9, 200, 10, None, lead_move="a1b2",
+        worker._emit_pv_info(show, _as_position(board), 0.9, 200, 10, None, lead_move="a1b2",
                              note="proven won root: the proof fixes the move")
         assert any("proof fixes the move" in (f.get("string") or "") for f in shown[before:]), (
             shown[before:])

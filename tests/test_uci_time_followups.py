@@ -102,10 +102,10 @@ def test_the_at_once_answer_uses_that_bound_for_its_eval(out, monkeypatch) -> No
     due: list[float] = []
     real = engine._clock_exhausted_move
 
-    def spy(board, root, searchmoves, answer_by_ms, go_received_at, **kw):
+    def spy(root, searchmoves, answer_by_ms, go_received_at, **kw):
         due.append(answer_by_ms)
         assert kw == {"min_eval_s": 0.0}  # a binding clock gets no movetime floor
-        return real(board, root, searchmoves, answer_by_ms, go_received_at, **kw)
+        return real(root, searchmoves, answer_by_ms, go_received_at, **kw)
 
     monkeypatch.setattr(engine, "_clock_exhausted_move", spy)
     try:

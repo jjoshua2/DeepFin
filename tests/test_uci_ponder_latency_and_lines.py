@@ -26,6 +26,7 @@ import pytest
 
 from chess_anti_engine.mcts.gumbel_c import _realized_candidate_width
 from chess_anti_engine.moves import index_to_move
+from chess_anti_engine.position import from_fen, startpos
 from chess_anti_engine.uci.engine import Engine, _ponder_line_for_gui
 from chess_anti_engine.uci.search import (
     _BOOTSTRAP_NPS_PER_MS,
@@ -118,37 +119,37 @@ def test_a_ponder_phase_caps_its_chunks_at_the_real_moves_deadline_and_clock_sha
     engine, worker = _engine_with_recording_worker()
     engine._pending_real_limits = SearchLimits(deadline_ms=37, optimum_ms=25)
     engine._pending_real_budget_ms = 470  # the clock less MoveOverheadMs
-    engine._run_one_phase(SearchLimits(ponder=True), is_ponder=True, board=chess.Board())
+    engine._run_one_phase(SearchLimits(ponder=True), is_ponder=True, root=startpos())
     # A low clock: the move's own deadline binds (a quarter of the clock, 117 ms,
     # let the wait overspend a 37 ms move).
     assert worker.run.call_args.kwargs["chunk_ms_cap"] == 37.0
     # A deadline above a quarter of the clock: the quarter binds.
     engine._pending_real_limits = SearchLimits(deadline_ms=4000, optimum_ms=2500)
     engine._pending_real_budget_ms = 10_000
-    engine._run_one_phase(SearchLimits(ponder=True), is_ponder=True, board=chess.Board())
+    engine._run_one_phase(SearchLimits(ponder=True), is_ponder=True, root=startpos())
     assert worker.run.call_args.kwargs["chunk_ms_cap"] == pytest.approx(0.25 * 10_000)
     engine._pending_real_limits = SearchLimits(deadline_ms=37, optimum_ms=25)
     # No budget recorded: the real move's deadline.
     engine._pending_real_budget_ms = None
-    engine._run_one_phase(SearchLimits(ponder=True), is_ponder=True, board=chess.Board())
+    engine._run_one_phase(SearchLimits(ponder=True), is_ponder=True, root=startpos())
     assert worker.run.call_args.kwargs["chunk_ms_cap"] == 37.0
     # Ponder with no clock to come (`go ponder nodes N`, `go ponder infinite`): uncapped.
     engine._pending_real_limits = SearchLimits(max_nodes=100)
-    engine._run_one_phase(SearchLimits(ponder=True), is_ponder=True, board=chess.Board())
+    engine._run_one_phase(SearchLimits(ponder=True), is_ponder=True, root=startpos())
     assert worker.run.call_args.kwargs["chunk_ms_cap"] is None
     # The real phase is capped by its own deadline, not by this.
     engine._pending_real_limits = SearchLimits(deadline_ms=37)
     engine._pending_real_budget_ms = 470
-    engine._run_one_phase(SearchLimits(deadline_ms=500), is_ponder=False, board=chess.Board())
+    engine._run_one_phase(SearchLimits(deadline_ms=500), is_ponder=False, root=startpos())
     assert worker.run.call_args.kwargs["chunk_ms_cap"] is None
 
 
 def test_a_ponder_phase_ranks_the_predicted_reply_first_in_its_info() -> None:
     engine, worker = _engine_with_recording_worker()
     engine._popped_ponder_move = chess.Move.from_uci("e7e5")
-    engine._run_one_phase(SearchLimits(ponder=True), is_ponder=True, board=chess.Board("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"))
+    engine._run_one_phase(SearchLimits(ponder=True), is_ponder=True, root=from_fen("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"))
     assert worker.run.call_args.kwargs["info_lead_move"] == "e7e5"
-    engine._run_one_phase(SearchLimits(deadline_ms=500), is_ponder=False, board=chess.Board())
+    engine._run_one_phase(SearchLimits(deadline_ms=500), is_ponder=False, root=startpos())
     assert worker.run.call_args.kwargs["info_lead_move"] is None
 
 

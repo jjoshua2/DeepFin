@@ -51,6 +51,7 @@ from chess_anti_engine.uci.root_parallel_gumbel import (
     RPGDeviceFailure,
 )
 from chess_anti_engine.uci.search import SearchWorker
+from chess_anti_engine.uci.search import _as_position
 from tests.test_uci_multi_gpu_degrade import (
     _UNSEARCHED,
     _ended_or_parked,
@@ -619,12 +620,12 @@ def _guarded_vs_unguarded_visits(
     for guard in (False, True):
         w = worker(None if calls is None else calls["guarded" if guard else "unguarded"])
         try:
-            w._ensure_root_eval_cached(board, None)
+            w._ensure_root_eval_cached(_as_position(board), None)
             runner = DeviceCallRunner("primary", bootstrap=False)
             ev = GuardedPrimaryEvaluator(
                 w._evaluator, lambda fn, r=runner: r.call(fn, limit_s=30.0),
             ) if guard else None
-            w._run_gumbel_chunk(96, board, None, allowed, evaluator=ev)
+            w._run_gumbel_chunk(96, _as_position(board), None, allowed, evaluator=ev)
             assert w._tree is not None
             assert w._root_id is not None
             actions, visits = w._tree.get_children_visits(w._root_id)

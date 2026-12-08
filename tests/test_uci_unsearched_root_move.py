@@ -30,6 +30,7 @@ from chess_anti_engine.uci.engine import Engine, EngineOptions
 from chess_anti_engine.uci.protocol import parse_command
 from chess_anti_engine.uci.search import SearchWorker
 from chess_anti_engine.position import from_fen
+from chess_anti_engine.uci.search import _as_position
 
 LOST = [-8.0, 0.0, 8.0]  # every position looks lost for the side to move
 WON = [8.0, 0.0, -8.0]
@@ -80,7 +81,7 @@ def _worker(evaluator: Any) -> SearchWorker:
 def _cached(fen: str, seed: int, value: list[float] | None) -> tuple[SearchWorker, chess.Board]:
     board = chess.Board(fen)
     worker = _worker(_evaluator(seed, value))
-    worker._ensure_root_eval_cached(board, None)
+    worker._ensure_root_eval_cached(_as_position(board), None)
     return worker, board
 
 
@@ -88,9 +89,9 @@ def test_a_lost_looking_root_answers_its_on_board_draw() -> None:
     fen, seed, prior, draw = ESCAPE
     worker, board = _cached(fen, seed, LOST)
     try:
-        raw = worker._root_policy_move(board, None)
+        raw = worker._root_policy_move(_as_position(board), None)
         assert raw is not None
-        assert raw.uci() == prior  # fixture: the prior's top move loses
+        assert _as_position(board).uci(raw) == prior  # fixture: the prior's top move loses
         assert worker.root_policy_bestmove(board) == draw
         assert worker.root_policy_bestmove(board, searchmoves=(prior,)) == prior
     finally:
@@ -104,9 +105,9 @@ def test_a_value_that_is_not_clearly_lost_takes_no_draw(value: list[float]) -> N
     for fen, seed, prior, draw in (QUEEN_STALEMATES, RULE50_DRAW):
         worker, board = _cached(fen, seed, value)
         try:
-            raw = worker._root_policy_move(board, None)
+            raw = worker._root_policy_move(_as_position(board), None)
             assert raw is not None
-            assert raw.uci() == prior
+            assert _as_position(board).uci(raw) == prior
             assert worker.root_policy_bestmove(board) == prior, (fen, draw)
         finally:
             worker.close()
@@ -171,9 +172,9 @@ def test_a_draw_the_opponent_may_decline_is_not_the_lost_roots_draw() -> None:
     fen, seed, prior, forced = REPLY_CLAIM
     worker, board = _cached(fen, seed, LOST)
     try:
-        raw = worker._root_policy_move(board, None)
+        raw = worker._root_policy_move(_as_position(board), None)
         assert raw is not None
-        assert raw.uci() == prior  # fixture: the prior's top move allows Qe8#
+        assert _as_position(board).uci(raw) == prior  # fixture: the prior's top move allows Qe8#
         assert worker.root_policy_bestmove(board) == forced
     finally:
         worker.close()
@@ -193,9 +194,9 @@ def test_a_winning_looking_root_does_not_answer_a_forced_draw() -> None:
     fen, seed, prior = WON_STALEMATE
     worker, board = _cached(fen, seed, WON)
     try:
-        raw = worker._root_policy_move(board, None)
+        raw = worker._root_policy_move(_as_position(board), None)
         assert raw is not None
-        assert raw.uci() == prior  # fixture: the prior's top move stalemates
+        assert _as_position(board).uci(raw) == prior  # fixture: the prior's top move stalemates
         answer = worker.root_policy_bestmove(board)
         assert answer is not None
         assert answer != prior
@@ -214,9 +215,9 @@ def test_a_mate_in_one_is_the_answer_whatever_the_prior() -> None:
     fen, seed, prior = MATE_IN_ONE
     worker, board = _cached(fen, seed, None)
     try:
-        raw = worker._root_policy_move(board, None)
+        raw = worker._root_policy_move(_as_position(board), None)
         assert raw is not None
-        assert raw.uci() == prior  # fixture: the prior's top move does not mate
+        assert _as_position(board).uci(raw) == prior  # fixture: the prior's top move does not mate
         answer = worker.root_policy_bestmove(board)
         assert answer is not None
         board.push_uci(answer)

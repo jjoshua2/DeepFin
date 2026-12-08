@@ -39,9 +39,11 @@ from chess_anti_engine.uci.search import (
     _proven_line_mates,
     _proven_mate_plies,
 )
+from chess_anti_engine.uci.search import _as_position
 from chess_anti_engine.uci.time_manager import GO_IMPLICIT_CAP_MS, Deadline, limits_from_go
 from chess_anti_engine.utils.syzygy import syzygy_roots
 from chess_anti_engine.position import Position, from_fen
+from tests.position_as_board import board_of
 
 if TYPE_CHECKING:
     from chess_anti_engine.mcts._mcts_tree import MCTSTree
@@ -362,7 +364,7 @@ class _Tree:
 def _mate(tree: _Tree, uci: str) -> int | None:
     board = tree.boards[0]
     action = int(move_to_index(chess.Move.from_uci(uci), board))
-    return _proven_line_mate(cast("MCTSTree", cast(object, tree)), 0, board, action)
+    return _proven_line_mate(cast("MCTSTree", cast(object, tree)), 0, _as_position(board), action)
 
 
 def test_walk_takes_the_shortest_win_and_the_longest_defence() -> None:
@@ -385,8 +387,8 @@ def test_walk_needs_every_defence_proven() -> None:
     tree = _Tree(fen, {0: (-1, {"g8h8": 1}), 1: (1, {})})  # only Kh8 listed
     as_tree = cast("MCTSTree", cast(object, tree))
     assert board.legal_moves.count() > 1
-    assert _proven_mate_plies(as_tree, 1, tree.boards[1].copy(), _MateWalk(1000)) == 1
-    assert _proven_mate_plies(as_tree, 0, board.copy(), _MateWalk(1000)) is None
+    assert _proven_mate_plies(as_tree, 1, _as_position(tree.boards[1].copy()), _MateWalk(1000)) == 1
+    assert _proven_mate_plies(as_tree, 0, _as_position(board.copy()), _MateWalk(1000)) is None
 
 
 def test_a_solved_leaf_that_is_not_checkmate_has_no_distance() -> None:
@@ -484,7 +486,7 @@ def test_a_loss_node_takes_its_longest_defence() -> None:
     board = chess.Board(_TWO_DEFENCES)
     assert [_after(board, m, lambda b: _mate_in_one(b) is not None) for m in board.legal_moves] \
         .count(True) == 1
-    plies = _proven_mate_plies(cast("MCTSTree", cast(object, tree)), 0, board.copy(), _MateWalk())
+    plies = _proven_mate_plies(cast("MCTSTree", cast(object, tree)), 0, _as_position(board.copy()), _MateWalk())
     # Kd1 (1) + mate in two (3) = 4 plies; the short defence (Kb1) would give 2.
     assert plies == 4
 
@@ -495,11 +497,11 @@ def test_the_walk_stops_at_its_budget_on_a_finite_tree() -> None:
     tree = cast("MCTSTree", cast(object, _two_defences_tree()))
     board = chess.Board(_TWO_DEFENCES)
     walk = _MateWalk(budget=3)
-    assert _proven_mate_plies(tree, 0, board.copy(), walk) is None
+    assert _proven_mate_plies(tree, 0, _as_position(board.copy()), walk) is None
     assert walk.exhausted
     assert walk.visits == 3
     ample = _MateWalk()
-    assert _proven_mate_plies(tree, 0, board.copy(), ample) == 4
+    assert _proven_mate_plies(tree, 0, _as_position(board.copy()), ample) == 4
     assert not ample.exhausted
     assert 3 < ample.visits < 50
 
@@ -558,7 +560,7 @@ def test_one_walk_bounds_the_cost_of_every_root_line() -> None:
     actions, _ = tree.get_children_visits(0)
     assert actions.size == 24
     walk = _MateWalk()
-    mates = [_proven_line_mate(as_tree, 0, board, int(a), walk) for a in actions]
+    mates = [_proven_line_mate(as_tree, 0, _as_position(board), int(a), walk) for a in actions]
     assert walk.exhausted
     assert walk.visits == _MATE_WALK_NODE_LIMIT
     assert mates == [None] * actions.size
@@ -572,7 +574,7 @@ def test_one_info_emission_shares_one_budget_across_its_lines() -> None:
     actions, _ = tree.get_children_visits(0)
     lines: list[int | None] = [int(a) for a in actions]
     lines.append(None)
-    mates = _proven_line_mates(cast("MCTSTree", cast(object, tree)), 0, chess.Board(_DEEP_FEN), lines)
+    mates = _proven_line_mates(cast("MCTSTree", cast(object, tree)), 0, _as_position(chess.Board(_DEEP_FEN)), lines)
     assert mates == [None] * len(lines)
     assert tree.status_reads < 8 * _MATE_WALK_NODE_LIMIT
 
@@ -582,8 +584,8 @@ def test_one_info_emission_still_reports_a_proven_mate() -> None:
     board = tree.boards[0]
     action = int(move_to_index(chess.Move.from_uci("e2e8"), board))
     as_tree = cast("MCTSTree", cast(object, tree))
-    assert _proven_line_mates(as_tree, 0, board, [action, None]) == [2, None]
-    assert _proven_line_mates(None, None, board, [action]) == [None]
+    assert _proven_line_mates(as_tree, 0, _as_position(board), [action, None]) == [2, None]
+    assert _proven_line_mates(None, None, _as_position(board), [action]) == [None]
 
 
 def _mate_check_host(tree: object) -> SearchWorker:
@@ -607,17 +609,17 @@ def test_the_go_mate_check_shares_one_budget_and_skips_an_unchanged_tree() -> No
     host = _mate_check_host(tree)
     board = chess.Board(_DEEP_FEN)
     within = SearchWorker._proven_mate_within
-    assert within(host, board, 5, None) is None
+    assert within(host, _as_position(board), 5, None) is None
     assert host.last_mate_walk_visits == _MATE_WALK_NODE_LIMIT
     assert tree.status_reads < 8 * _MATE_WALK_NODE_LIMIT
     # Same tree, root status and size: no second walk.
     reads = tree.status_reads
-    assert within(host, board, 5, None) is None
+    assert within(host, _as_position(board), 5, None) is None
     assert tree.status_reads - reads == 1  # the root status read only
     # The tree grew (a chunk ran): walk again, inside the same budget.
     tree.size = 2
     reads = tree.status_reads
-    assert within(host, board, 5, None) is None
+    assert within(host, _as_position(board), 5, None) is None
     assert 1 < tree.status_reads - reads < 8 * _MATE_WALK_NODE_LIMIT
 
 
@@ -639,9 +641,9 @@ def test_an_exhausted_walk_reports_no_distance_rather_than_a_partial_one() -> No
     as_tree = cast("MCTSTree", cast(object, tree))
     board = tree.boards[0]
     action = int(move_to_index(chess.Move.from_uci("e2e8"), board))
-    assert _proven_line_mate(as_tree, 0, board, action, _MateWalk()) == 2
+    assert _proven_line_mate(as_tree, 0, _as_position(board), action, _MateWalk()) == 2
     starved = _MateWalk(budget=1)
-    assert _proven_line_mate(as_tree, 0, board, action, starved) is None
+    assert _proven_line_mate(as_tree, 0, _as_position(board), action, starved) is None
     assert starved.exhausted
 
 
@@ -700,9 +702,9 @@ def test_a_node_whose_walk_ran_out_gives_no_distance_even_with_a_finished_child(
     # With the sibling unsolved, the same walk finishes: mate in 3 plies.
     unsolved = _ProofPlusDeepSibling()
     unsolved.deep = _LazySolvedTree(tree.deep.boards[0].fen(), root_status=0)
-    assert _proven_mate_plies(cast("MCTSTree", cast(object, unsolved)), 0, board.copy(), _MateWalk()) == 3
+    assert _proven_mate_plies(cast("MCTSTree", cast(object, unsolved)), 0, _as_position(board.copy()), _MateWalk()) == 3
     starved = _MateWalk(budget=50)
-    assert _proven_mate_plies(as_tree, 0, board.copy(), starved) is None
+    assert _proven_mate_plies(as_tree, 0, _as_position(board.copy()), starved) is None
     assert starved.exhausted
     assert 0 not in starved.memo  # nothing half-walked left behind as an answer
 
@@ -719,10 +721,10 @@ def test_go_mate_searchmoves_ignores_a_mate_through_an_excluded_move() -> None:
     mate_idx = int(move_to_index(chess.Move.from_uci("e2e8"), board))
     other_idx = int(move_to_index(chess.Move.from_uci("h2h3"), board))
     within = SearchWorker._proven_mate_within
-    assert within(_mate_check_host(tree), board, 2, None) == 2
-    assert within(_mate_check_host(tree), board, 2, {mate_idx}) == 2
-    assert within(_mate_check_host(tree), board, 2, {other_idx}) is None
-    assert within(_mate_check_host(tree), board, 1, None) is None
+    assert within(_mate_check_host(tree), _as_position(board), 2, None) == 2
+    assert within(_mate_check_host(tree), _as_position(board), 2, {mate_idx}) == 2
+    assert within(_mate_check_host(tree), _as_position(board), 2, {other_idx}) is None
+    assert within(_mate_check_host(tree), _as_position(board), 1, None) is None
 
 
 def test_go_mate_on_a_longer_proven_mate_stops_instead_of_idling() -> None:
@@ -975,13 +977,13 @@ def test_a_superseded_ponder_search_never_reads_the_worker_tree(out, monkeypatch
         release.set()
         limits = limits_from_go(GoArgs(ponder=True, wtime_ms=5000, btime_ms=5000),
                                 side_to_move_is_white=False)
-        engine._run_search(limits, engine._search_gen - 1, board, ponder_release=release)
+        engine._run_search(limits, engine._search_gen - 1, root=_as_position(board), ponder_release=release)
         assert misses == []
         worker.child_bestmove.assert_not_called()
         assert out.bestmoves() == []
         # Control: the same call at the current generation does take the path.
         engine._popped_ponder_move = chess.Move.from_uci("e7e5")
-        engine._run_search(limits, engine._search_gen, board, ponder_release=release,
+        engine._run_search(limits, engine._search_gen, root=_as_position(board), ponder_release=release,
                            cancel_event=release)
         assert len(misses) == 1
     finally:
@@ -1061,8 +1063,13 @@ _NORMALISED = {
 }
 
 
-def _searched_boards(worker: MagicMock) -> list[chess.Board]:
+def _searched_roots(worker: MagicMock) -> list[Position]:
+    """The `Position` each `run` call searched (#1831 slice 7)."""
     return [call.args[0] for call in worker.run.call_args_list]
+
+
+def _searched_boards(worker: MagicMock) -> list[chess.Board]:
+    return [board_of(root) for root in _searched_roots(worker)]
 
 
 @pytest.mark.parametrize("label", sorted(_NORMALISED))
@@ -1089,7 +1096,8 @@ def test_stale_castling_rights_are_normalised_everywhere(label: str, out) -> Non
         assert searched.castling_rights == rights
         assert searched.move_stack == engine._board.move_stack
         assert searched.root().castling_rights == chess.Board(engine._pending_fen).castling_rights
-        c_bits = int(CBoard.from_board(searched).castling)
+        c_bits = int(_searched_roots(worker)[0].cboard().castling)  # the searched native board
+        assert c_bits == int(CBoard.from_board(searched).castling)
         want = (
             (1 if rights & chess.BB_H1 else 0) | (2 if rights & chess.BB_A1 else 0)
             | (4 if rights & chess.BB_H8 else 0) | (8 if rights & chess.BB_A8 else 0)

@@ -69,7 +69,7 @@ def _search(pool: RootParallelGumbelPool) -> tuple[int, Any]:
     tree = MCTSTree()
     tree.reserve(50_000, 500_000)
     pool.prepare_root(
-        tree=tree, board=chess.Board(), pol_logits=pol, wdl_logits=wdl,
+        tree=tree, root=chess.Board(), pol_logits=pol, wdl_logits=wdl,
     )
     pool.run(target_sims=_SIMS, stop_event=threading.Event())
     return int(tree.node_count()), pool.last_stats()

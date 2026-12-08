@@ -27,6 +27,7 @@ from chess_anti_engine.uci.search import (
     immediate_terminal_cboard_policy_or_draws,
     unsearched_mate_in_one,
 )
+from chess_anti_engine.uci.search import _as_position
 from tests.test_uci_time_forfeits import _mock_worker
 
 # Mate in one by castling: O-O puts the rook on f1, checking along an f-file
@@ -81,7 +82,7 @@ def _board_era_playable(board: chess.Board, uci: str, searchmoves: tuple[str, ..
 
 def _board_era_mate(board: chess.Board, searchmoves: tuple[str, ...]) -> str | None:
     """The board-era `unsearched_mate_in_one`, verbatim."""
-    allowed = _allowed_root_indices(board, searchmoves)
+    allowed = _allowed_root_indices(_as_position(board), searchmoves)
     root_cb = CBoard.from_board(board)
     legal = sorted(
         int(a) for a in root_cb.legal_move_indices().tolist()
@@ -182,7 +183,7 @@ def test_the_chain_decides_on_the_position_it_is_handed() -> None:
     root = from_fen("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1")
     try:
         worker.root_policy_bestmove.return_value = "e2e4"  # legal on the board only
-        got = engine._unsearched_move(board, root, (), tb_timeout_s=0.0, live_tree=True, fresh_eval=None)
+        got = engine._unsearched_move(root, (), tb_timeout_s=0.0, live_tree=True, fresh_eval=None)
     finally:
         engine.close()
     assert got == (root.legal_moves()[0], "first_legal")
@@ -234,10 +235,10 @@ def test_the_screens_keeping_moves_are_in_the_roots_order() -> None:
     worker.tb_screen_refuted.return_value = frozenset({"g1h3"})
     worker.tb_screen_refutes.return_value = False
     engine = Engine(worker, options=EngineOptions())
-    board, root = chess.Board(), startpos()
+    root = startpos()
     try:
-        kept = engine._tb_screen_unrefuted(board, root, ())
-        got = engine._unsearched_move(board, root, (), tb_timeout_s=0.0, live_tree=True, fresh_eval=None)
+        kept = engine._tb_screen_unrefuted(root, ())
+        got = engine._unsearched_move(root, (), tb_timeout_s=0.0, live_tree=True, fresh_eval=None)
     finally:
         engine.close()
     assert kept == [m for m in root.legal_moves() if m != "g1h3"]
@@ -253,7 +254,7 @@ def test_a_ponder_miss_falls_back_on_the_position_after_the_reply() -> None:
     engine = Engine(worker, options=EngineOptions())
     try:
         result = engine._ponder_miss_result(
-            SearchResult("e2e4", None, 0, (), 0), chess.Board(), startpos(),
+            SearchResult("e2e4", None, 0, (), 0), startpos(),
             chess.Move.from_uci("e2e4"),
         )
     finally:

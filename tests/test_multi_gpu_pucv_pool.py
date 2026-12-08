@@ -9,6 +9,7 @@ Covers:
   - vloss is fully unwound after run(), even with concurrent workers
 """
 from __future__ import annotations
+from chess_anti_engine.position import startpos
 
 import re
 import threading
@@ -492,7 +493,7 @@ def test_search_emit_info_reports_hashfull_and_seldepth() -> None:
         captured: list[dict[str, Any]] = []
         worker._emit_pv_info(
             lambda **kw: captured.append(kw),
-            chess.Board(), 0.0, 64, 100, None,
+            startpos(), 0.0, 64, 100, None,
         )
         assert captured
         kw = captured[0]

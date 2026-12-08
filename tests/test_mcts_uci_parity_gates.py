@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import threading
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any
 
 import chess
@@ -11,10 +12,10 @@ import pytest
 
 from chess_anti_engine.mcts.gumbel import GumbelConfig, run_gumbel_root_many
 from chess_anti_engine.moves import POLICY_ENCODING_LC0_1858, POLICY_SIZE, move_to_index
+from chess_anti_engine.position import from_fen, startpos
 from chess_anti_engine.uci import search as uci_search
-from chess_anti_engine.uci.search import SearchWorker
+from chess_anti_engine.uci.search import SearchWorker, _as_position
 from chess_anti_engine.uci.time_manager import Deadline
-from chess_anti_engine.position import from_fen
 
 try:
     from chess_anti_engine.mcts.gumbel_c import run_gumbel_root_many_c
@@ -43,6 +44,10 @@ class _FakeTbRoot:
     """Stands in for ``uci.tb_root.RootTablebase`` (the C root shortcut)."""
 
     rule50 = True
+    # `RootTablebase.tables.largest`: the search asks the tables only about a
+    # root within it (#1831 slice 7; the real `move_dtz` answers None above
+    # it). This fake answers any root, so it covers every man count.
+    tables = SimpleNamespace(largest=32)
 
     def __init__(self, root_move) -> None:
         self.root_move = root_move
@@ -369,7 +374,9 @@ def test_gumbel_cross_impl_matches_with_a_non_degenerate_root_prior(
 
 
 def test_uci_tb_solved_root_shortcuts_without_evaluating() -> None:
-    board = chess.Board("8/8/8/8/8/8/4k3/R3K3 w - - 0 1")
+    # A legal KRK root (the earlier FEN had the kings touching: python-chess's
+    # first move there took the king, which no `Position` can push).
+    board = chess.Board("8/8/8/8/8/2k5/8/R3K3 w - - 0 1")
     best = next(iter(board.legal_moves))
     calls: list[str] = []
 
@@ -417,7 +424,7 @@ def test_uci_gumbel_chunk_forces_deterministic_temperature(monkeypatch: pytest.M
         gumbel_cfg=GumbelConfig(simulations=4, topk=4, temperature=1.0, add_noise=True),
     )
 
-    value = worker._run_gumbel_chunk(4, chess.Board(), tb_probe=None)
+    value = worker._run_gumbel_chunk(4, startpos(), tb_probe=None)
 
     assert value == 0.0
     assert seen_temperatures == [0.0]
@@ -442,7 +449,7 @@ def test_uci_gumbel_chunk_threads_terminal_shortcut_gate_to_c(
     )
 
     worker._run_gumbel_chunk(
-        4, chess.Board(), tb_probe=None, allow_terminal_shortcuts=False,
+        4, startpos(), tb_probe=None, allow_terminal_shortcuts=False,
     )
 
     assert seen_flags == [False]
@@ -452,6 +459,7 @@ def test_uci_searchmoves_runs_the_filtered_gumbel_chunk(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     board = chess.Board()
+    root = _as_position(board)
     allowed = {int(move_to_index(chess.Move.from_uci("e2e4"), board))}
     calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
     worker = SearchWorker(
@@ -470,7 +478,7 @@ def test_uci_searchmoves_runs_the_filtered_gumbel_chunk(
 
         value, completed = worker._run_one_chunk(
             4,
-            board,
+            root,
             threading.Event(),
             None,
             allowed,
@@ -487,7 +495,7 @@ def test_uci_searchmoves_runs_the_filtered_gumbel_chunk(
         assert calls == [
             (
                 "gumbel",
-                (4, board, None, allowed),
+                (4, root, None, allowed),
                 {"allow_terminal_shortcuts": True, "witness_stop_fn": None,
                  "abandon_event": None},
             ),
@@ -496,11 +504,11 @@ def test_uci_searchmoves_runs_the_filtered_gumbel_chunk(
         # very stop event it polls to the search as its abandon handle.
         calls.clear()
         stop = threading.Event()
-        worker._run_one_chunk(4, board, stop, None, allowed, True, abandon_on_stop=True)
+        worker._run_one_chunk(4, root, stop, None, allowed, True, abandon_on_stop=True)
         assert calls == [
             (
                 "gumbel",
-                (4, board, None, allowed),
+                (4, root, None, allowed),
                 {"allow_terminal_shortcuts": True, "witness_stop_fn": None,
                  "abandon_event": stop},
             ),
@@ -539,14 +547,14 @@ def test_a_restricted_chunk_beside_a_pool_passes_the_same_abandon_handle(
     want = stop if open_ended else None
     try:
         monkeypatch.setattr(worker, "_rows_source", object)
-        worker._run_one_chunk(4, board, stop, None, allowed, True, abandon_on_stop=open_ended)
+        worker._run_one_chunk(4, _as_position(board), stop, None, allowed, True, abandon_on_stop=open_ended)
         assert [c.get("abandon_event", "missing") for c in calls] == [want]
         assert type(calls[0]["evaluator"]).__name__ == "GuardedPrimaryEvaluator"
         # The primary has failed: the same chunk on the pool's devices.
         calls.clear()
         worker._primary_failed = True
         monkeypatch.setattr(uci_search, "PoolRowsEvaluator", lambda _source: "pool-rows")
-        worker._run_one_chunk(4, board, stop, None, allowed, True, abandon_on_stop=open_ended)
+        worker._run_one_chunk(4, _as_position(board), stop, None, allowed, True, abandon_on_stop=open_ended)
         assert [c.get("abandon_event", "missing") for c in calls] == [want]
         assert calls[0]["evaluator"] == "pool-rows"
     finally:
@@ -577,7 +585,7 @@ def test_the_rpg_device_failure_fallback_passes_the_same_abandon_handle(
         monkeypatch.setattr(worker, "_run_rpg_chunk", failing_rpg)
         monkeypatch.setattr(worker, "_retire_rpg_after_failure", retire)
         monkeypatch.setattr(worker, "_pre_expand_root_for_pool", lambda *_a, **_k: None)
-        worker._run_one_chunk(4, board, stop, None, None, True, abandon_on_stop=open_ended)
+        worker._run_one_chunk(4, _as_position(board), stop, None, None, True, abandon_on_stop=open_ended)
         assert [c.get("abandon_event", "missing") for c in calls] == [stop if open_ended else None]
     finally:
         monkeypatch.setattr(worker, "_rpg_pool", None)
@@ -642,7 +650,7 @@ def test_uci_searchmoves_reach_the_tb_shortcut_as_its_allowed_moves() -> None:
     assert result.nodes == 1
     assert result.bestmove_uci == allowed_move.uci()
     assert result.pv[0] == allowed_move.uci()
-    assert uci_search._allowed_root_indices(board, (allowed_move.uci(),)) == {allowed_idx}
+    assert uci_search._allowed_root_indices(_as_position(board), (allowed_move.uci(),)) == {allowed_idx}
 
 
 def test_uci_advance_root_reuses_tree_and_preserves_new_root_contract() -> None:

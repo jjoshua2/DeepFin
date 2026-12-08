@@ -15,6 +15,7 @@ The end-to-end tests drive the real entry point (``python -m
 chess_anti_engine.uci``) on a tiny random-weight checkpoint with CPU devices.
 """
 from __future__ import annotations
+from chess_anti_engine.uci.search import _as_position
 
 import contextlib
 import hashlib
@@ -189,7 +190,7 @@ def test_board_mate_is_not_claimed_past_a_claimable_draw(halfmove: int, expected
     it instead of facing Qg7#, so "mated in one" is no longer exact."""
     board = chess.Board(FORCED_INTO_MATE.replace(" 0 1", f" {halfmove} 1"))
     action = int(move_to_index(chess.Move.from_uci("h8g8"), board))
-    assert _board_line_mate(board, action) == expected
+    assert _board_line_mate(_as_position(board), action) == expected
 
 
 def test_board_mate_is_not_claimed_when_the_move_completes_a_threefold() -> None:
@@ -201,10 +202,10 @@ def test_board_mate_is_not_claimed_when_the_move_completes_a_threefold() -> None
     move = chess.Move.from_uci("g8h8")
     assert list(board.legal_moves) == [move]
     action = int(move_to_index(move, board))
-    assert _board_line_mate(board, action) is None
+    assert _board_line_mate(_as_position(board), action) is None
     # The same forced move without the repetition history is mated in one.
     fresh = chess.Board(board.fen())
-    assert _board_line_mate(fresh, int(move_to_index(move, fresh))) == -1
+    assert _board_line_mate(_as_position(fresh), int(move_to_index(move, fresh))) == -1
 
 
 @pytest.mark.parametrize("fen", [FORCED_INTO_BARE_KINGS, FORCED_INTO_STALEMATE])
@@ -279,8 +280,9 @@ def test_tb_root_shortcut_reports_the_board_mate() -> None:
             del board, allowed
             return chess.Move.from_uci("h8g8"), -2
 
+    board = chess.Board(FORCED_INTO_MATE)
     result = _try_tb_root_bestmove(
-        chess.Board(FORCED_INTO_MATE), _LossTable(), include_ponder=False,  # pyright: ignore[reportArgumentType]
+        board, _as_position(board), _LossTable(), include_ponder=False,  # pyright: ignore[reportArgumentType]
     )
     assert result is not None
     assert result.bestmove_uci == "h8g8"

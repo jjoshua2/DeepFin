@@ -1,9 +1,9 @@
 """Finite RPG chunks respect their advertised simulation budget."""
 from __future__ import annotations
+from chess_anti_engine.position import startpos
 
 import threading
 
-import chess
 import numpy as np
 import pytest
 from numpy.typing import NDArray
@@ -43,7 +43,7 @@ def test_rpg_finite_chunk_budget(topk: int, target: int, auto_schedule: bool) ->
         worker.install_root_parallel_gumbel([_Evaluator(), _Evaluator()], gather=512, open_vpa=knob, min_vpa=knob, min_keep=knob)
         worker._root_pol_logits = np.zeros((1, 4672), dtype=np.float32)
         worker._root_wdl_logits = np.zeros((1, 3), dtype=np.float32)
-        worker._ensure_rpg_root_prepared(chess.Board())
+        worker._ensure_rpg_root_prepared(startpos())
         _, completed = worker._run_rpg_chunk(target, threading.Event())
         stats = worker.last_root_parallel_gumbel_stats()
         assert stats is not None

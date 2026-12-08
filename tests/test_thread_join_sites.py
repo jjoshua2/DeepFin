@@ -25,6 +25,8 @@ from typing import Any
 import chess
 import pytest
 
+from tests.position_as_board import board_of
+
 pytestmark = [
     pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc/self/task"),
     pytest.mark.usefixtures("slow_thread_exit"),
@@ -217,13 +219,14 @@ def test_uci_fresh_eval_helper_join(slow_thread_exit) -> None:
     """The at-once answer does not wait out the helper's 0.15 s teardown past
     its 20 ms budget, and the still-exiting helper is recorded, keeps the
     worker busy, and is waited for by the next `_wait_for_search` (quit)."""
+    from chess_anti_engine.position import startpos
     from chess_anti_engine.uci.engine import Engine
 
     fake = _engine_like(_worker=SimpleNamespace(
         fresh_root_policy_bestmove=lambda *_a, **_k: "e2e4"))
     fake._warmup_done.set()
     t0 = time.monotonic()
-    assert Engine._bounded_fresh_eval(fake, chess.Board(), (), 0.02) == "e2e4"  # pyright: ignore[reportArgumentType]
+    assert Engine._bounded_fresh_eval(fake, startpos(), (), 0.02) == "e2e4"  # pyright: ignore[reportArgumentType]
     elapsed = time.monotonic() - t0
     helpers = [t for t in slow_thread_exit if t.name == "uci-fresh-eval"]
     assert len(helpers) == 1
@@ -248,7 +251,7 @@ def test_uci_deadline_watchdog_close() -> None:
     dog = _DeadlineWatchdog(poll)
     now = time.monotonic()
     dog.arm(_WatchdogEntry(gen=1, check_at=now, deadline_at=now + 1, last_moment_at=None,
-                           budget_ms=None, board=chess.Board(), root=startpos(), searchmoves=(),
+                           budget_ms=None, root=startpos(), searchmoves=(),
                            thread=threading.current_thread(), stops=(), started_at=now))
     assert polled.wait(5)
     dog.close(5.0)
@@ -338,7 +341,7 @@ def test_uci_go_notes_the_search_threads_start_time(monkeypatch) -> None:
     def run(board: chess.Board, **_kw: Any) -> SearchResult:
         entered.set()
         assert release.wait(10)
-        move = next(iter(board.legal_moves)).uci()
+        move = next(iter(board_of(board).legal_moves)).uci()
         return SearchResult(move, None, 8, (move,), 0)
 
     worker = MagicMock()
@@ -427,10 +430,11 @@ def test_uci_fresh_eval_wait_for_an_exiting_helper_keeps_its_budget(slow_thread_
     budget: 2 ms against the helper's 0.15 s teardown (a Thread join would
     wait it out on CPython 3.13). `go` tolerates it (recorded, no raise);
     any other caller gets `SearchNotQuiescent`; a later wait with room joins it."""
+    from chess_anti_engine.position import startpos
     from chess_anti_engine.uci.engine import Engine, SearchNotQuiescent
 
     fake = _fresh_eval_fake()
-    assert Engine._bounded_fresh_eval(fake, chess.Board(), (), 0.02) == "e2e4"  # pyright: ignore[reportArgumentType]
+    assert Engine._bounded_fresh_eval(fake, startpos(), (), 0.02) == "e2e4"  # pyright: ignore[reportArgumentType]
     helpers = [t for t in slow_thread_exit if t.name == "uci-fresh-eval"]
     assert [h.thread for h in fake._exiting_helpers] == helpers
     t0 = time.monotonic()
@@ -461,13 +465,14 @@ def test_uci_fresh_eval_a_helper_finishing_after_the_wait_is_orphaned(monkeypatc
     timed out is treated as timed out (parked as an orphan, first-legal
     answer), never dropped between the two branches."""
     from chess_anti_engine.uci import engine as engine_module
+    from chess_anti_engine.position import startpos
     from chess_anti_engine.uci.engine import Engine
 
     # Only this module's `threading.Event` changes (`Thread` keeps the real one).
     monkeypatch.setattr(engine_module, "threading", SimpleNamespace(
         **{**vars(threading), "Event": _FinishesAfterTheWait}))
     fake = _fresh_eval_fake()
-    assert Engine._bounded_fresh_eval(fake, chess.Board(), (), 0.05) is None  # pyright: ignore[reportArgumentType]
+    assert Engine._bounded_fresh_eval(fake, startpos(), (), 0.05) is None  # pyright: ignore[reportArgumentType]
     monkeypatch.undo()
     helpers = [t for t in fake._orphan_threads if t.name == "uci-fresh-eval"]
     assert len(helpers) == 1, "the helper must be parked, not dropped"

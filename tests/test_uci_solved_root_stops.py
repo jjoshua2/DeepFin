@@ -26,6 +26,7 @@ from chess_anti_engine.inference_dispatcher import ThreadSafeGPUDispatcher
 from chess_anti_engine.mcts._mcts_tree import MCTSTree
 from chess_anti_engine.mcts.gumbel import GumbelConfig
 from chess_anti_engine.model import ModelConfig, build_model
+from chess_anti_engine.encoding._lc0_ext import CBoard
 from chess_anti_engine.moves import move_to_index
 from chess_anti_engine.uci.root_parallel_gumbel import (
     RootParallelGumbelConfig,
@@ -35,6 +36,7 @@ from chess_anti_engine.uci.root_parallel_gumbel import (
 )
 import chess_anti_engine.uci.search as search_module
 from chess_anti_engine.uci.search import SearchWorker, _multipv_lines
+from chess_anti_engine.uci.search import _as_position
 from chess_anti_engine.uci.time_manager import Deadline
 
 # Black to move, mated in one whatever it plays (a6/a5, then Qg7# / Qf8#).
@@ -126,7 +128,7 @@ def test_rpg_resolves_real_root_from_candidate_proofs() -> None:
         tree = MCTSTree()
         tree.reserve(20_000, 200_000)
         rid = pool.prepare_root(
-            tree=tree, board=board,
+            tree=tree, root=board,
             pol_logits=np.zeros(4672, dtype=np.float32),
             wdl_logits=np.zeros(3, dtype=np.float32),
         )
@@ -159,7 +161,7 @@ def test_rpg_terminal_candidate_counts_as_a_proven_child() -> None:
         tree = MCTSTree()
         tree.reserve(20_000, 200_000)
         rid = pool.prepare_root(
-            tree=tree, board=board,
+            tree=tree, root=board,
             pol_logits=np.zeros(4672, dtype=np.float32),
             wdl_logits=np.zeros(3, dtype=np.float32),
             allow_terminal_shortcuts=False,
@@ -335,7 +337,7 @@ def test_prepare_root_records_a_pruned_stalemate_as_an_available_draw() -> None:
         tree = MCTSTree()
         tree.reserve(1_000, 10_000)
         pool.prepare_root(
-            tree=tree, board=board, pol_logits=np.zeros(4672, dtype=np.float32),
+            tree=tree, root=board, pol_logits=np.zeros(4672, dtype=np.float32),
             wdl_logits=_WINNING_WDL,
         )
         st = pool._state
@@ -356,7 +358,7 @@ def test_prepare_root_keeps_the_draws_when_pruning_would_leave_one_move() -> Non
         tree = MCTSTree()
         tree.reserve(1_000, 10_000)
         pool.prepare_root(
-            tree=tree, board=board, pol_logits=np.zeros(4672, dtype=np.float32),
+            tree=tree, root=board, pol_logits=np.zeros(4672, dtype=np.float32),
             wdl_logits=_WINNING_WDL,
         )
         st = pool._state
@@ -385,7 +387,7 @@ def test_a_claimable_draw_is_not_a_root_draw(fen: str) -> None:
         tree = MCTSTree()
         tree.reserve(50_000, 500_000)
         rid = pool.prepare_root(
-            tree=tree, board=board, pol_logits=np.zeros(4672, dtype=np.float32),
+            tree=tree, root=board, pol_logits=np.zeros(4672, dtype=np.float32),
             wdl_logits=_WINNING_WDL,
         )
         st = pool._state
@@ -415,7 +417,7 @@ def test_tb_proofs_leave_the_root_to_the_resolver(monkeypatch: pytest.MonkeyPatc
         tree = MCTSTree()
         tree.reserve(50_000, 500_000)
         rid = pool.prepare_root(
-            tree=tree, board=board, pol_logits=np.zeros(4672, dtype=np.float32),
+            tree=tree, root=board, pol_logits=np.zeros(4672, dtype=np.float32),
             wdl_logits=np.zeros(3, dtype=np.float32),
         )
         probe = SyzygyProbe(TB_3MAN)
@@ -622,18 +624,18 @@ def test_go_depth_measures_the_line_of_the_move_it_plays(path: str, case: str) -
     try:
         assert tree.get_solved_status(rid) == 0
         pv, _, _ = worker._maybe_emit_pv_info(
-            board=board, deadline=Deadline(5_000), last_value=0.0, total_nodes=1_000,
+            root=_as_position(board), deadline=Deadline(5_000), last_value=0.0, total_nodes=1_000,
             info_cb=None, max_depth=10, last_info_ms=0, tb_probe=None,
             allowed_root_indices=None,
         )
-        assert search_module._uci_pv(board, pv) == PLAYED_SHORT_LINE
+        assert search_module._uci_pv(_as_position(board), pv) == PLAYED_SHORT_LINE
         assert worker._depth_pv_len(pv, 10) == len(PLAYED_SHORT_LINE)
         assert worker._should_stop_search(
             stop_event=threading.Event(), deadline=Deadline(5_000), max_nodes=None,
             max_depth=10, total_nodes=1_000, pv_len=worker._depth_pv_len(pv, 10),
         ) is None
         result = worker._build_final_search_result(
-            board=board, total_nodes=1_000, last_value=0.0, tb_probe=None,
+            root=_as_position(board), total_nodes=1_000, last_value=0.0, tb_probe=None,
         )
         assert result.pv == PLAYED_SHORT_LINE
     finally:
@@ -652,13 +654,13 @@ def test_go_depth_and_bestmove_share_the_longest_loss_choice(
     monkeypatch.setattr(worker, "_longest_proven_loss", lambda *_a: longest)
     try:
         pv, _, _ = worker._maybe_emit_pv_info(
-            board=board, deadline=Deadline(5_000), last_value=0.0, total_nodes=1_000,
+            root=_as_position(board), deadline=Deadline(5_000), last_value=0.0, total_nodes=1_000,
             info_cb=None, max_depth=10, last_info_ms=0, tb_probe=None,
             allowed_root_indices=None,
         )
-        assert search_module._uci_pv(board, pv) == SIBLING_LONG_LINE
+        assert search_module._uci_pv(_as_position(board), pv) == SIBLING_LONG_LINE
         result = worker._build_final_search_result(
-            board=board, total_nodes=1_000, last_value=0.0, tb_probe=None,
+            root=_as_position(board), total_nodes=1_000, last_value=0.0, tb_probe=None,
         )
         assert result.bestmove_uci == "c7d6"
     finally:
@@ -673,13 +675,13 @@ def test_go_depth_and_bestmove_share_the_longest_loss_choice(
 
 def _in_search_lines(worker: SearchWorker, board: chess.Board) -> list[dict[str, Any]]:
     lines: list[dict[str, Any]] = []
-    worker._emit_pv_info(lambda **f: lines.append(f), board, 0.0, 1_000, 0, None)
+    worker._emit_pv_info(lambda **f: lines.append(f), _as_position(board), 0.0, 1_000, 0, None)
     return lines
 
 
 def _final_bestmove(worker: SearchWorker, board: chess.Board) -> str:
     return worker._build_final_search_result(
-        board=board, total_nodes=1_000, last_value=0.0, tb_probe=None,
+        root=_as_position(board), total_nodes=1_000, last_value=0.0, tb_probe=None,
     ).bestmove_uci
 
 
@@ -811,11 +813,11 @@ def test_only_a_third_occurrence_is_a_forced_repetition_draw() -> None:
     for uci in ("g1f3", "g8f6", "f3g1"):
         board.push_uci(uci)
     back = int(move_to_index(chess.Move.from_uci("f6g8"), board))
-    assert root_forced_draw_actions(board, [back]) == []  # second occurrence
+    assert root_forced_draw_actions(CBoard.from_board(board), [back]) == []  # second occurrence
     for uci in ("f6g8", "g1f3", "g8f6", "f3g1"):
         board.push_uci(uci)
     back = int(move_to_index(chess.Move.from_uci("f6g8"), board))
-    assert root_forced_draw_actions(board, [back]) == [back]  # third occurrence
+    assert root_forced_draw_actions(CBoard.from_board(board), [back]) == [back]  # third occurrence
 
 
 def test_go_mate_budget_applies_to_forced_roots_only(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -854,7 +856,7 @@ def test_longest_loss_prefers_a_move_with_no_proven_mate_distance() -> None:
     short, unmeasured = chess.Move.from_uci("h3h2"), chess.Move.from_uci("h3h4")
     worker, _tree, _rid = _lost_root(board, [short, unmeasured])
     actions = np.array([move_to_index(short, board), move_to_index(unmeasured, board)])
-    chosen = worker._longest_proven_loss(board, actions, np.array([9, 1]), int(actions[0]))
+    chosen = worker._longest_proven_loss(_as_position(board), actions, np.array([9, 1]), int(actions[0]))
     assert chosen == int(actions[1])
 
 
@@ -865,9 +867,9 @@ def test_drawing_escape_honours_searchmoves() -> None:
     others = [m for m in board.legal_moves if m != draw_move]
     worker, _tree, _rid = _lost_root(board, others)
     draw_idx = int(move_to_index(draw_move, board))
-    assert worker._drawing_escape_action(board, None) == draw_idx
+    assert worker._drawing_escape_action(_as_position(board), None) == draw_idx
     allowed = {int(move_to_index(m, board)) for m in others}
-    assert worker._drawing_escape_action(board, allowed) is None
+    assert worker._drawing_escape_action(_as_position(board), allowed) is None
 
 
 def test_drawing_escape_honours_only_a_classic_survivor_that_draws() -> None:
@@ -886,10 +888,10 @@ def test_drawing_escape_honours_only_a_classic_survivor_that_draws() -> None:
                 np.full(len(searched), 1.0 / len(searched)))
     worker._tree, worker._root_id = tree, rid
     worker._last_gumbel_action_idx = int(move_to_index(stalemate, board))
-    assert worker._drawing_escape_action(board, None) == int(move_to_index(stalemate, board))
-    assert worker._drawing_escape_action(board, {int(move_to_index(walk, board))}) is None
+    assert worker._drawing_escape_action(_as_position(board), None) == int(move_to_index(stalemate, board))
+    assert worker._drawing_escape_action(_as_position(board), {int(move_to_index(walk, board))}) is None
     worker._last_gumbel_action_idx = int(move_to_index(walk, board))
-    assert worker._drawing_escape_action(board, None) is None
+    assert worker._drawing_escape_action(_as_position(board), None) is None
 
 
 # --- review round 3: the longest loss under a starved mate walk ---------------
@@ -913,7 +915,7 @@ def test_longest_loss_gives_every_child_its_own_share_of_the_walk(
     moves = [chess.Move.from_uci(u) for u in ("a2a3", "h3h4", "h3h2")]
     worker, _tree, _rid = _lost_root(board, moves)
     actions = _idx(board, "a2a3", "h3h4", "h3h2")
-    chosen = worker._longest_proven_loss(board, actions, np.array([1, 1, 9]), int(actions[1]))
+    chosen = worker._longest_proven_loss(_as_position(board), actions, np.array([1, 1, 9]), int(actions[1]))
     assert chosen == int(actions[1])
 
 
@@ -939,12 +941,12 @@ def test_an_exhausted_walk_ranks_above_mate_in_one_and_below_no_distance(
     worker = _lost_root_with_a_deep_child(board, "a2a3", ["h3h2"])
     actions = _idx(board, "a2a3", "h3h2")
     assert worker._longest_proven_loss(
-        board, actions, np.array([1, 9]), int(actions[1])) == int(actions[0])
+        _as_position(board), actions, np.array([1, 9]), int(actions[1])) == int(actions[0])
     # ... but a move with no proven mate distance beats the exhausted walk.
     worker = _lost_root_with_a_deep_child(board, "a2a3", ["h3h4"])
     actions = _idx(board, "a2a3", "h3h4")
     assert worker._longest_proven_loss(
-        board, actions, np.array([9, 1]), int(actions[0])) == int(actions[1])
+        _as_position(board), actions, np.array([9, 1]), int(actions[0])) == int(actions[1])
 
 
 def test_longest_loss_never_plays_mate_in_one_on_a_tiny_walk(
@@ -957,7 +959,7 @@ def test_longest_loss_never_plays_mate_in_one_on_a_tiny_walk(
     moves = [chess.Move.from_uci(u) for u in ("h3h4", "h3h2")]
     worker, _tree, _rid = _lost_root(board, moves)
     actions = _idx(board, "h3h4", "h3h2")
-    chosen = worker._longest_proven_loss(board, actions, np.array([1, 9]), int(actions[1]))
+    chosen = worker._longest_proven_loss(_as_position(board), actions, np.array([1, 9]), int(actions[1]))
     assert chosen == int(actions[0])
 
 

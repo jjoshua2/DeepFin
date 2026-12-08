@@ -14,6 +14,7 @@ from chess_anti_engine.uci.engine import Engine, SearchNotQuiescent
 from chess_anti_engine.uci.protocol import CmdGo, CmdPonderHit, CmdPosition, CmdStop, GoArgs
 from chess_anti_engine.uci.search import SearchResult
 from tests.uci_println_capture import capture_into
+from tests.position_as_board import board_of
 
 
 def _worker():
@@ -38,7 +39,7 @@ def _held_ponder(monkeypatch):
         calls.append(stop_event)
         entered.set()
         assert release.wait(2), "test did not release the held search"
-        move = next(iter(board.legal_moves)).uci()
+        move = next(iter(board_of(board).legal_moves)).uci()
         return SearchResult(bestmove_uci=move, ponder_uci=None, nodes=1,
                             pv=(move,), score_cp=0, tbhits=0)
 
@@ -160,7 +161,7 @@ def test_cli_eof_suppresses_late_result_without_retiring_live_worker(monkeypatch
     def run(board, **_kwargs):
         entered.set()
         assert release.wait(2), "test did not release the EOF search"
-        move = next(iter(board.legal_moves)).uci()
+        move = next(iter(board_of(board).legal_moves)).uci()
         return SearchResult(bestmove_uci=move, ponder_uci=None, nodes=1,
                             pv=(move,), score_cp=0, tbhits=0)
 

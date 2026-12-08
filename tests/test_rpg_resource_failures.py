@@ -190,7 +190,7 @@ def test_borrowed_helpers_remain_caller_owned(monkeypatch, fault):
                 pool = rpg.RootParallelGumbelPool(cfg, gcfg, evaluators=owners)
         else:
             pool = rpg.RootParallelGumbelPool(cfg, gcfg, evaluators=owners)
-            pool.prepare_root(tree=MCTSTree(), board=chess.Board("4k3/8/8/8/8/8/8/R3K3 w - - 0 1"),
+            pool.prepare_root(tree=MCTSTree(), root=chess.Board("4k3/8/8/8/8/8/8/R3K3 w - - 0 1"),
                               pol_logits=np.zeros(4672), wdl_logits=np.zeros(3), allow_terminal_shortcuts=False)
             pool.run(target_sims=4, stop_event=threading.Event())
             assert sum(pool.last_stats().group_sims) == 4
@@ -251,7 +251,7 @@ def test_public_rpg_owns_valid_returned_receipt_before_cpu_work(monkeypatch, fau
         pool = rpg.RootParallelGumbelPool(rpg.RootParallelGumbelConfig(n_groups=1, gather=2, input_planes=146),
                                         kwargs["cfg"], evaluators=[kwargs["evaluator"]])
         try:
-            pool.prepare_root(tree=MCTSTree(), board=args[1][0], pol_logits=kwargs["pre_pol_logits"][0],
+            pool.prepare_root(tree=MCTSTree(), root=args[1][0], pol_logits=kwargs["pre_pol_logits"][0],
                               wdl_logits=kwargs["pre_wdl_logits"][0], allow_terminal_shortcuts=False)
             return pool.run(target_sims=4, stop_event=threading.Event())
         finally:

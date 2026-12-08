@@ -25,8 +25,10 @@ import chess
 import numpy as np
 import pytest
 
+from chess_anti_engine.uci.search import _as_position
 import chess_anti_engine.utils.thread_join as thread_join
 from chess_anti_engine.mcts._mcts_tree import MCTSTree
+from chess_anti_engine.encoding._lc0_ext import CBoard
 from chess_anti_engine.moves import move_to_index
 from chess_anti_engine.uci.engine import Engine, EngineOptions
 from chess_anti_engine.uci.root_parallel_gumbel import root_forced_draw_actions
@@ -144,7 +146,7 @@ def _book_tree(answers: dict[str, tuple[int, int]], node_status: int):
         _mark(tree, reply, node_status)
     worker = SearchWorker.__new__(SearchWorker)
     worker._tree, worker._root_id, worker._tree_fen = tree, rid, START.fen()
-    worker._snapshot_reply_book(START, force=True)
+    worker._snapshot_reply_book(_as_position(START), force=True)
     return worker, pos
 
 
@@ -218,7 +220,7 @@ def _idx(board: chess.Board, uci: str) -> int:
 def test_a_draw_every_reply_reaches_is_a_forced_draw(fen: str, draw: str) -> None:
     board = chess.Board(fen)
     legal = [int(move_to_index(m, board)) for m in board.legal_moves]
-    assert root_forced_draw_actions(board, legal) == [_idx(board, draw)]
+    assert root_forced_draw_actions(CBoard.from_board(board), legal) == [_idx(board, draw)]
     assert board.fen() == fen  # the board is left as it was
 
 
@@ -226,14 +228,14 @@ def test_a_draw_every_reply_reaches_is_a_forced_draw(fen: str, draw: str) -> Non
 def test_a_reply_that_mates_or_zeroes_keeps_the_draw_declinable(fen: str) -> None:
     board = chess.Board(fen)
     legal = [int(move_to_index(m, board)) for m in board.legal_moves]
-    assert root_forced_draw_actions(board, legal) == []
+    assert root_forced_draw_actions(CBoard.from_board(board), legal) == []
 
 
 def test_a_capture_reply_keeps_the_draw_declinable() -> None:
     fen, move = DECLINED_BY_A_CAPTURE
     board = chess.Board(fen)
     legal = [int(move_to_index(m, board)) for m in board.legal_moves]
-    assert _idx(board, move) not in root_forced_draw_actions(board, legal)
+    assert _idx(board, move) not in root_forced_draw_actions(CBoard.from_board(board), legal)
 
 
 @pytest.mark.parametrize(("fen", "draw"), REPLY_FORCED_DRAWS)
@@ -244,7 +246,7 @@ def test_prepare_root_records_a_pruned_reply_forced_draw(fen: str, draw: str) ->
         tree = MCTSTree()
         tree.reserve(1_000, 10_000)
         pool.prepare_root(
-            tree=tree, board=board, pol_logits=np.zeros(4672, dtype=np.float32),
+            tree=tree, root=board, pol_logits=np.zeros(4672, dtype=np.float32),
             wdl_logits=_WINNING_WDL,
         )
         st = pool._state
@@ -285,7 +287,7 @@ def test_the_fresh_eval_never_waits_past_its_budget_for_the_os_thread(monkeypatc
         board = chess.Board()
         board.push_uci("e2e4")
         t0 = time.monotonic()
-        move = engine._bounded_fresh_eval(board, (), 0.010)
+        move = engine._bounded_fresh_eval(_as_position(board), (), 0.010)
         took = time.monotonic() - t0
         assert move == "e7e5"
         assert took < 0.2, f"answered {took * 1000:.0f} ms into a 10 ms budget"
