@@ -5,8 +5,10 @@ Parent: [arm K, the playout-cap loop](2026-12-07-rl-scratch-gumbel-playout-cap.m
 [arm V](2026-12-07-rl-scratch-gumbel-value-head-arm-v.md), which stays registered and is not launched now.
 
 Owner's hypothesis (2026-12-07): "if you were generating games from the stronger averaged net, that should compound
-the help." Training keeps the raw weights at the full flat rate. A uniform average of each training phase's weights is
-the net that plays the next generation's games and every match.
+the help." Training keeps the raw weights at the full flat rate. A weight average of the training weights is the net
+that plays the next generation's games and every match. The averaging mode (uniform per phase, or an exponential
+average carried across generations) is ONE named setting, decided before launch by a pre-registered match (Design,
+"Averaging mode").
 
 ## What is known (one generation, reported only)
 
@@ -32,6 +34,19 @@ openings, seed and search.
   The screen averaged snapshots every 25 updates. Arm S averages after every update (Design).
 - **K after the collapse** (from the extension's readout): step 16 +187.4 [+151.4, +227.5], step 17 −26.1
   [−61.5, +8.7]; K16 − K11 at 256 sims +46.3 [+11.8, +81.8].
+- **Averages of generation 16** (shadow retrain of K's phase 16 with snapshots every 25 updates, which reproduced K16's
+  held-out losses), each against **K16's raw final**:
+
+  | Average | Points | − K16 raw final | WW / LL |
+  |---|---|---|---|
+  | uniform over phase 16 (snapshots 25 … 300 + final) | 13 | +157.7 [+121.6, +197.2] | 96 / 17 |
+  | uniform over phases 15 + 16 | 26 | +176.1 [+140.7, +215.3] | 102 / 11 |
+  | exponential carried across phases 15 + 16, decay 0.9 per 25-update snapshot (≈ 0.9958 per update, window ≈ 250 updates), started from phase 15's first snapshot | 26 | +199.1 [+162.3, +240.4] | 107 / 11 |
+
+  The two best intervals overlap. The direct match between them decides the mode (below).
+- **The collapse is neither order- nor optimizer-state-specific.** Generation 15 re-trained with another shuffle seed
+  (`--seed 777`) ends −338.0 [−392.9, −293.7] against K15's update-125 snapshot. Re-trained from fresh NAdamW state
+  (warm-up 25), it ends −118.1 [−155.9, −82.9].
 
 Held-out losses did not show the collapse (K15 midpoint → final: value NLL 0.594 → 0.635, policy CE
 2.007 → 2.015), so matches judge.
@@ -47,16 +62,32 @@ Held-out losses did not show the collapse (K15 midpoint → final: value NLL 0.5
 ## Design (arm S) — arm K forked at generation 14, except
 
 - **The only difference from arm K, from generation 15's training phase on:**
-  - every phase also keeps the **uniform mean of the weights after every optimizer update of the phase**, updates 1
-    through the last (about 316–320; the final update included);
-  - it starts again each phase, and is accumulated in float64;
-  - it is sealed as `train/model_avg.pt`.
+  - every phase also keeps a **weight average of the weights after every optimizer update**, in the one mode decided
+    before launch (next subsection), accumulated in float64;
+  - it is sealed as `train/model_avg.pt` (and, for the exponential mode, the carried float64 state as
+    `train/weight_average_state.pt`).
 
   The average **plays**: the next generation's collect and every match load it. The raw `train/model.pt`, with its
   optimizer state, is what the next phase **trains** from. Everything else is the extension's: seed `2026120601`,
   3,840 games per generation, playout cap 25 % at 100 / 16 sims, c_scale 1.0, NAdamW at 1e-3 flat with continued
   optimizer state, zclip, each row presented twice, 5 % held out, raw snapshot at update 125. The exact flags are given
   once, under "Code" below.
+- **Averaging mode (one named setting, decided before launch).** The deciding observation is the direct match
+  `snaps16_ema09_carried vs g16uniform` (bank `run_K_stab.log`). It plays the carried exponential average against the
+  single-phase uniform average, both of generation 16, at 400 games and 100 sims with the screen's settings.
+  - If the carried exponential's **LB95 > 0** against the single-phase uniform → **ema**:
+    `--weight-average ema --weight-average-decay 0.996`. After every update, e ← 0.996 e + 0.004 w; e is carried
+    across generations in float64; the window is ≈ 250 updates. In the fork, generation 15's average starts from the
+    phase-start weights, which are **K14's raw final** (S's generation 14 is K's copy, which has no carried state).
+    0.996^319 ≈ 0.28, so about 28 % of generation 15's average is still K14's weights. From generation 16 on, each
+    phase starts from the previous phase's sealed state.
+  - **Otherwise → tail**: `--weight-average tail` (tail start 0). This is the uniform mean of updates 1 … last of each
+    phase, the final included, and it starts again every phase.
+  - Neither mode copies the screen exactly. The screen averaged 25-update snapshots, while arm S averages every update.
+    The screen's exponential started from phase 15's first snapshot, not from K14. 0.996 per update is 0.9047 per 25
+    updates, against the screen's 0.9.
+  - The decision is written into `launch_scratch_S.sh` (`S_AVG_MODE`) and into a launch note here before launch. The
+    launcher, `check_S_ready.sh` and `run_S.sh` refuse while it is undecided.
 - **Fork.** `run_S` gets copies of arm K's sealed generations 0–14, K's sealed **generation-15 collect**, the probe
   set, `run_config.json`, and K's 18 finished matches of generations 1–14.
   - The generation-15 collect was played by K14 (its recorded input is K14's sealed sha256), at K's pin, with S's seed
@@ -94,26 +125,52 @@ Held-out losses did not show the collapse (K15 midpoint → final: value NLL 0.5
   `run_S.sh` by hand.
   - the averaging PR is merged;
   - this record is merged;
-  - arm S's pin is built and filled in;
+  - arm S's pin is built and filled in (rebuilt if #1849 changed before merging);
+  - the averaging mode is decided by the rule in Design and written as `S_AVG_MODE`;
   - no stage or driver of another run is running. `check_S_ready.sh` checks this, and `run_S.sh` refuses before
     every stage otherwise.
 
-## Code (to be filled from the merged averaging PR — the one place the flags are written)
+## Code — the one place the flags are written
 
-- **Averaging PR**: `--weight-average` (branch `feat/simple-rl-weight-average`): **PR #… , merged head …** (to be
-  filled).
-- **Flags arm S passes** (launcher `launch_scratch_S.sh`, ARM=S, the one line `WAVG_FLAGS`): `--weight-average tail
-  --weight-average-tail-start 0`. In the code under review, this means: average from update
-  ceil(0 × planned updates), at least 1, that is update 1, to the last update, the final included. *To be confirmed
-  against the merged PR.*
-- **Pin**: a local commit (never pushed) on a detached worktree: arm K's pin `7617972af`, plus the non-test, non-doc
-  code of #1842 (`--value-head-lr-mult`, already pinned for arm V as `c39ae7857`), plus the non-test, non-doc code of
-  the averaging PR. #1842 is included because the averaging change edits the same files on top of it: it orders its
-  post-step hook after #1842's value-head hook. Arm S does not pass `--value-head-lr-mult`, so at multiplier 1 that
-  code installs nothing. Commit sha and `git diff --numstat 7617972af <pin>`: *to be filled*.
-- **Off-path identity at the pin** (to be filled): with both flags at their defaults, K's argv is not a settings change
-  against K's `run_config.json`, and the phase resume key is unchanged. The averaging code is meant to leave the
-  default path's files unchanged.
+- **Averaging PR**: #1849 (`feat/simple-rl-weight-average`), open and under review. The pin is built from its head
+  **`029671343`** (base `main` `8b899af3a`). When it merges, the diff is re-checked against the merged head, and the pin
+  is rebuilt if the code changed. Arm S does not launch before #1849 is merged.
+- **Flags arm S passes** (`launch_scratch_S.sh`, ARM=S: `S_AVG_MODE` selects one line of `WAVG_FLAGS`):
+  - `tail`: `--weight-average tail --weight-average-tail-start 0`. The average runs from update
+    max(1, ceil(0 × planned)) = 1 to the last update, final included, uniform, and starts again each phase.
+  - `ema`: `--weight-average ema --weight-average-decay 0.996`. e ← d·e + (1 − d)·w after every update. A phase starts
+    from the previous phase's sealed `weight_average_state.pt` when that phase ran ema (its sha256 is checked), and
+    otherwise from the phase-start weights.
+
+  Pinned settings keys: `weight_average`, `weight_average_tail_start` and `weight_average_decay`. A knob the chosen
+  mode would ignore is refused, for example a decay with `tail`. The playing net is `train/model_avg.pt`, resolved
+  from the sealed train manifest (`weight_average.playing_output`), never from the current flags.
+- **Pin `e3a60b112c607505210575de4235730377d87b9a`**: a local commit, never pushed, on a detached worktree. It is
+  arm V's pin `c39ae7857` (arm K's `7617972af` plus #1842's code) plus #1849's non-test, non-doc diff
+  (`8b899af3a..029671343` restricted to `chess_anti_engine` and `scripts`).
+  - `chess_anti_engine/simple_rl`, `train`, `model`, `uci/model_loader.py` and `scripts/simple_rl_loop.py` are
+    identical at `c39ae7857` and `8b899af3a`, so the patch applies exactly.
+  - All four changed files are byte-identical to #1849's head.
+  - `git diff --numstat c39ae7857 e3a60b112`:
+
+    | File | Added | Removed |
+    |---|---|---|
+    | `chess_anti_engine/simple_rl/learn.py` | 132 | 14 |
+    | `chess_anti_engine/simple_rl/lineage.py` | 48 | 0 |
+    | `chess_anti_engine/simple_rl/weight_average.py` (new) | 365 | 0 |
+    | `scripts/simple_rl_loop.py` | 54 | 11 |
+
+  - Collection, search, trainer and arena code are byte-identical to arm K's.
+  - The C extensions were rebuilt there from identical sources.
+- **Off-path identity at the pin** (CPU smoke, torch never imported, arm K's files read only):
+  - K's exact generation-15 argv against a copy of K's `run_config.json` is not a settings change; the flags parse as
+    `off` / 0.0 / 0.99.
+  - The phase-15 `snapshot_resume_key` is identical at `c39ae7857` and at the pin (`d502f14a…`), and an explicit
+    `--weight-average off` gives the same key.
+  - `playing_output(run_K, 14)` is K14's `model.pt`.
+  - Each mode's flags are refused without `--allow-config-change`. With it, they are recorded as exactly
+    `weight_average` off → tail, or `weight_average` off → ema plus `weight_average_decay` 0.99 → 0.996. They reach
+    `TrainSettings` as passed.
 
 ## Deciding yardsticks (exact commands; 400 games each, the loop's paired openings, seed and search)
 
@@ -150,10 +207,14 @@ final (`run_S/arenas/g00gg_avg_vs_raw_s100`), and S's step, average vs the previ
 - **NOT RESOLVED**: anything else.
 - **INVALID** (no verdict): any generation 15–19 whose records do not show ALL of the following (the driver checks
   them after each generation and stops otherwise):
-  - settings `weight_average` tail with tail start 0;
+  - settings `weight_average` equal to the decided mode: (tail, tail start 0, decay 0.99 default) or (ema, tail start
+    0, decay 0.996);
   - `model_avg.pt` sealed;
-  - the average's record shows every update 1 … `updates` (mode tail, points = updates, first update 1, last update =
-    updates), and its sha equals the sealed `model_avg`;
+  - the average's record shows every update 1 … `updates` (mode as decided, points = updates, first update 1, last
+    update = updates), and its sha equals the sealed `model_avg`;
+  - for ema only: decay 0.996 recorded, `weight_average_state.pt` sealed, generation 15 initialised from its phase-start
+    weights (K14's raw final, no carried input), and each later generation initialised from the carried state whose
+    sha256 equals generation g−1's sealed `weight_average_state`;
   - the train stage restored generation g−1's raw `model.pt`;
   - the collect played generation g−1's playing net;
   - the step match and the average-vs-raw match played the files in the table above, by their recorded shas.
@@ -211,8 +272,9 @@ Arm S:
 ## Confounds
 
 - **Generation 15 is not the test.** K's phase 15 is deterministic, so S's generation 15 trains on the same rows to the
-  same raw net, and its average is close to the screened +78.6 net. It is not the same net: the screen used 13
-  snapshots from update 25, while arm S averages every update from 1. The hypothesis, that games from the average
+  same raw net. Its average is not the screened +78.6 net: the screen used 13 snapshots from update 25, while arm S
+  averages every update from 1. In the ema mode, generation 15's average also keeps about 28 % weight on K14's raw
+  final, its starting point. The hypothesis, that games from the average
   help, is tested only by generations 16–19, which S generates itself.
 - **One arm each.** K's single generations swing by hundreds of Elo (step 15 −257.6, step 16 +187.4). One S run cannot
   separate the effect from seed luck. A second seed of each arm is the follow-up if S looks better.
@@ -235,5 +297,5 @@ Arm S:
 
 ## Launch note
 
-Not launched. Bank files: `launch_scratch_S.sh` (copy of `launch_scratch.sh`, sha256 `cd65443d…`, which is unchanged),
+Not launched. The averaging mode is undecided (`S_AVG_MODE=TO_BE_DECIDED`) until the direct match is read. Bank files: `launch_scratch_S.sh` (copy of `launch_scratch.sh`, sha256 `cd65443d…`, which is unchanged),
 `prepare_run_S.sh`, `run_S.sh`, `check_S_ready.sh`.
