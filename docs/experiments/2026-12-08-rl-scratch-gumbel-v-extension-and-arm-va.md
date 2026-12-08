@@ -52,66 +52,74 @@ Read from the bank `rl-scratch-gumbel-20261206` (`arms.log`, `run_V/`, `run_x_V_
 - **Generation 21** gets the loop's anchored matches: `vs_back5_s256` (V21 vs V16, 256 sims) and `vs_g0001_s100`
   (saturated, reported only).
 
-### Deciding yardstick (V21 − V16 at 100 and 256 sims)
+### Deciding yardstick (V21 − V16 at 100 and 256 sims): one fixed sample of 800 games per depth
 
-400 games each (200 EVAL openings, both colours, pair = unit), the loop's paired openings, seed `2026120602` and
-search, c_scale 1.0 on both seats. Bank directory as working directory:
+**The deciding sample is fixed at 800 games per depth**: two 400-game blocks per depth, **always both played**, read
+**once** as one pooled sample. Each block has 200 EVAL openings, both colours, pair = unit. The blocks use the loop's
+openings book and plies, search and c_scale 1.0 on both seats, with seed `2026120602` (block 1) and `2026120603`
+(block 2). Each seed draws its own seeded opening sample from the EVAL book. Bank directory as working directory:
 
 ```bash
-env -u ARM XA=V XB=V XGEN=21 XGEN_B=16 XCS=1.0 ./launch_scratch_V.sh xmatch   # 100 sims -> run_x_V_V/xmatch_g0021_vs_g16.txt
-# 256 sims: the loop's own match at generation 21 -> run_V/arenas/g0021_vs_back5_s256/results.jsonl
+# block 1
+env -u ARM XA=V XB=V XGEN=21 XGEN_B=16 XCS=1.0 ./launch_scratch_V.sh xmatch            # 100 sims -> run_x_V_V/arenas/g0021_V_vs_Vg16_cs1.0/
+#   256 sims: the loop's own match at generation 21 -> run_V/arenas/g0021_vs_back5_s256/
+# block 2 (seed 2026120603)
+env -u ARM XA=V XB=V XGEN=21 XGEN_B=16 XCS=1.0 XSEED=2026120603 ./launch_scratch_VA.sh xmatch            # 100 sims
+env -u ARM XA=V XB=V XGEN=21 XGEN_B=16 XCS=1.0 XSIMS=256 XSEED=2026120603 ./launch_scratch_VA.sh xmatch  # 256 sims
 ```
 
-Both run `scripts/arena_standard.py --mode matched_sims --search-shape training --games 400` with the same openings,
-`--draw-rule threefold --temperature 0.1`, `c_scale=1.0,c_visit=50,topk=16,policy_temp=1.0,repetition_draw=in_tree_twofold`
-on both seats, `--no-gumbel-noise --compile off`, the production Syzygy pair and seed `2026120602`. The xmatch runs at
-arm K's pin and the loop's match at arm V's pin. Their arena code is byte-identical (arm V's record, Code). The driver
-reads the 256-sim record only if it is one complete record with V21's sealed sha as candidate, V16's as reference, and
-256 sims.
+All run `scripts/arena_standard.py --mode matched_sims --search-shape training --games 400` with
+`--draw-rule threefold --temperature 0.1`,
+`c_scale=1.0,c_visit=50,topk=16,policy_temp=1.0,repetition_draw=in_tree_twofold` on both seats,
+`--no-gumbel-noise --compile off` and the production Syzygy pair.
+- **Pins**: the xmatches run at arm K's pin and the loop's match at arm V's pin. Their arena code is byte-identical
+  (arm V's record, Code). Block 2 goes through `launch_scratch_VA.sh` only because its xmatch takes `XSEED`. With ARM
+  unset it plays V's raw nets.
+- **Pooling**: the two banked records' pentanomial pair counts are summed. The Elo and interval are computed from the
+  summed counts with the arena's own arithmetic, never by averaging two Elo numbers.
+- **Mechanics**: `blocks_rule.py` (bank, standard library only) holds both rules and the pooling. It refuses to read
+  anything but a pooled 800-game line, so a single block cannot decide. It re-derives each block's Elo from its
+  pentanomial and refuses a record whose own numbers disagree. All 71 finished match records in the bank's `run_V`,
+  `run_x_V_K`, `run_S` and `run_K` reproduce. Each block must be one complete record with V21's sealed sha as
+  candidate, V16's as reference, the stated sims and seed.
+- **Block 1's reading is reported beside the pooled one as descriptive and decides nothing.** There is no conditional
+  look and no third block. The generation-by-generation steps stay 400-game descriptive readings.
 
-### Pre-committed rule
+**Why one fixed sample.** An earlier draft played block 2 only when block 1 was NOT RESOLVED. A conditional second
+look read with ordinary fixed-sample 95 % intervals does not keep their nominal coverage (`docs/eval_protocol.md`
+distinguishes fixed-N intervals from sequentially valid bounds), and pre-registering the trigger does not fix that.
+With one fixed final sample, the fixed-N interval is the right one.
 
-One word, from the two banked finals, in this order of precedence:
+### Pre-committed rule (on the pooled 800 games per depth)
+
+One word, in this order of precedence:
 
 1. **REGRESSED**: UB95 < 0 at **either** sim count.
 2. **STILL IMPROVING**: LB95 > 0 at **both** sim counts.
-3. **PLATEAU**: UB95 < +50 at **both** sim counts (the block supports under 10 Elo per generation at both depths).
+3. **PLATEAU**: UB95 < +40 at **both** sim counts (the block supports under 8 Elo per generation at both depths).
 4. **NOT RESOLVED**: anything else.
 
 A `null` (saturated) bound reads as ±∞.
 
-| V21 − V16 at 100 sims | V21 − V16 at 256 sims | Verdict |
+| V21 − V16 at 100 sims (pooled) | V21 − V16 at 256 sims (pooled) | Verdict |
 |---|---|---|
 | LB95 > 0 | LB95 > 0 | STILL IMPROVING |
-| UB95 < +50 (and ≥ 0) | UB95 < +50 (and ≥ 0) | PLATEAU |
+| UB95 < +40 (and ≥ 0) | UB95 < +40 (and ≥ 0) | PLATEAU |
 | UB95 < 0 | any | REGRESSED |
 | any | UB95 < 0 | REGRESSED |
 | any other pair (for example improving at one depth only) | | NOT RESOLVED; both readings are reported as they stand |
 
-**Why +50, not +30.** At 400 games a match near zero resolves about ±34 Elo (V's own 100-sim steps 12–16:
-half-widths 32–35; K16 − K11 at 256 sims: ±35). So LB95 > 0 needs an estimate above about +34, and UB95 < +30 would need one
-below about −4. With +30, PLATEAU could fire only on a negative point estimate at both depths, so it could not tell a
-plateau from a slip. +50 is the K extension's threshold: PLATEAU then needs both estimates below about +16. That keeps
-the two arms' extension words comparable. The match cannot resolve a real gain under about 7 Elo per generation (under
-about 34 over the block). Such a gain reads PLATEAU or NOT RESOLVED. The two clauses cannot both hold (they would need
-an interval narrower than 50).
-
-**Registered second block (decided before launch).** If the first reading (400 games per depth) is **NOT
-RESOLVED**, the driver plays a second 400-game block at **each** depth: the same nets, sims, openings book and opening
-plies, and search, with seed **2026120603** (which also draws its own seeded opening sample from the EVAL book). It
-then reads the **pooled 800 games** per depth **once**, by the same rule. There is no third block.
-- **Pooling**: the two banked records' pentanomial pair counts are summed. The pooled Elo and interval are computed
-  from the summed counts with the arena's own arithmetic, never by averaging two Elo numbers.
-- **Resolution**: about ±34 at 400 games, about ±24 at 800.
-- **Cost**: ≈ 10 minutes (one 100-sim and one 256-sim match).
-- **Block 1 is final otherwise**: a STILL IMPROVING, PLATEAU or REGRESSED first reading ends the rule, and no second
-  block is played.
-- **Reporting**: the first-block reading is always reported beside the pooled one.
-- **Mechanics**: `blocks_rule.py` (bank, standard library only) holds the rule, the trigger and the pooling. It
-  re-derives each block's Elo from its pentanomial and refuses a record whose own numbers disagree. All 71 finished
-  match records in the bank's `run_V`, `run_x_V_K`, `run_S` and `run_K` reproduce. The second blocks are played by
-  `launch_scratch_VA.sh xmatch` with `XSEED=2026120603`. With ARM unset, its arena runs at arm K's pin, byte-identical
-  to arm V's, and plays V's raw nets.
+**Why +40.** At 800 games a match near zero resolves about ±24 Elo (400 games: about ±34;
+±34/√2 ≈ ±24). So STILL IMPROVING needs both estimates above about +24.
+- Keeping the K extension's +50 at ±24 would make PLATEAU fire on estimates up to about +26. That is above the +24
+  that STILL IMPROVING needs, so a block that most likely improved could read PLATEAU.
+- +30 would need estimates below about +6.
+- **+40 keeps the K extension's point-estimate cut-off.** There, +50 at ±34 meant estimates below about +16. Here,
+  +40 at ±24 means estimates below about +16 too, so the two extension words still mean the same thing about the
+  estimate.
+- The NOT RESOLVED band between the clauses is then estimates of about +16 to +24, or a split between the depths.
+- The two clauses cannot both hold: that would need an interval narrower than 40, and it is about 48.
+- The sample cannot resolve a real gain under about 5 Elo per generation (under about 24 over the block).
 
 **Stopping**: none. The extension runs to generation 21 unless a stage fails or a validity check fails.
 
@@ -126,7 +134,7 @@ then reads the **pooled 800 games** per depth **once**, by the same rule. There 
 
 ### Reported with the verdict (none enters the rule)
 
-- The first-block reading at each depth, beside the pooled reading when the second block was played.
+- Block 1's reading at each depth (400 games, descriptive), beside the deciding pooled reading.
 - Every step 17–21 at 100 sims (`vs_prev_s100`), and the count with UB95 < 0 (V had one in 12–16).
 - **V21 − K14 at 256 sims**:
   `env -u ARM XA=V XB=K XGEN=21 XGEN_B=14 XCS=1.0 XSIMS=256 ./launch_scratch_V.sh xmatch`. K14 is K's best measured net
@@ -266,19 +274,18 @@ sealed `model_avg` sha as candidate and V21's raw `model.pt` sha as reference, w
 - **SUCCESS**: VA21 is stronger at both depths.
 - None of the three says anything about training **from** the average.
 
-**Minimum resolvable effect and the registered second block (decided before launch).** At 400 games per depth the
-interval is about ±34. So SUCCESS needs a point estimate above about +34 at both depths, and a true gain of +20 at
-both depths reads NOT RESOLVED most of the time.
-- **Trigger**: the first reading is **NOT RESOLVED with BOTH point estimates > 0**. The driver then plays a second
-  400-game block at each depth: the same nets, sims, openings book and opening plies, and search, with seed
-  **2026120603**. It reads the **pooled 800 games** per depth **once**, by the same rule (about ±24). There is no third
-  block.
-- **Pooling**: summed pentanomial pair counts, read with the arena's arithmetic (`blocks_rule.py`, as in Part 1).
-- **Block 1 is final otherwise**: a first-block SUCCESS or HARM is final, and so is a NOT RESOLVED with a point
-  estimate ≤ 0 at either depth. No second block is played.
-- **Reporting**: the first-block reading is always reported beside the pooled one.
-- **Cost**: ≈ 10 minutes.
-- **Floor**: even after the second block, a gain under about +24 at either depth is outside what this arm can show.
+**One fixed final sample, as in Part 1.** Each depth's deciding reading is the pooled 800 games: block 1 (seed
+2026120602) and block 2 (seed 2026120603), **always both played**, same nets, sims, openings book and plies, and
+search.
+- **Pooling and refusals**: summed pentanomial pair counts, read once by the rule with the arena's arithmetic.
+  `blocks_rule.py` refuses any reading but the pooled one.
+- **Block 1** is reported beside the pooled reading as descriptive and decides nothing. There is no conditional look
+  and no third block. VA's generation-by-generation steps and average-vs-raw matches stay 400-game descriptive
+  readings.
+- **Minimum resolvable effect**: about ±24 per depth at 800 games. SUCCESS needs a pooled estimate above about +24 at
+  both depths, and a gain under about +24 at either depth is outside what this arm can show.
+- **Thresholds**: they stay at 0 (LB95 > 0, UB95 < 0). The tighter interval makes both SUCCESS and HARM reachable at
+  smaller effects than at 400 games, symmetrically.
 
 **The control must exist.** `check_VA_ready.sh` refuses to start arm VA until the V extension has sealed generation 21
 and logged "V extension reached generation 21". VA cannot run without its control. Once it can, VA runs whatever word
@@ -355,8 +362,8 @@ minutes per generation, the 100-sim step match 3.5 minutes, the 256-sim match 6.
 
 | Run | Stages | ≈ GPU time |
 |---|---|---|
-| V extension | 5 generations × 12 min; generation 21 anchored matches 8.5 min; V21 − V16 at 100 sims 3.5 min; V21 − K14 at 256 sims 6.5 min; registered second block if due ≈ 10 min | **≈ 1.3 h** (+ 0.2 h) |
-| Arm VA | generation 17: train ≈ 1 min + step 3.5 + average-vs-raw 3.5; generations 18–21: 4 × (12 + 3.5) min; generation 21 anchored 8.5 min; VA21 − V21 at 100 and 256 sims 10 min; registered second block if due ≈ 10 min | **≈ 1.4 h** (+ 0.2 h) |
+| V extension | 5 generations × 12 min; generation 21 anchored matches 8.5 min; V21 − V16 at 100 sims 3.5 min; V21 − K14 at 256 sims 6.5 min; block 2 at 100 and 256 sims ≈ 10 min (always) | **≈ 1.5 h** |
+| Arm VA | generation 17: train ≈ 1 min + step 3.5 + average-vs-raw 3.5; generations 18–21: 4 × (12 + 3.5) min; generation 21 anchored 8.5 min; VA21 − V21 blocks 1 and 2 at 100 and 256 sims ≈ 20 min (always) | **≈ 1.6 h** |
 
 Collection is in its fast state (≈ 40,000 games per hour at generation 16). In the starved state it would be about
 three times slower.
@@ -383,26 +390,29 @@ three times slower.
 - **V21 − V16 at 100 sims is an xmatch at arm K's pin; at 256 sims it is the loop's match at arm V's pin.** The arena
   code is byte-identical.
 - **K14 is from a run with side jobs in its stage gaps** (arm V's record). They cost time, not data.
-- The plateau threshold cannot resolve a gain under about 7 Elo per generation (Part 1).
+- The deciding sample cannot resolve a gain under about 5 Elo per generation, about 24 over the block (Part 1).
 
 ## Launch note
 
 Not launched. Evidence for the checks above is in the bank's `dryrun_VA/` (SHA256SUMS):
 - smoke logs at both pins;
 - the preparation dry run and its wrong-pin mutant;
-- `rule_test2/`: 30 cases of `blocks_rule.py`, covering pooling, refusals, both rules and both second-block triggers.
-  All 12 mutants are caught: pooling one block only, no seed check, no same-match check, the VA trigger ignoring the
-  sign or needing it at one depth only, the extension trigger never firing, extending after a final word, PLATEAU or
-  SUCCESS at one depth only, a null bound read as 0, no recompute check, sims unchecked;
-- `driver_stub/`: both drivers' deciding sections run on a stub bank. VA: SUCCESS, NOT RESOLVED with both estimates > 0
-  (second block played, pooled), NOT RESOLVED with a negative estimate (final), HARM. Extension: NOT RESOLVED (second
-  block), STILL IMPROVING, PLATEAU, REGRESSED. Two driver mutants are caught: the VA trigger without the sign
-  condition plays the second block on scenario C2, and pooling block 1 with itself is refused INVALID;
+- `rule_test3/`: 27 cases of `blocks_rule.py` (registered rule). They cover pooling (the seed pair, order and
+  same-match checks), single-block lines refused, both rules on pooled readings, and the +40 boundary. All 11 mutants
+  are caught: deciding on block 1, PLATEAU at +50, PLATEAU or SUCCESS at one depth only, HARM needing both depths,
+  pooling one block only, any seed pair, no same-match check, a null bound read as 0, no recompute check, sims
+  unchecked;
+- `driver_stub3/`: both drivers' deciding sections run on a stub bank; both always play 4 matches.
+  - Scenarios: block 1 SUCCESS but pooled NOT RESOLVED (VA reads NOT RESOLVED); block 1 NOT RESOLVED but pooled
+    SUCCESS; pooled HARM; block 1 STILL IMPROVING but pooled PLATEAU (the extension reads PLATEAU); pooled PLATEAU.
+  - The "decide on block 1" driver mutant reads UNREADABLE. Combined with the parser guard removed, it reads SUCCESS /
+    STILL IMPROVING against the registered NOT RESOLVED / PLATEAU. It fails both ways;
+- `rule_test2/`, `driver_stub/`: the superseded conditional-second-block rule (kept, labelled in `README.txt`);
 - `sinv_test/`: the arm S INVALID refusal.
 
 Bank files:
 - Part 1: `run_Vext.sh`, `check_Vext_ready.sh`;
 - Part 2: `prepare_run_VA.sh`, `launch_scratch_VA.sh`, `run_VA.sh`, `check_VA_ready.sh`, `check_VA_raw17.py`;
-- both: `blocks_rule.py`. Both readiness checks pin its sha256, and that of `launch_scratch_VA.sh`. The coordinator starts `run_Vext.sh` after arm S,
+- both: `blocks_rule.py`. Both readiness checks pin its sha256 (`52f2ba61…`), and that of `launch_scratch_VA.sh`. The coordinator starts `run_Vext.sh` after arm S,
 then `prepare_run_VA.sh` and `run_VA.sh` after the V extension. The launch note will state the start times, the S
 gate reading used, and any departure.
