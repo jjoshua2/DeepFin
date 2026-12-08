@@ -82,6 +82,7 @@ from chess_anti_engine.selfplay.state import (
     _NetRecord,
 )
 from chess_anti_engine.selfplay.config import GameConfig, SearchConfig
+from chess_anti_engine.selfplay.resign import ResignTracker, resign_config_from_game
 from chess_anti_engine.selfplay.temperature import temperature_for_ply
 from chess_anti_engine.stockfish.wdl import (
     SEARCH_WDL_DRAW_MODES,
@@ -1451,6 +1452,13 @@ def run_network_turn(state: SelfplayState, net_idxs: list[int], *,
         for i in net_idxs:
             state.consume_forced_entry(i)
 
+    resign = getattr(state, "resign", None)  # absent from lightweight state doubles
+    # (side to move is white, board ply) of each searched position, read BEFORE
+    # the appends below push the played move.
+    resign_pre_move = (
+        [(bool(state.cboards[idx].turn), int(state.cboards[idx].ply)) for idx in net_idxs]
+        if resign is not None else None
+    )
     records_before = (
         [len(state.samples_per_game[idx]) for idx in net_idxs]
         if record_root_stats else None
@@ -1481,6 +1489,46 @@ def run_network_turn(state: SelfplayState, net_idxs: list[int], *,
     if records_before is not None:
         budgets = [full_sims if bool(f) else fast_sims for f in is_full_py]
         _attach_root_stats(state, net_idxs, records_before, root_stats_list, actions, budgets)
+    if resign is not None:
+        assert resign_pre_move is not None
+        _observe_resign(state, resign, net_idxs, values_list, is_full_py, resign_pre_move)
+
+
+def _in_tablebase_reach(state: SelfplayState, idx: int) -> bool:
+    """True when slot ``idx``'s current position is one the game's tablebase
+    route can end (strict route, or adjudication rolled on for this game): at
+    most the probe's men and no castling rights. Such games never resign."""
+    probe = state.tb_probe
+    if probe is None:
+        return False
+    if getattr(state, "strict_tb", None) is None and not (
+            bool(state.game.syzygy_adjudicate) and bool(state.tb_adj_roll_arr[idx])):
+        return False
+    cb = state.cboards[idx]
+    occ = int(cb.occ_white) | int(cb.occ_black)
+    return occ.bit_count() <= int(probe.max_pieces) and int(cb.castling) == 0
+
+
+def _observe_resign(
+    state: SelfplayState, resign: ResignTracker, net_idxs: list[int], values_list: list[float | None],
+    is_full_py: list[bool], pre_move: list[tuple[bool, int]],
+) -> None:
+    """Account this turn's searched plies for resignation (selfplay/resign.py)
+    and end every game that resigns now. A game the move just ended is skipped."""
+    if resign_config_from_game(state.game) != resign.config:
+        raise ValueError("resign settings changed inside a play_batch call; they are fixed per call")
+    for j, idx in enumerate(net_idxs):
+        if state.done_arr[idx]:
+            continue
+        white, ply = pre_move[j]
+        if not bool(is_full_py[j]) or values_list[j] is None:
+            continue  # fast or unsearched ply: neither counts nor resets (resign.py)
+        if resign.observe(
+            idx, white=white, ply=ply, plies_played=ply - int(state.starting_ply_arr[idx]),
+            value=values_list[j], full=True,
+            tablebase_reach=lambda idx=idx: _in_tablebase_reach(state, idx),
+        ):
+            state.done_arr[idx] = 1
 
 
 def _attach_root_stats(

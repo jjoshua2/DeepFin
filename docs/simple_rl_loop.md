@@ -255,6 +255,7 @@ refuses to run rather than pass.
 | Presentations | 1 per row (2 = cap) | the owner's standing default: shuffled exact-once, at most two deliberate presentations of any row |
 | Loss | policy on the stored target + WDL on the game outcome | `--w-wdl 0` for policy only, `--value-search-weight` to mix in the stored search value |
 | Auxiliary heads, SF targets | off | nothing trains on Stockfish |
+| Resign | off (`--resign-threshold`) | see Resign below; any use is registered by an experiment record |
 
 Stored target knobs (`--c-scale`, `--c-visit`, `--no-target-q-rescale`,
 `--policy-temp`, `--topk`) each change the stored target on the compiled search
@@ -333,6 +334,51 @@ drawing move) carries NO statistics, never stale ones; `stats.json` counts them
 (`rows_without_root_stats`) and their value target falls back as described under
 Training details. Rows whose target was replaced by the tablebase policy are
 flagged in the row sidecar (`tb_policy_override`).
+
+## Resign (`--resign-threshold`)
+
+Default off. The earlier distributed loop never ended a game early: its only
+"resign" is the KataGo-style SOFT resign (`network_turn._compute_resign_weights`,
+raw net win probability below 0.05 for 5 plies scales the row's sample weight;
+the game plays on). This is lc0's hard resign with its playthrough measurement
+(`chess_anti_engine/selfplay/resign.py`):
+
+- **Value**: the root value the search returns, from the side to move's view, on
+  the W - L scale: the survivor's completed Q (`root_survivor_q`), else the raw
+  net value, and the root-node Q on a proven loss.
+- **Counted plies**: full-search plies only. With `--full-prob < 1` a fast ply
+  neither counts toward `--resign-consecutive` nor resets it, and neither does a
+  single-legal-move ply. At full fraction f a side needs about N/f of its own
+  moves to reach N counted plies, so resigns come later and save fewer plies.
+- **Trigger**: N consecutive counted plies of one side at or below the threshold,
+  at least `--resign-min-ply` plies after the start, and the position after the
+  move outside tablebase reach (the strict route ends or labels those games).
+- **Effect**: the trigger ply's row is kept and its move played; the game ends a
+  loss for that side (`resolution: "resign"` in games.jsonl, plus a `resign` entry
+  with the ply, plies played, value, side). Every row of the game is labelled with
+  that result.
+- **Playthrough**: `--resign-playthrough` (default 0.1) of the games that meet the
+  condition play on to their real end, rolled per game from (process seed, dole
+  index), never from the game's move stream: resign on does not change any game
+  before its resign point, and a resumed collect replays the same decisions. A
+  played-out game's `resign.wrong` says whether resigning would have been wrong
+  (the side did not lose; an unresolved game counts as wrong). 1.0 measures
+  without ever resigning.
+- **Stats**: `stats.json` `resign` holds the resigned share, played-out count,
+  false-resign rate and its Wilson 95% interval, and a plies-saved estimate
+  (resigned games times the mean plies the played-out triggered games went on);
+  `warning` (also printed) is set when the interval's upper bound exceeds
+  `--resign-false-max` (default 0.05). Each process record also reports the rule
+  its play_batch state held (`resign.tracker_config`).
+- **Fixed per run**: the threshold is pinned in run_config.json and not
+  re-calibrated between generations (the old loop had no calibration to port).
+
+What resigning does to the data: lost positions late in a game are cut, so the
+window holds fewer late rows of decided games (the losing side's and the
+winning side's alike); the value label of the rows that remain is the same result the
+game would most likely have reached. The played-out games keep that tail in the
+data at the playthrough share and are the only measurement of how often the rule
+was wrong.
 
 ## Collect evaluator: one fast path
 

@@ -43,6 +43,7 @@ from chess_anti_engine.stockfish.pool import StockfishPool
 from chess_anti_engine.stockfish.uci import StockfishUCI
 from chess_anti_engine.tablebase import SyzygyProbe
 from chess_anti_engine.selfplay.strict_tb import StrictSelfplayTablebase, TablebaseWitness
+from chess_anti_engine.selfplay.resign import ResignTracker, resign_config_from_game
 
 if TYPE_CHECKING:
     import torch
@@ -947,6 +948,10 @@ class SelfplayState:
     # refilled, so the in-flight games finish and the call returns early with
     # fewer than ``target`` games. A game's inclusion is fixed when it is dealt.
     deal_fn: Callable[[], bool] | None = None
+    # Calibrated hard resign (opt-in, ``GameConfig.resign_threshold``; needs the
+    # per-game streams above): per-slot streaks, playthrough rolls and triggers.
+    # None = off, and nothing reads or draws anything for it.
+    resign: ResignTracker | None = None
 
     # ── Control counters (mutated by recycle_slot / main loop) ───────────────
     games_started: int = 0
@@ -1023,6 +1028,13 @@ class SelfplayState:
                 fen_dole_queue=fen_dole_queue, fen_sf_refute_queue=fen_sf_refute_queue,
                 doled_game_indices=doled_game_indices,
             )
+        resign_cfg = resign_config_from_game(game)
+        if resign_cfg is not None and game_rng_base is None:
+            # The playthrough roll is keyed by (game_rng_base, dole index), so a
+            # resumed call replays the same decisions; without the key it would
+            # depend on arrival order. Refused rather than resigning unkeyed.
+            raise ValueError("resign_threshold needs per-game RNG streams (game_rng_base): the playthrough roll "
+                             "is keyed by each game's doled index")
 
         # Roll the selfplay/curriculum type FIRST so fenlist seeding can be gated on
         # it: with opening_fen_selfplay_only, curriculum slots never draw a seed, so
@@ -1163,6 +1175,8 @@ class SelfplayState:
                 game_journal=game_journal,
                 forced_prefixes=_index_forced_prefixes(forced_prefixes),
                 deal_fn=deal_fn,
+                resign=None if resign_cfg is None or game_rng_base is None else ResignTracker(
+                    config=resign_cfg, batch_size=batch_size, game_rng_base=int(game_rng_base)),
             )
             for i, doled in enumerate(doled_before):
                 if out.game_rng_base is not None:
@@ -1207,6 +1221,8 @@ class SelfplayState:
             np.random.SeedSequence(int(self.game_rng_base), spawn_key=(index,)))
         col = _fenlist_net_color(self.opening_source_arr[i], self.boards[i], self.opening)
         self.net_color_arr[i] = (1 if index % 2 == 0 else 0) if col is None else col
+        if self.resign is not None:
+            self.resign.start_game(i, index)
 
     def forced_entry(self, i: int) -> dict[str, Any] | None:
         """The journaled entry for slot ``i``'s current ply, if its game is being

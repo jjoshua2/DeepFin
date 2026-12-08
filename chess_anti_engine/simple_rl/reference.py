@@ -41,7 +41,9 @@ from chess_anti_engine.simple_rl.common import (
 # deliberately NOT exempt: the same --seed also draws the train phase's batch
 # plan, so arms with another seed would silently see other sample orders.
 EXECUTION_ONLY_SETTINGS = frozenset({"device", "collect_devices", "eval_max_batch", "eval_chunk_rows",
-                                     "dup_sketch_budget", "exact_repeat_vs_previous"})
+                                     "dup_sketch_budget", "exact_repeat_vs_previous",
+                                     # Sets only the stats.json false-resign WARNING; no game changes.
+                                     "resign_false_max"})
 
 
 def source_collect_dir(source_run_dir: Path, generation: int) -> Path:
@@ -55,7 +57,10 @@ SETTINGS_ADDED_SINCE = {"collect_procs": 1,
                         "repetition_draw": "any_twofold",
                         # #1582: before the key the completed-Q spread epsilon was the fixed 1e-8
                         # (mcts/gumbel.py: "1e-8 is the legacy epsilon (bit-identical)").
-                        "q_spread_floor": 1e-8}
+                        "q_spread_floor": 1e-8,
+                        # Before the keys no collect resigned (selfplay/resign.py).
+                        "resign_threshold": None, "resign_consecutive": 1, "resign_min_ply": 0,
+                        "resign_playthrough": 0.1}
 
 
 def settings_diff(source_manifest: dict[str, Any], settings: Any) -> dict[str, Any]:

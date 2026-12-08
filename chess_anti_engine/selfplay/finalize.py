@@ -1350,7 +1350,16 @@ def _resolve_terminal_result(
     state: SelfplayState, i: int,
 ) -> tuple[str, bool, bool, StockfishResult | None]:
     """Resolve the game's terminal result. Returns (result, was_adjudicated,
-    was_tb_adjudicated, sf_res). Updates per-bucket counters in state.stats."""
+    was_tb_adjudicated, sf_res). Updates per-bucket counters in state.stats.
+
+    A resigned game (selfplay/resign.py) is a loss for the side that resigned,
+    on either route: the board has no result, and the strict route's resolve
+    would censor it as unresolved, so neither is asked."""
+    resign = getattr(state, "resign", None)
+    if resign is not None and resign.resigned[i]:
+        trigger = resign.trigger[i]
+        assert trigger is not None
+        return trigger.result, False, False, None
     strict_tb = getattr(state, "strict_tb", None)
     if strict_tb is not None:
         witness = strict_tb.resolve(
@@ -1685,6 +1694,9 @@ def finalize_game(
                 total_plies=game_plies, retained_samples=0, native_result=str(cb.result()),
                 tablebase_witness=state.strict_tb_witnesses[i],
                 syzygy_outcome_mode=_outcome_rule(state),
+                # A played-out game that ends unresolved still carries its trigger:
+                # it counts toward the false-resign rate (the side did not lose).
+                resign=None if (tracker := getattr(state, "resign", None)) is None else tracker.trigger[i],
             ))
         return
     _log_terminal_anomalies(
@@ -1762,7 +1774,10 @@ def finalize_game(
     if on_game_provenance is not None:
         assert game_start is not None
         resolution: TerminalResolution
-        if was_tb_adjudicated:
+        resign = getattr(state, "resign", None)
+        if resign is not None and resign.resigned[i]:
+            resolution = "resign"
+        elif was_tb_adjudicated:
             resolution = "tablebase_adjudication"
         elif not was_adjudicated:
             resolution = "natural"
@@ -1806,6 +1821,7 @@ def finalize_game(
             tablebase_rescore_fen=None if rescore_decision is None else rescore_decision.fen,
             tablebase_rescore_tables=None if rescore_decision is None else rule_aware_rescore_path(state.game),
             syzygy_outcome_mode=_outcome_rule(state),
+            resign=None if resign is None else resign.trigger[i],
         )
 
     if on_game_complete is not None:
