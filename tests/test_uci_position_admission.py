@@ -42,7 +42,7 @@ _CASTLING_ORDER = "castling field must be '-' or a subsequence of 'KQkq' in that
 # FENs python-chess read loosely that admission now refuses, naming the
 # reason, instead of answering for a position the GUI may not have meant:
 # python-chess took `+1` as 1, `1_0` as 10, `\u0663` (ARABIC-INDIC THREE) as 3,
-# `QK` and `KK` as K(Q), `HK` as K, an `A` with no rook on a1 or a `Bb` as
+# `QK` and `KK` as K(Q), `HK` as K, a `Bb` (inner rooks: Chess960) as
 # nothing, and the KELVIN SIGN as a king.
 _REFUSED_BY_DESIGN = {
     "4k3/8/8/8/8/8/8/4K2R w K - +1 1": "halfmove clock must be a non-negative decimal integer, got '+1'",
@@ -51,18 +51,21 @@ _REFUSED_BY_DESIGN = {
     "r3k2r/8/8/8/8/8/8/R3K2R w QK - 0 1": _CASTLING_ORDER,
     "r3k2r/8/8/8/8/8/8/R3K2R w KK - 0 1": _CASTLING_ORDER,
     "r3k2r/8/8/8/8/8/8/R3K2R w HK - 0 1": _SHREDDER_HINT,
-    "r3k2r/8/8/8/8/8/8/1R2K2R w HAha - 0 1": _SHREDDER_HINT,
     "r3k2r/8/8/8/8/8/8/R3K2R w Bb - 0 1": _SHREDDER_HINT,
     "4k3/8/8/8/8/8/8/4K~2R w K - 0 1": "'~' is not a piece letter",
     "r3k2r/8/8/8/8/8/8/R3\u212a2R w - - 0 1": "is not a piece letter",
 }
 
-# Shredder letters naming the standard rooks: played as KQkq (the root FEN
-# the tree and planes rebuild from carries KQkq, and a note says so).
+# Shredder letters for the a/h files: read as KQkq letters (a note says so),
+# then a right whose rook or king has left is dropped with the same note as a
+# stale KQkq right, as main did. A VALID root's FEN carries the KQkq field.
 _SHREDDER_NORMALISED = {
     "r3k2r/8/8/8/8/8/8/R3K2R w HAha - 0 1": "KQkq",
     "r3k2r/8/8/8/8/8/8/R3K2R w AHah - 0 1": "KQkq",
     "r3k2r/8/8/8/8/8/8/R3K2R b Hk - 0 1": "Kk",
+    "r3k2r/8/8/8/8/8/8/1R2K2R w HAha - 0 1": "KQkq",
+    "1r2k2r/8/8/8/8/8/8/R3K2R w HAha - 0 1": "KQkq",
+    "r3k2r/8/8/8/8/8/8/1R2K2R w A - 0 1": "Q",
 }
 
 # `Position.status()` computes no check flag without exactly one king per side
@@ -119,7 +122,8 @@ def test_admission_matches_the_python_chess_engine_except_where_stated(before: d
     if fen in _SHREDDER_NORMALISED:
         fields = fen.split()
         field, fields[2] = fields[2], _SHREDDER_NORMALISED[fen]
-        expected["root_fen"] = " ".join(fields)
+        if before["root_fen"] == fen:  # a VALID root: main kept the sent FEN
+            expected["root_fen"] = " ".join(fields)
         notes = before["notes"]
         assert isinstance(notes, list)
         expected["notes"] = [f"normalised Shredder castling field {field} -> {fields[2]}", *notes]
@@ -435,7 +439,7 @@ def test_admission_answers_garbage_with_a_refusal_never_an_exception() -> None:
 
 
 def test_an_exception_during_an_extension_is_refused_and_leaves_the_pair_consistent(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture,
 ) -> None:
     """The reviewer's injection: one exception between the projection's push
     and the return. The command is refused (so a `go` answers 0000), the
@@ -460,6 +464,13 @@ def test_an_exception_during_an_extension_is_refused_and_leaves_the_pair_consist
     out = capsys.readouterr().out
     assert "position: rejected (internal error while validating it (RuntimeError: injected))" in out
     assert engine._position_error is not None
+    # Logged with its traceback, not only refused: a bug must not pass for a bad FEN.
+    records = [r for r in caplog.records if r.getMessage().startswith("position admission failed for ")]
+    assert len(records) == 1, caplog.records
+    assert records[0].levelname == "ERROR"
+    assert records[0].exc_info is not None
+    assert isinstance(records[0].exc_info[1], RuntimeError)
+    assert "injected" in str(records[0].exc_info[1])
     last = engine._last_validated
     assert last is not None
     assert [m.uci() for m in last.board.move_stack] == ["e2e4", "e7e5"]
@@ -505,3 +516,26 @@ def test_other_shredder_fields_stay_refused_naming_chess960(field: str) -> None:
     assert isinstance(v, str)
     assert v.startswith(f"FEN {fen!r}: castling field must be")
     assert v.endswith("Chess960 is not supported)")
+
+
+@pytest.mark.parametrize(("fen", "dropped"), [
+    ("1r2k2r/8/8/8/8/8/8/R3K2R w {} - 0 1", "KQk"),  # no rook on a8: q dropped
+    ("r3k2r/8/8/8/8/8/8/1R2K2R w {} - 0 1", "Kkq"),  # no rook on a1: Q dropped
+])
+def test_a_stale_right_reads_the_same_in_shredder_and_kqkq_letters(fen: str, dropped: str) -> None:
+    """Review round 2: `HAha` names the rights `KQkq` names, so a right whose
+    rook has left is dropped with a note in both spellings, as main did --
+    not refused in one and forgiven in the other."""
+    kqkq = Engine._validate_position(CmdPosition(fen=fen.format("KQkq"), moves=()))
+    shredder = Engine._validate_position(CmdPosition(fen=fen.format("HAha"), moves=()))
+    assert isinstance(kqkq, _ValidatedPosition)
+    assert isinstance(shredder, _ValidatedPosition)
+    assert kqkq.position.fen().split()[2] == shredder.position.fen().split()[2] == dropped
+    assert kqkq.root_fen == shredder.root_fen
+    assert shredder.notes == (
+        "normalised Shredder castling field HAha -> KQkq",
+        f"normalised castling rights HAha -> {dropped} (a right without its king/rook on the home square)",
+    )
+    assert kqkq.notes == (
+        f"normalised castling rights KQkq -> {dropped} (a right without its king/rook on the home square)",
+    )

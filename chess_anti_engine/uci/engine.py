@@ -589,43 +589,32 @@ def _castling_as_two_square_move(position: Position, uci: str) -> str:
     return uci
 
 
-# Shredder / X-FEN castling letters (the rook's file) that name the STANDARD
-# rooks, which python-chess accepted for a standard game: letter -> (KQkq
-# letter, the king's square, the rook's square, white?).
+# Shredder / X-FEN castling letters (the rook's file) for the STANDARD rooks'
+# files, which python-chess read as K / Q / k / q in a standard game.
 _CASTLING_FIELD_SHAPE = re.compile(r"[KQA-H]{0,2}[kqa-h]{0,2}")
-_SHREDDER_STANDARD = {
-    "H": ("K", 4, 7, True), "A": ("Q", 4, 0, True),
-    "h": ("k", 60, 63, False), "a": ("q", 60, 56, False),
-}
+_SHREDDER_STANDARD = {"H": "K", "A": "Q", "h": "k", "a": "q"}
 
 
 def _shredder_castling_as_kqkq(fen: str) -> tuple[str, str] | None:
     """(the FEN with its castling field in ``KQkq`` letters, the note) when
-    that field uses Shredder file letters for the standard rooks (``HAha``,
-    ``AHah``, ``Hk`` ...): each such letter's king on e1/e8 and rook on its
-    a/h corner, where the letter can mean nothing else (Chess960 is not
-    supported). None otherwise -- including any other file letter, a right
-    named twice, or a field python-chess did not read either (White's letters
-    must come first: ``hA`` was refused there too) -- and `from_fen` then
-    refuses the field, naming it."""
+    that field uses Shredder file letters for the a/h files (``HAha``,
+    ``AHah``, ``Hk`` ...): in a standard game they name exactly the rights
+    ``K`` / ``Q`` / ``k`` / ``q`` name, so they are read as those -- and a right
+    whose king or rook has left is then dropped with a note by the same
+    normalisation as a stale ``KQkq`` right. None otherwise, and `from_fen`
+    refuses the field, naming it: a B-G file letter (an inner rook, which only
+    Chess960 has), a right named twice, or a field python-chess did not read
+    either (White's letters must come first: ``hA`` was refused there too)."""
     fields = fen.split()
     if len(fields) < 3 or not any(ch in _SHREDDER_STANDARD for ch in fields[2]):
         return None
     field = fields[2]
     if _CASTLING_FIELD_SHAPE.fullmatch(field) is None:
         return None
-    try:
-        board = from_fen(" ".join([*fields[:2], "-", *fields[3:]]))
-    except FenError:
-        return None  # the FEN's own error is reported on the real parse
     letters: list[str] = []
     for ch in field:
         if ch in _SHREDDER_STANDARD:
-            standard, king_square, rook_square, white = _SHREDDER_STANDARD[ch]
-            king, rook = ("K", "R") if white else ("k", "r")
-            if board.piece_at(king_square) != king or board.piece_at(rook_square) != rook:
-                return None
-            letters.append(standard)
+            letters.append(_SHREDDER_STANDARD[ch])
         elif ch in "KQkq":
             letters.append(ch)
         else:
@@ -1555,6 +1544,8 @@ class Engine:
             # Refused like any other bad `position`, never left to `dispatch`'s
             # catch-all: that kept the previous position WITHOUT the refusal
             # flag, so the next `go` searched a board the GUI had replaced.
+            # Logged with its traceback: a bug here must not pass for a bad FEN.
+            _log.error("position admission failed for %r", cmd, exc_info=True)
             validated = f"internal error while validating it ({_one_line(exc)})"
         if isinstance(validated, str):
             self._position_error = validated
@@ -1724,7 +1715,7 @@ class Engine:
                 if status & Status.BAD_CASTLING_RIGHTS:
                     # The FEN's own field; `fen()` already prints the cleaned
                     # rights, which the re-parse below makes the stored ones.
-                    sent = fen_text.split()
+                    sent = cmd.fen.split()  # the field as the GUI sent it
                     before = sent[2] if len(sent) > 2 else "?"
                     notes.append(
                         f"normalised castling rights {before} -> {fields[2]} "
