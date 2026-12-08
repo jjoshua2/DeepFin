@@ -613,11 +613,22 @@ granularity from its verified shards:
     its verified prefix: damage is rare, and a short proof matters more than
     those GPU minutes). A WARNING names the file before any process starts.
   - A file or directory that exists but cannot be read (permissions, an I/O
-    error; `sha256_tree` walks with errors reported) is not damage: the collect refuses before any process starts, naming the file and
-    the errno, with nothing moved, deleted or replayed.
+    error; `sha256_tree` walks with errors reported) is not damage: the
+    collect refuses before any process starts, naming the file and the errno,
+    with nothing moved, deleted or replayed.
+  - One rule (`_read_damage`) classifies every failure at every read site:
+    if the exception or anything in its `__cause__` / `__context__` chain is
+    an `OSError` whose errno is not a missing path's (ENOENT, ENOTDIR,
+    EISDIR), the collect refuses. Anything else is damage: a missing path, an
+    errno-less `OSError`, invalid UTF-8, unparsable JSON, a missing field,
+    `EOFError`, a bad zip, any library error. This holds also when a library
+    re-raised a read error as its own `ValueError`. No read site keeps a
+    narrower `except` of its own.
 - Damage a resume cannot replay (an unparsable `plan.json`, or in an ordinary
   process an unparsable `resumes.json` or `drained.json`, or a complete journal
-  line that does not parse) is refused, naming the file and the command that
+  line that does not parse; also one that parses but lacks what its reader
+  takes: a plan that is not an object, a `drained.json` without `dealt`, a
+  journal entry without its game, ply and move) is refused, naming the file and the command that
   works, before any process starts: the collect stage with `--redo`, run by
   the same interpreter and script after a `cd` to the original working
   directory (so relative paths name the same files; a `run` is turned into
