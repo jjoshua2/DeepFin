@@ -13,12 +13,16 @@ From the parent record's Part 2 verdict (bank `rl-scratch-gumbel-20261206`, `run
 
 - **VA21 − V21, pooled 800 games per depth**: +109.5 [+85.2, +134.8] at 100 sims and +112.8 [+89.4, +137.2] at 256.
   Unlike V's own five generations (V21 − V16 +157.7 at 100 against +29.2 at 256), the averaging gain has no depth gap.
-- **Most of it is a one-time lift at generation 17.** VA's steps 17–21 (average(g) vs the previous playing net, 400
+- **At 100 sims most of the step chain is generation 17.** VA's steps 17–21 (average(g) vs the previous playing net, 400
   games, 100 sims): +137.0, +8.7, +5.2, +53.4, +5.2. After generation 17 they sum to about +72, with three of four
   not resolved from zero.
 - **The average beats its own raw final in every generation, by +47 to +140** (+139.0, +47.2, +128.0, +98.1,
-  +140.0; LB95 > 0 each time). Arm S's gap fell from a collapse-inflated +321 to +131–150; VA's stayed at about S's
-  later level.
+  +140.0; LB95 > 0 each time), **at 100 sims**. Arm S's gap fell from a collapse-inflated +321 to +131–150; VA's
+  stayed at about S's later level.
+- **At 256 sims the mechanism is different** (reported-only matches, one seed, generation 21): VA21's average − its
+  raw net is +4.3 [−28.3, +37.1], and VA21 raw − V21 raw is +80.4 [+47.5, +114.9] (−90.6 at 100). So at depth the
+  VA-over-V gain sits in the raw net trained on the average's games, and at 100 sims in playing the average. Average −
+  raw at 256 has been measured for no other generation; this extension adds it for 22–26 (reported only).
 - **The V extension's pace at 256 sims**: V21 − V16 +29.2 [+7.0, +51.6] over five generations, about **+6 Elo per
   generation**. The V extension read STILL IMPROVING on that.
 - No held-out loss separates VA21's average from V21 on V's own games (value NLL −0.000, policy CE +0.017); the
@@ -115,6 +119,14 @@ them after each generation and stops otherwise; the same checks `run_VA.sh` made
 
 - VA's steps 22–26 and average-vs-raw per generation (the loop's 400-game matches), the count of steps with UB95 < 0.
 - VA26 vs generation 1 at 100 sims (saturated last time).
+- **Played by the driver after the rule line** (the coordinator's addition, 2026-12-08; 400 games each, the loop's arena
+  at VA's pin, seed 2026120602, under `run_VAext_reported/`; each record is checked for its nets' sealed sha256 and its
+  sims, and a record that fails the check is logged as refused, not read):
+  - each generation's average − its own raw net at **256** sims, generations 22–26 (the loop plays this pair at 100
+    only; on VA21 it was +140.0 at 100 but +4.3 [−28.3, +37.1] at 256, parent record);
+  - VA26 raw − VA21 raw at 100 and at 256 sims: does the raw net that trains on the average's games keep improving?
+    On arm VA's own generation 21, the raw-vs-raw reading against V21 changed sign with depth (Part 2 verdict of the
+    parent record), so both depths are read.
 - The parent record's mechanism statistics for VA22–VA26, raw and average, on the same fixed board set and VA's own
   generation-26 held-out rows (CPU, banked scripts of `analysis_va_mech/`).
 
@@ -245,6 +257,7 @@ step match 2.6–2.9, average-vs-raw 2.5–2.8, launcher overhead about 40 s bet
 | Part | Stages | ≈ GPU time |
 |---|---|---|
 | VA extension | 5 generations × ≈ 15 min (collect + train, step, average-vs-raw, overhead); generation 26's anchored matches ≈ 8 min (`vs_back5_s256` = block 1 at 256, and vs generation 1); block 1 at 100 sims, block 2 at 100 and 256 ≈ 14 min | **≈ 1.6 h** |
+| Reported-only matches after the rule | average − raw at 256 for generations 22–26 (5 × ≈ 7 min); VA26 raw − VA21 raw at 100 and 256 (≈ 3 + 7 min) | **≈ 0.8 h** |
 | Window screen | 4 one-phase retrains ≈ 1.5–3 min each (the window-8 load is about 4× VA26's rows); 3 cells × (100-sim + 256-sim match) ≈ 3 × 9.7 min | **≈ 0.6 h** |
 
 The shadows also cost CPU time and disk before each retrain: a copy of `run_VA/loop` (≈ 11 GB at generation 26) per
@@ -257,6 +270,7 @@ copy. Host memory grows with the window: window 8 loads about 640,000 train rows
   (`arms.log` lines, `launch_VAext.out`, `launch_xVAext.out`, `arms_VAext.pid`). Arm VA's generations 0–21 and its
   verdict files do not change. Rollback = delete `run_VA/loop/gen_0022` … `gen_0026`, `run_VA/arenas/g0022*` …
   `g0026*` and `run_x_VA_VA/` (owner).
+- The reported-only matches write only `run_VAext_reported/` (new).
 - The window screen writes only `run_VAext_window/` (new). It can be deleted whole after the readout (owner); a
   partial shadow is moved aside, never deleted, by the driver.
 - `run_VA/loop/STOP` drains a running collect. `STOP_ALL` in the bank stops the driver between stages. Resume = rerun
@@ -294,6 +308,11 @@ Not launched. CPU dry runs, before the PR (scratch, not banked):
   `value_head_lr_mult` 0.25, `w_wdl` 0.25, and are recorded as exactly the four keys above. Refused, as expected:
   `--snapshot-updates` with replacement; `--window` without replacement; the window flags without
   `--allow-config-change`.
+- **Reported-only matches** on the same stub bank: seven matches (average − raw at 256 for generations 22–26, VA26 raw
+  − VA21 raw at 100 and 256) with the named nets and sims, each logged as a checked reading; with every match realised
+  at 100 sims (mutant, the failure the coordinator's own raw-vs-raw script had on its first 256-sim run), the six
+  256-sim records are logged as refused. With `WINDOW_SCREEN=0` the driver logs
+  the skip after those matches and prepares no shadow.
 - **Window section** on a stub bank (stub loop writing each cell's record from its flags, tiny torch checkpoints, the
   driver's own text): cells in order, control without config change and with snapshots, window cells with the four
   flags and `--allow-config-change`, two matches per window cell; logged views per pool row 1.008 / 1.008 / 0.504 /
@@ -303,4 +322,6 @@ Not launched. CPU dry runs, before the PR (scratch, not banked):
   or with a wrong update count or start sha: INVALID. **Control tensor check** (CPU torch): VA21 against itself, 278
   tensors equal for both files; VA21 against VA20 (mutant), 237 of 278 differ, refused.
 
-Bank files (new): `run_VAext.sh`, `check_VAext_ready.sh`.
+Bank files (new; written as new files, nothing existing edited): `run_VAext.sh` (sha256 `6b0be605…`) and
+`check_VAext_ready.sh` (sha256 `5a1a64bf…`, `REC_PR=1868`). Installed in the bank, the check refused on "PR 1868 not
+merged" and on a running bank script (another agent's `xraw_match.sh` matches), as it should.
