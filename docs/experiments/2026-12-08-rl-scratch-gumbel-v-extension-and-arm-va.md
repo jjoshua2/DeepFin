@@ -1,4 +1,4 @@
-# 2026-12-08: RL — arm V continued to generation 21 (the V extension), and arm VA: arm V forked at generation 16 with the weight average playing (registered; **not launched**)
+# 2026-12-08: RL — arm V continued to generation 21 (the V extension), and arm VA: arm V forked at generation 16 with the weight average playing (registered; V extension launched 2026-12-08 04:47, **READ: STILL IMPROVING** — +157.7 at 100 sims but only +29.2 at 256; arm VA not launched)
 
 Two runs registered in one record because the first is the second's control:
 
@@ -416,3 +416,195 @@ Bank files:
 - both: `blocks_rule.py`. Both readiness checks pin its sha256 (`52f2ba61…`), and that of `launch_scratch_VA.sh`. The coordinator starts `run_Vext.sh` after arm S,
 then `prepare_run_VA.sh` and `run_VA.sh` after the V extension. The launch note will state the start times, the S
 gate reading used, and any departure.
+
+## Verdict, Part 1 (2026-12-08): the V extension — **STILL IMPROVING** by the registered rule; the 256-sim gain is small
+
+Read from the bank `rl-scratch-gumbel-20261206`:
+- `arms.log`;
+- `run_V/arenas/`, `run_x_V_V/arenas/` and `run_x_V_K/arenas/`: every `results.jsonl` and `arena.log`;
+- `run_V/loop/gen_NNNN/{collect,train}/manifest.json`, `run_V/readout.json`, `run_V/timeline.txt`, `run_x_V_V/timeline.txt`,
+  `run_x_V_K/timeline.txt`, `run_V/loop/run_config.json`;
+- `blocks_rule.py`, whose sha256 `52f2ba61…` is unchanged from the registration.
+
+Times are local (UTC−5). Elo values are quoted as each arena printed them, rounded from the unrounded estimate.
+
+Every match below:
+- has 400 of 400 games and a `DONE` marker;
+- uses the EVAL book (`openings_sha256` `067675c2…`, 16 plies);
+- has candidate and reference sha256 equal to the sealed train manifests' `model.pt` (V21 and V16 in the deciding
+  blocks).
+
+The block seeds are 2026120602 (block 1) and 2026120603 (block 2). The pooled readings were recomputed with
+`blocks_rule.py pool` from the two banked records per depth, and they reproduce the driver's lines.
+
+### Rule and verdict
+
+| V21 − V16 | 100 sims | 256 sims |
+|---|---|---|
+| **pooled, 800 games (deciding)** | **+157.7 [+132.1, +184.9]** (pentanomial 196 / 19 / 142 / 15 / 28) | **+29.2 [+7.0, +51.6]** (92 / 34 / 189 / 19 / 66) |
+| block 1, seed 2026120602 (descriptive) | +173.9 [+136.9, +214.9] (104 / 11 / 65 / 6 / 14) | +31.4 [−0.4, +63.6] (47 / 18 / 93 / 8 / 34; the loop's `vs_back5_s256`) |
+| block 2, seed 2026120603 (descriptive) | +142.1 [+107.3, +179.7] (92 / 8 / 77 / 9 / 14) | +27.0 [−4.1, +58.5] (45 / 16 / 96 / 11 / 32) |
+
+The pooled LB95 is above 0 at both depths: **STILL IMPROVING**. `arms.log` 06:17:26 reads "V extension rule
+(mechanical: V21 - V16 at 100 and 256 sims, pooled 800 games per depth): STILL IMPROVING".
+- REGRESSED does not apply: neither UB95 is below 0.
+- PLATEAU is not reached: the 256-sim UB95 is +51.6, above the +40 line, and the 100-sim UB95 is far above it.
+
+**The headline caveat: the gain is 5.4 times larger at 100 sims than at 256** (+157.7 against +29.2). The registered
+word is earned at both depths, but at 256 sims it rests on a small gain:
+- +29 over five generations, about 6 Elo per generation;
+- its interval runs from +7 to +52, so it reaches only just above the plateau line.
+
+In this project, 64- and 100-sim gains have not been reliable predictors of deeper-search strength. The fast-volume G1
+record is an example: +19 at 64 sims, +1.5 at 256. "Still improving" here means a resolved but small gain at 256
+sims, not the 100-sim number.
+
+**Validity** (the driver's check after each generation, `arms.log` 05:55:44, "V extension validity through generation
+21"): generations 17–21 all ok. For each phase:
+- `value_head_lr` applied with mult 0.25. The realised step ratio was 0.25 to within 2e-10, and `steps_scaled` equals
+  the updates (314 / 308 / 298 / 307 / 315).
+- `realised_w_wdl` is 0.25. There is no `model_avg` output and no weight average.
+- Train and collect `git` are `c39ae7857`, clean.
+- Each collect played generation g−1's raw `model.pt`, and each train stage started from it. The collects are whole:
+  `timing_independent: true`, `procs_game_resumed: {}`.
+- `run_config.json` → `changes` lists exactly K's one change (`snapshot_updates`) and V's one change (`value_head_lr_mult`
+  and `w_wdl` 1.0 → 0.25).
+
+### Steps and reported readings
+
+| Gen | step (N vs N−1, 400 games, 100 sims) | train value loss | held-out value NLL before → after | gap (after − train) | held-out policy CE before → after | KL(target ‖ prior) | draw | collect s |
+|---|---|---|---|---|---|---|---|---|
+| 17 | +75.0 [+38.8, +112.8] | 0.621 | 0.634 → 0.625 | +0.004 | 2.010 → 1.985 | 1.77 | 0.083 | 371 |
+| 18 | +39.3 [+8.1, +71.0] | 0.622 | 0.653 → 0.648 | +0.026 | 1.850 → 1.796 | 1.61 | 0.082 | 344 |
+| 19 | −32.2 [−65.4, +0.3] | 0.620 | 0.633 → 0.626 | +0.006 | 1.824 → 1.771 | 1.61 | 0.072 | 338 |
+| 20 | +30.5 [+0.2, +61.2] | 0.620 | 0.605 → 0.607 | −0.014 | 1.884 → 1.850 | 1.61 | 0.090 | 360 |
+| 21 | +39.3 [+5.9, +73.4] | 0.628 | 0.606 → 0.610 | −0.018 | 1.781 → 1.768 | 1.55 | 0.084 | 368 |
+
+- No step 17–21 has UB95 < 0 (`arms.log` "V extension stability": 0 steps). V had one such step in 12–16. Step 19 is
+  the only negative point estimate.
+- **V21 − K14 at 256 sims (reported only): +120.1 [+86.7, +155.7]** (`run_x_V_K/arenas/g0021_V_vs_Kg14_cs1.0_s256`).
+  This is the first 256-sim comparison of V with a K net from before K's collapse.
+- V21 vs generation 1 at 100 sims: all 400 games won (saturated).
+- The probe's mean |ΔQ| per phase was 0.075–0.110, against 0.073–0.092 in generations 12–16. Snapshot (update 125) to
+  final held-out value NLL: −0.045, −0.009, −0.008, +0.013, −0.005; policy CE: −0.001, −0.029, −0.018, −0.018, −0.021.
+
+### GPU time
+
+Driver started 04:47:40. Generations 17–21 ran 04:48:22–05:55:44, and the matches ran to 06:17:26 (`run_V/timeline.txt`,
+`run_x_V_V/timeline.txt`, `run_x_V_K/timeline.txt`).
+
+| Component | seconds | hours |
+|---|---|---|
+| collect + train, generations 17–21 | 2,287 | 0.64 |
+| step matches (5 × 100 sims) | 816 | 0.23 |
+| generation 21's anchored matches (V21 − V16 at 256 = block 1; V21 vs generation 1) | 490 | 0.14 |
+| block 1 at 100 sims, block 2 at 100 and 256 sims, V21 − K14 at 256 | 1,138 | 0.32 |
+| launcher overhead (40–42 s between stages) | 613 | 0.17 |
+| **total, 04:48:22–06:17:26** | **5,344** | **1.48** |
+
+That is 0.64 h of generations and 0.68 h of matches, against the registered ≈ 1.5 h. No side job delayed a stage, and
+collection ran in the parallel state (338–371 s per collect).
+
+### Mechanism (reported, not ruled on)
+
+**Method.** CPU only, with game-clustered errors (ratio estimator of a row mean, G/(G−1) factor) and paired contrasts on
+the same rows. There are two board sets, never mixed:
+- **the fixed set** `analysis_collapse_g15/held_g15.npz`: K's 4,309 generation-15 held-out rows, 193 games, 1,349 rows
+  with ≥ 23 pieces. It uses the same script as the arm V and arm S records, so the tables join. The V12–V16, K11 and
+  K14 rows are the arrays banked with arm S's record (`analysis_arm_s_mech/`); V17–V21 are new.
+- **V's own generation-21 held-out rows**: 4,450 rows, 200 games, the loop's 5 % split. No V net trained on them.
+  Cross-check: V21 and V20 reproduce the train manifest's `heldout_after` (0.6102 / 1.7676) and `heldout_before`
+  (0.6056 / 1.7812).
+
+Banked in `analysis_vext_mech/` (`SHA256SUMS`):
+- scripts: `mech_S.py`, identical to arm S's; `mech_vset.py`; `contrast_V.py`;
+- per-row arrays, summaries and logs in `held15/` and `vset21/`;
+- `contrasts.json`.
+
+**(i) The value-bias statistic.** Q is mean side-to-move P(W) − P(L); CW is the confident-wrong share (max WDL
+probability ≥ 0.75 and the argmax is not the outcome). Fixed set; clustered SE in parentheses. The outcome mean on
+≥ 23 pieces is +0.007; K11 is the anchor.
+
+| Net | Q, ≥ 23 pieces | Q, all | CW, all | CW, ≥ 23 | value NLL | Q ≥ 23 vs K11 (z) | Q ≥ 23 step (z) |
+|---|---|---|---|---|---|---|---|
+| V12 | +0.011 (0.009) | +0.038 | 3.46 % | 0.82 % | 0.608 | −0.030 (−5.2) | — |
+| V13 | −0.014 (0.008) | +0.020 | 2.58 % | 0.74 % | 0.600 | −0.055 (−8.5) | −0.025 (−4.6) |
+| V14 | −0.028 (0.008) | −0.017 | 2.97 % | 0.89 % | 0.612 | −0.069 (−10.8) | −0.014 (−2.6) |
+| V15 | −0.014 (0.009) | −0.020 | 3.39 % | 1.26 % | 0.609 | −0.055 (−7.9) | +0.014 (+3.0) |
+| V16 | −0.108 (0.009) | −0.053 | 3.55 % | 1.41 % | 0.598 | −0.150 (−19.9) | −0.094 (−16.9) |
+| V17 | **+0.116 (0.009)** | +0.089 | 3.67 % | 1.78 % | 0.593 | +0.075 (+9.8) | **+0.224 (+40.5)** |
+| V18 | +0.015 (0.009) | +0.023 | 3.88 % | 1.19 % | 0.600 | −0.027 (−3.8) | −0.101 (−19.2) |
+| V19 | +0.079 (0.008) | +0.100 | 3.69 % | 1.85 % | 0.591 | +0.038 (+5.8) | +0.065 (+14.6) |
+| V20 | +0.050 (0.009) | +0.072 | 3.37 % | 1.26 % | 0.590 | +0.009 (+1.2) | −0.029 (−6.4) |
+| V21 | +0.005 (0.009) | +0.051 | 3.23 % | 0.96 % | 0.594 | −0.036 (−4.8) | −0.045 (−10.2) |
+
+For comparison: K15 (the collapse) −0.299 with CW ≥ 23 7.86 %; K19 +0.154 with 8.23 %.
+
+- **The pessimistic drift did not continue: it reversed in one generation.** V16's −0.108 became +0.116 at V17, a step
+  of +0.224 (z 40.5) and the largest Q move of V's run. Over 17–21 Q then moved in both directions: +0.015, +0.079,
+  +0.050, +0.005. V21 sits 0.036 below K11 (z −4.8) and at the outcome mean.
+- **Q swings more than in V12–V15.** Step moves were 0.03–0.22 in 16–21, against ≤ 0.03 before. So V's value bias now
+  oscillates, as K's did, but with smaller moves: K moved 0.22–0.42 in three of its four steps 16–19.
+- **The confident-wrong share did not rise.** Over 17–21 it stayed at 3.2–3.9 % on all rows and 0.96–1.85 % on ≥ 23
+  pieces, the same range as V12–V16. No step in 17–21 increased it by a resolved amount. The one resolved move is
+  V20 − V19 on ≥ 23 pieces (−0.59 pp, z −2.1), and it is a decrease. K's collapse and K19 had 7.9–8.2 %.
+- **The −32 step at 19 does not show the collapse signature.**
+  - V19's Q moved optimistic (+0.065 over V18), not pessimistic as at K15.
+  - Its CW on ≥ 23 pieces is 1.85 % (+0.67 pp over V18, z 1.9, not resolved).
+  - Its value NLL on the fixed set is 0.591, among V's lowest.
+  - On V's own generation-21 games, V19 has the highest value NLL of V16–V21 (0.6275, against 0.606–0.621). Its
+    difference from V16 is +0.007 (z 0.8), not resolved.
+  - The step itself is not resolved below zero (UB95 +0.3).
+
+**(ii) The depth gap: what the banked data can and cannot say.** V21 − V16 on V's own generation-21 held-out games,
+mean (z):
+
+| Contrast | value NLL | policy CE | Q, all |
+|---|---|---|---|
+| V21 − V16 | −0.010 (−1.3) | **−0.130 (−11.2)** | +0.091 (+20.2) |
+| V20 − V16 | −0.015 (−1.8) | −0.117 (−10.2) | +0.111 (+24.5) |
+| V16 − K11 (the previous block's anchor) | **−0.040 (−2.9)** | −0.140 (−10.8) | −0.117 (−18.1) |
+| V21 − K11 | −0.051 (−3.9) | −0.271 (−19.6) | −0.026 (−4.0) |
+
+On the fixed (K-era) set, V21 − V16 is: value NLL −0.005 (z −0.7), policy CE +0.057 (z +4.6).
+
+- **On V's own recent games, the policy improved over the block and the value did not measurably improve.**
+  - Policy CE fell 0.130 (z −11.2). Value NLL fell 0.010 (z −1.3, not resolved), and V20 and V21 are no better than
+    V17 and V18 (0.606–0.610).
+  - This pattern is what "helps a shallow search more" would predict: a sharper prior moves a 100-sim search further
+    than a 256-sim one, and a flat value head gives the deeper search little new to work with.
+- **The previous block was different.** From K11 to V16 on the same games, value NLL improved by a resolved −0.040
+  alongside a similar policy gain (−0.140). That block's 256-sim gain was large: V16 − K11 +278.6 [+235.0, +330.9].
+  K's own matching block, K16 − K11, was +46.3 at 256.
+- **What this cannot show.**
+  - That the flat value causes the small 256-sim gain. The two blocks differ in their reference (K11 against V16),
+    their generations and their games. V's generation-21 games are V20's, which favours V20 and V21 on both columns.
+  - Whether the policy CE gain is a better policy or closer agreement with V20's own search targets. On the K-era
+    boards the CE moved the other way (+0.057, z 4.6), which may be distribution shift.
+  - No 256-sim match isolates the value head. A cause would need, for example, V21's policy with V16's value head in a
+    256-sim match, and that has not been played.
+- **The depth pattern is not stable across this project's readings.** Arm V's own verdict had the opposite shape:
+  V16 − K16 +50.7 at 100 sims and +227.6 at 256. Neither reading predicts the other.
+
+**(iii) Train vs held-out value gap (memorisation watch).** Over generations 17–21 the gap (held-out NLL after minus
+phase-mean training value loss) was +0.004, +0.026, +0.006, −0.014, −0.018. In 12–16 it was −0.021 to +0.039. The
+training value loss stayed at 0.620–0.628, so the value head is not fitting its training rows better than new games.
+Arm K is the contrast: over the same generations its training value loss fell from 0.553 to 0.489, and its gap
+reached +0.118 at K19.
+
+### Caveats
+
+- **One seed of the loop.** The two match seeds share V21 and V16: they resample openings, not training.
+- **The 256-sim gain is small**: +29.2 over five generations, with UB95 +51.6 just above the +40 plateau line.
+- **100-sim gains have not predicted deeper-search strength in this project.** 64- and 100-sim gains have not been
+  reliable predictors (G1: +19 at 64 sims, +1.5 at 256), and arm V's own first block had the opposite depth shape.
+- **V21 − K14 (+120.1 at 256) uses a reference with its own history**: K14 preceded K's collapse, and it was played
+  with K's side jobs in its stage gaps (time, not data).
+
+### Next
+
+- **Arm VA** (V16 fork + `--weight-average tail`) is being prepared on the GPU. Its deciding matches are VA21 − V21 at
+  100 and 256 sims (Part 2).
+- Then the reported-only matches S19 − S16 (averages) and V19 − S19, each at 100 and 256 sims.
+- Not registered, named only: a 256-sim match that swaps value heads between V16 and V21. It would test whether the
+  flat value explains the depth gap.
