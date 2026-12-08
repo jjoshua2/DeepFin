@@ -44,6 +44,7 @@ import pytest
 from chess_anti_engine.encoding._lc0_ext import CBoard
 from chess_anti_engine.encoding.lc0 import LC0_FULL, encode_lc0_full
 from chess_anti_engine.moves import move_to_index
+from chess_anti_engine.position import Position, Status
 
 # encode_full plane 103 is the current-position repetition plane on the
 # production C path — the plane the training input actually carries.
@@ -1023,8 +1024,15 @@ def test_handle_position_actually_applies_the_king_guard(
     out = capsys.readouterr().out
     assert "info string position: rejected (" in out, f"{label}: {out!r}"
     assert "keeping the previous position" in out, f"{label}: {out!r}"
-    assert "king" in out, f"{label}: message does not name the condition: {out!r}"
+    if "~" in fen:
+        # Admission runs on `position.Position` (#1831 slice 2), which refuses
+        # python-chess's crazyhouse `~` promoted marker at parse, by design:
+        # the refusal names the marker rather than the king it hides.
+        assert "'~' is not a piece letter" in out, f"{label}: {out!r}"
+    else:
+        assert "king" in out, f"{label}: message does not name the condition: {out!r}"
     assert engine._board == chess.Board(), label
+    assert engine._position.fen() == chess.STARTING_FEN, label
     assert engine._position_error is not None, label
 
 
@@ -1135,7 +1143,8 @@ def test_move_loop_truncates_before_a_king_capture_reaches_the_board(capsys) -> 
     # Defence in depth: with the status check lifted, the move-loop guard
     # still stops the king capture.
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(chess.Board, "status", lambda _self: chess.STATUS_VALID)
+        # Admission reads `position.Position.status` (#1831 slice 2).
+        mp.setattr(Position, "status", lambda _self: Status.VALID)
         engine._handle_position(
             CmdPosition(fen=_KING_CAPTURE_FEN, moves=_KING_CAPTURE_MOVES),
         )
@@ -1397,7 +1406,8 @@ def test_move_loop_REJECTS_rather_than_skipping_the_offending_move(capsys) -> No
 
     engine = Engine(worker=MagicMock())
     with pytest.MonkeyPatch.context() as mp:  # reach the move-loop guard
-        mp.setattr(chess.Board, "status", lambda _self: chess.STATUS_VALID)
+        # Admission reads `position.Position.status` (#1831 slice 2).
+        mp.setattr(Position, "status", lambda _self: Status.VALID)
         engine._handle_position(
             CmdPosition(fen=_KING_CAPTURE_FEN, moves=("e1e8", "c2c3")),
         )

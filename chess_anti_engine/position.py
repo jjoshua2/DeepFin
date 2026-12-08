@@ -24,9 +24,9 @@ extension cache on (name, path) and hands back the cached contents, so the
 ``CBoard`` type is ONE object either way. (Were the paths to differ, the
 extension's init would run again; it is idempotent and the type is static,
 so even then there is one ``CBoard`` type.) The native symbols this module needs
-(`_NATIVE_SYMBOLS`) are refused at import when missing -- no fallback. They are
-deliberately NOT in ``ext_check.REQUIRED_SYMBOLS`` yet: no production entry
-point uses this module; the rewire that makes one use it must add them.
+(`_NATIVE_SYMBOLS`) are refused at import when missing -- no fallback -- and are
+listed in ``ext_check.REQUIRED_SYMBOLS``, so the startup gate refuses a build
+without them before the UCI engine (whose position admission runs here) starts.
 
 Model
 -----
@@ -53,8 +53,9 @@ as python-chess accepts them:
 * 1 to 6 whitespace-separated fields; missing trailing fields default to
   ``w - - 0 1``; any run of whitespace separates fields, and leading or
   trailing whitespace is ignored;
-* counters with leading zeros (``007``), of any size; a fullmove number of 0
-  reads as 1;
+* counters with leading zeros (``007``), up to 4,300 digits (CPython's default
+  int-from-string limit, where python-chess's ``int()`` stopped too); a
+  fullmove number of 0 reads as 1;
 * castling rights whose king or rook is not on its home square (status
   ``BAD_CASTLING_RIGHTS``; `fen` prints only the rights that survive, as
   python-chess does; `clean_castling_rights` gives them). A ``Q`` / ``q``
@@ -70,7 +71,9 @@ Rejected (`FenError`, a ``ValueError``), as python-chess rejects them: more
 than six fields; a placement without exactly 8 ranks of exactly 8 squares; a
 character outside ``PNBRQKpnbrqk1-8``; two consecutive digits (``44``); a turn
 other than ``w`` / ``b``; an en-passant field other than ``-`` or a square
-name; a negative or non-numeric counter. Rejected DELIBERATELY although
+name; a negative or non-numeric counter, or one longer than 4,300 digits
+(always `FenError`, never the interpreter's own ValueError). Rejected
+DELIBERATELY although
 python-chess accepts them (standard FEN for standard chess only):
 
 * a counter that is not plain ASCII digits (python-chess's ``int()`` also takes
@@ -280,7 +283,7 @@ def _bit(square: int) -> int:
 
 
 def _popcount(bb: int) -> int:
-    return bin(bb).count("1")
+    return bb.bit_count()
 
 
 def _squares(bb: int) -> list[int]:
@@ -292,10 +295,23 @@ def _squares(bb: int) -> list[int]:
     return out
 
 
+# The longest counter `from_fen` converts: CPython's default limit on
+# int-from-string conversion (``sys.int_info.default_max_str_digits``), past
+# which python-chess's `int()` refused the FEN too. Bounded before converting,
+# so a lowered interpreter limit cannot turn a long counter into a plain
+# ValueError either (that is caught below as well).
+_MAX_COUNTER_DIGITS = 4300
+
+
 def _parse_counter(text: str, what: str, fen: str) -> int:
     if not (text.isascii() and text.isdigit()):
         raise FenError(f"{what} must be a non-negative decimal integer, got {text!r}: {fen!r}")
-    return int(text)
+    if len(text) > _MAX_COUNTER_DIGITS:
+        raise FenError(f"{what} has {len(text)} digits, more than {_MAX_COUNTER_DIGITS}: {fen[:80]!r}...")
+    try:
+        return int(text)
+    except ValueError as exc:  # an interpreter limit set below the bound above
+        raise FenError(f"{what} cannot be read ({exc}): {fen[:80]!r}...") from exc
 
 
 # FEN piece letter -> (C board piece type, white?). ASCII letters only.
@@ -366,15 +382,30 @@ def _parse_castling(text: str, fen: str) -> int:
     return rights
 
 
-class _Move:
-    __slots__ = ("action", "from_square", "promotion", "to_square", "uci")
+# (from_square << 9 | to_square << 3 | promotion) -> UCI string, filled as
+# moves are first seen (a few thousand distinct keys at most). Building the
+# legal-move table is on every `push`, so its strings are looked up, not built.
+_UCI_BY_KEY: dict[int, str] = {}
 
-    def __init__(self, action: int, from_square: int, to_square: int, promotion: int) -> None:
-        self.action = action
-        self.from_square = from_square
-        self.to_square = to_square
-        self.promotion = promotion
-        self.uci = _SQUARE_NAMES[from_square] + _SQUARE_NAMES[to_square] + _PROMOTION_SUFFIX[promotion]
+
+def _uci_string(from_square: int, to_square: int, promotion: int) -> str:
+    key = from_square << 9 | to_square << 3 | promotion
+    uci = _UCI_BY_KEY.get(key)
+    if uci is None:
+        uci = _UCI_BY_KEY[key] = (
+            _SQUARE_NAMES[from_square] + _SQUARE_NAMES[to_square] + _PROMOTION_SUFFIX[promotion])
+    return uci
+
+
+def _require_well_formed(uci: str) -> None:
+    """`MalformedMoveError` unless ``uci`` is a UCI move string (the null move
+    ``0000`` is refused too: it is never legal)."""
+    if uci == "0000":
+        raise MalformedMoveError("the null move 0000 is not a legal move")
+    if not (len(uci) in (4, 5) and uci[0] in _FILES and uci[1] in "12345678"
+            and uci[2] in _FILES and uci[3] in "12345678"
+            and (len(uci) == 4 or uci[4] in _PROMOTION_CODE)):
+        raise MalformedMoveError(f"{uci!r} is not a UCI move (e.g. e2e4, e7e8q)")
 
 
 class Position:
@@ -407,10 +438,15 @@ class Position:
         self._stack: list[tuple[CBoard, int, int, int | None]] = [] if stack is None else stack
         self._moves: list[str] = [] if moves is None else moves
         self._actions: list[int] = [] if actions is None else actions
-        self._by_action: dict[int, _Move] | None = None
-        self._by_uci: dict[str, int] | None = None
-        # One repetition key per position since the root, root first.
-        self._keys: list[tuple[object, ...]] = [self._repetition_key()] if keys is None else keys
+        # The legal moves, built on first use after each change: UCI ->
+        # (action, from square, to square), in ascending action order; and its
+        # inverse, action -> UCI, built only when an action is looked up.
+        self._by_uci: dict[str, tuple[int, int, int]] | None = None
+        self._by_action: dict[int, str] | None = None
+        # Repetition keys of the positions BEFORE each pushed move (root
+        # first), filled lazily from the snapshots by `_earlier_keys`: a key
+        # costs a legal-en-passant test, and only repetition queries need one.
+        self._keys: list[tuple[object, ...]] = [] if keys is None else keys
 
     @classmethod
     def _root(
@@ -519,62 +555,77 @@ class Position:
     def clean_castling_rights(self) -> int:
         """The stored rights whose king AND rook still stand on their home
         squares; only these can ever be exercised."""
-        b = self._board
-        rights = 0
-        for bit, _letter, king_square, rook_square, white in _CASTLING:
-            own = b.occ_white if white else b.occ_black
-            if (self._board.castling & bit and b.kings & own & _bit(king_square)
-                    and b.rooks & own & _bit(rook_square)):
-                rights |= bit
-        return rights
+        return _clean_castling_rights(self._board)
 
     # ── moves ──────────────────────────────────────────────────────────────
 
-    def _require_kings(self) -> None:
+    def king_counts(self) -> tuple[int, int]:
+        """(white kings, black kings) on the board."""
         b = self._board
-        if _popcount(b.kings & b.occ_white) != 1 or _popcount(b.kings & b.occ_black) != 1:
+        return (b.kings & b.occ_white).bit_count(), (b.kings & b.occ_black).bit_count()
+
+    def _require_kings(self) -> None:
+        if self.king_counts() != (1, 1):
             raise PositionError(f"move rules need exactly one king per side: {self.fen(en_passant='fen')}")
 
-    def _legal(self) -> dict[int, _Move]:
-        if self._by_action is None:
+    def _legal(self) -> dict[str, tuple[int, int, int]]:
+        table = self._by_uci
+        if table is None:
             self._require_kings()
-            moves = {a: _Move(a, f, t, p) for a, f, t, p in _native_legal_moves(self._board)}
-            self._by_action = moves
-            self._by_uci = {m.uci: a for a, m in moves.items()}
-        return self._by_action
+            table = self._by_uci = {
+                _uci_string(f, t, p): (a, f, t) for a, f, t, p in _native_legal_moves(self._board)
+            }
+        return table
+
+    def _legal_by_action(self) -> dict[int, str]:
+        inverse = self._by_action
+        if inverse is None:
+            inverse = self._by_action = {entry[0]: uci for uci, entry in self._legal().items()}
+        return inverse
 
     def legal_actions(self) -> list[int]:
         """The legal moves as 4672 action indices, ascending."""
-        return list(self._legal())
+        return [entry[0] for entry in self._legal().values()]
 
     def legal_moves(self) -> list[str]:
         """The legal moves as UCI strings, in ascending action-index order."""
-        return [m.uci for m in self._legal().values()]
+        return list(self._legal())
 
     def parse_uci(self, uci: str) -> int:
         """The action index of a LEGAL move given in UCI. Raises
         `MalformedMoveError` for a string that is not a UCI move (the null move
         ``0000`` included: it is never legal) and `IllegalMoveError` for a
         well-formed move that is not legal here."""
-        if uci == "0000":
-            raise MalformedMoveError("the null move 0000 is not a legal move")
-        if not (len(uci) in (4, 5) and uci[0] in _FILES and uci[1] in "12345678"
-                and uci[2] in _FILES and uci[3] in "12345678"
-                and (len(uci) == 4 or uci[4] in _PROMOTION_CODE)):
-            raise MalformedMoveError(f"{uci!r} is not a UCI move (e.g. e2e4, e7e8q)")
-        self._legal()
-        assert self._by_uci is not None
-        action = self._by_uci.get(uci)
-        if action is None:
+        _require_well_formed(uci)
+        return self._lookup(uci)[0]
+
+    def _lookup(self, uci: str) -> tuple[int, int, int]:
+        """(action, from square, to square) of the well-formed move ``uci``,
+        or `IllegalMoveError`. Reads the legal-move table when it is built,
+        else scans the native move list without building it: `push` by UCI
+        string, once per ply of every `position` the engine admits, then
+        costs one native call and no table."""
+        table = self._by_uci
+        if table is not None:
+            entry = table.get(uci)
+        else:
+            self._require_kings()
+            from_square, to_square, suffix = _SQUARE_INDEX[uci[:2]], _SQUARE_INDEX[uci[2:4]], uci[4:]
+            entry = None
+            for a, f, t, p in _native_legal_moves(self._board):
+                if f == from_square and t == to_square and _PROMOTION_SUFFIX[p] == suffix:
+                    entry = (a, f, t)
+                    break
+        if entry is None:
             raise IllegalMoveError(f"{uci} is illegal in {self.fen()}")
-        return action
+        return entry
 
     def uci(self, action: int) -> str:
         """The UCI string of a LEGAL action index."""
-        move = self._legal().get(self._checked_action(action))
-        if move is None:
+        uci = self._legal_by_action().get(self._checked_action(action))
+        if uci is None:
             raise IllegalMoveError(f"action {action} is illegal in {self.fen()}")
-        return move.uci
+        return uci
 
     @staticmethod
     def _checked_action(action: object) -> int:
@@ -588,16 +639,18 @@ class Position:
         """Play a LEGAL move, given as a UCI string or an action index. The move
         is checked against the legal set before anything changes."""
         if isinstance(move, str):
-            action = self.parse_uci(move)
+            _require_well_formed(move)
+            uci = move
         else:
-            action = self._checked_action(move)
-        record = self._legal().get(action)
-        if record is None:
-            raise IllegalMoveError(f"action {action} is illegal in {self.fen()}")
+            found = self._legal_by_action().get(self._checked_action(move))
+            if found is None:
+                raise IllegalMoveError(f"action {move} is illegal in {self.fen()}")
+            uci = found
+        action, from_square, to_square = self._lookup(uci)
         b = self._board
         mover_white = bool(b.turn)
         theirs = b.occ_black if mover_white else b.occ_white
-        zeroing = bool(b.pawns & _bit(record.from_square)) or bool(theirs & _bit(record.to_square))
+        zeroing = bool(b.pawns & _bit(from_square)) or bool(theirs & _bit(to_square))
         snapshot = b.copy()
         b.push_index(action)
         self._stack.append((snapshot, self._halfmove, self._fullmove, self._raw_ep))
@@ -605,11 +658,10 @@ class Position:
         if not mover_white:
             self._fullmove += 1
         self._raw_ep = b.ep_square
-        self._moves.append(record.uci)
+        self._moves.append(uci)
         self._actions.append(action)
-        self._by_action = None
         self._by_uci = None
-        self._keys.append(self._repetition_key())
+        self._by_action = None
 
     def pop(self) -> str:
         """Take back the last move; returns its UCI string."""
@@ -617,7 +669,7 @@ class Position:
             raise IndexError("pop from a position with no moves")
         snapshot, self._halfmove, self._fullmove, self._raw_ep = self._stack.pop()
         self._board = snapshot.copy()
-        self._keys.pop()
+        del self._keys[len(self._stack):]
         self._actions.pop()
         self._by_action = None
         self._by_uci = None
@@ -695,19 +747,19 @@ class Position:
 
     # ── repetition and move-count rules ────────────────────────────────────
 
-    def _repetition_key(self) -> tuple[object, ...]:
-        """What identifies a position for repetition: placement, side to move,
-        exercisable castling rights, and the en-passant square only when an
-        en-passant capture is legal. Exact (no hash)."""
-        b = self._board
-        ep = b.ep_square if b.has_legal_en_passant() else None
-        return (b.occ_white, b.occ_black, b.pawns, b.knights, b.bishops, b.rooks, b.queens,
-                b.kings, b.turn, self.clean_castling_rights(), ep)
+    def _earlier_keys(self) -> list[tuple[object, ...]]:
+        """The repetition key of every position before the current one, root
+        first (one per pushed move), computing the missing ones from the
+        stack's snapshots, which are never mutated."""
+        keys = self._keys
+        for snapshot, *_ in self._stack[len(keys):]:
+            keys.append(_repetition_key(snapshot))
+        return keys
 
     def repetition_count(self) -> int:
         """How many times the current position has occurred in this game,
         counting the current occurrence and every earlier one since the root."""
-        return self._keys.count(self._keys[-1])
+        return self._earlier_keys().count(_repetition_key(self._board)) + 1
 
     def is_repetition(self, count: int = 3) -> bool:
         return self.repetition_count() >= count
@@ -882,6 +934,25 @@ class Position:
 
     def __repr__(self) -> str:
         return f"Position({self.fen()!r}, moves={len(self._moves)})"
+
+
+def _clean_castling_rights(b: CBoard) -> int:
+    """`Position.clean_castling_rights` of a C board."""
+    rights = 0
+    for bit, _letter, king_square, rook_square, white in _CASTLING:
+        own = b.occ_white if white else b.occ_black
+        if b.castling & bit and b.kings & own & _bit(king_square) and b.rooks & own & _bit(rook_square):
+            rights |= bit
+    return rights
+
+
+def _repetition_key(b: CBoard) -> tuple[object, ...]:
+    """What identifies a position for repetition: placement, side to move,
+    exercisable castling rights, and the en-passant square only when an
+    en-passant capture is legal. Exact (no hash)."""
+    ep = b.ep_square if b.has_legal_en_passant() else None
+    return (b.occ_white, b.occ_black, b.pawns, b.knights, b.bishops, b.rooks, b.queens,
+            b.kings, b.turn, _clean_castling_rights(b), ep)
 
 
 def _double_push_squares(ep: int, white_to_move: bool) -> tuple[int, int] | None:

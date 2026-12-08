@@ -365,6 +365,18 @@ def test_startup_check_names_missing_tree_method(monkeypatch: pytest.MonkeyPatch
     assert any(f"MCTSTree.{method}" in p for p in problems), problems
 
 
+def test_position_natives_are_in_the_startup_gate() -> None:
+    """`position.py` loads `_lc0_ext` on its own and refuses to import without
+    its natives; the UCI engine's admission now runs on it, so the startup gate
+    must refuse a build that lacks any of them first (each one's refusal is
+    exercised by `test_startup_check_names_each_missing_symbol`)."""
+    from chess_anti_engine import position
+
+    assert {"position_legal_moves", "position_in_check", "position_attackers"} <= set(position._NATIVE_SYMBOLS)
+    missing = set(position._NATIVE_SYMBOLS) - set(ext_check.REQUIRED_SYMBOLS[ext_check.LC0_EXT])
+    assert not missing, missing
+
+
 def test_startup_check_flags_old_abi() -> None:
     problems = ext_check.extension_problems(abi_required=lambda: 10_000)
     assert any("ABI_VERSION=" in p and "< required 10000" in p for p in problems)

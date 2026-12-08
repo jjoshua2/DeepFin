@@ -86,6 +86,7 @@ def assert_same(pos: P.Position, board: chess.Board, *, claims: bool = False) ->
     assert pos.is_seventyfive_moves() == board.is_seventyfive_moves(), where
     assert pos.is_fivefold_repetition() == board.is_fivefold_repetition(), where
     assert pos.checkers() == int(board.checkers_mask()), where
+    assert pos.king_counts() == tuple(chess.popcount(board.kings & board.occupied_co[c]) for c in (True, False)), where
     assert pos.move_history() == [m.uci() for m in board.move_stack], where
     if claims:
         assert pos.can_claim_fifty_moves() == board.can_claim_fifty_moves(), where
@@ -780,7 +781,7 @@ _NO_CHESS_CHILD = textwrap.dedent("""
         out = {}
         for name in ("fen", "board_fen", "ply", "castling_rights", "clean_castling_rights",
                      "legal_moves", "legal_actions", "move_history", "action_history",
-                     "is_check", "checkers", "is_checkmate", "is_stalemate",
+                     "is_check", "checkers", "king_counts", "is_checkmate", "is_stalemate",
                      "is_insufficient_material", "repetition_count", "is_fivefold_repetition",
                      "can_claim_threefold_repetition", "is_fifty_moves", "is_seventyfive_moves",
                      "can_claim_fifty_moves", "is_valid"):
@@ -871,6 +872,7 @@ def test_module_runs_with_chess_unimportable() -> None:
         assert seen["status"] == sorted(_status_names(board.status(), chess.Status)), key
         assert seen["is_check"] == board.is_check(), key
         assert seen["checkers"] == int(board.checkers_mask()), key
+        assert seen["king_counts"] == [chess.popcount(board.kings & board.occupied_co[c]) for c in (True, False)], key
         assert seen["is_checkmate"] == board.is_checkmate(), key
         assert seen["is_stalemate"] == board.is_stalemate(), key
         assert seen["insufficient"] == [board.has_insufficient_material(c) for c in (True, False)], key
@@ -980,3 +982,16 @@ def test_symlinked_package_loads_the_extension_from_one_path(tmp_path: Path) -> 
                             cwd=tmp_path, timeout=120, check=False)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "OK", result.stdout
+
+
+@pytest.mark.parametrize("digits", [4300, 4301, 5000])
+def test_a_counter_past_4300_digits_is_a_fen_error(digits: int) -> None:
+    """Reachable from a GUI: a plain ValueError from `int()` escaped the
+    engine's admission (Codex P2 on #1841). 4,300 digits still reads, as in
+    python-chess; past that, `from_fen` raises only its own `FenError`."""
+    for fen in (f"4k3/8/8/8/8/8/8/4K3 w - - {'1' * digits} 1", f"4k3/8/8/8/8/8/8/4K3 w - - 0 {'1' * digits}"):
+        if digits <= 4300:
+            assert P.from_fen(fen).fen(en_passant="fen") == chess.Board(fen).fen(en_passant="fen")
+        else:
+            with pytest.raises(P.FenError, match=f"has {digits} digits, more than 4300"):
+                P.from_fen(fen)

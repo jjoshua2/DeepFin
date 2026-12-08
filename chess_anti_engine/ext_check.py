@@ -60,6 +60,9 @@ REQUIRED_SYMBOLS: dict[str, tuple[str, ...]] = {
         "set_history_rep_fix",
         # selfplay/finalize.py (imported unguarded)
         "prepare_sf_multipv",
+        # position.py (the UCI engine's position admission): `Position`'s
+        # move list, check test and attacker query (`_NATIVE_SYMBOLS`)
+        "position_legal_moves", "position_in_check", "position_attackers",
     ),
     FEATURES_EXT: (
         "compute_extra_features", "compute_relation_matrices",
