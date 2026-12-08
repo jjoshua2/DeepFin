@@ -7123,21 +7123,25 @@ def _mating_material_against_a_bare_king(board: chess.Board) -> bool:
 
 
 def unsearched_mate_in_one(
-    board: chess.Board, searchmoves: tuple[str, ...] = (),
+    root: Position, searchmoves: tuple[str, ...] = (),
 ) -> str | None:
     """A legal move inside ``searchmoves`` that mates at once, or None: the
     value-free part of `SearchWorker._unsearched_root_move` (one C pass,
-    `CBoard.root_terminal_actions`), for an answer with no cached evaluation."""
-    allowed = _allowed_root_indices(board, searchmoves)
-    root_cb = CBoard.from_board(board)
+    `CBoard.root_terminal_actions`), for an answer with no cached evaluation.
+    Read on ``root``'s native board (#1831 slice 6). A searchmove that is not
+    one of its legal moves as `Position` spells them names nothing, as
+    `_allowed_root_indices` reads it; the engine spells a king-takes-rook
+    castle (``e1h1``) as the castle before any route sees the go (#1862,
+    `Engine._with_castles_spelled`)."""
+    wanted = set(searchmoves)
     legal = sorted(
-        int(a) for a in root_cb.legal_move_indices().tolist()
-        if allowed is None or int(a) in allowed
+        action for action, uci in zip(root.legal_actions(), root.legal_moves(), strict=True)
+        if not wanted or uci in wanted
     )
     if not legal:
         return None
-    mate, _ = immediate_terminal_cboard_policy_or_draws(root_cb, legal, detect_draws=False)
-    return None if mate is None else index_to_move(int(mate[1]), board).uci()
+    mate, _ = immediate_terminal_cboard_policy_or_draws(root.cboard(), legal, detect_draws=False)
+    return None if mate is None else root.uci(int(mate[1]))
 
 
 def _try_immediate_checkmate(

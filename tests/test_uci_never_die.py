@@ -26,6 +26,7 @@ import chess
 import pytest
 
 from chess_anti_engine.mcts.search_options import OPTIONS_BY_NAME
+from chess_anti_engine.position import startpos
 from chess_anti_engine.uci import engine as engine_mod
 from chess_anti_engine.uci.engine import Engine, EngineOptions, SearchNotQuiescent, emit_handshake
 from chess_anti_engine.uci.protocol import (
@@ -535,7 +536,7 @@ def test_fresh_eval_failure_still_answers_first_legal(capsys) -> None:
     worker.root_policy_bestmove.return_value = None
     worker.fresh_root_policy_bestmove.side_effect = RuntimeError("evaluator is gone")
     engine = Engine(worker, options=EngineOptions())
-    move, source = engine._bestmove_fallback(chess.Board(), ())
+    move, source = engine._bestmove_fallback(chess.Board(), startpos(), ())
     assert source == "first_legal"
     assert chess.Move.from_uci(move) in chess.Board().legal_moves
     assert "fresh root-eval fallback unavailable" in capsys.readouterr().out

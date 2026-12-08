@@ -237,6 +237,7 @@ def test_uci_fresh_eval_helper_join(slow_thread_exit) -> None:
 
 
 def test_uci_deadline_watchdog_close() -> None:
+    from chess_anti_engine.position import startpos
     from chess_anti_engine.uci.engine import _DeadlineWatchdog, _WatchdogEntry
 
     polled = threading.Event()
@@ -247,7 +248,7 @@ def test_uci_deadline_watchdog_close() -> None:
     dog = _DeadlineWatchdog(poll)
     now = time.monotonic()
     dog.arm(_WatchdogEntry(gen=1, check_at=now, deadline_at=now + 1, last_moment_at=None,
-                           budget_ms=None, board=chess.Board(), searchmoves=(),
+                           budget_ms=None, board=chess.Board(), root=startpos(), searchmoves=(),
                            thread=threading.current_thread(), stops=(), started_at=now))
     assert polled.wait(5)
     dog.close(5.0)

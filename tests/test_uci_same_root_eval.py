@@ -27,7 +27,7 @@ from chess_anti_engine.position import from_fen
 from tests.test_uci_mate_witness import _CheckSeeker, _gumbel
 from tests.test_uci_time_forfeits import _Out
 
-_NET_MOVE = "e2e4"  # the prior's argmax; the first legal move is g1h3
+_NET_MOVE = "e2e4"  # the prior's argmax; the first legal move is b1c3 (g1h3 before #1831 slice 6)
 
 
 @pytest.fixture

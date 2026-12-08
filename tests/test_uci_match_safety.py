@@ -42,10 +42,10 @@ from chess_anti_engine.uci.protocol import GoArgs
 # #1794: close the engine objects each test builds (tests/_thread_owners.py).
 pytestmark = pytest.mark.usefixtures("close_thread_owners")
 
-# python-chess iterates legal moves in square order, so this is what the old
-# `next(iter(board.legal_moves))` fallback plays from the start position. It is
-# a knight to the rim — the point of U2 is that it is effectively random.
-_FIRST_LEGAL_FROM_STARTPOS = "g1h3"
+# The last-resort fallback's move from the start position: `Position`'s first
+# legal move in action order (#1831 slice 6; python-chess's square order gave
+# g1h3 before). The point of U2 is that it is effectively random.
+_FIRST_LEGAL_FROM_STARTPOS = "b1c3"
 
 # Roots `CBoard.is_game_over()` reports true for. The last two have LEGAL MOVES
 # and are ordinary playable positions: only a *claim* would end them.
@@ -128,13 +128,13 @@ def _index(board: chess.Board, uci: str) -> int:
 def test_search_exception_falls_back_to_root_policy_argmax(width: int, capsys) -> None:
     """The audit's repro: the evaluator raises AFTER the root eval is cached.
 
-    Red on main: the engine answers `g1h3`. The distinguishing power is the
+    Red before the fix: the engine answered `g1h3` (the first legal move then). The distinguishing power is the
     whole point — `e2e4` and the first legal move are different moves, so a
     reverted fix cannot pass this by accident.
 
     Run at BOTH head widths. The 1858 arm is the production one and is the only
     arm that can see `_policy_logits_to_full`: dropping that call leaves the
-    dense arm green while the compact arm answers `g1h3` — the U2 defect
+    dense arm green while the compact arm answers the first legal move — the U2 defect
     restored on the real net.
     """
     board = chess.Board()

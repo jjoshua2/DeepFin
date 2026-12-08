@@ -19,7 +19,7 @@ import threading
 import time
 import weakref
 from dataclasses import dataclass, fields, replace
-from typing import TYPE_CHECKING, Any, ClassVar, Protocol, TypeVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple, Protocol, TypeVar, cast
 from collections.abc import Callable
 
 import chess
@@ -27,7 +27,7 @@ import chess
 from chess_anti_engine.bounded_stderr import stderr_line
 from chess_anti_engine.inference import set_cold_shape_hook
 from chess_anti_engine.mcts.solved_root import SolvedRootWitnessUnavailable
-from chess_anti_engine.moves import index_to_move, move_to_index
+from chess_anti_engine.moves import move_to_index
 from chess_anti_engine.position import (
     STARTING_FEN,
     FenError,
@@ -1085,7 +1085,7 @@ class Engine:
         self._exiting_helpers: list[_ExitingHelper] = []
   # (board, searchmoves) of the `go` the current search thread answers, so a
   # search parked as an orphan by `_wait_for_search` still gets its one bestmove.
-        self._live_go: tuple[chess.Board, tuple[str, ...]] | None = None
+        self._live_go: _LiveGo | None = None
         self._go_received_at: float | None = None
         # `debug on` (#1787): search generation -> `time.monotonic()` of the
         # first `stop` handled for it, until that search's chunk line takes it.
@@ -1380,6 +1380,9 @@ class Engine:
         except Exception:
             open_ended = args.infinite or args.ponder
         board = self._board.copy()
+        # The board's `Position`: a copy, the reply thread's own (its lazily
+        # built tables must not be shared with this thread, #1831 slice 6).
+        root = self._position.copy()
         self._stop_event = threading.Event()
         self._cancel_event = threading.Event()
         self._ponderhit_at = None
@@ -1392,7 +1395,7 @@ class Engine:
             gen = self._search_gen
         # Recorded like a search's, so a `stop` that has to park this thread
         # (stalled before it could answer) answers its go from the main thread.
-        self._live_go = (board.copy(), tuple(args.searchmoves))
+        self._live_go = _LiveGo(board.copy(), root.copy(), tuple(args.searchmoves))
         self._bestmove_fallback_used += 1
         self._note_unsearched_reply()
         fresh_budget_s = self._failed_go_fresh_eval_budget_s(cmd)
@@ -1402,7 +1405,7 @@ class Engine:
         # a device fault with 0 crashes when the persistent workers parked.
         reply = threading.Thread(
             target=self._run_failed_go_reply,
-            args=(gen, board, args.searchmoves, args.ponder, open_ended, not worker_busy,
+            args=(gen, board, root, args.searchmoves, args.ponder, open_ended, not worker_busy,
                   fresh_budget_s),
             kwargs={"cancel_event": self._cancel_event, "ponder_release": self._ponder_release},
             daemon=True,
@@ -1416,11 +1419,11 @@ class Engine:
             self._search_thread = None
             self._fallback_reply_thread = None
             self._run_failed_go_reply(
-                gen, board, args.searchmoves, False, False, not worker_busy, fresh_budget_s,
+                gen, board, root, args.searchmoves, False, False, not worker_busy, fresh_budget_s,
             )
 
     def _run_failed_go_reply(
-        self, gen: int, board: chess.Board, searchmoves: tuple[str, ...],
+        self, gen: int, board: chess.Board, root: Position, searchmoves: tuple[str, ...],
         ponder: bool, open_ended: bool, allow_fresh_eval: bool = True,
         fresh_budget_s: float | None = None,
         *, cancel_event: threading.Event | None = None,
@@ -1438,7 +1441,7 @@ class Engine:
                 return
         # The worker free (not the busy route): nothing writes its tree.
         move, source = self._bestmove_fallback(
-            board, searchmoves, allow_fresh_eval=allow_fresh_eval, budget_s=fresh_budget_s,
+            board, root, searchmoves, allow_fresh_eval=allow_fresh_eval, budget_s=fresh_budget_s,
             live_tree=allow_fresh_eval,
         )
         # Claimed only once the move is in hand: if this thread stalls inside
@@ -1914,29 +1917,29 @@ class Engine:
                 search_board.push(mv)
             # The ponder phase searches the position before the predicted
             # reply: the engine's position with that move popped (#1831 slice
-            # 4), taken here with the board it describes, as below.
-            ponder_position = self._position.copy()
-            ponder_position.pop()
-            search_cboard = ponder_position.cboard()
-            ponderhit_cboard: _CBoard | None = self._position.cboard()
-            ponder_root: Position | None = ponder_position
+            # 4), taken here with the board it describes, as below; the phase
+            # after a ponderhit searches the engine's position.
+            search_root = self._position.copy()
+            search_root.pop()
+            ponderhit_root: Position | None = self._position.copy()
         else:
             target_moves = self._pending_moves
             self._popped_ponder_move = None
             search_board = self._board
-            # The engine root's native board (#1831 slice 3), taken HERE, on the
-            # command thread, beside the board it describes: `position` stores
-            # `_board` and `_position` on this thread too, so the pair is never
-            # torn, and the search thread never reads `_position` at all.
-            search_cboard = self._position.cboard()
+            # The engine root's `Position` (#1831 slices 3-6), taken HERE, on
+            # the command thread, beside the board it describes: `position`
+            # stores `_board` and `_position` on this thread too, so the pair
+            # is never torn, and the search thread never reads `_position`. A
+            # copy: the search thread's own (a `Position` fills its tables
+            # lazily, so two threads must not share one).
+            search_root = self._position.copy()
             # A ponder go with no predicted reply (bare FEN/startpos) already
             # names the real board: its ponderhit phase searches the same one.
-            ponderhit_cboard = search_cboard if cmd.args.ponder else None
-            ponder_root = None
+            ponderhit_root = search_root if cmd.args.ponder else None
         self._note_leaf_tb_inactive()
         self._sync_tree_root(target_moves)
         overhead = self._options.move_overhead_ms
-        limits = self._effective_go_limits(cmd.args, search_cboard)
+        limits = self._effective_go_limits(cmd.args, search_root.cboard())
         # Re-sampled after the join and the tree sync: everything spent so far.
         queued_ms = int((self._clock() - go_received_at) * 1000.0)
         gate_ms, price_ms = self._queued_gate_ms()
@@ -1966,12 +1969,12 @@ class Engine:
             # sudden-death rule) keeps its own handling, and so does a `go`
             # that did not wait at all.
             limits = replace(limits, clock_exhausted=True)
-            self._answer_clock_exhausted(cmd.args, search_board, limits, go_received_at,
+            self._answer_clock_exhausted(cmd.args, search_board, search_root, limits, go_received_at,
                                          queued_ms=queued_ms, queued_gate_ms=gate_ms,
                                          debug_line=gate_debug("queued"))
             return
         if limits.clock_exhausted:
-            self._answer_clock_exhausted(cmd.args, search_board, limits, go_received_at,
+            self._answer_clock_exhausted(cmd.args, search_board, search_root, limits, go_received_at,
                                          debug_line=gate_debug("time_rule"))
             return
         self._stop_event = threading.Event()
@@ -2015,15 +2018,14 @@ class Engine:
             gen = self._search_gen
         self._pv_snapshot = None  # only this go's search may publish one
         self._ponder_seed = None
-        self._live_go = (self._board.copy(), tuple(cmd.args.searchmoves))
+        self._live_go = _LiveGo(self._board.copy(), self._position.copy(), tuple(cmd.args.searchmoves))
         # Per-go search thread: not wrapped in ``wedge.parking`` (it ends after
         # every move by design; see ``_run_failed_go_reply``'s note).
         self._search_thread = threading.Thread(
             target=self._run_search,
             args=(limits, gen, search_board, go_received_at),
             kwargs={"cancel_event": self._cancel_event, "ponder_release": self._ponder_release,
-                    "root_cboard": search_cboard, "ponderhit_cboard": ponderhit_cboard,
-                    "ponder_root": ponder_root},
+                    "root": search_root, "ponderhit_root": ponderhit_root},
             daemon=True,
         )
         if not cmd.args.ponder and not limits.is_open_ended():
@@ -2035,7 +2037,7 @@ class Engine:
                 budget_ms=self._move_budget_ms(
                     cmd.args, white_to_move=self._position.turn,
                 ),
-                board=self._board, searchmoves=tuple(cmd.args.searchmoves),
+                board=self._board, root=self._position, searchmoves=tuple(cmd.args.searchmoves),
                 thread=self._search_thread, stops=(self._stop_event, self._cancel_event),
             )
         # Before the search starts: a search that answers at once (the root
@@ -2113,7 +2115,7 @@ class Engine:
             self._print_refusal(gen)
 
     def _answer_clock_exhausted(
-        self, args: GoArgs, board: chess.Board, limits: SearchLimits,
+        self, args: GoArgs, board: chess.Board, root: Position, limits: SearchLimits,
         go_received_at: float, *, queued_ms: float | None = None,
         queued_gate_ms: float = float(_MIN_DEADLINE_MS), debug_line: str | None = None,
     ) -> None:
@@ -2146,7 +2148,7 @@ class Engine:
             self._search_gen += 1
             gen = self._search_gen
         self._live_go = None
-        white = board.turn == chess.WHITE
+        white = root.turn
         clock_ms = args.wtime_ms if white else args.btime_ms
         clock_left_ms = self._move_budget_ms(args, white_to_move=white) or 0
         # The latest the answer may be written (less the watchdog's own margin),
@@ -2179,7 +2181,7 @@ class Engine:
                                  - (self._clock() - go_received_at) * 1000.0)
             min_eval_s = max(0.0, min(min_eval_s, clock_left_now_ms / 1000.0))
         move, source = self._clock_exhausted_move(
-            board, searchmoves, answer_by_ms, go_received_at, min_eval_s=min_eval_s,
+            board, root, searchmoves, answer_by_ms, go_received_at, min_eval_s=min_eval_s,
         )
         if not self._claim_answer(gen):
             return
@@ -2224,10 +2226,12 @@ class Engine:
             self._publish_bestmove(gen, move)
 
     def _clock_exhausted_move(
-        self, board: chess.Board, searchmoves: tuple[str, ...], answer_by_ms: float,
-        go_received_at: float, *, min_eval_s: float = 0.0,
+        self, board: chess.Board, root: Position, searchmoves: tuple[str, ...],
+        answer_by_ms: float, go_received_at: float, *, min_eval_s: float = 0.0,
     ) -> tuple[str, str]:
         """``(uci, source)`` for `_answer_clock_exhausted` (worker free).
+        ``root``: ``board``'s `Position`, which the tiers' choices are checked
+        on (`_unsearched_move`).
         ``answer_by_ms``: when, after ``go_received_at``, the answer must be out;
         ``min_eval_s``: the fresh eval's budget is never less than this
         (`_AT_ONCE_MOVETIME_EVAL_S` when a movetime binds)."""
@@ -2245,11 +2249,11 @@ class Engine:
             return self._bounded_fresh_eval(board, searchmoves, budget_s)
 
         return self._unsearched_move(
-            board, searchmoves, tb_timeout_s=None, live_tree=True, fresh_eval=fresh_eval,
+            board, root, searchmoves, tb_timeout_s=None, live_tree=True, fresh_eval=fresh_eval,
         )
 
     def _unsearched_move(
-        self, board: chess.Board, searchmoves: tuple[str, ...], *,
+        self, board: chess.Board, root: Position, searchmoves: tuple[str, ...], *,
         tb_timeout_s: float | None, live_tree: bool,
         fresh_eval: Callable[[], str | None] | None,
     ) -> tuple[str, str]:
@@ -2273,8 +2277,13 @@ class Engine:
         that tree, or one just raised mid-chunk -- reads the previous tree's
         between-chunk snapshot of this root instead (``source=prev_tree``).
         ``fresh_eval``: runs the one bounded fresh eval, or None when another
-        thread may own the evaluator."""
-        first = self._board_tier_move(board, searchmoves, tb_timeout_s=tb_timeout_s)
+        thread may own the evaluator.
+
+        ``root``: ``board``'s `Position` (#1831 slice 6). Every tier's choice
+        is checked for legality and ``searchmoves`` on it, and the last resort
+        is its first legal move; the worker's readers still take ``board``
+        (the search root's python-chess machinery, a later slice)."""
+        first = self._board_tier_move(board, root, searchmoves, tb_timeout_s=tb_timeout_s)
         if first is not None:
             self._note_tb_screen(board, first[1], first[0])  # exact answers: noted, not narrowed
             return first
@@ -2298,7 +2307,7 @@ class Engine:
                 if source == "root_policy":
                     _println(f"info string root-policy fallback unavailable: {exc!r}")
                 candidate = None
-            if isinstance(candidate, str) and _is_playable_fallback(board, candidate, searchmoves):
+            if isinstance(candidate, str) and _is_playable_fallback(root, candidate, searchmoves):
                 if source not in ("root_policy", "tb_screen") and self._tb_screen_refutes(board, candidate):
                     continue  # a tree move the give-up screen shows dropping the class (#1795)
                 self._note_tb_screen(board, source, candidate)
@@ -2306,20 +2315,22 @@ class Engine:
         # One forward pass on THIS board, no search, beats a square-order move.
         # Neither it nor the square-order move may play what the give-up
         # screen refuted while an unrefuted move remains (#1795, review E F1).
-        unrefuted = self._tb_screen_unrefuted(board, searchmoves)
+        unrefuted = self._tb_screen_unrefuted(board, root, searchmoves)
         if fresh_eval is not None:
             fresh = fresh_eval()
-            if (isinstance(fresh, str) and _is_playable_fallback(board, fresh, searchmoves)
+            if (isinstance(fresh, str) and _is_playable_fallback(root, fresh, searchmoves)
                     and (not unrefuted or fresh in unrefuted)):
                 self._note_tb_screen(board, "fresh_root_eval", fresh)
                 return fresh, "fresh_root_eval"
-        move = _legal_fallback_move(board, searchmoves, prefer=unrefuted)
+        move = _legal_fallback_move(root, searchmoves, prefer=unrefuted)
         self._note_tb_screen(board, "first_legal", move)
         return move, "first_legal"
 
-    def _tb_screen_unrefuted(self, board: chess.Board, searchmoves: tuple[str, ...]) -> list[str]:
+    def _tb_screen_unrefuted(
+        self, board: chess.Board, root: Position, searchmoves: tuple[str, ...],
+    ) -> list[str]:
         """The legal moves (inside ``searchmoves`` when given) the give-up
-        screen has not refuted, in legal-move order -- empty when it has
+        screen has not refuted, in ``root``'s legal-move order -- empty when it has
         refuted none of them (nothing to steer) or all of them (its knowledge
         cannot keep the class: the tiers answer as without a screen)."""
         refuted_of = getattr(self._worker, "tb_screen_refuted", None)
@@ -2334,7 +2345,7 @@ class Engine:
         if not isinstance(refuted, frozenset) or not refuted:
             return []
         wanted = set(searchmoves)
-        legal = [m.uci() for m in board.legal_moves if not wanted or m.uci() in wanted]
+        legal = [m for m in root.legal_moves() if not wanted or m in wanted]
         rest = [m for m in legal if m not in refuted]
         return rest if 0 < len(rest) < len(legal) else []
 
@@ -2365,7 +2376,8 @@ class Engine:
             _println(f"info string debug: tb_screen {text} source={source} move={move}")
 
     def _board_tier_move(
-        self, board: chess.Board, searchmoves: tuple[str, ...], *, tb_timeout_s: float | None,
+        self, board: chess.Board, root: Position, searchmoves: tuple[str, ...], *,
+        tb_timeout_s: float | None,
     ) -> tuple[str, str] | None:
         """``(uci, source)`` from the first `_BOARD_TIERS` tier with a playable
         move, else None. ``tb_timeout_s``: None probes the table inline (the
@@ -2398,7 +2410,7 @@ class Engine:
                     candidate = reader(board, searchmoves=searchmoves)
                 except Exception:
                     candidate = None
-            if isinstance(candidate, str) and _is_playable_fallback(board, candidate, searchmoves):
+            if isinstance(candidate, str) and _is_playable_fallback(root, candidate, searchmoves):
                 return candidate, source
         return None
 
@@ -2772,7 +2784,8 @@ class Engine:
             self._arm_watchdog(
                 gen, started_at=self._ponderhit_at, deadline_ms=real.deadline_ms,
                 budget_ms=self._pending_real_budget_ms,
-                board=self._board, searchmoves=live[1] if live is not None else (),
+                board=self._board, root=self._position,
+                searchmoves=live.searchmoves if live is not None else (),
                 thread=self._search_thread, stops=(self._cancel_event,),
             )
         ponder_stop.set()
@@ -4192,9 +4205,8 @@ class Engine:
         go_received_at: float | None = None,
         *, cancel_event: threading.Event | None = None,
         ponder_release: threading.Event | None = None,
-        root_cboard: _CBoard | None = None,
-        ponderhit_cboard: _CBoard | None = None,
-        ponder_root: Position | None = None,
+        root: Position | None = None,
+        ponderhit_root: Position | None = None,
     ) -> None:
   # THIS go's events, handed over at thread creation. Every later `go` replaces
   # `self._cancel_event` / `self._ponder_release`; a search parked after `stop`
@@ -4208,7 +4220,7 @@ class Engine:
   # Ponder search: no deadline yet; runs until ponderhit or stop.
         result = self._run_one_phase(
             limits, is_ponder=limits.ponder, board=board, clock_started_at=go_received_at,
-            gen=gen, root_cboard=root_cboard,
+            gen=gen, root=root,
         )
   # The worker can return before the GUI does. A mated root, a tablebase
   # hit, a declined draw, a full hash, or a search exception is not a
@@ -4258,23 +4270,23 @@ class Engine:
             # Read BEFORE `advance_root`: the tree is still rooted at the
             # ponder board, which `child_bestmove` requires.
             quick = (
-                self._ponderhit_tree_answer(board, ponder_root, popped, tuple(real_limits.searchmoves))
-                if popped is not None and ponder_root is not None and not self._cancel_event.is_set()
+                self._ponderhit_tree_answer(board, root, popped, tuple(real_limits.searchmoves))
+                if popped is not None and root is not None and not self._cancel_event.is_set()
                 and (real_limits.clock_exhausted or transition_deadline.expired())
                 else None
             )
             # (`gen` check: a parked search that wakes into the NEXT go's
             # ponderhit must not overwrite that go's snapshot.)
-            if popped is not None and ponder_root is not None and quick is None and gen == self._search_gen:
+            if popped is not None and root is not None and quick is None and gen == self._search_gen:
                 # Seed the watchdog's answer while the tree is still the
                 # finished ponder tree (nothing runs on it until `advance_root`
                 # below): should the real phase stall past its deadline, the
                 # watchdog answers this searched move instead of an unsearched
                 # one, without ever reading the tree itself.
-                self._seed_ponder_answer(ponder_root, popped, real_board, tuple(real_limits.searchmoves))
+                self._seed_ponder_answer(root, popped, real_board, tuple(real_limits.searchmoves))
             if (popped is not None and not self._cancel_event.is_set()
                     and not transition_deadline.expired()):
-                if ponder_root is None or not self._worker.advance_root(ponder_root, [popped.uci()]):
+                if root is None or not self._worker.advance_root(root, [popped.uci()]):
   # The popped child exists (ponder-at-M root-expanded it), but
   # `advance_root` refuses one that is unexpanded or carries an
   # unsupported proof -- e.g. a reply repeating a game position,
@@ -4286,7 +4298,7 @@ class Engine:
             else:
                 result = self._run_one_phase(
                     real_limits, is_ponder=False, board=real_board, started_at=started_at,
-                    gen=gen, root_cboard=ponderhit_cboard,
+                    gen=gen, root=ponderhit_root,
                 )
             limits = real_limits
         elif limits.ponder and popped_at_start is not None and gen == self._search_gen:
@@ -4297,7 +4309,7 @@ class Engine:
             # still owes a bestmove for the GUI's position (that board plus the
             # predicted reply) -- a GUI may check it is legal before discarding it.
             result = self._ponder_miss_result(
-                result, board, ponder_root, popped_at_start, tuple(limits.searchmoves),
+                result, board, root, popped_at_start, tuple(limits.searchmoves),
             )
         # A completed infinite search is still owned by the GUI until stop.
         # Pool failures can set _stop_event without cancelling that ownership.
@@ -4488,11 +4500,12 @@ class Engine:
     def _arm_watchdog(
         self, gen: int, *, started_at: float, deadline_ms: int | None,
         budget_ms: int | None,
-        board: chess.Board, searchmoves: tuple[str, ...],
+        board: chess.Board, root: Position, searchmoves: tuple[str, ...],
         thread: threading.Thread | None, stops: tuple[threading.Event, ...],
     ) -> None:
         """Arm for a clocked phase; an unclocked one (infinite, ponder, nodes,
-        depth: ``deadline_ms is None``) gets no watchdog."""
+        depth: ``deadline_ms is None``) gets no watchdog. ``root``: ``board``'s
+        `Position` (copied: the watchdog thread's own)."""
         if deadline_ms is None or thread is None:
             return
         deadline_at = started_at + float(deadline_ms) / 1000.0
@@ -4505,7 +4518,7 @@ class Engine:
         self._watchdog.arm(_WatchdogEntry(
             gen=gen, check_at=deadline_at, deadline_at=deadline_at,
             last_moment_at=last_moment_at, budget_ms=budget_ms,
-            board=board.copy(), searchmoves=searchmoves,
+            board=board.copy(), root=root.copy(), searchmoves=searchmoves,
             thread=thread, stops=stops, started_at=started_at,
         ))
 
@@ -4557,7 +4570,7 @@ class Engine:
             stop.set()
         snap = self._pv_snapshot
         if (snap is not None and snap[0] == entry.board.fen()
-                and _is_playable_fallback(entry.board, snap[1], entry.searchmoves)
+                and _is_playable_fallback(entry.root, snap[1], entry.searchmoves)
                 and not self._tb_screen_refutes(entry.board, snap[1])):
             # The ponderhit's seed (still unreplaced by a real-phase PV) is
             # the finished ponder tree's searched answer, not a fallback. A
@@ -4567,7 +4580,7 @@ class Engine:
             self._note_tb_screen(entry.board, source, move)
         else:
             move, source = self._bestmove_fallback(
-                entry.board, entry.searchmoves, allow_fresh_eval=False,
+                entry.board, entry.root, entry.searchmoves, allow_fresh_eval=False,
             )
         self._watchdog_fires += 1
         if source != "ponder_tree":
@@ -4622,15 +4635,19 @@ class Engine:
         started_at: float | None = None,
         clock_started_at: float | None = None,
         gen: int | None = None,
-        root_cboard: _CBoard | None = None,
+        root: Position | None = None,
     ) -> SearchResult:
         """``gen``: the go this phase belongs to (`_run_search` passes its own,
         as it does its events); it stamps the watchdog heartbeat. Direct callers
         with no go of their own (warmup, tests) get the current generation.
-        ``root_cboard``: ``board``'s native board, taken by `_handle_go` with
-        the board for every phase it starts -- the go's own, a ponder phase's
-        and the phase after its ponderhit (`SearchWorker.run` checks it
-        against ``board``); None from callers with no position (warmup)."""
+        ``root``: ``board``'s `Position`, taken by `_handle_go` with the board
+        for every phase it starts -- the go's own, a ponder phase's and the
+        phase after its ponderhit. Its native board is the search's root board
+        (`SearchWorker.run` checks it against ``board``), and the fallback's
+        choices are checked on it. None, from callers with no `Position`
+        (warmup, tests): the search rebuilds its root, and a fallback reads a
+        `Position` of ``board``'s FEN (`_root_or_fen`)."""
+        root_cboard = None if root is None else root.cboard()
         deadline_ms = None if is_ponder else limits.deadline_ms
         max_nodes = None if is_ponder else limits.max_nodes
         max_depth = None if is_ponder else limits.max_depth
@@ -4643,7 +4660,8 @@ class Engine:
             reason = ("ponder_transition_cancelled" if self._stop_event.is_set()
                       else "ponder_transition_deadline")
             move, source = self._bestmove_fallback(
-                board, limits.searchmoves, budget_s=_fresh_eval_budget_s(deadline),
+                board, _root_or_fen(root, board), limits.searchmoves,
+                budget_s=_fresh_eval_budget_s(deadline),
             )
             _println(f"info string search incomplete reason={reason} move={move} source={source}")
             self._note_fallback_phase()
@@ -4818,12 +4836,14 @@ class Engine:
             return result
         except SolvedRootWitnessUnavailable as exc:
             candidate = exc.fallback_actions.get(0)
-            move = index_to_move(candidate, board).uci() if candidate is not None else None
-            if move is not None and _is_playable_fallback(board, move, limits.searchmoves):
+            here = _root_or_fen(root, board)
+            move = (here.uci(int(candidate))
+                    if candidate is not None and int(candidate) in here.legal_actions() else None)
+            if move is not None and _is_playable_fallback(here, move, limits.searchmoves):
                 source = "unknown_root_child"
             else:
                 move, source = self._bestmove_fallback(
-                    board, limits.searchmoves, budget_s=_fresh_eval_budget_s(deadline),
+                    board, here, limits.searchmoves, budget_s=_fresh_eval_budget_s(deadline),
                 )
             self._bestmove_fallback_used += 1
             self._witness_unavailable_roots += 1
@@ -4851,7 +4871,8 @@ class Engine:
             _println(f"info string search error: {exc!r}")
             _log.error("search failed; playing the fallback move", exc_info=True)
             fallback, source = self._bestmove_fallback(
-                board, limits.searchmoves, budget_s=_fresh_eval_budget_s(deadline),
+                board, _root_or_fen(root, board), limits.searchmoves,
+                budget_s=_fresh_eval_budget_s(deadline),
             )
             self._bestmove_fallback_used += 1
             self._note_fallback_phase(is_ponder=is_ponder)
@@ -4896,9 +4917,9 @@ class Engine:
         """
         live = self._live_go
         if live is not None and getattr(result, "search_incomplete", None) == GO_DEPTH_ZERO:
-            self._note_tb_screen(live[0], GO_DEPTH_ZERO, result.bestmove_uci)
+            self._note_tb_screen(live.board, GO_DEPTH_ZERO, result.bestmove_uci)
         elif live is not None and isinstance(getattr(result, "root_declined", None), str):
-            self._note_tb_screen(live[0], "prior_only", result.bestmove_uci)
+            self._note_tb_screen(live.board, "prior_only", result.bestmove_uci)
         if getattr(result, "search_incomplete", None) == GO_DEPTH_ZERO:
             # Asked for, not refused: its own line, and no prior_only_root count.
             _println(
@@ -4929,7 +4950,7 @@ class Engine:
         return self._prior_only_roots
 
     def _bestmove_fallback(
-        self, board: chess.Board, searchmoves: tuple[str, ...],
+        self, board: chess.Board, root: Position, searchmoves: tuple[str, ...],
         *, allow_fresh_eval: bool = True, budget_s: float | None = None,
         live_tree: bool = False,
     ) -> tuple[str, str]:
@@ -4937,9 +4958,9 @@ class Engine:
 
         ``SearchWorker`` caches the root NN eval before the first chunk runs, so
         on essentially every in-search failure the net's own prior over root
-        moves is already in memory and free to read. Prefer its argmax;
-        ``next(iter(board.legal_moves))`` is python-chess square order —
-        effectively a random move (the measured case hangs a knight), and it is
+        moves is already in memory and free to read. Prefer its argmax; the
+        first legal move (in ``root``'s action order) is effectively a random
+        move (the measured case, in python-chess order, hung a knight), and it is
         the terminal handler for a claimable-draw root, a search raise, a
         transient CUDA fault and an OOM alike.
 
@@ -4953,13 +4974,14 @@ class Engine:
         in it (a failed go with the worker free); elsewhere the previous tree's
         snapshot of this root answers in its place. No fresh eval while
         another thread may own the evaluator (``allow_fresh_eval``).
+        ``root``: ``board``'s `Position`, which every choice is checked on.
         """
         if budget_s is not None:
             tb_timeout_s = min(_FALLBACK_TB_TIMEOUT_S, max(0.0, budget_s))
         else:
             tb_timeout_s = _FALLBACK_TB_TIMEOUT_S if allow_fresh_eval else _FALLBACK_TB_WARM_S
         return self._unsearched_move(
-            board, searchmoves, tb_timeout_s=tb_timeout_s, live_tree=live_tree,
+            board, root, searchmoves, tb_timeout_s=tb_timeout_s, live_tree=live_tree,
             fresh_eval=(lambda: self._bounded_fresh_eval(board, searchmoves, budget_s))
             if allow_fresh_eval else None,
         )
@@ -5097,16 +5119,17 @@ class Engine:
         searchmoves: tuple[str, ...],
     ) -> SearchResult | None:
         """The ponder tree's most-visited answer to the predicted (and played)
-        reply, or None. ``board`` and ``ponder_root`` are the ponder root
-        (before the reply): the tree is read on ``ponder_root`` (#1831 slice
-        5), the answer checked on ``board`` (the fallback tiers' board)."""
+        reply, or None. ``ponder_root`` is the ponder root (before the
+        reply): the tree is read on it (#1831 slice 5) and the answer checked
+        on it plus the reply (slice 6)."""
+        del board  # the ponder root as python-chess; nothing here reads it any more
         child = getattr(self._worker, "child_bestmove", None)
         try:
             move = child(ponder_root, popped.uci(), searchmoves=searchmoves) if callable(child) else None
         except Exception:
             move = None
-        real = board.copy(stack=False)
-        real.push(popped)
+        real = ponder_root.copy(history=False)
+        real.push(popped.uci())
         if not (isinstance(move, str) and _is_playable_fallback(real, move, searchmoves)):
             return None
         _println(f"info string ponderhit with no time left to search; answering "
@@ -5131,14 +5154,20 @@ class Engine:
         ``searchmoves`` (the go's own, which name moves of the GUI's position)
         restrict it exactly as they restrict a searched answer. The tree is
         read on ``ponder_root`` (#1831 slice 5; None, from a caller with no
-        `Position`: no tree tier); ``ponder_board``, the same position, serves
-        the fallback tiers."""
+        `Position`: no tree tier); every choice is checked on it plus the
+        reply (slice 6), and ``ponder_board``, the same position, serves the
+        fallback tiers' worker readers."""
         real_board = ponder_board.copy(stack=True)
         real_board.push(popped)
+        if ponder_root is None:
+            real = from_fen(real_board.fen())  # the checks below read no history
+        else:
+            real = ponder_root.copy()
+            real.push(popped.uci())
         pv = tuple(result.pv or ())
         new_pv: tuple[str, ...] = ()
         if (len(pv) >= 2 and pv[0] == popped.uci()
-                and _is_playable_fallback(real_board, pv[1], searchmoves)):
+                and _is_playable_fallback(real, pv[1], searchmoves)):
             move, source, new_pv = pv[1], "ponder_pv", pv[1:]
         else:
             child = getattr(self._worker, "child_bestmove", None)
@@ -5149,11 +5178,11 @@ class Engine:
                 )
             except Exception:
                 below = None
-            if isinstance(below, str) and _is_playable_fallback(real_board, below, searchmoves):
+            if isinstance(below, str) and _is_playable_fallback(real, below, searchmoves):
                 move, source = below, "ponder_tree"
             else:
                 move, source = self._bestmove_fallback(
-                    real_board, searchmoves, allow_fresh_eval=False,
+                    real_board, real, searchmoves, allow_fresh_eval=False,
                 )
         _println(
             f"info string ponder miss: stop before ponderhit; the ponder search was for "
@@ -5377,8 +5406,8 @@ class Engine:
         live, self._live_go = self._live_go, None
         if not claim or live is None:
             return
-        board, searchmoves = live
-        move, source = self._bestmove_fallback(board, searchmoves, allow_fresh_eval=False)
+        move, source = self._bestmove_fallback(
+            live.board, live.root, live.searchmoves, allow_fresh_eval=False)
         if thread is not self._fallback_reply_thread:
             self._bestmove_fallback_used += 1
             self._note_unsearched_reply()
@@ -5758,49 +5787,52 @@ def _close_quietly(evaluator: object) -> None:
             _log.warning("closing an uninstalled evaluator failed", exc_info=True)
 
 
+def _root_or_fen(root: Position | None, board: chess.Board) -> Position:
+    """``root``, or -- from a caller that passed no `Position` (warmup, tests)
+    -- one of ``board``'s FEN: the fallback's checks read no history."""
+    return root if root is not None else from_fen(board.fen())
+
+
 def _is_playable_fallback(
-    board: chess.Board, uci: str, searchmoves: tuple[str, ...],
+    position: Position, uci: str, searchmoves: tuple[str, ...],
 ) -> bool:
-    """True when ``uci`` is legal here and honours a ``searchmoves`` filter."""
-    try:
-        move = chess.Move.from_uci(uci)
-    except ValueError:
+    """True when ``uci`` is legal in ``position`` and honours a ``searchmoves``
+    filter. Read on `Position` (#1831 slice 6) as python-chess's
+    ``Move.from_uci(uci) in board.legal_moves`` read it: king-takes-own-rook
+    castling counts as the castle."""
+    if not _uci_is_well_formed(uci):
         return False
-    if move not in board.legal_moves:
+    legal = position.legal_moves()
+    if uci not in legal and _castling_as_two_square_move(position, uci) not in legal:
         return False
     return not searchmoves or uci in searchmoves
 
 
 def _legal_fallback_move(
-    board: chess.Board, searchmoves: tuple[str, ...], *, prefer: list[str] | None = None,
+    position: Position, searchmoves: tuple[str, ...], *, prefer: list[str] | None = None,
 ) -> str:
     """Return a legal fallback that respects UCI ``searchmoves`` constraints:
     a move that mates at once if there is one (`unsearched_mate_in_one`, the
     value-free part of the unsearched root answer), else the first of
     ``prefer`` that is legal there (the give-up screen's unrefuted moves,
-    #1795), else the first legal one."""
+    #1795), else the first legal one -- in `Position`'s action order (#1831
+    slice 6; python-chess's square order before)."""
     try:
-        mate = unsearched_mate_in_one(board, searchmoves)
+        mate = unsearched_mate_in_one(position, searchmoves)
     except Exception:
         mate = None
     if mate is not None:
         return mate
     for uci in prefer or ():
-        if _is_playable_fallback(board, uci, searchmoves):
+        if _is_playable_fallback(position, uci, searchmoves):
             return uci
     if searchmoves:
         for uci in searchmoves:
-            try:
-                move = chess.Move.from_uci(str(uci))
-            except ValueError:
-                continue
-            if move in board.legal_moves:
-                return move.uci()
+            if _is_playable_fallback(position, uci, ()):
+                return uci
         return "0000"
-    try:
-        return next(iter(board.legal_moves)).uci()
-    except StopIteration:
-        return "0000"
+    legal = position.legal_moves()
+    return legal[0] if legal else "0000"
 
 
 # UCI stdout is written from several threads: the main loop (handshake,
@@ -5822,6 +5854,16 @@ def _decayed_max(previous: float | None, sample: float) -> float:
     return sample if previous is None else max(sample, _WATCHDOG_SCALE_DECAY * previous)
 
 
+class _LiveGo(NamedTuple):
+    """The live go's position, for an answer the main thread gives when the
+    search cannot (`_park_search`): the board, its `Position` (the search
+    thread's root is a copy of its own), and the go's searchmoves."""
+
+    board: chess.Board
+    root: Position
+    searchmoves: tuple[str, ...]
+
+
 @dataclass(frozen=True)
 class _WatchdogEntry:
     gen: int
@@ -5830,6 +5872,7 @@ class _WatchdogEntry:
     last_moment_at: float | None  # budget minus the answer margin; None: no clock
     budget_ms: int | None  # the move's real budget (movetime or remaining clock)
     board: chess.Board
+    root: Position  # ``board``'s `Position`: the fallback's choices are checked on it
     searchmoves: tuple[str, ...]
     thread: threading.Thread
     stops: tuple[threading.Event, ...]

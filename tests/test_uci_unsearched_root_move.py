@@ -29,6 +29,7 @@ from chess_anti_engine.moves import move_to_index
 from chess_anti_engine.uci.engine import Engine, EngineOptions
 from chess_anti_engine.uci.protocol import parse_command
 from chess_anti_engine.uci.search import SearchWorker
+from chess_anti_engine.position import from_fen
 
 LOST = [-8.0, 0.0, 8.0]  # every position looks lost for the side to move
 WON = [8.0, 0.0, -8.0]
@@ -303,11 +304,11 @@ def test_the_legal_fallback_takes_a_mate_in_one() -> None:
     fen, _seed, first = MATE_IN_ONE
     board = chess.Board(fen)
     assert next(iter(board.legal_moves)).uci() == first  # fixture: not the mate
-    answer = engine_module._legal_fallback_move(board, ())
+    answer = engine_module._legal_fallback_move(from_fen(board.fen()), ())
     after = board.copy()
     after.push_uci(answer)
     assert after.is_checkmate()
-    assert engine_module._legal_fallback_move(board, (first,)) == first
+    assert engine_module._legal_fallback_move(from_fen(board.fen()), (first,)) == first
 
 
 def test_the_watchdog_with_no_cached_eval_answers_the_mate(

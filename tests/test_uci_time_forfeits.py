@@ -911,12 +911,12 @@ def test_the_trees_own_choice_for_this_position_beats_the_prior(monkeypatch) -> 
         assert tree_best is not None
         prior = next(m.uci() for m in board.legal_moves if m.uci() != tree_best)
         worker.root_policy_bestmove = lambda board, *, searchmoves=(): prior  # type: ignore[method-assign]
-        assert engine._bestmove_fallback(board, (), allow_fresh_eval=False) == (tree_best, "prev_tree")
+        assert engine._bestmove_fallback(board, from_fen(board.fen()), (), allow_fresh_eval=False) == (tree_best, "prev_tree")
         other = chess.Board()
         other.push_uci("a2a3")  # not the snapshot's root
         other_prior = next(iter(other.legal_moves)).uci()
         worker.root_policy_bestmove = lambda board, *, searchmoves=(): other_prior  # type: ignore[method-assign]
-        assert engine._bestmove_fallback(other, (), allow_fresh_eval=False) == (other_prior, "root_policy")
+        assert engine._bestmove_fallback(other, from_fen(other.fen()), (), allow_fresh_eval=False) == (other_prior, "root_policy")
     finally:
         engine.close()
         worker.close()

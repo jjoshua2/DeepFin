@@ -442,7 +442,7 @@ def test_pool_fault_during_ponder_holds_until_ponderhit(
     diagnostics = [line for line in lines if "bestmove_fallback_used=" in line]
     assert len(diagnostics) == 1
     assert "phase=ponder" in diagnostics[0]
-    assert "move=g8h6" in diagnostics[0]
+    assert "move=b8c6" in diagnostics[0]  # `Position`'s first legal (#1831 slice 6)
     assert worker.moves[0] == "g1h3"
 
 
@@ -463,7 +463,7 @@ def test_stop_after_pool_fault_emits_one_fallback_for_the_gui_position(
     diagnostics = [line for line in lines if "bestmove_fallback_used=" in line]
     assert len(diagnostics) == 1
     assert "phase=ponder" in diagnostics[0]
-    assert "move=g8h6" in diagnostics[0]
+    assert "move=b8c6" in diagnostics[0]  # `Position`'s first legal (#1831 slice 6)
 
 
 def test_non_ponder_search_still_publishes_immediately(

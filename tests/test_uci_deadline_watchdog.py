@@ -21,6 +21,7 @@ import chess
 import pytest
 
 import chess_anti_engine.uci.engine as engine_module
+from chess_anti_engine.position import startpos
 from chess_anti_engine.uci.engine import Engine, EngineOptions
 from chess_anti_engine.uci.protocol import parse_command
 from chess_anti_engine.uci.search import SearchResult
@@ -752,7 +753,7 @@ def _polled(engine, *, since_start: float, deadline_in: float, last_moment_in: f
         gen=gen, check_at=now, deadline_at=now + deadline_in,
         last_moment_at=None if last_moment_in is None else now + last_moment_in,
         budget_ms=None,
-        board=chess.Board(), searchmoves=(), thread=thread,
+        board=chess.Board(), root=startpos(), searchmoves=(), thread=thread,
         stops=(threading.Event(),), started_at=now - since_start,
     )
     engine._heartbeat = (None if beat_ago is None
@@ -1347,7 +1348,7 @@ def _wake_latency_p99_ms() -> float:
             now = time.monotonic()
             watchdog.arm(engine_module._WatchdogEntry(
                 gen=1, check_at=now + 0.005, deadline_at=now, last_moment_at=None, budget_ms=None,
-                board=chess.Board(), searchmoves=(), thread=threading.current_thread(),
+                board=chess.Board(), root=startpos(), searchmoves=(), thread=threading.current_thread(),
                 stops=(), started_at=now,
             ))
             deadline = time.monotonic() + 2.0

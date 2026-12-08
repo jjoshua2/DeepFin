@@ -1,7 +1,9 @@
 """The search's root board comes from the engine's `Position` (#1831 slice 3).
 
 `Engine` hands `SearchWorker.run` its position's native board
-(`root_cboard=self._position.cboard()`), and every root site copies it
+(`root_cboard`, from the go's copy of `self._position`, taken on the command
+thread; #1831 slice 6 hands the `Position` itself down and derives the
+board in `_run_one_phase`), and every root site copies it
 (`SearchWorker._root_cboard`) instead of rebuilding one from the python-chess
 projection's move stack. Checked from the consumer's side: what `run`
 received, that no root site called `CBoard.from_board` during the go, and

@@ -23,6 +23,7 @@ import chess_anti_engine.uci.engine as engine_module
 from chess_anti_engine.uci.engine import Engine, EngineOptions, SearchNotQuiescent
 from chess_anti_engine.uci.protocol import CmdGo, parse_command, stamp_received
 from chess_anti_engine.uci.search import SearchResult
+from chess_anti_engine.position import from_fen
 from tests.test_uci_time_forfeits import _mock_worker, _Out
 from tests.test_uci_time_forfeits import out as out  # the fixture
 
@@ -159,7 +160,7 @@ def test_the_fallbacks_table_probe_bound_follows_its_route(
     board = chess.Board()
     board.push_uci("e2e4")
     try:
-        assert engine._bestmove_fallback(board, (), **kwargs)[1] == "tablebase"
+        assert engine._bestmove_fallback(board, from_fen(board.fen()), (), **kwargs)[1] == "tablebase"
         assert bounds == [pytest.approx(bound_s)]
     finally:
         engine.close()
@@ -255,10 +256,10 @@ def test_an_at_once_answer_does_not_wait_behind_an_abandoned_probe() -> None:
     board = chess.Board()
     board.push_uci("e2e4")
     try:
-        assert engine._bestmove_fallback(board, (), allow_fresh_eval=False, budget_s=1.0)[1] != "tablebase"
+        assert engine._bestmove_fallback(board, from_fen(board.fen()), (), allow_fresh_eval=False, budget_s=1.0)[1] != "tablebase"
         assert engine._tb_probe_pending()
         start = time.monotonic()
-        move, source = engine._clock_exhausted_move(board, (), 20.0, engine._clock())
+        move, source = engine._clock_exhausted_move(board, from_fen(board.fen()), (), 20.0, engine._clock())
         took = time.monotonic() - start
         assert (move, source) == (_TIER_MOVES["root_policy"], "root_policy")
         assert took < 0.1, took
@@ -315,7 +316,7 @@ def test_two_racing_fallbacks_start_one_probe() -> None:
         plain = chess.Board()
         plain.push_uci("e2e4")
         start = time.monotonic()
-        assert engine._clock_exhausted_move(plain, (), 20.0, engine._clock())[1] == "root_policy"
+        assert engine._clock_exhausted_move(plain, from_fen(plain.fen()), (), 20.0, engine._clock())[1] == "root_policy"
         assert time.monotonic() - start < 0.1
         assert len(calls) == 1, calls
     finally:
@@ -342,7 +343,8 @@ def test_no_helper_starts_beside_an_inline_probe() -> None:
     board = chess.Board()
     board.push_uci("e2e4")
     inline = threading.Thread(
-        target=engine._clock_exhausted_move, args=(board.copy(), (), 5000.0, engine._clock()))
+        target=engine._clock_exhausted_move,
+        args=(board.copy(), from_fen(board.fen()), (), 5000.0, engine._clock()))
     try:
         inline.start()
         assert entered.wait(5)
@@ -370,9 +372,9 @@ def test_an_inline_probe_that_raises_does_not_block_the_next_one() -> None:
     board = chess.Board()
     board.push_uci("e2e4")
     try:
-        engine._clock_exhausted_move(board, (), 5000.0, engine._clock())
+        engine._clock_exhausted_move(board, from_fen(board.fen()), (), 5000.0, engine._clock())
         assert not engine._tb_probe_pending()
-        engine._clock_exhausted_move(board, (), 5000.0, engine._clock())
+        engine._clock_exhausted_move(board, from_fen(board.fen()), (), 5000.0, engine._clock())
         assert calls == [1, 1]
     finally:
         engine.close()
@@ -440,7 +442,7 @@ def test_abandoned_table_probes_cannot_pile_up() -> None:
     before = {t for t in threading.enumerate() if t.name == engine_module._TB_PROBE_THREAD_NAME}
     try:
         for _ in range(20):
-            assert engine._bestmove_fallback(board, (), allow_fresh_eval=False, budget_s=1.0) == (
+            assert engine._bestmove_fallback(board, from_fen(board.fen()), (), allow_fresh_eval=False, budget_s=1.0) == (
                 _TIER_MOVES["root_policy"], "root_policy")
         alive = [t for t in threading.enumerate()
                  if t.name == engine_module._TB_PROBE_THREAD_NAME and t.is_alive()
@@ -452,7 +454,7 @@ def test_abandoned_table_probes_cannot_pile_up() -> None:
         # Once it has ended, the next fallback probes again.
         worker.tablebase_root_bestmove.side_effect = None
         worker.tablebase_root_bestmove.return_value = _TIER_MOVES["tablebase"]
-        assert engine._bestmove_fallback(board, (), allow_fresh_eval=False, budget_s=1.0)[1] == (
+        assert engine._bestmove_fallback(board, from_fen(board.fen()), (), allow_fresh_eval=False, budget_s=1.0)[1] == (
             "tablebase")
     finally:
         release.set()
@@ -609,10 +611,10 @@ def _route(engine: Engine, route: str, board: chess.Board,
     clocked by ``budget_s``; None: no clock)."""
     if route == "at_once":
         return engine._clock_exhausted_move(
-            board, searchmoves, answer_by_ms=10_000.0, go_received_at=engine._clock(),
+            board, from_fen(board.fen()), searchmoves, answer_by_ms=10_000.0, go_received_at=engine._clock(),
         )
     return engine._bestmove_fallback(
-        board, searchmoves, allow_fresh_eval=True, budget_s=budget_s, live_tree=True,
+        board, from_fen(board.fen()), searchmoves, allow_fresh_eval=True, budget_s=budget_s, live_tree=True,
     )
 
 
@@ -733,7 +735,7 @@ def test_the_table_probe_is_safe_beside_a_live_search(out: _Out) -> None:
         assert search.is_alive()
         other = threading.Thread(target=hammer, daemon=True)
         other.start()
-        got = [engine._bestmove_fallback(krk, (), allow_fresh_eval=False, budget_s=1.0)
+        got = [engine._bestmove_fallback(krk, from_fen(krk.fen()), (), allow_fresh_eval=False, budget_s=1.0)
                for _ in range(50)]
         stop_hammer.set()
         other.join(10)
