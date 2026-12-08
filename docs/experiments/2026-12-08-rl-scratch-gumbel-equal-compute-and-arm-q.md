@@ -600,8 +600,10 @@ depth being worth its compute.
   claim* for Q also needs the both-depths line, so those cells are a strength claim only when that line says yes. If
   the 100-sim Q26 − VA26 reading is a resolved loss (UB95 < 0 at 100), those Q cells read the way the Q GAINS column
   reads on the same evidence: "Q only if the both-depths line holds, else VA". A resolved 100-sim loss means the line
-  cannot hold, so those cells read VA. The D cells are unaffected. This is a reading note added after the merge. The
-  generated table (`eq_rule.py adopttable`, sha-pinned in the bank) is unchanged.
+  cannot hold, so those cells read VA, except in the AHEAD AT EQUAL COMPUTE row, where the cell reads D as the Q
+  GAINS column does; in the AHEAD AT DEPTH ONLY row "D only if 256-sim play is the target" still applies. The D cells
+  are unaffected. This is a reading note added after the merge. The generated table (`eq_rule.py adopttable`,
+  sha-pinned in the bank) is unchanged.
 - Run 1's own adoption lines above are superseded by this table once both words exist.
 
 ### Kill rule (arm D's, unchanged in form)
