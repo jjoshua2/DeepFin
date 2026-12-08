@@ -2,9 +2,15 @@
 
 ``--weight-average tail`` keeps the uniform mean of the weights after every optimizer update from
 ``ceil(tail_start x planned updates)`` (at least 1) to the phase's last update, the final included;
-it starts again every phase. The default tail start 0 averages EVERY update of the phase, uniformly. ``--weight-average ema`` keeps ``e <- d * e + (1 - d) * w`` after every
-update; the phase starts from the previous phase's average (``weight_average_state.pt``, kept in
-float64), or from the phase-start weights the first time.
+it starts again every phase. The default tail start 0 averages EVERY update of the phase, uniformly.
+
+``--weight-average ema`` keeps an accumulator ``m <- d * m + (1 - d) * w`` after every update, started at ZERO when
+the EMA begins, and publishes ``m / (1 - d^n)`` (n = updates since the EMA began; Adam's bias correction): an
+exponential average of the post-step weights only -- no share is left on the weights the EMA started beside
+(``start_share`` 0). A phase continues the previous phase's uncorrected accumulator and update count
+(``weight_average_state.pt``, float64), so a carried average is exactly the exponential average over every update
+since the EMA began. A decay change across a carry restarts the EMA (only when the run adopted the change through
+``--allow-config-change``; otherwise refused).
 
 Training is untouched: the average is read from the weights after each optimizer step (a step
 post-hook, so any optimizer -- NAdamW, Muon, Aurora, SOAP -- and any value-head step scale, whose
@@ -44,6 +50,8 @@ AVERAGE_OUTPUT = "model_avg"
 AVERAGE_STATE_OUTPUT = "weight_average_state"
 # Train-manifest input key of the carried EMA state.
 CARRIED_INPUT = "weight_average_carried"
+# The carried EMA state's definition: an uncorrected accumulator started at zero, plus its update count.
+CARRY_FORMAT = "zero_init_bias_corrected"
 RUNNING_STAT_NAMES = ("running_mean", "running_var", "num_batches_tracked")
 
 
@@ -99,13 +107,14 @@ class WeightAverage:
     """Running average of a model's weights, updated after every optimizer step.
 
     ``tail``: a float64 sum of the weights after updates ``first .. planned`` (``tail_first_update``) and the
-    count; the average is sum / count. ``ema``: a float64 ``e`` started from ``start`` (the previous phase's
-    average) or from the weights at construction (the phase start), then ``e <- d * e + (1 - d) * w`` per update.
+    count; the average is sum / count. ``ema``: a float64 accumulator ``m``, zero when the EMA begins or the carried
+    ``start`` (with ``start_total`` updates already in it), ``m <- d * m + (1 - d) * w`` per update, published as
+    ``m / (1 - d^total)``.
     Tensors are tracked by storage (``state_dict(keep_vars=True)``), so the tied Smolgen weight is averaged once
     and written under each of its keys; non-float tensors are not averaged and take the final value."""
 
     def __init__(self, model: Any, *, mode: str, updates: int, tail_start: float = DEFAULT_TAIL_START,
-                 decay: float = DEFAULT_DECAY, start: dict[str, Any] | None = None) -> None:
+                 decay: float = DEFAULT_DECAY, start: dict[str, Any] | None = None, start_total: int = 0) -> None:
         import torch
 
         if mode not in ("tail", "ema"):
@@ -153,7 +162,13 @@ class WeightAverage:
                 self.acc = [start[k].detach().to(device=t.device, dtype=torch.float64, copy=True)
                             for k, t in zip(self.keys, self.live, strict=True)]
             else:
-                self.acc = [t.detach().to(torch.float64, copy=True) for t in self.live]
+                # Zero, not the current weights: the published average is bias-corrected (averaged()), so it weights
+                # only the post-step weights; a start from the weights would keep d^n of them in the average.
+                self.acc = [torch.zeros_like(t, dtype=torch.float64) for t in self.live]
+        if start is None and int(start_total) != 0:
+            raise ValueError("start_total without a carried start")
+        # ema: updates in the accumulator since the EMA began (carried ones included).
+        self.total = int(start_total)
         self.steps = 0
         self.points = 0
         self.first_included: int | None = None
@@ -183,6 +198,7 @@ class WeightAverage:
             else:
                 for a, t in zip(self.acc, self.live, strict=True):
                     a.mul_(self.decay).add_(t.detach(), alpha=1.0 - self.decay)
+                self.total += 1
         self.points += 1
         if self.first_included is None:
             self.first_included = self.steps
@@ -200,7 +216,13 @@ class WeightAverage:
             if self.points == 0:
                 raise RuntimeError("tail weight average: no update was included")
             return [a / self.points for a in self.acc]
-        return list(self.acc)
+        if self.total == 0:
+            raise RuntimeError("ema weight average: no update was included")
+        return [a / self.bias_correction() for a in self.acc]
+
+    def bias_correction(self) -> float:
+        """ema: 1 - d^total, the weight the accumulator holds on the post-step weights (the rest is its zero start)."""
+        return 1.0 - self.decay ** self.total
 
     def state_dict(self, model: Any) -> dict[str, Any]:
         """The average as a full state dict of ``model`` on CPU, in each tensor's own dtype: what
@@ -242,7 +264,8 @@ class WeightAverage:
         """Snapshot-resume state (CPU float64 copies)."""
         return {"mode": self.mode, "planned": self.planned, "first": self.first, "steps": self.steps,
                 "points": self.points, "first_included": self.first_included, "last_included": self.last_included,
-                "keys": list(self.keys), "acc": [a.detach().cpu().clone() for a in self.acc]}
+                "keys": list(self.keys), "acc": [a.detach().cpu().clone() for a in self.acc],
+                **({"total": self.total} if self.mode == "ema" else {})}
 
     def restore(self, state: dict[str, Any]) -> None:
         if (state.get("mode"), state.get("planned"), state.get("first"), list(state.get("keys", []))) != (
@@ -255,12 +278,20 @@ class WeightAverage:
         self.points = int(state["points"])
         self.first_included = state["first_included"]
         self.last_included = state["last_included"]
+        if self.mode == "ema":
+            self.total = int(state["total"])
 
-    def carry_state(self, *, generation: int, carried_updates: int) -> dict[str, Any]:
-        """What ``weight_average_state.pt`` holds (ema only): the float64 average the next phase starts from."""
-        return {"mode": "ema", "decay": self.decay, "generation": int(generation),
-                "total_updates": int(carried_updates) + int(self.points),
+    def carry_state(self, *, generation: int) -> dict[str, Any]:
+        """What ``weight_average_state.pt`` holds (ema only): the UNCORRECTED float64 accumulator and the updates in it,
+        which the next phase continues (and corrects at publish)."""
+        return {"mode": "ema", "accumulator": CARRY_FORMAT, "decay": self.decay, "generation": int(generation),
+                "total_updates": int(self.total),
                 "tensors": {k: a.detach().cpu().clone() for k, a in zip(self.keys, self.acc, strict=True)}}
+
+    def effective_points(self) -> float:
+        """ema: Kish's effective sample size of the published average's weights over the ``total`` updates."""
+        d, n = self.decay, self.total
+        return (1.0 - d ** n) ** 2 * (1.0 + d) / ((1.0 - d) * (1.0 - d ** (2 * n))) if n else 0.0
 
     def record(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -275,7 +306,13 @@ class WeightAverage:
             out["tail_first_planned"] = self.first
         else:
             out["decay"] = self.decay
-            out["initialised_from"] = "carried_state" if self.carried else "phase_start_weights"
+            out["initialised_from"] = "carried_state" if self.carried else "zero_bias_corrected"
+            out["total_updates"] = int(self.total)
+            out["bias_correction"] = self.bias_correction()
+            # The weight the published average puts on anything that is not a post-step weight: the accumulator starts
+            # at zero and is divided by its own weight, so none.
+            out["start_share"] = 0.0
+            out["effective_points"] = self.effective_points()
         return out
 
 
@@ -288,11 +325,11 @@ def write_average(avg: WeightAverage, model: Any, path: Path, arch: dict[str, An
     tmp.replace(path)
 
 
-def write_carry_state(avg: WeightAverage, path: Path, *, generation: int, carried_updates: int) -> None:
+def write_carry_state(avg: WeightAverage, path: Path, *, generation: int) -> None:
     import torch
 
     tmp = Path(path).with_name(f".{Path(path).name}.tmp")
-    torch.save(avg.carry_state(generation=generation, carried_updates=carried_updates), str(tmp))
+    torch.save(avg.carry_state(generation=generation), str(tmp))
     tmp.replace(path)
 
 
@@ -302,6 +339,10 @@ def load_carry_state(path: Path) -> dict[str, Any]:
     state = torch.load(str(path), map_location="cpu", weights_only=True)
     if not isinstance(state, dict) or state.get("mode") != "ema" or not isinstance(state.get("tensors"), dict):
         raise ValueError(f"{path} is not an EMA weight-average state")
+    if state.get("accumulator") != CARRY_FORMAT:
+        raise ValueError(f"{path} holds an EMA state without the zero-start bias correction (written before it); "
+                         "continuing it would publish a differently defined average. Start the EMA again (redo that "
+                         "generation's train, or run one phase without ema)")
     return state
 
 

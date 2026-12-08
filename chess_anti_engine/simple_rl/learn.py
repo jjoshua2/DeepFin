@@ -261,7 +261,7 @@ class TrainSettings:
     # Weight averaging (simple_rl/weight_average.py; "off" = the default path untouched: no file, record or resume-key
     # change). "tail": uniform mean of the weights after every optimizer update from ceil(tail_start x planned
     # updates) (at least 1; the default 0 = every update of the phase) to the end, final included, reset every phase. "ema": per-update exponential average with this decay,
-    # carried across phases (weight_average_state.pt), started from the phase-start weights the first time. The
+    # carried across phases (weight_average_state.pt), started at zero and bias-corrected (no start-weight share). The
     # average is written as model_avg.pt and PLAYS (next collect, the loop's arena); model.pt stays the raw weights
     # the next phase trains from. Each knob is refused when its mode would ignore it.
     weight_average: str = "off"
@@ -1316,18 +1316,36 @@ def recorded_settings(settings: TrainSettings) -> dict[str, Any]:
     return d
 
 
-def build_weight_average(trainer: Any, settings: TrainSettings, *, run_dir: Path, generation: int,
-                         updates: int) -> tuple[wavg.WeightAverage | None, Path | None, int]:
-    """The phase's weight average, attached to the trainer's optimizer, with the carried EMA state it started from
-    (path, updates it already averaged); ``(None, None, 0)`` with averaging off (nothing attached).
+def ema_decay_change_adopted(run_dir: Path, settings: TrainSettings) -> bool:
+    """True when the run adopted its current ``weight_average_decay`` through ``--allow-config-change``: run_config.json
+    pins this decay and records a change of it. ``check_run_config`` refuses a decay that differs from the pinned one
+    without that flag, so this is how a phase knows a decay change across an EMA carry was deliberate."""
+    path = Path(run_dir) / "run_config.json"
+    if not path.is_file():
+        return False
+    cfg = json.loads(path.read_text())
+    if cfg.get("settings", {}).get("weight_average_decay") != settings.weight_average_decay:
+        return False
+    return any("weight_average_decay" in c.get("diff", {}) for c in cfg.get("changes", []))
 
-    ``ema`` starts from the previous generation's sealed ``weight_average_state.pt`` when that phase ran ``ema`` (its
-    sha256 checked against the seal), else from the trainer's current weights -- the phase start, as restored."""
+
+def build_weight_average(trainer: Any, settings: TrainSettings, *, run_dir: Path, generation: int,
+                         updates: int) -> tuple[wavg.WeightAverage | None, Path | None, dict[str, Any] | None]:
+    """The phase's weight average, attached to the trainer's optimizer, with the carried EMA state it continues (path)
+    and the carried state's record (path, sha256, updates in it, decay; ``restarted`` when a decay change made the
+    phase start a new EMA instead). ``(None, None, None)`` with averaging off (nothing attached).
+
+    ``ema`` continues the previous generation's sealed ``weight_average_state.pt`` (its sha256 checked against the
+    seal) when that phase ran ``ema``: the uncorrected accumulator and its update count, so the published average is
+    the exponential average over every update since the EMA began. Otherwise it starts at zero (bias-corrected). A
+    carried state made under another decay is refused, unless the run adopted the decay change through
+    ``--allow-config-change`` (``ema_decay_change_adopted``): then the EMA restarts, recorded."""
     if settings.weight_average == "off":
-        return None, None, 0
+        return None, None, None
     start: dict[str, Any] | None = None
+    start_total = 0
     carried: Path | None = None
-    carried_updates = 0
+    carry_record: dict[str, Any] | None = None
     if settings.weight_average == "ema" and int(generation) > 1:
         prev = Path(run_dir) / f"gen_{int(generation) - 1:04d}" / "train"
         manifest = read_manifest(prev)
@@ -1338,16 +1356,26 @@ def build_weight_average(trainer: Any, settings: TrainSettings, *, run_dir: Path
                 raise RuntimeError(f"{path} does not match the sha256 generation {int(generation) - 1}'s manifest "
                                    f"sealed ({str(want)[:12]}); refusing to start the EMA from it")
             state = wavg.load_carry_state(path)
-            start, carried, carried_updates = state["tensors"], path, int(state["total_updates"])
+            carry_record = {"path": str(path), "sha256": str(want), "total_updates": int(state["total_updates"]),
+                            "decay": float(state["decay"])}
+            if float(state["decay"]) == float(settings.weight_average_decay):
+                start, start_total, carried = state["tensors"], int(state["total_updates"]), path
+            elif ema_decay_change_adopted(run_dir, settings):
+                carry_record["restarted"] = {"reason": "decay_changed", "decay": float(settings.weight_average_decay)}
+            else:
+                raise ValueError(f"generation {int(generation) - 1}'s EMA state was made with decay {state['decay']}, "
+                                 f"this phase runs {settings.weight_average_decay}: continuing it would mix two "
+                                 "decays. Change the decay through --allow-config-change (the EMA then restarts, "
+                                 "recorded), or keep the pinned decay")
     avg = wavg.WeightAverage(trainer.model, mode=settings.weight_average, updates=updates,
                              tail_start=settings.weight_average_tail_start, decay=settings.weight_average_decay,
-                             start=start)
-    return avg.attach(trainer.opt), carried, carried_updates
+                             start=start, start_total=start_total)
+    return avg.attach(trainer.opt), carried, carry_record
 
 
 def seal_weight_average(avg: wavg.WeightAverage, *, trainer: Any, out_dir: Path, arch: dict[str, Any],
                         holdout: dict[str, np.ndarray], heldout_raw: dict[str, Any], device: str, generation: int,
-                        carried: Path | None, carried_updates: int) -> dict[str, Any]:
+                        carried: Path | None, carry_record: dict[str, Any] | None) -> dict[str, Any]:
     """Write ``model_avg.pt`` (and, for ema, ``weight_average_state.pt``) and return the phase's record: the
     averaging parameters and points, the average's sha256, held-out readings of BOTH weights (the average's through
     the same checkpoint loader the arena uses, so a file it cannot load fails here), and the raw-to-average L2."""
@@ -1358,11 +1386,9 @@ def seal_weight_average(avg: wavg.WeightAverage, *, trainer: Any, out_dir: Path,
     wavg.write_average(avg, trainer.model, path, arch)
     record = {**avg.record(), "file": wavg.AVERAGE_MODEL_FILE, "sha256": sha256_file(path)}
     if avg.mode == "ema":
-        wavg.write_carry_state(avg, Path(out_dir) / wavg.AVERAGE_STATE_FILE, generation=generation,
-                               carried_updates=carried_updates)
-        record["total_updates"] = int(carried_updates) + int(avg.points)
-        record["carried_from"] = None if carried is None else {"path": str(carried), "sha256": sha256_file(carried),
-                                                               "total_updates": int(carried_updates)}
+        wavg.write_carry_state(avg, Path(out_dir) / wavg.AVERAGE_STATE_FILE, generation=generation)
+        record["carried_from"] = carry_record if carried is not None else None
+        record["restarted_from"] = carry_record if carried is None and carry_record is not None else None
     averaged = load_model_from_checkpoint(path, device=device)
     record.update(heldout_raw=heldout_raw, heldout_average=heldout_metrics(averaged, holdout, device),
                   **avg.l2_to(trainer.model))
@@ -2405,9 +2431,9 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
     else:
         snapshots = [int(k) for k in settings.snapshot_updates]
     check_snapshot_plan(snapshots, updates)
-    # Built from the weights as restored above (the EMA's phase start), and attached AFTER the value-head step scale
-    # so its post-hook reads the weights that hook finally left.
-    averager, carried_average, carried_updates = build_weight_average(trainer, settings, run_dir=run_dir,
+    # Bound to the tensors as restored above, and attached AFTER the value-head step scale so its post-hook reads the
+    # weights that hook finally left (tests/test_simple_rl_weight_average.py checks the order).
+    averager, carried_average, carry_record = build_weight_average(trainer, settings, run_dir=run_dir,
                                                                       generation=generation, updates=updates)
     prev_model: Any = None
 
@@ -2539,7 +2565,7 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
     after = heldout_metrics(trainer.model, holdout, settings.device)
     average_record = None if averager is None else seal_weight_average(
         averager, trainer=trainer, out_dir=out_dir, arch=arch, holdout=holdout, heldout_raw=after,
-        device=settings.device, generation=generation, carried=carried_average, carried_updates=carried_updates)
+        device=settings.device, generation=generation, carried=carried_average, carry_record=carry_record)
     sibling_summary: dict[str, Any] | None = None
     if sibling is not None:
         from chess_anti_engine.simple_rl.sibling_store import PlanStorePairs

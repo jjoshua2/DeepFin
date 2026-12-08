@@ -70,10 +70,16 @@ def test_six_update_phase_average_equals_the_hand_average_of_per_update_copies(o
         hand = {k: sum((c[k].double() for c in copies[2:]), torch.zeros_like(start[k], dtype=torch.float64)) / 4
                 for k in start}
     else:
-        assert (avg.points, avg.first_included, avg.last_included) == (6, 1, 6)
-        hand = {k: v.double() for k, v in start.items()}
-        for c in copies:
-            hand = {k: 0.7 * hand[k] + 0.3 * c[k].double() for k in hand}
+        assert (avg.points, avg.first_included, avg.last_included, avg.total) == (6, 1, 6, 6)
+        # The exponential average of the six post-step weights ONLY: weights 0.3 * 0.7^(6-k), normalised to sum 1.
+        # The phase-start weights carry no share (a start from them would keep 0.7^6 = 11.8 % of them).
+        w = [0.3 * 0.7 ** (6 - k) for k in range(1, 7)]
+        assert abs(sum(w) - (1 - 0.7 ** 6)) < 1e-15
+        hand = {k: sum((wk * c[k].double() for wk, c in zip(w, copies, strict=True)),
+                       torch.zeros_like(start[k], dtype=torch.float64)) / sum(w) for k in start}
+        rec = avg.record()
+        assert (rec["start_share"], rec["total_updates"], rec["initialised_from"]) == (0.0, 6, "zero_bias_corrected")
+        assert rec["bias_correction"] == pytest.approx(1 - 0.7 ** 6, rel=1e-15)
     got = dict(zip(avg.keys, avg.averaged(), strict=True))
     sd = trainer.model.state_dict()
     tied = {k for k in sd if k not in got}
@@ -90,6 +96,65 @@ def test_six_update_phase_average_equals_the_hand_average_of_per_update_copies(o
         assert torch.allclose(written[k].double(), h, rtol=1e-6, atol=1e-9), k
     # The raw weights are untouched by the average: they are the last copy.
     assert all(torch.equal(sd[k], copies[-1][k]) for k in start)
+
+
+class _Pair(torch.nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.lin = torch.nn.Linear(3, 2)
+
+
+def _set(m: torch.nn.Module, i: int) -> None:
+    g = torch.Generator().manual_seed(100 + i)
+    with torch.no_grad():
+        for p in m.parameters():
+            p.copy_(torch.randn(p.shape, generator=g))
+
+
+def test_a_carried_ema_is_exactly_the_exponential_average_over_every_update_since_it_began() -> None:
+    """Phase A (3 updates, fresh) carried into phase B (3 updates) publishes the same average as one unbroken 6-update
+    EMA, and both equal the hand formula sum_k (1-d) d^(n-k) w_k / (1 - d^n) over the six post-step weights."""
+    d = 0.8
+    m = _Pair()
+    seq = []
+    for i in range(6):
+        _set(m, i)
+        seq.append({k: v.detach().clone().double() for k, v in m.state_dict().items()})
+    a = wavg.WeightAverage(m, mode="ema", updates=3, decay=d)
+    for i in range(3):
+        _set(m, i)
+        a.update()
+    carry = a.carry_state(generation=1)
+    assert carry["total_updates"] == 3
+    assert carry["accumulator"] == wavg.CARRY_FORMAT
+    b = wavg.WeightAverage(m, mode="ema", updates=3, decay=d, start=carry["tensors"],
+                           start_total=carry["total_updates"])
+    for i in range(3, 6):
+        _set(m, i)
+        b.update()
+    whole = wavg.WeightAverage(m, mode="ema", updates=6, decay=d)
+    for i in range(6):
+        _set(m, i)
+        whole.update()
+    assert (b.total, b.points, b.record()["initialised_from"]) == (6, 3, "carried_state")
+    w = [(1 - d) * d ** (6 - k) for k in range(1, 7)]
+    for k, got_b, got_whole in zip(b.keys, b.averaged(), whole.averaged(), strict=True):
+        hand = sum((wk * x[k] for wk, x in zip(w, seq, strict=True)),
+                   torch.zeros_like(seq[0][k])) / (1 - d ** 6)
+        assert torch.allclose(got_b, hand, rtol=1e-12, atol=1e-14), k
+        assert torch.allclose(got_b, got_whole, rtol=1e-12, atol=1e-14), k
+    assert b.record()["effective_points"] == pytest.approx(
+        sum(w) ** 2 / sum(x * x for x in w), rel=1e-12)
+
+
+def test_an_ema_state_from_before_the_bias_correction_is_refused(tmp_path: Path) -> None:
+    m = _Pair()
+    a = wavg.WeightAverage(m, mode="ema", updates=1)
+    a.update()
+    old = {k: v for k, v in a.carry_state(generation=1).items() if k != "accumulator"}
+    torch.save(old, tmp_path / "s.pt")
+    with pytest.raises(ValueError, match="without the zero-start bias correction"):
+        wavg.load_carry_state(tmp_path / "s.pt")
 
 
 def test_tail_first_update_and_settings_validation() -> None:
@@ -235,7 +300,8 @@ def test_ema_is_carried_generation_two_average_depends_on_generation_one(
     run = _phase_run(tmp_path / "a")
     s1 = train_generation(run_dir=run, generation=1, init_checkpoint=run / "gen_0000" / "model.pt",
                           prev_trainer_checkpoint=None, settings=settings)
-    assert s1["weight_average"]["initialised_from"] == "phase_start_weights"
+    assert s1["weight_average"]["initialised_from"] == "zero_bias_corrected"
+    assert s1["weight_average"]["start_share"] == 0.0
     assert s1["weight_average"]["carried_from"] is None
     shifted = tmp_path / "b" / "run"
     shutil.copytree(run, shifted)
@@ -267,7 +333,9 @@ def test_ema_is_carried_generation_two_average_depends_on_generation_one(
     assert _sha(a / "model.pt") == _sha(b / "model.pt")  # the carried average never touches training
     wa = torch.load(a / wavg.AVERAGE_MODEL_FILE, weights_only=True)["model"]
     wb = torch.load(b / wavg.AVERAGE_MODEL_FILE, weights_only=True)["model"]
-    want = delta * 0.9 ** s2["updates"]
+    # The carried accumulator is uncorrected; shifting it by delta shifts the published average by
+    # delta * d^N2 / (1 - d^(N1 + N2)).
+    want = delta * 0.9 ** s2["updates"] / (1 - 0.9 ** (s1["updates"] + s2["updates"]))
     for k, v in wa.items():
         if v.is_floating_point():
             tol = 4 * torch.finfo(torch.float32).eps * (float(v.abs().max()) + want)
@@ -275,9 +343,9 @@ def test_ema_is_carried_generation_two_average_depends_on_generation_one(
 
 
 @pytest.mark.parametrize("first", ["off", "tail"])
-def test_a_mid_run_switch_to_ema_starts_from_the_phase_start_and_earlier_generations_keep_their_record(
+def test_a_mid_run_switch_to_ema_starts_a_fresh_ema_and_earlier_generations_keep_their_record(
         tmp_path: Path, first: str) -> None:
-    """--allow-config-change between phases: the phase after the switch averages from its own start weights (the
+    """--allow-config-change between phases: the phase after the switch starts a fresh, bias-corrected EMA (the
     previous phase left no EMA state), and generation 1 keeps playing what its own record says."""
     run = _phase_run(tmp_path)
     (run / "gen_0000" / "manifest.json").write_text(json.dumps(
@@ -288,12 +356,69 @@ def test_a_mid_run_switch_to_ema_starts_from_the_phase_start_and_earlier_generat
     raw1 = run / "gen_0001" / "train" / "model.pt"
     s2 = train_generation(run_dir=run, generation=2, init_checkpoint=raw1, prev_trainer_checkpoint=raw1,
                           settings=TrainSettings(**_COMMON, weight_average="ema"))
-    assert s2["weight_average"]["initialised_from"] == "phase_start_weights"
+    assert s2["weight_average"]["initialised_from"] == "zero_bias_corrected"
     assert s2["weight_average"]["total_updates"] == s2["updates"]
     m2 = json.loads((run / "gen_0002" / "train" / "manifest.json").read_text())
     assert wavg.CARRIED_INPUT not in m2["inputs"]
     assert wavg.playing_output(run, 1)[0].name == ("model.pt" if first == "off" else wavg.AVERAGE_MODEL_FILE)
     assert wavg.playing_output(run, 2)[0].name == wavg.AVERAGE_MODEL_FILE
+
+
+def test_a_decay_change_across_a_carry_is_refused_unless_adopted_then_the_ema_restarts(tmp_path: Path) -> None:
+    run = _phase_run(tmp_path)
+    s1 = train_generation(run_dir=run, generation=1, init_checkpoint=run / "gen_0000" / "model.pt",
+                          prev_trainer_checkpoint=None,
+                          settings=TrainSettings(**_COMMON, weight_average="ema", weight_average_decay=0.9))
+    raw1 = run / "gen_0001" / "train" / "model.pt"
+    changed = TrainSettings(**_COMMON, weight_average="ema", weight_average_decay=0.8)
+    with pytest.raises(ValueError, match=r"made with decay 0\.9, this phase runs 0\.8"):
+        train_generation(run_dir=run, generation=2, init_checkpoint=raw1, prev_trainer_checkpoint=raw1,
+                         settings=changed)
+    # The loop pins decay 0.9, refuses 0.8 without --allow-config-change, and with it records the change, which the
+    # train phase reads as an adopted decay change.
+    from scripts import simple_rl_loop
+
+    p = simple_rl_loop.parser()
+    common = ["run", "--run-dir", str(run), "--openings-dir", str(tmp_path / "o"), "--generations", "2",
+              "--weight-average", "ema"]
+    simple_rl_loop.check_run_config(p.parse_args([*common, "--weight-average-decay", "0.9"]), run)
+    with pytest.raises(SystemExit, match="weight_average_decay"):
+        simple_rl_loop.check_run_config(p.parse_args([*common, "--weight-average-decay", "0.8"]), run)
+    with pytest.raises(ValueError, match=r"made with decay 0\.9, this phase runs 0\.8"):
+        train_generation(run_dir=run, generation=2, init_checkpoint=raw1, prev_trainer_checkpoint=raw1,
+                         settings=changed)
+    simple_rl_loop.check_run_config(p.parse_args([*common, "--weight-average-decay", "0.8",
+                                                  "--allow-config-change"]), run)
+    s2 = train_generation(run_dir=run, generation=2, init_checkpoint=raw1, prev_trainer_checkpoint=raw1,
+                          settings=changed)
+    rec = s2["weight_average"]
+    state1 = run / "gen_0001" / "train" / wavg.AVERAGE_STATE_FILE
+    assert (rec["initialised_from"], rec["total_updates"], rec["carried_from"]) == ("zero_bias_corrected",
+                                                                                 s2["updates"], None)
+    assert rec["restarted_from"] == {"path": str(state1), "sha256": _sha(state1), "total_updates": s1["updates"],
+                                     "decay": 0.9, "restarted": {"reason": "decay_changed", "decay": 0.8}}
+    m2 = json.loads((run / "gen_0002" / "train" / "manifest.json").read_text())
+    assert wavg.CARRIED_INPUT not in m2["inputs"]
+
+
+def test_the_average_reads_the_weights_after_the_value_head_step_scale(tmp_path: Path) -> None:
+    """With --value-head-lr-mult the head's post-step weights are set by the value-head post-hook; the average's
+    post-hook must run after it. A tail of only the final update (tail start 0.99) must then equal the raw final
+    weights exactly; with the hooks in the other order the value head would hold the unscaled step."""
+    run = _phase_run(tmp_path)
+    train_generation(run_dir=run, generation=1, init_checkpoint=run / "gen_0000" / "model.pt",
+                     prev_trainer_checkpoint=None,
+                     settings=TrainSettings(**_COMMON, value_head_lr_mult=0.25, weight_average="tail",
+                                            weight_average_tail_start=0.99))
+    train = run / "gen_0001" / "train"
+    rec = json.loads((train / "metrics.json").read_text())["summary"]
+    assert rec["weight_average"]["points"] == 1
+    assert rec["value_head_lr"]["applied"] is True
+    avg = torch.load(train / wavg.AVERAGE_MODEL_FILE, weights_only=True)["model"]
+    raw = torch.load(train / "model.pt", weights_only=False)["model"]
+    assert avg.keys() == raw.keys()
+    differ = [k for k in avg if not torch.equal(avg[k], raw[k])]
+    assert differ == []
 
 
 # ---------------------------------------------------------------------------------------------------------------

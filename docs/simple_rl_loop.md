@@ -1322,11 +1322,25 @@ instead of asking Stockfish. Without `--syzygy` a ply-cap game is scored a draw.
       F = `--weight-average-tail-start` (default 0, in [0, 1)). At the default it
       averages every update of the phase uniformly. It starts again
       every phase.
-    - `ema`: `e ← D·e + (1 − D)·w` after every update, D = `--weight-average-decay`
-      (default 0.99, in (0, 1)). A phase starts from the previous phase's average
-      (`weight_average_state.pt`, float64, checked against its seal), or from the
-      phase-start weights when the previous phase did not run `ema` (generation 1,
-      or a mid-run switch).
+    - `ema`: an accumulator `m ← D·m + (1 − D)·w` after every update, with
+      D = `--weight-average-decay` (default 0.99, in (0, 1)). The accumulator starts
+      at zero when the EMA begins, and the published average is `m / (1 − Dⁿ)`, where
+      n counts the updates since the EMA began (Adam's bias correction).
+      - So the average weights only post-step weights. An EMA started from the
+        phase-start weights would keep Dⁿ of them: 27.7 % at D = 0.996 over 320
+        updates, which in a from-scratch run is random init. The record's
+        `start_share` is 0.
+      - A phase continues the previous phase's uncorrected accumulator and its
+        update count (`weight_average_state.pt`, float64, checked against its seal).
+        A carried average is therefore exactly the exponential average over every
+        update since the EMA began.
+      - The EMA begins afresh when the previous phase did not run `ema` (generation
+        1, or a mid-run switch).
+      - A carried state made under another decay is refused. If the run adopted the
+        decay change through `--allow-config-change` (`run_config.json` records it),
+        the EMA restarts, and the record's `restarted_from` names the state it
+        dropped.
+      - A state written before the bias correction is refused, not continued.
     - Every floating-point parameter and buffer is averaged, tied tensors once (by
       storage); non-float buffers take the final value. A model with batch-norm-style
       running statistics is refused: there is no recalibration, and the loop's nets
@@ -1362,7 +1376,10 @@ instead of asking Stockfish. Without `--syzygy` a ply-cap game is scored a draw.
     - `heldout_raw` and `heldout_average`: held-out policy CE and value NLL of both
       weights. The average is read back through the arena's checkpoint loader;
     - `l2_raw_to_average` and `raw_l2_norm`;
-    - for `ema`, `initialised_from`, `carried_from` and `total_updates`.
+    - for `ema`, `initialised_from` (`zero_bias_corrected` or `carried_state`),
+      `carried_from` / `restarted_from`, `total_updates` (updates since the EMA
+      began), `bias_correction` (1 − Dⁿ), `start_share` (0) and `effective_points`
+      (Kish's effective sample size of the average's weights).
 
     The manifest seals `model_avg` (and `weight_average_state`) as outputs, and the
     carried state as the input `weight_average_carried`. A collect's manifest input
@@ -1371,7 +1388,7 @@ instead of asking Stockfish. Without `--syzygy` a ply-cap game is scored a draw.
     written, and the three settings are left out of the manifest and the resume
     key.
     - Two train phases (fresh, then `--optimizer-state continue`) on the test
-      generations, one CPU thread, main 820dd28 against this branch: every tensor and
+      generations, one CPU thread, main 8b899af against this branch: every tensor and
       field of `model.pt` is equal, `presented.npz` is byte-identical, and so are
       `metrics.json` and the manifest. Wall clocks, git identity, paths and the
       sha256 of `.pt` files are set aside. `torch.save` bytes differ between
@@ -1380,6 +1397,16 @@ instead of asking Stockfish. Without `--syzygy` a ply-cap game is scored a draw.
       files are removed.
     - Within one process, the test compares sha256 directly: the off and on runs'
       `model.pt` and `presented.npz` are byte-identical.
+  - **Which net the tripwires read.** The train stage's held-out readings
+    (`heldout_before` / `heldout_after`) and the eval stage's `policy_entropy`
+    tripwire, which reads `heldout_after`, are the raw weights'. The tripwire guards
+    training itself (a policy collapsing under the optimizer), and the raw weights
+    are what the next phase continues from. The average is a smoothing of those
+    weights and cannot collapse unless they do. The playing weights' own reading is
+    `weight_average.heldout_average`, beside it. `scripts/rl_audit_score.py`'s
+    `snapshot_candidates` likewise scores only raw snapshots and the raw final
+    `model.pt`; it is a research tool, deliberately untouched here, so a dose choice
+    made with it does not see the weights that play.
   - Pinned in `run_config.json`. A run pinned before the flags resumes at off.
     Changing them needs `--allow-config-change` and applies from the next train
     stage. The generation it trains plays its average; earlier generations keep

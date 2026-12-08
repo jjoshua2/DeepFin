@@ -923,8 +923,9 @@ def _common(p: argparse.ArgumentParser) -> None:
                         "planned updates) (at least 1); the final update is always included. In [0, 1); default 0 = "
                         "every update of the phase, uniformly")
     t.add_argument("--weight-average-decay", type=float, default=0.99, metavar="D",
-                   help="with --weight-average ema: e <- D * e + (1 - D) * w after every update. In (0, 1); "
-                        "default 0.99")
+                   help="with --weight-average ema: m <- D * m + (1 - D) * w after every update, m starting at 0 "
+                        "and published bias-corrected, m / (1 - D^n). In (0, 1); default 0.99. A change across an "
+                        "EMA carry restarts the EMA (needs --allow-config-change)")
     t.add_argument("--value-rows-per-game", type=int, default=0, metavar="R",
                    help="train the WDL term on R rows per game only (the R with the smallest "
                         "sha256(game_id, ply): deterministic, independent of row order and resume); the policy "
