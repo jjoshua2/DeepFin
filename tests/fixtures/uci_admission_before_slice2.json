@@ -769,6 +769,96 @@
    "fen": null,
    "fen_raw": null,
    "parsed": []
+  },
+  {
+   "line": "position fen r3k2r/8/8/8/8/8/8/R3K2R w AK - 0 1",
+   "accepted": true,
+   "message": null,
+   "root_fen": "r3k2r/8/8/8/8/8/8/R3K2R w AK - 0 1",
+   "notes": [],
+   "tolerated": false,
+   "fen": "r3k2r/8/8/8/8/8/8/R3K2R w KQ - 0 1",
+   "fen_raw": "r3k2r/8/8/8/8/8/8/R3K2R w KQ - 0 1",
+   "parsed": []
+  },
+  {
+   "line": "position fen r3k2r/8/8/8/8/8/8/R3K2R w HQ - 0 1",
+   "accepted": true,
+   "message": null,
+   "root_fen": "r3k2r/8/8/8/8/8/8/R3K2R w HQ - 0 1",
+   "notes": [],
+   "tolerated": false,
+   "fen": "r3k2r/8/8/8/8/8/8/R3K2R w KQ - 0 1",
+   "fen_raw": "r3k2r/8/8/8/8/8/8/R3K2R w KQ - 0 1",
+   "parsed": []
+  },
+  {
+   "line": "position fen r3k2r/8/8/8/8/8/8/R3K2R w Kqk - 0 1",
+   "accepted": true,
+   "message": null,
+   "root_fen": "r3k2r/8/8/8/8/8/8/R3K2R w Kqk - 0 1",
+   "notes": [],
+   "tolerated": false,
+   "fen": "r3k2r/8/8/8/8/8/8/R3K2R w Kkq - 0 1",
+   "fen_raw": "r3k2r/8/8/8/8/8/8/R3K2R w Kkq - 0 1",
+   "parsed": []
+  },
+  {
+   "line": "position fen r3k2r/8/8/8/8/8/8/R3K2R w ah - 0 1",
+   "accepted": true,
+   "message": null,
+   "root_fen": "r3k2r/8/8/8/8/8/8/R3K2R w ah - 0 1",
+   "notes": [],
+   "tolerated": false,
+   "fen": "r3k2r/8/8/8/8/8/8/R3K2R w kq - 0 1",
+   "fen_raw": "r3k2r/8/8/8/8/8/8/R3K2R w kq - 0 1",
+   "parsed": []
+  },
+  {
+   "line": "position fen r3k2r/8/8/8/8/8/8/R3K2R w QKqk - 0 1 moves e1c1",
+   "accepted": true,
+   "message": null,
+   "root_fen": "r3k2r/8/8/8/8/8/8/R3K2R w QKqk - 0 1",
+   "notes": [],
+   "tolerated": false,
+   "fen": "r3k2r/8/8/8/8/8/8/2KR3R b kq - 1 1",
+   "fen_raw": "r3k2r/8/8/8/8/8/8/2KR3R b kq - 1 1",
+   "parsed": [
+    "e1c1"
+   ]
+  },
+  {
+   "line": "position fen r3k2r/8/8/8/8/8/8/R3K2R w hA - 0 1",
+   "accepted": false,
+   "message": "FEN 'r3k2r/8/8/8/8/8/8/R3K2R w hA - 0 1': invalid castling part in fen: 'r3k2r/8/8/8/8/8/8/R3K2R w hA - 0 1'",
+   "root_fen": null,
+   "notes": [],
+   "tolerated": false,
+   "fen": null,
+   "fen_raw": null,
+   "parsed": []
+  },
+  {
+   "line": "position fen r3k2r/8/8/8/8/8/8/R3K2R w KQkk - 0 1",
+   "accepted": true,
+   "message": null,
+   "root_fen": "r3k2r/8/8/8/8/8/8/R3K2R w KQkk - 0 1",
+   "notes": [],
+   "tolerated": false,
+   "fen": "r3k2r/8/8/8/8/8/8/R3K2R w KQk - 0 1",
+   "fen_raw": "r3k2r/8/8/8/8/8/8/R3K2R w KQk - 0 1",
+   "parsed": []
+  },
+  {
+   "line": "position fen r3k2r/8/8/8/8/8/8/R3K2R w KQkqK - 0 1",
+   "accepted": false,
+   "message": "FEN 'r3k2r/8/8/8/8/8/8/R3K2R w KQkqK - 0 1': invalid castling part in fen: 'r3k2r/8/8/8/8/8/8/R3K2R w KQkqK - 0 1'",
+   "root_fen": null,
+   "notes": [],
+   "tolerated": false,
+   "fen": null,
+   "fen_raw": null,
+   "parsed": []
   }
  ]
 }

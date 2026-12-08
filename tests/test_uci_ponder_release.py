@@ -77,6 +77,7 @@ class _ImmediateWorker:
         final_info: bool = True,
         chunk_ms_cap: float | None = None,
         info_lead_move: str | None = None,
+        root_cboard: object = None,
     ) -> SearchResult:
         del (
             stop_event,
@@ -95,6 +96,7 @@ class _ImmediateWorker:
             final_info,
             chunk_ms_cap,
             info_lead_move,
+            root_cboard,
         )
         move = next(iter(board.legal_moves)).uci()
         self.turns.append(board.turn)
@@ -139,6 +141,7 @@ class _BlockingWorker(_ImmediateWorker):
         final_info: bool = True,
         chunk_ms_cap: float | None = None,
         info_lead_move: str | None = None,
+        root_cboard: object = None,
     ) -> SearchResult:
         self._calls += 1
         if self._calls == 1:
@@ -164,6 +167,7 @@ class _BlockingWorker(_ImmediateWorker):
             final_info=final_info,
             chunk_ms_cap=chunk_ms_cap,
             info_lead_move=info_lead_move,
+            root_cboard=root_cboard,
         )
 
 
@@ -195,6 +199,7 @@ class _FaultThenRun(_ImmediateWorker):
         final_info: bool = True,
         chunk_ms_cap: float | None = None,
         info_lead_move: str | None = None,
+        root_cboard: object = None,
     ) -> SearchResult:
         self._calls += 1
         if self._calls == 1:
@@ -220,6 +225,7 @@ class _FaultThenRun(_ImmediateWorker):
             final_info=final_info,
             chunk_ms_cap=chunk_ms_cap,
             info_lead_move=info_lead_move,
+            root_cboard=root_cboard,
         )
 
 
@@ -252,6 +258,7 @@ class _DeclineThenRun(_ImmediateWorker):
         final_info: bool = True,
         chunk_ms_cap: float | None = None,
         info_lead_move: str | None = None,
+        root_cboard: object = None,
     ) -> SearchResult:
         self._calls += 1
         result = super().run(
@@ -273,6 +280,7 @@ class _DeclineThenRun(_ImmediateWorker):
             final_info=final_info,
             chunk_ms_cap=chunk_ms_cap,
             info_lead_move=info_lead_move,
+            root_cboard=root_cboard,
         )
 
         if self._calls == 1 or self.decline_main:

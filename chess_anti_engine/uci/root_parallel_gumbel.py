@@ -670,8 +670,12 @@ class RootParallelGumbelPool:
         pol_logits: np.ndarray,
         wdl_logits: np.ndarray,
         allow_terminal_shortcuts: bool = True,
+        root_cb: CBoard | None = None,
     ) -> int:
         """Install the search root in ``tree`` and return its node id.
+
+        ``root_cb``: ``board``'s native board with its history, when the caller
+        has one (`SearchWorker._root_cboard`); else built here.
 
         Idempotent for the same (tree, position): repeated ``go`` on one
         position keeps the arenas. Mirrors the classic root init in
@@ -686,7 +690,8 @@ class RootParallelGumbelPool:
         if st is not None and st.tree is tree and st.fen == fen:
             return st.root_id
 
-        root_cb = CBoard.from_board(board)
+        if root_cb is None:
+            root_cb = CBoard.from_board(board)
         pol_full = _policy_logits_to_full(
             np.asarray(pol_logits, dtype=np.float32)[None, :], cfg=self._gcfg,
         )[0]

@@ -1,7 +1,9 @@
 """An engine-owned chess position that does not import python-chess.
 
 Slice 1 of #1831 (remove python-chess from the match runtime): the position
-API the UCI engine will be rewired onto. Nothing in the engine uses it yet.
+API the UCI engine is rewired onto. Since slice 2 the engine admits
+`position` commands on it; since slice 3 the search's root board is
+`Position.cboard()`.
 python-chess is the TEST-ONLY oracle for it (``tests/test_position_api.py``);
 no rule here was transcribed from python-chess's source -- the move generator,
 policy map, attack tables, check/mate/stalemate and en-passant legality are the
@@ -481,6 +483,20 @@ class Position:
         other._by_action = self._by_action
         other._by_uci = self._by_uci
         return other
+
+    # ── the native board ───────────────────────────────────────────────────
+
+    def cboard(self) -> CBoard:
+        """An independent copy of this position's native board, as the search
+        builds its root from (#1831 slice 3): the pieces, side, castling bits,
+        the en-passant square the move generator uses, the rule-50 clock, the
+        ply, and the 7-position history ring and repetition stack the native
+        pushes since the root recorded -- what ``CBoard.from_board`` rebuilds
+        from python-chess's move stack, without the walk. Its repetition stack
+        holds the positions since the last zeroing move; ``from_board`` also
+        keeps the position just before that move, which no later position can
+        repeat (tests/test_position_cboard_handoff.py)."""
+        return self._board.copy()
 
     # ── FEN ────────────────────────────────────────────────────────────────
 
