@@ -641,3 +641,56 @@ def test_a_resumed_collect_plays_out_the_same_games(tmp_path: Path, monkeypatch:
     for g in _games(gen):
         if g["resign"] is not None:
             assert g["resign"]["played_out"] == resign_playthrough_roll(seed, g["dole_index"], 0.5)
+
+
+def test_a_tampered_journal_value_changes_the_replayed_decision(tmp_path: Path,
+                                                                 monkeypatch: pytest.MonkeyPatch) -> None:
+    """The collect-level guard that the replay READS the journaled resign value ``v`` (from #1851's review).
+
+    The kill of the resume test above; before resuming, one in-flight game's journaled ``v`` is rewritten to -1.0
+    at its first full-search ply, where the original value was above the threshold (so no trigger had happened).
+    A replay that reads ``v`` takes that decision: it refuses (a resign before the journal ends) or records a
+    different trigger than the straight run. A replay that recomputes the value reproduces the straight run."""
+    monkeypatch.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
+    settings = _settings(games=12, concurrency=4, seed=78, collect_procs=1, rows_per_shard=5,
+                         resign_threshold=_HAIR, resign_playthrough=0.5)
+    _, plain = _collect(tmp_path, "plain", settings)
+    real = collect_mod.append_jsonl
+    seen = [0]
+
+    def die_on_third(path: Any, value: Any) -> None:
+        seen[0] += 1
+        if seen[0] == 3:
+            raise _Killed
+        real(path, value)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(collect_mod, "append_jsonl", die_on_third)
+        with pytest.raises(_Killed):
+            _collect(tmp_path, "r", settings)
+    jpath = tmp_path / "r" / "gen_0001" / "collect" / collect_mod.PROCS_DIR / "00" / collect_mod.JOURNAL
+    batches = [json.loads(x) for x in jpath.read_text().splitlines() if x.strip()]
+    lines = [e for b in batches for e in b]
+    by_game: dict[int, list[int]] = {}
+    for n, e in enumerate(lines):
+        by_game.setdefault(int(e["i"]), []).append(n)
+    target = None
+    for g, idxs in by_game.items():
+        first_full = next((n for n in idxs[:-1] if lines[n]["f"] and lines[n]["v"] is not None), None)
+        if first_full is not None and lines[first_full]["v"] > _HAIR:
+            target = (g, first_full)
+            break
+    assert target is not None, "no in-flight game with a tamperable journaled ply"
+    g, n = target
+    lines[n]["v"] = -1.0  # the entries are the batches' own dicts: edited in place
+    jpath.write_text("".join(json.dumps(b) + "\n" for b in batches))
+    plain_rec = {x["dole_index"]: x["resign"] for x in _games(plain)}
+    if not resign_playthrough_roll(collect_mod.proc_seed(settings, 1, 0), g, 0.5):
+        # the game resigns on the tampered ply, before its last journaled one: refused
+        with pytest.raises(ValueError, match="before its journal ends"):
+            _collect(tmp_path, "r", settings)
+        return
+    _collect(tmp_path, "r", settings)  # played on: the replay records the tampered trigger
+    resumed = {x["dole_index"]: x["resign"] for x in _games(tmp_path / "r" / "gen_0001" / "collect")}
+    assert resumed[g] != plain_rec[g], ("the replay ignored the journaled value", g, resumed[g], plain_rec[g])
+    assert resumed[g]["ply"] == int(lines[n]["p"]), resumed[g]
