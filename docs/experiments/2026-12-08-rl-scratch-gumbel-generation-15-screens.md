@@ -13,11 +13,14 @@ own verdicts stand on their own deciding matches.
 - **Shadow retrain**: each cell copies arm K's sealed stages into its own run directory
   (`run_K_stab/<cell>/loop`) and re-trains generation 15. It starts from K14's final weights and optimizer state, on
   the same generation-15 games and the same window, with **one** change from the live recipe. Live recipe: NAdamW,
-  rate 1e-3, value loss weight 1, value-head rate × 1, no gradient clip, seed 2026120601.
+  rate 1e-3, value loss weight 1, value-head rate × 1, gradient clipping `--grad-clip zclip` (adaptive, no fixed
+  maximum norm), seed 2026120601.
 - **Reference**: K15's update-125 snapshot (sha256 `50dd3b06…`). It is the last point of the live phase known to be
   healthy: the live final lost to it by 256.2.
 - **Match**: 400 games at 100 sims, the loop's paired openings and seed 2026120602, the cell's final net (or average)
   as candidate. Read from `run_K_stab/<cell>/match_vs_*/results.jsonl`; the printed lines are in `run_K_stab.log`.
+  Values are quoted as the arena printed them, rounded from the unrounded estimate. `results.jsonl` stores two
+  decimals, so a stored x.x5 can print either way (e.g. `lr03`'s upper bound is stored 94.25 and printed 94.3).
 - **Pins**: most cells ran at `c39ae7857` (arm V's pin, which has the optimizer, optimizer-state, value-head-rate and
   clip flags). The in-loop averaging cells ran at `e3a60b112` (`wavg_tail`, `wavg_ema996`) and `5bc99931f`
   (`wavg_tail2`). All records show `dirty: false`.
@@ -38,15 +41,15 @@ own verdicts stand on their own deciding matches.
 | rate | `lr03` | rate 3e-4, optimizer state kept (`--reapply-optimizer-hparams`) | +60.5 [+27.9, +94.3] | 0.5938 |
 | rate | `nfresh03` | fresh NAdamW, rate 3e-4 | **+96.2 [+63.5, +130.6]** | 0.5927 |
 | rate | `nfresh01` | fresh NAdamW, rate 1e-4 | +82.3 [+50.2, +115.8] | 0.5917 |
-| optimizer | `muon1` | Muon, rate 1e-3, fresh state | −200.2 [−245.1, −160.7] | 0.6068 |
-| optimizer | `aurora1` | Aurora, rate 1e-3, fresh state | −299.6 [−348.9, −258.5] | 0.6316 |
-| optimizer | `muon03` | Muon, rate 3e-4, fresh state | +60.5 [+27.2, +95.0] | 0.5906 |
-| optimizer | `aurora03` | Aurora, rate 3e-4, fresh state | +64.1 [+32.4, +97.0] | 0.5877 |
-| rate split | `muon_m20e3_a3e4` | Muon, matrix rate 2e-2 (× 66.667), other parameters 3e-4 | −180.6 [−221.2, −144.0] | 0.6047 |
-| rate split | `muon_m6e3_a1e3` | Muon, matrix rate 6e-3 (× 6), other parameters 1e-3 | −46.3 [−82.0, −11.5] | 0.6044 |
-| rate split | `aurora_m20e3_a3e4` | Aurora, matrix 2e-2, other 3e-4 | −78.6 [−111.8, −46.8] | 0.5906 |
-| rate split | `aurora_m6e3_a1e3` | Aurora, matrix 6e-3, other 1e-3 | −31.4 [−63.8, +0.5] | 0.6073 |
-| clip | `clip15` | gradient clip `--zclip-max-norm 1.5` | −156.6 [−194.9, −121.6] | 0.6235 |
+| optimizer | `muon1` | Muon, fresh state, `--lr 1e-3` at the default matrix multiplier (× 20): matrices 2e-2, everything else 1e-3 | −200.2 [−245.1, −160.7] | 0.6068 |
+| optimizer | `aurora1` | Aurora, fresh state, `--lr 1e-3`, default multiplier: matrices 2e-2, everything else 1e-3 | −299.6 [−348.9, −258.5] | 0.6316 |
+| optimizer | `muon03` | Muon, fresh state, `--lr 3e-4`, default multiplier: matrices 6e-3, everything else 3e-4 | +60.5 [+27.2, +95.0] | 0.5906 |
+| optimizer | `aurora03` | Aurora, fresh state, `--lr 3e-4`, default multiplier: matrices 6e-3, everything else 3e-4 | +64.1 [+32.4, +97.0] | 0.5877 |
+| rate split | `muon_m20e3_a3e4` | Muon, fresh state: matrices 2e-2 (× 66.667), everything else 3e-4 | −180.6 [−221.2, −144.0] | 0.6047 |
+| rate split | `muon_m6e3_a1e3` | Muon, fresh state: matrices 6e-3 (× 6), everything else 1e-3 | −46.3 [−82.0, −11.5] | 0.6044 |
+| rate split | `aurora_m20e3_a3e4` | Aurora, fresh state: matrices 2e-2 (× 66.667), everything else 3e-4 | −78.6 [−111.8, −46.8] | 0.5906 |
+| rate split | `aurora_m6e3_a1e3` | Aurora, fresh state: matrices 6e-3 (× 6), everything else 1e-3 | −31.4 [−63.8, +0.5] | 0.6073 |
+| clip | `clip15` | adds a fixed maximum norm 1.5 to the live zclip (`--zclip-max-norm 1.5`) | −156.6 [−194.9, −121.6] | 0.6235 |
 | value | `vhead005` | value-head rate × 0.05 | +9.6 [−22.0, +41.2] | 0.6005 |
 | value | `vhead010` | value-head rate × 0.10 | +5.2 [−27.3, +37.8] | 0.6004 |
 | value | `vhead025` | value-head rate × 0.25 | +18.3 [−14.2, +51.0] | 0.5986 |
@@ -70,7 +73,7 @@ Generation 16, retrained from K15's (collapsed) final on K's generation-16 games
 | `snaps16_last_uniform_n13` ("g16uniform") | uniform mean of generation 16's 13 points | +157.7 [+121.6, +197.2] |
 | `snaps16_all_uniform_n26` | uniform mean of both phases' 26 points | +176.1 [+140.7, +215.3] |
 | `snaps16_ema09_carried` | exponential mean over both phases' points, decay 0.9 per point, carried across the phase boundary | +199.1 [+162.3, +240.4] |
-| `snaps16_all_uniform_n26` vs g16uniform | — | −25.2 [−58.8, +7.8] |
+| `snaps16_all_uniform_n26` vs g16uniform | — | −25.2 [−58.8, +7.9] |
 | `snaps16_ema09_carried` vs g16uniform | — (arm S's averaging-mode decision: LB95 not > 0 → tail) | +20.9 [−10.5, +52.6] |
 
 Prepared but never run: `lr05`, `cos`.
@@ -80,9 +83,14 @@ Prepared but never run: `lr05`, `cos`.
 - **The collapse is not specific to the live seed.** A second seed collapsed harder (−338.0). An identical retrain was
   still near the snapshot at update 220 (−22.6), so the live damage came in updates 220–319.
 - **A lower rate removed it in every form tried**: NAdamW with its state kept (+60.5) or fresh (+96.2 at 3e-4, +82.3
-  at 1e-4), Muon and Aurora at 3e-4 (+60.5, +64.1). At 1e-3, every optimizer collapsed (NAdamW fresh −118.1, Muon
-  −200.2, Aurora −299.6). A gradient clip at 1.5 did not prevent it (−156.6). All four rate splits (a
-  separate rate for matrix parameters) scored below the snapshot (−31.4 to −180.6); three were resolved worse.
+  at 1e-4), and Muon and Aurora at `--lr 3e-4` (matrices 6e-3, the rest 3e-4: +60.5, +64.1).
+- **At `--lr 1e-3`, every optimizer collapsed at the default matrix multiplier (matrices at 2e-2)**: NAdamW fresh
+  −118.1 (NAdamW has no matrix split), Muon −200.2, Aurora −299.6.
+  - For Muon and Aurora the matrix rate tracks the damage. With matrices at 2e-2 and the rest at only 3e-4, both were
+    still resolved worse than the snapshot (Muon −180.6, Aurora −78.6).
+  - With matrices at 6e-3 and the rest at 1e-3 they did not collapse: Aurora −31.4 [−63.8, +0.5], Muon −46.3
+    [−82.0, −11.5]. Both are below the snapshot, Muon resolved so, but neither is a collapse.
+- Adding a fixed maximum norm of 1.5 to the live zclip did not prevent it (−156.6).
 - **Gentler value training also removed it.** No value cell was resolved worse than the snapshot. The three with
   LB95 > 0 all lower the loss weight: 0.25 alone, both at 0.25, both at 0.10. The loss weight at 0.10 alone read
   +20.9, not resolved.

@@ -124,7 +124,8 @@ Read from the bank `rl-scratch-gumbel-20261206`:
 - the side jobs' own logs and output files (`run_K_mid_matches.log`, `run_K_stab.log`, `run_K_vw/`, and the benchmark
   bank `engine-python-to-c-20261207/`).
 
-Times are local (UTC−5).
+Times are local (UTC−5). Elo values are quoted as each arena printed them (rounded from the unrounded estimate);
+`results.jsonl` stores two decimals, so a stored x.x5 can print either way.
 
 ### Rule and verdict
 
@@ -167,7 +168,7 @@ built-in rule from arm P's record. It plays no part in this verdict.
 | 15 | **−257.6 [−304.5, −217.6]** | 84,834 | 22.1 | 319 | 89.7 | 0.075 | 1,004 |
 | 16 | +187.4 [+151.4, +227.5] | 85,260 | 22.2 | 316 | 89.5 | 0.073 | 977 |
 | 17 | −26.1 [−61.5, +8.7] | 85,833 | 22.4 | 318 | 90.2 | 0.078 | 995 |
-| 18 | −1.7 [−35.6, +32.1] | 89,122 | 23.2 | 324 | 93.9 | 0.068 | 1,112 |
+| 18 | −1.7 [−35.7, +32.1] | 89,122 | 23.2 | 324 | 93.9 | 0.068 | 1,112 |
 | 19 | +75.0 [+40.4, +111.0] | 86,566 | 22.5 | 326 | 91.8 | 0.064 | 377 |
 
 Reported beside the rule, none of them a registered yardstick of this record:
@@ -176,7 +177,7 @@ Reported beside the rule, none of them a registered yardstick of this record:
 - **K19 − K14 at 256 sims: −53.4 [−86.5, −21.2]**, from arm S's control matches
   (`run_x_K_K/arenas/g0019_K_vs_Kg14_cs1.0_s256`, same openings, seed and search; candidate and reference sha256
   checked). Over the five generations after generation 14, which contain the collapse, K went backwards at 256 sims.
-  The sum of step point estimates 15–19 is −23.0, the same sign. A chain of 100-sim steps is not a measurement of a
+  The sum of step point estimates 15–19 is −23.1, the same sign. A chain of 100-sim steps is not a measurement of a
   256-sim gap, so this is only a consistency check.
 - The steps of generations 12–19 sum to +106.8. Six of the eight steps are resolved from zero: four positive (12, 14,
   16, 19) and two negative (13, and 15, the collapse diagnosed in `analysis_collapse_g15/REPORT.md`). Step 16 recovered
@@ -206,8 +207,12 @@ Reported beside the rule, none of them a registered yardstick of this record:
   except generation 13's +0.119. The value head may be starting to fit its training rows better than new games.
   Three generations are too few to call that a trend.
 - **Generation 15 is the only phase of generations 1–19 whose final has a higher held-out policy CE than its own
-  midpoint** (+0.008). It is also the phase whose held-out value NLL rose the most from midpoint to final (+0.041; next
-  largest +0.018, generation 8). These are the collapse's signatures on the loop's own records.
+  midpoint** (+0.008). Midpoint sources: for generations 5–19, the live run's
+  `run_K/loop/gen_NNNN/train/snapshots/step_125/metrics.json`. Generation 3's is the shadow
+  `run_K_mid/g0003/loop/gen_0003/train/snapshots/step_125/metrics.json`. Generations 1, 2 and 4 come from the shadow
+  retrains of arm K's midpoint diagnostic, `run_K_mid/g000G/loop/gen_000G/train/snapshots/step_{109,170,126}/`, whose
+  finals equal the live finals (arm K's record, "Midpoint diagnostic"). Generation 15 is also the phase whose held-out
+  value NLL rose the most from midpoint to final (+0.041; next largest +0.018, generation 8). These are the collapse's signatures on the loop's own records.
 - Policy: every phase lowered held-out policy CE on its own held-out games ("before → after"). The level is not
   comparable across generations because the games change; KL(target ‖ prior) stayed at 1.70–1.99.
 - Rows per game 21.0–23.2; draw rate 0.064–0.090; 36–43 % of games tablebase-adjudicated.
