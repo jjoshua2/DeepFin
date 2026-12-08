@@ -89,7 +89,7 @@ class _Recording(SearchWorker):
         self.entered = threading.Event()
         self.returned = threading.Event()  # the first `run` (phase) came back
 
-    def run(self, root: Position, **kwargs: Any) -> SearchResult:
+    def run(self, root: Position | chess.Board, **kwargs: Any) -> SearchResult:
         self.root_moves.append(tuple(kwargs.get("root_moves") or ()))
         self.entered.set()
         try:

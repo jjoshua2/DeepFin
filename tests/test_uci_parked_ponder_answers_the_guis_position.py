@@ -22,6 +22,7 @@ import chess_anti_engine.uci.engine as engine_module
 from chess_anti_engine.encoding import input_plane_count
 from chess_anti_engine.mcts.gumbel import GumbelConfig
 from chess_anti_engine.moves import POLICY_SIZE
+from chess_anti_engine.position import Position
 from chess_anti_engine.uci.engine import Engine
 from chess_anti_engine.uci.protocol import parse_command
 from chess_anti_engine.uci.search import SearchResult, SearchWorker
@@ -80,10 +81,10 @@ class _Wedged:
         self.entered = threading.Event()
         original = worker.run
 
-        def run(board: chess.Board, **kwargs: Any) -> SearchResult:
+        def run(root: Position | chess.Board, **kwargs: Any) -> SearchResult:
             self.entered.set()
             assert self.release.wait(20)
-            return original(board, **kwargs)
+            return original(root, **kwargs)
 
         worker.run = run  # type: ignore[method-assign]
 

@@ -62,8 +62,8 @@ class ObservedWorker(SearchWorker):
         self.results = []
         self.returned = threading.Event()
 
-    def run(self, board, **kwargs):
-        result = super().run(board, **kwargs)
+    def run(self, root, **kwargs):
+        result = super().run(root, **kwargs)
         self.results.append(result)
         self.returned.set()
         return result

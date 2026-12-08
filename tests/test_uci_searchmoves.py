@@ -10,7 +10,7 @@ import pytest
 from chess_anti_engine.mcts.gumbel import GumbelConfig
 from chess_anti_engine.mcts._mcts_tree import MCTSTree
 from chess_anti_engine.moves import POLICY_SIZE, move_to_index
-from chess_anti_engine.position import startpos
+from chess_anti_engine.position import Position, startpos
 from chess_anti_engine.uci import search as uci_search
 from chess_anti_engine.uci.search import (
     _after,
@@ -378,7 +378,7 @@ def test_result_ponder_failure_does_not_poison_bestmove(
     calls = 0
     original = uci_search._index_to_uci
 
-    def _raising(b: chess.Board, idx: int) -> str:
+    def _raising(b: Position, idx: int) -> str | None:
         nonlocal calls
         calls += 1
         if calls > 1:

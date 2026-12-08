@@ -1188,7 +1188,7 @@ def test_the_screen_answers_through_the_real_go_with_history(capture, held, monk
     hang = threading.Event()
     real_ensure = worker._ensure_root_eval_cached
 
-    def ensure_then_hang(b: chess.Board, tb_probe: Any) -> None:
+    def ensure_then_hang(b: Position, tb_probe: Any) -> None:
         real_ensure(b, tb_probe)
         screen = worker._tb_screen
         assert screen is not None
@@ -1741,7 +1741,7 @@ def test_the_watchdogs_pv_answer_obeys_the_screen(capture, held, monkeypatch, pv
     hang = threading.Event()
     real_ensure = worker._ensure_root_eval_cached
 
-    def ensure_then_hang(b: chess.Board, tb_probe: Any) -> None:
+    def ensure_then_hang(b: Position, tb_probe: Any) -> None:
         real_ensure(b, tb_probe)
         screen = worker._tb_screen
         assert screen is not None
@@ -1782,7 +1782,7 @@ def test_go_depth_zero_on_a_screened_root_plays_no_refuted_prior(capture, held, 
     board = chess.Board(_HANG)
     real_ensure = worker._ensure_root_eval_cached
 
-    def ensure_after_the_screen(b: chess.Board, tb_probe: Any) -> None:
+    def ensure_after_the_screen(b: Position, tb_probe: Any) -> None:
         real_ensure(b, tb_probe)
         screen = worker._tb_screen
         assert screen is not None

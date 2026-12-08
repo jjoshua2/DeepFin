@@ -44,7 +44,7 @@ class RecordingWorker(SearchWorker):
         self.results: list[SearchResult] = []
         self.returned = threading.Event()
 
-    def run(self, root: Position, **kwargs: Any) -> SearchResult:
+    def run(self, root: Position | chess.Board, **kwargs: Any) -> SearchResult:
         self.boards.append(board_of(root))  # the searched `Position`, replayed in python-chess
         result = super().run(root, **kwargs)
         self.results.append(result)

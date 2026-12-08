@@ -10,6 +10,7 @@ import pytest
 
 from chess_anti_engine.mcts.gumbel import GumbelConfig
 from chess_anti_engine.moves import POLICY_SIZE
+from chess_anti_engine.position import Position
 from chess_anti_engine.uci.engine import Engine
 from chess_anti_engine.uci.protocol import CmdGo, parse_command
 from chess_anti_engine.uci.search import SearchResult, SearchWorker
@@ -41,13 +42,13 @@ class RecordingWorker(SearchWorker):
         self.started = [threading.Event(), threading.Event()]
         self.returned = [threading.Event(), threading.Event()]
 
-    def run(self, board: chess.Board, **kwargs: Any) -> SearchResult:
+    def run(self, root: Position | chess.Board, **kwargs: Any) -> SearchResult:
         phase = len(self.boards)
-        self.boards.append(board_of(board))  # the searched `Position`, replayed
+        self.boards.append(board_of(root))  # the searched `Position`, replayed
         self.budgets.append(kwargs.get('max_nodes'))
         self.root_moves.append(tuple(kwargs.get('root_moves') or ()))
         self.started[phase].set()
-        result = super().run(board, **kwargs)
+        result = super().run(root, **kwargs)
         self.results.append(result)
         self.returned[phase].set()
         return result

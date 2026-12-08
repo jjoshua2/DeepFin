@@ -21,7 +21,7 @@ from chess_anti_engine.moves import POLICY_SIZE
 from chess_anti_engine.uci import search as uci_search
 from chess_anti_engine.uci.search import SearchResult, SearchWorker
 from chess_anti_engine.uci.time_manager import Deadline
-from chess_anti_engine.position import from_fen
+from chess_anti_engine.position import Position, from_fen
 
 _GIB = float(1 << 30)
 
@@ -370,10 +370,10 @@ class _RecordingWorker(SearchWorker):
         self.stop_sensitive: list[bool] = []
         self.entered = threading.Event()
 
-    def run(self, board: chess.Board, **kwargs: object) -> SearchResult:  # type: ignore[override]
+    def run(self, root: Position | chess.Board, **kwargs: object) -> SearchResult:  # type: ignore[override]
         self.stop_sensitive.append(bool(kwargs.get("stop_sensitive", False)))
         self.entered.set()
-        return super().run(board, **kwargs)  # pyright: ignore[reportArgumentType]
+        return super().run(root, **kwargs)  # pyright: ignore[reportArgumentType]
 
 
 @pytest.mark.parametrize(

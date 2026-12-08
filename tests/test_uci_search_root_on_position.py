@@ -150,7 +150,9 @@ def _ktr(board: chess.Board) -> set[str]:
     """King-takes-own-rook strings python-chess reads as a legal castle."""
     out = set()
     king = board.king(board.turn)
-    back = chess.square_rank(king) if king is not None else 0
+    if king is None:
+        return out
+    back = chess.square_rank(king)
     for move in board.legal_moves:
         if move.from_square == king and board.is_castling(move):
             rook_file = 7 if board.is_kingside_castling(move) else 0

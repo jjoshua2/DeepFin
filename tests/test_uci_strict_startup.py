@@ -27,7 +27,7 @@ import chess
 import pytest
 
 from chess_anti_engine.mcts.solved_root import SolvedRootWitnessUnavailable
-from chess_anti_engine.position import startpos
+from chess_anti_engine.position import Position, startpos
 from chess_anti_engine.uci import __main__ as main
 from tests.position_as_board import board_of
 from chess_anti_engine.uci.engine import Engine, EngineOptions
@@ -835,9 +835,9 @@ def test_fresh_eval_keeps_its_absolute_150ms_cap_on_a_long_clock(capsys) -> None
     seen: list[float | None] = []
     real = engine._bounded_fresh_eval
 
-    def spy(board: chess.Board, searchmoves: tuple[str, ...], budget_s: float | None) -> str | None:
+    def spy(root: Position, searchmoves: tuple[str, ...], budget_s: float | None) -> str | None:
         seen.append(budget_s)
-        return real(board, searchmoves, budget_s)
+        return real(root, searchmoves, budget_s)
 
     engine._bounded_fresh_eval = spy  # type: ignore[method-assign]
     engine.dispatch(parse_command("position startpos moves e2e4"))
