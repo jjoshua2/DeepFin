@@ -1,4 +1,4 @@
-# 2026-12-07: RL — arm S, "the average plays": arm K forked at generation 14; each phase's weight average generates the next games (registered; **not launched**)
+# 2026-12-07: RL — arm S, "the average plays": arm K forked at generation 14; each phase's weight average generates the next games (registered; launched 2026-12-08 02:49; **READ 2026-12-08: SUCCESS**)
 
 Parent: [arm K, the playout-cap loop](2026-12-07-rl-scratch-gumbel-playout-cap.md) (verdict SUCCESS) and its
 [extension to generation 21](2026-12-07-rl-scratch-gumbel-k-extension.md), which stopped at a machine hang
@@ -438,7 +438,9 @@ not above 0.
 
 **Launch gate.** At the pre-merge pin `e3a60b112`, tail read +83.2 [+48.9, +119.2] and ema +81.4 [+47.8, +116.5],
 both PASS with the raw net tensor-equal to K15's final. It is re-run at the merged pin `5bc99931f` (cell `wavg_tail2`)
-before launch, and that reading goes here.
+before launch, and that reading goes here. **Re-run at the pin (2026-12-08 02:01:41–02:06:01): PASS, +83.2
+[+48.9, +119.2]** (`S_gate/tail.json`). Its 278 raw tensors equal K15's final, and its `model_avg.pt` (sha256
+`0222c485…`) is byte-identical to the pre-merge pin's. Arm S's own generation-15 average has the same sha256.
 
 **Context: arm V launched** at 2026-12-08 00:46 and was running when this was written; S launches after it.
 - V's pre-launch screen re-trained generation 15, each cell against K15's update-125 snapshot:
@@ -451,3 +453,259 @@ before launch, and that reading goes here.
   +187.4.
 - V's deciding matches had not landed. Bank files: `launch_scratch_S.sh` (copy of `launch_scratch.sh`, sha256 `cd65443d…`, which is unchanged),
 `prepare_run_S.sh`, `run_S.sh`, `check_S_ready.sh`, `check_S_gate.py`.
+
+## Verdict (2026-12-08): arm S — **SUCCESS** by the registered rule
+
+Read from the bank `rl-scratch-gumbel-20261206`:
+- `arms.log` (driver lines);
+- `run_x_S_K/arenas/*/results.jsonl` and `run_x_K_K/arenas/*/results.jsonl` (the deciding matches);
+- `run_S/arenas/g00GG_*/results.jsonl` (steps and average-vs-raw);
+- `run_S/loop/gen_NNNN/{collect,train}/manifest.json`, `run_S/readout.json`, `run_S/timeline.txt`, `run_K/timeline.txt`;
+- `S_gate/tail.json`, `run_K/loop/gen_0019/collect/manifest.json` and `run_K/quarantine/README.txt`.
+
+Every match below was re-read from its `results.jsonl`:
+- 400 of 400 games;
+- seed 2026120602;
+- candidate and reference sha256 checked against the sealed train manifests (S's playing net is its `model_avg.pt`;
+  K's is its `model.pt`);
+- a `DONE` marker present.
+
+Times are local (UTC−5).
+
+### Rule and verdict
+
+| Clause | Reading (candidate minus reference; 400 games, c_scale 1.0 on both seats) | Result |
+|---|---|---|
+| S19 − K19 at 100 sims, LB95 > 0 | **+199.1 [+163.4, +238.9]** | pass |
+| S19 − K19 at 256 sims, LB95 > 0 | **+170.6 [+133.4, +211.7]** | pass |
+| S19 − K14 at 256 sims, LB95 > 0 | **+170.6 [+133.9, +211.2]** | pass |
+| HARM: S19 − K19 UB95 < 0 at either | — | not triggered |
+| reported: K19 − K14 at 256 sims | −53.4 [−86.5, −21.2] | — |
+
+`arms.log` 04:47:15: "arm S rule (mechanical: S19 - K19 at 100 and 256 sims, S19 - K14 at 256): SUCCESS". In all three
+S19 matches the candidate sha256 is S19's sealed `model_avg.pt` (`d17c1e4e…`).
+
+**Verdict: SUCCESS.** Read narrowly, it says: for this recipe (K's rate and K's value settings, raw weights training on
+from K15's collapsed net), letting the phase's weight average generate the games and play the matches gave a stronger
+generation-19 playing net than arm K's raw net. It also beat the pre-collapse common ancestor K14.
+
+**Validity** (the driver's check after every generation, `arms.log` 04:29:31, "arm S validity through generation 19"):
+all five generations ok.
+
+| Gen | updates = average points | first / last update | raw-to-average L2 | raw-weight L2 norm |
+|---|---|---|---|---|
+| 15 | 319 | 1 / 319 | 32.86 | 277.0 |
+| 16 | 313 | 1 / 313 | 32.32 | 283.4 |
+| 17 | 312 | 1 / 312 | 32.40 | 289.6 |
+| 18 | 313 | 1 / 313 | 32.62 | 295.6 |
+| 19 | 313 | 1 / 313 | 32.55 | 301.6 |
+
+Each generation's checks passed:
+- mode tail, tail start 0;
+- `model_avg.pt` sealed, and the average record's sha equals it;
+- the train stage restored generation g−1's raw `model.pt` (initial and trainer checkpoint);
+- the collect played generation g−1's playing net (generation 15's collect is K's, played by K14);
+- the step and average-vs-raw matches played the recorded files.
+
+Every train manifest of generations 15–19 and every collect manifest of 16–19 records git `5bc99931f`, `dirty:
+false`. Generation 15's collect is K's (`7617972af`). Every collect reads `timing_independent: true`. The off-policy
+distance stayed at 11–12 % of the raw weights' norm. The norm grew 9 % over five phases.
+
+### Strength trajectory (the loop's own matches, 400 games, 100 sims unless stated)
+
+| Gen | step: avg(g) vs playing(g−1) | avg(g) vs raw(g) | KL(target ‖ prior) | target H | prior H | draw | collect s |
+|---|---|---|---|---|---|---|---|
+| 15 | +169.5 [+133.3, +209.5] (vs K14) | +320.8 [+277.9, +373.3] | 1.84 (K's games) | 0.22 | 2.04 | 0.075 | (K's) |
+| 16 | +42.8 [+9.8, +76.6] | +254.7 [+217.5, +297.8] | 1.63 | 0.22 | 1.93 | 0.096 | 366 |
+| 17 | −6.9 [−39.7, +25.7] | +134.0 [+99.2, +171.5] | 1.61 | 0.23 | 1.81 | 0.101 | 380 |
+| 18 | −27.9 [−60.4, +4.2] | +130.9 [+97.9, +166.4] | 1.62 | 0.23 | 1.72 | 0.086 | 353 |
+| 19 | +21.7 [−11.0, +54.9] | +150.3 [+114.9, +189.0] | 1.62 | 0.23 | 1.72 | 0.084 | 359 |
+
+For comparison, K's steps 15–19 were −257.6, +187.4, −26.1, −1.7, +75.0 [+40.4, +111.0]. K's games over generations
+16–19 had KL(target ‖ prior) 1.79–1.99 and target entropy 0.30–0.32.
+
+- **S16 − K11 at 256 sims** (the loop's anchored match): **+262.0 [+220.6, +310.8]**. The same match for K16 read +46.3
+  [+11.8, +81.8], and for arm V's V16 +278.6 [+235.0, +330.9].
+- S16 vs generation 1 at 100 sims: +969.7 (saturated).
+- Steps with UB95 < 0 (`arms.log` "arm S stability"): S none in 15–19; K one (step 15).
+- The average was the stronger net every generation: average − raw was +131 to +321, every LB95 above +97.
+
+**Generation 15 is not the test** (Confounds): S15's raw net is K15's, tensor-equal. Its step +169.5 is the average of
+K's collapsed phase against K14, the same reading as the launch gate, measured at the step.
+
+### Launch note and control
+
+- **Launched** 2026-12-08 02:49:28 by the coordinator. `prepare_run_S.sh` built `run_S` from `run_K` at 02:49:27, then
+  `run_S.sh` drove generations 15–19.
+- Mode **tail**, decided before launch by the registered direct match (Launch note above). Launch gate **PASS** at the
+  pin `5bc99931f`: +83.2 [+48.9, +119.2].
+- Arm S's generations finished at 04:09:02. The driver then played S19 − K14 at 256 sims (04:09:43–04:16:26). It logged
+  that K19 was not sealed and the rule could not yet be read (04:16:26).
+- **The control, K19.** The resume of K19's hang-damaged partial collect, which this record anticipated, was tried at
+  02:43 and failed: it read a zero-length shard file left by the hang and sealed nothing (`run_K/quarantine/README.txt`).
+  - The partial collect was moved unchanged to `run_K/quarantine/gen_0019_hang_20261207/`.
+  - K19 was then **collected whole** from K18 with the same launcher, seed and settings (04:17:28–04:25:31; step match
+    to 04:28:55).
+  - So K19's collect manifest is that of an ordinary uninterrupted collect: **`timing_independent: true`,
+    `procs_game_resumed: {}`**, as in K12–K18, not the `false` / listed values anticipated above.
+  - Its collect checkpoint sha256 equals K18's `model.pt` (`b84df079…`).
+  - K19's games were collected after the reboot, in the parallel collection regime (377 s against K's earlier
+    977–1,222 s); timing only.
+- The driver's second pass (04:29:15–04:47:15) skipped every sealed stage and played the three K19 matches. It logged
+  the rule.
+
+### GPU time
+
+| Item | Window | Time |
+|---|---|---|
+| launch gate (`wavg_tail2` retrain + match) | 02:01:41–02:06:01 | 0.07 h |
+| arm S, generations 15–19 with their loop matches | 02:50:10–04:09:02 | 1.31 h |
+| S19 − K14 at 256 | 04:09:43–04:16:26 | 0.11 h |
+| the control K19 (collect, training, step match) | 04:17:28–04:28:55 | 0.19 h |
+| S19 − K19 at 100 and 256, K19 − K14 at 256 | 04:30:13–04:47:15 | 0.28 h |
+| **total** | | **1.96 GPU-h** |
+
+The registered estimate was ≈ 3.2 GPU-h for arm S plus ≈ 0.7 h for the control and the gate. The difference is
+collection: S's collects ran in the post-reboot parallel regime (353–380 s against the ≈ 1,000 s the estimate used).
+No side job delayed arm S. Between stages the launcher's usual 40–41 s gaps are all that appear in
+`run_S/timeline.txt`.
+
+### Mechanism (reported, not ruled on)
+
+**Fixed board set.** All readings below use one fixed set: `analysis_collapse_g15/held_g15.npz`.
+- What it is: arm K's generation-15 held-out rows (the loop's 5 % game-id split), 4,309 rows from 193 games, 1,349 of
+  them with ≥ 23 pieces. These are the rows behind arm V's alarm table, so the K and V rows below repeat those numbers.
+- No net here trained on these rows. Every split is by game id, and these games' held-out rows never enter any window.
+- Each net is evaluated on CPU.
+- Errors are clustered by game (ratio estimator of a row mean, G/(G−1) factor). Contrasts are paired on the same rows.
+- Cross-check: S15avg's value NLL 0.5867 and policy CE 1.9672 equal the loop's own `heldout_average` for generation 15,
+  which is the same set. K15's values equal its `heldout_after`.
+- Not yet banked: the script and the per-row arrays are held by the author session, not in the bank directory, at the
+  time of writing.
+
+Outcome mean (1 − y, side to move) on these rows: +0.034 on all rows, +0.007 on ≥ 23 pieces.
+
+**(i) The alarm statistic.** "Q" is mean side-to-move P(W) − P(L). "CW" is the confident-wrong share: max WDL
+probability ≥ 0.75 and the argmax is not the outcome. Clustered SEs are in parentheses.
+
+| Net | Q, ≥ 23 pieces | Q, all | CW, all | CW, ≥ 23 | value NLL | policy CE |
+|---|---|---|---|---|---|---|
+| K11 (anchor) | +0.041 (0.009) | +0.053 | 4.18 % | 0.82 % | 0.613 | 2.151 |
+| K14 (S's fork point) | −0.071 (0.009) | −0.032 | 2.46 % | 0.44 % | 0.616 | 2.037 |
+| K15 = S15 raw | **−0.299 (0.010)** | −0.159 | 7.10 % | 7.86 % | 0.635 | 2.015 |
+| K16 | +0.124 (0.013) | +0.085 | 4.90 % | 2.82 % | 0.618 | 2.009 |
+| K17 | −0.098 (0.014) | −0.050 | 5.15 % | 3.04 % | 0.632 | 2.042 |
+| K18 | −0.110 (0.015) | −0.064 | 6.34 % | 5.71 % | 0.612 | 2.069 |
+| K19 | **+0.154 (0.014)** | +0.083 | 6.52 % | **8.23 %** | 0.622 | 2.071 |
+| S15 average | +0.005 (0.009) | +0.014 | 2.92 % | 0.89 % | **0.587** | 1.967 |
+| S16 raw | −0.114 (0.009) | −0.103 | 4.87 % | 2.97 % | 0.626 | 1.993 |
+| S16 average | +0.020 (0.008) | +0.023 | 3.23 % | 1.19 % | 0.589 | 1.953 |
+| S17 raw | −0.052 (0.013) | +0.005 | 4.34 % | 3.11 % | 0.623 | 2.019 |
+| S17 average | +0.021 (0.009) | +0.026 | 3.81 % | 2.15 % | 0.603 | 1.983 |
+| S18 raw | −0.093 (0.011) | −0.062 | 4.71 % | 2.00 % | 0.619 | 2.040 |
+| S18 average | +0.020 (0.009) | +0.028 | 3.64 % | 1.48 % | 0.592 | 1.996 |
+| S19 raw | −0.138 (0.013) | −0.076 | 6.08 % | 6.23 % | 0.625 | 2.054 |
+| S19 average | +0.033 (0.010) | +0.032 | 4.18 % | 2.74 % | 0.589 | 2.023 |
+| V12 | +0.011 (0.009) | +0.038 | 3.46 % | 0.82 % | 0.608 | 2.127 |
+| V13 | −0.014 (0.008) | +0.020 | 2.58 % | 0.74 % | 0.600 | 2.131 |
+| V14 | −0.028 (0.008) | −0.017 | 2.97 % | 0.89 % | 0.612 | 2.137 |
+| V15 | −0.014 (0.009) | −0.020 | 3.39 % | 1.26 % | 0.609 | 2.091 |
+| V16 | −0.108 (0.009) | −0.053 | 3.55 % | 1.41 % | 0.598 | 2.101 |
+
+Paired contrasts on ≥ 23-piece Q, mean (z):
+
+| Contrast | 15 | 16 | 17 | 18 | 19 |
+|---|---|---|---|---|---|
+| S average − S raw | +0.304 (54.3) | +0.134 (24.6) | +0.073 (10.1) | +0.112 (18.9) | +0.171 (20.0) |
+| S average − K11 (anchor) | −0.036 (−5.2) | −0.022 (−2.9) | −0.021 (−2.5) | −0.022 (−2.5) | −0.008 (−0.9) |
+| S average − K(g) | +0.304 (54.3) | −0.104 (−11.2) | +0.118 (10.0) | +0.129 (11.1) | −0.120 (−9.8) |
+| S average(g) − S average(g−1) | — | +0.015 (3.5) | +0.001 (0.2) | −0.001 (−0.2) | +0.014 (2.9) |
+
+- **The average sits near the anchor while the raw net swings.**
+  - S's average reads +0.005 to +0.033 on ≥ 23 pieces in every generation: within 0.04 of K11 and of the outcome
+    mean. From one generation to the next it moved by at most 0.015.
+  - S's raw net is on the pessimistic side every generation (−0.299, −0.114, −0.052, −0.093, −0.138).
+  - K swung through both signs (−0.299, +0.124, −0.098, −0.110, +0.154). V stayed within 0.04 of zero for V12–V15,
+    then V16 −0.108.
+  - The average beat its own raw net on Q by 10–54 clustered SEs every generation.
+- **After generation 16**:
+  - The average's Q stayed put (step changes +0.001, −0.001, +0.014).
+  - Its confident-wrong share crept up: all rows 3.2 % → 4.2 %, S19 average − S16 average +0.95 pp (z 3.3); ≥ 23
+    pieces 1.2 % → 2.7 % (z 3.5).
+  - The raw net drifted back toward pessimism after its closest approach at 17 (−0.052 → −0.093 → −0.138; S19 − S16
+    raw −0.024, z −2.1).
+  - Its confident-wrong share on ≥ 23 pieces rose to 6.2 %, near K15's 7.9 %.
+  - **K19 shows the collapse signature in the optimistic direction**: Q +0.154, CW on ≥ 23 pieces 8.2 %. That is the
+    highest of any net here, and it sits beside K19 − K14 = −53.4 at 256 sims.
+  - S16 average − V16: Q +0.128 (z 20.6), value NLL −0.009 (z −1.2, not resolved).
+
+**(ii) Why the average − raw Elo gap halved after generation 16** (+320.8, +254.7 → +133.9, +130.9, +150.3).
+Decomposition on the same fixed rows, as raw(g), average(g) and average − raw, mean (z):
+
+| Gen | value NLL raw / avg / avg − raw | policy CE raw / avg / avg − raw | Q ≥ 23 avg − raw | Elo avg − raw |
+|---|---|---|---|---|
+| 15 | 0.635 / 0.587 / −0.048 (−4.4) | 2.015 / 1.967 / −0.048 (−8.9) | +0.304 | +320.8 |
+| 16 | 0.626 / 0.589 / −0.037 (−4.6) | 1.993 / 1.953 / −0.040 (−6.8) | +0.134 | +254.7 |
+| 17 | 0.623 / 0.603 / **−0.020 (−3.4)** | 2.019 / 1.983 / −0.035 (−5.5) | **+0.073** | +133.9 |
+| 18 | 0.619 / 0.592 / −0.028 (−4.1) | 2.040 / 1.996 / −0.045 (−6.9) | +0.112 | +130.9 |
+| 19 | 0.625 / 0.589 / −0.037 (−5.1) | 2.054 / 2.023 / −0.031 (−5.3) | +0.171 | +150.3 |
+
+The loop's own records (each generation's held-out games, a different set every generation) agree. The average's
+value NLL gain over raw was −0.048, −0.035, −0.019, −0.027, −0.051, smallest at 17.
+
+- **Generation 17 fits "the raw net overshot less, and the average was a little worse".** The raw net's Q was closest
+  to the outcome (−0.052), so the average had less to correct (Q gap +0.073, NLL gap −0.020, both the smallest). S17's
+  average was also worse than S16's on value NLL (+0.014, z 2.8) and policy CE (+0.030, z 5.5).
+- **Generations 18–19 do not fit either story cleanly.** The raw net's value error grew back (Q gap +0.112, +0.171; NLL
+  gap −0.028, −0.037, close to generation 16's −0.037). The average's value NLL returned to its generation-15/16 level
+  (0.592, 0.589). Yet the Elo gap stayed near +131 to +150 instead of returning to +255.
+- What does change monotonically after 16 is **policy CE, for both nets**: average 1.953 → 2.023 (S19 − S16 average
+  +0.070, z 7.8), raw 1.993 → 2.054 (z 5.7).
+  - These targets come from K14's searches of K's generation-15 games. As S's play moves away from those games, a rising
+    CE may be distribution shift rather than a worse policy.
+  - This fixed set cannot separate the two. It also cannot measure play: the Elo gap is the playing comparison, and the
+    board-set statistics only describe the value and policy heads on old boards.
+- Shown: the halving is not "the average got worse". Its value NLL is flat across 15–19 apart from generation 17.
+  "Raw overshooting less" explains generation 17 but not 18–19. The rest is not explained by this decomposition.
+
+**(iii) The plateau.**
+- After +169.5 and +42.8, S's steps 17–19 sum to −13.1 (−6.9, −27.9, +21.7). Each step is about ±33 and none is
+  resolved from zero.
+- Shown: S's average did not measurably gain over its predecessor at 100 sims in each of generations 17–19.
+- Not shown: that it plateaued, or that it declined.
+  - Three unresolved steps cannot distinguish a small steady gain from flat.
+  - S19 − K14 at 256 (+170.6) and S16 − K11 at 256 (+262.0) are against different references (K14 and K11, which
+    differ by K's own steps 12–14), so their difference is not a decline measurement.
+  - On the fixed board set, S19's average and S16's average have the same value NLL (−0.001, z −0.1). The S19 average
+    has a higher confident-wrong share and policy CE (above).
+- **A direct S19 − S16 reading (both averages, 100 and 256 sims) is needed** to say whether generations 17–19 added
+  anything. It has not been played.
+
+**(iv) The registered follow-up trigger.** The trigger is: S's step 16 LB95 ≤ 0 → a train-from-average arm. Step 16
+read +42.8 [+9.8, +76.6], so LB95 is +9.8 and the trigger did **not** fire by the rule. The open question is the later
+flat steps 17–19, while the raw weights keep training from their own trajectory. Two arms address it: arm VA (the
+average plays on arm V's value settings, registered in the 2026-12-08 V-extension / VA record) and a possible
+train-from-average arm (no record yet).
+
+### Caveats
+
+- **One seed per arm.** K's single generations swing by hundreds of Elo.
+- **S keeps K's rate and K's value settings.** SUCCESS means "playing the average helps this recipe", not that
+  averaging is the needed fix.
+- **Other routes gave a similar-size gain.**
+  - A lower rate, or V's value settings, gives a similar-size gain on the screens (generation-15 screens record).
+  - Against K11 at 256 sims: S16 +262.0, V16 +278.6, K16 +46.3. These are different arms from different fork points
+    (S forked at 14, V at 11), not a head-to-head.
+- **K's own control regressed**: K19 − K14 = −53.4 [−86.5, −21.2] at 256 sims. This inflates S19 − K19, which is
+  why the rule also required S19 − K14 > 0 (+170.6, passed).
+- **The control's K19 was collected whole after the reboot**, in the parallel collection regime. That is timing only:
+  its manifest is timing-independent, like K12–K18.
+- **Generation 15 is not the test.** S's own games begin at generation 16.
+- Off-policy training: the raw weights trained on games from a net at an L2 distance of 32–33 (11–12 % of their
+  norm). Whether that costs anything is not measured here.
+
+### Next
+
+- The direct S19 − S16 match (averages, 100 and 256 sims) if the plateau question matters for the next design.
+- Arm VA (registered, queued after the V extension) tests the same averaging on V's value settings.
+- Proposals only, each needing its own record: a train-from-average arm; a second S seed.
