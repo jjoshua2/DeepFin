@@ -509,17 +509,28 @@ whole-machine: it refuses if any card is busy.
 
 Resume: `plan.json` records K, the per-process seeds and opening ids, the
 checkpoint sha256 and the settings. A killed collect whose plan is unchanged
-keeps every process that wrote `done.json` (and whose shards and games.jsonl
-still match it). An unfinished process resumes at game granularity:
+keeps every process that wrote `done.json` and whose output still verifies:
+done.json parses, games.jsonl matches its digest, and every shard is committed
+and verifies against its commit record (below). Any other process, including
+one whose done.json or shard a machine hang damaged, resumes at game
+granularity from its verified shards:
 
 - Each shard flush writes the zarr store (temp dir + rename), then
-  `shard_NNNNN.meta.npz`, then, last and atomically, `shard_NNNNN.commit.json`
-  (row count, number of games.jsonl lines so far and their sha256). Shards hold
+  `shard_NNNNN.meta.npz`, makes both (and games.jsonl) durable with one
+  `syncfs` of their filesystem (every file and directory fsynced where syncfs
+  is unavailable), then, last and atomically, `shard_NNNNN.commit.json` (row
+  count, number of games.jsonl lines so far and their sha256, and the sha256 of
+  the store and of the meta file as written). Without the sync a hang kept the
+  fsynced commit record and lost the bytes it committed (2026-12-07: every file
+  of a committed shard zero-length). Measured per production shard (2,973
+  files, 31 MB): syncfs 0.2-0.3 s; per-file fsync 31 s. Shards hold
   whole games, and a game's line is written before the flush that commits its
   rows, so the committed lines are exactly the games whose rows are all on disk.
 - Before anything is appended, the resume repairs the directory on disk: it
-  keeps the contiguous prefix of shards whose commit record still agrees with
-  the disk, deletes every other shard, temporary store, meta or commit file, a
+  keeps the contiguous prefix of shards whose commit record parses and still
+  agrees with the disk (meta row count, games.jsonl digest, and the store and
+  meta digests; a record written before the digests existed instead needs its
+  store to load with full content validation), deletes every other shard, temporary store, meta or commit file, a
   stale `done.json`, and truncates games.jsonl (atomic rewrite) to the committed
   lines, dropping a torn tail. The repair is idempotent, so a second kill is
   repaired the same way.
@@ -575,7 +586,12 @@ still match it). An unfinished process resumes at game granularity:
 - `procs/<k>/resumes.json`, then the manifest's `game_resumes` and each process
   record's `resumes`, list per attempt: the kept and replayed opening ids, the
   replayed dole indices and `replayed_share`, kept games, shards and rows, and
-  the discarded files. `stats.json` has `procs_game_resumed` and
+  the discarded files. When a file under a commit record or done.json did not
+  verify, the attempt's record has `damage` naming the file and why, a WARNING
+  names it before any process starts, and the manifest's `resume_damage` lists
+  it per process. Damage a resume cannot replay (an unparsable `plan.json`,
+  `resumes.json` or `drained.json`, or a complete journal line that does not
+  parse) is refused, naming the file, before any process starts. `stats.json` has `procs_game_resumed` and
   `timing_independent: false`; games/h counts only the games played in this
   attempt.
 - A resumed collect that kept games is still not digest-identical to an unkilled

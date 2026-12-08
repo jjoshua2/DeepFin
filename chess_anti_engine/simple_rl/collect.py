@@ -26,6 +26,7 @@ import os
 import shutil
 import sys
 import time
+import zipfile
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field, replace
@@ -41,6 +42,7 @@ from chess_anti_engine.simple_rl.common import (
     resolve_collect_dir,
     seed_for,
     sha256_file,
+    sha256_tree,
     write_json_atomic,
     write_manifest,
 )
@@ -1031,14 +1033,42 @@ def refuse_draw_rule_change(old_plan: dict[str, Any], settings: CollectSettings)
 
 def _proc_done(spec: ProcSpec) -> dict[str, Any] | None:
     """The finished record of a process whose output is still all on disk."""
+    return _proc_status(spec)[0]
+
+
+def _proc_status(spec: ProcSpec) -> tuple[dict[str, Any] | None, str | None]:
+    """(the finished record, None) for a process whose output is all on disk and
+    verified; else (None, why its done.json was refused) or (None, None) when it
+    has none. Verified means: done.json parses, games.jsonl still hashes to its
+    digest, and every one of its shards is committed and VERIFIES against its
+    commit record (``_committed_shards``); a games.jsonl line after the last
+    commit must be a game that kept no row. A process refused here is resumed
+    from its verified prefix like a killed one."""
     path = spec.proc_dir / PROC_DONE
     if not path.is_file():
-        return None
-    done = json.loads(path.read_text())
+        return None, None
+    try:
+        done = json.loads(path.read_text())
+        n_shards, games_sha = int(done["shards"]), str(done["games_sha256"])
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return None, f"{path}: does not parse ({type(exc).__name__}: {exc})"
     shards = sorted((spec.proc_dir / "shards").glob("shard_*.zarr"))
-    if len(shards) != int(done["shards"]) or sha256_file(spec.proc_dir / GAMES) != done["games_sha256"]:
-        return None
-    return done
+    if len(shards) != n_shards:
+        return None, f"{path}: records {n_shards} shard(s), {len(shards)} on disk"
+    if sha256_file(spec.proc_dir / GAMES) != games_sha:
+        return None, f"{spec.proc_dir / GAMES}: sha256 differs from done.json's"
+    kept, kept_lines, lines, damage = _committed_shards(spec.proc_dir)
+    if damage is not None:
+        return None, damage
+    if kept != n_shards:
+        return None, f"{spec.proc_dir / 'shards'}: commit records cover {kept} of {n_shards} shard(s)"
+    # Lines after the last commit are games that kept no row (a flush with nothing
+    # buffered writes no shard); done.json's games digest covers them.
+    late = [ln for ln in lines[kept_lines:] if int(json.loads(ln).get("rows", 0))]
+    if late:
+        return None, (f"{spec.proc_dir / GAMES}: {len(late)} game(s) with rows after the last commit record "
+                      f"(line {kept_lines + 1} on)")
+    return done, None
 
 
 def _commit_path(shards: Path, index: int) -> Path:
@@ -1049,21 +1079,129 @@ def _shard_meta_path(shards: Path, index: int) -> Path:
     return shards / f"shard_{index:05d}.meta.npz"
 
 
+def _read_record(path: Path) -> Any:
+    """A JSON record an interrupted collect cannot rebuild; refused, naming the file, when it does not parse."""
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"{path} does not parse ({type(exc).__name__}: {exc}): the interrupted collect cannot be "
+                         "resumed past it; inspect it, or collect the generation anew with the collect stage's "
+                         "--redo") from exc
+
+
+def _refuse_unreplayable(spec: ProcSpec) -> None:
+    """Refuse, naming the file and before any process starts, damage a resume cannot replay: the process's
+    resume history and drain record, and a journal line that does not parse (the journal forces the moves of
+    the games in flight at a kill; a torn LAST line is the normal end of a kill and is not read)."""
+    for name in (RESUMES, DRAINED):
+        if (spec.proc_dir / name).is_file():
+            _read_record(spec.proc_dir / name)
+    try:
+        _read_journal(spec.proc_dir / JOURNAL)
+    except (OSError, ValueError, UnicodeDecodeError) as exc:
+        raise ValueError(f"{spec.proc_dir / JOURNAL}: {exc}; the games in flight at the kill cannot be replayed "
+                         "as they were played. Remove the journal to replay them from their openings, or collect "
+                         "the generation anew with --redo") from exc
+
+
 def _write_shard_meta(path: Path, arrays: dict[str, Any]) -> None:
     np.savez(path, **arrays)  # not atomic: a torn file has no commit record and is discarded on resume
 
 
+def _fsync_path(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _make_durable(root: Path, paths: Sequence[Path]) -> str:
+    """Put every byte of ``paths`` (files or directory trees) and their directory
+    entries on disk before a record that commits them is written.
+
+    A shard's commit record is fsynced (write_json_atomic); its zarr store and
+    meta file were not, so a machine hang could keep the record and lose what it
+    commits (2026-12-07: every file of a committed shard zero-length). One
+    ``syncfs`` of the filesystem holding ``root`` does it in one journal commit
+    (Linux; measured 0.2-0.3 s for a production 2,973-file / 31 MB shard).
+    Elsewhere every file and directory is fsynced (31 s for the same shard).
+    Returns which was used."""
+    import ctypes
+
+    try:
+        syncfs = ctypes.CDLL(None, use_errno=True).syncfs
+    except (OSError, AttributeError):
+        syncfs = None
+    if syncfs is not None:
+        fd = os.open(root, os.O_RDONLY)
+        try:
+            rc = syncfs(fd)
+        finally:
+            os.close(fd)
+        if rc == 0:
+            return "syncfs"
+    dirs: set[Path] = set()
+    for path in paths:
+        tree = [path] if path.is_file() else [*path.rglob("*"), path]
+        for q in tree:
+            _fsync_path(q)
+            dirs.add(q.parent)
+    for d in dirs:
+        _fsync_path(d)
+    return "fsync"
+
+
+def _shard_damage(shards: Path, index: int, rec: dict[str, Any]) -> str | None:
+    """Why committed shard ``index`` does not verify against its commit record, or None.
+
+    A record written by the current writer carries the sha256 of the zarr store
+    (``sha256_tree``) and of the meta file, taken by the writer before the record
+    made them durable: both must match. An older record has no digest; its store
+    must then load with full content validation (``open_shard_arrays``, eager:
+    the producer seal plus every chunk decoded), the strongest check that record
+    allows."""
+    zarr_path = shards / f"shard_{index:05d}.zarr"
+    meta_path = _shard_meta_path(shards, index)
+    if "zarr_sha256" in rec or "meta_sha256" in rec:
+        if sha256_file(meta_path) != rec.get("meta_sha256"):
+            return f"{meta_path}: sha256 differs from its commit record"
+        if sha256_tree(zarr_path) != rec.get("zarr_sha256"):
+            empty = sorted(str(q.relative_to(zarr_path)) for q in zarr_path.rglob("*")
+                           if q.is_file() and q.stat().st_size == 0)
+            return (f"{zarr_path}: content sha256 differs from its commit record"
+                    + (f" ({len(empty)} zero-length file(s), e.g. {empty[:3]})" if empty else ""))
+        return None
+    from chess_anti_engine.replay.shard import open_shard_arrays
+
+    try:
+        with open_shard_arrays(zarr_path, lazy=False, validate=True):
+            pass
+    except Exception as exc:  # any failure to load is damage: the store is replayed
+        return f"{zarr_path}: does not load ({type(exc).__name__}: {exc})"
+    return None
+
+
 def _committed_prefix(proc_dir: Path) -> tuple[int, int, list[str]]:
+    """The shards and games.jsonl lines a killed process may keep (``_committed_shards``)."""
+    kept_shards, kept_lines, lines, _ = _committed_shards(proc_dir)
+    return kept_shards, kept_lines, lines[:kept_lines]
+
+
+def _committed_shards(proc_dir: Path) -> tuple[int, int, list[str], str | None]:
     """The shards and games.jsonl lines a killed process may keep.
 
     A shard is committed once its ``.commit.json`` (written atomically, LAST,
-    after the zarr store and the meta file) exists and still agrees with the
-    disk: the meta file loads with the recorded row count and the first
-    ``games_lines`` lines of games.jsonl hash to the recorded digest. Shards
-    hold whole games and games.jsonl lines are written before the flush that
-    commits their rows, so the committed lines are exactly the games whose rows
-    are all in committed shards. Committed shards are a contiguous prefix; the
-    first that fails ends it. Returns (shards kept, lines kept, the kept lines)."""
+    after the zarr store and the meta file are durable) exists and still agrees
+    with the disk: it parses, the meta file loads with the recorded row count,
+    the first ``games_lines`` lines of games.jsonl hash to the recorded digest,
+    and the shard's content verifies (``_shard_damage``). Shards hold whole
+    games and games.jsonl lines are written before the flush that commits their
+    rows, so the committed lines are exactly the games whose rows are all in
+    committed shards. Committed shards are a contiguous prefix; the first that
+    fails ends it. Returns (shards kept, lines kept, every complete games.jsonl
+    line, None) -- or, when the prefix ended at a commit record that does not
+    verify, the reason naming the file as the last element."""
     shards = proc_dir / "shards"
     games = proc_dir / GAMES
     raw = games.read_bytes() if games.is_file() else b""
@@ -1071,20 +1209,29 @@ def _committed_prefix(proc_dir: Path) -> tuple[int, int, list[str]]:
     lines = complete.decode().splitlines(keepends=True)
     kept_shards, kept_lines = 0, 0
     while (commit := _commit_path(shards, kept_shards)).is_file():
+        meta_path = _shard_meta_path(shards, kept_shards)
         try:
             rec = json.loads(commit.read_text())
             n = int(rec["games_lines"])
-            with np.load(_shard_meta_path(shards, kept_shards)) as meta:
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            return kept_shards, kept_lines, lines, f"{commit}: does not parse ({type(exc).__name__}: {exc})"
+        try:
+            with np.load(meta_path) as meta:
                 rows = len(meta["game_id"])
-        except (OSError, ValueError, KeyError, EOFError):
-            break
+        except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile) as exc:
+            return kept_shards, kept_lines, lines, f"{meta_path}: does not load ({type(exc).__name__}: {exc})"
         prefix = "".join(lines[:n]).encode()
-        if (rows != int(rec["rows"]) or n > len(lines) or n < kept_lines
-                or hashlib.sha256(prefix).hexdigest() != rec["games_sha256"]
-                or not (shards / f"shard_{kept_shards:05d}.zarr").is_dir()):
-            break
+        if rows != int(rec["rows"]):
+            return kept_shards, kept_lines, lines, f"{meta_path}: {rows} rows, its commit record says {rec['rows']}"
+        if n > len(lines) or n < kept_lines or hashlib.sha256(prefix).hexdigest() != rec["games_sha256"]:
+            return kept_shards, kept_lines, lines, f"{games}: its first {n} lines differ from {commit.name}'s digest"
+        if not (shards / f"shard_{kept_shards:05d}.zarr").is_dir():
+            return kept_shards, kept_lines, lines, f"{shards / f'shard_{kept_shards:05d}.zarr'}: missing"
+        damage = _shard_damage(shards, kept_shards, rec)
+        if damage is not None:
+            return kept_shards, kept_lines, lines, damage
         kept_shards, kept_lines = kept_shards + 1, n
-    return kept_shards, kept_lines, lines[:kept_lines]
+    return kept_shards, kept_lines, lines, None
 
 
 def _read_journal(path: Path) -> list[dict[str, Any]]:
@@ -1216,10 +1363,13 @@ def _repair_proc_dir(spec: ProcSpec) -> dict[str, Any] | None:
     shards = proc_dir / "shards"
     if not proc_dir.exists():
         return None
+    _, done_refused = _proc_status(spec)  # why a done.json on disk was refused (damage), if any
     (proc_dir / PROC_DONE).unlink(missing_ok=True)  # _proc_done already refused it
     drained = json.loads((proc_dir / DRAINED).read_text()) if (proc_dir / DRAINED).is_file() else None
     (proc_dir / PAUSED_ACK).unlink(missing_ok=True)
-    kept_shards, _, lines = _committed_prefix(proc_dir)
+    kept_shards, kept_lines, all_lines, damage = _committed_shards(proc_dir)
+    lines = all_lines[:kept_lines]
+    damage = damage or done_refused  # warned by collect_generation before any process started
     shards.mkdir(parents=True, exist_ok=True)
     keep = {f"shard_{i:05d}{ext}" for i in range(kept_shards) for ext in (".zarr", ".meta.npz", ".commit.json")}
     discarded = sorted(p.name for p in shards.iterdir() if p.name not in keep)
@@ -1256,7 +1406,10 @@ def _repair_proc_dir(spec: ProcSpec) -> dict[str, Any] | None:
               # How the previous attempt ended: drained on STOP (with how many games it
               # had dealt), or killed.
               "previous_stop": "drain" if drained is not None else "kill",
-              "dealt_before": None if drained is None else int(drained["dealt"])}
+              "dealt_before": None if drained is None else int(drained["dealt"]),
+              # Only when a file under a commit record or done.json did not verify
+              # (a resume without damage writes the same record as before).
+              **({"damage": damage} if damage is not None else {})}
     write_json_atomic(proc_dir / RESUMES, [*previous, record])
     (proc_dir / DRAINED).unlink(missing_ok=True)
     return record
@@ -1379,11 +1532,18 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
             "tb_policy_override": np.asarray([m[3] for m in buffered_meta], dtype=np.bool_),
             "x_hash": np.asarray([m[4] for m in buffered_meta], dtype=np.uint64)})
         # Last: the commit record that lets a resume keep this shard and the
-        # games.jsonl lines written so far (every one of their rows is now on disk).
+        # games.jsonl lines written so far. It records the digests of the store
+        # and meta file as written, and is written only once they (and the
+        # games.jsonl lines) are durable (_make_durable), so a record that
+        # survives a hang never commits bytes that did not (resume verifies them).
+        zarr_path, meta_path = shards / f"shard_{shard_index:05d}.zarr", _shard_meta_path(shards, shard_index)
+        digests = {"zarr_sha256": sha256_tree(zarr_path), "meta_sha256": sha256_file(meta_path)}
+        _make_durable(shards, [zarr_path, meta_path, proc_dir / GAMES])
         games_bytes = (proc_dir / GAMES).read_bytes()
         write_json_atomic(_commit_path(shards, shard_index), {
             "rows": len(buffered), "games_lines": games_bytes.count(b"\n"),
-            "games_sha256": hashlib.sha256(games_bytes).hexdigest()})
+            "games_sha256": hashlib.sha256(games_bytes).hexdigest(), **digests})
+        _fsync_path(shards)  # the record's directory entry
         shard_index += 1
         # Compact the journal to the games not committed yet (atomic; a kill
         # before it leaves committed games' entries, which the repair checks and drops).
@@ -1724,7 +1884,7 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
                                    seed=seed_for(settings.seed, "openings", generation))
     plan = _plan(settings, generation, checkpoint, openings, cursor_before)
     if gen_dir.exists():
-        old = json.loads((gen_dir / PLAN).read_text()) if (gen_dir / PLAN).is_file() else None
+        old = _read_record(gen_dir / PLAN) if (gen_dir / PLAN).is_file() else None
         if old is not None and not redo:
             refuse_draw_rule_change(old, settings)
         if old != plan and (old is not None or any(gen_dir.iterdir())):
@@ -1757,7 +1917,18 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
                       torch_threads=int(torch.get_num_threads()), run_dir=str(run_dir),
                       pause_markers=tuple(str(m) for m in pause_markers), parent_pid=os.getpid())
              for p in range(k_procs)]
-    done = {s.proc: d for s in specs if (d := _proc_done(s)) is not None}
+    done: dict[int, dict[str, Any]] = {}
+    for s in specs:
+        record, refused = _proc_status(s)
+        if record is not None:
+            done[s.proc] = record
+            continue
+        _refuse_unreplayable(s)
+        damage = refused or (_committed_shards(s.proc_dir)[3] if s.proc_dir.exists() else None)
+        if damage is not None:
+            print(f"[simple_rl] WARNING generation {generation} collect process {s.proc}: {damage}; it is resumed "
+                  "from its verified shards and the rest replayed (recorded as damage in its resume record)",
+                  flush=True)
     if done:
         print(f"[simple_rl] generation {generation}: keeping finished collect process(es) {sorted(done)}", flush=True)
     t0 = time.perf_counter()
@@ -1874,6 +2045,11 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
                # with a resume that kept games is not digest-identical to an
                # unkilled one (shard order, batched floating point).
                "game_resumes": {str(r["proc"]): r.get("resumes", []) for r in records if r.get("resumes")},
+               # Processes resumed because a file under a commit record or done.json
+               # did not verify, and why (only when there were any).
+               **({"resume_damage": damaged} if (damaged := {
+                   str(r["proc"]): [x["damage"] for x in r.get("resumes", []) if "damage" in x]
+                   for r in records if any("damage" in x for x in r.get("resumes", []))}) else {}),
                # Derived and rebuildable from the sealed collects; pruned after
                # two generations. A later collect uses one only if it matches.
                "diagnostics_files": {
