@@ -117,16 +117,18 @@ Held-out losses did not show the collapse (K15 midpoint → final: value NLL 0.5
   `snaps16_ema09_carried vs g16uniform` (bank `run_K_stab.log`). It plays the carried exponential average against the
   single-phase uniform average, both of generation 16, at 400 games and 100 sims with the screen's settings.
   - If the carried exponential's **LB95 > 0** against the single-phase uniform → **ema**:
-    `--weight-average ema --weight-average-decay 0.996`. After every update, e ← 0.996 e + 0.004 w; e is carried
-    across generations in float64; the window is ≈ 250 updates. In the fork, generation 15's average starts from the
-    phase-start weights, which are **K14's raw final** (S's generation 14 is K's copy, which has no carried state).
-    0.996^319 ≈ 0.28, so about 28 % of generation 15's average is still K14's weights. From generation 16 on, each
-    phase starts from the previous phase's sealed state.
+    `--weight-average ema --weight-average-decay 0.996`. Merged #1849 semantics: an accumulator
+    m ← 0.996 m + 0.004 w after every update, **started at zero** when the EMA begins (generation 15 in the fork). It
+    publishes the **bias-corrected** m / (1 − 0.996^n), where n is the number of updates since the EMA began. No share
+    is left on K14's weights or on any other non-post-step weight (`start_share` 0). Each later phase continues the
+    previous phase's uncorrected accumulator and update count (`weight_average_state.pt`, float64). The window is
+    ≈ 250 updates. *Correction, 2026-12-08:* this record first described the pre-review code, which started from the
+    phase-start weights (K14's raw final, ≈ 28 % of generation 15's average). The code that merged does not.
   - **Otherwise → tail**: `--weight-average tail` (tail start 0). This is the uniform mean of updates 1 … last of each
     phase, the final included, and it starts again every phase.
   - Neither mode copies the screen exactly. The screen averaged 25-update snapshots, while arm S averages every update.
-    The screen's exponential started from phase 15's first snapshot, not from K14. 0.996 per update is 0.9047 per 25
-    updates, against the screen's 0.9.
+    The screen's exponential started from phase 15's first snapshot without bias correction, while the merged code
+    starts at zero with bias correction. 0.996 per update is 0.9047 per 25 updates, against the screen's 0.9.
   - The decision is written into `launch_scratch_S.sh` (`S_AVG_MODE`) and into a launch note here before launch. The
     launcher, `check_S_ready.sh` and `run_S.sh` refuse while it is undecided.
 - **Fork.** `run_S` gets copies of arm K's sealed generations 0–14, K's sealed **generation-15 collect**, the probe
@@ -175,8 +177,8 @@ Held-out losses did not show the collapse (K15 midpoint → final: value NLL 0.5
 ## Launch gate — the real-code GPU check (registered; blocks the launch)
 
 The mode rule is decided on two averages built offline from 25-update snapshots. Arm S runs neither: it averages every
-update from update 1, and in the ema case about 28 % of generation 15's average is K14's raw final. The first net S
-plays is therefore generation 15's `model_avg.pt` from new code, which nothing banked has measured. Before launch:
+update from update 1 (and the ema mode is zero-initialised and bias-corrected). The first net S plays is therefore
+generation 15's `model_avg.pt` from new code, which nothing banked from the screen has measured. Before launch:
 
 - **The check.** Shadow cells `run_K_stab/wavg_tail` and `run_K_stab/wavg_ema996` each re-train K's generation 15 at
   arm S's pin, with that mode's flags. Each cell's `model_avg.pt` then plays 400 games at 100 sims against K15's
@@ -187,14 +189,27 @@ plays is therefore generation 15's `model_avg.pt` from new code, which nothing b
   - **BLOCK** if averaging was not read-only or was not recorded as registered. That is, if any of these fails:
     - the re-trained raw `model.pt` is tensor-equal to K15's final;
     - the train record shows mode = the decided mode, points = updates, first update 1, last update = updates;
-    - for ema, it also shows decay 0.996 and `initialised_from: phase_start_weights`;
-    - the match played this cell's `model_avg` against K15's snapshot (by recorded sha).
+    - for ema, it also shows decay 0.996, `initialised_from: zero_bias_corrected` and `start_share` 0 (merged
+      semantics);
+    - the match played this cell's `model_avg` against K15's snapshot (by recorded sha);
+    - the cell's code was a clean tree, and its pin (the train manifest's `git` record) is **the pin the launcher
+      will use**.
   - **Proceed otherwise**, and write the reading into the launch note.
 - **If both modes run and only the other mode passes**, that mode is used. The launch note says that the direct-match
   rule was overridden, and why.
-- **Enforcement.** The checker writes `S_gate/<mode>.json`. `check_S_ready.sh`, run before every stage of
-  `run_S.sh`, requires that file to say PASS for the decided mode, with the cell's train manifest and match results
-  unchanged since it was written.
+- **Enforcement.** The checker writes `S_gate/<mode>.json`, including the cell's code pin. `check_S_ready.sh`, run
+  before every stage of `run_S.sh`, requires that file to say PASS for the decided mode, to come from the launcher's
+  pin, and to describe a train manifest and match results that are unchanged since it was written.
+- **Reading at the pre-merge pin `e3a60b112`** (cells `wavg_tail`, `wavg_ema996`; kept in the bank as
+  `S_gate/old_pin_e3a60b112/`). Both modes passed, and the raw `model.pt` was tensor-equal to K15's final
+  (278 tensors) in both:
+  - tail: +83.2 [+48.9, +119.2];
+  - ema (pre-review phase-start initialisation): +81.4 [+47.8, +116.5].
+- **Re-run at the merged pin before launch.** #1849's review round changed the code. The reviewer showed that tail's
+  output is identical by content between `029671343` and `5005e0008` (13 output files), but the gate is bound to the
+  code that will run. So the tail cell is re-run at the merged pin (cell `run_K_stab/wavg_tail2`) on the GPU after
+  arm V finishes, and checked with `check_S_gate.py tail`. The old-pin result is refused by `check_S_ready.sh`,
+  because its pin does not match. That was tested on the real old cell, and a result whose pin matches was accepted.
 - **The checker was tested on surrogate cells built from banked files** (bank `dryrun_S_gate/`). The surrogate raw
   net was the bit-identical generation-15 shadow, and its average was the screened 13-point average (+78.6). Results:
 
@@ -210,37 +225,45 @@ plays is therefore generation 15's `model_avg.pt` from new code, which nothing b
 
 ## Code — the one place the flags are written
 
-- **Averaging PR**: #1849 (`feat/simple-rl-weight-average`), open and under review. The pin is built from its head
-  **`029671343`** (base `main` `8b899af3a`). When it merges, the diff is re-checked against the merged head, and the pin
-  is rebuilt if the code changed. Arm S does not launch before #1849 is merged.
+- **Averaging PR**: #1849 (`feat/simple-rl-weight-average`), **merged** as `70ae7bc29` at head `5005e0008`. Its
+  review round changed `weight_average.py`, `learn.py` and one help string in `scripts/simple_rl_loop.py`: ema is now
+  zero-initialised and bias-corrected, and tail's output is unchanged. The pin was rebuilt from the merged code.
 - **Flags arm S passes** (`launch_scratch_S.sh`, ARM=S: `S_AVG_MODE` selects one line of `WAVG_FLAGS`):
   - `tail`: `--weight-average tail --weight-average-tail-start 0`. The average runs from update
     max(1, ceil(0 × planned)) = 1 to the last update, final included, uniform, and starts again each phase.
-  - `ema`: `--weight-average ema --weight-average-decay 0.996`. e ← d·e + (1 − d)·w after every update. A phase starts
-    from the previous phase's sealed `weight_average_state.pt` when that phase ran ema (its sha256 is checked), and
-    otherwise from the phase-start weights.
+  - `ema` (not used; the mode is tail): `--weight-average ema --weight-average-decay 0.996`. m ← d·m + (1 − d)·w after
+    every update, from m = 0. The published average is m / (1 − dⁿ). A phase continues from the previous phase's sealed
+    `weight_average_state.pt` when that phase ran ema (its sha256 is checked). The record reads
+    `initialised_from: zero_bias_corrected | carried_state` and `start_share: 0`.
 
   Pinned settings keys: `weight_average`, `weight_average_tail_start` and `weight_average_decay`. A knob the chosen
   mode would ignore is refused, for example a decay with `tail`. The playing net is `train/model_avg.pt`, resolved
   from the sealed train manifest (`weight_average.playing_output`), never from the current flags.
-- **Pin `e3a60b112c607505210575de4235730377d87b9a`**: a local commit, never pushed, on a detached worktree. It is
-  arm V's pin `c39ae7857` (arm K's `7617972af` plus #1842's code) plus #1849's non-test, non-doc diff
-  (`8b899af3a..029671343` restricted to `chess_anti_engine` and `scripts`).
+- **Pin `5bc99931fbc702118717370b4ff37294cd7db05e`** (merged code): a local commit, never pushed, on a new detached
+  worktree. It is arm V's pin `c39ae7857` (arm K's `7617972af` plus #1842's code) plus #1849's non-test, non-doc code
+  as merged. That code is main's merge diff `70ae7bc29^1..70ae7bc29` over the four averaging files; for those files
+  this equals `8b899af3a..70ae7bc29`.
+  - The PR branch range `8b899af3a..5005e0008` also contains main's #1850 (`uci/`, `position.py`), which is not part
+    of #1849 and is not applied.
   - `chess_anti_engine/simple_rl`, `train`, `model`, `uci/model_loader.py` and `scripts/simple_rl_loop.py` are
     identical at `c39ae7857` and `8b899af3a`, so the patch applies exactly.
-  - All four changed files are byte-identical to #1849's head.
-  - `git diff --numstat c39ae7857 e3a60b112`:
+  - All four changed files are byte-identical to main `70ae7bc29`. `check_S_ready.sh` re-checks that before every
+    stage. `lineage.py` is unchanged from the pre-merge pin.
+  - `git diff --numstat c39ae7857 5bc99931f`:
 
     | File | Added | Removed |
     |---|---|---|
-    | `chess_anti_engine/simple_rl/learn.py` | 132 | 14 |
+    | `chess_anti_engine/simple_rl/learn.py` | 158 | 14 |
     | `chess_anti_engine/simple_rl/lineage.py` | 48 | 0 |
-    | `chess_anti_engine/simple_rl/weight_average.py` (new) | 365 | 0 |
-    | `scripts/simple_rl_loop.py` | 54 | 11 |
+    | `chess_anti_engine/simple_rl/weight_average.py` (new) | 406 | 0 |
+    | `scripts/simple_rl_loop.py` | 55 | 11 |
+
+  - The pre-merge pin `e3a60b112` (#1849 at `029671343`) stays untouched; the gate cells ran there.
 
   - Collection, search, trainer and arena code are byte-identical to arm K's.
   - The C extensions were rebuilt there from identical sources.
-- **Off-path identity at the pin** (CPU smoke, torch never imported, arm K's files read only):
+- **Off-path identity at the merged pin** (CPU smoke, torch never imported, arm K's files read only; same results as
+  at the pre-merge pin):
   - K's exact generation-15 argv against a copy of K's `run_config.json` is not a settings change; the flags parse as
     `off` / 0.0 / 0.99.
   - The phase-15 `snapshot_resume_key` is identical at `c39ae7857` and at the pin (`d502f14a…`), and an explicit
@@ -290,9 +313,10 @@ final (`run_S/arenas/g00gg_avg_vs_raw_s100`), and S's step, average vs the previ
   - `model_avg.pt` sealed;
   - the average's record shows every update 1 … `updates` (mode as decided, points = updates, first update 1, last
     update = updates), and its sha equals the sealed `model_avg`;
-  - for ema only: decay 0.996 recorded, `weight_average_state.pt` sealed, generation 15 initialised from its phase-start
-    weights (K14's raw final, no carried input), and each later generation initialised from the carried state whose
-    sha256 equals generation g−1's sealed `weight_average_state`;
+  - for ema only: decay 0.996 and `start_share` 0 recorded, and `weight_average_state.pt` sealed. Generation 15 is
+    `initialised_from: zero_bias_corrected`, with no carried input. Each later generation is
+    `initialised_from: carried_state`, from the state whose sha256 equals generation g−1's sealed
+    `weight_average_state`;
   - the train stage restored generation g−1's raw `model.pt`;
   - the collect played generation g−1's playing net;
   - the step match and the average-vs-raw match played the files in the table above, by their recorded shas.
@@ -385,8 +409,7 @@ Plus, outside arm S:
 
 - **Generation 15 is not the test.** K's phase 15 is deterministic, so S's generation 15 trains on the same rows to the
   same raw net. Its average is not the screened +78.6 net: the screen used 13 snapshots from update 25, while arm S
-  averages every update from 1. In the ema mode, generation 15's average also keeps about 28 % weight on K14's raw
-  final, its starting point. The hypothesis, that games from the average
+  averages every update from 1. The hypothesis, that games from the average
   help, is tested only by generations 16–19, which S generates itself.
 - **One arm each.** K's single generations swing by hundreds of Elo (step 15 −257.6, step 16 +187.4). One S run cannot
   separate the effect from seed luck. A second seed of each arm is the follow-up if S looks better.
@@ -411,5 +434,20 @@ Plus, outside arm S:
 
 Not launched. **Averaging mode: tail.** It was decided 2026-12-08 by the registered rule, from
 `snaps16_ema09_carried vs g16uniform` = +20.9 [−10.5, +52.6]. The point favours the carried exponential, but LB95 is
-not above 0. The launch gate (`wavg_tail`) has not run yet; its reading goes here. Bank files: `launch_scratch_S.sh` (copy of `launch_scratch.sh`, sha256 `cd65443d…`, which is unchanged),
+not above 0.
+
+**Launch gate.** At the pre-merge pin `e3a60b112`, tail read +83.2 [+48.9, +119.2] and ema +81.4 [+47.8, +116.5],
+both PASS with the raw net tensor-equal to K15's final. It is re-run at the merged pin `5bc99931f` (cell `wavg_tail2`)
+before launch, and that reading goes here.
+
+**Context: arm V launched** at 2026-12-08 00:46 and was running when this was written; S launches after it.
+- V's pre-launch screen re-trained generation 15, each cell against K15's update-125 snapshot:
+  - V's settings: +63.2 [+29.2, +98.5];
+  - loss weight 0.25 alone: +65.9 [+32.2, +100.9];
+  - head rate × 0.25 alone: +18.3 [−14.2, +51.0];
+  - also landed: both at 0.10 +46.3 [+12.0, +81.5]; loss weight 0.10 alone +20.9 [−12.2, +54.3]; head rate × 0.10
+    alone +5.2 [−27.3, +37.8].
+- V's steps 12–16: +106.6, +42.8, −51.6, +57.9, −21.7 [−54.8, +10.9]. K's steps 12–16: +77.7, −36.6, +88.7, −257.6,
+  +187.4.
+- V's deciding matches had not landed. Bank files: `launch_scratch_S.sh` (copy of `launch_scratch.sh`, sha256 `cd65443d…`, which is unchanged),
 `prepare_run_S.sh`, `run_S.sh`, `check_S_ready.sh`, `check_S_gate.py`.
