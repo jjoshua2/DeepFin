@@ -1883,3 +1883,50 @@ def test_a_valid_combo_value_is_not_refused(out) -> None:
         worker.set_pucv_vloss_mode.assert_called_once_with(1)
     finally:
         engine.close()
+
+
+def _illegal_by_python_chess(board: chess.Board, searchmoves: tuple[str, ...]) -> list[str]:
+    """The rule `_report_go_args` applied before #1831 slice 4."""
+    illegal = []
+    for uci in searchmoves:
+        try:
+            ok = chess.Move.from_uci(uci) in board.legal_moves
+        except ValueError:
+            ok = False
+        if not ok:
+            illegal.append(uci)
+    return illegal
+
+
+def test_illegal_searchmoves_are_read_as_python_chess_read_them() -> None:
+    """#1831 slice 4: the searchmoves note is read on `Position`. Over random
+    games, every legal move, every king-takes-own-rook castle, a promotion
+    with and without its piece, and malformed strings get the verdict
+    python-chess gave them."""
+    import random
+
+    from chess_anti_engine.position import from_fen
+
+    rng = random.Random(1831)
+    extras = ("e1h1", "e1a1", "e8h8", "e8a8", "e1g1", "e8c8", "0000", "E2E4", "e7e8", "e7e8Q",
+              "e7e8q", "a2a1n", "zz", "", "N@e4", "e2e4e", "h7h8k")
+    fens = ["r3k2r/pppq1ppp/8/8/8/8/PPPQ1PPP/R3K2R w KQkq - 0 1",
+            "r3k2r/pppq1ppp/8/8/8/8/PPPQ1PPP/R3K2R b KQkq - 0 1",
+            "4k3/4P3/8/8/8/8/p7/4K3 w - - 0 1", "4k3/4P3/8/8/8/8/p7/4K3 b - - 0 1"]
+    for _ in range(40):
+        board = chess.Board()
+        for _ in range(rng.randrange(0, 60)):
+            moves = list(board.legal_moves)
+            if not moves:
+                break
+            board.push(rng.choice(moves))
+        fens.append(board.fen())
+    checked = 0
+    for fen in fens:
+        board = chess.Board(fen)
+        position = from_fen(fen)
+        candidates = tuple(m.uci() for m in board.legal_moves) + extras
+        assert engine_module._illegal_searchmoves(position, candidates) == _illegal_by_python_chess(
+            board, candidates), fen
+        checked += len(candidates)
+    assert checked > 1000

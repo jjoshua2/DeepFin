@@ -13,6 +13,7 @@ from unittest.mock import MagicMock
 
 import chess
 
+from chess_anti_engine.position import startpos
 from chess_anti_engine.uci.engine import Engine
 from chess_anti_engine.uci.protocol import CmdGo, GoArgs
 
@@ -33,6 +34,20 @@ def _make_engine() -> Engine:
     return engine
 
 
+def _set_line(engine: Engine, moves: list[str]) -> None:
+    """The state `position startpos moves ...` leaves: the parsed moves, the
+    python-chess projection and the engine's root `Position` -- which
+    `_handle_go` reads the ponder and real boards from (#1831 slice 4)."""
+    engine._pending_fen = None
+    engine._pending_moves = [chess.Move.from_uci(m) for m in moves]
+    engine._board = chess.Board()
+    position = startpos()
+    for m in moves:
+        engine._board.push_uci(m)
+        position.push(m)
+    engine._position = position
+
+
 def test_ponderhit_real_limits_use_our_clock_not_opponent() -> None:
     """We're white, we expect opponent (black) to reply ...e5, and we
     ponder the position AFTER that predicted reply so it's us to move.
@@ -51,16 +66,11 @@ def test_ponderhit_real_limits_use_our_clock_not_opponent() -> None:
 
     # Mimic `position startpos moves e2e4` then `go ponder ...`
     # where our engine is pondering black's reply.
-    engine._board = chess.Board()
     # After 1.e4, it's black to move. We're pondering their reply,
     # which means we project one opponent move ahead.
     # For the ponder protocol in the engine, _pending_moves is the
     # sequence ending with the predicted ponder move (their ...e5).
-    engine._pending_fen = None
-    engine._pending_moves = [
-        chess.Move.from_uci("e2e4"),
-        chess.Move.from_uci("e7e5"),  # predicted opponent reply
-    ]
+    _set_line(engine, ["e2e4", "e7e5"])  # e7e5: the predicted opponent reply
 
     # Asymmetric clocks: we (white) have only 300ms, opponent (black)
     # has 5000ms. Pre-fix code used opponent's clock → would budget
@@ -92,15 +102,9 @@ def test_ponderhit_real_limits_use_our_clock_as_black() -> None:
     """Mirror: we're black pondering white's reply after e4."""
     engine = _make_engine()
 
-    engine._board = chess.Board()
     # Ponder is from black's perspective pondering white's reply.
     # Sequence: [white's e4, black's c5, white's predicted Nf3].
-    engine._pending_fen = None
-    engine._pending_moves = [
-        chess.Move.from_uci("e2e4"),
-        chess.Move.from_uci("c7c5"),
-        chess.Move.from_uci("g1f3"),  # predicted white reply — we expect Nf3
-    ]
+    _set_line(engine, ["e2e4", "c7c5", "g1f3"])  # g1f3: the predicted white reply
 
     # Asymmetric the other way: our (black) clock is huge, white's is tiny.
     # Pre-fix would use white's 200ms; post-fix uses our 10000ms.
@@ -121,3 +125,44 @@ def test_ponderhit_real_limits_use_our_clock_as_black() -> None:
         f"real-phase deadline {real_lim.deadline_ms}ms suggests the engine "
         f"picked white's 200ms clock instead of black's 10000ms (fix regression)"
     )
+
+
+def _spy_limits(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
+    import chess_anti_engine.uci.engine as engine_module
+
+    calls: list[dict] = []
+    real = engine_module.limits_from_go
+
+    def spy(args, **kwargs):
+        calls.append(kwargs)
+        return real(args, **kwargs)
+
+    monkeypatch.setattr(engine_module, "limits_from_go", spy)
+    return calls
+
+
+def test_go_limits_read_the_searched_positions_side_and_men(monkeypatch) -> None:
+    """#1831 slice 4: `_effective_go_limits` reads the side to move and the
+    piece count off the searched position's native board."""
+    from chess_anti_engine.position import from_fen
+
+    engine = _make_engine()
+    calls = _spy_limits(monkeypatch)
+    _set_line(engine, ["e2e4"])
+    args = GoArgs(wtime_ms=200, btime_ms=10000)
+    engine._effective_go_limits(args, engine._position.cboard())
+    engine._effective_go_limits(args, from_fen("4k3/8/8/8/8/8/8/4K2R w - - 0 1").cboard())
+    assert [(c["side_to_move_is_white"], c["pieces"]) for c in calls] == [(False, 32), (True, 3)]
+
+
+def test_ponderhit_real_limits_count_the_real_positions_men(monkeypatch) -> None:
+    """The predicted reply captures: the real phase's limits count the men
+    after it (31), the ponder phase's before it (32)."""
+    engine = _make_engine()
+    calls = _spy_limits(monkeypatch)
+    _set_line(engine, ["e2e4", "d7d5", "e4d5"])  # e4d5: the predicted reply, a capture
+    engine._handle_go(CmdGo(args=GoArgs(ponder=True, wtime_ms=5000, btime_ms=5000)))
+    # The last two: the ponder phase's limits, then the real phase's (the
+    # wait before them sizes itself on the GUI's position, the real one).
+    assert [(c["side_to_move_is_white"], c["pieces"]) for c in calls if "pieces" in c][-2:] == [
+        (True, 32), (False, 31)]

@@ -570,6 +570,21 @@ _KING_TAKES_ROOK = {
 }
 
 
+def _men(cb: _CBoard) -> int:
+    """The number of pieces on a native board, kings and pawns included."""
+    return (cb.occ_white | cb.occ_black).bit_count()
+
+
+def _illegal_searchmoves(position: Position, searchmoves: tuple[str, ...]) -> list[str]:
+    """The ``go searchmoves`` entries that are not a legal move of
+    ``position``, in their order (#1831 slice 4: read on `Position`, as
+    python-chess's ``Move.from_uci(uci) in board.legal_moves`` read them --
+    king-takes-own-rook castling counts as the castle)."""
+    legal = set(position.legal_moves())
+    return [uci for uci in searchmoves
+            if uci not in legal and _castling_as_two_square_move(position, uci) not in legal]
+
+
 def _castling_as_two_square_move(position: Position, uci: str) -> str:
     """``uci`` as `Position` reads it: king-takes-own-rook castling (``e1h1``)
     becomes the standard two-square move (``e1g1``) when the side to move's
@@ -1868,7 +1883,13 @@ class Engine:
             search_board = chess.Board() if self._pending_fen is None else chess.Board(self._pending_fen)
             for mv in target_moves:
                 search_board.push(mv)
-            search_cboard = None  # a board of its own: the search rebuilds it
+            # The ponder phase searches the position before the predicted
+            # reply: the engine's position with that move popped (#1831 slice
+            # 4), taken here with the board it describes, as below.
+            ponder_position = self._position.copy()
+            ponder_position.pop()
+            search_cboard = ponder_position.cboard()
+            ponderhit_cboard: _CBoard | None = self._position.cboard()
         else:
             target_moves = self._pending_moves
             self._popped_ponder_move = None
@@ -1878,10 +1899,13 @@ class Engine:
             # `_board` and `_position` on this thread too, so the pair is never
             # torn, and the search thread never reads `_position` at all.
             search_cboard = self._position.cboard()
+            # A ponder go with no predicted reply (bare FEN/startpos) already
+            # names the real board: its ponderhit phase searches the same one.
+            ponderhit_cboard = search_cboard if cmd.args.ponder else None
         self._note_leaf_tb_inactive()
         self._sync_tree_root(target_moves)
         overhead = self._options.move_overhead_ms
-        limits = self._effective_go_limits(cmd.args, search_board)
+        limits = self._effective_go_limits(cmd.args, search_cboard)
         # Re-sampled after the join and the tree sync: everything spent so far.
         queued_ms = int((self._clock() - go_received_at) * 1000.0)
         gate_ms, price_ms = self._queued_gate_ms()
@@ -1934,20 +1958,18 @@ class Engine:
   # causes the real phase to flag or undersearch at asymmetric
   # clocks. (Codex adversarial review.)
         if cmd.args.ponder:
-            real_board = search_board.copy(stack=False)
-            if self._popped_ponder_move is not None:
-                real_board.push(self._popped_ponder_move)
-            # Bare FEN/startpos already names the real board; it still needs
-            # a clocked handoff on ponderhit without any root advancement.
+            # The real board is the engine's position (the predicted reply
+            # played, or a bare FEN/startpos that already names it); it still
+            # needs a clocked handoff on ponderhit without any root advancement.
             real_args = replace(cmd.args, ponder=False)
             self._pending_real_limits = _fit_movetime_limits(real_args, limits_from_go(
                 real_args,
-                side_to_move_is_white=(real_board.turn == chess.WHITE),
+                side_to_move_is_white=self._position.turn,
                 move_overhead_ms=overhead,
                 time_budget_scale=self._options.time_budget_scale,
                 optimum_fraction=self._options.optimum_fraction,
                 moves_horizon=self._options.moves_horizon,
-                pieces=chess.popcount(real_board.occupied),
+                pieces=_men(self._position.cboard()),
                 min_chunk_ms=self._measured_min_chunk_ms(),
             ))
         else:
@@ -1969,7 +1991,7 @@ class Engine:
             target=self._run_search,
             args=(limits, gen, search_board, go_received_at),
             kwargs={"cancel_event": self._cancel_event, "ponder_release": self._ponder_release,
-                    "root_cboard": search_cboard},
+                    "root_cboard": search_cboard, "ponderhit_cboard": ponderhit_cboard},
             daemon=True,
         )
         if not cmd.args.ponder and not limits.is_open_ended():
@@ -2447,14 +2469,7 @@ class Engine:
                 + ", ".join(args.truncated)
             )
         if args.searchmoves:
-            illegal = []
-            for uci in args.searchmoves:
-                try:
-                    ok = chess.Move.from_uci(uci) in self._board.legal_moves
-                except ValueError:
-                    ok = False
-                if not ok:
-                    illegal.append(uci)
+            illegal = _illegal_searchmoves(self._position, args.searchmoves)
             if illegal:
                 kept = len(args.searchmoves) - len(illegal)
                 _println(
@@ -2543,7 +2558,7 @@ class Engine:
         search runs under -- a bare clock split waited past the real hard
         deadline under TimeBudgetScale (review E / Codex on #1775, F-2)."""
         try:
-            limits = self._effective_go_limits(cmd.args, self._board)
+            limits = self._effective_go_limits(cmd.args, self._position.cboard())
         except Exception:
             return _GO_WAIT_NO_CLOCK_S
         if cmd.args.ponder or limits.deadline_ms is None:
@@ -2614,19 +2629,21 @@ class Engine:
         self._waited_out_owners = {t for t in self._waited_out_owners if t.is_alive()}
         self._waited_out_owners.update(self._worker_owners())
 
-    def _effective_go_limits(self, args: GoArgs, board: chess.Board) -> SearchLimits:
-        """The limits a search of ``board`` for ``args`` runs under: every
-        time option (MoveOverheadMs, TimeBudgetScale, the optimum fraction,
-        the moves horizon), the piece count and the measured chunk price,
-        movetime-fitted. `_handle_go` and the answered-owner wait both read it."""
+    def _effective_go_limits(self, args: GoArgs, root: _CBoard) -> SearchLimits:
+        """The limits a search of ``root`` (the searched position's native
+        board, #1831 slice 4) for ``args`` runs under: every time option
+        (MoveOverheadMs, TimeBudgetScale, the optimum fraction, the moves
+        horizon), the side to move's clock, the piece count and the measured
+        chunk price, movetime-fitted. `_handle_go` and the answered-owner wait
+        both read it."""
         return _fit_movetime_limits(args, limits_from_go(
             args,
-            side_to_move_is_white=(board.turn == chess.WHITE),
+            side_to_move_is_white=bool(root.turn),
             move_overhead_ms=self._options.move_overhead_ms,
             time_budget_scale=self._options.time_budget_scale,
             optimum_fraction=self._options.optimum_fraction,
             moves_horizon=self._options.moves_horizon,
-            pieces=chess.popcount(board.occupied),
+            pieces=_men(root),
             min_chunk_ms=self._measured_min_chunk_ms(),
         ))
 
@@ -4144,6 +4161,7 @@ class Engine:
         *, cancel_event: threading.Event | None = None,
         ponder_release: threading.Event | None = None,
         root_cboard: _CBoard | None = None,
+        ponderhit_cboard: _CBoard | None = None,
     ) -> None:
   # THIS go's events, handed over at thread creation. Every later `go` replaces
   # `self._cancel_event` / `self._ponder_release`; a search parked after `stop`
@@ -4235,7 +4253,7 @@ class Engine:
             else:
                 result = self._run_one_phase(
                     real_limits, is_ponder=False, board=real_board, started_at=started_at,
-                    gen=gen,
+                    gen=gen, root_cboard=ponderhit_cboard,
                 )
             limits = real_limits
         elif limits.ponder and popped_at_start is not None and gen == self._search_gen:
@@ -4577,8 +4595,9 @@ class Engine:
         as it does its events); it stamps the watchdog heartbeat. Direct callers
         with no go of their own (warmup, tests) get the current generation.
         ``root_cboard``: ``board``'s native board, taken by `_handle_go` with
-        the board (`SearchWorker.run` checks it against ``board``); None for
-        any other board -- a ponder phase's, the ponderhit phase's."""
+        the board for every phase it starts -- the go's own, a ponder phase's
+        and the phase after its ponderhit (`SearchWorker.run` checks it
+        against ``board``); None from callers with no position (warmup)."""
         deadline_ms = None if is_ponder else limits.deadline_ms
         max_nodes = None if is_ponder else limits.max_nodes
         max_depth = None if is_ponder else limits.max_depth

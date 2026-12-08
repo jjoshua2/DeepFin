@@ -432,7 +432,15 @@ def test_the_startup_warmup_calibrates_the_chunk_model() -> None:
 
 
 def test_a_real_movetime_search_measures_its_overrun_and_prices_its_stop(monkeypatch) -> None:
+    """A chunk is judged against the chunk-time model, which a previous chunk
+    built. On a cold worker that took a second chunk inside the 400 ms: on a
+    loaded host the first (cold) chunk alone ran 0.6-2.1 s, nothing was
+    judged, and this failed (review of #1854). The model is calibrated first,
+    as the engine does after warmup, so the search's own chunks are judged
+    however long they take."""
     worker = _tiny_worker()
+    worker.calibrate_chunk_model()
+    judged_before = worker._overrun_n
     margins: list[float] = []
     real = worker._timed_stop_margin_ms
 
@@ -444,7 +452,8 @@ def test_a_real_movetime_search_measures_its_overrun_and_prices_its_stop(monkeyp
     try:
         worker.run(chess.Board(), stop_event=threading.Event(),
                    deadline=Deadline(deadline_ms=400), max_nodes=None, fixed_time_margin=True)
-        assert worker._overrun_n >= 1  # time-capped chunks were timed against their prediction
+        # the search's own time-capped chunks were timed against their prediction
+        assert worker._overrun_n > judged_before
         assert margins
         assert any(m > 0.0 for m in margins)
     finally:
