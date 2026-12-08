@@ -27,9 +27,8 @@ import os
 import shutil
 import sys
 import time
-import zipfile
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, cast
@@ -658,21 +657,43 @@ class CollectUnreadable(CollectUnreplayable):
 
 # A path that is not there is damage (replayed); any other read error refuses (``_read_damage``).
 _MISSING = (FileNotFoundError, NotADirectoryError, IsADirectoryError)
+_MISSING_ERRNOS = frozenset({errno.ENOENT, errno.ENOTDIR, errno.EISDIR})
 
 
-def _read_damage(exc: OSError, path: Path) -> str:
-    """The damage reason for a failed read of ``path`` when the file is MISSING (or the error carries no errno:
-    a library's content error, e.g. a truncated archive). Any other read error -- EACCES, EIO, EMFILE, ENOMEM --
-    says nothing about the bytes, so it raises ``CollectUnreadable`` before anything is moved or replayed."""
-    where = exc.filename or path
-    if isinstance(exc, _MISSING):
-        return f"{where}: missing ({type(exc).__name__})"
-    if exc.errno is None:
+def _read_damage(exc: BaseException, path: Path, failed: str = "does not load") -> str:
+    """THE rule for any exception raised while reading, parsing or verifying a file of an unsealed attempt; every
+    such site catches ``Exception`` and hands it here, never a narrower ``except`` of its own.
+
+    ``exc`` and its whole ``__cause__`` / ``__context__`` chain are walked: a link that is an ``OSError`` with an
+    errno other than a missing path's (ENOENT, ENOTDIR, EISDIR) -- EACCES, EIO, EMFILE, ENOMEM, also when a
+    library re-raised it as its own error -- says nothing about the bytes, so ``CollectUnreadable`` is raised
+    before anything is moved or replayed. Anything else is DAMAGE and its reason, naming the file, is returned:
+    a missing path, an errno-less ``OSError``, ``ValueError`` (``UnicodeDecodeError``, ``JSONDecodeError``),
+    ``KeyError``, ``TypeError``, ``EOFError``, ``zipfile.BadZipFile``, any library error. That is safe because
+    damage is a rename and a replay, never a delete. A ``CollectUnreadable`` already raised by an inner site and
+    ``MemoryError`` propagate (``KeyboardInterrupt`` / ``SystemExit`` are not ``Exception``s: never caught)."""
+    if isinstance(exc, (CollectUnreadable, MemoryError)) or not isinstance(exc, Exception):
+        raise exc
+    seen: set[int] = set()
+    chain: list[BaseException | None] = [exc]
+    while chain:
+        link = chain.pop()
+        if link is None or id(link) in seen:
+            continue
+        seen.add(id(link))
+        if isinstance(link, OSError) and link.errno is not None and link.errno not in _MISSING_ERRNOS:
+            code = errno.errorcode.get(link.errno, str(link.errno))
+            raise CollectUnreadable(
+                f"{link.filename or path}: cannot be read ({code}: {link.strerror or link}). A read error is not "
+                "damage: nothing was moved, deleted or replayed. Fix its cause (permissions, the disk) and rerun "
+                "the same command") from exc
+        chain += [link.__cause__, link.__context__]
+    if isinstance(exc, OSError):
+        where = exc.filename or path
+        if isinstance(exc, _MISSING) or exc.errno in _MISSING_ERRNOS:
+            return f"{where}: missing ({type(exc).__name__})"
         return f"{where}: does not load ({type(exc).__name__}: {exc})"
-    code = errno.errorcode.get(exc.errno, str(exc.errno))
-    raise CollectUnreadable(
-        f"{where}: cannot be read ({code}: {exc.strerror or exc}). A read error is not damage: nothing was moved, "
-        "deleted or replayed. Fix its cause (permissions, the disk) and rerun the same command") from exc
+    return f"{path}: {failed} ({type(exc).__name__}: {exc})"
 
 
 class CollectDrained(Exception):
@@ -1091,14 +1112,18 @@ def _proc_state(proc_dir: Path) -> tuple[str, dict[str, Any] | None, str | None]
       disagrees with the disk. ``collect_generation`` moves the directory aside whole (``_rename_aside``) and
       the process is played again whole from its openings; nothing in it is repaired, classified or deleted.
 
-    A file that exists but cannot be read raises ``CollectUnreadable`` (``_read_damage``)."""
+    Every read is classified by ``_read_damage``: a file that exists but cannot be read raises
+    ``CollectUnreadable``; any other failure is damage."""
     if not proc_dir.exists():
         return "absent", None, None
     shards = proc_dir / "shards"
     kept, kept_lines, lines, damage = _committed_shards(proc_dir)
     if damage is not None:
         return "damaged", None, damage
-    records = sorted(int(p.name.split(".")[0].split("_")[1]) for p in shards.glob("shard_*.commit.json"))
+    try:
+        records = sorted(int(p.name.split(".")[0].split("_")[1]) for p in shards.glob("shard_*.commit.json"))
+    except Exception as exc:
+        return "damaged", None, _read_damage(exc, shards, "holds a commit record whose name does not parse")
     if records and records[-1] >= kept:  # a record above a missing one: the prefix has a hole
         return "damaged", None, (f"{_commit_path(shards, kept)}: missing, below the commit record of shard "
                                  f"{records[-1]}")
@@ -1106,21 +1131,17 @@ def _proc_state(proc_dir: Path) -> tuple[str, dict[str, Any] | None, str | None]
     if not path.is_file():
         return "ordinary", None, None
     try:
-        text = path.read_text()
-    except OSError as exc:
-        return "damaged", None, _read_damage(exc, path)
-    try:
-        done = json.loads(text)
+        done = json.loads(path.read_text())
         n_shards, games_sha = int(done["shards"]), str(done["games_sha256"])
-    except (ValueError, KeyError, TypeError) as exc:
-        return "damaged", None, f"{path}: does not parse ({type(exc).__name__}: {exc})"
+    except Exception as exc:
+        return "damaged", None, _read_damage(exc, path, "does not parse")
     on_disk = len(list(shards.glob("shard_*.zarr")))
     if on_disk != n_shards or kept != n_shards:
         return "damaged", None, (f"{path}: records {n_shards} shard(s); {on_disk} on disk, {kept} committed "
                                  "and verified")
     try:
         games_ok = sha256_file(proc_dir / GAMES) == games_sha
-    except OSError as exc:
+    except Exception as exc:
         return "damaged", None, _read_damage(exc, proc_dir / GAMES)
     if not games_ok:
         return "damaged", None, f"{proc_dir / GAMES}: sha256 differs from done.json's"
@@ -1128,9 +1149,9 @@ def _proc_state(proc_dir: Path) -> tuple[str, dict[str, Any] | None, str | None]
     # buffered writes no shard); done.json's games digest covers them.
     try:
         late = [ln for ln in lines[kept_lines:] if int(json.loads(ln).get("rows", 0))]
-    except (ValueError, TypeError, AttributeError) as exc:  # covered by done.json's digest, yet not a game
-        return "damaged", None, (f"{proc_dir / GAMES}: a line after the last commit record does not parse "
-                                 f"({type(exc).__name__}: {exc})")
+    except Exception as exc:  # covered by done.json's digest, yet not a game
+        return "damaged", None, _read_damage(exc, proc_dir / GAMES,
+                                             "a line after the last commit record does not parse")
     if late:
         return "damaged", None, (f"{proc_dir / GAMES}: {len(late)} game(s) with rows after the last commit "
                                  f"record (line {kept_lines + 1} on)")
@@ -1145,16 +1166,28 @@ def _shard_meta_path(shards: Path, index: int) -> Path:
     return shards / f"shard_{index:05d}.meta.npz"
 
 
+def _holds(kind: type) -> Callable[[Any], None]:
+    def check(value: Any) -> None:
+        if not isinstance(value, kind):
+            raise TypeError(f"holds a {type(value).__name__}, not a {kind.__name__}")
+    return check
+
+
+# What each JSON record's reader takes from it (``_record_damage``): a record that parses but lacks it is damage.
+_RECORD_SHAPE: dict[str, Callable[[Any], object]] = {
+    "plan.json": _holds(dict), "resumes.json": _holds(list), "moved_aside.json": _holds(list),
+    "drained.json": lambda d: int(d["dealt"]),  # _repair_proc_dir: drained["dealt"]
+}
+
+
 def _record_damage(path: Path) -> str | None:
-    """Why a JSON record an interrupted collect cannot rebuild does not parse, or None."""
+    """Why a JSON record an interrupted collect cannot rebuild does not read, parse or hold what its reader takes
+    from it (``_RECORD_SHAPE``), or None. Classified by ``_read_damage``: an unreadable file refuses."""
     try:
-        text = path.read_text()
-    except OSError as exc:
-        return _read_damage(exc, path)
-    try:
-        json.loads(text)
-    except ValueError as exc:
-        return f"{path} does not parse ({type(exc).__name__}: {exc})"
+        value = json.loads(path.read_text())
+        _RECORD_SHAPE.get(path.name, lambda _v: None)(value)
+    except Exception as exc:
+        return _read_damage(exc, path, "does not parse")
     return None
 
 
@@ -1179,11 +1212,10 @@ def _unreplayable(gen_dir: Path,
                 return why
         try:
             _read_journal(proc_dir / JOURNAL)
-        except OSError as exc:
-            return _read_damage(exc, proc_dir / JOURNAL)
-        except ValueError as exc:
-            return (f"{proc_dir / JOURNAL}: {exc} (the games in flight at the kill cannot be replayed as they "
-                    f"were played; removing {JOURNAL} makes a resume replay them from their openings instead)")
+        except Exception as exc:
+            return (f"{_read_damage(exc, proc_dir / JOURNAL, 'does not parse')} (the games in flight at the kill "
+                    f"cannot be replayed as they were played; removing {JOURNAL} makes a resume replay them from "
+                    "their openings instead)")
     return None
 
 
@@ -1201,14 +1233,15 @@ def _aside_dir(gen_dir: Path, kind: str) -> tuple[Path, str]:
 
 def _earlier_moves(gen_dir: Path) -> list[dict[str, Any]]:
     """The moves recorded by an attempt (its ``moved_aside.json``, or a sealed collect's manifest), read
-    tolerantly: an unreadable record is itself recorded, never a reason to leave the attempt in place."""
+    tolerantly: a damaged record is itself recorded, never a reason to leave the attempt in place. A record that
+    cannot be read refuses (``_read_damage``), before anything is moved."""
     for name, pick in ((MOVED_ASIDE, lambda x: x), (UNSEALED_MANIFEST, lambda x: x.get("moved_aside", []))):
         path = gen_dir / name
         if path.is_file():
             try:
                 return [dict(m) for m in pick(json.loads(path.read_text()))]
-            except (OSError, ValueError, TypeError, AttributeError) as exc:
-                return [{"earlier_record_unreadable": name, "why": f"{type(exc).__name__}: {exc}"}]
+            except Exception as exc:
+                return [{"earlier_record_unreadable": name, "why": _read_damage(exc, path, "does not parse")}]
     return []
 
 
@@ -1256,8 +1289,9 @@ def _unrecorded_asides(gen_dir: Path, recorded: list[dict[str, Any]]) -> list[di
         try:
             note = json.loads((d / ASIDE_NOTE).read_text())
             out.append({"moved_to": d.name, "reason": str(note["reason"]), "utc": note.get("utc")})
-        except (OSError, ValueError, KeyError, TypeError):
-            out.append({"moved_to": d.name, "reason": "unrecorded: a crash between the move and its record",
+        except Exception as exc:  # damage: listed as unrecorded; an unreadable note refuses (_read_damage)
+            why = _read_damage(exc, d / ASIDE_NOTE, "does not parse")
+            out.append({"moved_to": d.name, "reason": f"unrecorded: a crash between the move and its record ({why})",
                         "utc": None})
     return out
 
@@ -1322,9 +1356,17 @@ def _shard_damage(shards: Path, index: int, rec: dict[str, Any]) -> str | None:
     zarr_path = shards / f"shard_{index:05d}.zarr"
     meta_path = _shard_meta_path(shards, index)
     if "zarr_sha256" in rec or "meta_sha256" in rec:
-        if sha256_file(meta_path) != rec.get("meta_sha256"):
+        try:
+            meta_ok = sha256_file(meta_path) == rec.get("meta_sha256")
+        except Exception as exc:
+            return _read_damage(exc, meta_path)
+        if not meta_ok:
             return f"{meta_path}: sha256 differs from its commit record"
-        if sha256_tree(zarr_path) != rec.get("zarr_sha256"):
+        try:
+            zarr_ok = sha256_tree(zarr_path) == rec.get("zarr_sha256")
+        except Exception as exc:
+            return _read_damage(exc, zarr_path)
+        if not zarr_ok:
             empty = sorted(str(q.relative_to(zarr_path)) for q in zarr_path.rglob("*")
                            if q.is_file() and q.stat().st_size == 0)
             return (f"{zarr_path}: content sha256 differs from its commit record"
@@ -1336,17 +1378,13 @@ def _shard_damage(shards: Path, index: int, rec: dict[str, Any]) -> str | None:
         with np.load(meta_path) as meta:  # every member: a stored zip's CRC is checked only on a full read
             for name in meta.files:
                 meta[name]
-    except OSError as exc:  # missing is damage; a read error refuses
+    except Exception as exc:  # damage (replayed) unless a read error is in the chain (refuses)
         return _read_damage(exc, meta_path)
-    except Exception as exc:  # any failure to load is damage: the shard is replayed
-        return f"{meta_path}: does not load ({type(exc).__name__}: {exc})"
     try:
         with open_shard_arrays(zarr_path, lazy=False, validate=True):
             pass
-    except OSError as exc:
+    except Exception as exc:  # the producer seal re-raises an unreadable .zattrs as ValueError: the chain decides
         return _read_damage(exc, zarr_path)
-    except Exception as exc:  # any failure to load is damage: the store is replayed
-        return f"{zarr_path}: does not load ({type(exc).__name__}: {exc})"
     return None
 
 
@@ -1374,7 +1412,7 @@ def _committed_shards(proc_dir: Path) -> tuple[int, int, list[str], str | None]:
     games = proc_dir / GAMES
     try:
         raw = games.read_bytes() if games.is_file() else b""
-    except OSError as exc:
+    except Exception as exc:
         return 0, 0, [], _read_damage(exc, games)
     complete = raw[: raw.rfind(b"\n") + 1]  # a torn last line is never committed
     lines = complete.decode(errors="replace").splitlines(keepends=True)
@@ -1384,7 +1422,7 @@ def _committed_shards(proc_dir: Path) -> tuple[int, int, list[str], str | None]:
             if not (commit := _commit_path(shards, kept_shards)).is_file():
                 break
             damage = _commit_damage(shards, kept_shards, commit, games, lines, kept_lines)
-        except OSError as exc:  # a missing file of the shard ends the prefix; any other read error refuses
+        except Exception as exc:  # a missing file of the shard ends the prefix; any other read error refuses
             damage = _read_damage(exc, shards / f"shard_{kept_shards:05d}")
         if isinstance(damage, str):
             return kept_shards, kept_lines, lines, damage
@@ -1400,15 +1438,13 @@ def _commit_damage(shards: Path, index: int, commit: Path, games: Path, lines: l
     try:
         rec = json.loads(commit.read_text())
         n, want_rows, want_sha = int(rec["games_lines"]), int(rec["rows"]), str(rec["games_sha256"])
-    except (ValueError, KeyError, TypeError) as exc:  # (a read error is classified by the caller)
-        return f"{commit}: does not parse ({type(exc).__name__}: {exc})"
+    except Exception as exc:
+        return _read_damage(exc, commit, "does not parse")
     try:
         with np.load(meta_path) as meta:
             rows = len(meta["game_id"])
-    except OSError as exc:
+    except Exception as exc:
         return _read_damage(exc, meta_path)
-    except (ValueError, KeyError, EOFError, zipfile.BadZipFile) as exc:
-        return f"{meta_path}: does not load ({type(exc).__name__}: {exc})"
     prefix = "".join(lines[:n]).encode()
     if rows != want_rows:
         return f"{meta_path}: {rows} rows, its commit record says {want_rows}"
@@ -1422,14 +1458,17 @@ def _commit_damage(shards: Path, index: int, commit: Path, games: Path, lines: l
 def _read_journal(path: Path) -> list[dict[str, Any]]:
     """Every entry of the complete journal lines (a torn last line, the only
     damage a kill leaves on an append-only file, is not read). A complete line
-    that does not parse is an error."""
+    that does not parse, or an entry without the game, ply and move its readers
+    take, is an error (raised from the original, so ``_read_damage`` can see a
+    read error in the chain)."""
     raw = path.read_bytes() if path.is_file() else b""
     out: list[dict[str, Any]] = []
     for n, line in enumerate(raw[: raw.rfind(b"\n") + 1].decode().splitlines()):
         try:
             entries = json.loads(line)
-        except ValueError as exc:
-            raise ValueError(f"{path}: journal line {n + 1} is corrupt") from exc
+            _ = [int(e[key]) for e in entries for key in ("i", "p", "m")]
+        except Exception as exc:
+            raise ValueError(f"{path}: journal line {n + 1} is corrupt ({type(exc).__name__}: {exc})") from exc
         out.extend(entries)
     return out
 

@@ -766,6 +766,197 @@ def test_an_io_error_refuses_with_nothing_touched(tmp_path: Path, monkeypatch: p
     assert "EIO" in str(refused.value)
 
 
+@pytest.fixture(scope="module")
+def killed_run(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A run killed inside its first collect before done.json (process 0 is ``ordinary``), built once; each
+    read-site case works on its own copy."""
+    tmp = tmp_path_factory.mktemp("killed")
+    mp = pytest.MonkeyPatch()
+    mp.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
+    try:
+        KILLS["before_done"](mp)
+        with pytest.raises(Killed):
+            _collect(tmp, "r")
+    finally:
+        mp.undo()
+    return tmp / "r"
+
+
+_BAD_UTF8 = b'{"a": "\xff\xfe"}'
+
+
+def _wrapped_eacces(path: Path) -> ValueError:
+    """A read error re-raised by a library as its own error (the producer seal's ``ValueError ... from exc``)."""
+    import errno
+
+    try:
+        raise PermissionError(errno.EACCES, "Permission denied", str(path))
+    except PermissionError as exc:
+        try:
+            raise ValueError(f"cannot read attributes of {path}") from exc
+        except ValueError as wrapped:
+            return wrapped
+
+
+def _legacy_records(shards: Path) -> None:
+    for p in shards.glob("shard_*.commit.json"):
+        old = json.loads(p.read_text())
+        p.write_text(json.dumps({k: old[k] for k in ("rows", "games_lines", "games_sha256")}))
+
+
+def _fail_on(mp: pytest.MonkeyPatch, owner: Any, name: str, victim: Path, error: Callable[[Path], Exception]) -> str:
+    real = getattr(owner, name)
+
+    def fail(path: Any, *a: Any, **k: Any) -> Any:
+        if Path(path) == victim:
+            raise error(victim)
+        return real(path, *a, **k)
+
+    mp.setattr(owner, name, fail)
+    return victim.name
+
+
+# case -> (inject(gen dir, process dir, monkeypatch) -> the file the outcome must name, expected outcome).
+# The rule (``_read_damage``): an OSError with a non-missing errno anywhere in the exception chain refuses;
+# anything else is damage. Each site is reached through its real caller below.
+READ_SITES: dict[str, tuple[Callable[[Path, Path, pytest.MonkeyPatch], str], str]] = {
+    # invalid UTF-8 (UnicodeDecodeError, a ValueError raised by read_text) in every JSON record
+    "plan_utf8": (lambda g, p, mp: _put(g / collect_mod.PLAN, _BAD_UTF8), "damage"),
+    "resumes_utf8": (lambda g, p, mp: _put(p / collect_mod.RESUMES, _BAD_UTF8), "damage"),
+    "drained_utf8": (lambda g, p, mp: _put(p / collect_mod.DRAINED, _BAD_UTF8), "damage"),
+    "done_utf8": (lambda g, p, mp: _put(p / collect_mod.PROC_DONE, _BAD_UTF8), "damage"),
+    "commit_utf8": (lambda g, p, mp: _put(_commit(p / "shards"), _BAD_UTF8), "damage"),
+    "moved_aside_utf8": (lambda g, p, mp: _put(g / collect_mod.MOVED_ASIDE, _BAD_UTF8), "damage"),
+    "journal_utf8": (lambda g, p, mp: _put(p / collect_mod.JOURNAL, b'[{"i": 0, "p": 0, "m": 1, "x": "\xff"}]\n'),
+                     "damage"),
+    "aside_note_utf8": (lambda g, p, mp: _aside_note(g, _BAD_UTF8), "damage"),
+    # a record that parses but lacks a field its reader takes (a bare KeyError), or is the wrong kind
+    "commit_no_rows": (lambda g, p, mp: _put(_commit(p / "shards"), json.dumps(
+        {k: v for k, v in json.loads(_commit(p / "shards").read_text()).items() if k != "rows"}).encode()), "damage"),
+    "done_no_digest": (lambda g, p, mp: _put(p / collect_mod.PROC_DONE, b'{"shards": 3}'), "damage"),
+    "drained_no_dealt": (lambda g, p, mp: _put(p / collect_mod.DRAINED, b'{"proc": 0}'), "damage"),
+    "journal_no_move": (lambda g, p, mp: _put(p / collect_mod.JOURNAL, b'[{"i": 0, "p": 0}]\n'), "damage"),
+    "aside_note_no_reason": (lambda g, p, mp: _aside_note(g, b'{"utc": null}'), "damage"),
+    "plan_not_a_dict": (lambda g, p, mp: _put(g / collect_mod.PLAN, b"[]"), "damage"),
+    # EOFError from a truncated npz (injected: a real truncation raises BadZipFile, covered by meta_truncated)
+    "meta_eof": (lambda g, p, mp: _fail_on(mp, collect_mod.np, "load", _meta(p / "shards"),
+                                           lambda v: EOFError("truncated")), "damage"),
+    # a read error wrapped in a library's ValueError: the chain decides -> refuse
+    "meta_digest_wrapped_eacces": (lambda g, p, mp: _fail_on(mp, collect_mod, "sha256_file", _meta(p / "shards"),
+                                                             _wrapped_eacces), "refuse"),
+    "legacy_zattrs_wrapped_eacces": (lambda g, p, mp: _legacy_records(p / "shards") or _fail_on(
+        mp, _shard_module(), "open_shard_arrays", _store(p / "shards"),
+        lambda v: _wrapped_eacces(v / "x" / ".zattrs")), "refuse"),
+    "plan_eio": (lambda g, p, mp: _fail_on(mp, type(g), "read_text", g / collect_mod.PLAN,
+                                           lambda v: OSError(5, "Input/output error", str(v))), "refuse"),
+}
+
+
+def _put(path: Path, body: bytes) -> str:
+    path.write_bytes(body)
+    return path.name
+
+
+def _shard_module() -> Any:
+    from chess_anti_engine.replay import shard
+
+    return shard
+
+
+def _aside_note(gen: Path, body: bytes) -> str:
+    aside = gen.with_name(f"{gen.name}.discarded_20261208T000000Z_p00")
+    aside.mkdir()
+    (aside / collect_mod.ASIDE_NOTE).write_bytes(body)
+    return "aside.json"
+
+
+def _outcome(gen: Path, proc: Path, case: str) -> str:
+    """The real caller of the case's read site, and the reason it gives (raises ``CollectUnreadable``)."""
+    if case.startswith("moved_aside"):
+        why = collect_mod._record_damage(gen / collect_mod.MOVED_ASIDE)
+        [earlier] = collect_mod._earlier_moves(gen)
+        assert earlier["why"] == why
+        return str(why)
+    if case.startswith("aside_note"):
+        [aside] = collect_mod._unrecorded_asides(gen, [])
+        assert aside["reason"].startswith("unrecorded")
+        return str(aside["reason"])
+    if case.startswith(("plan", "resumes", "drained", "journal")):
+        assert collect_mod._proc_state(proc)[0] == "ordinary"
+        return str(collect_mod._unreplayable(gen))
+    state, _, why = collect_mod._proc_state(proc)
+    assert state == "damaged"
+    return str(why)
+
+
+@pytest.mark.parametrize("case", sorted(READ_SITES))
+def test_every_read_site_classifies_by_the_one_rule(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, killed_run: Path, case: str) -> None:
+    """Any exception at any read site of the predicate, ``_unreplayable``, the seal's tolerant readers or the
+    legacy-record path goes through ``_read_damage``: a read error anywhere in the exception chain refuses with
+    nothing touched; anything else (invalid UTF-8, a missing field, EOFError, ...) is damage, naming the file.
+    Three rounds leaked a new exception type past a narrower ``except``; this closes the class."""
+    run = tmp_path / "r"
+    shutil.copytree(killed_run, run, symlinks=True)
+    gen = run / "gen_0001" / "collect"
+    proc = gen / "procs" / "00"
+    inject, expected = READ_SITES[case]
+    name = inject(gen, proc, monkeypatch)
+    before = _stat_tree(tmp_path)
+    if expected == "refuse":
+        with pytest.raises(collect_mod.CollectUnreadable) as refused:
+            _outcome(gen, proc, case)
+        assert name in str(refused.value)
+        assert "EACCES" in str(refused.value) or "EIO" in str(refused.value)
+    else:
+        why = _outcome(gen, proc, case)
+        assert name in why
+    assert _stat_tree(tmp_path) == before  # the whole run: nothing moved, deleted or rewritten
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root reads a mode-000 file")
+def test_an_unreadable_zattrs_under_a_legacy_record_refuses(
+        tmp_path: Path, killed_run: Path) -> None:
+    """Codex on #1859: the producer seal re-raises an unreadable ``.zattrs`` as ``ValueError``; the chain walk
+    still finds the EACCES, so the resume refuses instead of calling the shard damaged. A real mode-000 file."""
+    run = tmp_path / "r"
+    shutil.copytree(killed_run, run, symlinks=True)
+    proc = run / "gen_0001" / "collect" / "procs" / "00"
+    _legacy_records(proc / "shards")
+    zattrs = _store(proc / "shards") / "x" / ".zattrs"
+    assert zattrs.is_file()
+    before = _stat_tree(tmp_path)
+    zattrs.chmod(0)
+    try:
+        with pytest.raises(collect_mod.CollectUnreadable) as refused:
+            collect_mod._proc_state(proc)
+    finally:
+        zattrs.chmod(0o644)
+    assert _stat_tree(tmp_path) == before
+    assert "EACCES" in str(refused.value)
+    assert ".zattrs" in str(refused.value)
+
+
+def test_invalid_utf8_in_the_plan_refuses_and_redo_moves_the_attempt_aside(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Codex on #1859: a ``UnicodeDecodeError`` from plan.json crashed the collect and blocked the changed-plan
+    ``--redo`` that ``main`` handled. It is damage a resume cannot replay: refused with nothing touched, and
+    ``--redo`` moves the attempt aside whole and collects the generation."""
+    proc = _killed(tmp_path, monkeypatch, finished=False)
+    gen = proc.parent.parent
+    (gen / collect_mod.PLAN).write_bytes(_BAD_UTF8)
+    before = _tree(gen)
+    with pytest.raises(collect_mod.CollectUnreplayable, match=r"plan\.json"):
+        _collect_with(tmp_path, "r", sims=9)
+    assert _tree(gen) == before
+    stats, gen = _collect_with(tmp_path, "r", redo=True, sims=9)
+    assert stats["games"] > 0
+    [moved] = json.loads((gen / "manifest.json").read_text())["moved_aside"]
+    assert moved["moved_to"].startswith("collect.damaged_")
+    assert "plan.json" in moved["reason"]
+    assert _tree(gen.with_name(moved["moved_to"])) == before  # moved whole, byte for byte
+
+
 def test_an_unreadable_earlier_record_does_not_block_the_move(tmp_path: Path) -> None:
     for name in (collect_mod.UNSEALED_MANIFEST, collect_mod.MOVED_ASIDE):
         gen = tmp_path / name / "collect"
