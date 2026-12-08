@@ -89,8 +89,8 @@ def test_a_stalled_real_phase_after_ponderhit_answers_from_the_ponder_tree(out) 
         assert engine.bestmove_fallback_used == 0
         assert engine._consecutive_search_failures == 0
         (call,) = worker.child_bestmove.call_args_list
-        assert call.args[0].fen() == _PONDER.fen()
-        assert call.args[1] == chess.Move.from_uci("e7e5")
+        assert call.args[0].fen() == _PONDER.fen()  # the ponder root's `Position`
+        assert call.args[1] == "e7e5"
         assert call.kwargs["min_visits"] == 8
     finally:
         hang.set()

@@ -41,6 +41,7 @@ from chess_anti_engine.uci.search import (
 )
 from chess_anti_engine.uci.time_manager import GO_IMPLICIT_CAP_MS, Deadline, limits_from_go
 from chess_anti_engine.utils.syzygy import syzygy_roots
+from chess_anti_engine.position import Position, from_fen
 
 if TYPE_CHECKING:
     from chess_anti_engine.mcts._mcts_tree import MCTSTree
@@ -940,9 +941,10 @@ def test_a_ponder_miss_without_a_pv_reply_reads_the_ponder_tree(out) -> None:
         assert out.wait_bestmoves(1) == ["g1f3"]
         assert "source=ponder_tree move=g1f3" in out.text()
         (call,) = worker.child_bestmove.call_args_list
-        board, popped = call.args
-        assert board.turn == chess.BLACK
-        assert popped == chess.Move.from_uci("e7e5")
+        root, popped = call.args  # the ponder root's `Position`, the reply in UCI
+        assert isinstance(root, Position)
+        assert root.turn == chess.BLACK
+        assert popped == "e7e5"
         worker.fresh_root_policy_bestmove.assert_not_called()
     finally:
         engine.close()
@@ -1003,22 +1005,22 @@ def test_child_bestmove_reads_the_most_visited_reply_from_a_real_tree() -> None:
         after = board.copy()
         after.push(reply)
         want = index_to_move(int(kids[int(np.argmax(kid_visits))]), after).uci()
-        assert worker.child_bestmove(board, reply) == want
+        assert worker.child_bestmove(from_fen(board.fen()), reply.uci()) == want
         assert chess.Move.from_uci(want) in after.legal_moves
         # min_visits: the leader answers only with at least that many visits.
         top = int(np.max(kid_visits))
-        assert worker.child_bestmove(board, reply, min_visits=top) == want
-        assert worker.child_bestmove(board, reply, min_visits=top + 1) is None
+        assert worker.child_bestmove(from_fen(board.fen()), reply.uci(), min_visits=top) == want
+        assert worker.child_bestmove(from_fen(board.fen()), reply.uci(), min_visits=top + 1) is None
         # searchmoves restrict it; a board that is not the tree's root reads nothing.
         other = next(m.uci() for m in after.legal_moves if m.uci() != want)
-        assert worker.child_bestmove(board, reply, searchmoves=(other,)) in (other, None)
+        assert worker.child_bestmove(from_fen(board.fen()), reply.uci(), searchmoves=(other,)) in (other, None)
         # A board that is not the tree's root reads nothing -- even a move whose
         # (side-relative) action id IS a root child: the mirror of the reply,
         # played from the start position, has the reply's id.
         mirror = chess.Move(chess.square_mirror(reply.from_square), chess.square_mirror(reply.to_square))
         assert mirror in chess.Board().legal_moves
         assert int(move_to_index(mirror, chess.Board())) == int(move_to_index(reply, board))
-        assert worker.child_bestmove(chess.Board(), mirror) is None
+        assert worker.child_bestmove(from_fen(chess.STARTING_FEN), mirror.uci()) is None
     finally:
         worker.close()
 

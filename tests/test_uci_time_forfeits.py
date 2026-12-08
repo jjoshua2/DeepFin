@@ -45,6 +45,7 @@ from chess_anti_engine.uci.time_manager import (
     limits_from_go,
     unmeasured_min_chunk_ms,
 )
+from chess_anti_engine.position import from_fen
 
 # -- F3: the clock caps the deadline ------------------------------------------
 
@@ -865,7 +866,7 @@ def test_a_real_ponder_tree_answers_a_ponderhit_with_no_time_left(out, monkeypat
     reply_move = chess.Move.from_uci(reply)
 
     def watching_capped(*a: Any, **kw: Any) -> int:
-        if worker.child_bestmove(after, reply_move) is not None:
+        if worker.child_bestmove(from_fen(after.fen()), reply_move.uci()) is not None:
             answered.set()
         return real_capped(*a, **kw)
 

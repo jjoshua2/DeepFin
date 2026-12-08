@@ -25,6 +25,7 @@ from chess_anti_engine.moves import POLICY_SIZE, move_to_index
 from chess_anti_engine.uci import search as uci_search
 from chess_anti_engine.uci.search import SearchWorker
 from chess_anti_engine.uci.time_manager import Deadline
+from chess_anti_engine.position import from_fen
 
 _MB = 1024 * 1024
 
@@ -270,7 +271,7 @@ def test_advance_root_compacts_to_kept_subtree_when_arena_above_half_cap() -> No
     # Arena at 60% of the cap: in-place reuse used to be REFUSED here.
     w._max_tree_bytes = int(footprint / 0.6)
 
-    assert w.advance_root(board, [move])
+    assert w.advance_root(from_fen(board.fen()), [move.uci()])
     assert w._compaction_pending
     # The compaction runs at the start of the next run(), on that move's clock;
     # no time budget (nodes / infinite) => always affordable.
@@ -301,7 +302,7 @@ def test_compaction_preserves_search_results() -> None:
         assert w._tree is not None
         if compact:
             w._max_tree_bytes = 1 << 40  # no budget + cheap estimate => compact
-        assert w.advance_root(board, [move])
+        assert w.advance_root(from_fen(board.fen()), [move.uci()])
         if compact:
             assert w._resolve_pending_compaction(Deadline(None), None, stop_sensitive=True) == "compacted"
         w._max_tree_bytes = 0
@@ -353,7 +354,7 @@ def test_compaction_remaps_tt_and_continued_search_matches_with_transpositions()
         move = chess.Move.from_uci(first.bestmove_uci)
         if compact:
             w._max_tree_bytes = 1 << 40  # no budget + cheap estimate => compact
-        assert w.advance_root(board, [move])
+        assert w.advance_root(from_fen(board.fen()), [move.uci()])
         if compact:
             assert w._resolve_pending_compaction(Deadline(None), None, stop_sensitive=True) == "compacted"
             assert w._tree is not None
@@ -381,7 +382,7 @@ def _arena_above_half_cap(w: SearchWorker) -> tuple[chess.Board, chess.Move]:
     move = chess.Move.from_uci(first.bestmove_uci)
     assert w._tree is not None
     w._max_tree_bytes = int(w._tree.footprint_bytes() / 0.6)  # arena at 60% of Hash
-    assert w.advance_root(board, [move])
+    assert w.advance_root(from_fen(board.fen()), [move.uci()])
     assert w._compaction_pending
     return board, move
 

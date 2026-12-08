@@ -14,6 +14,7 @@ from chess_anti_engine.moves import POLICY_ENCODING_LC0_1858, POLICY_SIZE, move_
 from chess_anti_engine.uci import search as uci_search
 from chess_anti_engine.uci.search import SearchWorker
 from chess_anti_engine.uci.time_manager import Deadline
+from chess_anti_engine.position import from_fen
 
 try:
     from chess_anti_engine.mcts.gumbel_c import run_gumbel_root_many_c
@@ -671,7 +672,7 @@ def test_uci_advance_root_reuses_tree_and_preserves_new_root_contract() -> None:
     assert child_root >= 0
     assert tree.is_expanded(child_root)
 
-    assert worker.advance_root(board, [first_move])
+    assert worker.advance_root(from_fen(board.fen()), [first_move.uci()])
     board.push(first_move)
     assert worker._tree is tree
     assert worker._root_id == child_root
@@ -723,7 +724,7 @@ def test_uci_advance_root_refuses_reuse_when_kept_subtree_above_half_memory_cap(
     # refuses the reuse and drops the tree instead of compacting it.
     worker._max_tree_bytes = 2
 
-    assert worker.advance_root(board, [first_move])
+    assert worker.advance_root(from_fen(board.fen()), [first_move.uci()])
     assert worker._compaction_pending
     assert worker._tree is tree
     assert worker._root_id != old_root
