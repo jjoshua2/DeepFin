@@ -87,7 +87,7 @@ Prepared but never run: `lr05`, `cos`.
   LB95 > 0 all lower the loss weight: 0.25 alone, both at 0.25, both at 0.10. The loss weight at 0.10 alone read
   +20.9, not resolved.
   - The head-rate-only cells read +5.2 to +18.3, none resolved from the snapshot.
-  - The cells are paired by opening, so they can be compared head to head. In the arm V verdict (PR #1857) the
+  - The cells are paired by opening, so they can be compared head to head. In the [arm V verdict](2026-12-07-rl-scratch-gumbel-value-head-arm-v.md) the
     head-to-head differences computed between value cells reached z 1.98 at most (`wdl025` − `vhead025` z 1.95,
     `vboth` − `vhead025` z 1.98). This screen does not
     rank loss weight above head rate.

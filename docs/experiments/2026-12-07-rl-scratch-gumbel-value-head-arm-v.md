@@ -1,4 +1,4 @@
-# 2026-12-07: RL — arm V: arm K forked at generation 11 with the value head trained less (`--value-head-lr-mult 0.25 --w-wdl 0.25`) (registered; **not launched**)
+# 2026-12-07: RL — arm V: arm K forked at generation 11 with the value head trained less (`--value-head-lr-mult 0.25 --w-wdl 0.25`) (launched 2026-12-08 00:46; **READ 2026-12-08: SUCCESS** — V16 − K16 +50.7 at 100 sims, +227.6 at 256; V14 − K14 +68.6)
 
 Parent: [arm K, the playout-cap loop](2026-12-07-rl-scratch-gumbel-playout-cap.md) (verdict SUCCESS) and its
 [extension to generation 21](2026-12-07-rl-scratch-gumbel-k-extension.md) (running). Owner request (2026-12-07): go
@@ -235,7 +235,62 @@ wall time with gate waits), after the extension finishes.
   `run_K` passed before registration.
 - **The code pin differs from K's** by #1842 alone. At multiplier 1 that code installs nothing; V uses it at 0.25.
 
-## Launch note
+## Launch note (2026-12-08 00:46)
+
+**Launched 00:46** by the coordinator (`queue_v.sh`: `prepare_run_V.sh`, then `run_V.sh`), as a **manual launch under
+the early-stop conditions** in Design, not by `chain_V_after_ext.sh`. Arm K's extension had been ended by a hang at
+20:52 and a reboot at 21:33, so the chain's condition ("MAX_GEN 21 reached") could not occur. The early-stop
+conditions held: K14 and K16 train stages sealed, no extension stage running, the rule unchanged
+(`arms.log` 00:47:18). `prepare_run_V.sh` verified 73 sealed outputs and 15 matches before the first stage.
+
+**Pre-launch screen** (reported only). Generation-15 single-phase shadows from K14, with K's rows and optimizer state
+except where the cell changes them. Each is scored against K15's update-125 snapshot: 400 games at 100 sims, same
+openings, seed and reference (`run_K_stab*.log`). The full list follows; earlier drafts showed only a value-cell
+subset.
+
+| Shadow of generation 15 (landed) | Elo [95 %] vs K15 snapshot@125 |
+|---|---|
+| *before the 00:46 launch, value settings* | |
+| V's settings, `--value-head-lr-mult 0.25 --w-wdl 0.25` (`vboth`, 00:14) | **+63.2 [+29.2, +98.5]** |
+| both at 0.10 (`vboth010`, 00:19) | +46.3 [+12.0, +81.5] |
+| `--w-wdl 0.25` alone (`wdl025`, 00:23) | +65.9 [+32.2, +100.9] |
+| `--w-wdl 0.10` alone (`wdl010`, 00:31) | +20.9 [−12.2, +54.3] |
+| `--value-head-lr-mult 0.25` alone (`vhead025`, 00:27) | +18.3 [−14.2, +51.0] |
+| `--value-head-lr-mult 0.10` alone (`vhead010`, 00:35) | +5.2 [−27.3, +37.8] |
+| `--value-head-lr-mult 0.05` alone (`vhead005`, 23:56) | +9.6 [−22.0, +41.2] |
+| *before the launch, other changes* | |
+| arm K's recipe on another shuffle seed (`seed2`, 23:23) | −338.0 [−392.9, −293.7] |
+| NAdamW 1e-3, fresh optimizer state (`nfresh`, 20:41) | −118.1 [−155.9, −82.9] |
+| Muon / Aurora at 1e-3 (`muon1`, `aurora1`) | −200.2 / −299.6 |
+| Muon / Aurora at the lower rate (`muon03`, `aurora03`, 23:38 / 23:44) | +60.5 [+27.2, +95.0] / +64.1 [+32.4, +97.0] |
+| tighter gradient clip (`clip15`, 23:52) | −156.6 [−194.9, −121.6] |
+| the real averaging code, tail / ema (`wavg_tail`, `wavg_ema996`, 00:41 / 00:45) | +83.2 [+48.9, +119.2] / +81.4 [+47.8, +116.5] |
+| *after the launch* | |
+| NAdamW 3e-4, fresh state (`nfresh03`) | +96.2 [+63.5, +130.6] |
+| NAdamW 3e-4, state kept (`lr03`) | +60.5 [+27.9, +94.3] |
+| NAdamW 1e-4, fresh state (`nfresh01`) | +82.3 [+50.2, +115.8] |
+| four other Muon / Aurora rate settings (`muon_m20e3_a3e4`, `muon_m6e3_a1e3`, `aurora_m20e3_a3e4`, `aurora_m6e3_a1e3`) | −180.6, −46.3, −78.6, −31.4 |
+| for reference: K15's real final vs its own update-125 snapshot | −256.2 |
+
+- **Neither value knob is separated on this phase.** Paired by opening pair (the cells share openings, seed and
+  reference; 200 pairs each, from each arena's `games.jsonl`):
+  - `wdl025` − `vhead025` = +0.068 score, SE 0.035, **z = 1.95**. That is uncorrected, in a screen of at least 7
+    value cells.
+  - `wdl025` − `wdl010` = +0.064, **z = 1.85** the other way: a lower loss weight did worse, so there is no monotone
+    dose response.
+  - `wdl010` − `vhead025` = +0.004 (z 0.12).
+
+  Arm V bundles the two knobs and does not separate them.
+- **The single-phase rescue is not specific to the value settings.** Changes that do not touch the value head rescued
+  the same phase as well or better:
+  - before the launch: Muon / Aurora at the lower rate (+60.5 / +64.1) and the real averaging code (+83.2 / +81.4);
+  - after it: NAdamW 3e-4 with fresh state +96.2, with state kept +60.5, and NAdamW 1e-4 fresh +82.3.
+
+  K's own recipe on another shuffle seed ends at −338.0. On this phase, smaller or averaged updates of several kinds
+  avoid the collapse, and some other changes do not (`clip15`, Muon / Aurora at 1e-3).
+- **What is specific to arm V is the five-generation result** below, not this screen.
+
+### Registered launch plan (as written before launch)
 
 Not launched. The coordinator starts `chain_V_after_ext.sh` (bank). It waits for the extension driver to exit,
 requires the extension's "MAX_GEN 21 reached" line and no `STOP_ALL`, requires this record's PR to be merged, then
@@ -243,3 +298,227 @@ runs `prepare_run_V.sh` and `run_V.sh`. If the extension stops early (for exampl
 generation 16, or REGRESSED at generation 16 by its own rule), the chain refuses automatically. A manual launch is
 then allowed only under the early-stop conditions in Design: K14 and K16 train stages sealed, no extension stage
 running, the rule unchanged, and the departure stated here. If K16 is not sealed, arm V needs an amended record.
+
+## Verdict (2026-12-08): arm V — **SUCCESS** by the registered rule
+
+Read from the bank `rl-scratch-gumbel-20261206`: `arms.log`, `run_x_V_K/xmatch_*.txt` and their arenas'
+`results.jsonl` (the banked finals), `run_V/arenas/g00gg_*/results.jsonl`, `run_V/readout.json`,
+`run_V/timeline.txt`, and `run_V/loop/gen_00gg/train/manifest.json`. Arm K is read from the same files under `run_K/`.
+Times are local (UTC−5). The three match files end with a "WINNER" line reused from the arm-choice head-to-head. It
+means nothing here: the candidate is V in all three, and V won all three.
+
+**Run.** Launched 00:46 (Launch note). Generation 12's train (on K's generation-12 games) ended at 00:47:59, and
+generation 16's anchored matches ended at 01:47:36. The three deciding matches ended at 02:01:03, so the whole arm
+took **1.25 h of GPU wall time**, half of the registered ≈ 2.5 GPU-h estimate. Collection was in its fast state:
+V's collects 13–16 took 339–381 s, against 977–1,222 s for K's collects of the same generations, which ran in the
+starved state. No stage failed or was retried.
+
+**Validity: ok on every phase 12–16.** Each train manifest shows `value_head_lr.applied` true, `mult` 0.25,
+`realised_step_ratio` 0.2500 (deviation from 0.25 under 2e-10), `steps_scaled` equal to `updates` (304, 303, 314,
+320, 315), and `realised_w_wdl` 0.25. `run_V/loop/run_config.json` → `changes` lists exactly K's one change
+(`snapshot_updates` null → 125) and V's one change (`value_head_lr_mult` 1.0 → 0.25, `w_wdl` 1.0 → 0.25).
+
+### Rule and verdict
+
+Registered: "**SUCCESS**: V16 − K16 LB95 > 0 at **both** 100 and 256 sims, **AND** V14 − K14 UB95 ≥ 0".
+
+| Clause | Reading (candidate V minus reference K; 400 games, c_scale 1.0 on both seats) | Result |
+|---|---|---|
+| V16 − K16 LB95 > 0 at 100 sims | **+50.7 [+17.4, +85.0]** | pass |
+| V16 − K16 LB95 > 0 at 256 sims | **+227.6 [+191.4, +268.6]** | pass |
+| V14 − K14 UB95 ≥ 0 (100 sims) | **+68.6 [+34.7, +103.9]** | pass (LB95 > 0) |
+| HARM: any UB95 < 0 | none | not triggered |
+
+Every match record has 400 of 400 games, with the sealed shas of the named nets as candidate and reference (V16
+`b16af5ef…` vs K16 `d6bf89ff…`; V14 `de390035…` vs K14 `af85c9c4…`). The driver's mechanical reading (`arms.log`
+02:01:03) is the same.
+
+**Verdict: SUCCESS.** V14 − K14 is resolved positive, not only "not worse". So the V16 − K16 win is not only K's
+step-15 collapse: V was already ahead of K's best pre-collapse net at generation 14.
+
+### Strength trajectory (reported only)
+
+| Gen | V step [95 %] (vs V(g−1), 100 sims) | K step [95 %] | V held-out value NLL / policy CE (own set) | K (own set) | probe mean \|ΔQ\| V / K |
+|---|---|---|---|---|---|
+| 12 | +106.6 [+72.9, +142.3] | +77.7 [+44.0, +113.0] | 0.572 / 1.940 | 0.575 / 1.942 | 0.092 / 0.113 |
+| 13 | +42.8 [+11.1, +75.2] | −36.6 [−71.1, −2.8] | 0.660 / 1.906 | 0.733 / 1.892 | 0.079 / 0.118 |
+| 14 | −51.6 [−85.4, −18.8] | +88.7 [+53.0, +126.4] | 0.623 / 1.832 | 0.645 / 2.096 | 0.083 / 0.115 |
+| 15 | +57.9 [+26.0, +90.7] | −257.6 [−304.5, −217.6] | 0.630 / 1.877 | 0.635 / 2.015 | 0.073 / 0.134 |
+| 16 | −21.7 [−54.8, +10.9] | +187.4 [+151.4, +227.5] | 0.680 / 1.794 | 0.578 / 2.286 | 0.085 / 0.167 |
+
+- **Sum of steps 12–16**: V +133.9, K +59.6. **Stability**: V has 1 step with UB95 < 0 (14); K has 2 (13, 15).
+- **Five generations at 256 sims from the common ancestor K11** (the loop's `vs_back5_s256`, same openings and seed):
+  V16 − K11 **+278.6 [+235.0, +330.9]**, K16 − K11 +46.3 [+11.8, +81.8]. The difference of the two (+232) agrees
+  with the direct V16 − K16 at 256 sims (+227.6).
+- **Context, arm S** (registered separately; running when this was written; `run_S/arenas/g0016_vs_back5_s256`,
+  sha-checked). S16's weight average against K11 at 256 sims is **+262.0 [+220.6, +310.8]**, beside V16 − K11 +278.6
+  and K16 − K11 +46.3. S forked K at generation 14 and trained two phases with averaging; V forked at 11 and trained
+  five phases with the value settings. Two different fixes of K's recipe stand at about the same level against K11 at
+  generation 16 (one match each, intervals overlapping).
+- V16 vs generation 1 at 100 sims: saturated (V won all 400 games). K16's was +1040 [+851, +∞].
+- **Training value loss vs held-out value NLL** (phase mean of the training WDL loss): V 0.593 / 0.633 / 0.633 /
+  0.640 / 0.640 against held-out 0.572 / 0.660 / 0.623 / 0.630 / 0.680, so gaps of −0.02 to +0.04. K: 0.601 / 0.614 /
+  0.589 / 0.590 / 0.588 against 0.575 / 0.733 / 0.645 / 0.635 / 0.578, so gaps of −0.03 to +0.12. V's training value
+  loss is higher, as a value head that learns four times more slowly should show. Its held-out value NLL is not
+  worse for it.
+- **Midpoint (update 125) vs final held-out value NLL**: V 0.572 → 0.572, 0.692 → 0.660, 0.623 → 0.623,
+  0.626 → 0.630, 0.683 → 0.680; K 0.583 → 0.575, 0.721 → 0.733, 0.661 → 0.645, 0.594 → 0.635, 0.580 → 0.578.
+  V's midpoint and final nets agree within 0.032; K's generation-15 phase moved +0.041 in its second half (the collapse
+  phase).
+- **Probe drift**: the value moves less per phase in V. The mean |ΔQ| between consecutive nets on the run's fixed
+  probe set is 0.073–0.092 for V against 0.113–0.167 for K, as the quarter-size head step predicts. Policy drift is
+  the same in both: KL(prev ‖ new) 0.128–0.155 for V, 0.110–0.146 for K.
+- Own-set held-out numbers are **not comparable across arms**: from generation 13 on, each arm's held-out games are
+  its own. Mechanism (i) below puts both nets on both sets.
+
+### Mechanism (CPU, lint-ci-pin venv; reported, not ruled on)
+
+Script and outputs: bank `analysis_arm_v_mech/`:
+- `mech_V.py`, `cross_heldout.json`, `q_alarm_held_g15.json`, `mech.log`;
+- the game-clustered errors: `mech_clustered.py`, `clustered.json`, `clustered.log`;
+- the screen's paired comparisons: `paired_mine.py`, `paired_mine.out`.
+
+ The run used CPU-only torch with CUDA hidden. Nets were loaded by the loop's own
+`load_model_from_checkpoint`, and the metrics are the loop's own `heldout_metrics` (value NLL to the outcome over every
+row, policy CE to the stored target over rows with a policy target). **Each net scored on its own set reproduces its
+train manifest's held-out numbers to 4 decimals**, so the code path is the loop's.
+
+**(i) Both nets on both held-out sets, per generation.** For each g in 12–16, the held-out rows of K's generation-g
+collect and of V's (the loop's own split, 5 % of games by game-id hash, never trained on). Both arms' raw generation-g
+nets are scored on both sets. Generation 12's two sets are the same rows (V trained on K's generation-12 games). Lower
+is better. Pooled = row-weighted over the two sets.
+
+| Gen | set (rows) | K value NLL | V value NLL | K policy CE | V policy CE |
+|---|---|---|---|---|---|
+| 12 | shared (4,119) | 0.5750 | **0.5719** | 1.9423 | **1.9405** |
+| 13 | K's (3,570) | **0.7329** | 0.7363 | **1.8924** | 1.9104 |
+| 13 | V's (3,757) | 0.6954 | **0.6598** | 1.9358 | **1.9065** |
+| 13 | pooled | 0.7137 | **0.6971** | 1.9147 | **1.9084** |
+| 14 | K's (4,334) | 0.6452 | **0.6247** | **2.0964** | 2.2015 |
+| 14 | V's (4,148) | 0.6315 | **0.6234** | 1.8876 | **1.8322** |
+| 14 | pooled | 0.6385 | **0.6241** | **1.9943** | 2.0209 |
+| 15 | K's (4,309) | 0.6345 | **0.6090** | **2.0154** | 2.0912 |
+| 15 | V's (4,442) | 0.6624 | **0.6303** | 1.9618 | **1.8766** |
+| 15 | pooled | 0.6487 | **0.6198** | 1.9882 | **1.9823** |
+| 16 | K's (4,159) | 0.5776 | **0.5647** | **2.2863** | 2.5435 |
+| 16 | V's (3,855) | 0.6989 | **0.6798** | 1.9593 | **1.7942** |
+| 16 | pooled | 0.6359 | **0.6201** | **2.1290** | 2.1831 |
+
+- **Value: consistent sign; resolved only on V's own sets.** V's value NLL is lower than K's in 7 of the 8 per-set
+  cells of generations 13–16, and pooled at every generation (by 0.003–0.029). Generation 13 on K's set is the
+  exception (K lower by 0.003).
+  - **Rows are not independent.** Each held-out set is about 160–205 games of about 21 rows. Game-clustered SEs of the
+    paired per-row difference (K net NLL − V net NLL, same rows; `clustered.json`) are 1.5–2.4× the row-wise SEs:
+
+    | Gen | K's set: K − V [clustered SE] (z) | V's set: K − V [clustered SE] (z) |
+    |---|---|---|
+    | 13 | −0.0034 [0.0106] (−0.33) | +0.0355 [0.0125] (**2.84**) |
+    | 14 | +0.0204 [0.0120] (1.70) | +0.0081 [0.0094] (0.86) |
+    | 15 | +0.0256 [0.0145] (1.76) | +0.0321 [0.0114] (**2.83**) |
+    | 16 | +0.0129 [0.0088] (1.47) | +0.0190 [0.0118] (1.61) |
+
+  - Two cells are resolved individually, both on **V's own** sets (generations 13 and 15). Both survive a Bonferroni
+    correction over the 8 cells (|z| > 2.73).
+  - On **K's** sets V is lower at 14, 15 and 16, but no cell is resolved (z ≤ 1.76). K's sets are the stricter test,
+    since each net may predict games from its own trajectory better.
+  - So V's value head is not shown to predict results better on games from either arm. The sign is consistent; the
+    individual cells are mostly not resolved.
+- **Policy**: each net fits its **own** arm's search targets better (home-set advantage in every generation 13–16).
+  On K's games V is worse by 0.018–0.257, and on V's games K is worse by 0.029–0.165. A row's policy target is that
+  arm's search visit distribution, and the search starts from that arm's prior, so cross-set policy CE measures
+  agreement with the other arm's search, not strength. Pooled policy CE favours K at 14 and 16 and V at 13 and 15.
+  It does not track the matches (V won at 14 and 16).
+- **The own-set numbers misled in one place.** Own-set value NLL put K16 (0.578) far ahead of V16 (0.680). On common
+  rows, V16's point estimate is lower on both sets (0.565 vs 0.578 on K's, 0.680 vs 0.699 on V's; neither difference
+  is resolved, z 1.47 and 1.61). K's generation-16 held-out games were simply easier to predict.
+- Held-out loss still does not decide strength (arm V's record, "Why held-out loss is not the judge"). These
+  differences are 0.01–0.03, the size that failed to predict the winner of K's midpoint matches. The table describes
+  what changed in the nets. The matches are the verdict.
+
+**(ii) The collapse alarm statistic** (the diagnosis of K's step-15 collapse, `analysis_collapse_g15/REPORT.md`). It is
+computed on that diagnosis's fixed board set, `held_g15.npz`: K's 4,309 generation-15 held-out rows, 1,349 of them with
+≥ 23 pieces. The outcome mean on these rows (1 − y, side to move) is +0.034 on all rows and +0.007 on ≥ 23 pieces, with
+6.3 % draws. Mean side-to-move Q = P(W) − P(L); confident-wrong = max WDL probability ≥ 0.75 with the argmax not the
+outcome. K11 is the common ancestor. K15 reproduces the report exactly (−0.159 / −0.299 / 7.10 %).
+
+| Net | mean Q (all) | mean Q (≥ 23 pieces) | confident-wrong (all) | confident-wrong (≥ 23) | value NLL |
+|---|---|---|---|---|---|
+| K11 (anchor) | +0.053 | +0.041 | 4.18 % | 0.82 % | 0.613 |
+| K12 | +0.006 | −0.021 | 2.95 % | 0.67 % | 0.607 |
+| K13 | −0.080 | −0.155 | 4.41 % | 2.37 % | 0.624 |
+| K14 | −0.032 | −0.071 | 2.46 % | 0.44 % | 0.616 |
+| **K15** | **−0.159** | **−0.299** | **7.10 %** | **7.86 %** | 0.635 |
+| K16 | +0.085 | +0.124 | 4.90 % | 2.82 % | 0.618 |
+| V12 | +0.038 | +0.011 | 3.46 % | 0.82 % | 0.608 |
+| V13 | +0.020 | −0.014 | 2.58 % | 0.74 % | 0.600 |
+| V14 | −0.017 | −0.028 | 2.97 % | 0.89 % | 0.612 |
+| V15 | −0.020 | −0.014 | 3.39 % | 1.26 % | 0.609 |
+| V16 | −0.053 | −0.108 | 3.55 % | 1.41 % | 0.598 |
+
+- **V's Q stays near its anchor where K's swung.** On ≥ 23 pieces, K's mean Q runs +0.041 → −0.021 → −0.155 →
+  −0.071 → **−0.299** → **+0.124**: a range of 0.42, pessimistic at 13 and 15 and optimistic at 16. V's runs
+  +0.011 → −0.014 → −0.028 → −0.014 → −0.108: a range of 0.12, with no swing back. V's confident-wrong share stays at
+  2.6–3.6 % (≥ 23 pieces: 0.7–1.4 %). K's reaches 7.1 % (7.9 %) at 15. V's value NLL on this K-made set is the
+  lowest of the eleven nets at 16 (0.598).
+- **But V drifts pessimistic.** V16's Q (−0.053 all, −0.108 on ≥ 23 pieces) is V's lowest. On ≥ 23 pieces it is
+  0.149 below the anchor, where V12–V15 stayed within 0.07 of it, and it moves in the direction of K's collapse. The
+  shift is resolved over boards (next bullet), but one generation of one run cannot tell a lasting drift from a
+  single-phase move. The statistic is reported for every generation of the V extension (registered in [the V extension and arm VA](2026-12-08-rl-scratch-gumbel-v-extension-and-arm-va.md)), so 17–21 will
+  show whether it continues.
+- **The V-vs-K contrasts are resolved with game-clustered errors** (paired per-row differences on the same 4,309
+  rows of 193 games; `clustered.json`):
+
+  | Contrast | mean Q, ≥ 23 pieces (z) | mean Q, all (z) | confident-wrong, all (z) |
+  |---|---|---|---|
+  | V13 − K13 | +0.141 (19.4) | +0.100 (18.3) | −1.8 pp (−4.2) |
+  | V15 − K15 | +0.285 (31.4) | +0.139 (17.4) | −3.7 pp (−5.6) |
+  | V16 − K16 | −0.232 (−19.4) | −0.138 (−19.8) | −1.4 pp (−3.0) |
+  | V16 − K11 (anchor) | −0.150 (−20.0) | −0.106 (−16.5) | −0.6 pp (−1.7) |
+
+  The clustered SEs are 1.2–2.0× the row-wise ones.
+  - The differences in the nets' value bias are large against board sampling: K was more pessimistic than V at 13
+    and 15 and more optimistic at 16.
+  - V's confident-wrong share is lower than K's at 13, 15 and 16 (z −4.2, −5.6, −3.0).
+  - V16's shift from the anchor in Q is resolved; its confident-wrong difference from K11 is not (z −1.7).
+  - This is the stronger of the two mechanism readings. Its uncertainty is over boards, for these fixed nets; the
+    run-to-run spread (one seed per arm) is not measured.
+- Consistent with the design: V's value moves less per phase (probe |ΔQ| above), and this set shows no K-like swing
+  in V. It does not show **why** K collapsed. The registered confound stands: one V run without a collapse is not
+  evidence that the value settings prevent the instability.
+
+**(iii) The depth pattern: what is shown and what is not.** V16 − K16 is +50.7 at 100 sims and +227.6 at 256 sims,
+4.5 times larger at the higher depth.
+
+- *Shown*: V16 is stronger than K16 at both depths. V16 − K11 at 256 sims (+278.6) is six times K16 − K11 (+46.3),
+  and V's lead at 256 is consistent with that pair of anchored readings.
+- *Not shown*: that V's settings scale better with search in general. K16 is a net one generation after K's −258 step
+  (its own step was +187.4, a rebound). A net that just swung may be weak specifically where deeper search leans on the value head. If so, the 256-sim gap
+  would be partly K16's state, not V16's quality.
+- V14 − K14 +68.6 [+34.7, +103.9] is the comparison against a K net before the collapse, and it exists **only at
+  100 sims**. **No V − K reading at 256 sims exists for a generation where K was healthy.** The V extension's
+  V21 − K14 at 256 sims, registered in [the V extension and arm VA](2026-12-08-rl-scratch-gumbel-v-extension-and-arm-va.md), will be the first such
+  reading.
+
+### Caveats (reported only)
+
+- **One seed per arm.** V and K share generations 0–11, generation 12's games, and the per-generation seeds and
+  openings, but there is one run of each. Single steps swing by 50–260 Elo in both arms.
+- **V still has a step with UB95 < 0** (step 14, −51.6 [−85.4, −18.8]), and **step 16 is −21.7 [−54.8, +10.9]**. V's
+  gain over K is not a monotone climb: V's steps sum to +133.9 over five generations, and two of them are negative point
+  estimates.
+- **V's strength against its own fork point at 256 sims** is measured only by the loop's anchored match V16 − K11
+  (+278.6 [+235.0, +330.9]). There is no 256-sim reading of V at generations 12–15.
+- **Two knobs bundled.** Arm V does not separate them, and neither does the pre-launch screen (Launch note: the
+  paired `wdl025` − `vhead025` difference is z = 1.95 uncorrected among at least 7 value cells, and the loss-weight dose
+  response is not monotone).
+- **The single-phase rescue is not value-specific.** Non-value changes (lower or fresh-state NAdamW rates, Muon /
+  Aurora at the lower rate, weight averaging) rescued the screened phase as well or better. Only the five-generation
+  result is arm V's.
+- The confounds registered above stand. In particular, a V that did not collapse is one draw and is not evidence
+  that the value settings prevent K's instability.
+
+### Consequence
+
+**V's value settings (`--value-head-lr-mult 0.25 --w-wdl 0.25`) become the baseline for the next arms.** The next two
+runs are registered in [the V extension and arm VA](2026-12-08-rl-scratch-gumbel-v-extension-and-arm-va.md): arm V continued to generation 21 unchanged, and the same fork with arm S's weight averaging as its one
+change.

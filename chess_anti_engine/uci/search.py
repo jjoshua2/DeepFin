@@ -77,6 +77,7 @@ from .device_guard import (
     idle_survivor_threshold_s,
 )
 from chess_anti_engine.moves import index_to_move, move_to_index
+from chess_anti_engine.position import IllegalMoveError, MalformedMoveError, Position, PositionError
 
 from .protocol import uci_debug_enabled
 from .score import q_to_cp
@@ -2809,10 +2810,12 @@ class SearchWorker:
         path = self.realized_search_path()
         return None if path in ("gumbel", "pucv", "pucv_pool", "rpg") else path
 
-    def advance_root(self, board: chess.Board, moves: list[chess.Move]) -> bool:
-        """Descend the current tree by ``moves`` plies, making the last-reached
-        node the new root. ``board`` is the position BEFORE the first move;
-        we push each move onto a local copy to compute its policy index.
+    def advance_root(self, root: Position, moves: Sequence[str]) -> bool:
+        """Descend the current tree by ``moves`` (UCI) plies, making the
+        last-reached node the new root. ``root`` is the position BEFORE the
+        first move (#1831 slice 5: the engine's `Position`); each move is
+        played on a local copy, which names its action index. A move that is
+        not legal there falls off the tree.
 
         Returns True if the whole walk succeeded (tree reusable), False if any
         step fell off the expanded tree, or the new root is unexpanded or carries
@@ -2832,14 +2835,17 @@ class SearchWorker:
             return False
         if self._tree is None or self._root_id is None or self._root_id < 0:
             return False
-        b = board.copy(stack=False)
+        b = root.copy(history=False)
         rid = self._root_id
-        for mv in moves:
-            idx = move_to_index(mv, b)
-            rid = self._tree.find_child(rid, int(idx))
+        for uci in moves:
+            try:
+                idx = b.parse_uci(uci)
+            except (MalformedMoveError, IllegalMoveError, PositionError):
+                return False
+            rid = self._tree.find_child(rid, idx)
             if rid < 0:
                 return False
-            b.push(mv)
+            b.push(idx)
   # The self-play reuse gate (`gumbel_c.py`, `is_expanded` + root context),
   # mirrored for the PUCT pool / pucv paths, which have none of their own.
   # A twofold repetition is a search terminal marked DRAW and never expanded,
@@ -3678,12 +3684,13 @@ class SearchWorker:
         return prior
 
     def child_bestmove(
-        self, board: chess.Board, move: chess.Move, *, searchmoves: tuple[str, ...] = (),
+        self, root: Position, move: str, *, searchmoves: tuple[str, ...] = (),
         min_visits: int = 1,
     ) -> str | None:
-        """The most-visited move at the node ``board`` + ``move`` of the CURRENT
-        tree (``board`` must be its root), or ``None``: no tree for ``board``, no
-        such child, or no child inside ``searchmoves`` with at least
+        """The most-visited move at the node ``root`` + ``move`` (UCI) of the
+        CURRENT tree (``root`` must be its root; #1831 slice 5: a `Position`),
+        or ``None``: no tree for ``root``, no such child (an illegal ``move``
+        included), or no child inside ``searchmoves`` with at least
         ``min_visits`` visits.
 
         Reads visit counts only -- no evaluation, no search. ``Engine`` uses it
@@ -3691,18 +3698,21 @@ class SearchWorker:
         predicted reply, and the reply's subtree is the GUI's position. Call
         only while no search runs on this worker."""
         tree, root_id = self._tree, self._root_id
-        if tree is None or root_id is None or self._tree_fen != board.fen():
+        if tree is None or root_id is None or self._tree_fen != root.fen():
             return None
+        after = root.copy(history=False)
         try:
-            node = int(tree.find_child(root_id, int(move_to_index(move, board))))
+            action = after.parse_uci(move)
+            node = int(tree.find_child(root_id, action))
             if node < 0:
                 return None
             actions, visits = tree.get_children_visits(node)
         except Exception:
             return None
-        after = board.copy(stack=False)
-        after.push(move)
-        allowed = _allowed_root_indices(after, searchmoves)
+        after.push(action)
+        # As `_allowed_root_indices` reads them: the legal ones, by action.
+        legal = set(after.legal_moves())
+        allowed = None if not searchmoves else {after.parse_uci(u) for u in searchmoves if u in legal}
         best: int | None = None
         best_visits = 0
         for action, n in zip(actions.tolist(), visits.tolist(), strict=True):
@@ -3712,7 +3722,7 @@ class SearchWorker:
                 best, best_visits = int(action), int(n)
         if best is None or best_visits < max(1, int(min_visits)):
             return None
-        return index_to_move(best, after).uci()
+        return after.uci(best)
 
     def mate_in_one_bestmove(
         self, board: chess.Board, *, searchmoves: tuple[str, ...] = (),

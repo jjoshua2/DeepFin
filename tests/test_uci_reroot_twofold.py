@@ -27,6 +27,7 @@ from chess_anti_engine.uci.engine import Engine, EngineOptions
 from chess_anti_engine.uci.protocol import parse_command
 from chess_anti_engine.uci.search import SearchWorker, _reroot_refusal
 from chess_anti_engine.uci.time_manager import Deadline
+from chess_anti_engine.position import from_fen
 from tests.test_uci_solved_root_stops import _make_worker, _mark
 from tests.test_uci_time_forfeits import _Out
 
@@ -47,7 +48,7 @@ def _searched(worker: SearchWorker, board: chess.Board, nodes: int = 2000) -> No
 
 def _reroot_like_the_engine(worker: SearchWorker, board: chess.Board,
                             moves: list[chess.Move]) -> bool:
-    reused = worker.advance_root(board.copy(), moves)
+    reused = worker.advance_root(from_fen(board.fen()), [m.uci() for m in moves])
     if not reused:
         worker.reset_tree()  # what `Engine._sync_tree_root` does
     return reused
@@ -199,7 +200,7 @@ def test_a_genuinely_proven_draw_root_is_still_reused() -> None:
         _mark(tree, int(tree.find_child(child, int(replies[1]))), 1)
         _mark(tree, child, 2)
         worker._tree, worker._root_id, worker._tree_fen = tree, rid, b0.fen()
-        assert worker.advance_root(b0, [e4])
+        assert worker.advance_root(from_fen(b0.fen()), [e4.uci()])
         assert worker._root_id == child
         assert worker.reroots_refused == {}
     finally:
