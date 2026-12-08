@@ -182,6 +182,9 @@ def collect_settings(a: argparse.Namespace) -> CollectSettings:
         root_noise_scale=a.root_noise, root_noise_after=a.root_noise_after,
         root_noise_decay_start_move=a.root_noise_decay_start_move,
         root_noise_decay_moves=a.root_noise_decay_moves, max_plies=a.max_plies, draw_rule=a.draw_rule,
+        resign_threshold=a.resign_threshold, resign_consecutive=a.resign_consecutive,
+        resign_min_ply=a.resign_min_ply, resign_playthrough=a.resign_playthrough,
+        resign_false_max=a.resign_false_max,
         syzygy=a.syzygy, sf_path=a.sf_path or "", sf_nodes=a.sf_nodes,
         book_mix=tuple(float(x) for x in a.book_mix.split(",")), rows_per_shard=a.rows_per_shard,
         opening_sampling=a.opening_sampling, dup_sketch_budget=a.dup_sketch_budget,
@@ -325,7 +328,8 @@ def do_collect(a: argparse.Namespace, run_dir: Path, g: int) -> None:
     print(json.dumps({"stage": "collect", "generation": g, **{k: stats[k] for k in (
         "games", "rows", "decisive_rate", "draw_rate", "repeat_rate_within", "repeat_rate_vs_previous",
         "target_entropy", "games_per_hour", "cuda_graphs", "evaluator_mode", "collect_procs",
-        "paused_seconds", "timing_independent")}},
+        "paused_seconds", "timing_independent")},
+                      **({"resign": stats["resign"]} if "resign" in stats else {})},
                      default=str), flush=True)
 
 
@@ -425,7 +429,10 @@ ADDED_SINCE_PINNING = {"init_optimizer_state": "fresh",
                        # Every run before --value-head-lr-mult stepped the value head like every other parameter.
                        "value_head_lr_mult": 1.0,
                        # Every run before --weight-average played and trained the raw weights.
-                       "weight_average": "off", "weight_average_tail_start": 0.0, "weight_average_decay": 0.99}
+                       "weight_average": "off", "weight_average_tail_start": 0.0, "weight_average_decay": 0.99,
+                       # Every run before --resign-threshold played every game to its end.
+                       "resign_threshold": None, "resign_consecutive": 1, "resign_min_ply": 0,
+                       "resign_playthrough": 0.1, "resign_false_max": 0.05}
 # draw_rule and eval_draw_rule (#1604) are added since pinning too, but their legacy
 # values differ: a native-route collect already played the genuine threefold while
 # every arena played claimable. check_run_config fills them from
@@ -782,6 +789,23 @@ def _common(p: argparse.ArgumentParser) -> None:
                         "claimable is the legacy rule (drawn as soon as the side to move could claim; strict route, "
                         "--syzygy, only). Pinned in run_config.json: a run pinned before the flag reads as claimable "
                         "with --syzygy and threefold without (what its collect played)")
+    c.add_argument("--resign-threshold", type=float, default=None, metavar="V",
+                   help="calibrated hard resign (default off; chess_anti_engine/selfplay/resign.py): a game ends, a "
+                        "loss for the side to move, once that side's FULL-search root value (survivor completed Q, "
+                        "side-to-move POV, W-L in [-1, 1]) is <= V on --resign-consecutive consecutive full plies of "
+                        "its own, at least --resign-min-ply plies after the start and outside tablebase reach. "
+                        "Fast-search plies neither count nor reset. In [-1, 0). Pinned in run_config.json")
+    c.add_argument("--resign-consecutive", type=int, default=1, metavar="N",
+                   help="counted (full-search) plies of the resigning side in a row at or below --resign-threshold")
+    c.add_argument("--resign-min-ply", type=int, default=0, metavar="P",
+                   help="no resign before this many plies after the game's starting position")
+    c.add_argument("--resign-playthrough", type=float, default=0.1, metavar="F",
+                   help="share of the games that meet the resign condition that play on to their real end and "
+                        "measure the false-resign rate (rolled per game from the process seed and dole index); "
+                        "1.0 = measure only, never resign")
+    c.add_argument("--resign-false-max", type=float, default=0.05, metavar="R",
+                   help="stats.json WARNING when the false-resign rate's Wilson 95%% upper bound exceeds R "
+                        "(changes no game)")
     c.add_argument("--syzygy", default=None, help="Syzygy path(s); enables the strict rule50 TB route")
     c.add_argument("--sf-path", default=None, help="Stockfish binary (required by play_batch; labels unused)")
     c.add_argument("--sf-nodes", type=int, default=1)

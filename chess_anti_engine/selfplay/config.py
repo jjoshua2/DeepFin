@@ -9,6 +9,7 @@ from chess_anti_engine.utils.search_type import require_gumbel_search
 from chess_anti_engine.utils.syzygy_config import refuse_unread_rescore_path, validate_rescore_options
 from chess_anti_engine.encoding.lc0 import LC0_HISTORY_LEGACY
 from chess_anti_engine.moves import MODEL_POLICY_ENCODING
+from chess_anti_engine.selfplay.resign import validate_resign_options
 from chess_anti_engine.stockfish.wdl import (
     SEARCH_WDL_DRAW_MODES,
     SEARCH_WDL_DRAW_NET_RAW,
@@ -482,8 +483,25 @@ class GameConfig:
   # "claimable" rather than accept and ignore it.
     draw_rule: str = DEFAULT_DRAW_RULE
 
+  # Calibrated hard resign (selfplay/resign.py; the simple_rl collect only).
+  # Direct finite-call research control, not a Worker/YAML setting: it needs
+  # per-game RNG streams (``play_batch(game_rng_base=...)``) and is refused
+  # without them. None (default) = off: no game ends by resignation and every
+  # other resign field must stay at its default. Otherwise a game whose side to
+  # move has a FULL-search root value <= resign_threshold on
+  # resign_consecutive consecutive counted plies of its own, at least
+  # resign_min_ply plies after the start, outside tablebase reach, resigns --
+  # unless its per-game roll (probability resign_playthrough) plays it out to
+  # measure the false-resign rate.
+    resign_threshold: float | None = None
+    resign_consecutive: int = 1
+    resign_min_ply: int = 0
+    resign_playthrough: float = 0.1
+
     def __post_init__(self) -> None:
         validate_draw_rule(self.draw_rule)
+        validate_resign_options(threshold=self.resign_threshold, consecutive=self.resign_consecutive,
+                                min_ply=self.resign_min_ply, playthrough=self.resign_playthrough)
         if self.draw_rule != DRAW_RULE_THREEFOLD and self.syzygy_outcome_mode != "rule50_match_v1":
             raise ValueError(
                 f"draw_rule={self.draw_rule!r} needs syzygy_outcome_mode='rule50_match_v1': the native "
