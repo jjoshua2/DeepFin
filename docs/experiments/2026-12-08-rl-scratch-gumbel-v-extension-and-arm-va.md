@@ -778,15 +778,19 @@ confident-wrong share. The outcome mean on ≥ 23 pieces is +0.007; clustered SE
   policy CE, value bias, confident-wrong share) separates VA21's average from V21; the clear differences are all
   between the average and its own raw net. Whatever lets the average play +112.8 stronger at 256 sims is not captured
   by these held-out summaries: for example, the ordering of sibling moves' values that a deeper search relies on, or
-  consistency across the positions one search visits. That is a hypothesis, not a measurement.
+  consistency across the positions one search visits. That is a hypothesis, not a measurement. The reported-only
+  raw-net matches below sharpen this: at 256 sims VA21's average is no stronger than its own raw net (+4.3), despite
+  lower held-out losses in both heads, so these losses do not track strength at depth here.
 - Between successive averages the pattern is V's: policy CE falls a little (VA21 − VA20 averages −0.029 and −0.011),
   value NLL does not move (−0.004, +0.003).
 
-**(iii) Why steps 18, 19 and 21 are flat while average minus raw stays at +100–140.**
+**(iii) Why steps 18, 19 and 21 are flat while average minus raw stays at +47 to +140 (100 sims).**
 - **The step and the average-vs-raw match measure different things.** From generation 18 on, the step compares
   average with average, so the average's advantage over a raw net appears on both sides and cancels. Generation 17's
   step is the exception: VA17's average played V16's **raw** net, so it carries the one-time average-over-raw offset
   (+137.0 against V17's raw step of +75.0 on the same games). That is shown by the match design, not inferred.
+- **All of this is at 100 sims.** The one 256-sim average-vs-raw reading (generation 21, below) is +4.3, not resolved,
+  against +140.0 at 100. So the offset explained here is a 100-sim offset; at depth it was not found.
 - **The averages move little from one generation to the next; the raw nets move a lot.** On the fixed set,
   successive averages differ by ≤ 0.006 in Q (above) and by −0.004 to +0.004 in value NLL; on VA's generation-21 games,
   VA21's average minus VA20's is −0.004 in value NLL (z −1.2) and −0.029 in policy CE (z −6.4). Successive raw nets
@@ -836,15 +840,78 @@ sha256 equal the sealed playing weights: S's and VA's `model_avg` (S19 `d17c1e4e
   "additive" compares increments measured on different bases and generations (19 and 21). One loop seed each, one
   400-game match per cell (about ±33), no rule.
 
+### Reported-only: collecting with the average — the raw nets, and the triangle at both depths (no rule)
+
+Stated in `arms.log` before play by the coordinator (08:35:22 and 08:46:28). Arms V and VA share the recipe, the fork
+(V16) and generation 17's games, and VA17 raw = V17 raw. For generations 18–21 the only difference between their raw
+nets is which net generated the games: VA's average or V's raw net. Played with the bank's `xraw_match.sh` (the
+loop's arena, openings, seed 2026120602 and search; 400 of 400 games; `DONE`; `weights.sha256` and the records'
+candidate / reference sha256 equal the sealed files: VA21 average `d1733d10…`, VA21 raw `2246b1e9…`, V21 raw
+`65127d33…`). **Realised sims checked in each record and arena log** (`sims_candidate` = `sims_reference` and
+"matched_sims: candidate=N, reference=N"): 100 / 100 and 256 / 256 as labelled. The script's first 256-sim call was a
+no-op (the launcher's own `SIMS=100` overwrote its argument; fixed 08:38:34 and replayed); the banked 256-sim record is
+the replay, at 256.
+
+| Match (`run_x_raw/`) | 100 sims | 256 sims |
+|---|---|---|
+| VA21 raw − V21 raw (`VA21raw_s100`, `VA21raw_s256`) | **−90.6 [−124.8, −58.0]** (22 / 6 / 89 / 14 / 69) | **+80.4 [+47.5, +114.9]** (67 / 15 / 84 / 10 / 24) |
+| VA21 average − VA21 raw (the loop's `avg_vs_raw_s100`; `VA21avg_s256`) | +140.0 [+105.5, +177.4] | **+4.3 [−28.3, +37.1]** (42 / 16 / 90 / 9 / 43) |
+| VA21 average − V21 raw (the registered reading, pooled 800 games; block 1 in brackets) | +109.5 [+85.2, +134.8] (+111.4) | +112.8 [+89.4, +137.2] (+99.0) |
+
+- **The sign of the data effect flips with depth, and both readings are resolved.** The raw net trained on the
+  average's games is weaker than V's raw net at the training depth (100 sims) and stronger at 256. Under the
+  co-primary rule (a strength claim needs both depths), **nothing here says that collecting with the average helps or
+  hurts strength**.
+- **The play-time effect also depends on depth.** VA21's average beats its own raw net by +140.0 at 100 sims and by
+  +4.3 (not resolved) at 256.
+- **How transitive the triangle is.** At 256 sims, average − raw plus raw − V21 is +84.7 against the direct +112.8
+  pooled (+99.0 on the same seed): within the matches' error. At 100 sims the sum is +49.4 against the direct +109.5
+  (+111.4 on the same seed). The gap of about 60 is roughly two standard errors of the difference: the 100-sim side is at
+  best loosely transitive.
+- **Read together, as an observation**: at 256 sims the registered VA21 − V21 gain is carried by the raw net (the games
+  it trained on), not by playing the average; at 100 sims it is carried by playing the average, while the raw net
+  trained on those games is weaker than V's. One generation, one seed, 400 games per new cell.
+
+**The mechanism statistics for VA21 raw against V21 raw** (from (i) and (ii) above; mean, z):
+
+| Board set | value NLL | policy CE | Q (≥ 23 pieces on the fixed set; all rows otherwise) | confident-wrong |
+|---|---|---|---|---|
+| fixed set (K's generation 15) | +0.012 (+1.3) | +0.066 (+5.1) | −0.125 (−19.8) | +1.3 pp all (+3.4), +1.5 pp ≥ 23 (+2.7) |
+| V's generation-21 games | +0.027 (+2.1) | +0.081 (+6.6) | −0.118 (−20.3) | — |
+| VA's generation-21 games | −0.008 (−0.9) | −0.082 (−6.1) | −0.139 (−20.2) | — |
+
+- "A better value with a worse policy" would predict exactly "worse shallow, better deep". **The data does not show a
+  better value.** VA21 raw's value NLL is no lower than V21's on any set: about equal on the fixed set and on its own
+  games, and higher on V's games (+0.027, z +2.1). Its policy CE is higher on the two sets it was not trained near
+  (z +5.1, +6.6) and lower only on its own arm's games.
+- Its value bias is strongly pessimistic (Q −0.12 to −0.14 below V21 on every set) and its confident-wrong share is
+  higher. VA's raw nets swing in Q by 0.04–0.19 per generation, and VA21 raw sits at the pessimistic end. A single raw
+  net is therefore a noisy snapshot of the data effect.
+- None of these per-position statistics predicts the +80.4 at 256. If anything they point the other way, which matches
+  the 100-sim reading only. What makes VA21 raw stronger at depth is not measured here.
+
+**For the V extension's depth gap** (V21 − V16 +157.7 at 100 sims against +29.2 at 256), as an observation: V's raw
+net, trained on its own raw net's games, became relatively stronger at shallow search and weaker at deep search than
+VA's raw net, which trained on the average's games (−90.6 at 100, +80.4 at 256 from VA's side). VA's raw net did not
+show that shallow specialisation. Whether V's games cause the specialisation is not tested: the two raw nets also
+differ in their value bias at this generation (above).
+
 ### Caveats
 
 - **One seed of the loop.** The two match seeds share VA21 and V21: they resample openings, not training.
-- **The gain is mostly a one-time lift at generation 17.** VA17's average beat V16 by +137.0, against V17's +75.0 on
-  the same games. After it, VA's steps sum to +72.5 (+8.7, +5.2, +53.4, +5.2), and three of the four are not resolved
-  from zero. V's steps 18–21 sum to +76.9 (+39.3, −32.2, +30.5, +39.3). The verdict says VA21 is stronger than V21; it does not say averaging
-  compounds per generation.
-- **"Playing the average" and "collecting data with the average" are not separated.** The comparison is VA's average
-  against V's raw net. V21's own tail average was never measured, and it **cannot be built from banked files**: V's
+- **The gain's mechanism differs by depth** (reported-only raw-net matches above; one seed). At 256 sims the whole
+  VA-over-V gain is in the raw net (VA21 raw − V21 raw +80.4; the average adds +4.3, not resolved); at 100 sims it is
+  the other way round (the raw net is 90.6 weaker than V's, and playing the average adds +140.0). This replaces a
+  "one-time lift from playing the average" reading of the step chain. That reading rests on 100-sim matches only:
+  VA17's average beat V16 by +137.0 (V17 +75.0 on the same games), then VA's steps sum to +72.5 (+8.7, +5.2, +53.4,
+  +5.2, three of four not resolved), against V's +76.9 (+39.3, −32.2, +30.5, +39.3). The registered verdict (VA21's
+  average stronger than V21 at both depths) is unchanged. It does not say averaging compounds per generation.
+- **Not measured**: average − raw at 256 sims for any generation but 21, or for arm S. The loop plays that pair at 100
+  sims only, so the 100-sim offset of +47 to +140 per generation (and arm S's +131–321) may not exist at depth.
+- **"Playing the average" and "collecting data with the average" are now partly separated, and each depends on depth**
+  (the raw-net matches above). The data effect on the raw net is −90.6 at 100 sims and +80.4 at 256. Playing the
+  average over VA's own raw net is +140.0 at 100 and +4.3 at 256. Not separated: what playing the average adds on V's
+  own games. V21's own tail average was never measured, and it **cannot be built from banked files**: V's
   phases saved only the update-125 snapshot and the final weights (`run_V/loop/gen_0021/train/snapshots/step_125`), so
   a two-point mean is the most the bank allows, not the every-update tail mean VA plays. The missing match: re-train V's
   generation-21 phase from V20's sealed state with `--weight-average tail` (a one-phase shadow; its raw net must equal
@@ -861,5 +928,5 @@ sha256 equal the sealed playing weights: S's and VA's `model_avg` (S19 `d17c1e4e
   raw net with LB95 > 0 in all five generations, but the trigger needs a non-SUCCESS deciding reading.
 - **The VA extension** (VA21 → VA26, unchanged, the V extension's rule) and a reported-only training-window screen are
   registered in their own record (`2026-12-08-rl-scratch-gumbel-va-extension.md`, a separate PR).
-- Named, not registered: the V21-tail shadow and its two matches (caveats above), which would separate playing the
-  average from collecting with it.
+- Named, not registered: the V21-tail shadow and its two matches (caveats above), which would measure playing the
+  average on V's own games. With the raw-net matches above, that would complete the decomposition at both depths.
