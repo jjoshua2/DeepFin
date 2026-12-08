@@ -140,16 +140,34 @@ def test_a_king_takes_rook_searchmove_answers_the_castle(
             before = len(out.lines)
             got = _answer(engine, out, f"{_ROUTES[route]} searchmoves {' '.join(moves)}")
             assert not [ln for ln in out.lines[before:] if "not legal here" in ln]
-            if path == "rpg" and route != "searched" and len(moves) > 1:
-                # Root-parallel Gumbel keeps no tree across moves: the resent
-                # position resets it, root eval included, so an unsearched
-                # answer has no informed tier and plays the list's first entry
-                # (the designed last resort) -- in standard spelling.
-                assert got in ([castle], [quiet]), (moves, out.lines[before:])
-                continue
+            # Every path, rpg included: the re-sent identical position keeps
+            # rpg's root eval (#1869), so the unsearched routes answer from
+            # the informed prior tier -- a second pin for that fix.
             assert got == [castle], (moves, out.lines[before:])
     finally:
         engine.close()
+
+
+@pytest.mark.parametrize("path", _PATHS)
+@pytest.mark.parametrize(("template", "side", "ktr", "castle", "quiet", "_before"), _CASES, ids=_IDS)
+def test_a_first_entry_fallback_answers_a_king_takes_rook_string_as_the_castle(
+    out: _Out, path: str, template: str, side: str, ktr: str, castle: str, quiet: str, _before: str,
+) -> None:
+    """The designed last resort -- the list's first entry -- reached with a
+    king-takes-rook string first: a COLD engine (no tree, book or prior) with
+    no time for an eval (``wtime 3``) answers ``first_legal``, and that entry
+    is the castle in standard spelling, never the raw string."""
+    engine = _engine(path)
+    try:
+        engine.dispatch(parse_command(f"position fen {template.format(side)}"))
+        before = len(out.lines)
+        clock = "wtime 3 btime 60000" if side == "w" else "wtime 60000 btime 3"
+        got = _answer(engine, out, f"go {clock} searchmoves {ktr} {quiet}")
+        lines = out.lines[before:]
+    finally:
+        engine.close()
+    assert got == [castle], lines
+    assert any("source=first_legal" in ln for ln in lines), lines
 
 
 @pytest.mark.parametrize("path", _PATHS)
@@ -159,12 +177,12 @@ def test_a_ponder_stopped_with_a_king_takes_rook_searchmove_answers_the_castle(
 ) -> None:
     """``go ponder searchmoves ...`` (moves of the GUI's position, after the
     predicted reply), then ``stop``: the ponder-miss answer. The ponder phase
-    is handed those searchmoves, which name no move of the position before
-    the reply, so it returns at once with nothing searched (pinned as the
-    "early warm result" in `test_uci_ponder_infinite_modes`) and the ponder
-    tiers have nothing to read: the answer is the list's first entry (the
-    designed last resort) -- the castle alone, and in either case standard
-    spelling, never the raw string."""
+    searches the position before the reply unrestricted (those searchmoves
+    name none of its moves), so the ponder tiers read the reply's subtree
+    under the searchmoves: the castle, which the policy prefers over the
+    quiet move, in either order -- standard spelling, never the raw string.
+    (Before the ponder phase searched, it returned at once with nothing
+    searched and the answer was the list's first entry.)"""
     other = "b" if side == "w" else "w"
     engine = _engine(path)
     try:
@@ -176,7 +194,8 @@ def test_a_ponder_stopped_with_a_king_takes_rook_searchmove_answers_the_castle(
             engine.dispatch(parse_command("stop"))
             engine.dispatch(parse_command("isready"))
             got = [ln.split()[1] for ln in out.lines[n0:] if ln.startswith("bestmove ")]
-            assert got == [castle if moves[0] == ktr else quiet], (moves, out.lines[n0:])
+            assert got == [castle], (moves, out.lines[n0:])
+            assert any("source=ponder_" in ln for ln in out.lines[n0:]), (moves, out.lines[n0:])
     finally:
         engine.close()
 
