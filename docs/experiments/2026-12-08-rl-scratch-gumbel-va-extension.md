@@ -250,7 +250,10 @@ and normal interval for each block. All four blocks agree with their `results.js
   every match record (deciding and reported-only) checked against the generations' train manifests.
 
 Pooling the two blocks' 400 pair scores per depth gives +92.0 [+68.3, +116.5] and +78.2 [+55.6, +101.4], the
-driver's pooled lines exactly. The two seeds draw different opening samples: 200 distinct openings each, 12 shared.
+driver's pooled lines exactly. The two seeds draw different opening samples: 200 distinct openings each, 12 shared,
+the same 12 at both depths. Clustering the pooled pairs by opening (388 clusters) leaves the bounds at
+[+68.3, +116.6] and [+55.3, +101.7]. That was the reviewer's computation, reproduced in
+`analysis_vaext_mech/cluster_open.py`.
 
 **Validity** (driver lines, `arms.log` 12:18:23): generations 22–26 all ok.
 
@@ -328,8 +331,8 @@ At 256 sims the average − raw gap moved from +4.3 at generation 21 to +39 / +3
 plainly:
 
 - Every one of these is a **single 400-game cell** with a 95 % half-width of about ±33.
-- Four of the six 256-sim cells exclude zero, but generation 26's includes it (+16.5 [−16.3, +49.6]) and so does
-  generation 21's.
+- Three of the six 256-sim cells exclude zero (generations 22, 23 and 25). Three include it: generation 21's
+  (+4.3 [−28.3, +37.1]), generation 24's (+30.5 [−3.3, +64.8]) and generation 26's (+16.5 [−16.3, +49.6]).
 - Generation 25's cell is far from the others.
 
 "Averaging contributes more at depth in later generations" and "the generation-21 cell was low and the others are
@@ -424,7 +427,7 @@ What this shows, and what it does not:
 
 ### Mechanism: VA21 against VA26, and raw against average (reported only)
 
-Bank `analysis_vaext_mech/` (new; `SHA256SUMS` sha256 `c5336c9f…`). The method is the same as `analysis_va_mech/`:
+Bank `analysis_vaext_mech/` (new; `SHA256SUMS` sha256 `4b69f05c…`). The method is the same as `analysis_va_mech/`:
 a CPU-only forward pass of each banked net on banked rows, then game-clustered means and paired contrasts
 (`mech_vaext.py`, `contrast_vaext.py`). Every arm-VA number that a train manifest also reports matches it: VA26
 raw and average on the generation-26 held-out rows, and VA25 as that generation's "before" net. Three row sets, never
@@ -509,7 +512,7 @@ summed: a chain through different opponents is not a measurement.
 | V16 − K16 | +50.7 [+17.4, +85.0] | +227.6 [+191.4, +268.6] |
 | V16 − K11 | — | +278.6 [+235.0, +330.9] |
 | V21 − K14 | — | +120.1 [+86.7, +155.7] |
-| K19 − K14 | — | −53.4 [−86.5, −21.3] |
+| K19 − K14 | — | −53.4 [−86.5, −21.2] |
 
 No match between a VA net past 21 and any K net exists. Over the fifteen generations since V forked from K11 (ten
 since VA forked from V16), every five-generation direct reading on this lineage is positive at 256 sims:
@@ -533,7 +536,7 @@ The driver ran 10:49:53 → 13:20:47, **2.52 h** (registered estimate ≈ 2.4 h)
 | the three remaining deciding blocks (xmatch) | 15.1 min |
 | reported-only matches (five average − raw at 256, two raw − raw) | 47.3 min |
 
-Collect + train took 7.8–7.9 min per generation (collect walls 353–370 s for 22–26).
+Collect + train took 7.8–8.0 min per generation (collect walls 353–370 s for 22–26).
 
 ### What this means for the registered next steps
 
