@@ -262,8 +262,38 @@ digit (held-out value NLL, policy CE and the phase-mean losses).
   differences of about 0.01 are within what one generation's held-out games can show. Mid and final are scored on the
   same games, but no paired interval was computed. This table does not show that the second half of a phase hurts the
   value head.
-- **Midpoint-vs-final matches** (same paired openings, 100 sims, 400 games) for generations 8 and 11, plus 10, are
-  queued and will be added here as an addendum.
+- **Midpoint-vs-final matches** (same paired openings, 100 sims, 400 games) for generations 8 and 11, plus 10, were
+  queued when this was written; they are in the addendum below, with generation 15 from the extension.
+
+### Addendum (2026-12-08): midpoint-vs-final matches (owner's 2026-12-07 request; reported only)
+
+Each match is the phase's update-125 snapshot (candidate) against the same phase's final net (reference). They use 400
+games, 100 sims and the step match's paired openings, seed and search, and were played in the extension's stage gaps.
+Read from `run_K_mid/match_g00GG_mid_vs_final/results.jsonl` (log: `run_K_mid_matches.log`). The candidate sha256
+equals the train manifest's update-125 snapshot and the reference sha256 equals its `model.pt`.
+
+| Gen | snapshot / phase updates | snapshot − final, Elo [95 %] | pentanomial (WW, WD+DW, DD+WL, LD+DL, LL) |
+|---|---|---|---|
+| 8 | 125 / 284 | **+61.4 [+28.9, +95.1]** | 61, 11, 94, 5, 29 |
+| 10 | 125 / 300 | **−75.0 [−110.0, −41.4]** | 26, 11, 84, 10, 69 |
+| 11 | 125 / 304 | **−87.8 [−124.7, −52.8]** | 29, 5, 81, 8, 77 |
+| 15 (extension) | 125 / 319 | **+256.2 [+215.5, +303.8]** | 130, 7, 53, 4, 6 |
+
+- **The midpoint is not systematically better.** At generation 8 it beat its final; at generations 10 and 11 the final
+  beat it by similar margins. Every interval excludes zero. A phase's second half sometimes helps and sometimes hurts
+  by 60–90 Elo at 100 sims.
+- **Generation 15's final is the collapse**, not a midpoint effect. The same final lost its step match −257.6 to K14.
+  Its snapshot at update 125 was unaffected (+256.2 over the final). A retrain with an extra snapshot at update 220
+  (`run_K_stab/ctl220`) read −22.6 [−56.4, +10.7] against the update-125 snapshot (that match directory has no `DONE`
+  marker; 400 games were played). So the damage came between updates 220 and 319. Details are in
+  `analysis_collapse_g15/REPORT.md` and the generation-15 screens record of 2026-12-08.
+- **The held-out differences did not predict these results.** In the midpoint diagnostic table above the snapshot has
+  the lower value NLL at generations 8, 10 and 11 (by 0.018, 0.013 and 0.004), yet it won at 8 and lost at 10 and 11.
+  The final has the lower policy CE at all three (by 0.029, 0.005 and 0.019), yet it lost at 8. Neither column picks
+  the winner of all three matches.
+- **Limits (owner's)**: halfway through a phase over a rolling two-generation window, with two presentations per row,
+  is not "every row used once". The snapshot sits at 39–44 % of these phases, at a fixed update count. These are four
+  phases of one seed. No midpoint was used to generate games or for anything else.
 
 ### Mechanism reading
 
