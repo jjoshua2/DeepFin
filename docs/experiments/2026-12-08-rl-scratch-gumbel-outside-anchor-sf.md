@@ -1,4 +1,4 @@
-# 2026-12-08: RL — scratch Gumbel nets vs Stockfish at a fixed setting, at 100 and 256 sims (the outside anchor; registered, **REPORTED ONLY**, no verdict rule; not launched; review fixes of 2026-12-08 applied before any game: B must be reliably stronger, saturation pre-stated)
+# 2026-12-08: RL — scratch Gumbel nets vs Stockfish at a fixed setting, at 100 and 256 sims (the outside anchor; registered, **REPORTED ONLY**, no verdict rule; run 2026-12-08 09:01–10:49 at pin `e1ee5c606`, **READ 2026-12-08** (reported only, see Readout); review fixes of 2026-12-08 applied before any game: B must be reliably stronger, saturation pre-stated)
 
 The scratch loop's nets have only ever been measured against each other. This record adds one independent opponent:
 **Stockfish at a fixed setting**, chosen by a pre-registered calibration step and then frozen. Every listed banked net
@@ -402,7 +402,257 @@ takes the real arguments and writes the same four write-once files with syntheti
   - realised nodes were about 4,096 at `go nodes 4096` and 64–78 at `go nodes 64`;
   - an unadvertised option (`NNCacheSize`) was refused.
 
-## Readout
+## Readout (2026-12-08; reported only, no verdict)
 
-Not run. The coordinator queues it after the current chain and before the VA extension. The readout will be recorded here in the same session as
-it is read, as reported numbers set against the interpretation guide above.
+The run started at 09:01:48 and wrote its report at 10:49:18, at pin `e1ee5c606`, which is #1865's merge commit. All 10
+calibration cells and all 40 main cells finished. There was one GPU-gate refusal, in calibration cell `n65536`; the
+cell was retried once and then completed. No cell was moved aside and replayed. Nothing below changes or adds to the
+rules above. Every reading is set against the interpretation guide and the saturation rule as written.
+
+### Verification from the banked per-game rows (not from the report text)
+
+A separate standard-library script read every cell's `games_*.jsonl`, `settings_*.json`, `summary_*.json` and `DONE`.
+It does not import `anchor_rule.py`. For all 50 cells it found:
+
+- `DONE` present.
+- Every pair of the chunk exactly once per colour, with half 0 = our white. That is 40 games per calibration cell,
+  200 per `c0`/`c1` chunk, and 400 for each V16/V21 cell.
+- The net's sha256 equal to the sealed sha of its row in the Nets table.
+- The Stockfish binary sha `2764e7ef36be…`, `git_head` = the pin, and threefold with a 600-ply cap.
+- The openings sha: `5b666289…` for main cells, `af4430f3…` for calibration.
+- Banked `ours.search` equal to the loop arena's `search_candidate`.
+- Realised sims, in every game row, equal to the cell's sims.
+- `go nodes N` and the row's `lc0_nodes` equal to the rung's node setting. Options were `Threads=1` and `Hash=16`.
+  `UCI_LimitStrength` was `true` with a matching `UCI_Elo` on e-rungs and `false` on n-rungs.
+- The production Syzygy pair, and Stockfish's own "Found 510 WDL and 510 DTZ" line.
+- No unresolved game: zero games reached the ply cap, so the unresolved-as-draw count is 0 in every cell.
+
+Stockfish's realised nodes per move, from `lc0_reported_nodes` (no move lacks a value):
+
+| rung | median realised nodes per move | range |
+|---|---|---|
+| every `go nodes 4096` rung (e-rungs and `n4096`) | 4,098 | 490–4,591 |
+| `n1` | 45 | depth-1 floor; 3–318 |
+| `n64` | 65 | 15–266 |
+| `n1024` | 1,024 | |
+| `n16384` | 16,393 | |
+| `n65536` | 65,572 | |
+
+**Independent recomputation.** The same script recomputed every value in this table from the per-pair scores. It used
+its own delta method and, as a second method, a 4,000-draw paired bootstrap over opening pairs. Both agree with the
+report.
+
+| quantity | recomputed | report | bootstrap 95 % |
+|---|---|---|---|
+| V16 @ 100 vs B | −228.9 [−267.8, −194.4] | identical | |
+| V21 @ 256 vs B | +136.0 [+101.7, +172.9] | identical | |
+| K11 @ 100 vs A | +54.3 [+8.5, +102.0] | identical | |
+| S19 @ 256 vs B | +159.8 [+113.3, +212.3] | identical | |
+| VA21 @ 256 vs B | +205.0 [+155.0, +264.2] | identical | |
+| V21 − V16 vs B, 100 | +131.7 [+82.7, +180.7] | identical | [+82.5, +181.3] |
+| V21 − V16 vs B, 256 | −14.3 [−63.3, +34.6] | identical | [−62.1, +34.7] |
+| S19 − S16 vs B, 256 | +131.9 [+60.6, +203.2] | identical | [+62.9, +205.4] |
+| V21 − V16 gap vs B | +146.1 [+78.7, +213.5] | identical | [+79.8, +211.0] |
+
+The five cells are the first five rows; the paired differences and the gap follow.
+
+### Calibration and the frozen settings
+
+V16 at 100 sims played 40 games per rung. Score, then W/D/L:
+
+| rung | score | W/D/L |
+|---|---|---|
+| e1320 | 0.487 | 19/1/20 |
+| e1600 | 0.188 | 7/1/32 |
+| e1900 | 0.050 | 2/0/38 |
+| n1 | 0.075 | 0/6/34 |
+| n64 | 0.013 | 0/1/39 |
+| n256 | 0.050 | 2/0/38 |
+| n1024 | 0.000 | 0/0/40 |
+| n4096 | 0.000 | 0/0/40 |
+| n16384 | 0.000 | 0/0/40 |
+| n65536 | 0.000 | 0/0/40 |
+
+The rule froze **A = e1320** (nearest 0.5) and **B = e1600**, the first stronger rung at or below A − 0.10.
+
+**Calibration versus the main cell for V16 @ 100 against e1320.**
+- Calibration: 0.487 over 40 games on `cal20`.
+- Main cell: 0.641 over 400 games on `main200` (0.645 on `c0` alone).
+- The difference is +0.154.
+
+That is just past the upper end (0.15) of the record's stated "±0.13–0.15" resolution. The realised calibration
+standard error was 0.093, so its 95 % half-width was ±0.18, wider than stated, and the difference is within it
+(z ≈ 1.6 against both cells' errors).
+
+A was therefore softer than "near 50 %" for V16 itself, and more so for the stronger nets:
+- **five of the eight nets are saturated against A at 256 sims**: S16, S19, V16, V21 and VA21;
+- no net is saturated against A at 100 sims;
+- no cell is saturated against B.
+
+Under the saturation rule, every pair involving one of those five nets at 256 sims is read only at B.
+
+### 1. Each net against each setting
+
+Each entry is the score, then Elo against the setting with its 95 % interval. A saturated cell (score > 0.90) shows
+its score and a one-sided bound, with no Elo. 200 games per cell; 400 for V16 and V21.
+
+| net | A (e1320) @ 100 | A @ 256 | B (e1600) @ 100 | B @ 256 | own depth gain vs B (256 − 100) |
+|---|---|---|---|---|---|
+| K11 | 0.578, +54.3 [+8.5, +102.0] | 0.780, +219.9 [+166.9, +283.8] | 0.205, −235.4 [−306.0, −178.6] | 0.395, −74.1 [−127.0, −24.3] | +161.4 [+84.1, +238.6] |
+| K14 | 0.535, +24.4 [−22.1, +71.7] | 0.853, +304.8 [+247.7, +379.3] | 0.180, −263.4 [−333.6, −207.8] | 0.492, −5.2 [−49.8, +39.2] | +258.2 [+188.3, +328.1] |
+| K19 | 0.665, +119.1 [+67.5, +176.3] | 0.823, +266.4 [+208.8, +339.8] | 0.207, −232.8 [−296.6, −180.4] | 0.465, −24.4 [−70.4, +20.8] | +208.4 [+132.6, +284.3] |
+| V16 | 0.641, +100.9 [+67.4, +136.4] | 0.901, saturated, ≥ +333.3 | 0.211, −228.9 [−267.8, −194.4] | 0.704, +150.3 [+115.7, +188.0] | +379.2 [+327.8, +430.5] |
+| V21 | 0.801, +242.2 [+204.3, +285.8] | 0.946, saturated, ≥ +434.0 | 0.364, −97.1 [−131.9, −64.1] | 0.686, +136.0 [+101.7, +172.9] | +233.1 [+185.9, +280.3] |
+| S16 | 0.777, +217.3 [+164.5, +281.0] | 0.922, saturated, ≥ +353.7 | 0.367, −94.3 [−144.6, −47.6] | 0.540, +27.9 [−12.6, +69.1] | +122.2 [+67.5, +176.9] |
+| S19 | 0.713, +157.7 [+112.3, +208.7] | 0.925, saturated, ≥ +361.7 | 0.380, −85.0 [−138.6, −35.2] | 0.715, +159.8 [+113.3, +212.3] | +244.8 [+172.3, +317.3] |
+| VA21 | 0.845, +294.6 [+239.7, +365.1] | 0.955, saturated, ≥ +443.3 | 0.522, +15.6 [−31.6, +63.5] | 0.765, +205.0 [+155.0, +264.2] | +189.4 [+122.4, +256.4] |
+
+The own depth gains against A are +165.6, +280.4 and +147.3 for K11, K14 and K19. The other nets' are saturated.
+
+**Resources.**
+- **GPU**: 1 h 47.5 min of wall time from start to report, against the record's estimate of about 2 h (range
+  1.5–3 h).
+  - The 50 match processes held the GPU for 4,331 s (1.20 h) from start to done.
+  - Of that, 3,778 s (1.05 h) was game play, and 3,435 s was our search time.
+  - The remaining ≈ 35 min was between cells: the readiness check, the GPU gate's idle samples before each cell, and
+    the one gate retry.
+- **CPU** was not metered. The configured ceiling was 8 single-thread Stockfish processes plus the match process with
+  2 torch threads, about 10 of 32 cores, at `nice -n 5`.
+
+### 2. The depth gap (V21 − V16), by the guide
+
+The guide reads A, or B where A is saturated. Against A at 256 sims both V16 and V21 are saturated, so the gap is
+read at B.
+
+| | 100 sims | 256 sims | gap (100 − 256) |
+|---|---|---|---|
+| anchor, through B (paired, 400 games per cell) | +131.7 [+82.7, +180.7] | −14.3 [−63.3, +34.6] | **+146.1 [+78.7, +213.5]** |
+| anchor, through A (paired) | +141.3 [+87.5, +195.1] | saturated | — |
+| direct (pooled 800 games) | +157.7 [+132.1, +184.9] | +29.2 [+7.0, +51.6] | +128.5 |
+
+Guide word: **"the depth gap is also seen against the outside opponent"**. The anchor's gap statistic has LB95
++78.7 > 0.
+
+The other two words do not apply:
+- "inverted" needs UB95 < 0 at either depth, and the 256-sim upper bound is +34.6;
+- "not seen" needs the gap interval to include 0.
+
+At 256 sims the anchor's interval for V21 − V16, [−63.3, +34.6], overlaps the direct interval [+7.0, +51.6]. At 100
+sims, both anchor readings overlap the direct one.
+
+### 3. The registered readings, seen through the anchor
+
+Each difference through Stockfish is a **different quantity from direct-match Elo** (see Not claimed). The guide
+compares intervals, not points. Pairs whose cells cover the same openings are **paired**. A pair involving a 400-game
+V16/V21 cell and a 200-game cell is **independent**, and so wider.
+
+- **K's line, K11 → K14 → K19.** All paired. A at 256 is unsaturated for K, so it is read at both settings.
+
+  | step | A @ 100 | A @ 256 | B @ 100 | B @ 256 |
+  |---|---|---|---|---|
+  | K14 − K11 | −29.9 [−96.2, +36.3] | +84.9 [+5.6, +164.2] | −28.0 [−113.0, +57.0] | +68.9 [+1.5, +136.2] |
+  | K19 − K14 | +94.8 [+27.5, +162.0] | −38.4 [−133.0, +56.2] | +30.6 [−53.1, +114.3] | −19.1 [−79.5, +41.2] |
+  | K19 − K11 (computed for this readout) | +64.8 [−6.7, +136.4] | +46.5 [−36.7, +129.7] | +2.7 [−84.4, +89.7] | +49.7 [−16.1, +115.5] |
+
+  The only direct reading on this line is K19 − K14 at 256, −53.4 [−86.5, −21.2]. It overlaps both anchor readings.
+  - K14 − K11 at 256 holds against Stockfish at both settings (LB95 > 0, barely).
+  - K19 − K14 holds at A at 100 sims only.
+  - Every other step, and K19 − K11 at every reading, is too wide to read.
+- **V16 − K11** (independent).
+  - Through B: +6.6 [−65.6, +78.7] at 100, which is too wide to read, and +224.4 [+162.0, +286.7] at 256.
+  - Through A at 100: +46.6 [−11.2, +104.4].
+  - Direct at 256: +278.5 [+235.0, +330.9], which overlaps the anchor.
+  - The gain holds against Stockfish at 256 sims.
+- **S16 − K11** (paired).
+  - Through A at 100: +163.1 [+87.4, +238.7].
+  - Through B: +141.1 [+64.8, +217.5] at 100 and +101.9 [+40.0, +163.8] at 256.
+  - The gain holds against Stockfish at every reading.
+  - Direct at 256: +261.9 [+220.6, +310.8]. It **does not overlap** the anchor's reading at 256 (see section 4).
+- **S19 − K19** (paired).
+  - Through B: +147.7 [+69.1, +226.4] at 100 and +184.1 [+117.4, +250.9] at 256. These hold, and overlap the direct
+    +199.1 [+163.4, +238.9] and +170.6 [+133.4, +211.7].
+  - Through A at 100: +38.5 [−33.4, +110.5], too wide to read. It **does not overlap** the direct reading.
+- **VA21 − V21** (independent).
+  - Through B: +112.8 [+54.7, +170.9] at 100 and +69.1 [+4.7, +133.5] at 256. Both hold, and both overlap the direct
+    +109.5 [+85.2, +134.8] and +112.8 [+89.4, +137.2].
+  - Through A at 100: +52.4 [−20.8, +125.7], too wide to read; it overlaps.
+- **VA21 as the strongest net against B.**
+  - At 100 sims it is resolved:
+    - VA21 scores 0.522, and the next best are S19 at 0.380 and V21 at 0.364;
+    - VA21 − S19 is +100.7 [+34.3, +167.0], paired, computed for this readout;
+    - VA21 − V21 is +112.8 [+54.7, +170.9], independent.
+  - At 256 sims VA21 has the highest point (+205.0), but it is not resolved above S19 or V16:
+    - VA21 − S19: +45.3 [−22.7, +113.2], paired;
+    - VA21 − V16: +54.7 [−9.9, +119.4], independent;
+    - VA21 − V21: +69.1 [+4.7, +133.5], which does resolve.
+
+### 4. Where the two rulers disagree (non-overlapping 95 % intervals)
+
+The report sets **19** anchor differences beside a banked direct match. **4** do not overlap:
+
+| pair | depth, setting | through the anchor | direct |
+|---|---|---|---|
+| S19 − S16 | 256, B | +131.9 [+60.6, +203.2] (paired) | +13.9 [−20.3, +48.4] |
+| S16 − K11 | 256, B | +101.9 [+40.0, +163.8] (paired) | +261.9 [+220.6, +310.8] |
+| S19 − K19 | 100, A | +38.5 [−33.4, +110.5] (paired) | +199.1 [+163.4, +238.9] |
+| VA21 − V16 | 256, B | +54.7 [−9.9, +119.4] (independent) | +177.2 [+142.1, +216.0] |
+
+The other 15 overlap. They are V21 − V16 (A 100, B 100, B 256), S19 − S16 (A 100, B 100), K19 − K14 (A 256, B 256),
+VA21 − V21 (A 100, B 100, B 256), V21 − K14 (B 256), S19 − K19 (B 100, B 256), S19 − K14 (B 256) and V16 − K11
+(B 256).
+
+**Chance rate.** Suppose both rulers measured the same quantity, with independent errors at these interval widths. Two
+95 % intervals would then fail to overlap in about 0.17 of the 19 comparisons in total. Four were observed. The record
+states that the two are different quantities, so some disagreement was expected. This count does not say which ruler
+is off.
+
+The 19 comparisons are not independent of each other. S19 − S16 and S16 − K11 at 256 against B share the cell S16 @
+256 vs B, +27.9 [−12.6, +69.1]. Each departs from its direct reading in the direction a low reading of that cell would
+produce. That shared cell is a fact about the comparisons; it does not remove either disagreement.
+
+**Follow-ups that would resolve one** (none is registered or run):
+- Play chunk `c1` (pairs 100–199) for S16 and S19 at 256 against B. That gives 400-game cells for the two S
+  disagreements.
+- Play `c1` for S19 and K19 at 100 against A.
+- Play `c1` for VA21 at 256 against B. VA21 − V16 would then become a paired difference over the same 200 pairs.
+
+Each would need its own record before any compute.
+
+### 5. Absolute level
+
+The limiter's Elo label is **nominal**. `UCI_Elo` is calibrated by Stockfish's authors at a time control, not at
+`go nodes 4096`, so "e1320" names a setting, not a rating.
+
+With that caveat:
+- V16 at 100 sims scores about even (0.49 in calibration) to 0.64 against the 1320-labelled limiter, and 0.19–0.21
+  against the 1600-labelled one.
+- The strongest cell, VA21 at 256 sims, scores 0.765 against e1600.
+- Against full-strength Stockfish, measured for V16 at 100 sims only:
+  - from `n1024` up, every game was lost (0 of 160 points);
+  - below that it scored a few draws and wins: `n1`, the depth-1 floor, 0/6/34; `n64` 0/1/39; `n256` 2/0/38.
+
+The other nets were not played at full strength. Elo against these settings is relative to them only.
+
+### Limits
+
+- One loop seed per arm, so any difference between arms includes that arm's seed.
+- 200 games per cell (400 for V16 and V21). Differences under about 50 Elo between 200-game cells are not resolved.
+- The limiter rungs are randomised: Skill uses a time-seeded PRNG, so a replayed e-rung cell differs move for move.
+- A difference through an opponent is not a direct-match Elo (Not claimed).
+- No rung was added after calibration, and there is no setting weaker than A. Five nets are therefore readable at 256
+  sims only through B.
+
+### What the ladder shows for the loop's design question (observation, not a cause)
+
+Against B, the gain the V line made from generation 16 to 21 at 100 sims, +131.7 [+82.7, +180.7], does not appear at
+256 sims: −14.3 [−63.3, +34.6]. The gap is +146.1 [+78.7, +213.5]. K's later step, K14 → K19, shows the same shape
+against A: +94.8 at 100 and −38.4 at 256, with a gap of +133.1 [+24.8, +241.5].
+
+The pattern is not uniform across the ladder's pairs, though:
+- S16 → S19 against B shows the opposite gap, −122.7 [−213.8, −31.5]. Its 256-sim reading is one of the
+  disagreements in section 4.
+- K11 → K14 against A also shows the opposite gap, −114.8 [−213.1, −16.6].
+- VA21 − V21 against B shows no resolved gap, +43.7 [−43.0, +130.4].
+
+What this sample shows is two of the loop's later-generation steps whose 100-sim gains do not carry to 256 sims
+against an independent opponent, with the intervals above. It does not identify a cause.
