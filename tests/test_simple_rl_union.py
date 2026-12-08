@@ -246,6 +246,74 @@ def test_q_spread_floor_must_match_and_an_absent_key_is_the_legacy_epsilon(sourc
                        accept_rules=RULES)
 
 
+
+def test_a_collect_sealed_before_the_resign_keys_pools_with_a_resign_off_collect(sources: dict[str, Path],
+                                                                                 tmp_path: Path) -> None:
+    """Both sources here were sealed with the resign keys at their off defaults; stripping them from one
+    makes it a pre-resign collect, which played every game to its end, i.e. the same rows."""
+    keys = ("resign_threshold", "resign_consecutive", "resign_min_ply", "resign_playthrough", "resign_false_max")
+    sealed = read_manifest(sources["a"] / "gen_0001" / "collect")
+    assert sealed is not None
+    assert all(k in sealed["config"]["settings"] for k in keys)
+
+    def strip(m: dict) -> None:
+        for k in keys:
+            m["config"]["settings"].pop(k)
+            m["config"]["dataclasses"]["game"].pop(k, None)
+
+    legacy = _edited_copy(sources["b"], tmp_path / "legacy", strip)
+    union_collects(source_run_dirs=[sources["a"], legacy], generation=1, out_run_dir=tmp_path / "u",
+                   accept_rules=RULES)
+    m = read_manifest(tmp_path / "u" / "gen_0001" / "collect")
+    assert m is not None
+    assert not any(k.startswith("resign") for k in m[UNION]["settings_differ"])
+
+    def resign_on(m: dict) -> None:
+        m["config"]["settings"]["resign_threshold"] = -0.95
+        m["config"]["dataclasses"]["game"]["resign_threshold"] = -0.95
+
+    on = _edited_copy(sources["b"], tmp_path / "on", resign_on)
+    with pytest.raises(ValueError, match=r"differ in \['resign_threshold'\]"):
+        union_collects(source_run_dirs=[sources["a"], on], generation=1, out_run_dir=tmp_path / "u2",
+                       accept_rules=RULES)
+
+
+def test_every_added_since_table_agrees_on_every_collect_setting(tmp_path: Path) -> None:
+    """A key added to one legacy-default table and not another refuses old collects on the path that lacks it
+    (union pooled no pre-resign collect: #1851's review). One table serves union and --collect-from; the
+    run_config pinning table must list every collect setting of it at the same value and no other, and every
+    such setting realised as a dataclass field (``k`` or ``gumbel_k``) needs its DATACLASS_ADDED_SINCE entry."""
+    import dataclasses
+
+    from chess_anti_engine.simple_rl import reference, union
+    from chess_anti_engine.simple_rl.collect import CollectSettings, build_configs
+    from chess_anti_engine.simple_rl.common import COLLECT_SETTINGS_ADDED_SINCE as table
+
+    assert union.SETTINGS_ADDED_SINCE is table
+    assert reference.SETTINGS_ADDED_SINCE is table
+    settings = {f.name: f for f in dataclasses.fields(CollectSettings)}
+    assert set(table) <= set(settings)
+    pinned = {k: v for k, v in simple_rl_loop.ADDED_SINCE_PINNING.items() if k in settings}
+    assert pinned == table
+    # Pinned keys that are not collect settings belong to the train phase (e.g. --weight-average, #1849): no
+    # collect manifest records them, so no collect-side legacy table can need them.
+    assert not {"weight_average", "weight_average_tail_start", "weight_average_decay"} & set(settings)
+    assert {"weight_average", "weight_average_tail_start", "weight_average_decay"} <= set(
+        simple_rl_loop.ADDED_SINCE_PINNING)
+    # the legacy value is the default: an older collect ran exactly what an off flag runs now
+    assert {k: settings[k].default for k in table} == table
+    cfg = build_configs(CollectSettings(games=1), {"input_history_encoding": "lc0_root_legacy_meta",
+                                            "input_extra_features": "v2_threats"}, tmp_path / "s.txt")
+    realised = {}
+    for k, legacy in table.items():
+        for cls, dc in cfg.items():
+            names = {f.name for f in dataclasses.fields(dc)}
+            for name in (k, f"gumbel_{k}"):
+                if name in names:
+                    realised[(cls, name)] = legacy
+    assert set(realised) >= {("game", "resign_threshold"), ("search", "gumbel_q_spread_floor")}
+    assert {key: union.DATACLASS_ADDED_SINCE.get(key, "<missing>") for key in realised} == realised
+
 @pytest.mark.parametrize(("cls", "field", "value", "accepted"), [
     ("game", "syzygy_rescore_mode", "rule_aware", False),     # changes outcome labels
     ("game", "syzygy_rescore_mode", None, True),              # absent = last_wdl, the pre-#1596 behaviour

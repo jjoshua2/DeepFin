@@ -58,6 +58,8 @@ from chess_anti_engine.simple_rl.learn import (
 from chess_anti_engine.simple_rl.lineage import later_sealed, unseal_after, verify_before, verify_stage
 from chess_anti_engine.simple_rl.openings import split_openings
 from chess_anti_engine.simple_rl.reference import precheck_source, reference_collect
+from chess_anti_engine.simple_rl.weight_average import MODES as WEIGHT_AVERAGE_MODES
+from chess_anti_engine.simple_rl.weight_average import playing_output, raw_output
 from chess_anti_engine.utils.claimable_outcome import (
     DEFAULT_DRAW_RULE,
     DRAW_RULES,
@@ -78,18 +80,33 @@ def model_path(run_dir: Path, g: int) -> Path:
     return gen_dir(run_dir, 0) / MODEL_FILE if g == 0 else gen_dir(run_dir, g) / "train" / MODEL_FILE
 
 
-def sealed_model(run_dir: Path, g: int) -> Path:
-    """Generation g's model, only if its stage manifest is present and its
-    recorded sha256 is the file on disk (a kill between the weights and the
-    manifest of a redo, or a stray overwrite, is refused rather than used)."""
-    path = model_path(run_dir, g)
+def _sealed(run_dir: Path, g: int, resolve: Any) -> Path:
+    """The file ``resolve(run_dir, g)`` names, only if its stage manifest is present and its recorded sha256 is the
+    file on disk (a kill between the weights and the manifest of a redo, or a stray overwrite, is refused rather
+    than used)."""
+    try:
+        path, key = resolve(run_dir, g)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
     manifest = read_manifest(path.parent)
     if manifest is None:
         raise SystemExit(f"generation {g} model is not sealed (no manifest beside {path}); redo that stage")
-    want = manifest["outputs"]["model"]["sha256"]
+    want = manifest["outputs"][key]["sha256"]
     if not path.is_file() or sha256_tree(path) != want:
         raise SystemExit(f"{path} does not match the sha256 its manifest recorded ({want}); redo that stage")
     return path
+
+
+def sealed_model(run_dir: Path, g: int) -> Path:
+    """Generation g's RAW model (``model.pt``: weights + the optimizer state that belongs to them), sealed: what
+    the next generation's training restores, whatever --weight-average is."""
+    return _sealed(run_dir, g, raw_output)
+
+
+def playing_model(run_dir: Path, g: int) -> Path:
+    """Generation g's PLAYING weights, sealed: ``model_avg.pt`` when its train stage averaged, else ``model.pt``.
+    Every consumer that plays a generation (the next collect, the arena, the printed path) reads it here."""
+    return _sealed(run_dir, g, playing_output)
 
 
 # ---------------------------------------------------------------------------
@@ -165,6 +182,9 @@ def collect_settings(a: argparse.Namespace) -> CollectSettings:
         root_noise_scale=a.root_noise, root_noise_after=a.root_noise_after,
         root_noise_decay_start_move=a.root_noise_decay_start_move,
         root_noise_decay_moves=a.root_noise_decay_moves, max_plies=a.max_plies, draw_rule=a.draw_rule,
+        resign_threshold=a.resign_threshold, resign_consecutive=a.resign_consecutive,
+        resign_min_ply=a.resign_min_ply, resign_playthrough=a.resign_playthrough,
+        resign_false_max=a.resign_false_max,
         syzygy=a.syzygy, sf_path=a.sf_path or "", sf_nodes=a.sf_nodes,
         book_mix=tuple(float(x) for x in a.book_mix.split(",")), rows_per_shard=a.rows_per_shard,
         opening_sampling=a.opening_sampling, dup_sketch_budget=a.dup_sketch_budget,
@@ -210,6 +230,8 @@ def train_settings(a: argparse.Namespace, run_dir: Path) -> TrainSettings:
         lr_schedule=a.lr_schedule,
         accum_steps=a.accum_steps, snapshot_rows=parse_snapshot_updates(a.snapshot_rows, flag="--snapshot-rows"),
         value_rows_per_game=a.value_rows_per_game, value_head_lr_mult=a.value_head_lr_mult,
+        weight_average=a.weight_average, weight_average_tail_start=a.weight_average_tail_start,
+        weight_average_decay=a.weight_average_decay,
         w_sibling=a.w_sibling, sibling_rows=a.sibling_rows, sibling_chunk_pairs=a.sibling_chunk_pairs,
         sibling_loss=a.sibling_loss, sibling_unit=a.sibling_unit, sibling_order_margin=a.sibling_order_margin,
         sibling_order_min_dq=a.sibling_order_min_dq, sibling_dir=a.sibling_dir,
@@ -282,7 +304,7 @@ def thresholds(a: argparse.Namespace) -> dict[str, float | None]:
 # ---------------------------------------------------------------------------
 
 def do_collect(a: argparse.Namespace, run_dir: Path, g: int) -> None:
-    ckpt = sealed_model(run_dir, g - 1)
+    ckpt = playing_model(run_dir, g - 1)
     if a.collect_from:
         try:
             stats = reference_collect(collect_dir=gen_dir(run_dir, g) / "collect", generation=g,
@@ -306,7 +328,8 @@ def do_collect(a: argparse.Namespace, run_dir: Path, g: int) -> None:
     print(json.dumps({"stage": "collect", "generation": g, **{k: stats[k] for k in (
         "games", "rows", "decisive_rate", "draw_rate", "repeat_rate_within", "repeat_rate_vs_previous",
         "target_entropy", "games_per_hour", "cuda_graphs", "evaluator_mode", "collect_procs",
-        "paused_seconds", "timing_independent")}},
+        "paused_seconds", "timing_independent")},
+                      **({"resign": stats["resign"]} if "resign" in stats else {})},
                      default=str), flush=True)
 
 
@@ -314,16 +337,23 @@ def do_train(a: argparse.Namespace, run_dir: Path, g: int) -> None:
     prev_trainer = sealed_model(run_dir, g - 1) if g > 1 else None
     summary = train_generation(run_dir=run_dir, generation=g, init_checkpoint=sealed_model(run_dir, g - 1),
                                prev_trainer_checkpoint=prev_trainer, settings=train_settings(a, run_dir))
+    average = summary.get("weight_average")
     print(json.dumps({"stage": "train", "generation": g, "updates": summary["updates"],
                       "heldout_after": summary["heldout_after"], "probe": summary["probe_vs_previous"],
-                      "anchor": summary["anchor"], "sl_frac_realised": summary["sl_frac_realised"]},
+                      "anchor": summary["anchor"], "sl_frac_realised": summary["sl_frac_realised"],
+                      # The weights this generation plays (the next collect, the arena): the path launchers read.
+                      **({} if average is None else {
+                          "playing_weights": str(playing_model(run_dir, g)),
+                          "weight_average": {k: average.get(k) for k in (
+                              "mode", "points", "first_update", "last_update", "sha256", "heldout_average",
+                              "l2_raw_to_average")}})},
                      default=str), flush=True)
 
 
 def do_evaluate(a: argparse.Namespace, run_dir: Path, g: int) -> None:
     ref = Path(a.reference_checkpoint) if a.reference_checkpoint else sealed_model(run_dir, 0)
-    results = evaluate_generation(run_dir=run_dir, generation=g, candidate=sealed_model(run_dir, g),
-                                  previous=sealed_model(run_dir, g - 1), reference=ref,
+    results = evaluate_generation(run_dir=run_dir, generation=g, candidate=playing_model(run_dir, g),
+                                  previous=playing_model(run_dir, g - 1), reference=ref,
                                   openings_pgn=Path(a.openings_dir) / "eval.pgn", settings=eval_settings(a),
                                   pause_markers=tuple(Path(m) for m in (a.pause_marker or ())))
     print(json.dumps({"stage": "evaluate", "generation": g, **results}, default=str), flush=True)
@@ -397,7 +427,12 @@ ADDED_SINCE_PINNING = {"init_optimizer_state": "fresh",
                        # earlier resumes only under --mirror-rule all (the new default is refused on resume).
                        "mirror_rule": "all",
                        # Every run before --value-head-lr-mult stepped the value head like every other parameter.
-                       "value_head_lr_mult": 1.0}
+                       "value_head_lr_mult": 1.0,
+                       # Every run before --weight-average played and trained the raw weights.
+                       "weight_average": "off", "weight_average_tail_start": 0.0, "weight_average_decay": 0.99,
+                       # Every run before --resign-threshold played every game to its end.
+                       "resign_threshold": None, "resign_consecutive": 1, "resign_min_ply": 0,
+                       "resign_playthrough": 0.1, "resign_false_max": 0.05}
 # draw_rule and eval_draw_rule (#1604) are added since pinning too, but their legacy
 # values differ: a native-route collect already played the genuine threefold while
 # every arena played claimable. check_run_config fills them from
@@ -754,6 +789,23 @@ def _common(p: argparse.ArgumentParser) -> None:
                         "claimable is the legacy rule (drawn as soon as the side to move could claim; strict route, "
                         "--syzygy, only). Pinned in run_config.json: a run pinned before the flag reads as claimable "
                         "with --syzygy and threefold without (what its collect played)")
+    c.add_argument("--resign-threshold", type=float, default=None, metavar="V",
+                   help="calibrated hard resign (default off; chess_anti_engine/selfplay/resign.py): a game ends, a "
+                        "loss for the side to move, once that side's FULL-search root value (survivor completed Q, "
+                        "side-to-move POV, W-L in [-1, 1]) is <= V on --resign-consecutive consecutive full plies of "
+                        "its own, at least --resign-min-ply plies after the start and outside tablebase reach. "
+                        "Fast-search plies neither count nor reset. In [-1, 0). Pinned in run_config.json")
+    c.add_argument("--resign-consecutive", type=int, default=1, metavar="N",
+                   help="counted (full-search) plies of the resigning side in a row at or below --resign-threshold")
+    c.add_argument("--resign-min-ply", type=int, default=0, metavar="P",
+                   help="no resign before this many plies after the game's starting position")
+    c.add_argument("--resign-playthrough", type=float, default=0.1, metavar="F",
+                   help="share of the games that meet the resign condition that play on to their real end and "
+                        "measure the false-resign rate (rolled per game from the process seed and dole index); "
+                        "1.0 = measure only, never resign")
+    c.add_argument("--resign-false-max", type=float, default=0.05, metavar="R",
+                   help="stats.json WARNING when the false-resign rate's Wilson 95%% upper bound exceeds R "
+                        "(changes no game)")
     c.add_argument("--syzygy", default=None, help="Syzygy path(s); enables the strict rule50 TB route")
     c.add_argument("--sf-path", default=None, help="Stockfish binary (required by play_batch; labels unused)")
     c.add_argument("--sf-nodes", type=int, default=1)
@@ -882,6 +934,22 @@ def _common(p: argparse.ArgumentParser) -> None:
                         "(nothing installed). Pinned in run_config.json; the train summary's value_head_lr records "
                         "the realised step ratio. Unlike --w-wdl, which an Adam-family optimizer normalises away for "
                         "parameters only the value loss reaches")
+    t.add_argument("--weight-average", choices=WEIGHT_AVERAGE_MODES, default="off",
+                   help="the AVERAGED weights play, the raw weights train: after every optimizer step the phase "
+                        "updates an average of the weights (float64, any --optimizer) and writes it as "
+                        "train/model_avg.pt beside the raw model.pt. The next generation's collect and the loop's "
+                        "arena play model_avg.pt; the next phase trains from model.pt and its optimizer state. tail = "
+                        "uniform mean of the phase's updates (all of them at the default --weight-average-tail-start 0); ema = "
+                        "per-update exponential average (--weight-average-decay), carried across generations. "
+                        "Pinned in run_config.json; off (default) changes no file")
+    t.add_argument("--weight-average-tail-start", type=float, default=0.0, metavar="FRACTION",
+                   help="with --weight-average tail: the first update averaged is ceil(FRACTION x the phase's "
+                        "planned updates) (at least 1); the final update is always included. In [0, 1); default 0 = "
+                        "every update of the phase, uniformly")
+    t.add_argument("--weight-average-decay", type=float, default=0.99, metavar="D",
+                   help="with --weight-average ema: m <- D * m + (1 - D) * w after every update, m starting at 0 "
+                        "and published bias-corrected, m / (1 - D^n). In (0, 1); default 0.99. A change across an "
+                        "EMA carry restarts the EMA (needs --allow-config-change)")
     t.add_argument("--value-rows-per-game", type=int, default=0, metavar="R",
                    help="train the WDL term on R rows per game only (the R with the smallest "
                         "sha256(game_id, ply): deterministic, independent of row order and resume); the policy "

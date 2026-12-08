@@ -19,6 +19,27 @@ STOP_FILE = "STOP"
 PAUSE_FILE = "PAUSE"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
+# Collect settings added after collects were sealed, with the value every older
+# collect implicitly ran at (a manifest without the key ran at it). The ONE such
+# table for collect manifests: union pooling (union.py) and --collect-from
+# (reference.py) both read it, and scripts/simple_rl_loop.ADDED_SINCE_PINNING
+# (run_config pinning) must give every collect setting it lists the same value
+# (tests/test_simple_rl_union.py). Execution-only keys are listed too: the
+# readers skip them, and one table cannot drift.
+COLLECT_SETTINGS_ADDED_SINCE: dict[str, Any] = {
+    "collect_procs": 1,
+    "eval_chunk_rows": None,
+    "root_full_width": False,
+    # #1581: before the key every collect searched under the any-twofold rule.
+    "repetition_draw": "any_twofold",
+    # #1582: before the key the completed-Q spread epsilon was the fixed 1e-8
+    # (mcts/gumbel.py: "1e-8 is the legacy epsilon (bit-identical)").
+    "q_spread_floor": 1e-8,
+    # Before the keys no collect resigned (selfplay/resign.py).
+    "resign_threshold": None, "resign_consecutive": 1, "resign_min_ply": 0, "resign_playthrough": 0.1,
+    "resign_false_max": 0.05,
+}
+
 
 def sha256_file(path: Path) -> str:
     h = hashlib.sha256()

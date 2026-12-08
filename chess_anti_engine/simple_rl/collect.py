@@ -24,6 +24,7 @@ import json
 import math
 import os
 import shutil
+import sys
 import time
 from collections import Counter
 from collections.abc import Sequence
@@ -96,6 +97,21 @@ class CollectSettings:
     # the field played (drawn as soon as the side to move could claim). The
     # strict route (--syzygy) reads it; without --syzygy only "threefold" exists.
     draw_rule: str = DEFAULT_DRAW_RULE
+    # Calibrated hard resign (chess_anti_engine/selfplay/resign.py), default off.
+    # resign_threshold None = off (every other resign_* must stay at its default).
+    # Else a game resigns once its side to move's FULL-search root value (the
+    # survivor's completed Q, side-to-move POV) is <= the threshold on
+    # resign_consecutive consecutive full plies of that side, at least
+    # resign_min_ply plies after the start, outside tablebase reach; a
+    # resign_playthrough share of the games that meet it (rolled per game from
+    # the process seed and dole index) play on and measure the false-resign
+    # rate. resign_false_max only sets the stats.json WARNING (Wilson 95% upper
+    # bound of that rate above it); it changes no game.
+    resign_threshold: float | None = None
+    resign_consecutive: int = 1
+    resign_min_ply: int = 0
+    resign_playthrough: float = 0.1
+    resign_false_max: float = 0.05
     syzygy: str | None = None
     sf_path: str = ""
     sf_nodes: int = 1
@@ -196,6 +212,10 @@ def build_configs(settings: CollectSettings, arch: dict[str, Any], starts_path: 
         syzygy_adjudicate_fraction=1.0,
         syzygy_in_search=strict,
         draw_rule=str(settings.draw_rule),
+        resign_threshold=None if settings.resign_threshold is None else float(settings.resign_threshold),
+        resign_consecutive=int(settings.resign_consecutive),
+        resign_min_ply=int(settings.resign_min_ply),
+        resign_playthrough=float(settings.resign_playthrough),
     )
     search = SearchConfig(
         simulations=int(settings.sims),
@@ -503,6 +523,15 @@ def validate_settings(settings: CollectSettings) -> None:
         raise ValueError(f"repetition_draw must be any_twofold or in_tree_twofold, got {settings.repetition_draw!r}")
     if not 0.0 < float(settings.q_spread_floor) <= 2.0:
         raise ValueError(f"q_spread_floor must be in (0, 2], got {settings.q_spread_floor!r}")
+    from chess_anti_engine.selfplay.resign import DEFAULT_RESIGN_FALSE_MAX, validate_resign_options
+
+    validate_resign_options(threshold=settings.resign_threshold, consecutive=settings.resign_consecutive,
+                            min_ply=settings.resign_min_ply, playthrough=settings.resign_playthrough)
+    false_max = float(settings.resign_false_max)
+    if settings.resign_threshold is None and false_max != DEFAULT_RESIGN_FALSE_MAX:
+        raise ValueError("resign_false_max is set but resign is off (resign_threshold is None): it would be ignored")
+    if not (math.isfinite(false_max) and 0.0 < false_max <= 1.0):
+        raise ValueError(f"resign_false_max must be in (0, 1], got {settings.resign_false_max!r}")
     if not 1 <= int(settings.collect_procs) <= int(settings.games):
         raise ValueError(f"--collect-procs {settings.collect_procs} must be between 1 and --games {settings.games}")
     if str(settings.device).startswith("cuda"):
@@ -961,7 +990,9 @@ def code_identity() -> dict[str, Any]:
 
 
 # Settings that say where the processes run, not which games they play.
-PLAN_EXEMPT_SETTINGS = frozenset({"collect_devices"})
+PLAN_EXEMPT_SETTINGS = frozenset({"collect_devices",
+                                  # stats.json's false-resign WARNING bound only.
+                                  "resign_false_max"})
 
 
 def _plan(settings: CollectSettings, generation: int, checkpoint: Path, openings: list[dict[str, Any]],
@@ -1367,8 +1398,22 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
             return
         pending[int(batch.samples[0].game_id)] = list(batch.samples)
 
+    resign_on = settings.resign_threshold is not None
+    # Observed in THIS process, from the play_batch state itself (the consumer):
+    # the resign rule its tracker holds, and what the finished games did.
+    resign_seen: dict[str, Any] = {"tracker_config": None, "resigned": 0, "triggered": 0, "played_out": 0}
+    resign_tracker: list[Any] = [None]
+
+    def on_state_ready(state: Any) -> None:
+        tracker = getattr(state, "resign", None)
+        resign_tracker[0] = tracker
+        resign_seen["tracker_config"] = None if tracker is None else asdict(tracker.config)
+
     def on_game(audit: Any) -> None:
         nonlocal games_done, rows_done
+        # The game's resign trigger, read before its slot is recycled (the provenance
+        # callback runs inside finalize; the next game's start_game resets the slot).
+        trigger = resign_tracker[0].trigger[int(audit.start.slot)] if resign_tracker[0] is not None else None
         samples = pending.pop(int(audit.game_id), [])
         if len(samples) != int(audit.retained_samples):
             raise ValueError("sample callback and provenance disagree on retained rows")
@@ -1397,7 +1442,13 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
             "rows": len(samples), "mate": bool(final.is_checkmate()), "final_fen": final.fen(),
             "tb_policy_rows": sum(1 for s in samples if int(s.ply_index) in tb_plies),
             "cap_reached": bool(audit.cap_reached),
+            # Only with resign on, so a collect without it writes the same bytes.
+            **({"resign": _resign_record(trigger, str(audit.result))} if resign_on else {}),
         })
+        if trigger is not None:
+            resign_seen["triggered"] += 1
+            resign_seen["played_out"] += int(bool(trigger.played_out))
+            resign_seen["resigned"] += int(audit.resolution == "resign")
         games_done += 1
         rows_done += len(samples)
         finished.add(int(dole_index))
@@ -1416,7 +1467,8 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
                 target_games=len(openings), on_game_complete=on_samples, on_game_provenance=on_game,
                 fen_dole_queue=queue, pause_fn=gate, game_rng_base=seed, doled_game_indices=doled,
                 game_journal=journal.write, forced_prefixes=forced,
-                deal_fn=lambda: not stop_file.exists(), retain_samples=False, **cfg,
+                deal_fn=lambda: not stop_file.exists(), retain_samples=False,
+                on_state_ready=on_state_ready if resign_on else None, **cfg,
             )
         finally:
             pool.close()
@@ -1463,8 +1515,23 @@ def _play_proc(spec: ProcSpec) -> dict[str, Any]:
             # Where it played: the device it was assigned (proc_device) and the one its
             # model's weights were observed on (torch reports any CPU device as "cpu").
             "device": str(settings.device), "model_device": model_device}
+    if resign_on:
+        # Games of THIS attempt only (kept games of a resumed process are not re-counted).
+        done["resign"] = resign_seen
     write_json_atomic(proc_dir / PROC_DONE, done)
     return done
+
+
+def _resign_record(trigger: Any, result: str) -> dict[str, Any] | None:
+    """games.jsonl's ``resign`` entry: the first ply the game met the resign
+    condition (None if never), and for a played-out game whether resigning there
+    would have been WRONG (the resigning side did not lose; None for a game that
+    did resign, whose real end is unknown)."""
+    from chess_anti_engine.selfplay.resign import resign_was_wrong
+
+    if trigger is None:
+        return None
+    return {**trigger.to_json(), "wrong": resign_was_wrong(trigger, result) if trigger.played_out else None}
 
 
 def _proc_main(spec: ProcSpec) -> None:
@@ -1718,6 +1785,9 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
                                                 if p != gen_dir and _gen_number(p) < generation],
                              generation=generation, settings=settings)
     stats["opening_sampling"] = settings.opening_sampling
+    resign_warning = (stats.get("resign") or {}).get("warning")
+    if resign_warning:
+        print(f"[simple_rl] WARNING generation {generation}: {resign_warning}", file=sys.stderr, flush=True)
     if cursor_after is not None:
         start_books = (cursor_before or {}).get("books", {})
         stats["book_pass"] = {b: {"start": int(start_books.get(b, {"pass": 1})["pass"]), "end": int(c["pass"])}
@@ -2294,6 +2364,13 @@ def generation_stats(collect_dir: Path, *, previous: list[Path], generation: int
         "unique_openings": len({g["opening_id"] for g in games}),
     }
     stats.update(row_stats["policy"])
+    if settings is not None and settings.resign_threshold is not None:
+        from chess_anti_engine.selfplay.resign import resign_generation_stats
+
+        stats["resign"] = resign_generation_stats(
+            games, threshold=float(settings.resign_threshold), consecutive=int(settings.resign_consecutive),
+            min_ply=int(settings.resign_min_ply), playthrough=float(settings.resign_playthrough),
+            false_max=float(settings.resign_false_max))
     if "rows_by_search_budget" in row_stats:
         stats["rows_by_search_budget"] = row_stats["rows_by_search_budget"]
     return stats
