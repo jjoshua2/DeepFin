@@ -597,7 +597,12 @@ granularity from its verified shards:
     shard 0 up to the highest one present exists and verifies. Resumed in
     place exactly as before this check existed: the kill's uncommitted tail
     (shard files above the last record, games.jsonl lines past it) is deleted
-    and its games replay through the journal.
+    and its games replay through the journal. One case cannot be told apart
+    from that, by design (as on `main`): a killed process whose NEWEST commit
+    record is lost looks exactly like a kill between a shard's data and its
+    record, so it is ordinary, the repair deletes that shard, and its games
+    replay journal-forced where the journal holds them, otherwise from their
+    openings.
   - *damaged*: anything else -- a commit record that does not verify (a
     missing, zero-length or changed file under it), a missing record BELOW the
     highest one present, a done.json that does not parse or disagrees with the
@@ -607,8 +612,8 @@ granularity from its verified shards:
     deleted, and the process is played again whole from its openings (it loses
     its verified prefix: damage is rare, and a short proof matters more than
     those GPU minutes). A WARNING names the file before any process starts.
-  - A file that exists but cannot be read (permissions, an I/O error) is not
-    damage: the collect refuses before any process starts, naming the file and
+  - A file or directory that exists but cannot be read (permissions, an I/O
+    error; `sha256_tree` walks with errors reported) is not damage: the collect refuses before any process starts, naming the file and
     the errno, with nothing moved, deleted or replayed.
 - Damage a resume cannot replay (an unparsable `plan.json`, or in an ordinary
   process an unparsable `resumes.json` or `drained.json`, or a complete journal

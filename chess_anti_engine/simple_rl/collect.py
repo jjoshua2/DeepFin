@@ -1126,7 +1126,11 @@ def _proc_state(proc_dir: Path) -> tuple[str, dict[str, Any] | None, str | None]
         return "damaged", None, f"{proc_dir / GAMES}: sha256 differs from done.json's"
     # Lines after the last commit are games that kept no row (a flush with nothing
     # buffered writes no shard); done.json's games digest covers them.
-    late = [ln for ln in lines[kept_lines:] if int(json.loads(ln).get("rows", 0))]
+    try:
+        late = [ln for ln in lines[kept_lines:] if int(json.loads(ln).get("rows", 0))]
+    except (ValueError, TypeError, AttributeError) as exc:  # covered by done.json's digest, yet not a game
+        return "damaged", None, (f"{proc_dir / GAMES}: a line after the last commit record does not parse "
+                                 f"({type(exc).__name__}: {exc})")
     if late:
         return "damaged", None, (f"{proc_dir / GAMES}: {len(late)} game(s) with rows after the last commit "
                                  f"record (line {kept_lines + 1} on)")
@@ -1375,8 +1379,10 @@ def _committed_shards(proc_dir: Path) -> tuple[int, int, list[str], str | None]:
     complete = raw[: raw.rfind(b"\n") + 1]  # a torn last line is never committed
     lines = complete.decode(errors="replace").splitlines(keepends=True)
     kept_shards, kept_lines = 0, 0
-    while (commit := _commit_path(shards, kept_shards)).is_file():
-        try:
+    while True:
+        try:  # the record's existence too: an unreadable shards/ must refuse, not escape
+            if not (commit := _commit_path(shards, kept_shards)).is_file():
+                break
             damage = _commit_damage(shards, kept_shards, commit, games, lines, kept_lines)
         except OSError as exc:  # a missing file of the shard ends the prefix; any other read error refuses
             damage = _read_damage(exc, shards / f"shard_{kept_shards:05d}")

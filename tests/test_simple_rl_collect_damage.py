@@ -376,6 +376,13 @@ def test_games_after_the_last_commit_are_kept_only_if_they_kept_no_row(tmp_path:
     assert state == "damaged"
     assert why is not None
     assert "after the last commit record" in why
+    (proc / "games.jsonl").write_text("not a game\n")  # covered by done.json's digest, yet not JSON
+    (proc / collect_mod.PROC_DONE).write_text(json.dumps(
+        {"proc": 0, "shards": 0, "games_sha256": sha256_file(proc / "games.jsonl")}))
+    state, record, why = collect_mod._proc_state(proc)
+    assert state == "damaged"
+    assert why is not None
+    assert "does not parse" in why
 
 
 def _flip_last_payload_byte(npz: Path, member: str) -> None:
@@ -714,22 +721,26 @@ def _stat_tree(root: Path) -> dict[str, tuple[bool, int, int, int]]:
 
 
 @pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root reads a mode-000 file")
-@pytest.mark.parametrize("victim", ["games", "chunk"])
+@pytest.mark.parametrize("victim", ["games", "chunk", "array_dir", "store_dir", "shards_dir"])
 def test_an_unreadable_file_refuses_with_nothing_touched(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, victim: str) -> None:
-    """A file that exists but cannot be read says nothing about its bytes: not damage. The resume refuses,
-    naming the file and the errno, before anything is moved, deleted or replayed (round-3 review: treating it
-    as damage discarded six intact shards)."""
+    """A file or directory that exists but cannot be read says nothing about its bytes: not damage. The resume
+    refuses, naming it and the errno, before anything is moved, deleted or replayed (round-3 review: treating
+    it as damage discarded six intact shards; round 5: a directory was skipped by ``rglob``, which shortened
+    the digest into "damage")."""
     proc = _killed(tmp_path, monkeypatch, finished=True)
-    path = proc / "games.jsonl" if victim == "games" else _chunk(_store(proc / "shards"))
+    path = {"games": proc / "games.jsonl", "chunk": _chunk(_store(proc / "shards")),
+            "array_dir": _store(proc / "shards") / "x", "store_dir": _store(proc / "shards"),
+            "shards_dir": proc / "shards"}[victim]
+    mode = path.stat().st_mode
+    before = _stat_tree(tmp_path / "r")  # the whole generation, taken while every path is readable
     path.chmod(0)
-    before = _stat_tree(tmp_path / "r")
     try:
         with pytest.raises(collect_mod.CollectUnreadable) as refused:
             _collect(tmp_path, "r")
-        assert _stat_tree(tmp_path / "r") == before
     finally:
-        path.chmod(0o644)
+        path.chmod(mode)
+    assert _stat_tree(tmp_path / "r") == before
     assert str(path) in str(refused.value)
     assert "EACCES" in str(refused.value)
 
@@ -836,3 +847,53 @@ def test_a_launch_from_a_deleted_directory_still_runs(monkeypatch: pytest.Monkey
     command = simple_rl_loop.collect_redo_command(["collect", "--generation", "1"], 1, None)
     assert command is not None
     assert not command.startswith("cd ")
+
+
+@pytest.mark.parametrize("change", ["gained_a_line", "lost_a_line"])
+def test_a_games_file_changed_after_done_json_is_damage(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], plain: Path,
+        change: str) -> None:
+    """games.jsonl no longer what done.json digested. A gained zero-row line is caught only by that digest
+    (every commit record still verifies); a lost line is caught by the last commit record's games digest."""
+    proc = _killed(tmp_path, monkeypatch, finished=True)
+    games = proc / "games.jsonl"
+    lines = games.read_text().splitlines(keepends=True)
+    games.write_text("".join(lines) + json.dumps({"game_id": 999999, "rows": 0}) + "\n"
+                     if change == "gained_a_line" else "".join(lines[:-1]))
+    capsys.readouterr()
+    _resume_and_check(tmp_path, plain, capsys, "games.jsonl", _inventory(proc))
+
+
+def test_the_tree_digest_is_unchanged_for_a_readable_tree(tmp_path: Path) -> None:
+    """``sha256_tree`` walks with ``os.walk`` (errors reported) instead of ``Path.rglob``: for every readable
+    tree the digest must be byte-identical to the ``rglob`` one -- nested files, several directories, an empty
+    directory, a hidden file, and names whose order differs between path parts and plain strings."""
+    import hashlib
+
+    from chess_anti_engine.simple_rl.common import sha256_file, sha256_tree
+
+    def rglob_digest(root: Path) -> str:  # the implementation before #1859
+        h = hashlib.sha256()
+        for child in sorted(p for p in root.rglob("*") if p.is_file()):
+            h.update(str(child.relative_to(root)).encode())
+            h.update(b"\0")
+            h.update(sha256_file(child).encode())
+            h.update(b"\n")
+        return h.hexdigest()
+
+    root = tmp_path / "tree"
+    for rel, body in {"a/b": "1", "a-c": "2", "a/z/deep/f.bin": "3", ".hidden": "4", "x/.zarray": "5",
+                      "x/0.0": "6", "x/0.1": "7", "y/sub/0": "", "top": "8"}.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(body)
+    (root / "empty_dir").mkdir()
+    (root / "a" / "empty_too").mkdir()
+    assert sha256_tree(root) == rglob_digest(root)
+    assert sha256_tree(tmp_path / "missing") == rglob_digest(tmp_path / "missing")
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
+        (root / "x").chmod(0)
+        try:
+            with pytest.raises(PermissionError):
+                sha256_tree(root)
+        finally:
+            (root / "x").chmod(0o755)
