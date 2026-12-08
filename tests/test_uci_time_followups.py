@@ -102,10 +102,10 @@ def test_the_at_once_answer_uses_that_bound_for_its_eval(out, monkeypatch) -> No
     due: list[float] = []
     real = engine._clock_exhausted_move
 
-    def spy(board, searchmoves, answer_by_ms, go_received_at, **kw):
+    def spy(board, root, searchmoves, answer_by_ms, go_received_at, **kw):
         due.append(answer_by_ms)
         assert kw == {"min_eval_s": 0.0}  # a binding clock gets no movetime floor
-        return real(board, searchmoves, answer_by_ms, go_received_at, **kw)
+        return real(board, root, searchmoves, answer_by_ms, go_received_at, **kw)
 
     monkeypatch.setattr(engine, "_clock_exhausted_move", spy)
     try:
@@ -994,7 +994,7 @@ def test_an_at_once_eval_may_use_the_whole_deadline_not_only_its_share(
 
 
 _MATE_IN_ONE = "7k/6pp/8/8/8/8/8/R5K1 w - - 0 1"  # first legal g1h2; Ra8# on the board
-_QUEEN_ATTACKED = "r5k1/8/8/8/8/8/8/Q6K w - - 0 1"  # first legal h1h2 leaves the queen en prise
+_QUEEN_ATTACKED = "r5k1/8/8/8/8/8/8/Q6K w - - 0 1"  # first legal a1a2 (`Position` order) is not the net's a1a8
 _NET_EVAL_S = 0.015  # a net slower than the clock share, inside the movetime floor
 
 
@@ -1051,7 +1051,7 @@ def test_a_clock_answered_at_once_keeps_its_eval_share(timed_out, go) -> None:
         _dispatch_at_once(engine, _QUEEN_ATTACKED, go, 0.0)
         hit = timed_out.wait_bestmove_after(n0)
         assert hit is not None
-        assert hit[1].split()[1] == "h1h2"
+        assert hit[1].split()[1] == "a1a2"
         assert "source=first_legal" in timed_out.text()
     finally:
         engine.close()
@@ -1067,7 +1067,7 @@ def test_a_movetime_eval_slower_than_its_floor_falls_back_to_first_legal(timed_o
         _dispatch_at_once(engine, _QUEEN_ATTACKED, "go movetime 30", 0.0)
         hit = timed_out.wait_bestmove_after(n0)
         assert hit is not None
-        assert hit[1].split()[1] == "h1h2"
+        assert hit[1].split()[1] == "a1a2"
         assert "fresh root-eval fallback timed out after 30 ms" in timed_out.text()
         assert hit[0] - t0 < 0.3
     finally:

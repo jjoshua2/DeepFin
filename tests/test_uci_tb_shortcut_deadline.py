@@ -28,6 +28,7 @@ import chess.syzygy
 import pytest
 
 import chess_anti_engine.uci.engine as engine_module
+from chess_anti_engine.position import from_fen
 from chess_anti_engine.tb import _tb_ext as real_tb_ext
 from chess_anti_engine.uci import tb_root
 from chess_anti_engine.uci.engine import Engine, EngineOptions
@@ -1143,7 +1144,7 @@ def test_a_tree_answer_the_screen_refutes_gives_way(capture, held, monkeypatch) 
         _give_up(worker, _HANG)
         monkeypatch.setattr(worker, "tree_root_bestmove", lambda *_a, **_k: "c1c3")
         monkeypatch.setattr(worker, "_root_policy_move", _rook_hanging_policy(board))
-        move, source = engine._unsearched_move(board, (), tb_timeout_s=0.0, live_tree=True, fresh_eval=None)
+        move, source = engine._unsearched_move(board, from_fen(board.fen()), (), tb_timeout_s=0.0, live_tree=True, fresh_eval=None)
         lines = capture.text().splitlines()
     finally:
         held.release.set()
@@ -1449,7 +1450,7 @@ def test_a_screen_that_has_shown_nothing_changes_no_answer_and_adds_no_wait(held
         monkeypatch.setattr(worker, "_root_policy_move", _rook_hanging_policy(board))
         worker._ensure_root_eval_cached(board, None)
         base_policy = worker.root_policy_bestmove(board)
-        base = engine._unsearched_move(board, (), tb_timeout_s=0.0, live_tree=True, fresh_eval=None)
+        base = engine._unsearched_move(board, from_fen(board.fen()), (), tb_timeout_s=0.0, live_tree=True, fresh_eval=None)
         monkeypatch.setattr(tb_screen.TbScreen, "_status", status)
         held.hold.set()
         screen = _give_up(worker, _HANG, wait=False)
@@ -1457,7 +1458,7 @@ def test_a_screen_that_has_shown_nothing_changes_no_answer_and_adds_no_wait(held
         assert worker._tb_screen is screen
         t0 = time.monotonic()
         policy = worker.root_policy_bestmove(board)
-        got = engine._unsearched_move(board, (), tb_timeout_s=0.0, live_tree=True, fresh_eval=None)
+        got = engine._unsearched_move(board, from_fen(board.fen()), (), tb_timeout_s=0.0, live_tree=True, fresh_eval=None)
         took = time.monotonic() - t0
         assert not screen.done.is_set()
     finally:
@@ -1586,7 +1587,7 @@ def test_without_a_cached_prior_the_screens_keeping_move_answers(capture, held) 
         held.hold.set()
         screen = _give_up(worker, _HANG)
         assert worker.root_policy_bestmove(board) is None  # no prior cached
-        move, source = engine._unsearched_move(board, (), tb_timeout_s=0.0, live_tree=True, fresh_eval=None)
+        move, source = engine._unsearched_move(board, from_fen(board.fen()), (), tb_timeout_s=0.0, live_tree=True, fresh_eval=None)
         lines = capture.text().splitlines()
     finally:
         held.release.set()
@@ -1619,9 +1620,9 @@ def test_a_fresh_eval_answer_the_screen_refutes_gives_way(capture, held) -> None
         held.hold.set()
         _refutations_only(worker)
         assert worker.root_policy_bestmove(board) is None  # no cached prior
-        refuted = engine._unsearched_move(board, (), tb_timeout_s=0.0, live_tree=True,
+        refuted = engine._unsearched_move(board, from_fen(board.fen()), (), tb_timeout_s=0.0, live_tree=True,
                                           fresh_eval=lambda: "c1c3")
-        kept = engine._unsearched_move(board, (), tb_timeout_s=0.0, live_tree=True,
+        kept = engine._unsearched_move(board, from_fen(board.fen()), (), tb_timeout_s=0.0, live_tree=True,
                                        fresh_eval=lambda: "a1b2")
     finally:
         held.release.set()
@@ -1657,12 +1658,12 @@ def test_the_square_order_move_skips_a_refuted_move(capture, held) -> None:
     try:
         held.hold.set()
         _refutations_only(worker)
-        got = engine._unsearched_move(board, ("c1c3", "c1c8"), tb_timeout_s=0.0, live_tree=True,
+        got = engine._unsearched_move(board, from_fen(board.fen()), ("c1c3", "c1c8"), tb_timeout_s=0.0, live_tree=True,
                                       fresh_eval=None)
     finally:
         held.release.set()
         engine.close()
-    assert engine_module._legal_fallback_move(board, ("c1c3", "c1c8")) == "c1c3"  # today's answer
+    assert engine_module._legal_fallback_move(from_fen(board.fen()), ("c1c3", "c1c8")) == "c1c3"  # today's answer
     assert got == ("c1c8", "first_legal")
     assert any("source=first_legal move=c1c8" in n for n in _screen_notes(capture))
 
@@ -1680,9 +1681,9 @@ def test_when_every_allowed_move_is_refuted_the_answer_is_todays_and_noted(captu
     try:
         held.hold.set()
         _refutations_only(worker)
-        got = engine._unsearched_move(board, ("c1c3", "c1c4"), tb_timeout_s=0.0, live_tree=True,
+        got = engine._unsearched_move(board, from_fen(board.fen()), ("c1c3", "c1c4"), tb_timeout_s=0.0, live_tree=True,
                                       fresh_eval=lambda: "c1c4")
-        square = engine._unsearched_move(board, ("c1c3", "c1c4"), tb_timeout_s=0.0, live_tree=True,
+        square = engine._unsearched_move(board, from_fen(board.fen()), ("c1c3", "c1c4"), tb_timeout_s=0.0, live_tree=True,
                                          fresh_eval=None)
     finally:
         held.release.set()
@@ -1700,13 +1701,13 @@ def test_a_lost_root_is_not_screened_and_the_answer_is_todays(capture, held) -> 
     try:
         held.hold.set()
         screen = _give_up(worker, lost)
-        got = engine._unsearched_move(board, (), tb_timeout_s=0.0, live_tree=True, fresh_eval=None)
+        got = engine._unsearched_move(board, from_fen(board.fen()), (), tb_timeout_s=0.0, live_tree=True, fresh_eval=None)
     finally:
         held.release.set()
         engine.close()
     assert screen.root_status == -1
     assert (screen.keeping, screen.refuted) == ([], set())
-    assert got == (engine_module._legal_fallback_move(board, ()), "first_legal")
+    assert got == (engine_module._legal_fallback_move(from_fen(board.fen()), ()), "first_legal")
     assert any("root=-1" in n for n in _screen_notes(capture))
 
 
@@ -1721,7 +1722,7 @@ def test_an_exact_board_tier_answer_on_a_screened_root_is_noted(capture, held) -
         _give_up(worker, _HANG)
         held.release.set()
         assert _wait_for(lambda: not engine._tb_probe_pending())
-        move, source = engine._unsearched_move(board, (), tb_timeout_s=None, live_tree=True, fresh_eval=None)
+        move, source = engine._unsearched_move(board, from_fen(board.fen()), (), tb_timeout_s=None, live_tree=True, fresh_eval=None)
     finally:
         held.release.set()
         engine.close()
@@ -1816,7 +1817,7 @@ def test_a_declined_roots_prior_on_a_screened_root_is_noted(capture, held) -> No
     try:
         held.hold.set()
         _give_up(worker, _HANG)
-        engine._live_go = (board, ())
+        engine._live_go = engine_module._LiveGo(board, from_fen(_HANG), ())
         engine._report_declined_root(SearchResult(
             bestmove_uci="c1c8", ponder_uci=None, nodes=0, pv=("c1c8",), score_cp=0,
             root_declined="claimable_draw",
@@ -1840,10 +1841,10 @@ def test_an_unsearched_answer_asks_the_screen_once_not_once_per_legal_move() -> 
     engine = Engine(worker, options=EngineOptions())
     board = chess.Board()
     try:
-        got = engine._unsearched_move(board, (), tb_timeout_s=0.0, live_tree=True, fresh_eval=None)
+        got = engine._unsearched_move(board, from_fen(board.fen()), (), tb_timeout_s=0.0, live_tree=True, fresh_eval=None)
     finally:
         engine.close()
-    assert got == (engine_module._legal_fallback_move(board, ()), "first_legal")
+    assert got == (engine_module._legal_fallback_move(from_fen(board.fen()), ()), "first_legal")
     assert worker.tb_screen_refuted.call_count == 1
     assert worker.tb_screen_refutes.call_count == 0
 
@@ -1854,12 +1855,12 @@ def test_the_one_screen_query_still_steers_the_square_order_move() -> None:
     from tests.test_uci_time_forfeits import _mock_worker
 
     board = chess.Board()
-    first = engine_module._legal_fallback_move(board, ())
+    first = engine_module._legal_fallback_move(from_fen(board.fen()), ())
     worker = _mock_worker()
     worker.tb_screen_refuted.return_value = frozenset({first})
     engine = Engine(worker, options=EngineOptions())
     try:
-        move, source = engine._unsearched_move(board, (), tb_timeout_s=0.0, live_tree=True, fresh_eval=None)
+        move, source = engine._unsearched_move(board, from_fen(board.fen()), (), tb_timeout_s=0.0, live_tree=True, fresh_eval=None)
     finally:
         engine.close()
     assert source == "first_legal"
