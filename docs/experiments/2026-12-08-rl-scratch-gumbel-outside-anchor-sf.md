@@ -1,4 +1,4 @@
-# 2026-12-08: RL — scratch Gumbel nets vs Stockfish at a fixed setting, at 100 and 256 sims (the outside anchor; registered, **REPORTED ONLY**, no verdict rule; not launched)
+# 2026-12-08: RL — scratch Gumbel nets vs Stockfish at a fixed setting, at 100 and 256 sims (the outside anchor; registered, **REPORTED ONLY**, no verdict rule; not launched; review fixes of 2026-12-08 applied before any game: B must be reliably stronger, saturation pre-stated)
 
 The scratch loop's nets have only ever been measured against each other. This record adds one independent opponent:
 **Stockfish at a fixed setting**, chosen by a pre-registered calibration step and then frozen. Every listed banked net
@@ -19,8 +19,7 @@ Method precedent: [G1 vs BT4](2026-12-03-g1-vs-bt4-independent-reference.md), wh
 
 ## What is known when this is written
 
-Read from the bank `~/chess-artifacts/operations/rl-scratch-gumbel-20261206/` (`arms.log`, the `run_*` arena
-records). Direct matches between nets in this record's set, at their playing weights:
+Read from the bank `rl-scratch-gumbel-20261206` (`arms.log`, the `run_*` arena records). Direct matches between nets in this record's set, at their playing weights:
 
 | pair | 100 sims | 256 sims |
 |---|---|---|
@@ -117,10 +116,19 @@ strength at fixed nodes (`UCI_LimitStrength=false`):
 
 1. **FAILED** if every rung scores < 0.20 (all too strong) or every rung scores > 0.80 (all too weak). No main cell is
    played (runner exit 13); a record amendment changes the ladder.
-2. **Setting A** = the rung whose score is nearest 0.5; a tie goes to the stronger rung.
-3. **Setting B** = the first rung after A, in ladder order, whose score is **strictly below** A's. This is "one step
-   stronger" as measured, so a local inversion (for example `e1900` against `n1`) cannot make B weaker. If there is
-   none, B is absent and only A is played.
+2. **Setting A** = a rung near 50 %: the rung whose calibration score is nearest 0.5; a tie goes to the stronger rung.
+3. **Setting B** = the first rung after A, in ladder order, whose score is **at most A's score − 0.10**. B is therefore
+   reliably stronger as measured, not merely one game worse on 40 games, and a local inversion (for example `e1900`
+   against `n1`) cannot make B weaker. If no rung qualifies, B is absent and only A is played.
+4. **There is deliberately no setting weaker than A**, and no rung is added after the calibration.
+
+(Rule change of 2026-12-08, decided by the coordinator before any game, on review of this record: B was "the first
+stronger rung scoring strictly below A".)
+
+**Resolution.** Twenty pairs resolve a calibration score to roughly ±0.13–0.15, so "nearest 0.5" can land on either
+of two adjacent rungs, and A's measured calibration score carries that uncertainty. That is adequate for its purpose,
+keeping V16 away from saturation. The calibration openings are disjoint from the main ones, so the choice does not
+bias the main cells.
 
 Scores count a game unresolved at the ply cap as a draw. The result is written once to `run_anchor/calibration.json`
 and frozen for every net and both depths.
@@ -163,7 +171,11 @@ Every net plays the same openings, so differences between nets are paired by ope
 - **Differences between nets** use the same rung and sims, and a delta-method SE. They are **paired by opening**
   (per-pair Elo influences, so the opening covariance counts) when both cells cover the same pairs. Otherwise the
   cells are treated as independent, which is conservative when the correlation is positive.
-- A cell scoring ≤ 0.05 or ≥ 0.95 is flagged saturated and enters no difference; the other setting is read instead.
+- **Saturation (pre-stated).** A cell scoring **below 0.10 or above 0.90** is SATURATED. It is reported as its score
+  and a one-sided bound (the informative end of its 95 % interval: Elo ≥ the lower end when high, ≤ the upper end
+  when low), **not as an Elo**, and it enters no difference, gap or depth gain. A pair is read at the other setting
+  where both of its cells are unsaturated there. A pair with a saturated cell at **every** setting played is reported
+  as **UNREAD**. No rung is added afterwards, and there is no setting weaker than A.
 
 ### Precision (approximate, near 50 %)
 
@@ -177,19 +189,17 @@ Every net plays the same openings, so differences between nets are paired by ope
 **Prerequisites**:
 1. Merge #1865 and this record's PR.
 2. Create the frozen pin at #1865's **merge commit** `<M>` and build its extensions for the production venv (the
-   readiness check prints these exact lines with `<M>` filled in):
+   readiness check prints the exact commands with `<M>` filled in).
+
+   That is a detached worktree at `<M>`, named `scratch-anchor-pin-<first 9 characters of M>` in the worktrees
+   directory, with its extensions built by `scripts/build_production_extensions.py` under the production venv.
+
+**GPU order**: after the current chain, and **before the VA extension**.
+
+**Then**, bank directory as working directory:
 
 ```bash
-git -C <any main worktree> fetch origin
-git -C <any main worktree> worktree add --detach ~/projects/chess-worktrees/scratch-anchor-pin-<M:0:9> <M>
-(cd ~/projects/chess-worktrees/scratch-anchor-pin-<M:0:9> && PYTHONPATH=. ~/projects/chess/.venv/bin/python scripts/build_production_extensions.py)
-```
-
-**Then** (bank directory, after the current chain):
-
-```bash
-B=~/chess-artifacts/operations/rl-scratch-gumbel-20261206
-(env -u CUDA_VISIBLE_DEVICES taskset -c 0-31 setsid nohup $B/run_anchor.sh >> $B/launch_anchor.out 2>&1 < /dev/null &)
+(env -u CUDA_VISIBLE_DEVICES taskset -c 0-31 setsid nohup ./run_anchor.sh >> launch_anchor.out 2>&1 < /dev/null &)
 ```
 
 `run_anchor.sh` freezes **PIN = #1865's merge commit**, read from GitHub at its first start into `run_anchor/PIN`.
@@ -211,9 +221,9 @@ Resume = run the same command.
 
 | file | sha256 | role |
 |---|---|---|
-| `run_anchor.sh` | `0d7265064111…` | driver: calibration → frozen settings → main cells → report |
-| `check_anchor_ready.sh` | `d969695d0f91…` | readiness, run before every cell |
-| `anchor_rule.py` | `81d5af3c38df…` | standard library only: nets, ladder, openings, plans, selection rule, cell validity, report |
+| `run_anchor.sh` | `31b9b8ec26d6…` | driver: calibration → frozen settings → main cells → report |
+| `check_anchor_ready.sh` | `4f728765f5a7…` | readiness, run before every cell |
+| `anchor_rule.py` | `e0eb86a78bb0…` | standard library only: nets, ladder, openings, plans, selection rule, cell validity, report |
 
 `check_anchor_ready.sh` checks `anchor_rule.py`'s full hash. It refuses (exit 1, and the driver stops with exit 3):
 - if STOP_ALL exists;
@@ -245,7 +255,16 @@ Resume = run the same command.
 
 ### Resume without survivorship bias
 
-A cell is the unit of resume, and its four match files are write-once. `DONE` is written only after
+A cell is the unit of resume, and its four match files are write-once:
+- `games_<cell>.jsonl`, one row per game: cell label, pair id, half, opening id, our colour, opening root FEN and
+  opening moves, the game's moves, plies, result, termination, our score, sims, the node setting, and Stockfish's
+  realised nodes per move;
+- `<cell>.pgn`, every game;
+- `settings_<cell>.json`: the net path and sha256, the realised search record, temperature, seed and RNG, Syzygy
+  path, the Stockfish command, binary sha256, options, `go` line, `id` lines and tablebase lines, the openings file,
+  sha256, pair range and ids, draw rule, ply cap and the commit;
+- `summary_<cell>.json`, written last: W/D/L, unresolved count, terminations and timings.
+ `DONE` is written only after
 `anchor_rule.py check` passes. That check requires:
 - every pair of the chunk exactly once per colour;
 - the net sha and sims;
@@ -262,7 +281,7 @@ its finished games alone. Nothing is deleted.
 
 `run_anchor/report.txt` and `report.json`, with the summary also logged to `arms.log`, report:
 1. **Each net's score and Elo against each frozen setting at 100 and at 256 sims**, with pentanomial, W/D/L and
-   unresolved-as-draw counts, and a saturation flag.
+   unresolved-as-draw counts. A saturated cell gets a score and a one-sided bound instead of an Elo.
 2. **Differences between nets through the common opponent** for V21−V16, VA21−V16, S19−S16, K19−K14, V21−K14,
    S19−K19, S19−K14, V16−K11, S16−K11, K14−K11, VA21−V21 and V21−S19, at each depth. Each is printed beside every
    banked direct match between the same two nets (pooled blocks).
@@ -276,20 +295,31 @@ its finished games alone. Nothing is deleted.
 Read at setting A, or at B where A is saturated, for V21 − V16:
 - **"The depth gap is also seen against the outside opponent"**: the anchor's depth-gap statistic for V21 − V16 has
   LB95 > 0, so the gain at 256 sims is smaller than at 100 against Stockfish too.
-- **"Not seen"**: the anchor's gap statistic's interval includes 0 **and** the anchor's V21 − V16 at 256 sims has
-  LB95 above the direct +29.2. Against Stockfish, the 256-sim gain is clearly larger than self-play read it. The
-  self-play ruler then under-reads at 256 sims or over-reads at 100.
+- **"Not seen"**: the anchor's gap statistic's interval includes 0 **and** the anchor's V21 − V16 interval at 256
+  sims lies entirely above the direct reading's interval [+7.0, +51.6] (its LB95 > +51.6). Against Stockfish, the
+  256-sim gain is then clearly larger than self-play read it, and the self-play ruler under-reads at 256 sims or
+  over-reads at 100.
 - **"Inverted"**: the anchor's V21 − V16 has UB95 < 0 at either depth.
 - Anything else: **not resolved by this sample**.
+
+**What "not resolved" will look like.** At the stated ±50–65 on the gap statistic, a true anchor gap equal to the
+direct one (about +128) would be resolved with room to spare, and a true gap of zero would read roughly [−60, +60].
+A true gap of about +40 to +70 is the case that reads "not resolved". That reading must not later be taken as "not
+seen".
 
 The same reading applies to any other pair:
 - a difference through the anchor with LB95 > 0 means "the gain holds against Stockfish";
 - UB95 < 0 means "it inverts";
-- a direct match outside the anchor's interval means "the two rulers disagree on that pair".
+- "the two rulers disagree on that pair" requires the anchor's interval and the direct match's interval **not to
+  overlap**. Some disagreement is expected, because the two are different quantities (see Not claimed).
 
 ### Not claimed
 
 - Elo against a fixed-node Stockfish is not an absolute rating. Ratios of node counts are not Elo differences.
+- **A difference between two nets through a common opponent is a different quantity from their direct-match Elo.**
+  The two nets' scores against Stockfish sit in different score regions than their head-to-head score, and Elo
+  differences are not transitive across opponents of a different kind. Agreement in sign and rough size is the most
+  that is expected; the guide compares intervals, never points.
 - The anchor measures the **agent** (net plus search at N sims), not the net alone.
 - A single opponent family can share blind spots with nothing else. Stockfish is code-independent of these nets and
   is not a teacher of the scratch loop: no Stockfish target is used anywhere in it.
@@ -309,7 +339,7 @@ The same reading applies to any other pair:
 ## Recovery
 
 Nothing needs recovering. The run reads banked weights and writes only under `run_anchor/` and its log lines.
-- `touch $B/STOP_ALL` stops it before the next cell.
+- `touch STOP_ALL` in the bank stops it before the next cell.
 - A killed match leaves a cell without `DONE`; the next start moves it aside and replays it whole.
 - A calibration FAILED stops before any main cell (exit 13). The fix is a record amendment that changes the ladder in
   `anchor_rule.py` (a new registered sha; any new rung gets a new name), then a relaunch. Finished calibration cells of
@@ -337,14 +367,19 @@ takes the real arguments and writes the same four write-once files with syntheti
     whole (40 fresh rows);
   - the same happened for a main `c1` cell killed after 100 of 200 games;
   - every other cell was skipped on its `DONE`.
-- **Selection rule on synthetic scores**, each case giving the expected A and B:
+- **Selection rule on synthetic scores**, re-run after the rule change, each case giving the expected A and B:
   - normal;
   - tie (goes to the stronger rung);
   - non-monotone (B skips a rung that scored higher than A);
-  - A at the top rung (B absent);
+  - the next rung only one game worse (−0.025) and a later rung 0.10 below A (B = that later rung);
+  - a rung exactly 0.10 below A (qualifies);
+  - A at the top rung, and no stronger rung 0.10 below A (B absent both times);
   - all too strong (FAILED, exit 3);
   - all too weak (FAILED);
   - missing rungs (FAILED).
+
+  A full dry run of the re-stamped bank files completed all 50 cells. On the synthetic cells, a cell below 0.10 was
+  reported as a score with a one-sided bound, and with B removed, the pairs saturated at A were reported UNREAD.
 - **Validity check**: an untouched cell passed. Rejected:
   - `c_scale` 0.1 in the banked search, SyzygyPath dropped and no tablebase line (three INVALID lines);
   - one game row deleted (INVALID: pair incomplete).
@@ -360,5 +395,5 @@ takes the real arguments and writes the same four write-once files with syntheti
 
 ## Readout
 
-Not run. The coordinator queues it after the current chain. The readout will be recorded here in the same session as
+Not run. The coordinator queues it after the current chain and before the VA extension. The readout will be recorded here in the same session as
 it is read, as reported numbers set against the interpretation guide above.
