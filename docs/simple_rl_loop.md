@@ -587,21 +587,32 @@ granularity from its verified shards:
   record's `resumes`, list per attempt: the kept and replayed opening ids, the
   replayed dole indices and `replayed_share`, kept games, shards and rows, and
   the discarded files. When a file under a commit record or done.json did not
-  verify, the attempt's record has `damage` naming the file and why, a WARNING
-  names it before any process starts, and the manifest's `resume_damage` lists
-  it per process. Damage a resume cannot replay (an unparsable `plan.json`,
-  `resumes.json` or `drained.json`, or a complete journal line that does not
-  parse) is refused, naming the file and the command that works, before any
-  process starts: the collect stage with `--redo`, run by the same interpreter
-  and script (a `run` is turned into generation N's collect stage with the
-  run's own flags). For a corrupt journal the message also offers the cheaper
+  verify (or is missing), the attempt's record has `damage` naming the file and
+  why, a WARNING names it before any process starts, and the manifest's
+  `resume_damage` lists it per process. The committed shards past the verified
+  prefix, with the process's original games.jsonl, are set aside (never
+  deleted) in `gen_NNNN/collect.discarded_<UTC>[-N]/` (an `aside.json` inside
+  gives the reason), named by the resume record's `discarded_to`. A file that
+  exists but cannot be read (permissions, an I/O error) is NOT damage: the
+  collect refuses before any process starts, naming the file and the errno,
+  with nothing moved, deleted or replayed. Damage a resume cannot replay (an
+  unparsable `plan.json`, `moved_aside.json`, `resumes.json` or `drained.json`,
+  or a complete journal line that does not parse) is refused, naming the file
+  and the command that works, before any process starts: the collect stage
+  with `--redo`, run by the same interpreter and script after a `cd` to the
+  original working directory (so relative paths name the same files; a `run`
+  is turned into generation N's collect stage with the run's own flags). The
+  launch environment (e.g. `CUDA_VISIBLE_DEVICES`) is not carried: re-apply
+  it. For a corrupt journal the message also offers the cheaper
   remedy: remove the journal and that process's in-flight games replay from
   their openings. `--redo` moves the attempt aside, never deleting it, to
   `gen_NNNN/collect.damaged_<UTC>[-N]/`, records that in the new attempt's
   `moved_aside.json` and the sealed manifest's `moved_aside`, and collects the
-  generation whole. A move whose record a crash lost is still listed at the
-  seal (the seal lists every `collect.damaged_*` / `collect.replaced_*` sibling
-  the record lacks). `stats.json` has `procs_game_resumed` and
+  generation whole. An earlier record that does not parse is recorded as
+  `earlier_record_unreadable`, never a reason to leave the attempt in place.
+  The seal's `moved_aside` lists every aside sibling (`collect.damaged_*`,
+  `replaced_*`, `discarded_*`, `refused_*`); one whose record a crash lost is
+  listed as `unrecorded`. `stats.json` has `procs_game_resumed` and
   `timing_independent: false`; games/h counts only the games played in this
   attempt.
 - A resumed collect that kept games is still not digest-identical to an unkilled
@@ -650,10 +661,22 @@ nothing is moved or deleted; `collect --generation G --redo` moves it aside to
 `gen_NNNN/collect.replaced_<UTC>[-N]/`, records the move (`moved_aside`, as
 above) and collects the generation whole. `--redo` of a SEALED collect does the
 same: its `manifest.json` is renamed `manifest.unsealed.json` (not deleted) and
-the whole collect, manifest included, is moved aside. **`--redo` of a collect
-never removes game data on any path**: a damaged attempt, an attempt with a
-changed plan and a sealed collect are each moved aside whole and recorded.
-Disk space is the operator's to reclaim.
+the whole collect, manifest included, is moved aside (until it is, renaming
+`manifest.unsealed.json` back restores the sealed collect). A collect refused at
+the seal for buffer-full flushes sets its process output aside in
+`collect.refused_<UTC>/`. **The collect path never deletes committed game
+data**: a damaged attempt, an attempt with a changed plan, a sealed collect
+being redone, committed shards a resume cannot keep and a refused attempt are
+each set aside whole and recorded. What it still deletes is not committed game
+data: a kill's uncommitted leftovers (torn stores, orphan meta files,
+games.jsonl lines past the commit records -- those games are replayed through
+the journal), hard links it rebuilds from `procs/` (the merged `shards/`, and
+`procs/` itself once the manifest seals the same inodes), and records the
+manifest or a rebuilt file supersedes (done.json, drained.json, plan.json,
+moved_aside.json, markers, temporary files). **Disk:** each redo or set-aside
+keeps one full copy of what it moved (at production shape about 6 × 31 MB of
+shards plus games.jsonl per attempt). Nothing reclaims it, by design: deleting
+it is the owner's call.
 
 Process hygiene: children are spawned (never forked). Each child arms a
 parent-death signal against the driver, so a SIGKILL or SIGTERM of the driver

@@ -78,6 +78,7 @@ DAMAGE: dict[str, tuple[Callable[[Path], None], str]] = {
     "chunk_truncated": (lambda s: _half(_chunk(_store(s))), "shard_00001.zarr"),
     "chunk_zero_label": (lambda s: _zero(_chunk(_store(s), "wdl_target")), "shard_00001.zarr"),
     "every_file_zero": (lambda s: _every_file_zero(_store(s)), "shard_00001.meta.npz"),
+    "meta_missing": (lambda s: _meta(s).unlink(), "shard_00001.meta.npz"),  # a genuinely missing file
 }
 
 
@@ -126,6 +127,15 @@ def _resume_and_check(tmp_path: Path, plain: Path, capsys: pytest.CaptureFixture
     assert name in rec["damage"]
     manifest = json.loads((gen / "manifest.json").read_text())
     assert name in manifest["resume_damage"]["0"][-1]
+    # The committed shards past the verified prefix and the original games.jsonl are set aside, not deleted.
+    aside = [m for m in manifest["moved_aside"] if m["moved_to"].startswith("collect.discarded_")]
+    assert len(aside) == 1
+    assert name in aside[0]["reason"]
+    assert rec["discarded_to"] == aside[0]["moved_to"]
+    kept = gen.with_name(aside[0]["moved_to"])
+    assert (kept / "shards" / f"shard_{_DAMAGED_SHARD + 1:05d}.commit.json").is_file()
+    assert (kept / "shards" / f"shard_{_DAMAGED_SHARD + 1:05d}.zarr").is_dir()
+    assert (kept / "games.jsonl").stat().st_size > 0
     return stats
 
 
@@ -140,7 +150,8 @@ def test_a_damaged_file_under_a_finished_process_is_replayed_not_kept(
     _resume_and_check(tmp_path, plain, capsys, name)
 
 
-@pytest.mark.parametrize("kind", ["commit_zero", "meta_zero", "zgroup_zero", "chunk_zero", "every_file_zero"])
+@pytest.mark.parametrize("kind", ["commit_zero", "meta_zero", "zgroup_zero", "chunk_zero", "every_file_zero",
+                                  "meta_missing"])
 def test_a_damaged_file_in_a_killed_process_prefix_ends_it(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], plain: Path,
         kind: str) -> None:
@@ -170,7 +181,8 @@ def test_a_damaged_done_record_is_replayed_from_the_verified_shards(
 def _damage_unreplayable(victim: str, proc: Path) -> Path:
     gen = proc.parent.parent
     path = {"resumes": proc / collect_mod.RESUMES, "drained": proc / collect_mod.DRAINED,
-            "journal": proc / collect_mod.JOURNAL, "plan": gen / collect_mod.PLAN}[victim]
+            "journal": proc / collect_mod.JOURNAL, "plan": gen / collect_mod.PLAN,
+            "moved_aside": gen / collect_mod.MOVED_ASIDE}[victim]
     if victim == "journal":
         path.write_text('[{"i": 0, "p": 0}]\n' + "\0" * 40 + "\n")  # a complete line of NULs (a hang's hole)
     else:
@@ -178,7 +190,7 @@ def _damage_unreplayable(victim: str, proc: Path) -> Path:
     return path
 
 
-@pytest.mark.parametrize("victim", ["resumes", "drained", "journal", "plan"])
+@pytest.mark.parametrize("victim", ["resumes", "drained", "journal", "plan", "moved_aside"])
 def test_damage_a_resume_cannot_replay_is_refused_and_the_named_command_collects_it_whole(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, victim: str) -> None:
     """End to end through the loop's CLI: a run killed inside its first collect; one file a resume cannot replay
@@ -213,8 +225,11 @@ def test_damage_a_resume_cannot_replay_is_refused_and_the_named_command_collects
     assert (proc / "games.jsonl").read_bytes() == games_before  # nothing moved or deleted by the refusal
     if victim == "journal":  # the cheaper remedy is offered beside --redo
         assert "removing journal.jsonl makes a resume replay them from their openings" in message
+    assert "CUDA_VISIBLE_DEVICES" in message  # the launch environment is not carried: re-apply it
     command = message.split("run: ", 1)[1]
     tokens = shlex.split(command)
+    assert tokens[:3] == ["cd", str(Path.cwd()), "&&"]  # the original working directory
+    tokens = tokens[3:]
     assert tokens[:2] == [sys.executable, str(Path(simple_rl_loop.__file__).resolve())]  # this venv, this checkout
     assert tokens[2] == "collect"
     assert tokens[-1] == "--redo"
@@ -230,6 +245,8 @@ def test_damage_a_resume_cannot_replay_is_refused_and_the_named_command_collects
     assert (aside / path.relative_to(gen)).exists()
     assert not (gen / collect_mod.MOVED_ASIDE).exists()  # sealed: the record lives in the manifest
     assert "moved the attempt aside" in out
+    if victim == "moved_aside":  # the unreadable earlier record is recorded, not a reason to stay in place
+        assert manifest["moved_aside"][0]["earlier_record_unreadable"] == collect_mod.MOVED_ASIDE
 
 
 def _run_as_printed(command: str, tmp_path: Path) -> str:
@@ -419,7 +436,10 @@ def test_a_finished_process_whose_games_file_is_gone_is_replayed(
     assert "games.jsonl" in warning[0]
     _same_games(gen, plain)
     assert stats["procs"][0]["resumes"][-1]["kept_shards"] == 0  # no commit record verifies without its games
-    assert "games.jsonl" in json.loads((gen / "manifest.json").read_text())["resume_damage"]["0"][-1]
+    manifest = json.loads((gen / "manifest.json").read_text())
+    assert "games.jsonl" in manifest["resume_damage"]["0"][-1]
+    [aside] = [m["moved_to"] for m in manifest["moved_aside"] if m["moved_to"].startswith("collect.discarded_")]
+    assert (gen.with_name(aside) / "shards" / "shard_00000.commit.json").is_file()  # every committed shard kept
 
 
 @pytest.mark.parametrize("attempt", ["healthy", "games_missing"])
@@ -550,6 +570,9 @@ def test_the_redo_command_of_a_run_is_its_collect_stage_for_that_generation() ->
         assert (redo.command, redo.generation, redo.redo) == ("collect", 7, True)
         same = {k: v for k, v in vars(ran).items() if k not in ("command", "generations", "allow_busy_gpu")}
         assert {k: getattr(redo, k) for k in same} == same
+    command = simple_rl_loop.collect_redo_command(variants[0], 7, "/launch dir")
+    assert command is not None
+    assert shlex.split(command)[:4] == ["cd", "/launch dir", "&&", sys.executable]  # relative paths stay valid
     collect = ["collect", *head[1:], *tail, "--generation", "3"]
     for argv in (collect, [*collect, "--redo"]):
         command = simple_rl_loop.collect_redo_command(argv, 3)
@@ -557,11 +580,114 @@ def test_the_redo_command_of_a_run_is_its_collect_stage_for_that_generation() ->
         assert shlex.split(command)[2:] == [*collect, "--redo"]  # kept verbatim, --redo once
 
 
+def _stat_tree(root: Path) -> dict[str, tuple[bool, int, int, int]]:
+    """Every path under ``root`` with (is dir, size, mtime, inode): readable without reading a mode-000 file."""
+    return {str(p.relative_to(root)): (p.is_dir(), (st := p.stat()).st_size, st.st_mtime_ns, st.st_ino)
+            for p in sorted(root.rglob("*"))}
+
+
 @pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root reads a mode-000 file")
-def test_an_unreadable_shard_file_is_damage_not_a_crash(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], plain: Path) -> None:
+@pytest.mark.parametrize("victim", ["games", "chunk"])
+def test_an_unreadable_file_refuses_with_nothing_touched(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, victim: str) -> None:
+    """A file that exists but cannot be read says nothing about its bytes: not damage. The resume refuses,
+    naming the file and the errno, before anything is moved, deleted or replayed (round-3 review: treating it
+    as damage discarded six intact shards)."""
     proc = _killed(tmp_path, monkeypatch, finished=True)
-    _chunk(_store(proc / "shards")).chmod(0)
-    capsys.readouterr()
-    stats = _resume_and_check(tmp_path, plain, capsys, "shard_00001.zarr")
-    assert "unreadable" in stats["procs"][0]["resumes"][-1]["damage"]
+    path = proc / "games.jsonl" if victim == "games" else _chunk(_store(proc / "shards"))
+    path.chmod(0)
+    before = _stat_tree(tmp_path / "r")
+    try:
+        with pytest.raises(collect_mod.CollectUnreadable) as refused:
+            _collect(tmp_path, "r")
+        assert _stat_tree(tmp_path / "r") == before
+    finally:
+        path.chmod(0o644)
+    assert str(path) in str(refused.value)
+    assert "EACCES" in str(refused.value)
+
+
+def test_an_io_error_refuses_with_nothing_touched(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import errno
+
+    proc = _killed(tmp_path, monkeypatch, finished=True)
+    store = _store(proc / "shards")
+    real = collect_mod.sha256_tree
+
+    def eio(path: Path, *a: Any, **k: Any) -> Any:
+        if Path(path) == store:
+            raise OSError(errno.EIO, "Input/output error", str(store / "x" / "0.0"))
+        return real(path, *a, **k)
+
+    monkeypatch.setattr(collect_mod, "sha256_tree", eio)
+    before = _stat_tree(tmp_path / "r")
+    with pytest.raises(collect_mod.CollectUnreadable) as refused:
+        _collect(tmp_path, "r")
+    assert _stat_tree(tmp_path / "r") == before
+    assert "shard_00001.zarr" in str(refused.value)
+    assert "EIO" in str(refused.value)
+
+
+def test_an_unreadable_earlier_record_does_not_block_the_move(tmp_path: Path) -> None:
+    for name in (collect_mod.UNSEALED_MANIFEST, collect_mod.MOVED_ASIDE):
+        gen = tmp_path / name / "collect"
+        gen.mkdir(parents=True)
+        (gen / name).write_bytes(b"")
+        (gen / "games.jsonl").write_text("{}\n")
+        record = collect_mod._move_aside(gen, "why", "replaced")["moved_aside"]
+        assert not gen.exists()
+        assert record[0]["earlier_record_unreadable"] == name
+        aside = gen.with_name(record[-1]["moved_to"])
+        assert (aside / name).read_bytes() == b""  # kept as it was
+        assert (aside / "games.jsonl").read_text() == "{}\n"
+
+
+def test_a_collect_refused_for_buffer_full_flushes_sets_its_output_aside(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import itertools
+
+    from chess_anti_engine.mcts import gumbel_c
+
+    monkeypatch.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
+    calls = itertools.count()
+    monkeypatch.setattr(gumbel_c, "buffer_full_flushes", lambda: 3 * next(calls))  # 3 during the play
+    with pytest.raises(RuntimeError, match="buffer-full") as refused:
+        _collect(tmp_path, "b")
+    gen = tmp_path / "b" / "gen_0001" / "collect"
+    [aside] = sorted(gen.parent.glob("collect.refused_*"))
+    assert aside.name in str(refused.value)
+    assert not (gen / "procs").exists()
+    assert (aside / "procs" / "00" / "games.jsonl").stat().st_size > 0  # set aside, not deleted
+    assert len(list((aside / "procs" / "00" / "shards").glob("shard_*.commit.json"))) > 0
+    monkeypatch.setattr(gumbel_c, "buffer_full_flushes", lambda: 0)  # the cap fixed: the rerun seals
+    _, gen = _collect(tmp_path, "b")
+    moved = json.loads((gen / "manifest.json").read_text())["moved_aside"]
+    assert [m["moved_to"] for m in moved] == [aside.name]
+    assert "buffer-full" in moved[0]["reason"]
+
+
+def test_the_printed_command_with_relative_paths_redoes_the_original_run(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A run launched with relative paths; its printed redo command, run from another directory, must seal the
+    ORIGINAL run (round-3 review: without the cd it sealed a brand-new run where it was pasted)."""
+    from scripts import simple_rl_loop
+    from tests.test_simple_rl_resume import _argv, _setup
+
+    _setup(tmp_path, monkeypatch)
+    launch = tmp_path / "launch"
+    launch.mkdir()
+    monkeypatch.chdir(launch)
+    argv = _argv(Path("run"), Path("../openings"), Path("../tiny.json"))
+    argv[argv.index("--generations") + 1] = "1"
+    with monkeypatch.context() as mp:
+        KILLS["before_done"](mp)
+        with pytest.raises(Killed):
+            simple_rl_loop.main(argv)
+    gen = launch / "run" / "gen_0001" / "collect"
+    _damage_unreplayable("plan", gen / "procs" / "00")
+    with pytest.raises(SystemExit) as refused:
+        simple_rl_loop.main(argv)
+    command = str(refused.value).split("run: ", 1)[1]
+    _run_as_printed(command, tmp_path)  # from tmp_path/elsewhere
+    assert (gen / "manifest.json").is_file()  # the original run is the one sealed
+    assert not (tmp_path / "elsewhere" / "run").exists()  # and nothing was made where it was pasted

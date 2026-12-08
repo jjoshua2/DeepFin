@@ -317,9 +317,10 @@ def _run_only_flag(token: str) -> bool:
     return len(name) > 2 and name.startswith("--") and any(f.startswith(name) for f in _RUN_ONLY_FLAGS)
 
 
-def collect_redo_command(argv: list[str] | None, g: int) -> str | None:
+def collect_redo_command(argv: list[str] | None, g: int, cwd: str | None = None) -> str | None:
     """The collect-stage command that redoes generation ``g``'s collect with this invocation's own flags, run
-    by this interpreter and this script (so it runs as printed, from any directory): a ``collect`` command
+    by this interpreter and this script from this invocation's working directory ``cwd`` (``cd`` first, so
+    relative path flags name the same files from wherever it is pasted): a ``collect`` command
     with ``--redo`` added, or a ``run`` command turned into generation ``g``'s collect stage (``--generations``
     and the run-only ``--allow-busy-gpu`` dropped, abbreviated or not). None when the argv is unknown."""
     if not argv or not ({"run", "collect"} & set(argv)):
@@ -341,7 +342,8 @@ def collect_redo_command(argv: list[str] | None, g: int) -> str | None:
         tokens = [*out, "--generation", str(int(g))]
     if "--redo" not in tokens:
         tokens.append("--redo")
-    return shlex.join([sys.executable, str(Path(__file__).resolve()), *tokens])
+    command = shlex.join([sys.executable, str(Path(__file__).resolve()), *tokens])
+    return f"cd {shlex.quote(cwd)} && {command}" if cwd else command
 
 
 def do_collect(a: argparse.Namespace, run_dir: Path, g: int) -> None:
@@ -363,7 +365,8 @@ def do_collect(a: argparse.Namespace, run_dir: Path, g: int) -> None:
                                    train_jsonl=Path(a.openings_dir) / "train.jsonl", settings=collect_settings(a),
                                    pause_markers=tuple(Path(m) for m in (a.pause_marker or ())),
                                    redo=bool(getattr(a, "redo", False)),
-                                   redo_command=collect_redo_command(getattr(a, "argv", None), g))
+                                   redo_command=collect_redo_command(getattr(a, "argv", None), g,
+                                                                     getattr(a, "cwd", None)))
     except CollectUnreplayable as exc:
         raise SystemExit(str(exc)) from exc
     except CollectDrained as exc:
@@ -433,8 +436,10 @@ RUN_CONFIG_EXEMPT = frozenset({
     # (tests/test_simple_rl_packed_rows_e2e.py), so it may be switched on mid-run -- the out-of-memory recovery.
     # Each phase records what it realised (summary `window_packed`, `window_train_bytes`).
     "pack_window_rows",
-    # The invocation's own argv (set by main, not a flag): it only names the redo command in a collect refusal.
+    # The invocation's own argv and working directory (set by main, not flags): they only name the redo
+    # command in a collect refusal.
     "argv",
+    "cwd",
 })
 
 
@@ -1170,6 +1175,7 @@ def cmd_union(a: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     a = parser().parse_args(argv)
     a.argv = list(sys.argv[1:] if argv is None else argv)  # names the exact redo command in a collect refusal
+    a.cwd = os.getcwd()  # ... and the directory its relative paths are relative to (nothing chdirs before this)
     if hasattr(a, "collect_procs"):
         a.collect_procs, a.concurrency = resolve_collect_shape(a)
     if getattr(a, "threads", 0):
