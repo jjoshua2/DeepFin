@@ -208,12 +208,18 @@ It refuses to run anywhere else. Exit codes:
 | code | meaning |
 |---|---|
 | 0 | done, or STOP_ALL |
-| 1 | a match failed |
+| 1 | a match failed, or the report failed |
 | 3 | not ready |
-| 8 | GPU not idle |
+| 8 | GPU not idle: the gate before a cell gave up, or the match's own gate refused through all 20 retries |
 | 9 | refused input |
 | 12 | INVALID cell |
-| 13 | calibration FAILED |
+| 13 | calibration FAILED (the registered rule's verdict) |
+| 14 | the calibration selection itself errored (for example an unreadable calibration cell); not a calibration result |
+
+`run_anchor.sh` was amended before any game, on review, so that this table is what it does. Before the amendment, an
+exhausted match gate exited 1, and a selection error was reported as calibration FAILED (13). Both new paths passed a
+dry run: a stand-in match refusing with rc 8 was retried 20 times and then exited 8, and a calibration cell with a
+missing game row exited 14 with no `calibration.json` written.
 
 Resume = run the same command.
 
@@ -221,7 +227,7 @@ Resume = run the same command.
 
 | file | sha256 | role |
 |---|---|---|
-| `run_anchor.sh` | `31b9b8ec26d6…` | driver: calibration → frozen settings → main cells → report |
+| `run_anchor.sh` | `7b15e72d7135…` | driver: calibration → frozen settings → main cells → report |
 | `check_anchor_ready.sh` | `4f728765f5a7…` | readiness, run before every cell |
 | `anchor_rule.py` | `e0eb86a78bb0…` | standard library only: nets, ladder, openings, plans, selection rule, cell validity, report |
 
@@ -235,6 +241,9 @@ Resume = run the same command.
 - if any net's sealed sha differs;
 - if the Stockfish binary, the EVAL source or the reference arena record differs;
 - if a Syzygy directory is missing.
+
+The readiness check cannot see a stray Python job started outside a bank script; the GPU gate before every cell
+covers that case.
 
 ### GPU and CPU discipline
 
