@@ -96,6 +96,23 @@ the two arms' extension words comparable. The match cannot resolve a real gain u
 about 34 over the block). Such a gain reads PLATEAU or NOT RESOLVED. The two clauses cannot both hold (they would need
 an interval narrower than 50).
 
+**Registered second block (decided before launch).** If the first reading (400 games per depth) is **NOT
+RESOLVED**, the driver plays a second 400-game block at **each** depth: the same nets, sims, openings book and opening
+plies, and search, with seed **2026120603** (which also draws its own seeded opening sample from the EVAL book). It
+then reads the **pooled 800 games** per depth **once**, by the same rule. There is no third block.
+- **Pooling**: the two banked records' pentanomial pair counts are summed. The pooled Elo and interval are computed
+  from the summed counts with the arena's own arithmetic, never by averaging two Elo numbers.
+- **Resolution**: about ±34 at 400 games, about ±24 at 800.
+- **Cost**: ≈ 10 minutes (one 100-sim and one 256-sim match).
+- **Block 1 is final otherwise**: a STILL IMPROVING, PLATEAU or REGRESSED first reading ends the rule, and no second
+  block is played.
+- **Reporting**: the first-block reading is always reported beside the pooled one.
+- **Mechanics**: `blocks_rule.py` (bank, standard library only) holds the rule, the trigger and the pooling. It
+  re-derives each block's Elo from its pentanomial and refuses a record whose own numbers disagree. All 71 finished
+  match records in the bank's `run_V`, `run_x_V_K`, `run_S` and `run_K` reproduce. The second blocks are played by
+  `launch_scratch_VA.sh xmatch` with `XSEED=2026120603`. With ARM unset, its arena runs at arm K's pin, byte-identical
+  to arm V's, and plays V's raw nets.
+
 **Stopping**: none. The extension runs to generation 21 unless a stage fails or a validity check fails.
 
 **INVALID** (no verdict): any phase 17–21 whose train manifest does not show arm V's registered conditions:
@@ -109,6 +126,7 @@ an interval narrower than 50).
 
 ### Reported with the verdict (none enters the rule)
 
+- The first-block reading at each depth, beside the pooled reading when the second block was played.
 - Every step 17–21 at 100 sims (`vs_prev_s100`), and the count with UB95 < 0 (V had one in 12–16).
 - **V21 − K14 at 256 sims**:
   `env -u ARM XA=V XB=K XGEN=21 XGEN_B=14 XCS=1.0 XSIMS=256 ./launch_scratch_V.sh xmatch`. K14 is K's best measured net
@@ -185,6 +203,9 @@ an interval narrower than 50).
     A decay with tail is refused.
 
   So with averaging off, the merged pin computes the same phase as V's pin. Arm VA is V's run plus averaging.
+- **The pin predates #1855** (merged after it was built). #1855 changes five lines on an `ema`-only branch of
+  `WeightAverage.restore`, which refuses a pre-correction ema snapshot, plus tests and docs. `tail` never reaches that
+  branch, so the pin is not rebuilt.
 
 ### Launch gate
 
@@ -238,8 +259,30 @@ sealed `model_avg` sha as candidate and V21's raw `model.pt` sha as reference, w
   - `run_config.json` `changes` = K's, V's, then `weight_average` off → tail;
   - generation 17 only: VA17 raw tensor-equal to V17 raw.
 
-A HARM or NOT RESOLVED reading says "playing the average, with the raw weights training on, does not add to V's
-recipe within five generations". It says nothing about training **from** the average (see the follow-up trigger).
+**What each word means.**
+- **HARM**: playing the average made the arm weaker than V within five generations, at one depth or both.
+- **NOT RESOLVED**: the match could not tell. A gain smaller than the match resolves, no effect, and a small loss all
+  remain possible. Nothing follows from it about whether the average's gain stacks.
+- **SUCCESS**: VA21 is stronger at both depths.
+- None of the three says anything about training **from** the average.
+
+**Minimum resolvable effect and the registered second block (decided before launch).** At 400 games per depth the
+interval is about ±34. So SUCCESS needs a point estimate above about +34 at both depths, and a true gain of +20 at
+both depths reads NOT RESOLVED most of the time.
+- **Trigger**: the first reading is **NOT RESOLVED with BOTH point estimates > 0**. The driver then plays a second
+  400-game block at each depth: the same nets, sims, openings book and opening plies, and search, with seed
+  **2026120603**. It reads the **pooled 800 games** per depth **once**, by the same rule (about ±24). There is no third
+  block.
+- **Pooling**: summed pentanomial pair counts, read with the arena's arithmetic (`blocks_rule.py`, as in Part 1).
+- **Block 1 is final otherwise**: a first-block SUCCESS or HARM is final, and so is a NOT RESOLVED with a point
+  estimate ≤ 0 at either depth. No second block is played.
+- **Reporting**: the first-block reading is always reported beside the pooled one.
+- **Cost**: ≈ 10 minutes.
+- **Floor**: even after the second block, a gain under about +24 at either depth is outside what this arm can show.
+
+**The control must exist.** `check_VA_ready.sh` refuses to start arm VA until the V extension has sealed generation 21
+and logged "V extension reached generation 21". VA cannot run without its control. Once it can, VA runs whatever word
+the V extension read, including REGRESSED or PLATEAU: VA21 − V21 is a valid comparison of the one change either way.
 
 ### Mechanism readings (reported, not ruled on)
 
@@ -252,10 +295,14 @@ recipe within five generations". It says nothing about training **from** the ave
 - The off-policy distance: raw-to-average L2 per phase (train record).
 - The collapse alarm statistic (Part 1) for VA17–VA21, for both the average and the raw net
   (`mech_alarm.py VA17avg VA17 …`).
-- **The follow-up trigger.** If the average beats its own raw net with LB95 > 0 in at least 3 of the 5 generations,
-  but VA21 − V21 is not SUCCESS, the average's gain does not stack across generations. The raw weights train on and
-  drift back. The follow-up is then the train-from-average arm (each phase starts from the previous phase's average),
-  in a separate record. The same trigger applies to arm S.
+- **The follow-up trigger (a hypothesis test, not a conclusion).** The trigger: the average beats its own raw net
+  with LB95 > 0 in at least 3 of the 5 generations, and VA21 − V21 is not SUCCESS. One hypothesis fits that pattern:
+  the per-generation gain does not carry forward, because the raw weights train on.
+  - When the trigger fires, the train-from-average arm (each phase starts from the previous phase's average) is
+    registered in its own record to **test** that hypothesis.
+  - A NOT RESOLVED VA21 − V21 does not establish that the gain fails to stack. The match may simply be too small, and
+    the follow-up record must say so.
+  - The same trigger applies to arm S.
 
 ### How arm S's result bears on arm VA
 
@@ -266,21 +313,50 @@ averaging **adds** to arm V's recipe, which did not collapse in 12–16.
   would be substitutes.
 - If both succeed: averaging is a general gain, and it becomes part of the baseline.
 - S's verdict does not change VA's rule and does not block VA's launch.
-- One exception: arm S stopping **INVALID on an averaging record** blocks VA until it is diagnosed, since the code
-  and pin are shared.
+- One exception, **enforced by `check_VA_ready.sh`**: if arm S's driver has logged INVALID on a validity or averaging
+  check in `arms.log`, the shared averaging code (same pin, same mode) is suspect, and arm VA is refused until it is
+  diagnosed. The check reads arm S's own driver lines: a generation's validity line containing INVALID, the stop
+  line, or the cross-arm candidate-sha line. It was tested in both states:
+  - on the real `arms.log` (arm S valid so far): passes;
+  - on copies with each of the three INVALID forms appended: refused;
+  - with an INVALID line of another arm appended: passes;
+  - with the check removed (mutant): the INVALID copy passes.
+
+**Arm S so far** (bank `run_S/arenas/`, read 03:26 on 2026-12-08, 400 games at 100 sims; arm S is still running):
+
+| Generation | S step: average(g) vs previous playing net | S average(g) minus its own raw final |
+|---|---|---|
+| 15 | +169.5 [+133.3, +209.5] | +320.8 [+277.9, +373.3] |
+| 16 | +42.8 [+9.8, +76.6] | +254.7 [+217.5, +297.8] |
+
+S16's average against K11 at 256 sims (the loop's `vs_back5_s256`; sha-checked: candidate = S16's `model_avg`,
+reference = K11) is **+262.0 [+220.6, +310.8]**, beside V16 − K11 +278.6 [+235.0, +330.9] and K16 − K11 +46.3
+[+11.8, +81.8]. At generation 16 the two departures from K's recipe stand at about the same level against K11, with overlapping
+intervals: averaging (S, forked at K14, two phases) and V's value settings (V, forked at K11, five phases). One match
+each; reported only.
+
+Both average-minus-raw readings are against raw nets on K's collapsing trajectory (S15 trains from K14 on K's
+generation-15 rows; S16's raw training starts from K15's collapsed weights). They show that the average is far
+stronger than the raw net in that regime. They do not say how large the gap is on V's trajectory, which did not
+collapse. That is what VA's average-vs-raw line measures.
 
 ## GPU order and cost
 
-GPU order (coordinator's decision): arm S first, then the V extension, then arm VA. `check_Vext_ready.sh` and
-`check_VA_ready.sh` refuse while any other run's stage or driver is live. `check_VA_ready.sh` also refuses until the
+GPU order (coordinator's decision): **arm S's generations 15–19, then K19, then arm S's cross-arm matches against
+K19, then the V extension, then arm VA.**
+- **K19 is collected whole from K18.** The hang-damaged partial generation-19 collect (machine hang 2026-12-07 ≈ 20:52,
+  reboot 21:33) is quarantined unchanged under `run_K/quarantine/gen_0019_hang_20261207/`, with a README. It is not
+  deleted and not an input to anything. The resume attempted at 02:43 on 2026-12-08 failed on a zero-length shard
+  file.
+- `check_Vext_ready.sh` and `check_VA_ready.sh` refuse while any other run's stage or driver is live. `check_VA_ready.sh` also refuses until the
 V extension has finished. From arm V's measured stage times tonight (`run_V/timeline.txt`): collect + train 7.3–8.0
 minutes per generation, the 100-sim step match 3.5 minutes, the 256-sim match 6.4 minutes, the anchored 100-sim match
 2.1 minutes. That is ≈ 12 minutes per generation.
 
 | Run | Stages | ≈ GPU time |
 |---|---|---|
-| V extension | 5 generations × 12 min; generation 21 anchored matches 8.5 min; V21 − V16 at 100 sims 3.5 min; V21 − K14 at 256 sims 6.5 min | **≈ 1.3 h** |
-| Arm VA | generation 17: train ≈ 1 min + step 3.5 + average-vs-raw 3.5; generations 18–21: 4 × (12 + 3.5) min; generation 21 anchored 8.5 min; VA21 − V21 at 100 and 256 sims 10 min | **≈ 1.4 h** |
+| V extension | 5 generations × 12 min; generation 21 anchored matches 8.5 min; V21 − V16 at 100 sims 3.5 min; V21 − K14 at 256 sims 6.5 min; registered second block if due ≈ 10 min | **≈ 1.3 h** (+ 0.2 h) |
+| Arm VA | generation 17: train ≈ 1 min + step 3.5 + average-vs-raw 3.5; generations 18–21: 4 × (12 + 3.5) min; generation 21 anchored 8.5 min; VA21 − V21 at 100 and 256 sims 10 min; registered second block if due ≈ 10 min | **≈ 1.4 h** (+ 0.2 h) |
 
 Collection is in its fast state (≈ 40,000 games per hour at generation 16). In the starved state it would be about
 three times slower.
@@ -311,8 +387,22 @@ three times slower.
 
 ## Launch note
 
-Not launched. Evidence for the checks above (smoke logs at both pins, the preparation dry run and its wrong-pin
-mutant, the rule-parser tests and their mutants) is in the bank's `dryrun_VA/` (SHA256SUMS). Bank files: `run_Vext.sh`, `check_Vext_ready.sh` (Part 1); `prepare_run_VA.sh`, `launch_scratch_VA.sh`,
-`run_VA.sh`, `check_VA_ready.sh`, `check_VA_raw17.py` (Part 2). The coordinator starts `run_Vext.sh` after arm S,
+Not launched. Evidence for the checks above is in the bank's `dryrun_VA/` (SHA256SUMS):
+- smoke logs at both pins;
+- the preparation dry run and its wrong-pin mutant;
+- `rule_test2/`: 30 cases of `blocks_rule.py`, covering pooling, refusals, both rules and both second-block triggers.
+  All 12 mutants are caught: pooling one block only, no seed check, no same-match check, the VA trigger ignoring the
+  sign or needing it at one depth only, the extension trigger never firing, extending after a final word, PLATEAU or
+  SUCCESS at one depth only, a null bound read as 0, no recompute check, sims unchecked;
+- `driver_stub/`: both drivers' deciding sections run on a stub bank. VA: SUCCESS, NOT RESOLVED with both estimates > 0
+  (second block played, pooled), NOT RESOLVED with a negative estimate (final), HARM. Extension: NOT RESOLVED (second
+  block), STILL IMPROVING, PLATEAU, REGRESSED. Two driver mutants are caught: the VA trigger without the sign
+  condition plays the second block on scenario C2, and pooling block 1 with itself is refused INVALID;
+- `sinv_test/`: the arm S INVALID refusal.
+
+Bank files:
+- Part 1: `run_Vext.sh`, `check_Vext_ready.sh`;
+- Part 2: `prepare_run_VA.sh`, `launch_scratch_VA.sh`, `run_VA.sh`, `check_VA_ready.sh`, `check_VA_raw17.py`;
+- both: `blocks_rule.py`. Both readiness checks pin its sha256, and that of `launch_scratch_VA.sh`. The coordinator starts `run_Vext.sh` after arm S,
 then `prepare_run_VA.sh` and `run_VA.sh` after the V extension. The launch note will state the start times, the S
 gate reading used, and any departure.
