@@ -1,7 +1,8 @@
 # 2026-12-07: RL — arm S, "the average plays": arm K forked at generation 14; each phase's weight average generates the next games (registered; **not launched**)
 
 Parent: [arm K, the playout-cap loop](2026-12-07-rl-scratch-gumbel-playout-cap.md) (verdict SUCCESS) and its
-[extension to generation 21](2026-12-07-rl-scratch-gumbel-k-extension.md) (running). Arm S runs before
+[extension to generation 21](2026-12-07-rl-scratch-gumbel-k-extension.md), which stopped at a machine hang
+(≈ 20:52, reboot 21:33 on 2026-12-07) with K18 sealed and K19's collect partial. Arm S runs before
 [arm V](2026-12-07-rl-scratch-gumbel-value-head-arm-v.md), which stays registered and is not launched now.
 
 Owner's hypothesis (2026-12-07): "if you were generating games from the stronger averaged net, that should compound
@@ -43,10 +44,34 @@ openings, seed and search.
   | uniform over phases 15 + 16 | 26 | +176.1 [+140.7, +215.3] | 102 / 11 |
   | exponential carried across phases 15 + 16, decay 0.9 per 25-update snapshot (≈ 0.9958 per update, window ≈ 250 updates), started from phase 15's first snapshot | 26 | +199.1 [+162.3, +240.4] | 107 / 11 |
 
-  The two best intervals overlap. The direct match between them decides the mode (below).
+  The two best intervals overlap. The direct match between them decided the mode (below): carried exponential minus
+  single-phase uniform **+20.9 [−10.5, +52.6]**. The point favours the carried exponential, but LB95 is not above 0,
+  so by the registered rule arm S uses **tail**.
+- **Generation 15's average against K16's raw final: +213.6 [+177.1, +254.9]** (the screened 13-point uniform
+  average). That is more than generation 16's own average manages against the same reference (+157.7). Indirectly, on
+  K's trajectory, generation 16's average is ≈ 56 Elo below generation 15's average. A phase trained from the collapsed
+  raw weights, on games played by the collapsed net, went backwards relative to the averaged trajectory.
 - **The collapse is neither order- nor optimizer-state-specific.** Generation 15 re-trained with another shuffle seed
   (`--seed 777`) ends −338.0 [−392.9, −293.7] against K15's update-125 snapshot. Re-trained from fresh NAdamW state
   (warm-up 25), it ends −118.1 [−155.9, −82.9].
+- **Later single-phase cells** (all raw finals of generation 15 re-trained from K14, against K15's update-125
+  snapshot; `run_K_stab.log`):
+
+  | Generation-15 re-train | − K15 snapshot 125 |
+  |---|---|
+  | Muon `--lr 3e-4`, fresh state | +60.5 [+27.2, +95.0] |
+  | Aurora `--lr 3e-4`, fresh state | +64.1 [+32.4, +97.0] |
+  | hard gradient clip 1.5 (`--zclip-max-norm 1.5`) | −156.6 [−194.9, −121.6] |
+  | value-head rate × 0.05 (`--value-head-lr-mult 0.05`, value loss weight unchanged) | +9.6 [−22.0, +41.2] |
+  | NAdamW at lower rates (`nfresh03`, `lr03`, `nfresh01`); other value settings (`vboth`, `vboth010`, `wdl025`, `vhead025`, `wdl010`, `vhead010`) | queued, not landed when this was written |
+
+  One phase at a lower rate gives a raw net about as good as the 13-point average of K's phase (+78.6). Slowing the
+  value head alone also removes the collapse (not resolved against the snapshot).
+- **The collapse is a value-function swing** (CPU diagnosis, bank `analysis_collapse_g15/REPORT.md`). Between
+  updates 220 and 319, on the same held-out positions:
+  - mean side-to-move Q on positions with ≥ 23 pieces moved from +0.115 to −0.299;
+  - confident-wrong W/D/L went from 2.85 % to 7.10 %;
+  - policy top-1 agreement stayed at ≈ 39 % (39.15 % → 39.01 %).
 
 Held-out losses did not show the collapse (K15 midpoint → final: value NLL 0.594 → 0.635, policy CE
 2.007 → 2.015), so matches judge.
@@ -57,7 +82,20 @@ Held-out losses did not show the collapse (K15 midpoint → final: value NLL 0.5
   net, give better training data, and the gain compounds over generations.
 - **Question**: from K's generation 14, is arm S's generation 19, playing its average, stronger than arm K's
   generation 19? Has it also progressed beyond K14?
-- **Control**: arm K's own generations 15–19 from the running extension (no new control compute).
+- **Control**: arm K's own generations 15–19. K15–K18 are sealed. **K19 is not**: the machine hung at ≈ 20:52 on
+  2026-12-07 and rebooted at 21:33, leaving K19's collect partial (a plan and six process directories, no manifest).
+  The extension is not running. The coordinator's decision is to obtain K19 by re-running the same live launcher for
+  arm K with `MAX_GEN=19` in a free GPU slot, before or after S.
+  - That restart **resumes** the partial collect at game granularity: each process keeps its committed shards and
+    replays every other game of its plan on that game's own stream. No game is dropped, so the kept games are not a
+    survivorship sample.
+  - The sealed K19 manifest will then read `timing_independent: false` and list `procs_game_resumed`, where K12–K18
+    read `true` / `{}`. Its row digests are not comparable with an uninterrupted collect, because shard order and
+    batched floating point differ.
+  - The verdict quotes those two fields of K19's manifest and says that K19's games were collected after the reboot.
+  - Generations 20–21 are not run. The extension's second registered block stays unread, and the extension's own
+    record says so.
+  - The control costs ≈ 30 min of GPU (the rest of K19's collect, its training and its step match).
 
 ## Design (arm S) — arm K forked at generation 14, except
 
@@ -72,6 +110,9 @@ Held-out losses did not show the collapse (K15 midpoint → final: value NLL 0.5
   3,840 games per generation, playout cap 25 % at 100 / 16 sims, c_scale 1.0, NAdamW at 1e-3 flat with continued
   optimizer state, zclip, each row presented twice, 5 % held out, raw snapshot at update 125. The exact flags are given
   once, under "Code" below.
+- **Averaging mode: tail (decided 2026-12-08).** The direct match below read +20.9 [−10.5, +52.6]. Its point
+  favours the carried exponential, but the rule decides, and LB95 is not above 0. `S_AVG_MODE=tail` is now set in
+  `launch_scratch_S.sh`. The registration of the rule follows, unchanged.
 - **Averaging mode (one named setting, decided before launch).** The deciding observation is the direct match
   `snaps16_ema09_carried vs g16uniform` (bank `run_K_stab.log`). It plays the carried exponential average against the
   single-phase uniform average, both of generation 16, at 400 games and 100 sims with the screen's settings.
@@ -127,8 +168,45 @@ Held-out losses did not show the collapse (K15 midpoint → final: value NLL 0.5
   - this record is merged;
   - arm S's pin is built and filled in (rebuilt if #1849 changed before merging);
   - the averaging mode is decided by the rule in Design and written as `S_AVG_MODE`;
+  - the launch gate passes for that mode (Launch gate);
   - no stage or driver of another run is running. `check_S_ready.sh` checks this, and `run_S.sh` refuses before
     every stage otherwise.
+
+## Launch gate — the real-code GPU check (registered; blocks the launch)
+
+The mode rule is decided on two averages built offline from 25-update snapshots. Arm S runs neither: it averages every
+update from update 1, and in the ema case about 28 % of generation 15's average is K14's raw final. The first net S
+plays is therefore generation 15's `model_avg.pt` from new code, which nothing banked has measured. Before launch:
+
+- **The check.** Shadow cells `run_K_stab/wavg_tail` and `run_K_stab/wavg_ema996` each re-train K's generation 15 at
+  arm S's pin, with that mode's flags. Each cell's `model_avg.pt` then plays 400 games at 100 sims against K15's
+  update-125 snapshot, with the screen's openings, seed and search.
+- **The decision**, for the decided mode, by `check_S_gate.py` (bank, CPU-only torch):
+  - **BLOCK** if the match's UB95 < 0. The every-update average would then be resolved weaker than a raw mid-phase
+    snapshot, so "the average is the stronger net" would not hold for what S would play.
+  - **BLOCK** if averaging was not read-only or was not recorded as registered. That is, if any of these fails:
+    - the re-trained raw `model.pt` is tensor-equal to K15's final;
+    - the train record shows mode = the decided mode, points = updates, first update 1, last update = updates;
+    - for ema, it also shows decay 0.996 and `initialised_from: phase_start_weights`;
+    - the match played this cell's `model_avg` against K15's snapshot (by recorded sha).
+  - **Proceed otherwise**, and write the reading into the launch note.
+- **If both modes run and only the other mode passes**, that mode is used. The launch note says that the direct-match
+  rule was overridden, and why.
+- **Enforcement.** The checker writes `S_gate/<mode>.json`. `check_S_ready.sh`, run before every stage of
+  `run_S.sh`, requires that file to say PASS for the decided mode, with the cell's train manifest and match results
+  unchanged since it was written.
+- **The checker was tested on surrogate cells built from banked files** (bank `dryrun_S_gate/`). The surrogate raw
+  net was the bit-identical generation-15 shadow, and its average was the screened 13-point average (+78.6). Results:
+
+  | Surrogate case | Result |
+  |---|---|
+  | tail | PASS (278 tensors equal) |
+  | ema | PASS |
+  | a `null` upper bound | PASS (read as +∞) |
+  | raw net replaced by the fresh-state re-train | BLOCK (237 tensors differ) |
+  | UB95 −5 | BLOCK |
+  | ema expected but tail recorded | BLOCK |
+  | readiness check: missing result, a BLOCK result, or results edited after the gate | NOT READY |
 
 ## Code — the one place the flags are written
 
@@ -221,7 +299,11 @@ final (`run_S/arenas/g00gg_avg_vs_raw_s100`), and S's step, average vs the previ
 
   The cross-arm matches must also have S19's `model_avg` sha as candidate.
 
-**If the extension stops before K19 is sealed**, the registered rule cannot be read. Arm S's verdict is then "unread
+A HARM or NOT RESOLVED reading is a reading of "the average plays while the collapsed raw weights train on" (S16's
+raw training starts from K15's collapsed weights). It does not show that averaging does not help, and it says nothing
+about training from the average.
+
+**If K19 is not sealed** (the control re-run above did not happen or failed), the registered rule cannot be read. Arm S's verdict is then "unread
 (control missing)". The reads that remain valid, reported only:
 - S19 − K14 at 256 sims (the driver plays it first, without K19);
 - S's steps 15–19;
@@ -233,7 +315,10 @@ rule.
 
 ## Mechanism readings (reported, not ruled on)
 
-- (3) S's average minus its raw final at each generation 15–19: is the average the stronger net every time?
+- (3) S's average minus its raw final at each generation 15–19, averaged(g) vs raw(g)
+  (`g00gg_avg_vs_raw_s100`): is the average the stronger net every time?
+- (4) S's step at each generation, averaged(g) vs averaged(g−1) (`g00gg_vs_prev_s100`, the loop's step match).
+  Step 16 is the follow-up trigger in Confounds.
 - Number of S steps 15–19 with UB95 < 0, beside K's (K: step 15, so far).
 - Held-out value NLL and policy CE of the raw and averaged nets each phase (both are in the train record).
 - KL(target ‖ prior) and target entropy of the games S's average generates, beside K's (readout columns).
@@ -269,7 +354,34 @@ Arm S:
 | four cross-arm matches | ≈ 35 min |
 | **total** | **≈ 3.2 GPU-h** (≈ 3.5 h of wall time with gate waits) |
 
+Plus, outside arm S:
+- the control's K19, ≈ 30 min (rest of the collect, training, step match), by re-running arm K's launcher with
+  `MAX_GEN=19`;
+- the launch gate's two shadow cells, ≈ 5 min each.
+
 ## Confounds
+
+- **The main risk to S: S changes who plays the games, not where the raw weights start.** S's raw weights keep
+  training from K15's collapsed raw net. On K's own trajectory, the phase trained from the collapsed raw weights went
+  backwards relative to the averaged trajectory: generation 15's average beat K16's raw final by +213.6, generation
+  16's own average by only +157.7, ≈ 56 below. S's games come from the average, which may or may not be enough.
+  **Follow-up trigger:** if S's generation-16 average does not beat its generation-15 average (S's step-16 match,
+  `g0016_vs_prev_s100`, LB95 ≤ 0), the follow-up is an arm that **trains from the average**. That design is not tested
+  here.
+
+- **Arm S keeps K's rate and K's value settings.** The raw net can still swing inside each phase. The later
+  single-phase cells show that a lower rate (Muon / Aurora at 3e-4: +60.5 / +64.1) may do the same job as averaging.
+  So may gentler value training alone: with the value head's step scaled × 0.05 and the loss weight unchanged, the
+  RAW generation-15 final does not collapse (+9.6 [−22.0, +41.2], against −256.2 for the live recipe). The collapse itself is in the value function. A SUCCESS therefore shows that playing
+  the average helps **this** recipe, not that averaging is the needed fix. The owner's stated priority (2026-12-07)
+  is that value-loss weight and value-head rate matter more than batch size, so a value-settings arm is the likely next
+  arm.
+- **Collection speed after the reboot.** The traced collection cells after the reboot all ran in the parallel regime
+  (38–40 k evaluations/s, with and without graph prewarm). S's collects and the rest of K19's may therefore run about
+  3× faster than K's earlier generations. This is a timing difference only, not a data difference.
+- **The control's K19 was collected after the reboot**, resumed from a partial collect (`timing_independent: false`,
+  `procs_game_resumed` listed), unlike K12–K18. The games are the same plan's games, with none dropped. Only shard order
+  and batched floating point differ.
 
 - **Generation 15 is not the test.** K's phase 15 is deterministic, so S's generation 15 trains on the same rows to the
   same raw net. Its average is not the screened +78.6 net: the screen used 13 snapshots from update 25, while arm S
@@ -297,5 +409,7 @@ Arm S:
 
 ## Launch note
 
-Not launched. The averaging mode is undecided (`S_AVG_MODE=TO_BE_DECIDED`) until the direct match is read. Bank files: `launch_scratch_S.sh` (copy of `launch_scratch.sh`, sha256 `cd65443d…`, which is unchanged),
-`prepare_run_S.sh`, `run_S.sh`, `check_S_ready.sh`.
+Not launched. **Averaging mode: tail.** It was decided 2026-12-08 by the registered rule, from
+`snaps16_ema09_carried vs g16uniform` = +20.9 [−10.5, +52.6]. The point favours the carried exponential, but LB95 is
+not above 0. The launch gate (`wavg_tail`) has not run yet; its reading goes here. Bank files: `launch_scratch_S.sh` (copy of `launch_scratch.sh`, sha256 `cd65443d…`, which is unchanged),
+`prepare_run_S.sh`, `run_S.sh`, `check_S_ready.sh`, `check_S_gate.py`.
