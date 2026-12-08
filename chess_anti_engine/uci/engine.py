@@ -1706,8 +1706,8 @@ class Engine:
             except FenError as exc:
                 fields = fen_text.split()
                 if len(fields) > 2 and any(ch not in "KQkq-" and ch.lower() in "abcdefgh" for ch in fields[2]):
-                    return (f"FEN {cmd.fen!r}: {exc} (Shredder file letters are read only for the "
-                            "standard a/h rooks with the king on e1/e8; Chess960 is not supported)")
+                    return (f"FEN {cmd.fen!r}: {exc} (Shredder file letters are read only as the "
+                            "a/h files, as KQkq; Chess960 is not supported)")
                 return f"FEN {cmd.fen!r}: {exc}"
             status = start.status()
             if status != Status.VALID:
