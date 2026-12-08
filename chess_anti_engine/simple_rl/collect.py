@@ -637,6 +637,9 @@ DRAINED = "drained.json"
 # In a collect started whole by --redo over an attempt a resume could not replay:
 # where that attempt was moved (a dated sibling of the collect dir) and why.
 MOVED_ASIDE = "moved_aside.json"
+# A sealed collect redone by the stage's --redo keeps its manifest under this name in the copy moved aside.
+UNSEALED_MANIFEST = "manifest.unsealed.json"
+ASIDE_KINDS = ("damaged_", "replaced_")  # <collect>.<kind><UTC>: an attempt --redo moved aside, never deleted
 
 
 class CollectUnreplayable(ValueError):
@@ -1068,7 +1071,11 @@ def _proc_dir_status(proc_dir: Path) -> tuple[dict[str, Any] | None, str | None]
     shards = sorted((proc_dir / "shards").glob("shard_*.zarr"))
     if len(shards) != n_shards:
         return None, f"{path}: records {n_shards} shard(s), {len(shards)} on disk"
-    if sha256_file(proc_dir / GAMES) != games_sha:
+    try:
+        games_ok = sha256_file(proc_dir / GAMES) == games_sha
+    except OSError as exc:  # missing or unreadable output is damage: the process is replayed, never kept
+        return None, f"{proc_dir / GAMES}: unreadable ({type(exc).__name__}: {exc})"
+    if not games_ok:
         return None, f"{proc_dir / GAMES}: sha256 differs from done.json's"
     kept, kept_lines, lines, damage = _committed_shards(proc_dir)
     if damage is not None:
@@ -1101,15 +1108,30 @@ def _record_damage(path: Path) -> str | None:
     return None
 
 
-def _unreplayable(gen_dir: Path) -> str | None:
+def _proc_verdict(proc_dir: Path) -> tuple[dict[str, Any] | None, str | None]:
+    """(the finished record, None) for a verified finished process, else (None, the damage a resume replays
+    from, naming the file, or None when there is none): a refused done.json, or the commit record that ends
+    the verified prefix."""
+    record, refused = _proc_dir_status(proc_dir)
+    if record is not None or refused is not None or not proc_dir.exists():
+        return record, refused
+    return None, _committed_shards(proc_dir)[3]
+
+
+def _unreplayable(gen_dir: Path,
+                  verdicts: dict[Path, tuple[dict[str, Any] | None, str | None]] | None = None) -> str | None:
     """The first damage in an unsealed attempt that a resume cannot replay, naming the file, or None: an
     unparsable ``plan.json``, and in every process directory that is not verified finished, an unparsable
     resume history or drain record, or a complete journal line that does not parse (the journal forces the
-    moves of the games in flight at a kill; a torn LAST line is the normal end of a kill and is not read)."""
+    moves of the games in flight at a kill; a torn LAST line is the normal end of a kill and is not read).
+    Every process's ``_proc_verdict`` is stored in ``verdicts`` so the caller does not verify it twice."""
     if (gen_dir / PLAN).is_file() and (why := _record_damage(gen_dir / PLAN)):
         return why
     for proc_dir in sorted((gen_dir / PROCS_DIR).glob("[0-9][0-9]")):
-        if _proc_dir_status(proc_dir)[0] is not None:
+        verdict = _proc_verdict(proc_dir)
+        if verdicts is not None:
+            verdicts[proc_dir] = verdict
+        if verdict[0] is not None:
             continue
         for name in (RESUMES, DRAINED):
             if (proc_dir / name).is_file() and (why := _record_damage(proc_dir / name)):
@@ -1118,20 +1140,33 @@ def _unreplayable(gen_dir: Path) -> str | None:
             _read_journal(proc_dir / JOURNAL)
         except (OSError, ValueError) as exc:
             return (f"{proc_dir / JOURNAL}: {exc} (the games in flight at the kill cannot be replayed as they "
-                    "were played)")
+                    f"were played; removing {JOURNAL} makes a resume replay them from their openings instead)")
     return None
 
 
-def _move_aside(gen_dir: Path, reason: str) -> dict[str, Any]:
-    """Move an unsealed attempt to a new dated sibling ``<collect>.damaged_<UTC>[-N]`` (never deleted) and
-    return the record of it, with the moved attempt's own earlier moves first."""
+def _move_aside(gen_dir: Path, reason: str, kind: str) -> dict[str, Any]:
+    """Move an unsealed attempt (or a sealed collect being redone) to a new dated sibling
+    ``<collect>.<kind>_<UTC>[-N]`` -- never deleted -- and return the record of it, with the moved attempt's
+    own earlier moves first (from its ``moved_aside.json``, or a sealed collect's manifest)."""
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     dst = next(d for n in itertools.count()
-               if not (d := gen_dir.with_name(f"{gen_dir.name}.damaged_{stamp}" + (f"-{n}" if n else ""))).exists())
-    earlier = json.loads((gen_dir / MOVED_ASIDE).read_text()) if (gen_dir / MOVED_ASIDE).is_file() else []
+               if not (d := gen_dir.with_name(f"{gen_dir.name}.{kind}_{stamp}" + (f"-{n}" if n else ""))).exists())
+    earlier: list[dict[str, Any]] = []
+    if (gen_dir / MOVED_ASIDE).is_file():
+        earlier = json.loads((gen_dir / MOVED_ASIDE).read_text())
+    elif (gen_dir / UNSEALED_MANIFEST).is_file():
+        earlier = list(json.loads((gen_dir / UNSEALED_MANIFEST).read_text()).get("moved_aside", []))
     gen_dir.rename(dst)
     _fsync_path(dst.parent)
     return {"moved_aside": [*earlier, {"moved_to": dst.name, "reason": reason, "utc": stamp}]}
+
+
+def _unrecorded_asides(gen_dir: Path, recorded: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Attempts moved aside beside ``gen_dir`` that its record lacks (a crash between a move and its record)."""
+    names = {r.get("moved_to") for r in recorded}
+    return [{"moved_to": d.name, "reason": "unrecorded: a crash between the move and its record", "utc": None}
+            for d in sorted(gen_dir.parent.glob(f"{gen_dir.name}.*_*"))
+            if d.is_dir() and d.name not in names and d.name.split(".", 1)[1].startswith(ASIDE_KINDS)]
 
 
 def _write_shard_meta(path: Path, arrays: dict[str, Any]) -> None:
@@ -1240,34 +1275,47 @@ def _committed_shards(proc_dir: Path) -> tuple[int, int, list[str], str | None]:
     verify, the reason naming the file as the last element."""
     shards = proc_dir / "shards"
     games = proc_dir / GAMES
-    raw = games.read_bytes() if games.is_file() else b""
+    try:
+        raw = games.read_bytes() if games.is_file() else b""
+    except OSError as exc:  # unreadable: nothing of it can be kept
+        return 0, 0, [], f"{games}: unreadable ({type(exc).__name__}: {exc})"
     complete = raw[: raw.rfind(b"\n") + 1]  # a torn last line is never committed
-    lines = complete.decode().splitlines(keepends=True)
+    lines = complete.decode(errors="replace").splitlines(keepends=True)
     kept_shards, kept_lines = 0, 0
     while (commit := _commit_path(shards, kept_shards)).is_file():
-        meta_path = _shard_meta_path(shards, kept_shards)
         try:
-            rec = json.loads(commit.read_text())
-            n = int(rec["games_lines"])
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            return kept_shards, kept_lines, lines, f"{commit}: does not parse ({type(exc).__name__}: {exc})"
-        try:
-            with np.load(meta_path) as meta:
-                rows = len(meta["game_id"])
-        except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile) as exc:
-            return kept_shards, kept_lines, lines, f"{meta_path}: does not load ({type(exc).__name__}: {exc})"
-        prefix = "".join(lines[:n]).encode()
-        if rows != int(rec["rows"]):
-            return kept_shards, kept_lines, lines, f"{meta_path}: {rows} rows, its commit record says {rec['rows']}"
-        if n > len(lines) or n < kept_lines or hashlib.sha256(prefix).hexdigest() != rec["games_sha256"]:
-            return kept_shards, kept_lines, lines, f"{games}: its first {n} lines differ from {commit.name}'s digest"
-        if not (shards / f"shard_{kept_shards:05d}.zarr").is_dir():
-            return kept_shards, kept_lines, lines, f"{shards / f'shard_{kept_shards:05d}.zarr'}: missing"
-        damage = _shard_damage(shards, kept_shards, rec)
-        if damage is not None:
+            damage = _commit_damage(shards, kept_shards, commit, games, lines, kept_lines)
+        except OSError as exc:  # an unreadable file of the shard ends the prefix like any damage
+            damage = f"{exc.filename or shards}: unreadable ({type(exc).__name__}: {exc})"
+        if isinstance(damage, str):
             return kept_shards, kept_lines, lines, damage
-        kept_shards, kept_lines = kept_shards + 1, n
+        kept_shards, kept_lines = kept_shards + 1, damage
     return kept_shards, kept_lines, lines, None
+
+
+def _commit_damage(shards: Path, index: int, commit: Path, games: Path, lines: list[str],
+                   kept_lines: int) -> str | int:
+    """Why shard ``index``'s commit record does not verify (naming the file), else the games.jsonl line count
+    it commits. See ``_committed_shards``."""
+    meta_path = _shard_meta_path(shards, index)
+    try:
+        rec = json.loads(commit.read_text())
+        n, want_rows, want_sha = int(rec["games_lines"]), int(rec["rows"]), str(rec["games_sha256"])
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return f"{commit}: does not parse ({type(exc).__name__}: {exc})"
+    try:
+        with np.load(meta_path) as meta:
+            rows = len(meta["game_id"])
+    except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile) as exc:
+        return f"{meta_path}: does not load ({type(exc).__name__}: {exc})"
+    prefix = "".join(lines[:n]).encode()
+    if rows != want_rows:
+        return f"{meta_path}: {rows} rows, its commit record says {want_rows}"
+    if n > len(lines) or n < kept_lines or hashlib.sha256(prefix).hexdigest() != want_sha:
+        return f"{games}: its first {n} lines differ from {commit.name}'s digest"
+    if not (shards / f"shard_{index:05d}.zarr").is_dir():
+        return f"{shards / f'shard_{index:05d}.zarr'}: missing"
+    return _shard_damage(shards, index, rec) or n
 
 
 def _read_journal(path: Path) -> list[dict[str, Any]]:
@@ -1898,12 +1946,13 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
     manifest seals the collect with every process's seed and evaluator record.
     An interrupted collect whose plan (K, seeds, openings, checkpoint, settings)
     is unchanged keeps its finished processes and restarts the rest. Any other
-    existing attempt is removed and redone whole ONLY with ``redo`` (the stage's
-    ``--redo``); without it the collect refuses and nothing is deleted. An
-    unsealed attempt with damage a resume cannot replay (``_unreplayable``) is
-    refused, naming the file and ``redo_command`` (the command that works); with
-    ``redo`` it is moved aside, never deleted (``_move_aside``), recorded in
-    ``moved_aside.json`` and the sealed manifest, and the generation is collected whole."""
+    existing attempt is moved aside (``<collect>.replaced_<UTC>``) and redone whole
+    ONLY with ``redo`` (the stage's ``--redo``); without it the collect refuses and
+    nothing is moved. An unsealed attempt with damage a resume cannot replay
+    (``_unreplayable``) is refused, naming the file and ``redo_command`` (the
+    command that works); with ``redo`` it is moved aside (``<collect>.damaged_<UTC>``).
+    ``redo`` never deletes game data: every move is recorded in ``moved_aside.json``
+    and the sealed manifest, and the generation is collected whole."""
     validate_settings(settings)  # refuse before any work (incl. a leaf-dropping cap)
     vram = check_vram(settings)
     import torch
@@ -1924,34 +1973,38 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
                                    seed=seed_for(settings.seed, "openings", generation))
     plan = _plan(settings, generation, checkpoint, openings, cursor_before)
     moved: dict[str, Any] | None = None
-    if gen_dir.exists() and (damage := _unreplayable(gen_dir)) is not None:
+    verdicts: dict[Path, tuple[dict[str, Any] | None, str | None]] = {}  # each process verified once
+    if gen_dir.exists() and (damage := _unreplayable(gen_dir, verdicts)) is not None:
         if not redo:
             raise CollectUnreplayable(
                 f"generation {generation}: {damage}. A resume cannot replay past it; nothing was moved or deleted. "
                 f"To move this attempt aside (to {gen_dir.name}.damaged_<UTC>/ beside it, never deleted) and collect "
                 "the generation whole, run: " + (redo_command or "this collect command again with --redo added"))
-        moved = _move_aside(gen_dir, damage)
+        moved = _move_aside(gen_dir, damage, "damaged")
         print(f"[simple_rl] WARNING generation {generation}: --redo: {damage}; moved the attempt aside to "
               f"{moved['moved_aside'][-1]['moved_to']} and collecting the generation whole", flush=True)
     if gen_dir.exists():
         old = json.loads((gen_dir / PLAN).read_text()) if (gen_dir / PLAN).is_file() else None
         if old is not None and not redo:
             refuse_draw_rule_change(old, settings)
-        if old != plan and (old is not None or any(gen_dir.iterdir())):
+        # A dir holding only moved_aside.json is the start of an attempt killed before its plan.json.
+        if old != plan and (old is not None or any(p.name != MOVED_ASIDE for p in gen_dir.iterdir())):
             what = ("no plan.json" if old is None else
                     "its plan differs in " + ", ".join(k for k in sorted(set(old) | set(plan)) if old.get(k) != plan.get(k)))
             if not redo:
                 raise RuntimeError(
                     f"generation {generation}: {gen_dir} holds an earlier collect attempt ({what}); nothing was "
-                    "deleted. Resume it with its own settings, or remove it and collect anew with the collect stage's "
-                    f"--redo (simple_rl_loop.py collect --generation {generation} --redo)")
-            print(f"[simple_rl] generation {generation}: --redo: removing the earlier attempt ({what}) and "
-                  "collecting it whole", flush=True)
-            shutil.rmtree(gen_dir)  # only on --redo
-    gen_dir.mkdir(parents=True, exist_ok=True)
-    write_json_atomic(gen_dir / PLAN, plan)
+                    "deleted or moved. Resume it with its own settings, or move it aside and collect anew with the "
+                    f"collect stage's --redo (simple_rl_loop.py collect --generation {generation} --redo)")
+            moved = _move_aside(gen_dir, what, "replaced")  # only on --redo; never deleted
+            print(f"[simple_rl] generation {generation}: --redo: moved the earlier attempt ({what}) aside to "
+                  f"{moved['moved_aside'][-1]['moved_to']} and collecting it whole", flush=True)
     if moved is not None:
-        write_json_atomic(gen_dir / MOVED_ASIDE, moved["moved_aside"])  # after plan.json: a kill keeps a resumable dir
+        verdicts.clear()  # they were of the attempt moved aside
+    gen_dir.mkdir(parents=True, exist_ok=True)
+    if moved is not None:
+        write_json_atomic(gen_dir / MOVED_ASIDE, moved["moved_aside"])  # before plan.json; the seal sweeps the rest
+    write_json_atomic(gen_dir / PLAN, plan)
     starts_path = gen_dir / "starts.txt"
     starts_path.write_text("".join(row["line"] + "\n" for row in openings))
     arch = _arch(checkpoint)
@@ -1971,11 +2024,10 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
              for p in range(k_procs)]
     done: dict[int, dict[str, Any]] = {}
     for s in specs:
-        record, refused = _proc_status(s)
+        record, damage = verdicts[s.proc_dir] if s.proc_dir in verdicts else _proc_verdict(s.proc_dir)
         if record is not None:
             done[s.proc] = record
             continue
-        damage = refused or (_committed_shards(s.proc_dir)[3] if s.proc_dir.exists() else None)
         if damage is not None:
             print(f"[simple_rl] WARNING generation {generation} collect process {s.proc}: {damage}; it is resumed "
                   "from its verified shards and the rest replayed (recorded as damage in its resume record)",
@@ -2079,7 +2131,9 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
             "Raise the evaluator cap or lower --concurrency and redo it")
     config_record = {"settings": asdict(settings),
                      "dataclasses": {k: asdict(v) for k, v in cfg.items()}, "arch": arch}
-    moved_aside = json.loads((gen_dir / MOVED_ASIDE).read_text()) if (gen_dir / MOVED_ASIDE).is_file() else None
+    recorded: list[dict[str, Any]] = (json.loads((gen_dir / MOVED_ASIDE).read_text())
+                                      if (gen_dir / MOVED_ASIDE).is_file() else [])
+    moved_aside = [*recorded, *_unrecorded_asides(gen_dir, recorded)] or None
     # The manifest is the generation's commit record: what it digests (the merged
     # games.jsonl, the new shard links, stats.json) is made durable first, and the
     # manifest's own directory entry after it (write_json_atomic fsyncs the file).

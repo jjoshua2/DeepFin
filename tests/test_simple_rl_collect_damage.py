@@ -15,7 +15,10 @@ starts. The writer makes a shard durable before the record that commits it.
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -177,7 +180,7 @@ def _damage_unreplayable(victim: str, proc: Path) -> Path:
 
 @pytest.mark.parametrize("victim", ["resumes", "drained", "journal", "plan"])
 def test_damage_a_resume_cannot_replay_is_refused_and_the_named_command_collects_it_whole(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], victim: str) -> None:
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, victim: str) -> None:
     """End to end through the loop's CLI: a run killed inside its first collect; one file a resume cannot replay
     is damaged; the rerun refuses BEFORE any process starts, naming the file and a command; that exact command
     moves the attempt aside (nothing deleted) and seals the generation, recording the move."""
@@ -208,14 +211,14 @@ def test_damage_a_resume_cannot_replay_is_refused_and_the_named_command_collects
     assert not started  # refused before any process ran (no GPU work)
     assert path.exists()
     assert (proc / "games.jsonl").read_bytes() == games_before  # nothing moved or deleted by the refusal
+    if victim == "journal":  # the cheaper remedy is offered beside --redo
+        assert "removing journal.jsonl makes a resume replay them from their openings" in message
     command = message.split("run: ", 1)[1]
     tokens = shlex.split(command)
-    assert tokens[:2] == ["python", "scripts/simple_rl_loop.py"]
+    assert tokens[:2] == [sys.executable, str(Path(simple_rl_loop.__file__).resolve())]  # this venv, this checkout
     assert tokens[2] == "collect"
     assert tokens[-1] == "--redo"
-    capsys.readouterr()
-    assert simple_rl_loop.main(tokens[2:]) == 0
-    assert started  # the redo played the generation
+    out = _run_as_printed(command, tmp_path)  # exactly as printed, from another directory
     manifest = json.loads((gen / "manifest.json").read_text())
     assert manifest["counts"]["games"] == 4
     moved = manifest["moved_aside"][-1]
@@ -226,7 +229,27 @@ def test_damage_a_resume_cannot_replay_is_refused_and_the_named_command_collects
     assert (aside / "procs" / "00" / "games.jsonl").read_bytes() == games_before
     assert (aside / path.relative_to(gen)).exists()
     assert not (gen / collect_mod.MOVED_ASIDE).exists()  # sealed: the record lives in the manifest
-    assert "moved the attempt aside" in capsys.readouterr().out
+    assert "moved the attempt aside" in out
+
+
+def _run_as_printed(command: str, tmp_path: Path) -> str:
+    """Run a printed shell command in a fresh interpreter, from a directory other than the checkout, with the
+    tests' fixed-answer Stockfish (a sitecustomize; the command line itself is untouched) and CPU only."""
+    site = tmp_path / "site"
+    site.mkdir(exist_ok=True)
+    (site / "sitecustomize.py").write_text(
+        "from chess_anti_engine.simple_rl import collect\n"
+        "from tests.simple_rl_helpers import quiet_stockfish\n"
+        "collect._open_stockfish = quiet_stockfish\n")
+    repo = Path(__file__).resolve().parents[1]
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(site), str(repo)]), "CUDA_VISIBLE_DEVICES": "",
+           "OMP_NUM_THREADS": "2", "MKL_NUM_THREADS": "2"}
+    cwd = tmp_path / "elsewhere"
+    cwd.mkdir(exist_ok=True)
+    done = subprocess.run(command, shell=True, cwd=cwd, env=env, capture_output=True, text=True, timeout=900,
+                          check=False)
+    assert done.returncode == 0, (done.stdout[-3000:], done.stderr[-3000:])
+    return done.stdout
 
 
 def test_a_shard_is_durable_before_the_record_that_commits_it(
@@ -362,3 +385,183 @@ def test_the_seal_makes_what_it_vouches_for_durable_before_the_manifest(
     at = events.index(("manifest", "collect"))
     assert events[at - 1] == ("durable", "collect:games.jsonl,shards,starts.txt,stats.json")
     assert events[at + 1] == ("fsync", "collect")
+
+
+def _collect_with(tmp_path: Path, run: str, *, redo: bool = False, **changes: Any) -> tuple[dict[str, Any], Path]:
+    """``_collect`` with changed settings (a different plan) and the stage's ``redo``."""
+    from dataclasses import replace
+
+    from tests.test_simple_rl_collect_game_resume import _settings
+
+    gen = tmp_path / run / "gen_0001" / "collect"
+    stats = collect_mod.collect_generation(gen_dir=gen, generation=1, checkpoint=tmp_path / "gen0.pt",
+                                           train_jsonl=tmp_path / "train.jsonl",
+                                           settings=replace(_settings(), **changes), redo=redo)
+    return stats, gen
+
+
+def _tree(root: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+def test_a_finished_process_whose_games_file_is_gone_is_replayed(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], plain: Path) -> None:
+    """Missing or unreadable process output is damage like any other: the process is replayed (Codex P2 on
+    #1859: the pre-check raised FileNotFoundError before anything else could run)."""
+    proc = _killed(tmp_path, monkeypatch, finished=True)
+    (proc / "games.jsonl").unlink()
+    capsys.readouterr()
+    stats, gen = _collect(tmp_path, "r")
+    out = capsys.readouterr().out
+    assert "keeping finished collect process" not in out
+    warning = [ln for ln in out.splitlines() if "WARNING" in ln and "collect process 0" in ln]
+    assert warning, out[-2000:]
+    assert "games.jsonl" in warning[0]
+    _same_games(gen, plain)
+    assert stats["procs"][0]["resumes"][-1]["kept_shards"] == 0  # no commit record verifies without its games
+    assert "games.jsonl" in json.loads((gen / "manifest.json").read_text())["resume_damage"]["0"][-1]
+
+
+@pytest.mark.parametrize("attempt", ["healthy", "games_missing"])
+def test_redo_with_a_changed_plan_moves_the_attempt_aside_never_deletes_it(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, attempt: str) -> None:
+    proc = _killed(tmp_path, monkeypatch, finished=attempt == "games_missing")
+    if attempt == "games_missing":
+        (proc / "games.jsonl").unlink()
+    gen = proc.parent.parent
+    before = _tree(gen)
+    with pytest.raises(RuntimeError, match="nothing was deleted or moved"):
+        _collect_with(tmp_path, "r", sims=9)
+    assert _tree(gen) == before
+    stats, gen = _collect_with(tmp_path, "r", redo=True, sims=9)
+    assert stats["games"] > 0
+    moved = json.loads((gen / "manifest.json").read_text())["moved_aside"]
+    assert len(moved) == 1
+    assert moved[0]["moved_to"].startswith("collect.replaced_")
+    assert moved[0]["reason"] == "its plan differs in settings"
+    assert _tree(gen.with_name(moved[0]["moved_to"])) == before  # moved whole, byte for byte
+
+
+def test_redo_of_a_sealed_collect_moves_it_aside_with_its_manifest(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import shlex
+
+    from scripts import simple_rl_loop
+    from tests.test_simple_rl_resume import _argv, _setup
+
+    openings, model_config = _setup(tmp_path, monkeypatch)
+    run = tmp_path / "run"
+    argv = _argv(run, openings, model_config)
+    argv[argv.index("--generations") + 1] = "1"
+
+    def die_in_train(*_a: Any, **_k: Any) -> None:
+        raise Killed
+
+    with monkeypatch.context() as mp:
+        mp.setattr(simple_rl_loop, "do_train", die_in_train)
+        with pytest.raises(Killed):
+            simple_rl_loop.main(argv)
+    gen = run / "gen_0001" / "collect"
+    assert (gen / "manifest.json").is_file()  # sealed; its train is not
+    expected = _tree(gen)
+    expected[collect_mod.UNSEALED_MANIFEST] = expected.pop("manifest.json")
+    command = simple_rl_loop.collect_redo_command(argv, 1)
+    assert command is not None
+    assert simple_rl_loop.main(shlex.split(command)[2:]) == 0
+    moved = json.loads((gen / "manifest.json").read_text())["moved_aside"]
+    assert len(moved) == 1
+    assert moved[0]["moved_to"].startswith("collect.replaced_")
+    assert _tree(gen.with_name(moved[0]["moved_to"])) == expected  # the sealed collect whole, its manifest kept
+
+
+def test_a_move_aside_survives_a_crash_before_the_new_plan(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The move's record is written before the new plan.json, and a dir holding only that record is the
+    start of an attempt, resumed without --redo: a crash between the two keeps the record and its reason."""
+    _killed(tmp_path, monkeypatch, finished=False)
+    real = collect_mod.write_json_atomic
+
+    def die_on_plan(path: Path, *a: Any, **k: Any) -> Any:
+        if Path(path).name == collect_mod.PLAN:
+            raise Killed
+        return real(path, *a, **k)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(collect_mod, "write_json_atomic", die_on_plan)
+        with pytest.raises(Killed):
+            _collect_with(tmp_path, "r", redo=True, sims=9)
+    gen = tmp_path / "r" / "gen_0001" / "collect"
+    assert [p.name for p in gen.iterdir()] == [collect_mod.MOVED_ASIDE]
+    _, gen = _collect_with(tmp_path, "r", sims=9)  # no --redo needed
+    moved = json.loads((gen / "manifest.json").read_text())["moved_aside"]
+    assert len(moved) == 1
+    assert "plan differs in" in moved[0]["reason"]
+
+
+def test_the_seal_lists_an_attempt_moved_aside_whose_record_was_lost(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A crash between the move (a rename) and its record: the seal still lists the sibling."""
+    monkeypatch.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
+    lost = tmp_path / "r" / "gen_0001" / "collect.damaged_20261207T000000Z"
+    lost.mkdir(parents=True)
+    (lost / "games.jsonl").write_text("")
+    _, gen = _collect(tmp_path, "r")
+    moved = json.loads((gen / "manifest.json").read_text())["moved_aside"]
+    assert [m["moved_to"] for m in moved] == [lost.name]
+    assert moved[0]["reason"].startswith("unrecorded")
+
+
+def test_each_process_is_verified_once_before_any_process_starts(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, plain: Path) -> None:
+    proc = _killed(tmp_path, monkeypatch, finished=True)
+    DAMAGE["chunk_zero"][0](proc / "shards")
+    calls: list[str] = []
+    real_status, real_run = collect_mod._proc_dir_status, collect_mod._run_procs
+    at_start: list[list[str]] = []
+    monkeypatch.setattr(collect_mod, "_proc_dir_status", lambda d: calls.append(Path(d).name) or real_status(d))
+    monkeypatch.setattr(collect_mod, "_run_procs", lambda todo: at_start.append(list(calls)) or real_run(todo))
+    _, gen = _collect(tmp_path, "r")
+    assert at_start == [["00"]]  # the pre-check's verdict is reused by the main loop
+    _same_games(gen, plain)
+
+
+def test_the_redo_command_of_a_run_is_its_collect_stage_for_that_generation() -> None:
+    import shlex
+
+    from scripts import simple_rl_loop
+    from tests.test_simple_rl_resume import _argv
+
+    base = _argv(Path("run dir"), Path("open ings"), Path("tiny.json"))
+    gi = base.index("--generations")
+    head, tail = base[:gi], base[gi + 2:]
+    variants = [
+        [*head, "--generations", "18", *tail, "--allow-busy-gpu", "arm VA is live; 'quoted' $x"],
+        [*head, "--generations=18", *tail, "--allow-busy-gpu=a b"],
+        [*head, "--gen", "18", *tail, "--allow-busy", "why"],  # argparse abbreviations a run accepts
+    ]
+    p = simple_rl_loop.parser()
+    for argv in variants:
+        ran = p.parse_args(argv)
+        command = simple_rl_loop.collect_redo_command(argv, 7)
+        assert command is not None
+        tokens = shlex.split(command)
+        assert tokens[:2] == [sys.executable, str(Path(simple_rl_loop.__file__).resolve())]
+        redo = p.parse_args(tokens[2:])
+        assert (redo.command, redo.generation, redo.redo) == ("collect", 7, True)
+        same = {k: v for k, v in vars(ran).items() if k not in ("command", "generations", "allow_busy_gpu")}
+        assert {k: getattr(redo, k) for k in same} == same
+    collect = ["collect", *head[1:], *tail, "--generation", "3"]
+    for argv in (collect, [*collect, "--redo"]):
+        command = simple_rl_loop.collect_redo_command(argv, 3)
+        assert command is not None
+        assert shlex.split(command)[2:] == [*collect, "--redo"]  # kept verbatim, --redo once
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root reads a mode-000 file")
+def test_an_unreadable_shard_file_is_damage_not_a_crash(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], plain: Path) -> None:
+    proc = _killed(tmp_path, monkeypatch, finished=True)
+    _chunk(_store(proc / "shards")).chmod(0)
+    capsys.readouterr()
+    stats = _resume_and_check(tmp_path, plain, capsys, "shard_00001.zarr")
+    assert "unreadable" in stats["procs"][0]["resumes"][-1]["damage"]

@@ -592,11 +592,16 @@ granularity from its verified shards:
   it per process. Damage a resume cannot replay (an unparsable `plan.json`,
   `resumes.json` or `drained.json`, or a complete journal line that does not
   parse) is refused, naming the file and the command that works, before any
-  process starts: the collect stage with `--redo` (a `run` is turned into
-  generation N's collect stage with the run's own flags). `--redo` moves the
-  attempt aside, never deleting it, to `gen_NNNN/collect.damaged_<UTC>[-N]/`,
-  records that in the new attempt's `moved_aside.json` and the sealed
-  manifest's `moved_aside`, and collects the generation whole. `stats.json` has `procs_game_resumed` and
+  process starts: the collect stage with `--redo`, run by the same interpreter
+  and script (a `run` is turned into generation N's collect stage with the
+  run's own flags). For a corrupt journal the message also offers the cheaper
+  remedy: remove the journal and that process's in-flight games replay from
+  their openings. `--redo` moves the attempt aside, never deleting it, to
+  `gen_NNNN/collect.damaged_<UTC>[-N]/`, records that in the new attempt's
+  `moved_aside.json` and the sealed manifest's `moved_aside`, and collects the
+  generation whole. A move whose record a crash lost is still listed at the
+  seal (the seal lists every `collect.damaged_*` / `collect.replaced_*` sibling
+  the record lacks). `stats.json` has `procs_game_resumed` and
   `timing_independent: false`; games/h counts only the games played in this
   attempt.
 - A resumed collect that kept games is still not digest-identical to an unkilled
@@ -605,7 +610,8 @@ granularity from its verified shards:
   the merge still refuses an opening (or dole index) played twice or dropped.
 - `plan.json` includes the code identity (git commit and a digest of every
   source and compiled-extension file of the package): a deploy between a kill
-  and its resume refuses instead of mixing versions (redo it with `--redo`).
+  and its resume refuses instead of mixing versions (redo it with `--redo`,
+  which moves the attempt aside; see below).
 - Durability: games.jsonl lines are fsynced. At each flush the zarr store, the
   meta file and games.jsonl are made durable (one syncfs) before the commit
   record is written; the record is fsynced and so is its directory. At the seal
@@ -640,8 +646,14 @@ rerun to continue at the next dole index; the resume record says
 so the journal is empty and nothing is forced.
 
 Any other unsealed attempt (changed plan) is refused with the keys that differ and
-nothing is deleted; `collect --generation G --redo` removes it and collects the
-generation whole.
+nothing is moved or deleted; `collect --generation G --redo` moves it aside to
+`gen_NNNN/collect.replaced_<UTC>[-N]/`, records the move (`moved_aside`, as
+above) and collects the generation whole. `--redo` of a SEALED collect does the
+same: its `manifest.json` is renamed `manifest.unsealed.json` (not deleted) and
+the whole collect, manifest included, is moved aside. **`--redo` of a collect
+never removes game data on any path**: a damaged attempt, an attempt with a
+changed plan and a sealed collect are each moved aside whole and recorded.
+Disk space is the operator's to reclaim.
 
 Process hygiene: children are spawned (never forked). Each child arms a
 parent-death signal against the driver, so a SIGKILL or SIGTERM of the driver
