@@ -1153,6 +1153,10 @@ class Engine:
         snapshot: _SetoptionSnapshot | None = None
         if isinstance(cmd, CmdSetOption):
             snapshot = (replace(self._options), self._worker_search_state())
+        if isinstance(cmd, CmdGo):
+            # Before every route that answers it (the search, the at-once and
+            # failed-go answers, the watchdog, ponder): one spelling.
+            cmd = self._with_castles_spelled(cmd)
         try:
             self._dispatch(cmd)
             if snapshot is not None:
@@ -1184,6 +1188,30 @@ class Engine:
                 _println(format_readyok())
             elif snapshot is not None:
                 self._restore_after_failed_setoption(snapshot)
+
+    def _with_castles_spelled(self, cmd: CmdGo) -> CmdGo:
+        """``cmd`` with each king-takes-own-rook ``searchmoves`` entry
+        (``e1h1``) spelled as the standard castle (``e1g1``) on the GUI's
+        position -- the one place a GUI's searchmoves are normalised, so the
+        search filter, every fallback tier, the reply book and the ponder
+        tiers see standard strings. python-chess accepted ``e1h1`` as legal,
+        but its `move_to_index` is a three-square king move, not the castle:
+        unspelled, the search's filter named no legal move (``bestmove 0000``)
+        and the fallback tiers' string compares rejected their own ``e1g1``."""
+        moves = tuple(cmd.args.searchmoves)
+        if not moves:
+            return cmd
+        try:
+            legal = set(self._position.legal_moves())
+            castles = {uci: _castling_as_two_square_move(self._position, uci) for uci in moves}
+            # Only a castle that is legal here: an illegal one keeps the GUI's
+            # spelling, so the "not legal here" note names what was sent.
+            spelled = tuple(c if (c := castles[uci]) in legal else uci for uci in moves)
+        except Exception:  # never a reason to drop the go: the strings stand as sent
+            return cmd
+        if spelled == moves:
+            return cmd
+        return replace(cmd, args=replace(cmd.args, searchmoves=spelled))
 
     def _worker_search_state(self) -> object:
         snap = getattr(self._worker, "search_state", None)

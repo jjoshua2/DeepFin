@@ -124,6 +124,17 @@ def _native_board_holds(cb: CBoard, board: chess.Board) -> bool:
 
 
 _ROOT_CBOARD_MISMATCH_WARNED = [False]
+_ADVANCE_ROOT_MISMATCH_WARNED = [False]
+
+
+def _warn_advance_root_mismatch(tree_fen: str | None, root_fen: str) -> None:
+    """Log, once per process, that `advance_root` was handed a root that is
+    not the tree's."""
+    if _ADVANCE_ROOT_MISMATCH_WARNED[0]:
+        return
+    _ADVANCE_ROOT_MISMATCH_WARNED[0] = True
+    _log.warning("advance_root: root %r is not the tree's root %r; resetting the tree "
+                 "(further mismatches are not logged)", root_fen, tree_fen)
 
 
 def _warn_root_cboard_mismatch(cb: CBoard, board: chess.Board) -> None:
@@ -2834,6 +2845,11 @@ class SearchWorker:
   # arenas each move (design §2 "Tree reuse across moves", v1 scope).
             return False
         if self._tree is None or self._root_id is None or self._root_id < 0:
+            return False
+        if self._tree_fen != root.fen():
+            # Not the tree's root (`child_bestmove` refuses the same): a walk
+            # from it would graft another position's subtree. The caller resets.
+            _warn_advance_root_mismatch(self._tree_fen, root.fen())
             return False
         b = root.copy(history=False)
         rid = self._root_id

@@ -117,3 +117,47 @@ def test_a_move_that_is_not_legal_at_the_root_falls_off_the_tree() -> None:
         assert worker.advance_root(from_fen(chess.STARTING_FEN), []) is True
     finally:
         worker.close()
+
+
+_EP_ROOT = ("e2e4", "a7a6", "e4e5", "d7d5")  # e5xd6 en passant is legal: the FEN names d6
+
+
+@pytest.mark.parametrize(("tree_moves", "wrong_fen"), [
+    ((), "rnbqkbnr/1ppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"),  # only the pieces: no a7 pawn
+    ((), "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w Qkq - 0 1"),   # only castling rights
+    ((), "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1"),  # only the side to move
+    (_EP_ROOT, "rnbqkbnr/1pp1pppp/p7/3pP3/8/8/PPPP1PPP/RNBQKBNR w KQkq - 0 3"),  # only the ep square
+], ids=["pieces", "castling", "side", "en-passant"])
+def test_advance_root_from_a_root_that_is_not_the_trees_resets(
+    monkeypatch, caplog, tree_moves: tuple[str, ...], wrong_fen: str,
+) -> None:
+    """`advance_root` walks only from the tree's own root (`child_bestmove`
+    refuses the same). Handed a position differing in ONE FEN field -- the
+    pieces, the castling rights, the side to move or the en-passant square --
+    it answers False (the caller resets the tree) and warns once per process.
+    The walked move is an expanded child of the tree's root, so only the
+    guard can refuse it."""
+    from chess_anti_engine.uci import search as search_module
+
+    monkeypatch.setattr(search_module, "_ADVANCE_ROOT_MISMATCH_WARNED", [False])
+    worker = _tiny_worker()
+    tree_board = chess.Board()
+    for move in tree_moves:
+        tree_board.push_uci(move)
+    tree_root = from_fen(tree_board.fen())
+    wrong = from_fen(wrong_fen)
+    assert wrong.fen() != tree_root.fen()
+    assert sum(a != b for a, b in zip(wrong.fen().split(), tree_root.fen().split(), strict=True)) == 1
+    try:
+        worker.run(tree_board, stop_event=threading.Event(), deadline=Deadline(None), max_nodes=256)
+        expanded = [m for m in tree_root.legal_moves() if worker.child_bestmove(tree_root, m) is not None]
+        assert expanded, "no expanded root child to walk into"
+        move = expanded[0]
+        with caplog.at_level("WARNING", logger=search_module._log.name):
+            assert worker.advance_root(wrong, [move]) is False
+            assert worker.advance_root(wrong, [move]) is False
+        warned = [r for r in caplog.records if "is not the tree's root" in r.getMessage()]
+        assert len(warned) == 1
+        assert worker.advance_root(tree_root, [move]) is True  # control: the tree's own root
+    finally:
+        worker.close()
