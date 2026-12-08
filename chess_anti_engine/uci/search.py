@@ -101,8 +101,9 @@ _log = _logging.getLogger(__name__)
 def _native_board_holds(cb: CBoard, board: chess.Board) -> bool:
     """Whether ``cb`` holds ``board``'s position: the six piece bitboards, both
     colour masks, the side to move, the castling rights (C bits K=1 Q=2 k=4
-    q=8 against python-chess's rook squares h1 a1 h8 a8) and the en-passant
-    square (both store it after every double push). A cheap guard for
+    q=8 against python-chess's rook squares h1 a1 h8 a8), the en-passant
+    square (both store it after every double push) and the halfmove clock
+    (the search reads it: the rule-50 plane, rule-50 draws). A cheap guard for
     `SearchWorker.run`'s ``root_cboard`` -- a hint from another position is
     dropped, not searched; it does not compare the history, which the caller
     hands over with the board it describes (`Engine._handle_go`)."""
@@ -116,6 +117,7 @@ def _native_board_holds(cb: CBoard, board: chess.Board) -> bool:
         and cb.castling == ((rights >> 7) & 1 | (rights & 1) << 1
                             | (rights >> 63 & 1) << 2 | (rights >> 56 & 1) << 3)
         and cb.ep_square == board.ep_square
+        and cb.halfmove_clock == board.halfmove_clock
     )
 
 

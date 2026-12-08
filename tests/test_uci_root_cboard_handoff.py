@@ -369,8 +369,43 @@ def test_a_bare_position_ponderhit_phase_searches_its_native_board(monkeypatch, 
     ("4k3/8/8/8/8/8/8/4K2R w - - 0 1", "4k3/8/8/8/8/8/8/4K2Q w - - 0 1"),
     # only a piece's colour differs (same kind and square)
     ("4k3/8/8/8/8/8/8/4K2R w - - 0 1", "4k3/8/8/8/8/8/8/4K2r w - - 0 1"),
+    # only the halfmove clock differs: startpos, and startpos after
+    # g1f3 g8f6 f3g1 f6g8 (review 7508059904)
+    ("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+     "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 4 3"),
+    # a single castling right held, against the other right of that colour:
+    # a K/Q (or k/q) bit swap rejects the matching board and accepts this one
+    ("r3k2r/8/8/8/8/8/8/R3K2R w K - 0 1", "r3k2r/8/8/8/8/8/8/R3K2R w Q - 0 1"),
+    ("r3k2r/8/8/8/8/8/8/R3K2R w Q - 0 1", "r3k2r/8/8/8/8/8/8/R3K2R w K - 0 1"),
+    ("r3k2r/8/8/8/8/8/8/R3K2R w k - 0 1", "r3k2r/8/8/8/8/8/8/R3K2R w q - 0 1"),
+    ("r3k2r/8/8/8/8/8/8/R3K2R w q - 0 1", "r3k2r/8/8/8/8/8/8/R3K2R w k - 0 1"),
 ])
 def test_the_check_tells_apart_positions_one_field_apart(searched: str, other: str) -> None:
     board = chess.Board(searched)
     assert search_module._native_board_holds(CBoard.from_board(board), board)
     assert not search_module._native_board_holds(CBoard.from_board(chess.Board(other)), board)
+
+
+def test_a_line_back_to_its_start_is_not_its_start() -> None:
+    """Review 7508059904: after g1f3 g8f6 f3g1 f6g8 the pieces, side, rights
+    and en-passant square are startpos's; only the halfmove clock (4) tells
+    them apart, and the search reads it."""
+    from chess_anti_engine.position import startpos
+
+    board = chess.Board()
+    for move in ("g1f3", "g8f6", "f3g1", "f6g8"):
+        board.push_uci(move)
+    assert not search_module._native_board_holds(startpos().cboard(), board)
+
+
+def test_the_mismatch_warning_is_logged_once_per_process(monkeypatch, caplog) -> None:
+    """The latch: a second (and third) mismatch is dropped just the same but
+    not logged again."""
+    monkeypatch.setattr(search_module, "_ROOT_CBOARD_MISMATCH_WARNED", [False])
+    board = chess.Board()
+    other = CBoard.from_board(chess.Board("4k3/8/8/8/8/8/8/4K2R w - - 0 1"))
+    with caplog.at_level("WARNING", logger=search_module.__name__):
+        for _ in range(3):
+            search_module._warn_root_cboard_mismatch(other, board)
+    warnings = [r for r in caplog.records if "does not hold the searched board" in r.getMessage()]
+    assert len(warnings) == 1, [r.getMessage() for r in caplog.records]
