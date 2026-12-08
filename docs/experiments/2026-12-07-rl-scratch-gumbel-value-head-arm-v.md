@@ -463,7 +463,7 @@ outcome. K11 is the common ancestor. K15 reproduces the report exactly (−0.159
 - **But V drifts pessimistic.** V16's Q (−0.053 all, −0.108 on ≥ 23 pieces) is V's lowest. On ≥ 23 pieces it is
   0.149 below the anchor, where V12–V15 stayed within 0.07 of it, and it moves in the direction of K's collapse. The
   shift is resolved over boards (next bullet), but one generation of one run cannot tell a lasting drift from a
-  single-phase move. The statistic is reported for every generation of the V extension (PR #1856), so 17–21 will
+  single-phase move. The statistic is reported for every generation of the V extension (registered in [the V extension and arm VA](2026-12-08-rl-scratch-gumbel-v-extension-and-arm-va.md)), so 17–21 will
   show whether it continues.
 - **The V-vs-K contrasts are resolved with game-clustered errors** (paired per-row differences on the same 4,309
   rows of 193 games; `clustered.json`):
@@ -496,8 +496,8 @@ outcome. K11 is the common ancestor. K15 reproduces the report exactly (−0.159
   would be partly K16's state, not V16's quality.
 - V14 − K14 +68.6 [+34.7, +103.9] is the comparison against a K net before the collapse, and it exists **only at
   100 sims**. **No V − K reading at 256 sims exists for a generation where K was healthy.** The V extension's
-  V21 − K14 at 256 sims, proposed in PR #1856 ("the V extension and arm VA",
-  `2026-12-08-rl-scratch-gumbel-v-extension-and-arm-va.md` once merged), would be the first such reading.
+  V21 − K14 at 256 sims, registered in [the V extension and arm VA](2026-12-08-rl-scratch-gumbel-v-extension-and-arm-va.md), will be the first such
+  reading.
 
 ### Caveats (reported only)
 
@@ -520,6 +520,5 @@ outcome. K11 is the common ancestor. K15 reproduces the report exactly (−0.159
 ### Consequence
 
 **V's value settings (`--value-head-lr-mult 0.25 --w-wdl 0.25`) become the baseline for the next arms.** The next two
-runs are proposed in PR #1856 ("the V extension and arm VA", `2026-12-08-rl-scratch-gumbel-v-extension-and-arm-va.md`
-once merged): arm V continued to generation 21 unchanged, and the same fork with arm S's weight averaging as its one
+runs are registered in [the V extension and arm VA](2026-12-08-rl-scratch-gumbel-v-extension-and-arm-va.md): arm V continued to generation 21 unchanged, and the same fork with arm S's weight averaging as its one
 change.
