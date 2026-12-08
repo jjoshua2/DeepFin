@@ -140,16 +140,34 @@ def test_a_king_takes_rook_searchmove_answers_the_castle(
             before = len(out.lines)
             got = _answer(engine, out, f"{_ROUTES[route]} searchmoves {' '.join(moves)}")
             assert not [ln for ln in out.lines[before:] if "not legal here" in ln]
-            if path == "rpg" and route != "searched" and len(moves) > 1:
-                # Root-parallel Gumbel keeps no tree across moves: the resent
-                # position resets it, root eval included, so an unsearched
-                # answer has no informed tier and plays the list's first entry
-                # (the designed last resort) -- in standard spelling.
-                assert got in ([castle], [quiet]), (moves, out.lines[before:])
-                continue
+            # Every path, rpg included: the re-sent identical position keeps
+            # rpg's root eval (#1869), so the unsearched routes answer from
+            # the informed prior tier -- a second pin for that fix.
             assert got == [castle], (moves, out.lines[before:])
     finally:
         engine.close()
+
+
+@pytest.mark.parametrize("path", _PATHS)
+@pytest.mark.parametrize(("template", "side", "ktr", "castle", "quiet", "_before"), _CASES, ids=_IDS)
+def test_a_first_entry_fallback_answers_a_king_takes_rook_string_as_the_castle(
+    out: _Out, path: str, template: str, side: str, ktr: str, castle: str, quiet: str, _before: str,
+) -> None:
+    """The designed last resort -- the list's first entry -- reached with a
+    king-takes-rook string first: a COLD engine (no tree, book or prior) with
+    no time for an eval (``wtime 3``) answers ``first_legal``, and that entry
+    is the castle in standard spelling, never the raw string."""
+    engine = _engine(path)
+    try:
+        engine.dispatch(parse_command(f"position fen {template.format(side)}"))
+        before = len(out.lines)
+        clock = "wtime 3 btime 60000" if side == "w" else "wtime 60000 btime 3"
+        got = _answer(engine, out, f"go {clock} searchmoves {ktr} {quiet}")
+        lines = out.lines[before:]
+    finally:
+        engine.close()
+    assert got == [castle], lines
+    assert any("source=first_legal" in ln for ln in lines), lines
 
 
 @pytest.mark.parametrize("path", _PATHS)

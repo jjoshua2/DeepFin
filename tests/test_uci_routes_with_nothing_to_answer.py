@@ -140,6 +140,51 @@ def test_a_ponder_with_searchmoves_searches_and_stop_answers_from_its_tree(out: 
     assert any("source=ponder_" in ln for ln in lines), lines
 
 
+_RULE50_START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 100 1"
+
+
+@pytest.mark.parametrize("path", _PATHS)
+@pytest.mark.parametrize("ending", ["stop", "ponderhit_stop"])
+def test_a_ponder_whose_phase_returns_at_once_holds_its_answer(out: _Out, path: str, ending: str) -> None:
+    """A ponder phase WITH a predicted reply that returns early (here the
+    pre-reply root is the start position at halfmove 100, a claimable
+    50-move draw the search declines at once) is not a release: no bestmove
+    until ``stop`` -- or, after ``ponderhit``, until the ``infinite`` go's own
+    ``stop`` -- and then exactly one, inside the searchmoves and legal for
+    Black in the GUI's position."""
+    worker = _worker(path)
+    engine = Engine(worker)
+
+    def bestmoves(start: int) -> list[str]:
+        return [ln.split()[1] for ln in out.lines[start:] if ln.startswith("bestmove ")]
+
+    try:
+        engine.dispatch(parse_command(f"position fen {_RULE50_START} moves g1f3"))
+        n0 = len(out.lines)
+        engine.dispatch(parse_command("go ponder infinite searchmoves e7e5 a7a6"))
+        assert worker.entered.wait(5)
+        thread = engine._search_thread
+        assert thread is not None
+        time.sleep(0.3)
+        assert thread.is_alive()
+        assert bestmoves(n0) == [], out.lines[n0:]
+        if ending == "ponderhit_stop":
+            engine.dispatch(parse_command("ponderhit"))
+            time.sleep(0.3)
+            assert bestmoves(n0) == [], out.lines[n0:]
+        engine.dispatch(parse_command("stop"))
+        thread.join(10)
+        engine.dispatch(parse_command("isready"))
+        got = bestmoves(n0)
+    finally:
+        engine.close()
+    assert len(got) == 1, out.lines[n0:]
+    assert got[0] in ("e7e5", "a7a6"), out.lines[n0:]
+    gui = chess.Board(_RULE50_START)
+    gui.push_uci("g1f3")
+    assert chess.Move.from_uci(got[0]) in gui.legal_moves
+
+
 @pytest.mark.usefixtures("out")
 def test_a_ponder_with_no_predicted_reply_keeps_its_searchmoves() -> None:
     """A bare `go ponder` (no predicted reply) searches the GUI's position
