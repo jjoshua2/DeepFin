@@ -464,7 +464,7 @@ Re-analysis re-reads these. A rerun would re-roll the games.
 | `launch_scratch_D.sh` | `5478c5e143fe9a33b61bd5e4f173f0a1930cde35fbce4ab85821d262430dd0b2` | arm D's loop (copy of VA's, diff above) |
 | `prepare_run_D.sh` | `0f7d4e3c21642f5320174079360ed9ba42f37c2414c988a4d7f9d1145f1e4c80` | builds `run_D` from run_VA 0–21, sha-checked |
 | `run_D.sh` | `44ed35ddd3b2b7ce7922eaab8b27a2609bd1f78c0cf83b8b6647606581cda0ec` | the driver |
-| `check_D_ready.sh` | (stamped in the PR's second commit, once the PR number is known) | readiness |
+| `check_D_ready.sh` | `f9844e35b9adb9a2770b92c1e7bd72aaf22a63b371d26e327ea96d05135dddbd` | readiness (`REC_PR=1871`) |
 | `d_rule.py` | `3c17bbc71392598c0cec224613946098843e21ff4f39b42b7d28ee9a79e0b6a2` | rule, kill rule, table, ladder summary |
 | `anchor_D.sh` | `e886ff242d3426b8296c21678045dd667ce49204d6ecb2586e27bcb53193cac8` | the outside-ladder sibling |
 | `blocks_rule.py`, `anchor_rule.py`, `launch_scratch_VA.sh` | `52f2ba61…`, `e0eb86a7…`, `3c798d1b…` | unchanged, imported / called |
@@ -514,6 +514,10 @@ The kill rule also refuses a pooled line (it takes single blocks only).
 - the PR unmerged;
 - another driver's live pid;
 - the placeholder PR number.
+
+Run against the real bank on 2026-12-08, the installed check is NOT READY for exactly the expected reasons: the VA
+extension is live (its launcher, driver and bank scripts), it has not finished, and PR 1871 is unmerged. Every
+registered sha256 and the launcher diff passed.
 
 ## Confounds
 
