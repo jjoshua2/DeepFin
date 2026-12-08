@@ -97,6 +97,39 @@ import time
 
 _log = _logging.getLogger(__name__)
 
+
+def _native_board_holds(cb: CBoard, board: chess.Board) -> bool:
+    """Whether ``cb`` holds ``board``'s position: the six piece bitboards, both
+    colour masks, the side to move, the castling rights (C bits K=1 Q=2 k=4
+    q=8 against python-chess's rook squares h1 a1 h8 a8) and the en-passant
+    square (both store it after every double push). A cheap guard for
+    `SearchWorker.run`'s ``root_cboard`` -- a hint from another position is
+    dropped, not searched; it does not compare the history, which the caller
+    hands over with the board it describes (`Engine._handle_go`)."""
+    rights = board.castling_rights
+    return (
+        cb.pawns == board.pawns and cb.knights == board.knights and cb.bishops == board.bishops
+        and cb.rooks == board.rooks and cb.queens == board.queens and cb.kings == board.kings
+        and cb.occ_white == board.occupied_co[chess.WHITE]
+        and cb.occ_black == board.occupied_co[chess.BLACK]
+        and bool(cb.turn) == board.turn
+        and cb.castling == ((rights >> 7) & 1 | (rights & 1) << 1
+                            | (rights >> 63 & 1) << 2 | (rights >> 56 & 1) << 3)
+        and cb.ep_square == board.ep_square
+    )
+
+
+_ROOT_CBOARD_MISMATCH_WARNED = [False]
+
+
+def _warn_root_cboard_mismatch(cb: CBoard, board: chess.Board) -> None:
+    """Log, once per process, that a ``root_cboard`` did not hold its board."""
+    if _ROOT_CBOARD_MISMATCH_WARNED[0]:
+        return
+    _ROOT_CBOARD_MISMATCH_WARNED[0] = True
+    _log.warning("root_cboard %r does not hold the searched board %r; rebuilding it from the board "
+                 "(further mismatches are not logged)", cb.fen(), board.fen())
+
 # _REQUIRED_MCTS_ABI is imported from gumbel_c (canonical owner of the C-path ABI
 # contract), so the SearchWorker construction guard and the run_gumbel_root_many_c
 # entry guard agree on one value. `_classify_expanded_root_support` and its two
@@ -5305,6 +5338,11 @@ class SearchWorker:
         # ``root_cboard``: the native board of ``board`` with its history
         # (`Position.cboard()`); every root site then copies it
         # (`_root_cboard`). None: each site rebuilds it with `CBoard.from_board`.
+        # One that does not hold ``board``'s position is dropped (with a
+        # once-per-process warning), never searched.
+        if root_cboard is not None and not _native_board_holds(root_cboard, board):
+            _warn_root_cboard_mismatch(root_cboard, board)
+            root_cboard = None
         self._root_cb_hint = None if root_cboard is None else (board, len(board.move_stack), root_cboard)
         # `debug on` (#1787): every chunk this search runs, for the line the
         # engine prints before the answer (`take_chunk_debug_line`). None --
