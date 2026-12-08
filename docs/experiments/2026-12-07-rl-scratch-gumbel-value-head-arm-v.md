@@ -42,6 +42,15 @@ NLL 0.635 and policy CE 2.015, against 0.645 / 2.096 for K14. Generation 16 is b
 (its collect + train ended at 18:54). K14 is K's strongest measured net before the collapse. The rule below
 therefore also reads V14 − K14 (amended before review, still before launch).
 
+**The collapse happened inside generation 15's training phase** (reported only; it changes no clause of the rule).
+The midpoint-vs-final match of generation 15 finished at 18:58 (`run_K_mid_matches.log`,
+`run_K_mid/match_g0015_mid_vs_final/`, 400 games, 100 sims). The snapshot at update 125 minus the final net (update
+319) was **+256.2 [+215.5, +303.8]**: the midpoint won both games of 130 pairs and lost both of 6. With step 15 at
+−257.6, the net at update 125 was still about as strong as K14, and the loss happened in updates 125–319. The
+held-out losses did not show it: value NLL 0.594 → 0.635 and policy CE 2.007 → 2.015 from midpoint to final. A phase
+lost about 250 Elo in its last two hundred updates while its held-out losses looked ordinary. That is the sharpest
+reason so far why a match, not held-out loss, is the judge.
+
 ## Hypothesis, question and control
 
 - **Hypothesis (owner's)**: training the value head less, with a smaller value-head step and a smaller value loss
@@ -103,18 +112,27 @@ therefore also reads V14 − K14 (amended before review, still before launch).
   - `snapshot_resume_key` for K's phase-12 settings and inputs is identical at `7617972af` and at the arm V pin;
   - `--value-head-lr-mult 0.25 --w-wdl 0.25` is refused without `--allow-config-change` and, with it, recorded as
     exactly those two keys, reaching `TrainSettings` as 0.25 / 0.25.
-- **Validity.** Every V phase must record, in its own train manifest, `value_head_lr.applied` true, `mult` 0.25, a
-  realised step ratio of 0.25 (the hooks' measured applied-to-computed step norm, on every update) and
-  `realised_w_wdl` 0.25. The driver checks this after each generation and stops the arm (INVALID) otherwise.
+- **Validity.** Every V phase must record, in its own train manifest, the five conditions listed under INVALID in
+  the rule below. The driver checks them after each generation and stops the arm (INVALID) otherwise.
 - **Launch condition**: arm K's extension has ended with "MAX_GEN 21 reached", there is no `STOP_ALL`, and this
-  record is merged. Arm V then runs after the extension, never beside it (one GPU).
+  record is merged. Arm V then runs after the extension, never beside it (one GPU). `chain_V_after_ext.sh` enforces
+  this and refuses any other ending automatically.
+- **Launch after an early stop of the extension** (the owner may abort it if generation 16 is worse again). Arm V may
+  then be launched manually, by running `prepare_run_V.sh` and then `run_V.sh`, under this record only if all of
+  these hold:
+  - K's generation-14 and generation-16 train stages are sealed;
+  - no extension stage is running;
+  - the registered rule is unchanged;
+  - the launch note states the departure from the chain's launch condition.
+
+  If K16 is not sealed, arm V is not launched under this record; it needs an amended record.
 
 ## Deciding yardstick (V16 − K16 at 100 and 256 sims, plus V14 − K14 at 100 sims)
 
 **V16 minus K16 head to head**: arm V's generation-16 net (candidate) against arm K's generation-16 net (reference),
 400 games (200 EVAL openings, both colours, pair = unit), the loop's own match settings and seed, at **100 sims** and
 at **256 sims**. **Plus V14 minus K14** at 100 sims, the same match. K14 is K's strongest measured net before its
-step-15 collapse, so this match tests that V is not worse than K before the collapse. The driver plays it after V's
+step-15 collapse, so this match tests that V is not shown worse than K before the collapse. The driver plays it after V's
 training has finished, so it changes nothing in V. Exact commands (bank directory as working directory;
 `launch_scratch_V.sh` is a copy of the launcher with a sims override for these matches):
 
@@ -143,11 +161,17 @@ it means nothing here (the candidate is V in all three).
 
 ## Pre-committed rule
 
-- **SUCCESS**: V16 − K16 LB95 > 0 at **both** 100 and 256 sims, **AND** V14 − K14 UB95 ≥ 0 (V not worse than K
+- **SUCCESS**: V16 − K16 LB95 > 0 at **both** 100 and 256 sims, **AND** V14 − K14 UB95 ≥ 0 (V not shown worse than K
   before K's collapse).
 - **HARM**: V16 − K16 UB95 < 0 at **either** sim count, **or** V14 − K14 UB95 < 0.
 - **NOT RESOLVED**: anything else.
-- **INVALID** (no verdict): any V phase without a realised value-head step ratio of 0.25 and `realised_w_wdl` 0.25.
+- **INVALID** (no verdict): any V phase from generation 12 on whose train manifest summary does not show ALL of the
+  following (exactly what the driver enforces after each generation):
+  - `value_head_lr.applied` true;
+  - `value_head_lr.mult` 0.25;
+  - `value_head_lr.realised_step_ratio` within 1e-4 of 0.25;
+  - `value_head_lr.steps_scaled` equal to the phase's `updates`;
+  - `realised_w_wdl` 0.25.
 
 The driver logs a mechanical reading of this rule in `arms.log`. The verdict is written here from the banked finals.
 
@@ -191,6 +215,11 @@ wall time with gate waits), after the extension finishes.
   rather than V's settings. This is why the rule also requires V14 − K14 UB95 ≥ 0. A V16 − K16 win with V14 behind K14
   reads HARM, not SUCCESS. A V16 − K16 win with V14 − K14 unresolved is SUCCESS by the rule, but it still mostly
   measures K's collapse; the verdict must say so.
+- **The collapse is a within-phase training instability of unknown cause.** Generation 15's midpoint (update 125)
+  beat its own final net by +256.2 [+215.5, +303.8], so the loss happened in updates 125–319, with held-out losses that
+  looked ordinary. K16 descends from that collapsed final net. V's two settings act on the value head (and on how much
+  the trunk hears from the value loss). Nothing shows the collapse came from the value head, so V is not designed to
+  test a fix for it. A V that does not collapse is not evidence that the value settings prevent this instability.
 - **One arm each cannot separate "the value settings stabilise training" from seed luck** when single generations swing
   by hundreds of Elo (K's step 15 alone was −258). A V that shows no collapse over steps 12–16 is one draw. If V looks
   stable, the follow-up is a second V seed (and a second K seed) from the same fork; that is a separate record.
@@ -210,5 +239,7 @@ wall time with gate waits), after the extension finishes.
 
 Not launched. The coordinator starts `chain_V_after_ext.sh` (bank). It waits for the extension driver to exit,
 requires the extension's "MAX_GEN 21 reached" line and no `STOP_ALL`, requires this record's PR to be merged, then
-runs `prepare_run_V.sh` and `run_V.sh`. If the extension stops early (for example REGRESSED at generation 16 by its
-own rule), the chain does not launch arm V, and the coordinator decides.
+runs `prepare_run_V.sh` and `run_V.sh`. If the extension stops early (for example the owner aborts it after
+generation 16, or REGRESSED at generation 16 by its own rule), the chain refuses automatically. A manual launch is
+then allowed only under the early-stop conditions in Design: K14 and K16 train stages sealed, no extension stage
+running, the rule unchanged, and the departure stated here. If K16 is not sealed, arm V needs an amended record.
