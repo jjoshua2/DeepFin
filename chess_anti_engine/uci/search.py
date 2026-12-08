@@ -117,9 +117,19 @@ def _as_position(root: Position | chess.Board) -> Position:
     reader works on one). The engine hands one; a python-chess board (scripts,
     tools, the tests that predate the slice) is replayed onto one -- its root
     FEN, then every move of its stack -- so it keeps the history the
-    repetition rules and the encoder's history planes read."""
+    repetition rules and the encoder's history planes read.
+
+    A null move in the stack is refused by name: `Position` has none, and
+    replaying from the board after it would silently drop the history before
+    it (the repetitions and history planes the search reads)."""
     if isinstance(root, Position):
         return root
+    for ply, move in enumerate(root.move_stack, start=1):
+        if not move:
+            raise ValueError(
+                f"the board's move stack holds a null move at ply {ply}; the "
+                "search root has no null move -- pass a board without one"
+            )
     position = from_fen(root.root().fen(en_passant="fen"))
     for move in root.move_stack:
         position.push(move.uci())

@@ -33,7 +33,7 @@ import pytest
 from chess_anti_engine.mcts.gumbel import GumbelConfig
 from chess_anti_engine.mcts.root_tactics import forced_draw_actions, forced_draw_actions_cboard
 from chess_anti_engine.moves import POLICY_SIZE, move_to_index
-from chess_anti_engine.position import Position
+from chess_anti_engine.position import MalformedMoveError, Position
 from chess_anti_engine.uci import search as S
 from chess_anti_engine.uci.search import SearchWorker
 from chess_anti_engine.uci.time_manager import Deadline
@@ -301,6 +301,21 @@ def test_as_position_leaves_a_position_alone_and_replays_a_board() -> None:
     assert replayed.fen() == board.fen()
 
 
+def test_as_position_refuses_a_null_move_by_name() -> None:
+    """A null move has no `Position` form; the refusal names it and its ply
+    (not the opaque malformed-UCI error of replaying "0000")."""
+    board = chess.Board()
+    board.push_uci("e2e4")
+    board.push(chess.Move.null())
+    board.push_uci("d2d4")
+    with pytest.raises(ValueError, match=r"null move at ply 2") as raised:
+        S._as_position(board)
+    assert not isinstance(raised.value, MalformedMoveError)
+    worker = SearchWorker.__new__(SearchWorker)
+    with pytest.raises(ValueError, match=r"null move at ply 2"):
+        worker.tree_root_bestmove(board)
+
+
 # --- readers on a real tree ---------------------------------------------------
 
 
@@ -334,12 +349,21 @@ class _Prefers:
 
 _TREE_ROOTS = [
     "6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1",      # mate in one, a won root
-    "6k1/5ppp/8/8/8/8/5PPP/r5K1 w - - 0 1",      # mated next move whatever
+    "5k2/8/2r5/8/5q2/8/6PP/7K w - - 0 1",        # lost: every move allows mate in one
+    "8/5q2/8/P1k3P1/8/8/1r6/7K w - - 0 1",       # lost: Kg1 mated in 2, the rest in 1
     "k7/8/1K6/8/8/8/8/2R4R w - - 0 1",           # two mates in one
     "8/8/8/4k3/8/8/2K5/2R5 w - - 0 1",           # KRK
     "7k/5Q2/5K2/8/8/8/8/8 w - - 0 1",            # mates and stalemates side by side
     "r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5Q2/PPPP1PPP/RNB1K1NR w KQkq - 4 4",  # Qxf7#
 ]
+
+# Roots the search must PROVE lost, or the lost-root readers below compare
+# nothing; the second's losses differ in length, so the longest is a choice.
+_LOST_ROOTS = {
+    "5k2/8/2r5/8/5q2/8/6PP/7K w - - 0 1",
+    "8/5q2/8/P1k3P1/8/8/1r6/7K w - - 0 1",
+}
+_LONGEST_LOSS_IS_NOT_THE_VISIT_LEADER = "8/5q2/8/P1k3P1/8/8/1r6/7K w - - 0 1"
 
 
 def _nodes(tree, root_id: int, board: chess.Board, root: Position, depth: int):
@@ -368,12 +392,15 @@ def test_the_tree_readers_match_the_board_era(fen: str) -> None:
     )
     try:
         board = chess.Board(fen)
+        # a corpus root that is already over has no tree to compare: a corpus bug
+        assert not board.is_game_over(claim_draw=True), f"{fen} is game over"
         root = S._as_position(board)
         worker.run(root, stop_event=threading.Event(), deadline=Deadline(None), max_nodes=1500,
                    allow_terminal_shortcuts=False)
         tree, rid = worker._tree, worker._root_id
-        if tree is None or rid is None or rid < 0:
-            pytest.skip("the root was answered without a tree")
+        assert tree is not None, f"{fen} was answered without a tree"
+        assert rid is not None, f"{fen} was answered without a tree"
+        assert rid >= 0, f"{fen} was answered without a tree"
         actions, visits = tree.get_children_visits(rid)
         old_worker = B.BoardEraWorker(
             _tree=tree, _root_id=rid, _tree_fen=worker._tree_fen, _root_pol_logits=worker._root_pol_logits,
@@ -406,8 +433,14 @@ def test_the_tree_readers_match_the_board_era(fen: str) -> None:
                 == B._shortest_proven_mate(tree, rid, board, None))
         assert worker.tree_root_bestmove(root) == old_worker.tree_root_bestmove(board)
         chosen = int(actions[int(np.argmax(visits))])
-        assert (worker._longest_proven_loss(root, actions, visits, chosen)
-                == old_worker._longest_proven_loss(board, actions, visits, chosen))
+        if fen in _LOST_ROOTS:
+            assert int(tree.get_solved_status(rid)) == -1, f"{fen} was not proven lost"
+        old_longest = old_worker._longest_proven_loss(board, actions, visits, chosen)
+        assert worker._longest_proven_loss(root, actions, visits, chosen) == old_longest
+        if fen == _LONGEST_LOSS_IS_NOT_THE_VISIT_LEADER:
+            # the board era moved off the visit leader (mated in 1) to Kg1
+            assert old_longest != chosen
+            assert board.san(B.index_to_move(old_longest, board)) == "Kg1"
         old_escape = old_worker._drawing_escape_action(board, None)
         new_escape = worker._drawing_escape_action(root, None)
         assert (old_escape is None) == (new_escape is None)
