@@ -213,9 +213,9 @@ would need about 1,000–1,230 pairs.
 
 | file | sha256 | role |
 |---|---|---|
-| `run_ladder2.sh` | RUNSHA | driver (pins `check_ladder2_ready.sh`) |
-| `check_ladder2_ready.sh` | CHKSHA | readiness (`REC_PR` = this PR) |
-| `ladder2_rule.py` | L2SHA | nets, rungs, openings, calibration rule, plan, words, report |
+| `run_ladder2.sh` | `c23d9857fb2a08e3dd5b72285ed9c52ac0c222041221f4fc52b30088ea725f0a` | driver (pins `check_ladder2_ready.sh`) |
+| `check_ladder2_ready.sh` | `aab16c95a6cb6d6ec98a078c3265b4e929d1ac1b1ec56844ffef8d11d4f51f4b` | readiness (`REC_PR=1877`) |
+| `ladder2_rule.py` | `221497f0bf9e5e8cc3b6c32f81169b20cf15db66cc08140dda9f5a15a124289a` | nets, rungs, openings, calibration rule, plan, words, report |
 | `anchor_rule.py`, `d_rule.py` | `e0eb86a7…`, `e34c8f90…` | unchanged, imported |
 
 **The command** (the coordinator runs it once run 2 has ended; never started automatically):
@@ -286,7 +286,16 @@ TRANSFERS); margin removed (NO OUTSIDE GAIN = anything not a gain) → 2 rows (7
 **Override refusals** (a copy whose registered-bank constant points at a scratch directory): each of the five
 overrides → exit 9, nothing written; a missing check file → exit 9.
 
-READINESS_PLACEHOLDER
+**Override refusals, continued.** A `check_ladder2_ready.sh` that is not the registered file → exit 9.
+
+**Readiness check** (a stub bank, the PR faked merged): READY; and READY when run 2 ended by its KILLED line. Each of
+these was caught: PR unmerged; run 2 not ended; run 1 not finished; `ladder2_rule.py` or `d_rule.py` changed by one
+byte; D26's manifest naming another sha; another stage's live `launcher.pid`; `STOP_ALL`; a placeholder PR number.
+
+Installed in the bank and run read-only on 2026-12-08, the check is NOT READY for exactly the expected reasons: run 1
+is live (its pid file, its launcher and driver), run 1 and run 2 have not ended, and PR 1877 is unmerged. The pin,
+Stockfish binary, `cal20.jsonl`, both Syzygy directories, the three registered files and the trio's sealed shas
+passed.
 
 ## Confounds
 
