@@ -37,35 +37,44 @@ _GOLDEN = json.loads(
 _KING_TAKES_ROOK = {"e1h1": "e1g1", "e1a1": "e1c1", "e8h8": "e8g8", "e8a8": "e8c8"}
 
 _SHREDDER_HINT = "Chess960 is not supported"
-_CASTLING_ORDER = "castling field must be '-' or a subsequence of 'KQkq' in that order"
 
 # FENs python-chess read loosely that admission now refuses, naming the
 # reason, instead of answering for a position the GUI may not have meant:
 # python-chess took `+1` as 1, `1_0` as 10, `\u0663` (ARABIC-INDIC THREE) as 3,
-# `QK` and `KK` as K(Q), `HK` as K, a `Bb` (inner rooks: Chess960) as
-# nothing, and the KELVIN SIGN as a king.
+# `KK` and `HK` as K and `KQkk` as KQk (a right named twice), a `Bb` (inner
+# rooks: Chess960) as nothing, and the KELVIN SIGN as a king.
 _REFUSED_BY_DESIGN = {
     "4k3/8/8/8/8/8/8/4K2R w K - +1 1": "halfmove clock must be a non-negative decimal integer, got '+1'",
     "4k3/8/8/8/8/8/8/4K2R w K - 1_0 1": "halfmove clock must be a non-negative decimal integer, got '1_0'",
     "4k3/8/8/8/8/8/8/4K2R w K - \u0663 1": "halfmove clock must be a non-negative decimal integer",
-    "r3k2r/8/8/8/8/8/8/R3K2R w QK - 0 1": _CASTLING_ORDER,
-    "r3k2r/8/8/8/8/8/8/R3K2R w KK - 0 1": _CASTLING_ORDER,
-    "r3k2r/8/8/8/8/8/8/R3K2R w HK - 0 1": _SHREDDER_HINT,
+    "r3k2r/8/8/8/8/8/8/R3K2R w KK - 0 1": "castling field 'KK' names the K right twice",
+    "r3k2r/8/8/8/8/8/8/R3K2R w HK - 0 1": "castling field 'HK' names the K right twice",
+    "r3k2r/8/8/8/8/8/8/R3K2R w KQkk - 0 1": "castling field 'KQkk' names the k right twice",
     "r3k2r/8/8/8/8/8/8/R3K2R w Bb - 0 1": _SHREDDER_HINT,
     "4k3/8/8/8/8/8/8/4K~2R w K - 0 1": "'~' is not a piece letter",
     "r3k2r/8/8/8/8/8/8/R3\u212a2R w - - 0 1": "is not a piece letter",
 }
 
-# Shredder letters for the a/h files: read as KQkq letters (a note says so),
-# then a right whose rook or king has left is dropped with the same note as a
-# stale KQkq right, as main did. A VALID root's FEN carries the KQkq field.
-_SHREDDER_NORMALISED = {
-    "r3k2r/8/8/8/8/8/8/R3K2R w HAha - 0 1": "KQkq",
-    "r3k2r/8/8/8/8/8/8/R3K2R w AHah - 0 1": "KQkq",
-    "r3k2r/8/8/8/8/8/8/R3K2R b Hk - 0 1": "Kk",
-    "r3k2r/8/8/8/8/8/8/1R2K2R w HAha - 0 1": "KQkq",
-    "1r2k2r/8/8/8/8/8/8/R3K2R w HAha - 0 1": "KQkq",
-    "r3k2r/8/8/8/8/8/8/1R2K2R w A - 0 1": "Q",
+# Castling fields respelled as their KQkq subsequence (a note says so):
+# Shredder letters for the a/h files, and letters in another order within a
+# side -- python-chess accepted both, and neither changes which rights are
+# named. A right whose rook or king has left is then dropped with the same note
+# as a stale KQkq right, as main did. A VALID root's FEN carries the KQkq field.
+_SHREDDER = "normalised Shredder castling field"
+_ORDER = "normalised castling field order"
+_CASTLING_NORMALISED = {
+    "r3k2r/8/8/8/8/8/8/R3K2R w HAha - 0 1": ("KQkq", _SHREDDER),
+    "r3k2r/8/8/8/8/8/8/R3K2R w AHah - 0 1": ("KQkq", _SHREDDER),
+    "r3k2r/8/8/8/8/8/8/R3K2R b Hk - 0 1": ("Kk", _SHREDDER),
+    "r3k2r/8/8/8/8/8/8/1R2K2R w HAha - 0 1": ("KQkq", _SHREDDER),
+    "1r2k2r/8/8/8/8/8/8/R3K2R w HAha - 0 1": ("KQkq", _SHREDDER),
+    "r3k2r/8/8/8/8/8/8/1R2K2R w A - 0 1": ("Q", _SHREDDER),
+    "r3k2r/8/8/8/8/8/8/R3K2R w AK - 0 1": ("KQ", _SHREDDER),
+    "r3k2r/8/8/8/8/8/8/R3K2R w HQ - 0 1": ("KQ", _SHREDDER),
+    "r3k2r/8/8/8/8/8/8/R3K2R w ah - 0 1": ("kq", _SHREDDER),
+    "r3k2r/8/8/8/8/8/8/R3K2R w QK - 0 1": ("KQ", _ORDER),
+    "r3k2r/8/8/8/8/8/8/R3K2R w Kqk - 0 1": ("Kkq", _ORDER),
+    "r3k2r/8/8/8/8/8/8/R3K2R w QKqk - 0 1": ("KQkq", _ORDER),
 }
 
 # `Position.status()` computes no check flag without exactly one king per side
@@ -119,14 +128,14 @@ def test_admission_matches_the_python_chess_engine_except_where_stated(before: d
     parsed = before["parsed"]
     assert isinstance(parsed, list)
     expected = dict(before, parsed=[_KING_TAKES_ROOK.get(m, m) for m in parsed])
-    if fen in _SHREDDER_NORMALISED:
+    if fen in _CASTLING_NORMALISED:
         fields = fen.split()
-        field, fields[2] = fields[2], _SHREDDER_NORMALISED[fen]
+        (fields[2], style), field = _CASTLING_NORMALISED[fen], fields[2]
         if before["root_fen"] == fen:  # a VALID root: main kept the sent FEN
             expected["root_fen"] = " ".join(fields)
         notes = before["notes"]
         assert isinstance(notes, list)
-        expected["notes"] = [f"normalised Shredder castling field {field} -> {fields[2]}", *notes]
+        expected["notes"] = [f"{style} {field} -> {fields[2]}", *notes]
     if isinstance(message, str) and fen is not None and _kings_per_side(fen) != (1, 1):
         for name in _CHECK_FLAG_NAMES:
             message = message.replace(name, "")
@@ -138,7 +147,7 @@ def test_the_golden_table_covers_each_stated_difference() -> None:
     """The exceptions above are each exercised, so none of them is dead."""
     fens = [_fen_of(str(row["line"])) for row in _GOLDEN]
     assert {fen for fen in fens if fen in _REFUSED_BY_DESIGN} == set(_REFUSED_BY_DESIGN)
-    assert {fen for fen in fens if fen in _SHREDDER_NORMALISED} == set(_SHREDDER_NORMALISED)
+    assert {fen for fen in fens if fen in _CASTLING_NORMALISED} == set(_CASTLING_NORMALISED)
     normalised = {m for row in _GOLDEN if row["accepted"] for m in row["parsed"]} & set(_KING_TAKES_ROOK)
     assert normalised == set(_KING_TAKES_ROOK)
     dropped = [row for row in _GOLDEN if isinstance(row["message"], str)
@@ -509,13 +518,46 @@ def test_shredder_letters_for_the_standard_rooks_are_played_as_kqkq(field: str, 
     assert set(v.position.legal_moves()) == {m.uci() for m in board.legal_moves}
 
 
-@pytest.mark.parametrize("field", ["hA", "HAhaH", "HH", "Hb", "HAhb"])
-def test_other_shredder_fields_stay_refused_naming_chess960(field: str) -> None:
+@pytest.mark.parametrize(("field", "reason"), [
+    ("hA", "White's letters must come before Black's"),
+    ("kqKQ", "White's letters must come before Black's"),
+    ("HAhaH", "White's letters must come before Black's"),
+    ("HH", "names the K right twice"),
+    ("HK", "names the K right twice"),
+    ("Qa", None),  # accepted: Q and q, each once, White first
+    ("Hb", "file letter 'b' names an inner rook; Shredder file letters are read only for the a/h rooks (H/A/h/a) and Chess960 is not supported"),
+    ("BHah", "file letter 'B' names an inner rook"),
+])
+def test_each_refused_castling_field_names_its_own_reason(field: str, reason: str | None) -> None:
+    """Review on #1841: a right named twice (`HK`), Black's letters first
+    (`hA`) and an inner rook's file (`b`) are different faults, each named."""
     fen = f"r3k2r/8/8/8/8/8/8/R3K2R w {field} - 0 1"
     v = Engine._validate_position(CmdPosition(fen=fen, moves=()))
+    if reason is None:
+        assert isinstance(v, _ValidatedPosition), v
+        return
     assert isinstance(v, str)
-    assert v.startswith(f"FEN {fen!r}: castling field must be")
-    assert v.endswith("Chess960 is not supported)")
+    assert v.startswith(f"FEN {fen!r}: castling field {field!r}")
+    assert reason in v
+
+
+@pytest.mark.parametrize(("field", "expected"), [
+    ("QK", "KQ"), ("AK", "KQ"), ("HQ", "KQ"), ("KH", None), ("qk", "kq"), ("ah", "kq"), ("QKqk", "KQkq"),
+])
+def test_order_and_letter_style_are_one_rule(field: str, expected: str | None) -> None:
+    """Review on #1841: `AK` was re-sorted and accepted while `QK` was
+    refused. Order within a side and letter style carry no meaning, so both
+    are respelled as the KQkq subsequence (as python-chess accepted both) --
+    and the same right in two styles (`KH`) is a right named twice."""
+    fen = f"r3k2r/8/8/8/8/8/8/R3K2R w {field} - 0 1"
+    v = Engine._validate_position(CmdPosition(fen=fen, moves=()))
+    if expected is None:
+        assert v == f"FEN {fen!r}: castling field {field!r} names the K right twice"
+        return
+    assert isinstance(v, _ValidatedPosition), v
+    assert v.position.fen().split()[2] == expected == chess.Board(fen).castling_xfen()
+    style = "Shredder castling field" if any(ch in "HAha" for ch in field) else "castling field order"
+    assert v.notes == (f"normalised {style} {field} -> {expected}",)
 
 
 @pytest.mark.parametrize(("fen", "dropped"), [

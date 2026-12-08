@@ -827,6 +827,11 @@ class SearchWorker:
         self._pucv_gather: int = 512
         self._pucv: PucvChunker | None = None
         self._pucv_cboard: CBoard | None = None
+        # The caller's native root board for the current `run` (#1831 slice 3:
+        # `Position.cboard()`), bound to that run's board object and its move
+        # count: `_root_cboard` hands out copies of it instead of rebuilding
+        # one from python-chess's move stack (`CBoard.from_board`).
+        self._root_cb_hint: tuple[chess.Board, int, CBoard] | None = None
   # Multi-GPU pucv pool: one worker thread per GPU, each running its
   # own 2-slot pipeline against the shared tree. Active when set via
   # ``install_multi_gpu_pucv`` — overrides pucv.
@@ -3308,6 +3313,17 @@ class SearchWorker:
             allowed_root_indices=allowed_root_indices, after_line=short.bestmove_uci,
         )
 
+    def _root_cboard(self, board: chess.Board) -> CBoard:
+        """A fresh native board of ``board``: a copy of the current run's
+        ``root_cboard`` when ``board`` is that run's board, unmoved since;
+        else `CBoard.from_board` (another board, or no hint given). Read with
+        `getattr`: a worker assembled without ``__init__`` (as tests build
+        bare ones) has no hint and rebuilds."""
+        hint = getattr(self, "_root_cb_hint", None)
+        if hint is not None and hint[0] is board and hint[1] == len(board.move_stack):
+            return hint[2].copy()
+        return CBoard.from_board(board)
+
     def _ensure_root_eval_cached(self, board: chess.Board, tb_probe) -> None:
         """Cache root NN eval once per search.
 
@@ -3321,7 +3337,7 @@ class SearchWorker:
                 # kept across an identical position): probe it now, so the
                 # search's root starts from TB truth like a fresh eval's.
                 wdl_np = np.asarray(self._root_wdl_logits, dtype=np.float32).copy()
-                tb_probe.apply([CBoard.from_board(board)], wdl_np)
+                tb_probe.apply([self._root_cboard(board)], wdl_np)
                 self._root_wdl_logits = wdl_np
                 self._root_wdl_tb_probed = True
             return
@@ -3329,7 +3345,7 @@ class SearchWorker:
             (1, input_plane_count(self._cfg.input_extra_features), 8, 8),
             dtype=np.float32,
         )
-        root_cb = CBoard.from_board(board)
+        root_cb = self._root_cboard(board)
         xs[0] = encode_cboard(
             root_cb,
             input_history_encoding=self._cfg.input_history_encoding,
@@ -3596,7 +3612,7 @@ class SearchWorker:
         # One C pass over the legal moves (`CBoard.root_terminal_actions`, as
         # the search's own root shortcuts): the watchdog answers 8 ms before
         # the budget, and the python scan took ~1-2.4 ms of that.
-        root_cb = CBoard.from_board(board)
+        root_cb = self._root_cboard(board)
         legal = {
             int(a) for a in root_cb.legal_move_indices().tolist()
             if allowed_root_indices is None or int(a) in allowed_root_indices
@@ -3903,7 +3919,7 @@ class SearchWorker:
   # is not recoverable from the input planes at all
   # (`moves/leela_index.py:125-128`) — but a future 960 effort must revisit this
   # comparison before it revisits anything else here.
-        legal_actions = CBoard.from_board(board).legal_move_indices().astype(
+        legal_actions = self._root_cboard(board).legal_move_indices().astype(
             np.int32, copy=False,
         )
         support = _classify_expanded_root_support(
@@ -5251,6 +5267,7 @@ class SearchWorker:
         final_info: bool = True,
         chunk_ms_cap: float | None = None,
         info_lead_move: str | None = None,
+        root_cboard: CBoard | None = None,
     ) -> SearchResult:
         """Search until any of: stop_event set, deadline expired, max_nodes hit,
         PV length ≥ max_depth, or (``optimum_ms`` set) the visit-margin abort
@@ -5285,6 +5302,10 @@ class SearchWorker:
         result and ``bestmove`` are unchanged.
         """
         self._info_lead_move = info_lead_move
+        # ``root_cboard``: the native board of ``board`` with its history
+        # (`Position.cboard()`); every root site then copies it
+        # (`_root_cboard`). None: each site rebuilds it with `CBoard.from_board`.
+        self._root_cb_hint = None if root_cboard is None else (board, len(board.move_stack), root_cboard)
         # `debug on` (#1787): every chunk this search runs, for the line the
         # engine prints before the answer (`take_chunk_debug_line`). None --
         # nothing recorded -- with debug off.
@@ -6003,6 +6024,7 @@ class SearchWorker:
         gumbel_result = run_gumbel_root_many_c(
             model=None,
             boards=[board],
+            cboards=[self._root_cboard(board)],
             device=self._device,
             rng=self._rng,
             cfg=dataclasses.replace(
@@ -6137,6 +6159,7 @@ class SearchWorker:
             pol_logits=self._root_pol_logits[0],
             wdl_logits=self._root_wdl_logits[0],
             allow_terminal_shortcuts=allow_terminal_shortcuts,
+            root_cb=self._root_cboard(board),
         )
 
     def _ensure_pucv_pool_root_expanded(self, board: chess.Board) -> None:
@@ -6153,7 +6176,7 @@ class SearchWorker:
             root_q = float(_value_scalar_from_wdl_logits(self._root_wdl_logits[0]))
             self._root_id = int(self._tree.add_root(1, root_q))
         if self._pucv_pool_cboard is None:
-            self._pucv_pool_cboard = CBoard.from_board(board)
+            self._pucv_pool_cboard = self._root_cboard(board)
         if not self._tree.is_expanded(self._root_id):
             legal_idx = self._pucv_pool_cboard.legal_move_indices()
             if legal_idx.size > 0:
@@ -6189,7 +6212,7 @@ class SearchWorker:
             root_q = float(_value_scalar_from_wdl_logits(self._root_wdl_logits[0]))
             self._root_id = int(self._tree.add_root(1, root_q))
         if self._pucv_cboard is None:
-            self._pucv_cboard = CBoard.from_board(board)
+            self._pucv_cboard = self._root_cboard(board)
         if not self._tree.is_expanded(self._root_id):
             legal_idx = self._pucv_cboard.legal_move_indices()
             if legal_idx.size > 0:

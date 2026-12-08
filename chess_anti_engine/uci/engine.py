@@ -589,41 +589,52 @@ def _castling_as_two_square_move(position: Position, uci: str) -> str:
     return uci
 
 
-# Shredder / X-FEN castling letters (the rook's file) for the STANDARD rooks'
-# files, which python-chess read as K / Q / k / q in a standard game.
-_CASTLING_FIELD_SHAPE = re.compile(r"[KQA-H]{0,2}[kqa-h]{0,2}")
-_SHREDDER_STANDARD = {"H": "K", "A": "Q", "h": "k", "a": "q"}
+# The castling field, read by one rule (#1831 slice 3): each letter names one
+# standard right -- K / Q / k / q, or the Shredder / X-FEN file letter of the
+# standard rook, H / A / h / a -- and a field naming each right at most once,
+# White's letters before Black's (the shape python-chess's FEN reader
+# required), is accepted in any order and style and printed as its ``KQkq``
+# subsequence, with a note when that changed it. Order and letter style carry
+# no meaning, so a field python-chess accepted that way is not refused here.
+# Refused, each with its own message: a right named twice (``KK``, ``HK``:
+# python-chess guessed one right, the producer meant something else), Black's
+# letters first (``hA``, ``kqKQ``: python-chess refused those too), and a B-G
+# file letter (an inner rook: Chess960 only).
+_STANDARD_RIGHT = {"K": "K", "Q": "Q", "k": "k", "q": "q", "H": "K", "A": "Q", "h": "k", "a": "q"}
+_CASTLING_LETTER = re.compile(r"[KQkqA-Ha-h]+")
 
 
-def _shredder_castling_as_kqkq(fen: str) -> tuple[str, str] | None:
-    """(the FEN with its castling field in ``KQkq`` letters, the note) when
-    that field uses Shredder file letters for the a/h files (``HAha``,
-    ``AHah``, ``Hk`` ...): in a standard game they name exactly the rights
-    ``K`` / ``Q`` / ``k`` / ``q`` name, so they are read as those -- and a right
-    whose king or rook has left is then dropped with a note by the same
-    normalisation as a stale ``KQkq`` right. None otherwise, and `from_fen`
-    refuses the field, naming it: a B-G file letter (an inner rook, which only
-    Chess960 has), a right named twice, or a field python-chess did not read
-    either (White's letters must come first: ``hA`` was refused there too)."""
+def _castling_field_as_kqkq(fen: str) -> tuple[str, str] | str | None:
+    """The FEN's castling field read by the rule above: None when it is
+    ``-``, already a ``KQkq`` subsequence, or not made of castling letters at
+    all (`from_fen` then names it); ``(the FEN with the field in KQkq
+    letters, the note)`` when it was respelled; else the refusal's reason. A
+    right whose king or rook has left is dropped afterwards, with a note, by
+    the same normalisation as a stale ``KQkq`` right."""
     fields = fen.split()
-    if len(fields) < 3 or not any(ch in _SHREDDER_STANDARD for ch in fields[2]):
+    if len(fields) < 3:
         return None
     field = fields[2]
-    if _CASTLING_FIELD_SHAPE.fullmatch(field) is None:
+    if field == "-" or _CASTLING_LETTER.fullmatch(field) is None:
         return None
-    letters: list[str] = []
-    for ch in field:
-        if ch in _SHREDDER_STANDARD:
-            letters.append(_SHREDDER_STANDARD[ch])
-        elif ch in "KQkq":
-            letters.append(ch)
-        else:
-            return None
-    if len(set(letters)) != len(letters):
+    inner = sorted({ch for ch in field if ch not in _STANDARD_RIGHT})
+    if inner:
+        return (f"castling field {field!r}: file letter {inner[0]!r} names an inner rook; "
+                "Shredder file letters are read only for the a/h rooks (H/A/h/a) and "
+                "Chess960 is not supported")
+    first_black = next((i for i, ch in enumerate(field) if ch.islower()), len(field))
+    if any(ch.isupper() for ch in field[first_black:]):
+        return f"castling field {field!r}: White's letters must come before Black's"
+    rights = [_STANDARD_RIGHT[ch] for ch in field]
+    twice = sorted({r for r in rights if rights.count(r) > 1}, key="KQkq".index)
+    if twice:
+        return f"castling field {field!r} names the {twice[0]} right twice"
+    normalised = "".join(ch for ch in "KQkq" if ch in rights)
+    if normalised == field:
         return None
-    normalised = "".join(ch for ch in "KQkq" if ch in letters)
     fields[2] = normalised
-    return " ".join(fields), f"normalised Shredder castling field {field} -> {normalised}"
+    style = "Shredder castling field" if any(ch in "HAha" for ch in field) else "castling field order"
+    return " ".join(fields), f"normalised {style} {field} -> {normalised}"
 
 
 _UCI_SQUARES = frozenset(f + r for f in "abcdefgh" for r in "12345678")
@@ -1696,18 +1707,16 @@ class Engine:
             start = startpos()
         else:
             fen_text = cmd.fen
-            shredder = _shredder_castling_as_kqkq(fen_text)
-            if shredder is not None:
-                fen_text, note = shredder
+            castling = _castling_field_as_kqkq(fen_text)
+            if isinstance(castling, str):
+                return f"FEN {cmd.fen!r}: {castling}"
+            if castling is not None:
+                fen_text, note = castling
                 root_fen = fen_text
                 notes.append(note)
             try:
                 start = from_fen(fen_text)
             except FenError as exc:
-                fields = fen_text.split()
-                if len(fields) > 2 and any(ch not in "KQkq-" and ch.lower() in "abcdefgh" for ch in fields[2]):
-                    return (f"FEN {cmd.fen!r}: {exc} (Shredder file letters are read only as the "
-                            "a/h files, as KQkq; Chess960 is not supported)")
                 return f"FEN {cmd.fen!r}: {exc}"
             status = start.status()
             if status != Status.VALID:
@@ -4677,6 +4686,11 @@ class Engine:
         try:
             result = self._worker.run(
                 board,
+                # The engine's root is `self._position` (#1831 slice 2); its
+                # native board is the search's root board (slice 3), so no root
+                # site rebuilds one from the python-chess projection's move
+                # stack. Another board (a ponder phase's) has none.
+                root_cboard=self._position.cboard() if board is self._board else None,
                 stop_event=phase_stop,
                 deadline=deadline,
                 max_nodes=max_nodes,

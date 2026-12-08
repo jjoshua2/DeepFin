@@ -796,6 +796,8 @@ _NO_CHESS_CHILD = textwrap.dedent("""
             called.add(name)
             out[name] = getattr(pos, name)
         out["repr"] = repr(pos)
+        cb = call(pos, "cboard")
+        out["cboard"] = [cb.fen(), cb.zobrist_hash, cb.legal_move_indices().tolist()]
         return out
 
     results = {}
@@ -873,6 +875,8 @@ def test_module_runs_with_chess_unimportable() -> None:
         assert seen["is_check"] == board.is_check(), key
         assert seen["checkers"] == int(board.checkers_mask()), key
         assert seen["king_counts"] == [chess.popcount(board.kings & board.occupied_co[c]) for c in (True, False)], key
+        native = CBoard.from_board(board)
+        assert seen["cboard"] == [native.fen(), native.zobrist_hash, native.legal_move_indices().tolist()], key
         assert seen["is_checkmate"] == board.is_checkmate(), key
         assert seen["is_stalemate"] == board.is_stalemate(), key
         assert seen["insufficient"] == [board.has_insufficient_material(c) for c in (True, False)], key

@@ -241,13 +241,16 @@ def search_fixture(rpg=True):
               'PoolSearchCounts': PoolSearchCounts,
               # `debug on` off: `run` records no chunks (#1787).
               'uci_debug_enabled': lambda: False,
-              '_tb_root_key': lambda *_args, **_kwargs: None}
+              '_tb_root_key': lambda *_args, **_kwargs: None,
+              # `_root_cboard`'s fallback (no engine root board here): the
+              # native boundary below never reads the board it is handed.
+              'CBoard': SimpleNamespace(from_board=lambda _board: None)}
     names = ['SearchWorker.run', 'SearchWorker._drop_stale_tb_probe', 'SearchWorker._run_one_chunk', 'SearchWorker._run_gumbel_chunk',
              'SearchWorker._run_gumbel_chunk_inner', 'SearchWorker._chunk_abandon_event',
              'SearchWorker._pre_expand_root_for_pool', 'SearchWorker._chunk_budget',
              'SearchWorker._should_stop_search', 'SearchWorker._depth_pv_len', 'SearchWorker.reset_tree', '_allowed_root_indices',
              'SearchWorker._root_visits_added', 'SearchWorker._root_visit_snapshot',
-             'SearchWorker._installed_chunk_route',
+             'SearchWorker._installed_chunk_route', 'SearchWorker._root_cboard',
              '_root_move_count']
     defs = definitions('chess_anti_engine/uci/search.py', names, ns)
     cls = type('ActualSearchCallers', (), {name.rsplit('.', 1)[-1]: fn for name, fn in defs.items() if name.startswith('SearchWorker.')})
@@ -318,7 +321,10 @@ def phase_fixture(worker):
                              _prev_first_chunk_ms=None,
                              _options=SimpleNamespace(abort_factor=1.0, ponder=False, multi_pv=1),
                              _emit_info=lambda **kw: None, _emit_gil_profile=lambda **kw: None,
-                             _note_searched_phase=lambda: None)
+                             _note_searched_phase=lambda: None,
+                             # Not the engine's root board: the phase hands no
+                             # native root board (#1831 slice 3).
+                             _board=None, _position=None)
     limits = SimpleNamespace(deadline_ms=None, max_nodes=20, max_depth=None, optimum_ms=None,
                              searchmoves=('d2d4', 'e2e4'), is_open_ended=lambda: False, infinite=False,
                              fixed_time=False, mate_moves=None)
