@@ -116,7 +116,8 @@ an interval narrower than 50).
 - **The collapse-diagnosis alarm statistic per generation** (arm V's verdict, Mechanism (ii)): mean side-to-move
   Q = P(W) − P(L) on all rows and on rows with ≥ 23 pieces, and the confident-wrong share. They are computed on the
   fixed board set `analysis_collapse_g15/held_g15.npz` (K's 4,309 generation-15 held-out rows) for V17–V21, by
-  `analysis_arm_v_mech/mech_V.py` (bank, CPU only). V12–V16 and the K12–K16 series are in arm V's record.
+  `analysis_arm_v_mech/mech_alarm.py V17 … V21` (bank, CPU only). The script reproduces K15's −0.159 / −0.299 / 7.10 %
+  and the verdict's V16 row exactly (`mech_alarm_selftest_K15_V16.json`). V12–V16 and the K12–K16 series are in arm V's record.
 - Held-out value NLL / policy CE per phase, the training-value-loss gap, and the probe's mean |ΔQ| per phase.
 - GPU hours, from `run_V/timeline.txt`.
 
@@ -249,7 +250,8 @@ recipe within five generations". It says nothing about training **from** the ave
 - Steps with UB95 < 0 in VA and in the V extension.
 - VA21 − V16 at 256 sims (the loop's `vs_back5_s256` at generation 21) beside V21 − V16 at 256.
 - The off-policy distance: raw-to-average L2 per phase (train record).
-- The collapse alarm statistic (Part 1) for VA17–VA21, for both the average and the raw net.
+- The collapse alarm statistic (Part 1) for VA17–VA21, for both the average and the raw net
+  (`mech_alarm.py VA17avg VA17 …`).
 - **The follow-up trigger.** If the average beats its own raw net with LB95 > 0 in at least 3 of the 5 generations,
   but VA21 − V21 is not SUCCESS, the average's gain does not stack across generations. The raw weights train on and
   drift back. The follow-up is then the train-from-average arm (each phase starts from the previous phase's average),
@@ -309,7 +311,8 @@ three times slower.
 
 ## Launch note
 
-Not launched. Bank files: `run_Vext.sh`, `check_Vext_ready.sh` (Part 1); `prepare_run_VA.sh`, `launch_scratch_VA.sh`,
+Not launched. Evidence for the checks above (smoke logs at both pins, the preparation dry run and its wrong-pin
+mutant, the rule-parser tests and their mutants) is in the bank's `dryrun_VA/` (SHA256SUMS). Bank files: `run_Vext.sh`, `check_Vext_ready.sh` (Part 1); `prepare_run_VA.sh`, `launch_scratch_VA.sh`,
 `run_VA.sh`, `check_VA_ready.sh`, `check_VA_raw17.py` (Part 2). The coordinator starts `run_Vext.sh` after arm S,
 then `prepare_run_VA.sh` and `run_VA.sh` after the V extension. The launch note will state the start times, the S
 gate reading used, and any departure.
