@@ -238,7 +238,7 @@ def advertised_option_specs(lines: Sequence[str]) -> dict[str, dict[str, Any]]:
         rest = line[line.index(" type ") + len(" type "):].split(" var ")
         words = rest[0].split()
         spec: dict[str, Any] = {"type": words[0] if words else "", "min": None, "max": None,
-                                "vars": [v.strip().lower() for v in rest[1:]]}
+                                "vars": [v.strip() for v in rest[1:]]}
         for key in ("min", "max"):
             if key in words[:-1]:
                 try:
@@ -250,8 +250,9 @@ def advertised_option_specs(lines: Sequence[str]) -> dict[str, dict[str, Any]]:
 
 
 def option_value_problem(name: str, value: str, specs: dict[str, dict[str, Any]]) -> str | None:
-    """Why the engine would not apply ``value`` as given (clamp, ignore), or None. Checks spin range, check
-    true/false and combo vars; string and button options take any value."""
+    """Why the engine would not apply ``value`` as given (clamp, ignore), or None. Checks spin range, check values
+    spelled exactly ``true``/``false`` and combo values spelled exactly as advertised (Stockfish's setter keeps the
+    previous setting for any other spelling, e.g. ``TRUE``); string and button options take any value."""
     spec = specs.get(name.lower())
     if spec is None:
         return f"{name}: not advertised"
@@ -263,9 +264,9 @@ def option_value_problem(name: str, value: str, specs: dict[str, dict[str, Any]]
             return f"{name}={value!r}: not an integer (spin)"
         if (spec["min"] is not None and v < spec["min"]) or (spec["max"] is not None and v > spec["max"]):
             return f"{name}={v}: outside the advertised [{spec['min']}, {spec['max']}] (the engine would clamp it)"
-    elif kind == "check" and value.lower() not in ("true", "false"):
-        return f"{name}={value!r}: a check option takes true or false"
-    elif kind == "combo" and spec["vars"] and value.lower() not in spec["vars"]:
+    elif kind == "check" and value not in ("true", "false"):
+        return f"{name}={value!r}: a check option takes true or false, spelled exactly so"
+    elif kind == "combo" and spec["vars"] and value not in spec["vars"]:
         return f"{name}={value!r}: not one of the advertised values {spec['vars']}"
     return None
 

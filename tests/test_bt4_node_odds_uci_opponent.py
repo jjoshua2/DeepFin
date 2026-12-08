@@ -289,6 +289,7 @@ def test_a_bare_engine_name_is_found_on_path_and_its_binary_recorded(
 @pytest.mark.parametrize(("opt", "why"), [
     ("Hash=1000", "outside the advertised"), ("Skill Level=-1", "outside the advertised"),
     ("Hash=big", "not an integer"), ("UCI_LimitStrength=yes", "true or false"), ("Backend=eigen", "advertised values"),
+    ("UCI_LimitStrength=TRUE", "spelled exactly"), ("Backend=CUDA", "advertised values"),
 ])
 def test_an_option_value_the_engine_would_clamp_or_ignore_is_refused(harness, opt: str, why: str) -> None:
     run, calls, *_ = harness
