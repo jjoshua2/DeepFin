@@ -1175,7 +1175,10 @@ def cmd_union(a: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     a = parser().parse_args(argv)
     a.argv = list(sys.argv[1:] if argv is None else argv)  # names the exact redo command in a collect refusal
-    a.cwd = os.getcwd()  # ... and the directory its relative paths are relative to (nothing chdirs before this)
+    try:  # ... and the directory its relative paths are relative to (nothing chdirs before this)
+        a.cwd = os.getcwd()
+    except FileNotFoundError:  # launched from a deleted directory: the command is printed without the cd
+        a.cwd = None
     if hasattr(a, "collect_procs"):
         a.collect_procs, a.concurrency = resolve_collect_shape(a)
     if getattr(a, "threads", 0):

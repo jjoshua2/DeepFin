@@ -64,22 +64,38 @@ def _meta(shards: Path) -> Path:
     return shards / f"shard_{_DAMAGED_SHARD:05d}.meta.npz"
 
 
-# kind -> (damage, the file name the warning and the manifest must name)
+# kind -> (damage, the file name the warning and the aside record must name). One kind per detection path:
+# the commit record, the store's digest (a header and a chunk), the meta file (zero, torn, gone), the
+# incident's shape, and a hole in the commit records.
 DAMAGE: dict[str, tuple[Callable[[Path], None], str]] = {
     "commit_zero": (lambda s: _zero(_commit(s)), "shard_00001.commit.json"),
-    "commit_truncated": (lambda s: _half(_commit(s)), "shard_00001.commit.json"),
-    "seal_zero": (lambda s: _zero(_store(s) / "directory_producer_seal.json"), "shard_00001.zarr"),
+    "commit_missing_middle": (lambda s: _commit(s).unlink(), "shard_00001.commit.json"),
     "zgroup_zero": (lambda s: _zero(_store(s) / ".zgroup"), "shard_00001.zarr"),
-    "zattrs_zero": (lambda s: _zero(_store(s) / ".zattrs"), "shard_00001.zarr"),
-    "zarray_zero": (lambda s: _zero(_store(s) / "x" / ".zarray"), "shard_00001.zarr"),
+    "chunk_zero": (lambda s: _zero(_chunk(_store(s))), "shard_00001.zarr"),
     "meta_zero": (lambda s: _zero(_meta(s)), "shard_00001.meta.npz"),
     "meta_truncated": (lambda s: _half(_meta(s)), "shard_00001.meta.npz"),
-    "chunk_zero": (lambda s: _zero(_chunk(_store(s))), "shard_00001.zarr"),
-    "chunk_truncated": (lambda s: _half(_chunk(_store(s))), "shard_00001.zarr"),
-    "chunk_zero_label": (lambda s: _zero(_chunk(_store(s), "wdl_target")), "shard_00001.zarr"),
+    "meta_missing": (lambda s: _meta(s).unlink(), "shard_00001.meta.npz"),
     "every_file_zero": (lambda s: _every_file_zero(_store(s)), "shard_00001.meta.npz"),
-    "meta_missing": (lambda s: _meta(s).unlink(), "shard_00001.meta.npz"),  # a genuinely missing file
 }
+
+
+def _inventory(root: Path) -> dict[str, tuple[int, int, str]]:
+    """Every file under ``root``: (inode, size, sha256)."""
+    from chess_anti_engine.simple_rl.common import sha256_file
+
+    return {str(p.relative_to(root)): (p.stat().st_ino, p.stat().st_size, sha256_file(p))
+            for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+def _assert_kept(before: dict[str, tuple[int, int, str]], gen_parent: Path) -> None:
+    """Every inventoried file is still somewhere under ``gen_NNNN/`` -- in place or in an aside -- as the SAME
+    file (inode) with the same bytes: nothing was deleted, truncated or rewritten."""
+    from chess_anti_engine.simple_rl.common import sha256_file
+
+    now = {p.stat().st_ino: p for p in gen_parent.rglob("*") if p.is_file()}
+    lost = [name for name, (ino, size, sha) in before.items()
+            if ino not in now or now[ino].stat().st_size != size or sha256_file(now[ino]) != sha]
+    assert not lost, f"{len(lost)} of {len(before)} files lost or changed, e.g. {lost[:3]}"
 
 
 @pytest.fixture(scope="module")
@@ -114,28 +130,25 @@ def _killed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, finished: bool) 
     return proc
 
 
-def _resume_and_check(tmp_path: Path, plain: Path, capsys: pytest.CaptureFixture[str], name: str) -> dict[str, Any]:
+def _resume_and_check(tmp_path: Path, plain: Path, capsys: pytest.CaptureFixture[str], name: str,
+                      before: dict[str, tuple[int, int, str]]) -> dict[str, Any]:
+    """The damaged process directory is moved aside WHOLE (every file kept, same inode and bytes) and the
+    process is played again whole: the collect seals the uninterrupted collect's games."""
     stats, gen = _collect(tmp_path, "r")
     out = capsys.readouterr().out
     assert "keeping finished collect process" not in out
     warning = [ln for ln in out.splitlines() if "WARNING" in ln and "collect process 0" in ln]
     assert warning, out[-2000:]
     assert name in warning[0]
+    assert "moved whole to collect.discarded_" in warning[0]
     _same_games(gen, plain)
-    rec = stats["procs"][0]["resumes"][-1]
-    assert rec["kept_shards"] == _DAMAGED_SHARD  # the verified prefix is kept, the damaged shard on is replayed
-    assert name in rec["damage"]
+    assert not stats["procs"][0].get("resumes")  # played again whole, not resumed from the damaged directory
     manifest = json.loads((gen / "manifest.json").read_text())
-    assert name in manifest["resume_damage"]["0"][-1]
-    # The committed shards past the verified prefix and the original games.jsonl are set aside, not deleted.
-    aside = [m for m in manifest["moved_aside"] if m["moved_to"].startswith("collect.discarded_")]
-    assert len(aside) == 1
-    assert name in aside[0]["reason"]
-    assert rec["discarded_to"] == aside[0]["moved_to"]
-    kept = gen.with_name(aside[0]["moved_to"])
-    assert (kept / "shards" / f"shard_{_DAMAGED_SHARD + 1:05d}.commit.json").is_file()
-    assert (kept / "shards" / f"shard_{_DAMAGED_SHARD + 1:05d}.zarr").is_dir()
-    assert (kept / "games.jsonl").stat().st_size > 0
+    [aside] = manifest["moved_aside"]
+    assert aside["moved_to"].startswith("collect.discarded_")
+    assert aside["moved_to"].split("_")[-1].startswith("p00")
+    assert name in aside["reason"]
+    _assert_kept(before, gen.parent)
     return stats
 
 
@@ -147,42 +160,49 @@ def test_a_damaged_file_under_a_finished_process_is_replayed_not_kept(
     damage, name = DAMAGE[kind]
     damage(proc / "shards")
     capsys.readouterr()
-    _resume_and_check(tmp_path, plain, capsys, name)
+    _resume_and_check(tmp_path, plain, capsys, name, _inventory(proc))
 
 
-@pytest.mark.parametrize("kind", ["commit_zero", "meta_zero", "zgroup_zero", "chunk_zero", "every_file_zero",
-                                  "meta_missing"])
-def test_a_damaged_file_in_a_killed_process_prefix_ends_it(
+@pytest.mark.parametrize("kind", ["commit_zero", "commit_missing_middle", "chunk_zero", "meta_missing"])
+def test_a_damaged_file_in_a_killed_process_moves_it_aside_whole(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], plain: Path,
         kind: str) -> None:
     proc = _killed(tmp_path, monkeypatch, finished=False)
     damage, name = DAMAGE[kind]
     damage(proc / "shards")
     capsys.readouterr()
-    _resume_and_check(tmp_path, plain, capsys, name)
+    _resume_and_check(tmp_path, plain, capsys, name, _inventory(proc))
 
 
-def test_a_damaged_done_record_is_replayed_from_the_verified_shards(
+def test_the_predicate_a_missing_last_record_is_the_kill_tail_a_missing_middle_one_is_damage(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    proc = _killed(tmp_path, monkeypatch, finished=False)
+    shards = proc / "shards"
+    assert collect_mod._proc_state(proc) == ("ordinary", None, None)
+    last = sorted(shards.glob("shard_*.commit.json"))[-1]
+    record = last.read_bytes()
+    last.unlink()  # a kill between the last flush's data and its record: the uncommitted tail
+    assert collect_mod._proc_state(proc) == ("ordinary", None, None)
+    last.write_bytes(record)
+    _commit(shards).unlink()  # a hole below a record that exists: damage, never a leftover to delete
+    state, _, why = collect_mod._proc_state(proc)
+    assert state == "damaged"
+    assert why is not None
+    assert "shard_00001.commit.json" in why
+
+
+def test_a_damaged_done_record_moves_the_process_aside_whole(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], plain: Path) -> None:
     proc = _killed(tmp_path, monkeypatch, finished=True)
-    n = len(list((proc / "shards").glob("shard_*.commit.json")))
     _zero(proc / collect_mod.PROC_DONE)
     capsys.readouterr()
-    stats, gen = _collect(tmp_path, "r")
-    out = capsys.readouterr().out
-    assert "keeping finished collect process" not in out
-    assert any("WARNING" in ln and "done.json" in ln for ln in out.splitlines())
-    _same_games(gen, plain)
-    rec = stats["procs"][0]["resumes"][-1]
-    assert rec["kept_shards"] == n  # every shard verified: only the record was lost
-    assert "done.json" in json.loads((gen / "manifest.json").read_text())["resume_damage"]["0"][-1]
+    _resume_and_check(tmp_path, plain, capsys, "done.json", _inventory(proc))
 
 
 def _damage_unreplayable(victim: str, proc: Path) -> Path:
     gen = proc.parent.parent
     path = {"resumes": proc / collect_mod.RESUMES, "drained": proc / collect_mod.DRAINED,
-            "journal": proc / collect_mod.JOURNAL, "plan": gen / collect_mod.PLAN,
-            "moved_aside": gen / collect_mod.MOVED_ASIDE}[victim]
+            "journal": proc / collect_mod.JOURNAL, "plan": gen / collect_mod.PLAN}[victim]
     if victim == "journal":
         path.write_text('[{"i": 0, "p": 0}]\n' + "\0" * 40 + "\n")  # a complete line of NULs (a hang's hole)
     else:
@@ -190,7 +210,7 @@ def _damage_unreplayable(victim: str, proc: Path) -> Path:
     return path
 
 
-@pytest.mark.parametrize("victim", ["resumes", "drained", "journal", "plan", "moved_aside"])
+@pytest.mark.parametrize("victim", ["resumes", "drained", "journal", "plan"])
 def test_damage_a_resume_cannot_replay_is_refused_and_the_named_command_collects_it_whole(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, victim: str) -> None:
     """End to end through the loop's CLI: a run killed inside its first collect; one file a resume cannot replay
@@ -245,8 +265,6 @@ def test_damage_a_resume_cannot_replay_is_refused_and_the_named_command_collects
     assert (aside / path.relative_to(gen)).exists()
     assert not (gen / collect_mod.MOVED_ASIDE).exists()  # sealed: the record lives in the manifest
     assert "moved the attempt aside" in out
-    if victim == "moved_aside":  # the unreadable earlier record is recorded, not a reason to stay in place
-        assert manifest["moved_aside"][0]["earlier_record_unreadable"] == collect_mod.MOVED_ASIDE
 
 
 def _run_as_printed(command: str, tmp_path: Path) -> str:
@@ -300,7 +318,7 @@ def test_the_commit_record_carries_the_digests_resume_verifies(tmp_path: Path, m
     assert rec["zarr_sha256"] == sha256_tree(shards / "shard_00000.zarr")
     assert rec["meta_sha256"] == sha256_file(shards / "shard_00000.meta.npz")
     spec = collect_mod.ProcSpec(**_spec_kwargs(proc))
-    assert collect_mod._proc_status(spec) == (collect_mod._proc_done(spec), None)
+    assert collect_mod._proc_state(proc) == ("finished", collect_mod._proc_done(spec), None)
     assert collect_mod._proc_done(spec) is not None
     # an older record (no digests) falls back to the validated eager load, which still catches the damage
     for p in shards.glob("shard_*.commit.json"):
@@ -311,15 +329,15 @@ def test_the_commit_record_carries_the_digests_resume_verifies(tmp_path: Path, m
     meta = _meta(shards)
     before = meta.read_bytes()
     _flip_last_payload_byte(meta, "x_hash.npy")
-    record, why = collect_mod._proc_status(spec)
-    assert record is None
+    state, _, why = collect_mod._proc_state(proc)
+    assert state == "damaged"
     assert why is not None
     assert "shard_00001.meta.npz" in why
     meta.write_bytes(before)
     assert collect_mod._proc_done(spec) is not None
     _zero(_chunk(_store(shards)))
-    record, why = collect_mod._proc_status(spec)
-    assert record is None
+    state, _, why = collect_mod._proc_state(proc)
+    assert state == "damaged"
     assert why is not None
     assert "shard_00001.zarr" in why
     assert "does not load" in why
@@ -343,19 +361,19 @@ def test_games_after_the_last_commit_are_kept_only_if_they_kept_no_row(tmp_path:
 
     proc = tmp_path / "gen_0001" / "collect" / "procs" / "00"
     (proc / "shards").mkdir(parents=True)
-    spec = collect_mod.ProcSpec(**_spec_kwargs(proc))
 
-    def finished_with(rows: int) -> tuple[dict[str, Any] | None, str | None]:
+    def finished_with(rows: int) -> tuple[str, dict[str, Any] | None, str | None]:
         (proc / "games.jsonl").write_text(json.dumps({"game_id": 1, "rows": rows}) + "\n")
         (proc / collect_mod.PROC_DONE).write_text(json.dumps(
             {"proc": 0, "shards": 0, "games_sha256": sha256_file(proc / "games.jsonl")}))
-        return collect_mod._proc_status(spec)
+        return collect_mod._proc_state(proc)
 
-    record, why = finished_with(0)
+    state, record, why = finished_with(0)
+    assert state == "finished"
     assert record is not None
     assert why is None
-    record, why = finished_with(3)
-    assert record is None
+    state, record, why = finished_with(3)
+    assert state == "damaged"
     assert why is not None
     assert "after the last commit record" in why
 
@@ -405,11 +423,16 @@ def test_the_seal_makes_what_it_vouches_for_durable_before_the_manifest(
 
 
 def _collect_with(tmp_path: Path, run: str, *, redo: bool = False, **changes: Any) -> tuple[dict[str, Any], Path]:
-    """``_collect`` with changed settings (a different plan) and the stage's ``redo``."""
+    """``_collect`` with changed settings (a different plan, or K processes) and the stage's ``redo``."""
     from dataclasses import replace
 
-    from tests.test_simple_rl_collect_game_resume import _settings
+    from tests.test_simple_rl_collect_game_resume import _LINES, _settings
+    from tests.simple_rl_helpers import save_tiny_checkpoint
 
+    if not (tmp_path / "gen0.pt").exists():
+        save_tiny_checkpoint(tmp_path / "gen0.pt")
+    (tmp_path / "train.jsonl").write_text("".join(
+        json.dumps({"id": f"o{i}", "book": 1, "line": ln}) + "\n" for i, ln in enumerate(_LINES)))
     gen = tmp_path / run / "gen_0001" / "collect"
     stats = collect_mod.collect_generation(gen_dir=gen, generation=1, checkpoint=tmp_path / "gen0.pt",
                                            train_jsonl=tmp_path / "train.jsonl",
@@ -421,25 +444,129 @@ def _tree(root: Path) -> dict[str, bytes]:
     return {str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
 
 
-def test_a_finished_process_whose_games_file_is_gone_is_replayed(
+def test_a_finished_process_whose_games_file_is_gone_is_moved_aside_whole(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], plain: Path) -> None:
-    """Missing or unreadable process output is damage like any other: the process is replayed (Codex P2 on
-    #1859: the pre-check raised FileNotFoundError before anything else could run)."""
+    """A missing file is damage like any other (Codex P2 on #1859: the pre-check raised FileNotFoundError)."""
     proc = _killed(tmp_path, monkeypatch, finished=True)
     (proc / "games.jsonl").unlink()
     capsys.readouterr()
-    stats, gen = _collect(tmp_path, "r")
-    out = capsys.readouterr().out
-    assert "keeping finished collect process" not in out
-    warning = [ln for ln in out.splitlines() if "WARNING" in ln and "collect process 0" in ln]
-    assert warning, out[-2000:]
-    assert "games.jsonl" in warning[0]
+    _resume_and_check(tmp_path, plain, capsys, "games.jsonl", _inventory(proc))
+
+
+def test_an_errno_less_read_error_is_damage(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], plain: Path) -> None:
+    """An OSError without an errno is a library's content error (a torn archive), not an I/O error: damage."""
+    proc = _killed(tmp_path, monkeypatch, finished=True)
+    store = _store(proc / "shards")
+    before = _inventory(proc)
+    real, fired = collect_mod.sha256_tree, []
+
+    def content_error(path: Path, *a: Any, **k: Any) -> Any:
+        if Path(path) == store and not fired:  # once: the replay writes a new store at the same path
+            fired.append(path)
+            raise OSError("simulated content error")
+        return real(path, *a, **k)
+
+    monkeypatch.setattr(collect_mod, "sha256_tree", content_error)
+    capsys.readouterr()
+    _resume_and_check(tmp_path, plain, capsys, "shard_00001", before)
+
+
+class _OsWithRename:
+    """``os`` with ``rename`` replaced (the collect module's view only)."""
+
+    def __init__(self, rename: Callable[..., None]) -> None:
+        self.rename = rename
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(os, name)
+
+
+@pytest.mark.parametrize("at", ["before_the_rename", "after_the_rename", "before_the_record"])
+def test_a_kill_at_the_move_aside_loses_nothing(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], plain: Path,
+        at: str) -> None:
+    """The move aside is ONE rename; its record is written after it. A kill on either side of the rename, or
+    between it and the record, leaves every file whole, and the rerun seals the uninterrupted games."""
+    proc = _killed(tmp_path, monkeypatch, finished=True)
+    DAMAGE["chunk_zero"][0](proc / "shards")
+    before = _inventory(proc)
+    with monkeypatch.context() as mp:
+        if at == "before_the_record":
+            real_write = collect_mod.write_json_atomic
+
+            def die_on_note(path: Path, *a: Any, **k: Any) -> Any:
+                if Path(path).name == collect_mod.ASIDE_NOTE:
+                    raise Killed
+                return real_write(path, *a, **k)
+
+            mp.setattr(collect_mod, "write_json_atomic", die_on_note)
+        else:
+            def rename(src: Any, dst: Any) -> None:
+                if at == "after_the_rename":
+                    os.rename(src, dst)
+                raise Killed
+
+            mp.setattr(collect_mod, "os", _OsWithRename(rename))
+        with pytest.raises(Killed):
+            _collect(tmp_path, "r")
+    asides = sorted(proc.parent.parent.parent.glob("collect.discarded_*"))
+    if at == "before_the_rename":
+        assert not asides
+        assert _inventory(proc) == before  # untouched
+    else:
+        assert not proc.exists()
+        assert len(asides) == 1
+        assert not (asides[0] / collect_mod.ASIDE_NOTE).exists()
+    _assert_kept(before, proc.parent.parent.parent)
+    capsys.readouterr()
+    _, gen = _collect(tmp_path, "r")
     _same_games(gen, plain)
-    assert stats["procs"][0]["resumes"][-1]["kept_shards"] == 0  # no commit record verifies without its games
-    manifest = json.loads((gen / "manifest.json").read_text())
-    assert "games.jsonl" in manifest["resume_damage"]["0"][-1]
-    [aside] = [m["moved_to"] for m in manifest["moved_aside"] if m["moved_to"].startswith("collect.discarded_")]
-    assert (gen.with_name(aside) / "shards" / "shard_00000.commit.json").is_file()  # every committed shard kept
+    _assert_kept(before, gen.parent)
+    [moved] = json.loads((gen / "manifest.json").read_text())["moved_aside"]
+    if at == "before_the_rename":
+        assert "shard_00001.zarr" in moved["reason"]
+    else:  # the directory is whole; only its reason was lost, and the seal says so
+        assert moved["reason"].startswith("unrecorded")
+
+
+def test_two_processes_damaged_in_the_same_second_are_each_moved_whole(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
+    with monkeypatch.context() as mp:
+        _kill_after_the_process_finished(mp)
+        with pytest.raises(Killed):
+            _collect_with(tmp_path, "r", collect_procs=2)
+    procs = tmp_path / "r" / "gen_0001" / "collect" / "procs"
+    before = {}
+    for proc in (procs / "00", procs / "01"):
+        _zero(_chunk(proc / "shards" / "shard_00000.zarr"))
+        before.update({f"{proc.name}/{k}": v for k, v in _inventory(proc).items()})
+    monkeypatch.setattr(collect_mod, "_utc_stamp", lambda: "20261208T000000Z")
+    taken = procs.parent.with_name("collect.discarded_20261208T000000Z_p00")
+    taken.mkdir()  # an EMPTY directory with process 0's name: a rename onto it would replace it
+    stats, gen = _collect_with(tmp_path, "r", collect_procs=2)
+    assert stats["games"] == len(_games_of(gen))
+    names = sorted(m["moved_to"] for m in json.loads((gen / "manifest.json").read_text())["moved_aside"])
+    assert names == [taken.name, f"{taken.name}-1", "collect.discarded_20261208T000000Z_p01"]
+    assert taken.is_dir()
+    _assert_kept(before, gen.parent)
+
+
+def _games_of(gen: Path) -> list[str]:
+    return [ln for ln in (gen / "games.jsonl").read_text().splitlines() if ln.strip()]
+
+
+def test_an_unparsable_move_record_warns_and_the_seal_records_it(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], plain: Path) -> None:
+    proc = _killed(tmp_path, monkeypatch, finished=False)
+    (proc.parent.parent / collect_mod.MOVED_ASIDE).write_bytes(b"")
+    capsys.readouterr()
+    _, gen = _collect(tmp_path, "r")
+    assert any("WARNING" in ln and collect_mod.MOVED_ASIDE in ln for ln in capsys.readouterr().out.splitlines())
+    _same_games(gen, plain)
+    [moved] = json.loads((gen / "manifest.json").read_text())["moved_aside"]
+    assert moved["earlier_record_unreadable"] == collect_mod.MOVED_ASIDE
 
 
 @pytest.mark.parametrize("attempt", ["healthy", "games_missing"])
@@ -536,9 +663,9 @@ def test_each_process_is_verified_once_before_any_process_starts(
     proc = _killed(tmp_path, monkeypatch, finished=True)
     DAMAGE["chunk_zero"][0](proc / "shards")
     calls: list[str] = []
-    real_status, real_run = collect_mod._proc_dir_status, collect_mod._run_procs
+    real_state, real_run = collect_mod._proc_state, collect_mod._run_procs
     at_start: list[list[str]] = []
-    monkeypatch.setattr(collect_mod, "_proc_dir_status", lambda d: calls.append(Path(d).name) or real_status(d))
+    monkeypatch.setattr(collect_mod, "_proc_state", lambda d: calls.append(Path(d).name) or real_state(d))
     monkeypatch.setattr(collect_mod, "_run_procs", lambda todo: at_start.append(list(calls)) or real_run(todo))
     _, gen = _collect(tmp_path, "r")
     assert at_start == [["00"]]  # the pre-check's verdict is reused by the main loop
@@ -657,8 +784,8 @@ def test_a_collect_refused_for_buffer_full_flushes_sets_its_output_aside(
     [aside] = sorted(gen.parent.glob("collect.refused_*"))
     assert aside.name in str(refused.value)
     assert not (gen / "procs").exists()
-    assert (aside / "procs" / "00" / "games.jsonl").stat().st_size > 0  # set aside, not deleted
-    assert len(list((aside / "procs" / "00" / "shards").glob("shard_*.commit.json"))) > 0
+    assert (aside / "00" / "games.jsonl").stat().st_size > 0  # procs/ renamed whole, not deleted
+    assert len(list((aside / "00" / "shards").glob("shard_*.commit.json"))) > 0
     monkeypatch.setattr(gumbel_c, "buffer_full_flushes", lambda: 0)  # the cap fixed: the rerun seals
     _, gen = _collect(tmp_path, "b")
     moved = json.loads((gen / "manifest.json").read_text())["moved_aside"]
@@ -691,3 +818,21 @@ def test_the_printed_command_with_relative_paths_redoes_the_original_run(
     _run_as_printed(command, tmp_path)  # from tmp_path/elsewhere
     assert (gen / "manifest.json").is_file()  # the original run is the one sealed
     assert not (tmp_path / "elsewhere" / "run").exists()  # and nothing was made where it was pasted
+
+
+def test_a_launch_from_a_deleted_directory_still_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``os.getcwd()`` raises in a deleted directory: the invocation runs, and a redo command is printed
+    without the ``cd``."""
+    from scripts import simple_rl_loop
+
+    def gone() -> str:
+        raise FileNotFoundError(2, "No such file or directory")
+
+    seen: list[Any] = []
+    monkeypatch.setattr(simple_rl_loop.os, "getcwd", gone)
+    monkeypatch.setattr(simple_rl_loop, "cmd_split", lambda a: seen.append(a.cwd) or 0)
+    assert simple_rl_loop.main(["split-openings", "--book", "book.txt:8", "--out", "out"]) == 0
+    assert seen == [None]
+    command = simple_rl_loop.collect_redo_command(["collect", "--generation", "1"], 1, None)
+    assert command is not None
+    assert not command.startswith("cd ")
