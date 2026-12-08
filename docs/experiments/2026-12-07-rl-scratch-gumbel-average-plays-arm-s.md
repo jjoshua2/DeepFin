@@ -470,7 +470,9 @@ Every match below was re-read from its `results.jsonl`:
   K's is its `model.pt`);
 - a `DONE` marker present.
 
-Times are local (UTC−5).
+Times are local (UTC−5). Elo values are quoted as each arena printed them (rounded from the unrounded estimate);
+`results.jsonl` stores two decimals, so a stored x.x5 can print either way (e.g. step 17 is stored −6.95 and printed
+−6.9).
 
 ### Rule and verdict
 
@@ -517,14 +519,14 @@ distance stayed at 11–12 % of the raw weights' norm. The norm grew 9 % over fi
 |---|---|---|---|---|---|---|---|
 | 15 | +169.5 [+133.3, +209.5] (vs K14) | +320.8 [+277.9, +373.3] | 1.84 (K's games) | 0.22 | 2.04 | 0.075 | (K's) |
 | 16 | +42.8 [+9.8, +76.6] | +254.7 [+217.5, +297.8] | 1.63 | 0.22 | 1.93 | 0.096 | 366 |
-| 17 | −6.9 [−39.7, +25.7] | +134.0 [+99.2, +171.5] | 1.61 | 0.23 | 1.81 | 0.101 | 380 |
+| 17 | −6.9 [−39.7, +25.6] | +133.9 [+99.1, +171.5] | 1.61 | 0.23 | 1.81 | 0.101 | 380 |
 | 18 | −27.9 [−60.4, +4.2] | +130.9 [+97.9, +166.4] | 1.62 | 0.23 | 1.72 | 0.086 | 353 |
 | 19 | +21.7 [−11.0, +54.9] | +150.3 [+114.9, +189.0] | 1.62 | 0.23 | 1.72 | 0.084 | 359 |
 
 For comparison, K's steps 15–19 were −257.6, +187.4, −26.1, −1.7, +75.0 [+40.4, +111.0]. K's games over generations
 16–19 had KL(target ‖ prior) 1.79–1.99 and target entropy 0.30–0.32.
 
-- **S16 − K11 at 256 sims** (the loop's anchored match): **+262.0 [+220.6, +310.8]**. The same match for K16 read +46.3
+- **S16 − K11 at 256 sims** (the loop's anchored match): **+261.9 [+220.6, +310.8]**. The same match for K16 read +46.3
   [+11.8, +81.8], and for arm V's V16 +278.6 [+235.0, +330.9].
 - S16 vs generation 1 at 100 sims: +969.7 (saturated).
 - Steps with UB95 < 0 (`arms.log` "arm S stability"): S none in 15–19; K one (step 15).
@@ -580,8 +582,10 @@ No side job delayed arm S. Between stages the launcher's usual 40–41 s gaps ar
 - Errors are clustered by game (ratio estimator of a row mean, G/(G−1) factor). Contrasts are paired on the same rows.
 - Cross-check: S15avg's value NLL 0.5867 and policy CE 1.9672 equal the loop's own `heldout_average` for generation 15,
   which is the same set. K15's values equal its `heldout_after`.
-- Not yet banked: the script and the per-row arrays are held by the author session, not in the bank directory, at the
-  time of writing.
+- Banked in `analysis_arm_s_mech/` (with `SHA256SUMS`): the scripts `mech_S.py` (per-net arrays) and `contrast_S.py`
+  (clustered contrasts); `Smech/` with the per-row arrays, summary, contrasts and log for K11, K15–K19 and S15–S19 raw
+  and average; `Smech_V/` with the same for K14 and V12–V16. The banked files' sha256 equal the author's working
+  copies.
 
 Outcome mean (1 − y, side to move) on these rows: +0.034 on all rows, +0.007 on ≥ 23 pieces.
 
@@ -674,12 +678,14 @@ value NLL gain over raw was −0.048, −0.035, −0.019, −0.027, −0.051, sm
 - Shown: S's average did not measurably gain over its predecessor at 100 sims in each of generations 17–19.
 - Not shown: that it plateaued, or that it declined.
   - Three unresolved steps cannot distinguish a small steady gain from flat.
-  - S19 − K14 at 256 (+170.6) and S16 − K11 at 256 (+262.0) are against different references (K14 and K11, which
+  - S19 − K14 at 256 (+170.6) and S16 − K11 at 256 (+261.9) are against different references (K14 and K11, which
     differ by K's own steps 12–14), so their difference is not a decline measurement.
   - On the fixed board set, S19's average and S16's average have the same value NLL (−0.001, z −0.1). The S19 average
     has a higher confident-wrong share and policy CE (above).
 - **A direct S19 − S16 reading (both averages, 100 and 256 sims) is needed** to say whether generations 17–19 added
-  anything. It has not been played.
+  anything. It is **queued as a reported-only reading** on the GPU after arm VA. Beside it, V19 vs S19 at 100 and 256
+  sims compares the two fixes at the same generation. Results will land in `run_x_S_S/` and `run_x_V_S/` and in
+  `arms.log` lines starting "reported-only xmatch". Neither enters any rule, and an addendum will report them here.
 
 **(iv) The registered follow-up trigger.** The trigger is: S's step 16 LB95 ≤ 0 → a train-from-average arm. Step 16
 read +42.8 [+9.8, +76.6], so LB95 is +9.8 and the trigger did **not** fire by the rule. The open question is the later
@@ -694,7 +700,7 @@ train-from-average arm (no record yet).
   averaging is the needed fix.
 - **Other routes gave a similar-size gain.**
   - A lower rate, or V's value settings, gives a similar-size gain on the screens (generation-15 screens record).
-  - Against K11 at 256 sims: S16 +262.0, V16 +278.6, K16 +46.3. These are different arms from different fork points
+  - Against K11 at 256 sims: S16 +261.9, V16 +278.6, K16 +46.3. These are different arms from different fork points
     (S forked at 14, V at 11), not a head-to-head.
 - **K's own control regressed**: K19 − K14 = −53.4 [−86.5, −21.2] at 256 sims. This inflates S19 − K19, which is
   why the rule also required S19 − K14 > 0 (+170.6, passed).
@@ -706,6 +712,6 @@ train-from-average arm (no record yet).
 
 ### Next
 
-- The direct S19 − S16 match (averages, 100 and 256 sims) if the plateau question matters for the next design.
+- Queued, reported only (after arm VA): S19 − S16 (averages) and V19 − S19, each at 100 and 256 sims; addendum to follow.
 - Arm VA (registered, queued after the V extension) tests the same averaging on V's value settings.
 - Proposals only, each needing its own record: a train-from-average arm; a second S seed.
