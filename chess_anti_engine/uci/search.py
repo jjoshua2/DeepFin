@@ -3635,9 +3635,10 @@ class SearchWorker:
         before the first info line: the root NN eval is cached once per search
         before the first chunk runs, so on essentially every in-search failure
         the prior that would name a decent move is already in memory. Returning
-        it instead of ``next(iter(board.legal_moves))`` (python-chess square
-        order — effectively a random move) is the whole point; see the U2 entry
-        in the wave-4 UCI audit.
+        it instead of the engine's last resort -- the first legal move in
+        `Position`'s action order (`Engine._legal_fallback_move`), effectively
+        a random move -- is the whole point; see the U2 entry in the wave-4
+        UCI audit.
         """
         allowed = _allowed_root_indices(board, searchmoves)
         if allowed is not None and not allowed:
