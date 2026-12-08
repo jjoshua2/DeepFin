@@ -591,7 +591,12 @@ granularity from its verified shards:
   names it before any process starts, and the manifest's `resume_damage` lists
   it per process. Damage a resume cannot replay (an unparsable `plan.json`,
   `resumes.json` or `drained.json`, or a complete journal line that does not
-  parse) is refused, naming the file, before any process starts. `stats.json` has `procs_game_resumed` and
+  parse) is refused, naming the file and the command that works, before any
+  process starts: the collect stage with `--redo` (a `run` is turned into
+  generation N's collect stage with the run's own flags). `--redo` moves the
+  attempt aside, never deleting it, to `gen_NNNN/collect.damaged_<UTC>[-N]/`,
+  records that in the new attempt's `moved_aside.json` and the sealed
+  manifest's `moved_aside`, and collects the generation whole. `stats.json` has `procs_game_resumed` and
   `timing_independent: false`; games/h counts only the games played in this
   attempt.
 - A resumed collect that kept games is still not digest-identical to an unkilled
@@ -601,13 +606,22 @@ granularity from its verified shards:
 - `plan.json` includes the code identity (git commit and a digest of every
   source and compiled-extension file of the package): a deploy between a kill
   and its resume refuses instead of mixing versions (redo it with `--redo`).
-- Durability: games.jsonl lines are fsynced; the zarr stores, meta files,
-  commit records and the journal are not. The commit protocol covers a killed
-  process (SIGKILL, OOM kill, Ctrl-C), whose completed writes the kernel still
-  persists; it does not cover a power loss or kernel crash, after which a commit
-  record can point at data that never reached the disk. The re-checks (row
-  count, games digest, store present, journal vs committed moves) catch most
-  such cases but are not a guarantee.
+- Durability: games.jsonl lines are fsynced. At each flush the zarr store, the
+  meta file and games.jsonl are made durable (one syncfs) before the commit
+  record is written; the record is fsynced and so is its directory. At the seal
+  the merged games.jsonl, shard links, stats.json and starts.txt are made
+  durable before the manifest, and the manifest's directory after it. A resume
+  verifies every committed shard against its record's digests, so data lost to
+  a power loss or kernel crash is replayed, never kept. syncfs only saves that
+  rework: correctness does not depend on it. Its cost is about 0.5 s per process
+  per generation (digests plus syncfs) in the normal case; it waits on every
+  dirty page of the filesystem, so with other jobs writing to the same disk a
+  flush can take tens of seconds. The journal is still not fsynced: a hang can
+  lose its tail, and the in-flight games then replay from their openings.
+  Documented limit: a commit record written before the digests existed (a
+  collect interrupted before this code and resumed after it) is checked by a
+  full validated load, which cannot see a chunk replaced by a different valid
+  blosc frame; such a shard is kept until the seal's statistics read it.
 
 **Three ways to stop a collect:**
 

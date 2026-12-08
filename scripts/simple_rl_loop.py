@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shlex
 import shutil
 import sys
 from dataclasses import asdict, fields
@@ -27,6 +28,7 @@ if __package__ in (None, ""):
 from chess_anti_engine.replay.augment import MIRROR_RULES
 from chess_anti_engine.simple_rl.collect import (
     CollectDrained,
+    CollectUnreplayable,
     CollectSettings,
     collect_generation,
     default_collect_shape,
@@ -303,6 +305,37 @@ def thresholds(a: argparse.Namespace) -> dict[str, float | None]:
 # stages
 # ---------------------------------------------------------------------------
 
+def collect_redo_command(argv: list[str] | None, g: int) -> str | None:
+    """The collect-stage command that redoes generation ``g``'s collect with this invocation's own flags:
+    a ``collect`` command with ``--redo`` added, or a ``run`` command turned into generation ``g``'s collect
+    stage (``--generations`` and the run-only ``--allow-busy-gpu`` dropped). None when the argv is unknown."""
+    if not argv or not ({"run", "collect"} & set(argv)):
+        return None
+    tokens = list(argv)
+    at = next(i for i, t in enumerate(tokens) if t in ("run", "collect"))
+    if tokens[at] == "run":
+        tokens[at] = "collect"
+        out: list[str] = []
+        skip = False
+        for t in tokens:
+            if skip:
+                skip = False
+                continue
+            if t == "--generations":
+                skip = True
+                continue
+            if t == "--allow-busy-gpu":
+                skip = True  # and its REASON
+                continue
+            if t.startswith(("--generations=", "--allow-busy-gpu=")):
+                continue
+            out.append(t)
+        tokens = [*out, "--generation", str(int(g))]
+    if "--redo" not in tokens:
+        tokens.append("--redo")
+    return shlex.join(["python", "scripts/simple_rl_loop.py", *tokens])
+
+
 def do_collect(a: argparse.Namespace, run_dir: Path, g: int) -> None:
     ckpt = playing_model(run_dir, g - 1)
     if a.collect_from:
@@ -321,7 +354,10 @@ def do_collect(a: argparse.Namespace, run_dir: Path, g: int) -> None:
         stats = collect_generation(gen_dir=gen_dir(run_dir, g) / "collect", generation=g, checkpoint=ckpt,
                                    train_jsonl=Path(a.openings_dir) / "train.jsonl", settings=collect_settings(a),
                                    pause_markers=tuple(Path(m) for m in (a.pause_marker or ())),
-                                   redo=bool(getattr(a, "redo", False)))
+                                   redo=bool(getattr(a, "redo", False)),
+                                   redo_command=collect_redo_command(getattr(a, "argv", None), g))
+    except CollectUnreplayable as exc:
+        raise SystemExit(str(exc)) from exc
     except CollectDrained as exc:
         print(f"[simple_rl] {exc}", file=sys.stderr, flush=True)
         raise SystemExit(EXIT_BLOCKED) from exc
@@ -389,6 +425,8 @@ RUN_CONFIG_EXEMPT = frozenset({
     # (tests/test_simple_rl_packed_rows_e2e.py), so it may be switched on mid-run -- the out-of-memory recovery.
     # Each phase records what it realised (summary `window_packed`, `window_train_bytes`).
     "pack_window_rows",
+    # The invocation's own argv (set by main, not a flag): it only names the redo command in a collect refusal.
+    "argv",
 })
 
 
@@ -1119,6 +1157,7 @@ def cmd_union(a: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     a = parser().parse_args(argv)
+    a.argv = list(sys.argv[1:] if argv is None else argv)  # names the exact redo command in a collect refusal
     if hasattr(a, "collect_procs"):
         a.collect_procs, a.concurrency = resolve_collect_shape(a)
     if getattr(a, "threads", 0):

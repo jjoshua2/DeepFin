@@ -164,10 +164,7 @@ def test_a_damaged_done_record_is_replayed_from_the_verified_shards(
     assert "done.json" in json.loads((gen / "manifest.json").read_text())["resume_damage"]["0"][-1]
 
 
-@pytest.mark.parametrize("victim", ["resumes", "drained", "journal", "plan"])
-def test_damage_a_resume_cannot_replay_is_refused_before_any_process_starts(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, victim: str) -> None:
-    proc = _killed(tmp_path, monkeypatch, finished=False)
+def _damage_unreplayable(victim: str, proc: Path) -> Path:
     gen = proc.parent.parent
     path = {"resumes": proc / collect_mod.RESUMES, "drained": proc / collect_mod.DRAINED,
             "journal": proc / collect_mod.JOURNAL, "plan": gen / collect_mod.PLAN}[victim]
@@ -175,11 +172,61 @@ def test_damage_a_resume_cannot_replay_is_refused_before_any_process_starts(
         path.write_text('[{"i": 0, "p": 0}]\n' + "\0" * 40 + "\n")  # a complete line of NULs (a hang's hole)
     else:
         path.write_bytes(b"")
+    return path
+
+
+@pytest.mark.parametrize("victim", ["resumes", "drained", "journal", "plan"])
+def test_damage_a_resume_cannot_replay_is_refused_and_the_named_command_collects_it_whole(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], victim: str) -> None:
+    """End to end through the loop's CLI: a run killed inside its first collect; one file a resume cannot replay
+    is damaged; the rerun refuses BEFORE any process starts, naming the file and a command; that exact command
+    moves the attempt aside (nothing deleted) and seals the generation, recording the move."""
+    import shlex
+
+    from scripts import simple_rl_loop
+    from tests.test_simple_rl_resume import _argv, _setup
+
+    openings, model_config = _setup(tmp_path, monkeypatch)
+    run = tmp_path / "run"
+    argv = _argv(run, openings, model_config)
+    argv[argv.index("--generations") + 1] = "1"
+    with monkeypatch.context() as mp:
+        KILLS["before_done"](mp)
+        with pytest.raises(Killed):
+            simple_rl_loop.main(argv)
+    gen = run / "gen_0001" / "collect"
+    proc = gen / "procs" / "00"
+    path = _damage_unreplayable(victim, proc)
+    games_before = (proc / "games.jsonl").read_bytes()
     started: list[Any] = []
-    monkeypatch.setattr(collect_mod, "_run_procs", lambda todo: started.append(todo) or [])
-    with pytest.raises(ValueError, match=str(path)):
-        _collect(tmp_path, "r")
+    real_run_procs = collect_mod._run_procs
+    monkeypatch.setattr(collect_mod, "_run_procs", lambda todo: started.append(todo) or real_run_procs(todo))
+    with pytest.raises(SystemExit) as refused:
+        simple_rl_loop.main(argv)
+    message = str(refused.value)
+    assert str(path) in message
     assert not started  # refused before any process ran (no GPU work)
+    assert path.exists()
+    assert (proc / "games.jsonl").read_bytes() == games_before  # nothing moved or deleted by the refusal
+    command = message.split("run: ", 1)[1]
+    tokens = shlex.split(command)
+    assert tokens[:2] == ["python", "scripts/simple_rl_loop.py"]
+    assert tokens[2] == "collect"
+    assert tokens[-1] == "--redo"
+    capsys.readouterr()
+    assert simple_rl_loop.main(tokens[2:]) == 0
+    assert started  # the redo played the generation
+    manifest = json.loads((gen / "manifest.json").read_text())
+    assert manifest["counts"]["games"] == 4
+    moved = manifest["moved_aside"][-1]
+    assert moved["moved_to"].startswith("collect.damaged_")
+    assert str(path) in moved["reason"]
+    aside = gen.with_name(moved["moved_to"])
+    # the damaged attempt is kept whole beside the new collect, its games included
+    assert (aside / "procs" / "00" / "games.jsonl").read_bytes() == games_before
+    assert (aside / path.relative_to(gen)).exists()
+    assert not (gen / collect_mod.MOVED_ASIDE).exists()  # sealed: the record lives in the manifest
+    assert "moved the attempt aside" in capsys.readouterr().out
 
 
 def test_a_shard_is_durable_before_the_record_that_commits_it(
@@ -189,10 +236,11 @@ def test_a_shard_is_durable_before_the_record_that_commits_it(
     real = collect_mod._make_durable
 
     def spy(root: Path, paths: Any) -> str:
-        names = tuple(sorted(Path(p).name for p in paths))
-        store = next(Path(p) for p in paths if Path(p).name.endswith(".zarr"))
-        assert not store.with_name(store.name.replace(".zarr", ".commit.json")).exists()  # not yet committed
-        calls.append(names)
+        if Path(root).name == "shards":  # a flush (the seal's own call is the seal test's)
+            names = tuple(sorted(Path(p).name for p in paths))
+            store = next(Path(p) for p in paths if Path(p).name.endswith(".zarr"))
+            assert not store.with_name(store.name.replace(".zarr", ".commit.json")).exists()  # not yet committed
+            calls.append(names)
         return real(root, paths)
 
     monkeypatch.setattr(collect_mod, "_make_durable", spy)
@@ -218,6 +266,16 @@ def test_the_commit_record_carries_the_digests_resume_verifies(tmp_path: Path, m
     for p in shards.glob("shard_*.commit.json"):
         old = json.loads(p.read_text())
         p.write_text(json.dumps({k: old[k] for k in ("rows", "games_lines", "games_sha256")}))
+    assert collect_mod._proc_done(spec) is not None
+    # a byte flipped inside a stored member other than game_id: only a full read checks its CRC
+    meta = _meta(shards)
+    before = meta.read_bytes()
+    _flip_last_payload_byte(meta, "x_hash.npy")
+    record, why = collect_mod._proc_status(spec)
+    assert record is None
+    assert why is not None
+    assert "shard_00001.meta.npz" in why
+    meta.write_bytes(before)
     assert collect_mod._proc_done(spec) is not None
     _zero(_chunk(_store(shards)))
     record, why = collect_mod._proc_status(spec)
@@ -260,3 +318,47 @@ def test_games_after_the_last_commit_are_kept_only_if_they_kept_no_row(tmp_path:
     assert record is None
     assert why is not None
     assert "after the last commit record" in why
+
+
+def _flip_last_payload_byte(npz: Path, member: str) -> None:
+    import zipfile
+
+    with zipfile.ZipFile(npz) as z:
+        info = z.getinfo(member)
+    raw = bytearray(npz.read_bytes())
+    name_len, extra_len = int.from_bytes(raw[info.header_offset + 26:info.header_offset + 28], "little"), \
+        int.from_bytes(raw[info.header_offset + 28:info.header_offset + 30], "little")
+    at = info.header_offset + 30 + name_len + extra_len + info.compress_size - 1
+    raw[at] ^= 0xFF
+    npz.write_bytes(bytes(raw))
+    import numpy as np
+
+    with np.load(npz) as z:
+        z["game_id"]  # still loads: the damage is invisible to a game_id-only check
+
+
+def test_the_seal_makes_what_it_vouches_for_durable_before_the_manifest(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
+    events: list[tuple[str, str]] = []
+    real_durable, real_manifest, real_fsync = collect_mod._make_durable, collect_mod.write_manifest, collect_mod._fsync_path
+
+    def durable(root: Path, paths: Any) -> str:
+        events.append(("durable", Path(root).name + ":" + ",".join(sorted(Path(p).name for p in paths))))
+        return real_durable(root, paths)
+
+    def manifest(stage_dir: Path, **k: Any) -> Any:
+        events.append(("manifest", Path(stage_dir).name))
+        return real_manifest(stage_dir, **k)
+
+    def fsync(path: Path) -> None:
+        events.append(("fsync", Path(path).name))
+        real_fsync(path)
+
+    monkeypatch.setattr(collect_mod, "_make_durable", durable)
+    monkeypatch.setattr(collect_mod, "write_manifest", manifest)
+    monkeypatch.setattr(collect_mod, "_fsync_path", fsync)
+    _collect(tmp_path, "s")
+    at = events.index(("manifest", "collect"))
+    assert events[at - 1] == ("durable", "collect:games.jsonl,shards,starts.txt,stats.json")
+    assert events[at + 1] == ("fsync", "collect")
