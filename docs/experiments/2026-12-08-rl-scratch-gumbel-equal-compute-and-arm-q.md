@@ -1,7 +1,12 @@
-# 2026-12-08: RL — after arm D: (1) the equal-compute control D26 − VA30, (2) arm Q: VA's recipe at 100 simulations with `c_scale` 1.4286 (registered; not launched)
+# 2026-12-08: RL — after arm D: (1) the equal-compute control D26 − VA30, (2) arm Q: VA's recipe at 100 simulations with `c_scale` 1.4286 (run 1 launched)
 
 Arm D read STRONGER. This record registers the two follow-ups that result calls for. They are two separately gated
 runs, run in this order, with one data-affecting change each:
+
+> **Launch (2026-12-08).** Run 1 launched at **17:15:22** at merge commit `0f80a97b8` (this record's PR #1874). A waiter
+> script kept outside the bank started its driver. The driver recomputed k from the timelines at start: **k = 4**
+> (`arms.log` 17:15:23), as registered. Run 2 is queued behind it. It starts only when run 1's driver exits 0 with its
+> rule line.
 
 1. **Run 1, the equal-compute control.** Arm D won at equal games, but its collect + train cost more GPU time. Does D26
    still beat VA once VA has had at least the same collect + train time?
@@ -591,6 +596,14 @@ depth being worth its compute.
 
 - With REPRODUCES, Q is adopted under every run-1 word: Q is at VA's cost and is shown within 40 Elo of D26.
 - "Q (both-depths line)" means Q only if Q26 − VA26 LB95 > 0 at both depths, else VA.
+- **"Q" in the REPRODUCES and BOTH CONTRIBUTE columns is adopted on the 256-sim Q − VA reading alone.** A *strength
+  claim* for Q also needs the both-depths line, so those cells are a strength claim only when that line says yes. If
+  the 100-sim Q26 − VA26 reading is a resolved loss (UB95 < 0 at 100), those Q cells read the way the Q GAINS column
+  reads on the same evidence: "Q only if the both-depths line holds, else VA". A resolved 100-sim loss means the line
+  cannot hold, so those cells read VA, except in the AHEAD AT EQUAL COMPUTE row, where the cell reads D as the Q
+  GAINS column does; in the AHEAD AT DEPTH ONLY row "D only if 256-sim play is the target" still applies. The D cells
+  are unaffected. This is a reading note added after the merge. The generated table (`eq_rule.py adopttable`,
+  sha-pinned in the bank) is unchanged.
 - Run 1's own adoption lines above are superseded by this table once both words exist.
 
 ### Kill rule (arm D's, unchanged in form)
