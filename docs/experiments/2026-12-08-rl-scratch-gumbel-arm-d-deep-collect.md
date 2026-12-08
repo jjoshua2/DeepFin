@@ -703,8 +703,11 @@ What it means for how firmly to hold the reading:
 - So hold "D26's average is ahead of VA26's at 256 sims" as the registered reading, and its **size loosely**: the two
   halves are individually consistent with anything from about +16 to +73. Block 2 alone would not have resolved a
   256-sim gain.
-- The outside ladder (item 5) does not settle it either: its 256-sim D26 − VA26 is +44.6 [−17.4, +106.7], and its two
-  100-pair chunks also split (+107.8 on pairs 0–99, −10.6 on pairs 100–199).
+- The outside ladder (item 5) does not settle it either: its 256-sim D26 − VA26 is +44.6 [−17.4, +106.7]. Its two
+  100-pair chunks read +107.8 [+22.0, +193.6] and −10.6 [−99.1, +78.0] (z ≈ 1.9, chunks treated as independent; not
+  resolved). The chunks are pairs 0–99 and 100–199 of the ladder's own openings file, and only 21 of those 200 openings
+  appear among the deciding blocks' 388. So the chunk split is not a second observation of the block split: it is its
+  own observation, unexplained and not resolved, of the spread between 100-pair halves.
 
 **2. The gain is in the averaged net, not the raw net.** D26 raw − VA26 raw (single 400-game blocks) reads
 **−57.0 [−91.6, −23.4] at 100 sims** and **−43.7 [−76.5, −11.6] at 256**. Each arm's average against its own raw final
@@ -769,22 +772,30 @@ direct-match Elo (see the ladder record's Not claimed).
 
 **VA21 → VA26 and D26 against VA21, through the outside opponent.** The morning ladder banked VA21 against e1600 on
 pairs 0–99 only (200 games: +15.6 [−31.6, +63.5] at 100, +205.0 [+155.0, +264.2] at 256). These differences use the
-matching chunk `c0` of VA26 and D26 (the same 100 pairs, so they are paired), not the 200-pair cells above.
+matching chunk `c0` of VA26 and D26, not the 200-pair cells above. They are **paired by opening and colour only**,
+which is the ladder's registered method: the cells share the 100 pair ids, the opening lines and colours, the
+Stockfish binary, the node limit, the limiter options, the openings sha, the pin, our search record and our seed
+stream. The games are not replays: no game repeats its counterpart's move list (0 of 200 at either depth), and the
+cell records do not pin the limiter's own randomisation.
 
 | via Stockfish, pairs 0–99 (paired) | 100 sims | 256 sims | direct |
 |---|---|---|---|
-| **VA26 − VA21** | **+12.2 [−57.6, +82.0]** | **+9.8 [−69.3, +88.9]** | +92.0 [+68.3, +116.5] / +78.2 [+55.6, +101.4] (pooled) |
-| D26 − VA21 | +31.5 [−33.2, +96.3] | **+117.6 [+30.9, +204.3]** | none banked |
+| **VA26 − VA21** | **+12.2 [−57.6, +82.0]** | **+9.8 [−69.3, +88.9]** | +92.0 [+68.3, +116.5] / +78.2 [+55.6, +101.4] (the VA extension's deciding blocks, pooled 800; the 256-sim block 1 is VA's own `vs_back5_s256`) |
+| D26 − VA21 | +31.5 [−33.2, +96.3] | **+117.6 [+30.9, +204.3]** | 100: none banked; 256: +97.1 [+62.5, +133.7] (D26 − D21, the loop's `vs_back5_s256`, one block; D21 is VA21's sealed average) |
 | D26 − VA26 (same chunk, for reference) | +19.3 [−48.0, +86.7] | +107.8 [+22.0, +193.6] | +30.0 / +44.5 (pooled) |
 
 - **The outside-opponent gain for VA21 → VA26 is much smaller than the direct one, and not resolved at either
-  depth**: about 80 Elo below the direct reading at 100 sims and about 70 below at 256. The intervals still overlap
-  the direct ones, so by the ladder's non-overlap test the two rulers do not disagree; but the outside ruler does not
-  confirm the five-generation gain that the self-play-family match resolved. With 100 pairs per cell, its intervals
-  are about ±70–80 Elo wide.
-- D26 − VA21 is resolved at 256 sims through the outside opponent (+117.6 [+30.9, +204.3]) and not at 100. On this
-  chunk D26 − VA26 at 256 is +107.8; on the other chunk it is −10.6 [−99.1, +78.0], which is why the 200-pair reading
-  is +44.6.
+  depth.** Outside minus direct is **−79.8 (SE ≈ 38, z ≈ −2.1) at 100 sims** and **−68.4 (SE ≈ 42, z ≈ −1.6) at
+  256**, treating the two readings as independent samples (their SEs combined in quadrature). The intervals still
+  overlap, so by the ladder's registered non-overlap test the two rulers do not disagree; at 100 sims the gap is about
+  two standard errors. The outside ruler **does not confirm** the five-generation gain that the self-play-family match
+  resolved. With 100 pairs per cell, its intervals are about ±70–80 Elo wide.
+- D26 − VA21 through the outside opponent is +31.5 [−33.2, +96.3] at 100 sims (not resolved) and +117.6
+  [+30.9, +204.3] at 256. **At 256 the outside and the direct reading agree**: direct D26 − D21 (= VA21) is +97.1
+  [+62.5, +133.7], one block; outside minus direct is +20.5 (SE ≈ 48, z ≈ +0.4). That is the one place where the
+  outside ruler resolves a gain.
+- On this chunk D26 − VA26 at 256 is +107.8; on the other chunk it is −10.6 [−99.1, +78.0], which is why the 200-pair
+  reading is +44.6.
 
 ### What the word supports, and what it does not
 
@@ -793,8 +804,8 @@ matching chunk `c0` of VA26 and D26 (the same 100 pairs, so they are paired), no
   self-play-family match, on one loop seed. That is the strength claim the record allows, and only for the averages.
 - It does **not** say which consequence of the 256-sim collect did it (deeper search, a 1.43× more Q-weighted target,
   different move choice, or four collect processes instead of six).
-- It does **not** hold at equal compute (not yet measured), against the outside opponent (not resolved at either
-  depth), or for the raw nets (D26 raw is behind VA26 raw at both depths on one block each).
+- It is **not shown** at equal compute (not yet measured) or against the outside opponent (not resolved at either
+  depth). For the raw nets it reads the other way (D26 raw is behind VA26 raw at both depths, one block each).
 - The 256-sim size is soft (item 1). The 100-sim lower bound is +5.6.
 
 ### Validity, per generation (driver line, `arms.log` 15:23:58, re-checked from the shards and manifests)
@@ -843,7 +854,9 @@ and budget 100. D's `starts.txt` equals VA's in every generation. D's 3,840 game
 
 ### What the 256-sim collect changed in the games and targets (reported only)
 
-Every stored row of each generation (`shards_d.py`, game-clustered SEs; games from each collect's `games.jsonl`):
+Every stored row of each generation (`shards_d.py`, game-clustered SEs; games from each collect's `games.jsonl`). The
+entropy and top-1 figures are over **every stored row**; #1874's record quotes them over rows with root statistics
+(for example VA22 0.2118 there, 0.207 here), which reads about 0.005 nats higher for both arms:
 
 | generation | target entropy (nats), D / VA | top-1 target mass, D / VA | plies per game, D / VA | decisive games, D / VA |
 |---|---|---|---|---|
@@ -970,3 +983,6 @@ walls were 647–706 s.
 Exactly what [the equal-compute and arm Q record](2026-12-08-rl-scratch-gumbel-equal-compute-and-arm-q.md) registers (#1874, merged as `0f80a97b8`): first the
 equal-compute control (D26 − VA30), then arm Q. Run 1, the equal-compute control, was launched at 17:15:22 on
 2026-12-08; no result is stated here. Their rules are in that record and are not restated here.
+
+A larger outside sample ("ladder 2": VA21, VA26 and D26 on a new, larger opening set, with a stronger Stockfish
+setting for 256 sims) is being registered to settle whether the VA21 → VA26 gain transfers to the outside opponent.
