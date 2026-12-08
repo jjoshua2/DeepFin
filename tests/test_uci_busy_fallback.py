@@ -756,7 +756,7 @@ def test_the_answered_owner_wait_follows_the_searchs_own_deadline() -> None:
     try:
         orphan = _orphan_a_fresh_eval(engine, worker, 0.3)
         cmd = _go_cmd("go wtime 30000 btime 30000 winc 100 binc 100")
-        searched = engine._effective_go_limits(cmd.args, engine._board)
+        searched = engine._effective_go_limits(cmd.args, engine._position.cboard())
         bare = limits_from_go(cmd.args, side_to_move_is_white=True,
                               move_overhead_ms=engine._options.move_overhead_ms)
         assert searched.deadline_ms is not None
@@ -961,7 +961,7 @@ def test_an_aged_short_go_behind_a_wedged_orphan_keeps_the_reply_reserve(out: _O
         for n, moves in enumerate(("e2e4", "e2e4 e7e5 g1f3"), start=1):
             engine.dispatch(parse_command(f"position startpos moves {moves}"))
             cmd = _go_cmd(text)
-            limits = engine._effective_go_limits(cmd.args, engine._board)
+            limits = engine._effective_go_limits(cmd.args, engine._position.cboard())
             assert limits.deadline_ms is not None
             assert limits.deadline_ms < 40, limits.deadline_ms  # the aged branch
             reply = engine._search_thread  # go 1's busy-answer thread, exiting

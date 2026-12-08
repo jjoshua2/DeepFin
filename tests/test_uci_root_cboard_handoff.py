@@ -10,6 +10,7 @@ that a go answers exactly as it does without the hand-off.
 from __future__ import annotations
 
 import re
+import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -242,17 +243,38 @@ def test_a_root_board_of_another_position_is_dropped_with_a_warning(monkeypatch,
     assert len(warnings) == 1, [r.getMessage() for r in caplog.records]
 
 
-def test_a_ponder_phase_gets_no_root_board_and_no_warning(monkeypatch, capture, caplog) -> None:
-    """A ponder phase searches the position before the predicted reply, a
-    board `_handle_go` builds itself: it is handed no native board (so no
-    mismatch can be logged), and rebuilds its own."""
+def _spy_boards(monkeypatch: pytest.MonkeyPatch, worker: SearchWorker) -> list[tuple[str, CBoard | None]]:
+    """(the searched board's FEN, the ``root_cboard`` `run` received), per call."""
+    seen: list[tuple[str, CBoard | None]] = []
+    real_run = worker.run
+
+    def run(board: chess.Board, **kwargs: Any) -> Any:
+        seen.append((board.fen(), kwargs.get("root_cboard")))
+        return real_run(board, **kwargs)
+
+    monkeypatch.setattr(worker, "run", run)
+    return seen
+
+
+def _same_board(root: CBoard | None, board: chess.Board) -> bool:
+    native = CBoard.from_board(board)
+    return root is not None and (root.fen(), root.zobrist_hash, root.hist_len) == (
+        native.fen(), native.zobrist_hash, native.hist_len)
+
+
+def test_a_ponder_phase_searches_its_own_native_board(monkeypatch, capture, caplog) -> None:
+    """#1831 slice 4: a ponder phase searches the position before the
+    predicted reply, and is handed THAT position's native board (the engine's
+    position with the reply popped), taken with its board on the command
+    thread: no root site rebuilds it, and no mismatch is logged."""
     monkeypatch.setattr(search_module, "_ROOT_CBOARD_MISMATCH_WARNED", [False], raising=False)
     engine = Engine(_tiny_worker())
     try:
-        received = _spy_run(monkeypatch, engine._worker)
-        engine.dispatch(parse_command(_LINE_A))
+        seen = _spy_boards(monkeypatch, engine._worker)
+        engine.dispatch(parse_command(_LINE_A + " g1f3"))
+        calls = _count_from_board(monkeypatch)
         with caplog.at_level("WARNING", logger=search_module.__name__):
-            engine.dispatch(parse_command("go ponder nodes 16"))
+            engine.dispatch(parse_command("go ponder"))
             engine.dispatch(parse_command("stop"))
             thread = engine._search_thread
             if thread is not None:
@@ -260,24 +282,34 @@ def test_a_ponder_phase_gets_no_root_board_and_no_warning(monkeypatch, capture, 
     finally:
         engine.close()
     assert capture.bestmoves(), capture.lines
-    assert received, received
-    assert received[0] is None, received
+    assert len(seen) == 1, seen
+    ponder_board = chess.Board()
+    for move in ("e2e4", "e7e5"):
+        ponder_board.push_uci(move)
+    assert seen[0][0] == ponder_board.fen()
+    assert _same_board(seen[0][1], ponder_board)
+    # No root site rebuilt the ponder board. (`stop` answers the ponder miss
+    # from the real board's fallback tiers, slice 2's (c) list: not counted.)
+    assert ponder_board.fen() not in calls, calls
     assert not [r for r in caplog.records if "does not hold the searched board" in r.getMessage()]
 
 
-
-def test_a_ponderhit_searches_both_phases_with_no_root_board_mismatch(monkeypatch, capture, caplog) -> None:
-    """`go ponder` then `ponderhit`: the ponder phase (the position before the
-    predicted reply) and the phase after it are each handed either their own
-    board's native board or none -- never another position's, so the check in
-    `run` never fires."""
+def test_a_ponderhit_phase_searches_the_real_positions_native_board(monkeypatch, capture, caplog) -> None:
+    """`go ponder` then `ponderhit`: the phase after the ponderhit searches the
+    engine's position and is handed its native board, taken at the go; both
+    phases search without a root-site rebuild or a mismatch."""
     monkeypatch.setattr(search_module, "_ROOT_CBOARD_MISMATCH_WARNED", [False], raising=False)
     engine = Engine(_tiny_worker())
     try:
-        received = _spy_run(monkeypatch, engine._worker)
-        engine.dispatch(parse_command(_LINE_A))
+        seen = _spy_boards(monkeypatch, engine._worker)
+        engine.dispatch(parse_command(_LINE_A + " g1f3"))
+        real = engine._board.copy()
+        calls = _count_from_board(monkeypatch)
         with caplog.at_level("WARNING", logger=search_module.__name__):
-            engine.dispatch(parse_command("go ponder wtime 2000 btime 2000"))
+            engine.dispatch(parse_command("go ponder wtime 60000 btime 60000"))
+            started = time.monotonic()
+            while not seen and time.monotonic() - started < 10:
+                time.sleep(0.01)  # the ponder phase is searching before the ponderhit
             engine.dispatch(parse_command("ponderhit"))
             thread = engine._search_thread
             if thread is not None:
@@ -285,7 +317,40 @@ def test_a_ponderhit_searches_both_phases_with_no_root_board_mismatch(monkeypatc
     finally:
         engine.close()
     assert capture.bestmoves(), capture.lines
-    assert len(received) >= 1, received
+    assert len(seen) == 2, seen
+    assert seen[1][0] == real.fen()
+    assert _same_board(seen[1][1], real)
+    assert calls == [], calls
+    assert not [r for r in caplog.records if "does not hold the searched board" in r.getMessage()]
+
+
+def test_a_bare_position_ponderhit_phase_searches_its_native_board(monkeypatch, capture, caplog) -> None:
+    """`go ponder` on a bare FEN (no predicted reply to pop): both phases
+    search the GUI's position, and each is handed its native board."""
+    monkeypatch.setattr(search_module, "_ROOT_CBOARD_MISMATCH_WARNED", [False], raising=False)
+    fen = "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3"
+    engine = Engine(_tiny_worker())
+    try:
+        seen = _spy_boards(monkeypatch, engine._worker)
+        engine.dispatch(parse_command(f"position fen {fen}"))
+        calls = _count_from_board(monkeypatch)
+        with caplog.at_level("WARNING", logger=search_module.__name__):
+            engine.dispatch(parse_command("go ponder wtime 60000 btime 60000"))
+            started = time.monotonic()
+            while not seen and time.monotonic() - started < 10:
+                time.sleep(0.01)
+            engine.dispatch(parse_command("ponderhit"))
+            thread = engine._search_thread
+            if thread is not None:
+                thread.join(10)
+    finally:
+        engine.close()
+    assert capture.bestmoves(), capture.lines
+    assert len(seen) == 2, seen
+    for searched, root in seen:
+        assert searched == fen
+        assert _same_board(root, chess.Board(fen))
+    assert calls == [], calls
     assert not [r for r in caplog.records if "does not hold the searched board" in r.getMessage()]
 
 
