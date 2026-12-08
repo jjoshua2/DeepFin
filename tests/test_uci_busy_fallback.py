@@ -14,16 +14,18 @@ from __future__ import annotations
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import chess
 import pytest
 
+from chess_anti_engine.position import Position, startpos
 import chess_anti_engine.uci.engine as engine_module
 from chess_anti_engine.uci.engine import Engine, EngineOptions, SearchNotQuiescent
 from chess_anti_engine.uci.protocol import CmdGo, parse_command, stamp_received
 from chess_anti_engine.uci.search import SearchResult
-from chess_anti_engine.position import from_fen
+from chess_anti_engine.uci.search import _as_position
 from tests.test_uci_time_forfeits import _mock_worker, _Out
 from tests.test_uci_time_forfeits import out as out  # the fixture
 
@@ -160,34 +162,61 @@ def test_the_fallbacks_table_probe_bound_follows_its_route(
     board = chess.Board()
     board.push_uci("e2e4")
     try:
-        assert engine._bestmove_fallback(board, from_fen(board.fen()), (), **kwargs)[1] == "tablebase"
+        assert engine._bestmove_fallback(_as_position(board), (), **kwargs)[1] == "tablebase"
         assert bounds == [pytest.approx(bound_s)]
     finally:
         engine.close()
 
 
+def test_a_bounded_fresh_eval_reads_its_own_position_copy() -> None:
+    """The fresh-eval helper thread (`_bounded_fresh_eval`) may outlive the
+    caller's wait; it reads its own copy of the root, never the caller's
+    `Position` (which fills its tables lazily: two threads must not share
+    one; #1831 slice 7)."""
+    root = startpos()
+    root.push("e2e4")
+    seen: list[Position] = []
+    worker = _mock_worker()
+
+    def fresh(b: Position, **_kw: Any) -> str:
+        seen.append(b)
+        b.push("e7e5")  # the helper's own copy: the caller's root must not move
+        return "e7e5"
+
+    worker.fresh_root_policy_bestmove.side_effect = fresh
+    engine = Engine(worker, options=EngineOptions())
+    try:
+        assert engine._bounded_fresh_eval(root, (), 1.0) == "e7e5"
+    finally:
+        engine.close()
+    assert len(seen) == 1
+    assert seen[0] is not root
+    assert root.move_history() == ["e2e4"]
+
+
 def test_a_bounded_probe_reads_its_own_board_copy() -> None:
-    """The probe may still be pushing moves on its board after the caller gave
-    up on it; the caller's board is never that board."""
-    board = chess.Board()
-    seen: list[chess.Board] = []
+    """The probe may still be pushing moves on its position after the caller
+    gave up on it; the caller's `Position` is never that one (#1831 slice 7:
+    the reader gets the helper's own copy)."""
+    root = startpos()
+    seen: list[Position] = []
     done = threading.Event()
 
-    def pushing_reader(b: chess.Board, **_kw: Any) -> str:
+    def pushing_reader(b: Position, **_kw: Any) -> str:
         seen.append(b)
-        b.push_uci("e2e4")
+        b.push("e2e4")
         time.sleep(0.05)
         done.set()
         return "e2e4"
 
     engine = Engine(_mock_worker(), options=EngineOptions())
     try:
-        assert engine._bounded_tb_probe(pushing_reader, board, (), 0.005) is None
+        assert engine._bounded_tb_probe(pushing_reader, root, (), 0.005) is None
         assert done.wait(2)
         assert seen
-        assert seen[0] is not board
-        assert board.fen() == chess.STARTING_FEN
-        assert not board.move_stack
+        assert seen[0] is not root
+        assert root.fen() == chess.STARTING_FEN
+        assert not root.move_history()
     finally:
         engine.close()
 
@@ -207,10 +236,10 @@ def test_the_probe_guard_reads_the_last_probes_completion() -> None:
 
     try:
         engine._tb_probe_done = threading.Event()  # a probe that has not returned
-        assert engine._bounded_tb_probe(reader, chess.Board(), (), 0.5) is None
+        assert engine._bounded_tb_probe(reader, startpos(), (), 0.5) is None
         assert not calls
         engine._tb_probe_done.set()  # it returned (its thread may still be exiting)
-        assert engine._bounded_tb_probe(reader, chess.Board(), (), 0.5) == _TIER_MOVES["tablebase"]
+        assert engine._bounded_tb_probe(reader, startpos(), (), 0.5) == _TIER_MOVES["tablebase"]
         assert calls == [1]
     finally:
         engine.close()
@@ -229,8 +258,8 @@ def test_a_raising_probe_does_not_block_the_next_one() -> None:
         return _TIER_MOVES["tablebase"]
 
     try:
-        assert engine._bounded_tb_probe(broken, chess.Board(), (), 0.5) is None
-        assert engine._bounded_tb_probe(good, chess.Board(), (), 0.5) == _TIER_MOVES["tablebase"]
+        assert engine._bounded_tb_probe(broken, startpos(), (), 0.5) is None
+        assert engine._bounded_tb_probe(good, startpos(), (), 0.5) == _TIER_MOVES["tablebase"]
     finally:
         engine.close()
 
@@ -256,10 +285,10 @@ def test_an_at_once_answer_does_not_wait_behind_an_abandoned_probe() -> None:
     board = chess.Board()
     board.push_uci("e2e4")
     try:
-        assert engine._bestmove_fallback(board, from_fen(board.fen()), (), allow_fresh_eval=False, budget_s=1.0)[1] != "tablebase"
+        assert engine._bestmove_fallback(_as_position(board), (), allow_fresh_eval=False, budget_s=1.0)[1] != "tablebase"
         assert engine._tb_probe_pending()
         start = time.monotonic()
-        move, source = engine._clock_exhausted_move(board, from_fen(board.fen()), (), 20.0, engine._clock())
+        move, source = engine._clock_exhausted_move(_as_position(board), (), 20.0, engine._clock())
         took = time.monotonic() - start
         assert (move, source) == (_TIER_MOVES["root_policy"], "root_policy")
         assert took < 0.1, took
@@ -316,7 +345,7 @@ def test_two_racing_fallbacks_start_one_probe() -> None:
         plain = chess.Board()
         plain.push_uci("e2e4")
         start = time.monotonic()
-        assert engine._clock_exhausted_move(plain, from_fen(plain.fen()), (), 20.0, engine._clock())[1] == "root_policy"
+        assert engine._clock_exhausted_move(_as_position(plain), (), 20.0, engine._clock())[1] == "root_policy"
         assert time.monotonic() - start < 0.1
         assert len(calls) == 1, calls
     finally:
@@ -344,11 +373,11 @@ def test_no_helper_starts_beside_an_inline_probe() -> None:
     board.push_uci("e2e4")
     inline = threading.Thread(
         target=engine._clock_exhausted_move,
-        args=(board.copy(), from_fen(board.fen()), (), 5000.0, engine._clock()))
+        args=(_as_position(board), (), 5000.0, engine._clock()))
     try:
         inline.start()
         assert entered.wait(5)
-        assert engine._bounded_tb_probe(slow, board, (), 0.05) is None
+        assert engine._bounded_tb_probe(slow, _as_position(board), (), 0.05) is None
         assert calls == [1]
     finally:
         release.set()
@@ -372,9 +401,9 @@ def test_an_inline_probe_that_raises_does_not_block_the_next_one() -> None:
     board = chess.Board()
     board.push_uci("e2e4")
     try:
-        engine._clock_exhausted_move(board, from_fen(board.fen()), (), 5000.0, engine._clock())
+        engine._clock_exhausted_move(_as_position(board), (), 5000.0, engine._clock())
         assert not engine._tb_probe_pending()
-        engine._clock_exhausted_move(board, from_fen(board.fen()), (), 5000.0, engine._clock())
+        engine._clock_exhausted_move(_as_position(board), (), 5000.0, engine._clock())
         assert calls == [1, 1]
     finally:
         engine.close()
@@ -412,10 +441,10 @@ def test_a_helper_that_cannot_start_releases_the_reservation(
             monkeypatch.setattr(engine_module.threading, "Thread", failing_thread)
         else:
             monkeypatch.setattr(threading.Thread, "start", failing_start)
-        assert engine._bounded_tb_probe(good, chess.Board(), (), 0.5) is None
+        assert engine._bounded_tb_probe(good, startpos(), (), 0.5) is None
         assert not engine._tb_probe_pending()
         monkeypatch.undo()
-        assert engine._bounded_tb_probe(good, chess.Board(), (), 0.5) == _TIER_MOVES["tablebase"]
+        assert engine._bounded_tb_probe(good, startpos(), (), 0.5) == _TIER_MOVES["tablebase"]
     finally:
         engine.close()
 
@@ -442,7 +471,7 @@ def test_abandoned_table_probes_cannot_pile_up() -> None:
     before = {t for t in threading.enumerate() if t.name == engine_module._TB_PROBE_THREAD_NAME}
     try:
         for _ in range(20):
-            assert engine._bestmove_fallback(board, from_fen(board.fen()), (), allow_fresh_eval=False, budget_s=1.0) == (
+            assert engine._bestmove_fallback(_as_position(board), (), allow_fresh_eval=False, budget_s=1.0) == (
                 _TIER_MOVES["root_policy"], "root_policy")
         alive = [t for t in threading.enumerate()
                  if t.name == engine_module._TB_PROBE_THREAD_NAME and t.is_alive()
@@ -454,7 +483,7 @@ def test_abandoned_table_probes_cannot_pile_up() -> None:
         # Once it has ended, the next fallback probes again.
         worker.tablebase_root_bestmove.side_effect = None
         worker.tablebase_root_bestmove.return_value = _TIER_MOVES["tablebase"]
-        assert engine._bestmove_fallback(board, from_fen(board.fen()), (), allow_fresh_eval=False, budget_s=1.0)[1] == (
+        assert engine._bestmove_fallback(_as_position(board), (), allow_fresh_eval=False, budget_s=1.0)[1] == (
             "tablebase")
     finally:
         release.set()
@@ -558,7 +587,7 @@ def _orphan_a_fresh_eval(engine: Engine, worker: Any, eval_s: float) -> threadin
     worker.fresh_root_policy_bestmove.side_effect = slow_eval
     board = chess.Board()
     board.push_uci("e2e4")
-    assert engine._bounded_fresh_eval(board, (), 0.01) is None  # timed out: orphaned
+    assert engine._bounded_fresh_eval(_as_position(board), (), 0.01) is None  # timed out: orphaned
     (orphan,) = engine._orphan_threads
     return orphan
 
@@ -611,10 +640,10 @@ def _route(engine: Engine, route: str, board: chess.Board,
     clocked by ``budget_s``; None: no clock)."""
     if route == "at_once":
         return engine._clock_exhausted_move(
-            board, from_fen(board.fen()), searchmoves, answer_by_ms=10_000.0, go_received_at=engine._clock(),
+            _as_position(board), searchmoves, answer_by_ms=10_000.0, go_received_at=engine._clock(),
         )
     return engine._bestmove_fallback(
-        board, from_fen(board.fen()), searchmoves, allow_fresh_eval=True, budget_s=budget_s, live_tree=True,
+        _as_position(board), searchmoves, allow_fresh_eval=True, budget_s=budget_s, live_tree=True,
     )
 
 
@@ -735,7 +764,7 @@ def test_the_table_probe_is_safe_beside_a_live_search(out: _Out) -> None:
         assert search.is_alive()
         other = threading.Thread(target=hammer, daemon=True)
         other.start()
-        got = [engine._bestmove_fallback(krk, from_fen(krk.fen()), (), allow_fresh_eval=False, budget_s=1.0)
+        got = [engine._bestmove_fallback(_as_position(krk), (), allow_fresh_eval=False, budget_s=1.0)
                for _ in range(50)]
         stop_hammer.set()
         other.join(10)
@@ -796,6 +825,8 @@ def test_a_late_failing_probe_keeps_a_newer_table_handle() -> None:
     newer = object()
 
     class _StaleHandle:
+        tables = SimpleNamespace(largest=7)  # within the tables' men (#1831 slice 7)
+
         def root_move(self, _board: chess.Board, **_kw: Any) -> None:
             worker._tb_root = newer  # SyzygyPath re-set while this probe ran
             raise RootTablebaseError("re-initialised")
@@ -804,17 +835,19 @@ def test_a_late_failing_probe_keeps_a_newer_table_handle() -> None:
     worker._tb_root = stale
     worker._tb_root_notice = None
     board = chess.Board(_KRK)
-    assert worker._try_tb_shortcut(board, Deadline(None), None, include_ponder=False) is None
+    assert worker._try_tb_shortcut(_as_position(board), Deadline(None), None, include_ponder=False) is None
     assert worker._tb_root is newer
     # Its own handle failing still drops it.
 
     class _OwnStale:
+        tables = SimpleNamespace(largest=7)  # within the tables' men (#1831 slice 7)
+
         def root_move(self, _board: chess.Board, **_kw: Any) -> None:
             raise RootTablebaseError("re-initialised")
 
     own = _OwnStale()
     worker._tb_root = own
-    assert worker._try_tb_shortcut(board, Deadline(None), None, include_ponder=False) is None
+    assert worker._try_tb_shortcut(_as_position(board), Deadline(None), None, include_ponder=False) is None
     assert worker._tb_root is None
 
 
@@ -832,7 +865,7 @@ def _never_ending_orphan(engine: Engine, worker: Any) -> tuple[threading.Thread,
     worker.fresh_root_policy_bestmove.side_effect = wedged
     board = chess.Board()
     board.push_uci("e2e4")
-    assert engine._bounded_fresh_eval(board, (), 0.01) is None
+    assert engine._bounded_fresh_eval(_as_position(board), (), 0.01) is None
     (orphan,) = engine._orphan_threads
     return orphan, release
 

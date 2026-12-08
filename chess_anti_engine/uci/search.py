@@ -48,7 +48,6 @@ from chess_anti_engine.mcts.gumbel_c import (
 from chess_anti_engine.mcts.search_options import MAX_CHUNK_SIMS, SEARCH_OPTIONS, SearchValue
 from chess_anti_engine.mcts.root_tactics import (
     forced_draw_actions_cboard,
-    immediate_mate_move,
     immediate_terminal_cboard_policy_or_draws,
 )
 from chess_anti_engine.mcts.puct import _value_scalar_from_wdl_logits
@@ -61,7 +60,6 @@ from .multi_gpu_pucv_pool import (
     MultiGpuPucvWorkerStats,
 )
 from .root_parallel_gumbel import (
-    root_forced_draw_actions,
     RootParallelGumbelConfig,
     RootParallelGumbelPool,
     RootParallelGumbelStats,
@@ -76,8 +74,10 @@ from .device_guard import (
     find_degrade_source,
     idle_survivor_threshold_s,
 )
-from chess_anti_engine.moves import index_to_move, move_to_index
-from chess_anti_engine.position import IllegalMoveError, MalformedMoveError, Position, PositionError
+from chess_anti_engine.moves import move_to_index
+from chess_anti_engine.position import (
+    IllegalMoveError, MalformedMoveError, Position, PositionError, from_fen, startpos,
+)
 
 from .protocol import uci_debug_enabled
 from .score import q_to_cp
@@ -99,31 +99,6 @@ import time
 _log = _logging.getLogger(__name__)
 
 
-def _native_board_holds(cb: CBoard, board: chess.Board) -> bool:
-    """Whether ``cb`` holds ``board``'s position: the six piece bitboards, both
-    colour masks, the side to move, the castling rights (C bits K=1 Q=2 k=4
-    q=8 against python-chess's rook squares h1 a1 h8 a8), the en-passant
-    square (both store it after every double push) and the halfmove clock
-    (the search reads it: the rule-50 plane, rule-50 draws), which the native
-    board's 8-bit field holds clamped at 255, as `CBoard.from_board` does. A cheap guard for
-    `SearchWorker.run`'s ``root_cboard`` -- a hint from another position is
-    dropped, not searched; it does not compare the history, which the caller
-    hands over with the board it describes (`Engine._handle_go`)."""
-    rights = board.castling_rights
-    return (
-        cb.pawns == board.pawns and cb.knights == board.knights and cb.bishops == board.bishops
-        and cb.rooks == board.rooks and cb.queens == board.queens and cb.kings == board.kings
-        and cb.occ_white == board.occupied_co[chess.WHITE]
-        and cb.occ_black == board.occupied_co[chess.BLACK]
-        and bool(cb.turn) == board.turn
-        and cb.castling == ((rights >> 7) & 1 | (rights & 1) << 1
-                            | (rights >> 63 & 1) << 2 | (rights >> 56 & 1) << 3)
-        and cb.ep_square == board.ep_square
-        and cb.halfmove_clock == min(board.halfmove_clock, 255)
-    )
-
-
-_ROOT_CBOARD_MISMATCH_WARNED = [False]
 _ADVANCE_ROOT_MISMATCH_WARNED = [False]
 
 
@@ -137,13 +112,75 @@ def _warn_advance_root_mismatch(tree_fen: str | None, root_fen: str) -> None:
                  "(further mismatches are not logged)", root_fen, tree_fen)
 
 
-def _warn_root_cboard_mismatch(cb: CBoard, board: chess.Board) -> None:
-    """Log, once per process, that a ``root_cboard`` did not hold its board."""
-    if _ROOT_CBOARD_MISMATCH_WARNED[0]:
-        return
-    _ROOT_CBOARD_MISMATCH_WARNED[0] = True
-    _log.warning("root_cboard %r does not hold the searched board %r; rebuilding it from the board "
-                 "(further mismatches are not logged)", cb.fen(), board.fen())
+def _as_position(root: Position | chess.Board) -> Position:
+    """The search root as the engine's `Position` (#1831 slice 7: every root
+    reader works on one). The engine hands one; a python-chess board (scripts,
+    tools, the tests that predate the slice) is replayed onto one -- its root
+    FEN, then every move of its stack -- so it keeps the history the
+    repetition rules and the encoder's history planes read.
+
+    A null move in the stack is refused by name: `Position` has none, and
+    replaying from the board after it would silently drop the history before
+    it (the repetitions and history planes the search reads)."""
+    if isinstance(root, Position):
+        return root
+    for ply, move in enumerate(root.move_stack, start=1):
+        if not move:
+            raise ValueError(
+                f"the board's move stack holds a null move at ply {ply}; the "
+                "search root has no null move -- pass a board without one"
+            )
+    position = from_fen(root.root().fen(en_passant="fen"))
+    for move in root.move_stack:
+        position.push(move.uci())
+    return position
+
+
+def _pychess_board(root: Position) -> chess.Board:
+    """``root`` as a python-chess board for the root tablebase and its give-up
+    screen (`tb_root`, `tb_screen`, which slice 8 of #1831 moves onto
+    `Position`), with the history they read: the moves since the last zeroing
+    one, from that position's FEN. Their repetition walks (python-chess
+    ``is_repetition``) stop at an irreversible move, and every zeroing move is
+    one, so the moves before it change no answer; their keys (`screen_key`)
+    are only ever compared with keys of boards built here. Built only for a
+    root those tables could answer (`SearchWorker._try_tb_shortcut`)."""
+    moves = root.move_history()
+    tail = moves[max(0, len(moves) - root.halfmove_clock):] if root.halfmove_clock else []
+    start = root.copy()
+    for _ in tail:
+        start.pop()
+    board = chess.Board(start.fen(en_passant="fen"))
+    for uci in tail:
+        board.push(chess.Move.from_uci(uci))
+    return board
+
+
+def _men(root: Position) -> int:
+    """Pieces on the board, kings included."""
+    cb = root.cboard()
+    return int(cb.occ_white | cb.occ_black).bit_count()
+
+
+def _legal_uci(root: Position, action: int) -> str | None:
+    """The UCI string of root ``action`` when it is a legal move, else None."""
+    try:
+        return root.uci(int(action))
+    except (MalformedMoveError, IllegalMoveError, PositionError):
+        return None
+
+
+def _after(root: Position, action: int | str, *, history: bool = False) -> Position | None:
+    """``root`` after the legal move ``action`` (an action id or UCI), on a
+    copy -- without the history unless ``history`` (only the repetition rules
+    read it) -- or None when the move is not legal there."""
+    after = root.copy(history=history)
+    try:
+        after.push(action)
+    except (MalformedMoveError, IllegalMoveError, PositionError):
+        return None
+    return after
+
 
 # _REQUIRED_MCTS_ABI is imported from gumbel_c (canonical owner of the C-path ABI
 # contract), so the SearchWorker construction guard and the run_gumbel_root_many_c
@@ -875,11 +912,6 @@ class SearchWorker:
         self._pucv_gather: int = 512
         self._pucv: PucvChunker | None = None
         self._pucv_cboard: CBoard | None = None
-        # The caller's native root board for the current `run` (#1831 slice 3:
-        # `Position.cboard()`), bound to that run's board object and its move
-        # count: `_root_cboard` hands out copies of it instead of rebuilding
-        # one from python-chess's move stack (`CBoard.from_board`).
-        self._root_cb_hint: tuple[chess.Board, int, CBoard] | None = None
   # Multi-GPU pucv pool: one worker thread per GPU, each running its
   # own 2-slot pipeline against the shared tree. Active when set via
   # ``install_multi_gpu_pucv`` — overrides pucv.
@@ -2207,7 +2239,7 @@ class SearchWorker:
             for sims in _CALIBRATION_CHUNK_SIMS:
                 self.reset_tree()
                 self.run(
-                    chess.Board(), stop_event=threading.Event(),
+                    startpos(), stop_event=threading.Event(),
                     deadline=Deadline(deadline_ms=None),
                     max_nodes=min(int(sims), int(self._chunk_sims)), optimum_ms=None,
                     abort_factor=factor,
@@ -2498,7 +2530,7 @@ class SearchWorker:
     def _emit_pv_info(
         self,
         info_cb: InfoCallback,
-        board: chess.Board,
+        root: Position,
         root_q: float,
         total_nodes: int,
         elapsed_ms: int,
@@ -2536,7 +2568,7 @@ class SearchWorker:
         # A ponder phase ranks the predicted reply first (`run`'s
         # ``info_lead_move``); otherwise the final emission's ``lead_move``.
         rank_lead = after_line or getattr(self, "_info_lead_move", None) or lead_move
-        lead_action = None if rank_lead is None else _uci_to_index(board, rank_lead)
+        lead_action = None if rank_lead is None else _uci_to_index(root, rank_lead)
         escape: int | None = None
         if rank_lead is None:
             # An in-search line leads with the move the result would play NOW:
@@ -2544,9 +2576,9 @@ class SearchWorker:
             # watchdog's answer (`_pv_snapshot`), so a visit leader here was a
             # second chooser -- a stalled clocked go answered it instead of the
             # Gumbel survivor, the longest loss or the drawing escape.
-            escape = self._drawing_escape_action(board, allowed_root_indices)
+            escape = self._drawing_escape_action(root, allowed_root_indices)
             if escape is None:
-                played = self._played_root_action(board, allowed_root_indices)
+                played = self._played_root_action(root, allowed_root_indices)
                 lead_action = played if played >= 0 else None
         width = self._multi_pv
         if after_line is not None:
@@ -2614,15 +2646,15 @@ class SearchWorker:
         if note is not None:
             pucv_info = note if pucv_info is None else f"{pucv_info}; {note}"
         hashfull = self._hashfull_permille()
-        root_key = _board_root_key(board)
+        root_key = _board_root_key(root)
         walk = _MateWalk()
         mates = _proven_line_mates(
-            self._tree, self._root_id, board, [pv_idx[0] if pv_idx else None for _, _, pv_idx in lines],
+            self._tree, self._root_id, root, [pv_idx[0] if pv_idx else None for _, _, pv_idx in lines],
             root_key, walk,
         )
         # A line with a mate score shows the line that delivers it.
         lines = [
-            (rank, q, (_mate_line_pv(self._tree, self._root_id, board, pv_idx[0], mate, walk)
+            (rank, q, (_mate_line_pv(self._tree, self._root_id, root, pv_idx[0], mate, walk)
                        if pv_idx else None) or pv_idx)
             for (rank, q, pv_idx), mate in zip(lines, mates, strict=True)
         ]
@@ -2635,7 +2667,7 @@ class SearchWorker:
         # insufficient material) scores exactly 0, whatever the tree's Q says.
         lines = [
             (rank, 0.0, pv_idx)
-            if pv_idx and mate is None and _board_line_is_draw(board, pv_idx[0], root_key)
+            if pv_idx and mate is None and _board_line_is_draw(root, pv_idx[0], root_key)
             else (rank, q, pv_idx)
             for (rank, q, pv_idx), mate in zip(lines, mates, strict=True)
         ]
@@ -2644,7 +2676,7 @@ class SearchWorker:
         # its Q is the root's network evaluation. Say so instead of passing it off
         # as a search result; an exact mate or draw on the board is reported as such.
         if (lines[0][2] and mates[0] is None
-                and not _board_line_is_draw(board, lines[0][2][0], root_key)
+                and not _board_line_is_draw(root, lines[0][2][0], root_key)
                 and _root_action_visits(self._tree, self._root_id, lines[0][2][0]) == 0):
             unsearched = (
                 "move unsearched (0 visits): score is the network's evaluation "
@@ -2652,7 +2684,7 @@ class SearchWorker:
             )
             pucv_info = unsearched if pucv_info is None else f"{unsearched}; {pucv_info}"
         for (rank, q, pv_idx), score_mate in zip(lines, mates, strict=True):
-            uci_pv = _uci_pv(board, pv_idx)
+            uci_pv = _uci_pv(root, pv_idx)
             wdl = _q_to_wdl_permille(q, draw_rate) if self._show_wdl else None
             info_cb(
                 nodes=total_nodes,
@@ -3062,7 +3094,7 @@ class SearchWorker:
 
     def _try_tb_shortcut(
         self,
-        board: chess.Board,
+        root: Position,
         deadline: Deadline,
         info_cb: InfoCallback | None,
         *,
@@ -3104,23 +3136,32 @@ class SearchWorker:
             return None
         allowed = (
             None if allowed_root_indices is None
-            else frozenset(m.uci() for m in board.legal_moves
-                           if int(move_to_index(m, board)) in allowed_root_indices)
+            else frozenset(uci for uci, action in zip(root.legal_moves(), root.legal_actions(), strict=True)
+                           if action in allowed_root_indices)
         )
         want_line = report and uci_debug_enabled() and self._tb_root_notice is not None
         bounded = stop_event is not None
-        key = _tb_root_key(board, allowed_root_indices, include_ponder, self._tb_epoch) if bounded else None
+        key = _tb_root_key(root, allowed_root_indices, include_ponder, self._tb_epoch) if bounded else None
         previous = self._tb_inflight if bounded else None
+        men = _men(root)
+        # The tables' python-chess side (slice 8 moves it onto `Position`)
+        # reads a board: built only for a root within the tables' men, the
+        # first check of `RootTablebase.move_dtz`, which answers None above it
+        # without probing (so no line, no screen, as before).
+        board = _pychess_board(root) if men <= tb_root.tables.largest else None
         if bounded:
             # Only this root's own probe may ever be adopted or reused.
             self._tb_inflight = previous if previous is not None and previous.key == key else None
             screen = self._tb_screen
-            if screen is not None and not screen.matches(board):
+            if screen is not None and (board is None or not screen.matches(board)):
                 screen.cancel()  # another root: its helper ends after its current look-up
                 self._tb_screen = None
-        if bounded and not tb_root.could_answer(board):
+        if board is None or (bounded and not tb_root.could_answer(board)):
             return None  # never sent to C: no helper, no line
+        # The helper thread gets its own copies (a `Position` fills its tables
+        # lazily; python-chess boards are not thread-safe either).
         probe_board = board.copy() if bounded else board
+        probe_root = root.copy() if bounded else root
         # The record a give-up leaves behind (bounded only). Whichever of the
         # helper and the caller comes second under its lock carries the C
         # numbers: the caller's line if the probe had just returned, else the
@@ -3133,8 +3174,8 @@ class SearchWorker:
             result: SearchResult | None = None
             with collect as pstats:
                 try:
-                    result = _try_tb_root_bestmove(probe_board, tb_root, include_ponder=include_ponder,
-                                                   allowed=allowed)
+                    result = _try_tb_root_bestmove(probe_board, probe_root, tb_root,
+                                                   include_ponder=include_ponder, allowed=allowed)
                     return result, pstats
                 finally:
                     with record.lock:
@@ -3144,7 +3185,7 @@ class SearchWorker:
                         record.returned.set()
                     if late and pstats is not None:
                         _report_late_shortcut_line(_tb_shortcut_debug_line(
-                            pstats, probe_board, time.perf_counter() - probe_started,
+                            pstats, men, time.perf_counter() - probe_started,
                             outcome="late_return", ponder=include_ponder))
 
         outcome = "error"  # anything raised other than the handled cases below
@@ -3218,7 +3259,7 @@ class SearchWorker:
                 if want_line and notice is not None and (
                         (stats is not None and stats.root_probes > 0) or (bounded and outcome != "none")):
                     _report_shortcut_line(notice, _tb_shortcut_debug_line(
-                        stats or RootProbeStats(), board, time.perf_counter() - started,
+                        stats or RootProbeStats(), men, time.perf_counter() - started,
                         outcome=outcome, ponder=include_ponder, limit_ms=limit_ms))
         except RootTablebaseError as exc:
             # The C table set changed under this handle (another engine in the
@@ -3238,7 +3279,7 @@ class SearchWorker:
             return None
         if short is None:
             return None
-        self._emit_tb_answer_info(info_cb, board, short, deadline, allowed_root_indices)
+        self._emit_tb_answer_info(info_cb, root, short, deadline, allowed_root_indices)
         return short
 
     def _start_tb_screen(self, board: chess.Board, tb_root: RootTablebase) -> None:
@@ -3274,46 +3315,60 @@ class SearchWorker:
 
         return sorted(moves, key=prior, reverse=True)
 
-    def tb_screen_refutes(self, board: chess.Board, move: str) -> bool:
-        """True when the give-up screen of ``board`` has shown ``move`` to
-        drop the root's tablebase class (`TbScreen.refutes`)."""
+    def _screen_board(self, root: Position) -> tuple[TbScreen, chess.Board] | None:
+        """The give-up screen with ``root`` as the python-chess board its
+        readers take (`_pychess_board`; slice 8 moves `tb_screen` onto
+        `Position`), or None without a screen. A screen exists only for a
+        root within the tables' men, so no board is built for any other root
+        while none runs."""
         screen = self._tb_screen
-        return screen is not None and screen.refutes(board, move)
+        if screen is None:
+            return None
+        return screen, _pychess_board(root)
 
-    def tb_screen_refuted(self, board: chess.Board) -> frozenset[str]:
-        """Every move the give-up screen of ``board`` has shown to drop its
+    def tb_screen_refutes(self, root: Position | chess.Board, move: str) -> bool:
+        """True when the give-up screen of ``root`` has shown ``move`` to
+        drop the root's tablebase class (`TbScreen.refutes`)."""
+        held = self._screen_board(_as_position(root))
+        return held is not None and held[0].refutes(held[1], move)
+
+    def tb_screen_refuted(self, root: Position | chess.Board) -> frozenset[str]:
+        """Every move the give-up screen of ``root`` has shown to drop its
         tablebase class, in one call (`TbScreen.refuted_moves`): empty with
-        no screen of ``board``. The unsearched tiers ask once per answer, not
+        no screen of ``root``. The unsearched tiers ask once per answer, not
         once per legal move."""
-        screen = self._tb_screen
-        return frozenset() if screen is None else screen.refuted_moves(board)
+        held = self._screen_board(_as_position(root))
+        return frozenset() if held is None else held[0].refuted_moves(held[1])
 
     def tb_screen_bestmove(
-        self, board: chess.Board, *, searchmoves: tuple[str, ...] = (),
+        self, root: Position | chess.Board, *, searchmoves: tuple[str, ...] = (),
     ) -> str | None:
-        """The first move the give-up screen of ``board`` has shown to keep
+        """The first move the give-up screen of ``root`` has shown to keep
         its tablebase class (inside ``searchmoves`` when given), or None.
         The tier after the root policy (`Engine._unsearched_move`): read only
-        when no prior is cached for ``board``."""
-        screen = self._tb_screen
-        if screen is None or not screen.matches(board):
+        when no prior is cached for ``root``. The screen keeps the order of
+        the list it is handed: ``root``'s legal moves in `Position`'s action
+        order."""
+        root = _as_position(root)
+        held = self._screen_board(root)
+        if held is None or not held[0].matches(held[1]):
             return None
-        allowed = _allowed_root_indices(board, searchmoves)
-        legal = [m.uci() for m in board.legal_moves
-                 if allowed is None or int(move_to_index(m, board)) in allowed]
-        kept, why = screen.restrict(board, legal)
+        allowed = _allowed_root_indices(root, searchmoves)
+        legal = [uci for uci, action in zip(root.legal_moves(), root.legal_actions(), strict=True)
+                 if allowed is None or action in allowed]
+        kept, why = held[0].restrict(held[1], legal)
         return kept[0] if why == "keeping" else None
 
-    def tb_screen_note(self, board: chess.Board) -> str | None:
+    def tb_screen_note(self, root: Position | chess.Board) -> str | None:
         """The screen's state for a `debug on` line, or None (no screen of
-        ``board``)."""
-        screen = self._tb_screen
-        if screen is None or not screen.matches(board):
+        ``root``)."""
+        held = self._screen_board(_as_position(root))
+        if held is None or not held[0].matches(held[1]):
             return None
-        return screen.describe()
+        return held[0].describe()
 
     def _emit_tb_answer_info(
-        self, info_cb: InfoCallback | None, board: chess.Board, short: SearchResult,
+        self, info_cb: InfoCallback | None, root: Position, short: SearchResult,
         deadline: Deadline, allowed_root_indices: set[int] | None,
     ) -> None:
         """The root tablebase answer's own `info` line (and MultiPV 2..N from a
@@ -3337,11 +3392,11 @@ class SearchWorker:
         )
         if self._kept_tree_can_follow():
             self._emit_kept_tree_lines_after(
-                info_cb, board, short, deadline, allowed_root_indices,
+                info_cb, root, short, deadline, allowed_root_indices,
             )
 
     def _adopt_late_tb_answer(
-        self, key: tuple[Any, ...], board: chess.Board, info_cb: InfoCallback | None,
+        self, key: tuple[Any, ...], root: Position, info_cb: InfoCallback | None,
         deadline: Deadline, allowed_root_indices: set[int] | None,
     ) -> SearchResult | None:
         """This go's given-up root probe's answer, if its helper has returned
@@ -3361,9 +3416,9 @@ class SearchWorker:
         notice = self._tb_root_notice
         if uci_debug_enabled() and notice is not None:
             _report_shortcut_line(notice, (
-                f"info string debug: tb_shortcut outcome=adopted men={chess.popcount(board.occupied)} "
+                f"info string debug: tb_shortcut outcome=adopted men={_men(root)} "
                 f"ms={deadline.elapsed_ms():.3f} move={short.bestmove_uci}"))
-        self._emit_tb_answer_info(info_cb, board, short, deadline, allowed_root_indices)
+        self._emit_tb_answer_info(info_cb, root, short, deadline, allowed_root_indices)
         return short
 
     def _kept_tree_can_follow(self) -> bool:
@@ -3372,7 +3427,7 @@ class SearchWorker:
         return self._multi_pv > 1 and self._tree is not None and self._root_id is not None
 
     def _emit_kept_tree_lines_after(
-        self, info_cb: InfoCallback, board: chess.Board, short: SearchResult,
+        self, info_cb: InfoCallback, root: Position, short: SearchResult,
         deadline: Deadline, allowed_root_indices: set[int] | None,
     ) -> None:
         """MultiPV 2..N after an answer that bypassed the search (a mate in one
@@ -3383,22 +3438,17 @@ class SearchWorker:
         answer, at the answer's node count; none for a move it never searched."""
         self._seldepth = 0
         self._emit_pv_info(
-            info_cb, board, 0.0, short.nodes, deadline.elapsed_ms(), self._tb_probe,
+            info_cb, root, 0.0, short.nodes, deadline.elapsed_ms(), self._tb_probe,
             allowed_root_indices=allowed_root_indices, after_line=short.bestmove_uci,
         )
 
-    def _root_cboard(self, board: chess.Board) -> CBoard:
-        """A fresh native board of ``board``: a copy of the current run's
-        ``root_cboard`` when ``board`` is that run's board, unmoved since;
-        else `CBoard.from_board` (another board, or no hint given). Read with
-        `getattr`: a worker assembled without ``__init__`` (as tests build
-        bare ones) has no hint and rebuilds."""
-        hint = getattr(self, "_root_cb_hint", None)
-        if hint is not None and hint[0] is board and hint[1] == len(board.move_stack):
-            return hint[2].copy()
-        return CBoard.from_board(board)
+    def _root_cboard(self, root: Position) -> CBoard:
+        """A fresh native board of ``root`` with its history
+        (`Position.cboard`: what ``CBoard.from_board`` rebuilt from a
+        python-chess move stack, without the walk)."""
+        return root.cboard()
 
-    def _ensure_root_eval_cached(self, board: chess.Board, tb_probe) -> None:
+    def _ensure_root_eval_cached(self, root: Position, tb_probe) -> None:
         """Cache root NN eval once per search.
 
         The root position is the same every chunk; doing the eval once and
@@ -3411,7 +3461,7 @@ class SearchWorker:
                 # kept across an identical position): probe it now, so the
                 # search's root starts from TB truth like a fresh eval's.
                 wdl_np = np.asarray(self._root_wdl_logits, dtype=np.float32).copy()
-                tb_probe.apply([self._root_cboard(board)], wdl_np)
+                tb_probe.apply([self._root_cboard(root)], wdl_np)
                 self._root_wdl_logits = wdl_np
                 self._root_wdl_tb_probed = True
             return
@@ -3419,7 +3469,7 @@ class SearchWorker:
             (1, input_plane_count(self._cfg.input_extra_features), 8, 8),
             dtype=np.float32,
         )
-        root_cb = self._root_cboard(board)
+        root_cb = self._root_cboard(root)
         xs[0] = encode_cboard(
             root_cb,
             input_history_encoding=self._cfg.input_history_encoding,
@@ -3435,7 +3485,7 @@ class SearchWorker:
             tb_probe.apply([root_cb], wdl_np)
         self._root_pol_logits = pol_np
         self._root_wdl_logits = wdl_np
-        self._root_pol_key = board.fen()
+        self._root_pol_key = root.fen()
         self._root_wdl_tb_probed = tb_probe is not None
 
     def _root_eval(
@@ -3533,7 +3583,7 @@ class SearchWorker:
         # plus relations when the net uses them -- so the warmed shape / graph
         # is the one real calls take.
         x = np.empty((1, input_plane_count(self._cfg.input_extra_features), 8, 8), dtype=np.float32)
-        cb = CBoard.from_board(chess.Board())
+        cb = startpos().cboard()
         x[0] = encode_cboard(
             cb,
             input_history_encoding=self._cfg.input_history_encoding,
@@ -3592,17 +3642,19 @@ class SearchWorker:
         )
 
     def _root_policy_move(
-        self, board: chess.Board, allowed_root_indices: set[int] | None,
-    ) -> chess.Move | None:
-        """Argmax of the CACHED root policy prior over ``board``'s legal moves.
+        self, root: Position, allowed_root_indices: set[int] | None,
+    ) -> int | None:
+        """The action id of the argmax of the CACHED root policy prior over
+        ``root``'s legal moves; of equal logits, the lowest action id (the
+        legal moves in `Position`'s action order).
 
         ``None`` when no root eval has been cached (the failure happened before
         or inside ``_ensure_root_eval_cached``), when the cache belongs to a
-        different position than ``board``, or nothing survives the
+        different position than ``root``, or nothing survives the
         ``searchmoves`` filter. Pure bookkeeping — no evaluator call, no tree.
         """
         logits = self._root_pol_logits
-        if logits is None or self._root_pol_key != board.fen():
+        if logits is None or self._root_pol_key != root.fen():
             return None
   # The cached logits are the RAW head output (compact lc0_1858 on the
   # production net); the C path converts them exactly here before indexing by
@@ -3611,10 +3663,9 @@ class SearchWorker:
             _policy_logits_to_full(np.asarray(logits, dtype=np.float32), cfg=self._cfg),
             dtype=np.float32,
         ).reshape(-1)
-        best_move: chess.Move | None = None
+        best: int | None = None
         best_logit = -np.inf
-        for move in board.legal_moves:
-            idx = int(move_to_index(move, board))
+        for idx in root.legal_actions():
             if allowed_root_indices is not None and idx not in allowed_root_indices:
                 continue
             if idx < 0 or idx >= row.size:
@@ -3622,11 +3673,11 @@ class SearchWorker:
             value = float(row[idx])
             if value > best_logit:
                 best_logit = value
-                best_move = move
-        return best_move
+                best = idx
+        return best
 
     def root_policy_bestmove(
-        self, board: chess.Board, *, searchmoves: tuple[str, ...] = (),
+        self, root: Position | chess.Board, *, searchmoves: tuple[str, ...] = (),
     ) -> str | None:
         """The net's own top root move from the cached prior, or ``None``,
         corrected by the root rules a search would apply (`_unsearched_root_move`).
@@ -3635,34 +3686,36 @@ class SearchWorker:
         before the first info line: the root NN eval is cached once per search
         before the first chunk runs, so on essentially every in-search failure
         the prior that would name a decent move is already in memory. Returning
-        it instead of ``next(iter(board.legal_moves))`` (python-chess square
-        order — effectively a random move) is the whole point; see the U2 entry
-        in the wave-4 UCI audit.
+        it instead of the engine's last resort -- the first legal move in
+        `Position`'s action order (`Engine._legal_fallback_move`), effectively
+        a random move -- is the whole point; see the U2 entry in the wave-4
+        UCI audit.
         """
-        allowed = _allowed_root_indices(board, searchmoves)
+        root = _as_position(root)
+        allowed = _allowed_root_indices(root, searchmoves)
         if allowed is not None and not allowed:
             return None
-        move = self._unsearched_root_move(board, self._screen_allowed(board, allowed))
-        return move.uci() if move is not None else None
+        move = self._unsearched_root_move(root, self._screen_allowed(root, allowed))
+        return None if move is None else root.uci(move)
 
-    def _screen_allowed(self, board: chess.Board, allowed: set[int] | None) -> set[int] | None:
-        """``allowed`` narrowed by the give-up screen of ``board`` (#1795):
+    def _screen_allowed(self, root: Position, allowed: set[int] | None) -> set[int] | None:
+        """``allowed`` narrowed by the give-up screen of ``root`` (#1795):
         its keeping moves when it knows one, else every move it has not
-        refuted; unchanged without a screen of ``board``, or when it has
+        refuted; unchanged without a screen of ``root``, or when it has
         refuted every allowed move (`TbScreen.restrict`)."""
-        screen = self._tb_screen
-        if screen is None or not screen.matches(board):
+        held = self._screen_board(root)
+        if held is None or not held[0].matches(held[1]):
             return allowed
-        legal = [m.uci() for m in board.legal_moves
-                 if allowed is None or int(move_to_index(m, board)) in allowed]
-        kept, why = screen.restrict(board, legal)
+        by_uci = dict(zip(root.legal_moves(), root.legal_actions(), strict=True))
+        legal = [uci for uci, action in by_uci.items() if allowed is None or action in allowed]
+        kept, why = held[0].restrict(held[1], legal)
         if why == "none":
             return allowed
-        return {int(move_to_index(chess.Move.from_uci(u), board)) for u in kept}
+        return {by_uci[u] for u in kept}
 
     def _unsearched_root_move(
-        self, board: chess.Board, allowed_root_indices: set[int] | None,
-    ) -> chess.Move | None:
+        self, root: Position, allowed_root_indices: set[int] | None,
+    ) -> int | None:
         """The cached prior's argmax (`_root_policy_move`), after the root rules
         every search applies before or instead of its tree, all board checks on
         the legal moves plus the cached root value (no evaluator call):
@@ -3678,15 +3731,15 @@ class SearchWorker:
           opponent may claim): the best other move by the prior, while at
           least two others remain (the prune's own condition).
 
-        ``None`` exactly when `_root_policy_move` is ``None`` (no cached eval for
-        ``board``, or nothing allowed)."""
-        prior = self._root_policy_move(board, allowed_root_indices)
+        Returns an action id. ``None`` exactly when `_root_policy_move` is
+        ``None`` (no cached eval for ``root``, or nothing allowed)."""
+        prior = self._root_policy_move(root, allowed_root_indices)
         if prior is None:
             return None
         # One C pass over the legal moves (`CBoard.root_terminal_actions`, as
         # the search's own root shortcuts): the watchdog answers 8 ms before
         # the budget, and the python scan took ~1-2.4 ms of that.
-        root_cb = self._root_cboard(board)
+        root_cb = self._root_cboard(root)
         legal = {
             int(a) for a in root_cb.legal_move_indices().tolist()
             if allowed_root_indices is None or int(a) in allowed_root_indices
@@ -3695,24 +3748,25 @@ class SearchWorker:
             return prior
         mate, draws = immediate_terminal_cboard_policy_or_draws(root_cb, sorted(legal))
         if mate is not None:
-            return index_to_move(int(mate[1]), board)
+            return int(mate[1])
         wdl = self._root_wdl_logits
-        if wdl is None or self._root_pol_key != board.fen():
+        if wdl is None or self._root_pol_key != root.fen():
             return prior  # no value for this board: no value rule fires
         root_q = float(_value_scalar_from_wdl_logits(np.asarray(wdl).reshape(-1, 3)[0]))
         if (root_q <= _UNSEARCHED_LOST_DRAW_Q and draws
-                and not _mating_material_against_a_bare_king(board)):
+                and not _mating_material_against_a_bare_king(root)):
             # Only a move that ENDS the game drawn (or leaves every reply
             # drawn): the scan's set also holds moves after which the opponent
             # merely may claim, and can decline with a mate (Codex P2).
             forced = set(forced_draw_actions_cboard(root_cb, sorted(draws)))
             if forced:
-                return self._root_policy_move(board, forced) or prior
-        if (root_q > 0.0 and int(move_to_index(prior, board)) in draws
-                and len(legal - draws) > 1):
+                drawing = self._root_policy_move(root, forced)
+                return prior if drawing is None else drawing
+        if root_q > 0.0 and prior in draws and len(legal - draws) > 1:
             # The classic path's prune: those draws are left out while at least
             # two other moves remain.
-            return self._root_policy_move(board, legal - draws) or prior
+            other = self._root_policy_move(root, legal - draws)
+            return prior if other is None else other
         return prior
 
     def child_bestmove(
@@ -3757,23 +3811,24 @@ class SearchWorker:
         return after.uci(best)
 
     def mate_in_one_bestmove(
-        self, board: chess.Board, *, searchmoves: tuple[str, ...] = (),
+        self, root: Position | chess.Board, *, searchmoves: tuple[str, ...] = (),
     ) -> str | None:
         """A move that mates at once (among ``searchmoves`` when given), else
         None: the same `_try_immediate_checkmate` a limited search runs
         before its tablebase shortcut. The first at-once tier (#1749 review
         E, F-1): a DTZ-optimal move is often not the mate, so the table must
         not answer a root a search would mate from."""
-        allowed = _allowed_root_indices(board, searchmoves)
+        root = _as_position(root)
+        allowed = _allowed_root_indices(root, searchmoves)
         if allowed is not None and not allowed:
             return None
-        mate = _try_immediate_checkmate(board, allowed_root_indices=allowed)
+        mate = _try_immediate_checkmate(root, allowed_root_indices=allowed)
         return None if mate is None else mate.bestmove_uci
 
     def tablebase_root_bestmove(
-        self, board: chess.Board, *, searchmoves: tuple[str, ...] = (),
+        self, root: Position | chess.Board, *, searchmoves: tuple[str, ...] = (),
     ) -> str | None:
-        """The root tablebase shortcut's move for ``board`` (the same
+        """The root tablebase shortcut's move for ``root`` (the same
         `_try_tb_shortcut` a search runs after its mate-in-one check:
         DTZ-optimal among ``searchmoves`` when given, under the threefold
         rule of `RootTablebase.pick`, #1748), else None: no tables, a root
@@ -3785,18 +3840,19 @@ class SearchWorker:
         ``_tb_root`` and the C tables, whose root probe serialises behind a
         concurrent one (a C mutex), so the busy-worker fallback may call it
         beside a running search -- bounded there, for the latency (#1756)."""
-        allowed = _allowed_root_indices(board, searchmoves)
+        root = _as_position(root)
+        allowed = _allowed_root_indices(root, searchmoves)
         if allowed is not None and not allowed:
             return None
-        short = self._try_tb_shortcut(board, Deadline(None), None, include_ponder=False,
+        short = self._try_tb_shortcut(root, Deadline(None), None, include_ponder=False,
                                       allowed_root_indices=allowed)
         return None if short is None else short.bestmove_uci
 
     def tree_root_bestmove(
-        self, board: chess.Board, *, searchmoves: tuple[str, ...] = (),
+        self, root: Position | chess.Board, *, searchmoves: tuple[str, ...] = (),
     ) -> str | None:
         """The most-visited root move of the CURRENT tree when its root is
-        ``board`` and that move has at least `_TREE_ANSWER_MIN_VISITS` visits,
+        ``root`` and that move has at least `_TREE_ANSWER_MIN_VISITS` visits,
         else ``None`` (the caller then prefers the previous search's choice or
         the prior over a near-unvisited tree). Ties go to the higher completed
         Q (the C tree keeps no per-child prior), then the lower action id.
@@ -3814,18 +3870,19 @@ class SearchWorker:
         won, a child proven lost for the opponent, at any visit count (the
         visit leader can be a move searched before the proof).
         Reads the tree only. Call only while no search runs on this worker."""
+        root = _as_position(root)
         tree, root_id = self._tree, self._root_id
-        if tree is None or root_id is None or root_id < 0 or self._tree_fen != board.fen():
+        if tree is None or root_id is None or root_id < 0 or self._tree_fen != root.fen():
             return None
-        allowed = _allowed_root_indices(board, searchmoves)
+        allowed = _allowed_root_indices(root, searchmoves)
         try:
             actions, visits, qs = tree.get_children_q(int(root_id), 0.0)
         except Exception:
             return None
         try:
-            escape = self._drawing_escape_action(board, allowed)
+            escape = self._drawing_escape_action(root, allowed)
             if escape is not None:
-                return index_to_move(int(escape), board).uci()
+                return root.uci(int(escape))
             root_status = int(tree.get_solved_status(int(root_id)))
         except Exception:
             root_status = 0
@@ -3845,19 +3902,19 @@ class SearchWorker:
                 if won is None or key > won:
                     won = key
             if won is not None:
-                return index_to_move(-won[2], board).uci()
+                return root.uci(-won[2])
         if lost_root:
             longest: tuple[int, int, float, int] | None = None
             for a, n, q in zip(actions.tolist(), visits.tolist(), qs.tolist(), strict=True):
                 if allowed is not None and int(a) not in allowed:
                     continue
-                after = board.copy(stack=False)
-                after.push(index_to_move(int(a), after))
+                after = root.copy(history=False)
+                after.push(int(a))
                 key = (int(not _has_mate_in_one(after)), int(n), float(q), -int(a))
                 if longest is None or key > longest:
                     longest = key
             if longest is not None:
-                return index_to_move(-longest[3], board).uci()
+                return root.uci(-longest[3])
         best: tuple[int, float, int] | None = None
         for a, n, q in zip(actions.tolist(), visits.tolist(), qs.tolist(), strict=True):
             if allowed is not None and int(a) not in allowed:
@@ -3867,13 +3924,13 @@ class SearchWorker:
                 best = key
         if best is None or best[0] < _TREE_ANSWER_MIN_VISITS:
             return None
-        return index_to_move(-best[2], board).uci()
+        return root.uci(-best[2])
 
     def reply_book_bestmove(
-        self, board: chess.Board, *, searchmoves: tuple[str, ...] = (),
+        self, root: Position | chess.Board, *, searchmoves: tuple[str, ...] = (),
         root_only: bool = False,
     ) -> str | None:
-        """The previous tree's choice at ``board``, or ``None``.
+        """The previous tree's choice at ``root``, or ``None``.
 
         Safe from any thread, including while a search owns the worker: it
         reads only the snapshot `_snapshot_reply_book` took between chunks.
@@ -3881,14 +3938,15 @@ class SearchWorker:
         belongs to the position the stuck search is still on: the GUI's board
         is then normally that position plus our answered move plus the reply.
         The caller re-validates legality; ``searchmoves`` is honoured here.
-        ``root_only``: answer only when ``board`` is the snapshot's own root (the
+        ``root_only``: answer only when ``root`` is the snapshot's own root (the
         tree's most-visited move there, with at least `_TREE_ANSWER_MIN_VISITS`
         visits), which the engine prefers even over the cached prior."""
+        root = _as_position(root)
         snap = getattr(self, "_reply_book", None)
         if not snap:
             return None
         root_fen, book = snap
-        fen = board.fen()
+        fen = root.fen()
         if root_only and fen != root_fen:
             return None
         uci = book.get(fen)
@@ -3896,8 +3954,8 @@ class SearchWorker:
             return None
         return uci
 
-    def _snapshot_reply_book(self, board: chess.Board, *, force: bool = False) -> None:
-        """Record the tree's choices around ``board`` (the root) for
+    def _snapshot_reply_book(self, root: Position, *, force: bool = False) -> None:
+        """Record the tree's choices around ``root`` (the root) for
         `reply_book_bestmove`: the root itself, and the position after each of
         the `_REPLY_BOOK_OUR_MOVES` most-visited root moves and each of the
         `_REPLY_BOOK_REPLIES` most-visited replies to it. Runs between chunks
@@ -3908,50 +3966,51 @@ class SearchWorker:
         if not force and now - getattr(self, "_reply_book_at", float("-inf")) < _REPLY_BOOK_INTERVAL_S:
             return
         tree, root_id = self._tree, self._root_id
-        if tree is None or root_id is None or root_id < 0 or self._tree_fen != board.fen():
+        if tree is None or root_id is None or root_id < 0 or self._tree_fen != root.fen():
             return
         try:
             ours = _most_visited_children(tree, root_id, _REPLY_BOOK_OUR_MOVES, None)
             if not ours:
                 return
             book: dict[str, str] = {}
-            root_answer = self.tree_root_bestmove(board)  # min visits, Q tie-break
+            root_answer = self.tree_root_bestmove(root)  # min visits, Q tie-break
             if root_answer is not None:
-                book[board.fen()] = root_answer
+                book[root.fen()] = root_answer
             for action, node in ours:
-                after = board.copy(stack=False)
-                after.push(index_to_move(action, board))
+                after = root.copy(history=False)
+                after.push(action)
                 for reply, reply_node in _most_visited_children(tree, node, _REPLY_BOOK_REPLIES, None):
-                    pos = after.copy(stack=False)
-                    pos.push(index_to_move(reply, after))
+                    pos = after.copy(history=False)
+                    pos.push(reply)
                     answer = _book_answer(tree, reply_node, pos)
                     if answer is not None:
-                        book[pos.fen()] = index_to_move(answer, pos).uci()
+                        book[pos.fen()] = pos.uci(answer)
         except Exception:
             return  # a snapshot is an optimisation; never fail a search for it
-        self._reply_book = (board.fen(), book)
+        self._reply_book = (root.fen(), book)
         self._reply_book_at = now
 
     def fresh_root_policy_bestmove(
-        self, board: chess.Board, *, searchmoves: tuple[str, ...] = (),
+        self, root: Position | chess.Board, *, searchmoves: tuple[str, ...] = (),
     ) -> str | None:
-        """One root NN eval of ``board`` (no search), then its top legal move
+        """One root NN eval of ``root`` (no search), then its top legal move
         under the same root rules (`_unsearched_root_move`).
 
         The bestmove fallback's second resort, for when the cached prior is
         missing or belongs to another position. Bounded: one forward call, no
         tree. Raises whatever the evaluator raises; the caller catches.
         """
-        allowed = _allowed_root_indices(board, searchmoves)
+        root = _as_position(root)
+        allowed = _allowed_root_indices(root, searchmoves)
         if allowed is not None and not allowed:
             return None
         self._root_pol_logits = self._root_wdl_logits = None
         self._root_pol_key = None
-        self._ensure_root_eval_cached(board, None)
-        move = self._unsearched_root_move(board, self._screen_allowed(board, allowed))
-        return move.uci() if move is not None else None
+        self._ensure_root_eval_cached(root, None)
+        move = self._unsearched_root_move(root, self._screen_allowed(root, allowed))
+        return None if move is None else root.uci(move)
 
-    def _drop_pool_root_if_support_differs(self, board: chess.Board) -> None:
+    def _drop_pool_root_if_support_differs(self, root: Position) -> None:
         """Drop an expanded root a PUCT pool cannot safely widen in place.
 
         A searchmoves search is routed through classic Gumbel because the PUCV
@@ -3997,7 +4056,7 @@ class SearchWorker:
   # is not recoverable from the input planes at all
   # (`moves/leela_index.py:125-128`) — but a future 960 effort must revisit this
   # comparison before it revisits anything else here.
-        legal_actions = self._root_cboard(board).legal_move_indices().astype(
+        legal_actions = self._root_cboard(root).legal_move_indices().astype(
             np.int32, copy=False,
         )
         support = _classify_expanded_root_support(
@@ -4023,7 +4082,7 @@ class SearchWorker:
 
     def _pre_expand_root_for_pool(
         self,
-        board: chess.Board,
+        root: Position,
         allowed_root_indices: set[int] | None,
         *,
         allow_terminal_shortcuts: bool = True,
@@ -4032,20 +4091,20 @@ class SearchWorker:
         upfront. The classic gumbel path does this internally."""
         if allowed_root_indices is not None:
             return
-        self._drop_pool_root_if_support_differs(board)
+        self._drop_pool_root_if_support_differs(root)
         if self._rpg_pool is not None:
             self._ensure_rpg_root_prepared(
-                board, allow_terminal_shortcuts=allow_terminal_shortcuts,
+                root, allow_terminal_shortcuts=allow_terminal_shortcuts,
             )
         elif self._pucv_pool is not None:
-            self._ensure_pucv_pool_root_expanded(board)
+            self._ensure_pucv_pool_root_expanded(root)
         elif self._pucv is not None:
-            self._ensure_pucv_root_expanded(board)
+            self._ensure_pucv_root_expanded(root)
 
     def _run_one_chunk(
         self,
         chunk: int,
-        board: chess.Board,
+        root: Position,
         stop_event: threading.Event,
         tb_probe,
         allowed_root_indices: set[int] | None,
@@ -4086,14 +4145,14 @@ class SearchWorker:
             self._last_chunk_route = "classic"
             if self._rows_source() is not None:
                 return self._run_restricted_chunk_beside_pool(
-                    chunk, board, tb_probe, allowed_root_indices,
+                    chunk, root, tb_probe, allowed_root_indices,
                     allow_terminal_shortcuts=allow_terminal_shortcuts,
                     witness_stop_fn=witness_stop_fn,
                     abandon_event=self._chunk_abandon_event(stop_event, abandon_on_stop),
                 )
             visits_before = self._root_visit_snapshot()
             value = self._run_gumbel_chunk(
-                chunk, board, tb_probe, allowed_root_indices,
+                chunk, root, tb_probe, allowed_root_indices,
                 allow_terminal_shortcuts=allow_terminal_shortcuts,
                 witness_stop_fn=witness_stop_fn,
                 abandon_event=self._chunk_abandon_event(stop_event, abandon_on_stop),
@@ -4117,16 +4176,16 @@ class SearchWorker:
                     failure = last() if callable(last) else None
                 if not isinstance(failure, RPGDeviceFailure):
                     raise
-                self._retire_rpg_after_failure(failure, board)
+                self._retire_rpg_after_failure(failure, root)
                 self._pre_expand_root_for_pool(
-                    board, allowed_root_indices,
+                    root, allowed_root_indices,
                     allow_terminal_shortcuts=allow_terminal_shortcuts,
                 )
                 # RPG chunks are sized for a whole halving schedule across all
                 # devices; the classic path takes its own (smaller) chunk.
                 return self._run_one_chunk(
                     min(int(chunk), self._chunk_budget(allowed_root_indices)),
-                    board, stop_event, tb_probe, allowed_root_indices,
+                    root, stop_event, tb_probe, allowed_root_indices,
                     allow_terminal_shortcuts=allow_terminal_shortcuts,
                     witness_stop_fn=witness_stop_fn,
                     abandon_on_stop=abandon_on_stop,
@@ -4138,21 +4197,21 @@ class SearchWorker:
             value = self._run_pucv_chunk(chunk, *tb_args)
             return value, self._root_visits_added(visits_before)
         value = self._run_gumbel_chunk(
-            chunk, board, tb_probe, allowed_root_indices,
+            chunk, root, tb_probe, allowed_root_indices,
             allow_terminal_shortcuts=allow_terminal_shortcuts,
             witness_stop_fn=witness_stop_fn,
             abandon_event=self._chunk_abandon_event(stop_event, abandon_on_stop),
         )
         return value, self._root_visits_added(visits_before)
 
-    def _reset_tree_keep_root_eval(self, board: chess.Board) -> None:
+    def _reset_tree_keep_root_eval(self, root: Position) -> None:
         """Drop the tree mid-search but keep this position's cached root eval
         (the fallback move and the next chunk's priors need it)."""
         pol, wdl, key, probed = (self._root_pol_logits, self._root_wdl_logits, self._root_pol_key,
                                  self._root_wdl_tb_probed)
         self.reset_tree()
-        self._tree_fen = board.fen()
-        if key == board.fen():
+        self._tree_fen = root.fen()
+        if key == root.fen():
             self._root_pol_logits, self._root_wdl_logits = pol, wdl
             self._root_pol_key, self._root_wdl_tb_probed = key, probed
 
@@ -4172,7 +4231,7 @@ class SearchWorker:
     def _run_restricted_chunk_beside_pool(
         self,
         chunk: int,
-        board: chess.Board,
+        root: Position,
         tb_probe,
         allowed_root_indices: set[int],
         *,
@@ -4196,7 +4255,7 @@ class SearchWorker:
             visits_before = self._root_visit_snapshot()
             try:
                 value = self._run_gumbel_chunk(
-                    chunk, board, tb_probe, allowed_root_indices,
+                    chunk, root, tb_probe, allowed_root_indices,
                     allow_terminal_shortcuts=allow_terminal_shortcuts,
                     witness_stop_fn=witness_stop_fn,
                     evaluator=guarded,
@@ -4208,14 +4267,14 @@ class SearchWorker:
                     raise  # not the primary's failure (or nothing to degrade onto)
                 self._note_primary_failed(guarded.failure)
                 self._flush_device_notes()
-                self._reset_tree_keep_root_eval(board)
+                self._reset_tree_keep_root_eval(root)
         source = self._rows_source()
         if source is None:
             raise RuntimeError(f"{MULTI_GPU_ALL_DEVICES_FAILED} (primary and every pool device)")
         visits_before = self._root_visit_snapshot()
         try:
             value = self._run_gumbel_chunk(
-                chunk, board, tb_probe, allowed_root_indices,
+                chunk, root, tb_probe, allowed_root_indices,
                 allow_terminal_shortcuts=allow_terminal_shortcuts,
                 witness_stop_fn=witness_stop_fn,
                 evaluator=PoolRowsEvaluator(source),
@@ -4225,7 +4284,7 @@ class SearchWorker:
             self._flush_device_notes()
         return value, self._root_visits_added(visits_before)
 
-    def _retire_rpg_after_failure(self, exc: RPGDeviceFailure, board: chess.Board) -> None:
+    def _retire_rpg_after_failure(self, exc: RPGDeviceFailure, root: Position) -> None:
         """Retire a root-parallel Gumbel pool one of whose devices failed.
 
         Its candidate subtrees are half-updated and a stuck group may still
@@ -4305,8 +4364,8 @@ class SearchWorker:
             self.reset_tree()
         else:
             self.restore_classic_search_path()
-        self._tree_fen = board.fen()
-        if key == board.fen():
+        self._tree_fen = root.fen()
+        if key == root.fen():
             self._root_pol_logits, self._root_wdl_logits = pol, wdl
             self._root_pol_key, self._root_wdl_tb_probed = key, probed
         self._flush_device_notes()
@@ -4424,7 +4483,7 @@ class SearchWorker:
     def _maybe_emit_pv_info(
         self,
         *,
-        board: chess.Board, deadline: Deadline,
+        root: Position, deadline: Deadline,
         last_value: float, total_nodes: int,
         info_cb: InfoCallback | None, max_depth: int | None,
         last_info_ms: int, tb_probe,
@@ -4447,13 +4506,13 @@ class SearchWorker:
         if max_depth is not None:
             assert self._tree is not None
             assert self._root_id is not None
-            played = self._played_root_action(board, allowed_root_indices)
+            played = self._played_root_action(root, allowed_root_indices)
             if played >= 0:
                 pv_indices = _pv_from_root_action(self._tree, self._root_id, played)
         if info_due:
             assert info_cb is not None
             self._emit_pv_info(
-                info_cb, board, float(last_value), total_nodes, elapsed, tb_probe,
+                info_cb, root, float(last_value), total_nodes, elapsed, tb_probe,
                 allowed_root_indices=allowed_root_indices,
             )
             last_info_ms = elapsed
@@ -4461,7 +4520,7 @@ class SearchWorker:
 
     def _build_final_search_result(
         self, *,
-        board: chess.Board,
+        root: Position,
         total_nodes: int,
         last_value: float,
         tb_probe,
@@ -4482,27 +4541,28 @@ class SearchWorker:
   # `nodes` is 0 (the caller has already discarded the fabricated chunk count)
   # and `root_declined` carries the reason up to `Engine`, which prints it.
             # The give-up screen narrows it as every unsearched answer (#1795).
-            policy_move = self._root_policy_move(
-                board, self._screen_allowed(board, allowed_root_indices),
+            policy_action = self._root_policy_move(
+                root, self._screen_allowed(root, allowed_root_indices),
             )
+            policy_move = None if policy_action is None else root.uci(policy_action)
             return SearchResult(
-                bestmove_uci=policy_move.uci() if policy_move is not None else "0000",
+                bestmove_uci=policy_move if policy_move is not None else "0000",
                 ponder_uci=None,
                 nodes=total_nodes,
-                pv=(policy_move.uci(),) if policy_move is not None else (),
+                pv=(policy_move,) if policy_move is not None else (),
                 score_cp=q_to_cp(0.5 * (last_value + 1.0)),
                 tbhits=tb_probe.hits if tb_probe is not None else 0,
                 score_mate=None,
-                root_declined=None if unsearched_reason else _declined_root_reason(board),
+                root_declined=None if unsearched_reason else _declined_root_reason(root),
                 search_incomplete=unsearched_reason,
             )
         actions, visits = self._filtered_root_visits(allowed_root_indices)
-        escape = self._drawing_escape_action(board, allowed_root_indices)
+        escape = self._drawing_escape_action(root, allowed_root_indices)
         if escape is not None:
             # Every searched move is proven lost, but a move left out of the
             # tree (a winning-looking root prunes terminal draws) ends the game
             # drawn: play it. The draw is exact, so the score is 0.
-            escape_uci = _index_to_uci(board, escape)
+            escape_uci = _index_to_uci(root, escape)
             self._drawing_escape_uci = escape_uci
             return SearchResult(
                 bestmove_uci=escape_uci,
@@ -4513,19 +4573,19 @@ class SearchWorker:
                 tbhits=tb_probe.hits if tb_probe is not None else 0,
                 score_mate=None,
             )
-        bestmove_idx = self._played_root_action(board, allowed_root_indices, actions, visits)
+        bestmove_idx = self._played_root_action(root, allowed_root_indices, actions, visits)
         walk = _MateWalk()
         score_mate = (
-            _proven_line_mate(self._tree, self._root_id, board, bestmove_idx, walk)
+            _proven_line_mate(self._tree, self._root_id, root, bestmove_idx, walk)
             if bestmove_idx >= 0 else None
         )
         # A mate score's pv is the line that delivers it, not the visit line.
         pv_indices = (
-            _mate_line_pv(self._tree, self._root_id, board, bestmove_idx, score_mate, walk)
+            _mate_line_pv(self._tree, self._root_id, root, bestmove_idx, score_mate, walk)
             or (_pv_from_root_action(self._tree, self._root_id, bestmove_idx)
                 if bestmove_idx >= 0 else [])
         )
-        bestmove = _index_to_uci(board, bestmove_idx)
+        bestmove = _index_to_uci(root, bestmove_idx)
         ponder = None
         if include_ponder:
             # Ponder must be aligned with the actual bestmove, not with the
@@ -4539,24 +4599,21 @@ class SearchWorker:
         else:
             ponder_idx = None
         if include_ponder and ponder_idx is not None:
-            try:
-                after_bestmove = _board_after(board, bestmove_idx)
-                if after_bestmove is not None:
-                    ponder = _index_to_uci(after_bestmove, ponder_idx)
-            except Exception:
-                ponder = None
+            after_bestmove = _after(root, int(bestmove_idx))
+            if after_bestmove is not None:
+                ponder = _legal_uci(after_bestmove, int(ponder_idx))
         return SearchResult(
             bestmove_uci=bestmove,
             ponder_uci=ponder,
             nodes=total_nodes,
-            pv=_uci_pv(board, pv_indices),
+            pv=_uci_pv(root, pv_indices),
             score_cp=q_to_cp(0.5 * (last_value + 1.0)),
             tbhits=tb_probe.hits if tb_probe is not None else 0,
             score_mate=score_mate,
         )
 
     def _drawing_escape_action(
-        self, board: chess.Board, allowed_root_indices: set[int] | None,
+        self, root: Position, allowed_root_indices: set[int] | None,
     ) -> int | None:
         """A drawing move to play instead of a proven loss, or None.
 
@@ -4566,7 +4623,8 @@ class SearchWorker:
         the root is lost on the tree (classic, pool) or drawn only through the
         pruned draw (root-parallel), and the search would play a losing move.
         Only a move that ends the game drawn on the board counts
-        (`root_forced_draw_actions`), not one the opponent may merely claim.
+        (`forced_draw_actions_cboard`), not one the opponent may merely
+        claim; of several, the lowest action id.
 
         The classic runner makes the same choice itself, before any proof,
         when every move it searched scored below 0 (`gumbel_c` pruned-draw
@@ -4582,7 +4640,8 @@ class SearchWorker:
             gi is not None
             and tree.find_child(root_id, int(gi)) == -1
             and (allowed_root_indices is None or int(gi) in allowed_root_indices)
-            and root_forced_draw_actions(board, [int(gi)])
+            and int(gi) in root.legal_actions()
+            and forced_draw_actions_cboard(root.cboard(), [int(gi)])
         ):
             return int(gi)
         status = int(tree.get_solved_status(root_id))
@@ -4597,14 +4656,13 @@ class SearchWorker:
             return None  # a searched move draws: normal proof-preserving choice
         if any(cs != 1 for cs in child_status):
             return None  # a searched move is not proven lost
-        legal = [int(move_to_index(m, board)) for m in board.legal_moves]
-        if allowed_root_indices is not None:
-            legal = [a for a in legal if a in allowed_root_indices]
-        draws = root_forced_draw_actions(board, legal)
+        legal = [a for a in root.legal_actions()
+                 if allowed_root_indices is None or a in allowed_root_indices]
+        draws = forced_draw_actions_cboard(root.cboard(), legal)
         return draws[0] if draws else None
 
     def _longest_proven_loss(
-        self, board: chess.Board, actions: np.ndarray, visits: np.ndarray, chosen: int,
+        self, root: Position, actions: np.ndarray, visits: np.ndarray, chosen: int,
     ) -> int:
         """On a proven-lost root, the move that delays mate longest.
 
@@ -4629,14 +4687,14 @@ class SearchWorker:
         best_key: tuple[float, int, int, int] | None = None
         best = chosen
         for action, n in zip(actions.tolist(), visits.tolist(), strict=True):
-            after = board.copy(stack=False)
-            after.push(index_to_move(int(action), after))
+            after = root.copy(history=False)
+            after.push(int(action))
             exhausted = 0
             if _has_mate_in_one(after):
                 moves = 1.0
             else:
                 walk.visits, walk.exhausted = 0, False
-                mate = _proven_line_mate(tree, root_id, board, int(action), walk)
+                mate = _proven_line_mate(tree, root_id, root, int(action), walk)
                 if walk.exhausted:
                     moves, exhausted = 2.0, 1
                 else:
@@ -4695,7 +4753,7 @@ class SearchWorker:
         return int(tree.get_solved_status(root_id))
 
     def _proven_mate_within(
-        self, board: chess.Board, mate_moves: int,
+        self, root: Position, mate_moves: int,
         allowed_root_indices: set[int] | None,
     ) -> int | None:
         """The shortest proven mate (in moves) at the root if it is <= ``mate_moves``,
@@ -4717,7 +4775,7 @@ class SearchWorker:
         if status != 1:
             return None
         best, witness, self.last_mate_walk_visits = _shortest_proven_mate(
-            tree, int(root_id), board, allowed_root_indices,
+            tree, int(root_id), root, allowed_root_indices,
         )
         if best is not None and best <= mate_moves:
             self._mate_witness_action = witness
@@ -4742,7 +4800,7 @@ class SearchWorker:
             int(tree.get_repetition_rule()) == repetition_rule_code(self._cfg.repetition_draw))
 
     def _start_mate_hunt(
-        self, board: chess.Board, allowed_root_indices: set[int] | None, mate_moves: int,
+        self, root: Position, allowed_root_indices: set[int] | None, mate_moves: int,
         carried: _ProvenMate | None = None,
     ) -> _MateHunt:
         """`go mate N` on a root proven won with no mate in <= N: the search
@@ -4779,12 +4837,12 @@ class SearchWorker:
         ).reshape(-1)
         unproven = sorted(
             (a for a, st in status.items() if st == 0
-             and (mate_moves > 1 or _mates_in_one(board, a))),
+             and (mate_moves > 1 or _mates_in_one(root, a))),
             key=lambda a: -float(prior[a]) if prior is not None else 0.0,
         )
         # Draws / losses for the mover, or (`go mate 1`) moves that cannot mate.
         pads = [a for a, st in status.items() if st in (1, 2) or (st == 0 and a not in unproven)]
-        best, witness, _ = _shortest_proven_mate(tree, int(home), board, allowed_root_indices)
+        best, witness, _ = _shortest_proven_mate(tree, int(home), root, allowed_root_indices)
         hunt = _MateHunt(
             tree=tree, home_root=int(home), home_support=allowed_root_indices,
             pad=pads[:1], home_actions=frozenset(int(a) for a in actions.tolist()),
@@ -4794,9 +4852,9 @@ class SearchWorker:
             owns_lead=self._info_lead_move is None or (
                 carried is not None and self._info_lead_move == carried.uci),
         )
-        hunt.best_proof = _proven_mate_record(tree, int(home), board, witness, best)
+        hunt.best_proof = _proven_mate_record(tree, int(home), root, witness, best)
         hunt.carried_lead = carried
-        self._lead_mate_witness(board, hunt, witness)
+        self._lead_mate_witness(root, hunt, witness)
         topk = max(2, int(getattr(self._cfg, "topk", 16) or 16))
         n_groups = max(1, -(-len(unproven) // topk))
         size, extra = divmod(len(unproven), n_groups)
@@ -4807,7 +4865,7 @@ class SearchWorker:
             start = end
         return hunt
 
-    def _lead_mate_witness(self, board: chess.Board, hunt: _MateHunt, witness: int | None) -> None:
+    def _lead_mate_witness(self, root: Position, hunt: _MateHunt, witness: int | None) -> None:
         """Rank the shortest proven mate's move first on every info line of
         the hunt: the deadline watchdog answers with the last line's head. A
         mate carried from a lost tree (`_MateHunt.carried_lead`) that is at
@@ -4818,9 +4876,9 @@ class SearchWorker:
         if carried is not None and (hunt.best_mate is None or carried.mate <= hunt.best_mate):
             self._info_lead_move = carried.uci
         elif witness is not None:
-            self._info_lead_move = index_to_move(witness, board).uci()
+            self._info_lead_move = root.uci(witness)
 
-    def _park_mate_hunt(self, board: chess.Board, hunt: _MateHunt) -> set[int] | None:
+    def _park_mate_hunt(self, root: Position, hunt: _MateHunt) -> set[int] | None:
         """After a hunt chunk: record the group's root (the runner allocates a
         new one for a new group), take a shorter proven mate there as the
         answer, and point the worker back at the answer's root. Returns the
@@ -4839,13 +4897,13 @@ class SearchWorker:
             hunt.carried = _shorter_proof(hunt.carried_lead, hunt.best_proof)
             if hunt.owns_lead:
                 self._info_lead_move = None if hunt.carried is None else hunt.carried.uci
-            self._reset_tree_keep_root_eval(board)
+            self._reset_tree_keep_root_eval(root)
             return hunt.home_support
         if hunt.current is not None and self._root_id is not None:
             rid = int(self._root_id)
             hunt.roots[hunt.current] = rid
             if int(tree.get_solved_status(rid)) == 1:
-                mate, witness, _ = _shortest_proven_mate(tree, rid, board, set(hunt.current))
+                mate, witness, _ = _shortest_proven_mate(tree, rid, root, set(hunt.current))
                 # A group proof no shorter than a carried one stays in the hunt:
                 # the group's support may not hold the carried move, so its
                 # lines would lead the watchdog's seed with the longer mate.
@@ -4854,8 +4912,8 @@ class SearchWorker:
                         carried is None or mate < carried.mate):
                     hunt.best_mate, hunt.best_root = mate, rid
                     hunt.best_support = set(hunt.current)
-                    hunt.best_proof = _proven_mate_record(tree, rid, board, witness, mate)
-                    self._lead_mate_witness(board, hunt, witness)
+                    hunt.best_proof = _proven_mate_record(tree, rid, root, witness, mate)
+                    self._lead_mate_witness(root, hunt, witness)
         self._root_id = hunt.best_root
         return hunt.best_support
 
@@ -4885,13 +4943,13 @@ class SearchWorker:
         hunt.turn += 1
         return set(hunt.current)
 
-    def _settle_mate_hunt(self, board: chess.Board, hunt: _MateHunt) -> set[int] | None:
+    def _settle_mate_hunt(self, root: Position, hunt: _MateHunt) -> set[int] | None:
         """After a hunt that met no bound: answer from the root holding the
         shortest proven mate (the solved root, or a group's) -- with its real
         distance -- and return that root's support."""
         tree = self._tree
         assert tree is not None
-        _, witness, _ = _shortest_proven_mate(tree, hunt.best_root, board, hunt.best_support)
+        _, witness, _ = _shortest_proven_mate(tree, hunt.best_root, root, hunt.best_support)
         self._root_id = hunt.best_root
         self._mate_witness_action = witness
         return hunt.best_support
@@ -5196,7 +5254,7 @@ class SearchWorker:
         return int(actions[int(np.argmax(visits))])
 
     def _played_root_action(
-        self, board: chess.Board, allowed_root_indices: set[int] | None,
+        self, root: Position, allowed_root_indices: set[int] | None,
         actions: np.ndarray | None = None, visits: np.ndarray | None = None,
     ) -> int:
         """The root move the final result plays (before a drawing escape or a
@@ -5207,7 +5265,7 @@ class SearchWorker:
         if actions is None or visits is None:
             actions, visits = self._filtered_root_visits(allowed_root_indices)
         chosen = self._emitted_action(actions, visits, allowed_root_indices)
-        return self._longest_proven_loss(board, actions, visits, chosen)
+        return self._longest_proven_loss(root, actions, visits, chosen)
 
     def _current_best_root_action(
         self, allowed_root_indices: set[int] | None,
@@ -5326,7 +5384,7 @@ class SearchWorker:
 
     def run(
         self,
-        board: chess.Board,
+        root: Position | chess.Board,
         *,
         stop_event: threading.Event,
         deadline: Deadline,
@@ -5345,7 +5403,6 @@ class SearchWorker:
         final_info: bool = True,
         chunk_ms_cap: float | None = None,
         info_lead_move: str | None = None,
-        root_cboard: CBoard | None = None,
     ) -> SearchResult:
         """Search until any of: stop_event set, deadline expired, max_nodes hit,
         PV length ≥ max_depth, or (``optimum_ms`` set) the visit-margin abort
@@ -5380,22 +5437,19 @@ class SearchWorker:
         result and ``bestmove`` are unchanged.
         """
         self._info_lead_move = info_lead_move
-        # ``root_cboard``: the native board of ``board`` with its history
-        # (`Position.cboard()`); every root site then copies it
-        # (`_root_cboard`). None: each site rebuilds it with `CBoard.from_board`.
-        # One that does not hold ``board``'s position is dropped (with a
-        # once-per-process warning), never searched.
-        if root_cboard is not None and not _native_board_holds(root_cboard, board):
-            _warn_root_cboard_mismatch(root_cboard, board)
-            root_cboard = None
-        self._root_cb_hint = None if root_cboard is None else (board, len(board.move_stack), root_cboard)
+        # The root is the engine's `Position` (#1831 slice 7): the search's
+        # native root board is its `cboard()` (`_root_cboard`), its legality,
+        # mates, draws and repetitions are read on it. A python-chess board
+        # (tools, older tests) is replayed onto one first. The worker never
+        # moves the caller's object: every look-ahead is on a copy.
+        root = _as_position(root)
         # `debug on` (#1787): every chunk this search runs, for the line the
         # engine prints before the answer (`take_chunk_debug_line`). None --
         # nothing recorded -- with debug off.
         chunk_log = _ChunkLog(deadline.expires_at) if uci_debug_enabled() else None
         self._chunk_log = chunk_log
         self._chunk_log_deadline = deadline
-        fen = board.fen()
+        fen = root.fen()
   # Multi-GPU degrade bookkeeping, once per search: re-admit devices whose
   # stalled call came back clean, print pending drop/restore notes (including
   # one a parked, silenced search could not print), then -- while still
@@ -5427,14 +5481,14 @@ class SearchWorker:
         if tb_probe is not None:
             tb_probe.reset_counts()
 
-        allowed_root_indices = _allowed_root_indices(board, root_moves)
+        allowed_root_indices = _allowed_root_indices(root, root_moves)
 
   # No legal move at the root: checkmate or stalemate. Answer immediately with
   # the UCI null move. Without this the classic-Gumbel path leaves the root id
   # at -1 and raises `node_id out of range`, while a PUCT pool descends
   # straight into the terminal root until the deadline expires and reports
   # tens of thousands of "nodes" for zero tree growth.
-        if not any(board.legal_moves):
+        if not root.legal_actions():
             return SearchResult(
                 bestmove_uci="0000",
                 ponder_uci=None,
@@ -5442,7 +5496,7 @@ class SearchWorker:
                 pv=(),
                 score_cp=0,
                 tbhits=tb_probe.hits if tb_probe is not None else 0,
-                score_mate=0 if board.is_checkmate() else None,
+                score_mate=0 if root.is_checkmate() else None,
             )
 
         if allow_terminal_shortcuts:
@@ -5452,7 +5506,7 @@ class SearchWorker:
             # no other move has a score and only this line prints (#1728,
             # #1713's rule). `Engine` prints the line itself when we do not.
             mate = _try_immediate_checkmate(
-                board, allowed_root_indices=allowed_root_indices,
+                root, allowed_root_indices=allowed_root_indices,
             )
             if mate is not None:
                 if info_cb is not None and self._kept_tree_can_follow():
@@ -5462,7 +5516,7 @@ class SearchWorker:
                         score_mate=mate.score_mate, multipv=1, wdl=None,
                     )
                     self._emit_kept_tree_lines_after(
-                        info_cb, board, mate, deadline, allowed_root_indices,
+                        info_cb, root, mate, deadline, allowed_root_indices,
                     )
                 return mate
 
@@ -5473,7 +5527,7 @@ class SearchWorker:
             None
             if allowed_root_indices is not None and not allowed_root_indices
             else self._try_tb_shortcut(
-                board,
+                root,
                 deadline,
                 info_cb,
                 include_ponder=include_ponder,
@@ -5484,7 +5538,7 @@ class SearchWorker:
         )
         if short is not None:
             return short
-        tb_key = _tb_root_key(board, allowed_root_indices, include_ponder, self._tb_epoch)
+        tb_key = _tb_root_key(root, allowed_root_indices, include_ponder, self._tb_epoch)
 
         if allowed_root_indices is not None and not allowed_root_indices:
             return SearchResult(
@@ -5508,7 +5562,7 @@ class SearchWorker:
         self.root_proven_at = None
         self._pool_search_counts = PoolSearchCounts()
         self._mate_check_key = None
-        self._ensure_root_eval_cached(board, tb_probe)
+        self._ensure_root_eval_cached(root, tb_probe)
         if allowed_root_indices is not None and self._rpg_pool is not None:
             # Convert an RPG-shaped tree once for this restricted search.
             # Later classic chunks must retain their own tree progress. Keep
@@ -5521,7 +5575,7 @@ class SearchWorker:
         _rate_nodes_before = self._tree_node_count()
         _rate_t0 = time.monotonic()
         self._pre_expand_root_for_pool(
-            board,
+            root,
             allowed_root_indices,
             allow_terminal_shortcuts=allow_terminal_shortcuts,
         )
@@ -5556,10 +5610,10 @@ class SearchWorker:
   # `_abort_ready`); keep that chunk small — it only has to produce the info
   # line's score/PV, not spend a full chunk of evaluations on one move.
         forced_root = optimum_ms is not None and _root_move_count(
-            board, allowed_root_indices,
+            root, allowed_root_indices,
         ) == 1
         mate_forced_root = mate_moves is not None and _root_move_count(
-            board, allowed_root_indices,
+            root, allowed_root_indices,
         ) == 1
         mate_hunt: _MateHunt | None = None
         # A proven mate of a hunt whose tree was replaced (#1687).
@@ -5574,12 +5628,12 @@ class SearchWorker:
 
   # The carried subtree's choices, before the first chunk can make this search
   # unreachable (see `reply_book_bestmove`).
-        self._snapshot_reply_book(board, force=True)
+        self._snapshot_reply_book(root, force=True)
         adopted: SearchResult | None = None
         while True:
             # A given-up root probe that has returned since: its exact answer
             # beats any search (the 50-move edge, P2-1 on #1795).
-            adopted = self._adopt_late_tb_answer(tb_key, board, info_cb, deadline, allowed_root_indices)
+            adopted = self._adopt_late_tb_answer(tb_key, root, info_cb, deadline, allowed_root_indices)
             if adopted is not None:
                 break
   # Hash-capped growth step on whatever tree the previous chunk left (the
@@ -5630,7 +5684,7 @@ class SearchWorker:
                     )
                     if info_cb is not None and self._root_id is not None:
                         self._emit_pv_info(
-                            info_cb, board, float(last_value), total_nodes,
+                            info_cb, root, float(last_value), total_nodes,
                             deadline.elapsed_ms(), tb_probe,
                             allowed_root_indices=allowed_root_indices,
                             note=self._tree_full_note(
@@ -5654,7 +5708,7 @@ class SearchWorker:
                     self._root_id = mate_hunt.roots.get(mate_hunt.current, mate_hunt.home_root)
                     _visits_before = self._root_visit_snapshot()
                 last_value, completed = self._run_one_chunk(
-                    chunk, board, stop_event,
+                    chunk, root, stop_event,
                     tb_probe, allowed_root_indices,
                     allow_terminal_shortcuts=allow_terminal_shortcuts,
                     witness_stop_fn=witness_stop,
@@ -5674,11 +5728,11 @@ class SearchWorker:
                                                   int(_witness_grown), _chunk_pred_ms),
                                      restricted=_chunk_restricted)
                 if mate_hunt is not None:
-                    allowed_root_indices = self._park_mate_hunt(board, mate_hunt)
+                    allowed_root_indices = self._park_mate_hunt(root, mate_hunt)
                     if mate_hunt.lost:  # as after a normal chunk (below)
                         carried_mate, mate_hunt = mate_hunt.carried, None
                         self._pre_expand_root_for_pool(
-                            board, allowed_root_indices,
+                            root, allowed_root_indices,
                             allow_terminal_shortcuts=allow_terminal_shortcuts,
                         )
                         total_nodes += _witness_grown
@@ -5691,7 +5745,7 @@ class SearchWorker:
                 if on_chunk is not None:
                     on_chunk(total_nodes)
                 pv_indices, _, _ = self._maybe_emit_pv_info(
-                    board=board, deadline=deadline, last_value=0.0,
+                    root=root, deadline=deadline, last_value=0.0,
                     total_nodes=total_nodes, info_cb=None, max_depth=max_depth,
                     last_info_ms=last_info_ms, tb_probe=tb_probe,
                     allowed_root_indices=allowed_root_indices,
@@ -5723,14 +5777,14 @@ class SearchWorker:
                                                   _chunk_pred_ms, raised=True),
                                      restricted=_chunk_restricted)
                 if mate_hunt is not None:
-                    self._park_mate_hunt(board, mate_hunt)  # never leave a group root behind
+                    self._park_mate_hunt(root, mate_hunt)  # never leave a group root behind
                 raise
             if chunk_log is not None:
                 chunk_log.append(_ChunkRecord(_chunk_t0, time.monotonic(), int(chunk),
                                               int(completed), _chunk_pred_ms),
                                  restricted=_chunk_restricted)
             if mate_hunt is not None:
-                allowed_root_indices = self._park_mate_hunt(board, mate_hunt)
+                allowed_root_indices = self._park_mate_hunt(root, mate_hunt)
                 if mate_hunt.lost:
                     # Device recovery replaced the tree: the saved roots are
                     # gone, so search the whole support afresh. That happens
@@ -5742,7 +5796,7 @@ class SearchWorker:
                     # tree). The proven mate it held is carried (#1687).
                     carried_mate, mate_hunt = mate_hunt.carried, None
                     self._pre_expand_root_for_pool(
-                        board, allowed_root_indices,
+                        root, allowed_root_indices,
                         allow_terminal_shortcuts=allow_terminal_shortcuts,
                     )
                     total_nodes += int(completed)
@@ -5761,7 +5815,7 @@ class SearchWorker:
                 if getattr(self, "_last_chunk_route", None) == self._installed_chunk_route():
                     self._note_chunk_overrun(int(completed), _chunk_ms)  # judged first,
                     self._note_chunk_time(int(completed), _chunk_ms)  # then folded in
-                self._snapshot_reply_book(board)
+                self._snapshot_reply_book(root)
   # Count the sims actually completed, not the requested chunk: a pool chunk
   # cut short by stop_event would otherwise inflate reported nodes AND the nps
   # estimate `_time_capped_chunk` sizes later chunks with.
@@ -5784,7 +5838,7 @@ class SearchWorker:
                 on_chunk(total_nodes)
 
             pv_indices, last_info_ms, elapsed = self._maybe_emit_pv_info(
-                board=board, deadline=deadline,
+                root=root, deadline=deadline,
                 last_value=last_value, total_nodes=total_nodes,
                 info_cb=info_cb, max_depth=max_depth,
                 last_info_ms=last_info_ms, tb_probe=tb_probe,
@@ -5813,7 +5867,7 @@ class SearchWorker:
                 tree_growth_bytes=self._tree_footprint_bytes() - _footprint_before,
             )
             if stop_reason is None and mate_moves is not None:
-                if self._proven_mate_within(board, mate_moves, allowed_root_indices) is not None:
+                if self._proven_mate_within(root, mate_moves, allowed_root_indices) is not None:
                     stop_reason = "mate"
                 elif not mate_forced_root and self._rpg_pool is None and (
                         mate_hunt is not None
@@ -5823,12 +5877,12 @@ class SearchWorker:
                     started = mate_hunt is None
                     if mate_hunt is None:
                         mate_hunt = self._start_mate_hunt(
-                            board, allowed_root_indices, int(mate_moves), carried_mate,
+                            root, allowed_root_indices, int(mate_moves), carried_mate,
                         )
                     support = self._mate_hunt_advance(mate_hunt, int(completed))
                     if info_cb is not None and (started or support is None):
                         self._emit_pv_info(
-                            info_cb, board, float(last_value), total_nodes,
+                            info_cb, root, float(last_value), total_nodes,
                             deadline.elapsed_ms(), tb_probe,
                             allowed_root_indices=allowed_root_indices,
                             note=_mate_hunt_note(mate_hunt, int(mate_moves), started=started),
@@ -5873,7 +5927,7 @@ class SearchWorker:
                 if stop_reason in ("tree_bytes", "tree_ids") and info_cb is not None:
                     assert self._root_id is not None
                     self._emit_pv_info(
-                        info_cb, board, float(last_value),
+                        info_cb, root, float(last_value),
                         total_nodes, elapsed, tb_probe,
                         allowed_root_indices=allowed_root_indices,
                         note=self._tree_full_note(elapsed, deadline, stop_reason),
@@ -5933,7 +5987,7 @@ class SearchWorker:
         )
         if adopted is not None:
             if mate_hunt is not None:
-                self._park_mate_hunt(board, mate_hunt)  # never leave a group root behind
+                self._park_mate_hunt(root, mate_hunt)  # never leave a group root behind
             return adopted
   # A `go mate N` stop plays the root move whose proof met the bound. Final
   # selection is outcome-only (Gumbel survivor, then visits among the proven
@@ -5942,13 +5996,13 @@ class SearchWorker:
   # once). The final info lines keep their full support: `lead_move` ranks the
   # witness first.
         if mate_hunt is not None and self.last_stop_reason != "mate":
-            allowed_root_indices = self._settle_mate_hunt(board, mate_hunt)
+            allowed_root_indices = self._settle_mate_hunt(root, mate_hunt)
         result_allowed = allowed_root_indices
         if ((self.last_stop_reason == "mate" or mate_hunt is not None)
                 and self._mate_witness_action is not None):
             result_allowed = {self._mate_witness_action}
         result = self._build_final_search_result(
-            board=board, total_nodes=total_nodes,
+            root=root, total_nodes=total_nodes,
             last_value=last_value, tb_probe=tb_probe,
             allowed_root_indices=result_allowed,
             include_ponder=include_ponder,
@@ -5964,7 +6018,7 @@ class SearchWorker:
         carried_answer = carried_mate is not None and (
             result.score_mate is None or result.score_mate <= 0
             or carried_mate.mate < result.score_mate
-        ) and _delivers_mate(board, carried_mate.pv, carried_mate.mate)
+        ) and _delivers_mate(root, carried_mate.pv, carried_mate.mate)
         if (carried_mate is not None and not carried_answer
                 and self._info_lead_move == carried_mate.uci):
             self._info_lead_move = None  # superseded: the final line leads with bestmove
@@ -6003,7 +6057,7 @@ class SearchWorker:
                 # move) ranks them. The lost tree's other lines went with it,
                 # and a move the fresh tree has not searched has no score.
                 self._emit_pv_info(
-                    info_cb, board, float(last_value), total_nodes,
+                    info_cb, root, float(last_value), total_nodes,
                     deadline.elapsed_ms(), tb_probe,
                     allowed_root_indices=allowed_root_indices,
                     after_line=carried_mate.uci,
@@ -6027,7 +6081,7 @@ class SearchWorker:
         elif info_cb is not None and self._root_id is not None and (
                 final_info or not info_emitted[0]):
             self._emit_pv_info(
-                info_cb, board, float(last_value), total_nodes,
+                info_cb, root, float(last_value), total_nodes,
                 deadline.elapsed_ms(), tb_probe,
                 allowed_root_indices=allowed_root_indices,
                 lead_move=result.bestmove_uci if final_info else None,
@@ -6035,7 +6089,7 @@ class SearchWorker:
             )
         # Once more just before the result goes out (its `info` line then
         # follows the search's, so the last line matches the bestmove).
-        late = self._adopt_late_tb_answer(tb_key, board, info_cb, deadline, allowed_root_indices)
+        late = self._adopt_late_tb_answer(tb_key, root, info_cb, deadline, allowed_root_indices)
         if late is not None:
             return late
         return result
@@ -6059,7 +6113,7 @@ class SearchWorker:
     def _run_gumbel_chunk(
         self,
         chunk: int,
-        board: chess.Board,
+        root: Position,
         tb_probe,
         allowed_root_indices: set[int] | None = None,
         allow_terminal_shortcuts: bool = True,
@@ -6069,7 +6123,7 @@ class SearchWorker:
     ) -> float:
         try:
             return self._run_gumbel_chunk_inner(
-                chunk, board, tb_probe, allowed_root_indices,
+                chunk, root, tb_probe, allowed_root_indices,
                 allow_terminal_shortcuts=allow_terminal_shortcuts,
                 witness_stop_fn=witness_stop_fn,
                 evaluator=evaluator if evaluator is not None else self._classic_evaluator(),
@@ -6086,7 +6140,7 @@ class SearchWorker:
     def _run_gumbel_chunk_inner(
         self,
         chunk: int,
-        board: chess.Board,
+        root: Position,
         tb_probe,
         allowed_root_indices: set[int] | None,
         *,
@@ -6106,8 +6160,8 @@ class SearchWorker:
 
         gumbel_result = run_gumbel_root_many_c(
             model=None,
-            boards=[board],
-            cboards=[self._root_cboard(board)],
+            boards=None,
+            cboards=[self._root_cboard(root)],
             device=self._device,
             rng=self._rng,
             cfg=dataclasses.replace(
@@ -6220,7 +6274,7 @@ class SearchWorker:
 
     def _ensure_rpg_root_prepared(
         self,
-        board: chess.Board,
+        root: Position,
         *,
         allow_terminal_shortcuts: bool = True,
     ) -> None:
@@ -6238,14 +6292,14 @@ class SearchWorker:
             self._root_id = None
         self._root_id = self._rpg_pool.prepare_root(
             tree=self._tree,
-            board=board,
+            root=root,
             pol_logits=self._root_pol_logits[0],
             wdl_logits=self._root_wdl_logits[0],
             allow_terminal_shortcuts=allow_terminal_shortcuts,
-            root_cb=self._root_cboard(board),
+            root_cb=self._root_cboard(root),
         )
 
-    def _ensure_pucv_pool_root_expanded(self, board: chess.Board) -> None:
+    def _ensure_pucv_pool_root_expanded(self, root: Position) -> None:
         """Same root-prep contract as pucv: pool workers race on the root's
         first descent, so it must be expanded before run() returns control.
         Mirrors ``_ensure_pucv_root_expanded``."""
@@ -6259,7 +6313,7 @@ class SearchWorker:
             root_q = float(_value_scalar_from_wdl_logits(self._root_wdl_logits[0]))
             self._root_id = int(self._tree.add_root(1, root_q))
         if self._pucv_pool_cboard is None:
-            self._pucv_pool_cboard = self._root_cboard(board)
+            self._pucv_pool_cboard = self._root_cboard(root)
         if not self._tree.is_expanded(self._root_id):
             legal_idx = self._pucv_pool_cboard.legal_move_indices()
             if legal_idx.size > 0:
@@ -6282,7 +6336,7 @@ class SearchWorker:
         )
         return self._tree.node_q(self._root_id)
 
-    def _ensure_pucv_root_expanded(self, board: chess.Board) -> None:
+    def _ensure_pucv_root_expanded(self, root: Position) -> None:
         """pucv path needs the root pre-expanded (batch_descend_puct expects
         an expanded root) and a CBoard handle reused across calls."""
         assert self._root_pol_logits is not None
@@ -6295,7 +6349,7 @@ class SearchWorker:
             root_q = float(_value_scalar_from_wdl_logits(self._root_wdl_logits[0]))
             self._root_id = int(self._tree.add_root(1, root_q))
         if self._pucv_cboard is None:
-            self._pucv_cboard = self._root_cboard(board)
+            self._pucv_cboard = self._root_cboard(root)
         if not self._tree.is_expanded(self._root_id):
             legal_idx = self._pucv_cboard.legal_move_indices()
             if legal_idx.size > 0:
@@ -6382,7 +6436,7 @@ _MATE_WALK_MAX_PLIES = 128
 
 
 def _shortest_proven_mate(
-    tree: MCTSTree, root_id: int, board: chess.Board, support: set[int] | None,
+    tree: MCTSTree, root_id: int, root: Position, support: set[int] | None,
 ) -> tuple[int | None, int | None, int]:
     """``(moves, root action, walk visits)`` of the shortest proven mate for
     the mover at ``root_id`` among the actions in ``support`` (all when None);
@@ -6394,7 +6448,7 @@ def _shortest_proven_mate(
     for action in actions.tolist():
         if support is not None and int(action) not in support:
             continue
-        mate = _proven_line_mate(tree, root_id, board, int(action), walk)
+        mate = _proven_line_mate(tree, root_id, root, int(action), walk)
         if mate is not None and mate > 0 and (best is None or mate < best):
             best = mate
             witness = int(action)
@@ -6412,33 +6466,30 @@ class _ProvenMate:
 
 
 def _proven_mate_record(
-    tree: MCTSTree, root_id: int, board: chess.Board, action: int | None, mate: int | None,
+    tree: MCTSTree, root_id: int, root: Position, action: int | None, mate: int | None,
 ) -> _ProvenMate | None:
     """``action``'s proven mate at ``root_id`` as a `_ProvenMate`, or None.
-    Kept only when its line replays on ``board`` as legal moves ending in
+    Kept only when its line replays on ``root`` as legal moves ending in
     checkmate after exactly ``2 * mate - 1`` plies."""
     if action is None or mate is None or mate <= 0:
         return None
     walk = _MateWalk()
-    if _proven_line_mate(tree, root_id, board, action, walk) != mate:
+    if _proven_line_mate(tree, root_id, root, action, walk) != mate:
         return None
-    pv = _uci_pv(board, _mate_line_pv(tree, root_id, board, action, mate, walk) or [])
-    return _ProvenMate(pv[0], mate, pv) if _delivers_mate(board, pv, mate) else None
+    pv = _uci_pv(root, _mate_line_pv(tree, root_id, root, action, mate, walk) or [])
+    return _ProvenMate(pv[0], mate, pv) if _delivers_mate(root, pv, mate) else None
 
 
-def _delivers_mate(board: chess.Board, pv: tuple[str, ...], mate: int) -> bool:
-    """Whether ``pv`` is legal on ``board`` and checkmates in ``2 * mate - 1`` plies."""
+def _delivers_mate(root: Position, pv: tuple[str, ...], mate: int) -> bool:
+    """Whether ``pv`` is legal on ``root`` and checkmates in ``2 * mate - 1`` plies."""
     if len(pv) != 2 * mate - 1:
         return False
-    b = board.copy(stack=False)
+    b = root.copy(history=False)
     for uci in pv:
         try:
-            move = chess.Move.from_uci(uci)
-        except ValueError:
+            b.push(uci)
+        except (MalformedMoveError, IllegalMoveError, PositionError):
             return False
-        if move not in b.legal_moves:
-            return False
-        b.push(move)
     return b.is_checkmate()
 
 
@@ -6481,16 +6532,10 @@ def _mate_hunt_home_intact(tree: MCTSTree, hunt: _MateHunt) -> bool:
             and int(visits.sum()) == hunt.home_visits)
 
 
-def _mates_in_one(board: chess.Board, action: int) -> bool:
-    """Whether root ``action`` checkmates on ``board``."""
-    move = index_to_move(action, board)
-    if move not in board.legal_moves:
-        return False
-    board.push(move)
-    try:
-        return board.is_checkmate()
-    finally:
-        board.pop()
+def _mates_in_one(root: Position, action: int) -> bool:
+    """Whether root ``action`` checkmates on ``root``."""
+    after = _after(root, int(action))
+    return after is not None and after.is_checkmate()
 
 
 @dataclass
@@ -6556,12 +6601,12 @@ class _MateWalk:
 
 
 def _proven_mate_plies(
-    tree: MCTSTree, node_id: int, board: chess.Board,
+    tree: MCTSTree, node_id: int, position: Position,
     walk: _MateWalk, depth: int = 0,
 ) -> int | None:
     """Plies to checkmate from ``node_id`` inside its proven subtree, or None.
 
-    ``board`` is the node's position (pushed and popped in place). Only
+    ``position`` is the node's position (pushed and popped in place). Only
     SOLVED_WIN (1) / SOLVED_LOSS (-1) nodes have a distance; a leaf counts only
     if it really is checkmate. Returns None once ``walk`` is exhausted."""
     if walk.exhausted:
@@ -6580,24 +6625,24 @@ def _proven_mate_plies(
     walk.memo[node_id] = None  # in progress: a transposition cycle proves nothing
     actions, _ = tree.get_children_visits(node_id)
     result: int | None
-    if status == 1 and _has_mate_in_one(board):
+    if status == 1 and _has_mate_in_one(position):
         result = 1  # exact, expanded or not (a tablebase-solved leaf included)
     elif actions.size == 0:
-        result = 0 if status == -1 and board.is_checkmate() else None
+        result = 0 if status == -1 and position.is_checkmate() else None
     elif status == 1:
         result = None
         for action in actions.tolist():
             child = tree.find_child(node_id, int(action))
             if child < 0 or tree.get_solved_status(child) != -1:
                 continue
-            board.push(index_to_move(int(action), board))
+            position.push(int(action))
             try:
-                d = _proven_mate_plies(tree, child, board, walk, depth + 1)
+                d = _proven_mate_plies(tree, child, position, walk, depth + 1)
             finally:
-                board.pop()
+                position.pop()
             if d is not None and (result is None or d + 1 < result):
                 result = d + 1
-    elif actions.size != board.legal_moves.count():
+    elif actions.size != len(position.legal_actions()):
         result = None  # a LOSS proof must cover every legal move
     else:
         result = 0
@@ -6606,11 +6651,11 @@ def _proven_mate_plies(
             if child < 0 or tree.get_solved_status(child) != 1:
                 result = None
                 break
-            board.push(index_to_move(int(action), board))
+            position.push(int(action))
             try:
-                d = _proven_mate_plies(tree, child, board, walk, depth + 1)
+                d = _proven_mate_plies(tree, child, position, walk, depth + 1)
             finally:
-                board.pop()
+                position.pop()
             if d is None:
                 result = None
                 break
@@ -6624,19 +6669,35 @@ def _proven_mate_plies(
     return result
 
 
-def _has_mate_in_one(board: chess.Board) -> bool:
-    for move in board.legal_moves:
-        if board.gives_check(move):
-            board.push(move)
-            mate = board.is_checkmate()
-            board.pop()
-            if mate:
-                return True
-    return False
+def _has_mate_in_one(position: Position) -> bool:
+    """Whether the side to move has a move that mates at once (one C pass,
+    `CBoard.root_terminal_actions`; no game-over check, as before)."""
+    legal = position.legal_actions()
+    if not legal:
+        return False
+    mate, _ = immediate_terminal_cboard_policy_or_draws(position.cboard(), legal, detect_draws=False)
+    return mate is not None
+
+
+def _mate_in_one_action(position: Position, allowed: set[int] | None = None) -> int | None:
+    """A legal action (inside ``allowed`` when given) that mates at once, or
+    None -- None too for a game already over without a claim (the 75-move
+    rule, a fivefold repetition, insufficient material), as
+    `root_tactics.immediate_mate_move` read python-chess ``is_game_over``. One
+    C pass (`CBoard.root_terminal_actions`, the search's own root shortcut):
+    of several mates, the one with the lowest action id."""
+    if (position.is_seventyfive_moves() or position.is_insufficient_material()
+            or position.is_fivefold_repetition()):
+        return None
+    legal = [a for a in position.legal_actions() if allowed is None or a in allowed]
+    if not legal:
+        return None
+    mate, _ = immediate_terminal_cboard_policy_or_draws(position.cboard(), legal, detect_draws=False)
+    return None if mate is None else int(mate[1])
 
 
 def _proven_line_mate(
-    tree: MCTSTree, root_id: int, board: chess.Board, action: int,
+    tree: MCTSTree, root_id: int, root: Position, action: int,
     walk: _MateWalk | None = None,
 ) -> int | None:
     """UCI ``score mate`` value for the line that starts with root ``action``:
@@ -6652,8 +6713,8 @@ def _proven_line_mate(
     status = tree.get_solved_status(child)
     if status not in (1, -1):
         return None
-    after = board.copy(stack=False)
-    after.push(index_to_move(int(action), after))
+    after = root.copy(history=False)
+    after.push(int(action))
     d = _proven_mate_plies(tree, child, after, walk)  # None whenever the walk ran out
     if d is None:
         return None
@@ -6663,7 +6724,7 @@ def _proven_line_mate(
 
 
 def _proven_line_mates(
-    tree: MCTSTree | None, root_id: int | None, board: chess.Board,
+    tree: MCTSTree | None, root_id: int | None, root: Position,
     first_actions: list[int | None], root_key: object | None = None,
     walk: _MateWalk | None = None,
 ) -> list[int | None]:
@@ -6674,24 +6735,24 @@ def _proven_line_mates(
         return [None] * len(first_actions)
     walk = _MateWalk() if walk is None else walk
     if root_key is None:
-        root_key = _board_root_key(board)
+        root_key = _board_root_key(root)
     out: list[int | None] = []
     for action in first_actions:
         if action is None:
             out.append(None)
             continue
-        mate = _proven_line_mate(tree, root_id, board, int(action), walk)
+        mate = _proven_line_mate(tree, root_id, root, int(action), walk)
         if mate is None:
             # Exact distance-1 facts the tree may not have proven (a forced
             # move the classic path never visits; a pool tree whose PV missed
             # the opponent's mate).
-            mate = _board_line_mate(board, int(action), root_key)
+            mate = _board_line_mate(root, int(action), root_key)
         out.append(mate)
     return out
 
 
 def _mate_line_pv(
-    tree: MCTSTree, root_id: int, board: chess.Board, action: int,
+    tree: MCTSTree, root_id: int, root: Position, action: int,
     mate: int | None, walk: _MateWalk,
 ) -> list[int] | None:
     """The PV that delivers the ``score mate`` ``mate`` of root ``action``, or
@@ -6712,19 +6773,19 @@ def _mate_line_pv(
         return None
     child = tree.find_child(root_id, int(action))
     d = walk.memo.get(child) if child >= 0 else None
-    after = board.copy(stack=False)
-    after.push(index_to_move(int(action), after))
+    after = root.copy(history=False)
+    after.push(int(action))
     pv = [int(action)]
     if d is None:
         if mate == 1:
             return pv
-        reply = immediate_mate_move(after) if mate == -1 else None
-        return [*pv, reply[1]] if reply is not None else None
+        reply = _mate_in_one_action(after) if mate == -1 else None
+        return [*pv, reply] if reply is not None else None
     node = child
     while d > 0:
         if d == 1 and int(tree.get_solved_status(node)) == 1:
-            reply = immediate_mate_move(after)
-            return [*pv, reply[1]] if reply is not None else None
+            reply = _mate_in_one_action(after)
+            return [*pv, reply] if reply is not None else None
         actions, _ = tree.get_children_visits(node)
         step: tuple[int, int] | None = None
         for a in actions.tolist():
@@ -6734,7 +6795,7 @@ def _mate_line_pv(
                 break
         if step is None:
             return None
-        after.push(index_to_move(step[0], after))
+        after.push(step[0])
         pv.append(step[0])
         node, d = step[1], d - 1
     return pv
@@ -6757,63 +6818,60 @@ _BOARD_FACTS_CACHE: dict[tuple[object, int], tuple[int | None, bool]] = {}
 _BOARD_FACTS_CACHE_MAX = 8192
 
 
-def _board_root_key(board: chess.Board) -> tuple[str, tuple[str, ...]]:
-    """Identifies ``board`` for the board-facts cache: the FEN plus the moves
+def _board_root_key(root: Position) -> tuple[str, tuple[str, ...]]:
+    """Identifies ``root`` for the board-facts cache: the FEN plus the moves
     since the last irreversible one (what the repetition guard reads)."""
-    stack = board.move_stack
-    hm = board.halfmove_clock
-    tail = tuple(m.uci() for m in stack[len(stack) - hm:]) if hm and stack else ()
-    return board.fen(), tail
+    moves = root.move_history()
+    hm = root.halfmove_clock
+    tail = tuple(moves[len(moves) - hm:]) if hm and moves else ()
+    return root.fen(), tail
 
 
 def _board_line_facts(
-    board: chess.Board, action: int, root_key: object | None = None,
+    root: Position, action: int, root_key: object | None = None,
 ) -> tuple[int | None, bool]:
     """``(_board_move_mate, _board_move_is_draw)`` for root policy index
     ``action``, cached per root position."""
-    key = (_board_root_key(board) if root_key is None else root_key, int(action))
+    key = (_board_root_key(root) if root_key is None else root_key, int(action))
     facts = _BOARD_FACTS_CACHE.get(key)
     if facts is None:
-        move = index_to_move(int(action), board)
-        facts = (_board_move_mate(board, move), _board_move_is_draw(board, move))
+        facts = (_board_move_mate(root, int(action)), _board_move_is_draw(root, int(action)))
         if len(_BOARD_FACTS_CACHE) >= _BOARD_FACTS_CACHE_MAX:
             _BOARD_FACTS_CACHE.clear()
         _BOARD_FACTS_CACHE[key] = facts
     return facts
 
 
-def _board_line_mate(board: chess.Board, action: int, root_key: object | None = None) -> int | None:
+def _board_line_mate(root: Position, action: int, root_key: object | None = None) -> int | None:
     """`_board_move_mate` for root policy index ``action``."""
-    return _board_line_facts(board, action, root_key)[0]
+    return _board_line_facts(root, action, root_key)[0]
 
 
-def _board_move_mate(board: chess.Board, move: chess.Move) -> int | None:
-    """Exact ``score mate`` for ``move`` from the board alone: 1 when it mates,
-    -1 when the opponent then has a mate in one (the worst value a move can
-    have, and one the opponent can always take), else None. None too when the
-    move makes a draw claimable (50-move counter, threefold): the mover may
-    claim it instead of facing the mate."""
-    after = board.copy(stack=False)
+def _board_move_mate(root: Position, move: int | str) -> int | None:
+    """Exact ``score mate`` for ``move`` (an action id or UCI) from the board
+    alone: 1 when it mates, -1 when the opponent then has a mate in one (the
+    worst value a move can have, and one the opponent can always take), else
+    None. None too when the move makes a draw claimable (50-move counter,
+    threefold): the mover may claim it instead of facing the mate."""
+    after = root.copy()  # the repetition check needs the history
     after.push(move)
     if after.is_checkmate():
         return 1
     if after.halfmove_clock >= 100 or not _has_mate_in_one(after):
         return None
-    full = board.copy()  # the repetition check needs the move stack
-    full.push(move)
-    return None if full.is_repetition(3) else -1
+    return None if after.is_repetition(3) else -1
 
 
-def _board_line_is_draw(board: chess.Board, action: int, root_key: object | None = None) -> bool:
+def _board_line_is_draw(root: Position, action: int, root_key: object | None = None) -> bool:
     """`_board_move_is_draw` for root policy index ``action``."""
-    return _board_line_facts(board, action, root_key)[1]
+    return _board_line_facts(root, action, root_key)[1]
 
 
-def _board_move_is_draw(board: chess.Board, move: chess.Move) -> bool:
+def _board_move_is_draw(root: Position, move: int | str) -> bool:
     """True when ``move`` ends the game drawn on the board: stalemate,
     insufficient material, or the 75-move rule (exact score 0). A draw that is
     merely claimable (threefold, 50-move) is not one: the game goes on."""
-    after = board.copy(stack=False)
+    after = root.copy(history=False)
     after.push(move)
     return (after.is_stalemate() or after.is_insufficient_material()
             or after.is_seventyfive_moves())
@@ -6908,27 +6966,22 @@ def _pv_info_key(
 
 
 
-def _root_move_count(board: chess.Board, allowed_root_indices: set[int] | None) -> int:
+def _root_move_count(root: Position, allowed_root_indices: set[int] | None) -> int:
     """Moves the root may play: the ``searchmoves`` set when given, else legal moves."""
     if allowed_root_indices is not None:
         return len(allowed_root_indices)
-    return board.legal_moves.count()
+    return len(root.legal_actions())
 
 
-def _allowed_root_indices(board: chess.Board, root_moves: tuple[str, ...]) -> set[int] | None:
-    """Convert UCI ``searchmoves`` to legal root policy indices."""
+def _allowed_root_indices(root: Position, root_moves: tuple[str, ...]) -> set[int] | None:
+    """Convert UCI ``searchmoves`` to legal root policy indices: a string that
+    names no legal move as `Position` spells it is dropped (the engine spells
+    a king-takes-rook castle ``e1h1`` as the castle before any route sees the
+    go, #1862)."""
     if not root_moves:
         return None
-    allowed: set[int] = set()
-    for uci in root_moves:
-        try:
-            move = chess.Move.from_uci(str(uci))
-        except ValueError:
-            continue
-        if move not in board.legal_moves:
-            continue
-        allowed.add(int(move_to_index(move, board)))
-    return allowed
+    legal = dict(zip(root.legal_moves(), root.legal_actions(), strict=True))
+    return {legal[str(uci)] for uci in root_moves if str(uci) in legal}
 
 
 # Makes `_try_tb_shortcut`'s compare-and-clear of a failed `_tb_root` atomic
@@ -6974,7 +7027,7 @@ class _TbInflight:
         return True
 
 
-def _tb_root_key(board: chess.Board, allowed_root_indices: set[int] | None,
+def _tb_root_key(root: Position, allowed_root_indices: set[int] | None,
                  include_ponder: bool, tb_epoch: int) -> tuple[Any, ...]:
     """What makes two shortcut calls the same question: the position with its
     history (the threefold and 50-move rules read it), `searchmoves`, ponder,
@@ -6982,7 +7035,7 @@ def _tb_root_key(board: chess.Board, allowed_root_indices: set[int] | None,
     change and every new game). An epoch rather than the option values: it
     covers whatever reaches the table consumers, including an option added
     later, where a list of values would silently miss one."""
-    return (board.fen(), tuple(m.uci() for m in board.move_stack),
+    return (root.fen(), tuple(root.move_history()),
             None if allowed_root_indices is None else frozenset(allowed_root_indices),
             include_ponder, tb_epoch)
 
@@ -7038,18 +7091,18 @@ def _stderr_line_bounded(line: str) -> None:
 
 
 def _tb_shortcut_debug_line(
-    stats: RootProbeStats, board: chess.Board, elapsed_s: float, *, outcome: str, ponder: bool,
+    stats: RootProbeStats, men: int, elapsed_s: float, *, outcome: str, ponder: bool,
     limit_ms: float | None = None,
 ) -> str:
     """The `debug on` line for one search's root shortcut (#1789): outcome
     (answered / none / refused / disabled / error, and for the bounded probe
-    timeout / stopped / skipped_pending / no_time / no_thread), men, wall ms,
-    the probe's limit, then the C entry's times and table look-ups
+    timeout / stopped / skipped_pending / no_time / no_thread), ``men``, wall
+    ms, the probe's limit, then the C entry's times and table look-ups
     (`RootProbeStats`; zeros when the probe did not return in time)."""
     limit = "none" if limit_ms is None else f"{limit_ms:.1f}"
     return (
         f"info string debug: tb_shortcut outcome={outcome} "
-        f"men={chess.popcount(board.occupied)} ms={elapsed_s * 1000.0:.3f} limit_ms={limit} "
+        f"men={men} ms={elapsed_s * 1000.0:.3f} limit_ms={limit} "
         f"root_probes={stats.root_probes} lock_wait_ms={stats.lock_wait_ns / 1e6:.3f} "
         f"c_probe_ms={stats.probe_ns / 1e6:.3f} wdl_lookups={stats.wdl_lookups} "
         f"dtz_lookups={stats.dtz_lookups} major_faults={stats.major_faults} "
@@ -7059,21 +7112,23 @@ def _tb_shortcut_debug_line(
 
 
 def _try_tb_root_bestmove(
-    board: chess.Board, tb_root: RootTablebase, *, include_ponder: bool,
+    board: chess.Board, root: Position, tb_root: RootTablebase, *, include_ponder: bool,
     allowed: frozenset[str] | None = None,
 ) -> SearchResult | None:
     """Return a SearchResult built from the TB's DTZ-optimal move at root,
     or None if the position isn't TB-eligible (or the probe fails).
 
-    The tables come from the C prober (``tb_root``); the move choice is
-    ``tablebase.try_tb_root_move``'s. ``tb_root`` carries UCI
-    ``Syzygy50MoveRule``; the engine builds it and the leaf probe from the same
-    option, so the root shortcut and the leaves of one search follow one rule.
+    ``board`` is ``root`` as `_pychess_board` builds it for the tables (slice
+    8 moves them onto `Position`). The tables come from the C prober
+    (``tb_root``); the move choice is ``tablebase.try_tb_root_move``'s.
+    ``tb_root`` carries UCI ``Syzygy50MoveRule``; the engine builds it and the
+    leaf probe from the same option, so the root shortcut and the leaves of
+    one search follow one rule.
     """
-    root = tb_root.root_move(board, allowed=allowed)
-    if root is None:
+    answer = tb_root.root_move(board, allowed=allowed)
+    if answer is None:
         return None
-    best, wdl_val = root
+    best, wdl_val = answer
 
   # tbhits of the shortcut's answer is the SearchResult's own `tbhits=1`
   # below (the root probe); no tree runs, so no leaf counter is involved.
@@ -7103,11 +7158,11 @@ def _try_tb_root_bestmove(
         tbhits=1,
         # Syzygy has no mate distances; the board gives the exact distance-1
         # cases (being mated next move most of all) at no table cost.
-        score_mate=_board_move_mate(board, best),
+        score_mate=_board_move_mate(root, best.uci()),
     )
 
 
-def _declined_root_reason(board: chess.Board) -> str:
+def _declined_root_reason(root: Position) -> str:
     """Why `CBoard.is_game_over()` refused to expand this root.
 
     Mirrors `cboard_is_game_over` (`_cboard_impl.h`), which returns true for
@@ -7117,25 +7172,25 @@ def _declined_root_reason(board: chess.Board) -> str:
     "threefold repetition" tells an operator the engine is shuffling unsearched,
     which is a different problem from a 50-move counter running out.
 
-    Threefold is reached through the MOVE STACK, so it fires for any position
+    Threefold is reached through the HISTORY, so it fires for any position
     the game actually repeated into — not a rare class in real match play.
     """
-    if board.is_repetition(3):
+    if root.is_repetition(3):
         return "threefold repetition"
-    if board.halfmove_clock >= 100:
-        return f"50-move counter at {board.halfmove_clock}"
-    if board.is_insufficient_material():
+    if root.halfmove_clock >= 100:
+        return f"50-move counter at {root.halfmove_clock}"
+    if root.is_insufficient_material():
         return "insufficient material"
     return "CBoard.is_game_over()"
 
 
-def _mating_material_against_a_bare_king(board: chess.Board) -> bool:
+def _mating_material_against_a_bare_king(root: Position) -> bool:
     """The side to move can still force mate and the opponent has only its king:
     a drawing move then throws the win away, whatever a net value says (the
     #1711 review's Qc7, stalemating a bare king with a queen)."""
-    them = not board.turn
-    return (board.occupied_co[them] == board.kings & board.occupied_co[them]
-            and not board.has_insufficient_material(board.turn))
+    cb = root.cboard()
+    theirs = cb.occ_black if root.turn else cb.occ_white
+    return theirs == cb.kings & theirs and not root.has_insufficient_material(root.turn)
 
 
 def unsearched_mate_in_one(
@@ -7161,7 +7216,7 @@ def unsearched_mate_in_one(
 
 
 def _try_immediate_checkmate(
-    board: chess.Board,
+    root: Position,
     *,
     allowed_root_indices: set[int] | None = None,
 ) -> SearchResult | None:
@@ -7170,17 +7225,19 @@ def _try_immediate_checkmate(
     Gumbel search only expands its top-k root candidates. If the policy puts
     a mate-in-1 outside that set, the tree may never discover it and can even
     prefer a high-prior terminal draw. A legal mate is tactically decisive and
-    cheap to detect directly at the root.
+    cheap to detect directly at the root (`_mate_in_one_action`: of several,
+    the lowest action id -- the same mate the C search's root shortcut and
+    `_unsearched_root_move` pick).
     """
-    mate = immediate_mate_move(board, allowed_root_indices=allowed_root_indices)
-    if mate is None:
+    action = _mate_in_one_action(root, allowed_root_indices)
+    if action is None:
         return None
-    move, _ = mate
+    uci = root.uci(action)
     return SearchResult(
-        bestmove_uci=move.uci(),
+        bestmove_uci=uci,
         ponder_uci=None,
         nodes=1,
-        pv=(move.uci(),),
+        pv=(uci,),
         score_cp=q_to_cp(1.0),
         tbhits=0,
         score_mate=1,
@@ -7232,18 +7289,15 @@ def _reply_at_child(
     return _best_child_action(tree, cid, a, vs)
 
 
-def _uci_pv(root_board: chess.Board, pv_indices: list[int]) -> tuple[str, ...]:
-    b = root_board.copy(stack=False)
+def _uci_pv(root: Position, pv_indices: list[int]) -> tuple[str, ...]:
+    b = root.copy(history=False)
     out: list[str] = []
     for idx in pv_indices:
-        try:
-            mv = index_to_move(int(idx), b)
-        except Exception:
+        uci = _legal_uci(b, int(idx))
+        if uci is None:
             break
-        if mv not in b.legal_moves:
-            break
-        out.append(mv.uci())
-        b.push(mv)
+        out.append(uci)
+        b.push(uci)
     return tuple(out)
 
 
@@ -7302,8 +7356,8 @@ def _every_child_proven(tree: Any, node: int) -> bool:
     return True
 
 
-def _book_answer(tree: Any, node: int, board: chess.Board) -> int | None:
-    """The reply book's move at ``node`` (``board`` is its position): the
+def _book_answer(tree: Any, node: int, position: Position) -> int | None:
+    """The reply book's move at ``node`` (``position`` is its position): the
     most-visited child, except on a node the tree has proven. Proven won: the
     most-visited child proven lost for the opponent (the visit leader can be a
     move searched before the proof, which is not the win). Proven lost: the
@@ -7325,9 +7379,8 @@ def _book_answer(tree: Any, node: int, board: chess.Board) -> int | None:
         # proven-lost nodes are rare and the snapshot runs at most every
         # `_REPLY_BOOK_INTERVAL_S` between chunks.
         for action, _child in ranked:
-            after = board.copy(stack=False)
-            after.push(index_to_move(action, board))
-            if not _has_mate_in_one(after):
+            after = _after(position, action)
+            if after is not None and not _has_mate_in_one(after):
                 return action
     return ranked[0][0]
 
@@ -7354,32 +7407,19 @@ def _most_visited_children(
     return out
 
 
-def _index_to_uci(board: chess.Board, idx: int) -> str:
+def _index_to_uci(root: Position, idx: int) -> str:
     if idx < 0:
   # Fallback: any legal move. Should not happen except on game-ended positions.
-        legal = list(board.legal_moves)
-        return legal[0].uci() if legal else "0000"
-    return index_to_move(int(idx), board).uci()
+        legal = root.legal_moves()
+        return legal[0] if legal else "0000"
+    return root.uci(int(idx))
 
 
-def _uci_to_index(board: chess.Board, uci: str) -> int | None:
+def _uci_to_index(root: Position, uci: str) -> int | None:
     """Root action index of legal move ``uci``; None for "0000" or anything illegal."""
     try:
-        move = chess.Move.from_uci(uci)
-    except ValueError:
+        return root.parse_uci(uci)
+    except (MalformedMoveError, IllegalMoveError, PositionError):
         return None
-    if not move or move not in board.legal_moves:
-        return None
-    return int(move_to_index(move, board))
 
 
-def _board_after(board: chess.Board, idx: int) -> chess.Board | None:
-    b = board.copy(stack=False)
-    try:
-        move = index_to_move(int(idx), board)
-    except Exception:
-        return None
-    if move not in b.legal_moves:
-        return None
-    b.push(move)
-    return b

@@ -12,8 +12,10 @@ from chess_anti_engine.mcts.gumbel import GumbelConfig
 from chess_anti_engine.moves import POLICY_SIZE
 from chess_anti_engine.uci.engine import Engine
 from chess_anti_engine.uci.protocol import CmdGo, CmdPonderHit, CmdPosition, CmdStop, GoArgs
-from chess_anti_engine.uci.search import SearchResult, SearchWorker
+from chess_anti_engine.position import Position
+from chess_anti_engine.uci.search import SearchResult, SearchWorker, _as_position
 from chess_anti_engine.uci.time_manager import Deadline
+from tests.position_as_board import board_of
 
 
 MOVES = ('g1f3', 'g8f6', 'f3g1', 'f6g8') * 2
@@ -42,9 +44,9 @@ class RecordingWorker(SearchWorker):
         self.results: list[SearchResult] = []
         self.returned = threading.Event()
 
-    def run(self, board: chess.Board, **kwargs: Any) -> SearchResult:
-        self.boards.append(board.copy(stack=True))
-        result = super().run(board, **kwargs)
+    def run(self, root: Position | chess.Board, **kwargs: Any) -> SearchResult:
+        self.boards.append(board_of(root))  # the searched `Position`, replayed in python-chess
+        result = super().run(root, **kwargs)
         self.results.append(result)
         self.returned.set()
         return result
@@ -164,9 +166,9 @@ def test_ponder_transition_controls_preserve_history_without_dispatch(
     fallback_boards: list[chess.Board] = []
     original = engine._bestmove_fallback
 
-    def fallback(board: chess.Board, root: Any, moves: tuple[str, ...] = (), **kw) -> tuple[str, str]:
-        fallback_boards.append(board.copy(stack=True))
-        return original(board, root, moves, **kw)
+    def fallback(root: Position, moves: tuple[str, ...] = (), **kw) -> tuple[str, str]:
+        fallback_boards.append(board_of(root))
+        return original(root, moves, **kw)
 
     monkeypatch.setattr(engine, '_bestmove_fallback', fallback)
     try:
@@ -178,7 +180,7 @@ def test_ponder_transition_controls_preserve_history_without_dispatch(
         engine._ponderhit_at = time.monotonic() - (1.0 if reason == 'deadline' else 0.0)
         if reason == 'cancelled':
             engine._cancel_event.set()
-        engine._run_search(SearchLimits(ponder=True, max_nodes=4), engine._search_gen, ponder_board)
+        engine._run_search(SearchLimits(ponder=True, max_nodes=4), engine._search_gen, root=_as_position(ponder_board))
         assert len(worker.boards) == 1
         assert len(fallback_boards) == 1
         assert fallback_boards[0].move_stack == expected.move_stack

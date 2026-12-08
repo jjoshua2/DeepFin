@@ -21,7 +21,8 @@ import chess
 import pytest
 
 import chess_anti_engine.uci.engine as engine_module
-from chess_anti_engine.position import startpos
+from chess_anti_engine.position import Position, startpos
+from tests.position_as_board import board_of
 from chess_anti_engine.uci.engine import Engine, EngineOptions
 from chess_anti_engine.uci.protocol import parse_command
 from chess_anti_engine.uci.search import SearchResult
@@ -81,8 +82,9 @@ def _worker() -> MagicMock:
     return worker
 
 
-def _ok(board: chess.Board, move: str | None = None) -> SearchResult:
-    move = move or next(iter(board.legal_moves)).uci()
+def _ok(root: Position, move: str | None = None) -> SearchResult:
+    # python-chess's first legal move, as before `run` took the `Position`.
+    move = move or next(iter(board_of(root).legal_moves)).uci()
     return SearchResult(move, None, 8, (move,), 0)
 
 
@@ -718,7 +720,7 @@ def test_the_heartbeat_carries_the_threads_own_generation(out) -> None:
     try:
         engine._search_gen = 41
         limits = engine_module.SearchLimits(deadline_ms=1000, fixed_time=True)
-        engine._run_one_phase(limits, is_ponder=False, board=chess.Board(), gen=7)
+        engine._run_one_phase(limits, is_ponder=False, root=startpos(), gen=7)
         assert seen[0][0] == 7
     finally:
         engine.close()
@@ -753,7 +755,7 @@ def _polled(engine, *, since_start: float, deadline_in: float, last_moment_in: f
         gen=gen, check_at=now, deadline_at=now + deadline_in,
         last_moment_at=None if last_moment_in is None else now + last_moment_in,
         budget_ms=None,
-        board=chess.Board(), root=startpos(), searchmoves=(), thread=thread,
+        root=startpos(), searchmoves=(), thread=thread,
         stops=(threading.Event(),), started_at=now - since_start,
     )
     engine._heartbeat = (None if beat_ago is None
@@ -1348,7 +1350,7 @@ def _wake_latency_p99_ms() -> float:
             now = time.monotonic()
             watchdog.arm(engine_module._WatchdogEntry(
                 gen=1, check_at=now + 0.005, deadline_at=now, last_moment_at=None, budget_ms=None,
-                board=chess.Board(), root=startpos(), searchmoves=(), thread=threading.current_thread(),
+                root=startpos(), searchmoves=(), thread=threading.current_thread(),
                 stops=(), started_at=now,
             ))
             deadline = time.monotonic() + 2.0

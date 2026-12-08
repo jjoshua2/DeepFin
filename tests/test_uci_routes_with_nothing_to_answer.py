@@ -31,7 +31,7 @@ import chess_anti_engine.uci.engine as engine_module
 from chess_anti_engine.encoding import input_plane_count
 from chess_anti_engine.mcts.gumbel import GumbelConfig
 from chess_anti_engine.moves import POLICY_SIZE, move_to_index
-from chess_anti_engine.position import from_fen, startpos
+from chess_anti_engine.position import Position, from_fen, startpos
 from chess_anti_engine.uci.engine import Engine
 from chess_anti_engine.uci.protocol import parse_command
 from chess_anti_engine.uci.search import SearchResult, SearchWorker
@@ -87,11 +87,15 @@ class _Recording(SearchWorker):
         )
         self.root_moves: list[tuple[str, ...]] = []
         self.entered = threading.Event()
+        self.returned = threading.Event()  # the first `run` (phase) came back
 
-    def run(self, board: chess.Board, **kwargs: Any) -> SearchResult:
+    def run(self, root: Position | chess.Board, **kwargs: Any) -> SearchResult:
         self.root_moves.append(tuple(kwargs.get("root_moves") or ()))
         self.entered.set()
-        return super().run(board, **kwargs)
+        try:
+            return super().run(root, **kwargs)
+        finally:
+            self.returned.set()
 
 
 def _worker(path: str) -> _Recording:
@@ -151,7 +155,13 @@ def test_a_ponder_whose_phase_returns_at_once_holds_its_answer(out: _Out, path: 
     50-move draw the search declines at once) is not a release: no bestmove
     until ``stop`` -- or, after ``ponderhit``, until the ``infinite`` go's own
     ``stop`` -- and then exactly one, inside the searchmoves and legal for
-    Black in the GUI's position."""
+    Black in the GUI's position.
+
+    The hold is tested on ``gumbel`` and ``rpg`` only, where the phase is
+    asserted to have REALLY returned early (so these cases cannot quietly go
+    vacuous). On ``pucv`` / ``pucv_pool`` that phase does not return early on
+    this position (asserted too): those cases characterise the answer route
+    (one bestmove inside the searchmoves after ``stop``), not the hold."""
     worker = _worker(path)
     engine = Engine(worker)
 
@@ -168,6 +178,10 @@ def test_a_ponder_whose_phase_returns_at_once_holds_its_answer(out: _Out, path: 
         time.sleep(0.3)
         assert thread.is_alive()
         assert bestmoves(n0) == [], out.lines[n0:]
+        if path in ("gumbel", "rpg"):
+            assert worker.returned.is_set(), "the ponder phase must have returned early (the hold under test)"
+        else:  # answer-route characterisation: no early return to hold here
+            assert not worker.returned.is_set(), "the phase returned early: this case now tests the hold"
         if ending == "ponderhit_stop":
             engine.dispatch(parse_command("ponderhit"))
             time.sleep(0.3)

@@ -20,7 +20,6 @@ import ast
 import inspect
 from typing import Any, cast
 
-import chess
 import numpy as np
 
 from chess_anti_engine.mcts.gumbel import (
@@ -28,6 +27,7 @@ from chess_anti_engine.mcts.gumbel import (
     PLAY_SEARCH_VLOSS_WEIGHT,
     GumbelConfig,
 )
+from chess_anti_engine.position import startpos
 from chess_anti_engine.uci import search as search_mod
 from chess_anti_engine.uci.search import SearchWorker
 
@@ -131,7 +131,7 @@ def _capture_chunk_kwargs(monkeypatch: Any, worker: SearchWorker) -> dict[str, A
         return ([None], [0], [0.0], [None], object(), [0])
 
     monkeypatch.setattr(search_mod, "run_gumbel_root_many_c", fake_gumbel)
-    worker._run_gumbel_chunk(4, chess.Board(), None)
+    worker._run_gumbel_chunk(4, startpos(), None)
     assert seen, "the C gumbel entry point was never called"
     return seen
 

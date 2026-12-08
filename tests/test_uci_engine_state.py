@@ -6,9 +6,11 @@ from unittest.mock import MagicMock
 
 import chess
 
+from chess_anti_engine.position import startpos
 from chess_anti_engine.uci.engine import Engine, EngineOptions, emit_handshake
 from chess_anti_engine.uci.protocol import CmdPosition, CmdSetOption
 from chess_anti_engine.uci.search import SearchResult
+from chess_anti_engine.uci.search import _as_position
 from chess_anti_engine.uci.time_manager import SearchLimits
 
 
@@ -18,7 +20,7 @@ def test_run_one_phase_falls_back_to_legal_move_on_search_exception(capsys) -> N
     engine = Engine(worker=worker)
     board = chess.Board()
     limits = SearchLimits(deadline_ms=None, max_nodes=None, searchmoves=())
-    result = engine._run_one_phase(limits, is_ponder=False, board=board)
+    result = engine._run_one_phase(limits, is_ponder=False, root=_as_position(board))
     assert result.bestmove_uci in {m.uci() for m in board.legal_moves}
     assert result.ponder_uci is None
     assert "boom" in capsys.readouterr().out
@@ -30,7 +32,7 @@ def test_run_one_phase_fallback_respects_searchmoves(capsys) -> None:
     engine = Engine(worker=worker)
     board = chess.Board()
     limits = SearchLimits(deadline_ms=None, max_nodes=None, searchmoves=("g1f3",))
-    result = engine._run_one_phase(limits, is_ponder=False, board=board)
+    result = engine._run_one_phase(limits, is_ponder=False, root=_as_position(board))
     assert result.bestmove_uci == "g1f3"
     assert "boom" in capsys.readouterr().out
 
@@ -41,7 +43,7 @@ def test_run_one_phase_fallback_returns_null_when_searchmoves_have_no_legal_move
     engine = Engine(worker=worker)
     board = chess.Board()
     limits = SearchLimits(deadline_ms=None, max_nodes=None, searchmoves=("a1a8",))
-    result = engine._run_one_phase(limits, is_ponder=False, board=board)
+    result = engine._run_one_phase(limits, is_ponder=False, root=_as_position(board))
     assert result.bestmove_uci == "0000"
     assert "boom" in capsys.readouterr().out
 
@@ -75,7 +77,7 @@ def test_run_one_phase_does_not_duplicate_worker_info(capsys) -> None:
     board = chess.Board()
     limits = SearchLimits(deadline_ms=None, max_nodes=None, searchmoves=())
 
-    engine._run_one_phase(limits, is_ponder=False, board=board)
+    engine._run_one_phase(limits, is_ponder=False, root=_as_position(board))
 
     lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith("info ")]
     # The worker's own final set already led with the played move at the
@@ -114,7 +116,7 @@ def test_run_one_phase_refreshes_stale_periodic_node_count(capsys) -> None:
     engine._run_one_phase(
         SearchLimits(deadline_ms=None, max_nodes=8192, searchmoves=()),
         is_ponder=False,
-        board=chess.Board(),
+        root=startpos(),
     )
 
     lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith("info ")]
@@ -156,7 +158,7 @@ def test_run_one_phase_emits_final_info_when_worker_is_silent(capsys) -> None:
     board = chess.Board()
     limits = SearchLimits(deadline_ms=None, max_nodes=None, searchmoves=())
 
-    engine._run_one_phase(limits, is_ponder=False, board=board)
+    engine._run_one_phase(limits, is_ponder=False, root=_as_position(board))
 
     lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith("info ")]
     assert len(lines) == 1
@@ -180,7 +182,7 @@ def test_run_one_phase_disables_terminal_shortcuts_during_ponder() -> None:
     board = chess.Board()
     limits = SearchLimits(deadline_ms=None, max_nodes=None, ponder=True, searchmoves=())
 
-    engine._run_one_phase(limits, is_ponder=True, board=board)
+    engine._run_one_phase(limits, is_ponder=True, root=_as_position(board))
 
     assert worker.run.call_args.kwargs["allow_terminal_shortcuts"] is False
 
@@ -201,7 +203,7 @@ def test_run_one_phase_allows_terminal_shortcuts_for_normal_search() -> None:
     board = chess.Board()
     limits = SearchLimits(deadline_ms=1000, max_nodes=None, searchmoves=())
 
-    engine._run_one_phase(limits, is_ponder=False, board=board)
+    engine._run_one_phase(limits, is_ponder=False, root=_as_position(board))
 
     assert worker.run.call_args.kwargs["allow_terminal_shortcuts"] is True
 
@@ -222,7 +224,7 @@ def test_run_one_phase_disables_terminal_shortcuts_for_open_ended_search() -> No
     board = chess.Board()
     limits = SearchLimits(deadline_ms=None, max_nodes=None, max_depth=None, searchmoves=())
 
-    engine._run_one_phase(limits, is_ponder=False, board=board)
+    engine._run_one_phase(limits, is_ponder=False, root=_as_position(board))
 
     assert limits.is_open_ended()
     assert worker.run.call_args.kwargs["allow_terminal_shortcuts"] is False

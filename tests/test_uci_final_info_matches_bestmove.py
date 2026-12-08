@@ -36,6 +36,7 @@ from chess_anti_engine.uci.search import (
     _multipv_lines,
     _proven_line_mate,
 )
+from chess_anti_engine.uci.search import _as_position
 from tests.test_uci_compliance_p2 import _MATE_IN_2, _go, _Out, _tiny_worker
 from tests.test_uci_degrade_gaps_subprocess import _fault_env, _Session, _tiny_checkpoint
 from tests.test_uci_tb_root_c import _TABLES, needs_tables
@@ -255,12 +256,12 @@ def _expected_line_score(worker: Any, board: chess.Board, move: str) -> tuple[st
     hit = [i for i, a in enumerate(actions.tolist()) if a == idx]
     if not hit or int(visits[hit[0]]) == 0:
         return None
-    mate = _proven_line_mate(tree, root, board, idx)
+    mate = _proven_line_mate(tree, root, _as_position(board), idx)
     if mate is None:
-        mate = _board_line_mate(board, idx)
+        mate = _board_line_mate(_as_position(board), idx)
     if mate is not None:
         return ("mate", mate)
-    if _board_line_is_draw(board, idx):
+    if _board_line_is_draw(_as_position(board), idx):
         return ("cp", 0)
     return ("cp", q_to_cp(0.5 * (float(qs[hit[0]]) + 1.0)))
 
@@ -982,8 +983,8 @@ def test_board_fact_helpers_agree_with_a_brute_force_oracle() -> None:
             idx = int(move_to_index(move, board))
             want_mate = _oracle_move_mate(board, move)
             want_draw = _oracle_move_is_draw(board, move)
-            got_mate = _board_line_mate(board, idx)
-            got_draw = _board_line_is_draw(board, idx)
+            got_mate = _board_line_mate(_as_position(board), idx)
+            got_draw = _board_line_is_draw(_as_position(board), idx)
             assert (got_mate, got_draw) == (want_mate, want_draw), (board.fen(), move.uci())
             after = board.copy()
             after.push(move)

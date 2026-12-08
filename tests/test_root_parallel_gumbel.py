@@ -140,7 +140,7 @@ def _run_search(
     pol, wdl = _root_eval()
     tree = MCTSTree()
     tree.reserve(50_000, 500_000)
-    rid = pool.prepare_root(tree=tree, board=board, pol_logits=pol, wdl_logits=wdl)
+    rid = pool.prepare_root(tree=tree, root=board, pol_logits=pol, wdl_logits=wdl)
     value, action = pool.run(
         target_sims=target_sims, stop_event=threading.Event(),
     )
@@ -562,7 +562,7 @@ def test_stop_mid_phase_returns_promptly_and_pool_survives() -> None:
         tree = MCTSTree()
         tree.reserve(50_000, 500_000)
         rid = pool.prepare_root(
-            tree=tree, board=board, pol_logits=pol, wdl_logits=wdl,
+            tree=tree, root=board, pol_logits=pol, wdl_logits=wdl,
         )
         assert pool._state is not None
         legal = set(np.nonzero(pool._state.pri > 0)[0].astype(int).tolist())
@@ -619,7 +619,7 @@ def test_a_run_never_reallocs_the_arena_under_a_descending_group() -> None:
                                   rng=np.random.default_rng(7))
     try:
         pol, wdl = _root_eval()
-        pool.prepare_root(tree=tree, board=chess.Board(), pol_logits=pol, wdl_logits=wdl)
+        pool.prepare_root(tree=tree, root=chess.Board(), pol_logits=pol, wdl_logits=wdl)
         before = tree.memory_stats()
         seen.clear()  # (prepare_root runs no group evaluation; keep it exact)
         pool.run(target_sims=300, stop_event=threading.Event())
@@ -648,7 +648,7 @@ def test_single_legal_move_finishes_without_search() -> None:
         pol, wdl = _root_eval()
         tree = MCTSTree()
         tree.reserve(10_000, 100_000)
-        pool.prepare_root(tree=tree, board=board, pol_logits=pol, wdl_logits=wdl)
+        pool.prepare_root(tree=tree, root=board, pol_logits=pol, wdl_logits=wdl)
         evals_before = sum(
             ev.calls for ev in pool._evals  # stub evaluators
         )
@@ -710,7 +710,7 @@ def test_prepare_root_honors_terminal_shortcut_gate() -> None:
         tree = MCTSTree()
         tree.reserve(10_000, 100_000)
         pool.prepare_root(
-            tree=tree, board=board, pol_logits=pol, wdl_logits=wdl,
+            tree=tree, root=board, pol_logits=pol, wdl_logits=wdl,
             allow_terminal_shortcuts=True,
         )
         assert pool._state is not None
@@ -719,7 +719,7 @@ def test_prepare_root_honors_terminal_shortcut_gate() -> None:
         tree2 = MCTSTree()
         tree2.reserve(10_000, 100_000)
         pool.prepare_root(
-            tree=tree2, board=board, pol_logits=pol, wdl_logits=wdl,
+            tree=tree2, root=board, pol_logits=pol, wdl_logits=wdl,
             allow_terminal_shortcuts=False,
         )
         assert pool._state is not None
@@ -1219,7 +1219,7 @@ def test_terminal_candidate_respects_stop_event() -> None:
         tree = MCTSTree()
         tree.reserve(50_000, 500_000)
         rid = pool.prepare_root(
-            tree=tree, board=board, pol_logits=pol, wdl_logits=wdl,
+            tree=tree, root=board, pol_logits=pol, wdl_logits=wdl,
         )
         assert pool._state is not None
         # Expand one legal as a pre-marked terminal child so _run_item takes

@@ -193,8 +193,20 @@ class Move(str):
 
 
 class Board:
-    # A minimal starting-position board double: both allowed moves are legal.
-    legal_moves = (Move('d2d4'), Move('e2e4'), Move('g1f3'))
+    # A minimal starting-position `Position` double (the search root since
+    # #1831 slice 7): both allowed moves are legal, as action ids 1-3.
+    _MOVES = ('d2d4', 'e2e4', 'g1f3')
+    def legal_moves(self):
+        return list(self._MOVES)
+    def legal_actions(self):
+        return [1, 2, 3]
+    def is_checkmate(self):
+        return False
+    def cboard(self):
+        return None  # the native boundary below never reads the board it is handed
+    def copy(self, history=True):
+        del history
+        return self
     def fen(self):
         return 'startpos-history-identity'
 
@@ -242,9 +254,8 @@ def search_fixture(rpg=True):
               # `debug on` off: `run` records no chunks (#1787).
               'uci_debug_enabled': lambda: False,
               '_tb_root_key': lambda *_args, **_kwargs: None,
-              # `_root_cboard`'s fallback (no engine root board here): the
-              # native boundary below never reads the board it is handed.
-              'CBoard': SimpleNamespace(from_board=lambda _board: None)}
+              # The root is already the `Position` double.
+              '_as_position': lambda root: root}
     names = ['SearchWorker.run', 'SearchWorker._drop_stale_tb_probe', 'SearchWorker._run_one_chunk', 'SearchWorker._run_gumbel_chunk',
              'SearchWorker._run_gumbel_chunk_inner', 'SearchWorker._chunk_abandon_event',
              'SearchWorker._pre_expand_root_for_pool', 'SearchWorker._chunk_budget',
@@ -325,7 +336,7 @@ def phase_fixture(worker):
     limits = SimpleNamespace(deadline_ms=None, max_nodes=20, max_depth=None, optimum_ms=None,
                              searchmoves=('d2d4', 'e2e4'), is_open_ended=lambda: False, infinite=False,
                              fixed_time=False, mate_moves=None)
-    return lambda: phase(engine, limits, is_ponder=False, board=Board())
+    return lambda: phase(engine, limits, is_ponder=False, root=Board())
 
 
 class TopologyTests(unittest.TestCase):

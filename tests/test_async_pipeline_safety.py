@@ -15,7 +15,9 @@ from chess_anti_engine.async_safety import cleanup_notes
 from chess_anti_engine.encoding._lc0_ext import CBoard
 from chess_anti_engine.mcts._mcts_tree import MCTSTree
 from chess_anti_engine.mcts.puct_vl import PucvChunker
+from chess_anti_engine.position import startpos
 from chess_anti_engine.uci.multi_gpu_pucv_pool import MultiGpuPucvConfig, MultiGpuPucvPool
+from chess_anti_engine.uci.search import _as_position
 
 
 def tree_root(board=None):
@@ -321,7 +323,7 @@ def test_real_rpg_candidate_failure_and_queued_stop(mode):
     pool = RootParallelGumbelPool(RootParallelGumbelConfig(n_groups=1, gather=4, open_vpa=0, min_vpa=0, min_keep=0), GumbelConfig(topk=4, add_noise=False, temperature=0., input_extra_features='v1'), evaluators=[ev])
     try:
         tree, _rid, _cb = tree_root()
-        pool.prepare_root(tree=tree, board=chess.Board(), pol_logits=np.zeros(4672, np.float32), wdl_logits=np.zeros(3, np.float32))
+        pool.prepare_root(tree=tree, root=chess.Board(), pol_logits=np.zeros(4672, np.float32), wdl_logits=np.zeros(3, np.float32))
         st = pool._state
         assert st is not None
         chunker = pool._chunkers[0]
@@ -396,7 +398,7 @@ def test_actual_engine_fallback_then_fresh_go(mode, capsys):
     worker.set_use_pucv(True, gather=4)
     engine = Engine(worker, options=EngineOptions(vl_gather=4, chunk_sims=8))
     try:
-        engine._run_one_phase(SearchLimits(max_nodes=8), is_ponder=False, board=chess.Board())
+        engine._run_one_phase(SearchLimits(max_nodes=8), is_ponder=False, root=startpos())
         assert engine._bestmove_fallback_used == 1
         assert all(e.synced for e in ev.events if e.failure != 'always')
         previous = worker._pucv
@@ -404,7 +406,7 @@ def test_actual_engine_fallback_then_fresh_go(mode, capsys):
         board = chess.Board()
         board.push_uci('g1f3')
         ev.mode = 'none'
-        result = engine._run_one_phase(SearchLimits(max_nodes=8), is_ponder=False, board=board)
+        result = engine._run_one_phase(SearchLimits(max_nodes=8), is_ponder=False, root=_as_position(board))
         assert previous is worker._pucv
         if mode in ('submit_unknown', 'finish_always'):
             assert result.nodes == 0

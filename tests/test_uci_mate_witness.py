@@ -40,6 +40,7 @@ from chess_anti_engine.uci.engine import Engine, EngineOptions
 from chess_anti_engine.uci.protocol import parse_command
 from chess_anti_engine.uci.score import q_to_cp
 from chess_anti_engine.uci.search import SearchWorker, _pv_from_root_action, _uci_pv, _uci_to_index
+from chess_anti_engine.uci.search import _as_position
 from chess_anti_engine.uci.time_manager import Deadline
 from tests.test_uci_compliance_p2 import _Out
 from tests.test_uci_final_info_matches_bestmove import _parse_info, _segments
@@ -195,7 +196,7 @@ def test_root_parallel_go_mate_plays_the_move_that_met_the_bound(out: _Out) -> N
         # Non-vacuous: the longer mate was proven too, and outcome-only final
         # selection (no witness) would have played it.
         unrestricted = worker._build_final_search_result(
-            board=board, total_nodes=0, last_value=1.0, tb_probe=None)
+            root=_as_position(board), total_nodes=0, last_value=1.0, tb_probe=None)
         assert (unrestricted.bestmove_uci, unrestricted.score_mate) == (LONG, 3)
     finally:
         engine.close()
@@ -219,9 +220,9 @@ def test_score_mate_pv_is_the_line_that_delivers_it(out: _Out) -> None:
             tree, root = worker._tree, worker._root_id
             assert tree is not None
             assert root is not None
-            action = _uci_to_index(board, best)
+            action = _uci_to_index(_as_position(board), best)
             assert action is not None
-            visit_pv = _uci_pv(board, _pv_from_root_action(tree, root, action))
+            visit_pv = _uci_pv(_as_position(board), _pv_from_root_action(tree, root, action))
             mate_pv = [_parse_info(ln) for ln in seg if " pv " in ln][-1]["pv"]
             visit_pv_differs += list(visit_pv) != mate_pv
     finally:
@@ -531,13 +532,13 @@ def test_a_hunts_info_lines_lead_with_the_shortest_proven_mate(out: _Out) -> Non
         lines: list[dict[str, Any]] = []
 
         def emit() -> dict[str, Any]:
-            worker._emit_pv_info(lambda **fields: lines.append(fields), board, 1.0, 0, 0,
+            worker._emit_pv_info(lambda **fields: lines.append(fields), _as_position(board), 1.0, 0, 0,
                                  None, allowed_root_indices=None)
             return lines[-1]
 
         before = emit()
         assert (before["pv"][0], before["score_mate"]) == (LONG, 3), before  # non-vacuous
-        worker._start_mate_hunt(board, None, 1)
+        worker._start_mate_hunt(_as_position(board), None, 1)
         led = emit()
         assert (led["pv"][0], led["score_mate"]) == (SHORT, 2), led
     finally:
@@ -553,7 +554,7 @@ def _first_hunt_chunk_then(monkeypatch, action, move: str | None = None) -> list
 
     def wrapped(self, chunk, board, stop, tb_probe, allowed, **kwargs):
         if (allowed is not None and calls[0] == 0
-                and (move is None or _uci_to_index(board, move) in allowed)):
+                and (move is None or _uci_to_index(_as_position(board), move) in allowed)):
             calls[0] += 1
             action(self, board, before=True)
             result = original(self, chunk, board, stop, tb_probe, allowed, **kwargs)
@@ -601,7 +602,7 @@ def test_a_tree_replaced_mid_hunt_ends_the_hunt_cleanly(monkeypatch) -> None:
 
     def replace_tree(worker, board, *, before: bool) -> None:
         if before:
-            worker._reset_tree_keep_root_eval(board)
+            worker._reset_tree_keep_root_eval(_as_position(board))
 
     calls = _first_hunt_chunk_then(monkeypatch, replace_tree)
     supports: list[set[int] | None] = []
@@ -898,7 +899,7 @@ def test_a_carried_mates_final_block_has_every_multipv_line(
     assert (result.bestmove_uci, result.score_mate) == (LONG, 3)
     assert (block[0]["multipv"], block[0]["pv"], block[0]["score_mate"]) == (1, result.pv, 3)
     def board_index(uci: str) -> int:
-        index = _uci_to_index(board, uci)
+        index = _uci_to_index(_as_position(board), uci)
         assert index is not None, uci
         return index
 
@@ -955,18 +956,18 @@ def test_a_carried_mates_other_lines_stay_inside_searchmoves() -> None:
         assert len(by_visits) >= 6  # visited moves outside the subset exist
         assert unvisited
         carried = by_visits[0]
-        carried_uci = next(m.uci() for m in board.legal_moves if _uci_to_index(board, m.uci()) == carried)
+        carried_uci = next(m.uci() for m in board.legal_moves if _uci_to_index(_as_position(board), m.uci()) == carried)
         inside = {by_visits[2], by_visits[4]}
 
         def other_lines(allowed: set[int]) -> list[dict[str, Any]]:
             lines, info_cb = _info_collector()
-            worker._emit_pv_info(info_cb, board, 0.0, 512, 0, None,
+            worker._emit_pv_info(info_cb, _as_position(board), 0.0, 512, 0, None,
                                  allowed_root_indices=allowed, after_line=carried_uci)
             return lines
 
         lines = other_lines({carried, *inside, unvisited[0]})
         assert [f["multipv"] for f in lines] == [2, 3]
-        assert {_uci_to_index(board, f["pv"][0]) for f in lines} == inside
+        assert {_uci_to_index(_as_position(board), f["pv"][0]) for f in lines} == inside
         assert other_lines({carried}) == []
     finally:
         worker.close()
@@ -1204,7 +1205,7 @@ def test_a_proven_mate_survives_a_tree_replaced_before_a_stop(monkeypatch) -> No
 
     def replace_then_stop(worker, board, *, before: bool) -> None:
         if before:
-            worker._reset_tree_keep_root_eval(board)
+            worker._reset_tree_keep_root_eval(_as_position(board))
         else:
             stop_event.set()
 
@@ -1228,7 +1229,7 @@ def test_a_carried_mate_is_replaced_by_a_shorter_fresh_proof(monkeypatch) -> Non
 
     def replace_tree(worker, board, *, before: bool) -> None:
         if before:
-            worker._reset_tree_keep_root_eval(board)
+            worker._reset_tree_keep_root_eval(_as_position(board))
 
     calls = _first_hunt_chunk_then(monkeypatch, replace_tree)
     leads: list[str | None] = []
@@ -1279,7 +1280,7 @@ def test_a_carried_lead_is_released_when_the_fresh_root_proves_a_shorter_mate(
 
     def lose_tree_and_flip_prior(worker, b, *, before: bool) -> None:
         if before:
-            worker._reset_tree_keep_root_eval(b)
+            worker._reset_tree_keep_root_eval(_as_position(b))
             for pol in (seeker._root_pol, worker._root_pol_logits[0]):
                 pol[short], pol[long_] = 8.0, -4.0
 
@@ -1346,19 +1347,19 @@ def test_a_group_proof_no_shorter_than_the_carry_does_not_take_the_answer() -> N
         assert home is not None
         assert worker._root_solved_status() == 1
         carried = _ProvenMate(SHORT, 2, ("f4g3", "h5h6", "e4h4"))
-        hunt = worker._start_mate_hunt(board, None, 2, carried)
-        short = _uci_to_index(board, SHORT)
+        hunt = worker._start_mate_hunt(_as_position(board), None, 2, carried)
+        short = _uci_to_index(_as_position(board), SHORT)
         group = next(g for g in hunt.groups if short in g)
         hunt.current = group
         for _ in range(40):  # search Qg3's group until its root proves the mate
             worker._root_id = hunt.roots.get(group, hunt.home_root)
-            worker._run_gumbel_chunk(64, board, None, set(group))
+            worker._run_gumbel_chunk(64, _as_position(board), None, set(group))
             tree = worker._tree
             assert tree is not None
             hunt.roots[group] = int(worker._root_id)
             if int(tree.get_solved_status(int(worker._root_id))) == 1:
                 break
-        worker._park_mate_hunt(board, hunt)
+        worker._park_mate_hunt(_as_position(board), hunt)
         assert hunt.best_root == home
         assert worker._root_id == home
         assert worker._info_lead_move == SHORT
@@ -1381,16 +1382,16 @@ def test_a_proven_mate_record_keeps_only_a_line_that_delivers_it(monkeypatch) ->
         tree, root = worker._tree, worker._root_id
         assert tree is not None
         assert root is not None
-        action = _uci_to_index(board, LONG)
-        record = search_module._proven_mate_record(tree, root, board, action, 3)
+        action = _uci_to_index(_as_position(board), LONG)
+        record = search_module._proven_mate_record(tree, root, _as_position(board), action, 3)
         assert record is not None
         assert (record.uci, record.mate) == (LONG, 3)
         assert _delivers(board, record.pv, 3), record.pv
-        assert search_module._proven_mate_record(tree, root, board, action, 4) is None
+        assert search_module._proven_mate_record(tree, root, _as_position(board), action, 4) is None
         walked = search_module._mate_line_pv
         monkeypatch.setattr(search_module, "_mate_line_pv",
                             lambda *a, **k: (walked(*a, **k) or [])[:-1])
-        assert search_module._proven_mate_record(tree, root, board, action, 3) is None
+        assert search_module._proven_mate_record(tree, root, _as_position(board), action, 3) is None
     finally:
         worker.close()
 
@@ -1423,7 +1424,7 @@ def test_a_carried_record_that_does_not_replay_here_is_never_played(monkeypatch)
 
     def replace_then_stop(worker, board, *, before: bool) -> None:
         if before:
-            worker._reset_tree_keep_root_eval(board)
+            worker._reset_tree_keep_root_eval(_as_position(board))
         else:
             stop_event.set()
 
@@ -1452,7 +1453,7 @@ def test_a_carried_mate_never_reaches_the_next_go(monkeypatch) -> None:
 
     def replace_then_stop(worker, board, *, before: bool) -> None:
         if before:
-            worker._reset_tree_keep_root_eval(board)
+            worker._reset_tree_keep_root_eval(_as_position(board))
         else:
             stop_event.set()
 
@@ -1484,7 +1485,7 @@ def test_a_carried_mate_is_not_answered_on_a_position_where_it_only_replays(monk
 
     def replace_then_stop(worker, board, *, before: bool) -> None:
         if before:
-            worker._reset_tree_keep_root_eval(board)
+            worker._reset_tree_keep_root_eval(_as_position(board))
         else:
             stop_event.set()
 
@@ -1496,7 +1497,7 @@ def test_a_carried_mate_is_not_answered_on_a_position_where_it_only_replays(monk
         assert (first.bestmove_uci, first.score_mate) == (LONG, 3)  # carried
         with_rook = chess.Board("8/8/8/r6k/4RQ2/2K5/8/8 w - - 0 1")
         # Non-vacuous: the carried line passes the answer-time replay here ...
-        assert _delivers_mate(with_rook, first.pv, 3)
+        assert _delivers_mate(_as_position(with_rook), first.pv, 3)
         after = with_rook.copy()
         after.push_uci(LONG)
         # ... yet it is no forced mate: the rook takes.
@@ -1536,7 +1537,7 @@ def test_a_proven_mate_survives_two_tree_losses_in_one_go(monkeypatch) -> None:
         lose = allowed is not None and hunts[0] not in lost_in
         if lose:
             lost_in.add(hunts[0])
-            self._reset_tree_keep_root_eval(board)
+            self._reset_tree_keep_root_eval(_as_position(board))
         result = original(self, n, board, stop, tb_probe, allowed, **kwargs)
         if lose and hunts[0] == 2:
             stop_event.set()
@@ -1563,10 +1564,10 @@ def test_a_carried_mate_line_must_replay_on_the_root() -> None:
     from chess_anti_engine.uci.search import _delivers_mate
 
     board = chess.Board(TWO_MATES)
-    assert _delivers_mate(board, ("f4g3", "h5h6", "e4h4"), 2)
-    assert not _delivers_mate(board, ("f4g3", "h5h6", "e4h4"), 3)  # wrong distance
-    assert not _delivers_mate(board, ("f4g3", "h5h6", "e4e5"), 2)  # legal, no mate
-    assert not _delivers_mate(board, ("c4c3", "a3a2", "g7g2", "a2b1", "c3b2"), 3)  # other root
+    assert _delivers_mate(_as_position(board), ("f4g3", "h5h6", "e4h4"), 2)
+    assert not _delivers_mate(_as_position(board), ("f4g3", "h5h6", "e4h4"), 3)  # wrong distance
+    assert not _delivers_mate(_as_position(board), ("f4g3", "h5h6", "e4e5"), 2)  # legal, no mate
+    assert not _delivers_mate(_as_position(board), ("c4c3", "a3a2", "g7g2", "a2b1", "c3b2"), 3)  # other root
 
 
 def test_a_hunt_chunk_that_raises_leaves_the_answers_root(monkeypatch) -> None:

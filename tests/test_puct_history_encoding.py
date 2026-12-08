@@ -218,7 +218,7 @@ def test_checkpoint_history_reaches_real_searchworker_puct_callers(mode, case, r
             pol = np.full(4672, -100, np.float32)
             pol[action] = 100
             worker._rpg_pool.prepare_root(
-                tree=tree, board=board, pol_logits=pol, wdl_logits=np.zeros(3, np.float32),
+                tree=tree, root=board, pol_logits=pol, wdl_logits=np.zeros(3, np.float32),
             )
             worker._rpg_pool.run(target_sims=6, stop_event=threading.Event())
         assert evaluator.rows

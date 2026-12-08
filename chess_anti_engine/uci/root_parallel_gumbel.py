@@ -117,10 +117,11 @@ from chess_anti_engine.mcts.puct_vl import _PLANES, PucvChunker
 from chess_anti_engine.mcts.puct_tb import override_leaf_values
 from chess_anti_engine.tablebase import SyzygyProbe
 from chess_anti_engine.mcts.root_tactics import (
-    forced_draw_actions,
+    forced_draw_actions_cboard,
     immediate_terminal_cboard_policy_or_draws,
 )
 from chess_anti_engine.moves import POLICY_SIZE
+from chess_anti_engine.position import Position
 from chess_anti_engine.uci import stall_clock
 from chess_anti_engine.uci import wedge
 from chess_anti_engine.uci.protocol import uci_debug_enabled
@@ -397,11 +398,14 @@ class _SearchState:
     pruned_root_draws: bool = False
 
 
-def root_forced_draw_actions(board: chess.Board, actions: Sequence[int]) -> list[int]:
-    """The root ``actions`` (policy indices) whose move ENDS the game drawn on
-    the board; see ``mcts.root_tactics.forced_draw_actions`` (shared with the
-    classic search's pruned-draw fallback)."""
-    return forced_draw_actions(board, actions)
+def root_forced_draw_actions(root_cb: CBoard, actions: Sequence[int]) -> list[int]:
+    """The root ``actions`` (policy indices, legal on ``root_cb``) whose move
+    ENDS the game drawn on the board, in ``actions`` order; see
+    ``mcts.root_tactics.forced_draw_actions_cboard`` (shared with the
+    search's drawing escape). On the root's native board with its history
+    (#1831 slice 7: the root is a `Position`), whose repetition stack the
+    third-occurrence rule reads."""
+    return forced_draw_actions_cboard(root_cb, actions)
 
 
 class RootParallelGumbelPool:
@@ -666,7 +670,7 @@ class RootParallelGumbelPool:
         self,
         *,
         tree: MCTSTree,
-        board: chess.Board,
+        root: Position | chess.Board,
         pol_logits: np.ndarray,
         wdl_logits: np.ndarray,
         allow_terminal_shortcuts: bool = True,
@@ -674,8 +678,10 @@ class RootParallelGumbelPool:
     ) -> int:
         """Install the search root in ``tree`` and return its node id.
 
-        ``root_cb``: ``board``'s native board with its history, when the caller
-        has one (`SearchWorker._root_cboard`); else built here.
+        ``root``: the search root, the engine's `Position` (#1831 slice 7; a
+        python-chess board from tools and tests). ``root_cb``: its native
+        board with its history, when the caller has one
+        (`SearchWorker._root_cboard`); else built here.
 
         Idempotent for the same (tree, position): repeated ``go`` on one
         position keeps the arenas. Mirrors the classic root init in
@@ -685,13 +691,13 @@ class RootParallelGumbelPool:
         terminal-draw pruning at a winning root. Single-legal-move finish
         is NOT gated (matches classic Gumbel).
         """
-        fen = board.fen()
+        fen = root.fen()
         st = self._state
         if st is not None and st.tree is tree and st.fen == fen:
             return st.root_id
 
         if root_cb is None:
-            root_cb = CBoard.from_board(board)
+            root_cb = root.cboard() if isinstance(root, Position) else CBoard.from_board(root)
         pol_full = _policy_logits_to_full(
             np.asarray(pol_logits, dtype=np.float32)[None, :], cfg=self._gcfg,
         )[0]
@@ -737,7 +743,7 @@ class RootParallelGumbelPool:
                     # option, not a draw the root can force: only a pruned
                     # move that ends the game drawn keeps a draw available.
                     pruned_root_draws = bool(root_forced_draw_actions(
-                        board, legal_idx[~keep].tolist(),
+                        root_cb, legal_idx[~keep].tolist(),
                     ))
                     legal_idx = legal_idx[keep]
             search_legal = legal_idx.astype(np.int64)

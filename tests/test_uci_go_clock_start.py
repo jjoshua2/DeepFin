@@ -15,6 +15,7 @@ import numpy as np
 
 from chess_anti_engine.mcts.gumbel import GumbelConfig
 from chess_anti_engine.moves import POLICY_SIZE
+from chess_anti_engine.position import Position
 from chess_anti_engine.uci.engine import Engine
 from chess_anti_engine.uci.protocol import parse_command
 from chess_anti_engine.uci.search import SearchResult, SearchWorker
@@ -35,10 +36,10 @@ class _ClockWorker(SearchWorker):
         self.elapsed_at_entry: list[int] = []
         self.ran = threading.Event()
 
-    def run(self, board: chess.Board, **kwargs: Any) -> SearchResult:
+    def run(self, root: Position | chess.Board, **kwargs: Any) -> SearchResult:
         self.elapsed_at_entry.append(kwargs["deadline"].elapsed_ms())
         try:
-            return super().run(board, **kwargs)
+            return super().run(root, **kwargs)
         finally:
             self.ran.set()
 

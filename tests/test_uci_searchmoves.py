@@ -10,15 +10,17 @@ import pytest
 from chess_anti_engine.mcts.gumbel import GumbelConfig
 from chess_anti_engine.mcts._mcts_tree import MCTSTree
 from chess_anti_engine.moves import POLICY_SIZE, move_to_index
+from chess_anti_engine.position import Position, startpos
 from chess_anti_engine.uci import search as uci_search
 from chess_anti_engine.uci.search import (
+    _after,
     _allowed_root_indices,
-    _board_after,
     _multipv_lines,
     pool_root_support_corruption_count,
     pool_root_support_rebuild_count,
     SearchWorker,
 )
+from chess_anti_engine.uci.search import _as_position
 from chess_anti_engine.uci.time_manager import Deadline
 
 
@@ -39,7 +41,7 @@ class _NeutralEvaluator:
 def test_allowed_root_indices_ignores_invalid_searchmoves() -> None:
     board = chess.Board()
 
-    allowed = _allowed_root_indices(board, ("e2e4", "notamove", "e7e5"))
+    allowed = _allowed_root_indices(_as_position(board), ("e2e4", "notamove", "e7e5"))
 
     assert allowed == {int(move_to_index(chess.Move.from_uci("e2e4"), board))}
 
@@ -64,8 +66,8 @@ def test_best_move_is_restricted_to_searchmoves() -> None:
     worker = SearchWorker(MagicMock(), device="cpu")
     worker._tree, worker._root_id = tree, root
     try:
-        assert worker._played_root_action(board, {e2e4}) == e2e4
-        assert worker._played_root_action(board, None) == d2d4
+        assert worker._played_root_action(_as_position(board), {e2e4}) == e2e4
+        assert worker._played_root_action(_as_position(board), None) == d2d4
     finally:
         worker.close()
 
@@ -123,7 +125,7 @@ def test_unrestricted_pool_rebuilds_a_root_left_narrowed_by_searchmoves(
     else:
         worker._pucv_pool = MagicMock()
 
-    worker._pre_expand_root_for_pool(board, allowed_root_indices=None)
+    worker._pre_expand_root_for_pool(_as_position(board), allowed_root_indices=None)
 
     assert worker._tree is not None
     assert worker._root_id is not None
@@ -167,7 +169,7 @@ def test_pool_prep_keeps_an_already_full_root(pool_path: str) -> None:
     else:
         worker._pucv_pool = MagicMock()
 
-    worker._pre_expand_root_for_pool(board, allowed_root_indices=None)
+    worker._pre_expand_root_for_pool(_as_position(board), allowed_root_indices=None)
 
     assert worker._tree is tree
     assert worker._root_id == root
@@ -269,7 +271,7 @@ def test_pool_root_carrying_a_nonlegal_action_is_counted_as_corruption() -> None
     rebuilds_before = pool_root_support_rebuild_count()
     corruptions_before = pool_root_support_corruption_count()
 
-    worker._pre_expand_root_for_pool(board, allowed_root_indices=None)
+    worker._pre_expand_root_for_pool(_as_position(board), allowed_root_indices=None)
 
     assert worker._tree is not tree
     assert worker._tree is not None
@@ -336,7 +338,7 @@ def test_reused_root_info_is_restricted_to_searchmoves() -> None:
         seen.append(kwargs["pv"])
 
     pv_indices, _, _ = worker._maybe_emit_pv_info(
-        board=board,
+        root=_as_position(board),
         deadline=Deadline(None),
         last_value=0.0,
         total_nodes=1,
@@ -376,7 +378,7 @@ def test_result_ponder_failure_does_not_poison_bestmove(
     calls = 0
     original = uci_search._index_to_uci
 
-    def _raising(b: chess.Board, idx: int) -> str:
+    def _raising(b: Position, idx: int) -> str | None:
         nonlocal calls
         calls += 1
         if calls > 1:
@@ -386,7 +388,7 @@ def test_result_ponder_failure_does_not_poison_bestmove(
     monkeypatch.setattr(uci_search, "_index_to_uci", _raising)
 
     result = worker._build_final_search_result(
-        board=board,
+        root=_as_position(board),
         total_nodes=1,
         last_value=0.0,
         tb_probe=None,
@@ -397,17 +399,22 @@ def test_result_ponder_failure_does_not_poison_bestmove(
     assert result.ponder_uci is None
 
 
-def test_board_after_returns_none_when_bestmove_index_cannot_be_pushed(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    board = chess.Board()
-
-    def _bad_index_to_move(*_args: object, **_kwargs: object) -> chess.Move:
-        raise ValueError("bad policy index")
-
-    monkeypatch.setattr(uci_search, "index_to_move", _bad_index_to_move)
-
-    assert _board_after(board, 0) is None
+def test_after_returns_none_when_a_move_cannot_be_pushed() -> None:
+    """`_after` (the ponder move's position, slice 7): None for an action or
+    string that is not a legal move there, never a raise."""
+    root = startpos()
+    root.push("e2e4")
+    root.push("e7e5")
+    assert _after(root, 0) is None  # a1a2: blocked by the a2 pawn
+    assert _after(root, -1) is None
+    assert _after(root, "e2e5") is None
+    after = _after(root, "g1f3")
+    assert after is not None
+    assert after.move_history() == ["g1f3"]  # no earlier history unless asked
+    kept = _after(root, root.parse_uci("g1f3"), history=True)
+    assert kept is not None
+    assert kept.move_history() == ["e2e4", "e7e5", "g1f3"]
+    assert root.move_history() == ["e2e4", "e7e5"]  # the caller's position is untouched
 
 
 def test_ponder_is_not_computed_when_not_requested(
@@ -435,7 +442,7 @@ def test_ponder_is_not_computed_when_not_requested(
     )
 
     result = worker._build_final_search_result(
-        board=board,
+        root=_as_position(board),
         total_nodes=1,
         last_value=0.0,
         tb_probe=None,
@@ -490,7 +497,7 @@ def test_ponder_aligns_with_gumbel_bestmove_not_most_visited_root() -> None:
     worker._last_gumbel_action_idx = e2e4  # Gumbel survivor, NOT most visited
 
     result = worker._build_final_search_result(
-        board=board,
+        root=_as_position(board),
         total_nodes=1,
         last_value=0.0,
         tb_probe=None,
@@ -535,7 +542,7 @@ def test_sampled_multi_ply_mate_pv_does_not_emit_proven_mate_score() -> None:
     worker._last_gumbel_action_idx = g2g4
 
     result = worker._build_final_search_result(
-        board=board, total_nodes=2, last_value=0.0, tb_probe=None,
+        root=_as_position(board), total_nodes=2, last_value=0.0, tb_probe=None,
     )
 
     assert result.bestmove_uci == "g2g4"

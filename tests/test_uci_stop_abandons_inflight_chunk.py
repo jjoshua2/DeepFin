@@ -28,6 +28,7 @@ from chess_anti_engine.mcts.gumbel_c import run_gumbel_root_many_c
 from chess_anti_engine.mcts.gumbel import _completed_q_transform
 from chess_anti_engine.moves import index_to_move, move_to_index
 from chess_anti_engine.uci.search import SearchWorker
+from chess_anti_engine.uci.search import _as_position
 from chess_anti_engine.uci.time_manager import Deadline
 from tests.test_uci_info_line_protocol import _SpreadEvaluator
 
@@ -100,7 +101,7 @@ def _abandon_after(worker: SearchWorker, ev: _CountingEvaluator, board: chess.Bo
     stop = threading.Event()
     ev.calls, ev.after, ev.event = 0, _ROOT_EVAL_CALLS + batches, stop
     before = worker._root_visit_snapshot()
-    worker._run_gumbel_chunk(chunk, board, None, None, abandon_event=stop)
+    worker._run_gumbel_chunk(chunk, _as_position(board), None, None, abandon_event=stop)
     ev.after = ev.event = None
     return worker._root_visits_added(before), ev.calls == _ROOT_EVAL_CALLS + batches
 
@@ -109,7 +110,7 @@ def _batches_in_a_full_chunk(chunk: int) -> int:
     ev = _CountingEvaluator()
     w = _worker(ev, chunk=chunk)
     try:
-        w._run_gumbel_chunk(chunk, chess.Board(FEN), None, None)
+        w._run_gumbel_chunk(chunk, _as_position(chess.Board(FEN)), None, None)
         return ev.calls - _ROOT_EVAL_CALLS
     finally:
         w.close()
@@ -143,14 +144,14 @@ def test_abandoning_at_every_batch_boundary_leaves_a_consistent_reusable_tree() 
                 tree.continue_gumbel_sims(np.zeros((1, 4672), np.float32),
                                           np.zeros((1, 3), np.float32))
             # (b) continue on the reused tree, then compare with a control.
-            w._run_gumbel_chunk(chunk, board, None, None)
+            w._run_gumbel_chunk(chunk, _as_position(board), None, None)
             assert _assert_tree_consistent(tree, root) == completed + chunk
             got = dict(_children(tree, root))
             ev2 = _CountingEvaluator()
             ctl = _worker(ev2, chunk=chunk)
             try:
-                ctl._run_gumbel_chunk(completed, board, None, None)
-                ctl._run_gumbel_chunk(chunk, board, None, None)
+                ctl._run_gumbel_chunk(completed, _as_position(board), None, None)
+                ctl._run_gumbel_chunk(chunk, _as_position(board), None, None)
                 assert ctl._tree is not None
                 assert ctl._root_id is not None
                 want = dict(_children(ctl._tree, ctl._root_id))
@@ -274,7 +275,7 @@ def test_an_abandon_keeps_exactly_the_completed_backups() -> None:
         ab = _worker(ab_ev, chunk=256)
         ab._tree = MCTSTree()
         try:
-            ctl._run_gumbel_chunk(256, board, None, None)
+            ctl._run_gumbel_chunk(256, _as_position(board), None, None)
             _abandon_after(ab, ab_ev, board, k, 256)
             assert ab._root_id == 0
             a, n, q = ab._tree.get_children_q(0, 0.0)
@@ -314,10 +315,10 @@ def test_abandon_then_continue_has_no_systematic_value_bias_against_a_clean_cont
         try:
             completed, fired = _abandon_after(w, ev, board, k, chunk)
             assert fired, (seed, k)
-            ctl._run_gumbel_chunk(completed, board, None, None)
+            ctl._run_gumbel_chunk(completed, _as_position(board), None, None)
             gap_before.append(_top_share(w) - _top_share(ctl))
-            got = w._run_gumbel_chunk(chunk, board, None, None)
-            want = ctl._run_gumbel_chunk(chunk, board, None, None)
+            got = w._run_gumbel_chunk(chunk, _as_position(board), None, None)
+            want = ctl._run_gumbel_chunk(chunk, _as_position(board), None, None)
             gap_after.append(_top_share(w) - _top_share(ctl))
         finally:
             w.close()
@@ -368,7 +369,7 @@ def test_a_hook_that_never_fires_changes_nothing_node_for_node(repetition_draw: 
         w = _worker(ev, chunk=512, repetition_draw=repetition_draw)
         try:
             for _ in range(3):
-                w._run_gumbel_chunk(512, board, None, None, abandon_event=handle)
+                w._run_gumbel_chunk(512, _as_position(board), None, None, abandon_event=handle)
             assert w._tree is not None
             assert w._root_id is not None
             actions, visits, qs = w._tree.get_children_q(w._root_id, 0.0)

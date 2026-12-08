@@ -17,6 +17,7 @@ from typing import cast
 import chess
 import pytest
 
+from chess_anti_engine.position import Position
 from chess_anti_engine.uci.engine import Engine
 from chess_anti_engine.uci.protocol import (
     CmdGo,
@@ -58,7 +59,7 @@ class _ImmediateWorker:
 
     def run(
         self,
-        board: chess.Board,
+        board: Position,
         *,
         stop_event: threading.Event,
         deadline: Deadline,
@@ -77,7 +78,6 @@ class _ImmediateWorker:
         final_info: bool = True,
         chunk_ms_cap: float | None = None,
         info_lead_move: str | None = None,
-        root_cboard: object = None,
     ) -> SearchResult:
         del (
             stop_event,
@@ -96,9 +96,8 @@ class _ImmediateWorker:
             final_info,
             chunk_ms_cap,
             info_lead_move,
-            root_cboard,
         )
-        move = next(iter(board.legal_moves)).uci()
+        move = board.legal_moves()[0]
         self.turns.append(board.turn)
         self.moves.append(move)
         self.deadline_finite.append(deadline.remaining_ms() is not None)
@@ -122,7 +121,7 @@ class _BlockingWorker(_ImmediateWorker):
 
     def run(
         self,
-        board: chess.Board,
+        board: Position,
         *,
         stop_event: threading.Event,
         deadline: Deadline,
@@ -141,7 +140,6 @@ class _BlockingWorker(_ImmediateWorker):
         final_info: bool = True,
         chunk_ms_cap: float | None = None,
         info_lead_move: str | None = None,
-        root_cboard: object = None,
     ) -> SearchResult:
         self._calls += 1
         if self._calls == 1:
@@ -167,7 +165,6 @@ class _BlockingWorker(_ImmediateWorker):
             final_info=final_info,
             chunk_ms_cap=chunk_ms_cap,
             info_lead_move=info_lead_move,
-            root_cboard=root_cboard,
         )
 
 
@@ -180,7 +177,7 @@ class _FaultThenRun(_ImmediateWorker):
 
     def run(
         self,
-        board: chess.Board,
+        board: Position,
         *,
         stop_event: threading.Event,
         deadline: Deadline,
@@ -199,7 +196,6 @@ class _FaultThenRun(_ImmediateWorker):
         final_info: bool = True,
         chunk_ms_cap: float | None = None,
         info_lead_move: str | None = None,
-        root_cboard: object = None,
     ) -> SearchResult:
         self._calls += 1
         if self._calls == 1:
@@ -225,7 +221,6 @@ class _FaultThenRun(_ImmediateWorker):
             final_info=final_info,
             chunk_ms_cap=chunk_ms_cap,
             info_lead_move=info_lead_move,
-            root_cboard=root_cboard,
         )
 
 
@@ -239,7 +234,7 @@ class _DeclineThenRun(_ImmediateWorker):
 
     def run(
         self,
-        board: chess.Board,
+        board: Position,
         *,
         stop_event: threading.Event,
         deadline: Deadline,
@@ -258,7 +253,6 @@ class _DeclineThenRun(_ImmediateWorker):
         final_info: bool = True,
         chunk_ms_cap: float | None = None,
         info_lead_move: str | None = None,
-        root_cboard: object = None,
     ) -> SearchResult:
         self._calls += 1
         result = super().run(
@@ -280,7 +274,6 @@ class _DeclineThenRun(_ImmediateWorker):
             final_info=final_info,
             chunk_ms_cap=chunk_ms_cap,
             info_lead_move=info_lead_move,
-            root_cboard=root_cboard,
         )
 
         if self._calls == 1 or self.decline_main:
@@ -443,7 +436,7 @@ def test_pool_fault_during_ponder_holds_until_ponderhit(
     assert len(diagnostics) == 1
     assert "phase=ponder" in diagnostics[0]
     assert "move=b8c6" in diagnostics[0]  # `Position`'s first legal (#1831 slice 6)
-    assert worker.moves[0] == "g1h3"
+    assert worker.moves[0] == "b1c3"  # the double answers `Position`'s first legal (#1831 slice 7)
 
 
 def test_stop_after_pool_fault_emits_one_fallback_for_the_gui_position(
@@ -489,7 +482,7 @@ def test_non_ponder_search_still_publishes_immediately(
 # raw prior -- so it is not a prior-only root (count 0) and is a White move.
 @pytest.mark.parametrize(
     ("stop", "decline_main", "expected_count", "expected_move"),
-    [(False, False, 0, "g1h3"), (True, False, 0, None), (False, True, 1, "g1h3")],
+    [(False, False, 0, "b1c3"), (True, False, 0, None), (False, True, 1, "b1c3")],
     ids=["ponderhit-searched", "stop-prior", "ponderhit-main-prior"],
 )
 def test_prior_only_counter_counts_only_the_published_result(
@@ -533,7 +526,7 @@ def test_main_declined_root_is_counted_when_published(monkeypatch: pytest.Monkey
     assert thread is not None
     thread.join(timeout=2.0)
     assert not thread.is_alive()
-    assert _bestmoves(lines) == ["bestmove g1h3"]
+    assert _bestmoves(lines) == ["bestmove b1c3"]  # the double: `Position`'s first legal
     assert engine.prior_only_roots == 1
     assert engine.bestmove_fallback_used == 0
     assert len([line for line in lines if "prior_only_root=" in line]) == 1

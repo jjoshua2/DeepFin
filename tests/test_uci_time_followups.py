@@ -102,10 +102,10 @@ def test_the_at_once_answer_uses_that_bound_for_its_eval(out, monkeypatch) -> No
     due: list[float] = []
     real = engine._clock_exhausted_move
 
-    def spy(board, root, searchmoves, answer_by_ms, go_received_at, **kw):
+    def spy(root, searchmoves, answer_by_ms, go_received_at, **kw):
         due.append(answer_by_ms)
         assert kw == {"min_eval_s": 0.0}  # a binding clock gets no movetime floor
-        return real(board, root, searchmoves, answer_by_ms, go_received_at, **kw)
+        return real(root, searchmoves, answer_by_ms, go_received_at, **kw)
 
     monkeypatch.setattr(engine, "_clock_exhausted_move", spy)
     try:
@@ -993,7 +993,7 @@ def test_an_at_once_eval_may_use_the_whole_deadline_not_only_its_share(
         engine.close()
 
 
-_MATE_IN_ONE = "7k/6pp/8/8/8/8/8/R5K1 w - - 0 1"  # first legal g1h2; Ra8# on the board
+_MATE_IN_ONE = "7k/6pp/8/8/8/8/8/R5K1 w - - 0 1"  # first legal a1a2 (`Position` order); Ra8# on the board
 _QUEEN_ATTACKED = "r5k1/8/8/8/8/8/8/Q6K w - - 0 1"  # first legal a1a2 (`Position` order) is not the net's a1a8
 _NET_EVAL_S = 0.015  # a net slower than the clock share, inside the movetime floor
 

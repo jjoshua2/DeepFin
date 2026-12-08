@@ -28,10 +28,12 @@ import chess
 import pytest
 
 import chess_anti_engine.uci.engine as engine_module
+from chess_anti_engine.moves import index_to_move
 from chess_anti_engine.uci import search as search_module
 from chess_anti_engine.uci.engine import Engine, EngineOptions, _on_short_lived_thread
 from chess_anti_engine.uci.protocol import GoArgs, parse_command
 from chess_anti_engine.uci.search import (
+    _as_position,
     _CHUNK_OVERRUN_MIN_SAMPLES,
     _DEFAULT_CHUNK_OVERRUN,
     _MIN_TIME_CAPPED_CHUNK,
@@ -46,6 +48,7 @@ from chess_anti_engine.uci.time_manager import (
     unmeasured_min_chunk_ms,
 )
 from chess_anti_engine.position import from_fen
+from tests.position_as_board import board_of
 
 # -- F3: the clock caps the deadline ------------------------------------------
 
@@ -366,13 +369,13 @@ def test_the_reply_book_names_a_searched_answer_two_plies_on(monkeypatch) -> Non
         ours = search_module._most_visited_children(tree, rid, 1, None)
         (action, node), = ours
         after = board.copy(stack=False)
-        after.push(search_module.index_to_move(action, board))
+        after.push(index_to_move(action, board))
         (reply, reply_node), = search_module._most_visited_children(tree, node, 1, None)
         pos = after.copy(stack=False)
-        pos.push(search_module.index_to_move(reply, after))
+        pos.push(index_to_move(reply, after))
         answer = search_module._most_visited_children(tree, reply_node, 1, None)
         assert answer, "the 512-sim tree should visit two plies deep"
-        expected = search_module.index_to_move(answer[0][0], pos).uci()
+        expected = index_to_move(answer[0][0], pos).uci()
         assert worker.reply_book_bestmove(pos) == expected
         assert chess.Move.from_uci(expected) in pos.legal_moves
         # searchmoves are honoured; an unknown position has no entry.
@@ -517,7 +520,7 @@ def test_a_parked_worker_answers_from_the_previous_trees_choice(out) -> None:
     def stuck_run(board, **_kw):
         entered.set()
         assert release.wait(20)
-        move = next(iter(board.legal_moves)).uci()
+        move = next(iter(board_of(board).legal_moves)).uci()
         return SearchResult(move, None, 8, (move,), 0)
 
     worker = _mock_worker()
@@ -741,7 +744,7 @@ def test_the_tree_answer_needs_its_own_root_enough_visits_and_breaks_ties_by_q()
     lo, hi = sorted((a, b))
     # Tie on visits: the higher Q wins even with the higher action id.
     w = _tree_worker(board, _FakeTree([lo, hi], [20, 20], [0.1, 0.3]))
-    hi_uci = search_module.index_to_move(hi, board).uci()
+    hi_uci = index_to_move(hi, board).uci()
     assert w.tree_root_bestmove(board) == hi_uci
     # Fewer visits than the minimum: not trusted.
     w = _tree_worker(board, _FakeTree([lo, hi], [3, 2], [0.0, 0.0]))
@@ -910,13 +913,13 @@ def test_the_trees_own_choice_for_this_position_beats_the_prior(monkeypatch) -> 
         tree_best = worker.tree_root_bestmove(board)
         assert tree_best is not None
         prior = next(m.uci() for m in board.legal_moves if m.uci() != tree_best)
-        worker.root_policy_bestmove = lambda board, *, searchmoves=(): prior  # type: ignore[method-assign]
-        assert engine._bestmove_fallback(board, from_fen(board.fen()), (), allow_fresh_eval=False) == (tree_best, "prev_tree")
+        worker.root_policy_bestmove = lambda root, *, searchmoves=(): prior  # type: ignore[method-assign]
+        assert engine._bestmove_fallback(_as_position(board), (), allow_fresh_eval=False) == (tree_best, "prev_tree")
         other = chess.Board()
         other.push_uci("a2a3")  # not the snapshot's root
         other_prior = next(iter(other.legal_moves)).uci()
-        worker.root_policy_bestmove = lambda board, *, searchmoves=(): other_prior  # type: ignore[method-assign]
-        assert engine._bestmove_fallback(other, from_fen(other.fen()), (), allow_fresh_eval=False) == (other_prior, "root_policy")
+        worker.root_policy_bestmove = lambda root, *, searchmoves=(): other_prior  # type: ignore[method-assign]
+        assert engine._bestmove_fallback(_as_position(other), (), allow_fresh_eval=False) == (other_prior, "root_policy")
     finally:
         engine.close()
         worker.close()
@@ -942,7 +945,7 @@ def _hung(head: str, release: threading.Event):
     def run(board, **kw):
         _pv_line(kw, head)
         release.wait(10)
-        mv = next(iter(board.legal_moves)).uci()
+        mv = next(iter(board_of(board).legal_moves)).uci()
         return SearchResult(mv, None, 8, (mv,), 0)
     return run
 

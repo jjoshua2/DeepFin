@@ -38,6 +38,7 @@ from chess_anti_engine.uci.time_manager import Deadline
 from tests.test_uci_info_line_protocol import _SpreadEvaluator
 from tests.test_uci_time_followups import _TimedOut
 from tests.test_uci_time_forfeits import _mock_worker
+from tests.position_as_board import board_of
 
 PREFIX = "info string debug: chunks "
 
@@ -260,7 +261,7 @@ def _blocking_worker(lines: list[str], stop_ats: list[float | None]) -> Any:
 
     def run(board: chess.Board, *, stop_event: threading.Event, **_kw: Any) -> SearchResult:
         stop_event.wait(10)
-        move = next(iter(board.legal_moves)).uci()
+        move = next(iter(board_of(board).legal_moves)).uci()
         return SearchResult(move, None, 8, (move,), 0)
 
     def take(*, stop_at: float | None) -> str:
@@ -538,7 +539,7 @@ def test_a_long_silenced_line_keeps_its_late_marker_at_the_front(
 
     def run(board: chess.Board, **_kw: Any) -> SearchResult:
         time.sleep(0.6)  # well past `go movetime 150`'s budget: the watchdog answers
-        move = next(iter(board.legal_moves)).uci()
+        move = next(iter(board_of(board).legal_moves)).uci()
         return SearchResult(move, None, 8, (move,), 0)
 
     worker.run.side_effect = run

@@ -33,6 +33,7 @@ from chess_anti_engine.uci.root_parallel_gumbel import (
     _WorkItem,
 )
 from chess_anti_engine.uci.search import PoolSearchCounts, SearchWorker
+from chess_anti_engine.uci.search import _as_position
 
 
 class Event:
@@ -500,7 +501,7 @@ def test_search_dispatch_passes_the_live_probe_to_each_route(route, monkeypatch)
     )
     probe, _ = probe_for(monkeypatch, 2)
     worker._tb_probe = probe
-    worker._run_one_chunk(1, board, threading.Event(), probe, None, True)
+    worker._run_one_chunk(1, _as_position(board), threading.Event(), probe, None, True)
     assert observed == [probe]
     assert worker.leaf_tb_inactive_mode() is None
 

@@ -1139,7 +1139,7 @@ def _value_is_proven_draw(tree: MCTSTree | None, rid: int, action: int | None, v
 @overload
 def run_gumbel_root_many_c(
     model: torch.nn.Module | None,
-    boards: list[chess.Board],
+    boards: list[chess.Board] | None,
     *,
     device: str,
     rng: np.random.Generator,
@@ -1174,7 +1174,7 @@ def run_gumbel_root_many_c(
 @overload
 def run_gumbel_root_many_c(
     model: torch.nn.Module | None,
-    boards: list[chess.Board],
+    boards: list[chess.Board] | None,
     *,
     device: str,
     rng: np.random.Generator,
@@ -1208,7 +1208,7 @@ def run_gumbel_root_many_c(
 
 def run_gumbel_root_many_c(
     model: torch.nn.Module | None,
-    boards: list[chess.Board],
+    boards: list[chess.Board] | None,
     *,
     device: str,
     rng: np.random.Generator,
@@ -1239,6 +1239,10 @@ def run_gumbel_root_many_c(
     return_diagnostics: bool = False,
 ) -> GumbelManyCResult | GumbelManyCDiagnosticsResult:
     """Gumbel root search with MCTSTree C tree + CBoard.
+
+    ``boards`` may be None when ``cboards`` gives the roots: the C path reads
+    only the native boards (the UCI search, whose root is a `Position`, hands
+    its ``cboard()``; #1831 slice 7).
 
     Same API as ``run_gumbel_root_many`` -- drop-in replacement, plus C-path
     controls the Python reference has no equivalent for:
@@ -1399,7 +1403,9 @@ def run_gumbel_root_many_c(
     _n_gpu_positions = 0
     _t_func_start = _time.perf_counter()
 
-    n_boards = len(boards)
+    if boards is None and cboards is None:
+        raise ValueError("run_gumbel_root_many_c needs boards or cboards")
+    n_boards = len(boards) if boards is not None else len(cboards or ())
     if per_game_rng is not None and len(per_game_rng) != n_boards:
         raise ValueError(f"per_game_rng has {len(per_game_rng)} generators for {n_boards} boards")
     if per_game_root_full_width is not None and len(per_game_root_full_width) != n_boards:
@@ -1439,7 +1445,7 @@ def run_gumbel_root_many_c(
         eval_impl = LocalModelEvaluator(model, device=device)
 
   # -- 1. Batch root evaluation ------------------------------------------
-    root_cboards = cboards if cboards is not None else [CBoard.from_board(b) for b in boards]
+    root_cboards = cboards if cboards is not None else [CBoard.from_board(b) for b in boards or ()]
 
     _has_async = hasattr(eval_impl, 'evaluate_encoded_async')
     _has_legal_bf16 = (

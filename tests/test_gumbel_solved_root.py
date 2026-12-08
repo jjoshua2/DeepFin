@@ -12,6 +12,7 @@ from chess_anti_engine.mcts._mcts_tree import MCTSTree
 from chess_anti_engine.mcts.gumbel import GumbelConfig
 from chess_anti_engine.mcts.gumbel_c import run_gumbel_root_many_c
 from chess_anti_engine.moves.encode import move_to_index
+from chess_anti_engine.uci.search import _as_position
 
 
 class _NoEvaluation:
@@ -460,7 +461,7 @@ def test_uci_native_exhaustion_avoids_known_blunder_and_reports_uncertainty(monk
     engine = Engine(worker=worker)
     result = engine._run_one_phase(
         SearchLimits(deadline_ms=None, max_nodes=1, searchmoves=()),
-        is_ponder=False, board=board,
+        is_ponder=False, root=_as_position(board),
     )
     assert result.bestmove_uci != "d1d4"
     assert result.bestmove_uci in {m.uci() for m in board.legal_moves}
@@ -482,7 +483,9 @@ def _carrier_engine(board, tree, root, probe):
         _NeutralEvaluator(bad), device="cpu",
         gumbel_cfg=GumbelConfig(simulations=1, topk=1, temperature=0.0, add_noise=False),
         chunk_sims=1, )
-    worker._tree, worker._root_id, worker._tree_fen = tree, root, board.fen()
+    # The search root is the replayed `Position` (#1831 slice 7): its FEN's
+    # move number counts the replayed move, unlike the board's forced 1.
+    worker._tree, worker._root_id, worker._tree_fen = tree, root, _as_position(board).fen()
     worker._root_pol_logits = np.zeros((1, 4672), np.float32)
     worker._root_pol_logits[0, bad] = 20.0
     worker._root_wdl_logits = np.zeros((1, 3), np.float32)
@@ -526,7 +529,7 @@ def test_small_chunks_use_remaining_go_budget_but_honor_depth(limit, capsys):
         SearchLimits(deadline_ms=None, max_nodes=2 if limit == "nodes" else None,
                      max_depth=1 if limit == "depth" else None,
                      searchmoves=tuple(m.uci() for m in board.legal_moves)),
-        is_ponder=False, board=board,
+        is_ponder=False, root=_as_position(board),
     )
     assert result.bestmove_uci != "d1d4"
     if limit == "nodes":
@@ -551,7 +554,7 @@ def test_witness_check_allowance_is_shared_across_go_chunks(capsys):
     result = engine._run_one_phase(
         SearchLimits(deadline_ms=None, max_nodes=3,
                      searchmoves=tuple(m.uci() for m in board.legal_moves)),
-        is_ponder=False, board=board,
+        is_ponder=False, root=_as_position(board),
     )
     assert probe.native == 3
     assert probe.extra == 32
@@ -613,7 +616,9 @@ def test_real_search_worker_passes_stop_to_child_lookup_and_retains_tree(capsys,
         _NeutralEvaluator(bad), device="cpu",
         gumbel_cfg=GumbelConfig(simulations=1, topk=1, temperature=0.0, add_noise=False),
         chunk_sims=1, )
-    worker._tree, worker._root_id, worker._tree_fen = tree, root, board.fen()
+    # The search root is the replayed `Position` (#1831 slice 7): its FEN's
+    # move number counts the replayed move, unlike the board's forced 1.
+    worker._tree, worker._root_id, worker._tree_fen = tree, root, _as_position(board).fen()
     worker._root_pol_logits = np.zeros((1, 4672), np.float32)
     worker._root_pol_logits[0, bad] = 20.0
     worker._root_wdl_logits = np.zeros((1, 3), np.float32)
@@ -627,7 +632,7 @@ def test_real_search_worker_passes_stop_to_child_lookup_and_retains_tree(capsys,
     result = engine._run_one_phase(
         SearchLimits(deadline_ms=0 if stop_reason == "deadline" else None, max_nodes=1,
                      searchmoves=tuple(m.uci() for m in board.legal_moves)),
-        is_ponder=False, board=board,
+        is_ponder=False, root=_as_position(board),
     )
     assert result.search_incomplete == "solved_root_without_move_witness"
     assert result.bestmove_uci != "d1d4"
