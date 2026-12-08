@@ -712,6 +712,28 @@ train-from-average arm (no record yet).
 
 ### Next
 
-- Queued, reported only (after arm VA): S19 − S16 (averages) and V19 − S19, each at 100 and 256 sims; addendum to follow.
+- Queued, reported only (after arm VA): S19 − S16 (averages) and V19 − S19, each at 100 and 256 sims. Played 2026-12-08: see the addendum below.
 - Arm VA (registered, queued after the V extension) tests the same averaging on V's value settings.
 - Proposals only, each needing its own record: a train-from-average arm; a second S seed.
+
+### Addendum (2026-12-08): the reported-only matches S19 − S16 and V19 − S19
+
+Read from the bank: `run_x_S_S/arenas/` and `run_x_V_S/arenas/` (`results.jsonl`, `arena.log`, `DONE`), `arms.log`
+lines "reported-only xmatch" (08:03:08 – 08:22:00). Each match has 400 of 400 games, seed 2026120602, the EVAL book
+(`067675c2…`, 16 plies), c_scale 1.0 on both seats, and candidate / reference sha256 equal to the sealed playing
+weights: S19's and S16's `model_avg` (`d17c1e4e…`, `0d6d7f85…`) and V19's raw `model.pt` (`2a90fa3a…`; V has no
+average). Values as the arena printed them. Neither enters any rule.
+
+| Match | 100 sims | 256 sims |
+|---|---|---|
+| S19 − S16 (both averages) | +21.7 [−10.9, +54.8] (50 / 11 / 89 / 14 / 36) | +13.9 [−20.3, +48.4] (52 / 11 / 80 / 15 / 42) |
+| V19 (raw) − S19 (average) | −19.1 [−52.1, +13.5] (38 / 10 / 93 / 10 / 49) | **−68.6 [−102.2, −36.2]** (25 / 9 / 93 / 9 / 64) |
+
+- **S's generations 17–19 added no resolved gain at either depth.** The direct S19 − S16 reading agrees with the step
+  chain (−6.9, −27.9, +21.7): positive point estimates, intervals spanning zero at both depths. Shown: no gain larger
+  than about ±33 per depth. Not shown: a plateau, or a decline.
+- **At 256 sims S19's average beats V19's raw net by +68.6** (UB95 −36.2 from V19's side); at 100 sims the match does
+  not resolve. The two arms differ in more than the fix: V forked from K11 and changed the value settings, S forked
+  from K14 and plays the average; V19 is raw. One match per depth.
+- The 256-sim side matches what arm VA showed on V's own line: playing the average added +112.8 [+89.4, +137.2] at 256
+  over V21's raw net (2026-12-08 V-extension / VA record, Part 2 verdict).

@@ -1,4 +1,4 @@
-# 2026-12-08: RL — arm V continued to generation 21 (the V extension), and arm VA: arm V forked at generation 16 with the weight average playing (registered; V extension launched 2026-12-08 04:47, **READ: STILL IMPROVING** — +157.7 at 100 sims but only +29.2 at 256; arm VA not launched)
+# 2026-12-08: RL — arm V continued to generation 21 (the V extension), and arm VA: arm V forked at generation 16 with the weight average playing (registered; V extension launched 2026-12-08 04:47, **READ: STILL IMPROVING** — +157.7 at 100 sims but only +29.2 at 256; arm VA launched 2026-12-08 06:18, **READ: SUCCESS** — VA21 − V21 +109.5 at 100 sims and +112.8 at 256, no depth gap)
 
 Two runs registered in one record because the first is the second's control:
 
@@ -608,3 +608,258 @@ reached +0.118 at K19.
 - Then the reported-only matches S19 − S16 (averages) and V19 − S19, each at 100 and 256 sims.
 - Not registered, named only: a 256-sim match that swaps value heads between V16 and V21. It would test whether the
   flat value explains the depth gap.
+
+## Verdict, Part 2 (2026-12-08): arm VA — **SUCCESS** by the registered rule, with no depth gap
+
+Read from the bank `rl-scratch-gumbel-20261206`:
+- `arms.log` (arm VA's driver lines 06:18:40 – 07:59:20);
+- `run_VA/arenas/` and `run_x_VA_V/arenas/`: every `results.jsonl`, `arena.log` and `DONE` marker;
+- `run_VA/loop/gen_NNNN/{collect,train}/manifest.json`, `run_VA/readout.json`, `run_VA/timeline.txt`,
+  `run_x_VA_V/timeline.txt`, `run_VA/loop/run_config.json`;
+- `blocks_rule.py`, whose sha256 `52f2ba61…` is unchanged from the registration.
+
+Times are local (UTC−5). Elo values are quoted as each arena printed them, rounded from the unrounded estimate.
+
+Every deciding match below:
+- has 400 of 400 games and a `DONE` marker;
+- uses the EVAL book (`openings_sha256` `067675c2…`, 16 plies) and c_scale 1.0 on both seats;
+- has candidate sha256 = VA21's sealed `model_avg.pt` (`d1733d10…`) and reference sha256 = V21's sealed `model.pt`
+  (`65127d33…`).
+
+The block seeds are 2026120602 (block 1) and 2026120603 (block 2). The pooled readings were recomputed with
+`blocks_rule.py pool` from the two banked records per depth, and they reproduce the driver's lines.
+
+### Rule and verdict
+
+| VA21 (average) − V21 (raw) | 100 sims | 256 sims |
+|---|---|---|
+| **pooled, 800 games (deciding)** | **+109.5 [+85.2, +134.8]** (pentanomial 156 / 32 / 156 / 12 / 44) | **+112.8 [+89.4, +137.2]** (152 / 33 / 163 / 18 / 34) |
+| block 1, seed 2026120602 (descriptive) | +111.4 [+76.8, +148.3] (80 / 15 / 77 / 5 / 23) | +99.0 [+68.0, +131.6] (66 / 20 / 88 / 11 / 15) |
+| block 2, seed 2026120603 (descriptive) | +107.5 [+73.9, +143.3] (76 / 17 / 79 / 7 / 21) | +127.0 [+92.1, +164.4] (86 / 13 / 75 / 7 / 19) |
+
+The pooled LB95 is above 0 at both depths: **SUCCESS**. `arms.log` 07:59:20 reads "arm VA rule (mechanical: VA21 -
+V21 at 100 and 256 sims, pooled 800 games per depth): SUCCESS (VA21-V21 LB95 > 0 at 100 and 256 sims)". HARM does
+not apply: neither UB95 is below 0.
+
+**The headline: unlike V's own five generations, the averaging gain has no depth gap.** V21 − V16 was +157.7 at 100
+sims against +29.2 at 256 (5.4 times smaller at depth). VA21 − V21 is +109.5 at 100 and +112.8 at 256: the same size at
+both depths, and the 256-sim interval is the tighter of the two. On the same seed, VA21 − V16 at 256 sims (the loop's `vs_back5_s256`) is +177.2
+[+142.1, +216.0], against V21 − V16 +31.4 [−0.4, +63.6] (block 1).
+
+**Validity** (the driver's check after each generation, `arms.log` 07:36:53, "arm VA validity through generation 21"):
+generations 17–21 all ok. For each phase:
+- `value_head_lr` applied with mult 0.25, realised step ratio 0.25 to within 2e-10, `steps_scaled` equal to the
+  updates (314 / 315 / 310 / 309 / 315); `realised_w_wdl` 0.25.
+- Settings `weight_average` (tail, 0.0, 0.99). `model_avg.pt` sealed, its record covering every update 1 … last
+  (**points = updates** in every phase), its sha equal to the sealed file.
+- The train restored generation g−1's raw `model.pt` and trainer state; the collect played generation g−1's playing
+  net (V16's raw net at generation 17, VA's average from 18 on). The step and average-vs-raw matches played those files
+  by recorded sha.
+- Train at `5bc99931f`, clean; collects 18–21 at `5bc99931f`, clean (generation 17's collect is V's, copied, at
+  `c39ae7857`). The collects are whole: `timing_independent: true`, no resumed process.
+- `run_config.json` → `changes` = K's `snapshot_updates`, V's `value_head_lr_mult` / `w_wdl` 1.0 → 0.25, and
+  `weight_average` off → tail.
+- **Generation 17: VA17's raw `model.pt` is tensor-equal to V17's (278 tensors, `check_VA_raw17.py`).** The files'
+  sha256 differ (`01f868f3…` against `737c3673…`) because the checkpoint carries more than the tensors; the weights are
+  identical.
+
+**What "raw equal" does and does not hold for 18–21.** Equality is a generation-17 check only. VA17 trained on V's
+copied generation-17 games from V16's raw state, so with averaging read-only the raw nets had to match, and they did.
+From generation 18 on, VA's raw net trains on games **played by VA's average**, so VA18–VA21 raw differ from V18–V21
+raw by design, and no tensor check applies. What holds for 18–21 is the chain above: each train started from VA's own
+previous raw net, each collect was played by VA's previous average, and the settings are V's plus averaging. So
+VA21 − V21 measures five phases of the one change, including its effect on the games, not averaging applied to V's
+trajectory.
+
+### Steps and reported readings
+
+| Gen | step: average(g) vs previous playing net (400 games, 100 sims) | average − own raw final | train value loss | held-out value NLL before → after (raw) / average | held-out policy CE before → after (raw) / average | raw-to-average L2 | KL(target ‖ prior) | draw | collect s |
+|---|---|---|---|---|---|---|---|---|---|
+| 17 | +137.0 [+104.8, +171.5] | +139.0 [+105.0, +175.7] | 0.621 | 0.634 → 0.625 / 0.616 | 2.010 → 1.985 / 1.937 | 31.17 | 1.77 | 0.083 | 371 (V's) |
+| 18 | +8.7 [−23.4, +41.0] | +47.2 [+16.0, +79.1] | 0.631 | 0.703 → 0.692 / 0.686 | 1.763 → 1.718 / 1.670 | 31.07 | 1.47 | 0.105 | 349 |
+| 19 | +5.2 [−26.4, +36.9] | +128.0 [+94.4, +164.0] | 0.643 | 0.625 → 0.619 / 0.612 | 1.692 → 1.654 / 1.609 | 30.89 | 1.46 | 0.091 | 344 |
+| 20 | +53.4 [+20.7, +87.1] | +98.1 [+63.7, +134.4] | 0.627 | 0.688 → 0.691 / 0.673 | 1.699 → 1.654 / 1.607 | 30.61 | 1.43 | 0.086 | 353 |
+| 21 | +5.2 [−26.0, +36.5] | +140.0 [+105.5, +177.4] | 0.621 | 0.619 → 0.627 / 0.606 | 1.659 → 1.653 / 1.577 | 31.08 | 1.41 | 0.098 | 334 |
+
+Held-out rows are each generation's own 5 % split of VA's games (generation 17's are V's). They differ between
+generations and from V's, so the levels do not compare across rows; the raw-vs-average columns do (same rows).
+
+- Generation 17's step is VA17's average against V16's raw net. From 18 on, the step is average against average.
+- No step 17–21 has UB95 < 0 in VA or in the V extension (`arms.log` 07:59:20, "arm VA mechanism").
+- **The average beat its own raw final in every generation**, with LB95 > 0 each time. It is also lower on the
+  phase's held-out rows in every generation: value NLL by 0.006–0.021, policy CE by 0.045–0.076.
+- The raw net's L2 norm rose from 286.4 to 308.5 over the five phases, and the raw-to-average distance stayed at
+  30.6–31.2.
+- VA21 vs generation 1 at 100 sims: all 400 games won (saturated).
+
+### GPU time
+
+Driver started 06:18:40; generations 17–21 ran 06:19:23–07:36:53 and the deciding matches 07:37:35–07:59:20
+(`run_VA/timeline.txt`, `run_x_VA_V/timeline.txt`).
+
+| Component | seconds | hours |
+|---|---|---|
+| collect + train, generations 17–21 (17 is training only, 80 s) | 1,868 | 0.52 |
+| step matches (5 × 100 sims) | 835 | 0.23 |
+| average-vs-raw matches (5 × 100 sims) | 803 | 0.22 |
+| generation 21's anchored matches (VA21 − V16 at 256; VA21 vs generation 1) | 482 | 0.13 |
+| the four deciding blocks (100 and 256 sims × 2 seeds) | 1,181 | 0.33 |
+| launcher overhead (about 40 s between stages) | 828 | 0.23 |
+| **total, 06:19:23–07:59:20** | **5,997** | **1.67** |
+
+That is 0.52 h of generations and 0.92 h of matches, against the registered ≈ 1.6 h. The last block includes one
+GPU-gate refusal and retry (07:52:13, about 50 s). Collection ran in the parallel state (334–353 s per collect).
+
+### Mechanism (reported, not ruled on)
+
+**Method.** As in Part 1: CPU only, game-clustered errors (ratio estimator of a row mean, G/(G−1) factor), paired
+contrasts on the same rows. Three board sets, never mixed:
+- **the fixed set** `analysis_collapse_g15/held_g15.npz` (K's 4,309 generation-15 held-out rows, 193 games, 1,349 with
+  ≥ 23 pieces), the same set and script (`mech_S.py`) as the arm V, arm S and Part 1 tables, so the rows join. VA17–VA21
+  raw and average are new; V17–V21 are Part 1's arrays (`analysis_vext_mech/`), K11 and V16 arm S's
+  (`analysis_arm_s_mech/`).
+- **VA's own generation-21 held-out rows** (3,921 rows, 177 games; played by VA20's average). Cross-check: VA21's raw
+  net and average reproduce the train manifest's `heldout_after` (0.6272 / 1.6532) and `heldout_average`
+  (0.6062 / 1.5774).
+- **V's own generation-21 held-out rows** (4,450 rows, 200 games; played by V20's raw net), Part 1's set, with VA's
+  nets added. V21's values recomputed here equal Part 1's arrays.
+
+No net in either generation-21 set trained on its rows. Each set favours its own arm, whose previous net played the
+games, so the two are read side by side.
+
+Banked in `analysis_va_mech/` (`SHA256SUMS`): `mech_S.py` and `mech_vset.py` (identical to `analysis_vext_mech/`'s),
+`contrast_VA.py`, per-row arrays, summaries and logs in `held15/`, `vsetVA21/`, `vsetV21/` (the nets added to
+Part 1's `analysis_vext_mech/vset21/`; the script joins the two), `contrasts.json` and its printed tables `contrasts.txt`.
+
+**(i) The value-bias statistic, raw and average.** Fixed set. Q is mean side-to-move P(W) − P(L); CW is the
+confident-wrong share. The outcome mean on ≥ 23 pieces is +0.007; clustered SE of Q ≥ 23 is 0.008–0.009 throughout.
+
+| Gen | VA average: Q ≥ 23 / CW ≥ 23 / value NLL / policy CE | VA raw: Q ≥ 23 / CW ≥ 23 / value NLL / policy CE | V (raw): Q ≥ 23 / CW ≥ 23 / value NLL / policy CE |
+|---|---|---|---|
+| 17 | +0.021 / 1.11 % / 0.589 / 2.046 | +0.116 / 1.78 % / 0.593 / 2.093 (= V17) | +0.116 / 1.78 % / 0.593 / 2.093 |
+| 18 | +0.015 / 1.04 % / 0.592 / 2.058 | +0.073 / 1.56 % / 0.597 / 2.102 | +0.015 / 1.19 % / 0.600 / 2.084 |
+| 19 | +0.016 / 0.96 % / 0.588 / 2.120 | +0.134 / 1.41 % / 0.599 / 2.167 | +0.079 / 1.85 % / 0.591 / 2.127 |
+| 20 | +0.021 / 1.11 % / 0.584 / 2.139 | +0.067 / 1.63 % / 0.598 / 2.216 | +0.050 / 1.26 % / 0.590 / 2.133 |
+| 21 | +0.021 / 1.19 % / 0.587 / 2.147 | **−0.120** / **2.45 %** / 0.605 / 2.224 | +0.005 / 0.96 % / 0.594 / 2.158 |
+
+- **The average's value bias is flat; the raw net's swings.** The average's Q on ≥ 23 pieces stayed at +0.015 to
+  +0.021 in all five generations (step moves ≤ 0.006, the largest z 2.4). The raw net moved by 0.04–0.19 per
+  generation (z 8.8 to 36), ending at −0.120 at VA21, more pessimistic than V16 (−0.108), the net V's own drift ended on. Average minus
+  raw on ≥ 23 pieces was −0.095, −0.059, −0.117, −0.046 and +0.141 (|z| 13–35). This is arm S's pattern (the average
+  near the anchor, the raw net away from it) on a trajectory that did not collapse.
+- **Confident-wrong is lowest for the average.** 0.96–1.19 % on ≥ 23 pieces, against 1.41–2.45 % for VA's raw nets and
+  0.96–1.85 % for V's. On all rows the average is below its raw net in every generation (−0.4 to −1.3 pp, resolved at
+  17, 19, 20, 21).
+- On these K-era boards **VA21's average and V21 do not differ resolvably** in value NLL (−0.007, z −1.0) or policy CE
+  (−0.011, z −0.9). The average is below its own raw net in value NLL every generation (−0.004 to −0.018; resolved at
+  19–21, z −3.0 to −3.7) and in policy CE (−0.044 to −0.077, z −6 to −10.5).
+
+**(ii) Value, policy or both: VA21's average against its raw net and against V21, on recent held-out games.** Mean
+(z):
+
+| Contrast | VA's generation-21 games: value NLL | policy CE | V's generation-21 games: value NLL | policy CE |
+|---|---|---|---|---|
+| VA21 average − V21 | **−0.029 (−3.4)** | **−0.158 (−14.1)** | −0.000 (−0.0) | +0.017 (+1.6) |
+| VA21 average − VA21 raw | −0.021 (−3.7) | −0.076 (−10.8) | −0.027 (−3.5) | −0.064 (−10.3) |
+| VA21 raw − V21 | −0.008 (−0.9) | −0.082 (−6.1) | +0.027 (+2.1) | +0.081 (+6.6) |
+| VA21 average − VA20 average | −0.004 (−1.2) | −0.029 (−6.4) | +0.003 (+0.9) | −0.011 (−2.0) |
+| V21 − V16 (on V's games: Part 1's contrast) | +0.010 (+1.3) | −0.029 (−2.4) | −0.010 (−1.3) | −0.130 (−11.2) |
+
+- **On V's games, VA21's average is no better than V21 in either head**: value NLL −0.000 (z 0.0), policy CE +0.017
+  (z +1.6). On VA's games it is better in both (−0.029, z −3.4; −0.158, z −14.1). Each set was played by its own arm's
+  previous net and favours that arm, so neither alone is a fair head-to-head; together they show no advantage of the
+  average over V21 that holds whoever's games are scored. On the fixed K-era boards the two do not differ either
+  (above).
+- **What holds on every set is the average against its own raw net**, in both heads: value NLL −0.021 / −0.027 / −0.018
+  (VA's games / V's games / fixed set; z −3.7, −3.5, −3.7), policy CE −0.076 / −0.064 / −0.077 (z −10.3 to −10.8).
+  VA21's raw net is worse than V21 on V's games in both heads (+0.027, z +2.1; +0.081, z +6.6).
+- **So the losses do not say why the gain holds at depth.** Part 1's reading for V was "policy improved, value flat",
+  which fits a gain that shrinks at depth. VA's gain does not shrink, but no per-position statistic here (value NLL,
+  policy CE, value bias, confident-wrong share) separates VA21's average from V21; the clear differences are all
+  between the average and its own raw net. Whatever lets the average play +112.8 stronger at 256 sims is not captured
+  by these held-out summaries: for example, the ordering of sibling moves' values that a deeper search relies on, or
+  consistency across the positions one search visits. That is a hypothesis, not a measurement.
+- Between successive averages the pattern is V's: policy CE falls a little (VA21 − VA20 averages −0.029 and −0.011),
+  value NLL does not move (−0.004, +0.003).
+
+**(iii) Why steps 18, 19 and 21 are flat while average minus raw stays at +100–140.**
+- **The step and the average-vs-raw match measure different things.** From generation 18 on, the step compares
+  average with average, so the average's advantage over a raw net appears on both sides and cancels. Generation 17's
+  step is the exception: VA17's average played V16's **raw** net, so it carries the one-time average-over-raw offset
+  (+137.0 against V17's raw step of +75.0 on the same games). That is shown by the match design, not inferred.
+- **The averages move little from one generation to the next; the raw nets move a lot.** On the fixed set,
+  successive averages differ by ≤ 0.006 in Q (above) and by −0.004 to +0.004 in value NLL; on VA's generation-21 games,
+  VA21's average minus VA20's is −0.004 in value NLL (z −1.2) and −0.029 in policy CE (z −6.4). Successive raw nets
+  differ in Q by 0.04–0.19. A small step between averages is what this predicts; it does not prove the averages
+  stopped improving (four 400-game steps resolve ±33 each).
+- **Average minus raw stays large because the raw net's error does not shrink.** The raw weights train at the full
+  rate from their own state every phase; the raw-to-average distance stayed at 30.6–31.2 throughout and the raw net's
+  value bias kept swinging, so each phase's average again removes about the same amount of per-phase noise. Arm S's
+  gap "halved" from +321 (generation 15, the average against K's collapsed raw net) to +131–150. VA's +47–140 sits at
+  S's later level: what came down in S was the collapse-inflated first reading, not the averaging benefit.
+- **Not shown**: the raw trajectory's own progress (no raw(g) − raw(g−1) match was played), why generation 18's gap is
+  the smallest (+47.2), and whether averaging over a longer window (or training from the average) would carry the gain
+  forward. The 100-sim steps cannot separate "the average's quality plateaued" from "a small steady gain".
+
+**(iv) Train vs held-out value gap (memorisation watch).** Held-out NLL after minus the phase-mean training value loss,
+generations 17–21: raw +0.004, +0.061, −0.024, +0.063, +0.006; average −0.004, +0.056, −0.031, +0.046, −0.014. The
+training value loss stayed at 0.621–0.643. The two large gaps (18, 20) come with held-out sets that were already hard
+before the phase (NLL before training 0.703 and 0.688, against 0.619–0.634 in the other three; generation 18 also had
+the highest draw share, 0.105): the start net, which never saw those rows, scored them as badly. So the gap tracks the
+held-out set's difficulty, not fitting of training rows. Part 1's V gaps were +0.004 to +0.026 and −0.018; arm K's
+reached +0.118.
+
+### Reported-only cross-arm matches at generation 19 (no rule)
+
+Played after arm VA on the idle GPU (`queue_x.sh`, then the coordinator's `queue_x2.sh`): same launcher, seed
+2026120602, EVAL book (`067675c2…`), c_scale 1.0 on both seats, 400 of 400 games, `DONE`. Candidate and reference
+sha256 equal the sealed playing weights: S's and VA's `model_avg` (S19 `d17c1e4e…`, S16 `0d6d7f85…`, VA19
+`d193283f…`), V's raw `model.pt` (V19 `2a90fa3a…`). Values as the arena printed them.
+
+| Match (`run_x_*/arenas/`) | 100 sims | 256 sims |
+|---|---|---|
+| S19 − S16, both averages (`run_x_S_S`) | +21.7 [−10.9, +54.8] | +13.9 [−20.3, +48.4] |
+| V19 (raw) − S19 (average) (`run_x_V_S`) | −19.1 [−52.1, +13.5] | **−68.6 [−102.2, −36.2]** |
+| VA19 − S19, both averages (`run_x_VA_S`) | **+104.7 [+70.8, +140.6]** | **+98.1 [+67.4, +130.3]** |
+| for reference: VA21 − V21 (the registered reading, pooled 800 games) | +109.5 [+85.2, +134.8] | +112.8 [+89.4, +137.2] |
+
+- **At generation 19, averaging alone (S) beats the value settings alone (V) at depth** by about 69 (V19 − S19 −68.6
+  at 256; not resolved at 100).
+- **The value settings add about +100 on top of averaging** at both depths (VA19 − S19), and **averaging adds about
+  +110 on top of the value settings** (VA21 − V21). Read together, the two changes look roughly additive, and neither
+  increment has a depth gap.
+- **S's generations 17–19 added no resolved gain** (S19 − S16, both depths; also the arm S addendum).
+- On the fixed board set, VA19's average against S19's has the same value NLL (−0.001, z −0.1), a lower
+  confident-wrong share on ≥ 23 pieces (−1.8 pp, z −3.2; S19's average rose to 2.74 % from S16's 1.19 %), and a higher
+  policy CE (+0.097, z +7.4). Those boards are K's generation-15 positions, closer to S's K-lineage games.
+- **Limits.** S forked from K14 and VA from V16 (itself from K11), so the arms differ in history as well as settings;
+  "additive" compares increments measured on different bases and generations (19 and 21). One loop seed each, one
+  400-game match per cell (about ±33), no rule.
+
+### Caveats
+
+- **One seed of the loop.** The two match seeds share VA21 and V21: they resample openings, not training.
+- **The gain is mostly a one-time lift at generation 17.** VA17's average beat V16 by +137.0, against V17's +75.0 on
+  the same games. After it, VA's steps sum to +72.5 (+8.7, +5.2, +53.4, +5.2), and three of the four are not resolved
+  from zero. V's steps 18–21 sum to +76.9 (+39.3, −32.2, +30.5, +39.3). The verdict says VA21 is stronger than V21; it does not say averaging
+  compounds per generation.
+- **"Playing the average" and "collecting data with the average" are not separated.** The comparison is VA's average
+  against V's raw net. V21's own tail average was never measured, and it **cannot be built from banked files**: V's
+  phases saved only the update-125 snapshot and the final weights (`run_V/loop/gen_0021/train/snapshots/step_125`), so
+  a two-point mean is the most the bank allows, not the every-update tail mean VA plays. The missing match: re-train V's
+  generation-21 phase from V20's sealed state with `--weight-average tail` (a one-phase shadow; its raw net must equal
+  V21's, as VA17's equalled V17's), then **V21-tail − V21** (what playing the average adds on V's own games) and
+  **VA21 − V21-tail** (what five generations of the average's games add), each at 100 and 256 sims. About 2 minutes of
+  training and 10 minutes per 400-game pair of matches.
+- **The averaging mode was chosen on arm K**, not re-tuned for V.
+- **Two code pins** (V at `c39ae7857`, VA at `5bc99931f`), bounded by the off-path identity checks and the generation-17
+  raw equality (above).
+
+### Next
+
+- **The follow-up trigger** (Part 2, "Mechanism readings") did not fire: VA21 − V21 is SUCCESS. The average beat its
+  raw net with LB95 > 0 in all five generations, but the trigger needs a non-SUCCESS deciding reading.
+- **The VA extension** (VA21 → VA26, unchanged, the V extension's rule) and a reported-only training-window screen are
+  registered in their own record (`2026-12-08-rl-scratch-gumbel-va-extension.md`, a separate PR).
+- Named, not registered: the V21-tail shadow and its two matches (caveats above), which would separate playing the
+  average from collecting with it.
