@@ -610,8 +610,11 @@ def _route(engine: Engine, route: str, board: chess.Board,
         return engine._clock_exhausted_move(
             board, searchmoves, answer_by_ms=10_000.0, go_received_at=engine._clock(),
         )
+    # The same 10 s as the at-once route's answer_by: a 1 s budget let one
+    # route's fresh eval time out on a loaded host (first_legal vs
+    # fresh_root_eval) -- a timing verdict, not the tier order under test.
     return engine._bestmove_fallback(
-        board, searchmoves, allow_fresh_eval=True, budget_s=1.0, live_tree=True,
+        board, searchmoves, allow_fresh_eval=True, budget_s=10.0, live_tree=True,
     )
 
 
