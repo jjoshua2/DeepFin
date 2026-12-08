@@ -19,6 +19,7 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import chess
 import pytest
@@ -37,14 +38,27 @@ _LINE = "info string debug: tb_shortcut "
 _LOCK_NS, _PROBE_NS, _WDL, _DTZ, _FAULTS = 2_000_000, 7_250_000, 17, 239, 5
 
 
+# How long a held probe (`_TimedFakeCExt.hold`) waits for its release before
+# returning anyway, so a test that fails before releasing it ends.
+_HOLD_CAP_S = 10.0
+
+
 class _TimedFakeCExt(_FakeCExt):
-    """The scripted C module, with the timing entry and an optional refusal."""
+    """The scripted C module, with the timing entry and an optional refusal.
+
+    ``hold``: when set to an Event, a root probe blocks until the test sets it
+    (at most `_HOLD_CAP_S`) -- a probe that outlasts the go whatever the
+    runner's speed, where a fixed sleep outlasts it only if the go started on
+    time. ``started`` / ``started_at``: the probes that began and
+    when the last one did (`time.monotonic()`)."""
 
     def __init__(self) -> None:
         super().__init__(_c_rows)
         self.refuse = False
         self.raise_error = False
-        self.delay_s = 0.0
+        self.hold: threading.Event | None = None
+        self.started = 0
+        self.started_at = 0.0
         self.returned = 0
 
     def last_root_probe_stats(self) -> tuple[int, int, int, int, int]:
@@ -57,8 +71,10 @@ class _TimedFakeCExt(_FakeCExt):
         if self.raise_error:
             self.root_calls.append(fen)
             raise RuntimeError("prober broke")
-        if self.delay_s:
-            time.sleep(self.delay_s)
+        self.started += 1
+        self.started_at = time.monotonic()
+        if self.hold is not None:
+            self.hold.wait(_HOLD_CAP_S)
         rows = super().probe_root_fen(fen, has_repeated, use_rule50)
         self.returned += 1
         return rows
@@ -89,6 +105,69 @@ def _debug_off_after() -> Iterator[None]:
 def _engine() -> tuple[Engine, SearchWorker]:
     worker = _tiny_worker()
     return Engine(worker), worker
+
+
+# A slow probe at a clock long against load: `go movetime 1000` at
+# MoveOverheadMs 30 leaves a 970 ms deadline. The probe is held until the go
+# has answered (`_TimedFakeCExt.hold`), so it outlasts the shortcut's limit
+# (at most the deadline) by construction, and the search may start up to
+# ~900 ms late and still find time left for the shortcut. At `movetime 150`
+# (120 ms) with a fixed 0.5 s probe, CI's serial phase twice started the
+# search ~270 ms after the go (#1844, shard 7): the shortcut found nothing
+# left (`outcome=no_time root_probes=0`), never probed, and the watchdog
+# answered `first_legal`.
+_SLOW_PROBE_MOVETIME_MS = 1000
+
+
+def _stall_search_start(worker: SearchWorker, seconds: float) -> None:
+    """Load, made deterministic: the search thread loses ``seconds`` as it
+    enters `SearchWorker.run` -- after the queued-go gate and the watchdog's
+    arming, before the root shortcut -- while the go's deadline (the real
+    monotonic clock) keeps running: where CI lost its ~270 ms."""
+    if not seconds:
+        return
+    real_run = worker.run
+
+    def run(*args: Any, **kwargs: Any) -> Any:
+        time.sleep(seconds)
+        return real_run(*args, **kwargs)
+
+    setattr(worker, "run", run)
+
+
+def _assert_the_shortcut_gave_way(out_lines: list[str]) -> None:
+    """The path under test was entered: before the go's bestmove, the root
+    shortcut's own line says it started its probe and gave way at its limit
+    (``outcome=timeout``, its probe not yet back). A go whose clock was spent before
+    the shortcut began reports ``outcome=no_time root_probes=0`` -- late, on
+    stderr -- and is answered by the watchdog's `first_legal`, while a later
+    root probe by the search itself can still reach the fake prober."""
+    best = next((i for i, ln in enumerate(out_lines) if ln.startswith("bestmove ")), len(out_lines))
+    mine = [_fields(ln) for ln in out_lines[:best] if ln.startswith(_LINE)]
+    assert [f["outcome"] for f in mine] == ["timeout"], (
+        "the root shortcut did not probe and give way before the bestmove", out_lines)
+
+
+def _release_after_the_go(engine: Engine, capture: _Out, timed_c: _TimedFakeCExt) -> float:
+    """Wait for the go's bestmove and for its search thread to end, then
+    release the held probe and wait for it to return; the release time
+    (`time.monotonic()`). Released any earlier, a search still finishing
+    could adopt the probe's answer (`outcome=adopted`): the probe must
+    outlast the whole go, as a slow one on a short clock does."""
+    assert timed_c.hold is not None
+    try:
+        assert capture.wait_bestmoves(1)
+        thread = engine._search_thread
+        if thread is not None:
+            thread.join(5.0)
+            assert not thread.is_alive(), "the search thread did not end without its probe"
+    finally:
+        released_at = time.monotonic()
+        timed_c.hold.set()
+    deadline = time.monotonic() + 5.0
+    while timed_c.returned < 1 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return released_at
 
 
 def _fields(line: str) -> dict[str, str]:
@@ -265,30 +344,27 @@ def test_a_silenced_search_writes_its_line_to_stderr_marked_late(capsys) -> None
     assert float(f["mono_ms"]) > 0.0
 
 
-def test_a_slow_probe_at_a_short_clock_answers_its_line_on_time(capture, timed_c, capsys) -> None:
+@pytest.mark.parametrize("stall_s", [0.0, 0.3])
+def test_a_slow_probe_at_a_short_clock_answers_its_line_on_time(capture, timed_c, capsys, stall_s) -> None:
     """E's #1792 repro under PR B: a slow probe at a short clock. The
     shortcut gives way at its limit: its `outcome=timeout` line comes before
     the go's bestmove on stdout, nothing follows the bestmove on stdout, and
-    the helper's own numbers arrive on stderr as `late_return` (ms >= 450).
+    the helper's own numbers arrive on stderr as `late_return`, its ``ms``
+    the probe's own time (from its start to its release).
 
-    `go movetime 150` at MoveOverheadMs 30 leaves 120 ms: 100 ms above the
-    queued-go gate's 20 ms, where `movetime 50` left exactly 20 and 1 ms of
-    queueing answered the go at once, unsearched, with no shortcut line. The
-    shortcut's limit is then at most 108 ms (120 - the 12 ms reserve; half of
-    it on a slow host), so the 0.5 s probe outlasts it by what the 0.4 s one
-    had at `movetime 50`."""
-    timed_c.delay_s = 0.5
-    engine, _ = _engine()
+    Run unloaded and with the search start stalled 300 ms, more than CI's
+    ~270 ms (`_stall_search_start`); the clock arithmetic is at
+    `_SLOW_PROBE_MOVETIME_MS`."""
+    timed_c.hold = threading.Event()
+    engine, worker = _engine()
+    _stall_search_start(worker, stall_s)
     try:
         engine.dispatch(CmdSetOption(name="SyzygyPath", value="stub-tables"))
         engine.dispatch(CmdSetOption(name="MoveOverheadMs", value="30"))
         set_uci_debug(True)
         engine.dispatch(parse_command(f"position fen {_KRK_FEN}"))
-        engine.dispatch(parse_command("go movetime 150"))
-        assert capture.wait_bestmoves(1)
-        deadline = time.monotonic() + 5.0
-        while timed_c.returned < 1 and time.monotonic() < deadline:
-            time.sleep(0.01)
+        engine.dispatch(parse_command(f"go movetime {_SLOW_PROBE_MOVETIME_MS}"))
+        released_at = _release_after_the_go(engine, capture, timed_c)
         time.sleep(0.05)
         thread = engine._search_thread
         if thread is not None:
@@ -296,6 +372,8 @@ def test_a_slow_probe_at_a_short_clock_answers_its_line_on_time(capture, timed_c
     finally:
         engine.close()
     out_lines = capture.text().splitlines()
+    _assert_the_shortcut_gave_way(out_lines)
+    assert timed_c.started == 1, out_lines
     best = [i for i, ln in enumerate(out_lines) if ln.startswith("bestmove ")]
     mine = [i for i, ln in enumerate(out_lines) if ln.startswith(_LINE)]
     assert len(mine) == 1, out_lines
@@ -306,7 +384,7 @@ def test_a_slow_probe_at_a_short_clock_answers_its_line_on_time(capture, timed_c
     assert len(err) == 1, err
     f = _fields(err[0])
     assert (f["outcome"], f["late"], f["root_probes"]) == ("late_return", "1", "1"), err[0]
-    assert float(f["ms"]) >= 450.0
+    assert float(f["ms"]) >= (released_at - timed_c.started_at) * 1000.0 - 1.0, (err[0], released_at)
 
 def test_a_refusal_never_reports_the_previous_probes_numbers() -> None:
     """Codex P2 on #1792, the C half: every root entry zeroes this thread's
@@ -401,15 +479,14 @@ def test_a_late_line_never_blocks_on_a_write_that_hangs(monkeypatch) -> None:
 @pytest.mark.parametrize("stderr_kind", ["none", "full_pipe"])
 def test_a_silenced_search_is_free_whatever_stderr_is(capture, timed_c, monkeypatch, stderr_kind) -> None:
     """End to end (E's repro, with stderr gone or full): the probe outlasts
-    the go -- since PR B its shortcut's limit (at most 108 ms of the 120 ms
-    `go movetime 150` leaves at MoveOverheadMs 30) and the bestmove that
-    follows, searched or the watchdog's -- then returns and writes its late
-    line; the search thread is free within a bound and the next go is answered
-    by a search, not a fallback. 120 ms is 100 ms above the queued-go gate's
-    20 ms (`movetime 50` left exactly 20: 1 ms of queueing answered at once,
-    and no probe was ever given up on); the 0.5 s probe keeps the margin the
-    0.4 s one had."""
-    timed_c.delay_s = 0.5
+    the go -- since PR B its shortcut's limit and the bestmove that follows,
+    searched or the watchdog's -- then returns and writes its late line; the
+    search thread is free within a bound and the next go is answered by a
+    search, not a fallback. The probe is held until the bestmove and the
+    search start is stalled 300 ms, as in
+    `test_a_slow_probe_at_a_short_clock_answers_its_line_on_time` (the clock
+    arithmetic is at `_SLOW_PROBE_MOVETIME_MS`)."""
+    timed_c.hold = threading.Event()
     # The C Gumbel search's once-per-process halving line (#1821, review E's
     # F2 on #1795) is unlatched, so this search reaches that print on every
     # run whatever ran earlier in the process.
@@ -424,24 +501,24 @@ def test_a_silenced_search_is_free_whatever_stderr_is(capture, timed_c, monkeypa
         r, w = _full_pipe()
         stream = os.fdopen(w, "w")
         monkeypatch.setattr(sys, "stderr", stream)
-    engine, _ = _engine()
+    engine, worker = _engine()
+    _stall_search_start(worker, 0.3)
     try:
         engine.dispatch(CmdSetOption(name="SyzygyPath", value="stub-tables"))
         engine.dispatch(CmdSetOption(name="MoveOverheadMs", value="30"))
         set_uci_debug(True)
         engine.dispatch(parse_command(f"position fen {_KRK_FEN}"))
-        engine.dispatch(parse_command("go movetime 150"))
-        assert capture.wait_bestmoves(1)
-        deadline = time.monotonic() + 5.0
-        while timed_c.returned < 1 and time.monotonic() < deadline:
-            time.sleep(0.01)
+        engine.dispatch(parse_command(f"go movetime {_SLOW_PROBE_MOVETIME_MS}"))
+        _release_after_the_go(engine, capture, timed_c)
+        _assert_the_shortcut_gave_way(capture.text().splitlines())
+        assert (timed_c.started, timed_c.returned) == (1, 1), capture.text()
         t0 = time.monotonic()
         thread = engine._search_thread
         if thread is not None:
             thread.join(2.0)
             assert not thread.is_alive(), "the silenced search thread is stuck"
         assert time.monotonic() - t0 < 2.0
-        timed_c.delay_s = 0.0
+        # The hold is released: the next go's probe returns at once.
         engine.dispatch(parse_command("go nodes 16"))
         assert capture.wait_bestmoves(2)
     finally:

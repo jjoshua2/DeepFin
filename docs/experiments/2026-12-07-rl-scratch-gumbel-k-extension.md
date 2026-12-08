@@ -1,4 +1,4 @@
-# 2026-12-07: RL — does the playout-cap loop keep improving? Arm K extended to generation 21 (registered, not launched)
+# 2026-12-07: RL — does the playout-cap loop keep improving? Arm K extended to generation 21 (registered; **launched 2026-12-07 16:15, running**)
 
 Follow-up to [arm K](2026-12-07-rl-scratch-gumbel-playout-cap.md). Owner request (2026-12-07): "If K still shows
 credible gains at its registered endpoint, propose a separate, bounded extension toward generation 20 with fixed rules
@@ -89,3 +89,27 @@ midpoint-versus-final held-out value NLL and policy CE; rows per game; draw rate
 - 400-game matches at 256 sims resolve about ±35 Elo; a real gain under about 7 Elo per generation cannot be told
   from a plateau by this rule and would be reported as PLATEAU or NOT RESOLVED.
 - Step Elo at 100 sims is reported only; it oscillated by ±100 in arm P.
+
+## Launch note (2026-12-07 16:15)
+
+Read from the bank `rl-scratch-gumbel-20261206` (`chain_ext_after_K.sh`, `chain_ext.out`, `arms.log`,
+`launch_scratch.sh`, `run_K/timeline.txt`, `run_K/loop/run_config.json`). Times are local (UTC−5).
+
+- **Launched 16:15:33** by the coordinator's conditional chain script `chain_ext_after_K.sh`. Once the arm K driver
+  had exited and `arms.log` showed "arm K reached generation 11 with its four cross-arm matches", the script checked:
+  (a) arm K's registered rule, that is K11 LB95 > 0 against both P11 and P10 and K's own steps 7–11 summing to
+  ≥ +100; (b) the record PR #1839 being merged; (c) no `STOP_ALL` file. It logged "K11 vs P11 LB95 767.523;
+  K11 vs P10 LB95 648.612; steps 7-11 sum 390.66…; rule SUCCESS=1". PR #1839 was merged at 14:48 (GitHub), before
+  the launch; the script launches only when GitHub reports it merged. Arm K's verdict, SUCCESS, is in
+  [its record](2026-12-07-rl-scratch-gumbel-playout-cap.md).
+- **Same launcher, pin and settings as arm K generations 5–11**: `ARM=K MAX_GEN=21 launch_scratch.sh loop`.
+  `launch_scratch.sh` is unchanged since its 11:57 amendment (before generation 5), at pin `7617972af`. Same run
+  directory `run_K/`, so the run continues from generation 11's final checkpoint and optimizer state.
+  `run_K/loop/run_config.json` → `changes` still lists exactly one entry, `snapshot_updates` (null → 125, adopted at
+  generation 5); the extension start added none.
+- **First stage**: generation 12's collect started at 16:16:14 (`run_K/timeline.txt`).
+- **Confounds / side jobs**: the coordinator runs short GPU side jobs in the extension's stage gaps: collection
+  benchmark cells, midpoint-vs-final matches of generations 8, 11 and 10, and shadow-retrain screens of generations
+  8 and 3. They pass the same GPU gate and never run at the same time as a stage. They write nothing into `run_K`
+  and do not change the run's data or training; they only delay the next stage. The extension's verdict must
+  itemise that lost time, as arm K's verdict does.

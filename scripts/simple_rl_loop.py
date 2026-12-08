@@ -209,7 +209,7 @@ def train_settings(a: argparse.Namespace, run_dir: Path) -> TrainSettings:
         aurora_polar_dtype=a.aurora_polar_dtype, grad_clip=a.grad_clip, zclip_max_norm=a.zclip_max_norm,
         lr_schedule=a.lr_schedule,
         accum_steps=a.accum_steps, snapshot_rows=parse_snapshot_updates(a.snapshot_rows, flag="--snapshot-rows"),
-        value_rows_per_game=a.value_rows_per_game,
+        value_rows_per_game=a.value_rows_per_game, value_head_lr_mult=a.value_head_lr_mult,
         w_sibling=a.w_sibling, sibling_rows=a.sibling_rows, sibling_chunk_pairs=a.sibling_chunk_pairs,
         sibling_loss=a.sibling_loss, sibling_unit=a.sibling_unit, sibling_order_margin=a.sibling_order_margin,
         sibling_order_min_dq=a.sibling_order_min_dq, sibling_dir=a.sibling_dir,
@@ -395,7 +395,9 @@ ADDED_SINCE_PINNING = {"init_optimizer_state": "fresh",
                        "sibling_unit": "pairs",
                        # Every run before --mirror-rule mirrored every row, castling rights or not: a run pinned
                        # earlier resumes only under --mirror-rule all (the new default is refused on resume).
-                       "mirror_rule": "all"}
+                       "mirror_rule": "all",
+                       # Every run before --value-head-lr-mult stepped the value head like every other parameter.
+                       "value_head_lr_mult": 1.0}
 # draw_rule and eval_draw_rule (#1604) are added since pinning too, but their legacy
 # values differ: a native-route collect already played the genuine threefold while
 # every arena played claimable. check_run_config fills them from
@@ -872,6 +874,14 @@ def _common(p: argparse.ArgumentParser) -> None:
                         "--snapshot-updates count optimizer steps. Refused with a KL anchor, an SL share, or phase rows "
                         "missing a trained head's target (e.g. value-only playout-cap rows). "
                         "Default 1 (no accumulation)")
+    t.add_argument("--value-head-lr-mult", type=float, default=1.0, metavar="M",
+                   help="value-head step multiplier in (0, 1]: after every optimizer step each WDL value-head "
+                        "parameter is set to old + M * (new - old), so its update (adaptive step and decoupled weight "
+                        "decay) is M times what the optimizer computed, for any --optimizer; the optimizer state is "
+                        "untouched, so --optimizer-state continue from a phase trained without it is exact. 1 = off "
+                        "(nothing installed). Pinned in run_config.json; the train summary's value_head_lr records "
+                        "the realised step ratio. Unlike --w-wdl, which an Adam-family optimizer normalises away for "
+                        "parameters only the value loss reaches")
     t.add_argument("--value-rows-per-game", type=int, default=0, metavar="R",
                    help="train the WDL term on R rows per game only (the R with the smallest "
                         "sha256(game_id, ply): deterministic, independent of row order and resume); the policy "
