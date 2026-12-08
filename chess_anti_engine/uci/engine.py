@@ -1001,12 +1001,9 @@ class Engine:
   # The GUI's position. `_position` is the single source of truth: admission
   # (`_validate_position`), move legality and the engine's own queries (side to
   # move, the game-boundary test) read it, and the search, its fallback and
-  # watchdog tiers read a copy of it taken at each go (#1831 slice 7). `_board`
-  # is a python-chess PROJECTION of it that no engine code reads any more
-  # (tests still do; #1831 removes it): built from `_position`'s root FEN and
-  # its normalised moves at every accepted `position`, never edited on its own.
+  # watchdog tiers read a copy of it taken at each go (#1831 slice 7). There is
+  # no python-chess projection of it any more (#1831 slice 8).
         self._position: Position = startpos()
-        self._board = chess.Board()
   # Why the last `position` was rejected, or None. While set, every `go` answers
   # `bestmove 0000` (see `_handle_position`).
         self._position_error: str | None = None
@@ -1041,18 +1038,18 @@ class Engine:
   # `position` commands go here; the tree isn't advanced until `go` so
   # ponder mode can choose to back off one ply (see _handle_go).
         self._pending_fen: str | None = None
-        self._pending_moves: list[chess.Move] = []
+        self._pending_moves: list[str] = []  # UCI, as `_position` played them
   # What we actually descended the tree through. On the next `position`+
   # `go` pair, if pending-moves extend applied-moves we descend the
   # extras instead of rebuilding. On ponder, applied-moves is one ply
   # short of pending-moves.
         self._applied_fen: str | None = None
-        self._applied_moves: tuple[chess.Move, ...] = ()
+        self._applied_moves: tuple[str, ...] = ()
   # Set on `go ponder`: the last move of the position command, which
   # the opponent will play if we predicted correctly. On ponderhit, the
   # search thread advances the tree root by this move before switching
   # to time-bounded search.
-        self._popped_ponder_move: chess.Move | None = None
+        self._popped_ponder_move: str | None = None
   # The reply-only thread `_answer_failed_go` starts, while it is the current
   # search thread; ponderhit releases it like stop.
         self._fallback_reply_thread: threading.Thread | None = None
@@ -1576,7 +1573,6 @@ class Engine:
             # right after `ucinewgame` and would not see an exit until it wrote.
             self._worker.reset_tree()
         self._position = startpos()
-        self._board = chess.Board()
         self._position_error = None
         self._last_validated = None
         self._pending_fen = None
@@ -1614,15 +1610,13 @@ class Engine:
             )
             return
         self._last_validated = validated
-        new_board, parsed, root_fen, notes = (
-            validated.board.copy(), list(validated.parsed), validated.root_fen, validated.notes)
+        parsed, root_fen, notes = list(validated.parsed), validated.root_fen, validated.notes
         for note in notes:
             _println(f"info string position: {note}")
         self._position_error = None
         # Shared, not copied: a validated `Position` is never pushed again (a
         # later `position` extending it pushes onto a copy).
         self._position = validated.position
-        self._board = new_board
   # Game boundary for a GUI that never sends `ucinewgame`: the standard start
   # position with NO moves. Inside a game every `position` carries the moves
   # played so far, so this is never sent mid-game -- not after a ponder miss
@@ -1643,9 +1637,10 @@ class Engine:
     @staticmethod
     def _validated_position(
         cmd: CmdPosition,
-    ) -> tuple[chess.Board, list[chess.Move], str | None, tuple[str, ...]] | str:
-        """``(board, moves, root_fen, notes)`` for a `position` the engine can
-        answer, else the reason it cannot: `_validate_position`'s full path."""
+    ) -> tuple[Position, list[str], str | None, tuple[str, ...]] | str:
+        """``(position, moves, root_fen, notes)`` for a `position` the engine
+        can answer, else the reason it cannot: `_validate_position`'s full
+        path. ``moves`` are UCI strings as the position played them."""
         validated = Engine._validate_position(cmd)
         return validated if isinstance(validated, str) else validated.as_tuple()
 
@@ -1653,19 +1648,19 @@ class Engine:
     def _validate_position(
         cmd: CmdPosition, *, prefix: _ValidatedPosition | None = None,
     ) -> _ValidatedPosition | str:
-        """The validated `position` (position, board, moves, root_fen, notes)
-        the engine can answer, else the reason it cannot.
+        """The validated `position` (position, moves, root_fen, notes) the
+        engine can answer, else the reason it cannot.
 
         Admission runs on `chess_anti_engine.position.Position` (the C move
-        generator, exact counters, python-chess's `status()` flag names);
-        python-chess only receives the result, as the `board` projection the
-        not-yet-converted consumers read, and stays the independent oracle of
-        the tolerated path (`_movegen_disagreement`).
+        generator, exact counters, python-chess's `status()` flag names).
+        python-chess is only the independent oracle of the tolerated path
+        (`_movegen_disagreement`): a board is built for a tolerated root
+        alone, and no projection is kept (#1831 slice 8).
 
         ``prefix``: the last validated `position`. When ``cmd`` extends it --
         the same root FEN as sent, its moves a prefix of ``cmd.moves``, and a
         root that needed no tolerance -- only the new moves are checked, from
-        a copy of its position and board (history included). Validation is a
+        a copy of its position (history included). Validation is a
         pure function of (FEN, moves), so the result is the full path's; the
         full replay cost about 1 ms per 100 plies on every `position` of a
         game, which a following `go` waited behind (#1779).
@@ -1683,8 +1678,8 @@ class Engine:
         `_ep_square_is_real`. King-takes-own-rook castling in the move list
         (``e1h1``, which python-chess accepted) is played as the standard
         two-square move (``e1g1``) when the king and that rook stand on their
-        home squares (`_castling_as_two_square_move`); the parsed moves and the
-        projection then hold ``e1g1``.
+        home squares (`_castling_as_two_square_move`); the parsed moves then
+        hold ``e1g1``.
 
         An impossible en-passant square that is real in every other respect
         (right rank, the enemy pawn that double-pushed behind it, a capture on
@@ -1724,30 +1719,16 @@ class Engine:
         if (prefix is not None and not prefix.tolerated and prefix.fen == cmd.fen
                 and len(cmd.moves) >= len(prefix.moves)
                 and tuple(cmd.moves[:len(prefix.moves)]) == prefix.moves):
-            # The new moves go onto the prefix's own projection (a python-chess
-            # copy is O(game length), the cost this path exists to avoid): an
-            # accepted extension takes the board over; a rejected one -- or an
-            # exception part-way -- is popped back. A prefix whose projection
-            # does not hold exactly its own moves (an earlier extension took it
-            # over) is never handed out again: both cases take the full path.
-            board = prefix.board
-            if len(board.move_stack) == len(prefix.moves):
-                if len(cmd.moves) == len(prefix.moves):
-                    return prefix
-                try:
-                    validated = _validate_moves(
-                        prefix.position.copy(), board, cmd, start_ply=len(prefix.moves),
-                        parsed=list(prefix.parsed), root_fen=prefix.root_fen,
-                        notes=prefix.notes, tolerated=False,
-                    )
-                except BaseException:
-                    while len(board.move_stack) > len(prefix.moves):
-                        board.pop()
-                    raise
-                if isinstance(validated, str):
-                    while len(board.move_stack) > len(prefix.moves):
-                        board.pop()
-                return validated
+            # The new moves go onto a copy of the prefix's position (the
+            # prefix is never pushed again), so a rejected extension leaves it
+            # as it was.
+            if len(cmd.moves) == len(prefix.moves):
+                return prefix
+            return _validate_moves(
+                prefix.position.copy(), None, cmd, start_ply=len(prefix.moves),
+                parsed=list(prefix.parsed), root_fen=prefix.root_fen,
+                notes=prefix.notes, tolerated=False,
+            )
         notes: list[str] = []
         root_fen: str | None = cmd.fen
         tolerated = False
@@ -1816,11 +1797,14 @@ class Engine:
             king = _king_count_reason(start)
             if king is not None:
                 return f"FEN {cmd.fen!r}: {king}"
-        try:
-            board = chess.Board() if root_fen is None else chess.Board(root_fen)
-        except ValueError as exc:  # never seen: python-chess reads every FEN `Position` does
-            return f"FEN {cmd.fen!r}: {exc}"
+        board: chess.Board | None = None
         if tolerated:
+            # The independent oracle of an unreachable root: python-chess,
+            # here only (`_movegen_disagreement`).
+            try:
+                board = chess.Board() if root_fen is None else chess.Board(root_fen)
+            except ValueError as exc:  # never seen: python-chess reads every FEN `Position` does
+                return f"FEN {cmd.fen!r}: {exc}"
             disagreement = _movegen_disagreement(board)
             if disagreement is not None:
                 return (
@@ -1830,7 +1814,7 @@ class Engine:
         return _validate_moves(start, board, cmd, start_ply=0, parsed=[], root_fen=root_fen,
                                notes=tuple(notes), tolerated=tolerated)
 
-    def _sync_tree_root(self, target_moves: list[chess.Move]) -> None:
+    def _sync_tree_root(self, target_moves: list[str]) -> None:
         """Descend (or reset) the worker's tree so its root matches
         ``self._pending_fen`` plus ``target_moves``. Updates ``_applied_*`` to
         reflect the post-sync state."""
@@ -4278,7 +4262,7 @@ class Engine:
             if real_root is None:
                 real_root = root.copy()
                 if popped is not None:
-                    real_root.push(popped.uci())
+                    real_root.push(popped)
             transition_deadline = Deadline(real_limits.deadline_ms, now=started_at)
             # No time left to search after the hit (an exhausted clock, or the
             # ponder chunk in flight outlasted it): the ponder tree's answer at
@@ -4303,7 +4287,7 @@ class Engine:
                 self._seed_ponder_answer(root, popped, real_root, tuple(real_limits.searchmoves))
             if (popped is not None and not self._cancel_event.is_set()
                     and not transition_deadline.expired()):
-                if not self._worker.advance_root(root, [popped.uci()]):
+                if not self._worker.advance_root(root, [popped]):
   # The popped child exists (ponder-at-M root-expanded it), but
   # `advance_root` refuses one that is unexpanded or carries an
   # unsupported proof -- e.g. a reply repeating a game position,
@@ -4694,7 +4678,7 @@ class Engine:
         # info lines are read against the GUI's position (that board plus the
         # reply): print them from the reply's side (`_ponder_line_for_gui`).
         popped = self._popped_ponder_move if is_ponder else None
-        gui_ponder_move = popped.uci() if popped is not None else None
+        gui_ponder_move = popped
         # ... and a ponderhit / stop must not wait on a chunk much longer than
         # the move it ends is allowed to take (`_ponder_chunk_cap_ms`).
         chunk_ms_cap = (
@@ -5097,7 +5081,7 @@ class Engine:
                 self._pv_line_head = (gen, move)
 
     def _seed_ponder_answer(
-        self, ponder_root: Position, popped: chess.Move, real_root: Position,
+        self, ponder_root: Position, popped: str, real_root: Position,
         searchmoves: tuple[str, ...],
     ) -> None:
         """Publish the ponder tree's answer to the played reply as this go's
@@ -5108,7 +5092,7 @@ class Engine:
         child = getattr(self._worker, "child_bestmove", None)
         try:
             move = (
-                child(ponder_root, popped.uci(), searchmoves=searchmoves,
+                child(ponder_root, popped, searchmoves=searchmoves,
                       min_visits=_TREE_ANSWER_MIN_VISITS)
                 if callable(child) else None
             )
@@ -5122,7 +5106,7 @@ class Engine:
             self._pv_snapshot = seed
 
     def _ponderhit_tree_answer(
-        self, ponder_root: Position, popped: chess.Move, searchmoves: tuple[str, ...],
+        self, ponder_root: Position, popped: str, searchmoves: tuple[str, ...],
     ) -> SearchResult | None:
         """The ponder tree's most-visited answer to the predicted (and played)
         reply, or None. ``ponder_root`` is the ponder root (before the
@@ -5130,11 +5114,11 @@ class Engine:
         on it plus the reply (slice 6)."""
         child = getattr(self._worker, "child_bestmove", None)
         try:
-            move = child(ponder_root, popped.uci(), searchmoves=searchmoves) if callable(child) else None
+            move = child(ponder_root, popped, searchmoves=searchmoves) if callable(child) else None
         except Exception:
             move = None
         real = ponder_root.copy(history=False)
-        real.push(popped.uci())
+        real.push(popped)
         if not (isinstance(move, str) and _is_playable_fallback(real, move, searchmoves)):
             return None
         _println(f"info string ponderhit with no time left to search; answering "
@@ -5143,7 +5127,7 @@ class Engine:
 
     def _ponder_miss_result(
         self, result: SearchResult, ponder_root: Position,
-        popped: chess.Move, searchmoves: tuple[str, ...] = (),
+        popped: str, searchmoves: tuple[str, ...] = (),
     ) -> SearchResult:
         """``result`` re-targeted to the GUI's board after a `stop` in ponder.
 
@@ -5162,17 +5146,17 @@ class Engine:
         plus the reply (slice 6), the position the fallback tiers read
         (slice 7)."""
         real = ponder_root.copy()
-        real.push(popped.uci())
+        real.push(popped)
         pv = tuple(result.pv or ())
         new_pv: tuple[str, ...] = ()
-        if (len(pv) >= 2 and pv[0] == popped.uci()
+        if (len(pv) >= 2 and pv[0] == popped
                 and _is_playable_fallback(real, pv[1], searchmoves)):
             move, source, new_pv = pv[1], "ponder_pv", pv[1:]
         else:
             child = getattr(self._worker, "child_bestmove", None)
             try:
                 below = (
-                    child(ponder_root, popped.uci(), searchmoves=searchmoves)
+                    child(ponder_root, popped, searchmoves=searchmoves)
                     if callable(child) else None
                 )
             except Exception:
@@ -5185,7 +5169,7 @@ class Engine:
                 )
         _println(
             f"info string ponder miss: stop before ponderhit; the ponder search was for "
-            f"the position before {popped.uci()}, so bestmove is for the GUI's position "
+            f"the position before {popped}, so bestmove is for the GUI's position "
             f"(source={source} move={move})"
         )
         return replace(
@@ -5641,10 +5625,8 @@ class _ValidatedPosition:
     """One accepted `position` (`Engine._validate_position`): the command's
     FEN and moves AS SENT (the key a later `position` extends), the
     `Position` they reach -- the engine's single source of truth for the
-    root, never pushed again once validated -- its python-chess projection
-    (``board``, private: the engine takes a copy, and the next accepted
-    extension takes the board itself over) and the parsed moves, both
-    built from the position's normalised moves, the root FEN the tree is
+    root, never pushed again once validated -- the parsed moves (UCI, as
+    the position played them: normalised), the root FEN the tree is
     rebuilt from, the normalisation notes, and whether the root needed
     tolerance (then every later `position` takes the full path: tolerance
     re-checks every board)."""
@@ -5652,24 +5634,25 @@ class _ValidatedPosition:
     fen: str | None
     moves: tuple[str, ...]
     position: Position
-    board: chess.Board
-    parsed: tuple[chess.Move, ...]
+    parsed: tuple[str, ...]
     root_fen: str | None
     notes: tuple[str, ...]
     tolerated: bool
 
-    def as_tuple(self) -> tuple[chess.Board, list[chess.Move], str | None, tuple[str, ...]]:
-        """``(board, moves, root_fen, notes)``: `Engine._validated_position`'s."""
-        return self.board, list(self.parsed), self.root_fen, self.notes
+    def as_tuple(self) -> tuple[Position, list[str], str | None, tuple[str, ...]]:
+        """``(position, moves, root_fen, notes)``: `Engine._validated_position`'s."""
+        return self.position, list(self.parsed), self.root_fen, self.notes
 
 
 def _validate_moves(
-    position: Position, board: chess.Board, cmd: CmdPosition, *, start_ply: int,
-    parsed: list[chess.Move], root_fen: str | None, notes: tuple[str, ...], tolerated: bool,
+    position: Position, board: chess.Board | None, cmd: CmdPosition, *, start_ply: int,
+    parsed: list[str], root_fen: str | None, notes: tuple[str, ...], tolerated: bool,
 ) -> _ValidatedPosition | str:
     """`Engine._validate_position`'s move check: ``cmd.moves`` from index
-    ``start_ply`` on, played on ``position`` and mirrored onto its projection
-    ``board`` (both already hold the earlier ones, and are consumed)."""
+    ``start_ply`` on, played on ``position`` (which already holds the earlier
+    ones, and is consumed). ``board``: a tolerated root's python-chess
+    oracle, mirrored move by move for `_movegen_disagreement`; None for any
+    other root."""
     for ply, uci in enumerate(cmd.moves[start_ply:], start=start_ply + 1):
         if not _uci_is_well_formed(uci):
             return f"move {ply} {uci!r} is not valid UCI"
@@ -5678,8 +5661,8 @@ def _validate_moves(
             position.push(played)
         except (MalformedMoveError, IllegalMoveError, PositionError):
             return f"move {ply} {uci!r} is illegal in {position.fen()}"
-        mv = chess.Move.from_uci(played)
-        board.push(mv)
+        if board is not None:
+            board.push(chess.Move.from_uci(played))
   # Defence in depth. python-chess's legal_moves included CAPTURING THE ENEMY
   # KING when the side not to move was already in check, which walked a legal-
   # looking FEN + move list into a kingless board (measured:
@@ -5692,13 +5675,13 @@ def _validate_moves(
         post_reason = _king_count_reason(position)
         if post_reason is not None:
             return f"move {ply} {uci!r} leaves an unsearchable position ({post_reason})"
-        if tolerated:
+        if board is not None:
             disagreement = _movegen_disagreement(board)
             if disagreement is not None:
                 return f"after move {ply} {uci!r}: {disagreement}"
-        parsed.append(mv)
+        parsed.append(played)
     return _ValidatedPosition(
-        fen=cmd.fen, moves=tuple(cmd.moves), position=position, board=board,
+        fen=cmd.fen, moves=tuple(cmd.moves), position=position,
         parsed=tuple(parsed), root_fen=root_fen, notes=notes, tolerated=tolerated,
     )
 

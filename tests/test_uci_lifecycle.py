@@ -15,6 +15,7 @@ from chess_anti_engine.uci.protocol import (
 )
 from chess_anti_engine.uci.search import SearchResult
 from tests.uci_println_capture import capture_into
+from tests.position_as_board import board_of
 
 # #1794: close the engine objects each test builds (tests/_thread_owners.py).
 pytestmark = pytest.mark.usefixtures("close_thread_owners")
@@ -65,14 +66,14 @@ def test_timeout_rejects_mutation_and_second_run_until_quiescent(held_engine, co
         "go": CmdGo(GoArgs(nodes=1)),
     }[command]
     old_thread, old_stop = engine._search_thread, engine._stop_event
-    old_fen, old_gen = engine._board.fen(), engine._search_gen
+    old_fen, old_gen = board_of(engine._position).fen(), engine._search_gen
     engine.dispatch(cmd)
     if command == "position":
         # `position` records the board and never waits on or touches the worker.
         assert engine._search_thread is old_thread
         assert engine._stop_event is old_stop
         assert engine._search_gen == old_gen
-        assert engine._board.peek().uci() == "e2e4"
+        assert board_of(engine._position).peek().uci() == "e2e4"
         assert "rejected" not in capsys.readouterr().out
     else:
         # The held search missed its stop: parked ONCE as an orphan (still
@@ -93,7 +94,7 @@ def test_timeout_rejects_mutation_and_second_run_until_quiescent(held_engine, co
     elif command != "position":
         assert engine._search_thread is None
     if command not in ("position", "newgame"):
-        assert engine._board.fen() == old_fen
+        assert board_of(engine._position).fen() == old_fen
     assert worker.run.call_count == 1
     worker.reset_tree.assert_not_called()
     worker.advance_root.assert_not_called()
@@ -112,7 +113,7 @@ def test_timeout_rejects_mutation_and_second_run_until_quiescent(held_engine, co
         assert "bestmove" not in held_out
     engine.dispatch(cmd)
     if command == "position":
-        assert engine._board.peek().uci() == "e2e4"
+        assert board_of(engine._position).peek().uci() == "e2e4"
     elif command == "newgame":
         worker.reset_tree.assert_called_once()
     elif command == "setoption":

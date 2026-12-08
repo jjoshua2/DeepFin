@@ -17,6 +17,7 @@ from chess_anti_engine.moves.encode import move_to_index
 from chess_anti_engine.uci.engine import Engine
 from chess_anti_engine.uci.protocol import parse_command
 from chess_anti_engine.uci.search import SearchWorker
+from tests.position_as_board import board_of
 
 _OLD_FEN = "rnbqkbnr/pppp1ppp/8/4p3/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 2"
 _INVALID_FENS = ["invalid w - - 0 1", "8/8/8/8/8/8/PPPPPPPP/RNBQKBNR w KQ - 0 1"]
@@ -85,12 +86,12 @@ def _searched_engine(mode):
 @pytest.mark.parametrize("fen", _INVALID_FENS)
 def test_rejected_fen_answers_0000_and_never_reaches_the_tree(mode, fen, monkeypatch, capsys):
     engine, worker = _searched_engine(mode)
-    old_board = engine._board.copy()
+    old_board = board_of(engine._position).copy()
     captured = []
     try:
         capsys.readouterr()
         engine.dispatch(parse_command("position fen " + fen))
-        assert engine._board == old_board  # the previous position, kept
+        assert board_of(engine._position) == old_board  # the previous position, kept
         assert engine._force_tree_reset is False
         assert "position: rejected" in capsys.readouterr().out
         assert worker._pucv is not None

@@ -15,6 +15,7 @@ from chess_anti_engine.uci.engine import Engine, EngineOptions
 from chess_anti_engine.uci.protocol import parse_command
 from chess_anti_engine.uci.search import SearchWorker
 from tests.uci_println_capture import capture_into
+from tests.position_as_board import board_of
 
 # #1794: close the engine objects each test builds (tests/_thread_owners.py).
 pytestmark = pytest.mark.usefixtures("close_thread_owners")
@@ -117,8 +118,8 @@ def assert_draw_result(engine, worker, lines, *, expected="e2e4"):
 def test_declined_draw_uses_cached_legal_policy_without_simulations(session, position, go):
     engine, worker, lines = session
     send(engine, position)
-    assert not engine._board.is_game_over()
-    assert engine._board.can_claim_draw()
+    assert not board_of(engine._position).is_game_over()
+    assert board_of(engine._position).can_claim_draw()
     send(engine, go)
     finish(engine)
     assert_draw_result(engine, worker, lines)
@@ -253,6 +254,6 @@ def test_insufficient_material_oracle_value_unchanged(session):
     assert result.score_cp == 0
     assert result.root_declined == "insufficient material"
     assert result.search_incomplete is None
-    assert chess.Move.from_uci(bestmoves(lines)[0]) in engine._board.legal_moves
+    assert chess.Move.from_uci(bestmoves(lines)[0]) in board_of(engine._position).legal_moves
     assert engine.bestmove_fallback_used == 0
     assert engine.prior_only_roots == 1

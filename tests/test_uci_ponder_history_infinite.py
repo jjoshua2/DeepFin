@@ -60,7 +60,7 @@ def test_real_ponderhit_preserves_threefold_and_canonical_root_input(
     engine = Engine(worker)
     try:
         engine.dispatch(CmdPosition(None, MOVES))
-        expected = engine._board.copy(stack=True)
+        expected = board_of(engine._position).copy(stack=True)
         engine.dispatch(CmdGo(GoArgs(ponder=True, nodes=4)))
         assert evaluator.started.wait(3)
         engine.dispatch(CmdPonderHit())
@@ -175,7 +175,7 @@ def test_ponder_transition_controls_preserve_history_without_dispatch(
         engine._stop_event.set()
         engine._ponder_release.set()
         engine._ponderhit_event.set()
-        engine._popped_ponder_move = popped
+        engine._popped_ponder_move = popped.uci()
         engine._pending_real_limits = SearchLimits(max_nodes=4, deadline_ms=20)
         engine._ponderhit_at = time.monotonic() - (1.0 if reason == 'deadline' else 0.0)
         if reason == 'cancelled':

@@ -333,13 +333,14 @@ DTZ of every legal root move and then reproduces
 `tablebase.try_tb_root_move`'s choice (two differences, both "searched
 instead of answered", are listed after this list):
 
-- the claim rules of `_dtz_of_played_move` are applied from the python-chess
-  board on top of Fathom's numbers: a mating move is distance 1; a move into
-  stalemate, insufficient material, threefold repetition (from the board's move
-  stack, which Fathom never sees) or, with `Syzygy50MoveRule` on, a run-out
-  50-move counter is distance 0;
+- the claim rules of `_dtz_of_played_move` are applied from the engine's
+  `Position` on top of Fathom's numbers: a mating move is distance 1; a move
+  into stalemate, insufficient material, threefold repetition (from the
+  position's history since the last zeroing move, which Fathom never sees)
+  or, with `Syzygy50MoveRule` on, a run-out 50-move counter is distance 0;
 - moves are ranked with the repo's own `_rule50_dtz_key` / `_plain_dtz_key`
-  over python-chess's legal-move order, first best wins. Fathom's rank and
+  over python-chess's legal-move order (`legal_in_generation_order`, the
+  same order computed on `Position`), first best wins. Fathom's rank and
   score are not used at all, so the tie-break inside a bucket is the repo's
   (shortest win / longest loss, then move order), not Fathom's;
 - the reported WDL is `try_tb_root_move`'s (`_wdl_adjusted_for_rule50`), on
@@ -361,6 +362,12 @@ instead of answered", are listed after this list):
   same position (KRvKN `8/8/8/5K2/1nR4k/8/8/8 b - - 98`: the root stores -1,
   1 + 98 = 99, while every reply has DTZ -2 from the root). A win is decided
   by the chosen move alone. The move choice (`_rule50_dtz_key`) is unchanged.
+
+Every reader of `uci/tb_root.py` and of the give-up screen (`uci/tb_screen.py`)
+takes the engine's `Position` (#1831 slice 8); Fathom is handed its FEN, so
+no python-chess board is built to answer a root. The readers are proven equal
+to their board-era code, table set by table set, in
+`tests/test_uci_tables_on_position.py`.
 
 Two differences from `try_tb_root_move`, both "python-chess answered, the
 engine now searches"; neither changes a move that is answered:

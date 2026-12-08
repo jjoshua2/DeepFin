@@ -40,6 +40,7 @@ from chess_anti_engine.uci.search import SearchResult, SearchWorker
 from chess_anti_engine.uci.search import _as_position
 from chess_anti_engine.uci.time_manager import Deadline, SearchLimits, limits_from_go
 from chess_anti_engine.uci.protocol import GoArgs
+from tests.position_as_board import board_of
 
 # #1794: close the engine objects each test builds (tests/_thread_owners.py).
 pytestmark = pytest.mark.usefixtures("close_thread_owners")
@@ -565,14 +566,14 @@ def test_startpos_is_unchanged() -> None:
 def test_unparseable_fen_is_rejected_and_the_previous_position_kept(capsys) -> None:
     engine = Engine(worker=MagicMock())
     engine._handle_position(CmdPosition(fen=None, moves=("e2e4",)))
-    before = engine._board.copy()
+    before = board_of(engine._position).copy()
 
     engine._handle_position(CmdPosition(fen="not/a/fen w - - 0 1", moves=()))
 
     out = capsys.readouterr().out
     assert "info string position: rejected (FEN 'not/a/fen w - - 0 1'" in out
     assert "keeping the previous position" in out
-    assert engine._board == before
+    assert board_of(engine._position) == before
     assert engine._position_error is not None
 
 
@@ -602,7 +603,7 @@ def test_bad_move_list_rejects_the_whole_position(
 
     out = capsys.readouterr().out
     assert "info string position: rejected (move " + str(bad_ply) in out
-    assert [m.uci() for m in engine._board.move_stack] == ["d2d4"]
+    assert [m.uci() for m in board_of(engine._position).move_stack] == ["d2d4"]
 
 
 def test_complete_move_list_says_nothing(capsys) -> None:
@@ -611,7 +612,7 @@ def test_complete_move_list_says_nothing(capsys) -> None:
     engine._handle_position(CmdPosition(fen=None, moves=("e2e4", "e7e5", "g1f3")))
 
     assert "info string position:" not in capsys.readouterr().out
-    assert len(engine._board.move_stack) == 3
+    assert len(board_of(engine._position).move_stack) == 3
 
 
 # --- U7: the advertised Hash floor is the enforced one ---------------------
