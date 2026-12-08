@@ -1,4 +1,4 @@
-# 2026-12-08: RL — arm V continued to generation 21 (the V extension), and arm VA: arm V forked at generation 16 with the weight average playing (registered; V extension launched 2026-12-08 04:47, **READ: STILL IMPROVING** — +157.7 at 100 sims but only +29.2 at 256; arm VA launched 2026-12-08 06:18, **READ: SUCCESS** — VA21 − V21 +109.5 at 100 sims and +112.8 at 256, no depth gap)
+# 2026-12-08: RL — arm V continued to generation 21 (the V extension), and arm VA: arm V forked at generation 16 with the weight average playing (registered; V extension launched 2026-12-08 04:47, **READ: STILL IMPROVING** — +157.7 at 100 sims but only +29.2 at 256; arm VA launched 2026-12-08 06:18, **READ: SUCCESS** — VA21 − V21 +109.5 at 100 sims and +112.8 at 256, no depth gap in the registered pair)
 
 Two runs registered in one record because the first is the second's control:
 
@@ -609,7 +609,7 @@ reached +0.118 at K19.
 - Not registered, named only: a 256-sim match that swaps value heads between V16 and V21. It would test whether the
   flat value explains the depth gap.
 
-## Verdict, Part 2 (2026-12-08): arm VA — **SUCCESS** by the registered rule, with no depth gap
+## Verdict, Part 2 (2026-12-08): arm VA — **SUCCESS** by the registered rule, with no depth gap in the registered pair
 
 Read from the bank `rl-scratch-gumbel-20261206`:
 - `arms.log` (arm VA's driver lines 06:18:40 – 07:59:20);
@@ -643,7 +643,10 @@ not apply: neither UB95 is below 0.
 
 **The headline: unlike V's own five generations, the averaging gain has no depth gap.** V21 − V16 was +157.7 at 100
 sims against +29.2 at 256 (5.4 times smaller at depth). VA21 − V21 is +109.5 at 100 and +112.8 at 256: the same size at
-both depths, and the 256-sim interval is the tighter of the two. On the same seed, VA21 − V16 at 256 sims (the loop's `vs_back5_s256`) is +177.2
+both depths, and the 256-sim interval is the tighter of the two. This holds for the registered pair (VA21's average
+against V21's raw net); the reported-only raw-net matches below show that the two depths are composed differently
+(at 100 sims the raw net is weaker than V's and playing the average more than makes up for it; at 256 most of the
+gain is already in the raw net). On the same seed, VA21 − V16 at 256 sims (the loop's `vs_back5_s256`) is +177.2
 [+142.1, +216.0], against V21 − V16 +31.4 [−0.4, +63.6] (block 1).
 
 **Validity** (the driver's check after each generation, `arms.log` 07:36:53, "arm VA validity through generation 21"):
@@ -827,11 +830,13 @@ sha256 equal the sealed playing weights: S's and VA's `model_avg` (S19 `d17c1e4e
 | VA19 − S19, both averages (`run_x_VA_S`) | **+104.7 [+70.8, +140.6]** | **+98.1 [+67.4, +130.3]** |
 | for reference: VA21 − V21 (the registered reading, pooled 800 games) | +109.5 [+85.2, +134.8] | +112.8 [+89.4, +137.2] |
 
-- **At generation 19, averaging alone (S) beats the value settings alone (V) at depth** by about 69 (V19 − S19 −68.6
-  at 256; not resolved at 100).
-- **The value settings add about +100 on top of averaging** at both depths (VA19 − S19), and **averaging adds about
-  +110 on top of the value settings** (VA21 − V21). Read together, the two changes look roughly additive, and neither
-  increment has a depth gap.
+- **At generation 19, arm S's average beat arm V's raw net by 68.6 at 256 sims** (V19 − S19 −68.6; not resolved at
+  100). This does not isolate averaging: average-over-raw at 256 was about zero for VA21 (below) and was never
+  measured for S, and the arms differ in history (Limits).
+- **V's value settings on top of arm S's averaging recipe add about +100** at both depths (VA19 − S19), and **arm VA
+  (averaging on V's recipe) adds about +110 over arm V** (VA21 − V21). Read together, the two changes look roughly
+  additive, and neither increment has a depth gap. "Averaging" here means the whole arm (the average plays and
+  generates the games); the raw-net matches below show that at 256 most of VA's increment is in its raw net.
 - **S's generations 17–19 added no resolved gain** (S19 − S16, both depths; also the arm S addendum).
 - On the fixed board set, VA19's average against S19's has the same value NLL (−0.001, z −0.1), a lower
   confident-wrong share on ≥ 23 pieces (−1.8 pp, z −3.2; S19's average rose to 2.74 % from S16's 1.19 %), and a higher
@@ -842,7 +847,9 @@ sha256 equal the sealed playing weights: S's and VA's `model_avg` (S19 `d17c1e4e
 
 ### Reported-only: collecting with the average — the raw nets, and the triangle at both depths (no rule)
 
-Stated in `arms.log` before play by the coordinator (08:35:22 and 08:46:28). Arms V and VA share the recipe, the fork
+Stated in `arms.log` before play by the coordinator (08:35:22 and 08:46:28). The second question (average − raw at
+256) was stated before its own match but chosen after the raw-vs-raw result was seen: its log line cites the sign
+flip. Arms V and VA share the recipe, the fork
 (V16) and generation 17's games, and VA17 raw = V17 raw. For generations 18–21 the only difference between their raw
 nets is which net generated the games: VA's average or V's raw net. Played with the bank's `xraw_match.sh` (the
 loop's arena, openings, seed 2026120602 and search; 400 of 400 games; `DONE`; `weights.sha256` and the records'
@@ -868,8 +875,9 @@ the replay, at 256.
   pooled (+99.0 on the same seed): within the matches' error. At 100 sims the sum is +49.4 against the direct +109.5
   (+111.4 on the same seed). The gap of about 60 is roughly two standard errors of the difference: the 100-sim side is at
   best loosely transitive.
-- **Read together, as an observation**: at 256 sims the registered VA21 − V21 gain is carried by the raw net (the games
-  it trained on), not by playing the average; at 100 sims it is carried by playing the average, while the raw net
+- **Read together, as an observation**: at 256 sims most of the registered VA21 − V21 gain is carried by the raw net
+  (the games it trained on; +84.7 through the triangle against +112.8 pooled, +99.0 on the same seed), not by playing
+  the average; at 100 sims it is carried by playing the average, while the raw net
   trained on those games is weaker than V's. One generation, one seed, 400 games per new cell.
 
 **The mechanism statistics for VA21 raw against V21 raw** (from (i) and (ii) above; mean, z):
@@ -899,8 +907,9 @@ differ in their value bias at this generation (above).
 ### Caveats
 
 - **One seed of the loop.** The two match seeds share VA21 and V21: they resample openings, not training.
-- **The gain's mechanism differs by depth** (reported-only raw-net matches above; one seed). At 256 sims the whole
-  VA-over-V gain is in the raw net (VA21 raw − V21 raw +80.4; the average adds +4.3, not resolved); at 100 sims it is
+- **The gain's mechanism differs by depth** (reported-only raw-net matches above; one seed). At 256 sims most of the
+  VA-over-V gain is in the raw net (VA21 raw − V21 raw +80.4; the average adds +4.3, not resolved; +84.7 through the
+  triangle against +112.8 pooled, +99.0 on the same seed); at 100 sims it is
   the other way round (the raw net is 90.6 weaker than V's, and playing the average adds +140.0). This replaces a
   "one-time lift from playing the average" reading of the step chain. That reading rests on 100-sim matches only:
   VA17's average beat V16 by +137.0 (V17 +75.0 on the same games), then VA's steps sum to +72.5 (+8.7, +5.2, +53.4,

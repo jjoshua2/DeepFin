@@ -730,10 +730,14 @@ average). Values as the arena printed them. Neither enters any rule.
 | V19 (raw) − S19 (average) | −19.1 [−52.1, +13.5] (38 / 10 / 93 / 10 / 49) | **−68.6 [−102.2, −36.2]** (25 / 9 / 93 / 9 / 64) |
 
 - **S's generations 17–19 added no resolved gain at either depth.** The direct S19 − S16 reading agrees with the step
-  chain (−6.9, −27.9, +21.7): positive point estimates, intervals spanning zero at both depths. Shown: no gain larger
-  than about ±33 per depth. Not shown: a plateau, or a decline.
+  chain (−6.9, −27.9, +21.7): positive point estimates, intervals spanning zero at both depths. Shown: neither match
+  resolves a gain; gains up to +54.8 at 100 sims and +48.4 at 256 (the upper limits) remain compatible (about ±33 is
+  the matches' precision, not a bound). Not shown: a plateau, or a decline.
 - **At 256 sims S19's average beats V19's raw net by +68.6** (UB95 −36.2 from V19's side); at 100 sims the match does
   not resolve. The two arms differ in more than the fix: V forked from K11 and changed the value settings, S forked
   from K14 and plays the average; V19 is raw. One match per depth.
-- The 256-sim side matches what arm VA showed on V's own line: playing the average added +112.8 [+89.4, +137.2] at 256
-  over V21's raw net (2026-12-08 V-extension / VA record, Part 2 verdict).
+- For comparison on V's own line (2026-12-08 V-extension / VA record, Part 2 verdict): arm VA, whose average both
+  plays and generates the games, read +112.8 [+89.4, +137.2] over V21's raw net at 256 sims. That record's
+  reported-only raw-net matches place most of that gain in VA's raw net at that depth (VA21 raw − V21 raw +80.4;
+  VA21 average − VA21 raw +4.3, not resolved), not in playing the average. So the V19 − S19 reading cannot be assigned
+  to play-time averaging either: average-over-raw at 256 was never measured for S.
