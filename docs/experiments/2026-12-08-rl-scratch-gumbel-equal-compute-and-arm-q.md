@@ -6,12 +6,13 @@ runs, run in this order, with one data-affecting change each:
 1. **Run 1, the equal-compute control.** Arm D won at equal games, but its collect + train cost more GPU time. Does D26
    still beat VA once VA has had at least the same collect + train time?
 2. **Run 2, arm Q.** Arm D changed two things at the root at once: search depth, and the policy target's Q weight. Arm Q
-   separates them, and it is the cheap candidate recipe.
+   holds the depth at VA's and raises the collect's `c_scale` so the root scale matches D's. It asks which intervention
+   reproduces D's gain (not which mechanism), and it is the cheap candidate recipe.
 
 Parents: [arm D](2026-12-08-rl-scratch-gumbel-arm-d-deep-collect.md) (STRONGER; its verdict record follows when its
 driver exits) and [the VA extension](2026-12-08-rl-scratch-gumbel-va-extension.md) (STILL IMPROVING).
 Bank: `rl-scratch-gumbel-20261206`. Run 1 writes `run_VA` generations 27–30 and `run_x_D_VA` (new match directories);
-run 2 writes `run_Q`, `run_x_Q_VA`, `run_x_Q_D` and `run_Q_anchor` (new).
+run 2 writes `run_Q`, `run_x_Q_VA`, `run_x_Q_D`, `run_Q_reported` and `run_Q_anchor` (new).
 
 ## Motivation, and how much arm D's result supports
 
@@ -29,11 +30,19 @@ Block 2 is computed from its own `games.jsonl` (the driver logs only block 1 and
   difference in mean pair score is +0.080 (SE 0.033, z 2.5). The two seeds draw different opening samples (12 of 200
   shared), so the gain at 256 may depend on the openings. The pooled +44.5 is the registered reading, and its interval
   does not include this between-block spread. At 100 sims the blocks agree (z −0.7).
+- **STRONGER holds for the averaged nets; D26's raw net is behind VA26's.** Arm D's reported-only matches (`arms.log`
+  16:25 and 16:32, one 400-game block each, seed 2026120602): D26 raw − VA26 raw **−57.0 [−91.6, −23.4] at 100 sims**
+  and **−43.7 [−76.5, −11.6] at 256**. D's average − raw at 256 for generations 22–26 read +63.2, +57.0, +70.4, +47.2,
+  **+137.0** (and +160.9 at 100 for 26, against VA26's +56.1). The averaged weights are what the loop collects with and
+  what would be deployed from it, so STRONGER is the reading that matters for the recipe. But generation 26's
+  average − raw is an outlier against 22–25 (+47 to +70): D26's raw net may sit at a low point of the raw-net
+  oscillation already seen for VA17, VA19 and VA25. One raw-vs-raw generation is weak evidence either way.
 - **Equal games is not equal compute.** Over generations 22–26 D's loop took 100.1 min of stage time against VA's
   76.8 min. Collect + train alone was 65.4 against 39.5 min (table under run 1).
 - **D changed two things at the root.** At 256 simulations the root scale `c_scale × (c_visit + max_visit)` goes
   from 77 to 110, so at the same `c_scale` the stored target is more Q-weighted. Arm D's record said its words cannot
-  separate deeper search from the sharper target.
+  separate deeper search from the sharper target. Arm Q raises `c_scale` everywhere it enters (below), so it tests an
+  intervention, not the target alone.
 
 ## Order, readiness and the one-change rule
 
@@ -81,6 +90,11 @@ as a reported-only reading, below.)
 
 - Each `collect+train` stage is timed from its `start` line to its `end rc=0` line in `run_<arm>/timeline.txt`.
 - VA's cost per added generation is the mean of its collect + train over 22–26.
+- **Wall time is the proxy for GPU time.** Nothing here measures GPU utilisation. D collected with 4 processes and VA
+  with 6. That changes CPU use, not the GPU work per game, but it may change how busy the GPU is per second.
+- Both timelines have **no gate-refusal or retry lines**. The launcher's gate runs before each `start` line, so gate
+  waits are outside the timed interval. VA collected at 37.1–38.6 k games/h and D at 19.6–21.4 k, each stable across
+  the five generations. Other (non-bank) load on the box during the two windows was not controlled.
 - **k is the smallest integer with VA's cumulative collect + train through 26 + k ≥ D's through 26.**
 
 `eq_rule.py k` computes this. The loop-match columns are shown for the equal-loop-time point only:
@@ -99,7 +113,17 @@ as a reported-only reading, below.)
 - **k = 4:** VA's collect + train through 30 = 71.16 min, **8.8 % more** than D's 65.42.
 - k = 3 falls 3.3 % short (63.25 min).
 
-k = 4 errs against the more expensive arm: VA gets about 9 % *more* collect + train time than D. For an adoption
+**A second basis, from the manifests** (collect `stats.active_seconds` + train `summary.wall_seconds`; this drops about
+62 s of fixed stage overhead per generation in both arms): VA 34.32 min, D 60.33 min, 6.86 min per VA generation,
+(D − VA) / per = 3.79, so **k = 4 on this basis too**. VA through 30 is **+2.4 %** vs D (k = 3: −9.0 %). `eq_rule.py k`
+prints both; only the stage-line k is registered and checked.
+
+| basis | VA 22–26 | D 22–26 | per VA generation | k | VA through 30 vs D | VA through 29 vs D |
+|---|---|---|---|---|---|---|
+| stage lines (registered) | 39.53 min | 65.42 min | 7.91 min | 4 | +8.8 % | −3.3 % |
+| manifest active seconds | 34.32 min | 60.33 min | 6.86 min | 4 | +2.4 % | −9.0 % |
+
+k = 4 errs against the more expensive arm: VA gets 2–9 % *more* collect + train time than D, by basis. For an adoption
 decision that is the right side to err on, because D has to beat VA even when VA is slightly over-funded.
 
 **The equal-loop-time point** (collect + train + every loop match) would be k = 2: VA 76.78 + 2 × 13.76 ≥ D's
@@ -155,19 +179,20 @@ Case 3 is a 256-sim gain with a resolved 100-sim loss. It reads AHEAD AT DEPTH O
 i.e. gain per GPU-hour.
 
 - **AHEAD AT EQUAL COMPUTE**: D's collect improved faster per collect + train GPU-hour at both depths, even against a
-  VA given 9 % more. Adopt 256-sim collects as
-  the baseline, unless run 2 reads SHARPNESS EXPLAINS IT (then the cheaper recipe gets the same gain).
+  VA given 2–9 % more. Adopt 256-sim collects as the baseline, unless run 2 reads HIGHER c_scale REPRODUCES IT (then
+  the cheaper recipe gets the same gain). The combined table under run 2 is the final word on the recipe.
 - **AHEAD AT DEPTH ONLY**: per GPU-hour D is ahead only at 256. It is not a strength claim (the owner's both-depths
   rule). Adopt D's collect only if 256-sim play is the target; otherwise run 2 decides.
 - **BEHIND**: at (slightly more than) equal collect + train time, VA's cheaper generations reach further at 256. D's equal-games gain was bought with
   compute. Keep VA's collect.
 - **NOT RESOLVED**: equal compute does not separate them. D's equal-games STRONGER stands, but it is not shown to be
-  faster per GPU-hour. The baseline stays the cheaper recipe unless run 2 says depth.
+  faster per GPU-hour. The baseline stays a 100-sim recipe (VA, or Q if run 2 says Q gains); see the combined table.
 
 ### Reported only (pre-stated; none of these changes the word)
 
 - **the equal-loop-time point**: D26 − VA28 at 256 sims, one 400-game block (seed 2026120602). It is one block, read
-  against nothing;
+  against nothing. Caveat: seed 2026120602 at 256 sims draws the opening sample on which D26 − VA26 read +73.2 (block
+  2 read +16.5), so this block shares arm D's more favourable openings;
 - VA's steps 27–30 and average − raw at 100 sims (the loop's matches);
 - the realised GPU time of both arms (VA 22–30, D 22–26, by the same stage arithmetic).
 
@@ -190,8 +215,8 @@ Arm D's record named the separating arm as 256 simulations at `c_scale` 0.70. Th
 raised so the root scale matches D's 110.**
 
 - **Cost.** It runs at VA's speed: collect + train ≈ 7.9 min a generation instead of D's 12.5–13.6. The whole run
-  is ≈ 2.4 GPU-h (cost table below), against arm D's registered ≈ 3.4–3.9.
-- **It tests the candidate recipe directly.** If target sharpness explains D's gain, arm Q *is* the cheap recipe one
+  is ≈ 2.7 GPU-h (cost table below), against arm D's registered ≈ 3.4–3.9.
+- **It tests the candidate recipe directly.** If a higher `c_scale` reproduces D's gain, arm Q *is* the cheap recipe one
   would adopt. A 256-sim / 0.70 arm could only say "depth explains it" and would still leave the expensive collect.
 - **The two arms answer the same question from opposite sides.** Q holds the root scale at D's value and the depth at
   VA's. The 0.70 arm holds the depth at D's and the scale at VA's.
@@ -268,9 +293,11 @@ The higher `c_scale` applies to the **collect only**.
   average-vs-raw, fifth generation) goes through `arena()`, which passes `--cand-gumbel "$(gumbel_arena)" --ref-gumbel
   "$(gumbel_arena)"`, and `gumbel_arena()` echoes `c_scale=$C_SCALE` = 1.0.
 - **The xmatches** set `C_SCALE=${XCS:-1.0}`, and the driver passes `XCS=1.0`.
-- **The check, from each arena's own record.** The driver checks that every loop match and every interim and deciding
-  block records `search_candidate.gumbel.c_scale` = `search_reference.gumbel.c_scale` = 1.0. A mutant match recorded at
-  1.4286 is refused (dry runs).
+- **The check, from each arena's own record.** The driver checks that every loop match and every interim, deciding and
+  reported-only block records `search_candidate.gumbel.c_scale` = `search_reference.gumbel.c_scale` = 1.0. "Every loop
+  match" means the step and average-vs-raw matches of each generation and, at generation 26, the fifth-generation
+  `vs_back5_s256` and `vs_g0001_s100` (required present, with their nets' identities), plus any other arena directory of
+  that generation. A mutant match recorded at 1.4286 is refused (dry runs, including each fifth-generation match).
 
 This is unlike `scripts/simple_rl_loop.py arena`, whose `--search-shape training` takes `c_scale` from the production
 yaml. The launcher calls `arena_standard.py` directly with explicit `--cand-gumbel` / `--ref-gumbel`, as for every
@@ -289,8 +316,8 @@ with `COLLECT_C_SCALE=9.9` and `ARM=VA`: `--c-scale 1.0`.
 
 ### Hypotheses
 
-- **Sharpness.** D's gain came from the more Q-weighted target. Then Q26 gains over VA26 at 256, and D26 is not
-  resolved above Q26.
+- **Higher `c_scale` reproduces it.** D's gain came from the larger root scale (the more Q-weighted target and the
+  search changes that come with it). Then Q26 gains over VA26 at 256, and Q26 is shown within 40 Elo of D26.
 - **Depth.** D's gain came from deeper search. Then Q26 does not gain 40 Elo over VA26 at 256, and D26 is ahead of Q26.
 - **Both** contribute: Q gains over VA, and D gains over Q.
 
@@ -418,31 +445,36 @@ Every stored row carries the inputs of its own target:
 
 The pin builds the target from exactly these in Python. `q_rows.py` rebuilds each row's target at `c_scale` 1.4286 and
 at 1.0 and asks which one the stored float16 target is. It reads every row of every shard (about 14 s a generation on
-one core). It requires all of:
+one core). The row-wise rebuild checks are the whole gate. It requires all of:
 
 - (i) ≥ 98 % of rows within L1 0.01 of the 1.4286 rebuild;
 - (ii) ≥ 10 % of rows informative, i.e. the two rebuilds differ by L1 > 0.02;
-- (iii) ≥ 95 % of the informative rows closer to the 1.4286 rebuild;
-- (iv) generation 22 only: the stored targets' mean entropy ≤ 0.19 nats.
+- (iii) ≥ 95 % of the informative rows closer to the 1.4286 rebuild.
+
+The stored targets' mean entropy and top-1 mass are **reported, not gated**.
 
 Calibration on banked collects, all at `c_scale` 1.0:
 
-| collect | checked as | (i) match | (ii) informative | (iii) closer | entropy | result |
+| collect | checked as | (i) match | (ii) informative | (iii) closer | entropy (reported) | result |
 |---|---|---|---|---|---|---|
 | VA22 | 1.0 vs 1.4286 | 0.9969 | 0.3201 | 0.9999 | 0.2118 | ok |
-| VA22 | **1.4286 vs 1.0 (mutant)** | 0.6358 | 0.3201 | 0.0001 | 0.2118 (> 0.19) | **REFUSED** (i), (iii), (iv) |
+| VA22 | **1.4286 vs 1.0 (mutant)** | 0.6358 | 0.3201 | 0.0001 | 0.2118 | **REFUSED** (i), (iii) |
 | D22 | **1.4286 vs 1.0 (mutant)** | 0.7519 | 0.2152 | 0.0002 | 0.1499 | **REFUSED** (i), (iii) |
 
 On VA26 (3,000 rows) the 1.0 rebuild matched 99.93 % of rows, median L1 0.00006.
 
-**Pre-stated direction for (iv): sharper.**
+**Why there is no entropy gate.** A first draft gated generation 22 on mean entropy ≤ 0.19. The review showed it adds
+no power:
 
-- Q22's collect is played by VA21's average, exactly as VA22's was. Only `c_scale` differs, so generation 22 is the one
-  clean population comparison.
-- VA22's stored targets read 0.2118 nats. The same rows rebuilt at 1.4286 read 0.1620 (top-1 mass 0.919 → 0.937).
-- The rebuild keeps VA's trees, so Q's real value will differ. The threshold 0.19 sits between the two.
+- over all 83,141 VA22 rows the stored targets read **0.2118 nats, top-1 0.9179**; the same rows rebuilt at 1.4286
+  read **0.1658, top-1 0.9352** (an earlier figure, 0.1620, was the first 20,000 rows only);
+- a `c_scale` of 1.2 rebuilds to about 0.187 and would pass 0.19, while (i) and (iii) refuse it (0.515 match, 0.697
+  closer, in the reviewer's mutant);
+- a real Q22 searches different trees, so a threshold could only add a false INVALID.
 
-Later generations are played by different nets, so their entropies are reported, not gated.
+The pre-stated direction is still sharper: Q22's collect is played by VA21's average exactly as VA22's was, so
+generation 22's entropy against VA22's 0.2118 is reported as the one clean population comparison. Later generations'
+entropies are reported too.
 
 **A collect at `c_scale` 1.0 is refused.** In the dry runs:
 
@@ -487,48 +519,79 @@ eq_rule.py q <Q-VA pooled 100> <Q-VA pooled 256> <Q-D pooled 100> <Q-D pooled 25
 
 ### The rule (`eq_rule.py q`): a two-way reading at 256 sims, first clause that holds
 
+**The words describe which INTERVENTION reproduces arm D's gain; they do not isolate the stored target from move
+selection.** The collect's `c_scale` enters the root halving, the played move, interior descent, the stored target and
+the fast plies (above).
+
 1. **BOTH CONTRIBUTE**: Q − VA LB95 > 0 at 256 **and** Q − D UB95 < 0 at 256. Q gained over VA, and D gained over Q.
-2. **SHARPNESS EXPLAINS IT**: Q − VA LB95 > 0 at 256, and D − Q is not resolved or negative (Q − D UB95 ≥ 0).
-3. **DEPTH EXPLAINS IT**: Q − VA shows NO GAIN at 256 by the +40 bound (UB95 < +40; this includes a resolved loss),
+2. **HIGHER c_scale REPRODUCES IT**: Q − VA LB95 > 0 at 256 **and** Q − D LB95 > −40 at 256. Q is shown not to trail
+   D by 40 or more (the same 40-Elo bound as the depth word).
+3. **Q GAINS; Q vs D NOT RESOLVED**: Q − VA LB95 > 0 at 256, and Q − D is neither resolved below 0 nor bounded above
+   −40.
+4. **DEPTH NEEDED**: Q − VA shows NO GAIN at 256 by the +40 bound (UB95 < +40; this includes a resolved loss),
    **and** D is ahead of Q (Q − D UB95 < 0 at 256).
-4. **NOT RESOLVED** otherwise.
+5. **NOT RESOLVED** otherwise.
 
 Printed with the word, never changing it:
 
 - **"strength claim Q26 over VA26: yes"** only if Q − VA LB95 > 0 at **both** depths (the owner's rule);
-- a note when Q − VA UB95 < 0 at 256: the sharper target cost strength at 256.
+- a note when Q − VA UB95 < 0 at 256: the collect's `c_scale` 1.4286 cost strength at 256.
 
 The 100-sim readings are reported; the words are read at 256, as in arm D.
 
 | case | Q26 − VA26 at 256 [LB95, UB95] | Q26 − D26 at 256 [LB95, UB95] | word |
 |---|---|---|---|
 | 1 | [+10, +60] | [-60, -10] | BOTH CONTRIBUTE |
-| 2 | [+10, +60] | [-25, +25] | SHARPNESS EXPLAINS IT |
-| 3 | [+10, +60] | [+5, +55] | SHARPNESS EXPLAINS IT |
+| 2 | [+10, +60] | [-25, +25] | HIGHER c_scale REPRODUCES IT |
+| 3 | [+10, +60] | [+5, +55] | HIGHER c_scale REPRODUCES IT |
 | 4 | [+5, +35] | [-60, -10] | BOTH CONTRIBUTE |
-| 5 | [-25, +25] | [-60, -10] | DEPTH EXPLAINS IT |
-| 6 | [-60, -10] | [-90, -40] | DEPTH EXPLAINS IT |
+| 5 | [-25, +25] | [-60, -10] | DEPTH NEEDED |
+| 6 | [-60, -10] | [-90, -40] | DEPTH NEEDED |
 | 7 | [-25, +25] | [-25, +25] | NOT RESOLVED |
 | 8 | [-10, +45] | [-60, -10] | NOT RESOLVED |
 | 9 | [+0, +50] | [-60, -10] | NOT RESOLVED |
 | 10 | [-60, -10] | [-25, +25] | NOT RESOLVED |
+| 11 | [+10, +60] | [-45, +1] | Q GAINS; Q vs D NOT RESOLVED |
+| 12 | [+10, +60] | [-30, +16] | HIGHER c_scale REPRODUCES IT |
 
 (`eq_rule.py qtable`.)
 
 - **Case 4**: a resolved Q − VA gain under +40 with D ahead of Q reads BOTH CONTRIBUTE, because BOTH is checked before
   DEPTH.
+- **Cases 11–12** (the reviewer's): with Q − D = −22 [−45, +1], Q could still trail D by most of D's gain, so the word
+  is Q GAINS, not REPRODUCES. With [−30, +16] the 40-Elo bound holds.
 - **Cases 8–9**: Q − VA is neither resolved above 0 nor bounded below +40, so the depth word does not fire.
 - **Case 10**: Q is worse than VA and not separated from D. It reads NOT RESOLVED with the "cost strength" note.
-- **Case 3**: Q ahead of D at 256 still reads SHARPNESS: the sharper target alone did at least as well as depth.
+- **Case 3**: Q ahead of D at 256 reads HIGHER c_scale REPRODUCES IT: the higher scale did at least as well as depth.
 
-**What each word means for the baseline recipe:**
+**What each word means for the baseline recipe.** Cost beside each arm (collect + train per generation, 22–26): **VA
+7.9 min** (6 processes), **Q at VA's cost** (same processes and budget; realised time reported), **D 13.1 min** (4
+processes). Every word that favours 256 sims is **pending run 1**: depth contributing at equal generations is not
+depth being worth its compute.
 
-- **SHARPNESS EXPLAINS IT**: adopt `c_scale` ≈ 1.43 at 100 sims, the cheap recipe. It is a strength claim over VA only
-  if the both-depths line says yes.
-- **DEPTH EXPLAINS IT**: the gain needs 256-sim search. Adopt 256 sims **pending run 1**: if run 1 read BEHIND, depth is
-  not worth its compute.
-- **BOTH CONTRIBUTE**: 256 sims, and consider a `c_scale` arm on top (256 sims at a higher scale).
+- **HIGHER c_scale REPRODUCES IT**: adopt `c_scale` ≈ 1.43 at 100 sims, the cheap recipe. It is a strength claim over
+  VA only if the both-depths line says yes.
+- **BOTH CONTRIBUTE**: 256 sims on top of the higher scale, **pending run 1**: only if run 1 read AHEAD AT EQUAL
+  COMPUTE. Otherwise stay at 100 sims and raise `c_scale`.
+- **Q GAINS; Q vs D NOT RESOLVED**: adopt Q over VA only if the both-depths line says yes. Whether 256-sim collects add
+  anything stays open.
+- **DEPTH NEEDED**: the gain needs 256-sim search. Adopt 256 sims **pending run 1**: only if run 1 read AHEAD AT EQUAL
+  COMPUTE; if run 1 read BEHIND or NOT RESOLVED, depth is not shown worth its compute.
 - **NOT RESOLVED**: no attribution. The baseline is decided by run 1 alone.
+
+**Run 1 × run 2 → baseline recipe** (`eq_rule.py adopttable`; VA = 100 sims at 1.0, Q = 100 sims with the collect at
+1.4286, D = 256 sims at 1.0). This table is the combined adoption line; no pair of words gives two recipes.
+
+| run 1 ↓ / run 2 → | HIGHER c_scale REPRODUCES IT | BOTH CONTRIBUTE | Q GAINS; Q vs D NOT RESOLVED | DEPTH NEEDED | NOT RESOLVED |
+|---|---|---|---|---|---|
+| AHEAD AT EQUAL COMPUTE | Q | D; then a c_scale arm at 256 | D; Q vs D at equal compute open | D | D |
+| AHEAD AT DEPTH ONLY | Q | Q (D only if 256-sim play is the target) | Q (both-depths line), else VA; D only if 256-sim play is the target | VA (D only if 256-sim play is the target) | VA (D only if 256-sim play is the target) |
+| BEHIND | Q | Q: stay at 100 sims, raise c_scale | Q (both-depths line), else VA | VA | VA |
+| NOT RESOLVED | Q | Q: stay at 100 sims, raise c_scale | Q (both-depths line), else VA | VA | VA |
+
+- With REPRODUCES, Q is adopted under every run-1 word: Q is at VA's cost and is shown within 40 Elo of D26.
+- "Q (both-depths line)" means Q only if Q26 − VA26 LB95 > 0 at both depths, else VA.
+- Run 1's own adoption lines above are superseded by this table once both words exist.
 
 ### Kill rule (arm D's, unchanged in form)
 
@@ -547,9 +610,13 @@ decides. A killed arm plays no deciding match and gets no word.
   - the collect wall time;
 - the 100-sim pooled readings of both contrasts;
 - arm Q's loop GPU time;
+- **Q26 raw − VA26 raw at 100 and at 256 sims**, one 400-game block each, and **Q26 average − raw at 256** (Q26 only),
+  played after the rule as `run_D.sh` plays arm D's: the loop's arena at VA's pin, seed 2026120602, `run_Q_reported/`.
+  Each record is checked for its nets' sealed sha256, its sims and `c_scale` 1.0 on both seats, and logged as refused
+  otherwise. They sit beside D's raw readings in the motivation;
 - **the outside ladder** (below).
 
-Not included: per-generation average − raw at 256 and raw − raw matches.
+Not included: average − raw at 256 for Q22–25, and other raw − raw matches.
 
 ### Outside ladder (reported only)
 
@@ -586,9 +653,10 @@ None of it is a word. It runs after the rule, behind its own readiness check, an
 | loop, generations 22–26 (VA's realised pace, 76.8 min) | 1.3 h |
 | interim (Q24 − VA24, 256 sims) | 0.11 h |
 | deciding: 8 blocks (4 × ≈ 3 min at 100, 4 × ≈ 6.6 min at 256) | 0.64 h |
+| reported only: Q26 raw − VA26 raw at 100 and 256, Q26 average − raw at 256 (arm D's took ≈ 3.5, 7.3 and 7 min) | ≈ 0.3 h |
 | outside ladder: 4 cells (the ladder's V21 e1600 cells took 1.4–1.5 min at 100, 2.0–2.5 min at 256) | ≈ 0.15 h |
 | gates | ≈ 0.15 h |
-| **total** | **≈ 2.4 h** |
+| **total** | **≈ 2.7 h** |
 
 A higher `c_scale` may change game lengths and so the collect time a little. That is reported, not controlled.
 
@@ -621,7 +689,7 @@ A higher `c_scale` may change game lengths and so the collect time a little. Tha
 
 - **Run 1** writes only `run_VA` generations 27–30 (new stages; 0–26 are sealed and only read) and new match
   directories `run_x_D_VA/arenas/g0026_D_vs_VAg30_*` and `g0026_D_vs_VAg28_cs1.0_s256`. Rollback = delete those (owner).
-- **Run 2** writes only the new `run_Q`, `run_x_Q_VA`, `run_x_Q_D` and `run_Q_anchor`. It reads `run_anchor/` and
+- **Run 2** writes only the new `run_Q`, `run_x_Q_VA`, `run_x_Q_D`, `run_Q_reported` and `run_Q_anchor`. It reads `run_anchor/` and
   `run_D_anchor/`.
 - Neither touches a live yaml, production run or shared input.
 - To stop:
@@ -642,14 +710,14 @@ A higher `c_scale` may change game lengths and so the collect time a little. Tha
 
 | file | sha256 | role |
 |---|---|---|
-| `run_E.sh` | `cc902d6ef15423db98a241bd746545d749615eade78c2da6d09e03291643542d` | run 1 driver (K = 4; pins `check_E_ready.sh`) |
-| `check_E_ready.sh` | `3afea16d33399f561eda7fa9a13ef30defd7fcc0abee239bb7acad66dbb26564` | run 1 readiness (`REC_PR=1874`) |
+| `run_E.sh` | `f237af2d8650054a2e80b87157a137c959f4d5c0b0847f4803d1991bae81187b` | run 1 driver (K = 4; pins `check_E_ready.sh`) |
+| `check_E_ready.sh` | `8de50be5ada386ca8be542bb1191eaec4c36e7bd7012ba60b263dcb0485bc8d6` | run 1 readiness (`REC_PR=1874`) |
 | `launch_scratch_Q.sh` | `f3cc698b0a7831a09244a64e9dfb060609a03e94fd3f15abed8314b73ef04976` | arm Q's loop (copy of VA's, diff above) |
 | `prepare_run_Q.sh` | `4d923944a19fdaf438e68207d852ed026bc490fd6819e1f8b46bbd032ac55019` | builds `run_Q` from run_VA 0–21, sha-checked |
-| `run_Q.sh` | `5be2c6c1b694305a3abd24376a46291ac3da1eb995bb49d52392c68bb097a10c` | run 2 driver (pins `check_Q_ready.sh`) |
-| `check_Q_ready.sh` | `168a81dbb075f8ec841e4fa249dd153cae0a0e96f3efa1d435f4e13d9b5e85bc` | run 2 readiness (`REC_PR=1874`) |
-| `eq_rule.py` | `a8ac8e05b5d6e74a1e4cc1e67c213f41e31ad915de05d11d702fb6bf77305add` | both rules, the kill rule, the tables, k, GPU time, the ladder summary |
-| `q_rows.py` | `5f6d8f6345e29622dd904cc044d73d8b73ae05a9dc271d3264aa0eeb64081874` | the stored-target check |
+| `run_Q.sh` | `5e52078fcd40501096b31172c7e3a2d75001980f589c7dc4112fd89cf407689f` | run 2 driver (pins `check_Q_ready.sh`) |
+| `check_Q_ready.sh` | `60d1f920336128dd37ff5d49b1e037ebac0c690215143a7fcba15e22aa020d45` | run 2 readiness (`REC_PR=1874`) |
+| `eq_rule.py` | `d771c817a93ed6e419fdba925c6ffde26f9b89685a492d7078c9a1abcbe532a1` | both rules, the kill rule, the tables (words, adoption), k on both bases, GPU time, the ladder summary |
+| `q_rows.py` | `cd87bacb9a96d6111e4904fb0273b1daa4193fa55c6eb9f87277c1527133a84b` | the stored-target check (rows (i)–(iii) gate; entropy reported) |
 | `anchor_Q.sh` | `4bf9074db153a0456aa92f7f30cfc72d0458c0c77d17f9dabd21ada046f6dc5e` | arm Q's outside ladder (copy of `anchor_D.sh` `92413da1…`) |
 | `launch_scratch_VA.sh`, `blocks_rule.py`, `anchor_rule.py` | `3c798d1b…`, `52f2ba61…`, `e0eb86a7…` | unchanged, called / imported |
 
@@ -675,17 +743,21 @@ The diff sha (`diff launch_scratch_VA.sh launch_scratch_Q.sh | sha256sum`) is `5
 
 | scenario | exit | result |
 |---|---|---|
-| null blocks | 0 | five generations valid (`q_rows` ok; generation-22 entropy 0.177 ≤ 0.19), interim and kill rule CONTINUE, eight blocks, NOT RESOLVED; the ladder's four Q26 cells pass `anchor_rule.py check` and the report prints Q26, D26, VA26 and the via-SF contrasts |
-| Q − VA positive at 256 | 0 | SHARPNESS EXPLAINS IT |
-| Q − D negative at 256 | 0 | DEPTH EXPLAINS IT |
+| null blocks | 0 | five generations valid (`q_rows` ok, entropy reported), generation 26's four loop matches checked, interim and kill rule CONTINUE, eight blocks, NOT RESOLVED; the three reported-only matches logged; the ladder's four Q26 cells pass `anchor_rule.py check` and the report prints Q26, D26, VA26 and the via-SF contrasts |
+| Q − VA positive at 256, Q − D null | 0 | HIGHER c_scale REPRODUCES IT |
+| Q − VA positive at 256, Q − D −21.7 [−47.6, +3.9] | 0 | Q GAINS; Q vs D NOT RESOLVED |
+| Q − D negative at 256 | 0 | DEPTH NEEDED |
 | both | 0 | BOTH CONTRIBUTE |
-| Q − VA positive at both depths | 0 | SHARPNESS EXPLAINS IT; strength claim yes |
+| Q − VA positive at both depths | 0 | HIGHER c_scale REPRODUCES IT; strength claim yes |
 | Q − VA negative at 256 | 0 | NOT RESOLVED, with the "cost strength" note |
 | generation 23 collected at `c_scale` 1.0 (mutant) | 12 | INVALID: settings, settings-diff, SearchConfig, stored targets |
 | generation 22 collected at `c_scale` 1.0 (mutant) | 12 | INVALID after the `MAX_GEN=22` call; the launcher is never called for 23 |
 | a ladder cell played with the wrong search (mutant) | 12 | INVALID cell, from `anchor_rule.py check` |
 | generation 25 flags 1.4286, targets built at 1.0 (mutant) | 12 | INVALID on the stored-target check alone |
 | generation 22's loop matches at `c_scale` 1.4286 (mutant) | 12 | INVALID on the arena check |
+| generation 26's `vs_back5_s256` at `c_scale` 1.4286 (mutant) | 12 | INVALID on the arena check; no deciding block played. The previous check (step and average-vs-raw only) accepts it (exit 0) |
+| generation 26's `vs_g0001_s100` at `c_scale` 1.4286 (mutant) | 12 | INVALID on the arena check |
+| the reported-only Q26 raw − VA26 raw at 256 recorded at 1.4286 (mutant) | 0 | logged as refused, not read; the rule is unchanged |
 | a deciding Q − D block at 1.4286 (mutant) | 12 | INVALID |
 | a second `run_config` change (mutant) | 12 | INVALID |
 | steps 23–24 negative, interim negative | 11 | KILL after generation 24; one xmatch played (the interim) |
@@ -700,9 +772,11 @@ The diff sha (`diff launch_scratch_VA.sh launch_scratch_Q.sh | sha256sum`) is `5
 | run 1: AHEAD AT EQUAL COMPUTE on 256 only | 2 (rows 2, 3) |
 | run 1: BEHIND removed | 1 (row 4) |
 | run 1: deciding on 100 instead of 256 | 6 |
-| run 2: BOTH CONTRIBUTE removed | 2 (rows 1, 4 → SHARPNESS) |
-| run 2: DEPTH without the +40 bound | 2 (rows 8, 9 → DEPTH) |
-| run 2: only the Q − VA reading (BOTH and DEPTH clauses removed) | 4 (rows 1, 4 → SHARPNESS; 5, 6 → NOT RESOLVED) |
+| run 2: REPRODUCES without the −40 bound (the old SHARPNESS clause) | 1 (row 11 → REPRODUCES) |
+| run 2: the Q GAINS clause removed | 1 (row 11 → NOT RESOLVED) |
+| run 2: the margin at 20 instead of 40 | 2 (rows 2, 12 → Q GAINS) |
+| run 2: BOTH CONTRIBUTE removed | 2 (rows 1, 4 → Q GAINS) |
+| run 2: DEPTH without the +40 bound | 2 (rows 8, 9 → DEPTH NEEDED) |
 
 **Override refusals.** These used copies whose registered-bank constant points at a scratch directory:
 
@@ -719,6 +793,7 @@ On a stub bank (the PR faked merged), both checks read READY. Each of these was 
 - the arm D "finished" line missing;
 - run 1's line missing (run 2's check only; run 1's check correctly ignores it);
 - `eq_rule.py` changed by one byte;
+- `q_rows.py` changed by one byte (run 2's check; run 1's check correctly ignores it);
 - `anchor_Q.sh` changed by one byte (run 2's check; run 1's check correctly ignores it);
 - `launch_scratch_Q.sh` changed by one character (run 2's check flags it twice: its sha, and the diff sha);
 - another stage's live `launcher.pid`;
@@ -728,9 +803,9 @@ On a stub bank (the PR faked merged), both checks read READY. Each of these was 
 Installed in the bank and run read-only against it on 2026-12-08, both checks are NOT READY for exactly the expected
 reasons:
 
-- arm D's driver is live (its pid file and its bank script);
-- arm D has not finished;
 - PR 1874 is unmerged;
+- another bank script is running (a coordinator analysis script; arm D's driver finished at 16:51 with its "arm D
+  finished" line, so the arm-D condition now passes);
 - for run 2, also: run 1 has not finished.
 
 Every registered sha256 and the launcher diff passed. With `E_FAKE_MERGED=true` set on the real bank, the check
@@ -739,8 +814,10 @@ reports the override as NOT READY and still asks GitHub.
 ## Confounds
 
 - **Run 1:**
-  - **k = 4 over-funds VA.** VA30 has about 9 % more collect + train time than D26 (k = 3 would be 3 % short). This errs
-    against D, the more expensive arm. The equal-loop-time point (VA28) is one reported-only block at 256.
+  - **k = 4 over-funds VA.** VA30 has 2–9 % more collect + train time than D26 by basis (k = 3 would be 3–9 % short).
+    This errs against D, the more expensive arm. The equal-loop-time point (VA28) is one reported-only block at 256,
+    on arm D's more favourable opening sample.
+  - Wall time stands in for GPU time; process counts differ (6 vs 4), and other load on the box was not controlled.
   - VA's per-generation cost is extrapolated from 22–26. Generations 27–30 are timed and reported, not re-fitted.
   - It is one VA continuation on one seed.
 - **Run 2:**
@@ -750,5 +827,9 @@ reports the override as NOT READY and still asks GitHub.
   - **One seed per arm.** D's own 256-sim blocks differed by z 2.5, so a single Q26 − D26 reading carries that
     opening-sample spread too.
   - **Q26 − D26 compares nets trained on different collect depths at a different cost.** Run 1 prices that.
-- **Both runs:** all matches are self-play family (same search code, the loop's EVAL book, `c_scale` 1.0 arenas). No
-  outside reference is played.
+  - **The words name an intervention.** HIGHER c_scale REPRODUCES IT cannot say whether the stored target or the
+    changed move selection did it.
+- **Both runs:** the deciding matches are self-play family (same search code, the loop's EVAL book, `c_scale` 1.0
+  arenas). Run 2's outside-ladder cells (reported only) are the one outside reference.
+- **Raw vs averaged nets.** The words read the averaged nets. D26's raw net read behind VA26's raw net (motivation), and
+  D26's average − raw is an outlier; Q26's raw − VA26 raw is reported beside it.
