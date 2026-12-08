@@ -1410,8 +1410,10 @@ instead of asking Stockfish. Without `--syzygy` a ply-cap game is scored a draw.
   - Pinned in `run_config.json`. A run pinned before the flags resumes at off.
     Changing them needs `--allow-config-change` and applies from the next train
     stage. The generation it trains plays its average; earlier generations keep
-    playing what their records say. A snapshot resume restores the running average.
-    The resume key changes only with averaging on (and, for `ema`, with the carried
+    playing what their records say. A snapshot resume restores the running average
+    (for `ema`, the accumulator and its update count). A mid-phase `ema` snapshot
+    written before the bias correction has no count and is refused with that cause;
+    redo the phase. The resume key changes only with averaging on (and, for `ema`, with the carried
     state's sha256).
   - **Why not the Trainer's SWA.** `Trainer` has an `AveragedModel` behind
     `swa_start` (the simple loop passes −1). It does not give these semantics: its

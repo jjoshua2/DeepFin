@@ -272,6 +272,11 @@ class WeightAverage:
                 self.mode, self.planned, self.first, self.keys):
             raise RuntimeError("weight average: the snapshot's averaging state was made for another mode, plan or "
                                "model")
+        if self.mode == "ema" and "total" not in state:
+            raise RuntimeError("weight average: the snapshot's ema state has no update count; it was written before "
+                               "the ema bias correction (its accumulator started from the phase-start weights), so "
+                               "resuming it would publish a differently defined average. Redo this train phase "
+                               "(--redo), or remove its snapshots/ to restart the phase from its first update")
         for a, saved in zip(self.acc, state["acc"], strict=True):
             a.copy_(saved)
         self.steps = int(state["steps"])
