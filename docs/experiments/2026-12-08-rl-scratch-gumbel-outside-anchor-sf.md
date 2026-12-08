@@ -544,7 +544,11 @@ sims, both anchor readings overlap the direct one.
 
 Each difference through Stockfish is a **different quantity from direct-match Elo** (see Not claimed). The guide
 compares intervals, not points. Pairs whose cells cover the same openings are **paired**. A pair involving a 400-game
-V16/V21 cell and a 200-game cell is **independent**, and so wider.
+V16/V21 cell and a 200-game cell is treated as **independent**, as registered, and so is wider. The two cells still
+share openings: the 200-game cell's 100 pairs are a subset of the 400-game cell's 200. The registered independent
+treatment is therefore conservative if the correlation between the two cells is positive.
+
+Below, "not resolved by this sample" is the guide's wording for an interval that includes 0.
 
 - **K's line, K11 → K14 → K19.** All paired. A at 256 is unsaturated for K, so it is read at both settings.
 
@@ -557,11 +561,12 @@ V16/V21 cell and a 200-game cell is **independent**, and so wider.
   The only direct reading on this line is K19 − K14 at 256, −53.4 [−86.5, −21.2]. It overlaps both anchor readings.
   - K14 − K11 at 256 holds against Stockfish at both settings (LB95 > 0, barely).
   - K19 − K14 holds at A at 100 sims only.
-  - Every other step, and K19 − K11 at every reading, is too wide to read.
+  - Every other step, and K19 − K11 at every reading, is not resolved by this sample.
 - **V16 − K11** (independent).
-  - Through B: +6.6 [−65.6, +78.7] at 100, which is too wide to read, and +224.4 [+162.0, +286.7] at 256.
+  - Through B: +6.6 [−65.6, +78.7] at 100, not resolved by this sample, and +224.4 [+162.0, +286.7] at 256.
   - Through A at 100: +46.6 [−11.2, +104.4].
-  - Direct at 256: +278.5 [+235.0, +330.9], which overlaps the anchor.
+  - Direct at 256: +278.6 [+235.0, +330.9], as the arm V and arm S records quote it (stored 278.548; the report
+    prints +278.5). It overlaps the anchor.
   - The gain holds against Stockfish at 256 sims.
 - **S16 − K11** (paired).
   - Through A at 100: +163.1 [+87.4, +238.7].
@@ -571,11 +576,12 @@ V16/V21 cell and a 200-game cell is **independent**, and so wider.
 - **S19 − K19** (paired).
   - Through B: +147.7 [+69.1, +226.4] at 100 and +184.1 [+117.4, +250.9] at 256. These hold, and overlap the direct
     +199.1 [+163.4, +238.9] and +170.6 [+133.4, +211.7].
-  - Through A at 100: +38.5 [−33.4, +110.5], too wide to read. It **does not overlap** the direct reading.
+  - Through A at 100: +38.5 [−33.4, +110.5], not resolved by this sample (the interval includes 0). It is still narrow
+    enough to exclude the direct reading: the two **do not overlap** (see section 4).
 - **VA21 − V21** (independent).
   - Through B: +112.8 [+54.7, +170.9] at 100 and +69.1 [+4.7, +133.5] at 256. Both hold, and both overlap the direct
     +109.5 [+85.2, +134.8] and +112.8 [+89.4, +137.2].
-  - Through A at 100: +52.4 [−20.8, +125.7], too wide to read; it overlaps.
+  - Through A at 100: +52.4 [−20.8, +125.7], not resolved by this sample; it overlaps the direct reading.
 - **VA21 as the strongest net against B.**
   - At 100 sims it is resolved:
     - VA21 scores 0.522, and the next best are S19 at 0.380 and V21 at 0.364;
@@ -644,15 +650,37 @@ The other nets were not played at full strength. Elo against these settings is r
 
 ### What the ladder shows for the loop's design question (observation, not a cause)
 
-Against B, the gain the V line made from generation 16 to 21 at 100 sims, +131.7 [+82.7, +180.7], does not appear at
-256 sims: −14.3 [−63.3, +34.6]. The gap is +146.1 [+78.7, +213.5]. K's later step, K14 → K19, shows the same shape
-against A: +94.8 at 100 and −38.4 at 256, with a gap of +133.1 [+24.8, +241.5].
+The report prints 14 depth-gap statistics (gain at 100 sims minus gain at 256 sims, same pair, same setting). **Six
+exclude 0, three in each direction:**
 
-The pattern is not uniform across the ladder's pairs, though:
-- S16 → S19 against B shows the opposite gap, −122.7 [−213.8, −31.5]. Its 256-sim reading is one of the
-  disagreements in section 4.
-- K11 → K14 against A also shows the opposite gap, −114.8 [−213.1, −16.6].
-- VA21 − V21 against B shows no resolved gap, +43.7 [−43.0, +130.4].
+| pair | setting | at 100 | at 256 | gap (100 − 256) | treatment |
+|---|---|---|---|---|---|
+| V21 − V16 | B | +131.7 | −14.3 | **+146.1 [+78.7, +213.5]** | paired |
+| K19 − K14 | A | +94.8 | −38.4 | **+133.1 [+24.8, +241.5]** | paired |
+| VA21 − V16 | B | +244.5 | +54.7 | **+189.8 [+101.8, +277.8]** | independent |
+| S19 − S16 | B | +9.3 | +131.9 | **−122.7 [−213.8, −31.5]** | paired |
+| K14 − K11 | A | −29.9 | +84.9 | **−114.8 [−213.1, −16.6]** | paired |
+| V16 − K11 | B | +6.6 | +224.4 | **−217.8 [−313.1, −122.4]** | independent |
 
-What this sample shows is two of the loop's later-generation steps whose 100-sim gains do not carry to 256 sims
-against an independent opponent, with the intervals above. It does not identify a cause.
+The other eight are not resolved by this sample:
+- K19 − K14 at B, +49.8 [−48.7, +148.3];
+- K14 − K11 at B, −96.8 [−199.6, +6.0];
+- V21 − K14 at B, +25.1;
+- S19 − K19 at B, −36.4;
+- S19 − K14 at B, +13.4;
+- S16 − K11 at B, +39.2;
+- VA21 − V21 at B, +43.7 [−43.0, +130.4];
+- V21 − S19 at B, +11.7.
+
+Two of the six share a 256-sim reading that disagrees with the direct ruler in section 4: S19 − S16 at B and
+VA21 − V16 at B.
+
+**K14 → K19.** The V16 → V21 shape is seen against A: +94.8 at 100, −38.4 at 256, gap +133.1 [+24.8, +241.5]. It is
+not resolved against B: +30.6 [−53.1, +114.3] at 100, −19.1 [−79.5, +41.2] at 256, gap +49.8 [−48.7, +148.3].
+
+**What this supports.**
+- The depth gap is seen for **V16 → V21**. That is the registered guide reading of section 2, unchanged.
+- It is **not a general property of later generations in this sample**. Some steps gain more at 256 sims than at 100
+  (S16 → S19 against B, K11 → K14 against A).
+
+It does not identify a cause.
