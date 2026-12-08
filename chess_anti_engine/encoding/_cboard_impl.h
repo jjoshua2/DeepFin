@@ -1215,9 +1215,13 @@ static void cboard_push(CBoard *b, int from_sq, int to_sq, int promotion) {
     uint64_t h = b->hash;
 
     /* --- Halfmove clock --- */
+    /* Saturates at 255, the 8-bit field's ceiling, as from_board/from_raw
+     * clamp it: a wrap would make a clock of 256+ read 0..n -- a rule-50
+     * plane and rule-50 draws for a position the clock says is long drawn
+     * (Position replays every game line through this push, #1854 review). */
     if (is_irreversible)
         b->halfmove_clock = 0;
-    else
+    else if (b->halfmove_clock < 255)
         b->halfmove_clock++;
 
     /* --- Find captured piece type for hash update --- */

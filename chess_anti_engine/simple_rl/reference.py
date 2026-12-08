@@ -31,7 +31,8 @@ from typing import Any
 
 from chess_anti_engine.utils.claimable_outcome import recorded_collect_draw_rule
 from chess_anti_engine.simple_rl.common import (
-    COLLECT_REFERENCE, UNION, input_ref, read_manifest, sha256_file, sha256_tree, write_manifest,
+    COLLECT_REFERENCE, COLLECT_SETTINGS_ADDED_SINCE, UNION, input_ref, read_manifest, sha256_file, sha256_tree,
+    write_manifest,
 )
 
 # Collect settings that say how/where the source ran, not which rows it made
@@ -41,7 +42,9 @@ from chess_anti_engine.simple_rl.common import (
 # deliberately NOT exempt: the same --seed also draws the train phase's batch
 # plan, so arms with another seed would silently see other sample orders.
 EXECUTION_ONLY_SETTINGS = frozenset({"device", "collect_devices", "eval_max_batch", "eval_chunk_rows",
-                                     "dup_sketch_budget", "exact_repeat_vs_previous"})
+                                     "dup_sketch_budget", "exact_repeat_vs_previous",
+                                     # Sets only the stats.json false-resign WARNING; no game changes.
+                                     "resign_false_max"})
 
 
 def source_collect_dir(source_run_dir: Path, generation: int) -> Path:
@@ -49,13 +52,8 @@ def source_collect_dir(source_run_dir: Path, generation: int) -> Path:
 
 
 # Collect settings added after sources were sealed, with the value every older
-# source implicitly had (a source manifest without the key ran at it).
-SETTINGS_ADDED_SINCE = {"collect_procs": 1,
-                        # #1581: before the key every collect searched under the any-twofold rule.
-                        "repetition_draw": "any_twofold",
-                        # #1582: before the key the completed-Q spread epsilon was the fixed 1e-8
-                        # (mcts/gumbel.py: "1e-8 is the legacy epsilon (bit-identical)").
-                        "q_spread_floor": 1e-8}
+# source implicitly had: the shared table (common.py), also read by union.py.
+SETTINGS_ADDED_SINCE = COLLECT_SETTINGS_ADDED_SINCE
 
 
 def settings_diff(source_manifest: dict[str, Any], settings: Any) -> dict[str, Any]:

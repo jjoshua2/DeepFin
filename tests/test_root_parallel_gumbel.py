@@ -44,6 +44,7 @@ from chess_anti_engine.uci.root_parallel_gumbel import (
 )
 from chess_anti_engine.uci.search import SearchWorker
 from chess_anti_engine.uci.time_manager import Deadline
+from chess_anti_engine.position import from_fen
 
 
 def _make_evaluator(max_batch: int = 64) -> Any:
@@ -777,7 +778,7 @@ def test_searchworker_rpg_refuses_cross_move_tree_reuse() -> None:
         )
         assert worker._tree is not None
         move = next(iter(board.legal_moves))
-        assert worker.advance_root(board, [move]) is False
+        assert worker.advance_root(from_fen(board.fen()), [move.uci()]) is False
     finally:
         worker.close()
 

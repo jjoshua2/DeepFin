@@ -41,6 +41,7 @@ from chess_anti_engine.uci.search import (
 )
 from chess_anti_engine.uci.time_manager import GO_IMPLICIT_CAP_MS, Deadline, limits_from_go
 from chess_anti_engine.utils.syzygy import syzygy_roots
+from chess_anti_engine.position import Position, from_fen
 
 if TYPE_CHECKING:
     from chess_anti_engine.mcts._mcts_tree import MCTSTree
@@ -940,9 +941,10 @@ def test_a_ponder_miss_without_a_pv_reply_reads_the_ponder_tree(out) -> None:
         assert out.wait_bestmoves(1) == ["g1f3"]
         assert "source=ponder_tree move=g1f3" in out.text()
         (call,) = worker.child_bestmove.call_args_list
-        board, popped = call.args
-        assert board.turn == chess.BLACK
-        assert popped == chess.Move.from_uci("e7e5")
+        root, popped = call.args  # the ponder root's `Position`, the reply in UCI
+        assert isinstance(root, Position)
+        assert root.turn == chess.BLACK
+        assert popped == "e7e5"
         worker.fresh_root_policy_bestmove.assert_not_called()
     finally:
         engine.close()
@@ -1003,22 +1005,22 @@ def test_child_bestmove_reads_the_most_visited_reply_from_a_real_tree() -> None:
         after = board.copy()
         after.push(reply)
         want = index_to_move(int(kids[int(np.argmax(kid_visits))]), after).uci()
-        assert worker.child_bestmove(board, reply) == want
+        assert worker.child_bestmove(from_fen(board.fen()), reply.uci()) == want
         assert chess.Move.from_uci(want) in after.legal_moves
         # min_visits: the leader answers only with at least that many visits.
         top = int(np.max(kid_visits))
-        assert worker.child_bestmove(board, reply, min_visits=top) == want
-        assert worker.child_bestmove(board, reply, min_visits=top + 1) is None
+        assert worker.child_bestmove(from_fen(board.fen()), reply.uci(), min_visits=top) == want
+        assert worker.child_bestmove(from_fen(board.fen()), reply.uci(), min_visits=top + 1) is None
         # searchmoves restrict it; a board that is not the tree's root reads nothing.
         other = next(m.uci() for m in after.legal_moves if m.uci() != want)
-        assert worker.child_bestmove(board, reply, searchmoves=(other,)) in (other, None)
+        assert worker.child_bestmove(from_fen(board.fen()), reply.uci(), searchmoves=(other,)) in (other, None)
         # A board that is not the tree's root reads nothing -- even a move whose
         # (side-relative) action id IS a root child: the mirror of the reply,
         # played from the start position, has the reply's id.
         mirror = chess.Move(chess.square_mirror(reply.from_square), chess.square_mirror(reply.to_square))
         assert mirror in chess.Board().legal_moves
         assert int(move_to_index(mirror, chess.Board())) == int(move_to_index(reply, board))
-        assert worker.child_bestmove(chess.Board(), mirror) is None
+        assert worker.child_bestmove(from_fen(chess.STARTING_FEN), mirror.uci()) is None
     finally:
         worker.close()
 
@@ -1883,3 +1885,50 @@ def test_a_valid_combo_value_is_not_refused(out) -> None:
         worker.set_pucv_vloss_mode.assert_called_once_with(1)
     finally:
         engine.close()
+
+
+def _illegal_by_python_chess(board: chess.Board, searchmoves: tuple[str, ...]) -> list[str]:
+    """The rule `_report_go_args` applied before #1831 slice 4."""
+    illegal = []
+    for uci in searchmoves:
+        try:
+            ok = chess.Move.from_uci(uci) in board.legal_moves
+        except ValueError:
+            ok = False
+        if not ok:
+            illegal.append(uci)
+    return illegal
+
+
+def test_illegal_searchmoves_are_read_as_python_chess_read_them() -> None:
+    """#1831 slice 4: the searchmoves note is read on `Position`. Over random
+    games, every legal move, every king-takes-own-rook castle, a promotion
+    with and without its piece, and malformed strings get the verdict
+    python-chess gave them."""
+    import random
+
+    from chess_anti_engine.position import from_fen
+
+    rng = random.Random(1831)
+    extras = ("e1h1", "e1a1", "e8h8", "e8a8", "e1g1", "e8c8", "0000", "E2E4", "e7e8", "e7e8Q",
+              "e7e8q", "a2a1n", "zz", "", "N@e4", "e2e4e", "h7h8k")
+    fens = ["r3k2r/pppq1ppp/8/8/8/8/PPPQ1PPP/R3K2R w KQkq - 0 1",
+            "r3k2r/pppq1ppp/8/8/8/8/PPPQ1PPP/R3K2R b KQkq - 0 1",
+            "4k3/4P3/8/8/8/8/p7/4K3 w - - 0 1", "4k3/4P3/8/8/8/8/p7/4K3 b - - 0 1"]
+    for _ in range(40):
+        board = chess.Board()
+        for _ in range(rng.randrange(0, 60)):
+            moves = list(board.legal_moves)
+            if not moves:
+                break
+            board.push(rng.choice(moves))
+        fens.append(board.fen())
+    checked = 0
+    for fen in fens:
+        board = chess.Board(fen)
+        position = from_fen(fen)
+        candidates = tuple(m.uci() for m in board.legal_moves) + extras
+        assert engine_module._illegal_searchmoves(position, candidates) == _illegal_by_python_chess(
+            board, candidates), fen
+        checked += len(candidates)
+    assert checked > 1000

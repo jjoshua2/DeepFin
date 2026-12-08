@@ -23,6 +23,7 @@ from chess_anti_engine.uci.engine import Engine
 from chess_anti_engine.uci.protocol import parse_command
 from chess_anti_engine.uci.search import SearchWorker
 from chess_anti_engine.uci.time_manager import Deadline
+from chess_anti_engine.position import from_fen
 from tests.test_uci_mate_witness import _CheckSeeker, _gumbel
 from tests.test_uci_time_forfeits import _Out
 
@@ -50,7 +51,7 @@ def test_a_no_move_reroot_keeps_the_root_eval_and_a_move_drops_it() -> None:
         worker.run(board.copy(), stop_event=threading.Event(), deadline=Deadline(30_000),
                    max_nodes=256)
         assert worker._root_pol_key == board.fen()
-        assert worker.advance_root(board.copy(), [])
+        assert worker.advance_root(from_fen(board.fen()), [])
         assert worker._root_pol_key == board.fen()
         assert worker._root_pol_logits is not None
         assert worker._root_wdl_logits is not None
@@ -63,7 +64,7 @@ def test_a_no_move_reroot_keeps_the_root_eval_and_a_move_drops_it() -> None:
                     if (cid := tree.find_child(root, int(move_to_index(m, board)))) >= 0
                     and tree.is_expanded(cid)]
         assert expanded
-        assert worker.advance_root(board.copy(), [expanded[0]])
+        assert worker.advance_root(from_fen(board.fen()), [expanded[0].uci()])
         assert worker._root_pol_key is None
         assert worker._root_pol_logits is None
     finally:
@@ -139,7 +140,7 @@ def test_a_kept_fresh_eval_reaches_the_search_tb_probed(monkeypatch) -> None:
         worker.fresh_root_policy_bestmove(board)  # the fallback: one unprobed eval
         assert not worker._root_wdl_tb_probed
         assert not np.array_equal(np.asarray(worker._root_wdl_logits).reshape(-1), _MARK)
-        assert worker.advance_root(board.copy(), [])
+        assert worker.advance_root(from_fen(board.fen()), [])
         assert not worker._root_wdl_tb_probed  # kept, and still says unprobed
         seen.clear()
         worker.run(board.copy(), stop_event=threading.Event(), deadline=Deadline(30_000),
@@ -163,7 +164,7 @@ def test_a_reroot_refuses_an_eval_cached_for_another_board() -> None:
         other = chess.Board()
         other.push_uci("e2e4")
         worker._root_pol_key = other.fen()
-        assert worker.advance_root(board.copy(), [])
+        assert worker.advance_root(from_fen(board.fen()), [])
         assert worker._root_pol_logits is None
         assert worker._root_wdl_logits is None
         assert worker._root_pol_key is None

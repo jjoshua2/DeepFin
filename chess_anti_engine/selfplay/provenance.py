@@ -14,8 +14,12 @@ if TYPE_CHECKING:
     from .strict_tb import TablebaseWitness
 
 TerminalResolution = Literal[
-    "natural", "tablebase_adjudication", "sf_adjudication", "sf_default_draw", "unresolved",
+    "natural", "tablebase_adjudication", "sf_adjudication", "sf_default_draw", "unresolved", "resign",
 ]
+# "resign" occurs only with GameConfig.resign_threshold set. The resign trigger itself is NOT a field here:
+# GameProvenance's asdict is an identity-bearing record (core-finite audits are restored and compared to it
+# canonically), so a new field would refuse every audit banked before it. Callers read the trigger from
+# ``SelfplayState.resign.trigger[audit.start.slot]``: the callback runs before the slot is recycled.
 
 @dataclass(frozen=True)
 class GameStartProvenance:

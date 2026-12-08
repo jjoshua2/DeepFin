@@ -59,6 +59,7 @@ import numpy as np
 
 from chess_anti_engine.simple_rl.common import (
     COLLECT_REFERENCE,
+    COLLECT_SETTINGS_ADDED_SINCE,
     UNION,
     input_ref,
     read_manifest,
@@ -73,13 +74,19 @@ RETARGET = "retarget"
 # a pool of collects made with other sims / topk / targets would be another experiment, not more rows.
 # q_spread_floor is NOT here: it scales the stored completed-Q policy target.
 UNION_MAY_DIFFER = frozenset({"seed", "games", "repetition_draw", "draw_rule"})
-# A collect sealed before a setting existed played at this value (the explicit normalisation; tested):
-#   repetition_draw (#1581): the any-twofold rule; q_spread_floor (#1582): the fixed legacy epsilon 1e-8.
-SETTINGS_ADDED_SINCE = {"collect_procs": 1, "repetition_draw": "any_twofold", "q_spread_floor": 1e-8}
+# A collect sealed before a setting existed played at this value (the explicit normalisation; tested): the
+# shared table (common.py), also read by --collect-from (reference.py).
+SETTINGS_ADDED_SINCE = COLLECT_SETTINGS_ADDED_SINCE
 # The same for the realised dataclasses (``config.dataclasses``): (class, field) -> the value an older collect ran.
+# Every SETTINGS_ADDED_SINCE key realised as a dataclass field (``k`` or ``gumbel_k``) needs its entry here, at
+# the same value (tests/test_simple_rl_union.py).
 DATACLASS_ADDED_SINCE = {("search", "gumbel_repetition_draw"): "any_twofold",
                          ("search", "gumbel_q_spread_floor"): 1e-8,
-                         ("game", "syzygy_rescore_mode"): "last_wdl"}   # rule_aware is opt-in (#1596)
+                         ("search", "gumbel_root_full_width"): False,
+                         ("game", "syzygy_rescore_mode"): "last_wdl",   # rule_aware is opt-in (#1596)
+                         # selfplay/resign.py: off before the fields existed
+                         ("game", "resign_threshold"): None, ("game", "resign_consecutive"): 1,
+                         ("game", "resign_min_ply"): 0, ("game", "resign_playthrough"): 0.1}
 # Dataclass fields that may differ: the two rule mirrors and the opening list's own path (each source's starts.txt).
 DATACLASS_MAY_DIFFER = frozenset({("search", "gumbel_repetition_draw"), ("game", "draw_rule"),
                                   ("opening", "opening_fen_list_path")})
