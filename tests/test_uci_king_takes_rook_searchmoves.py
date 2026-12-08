@@ -159,12 +159,12 @@ def test_a_ponder_stopped_with_a_king_takes_rook_searchmove_answers_the_castle(
 ) -> None:
     """``go ponder searchmoves ...`` (moves of the GUI's position, after the
     predicted reply), then ``stop``: the ponder-miss answer. The ponder phase
-    is handed those searchmoves, which name no move of the position before
-    the reply, so it returns at once with nothing searched (pinned as the
-    "early warm result" in `test_uci_ponder_infinite_modes`) and the ponder
-    tiers have nothing to read: the answer is the list's first entry (the
-    designed last resort) -- the castle alone, and in either case standard
-    spelling, never the raw string."""
+    searches the position before the reply unrestricted (those searchmoves
+    name none of its moves), so the ponder tiers read the reply's subtree
+    under the searchmoves: the castle, which the policy prefers over the
+    quiet move, in either order -- standard spelling, never the raw string.
+    (Before the ponder phase searched, it returned at once with nothing
+    searched and the answer was the list's first entry.)"""
     other = "b" if side == "w" else "w"
     engine = _engine(path)
     try:
@@ -176,7 +176,8 @@ def test_a_ponder_stopped_with_a_king_takes_rook_searchmove_answers_the_castle(
             engine.dispatch(parse_command("stop"))
             engine.dispatch(parse_command("isready"))
             got = [ln.split()[1] for ln in out.lines[n0:] if ln.startswith("bestmove ")]
-            assert got == [castle if moves[0] == ktr else quiet], (moves, out.lines[n0:])
+            assert got == [castle], (moves, out.lines[n0:])
+            assert any("source=ponder_" in ln for ln in out.lines[n0:]), (moves, out.lines[n0:])
     finally:
         engine.close()
 
