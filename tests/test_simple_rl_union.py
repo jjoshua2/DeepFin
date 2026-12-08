@@ -295,6 +295,11 @@ def test_every_added_since_table_agrees_on_every_collect_setting(tmp_path: Path)
     assert set(table) <= set(settings)
     pinned = {k: v for k, v in simple_rl_loop.ADDED_SINCE_PINNING.items() if k in settings}
     assert pinned == table
+    # Pinned keys that are not collect settings belong to the train phase (e.g. --weight-average, #1849): no
+    # collect manifest records them, so no collect-side legacy table can need them.
+    assert not {"weight_average", "weight_average_tail_start", "weight_average_decay"} & set(settings)
+    assert {"weight_average", "weight_average_tail_start", "weight_average_decay"} <= set(
+        simple_rl_loop.ADDED_SINCE_PINNING)
     # the legacy value is the default: an older collect ran exactly what an off flag runs now
     assert {k: settings[k].default for k in table} == table
     cfg = build_configs(CollectSettings(games=1), {"input_history_encoding": "lc0_root_legacy_meta",
