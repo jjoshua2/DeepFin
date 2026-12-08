@@ -1808,14 +1808,15 @@ class Engine:
             and tuple(target_moves[:len(self._applied_moves)]) == self._applied_moves
         )
         if reused:
-            if self._pending_fen is None:
-                from_board = chess.Board()
-            else:
-                from_board = chess.Board(self._pending_fen)
-            for mv in self._applied_moves:
-                from_board.push(mv)
-            extras = target_moves[len(self._applied_moves):]
-            reused = self._worker.advance_root(from_board, extras)
+            # The tree's root on `Position` (#1831 slice 5): the engine's
+            # position (the root FEN plus every parsed move) with the moves
+            # past the applied prefix popped; the extras are its own moves.
+            root = self._position.copy()
+            played = root.move_history()
+            for _ in range(len(played) - len(self._applied_moves)):
+                root.pop()
+            extras = played[len(self._applied_moves):len(target_moves)]
+            reused = self._worker.advance_root(root, extras)
         if not reused:
             self._worker.reset_tree()
         self._force_tree_reset = False
@@ -1890,6 +1891,7 @@ class Engine:
             ponder_position.pop()
             search_cboard = ponder_position.cboard()
             ponderhit_cboard: _CBoard | None = self._position.cboard()
+            ponder_root: Position | None = ponder_position
         else:
             target_moves = self._pending_moves
             self._popped_ponder_move = None
@@ -1902,6 +1904,7 @@ class Engine:
             # A ponder go with no predicted reply (bare FEN/startpos) already
             # names the real board: its ponderhit phase searches the same one.
             ponderhit_cboard = search_cboard if cmd.args.ponder else None
+            ponder_root = None
         self._note_leaf_tb_inactive()
         self._sync_tree_root(target_moves)
         overhead = self._options.move_overhead_ms
@@ -1991,7 +1994,8 @@ class Engine:
             target=self._run_search,
             args=(limits, gen, search_board, go_received_at),
             kwargs={"cancel_event": self._cancel_event, "ponder_release": self._ponder_release,
-                    "root_cboard": search_cboard, "ponderhit_cboard": ponderhit_cboard},
+                    "root_cboard": search_cboard, "ponderhit_cboard": ponderhit_cboard,
+                    "ponder_root": ponder_root},
             daemon=True,
         )
         if not cmd.args.ponder and not limits.is_open_ended():
@@ -4162,6 +4166,7 @@ class Engine:
         ponder_release: threading.Event | None = None,
         root_cboard: _CBoard | None = None,
         ponderhit_cboard: _CBoard | None = None,
+        ponder_root: Position | None = None,
     ) -> None:
   # THIS go's events, handed over at thread creation. Every later `go` replaces
   # `self._cancel_event` / `self._ponder_release`; a search parked after `stop`
@@ -4225,23 +4230,23 @@ class Engine:
             # Read BEFORE `advance_root`: the tree is still rooted at the
             # ponder board, which `child_bestmove` requires.
             quick = (
-                self._ponderhit_tree_answer(board, popped, tuple(real_limits.searchmoves))
-                if popped is not None and not self._cancel_event.is_set()
+                self._ponderhit_tree_answer(board, ponder_root, popped, tuple(real_limits.searchmoves))
+                if popped is not None and ponder_root is not None and not self._cancel_event.is_set()
                 and (real_limits.clock_exhausted or transition_deadline.expired())
                 else None
             )
             # (`gen` check: a parked search that wakes into the NEXT go's
             # ponderhit must not overwrite that go's snapshot.)
-            if popped is not None and quick is None and gen == self._search_gen:
+            if popped is not None and ponder_root is not None and quick is None and gen == self._search_gen:
                 # Seed the watchdog's answer while the tree is still the
                 # finished ponder tree (nothing runs on it until `advance_root`
                 # below): should the real phase stall past its deadline, the
                 # watchdog answers this searched move instead of an unsearched
                 # one, without ever reading the tree itself.
-                self._seed_ponder_answer(board, popped, real_board, tuple(real_limits.searchmoves))
+                self._seed_ponder_answer(ponder_root, popped, real_board, tuple(real_limits.searchmoves))
             if (popped is not None and not self._cancel_event.is_set()
                     and not transition_deadline.expired()):
-                if not self._worker.advance_root(board, [popped]):
+                if ponder_root is None or not self._worker.advance_root(ponder_root, [popped.uci()]):
   # The popped child exists (ponder-at-M root-expanded it), but
   # `advance_root` refuses one that is unexpanded or carries an
   # unsupported proof -- e.g. a reply repeating a game position,
@@ -4264,7 +4269,7 @@ class Engine:
             # still owes a bestmove for the GUI's position (that board plus the
             # predicted reply) -- a GUI may check it is legal before discarding it.
             result = self._ponder_miss_result(
-                result, board, popped_at_start, tuple(limits.searchmoves),
+                result, board, ponder_root, popped_at_start, tuple(limits.searchmoves),
             )
         # A completed infinite search is still owned by the GUI until stop.
         # Pool failures can set _stop_event without cancelling that ownership.
@@ -5035,7 +5040,7 @@ class Engine:
                 self._pv_line_head = (gen, move)
 
     def _seed_ponder_answer(
-        self, board: chess.Board, popped: chess.Move, real_board: chess.Board,
+        self, ponder_root: Position, popped: chess.Move, real_board: chess.Board,
         searchmoves: tuple[str, ...],
     ) -> None:
         """Publish the ponder tree's answer to the played reply as this go's
@@ -5046,7 +5051,8 @@ class Engine:
         child = getattr(self._worker, "child_bestmove", None)
         try:
             move = (
-                child(board, popped, searchmoves=searchmoves, min_visits=_TREE_ANSWER_MIN_VISITS)
+                child(ponder_root, popped.uci(), searchmoves=searchmoves,
+                      min_visits=_TREE_ANSWER_MIN_VISITS)
                 if callable(child) else None
             )
         except Exception:
@@ -5059,13 +5065,16 @@ class Engine:
             self._pv_snapshot = seed
 
     def _ponderhit_tree_answer(
-        self, board: chess.Board, popped: chess.Move, searchmoves: tuple[str, ...],
+        self, board: chess.Board, ponder_root: Position, popped: chess.Move,
+        searchmoves: tuple[str, ...],
     ) -> SearchResult | None:
         """The ponder tree's most-visited answer to the predicted (and played)
-        reply, or None. ``board`` is the ponder root (before the reply)."""
+        reply, or None. ``board`` and ``ponder_root`` are the ponder root
+        (before the reply): the tree is read on ``ponder_root`` (#1831 slice
+        5), the answer checked on ``board`` (the fallback tiers' board)."""
         child = getattr(self._worker, "child_bestmove", None)
         try:
-            move = child(board, popped, searchmoves=searchmoves) if callable(child) else None
+            move = child(ponder_root, popped.uci(), searchmoves=searchmoves) if callable(child) else None
         except Exception:
             move = None
         real = board.copy(stack=False)
@@ -5077,8 +5086,8 @@ class Engine:
         return SearchResult(move, None, 0, (move,), 0)
 
     def _ponder_miss_result(
-        self, result: SearchResult, ponder_board: chess.Board, popped: chess.Move,
-        searchmoves: tuple[str, ...] = (),
+        self, result: SearchResult, ponder_board: chess.Board, ponder_root: Position | None,
+        popped: chess.Move, searchmoves: tuple[str, ...] = (),
     ) -> SearchResult:
         """``result`` re-targeted to the GUI's board after a `stop` in ponder.
 
@@ -5092,7 +5101,10 @@ class Engine:
         ponder root's `root_declined` is not carried over: the published move is
         not that root's raw prior, so it must not count as a prior-only root.
         ``searchmoves`` (the go's own, which name moves of the GUI's position)
-        restrict it exactly as they restrict a searched answer."""
+        restrict it exactly as they restrict a searched answer. The tree is
+        read on ``ponder_root`` (#1831 slice 5; None, from a caller with no
+        `Position`: no tree tier); ``ponder_board``, the same position, serves
+        the fallback tiers."""
         real_board = ponder_board.copy(stack=True)
         real_board.push(popped)
         pv = tuple(result.pv or ())
@@ -5104,8 +5116,8 @@ class Engine:
             child = getattr(self._worker, "child_bestmove", None)
             try:
                 below = (
-                    child(ponder_board, popped, searchmoves=searchmoves)
-                    if callable(child) else None
+                    child(ponder_root, popped.uci(), searchmoves=searchmoves)
+                    if callable(child) and ponder_root is not None else None
                 )
             except Exception:
                 below = None

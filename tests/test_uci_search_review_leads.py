@@ -32,6 +32,7 @@ from chess_anti_engine.uci.engine import Engine, EngineOptions
 from chess_anti_engine.uci.root_parallel_gumbel import root_forced_draw_actions
 from chess_anti_engine.uci.search import SearchWorker
 from chess_anti_engine.uci.time_manager import Deadline
+from chess_anti_engine.position import from_fen
 from tests.test_uci_solved_root_stops import (
     _WINNING_WDL,
     CLAIMABLE_ONLY,
@@ -96,7 +97,7 @@ def test_go_depth_does_not_stop_on_a_rerooted_stale_draw(path: str) -> None:
         b2.push(m2)
         # `advance_root` now refuses this root (test_a_stale_draw_root_is_not_reused);
         # adopt it by hand to keep pinning the search-side defence.
-        assert not worker.advance_root(b0.copy(), [m1, m2])
+        assert not worker.advance_root(from_fen(b0.fen()), [m1.uci(), m2.uci()])
         worker._root_id, worker._tree_fen = leaf, b2.fen()
         worker._invalidate_root_caches()
         t0 = time.monotonic()

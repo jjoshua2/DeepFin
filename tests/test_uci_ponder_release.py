@@ -53,7 +53,7 @@ class _ImmediateWorker:
     def leaf_tb_inactive_mode(self) -> str | None:
         return None  # This stand-in has no installed tablebase.
 
-    def advance_root(self, _board: chess.Board, _moves: list[chess.Move]) -> bool:
+    def advance_root(self, _root: object, _moves: object) -> bool:
         return True
 
     def run(

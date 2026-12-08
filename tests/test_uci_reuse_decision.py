@@ -21,6 +21,7 @@ from chess_anti_engine.moves import POLICY_SIZE
 from chess_anti_engine.uci import search as uci_search
 from chess_anti_engine.uci.search import SearchResult, SearchWorker
 from chess_anti_engine.uci.time_manager import Deadline
+from chess_anti_engine.position import from_fen
 
 _GIB = float(1 << 30)
 
@@ -61,7 +62,7 @@ def _rerooted(w: SearchWorker, *, hash_fraction: float, visits: int = 4096) -> N
     first = w.run(board, stop_event=threading.Event(), deadline=Deadline(None), max_nodes=visits)
     assert w._tree is not None
     w._max_tree_bytes = int(w._tree.footprint_bytes() / hash_fraction)
-    assert w.advance_root(board, [chess.Move.from_uci(first.bestmove_uci)])
+    assert w.advance_root(from_fen(board.fen()), [first.bestmove_uci])
     assert w._compaction_pending
 
 
