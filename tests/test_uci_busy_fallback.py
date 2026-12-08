@@ -604,17 +604,15 @@ _EQ_READERS = {"mate_in_one": "mate_in_one_bestmove", "tablebase": "tablebase_ro
 
 
 def _route(engine: Engine, route: str, board: chess.Board,
-           searchmoves: tuple[str, ...] = ()) -> tuple[str, str]:
-    """``route``'s answer: the at-once gate, or the fallback (worker free, clocked)."""
+           searchmoves: tuple[str, ...] = (), *, budget_s: float | None = 1.0) -> tuple[str, str]:
+    """``route``'s answer: the at-once gate, or the fallback (worker free,
+    clocked by ``budget_s``; None: no clock)."""
     if route == "at_once":
         return engine._clock_exhausted_move(
             board, searchmoves, answer_by_ms=10_000.0, go_received_at=engine._clock(),
         )
-    # The same 10 s as the at-once route's answer_by: a 1 s budget let one
-    # route's fresh eval time out on a loaded host (first_legal vs
-    # fresh_root_eval) -- a timing verdict, not the tier order under test.
     return engine._bestmove_fallback(
-        board, searchmoves, allow_fresh_eval=True, budget_s=10.0, live_tree=True,
+        board, searchmoves, allow_fresh_eval=True, budget_s=budget_s, live_tree=True,
     )
 
 
@@ -656,12 +654,24 @@ _KRK_REPEAT = ("8/8/8/4k3/8/8/3K4/3R4 w - - 0 1", ("d2e2", "e5f6", "e2d2", "f6e5
     (chess.STARTING_FEN, ("e2e4",), (), "fresh_root_eval", None),
 ])
 def test_both_routes_answer_real_roots_alike(
+    monkeypatch: pytest.MonkeyPatch,
     fen: str, moves: tuple[str, ...], searchmoves: tuple[str, ...], source: str, best: str | None,
 ) -> None:
     """The same, on a real worker with the 3-man tables: the table's
     DTZ-optimal move (among searchmoves, and threefold-safe), a mate in one,
-    and a fresh eval come out the same from both routes."""
+    and a fresh eval come out the same from both routes.
+
+    Both routes bound the fresh eval by `_FRESH_EVAL_TIMEOUT_S` (150 ms),
+    whatever budget they pass, and the fallback route bounds its table probe
+    by `_FALLBACK_TB_TIMEOUT_S` (30 ms): on a loaded host a cold worker
+    missed one and that route answered from a later tier (first_legal; review
+    of #1854). Those wall-clock bounds are not what this test compares, so
+    both are lifted and the fallback route runs unclocked; the at-once route
+    keeps its own 10 s answer_by."""
     from tests.test_uci_compliance_p2 import _tiny_worker
+
+    monkeypatch.setattr(engine_module, "_FRESH_EVAL_TIMEOUT_S", 60.0)
+    monkeypatch.setattr(engine_module, "_FALLBACK_TB_TIMEOUT_S", 60.0)
 
     board = chess.Board(fen)
     for mv in moves:
@@ -674,7 +684,7 @@ def test_both_routes_answer_real_roots_alike(
         engine = Engine(worker, options=EngineOptions())
         try:
             engine.dispatch(parse_command(f"setoption name SyzygyPath value {_FIXTURE}"))
-            answers.append(_route(engine, route, board.copy(), searchmoves))
+            answers.append(_route(engine, route, board.copy(), searchmoves, budget_s=None))
         finally:
             engine.close()
             worker.close()

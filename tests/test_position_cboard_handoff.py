@@ -119,3 +119,38 @@ def test_the_copy_is_independent() -> None:
     cb.push_index(int(cb.legal_move_indices()[0]))
     assert pos.fen() == chess.Board("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1").fen()
     assert pos.cboard().fen() != cb.fen()
+
+
+_QUIET = ("e2e3", "a8b8", "e3e4", "b8a8", "e4e5", "a8b8", "e5e6", "b8a8", "e6e7", "a8b8")
+
+
+@pytest.mark.parametrize(("clock", "plies"), [(300, 1), (250, 10), (254, 2), (255, 1)])
+def test_the_native_clock_saturates_as_from_board_clamps(clock: int, plies: int) -> None:
+    """Review of #1854: the native board's 8-bit rule-50 clock wrapped on
+    push (FEN clock 300 + one quiet move read 0; 250 + 10 read 4) where
+    `CBoard.from_board` clamps at 255 -- since slice 3 the search got the
+    wrapped clock for such positions. The push saturates now: after every
+    move, and after every pop, `Position.cboard()` holds `from_board`'s clock
+    while `Position` keeps the true one (python-chess's)."""
+    fen = f"k7/8/8/8/8/8/4R3/4K3 w - - {clock} 200"
+    position, board = from_fen(fen), chess.Board(fen)
+    for move in _QUIET[:plies]:
+        position.push(move)
+        board.push_uci(move)
+        assert position.halfmove_clock == board.halfmove_clock
+        assert position.cboard().halfmove_clock == CBoard.from_board(board).halfmove_clock == min(
+            board.halfmove_clock, 255)
+    for _ in range(plies):  # the round trip: pop restores the clamped clock
+        position.pop()
+        board.pop()
+        assert position.halfmove_clock == board.halfmove_clock
+        assert position.cboard().halfmove_clock == CBoard.from_board(board).halfmove_clock
+    position.push("e2d2")
+    assert position.cboard().halfmove_clock == min(clock + 1, 255)
+
+
+def test_a_zeroing_move_resets_a_saturated_clock() -> None:
+    position = from_fen("k7/8/8/8/8/8/3PR3/4K3 w - - 300 200")
+    position.push("d2d4")
+    assert position.halfmove_clock == 0
+    assert position.cboard().halfmove_clock == 0

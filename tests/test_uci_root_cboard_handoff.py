@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import chess
+import numpy as np
 import pytest
 
 import chess_anti_engine.uci.engine as engine_module
@@ -369,6 +370,8 @@ def test_a_bare_position_ponderhit_phase_searches_its_native_board(monkeypatch, 
     ("4k3/8/8/8/8/8/8/4K2R w - - 0 1", "4k3/8/8/8/8/8/8/4K2Q w - - 0 1"),
     # only a piece's colour differs (same kind and square)
     ("4k3/8/8/8/8/8/8/4K2R w - - 0 1", "4k3/8/8/8/8/8/8/4K2r w - - 0 1"),
+    # clocks the 8-bit field holds clamped (300 reads 255) against one it does not
+    ("k7/8/8/8/8/8/4R3/4K3 w - - 300 200", "k7/8/8/8/8/8/4R3/4K3 w - - 254 200"),
     # only the halfmove clock differs: startpos, and startpos after
     # g1f3 g8f6 f3g1 f6g8 (review 7508059904)
     ("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
@@ -409,3 +412,89 @@ def test_the_mismatch_warning_is_logged_once_per_process(monkeypatch, caplog) ->
             search_module._warn_root_cboard_mismatch(other, board)
     warnings = [r for r in caplog.records if "does not hold the searched board" in r.getMessage()]
     assert len(warnings) == 1, [r.getMessage() for r in caplog.records]
+
+
+# ── every ponder phase, every search path (review of #1854) ─────────────────
+_PONDER_LINES = {
+    # predicted reply repeats a game position (knight shuffle)
+    "rep": "position startpos moves e2e4 e7e5 g1f3 b8c6 f3g1 c6b8 g1f3 b8c6 f3g1",
+    # predicted reply is an en-passant capture
+    "ep_reply": "position fen 4k3/8/8/8/3p4/8/4P3/4K3 w - - 0 1 moves e2e4 d4e3",
+    # predicted reply castles long (rights change)
+    "castle_reply": "position fen r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R w KQkq - 0 1 moves e1g1 e8c8",
+    # predicted reply is a capture-promotion
+    "promo_reply": "position fen 1n2k3/P7/8/8/8/8/8/4K3 w - - 0 1 moves e1d1 e8d7 a7b8q",
+    # FEN with an ep square no pawn can use, then moves
+    "raw_ep": "position fen rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1 moves g8f6 g1f3",
+    # Shredder/X-FEN castling letters
+    "xfen": "position fen r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R w HAha - 0 1 moves h2h3 a7a6",
+    # predicted reply zeroes a long clock
+    "clock": "position fen k7/8/8/8/8/8/3PR3/4K3 w - - 90 80 moves e2e3 a8b8 d2d4",
+    # a halfmove clock past the native board's 8-bit field
+    "clock300": "position fen k7/8/8/8/8/8/4R3/4K3 w - - 300 200 moves e2e3 a8b8",
+    # king-takes-rook castling as the predicted reply
+    "ktr": "position fen r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R w KQkq - 0 1 moves a2a3 e8h8",
+}
+
+
+def _planes(cb: CBoard) -> Any:
+    from chess_anti_engine.encoding.cboard_encode import encode_cboard
+
+    return np.asarray(encode_cboard(cb, input_extra_features="v2_threats"))
+
+
+@pytest.mark.parametrize("mode", ["stop", "ponderhit"])
+@pytest.mark.parametrize("path", _PATHS)
+@pytest.mark.parametrize("name", sorted(_PONDER_LINES))
+def test_every_ponder_phase_is_handed_its_own_board(monkeypatch, capture, caplog, name: str, path: str,
+                                                    mode: str) -> None:
+    """From the review of #1854: every phase of a ponder go, on all four
+    search paths and on lines where a native board could go wrong (a
+    repeating reply, en passant, castling long and king-takes-rook, a capture
+    promotion, an unusable FEN en-passant square, X-FEN rights, a long clock
+    zeroed, a clock past the 8-bit field), is handed a native board that
+    holds its phase's board -- identical to `CBoard.from_board` on FEN,
+    zobrist, history length and the 175 input planes -- and nothing is logged."""
+    monkeypatch.setattr(search_module, "_ROOT_CBOARD_MISMATCH_WARNED", [False], raising=False)
+    engine = Engine(_worker(path))
+    seen: list[tuple[chess.Board, Any]] = []
+    real_run = engine._worker.run
+
+    def run(board: chess.Board, **kwargs: Any) -> Any:
+        seen.append((board.copy(stack=True), kwargs.get("root_cboard")))
+        return real_run(board, **kwargs)
+
+    monkeypatch.setattr(engine._worker, "run", run)
+    try:
+        engine.dispatch(parse_command(_PONDER_LINES[name]))
+        assert engine._position_error is None, engine._position_error
+        real = engine._board.copy(stack=True)
+        with caplog.at_level("WARNING", logger=search_module.__name__):
+            engine.dispatch(parse_command("go ponder wtime 60000 btime 60000 winc 100 binc 100"))
+            t0 = time.monotonic()
+            while not seen and time.monotonic() - t0 < 20:
+                time.sleep(0.01)
+            time.sleep(0.05)
+            engine.dispatch(parse_command(mode))
+            thread = engine._search_thread
+            if thread is not None:
+                thread.join(30)
+    finally:
+        engine.close()
+    assert capture.bestmoves(), capture.lines
+    want = 2 if mode == "ponderhit" else 1
+    assert len(seen) == want, [(b.fen(), r) for b, r in seen]
+    ponder_board = real.copy(stack=True)
+    ponder_board.pop()
+    boards = [ponder_board, real][:want]
+    for (board, root), expect in zip(seen, boards, strict=True):
+        assert board.fen() == expect.fen()
+        assert root is not None, (name, path, mode, board.fen())
+        assert search_module._native_board_holds(root, board)
+        native = CBoard.from_board(board)
+        assert (root.fen(), root.zobrist_hash, root.hist_len) == (native.fen(), native.zobrist_hash,
+                                                                  native.hist_len)
+        a, b = _planes(root), _planes(native)
+        assert a.shape[0] == 175
+        assert np.array_equal(a, b)
+    assert not [r for r in caplog.records if "does not hold the searched board" in r.getMessage()]
