@@ -10,7 +10,11 @@
 2. Root-parallel Gumbel dropped its root eval when an identical position was
    re-sent, so an unsearched answer's ``root_policy`` tier (#1729) never had
    one on rpg. It now keeps it, as the other three paths do; a different
-   position still resets.
+   position still resets. A COLD engine's at-once answer is pinned too: the
+   same on every path (first listed searchmove with no time for an eval, the
+   fresh eval's pick otherwise).
+3. `dispatch`'s searchmoves spelling (#1862) ran before the try that
+   guarantees every go a bestmove; it is now inside it.
 """
 from __future__ import annotations
 
@@ -202,3 +206,52 @@ def test_an_at_once_answer_on_a_resent_position_is_the_root_policy_tiers(out: _O
         assert not any("source=root_policy" in ln for ln in out.lines[n1:]), out.lines[n1:]
     finally:
         engine.close()
+
+
+@pytest.mark.parametrize("path", _PATHS)
+def test_a_cold_engines_at_once_answer_is_the_same_on_every_path(out: _Out, path: str) -> None:
+    """No search yet, so no tree, reply book or root prior. With no time for
+    one forward pass (``wtime 3``: under `_CLOCK_EXHAUSTED_MIN_EVAL_S` once
+    MoveOverheadMs is charged) the answer is the first listed searchmove
+    (``first_legal``); with a movetime the fresh eval runs and picks inside
+    the searchmoves (b2b3 over a2a3). Identical on all four paths."""
+    seen: list[tuple[list[str], bool]] = []
+    for go in ("go wtime 3 btime 3 searchmoves a2a3 b2b3", "go movetime 5 searchmoves a2a3 b2b3"):
+        engine = Engine(_worker(path))
+        try:
+            engine.dispatch(parse_command("position startpos"))
+            n0 = len(out.lines)
+            _go(engine, go)
+            engine.dispatch(parse_command("isready"))
+            lines = out.lines[n0:]
+        finally:
+            engine.close()
+        source = "first_legal" if "wtime" in go else "fresh_root_eval"
+        seen.append(([ln.split()[1] for ln in lines if ln.startswith("bestmove ")],
+                     any(f"source={source}" in ln for ln in lines)))
+    assert seen == [(["a2a3"], True), (["b2b3"], True)], seen
+
+
+# --- 3. the spelling step is inside dispatch's answer guarantee --------------
+
+
+def test_a_fault_while_spelling_searchmoves_still_answers_the_go(
+    out: _Out, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`dispatch` spells king-takes-rook searchmoves before routing a go. A
+    fault there is inside the try that guarantees every go one bestmove: the
+    failed-go answer replies from the strings as sent."""
+    def boom(*_args: object) -> object:
+        raise RuntimeError("spelling fault")
+
+    monkeypatch.setattr(Engine, "_with_castles_spelled", boom)
+    engine = Engine(_worker("gumbel"))
+    try:
+        engine.dispatch(parse_command("position startpos"))
+        n0 = len(out.lines)
+        _go(engine, "go nodes 8 searchmoves a2a3")  # joins the reply-only thread
+        engine.dispatch(parse_command("isready"))
+        lines = out.lines[n0:]
+    finally:
+        engine.close()
+    assert [ln.split()[1] for ln in lines if ln.startswith("bestmove ")] == ["a2a3"], lines

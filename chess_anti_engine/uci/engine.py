@@ -1153,11 +1153,13 @@ class Engine:
         snapshot: _SetoptionSnapshot | None = None
         if isinstance(cmd, CmdSetOption):
             snapshot = (replace(self._options), self._worker_search_state())
-        if isinstance(cmd, CmdGo):
-            # Before every route that answers it (the search, the at-once and
-            # failed-go answers, the watchdog, ponder): one spelling.
-            cmd = self._with_castles_spelled(cmd)
         try:
+            if isinstance(cmd, CmdGo):
+                # Before every route that answers it (the search, the at-once
+                # and failed-go answers, the watchdog, ponder): one spelling.
+                # Inside the try, so a fault here still answers the go (from
+                # the strings as sent) through the handlers below.
+                cmd = self._with_castles_spelled(cmd)
             self._dispatch(cmd)
             if snapshot is not None:
                 self._enforce_path_invariant(after="setoption")
