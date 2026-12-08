@@ -42,9 +42,11 @@ from chess_anti_engine.replay.augment import (
     MIRROR_RULE_ALL, MIRROR_RULE_ARRAY_KEY, batch_mirror_rule, castling_rights_rows, validate_mirror_rule,
 )
 from chess_anti_engine.simple_rl.collect import concat_arrays, gather_rows, generation_shards, shard_row_meta
+from chess_anti_engine.simple_rl import weight_average as wavg
 from chess_anti_engine.simple_rl.packed_rows import per_row, take, window_bytes
 from chess_anti_engine.simple_rl.common import (
-    input_ref, is_holdout_game, resolve_collect_dir, seed_for, sha256_file, write_json_atomic, write_manifest,
+    input_ref, is_holdout_game, read_manifest, resolve_collect_dir, seed_for, sha256_file, write_json_atomic,
+    write_manifest,
 )
 
 # Everything the configured loss reads, plus the flags that gate it. Other
@@ -256,6 +258,15 @@ class TrainSettings:
     # this under an Adam-family optimizer: the step of a parameter only the value loss reaches is normalised by that
     # parameter's own gradient scale. See ValueHeadStepScale.
     value_head_lr_mult: float = 1.0
+    # Weight averaging (simple_rl/weight_average.py; "off" = the default path untouched: no file, record or resume-key
+    # change). "tail": uniform mean of the weights after every optimizer update from ceil(tail_start x planned
+    # updates) (at least 1; the default 0 = every update of the phase) to the end, final included, reset every phase. "ema": per-update exponential average with this decay,
+    # carried across phases (weight_average_state.pt), started from the phase-start weights the first time. The
+    # average is written as model_avg.pt and PLAYS (next collect, the loop's arena); model.pt stays the raw weights
+    # the next phase trains from. Each knob is refused when its mode would ignore it.
+    weight_average: str = "off"
+    weight_average_tail_start: float = 0.0
+    weight_average_decay: float = 0.99
 
     def effective_batch(self) -> int:
         return int(self.batch_size) * int(self.accum_steps)
@@ -357,6 +368,7 @@ class TrainSettings:
         if float(m) < 1.0 and not any(float(w) > 0 for w in (self.w_wdl, self.w_sibling, self.kl_wdl)):
             raise ValueError(f"value_head_lr_mult {m} with w_wdl, w_sibling and kl_wdl all 0 would be ignored: "
                              "nothing trains the value head")
+        wavg.validate_settings(self.weight_average, self.weight_average_tail_start, self.weight_average_decay)
         if not any(float(w) > 0 for w in (self.w_policy, self.w_wdl, self.w_sibling, self.kl_policy, self.kl_wdl)):
             # Nothing would carry a gradient: the first backward fails after the
             # whole phase has been set up. Refused here instead.
@@ -1294,6 +1306,79 @@ def attach_value_head_lr(trainer: Any, settings: TrainSettings) -> ValueHeadStep
     return ValueHeadStepScale(trainer.opt, value_head_parameters(trainer.model), float(settings.value_head_lr_mult))
 
 
+def recorded_settings(settings: TrainSettings) -> dict[str, Any]:
+    """``asdict(settings)`` as the train manifest records it: the weight-average fields only with averaging on
+    (validate() refuses a non-default knob when it is off), so the default path's manifest is unchanged."""
+    d = asdict(settings)
+    if settings.weight_average == "off":
+        for k in wavg.OFF_SETTINGS:
+            del d[k]
+    return d
+
+
+def build_weight_average(trainer: Any, settings: TrainSettings, *, run_dir: Path, generation: int,
+                         updates: int) -> tuple[wavg.WeightAverage | None, Path | None, int]:
+    """The phase's weight average, attached to the trainer's optimizer, with the carried EMA state it started from
+    (path, updates it already averaged); ``(None, None, 0)`` with averaging off (nothing attached).
+
+    ``ema`` starts from the previous generation's sealed ``weight_average_state.pt`` when that phase ran ``ema`` (its
+    sha256 checked against the seal), else from the trainer's current weights -- the phase start, as restored."""
+    if settings.weight_average == "off":
+        return None, None, 0
+    start: dict[str, Any] | None = None
+    carried: Path | None = None
+    carried_updates = 0
+    if settings.weight_average == "ema" and int(generation) > 1:
+        prev = Path(run_dir) / f"gen_{int(generation) - 1:04d}" / "train"
+        manifest = read_manifest(prev)
+        if manifest is not None and wavg.AVERAGE_STATE_OUTPUT in manifest.get("outputs", {}):
+            path = prev / wavg.AVERAGE_STATE_FILE
+            want = manifest["outputs"][wavg.AVERAGE_STATE_OUTPUT]["sha256"]
+            if not path.is_file() or sha256_file(path) != want:
+                raise RuntimeError(f"{path} does not match the sha256 generation {int(generation) - 1}'s manifest "
+                                   f"sealed ({str(want)[:12]}); refusing to start the EMA from it")
+            state = wavg.load_carry_state(path)
+            start, carried, carried_updates = state["tensors"], path, int(state["total_updates"])
+    avg = wavg.WeightAverage(trainer.model, mode=settings.weight_average, updates=updates,
+                             tail_start=settings.weight_average_tail_start, decay=settings.weight_average_decay,
+                             start=start)
+    return avg.attach(trainer.opt), carried, carried_updates
+
+
+def seal_weight_average(avg: wavg.WeightAverage, *, trainer: Any, out_dir: Path, arch: dict[str, Any],
+                        holdout: dict[str, np.ndarray], heldout_raw: dict[str, Any], device: str, generation: int,
+                        carried: Path | None, carried_updates: int) -> dict[str, Any]:
+    """Write ``model_avg.pt`` (and, for ema, ``weight_average_state.pt``) and return the phase's record: the
+    averaging parameters and points, the average's sha256, held-out readings of BOTH weights (the average's through
+    the same checkpoint loader the arena uses, so a file it cannot load fails here), and the raw-to-average L2."""
+    from chess_anti_engine.uci.model_loader import load_model_from_checkpoint
+
+    avg.remove()
+    path = Path(out_dir) / wavg.AVERAGE_MODEL_FILE
+    wavg.write_average(avg, trainer.model, path, arch)
+    record = {**avg.record(), "file": wavg.AVERAGE_MODEL_FILE, "sha256": sha256_file(path)}
+    if avg.mode == "ema":
+        wavg.write_carry_state(avg, Path(out_dir) / wavg.AVERAGE_STATE_FILE, generation=generation,
+                               carried_updates=carried_updates)
+        record["total_updates"] = int(carried_updates) + int(avg.points)
+        record["carried_from"] = None if carried is None else {"path": str(carried), "sha256": sha256_file(carried),
+                                                               "total_updates": int(carried_updates)}
+    averaged = load_model_from_checkpoint(path, device=device)
+    record.update(heldout_raw=heldout_raw, heldout_average=heldout_metrics(averaged, holdout, device),
+                  **avg.l2_to(trainer.model))
+    return record
+
+
+def weight_average_outputs(out_dir: Path, avg: wavg.WeightAverage | None) -> dict[str, Any]:
+    """The train manifest's outputs for the average (none with averaging off)."""
+    if avg is None:
+        return {}
+    out = {wavg.AVERAGE_OUTPUT: input_ref(Path(out_dir) / wavg.AVERAGE_MODEL_FILE)}
+    if avg.mode == "ema":
+        out[wavg.AVERAGE_STATE_OUTPUT] = input_ref(Path(out_dir) / wavg.AVERAGE_STATE_FILE)
+    return out
+
+
 def schedule_period(settings: TrainSettings, phase_updates: int | None) -> int:
     """CosineAnnealingWarmRestarts T_0 for the requested schedule."""
     if settings.lr_schedule == "flat":
@@ -1929,7 +2014,8 @@ def _set_rng_states(states: dict[str, Any]) -> None:
 
 def write_snapshot(*, out_dir: Path, update: int, trainer: Any, arch: dict[str, Any], sampler: ScheduledSampler,
                    anchor: ReferenceAnchor | None, chunks: list[dict[str, Any]], measure: Callable[[], dict[str, Any]],
-                   resume_key: str, sibling: Any = None, value_head: Any = None) -> dict[str, Any]:
+                   resume_key: str, sibling: Any = None, value_head: Any = None,
+                   averager: Any = None) -> dict[str, Any]:
     """Write ``train/snapshots/step_<update>/`` mid-phase. Nothing here touches
     the training that continues afterwards (the RNG streams are saved first and
     the measurements run under ``fork_rng``).
@@ -1973,7 +2059,9 @@ def write_snapshot(*, out_dir: Path, update: int, trainer: Any, arch: dict[str, 
                 "anchor": None if anchor is None else {k: getattr(anchor, k) for k in _ANCHOR_COUNTERS},
                 "sibling": None if sibling is None else sibling.state(),
                 # Only with the value-head step scale on, so the default path's resume state is unchanged.
-                **({} if value_head is None else {"value_head_lr": value_head.state()})},
+                **({} if value_head is None else {"value_head_lr": value_head.state()}),
+                # Likewise only with weight averaging on: the running sum / EMA as of this update (float64, CPU).
+                **({} if averager is None else {"weight_average": averager.state()})},
                str(d / RESUME_STATE))
     record = {"update": int(update), "resume_key": resume_key,
               "files": {name: input_ref(d / name) for name in (MODEL_FILE, "metrics.json")}}
@@ -2062,7 +2150,7 @@ def restored_served_rules(state: dict[str, Any], *, update: int, rule: str) -> l
 
 def resume_from_snapshot(out_dir: Path, update: int, *, trainer: Any, sampler: ScheduledSampler,
                          anchor: ReferenceAnchor | None, sibling: Any = None,
-                         value_head: Any = None) -> list[dict[str, Any]]:
+                         value_head: Any = None, averager: Any = None) -> list[dict[str, Any]]:
     """Restore the phase's whole state as it was when ``step_<update>`` was
     written; returns the trainer metrics of the chunks already trained."""
     d = snapshot_dir(out_dir, update)
@@ -2090,6 +2178,10 @@ def resume_from_snapshot(out_dir: Path, update: int, *, trainer: Any, sampler: S
         if not isinstance(state.get("value_head_lr"), dict):
             raise RuntimeError(f"snapshot step_{update} has no value-head step-scale state but the phase scales it")
         value_head.restore(state["value_head_lr"])
+    if averager is not None:
+        if not isinstance(state.get("weight_average"), dict):
+            raise RuntimeError(f"snapshot step_{update} has no weight-average state but the phase averages")
+        averager.restore(state["weight_average"])
     _set_rng_states(state["rng"])
     return list(state["chunks"])
 
@@ -2166,6 +2258,8 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
     out_dir = run_dir / f"gen_{generation:04d}" / "train"
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "manifest.json").unlink(missing_ok=True)  # a redo is unsealed until its own manifest lands
+    for name in (wavg.AVERAGE_MODEL_FILE, wavg.AVERAGE_STATE_FILE):
+        (out_dir / name).unlink(missing_ok=True)  # an earlier attempt's average is never left beside this one's
     seed = seed_for(settings.seed, "train", generation)
     global_seed = seed & 0xFFFFFFFF  # numpy's legacy seed is 32-bit; record what was realised
     np.random.seed(global_seed)
@@ -2311,6 +2405,10 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
     else:
         snapshots = [int(k) for k in settings.snapshot_updates]
     check_snapshot_plan(snapshots, updates)
+    # Built from the weights as restored above (the EMA's phase start), and attached AFTER the value-head step scale
+    # so its post-hook reads the weights that hook finally left.
+    averager, carried_average, carried_updates = build_weight_average(trainer, settings, run_dir=run_dir,
+                                                                      generation=generation, updates=updates)
     prev_model: Any = None
 
     def previous_model() -> Any:
@@ -2331,11 +2429,12 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
         assert isinstance(sampler, ScheduledSampler)  # validate(): exact-once only
         resume_key = snapshot_resume_key(settings=settings, generation=generation, init_checkpoint=init_checkpoint,
                                          prev_trainer_checkpoint=prev_trainer_checkpoint if continued else None,
-                                         run_dir=run_dir, gens=gens, probe_path=probe_path, batches=sampler.batches)
+                                         run_dir=run_dir, gens=gens, probe_path=probe_path, batches=sampler.batches,
+                                         carried_average=carried_average)
         key_kw: dict[str, Any] = {"settings": settings, "generation": generation, "init_checkpoint": init_checkpoint,
                                   "prev_trainer_checkpoint": prev_trainer_checkpoint if continued else None,
                                   "run_dir": run_dir, "gens": gens, "probe_path": probe_path,
-                                  "batches": sampler.batches}
+                                  "batches": sampler.batches, "carried_average": carried_average}
         states = snapshot_sibling_states(out_dir) if float(settings.w_sibling) > 0 else {}
         legacy = {u: st for u, st in states.items() if "chunk_segments" not in st}
         compatible, incompatible = legacy_resume_keys(
@@ -2374,7 +2473,7 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
                 shutil.rmtree(d)
         if resumed_from is not None:
             chunks = resume_from_snapshot(out_dir, resumed_from, trainer=trainer, sampler=sampler, anchor=anchor,
-                                          sibling=sibling, value_head=value_head)
+                                          sibling=sibling, value_head=value_head, averager=averager)
             if int(trainer.step) != start_step + resumed_from:
                 raise RuntimeError(f"snapshot step_{resumed_from} restored trainer step {int(trainer.step)}, "
                                    f"expected {start_step + resumed_from}")
@@ -2388,7 +2487,8 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
                     "realised_lr_param_groups": [float(g["lr"]) for g in trainer.opt.param_groups],
                     "rows_presented": int(sum(int(a.size) for a in sampler.served)),
                     "losses_so_far": merged_losses(chunks),
-                    "value_head_lr": value_head_lr_record(trainer, settings, value_head)}
+                    "value_head_lr": value_head_lr_record(trainer, settings, value_head),
+                    **({} if averager is None else {"weight_average": averager.record()})}
 
         for k in [*snapshots, updates]:
             if k <= done:
@@ -2398,7 +2498,7 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
             if k in snapshots:
                 rec = write_snapshot(out_dir=out_dir, update=k, trainer=trainer, arch=arch, sampler=sampler,
                                      anchor=anchor, chunks=chunks, measure=measure, resume_key=resume_key,
-                                     sibling=sibling, value_head=value_head)
+                                     sibling=sibling, value_head=value_head, averager=averager)
                 snapshot_records.append({key: rec[key] for key in ("update", "resume_key", "files")})
     wall = time.perf_counter() - t0
     if int(trainer.step) != start_step + updates:
@@ -2410,6 +2510,12 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
     if value_head is not None and list(value_head.names) != [n for n, _ in value_head_parameters(trainer.model)]:
         raise RuntimeError(f"value_head_lr_mult: the hooks scaled {value_head.names}, the value head is "
                            f"{[n for n, _ in value_head_parameters(trainer.model)]}")
+    if averager is not None:
+        averager.check_bound(trainer.model)
+        if isinstance(sampler, ScheduledSampler) and averager.steps != updates:
+            # Every exact-once update steps the optimizer once; fewer post-hook calls would mean the average missed
+            # updates (or read none).
+            raise RuntimeError(f"weight average: the post-step hook ran on {averager.steps} of {updates} updates")
     # What was SERVED, not what the sampler was told: every batch of the phase must have carried the configured
     # rule (an untagged batch would be mirrored under the legacy rule). A resumed phase's record includes the
     # batches served before the kill (restored from the snapshot), so a resume from the last update is checked too.
@@ -2431,6 +2537,9 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
     np.savez(out_dir / PRESENTED, gen=presented_ids[:, 0].astype(np.int32), row=presented_ids[:, 1].astype(np.int32),
              sl_start=np.asarray(sl_cursor), sl_end=np.asarray(sl_end), sl_rows=sl_served.astype(np.int64))
     after = heldout_metrics(trainer.model, holdout, settings.device)
+    average_record = None if averager is None else seal_weight_average(
+        averager, trainer=trainer, out_dir=out_dir, arch=arch, holdout=holdout, heldout_raw=after,
+        device=settings.device, generation=generation, carried=carried_average, carried_updates=carried_updates)
     sibling_summary: dict[str, Any] | None = None
     if sibling is not None:
         from chess_anti_engine.simple_rl.sibling_store import PlanStorePairs
@@ -2511,6 +2620,8 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
         "rows_per_optimizer_step": _rows_per_step(sampler, int(settings.accum_steps)),
         "snapshots": [{"update": r["update"], "model_sha256": r["files"][MODEL_FILE]["sha256"],
                        "metrics_sha256": r["files"]["metrics.json"]["sha256"]} for r in snapshot_records],
+        # Only with averaging on, so the default path's record is unchanged.
+        **({} if average_record is None else {"weight_average": average_record}),
     }
     write_json_atomic(out_dir / "metrics.json", {"summary": summary, "trainer_metrics": m})
     inputs = {"init_checkpoint": input_ref(init_checkpoint),
@@ -2522,6 +2633,8 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
     if reference_prior is not None and settings.prior_mix_reference:
         inputs["prior_mix_reference"] = input_ref(Path(settings.prior_mix_reference))
     inputs["probe"] = input_ref(probe_path)
+    if carried_average is not None:
+        inputs[wavg.CARRIED_INPUT] = input_ref(carried_average)
     if sibling is not None:
         from chess_anti_engine.simple_rl.sibling import SIDECAR_MANIFEST
 
@@ -2545,9 +2658,10 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
                                          "capped_lineage_collects": summary["capped_lineage_collects"],
                                          "generations": histograms, "sl_rows_used": sl_end})
     write_manifest(out_dir, stage="train",
-                   config={"settings": asdict(settings), "arch": arch,
+                   config={"settings": recorded_settings(settings), "arch": arch,
                            # realised, read off the objects that consumed them
-                           "realised": {"optimizer": realised_opt, "value_head_lr": value_head_record,
+                           "realised": {**({} if average_record is None else {"weight_average": average_record}),
+                                        "optimizer": realised_opt, "value_head_lr": value_head_record,
                                         "amp": bool(trainer.use_amp),
                                         "device": str(trainer.device),
                                         "mirror_prob": float(trainer.mirror_prob),
@@ -2556,7 +2670,7 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
                                         "accum_steps": int(trainer.accum_steps),
                                         "effective_batch": int(settings.batch_size) * int(trainer.accum_steps)}},
                    inputs=inputs, outputs={"model": input_ref(model_path), "presented": input_ref(out_dir / PRESENTED),
-                                           **snapshot_outputs},
+                                           **snapshot_outputs, **weight_average_outputs(out_dir, averager)},
                    counts={"updates": updates, "window_rows": sampler.n},
                    seeds={"train": seed, "global_seed_realised": global_seed, "base": settings.seed},
                    extra={"generation": generation, "summary": summary})
@@ -2616,7 +2730,7 @@ def _rows_per_step(sampler: Any, accum_steps: int) -> dict[str, Any] | None:
 # phase begun on older code resumes only under an explicit "all" and is refused under the new default.
 KEY_NEUTRAL_DEFAULTS: dict[str, Any] = {"sibling_loss": "diff", "sibling_order_margin": None,
                                         "sibling_order_min_dq": None, "sibling_unit": "pairs", "mirror_rule": "all",
-                                        "value_head_lr_mult": 1.0}
+                                        "value_head_lr_mult": 1.0, **wavg.OFF_SETTINGS}
 # Settings that never enter the key: they change memory, not the update (gradient-equivalent up to float summation
 # order), so a phase may resume under another value -- the natural out-of-memory recovery. The term records each
 # value per segment in its own state and summary.
@@ -2674,7 +2788,7 @@ def legacy_resume_keys(*, chunks: list[int] | tuple[int, ...] = (), **kw: Any) -
 def snapshot_resume_key(*, settings: TrainSettings, generation: int, init_checkpoint: Path,
                         prev_trainer_checkpoint: Path | None, run_dir: Path, gens: list[int], probe_path: Path,
                         batches: list[tuple[np.ndarray, np.ndarray]], order_form: bool = True,
-                        key_chunk: bool = False) -> str:
+                        key_chunk: bool = False, carried_average: Path | None = None) -> str:
     """Identity of one phase attempt: a snapshot resumes only an attempt with
     the same settings, inputs (by sha256) and batch plan. ``order_form=False`` /
     ``key_chunk=True`` rebuild the #1501-era keys (``legacy_resume_keys``)."""
@@ -2710,4 +2824,8 @@ def snapshot_resume_key(*, settings: TrainSettings, generation: int, init_checkp
             ident["sibling_order_form"] = ORDER_FORM_VERSION
         ident["sibling_sidecars"] = {g: sha256_file(Path(str(settings.sibling_dir)) / f"gen_{g:04d}" / SIDECAR_MANIFEST)
                                      for g in gens}
+    if carried_average is not None:
+        # The EMA's starting state (the previous phase's average): another start is another phase. Added only when
+        # one is carried, so every other key is unchanged.
+        ident["weight_average_carried"] = sha256_file(carried_average)
     return hashlib.sha256(json.dumps(ident, sort_keys=True, default=str).encode()).hexdigest()

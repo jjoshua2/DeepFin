@@ -187,7 +187,7 @@ def test_the_collect_stage_passes_redo(tmp_path: Path, monkeypatch: pytest.Monke
         raise SystemExit(0)
 
     monkeypatch.setattr(simple_rl_loop, "collect_generation", fake)
-    monkeypatch.setattr(simple_rl_loop, "sealed_model", lambda *_a: tmp_path / "m.pt")
+    monkeypatch.setattr(simple_rl_loop, "playing_model", lambda *_a: tmp_path / "m.pt")  # the collect's resolver
     for flags, want in (([], False), (["--redo"], True)):
         a = _driver_args(tmp_path / "run", *flags)
         with pytest.raises(SystemExit):
