@@ -30,6 +30,7 @@ from chess_anti_engine.uci import tb_leaf, tb_root
 from chess_anti_engine.uci.engine import Engine
 from chess_anti_engine.uci.protocol import CmdSetOption, parse_command, set_uci_debug
 from chess_anti_engine.uci.search import SearchWorker
+from chess_anti_engine.uci.tb_probe_gate import SHORTCUT_THREAD_NAME
 from tests.test_uci_compliance_p2 import _go, _Out, _tiny_worker
 from tests.test_uci_tb_root_c import _C_BEST, _KRK_FEN, _c_rows, _FakeCExt
 
@@ -50,7 +51,8 @@ class _TimedFakeCExt(_FakeCExt):
     (at most `_HOLD_CAP_S`) -- a probe that outlasts the go whatever the
     runner's speed, where a fixed sleep outlasts it only if the go started on
     time. ``started`` / ``started_at``: the probes that began and
-    when the last one did (`time.monotonic()`)."""
+    when the last one did (`time.monotonic()`); ``threads``: the thread each
+    ran on (the shortcut's helper, which also writes its late line)."""
 
     def __init__(self) -> None:
         super().__init__(_c_rows)
@@ -59,6 +61,7 @@ class _TimedFakeCExt(_FakeCExt):
         self.hold: threading.Event | None = None
         self.started = 0
         self.started_at = 0.0
+        self.threads: list[threading.Thread] = []  # the thread of each probe
         self.returned = 0
 
     def last_root_probe_stats(self) -> tuple[int, int, int, int, int]:
@@ -73,6 +76,7 @@ class _TimedFakeCExt(_FakeCExt):
             raise RuntimeError("prober broke")
         self.started += 1
         self.started_at = time.monotonic()
+        self.threads.append(threading.current_thread())
         if self.hold is not None:
             self.hold.wait(_HOLD_CAP_S)
         rows = super().probe_root_fen(fen, has_repeated, use_rule50)
@@ -485,7 +489,14 @@ def test_a_silenced_search_is_free_whatever_stderr_is(capture, timed_c, monkeypa
     search, not a fallback. The probe is held until the bestmove and the
     search start is stalled 300 ms, as in
     `test_a_slow_probe_at_a_short_clock_answers_its_line_on_time` (the clock
-    arithmetic is at `_SLOW_PROBE_MOVETIME_MS`)."""
+    arithmetic is at `_SLOW_PROBE_MOVETIME_MS`).
+
+    The probe's helper thread writes that late line itself, after its probe
+    has counted as returned, so it is joined too: within a bound it must have
+    finished the write (bounded, `_report_late_shortcut_line`) and ended. A
+    helper that wrote unbounded into the full pipe would block there, holding
+    the probe reservation (the next go's shortcut is then skipped, which the
+    next go's answer alone does not show)."""
     timed_c.hold = threading.Event()
     # The C Gumbel search's once-per-process halving line (#1821, review E's
     # F2 on #1795) is unlatched, so this search reaches that print on every
@@ -518,6 +529,10 @@ def test_a_silenced_search_is_free_whatever_stderr_is(capture, timed_c, monkeypa
             thread.join(2.0)
             assert not thread.is_alive(), "the silenced search thread is stuck"
         assert time.monotonic() - t0 < 2.0
+        (helper,) = timed_c.threads
+        assert helper.name == SHORTCUT_THREAD_NAME, helper.name
+        helper.join(max(0.0, t0 + 2.0 - time.monotonic()))
+        assert not helper.is_alive(), f"the probe helper is stuck writing its late line ({stderr_kind})"
         # The hold is released: the next go's probe returns at once.
         engine.dispatch(parse_command("go nodes 16"))
         assert capture.wait_bestmoves(2)
