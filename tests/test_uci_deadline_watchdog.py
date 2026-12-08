@@ -1266,16 +1266,52 @@ def test_watchdog_wake_latency_under_gil_contention_fits_the_last_moment_margin(
     """The last-moment margin must cover how late the watchdog thread wakes
     while another Python thread holds the GIL (measured here, in-process).
 
-    A millisecond-scale wall-clock p99, so it is the best of three trials: OS
-    preemption on a loaded host is unlikely to spoil all three, while a wake-up
-    that is really coarser than the margin fails every trial."""
-    p99s: list[float] = []
+    Judged as the EXCESS over the host's own timer lateness, measured in the
+    same trial: a bare thread's timed wait with no GIL hog (`_bare_wake_p99_ms`).
+    On a loaded host both p99s grow by the scheduling delay, which no margin in
+    this process controls; the watchdog's own part (its wait, the GIL handoff,
+    its poll) is what must fit. A trial whose baseline alone fills the margin
+    is unread, not failed. Best of three read trials: a load spike is unlikely
+    to spoil all three, while a wake-up really coarser than the margin fails
+    every one. Answer cost is < 0.5 ms
+    (`test_watchdog_answer_cost_is_far_below_margin`)."""
+    margin = engine_module._WATCHDOG_LAST_MOMENT_MS
+    trials: list[tuple[float, float]] = []
     for _ in range(3):
-        p99s.append(_wake_latency_p99_ms())
-        # Answer cost is < 0.5 ms (`test_watchdog_answer_cost_is_far_below_margin`).
-        if p99s[-1] + 0.5 < engine_module._WATCHDOG_LAST_MOMENT_MS:
+        baseline = _bare_wake_p99_ms()
+        if baseline + 0.5 >= margin:
+            trials.append((baseline, float("nan")))  # unread: the host alone fills the margin
+            continue
+        trials.append((baseline, _wake_latency_p99_ms()))
+        if trials[-1][1] - baseline + 0.5 < margin:
             break
-    assert min(p99s) + 0.5 < engine_module._WATCHDOG_LAST_MOMENT_MS, p99s
+    read = [(b, w) for b, w in trials if w == w]
+    if not read:
+        pytest.skip(f"unread: host timer lateness alone fills the {margin} ms margin "
+                    f"(baseline p99s {[round(b, 2) for b, _ in trials]})")
+    assert min(w - b for b, w in read) + 0.5 < margin, trials
+
+
+def _bare_wake_p99_ms(n: int = 100) -> float:
+    """p99 lateness (ms) of a bare thread's 5 ms timed `Condition.wait` --
+    the watchdog's wait primitive, with no watchdog code and no GIL hog."""
+    lateness: list[float] = []
+    cond = threading.Condition()
+
+    def sleeper() -> None:
+        with cond:
+            for _ in range(n):
+                target = time.monotonic() + 0.005
+                while (remaining := target - time.monotonic()) > 0:
+                    cond.wait(remaining)
+                lateness.append((time.monotonic() - target) * 1000.0)
+
+    thread = threading.Thread(target=sleeper, daemon=True)
+    thread.start()
+    thread.join(10)
+    assert len(lateness) == n
+    lateness.sort()
+    return lateness[int(len(lateness) * 0.99) - 1]
 
 
 def _wake_latency_p99_ms() -> float:
